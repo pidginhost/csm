@@ -111,83 +111,20 @@ var errSiteFileMissing = errors.New("file not found")
 // pin selects the site of path and opens the directory holding it. outside
 // is the answer for a path in no discovered site.
 func (s SiteTarget) pin(path string, outside error) (pin *sitePin, info os.FileInfo, err error) {
-	a := s.Actions
-	if platform.Detect().Panel != platform.PanelNone {
-		return nil, nil, outside
+	if pin, err = s.pinRoot(path, outside); err != nil {
+		return nil, nil, err
 	}
-	a.once.Do(func() {
-		a.sites = discoverSiteRoots(a.ctx, a.cfg).forActions()
-		a.variable = a.sites.variableDirs()
-	})
-	if ctxErr := a.ctx.Err(); ctxErr != nil {
-		return nil, nil, ctxErr
-	}
-	root, found := a.sites.Deepest(path)
-	if !found && s.Binding != nil {
-		return nil, nil, refuseFileResponse(fmt.Errorf("site discovery no longer finds a site in %s. Nothing was changed. Check the directory, then add it to account_roots to act there", EscapeSiteText(s.Binding.Root)))
-	}
-	if !found || root.Path == path || !serverDeclaredSite(root) {
-		return nil, nil, outside
-	}
-	for _, gap := range a.sites.boundaries {
-		if gap.stops(root, path) {
-			return nil, nil, refuseFileResponse(fmt.Errorf("site discovery could not resolve %s, so the site of this file is not certain. Nothing was changed. Run csm doctor for the reason", EscapeSiteText(gap.path)))
-		}
-	}
-	for _, dir := range a.variable {
-		// One above the site says nothing about it.
-		if !isPathWithinOrEqual(dir.path, root.Path) || !dir.stops(root, path) {
-			continue
-		}
-		return nil, nil, refuseFileResponse(fmt.Errorf("the web server names sites in %s through a variable, so the site of this file is not certain. Nothing was changed. Check the directory, then add it to account_roots to act there", EscapeSiteText(dir.path)))
-	}
-	if nested := a.sites.Nested(path); len(nested) != 0 {
-		return nil, nil, refuseFileResponse(fmt.Errorf("this directory contains another site: %s. Nothing was changed", EscapeSiteText(nested[0])))
-	}
-
-	sources := slices.DeleteFunc(root.Sources, func(src SiteSource) bool {
-		return src.Kind == "account_roots" || src.Uses&SiteUseFileAction == 0
-	})
-	if len(sources) == 0 {
-		return nil, nil, refuseFileResponse(fmt.Errorf("the web server configuration alone does not allow changes in %s. Nothing was changed. Check the directory, then add it to account_roots to act there", EscapeSiteText(root.Path)))
-	}
-	changed := refuseFileResponse(fmt.Errorf("the site directory %s was replaced, moved or changed owner. Nothing was changed. Check the directory, then add it to account_roots to act there", EscapeSiteText(root.Path)))
-	site := siteBinding(root)
-	if s.Binding != nil && *s.Binding != *site {
-		return nil, nil, changed
-	}
-	named, account := false, ""
-	for _, src := range sources {
-		now, ok := a.stillNames(src, root)
-		named = named || ok
-		if ok && now.Uses()&SiteUseAccountResponse != 0 {
-			account = now.Account
-			break
-		}
-	}
-	if !named {
-		return nil, nil, changed
-	}
-
-	dir, opened, err := openConfiguredSite(root.Path)
-	if err != nil {
-		return nil, nil, fmt.Errorf("cannot open the site directory: %w", escapedError{fileResponseSourceError(err)})
-	}
-	pin = &sitePin{root: dir, site: site, account: account}
 	defer func() {
 		if err != nil {
 			pin.close()
 			pin = nil
 		}
 	}()
-	if !siteDirectoryMatches(root, opened) {
-		return pin, nil, changed
-	}
-	relative, err := filepath.Rel(root.Path, filepath.Dir(path))
+	relative, err := filepath.Rel(pin.site.Root, filepath.Dir(path))
 	if err != nil {
 		return pin, nil, err
 	}
-	if pin.parent, err = dir.Walk(relative); err == nil {
+	if pin.parent, err = pin.root.Walk(relative); err == nil {
 		info, err = pin.parent.Stat(filepath.Base(path))
 	}
 	switch {
@@ -199,6 +136,107 @@ func (s SiteTarget) pin(path string, outside error) (pin *sitePin, info os.FileI
 		return pin, nil, fmt.Errorf("file not found: %w", escapedError{err})
 	}
 	return pin, info, nil
+}
+
+// OpenRestoreTarget opens the place of a quarantined item in the found site
+// its record names, and creates the missing directories to it. outside is the
+// answer for a path in no found site.
+func (s SiteTarget) OpenRestoreTarget(path string, outside error) (*safepath.Target, error) {
+	pin, err := s.pinRoot(path, outside)
+	if err != nil {
+		return nil, err
+	}
+	defer pin.close()
+	if s.Binding == nil {
+		return nil, fmt.Errorf("the quarantine record names no site for this item. Nothing was changed. Check the directory %s, then add it to account_roots to restore there", EscapeSiteText(pin.site.Root))
+	}
+	if errors.Is(siteWriteAccess(pin.root), syscall.EROFS) {
+		return nil, errors.New(siteReadOnly.Error)
+	}
+	relative, err := filepath.Rel(pin.site.Root, path)
+	if err != nil {
+		return nil, err
+	}
+	target, err := safepath.OpenTargetIn(pin.root, relative, true)
+	switch {
+	case errors.Is(err, syscall.ELOOP), errors.Is(err, syscall.ENOTDIR):
+		return nil, fmt.Errorf("the path to this item changed or contains a link: %s", EscapeSiteText(path))
+	case err != nil:
+		return nil, escapedError{err}
+	}
+	target.RootPath = pin.site.Root
+	return target, nil
+}
+
+// pinRoot selects the site of path and opens its directory.
+func (s SiteTarget) pinRoot(path string, outside error) (*sitePin, error) {
+	a := s.Actions
+	if a == nil || platform.Detect().Panel != platform.PanelNone {
+		return nil, outside
+	}
+	a.once.Do(func() {
+		a.sites = discoverSiteRoots(a.ctx, a.cfg).forActions()
+		a.variable = a.sites.variableDirs()
+	})
+	if ctxErr := a.ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
+	root, found := a.sites.Deepest(path)
+	if !found && s.Binding != nil {
+		return nil, refuseFileResponse(fmt.Errorf("site discovery no longer finds a site in %s. Nothing was changed. Check the directory, then add it to account_roots to act there", EscapeSiteText(s.Binding.Root)))
+	}
+	if !found || root.Path == path || !serverDeclaredSite(root) {
+		return nil, outside
+	}
+	for _, gap := range a.sites.boundaries {
+		if gap.stops(root, path) {
+			return nil, refuseFileResponse(fmt.Errorf("site discovery could not resolve %s, so the site of this file is not certain. Nothing was changed. Run csm doctor for the reason", EscapeSiteText(gap.path)))
+		}
+	}
+	for _, dir := range a.variable {
+		// One above the site says nothing about it.
+		if !isPathWithinOrEqual(dir.path, root.Path) || !dir.stops(root, path) {
+			continue
+		}
+		return nil, refuseFileResponse(fmt.Errorf("the web server names sites in %s through a variable, so the site of this file is not certain. Nothing was changed. Check the directory, then add it to account_roots to act there", EscapeSiteText(dir.path)))
+	}
+	if nested := a.sites.Nested(path); len(nested) != 0 {
+		return nil, refuseFileResponse(fmt.Errorf("this directory contains another site: %s. Nothing was changed", EscapeSiteText(nested[0])))
+	}
+
+	sources := slices.DeleteFunc(root.Sources, func(src SiteSource) bool {
+		return src.Kind == "account_roots" || src.Uses&SiteUseFileAction == 0
+	})
+	if len(sources) == 0 {
+		return nil, refuseFileResponse(fmt.Errorf("the web server configuration alone does not allow changes in %s. Nothing was changed. Check the directory, then add it to account_roots to act there", EscapeSiteText(root.Path)))
+	}
+	changed := refuseFileResponse(fmt.Errorf("the site directory %s was replaced, moved or changed owner. Nothing was changed. Check the directory, then add it to account_roots to act there", EscapeSiteText(root.Path)))
+	site := siteBinding(root)
+	if s.Binding != nil && *s.Binding != *site {
+		return nil, changed
+	}
+	named, account := false, ""
+	for _, src := range sources {
+		now, ok := a.stillNames(src, root)
+		named = named || ok
+		if ok && now.Uses()&SiteUseAccountResponse != 0 {
+			account = now.Account
+			break
+		}
+	}
+	if !named {
+		return nil, changed
+	}
+
+	dir, opened, err := openConfiguredSite(root.Path)
+	if err != nil {
+		return nil, fmt.Errorf("cannot open the site directory: %w", escapedError{fileResponseSourceError(err)})
+	}
+	if !siteDirectoryMatches(root, opened) {
+		_ = dir.Close()
+		return nil, changed
+	}
+	return &sitePin{root: dir, site: site, account: account}, nil
 }
 
 // escapedError keeps err but escapes its text, which can quote a name a tenant

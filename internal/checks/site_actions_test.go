@@ -15,9 +15,10 @@ import (
 // it out is listed here with the person behind it; a new one is a decision,
 // not a refactoring.
 var siteAuthoritySources = map[string]string{
-	"cmd/csm/clean.go":                  "csm clean, typed by an operator",
-	"internal/webui/api.go":             "a fix, a bulk fix or a re-check clicked in the web UI",
-	"internal/webui/performance_api.go": "a performance fix clicked in the web UI",
+	"cmd/csm/clean.go":                         "csm clean, typed by an operator",
+	"internal/webui/api.go":                    "a fix, a bulk fix or a re-check clicked in the web UI",
+	"internal/webui/performance_api.go":        "a performance fix clicked in the web UI",
+	"internal/webui/api_quarantine_restore.go": "a restore clicked in the web UI",
 }
 
 func TestSiteAuthorityComesOnlyFromOperators(t *testing.T) {

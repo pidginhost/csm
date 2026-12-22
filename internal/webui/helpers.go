@@ -3,6 +3,7 @@ package webui
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html/template"
 	"io"
@@ -560,6 +561,8 @@ func quarantineRootsForConfig(cfg *config.Config) ([]string, error) {
 	return roots, nil
 }
 
+var errOutsideRestoreRoots = errors.New("restore path is outside the allowed restore roots")
+
 func validateQuarantineRestorePath(path string, roots []string) (string, error) {
 	cleanPath := filepath.Clean(strings.TrimSpace(path))
 	if cleanPath == "" {
@@ -572,7 +575,7 @@ func validateQuarantineRestorePath(path string, roots []string) (string, error) 
 		return "", fmt.Errorf("restore path is inside a jailed-shell mount: %s", cleanPath)
 	}
 	if !pathWithinAny(cleanPath, roots) {
-		return "", fmt.Errorf("restore path is outside the allowed restore roots: %s", cleanPath)
+		return "", fmt.Errorf("%w: %s", errOutsideRestoreRoots, cleanPath)
 	}
 
 	ancestor, err := nearestExistingAncestor(cleanPath)

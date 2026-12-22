@@ -66,6 +66,12 @@ func (s *Server) apiQuarantineRestore(w http.ResponseWriter, r *http.Request) {
 
 	roots, rootErr := quarantineRootsForConfig(s.cfg)
 	restorePath, err := validateQuarantineRestorePath(meta.OriginalPath, roots)
+	// A found site has its own check, on the opened directory.
+	outside := err
+	inSite := errors.Is(err, errOutsideRestoreRoots) && meta.RestoreAction == ""
+	if inSite {
+		restorePath, err = filepath.Clean(meta.OriginalPath), nil
+	}
 	if err != nil {
 		writeJSONError(w, errors.Join(err, rootErr).Error(), http.StatusBadRequest)
 		return
@@ -73,7 +79,17 @@ func (s *Server) apiQuarantineRestore(w http.ResponseWriter, r *http.Request) {
 	if quarantineRestoreAfterValidateForTest != nil {
 		quarantineRestoreAfterValidateForTest(restorePath)
 	}
-	target, err := openQuarantineRestoreTarget(restorePath, roots, meta.RestoreAction == "")
+	var target *safepath.Target
+	if inSite {
+		site := checks.SiteTarget{Actions: checks.NewSiteActions(r.Context(), s.liveCfg()), Binding: meta.Site}
+		target, err = site.OpenRestoreTarget(restorePath, outside)
+	} else {
+		target, err = openQuarantineRestoreTarget(restorePath, roots, meta.RestoreAction == "")
+	}
+	if errors.Is(err, errOutsideRestoreRoots) {
+		writeJSONError(w, errors.Join(err, rootErr).Error(), http.StatusBadRequest)
+		return
+	}
 	if err != nil {
 		writeJSONError(w, fmt.Sprintf("Cannot open restore destination: %v", err), http.StatusConflict)
 		return

@@ -223,8 +223,10 @@ func (d *Dir) rename(name string, dest *Dir, destName string, exchange bool) err
 type Target struct {
 	Parent *Dir
 	Name   string
-	root   *Dir
-	relDir string
+	// RootPath, when set, must still lead to the root for Check to pass.
+	RootPath string
+	root     *Dir
+	relDir   string
 }
 
 func OpenTarget(rootPath, relative string, createParents bool) (*Target, error) {
@@ -273,6 +275,20 @@ func (t *Target) Close() {
 }
 
 func (t *Target) Check() error {
+	if t.RootPath != "" {
+		now, err := OpenDirNoFollow(t.RootPath)
+		if err != nil {
+			return fmt.Errorf("restore root changed: %w", err)
+		}
+		same, err := now.SameFile(t.root)
+		_ = now.Close()
+		if err != nil {
+			return err
+		}
+		if !same {
+			return fmt.Errorf("restore root changed")
+		}
+	}
 	current, err := t.root.walk(t.relDir, false)
 	if err != nil {
 		return fmt.Errorf("restore parent changed: %w", err)
