@@ -43,7 +43,7 @@ func TestAFAlgAuditListenerStampsOwner(t *testing.T) {
 // realtimeEmissionSites reports, for each check name, how many string
 // literals of that name appear in fanotify.go and how many of them sit in a
 // path-carrying emission: an argument to sendAlertWithPath, or a Finding
-// literal that also sets FilePath. A dedup lookup through shouldAlert is
+// literal that also sets FilePath. A dedup lookup through shouldAlertAt is
 // neither and is ignored.
 func realtimeEmissionSites(t *testing.T, names []string) (total, stamped map[string]int) {
 	t.Helper()
@@ -81,7 +81,7 @@ func realtimeEmissionSites(t *testing.T, names []string) (total, stamped map[str
 						stamped[name]++
 					}
 				}
-			case "shouldAlert":
+			case "shouldAlertAt":
 				// (check, key): a dedup lookup, not an emission.
 				if len(x.Args) >= 1 {
 					if _, ok := literalName(x.Args[0]); ok {

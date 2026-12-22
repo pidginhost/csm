@@ -111,12 +111,26 @@ func TestTmpExecutableBurstAccounting(t *testing.T) {
 	}
 	entries := 0
 	fm.alertDedup.Range(func(_, _ any) bool { entries++; return true })
-	if entries != 600 {
-		t.Fatalf("dedup entries = %d, want 600 including dropped findings", entries)
+	if entries != 500 {
+		t.Fatalf("dedup entries = %d, want one per queued finding", entries)
 	}
 	for _, got := range drainFindings(ch) {
 		if got.Check != "executable_in_tmp_realtime" || got.Severity != alert.Critical {
 			t.Fatalf("unexpected burst finding: %+v", got)
+		}
+	}
+	for name, want := range map[string]int{"tool0": 0, "tool599": 1} {
+		path := filepath.Join(dir, name)
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fm.analyzeFile(fileEvent{path: path, fd: int(f.Fd())})
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if got := len(drainFindings(ch)); got != want {
+			t.Fatalf("%s written again raised %d findings, want %d", name, got, want)
 		}
 	}
 }

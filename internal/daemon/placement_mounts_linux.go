@@ -238,12 +238,15 @@ func (fm *FileMonitor) reportUnresolvedPlacement(dev uint64, raw PlacementRawEve
 // the finding is sent.
 func (fm *FileMonitor) reportUnresolvedOnDevice(dev uint64, details func() string) {
 	device := deviceName(dev)
-	if !fm.shouldAlert(placementUnresolvedCheck, "dev "+device) {
+	now := time.Now()
+	if !fm.shouldAlertAt(placementUnresolvedCheck, "dev "+device, now) {
 		return
 	}
-	fm.sendAlert(alert.High, placementUnresolvedCheck,
+	if !fm.sendAlert(alert.High, placementUnresolvedCheck,
 		fmt.Sprintf("Realtime protection could not resolve the path of a file or directory placed on device %s", device),
-		details())
+		details()) {
+		fm.releaseCooldown(placementUnresolvedCheck, "dev "+device, now)
+	}
 }
 
 // reportUncoveredPlacementRoots names roots that the running backend's

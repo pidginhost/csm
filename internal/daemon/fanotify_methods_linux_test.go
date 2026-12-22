@@ -5,6 +5,7 @@ package daemon
 import (
 	"os"
 	"testing"
+	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
@@ -106,6 +107,10 @@ func TestIsInteresting_RejectsIncompleteStagingNames(t *testing.T) {
 }
 
 // --- shouldAlert -----------------------------------------------------
+
+func (fm *FileMonitor) shouldAlert(check, filePath string) bool {
+	return fm.shouldAlertAt(check, filePath, time.Now())
+}
 
 func TestShouldAlertFirst(t *testing.T) {
 	fm := newTestFileMonitor(t)
