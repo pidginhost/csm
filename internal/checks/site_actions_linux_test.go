@@ -591,13 +591,6 @@ func TestTenantLinksBlockNoFixInAnotherSite(t *testing.T) {
 			h.aliceLink(t, "srv/rootsite/bad/own/next", "srv/alice/current")
 			h.serve(t, "srv/alice/current")
 		}, "srv/rootsite/bad"},
-		{"missing target in root's directory in the tenant's other site", func(t *testing.T, h *siteActionHost) {
-			h.dir(t, "srv/alice2")
-			h.dir(t, "srv/alice/site/up")
-			h.own(uidAlice, "srv/alice2")
-			h.aliceLink(t, "srv/alice/site/up/nope", "srv/alice2/current")
-			h.serve(t, "srv/alice2/current")
-		}, "srv/alice/site/up"},
 		{"chain through a link of the site's owner in the tenant's tree", func(t *testing.T, h *siteActionHost) {
 			h.dir(t, "srv/alice2")
 			h.dir(t, "var/www/c/deep")
@@ -627,6 +620,14 @@ func TestTenantLinksBlockNoFixInAnotherSite(t *testing.T) {
 			h.aliceLink(t, "srv/rootsite/bad", "srv/alice/current")
 			h.serve(t, "srv/alice/current")
 		}, "srv/rootsite/bad"},
+		// The trade for one simple rule: a tenant's link never protects a site in
+		// another owner's site, not even one in the tenant's own tree there.
+		{"the tenant's tree inside a root-owned site", func(t *testing.T, h *siteActionHost) {
+			h.dir(t, "srv/rootsite/bad/r1")
+			h.own(uidAlice, "srv/rootsite/bad", "srv/rootsite/bad/r1")
+			h.aliceLink(t, "srv/rootsite/bad/r1", "srv/rootsite/bad/current")
+			h.serve(t, "srv/rootsite/bad/current")
+		}, "srv/rootsite/bad"},
 		{"variable root leads to the tenant's directory", func(t *testing.T, h *siteActionHost) {
 			h.dir(t, "srv/rootsite/bad/own")
 			h.own(uidAlice, "srv/rootsite/bad/own")
@@ -639,6 +640,14 @@ func TestTenantLinksBlockNoFixInAnotherSite(t *testing.T) {
 			h.cfg.AccountRoots = []string{h.p("srv/*/public")}
 			h.serve(t)
 		}, "var/www/c/deep"},
+		{"a system account's account_roots match in its own directory", func(t *testing.T, h *siteActionHost) {
+			h.dir(t, "srv/system")
+			h.dir(t, "srv/rootsite/bad/in")
+			h.link(t, h.p("srv/rootsite/bad/in"), "srv/system/public")
+			h.own(uidSystem, "srv/system", "srv/system/public", "srv/rootsite/bad/in")
+			h.cfg.AccountRoots = []string{h.p("srv/*/public")}
+			h.serve(t)
+		}, "srv/rootsite/bad"},
 		{"account_roots match inside the target", func(t *testing.T, h *siteActionHost) {
 			h.dir(t, "srv/rootsite/bad/in")
 			h.aliceLink(t, "srv/rootsite/bad/in", "srv/alice/public")
@@ -736,12 +745,6 @@ func TestUncertainSitesStillStopFixes(t *testing.T) {
 			h.aliceLink(t, "srv/alice/site/in/nope", "srv/alice/current")
 			h.serve(t, "srv/alice/current")
 		}, "srv/alice/site/in", unresolved},
-		{"the tenant's tree inside a root-owned site", func(t *testing.T, h *siteActionHost) {
-			h.dir(t, "srv/rootsite/bad/r1")
-			h.own(uidAlice, "srv/rootsite/bad", "srv/rootsite/bad/r1")
-			h.aliceLink(t, "srv/rootsite/bad/r1", "srv/rootsite/bad/current")
-			h.serve(t, "srv/rootsite/bad/current")
-		}, "srv/rootsite/bad", nested},
 		{"the tenant's link between its own trees", func(t *testing.T, h *siteActionHost) {
 			h.dir(t, "srv/alice2")
 			h.dir(t, "srv/alice/site/in")
@@ -749,6 +752,15 @@ func TestUncertainSitesStillStopFixes(t *testing.T) {
 			h.aliceLink(t, "srv/alice/site/in/nope", "srv/alice2/current")
 			h.serve(t, "srv/alice2/current")
 		}, "srv/alice/site/in", unresolved},
+		// The trade for one simple rule: a tenant's bad link into its own other
+		// site blocks fixes there, even at a directory of root. It harms no one else.
+		{"missing target in root's directory in the tenant's other site", func(t *testing.T, h *siteActionHost) {
+			h.dir(t, "srv/alice2")
+			h.dir(t, "srv/alice/site/up")
+			h.own(uidAlice, "srv/alice2")
+			h.aliceLink(t, "srv/alice/site/up/nope", "srv/alice2/current")
+			h.serve(t, "srv/alice2/current")
+		}, "srv/alice/site/up", unresolved},
 		{"the tenant's nested site in its own site", func(t *testing.T, h *siteActionHost) {
 			h.dir(t, "srv/alice2")
 			h.dir(t, "srv/alice/site/in/sub")
@@ -886,6 +898,17 @@ func TestTenantLinkThroughRootsLinkNamesASite(t *testing.T) {
 	path := h.plant(t, h.p("srv/data/deep"), "x.php")
 	if res := h.operator(diskBinding(t, h.p("srv/data"), uidAlice)).ApplyFix(context.Background(), "webshell", "", "", path); !res.Success {
 		t.Errorf("fix refused: %+v", res)
+	}
+}
+
+// A tenant that replaces its link by a directory after discovery followed it
+// must not make the target look like one the configuration chose.
+func TestReplacedTenantLinkStaysTheTenantsChoice(t *testing.T) {
+	h := tenantLinkHost(t)
+	h.dir(t, "srv/alice/public")
+	h.own(uidAlice, "srv/alice/public")
+	if uid := siteLinkChooser(h.p("srv/alice/public"), h.p("var/www/c")); uid != uidAlice {
+		t.Errorf("chooser %d, want %d", uid, uidAlice)
 	}
 }
 

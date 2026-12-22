@@ -120,17 +120,14 @@ type SiteSource struct {
 }
 
 // siteBoundary is a path no file action may touch, because a site there is
-// not certain. A tenant decides where its own links lead, so a path reached
-// through one must not stop the cleanup of another owner's site.
+// not certain. What a non-root link chose counts only for sites of that link's
+// owner: a tenant decides where its links lead, and must not be able to block
+// fixes in another owner's site.
 type siteBoundary struct {
 	path string
-	// uid is the account whose link chose path, 0 when the configuration, a
-	// link of root or a link inside the account's own tree did.
+	// uid owns the first non-root link on the way to path, 0 without one.
 	uid uint32
 }
-
-// noSiteUID is no user: the kernel reserves it.
-const noSiteUID = ^uint32(0)
 
 // stops reports whether b holds for a fix of path in site.
 func (b siteBoundary) stops(site SiteRoot, path string) bool {
@@ -557,7 +554,7 @@ func (r *siteRootsResolver) hold(paths ...string) {
 // bound stops file actions at paths that the links of uid chose.
 func (r *siteRootsResolver) bound(uid uint32, paths ...string) {
 	for _, path := range paths {
-		if filepath.IsAbs(path) && uid != noSiteUID {
+		if filepath.IsAbs(path) {
 			r.boundaries = append(r.boundaries, siteBoundary{filepath.Clean(path), uid})
 		}
 	}
@@ -577,37 +574,34 @@ func (r *siteRootsResolver) variableRoot(literal string) {
 }
 
 // variableDirs returns the directories the variable roots name, literally and
-// through links. A tenant can link its own prefix into another tenant's site,
-// so a link that does not qualify leaves only the literal name.
+// through links.
 func (s SiteRoots) variableDirs() []siteBoundary {
 	var dirs []siteBoundary
-	records := siteAccountRecords(sync.OnceValues(siteAccounts))
 	for _, prefix := range s.variable {
 		dirs = append(dirs, siteBoundary{path: filepath.Clean(prefix)})
-		if dir, ok := followSiteLinks(prefix, records); ok {
+		if dir, ok := followSiteLinks(prefix); ok {
 			dirs = append(dirs, dir)
 		}
 	}
 	return dirs
 }
 
-// forActions leaves out each root that only links breaking the discovery rules
-// lead to. Only account_roots finds such a root, for scans. It then leaves out
-// each root inside another owner's site that only tenants' links lead to. Such
-// a link would make a directory of that site look like a site of its own,
-// which a fix may not move, and take its files away from the site they are in.
+// forActions leaves out each root that no source may name for a fix. A root
+// that a non-root link chose counts only when the link's owner owns it and it
+// is not inside another owner's site. Discovery and scans keep them all.
 func (s SiteRoots) forActions() SiteRoots {
-	s.Roots = slices.DeleteFunc(slices.Clone(s.Roots), func(r SiteRoot) bool {
-		return !slices.ContainsFunc(r.Sources, func(src SiteSource) bool { return src.chooser != noSiteUID })
-	})
-	// The second pass reads s.Roots, so it needs its own copy to delete from.
-	s.Roots = slices.DeleteFunc(slices.Clone(s.Roots), func(r SiteRoot) bool {
-		return !slices.ContainsFunc(r.Sources, func(src SiteSource) bool {
-			return src.chooser == 0 || !slices.ContainsFunc(s.Roots, func(outer SiteRoot) bool {
-				return outer.Path != r.Path && isPathWithinOrEqual(r.Path, outer.Path) && outer.UID != src.chooser
+	var kept []SiteRoot
+	// The roots are sorted, so an outer site comes before those inside it.
+	for _, r := range s.Roots {
+		if slices.ContainsFunc(r.Sources, func(src SiteSource) bool {
+			return src.chooser == 0 || src.chooser == r.UID && !slices.ContainsFunc(kept, func(outer SiteRoot) bool {
+				return outer.UID != r.UID && isPathWithinOrEqual(r.Path, outer.Path)
 			})
-		})
-	})
+		}) {
+			kept = append(kept, r)
+		}
+	}
+	s.Roots = kept
 	return s
 }
 
@@ -906,7 +900,7 @@ func (r *siteRootsResolver) configuredMatch(m string, byID map[siteDirectoryID]i
 		return refused(err.Error(), remedySiteRootAccess)
 	}
 	if canonical != m {
-		src.chooser = siteLinkChooser(m, canonical, r.records)
+		src.chooser = siteLinkChooser(m, canonical)
 	}
 	if known && canonical != m {
 		return changed()

@@ -91,10 +91,6 @@ type siteRootLink struct {
 	remaining int
 	resolved  bool
 	targetUID uint32
-	// holder owns the directory the link is in. tree is the topmost
-	// directory above the link that the link's owner owns, "" when none is.
-	holder uint32
-	tree   string
 }
 
 type siteRootDir struct {
@@ -165,16 +161,6 @@ func (w *siteRootWalk) linkOwner(info os.FileInfo) uint32 {
 		}
 	}
 	return 0
-}
-
-// tree is the topmost directory of the current branch that uid owns.
-func (w *siteRootWalk) tree(uid uint32) string {
-	for i, d := range w.stack[1:] {
-		if siteRootUID(d.info) == uid {
-			return "/" + strings.Join(w.names[:i+1], "/")
-		}
-	}
-	return ""
 }
 
 func (w *siteRootWalk) close() {
@@ -349,8 +335,7 @@ func (w *siteRootWalk) resolve(path string, home *apacheUserHome) *siteRootFailu
 		}
 		w.observe(current, name, target, info)
 		if target != "" {
-			uid := w.linkOwner(info)
-			w.links = append(w.links, siteRootLink{path: current, uid: uid, remaining: len(queue), holder: siteRootUID(w.top().info), tree: w.tree(uid)})
+			w.links = append(w.links, siteRootLink{path: current, uid: w.linkOwner(info), remaining: len(queue)})
 			if w.treeIssue != nil {
 				return w.treeIssue
 			}
@@ -452,74 +437,46 @@ func (w *siteRootWalk) linkFailure(records siteAccountRecords, eligible bool, ow
 	return nil
 }
 
-// end is where the walk stopped: the final directory, the missing name or the
-// component that failed.
-func (w *siteRootWalk) end(failure *siteRootFailure) string {
-	switch {
-	case w.final != nil:
-		return w.canonical()
-	case w.absent != "":
-		return w.absent
-	}
-	return failure.path
-}
-
-// chooser says who decided that the walk reaches end, and lists the links up
-// to the one that settles it, each with who led the walk to it. The result is
-// 0 for the declaration, for root's links and for an account's link that stays
-// in the tree it is in, and the account for a link to something else the
-// account owns. A link that breaks the rules of linkFailure makes it noSiteUID
-// whatever the later links are. So does one without a target directory whose
-// next hop is in a directory its owner does not own.
-func (w *siteRootWalk) chooser(end string, records siteAccountRecords) (uid uint32, links []siteBoundary) {
-	for i, l := range w.links {
+// chooser is the owner of the first non-root link the walk followed, 0 when
+// there is none. links lists every link with who led the walk to it.
+func (w *siteRootWalk) chooser() (uid uint32, links []siteBoundary) {
+	for _, l := range w.links {
 		links = append(links, siteBoundary{l.path, uid})
-		if l.uid == 0 {
-			continue
-		}
-		next, holder := end, siteRootUID(w.top().info)
-		if i+1 < len(w.links) {
-			next, holder = w.links[i+1].path, w.links[i+1].holder
-		}
-		if l.resolved {
-			holder = l.targetUID
-		}
-		_, eligible, err := records.owner(l.uid)
-		if err != nil || !eligible || holder != l.uid || uid != 0 && uid != l.uid {
-			return noSiteUID, links
-		}
-		if l.tree == "" || !isPathWithinOrEqual(next, l.tree) {
+		if uid == 0 {
 			uid = l.uid
 		}
 	}
 	return uid, links
 }
 
-// followSiteLinks returns the directory path leads to when every link on it
-// could also lead a site root there, and who chose it. The path policy does
-// not apply: path is a parent of sites, not a site.
-func followSiteLinks(path string, records siteAccountRecords) (boundary siteBoundary, ok bool) {
+// followSiteLinks returns the directory path leads to and who chose it. The
+// path policy does not apply: path is a parent of sites, not a site.
+func followSiteLinks(path string) (boundary siteBoundary, ok bool) {
 	var w siteRootWalk
 	defer w.close()
 	if w.resolve(path, nil) != nil {
 		return boundary, false
 	}
-	boundary.path = w.canonical()
-	boundary.uid, _ = w.chooser(boundary.path, records)
-	return boundary, boundary.uid != noSiteUID && w.retrace()
+	uid, _ := w.chooser()
+	return siteBoundary{w.canonical(), uid}, w.retrace()
 }
 
 // siteLinkChooser says who chose that path leads to canonical, even when no
 // site root may be there.
-func siteLinkChooser(path, canonical string, records siteAccountRecords) uint32 {
+func siteLinkChooser(path, canonical string) uint32 {
 	var w siteRootWalk
 	defer w.close()
-	end := w.end(w.resolve(path, nil))
-	// The links may have moved since canonical was read.
-	if !isPathWithinOrEqual(canonical, end) {
-		return noSiteUID
+	failure := w.resolve(path, nil)
+	end := w.canonical()
+	if failure != nil {
+		end = failure.path
 	}
-	uid, _ := w.chooser(end, records)
+	uid, _ := w.chooser()
+	if uid == 0 && !isPathWithinOrEqual(canonical, end) {
+		// The walk did not see the link that led to canonical. The owner of
+		// the first non-root directory controls every name beneath it.
+		return w.tenantUID
+	}
 	return uid
 }
 
@@ -558,7 +515,7 @@ func resolveSiteRootPath(c siteRootCandidate) (root SiteRoot, issues []SiteIssue
 	var w siteRootWalk
 	defer w.close()
 	failure := w.resolve(declared, c.home)
-	src.chooser, links = w.chooser(w.end(failure), c.resolver.records)
+	src.chooser, links = w.chooser()
 	// Unlike a refused path, a missing one holds back no purge.
 	c.resolver.bound(src.chooser, w.absent)
 	src.Links = w.linkPaths()
