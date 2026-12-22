@@ -357,11 +357,18 @@ var closeCleanTemp = (*os.File).Close
 var cleanAfterTempCreated = func(string) {}
 var syncCleanParent = (*safepath.Dir).Sync
 
-// writeCleanedFileAtomic stages content through a hidden sibling name under
-// the pinned parent directory and renames it over the original only after the
-// name still holds the inode we read. Owner and mode are set on the staged
-// descriptor, never by path.
+// writeCleanedFileAtomic stages content under the pinned parent directory.
+// Owner and mode are set on the staged descriptor, never by path.
 func writeCleanedFileAtomic(target *cleanTarget, content []byte) error {
+	// In discovered sites keep both versions until the displaced file
+	// has been compared with the bytes the operator's fix read.
+	if target.pin != nil {
+		if err := target.pin.inPlace(target.Path); err != nil {
+			return fmt.Errorf("%w. Nothing was changed", err)
+		}
+		replacement := pinnedReplacement{target: target, root: filepath.Dir(target.Path), original: target.original, cleaned: content}
+		return replacement.installIn(target.Dir)
+	}
 	tmp, tmpName, err := createCleanTempFile(target.Dir)
 	if err != nil {
 		return err
@@ -397,9 +404,6 @@ func writeCleanedFileAtomic(target *cleanTarget, content []byte) error {
 		return err
 	}
 
-	if err := target.pin.inPlace(target.Path); err != nil {
-		return fmt.Errorf("%w. Nothing was changed", err)
-	}
 	if err := verifyCleanTargetUnchanged(target); err != nil {
 		return err
 	}
@@ -418,9 +422,6 @@ func writeCleanedFileAtomic(target *cleanTarget, content []byte) error {
 	target.replacementInfo = replacementInfo
 	if err := syncCleanParent(target.Dir); err != nil {
 		return fmt.Errorf("replacement installed but directory sync failed: %w", err)
-	}
-	if err := target.pin.stillAt(target.Path, replacementInfo); err != nil {
-		return fmt.Errorf("replacement installed, but %v. Check the file at that path", err)
 	}
 	return nil
 }

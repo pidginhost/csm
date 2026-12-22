@@ -13,17 +13,18 @@ import (
 	"github.com/pidginhost/csm/internal/state"
 )
 
-// autoFixPermissionsFixture returns a world-writable PHP file under /var/tmp,
-// one of the prefixes extractFilePath recognizes, and the finding for it.
+// Use a test account root so the message alone identifies the file even
+// when the system temp directories are read-only.
 func autoFixPermissionsFixture(t *testing.T, mode os.FileMode) (*config.Config, string, alert.Finding) {
 	t.Helper()
-	root, err := os.MkdirTemp("/var/tmp", "csm-autofix-")
-	if err != nil {
+	root := t.TempDir()
+	withAccountHomeRoots(t, root)
+	withFixPermissionsAllowedRoots(t, root)
+	home := filepath.Join(root, "alice")
+	if err := os.Mkdir(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
-	withFixPermissionsAllowedRoots(t, root)
-	path := filepath.Join(root, "loose.php")
+	path := filepath.Join(home, "loose.php")
 	if err := os.WriteFile(path, []byte("<?php"), mode); err != nil {
 		t.Fatal(err)
 	}

@@ -24,6 +24,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Security
 
+- In sites found through web server settings, CSM skips hard-linked files when fixing permissions or emptying error logs.
+- In those sites, CSM keeps findings open when it detects concurrent edits during a fix or a file reappears during quarantine.
 - WordPress plugin checks now verify the hosting account of a site before they run.
 - On hosts without a panel, old cPanel settings no longer authorize performance fixes outside configured sites.
 - Mail password spray alerts now catch attempts split across equivalent spellings of the same mailbox.

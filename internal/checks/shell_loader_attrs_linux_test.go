@@ -3,6 +3,7 @@ package checks
 import (
 	"bytes"
 	"encoding/binary"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -15,12 +16,15 @@ func TestLoaderReplacementPreservesAccessACL(t *testing.T) {
 	path := filepath.Join(home, "alice", ".profile")
 	writeShellTestFile(t, path, "export EDITOR=vi\n"+testLoaderMarker, 0640)
 	const undefined = 0xffffffff
+	// A user namespace may only map the running user's ID. A named user
+	// entry still needs an extended ACL even when it names the owner.
+	uid := uint32(os.Geteuid())
 	acl := binary.LittleEndian.AppendUint32(nil, 2)
 	for _, e := range []struct {
 		tag, perm uint16
 		id        uint32
 	}{
-		{1, 6, undefined}, {2, 4, 12345}, {4, 0, undefined}, {16, 4, undefined}, {32, 0, undefined},
+		{1, 6, undefined}, {2, 4, uid}, {4, 0, undefined}, {16, 4, undefined}, {32, 0, undefined},
 	} {
 		acl = binary.LittleEndian.AppendUint16(acl, e.tag)
 		acl = binary.LittleEndian.AppendUint16(acl, e.perm)

@@ -3,9 +3,11 @@
 package checks
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -211,19 +213,31 @@ func TestOtherProbeErrorsAreNotReadOnly(t *testing.T) {
 // The notice is limited to one per hour and names no file, so the log names
 // every one.
 func TestReadOnlyRefusalLogsEveryFile(t *testing.T) {
+	for _, format := range []string{"text", "json"} {
+		t.Run(format, func(t *testing.T) {
+			testReadOnlyLog(t, format)
+		})
+	}
+}
+
+func testReadOnlyLog(t *testing.T, format string) {
 	cfg, homes := fileResponseFixture(t, "")
 	withSiteWriteAccess(t, func() error { return syscall.EROFS })
 	out, err := os.Create(filepath.Join(t.TempDir(), "log"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer out.Close()
+	t.Cleanup(func() { _ = out.Close() })
 	stderr := os.Stderr
 	t.Cleanup(func() { os.Stderr = stderr; csmlog.Init() })
+	t.Setenv("CSM_LOG_LEVEL", "warn")
+	t.Setenv("CSM_LOG_FORMAT", format)
 	os.Stderr = out
 	csmlog.Init()
+	var paths []string
 	for i := range 3 {
-		f := responseFile(t, homes, "alice", fmt.Sprintf("bad\n%d.bin", i), []byte("test evidence"))
+		f := responseFile(t, homes, "alice", fmt.Sprintf("bad file\n%d.bin", i), []byte("test evidence"))
+		paths = append(paths, EscapeSiteText(f.FilePath))
 		AutoQuarantineFiles(cfg, []alert.Finding{f})
 	}
 	log, err := os.ReadFile(out.Name())
@@ -235,8 +249,16 @@ func TestReadOnlyRefusalLogsEveryFile(t *testing.T) {
 		t.Fatalf("want one line per file, got %q", lines)
 	}
 	for i, line := range lines {
-		if want := EscapeSiteText(filepath.Join(homes, "alice/public_html", fmt.Sprintf("bad\n%d.bin", i))); !strings.Contains(line, "WARN") || !strings.Contains(line, want) || !strings.Contains(line, "read-only") {
-			t.Errorf("line %q, want a warning with %s", line, want)
+		if format == "json" {
+			var entry struct{ Level, Path, Err string }
+			if err := json.Unmarshal([]byte(line), &entry); err != nil {
+				t.Fatal(err)
+			}
+			if entry.Level != "WARN" || entry.Path != paths[i] || entry.Err != "read-only directory" {
+				t.Errorf("entry %+v, want a warning with %s", entry, paths[i])
+			}
+		} else if !strings.Contains(line, "WARN") || !strings.Contains(line, "path="+strconv.Quote(paths[i])) || !strings.Contains(line, "read-only") {
+			t.Errorf("line %q, want a warning with %s", line, paths[i])
 		}
 	}
 }

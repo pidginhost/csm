@@ -2,6 +2,7 @@ package checks
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -53,7 +54,7 @@ func (s SiteTarget) FixErrorLogBloat(path string, allowedRoots []string) Remedia
 	}
 	oldSize := info.Size()
 	if err := pin.truncate(resolved, info); err != nil {
-		return RemediationResult{Error: fmt.Sprintf("truncate failed: %v", err)}
+		return RemediationResult{Refused: pin != nil && errors.Is(err, errFileResponseRefused), Error: fmt.Sprintf("truncate failed: %v", err)}
 	}
 
 	return RemediationResult{
@@ -137,9 +138,9 @@ func (s SiteTarget) FixDisplayErrorsOn(path string, allowedRoots []string) Remed
 		rewritten = appendIniOverride(rewritten)
 	}
 
-	// Preserve ownership + mode. Write atomically via a sibling temp file +
-	// rename so a partial write does not leave the operator with a broken
-	// config.
+	if pin != nil {
+		target.original = data
+	}
 	if err := writeCleanedFileAtomic(target, rewritten); err != nil {
 		return RemediationResult{Error: err.Error()}
 	}
@@ -221,14 +222,14 @@ func (p *sitePin) truncate(path string, expected os.FileInfo) error {
 		return err
 	}
 	defer target.Close()
-	if err := p.stillAt(path, target.Info); err != nil {
+	if err := target.checkInPlaceWrite(target.Info.Mode().Perm()); err != nil {
 		return fmt.Errorf("%w. Nothing was changed", err)
 	}
 	if err := truncateFile(target.File); err != nil {
 		return err
 	}
-	if err := p.stillAt(path, target.Info); err != nil {
-		return fmt.Errorf("the checked file was emptied, but %w. Check the file at that path", err)
+	if err := target.checkInPlaceWrite(target.Info.Mode().Perm()); err != nil {
+		return fmt.Errorf("the checked file was emptied, but %v. Check the file at that path", err)
 	}
 	return nil
 }

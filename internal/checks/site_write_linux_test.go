@@ -74,7 +74,7 @@ func TestSiteWriteAfterQuarantineCopy(t *testing.T) {
 }
 
 func TestSiteWriteParentMovedDuringCapture(t *testing.T) {
-	for _, check := range []string{"phishing_directory", "webshell", "htaccess_handler_abuse"} {
+	for _, check := range []string{"phishing_directory", "webshell", "htaccess_handler_abuse", "htaccess_injection"} {
 		t.Run(check, func(t *testing.T) {
 			h := newSiteActionHost(t)
 			parent := h.p("var/www/c/deep")
@@ -108,8 +108,94 @@ func TestSiteWriteParentMovedDuringCapture(t *testing.T) {
 	}
 }
 
-// A replacement is already installed by the time the directory is synced.
-// Keep the backup and report what changed if the file is no longer there.
+// A backup can share a file with the live site. In-place changes would
+// change the backup too.
+func TestSiteWriteLeavesLinkedBackupsAlone(t *testing.T) {
+	for _, name := range []string{"x.php", "error_log"} {
+		t.Run(name, func(t *testing.T) {
+			h := newSiteActionHost(t)
+			withPerfFixRoots(t, t.TempDir())
+			path := h.plant(t, h.p("var/www/c"), name)
+			backup := filepath.Join(t.TempDir(), name)
+			if err := os.Link(path, backup); err != nil {
+				t.Fatal(err)
+			}
+			fix := func() RemediationResult {
+				if name == "error_log" {
+					return h.operator(nil).FixErrorLogBloat(path, fixPerfAllowedRoots)
+				}
+				return h.operator(nil).ApplyFix(t.Context(), "world_writable_php", "", "", path)
+			}
+			if res := fix(); res.Success || !res.Refused || !strings.Contains(res.Error, "hard link") || !strings.Contains(res.Error, "Nothing was changed") {
+				t.Errorf("want a refusal explaining the shared file, got %+v", res)
+			}
+			assertPlanted(t, path)
+			assertPlanted(t, backup)
+			if err := os.Remove(backup); err != nil {
+				t.Fatal(err)
+			}
+			if res := fix(); !res.Success {
+				t.Errorf("single link: %+v", res)
+			}
+			assertFixed := func() {
+				t.Helper()
+				info, err := os.Stat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if name == "error_log" && info.Size() != 0 || name == "x.php" && info.Mode().Perm() != 0o644 {
+					t.Errorf("file was not fixed: %v", info)
+				}
+			}
+			assertFixed()
+
+			// A configured root keeps its existing behavior.
+			h.plant(t, filepath.Dir(path), name)
+			if err := os.Link(path, backup); err != nil {
+				t.Fatal(err)
+			}
+			withPerfFixRoots(t, filepath.Dir(path))
+			withFixPermissionsAllowedRoots(t, filepath.Dir(path))
+			if res := fix(); !res.Success {
+				t.Errorf("configured root: %+v", res)
+			}
+			assertFixed()
+		})
+	}
+}
+
+// A new link observed after the write needs a report of what changed.
+func TestSiteWriteReportsNewHardLink(t *testing.T) {
+	h := newSiteActionHost(t)
+	withPerfFixRoots(t, t.TempDir())
+	site := h.p("var/www/c")
+	php := h.plant(t, site, "x.php")
+	log := h.plant(t, site, "error_log")
+	backup := t.TempDir()
+	withChmodFunc(t, func(f *os.File, mode os.FileMode) error {
+		if err := f.Chmod(mode); err != nil {
+			return err
+		}
+		return os.Link(php, filepath.Join(backup, "x.php"))
+	})
+	prev := truncateFile
+	t.Cleanup(func() { truncateFile = prev })
+	truncateFile = func(f *os.File) error {
+		if err := prev(f); err != nil {
+			return err
+		}
+		return os.Link(log, filepath.Join(backup, "error_log"))
+	}
+	for change, res := range map[string]RemediationResult{
+		"from 666 to 644":              h.operator(nil).ApplyFix(t.Context(), "world_writable_php", "", "", php),
+		"the checked file was emptied": h.operator(nil).FixErrorLogBloat(log, fixPerfAllowedRoots),
+	} {
+		if res.Success || res.Refused || !strings.Contains(res.Error, change) || !strings.Contains(res.Error, "hard link") {
+			t.Errorf("want %q and a hard link warning, got %+v", change, res)
+		}
+	}
+}
+
 // The pinned directory still holds the changed file, so only the path tells
 // that the parent moved.
 func TestSiteWriteParentMovedDuringChmodAndTruncate(t *testing.T) {
@@ -139,6 +225,8 @@ func TestSiteWriteParentMovedDuringChmodAndTruncate(t *testing.T) {
 	}
 }
 
+// A replacement is already installed by the time the directory is synced.
+// Keep the backup and report what changed if the file is no longer there.
 func TestSiteWriteChecksInstalledFile(t *testing.T) {
 	h := newSiteActionHost(t)
 	parent := h.p("var/www/c/deep")
@@ -195,4 +283,130 @@ func TestSiteQuarantineReportsMoveDuringSync(t *testing.T) {
 	if res.Success || !strings.Contains(res.Error, "item quarantined") || len(h.quarantined(t)) != 2 {
 		t.Errorf("want an error and retained copy, got %+v", res)
 	}
+}
+
+func TestSiteConfigKeepsConcurrentEdit(t *testing.T) {
+	for _, name := range []string{".htaccess", ".user.ini"} {
+		t.Run(name, func(t *testing.T) {
+			h := newSiteActionHost(t)
+			withPerfFixRoots(t, t.TempDir())
+			path := h.plant(t, h.p("var/www/c"), name)
+			if name == ".user.ini" {
+				if err := os.WriteFile(path, []byte("display_errors = On\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			edit := strings.Repeat("#", int(info.Size()))
+			withSiteWriteAccess(t, func() error {
+				if err := os.WriteFile(path, []byte(edit), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
+					t.Fatal(err)
+				}
+				return nil
+			})
+			var res RemediationResult
+			if name == ".htaccess" {
+				res = h.operator(nil).ApplyFix(t.Context(), "htaccess_injection", "", "", path)
+			} else {
+				res = h.operator(nil).FixDisplayErrorsOn(path, fixPerfAllowedRoots)
+			}
+			if res.Success || res.Error == "" {
+				t.Errorf("want a refusal, got %+v", res)
+			}
+			if got, err := os.ReadFile(path); err != nil || string(got) != edit {
+				t.Errorf("concurrent edit lost: %q, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestSitePermissionsChangedDuringFix(t *testing.T) {
+	for _, before := range []bool{true, false} {
+		t.Run(map[bool]string{true: "before", false: "after"}[before], func(t *testing.T) {
+			h := newSiteActionHost(t)
+			path := h.plant(t, h.p("var/www/c"), "x.php")
+			want := os.FileMode(0o666)
+			if before {
+				want = 0o600
+				withSiteWriteAccess(t, func() error {
+					if err := os.Chmod(path, want); err != nil {
+						t.Fatal(err)
+					}
+					return nil
+				})
+			} else {
+				withChmodFunc(t, func(f *os.File, mode os.FileMode) error {
+					if err := f.Chmod(mode); err != nil {
+						return err
+					}
+					return f.Chmod(want)
+				})
+			}
+			res := h.operator(nil).ApplyFix(t.Context(), "world_writable_php", "", "", path)
+			if res.Success || res.Error == "" || res.Refused != before {
+				t.Errorf("changed permissions: %+v", res)
+			}
+			if info, err := os.Stat(path); err != nil || info.Mode().Perm() != want {
+				t.Errorf("want mode %o, got %v, %v", want, info, err)
+			}
+		})
+	}
+}
+
+func TestSiteQuarantineReportsRecreatedName(t *testing.T) {
+	h := newSiteActionHost(t)
+	path := h.plant(t, h.p("var/www/c"), "x.php")
+	prev := quarantineBeforeSourceSync
+	t.Cleanup(func() { quarantineBeforeSourceSync = prev })
+	quarantineBeforeSourceSync = func(string) error {
+		return os.WriteFile(path, []byte("new file"), 0o600)
+	}
+	res := h.operator(nil).ApplyFix(t.Context(), "webshell", "", "", path)
+	if res.Success || !strings.Contains(res.Error, "item quarantined") || len(h.quarantined(t)) != 2 {
+		t.Errorf("want a warning and retained copy, got %+v", res)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "new file" {
+		t.Errorf("new file: %q, %v", data, err)
+	}
+}
+
+func TestSiteDisplayErrorsKeepsLargeINI(t *testing.T) {
+	h := newSiteActionHost(t)
+	withPerfFixRoots(t, t.TempDir())
+	path := h.plant(t, h.p("var/www/c"), ".user.ini")
+	prefix := ";" + strings.Repeat("x", htaccessMaxFileBytes) + "\n"
+	if err := os.WriteFile(path, []byte(prefix+"display_errors = On\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res := h.operator(nil).FixDisplayErrorsOn(path, fixPerfAllowedRoots)
+	if !res.Success {
+		t.Fatalf("fix: %+v", res)
+	}
+	if data, err := os.ReadFile(path); err != nil || !strings.HasPrefix(string(data), prefix) || !strings.HasSuffix(string(data), "display_errors = Off\n") {
+		t.Errorf("unexpected INI after fix, size %d, %v", len(data), err)
+	}
+}
+
+func TestSiteConfigReportsEditDuringSync(t *testing.T) {
+	h := newSiteActionHost(t)
+	path := h.plant(t, h.p("var/www/c"), ".htaccess")
+	prev := syncCleanParent
+	t.Cleanup(func() { syncCleanParent = prev })
+	syncCleanParent = func(dir *safepath.Dir) error {
+		if err := os.WriteFile(path, []byte(siteHtaccessBody), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return prev(dir)
+	}
+	res := h.operator(nil).ApplyFix(t.Context(), "htaccess_injection", "", "", path)
+	if res.Success || !strings.Contains(res.Error, "replacement installed") || len(h.quarantined(t)) != 2 {
+		t.Errorf("want an error and retained backup, got %+v", res)
+	}
+	assertPlanted(t, path)
 }

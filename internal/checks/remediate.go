@@ -242,7 +242,7 @@ func (s SiteTarget) fixPermissions(path, checkType string) (RemediationResult, o
 	if pin.readOnly() {
 		return siteReadOnly, 0
 	}
-	if err := pin.stillAt(path, target.Info); err != nil {
+	if err := target.checkInPlaceWrite(oldMode); err != nil {
 		return RemediationResult{Refused: true, Error: fmt.Sprintf("%v. Nothing was changed", err)}, 0
 	}
 
@@ -258,7 +258,7 @@ func (s SiteTarget) fixPermissions(path, checkType string) (RemediationResult, o
 		}
 		return RemediationResult{Error: fmt.Sprintf("chmod failed: %v", err)}, 0
 	}
-	if err := pin.stillAt(path, target.Info); err != nil {
+	if err := target.checkInPlaceWrite(0o644); err != nil {
 		return RemediationResult{Error: fmt.Sprintf("changed the checked file from %o to 644, but %v. Check the file at that path", oldMode, err)}, oldMode
 	}
 
@@ -434,6 +434,9 @@ func (s SiteTarget) fixHtaccess(path string) (result RemediationResult) {
 	audit.rec.Reason = meta.Reason
 	if err := storeQuarantineBackup(backupPath, data, meta, 0600); err != nil {
 		return RemediationResult{Error: fmt.Sprintf("cannot create durable backup: %v", err)}
+	}
+	if pin != nil {
+		target.original = data
 	}
 	if err := audit.replace(target, cleaned, backupPath); err != nil {
 		return RemediationResult{Error: fmt.Sprintf("write failed; backup retained at %s: %v", backupPath, err)}

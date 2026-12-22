@@ -35,6 +35,8 @@ On hosts without a panel, you can act on a file in a site that CSM found in the 
 
 Records of older items and of PHP files cleaned with `csm clean` do not name the site. To restore one of those, first list the site in `account_roots`.
 
+In sites known only from the web server settings, CSM checks for hard links before and after changing permissions or emptying an error log. If the file already has another name, CSM refuses the fix. If CSM detects a new link or a permission change during the fix, it reports what changed.
+
 CSM adds no automatic action because it found a site. Automatic `.htaccess` cleaning, permission fixes and WP-Cron fixes still leave files there alone.
 
 ### Write grant for a found site
@@ -55,11 +57,14 @@ CSM looks up the site again for each action. This includes fixes on the Performa
 
 CSM refuses a fix or restore if it would have to change the recorded path, for example by removing a `..` component. In this case the item stays in quarantine.
 
+If CSM detects a concurrent edit while fixing a configuration file, the finding stays open. Check the current file before retrying. If another file appears at the original location during quarantine, CSM keeps the quarantine copy and leaves the finding open.
+
 If the site changes during a fix, quarantine or restore, CSM reports the problem. If the final site check fails during a directory restore, CSM tries to return the directory to quarantine. Check the original location and any recovery copy named in the message before retrying.
 
 | The message says | What to do |
 |------------------|------------|
 | No write access to this site | Add the write grant above and restart the service |
+| The file must have a single hard link | Check linked releases and backups. Give the live site a separate copy before retrying |
 | The site directory was replaced, moved or changed owner | Find out who changed it. If the directory is right, list it in `account_roots` |
 | The path was recorded for one site and is now in another | Scan again. Restart CSM first if you added or moved a site, so that real-time monitoring knows it. To restore, list the site in `account_roots` |
 | Discovery no longer finds a site | Check the web server configuration, or list the directory in `account_roots` |

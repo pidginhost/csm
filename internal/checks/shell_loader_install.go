@@ -65,6 +65,9 @@ func (c *pinnedReplacement) installIn(root *safepath.Dir) error {
 		return err
 	}
 
+	if t.pin != nil {
+		cleanAfterTempCreated(filepath.Join(c.root, name, staged))
+	}
 	if err = t.pin.inPlace(t.Path); err != nil {
 		return err
 	}
@@ -96,7 +99,7 @@ func (c *pinnedReplacement) installIn(root *safepath.Dir) error {
 	displaced = true
 	// Rename updates ctime. Compare the captured inode, attributes and
 	// bytes to the backed-up version, including same-size rewrites.
-	matched := loaderSnapshotMatches(stage, staged, t.Info, c.original)
+	matched := c.snapshotMatches(stage, staged, t.Info, c.original)
 	locationErr := t.pin.stillAt(t.Path, prepared)
 	if matched && locationErr == nil {
 		t.installed, t.replacementInfo = true, prepared
@@ -108,6 +111,9 @@ func (c *pinnedReplacement) installIn(root *safepath.Dir) error {
 		}
 		if err = stage.Sync(); err != nil {
 			return err
+		}
+		if t.pin != nil && !c.snapshotMatches(t.Dir, t.Name, prepared, c.cleaned) {
+			return errors.New("replacement installed, but the file changed during the fix. Check the file at that path")
 		}
 		if err = t.pin.stillAt(t.Path, prepared); err != nil {
 			return fmt.Errorf("replacement installed, but %v. Check the file at that path", err)
@@ -156,9 +162,9 @@ func (c *pinnedReplacement) stageReplacement(stage *safepath.Dir, name string) (
 	return info, tmp.Close()
 }
 
-// Both names are private. Compare the full content and version on either
-// side of the read since another process may still hold a writable fd.
-func loaderSnapshotMatches(stage *safepath.Dir, name string, expected os.FileInfo, content []byte) bool {
+// Compare the version on either side of the read since another process
+// may still hold a writable descriptor, even for the captured entry.
+func (c *pinnedReplacement) snapshotMatches(stage *safepath.Dir, name string, expected os.FileInfo, content []byte) bool {
 	before, err := stage.Stat(name)
 	if err != nil || !sameCleanFileState(before, expected) {
 		return false
@@ -168,9 +174,22 @@ func loaderSnapshotMatches(stage *safepath.Dir, name string, expected os.FileInf
 		return false
 	}
 	defer file.Close()
-	data, ok, err := readHtaccessFileBounded(file)
-	if err != nil || !ok || !bytes.Equal(data, content) {
-		return false
+	if c.target.pin != nil {
+		// The installed name is visible during the final verification.
+		opened, statErr := file.Stat()
+		if statErr != nil || !sameCleanFileState(opened, before) {
+			return false
+		}
+		// INI files have a different read limit. Compare exactly the
+		// bytes already admitted by the caller.
+		if before.Size() != int64(len(content)) || len(content) != 0 && requireScannedHead(file, content) != nil {
+			return false
+		}
+	} else {
+		data, ok, readErr := readHtaccessFileBounded(file)
+		if readErr != nil || !ok || !bytes.Equal(data, content) {
+			return false
+		}
 	}
 	after, err := file.Stat()
 	return err == nil && sameCleanFileState(before, after) && fileResponseIdentity(before) == fileResponseIdentity(after)
@@ -185,7 +204,7 @@ func (c *pinnedReplacement) restoreConcurrentEdit(stage *safepath.Dir, staged, r
 	}
 	restore := staged
 	live, err := stage.Stat("live")
-	if !os.IsNotExist(err) && (err != nil || !loaderSnapshotMatches(stage, "live", prepared, c.cleaned)) {
+	if !os.IsNotExist(err) && (err != nil || !c.snapshotMatches(stage, "live", prepared, c.cleaned)) {
 		restore = "live"
 	}
 	if err := stage.RenameTo(restore, t.Dir, t.Name); err != nil {

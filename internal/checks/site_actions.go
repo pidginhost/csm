@@ -335,19 +335,42 @@ func (p *sitePin) inPlace(path string) error {
 	return nil
 }
 
-// stillAt reports an error once the file at path is not the opened one. A
-// permission fix changes the opened file, wherever its owner moved it.
+// stillAt checks the location of an installed replacement.
 func (p *sitePin) stillAt(path string, opened os.FileInfo) error {
 	if p == nil {
 		return nil
 	}
-	if err := p.inPlace(path); err != nil {
-		return err
-	}
-	if now, err := p.parent.Stat(filepath.Base(path)); err == nil && os.SameFile(now, opened) {
+	_, err := p.currentFile(path, opened)
+	return err
+}
+
+// Chmod and truncate affect every name for the same file. Check the link
+// count at the same time as the name, before and after the change.
+func (t *cleanTarget) checkInPlaceWrite(mode os.FileMode) error {
+	if t.pin == nil {
 		return nil
 	}
-	return fmt.Errorf("the file at %s is another one or gone", EscapeSiteText(path))
+	now, err := t.pin.currentFile(t.Path, t.Info)
+	if err != nil {
+		return err
+	}
+	if st, ok := now.Sys().(*syscall.Stat_t); !ok || st.Nlink != 1 {
+		return refuseFileResponse(fmt.Errorf("the file at %s must have a single hard link", EscapeSiteText(t.Path)))
+	}
+	if now.Mode().Perm() != mode {
+		return refuseFileResponse(fmt.Errorf("permissions on %s changed to %o", EscapeSiteText(t.Path), now.Mode().Perm()))
+	}
+	return nil
+}
+
+func (p *sitePin) currentFile(path string, opened os.FileInfo) (os.FileInfo, error) {
+	if err := p.inPlace(path); err != nil {
+		return nil, err
+	}
+	if now, err := p.parent.Stat(filepath.Base(path)); err == nil && os.SameFile(now, opened) {
+		return now, nil
+	}
+	return nil, fmt.Errorf("the file at %s is another one or gone", EscapeSiteText(path))
 }
 
 // move is quarantineTargetFn from the pinned directory, while path still leads
@@ -373,6 +396,11 @@ func (p *sitePin) moveScanned(path, qPath string, info os.FileInfo, data, scanne
 	}
 	if changed := p.inPlace(path); changed != nil {
 		return fmt.Errorf("item quarantined at %s, but %v. Check the original path", EscapeSiteText(qPath), changed)
+	}
+	// A successful fix clears the finding. Keep it open if the original
+	// name was filled again, including during the final directory sync.
+	if _, statErr := p.parent.Stat(filepath.Base(path)); !errors.Is(statErr, os.ErrNotExist) {
+		return fmt.Errorf("item quarantined at %s, but cannot confirm removal of %s. Check the original path", EscapeSiteText(qPath), EscapeSiteText(path))
 	}
 	return err
 }
