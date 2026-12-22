@@ -5,6 +5,7 @@ package platform
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 type OSFamily string
@@ -691,18 +693,26 @@ func anyWebServerRunning(running map[string]bool) bool {
 	return false
 }
 
+// unitProbeTimeout bounds one web server unit probe. var for tests.
+var unitProbeTimeout = 2 * time.Second
+
 // webServerUnitStates asks systemd about each web server unit. running keeps
 // the exit-code answer primary selection has always used. The state reads
 // the printed state name: active or reloading with exit 0 is active,
 // inactive or failed with exit 3 is just that, and exit 4 (no such unit) is
 // inactive whatever it prints. A unit still starting or stopping, any other
-// answer, or a probe that cannot run is unknown, so a server caught
-// mid-start is a gap, never a stopped server.
+// answer, or a probe that cannot run or times out is unknown, so a server
+// caught mid-start is a gap, never a stopped server.
 func webServerUnitStates() (map[string]ServiceState, map[string]bool) {
 	states, running := map[string]ServiceState{}, map[string]bool{}
 	for _, unit := range []string{"nginx", "apache2", "httpd", "litespeed", "lshttpd", "lsws"} {
+		ctx, cancel := context.WithTimeout(context.Background(), unitProbeTimeout)
 		// #nosec G204 -- systemctl hardcoded; unit iterates a literal slice.
-		out, err := exec.Command("systemctl", "is-active", unit).Output()
+		cmd := exec.CommandContext(ctx, "systemctl", "is-active", unit)
+		// A child holding the pipe open must not outlast the kill.
+		cmd.WaitDelay = time.Second
+		out, err := cmd.Output()
+		cancel()
 		answer := strings.TrimSpace(string(out))
 		var exit *exec.ExitError
 		switch {

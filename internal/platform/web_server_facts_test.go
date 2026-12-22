@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fakeSystemctl puts a systemctl on PATH that answers is-active for each
@@ -90,6 +91,26 @@ func TestDetectWebServerServiceStates(t *testing.T) {
 				t.Fatalf("states apache=%v nginx=%v, want apache=%v nginx=%v", i.ApacheState, i.NginxState, tc.apache, tc.nginx)
 			}
 		})
+	}
+}
+
+// A service manager that does not answer must not hold up detection, and
+// proves nothing about the server.
+func TestDetectWebServerBoundsHungProbe(t *testing.T) {
+	prev := unitProbeTimeout
+	unitProbeTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { unitProbeTimeout = prev })
+	dir := t.TempDir()
+	writeExecutable(t, filepath.Join(dir, "systemctl"), "#!/bin/sh\n/bin/sleep 30\n")
+	t.Setenv("PATH", dir)
+	start := time.Now()
+	var i Info
+	detectWebServer(&i)
+	if took := time.Since(start); took > 15*time.Second {
+		t.Fatalf("detection took %s", took)
+	}
+	if i.ApacheState != ServiceUnknown || i.NginxState != ServiceUnknown {
+		t.Fatalf("states apache=%v nginx=%v, want unknown when the probe times out", i.ApacheState, i.NginxState)
 	}
 }
 
