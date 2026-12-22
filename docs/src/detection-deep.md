@@ -845,12 +845,21 @@ CSM never quarantines these files on its own. Review each one first.
 
 | Check | Description |
 |-------|-------------|
-| `rpm_integrity` | System binary verification via rpm -V |
+| `rpm_integrity` | Changed programs and libraries, and added setuid or setgid bits, in system packages. See [System packages](#system-packages). |
 | `open_basedir` | open_basedir restriction validation |
 | `php_config_changes` | Security-weakening `.user.ini` and `php.ini` files under account web roots |
 | `java_runtime_exposure` | Running Java runtimes exposed to a known JVM vulnerability. See [Java runtimes](#java-runtimes). |
 
-A package integrity re-check keeps the finding while the package verifier still reports a modification for the flagged file. Changing the file's executable mode or removing the file does not by itself resolve that finding.
+### System packages
+
+`rpm_integrity` verifies the installed packages that handle login, privilege changes, init, cron, the shell and crypto, plus the C library and core utilities. Packages that are not installed are skipped. It reports:
+
+- A program or shared library that no longer matches its package.
+- A setuid or setgid bit on a packaged file that the package does not ship. A bit added with `dpkg-statoverride` is reported too.
+
+CSM keeps earlier findings if it cannot identify the package system, read the package inventory or checksums, or inspect a changed file. A partial report can add findings but cannot clear earlier ones. Missing documentation alone does not make the scan incomplete.
+
+A re-check can resolve a finding only if the package still lists the flagged file. On Debian and Ubuntu, a changed program or library also needs a recorded checksum. Changing its executable mode or removing the file does not by itself resolve a reported change. Removing an added setuid or setgid bit resolves that finding.
 
 ### Java runtimes
 

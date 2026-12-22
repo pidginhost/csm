@@ -129,9 +129,9 @@ func buildFindingVerifiers() map[string]func(VerifyInput) VerifyResult {
 		"uid0_account")
 	register(func(in VerifyInput) VerifyResult { return verifySuidCleared(in.Path) },
 		"suid_binary")
-	register(func(in VerifyInput) VerifyResult { return verifyRPMIntegrity(in.Message) },
+	register(func(in VerifyInput) VerifyResult { return rpmTools.recheck(in.Message) },
 		"rpm_integrity")
-	register(func(in VerifyInput) VerifyResult { return verifyDpkgIntegrity(in.Message) },
+	register(func(in VerifyInput) VerifyResult { return debianTools.recheck(in.Message) },
 		"dpkg_integrity")
 	register(func(in VerifyInput) VerifyResult { return verifyDBOptionsInjection(in.Message, in.Details) },
 		"db_options_injection")

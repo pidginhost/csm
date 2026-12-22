@@ -152,6 +152,10 @@ func (m *mockCmd) Run(name string, args ...string) ([]byte, error) {
 // `mockCmd{run: ...}` and have it work for both Run() and RunContext()
 // callers (e.g., audit functions that route through auditRunCmd).
 func (m *mockCmd) RunContext(parent context.Context, name string, args ...string) ([]byte, error) {
+	// Tests name the package tool itself, not the wrapper that sets its locale.
+	if len(args) > 1 && name == "env" && args[0] == "LC_ALL=C" {
+		name, args = args[1], args[2:]
+	}
 	if m.runContext != nil {
 		return m.runContext(parent, name, args...)
 	}
@@ -166,6 +170,9 @@ func (m *mockCmd) RunContext(parent context.Context, name string, args ...string
 // `runContextStdout` explicitly; otherwise the existing mock continues to
 // answer both call sites identically.
 func (m *mockCmd) RunContextStdout(parent context.Context, name string, args ...string) ([]byte, error) {
+	if len(args) > 1 && name == "env" && args[0] == "LC_ALL=C" {
+		name, args = args[1], args[2:]
+	}
 	if m.runContextStdout != nil {
 		return m.runContextStdout(parent, name, args...)
 	}

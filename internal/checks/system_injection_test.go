@@ -52,16 +52,14 @@ func TestCheckKernelModulesMissingProc(t *testing.T) {
 	}
 }
 
-// Test internal checkRPMPackageIntegrity directly to bypass platform detection.
+// Test the package family directly to bypass platform detection.
 
 func TestCheckRPMPackageIntegrityClean(t *testing.T) {
-	withMockCmd(t, &mockCmd{
-		runAllowNonZero: func(name string, args ...string) ([]byte, error) {
-			return []byte(""), nil
-		},
+	withPackageVerifier(t, false, func(string, ...string) ([]byte, error) {
+		return []byte(""), nil
 	})
 
-	findings := checkRPMPackageIntegrity([]string{"openssh-server"})
+	findings := rpmTools.checkPackages(context.Background(), []string{"openssh-server"})
 	if len(findings) != 0 {
 		t.Errorf("clean should produce 0, got %d", len(findings))
 	}
@@ -69,13 +67,11 @@ func TestCheckRPMPackageIntegrityClean(t *testing.T) {
 
 func TestCheckRPMPackageIntegrityModified(t *testing.T) {
 	withExecutableFiles(t)
-	withMockCmd(t, &mockCmd{
-		runAllowNonZero: func(name string, args ...string) ([]byte, error) {
-			return []byte("S.5....T.  /usr/sbin/sshd\n"), nil
-		},
+	withPackageVerifier(t, false, func(string, ...string) ([]byte, error) {
+		return []byte("S.5....T.  /usr/sbin/sshd\n"), nil
 	})
 
-	findings := checkRPMPackageIntegrity([]string{"openssh-server"})
+	findings := rpmTools.checkPackages(context.Background(), []string{"openssh-server"})
 	if len(findings) == 0 {
 		t.Fatal("modified sshd should produce a finding")
 	}
@@ -86,19 +82,11 @@ func TestCheckRPMPackageIntegrityModified(t *testing.T) {
 
 func TestCheckDebianPackageIntegrityModified(t *testing.T) {
 	withExecutableFiles(t)
-	withMockCmd(t, &mockCmd{
-		lookPath: func(name string) (string, error) {
-			if name == "debsums" {
-				return "/usr/bin/debsums", nil
-			}
-			return "", os.ErrNotExist
-		},
-		runAllowNonZero: func(name string, args ...string) ([]byte, error) {
-			return []byte("/usr/sbin/sshd\n"), nil
-		},
+	withPackageVerifier(t, true, func(name string, _ ...string) ([]byte, error) {
+		return []byte("/usr/sbin/sshd\n"), nil
 	})
 
-	findings := checkDebianPackageIntegrity([]string{"openssh-server"})
+	findings := debianTools.checkPackages(context.Background(), []string{"openssh-server"})
 	if len(findings) == 0 {
 		t.Fatal("modified binary should produce a finding")
 	}

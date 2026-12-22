@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
-	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/platform"
 )
 
 // execStatFileInfo presents a regular, executable file so looksExecutableOrLibrary
@@ -33,39 +33,33 @@ func withExecutableFiles(t *testing.T) {
 	}})
 }
 
-// --- checkRPMPackageIntegrity ------------------------------------------
+// --- rpm family ------------------------------------------
 
 func TestCheckRPMPackageIntegrityEmptyOutputNoFindings(t *testing.T) {
-	withMockCmd(t, &mockCmd{
-		runAllowNonZero: func(string, ...string) ([]byte, error) {
-			return []byte(""), nil
-		},
+	withPackageVerifier(t, false, func(string, ...string) ([]byte, error) {
+		return []byte(""), nil
 	})
-	if got := checkRPMPackageIntegrity([]string{"openssh-server"}); got != nil {
+	if got := rpmTools.checkPackages(context.Background(), []string{"openssh-server"}); got != nil {
 		t.Errorf("empty rpm -V output should yield no findings, got %d", len(got))
 	}
 }
 
 func TestCheckRPMPackageIntegrityCommandFailureSkips(t *testing.T) {
-	withMockCmd(t, &mockCmd{
-		runAllowNonZero: func(string, ...string) ([]byte, error) {
-			return nil, errors.New("rpm not installed")
-		},
+	withPackageVerifier(t, false, func(string, ...string) ([]byte, error) {
+		return nil, errors.New("rpm not installed")
 	})
-	if got := checkRPMPackageIntegrity([]string{"openssh-server"}); got != nil {
+	if got := rpmTools.checkPackages(context.Background(), []string{"openssh-server"}); got != nil {
 		t.Errorf("command failure should yield no findings, got %d", len(got))
 	}
 }
 
 func TestCheckRPMPackageIntegrityModifiedBinaryEmitsCritical(t *testing.T) {
 	withExecutableFiles(t)
-	withMockCmd(t, &mockCmd{
-		runAllowNonZero: func(string, ...string) ([]byte, error) {
-			// rpm -V output: "S.5......" flags + "/usr/bin/passwd"
-			return []byte("S.5......  /usr/bin/passwd\n"), nil
-		},
+	withPackageVerifier(t, false, func(string, ...string) ([]byte, error) {
+		// rpm -V output: "S.5......" flags + "/usr/bin/passwd"
+		return []byte("S.5......  /usr/bin/passwd\n"), nil
 	})
-	got := checkRPMPackageIntegrity([]string{"shadow-utils"})
+	got := rpmTools.checkPackages(context.Background(), []string{"shadow-utils"})
 	if len(got) != 1 {
 		t.Fatalf("expected 1 critical finding, got %d", len(got))
 	}
@@ -78,14 +72,12 @@ func TestCheckRPMPackageIntegrityModifiedBinaryEmitsCritical(t *testing.T) {
 }
 
 func TestCheckRPMPackageIntegritySkipsConfigFiles(t *testing.T) {
-	withMockCmd(t, &mockCmd{
-		runAllowNonZero: func(string, ...string) ([]byte, error) {
-			// "S.5...... c /etc/sshd/sshd_config" — the " c " marker tags it as a
-			// config file, which must be skipped per the verifier's design.
-			return []byte("S.5......  c /etc/sshd/sshd_config\n"), nil
-		},
+	withPackageVerifier(t, false, func(string, ...string) ([]byte, error) {
+		// "S.5...... c /etc/sshd/sshd_config" — the " c " marker tags it as a
+		// config file, which must be skipped per the verifier's design.
+		return []byte("S.5......  c /etc/sshd/sshd_config\n"), nil
 	})
-	if got := checkRPMPackageIntegrity([]string{"openssh-server"}); got != nil {
+	if got := rpmTools.checkPackages(context.Background(), []string{"openssh-server"}); got != nil {
 		t.Errorf("config file should be skipped, got %d findings", len(got))
 	}
 }
@@ -94,12 +86,10 @@ func TestCheckRPMPackageIntegritySkipsNonExecutableFiles(t *testing.T) {
 	// A non-executable, non-ELF packaged file (e.g. package-manager state) is
 	// not reported even when its checksum changed.
 	withMockOS(t, &mockOS{stat: func(string) (os.FileInfo, error) { return fakeFileInfo{}, nil }})
-	withMockCmd(t, &mockCmd{
-		runAllowNonZero: func(string, ...string) ([]byte, error) {
-			return []byte("S.5......  /var/lib/something\n"), nil
-		},
+	withPackageVerifier(t, false, func(string, ...string) ([]byte, error) {
+		return []byte("S.5......  /var/lib/something\n"), nil
 	})
-	if got := checkRPMPackageIntegrity([]string{"openssh-server"}); got != nil {
+	if got := rpmTools.checkPackages(context.Background(), []string{"openssh-server"}); got != nil {
 		t.Errorf("non-executable file should be skipped, got %d findings", len(got))
 	}
 }
@@ -108,12 +98,10 @@ func TestCheckRPMPackageIntegritySkipsNonExecutableFiles(t *testing.T) {
 // reported -- this is the path-allowlist bypass the fix closes.
 func TestCheckRPMPackageIntegrityReportsLibraryOutsideBinDirs(t *testing.T) {
 	withExecutableFiles(t)
-	withMockCmd(t, &mockCmd{
-		runAllowNonZero: func(string, ...string) ([]byte, error) {
-			return []byte("S.5......  /usr/lib64/libcrypto.so.3\n"), nil
-		},
+	withPackageVerifier(t, false, func(string, ...string) ([]byte, error) {
+		return []byte("S.5......  /usr/lib64/libcrypto.so.3\n"), nil
 	})
-	got := checkRPMPackageIntegrity([]string{"openssl-libs"})
+	got := rpmTools.checkPackages(context.Background(), []string{"openssl-libs"})
 	if len(got) != 1 || !strings.Contains(got[0].Message, "/usr/lib64/libcrypto.so.3") {
 		t.Fatalf("tampered library outside bin dirs must be reported, got %+v", got)
 	}
@@ -124,39 +112,29 @@ func TestCheckRPMPackageIntegrityReportsNonExecutableELFLibrary(t *testing.T) {
 	if err := os.WriteFile(lib, []byte("\x7fELF\x02\x01\x01"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	withMockCmd(t, &mockCmd{
-		runAllowNonZero: func(string, ...string) ([]byte, error) {
-			return []byte("S.5......  " + lib + "\n"), nil
-		},
+	withPackageVerifier(t, false, func(string, ...string) ([]byte, error) {
+		return []byte("S.5......  " + lib + "\n"), nil
 	})
-	got := checkRPMPackageIntegrity([]string{"openssl-libs"})
+	got := rpmTools.checkPackages(context.Background(), []string{"openssl-libs"})
 	if len(got) != 1 || !strings.Contains(got[0].Message, lib) {
 		t.Fatalf("tampered 0644 ELF library must be reported, got %+v", got)
 	}
 }
 
-// --- checkDebianPackageIntegrity --------------------------------------
+// --- Debian family --------------------------------------
 
 func TestCheckDebianPackageIntegrityPrefersDebsumsWhenAvailable(t *testing.T) {
 	debsumsCalled, dpkgCalled := false, false
-	withMockCmd(t, &mockCmd{
-		lookPath: func(name string) (string, error) {
-			if name == "debsums" {
-				return "/usr/bin/debsums", nil
-			}
-			return "", errors.New("not found")
-		},
-		runAllowNonZero: func(name string, args ...string) ([]byte, error) {
-			switch name {
-			case "debsums":
-				debsumsCalled = true
-			case "dpkg":
-				dpkgCalled = true
-			}
-			return []byte(""), nil
-		},
+	withPackageVerifier(t, true, func(name string, _ ...string) ([]byte, error) {
+		switch name {
+		case "debsums":
+			debsumsCalled = true
+		case "dpkg":
+			dpkgCalled = true
+		}
+		return []byte(""), nil
 	})
-	_ = checkDebianPackageIntegrity([]string{"sudo"})
+	_ = debianTools.checkPackages(context.Background(), []string{"sudo"})
 	if !debsumsCalled {
 		t.Error("debsums should have been called when present")
 	}
@@ -167,33 +145,26 @@ func TestCheckDebianPackageIntegrityPrefersDebsumsWhenAvailable(t *testing.T) {
 
 func TestCheckDebianPackageIntegrityFallsBackToDpkgVerify(t *testing.T) {
 	dpkgCalled := false
-	withMockCmd(t, &mockCmd{
-		lookPath: func(string) (string, error) {
-			return "", errors.New("debsums not installed")
-		},
-		runAllowNonZero: func(name string, args ...string) ([]byte, error) {
-			if name == "dpkg" {
-				dpkgCalled = true
-			}
-			return []byte(""), nil
-		},
+	withPackageVerifier(t, false, func(name string, _ ...string) ([]byte, error) {
+		if name == "dpkg" {
+			dpkgCalled = true
+		}
+		return []byte(""), nil
 	})
-	_ = checkDebianPackageIntegrity([]string{"sudo"})
+	_ = debianTools.checkPackages(context.Background(), []string{"sudo"})
 	if !dpkgCalled {
 		t.Error("dpkg should have been called when debsums is missing")
 	}
 }
 
-// --- checkDpkgVerify ---------------------------------------------------
+// --- dpkg --verify ---------------------------------------------------
 
 func TestCheckDpkgVerifyParsesMd5MismatchFlag(t *testing.T) {
 	withExecutableFiles(t)
-	withMockCmd(t, &mockCmd{
-		runAllowNonZero: func(string, ...string) ([]byte, error) {
-			return []byte("??5??????   /usr/bin/passwd\n"), nil
-		},
+	withPackageVerifier(t, false, func(string, ...string) ([]byte, error) {
+		return []byte("??5??????   /usr/bin/passwd\n"), nil
 	})
-	got := checkDpkgVerify([]string{"passwd"})
+	got := debianTools.checkPackages(context.Background(), []string{"passwd"})
 	if len(got) != 1 {
 		t.Fatalf("expected 1 finding, got %d", len(got))
 	}
@@ -203,25 +174,21 @@ func TestCheckDpkgVerifyParsesMd5MismatchFlag(t *testing.T) {
 }
 
 func TestCheckDpkgVerifySkipsConfigFiles(t *testing.T) {
-	withMockCmd(t, &mockCmd{
-		runAllowNonZero: func(string, ...string) ([]byte, error) {
-			// " c " marker tags this as a config file → skipped.
-			return []byte("??5??????  c /etc/passwd\n"), nil
-		},
+	withPackageVerifier(t, false, func(string, ...string) ([]byte, error) {
+		// " c " marker tags this as a config file → skipped.
+		return []byte("??5??????  c /etc/passwd\n"), nil
 	})
-	if got := checkDpkgVerify([]string{"passwd"}); got != nil {
+	if got := debianTools.checkPackages(context.Background(), []string{"passwd"}); got != nil {
 		t.Errorf("config file should be skipped, got %d findings", len(got))
 	}
 }
 
 func TestCheckDpkgVerifySkipsLinesWithoutSor5Flag(t *testing.T) {
-	withMockCmd(t, &mockCmd{
-		runAllowNonZero: func(string, ...string) ([]byte, error) {
-			// Only a 'T' (mtime) flag — not interesting per the design.
-			return []byte("?T???????   /usr/bin/passwd\n"), nil
-		},
+	withPackageVerifier(t, false, func(string, ...string) ([]byte, error) {
+		// Only a 'T' (mtime) flag — not interesting per the design.
+		return []byte("?T???????   /usr/bin/passwd\n"), nil
 	})
-	if got := checkDpkgVerify([]string{"passwd"}); got != nil {
+	if got := debianTools.checkPackages(context.Background(), []string{"passwd"}); got != nil {
 		t.Errorf("non-S/5 flag lines should be skipped, got %d findings", len(got))
 	}
 }
@@ -229,12 +196,10 @@ func TestCheckDpkgVerifySkipsLinesWithoutSor5Flag(t *testing.T) {
 func TestCheckDpkgVerifySkipsNonExecutableFiles(t *testing.T) {
 	// Package-manager metadata (not executable) is not reported.
 	withMockOS(t, &mockOS{stat: func(string) (os.FileInfo, error) { return fakeFileInfo{}, nil }})
-	withMockCmd(t, &mockCmd{
-		runAllowNonZero: func(string, ...string) ([]byte, error) {
-			return []byte("??5??????   /var/lib/dpkg/info/x.list\n"), nil
-		},
+	withPackageVerifier(t, false, func(string, ...string) ([]byte, error) {
+		return []byte("??5??????   /var/lib/dpkg/info/x.list\n"), nil
 	})
-	if got := checkDpkgVerify([]string{"sudo"}); got != nil {
+	if got := debianTools.checkPackages(context.Background(), []string{"sudo"}); got != nil {
 		t.Errorf("non-executable file should be skipped, got %d findings", len(got))
 	}
 }
@@ -244,12 +209,10 @@ func TestCheckDpkgVerifyReportsNonExecutableELFLibrary(t *testing.T) {
 	if err := os.WriteFile(lib, []byte("\x7fELF\x02\x01\x01"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	withMockCmd(t, &mockCmd{
-		runAllowNonZero: func(string, ...string) ([]byte, error) {
-			return []byte("??5??????   " + lib + "\n"), nil
-		},
+	withPackageVerifier(t, false, func(string, ...string) ([]byte, error) {
+		return []byte("??5??????   " + lib + "\n"), nil
 	})
-	got := checkDpkgVerify([]string{"libssl3"})
+	got := debianTools.checkPackages(context.Background(), []string{"libssl3"})
 	if len(got) != 1 || !strings.Contains(got[0].Message, lib) {
 		t.Fatalf("tampered 0644 ELF library must be reported, got %+v", got)
 	}
@@ -258,10 +221,9 @@ func TestCheckDpkgVerifyReportsNonExecutableELFLibrary(t *testing.T) {
 // --- CheckRPMIntegrity dispatcher --------------------------------------
 
 func TestCheckRPMIntegrityNonLinuxFamilyReturnsNil(t *testing.T) {
-	// platform.Detect on macOS/dev return OSFamily that's neither RHEL nor
-	// Debian — function should fall through to the nil return.
-	got := CheckRPMIntegrity(context.Background(), &config.Config{}, nil)
-	if got != nil {
-		t.Errorf("non-Linux family should yield nil, got %d findings", len(got))
+	ctx, coverage := withIncompleteCheckCollector(context.Background())
+	got := checkPlatformPackages(ctx, platform.Info{OS: platform.OSUnknown})
+	if got != nil || !coverage.contains("rpm_integrity") {
+		t.Fatalf("unknown platform must preserve earlier findings, got %+v", got)
 	}
 }

@@ -47,10 +47,6 @@ func runCmd(name string, args ...string) ([]byte, error) {
 	return cmdExec.Run(name, args...)
 }
 
-func runCmdAllowNonZero(name string, args ...string) ([]byte, error) {
-	return cmdExec.RunAllowNonZero(name, args...)
-}
-
 func runCmdCombinedContext(parent context.Context, name string, args ...string) ([]byte, error) {
 	return cmdExec.RunContext(parent, name, args...)
 }
