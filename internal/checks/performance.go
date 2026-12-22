@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,6 +21,7 @@ import (
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/mysqlclient"
+	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/redisinfo"
 	"github.com/pidginhost/csm/internal/state"
 )
@@ -1078,9 +1081,9 @@ func scanErrorLogs(ctx context.Context, dir string, thresholdBytes int64, depth 
 	if depth < 0 {
 		return true
 	}
-	entries, err := readScanDir(dir)
+	entries, err := readWebScanDir(ctx, dir)
 	if err != nil {
-		return errors.Is(err, fs.ErrNotExist)
+		return false
 	}
 	complete, sawLog := true, false
 	for _, e := range entries {
@@ -1142,6 +1145,7 @@ func CheckErrorLogBloat(ctx context.Context, cfg *config.Config, scanState *stat
 	warnBytes := int64(cfg.Performance.ErrorLogWarnSizeMB) * 1024 * 1024
 	critBytes := int64(cfg.Performance.ErrorLogCriticalSizeMB) * 1024 * 1024
 
+	ctx = withWebScanSites(ctx, cfg)
 	roots, complete := validatedDocrootSet(ctx, cfg)
 	rootSet := make(map[string]struct{}, len(roots))
 	for _, root := range roots {
@@ -1152,10 +1156,20 @@ func CheckErrorLogBloat(ctx context.Context, cfg *config.Config, scanState *stat
 	for path := range previous {
 		scan.tracked[path] = true
 	}
+	// Commit observations per site. A replacement during the walk
+	// cannot establish that the previous site's logs disappeared.
+	scan.covered = make(map[string]bool)
 	for _, root := range roots {
-		if !scanErrorLogs(ctx, root.path, warnBytes, 3, rootSet, &scan) {
+		site := errorLogScan{tracked: scan.tracked}
+		if !scanErrorLogs(ctx, root.path, warnBytes, 3, rootSet, &site) {
 			complete = false
 		}
+		if !webScanSiteUnchanged(ctx, root.path) {
+			complete = false
+			continue
+		}
+		scan.logs = append(scan.logs, site.logs...)
+		maps.Copy(scan.covered, site.covered)
 	}
 	if !complete {
 		markCheckIncomplete(ctx, "perf_error_logs")
@@ -1325,6 +1339,20 @@ func parseMemoryLimit(s string) int {
 	return v * mult
 }
 
+// Plain hosts can serve tenant-controlled files without any explicit
+// account_roots. Avoid following links, blocking on FIFOs or reading an
+// unbounded file. Panel scans keep their existing configuration semantics.
+func readWPPerformanceFile(path string) ([]byte, error) {
+	if platform.Detect().Panel != platform.PanelNone {
+		return osFS.ReadFile(path)
+	}
+	data, truncated, err := readRegularFileHead(path, maxCMSConfigBytes)
+	if truncated {
+		return nil, errCMSConfigTooLarge
+	}
+	return data, err
+}
+
 // scanWPConfigs recursively searches dir (max depth) for wp-config.php files
 // and checks WP_MEMORY_LIMIT and co-located config files for issues.
 // It reports whether every directory below dir could be read.
@@ -1339,15 +1367,18 @@ func scanWPConfigs(ctx context.Context, scanRoot, dir, account string, cfg *conf
 		return true
 	}
 
-	entries, err := readScanDir(dir)
+	entries, err := readWebScanDir(ctx, dir)
 	if err != nil {
-		return os.IsNotExist(err)
+		return false
 	}
 
 	complete := true
 	scope := webRootCoverageScope(scanRoot)
 	site := siteName(account, dir)
 	for _, e := range entries {
+		if ctx.Err() != nil {
+			return false
+		}
 		name := e.Name()
 		fullPath := filepath.Join(dir, name)
 
@@ -1366,8 +1397,8 @@ func scanWPConfigs(ctx context.Context, scanRoot, dir, account string, cfg *conf
 		}
 
 		// --- WP_MEMORY_LIMIT ---
-		wpData, readErr := osFS.ReadFile(fullPath)
-		if readErr != nil && !os.IsNotExist(readErr) {
+		wpData, readErr := readWPPerformanceFile(fullPath)
+		if readErr != nil {
 			complete = false
 		}
 		if readErr == nil {
@@ -1393,9 +1424,9 @@ func scanWPConfigs(ctx context.Context, scanRoot, dir, account string, cfg *conf
 		wpDir := filepath.Dir(fullPath)
 		for _, cfgFile := range []string{".htaccess", "php.ini", ".user.ini"} {
 			cfgPath := filepath.Join(wpDir, cfgFile)
-			data, readErr2 := osFS.ReadFile(cfgPath)
+			data, readErr2 := readWPPerformanceFile(cfgPath)
 			if readErr2 != nil {
-				if !os.IsNotExist(readErr2) {
+				if !os.IsNotExist(readErr2) || slices.ContainsFunc(entries, func(e os.DirEntry) bool { return e.Name() == cfgFile }) {
 					complete = false
 				}
 				continue
@@ -1464,12 +1495,13 @@ func CheckWPConfig(ctx context.Context, cfg *config.Config, _ *state.Store) []al
 		return nil
 	}
 
+	ctx = withWebScanSites(ctx, cfg)
 	roots, complete := scanWebRoots(ctx, cfg)
 	nested := webRootPathSet(roots)
 	done := make(map[string]bool, len(roots))
 	var findings []alert.Finding
 	for _, root := range roots {
-		if scanWPConfigs(ctx, root.path, root.path, root.account, cfg, 2, nested, &findings) && ctx.Err() == nil {
+		if scanWPConfigs(ctx, root.path, root.path, root.account, cfg, 2, nested, &findings) && ctx.Err() == nil && webScanSiteUnchanged(ctx, root.path) {
 			done[root.path] = true
 		} else {
 			complete = false
@@ -1503,15 +1535,22 @@ func webRootCoverageScope(root string) string {
 func recordCompletedWebRoots(ctx context.Context, owner string, roots []docrootScanRoot, done map[string]bool) {
 	scopes := make(map[string]bool, len(done))
 	for path := range done {
-		proven := true
-		for _, other := range roots {
-			if !done[other.path] && isPathWithinOrEqual(other.path, path) {
-				proven = false
+		scopes[webRootCoverageScope(path)] = true
+	}
+	// Visit only ancestors of unfinished roots. Comparing every pair
+	// makes a complete pass quadratic on hosts with many sites.
+	unfinished := missingWebScanSites(ctx, webRootPaths(roots))
+	for _, root := range roots {
+		if !done[root.path] {
+			unfinished = append(unfinished, root.path)
+		}
+	}
+	for _, path := range unfinished {
+		for dir := filepath.Clean(path); ; dir = filepath.Dir(dir) {
+			delete(scopes, webRootCoverageScope(dir))
+			if filepath.Dir(dir) == dir {
 				break
 			}
-		}
-		if proven {
-			scopes[webRootCoverageScope(path)] = true
 		}
 	}
 	recordCompletedCoverageScopes(ctx, owner, scopes)
@@ -1519,6 +1558,11 @@ func recordCompletedWebRoots(ctx context.Context, owner string, roots []docrootS
 
 // webRootPathSet lets a walk skip a nested root, which its own walk visits.
 func webRootPathSet(roots []docrootScanRoot) map[string]struct{} {
+	// Each configured panel root has always had its own independent
+	// config and transient pass, including its original attribution.
+	if platform.Detect().Panel != platform.PanelNone {
+		return nil
+	}
 	set := make(map[string]struct{}, len(roots))
 	for _, root := range roots {
 		set[filepath.Clean(root.path)] = struct{}{}
@@ -1563,13 +1607,16 @@ func findWPTransients(ctx context.Context, scanRoot, dir string, warnBytes, crit
 		return true
 	}
 
-	entries, err := readScanDir(dir)
+	entries, err := readWebScanDir(ctx, dir)
 	if err != nil {
-		return os.IsNotExist(err)
+		return false
 	}
 
 	complete := true
 	for _, e := range entries {
+		if ctx.Err() != nil {
+			return false
+		}
 		name := e.Name()
 		fullPath := filepath.Join(dir, name)
 
@@ -1592,9 +1639,6 @@ func findWPTransients(ctx context.Context, scanRoot, dir string, warnBytes, crit
 			complete = false
 			continue
 		}
-		if info.dbName == "" || info.dbUser == "" {
-			continue
-		}
 
 		// Apply default table prefix when not set.
 		if info.tablePrefix == "" {
@@ -1603,6 +1647,7 @@ func findWPTransients(ctx context.Context, scanRoot, dir string, warnBytes, crit
 
 		// Security: validate identifiers before use in SQL.
 		if !safeIdentifier(info.dbName) || !safeIdentifier(info.dbUser) || !safeIdentifier(info.tablePrefix) {
+			complete = false
 			continue
 		}
 
@@ -1612,7 +1657,7 @@ func findWPTransients(ctx context.Context, scanRoot, dir string, warnBytes, crit
 			warnBytes,
 		)
 
-		rows, runErr := mysqlclient.PerAccountQuery(context.Background(), mysqlclient.Creds{
+		rows, runErr := mysqlclient.PerAccountQuery(ctx, mysqlclient.Creds{
 			User:     info.dbUser,
 			Password: info.dbPass,
 			Host:     info.dbHost,
@@ -1629,11 +1674,20 @@ func findWPTransients(ctx context.Context, scanRoot, dir string, warnBytes, crit
 		for _, line := range rows {
 			fields := strings.Fields(line)
 			if len(fields) < 2 {
+				complete = false
 				continue
 			}
-			optionName := fields[0]
-			sizeBytes, convErr := strconv.ParseInt(fields[1], 10, 64)
+			optionName, size := fields[0], fields[1]
+			// Plain sites may share a database name. Preserve the full
+			// option name, including spaces, when identifying the row.
+			if platform.Detect().Panel == platform.PanelNone {
+				if name, value, ok := strings.Cut(line, "\t"); ok {
+					optionName, size = name, value
+				}
+			}
+			sizeBytes, convErr := strconv.ParseInt(size, 10, 64)
 			if convErr != nil {
+				complete = false
 				continue
 			}
 
@@ -1647,11 +1701,17 @@ func findWPTransients(ctx context.Context, scanRoot, dir string, warnBytes, crit
 				continue
 			}
 
+			// Database and option names can repeat on different servers.
+			// Include the install so one site cannot replace another's row.
+			details := fmt.Sprintf("Size: %s", humanBytes(sizeBytes))
+			if platform.Detect().Panel == platform.PanelNone {
+				details += ", Site: " + dir
+			}
 			*findings = append(*findings, alert.Finding{
 				Severity:      sev,
 				Check:         "perf_wp_transients",
 				Message:       fmt.Sprintf("Bloated transient %s in %s", optionName, info.dbName),
-				Details:       fmt.Sprintf("Size: %s", humanBytes(sizeBytes)),
+				Details:       details,
 				CoverageScope: webRootCoverageScope(scanRoot),
 				Timestamp:     time.Now(),
 			})
@@ -1673,12 +1733,13 @@ func CheckWPTransientBloat(ctx context.Context, cfg *config.Config, _ *state.Sto
 	warnBytes := int64(cfg.Performance.WPTransientWarnMB) * 1024 * 1024
 	critBytes := int64(cfg.Performance.WPTransientCriticalMB) * 1024 * 1024
 
+	ctx = withWebScanSites(ctx, cfg)
 	roots, complete := scanWebRoots(ctx, cfg)
 	nested := webRootPathSet(roots)
 	done := make(map[string]bool, len(roots))
 	var findings []alert.Finding
 	for _, root := range roots {
-		if findWPTransients(ctx, root.path, root.path, warnBytes, critBytes, 2, nested, &findings) && ctx.Err() == nil {
+		if findWPTransients(ctx, root.path, root.path, warnBytes, critBytes, 2, nested, &findings) && ctx.Err() == nil && webScanSiteUnchanged(ctx, root.path) {
 			done[root.path] = true
 		} else {
 			complete = false
@@ -1740,9 +1801,9 @@ func scanWPCronCandidates(
 		}
 	}
 
-	entries, err := readScanDir(cleanDir)
+	entries, err := readWebScanDir(ctx, cleanDir)
 	if err != nil {
-		return errors.Is(err, fs.ErrNotExist)
+		return false
 	}
 	complete := true
 	for _, entry := range entries {
@@ -1772,11 +1833,9 @@ func scanWPCronCandidates(
 			continue
 		}
 
-		data, readErr := osFS.ReadFile(fullPath)
+		data, readErr := readWPPerformanceFile(fullPath)
 		if readErr != nil {
-			if !errors.Is(readErr, fs.ErrNotExist) {
-				complete = false
-			}
+			complete = false
 			continue
 		}
 		if wpCronHasActiveDisableDefine(data) {
@@ -1884,6 +1943,7 @@ func CheckWPCron(ctx context.Context, cfg *config.Config, scanState *state.Store
 		return nil
 	}
 
+	ctx = withWebScanSites(ctx, cfg)
 	roots, rootsComplete := validatedDocrootSet(ctx, cfg)
 	if !rootsComplete {
 		markCheckIncomplete(ctx, "perf_wp_cron")
@@ -1929,7 +1989,7 @@ func CheckWPCron(ctx context.Context, cfg *config.Config, scanState *state.Store
 			findings = append(findings, newWPCronFinding(candidate))
 		}
 		// A root proves its findings only when this run reported all of them.
-		if walked && lastPath == "" && selected == len(eligible) {
+		if walked && lastPath == "" && selected == len(eligible) && webScanSiteUnchanged(ctx, root.path) {
 			done[root.path] = true
 		}
 		if len(findings) == wpCronFindingLimit {
@@ -1948,6 +2008,11 @@ func CheckWPCron(ctx context.Context, cfg *config.Config, scanState *state.Store
 		storeWPCronCursor(scanState, nextCursor)
 	} else {
 		clearWPCronCursor(scanState)
+	}
+	// A cap or a resume inside a root leaves part of the current
+	// finding set unreported even when discovery was complete.
+	if len(done) != len(roots) {
+		markCheckIncomplete(ctx, "perf_wp_cron")
 	}
 	recordCompletedWebRoots(ctx, "perf_wp_cron", roots, done)
 	sort.Slice(findings, func(i, j int) bool { return findings[i].Details < findings[j].Details })

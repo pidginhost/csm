@@ -1,0 +1,493 @@
+//go:build linux
+
+package checks
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/mysqlclient"
+	"github.com/pidginhost/csm/internal/platform"
+	"github.com/pidginhost/csm/internal/state"
+	"github.com/pidginhost/csm/internal/yara"
+)
+
+func TestPlainSiteFixesIgnoreStalePanelMap(t *testing.T) {
+	h := newPlainSiteHost(t)
+	main := h.dir(t, "home/alice/public_html")
+	addon := h.dir(t, "home/alice/shop.example.test")
+	h.cfg.AccountRoots = []string{main}
+	h.conf(t, "etc/nginx/c.conf", "server {\n root @/home/alice/shop.example.test;\n}\n")
+	withMockOS(t, wpCronUserdataOverlay{OS: osFS, content: "shop.example.test: alice==root==addon==example.test==" + addon + "==192.0.2.10:80==192.0.2.10:443====0==ea-php82"})
+	if roots, _ := validatedDocrootSet(context.Background(), h.cfg); !slices.Contains(webRootPaths(roots), addon) {
+		t.Fatal("expected the server to declare the addon")
+	}
+	if got := ResolveValidatedDocroots(h.cfg); !slices.Equal(got, []string{main}) {
+		t.Fatalf("plain fix roots %v, want configured site only", h.rel(got))
+	}
+}
+
+func TestPlainSiteCronKeepsBothWindowsWithCompleteDiscovery(t *testing.T) {
+	h := newPlainSiteHost(t)
+	for i := 0; i <= wpCronFindingLimit; i++ {
+		h.wordpress(t, fmt.Sprintf("var/www/c/s%02d", i), "c_wp", "")
+	}
+	st := errorLogTestStore(t)
+	checks := []namedCheck{{"perf_wp_cron", func(ctx context.Context, cfg *config.Config, _ *state.Store) []alert.Finding {
+		return CheckWPCron(ctx, cfg, st)
+	}}}
+	for _, want := range []int{wpCronFindingLimit, wpCronFindingLimit + 1, wpCronFindingLimit + 1} {
+		purge := h.cycle(t, st, checks)
+		if got := len(st.LatestFindings()); got != want || purge["perf_wp_cron"] {
+			t.Errorf("got %d, want %d without a full purge, purge=%v", got, want, purge)
+		}
+	}
+}
+
+func TestPlainSiteVanishedDuringWalkIsIncomplete(t *testing.T) {
+	h := newPlainSiteHost(t)
+	prev := osFS
+	lost := h.p("var/www/c")
+	withMockOS(t, &faultingYARADeepOS{OS: prev, readDir: func(path string) ([]os.DirEntry, error) {
+		if path == lost {
+			return nil, os.ErrNotExist
+		}
+		return prev.ReadDir(path)
+	}})
+	for name, fn := range map[string]CheckFunc{"perf_wp_config": CheckWPConfig, "perf_wp_transients": CheckWPTransientBloat, "perf_wp_cron": CheckWPCron, "perf_error_logs": CheckErrorLogBloat} {
+		ctx, inc := withIncompleteCheckCollector(context.Background())
+		ctx, paths := withCoveragePathCollector(ctx)
+		fn(ctx, h.cfg, nil)
+		if !inc.contains(name) || paths.completedScopes(name)[webRootCoverageScope(lost)] {
+			t.Errorf("%s considered a vanished site covered", name)
+		}
+	}
+}
+
+func TestPlainSiteConfigReadsRejectLinksAndOversize(t *testing.T) {
+	h := newPlainSiteHost(t)
+	path := h.wordpress(t, "var/www/c", "c_wp", "")
+	target := filepath.Join(t.TempDir(), "settings")
+	if err := os.WriteFile(target, []byte("display_errors = On"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(filepath.Dir(path), ".user.ini")); err != nil {
+		t.Fatal(err)
+	}
+	ctx, inc := withIncompleteCheckCollector(context.Background())
+	if got := CheckWPConfig(ctx, h.cfg, nil); len(got) != 0 || !inc.contains("perf_wp_config") {
+		t.Errorf("config scan followed an external link or claimed coverage")
+	}
+	if err := os.WriteFile(path, []byte(wpCronScanConfig+strings.Repeat(" ", maxCMSConfigBytes)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := CheckWPCron(ctx, h.cfg, nil); len(got) != 0 || !inc.contains("perf_wp_cron") {
+		t.Errorf("cron scan accepted oversized input or claimed coverage")
+	}
+}
+
+func TestPlainSiteTransientProofRequiresQuery(t *testing.T) {
+	h := newPlainSiteHost(t)
+	path := h.wordpress(t, "var/www/c", "c_wp", "")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ctx, inc := withIncompleteCheckCollector(ctx)
+	mysqlclient.SetPerAccountQueryForTest(func(queryCtx context.Context, _ mysqlclient.Creds, _ string, _ ...any) ([]string, error) {
+		if queryCtx.Done() != ctx.Done() {
+			t.Error("query lost scan cancellation")
+		}
+		return []string{"_transient_two words\t5242880", "_transient_bad\tinvalid"}, nil
+	})
+	t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
+	got := CheckWPTransientBloat(ctx, h.cfg, nil)
+	if len(got) != 1 || !strings.Contains(got[0].Message, "_transient_two words") || !inc.contains("perf_wp_transients") {
+		t.Errorf("malformed result should preserve state alongside the valid row, got %v", got)
+	}
+	if err := os.WriteFile(path, []byte("<?php require 'settings.php';"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, inc = withIncompleteCheckCollector(ctx)
+	CheckWPTransientBloat(ctx, h.cfg, nil)
+	if !inc.contains("perf_wp_transients") {
+		t.Error("unresolved database counted as queried")
+	}
+}
+
+func TestPlainSiteConfiguredReplacementCannotClaimCoverage(t *testing.T) {
+	h := newPlainSiteHost(t)
+	h.modelConfiguredPaths(t, nil)
+	c := h.p("var/www/c")
+	h.cfg.AccountRoots = []string{c}
+	ctx := WithSiteRoots(context.Background(), h.cfg)
+	if !siteRootsFrom(ctx, h.cfg).Complete {
+		t.Fatal("initial discovery incomplete")
+	}
+	if err := os.Rename(c, c+".old"); err != nil {
+		t.Fatal(err)
+	}
+	h.dir(t, "var/www/c")
+	roots, complete := resolveWebRootsChecked(ctx, h.cfg)
+	if complete || slices.Contains(roots, c) {
+		t.Fatalf("replaced site accepted, complete=%t roots=%v", complete, h.rel(roots))
+	}
+}
+
+func TestPlainSiteAliasDoesNotDuplicateNestedSite(t *testing.T) {
+	h := newPlainSiteHost(t)
+	h.modelConfiguredPaths(t, nil)
+	h.link(t, h.p("var/www/a"), "srv/link")
+	h.cfg.AccountRoots = []string{h.p("srv/link")}
+	h.wordpress(t, "var/www/a/b", "b_wp", "")
+	got := CheckWPCron(context.Background(), h.cfg, nil)
+	if len(got) != 1 || got[0].Message != "WP-Cron not disabled for alice" {
+		t.Fatalf("nested site reported under multiple roots: %v", got)
+	}
+}
+
+func TestPlainSiteProcessUsesServedPathAndRetiresOnExit(t *testing.T) {
+	h := newPlainSiteHost(t)
+	h.modelConfiguredPaths(t, nil)
+	h.link(t, h.p("var/www/c"), "srv/link")
+	h.cfg.AccountRoots = []string{h.p("srv/link")}
+	h.set(func(info *platform.Info) { info.WebServer = platform.WSLiteSpeed })
+	program := h.p("var/www/c/program")
+	if err := os.WriteFile(program, []byte(testELFHeader+"program"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	procs := map[string]string{"500": program}
+	withMockOS(t, procTableOS{OS: osFS, procs: procs})
+	st := errorLogTestStore(t)
+	checks := []namedCheck{{"suspicious_processes", CheckSuspiciousProcesses}}
+	h.cycle(t, st, checks)
+	if !containsFindingCheck(st.LatestFindings(), "docroot_binary_exec") {
+		t.Fatal("missed program at canonical site path")
+	}
+	delete(procs, "500")
+	if h.cycle(t, st, checks)["docroot_binary_exec"] || containsFindingCheck(st.LatestFindings(), "docroot_binary_exec") {
+		t.Fatal("exited program must retire by scope")
+	}
+}
+
+func TestPlainSiteUnreachableProgramKeepsFinding(t *testing.T) {
+	h := newPlainSiteHost(t)
+	program := h.p("var/www/c/program")
+	withMockOS(t, procTableOS{OS: osFS, procs: map[string]string{"500": program}})
+	st := errorLogTestStore(t)
+	st.SetLatestFindings([]alert.Finding{{Check: "docroot_binary_exec", FilePath: program, CoverageScope: webRootCoverageScope(filepath.Dir(program))}})
+	h.cycle(t, st, []namedCheck{{"suspicious_processes", CheckSuspiciousProcesses}})
+	if !containsFindingCheck(st.LatestFindings(), "docroot_binary_exec") {
+		t.Error("unreadable program retired")
+	}
+}
+
+func TestPlainSiteNoReentryThroughParent(t *testing.T) {
+	h := newPlainSiteHost(t)
+	ctx := WithSiteRoots(context.Background(), h.cfg)
+	if !siteRootsFrom(ctx, h.cfg).Complete {
+		t.Fatal("initial discovery incomplete")
+	}
+	b := h.p("var/www/a/b")
+	if err := os.Rename(b, h.p("var/www/old")); err != nil {
+		t.Fatal(err)
+	}
+	h.wordpress(t, "var/www/a/b", "b_wp", "")
+	ctx, collector := withCoveragePathCollector(ctx)
+	if got := CheckWPCron(ctx, h.cfg, nil); len(got) != 0 {
+		t.Error("walk entered a replaced site through its parent")
+	}
+	if collector.completedScopes("perf_wp_cron")[webRootCoverageScope(filepath.Dir(b))] {
+		t.Error("parent claimed coverage across changed root")
+	}
+}
+
+func TestPlainSiteSkipsConfiguredJailAlias(t *testing.T) {
+	h := newPlainSiteHost(t)
+	jail := h.dir(t, "home/jail")
+	withJailMountRoots(t, jail)
+	alias := h.link(t, jail, "srv/jail")
+	h.cfg.AccountRoots = []string{alias}
+	roots, complete := resolveWebRootsChecked(context.Background(), h.cfg)
+	if !complete || !slices.Equal(roots, h.sites()) {
+		t.Fatalf("jail alias accepted: %v, complete=%t", h.rel(roots), complete)
+	}
+}
+
+func TestPlainSiteIdenticalTransientsStaySeparate(t *testing.T) {
+	h := newPlainSiteHost(t)
+	for _, dir := range []string{"var/www/a/b", "var/www/c"} {
+		h.wordpress(t, dir, "shared_wp", "")
+	}
+	mysqlclient.SetPerAccountQueryForTest(func(context.Context, mysqlclient.Creds, string, ...any) ([]string, error) {
+		return []string{"_transient_big\t5242880"}, nil
+	})
+	t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
+	st := errorLogTestStore(t)
+	h.cycle(t, st, []namedCheck{{"perf_wp_transients", CheckWPTransientBloat}})
+	if got := st.LatestFindings(); len(got) != 2 || got[0].CoverageScope == got[1].CoverageScope {
+		t.Errorf("different sites merged into %d finding(s)", len(got))
+	}
+}
+
+func TestPanelConfiguredNestedRootsKeepIndependentPasses(t *testing.T) {
+	h := newPlainSiteHost(t)
+	withInventoryPanel(t, platform.PanelCPanel)
+	h.cfg.AccountRoots = h.sites()[:2]
+	h.wordpress(t, "var/www/a/b", "b_wp", "define('WP_MEMORY_LIMIT', '2048M');\n")
+	queries := 0
+	mysqlclient.SetPerAccountQueryForTest(func(context.Context, mysqlclient.Creds, string, ...any) ([]string, error) { queries++; return nil, nil })
+	t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
+	configs := CheckWPConfig(context.Background(), h.cfg, nil)
+	CheckWPTransientBloat(context.Background(), h.cfg, nil)
+	if len(configs) != 2 || queries != 2 {
+		t.Fatalf("panel scan got %d configs and %d queries, want one per configured root", len(configs), queries)
+	}
+}
+
+func TestDocrootDisablePreservesPanelProcessPolicy(t *testing.T) {
+	for _, panel := range []platform.Panel{platform.PanelNone, platform.PanelCPanel, platform.PanelDA, platform.PanelPlesk} {
+		t.Run(string(panel), func(t *testing.T) {
+			h := newPlainSiteHost(t)
+			withInventoryPanel(t, panel)
+			h.cfg.DisabledChecks = []string{"docroot_binary_exec"}
+			withMockOS(t, procTableOS{OS: osFS, procs: map[string]string{"500": "/srv/gsocket"}})
+			st := errorLogTestStore(t)
+			h.cycle(t, st, []namedCheck{{"suspicious_processes", CheckSuspiciousProcesses}})
+			if got := containsFindingCheck(st.LatestFindings(), "suspicious_process"); got != (panel == platform.PanelNone) {
+				t.Errorf("suspicious process enabled=%t for %s", got, panel)
+			}
+		})
+	}
+}
+
+func TestPlainSiteChangedDuringDirectoryRead(t *testing.T) {
+	h := newPlainSiteHost(t)
+	c := h.p("var/www/c")
+	ctx := WithSiteRoots(context.Background(), h.cfg)
+	prev := osFS
+	withMockOS(t, &faultingYARADeepOS{OS: prev, readDir: func(path string) ([]os.DirEntry, error) {
+		entries, readErr := prev.ReadDir(path)
+		if path == c {
+			if err := os.Rename(c, c+".old"); err != nil {
+				t.Fatal(err)
+			}
+			h.dir(t, "var/www/c")
+		}
+		return entries, readErr
+	}})
+	ctx, inc := withIncompleteCheckCollector(ctx)
+	ctx, collector := withCoveragePathCollector(ctx)
+	CheckWPConfig(ctx, h.cfg, nil)
+	if !inc.contains("perf_wp_config") || collector.completedScopes("perf_wp_config")[webRootCoverageScope(c)] {
+		t.Fatal("scan claimed a root replaced during enumeration")
+	}
+}
+
+func TestPlainSiteConfiguredLinkChangedDuringRead(t *testing.T) {
+	h := newPlainSiteHost(t)
+	h.modelConfiguredPaths(t, nil)
+	alias := h.link(t, h.p("var/www/c"), "srv/link")
+	h.cfg.AccountRoots = []string{alias}
+	prev := osFS
+	withMockOS(t, &faultingYARADeepOS{OS: prev, readDir: func(path string) ([]os.DirEntry, error) {
+		if path == alias {
+			if err := os.Rename(alias, alias+".old"); err != nil {
+				t.Fatal(err)
+			}
+			h.wordpress(t, "srv/link", "other_wp", "")
+		}
+		return prev.ReadDir(path)
+	}})
+	ctx, inc := withIncompleteCheckCollector(WithSiteRoots(context.Background(), h.cfg))
+	ctx, coverage := withCoveragePathCollector(ctx)
+	got := CheckWPCron(ctx, h.cfg, nil)
+	if len(got) != 0 || !inc.contains("perf_wp_cron") || coverage.completedScopes("perf_wp_cron")[webRootCoverageScope(alias)] {
+		t.Fatal("configured alias claimed coverage or attributed a different site's install")
+	}
+}
+
+func TestPlainSiteReplacedDuringQuery(t *testing.T) {
+	h := newPlainSiteHost(t)
+	h.wordpress(t, "var/www/c", "c_wp", "")
+	c := h.p("var/www/c")
+	mysqlclient.SetPerAccountQueryForTest(func(context.Context, mysqlclient.Creds, string, ...any) ([]string, error) {
+		if err := os.Rename(c, c+".old"); err != nil {
+			t.Fatal(err)
+		}
+		h.dir(t, "var/www/c")
+		return nil, nil
+	})
+	t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
+	ctx, inc := withIncompleteCheckCollector(context.Background())
+	ctx, coverage := withCoveragePathCollector(ctx)
+	CheckWPTransientBloat(ctx, h.cfg, nil)
+	if !inc.contains("perf_wp_transients") || coverage.completedScopes("perf_wp_transients")[webRootCoverageScope(c)] {
+		t.Fatal("query for a former site retired the replacement's findings")
+	}
+}
+
+func TestPlainSiteProgramNeedsParentForPHPVerdict(t *testing.T) {
+	h := newPlainSiteHost(t)
+	program := h.p("var/www/c/program")
+	if err := os.WriteFile(program, []byte(testELFHeader+"program"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	old := activeYARABackend
+	activeYARABackend = func() yara.Backend { return &docrootExecBackend{} }
+	t.Cleanup(func() { activeYARABackend = old })
+	procs := procTableOS{OS: osFS, procs: map[string]string{"500": program}}
+	withMockOS(t, unreadableFileOS{OS: procs, deny: map[string]bool{"/proc/400/comm": true}})
+	ctx, inc := withIncompleteCheckCollector(context.Background())
+	ctx, coverage := withCoveragePathCollector(ctx)
+	CheckSuspiciousProcesses(ctx, h.cfg, nil)
+	done := coverage.completedScopes(logicalOwnerDocrootProcesses)
+	if !inc.contains(logicalOwnerDocrootProcesses) || done[webRootCoverageScope(filepath.Dir(program))] || !done[webRootCoverageScope(h.p("var/www/a"))] {
+		t.Errorf("missing parent should hold only its own root, completed=%v", done)
+	}
+}
+
+func TestPlainSiteChangedAfterRootListing(t *testing.T) {
+	for _, owner := range []string{"perf_error_logs", "yara_deep"} {
+		t.Run(owner, func(t *testing.T) {
+			h := newPlainSiteHost(t)
+			st := errorLogTestStore(t)
+			c := h.p("var/www/c")
+			child := h.dir(t, "var/www/c/sub")
+			previous := osFS
+			withMockOS(t, &faultingYARADeepOS{OS: previous, readDir: func(path string) ([]os.DirEntry, error) {
+				if path == child {
+					if err := os.Rename(c, c+".old"); err != nil {
+						t.Fatal(err)
+					}
+					h.dir(t, "var/www/c/sub")
+				}
+				return previous.ReadDir(path)
+			}})
+			ctx, inc := withIncompleteCheckCollector(context.Background())
+			ctx, coverage := withCoveragePathCollector(ctx)
+			var scope string
+			switch owner {
+			case "perf_error_logs":
+				log := filepath.Join(child, "error_log")
+				storeErrorLogSizes(st, map[string]errorLogObservation{log: {Size: 1234}})
+				CheckErrorLogBloat(ctx, h.cfg, st)
+				scope = errorLogCoverageScope(log)
+				if loadErrorLogSizes(st)[log].Size != 1234 {
+					t.Error("changed site lost its baseline")
+				}
+			case "yara_deep":
+				yara.SetActive(&deepYARATestBackend{})
+				t.Cleanup(func() { yara.SetActive(nil) })
+				file := filepath.Join(child, "prior.dat")
+				scope = deepFileCoverageScope(file)
+				st.SetLatestFindings([]alert.Finding{{Check: "yara_match_scheduled", FilePath: file, CoverageScope: scope}})
+				CheckYARADeep(ctx, h.cfg, st)
+			}
+			if !inc.contains(owner) || coverage.completedScopes(owner)[scope] {
+				t.Fatal("changed site authorized a purge")
+			}
+		})
+	}
+}
+
+type siteProcessListOS struct {
+	OS
+	afterList func()
+}
+
+func (o siteProcessListOS) ReadDir(path string) ([]os.DirEntry, error) {
+	if path == "/proc" {
+		o.afterList()
+		return nil, nil
+	}
+	return o.OS.ReadDir(path)
+}
+
+func TestPlainSiteChangedWhileListingPrograms(t *testing.T) {
+	h := newPlainSiteHost(t)
+	c := h.p("var/www/c")
+	withMockOS(t, siteProcessListOS{OS: osFS, afterList: func() {
+		if err := os.Rename(c, c+".old"); err != nil {
+			t.Fatal(err)
+		}
+		h.dir(t, "var/www/c")
+	}})
+	ctx, inc := withIncompleteCheckCollector(context.Background())
+	ctx, coverage := withCoveragePathCollector(ctx)
+	CheckSuspiciousProcesses(ctx, h.cfg, nil)
+	done := coverage.completedScopes(logicalOwnerDocrootProcesses)
+	if !inc.contains(logicalOwnerDocrootProcesses) || done[webRootCoverageScope(c)] || !done[webRootCoverageScope(h.p("var/www/a"))] {
+		t.Fatalf("changed root should hold only its own programs, completed=%v", done)
+	}
+}
+
+func TestPlainSiteMissingNestedRootKeepsPriorScopes(t *testing.T) {
+	h := newPlainSiteHost(t)
+	ctx := WithSiteRoots(context.Background(), h.cfg)
+	if !siteRootsFrom(ctx, h.cfg).Complete {
+		t.Fatal("initial discovery incomplete")
+	}
+	b := h.p("var/www/a/b")
+	if err := os.Rename(b, h.p("var/www/old")); err != nil {
+		t.Fatal(err)
+	}
+	withMockOS(t, procTableOS{OS: osFS})
+	st := errorLogTestStore(t)
+	file := filepath.Join(b, "prior.php")
+	st.SetLatestFindings([]alert.Finding{{Check: "yara_match_scheduled", FilePath: file, CoverageScope: deepFileCoverageScope(file)}})
+	yara.SetActive(&deepYARATestBackend{})
+	t.Cleanup(func() { yara.SetActive(nil) })
+	for name, fn := range map[string]CheckFunc{
+		"perf_wp_config": CheckWPConfig, "perf_wp_transients": CheckWPTransientBloat,
+		"perf_wp_cron": CheckWPCron, logicalOwnerDocrootProcesses: CheckSuspiciousProcesses,
+		"yara_deep": CheckYARADeep,
+	} {
+		checkCtx, inc := withIncompleteCheckCollector(ctx)
+		checkCtx, collector := withCoveragePathCollector(checkCtx)
+		fn(checkCtx, h.cfg, st)
+		done := collector.completedScopes(name)
+		if !inc.contains(name) || done[webRootCoverageScope(filepath.Dir(b))] || done[deepFileCoverageScope(file)] {
+			t.Errorf("%s credited a missing nested site, scopes=%v", name, done)
+		}
+		if name != "yara_deep" && !done[webRootCoverageScope(h.p("var/www/c"))] {
+			t.Errorf("%s lost independent site coverage", name)
+		}
+	}
+}
+
+func TestPlainSiteNewConfiguredRootWaitsForDiscovery(t *testing.T) {
+	h := newPlainSiteHost(t)
+	late := h.p("srv/late")
+	h.cfg.AccountRoots = []string{late}
+	ctx := WithSiteRoots(context.Background(), h.cfg)
+	if !siteRootsFrom(ctx, h.cfg).Complete {
+		t.Fatal("initial discovery incomplete")
+	}
+	h.wordpress(t, "srv/late", "late_wp", "")
+	ctx, inc := withIncompleteCheckCollector(ctx)
+	ctx, coverage := withCoveragePathCollector(ctx)
+	got := CheckWPCron(ctx, h.cfg, nil)
+	if len(got) != 0 || !inc.contains("perf_wp_cron") || coverage.completedScopes("perf_wp_cron")[webRootCoverageScope(late)] {
+		t.Fatal("a new directory bypassed the run's discovery snapshot")
+	}
+	if next := CheckWPCron(context.Background(), h.cfg, nil); len(next) != 1 || next[0].CoverageScope != webRootCoverageScope(late) {
+		t.Fatal("next run missed new site")
+	}
+}
+
+func TestPlainSiteProcessListingFailureKeepsFindings(t *testing.T) {
+	h := newPlainSiteHost(t)
+	withMockOS(t, unreadableDirOS{OS: osFS, dir: "/proc"})
+	ctx, inc := withIncompleteCheckCollector(context.Background())
+	ctx, coverage := withCoveragePathCollector(ctx)
+	CheckSuspiciousProcesses(ctx, h.cfg, nil)
+	if !inc.contains("suspicious_processes") || !inc.contains(logicalOwnerDocrootProcesses) || len(coverage.completedScopes(logicalOwnerDocrootProcesses)) != 0 {
+		t.Fatal("inaccessible process table counted as an empty process table")
+	}
+}

@@ -14,8 +14,9 @@ import (
 )
 
 type docrootScanRoot struct {
-	path    string
-	account string
+	path      string
+	canonical string
+	account   string
 }
 
 // SetUserdataDomainsPathForTest points the cPanel domain map at path and
@@ -65,7 +66,7 @@ func validatedDocrootSet(ctx context.Context, cfg *config.Config) ([]docrootScan
 	if platform.Detect().Panel != platform.PanelNone {
 		return configuredDocrootSet(cfg)
 	}
-	roots, complete := webRootSet(ctx, cfg, checkedWebRootGlob)
+	roots, complete := scanWebRoots(ctx, cfg)
 	byPath := make(map[string]docrootScanRoot, len(roots))
 	for _, root := range roots {
 		root.path = filepath.Clean(root.path)
@@ -82,6 +83,10 @@ func configuredDocrootSet(cfg *config.Config) ([]docrootScanRoot, bool) {
 	for _, root := range configured {
 		clean := filepath.Clean(root)
 		byPath[clean] = docrootScanRoot{path: clean, account: accountFromPath(clean)}
+	}
+
+	if platform.Detect().Panel == platform.PanelNone {
+		return sortedDocrootScanRoots(byPath), complete
 	}
 
 	data, err := osFS.ReadFile(userdataDomainsPath)

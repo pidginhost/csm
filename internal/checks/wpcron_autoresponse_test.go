@@ -8,6 +8,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/platform"
 )
 
 type wpCronUserdataOverlay struct {
@@ -95,6 +96,7 @@ func TestAutoFixWPCronAppliesAndReportsAction(t *testing.T) {
 }
 
 func TestAutoFixWPCronAllowsValidatedAddonDomainRoot(t *testing.T) {
+	withInventoryPanel(t, platform.PanelCPanel)
 	root := realTempDir(t)
 	home := filepath.Join(root, "home")
 	main := filepath.Join(home, "alice", "public_html")

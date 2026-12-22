@@ -313,12 +313,12 @@ func siteRootsFrom(ctx context.Context, cfg *config.Config) SiteRoots {
 	}
 	run, ok := ctx.Value(siteRootsRunKey{}).(*siteRootsRun)
 	if !ok {
-		return ResolveSiteRoots(ctx, cfg)
+		return resolveScanSiteRoots(ctx, cfg)
 	}
 	run.once.Do(func() {
 		obs.SafeGo("site-roots", func() {
 			defer close(run.done)
-			run.snap = ResolveSiteRoots(run.ctx, run.cfg)
+			run.snap = resolveScanSiteRoots(run.ctx, run.cfg)
 		})
 	})
 	select {
@@ -340,6 +340,19 @@ func siteRootsFrom(ctx context.Context, cfg *config.Config) SiteRoots {
 		}
 	}
 	return snap
+}
+
+// The rolling scanner accepts directory names with a trailing slash.
+// Normalize only scan input, leaving validation for grants and fixes alone.
+func resolveScanSiteRoots(ctx context.Context, cfg *config.Config) SiteRoots {
+	if cfg == nil {
+		return ResolveSiteRoots(ctx, nil)
+	}
+	patterns := slices.Clone(cfg.AccountRoots)
+	for i, pattern := range patterns {
+		patterns[i] = strings.TrimRight(pattern, "/")
+	}
+	return ResolveSiteRoots(ctx, &config.Config{AccountRoots: patterns})
 }
 
 // ResolveSiteRoots discovers the site roots of a host without a hosting

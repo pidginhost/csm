@@ -505,7 +505,9 @@ func TestCheckWPCron_UsesConfiguredAccountRootsOnPanel(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeWPCronScanInstall(t, webroot, wpCronScanConfig)
-	cfg.AccountRoots = []string{filepath.Join(tmp, "srv", "sites", "*", "public")}
+	// A test directory under /home would itself look like an account.
+	withMockOS(t, rootedOS{OS: osFS, root: tmp})
+	cfg.AccountRoots = []string{"/srv/sites/*/public"}
 	withInventoryPanel(t, platform.PanelCPanel)
 
 	store, err := state.Open(filepath.Join(tmp, "state"))

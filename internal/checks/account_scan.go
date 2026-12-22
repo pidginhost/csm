@@ -533,12 +533,6 @@ func ResolveFixWebRoots(cfg *config.Config) []string {
 	return roots
 }
 
-// scanWebRoots returns the roots a stateful scan walks. complete is false
-// when any of them could not be read or proven.
-func scanWebRoots(ctx context.Context, cfg *config.Config) ([]docrootScanRoot, bool) {
-	return webRootSet(ctx, cfg, checkedWebRootGlob)
-}
-
 // Stateful scans must distinguish an unreadable root from a removed one.
 func resolveWebRootsChecked(ctx context.Context, cfg *config.Config) ([]string, bool) {
 	roots, complete := scanWebRoots(ctx, cfg)
@@ -560,14 +554,58 @@ func webRootPaths(roots []docrootScanRoot) []string {
 	return paths
 }
 
-// webRootSet returns the roots a scan visits. complete is false when any
+// Keep the checked names with the walk. A standalone check has no
+// runner snapshot, and a configured alias can differ from the site path.
+type webScanSites struct {
+	snapshot SiteRoots
+	byName   map[string]*SiteRoot
+}
+
+type webScanSitesKey struct{}
+
+func withWebScanSites(ctx context.Context, cfg *config.Config) context.Context {
+	if platform.Detect().Panel != platform.PanelNone {
+		return ctx
+	}
+	return context.WithValue(ctx, webScanSitesKey{}, webScanSitesFrom(ctx, cfg))
+}
+
+func webScanSitesFrom(ctx context.Context, cfg *config.Config) *webScanSites {
+	if sites, ok := ctx.Value(webScanSitesKey{}).(*webScanSites); ok {
+		return sites
+	}
+	snap := siteRootsFrom(ctx, cfg)
+	byName := make(map[string]*SiteRoot, len(snap.Roots))
+	for i := range snap.Roots {
+		rec := &snap.Roots[i]
+		byName[rec.Path] = rec
+		for _, src := range rec.Sources {
+			if src.Kind == "account_roots" {
+				byName[src.Path] = rec
+			}
+		}
+	}
+
+	return &webScanSites{snapshot: snap, byName: byName}
+}
+
+// scanWebRoots returns the roots a scan visits. complete is false when any
 // part could not be read, so a stateful caller keeps what it cannot prove
 // gone. On a host without a panel the run's discovery adds every site the
 // web servers declare. Each root is then attributed to its owner, never to
 // a name in its path.
-func webRootSet(ctx context.Context, cfg *config.Config, glob func(string) ([]string, bool)) ([]docrootScanRoot, bool) {
+func scanWebRoots(ctx context.Context, cfg *config.Config) ([]docrootScanRoot, bool) {
+	glob := checkedWebRootGlob
+	plain := platform.Detect().Panel == platform.PanelNone
+	if plain && len(jailMountRoots()) > 0 {
+		// A lexical glob alone can descend into a jail through an alias.
+		glob = func(pattern string) ([]string, bool) {
+			fs := &siteGlobFS{pathGlobFS: osFS, ctx: ctx}
+			return checkedPathGlob(pattern, 0, pathGlobSyntax{match: filepath.Match, join: filepath.Join, hasMeta: pathGlobHasMeta}, fs)
+		}
+	}
 	paths, infos, complete := configuredWebRoots(cfg, glob)
-	if platform.Detect().Panel != platform.PanelNone {
+	if !plain {
 		roots := make([]docrootScanRoot, len(paths))
 		for i, path := range paths {
 			roots[i] = docrootScanRoot{path: path, account: accountFromPath(filepath.Clean(path))}
@@ -575,41 +613,133 @@ func webRootSet(ctx context.Context, cfg *config.Config, glob func(string) ([]st
 		return roots, complete
 	}
 
-	snap := siteRootsFrom(ctx, cfg)
+	sites := webScanSitesFrom(ctx, cfg)
+	snap, byName := sites.snapshot, sites.byName
 	complete = complete && snap.Complete
-	byID := make(map[siteDirectoryID]int, len(snap.Roots))
-	for i, rec := range snap.Roots {
-		byID[siteDirectoryID{rec.Dev, rec.Ino}] = i
-	}
-	roots := make([]docrootScanRoot, 0, len(paths)+len(snap.Roots))
-	seenID := make(map[siteDirectoryID]bool, len(paths))
-	seenPath := make(map[string]bool, len(paths))
-	for i, path := range paths {
-		root := docrootScanRoot{path: path}
-		// A configured link and the discovered target are one site.
-		if id, _, ok := configuredIdentity(infos[i]); ok {
-			seenID[id] = true
-			if rec, found := byID[id]; found {
-				root.account = siteRootAccount(snap.Roots[rec])
+
+	// Keep an isolated configured link's spelling. Overlapping sites
+	// need a common path namespace so each walker prunes nested roots.
+	overlapping := make(map[string]bool)
+	for _, rec := range snap.Roots {
+		for parent := filepath.Dir(rec.Path); ; parent = filepath.Dir(parent) {
+			if ancestor := byName[parent]; ancestor != nil && ancestor.Path == parent {
+				overlapping[parent], overlapping[rec.Path] = true, true
+				break
+			}
+			if parent == filepath.Dir(parent) {
+				break
 			}
 		}
-		seenPath[filepath.Clean(path)] = true
-		roots = append(roots, root)
 	}
-	for _, rec := range snap.Roots {
-		id := siteDirectoryID{rec.Dev, rec.Ino}
-		if seenID[id] || seenPath[rec.Path] {
-			continue
-		}
-		// The snapshot may be older than this scan. Never walk a directory
-		// that took the place of the one discovery checked.
-		if !siteRootUnchanged(rec) {
+	roots := make([]docrootScanRoot, 0, len(paths)+len(snap.Roots))
+	seen := make(map[*SiteRoot]bool, len(paths))
+	for i, path := range paths {
+		path = filepath.Clean(path)
+		rec := byName[path]
+		if rec == nil {
+			// A new glob match is outside this run's discovery snapshot.
+			// It has no checked directory identity or owner yet.
+			if len(jailMountRoots()) > 0 {
+				target, err := filepath.EvalSymlinks(path)
+				if err != nil {
+					complete = false
+					continue
+				}
+				if InJailMount(target) {
+					continue
+				}
+			}
 			complete = false
 			continue
 		}
-		roots = append(roots, docrootScanRoot{path: rec.Path, account: siteRootAccount(rec)})
+		if !siteDirectoryMatches(*rec, infos[i]) {
+			complete = false
+			continue
+		}
+		if seen[rec] {
+			continue
+		}
+		if overlapping[rec.Path] {
+			path = rec.Path
+		}
+		if !siteRootUnchanged(*rec) {
+			complete = false
+			continue
+		}
+		seen[rec] = true
+		roots = append(roots, docrootScanRoot{path: path, canonical: rec.Path, account: siteRootAccount(*rec)})
+	}
+	for i := range snap.Roots {
+		rec := &snap.Roots[i]
+		if seen[rec] {
+			continue
+		}
+		// A vanished configured alias must not keep its former target
+		// in the scan unless a server independently declared that site.
+		if !serverDeclaredSite(*rec) {
+			complete = false
+			continue
+		}
+		if !siteRootUnchanged(*rec) {
+			complete = false
+			continue
+		}
+		roots = append(roots, docrootScanRoot{path: rec.Path, account: siteRootAccount(*rec)})
 	}
 	return roots, complete
+}
+
+// A site can vanish between discovery and the walk. Its parent
+// cannot prove coverage even if the missing name never appeared
+// in the directory listing. Match aliases by their snapshot record.
+func missingWebScanSites(ctx context.Context, paths []string) []string {
+	sites, ok := ctx.Value(webScanSitesKey{}).(*webScanSites)
+	if !ok || len(paths) == len(sites.snapshot.Roots) {
+		return nil
+	}
+	present := make(map[*SiteRoot]bool, len(paths))
+	for _, path := range paths {
+		present[sites.byName[path]] = true
+	}
+	var missing []string
+	for i := range sites.snapshot.Roots {
+		rec := &sites.snapshot.Roots[i]
+		if !present[rec] {
+			missing = append(missing, rec.Path)
+		}
+	}
+	return missing
+}
+
+// A nested root that changed after discovery drops out of the scan
+// list. Its parent must not walk the replacement as an ordinary subtree.
+func readWebScanDir(ctx context.Context, dir string) ([]os.DirEntry, error) {
+	if !webScanSiteUnchanged(ctx, dir) {
+		return nil, errSiteMatchChanged
+	}
+	entries, err := readScanDir(dir)
+	if err == nil && !webScanSiteUnchanged(ctx, dir) {
+		return nil, errSiteMatchChanged
+	}
+	return entries, err
+}
+
+func webScanSiteUnchanged(ctx context.Context, path string) bool {
+	sites, ok := ctx.Value(webScanSitesKey{}).(*webScanSites)
+	if !ok {
+		return true
+	}
+	rec := sites.byName[path]
+	if rec == nil {
+		return true
+	}
+	if path != rec.Path {
+		info, err := osFS.Stat(path)
+		if err != nil || !siteDirectoryMatches(*rec, info) {
+			return false
+		}
+	}
+	return siteRootUnchanged(*rec)
 }
 
 // siteRootAccount is the tenant a root's findings belong to. An owner
@@ -621,11 +751,24 @@ func siteRootAccount(rec SiteRoot) string {
 	return rec.Account
 }
 
+func serverDeclaredSite(rec SiteRoot) bool {
+	return slices.ContainsFunc(rec.Sources, func(src SiteSource) bool { return src.Kind != "account_roots" })
+}
+
 func siteRootUnchanged(rec SiteRoot) bool {
-	info, err := siteRootReopen(rec.Path)
-	if err != nil {
-		return false
+	if !serverDeclaredSite(rec) {
+		dir, info, err := openConfiguredSite(rec.Path)
+		if err != nil {
+			return false
+		}
+		_ = dir.Close()
+		return siteDirectoryMatches(rec, info)
 	}
+	info, err := siteRootReopen(rec.Path)
+	return err == nil && siteDirectoryMatches(rec, info)
+}
+
+func siteDirectoryMatches(rec SiteRoot, info os.FileInfo) bool {
 	id, uid, ok := configuredIdentity(info)
 	return ok && id == siteDirectoryID{rec.Dev, rec.Ino} && uid == rec.UID
 }

@@ -2,15 +2,19 @@ package checks
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/processctx"
 	"github.com/pidginhost/csm/internal/state"
 )
@@ -206,23 +210,47 @@ func CheckSuspiciousProcesses(ctx context.Context, cfg *config.Config, _ *state.
 	suspiciousCmdline := suspiciousCmdlinePatterns
 	suspiciousPaths := suspiciousExePaths
 	var docroots *DocrootIndex
-	if _, off := disabledLogicalOwners(cfg)[logicalOwnerDocrootProcesses]; !off {
-		roots, complete := scanWebRoots(ctx, cfg)
-		if !complete {
-			markCheckIncomplete(ctx, logicalOwnerDocrootProcesses)
+	var roots []docrootScanRoot
+	var complete bool
+	_, off := disabledLogicalOwners(cfg)[logicalOwnerDocrootProcesses]
+	// Panel operators could disable the whole process check, including
+	// automatic kills, by listing the document-root finding.
+	if off && platform.Detect().Panel != platform.PanelNone {
+		return nil
+	}
+	if !off {
+		ctx = withWebScanSites(ctx, cfg)
+		roots, complete = scanWebRoots(ctx, cfg)
+		// /proc names the executable at its real path, even when the
+		// configured scan path is a link to a served directory.
+		for i, root := range roots {
+			if root.canonical != "" {
+				roots[i].path = root.canonical
+			}
 		}
 		docroots = NewDocrootIndex(webRootPaths(roots))
 	}
 
-	procs, _ := osFS.Glob("/proc/[0-9]*/exe")
-	for _, exePath := range procs {
+	// Glob discards directory read errors, making an inaccessible
+	// process table look like every document-root program exited.
+	procs, listErr := osFS.ReadDir("/proc")
+	tableRead := listErr == nil
+	done := make(map[string]bool, len(roots))
+	for _, root := range roots {
+		done[root.path] = true
+	}
+	for _, proc := range procs {
 		if ctx.Err() != nil {
 			break
 		}
-		pid := filepath.Base(filepath.Dir(exePath))
-		pidInt, _ := strconv.Atoi(pid)
+		pid := proc.Name()
+		pidInt, err := strconv.Atoi(pid)
+		if err != nil || pidInt <= 0 || !proc.IsDir() {
+			continue
+		}
+		exePath := procExePath(pidInt)
 
-		statusData, _ := osFS.ReadFile(filepath.Join("/proc", pid, "status"))
+		statusData, statusErr := osFS.ReadFile(filepath.Join("/proc", pid, "status"))
 		var uid string
 		for _, line := range strings.Split(string(statusData), "\n") {
 			if strings.HasPrefix(line, "Uid:\t") {
@@ -236,7 +264,10 @@ func CheckSuspiciousProcesses(ctx context.Context, cfg *config.Config, _ *state.
 			continue // Skip root processes for this check
 		}
 
-		exe, _ := osFS.Readlink(exePath)
+		exe, exeErr := osFS.Readlink(exePath)
+		if procReadFailed(statusErr) || procReadFailed(exeErr) {
+			tableRead = false
+		}
 		cmdline, _ := osFS.ReadFile(filepath.Join("/proc", pid, "cmdline"))
 		cmdStr := strings.TrimRight(strings.ReplaceAll(string(cmdline), "\x00", " "), " ")
 		safeCmdStr := redactProcCommandLine(cmdline)
@@ -287,14 +318,48 @@ func CheckSuspiciousProcesses(ctx context.Context, cfg *config.Config, _ *state.
 			}
 		}
 
-		if uidInt, err := strconv.Atoi(uid); err == nil && docroots != nil && docroots.Lookup(strings.TrimSuffix(exe, " (deleted)")) != "" {
-			if f := InspectDocrootExec(cfg, pidInt, uidInt, exe, procParentComm(statusData), docroots); f != nil {
+		if root := docroots.Lookup(strings.TrimSuffix(exe, " (deleted)")); root != "" {
+			uidInt, err := strconv.Atoi(uid)
+			if err != nil {
+				delete(done, root)
+				complete = false
+				continue
+			}
+			parent := procParentComm(statusData)
+			f, inspected := inspectDocrootExecChecked(cfg, pidInt, uidInt, exe, parent, docroots)
+			// A clean image can still be a PHP launch. Without a parent
+			// name a negative verdict cannot retire the prior warning.
+			if !inspected || (parent == "" && f == nil) {
+				complete = false
+				delete(done, root)
+			}
+			if f != nil {
+				f.CoverageScope = webRootCoverageScope(docroots.Lookup(f.FilePath))
 				findings = append(findings, *f)
 			}
 		}
 	}
-
+	for _, root := range roots {
+		if !webScanSiteUnchanged(ctx, root.path) {
+			delete(done, root.path)
+			complete = false
+		}
+	}
+	if !tableRead {
+		markCheckIncomplete(ctx, "suspicious_processes")
+	}
+	if docroots != nil && (!complete || !tableRead || ctx.Err() != nil) {
+		markCheckIncomplete(ctx, logicalOwnerDocrootProcesses)
+		if tableRead && ctx.Err() == nil {
+			recordCompletedWebRoots(ctx, logicalOwnerDocrootProcesses, roots, done)
+		}
+	}
 	return findings
+}
+
+// A process can exit between enumeration and inspection.
+func procReadFailed(err error) bool {
+	return err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ESRCH)
 }
 
 // procParentComm returns the name of the parent of the process whose

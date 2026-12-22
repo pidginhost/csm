@@ -23,11 +23,11 @@ func TestSuspiciousPathFindingNamesForeignRoot(t *testing.T) {
 		"/proc/700/exe":    "/tmp/payload", // exited: namespace unreadable
 	}
 	withMockOS(t, &mockOS{
-		glob: func(pattern string) ([]string, error) {
-			if pattern == "/proc/[0-9]*/exe" {
-				return []string{"/proc/500/exe", "/proc/600/exe", "/proc/700/exe"}, nil
+		readDir: func(path string) ([]os.DirEntry, error) {
+			if path == "/proc" {
+				return []os.DirEntry{dirEntry("500", true), dirEntry("600", true), dirEntry("700", true)}, nil
 			}
-			return nil, nil
+			return nil, os.ErrNotExist
 		},
 		readFile: func(name string) ([]byte, error) {
 			if strings.HasSuffix(name, "/status") {

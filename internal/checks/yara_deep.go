@@ -279,7 +279,8 @@ func CheckYARADeep(ctx context.Context, cfg *config.Config, st *state.Store) []a
 	w.phpGaps.recordCoverage = func(paths []string) {
 		recordCoverageGapPaths(ctx, logicalOwnerPHPTaintDeep, paths)
 	}
-	roots, rootsComplete := deepScanRoots(ctx, cfg)
+	w.ctx = withWebScanSites(ctx, cfg)
+	roots, rootsComplete := deepScanRoots(w.ctx, cfg)
 
 	// Restarting the walk on updates would starve paths that sort last.
 	// Track a lap from the current position instead. Changed or unresolved
@@ -299,8 +300,22 @@ func CheckYARADeep(ctx context.Context, cfg *config.Config, st *state.Store) []a
 		w.yaraConsumer.cur.RulesRootsHash = rootsHash
 	}
 
-	w.roots, w.rootsComplete = roots, rootsComplete
+	w.roots = roots
 	w.walk(roots)
+	changed := missingWebScanSites(w.ctx, roots)
+	for _, root := range roots {
+		if ctx.Err() != nil {
+			return nil
+		}
+		if !webScanSiteUnchanged(w.ctx, root) {
+			changed = append(changed, root)
+		}
+	}
+	if len(changed) != 0 {
+		rootsComplete = false
+		w.changedRoots = NewDocrootIndex(changed)
+	}
+	w.rootsComplete = rootsComplete
 	if ctx.Err() != nil {
 		// The runner drops every finding a check returns after its budget
 		// expired, so there is nothing worth reporting; leave every cursor
@@ -334,7 +349,8 @@ type yaraDeepWalk struct {
 	findings                              []alert.Finding
 
 	// Shared walk state. walkResume is the earliest dispatching resume point.
-	roots []string
+	roots        []string
+	changedRoots *DocrootIndex
 	// rootsComplete is false when a root could not be resolved. Files under
 	// it were never reached, so no consumer may treat the pass as complete.
 	rootsComplete bool
@@ -516,7 +532,7 @@ func (w *yaraDeepWalk) walk(roots []string) {
 }
 
 func (w *yaraDeepWalk) enqueueDir(dir string, ordered *yaraDeepScanHeap, roots map[string]bool) {
-	entries, err := readScanDir(dir)
+	entries, err := readWebScanDir(w.ctx, dir)
 	if err != nil {
 		// The affected paths are unknowable, but a consumer that already
 		// covered this subtree must not inherit another consumer's gap.
@@ -949,6 +965,10 @@ func (w *yaraDeepWalk) examinedScopes(c *deepScanConsumer, prior []alert.Finding
 }
 
 func (w *yaraDeepWalk) underRoot(path string) bool {
+	// An unchanged ancestor cannot prove a replaced nested site.
+	if w.changedRoots.Lookup(path) != "" {
+		return false
+	}
 	for _, root := range w.roots {
 		if strings.HasPrefix(path, deepSubtreePrefix(root)) {
 			return true

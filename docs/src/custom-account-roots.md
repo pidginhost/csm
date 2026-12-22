@@ -6,6 +6,10 @@ On hosts without a panel, WordPress performance findings for a configured root n
 
 On hosts without a panel, scheduled scans also find the sites that Apache and Nginx serve; see [Sites served by Apache and Nginx](detection-deep.md#sites-served-by-apache-and-nginx). Those sites need no entry here to be scanned.
 
+On these hosts, only `account_roots` authorizes performance fixes. CSM ignores leftover cPanel domain maps. A partial scan keeps earlier WordPress findings for sites it could not finish. Transient findings include the installation directory to distinguish sites with the same database name.
+
+On hosts without a panel, disabling `docroot_binary_exec` leaves suspicious process detection and automatic process kills enabled. To turn both off, also list `suspicious_process` in `disabled_checks`. On panel hosts either name still disables the entire scheduled process check.
+
 A custom content tree needs a systemd write grant before the daemon can quarantine, clean, or restore files there. This page shows how to add the grant and how to check it.
 
 ## Apache user directories

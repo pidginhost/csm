@@ -18,6 +18,7 @@ import (
 // public_html, not under it. The truncate button must accept the same roots
 // the check scans or the operator gets a finding they cannot act on.
 func TestAPIPerfFixErrorLogAcceptsValidatedAddonDocroot(t *testing.T) {
+	withCPanelPlatform(t)
 	s := newTestServer(t, "tok")
 	home := filepath.Join(realWebUITempDir(t), "home")
 	main := filepath.Join(home, "alice", "public_html")

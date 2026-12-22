@@ -323,16 +323,16 @@ type procTableOS struct {
 	procs map[string]string
 }
 
-func (o procTableOS) Glob(pattern string) ([]string, error) {
-	if pattern == "/proc/[0-9]*/exe" {
-		var out []string
-		for pid := range o.procs {
-			out = append(out, "/proc/"+pid+"/exe")
-		}
-		sort.Strings(out)
-		return out, nil
+func (o procTableOS) ReadDir(path string) ([]os.DirEntry, error) {
+	if path != "/proc" {
+		return o.OS.ReadDir(path)
 	}
-	return o.OS.Glob(pattern)
+	var out []os.DirEntry
+	for pid := range o.procs {
+		out = append(out, dirEntry(pid, true))
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name() < out[j].Name() })
+	return out, nil
 }
 
 func (o procTableOS) ReadFile(name string) ([]byte, error) {

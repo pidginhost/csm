@@ -75,8 +75,15 @@ func procExePath(pid int) string {
 // exited is the started name read instead, and then a file without the ELF
 // magic is taken to be a script.
 func InspectDocrootExec(cfg *config.Config, pid, uid int, filename, parentComm string, roots *DocrootIndex) *alert.Finding {
+	finding, _ := inspectDocrootExecChecked(cfg, pid, uid, filename, parentComm, roots)
+	return finding
+}
+
+// A negative result retires scheduled findings only if the image was
+// actually inspected. A PHP warning may still accompany a coverage gap.
+func inspectDocrootExecChecked(cfg *config.Config, pid, uid int, filename, parentComm string, roots *DocrootIndex) (*alert.Finding, bool) {
 	if uid == 0 || pid <= 0 {
-		return nil
+		return nil, false
 	}
 	exe, source := "", procExePath(pid)
 	if target, err := osFS.Readlink(source); err == nil {
@@ -84,22 +91,22 @@ func InspectDocrootExec(cfg *config.Config, pid, uid int, filename, parentComm s
 		exe = strings.TrimSuffix(target, " (deleted)")
 	} else {
 		if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, unix.ESRCH) {
-			return nil
+			return nil, false
 		}
 		// Cleaning '..' before refusing symlinks can name a different file
 		// than execve did. An exited process cannot disambiguate that path.
 		if !filepath.IsAbs(filename) || filepath.Clean(filename) != filename {
-			return nil
+			return nil, false
 		}
 		exe, source = filename, filename
 	}
 	docroot := roots.Lookup(exe)
 	if docroot == "" {
-		return nil
+		return nil, false
 	}
 	file, err := openDocrootBinary(source, source == procExePath(pid))
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	defer file.Close()
 	if _, production := osFS.(realOS); production && source == procExePath(pid) {
@@ -107,17 +114,17 @@ func InspectDocrootExec(cfg *config.Config, pid, uid int, filename, parentComm s
 		// pinned image, never the path observed before the open.
 		target, err := osFS.Readlink(fmt.Sprintf("/proc/self/fd/%d", file.Fd()))
 		if err != nil {
-			return nil
+			return nil, false
 		}
 		exe = strings.TrimSuffix(target, " (deleted)")
 		docroot = roots.Lookup(exe)
 		if docroot == "" {
-			return nil
+			return nil, false
 		}
 	}
 	v, ok := inspectDocrootBinary(cfg, file)
 	if !ok || !v.program {
-		return nil
+		return nil, ok
 	}
 
 	details := fmt.Sprintf("UID: %d\nParent process: %s\nDocument root: %s", uid, parentComm, docroot)
@@ -142,10 +149,10 @@ func InspectDocrootExec(cfg *config.Config, pid, uid int, filename, parentComm s
 			}
 		}
 		finding.Message = fmt.Sprintf("Program matching YARA rule %s started from document root: %s", strings.Join(names, ", "), exe)
-		return &finding
+		return &finding, v.gap == ""
 	}
 	if !isPHPInterpreterComm(parentComm) {
-		return nil
+		return nil, v.gap == ""
 	}
 	note := "No YARA rule matched the program."
 	if v.gap != "" {
@@ -154,7 +161,7 @@ func InspectDocrootExec(cfg *config.Config, pid, uid int, filename, parentComm s
 	finding.Severity = alert.Warning
 	finding.Message = fmt.Sprintf("PHP started a program from document root: %s", exe)
 	finding.Details = note + "\n" + details
-	return &finding
+	return &finding, v.gap == ""
 }
 
 // openDocrootBinary follows only kernel-owned /proc executable links. An

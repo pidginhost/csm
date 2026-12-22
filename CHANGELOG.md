@@ -15,17 +15,19 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Changed
 
-- Turning off `docroot_binary_exec` in `disabled_checks` no longer stops suspicious process detection and its process kills; also list `suspicious_process` to keep them off.
+- On hosts without a panel, turning off `docroot_binary_exec` in `disabled_checks` no longer stops suspicious process detection and its process kills. Also list `suspicious_process` to keep them off.
 - On hosts without a panel, WordPress performance findings now name the account that owns the site, or the site directory when no account owns it.
 
 ### Security
 
+- On hosts without a panel, old cPanel settings no longer authorize performance fixes outside configured sites.
 - Mail password spray alerts now catch attempts split across equivalent spellings of the same mailbox.
 - With automatic `.htaccess` cleaning on, malicious directives are now removed when they are written, not at the next scan.
 - Realtime scanning, scheduled scans and alert delivery now cope better with unusual files in accounts.
 
 ### Fixed
 
+- Scheduled scans keep earlier findings when a site changes during a scan or a WP-Cron scan resumes partway through a site.
 - WordPress performance findings now clear when their site is fixed, even while another site cannot be read.
 - Apache audits keep virtual hosts separate across broken snippets and skip relative includes when the server root is unknown.
 - Account scans now reject names made entirely of dots.

@@ -72,8 +72,11 @@ func TestCheckFakeKernelThreadsNoProcs(t *testing.T) {
 
 func TestCheckSuspiciousProcessesDetects(t *testing.T) {
 	withMockOS(t, &mockOS{
-		glob: func(pattern string) ([]string, error) {
-			return []string{"/proc/9999/status"}, nil
+		readDir: func(path string) ([]os.DirEntry, error) {
+			if path == "/proc" {
+				return []os.DirEntry{dirEntry("9999", true)}, nil
+			}
+			return nil, os.ErrNotExist
 		},
 		readFile: func(name string) ([]byte, error) {
 			switch {

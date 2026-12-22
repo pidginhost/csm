@@ -340,17 +340,13 @@ func TestCheckSuspiciousProcessesReportsDocrootProgram(t *testing.T) {
 		t.Fatal(err)
 	}
 	withMockOS(t, &mockOS{
-		glob: func(pattern string) ([]string, error) {
-			switch pattern {
-			case "/proc/[0-9]*/exe":
-				return []string{"/proc/500/exe", "/proc/501/exe"}, nil
-			case docroot:
-				return []string{docroot}, nil
+		readDir: func(path string) ([]os.DirEntry, error) {
+			if path == "/proc" {
+				return []os.DirEntry{dirEntry("500", true), dirEntry("501", true)}, nil
 			}
-			return nil, nil
+			return os.ReadDir(path)
 		},
-		// Checked root expansion lstats each component.
-		stat: os.Stat, lstat: os.Lstat, readDir: os.ReadDir,
+		stat: os.Stat, lstat: os.Lstat,
 		readFile: func(name string) ([]byte, error) {
 			switch name {
 			case "/proc/500/status":
@@ -566,7 +562,7 @@ func TestCheckSuspiciousProcessesHonorsCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	var reads int
-	withMockOS(t, &mockOS{glob: func(string) ([]string, error) {
+	withMockOS(t, &mockOS{readDir: func(string) ([]os.DirEntry, error) {
 		reads++
 		return nil, nil
 	}})
