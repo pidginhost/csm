@@ -531,7 +531,7 @@ func TestTenantLinksBlockNoFixInAnotherSite(t *testing.T) {
 	// directory or one around it. The files in it stay fixable.
 	unmoved := map[string]string{
 		"a site of the tenant around which the fix acts": "another site",
-		"a site of the tenant at the target":             "outside the allowed remediation roots",
+		"a site of the tenant at the target":             "is itself a site directory",
 	}
 	for _, tc := range []struct {
 		name    string
@@ -1185,8 +1185,8 @@ func TestOperatorQuarantineRefusesSiteDirectories(t *testing.T) {
 		name, target, want string
 		arrange            func(t *testing.T, h *siteActionHost)
 	}{
-		{"the site itself", "var/www/c", "outside the allowed remediation roots", func(*testing.T, *siteActionHost) {}},
-		{"the nested site itself", "var/www/a/b", "outside the allowed remediation roots", func(*testing.T, *siteActionHost) {}},
+		{"the site itself", "var/www/c", "is itself a site directory", func(*testing.T, *siteActionHost) {}},
+		{"the nested site itself", "var/www/a/b", "is itself a site directory", func(*testing.T, *siteActionHost) {}},
 		{"a directory holding another site", "var/www/a/apps", "another site", func(t *testing.T, h *siteActionHost) {
 			h.dir(t, "var/www/a/apps/shop")
 			h.conf(t, "etc/nginx/c.conf", "server {\n root @/var/www/a/apps/shop;\n}\n")

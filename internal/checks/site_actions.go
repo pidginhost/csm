@@ -187,8 +187,11 @@ func (s SiteTarget) pinRoot(path string, outside error) (*sitePin, error) {
 	if !found && s.Binding != nil {
 		return nil, refuseFileResponse(fmt.Errorf("site discovery no longer finds a site in %s. Nothing was changed. Check the directory, then add it to account_roots to act there", EscapeSiteText(s.Binding.Root)))
 	}
-	if !found || root.Path == path || !serverDeclaredSite(root) {
+	if !found || !serverDeclaredSite(root) {
 		return nil, outside
+	}
+	if root.Path == path {
+		return nil, refuseFileResponse(fmt.Errorf("%s is itself a site directory. CSM changes only what is inside a site. Nothing was changed", EscapeSiteText(path)))
 	}
 	for _, gap := range a.sites.boundaries {
 		if gap.stops(root, path) {
