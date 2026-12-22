@@ -43,6 +43,17 @@ func PinSiteDiscoveryForTest() func() {
 	return func() { siteRootsPlatform, siteOwner = prevPlatform, prevOwner }
 }
 
+// FakeSiteHostForTest makes site discovery read the real files of the host
+// info describes, whoever owns them, with no account owners, and returns a
+// function that restores it. For tests outside this package.
+func FakeSiteHostForTest(info platform.Info) func() {
+	prevPlatform, prevInput, prevOwner := siteRootsPlatform, siteConfigInput, siteOwner
+	siteRootsPlatform = func() platform.Info { return info }
+	siteConfigInput = func() webConfigInput { return auditWebConfigInput{} }
+	siteOwner = func(uint32) (string, bool, error) { return "", false, nil }
+	return func() { siteRootsPlatform, siteConfigInput, siteOwner = prevPlatform, prevInput, prevOwner }
+}
+
 // StubSiteDiscoveryForTest makes every discovery return discover's result
 // and returns a function that restores it. For tests outside this package:
 // the result skips the panel check, so set the platform too.
@@ -55,14 +66,16 @@ func StubSiteDiscoveryForTest(discover func() SiteRoots) func() {
 const (
 	remedySiteRootPath    = "Point the directive at a directory outside system trees, reached only through root-owned links or links owned by the site owner."
 	remedySiteRootAbsent  = "Create the directory or remove the directive."
-	remedySiteRootAccess  = "Check the permissions of every directory on the path, then rerun discovery."
-	remedySiteRootChanged = "Rerun discovery once the site directory stops changing."
+	remedySiteRootAccess  = "Check the permissions of every directory on the path, then run csm doctor again."
+	remedySiteRootChanged = "Run csm doctor again once the site directory stops changing."
 	remedySiteRootOwner   = "Fix the local account records or the UID_MIN setting so the site owner can be resolved."
-	remedySiteService     = "Check that systemctl can report the web server service, then rerun discovery."
+	remedySiteService     = "Check that systemctl can report the web server service, then run csm doctor again."
 	remedySiteMainFile    = "Set web_server.config_dir to the directory holding the main configuration file."
-	remedySiteLiteSpeed   = "Native LiteSpeed configuration is not read yet. List its sites in account_roots to scan them; discovery still stays incomplete."
+	remedySiteLiteSpeed   = "Add each LiteSpeed site directory to account_roots and restart CSM, so scans and real-time monitoring cover it. Discovery stays incomplete while LiteSpeed is the web server, because CSM cannot tell whether that list is complete."
 	remedySiteConfigured  = "Create the directory or correct the account_roots entry."
-	remedySiteCancelled   = "Rerun the scan; the next run discovers again."
+	remedySitePattern     = "Correct this entry. Until then every account_roots entry outside /home is scan-only: CSM refuses manual fixes and restores under all of them."
+	remedySiteTreeOwner   = "Give every directory above the site to root or to the site's owner. For example, when www-data owns /var/www and another user owns a site below it, change the owner of /var/www itself to root, not of its contents."
+	remedySiteCancelled   = "Run the command again; each run repeats discovery."
 )
 
 // SiteUse is a set of things a site source permits for its root.
@@ -143,6 +156,9 @@ type SiteIssue struct {
 	Reason   string
 	Remedy   string
 	Severity SiteIssueSeverity
+	// VariablePath marks a path built from a variable or a URL match,
+	// which discovery never expands. The issue is still a gap.
+	VariablePath bool
 }
 
 // SiteRoots is one discovery snapshot.
@@ -156,26 +172,26 @@ type SiteRoots struct {
 // newSiteIssue builds an issue with every text field escaped. Configuration
 // files and tenant directories can hold terminal control sequences.
 func newSiteIssue(src SiteSource, path, reason, remedy string, severity SiteIssueSeverity) SiteIssue {
-	src.Kind = escapeSiteText(src.Kind)
-	src.File = escapeSiteText(src.File)
-	src.Path = escapeSiteText(src.Path)
+	src.Kind = EscapeSiteText(src.Kind)
+	src.File = EscapeSiteText(src.File)
+	src.Path = EscapeSiteText(src.Path)
 	src.Links = slices.Clone(src.Links)
 	for i, link := range src.Links {
-		src.Links[i] = escapeSiteText(link)
+		src.Links[i] = EscapeSiteText(link)
 	}
 	return SiteIssue{
 		Source:   src,
-		Path:     escapeSiteText(path),
-		Reason:   escapeSiteText(reason),
-		Remedy:   escapeSiteText(remedy),
+		Path:     EscapeSiteText(path),
+		Reason:   EscapeSiteText(reason),
+		Remedy:   EscapeSiteText(remedy),
 		Severity: severity,
 	}
 }
 
-// escapeSiteText writes control and format characters, invalid UTF-8 and
+// EscapeSiteText writes control and format characters, invalid UTF-8 and
 // backslashes as escapes, so a diagnostic cannot drive a terminal or hide
 // text and an escape in the input stays distinguishable.
-func escapeSiteText(s string) string {
+func EscapeSiteText(s string) string {
 	var b strings.Builder
 	for i := 0; i < len(s); {
 		r, size := utf8.DecodeRuneInString(s[i:])
@@ -202,7 +218,7 @@ func escapeSiteText(s string) string {
 // the tree that was not read may declare a site, so it is a gap.
 func siteIssueFromConfig(fam platform.WebServer, i webConfigIssue) SiteIssue {
 	return newSiteIssue(SiteSource{Family: fam, File: i.File, Line: i.Line}, i.Target, i.Reason,
-		"Fix the web server configuration so every included file is a readable root-owned file, then rerun discovery.", SiteIssueGap)
+		"Fix the web server configuration so every included file is a readable root-owned file, then run csm doctor again.", SiteIssueGap)
 }
 
 // Uses is what the root's sources permit together. A record holds only
@@ -512,7 +528,7 @@ func (r *siteRootsResolver) configured(patterns []string) {
 		}
 		src := SiteSource{Kind: "account_roots", Path: pattern}
 		if err := platform.ValidateAccountRootPattern(pattern); err != nil {
-			r.add(src, pattern, err.Error(), remedySiteConfigured, SiteIssueGap)
+			r.add(src, pattern, err.Error(), remedySitePattern, SiteIssueGap)
 			continue
 		}
 		fs := &siteGlobFS{pathGlobFS: osFS, ctx: r.ctx}

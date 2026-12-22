@@ -199,8 +199,8 @@ func apacheSiteRoots(asm apacheAssembly) ([]siteRootCandidate, []SiteIssue) {
 			// The main server already contributed its roots; an
 			// indeterminate one leaves this virtual host unknown too.
 			if _, reason, remedy := x.resolveDocumentRoot(v); reason != "" {
-				x.issue(SiteSource{Kind: "DocumentRoot", File: vh.File, Line: vh.Line, Path: apacheSettingPath(v), Conditional: v.conditional},
-					apacheSettingPath(v), reason, remedy)
+				x.report(SiteSource{Kind: "DocumentRoot", File: vh.File, Line: vh.Line, Path: apacheSettingPath(v), Conditional: v.conditional},
+					apacheSettingPath(v), reason, remedy, apacheArgumentHasVariable(apacheSettingPath(v)))
 			}
 		}
 	}
@@ -226,13 +226,19 @@ func (x *apacheSiteRootExtractor) root(path string, src SiteSource, home *apache
 }
 
 func (x *apacheSiteRootExtractor) issue(src SiteSource, path, reason, remedy string) {
+	x.report(src, path, reason, remedy, false)
+}
+
+func (x *apacheSiteRootExtractor) report(src SiteSource, path, reason, remedy string, variable bool) {
 	src.Family = platform.WSApache
 	key := fmt.Sprintf("issue\x00%s\x00%s\x00%d\x00%s\x00%s", src.Kind, src.File, src.Line, path, reason)
 	if x.seen[key] {
 		return
 	}
 	x.seen[key] = true
-	x.issues = append(x.issues, newSiteIssue(src, path, reason, remedy, SiteIssueGap))
+	issue := newSiteIssue(src, path, reason, remedy, SiteIssueGap)
+	issue.VariablePath = variable
+	x.issues = append(x.issues, issue)
 }
 
 // apacheSettingPath is the declared path of a one-argument setting.
@@ -268,7 +274,7 @@ func (x *apacheSiteRootExtractor) documentRoot(v apacheSetting, file string, lin
 	path, reason, remedy := x.resolveDocumentRoot(v)
 	if reason != "" {
 		src.File, src.Line = file, line
-		x.issue(src, src.Path, reason, remedy)
+		x.report(src, src.Path, reason, remedy, apacheArgumentHasVariable(src.Path))
 		return
 	}
 	x.root(path, src, nil)
@@ -297,11 +303,11 @@ func (x *apacheSiteRootExtractor) alias(line apacheConfigLine, fields []string, 
 	target := src.Path
 	switch {
 	case apacheArgumentHasVariable(target):
-		x.issue(src, target, "variable-dependent path", remedyApacheLiteralPath)
+		x.report(src, target, "variable-dependent path", remedyApacheLiteralPath, true)
 	case len(fields) == 2 && (strings.Contains(target, "%{") || apacheSubstitutionDependent(target)):
-		x.issue(src, target, "expression-dependent path", remedyApacheLiteralPath)
+		x.report(src, target, "expression-dependent path", remedyApacheLiteralPath, true)
 	case match && apacheSubstitutionDependent(target):
-		x.issue(src, target, "target depends on the matched URL", remedyApacheLiteralPath)
+		x.report(src, target, "target depends on the matched URL", remedyApacheLiteralPath, true)
 	case !filepath.IsAbs(target):
 		x.issue(src, target, "relative path", remedyApacheLiteralPath)
 	default:
@@ -330,7 +336,7 @@ func (x *apacheSiteRootExtractor) userDirLine(s *apacheUserDir, line apacheConfi
 	}
 	if apacheArgumentHasVariable(args[0]) {
 		// The first word can expand to a keyword instead of a folder.
-		x.issue(src, args[0], "variable-dependent path", remedyApacheLiteralPath)
+		x.report(src, args[0], "variable-dependent path", remedyApacheLiteralPath, true)
 		return
 	}
 	conditional := c.key != ""
@@ -348,7 +354,7 @@ func (x *apacheSiteRootExtractor) userDirLine(s *apacheUserDir, line apacheConfi
 	}
 	for _, n := range args[1:] {
 		if apacheArgumentHasVariable(n) {
-			x.issue(src, n, "variable-dependent path", remedyApacheLiteralPath)
+			x.report(src, n, "variable-dependent path", remedyApacheLiteralPath, true)
 			continue
 		}
 		key := lowerASCII(n)
@@ -468,7 +474,7 @@ func (x *apacheSiteRootExtractor) userDir(scopes []apacheUserDir, id int) {
 	for _, d := range dirs {
 		for _, alt := range d.args {
 			if reason := userDirAlternativeReason(alt); reason != "" {
-				x.issue(SiteSource{Kind: "UserDir", File: d.line.File, Line: d.line.Line, Path: alt, Conditional: d.conditional}, alt, reason, remedyApacheUserDir)
+				x.report(SiteSource{Kind: "UserDir", File: d.line.File, Line: d.line.Line, Path: alt, Conditional: d.conditional}, alt, reason, remedyApacheUserDir, apacheArgumentHasVariable(alt))
 			} else {
 				usable = true
 			}

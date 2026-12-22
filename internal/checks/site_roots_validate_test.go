@@ -573,7 +573,7 @@ func TestResolveSiteRootPathApacheCleanedArgument(t *testing.T) {
 				if !ok || root.Path != site || len(issues) != 0 {
 					t.Errorf("%s: got %+v, issues %q, want cleaned site", c.Source.Kind, root, f.issueRows(issues))
 				}
-			} else if ok || root.Path != "" || len(issues) != 1 || issues[0].Severity != SiteIssueGap || issues[0].Path != escapeSiteText(arg) {
+			} else if ok || root.Path != "" || len(issues) != 1 || issues[0].Severity != SiteIssueGap || issues[0].Path != EscapeSiteText(arg) {
 				t.Errorf("%s: got %+v, issues %q, want escaped control character gap", c.Source.Kind, root, f.issueRows(issues))
 			}
 		}

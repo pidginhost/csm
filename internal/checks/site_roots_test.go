@@ -31,8 +31,8 @@ func TestEscapeSiteText(t *testing.T) {
 		"del\x7f":             `del\x7f`,
 		"literal \\x1b stays": `literal \\x1b stays`,
 	} {
-		if got := escapeSiteText(in); got != want {
-			t.Errorf("escapeSiteText(%q) = %q, want %q", in, got, want)
+		if got := EscapeSiteText(in); got != want {
+			t.Errorf("EscapeSiteText(%q) = %q, want %q", in, got, want)
 		}
 	}
 }
@@ -279,5 +279,64 @@ func TestSiteRootsDeepestIndexBuiltOnce(t *testing.T) {
 	c.Roots = c.Roots[:10]
 	if root, ok := c.Deepest("/srv/site123/x.php"); ok {
 		t.Fatalf("trimmed copy returned %q", root.Path)
+	}
+}
+
+// VariablePath marks only roots built from a variable or a URL match. Such
+// an issue stays a gap: scans and purges must not read it as complete.
+func TestVariablePathIssuesStayGaps(t *testing.T) {
+	const nginx, apache = "nginx", "apache"
+	for _, tc := range []struct {
+		name, server, conf string
+		reason             string
+		variable           bool
+	}{
+		{"nginx variable", nginx, "http {\n server {\n  root /srv/$host;\n }\n}\n", "variable-dependent path", true},
+		{"nginx capture", nginx, "http {\n server {\n  root /srv/a;\n  location ~ ^/(x)/ {\n   alias /srv/$1;\n  }\n }\n}\n", "target depends on the matched URL", true},
+		{"nginx relative", nginx, "http {\n server {\n  root sites/a;\n }\n}\n", "relative path with unknown nginx prefix", false},
+		{"nginx parent traversal", nginx, "http {\n server {\n  root /srv/../x;\n }\n}\n", "parent traversal", false},
+		{"apache variable", apache, "DocumentRoot ${SITES}/a\n", "variable-dependent path", true},
+		{"apache alias variable", apache, "DocumentRoot /srv/a\nAlias /x ${SITES}/x\n", "variable-dependent path", true},
+		{"apache alias expression", apache, "DocumentRoot /srv/a\n<Location /x>\nAlias /srv/%{HTTP_HOST}\n</Location>\n", "expression-dependent path", true},
+		{"apache alias capture", apache, "DocumentRoot /srv/a\nAliasMatch ^/(x)/ /srv/$1\n", "target depends on the matched URL", true},
+		{"apache user directory variable", apache, "DocumentRoot /srv/a\nUserDir ${NAME}\n", "variable-dependent path", true},
+		{"apache later user directory variable", apache, "DocumentRoot /srv/a\nUserDir /srv/a/* ${NAME}\n", "variable-dependent path", true},
+		{"apache relative", apache, "ServerRoot ${ROOT}\nDocumentRoot a\n", "relative path with unknown ServerRoot", false},
+		{"apache no root", apache, "ServerName example.test\n", "no DocumentRoot and no virtual hosts", false},
+		// The include hides whole sites, not one path.
+		{"apache variable include", apache, "DocumentRoot /srv/a\nInclude ${CONF}/x.conf\n", "variable-dependent include", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			main := filepath.Join(t.TempDir(), "main.conf")
+			if err := os.WriteFile(main, []byte(tc.conf), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var issues []SiteIssue
+			if tc.server == nginx {
+				dirs, readIssues := nginxDirectivesFrom(auditWebConfigInput{}, main)
+				_, issues = nginxSiteRoots(dirs, readIssues, "")
+			} else {
+				_, issues = apacheSiteRoots(assembleApacheConfigFrom(auditWebConfigInput{}, main))
+			}
+			i := slices.IndexFunc(issues, func(i SiteIssue) bool { return i.Reason == tc.reason })
+			if i < 0 {
+				t.Fatalf("no %q issue in %+v", tc.reason, issues)
+			}
+			if got := issues[i]; got.VariablePath != tc.variable || got.Severity != SiteIssueGap {
+				t.Fatalf("issue = %+v, want VariablePath %t and a gap", got, tc.variable)
+			}
+		})
+	}
+}
+
+// A virtual host inheriting an indeterminate main root has the same cause.
+func TestInheritedVariablePathIsMarked(t *testing.T) {
+	main := filepath.Join(t.TempDir(), "main.conf")
+	if err := os.WriteFile(main, []byte("DocumentRoot ${SITES}\n<VirtualHost *:80>\n</VirtualHost>\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, issues := apacheSiteRoots(assembleApacheConfigFrom(auditWebConfigInput{}, main))
+	if len(issues) != 2 || !issues[0].VariablePath || !issues[1].VariablePath || issues[1].Source.Line != 2 {
+		t.Fatalf("issues = %+v, want the main server and virtual host lines, both marked", issues)
 	}
 }

@@ -82,7 +82,7 @@ func (x *nginxSiteRootExtractor) http(h nginxDirective) {
 			x.emit(*hmap, false)
 		case hset:
 		case x.prefix == "":
-			x.issue(SiteSource{Kind: "root", File: s.File, Line: s.Line, Path: "html"}, "html", "no root and no verified nginx prefix", remedyNginxPrefix)
+			x.issue(SiteSource{Kind: "root", File: s.File, Line: s.Line, Path: "html"}, "html", "no root is set and the location of nginx's default html directory is unknown", remedyNginxPrefix)
 		default:
 			x.root(filepath.Join(x.prefix, "html"), SiteSource{Kind: "root", File: s.File, Line: s.Line, Path: "html"})
 		}
@@ -321,9 +321,9 @@ func (x *nginxSiteRootExtractor) emit(d nginxDirective, conditional bool) {
 	src := SiteSource{Kind: d.Name, File: d.File, Line: d.Line, Path: arg, Conditional: conditional}
 	switch {
 	case nginxCaptureReference(arg):
-		x.issue(src, arg, "target depends on the matched URL", remedyNginxLiteralPath)
+		x.report(src, arg, "target depends on the matched URL", remedyNginxLiteralPath, true)
 	case strings.Contains(arg, "$"):
-		x.issue(src, arg, "variable-dependent path", remedyNginxLiteralPath)
+		x.report(src, arg, "variable-dependent path", remedyNginxLiteralPath, true)
 	case slices.Contains(strings.Split(arg, "/"), ".."):
 		// Cleaning before link resolution could authorize a different directory.
 		x.issue(src, arg, "parent traversal", "Use a path without '..' components.")
@@ -366,11 +366,17 @@ func (x *nginxSiteRootExtractor) root(path string, src SiteSource) {
 }
 
 func (x *nginxSiteRootExtractor) issue(src SiteSource, path, reason, remedy string) {
+	x.report(src, path, reason, remedy, false)
+}
+
+func (x *nginxSiteRootExtractor) report(src SiteSource, path, reason, remedy string, variable bool) {
 	src.Family = platform.WSNginx
 	key := fmt.Sprintf("issue\x00%s\x00%s\x00%d\x00%s\x00%s\x00%t", src.Kind, src.File, src.Line, path, reason, src.Conditional)
 	if x.seen[key] {
 		return
 	}
 	x.seen[key] = true
-	x.issues = append(x.issues, newSiteIssue(src, path, reason, remedy, SiteIssueGap))
+	issue := newSiteIssue(src, path, reason, remedy, SiteIssueGap)
+	issue.VariablePath = variable
+	x.issues = append(x.issues, issue)
 }

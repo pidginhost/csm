@@ -109,7 +109,7 @@ func (w *siteRootWalk) observe(path, name, target string, info os.FileInfo) {
 	case w.tenantUID == 0 && target == "":
 		w.tenantUID = st.Uid
 	case w.tenantUID != 0 && st.Uid != 0 && st.Uid != w.tenantUID:
-		w.treeIssue = &siteRootFailure{path, "path crosses directory owners", remedySiteRootPath, siteRootFailGap}
+		w.treeIssue = &siteRootFailure{path, "path crosses directory owners", remedySiteTreeOwner, siteRootFailGap}
 	}
 }
 

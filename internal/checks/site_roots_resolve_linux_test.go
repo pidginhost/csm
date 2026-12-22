@@ -917,3 +917,34 @@ func recordSitePaths(t *testing.T) pathRecordOS {
 	osFS = rec
 	return rec
 }
+
+// Remedies the operator can act on: which directory to change, what an
+// invalid pattern disables and what LiteSpeed hosts can still do.
+func TestSiteIssueRemediesNameTheChange(t *testing.T) {
+	d := newSiteDiscovery(t)
+	d.modelConfiguredPaths(t, nil)
+	d.dir(t, "var/www/shop/public")
+	d.own(uidSystem, "var/www")
+	d.own(uidAlice, "var/www/shop", "var/www/shop/public")
+	d.conf(t, "etc/nginx/nginx.conf", "http {\n server {\n  root @/var/www/shop/public;\n }\n}\n")
+	d.set(func(i *platform.Info) {
+		i.NginxState, i.WebServer = platform.ServiceActive, platform.WSLiteSpeed
+	})
+	got := ResolveSiteRoots(context.Background(), &config.Config{AccountRoots: []string{"srv/relative"}})
+	for _, tc := range []struct{ reason, path, remedy string }{
+		{"path crosses directory owners", d.p("var/www/shop"), "/var/www"},
+		{"native LiteSpeed configuration is not read yet", "", "account_roots"},
+		{`account root must be an absolute, clean path: "srv/relative"`, "srv/relative", "every account_roots entry"},
+	} {
+		i := slices.IndexFunc(got.Issues, func(i SiteIssue) bool { return i.Reason == tc.reason })
+		if i < 0 {
+			t.Fatalf("no %q issue in %+v", tc.reason, got.Issues)
+		}
+		if issue := got.Issues[i]; issue.Path != tc.path || !strings.Contains(issue.Remedy, tc.remedy) {
+			t.Errorf("issue = %+v, want path %q and a remedy naming %q", issue, tc.path, tc.remedy)
+		}
+	}
+	if len(got.Issues) != 3 || got.Complete {
+		t.Fatalf("snapshot = %+v, want exactly the three gaps", got)
+	}
+}

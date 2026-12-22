@@ -225,19 +225,19 @@ func TestNginxSiteRootsPrefix(t *testing.T) {
 		{
 			name:       "an uncovered server without a prefix",
 			files:      nginxMain("http {", "server {", "listen 80;", "}", "}"),
-			wantIssues: []string{"gap @/nginx.conf:2 root html: no root and no verified nginx prefix"},
+			wantIssues: []string{"gap @/nginx.conf:2 root html: no root is set and the location of nginx's default html directory is unknown"},
 		},
 		{
 			name:       "a relative prefix is not verified",
 			prefix:     "p",
 			files:      nginxMain("http {", "server {", "listen 80;", "}", "}"),
-			wantIssues: []string{"gap @/nginx.conf:2 root html: no root and no verified nginx prefix"},
+			wantIssues: []string{"gap @/nginx.conf:2 root html: no root is set and the location of nginx's default html directory is unknown"},
 		},
 		{
 			name:       "a prefix crossing an unresolved parent is not verified",
 			prefix:     "@/link/../p",
 			files:      nginxMain("http {", "server {", "listen 80;", "}", "}"),
-			wantIssues: []string{"gap @/nginx.conf:2 root html: no root and no verified nginx prefix"},
+			wantIssues: []string{"gap @/nginx.conf:2 root html: no root is set and the location of nginx's default html directory is unknown"},
 		},
 		{
 			name:      "relative paths resolve below the prefix",
@@ -268,7 +268,7 @@ func TestNginxSiteRootsPrefix(t *testing.T) {
 // implicit default is a gap there.
 func TestNginxSiteRootsImplicitDefault(t *testing.T) {
 	const proxy = "proxy_pass http://192.0.2.10;"
-	const gap = "gap @/nginx.conf:2 root html: no root and no verified nginx prefix"
+	const gap = "gap @/nginx.conf:2 root html: no root is set and the location of nginx's default html directory is unknown"
 	type defaultCase struct {
 		name      string
 		body      []string

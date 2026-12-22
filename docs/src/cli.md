@@ -212,6 +212,26 @@ Tokens for live BPF monitors appear only in the daemon's `GET /api/v1/capabiliti
 
 The sections below describe the other lines doctor prints.
 
+#### `web server sites`
+
+On hosts without a panel, doctor reads the configuration of the running Apache and Nginx servers and says how many site directories CSM found. Directories from `account_roots` count too. A pattern that matches nothing does not.
+
+| Status | Meaning |
+|--------|---------|
+| OK | CSM found at least one site and discovery is complete. |
+| WARN | CSM found no site, or the only problems are paths built from a variable or a URL match. |
+| FAIL | Some sites may be missing. For example, a file cannot be read, a directory is refused, or CSM cannot tell whether a server is running. |
+
+The line says whether discovery is complete. While it is incomplete, scans still cover the sites CSM found.
+
+A `web server site` line follows for each problem, with the file and line when one applies, the reason and the fix. A declared directory that does not exist is a WARN and does not make discovery incomplete. Doctor lists up to 20 problems of each status and counts the rest.
+
+The `web server sites: conditional` line names sites declared only in conditional configuration, such as an Apache `<IfModule>` section. CSM cannot confirm that the server uses them, so the declaration is scan-only.
+
+Native LiteSpeed configuration is not read, so this check fails while LiteSpeed is the web server. Its sites still get scans and real-time monitoring when `account_roots` lists them.
+
+See [Sites served by Apache and Nginx](detection-deep.md#sites-served-by-apache-and-nginx) for the directives CSM reads.
+
 #### `php shield: coverage`
 
 With PHP Shield enabled, doctor warns about each place PHP runs without it: an installed PHP version whose configuration does not load the Shield, a PHP-FPM service whose coverage CSM cannot verify, and each `.htaccess` or `.user.ini` whose prepend setting still switches it off. It also warns while the installed Shield is too old to load a security plugin's prelude.

@@ -107,6 +107,7 @@ func buildDoctorReport(loadConfig func() (*config.Config, error), readStatus fun
 	// daemon is already down for that reason.
 	report.Checks = append(report.Checks, doctorIntegrityCheck(cfg, verifyIntegrity))
 	report.Checks = append(report.Checks, doctorAccountRootAccess(cfg)...)
+	report.Checks = append(report.Checks, doctorSiteRoots(cfg)...)
 	rewrite := doctorHTTPRewrite(overridesApplied)
 	ftpMissing, ftpRestart := pureFTPDPeerGaps(cfg.StatePath)
 	report.Checks = append(report.Checks, webRewriteDoctorCheck(rewrite, cfg), webPeerLogDoctorCheck(platform.Detect(), rewrite, os.Stat, time.Now()),

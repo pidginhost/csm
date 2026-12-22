@@ -12,6 +12,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 ### Added
 
 - On hosts without a panel, scans and real-time monitoring now cover sites CSM can identify from Apache and Nginx settings.
+- On hosts without a panel, `csm doctor` lists the web server sites it could not resolve, with the file, line and fix.
 
 ### Changed
 

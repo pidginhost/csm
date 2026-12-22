@@ -1,0 +1,260 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+
+	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/platform"
+)
+
+// siteRows renders checks as "status name: message | fix", in order.
+func siteRows(report []DoctorCheck) string {
+	var rows []string
+	for _, c := range report {
+		rows = append(rows, fmt.Sprintf("%s %s: %s | %s", c.Status, c.Name, c.Message, c.Fix))
+	}
+	return strings.Join(rows, "\n")
+}
+
+func siteRoot(path string, sources ...checks.SiteSource) checks.SiteRoot {
+	return checks.SiteRoot{Path: path, Sources: sources}
+}
+
+func siteGap(file string, line int, path string) checks.SiteIssue {
+	return checks.SiteIssue{Source: checks.SiteSource{Kind: "root", File: file, Line: line, Path: path}, Path: path, Reason: "refused site root", Remedy: "move it"}
+}
+
+func variableSiteGap(file string, line int, path string) checks.SiteIssue {
+	issue := siteGap(file, line, path)
+	issue.Reason, issue.Remedy, issue.VariablePath = "variable-dependent path", "use a literal path", true
+	return issue
+}
+
+func TestSiteRootsDoctorSummary(t *testing.T) {
+	declared := checks.SiteSource{Kind: "root", File: "/etc/nginx/nginx.conf", Line: 3}
+	site := siteRoot("/srv/a", declared)
+	absent := checks.SiteIssue{Source: checks.SiteSource{Kind: "root", File: "/etc/nginx/nginx.conf", Line: 9, Path: "/srv/gone/public"}, Path: "/srv/gone",
+		Reason: "directory does not exist", Remedy: "create it", Severity: checks.SiteIssueWarn}
+	for _, tc := range []struct {
+		name     string
+		snap     checks.SiteRoots
+		statuses string
+		message  []string
+	}{
+		{"complete", checks.SiteRoots{Roots: []checks.SiteRoot{site, siteRoot("/srv/b", declared)}, Complete: true},
+			"ok", []string{"site directories found: 2", "discovery complete", "real-time monitoring", "outside /home", "account_roots"}},
+		{"complete empty", checks.SiteRoots{Complete: true}, "warn", []string{"site directories found: 0", "discovery complete", "no running Apache or Nginx"}},
+		{"absent directory", checks.SiteRoots{Roots: []checks.SiteRoot{site}, Issues: []checks.SiteIssue{absent}, Complete: true},
+			"ok warn", []string{"discovery complete"}},
+		{"gap beside a good site", checks.SiteRoots{Roots: []checks.SiteRoot{site}, Issues: []checks.SiteIssue{siteGap("/etc/nginx/nginx.conf", 5, "/etc/x")}},
+			"fail fail", []string{"site directories found: 1", "discovery incomplete"}},
+		{"variable paths only", checks.SiteRoots{Issues: []checks.SiteIssue{variableSiteGap("/etc/nginx/nginx.conf", 5, "/srv/$host")}},
+			"warn warn", []string{"site directories found: 0", "discovery incomplete"}},
+		{"variable path and gap", checks.SiteRoots{Issues: []checks.SiteIssue{variableSiteGap("/a", 5, "/srv/$host"), siteGap("/b", 1, "/etc/x")}},
+			"fail warn fail", []string{"discovery incomplete"}},
+		// Never OK, whatever discovery left out.
+		{"incomplete without a reason", checks.SiteRoots{Roots: []checks.SiteRoot{site}}, "fail", []string{"discovery incomplete", "no reason"}},
+		{"incomplete with only a warning", checks.SiteRoots{Roots: []checks.SiteRoot{site}, Issues: []checks.SiteIssue{absent}}, "fail warn", []string{"discovery incomplete", "no reason"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := siteRootsDoctorChecks(tc.snap)
+			var statuses []string
+			for _, c := range got {
+				statuses = append(statuses, c.Status)
+				if (c.Status != "ok") != (c.Fix != "") {
+					t.Errorf("check %+v: want a fix exactly when it is not ok", c)
+				}
+			}
+			if strings.Join(statuses, " ") != tc.statuses || got[0].Name != "web server sites" {
+				t.Fatalf("statuses %q, want %q:\n%s", statuses, tc.statuses, siteRows(got))
+			}
+			for _, want := range tc.message {
+				if !strings.Contains(got[0].Message, want) {
+					t.Errorf("summary %q lacks %q", got[0].Message, want)
+				}
+			}
+		})
+	}
+}
+
+func TestSiteIssueDoctorMessages(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		issue checks.SiteIssue
+		want  string
+	}{
+		{"declared path", siteGap("/etc/nginx/a.conf", 4, "/etc/x"), "/etc/nginx/a.conf:4: /etc/x: refused site root"},
+		{"component of the declared path", checks.SiteIssue{Source: checks.SiteSource{File: "/etc/nginx/a.conf", Line: 4, Path: "/var/www/a/public"}, Path: "/var/www/a", Reason: "path crosses directory owners"},
+			"/etc/nginx/a.conf:4: /var/www/a/public: path crosses directory owners at /var/www/a"},
+		// No directive exists at that line, so none is named.
+		{"implicit nginx root", checks.SiteIssue{Source: checks.SiteSource{Kind: "root", File: "/etc/nginx/a.conf", Line: 2, Path: "html"}, Path: "html", Reason: "no root is set"},
+			"/etc/nginx/a.conf:2: html: no root is set"},
+		{"main file", checks.SiteIssue{Source: checks.SiteSource{File: "/etc/nginx/nginx.conf"}, Path: "/etc/nginx/nginx.conf", Reason: "main file missing"}, "/etc/nginx/nginx.conf: main file missing"},
+		{"include target", checks.SiteIssue{Source: checks.SiteSource{File: "/etc/nginx/nginx.conf", Line: 6}, Path: "/etc/nginx/x.conf", Reason: "unreadable"}, "/etc/nginx/nginx.conf:6: /etc/nginx/x.conf: unreadable"},
+		{"configured root", checks.SiteIssue{Source: checks.SiteSource{Kind: "account_roots", Path: "/srv/*/x"}, Path: "/srv/*/x", Reason: "matches no directory"}, "account_roots: /srv/*/x: matches no directory"},
+		{"no source", checks.SiteIssue{Reason: "nginx service state is unknown"}, "nginx service state is unknown"},
+		{"already escaped", siteGap("/etc/nginx/a.conf", 4, `/srv/a\x1b\\b`), `/etc/nginx/a.conf:4: /srv/a\x1b\\b: refused site root`},
+	} {
+		if got := siteIssueMessage(tc.issue); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestSiteRootsDoctorIssueOrder(t *testing.T) {
+	got := siteRootsDoctorChecks(checks.SiteRoots{Issues: []checks.SiteIssue{
+		siteGap("/b", 1, "/etc/b1"), siteGap("/a", 9, "/etc/a9"), siteGap("/a", 2, "/etc/a2"), siteGap("/a", 2, "/etc/a2second"),
+	}})
+	var messages []string
+	for _, c := range got[1:] {
+		messages = append(messages, c.Message)
+	}
+	want := "/a:2: /etc/a2: refused site root\n/a:2: /etc/a2second: refused site root\n/a:9: /etc/a9: refused site root\n/b:1: /etc/b1: refused site root"
+	if strings.Join(messages, "\n") != want {
+		t.Fatalf("messages\n%s\nwant\n%s", strings.Join(messages, "\n"), want)
+	}
+}
+
+// Warnings cannot push a failure out of the list, and what is left out is
+// counted.
+func TestSiteRootsDoctorCapsIssues(t *testing.T) {
+	var issues []checks.SiteIssue
+	for i := range siteIssueCap + 7 {
+		issues = append(issues, variableSiteGap("/etc/nginx/a.conf", i+1, "/srv/$host"))
+	}
+	atCap := siteRootsDoctorChecks(checks.SiteRoots{Issues: issues[:siteIssueCap]})
+	if len(atCap) != 1+siteIssueCap || strings.Contains(siteRows(atCap), "not listed") {
+		t.Fatalf("a full list hides or miscounts problems:\n%s", siteRows(atCap))
+	}
+	issues = append(issues, siteGap("/etc/nginx/z.conf", 1, "/etc/x"))
+	got := siteRootsDoctorChecks(checks.SiteRoots{Issues: issues})
+	if len(got) != 1+siteIssueCap+1+1 || got[len(got)-2].Status != "fail" {
+		t.Fatalf("%d checks, want the summary, %d warnings, the failure and the remainder:\n%s", len(got), siteIssueCap, siteRows(got))
+	}
+	if last := got[len(got)-1]; last.Status != "warn" || !strings.Contains(last.Message, "problems not listed: 0 fail, 7 warn") {
+		t.Fatalf("remainder = %+v", last)
+	}
+	for i := range siteIssueCap {
+		issues = append(issues, siteGap("/etc/nginx/z.conf", i+2, "/etc/x"))
+	}
+	got = siteRootsDoctorChecks(checks.SiteRoots{Issues: issues})
+	if last := got[len(got)-1]; last.Status != "fail" || !strings.Contains(last.Message, "problems not listed: 1 fail, 7 warn") {
+		t.Fatalf("remainder = %+v", last)
+	}
+}
+
+// Root paths and their sources carry raw tenant-chosen bytes.
+func TestSiteRootsDoctorConditionalSites(t *testing.T) {
+	cond := checks.SiteSource{File: "/etc/apache2/ssl\x1b.conf", Line: 7, Conditional: true}
+	plain := checks.SiteSource{File: "/etc/apache2/a.conf", Line: 2}
+	got := siteRootsDoctorChecks(checks.SiteRoots{Complete: true, Roots: []checks.SiteRoot{
+		siteRoot("/srv/both", cond, plain),
+		siteRoot("/srv/configured", cond, checks.SiteSource{Kind: "account_roots", Path: "/srv/configured"}),
+		siteRoot("/srv/ssl\x1b[31m\u202e\xff", cond),
+	}})
+	if len(got) != 2 || got[0].Status != "ok" || got[1].Status != "warn" || got[1].Fix == "" {
+		t.Fatalf("checks:\n%s", siteRows(got))
+	}
+	if m := got[1].Message; !strings.Contains(m, `/srv/ssl\x1b[31m\u202e\xff (/etc/apache2/ssl\x1b.conf:7)`) || !strings.Contains(m, "scan-only") ||
+		strings.Contains(m, "/srv/both") || strings.Contains(m, "/srv/configured") {
+		t.Fatalf("message = %q", m)
+	}
+
+	var many []checks.SiteRoot
+	for i := range 9 {
+		many = append(many, siteRoot(fmt.Sprintf("/srv/s%d", i), cond))
+	}
+	got = siteRootsDoctorChecks(checks.SiteRoots{Complete: true, Roots: many})
+	if len(got) != 2 || !strings.Contains(got[1].Message, "conditional configuration: 9") || !strings.Contains(got[1].Message, "and 4 more") {
+		t.Fatalf("checks:\n%s", siteRows(got))
+	}
+}
+
+func buildSiteReport(cfg *config.Config) (report DoctorReport, sites []DoctorCheck) {
+	report = buildDoctorReport(func() (*config.Config, error) { return cfg, nil }, func() ([]byte, error) { return nil, errors.New("daemon down") }, integrityOK)
+	for _, c := range report.Checks {
+		if strings.HasPrefix(c.Name, "web server site") {
+			sites = append(sites, c)
+		}
+	}
+	return report, sites
+}
+
+// setDoctorPanel installs panel through the override step of the report, so
+// a panel check made before that step would see the test host.
+func setDoctorPanel(t *testing.T, panel platform.Panel) {
+	t.Helper()
+	prev := doctorPlatformOverrides
+	platform.ResetForTest()
+	t.Cleanup(func() {
+		doctorPlatformOverrides = prev
+		platform.ResetForTest()
+	})
+	doctorPlatformOverrides = func(*config.Config) bool { return platform.SetOverrides(platform.Overrides{Panel: &panel}) }
+}
+
+func TestDoctorSiteRootsSkipsPanels(t *testing.T) {
+	for _, panel := range []platform.Panel{platform.PanelCPanel, platform.PanelPlesk, platform.PanelDA} {
+		setDoctorPanel(t, panel)
+		if _, sites := buildSiteReport(validDoctorConfig()); len(sites) != 0 {
+			t.Errorf("%s: site checks on a panel host:\n%s", panel, siteRows(sites))
+		}
+	}
+	setDoctorPanel(t, platform.PanelNone)
+	if _, sites := buildSiteReport(validDoctorConfig()); len(sites) != 1 || sites[0].Status != "warn" {
+		t.Errorf("plain host without a server:\n%s", siteRows(sites))
+	}
+}
+
+// Human and JSON output carry the same checks and exit status.
+func TestDoctorSiteRootsOutputAndExit(t *testing.T) {
+	snaps := map[string]checks.SiteRoots{
+		"ok":   {Roots: []checks.SiteRoot{siteRoot("/srv/a")}, Complete: true},
+		"warn": {Issues: []checks.SiteIssue{variableSiteGap("/etc/nginx/a.conf", 4, `/srv/$host\x1b`)}},
+		"fail": {Issues: []checks.SiteIssue{siteGap("/etc/nginx/a.conf", 4, `/etc/x\x1b`)}},
+	}
+	report := func(name string) DoctorReport {
+		rows := siteRootsDoctorChecks(snaps[name])
+		return DoctorReport{Checks: rows, OverallStatus: collapseDoctor(rows)}
+	}
+	if mode := os.Getenv("CSM_TEST_DOCTOR_SITES"); mode != "" {
+		name, format, _ := strings.Cut(mode, ",")
+		emitDoctor(report(name), format == "json")
+		os.Exit(0)
+	}
+	for name := range snaps {
+		want := report(name)
+		if want.OverallStatus != name {
+			t.Errorf("%s: overall %q", name, want.OverallStatus)
+		}
+		for _, format := range []string{"human", "json"} {
+			cmd := exec.Command(os.Args[0], "-test.run=^TestDoctorSiteRootsOutputAndExit$")
+			cmd.Env = append(os.Environ(), "CSM_TEST_DOCTOR_SITES="+name+","+format)
+			out, err := cmd.Output()
+			var exit *exec.ExitError
+			if failed := errors.As(err, &exit) && exit.ExitCode() == 1; failed != (name == "fail") || err != nil && !failed {
+				t.Errorf("%s %s: exit %v", name, format, err)
+			}
+			if format == "human" {
+				if string(out) != want.Human() {
+					t.Errorf("%s human output:\n%s\nwant\n%s", name, out, want.Human())
+				}
+				continue
+			}
+			var got DoctorReport
+			if err := json.Unmarshal(out, &got); err != nil {
+				t.Fatalf("%s: %v: %s", name, err, out)
+			}
+			if got.OverallStatus != want.OverallStatus || siteRows(got.Checks) != siteRows(want.Checks) {
+				t.Errorf("%s json checks:\n%s\nwant\n%s", name, siteRows(got.Checks), siteRows(want.Checks))
+			}
+		}
+	}
+}

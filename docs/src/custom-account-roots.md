@@ -78,6 +78,12 @@ If the command cannot find a narrow, root-controlled ancestor, move the accounts
 
 `csm doctor` checks configured custom roots, further cPanel home partitions and detected panel roots outside the packaged home grant. It reports missing roots, unsafe aliases, missing service grants, and read-only mounts in the running daemon's filesystem view. A stopped service or an unavailable systemd connection is reported as unverified access.
 
+On hosts without a panel, the `web server sites` line says how many site directories CSM found in the Apache and Nginx configuration and in `account_roots`. The lines after it name each site CSM could not resolve, with the fix. See [Doctor](cli.md#web-server-sites).
+
+These sites get scans and real-time monitoring without an entry here. To clean or restore files in a site outside `/home`, add it to `account_roots` and install the write grant. Doctor does not check write access for sites that only the web server configuration names.
+
+If one `account_roots` pattern is invalid, doctor names it and stops at the configuration check. Until you correct it, CSM refuses manual fixes and restores under every configured root outside `/home`.
+
 Reloading unit files alone does not change the running service's mount namespace. Restart the service and run doctor again.
 
 ### Test account
