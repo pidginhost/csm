@@ -224,19 +224,13 @@ func (x *apacheSiteRootExtractor) root(path string, src SiteSource, home *apache
 }
 
 func (x *apacheSiteRootExtractor) issue(src SiteSource, path, reason, remedy string) {
-	x.report(src, path, reason, remedy, false)
-}
-
-func (x *apacheSiteRootExtractor) report(src SiteSource, path, reason, remedy string, variable bool) {
 	src.Family = platform.WSApache
 	key := fmt.Sprintf("issue\x00%s\x00%s\x00%d\x00%s\x00%s", src.Kind, src.File, src.Line, path, reason)
 	if x.seen[key] {
 		return
 	}
 	x.seen[key] = true
-	issue := newSiteIssue(src, path, reason, remedy, SiteIssueGap)
-	issue.VariablePath = variable
-	x.issues = append(x.issues, issue)
+	x.issues = append(x.issues, newSiteIssue(src, path, reason, remedy, SiteIssueGap))
 }
 
 // apacheSettingPath is the declared path of a one-argument setting.
@@ -260,7 +254,7 @@ func (x *apacheSiteRootExtractor) dynamicPath(src SiteSource, reason, base strin
 	case apacheArgumentHasVariable(apacheSiteVariable.ReplaceAllString(path, "")):
 		x.issue(src, path, "malformed variable reference", remedyApacheSyntax)
 	default:
-		x.report(src, path, reason, remedySiteLiteralPath, true)
+		x.issue(src, path, reason, remedySiteLiteralPath)
 	}
 }
 
@@ -449,7 +443,7 @@ func (x *apacheSiteRootExtractor) userDirAlternative(d apacheSetting, alt string
 		return false
 	}
 	if literal != alt {
-		x.report(src, alt, "variable-dependent path", remedyApacheUserDir, true)
+		x.issue(src, alt, "variable-dependent path", remedyApacheUserDir)
 		return false
 	}
 	return true

@@ -219,18 +219,17 @@ On hosts without a panel, doctor reads the configuration of the running Apache a
 | Status | Meaning |
 |--------|---------|
 | OK | CSM found at least one site and discovery is complete. |
-| WARN | Discovery is complete but found no site, or every gap is due solely to a variable or URL match in a site path. |
-| FAIL | Some sites may be missing. For example, a file cannot be read, a directory is refused, or CSM cannot tell whether a server is running. |
+| WARN | Discovery is complete but found no site, or it is incomplete and some sites may be missing. For example, a path uses a variable, a file cannot be read, a directory is refused, or CSM cannot tell whether a server is running. |
 
-A variable in a user name or include is a FAIL. A variable in a site path is also a FAIL if the path has another problem, such as a forbidden system directory.
+Site discovery never makes doctor fail or changes its exit status. To alert on missing sites, check this line for `discovery incomplete`.
 
 Scans still cover the sites CSM found. Listing the actual site directories in `account_roots` adds coverage. Discovery stays incomplete while the web server mapping is unresolved.
 
-A `web server site` line follows for each problem, with the file and line when one applies, the reason and the fix. A declared directory that does not exist is a WARN and does not make discovery incomplete. Doctor lists up to 20 problems of each status and counts the rest.
+A `web server site` line follows for each problem, with the file and line when one applies, the reason and the fix. A declared directory that does not exist does not make discovery incomplete. Doctor lists up to 20 problems, those that leave discovery incomplete first, and counts the rest.
 
 The `web server sites: conditional` line names sites declared only in conditional configuration, such as an Apache `<IfModule>` section. CSM cannot confirm that the server uses them. Scans, real-time monitoring and automatic responses are unchanged. Outside `/home`, such a declaration does not authorize manual cleanup or restore: add the site to `account_roots` and install the [service write grant](custom-account-roots.md#service-write-access). Sites under `/home` need no entry.
 
-Native LiteSpeed configuration is not read, so this check fails while LiteSpeed is the web server. Its sites still get scans and real-time monitoring when `account_roots` lists them.
+Native LiteSpeed configuration is not read, so this check warns while LiteSpeed is the web server. Its sites still get scans and real-time monitoring when `account_roots` lists them.
 
 See [Sites served by Apache and Nginx](detection-deep.md#sites-served-by-apache-and-nginx) for the directives CSM reads.
 

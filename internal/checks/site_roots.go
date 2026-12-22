@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -149,9 +150,6 @@ type SiteIssue struct {
 	Reason   string
 	Remedy   string
 	Severity SiteIssueSeverity
-	// VariablePath marks a path built from a variable or a URL match,
-	// which discovery never expands. The issue is still a gap.
-	VariablePath bool
 }
 
 // SiteRoots is one discovery snapshot.
@@ -160,6 +158,17 @@ type SiteRoots struct {
 	Roots    []SiteRoot
 	Issues   []SiteIssue
 	Complete bool
+}
+
+// Problems returns the issues in reading order: gaps first, so a consumer
+// that shows only some hides none of them behind lesser ones, then by file
+// and line.
+func (s SiteRoots) Problems() []SiteIssue {
+	issues := slices.Clone(s.Issues)
+	slices.SortStableFunc(issues, func(a, b SiteIssue) int {
+		return cmp.Or(cmp.Compare(a.Severity, b.Severity), strings.Compare(a.Source.File, b.Source.File), cmp.Compare(a.Source.Line, b.Source.Line))
+	})
+	return issues
 }
 
 // newSiteIssue builds an issue with every text field escaped. Configuration

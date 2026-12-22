@@ -328,9 +328,9 @@ func (x *nginxSiteRootExtractor) emit(d nginxDirective, conditional bool) {
 		case strings.Contains(nginxSiteVariable.ReplaceAllString(arg, ""), "$"):
 			x.issue(src, arg, "malformed variable reference", remedyNginxSyntax)
 		case nginxCaptureReference(arg):
-			x.report(src, arg, "target depends on the matched URL", remedySiteLiteralPath, true)
+			x.issue(src, arg, "target depends on the matched URL", remedySiteLiteralPath)
 		default:
-			x.report(src, arg, "variable-dependent path", remedySiteLiteralPath, true)
+			x.issue(src, arg, "variable-dependent path", remedySiteLiteralPath)
 		}
 	case slices.Contains(strings.Split(arg, "/"), ".."):
 		// Cleaning before link resolution could authorize a different directory.
@@ -374,17 +374,11 @@ func (x *nginxSiteRootExtractor) root(path string, src SiteSource) {
 }
 
 func (x *nginxSiteRootExtractor) issue(src SiteSource, path, reason, remedy string) {
-	x.report(src, path, reason, remedy, false)
-}
-
-func (x *nginxSiteRootExtractor) report(src SiteSource, path, reason, remedy string, variable bool) {
 	src.Family = platform.WSNginx
 	key := fmt.Sprintf("issue\x00%s\x00%s\x00%d\x00%s\x00%s\x00%t", src.Kind, src.File, src.Line, path, reason, src.Conditional)
 	if x.seen[key] {
 		return
 	}
 	x.seen[key] = true
-	issue := newSiteIssue(src, path, reason, remedy, SiteIssueGap)
-	issue.VariablePath = variable
-	x.issues = append(x.issues, issue)
+	x.issues = append(x.issues, newSiteIssue(src, path, reason, remedy, SiteIssueGap))
 }

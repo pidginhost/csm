@@ -12,8 +12,7 @@ import (
 	"github.com/pidginhost/csm/internal/platform"
 )
 
-// siteIssueCap bounds the listed problems of each status, so a long run of
-// warnings cannot push out a failure; the rest are counted.
+// siteIssueCap bounds the listed problems; the rest are counted.
 const siteIssueCap = 20
 
 // Fixes and restores always include /home on a host without a panel.
@@ -28,44 +27,36 @@ func doctorSiteRoots(cfg *config.Config) []DoctorCheck {
 	return siteRootsDoctorChecks(checks.ResolveSiteRoots(context.Background(), cfg))
 }
 
+// Every row is a warning at most. The deploy script rolls an upgrade back
+// when doctor fails, and ordinary hosts have configuration CSM cannot resolve.
 func siteRootsDoctorChecks(snap checks.SiteRoots) []DoctorCheck {
-	issues := slices.Clone(snap.Issues)
-	slices.SortStableFunc(issues, func(a, b checks.SiteIssue) int {
-		return cmp.Or(strings.Compare(a.Source.File, b.Source.File), cmp.Compare(a.Source.Line, b.Source.Line))
-	})
-	var rows []DoctorCheck
-	seen := map[string]int{}
-	variable := false
-	for _, i := range issues {
-		status := "fail"
-		if i.Severity == checks.SiteIssueWarn || i.VariablePath {
-			status = "warn"
-		}
-		variable = variable || i.VariablePath
-		if seen[status]++; seen[status] <= siteIssueCap {
-			rows = append(rows, DoctorCheck{Name: "web server site", Status: status, Message: siteIssueMessage(i), Fix: i.Remedy})
-		}
+	listed := snap.Problems()
+	var hidden []checks.SiteIssue
+	if len(listed) > siteIssueCap {
+		listed, hidden = listed[:siteIssueCap], listed[siteIssueCap:]
 	}
-	if fails, warns := max(seen["fail"]-siteIssueCap, 0), max(seen["warn"]-siteIssueCap, 0); fails+warns > 0 {
-		more := DoctorCheck{Name: "web server site", Status: "warn", Message: fmt.Sprintf("problems not listed: %d fail, %d warn", fails, warns),
-			Fix: "fix the listed problems, then run csm doctor again to see the rest"}
-		if fails > 0 {
-			more.Status = "fail"
+	var rows []DoctorCheck
+	for _, i := range listed {
+		rows = append(rows, DoctorCheck{Name: "web server site", Status: "warn", Message: siteIssueMessage(i), Fix: i.Remedy})
+	}
+	if len(hidden) > 0 {
+		gaps := 0
+		for _, i := range hidden {
+			if i.Severity == checks.SiteIssueGap {
+				gaps++
+			}
 		}
-		rows = append(rows, more)
+		rows = append(rows, DoctorCheck{Name: "web server site", Status: "warn", Message: fmt.Sprintf("problems not listed: %d, %d of which leave discovery incomplete", len(hidden), gaps),
+			Fix: "fix the listed problems, then run csm doctor again to see the rest"})
 	}
 
 	summary := DoctorCheck{Name: "web server sites", Status: "ok", Message: fmt.Sprintf("site directories found: %d; discovery complete", len(snap.Roots))}
 	switch {
 	case !snap.Complete:
-		summary.Status = "fail"
+		summary.Status = "warn"
 		summary.Message = fmt.Sprintf("site directories found: %d; discovery incomplete, so scans and real-time monitoring may miss sites", len(snap.Roots))
 		summary.Fix = "fix the problems listed below, then run csm doctor again; a site added to account_roots is scanned, and monitored after a CSM restart, but discovery stays incomplete until they are fixed"
-		switch {
-		case seen["fail"] > 0:
-		case variable:
-			summary.Status = "warn"
-		default:
+		if len(listed) == 0 || listed[0].Severity != checks.SiteIssueGap {
 			summary.Message += "; discovery gave no reason"
 			summary.Fix = "run csm doctor again, and report the problem if it repeats"
 		}

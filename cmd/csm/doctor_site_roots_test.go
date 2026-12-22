@@ -33,7 +33,13 @@ func siteGap(file string, line int, path string) checks.SiteIssue {
 
 func variableSiteGap(file string, line int, path string) checks.SiteIssue {
 	issue := siteGap(file, line, path)
-	issue.Reason, issue.Remedy, issue.VariablePath = "variable-dependent path", "use a literal path", true
+	issue.Reason, issue.Remedy = "variable-dependent path", "use a literal path"
+	return issue
+}
+
+func absentSite(file string, line int, path string) checks.SiteIssue {
+	issue := siteGap(file, line, path)
+	issue.Reason, issue.Remedy, issue.Severity = "directory does not exist", "create it", checks.SiteIssueWarn
 	return issue
 }
 
@@ -54,14 +60,14 @@ func TestSiteRootsDoctorSummary(t *testing.T) {
 		{"absent directory", checks.SiteRoots{Roots: []checks.SiteRoot{site}, Issues: []checks.SiteIssue{absent}, Complete: true},
 			"ok warn", []string{"discovery complete"}},
 		{"gap beside a good site", checks.SiteRoots{Roots: []checks.SiteRoot{site}, Issues: []checks.SiteIssue{siteGap("/etc/nginx/nginx.conf", 5, "/etc/x")}},
-			"fail fail", []string{"site directories found: 1", "discovery incomplete"}},
+			"warn warn", []string{"site directories found: 1", "discovery incomplete"}},
 		{"variable paths only", checks.SiteRoots{Issues: []checks.SiteIssue{variableSiteGap("/etc/nginx/nginx.conf", 5, "/srv/$host")}},
 			"warn warn", []string{"site directories found: 0", "discovery incomplete"}},
 		{"variable path and gap", checks.SiteRoots{Issues: []checks.SiteIssue{variableSiteGap("/a", 5, "/srv/$host"), siteGap("/b", 1, "/etc/x")}},
-			"fail warn fail", []string{"discovery incomplete"}},
+			"warn warn warn", []string{"discovery incomplete"}},
 		// Never OK, whatever discovery left out.
-		{"incomplete without a reason", checks.SiteRoots{Roots: []checks.SiteRoot{site}}, "fail", []string{"discovery incomplete", "no reason"}},
-		{"incomplete with only a warning", checks.SiteRoots{Roots: []checks.SiteRoot{site}, Issues: []checks.SiteIssue{absent}}, "fail warn", []string{"discovery incomplete", "no reason"}},
+		{"incomplete without a reason", checks.SiteRoots{Roots: []checks.SiteRoot{site}}, "warn", []string{"discovery incomplete", "no reason"}},
+		{"incomplete with only a warning", checks.SiteRoots{Roots: []checks.SiteRoot{site}, Issues: []checks.SiteIssue{absent}}, "warn warn", []string{"discovery incomplete", "no reason"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := siteRootsDoctorChecks(tc.snap)
@@ -122,12 +128,12 @@ func TestSiteRootsDoctorIssueOrder(t *testing.T) {
 	}
 }
 
-// Warnings cannot push a failure out of the list, and what is left out is
-// counted.
+// Absent directories cannot push a gap out of the list, and what is left
+// out is counted.
 func TestSiteRootsDoctorCapsIssues(t *testing.T) {
 	var issues []checks.SiteIssue
 	for i := range siteIssueCap + 7 {
-		issues = append(issues, variableSiteGap("/etc/nginx/a.conf", i+1, "/srv/$host"))
+		issues = append(issues, absentSite("/etc/nginx/a.conf", i+1, "/srv/gone"))
 	}
 	atCap := siteRootsDoctorChecks(checks.SiteRoots{Issues: issues[:siteIssueCap]})
 	if len(atCap) != 1+siteIssueCap || strings.Contains(siteRows(atCap), "not listed") {
@@ -135,17 +141,17 @@ func TestSiteRootsDoctorCapsIssues(t *testing.T) {
 	}
 	issues = append(issues, siteGap("/etc/nginx/z.conf", 1, "/etc/x"))
 	got := siteRootsDoctorChecks(checks.SiteRoots{Issues: issues})
-	if len(got) != 1+siteIssueCap+1+1 || got[len(got)-2].Status != "fail" {
-		t.Fatalf("%d checks, want the summary, %d warnings, the failure and the remainder:\n%s", len(got), siteIssueCap, siteRows(got))
+	if len(got) != 1+siteIssueCap+1 || !strings.Contains(got[1].Message, "/etc/nginx/z.conf:1") {
+		t.Fatalf("%d checks, want the summary, the gap, %d warnings and the remainder:\n%s", len(got), siteIssueCap-1, siteRows(got))
 	}
-	if last := got[len(got)-1]; last.Status != "warn" || !strings.Contains(last.Message, "problems not listed: 0 fail, 7 warn") {
+	if last := got[len(got)-1]; last.Status != "warn" || !strings.Contains(last.Message, "problems not listed: 8, 0 of which leave discovery incomplete") {
 		t.Fatalf("remainder = %+v", last)
 	}
 	for i := range siteIssueCap {
 		issues = append(issues, siteGap("/etc/nginx/z.conf", i+2, "/etc/x"))
 	}
 	got = siteRootsDoctorChecks(checks.SiteRoots{Issues: issues})
-	if last := got[len(got)-1]; last.Status != "fail" || !strings.Contains(last.Message, "problems not listed: 1 fail, 7 warn") {
+	if last := got[len(got)-1]; last.Status != "warn" || !strings.Contains(last.Message, "problems not listed: 28, 1 of which leave discovery incomplete") {
 		t.Fatalf("remainder = %+v", last)
 	}
 }
@@ -255,9 +261,14 @@ func TestDoctorSiteRootsSkipsPanels(t *testing.T) {
 // Human and JSON output carry the same checks and exit status.
 func TestDoctorSiteRootsOutputAndExit(t *testing.T) {
 	snaps := map[string]checks.SiteRoots{
-		"ok":   {Roots: []checks.SiteRoot{siteRoot("/srv/a")}, Complete: true},
-		"warn": {Issues: []checks.SiteIssue{variableSiteGap("/etc/nginx/a.conf", 4, `/srv/$host\x1b`)}},
-		"fail": {Issues: []checks.SiteIssue{siteGap("/etc/nginx/a.conf", 4, `/etc/x\x1b`)}},
+		"ok": {Roots: []checks.SiteRoot{siteRoot("/srv/a")}, Complete: true},
+		// Discovery gaps alone never fail the report: a deploy script that
+		// runs doctor would roll the upgrade back.
+		"warn": {Issues: []checks.SiteIssue{
+			siteGap("/etc/nginx/a.conf", 4, `/etc/x\x1b`),
+			{Reason: "native LiteSpeed configuration is not read yet", Remedy: "list the sites"},
+			{Reason: "nginx service state is unknown", Remedy: "check systemctl"},
+		}},
 	}
 	report := func(name string) DoctorReport {
 		rows := siteRootsDoctorChecks(snaps[name])
@@ -277,9 +288,8 @@ func TestDoctorSiteRootsOutputAndExit(t *testing.T) {
 			cmd := exec.Command(os.Args[0], "-test.run=^TestDoctorSiteRootsOutputAndExit$")
 			cmd.Env = append(os.Environ(), "CSM_TEST_DOCTOR_SITES="+name+","+format)
 			out, err := cmd.Output()
-			var exit *exec.ExitError
-			if failed := errors.As(err, &exit) && exit.ExitCode() == 1; failed != (name == "fail") || err != nil && !failed {
-				t.Errorf("%s %s: exit %v", name, format, err)
+			if err != nil {
+				t.Errorf("%s %s: exit %v, want 0", name, format, err)
 			}
 			if format == "human" {
 				if string(out) != want.Human() {

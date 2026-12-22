@@ -282,30 +282,29 @@ func TestSiteRootsDeepestIndexBuiltOnce(t *testing.T) {
 	}
 }
 
-// VariablePath marks only roots built from a variable or a URL match. Such
-// an issue stays a gap: scans and purges must not read it as complete.
+// A root built from a variable or a URL match is a gap: scans and purges
+// must not read it as complete.
 func TestVariablePathIssuesStayGaps(t *testing.T) {
 	const nginx, apache = "nginx", "apache"
 	for _, tc := range []struct {
 		name, server, conf string
 		reason             string
-		variable           bool
 	}{
-		{"nginx variable", nginx, "http {\n server {\n  root /srv/$host;\n }\n}\n", "variable-dependent path", true},
-		{"nginx capture", nginx, "http {\n server {\n  root /srv/a;\n  location ~ ^/(x)/ {\n   alias /srv/$1;\n  }\n }\n}\n", "target depends on the matched URL", true},
-		{"nginx relative", nginx, "http {\n server {\n  root sites/a;\n }\n}\n", "relative path with unknown nginx prefix", false},
-		{"nginx parent traversal", nginx, "http {\n server {\n  root /srv/../x;\n }\n}\n", "parent traversal", false},
-		{"apache variable", apache, "DocumentRoot ${SITES}/a\n", "variable-dependent path", true},
-		{"apache alias variable", apache, "DocumentRoot /srv/a\nAlias /x ${SITES}/x\n", "variable-dependent path", true},
-		{"apache alias expression", apache, "DocumentRoot /srv/a\n<Location /x>\nAlias /srv/%{HTTP_HOST}\n</Location>\n", "expression-dependent path", true},
-		{"apache alias capture", apache, "DocumentRoot /srv/a\nAliasMatch ^/(x)/ /srv/$1\n", "target depends on the matched URL", true},
-		{"apache default user directory variable", apache, "DocumentRoot /srv/a\nUserDir ${NAME:-public_html}\n", "variable-dependent path", true},
-		{"apache user directory variable", apache, "DocumentRoot /srv/a\nUserDir ${NAME}\n", "variable-dependent path", true},
-		{"apache later user directory variable", apache, "DocumentRoot /srv/a\nUserDir /srv/a/* ${NAME}\n", "variable-dependent path", true},
-		{"apache relative", apache, "ServerRoot ${ROOT}\nDocumentRoot a\n", "relative path with unknown ServerRoot", false},
-		{"apache no root", apache, "ServerName example.test\n", "no DocumentRoot and no virtual hosts", false},
+		{"nginx variable", nginx, "http {\n server {\n  root /srv/$host;\n }\n}\n", "variable-dependent path"},
+		{"nginx capture", nginx, "http {\n server {\n  root /srv/a;\n  location ~ ^/(x)/ {\n   alias /srv/$1;\n  }\n }\n}\n", "target depends on the matched URL"},
+		{"nginx relative", nginx, "http {\n server {\n  root sites/a;\n }\n}\n", "relative path with unknown nginx prefix"},
+		{"nginx parent traversal", nginx, "http {\n server {\n  root /srv/../x;\n }\n}\n", "parent traversal"},
+		{"apache variable", apache, "DocumentRoot ${SITES}/a\n", "variable-dependent path"},
+		{"apache alias variable", apache, "DocumentRoot /srv/a\nAlias /x ${SITES}/x\n", "variable-dependent path"},
+		{"apache alias expression", apache, "DocumentRoot /srv/a\n<Location /x>\nAlias /srv/%{HTTP_HOST}\n</Location>\n", "expression-dependent path"},
+		{"apache alias capture", apache, "DocumentRoot /srv/a\nAliasMatch ^/(x)/ /srv/$1\n", "target depends on the matched URL"},
+		{"apache default user directory variable", apache, "DocumentRoot /srv/a\nUserDir ${NAME:-public_html}\n", "variable-dependent path"},
+		{"apache user directory variable", apache, "DocumentRoot /srv/a\nUserDir ${NAME}\n", "variable-dependent path"},
+		{"apache later user directory variable", apache, "DocumentRoot /srv/a\nUserDir /srv/a/* ${NAME}\n", "variable-dependent path"},
+		{"apache relative", apache, "ServerRoot ${ROOT}\nDocumentRoot a\n", "relative path with unknown ServerRoot"},
+		{"apache no root", apache, "ServerName example.test\n", "no DocumentRoot and no virtual hosts"},
 		// The include hides whole sites, not one path.
-		{"apache variable include", apache, "DocumentRoot /srv/a\nInclude ${CONF}/x.conf\n", "variable-dependent include", false},
+		{"apache variable include", apache, "DocumentRoot /srv/a\nInclude ${CONF}/x.conf\n", "variable-dependent include"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			main := filepath.Join(t.TempDir(), "main.conf")
@@ -323,22 +322,22 @@ func TestVariablePathIssuesStayGaps(t *testing.T) {
 			if i < 0 {
 				t.Fatalf("no %q issue in %+v", tc.reason, issues)
 			}
-			if got := issues[i]; got.VariablePath != tc.variable || got.Severity != SiteIssueGap {
-				t.Fatalf("issue = %+v, want VariablePath %t and a gap", got, tc.variable)
+			if got := issues[i]; got.Severity != SiteIssueGap {
+				t.Fatalf("issue = %+v, want a gap", got)
 			}
 		})
 	}
 }
 
 // A virtual host inheriting an indeterminate main root has the same cause.
-func TestInheritedVariablePathIsMarked(t *testing.T) {
+func TestInheritedVariablePathIsReported(t *testing.T) {
 	main := filepath.Join(t.TempDir(), "main.conf")
 	if err := os.WriteFile(main, []byte("DocumentRoot ${SITES}\n<VirtualHost *:80>\n</VirtualHost>\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	_, issues := apacheSiteRoots(assembleApacheConfigFrom(auditWebConfigInput{}, main))
-	if len(issues) != 2 || !issues[0].VariablePath || !issues[1].VariablePath || issues[1].Source.Line != 2 {
-		t.Fatalf("issues = %+v, want the main server and virtual host lines, both marked", issues)
+	if len(issues) != 2 || issues[0].Reason != "variable-dependent path" || issues[1].Reason != "variable-dependent path" || issues[1].Source.Line != 2 {
+		t.Fatalf("issues = %+v, want the main server and virtual host lines, both variable-dependent", issues)
 	}
 }
 
@@ -411,7 +410,7 @@ func TestSiteVariableWithOtherGap(t *testing.T) {
 				t.Fatalf("unexpected candidates: %+v", roots)
 			}
 			if !slices.ContainsFunc(issues, func(i SiteIssue) bool {
-				return !i.VariablePath && i.Severity == SiteIssueGap && strings.Contains(i.Reason, tc.reason) && i.Remedy != ""
+				return i.Severity == SiteIssueGap && strings.Contains(i.Reason, tc.reason) && i.Remedy != ""
 			}) {
 				t.Fatalf("want a failure for %q, got %+v", tc.reason, issues)
 			}
@@ -429,7 +428,7 @@ func TestInheritedDocumentRootOtherGap(t *testing.T) {
 		t.Fatalf("want main and inherited failures, got %+v", issues)
 	}
 	for n, i := range issues {
-		if i.VariablePath || i.Severity != SiteIssueGap || i.Source.Line != n+1 || i.Reason != "control characters in path" {
+		if i.Severity != SiteIssueGap || i.Source.Line != n+1 || i.Reason != "control characters in path" {
 			t.Errorf("issue = %+v, want control character failure on line %d", i, n+1)
 		}
 	}
