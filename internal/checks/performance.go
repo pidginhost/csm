@@ -1083,7 +1083,7 @@ func scanErrorLogs(ctx context.Context, dir string, thresholdBytes int64, depth 
 	}
 	entries, err := readWebScanDir(ctx, dir)
 	if err != nil {
-		return false
+		return removedOnPanel(err)
 	}
 	complete, sawLog := true, false
 	for _, e := range entries {
@@ -1507,10 +1507,7 @@ func CheckWPConfig(ctx context.Context, cfg *config.Config, _ *state.Store) []al
 			complete = false
 		}
 	}
-	if !complete {
-		markCheckIncomplete(ctx, "perf_wp_config")
-	}
-	recordCompletedWebRoots(ctx, "perf_wp_config", roots, done)
+	finishWebRootPass(ctx, "perf_wp_config", roots, done, complete)
 	return findings
 }
 
@@ -1527,6 +1524,26 @@ func siteName(account, dir string) string {
 // prove: its findings retire when that root alone was read completely.
 func webRootCoverageScope(root string) string {
 	return "web_root:" + filepath.Clean(root)
+}
+
+// removedOnPanel reports a path that vanished during a walk on a panel host.
+// The panel says which sites exist, so the path counts as removed. A
+// discovered site that vanishes proves nothing.
+func removedOnPanel(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) && platform.Detect().Panel != platform.PanelNone
+}
+
+// finishWebRootPass publishes what a pass over the sites proved, root by
+// root. Panel hosts skip it: there a pass replaces the check's whole finding
+// set, or one dead copy of a site would hold back every other site.
+func finishWebRootPass(ctx context.Context, owner string, roots []docrootScanRoot, done map[string]bool, complete bool) {
+	if platform.Detect().Panel != platform.PanelNone {
+		return
+	}
+	if !complete {
+		markCheckIncomplete(ctx, owner)
+	}
+	recordCompletedWebRoots(ctx, owner, roots, done)
 }
 
 // recordCompletedWebRoots retires the stale findings of each root this run
@@ -1745,10 +1762,7 @@ func CheckWPTransientBloat(ctx context.Context, cfg *config.Config, _ *state.Sto
 			complete = false
 		}
 	}
-	if !complete {
-		markCheckIncomplete(ctx, "perf_wp_transients")
-	}
-	recordCompletedWebRoots(ctx, "perf_wp_transients", roots, done)
+	finishWebRootPass(ctx, "perf_wp_transients", roots, done, complete)
 	return findings
 }
 
@@ -1803,7 +1817,7 @@ func scanWPCronCandidates(
 
 	entries, err := readWebScanDir(ctx, cleanDir)
 	if err != nil {
-		return false
+		return removedOnPanel(err)
 	}
 	complete := true
 	for _, entry := range entries {
@@ -1835,7 +1849,7 @@ func scanWPCronCandidates(
 
 		data, readErr := readWPPerformanceFile(fullPath)
 		if readErr != nil {
-			complete = false
+			complete = complete && removedOnPanel(readErr)
 			continue
 		}
 		if wpCronHasActiveDisableDefine(data) {
@@ -2011,10 +2025,7 @@ func CheckWPCron(ctx context.Context, cfg *config.Config, scanState *state.Store
 	}
 	// A cap or a resume inside a root leaves part of the current
 	// finding set unreported even when discovery was complete.
-	if len(done) != len(roots) {
-		markCheckIncomplete(ctx, "perf_wp_cron")
-	}
-	recordCompletedWebRoots(ctx, "perf_wp_cron", roots, done)
+	finishWebRootPass(ctx, "perf_wp_cron", roots, done, len(done) == len(roots))
 	sort.Slice(findings, func(i, j int) bool { return findings[i].Details < findings[j].Details })
 	return findings
 }

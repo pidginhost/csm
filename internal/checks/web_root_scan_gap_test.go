@@ -44,38 +44,41 @@ func (o unreadableDirOS) Glob(pattern string) ([]string, error) {
 }
 
 // A configured pattern that cannot be listed proves nothing removed: the
-// stateful web-root scans keep what they found there before.
+// stateful web-root scans keep what they found there before. On a panel host
+// the WordPress checks replace their whole finding set on every pass.
 func TestWebRootScansKeepFindingsUnderUnreadablePattern(t *testing.T) {
-	withInventoryPanel(t, platform.PanelCPanel)
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, "alice", "public_html"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	withMockOS(t, unreadableDirOS{OS: osFS, dir: root})
-	enabled := true
-	cfg := &config.Config{AccountRoots: []string{filepath.Join(root, "*", "public_html")}}
-	cfg.Performance.Enabled = &enabled
-
-	for _, c := range []struct {
-		runner, finding string
-		fn              CheckFunc
-	}{
-		{"perf_wp_config", "perf_wp_config", CheckWPConfig},
-		{"perf_wp_transients", "perf_wp_transients", CheckWPTransientBloat},
-		{"suspicious_processes", "docroot_binary_exec", CheckSuspiciousProcesses},
-	} {
-		t.Run(c.finding, func(t *testing.T) {
-			st := errorLogTestStore(t)
-			st.SetLatestFindings([]alert.Finding{{Check: c.finding, Severity: alert.High, Message: "prior"}})
-			ctx, gaps := WithCoverageGaps(context.Background())
-			fn := c.fn
-			findings, purge := runParallelWithContext(ctx, cfg, nil, []namedCheck{{name: c.runner,
-				fn: func(ctx context.Context, cfg *config.Config, _ *state.Store) []alert.Finding { return fn(ctx, cfg, st) }}}, "test", true)
-			st.PurgeAndMergeFindingsDerivedWithCoverage(purge, findings, gaps.Snapshot(), nil, nil)
-			if !containsFindingCheck(st.LatestFindings(), c.finding) {
-				t.Fatalf("%s purged under an unreadable root pattern: purge=%v", c.finding, purge)
-			}
-		})
+	for _, panel := range []platform.Panel{platform.PanelNone, platform.PanelCPanel} {
+		for _, c := range []struct {
+			runner, finding string
+			fn              CheckFunc
+			clears          bool
+		}{
+			{"perf_wp_config", "perf_wp_config", CheckWPConfig, panel != platform.PanelNone},
+			{"perf_wp_transients", "perf_wp_transients", CheckWPTransientBloat, panel != platform.PanelNone},
+			{"suspicious_processes", "docroot_binary_exec", CheckSuspiciousProcesses, false},
+		} {
+			t.Run(string(panel)+"/"+c.finding, func(t *testing.T) {
+				withInventoryPanel(t, panel)
+				root := t.TempDir()
+				if err := os.MkdirAll(filepath.Join(root, "alice", "public_html"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				withMockOS(t, unreadableDirOS{OS: osFS, dir: root})
+				enabled := true
+				cfg := &config.Config{AccountRoots: []string{filepath.Join(root, "*", "public_html")}}
+				cfg.Performance.Enabled = &enabled
+				st := errorLogTestStore(t)
+				st.SetLatestFindings([]alert.Finding{{Check: c.finding, Severity: alert.High, Message: "prior"}})
+				ctx, gaps := WithCoverageGaps(context.Background())
+				fn := c.fn
+				findings, purge := runParallelWithContext(ctx, cfg, nil, []namedCheck{{name: c.runner,
+					fn: func(ctx context.Context, cfg *config.Config, _ *state.Store) []alert.Finding { return fn(ctx, cfg, st) }}}, "test", true)
+				st.PurgeAndMergeFindingsDerivedWithCoverage(purge, findings, gaps.Snapshot(), nil, nil)
+				if containsFindingCheck(st.LatestFindings(), c.finding) == c.clears {
+					t.Fatalf("%s kept=%t under an unreadable root pattern: purge=%v", c.finding, c.clears, purge)
+				}
+			})
+		}
 	}
 }
 
