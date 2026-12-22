@@ -186,3 +186,18 @@ test('the display_errors fix reads the path from the details', async () => {
     const sent = page.pending('/api/v1/perf/fix-display-errors');
     assert.deepEqual(sent.map(r => r.body.path), ['/home/a/public_html/wp-config.php', '/home/a/site,old/php.ini']);
 });
+
+test('a WP-Cron finding that needs a manual fix has no button', async () => {
+    const cron = (path, manual) => ({ severity: 1, check: 'perf_wp_cron', message: 'WP-Cron not disabled', key: path, manual_fix: manual,
+        details: 'File: ' + path + " - add define('DISABLE_WP_CRON', true); and use a real cron job instead" });
+    const page = perfPage();
+    await answerPerformance(page, [cron('/srv/shop/wp-config.php', true)]);
+    const text = () => page.document.querySelector('#perf-findings').textContent;
+    assert.match(text(), /srv\/shop/, 'the finding itself must stay');
+    const buttons = () => page.document.querySelectorAll('button').filter(b => /Disable WP-Cron/.test(b.textContent));
+    assert.equal(buttons().length, 0);
+
+    refresh(page);
+    await answerPerformance(page, [cron('/home/a/public_html/wp-config.php', undefined)]);
+    assert.ok(buttons().length > 0, 'the fix below a fix root must stay');
+});

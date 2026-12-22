@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+
+	"github.com/pidginhost/csm/internal/platform"
 )
 
 // WPCronFixOptions carries operator-tunable parameters for the WP-Cron
@@ -69,23 +71,39 @@ func FixDisableWPCron(path string, opts WPCronFixOptions) RemediationResult {
 	return FixDisableWPCronInRoots(path, fixPerfAllowedRoots, opts)
 }
 
+// FixDisableWPCron is FixDisableWPCronInRoots, with an explanation for a file
+// in a found site. The cron job runs as the site owner, and CSM cannot verify
+// all the code it loads, so it adds none there.
+func (s SiteTarget) FixDisableWPCron(path string, allowedRoots []string, opts WPCronFixOptions) RemediationResult {
+	_, outside := sanitizeFixPath(path, allowedRoots)
+	if !s.maySelect(path, allowedRoots, outside) {
+		return FixDisableWPCronInRoots(path, allowedRoots, opts)
+	}
+	path = filepath.Clean(path)
+	pin, err := s.pinRoot(path, outside)
+	pin.close()
+	if errors.Is(err, errOutsideFixRoots) {
+		return RemediationResult{Error: err.Error()}
+	}
+	return RemediationResult{Refused: true, Error: fmt.Sprintf("CSM does not add cron jobs to this site because it cannot verify all the code the job would run as the site owner. Nothing was changed. To do it by hand, set DISABLE_WP_CRON to true in %s and add a cron job for wp-cron.php as the account that should run the site.", EscapeSiteText(path))}
+}
+
+// WPCronFixByHand reports whether the fix of a WP-Cron finding at path is not
+// offered. On a host without a panel a finding outside the fix roots is in a
+// found site.
+func WPCronFixByHand(path string, allowedRoots []string) bool {
+	_, err := sanitizeFixPath(path, allowedRoots)
+	return platform.Detect().Panel == platform.PanelNone && outsideEveryRoot(path, allowedRoots, err)
+}
+
 // FixDisableWPCronInRoots is FixDisableWPCron with caller-supplied roots so the
 // Web UI can honor configured account_roots and tests can write under t.TempDir().
 func FixDisableWPCronInRoots(path string, allowedRoots []string, opts WPCronFixOptions) RemediationResult {
-	return SiteTarget{}.FixDisableWPCron(path, allowedRoots, opts)
-}
-
-// FixDisableWPCron also reaches the discovered site an operator selected. The
-// owner's crontab changes only when the site gives authority over its account.
-func (s SiteTarget) FixDisableWPCron(path string, allowedRoots []string, opts WPCronFixOptions) RemediationResult {
 	if path == "" {
 		return RemediationResult{Error: "could not extract file path from finding"}
 	}
 
 	lockPath, err := sanitizeFixPath(path, allowedRoots)
-	if s.maySelect(path, allowedRoots, err) {
-		lockPath, err = filepath.Clean(path), nil
-	}
 	if err != nil {
 		return RemediationResult{Error: err.Error()}
 	}
@@ -93,11 +111,10 @@ func (s SiteTarget) FixDisableWPCron(path string, allowedRoots []string, opts WP
 	lock.Lock()
 	defer lock.Unlock()
 
-	resolved, info, pin, err := s.resolve(lockPath, allowedRoots)
+	resolved, info, err := resolveExistingFixPath(lockPath, allowedRoots)
 	if err != nil {
 		return RemediationResult{Error: err.Error()}
 	}
-	defer pin.close()
 	if info.IsDir() {
 		return RemediationResult{Error: "refusing to edit a directory"}
 	}
@@ -105,11 +122,7 @@ func (s SiteTarget) FixDisableWPCron(path string, allowedRoots []string, opts WP
 		return RemediationResult{Error: fmt.Sprintf("automated WP-Cron fix only applies to wp-config.php (got %s)", filepath.Base(resolved))}
 	}
 
-	if err = pin.crontabOf(resolved, info); err != nil {
-		return RemediationResult{Refused: errors.Is(err, errFileResponseRefused), Error: err.Error()}
-	}
-
-	target, err := pin.open(resolved, info)
+	target, err := openFixTarget(resolved, info)
 	if err != nil {
 		return RemediationResult{Error: fmt.Sprintf("read failed: %v", err)}
 	}
@@ -117,9 +130,6 @@ func (s SiteTarget) FixDisableWPCron(path string, allowedRoots []string, opts WP
 	data, err := readOwnedFile(target.File)
 	if err != nil {
 		return RemediationResult{Error: fmt.Sprintf("read failed: %v", err)}
-	}
-	if err = pin.cronCode(filepath.Dir(resolved), data); err != nil {
-		return RemediationResult{Refused: errors.Is(err, errFileResponseRefused), Error: err.Error()}
 	}
 	isWordPress, validateErr := wpCronInstallIsValid(resolved, data)
 	if validateErr != nil {
@@ -145,14 +155,6 @@ func (s SiteTarget) FixDisableWPCron(path string, allowedRoots []string, opts WP
 	if err != nil {
 		return RemediationResult{Error: fmt.Sprintf("could not resolve account owner of wp-config.php: %v", err)}
 	}
-	if needsDefine && pin.readOnly() {
-		return siteReadOnly
-	}
-	if pin != nil {
-		if err = pin.inPlace(resolved); err != nil {
-			return RemediationResult{Refused: errors.Is(err, errFileResponseRefused), Error: err.Error()}
-		}
-	}
 
 	cronInstalled, err := installUserWPCron(owner, docroot, opts)
 	if err != nil {
@@ -162,9 +164,7 @@ func (s SiteTarget) FixDisableWPCron(path string, allowedRoots []string, opts WP
 	if needsDefine {
 		if werr := writeCleanedFileAtomic(target, rewritten); werr != nil {
 			if cronInstalled {
-				// The crontab did change, whatever the refused write says.
-				reason := strings.TrimSuffix(werr.Error(), ". Nothing was changed")
-				return RemediationResult{Error: "system cron installed but wp-config.php update failed: " + reason}
+				return RemediationResult{Error: fmt.Sprintf("system cron installed but wp-config.php update failed: %v", werr)}
 			}
 			return RemediationResult{Error: werr.Error()}
 		}

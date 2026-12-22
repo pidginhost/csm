@@ -65,6 +65,8 @@ type perfFindingView struct {
 	Key       string    `json:"key"`
 	FirstSeen time.Time `json:"first_seen"`
 	LastSeen  time.Time `json:"last_seen"`
+	// ManualFix is set when CSM would refuse the fix, so the page offers none.
+	ManualFix bool `json:"manual_fix,omitempty"`
 }
 
 // --- Cached values ---
@@ -437,6 +439,7 @@ func (s *Server) apiPerformance(w http.ResponseWriter, r *http.Request) {
 	latest := s.store.LatestFindings()
 	suppressions := s.store.LoadSuppressions()
 
+	wpCronRoots := sync.OnceValue(func() []string { return checks.ResolveValidatedDocroots(s.liveCfg()) })
 	var views []perfFindingView
 	for _, f := range latest {
 		if !strings.HasPrefix(f.Check, "perf_") {
@@ -464,6 +467,7 @@ func (s *Server) apiPerformance(w http.ResponseWriter, r *http.Request) {
 			Key:       key,
 			FirstSeen: firstSeen.UTC(),
 			LastSeen:  lastSeen.UTC(),
+			ManualFix: f.Check == "perf_wp_cron" && checks.WPCronFixByHand(wpCronFindingPath(f), wpCronRoots()),
 		})
 	}
 
@@ -604,6 +608,17 @@ func (s *Server) perfSiteTarget(r *http.Request, key, check, path string) checks
 	return storedSiteTarget(checks.NewSiteActions(r.Context(), s.liveCfg()), f, found)
 }
 
+// wpCronFindingPath is the file a perf_wp_cron finding names in its details, ""
+// when they have another form.
+func wpCronFindingPath(f alert.Finding) string {
+	path, whole := strings.CutPrefix(f.Details, "File: ")
+	path, cut := strings.CutSuffix(path, " - add define('DISABLE_WP_CRON', true); and use a real cron job instead")
+	if !whole || !cut {
+		return ""
+	}
+	return path
+}
+
 func (s *Server) perfFinding(key, check, path string) (alert.Finding, bool) {
 	key = strings.TrimSpace(key)
 	for _, f := range s.store.LatestFindings() {
@@ -619,7 +634,7 @@ func (s *Server) perfFinding(key, check, path string) (alert.Finding, bool) {
 		case "perf_wp_config":
 			matches = strings.HasPrefix(f.Message, "display_errors enabled in production for ") && f.Details == "File: "+path+", Value: On"
 		case "perf_wp_cron":
-			matches = f.Details == "File: "+path+" - add define('DISABLE_WP_CRON', true); and use a real cron job instead"
+			matches = wpCronFindingPath(f) == path
 		}
 		if matches {
 			return f, true

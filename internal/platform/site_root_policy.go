@@ -129,10 +129,10 @@ type SiteAccount struct {
 }
 
 // SiteAccounts lists, in record order, every regular local account. It
-// leaves out one whose UID or name is ambiguous, root, one below UID_MIN, the
-// overflow UID, an invalid name and web service users. An error means the
-// account records or the UID policy could not be read, an attribution gap.
-// There is no login-shell test: a nologin site user is still an owner.
+// leaves out one whose UID or name is ambiguous, root, one below UID_MIN, an
+// invalid name and web service users. An error means the account records or
+// the UID policy could not be read, an attribution gap. There is no
+// login-shell test: a nologin site user is still an owner.
 func SiteAccounts() ([]SiteAccount, error) {
 	uidMin, err := FirstRegularUID()
 	if err != nil {
@@ -170,7 +170,7 @@ func SiteAccounts() ([]SiteAccount, error) {
 	}
 	var out []SiteAccount
 	for _, a := range records {
-		if nameCount[a.Name] != 1 || uidCount[a.UID] != 1 || a.UID == 0 || a.UID < uidMin || a.UID == overflowUID || !ValidAccountName(a.Name) {
+		if nameCount[a.Name] != 1 || uidCount[a.UID] != 1 || a.UID == 0 || a.UID < uidMin || !ValidAccountName(a.Name) {
 			continue
 		}
 		switch a.Name {
@@ -181,10 +181,6 @@ func SiteAccounts() ([]SiteAccount, error) {
 	}
 	return out, nil
 }
-
-// overflowUID is the owner the kernel reports for a file whose real owner has
-// no mapping here, so an account with this UID proves nothing.
-const overflowUID = 65534
 
 // ValidAccountName reports whether name is a single account name, not a
 // path. Callers join it under account roots, so slashes, dot-only names,

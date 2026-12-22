@@ -21,6 +21,11 @@
         return 'text-success';
     }
 
+    function wpCronPath(f) {
+        var match = /File:\s*([^\s]+wp-config\.php)/i.exec(f.details || '');
+        return match ? match[1].trim() : '';
+    }
+
     // Pull a file path out of a perf finding when the check has a
     // remediation. Returns null when the check cannot be fixed from the
     // UI; the caller hides the Actions dropdown in that case.
@@ -43,11 +48,9 @@
             };
         }
         if (f.check === 'perf_wp_cron') {
-            var wpDetails = f.details || '';
-            var wpMatch = /File:\s*([^\s]+wp-config\.php)/i.exec(wpDetails);
-            if (!wpMatch) return null;
-            var wpPath = wpMatch[1].trim();
-            if (!wpPath) return null;
+            // The server refuses this fix for some sites and says which.
+            var wpPath = wpCronPath(f);
+            if (!wpPath || f.manual_fix) return null;
             return {
                 endpoint: '/api/v1/perf/fix-wp-cron',
                 path: wpPath,
@@ -83,6 +86,7 @@
         if (f.path || f.file_path) return f.path || f.file_path;
         var action = describePerfAction(f);
         if (action && action.path) return action.path;
+        if (f.check === 'perf_wp_cron' && wpCronPath(f)) return wpCronPath(f);
         var details = f.details || '';
         var fileMatch = /File:\s*([^,\n]+)/i.exec(details);
         if (fileMatch && fileMatch[1]) return fileMatch[1].trim();

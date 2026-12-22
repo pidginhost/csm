@@ -1,15 +1,12 @@
 package checks
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"syscall"
 
@@ -62,8 +59,6 @@ type SiteTarget struct {
 type sitePin struct {
 	root, parent *safepath.Dir
 	site         *alert.SiteBinding
-	// account owns the site, "" when no source gives authority over it.
-	account string
 }
 
 // resolve admits path like resolveExistingFixPath does. A path outside every
@@ -87,8 +82,12 @@ func (s SiteTarget) resolve(path string, roots []string) (string, os.FileInfo, *
 // maySelect reports whether a path that the fix roots refused with err can
 // still qualify through a discovered site.
 func (s SiteTarget) maySelect(path string, roots []string, err error) bool {
+	return s.Actions != nil && outsideEveryRoot(path, roots, err)
+}
+
+func outsideEveryRoot(path string, roots []string, err error) bool {
 	clean := filepath.Clean(path)
-	return s.Actions != nil && errors.Is(err, errOutsideFixRoots) &&
+	return errors.Is(err, errOutsideFixRoots) &&
 		!slices.ContainsFunc(roots, func(root string) bool { return isPathWithinOrEqual(clean, filepath.Clean(root)) })
 }
 
@@ -215,19 +214,7 @@ func (s SiteTarget) pinRoot(path string, outside error) (*sitePin, error) {
 	}
 	changed := refuseFileResponse(fmt.Errorf("the site directory %s was replaced, moved or changed owner. Nothing was changed. Check the directory, then add it to account_roots to act there", EscapeSiteText(root.Path)))
 	site := siteBinding(root)
-	if s.Binding != nil && *s.Binding != *site {
-		return nil, changed
-	}
-	named, account := false, ""
-	for _, src := range sources {
-		now, ok := a.stillNames(src, root)
-		named = named || ok
-		if ok && now.Uses()&SiteUseAccountResponse != 0 {
-			account = now.Account
-			break
-		}
-	}
-	if !named {
+	if s.Binding != nil && *s.Binding != *site || !slices.ContainsFunc(sources, func(src SiteSource) bool { return a.stillNames(src, root) }) {
 		return nil, changed
 	}
 
@@ -239,7 +226,7 @@ func (s SiteTarget) pinRoot(path string, outside error) (*sitePin, error) {
 		_ = dir.Close()
 		return nil, changed
 	}
-	return &sitePin{root: dir, site: site, account: account}, nil
+	return &sitePin{root: dir, site: site}, nil
 }
 
 // escapedError keeps err but escapes its text, which can quote a name a tenant
@@ -252,10 +239,10 @@ func (e escapedError) Unwrap() error { return e.error }
 
 // stillNames follows one declaration again from / and reports whether it
 // leads to the same directory with the same owner and still permits changes.
-func (a *SiteActions) stillNames(src SiteSource, root SiteRoot) (now SiteRoot, ok bool) {
+func (a *SiteActions) stillNames(src SiteSource, root SiteRoot) bool {
 	r := &siteRootsResolver{ctx: a.ctx, records: sync.OnceValues(siteAccounts)}
-	now, _, ok = resolveSiteRootPath(siteRootCandidate{Path: src.mapped, Source: src, home: src.home, resolver: r})
-	return now, ok && *siteBinding(now) == *siteBinding(root) && now.Uses()&SiteUseFileAction != 0
+	now, _, ok := resolveSiteRootPath(siteRootCandidate{Path: src.mapped, Source: src, home: src.home, resolver: r})
+	return ok && *siteBinding(now) == *siteBinding(root) && now.Uses()&SiteUseFileAction != 0
 }
 
 func (p *sitePin) close() {
@@ -358,196 +345,3 @@ var siteReadOnly = RemediationResult{Refused: true, Error: "The CSM service has 
 func (p *sitePin) readOnly() bool {
 	return p != nil && errors.Is(siteWriteAccess(p.parent), syscall.EROFS)
 }
-
-// crontabOf refuses the crontab of a site owner unless the site gives
-// authority over that account and the file belongs to it. A path below the
-// fix roots needs neither.
-func (p *sitePin) crontabOf(path string, info os.FileInfo) error {
-	if p == nil {
-		return nil
-	}
-	if p.account == "" {
-		return refuseFileResponse(fmt.Errorf("the site %s has no regular account whose crontab CSM may change. Nothing was changed", EscapeSiteText(p.site.Root)))
-	}
-	if owner, err := wpCronOwnerName(info); err != nil || owner != p.account || info.Sys().(*syscall.Stat_t).Uid != p.site.UID {
-		return refuseFileResponse(fmt.Errorf("%s does not belong to the owner of its site. Nothing was changed", EscapeSiteText(path)))
-	}
-	return nil
-}
-
-// maxCronCodeEntries bounds each directory cronCode lists.
-var maxCronCodeEntries = 4096
-
-// cronCode refuses a cron job for the install in dir while an account other
-// than the site owner could replace what the job runs: a directory on the way
-// from / to it, the files that start WordPress, or a plugin, theme or drop-in.
-// config is wp-config.php. Files deeper in a plugin or theme are not checked,
-// nor are the uploads, which the web server may have to write.
-func (p *sitePin) cronCode(dir string, config []byte) error {
-	if p == nil {
-		return nil
-	}
-	if err := p.cronPath(dir); err != nil {
-		return err
-	}
-	for _, name := range []string{"wp-cron.php", "wp-load.php", "wp-settings.php", "wp-config.php"} {
-		if err := p.cronEntry(p.parent, filepath.Join(dir, name), true); err != nil {
-			return err
-		}
-	}
-	for _, name := range []string{"WP_CONTENT_DIR", "WP_PLUGIN_DIR", "WPMU_PLUGIN_DIR"} {
-		if bytes.Contains(config, []byte(name)) {
-			return refuseCron(filepath.Join(dir, "wp-config.php"), "names "+name)
-		}
-	}
-	includes, err := p.cronDir(p.parent, filepath.Join(dir, "wp-includes"))
-	if err != nil {
-		return err
-	}
-	if includes == nil {
-		return refuseCron(filepath.Join(dir, "wp-includes"), "is missing")
-	}
-	_ = includes.Close()
-
-	path := filepath.Join(dir, "wp-content")
-	content, err := p.cronDir(p.parent, path)
-	if content == nil || err != nil {
-		return err
-	}
-	defer func() { _ = content.Close() }()
-	if err := p.cronEntries(content, path, func(name string) bool { return strings.HasSuffix(name, ".php") }); err != nil {
-		return err
-	}
-	for _, name := range []string{"plugins", "themes", "mu-plugins"} {
-		sub, err := p.cronDir(content, filepath.Join(path, name))
-		if err != nil {
-			return err
-		}
-		if sub == nil {
-			continue
-		}
-		err = p.cronEntries(sub, filepath.Join(path, name), func(string) bool { return true })
-		_ = sub.Close()
-		if err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func refuseCron(path, problem string) error {
-	return refuseFileResponse(fmt.Errorf("%s %s, so CSM adds no cron job that runs this site as its owner. Nothing was changed. Correct it, or add the cron job by hand", EscapeSiteText(path), problem))
-}
-
-// cronPath checks every directory from / to dir without following a link. The
-// job opens this path again at every run.
-func (p *sitePin) cronPath(dir string) error {
-	current, err := safepath.OpenDirNoFollow("/")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = current.Close() }()
-	path := "/"
-	for _, name := range append([]string{"."}, strings.Split(strings.TrimPrefix(dir, "/"), "/")...) {
-		next, err := current.Walk(name)
-		path = filepath.Join(path, name)
-		if err != nil {
-			return refuseCron(path, "is a link, changed or cannot be read")
-		}
-		_ = current.Close()
-		current = next
-		info, err := current.Info()
-		if err != nil {
-			return refuseCron(path, "cannot be read")
-		}
-		inSite := isPathWithinOrEqual(path, p.site.Root)
-		// In a sticky directory of root nobody else can rename the next entry,
-		// whose owner this loop checks next.
-		if !inSite && info.Mode()&os.ModeSticky != 0 && siteEntryUID(path, info) == 0 {
-			continue
-		}
-		if err := p.cronOwned(path, info); err != nil {
-			return err
-		}
-		if path == p.site.Root {
-			if same, err := current.SameFile(p.root); err != nil || !same {
-				return refuseCron(path, "was moved or replaced")
-			}
-		}
-	}
-	if same, err := current.SameFile(p.parent); err != nil || !same {
-		return refuseCron(path, "was moved or replaced")
-	}
-	return nil
-}
-
-func (p *sitePin) cronOwned(path string, info os.FileInfo) error {
-	if uid := siteEntryUID(path, info); uid != 0 && uid != p.site.UID {
-		return refuseCron(path, "belongs to another account")
-	}
-	if info.Mode().Perm()&0o022 != 0 {
-		return refuseCron(path, "can be written by its group or by others")
-	}
-	return nil
-}
-
-// cronEntry checks the entry of dir at path.
-func (p *sitePin) cronEntry(dir *safepath.Dir, path string, fileOnly bool) error {
-	info, err := dir.Stat(filepath.Base(path))
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-		return refuseCron(path, "is missing")
-	case errors.Is(err, syscall.ELOOP):
-		return refuseCron(path, "is a link")
-	case err != nil:
-		return refuseCron(path, "cannot be read")
-	case !info.Mode().IsRegular() && (fileOnly || !info.IsDir()):
-		return refuseCron(path, "is not a regular file")
-	}
-	return p.cronOwned(path, info)
-}
-
-// cronDir opens and checks the directory at path, nil when it does not exist.
-func (p *sitePin) cronDir(parent *safepath.Dir, path string) (*safepath.Dir, error) {
-	dir, err := parent.Walk(filepath.Base(path))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, refuseCron(path, "is a link, not a directory or cannot be read")
-	}
-	info, err := dir.Info()
-	if err != nil {
-		err = refuseCron(path, "cannot be read")
-	} else {
-		err = p.cronOwned(path, info)
-	}
-	if err != nil {
-		_ = dir.Close()
-		return nil, err
-	}
-	return dir, nil
-}
-
-// cronEntries checks the direct entries of dir that loaded names.
-func (p *sitePin) cronEntries(dir *safepath.Dir, path string, loaded func(name string) bool) error {
-	entries, err := dir.ReadDirN(maxCronCodeEntries + 1)
-	if err != nil && !errors.Is(err, io.EOF) {
-		return refuseCron(path, "cannot be read")
-	}
-	if len(entries) > maxCronCodeEntries {
-		return refuseCron(path, "has too many entries to check")
-	}
-	for _, entry := range entries {
-		if !loaded(entry.Name()) {
-			continue
-		}
-		if err := p.cronEntry(dir, filepath.Join(path, entry.Name()), false); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// siteEntryUID is the owner of the entry at path. Tests model owners with it.
-var siteEntryUID = func(_ string, info os.FileInfo) uint32 { return info.Sys().(*syscall.Stat_t).Uid }

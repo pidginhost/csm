@@ -297,8 +297,7 @@ func TestPerformanceFixesReachFoundSites(t *testing.T) {
 		{name: "display errors", file: ".user.ini", body: "display_errors = On\n", call: (*Server).apiPerfFixDisplayErrors, finding: func(p string) alert.Finding {
 			return alert.Finding{Check: "perf_wp_config", Message: "display_errors enabled in production for a", Details: "File: " + p + ", Value: On"}
 		}},
-		// The fixture's sites have no account, so their crontab stays.
-		{name: "wp-cron", file: "wp-config.php", body: "<?php\nrequire 'wp-settings.php';\n", call: (*Server).apiPerfFixWPCron, refused: "no regular account", finding: func(p string) alert.Finding {
+		{name: "wp-cron", file: "wp-config.php", body: "<?php\nrequire 'wp-settings.php';\n", call: (*Server).apiPerfFixWPCron, refused: "cannot verify all the code", finding: func(p string) alert.Finding {
 			return alert.Finding{Check: "perf_wp_cron", Message: "WP-Cron not disabled for a", Details: "File: " + p + " - add define('DISABLE_WP_CRON', true); and use a real cron job instead"}
 		}},
 	} {
@@ -339,6 +338,43 @@ func TestPerformanceFixesReachFoundSites(t *testing.T) {
 					t.Errorf("%d findings left", left)
 				}
 			})
+		}
+	}
+}
+
+// The page offers no button that can only be refused. The finding stays.
+func TestWPCronFixIsNotOfferedInFoundSites(t *testing.T) {
+	root := plainHostSites(t)
+	covered := filepath.Join(root, "covered")
+	if err := os.MkdirAll(covered, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s := newTestServer(t, "tok")
+	s.cfg.AccountRoots = []string{covered}
+	details := func(path string) string {
+		return "File: " + path + " - add define('DISABLE_WP_CRON', true); and use a real cron job instead"
+	}
+	found, inRoot := filepath.Join(root, "srv/a/wp-config.php"), filepath.Join(covered, "wp-config.php")
+	s.store.SetLatestFindings([]alert.Finding{
+		{Check: "perf_wp_cron", Message: "found", Details: details(found)},
+		{Check: "perf_wp_cron", Message: "in root", Details: details(inRoot)},
+		{Check: "perf_error_logs", Message: "Bloated error_log: " + filepath.Join(root, "srv/a/error_log")},
+	})
+	s.samplePerf = func() *perfMetrics { return &perfMetrics{} }
+	w := httptest.NewRecorder()
+	s.apiPerformance(w, httptest.NewRequest(http.MethodGet, "/api/v1/performance", nil))
+	var resp struct {
+		Findings []struct {
+			Message   string `json:"message"`
+			ManualFix bool   `json:"manual_fix"`
+		} `json:"findings"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || len(resp.Findings) != 3 {
+		t.Fatalf("answer %s, %v; want three findings", w.Body, err)
+	}
+	for _, f := range resp.Findings {
+		if want := f.Message == "found"; f.ManualFix != want {
+			t.Errorf("%q: manual_fix %v, want %v", f.Message, f.ManualFix, want)
 		}
 	}
 }
