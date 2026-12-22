@@ -108,7 +108,7 @@ func TestSiteIssueDoctorMessages(t *testing.T) {
 		{"no source", checks.SiteIssue{Reason: "nginx service state is unknown"}, "nginx service state is unknown"},
 		{"already escaped", siteGap("/etc/nginx/a.conf", 4, `/srv/a\x1b\\b`), `/etc/nginx/a.conf:4: /srv/a\x1b\\b: refused site root`},
 	} {
-		if got := siteIssueMessage(tc.issue); got != tc.want {
+		if got := tc.issue.Message(); got != tc.want {
 			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
 		}
 	}

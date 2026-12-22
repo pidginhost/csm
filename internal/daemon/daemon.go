@@ -375,6 +375,7 @@ func New(cfg *config.Config, store *state.Store, lock *state.LockFile, binaryPat
 	// Remediation records what it wrote here, so the sensitive-file detectors
 	// can tell CSM's own change from a third party's after a restart.
 	checks.SetSelfWriteStore(store)
+	checks.ObserveSiteDiscovery(newSiteProblemLog().observe)
 	if store != nil {
 		d.registerQueueSource("state", store)
 	}

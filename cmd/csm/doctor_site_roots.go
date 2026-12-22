@@ -1,11 +1,9 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
@@ -37,7 +35,7 @@ func siteRootsDoctorChecks(snap checks.SiteRoots) []DoctorCheck {
 	}
 	var rows []DoctorCheck
 	for _, i := range listed {
-		rows = append(rows, DoctorCheck{Name: "web server site", Status: "warn", Message: siteIssueMessage(i), Fix: i.Remedy})
+		rows = append(rows, DoctorCheck{Name: "web server site", Status: "warn", Message: i.Message(), Fix: i.Remedy})
 	}
 	if len(hidden) > 0 {
 		gaps := 0
@@ -71,33 +69,6 @@ func siteRootsDoctorChecks(snap checks.SiteRoots) []DoctorCheck {
 	return append(append([]DoctorCheck{summary}, rows...), conditionalSitesDoctorChecks(snap.Roots)...)
 }
 
-// siteIssueMessage renders an issue, whose text is already escaped. It does
-// not name the directive: some issues report one that is missing.
-func siteIssueMessage(i checks.SiteIssue) string {
-	var parts []string
-	switch {
-	case i.Source.File != "":
-		parts = append(parts, siteSourceLocation(i.Source))
-	case i.Source.Kind == "account_roots":
-		parts = append(parts, i.Source.Kind)
-	}
-	declared, reason := cmp.Or(i.Source.Path, i.Path), i.Reason
-	if declared != "" && declared != i.Source.File {
-		parts = append(parts, declared)
-	}
-	if i.Path != "" && i.Path != declared {
-		reason += " at " + i.Path
-	}
-	return strings.Join(append(parts, reason), ": ")
-}
-
-func siteSourceLocation(src checks.SiteSource) string {
-	if src.Line == 0 {
-		return src.File
-	}
-	return fmt.Sprintf("%s:%d", src.File, src.Line)
-}
-
 // conditionalSitesDoctorChecks names the sites no unconditional declaration
 // covers. Unlike issues, roots carry raw names.
 func conditionalSitesDoctorChecks(roots []checks.SiteRoot) []DoctorCheck {
@@ -105,7 +76,7 @@ func conditionalSitesDoctorChecks(roots []checks.SiteRoot) []DoctorCheck {
 	outside := false
 	for _, r := range roots {
 		if len(r.Sources) > 0 && !slices.ContainsFunc(r.Sources, func(s checks.SiteSource) bool { return !s.Conditional }) {
-			sites = append(sites, checks.EscapeSiteText(r.Path+" ("+siteSourceLocation(r.Sources[0])+")"))
+			sites = append(sites, checks.EscapeSiteText(r.Path+" ("+r.Sources[0].Location()+")"))
 			outside = outside || !servicePathWithin(r.Path, "/home")
 		}
 	}

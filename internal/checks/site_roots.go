@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"unicode"
 	"unicode/utf8"
@@ -172,6 +173,34 @@ func (s SiteRoots) Problems() []SiteIssue {
 		return cmp.Or(cmp.Compare(a.Severity, b.Severity), strings.Compare(a.Source.File, b.Source.File), cmp.Compare(a.Source.Line, b.Source.Line))
 	})
 	return issues
+}
+
+// Location is the file and line of a declaration.
+func (s SiteSource) Location() string {
+	if s.Line == 0 {
+		return s.File
+	}
+	return fmt.Sprintf("%s:%d", s.File, s.Line)
+}
+
+// Message renders an issue, whose text is already escaped. It does not name
+// the directive: some issues report one that is missing.
+func (i SiteIssue) Message() string {
+	var parts []string
+	switch {
+	case i.Source.File != "":
+		parts = append(parts, i.Source.Location())
+	case i.Source.Kind == "account_roots":
+		parts = append(parts, i.Source.Kind)
+	}
+	declared, reason := cmp.Or(i.Source.Path, i.Path), i.Reason
+	if declared != "" && declared != i.Source.File {
+		parts = append(parts, declared)
+	}
+	if i.Path != "" && i.Path != declared {
+		reason += " at " + i.Path
+	}
+	return strings.Join(append(parts, reason), ": ")
 }
 
 // newSiteIssue builds an issue with every text field escaped. Configuration
@@ -385,17 +414,31 @@ func siteRootsFrom(ctx context.Context, cfg *config.Config) SiteRoots {
 	return snap
 }
 
+// siteDiscoveryObserver receives the result of every scan and real-time
+// discovery.
+var siteDiscoveryObserver atomic.Pointer[func(SiteRoots)]
+
+// ObserveSiteDiscovery sets the function told about each finished discovery.
+// It must not change the snapshot. A cancelled discovery is not reported:
+// its problems are not the host's. The daemon sets it; other commands scan
+// without one.
+func ObserveSiteDiscovery(fn func(SiteRoots)) { siteDiscoveryObserver.Store(&fn) }
+
 // The rolling scanner accepts directory names with a trailing slash.
 // Normalize only scan input, leaving validation for grants and fixes alone.
 func resolveScanSiteRoots(ctx context.Context, cfg *config.Config) SiteRoots {
-	if cfg == nil {
-		return discoverSiteRoots(ctx, nil)
+	scan := &config.Config{}
+	if cfg != nil {
+		scan.AccountRoots = slices.Clone(cfg.AccountRoots)
 	}
-	patterns := slices.Clone(cfg.AccountRoots)
-	for i, pattern := range patterns {
-		patterns[i] = strings.TrimRight(pattern, "/")
+	for i, pattern := range scan.AccountRoots {
+		scan.AccountRoots[i] = strings.TrimRight(pattern, "/")
 	}
-	return discoverSiteRoots(ctx, &config.Config{AccountRoots: patterns})
+	snap := discoverSiteRoots(ctx, scan)
+	if observe := siteDiscoveryObserver.Load(); observe != nil && ctx.Err() == nil {
+		(*observe)(snap)
+	}
+	return snap
 }
 
 // ResolveSiteRoots discovers the site roots of a host without a hosting

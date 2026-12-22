@@ -225,7 +225,7 @@ Site discovery never makes doctor fail or changes its exit status. To alert on m
 
 Scans still cover the sites CSM found. Listing the actual site directories in `account_roots` adds coverage. Discovery stays incomplete while the web server mapping is unresolved.
 
-A `web server site` line follows for each problem, with the file and line when one applies, the reason and the fix. A declared directory that does not exist does not make discovery incomplete. Doctor lists up to 20 problems, those that leave discovery incomplete first, and counts the rest.
+A `web server site` line follows for each problem, with the file and line when one applies, the reason and the fix. A declared directory that does not exist does not make discovery incomplete. Doctor lists up to 20 problems, those that leave discovery incomplete first, and counts the rest. The daemon log records the number of problems and the first few when the set changes.
 
 The `web server sites: conditional` line names sites declared only in conditional configuration, such as an Apache `<IfModule>` section. CSM cannot confirm that the server uses them. Scans, real-time monitoring and automatic responses are unchanged. Outside `/home`, such a declaration does not authorize manual cleanup or restore: add the site to `account_roots` and install the [service write grant](custom-account-roots.md#service-write-access). Sites under `/home` need no entry.
 
