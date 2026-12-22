@@ -5,7 +5,6 @@ import (
 	"errors"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/pidginhost/csm/internal/store"
 )
@@ -132,17 +131,12 @@ func TestOperatorCancellationDoesNotRaceWithCompletion(t *testing.T) {
 	snapshot := f.report("operator message", digest('a'), digest('a'), 1)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	f.storage.onInspect = func() {
-		cancel()
-		// Keep native work in flight after the caller has stopped waiting.
-		time.Sleep(10 * time.Millisecond)
-	}
+	cancelDuringInspect(t, e, f, cancel)
 	req := OperatorRequest{Action: ActionSpam, RequestID: "0123456789abcdef0123456789abcdef", Snapshot: snapshot, SnapshotSHA: sha(snapshot)}
 	res, err := e.Operator(ctx, req)
 	if !errors.Is(err, context.Canceled) || res.RequestID != req.RequestID || res.ExitOK {
 		t.Fatalf("cancelled result %+v, error %v", res, err)
 	}
-	time.Sleep(30 * time.Millisecond)
 	res, err = e.Operator(context.Background(), req)
 	if err != nil || !res.ExitOK || len(res.Digests) != 1 {
 		t.Fatalf("settled result %+v, error %v", res, err)

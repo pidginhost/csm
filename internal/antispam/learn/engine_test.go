@@ -320,20 +320,14 @@ func TestEngineOperatorCancelKeepsRequestForRetry(t *testing.T) {
 	req := OperatorRequest{Action: ActionSpam, RequestID: "0123456789abcdef0123456789abcdef", Snapshot: snap, SnapshotSHA: sha(snap)}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	f.storage.onInspect = cancel
+	cancelDuringInspect(t, e, f, cancel)
 	res, err := e.Operator(ctx, req)
-	if err != nil && !errors.Is(err, context.Canceled) {
-		t.Fatal(err)
+	if !errors.Is(err, context.Canceled) || res.RequestID != req.RequestID || len(res.Clusters) != 0 || res.ExitOK {
+		t.Fatalf("interrupted request: result %+v err %v", res, err)
 	}
-	if errors.Is(err, context.Canceled) && (res.RequestID != req.RequestID || len(res.Clusters) != 0 || res.ExitOK) {
-		t.Fatalf("canceled caller received an unfinished result: %+v", res)
+	if _, _, adds, _ := f.storage.native(); adds != 0 {
+		t.Fatalf("interrupted request sent %d marks", adds)
 	}
-	// The owner finishes and records the operation even after its caller
-	// stops waiting. Retrying the same request must not add another mark.
-	if err = e.do(context.Background(), func() {}); err != nil {
-		t.Fatal(err)
-	}
-	f.storage.onInspect = nil
 	res, err = e.Operator(context.Background(), req)
 	if err != nil || !res.ExitOK || !reflect.DeepEqual(res.Clusters, []ClusterOutcome{{ClusterID: 1, Result: ResultCommitted}}) {
 		t.Fatalf("retry result %+v err %v", res, err)

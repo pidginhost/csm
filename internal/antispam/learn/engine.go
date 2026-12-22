@@ -294,6 +294,8 @@ func (e *Engine) Problems() []antispam.Problem {
 	return ps
 }
 
+// do runs fn on the owner. It returns an error only when fn did not run, so
+// a caller that gave up meanwhile still reads what fn did.
 func (e *Engine) do(ctx context.Context, fn func()) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -309,7 +311,7 @@ func (e *Engine) do(ctx context.Context, fn func()) error {
 	// Once handed off, the owner still borrows the snapshot and result.
 	// Cancellation stops native work, but cannot release those objects early.
 	<-r.done
-	return ctx.Err()
+	return nil
 }
 
 // start binds the ledger without touching retained bodies while suspended.
@@ -539,6 +541,9 @@ func (e *Engine) ProbeStorage(ctx context.Context) error {
 	if doErr := e.do(ctx, func() { err = e.probe(ctx) }); doErr != nil {
 		return doErr
 	}
+	if err != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
 	return err
 }
 
@@ -559,13 +564,18 @@ func (e *Engine) probe(caller context.Context) error {
 }
 
 // SubmitReport admits one report. A closed gate or frozen ledger defers it
-// without reading the snapshot.
+// without reading the snapshot. A canceled caller gets its context error
+// unless the report was finished anyway.
 func (e *Engine) SubmitReport(ctx context.Context, c Candidate) (Outcome, error) {
 	out := Outcome{Ref: c.Ref, Deferred: true}
 	if !e.Publishing() {
 		return out, nil
 	}
-	if err := e.do(ctx, func() { out = e.report(ctx, c) }); err != nil {
+	err := e.do(ctx, func() { out = e.report(ctx, c) })
+	if err == nil && (out.Err != nil || out.Deferred) {
+		err = ctx.Err()
+	}
+	if err != nil {
 		return Outcome{Ref: c.Ref, Deferred: true}, err
 	}
 	return out, nil
@@ -1098,7 +1108,9 @@ func (e *Engine) commit(id string, k int) (bool, error) {
 	return committed, nil
 }
 
-// Operator runs one operator request through the owner.
+// Operator runs one operator request through the owner. A canceled caller
+// gets its context error only when the request was interrupted; a recorded
+// result is returned as such.
 func (e *Engine) Operator(ctx context.Context, r OperatorRequest) (OperatorResult, error) {
 	res := OperatorResult{RequestID: r.RequestID}
 	if !e.Publishing() {
@@ -1110,6 +1122,9 @@ func (e *Engine) Operator(ctx context.Context, r OperatorRequest) (OperatorResul
 	var opErr error
 	if err := e.do(ctx, func() { res, opErr = e.operator(ctx, r) }); err != nil {
 		return res, err
+	}
+	if opErr != nil && ctx.Err() != nil {
+		return res, ctx.Err()
 	}
 	return res, opErr
 }
