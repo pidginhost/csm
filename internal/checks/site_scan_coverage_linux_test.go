@@ -11,6 +11,9 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
@@ -72,23 +75,72 @@ func TestPlainSiteVanishedDuringWalkIsIncomplete(t *testing.T) {
 	}
 }
 
-func TestPlainSiteConfigReadsRejectLinksAndOversize(t *testing.T) {
+// A site may share its settings through links, as deploy tools set up.
+func TestPlainSiteConfigReadsFollowLinks(t *testing.T) {
 	h := newPlainSiteHost(t)
-	path := h.wordpress(t, "var/www/c", "c_wp", "")
-	target := filepath.Join(t.TempDir(), "settings")
-	if err := os.WriteFile(target, []byte("display_errors = On"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(target, filepath.Join(filepath.Dir(path), ".user.ini")); err != nil {
-		t.Fatal(err)
+	site := filepath.Dir(h.wordpress(t, "var/www/c", "c_wp", ""))
+	shared := t.TempDir()
+	heavy := strings.Replace(sampleWPConfig, "$table_prefix", "define( 'WP_MEMORY_LIMIT', '2048M' );\n$table_prefix", 1)
+	for name, body := range map[string]string{
+		"wp-config.php": heavy,
+		".htaccess":     "php_flag display_errors on\n",
+		"php.ini":       "display_errors = On\n",
+		".user.ini":     "display_errors = On\n",
+	} {
+		target := filepath.Join(shared, name)
+		if err := os.WriteFile(target, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Remove(filepath.Join(site, name))
+		if err := os.Symlink(target, filepath.Join(site, name)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	ctx, inc := withIncompleteCheckCollector(context.Background())
-	if got := CheckWPConfig(ctx, h.cfg, nil); len(got) != 0 || !inc.contains("perf_wp_config") {
-		t.Errorf("config scan followed an external link or claimed coverage")
+	got := CheckWPConfig(ctx, h.cfg, nil)
+	if inc.contains("perf_wp_config") {
+		t.Error("linked settings left the scan incomplete")
+	}
+	for _, name := range []string{"wp-config.php", ".htaccess", "php.ini", ".user.ini"} {
+		if !slices.ContainsFunc(got, func(f alert.Finding) bool { return strings.Contains(f.Details, filepath.Join(site, name)) }) {
+			t.Errorf("linked %s not read: %+v", name, got)
+		}
+	}
+}
+
+// Special files must neither block the scan nor count as read, directly or
+// behind a link.
+func TestPlainSiteConfigReadsRejectSpecialAndOversize(t *testing.T) {
+	h := newPlainSiteHost(t)
+	path := h.wordpress(t, "var/www/c", "c_wp", "")
+	settings := filepath.Join(filepath.Dir(path), ".user.ini")
+	fifo := filepath.Join(t.TempDir(), "settings")
+	if err := unix.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{fifo, "/dev/zero", t.TempDir()} {
+		_ = os.Remove(settings)
+		if err := os.Symlink(target, settings); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan bool, 1)
+		go func() {
+			ctx, inc := withIncompleteCheckCollector(context.Background())
+			done <- len(CheckWPConfig(ctx, h.cfg, nil)) == 0 && inc.contains("perf_wp_config")
+		}()
+		select {
+		case ok := <-done:
+			if !ok {
+				t.Errorf("config scan used %s or claimed coverage", target)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("config scan blocked on %s", target)
+		}
 	}
 	if err := os.WriteFile(path, []byte(wpCronScanConfig+strings.Repeat(" ", maxCMSConfigBytes)), 0600); err != nil {
 		t.Fatal(err)
 	}
+	ctx, inc := withIncompleteCheckCollector(context.Background())
 	if got := CheckWPCron(ctx, h.cfg, nil); len(got) != 0 || !inc.contains("perf_wp_cron") {
 		t.Errorf("cron scan accepted oversized input or claimed coverage")
 	}

@@ -1339,14 +1339,15 @@ func parseMemoryLimit(s string) int {
 	return v * mult
 }
 
+// readWPPerformanceFile follows links: sites share settings through them.
 // Plain hosts can serve tenant-controlled files without any explicit
-// account_roots. Avoid following links, blocking on FIFOs or reading an
-// unbounded file. Panel scans keep their existing configuration semantics.
+// account_roots, so there only a regular file of bounded size is read. Panel
+// scans keep their existing configuration semantics.
 func readWPPerformanceFile(path string) ([]byte, error) {
 	if platform.Detect().Panel != platform.PanelNone {
 		return osFS.ReadFile(path)
 	}
-	data, truncated, err := readRegularFileHead(path, maxCMSConfigBytes)
+	data, truncated, err := readLinkedFileHead(path, maxCMSConfigBytes)
 	if truncated {
 		return nil, errCMSConfigTooLarge
 	}

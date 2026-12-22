@@ -195,12 +195,23 @@ func (d *tenantDirectory) open(name string) (*os.File, error) {
 // file held more. Production refuses a final symlink and never reads past
 // limit+1 bytes; test filesystems fall back to ReadFile and truncate.
 func readRegularFileHead(path string, limit int64) (data []byte, truncated bool, err error) {
+	return openedFileHead(path, limit, func(fs realOS) (*os.File, error) { return fs.openRegularFile(path, unix.O_NOFOLLOW) })
+}
+
+// readLinkedFileHead is readRegularFileHead for a file sites may link to. It
+// follows the link and still never waits on a FIFO or reads a device.
+func readLinkedFileHead(path string, limit int64) (data []byte, truncated bool, err error) {
+	return openedFileHead(path, limit, func(fs realOS) (*os.File, error) { return fs.Open(path) })
+}
+
+func openedFileHead(path string, limit int64, open func(realOS) (*os.File, error)) (data []byte, truncated bool, err error) {
 	if fs, production := osFS.(realOS); production {
 		var file *os.File
-		if file, err = fs.openRegularFile(path, unix.O_NOFOLLOW); err != nil {
+		if file, err = open(fs); err != nil {
 			return nil, false, err
 		}
 		defer file.Close()
+		// A directory opens too, but reading it fails.
 		data, err = io.ReadAll(io.LimitReader(file, limit+1))
 		if err != nil {
 			return nil, false, err
