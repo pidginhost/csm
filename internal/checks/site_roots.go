@@ -318,9 +318,11 @@ func siteRootsFrom(ctx context.Context, cfg *config.Config) SiteRoots {
 	snap := run.snap.clone()
 	// A finished result outlives individual waiters, but never gives
 	// a cancelled run permission to purge findings.
-	if err := run.ctx.Err(); snap.Complete && err != nil {
+	if err := run.ctx.Err(); err != nil {
 		snap.Complete = false
-		snap.Issues = append(snap.Issues, siteCancellation(err))
+		if !slices.ContainsFunc(snap.Issues, func(i SiteIssue) bool { return i.Remedy == remedySiteCancelled }) {
+			snap.Issues = append(snap.Issues, siteCancellation(err))
+		}
 	}
 	return snap
 }

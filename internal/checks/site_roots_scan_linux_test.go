@@ -910,3 +910,42 @@ func TestPlainHostUnownedSiteNamedByPath(t *testing.T) {
 		t.Fatalf("messages %q, want %q", h.rel(got), h.rel(want))
 	}
 }
+
+// A cancelled run reports its cancellation once, also when discovery had
+// already found a gap of its own.
+func TestPlainHostCancelledRunReportsCancellation(t *testing.T) {
+	h := newPlainSiteHost(t)
+	h.set(func(i *platform.Info) { i.WebServer = platform.WSLiteSpeed })
+	cancellations := func(s SiteRoots) int {
+		n := 0
+		for _, issue := range s.Issues {
+			if strings.HasPrefix(issue.Reason, "discovery cancelled") {
+				n++
+			}
+		}
+		return n
+	}
+	parent, cancel := context.WithCancel(context.Background())
+	run := WithSiteRoots(parent, h.cfg)
+	if snap := siteRootsFrom(run, h.cfg); snap.Complete || cancellations(snap) != 0 {
+		t.Fatalf("LiteSpeed snapshot complete=%t cancellations=%d, want a gap without cancellation", snap.Complete, cancellations(snap))
+	}
+	cancel()
+	if snap := siteRootsFrom(context.Background(), h.cfg); cancellations(snap) != 0 {
+		t.Fatal("fresh discovery reported a cancellation")
+	}
+	if snap := siteRootsFrom(run, h.cfg); cancellations(snap) != 1 {
+		t.Fatalf("cancelled run reported %d cancellations, want 1: %+v", cancellations(snap), snap.Issues)
+	}
+
+	cancelled, stop := context.WithCancel(context.Background())
+	stop()
+	early := WithSiteRoots(cancelled, h.cfg)
+	if snap := siteRootsFrom(early, h.cfg); snap.Complete || cancellations(snap) != 1 {
+		t.Fatalf("run cancelled before discovery complete=%t cancellations=%d, want 1", snap.Complete, cancellations(snap))
+	}
+	<-early.Value(siteRootsRunKey{}).(*siteRootsRun).done
+	if snap := siteRootsFrom(early, h.cfg); cancellations(snap) != 1 {
+		t.Fatalf("finished cancelled run reported %d cancellations, want 1: %+v", cancellations(snap), snap.Issues)
+	}
+}
