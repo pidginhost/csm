@@ -123,7 +123,7 @@ The findings list also exposes admin-only fixes. Each is available per row and i
 
 These actions share the same safeguards:
 
-- They are limited to configured account roots.
+- They are limited to configured account roots. On hosts without a panel, the first two also work in sites found from the web server configuration; see [Sites without an entry](custom-account-roots.md#sites-without-an-entry).
 - They reject symlinks anywhere in the path, and unsupported file types.
 - They refuse a file that changes before the edit lands.
 - They remove the fixed row from the active findings view after a successful edit.
@@ -141,6 +141,12 @@ Disabling WP-Cron alone would stop scheduled WordPress tasks. The fix therefore 
 - CLI php is used instead of an HTTP request, so the job never ties up a web worker.
 
 [The installed cron line](#the-installed-cron-line) describes the schedule and the lock.
+
+On hosts without a panel, CSM does not offer this fix for a site that only the web server configuration names. The job would run the site's code as the site owner, and CSM cannot verify all of that code. The finding stays. To make the change by hand:
+
+1. Choose the account that should run the site's scheduled tasks.
+2. Add a cron job for that account which runs `wp-cron.php` with PHP.
+3. Set `DISABLE_WP_CRON` to `true` in `wp-config.php`.
 
 ### WP-Cron fix settings
 

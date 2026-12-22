@@ -300,7 +300,7 @@ The sections below describe parts of these responses in more detail.
 
 ### Performance telemetry
 
-`GET /api/v1/performance` returns `metrics` and `findings`. The `csm_performance` MCP tool returns the same response.
+`GET /api/v1/performance` returns `metrics` and `findings`. The `csm_performance` MCP tool returns the same response. A `perf_wp_cron` finding with `manual_fix` set to `true` is one CSM would not fix; see [The WP-Cron fix](performance.md#the-wp-cron-fix).
 
 In `metrics`, `mysql_mem_mb`, `mysql_conns`, `redis_mem_mb`, `redis_maxmem_mb` and `redis_keys` are `null` when CSM could not read them. Zero is a measured zero. CSM reads the two Redis memory fields together and `redis_keys` separately. A `redis_maxmem_mb` of 0 means Redis has no memory limit.
 

@@ -571,7 +571,7 @@ The records live in `/var/lib/csm-hardening-undo`, which only root can read or w
 
 | Command | Description |
 |---------|-------------|
-| `csm clean <path> [--preview]` | Clean an infected PHP file, or remove malicious directives from an `.htaccess` under a detected or configured account root (backs up original). `--preview` prints the change as a unified diff and writes nothing; oversized or binary previews fail without writing. |
+| `csm clean <path> [--preview]` | Clean an infected PHP file, or remove malicious directives from an `.htaccess` under a detected or configured account root, or in a [site found from the web server configuration](custom-account-roots.md#sites-without-an-entry) (backs up original). `--preview` prints the change as a unified diff and writes nothing; oversized or binary previews fail without writing. |
 | `csm db-clean --option <account> <option_name> [--preview]` | Sanitize malicious WordPress option values (e.g. injected `siteurl` / `home`). `--preview` prints the cleaned value as a unified diff. Apply preserves concurrent edits and reports any retained backup. |
 | `csm db-clean --revoke-user <account> <user_id> [--demote] [--preview]` | Revoke or demote a compromised WordPress admin and invalidate their sessions |
 | `csm db-clean --delete-spam <account> [--preview]` | Delete published posts whose title or content matches a high-confidence spam keyword. See [Spam post deletion](#spam-post-deletion). |

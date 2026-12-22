@@ -6,15 +6,64 @@ On hosts without a panel, WordPress performance findings for a configured root n
 
 On hosts without a panel, scheduled scans also find the sites that Apache and Nginx serve; see [Sites served by Apache and Nginx](detection-deep.md#sites-served-by-apache-and-nginx). Those sites need no entry here to be scanned.
 
-On these hosts, only `account_roots` authorizes performance fixes. CSM ignores leftover cPanel domain maps. A partial scan keeps earlier WordPress findings for sites it could not finish. Transient findings include the installation directory to distinguish sites with the same database name.
+You can also act on files in those sites by hand; see [Sites without an entry](#sites-without-an-entry). The WP-Cron fix still needs an entry here.
+
+On these hosts, CSM ignores leftover cPanel domain maps. A partial scan keeps earlier WordPress findings for sites it could not finish. Transient findings include the installation directory to distinguish sites with the same database name.
 
 A custom content tree needs a systemd write grant before the daemon can quarantine, clean, or restore files there. This page shows how to add the grant and how to check it.
 
 ## Apache user directories
 
-On hosts without a panel, scheduled scans find user directories from the literal names in `UserDir` directives. A bare `UserDir enabled` does not specify a directory. Real-time monitoring covers these sites, but performance fixes still need the content directories in `account_roots`. Automatic file actions there need a write grant. Check the directory names in the main server and each virtual host before choosing a glob.
+On hosts without a panel, scheduled scans find user directories from the literal names in `UserDir` directives. A bare `UserDir enabled` does not specify a directory. Real-time monitoring covers these sites. The WP-Cron fix still needs the content directories in `account_roots`. Other file actions there need a write grant. Check the directory names in the main server and each virtual host before choosing a glob.
 
 A virtual host without a `UserDir` directive inherits the main server's user lists. A virtual host with its own directive uses its own lists. Apache compares those names without regard to case. If an alias depends on the request, list the actual content directories.
+
+## Sites without an entry
+
+On hosts without a panel, you can act on a file in a site that CSM found in the Apache or Nginx configuration, without listing the site in `account_roots`.
+
+| Action | In a found site |
+|--------|-----------------|
+| Fix and Bulk fix on the Findings page | Works for a finding CSM has stored |
+| Re-check of a finding | Works. If CSM cannot be sure of the site, the finding stays and counts as not checked |
+| `csm clean` | Works. It runs in your shell, so it needs no write grant |
+| Emptying an `error_log`, turning off `display_errors` | Works from the Performance page |
+| WP-Cron fix | Not offered; see [The WP-Cron fix](performance.md#the-wp-cron-fix) |
+| Restore from quarantine | Works when the quarantine record names the site and the site has not changed |
+| Full scan with `--quarantine` | Quarantines whole files |
+| `csm virtual-patch` | Does not work there. List the site in `account_roots` |
+
+Records of older items, of files cleaned in place by a full scan and of PHP files cleaned with `csm clean` do not name the site. To restore one of those, first list the site in `account_roots`.
+
+CSM adds no automatic action because it found a site. Automatic `.htaccess` cleaning, permission fixes and WP-Cron fixes still leave files there alone.
+
+### Write grant for a found site
+
+`csm systemd-roots` prints grants for `account_roots` only. For a found site, add the grant by hand. Name the site directory, or a directory above it, that root owns and tenants cannot write to:
+
+```ini
+# /etc/systemd/system/csm.service.d/60-found-sites.conf
+[Service]
+ReadWritePaths=-/var/www/shop
+```
+
+The `-` lets the service start when the directory is missing. Then run `systemctl daemon-reload` and restart `csm.service`. Doctor does not check this grant.
+
+### When CSM refuses
+
+CSM looks up the site again for each action. When it is not sure, it refuses and says so. A refusal changes nothing. If a message says that something was changed, it also says what, and you should check the file at that path.
+
+| The message says | What to do |
+|------------------|------------|
+| No write access to this site | Add the write grant above and restart the service |
+| The site directory was replaced, moved or changed owner | Find out who changed it. If the directory is right, list it in `account_roots` |
+| Discovery no longer finds a site | Check the web server configuration, or list the directory in `account_roots` |
+| The site of the file is not certain | Run `csm doctor`. It names the site or variable CSM could not resolve |
+| The web server configuration alone does not allow changes | CSM cannot confirm that the server uses the site, or cannot tell who owns it. Check both, then list the site in `account_roots` |
+| The path is a site directory, or contains another site | Act on the files or directories inside the site instead |
+| The quarantine record names no site | List the site in `account_roots`, then restore |
+
+A change to `account_roots` needs a restart before it applies. An entry there authorizes CSM to change files, so check the directory and its owner first.
 
 ## Service write access
 
@@ -78,7 +127,7 @@ If the command cannot find a narrow, root-controlled ancestor, move the accounts
 
 On hosts without a panel, the `web server sites` line says how many site directories CSM found in the Apache and Nginx configuration and in `account_roots`. The lines after it name each site CSM could not resolve, with the fix. See [Doctor](cli.md#web-server-sites).
 
-These sites get scans and real-time monitoring without an entry here. To manually clean or restore files in a site outside `/home`, add it to `account_roots` and install the write grant. Doctor does not check write access for sites that only the web server configuration names.
+These sites get scans, real-time monitoring and [actions by hand](#sites-without-an-entry) without an entry here. Doctor does not check write access for sites that only the web server configuration names.
 
 If one `account_roots` pattern is invalid, doctor names it and stops at the configuration check. Until you correct it, CSM refuses manual fixes and restores under every configured root outside `/home`.
 
@@ -90,7 +139,7 @@ For `csm scan <user> --full`, supply a single account name. Use ASCII letters, d
 
 After setup, verify detection, quarantine, listing, and restore on a test account under the custom root. Confirm that the restored file still belongs to its tenant.
 
-A sibling tree outside the configured roots and existing scratch locations must remain ineligible for restore.
+A sibling tree outside the configured roots and existing scratch locations must remain ineligible for restore, unless it is a site the web server serves.
 
 ## Details
 
@@ -98,7 +147,7 @@ This section is reference material: the exact scope of the setting, its safety r
 
 ### Remediation and restore scope
 
-- The same configured content trees are eligible for manual remediation and quarantine restore.
+- The same configured content trees are eligible for manual remediation and quarantine restore. On hosts without a panel, so are [sites without an entry](#sites-without-an-entry).
 - Detected panel account homes and the existing scratch quarantine locations keep their normal scope.
 - A configured content directory itself is not a restore target. Restore operates beneath it.
 
