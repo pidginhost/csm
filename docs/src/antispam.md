@@ -1231,6 +1231,8 @@ Links in an account's `etc` directory, such as cPanel's Roundcube database link,
 
 #### Reports that fail
 
+Once the learner reserves a report, the watcher counts it as submitted. If publication fails, the learner retries unfinished clusters in the background. The watcher stops submitting for that pass and does not send the message again.
+
 A message with three counted failures is skipped as `failed`. A backend error stops further submissions for that pass, and the next pass starts with the accounts after the one that failed. [How failed reports are counted](#how-failed-reports-are-counted) has the rules.
 
 ### Stored messages
@@ -1295,6 +1297,8 @@ Each file must be regular with one link, at most 10 MiB, and unchanged during re
 #### Request IDs and replies
 
 Each file gets a request ID, printed before it is sent. If printing fails, that file is not sent. A lost or truncated reply is retried once with the same ID and snapshot. Refusals and completed replies are not retried.
+
+If the daemon's deadline expires after it reserves the file, the reply shows the recorded result for each cluster. Check a pending request with `--status` before submitting the file again.
 
 | Reply | Meaning |
 |---|---|

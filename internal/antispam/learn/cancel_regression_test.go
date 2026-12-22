@@ -216,7 +216,13 @@ func TestCancelUnsentRechecksAfterNativeSend(t *testing.T) {
 	f.storage.onAdd = func(Digest, int32) (bool, error) { return false, ErrRejected }
 	f.storage.mu.Unlock()
 	engineTurn(t, e, func() {
-		_, pending, err := e.publishIntent(ctx, ids[0])
+		intent, ok, err := e.loadIntent(ids[0])
+		if err != nil || !ok {
+			t.Errorf("loading reservation: found %v, error %v", ok, err)
+			return
+		}
+		turn := learningTurn{Engine: e}
+		_, pending, err := turn.publish(ctx, intent)
 		if !errors.Is(err, ErrRejected) || !slices.Equal(pending, []uint64{1}) {
 			t.Errorf("rejected add: %v, %v", pending, err)
 		}

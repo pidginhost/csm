@@ -57,6 +57,7 @@ var (
 	ErrNoDigest       = errors.New("the file has no usable text to learn from")
 	ErrUnknownAnchor  = fmt.Errorf("%w: storage returned an anchor the ledger does not know", ErrStateMismatch)
 	errEngineStopped  = errors.New("the learning engine has stopped")
+	errCallerStopped  = errors.New("the learning caller stopped waiting")
 	errDeferSeed      = errors.New("the digest's earlier cluster is still being removed")
 	errTargetNotReady = errors.New("a joined cluster has an unfinished publication")
 )
@@ -121,6 +122,13 @@ type EngineConfig struct {
 	// OnUnstableAnchor observes a cluster retired because rspamd no longer
 	// hashes its stored message to its anchor. It must not block the owner.
 	OnUnstableAnchor func(detail string)
+}
+
+// A learningTurn follows one intent. Keep the latest committed outcome
+// local to the turn so returning it needs no further ledger access.
+type learningTurn struct {
+	*Engine
+	recorded OperatorResult
 }
 
 type request struct {
@@ -267,8 +275,9 @@ func (e *Engine) turnCtx(caller context.Context) (context.Context, func(), bool)
 	if parent == nil {
 		parent = context.Background()
 	}
-	ctx, cancel := context.WithCancel(parent)
-	stop := context.AfterFunc(caller, cancel)
+	ctx, cancelCause := context.WithCancelCause(parent)
+	cancel := func() { cancelCause(nil) }
+	stop := context.AfterFunc(caller, func() { cancelCause(errCallerStopped) })
 	e.cancel = cancel
 	return ctx, func() { stop(); cancel() }, true
 }
@@ -294,6 +303,8 @@ func (e *Engine) Problems() []antispam.Problem {
 	return ps
 }
 
+// do runs fn on the owner. It returns an error only when fn did not run, so
+// a caller that gave up meanwhile still reads what fn did.
 func (e *Engine) do(ctx context.Context, fn func()) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -309,7 +320,7 @@ func (e *Engine) do(ctx context.Context, fn func()) error {
 	// Once handed off, the owner still borrows the snapshot and result.
 	// Cancellation stops native work, but cannot release those objects early.
 	<-r.done
-	return ctx.Err()
+	return nil
 }
 
 // start binds the ledger without touching retained bodies while suspended.
@@ -517,7 +528,12 @@ func (e *Engine) resume(ctx context.Context) error {
 	}
 	var errs []error
 	for _, id := range ids {
-		if _, _, err := e.publishIntent(ctx, id); err != nil {
+		intent, ok, err := e.loadIntent(id)
+		if ok {
+			turn := learningTurn{Engine: e}
+			_, _, err = turn.publish(ctx, intent)
+		}
+		if err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -539,12 +555,18 @@ func (e *Engine) ProbeStorage(ctx context.Context) error {
 	if doErr := e.do(ctx, func() { err = e.probe(ctx) }); doErr != nil {
 		return doErr
 	}
+	if errors.Is(err, context.Canceled) && ctx.Err() != nil {
+		return ctx.Err()
+	}
 	return err
 }
 
 func (e *Engine) probe(caller context.Context) error {
 	ctx, end, ok := e.turnCtx(caller)
 	if !ok {
+		if err := caller.Err(); err != nil {
+			return err
+		}
 		return errors.New("learning is not publishing")
 	}
 	defer end()
@@ -559,13 +581,18 @@ func (e *Engine) probe(caller context.Context) error {
 }
 
 // SubmitReport admits one report. A closed gate or frozen ledger defers it
-// without reading the snapshot.
+// without reading the snapshot. A canceled caller gets its context error
+// if interrupted before reservation. Reserved clusters keep publishing.
 func (e *Engine) SubmitReport(ctx context.Context, c Candidate) (Outcome, error) {
 	out := Outcome{Ref: c.Ref, Deferred: true}
 	if !e.Publishing() {
 		return out, nil
 	}
-	if err := e.do(ctx, func() { out = e.report(ctx, c) }); err != nil {
+	err := e.do(ctx, func() { out = e.report(ctx, c) })
+	if err == nil && out.Deferred && (out.Err == nil || errors.Is(out.Err, context.Canceled)) {
+		err = ctx.Err()
+	}
+	if err != nil {
 		return Outcome{Ref: c.Ref, Deferred: true}, err
 	}
 	return out, nil
@@ -584,7 +611,8 @@ func (e *Engine) report(caller context.Context, c Candidate) Outcome {
 		out.Err = err
 		return out
 	}
-	res, err := e.admit(ctx, Source{UID: c.UID, BodyLen: int64(len(c.Snapshot))}, c.Snapshot, "")
+	turn := learningTurn{Engine: e}
+	res, err := turn.admit(ctx, Source{UID: c.UID, BodyLen: int64(len(c.Snapshot))}, c.Snapshot, "")
 	e.note(err)
 	if err == nil {
 		e.requestFails = 0
@@ -608,7 +636,7 @@ func digestsOf(insp Inspection) []Digest {
 }
 
 // admit inspects, assigns, reserves and publishes one snapshot.
-func (e *Engine) admit(ctx context.Context, src Source, snapshot []byte, intentID string) (admitResult, error) {
+func (e *learningTurn) admit(ctx context.Context, src Source, snapshot []byte, intentID string) (admitResult, error) {
 	if len(snapshot) > MaxBody {
 		return admitResult{skips: []Skip{{Reason: SkipNoDigest}}}, errors.New("message is larger than the learning limit")
 	}
@@ -679,7 +707,7 @@ func (e *Engine) admit(ctx context.Context, src Source, snapshot []byte, intentI
 	if len(a.Joins) == 0 && a.Seed == nil {
 		return res, nil
 	}
-	id, err := e.reserve(ctx, src, a, snapshot, intentID, digests)
+	intent, err := e.reserve(ctx, src, a, snapshot, intentID, digests)
 	if errors.Is(err, errDeferSeed) || errors.Is(err, errTargetNotReady) {
 		return admitResult{deferred: true, digests: digests}, nil
 	}
@@ -687,7 +715,7 @@ func (e *Engine) admit(ctx context.Context, src Source, snapshot []byte, intentI
 		return admitResult{deferred: true, digests: digests}, err
 	}
 	e.stateErr = nil
-	res.committed, res.pending, err = e.publishIntent(ctx, id)
+	res.committed, res.pending, err = e.publish(ctx, intent)
 	return res, err
 }
 
@@ -824,7 +852,7 @@ func newIntentID() string {
 
 // reserve durably records an admission before any native send: for a seed,
 // the body is staged, committed under its cluster ID and synced first.
-func (e *Engine) reserve(ctx context.Context, src Source, a Admission, snapshot []byte, id string, digests []Digest) (reservedID string, retErr error) {
+func (e *learningTurn) reserve(ctx context.Context, src Source, a Admission, snapshot []byte, id string, digests []Digest) (reserved Intent, retErr error) {
 	bodyStaged := false
 	defer func() {
 		if retErr != nil && bodyStaged {
@@ -833,7 +861,7 @@ func (e *Engine) reserve(ctx context.Context, src Source, a Admission, snapshot 
 		}
 	}()
 	if err := ctx.Err(); err != nil {
-		return "", err
+		return Intent{}, err
 	}
 	if id == "" {
 		id = newIntentID()
@@ -856,30 +884,30 @@ func (e *Engine) reserve(ctx context.Context, src Source, a Admission, snapshot 
 			return err
 		}); err != nil {
 			if errors.Is(err, errDeferSeed) {
-				return "", err
+				return Intent{}, err
 			}
-			return "", fmt.Errorf("%w: %w", ErrStateIO, err)
+			return Intent{}, fmt.Errorf("%w: %w", ErrStateIO, err)
 		}
 		if err := e.cfg.Ledger.Update(func(tx LedgerTx) error {
 			var err error
 			seedID, err = tx.NextClusterID()
 			return err
 		}); err != nil {
-			return "", fmt.Errorf("%w: %w", ErrStateIO, err)
+			return Intent{}, fmt.Errorf("%w: %w", ErrStateIO, err)
 		}
 		if err := ctx.Err(); err != nil {
-			return "", err
+			return Intent{}, err
 		}
 		bodyStaged = true
 		staged, err := e.cfg.Bodies.Stage(snapshot)
 		if err != nil {
-			return "", fmt.Errorf("%w: %w", ErrStateIO, err)
+			return Intent{}, fmt.Errorf("%w: %w", ErrStateIO, err)
 		}
 		if err := ctx.Err(); err != nil {
-			return "", err
+			return Intent{}, err
 		}
 		if err := e.cfg.Bodies.Commit(staged, seedID); err != nil {
-			return "", fmt.Errorf("%w: %w", ErrStateIO, err)
+			return Intent{}, fmt.Errorf("%w: %w", ErrStateIO, err)
 		}
 		s := *a.Seed
 		s.Staged, s.BodyLen, s.BodySHA = BodyName(seedID), staged.Len, staged.SHA
@@ -889,10 +917,12 @@ func (e *Engine) reserve(ctx context.Context, src Source, a Admission, snapshot 
 		charge = Usage{BodyBytes: staged.Len, Aliases: 1}
 	}
 	if err := ctx.Err(); err != nil {
-		return "", err
+		return Intent{}, err
 	}
+	var result OperatorResult
 	err := e.cfg.Ledger.Update(func(tx LedgerTx) error {
-		if _, ok, err := tx.Intent(id); err != nil || ok {
+		if prior, ok, err := tx.Intent(id); err != nil || ok {
+			intent = prior
 			return err
 		}
 		for _, j := range a.Joins {
@@ -948,7 +978,8 @@ func (e *Engine) reserve(ctx context.Context, src Source, a Admission, snapshot 
 			for _, c := range intent.Clusters {
 				out = append(out, ClusterOutcome{ClusterID: c.ClusterID, Result: ResultPending})
 			}
-			if _, err := recordOutcome(tx, id, out, digests); err != nil {
+			var err error
+			if result, err = recordOutcome(tx, id, out, digests); err != nil {
 				return err
 			}
 		}
@@ -957,19 +988,25 @@ func (e *Engine) reserve(ctx context.Context, src Source, a Admission, snapshot 
 	})
 	switch {
 	case err == nil:
-		return id, nil
+		e.recorded = result
+		return intent, nil
 	case errors.Is(err, errTargetNotReady):
-		return "", err
+		return Intent{}, err
 	case errors.Is(err, ErrStateMismatch):
-		return "", err
+		return Intent{}, err
 	}
 	// Nothing references the seed body; the next active turn removes it.
-	return "", fmt.Errorf("%w: %w", ErrStateIO, err)
+	return Intent{}, fmt.Errorf("%w: %w", ErrStateIO, err)
 }
 
-// publishIntent runs a turn for each unfinished cluster of an intent and
-// commits those verified at their target.
-func (e *Engine) publishIntent(ctx context.Context, id string) (committed, pending []uint64, err error) {
+// A canceled native call can also carry a failed ledger lookup. That
+// failure still needs reporting even if the caller stopped waiting.
+func callerInterrupted(ctx context.Context, err error) bool {
+	return errors.Is(err, context.Canceled) && context.Cause(ctx) == errCallerStopped &&
+		!errors.Is(err, ErrStateIO) && !errors.Is(err, ErrStateMismatch)
+}
+
+func (e *Engine) loadIntent(id string) (Intent, bool, error) {
 	var intent Intent
 	var ok bool
 	if err := e.cfg.Ledger.View(func(v LedgerView) error {
@@ -977,14 +1014,16 @@ func (e *Engine) publishIntent(ctx context.Context, id string) (committed, pendi
 		intent, ok, err = v.Intent(id)
 		return err
 	}); err != nil {
-		return nil, nil, fmt.Errorf("%w: %w", ErrStateIO, err)
+		return Intent{}, false, fmt.Errorf("%w: %w", ErrStateIO, err)
 	}
-	if !ok {
-		return nil, nil, nil
-	}
+	return intent, ok, nil
+}
+
+// publish uses the reserved intent directly so a failed read cannot lose
+// the list of pending clusters.
+func (e *learningTurn) publish(ctx context.Context, intent Intent) (committed, pending []uint64, err error) {
 	if intent.Kind == IntentForget {
-		_, err := e.finishForget(ctx, intent)
-		return nil, nil, err
+		return nil, nil, e.finishForget(ctx, intent)
 	}
 	var errs []error
 	for k, ic := range intent.Clusters {
@@ -1002,6 +1041,11 @@ func (e *Engine) publishIntent(ctx context.Context, id string) (committed, pendi
 		res := TurnResult{Done: target.Revision != ic.Revision || target.ClusterID != ic.ClusterID}
 		if !res.Done {
 			res, err = e.pub.Turn(ctx, ic.Anchor)
+			// The reservation already owns this cluster. Losing the caller
+			// leaves it pending, just like an interrupted verification.
+			if callerInterrupted(ctx, err) {
+				err = nil
+			}
 		}
 		if err != nil {
 			errs = append(errs, err)
@@ -1010,7 +1054,7 @@ func (e *Engine) publishIntent(ctx context.Context, id string) (committed, pendi
 			pending = append(pending, ic.ClusterID)
 			continue
 		}
-		done, err := e.commit(id, k)
+		done, err := e.commit(intent.ID, k)
 		if err != nil {
 			errs = append(errs, err)
 			pending = append(pending, ic.ClusterID)
@@ -1024,9 +1068,10 @@ func (e *Engine) publishIntent(ctx context.Context, id string) (committed, pendi
 // commit records one verified contribution: votes or mark, aliases, last
 // report time and charge. A cluster whose target moved on (forget,
 // retirement) ends the contribution without a vote and returns its charge.
-func (e *Engine) commit(id string, k int) (bool, error) {
+func (e *learningTurn) commit(id string, k int) (bool, error) {
 	committed := false
 	report := false
+	var recorded OperatorResult
 	err := e.cfg.Ledger.Update(func(tx LedgerTx) error {
 		intent, ok, err := tx.Intent(id)
 		if err != nil || !ok || k >= len(intent.Clusters) || intent.Clusters[k].Done {
@@ -1048,7 +1093,7 @@ func (e *Engine) commit(id string, k int) (bool, error) {
 		}
 		ic.Done = true
 		if !tok || !cok || c.Retired || t.ClusterID != ic.ClusterID || t.Revision != ic.Revision || t.T != ic.NewT || t.Phase != PhaseIdle {
-			if err := tx.credit(ch); err != nil {
+			if err = tx.credit(ch); err != nil {
 				return err
 			}
 		} else {
@@ -1061,7 +1106,7 @@ func (e *Engine) commit(id string, k int) (bool, error) {
 				if !slices.Contains(c.Aliases, a) {
 					c.Aliases = append(c.Aliases, a)
 				}
-				if err := tx.PutAlias(a, c.ID); err != nil {
+				if err = tx.PutAlias(a, c.ID); err != nil {
 					return err
 				}
 			}
@@ -1070,7 +1115,7 @@ func (e *Engine) commit(id string, k int) (bool, error) {
 			}
 			c.Charges = append(c.Charges, ch)
 			c.Revision++
-			if err := tx.PutCluster(c); err != nil {
+			if err = tx.PutCluster(c); err != nil {
 				return err
 			}
 			committed = true
@@ -1080,7 +1125,7 @@ func (e *Engine) commit(id string, k int) (bool, error) {
 			if committed {
 				result = ResultCommitted
 			}
-			if _, err := recordOutcome(tx, id, []ClusterOutcome{{ClusterID: ic.ClusterID, Result: result}}, nil); err != nil {
+			if recorded, err = recordOutcome(tx, id, []ClusterOutcome{{ClusterID: ic.ClusterID, Result: result}}, nil); err != nil {
 				return err
 			}
 		}
@@ -1092,13 +1137,16 @@ func (e *Engine) commit(id string, k int) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("%w: %w", ErrStateIO, err)
 	}
+	e.recorded = recorded
 	if committed && report && e.cfg.OnReportCommit != nil {
 		e.cfg.OnReportCommit()
 	}
 	return committed, nil
 }
 
-// Operator runs one operator request through the owner.
+// Operator runs one operator request through the owner. A canceled caller
+// gets its context error only when the request was interrupted; a recorded
+// result is returned as such.
 func (e *Engine) Operator(ctx context.Context, r OperatorRequest) (OperatorResult, error) {
 	res := OperatorResult{RequestID: r.RequestID}
 	if !e.Publishing() {
@@ -1110,6 +1158,9 @@ func (e *Engine) Operator(ctx context.Context, r OperatorRequest) (OperatorResul
 	var opErr error
 	if err := e.do(ctx, func() { res, opErr = e.operator(ctx, r) }); err != nil {
 		return res, err
+	}
+	if res.Outcome == "" && errors.Is(opErr, context.Canceled) && ctx.Err() != nil {
+		return res, ctx.Err()
 	}
 	return res, opErr
 }
@@ -1159,11 +1210,18 @@ func lowerHex(s string) bool {
 	return true
 }
 
+func (o OpRecord) result() OperatorResult {
+	return OperatorResult{RequestID: o.RequestID, Clusters: o.Outcome.Clusters, Digests: o.Outcome.Digests, Outcome: o.Outcome.Outcome, ExitOK: o.Outcome.ExitOK}
+}
+
 func (e *Engine) operator(caller context.Context, r OperatorRequest) (OperatorResult, error) {
 	res := OperatorResult{RequestID: r.RequestID}
 	defer e.refresh()
 	ctx, end, ok := e.turnCtx(caller)
 	if !ok {
+		if err := caller.Err(); err != nil {
+			return res, err
+		}
 		return res, ErrLearningOff
 	}
 	defer end()
@@ -1172,6 +1230,7 @@ func (e *Engine) operator(caller context.Context, r OperatorRequest) (OperatorRe
 		return res, e.bindErr
 	}
 	// Returning a terminal result needs no write or backend availability.
+	turn := learningTurn{Engine: e}
 	var prior OpRecord
 	var found bool
 	if err := e.cfg.Ledger.View(func(v LedgerView) error {
@@ -1188,16 +1247,23 @@ func (e *Engine) operator(caller context.Context, r OperatorRequest) (OperatorRe
 			return res, ErrRequestReused
 		}
 		if prior.Outcome != nil {
-			// A failing retry still reports what the first attempt inspected.
-			res.Digests = prior.Outcome.Digests
-		}
-		if prior.Done && prior.Outcome != nil {
-			o := prior.Outcome
-			return OperatorResult{RequestID: r.RequestID, Clusters: o.Clusters, Digests: o.Digests, Outcome: o.Outcome, ExitOK: o.ExitOK}, nil
+			if prior.Done {
+				return prior.result(), nil
+			}
+			// A failed retry cannot undo a reservation or its inspection.
+			if prior.Outcome.Outcome == ResultPending {
+				res = prior.result()
+				turn.recorded = res
+			} else {
+				res.Digests = prior.Outcome.Digests
+			}
 		}
 	}
 	if err := e.prepare(ctx); err != nil {
 		e.note(err)
+		if turn.recorded.Outcome == ResultPending && callerInterrupted(ctx, err) {
+			return turn.recorded, nil
+		}
 		return res, err
 	}
 	if !found {
@@ -1213,11 +1279,13 @@ func (e *Engine) operator(caller context.Context, r OperatorRequest) (OperatorRe
 	var digests []Digest
 	var err error
 	if r.Action == ActionSpam {
-		update, digests, err = e.operatorSpam(ctx, r)
+		update, digests, err = turn.operatorSpam(ctx, r)
 	} else {
-		update, digests, err = e.forget(ctx, r)
+		update, digests, err = turn.forget(ctx, r)
 	}
-	if len(digests) > 0 {
+	if turn.recorded.Outcome != "" {
+		res = turn.recorded
+	} else if len(digests) > 0 {
 		res.Digests = digests
 	}
 	if err != nil {
@@ -1227,16 +1295,20 @@ func (e *Engine) operator(caller context.Context, r OperatorRequest) (OperatorRe
 	if r.Action == ActionSpam {
 		e.requestFails = 0
 	}
+	if res.Outcome != "" {
+		return res, nil
+	}
+	var result OperatorResult
 	if err := e.cfg.Ledger.Update(func(tx LedgerTx) error {
 		var err error
-		res, err = recordOutcome(tx, r.RequestID, update, digests)
+		result, err = recordOutcome(tx, r.RequestID, update, digests)
 		return err
 	}); err != nil {
 		err = fmt.Errorf("%w: %w", ErrStateIO, err)
 		e.note(err)
 		return res, err
 	}
-	return res, nil
+	return result, nil
 }
 
 // recordOutcome is committed with the reservation or contribution it
@@ -1267,7 +1339,7 @@ func recordOutcome(tx LedgerTx, id string, update []ClusterOutcome, digests []Di
 			return OperatorResult{}, err
 		}
 	}
-	return OperatorResult{RequestID: id, Clusters: o.Outcome.Clusters, Digests: o.Outcome.Digests, Outcome: o.Outcome.Outcome, ExitOK: o.Outcome.ExitOK}, nil
+	return o.result(), nil
 }
 
 // mergeOutcomes applies a retry's per-cluster results over the recorded
@@ -1329,28 +1401,18 @@ func summarize(action string, cs []ClusterOutcome) (string, bool) {
 
 // operatorSpam admits the file with one operator mark per resolved cluster,
 // or resumes the request's pending intent.
-func (e *Engine) operatorSpam(ctx context.Context, r OperatorRequest) ([]ClusterOutcome, []Digest, error) {
-	var resumed bool
-	if err := e.cfg.Ledger.View(func(v LedgerView) error {
-		_, ok, err := v.Intent(r.RequestID)
-		resumed = ok
-		return err
-	}); err != nil {
-		return nil, nil, fmt.Errorf("%w: %w", ErrStateIO, err)
+func (e *learningTurn) operatorSpam(ctx context.Context, r OperatorRequest) ([]ClusterOutcome, []Digest, error) {
+	intent, resumed, loadErr := e.loadIntent(r.RequestID)
+	if loadErr != nil {
+		return nil, nil, loadErr
 	}
-	var a admitResult
 	if resumed {
-		var err error
-		a.committed, a.pending, err = e.publishIntent(ctx, r.RequestID)
-		if err != nil {
-			return nil, nil, err
-		}
-	} else {
-		var err error
-		a, err = e.admit(ctx, Source{Operator: true, MarkID: r.RequestID, BodyLen: int64(len(r.Snapshot))}, r.Snapshot, r.RequestID)
-		if err != nil {
-			return nil, a.digests, err
-		}
+		_, _, err := e.publish(ctx, intent)
+		return nil, nil, err
+	}
+	a, err := e.admit(ctx, Source{Operator: true, MarkID: r.RequestID, BodyLen: int64(len(r.Snapshot))}, r.Snapshot, r.RequestID)
+	if err != nil || e.recorded.Outcome != "" {
+		return nil, a.digests, err
 	}
 	return admissionOutcomes(a), a.digests, nil
 }
@@ -1377,17 +1439,12 @@ func admissionOutcomes(a admitResult) []ClusterOutcome {
 // forget resolves accepted aliases first, then live anchors matched at or
 // above the join boundary, supersedes each resolved cluster with T=0 and
 // waits for verified absence and body removal.
-func (e *Engine) forget(ctx context.Context, r OperatorRequest) ([]ClusterOutcome, []Digest, error) {
+func (e *learningTurn) forget(ctx context.Context, r OperatorRequest) ([]ClusterOutcome, []Digest, error) {
 	var out []ClusterOutcome
 	var digests []Digest
-	var intent Intent
-	var resumed bool
-	if err := e.cfg.Ledger.View(func(v LedgerView) error {
-		var err error
-		intent, resumed, err = v.Intent(r.RequestID)
-		return err
-	}); err != nil {
-		return nil, digests, fmt.Errorf("%w: %w", ErrStateIO, err)
+	intent, resumed, loadErr := e.loadIntent(r.RequestID)
+	if loadErr != nil {
+		return nil, nil, loadErr
 	}
 	if !resumed {
 		if err := ctx.Err(); err != nil {
@@ -1424,6 +1481,7 @@ func (e *Engine) forget(ctx context.Context, r OperatorRequest) ([]ClusterOutcom
 			return out, digests, nil
 		}
 		intent = Intent{ID: r.RequestID, Kind: IntentForget}
+		var result OperatorResult
 		if err := e.cfg.Ledger.Update(func(tx LedgerTx) error {
 			now := e.cfg.Now().UTC()
 			for _, id := range ids {
@@ -1453,25 +1511,27 @@ func (e *Engine) forget(ctx context.Context, r OperatorRequest) ([]ClusterOutcom
 			for _, c := range intent.Clusters {
 				pending = append(pending, ClusterOutcome{ClusterID: c.ClusterID, Result: ResultPending})
 			}
-			if _, err := recordOutcome(tx, intent.ID, pending, digests); err != nil {
+			var err error
+			if result, err = recordOutcome(tx, intent.ID, pending, digests); err != nil {
 				return err
 			}
 			return tx.PutIntent(intent)
 		}); err != nil {
 			return nil, digests, fmt.Errorf("%w: %w", ErrStateIO, err)
 		}
+		e.recorded = result
 	}
-	out, err := e.finishForget(ctx, intent)
+	err := e.finishForget(ctx, intent)
 	// The durable pending outcome survives native and cleanup failures.
 	// They are also exposed through Problems until a later turn succeeds.
 	e.note(err)
 	if err == nil {
 		e.requestFails = 0
 	}
-	return out, digests, nil
+	return nil, digests, nil
 }
 
-func (e *Engine) finishForget(ctx context.Context, intent Intent) ([]ClusterOutcome, error) {
+func (e *learningTurn) finishForget(ctx context.Context, intent Intent) error {
 	var errs []error
 	allDone := true
 	for k, ic := range intent.Clusters {
@@ -1493,10 +1553,10 @@ func (e *Engine) finishForget(ctx context.Context, intent Intent) ([]ClusterOutc
 		allDone = allDone && intent.Clusters[k].Done
 	}
 	if ctx.Err() != nil {
-		return nil, errors.Join(append(errs, ctx.Err())...)
+		return errors.Join(append(errs, ctx.Err())...)
 	}
 	if err := e.pub.cleanup(ctx); err != nil {
-		return nil, errors.Join(append(errs, err)...)
+		return errors.Join(append(errs, err)...)
 	}
 	var out []ClusterOutcome
 	for _, ic := range intent.Clusters {
@@ -1506,8 +1566,10 @@ func (e *Engine) finishForget(ctx context.Context, intent Intent) ([]ClusterOutc
 		}
 		out = append(out, ClusterOutcome{ClusterID: ic.ClusterID, Result: result})
 	}
+	var result OperatorResult
 	if err := e.cfg.Ledger.Update(func(tx LedgerTx) error {
-		if _, err := recordOutcome(tx, intent.ID, out, nil); err != nil {
+		var err error
+		if result, err = recordOutcome(tx, intent.ID, out, nil); err != nil {
 			return err
 		}
 		if allDone {
@@ -1515,9 +1577,10 @@ func (e *Engine) finishForget(ctx context.Context, intent Intent) ([]ClusterOutc
 		}
 		return tx.PutIntent(intent)
 	}); err != nil {
-		return nil, errors.Join(append(errs, fmt.Errorf("%w: %w", ErrStateIO, err))...)
+		return errors.Join(append(errs, fmt.Errorf("%w: %w", ErrStateIO, err))...)
 	}
-	return out, errors.Join(errs...)
+	e.recorded = result
+	return errors.Join(errs...)
 }
 
 type forgetTarget struct {

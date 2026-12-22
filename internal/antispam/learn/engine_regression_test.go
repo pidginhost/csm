@@ -45,6 +45,23 @@ func (c inspectionHook) Inspect(ctx context.Context, body []byte) (Inspection, e
 	return c.inspect(ctx, body)
 }
 
+// cancelDuringInspect cancels the caller during the first inspection and waits
+// for the cancellation to reach the owner's turn before it returns.
+func cancelDuringInspect(t *testing.T, e *Engine, f *auditFixture, cancel func()) {
+	t.Helper()
+	canceled := false
+	engineTurn(t, e, func() {
+		e.cfg.Client = inspectionHook{nativeClient: f.storage, inspect: func(ctx context.Context, body []byte) (Inspection, error) {
+			if !canceled {
+				canceled = true
+				cancel()
+				<-ctx.Done()
+			}
+			return f.storage.Inspect(ctx, body)
+		}}
+	})
+}
+
 func engineTurn(t *testing.T, e *Engine, fn func()) {
 	t.Helper()
 	if err := e.do(context.Background(), fn); err != nil {
@@ -95,6 +112,57 @@ func TestEngineCancelledCallerWaitsForSnapshotRelease(t *testing.T) {
 					t.Errorf("returned before releasing caller snapshot: released=%v err=%v", released.Load(), err)
 				}
 			})
+		})
+	}
+}
+
+// A caller that stops waiting after the last commit still learns what
+// changed. An error here would report recorded work as failed.
+func TestEngineCancelAfterCommitReturnsResult(t *testing.T) {
+	for _, action := range []string{ActionSpam, ActionForget, "report"} {
+		t.Run(action, func(t *testing.T) {
+			f := newAuditFixture(t)
+			f.add(t, 1, digest('a'), 2, t0, 2002)
+			snap := f.report("sample", digest('a'), digest('a'), 1)
+			req := opRequest(action, snap)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			fault := &publishFaultLedger{kv: f.ledger.db}
+			f.ledger.db = &transactionFault{kv: fault, reject: func(tx store.LearnTx) error {
+				if ctx.Err() != nil {
+					return errors.New("no more writes after commit")
+				}
+				v := LedgerView{tx: tx}
+				o, _, err := v.Op(req.RequestID)
+				if err != nil {
+					return err
+				}
+				c, _, err := v.Cluster(1)
+				if err != nil {
+					return err
+				}
+				if o.Done || slices.Contains(c.UIDs, 1001) {
+					cancel()
+					fault.viewErr = errors.New("no more reads after commit")
+				}
+				return nil
+			}}
+			e := newTestEngine(t, f)
+			if action == "report" {
+				out, err := e.SubmitReport(ctx, Candidate{UID: 1001, Snapshot: snap, Ref: "ref"})
+				if ctx.Err() == nil || err != nil || out.Err != nil || out.Deferred || !slices.Equal(out.Committed, []uint64{1}) {
+					t.Fatalf("committed report: %+v err %v, caller %v", out, err, ctx.Err())
+				}
+				return
+			}
+			want := ResultCommitted
+			if action == ActionForget {
+				want = ResultForgotten
+			}
+			res, err := e.Operator(ctx, req)
+			if ctx.Err() == nil || err != nil || !res.ExitOK || !slices.Equal(res.Clusters, []ClusterOutcome{{ClusterID: 1, Result: want}}) {
+				t.Fatalf("completed request: %+v err %v, caller %v", res, err, ctx.Err())
+			}
 		})
 	}
 }
