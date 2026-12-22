@@ -17,6 +17,7 @@ import (
 	"github.com/pidginhost/csm/internal/atomicio"
 	"github.com/pidginhost/csm/internal/config"
 	csmlog "github.com/pidginhost/csm/internal/log"
+	"github.com/pidginhost/csm/internal/safepath"
 )
 
 const fileResponseStateName = "file-response.json"
@@ -94,6 +95,17 @@ func fileResponseInJail(path string) bool {
 	return err == nil && InJailMount(resolved)
 }
 
+// A read-only directory says nothing about the response mechanism, so it must
+// not take a slot or count as a failure that pauses other accounts.
+func fileResponseReadOnly(path string) bool {
+	dir, err := safepath.OpenDirNoFollow(filepath.Dir(path))
+	if err != nil {
+		return false
+	}
+	defer func() { _ = dir.Close() }()
+	return errors.Is(siteWriteAccess(dir), unix.EROFS)
+}
+
 // runAutoFileResponse is shared by the automatic PHP/access-file cleaners and
 // both quarantine entry points. Manual remediation does not enter this gate.
 // A bounded process-shared lock protects reservation and outcome updates. The
@@ -119,6 +131,9 @@ func runBucketedFileResponse(cfg *config.Config, bucket fileResponseBucket, path
 	}
 	if fileResponseInJail(path) {
 		return notice("jail_mount", "", "Automatic file response refused a file inside a jailed-shell mount. Such a path is a system file seen through the jail; review the finding at the file's real location.")
+	}
+	if fileResponseReadOnly(path) {
+		return notice("read_only", "", "Automatic file response refused a file because the CSM service has no write access to its directory. Nothing was changed or copied. Detection continues; give the service write access there or review the finding by hand.")
 	}
 	hostLimit, accountLimit, failureLimit := fileResponseLimits(cfg)
 	if hostLimit < 1 || accountLimit < 1 || failureLimit < 1 || hostLimit > config.MaxFileResponseLimit || accountLimit > config.MaxFileResponseLimit || failureLimit > config.MaxFileResponseLimit {

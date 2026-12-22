@@ -1547,6 +1547,30 @@ func TestAutomaticResponsesGetNoSiteAuthority(t *testing.T) {
 			}
 		})
 	})
+	t.Run("clean needs no root", func(t *testing.T) {
+		path := filepath.Join(site, "wp-content/plugins/example/main.php")
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("<?php\n@include('/tmp/payload.php');\necho 'site';\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		h.noDiscovery(t, func() {
+			if actions := AutoQuarantineFiles(cfg, []alert.Finding{finding("backdoor_binary", path)}); len(actions) != 1 || actions[0].RemediationStatus != "cleaned" {
+				t.Errorf("actions %+v", actions)
+			}
+		})
+	})
+	t.Run("read-only site", func(t *testing.T) {
+		path := h.plant(t, site, "kept.php")
+		withSiteWriteAccess(t, func() error { return syscall.EROFS })
+		h.noDiscovery(t, func() {
+			if actions := AutoQuarantineFiles(cfg, []alert.Finding{finding("backdoor_binary", path)}); len(actions) != 1 || actions[0].DedupKey != "read_only" {
+				t.Errorf("actions %+v, want one refusal", actions)
+			}
+		})
+		assertPlanted(t, path)
+	})
 	t.Run("inline quarantine needs no root", func(t *testing.T) {
 		f := realtimeDropper(t, filepath.Join(site, "inline.php"))
 		scanned, statErr := os.Lstat(f.FilePath)

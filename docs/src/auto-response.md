@@ -477,6 +477,8 @@ Automatic quarantine of a directory or a special file is always refused, because
 
 On cPanel, jailed-shell directories expose the server's files through a second path. Account scans skip those directories. Manual cleaning, quarantine and restore refuse those paths. Automatic file response refuses them before reserving an action or charging a failure. Review the file at its real location.
 
+When CSM has no write access to the directory of a file, for example on a read-only mount, automatic file response refuses the file before copying it. The refusal uses no capacity and does not pause responses for other accounts. The `auto_response_paused` warning gives this reason. A quarantine directory that CSM cannot write still counts as a failure.
+
 On a host without a panel, automatic file actions in a site found from the web server configuration need CSM write access to it, as [Custom account roots](custom-account-roots.md) describes.
 
 When responses pause:
