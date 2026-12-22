@@ -23,3 +23,11 @@ func SetEximSpoolDirsForTest(dirs []string) (restore func()) {
 	eximSpoolDirs = dirs
 	return func() { eximSpoolDirs = prev }
 }
+
+// SetHtaccessBackupDirForTest redirects pre-clean backups to dir and returns
+// a function that restores the previous directory. For tests only.
+func SetHtaccessBackupDirForTest(dir string) (restore func()) {
+	prev := htaccessBackupDirRoot
+	htaccessBackupDirRoot = dir
+	return func() { htaccessBackupDirRoot = prev }
+}

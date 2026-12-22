@@ -936,6 +936,15 @@ func AutoCleanHtaccess(cfg *config.Config, findings []alert.Finding) []alert.Fin
 		}
 		seen[key] = false
 
+		// Realtime also reports files that belong to no account, such as a
+		// backup unpacked in /tmp. The cleaner always refuses those, so they
+		// must not use the capacity that unknown paths share.
+		if _, _, known := accountRootOf(path); !known {
+			if _, err := sanitizeFixPath(path, effectiveFixRoots(fixHtaccessAllowedRoots)); err != nil {
+				continue
+			}
+		}
+
 		info, err := osFS.Lstat(path)
 		if err != nil || info.Mode()&os.ModeSymlink != 0 {
 			continue

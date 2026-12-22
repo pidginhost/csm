@@ -1,0 +1,236 @@
+//go:build linux
+
+package daemon
+
+import (
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/state"
+)
+
+const (
+	siteHtaccess     = "Options -Indexes\n"
+	injectedHtaccess = siteHtaccess + "ErrorDocument 404 https://attacker.example/oops.html\n"
+)
+
+type htaccessCleanHost struct {
+	d       *Daemon
+	fm      *FileMonitor
+	alerts  chan alert.Finding
+	path    string
+	backups string
+}
+
+func newHtaccessCleanHost(t *testing.T) *htaccessCleanHost {
+	t.Helper()
+	home := t.TempDir()
+	h := &htaccessCleanHost{
+		d:       newTestDaemon(t),
+		alerts:  make(chan alert.Finding, 16),
+		path:    filepath.Join(home, "alice", "public_html", ".htaccess"),
+		backups: filepath.Join(t.TempDir(), "pre_clean"),
+	}
+	t.Cleanup(checks.SetAccountHomeRootsForTest([]string{home}))
+	t.Cleanup(checks.SetHtaccessBackupDirForTest(h.backups))
+	if err := os.MkdirAll(filepath.Dir(h.path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h.d.cfg.StatePath = t.TempDir()
+	h.d.cfg.AutoResponse.Enabled = true
+	h.d.cfg.AutoResponse.CleanHtaccess = true
+	h.fm = &FileMonitor{cfg: h.d.cfg, alertCh: h.alerts}
+	return h
+}
+
+func (h *htaccessCleanHost) inject(t *testing.T) {
+	t.Helper()
+	if err := os.WriteFile(h.path, []byte(injectedHtaccess), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// watch returns what the realtime watcher reports for the file on disk.
+func (h *htaccessCleanHost) watch(t *testing.T) []alert.Finding {
+	t.Helper()
+	h.fm.checkHtaccess(openRawFd(t, h.path), h.path, "fixture")
+	var batch []alert.Finding
+	for len(h.alerts) > 0 {
+		batch = append(batch, <-h.alerts)
+	}
+	return batch
+}
+
+func (h *htaccessCleanHost) content(t *testing.T) string {
+	t.Helper()
+	got, err := os.ReadFile(h.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(got)
+}
+
+// backedUp returns the original content of every pre-clean backup.
+func (h *htaccessCleanHost) backedUp(t *testing.T) []string {
+	t.Helper()
+	entries, err := os.ReadDir(h.backups)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".meta") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(h.backups, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, string(data))
+	}
+	return out
+}
+
+// charged returns how many file actions the shared hourly budget holds.
+func (h *htaccessCleanHost) charged(t *testing.T) int {
+	t.Helper()
+	matches, err := filepath.Glob(filepath.Join(h.d.cfg.StatePath, "*.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, path := range matches {
+		var budget struct {
+			Attempts []json.RawMessage `json:"attempts"`
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(data, &budget); err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		n += len(budget.Attempts)
+	}
+	return n
+}
+
+// A scan cleans before it hands its findings to the dispatcher; the realtime
+// watcher relies on the dispatcher. Both leave the same file, one backup and
+// one charged action, and the same switches hold both back.
+func TestInjectedHtaccessIsCleanedOnceOnEveryPath(t *testing.T) {
+	routes := map[string]func(*testing.T, *htaccessCleanHost){
+		"realtime": func(t *testing.T, h *htaccessCleanHost) {
+			h.d.dispatchBatch(h.watch(t))
+		},
+		"scheduled": func(t *testing.T, h *htaccessCleanHost) {
+			findings, _ := checks.AuditHtaccessFile(h.path)
+			findings = append(findings, checks.AutoCleanHtaccess(h.d.cfg, findings)...)
+			h.d.dispatchBatch(findings)
+		},
+	}
+	modes := []struct {
+		name    string
+		set     func(*config.Config)
+		cleaned bool
+	}{
+		{"enabled", func(*config.Config) {}, true},
+		{"cleaning off", func(c *config.Config) { c.AutoResponse.CleanHtaccess = false }, false},
+		{"auto-response off", func(c *config.Config) { c.AutoResponse.Enabled = false }, false},
+		{"observe", func(c *config.Config) { c.Mode = config.ModeObserve }, false},
+	}
+	for route, respond := range routes {
+		for _, mode := range modes {
+			t.Run(route+"/"+mode.name, func(t *testing.T) {
+				h := newHtaccessCleanHost(t)
+				mode.set(h.d.cfg)
+				h.inject(t)
+				respond(t, h)
+
+				want, wantActions := injectedHtaccess, 0
+				if mode.cleaned {
+					want, wantActions = siteHtaccess, 1
+				}
+				if got := h.content(t); got != want {
+					t.Errorf("content = %q, want %q", got, want)
+				}
+				if got := h.backedUp(t); len(got) != wantActions || (mode.cleaned && got[0] != injectedHtaccess) {
+					t.Errorf("backups = %q, want %d holding the original", got, wantActions)
+				}
+				if got := h.charged(t); got != wantActions {
+					t.Errorf("charged actions = %d, want %d", got, wantActions)
+				}
+			})
+		}
+	}
+}
+
+// Malware that restores its directives as soon as they are removed repeats
+// the same check on the same path within the watcher's alert cooldown.
+func TestReinjectedHtaccessIsCleanedAgain(t *testing.T) {
+	h := newHtaccessCleanHost(t)
+	for round := 1; round <= 3; round++ {
+		h.inject(t)
+		h.d.dispatchBatch(h.watch(t))
+		if got := h.content(t); got != siteHtaccess {
+			t.Fatalf("round %d: content = %q, want the injected line removed", round, got)
+		}
+	}
+}
+
+// A finding first reported while cleaning was off is a repeat, not news.
+func TestKnownInjectedHtaccessIsCleanedOnceCleaningIsOn(t *testing.T) {
+	h := newHtaccessCleanHost(t)
+	h.d.cfg.AutoResponse.CleanHtaccess = false
+	h.inject(t)
+	batch := h.watch(t)
+	h.d.dispatchBatch(batch)
+	if got := h.content(t); got != injectedHtaccess {
+		t.Fatalf("setup: content = %q, want it unchanged", got)
+	}
+
+	h.d.cfg.AutoResponse.CleanHtaccess = true
+	h.d.dispatchBatch(batch)
+	if got := h.content(t); got != siteHtaccess {
+		t.Fatalf("content = %q, want the injected line removed", got)
+	}
+}
+
+func TestSuppressedHtaccessFindingIsNotCleaned(t *testing.T) {
+	h := newHtaccessCleanHost(t)
+	if err := h.d.store.SaveSuppressions([]state.SuppressionRule{{Check: "htaccess_errordocument_hijack"}}); err != nil {
+		t.Fatal(err)
+	}
+	h.inject(t)
+	h.d.dispatchBatch(h.watch(t))
+	if got := h.content(t); got != injectedHtaccess {
+		t.Fatalf("content = %q, want the suppressed finding left alone", got)
+	}
+}
+
+// The watcher also sees files outside account homes, where cleaning is always
+// refused. Those must not use up the response budget real cleaning needs.
+func TestHtaccessOutsideAccountsSpendsNoResponseBudget(t *testing.T) {
+	h := newHtaccessCleanHost(t)
+	h.path = filepath.Join(t.TempDir(), ".htaccess")
+	h.inject(t)
+	batch := h.watch(t)
+	if len(batch) == 0 {
+		t.Fatal("setup: watcher reported nothing")
+	}
+	h.d.dispatchBatch(batch)
+	if got := h.content(t); got != injectedHtaccess {
+		t.Errorf("content = %q, want it unchanged", got)
+	}
+	if got := h.charged(t); got != 0 {
+		t.Errorf("charged actions = %d, want 0", got)
+	}
+}

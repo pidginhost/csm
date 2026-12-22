@@ -2173,7 +2173,7 @@ func (fm *FileMonitor) checkCrontab(fd int, path, procInfo string) {
 // C3 - reads from fd, not path.
 func (fm *FileMonitor) checkHtaccess(fd int, path, procInfo string) {
 	recordReadTruncation(fd, htaccessRealtimeMaxBytes, "htaccess")
-	data := readFromFd(fd, htaccessRealtimeMaxBytes+1)
+	data, scanned := readVersionedFileFromFd(fd, htaccessRealtimeMaxBytes+1)
 	if data == nil {
 		return
 	}
@@ -2189,8 +2189,16 @@ func (fm *FileMonitor) checkHtaccess(fd int, path, procInfo string) {
 	for _, f := range findings {
 		if f.Check == "htaccess_injection" {
 			fm.sendAlertWithPath(f.Severity, "htaccess_injection_realtime", f.Message, f.Details, path, procInfo)
-		} else {
-			fm.sendAlertWithPath(f.Severity, f.Check, f.Message, f.Details, path, procInfo)
+			continue
+		}
+		// Automatic cleaning acts on these checks. A cooldown on the path
+		// alone would hide directives put back right after a cleaning.
+		finding := alert.Finding{
+			Severity: f.Severity, Check: f.Check, Message: f.Message, Details: f.Details,
+			FilePath: path, ProcessInfo: procInfo,
+		}
+		if fm.prepareFileFindingWithDedup(&finding, fileVersionDedupPath(path, data, scanned)) {
+			fm.enqueuePreparedFileFinding(finding)
 		}
 	}
 
@@ -3260,7 +3268,7 @@ func (fm *FileMonitor) sendConfirmedPHPFinding(fd int, data []byte, scanned os.F
 		FilePath:    filePath,
 		ProcessInfo: processInfo,
 	}
-	if !fm.prepareFileFindingWithDedup(&finding, confirmedPHPDedupPath(filePath, data, scanned)) {
+	if !fm.prepareFileFindingWithDedup(&finding, fileVersionDedupPath(filePath, data, scanned)) {
 		return
 	}
 	if scanned == nil {
@@ -3309,7 +3317,7 @@ func (fm *FileMonitor) prepareFileFindingWithDedup(finding *alert.Finding, dedup
 	return true
 }
 
-func confirmedPHPDedupPath(path string, data []byte, scanned os.FileInfo) string {
+func fileVersionDedupPath(path string, data []byte, scanned os.FileInfo) string {
 	digest := sha256.Sum256(data)
 	if scanned == nil {
 		return fmt.Sprintf("%s\x00unstable:%x", path, digest)

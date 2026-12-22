@@ -93,12 +93,14 @@ The response has its own hourly budget with the same limits as automatic quarant
 
 #### Automatic .htaccess cleaning
 
-Automatic cleaning runs only when `auto_response.clean_htaccess` is on.
+Automatic cleaning runs only when `auto_response.enabled` and `auto_response.clean_htaccess` are on. It acts on scan findings and on realtime findings. Observe mode changes nothing.
 
 - It acts on the per-pattern findings and on `htaccess_handler_abuse`. That finding is a handler mapping for a file extension that no site uses.
 - It removes only the directives of those findings.
 - Other generic `htaccess_injection` findings keep the manual fix.
 - No `.htaccess` finding is handled by file quarantine.
+- Directives put back after a cleaning are removed again, within the hourly response limits.
+- Files that belong to no account, such as a backup unpacked in `/tmp`, are reported but not cleaned.
 - Automatic cleaning needs directives it can remove. A prepend directive that the cleaner leaves in place stays reported and does not enter the automatic response budget.
 - Oversized files stay unchanged and need manual inspection. A re-check cannot declare them clean.
 

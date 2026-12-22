@@ -1841,6 +1841,10 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	// unblocked. An IP false positive belongs on the allowlist.
 	challengeActions, blockActions := checks.ChallengeThenBlock(cfg, findings)
 	permActions, permFixedKeys := checks.AutoFixPermissions(cfg, remediableFindings)
+	// A scan cleans before its findings arrive here and marks them, so this
+	// acts on what the realtime watcher reported. Repeats are included: the
+	// cleaner reads the file again and leaves a clean one alone.
+	permActions = append(permActions, checks.AutoCleanHtaccess(cfg, remediableFindings)...)
 	shieldActions, shieldFixedKeys := autoNeutralizeShieldOverrides(cfg, remediableFindings)
 	permActions = append(permActions, shieldActions...)
 	permFixedKeys = append(permFixedKeys, shieldFixedKeys...)
