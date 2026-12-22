@@ -12,6 +12,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/wpcheck"
 )
 
 // returnsWithoutWriter fails the test when fn waits for a writer on fifo.
@@ -74,5 +75,34 @@ func TestReportedFileSwappedForFIFODoesNotStallDispatch(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Analyzing one file reads others the account controls: the WordPress version
+// of the site and the .htaccess files above it.
+func TestFIFOBesideAnalyzedFileDoesNotHoldWorker(t *testing.T) {
+	for _, tc := range []struct{ fifo, file string }{
+		{"wp-includes/version.php", "wp-includes/post.php"},
+		{".htaccess", "wp-includes/post.php"},
+	} {
+		t.Run(tc.fifo, func(t *testing.T) {
+			docroot := t.TempDir()
+			fm := newDropperWiringTestMonitor(docroot, time.Minute)
+			fm.wpCache = wpcheck.NewCache(t.TempDir())
+			fifo, path := filepath.Join(docroot, tc.fifo), filepath.Join(docroot, tc.file)
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("<?php echo 1;"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := unix.Mkfifo(fifo, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			returnsWithoutWriter(t, fifo, func() {
+				fm.analyzeFile(fileEvent{path: path, fd: openRawFd(t, path), pid: writerPID})
+				checks.ResolvePHPExecutionOverlay(docroot, filepath.Dir(path))
+			})
+		})
 	}
 }

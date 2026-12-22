@@ -122,11 +122,10 @@ func ParseVersionContent(data []byte) (version, locale string, err error) {
 
 // ReadVersionFile reads and parses {root}/wp-includes/version.php.
 func ReadVersionFile(root string) (version, locale string, err error) {
-	// #nosec G304 -- path derived from a WordPress install root discovered
-	// by the scanner under configured /home/*/public_html paths.
-	data, err := os.ReadFile(filepath.Join(root, "wp-includes", "version.php"))
-	if err != nil {
-		return "", "", err
+	path := filepath.Join(root, "wp-includes", "version.php")
+	data, ok := readAuthenticHeader(path)
+	if !ok {
+		return "", "", fmt.Errorf("%s is not a readable version file", path)
 	}
 	return ParseVersionContent(data)
 }
