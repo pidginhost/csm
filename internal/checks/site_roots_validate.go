@@ -411,7 +411,14 @@ var siteFileAliasKinds = map[string]bool{
 // absence is ordinary.
 func resolveSiteRootPath(c siteRootCandidate) (root SiteRoot, issues []SiteIssue, ok bool) {
 	src := c.Source
+	if c.resolver == nil {
+		c.resolver = &siteRootsResolver{}
+	}
+	var resolved string
 	fail := func(path, reason, remedy string, severity SiteIssueSeverity) (SiteRoot, []SiteIssue, bool) {
+		if severity == SiteIssueGap {
+			c.resolver.refuse(c.Path, path, resolved)
+		}
 		return SiteRoot{}, []SiteIssue{newSiteIssue(src, path, reason, remedy, severity)}, false
 	}
 	declared, reason := normalizeSiteRootPath(c.Path)
@@ -434,13 +441,14 @@ func resolveSiteRootPath(c siteRootCandidate) (root SiteRoot, issues []SiteIssue
 	var eligible bool
 	var ownerErr error
 	if w.final != nil {
+		resolved = w.canonical()
 		finalUID = siteRootUID(w.final)
 		if c.home == nil {
-			name, eligible, ownerErr = c.records.owner(finalUID)
+			name, eligible, ownerErr = c.resolver.records.owner(finalUID)
 		} else {
 			// A UserDir mapping requires the original registration, even
 			// when the final directory is root-owned and has no account.
-			accounts, err := c.records.list()
+			accounts, err := c.resolver.records.list()
 			if err != nil {
 				return fail(c.home.path, "account enumeration failed: "+err.Error(), remedyApacheAccounts, SiteIssueGap)
 			}
@@ -459,7 +467,7 @@ func resolveSiteRootPath(c siteRootCandidate) (root SiteRoot, issues []SiteIssue
 		}
 		linkEligible, err := eligible, ownerErr
 		if l.uid != finalUID {
-			_, linkEligible, err = c.records.owner(l.uid)
+			_, linkEligible, err = c.resolver.records.owner(l.uid)
 		}
 		switch {
 		case err != nil:

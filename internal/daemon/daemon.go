@@ -1163,7 +1163,8 @@ func (d *Daemon) Run() error {
 
 	// Run the initial scan synchronously while alert dispatch is held.
 	fmt.Fprintf(os.Stderr, "[%s] Running initial baseline scan...\n", ts())
-	initialFindings, initialPurge := checks.RunTierWithContext(d.scanContext(), initialCfg, d.store, checks.TierCritical)
+	initialCtx, initialGaps := checks.WithCoverageGaps(d.scanContext())
+	initialFindings, initialPurge := checks.RunTierWithContext(initialCtx, initialCfg, d.store, checks.TierCritical)
 
 	// Seed the attack database with initial scan findings
 	if adb := attackdb.Global(); adb != nil {
@@ -1183,7 +1184,7 @@ func (d *Daemon) Run() error {
 	// results (outdated_plugins, wp_core, etc.) persist across restarts until
 	// the next deep scan replaces them. ClearLatestFindings is NOT called
 	// here - it would wipe deep scan findings that haven't re-run yet.
-	checks.StoreLatestScanFindings(d.store, initialPurge, initialFindings)
+	checks.StoreLatestScanFindingsWithCoverage(d.store, initialPurge, initialFindings, initialGaps.Snapshot())
 	csmlog.Info("initial scan complete", "findings", len(initialFindings), "new", len(newFindings))
 
 	// NOW let the dispatcher dispatch - no more race with the initial scan,

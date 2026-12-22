@@ -320,3 +320,10 @@ func TestWatchScopeSummaryBoundsTheStartupLine(t *testing.T) {
 		t.Fatalf("summary = %q, want %q", got, want)
 	}
 }
+
+func TestWatchScopeSummaryEscapesPaths(t *testing.T) {
+	fm := FileMonitor{watchRoots: []watchRootMark{{path: "/srv/\n" + strings.Repeat("a", 4096), coveredBy: "/srv/\x1b"}}}
+	if got := fm.WatchScopeSummary(); strings.ContainsAny(got, "\n\x1b") || len(got) > 2048 || !strings.Contains(got, "\\x0a") {
+		t.Errorf("unsafe watch summary of %d bytes", len(got))
+	}
+}

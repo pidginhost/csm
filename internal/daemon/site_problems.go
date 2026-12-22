@@ -1,9 +1,11 @@
 package daemon
 
 import (
+	"crypto/sha256"
 	"slices"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/pidginhost/csm/internal/checks"
 	csmlog "github.com/pidginhost/csm/internal/log"
@@ -18,34 +20,88 @@ const siteProblemsShown = 3
 type siteProblemLog struct {
 	warn, info func(msg string, args ...any)
 
-	mu   sync.Mutex
-	last string
+	mu      sync.Mutex
+	writing bool
+	latest  siteProblemReport
+}
+
+type siteProblemReport struct {
+	digest   [sha256.Size]byte
+	count    int
+	complete bool
+	first    string
 }
 
 func newSiteProblemLog() *siteProblemLog {
 	return &siteProblemLog{warn: csmlog.Warn, info: csmlog.Info}
 }
 
-// observe takes problem text as is: discovery already escaped it.
-func (l *siteProblemLog) observe(snap checks.SiteRoots) {
-	var messages []string
-	for _, issue := range snap.Problems() {
-		messages = append(messages, issue.Message())
+// A single path or directive can be longer than a log line.
+func siteLogText(text string) string {
+	const limit = 512
+	if len(text) <= limit {
+		return text
 	}
-	sorted := slices.Clone(messages)
-	slices.Sort(sorted)
-	set := strings.Join(sorted, "\n")
+	end := limit - 3
+	for !utf8.RuneStart(text[end]) {
+		end--
+	}
+	return text[:end] + "..."
+}
 
+// Compare the full set, including changes outside the displayed sample.
+// Retain only a digest and the bounded sample between discoveries.
+func (l *siteProblemLog) observe(snap checks.SiteRoots) {
+	var set [sha256.Size]byte
+	var first []string
+	if len(snap.Issues) > 0 {
+		entries := make([]string, 0, len(snap.Issues))
+		for _, issue := range snap.Problems() {
+			message := issue.Message()
+			if len(first) < siteProblemsShown {
+				first = append(first, siteLogText(message))
+			}
+			entries = append(entries, string(rune(issue.Severity))+message)
+		}
+		slices.Sort(entries)
+		hash := sha256.New()
+		if snap.Complete {
+			hash.Write([]byte{1})
+		}
+		for _, entry := range entries {
+			hash.Write([]byte(entry))
+			hash.Write([]byte{'\n'})
+		}
+		hash.Sum(set[:0])
+	}
+	report := siteProblemReport{digest: set, count: len(snap.Issues), complete: snap.Complete, first: strings.Join(first, "; ")}
+
+	// A slower logger must not print a warning after its recovery. The
+	// active writer picks up the latest change without queuing snapshots.
 	l.mu.Lock()
-	defer l.mu.Unlock()
-	if set == l.last {
+	if l.latest.digest == report.digest {
+		l.mu.Unlock()
 		return
 	}
-	l.last = set
-	if len(messages) == 0 {
-		l.info("web server site discovery problems resolved")
+	l.latest = report
+	if l.writing {
+		l.mu.Unlock()
 		return
 	}
-	l.warn("web server site discovery problems; run csm doctor for the fixes", "count", len(messages), "complete", snap.Complete,
-		"first", strings.Join(messages[:min(len(messages), siteProblemsShown)], "; "))
+	l.writing = true
+	for {
+		l.mu.Unlock()
+		if report.count == 0 {
+			l.info("web server site discovery problems resolved")
+		} else {
+			l.warn("web server site discovery problems; run csm doctor for the fixes", "count", report.count, "complete", report.complete, "first", report.first)
+		}
+		l.mu.Lock()
+		if report.digest == l.latest.digest {
+			l.writing = false
+			l.mu.Unlock()
+			return
+		}
+		report = l.latest
+	}
 }

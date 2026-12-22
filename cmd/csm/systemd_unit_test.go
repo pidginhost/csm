@@ -23,7 +23,7 @@ func TestPackagedSystemdUnitMatchesInstallerUnit(t *testing.T) {
 // first site discovery stays incomplete. The order must not pull one in.
 func TestSystemdServiceUnitStartsAfterWebServers(t *testing.T) {
 	unit := systemdServiceUnit("/opt/csm/csm")
-	if want := "\nAfter=network.target apache2.service httpd.service nginx.service lsws.service lshttpd.service\n"; !strings.Contains(unit, want) {
+	if want := "\nAfter=network.target apache2.service httpd.service nginx.service lsws.service lshttpd.service litespeed.service\n"; !strings.Contains(unit, want) {
 		t.Errorf("systemd unit missing %q", want)
 	}
 	for _, bad := range []string{"Wants=", "Requires="} {

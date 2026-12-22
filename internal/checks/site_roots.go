@@ -118,9 +118,8 @@ type siteRootCandidate struct {
 	Path   string
 	Source SiteSource
 	// UserDir must still start at the account home checked during expansion.
-	home *apacheUserHome
-	// records are the discovery's account records; nil reads them again.
-	records siteAccountRecords
+	home     *apacheUserHome
+	resolver *siteRootsResolver
 }
 
 // SiteRoot is one validated site directory and every source naming it.
@@ -162,6 +161,8 @@ type SiteRoots struct {
 	Roots    []SiteRoot
 	Issues   []SiteIssue
 	Complete bool
+	// Keep raw coverage boundaries separate from escaped diagnostics.
+	refused []string
 }
 
 // Problems returns the issues in reading order: gaps first, so a consumer
@@ -340,6 +341,7 @@ func cloneSiteRoot(r SiteRoot) SiteRoot {
 
 // clone is a deep copy: callers sharing a run snapshot cannot change it.
 func (s SiteRoots) clone() SiteRoots {
+	s.refused = slices.Clone(s.refused)
 	s.Roots = slices.Clone(s.Roots)
 	for i := range s.Roots {
 		s.Roots[i] = cloneSiteRoot(s.Roots[i])
@@ -422,7 +424,13 @@ var siteDiscoveryObserver atomic.Pointer[func(SiteRoots)]
 // It must not change the snapshot. A cancelled discovery is not reported:
 // its problems are not the host's. The daemon sets it; other commands scan
 // without one.
-func ObserveSiteDiscovery(fn func(SiteRoots)) { siteDiscoveryObserver.Store(&fn) }
+func ObserveSiteDiscovery(fn func(SiteRoots)) {
+	if fn == nil {
+		siteDiscoveryObserver.Store(nil)
+		return
+	}
+	siteDiscoveryObserver.Store(&fn)
+}
 
 // The rolling scanner accepts directory names with a trailing slash.
 // Normalize only scan input, leaving validation for grants and fixes alone.
@@ -490,7 +498,16 @@ type siteRootsResolver struct {
 	byPath    map[string]int
 	records   siteAccountRecords
 	issues    []SiteIssue
+	refused   []string
 	cancelled bool
+}
+
+func (r *siteRootsResolver) refuse(paths ...string) {
+	for _, path := range paths {
+		if filepath.IsAbs(path) {
+			r.refused = append(r.refused, filepath.Clean(path))
+		}
+	}
 }
 
 func (r *siteRootsResolver) add(src SiteSource, path, reason, remedy string, severity SiteIssueSeverity) {
@@ -515,7 +532,7 @@ func (r *siteRootsResolver) snapshot() SiteRoots {
 	slices.SortFunc(r.roots, func(a, b SiteRoot) int { return strings.Compare(a.Path, b.Path) })
 	gap := slices.ContainsFunc(r.issues, func(i SiteIssue) bool { return i.Severity == SiteIssueGap })
 	cancelled := r.stopped()
-	return SiteRoots{Roots: r.roots, Issues: r.issues, Complete: !gap && !cancelled}
+	return SiteRoots{Roots: r.roots, Issues: r.issues, refused: r.refused, Complete: !gap && !cancelled}
 }
 
 // family reads one web server family when its service is running or failed:
@@ -537,7 +554,7 @@ func (r *siteRootsResolver) family(src platform.SiteConfigSource) {
 	var issues []SiteIssue
 	switch src.Family {
 	case platform.WSApache:
-		candidates, issues = apacheSiteRoots(assembleApacheConfigFrom(siteConfigInput(), src.MainFile), r.records)
+		candidates, issues = apacheSiteRoots(assembleApacheConfigFrom(siteConfigInput(), src.MainFile), r)
 	case platform.WSNginx:
 		dirs, readIssues := nginxDirectivesFrom(siteConfigInput(), src.MainFile)
 		// Platform data has no verified runtime prefix, so relative and
@@ -549,7 +566,7 @@ func (r *siteRootsResolver) family(src platform.SiteConfigSource) {
 		if r.stopped() {
 			return
 		}
-		c.records = r.records
+		c.resolver = r
 		root, issues, ok := resolveSiteRootPath(c)
 		r.issues = append(r.issues, issues...)
 		if ok {
@@ -568,6 +585,7 @@ func (r *siteRootsResolver) discovered(root SiteRoot) {
 	}
 	rec := &r.roots[i]
 	if rec.Dev != root.Dev || rec.Ino != root.Ino || rec.UID != root.UID || rec.Account != root.Account {
+		r.refuse(root.Path)
 		r.add(root.Sources[0], root.Path, "site directory changed during discovery", remedySiteRootChanged, SiteIssueGap)
 		return
 	}
@@ -606,6 +624,13 @@ func (r *siteRootsResolver) configured(patterns []string) {
 			matches = slices.DeleteFunc(matches, fs.belowChangedParent)
 		}
 		if !complete {
+			// A glob is not a directory name. Its literal prefix bounds the
+			// subtrees whose names could not be enumerated.
+			prefix := pattern
+			for pathGlobHasMeta(prefix) {
+				prefix = filepath.Dir(prefix)
+			}
+			r.refuse(prefix)
 			r.add(src, pattern, "account_roots pattern could not be fully expanded", remedySiteRootAccess, SiteIssueGap)
 		}
 		found := false
@@ -619,6 +644,7 @@ func (r *siteRootsResolver) configured(patterns []string) {
 		}
 		if complete && !found {
 			if _, known := r.byPath[pattern]; known && !pathGlobHasMeta(pattern) {
+				r.refuse(pattern)
 				r.add(src, pattern, errSiteMatchChanged.Error(), remedySiteRootChanged, SiteIssueGap)
 			} else {
 				r.add(src, pattern, "account_roots pattern matches no directory", remedySiteConfigured, SiteIssueWarn)
@@ -731,9 +757,14 @@ func sameConfiguredDirectory(a, b os.FileInfo) bool {
 // directory, even one that could not be used.
 func (r *siteRootsResolver) configuredMatch(m string, byID map[siteDirectoryID]int) bool {
 	src := SiteSource{Kind: "account_roots", Path: m}
-	changed := func() bool {
-		r.add(src, m, "site directory changed during discovery", remedySiteRootChanged, SiteIssueGap)
+	var canonical string
+	refused := func(reason, remedy string) bool {
+		r.refuse(m, canonical)
+		r.add(src, m, reason, remedy, SiteIssueGap)
 		return true
+	}
+	changed := func() bool {
+		return refused("site directory changed during discovery", remedySiteRootChanged)
 	}
 	_, known := r.byPath[m]
 	info, err := statSiteMatch(osFS, m)
@@ -743,18 +774,16 @@ func (r *siteRootsResolver) configuredMatch(m string, byID map[siteDirectoryID]i
 	case os.IsNotExist(err):
 		return false
 	case err != nil:
-		r.add(src, m, err.Error(), remedySiteRootAccess, SiteIssueGap)
-		return true
+		return refused(err.Error(), remedySiteRootAccess)
 	case !info.IsDir():
 		if known {
 			return changed()
 		}
 		return false
 	}
-	canonical, err := filepath.EvalSymlinks(m)
+	canonical, err = filepath.EvalSymlinks(m)
 	if err != nil {
-		r.add(src, m, err.Error(), remedySiteRootAccess, SiteIssueGap)
-		return true
+		return refused(err.Error(), remedySiteRootAccess)
 	}
 	if known && canonical != m {
 		return changed()
@@ -764,13 +793,11 @@ func (r *siteRootsResolver) configuredMatch(m string, byID map[siteDirectoryID]i
 	}
 	observed, observedUID, ok := configuredIdentity(info)
 	if !ok {
-		r.add(src, m, "directory identity unavailable", remedySiteRootAccess, SiteIssueGap)
-		return true
+		return refused("directory identity unavailable", remedySiteRootAccess)
 	}
 	dir, pinned, err := openConfiguredSite(canonical)
 	if err != nil {
-		r.add(src, m, err.Error(), remedySiteRootAccess, SiteIssueGap)
-		return true
+		return refused(err.Error(), remedySiteRootAccess)
 	}
 	// Hold the original directory across owner lookup to prevent inode reuse.
 	defer func() { _ = dir.Close() }()

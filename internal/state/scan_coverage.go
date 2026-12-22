@@ -23,8 +23,15 @@ func (c *ScanCoverage) completed(f alert.Finding) bool {
 		return false
 	}
 	scopes := c.CompletedScopes[f.Check]
-	if f.Check == "docroot_binary_exec" && f.CoverageScope == "" {
-		return completedRootHolds(scopes, f.FilePath)
+	if f.Check == "docroot_binary_exec" {
+		// A real-time index may still assign a program in a refused
+		// nested site to its enclosing root. Check both identities.
+		if f.CoverageScope != "" && !scopes[f.CoverageScope] {
+			return false
+		}
+		if f.FilePath != "" || f.CoverageScope == "" {
+			return completedRootHolds(scopes, f.FilePath)
+		}
 	}
 	return scopes[f.CoverageScope]
 }

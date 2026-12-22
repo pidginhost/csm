@@ -13,42 +13,6 @@ import (
 // checked. The second open is a blocking one on purpose: O_NONBLOCK would
 // fail on a leased file and let an account keep it out of every scan.
 func openReadable(name string) (*os.File, error) {
-	return openPinned(name, func(_ int, kind uint32) error {
-		if kind != unix.S_IFREG && kind != unix.S_IFDIR {
-			return errNonRegularFile
-		}
-		return nil
-	})
-}
-
-// openLinkedFile is openReadable for a name whose link target an account
-// chooses. It opens regular files only, and none on a kernel filesystem:
-// those are regular too, but reading one can wait forever or consume the
-// kernel log.
-func openLinkedFile(name string) (*os.File, error) {
-	return openPinned(name, func(fd int, kind uint32) error {
-		if kind != unix.S_IFREG {
-			return errNonRegularFile
-		}
-		var fs unix.Statfs_t
-		if err := unix.Fstatfs(fd, &fs); err != nil {
-			return err
-		}
-		switch fs.Type {
-		case unix.PROC_SUPER_MAGIC, unix.SYSFS_MAGIC, unix.TRACEFS_MAGIC, unix.DEBUGFS_MAGIC, unix.SECURITYFS_MAGIC,
-			unix.CGROUP_SUPER_MAGIC, unix.CGROUP2_SUPER_MAGIC, unix.BPF_FS_MAGIC, configfsMagic:
-			return errNonRegularFile
-		}
-		return nil
-	})
-}
-
-// configfsMagic is CONFIGFS_MAGIC, which x/sys/unix does not define.
-const configfsMagic = 0x62656570
-
-// openPinned opens name for reading once judge accepts the object an O_PATH
-// descriptor pins. The readable open goes through that descriptor.
-func openPinned(name string, judge func(fd int, kind uint32) error) (*os.File, error) {
 	probe, err := openRetry(name, unix.O_PATH|unix.O_CLOEXEC)
 	if err != nil {
 		return nil, &os.PathError{Op: "open", Path: name, Err: err}
@@ -58,10 +22,25 @@ func openPinned(name string, judge func(fd int, kind uint32) error) (*os.File, e
 	if err = unix.Fstat(probe, &st); err != nil {
 		return nil, &os.PathError{Op: "stat", Path: name, Err: err}
 	}
-	if err = judge(probe, st.Mode&unix.S_IFMT); err != nil {
+	if kind := st.Mode & unix.S_IFMT; kind != unix.S_IFREG && kind != unix.S_IFDIR {
+		return nil, &os.PathError{Op: "open", Path: name, Err: errNonRegularFile}
+	}
+	return reopenPinned(name, probe, 0)
+}
+
+// Unlike a general content scan, a refused settings read leaves the site
+// incomplete. Do not wait on a lease while opening a shared settings file.
+func openSiteSettings(name string, followFinal bool) (*os.File, error) {
+	probe, err := pinSiteSettings(name, followFinal)
+	if err != nil {
 		return nil, &os.PathError{Op: "open", Path: name, Err: err}
 	}
-	fd, err := openRetry(fmt.Sprintf("/proc/self/fd/%d", probe), unix.O_RDONLY|unix.O_CLOEXEC)
+	defer func() { _ = unix.Close(probe) }()
+	return reopenPinned(name, probe, unix.O_NONBLOCK)
+}
+
+func reopenPinned(name string, probe, flags int) (*os.File, error) {
+	fd, err := openRetry(fmt.Sprintf("/proc/self/fd/%d", probe), unix.O_RDONLY|unix.O_CLOEXEC|flags)
 	if err != nil {
 		return nil, &os.PathError{Op: "open", Path: name, Err: err}
 	}

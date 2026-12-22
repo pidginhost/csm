@@ -142,7 +142,7 @@ func systemdUnitRequiredWritableDirs(unit string) []string {
 func systemdServiceUnit(binaryPath string) string {
 	return fmt.Sprintf(`[Unit]
 Description=CSM - Continuous Security Monitor Daemon
-After=network.target apache2.service httpd.service nginx.service lsws.service lshttpd.service
+After=network.target apache2.service httpd.service nginx.service lsws.service lshttpd.service litespeed.service
 
 [Service]
 Type=notify

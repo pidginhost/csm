@@ -255,7 +255,7 @@ func watchScopeSummary(marks []watchRootMark) string {
 	parts := make([]string, 0, len(marks))
 	for _, m := range marks {
 		if m.coveredBy != "" {
-			parts = append(parts, fmt.Sprintf("%s (covered by %s)", m.path, m.coveredBy))
+			parts = append(parts, fmt.Sprintf("%s (covered by %s)", siteLogText(checks.EscapeSiteText(m.path)), siteLogText(checks.EscapeSiteText(m.coveredBy))))
 			continue
 		}
 		coverage := "whole filesystem, including all bind mounts"
@@ -265,7 +265,7 @@ func watchScopeSummary(marks []watchRootMark) string {
 		if m.rootFS {
 			coverage += ", same filesystem as /"
 		}
-		parts = append(parts, fmt.Sprintf("%s (%s scope, device %d: %s)", m.path, m.scope, m.device, coverage))
+		parts = append(parts, fmt.Sprintf("%s (%s scope, device %d: %s)", siteLogText(checks.EscapeSiteText(m.path)), m.scope, m.device, coverage))
 	}
 	return strings.Join(parts, ", ")
 }

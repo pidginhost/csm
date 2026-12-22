@@ -997,7 +997,7 @@ Unresolved document-root aliases retain prior findings and cached plugin invento
 
 ### Sites served by Apache and Nginx
 
-On a host without a panel, CSM reads the configuration of the running Apache and Nginx servers to find the sites they serve. These scans use the result:
+On a host without a panel, CSM reads the Apache and Nginx configurations to find sites for these scans.
 
 - the scheduled YARA sweep and its JavaScript and PHP passes
 - `perf_error_logs`, `perf_wp_config`, `perf_wp_transients` and `perf_wp_cron`
@@ -1008,7 +1008,7 @@ CSM reads these directives:
 - Apache: `DocumentRoot`, `Alias`, `ScriptAlias`, literal `AliasMatch` and `ScriptAliasMatch` targets, and `UserDir` directory names.
 - Nginx: `root` and `alias` in `http` servers and their locations.
 
-A stopped server is not read; one that failed to start is, so an outage does not remove its sites. Native LiteSpeed configuration is not read; list its sites in `account_roots`.
+CSM reads the configuration of running and failed servers. It skips stopped servers. List native LiteSpeed sites in `account_roots`.
 
 `account_roots` adds to the served sites. It never removes one. A site inside another site is scanned once, as its own site.
 
@@ -1024,7 +1024,11 @@ Some problems leave the result incomplete:
 - a site directory is refused or unreadable
 - LiteSpeed is the host's web server
 
-The scans then still visit every site CSM could resolve. They keep earlier findings and baselines for anything they could not reach, until a complete run. WordPress performance findings from 4.21.0 and earlier do not name their site, so they clear once any site was read completely. A site that still has the problem is reported again when its scan succeeds.
+Scans still visit the sites CSM could resolve. They keep findings and baselines for sites they could not read. A program alert clears only after a successful process check for the site containing the executable. This also applies to deleted executables and alerts from real-time monitoring.
+
+WordPress performance findings from 4.21.0 and earlier do not name their site. They clear once the check finishes reading any site. A site that still has the problem is reported again when its scan succeeds.
+
+The WordPress settings check follows links to regular files on recognized local filesystems. It treats kernel interfaces, automounts, network mounts and unknown filesystems as unread. A linked WordPress configuration can show that WP-Cron is disabled, but does not qualify for an automatic edit.
 
 Real-time monitoring covers these sites too. The file monitor reads them when CSM starts. Restart CSM after adding or moving a site so the monitor covers it. Scheduled scans pick up the change on their next run.
 

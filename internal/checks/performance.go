@@ -1354,6 +1354,33 @@ func readWPPerformanceFile(path string) ([]byte, error) {
 	return data, err
 }
 
+// Only a directly listed regular config can produce an automatic cron
+// action. Bind that decision to the same file we read, even across renames.
+func readWPCronConfig(path string, listed os.FileInfo) ([]byte, error) {
+	if platform.Detect().Panel != platform.PanelNone || listed.Mode()&os.ModeSymlink != 0 {
+		return readWPPerformanceFile(path)
+	}
+	data, truncated, err := openedFileHead(path, maxCMSConfigBytes, func(realOS) (*os.File, error) {
+		file, err := openSiteSettings(path, false)
+		if err != nil {
+			return nil, err
+		}
+		opened, err := file.Stat()
+		if err == nil && !sameFileSnapshot(listed, opened) {
+			err = errFileChanged
+		}
+		if err != nil {
+			_ = file.Close()
+			return nil, err
+		}
+		return file, nil
+	})
+	if truncated {
+		return nil, errCMSConfigTooLarge
+	}
+	return data, err
+}
+
 // scanWPConfigs recursively searches dir (max depth) for wp-config.php files
 // and checks WP_MEMORY_LIMIT and co-located config files for issues.
 // It reports whether every directory below dir could be read.
@@ -1558,6 +1585,11 @@ func recordCompletedWebRoots(ctx context.Context, owner string, roots []docrootS
 	// Visit only ancestors of unfinished roots. Comparing every pair
 	// makes a complete pass quadratic on hosts with many sites.
 	unfinished := missingWebScanSites(ctx, webRootPaths(roots))
+	if owner != logicalOwnerDocrootProcesses {
+		// WordPress findings have no reliable file identity. A refused
+		// child may have belonged to its parent on the previous pass.
+		unfinished = append(unfinished, refusedWebScanSites(ctx)...)
+	}
 	for _, root := range roots {
 		if !done[root.path] {
 			unfinished = append(unfinished, root.path)
@@ -1850,7 +1882,11 @@ func scanWPCronCandidates(
 			}
 			continue
 		}
-		if name != "wp-config.php" || entry.Type()&os.ModeSymlink != 0 {
+		if name != "wp-config.php" {
+			continue
+		}
+		linked := entry.Type()&os.ModeSymlink != 0
+		if linked && platform.Detect().Panel != platform.PanelNone {
 			continue
 		}
 		info, infoErr := entry.Info()
@@ -1858,16 +1894,24 @@ func scanWPCronCandidates(
 			complete = false
 			continue
 		}
-		if !info.Mode().IsRegular() {
+		if !info.Mode().IsRegular() && !linked || linked != (info.Mode()&os.ModeSymlink != 0) {
+			if platform.Detect().Panel == platform.PanelNone {
+				complete = false
+			}
 			continue
 		}
-
-		data, readErr := readWPPerformanceFile(fullPath)
+		data, readErr := readWPCronConfig(fullPath, info)
 		if readErr != nil {
 			complete = complete && removedOnPanel(readErr)
 			continue
 		}
 		if wpCronHasActiveDisableDefine(data) {
+			continue
+		}
+		// A shared config can prove that cron is disabled, but must
+		// never become a new automatic edit target.
+		if linked {
+			complete = false
 			continue
 		}
 		isWordPress, validateErr := wpCronInstallIsValid(fullPath, data)

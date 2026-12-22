@@ -1199,7 +1199,10 @@ func purgeAndMergeLatestWithCoverage(current []alert.Finding, purgeChecks []stri
 		// replaces it below; a protected snapshot stays authoritative against a
 		// colliding finding from another path.
 		preserved := holdChecks[f.Check] || pathMatchesPreservedAliases(f.FilePath, preserveAliases[f.Check])
-		retire := shouldPurgeLatestFinding(f, remove) || (retireScopes && coverage.completed(f))
+		// A complete process table only covers the sites in the scan.
+		// Disabled checks and panel scans keep their whole-check purge.
+		perSite := f.Check == "docroot_binary_exec" && coverage.CompletedScopes[f.Check] != nil
+		retire := (!perSite && shouldPurgeLatestFinding(f, remove)) || (retireScopes && coverage.completed(f))
 		if preserved || isAutomaticallyDemotedFinding(f) || !retire {
 			existing[key] = f
 			if coverage.unexamined(f) {

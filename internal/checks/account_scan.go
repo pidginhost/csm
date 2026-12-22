@@ -717,13 +717,7 @@ func refusedWebScanSites(ctx context.Context) []string {
 	if !ok {
 		return nil
 	}
-	var refused []string
-	for _, issue := range sites.snapshot.Issues {
-		if issue.Severity == SiteIssueGap && filepath.IsAbs(issue.Path) {
-			refused = append(refused, issue.Path)
-		}
-	}
-	return refused
+	return sites.snapshot.refused
 }
 
 // A nested root that changed after discovery drops out of the scan

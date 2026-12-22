@@ -167,15 +167,18 @@ type apacheSiteRootExtractor struct {
 	folders    map[string]apacheFolderStatus
 	accountErr error
 	loaded     bool
-	records    siteAccountRecords
+	resolver   *siteRootsResolver
 }
 
 // apacheSiteRoots extracts the site root candidates of an assembled Apache
 // configuration: DocumentRoot per server scope, Alias and ScriptAlias
 // targets and UserDir folders. The issues start with the assembly's own
 // read problems. Only literal paths count; variables are never expanded.
-func apacheSiteRoots(asm apacheAssembly, records siteAccountRecords) ([]siteRootCandidate, []SiteIssue) {
-	x := apacheSiteRootExtractor{asm: asm, records: records, seen: make(map[string]bool)}
+func apacheSiteRoots(asm apacheAssembly, resolver *siteRootsResolver) ([]siteRootCandidate, []SiteIssue) {
+	if resolver == nil {
+		resolver = &siteRootsResolver{}
+	}
+	x := apacheSiteRootExtractor{asm: asm, resolver: resolver, seen: make(map[string]bool)}
 	for _, i := range asm.Issues {
 		x.issues = append(x.issues, siteIssueFromConfig(platform.WSApache, i))
 	}
@@ -470,7 +473,7 @@ func (x *apacheSiteRootExtractor) userDirAlternative(d apacheSetting, alt string
 func (x *apacheSiteRootExtractor) loadAccounts() error {
 	if !x.loaded {
 		x.loaded = true
-		x.accounts, x.accountErr = x.records.list()
+		x.accounts, x.accountErr = x.resolver.records.list()
 		if x.accountErr != nil {
 			return x.accountErr
 		}
@@ -570,6 +573,7 @@ func (x *apacheSiteRootExtractor) userDir(scopes []apacheUserDir, id int) {
 			x.homes[a.Name] = home
 		}
 		if home.reason != "" {
+			x.resolver.refuse(home.path)
 			x.issue(at, home.path, home.reason, home.remedy)
 		} else if home.path != "" {
 			for _, d := range dirs {
@@ -660,6 +664,7 @@ func (x *apacheSiteRootExtractor) userDirFolder(home *apacheUserHome, d apacheSe
 		case folderAbsent:
 			continue
 		case folderUnreadable:
+			x.resolver.refuse(path)
 			x.issue(src, path, "per-user folder unreadable", remedyApacheUserDirFolder)
 			uncertain = true
 		case folderNotDirectory:

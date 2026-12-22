@@ -337,9 +337,11 @@ func CheckSuspiciousProcesses(ctx context.Context, cfg *config.Config, _ *state.
 	}
 	if !complete || !tableRead || ctx.Err() != nil {
 		markCheckIncomplete(ctx, logicalOwnerDocrootProcesses)
-		if tableRead && ctx.Err() == nil {
-			recordCompletedWebRoots(ctx, logicalOwnerDocrootProcesses, roots, done)
-		}
+	}
+	// Even a complete plain-host inventory cannot speak for an executable
+	// outside all its roots, including one reported by a real-time monitor.
+	if _, plain := ctx.Value(webScanSitesKey{}).(*webScanSites); tableRead && ctx.Err() == nil && (plain || !complete) {
+		recordCompletedWebRoots(ctx, logicalOwnerDocrootProcesses, roots, done)
 	}
 	return findings
 }

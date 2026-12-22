@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -30,7 +31,7 @@ func TestSiteProblemsLoggedOnChange(t *testing.T) {
 		lines = append(lines, "INFO "+fmt.Sprint(append([]any{msg}, args...)...))
 	}
 	checks.ObserveSiteDiscovery(log.observe)
-	t.Cleanup(func() { checks.ObserveSiteDiscovery(func(checks.SiteRoots) {}) })
+	t.Cleanup(func() { checks.ObserveSiteDiscovery(nil) })
 
 	issue := func(line int, severity checks.SiteIssueSeverity) checks.SiteIssue {
 		return checks.SiteIssue{Source: checks.SiteSource{File: "/etc/nginx/a.conf", Line: line}, Path: `/srv/a\x1b`, Reason: "permission denied", Severity: severity}
@@ -88,4 +89,65 @@ func TestSiteProblemsLoggedOnChange(t *testing.T) {
 		t.Fatal("panel fixture refused")
 	}
 	quiet("panel host")
+}
+
+func TestSiteProblemLogBoundsAndUnlocks(t *testing.T) {
+	log := newSiteProblemLog()
+	calls := 0
+	record := func(msg string, args ...any) {
+		calls++
+		if !log.mu.TryLock() {
+			t.Error("log callback holds the discovery lock")
+		} else {
+			log.mu.Unlock()
+		}
+		if n := len(fmt.Sprint(args...)); n > 4096 {
+			t.Errorf("logged %d bytes for one problem", n)
+		}
+	}
+	log.warn, log.info = record, record
+	snap := checks.SiteRoots{Issues: []checks.SiteIssue{{Reason: strings.Repeat("x", 8192)}}}
+	log.observe(snap)
+	snap.Issues[0].Reason += "y"
+	log.observe(snap)
+	snap.Complete = true
+	snap.Issues[0].Severity = checks.SiteIssueWarn
+	log.observe(snap)
+	log.observe(checks.SiteRoots{Complete: true})
+	if calls != 4 {
+		t.Errorf("logged %d of 4 changes", calls)
+	}
+}
+
+func TestSiteProblemRecoveryFollowsWarning(t *testing.T) {
+	log := newSiteProblemLog()
+	var lines []string
+	log.warn = func(string, ...any) {
+		// A second discovery finishes while this message is in flight.
+		log.observe(checks.SiteRoots{Complete: true})
+		lines = append(lines, "warning")
+	}
+	log.info = func(string, ...any) { lines = append(lines, "resolved") }
+	log.observe(checks.SiteRoots{Issues: []checks.SiteIssue{{Reason: "unreadable"}}})
+	if strings.Join(lines, " ") != "warning resolved" {
+		t.Fatalf("logged out of order: %v", lines)
+	}
+}
+
+// Startup runs the real critical tier before dispatch starts. Its merge
+// must carry the same site boundaries as the periodic tier.
+func TestInitialScanCarriesSiteCoverage(t *testing.T) {
+	source, err := os.ReadFile("daemon.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []string{
+		"initialCtx, initialGaps := checks.WithCoverageGaps(d.scanContext())",
+		"initialFindings, initialPurge := checks.RunTierWithContext(initialCtx, initialCfg, d.store, checks.TierCritical)",
+		"checks.StoreLatestScanFindingsWithCoverage(d.store, initialPurge, initialFindings, initialGaps.Snapshot())",
+	} {
+		if !strings.Contains(string(source), step) {
+			t.Errorf("startup loses scan coverage at %q", step)
+		}
+	}
 }
