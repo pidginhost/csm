@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/pidginhost/csm/internal/alert"
@@ -489,5 +490,44 @@ func TestPlainSiteProcessListingFailureKeepsFindings(t *testing.T) {
 	CheckSuspiciousProcesses(ctx, h.cfg, nil)
 	if !inc.contains("suspicious_processes") || !inc.contains(logicalOwnerDocrootProcesses) || len(coverage.completedScopes(logicalOwnerDocrootProcesses)) != 0 {
 		t.Fatal("inaccessible process table counted as an empty process table")
+	}
+}
+
+// A document-root program found before the upgrade is malware evidence and
+// names its file. Only a completed pass over the site holding that file
+// retires it; another site's pass proves nothing about it.
+func TestPreUpgradeDocrootProgramNeedsItsOwnSite(t *testing.T) {
+	h := newPlainSiteHost(t)
+	h.modelConfiguredPaths(t, nil)
+	// Discovery refuses one site of its own and one nested in site a.
+	h.fail[h.p("var/www/c")] = syscall.EACCES
+	h.fail[h.p("var/www/a/b")] = syscall.EACCES
+	h.dir(t, "srv/open/nested")
+	h.dir(t, "srv/openly")
+	h.cfg.AccountRoots = []string{h.p("srv/open"), h.p("srv/open/nested")}
+	for _, tc := range []struct {
+		name, path string
+		kept       bool
+	}{
+		{"completed root", h.p("var/www/a/x/program"), false},
+		{"deleted program", h.p("var/www/a/program") + " (deleted)", false},
+		{"unread root", h.p("var/www/c/program"), true},
+		{"nested root discovery refused", h.p("var/www/a/b/program"), true},
+		{"nested root with an unreadable program", h.p("srv/open/nested/program"), true},
+		{"outside every root", h.p("srv/openly/program"), true},
+		{"name shared with a completed root", h.p("var/www/abc/program"), true},
+		{"no path", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withMockOS(t, procTableOS{OS: osFS, procs: map[string]string{"500": h.p("srv/open/nested/gone")}})
+			st := errorLogTestStore(t)
+			st.SetLatestFindings([]alert.Finding{{Check: "docroot_binary_exec", Severity: alert.Critical, Message: "prior", FilePath: tc.path}})
+			if h.cycle(t, st, []namedCheck{{"suspicious_processes", CheckSuspiciousProcesses}})["docroot_binary_exec"] {
+				t.Fatal("fixture completed discovery")
+			}
+			if got := containsFindingCheck(st.LatestFindings(), "docroot_binary_exec"); got != tc.kept {
+				t.Fatalf("kept=%t, want %t", got, tc.kept)
+			}
+		})
 	}
 }

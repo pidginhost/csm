@@ -710,6 +710,22 @@ func missingWebScanSites(ctx context.Context, paths []string) []string {
 	return missing
 }
 
+// refusedWebScanSites lists the site directories this run's discovery
+// declared but could not accept.
+func refusedWebScanSites(ctx context.Context) []string {
+	sites, ok := ctx.Value(webScanSitesKey{}).(*webScanSites)
+	if !ok {
+		return nil
+	}
+	var refused []string
+	for _, issue := range sites.snapshot.Issues {
+		if issue.Severity == SiteIssueGap && filepath.IsAbs(issue.Path) {
+			refused = append(refused, issue.Path)
+		}
+	}
+	return refused
+}
+
 // A nested root that changed after discovery drops out of the scan
 // list. Its parent must not walk the replacement as an ordinary subtree.
 func readWebScanDir(ctx context.Context, dir string) ([]os.DirEntry, error) {

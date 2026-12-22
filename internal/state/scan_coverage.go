@@ -1,6 +1,10 @@
 package state
 
-import "github.com/pidginhost/csm/internal/alert"
+import (
+	"path/filepath"
+
+	"github.com/pidginhost/csm/internal/alert"
+)
 
 // ScanCoverage describes only units proved by a completed scan. Scope keys
 // are scanner-issued identities, never file paths or parsed display text.
@@ -15,7 +19,45 @@ type ScanCoverage struct {
 }
 
 func (c *ScanCoverage) completed(f alert.Finding) bool {
-	return c != nil && c.CompletedScopes[f.Check][f.CoverageScope]
+	if c == nil {
+		return false
+	}
+	scopes := c.CompletedScopes[f.Check]
+	if f.Check == "docroot_binary_exec" && f.CoverageScope == "" {
+		return completedRootHolds(scopes, f.FilePath)
+	}
+	return scopes[f.CoverageScope]
+}
+
+// WebRootScope names one scanned site directory as a unit.
+func WebRootScope(root string) string {
+	return "web_root:" + filepath.Clean(root)
+}
+
+// UnreadWebRootScope marks a site directory the scan could not accept. No
+// finding carries it.
+func UnreadWebRootScope(root string) string {
+	return "unread_" + WebRootScope(root)
+}
+
+// completedRootHolds matches a document-root program stored without a scope
+// to the deepest site holding its file. The kernel's " (deleted)" mark sits
+// on the file name, which is dropped here.
+func completedRootHolds(scopes map[string]bool, path string) bool {
+	if !filepath.IsAbs(path) {
+		return false
+	}
+	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
+		if scopes[UnreadWebRootScope(dir)] {
+			return false
+		}
+		if scopes[WebRootScope(dir)] {
+			return true
+		}
+		if dir == filepath.Dir(dir) {
+			return false
+		}
+	}
 }
 
 // unexamined identifies retained state that must not be evicted to make room

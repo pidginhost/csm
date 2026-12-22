@@ -1523,7 +1523,7 @@ func siteName(account, dir string) string {
 // webRootCoverageScope names one scan root as the unit a partial run can
 // prove: its findings retire when that root alone was read completely.
 func webRootCoverageScope(root string) string {
-	return "web_root:" + filepath.Clean(root)
+	return state.WebRootScope(root)
 }
 
 // removedOnPanel reports a path that vanished during a walk on a panel host.
@@ -1570,7 +1570,16 @@ func recordCompletedWebRoots(ctx context.Context, owner string, roots []docrootS
 			}
 		}
 	}
-	if len(scopes) > 0 {
+	switch {
+	case len(scopes) == 0:
+	case owner == logicalOwnerDocrootProcesses:
+		// Document-root programs are malware evidence: the store matches one
+		// stored before an upgrade by its file, so it must know the sites
+		// discovery refused inside a completed root.
+		for _, path := range refusedWebScanSites(ctx) {
+			scopes[state.UnreadWebRootScope(path)] = true
+		}
+	default:
 		// Findings stored before an upgrade name no root. Where discovery
 		// never completes, nothing else would ever retire them.
 		scopes[""] = true

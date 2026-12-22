@@ -1075,7 +1075,7 @@ func TestPartialPassRetiresPreUpgradeFindings(t *testing.T) {
 		{"perf_wp_config", "perf_wp_config", CheckWPConfig, false},
 		{"perf_wp_transients", "perf_wp_transients", CheckWPTransientBloat, false},
 		{"perf_wp_cron", "perf_wp_cron", CheckWPCron, false},
-		{"suspicious_processes", "docroot_binary_exec", CheckSuspiciousProcesses, false},
+		{"suspicious_processes", "docroot_binary_exec", CheckSuspiciousProcesses, true},
 		{"perf_error_logs", "perf_error_logs", CheckErrorLogBloat, true},
 	} {
 		for _, readable := range []bool{true, false} {
