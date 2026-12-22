@@ -895,10 +895,25 @@ func AutoCleanHtaccess(cfg *config.Config, findings []alert.Finding) []alert.Fin
 	return AutoCleanHtaccessWithPolicy(cfg, findings, nil)
 }
 
-// cleaningHtaccess holds the file versions being cleaned. A scan and the
-// dispatcher can reach one version together; the second must not charge the
-// budget or store a backup for it again.
+// cleaningHtaccess holds the file versions being cleaned.
 var cleaningHtaccess sync.Map
+
+// runHtaccessVersionOnce is runAutoFileResponse for one version of a file. A
+// scan and the dispatcher can reach a version together; the second must not
+// charge the budget or store a backup for it again.
+func runHtaccessVersionOnce(cfg *config.Config, path string, info os.FileInfo, apply func() error) *alert.Finding {
+	version := path + "\x00" + fileResponseIdentity(info)
+	if _, busy := cleaningHtaccess.LoadOrStore(version, struct{}{}); busy {
+		return nil
+	}
+	defer cleaningHtaccess.Delete(version)
+	// The other caller may have finished since info was taken.
+	current, err := osFS.Lstat(path)
+	if err != nil || !SameFileVersion(info, current) {
+		return nil
+	}
+	return runAutoFileResponse(cfg, path, info, apply)
+}
 
 // AutoCleanHtaccessWithPolicy runs the hardened .htaccess cleaner against
 // every finding emitted by the new detector registry, gated by
@@ -924,9 +939,12 @@ func AutoCleanHtaccessWithPolicy(cfg *config.Config, findings []alert.Finding, c
 	var actions []alert.Finding
 	seen := make(map[string]bool)
 	for i, f := range findings {
-		if f.AutoFileResponseEvaluated || (!isHtaccessHardenedFinding(f.Check) && !isCleanedHtaccessRestored(f)) {
+		restored := isCleanedHtaccessRestored(f)
+		if f.AutoFileResponseEvaluated || (!isHtaccessHardenedFinding(f.Check) && !restored) {
 			continue
 		}
+		// Quarantine also answers restored files, without this policy.
+		findings[i].AutoFileResponseEvaluated = restored
 		if canClean != nil && !canClean(f) {
 			continue
 		}
@@ -957,12 +975,19 @@ func AutoCleanHtaccessWithPolicy(cfg *config.Config, findings []alert.Finding, c
 		}
 
 		info, err := osFS.Lstat(path)
-		if err != nil || info.Mode()&os.ModeSymlink != 0 {
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		// The account can swap the name or a parent after the report. Never
+		// follow a link, and never let a FIFO block the dispatcher.
+		file, err := openAccountConfig(path)
+		if err != nil {
 			continue
 		}
 		// Retained preludes and stale findings have no removal spans. They
 		// must not spend response capacity on a permanent cleaner refusal.
-		content, ok, err := readHtaccessBounded(path)
+		content, ok, err := readHtaccessFileBounded(file)
+		_ = file.Close()
 		if err != nil || !ok {
 			continue
 		}
@@ -976,11 +1001,7 @@ func AutoCleanHtaccessWithPolicy(cfg *config.Config, findings []alert.Finding, c
 		}
 		seen[key] = true
 		findings[i].AutoFileResponseEvaluated = true
-		version := key + "\x00" + fileResponseIdentity(info)
-		if _, busy := cleaningHtaccess.LoadOrStore(version, struct{}{}); busy {
-			continue
-		}
-		paused := runAutoFileResponse(cfg, path, info, func() error {
+		paused := runHtaccessVersionOnce(cfg, path, info, func() error {
 			result := cleanHtaccessFileAllowed(path, info, allow)
 			if result.Success {
 				actions = append(actions, alert.Finding{
@@ -1005,7 +1026,6 @@ func AutoCleanHtaccessWithPolicy(cfg *config.Config, findings []alert.Finding, c
 			}
 			return nil
 		})
-		cleaningHtaccess.Delete(version)
 		if paused != nil {
 			actions = append(actions, *paused)
 		}

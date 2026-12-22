@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
@@ -327,5 +329,106 @@ func TestHtaccessChangedAfterReportIsStillCleaned(t *testing.T) {
 	h.d.dispatchBatch(batch)
 	if got := h.content(t); got != own+siteHtaccess {
 		t.Fatalf("content = %q, want only the injected line gone", got)
+	}
+}
+
+func TestRestoredHtaccessHonorsPathSuppression(t *testing.T) {
+	h := newHtaccessCleanHost(t)
+	h.d.cfg.AutoResponse.QuarantineFiles = true
+	h.inject(t)
+	h.d.dispatchBatch(h.watch(t))
+	if h.content(t) != siteHtaccess {
+		t.Fatal("expected first write to be cleaned")
+	}
+	rule := state.SuppressionRule{
+		Check:       "htaccess_errordocument_hijack",
+		PathPattern: filepath.Join(filepath.Dir(filepath.Dir(h.path)), "*", ".htaccess"),
+	}
+	if err := h.d.store.SaveSuppressions([]state.SuppressionRule{rule}); err != nil {
+		t.Fatal(err)
+	}
+	h.inject(t)
+	h.fm.analyzeFile(fileEvent{path: h.path, fd: openRawFd(t, h.path), pid: writerPID})
+	var batch []alert.Finding
+	for len(h.alerts) > 0 {
+		batch = append(batch, <-h.alerts)
+	}
+	if len(restoredFindings(batch)) != 1 {
+		t.Fatal("expected a restored-file report")
+	}
+	h.d.dispatchBatch(batch)
+	if got := h.content(t); got != injectedHtaccess || h.charged(t) != 1 || len(h.backedUp(t)) != 1 {
+		t.Fatalf("quarantine retried a suppressed cleanup: content %q, attempts %d", got, h.charged(t))
+	}
+}
+
+// The account can swap the reported file for one that blocks or redirects a
+// privileged open. The dispatcher must skip it and go on delivering alerts.
+func TestHtaccessSwappedForSpecialFileDoesNotStallDispatch(t *testing.T) {
+	for name, swap := range map[string]func(t *testing.T, path string){
+		"fifo": func(t *testing.T, path string) {
+			if err := unix.Mkfifo(path, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"linked parent": func(t *testing.T, path string) {
+			dir := filepath.Dir(path)
+			other := filepath.Join(t.TempDir(), "other")
+			if err := os.Rename(dir, other); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(other, ".htaccess"), []byte(injectedHtaccess), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(other, dir); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHtaccessCleanHost(t)
+			h.inject(t)
+			batch := h.watch(t)
+			if err := os.Remove(h.path); err != nil {
+				t.Fatal(err)
+			}
+			swap(t, h.path)
+			done := make(chan struct{})
+			go func() { h.d.dispatchBatch(batch); close(done) }()
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				// Release the blocked reader so the test can clean up.
+				if fd, err := unix.Open(h.path, unix.O_WRONLY|unix.O_NONBLOCK, 0); err == nil {
+					_ = unix.Close(fd)
+				}
+				<-done
+				t.Fatal("dispatch blocked on the swapped file")
+			}
+			if got := h.charged(t); got != 0 {
+				t.Errorf("charged actions = %d, want 0", got)
+			}
+		})
+	}
+}
+
+// Malware watching the file restores it before CSM has recorded the cleaning,
+// so nothing but the file version tells the restore from the first report.
+func TestHtaccessRestoredBeforeCleaningIsRecorded(t *testing.T) {
+	h := newHtaccessCleanHost(t)
+	orig := removedFileAt
+	removedFileAt = func(string) (checks.RemovedFile, bool) { return checks.RemovedFile{}, false }
+	t.Cleanup(func() { removedFileAt = orig })
+	for round := 1; round <= 2; round++ {
+		h.inject(t)
+		h.fm.analyzeFile(fileEvent{path: h.path, fd: openRawFd(t, h.path), pid: writerPID})
+		var batch []alert.Finding
+		for len(h.alerts) > 0 {
+			batch = append(batch, <-h.alerts)
+		}
+		h.d.dispatchBatch(batch)
+		if got := h.content(t); got != siteHtaccess {
+			t.Fatalf("round %d: content = %q, want the injected line removed", round, got)
+		}
 	}
 }

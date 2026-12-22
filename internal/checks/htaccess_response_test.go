@@ -71,3 +71,74 @@ func TestHtaccessScanHonorsSuppressedDirectives(t *testing.T) {
 	}}}, "deep", false)
 	assertResponseFile(t, path, []byte(keep))
 }
+
+func TestHtaccessRetryAfterResponsePanic(t *testing.T) {
+	cfg, homes := restoreFileResponseFixture(t, "")
+	t.Cleanup(SetHtaccessBackupDirForTest(t.TempDir()))
+	path := responseFile(t, homes, "alice", ".htaccess", []byte("Options -Indexes\nSecRuleEngine Off\n")).FilePath
+	findings, _ := AuditHtaccessFile(path)
+	func() {
+		now := fileResponseNow
+		defer func() {
+			fileResponseNow = now
+			if recover() != "reservation panic" {
+				t.Fatal("expected panic entering the response budget")
+			}
+		}()
+		fileResponseNow = func() time.Time { panic("reservation panic") }
+		AutoCleanHtaccess(cfg, findings)
+	}()
+	retry, _ := AuditHtaccessFile(path)
+	if actions := AutoCleanHtaccess(cfg, retry); len(actions) != 1 {
+		t.Fatalf("same version still busy after panic: %+v", actions)
+	}
+	assertResponseFile(t, path, []byte("Options -Indexes\n"))
+}
+
+func TestHtaccessConcurrentPreflightChargesOnce(t *testing.T) {
+	cfg, homes := restoreFileResponseFixture(t, "")
+	t.Cleanup(SetHtaccessBackupDirForTest(t.TempDir()))
+	path := responseFile(t, homes, "alice", ".htaccess", []byte("Options -Indexes\nSecRuleEngine Off\n")).FilePath
+	scan, _ := AuditHtaccessFile(path)
+	event, _ := AuditHtaccessFile(path)
+	// Let dispatch finish while the scan checks the directives it just read.
+	var dispatched bool
+	var actions []alert.Finding
+	scanActions := AutoCleanHtaccessWithPolicy(cfg, scan, func(f alert.Finding) bool {
+		if !dispatched && f.Check == "htaccess_handler_abuse" {
+			dispatched = true
+			actions = AutoCleanHtaccess(cfg, event)
+		}
+		return true
+	})
+	if !dispatched || len(actions)+len(scanActions) != 1 {
+		t.Fatalf("expected one response across both callers, got %v and %v", actions, scanActions)
+	}
+	budget, err := readFileResponseState(filepath.Join(cfg.StatePath, fileResponseStateName), time.Now())
+	if err != nil || len(budget.Attempts) != 1 {
+		t.Fatalf("want one attempt, got %+v, %v", budget, err)
+	}
+	assertResponseFile(t, path, []byte("Options -Indexes\n"))
+}
+
+func TestHtaccessPreflightRejectsReplacedParent(t *testing.T) {
+	cfg, homes := restoreFileResponseFixture(t, "")
+	t.Cleanup(SetHtaccessBackupDirForTest(t.TempDir()))
+	path := responseFile(t, homes, "alice", ".htaccess", []byte("SecRuleEngine Off\n")).FilePath
+	findings, _ := AuditHtaccessFile(path)
+	dir := filepath.Dir(path)
+	if err := os.Rename(dir, dir+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dir+".old", dir); err != nil {
+		t.Fatal(err)
+	}
+	if actions := AutoCleanHtaccess(cfg, findings); len(actions) != 0 {
+		t.Fatalf("unexpected actions through a symlink: %+v", actions)
+	}
+	budget, err := readFileResponseState(filepath.Join(cfg.StatePath, fileResponseStateName), time.Now())
+	if err != nil || len(budget.Attempts) != 0 {
+		t.Fatalf("aliased file reached the budget: %+v, %v", budget, err)
+	}
+	assertResponseFile(t, path, []byte("SecRuleEngine Off\n"))
+}
