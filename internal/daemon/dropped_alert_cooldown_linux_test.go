@@ -182,14 +182,13 @@ func TestDroppedConfirmedPHPUsesOriginalClaim(t *testing.T) {
 	}
 }
 
-func TestConcurrentFileAlertsCountEachDrop(t *testing.T) {
+func TestConcurrentAlertsRecoverAfterDrops(t *testing.T) {
 	ch := make(chan alert.Finding, 1)
 	fm := &FileMonitor{alertCh: ch}
-	const workers = 32
 	burst := func() {
 		var wg sync.WaitGroup
 		start := make(chan struct{})
-		for range workers {
+		for range 32 {
 			wg.Go(func() {
 				<-start
 				fm.sendAlertWithPath(alert.High, "c", "m", "", "/a.php", "")
@@ -200,14 +199,37 @@ func TestConcurrentFileAlertsCountEachDrop(t *testing.T) {
 	}
 	ch <- alert.Finding{}
 	burst()
-	if fm.droppedAlerts != workers {
-		t.Fatalf("dropped %d alerts, want %d", fm.droppedAlerts, workers)
+	dropped := fm.droppedAlerts
+	if dropped == 0 {
+		t.Fatal("the full queue dropped nothing")
 	}
 	<-ch
 	burst()
-	if len(ch) != 1 || fm.droppedAlerts != workers {
-		t.Fatalf("after recovery queued %d, total drops %d", len(ch), fm.droppedAlerts)
+	if len(ch) != 1 || fm.droppedAlerts != dropped {
+		t.Fatalf("after recovery queued %d and dropped %d more", len(ch), fm.droppedAlerts-dropped)
 	}
+}
+
+// An account can make its own alerts slow to prepare. Workers that share the
+// cooldown key must move on to other files instead of waiting for it.
+func TestSlowAlertDoesNotHoldOtherWorkers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fm := newTestFileMonitor(t)
+		go fm.reportUnresolvedOnDevice(1, func() string {
+			time.Sleep(alertDedupTTL / 2)
+			return ""
+		})
+		synctest.Wait()
+		start := time.Now()
+		fm.reportUnresolvedOnDevice(1, func() string { return "" })
+		if waited := time.Since(start); waited != 0 {
+			t.Fatalf("worker waited %v for another worker's alert", waited)
+		}
+		time.Sleep(alertDedupTTL)
+		if len(fm.alertCh) != 1 {
+			t.Fatalf("queued %d alerts, want 1", len(fm.alertCh))
+		}
+	})
 }
 
 // A directory cooldown stands for a delivered alert. One that the file's own

@@ -3,7 +3,6 @@
 package daemon
 
 import (
-	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -353,7 +352,7 @@ type FileMonitor struct {
 	stopCh    chan struct{} // internal stop channel
 	wg        sync.WaitGroup
 
-	// "check:filepath" maps to a pending alert or the last enqueue time.
+	// Per-path alert deduplication: "check:filepath" maps to the last alert time.
 	alertDedup sync.Map
 
 	// tmpVouches holds the temp work directories a proven writer wrote into.
@@ -3336,60 +3335,34 @@ func fileVersionDedupPath(path string, data []byte, scanned os.FileInfo) string 
 	return fmt.Sprintf("%s\x00%d:%d:%x", path, scanned.Size(), scanned.ModTime().UnixNano(), digest)
 }
 
-// The pointer identifies a single sender even if its deadline already
-// expired and the context returned a shared closed channel.
-type pendingAlert struct {
-	done <-chan struct{}
-}
-
-// Workers sharing a key wait for the enqueue decision, never for queue space.
-// Only a successful send starts a cooldown. Keep the claim independent of the
-// finding, which inline quarantine can update before the send.
-func (fm *FileMonitor) withAlertCooldown(check, path string, now time.Time, send func() bool) (queued bool) {
+// withAlertCooldown calls send unless this check+path alerted recently, and
+// reports whether send queued its alert. The claim taken before send keeps
+// concurrent workers from repeating it. They skip, never wait: one slow file
+// must not hold up the others. A failed send gives the claim back unless it
+// has expired and been taken again.
+func (fm *FileMonitor) withAlertCooldown(check, path string, now time.Time, send func() bool) bool {
 	if path == "" {
 		return send()
 	}
 	key := check + ":" + path
 	for {
-		prev, loaded := fm.alertDedup.Load(key)
-		if loaded {
-			switch v := prev.(type) {
-			case time.Time:
-				if now.Sub(v) < alertDedupTTL {
-					return false
-				}
-			case *pendingAlert:
-				<-v.done
-				now = time.Now()
-			}
+		prev, loaded := fm.alertDedup.LoadOrStore(key, now)
+		if !loaded {
+			break
 		}
-
-		// A stalled sender holds the key for at most the original TTL.
-		// All contenders share its deadline and wake early on completion.
-		ctx, cancel := context.WithDeadline(context.Background(), now.Add(alertDedupTTL))
-		claim := &pendingAlert{done: ctx.Done()}
-		var acquired bool
-		if loaded {
-			acquired = fm.alertDedup.CompareAndSwap(key, prev, claim)
-		} else {
-			_, exists := fm.alertDedup.LoadOrStore(key, claim)
-			acquired = !exists
+		if now.Sub(prev.(time.Time)) < alertDedupTTL {
+			return false
 		}
-		if !acquired {
-			cancel()
-			continue
+		if fm.alertDedup.CompareAndSwap(key, prev, now) {
+			break
 		}
-		defer cancel()
-		defer func() {
-			// A late sender must leave a replacement claim intact.
-			if queued {
-				fm.alertDedup.CompareAndSwap(key, claim, time.Now())
-			} else {
-				fm.alertDedup.CompareAndDelete(key, claim)
-			}
-		}()
-		return send()
 	}
+	if !send() {
+		fm.alertDedup.CompareAndDelete(key, now)
+		return false
+	}
+	fm.alertDedup.CompareAndSwap(key, now, time.Now())
+	return true
 }
 
 // M7 - overflowReporter reports dropped events and alerts separately.
@@ -3441,7 +3414,7 @@ func (fm *FileMonitor) overflowReporter() {
 			// Evict stale dedup entries every minute
 			now := time.Now()
 			fm.alertDedup.Range(func(key, value any) bool {
-				if at, ok := value.(time.Time); ok && now.Sub(at) > alertDedupTTL {
+				if now.Sub(value.(time.Time)) > alertDedupTTL {
 					fm.alertDedup.CompareAndDelete(key, value)
 				}
 				return true
