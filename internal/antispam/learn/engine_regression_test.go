@@ -127,7 +127,11 @@ func TestEngineCancelAfterCommitReturnsResult(t *testing.T) {
 			req := opRequest(action, snap)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			f.ledger.db = &transactionFault{kv: f.ledger.db, reject: func(tx store.LearnTx) error {
+			fault := &publishFaultLedger{kv: f.ledger.db}
+			f.ledger.db = &transactionFault{kv: fault, reject: func(tx store.LearnTx) error {
+				if ctx.Err() != nil {
+					return errors.New("no more writes after commit")
+				}
 				v := LedgerView{tx: tx}
 				o, _, err := v.Op(req.RequestID)
 				if err != nil {
@@ -139,6 +143,7 @@ func TestEngineCancelAfterCommitReturnsResult(t *testing.T) {
 				}
 				if o.Done || slices.Contains(c.UIDs, 1001) {
 					cancel()
+					fault.viewErr = errors.New("no more reads after commit")
 				}
 				return nil
 			}}

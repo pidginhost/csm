@@ -1296,6 +1296,8 @@ Each file must be regular with one link, at most 10 MiB, and unchanged during re
 
 Each file gets a request ID, printed before it is sent. If printing fails, that file is not sent. A lost or truncated reply is retried once with the same ID and snapshot. Refusals and completed replies are not retried.
 
+If the daemon's deadline expires after it reserves the file, the reply shows the recorded result for each cluster. Check a pending request with `--status` before submitting the file again.
+
 | Reply | Meaning |
 |---|---|
 | `pending` | The file was reserved. The daemon keeps publishing it in the background. |
