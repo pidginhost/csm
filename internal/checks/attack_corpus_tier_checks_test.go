@@ -29,6 +29,7 @@ var attackCorpusDeepCheckKind = map[string]string{
 	"dns_zones":             "host", // zone files in /var/named
 	"ssl_certs":             "host", // AutoSSL logs under /var/cpanel
 	"waf_status":            "host", // ModSecurity install and web server config, which it may also manage
+	"site_dropped":          "host", // web server configuration and service state against the sites of earlier scans
 	"db_content":            "host", // WordPress database content over MySQL
 	"db_content_drupal":     "host", // Drupal database content over MySQL
 	"db_content_joomla":     "host", // Joomla database content over MySQL

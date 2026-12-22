@@ -2080,7 +2080,7 @@ func extractAccountFromFinding(f alert.Finding) string {
 			return owner
 		}
 	}
-	if f.FilePath == "" && (f.Check == "wp_core_unverified" || f.Check == "wp_plugin_inventory_unverified") {
+	if f.FilePath == "" && (f.Check == "wp_core_unverified" || f.Check == "wp_plugin_inventory_unverified" || f.Check == "site_dropped") {
 		// Collapsed coverage warnings carry an account only when every
 		// installation shares it. Their bounded path sample cannot establish
 		// ownership, even when it happens to show just one account.

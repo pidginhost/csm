@@ -1905,6 +1905,11 @@ func (s *Store) IsSuppressed(f alert.Finding, rules []SuppressionRule) bool {
 		if f.Check == "java_spawned_shell" {
 			continue
 		}
+		// This row stands for several sites. A rule for one of the sites it
+		// lists must not hide the others.
+		if f.Check == "site_dropped" && f.FilePath == "" {
+			continue
+		}
 		for _, candidate := range suppressionPathCandidates(f) {
 			if matched, _ := filepath.Match(rule.PathPattern, candidate); matched {
 				return true

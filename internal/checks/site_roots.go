@@ -119,7 +119,8 @@ type SiteSource struct {
 	Conditional bool
 	Uses        SiteUse
 	// mapped and home let a file action follow a web server declaration
-	// again. They are unset for account_roots.
+	// again. They are unset for account_roots. An issue of one declaration
+	// carries mapped too.
 	mapped string
 	home   *apacheUserHome
 	// chooser is whose link led to the root, as siteBoundary.uid.
@@ -199,6 +200,9 @@ type SiteRoots struct {
 	// directive, uncleaned. The sites below them are unknown, so they stop a
 	// file action there. They hold back no purge.
 	variable []string
+	// down lists the servers this discovery took no site from at all: stopped,
+	// or with a configuration it could not read.
+	down []platform.WebServer
 }
 
 // Problems returns the issues in reading order: gaps first, so a consumer
@@ -385,6 +389,7 @@ func (s SiteRoots) clone() SiteRoots {
 	s.refused = slices.Clone(s.refused)
 	s.boundaries = slices.Clone(s.boundaries)
 	s.variable = slices.Clone(s.variable)
+	s.down = slices.Clone(s.down)
 	s.Roots = slices.Clone(s.Roots)
 	for i := range s.Roots {
 		s.Roots[i] = cloneSiteRoot(s.Roots[i])
@@ -549,6 +554,7 @@ type siteRootsResolver struct {
 	cancelled bool
 
 	boundaries []siteBoundary
+	down       []platform.WebServer
 }
 
 // refuse marks declared paths for purges and for file actions.
@@ -645,21 +651,27 @@ func (r *siteRootsResolver) snapshot() SiteRoots {
 	slices.SortFunc(r.roots, func(a, b SiteRoot) int { return strings.Compare(a.Path, b.Path) })
 	gap := slices.ContainsFunc(r.issues, func(i SiteIssue) bool { return i.Severity == SiteIssueGap })
 	cancelled := r.stopped()
-	return SiteRoots{Roots: r.roots, Issues: r.issues, refused: r.refused, boundaries: r.boundaries, variable: r.variable, Complete: !gap && !cancelled}
+	return SiteRoots{Roots: r.roots, Issues: r.issues, refused: r.refused, boundaries: r.boundaries, variable: r.variable, down: r.down, Complete: !gap && !cancelled}
 }
 
 // family reads one web server family when its service is running or failed:
 // an outage does not take a server's sites away. A stopped server's leftover
 // configuration says nothing about what is served.
 func (r *siteRootsResolver) family(src platform.SiteConfigSource) {
-	if src.State == platform.ServiceInactive || r.stopped() {
+	if src.State == platform.ServiceInactive {
+		r.down = append(r.down, src.Family)
+		return
+	}
+	if r.stopped() {
 		return
 	}
 	switch {
 	case src.State != platform.ServiceActive && src.State != platform.ServiceFailed:
+		r.down = append(r.down, src.Family)
 		r.add(SiteSource{Family: src.Family}, "", fmt.Sprintf("%s service state is unknown", src.Family), remedySiteService, SiteIssueGap)
 		return
 	case src.Err != nil:
+		r.down = append(r.down, src.Family)
 		r.add(SiteSource{Family: src.Family, File: src.MainFile}, src.MainFile, src.Err.Error(), remedySiteMainFile, SiteIssueGap)
 		return
 	}
@@ -675,12 +687,20 @@ func (r *siteRootsResolver) family(src platform.SiteConfigSource) {
 		candidates, issues = nginxSiteRoots(dirs, readIssues, "", r)
 	}
 	r.issues = append(r.issues, issues...)
+	// A read problem names no directive. Without one the server was read, and
+	// it declares nothing CSM can use.
+	if len(candidates) == 0 && slices.ContainsFunc(issues, func(i SiteIssue) bool { return i.Source.Kind == "" }) {
+		r.down = append(r.down, src.Family)
+	}
 	for _, c := range candidates {
 		if r.stopped() {
 			return
 		}
 		c.resolver = r
 		root, issues, ok := resolveSiteRootPath(c)
+		for i := range issues {
+			issues[i].Source.mapped = c.Path
+		}
 		r.issues = append(r.issues, issues...)
 		if ok {
 			root.Sources[0].mapped, root.Sources[0].home = c.Path, c.home

@@ -4,7 +4,7 @@
 
 On hosts without a panel, WordPress performance findings for a configured root name the account that owns the site, or the site directory when no account owns it.
 
-On hosts without a panel, scheduled scans also find the sites that Apache and Nginx serve; see [Sites served by Apache and Nginx](detection-deep.md#sites-served-by-apache-and-nginx). Those sites need no entry here to be scanned.
+On hosts without a panel, scheduled scans also find the sites that Apache and Nginx serve; see [Sites served by Apache and Nginx](detection-deep.md#sites-served-by-apache-and-nginx). Those sites need no entry here to be scanned. If such a site is no longer found, CSM warns you; see [Sites no longer found](detection-deep.md#sites-no-longer-found).
 
 You can also act on files in those sites by hand; see [Sites without an entry](#sites-without-an-entry). The WP-Cron fix still needs an entry here.
 

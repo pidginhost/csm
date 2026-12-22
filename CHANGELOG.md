@@ -16,6 +16,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - On hosts without a panel, account scans now cover the sites an account owns, even without a home directory, and `csm scan --all` covers sites without an owner.
 - On hosts without a panel, you can now fix, clean, re-check, quarantine and restore files in sites found from the web server settings.
 - On hosts without a panel, `csm systemd-roots --found-sites` prints write grants for sites found from the web server settings, and `csm doctor` warns where one is missing.
+- On hosts without a panel, CSM now warns when a site it used to scan is no longer found, with the reason and what to do.
 
 ### Changed
 

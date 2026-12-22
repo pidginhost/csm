@@ -930,6 +930,7 @@ func (s *Server) csmConfig() map[string]interface{} {
 		"checkNames": map[string]string{
 			"webshell":                       "Web Shell",
 			"cpanel_login":                   "cPanel Login",
+			"site_dropped":                   "Site No Longer Scanned",
 			"perf_load":                      "Load",
 			"perf_php_processes":             "PHP Processes",
 			"perf_memory":                    "Memory",

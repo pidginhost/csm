@@ -11,7 +11,7 @@ import (
 )
 
 func TestWPVerificationSummaryAccountAttribution(t *testing.T) {
-	for _, check := range []string{"wp_core_unverified", "wp_plugin_inventory_unverified"} {
+	for _, check := range []string{"wp_core_unverified", "wp_plugin_inventory_unverified", "site_dropped"} {
 		for _, account := range []string{"", "alice"} {
 			t.Run(check+"/"+account, func(t *testing.T) {
 				s := newTestServer(t, "tok")

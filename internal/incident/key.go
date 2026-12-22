@@ -29,7 +29,7 @@ func excludedFromIncidents(check string) bool {
 		return true
 	case "auto_block", "auto_block_withheld_customer", "auto_response", "auto_response_paused", "challenge_route",
 		"reputation_quota_exhausted", "threat_feed_stale", "shared_senders_stale",
-		"wp_core_unverified", "wp_plugin_inventory_unverified":
+		"wp_core_unverified", "wp_plugin_inventory_unverified", "site_dropped":
 		// CSM output must not re-enter the incident response path. In
 		// particular, response findings may gain attacker attribution later.
 		return true

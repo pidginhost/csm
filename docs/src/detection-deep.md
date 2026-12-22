@@ -853,6 +853,7 @@ CSM never quarantines these files on its own. Review each one first.
 | `open_basedir` | open_basedir restriction validation |
 | `php_config_changes` | Security-weakening `.user.ini` and `php.ini` files under account web roots |
 | `java_runtime_exposure` | Running Java runtimes exposed to a known JVM vulnerability. See [Java runtimes](#java-runtimes). |
+| `site_dropped` | Sites that CSM found in the web server configuration before and no longer finds. Only on hosts without a panel. See [Sites no longer found](#sites-no-longer-found). |
 
 ### System packages
 
@@ -1005,6 +1006,7 @@ Unresolved document-root aliases retain prior findings and cached plugin invento
 | `yara_deep` | The scheduled YARA sweep and its JavaScript and PHP passes walk the same web roots. |
 | `perf_wp_myisam` | It uses shared WordPress discovery in the deep tier, including account home layouts when no panel map is available. |
 | `java_runtime_exposure` | It reads running processes and Java runtime files. Containers and CageFS are included. |
+| `site_dropped` | It runs only on hosts without a panel. See [Sites no longer found](#sites-no-longer-found). |
 
 <a id="generic-web-roots-on-plain-linux"></a>
 
@@ -1053,6 +1055,36 @@ Both checks treat special files, kernel interfaces such as `/proc` and autofs en
 Real-time monitoring covers these sites too. The file monitor reads them when CSM starts. Restart CSM after adding or moving a site so the monitor covers it. Scheduled scans pick up the change on their next run.
 
 Discovery does not change automatic responses. Automatic file actions in these sites need CSM write access to them, as [Custom account roots](custom-account-roots.md) describes. You can also act on files there by hand, with the exceptions in [Sites without an entry](custom-account-roots.md#sites-without-an-entry). The other account and CMS scans still use the account home layout. Hosts with cPanel, Plesk or DirectAdmin are not affected.
+
+### Sites no longer found
+
+On a host without a panel, each deep scan compares the sites it found with those of earlier scans. `site_dropped` is a warning for each site that is gone, because scans no longer cover it. The first scan only records the sites.
+
+| The warning says | What to do |
+|------------------|------------|
+| The configuration still names the site, but CSM cannot use it | Follow the fix in the warning. `csm doctor` shows the same one |
+| CSM found no declaration, but could not read everything | Fix the named problem first. The site may still be served |
+| No declaration leads to the directory any more | If the site is still in use, restore its configuration or list the directory in `account_roots` |
+| The service of a web server is stopped, or its configuration cannot be read | Start the service or fix the configuration. One warning covers all sites of that server |
+| Sites owned by one account, or sites of one server, are no longer scanned | More than 10 sites went for this reason. The warning counts them and lists the first ones |
+
+If the change is intended, dismiss the warning. It returns only if CSM finds the site again and then loses it. A dismissed warning for several sites covers the sites it counted, not those that go later. A suppression rule for the path stays in force, so it hides later warnings for that site too.
+
+The warning clears when a deep scan finds the site again. A scan that could not finish looking for sites changes nothing.
+
+There is no warning in these cases:
+
+- The site is listed in `account_roots`, or lies inside a directory that is still scanned.
+- A configured link, such as a release link, now leads to another directory.
+- A web server crashed. CSM still reads its configuration.
+
+| Limit | Effect |
+|-------|--------|
+| Real-time monitoring | It keeps watching the sites found when CSM started, including a dropped one, until CSM restarts |
+| A warning that covers several sites | When more sites join it, the count changes without a new alert |
+| A site that comes and goes | Alert email is sent again only after a day without the warning |
+| 5000 stored sites | CSM logs a line and does not remember further sites |
+| `csm baseline` | It clears the stored sites. The next deep scan records the sites again without a warning |
 
 ## Alert delivery
 
