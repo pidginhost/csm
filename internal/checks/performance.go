@@ -1339,17 +1339,22 @@ func parseMemoryLimit(s string) int {
 	return v * mult
 }
 
-// readWPPerformanceFile reads a settings file. On plain hosts readHead decides
-// whether links count: readLinkedFileHead follows them, because sites share
-// settings that way, and readRegularFileHead does not.
-// Plain hosts can serve tenant-controlled files without any explicit
-// account_roots, so there only a regular file of bounded size is read. Panel
-// scans keep their existing configuration semantics.
-func readWPPerformanceFile(path string, readHead func(string, int64) ([]byte, bool, error)) ([]byte, error) {
+// Sites can share settings through links. WP-Cron passes the listed file
+// because it only considers directly installed configurations.
+func readWPPerformanceFile(path string, listed os.FileInfo) ([]byte, error) {
 	if platform.Detect().Panel != platform.PanelNone {
 		return osFS.ReadFile(path)
 	}
-	data, truncated, err := readHead(path, maxCMSConfigBytes)
+	var data []byte
+	var truncated bool
+	var err error
+	if listed == nil {
+		data, truncated, err = readLinkedFileHead(path, maxCMSConfigBytes)
+	} else {
+		data, truncated, err = openedFileHead(path, maxCMSConfigBytes, func(realOS) (*os.File, error) {
+			return openListedSiteSettings(path, listed)
+		})
+	}
 	if truncated {
 		return nil, errCMSConfigTooLarge
 	}
@@ -1400,7 +1405,7 @@ func scanWPConfigs(ctx context.Context, scanRoot, dir, account string, cfg *conf
 		}
 
 		// --- WP_MEMORY_LIMIT ---
-		wpData, readErr := readWPPerformanceFile(fullPath, readLinkedFileHead)
+		wpData, readErr := readWPPerformanceFile(fullPath, nil)
 		if readErr != nil {
 			complete = false
 		}
@@ -1427,7 +1432,7 @@ func scanWPConfigs(ctx context.Context, scanRoot, dir, account string, cfg *conf
 		wpDir := filepath.Dir(fullPath)
 		for _, cfgFile := range []string{".htaccess", "php.ini", ".user.ini"} {
 			cfgPath := filepath.Join(wpDir, cfgFile)
-			data, readErr2 := readWPPerformanceFile(cfgPath, readLinkedFileHead)
+			data, readErr2 := readWPPerformanceFile(cfgPath, nil)
 			if readErr2 != nil {
 				if !os.IsNotExist(readErr2) || slices.ContainsFunc(entries, func(e os.DirEntry) bool { return e.Name() == cfgFile }) {
 					complete = false
@@ -1565,14 +1570,22 @@ func recordCompletedWebRoots(ctx context.Context, owner string, roots []docrootS
 		// child may have belonged to its parent on the previous pass.
 		unfinished = append(unfinished, refusedWebScanSites(ctx)...)
 	}
+	// A refused child may be known only by its canonical path, while
+	// findings for the enclosing root use its configured link.
+	aliases := make(map[string]string)
 	for _, root := range roots {
 		if !done[root.path] {
 			unfinished = append(unfinished, root.path)
+		} else if root.canonical != "" && root.canonical != root.path {
+			aliases[root.canonical] = root.path
 		}
 	}
 	for _, path := range unfinished {
 		for dir := filepath.Clean(path); ; dir = filepath.Dir(dir) {
 			delete(scopes, webRootCoverageScope(dir))
+			if alias := aliases[dir]; alias != "" {
+				delete(scopes, webRootCoverageScope(alias))
+			}
 			if filepath.Dir(dir) == dir {
 				break
 			}
@@ -1867,10 +1880,13 @@ func scanWPCronCandidates(
 			continue
 		}
 		if !info.Mode().IsRegular() {
+			if platform.Detect().Panel == platform.PanelNone {
+				complete = false
+			}
 			continue
 		}
 
-		data, readErr := readWPPerformanceFile(fullPath, readRegularFileHead)
+		data, readErr := readWPPerformanceFile(fullPath, info)
 		if readErr != nil {
 			complete = complete && removedOnPanel(readErr)
 			continue

@@ -1024,11 +1024,17 @@ Some problems leave the result incomplete:
 - a site directory is refused or unreadable
 - LiteSpeed is the host's web server
 
-Scans still visit the sites CSM could resolve. They keep findings and baselines for sites they could not read. While the result is incomplete, a program alert clears only after a successful process check for the site containing the executable. This also applies to deleted executables and alerts from real-time monitoring. A complete process check clears every program alert it does not confirm, including those of removed sites.
+Scans still visit the sites CSM could resolve. They keep findings and baselines for sites they could not read.
 
-WordPress performance findings from 4.21.0 and earlier do not name their site. They clear once the check finishes reading any site. A site that still has the problem is reported again when its scan succeeds.
+A complete process check clears every document-root program alert it does not confirm, including alerts for removed sites. During an incomplete check, an alert clears only if CSM finished checking the site that contained the executable. This also applies to deleted executables and alerts from real-time monitoring.
 
-The WordPress settings check follows links to regular files, on network mounts too. It never reads kernel interfaces such as `/proc`; a site that links to one counts as unread. The WP-Cron check skips a linked `wp-config.php`.
+If CSM cannot check a nested site, it keeps WordPress performance findings for the enclosing site too. Earlier scans may have attributed the problem to the enclosing site.
+
+WordPress performance findings from 4.21.0 and earlier do not name their site. They clear after a complete check or when a partial check can clear findings for at least one site. CSM reports any remaining problem when it can check the affected site again.
+
+The WordPress settings check follows links to regular files, including files on network mounts. The WP-Cron check skips a linked `wp-config.php` and can still finish checking the site.
+
+Both checks treat special files, kernel interfaces such as `/proc` and autofs entries as unread. WP-Cron also treats the site as unread if the opened configuration differs from the file it checked.
 
 Real-time monitoring covers these sites too. The file monitor reads them when CSM starts. Restart CSM after adding or moving a site so the monitor covers it. Scheduled scans pick up the change on their next run.
 

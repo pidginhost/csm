@@ -201,7 +201,25 @@ func readRegularFileHead(path string, limit int64) (data []byte, truncated bool,
 // readLinkedFileHead is readRegularFileHead for a file sites may link to. It
 // follows the link, but only to a regular file outside kernel filesystems.
 func readLinkedFileHead(path string, limit int64) (data []byte, truncated bool, err error) {
-	return openedFileHead(path, limit, func(realOS) (*os.File, error) { return openSiteSettings(path) })
+	return openedFileHead(path, limit, func(realOS) (*os.File, error) { return openSiteSettings(path, 0) })
+}
+
+// A cron finding can lead to an edit. Read only the regular file that
+// the scan listed, even if a tenant replaces it before the open.
+func openListedSiteSettings(path string, listed os.FileInfo) (*os.File, error) {
+	file, err := openSiteSettings(path, unix.O_NOFOLLOW)
+	if err != nil {
+		return nil, err
+	}
+	opened, err := file.Stat()
+	if err == nil && !sameFileSnapshot(listed, opened) {
+		err = errFileChanged
+	}
+	if err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	return file, nil
 }
 
 func openedFileHead(path string, limit int64, open func(realOS) (*os.File, error)) (data []byte, truncated bool, err error) {

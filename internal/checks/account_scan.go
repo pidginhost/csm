@@ -717,7 +717,21 @@ func refusedWebScanSites(ctx context.Context) []string {
 	if !ok {
 		return nil
 	}
-	return sites.snapshot.refused
+	// A failed glob can name a directory below a configured link.
+	// Keep the spelling used by the walk and the one /proc reports.
+	// Resolve only from this run's snapshot, never through a new link.
+	refused := slices.Clip(sites.snapshot.refused)
+	for _, path := range sites.snapshot.refused {
+		for dir := path; dir != "/"; dir = filepath.Dir(dir) {
+			if root := sites.byName[dir]; root != nil {
+				if root.Path != dir {
+					refused = append(refused, filepath.Join(root.Path, strings.TrimPrefix(path, dir)))
+				}
+				break
+			}
+		}
+	}
+	return refused
 }
 
 // A nested root that changed after discovery drops out of the scan

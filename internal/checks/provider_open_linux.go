@@ -13,7 +13,7 @@ import (
 // checked. The second open is a blocking one on purpose: O_NONBLOCK would
 // fail on a leased file and let an account keep it out of every scan.
 func openReadable(name string) (*os.File, error) {
-	return openPinned(name, 0, func(_ int, kind uint32) error {
+	return openPinned(name, 0, 0, func(_ int, kind uint32) error {
 		if kind != unix.S_IFREG && kind != unix.S_IFDIR {
 			return errNonRegularFile
 		}
@@ -26,8 +26,8 @@ func openReadable(name string) (*os.File, error) {
 // files there are regular too, but reading one can wait forever or consume
 // the kernel log. A refused read leaves the site incomplete, so the readable
 // open does not wait on a lease.
-func openSiteSettings(name string) (*os.File, error) {
-	return openPinned(name, unix.O_NONBLOCK, func(fd int, kind uint32) error {
+func openSiteSettings(name string, lookupFlags int) (*os.File, error) {
+	return openPinned(name, lookupFlags, unix.O_NONBLOCK, func(fd int, kind uint32) error {
 		if kind != unix.S_IFREG {
 			return errNonRegularFile
 		}
@@ -35,7 +35,7 @@ func openSiteSettings(name string) (*os.File, error) {
 		if err := unix.Fstatfs(fd, &fs); err != nil {
 			return err
 		}
-		if kernelFilesystem(fs.Type) {
+		if kernelFilesystem(int64(fs.Type)) {
 			return errNonRegularFile
 		}
 		return nil
@@ -46,15 +46,21 @@ func openSiteSettings(name string) (*os.File, error) {
 const (
 	configfsMagic  = 0x62656570
 	rpcPipefsMagic = 0x67596969
+	nfsdMagic      = 0x6e667364
+	mqueueMagic    = 0x19800202
+	fusectlMagic   = 0x65735543
 )
 
 // kernelFilesystem reports a filesystem whose files are kernel interfaces,
 // or an automount point. Network and userspace filesystems can hold sites.
 func kernelFilesystem(magic int64) bool {
-	switch magic {
+	// Linux statfs reports a signed long, which can sign-extend a 32-bit magic.
+	switch magic & 0xffffffff {
 	case unix.PROC_SUPER_MAGIC, unix.SYSFS_MAGIC, unix.TRACEFS_MAGIC, unix.DEBUGFS_MAGIC, unix.SECURITYFS_MAGIC,
 		unix.CGROUP_SUPER_MAGIC, unix.CGROUP2_SUPER_MAGIC, unix.BPF_FS_MAGIC, unix.EFIVARFS_MAGIC, unix.PSTOREFS_MAGIC,
-		unix.AUTOFS_SUPER_MAGIC, configfsMagic, rpcPipefsMagic:
+		unix.SELINUX_MAGIC, unix.SMACK_MAGIC, unix.AAFS_MAGIC, unix.BINFMTFS_MAGIC, unix.RDTGROUP_SUPER_MAGIC,
+		unix.NSFS_MAGIC, unix.XENFS_SUPER_MAGIC, unix.BINDERFS_SUPER_MAGIC, unix.AUTOFS_SUPER_MAGIC,
+		configfsMagic, rpcPipefsMagic, nfsdMagic, mqueueMagic, fusectlMagic:
 		return true
 	}
 	return false
@@ -62,8 +68,8 @@ func kernelFilesystem(magic int64) bool {
 
 // openPinned opens name for reading once judge accepts the object an O_PATH
 // descriptor pins. The readable open goes through that descriptor.
-func openPinned(name string, flags int, judge func(fd int, kind uint32) error) (*os.File, error) {
-	probe, err := openRetry(name, unix.O_PATH|unix.O_CLOEXEC)
+func openPinned(name string, lookupFlags, readFlags int, judge func(fd int, kind uint32) error) (*os.File, error) {
+	probe, err := openRetry(name, unix.O_PATH|unix.O_CLOEXEC|lookupFlags)
 	if err != nil {
 		return nil, &os.PathError{Op: "open", Path: name, Err: err}
 	}
@@ -75,7 +81,7 @@ func openPinned(name string, flags int, judge func(fd int, kind uint32) error) (
 	if err = judge(probe, st.Mode&unix.S_IFMT); err != nil {
 		return nil, &os.PathError{Op: "open", Path: name, Err: err}
 	}
-	fd, err := openRetry(fmt.Sprintf("/proc/self/fd/%d", probe), unix.O_RDONLY|unix.O_CLOEXEC|flags)
+	fd, err := openRetry(fmt.Sprintf("/proc/self/fd/%d", probe), unix.O_RDONLY|unix.O_CLOEXEC|readFlags)
 	if err != nil {
 		return nil, &os.PathError{Op: "open", Path: name, Err: err}
 	}

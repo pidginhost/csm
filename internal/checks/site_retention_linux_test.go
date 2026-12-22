@@ -22,6 +22,7 @@ func TestSiteProgramsRequirePositiveCoverage(t *testing.T) {
 		{"escaped nested name", "var/www/a/b\u202e", ""},
 		{"refused linked target", "var/www/a/real", ""},
 		{"unread glob", "var/www/a/sites/x", ""},
+		{"unread glob through alias", "var/www/a/sites/x", "var/www/a"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newPlainSiteHost(t)
@@ -40,6 +41,12 @@ func TestSiteProgramsRequirePositiveCoverage(t *testing.T) {
 				h.link(t, dir, "srv/link")
 				h.own(uidBob, "srv/link")
 				h.conf(t, "etc/nginx/c.conf", "server {\n root @/srv/link;\n}\n")
+			case "unread glob through alias":
+				h.modelConfiguredPaths(t, nil)
+				alias := h.link(t, h.p("var/www/a"), "srv/link")
+				sites := filepath.Join(alias, "sites")
+				h.cfg.AccountRoots = []string{alias, filepath.Join(sites, "*")}
+				withMockOS(t, unreadableDirOS{OS: osFS, dir: sites})
 			case "unread glob":
 				h.cfg.AccountRoots = []string{h.p("var/www/a/sites/*")}
 				withMockOS(t, unreadableDirOS{OS: osFS, dir: filepath.Dir(dir)})
@@ -100,7 +107,10 @@ func TestSiteSettingsFilesystems(t *testing.T) {
 	for name, magic := range map[string]int64{
 		"autofs": 0x187, "proc": 0x9fa0, "sysfs": 0x62656572, "efivarfs": 0xde5e81e4, "debugfs": 0x64626720, "tracefs": 0x74726163,
 		"securityfs": 0x73636673, "cgroup": 0x27e0eb, "cgroup2": 0x63677270, "bpf": 0xcafe4a11, "configfs": 0x62656570,
-		"pstore": 0x6165676c, "rpc_pipefs": 0x67596969,
+		"pstore": 0x6165676c, "rpc_pipefs": 0x67596969, "bpf on 32-bit Linux": 0xcafe4a11 - 1<<32,
+		"selinuxfs": 0xf97cff8c, "smackfs": 0x43415d53, "apparmorfs": 0x5a3c69f0, "binfmt_misc": 0x42494e4d,
+		"resctrl": 0x7655821, "nfsd": 0x6e667364, "mqueue": 0x19800202, "fusectl": 0x65735543,
+		"nsfs": 0x6e736673, "xenfs": 0xabba1974, "binderfs": 0x6c6f6f70,
 	} {
 		if !kernelFilesystem(magic) {
 			t.Errorf("accepted %s", name)
@@ -109,7 +119,7 @@ func TestSiteSettingsFilesystems(t *testing.T) {
 	// virtiofs reports the fuse number, GlusterFS and sshfs mount through fuse.
 	for name, magic := range map[string]int64{
 		"ext4": 0xef53, "xfs": 0x58465342, "btrfs": 0x9123683e, "tmpfs": 0x1021994, "overlay": 0x794c7630, "zfs": 0x2fc12fc1,
-		"nfs": 0x6969, "ceph": 0xc36400, "fuse": 0x65735546, "9p": 0x1021997, "cifs": 0xff534d42,
+		"nfs": 0x6969, "ceph": 0xc36400, "fuse": 0x65735546, "9p": 0x1021997, "cifs": 0xff534d42, "unknown": 0x12345678,
 	} {
 		if kernelFilesystem(magic) {
 			t.Errorf("refused %s", name)
@@ -131,7 +141,7 @@ func TestSiteSettingLinkWalk(t *testing.T) {
 		}
 	}
 	for _, name := range []string{"settings", "loop", "slash"} {
-		f, err := openSiteSettings(filepath.Join(dir, name))
+		f, err := openSiteSettings(filepath.Join(dir, name), 0)
 		if err != nil {
 			if name == "settings" {
 				t.Fatal(err)
@@ -173,6 +183,46 @@ func TestSiteCronUnreadConfigKeepsFinding(t *testing.T) {
 	}
 }
 
+func TestSiteCronSpecialConfigKeepsOnlyUnreadSite(t *testing.T) {
+	h := newPlainSiteHost(t)
+	path := h.wordpress(t, "var/www/a/b", "b_wp", "")
+	h.wordpress(t, "var/www/c", "c_wp", "")
+	st := errorLogTestStore(t)
+	checks := []namedCheck{{"perf_wp_cron", CheckWPCron}}
+	h.cycle(t, st, checks)
+	if got := st.LatestFindings(); len(got) != 2 {
+		t.Fatalf("want two initial cron findings, got %d", len(got))
+	}
+	h.wordpress(t, "var/www/c", "c_wp", "define( 'DISABLE_WP_CRON', true );\n")
+	if err := os.Rename(path, path+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Mkfifo(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	purged := h.cycle(t, st, checks)
+	if got := st.LatestFindings(); purged["perf_wp_cron"] || len(got) != 1 || !strings.Contains(got[0].Details, path) {
+		t.Fatalf("complete=%t, want only unread site, got %+v", purged["perf_wp_cron"], got)
+	}
+}
+
+func TestSiteRefusedNestedRootKeepsAliasedParentScope(t *testing.T) {
+	h := newPlainSiteHost(t)
+	h.modelConfiguredPaths(t, nil)
+	alias := h.link(t, h.p("var/www/a"), "srv/link")
+	h.cfg.AccountRoots = []string{alias}
+	h.fail[h.p("var/www/a/b")] = os.ErrPermission
+	st := errorLogTestStore(t)
+	st.SetLatestFindings([]alert.Finding{
+		{Check: "perf_wp_config", Message: "prior nested install", CoverageScope: webRootCoverageScope(alias)},
+		{Check: "perf_wp_config", Message: "resolved", CoverageScope: webRootCoverageScope(h.p("var/www/c"))},
+	})
+	h.cycle(t, st, []namedCheck{{"perf_wp_config", CheckWPConfig}})
+	if got := st.LatestFindings(); len(got) != 1 || got[0].Message != "prior nested install" {
+		t.Fatalf("want only prior nested install, got %+v", got)
+	}
+}
+
 func TestSiteRefusedNestedRootKeepsParentScope(t *testing.T) {
 	h := newPlainSiteHost(t)
 	h.fail[h.p("var/www/a/b")] = os.ErrPermission
@@ -210,14 +260,37 @@ func TestSiteCronSkipsSharedConfig(t *testing.T) {
 func TestSiteCronRejectsReplacedConfig(t *testing.T) {
 	h := newPlainSiteHost(t)
 	path := h.wordpress(t, "var/www/c", "c_wp", "")
+	listed, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Rename(path, path+".saved"); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(path+".saved", path); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readWPPerformanceFile(path, readRegularFileHead); err == nil {
+	if _, err := readWPPerformanceFile(path, listed); err == nil {
 		t.Fatal("replacement link authorized a cron edit")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	h.wordpress(t, "var/www/c", "c_wp", "")
+	if _, err := readWPPerformanceFile(path, listed); !errors.Is(err, errFileChanged) {
+		t.Fatalf("replacement regular file: got %v, want changed file", err)
+	}
+}
+
+func TestSiteCronRejectsKernelFile(t *testing.T) {
+	newPlainSiteHost(t)
+	const path = "/proc/self/status"
+	listed, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readWPPerformanceFile(path, listed); !errors.Is(err, errNonRegularFile) {
+		t.Fatalf("kernel settings file: got %v, want refusal", err)
 	}
 }
 
