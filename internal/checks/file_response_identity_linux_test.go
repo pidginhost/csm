@@ -128,7 +128,7 @@ func TestAutomaticCleanSourceRefusals(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if result := cleanInfectedFileIdentified(f.FilePath, info); !result.Refused || result.Cleaned {
+			if result := cleanInfectedFileIdentified(f.FilePath, info, nil); !result.Refused || result.Cleaned {
 				t.Errorf("PHP source refusal reported as failure: %+v", result)
 			}
 			if result := cleanHtaccessFileIdentified(f.FilePath, info); !result.Refused || result.Success {

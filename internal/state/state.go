@@ -1052,12 +1052,21 @@ func (s *Store) SetLatestFindings(findings []alert.Finding) {
 
 	// Merge new findings (update existing, add new)
 	for _, f := range findings {
+		keepSite(&f, existing[f.Key()])
 		existing[f.Key()] = f // newer overwrites older
 	}
 
 	s.latestFindings = orderAndCapLatest(existing)
 	s.latestScanTime = time.Now()
 	s.persistLatestLocked()
+}
+
+// keepSite lets a report that does not know the site of its file keep the one
+// an earlier report of the same file named.
+func keepSite(f *alert.Finding, earlier alert.Finding) {
+	if f.Site == nil && f.FilePath == earlier.FilePath {
+		f.Site = earlier.Site
+	}
 }
 
 // PurgeAndMergeFindings atomically removes findings matching the given check
@@ -1167,6 +1176,7 @@ func purgeAndMergeLatestWithCoverage(current []alert.Finding, purgeChecks []stri
 	// again in this merge must inherit its pre-purge observation. This history
 	// lasts only for this merge; resolved keys leave no tombstone behind.
 	observations := make(map[string]time.Time, len(current)+len(findings))
+	bound := make(map[string]alert.Finding)
 	preserveAliases := normalizedPreservePathAliases(preservePathsByCheck)
 	preservationActive := preservePathsByCheck != nil
 	mismatchedCarryKeys := make(map[string]struct{})
@@ -1191,6 +1201,9 @@ func purgeAndMergeLatestWithCoverage(current []alert.Finding, purgeChecks []stri
 	for _, f := range current {
 		key := f.Key()
 		observations[key] = earliestObservation(alert.Finding{}, f)
+		if f.Site != nil {
+			bound[key] = f
+		}
 		// A finding this package demoted is waiting on the re-verifier, which
 		// reads the file, not on a scan that merely did not raise it again.
 		// Purging it here would discard the demotion state and let the same
@@ -1229,6 +1242,10 @@ func purgeAndMergeLatestWithCoverage(current []alert.Finding, purgeChecks []stri
 		f.ScanCarryForward = false
 		f.FirstSeen = earliestObservation(alert.Finding{FirstSeen: observations[key]}, f)
 		observations[key] = f.FirstSeen
+		keepSite(&f, bound[key])
+		if f.Site != nil {
+			bound[key] = f
+		}
 		existing[key] = f
 		if pathMatchesPreservedAliases(f.FilePath, preserveAliases[f.Check]) {
 			protectedKeys[key] = struct{}{}

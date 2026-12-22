@@ -19,6 +19,7 @@ import (
 	"unicode"
 
 	"github.com/pidginhost/csm/internal/actionlog"
+	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/safepath"
 )
 
@@ -83,10 +84,12 @@ var cleanMaxFileSize int64 = 8 << 20
 // 3. Append injection - remove malicious code after closing ?> or end of PSR-12 file
 // 4. Inline eval injection - remove eval(base64_decode(...)) single-line injections
 func CleanInfectedFile(path string) CleanResult {
-	return cleanInfectedFileIdentified(path, nil)
+	return cleanInfectedFileIdentified(path, nil, nil)
 }
 
-func cleanInfectedFileIdentified(path string, expected os.FileInfo) (result CleanResult) {
+// site goes into the backup's record, so a restore can check it. It grants
+// nothing here.
+func cleanInfectedFileIdentified(path string, expected os.FileInfo, site *alert.SiteBinding) (result CleanResult) {
 	result = CleanResult{Path: path}
 	audit := newCleanAction(path)
 	defer func() { audit.finish(result.Error) }()
@@ -123,6 +126,7 @@ func cleanInfectedFileIdentified(path string, expected os.FileInfo) (result Clea
 	// Metadata sidecar derived from the same fd we read, so a directory
 	// race after open cannot change the metadata we record.
 	meta := quarantineMetadata(path, target.Info, "Pre-clean backup (surgical cleaning)")
+	meta.Site = site
 	if err := storeQuarantineBackup(backupPath, data, meta, 0600); err != nil {
 		result.Error = fmt.Sprintf("cannot create durable backup: %v", err)
 		return result

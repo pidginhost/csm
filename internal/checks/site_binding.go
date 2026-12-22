@@ -32,17 +32,40 @@ func bindFindingSites(ctx context.Context, findings []alert.Finding) {
 	covered := effectiveFixRoots(fixQuarantineAllowedRoots)
 	sites := run.snap.forActions()
 	for i := range findings {
-		f := &findings[i]
-		// A finding carried over from an earlier scan keeps what that scan saw.
-		if f.Site != nil || !filepath.IsAbs(f.FilePath) {
-			continue
+		if root, ok := sites.siteToBind(&findings[i], covered); ok {
+			findings[i].Site = siteBinding(root)
 		}
-		root, found := sites.Deepest(f.FilePath)
-		if !found || root.Path == filepath.Clean(f.FilePath) || !serverDeclaredSite(root) {
-			continue
-		}
-		if _, err := sanitizeFixPath(f.FilePath, covered); err != nil {
-			f.Site = siteBinding(root)
-		}
+	}
+}
+
+func (s SiteRoots) siteToBind(f *alert.Finding, covered []string) (SiteRoot, bool) {
+	// A finding carried over from an earlier scan keeps what that scan saw.
+	if f.Site != nil || !filepath.IsAbs(f.FilePath) {
+		return SiteRoot{}, false
+	}
+	root, found := s.Deepest(f.FilePath)
+	if !found || root.Path == filepath.Clean(f.FilePath) || !serverDeclaredSite(root) {
+		return SiteRoot{}, false
+	}
+	_, err := sanitizeFixPath(f.FilePath, covered)
+	return root, err != nil
+}
+
+// BindFinding does the same for a finding of the real-time monitor, from the
+// sites it watches. They were found when the monitor started, so a directory
+// replaced since then gets no binding, and an operator's action selects the
+// site itself.
+func (r MonitorRoots) BindFinding(f *alert.Finding) {
+	root, ok := r.bindable.siteToBind(f, effectiveFixRoots(fixQuarantineAllowedRoots))
+	if !ok {
+		return
+	}
+	dir, info, err := openConfiguredSite(root.Path)
+	if err != nil {
+		return
+	}
+	_ = dir.Close()
+	if siteDirectoryMatches(root, info) {
+		f.Site = siteBinding(root)
 	}
 }

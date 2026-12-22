@@ -289,7 +289,7 @@ func AutoQuarantineFiles(cfg *config.Config, findings []alert.Finding) []alert.F
 			// and any backup for review; it must not escalate to removing the file.
 			var wholeFile CleanResult
 			if clean {
-				result := cleanInfectedFileIdentified(path, info)
+				result := cleanInfectedFileIdentified(path, info, f.Site)
 				// Malware that is the whole file is quarantined below: a
 				// clean would leave an empty stub in its place.
 				if !result.WholeFile {
@@ -906,6 +906,7 @@ func quarantineInlineTargetFD(f alert.Finding, path string, info os.FileInfo, so
 	}
 	meta := quarantineMetadata(path, info, reason)
 	meta.FindingID = alert.FindingID(f)
+	meta.Site = f.Site
 	if err := move(path, qPath, info, meta); err != nil {
 		if warning, completed := completedQuarantineWarning(err); completed {
 			csmlog.Warn("inline quarantine completed with warning", "warning", warning)

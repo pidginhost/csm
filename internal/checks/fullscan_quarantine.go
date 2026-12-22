@@ -57,7 +57,7 @@ func (s SiteTarget) QuarantineFindingFile(f alert.Finding) (RemediationResult, b
 	}
 	var clean CleanResult
 	if ShouldCleanInsteadOfQuarantine(f.FilePath) {
-		clean = cleanInfectedFileIdentified(f.FilePath, info)
+		clean = cleanInfectedFileIdentified(f.FilePath, info, f.Site)
 		switch {
 		case clean.WholeFile:
 			// A clean would leave a stub. Quarantine the whole file below.

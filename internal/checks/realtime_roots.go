@@ -83,6 +83,8 @@ type MonitorRoots struct {
 	Dropper          *DocrootIndex
 	LegacyPublicHTML bool
 	Sites            map[string]SiteRoot
+	// bindable holds the sites BindFinding may name.
+	bindable SiteRoots
 }
 
 func CaptureMonitorRoots(cfg *config.Config) MonitorRoots {
@@ -93,6 +95,7 @@ func CaptureMonitorRoots(cfg *config.Config) MonitorRoots {
 	// hosts have always been monitored by. It never replaces it.
 	roots.LegacyPublicHTML = sites != nil && (cfg == nil || len(cfg.AccountRoots) == 0)
 	if sites != nil {
+		roots.bindable = sites.forActions()
 		roots.Sites = make(map[string]SiteRoot, len(sites.Roots))
 		for _, site := range sites.Roots {
 			roots.Sites[site.Path] = site

@@ -324,6 +324,9 @@ type FileMonitor struct {
 	kernelQueueHealth *queuehealth.Tracker
 	kernelQueue       *notificationQueue
 
+	// siteRoots names the site of a finding's file, as evidence only.
+	siteRoots checks.MonitorRoots
+
 	// Publish each completed decision atomically with its lifetime totals.
 	// The minute overflow alert drains droppedEvents independently.
 	eventStatsMu  sync.Mutex
@@ -753,6 +756,7 @@ func newFileMonitorCoreWithRoots(cfg *config.Config, alertCh chan<- alert.Findin
 	checks.SetPackageListing(wpCache.PackageListing)
 	fm.wpPending = newStagedPackageQueue(stagedPackageQueueMax)
 
+	fm.siteRoots = roots
 	fm.dropperDocroots.Store(roots.Dropper)
 	fm.initDropperDetector(cfg)
 
@@ -3192,6 +3196,7 @@ func (fm *FileMonitor) scanSignatures(data []byte, contentSize int64, path, ext,
 				// Capture provenance before remediation can remove the source.
 				// A file cooldown must not prevent quarantine.
 				prepare()
+				fm.siteRoots.BindFinding(&finding)
 				qPath, quarantined, paused = checks.InlineQuarantineGatedIdentified(fm.currentCfg(), &finding, path, data, scanned)
 				fm.sendFileFinding(finding)
 			} else {
@@ -3298,6 +3303,7 @@ func (fm *FileMonitor) sendAlert(severity alert.Severity, check, message, detail
 }
 
 func (fm *FileMonitor) enqueueFinding(finding alert.Finding) bool {
+	fm.siteRoots.BindFinding(&finding)
 	if !alert.TryEnqueue(fm.alertCh, finding) {
 		atomic.AddInt64(&fm.droppedAlerts, 1)
 		return false
@@ -3341,6 +3347,7 @@ func (fm *FileMonitor) sendConfirmedPHPFinding(fd int, data []byte, scanned os.F
 	fm.withAlertCooldown(check, time.Now(), func() {
 		finding.Timestamp = time.Now()
 		checks.StampContentFingerprint(&finding)
+		fm.siteRoots.BindFinding(&finding)
 		if scanned != nil {
 			qPath, quarantined, paused = inlineQuarantineConfirmedPHP(
 				fm.currentCfg(), &finding, filePath, data, scanned, fd,

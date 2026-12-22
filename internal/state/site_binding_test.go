@@ -145,3 +145,61 @@ func TestSiteBindingIsNotIdentity(t *testing.T) {
 		}
 	}
 }
+
+// Not every report knows the site. One that does not must leave the site the
+// row already has, or the operator's fix of it stops asking for that site.
+func TestUnboundReportKeepsTheBinding(t *testing.T) {
+	bound := siteBoundFinding()
+	unbound := bound
+	unbound.Site = nil
+	unbound.Timestamp = bound.Timestamp.Add(time.Hour)
+	moved := bound
+	moved.Site = &alert.SiteBinding{Root: "/srv/shop", Dev: 1, Ino: 2, UID: 3}
+	elsewhere := unbound
+	elsewhere.FilePath = "/srv/other/x.php"
+	if elsewhere.Key() != bound.Key() {
+		t.Fatal("fixture: the two files must share one key")
+	}
+	for name, merge := range map[string]func(*Store, []alert.Finding){
+		"set":   func(s *Store, f []alert.Finding) { s.SetLatestFindings(f) },
+		"merge": func(s *Store, f []alert.Finding) { s.PurgeAndMergeFindings(nil, f) },
+		"purge": func(s *Store, f []alert.Finding) { s.PurgeAndMergeFindings([]string{"webshell"}, f) },
+	} {
+		for _, tc := range []struct {
+			name    string
+			reports []alert.Finding
+			want    *alert.SiteBinding
+		}{
+			{"unbound", []alert.Finding{unbound}, bound.Site},
+			{"bound to another", []alert.Finding{moved}, moved.Site},
+			{"both in one batch", []alert.Finding{moved, unbound}, moved.Site},
+			{"another file", []alert.Finding{elsewhere}, nil},
+		} {
+			t.Run(name+" "+tc.name, func(t *testing.T) {
+				st, err := Open(t.TempDir())
+				if err != nil {
+					t.Fatal(err)
+				}
+				st.SetLatestFindings([]alert.Finding{bound})
+				merge(st, tc.reports)
+				got := st.LatestFindings()
+				if len(got) != 1 || !reflect.DeepEqual(got[0].Site, tc.want) {
+					t.Fatalf("rows %+v, want one bound to %+v", got, tc.want)
+				}
+				if last := tc.reports[len(tc.reports)-1]; !got[0].Timestamp.Equal(last.Timestamp) {
+					t.Errorf("row kept time %v, want the report's %v", got[0].Timestamp, last.Timestamp)
+				}
+			})
+		}
+	}
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.SetLatestFindings([]alert.Finding{bound})
+	st.PurgeAndMergeFindings([]string{"webshell"}, nil)
+	st.SetLatestFindings([]alert.Finding{unbound})
+	if got := st.LatestFindings(); len(got) != 1 || got[0].Site != nil {
+		t.Errorf("rows %+v, want one without the binding of the resolved row", got)
+	}
+}
