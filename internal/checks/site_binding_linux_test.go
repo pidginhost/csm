@@ -111,6 +111,33 @@ func TestRunBindsOnlyDiscoveredSites(t *testing.T) {
 	}
 }
 
+// Only quarantine may act in the temp trees. The other fixes need the site
+// there, so its files are bound too, and quarantine still takes them without
+// asking for a site.
+func TestRunBindsSitesBelowTempTrees(t *testing.T) {
+	h := newSiteActionHost(t)
+	fixQuarantineAllowedRoots = nil
+	prev := quarantineExtraRoots
+	t.Cleanup(func() { quarantineExtraRoots = prev })
+	quarantineExtraRoots = []string{h.p("var/www")}
+	path := h.plant(t, h.p("var/www/c"), "x.php")
+	findings, _ := runParallel(h.cfg, nil, []namedCheck{reportFindings(true, path)}, "test", true)
+	want := diskBinding(t, h.p("var/www/c"), uidBob)
+	if len(findings) != 1 || !reflect.DeepEqual(findings[0].Site, want) {
+		t.Fatalf("findings %+v, want one bound to %+v", findings, want)
+	}
+	if res := h.operator(findings[0].Site).ApplyFix(context.Background(), "world_writable_php", "", "", path); !res.Success {
+		t.Errorf("permission fix: %+v", res)
+	}
+	stale := *want
+	stale.Ino++
+	h.noDiscovery(t, func() {
+		if res := h.operator(&stale).ApplyFix(context.Background(), "webshell", "", "", path); !res.Success {
+			t.Errorf("quarantine: %+v", res)
+		}
+	})
+}
+
 func TestAutomaticQuarantineRecordsTheBinding(t *testing.T) {
 	h := newPlainSiteHost(t)
 	outsideFixRoots(t)

@@ -14,8 +14,8 @@ func siteBinding(root SiteRoot) *alert.SiteBinding {
 
 // bindFindingSites records which discovered site each finding's file was in.
 // It reads the run's finished discovery and never starts one: without it the
-// operator's action selects the site. Files the existing fix roots cover
-// need no binding.
+// operator's action selects the site. Files every fix may already reach need
+// no binding. A temp tree admits only quarantine, so files there get one.
 func bindFindingSites(ctx context.Context, findings []alert.Finding) {
 	run, ok := ctx.Value(siteRootsRunKey{}).(*siteRootsRun)
 	if !ok {
@@ -29,7 +29,7 @@ func bindFindingSites(ctx context.Context, findings []alert.Finding) {
 	if len(run.snap.Roots) == 0 {
 		return
 	}
-	covered := effectiveFixRoots(fixQuarantineAllowedRoots, quarantineExtraRoots...)
+	covered := effectiveFixRoots(fixQuarantineAllowedRoots)
 	for i := range findings {
 		f := &findings[i]
 		// A finding carried over from an earlier scan keeps what that scan saw.
