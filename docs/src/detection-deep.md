@@ -1024,7 +1024,7 @@ Some problems leave the result incomplete:
 - a site directory is refused or unreadable
 - LiteSpeed is the host's web server
 
-Scans still visit the sites CSM could resolve. They keep findings and baselines for sites they could not read. A program alert clears only after a successful process check for the site containing the executable. This also applies to deleted executables and alerts from real-time monitoring.
+Scans still visit the sites CSM could resolve. They keep findings and baselines for sites they could not read. While the result is incomplete, a program alert clears only after a successful process check for the site containing the executable. This also applies to deleted executables and alerts from real-time monitoring. A complete process check clears every program alert it does not confirm, including those of removed sites.
 
 WordPress performance findings from 4.21.0 and earlier do not name their site. They clear once the check finishes reading any site. A site that still has the problem is reported again when its scan succeeds.
 

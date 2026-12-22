@@ -18,7 +18,6 @@ func TestSiteProgramsRequirePositiveCoverage(t *testing.T) {
 	for _, tc := range []struct {
 		name, path, scope string
 	}{
-		{"outside complete inventory", "srv/other", ""},
 		{"refused nested scope from parent", "var/www/a/b", "var/www/a"},
 		{"escaped nested name", "var/www/a/b\u202e", ""},
 		{"refused linked target", "var/www/a/real", ""},
@@ -47,7 +46,7 @@ func TestSiteProgramsRequirePositiveCoverage(t *testing.T) {
 			}
 			withMockOS(t, procTableOS{OS: osFS})
 			snap := ResolveSiteRoots(context.Background(), h.cfg)
-			if snap.Complete != (tc.name == "outside complete inventory") {
+			if snap.Complete {
 				t.Fatalf("unexpected discovery: %+v", snap)
 			}
 			st := errorLogTestStore(t)
@@ -111,8 +110,8 @@ func TestSiteProgramsEmptyInventory(t *testing.T) {
 	st := errorLogTestStore(t)
 	st.SetLatestFindings([]alert.Finding{{Check: "docroot_binary_exec", Message: "prior", FilePath: h.p("var/www/c/program")}})
 	h.cycle(t, st, []namedCheck{{"suspicious_processes", CheckSuspiciousProcesses}})
-	if !containsFindingCheck(st.LatestFindings(), "docroot_binary_exec") {
-		t.Fatal("empty inventory retired a program")
+	if containsFindingCheck(st.LatestFindings(), "docroot_binary_exec") {
+		t.Fatal("complete inventory without sites kept a program")
 	}
 }
 
@@ -244,6 +243,53 @@ func TestSiteCronRejectsReplacedConfig(t *testing.T) {
 	h.wordpress(t, "var/www/c", "c_wp", "")
 	if _, err := readWPCronConfig(path, info); err == nil {
 		t.Fatal("replacement file authorized a cron edit")
+	}
+}
+
+// A complete run knows every site, so it clears the program finding of one
+// that is gone. A run that missed any site cannot tell gone from unread.
+func TestRemovedSiteProgramFollowsDiscovery(t *testing.T) {
+	const removed = "var/www/c"
+	for _, tc := range []struct {
+		name string
+		gone func(t *testing.T, h *plainSiteHost)
+		kept bool
+	}{
+		{"removed from configuration", func(t *testing.T, h *plainSiteHost) {}, false},
+		{"directory deleted too", func(t *testing.T, h *plainSiteHost) {
+			if err := os.RemoveAll(h.p(removed)); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+		{"directory deleted, still declared", func(t *testing.T, h *plainSiteHost) {
+			h.conf(t, "etc/nginx/c.conf", plainSiteC)
+			if err := os.RemoveAll(h.p(removed)); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+		{"another site unread", func(t *testing.T, h *plainSiteHost) { h.fail[h.p("var/www/a/b")] = os.ErrPermission }, true},
+	} {
+		for _, scope := range []string{"", "own"} {
+			t.Run(tc.name+"/scope="+scope, func(t *testing.T) {
+				h := newPlainSiteHost(t)
+				withMockOS(t, procTableOS{OS: osFS})
+				prior := alert.Finding{Check: "docroot_binary_exec", Severity: alert.Critical, Message: "prior", FilePath: h.p(removed + "/program (deleted)")}
+				if scope != "" {
+					prior.CoverageScope = webRootCoverageScope(h.p(removed))
+				}
+				st := errorLogTestStore(t)
+				st.SetLatestFindings([]alert.Finding{prior})
+				h.conf(t, "etc/nginx/c.conf", "# site removed\n")
+				tc.gone(t, h)
+				if snap := ResolveSiteRoots(context.Background(), h.cfg); snap.Complete == tc.kept {
+					t.Fatalf("unexpected discovery: %+v", snap)
+				}
+				h.cycle(t, st, []namedCheck{{"suspicious_processes", CheckSuspiciousProcesses}})
+				if got := containsFindingCheck(st.LatestFindings(), "docroot_binary_exec"); got != tc.kept {
+					t.Fatalf("finding kept=%t, want %t", got, tc.kept)
+				}
+			})
+		}
 	}
 }
 

@@ -105,7 +105,7 @@ func cloneCoverageGapPaths(pathsByCheck map[string]map[string]bool) map[string]m
 	}
 	out := make(map[string]map[string]bool, len(pathsByCheck))
 	for check, paths := range pathsByCheck {
-		if paths == nil {
+		if len(paths) == 0 {
 			continue
 		}
 		cloned := make(map[string]bool, len(paths))
@@ -515,7 +515,5 @@ func recordCompletedCoverageScopes(ctx context.Context, owner string, scopes map
 func (c *coveragePathCollector) completedScopes(owner string) map[string]bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	// An explicitly empty inventory differs from a check that never
-	// published per-site coverage.
 	return maps.Clone(c.scopesByOwner[owner])
 }
