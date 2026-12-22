@@ -239,6 +239,11 @@ func looksExecutableOrLibrary(path string) (program, inspected bool) {
 	// Shared libraries are commonly mode 0644. A short file cannot be
 	// ELF, but a failed read leaves the file type unknown.
 	magic, _, err := readLinkedFileHead(path, 4)
+	// The reader refuses files the kernel makes up, such as the mount table
+	// behind /etc/mtab. None of them is a library.
+	if errors.Is(err, errNonRegularFile) {
+		return false, true
+	}
 	return string(magic) == "\x7fELF", err == nil
 }
 
