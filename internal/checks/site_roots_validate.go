@@ -436,11 +436,11 @@ func resolveSiteRootPath(c siteRootCandidate) (root SiteRoot, issues []SiteIssue
 	if w.final != nil {
 		finalUID = siteRootUID(w.final)
 		if c.home == nil {
-			name, eligible, ownerErr = siteOwner(finalUID)
+			name, eligible, ownerErr = c.records.owner(finalUID)
 		} else {
 			// A UserDir mapping requires the original registration, even
 			// when the final directory is root-owned and has no account.
-			accounts, err := siteAccounts()
+			accounts, err := c.records.list()
 			if err != nil {
 				return fail(c.home.path, "account enumeration failed: "+err.Error(), remedyApacheAccounts, SiteIssueGap)
 			}
@@ -459,7 +459,7 @@ func resolveSiteRootPath(c siteRootCandidate) (root SiteRoot, issues []SiteIssue
 		}
 		linkEligible, err := eligible, ownerErr
 		if l.uid != finalUID {
-			_, linkEligible, err = siteOwner(l.uid)
+			_, linkEligible, err = c.records.owner(l.uid)
 		}
 		switch {
 		case err != nil:

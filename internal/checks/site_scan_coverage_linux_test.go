@@ -531,3 +531,43 @@ func TestPreUpgradeDocrootProgramNeedsItsOwnSite(t *testing.T) {
 		})
 	}
 }
+
+// Account records are read once per discovery, however many sites it
+// attributes.
+func TestSiteDiscoveryReadsAccountsOnce(t *testing.T) {
+	h := newPlainSiteHost(t)
+	h.modelConfiguredPaths(t, nil)
+	for i := range 20 {
+		dir := fmt.Sprintf("srv/site%d", i)
+		h.dir(t, dir)
+		h.own(uidAlice, dir)
+	}
+	h.cfg.AccountRoots = []string{h.p("srv/*")}
+	h.dir(t, "srv/apache")
+	h.conf(t, "etc/apache2/apache2.conf", "DocumentRoot @/srv/apache\nUserDir public_html\n")
+	h.set(func(i *platform.Info) { i.ApacheState = platform.ServiceActive })
+	siteOwner = nil
+	prev := siteAccounts
+	t.Cleanup(func() { siteAccounts = prev })
+	reads := 0
+	siteAccounts = func() ([]platform.SiteAccount, error) {
+		reads++
+		return []platform.SiteAccount{{Name: "alice", UID: uidAlice, Home: h.p("home/alice")}}, nil
+	}
+	for run := 1; run <= 2; run++ {
+		snap := ResolveSiteRoots(context.Background(), h.cfg)
+		attributed := 0
+		for _, root := range snap.Roots {
+			if root.Account == "alice" {
+				attributed++
+			}
+		}
+		// The 20 configured sites and the nested nginx site of the fixture.
+		if attributed != 21 {
+			t.Fatalf("%d attributed sites: %+v", attributed, snap)
+		}
+		if reads != run {
+			t.Fatalf("%d account reads after %d discoveries", reads, run)
+		}
+	}
+}

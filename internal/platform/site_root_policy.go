@@ -109,23 +109,15 @@ func FirstRegularUID() (uint32, error) {
 	return uidMin, nil
 }
 
-// SiteOwner maps a site directory's owning UID to a regular local account.
-// ok is false with a nil error when no unique eligible account exists: the
-// UID or name is ambiguous, or the account is missing, root, below UID_MIN,
-// invalid or a web service user. A non-nil error means the account
-// records or the UID policy could not be read, an attribution gap. There is
-// no login-shell test: a nologin site user is still an owner.
-func SiteOwner(uid uint32) (name string, ok bool, err error) {
-	accounts, err := SiteAccounts()
-	if err != nil {
-		return "", false, err
-	}
+// SiteOwner maps a site directory's owning UID to one of the accounts
+// SiteAccounts listed. ok is false when no unique eligible account exists.
+func SiteOwner(accounts []SiteAccount, uid uint32) (name string, ok bool) {
 	for _, a := range accounts {
 		if a.UID == uid {
-			return a.Name, true, nil
+			return a.Name, true
 		}
 	}
-	return "", false, nil
+	return "", false
 }
 
 // SiteAccount is a local account eligible to own site content, with its
@@ -136,8 +128,11 @@ type SiteAccount struct {
 	Home string
 }
 
-// SiteAccounts lists, in record order, every account SiteOwner returns for
-// its UID. An error has SiteOwner's meaning.
+// SiteAccounts lists, in record order, every regular local account. It
+// leaves out one whose UID or name is ambiguous, root, one below UID_MIN, an
+// invalid name and web service users. An error means the account records or
+// the UID policy could not be read, an attribution gap. There is no
+// login-shell test: a nologin site user is still an owner.
 func SiteAccounts() ([]SiteAccount, error) {
 	uidMin, err := FirstRegularUID()
 	if err != nil {

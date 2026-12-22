@@ -316,7 +316,7 @@ func TestVariablePathIssuesStayGaps(t *testing.T) {
 				dirs, readIssues := nginxDirectivesFrom(auditWebConfigInput{}, main)
 				_, issues = nginxSiteRoots(dirs, readIssues, "")
 			} else {
-				_, issues = apacheSiteRoots(assembleApacheConfigFrom(auditWebConfigInput{}, main))
+				_, issues = apacheSiteRoots(assembleApacheConfigFrom(auditWebConfigInput{}, main), nil)
 			}
 			i := slices.IndexFunc(issues, func(i SiteIssue) bool { return i.Reason == tc.reason })
 			if i < 0 {
@@ -335,7 +335,7 @@ func TestInheritedVariablePathIsReported(t *testing.T) {
 	if err := os.WriteFile(main, []byte("DocumentRoot ${SITES}\n<VirtualHost *:80>\n</VirtualHost>\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, issues := apacheSiteRoots(assembleApacheConfigFrom(auditWebConfigInput{}, main))
+	_, issues := apacheSiteRoots(assembleApacheConfigFrom(auditWebConfigInput{}, main), nil)
 	if len(issues) != 2 || issues[0].Reason != "variable-dependent path" || issues[1].Reason != "variable-dependent path" || issues[1].Source.Line != 2 {
 		t.Fatalf("issues = %+v, want the main server and virtual host lines, both variable-dependent", issues)
 	}
@@ -403,7 +403,7 @@ func TestSiteVariableWithOtherGap(t *testing.T) {
 				dirs, readIssues := nginxDirectivesFrom(auditWebConfigInput{}, main)
 				roots, issues = nginxSiteRoots(dirs, readIssues, "")
 			} else {
-				roots, issues = apacheSiteRoots(assembleApacheConfigFrom(auditWebConfigInput{}, main))
+				roots, issues = apacheSiteRoots(assembleApacheConfigFrom(auditWebConfigInput{}, main), nil)
 			}
 			wantRoot := !nginx && !strings.HasPrefix(tc.directive, "DocumentRoot ")
 			if wantRoot && (len(roots) != 1 || roots[0].Path != "/srv/a") || !wantRoot && len(roots) != 0 {
@@ -423,7 +423,7 @@ func TestInheritedDocumentRootOtherGap(t *testing.T) {
 	if err := os.WriteFile(main, []byte("DocumentRoot /srv/\x1b${SITE}\n<VirtualHost *:80>\n</VirtualHost>\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, issues := apacheSiteRoots(assembleApacheConfigFrom(auditWebConfigInput{}, main))
+	_, issues := apacheSiteRoots(assembleApacheConfigFrom(auditWebConfigInput{}, main), nil)
 	if len(issues) != 2 {
 		t.Fatalf("want main and inherited failures, got %+v", issues)
 	}

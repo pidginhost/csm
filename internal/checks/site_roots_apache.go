@@ -17,7 +17,29 @@ import (
 )
 
 // siteAccounts lists the local accounts eligible to own sites.
-var siteAccounts = platform.SiteAccounts
+var siteAccounts siteAccountRecords = platform.SiteAccounts
+
+// siteAccountRecords supplies the local accounts of one discovery.
+type siteAccountRecords func() ([]platform.SiteAccount, error)
+
+func (r siteAccountRecords) list() ([]platform.SiteAccount, error) {
+	if r == nil {
+		return siteAccounts()
+	}
+	return r()
+}
+
+func (r siteAccountRecords) owner(uid uint32) (name string, ok bool, err error) {
+	if siteOwner != nil {
+		return siteOwner(uid)
+	}
+	accounts, err := r.list()
+	if err != nil {
+		return "", false, err
+	}
+	name, ok = platform.SiteOwner(accounts, uid)
+	return name, ok, nil
+}
 
 // userDirStat checks a per-user folder the way mod_userdir does, following links.
 var userDirStat = os.Stat
@@ -145,14 +167,15 @@ type apacheSiteRootExtractor struct {
 	folders    map[string]apacheFolderStatus
 	accountErr error
 	loaded     bool
+	records    siteAccountRecords
 }
 
 // apacheSiteRoots extracts the site root candidates of an assembled Apache
 // configuration: DocumentRoot per server scope, Alias and ScriptAlias
 // targets and UserDir folders. The issues start with the assembly's own
 // read problems. Only literal paths count; variables are never expanded.
-func apacheSiteRoots(asm apacheAssembly) ([]siteRootCandidate, []SiteIssue) {
-	x := apacheSiteRootExtractor{asm: asm, seen: make(map[string]bool)}
+func apacheSiteRoots(asm apacheAssembly, records siteAccountRecords) ([]siteRootCandidate, []SiteIssue) {
+	x := apacheSiteRootExtractor{asm: asm, records: records, seen: make(map[string]bool)}
 	for _, i := range asm.Issues {
 		x.issues = append(x.issues, siteIssueFromConfig(platform.WSApache, i))
 	}
@@ -452,7 +475,7 @@ func (x *apacheSiteRootExtractor) userDirAlternative(d apacheSetting, alt string
 func (x *apacheSiteRootExtractor) loadAccounts() error {
 	if !x.loaded {
 		x.loaded = true
-		x.accounts, x.accountErr = siteAccounts()
+		x.accounts, x.accountErr = x.records.list()
 		if x.accountErr != nil {
 			return x.accountErr
 		}

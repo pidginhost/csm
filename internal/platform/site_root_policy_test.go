@@ -141,6 +141,12 @@ func setPasswd(t *testing.T, content *string) {
 	t.Cleanup(func() { passwdPath = old })
 }
 
+func lookupSiteOwner(uid uint32) (string, bool, error) {
+	accounts, err := SiteAccounts()
+	name, ok := SiteOwner(accounts, uid)
+	return name, ok, err
+}
+
 func TestSiteOwner(t *testing.T) {
 	setLoginDefs(t, nil)
 	setPasswd(t, ptr(sitePasswd))
@@ -163,7 +169,7 @@ func TestSiteOwner(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			name, ok, err := SiteOwner(tc.uid)
+			name, ok, err := lookupSiteOwner(tc.uid)
 			if err != nil || name != tc.want || ok != (tc.want != "") {
 				t.Fatalf("SiteOwner(%d) = %q, %v, %v; want %q", tc.uid, name, ok, err, tc.want)
 			}
@@ -174,15 +180,15 @@ func TestSiteOwner(t *testing.T) {
 func TestSiteOwnerUIDPolicy(t *testing.T) {
 	setPasswd(t, ptr(sitePasswd))
 	setLoginDefs(t, ptr("UID_MIN 500\n"))
-	if name, ok, err := SiteOwner(999); err != nil || !ok || name != "svc" {
+	if name, ok, err := lookupSiteOwner(999); err != nil || !ok || name != "svc" {
 		t.Fatalf("SiteOwner(999) under UID_MIN 500 = %q, %v, %v; want svc", name, ok, err)
 	}
 	setLoginDefs(t, ptr("UID_MIN 0\n"))
-	if _, ok, err := SiteOwner(0); err != nil || ok {
+	if _, ok, err := lookupSiteOwner(0); err != nil || ok {
 		t.Fatalf("SiteOwner(0) under UID_MIN 0 = %v, %v; root is never an owner", ok, err)
 	}
 	setLoginDefs(t, ptr("UID_MIN many\n"))
-	if _, ok, err := SiteOwner(1000); err == nil || ok {
+	if _, ok, err := lookupSiteOwner(1000); err == nil || ok {
 		t.Fatalf("SiteOwner with a malformed UID policy = %v, %v; want a gap", ok, err)
 	}
 }
@@ -203,7 +209,7 @@ func TestSiteOwnerLocalIdentity(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			setPasswd(t, ptr(tc.records))
-			name, ok, err := SiteOwner(1000)
+			name, ok, err := lookupSiteOwner(1000)
 			if err != nil || name != tc.want || ok != (tc.want != "") {
 				t.Fatalf("SiteOwner(1000) = %q, %v, %v; want %q", name, ok, err, tc.want)
 			}
@@ -228,7 +234,7 @@ func TestSiteOwnerFailedLookup(t *testing.T) {
 	setLoginDefs(t, nil)
 	t.Run("missing account records", func(t *testing.T) {
 		setPasswd(t, nil)
-		if _, ok, err := SiteOwner(1000); err == nil || ok {
+		if _, ok, err := lookupSiteOwner(1000); err == nil || ok {
 			t.Fatalf("SiteOwner without passwd = %v, %v; want a lookup failure", ok, err)
 		}
 	})
@@ -236,14 +242,14 @@ func TestSiteOwnerFailedLookup(t *testing.T) {
 		old := passwdPath
 		passwdPath = t.TempDir()
 		t.Cleanup(func() { passwdPath = old })
-		if _, ok, err := SiteOwner(1000); err == nil || ok {
+		if _, ok, err := lookupSiteOwner(1000); err == nil || ok {
 			t.Fatalf("SiteOwner with unreadable passwd = %v, %v; want a lookup failure", ok, err)
 		}
 	})
 	for _, line := range []string{"alice:x:1000\n", "alice:x:ten:1000::/home/alice:/bin/bash\n", "alice:x:1000:bad::/home/alice:/bin/bash\n"} {
 		t.Run("malformed record", func(t *testing.T) {
 			setPasswd(t, ptr(line))
-			if _, ok, err := SiteOwner(1000); err == nil || ok {
+			if _, ok, err := lookupSiteOwner(1000); err == nil || ok {
 				t.Fatalf("SiteOwner with record %q = %v, %v; want a lookup failure", line, ok, err)
 			}
 		})
@@ -260,7 +266,7 @@ func TestSiteAccounts(t *testing.T) {
 	}
 	// Every listed account is the one SiteOwner returns for its UID.
 	for _, a := range got {
-		if name, ok, err := SiteOwner(a.UID); err != nil || !ok || name != a.Name {
+		if name, ok, err := lookupSiteOwner(a.UID); err != nil || !ok || name != a.Name {
 			t.Errorf("SiteOwner(%d) = %q, %v, %v; want %q", a.UID, name, ok, err, a.Name)
 		}
 	}

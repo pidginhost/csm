@@ -24,9 +24,10 @@ import (
 var (
 	siteRootsPlatform  = platform.DetectFreshWithOverrides
 	siteConfigInput    = newTrustedWebConfigInput
-	siteOwner          = platform.SiteOwner
 	openConfiguredSite = platform.OpenAccountRoot
 	discoverSiteRoots  = ResolveSiteRoots
+	// siteOwner replaces the owner lookup in tests; nil in production.
+	siteOwner func(uid uint32) (name string, ok bool, err error)
 )
 
 // PinSiteDiscoveryForTest makes site discovery see no web server and no
@@ -117,6 +118,8 @@ type siteRootCandidate struct {
 	Source SiteSource
 	// UserDir must still start at the account home checked during expansion.
 	home *apacheUserHome
+	// records are the discovery's account records; nil reads them again.
+	records siteAccountRecords
 }
 
 // SiteRoot is one validated site directory and every source naming it.
@@ -434,7 +437,7 @@ func ResolveSiteRoots(ctx context.Context, cfg *config.Config) (snap SiteRoots) 
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	r := siteRootsResolver{ctx: ctx, byPath: make(map[string]int)}
+	r := siteRootsResolver{ctx: ctx, byPath: make(map[string]int), records: sync.OnceValues(siteAccounts)}
 	if r.stopped() {
 		return r.snapshot()
 	}
@@ -464,6 +467,7 @@ type siteRootsResolver struct {
 	ctx       context.Context
 	roots     []SiteRoot
 	byPath    map[string]int
+	records   siteAccountRecords
 	issues    []SiteIssue
 	cancelled bool
 }
@@ -512,7 +516,7 @@ func (r *siteRootsResolver) family(src platform.SiteConfigSource) {
 	var issues []SiteIssue
 	switch src.Family {
 	case platform.WSApache:
-		candidates, issues = apacheSiteRoots(assembleApacheConfigFrom(siteConfigInput(), src.MainFile))
+		candidates, issues = apacheSiteRoots(assembleApacheConfigFrom(siteConfigInput(), src.MainFile), r.records)
 	case platform.WSNginx:
 		dirs, readIssues := nginxDirectivesFrom(siteConfigInput(), src.MainFile)
 		// Platform data has no verified runtime prefix, so relative and
@@ -524,6 +528,7 @@ func (r *siteRootsResolver) family(src platform.SiteConfigSource) {
 		if r.stopped() {
 			return
 		}
+		c.records = r.records
 		root, issues, ok := resolveSiteRootPath(c)
 		r.issues = append(r.issues, issues...)
 		if ok {
@@ -765,7 +770,7 @@ func (r *siteRootsResolver) configuredMatch(m string, byID map[siteDirectoryID]i
 		}
 	}
 
-	name, eligible, err := siteOwner(uid)
+	name, eligible, err := r.records.owner(uid)
 	// Owner lookup reads external account data. Check both ends of the
 	// mapping again before committing the source to the snapshot.
 	target, resolveErr := filepath.EvalSymlinks(m)

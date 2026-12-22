@@ -36,7 +36,7 @@ func apacheSiteRootsFor(t *testing.T, root string, files map[string]string) (roo
 			t.Fatal(err)
 		}
 	}
-	cands, siteIssues := apacheSiteRoots(assembleApacheConfigFrom(auditWebConfigInput{}, at("@/main.conf")))
+	cands, siteIssues := apacheSiteRoots(assembleApacheConfigFrom(auditWebConfigInput{}, at("@/main.conf")), nil)
 	for _, c := range cands {
 		s := c.Source
 		if s.Family != platform.WSApache || s.Uses != siteSourceUses(s.Conditional) || len(s.Links) != 0 ||
@@ -584,7 +584,7 @@ func TestApacheSiteRootsIssueText(t *testing.T) {
 		{File: "/etc/apache2/a\x1b.conf", Line: 1, Text: "Alias /secret-url-token \"rel\x1bdir\""},
 		{File: "/etc/apache2/a\x1b.conf", Line: 2, Text: "DocumentRoot /var/www/site"},
 	}
-	_, issues := apacheSiteRoots(apacheAssembly{File: "/etc/apache2/a\x1b.conf", Lines: lines, ServerRoot: "/etc/apache2"})
+	_, issues := apacheSiteRoots(apacheAssembly{File: "/etc/apache2/a\x1b.conf", Lines: lines, ServerRoot: "/etc/apache2"}, nil)
 	if len(issues) != 1 {
 		t.Fatalf("issues = %+v, want one", issues)
 	}

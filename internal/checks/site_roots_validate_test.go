@@ -532,7 +532,7 @@ func TestResolveSiteRootPathUserDirHomeSwap(t *testing.T) {
 	candidates, extractionIssues := apacheSiteRoots(apacheAssembly{Lines: []apacheConfigLine{
 		{Line: 1, Text: "DocumentRoot /var/www/html"},
 		{Line: 2, Text: "UserDir public_html"},
-	}})
+	}}, nil)
 	if len(extractionIssues) != 0 || len(candidates) != 2 || candidates[1].Path != filepath.Join(home, "public_html") {
 		t.Fatalf("candidates %+v, extractionIssues %+v", candidates, extractionIssues)
 	}
@@ -562,7 +562,7 @@ func TestResolveSiteRootPathUserDirRegistration(t *testing.T) {
 	candidates, problems := apacheSiteRoots(apacheAssembly{Lines: []apacheConfigLine{
 		{Line: 1, Text: "DocumentRoot /var/www/html"},
 		{Line: 2, Text: "UserDir public_html"},
-	}})
+	}}, nil)
 	if len(problems) != 0 || len(candidates) != 2 || candidates[1].home == nil {
 		t.Fatalf("candidates %+v, issues %+v", candidates, problems)
 	}
@@ -609,7 +609,7 @@ func TestResolveSiteRootPathApacheCleanedArgument(t *testing.T) {
 		candidates, problems := apacheSiteRoots(apacheAssembly{Lines: []apacheConfigLine{
 			{Line: 1, Text: "DocumentRoot " + arg},
 			{Line: 2, Text: "Alias /site " + arg},
-		}})
+		}}, nil)
 		if len(candidates) != 2 || len(problems) != 0 {
 			t.Fatalf("candidates %+v, issues %q", candidates, f.issueRows(problems))
 		}
