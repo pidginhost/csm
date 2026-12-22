@@ -5,20 +5,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/pidginhost/csm/internal/platform"
 )
 
-type wpOwnerInfo struct {
-	os.FileInfo
-	uid uint32
-}
-
-func (i wpOwnerInfo) Sys() any { return &syscall.Stat_t{Uid: i.uid} }
-
-// wpOwnerOS reports owners a test cannot create without root.
+// wpOwnerOS models a root-owned tree except for the specified entries.
 type wpOwnerOS struct {
 	OS
 	uids map[string]uint32
@@ -26,16 +18,19 @@ type wpOwnerOS struct {
 
 func (o wpOwnerOS) Lstat(name string) (os.FileInfo, error) {
 	info, err := o.OS.Lstat(name)
-	if uid, ok := o.uids[name]; ok && err == nil {
-		return wpOwnerInfo{info, uid}, nil
+	if err == nil {
+		return mockOwnerInfo{info, o.uids[name]}, nil
 	}
 	return info, err
 }
 
 func (o wpOwnerOS) Stat(name string) (os.FileInfo, error) {
 	info, err := o.OS.Stat(name)
+	if err == nil {
+		name, err = filepath.EvalSymlinks(name)
+	}
 	if uid, ok := o.uids[name]; ok && err == nil {
-		return wpOwnerInfo{info, uid}, nil
+		return mockOwnerInfo{info, uid}, nil
 	}
 	return info, err
 }
@@ -133,6 +128,8 @@ func TestWPCommandUserFollowsLinksAboveTheAccount(t *testing.T) {
 	}{
 		{"account in a home layout", "home", "alice", platform.PanelCPanel, false},
 		{"home layout", "home", "alice", platform.PanelCPanel, true},
+		{"DirectAdmin", "home", "alice", platform.PanelDA, false},
+		{"no panel", "home", "alice", platform.PanelNone, true},
 		{"subscription", "vhosts", "example.test", platform.PanelPlesk, false},
 		{"subscriptions", "vhosts", "example.test", platform.PanelPlesk, true},
 	} {
@@ -153,12 +150,33 @@ func TestWPCommandUserFollowsLinksAboveTheAccount(t *testing.T) {
 			}
 			withMockPasswd(t, "alice:x:10001:10001::"+home+":/bin/sh\nbob:x:10002:10002::/b:/bin/sh\n")
 			config := filepath.Join(home, "site", "wp-config.php")
-			uids := map[string]uint32{home: 10001, config: 10001}
+			target := filepath.Join(disk, tc.account)
+			link := home
+			if tc.linkBase {
+				link = base
+			}
+			uids := map[string]uint32{target: 10001, config: 10001}
+			if tc.linkBase {
+				uids[home] = 10001
+			}
 			withMockOS(t, wpOwnerOS{osFS, uids})
 			if got, err := wpCommandUser(config); err != nil || got != "alice" {
 				t.Fatalf("got %q, %v, want alice", got, err)
 			}
-			uids[home] = 10002
+			uids[link] = 10002
+			if got, err := wpCommandUser(config); err == nil {
+				t.Fatalf("accepted non-root link for %q", got)
+			}
+			uids[link] = 0
+			uids[disk] = 10002
+			if got, err := wpCommandUser(config); err == nil {
+				t.Fatalf("accepted another owner of the volume for %q", got)
+			}
+			uids[disk] = 0
+			uids[target] = 10002
+			if tc.linkBase {
+				uids[home] = 10002
+			}
 			if got, err := wpCommandUser(config); err == nil {
 				t.Fatalf("accepted another owner of the directory for %q", got)
 			}
@@ -249,5 +267,119 @@ func TestInventoryWPSiteStopsWhenAccountChanges(t *testing.T) {
 	}})
 	if _, err := inventoryWPSite(context.Background(), config); err == nil || calls != 1 {
 		t.Fatalf("want refusal after site URL lookup, got %d calls, error %v", calls, err)
+	}
+}
+
+func TestWPCommandUserLinkedRegisteredHome(t *testing.T) {
+	for _, tc := range []struct {
+		name, volume string
+		linkVolume   bool
+	}{
+		{"numbered volume", "home2", true},
+		{"home on numbered volume", "home2", false},
+		{"home on mapped volume", "data", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			volume := tc.volume
+			withInventoryPanel(t, platform.PanelCPanel)
+			root := withPartitionedAccounts(t, "alice:x:10001:10001::BASE/"+volume+"/alice:/bin/sh\n", "alice")
+			base := filepath.Join(root, volume)
+			target := filepath.Join(root, "disk", "alice")
+			wpDiscoveryConfig(t, filepath.Join(target, "public_html"))
+			home := filepath.Join(base, "alice")
+			link := home
+			if tc.linkVolume {
+				link = base
+				wpDiscoverySymlink(t, "disk", base)
+			} else {
+				if err := os.Mkdir(base, 0755); err != nil {
+					t.Fatal(err)
+				}
+				wpDiscoverySymlink(t, "../disk/alice", home)
+			}
+			config := filepath.Join(home, "public_html", "wp-config.php")
+			uids := map[string]uint32{target: 10001, config: 10001}
+			withMockOS(t, wpOwnerOS{osFS, uids})
+			if got, err := wpCommandUser(config); err != nil || got != "alice" {
+				t.Fatalf("got %q, %v, want alice", got, err)
+			}
+			uids[link] = 10002
+			if got, err := wpCommandUser(config); err == nil {
+				t.Fatalf("accepted non-root home link for %q", got)
+			}
+		})
+	}
+}
+
+func TestWPCommandUserChecksHomeParents(t *testing.T) {
+	for _, volume := range []string{"home", "data/sites"} {
+		t.Run(volume, func(t *testing.T) {
+			withInventoryPanel(t, platform.PanelCPanel)
+			root := t.TempDir()
+			withAccountHomeRoots(t, filepath.Join(root, "home"))
+			base := filepath.Join(root, volume)
+			home := filepath.Join(base, "alice")
+			withMockPasswd(t, "alice:x:10001:10001::"+home+":/bin/sh\n")
+			dir := filepath.Join(home, "public_html")
+			wpDiscoveryConfig(t, dir)
+			config := filepath.Join(dir, "wp-config.php")
+			uids := map[string]uint32{home: 10001, config: 10001}
+			withMockOS(t, wpOwnerOS{osFS, uids})
+			if got, err := wpCommandUser(config); err != nil || got != "alice" {
+				t.Fatalf("got %q, %v, want alice", got, err)
+			}
+			uids[base] = 10002
+			if got, err := wpCommandUser(config); err == nil {
+				t.Fatalf("accepted another owner of the parent for %q", got)
+			}
+			uids[base] = 0
+			if err := os.Chmod(base, 0777); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := wpCommandUser(config); err == nil {
+				t.Fatalf("accepted writable parent for %q", got)
+			}
+		})
+	}
+}
+
+func TestWPCommandUserKeepsLinksBelowHomeWithAccount(t *testing.T) {
+	root := t.TempDir()
+	base := filepath.Join(root, "home")
+	withAccountHomeRoots(t, base)
+	home := filepath.Join(base, "alice")
+	wpDiscoveryConfig(t, filepath.Join(home, "site"))
+	wpDiscoverySymlink(t, "site", filepath.Join(home, "www"))
+	withMockPasswd(t, "alice:x:10001:10001::"+home+":/bin/sh\n")
+	withMockOS(t, wpOwnerOS{osFS, map[string]uint32{home: 10001, filepath.Join(home, "www"): 10001}})
+	if got, err := wpCommandUser(filepath.Join(home, "www", "wp-config.php")); err != nil || got != "alice" {
+		t.Fatalf("got %q, %v, want alice", got, err)
+	}
+}
+
+func TestWPCommandUserHomeLinkChain(t *testing.T) {
+	withInventoryPanel(t, platform.PanelCPanel)
+	root := t.TempDir()
+	base := filepath.Join(root, "home")
+	withAccountHomeRoots(t, base)
+	if err := os.Mkdir(base, 0755); err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(base, "alice")
+	wpDiscoverySymlink(t, "../volume/alice/.", home)
+	volume := filepath.Join(root, "volume")
+	wpDiscoverySymlink(t, "disk", volume)
+	target := filepath.Join(root, "disk", "alice")
+	wpDiscoveryConfig(t, filepath.Join(target, "www"))
+	withMockPasswd(t, "alice:x:10001:10001::"+home+":/bin/sh\n")
+	uids := map[string]uint32{target: 10001}
+	withMockOS(t, wpOwnerOS{osFS, uids})
+	config := filepath.Join(home, "www", "wp-config.php")
+	if got, err := wpCommandUser(config); err != nil || got != "alice" {
+		t.Fatalf("got %q, %v, want alice", got, err)
+	}
+	uids[volume] = 10002
+	if got, err := wpCommandUser(config); err == nil {
+		t.Fatalf("accepted non-root intermediate link for %q", got)
 	}
 }

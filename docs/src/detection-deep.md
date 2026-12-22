@@ -367,7 +367,9 @@ This family covers WordPress and the database scans for the other supported CMSe
 - Standalone PHP deprecation notices do not block this comparison. PHP warnings and ambiguous output still do.
 - For any flagged file not proven to differ only in line endings, the daemon log says why at Info level, without copying command output.
 
-Plugin inventory and re-checks run WP-CLI as the hosting account. CSM uses the account name under the standard home directories, including numbered cPanel volumes. For a mapped site on another volume, CSM checks the home recorded for the account. On Plesk, the subscription directory and `wp-config.php` must belong to the same system user. CSM leaves the inventory unverified if it cannot establish a non-root account.
+Plugin inventory and re-checks run WP-CLI as the hosting account. CSM uses the account name under the standard home directories, including numbered cPanel volumes. For a mapped site on another volume, CSM checks the home recorded for the account. On Plesk, the subscription directory and `wp-config.php` must belong to the same system user. When several logins share that UID, CSM uses the first one listed in `/etc/passwd`.
+
+Root can link a standard home volume, an account home or a Plesk subscription to another disk. CSM checks ownership and permissions up to the account directory, including the parents of link targets. Links inside the account do not change the login. CSM leaves the inventory unverified if it cannot establish a non-root account.
 
 #### When verification keeps failing
 

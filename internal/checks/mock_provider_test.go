@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/pidginhost/csm/internal/mysqlclient"
@@ -111,6 +112,13 @@ func (m *mockOS) Glob(pattern string) ([]string, error) {
 	return nil, nil
 }
 
+type mockOwnerInfo struct {
+	os.FileInfo
+	uid uint32
+}
+
+func (i mockOwnerInfo) Sys() any { return &syscall.Stat_t{Uid: i.uid} }
+
 func mockPathInfo(name string, files []string) (os.FileInfo, error) {
 	clean := filepath.Clean(name)
 	for _, file := range files {
@@ -119,9 +127,9 @@ func mockPathInfo(name string, files []string) (os.FileInfo, error) {
 			return fakeFileInfo{name: filepath.Base(clean)}, nil
 		}
 		if strings.HasPrefix(file, clean+string(filepath.Separator)) {
-			return accountScanFakeInfo{
+			return mockOwnerInfo{FileInfo: accountScanFakeInfo{
 				name: filepath.Base(clean), mode: os.ModeDir | 0o755, isDir: true,
-			}, nil
+			}}, nil
 		}
 	}
 	return nil, os.ErrNotExist

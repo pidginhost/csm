@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -800,23 +801,63 @@ func wpMappedHome(wpConfig string, accounts map[string]wpAccount) (string, error
 	if home == "" {
 		return "", fmt.Errorf("WordPress install is outside an account home: %s", wpConfig)
 	}
-	// inspectHome checks the volume and home. A mapped volume can
-	// itself be several levels below the filesystem root.
-	ancestor := "/"
-	for _, part := range strings.Split(filepath.Dir(filepath.Dir(home)), "/") {
-		if part == "" {
+	return home, nil
+}
+
+// Only the account directory itself can belong to a tenant. Check the
+// parents of link targets as well, stopping before any site-owned paths.
+func wpHomeUID(home string, linkedParents bool) (uint32, error) {
+	dir := "/"
+	pending := strings.Split(strings.TrimPrefix(home, "/"), "/")
+	links := 0
+	for len(pending) > 0 {
+		part := pending[0]
+		pending = pending[1:]
+		if part == ".." {
+			dir = filepath.Dir(dir)
 			continue
 		}
-		ancestor = filepath.Join(ancestor, part)
-		info, err := osFS.Lstat(ancestor)
+		path := filepath.Join(dir, part)
+		if InJailMount(path) {
+			return 0, fmt.Errorf("excluded WordPress account directory: %s", path)
+		}
+		info, err := osFS.Lstat(path)
 		if err != nil {
-			return "", fmt.Errorf("inspect WordPress home ancestor: %w", err)
+			return 0, err
+		}
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		if !ok {
+			return 0, fmt.Errorf("unknown owner of %s", path)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			links++
+			if stat.Uid != 0 || (!linkedParents && len(pending) > 0) || links > 40 {
+				return 0, fmt.Errorf("invalid WordPress home link: %s", path)
+			}
+			target, err := osFS.Readlink(path)
+			if err != nil {
+				return 0, err
+			}
+			// Resolve ".." in order, after any earlier links in the target.
+			if filepath.IsAbs(target) {
+				dir = "/"
+			}
+			parts := slices.DeleteFunc(strings.Split(target, "/"), func(p string) bool { return p == "" || p == "." })
+			pending = append(parts, pending...)
+			continue
 		}
 		if !info.IsDir() {
-			return "", fmt.Errorf("invalid WordPress home ancestor: %s", ancestor)
+			return 0, fmt.Errorf("invalid WordPress account directory: %s", path)
 		}
+		if len(pending) == 0 {
+			return stat.Uid, nil
+		}
+		if stat.Uid != 0 || (info.Mode().Perm()&0022 != 0 && info.Mode()&os.ModeSticky == 0) {
+			return 0, fmt.Errorf("untrusted WordPress home ancestor: %s", path)
+		}
+		dir = path
 	}
-	return home, nil
+	return 0, fmt.Errorf("invalid WordPress home: %s", home)
 }
 
 func wpCommandUser(wpConfig string) (string, error) {
@@ -829,31 +870,18 @@ func wpCommandUser(wpConfig string) (string, error) {
 	}
 	root, user, known := accountRootOf(wpConfig)
 	home := filepath.Join(root, user)
-	var info os.FileInfo
-	var valid bool
-	if known {
-		// Root may link this directory or its parents to another disk. The
-		// account controls only what is below.
-		info, err = osFS.Lstat(home)
-		if err == nil && info.Mode()&os.ModeSymlink != 0 {
-			info, err = osFS.Stat(home)
-		}
-		valid = err == nil && info.IsDir()
-	} else {
+	if !known {
 		home, err = wpMappedHome(wpConfig, accounts)
 		if err != nil {
 			return "", err
 		}
 		user = filepath.Base(home)
-		info, valid, err = inspectHome(home)
 	}
+	// A linked numbered volume may be absent from the scan cache.
+	uid, err := wpHomeUID(home, known || siblingHomeVolume(accountHomeRoots(), filepath.Dir(home)))
 	if err != nil {
 		return "", fmt.Errorf("account of the WordPress install: %w", err)
 	}
-	if !valid {
-		return "", fmt.Errorf("invalid WordPress account directory: %s", home)
-	}
-	stat, _ := info.Sys().(*syscall.Stat_t)
 	// A Plesk subscription is named for its domain, even if a login
 	// happens to have the same name and home.
 	named := isHomeVolumeName(filepath.Base(root)) || accounts[user].home == home
@@ -863,16 +891,16 @@ func wpCommandUser(wpConfig string) (string, error) {
 			return "", fmt.Errorf("owner of the WordPress install: %w", err)
 		}
 		owner, _ := config.Sys().(*syscall.Stat_t)
-		if stat == nil || stat.Uid == 0 || !config.Mode().IsRegular() || owner == nil || owner.Uid != stat.Uid {
+		if uid == 0 || !config.Mode().IsRegular() || owner == nil || owner.Uid != uid {
 			return "", fmt.Errorf("WordPress install does not belong to the account it is in: %s", wpConfig)
 		}
-		user = names[stat.Uid]
+		user = names[uid]
 	}
 	if user == "root" || !validWPCLIUser(user) {
 		return "", fmt.Errorf("invalid WordPress site owner: %q", user)
 	}
 	account := accounts[user]
-	if account.uid == 0 || (stat != nil && stat.Uid != 0 && stat.Uid != account.uid) {
+	if account.uid == 0 || (uid != 0 && uid != account.uid) {
 		return "", fmt.Errorf("inconsistent WordPress site owner: %q", user)
 	}
 	return user, nil

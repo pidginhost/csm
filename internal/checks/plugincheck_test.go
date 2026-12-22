@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -123,10 +124,36 @@ func captureStderr(t *testing.T, fn func()) string {
 	return <-done
 }
 
+// Model the platform roots and their parents independently of the test
+// runner's UID. The home itself retains its actual owner.
+type wpTestRoots struct {
+	OS
+	roots []string
+}
+
+func (o wpTestRoots) Lstat(name string) (os.FileInfo, error) {
+	info, err := o.OS.Lstat(name)
+	if err == nil {
+		for _, root := range o.roots {
+			if isPathWithinOrEqual(root, name) {
+				return mockOwnerInfo{FileInfo: info}, nil
+			}
+		}
+	}
+	return info, err
+}
+
 // The temporary home belongs to the test process. A root-owned home still
 // needs a separate, unprivileged login for the mocked command.
 func withWPTestLogin(t *testing.T, name string) {
 	t.Helper()
+	roots := accountHomeRoots()
+	for _, root := range roots {
+		if isPathWithinOrEqual(root, filepath.Clean(os.TempDir())) {
+			withMockOS(t, wpTestRoots{osFS, roots})
+			break
+		}
+	}
 	uid := os.Getuid()
 	if uid == 0 {
 		uid = 10001
