@@ -268,7 +268,7 @@ func TestPlainHostPerformanceChecksVisitDiscoveredSites(t *testing.T) {
 		crons = append(crons, strings.TrimPrefix(f.Message, "WP-Cron not disabled for ")+" "+strings.Fields(f.Details)[1])
 	}
 	sort.Strings(crons)
-	if want := []string{" " + cronA, "alice " + cronB, "bob " + cronC}; !slices.Equal(crons, want) {
+	if want := []string{filepath.Dir(cronA) + " " + cronA, "alice " + cronB, "bob " + cronC}; !slices.Equal(crons, want) {
 		t.Fatalf("WP-Cron candidates %q, want %q", h.rel(crons), h.rel(want))
 	}
 
@@ -879,5 +879,34 @@ func TestPlainHostLiteSpeedKeepsEarlierWPCronWindow(t *testing.T) {
 	h.cycle(t, st, checks)
 	if got := count(); got != wpCronFindingLimit+1 {
 		t.Fatalf("after the resumed window %d findings, want %d", got, wpCronFindingLimit+1)
+	}
+}
+
+// A site no account owns is named by its directory.
+func TestPlainHostUnownedSiteNamedByPath(t *testing.T) {
+	h := newPlainSiteHost(t)
+	a := h.p("var/www/a")
+	h.wordpress(t, "var/www/a", "a_wp", "define( 'WP_MEMORY_LIMIT', '2048M' );\n")
+	if err := os.WriteFile(filepath.Join(a, ".user.ini"), []byte("display_errors = On\nmax_execution_time = 0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, f := range CheckWPConfig(context.Background(), h.cfg, nil) {
+		got = append(got, f.Message)
+	}
+	for _, f := range CheckWPCron(context.Background(), h.cfg, errorLogTestStore(t)) {
+		if strings.Contains(f.Details, a+"/") {
+			got = append(got, f.Message)
+		}
+	}
+	sort.Strings(got)
+	want := []string{
+		"Excessive WP_MEMORY_LIMIT for " + a,
+		"Unlimited max_execution_time for " + a,
+		"WP-Cron not disabled for " + a,
+		"display_errors enabled in production for " + a,
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("messages %q, want %q", h.rel(got), h.rel(want))
 	}
 }

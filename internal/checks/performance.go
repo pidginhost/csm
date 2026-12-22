@@ -1346,6 +1346,7 @@ func scanWPConfigs(ctx context.Context, scanRoot, dir, account string, cfg *conf
 
 	complete := true
 	scope := webRootCoverageScope(scanRoot)
+	site := siteName(account, dir)
 	for _, e := range entries {
 		name := e.Name()
 		fullPath := filepath.Join(dir, name)
@@ -1374,7 +1375,7 @@ func scanWPConfigs(ctx context.Context, scanRoot, dir, account string, cfg *conf
 						*findings = append(*findings, alert.Finding{
 							Severity:      alert.Warning,
 							Check:         "perf_wp_config",
-							Message:       fmt.Sprintf("Excessive WP_MEMORY_LIMIT for %s", account),
+							Message:       fmt.Sprintf("Excessive WP_MEMORY_LIMIT for %s", site),
 							Details:       fmt.Sprintf("File: %s, Value: %s", fullPath, val),
 							CoverageScope: scope,
 							Timestamp:     time.Now(),
@@ -1423,7 +1424,7 @@ func scanWPConfigs(ctx context.Context, scanRoot, dir, account string, cfg *conf
 						*findings = append(*findings, alert.Finding{
 							Severity:      alert.High,
 							Check:         "perf_wp_config",
-							Message:       fmt.Sprintf("Unlimited max_execution_time for %s", account),
+							Message:       fmt.Sprintf("Unlimited max_execution_time for %s", site),
 							Details:       fmt.Sprintf("File: %s, Value: 0", cfgPath),
 							CoverageScope: scope,
 							Timestamp:     time.Now(),
@@ -1435,7 +1436,7 @@ func scanWPConfigs(ctx context.Context, scanRoot, dir, account string, cfg *conf
 						*findings = append(*findings, alert.Finding{
 							Severity:      alert.Warning,
 							Check:         "perf_wp_config",
-							Message:       fmt.Sprintf("display_errors enabled in production for %s", account),
+							Message:       fmt.Sprintf("display_errors enabled in production for %s", site),
 							Details:       fmt.Sprintf("File: %s, Value: On", cfgPath),
 							CoverageScope: scope,
 							Timestamp:     time.Now(),
@@ -1473,6 +1474,15 @@ func CheckWPConfig(ctx context.Context, cfg *config.Config, _ *state.Store) []al
 	}
 	recordCompletedWebRoots(ctx, "perf_wp_config", roots, done)
 	return findings
+}
+
+// siteName names a WordPress site in a finding: its account, or its
+// directory when no account owns it.
+func siteName(account, dir string) string {
+	if account != "" {
+		return account
+	}
+	return dir
 }
 
 // webRootCoverageScope names one scan root as the unit a partial run can
@@ -1840,7 +1850,7 @@ func newWPCronFinding(candidate wpCronCandidate) alert.Finding {
 	return alert.Finding{
 		Severity: alert.Warning,
 		Check:    "perf_wp_cron",
-		Message:  fmt.Sprintf("WP-Cron not disabled for %s", candidate.account),
+		Message:  fmt.Sprintf("WP-Cron not disabled for %s", siteName(candidate.account, filepath.Dir(candidate.path))),
 		Details: fmt.Sprintf(
 			"File: %s - add define('DISABLE_WP_CRON', true); and use a real cron job instead",
 			candidate.path,

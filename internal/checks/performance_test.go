@@ -495,3 +495,30 @@ func TestCheckWPCron_UsesConfiguredAccountRoots(t *testing.T) {
 		t.Fatalf("unexpected finding message: %q", findings[0].Message)
 	}
 }
+
+// On a panel host the configured root's path still names the account.
+func TestCheckWPCron_UsesConfiguredAccountRootsOnPanel(t *testing.T) {
+	cfg := testPerfConfig()
+	tmp := t.TempDir()
+	webroot := filepath.Join(tmp, "srv", "sites", "example.com", "public")
+	if err := os.MkdirAll(webroot, 0755); err != nil {
+		t.Fatal(err)
+	}
+	writeWPCronScanInstall(t, webroot, wpCronScanConfig)
+	cfg.AccountRoots = []string{filepath.Join(tmp, "srv", "sites", "*", "public")}
+	withInventoryPanel(t, platform.PanelCPanel)
+
+	store, err := state.Open(filepath.Join(tmp, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+
+	findings := CheckWPCron(context.Background(), cfg, store)
+	if len(findings) != 1 || findings[0].Check != "perf_wp_cron" {
+		t.Fatalf("expected 1 perf_wp_cron finding, got %v", findings)
+	}
+	if findings[0].Message != "WP-Cron not disabled for example.com" {
+		t.Fatalf("unexpected finding message: %q", findings[0].Message)
+	}
+}

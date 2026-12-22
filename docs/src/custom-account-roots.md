@@ -2,6 +2,8 @@
 
 `account_roots` tells CSM where account content lives. It accepts absolute, normalized directory paths or glob patterns.
 
+On hosts without a panel, findings for a configured root name the account that owns the directory, or the directory itself when no account owns it.
+
 On hosts without a panel, scheduled scans also find the sites that Apache and Nginx serve; see [Sites served by Apache and Nginx](detection-deep.md#sites-served-by-apache-and-nginx). Those sites need no entry here to be scanned.
 
 A custom content tree needs a systemd write grant before the daemon can quarantine, clean, or restore files there. This page shows how to add the grant and how to check it.

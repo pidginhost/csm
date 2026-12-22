@@ -16,6 +16,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 ### Changed
 
 - Turning off `docroot_binary_exec` in `disabled_checks` now leaves the other suspicious process checks running.
+- On hosts without a panel, findings for configured account roots now name the directory owner as the account.
 
 ### Security
 
