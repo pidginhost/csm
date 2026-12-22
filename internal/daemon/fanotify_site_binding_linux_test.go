@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -55,9 +56,20 @@ func TestRealtimeFindingsNameTheirSite(t *testing.T) {
 	if !reflect.DeepEqual(inline, want) {
 		t.Errorf("inline quarantine saw site %+v, want %+v", inline, want)
 	}
+	useRealtimeRules(t, strings.ReplaceAll(realtimeHighRule, "severity: high", "severity: critical"))
+	inline = nil
+	prevSignature := inlineQuarantineSignature
+	t.Cleanup(func() { inlineQuarantineSignature = prevSignature })
+	inlineQuarantineSignature = func(_ *config.Config, f *alert.Finding, _ string, _ []byte, _ os.FileInfo) (string, bool, *alert.Finding) {
+		inline = f.Site
+		return "", false, nil
+	}
+	if !fm.runSignatureScan([]byte("<?php EVIL_MARKER_A;"), path, ".php", "") || !reflect.DeepEqual(inline, want) {
+		t.Errorf("signature quarantine saw site %+v, want %+v", inline, want)
+	}
 	fm.sendAlertWithPath(alert.Critical, "webshell_realtime", "m", "", path, "")
 	fm.sendAlertWithPath(alert.Critical, "webshell_realtime", "m", "", "/home/alice/x.php", "")
-	for _, expect := range []*alert.SiteBinding{want, want, nil} {
+	for _, expect := range []*alert.SiteBinding{want, want, want, nil} {
 		if f := <-alerts; !reflect.DeepEqual(f.Site, expect) {
 			t.Errorf("%s bound to %+v, want %+v", f.FilePath, f.Site, expect)
 		}

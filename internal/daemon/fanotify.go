@@ -3197,7 +3197,7 @@ func (fm *FileMonitor) scanSignatures(data []byte, contentSize int64, path, ext,
 				// A file cooldown must not prevent quarantine.
 				prepare()
 				fm.siteRoots.BindFinding(&finding)
-				qPath, quarantined, paused = checks.InlineQuarantineGatedIdentified(fm.currentCfg(), &finding, path, data, scanned)
+				qPath, quarantined, paused = inlineQuarantineSignature(fm.currentCfg(), &finding, path, data, scanned)
 				fm.sendFileFinding(finding)
 			} else {
 				// One alert per rule and directory for a plugin update.
@@ -3326,6 +3326,7 @@ func (fm *FileMonitor) sendAlertWithPath(severity alert.Severity, check, message
 }
 
 var inlineQuarantineConfirmedPHP = checks.InlineQuarantineConfirmedPHPGatedIdentifiedFD
+var inlineQuarantineSignature = checks.InlineQuarantineGatedIdentified
 
 // sendConfirmedPHPFinding gives the existing automatic file-response policy
 // the exact content window and file identity that proved a Critical PHP
