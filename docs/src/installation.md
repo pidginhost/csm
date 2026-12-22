@@ -273,11 +273,13 @@ The daemon runs as one executable plus packaged UI, rule, profile, and PAM asset
 
 | Package | Platforms | Enables |
 |---------|-----------|---------|
-| `auditd` | All | The login user and program behind changes to [watched files](detection-realtime.md#who-changed-a-file), and AF_ALG socket detection without BPF |
+| `auditd` | All | Recent write access to [watched files](detection-realtime.md#who-changed-a-file) by program and login user, and AF_ALG socket detection without BPF |
 | `debsums` | Debian/Ubuntu | Cleaner system binary integrity output vs. `dpkg --verify` fallback |
 | `logrotate` | All | Rotation of `/var/log/csm/monitor.log`, `/var/log/csm/audit.jsonl`, and the PHP Shield event log |
 | `wp-cli` | Optional | WordPress core integrity check; its absence is reported when WordPress sites are found or discovery is incomplete |
 | ModSecurity | All | WAF enforcement checks (see platform-specific install below) |
+
+WHM reports root API token changes without a file name. CSM lists write access only when audit records from the preceding hour identify one matching file. The alert still appears if the match is missing or ambiguous.
 
 ### Installing ModSecurity
 

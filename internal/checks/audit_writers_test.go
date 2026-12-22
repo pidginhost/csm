@@ -509,3 +509,124 @@ func TestAuditWriterFindsRootTokenFileInAnyLayout(t *testing.T) {
 		}
 	}
 }
+
+func TestAuditWriterRejectsContradictorySingleFilePath(t *testing.T) {
+	log := `type=SYSCALL msg=audit(1797972470.000:3): success=yes auid=0 uid=0 exe="/other" key="csm_shadow_change"
+type=PATH msg=audit(1797972470.000:3): name="/etc/shadow.old" nametype=NORMAL
+`
+	mockAuditLog(t, log, time.Unix(1797972470, 0))
+	if got := auditContext(t, alert.Finding{Check: "shadow_change"}); got != "" {
+		t.Fatalf("different file: %q", got)
+	}
+}
+
+func TestAuditWriterMatchesRenameDestination(t *testing.T) {
+	for _, syscall := range []string{
+		"arch=c000003e syscall=316", "arch=c00000b7 syscall=38",
+		"arch=40000003 syscall=302", "arch=40000003 syscall=353", "SYSCALL=renameat2",
+	} {
+		t.Run(syscall, func(t *testing.T) {
+			log := `type=SYSCALL msg=audit(1797972470.000:9): ` + syscall + ` success=yes a0=5 a2=ffffff9c auid=0 uid=0 exe="/bin/mv" key="csm_crond_change"
+type=CWD msg=audit(1797972470.000:9): cwd="/etc/cron.d"
+type=PATH msg=audit(1797972470.000:9): name="/etc/cron.d/source" nametype=DELETE
+type=PATH msg=audit(1797972470.000:9): name="target" nametype=CREATE
+`
+			mockAuditLog(t, log, time.Unix(1797972470, 0))
+			f := alert.Finding{Check: "crond_change", FilePath: "/etc/cron.d/target"}
+			if got := auditContext(t, f); !strings.Contains(got, "/bin/mv") {
+				t.Errorf("missing destination: %q", got)
+			}
+			if got := auditContext(t, alert.Finding{Check: "crond_change", FilePath: "/etc/cron.d/source"}); got != "" {
+				t.Errorf("removed source: %q", got)
+			}
+			mockAuditLog(t, strings.Replace(log, "nametype=CREATE", "nametype=NORMAL", 1), time.Unix(1797972470, 0))
+			if got := auditContext(t, f); got != "" {
+				t.Errorf("assumed relative name was the destination: %q", got)
+			}
+			mockAuditLog(t, strings.Replace(log, "a2=ffffff9c", "a2=6", 1), time.Unix(1797972470, 0))
+			if got := auditContext(t, f); got != "" {
+				t.Errorf("unknown destination directory: %q", got)
+			}
+		})
+	}
+}
+
+func TestAuditWriterValidatesRootTokenCandidates(t *testing.T) {
+	f := alert.Finding{Check: "api_tokens", Message: "WHM root API tokens changed", Timestamp: auditFixtureEnd}
+	for _, tc := range []struct {
+		name, at, kind string
+		wantNote       bool
+	}{
+		{"after finding", "1797972477", "NORMAL", true},
+		{"missing", "1797972475", "CREATE", true},
+		{"opened after change", "1797972475", "NORMAL", true},
+		{"removed", "1797972475", "DELETE", true},
+		{"ambiguous", "1797972475", "NORMAL", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			other := whmAPITokensDir + "other/root.json"
+			log := auditFixture(t) + fmt.Sprintf(`type=SYSCALL msg=audit(%[1]s.000:201): success=yes auid=0 uid=0 exe="/other" key="csm_whm_api_tokens"
+type=PATH msg=audit(%[1]s.000:201): name="%[2]s" nametype=%[3]s
+`, tc.at, other, tc.kind)
+			m := mockAuditLog(t, log, auditFixtureEnd)
+			stat := m.stat
+			m.stat = func(path string) (os.FileInfo, error) {
+				if path == other {
+					switch tc.name {
+					case "missing":
+						return nil, os.ErrNotExist
+					case "opened after change":
+						return timedFileInfo{modified: auditFixtureEnd.Add(-time.Hour)}, nil
+					}
+				}
+				return stat(path)
+			}
+			got := auditContext(t, f)
+			if tc.wantNote {
+				if !strings.Contains(got, "whostmgr/root.json") || !strings.Contains(got, "/usr/bin/bash") || strings.Contains(got, "/other") {
+					t.Fatalf("wrong token context: %q", got)
+				}
+			} else if got != "" {
+				t.Fatalf("guessed between files: %q", got)
+			}
+		})
+	}
+}
+
+func TestAuditWriterUsesOneConfigSnapshot(t *testing.T) {
+	config := filepath.Join(t.TempDir(), "replacement")
+	if err := os.WriteFile(config, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := os.Stat(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := mockAuditLog(t, auditFixture(t), auditFixtureEnd)
+	stat := m.stat
+	m.stat = func(path string) (os.FileInfo, error) {
+		// The config and its link both point at a new file after the initial stat.
+		m.stat = func(string) (os.FileInfo, error) { return replacement, nil }
+		return stat(path)
+	}
+	if got := auditContext(t, alert.Finding{Check: "integrity", FilePath: csmConfigPath}); got != "" {
+		t.Fatalf("used the replacement's link for the earlier change: %q", got)
+	}
+}
+
+func TestAuditWriterDoesNotInferTokenFileFromOldActivity(t *testing.T) {
+	mockAuditLog(t, auditFixture(t), auditFixtureEnd)
+	f := alert.Finding{Check: "api_tokens", Message: "WHM root API tokens changed", Timestamp: auditFixtureEnd.Add(24 * time.Hour)}
+	if got := auditContext(t, f); got != "" {
+		t.Fatalf("stale root file: %q", got)
+	}
+}
+
+func TestAuditWriterIgnoresRemovedSingleFile(t *testing.T) {
+	mockAuditLog(t, `type=SYSCALL msg=audit(1797972470.000:3): success=yes auid=0 uid=0 exe="/bin/rm" key="csm_shadow_change"
+type=PATH msg=audit(1797972470.000:3): name="/etc/shadow" nametype=DELETE
+`, time.Unix(1797972471, 0))
+	if got := auditContext(t, alert.Finding{Check: "shadow_change"}); got != "" {
+		t.Fatalf("attributed a replacement to the removal: %q", got)
+	}
+}

@@ -110,9 +110,6 @@ func AttributeFileChanges(findings []alert.Finding) {
 	for i, path := range wanted {
 		f := &findings[i]
 		group := writes[auditRuleKey(path)]
-		if path == whmAPITokensDir {
-			path = whmRootTokenFile(group)
-		}
 		note := auditWritersNote(path, f.Timestamp, group)
 		if note == "" {
 			continue
@@ -129,7 +126,8 @@ type auditWrite struct {
 	at                   time.Time
 	auid, uid, comm, exe string
 	cwd                  string
-	useCWD               bool
+	useCWD, createCWD    bool
+	removed              bool
 	names                []string
 }
 
@@ -139,7 +137,7 @@ func (w *auditWrite) paths() []string {
 	var paths []string
 	for _, name := range w.names {
 		if !filepath.IsAbs(name) {
-			if !w.useCWD || !filepath.IsAbs(w.cwd) {
+			if !filepath.IsAbs(w.cwd) {
 				continue
 			}
 			name = filepath.Join(w.cwd, name)
@@ -149,71 +147,92 @@ func (w *auditWrite) paths() []string {
 	return paths
 }
 
-// auditMatcher reports which events of path's rule key are about path. A
-// directory watch includes subdirectories and both CSM config paths share a
-// key, so those need the name; any other key covers one file.
-func auditMatcher(path string) func(*auditWrite) bool {
-	if _, exact := auditRuleKeys[path]; exact && path != csmConfigPath && path != legacyConfigPath {
-		return func(*auditWrite) bool { return true }
+// A single-file key can identify a target even when auditd lacks a usable
+// name. A directory watch or a shared key always needs a matching path.
+func auditMatcher(path string, info os.FileInfo) func(*auditWrite) bool {
+	_, single := auditRuleKeys[path]
+	var alias string
+	switch path {
+	case csmConfigPath:
+		alias = legacyConfigPath
+	case legacyConfigPath:
+		alias = csmConfigPath
 	}
-	names := []string{path}
-	if other := map[string]string{csmConfigPath: legacyConfigPath, legacyConfigPath: csmConfigPath}[path]; other != "" {
-		// Installs link one to the other.
-		a, errA := osFS.Stat(path)
-		b, errB := osFS.Stat(other)
-		if errA == nil && errB == nil && os.SameFile(a, b) {
-			names = append(names, other)
+	if alias != "" {
+		single = false
+		// Compare the link with the same snapshot that dated the change.
+		if other, err := osFS.Stat(alias); err != nil || !os.SameFile(info, other) {
+			alias = ""
 		}
 	}
 	return func(w *auditWrite) bool {
-		return slices.ContainsFunc(w.paths(), func(p string) bool { return slices.Contains(names, p) })
+		paths := w.paths()
+		if len(paths) == 0 {
+			return single && !w.removed
+		}
+		return slices.Contains(paths, path) || (alias != "" && slices.Contains(paths, alias))
 	}
 }
 
-// whmRootTokenFile returns the file root's tokens were last written to. The
-// watched directory holds every account's tokens and cPanel does not document
-// its layout, but no hosting account can be called root.
-func whmRootTokenFile(writes []*auditWrite) string {
-	for _, w := range slices.Backward(writes) {
+// WHM reports a change without naming the file. Its layout is undocumented,
+// so consider recent logged root files and require one unambiguous match.
+func auditWritersNote(path string, observed time.Time, writes []*auditWrite) string {
+	if path != whmAPITokensDir {
+		return auditFileNote(path, observed, writes)
+	}
+	candidates := make(map[string][]*auditWrite)
+	for _, w := range writes {
+		if !observed.IsZero() && (w.at.After(observed) || observed.Sub(w.at) > auditWriterWindow) {
+			continue
+		}
 		for _, path := range w.paths() {
 			base := filepath.Base(path)
-			if strings.HasPrefix(path, whmAPITokensDir) && (base == "root" || strings.TrimSuffix(base, filepath.Ext(base)) == "root") {
-				return path
+			if strings.HasPrefix(path, whmAPITokensDir) && strings.TrimSuffix(base, filepath.Ext(base)) == "root" {
+				candidates[path] = append(candidates[path], w)
 			}
 		}
 	}
-	return ""
+	var note string
+	for path, group := range candidates {
+		if match := auditFileNote(path, observed, group); match != "" {
+			if note != "" {
+				return ""
+			}
+			note = match
+		}
+	}
+	return note
 }
 
-// A relative *at path is based on a directory descriptor. Only AT_FDCWD
-// refers to the logged working directory. For two-path calls both bases
-// must be known. Raw logs may lack auditd's decoded syscall name.
-func auditUsesCWD(line string) bool {
+// A relative *at name uses the logged working directory only for AT_FDCWD.
+// On a two-path call only CREATE identifies the destination unambiguously.
+func auditUsesCWD(line string) (normal, create bool) {
 	atCWD := func(arg string) bool {
 		v := extractAuditField(line, arg)
 		return v == "ffffff9c" || v == "ffffffffffffff9c"
 	}
-	switch extractAuditField(line, "SYSCALL") {
-	case "open", "creat", "rename", "link", "unlink", "chmod", "chown", "truncate":
-		return true
-	case "renameat", "renameat2", "linkat":
-		return atCWD("a0") && atCWD("a2")
-	case "openat", "openat2", "unlinkat", "fchmodat", "fchownat":
-		return atCWD("a0")
+	call := extractAuditField(line, "SYSCALL")
+	if call == "" {
+		call = extractAuditField(line, "arch") + ":" + extractAuditField(line, "syscall")
 	}
-	switch extractAuditField(line, "arch") + ":" + extractAuditField(line, "syscall") {
-	case "c000003e:2", "c000003e:82", "40000003:5", "40000003:38": // open, rename on x86-64 and i386
-		return true
-	case "c000003e:257", "40000003:295", "c00000b7:56": // openat on x86-64, i386 and arm64
-		return atCWD("a0")
-	case "c000003e:264", "c000003e:316", "c00000b7:38", "c00000b7:276": // renameat, renameat2 on x86-64 and arm64
-		return atCWD("a0") && atCWD("a2")
+	switch call {
+	case "open", "creat", "rename", "link", "unlink", "chmod", "chown", "truncate",
+		"c000003e:2", "c000003e:82", "40000003:5", "40000003:38": // open, rename
+		return true, true
+	case "renameat", "renameat2", "linkat",
+		"c000003e:264", "c000003e:316", "40000003:302", "40000003:353", "c00000b7:38", "c00000b7:276": // renameat, renameat2
+		dest := atCWD("a2")
+		return dest && atCWD("a0"), dest
+	case "openat", "openat2", "unlinkat", "fchmodat", "fchownat",
+		"c000003e:257", "40000003:295", "c00000b7:56": // openat
+		cwd := atCWD("a0")
+		return cwd, cwd
 	}
-	return false
+	return false, false
 }
 
-func auditWritersNote(path string, observed time.Time, writes []*auditWrite) string {
-	if path == "" || len(writes) == 0 {
+func auditFileNote(path string, observed time.Time, writes []*auditWrite) string {
+	if len(writes) == 0 {
 		return ""
 	}
 	info, err := osFS.Stat(path)
@@ -229,7 +248,7 @@ func auditWritersNote(path string, observed time.Time, writes []*auditWrite) str
 	if !observed.IsZero() && observed.Before(latest) {
 		latest = observed
 	}
-	touches := auditMatcher(path)
+	touches := auditMatcher(path, info)
 	var newest *auditWrite
 	var lines []string
 	seen := make(map[string]bool)
@@ -346,13 +365,13 @@ func scanAuditWrites(f *os.File, keys map[string]bool, writes map[string][]*audi
 			}
 			seconds, _ := strconv.ParseFloat(ts, 64)
 			w := &auditWrite{
-				at:     time.UnixMilli(int64(seconds * 1000)),
-				useCWD: auditUsesCWD(line),
-				auid:   extractAuditField(line, "auid"),
-				uid:    extractAuditField(line, "uid"),
-				comm:   extractAuditText(line, "comm"),
-				exe:    extractAuditText(line, "exe"),
+				at:   time.UnixMilli(int64(seconds * 1000)),
+				auid: extractAuditField(line, "auid"),
+				uid:  extractAuditField(line, "uid"),
+				comm: extractAuditText(line, "comm"),
+				exe:  extractAuditText(line, "exe"),
 			}
+			w.useCWD, w.createCWD = auditUsesCWD(line)
 			writes[key] = append(writes[key], w)
 			events[node+" "+ts+":"+serial] = w
 		case len(events) > 0 && (strings.HasPrefix(line, "type=PATH ") || strings.HasPrefix(line, "type=CWD ")):
@@ -361,17 +380,36 @@ func scanAuditWrites(f *os.File, keys map[string]bool, writes map[string][]*audi
 				continue
 			}
 			w := events[node+" "+ts+":"+serial]
-			if w == nil || strings.HasPrefix(extractAuditField(line, "nametype"), "PARENT") {
+			if w == nil {
 				continue
 			}
 			if strings.HasPrefix(line, "type=CWD ") {
 				w.cwd = extractAuditText(line, "cwd")
-			} else if name := extractAuditText(line, "name"); name != "" {
-				w.names = append(w.names, name)
+				continue
 			}
+			w.addPath(line)
 		}
 	}
 	return lines.Err() == nil
+}
+
+func (w *auditWrite) addPath(line string) {
+	line, _, _ = strings.Cut(line, "\x1d")
+	useCWD := w.useCWD
+	switch extractAuditField(line, "nametype") {
+	case "PARENT":
+		return
+	case "DELETE":
+		// A removal alone cannot identify the file now at that path.
+		w.removed = true
+		return
+	case "CREATE":
+		w.removed = false
+		useCWD = w.createCWD
+	}
+	if name := extractAuditText(line, "name"); name != "" && (filepath.IsAbs(name) || useCWD) {
+		w.names = append(w.names, name)
+	}
 }
 
 // extractAuditText reads a field auditd hex-encodes, without quotes, when it
