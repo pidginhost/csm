@@ -13,7 +13,8 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/checks"
-	"github.com/pidginhost/csm/internal/wpcheck"
+	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/yara"
 )
 
 // returnsWithoutWriter fails the test when fn waits for a writer on fifo.
@@ -52,7 +53,14 @@ func TestReconcileNeverWaitsOnFIFO(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/writer=%v", name, writer), func(t *testing.T) {
 				docroot := t.TempDir()
 				fm := newDropperWiringTestMonitor(docroot, time.Minute)
-				fm.wpCache = wpcheck.NewCache(t.TempDir())
+				fm.wpCache = offlinePluginCache(t)
+				alerts := make(chan alert.Finding, 8)
+				fm.alertCh = alerts
+				if name == "worker" {
+					previous := tempRootPrefixes
+					tempRootPrefixes = []string{docroot + "/"}
+					t.Cleanup(func() { tempRootPrefixes = previous })
+				}
 				path := filepath.Join(docroot, name)
 				if err := os.MkdirAll(filepath.Join(docroot, "wp-includes"), 0o755); err != nil {
 					t.Fatal(err)
@@ -81,7 +89,16 @@ func TestReconcileNeverWaitsOnFIFO(t *testing.T) {
 					}
 				}
 				t.Cleanup(release)
-				returnsWithoutWriter(t, path, func() { fm.reconcileFile(path) }, release)
+				returnsWithoutWriter(t, path, func() {
+					if !fm.reconcileFile(path) {
+						t.Error("recovery rejected the FIFO")
+					}
+				}, release)
+				if name == "worker" {
+					if _, ok := drainChecks(alerts)["executable_in_tmp_realtime"]; !ok {
+						t.Error("recovery missed the executable mode finding")
+					}
+				}
 			})
 		}
 	}
@@ -129,7 +146,7 @@ func TestFIFOBesideAnalyzedFileDoesNotHoldWorker(t *testing.T) {
 		t.Run(tc.fifo, func(t *testing.T) {
 			docroot := t.TempDir()
 			fm := newDropperWiringTestMonitor(docroot, time.Minute)
-			fm.wpCache = wpcheck.NewCache(t.TempDir())
+			fm.wpCache = offlinePluginCache(t)
 			fifo, path := filepath.Join(docroot, tc.fifo), filepath.Join(docroot, tc.file)
 			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 				t.Fatal(err)
@@ -140,10 +157,58 @@ func TestFIFOBesideAnalyzedFileDoesNotHoldWorker(t *testing.T) {
 			if err := unix.Mkfifo(fifo, 0o644); err != nil {
 				t.Fatal(err)
 			}
+			fd := openRawFd(t, path)
 			returnsWithoutWriter(t, fifo, func() {
-				fm.analyzeFile(fileEvent{path: path, fd: openRawFd(t, path), pid: writerPID})
+				fm.analyzeFile(fileEvent{path: path, fd: fd, pid: writerPID})
 				checks.ResolvePHPExecutionOverlay(docroot, filepath.Dir(path))
 			})
+		})
+	}
+}
+
+func TestRealtimeSignatureFingerprintFollowsEvent(t *testing.T) {
+	useRealtimeRules(t, realtimeHighRule)
+	old := yara.Active()
+	yara.SetActive(matchingFanotifyYARABackend{})
+	t.Cleanup(func() { yara.SetActive(old) })
+	for _, size := range []int64{0, 1024, 17 << 20} {
+		t.Run(fmt.Sprintf("size=%d", size), func(t *testing.T) {
+			alerts := make(chan alert.Finding, 8)
+			fm := &FileMonitor{cfg: &config.Config{}, alertCh: alerts}
+			path := filepath.Join(t.TempDir(), "sample.php")
+			data := []byte("<?php EVIL_MARKER_A; ?>")
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if size != 0 {
+				if err := os.Truncate(path, size); err != nil {
+					t.Fatal(err)
+				}
+			}
+			fd := openRawFd(t, path)
+			want := checks.FileContentSHA256(path)
+			if (want == "") != (size > 16<<20) {
+				t.Fatal("unexpected fingerprint for original file")
+			}
+			if err := os.Rename(path, path+".old"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("replacement"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if !fm.runEventSignatureScan(fd, data, path, ".php", "") {
+				t.Fatal("missing signature match")
+			}
+			close(alerts)
+			got := make(map[string]alert.Finding)
+			for finding := range alerts {
+				got[finding.Check] = finding
+			}
+			for _, check := range []string{"signature_match_realtime", "yara_match_realtime"} {
+				if f := got[check]; f.ContentSHA256 != want || f.DetectLogic == "" {
+					t.Errorf("%s fingerprint does not describe the event file", check)
+				}
+			}
 		})
 	}
 }

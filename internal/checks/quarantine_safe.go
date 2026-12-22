@@ -6,24 +6,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"syscall"
 
 	"golang.org/x/sys/unix"
 
-	"github.com/pidginhost/csm/internal/quarantinefs"
 	"github.com/pidginhost/csm/internal/safepath"
 )
 
 // var so Linux tests can interleave a source-path mutation after the verified
 // fd is open without racing the test process itself.
-var quarantineCopyByFD = func(fd *os.File, qPath string, metadata []byte, size int64) error {
-	// Generic quarantine permits open writers. Bound the read to the verified
-	// size so a growing file cannot keep capture copying indefinitely.
-	return quarantinefs.Store(qPath, io.NewSectionReader(fd, 0, size), metadata, 0600)
-}
+var quarantineCopyByFD = copyQuarantineFileByFD
 
 // quarantineFileTOCTOUSafe moves a single regular file into quarantine in
 // a way that defends against the classic detect-then-quarantine race: an
@@ -79,7 +73,7 @@ func quarantineFileTOCTOUSafeMode(path, qPath string, originalInfo os.FileInfo, 
 	// the unlink transaction to a different directory.
 	source, err := safepath.OpenDirNoFollow(filepath.Dir(path))
 	if err != nil {
-		return fmt.Errorf("quarantine: open source directory for %s: %w", path, err)
+		return fmt.Errorf("quarantine: open source directory for %s: %w", path, fileResponseSourceError(err))
 	}
 	defer func() { _ = source.Close() }()
 	fd, err := openQuarantineSource(source, filepath.Base(path), sourceFD)
@@ -160,7 +154,7 @@ func quarantineFileTOCTOUSafeMode(path, qPath string, originalInfo os.FileInfo, 
 func removeQuarantinedSourcePlatform(path, qPath string, original os.FileInfo, requireVersion bool) error {
 	source, err := safepath.OpenDirNoFollow(filepath.Dir(path))
 	if err != nil {
-		return fmt.Errorf("quarantine: open source directory for %s: %w", path, err)
+		return fmt.Errorf("quarantine: open source directory for %s: %w", path, fileResponseSourceError(err))
 	}
 	defer func() { _ = source.Close() }()
 	fd, err := source.OpenFile(filepath.Base(path), os.O_RDONLY, 0)
@@ -392,8 +386,11 @@ func preserveDisplacedSource(stage *safepath.Dir, capturedName, qPath, path stri
 		return "", err
 	}
 	recovery := newQuarantinePath(filepath.Dir(qPath), path+".displaced")
-	if err := copyQuarantineFileByFD(file, recovery, metadata); err != nil {
+	if err := copyQuarantineFileByFD(file, recovery, metadata, info.Size()); err != nil {
 		return "", err
+	}
+	if err := validateCapturedQuarantineSource(stage, capturedName, info, nil); err != nil {
+		return "", discardUntrustworthyQuarantineCopy(recovery, err)
 	}
 	if err := stage.Remove(capturedName); err != nil {
 		return recovery, err

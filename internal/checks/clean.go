@@ -114,6 +114,7 @@ func cleanInfectedFileIdentified(path string, expected os.FileInfo) (result Clea
 		return result
 	}
 
+	target.original = data
 	audit.capture(target, data)
 	// Create backup before any modification
 	backupDir := filepath.Join(quarantineDir, "pre_clean")
@@ -252,6 +253,7 @@ type cleanTarget struct {
 	Name            string
 	File            *os.File
 	Info            os.FileInfo
+	original        []byte
 	UID             int
 	GID             int
 	replacementInfo os.FileInfo
@@ -440,6 +442,12 @@ func verifyCleanTargetUnchanged(target *cleanTarget) error {
 	}
 	if !sameCleanFileState(info, target.Info) {
 		return refuseFileResponse(errors.New("file changed during cleaning"))
+	}
+	// An edit can keep the size and restore the time.
+	if len(target.original) > 0 {
+		if err := requireScannedHead(file, target.original); err != nil {
+			return refuseFileResponse(fmt.Errorf("file changed during cleaning: %w", err))
+		}
 	}
 	return nil
 }

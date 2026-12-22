@@ -68,16 +68,15 @@ func TestScheduledScansPassFIFOHtaccess(t *testing.T) {
 	root := t.TempDir()
 	fifo := filepath.Join(root, "alice", ".htaccess")
 	want := writeScanFixture(t, filepath.Join(root, "bob", "x.php"), scheduledPayload)
-	if err := os.MkdirAll(filepath.Dir(fifo), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	inherited := writeScanFixture(t, filepath.Join(root, "alice", "sub", "x.dat"), scheduledPayload)
 	if err := unix.Mkfifo(fifo, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	for name, scan := range scheduledPHPScans(root) {
 		t.Run(name, func(t *testing.T) {
-			if got := scanWithin(t, fifo, scan); !slices.Contains(got, want) || slices.Contains(got, "incomplete") {
-				t.Fatalf("found %v, want %s", got, want)
+			got := scanWithin(t, fifo, scan)
+			if !slices.Contains(got, inherited) || !slices.Contains(got, want) || slices.Contains(got, "incomplete") {
+				t.Fatalf("found %v, want %s and %s without a coverage gap", got, inherited, want)
 			}
 		})
 	}

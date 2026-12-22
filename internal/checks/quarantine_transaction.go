@@ -114,7 +114,7 @@ var syncQuarantineDirectory = (*safepath.Dir).Sync
 var renameQuarantineDirectory = (*safepath.Dir).RenameTo
 
 func quarantineDirectory(path, qPath string, expected os.FileInfo, metadata []byte) error {
-	source, err := safepath.OpenDir(filepath.Dir(path))
+	source, err := safepath.OpenDirNoFollow(filepath.Dir(path))
 	if err != nil {
 		return err
 	}

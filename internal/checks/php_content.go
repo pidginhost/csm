@@ -2345,7 +2345,7 @@ func (s *phpContentScan) scanFile(ctx context.Context, fullPath string, overlay 
 	result := analyzePHPContentReaderAt(fullPath, f, size)
 	readOK = result.readOK
 	if result.severity >= 0 {
-		*findings = append(*findings, phpContentFinding(fullPath, result, info, FileContentSHA256(fullPath)))
+		*findings = append(*findings, phpContentFinding(fullPath, result, info, openFileContentSHA256(f)))
 		return
 	}
 

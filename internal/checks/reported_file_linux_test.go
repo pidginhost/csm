@@ -1,0 +1,184 @@
+package checks
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/safepath"
+)
+
+// A change after the scan must not save malware from quarantine, and must
+// save a file its owner has already cleaned.
+func TestQuarantineRechecksChangedFile(t *testing.T) {
+	shell := scheduledPayload + " system($_GET['c']);"
+	write := func(t *testing.T, path, body string) {
+		t.Helper()
+		writeTestFile(t, path+".new", []byte(body))
+		if err := os.Rename(path+".new", path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		keep   bool
+		change func(t *testing.T, path string)
+	}{
+		{"unchanged", false, func(*testing.T, string) {}},
+		{"touched", false, func(t *testing.T, path string) {
+			later := time.Now().Add(time.Minute)
+			if err := os.Chtimes(path, later, later); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"new mode", false, func(t *testing.T, path string) {
+			if err := os.Chmod(path, 0640); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"rewritten shell", false, func(t *testing.T, path string) { write(t, path, shell+"\n// 2\n") }},
+		{"padded past the fingerprint limit", false, func(t *testing.T, path string) {
+			if err := os.Truncate(path, contentFingerprintMaxBytes+1); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"cleaned", true, func(t *testing.T, path string) { write(t, path, "<?php echo 'hello';") }},
+	} {
+		for _, response := range []string{"automatic", "full scan"} {
+			t.Run(tc.name+"/"+response, func(t *testing.T) {
+				cfg, homes := fileResponseFixture(t, "")
+				if response == "full scan" {
+					homes, _ = redirectQuarantineForFullScan(t)
+				}
+				path := responseFile(t, homes, "alice", "shell.php", []byte(shell)).FilePath
+				var findings []alert.Finding
+				newPHPContentScan(cfg, nil, true).scanFile(context.Background(), path, phpHandlerOverlay{}, &findings)
+				if len(findings) != 1 || findings[0].Severity != alert.Critical || findings[0].ContentSHA256 == "" {
+					t.Fatalf("scan found %+v", findings)
+				}
+				tc.change(t, path)
+				if response == "automatic" {
+					AutoQuarantineFiles(cfg, findings)
+				} else {
+					QuarantineFindingFile(findings[0])
+				}
+				if _, err := os.Lstat(path); (err == nil) != tc.keep {
+					t.Errorf("file still in place = %v, want %v", err == nil, tc.keep)
+				}
+			})
+		}
+	}
+}
+
+func TestScanFingerprintsTheFileItRead(t *testing.T) {
+	cfg, homes := fileResponseFixture(t, "")
+	body := []byte(scheduledPayload + " system($_GET['c']);")
+	path := responseFile(t, homes, "alice", "shell.php", body).FilePath
+	replacement := []byte("ordinary content")
+	swapped := false
+	withMockOS(t, &mockOS{stat: os.Stat, lstat: os.Lstat, open: func(name string) (*os.File, error) {
+		file, err := os.Open(name)
+		if err == nil && name == path && !swapped {
+			if renameErr := os.Rename(path, path+".old"); renameErr != nil {
+				file.Close()
+				t.Fatal(renameErr)
+			}
+			writeTestFile(t, path, replacement)
+			swapped = true
+		}
+		return file, err
+	}})
+	var findings []alert.Finding
+	newPHPContentScan(cfg, nil, true).scanFile(context.Background(), path, phpHandlerOverlay{}, &findings)
+	if !swapped || len(findings) != 1 || findings[0].Severity != alert.Critical {
+		t.Fatalf("expected a critical finding for the original file, got %v", findings)
+	}
+	if findings[0].ContentSHA256 != hashBytes(body) {
+		t.Error("recorded a fingerprint for the wrong content")
+	}
+	if actions := AutoQuarantineFiles(cfg, findings); len(actions) != 0 {
+		t.Errorf("acted on the replacement: %v", actions)
+	}
+	assertResponseFile(t, path, replacement)
+}
+
+// Linking a parent directory must not count as a failed response: enough
+// failures pause responses for every account.
+func TestLinkedParentDoesNotPauseResponses(t *testing.T) {
+	cfg, homes := fileResponseFixture(t, "  max_file_action_failures_per_hour: 1\n")
+	f := responseFile(t, homes, "alice", "real/file.bin", []byte("test evidence"))
+	parent := filepath.Dir(f.FilePath)
+	link := filepath.Join(filepath.Dir(parent), "alias")
+	if err := os.Symlink(parent, link); err != nil {
+		t.Fatal(err)
+	}
+	f.FilePath = filepath.Join(link, "file.bin")
+	if got := AutoQuarantineFiles(cfg, []alert.Finding{f}); len(got) != 0 {
+		t.Errorf("linked parent caused action or pause: %v", got)
+	}
+	assertOtherAccountCanRespond(t, cfg, homes)
+}
+
+func TestDisplacedSourceGrowthKeepsOriginal(t *testing.T) {
+	root := t.TempDir()
+	stage, err := safepath.OpenDirNoFollow(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stage.Close() }()
+	path := filepath.Join(root, "captured")
+	writeTestFile(t, path, []byte("original"))
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, path, []byte("original and more"))
+	if _, err := preserveDisplacedSource(stage, "captured", filepath.Join(t.TempDir(), "backup"), path, info); err == nil {
+		t.Error("accepted a recovery copy with stale size")
+	}
+	assertResponseFile(t, path, []byte("original and more"))
+}
+
+func TestInlineDirectoryRefusesLinkedParent(t *testing.T) {
+	_, homes := fileResponseFixture(t, "")
+	body := []byte("ordinary content")
+	f := responseFile(t, homes, "alice", "site/kit/index.php", body)
+	site := filepath.Dir(filepath.Dir(f.FilePath))
+	alias := filepath.Join(filepath.Dir(site), "alias")
+	if err := os.Symlink(site, alias); err != nil {
+		t.Fatal(err)
+	}
+	f.Details = "Category: webshell"
+	if _, moved := InlineQuarantine(f, filepath.Join(alias, "kit"), makeHighEntropyContent(t, 2048)); moved {
+		t.Error("moved a directory through a linked parent")
+	}
+	assertResponseFile(t, f.FilePath, body)
+}
+
+func TestCleanerKeepsEditMadeWhileCleaning(t *testing.T) {
+	cfg, homes := fileResponseFixture(t, "")
+	replacement := []byte(wholeFileShell + "echo 'new';\n")
+	f := responseFile(t, homes, "alice", "wp-includes/index.php", []byte(wholeFileShell+"echo 'old';\n"))
+	f.Check = "obfuscated_php"
+	info, err := os.Stat(f.FilePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stubPackageListing(t, func(string) (bool, bool) { return true, true })
+	old := cleanAfterTempCreated
+	t.Cleanup(func() { cleanAfterTempCreated = old })
+	cleanAfterTempCreated = func(string) {
+		writeTestFile(t, f.FilePath, replacement)
+		if err := os.Chtimes(f.FilePath, info.ModTime(), info.ModTime()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	actions := AutoQuarantineFiles(cfg, []alert.Finding{f})
+	if len(actions) != 1 || actions[0].RemediationStatus != "refused" {
+		t.Errorf("expected a refusal for changed content, got %+v", actions)
+	}
+	assertResponseFile(t, f.FilePath, replacement)
+}

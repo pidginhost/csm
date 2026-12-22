@@ -95,7 +95,7 @@ func quarantineFileTOCTOUSafeMode(path, qPath string, originalInfo os.FileInfo, 
 		}
 	}
 
-	if err := copyQuarantineFileByFD(fd, qPath, metadata); err != nil {
+	if err := copyQuarantineFileByFD(fd, qPath, metadata, cur.Size()); err != nil {
 		return fmt.Errorf("quarantine: copy %s -> %s: %w", path, qPath, err)
 	}
 	if requireVersion {

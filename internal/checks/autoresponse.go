@@ -252,6 +252,9 @@ func AutoQuarantineFiles(cfg *config.Config, findings []alert.Finding) []alert.F
 		if f.FileResponseIdentity != "" && f.FileResponseIdentity != fileResponseIdentity(info) {
 			continue
 		}
+		if cleanedSinceScan(f, path) {
+			continue
+		}
 		clean := !realtime && ShouldCleanInsteadOfQuarantine(path)
 		restored := f.Check == RemovedFileRestoredCheck
 		var removed RemovedFile
@@ -510,6 +513,17 @@ func isSafeProcess(exe string) bool {
 		}
 	}
 	return false
+}
+
+// cleanedSinceScan reports whether a file changed after the scan that flagged
+// it and that scan's own rules no longer call it malware. A change alone never
+// stops a response, or malware could escape by touching its file.
+func cleanedSinceScan(f alert.Finding, path string) bool {
+	if f.ContentSHA256 == "" || f.Check != "obfuscated_php" && f.Check != "suspicious_php_content" {
+		return false
+	}
+	result, digest := analyzePHPContentWithFingerprint(path)
+	return digest != "" && digest != f.ContentSHA256 && result.readOK && result.severity != alert.Critical
 }
 
 // isHighConfidenceRealtimeMatch validates whether a realtime signature match

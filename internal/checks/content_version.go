@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"io"
+	"os"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/signatures"
@@ -128,13 +129,19 @@ func FileContentSHA256(path string) string {
 		return ""
 	}
 	defer f.Close()
+	return openFileContentSHA256(f)
+}
+
+// openFileContentSHA256 is FileContentSHA256 for a file already open, so the
+// fingerprint cannot come from another file that took its name.
+func openFileContentSHA256(f *os.File) string {
 	info, err := f.Stat()
-	if err != nil || info.Size() > contentFingerprintMaxBytes {
+	if err != nil || !info.Mode().IsRegular() || info.Size() > contentFingerprintMaxBytes {
 		return ""
 	}
 	h := sha256.New()
 	// One byte past the cap shows a file that grew while it was read.
-	n, err := io.Copy(h, io.LimitReader(f, contentFingerprintMaxBytes+1))
+	n, err := io.Copy(h, io.NewSectionReader(f, 0, contentFingerprintMaxBytes+1))
 	if err != nil || n > contentFingerprintMaxBytes {
 		return ""
 	}

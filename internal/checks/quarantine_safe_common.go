@@ -45,11 +45,10 @@ func sameContentShape(a, b os.FileInfo) bool {
 // copyQuarantineFileByFD copies the already-open source into qPath. The copy
 // is created by the daemon (root-owned, 0600), so unlike a hard link it is
 // never writable through any name the account still holds.
-func copyQuarantineFileByFD(src *os.File, qPath string, metadata []byte) error {
-	if _, err := src.Seek(0, io.SeekStart); err != nil {
-		return fmt.Errorf("seek source: %w", err)
-	}
-	return quarantinefs.Store(qPath, src, metadata, 0600)
+// It stops at the verified size, so a file that keeps growing cannot keep the
+// copy running.
+func copyQuarantineFileByFD(src *os.File, qPath string, metadata []byte, size int64) error {
+	return quarantinefs.Store(qPath, io.NewSectionReader(src, 0, size), metadata, 0600)
 }
 
 // requireScannedHead checks that the file still starts with the bytes the

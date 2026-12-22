@@ -47,7 +47,7 @@ func QuarantineFindingFile(f alert.Finding) (RemediationResult, bool) {
 		return RemediationResult{}, false
 	}
 	info, err := osFS.Lstat(f.FilePath)
-	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || cleanedSinceScan(f, f.FilePath) {
 		return RemediationResult{}, false
 	}
 	if ShouldCleanInsteadOfQuarantine(f.FilePath) {
