@@ -61,21 +61,30 @@ func (t packageTools) recheck(message string) VerifyResult {
 
 	ctx, cancel := context.WithTimeout(context.Background(), pkgVerifyTimeout)
 	defer cancel()
-	var flagged, complete bool
+	var flagged bool
+	complete := true
 	if modified {
 		var changes []packageFileChange
-		changes, complete = t.verify(ctx, pkg)
+		changes, complete = t.verify(ctx, pkg, file)
 		flagged = slices.ContainsFunc(changes, func(c packageFileChange) bool { return c.path == file })
-	} else {
-		var packages []packagedFiles
-		packages, complete = t.installed(ctx, []string{pkg})
-		// Removing the package does not show what happened to the file.
-		complete = complete && len(packages) > 0
+	}
+	if complete && !flagged {
+		// A package can still be installed after it has stopped listing
+		// this file. Silence about an unlisted file proves nothing.
+		packages, inventoried := t.installed(ctx, []string{pkg})
+		listed := false
 		for _, p := range packages {
-			added, examined := p.addedPrivilegeBits()
-			flagged = flagged || slices.Contains(added, file)
-			complete = complete && examined
+			if _, ok := p.bits[file]; !ok {
+				continue
+			}
+			listed = true
+			if !modified {
+				added, examined := p.addedPrivilegeBits()
+				flagged = flagged || slices.Contains(added, file)
+				complete = complete && examined
+			}
 		}
+		complete = complete && inventoried && listed
 	}
 	switch {
 	case flagged:

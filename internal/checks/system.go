@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"fmt"
-	"io"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -163,13 +162,17 @@ func loadModuleList() []string {
 // changing. It runs rpm -V on the RHEL family and debsums or dpkg --verify on
 // the Debian family, and reports setuid and setgid bits added to their files.
 func CheckRPMIntegrity(ctx context.Context, _ *config.Config, _ *state.Store) []alert.Finding {
-	info := platform.Detect()
+	return checkPlatformPackages(ctx, platform.Detect())
+}
+
+func checkPlatformPackages(ctx context.Context, info platform.Info) []alert.Finding {
 	switch {
 	case info.IsRHELFamily():
 		return rpmTools.checkPackages(ctx, rpmCriticalPackages)
 	case info.IsDebianFamily():
 		return debianTools.checkPackages(ctx, debianCriticalPackages)
 	}
+	markCheckSkipped(ctx, "rpm_integrity")
 	return nil
 }
 
@@ -219,24 +222,18 @@ var debianCriticalPackages = []string{
 // sits outside /usr/bin (e.g. under /usr/lib64, /usr/local, or /opt), while
 // changed package-manager state files (manifests, caches, databases) -- which
 // are not executable -- do not generate noise.
-func looksExecutableOrLibrary(path string) bool {
+func looksExecutableOrLibrary(path string) (program, inspected bool) {
 	info, err := osFS.Stat(path)
 	if err != nil || !info.Mode().IsRegular() {
-		return false
+		return false, false
 	}
 	if info.Mode()&0o111 != 0 {
-		return true
+		return true, true
 	}
-	// Shared libraries are commonly mode 0644; identify them by ELF magic so a
-	// trojaned .so is reported regardless of its permission bits.
-	f, err := osFS.Open(path)
-	if err != nil {
-		return false
-	}
-	defer func() { _ = f.Close() }()
-	var magic [4]byte
-	n, _ := io.ReadFull(f, magic[:])
-	return n == 4 && string(magic[:]) == "\x7fELF"
+	// Shared libraries are commonly mode 0644. A short file cannot be
+	// ELF, but a failed read leaves the file type unknown.
+	magic, _, err := readLinkedFileHead(path, 4)
+	return string(magic) == "\x7fELF", err == nil
 }
 
 // CheckMySQLUsers queries for MySQL users with elevated privileges

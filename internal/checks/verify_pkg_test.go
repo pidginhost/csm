@@ -20,17 +20,20 @@ func TestParsePkgIntegrityFinding(t *testing.T) {
 	}
 }
 
-func TestVerifyRPMIntegrityCleanResolved(t *testing.T) {
-	old := cmdExec
-	SetCmdRunner(&mockCmd{
-		runContext: func(_ context.Context, name string, args ...string) ([]byte, error) {
-			if name == "rpm" && args[0] == "-V" && args[1] == "passwd" {
-				return nil, nil // clean: exit 0, no output
-			}
-			return nil, errors.New("unexpected")
-		},
+// Supply the file lists and checksums so only the verifier result can
+// prevent resolution of this finding.
+func withPasswdVerifier(t *testing.T, command, output string, err error) {
+	t.Helper()
+	withPackageTools(t, command == "debsums -c passwd", map[string]toolReply{
+		"rpm -q":                           {"csm rpm 100755 /usr/bin/rpm\ncsm passwd 104755 /usr/bin/passwd\n", nil},
+		"dpkg-query -W":                    {"csm dpkg installed\n /usr/bin/dpkg\ncsm passwd installed\n /usr/bin/passwd\n", nil},
+		"dpkg-query --control-path passwd": {checksumList(t), nil},
+		command:                            {output, err},
 	})
-	t.Cleanup(func() { SetCmdRunner(old) })
+}
+
+func TestVerifyRPMIntegrityCleanResolved(t *testing.T) {
+	withPasswdVerifier(t, "rpm -V passwd", "", nil)
 
 	res := VerifyFinding("rpm_integrity", "Modified system binary or library: /usr/bin/passwd (package: passwd)", "")
 	if !res.Checked || !res.Resolved {
@@ -39,14 +42,7 @@ func TestVerifyRPMIntegrityCleanResolved(t *testing.T) {
 }
 
 func TestVerifyRPMIntegrityFileGoneResolved(t *testing.T) {
-	old := cmdExec
-	SetCmdRunner(&mockCmd{
-		runContext: func(_ context.Context, _ string, _ ...string) ([]byte, error) {
-			// Some other file modified, but not our target.
-			return []byte("S.5....T.  /usr/bin/somethingelse\n"), errors.New("exit 1")
-		},
-	})
-	t.Cleanup(func() { SetCmdRunner(old) })
+	withPasswdVerifier(t, "rpm -V passwd", "S.5....T.  /usr/bin/somethingelse\n", packageExit(t, 1))
 
 	res := VerifyFinding("rpm_integrity", "Modified system binary or library: /usr/bin/passwd (package: passwd)", "")
 	if !res.Checked || !res.Resolved {
@@ -55,13 +51,7 @@ func TestVerifyRPMIntegrityFileGoneResolved(t *testing.T) {
 }
 
 func TestVerifyRPMIntegrityStillModifiedUnresolved(t *testing.T) {
-	old := cmdExec
-	SetCmdRunner(&mockCmd{
-		runContext: func(_ context.Context, _ string, _ ...string) ([]byte, error) {
-			return []byte("S.5....T.  /usr/bin/passwd\n"), errors.New("exit 1")
-		},
-	})
-	t.Cleanup(func() { SetCmdRunner(old) })
+	withPasswdVerifier(t, "rpm -V passwd", "S.5....T.  /usr/bin/passwd\n", packageExit(t, 1))
 
 	res := VerifyFinding("rpm_integrity", "Modified system binary or library: /usr/bin/passwd (package: passwd)", "")
 	if !res.Checked || res.Resolved {
@@ -70,13 +60,7 @@ func TestVerifyRPMIntegrityStillModifiedUnresolved(t *testing.T) {
 }
 
 func TestVerifyRPMIntegrityCommandFailureNotResolved(t *testing.T) {
-	old := cmdExec
-	SetCmdRunner(&mockCmd{
-		runContext: func(_ context.Context, _ string, _ ...string) ([]byte, error) {
-			return nil, errors.New("rpm: command not found")
-		},
-	})
-	t.Cleanup(func() { SetCmdRunner(old) })
+	withPasswdVerifier(t, "rpm -V passwd", "", errors.New("command failed"))
 
 	res := VerifyFinding("rpm_integrity", "Modified system binary or library: /usr/bin/passwd (package: passwd)", "")
 	if res.Checked || res.Resolved {
@@ -85,13 +69,7 @@ func TestVerifyRPMIntegrityCommandFailureNotResolved(t *testing.T) {
 }
 
 func TestVerifyRPMIntegrityCommandErrorOutputNotResolved(t *testing.T) {
-	old := cmdExec
-	SetCmdRunner(&mockCmd{
-		runContext: func(_ context.Context, _ string, _ ...string) ([]byte, error) {
-			return []byte("rpm: package passwd is not installed\n"), errors.New("exit 1")
-		},
-	})
-	t.Cleanup(func() { SetCmdRunner(old) })
+	withPasswdVerifier(t, "rpm -V passwd", "rpm: package passwd is not installed\n", packageExit(t, 1))
 
 	res := VerifyFinding("rpm_integrity", "Modified system binary or library: /usr/bin/passwd (package: passwd)", "")
 	if res.Checked || res.Resolved {
@@ -100,13 +78,7 @@ func TestVerifyRPMIntegrityCommandErrorOutputNotResolved(t *testing.T) {
 }
 
 func TestVerifyRPMIntegrityManifestLikeErrorOutputNotResolved(t *testing.T) {
-	old := cmdExec
-	SetCmdRunner(&mockCmd{
-		runContext: func(_ context.Context, _ string, _ ...string) ([]byte, error) {
-			return []byte("......... not a verifier report\n"), errors.New("exit 1")
-		},
-	})
-	t.Cleanup(func() { SetCmdRunner(old) })
+	withPasswdVerifier(t, "rpm -V passwd", "......... not a verifier report\n", packageExit(t, 1))
 
 	res := VerifyFinding("rpm_integrity", "Modified system binary or library: /usr/bin/passwd (package: passwd)", "")
 	if res.Checked || res.Resolved {
@@ -115,13 +87,7 @@ func TestVerifyRPMIntegrityManifestLikeErrorOutputNotResolved(t *testing.T) {
 }
 
 func TestVerifyRPMIntegrityConfigOnlyOutputResolvesTarget(t *testing.T) {
-	old := cmdExec
-	SetCmdRunner(&mockCmd{
-		runContext: func(_ context.Context, _ string, _ ...string) ([]byte, error) {
-			return []byte("S.5...... c /etc/passwd\n"), errors.New("exit 1")
-		},
-	})
-	t.Cleanup(func() { SetCmdRunner(old) })
+	withPasswdVerifier(t, "rpm -V passwd", "S.5...... c /etc/passwd\n", packageExit(t, 1))
 
 	res := VerifyFinding("rpm_integrity", "Modified system binary or library: /usr/bin/passwd (package: passwd)", "")
 	if !res.Checked || !res.Resolved {
@@ -182,21 +148,7 @@ func TestVerifyPkgIntegrityRejectsUnsafePackageNames(t *testing.T) {
 }
 
 func TestVerifyDpkgIntegrityDebsumsStillModifiedUnresolved(t *testing.T) {
-	sums := checksumList(t)
-	old := cmdExec
-	SetCmdRunner(&mockCmd{
-		lookPath: func(string) (string, error) { return "/usr/bin/debsums", nil },
-		runContext: func(_ context.Context, name string, args ...string) ([]byte, error) {
-			if name == "debsums" {
-				return []byte("/usr/bin/passwd\n"), errors.New("exit 2")
-			}
-			if name == "dpkg-query" {
-				return []byte(sums + "\n"), nil
-			}
-			return nil, errors.New("unexpected " + name)
-		},
-	})
-	t.Cleanup(func() { SetCmdRunner(old) })
+	withPasswdVerifier(t, "debsums -c passwd", "/usr/bin/passwd\n", packageExit(t, 2))
 
 	res := VerifyFinding("dpkg_integrity", "Modified system binary or library: /usr/bin/passwd (package: passwd)", "")
 	if !res.Checked || res.Resolved {
@@ -205,21 +157,7 @@ func TestVerifyDpkgIntegrityDebsumsStillModifiedUnresolved(t *testing.T) {
 }
 
 func TestVerifyDpkgIntegrityDebsumsOtherFileResolved(t *testing.T) {
-	sums := checksumList(t)
-	old := cmdExec
-	SetCmdRunner(&mockCmd{
-		lookPath: func(string) (string, error) { return "/usr/bin/debsums", nil },
-		runContext: func(_ context.Context, name string, _ ...string) ([]byte, error) {
-			if name == "debsums" {
-				return []byte("/usr/bin/somethingelse\n"), errors.New("exit 2")
-			}
-			if name == "dpkg-query" {
-				return []byte(sums + "\n"), nil
-			}
-			return nil, errors.New("unexpected " + name)
-		},
-	})
-	t.Cleanup(func() { SetCmdRunner(old) })
+	withPasswdVerifier(t, "debsums -c passwd", "/usr/bin/somethingelse\n", packageExit(t, 2))
 
 	res := VerifyFinding("dpkg_integrity", "Modified system binary or library: /usr/bin/passwd (package: passwd)", "")
 	if !res.Checked || !res.Resolved {
@@ -228,21 +166,7 @@ func TestVerifyDpkgIntegrityDebsumsOtherFileResolved(t *testing.T) {
 }
 
 func TestVerifyDpkgIntegrityDebsumsErrorOutputNotResolved(t *testing.T) {
-	sums := checksumList(t)
-	old := cmdExec
-	SetCmdRunner(&mockCmd{
-		lookPath: func(string) (string, error) { return "/usr/bin/debsums", nil },
-		runContext: func(_ context.Context, name string, _ ...string) ([]byte, error) {
-			if name == "debsums" {
-				return []byte("debsums: package passwd is not installed\n"), errors.New("exit 2")
-			}
-			if name == "dpkg-query" {
-				return []byte(sums + "\n"), nil
-			}
-			return nil, errors.New("unexpected " + name)
-		},
-	})
-	t.Cleanup(func() { SetCmdRunner(old) })
+	withPasswdVerifier(t, "debsums -c passwd", "debsums: package passwd is not installed\n", packageExit(t, 2))
 
 	res := VerifyFinding("dpkg_integrity", "Modified system binary or library: /usr/bin/passwd (package: passwd)", "")
 	if res.Checked || res.Resolved {
@@ -251,21 +175,7 @@ func TestVerifyDpkgIntegrityDebsumsErrorOutputNotResolved(t *testing.T) {
 }
 
 func TestVerifyDpkgIntegrityDebsumsCommandFailureNotResolved(t *testing.T) {
-	sums := checksumList(t)
-	old := cmdExec
-	SetCmdRunner(&mockCmd{
-		lookPath: func(string) (string, error) { return "/usr/bin/debsums", nil },
-		runContext: func(_ context.Context, name string, _ ...string) ([]byte, error) {
-			if name == "debsums" {
-				return nil, errors.New("debsums failed")
-			}
-			if name == "dpkg-query" {
-				return []byte(sums + "\n"), nil
-			}
-			return nil, errors.New("unexpected " + name)
-		},
-	})
-	t.Cleanup(func() { SetCmdRunner(old) })
+	withPasswdVerifier(t, "debsums -c passwd", "", errors.New("command failed"))
 
 	res := VerifyFinding("dpkg_integrity", "Modified system binary or library: /usr/bin/passwd (package: passwd)", "")
 	if res.Checked || res.Resolved {
@@ -274,21 +184,7 @@ func TestVerifyDpkgIntegrityDebsumsCommandFailureNotResolved(t *testing.T) {
 }
 
 func TestVerifyDpkgIntegrityDpkgVerifyCleanResolved(t *testing.T) {
-	sums := checksumList(t)
-	old := cmdExec
-	SetCmdRunner(&mockCmd{
-		lookPath: func(string) (string, error) { return "", errors.New("no debsums") },
-		runContext: func(_ context.Context, name string, args ...string) ([]byte, error) {
-			if name == "dpkg" {
-				return nil, nil // clean
-			}
-			if name == "dpkg-query" {
-				return []byte(sums + "\n"), nil
-			}
-			return nil, errors.New("unexpected " + name)
-		},
-	})
-	t.Cleanup(func() { SetCmdRunner(old) })
+	withPasswdVerifier(t, "dpkg --verify passwd", "", nil)
 
 	res := VerifyFinding("dpkg_integrity", "Modified system binary or library: /usr/bin/passwd (package: passwd)", "")
 	if !res.Checked || !res.Resolved {
@@ -297,21 +193,7 @@ func TestVerifyDpkgIntegrityDpkgVerifyCleanResolved(t *testing.T) {
 }
 
 func TestVerifyDpkgIntegrityDpkgVerifyStillModifiedUnresolved(t *testing.T) {
-	sums := checksumList(t)
-	old := cmdExec
-	SetCmdRunner(&mockCmd{
-		lookPath: func(string) (string, error) { return "", errors.New("no debsums") },
-		runContext: func(_ context.Context, name string, _ ...string) ([]byte, error) {
-			if name == "dpkg" {
-				return []byte("??5??????  /usr/bin/passwd\n"), errors.New("exit 1")
-			}
-			if name == "dpkg-query" {
-				return []byte(sums + "\n"), nil
-			}
-			return nil, errors.New("unexpected " + name)
-		},
-	})
-	t.Cleanup(func() { SetCmdRunner(old) })
+	withPasswdVerifier(t, "dpkg --verify passwd", "??5??????  /usr/bin/passwd\n", packageExit(t, 1))
 
 	res := VerifyFinding("dpkg_integrity", "Modified system binary or library: /usr/bin/passwd (package: passwd)", "")
 	if !res.Checked || res.Resolved {
@@ -320,21 +202,7 @@ func TestVerifyDpkgIntegrityDpkgVerifyStillModifiedUnresolved(t *testing.T) {
 }
 
 func TestVerifyDpkgIntegrityDpkgVerifyOtherFileResolved(t *testing.T) {
-	sums := checksumList(t)
-	old := cmdExec
-	SetCmdRunner(&mockCmd{
-		lookPath: func(string) (string, error) { return "", errors.New("no debsums") },
-		runContext: func(_ context.Context, name string, _ ...string) ([]byte, error) {
-			if name == "dpkg" {
-				return []byte("??5??????  /usr/bin/somethingelse\n"), errors.New("exit 1")
-			}
-			if name == "dpkg-query" {
-				return []byte(sums + "\n"), nil
-			}
-			return nil, errors.New("unexpected " + name)
-		},
-	})
-	t.Cleanup(func() { SetCmdRunner(old) })
+	withPasswdVerifier(t, "dpkg --verify passwd", "??5??????  /usr/bin/somethingelse\n", packageExit(t, 1))
 
 	res := VerifyFinding("dpkg_integrity", "Modified system binary or library: /usr/bin/passwd (package: passwd)", "")
 	if !res.Checked || !res.Resolved {
@@ -343,21 +211,7 @@ func TestVerifyDpkgIntegrityDpkgVerifyOtherFileResolved(t *testing.T) {
 }
 
 func TestVerifyDpkgIntegrityDpkgVerifyErrorOutputNotResolved(t *testing.T) {
-	sums := checksumList(t)
-	old := cmdExec
-	SetCmdRunner(&mockCmd{
-		lookPath: func(string) (string, error) { return "", errors.New("no debsums") },
-		runContext: func(_ context.Context, name string, _ ...string) ([]byte, error) {
-			if name == "dpkg" {
-				return []byte("dpkg-query: package 'passwd' is not installed\n"), errors.New("exit 1")
-			}
-			if name == "dpkg-query" {
-				return []byte(sums + "\n"), nil
-			}
-			return nil, errors.New("unexpected " + name)
-		},
-	})
-	t.Cleanup(func() { SetCmdRunner(old) })
+	withPasswdVerifier(t, "dpkg --verify passwd", "dpkg-query: package 'passwd' is not installed\n", packageExit(t, 1))
 
 	res := VerifyFinding("dpkg_integrity", "Modified system binary or library: /usr/bin/passwd (package: passwd)", "")
 	if res.Checked || res.Resolved {
@@ -366,21 +220,7 @@ func TestVerifyDpkgIntegrityDpkgVerifyErrorOutputNotResolved(t *testing.T) {
 }
 
 func TestVerifyDpkgIntegrityDpkgVerifyCommandFailureNotResolved(t *testing.T) {
-	sums := checksumList(t)
-	old := cmdExec
-	SetCmdRunner(&mockCmd{
-		lookPath: func(string) (string, error) { return "", errors.New("no debsums") },
-		runContext: func(_ context.Context, name string, _ ...string) ([]byte, error) {
-			if name == "dpkg" {
-				return nil, errors.New("dpkg failed")
-			}
-			if name == "dpkg-query" {
-				return []byte(sums + "\n"), nil
-			}
-			return nil, errors.New("unexpected " + name)
-		},
-	})
-	t.Cleanup(func() { SetCmdRunner(old) })
+	withPasswdVerifier(t, "dpkg --verify passwd", "", errors.New("command failed"))
 
 	res := VerifyFinding("dpkg_integrity", "Modified system binary or library: /usr/bin/passwd (package: passwd)", "")
 	if res.Checked || res.Resolved {
@@ -405,7 +245,7 @@ func TestPackageReverifyKeepsReportedChangesWithoutExecutableMode(t *testing.T) 
 				{"debsums", "dpkg_integrity", "debsums -c", path + "\n"},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
-					withPackageTools(t, tc.name == "debsums", map[string]toolReply{tc.command: {tc.output, errExit1}, "dpkg-query --": {out: checksumList(t)}})
+					withPackageTools(t, tc.name == "debsums", map[string]toolReply{tc.command: {tc.output, packageExit(t, 1)}, "dpkg-query --": {out: checksumList(t)}})
 					result := VerifyFinding(tc.check, modifiedPackageFile+path+" (package: passwd)", "")
 					if !result.Checked || result.Resolved {
 						t.Fatalf("reported change was cleared after file mode or existence changed: %+v", result)

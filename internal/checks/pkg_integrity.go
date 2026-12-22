@@ -1,7 +1,9 @@
 package checks
 
 import (
+	"bufio"
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -35,7 +37,7 @@ type packageFileChange struct {
 type packageTools struct {
 	check     string
 	installed func(ctx context.Context, names []string) ([]packagedFiles, bool)
-	verify    func(ctx context.Context, pkg string) ([]packageFileChange, bool)
+	verify    func(ctx context.Context, pkg, target string) ([]packageFileChange, bool)
 }
 
 var rpmTools = packageTools{check: "rpm_integrity", installed: rpmInstalled, verify: rpmVerify}
@@ -55,11 +57,16 @@ func (t packageTools) checkPackages(ctx context.Context, names []string) []alert
 	}
 	packages, complete := t.installed(ctx, names)
 	for _, pkg := range packages {
-		changes, verified := t.verify(ctx, pkg.name)
+		changes, verified := t.verify(ctx, pkg.name, "")
 		for _, change := range changes {
 			// Report any tampered executable or shared library regardless of
 			// its directory.
-			if !change.missing && looksExecutableOrLibrary(change.path) {
+			if change.missing {
+				continue
+			}
+			program, inspected := looksExecutableOrLibrary(change.path)
+			complete = complete && inspected
+			if program {
 				report(modifiedPackageFile+"%s (package: %s)", change.path, pkg.name, change.details(t.check))
 			}
 		}
@@ -70,7 +77,7 @@ func (t packageTools) checkPackages(ctx context.Context, names []string) []alert
 		}
 		complete = complete && verified && examined
 	}
-	if !complete {
+	if !complete || ctx.Err() != nil {
 		markCheckIncomplete(ctx, "rpm_integrity")
 	}
 	return findings
@@ -119,29 +126,54 @@ func runPackageTool(ctx context.Context, name string, args ...string) ([]byte, e
 // inventoryMark starts every line the queries below print themselves.
 const inventoryMark = "csm "
 
+// A timeout, signal or pipe failure can leave a valid-looking partial report.
+func packageExitCode(err error) int {
+	if err == nil {
+		return 0
+	}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return exit.ExitCode()
+	}
+	return -1
+}
+
+// An older database backend is usable. Other warnings can mean lost records.
+func rpmBackendWarning(line string) bool {
+	return line == "warning: Found bdb_ro Packages database while attempting sqlite backend: using bdb_ro backend." ||
+		line == "warning: Found bdb Packages database while attempting sqlite backend: using bdb backend."
+}
+
 // rpmInstalled asks for rpm's own package too: over a damaged or empty
 // database rpm calls every package "not installed", its own included.
 func rpmInstalled(ctx context.Context, names []string) ([]packagedFiles, bool) {
 	args := append([]string{"-q", "--qf", `[` + inventoryMark + `%{=NAME} %{FILEMODES:octal} %{FILENAMES}\n]`, "rpm"}, names...)
-	// The exit status only counts the packages that are not installed.
 	out, err := runPackageTool(ctx, "rpm", args...)
-	complete := !killed(err)
+	complete := true
 	found := map[string]map[string]os.FileMode{}
+	absent := map[string]bool{}
 	for _, line := range strings.Split(string(out), "\n") {
-		if strings.HasPrefix(line, "error:") {
-			complete = false
+		if line == "" || rpmBackendWarning(line) {
+			continue
+		}
+		if rest, ok := strings.CutPrefix(line, "package "); ok {
+			name, valid := strings.CutSuffix(rest, " is not installed")
+			if !valid || !slices.Contains(names, name) {
+				complete = false
+			} else {
+				absent[name] = true
+			}
+			continue
 		}
 		entry, ok := strings.CutPrefix(line, inventoryMark)
-		if !ok {
-			continue
-		}
 		fields := strings.SplitN(entry, " ", 3)
-		if len(fields) != 3 {
+		if !ok || len(fields) != 3 || !strings.HasPrefix(fields[2], "/") ||
+			(fields[0] != "rpm" && !slices.Contains(names, fields[0])) {
 			complete = false
 			continue
 		}
-		mode, err := strconv.ParseUint(fields[1], 8, 32)
-		if err != nil {
+		mode, parseErr := strconv.ParseUint(fields[1], 8, 16)
+		if parseErr != nil {
 			complete = false
 			continue
 		}
@@ -156,11 +188,18 @@ func rpmInstalled(ctx context.Context, names []string) ([]packagedFiles, bool) {
 	}
 	var packages []packagedFiles
 	for _, name := range names {
-		if bits := found[name]; bits != nil {
+		bits := found[name]
+		if (bits != nil) == absent[name] {
+			complete = false
+		}
+		if bits != nil {
 			packages = append(packages, packagedFiles{name: name, bits: bits})
 		}
 	}
-	return packages, complete
+	// Accept a general failure or a count of failed lookups only when
+	// the output accounts for each missing package.
+	code := packageExitCode(err)
+	return packages, complete && (code == len(absent) || code == 1 && len(absent) > 0)
 }
 
 func rpmPrivilegeBits(mode uint64) os.FileMode {
@@ -178,42 +217,82 @@ func rpmPrivilegeBits(mode uint64) os.FileMode {
 // file reads as a host with no packages.
 func debianInstalled(ctx context.Context, names []string) ([]packagedFiles, bool) {
 	args := append([]string{"-W", "-f=" + inventoryMark + `${binary:Package} ${db:Status-Status}\n${db-fsys:Files}\n`, "dpkg"}, names...)
-	// A package that is not installed is an error message here. Only standard
-	// output is read, so it cannot land inside a file name.
+	// Keep stderr separate so diagnostics cannot split a file name. Exit 1
+	// can mean that some requested packages are unknown. Exit 2 is fatal.
 	out, err := cmdExec.RunContextStdout(ctx, "env", append([]string{"LC_ALL=C", "dpkg-query"}, args...)...)
-	complete, readable := !killed(err), false
+	seen := map[string]bool{}
+	missing := false
+	complete := err == nil
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		complete = true
+		for _, line := range strings.Split(strings.TrimSpace(string(exit.Stderr)), "\n") {
+			if line == "" {
+				continue
+			}
+			name, ok := strings.CutPrefix(line, "dpkg-query: no packages found matching ")
+			if !ok || !slices.Contains(names, name) {
+				complete = false
+				continue
+			}
+			seen[name] = true
+			missing = true
+		}
+	}
 	var packages []packagedFiles
 	var current *packagedFiles
+	readable := false
 	for _, line := range strings.Split(string(out), "\n") {
 		if entry, ok := strings.CutPrefix(line, inventoryMark); ok {
 			current = nil
 			name, status, _ := strings.Cut(entry, " ")
-			switch {
-			case name == "dpkg":
-				readable = true
-			case status == "not-installed" || status == "config-files":
-			case status == "half-installed":
-				// An interrupted unpack leaves files of two versions.
+			if name == "dpkg" {
+				readable = status == "installed"
+				continue
+			}
+			// binary:Package qualifies libraries with their architecture.
+			base, _, _ := strings.Cut(name, ":")
+			if !pkgNameRe.MatchString(name) || (!slices.Contains(names, base) && !slices.Contains(names, name)) {
 				complete = false
-			default:
+				continue
+			}
+			seen[base], seen[name] = true, true
+			switch status {
+			case "not-installed", "config-files":
+				missing = true
+			case "installed", "unpacked", "half-configured", "triggers-awaited", "triggers-pending":
 				packages = append(packages, packagedFiles{name: name, bits: map[string]os.FileMode{}})
 				current = &packages[len(packages)-1]
+			default:
+				// An interrupted unpack can leave files of two versions.
+				complete = false
 			}
 			continue
 		}
-		if path := strings.TrimPrefix(line, " "); current != nil && strings.HasPrefix(path, "/") {
+		if line == "" {
+			continue
+		}
+		path := strings.TrimPrefix(line, " ")
+		if !strings.HasPrefix(path, "/") {
+			complete = false
+		} else if current != nil {
 			current.bits[path] = debianShippedPrivilegeBits(path)
 		}
 	}
 	if !readable {
 		return nil, false
 	}
+	for _, name := range names {
+		if !seen[name] {
+			complete = false
+		}
+	}
 	for _, pkg := range packages {
 		if len(pkg.bits) == 0 {
 			complete = false
 		}
 	}
-	return packages, complete
+	return packages, complete && (err == nil || missing) && ctx.Err() == nil
 }
 
 // debianPrivilegedPrograms are the programs in debianCriticalPackages that
@@ -250,103 +329,130 @@ func debianShippedPrivilegeBits(path string) os.FileMode {
 	return debianPrivilegedPrograms[strings.TrimPrefix(path, "/usr")]
 }
 
-func rpmVerify(ctx context.Context, pkg string) ([]packageFileChange, bool) {
-	return parsePackageVerify(runPackageTool(ctx, "rpm", "-V", pkg, "--nodeps"))
+func rpmVerify(ctx context.Context, pkg, _ string) ([]packageFileChange, bool) {
+	out, err := runPackageTool(ctx, "rpm", "-V", pkg, "--nodeps")
+	return parsePackageVerify("rpm", out, err)
 }
 
-// debianVerify prefers debsums, the Debian equivalent of rpm -V, and falls
-// back to dpkg --verify, which every host has. Both call a package without a
-// checksum list clean.
-func debianVerify(ctx context.Context, pkg string) ([]packageFileChange, bool) {
-	args := []string{"dpkg", "--verify", pkg}
+// Both Debian tools can report success when the package has no checksums.
+func debianVerify(ctx context.Context, pkg, target string) ([]packageFileChange, bool) {
+	tool, option := "dpkg", "--verify"
 	if _, err := cmdExec.LookPath("debsums"); err == nil {
-		args = []string{"debsums", "-c", pkg}
+		tool, option = "debsums", "-c"
 	}
-	changes, complete := parsePackageVerify(runPackageTool(ctx, args[0], args[1:]...))
-	return changes, complete && hasChecksumList(ctx, pkg)
+	out, err := runPackageTool(ctx, tool, option, pkg)
+	changes, complete := parsePackageVerify(tool, out, err)
+	return changes, complete && hasChecksumList(ctx, pkg, target)
 }
 
-func hasChecksumList(ctx context.Context, pkg string) bool {
+// A nonempty file alone does not establish that the verifier had a
+// checksum for the program being rechecked.
+func hasChecksumList(ctx context.Context, pkg, target string) bool {
 	out, err := runPackageTool(ctx, "dpkg-query", "--control-path", pkg, "md5sums")
 	if err != nil {
 		return false
 	}
-	info, err := osFS.Stat(strings.TrimSpace(string(out)))
-	return err == nil && info.Size() > 0
+	path := strings.TrimSpace(string(out))
+	if !strings.HasPrefix(path, "/") || strings.Contains(path, "\n") {
+		return false
+	}
+	f, err := osFS.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	scanner := bufio.NewScanner(f)
+	found := false
+	for scanner.Scan() {
+		line := scanner.Text()
+		if len(line) <= 34 || line[32:34] != "  " {
+			return false
+		}
+		if _, err := hex.DecodeString(line[:32]); err != nil {
+			return false
+		}
+		if target == "" || "/"+line[34:] == target {
+			found = true
+		}
+	}
+	return found && scanner.Err() == nil
 }
 
-// parsePackageVerify reads the output of rpm -V, dpkg --verify or debsums -c.
-// Their exit status does not tell a changed file from a failure, so a non-zero
-// one counts as an answer only when every line is a report about a file.
-func parsePackageVerify(out []byte, err error) (changes []packageFileChange, complete bool) {
+// A mismatch exit counts as an answer only with a recognized report.
+// Keep confirmed changes even if the command later failed.
+func parsePackageVerify(tool string, out []byte, err error) (changes []packageFileChange, complete bool) {
 	reported, understood := false, true
 	for _, line := range strings.Split(string(out), "\n") {
-		// rpm warns about an old database format on every run and still
-		// verifies. What it cannot do is an error.
-		if strings.TrimSpace(line) == "" || strings.HasPrefix(line, "warning:") {
+		if line == "" || (tool == "rpm" && rpmBackendWarning(line)) {
 			continue
 		}
-		change, ok := parsePackageVerifyLine(line)
-		if !ok {
-			understood = false
-			continue
-		}
-		reported = true
+		change, ok := parsePackageVerifyLine(tool, line)
+		understood = understood && ok
+		reported = reported || ok
 		if change.path != "" {
 			changes = append(changes, change)
 		}
 	}
-	return changes, understood && !killed(err) && (err == nil || reported)
+	mismatch := 1
+	if tool == "debsums" {
+		mismatch = 2
+	}
+	return changes, understood && (err == nil || reported && packageExitCode(err) == mismatch)
 }
 
-// killed reports whether a signal ended the command, which can leave its
-// output looking whole.
-func killed(err error) bool {
-	var exit *exec.ExitError
-	return errors.As(err, &exit) && exit.ExitCode() < 0
-}
-
-// parsePackageVerifyLine reads one report line. A file whose content is not
-// expected to match, or did not change, comes back without a path. ok is false
-// for anything that is not a finished verification of a file.
-func parsePackageVerifyLine(line string) (change packageFileChange, ok bool) {
-	if strings.HasPrefix(line, "/") {
-		return packageFileChange{path: strings.TrimSpace(line)}, true
+func parsePackageVerifyLine(tool, line string) (packageFileChange, bool) {
+	if tool == "debsums" {
+		if strings.HasPrefix(line, "/") {
+			return packageFileChange{path: line}, true
+		}
+		rest, ok := strings.CutPrefix(line, "debsums: missing file ")
+		path, source, found := strings.Cut(rest, " (from ")
+		if !ok || !found || !strings.HasPrefix(path, "/") || !strings.HasSuffix(source, " package)") {
+			return packageFileChange{}, false
+		}
+		return packageFileChange{path: path, missing: true}, true
 	}
-	if rest, found := strings.CutPrefix(line, "debsums: missing file "); found {
-		path, _, found := strings.Cut(rest, " (from ")
-		return packageFileChange{path: path, missing: true}, found
-	}
-	if len(line) < 10 {
+	if len(line) < 10 || line[9] != ' ' {
 		return packageFileChange{}, false
 	}
-	flags, path := line[:9], strings.TrimSpace(line[9:])
+	flags, path := line[:9], strings.TrimLeft(line[9:], " ")
 	kind := ""
 	if !strings.HasPrefix(path, "/") {
 		kind, path, _ = strings.Cut(path, " ")
-		path = strings.TrimSpace(path)
+		path = strings.TrimLeft(path, " ")
 	}
-	if !strings.HasPrefix(path, "/") || len(kind) > 1 {
+	switch kind {
+	case "", "c", "d", "g", "l", "r", "a":
+	default:
+		return packageFileChange{}, false
+	}
+	if !strings.HasPrefix(path, "/") {
 		return packageFileChange{}, false
 	}
 	if flags == "missing  " {
 		// A trailing reason means the file could not be examined.
 		return packageFileChange{path: path, missing: true}, !strings.HasSuffix(path, ")")
 	}
-	if strings.Trim(flags, ".?SM5DLUGTP") != "" {
-		return packageFileChange{}, false
+	complete := true
+	if tool == "dpkg" {
+		// A type change alone (?M???????) carries no digest result.
+		if flags != "??5??????" && flags != "?M5??????" {
+			return packageFileChange{}, false
+		}
+	} else {
+		// rpm uses '?' for a test it could not perform.
+		const attributes = "SM5DLUGTP"
+		for i := range len(flags) {
+			if flags[i] == '?' {
+				complete = false
+			} else if flags[i] != '.' && flags[i] != attributes[i] {
+				return packageFileChange{}, false
+			}
+		}
 	}
 	// Configuration, documentation and files made at run time.
-	if kind == "c" || kind == "d" || kind == "g" {
-		return packageFileChange{}, true
+	if kind == "c" || kind == "d" || kind == "g" || !strings.ContainsAny(flags, "S5") {
+		return packageFileChange{}, complete
 	}
-	// rpm prints "?" for a digest it could not read. dpkg prints it for every
-	// test it does not make, starting with the size.
-	if flags[2] == '?' && flags[0] != '?' {
-		return packageFileChange{}, false
-	}
-	if !strings.ContainsAny(flags, "S5") {
-		return packageFileChange{}, true
-	}
-	return packageFileChange{path: path, flags: flags}, true
+	return packageFileChange{path: path, flags: flags}, complete
 }

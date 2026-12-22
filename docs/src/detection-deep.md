@@ -857,9 +857,9 @@ CSM never quarantines these files on its own. Review each one first.
 - A program or shared library that no longer matches its package.
 - A setuid or setgid bit on a packaged file that the package does not ship. A bit added with `dpkg-statoverride` is reported too.
 
-When a package tool is missing, fails or times out, or the package database or a checksum list cannot be read, the check counts as incomplete and earlier findings stay.
+CSM keeps earlier findings if it cannot identify the package system, read the package inventory or checksums, or inspect a changed file. A partial report can add findings but cannot clear earlier ones. Missing documentation alone does not make the scan incomplete.
 
-A package integrity re-check keeps the finding while the package tools still report the flagged file, and when they cannot give a full answer. Changing the file's executable mode or removing the file does not by itself resolve a changed file. Removing an added setuid or setgid bit resolves that finding.
+A re-check can resolve a finding only if the package still lists the flagged file. On Debian and Ubuntu, a changed program or library also needs a recorded checksum. Changing its executable mode or removing the file does not by itself resolve a reported change. Removing an added setuid or setgid bit resolves that finding.
 
 ### Java runtimes
 

@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
-	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/platform"
 )
 
 // execStatFileInfo presents a regular, executable file so looksExecutableOrLibrary
@@ -221,10 +221,9 @@ func TestCheckDpkgVerifyReportsNonExecutableELFLibrary(t *testing.T) {
 // --- CheckRPMIntegrity dispatcher --------------------------------------
 
 func TestCheckRPMIntegrityNonLinuxFamilyReturnsNil(t *testing.T) {
-	// platform.Detect on macOS/dev return OSFamily that's neither RHEL nor
-	// Debian — function should fall through to the nil return.
-	got := CheckRPMIntegrity(context.Background(), &config.Config{}, nil)
-	if got != nil {
-		t.Errorf("non-Linux family should yield nil, got %d findings", len(got))
+	ctx, coverage := withIncompleteCheckCollector(context.Background())
+	got := checkPlatformPackages(ctx, platform.Info{OS: platform.OSUnknown})
+	if got != nil || !coverage.contains("rpm_integrity") {
+		t.Fatalf("unknown platform must preserve earlier findings, got %+v", got)
 	}
 }

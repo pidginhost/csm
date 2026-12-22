@@ -22,7 +22,15 @@ type toolReply struct {
 	err error
 }
 
-var errExit1 = errors.New("exit status 1")
+func packageExit(t *testing.T, status int) error {
+	t.Helper()
+	err := exec.Command("sh", "-c", "exit "+fmt.Sprint(status)).Run()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != status {
+		t.Fatalf("expected exit %d, got %v", status, err)
+	}
+	return exit
+}
 
 // packageToolRunner answers package tool commands. reply gets the command as
 // one string.
@@ -58,6 +66,7 @@ func withPackageTools(t *testing.T, debsums bool, replies map[string]toolReply) 
 // the verification command to verify.
 func withPackageVerifier(t *testing.T, debsums bool, verify func(string, ...string) ([]byte, error)) {
 	t.Helper()
+	sums := checksumList(t)
 	withMockCmd(t, packageToolRunner(debsums, func(command string) ([]byte, error) {
 		argv := strings.Fields(command)
 		var out strings.Builder
@@ -71,7 +80,7 @@ func withPackageVerifier(t *testing.T, debsums bool, verify func(string, ...stri
 				fmt.Fprintf(&out, "csm %s installed\n /nonexistent/%s\n", name, name)
 			}
 		case strings.HasPrefix(command, "dpkg-query --control-path "):
-			return []byte("/etc/passwd\n"), nil
+			return []byte(sums + "\n"), nil
 		default:
 			return verify(argv[0], argv[1:]...)
 		}
@@ -83,7 +92,7 @@ func withPackageVerifier(t *testing.T, debsums bool, verify func(string, ...stri
 func checksumList(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "sudo.md5sums")
-	if err := os.WriteFile(path, []byte("d41d8cd98f00b204e9800998ecf8427e  usr/bin/sudo\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("d41d8cd98f00b204e9800998ecf8427e  usr/bin/sudo\nd41d8cd98f00b204e9800998ecf8427e  usr/bin/passwd\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -130,11 +139,29 @@ func TestPackageIntegrityFailureIsIncomplete(t *testing.T) {
 	}{
 		{"rpm missing", rpmTools.checkPackages, false, map[string]toolReply{"rpm": noTool}},
 		{"rpm database unreadable", rpmTools.checkPackages, false, map[string]toolReply{
-			"rpm": {"error: cannot open Packages database in /var/lib/rpm\npackage rpm is not installed\npackage sudo is not installed\n", errExit1}}},
+			"rpm": {"error: cannot open Packages database in /var/lib/rpm\npackage rpm is not installed\npackage sudo is not installed\n", packageExit(t, 1)}}},
 		{"rpm database empty", rpmTools.checkPackages, false, map[string]toolReply{
-			"rpm": {"package rpm is not installed\npackage sudo is not installed\n", errExit1}}},
+			"rpm": {"package rpm is not installed\npackage sudo is not installed\n", packageExit(t, 1)}}},
 		{"rpm package record damaged", rpmTools.checkPackages, false, map[string]toolReply{
-			"rpm": {"error: rpmdbNextIterator: skipping h#5 blob size(4): BAD\ncsm rpm 100755 /nonexistent/rpm\npackage sudo is not installed\n", errExit1}}},
+			"rpm": {"error: rpmdbNextIterator: skipping h#5 blob size(4): BAD\ncsm rpm 100755 /nonexistent/rpm\npackage sudo is not installed\n", packageExit(t, 1)}}},
+		{"rpm query missing a reply", rpmTools.checkPackages, false, map[string]toolReply{
+			"rpm -q": {"csm rpm 100755 /nonexistent/rpm\n", packageExit(t, 1)}}},
+		{"rpm query warning", rpmTools.checkPackages, false, map[string]toolReply{
+			"rpm -q": {rpmList + "warning: skipped damaged record\n", nil}, "rpm -V": {}}},
+		{"rpm query invalid path", rpmTools.checkPackages, false, map[string]toolReply{
+			"rpm -q": {rpmList + "csm sudo 100755 relative\n", nil}, "rpm -V": {}}},
+		{"dpkg query unexplained exit", debianTools.checkPackages, false, map[string]toolReply{
+			"dpkg-query -W": {dpkgList, packageExit(t, 1)}, "dpkg-query --": {sums, nil}, "dpkg --verify": {}}},
+		{"dpkg query fatal after output", debianTools.checkPackages, false, map[string]toolReply{
+			"dpkg-query -W": {dpkgList, packageExit(t, 2)}, "dpkg-query --": {sums, nil}, "dpkg --verify": {}}},
+		{"dpkg query missing a reply", debianTools.checkPackages, false, map[string]toolReply{
+			"dpkg-query -W": {"csm dpkg installed\n /nonexistent/dpkg\n", nil}}},
+		{"dpkg query malformed entry", debianTools.checkPackages, false, map[string]toolReply{
+			"dpkg-query -W": {dpkgList + " broken\n", nil}, "dpkg-query --": {sums, nil}, "dpkg --verify": {}}},
+		{"dpkg itself absent", debianTools.checkPackages, false, map[string]toolReply{
+			"dpkg-query -W": {"csm dpkg not-installed\ncsm sudo not-installed\n", nil}}},
+		{"dpkg checksum list is a directory", debianTools.checkPackages, false, map[string]toolReply{
+			"dpkg-query -W": {dpkgList, nil}, "dpkg-query --": {t.TempDir(), nil}, "dpkg --verify": {}}},
 		{"rpm query is killed", rpmTools.checkPackages, false, map[string]toolReply{
 			"rpm -q": {rpmList, killed}, "rpm -V": {}}},
 		{"dpkg query is killed", debianTools.checkPackages, false, map[string]toolReply{
@@ -142,16 +169,16 @@ func TestPackageIntegrityFailureIsIncomplete(t *testing.T) {
 		{"rpm verify times out", rpmTools.checkPackages, false, map[string]toolReply{
 			"rpm -q": {rpmList, nil}, "rpm -V": {"", context.DeadlineExceeded}}},
 		{"rpm verify fails silently", rpmTools.checkPackages, false, map[string]toolReply{
-			"rpm -q": {rpmList, nil}, "rpm -V": {"", errExit1}}},
+			"rpm -q": {rpmList, nil}, "rpm -V": {"", packageExit(t, 1)}}},
 		{"rpm verify prints an error", rpmTools.checkPackages, false, map[string]toolReply{
-			"rpm -q": {rpmList, nil}, "rpm -V": {"error: open of /x failed: I/O error\n....L....    /etc/x\n", errExit1}}},
+			"rpm -q": {rpmList, nil}, "rpm -V": {"error: open of /x failed: I/O error\n....L....    /etc/x\n", packageExit(t, 1)}}},
 		{"rpm verify is killed", rpmTools.checkPackages, false, map[string]toolReply{
 			"rpm -q": {rpmList, nil}, "rpm -V": {"....L....    /etc/x\n", killed}}},
 		{"rpm cannot read a file", rpmTools.checkPackages, false, map[string]toolReply{
-			"rpm -q": {rpmList, nil}, "rpm -V": {"..?......    /usr/bin/sudo\n", errExit1}}},
+			"rpm -q": {rpmList, nil}, "rpm -V": {"..?......    /usr/bin/sudo\n", packageExit(t, 1)}}},
 		{"dpkg-query missing", debianTools.checkPackages, false, map[string]toolReply{"dpkg-query": noTool}},
 		{"dpkg database unreadable", debianTools.checkPackages, false, map[string]toolReply{
-			"dpkg-query": {"", errors.New("exit status 2")}}},
+			"dpkg-query": {"", packageExit(t, 2)}}},
 		{"dpkg package half installed", debianTools.checkPackages, false, map[string]toolReply{
 			"dpkg-query -W": {"csm dpkg installed\n /nonexistent/dpkg\ncsm sudo half-installed\n /nonexistent/sudo\n", nil},
 			"dpkg-query --": {sums, nil}, "dpkg --verify": {}}},
@@ -163,9 +190,9 @@ func TestPackageIntegrityFailureIsIncomplete(t *testing.T) {
 		{"dpkg checksum list empty", debianTools.checkPackages, false, map[string]toolReply{
 			"dpkg-query -W": {dpkgList, nil}, "dpkg-query --": {empty, nil}, "dpkg --verify": {}}},
 		{"dpkg verify fails", debianTools.checkPackages, false, map[string]toolReply{
-			"dpkg-query -W": {dpkgList, nil}, "dpkg-query --": {sums, nil}, "dpkg --verify": {"", errExit1}}},
+			"dpkg-query -W": {dpkgList, nil}, "dpkg-query --": {sums, nil}, "dpkg --verify": {"", packageExit(t, 1)}}},
 		{"debsums fails", debianTools.checkPackages, true, map[string]toolReply{
-			"dpkg-query -W": {dpkgList, nil}, "dpkg-query --": {sums, nil}, "debsums": {"", errExit1}}},
+			"dpkg-query -W": {dpkgList, nil}, "dpkg-query --": {sums, nil}, "debsums": {"", packageExit(t, 1)}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			withPackageTools(t, tc.debsums, tc.replies)
@@ -192,16 +219,16 @@ func TestPackageIntegrityCleanHostIsComplete(t *testing.T) {
 		replies map[string]toolReply
 	}{
 		{"rpm", rpmTools.checkPackages, false, map[string]toolReply{
-			"rpm -q": {"csm rpm 100755 " + plain + "\ncsm sudo 104755 " + setuid + "\ncsm sudo 40755 /etc\npackage passwd is not installed\npackage login is not installed\n", errExit1},
+			"rpm -q": {"csm rpm 100755 " + plain + "\ncsm sudo 104755 " + setuid + "\ncsm sudo 40755 /etc\npackage passwd is not installed\npackage login is not installed\n", packageExit(t, 1)},
 			// A clean host still reports its own configuration, state files
 			// and documentation it chose not to install.
-			"rpm -V sudo": {"warning: Found bdb_ro Packages database while attempting sqlite backend: using bdb_ro backend.\n.M.......  c /etc/machine-id\n......G..  g /run/utmp\n....L....    /etc/mtab\nmissing   d /usr/share/doc/x\nmissing     /usr/share/licenses/x\n", errExit1}}},
+			"rpm -V sudo": {"warning: Found bdb_ro Packages database while attempting sqlite backend: using bdb_ro backend.\n.M.......  c /etc/machine-id\n......G..  g /run/utmp\n....L....    /etc/mtab\nmissing   d /usr/share/doc/x\nmissing     /usr/share/licenses/x\n", packageExit(t, 1)}}},
 		{"dpkg", debianTools.checkPackages, false, map[string]toolReply{
-			"dpkg-query -W": {dpkgList, errExit1}, "dpkg-query --control-path sudo": {sums, nil},
+			"dpkg-query -W": {dpkgList, packageExit(t, 1)}, "dpkg-query --control-path sudo": {sums, nil},
 			"dpkg --verify sudo": {"missing     /usr/share/doc/sudo/NEWS.gz\n??5?????? c /etc/sudoers\n", nil}}},
 		{"debsums", debianTools.checkPackages, true, map[string]toolReply{
-			"dpkg-query -W": {dpkgList, errExit1}, "dpkg-query --control-path sudo": {sums, nil},
-			"debsums -c sudo": {"debsums: missing file /usr/share/doc/sudo/NEWS.gz (from sudo package)\n", errors.New("exit status 2")}}},
+			"dpkg-query -W": {dpkgList, packageExit(t, 1)}, "dpkg-query --control-path sudo": {sums, nil},
+			"debsums -c sudo": {"debsums: missing file /usr/share/doc/sudo/NEWS.gz (from sudo package)\n", packageExit(t, 2)}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			withPackageTools(t, tc.debsums, tc.replies)
@@ -224,7 +251,7 @@ func TestPackageIntegrityReportsAddedPrivilegeBits(t *testing.T) {
 		}{
 			{"rpm_integrity", rpmTools.checkPackages, map[string]toolReply{
 				"rpm -q": {"csm rpm 100755 /nonexistent/rpm\ncsm bash 100755 " + path + "\n", nil},
-				"rpm -V": {".M.......    " + path + "\n", errExit1}}},
+				"rpm -V": {".M.......    " + path + "\n", packageExit(t, 1)}}},
 			{"dpkg_integrity", debianTools.checkPackages, map[string]toolReply{
 				"dpkg-query -W": {"csm dpkg installed\n /nonexistent/dpkg\ncsm bash installed\n " + path + "\n", nil},
 				"dpkg-query --": {sums, nil}, "dpkg --verify": {}}},
@@ -299,10 +326,10 @@ func TestFailedPackageCheckKeepsEarlierFinding(t *testing.T) {
 		return st.LatestFindings()
 	}
 	tampered := func(f alert.Finding) bool { return f.Check == "rpm_integrity" && strings.Contains(f.Message, path) }
-	if !slices.ContainsFunc(scan(toolReply{"S.5....T.    " + path + "\n", errExit1}), tampered) {
+	if !slices.ContainsFunc(scan(toolReply{"S.5....T.    " + path + "\n", packageExit(t, 1)}), tampered) {
 		t.Fatal("tampered program not reported")
 	}
-	if !slices.ContainsFunc(scan(toolReply{"", errExit1}), tampered) {
+	if !slices.ContainsFunc(scan(toolReply{"", packageExit(t, 1)}), tampered) {
 		t.Fatal("a failed verification cleared the tampered program")
 	}
 	if slices.ContainsFunc(scan(toolReply{}), tampered) {
@@ -311,7 +338,10 @@ func TestFailedPackageCheckKeepsEarlierFinding(t *testing.T) {
 }
 
 func TestPackageReverifyNeedsChecksumList(t *testing.T) {
-	withPackageTools(t, false, map[string]toolReply{"dpkg-query --": {}, "dpkg --verify": {}})
+	withPackageTools(t, false, map[string]toolReply{
+		"dpkg-query -W": {"csm dpkg installed\n /usr/bin/dpkg\ncsm passwd installed\n /usr/bin/passwd\n", nil},
+		"dpkg-query --": {}, "dpkg --verify": {},
+	})
 	res := VerifyFinding("dpkg_integrity", "Modified system binary or library: /usr/bin/passwd (package: passwd)", "")
 	if res.Checked || res.Resolved {
 		t.Fatalf("a package without checksums was taken as verified: %+v", res)
@@ -319,7 +349,7 @@ func TestPackageReverifyNeedsChecksumList(t *testing.T) {
 }
 
 func TestPackageReverifyKeepsRemovedFile(t *testing.T) {
-	withPackageTools(t, false, map[string]toolReply{"rpm -V": {"missing     /usr/bin/passwd\n", errExit1}})
+	withPasswdVerifier(t, "rpm -V passwd", "missing     /usr/bin/passwd\n", packageExit(t, 1))
 	res := VerifyFinding("rpm_integrity", "Modified system binary or library: /usr/bin/passwd (package: passwd)", "")
 	if res.Resolved {
 		t.Fatalf("removing the file resolved the finding: %+v", res)
@@ -340,5 +370,113 @@ func TestPackageListsCoverSecurityPackages(t *testing.T) {
 				t.Errorf("%s list lacks %s", family, name)
 			}
 		}
+	}
+}
+
+func TestPackageVerifierRejectsPartialResults(t *testing.T) {
+	sums := checksumList(t)
+	for _, tc := range []struct {
+		name, tool, output string
+		err                error
+	}{
+		{"rpm warning", "rpm", "warning: skipping damaged package\n", nil},
+		{"rpm failed read", "rpm", "....?....    /usr/bin/other\n", nil},
+		{"rpm unknown kind", "rpm", ".M.......  x /usr/bin/other\n", packageExit(t, 1)},
+		{"rpm partial pipe", "rpm", ".M.......    /usr/bin/other\n", os.ErrInvalid},
+		{"rpm absolute diagnostic", "rpm", "/usr/bin/rpm: command failed\n", packageExit(t, 1)},
+		{"dpkg fatal exit", "dpkg", "??5?????? c /etc/other\n", packageExit(t, 2)},
+		{"dpkg changed type", "dpkg", "?M???????   /usr/bin/sudo\n", nil},
+		{"dpkg unknown digest", "dpkg", "?????????   /usr/bin/sudo\n", nil},
+		{"debsums partial exit", "debsums", "/usr/bin/other\n", packageExit(t, 3)},
+		{"debsums malformed", "debsums", "debsums: missing file /other (from \n", packageExit(t, 2)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tools := debianTools
+			if tc.tool == "rpm" {
+				tools = rpmTools
+			}
+			withPackageTools(t, tc.tool == "debsums", map[string]toolReply{
+				"rpm -q":        {"csm rpm 100755 /usr/bin/rpm\ncsm sudo 104755 /usr/bin/sudo\n", nil},
+				"dpkg-query -W": {"csm dpkg installed\n /usr/bin/dpkg\ncsm sudo installed\n /usr/bin/sudo\n", nil},
+				"dpkg-query --": {sums, nil}, tc.tool + " ": {tc.output, tc.err},
+			})
+			if _, complete := tools.verify(context.Background(), "sudo", ""); complete {
+				t.Error("partial verification counted as complete")
+			}
+			res := tools.recheck(modifiedPackageFile + "/usr/bin/sudo (package: sudo)")
+			if res.Resolved {
+				t.Errorf("partial verification resolved finding: %+v", res)
+			}
+		})
+	}
+}
+
+func TestPackageRecheckRequiresFileCoverage(t *testing.T) {
+	path := packagedProgram(t, 0o755|os.ModeSetuid)
+	withPackageTools(t, false, map[string]toolReply{
+		"rpm -q":        {"csm rpm 100755 /nonexistent/rpm\ncsm sudo 100755 /nonexistent/other\n", nil},
+		"dpkg-query -W": {"csm dpkg installed\n /nonexistent/dpkg\ncsm sudo installed\n /nonexistent/other\n", nil},
+		"dpkg-query --": {checksumList(t), nil}, "dpkg --verify": {}, "rpm -V": {},
+	})
+	for _, tools := range []packageTools{rpmTools, debianTools} {
+		res := tools.recheck(privilegedPackageFile + path + " (package: sudo)")
+		if res.Checked || res.Resolved {
+			t.Errorf("%s recheck without listed file: %+v", tools.check, res)
+		}
+	}
+	for _, tools := range []packageTools{rpmTools, debianTools} {
+		res := tools.recheck(modifiedPackageFile + "/usr/bin/sudo (package: sudo)")
+		if res.Checked || res.Resolved {
+			t.Errorf("%s recheck without listed program: %+v", tools.check, res)
+		}
+	}
+	withPackageTools(t, false, map[string]toolReply{
+		"dpkg-query -W": {"csm dpkg installed\n /nonexistent/dpkg\ncsm sudo installed\n " + path + "\n", nil},
+		"dpkg-query --": {checksumList(t), nil}, "dpkg --verify": {},
+	})
+	res := debianTools.recheck(modifiedPackageFile + path + " (package: sudo)")
+	if res.Checked || res.Resolved {
+		t.Errorf("no checksum for changed file: %+v", res)
+	}
+}
+
+func TestPackageIntegrityCannotClassifyChange(t *testing.T) {
+	for _, statOK := range []bool{false, true} {
+		t.Run(fmt.Sprint(statOK), func(t *testing.T) {
+			withMockOS(t, &mockOS{stat: func(string) (os.FileInfo, error) {
+				if statOK {
+					return fakeFileInfo{}, nil
+				}
+				return nil, os.ErrPermission
+			}, readFile: func(string) ([]byte, error) { return nil, os.ErrPermission }})
+			withPackageVerifier(t, false, func(string, ...string) ([]byte, error) { return []byte("S.5......    /usr/bin/sudo\n"), nil })
+			if _, incomplete := integrityIncomplete(rpmTools.checkPackages, "sudo"); !incomplete {
+				t.Fatal("could not inspect changed file but scan counted as complete")
+			}
+		})
+	}
+}
+
+func TestDpkgQueryMissingAndMultiarch(t *testing.T) {
+	_, err := exec.Command("sh", "-c", "echo 'dpkg-query: no packages found matching sudo-rs' >&2; exit 1").Output()
+	withPackageTools(t, false, map[string]toolReply{
+		"dpkg-query -W":                         {"csm dpkg installed\n /usr/bin/dpkg\ncsm libc6:amd64 installed\n /nonexistent/libc.so\n", err},
+		"dpkg-query --control-path libc6:amd64": {checksumList(t), nil},
+		"dpkg --verify libc6:amd64":             {},
+	})
+	if got, incomplete := integrityIncomplete(debianTools.checkPackages, "libc6", "sudo-rs"); incomplete || len(got) != 0 {
+		t.Fatalf("healthy multiarch host: incomplete=%v findings=%+v", incomplete, got)
+	}
+}
+
+func TestPackageScanKeepsConfirmedChangesOnReadFailure(t *testing.T) {
+	path := packagedProgram(t, 0o755)
+	withPackageTools(t, false, map[string]toolReply{
+		"rpm -q": {"csm rpm 100755 /nonexistent/rpm\ncsm sudo 100755 " + path + "\n", nil},
+		"rpm -V": {"S.?......    " + path + "\n", packageExit(t, 1)},
+	})
+	got, incomplete := integrityIncomplete(rpmTools.checkPackages, "sudo")
+	if !incomplete || len(got) != 1 || got[0].Message != modifiedPackageFile+path+" (package: sudo)" {
+		t.Fatalf("size mismatch with failed digest: incomplete=%v findings=%+v", incomplete, got)
 	}
 }
