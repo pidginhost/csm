@@ -98,9 +98,8 @@ func docrootRows(h *plainSiteHost, roots []docrootScanRoot) []string {
 	return rows
 }
 
-// Every scan adapter sees the served sites without account_roots, and the
-// realtime mapping keeps reading only the configuration until its monitor
-// learns discovery.
+// Every scan adapter and the realtime mapping see the served sites without
+// account_roots. Fixes stay on the configuration.
 func TestPlainHostScanRootsAddDiscoveredSites(t *testing.T) {
 	h := newPlainSiteHost(t)
 	want := h.sites()
@@ -109,8 +108,8 @@ func TestPlainHostScanRootsAddDiscoveredSites(t *testing.T) {
 	if !complete || !slices.Equal(got, want) {
 		t.Fatalf("checked roots %q complete=%t, want %q", h.rel(got), complete, h.rel(want))
 	}
-	if got := ResolveWebRoots(h.cfg); len(got) != 0 {
-		t.Fatalf("realtime roots %q, want none without account_roots", h.rel(got))
+	if got := ResolveWebRoots(h.cfg); !slices.Equal(got, want) {
+		t.Fatalf("realtime roots %q, want the discovered %q", h.rel(got), h.rel(want))
 	}
 	if got := ResolveFixWebRoots(h.cfg); len(got) != 0 {
 		t.Fatalf("fix roots %q, want none: discovered sites carry no fix authority", h.rel(got))
@@ -140,8 +139,10 @@ func TestPlainHostScanRootsJoinConfiguredRoots(t *testing.T) {
 		t.Fatalf("checked roots %q complete=%t, want %q", h.rel(got), complete, h.rel(want))
 	}
 	configured := want[:3]
-	if got := ResolveWebRoots(h.cfg); !slices.Equal(got, configured) {
-		t.Fatalf("realtime roots %q, want the configured %q", h.rel(got), h.rel(configured))
+	// Realtime events name resolved paths, so the link targets join too.
+	realtime := append(slices.Clone(configured), h.p("srv/alice-only"), h.p("var/www/a"), h.p("var/www/a/b"), h.p("var/www/c"))
+	if got := ResolveWebRoots(h.cfg); !slices.Equal(got, realtime) {
+		t.Fatalf("realtime roots %q, want %q", h.rel(got), h.rel(realtime))
 	}
 	if got := ResolveFixWebRoots(h.cfg); !slices.Equal(got, configured) {
 		t.Fatalf("fix roots %q, want the configured %q", h.rel(got), h.rel(configured))

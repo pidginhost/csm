@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -783,12 +784,40 @@ func PHPConfigSecurityBypasses(content string) []string {
 	return out
 }
 
+// RealtimeRootPatterns returns the PHP configuration and document root
+// patterns the realtime monitor captures at startup, both from one site
+// discovery.
+func RealtimeRootPatterns(cfg *config.Config) (phpConfig, docRoots []string) {
+	if platform.Detect().Panel == platform.PanelNone {
+		patterns := plainRealtimeRootPatterns(cfg)
+		return patterns, slices.Clone(patterns)
+	}
+	return PHPConfigRealtimeRootPatterns(cfg), RealtimeDocumentRootPatterns(cfg)
+}
+
+// plainRealtimeRootPatterns keeps the configured globs and adds each site
+// a fresh discovery finds as a literal path, its glob characters escaped.
+// Never nil: discovery names every served root, even when it finds none.
+func plainRealtimeRootPatterns(cfg *config.Config) []string {
+	patterns := append([]string{}, WebRootPatterns(cfg)...)
+	for _, root := range siteRootsFrom(context.Background(), cfg).Roots {
+		if p := quoteGlobPath.Replace(root.Path); !slices.Contains(patterns, p) {
+			patterns = append(patterns, p)
+		}
+	}
+	return patterns
+}
+
 // PHPConfigRealtimeRootPatterns returns the startup-time path patterns used to
-// admit php.ini writes into the fanotify analyzer. Explicit account_roots are
-// authoritative. On cPanel, account homes are intentionally broader than the
-// primary public_html root because addon domains can live anywhere below an
-// account and on alternate home mounts.
+// admit php.ini writes into the fanotify analyzer. On a host without a panel
+// they are the configured globs and the discovered sites. Elsewhere explicit
+// account_roots are authoritative. On cPanel, account homes are intentionally
+// broader than the primary public_html root because addon domains can live
+// anywhere below an account and on alternate home mounts.
 func PHPConfigRealtimeRootPatterns(cfg *config.Config) []string {
+	if platform.Detect().Panel == platform.PanelNone {
+		return plainRealtimeRootPatterns(cfg)
+	}
 	if cfg != nil && len(cfg.AccountRoots) > 0 {
 		return WebRootPatterns(cfg)
 	}
@@ -821,10 +850,14 @@ func PHPConfigRealtimeRootPatterns(cfg *config.Config) []string {
 }
 
 // RealtimeDocumentRootPatterns returns the served roots used by realtime
-// content detectors. cPanel's domain map is authoritative for addon domains
-// and accounts on alternate home mounts; the conventional public_html glob
-// remains the fallback when that map is unavailable.
+// content detectors. On a host without a panel they are the configured globs
+// and the discovered sites. cPanel's domain map is authoritative for addon
+// domains and accounts on alternate home mounts; the conventional public_html
+// glob remains the fallback when that map is unavailable.
 func RealtimeDocumentRootPatterns(cfg *config.Config) []string {
+	if platform.Detect().Panel == platform.PanelNone {
+		return plainRealtimeRootPatterns(cfg)
+	}
 	patterns := WebRootPatterns(cfg)
 	if (cfg != nil && len(cfg.AccountRoots) > 0) || !platform.Detect().IsCPanel() {
 		return patterns

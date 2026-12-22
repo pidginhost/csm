@@ -142,3 +142,53 @@ func BenchmarkPathMatchesWebRootPatterns(b *testing.B) {
 		})
 	}
 }
+
+// Discovered sites are tenant-controlled in number. Matching a write against
+// them must cost the path's depth, not sites times depth.
+func TestWebRootSetLooksUpLiteralSitesByDepth(t *testing.T) {
+	patterns := []string{"/home/*/public_html"}
+	for i := range 5000 {
+		patterns = append(patterns, fmt.Sprintf(`/srv/www/site%04d\*x`, i))
+	}
+	set := newWebRootSet(patterns)
+	calls := 0
+	prev := matchWebRootGlob
+	matchWebRootGlob = func(pattern, name string) (bool, error) { calls++; return prev(pattern, name) }
+	t.Cleanup(func() { matchWebRootGlob = prev })
+
+	deep := "/srv/www/site4999*x" + strings.Repeat("/d", 20) + "/f.php"
+	for path, want := range map[string]bool{
+		deep:                                  true,
+		"/srv/www/site4999x/f.php":            false,
+		"/srv/www/site0000*xy/f.php":          false,
+		"/home/alice/public_html/a/b/c/f.php": true,
+		"/var/lib/mysql/a/b/c/d/e/f/g/h.ibd":  false,
+	} {
+		calls = 0
+		if got := set.matches(path); got != want || got != referenceWebRootMatch(path, patterns) {
+			t.Fatalf("matches(%q) = %v, want %v", path, got, want)
+		}
+		if limit := strings.Count(path, "/") + 1; calls > limit {
+			t.Fatalf("matches(%q) ran %d glob matches, want at most %d", path, calls, limit)
+		}
+	}
+}
+
+// The split into literal roots and globs answers as the matcher does for the
+// clean absolute paths file events carry.
+func TestWebRootSetAgreesWithReference(t *testing.T) {
+	globs := append([]string{"/srv/a\\*b", "/srv/q\\?x", "/srv/\\[br", `/srv/back\\slash`, "/srv/plain", "/srv/a/\\.", "/srv/x\\"}, webRootMatchGlobs...)
+	paths := append([]string{"/srv/a*b/f", "/srv/axb/f", "/srv/q?x/f", "/srv/[br/f", `/srv/back\slash/f`, "/srv/plain/n/f", "/srv/plainx/f", "/srv/a/f", "/srv/x\\/f"}, webRootMatchPaths...)
+	for _, path := range paths {
+		if path != filepath.Clean(path) || !filepath.IsAbs(path) {
+			continue
+		}
+		for i := range globs {
+			for _, patterns := range [][]string{globs[i : i+1], globs} {
+				if got, want := newWebRootSet(patterns).matches(path), referenceWebRootMatch(path, patterns); got != want {
+					t.Errorf("matches(%q, %q) = %v, reference %v", path, patterns, got, want)
+				}
+			}
+		}
+	}
+}

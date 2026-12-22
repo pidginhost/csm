@@ -1026,7 +1026,9 @@ Some problems leave the result incomplete:
 
 The scans then still visit every site CSM could resolve. They keep earlier findings and baselines for anything they could not reach, until a complete run.
 
-Sites found this way get scans and findings only. Performance fixes stay inside `account_roots`. Real-time monitoring still uses only `account_roots`. The other account and CMS scans still use the account home layout. Hosts with cPanel, Plesk or DirectAdmin are not affected.
+Real-time monitoring covers these sites too. The file monitor reads them when CSM starts. Restart CSM after adding or moving a site so the monitor covers it. Scheduled scans pick up the change on their next run.
+
+Discovery does not change automatic responses. Automatic file actions in these sites need CSM write access to them, as [Custom account roots](custom-account-roots.md) describes. Performance fixes stay inside `account_roots`. The other account and CMS scans still use the account home layout. Hosts with cPanel, Plesk or DirectAdmin are not affected.
 
 ## Alert delivery
 

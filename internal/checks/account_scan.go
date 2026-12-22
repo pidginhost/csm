@@ -511,17 +511,24 @@ func webRootPatternsChecked(cfg *config.Config) ([]string, bool) {
 // Filesystem scans use scanWebRoots.
 //
 // Resolution order:
-//  1. If cfg.AccountRoots is set, expand each glob and return the result.
-//     Explicit config always wins.
+//  1. If cfg.AccountRoots is set, expand each glob. On a panel host explicit
+//     config always wins.
 //  2. On cPanel hosts (detected via platform.Detect), fall back to
 //     /home/*/public_html for backward compatibility.
-//  3. On non-cPanel hosts with no config, return an empty list.
+//  3. On a host without a panel, add every site a fresh discovery finds, as
+//     a literal path.
 //
-// Realtime monitors do not read site discovery yet, so this never adds
-// discovered sites. Each returned path is an absolute directory that exists
-// on disk.
+// Each returned path is an absolute directory.
 func ResolveWebRoots(cfg *config.Config) []string {
 	roots, _, _ := configuredWebRoots(cfg, fileGlob(osFS.Glob))
+	if platform.Detect().Panel != platform.PanelNone {
+		return roots
+	}
+	for _, rec := range siteRootsFrom(context.Background(), cfg).Roots {
+		if !slices.Contains(roots, rec.Path) {
+			roots = append(roots, rec.Path)
+		}
+	}
 	return roots
 }
 

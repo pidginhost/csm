@@ -87,6 +87,10 @@ func (fm *FileMonitor) initDropperDetector(cfg *config.Config) {
 	fm.setDropperDocroots(checks.ResolveWebRoots(cfg))
 }
 
+func (fm *FileMonitor) refreshDropperDocroots() {
+	fm.setDropperDocroots(checks.ResolveWebRoots(fm.currentCfg()))
+}
+
 func (fm *FileMonitor) setDropperDocroots(docroots []string) {
 	fm.dropperDocroots.Store(checks.NewDocrootIndex(docroots))
 }
@@ -349,7 +353,7 @@ func (fm *FileMonitor) dropperProbeLoop() {
 		case <-fm.stopCh:
 			return
 		case <-refresh.C:
-			fm.setDropperDocroots(checks.ResolveWebRoots(fm.currentCfg()))
+			fm.refreshDropperDocroots()
 		case <-ticker.C:
 			now := time.Now()
 			fm.dropper.probeStep(now, prober, now)

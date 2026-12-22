@@ -25,6 +25,7 @@ var (
 	siteConfigInput    = newTrustedWebConfigInput
 	siteOwner          = platform.SiteOwner
 	openConfiguredSite = platform.OpenAccountRoot
+	discoverSiteRoots  = ResolveSiteRoots
 )
 
 // PinSiteDiscoveryForTest makes site discovery see no running web server
@@ -40,6 +41,15 @@ func PinSiteDiscoveryForTest() func() {
 	}
 	siteOwner = func(uint32) (string, bool, error) { return "", false, nil }
 	return func() { siteRootsPlatform, siteOwner = prevPlatform, prevOwner }
+}
+
+// StubSiteDiscoveryForTest makes every discovery return discover's result
+// and returns a function that restores it. For tests outside this package:
+// the result skips the panel check, so set the platform too.
+func StubSiteDiscoveryForTest(discover func() SiteRoots) func() {
+	prev := discoverSiteRoots
+	discoverSiteRoots = func(context.Context, *config.Config) SiteRoots { return discover() }
+	return func() { discoverSiteRoots = prev }
 }
 
 const (
@@ -346,13 +356,13 @@ func siteRootsFrom(ctx context.Context, cfg *config.Config) SiteRoots {
 // Normalize only scan input, leaving validation for grants and fixes alone.
 func resolveScanSiteRoots(ctx context.Context, cfg *config.Config) SiteRoots {
 	if cfg == nil {
-		return ResolveSiteRoots(ctx, nil)
+		return discoverSiteRoots(ctx, nil)
 	}
 	patterns := slices.Clone(cfg.AccountRoots)
 	for i, pattern := range patterns {
 		patterns[i] = strings.TrimRight(pattern, "/")
 	}
-	return ResolveSiteRoots(ctx, &config.Config{AccountRoots: patterns})
+	return discoverSiteRoots(ctx, &config.Config{AccountRoots: patterns})
 }
 
 // ResolveSiteRoots discovers the site roots of a host without a hosting

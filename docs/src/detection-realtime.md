@@ -8,6 +8,8 @@ Each section below describes one watcher or tracker: what it reads, which findin
 
 The file monitor watches the filesystems that contain `/home`, `/tmp`, `/dev/shm`, `/var/tmp`, the configured `account_roots` and the detected cPanel document roots. Missing roots are skipped. With default account roots on cPanel, this includes each further home partition that holds a registered account at startup, such as `/home2`. A partition added later is watched after the next restart.
 
+On a host without a panel the monitor also watches the [sites Apache and Nginx serve](detection-deep.md#sites-served-by-apache-and-nginx). It reads them at startup. Restart CSM after adding or moving a site so the monitor covers it. Automatic file actions there need CSM write access, as [Custom account roots](custom-account-roots.md) describes.
+
 The watcher receives close-write events, not create events. It reads the file through the descriptor the event delivered, so it scans the file that was written even if that file was renamed, replaced or deleted before analysis. No rename event is needed to inspect those bytes.
 
 A file renamed or hard-linked into a watched tree, or a directory moved into one, raises no close-write event at its new path. The [placement monitor](#files-moved-or-linked-into-a-site) covers those when a placement backend runs. Otherwise they are left to the deep scan.

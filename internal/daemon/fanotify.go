@@ -363,10 +363,10 @@ type FileMonitor struct {
 	// hardcode /home and /public_html, which made every one of them dead on
 	// Plesk and DirectAdmin and on cPanel accounts outside /home.
 	accountRootPatterns []string
-	docRootPatterns     []string
+	docRootPatterns     webRootSet
 	// webRootPatterns is the immutable PHP configuration root set captured at
 	// startup from account_roots and platform discovery.
-	webRootPatterns []string
+	webRootPatterns webRootSet
 
 	// watchRoots records what each watch root ended up watching, including
 	// roots an earlier filesystem-scoped mark already covers.
@@ -643,8 +643,9 @@ func NewFileMonitor(cfg *config.Config, alertCh chan<- alert.Finding) (*FileMoni
 		return nil, fmt.Errorf("fanotify_init: %w (kernel may not support fanotify)", err)
 	}
 
-	// Mark mount points; M2 - track successful mounts
-	webRootPatterns := checks.PHPConfigRealtimeRootPatterns(cfg)
+	// Mark mount points; M2 - track successful mounts. One discovery
+	// supplies both pattern sets and the marks.
+	webRootPatterns, docRootPatterns := checks.RealtimeRootPatterns(cfg)
 	mountPaths := fanotifyMountPaths(webRootPatterns)
 	marks, markErr := markWatchRoots(fd, mountPaths, unix.FanotifyMark, statDevice)
 	if len(marks) == 0 {
@@ -691,18 +692,23 @@ func NewFileMonitor(cfg *config.Config, alertCh chan<- alert.Finding) (*FileMoni
 		return nil, fmt.Errorf("pipe2: %w", err)
 	}
 
-	fm := newFileMonitorCore(cfg, alertCh)
+	// Admission must match the roots the marks were placed from.
+	fm := newFileMonitorCoreWithRoots(cfg, alertCh, webRootPatterns, docRootPatterns)
 	fm.fd = fd
 	fm.watchRoots = marks
 	fm.pipeFds = pipeFds
-	// Admission must match the roots the marks were placed from.
-	fm.webRootPatterns = webRootPatterns
 	return fm, nil
 }
 
 // newFileMonitorCore builds the monitor state the analyzer needs, without the
 // fanotify descriptor, its watch roots or the stop pipe.
 func newFileMonitorCore(cfg *config.Config, alertCh chan<- alert.Finding) *FileMonitor {
+	webRootPatterns, docRootPatterns := checks.RealtimeRootPatterns(cfg)
+	return newFileMonitorCoreWithRoots(cfg, alertCh, webRootPatterns, docRootPatterns)
+}
+
+// newFileMonitorCoreWithRoots takes the root patterns captured for the marks.
+func newFileMonitorCoreWithRoots(cfg *config.Config, alertCh chan<- alert.Finding, webRootPatterns, docRootPatterns []string) *FileMonitor {
 	fm := &FileMonitor{
 		// -1, not 0: a monitor built without fanotify must never close fd 0.
 		fd:                  -1,
@@ -714,9 +720,9 @@ func newFileMonitorCore(cfg *config.Config, alertCh chan<- alert.Finding) *FileM
 		reconcileDirs:       make(map[string]reconcileDirectory),
 		reconcileSig:        make(chan struct{}, 1),
 		placedDirSig:        make(chan struct{}, 1),
-		webRootPatterns:     checks.PHPConfigRealtimeRootPatterns(cfg),
+		webRootPatterns:     newWebRootSet(webRootPatterns),
 		accountRootPatterns: checks.AccountHomePatterns(),
-		docRootPatterns:     checks.RealtimeDocumentRootPatterns(cfg),
+		docRootPatterns:     newWebRootSet(docRootPatterns),
 	}
 
 	wpCache := wpcheck.NewCache(cfg.StatePath)
@@ -759,11 +765,11 @@ func fanotifyMountAnchor(pattern string) string {
 	if !filepath.IsAbs(clean) {
 		return ""
 	}
-	meta := strings.IndexAny(clean, "*?[")
-	if meta < 0 {
-		return clean
+	// An escaped glob character in a site name stays part of its path.
+	prefix, meta := globPrefix(clean)
+	if !meta {
+		return prefix
 	}
-	prefix := clean[:meta]
 	if strings.HasSuffix(prefix, string(filepath.Separator)) {
 		return filepath.Clean(prefix)
 	}
@@ -1224,7 +1230,7 @@ func (fm *FileMonitor) isInteresting(path string) bool {
 	if strings.HasSuffix(lower, ".htaccess") || strings.HasSuffix(lower, ".user.ini") {
 		return true
 	}
-	if filepath.Base(lower) == "php.ini" && pathMatchesWebRootPatterns(path, fm.webRootPatterns) {
+	if filepath.Base(lower) == "php.ini" && fm.webRootPatterns.matches(path) {
 		return true
 	}
 
@@ -1293,17 +1299,19 @@ func (fm *FileMonitor) underAccountRoot(path string) bool {
 	return pathMatchesWebRootPatterns(path, fm.accountRootPatterns)
 }
 
-// underDocRoot reports whether path sits inside a served document root.
+// underDocRoot reports whether path sits inside a served document root. Only
+// a platform that names no roots at all falls back to the conventional name:
+// on a host without a panel discovery names every served root, even none.
 func (fm *FileMonitor) underDocRoot(path string) bool {
-	if len(fm.docRootPatterns) == 0 {
+	if fm.docRootPatterns.patterns == nil {
 		return strings.Contains(path, "/public_html/")
 	}
-	return pathMatchesWebRootPatterns(path, fm.docRootPatterns)
+	return fm.docRootPatterns.matches(path)
 }
 
 func (fm *FileMonitor) underAccountOrConfiguredDocRoot(path string) bool {
 	return fm.underAccountRoot(path) ||
-		(len(fm.docRootPatterns) > 0 && fm.underDocRoot(path))
+		(len(fm.docRootPatterns.patterns) > 0 && fm.underDocRoot(path))
 }
 
 // tempRootPrefixes are the shared temporary trees. Anything may be written

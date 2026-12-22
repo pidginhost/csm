@@ -646,7 +646,7 @@ func TestPlacementHTMLToPHPIsAnalyzed(t *testing.T) {
 	stubInlineQuarantine(t)
 	alerts := make(chan alert.Finding, 16)
 	fm := placementTestMonitor(alerts)
-	fm.docRootPatterns = []string{docroot}
+	fm.docRootPatterns = newWebRootSet([]string{docroot})
 	analyzeClosedWrite(t, fm, staged)
 	if found := drainFindings(alerts); hasFinding(found, "webshell_content_realtime", staged) {
 		t.Fatalf("a.html already raised the PHP finding: %+v", found)

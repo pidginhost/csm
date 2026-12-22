@@ -11,7 +11,7 @@ import "testing"
 func TestIsInteresting_HonoursConfiguredAccountRoots(t *testing.T) {
 	fm := &FileMonitor{
 		accountRootPatterns: []string{"/var/www/vhosts/*"},
-		docRootPatterns:     []string{"/var/www/vhosts/*/httpdocs"},
+		docRootPatterns:     newWebRootSet([]string{"/var/www/vhosts/*/httpdocs"}),
 	}
 
 	for _, tc := range []struct {
@@ -33,7 +33,7 @@ func TestIsInteresting_HonoursConfiguredAccountRoots(t *testing.T) {
 // The document-root gate on the phishing, credential-log and ZIP analyzers must
 // follow the configured roots too, not the literal string "/public_html/".
 func TestUnderDocRoot_FollowsConfiguredRoots(t *testing.T) {
-	fm := &FileMonitor{docRootPatterns: []string{"/var/www/vhosts/*/httpdocs"}}
+	fm := &FileMonitor{docRootPatterns: newWebRootSet([]string{"/var/www/vhosts/*/httpdocs"})}
 
 	if !fm.underDocRoot("/var/www/vhosts/site.example/httpdocs/wp-login.html") {
 		t.Error("configured document root not recognised")
@@ -65,7 +65,7 @@ func TestUnderRoots_FallBackToLegacySpelling(t *testing.T) {
 func TestIsInteresting_AdmitsConfiguredDocRootOutsideAccountHomes(t *testing.T) {
 	fm := &FileMonitor{
 		accountRootPatterns: []string{"/home/*"},
-		docRootPatterns:     []string{"/srv/sites/*/www"},
+		docRootPatterns:     newWebRootSet([]string{"/srv/sites/*/www"}),
 	}
 
 	for _, path := range []string{

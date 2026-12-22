@@ -272,7 +272,7 @@ func TestCheckHtaccessAlertsWhenFileExceedsReadLimit(t *testing.T) {
 
 func TestIsInterestingPhpIniUsesConfiguredWebRoots(t *testing.T) {
 	fm := &FileMonitor{
-		webRootPatterns: []string{"/var/www/vhosts/*/httpdocs"},
+		webRootPatterns: newWebRootSet([]string{"/var/www/vhosts/*/httpdocs"}),
 	}
 	for _, path := range []string{
 		"/var/www/vhosts/example.test/httpdocs/php.ini",
@@ -295,7 +295,7 @@ func TestIsInterestingPhpIniUsesConfiguredWebRoots(t *testing.T) {
 
 func TestIsInterestingPhpIniUsesDetectedCPanelHomeMounts(t *testing.T) {
 	fm := &FileMonitor{
-		webRootPatterns: []string{"/home/*", "/home2/*", "/srv/vhosts/external"},
+		webRootPatterns: newWebRootSet([]string{"/home/*", "/home2/*", "/srv/vhosts/external"}),
 	}
 	for _, path := range []string{
 		"/home/victim/addon/php.ini",

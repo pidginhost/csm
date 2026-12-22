@@ -730,9 +730,9 @@
       "queue": "bpf.execution.java_child"
     },
     {
-      "id": "internal/daemon/fanotify.go::newFileMonitorCore::analyzerCh::channel::1",
+      "id": "internal/daemon/fanotify.go::newFileMonitorCoreWithRoots::analyzerCh::channel::1",
       "path": "internal/daemon/fanotify.go",
-      "owner": "newFileMonitorCore",
+      "owner": "newFileMonitorCoreWithRoots",
       "target": "analyzerCh",
       "kind": "channel",
       "source": "make(chan fileEvent, analyzerChBufferSize)",
@@ -742,9 +742,9 @@
       "queue": "fanotify.analyzer"
     },
     {
-      "id": "internal/daemon/fanotify.go::newFileMonitorCore::reconcileSig::channel::1",
+      "id": "internal/daemon/fanotify.go::newFileMonitorCoreWithRoots::reconcileSig::channel::1",
       "path": "internal/daemon/fanotify.go",
-      "owner": "newFileMonitorCore",
+      "owner": "newFileMonitorCoreWithRoots",
       "target": "reconcileSig",
       "kind": "channel",
       "source": "make(chan struct{}, 1)",
@@ -754,9 +754,9 @@
       "queue": "fanotify.reconcile"
     },
     {
-      "id": "internal/daemon/fanotify.go::newFileMonitorCore::placedDirSig::channel::1",
+      "id": "internal/daemon/fanotify.go::newFileMonitorCoreWithRoots::placedDirSig::channel::1",
       "path": "internal/daemon/fanotify.go",
-      "owner": "newFileMonitorCore",
+      "owner": "newFileMonitorCoreWithRoots",
       "target": "placedDirSig",
       "kind": "channel",
       "source": "make(chan struct{}, 1)",
@@ -778,9 +778,9 @@
       "queue": "bpf.placement"
     },
     {
-      "id": "internal/daemon/fanotify.go::newFileMonitorCore::stopCh::channel::1",
+      "id": "internal/daemon/fanotify.go::newFileMonitorCoreWithRoots::stopCh::channel::1",
       "path": "internal/daemon/fanotify.go",
-      "owner": "newFileMonitorCore",
+      "owner": "newFileMonitorCoreWithRoots",
       "target": "stopCh",
       "kind": "channel",
       "source": "make(chan struct{})",

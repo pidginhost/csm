@@ -23,7 +23,7 @@ import (
 func TestIsInterestingAdmitsImagesUnderAccountRoots(t *testing.T) {
 	fm := &FileMonitor{
 		accountRootPatterns: []string{"/home/*"},
-		docRootPatterns:     []string{"/home/*/public_html"},
+		docRootPatterns:     newWebRootSet([]string{"/home/*/public_html"}),
 	}
 	for _, path := range []string{
 		"/home/victim/public_html/wp-content/plugins/demo/assets/lib/images/light_square/btn.png",
@@ -151,7 +151,7 @@ func TestAnalyzeImagePayloadInConfiguredRoots(t *testing.T) {
 				root = "/var/tmp/image-site"
 				path = filepath.Join(root, name)
 			}
-			fm := &FileMonitor{cfg: &config.Config{}, alertCh: alerts, docRootPatterns: []string{root}}
+			fm := &FileMonitor{cfg: &config.Config{}, alertCh: alerts, docRootPatterns: newWebRootSet([]string{root})}
 			if !fm.isInteresting(path) {
 				t.Fatal("image in configured root was not admitted")
 			}
@@ -173,7 +173,7 @@ func TestImageBurstUsesBoundedNotificationQueueAndRecoversDrops(t *testing.T) {
 	alerts := make(chan alert.Finding, 4)
 	fm := &FileMonitor{
 		cfg: &config.Config{}, alertCh: alerts,
-		docRootPatterns: []string{root}, analyzerCh: make(chan fileEvent, 4),
+		docRootPatterns: newWebRootSet([]string{root}), analyzerCh: make(chan fileEvent, 4),
 		reconcileSig: make(chan struct{}, 1),
 	}
 	const writes = 32
@@ -232,7 +232,7 @@ func TestHandlerMappedImageRetainsPHPContentScan(t *testing.T) {
 		t.Fatal(err)
 	}
 	alerts := make(chan alert.Finding, 4)
-	fm := &FileMonitor{cfg: &config.Config{}, alertCh: alerts, docRootPatterns: []string{root}}
+	fm := &FileMonitor{cfg: &config.Config{}, alertCh: alerts, docRootPatterns: newWebRootSet([]string{root})}
 	fm.analyzeFile(fileEvent{path: path, fd: openRawFd(t, path), phpExecutable: true})
 	select {
 	case finding := <-alerts:

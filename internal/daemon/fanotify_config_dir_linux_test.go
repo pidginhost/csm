@@ -101,7 +101,7 @@ func TestConfigDirInheritedPHPHandler(t *testing.T) {
 	fm := newDropperWiringTestMonitor(root, time.Minute)
 	ch := make(chan alert.Finding, 8)
 	fm.alertCh = ch
-	fm.docRootPatterns = []string{root}
+	fm.docRootPatterns = newWebRootSet([]string{root})
 	path := filepath.Join(dir, "page.custom")
 	if err := os.WriteFile(path, []byte("<?php echo 'EVIL_MARKER_A'; ?>"), 0o644); err != nil {
 		t.Fatal(err)

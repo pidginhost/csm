@@ -268,7 +268,7 @@ func TestDropperHandleEventAdmitsInheritedPHPHandler(t *testing.T) {
 			}
 
 			fm := newDropperWiringTestMonitor(docroot, time.Minute)
-			fm.docRootPatterns = []string{docroot}
+			fm.docRootPatterns = newWebRootSet([]string{docroot})
 			fm.analyzerCh = make(chan fileEvent, 1)
 			fm.handleEvent(dupFD, 4242, FAN_CLOSE_WRITE)
 			event := <-fm.analyzerCh

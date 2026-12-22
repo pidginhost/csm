@@ -100,7 +100,7 @@ The setting covers:
 - real-time `php.ini` monitoring
 - the performance fix roots, including WP-Cron
 
-A site found only in the web server configuration is scanned, but performance fixes and real-time rules do not reach it. List it here for those.
+A site found only in the web server configuration is scanned and monitored in real time, but performance fixes do not reach it. List it here for those. Automatic file actions there need a write grant.
 
 CMS integrity, phishing, `.htaccess` and file-index scans do not use this setting. They use the platform's account layout: every directory under `/home` on cPanel, DirectAdmin and plain hosts, and under `/var/www/vhosts` on Plesk.
 

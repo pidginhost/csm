@@ -101,7 +101,7 @@ func TestTempRootAdmissionPreservesAnalyzerFindings(t *testing.T) {
 								findings := make(chan alert.Finding, 8)
 								fm := &FileMonitor{cfg: &config.Config{}, alertCh: findings, analyzerCh: make(chan fileEvent, 1)}
 								if tc.image {
-									fm.docRootPatterns = []string{dir}
+									fm.docRootPatterns = newWebRootSet([]string{dir})
 								}
 								if tc.accountRoot {
 									fm.accountRootPatterns = []string{filepath.Join(dir, "*")}

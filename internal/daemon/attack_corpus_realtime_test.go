@@ -218,7 +218,7 @@ func runRealtimeSample(t *testing.T, s attackcorpus.Sample) attackcorpus.Outcome
 		return fail(fmt.Errorf("dropper detector does not cover %s", docroot))
 	}
 	// A root outside the sample's tree would let host state decide admission.
-	for _, pattern := range slices.Concat(fm.webRootPatterns, fm.accountRootPatterns, fm.docRootPatterns) {
+	for _, pattern := range slices.Concat(fm.webRootPatterns.patterns, fm.accountRootPatterns, fm.docRootPatterns.patterns) {
 		if !strings.HasPrefix(pattern, root+string(filepath.Separator)) {
 			return fail(fmt.Errorf("monitor root %s is outside the sample tree", pattern))
 		}

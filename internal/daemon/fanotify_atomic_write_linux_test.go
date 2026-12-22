@@ -168,7 +168,7 @@ func TestAtomicWriteScansConfigurationContent(t *testing.T) {
 				t.Fatal(err)
 			}
 			alerts := make(chan alert.Finding, 8)
-			fm := &FileMonitor{cfg: &config.Config{}, alertCh: alerts, analyzerCh: make(chan fileEvent, 1), webRootPatterns: []string{dir}}
+			fm := &FileMonitor{cfg: &config.Config{}, alertCh: alerts, analyzerCh: make(chan fileEvent, 1), webRootPatterns: newWebRootSet([]string{dir})}
 			fm.analyzeFile(queuedAtomicWriteEvent(t, fm, path, FAN_CLOSE_WRITE))
 			select {
 			case finding := <-alerts:

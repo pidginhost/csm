@@ -11,7 +11,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Added
 
-- On hosts without a panel, web-root scans now find sites served by Apache and Nginx.
+- On hosts without a panel, web-root scans and real-time monitoring now cover sites served by Apache and Nginx.
 
 ### Changed
 

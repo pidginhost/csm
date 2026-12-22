@@ -188,7 +188,7 @@ func BenchmarkAnalyzeAdmittedPHP(b *testing.B) {
 	}
 	fm := eventCostMonitor(b)
 	fm.accountRootPatterns = []string{filepath.Join(dir, "*")}
-	fm.docRootPatterns = []string{docroot}
+	fm.docRootPatterns = newWebRootSet([]string{docroot})
 
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC, 0)
 	if err != nil {

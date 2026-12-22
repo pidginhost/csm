@@ -14,7 +14,7 @@ A custom content tree needs a systemd write grant before the daemon can quaranti
 
 ## Apache user directories
 
-On hosts without a panel, scheduled scans find user directories from the literal names in `UserDir` directives. A bare `UserDir enabled` does not specify a directory. Performance fixes and real-time rules still need the content directories in `account_roots`. Check the directory names in the main server and each virtual host before choosing a glob.
+On hosts without a panel, scheduled scans find user directories from the literal names in `UserDir` directives. A bare `UserDir enabled` does not specify a directory. Real-time monitoring covers these sites, but performance fixes still need the content directories in `account_roots`. Automatic file actions there need a write grant. Check the directory names in the main server and each virtual host before choosing a glob.
 
 A virtual host without a `UserDir` directive inherits the main server's user lists. A virtual host with its own directive uses its own lists. Apache compares those names without regard to case. If an alias depends on the request, list the actual content directories.
 
