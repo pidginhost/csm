@@ -349,7 +349,8 @@ func TestCheckSuspiciousProcessesReportsDocrootProgram(t *testing.T) {
 			}
 			return nil, nil
 		},
-		stat: os.Stat,
+		// Checked root expansion lstats each component.
+		stat: os.Stat, lstat: os.Lstat, readDir: os.ReadDir,
 		readFile: func(name string) ([]byte, error) {
 			switch name {
 			case "/proc/500/status":

@@ -1,0 +1,80 @@
+package checks
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+
+	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/platform"
+	"github.com/pidginhost/csm/internal/state"
+)
+
+// unreadableDirOS fails reads of one directory the way the kernel does,
+// while its Glob hides the failure as filepath.Glob does. It serves an
+// empty process table.
+type unreadableDirOS struct {
+	OS
+	dir string
+}
+
+func (o unreadableDirOS) ReadDir(name string) ([]os.DirEntry, error) {
+	if filepath.Clean(name) == o.dir {
+		return nil, &os.PathError{Op: "open", Path: name, Err: syscall.EACCES}
+	}
+	return o.OS.ReadDir(name)
+}
+
+func (o unreadableDirOS) Glob(pattern string) ([]string, error) {
+	if strings.HasPrefix(pattern, "/proc/") {
+		return nil, nil
+	}
+	matches, err := o.OS.Glob(pattern)
+	var out []string
+	for _, m := range matches {
+		if !strings.HasPrefix(m, o.dir+string(filepath.Separator)) {
+			out = append(out, m)
+		}
+	}
+	return out, err
+}
+
+// A configured pattern that cannot be listed proves nothing removed: the
+// stateful web-root scans keep what they found there before.
+func TestWebRootScansKeepFindingsUnderUnreadablePattern(t *testing.T) {
+	withInventoryPanel(t, platform.PanelCPanel)
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "alice", "public_html"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	withMockOS(t, unreadableDirOS{OS: osFS, dir: root})
+	enabled := true
+	cfg := &config.Config{AccountRoots: []string{filepath.Join(root, "*", "public_html")}}
+	cfg.Performance.Enabled = &enabled
+
+	for _, c := range []struct {
+		runner, finding string
+		fn              CheckFunc
+	}{
+		{"perf_wp_config", "perf_wp_config", CheckWPConfig},
+		{"perf_wp_transients", "perf_wp_transients", CheckWPTransientBloat},
+		{"suspicious_processes", "docroot_binary_exec", CheckSuspiciousProcesses},
+	} {
+		t.Run(c.finding, func(t *testing.T) {
+			st := errorLogTestStore(t)
+			st.SetLatestFindings([]alert.Finding{{Check: c.finding, Severity: alert.High, Message: "prior"}})
+			ctx, gaps := WithCoverageGaps(context.Background())
+			fn := c.fn
+			findings, purge := runParallelWithContext(ctx, cfg, nil, []namedCheck{{name: c.runner,
+				fn: func(ctx context.Context, cfg *config.Config, _ *state.Store) []alert.Finding { return fn(ctx, cfg, st) }}}, "test", true)
+			st.PurgeAndMergeFindingsDerivedWithCoverage(purge, findings, gaps.Snapshot(), nil, nil)
+			if !containsFindingCheck(st.LatestFindings(), c.finding) {
+				t.Fatalf("%s purged under an unreadable root pattern: purge=%v", c.finding, purge)
+			}
+		})
+	}
+}

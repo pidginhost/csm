@@ -198,7 +198,7 @@ func TestResolveWebRootsCPanelFallback(t *testing.T) {
 	}
 }
 
-func TestResolveScanWebRootsCPanelFallback(t *testing.T) {
+func TestScanWebRootsCPanelFallback(t *testing.T) {
 	platform.ResetForTest()
 	t.Cleanup(platform.ResetForTest)
 	platform.SetOverrides(platform.Overrides{
@@ -216,8 +216,8 @@ func TestResolveScanWebRootsCPanelFallback(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(tmp, "virtfs", "public_html"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	got := ResolveScanWebRoots(&config.Config{})
-	if len(got) != 1 || got[0] != root {
+	got, complete := resolveWebRootsChecked(context.Background(), &config.Config{})
+	if !complete || len(got) != 1 || got[0] != root {
 		t.Errorf("expected single root %q, got %v", root, got)
 	}
 }

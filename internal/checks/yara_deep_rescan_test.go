@@ -14,6 +14,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/metrics"
+	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/store"
 	"github.com/pidginhost/csm/internal/yara"
 )
@@ -530,7 +531,10 @@ func TestYARADeepSignatureRescanRemovedOriginRoot(t *testing.T) {
 }
 
 // Equivalent root spellings must not discard a lap that already wrapped.
+// The unclean spelling is a discovery gap on a host without a panel, so
+// the lap is judged where no discovery runs.
 func TestYARADeepSignatureRescanReorderedRootsKeepLap(t *testing.T) {
+	withInventoryPanel(t, platform.PanelCPanel)
 	db := useRollingStore(t)
 	root := t.TempDir()
 	writeYARADeepFile(t, root, "m/one.dat", "clean one")

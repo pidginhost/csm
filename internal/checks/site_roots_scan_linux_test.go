@@ -109,9 +109,6 @@ func TestPlainHostScanRootsAddDiscoveredSites(t *testing.T) {
 	if !complete || !slices.Equal(got, want) {
 		t.Fatalf("checked roots %q complete=%t, want %q", h.rel(got), complete, h.rel(want))
 	}
-	if got := ResolveScanWebRoots(h.cfg); !slices.Equal(got, want) {
-		t.Fatalf("scan roots %q, want %q", h.rel(got), h.rel(want))
-	}
 	if got := ResolveWebRoots(h.cfg); len(got) != 0 {
 		t.Fatalf("realtime roots %q, want none without account_roots", h.rel(got))
 	}
@@ -141,9 +138,6 @@ func TestPlainHostScanRootsJoinConfiguredRoots(t *testing.T) {
 	got, complete := resolveWebRootsChecked(context.Background(), h.cfg)
 	if !complete || !slices.Equal(got, want) {
 		t.Fatalf("checked roots %q complete=%t, want %q", h.rel(got), complete, h.rel(want))
-	}
-	if got := ResolveScanWebRoots(h.cfg); !slices.Equal(got, want) {
-		t.Fatalf("scan roots %q, want %q", h.rel(got), h.rel(want))
 	}
 	configured := want[:3]
 	if got := ResolveWebRoots(h.cfg); !slices.Equal(got, configured) {
@@ -759,5 +753,19 @@ func TestPlainHostDiscoveryGapKeepsOnlyDocrootProcessFindings(t *testing.T) {
 	}
 	if !containsFindingCheck(got, "docroot_binary_exec") {
 		t.Errorf("docroot_binary_exec purged across a discovery gap: %+v", got)
+	}
+}
+
+// A configured pattern discovery could not prove leaves the scan
+// incomplete, even when the scan's own expansion saw nothing wrong.
+func TestPlainHostScanRootsCountConfiguredPatternGaps(t *testing.T) {
+	h := newPlainSiteHost(t)
+	h.cfg.AccountRoots = []string{"m/."}
+	run := WithSiteRoots(context.Background(), h.cfg)
+	if _, complete := scanWebRoots(run, h.cfg); complete {
+		t.Fatal("scan roots complete across an account_roots gap")
+	}
+	if _, complete := validatedDocrootSet(run, h.cfg); complete {
+		t.Fatal("docroot set complete across an account_roots gap")
 	}
 }

@@ -110,9 +110,6 @@ func TestAccountHomeGlobSkipsJailMountMatches(t *testing.T) {
 	}
 	cfg := &config.Config{AccountRoots: []string{filepath.Join(home, "*", "blog"), filepath.Join(jail, "blog")}}
 	want = []string{filepath.Dir(want[0])}
-	if got := ResolveScanWebRoots(cfg); !slices.Equal(got, want) {
-		t.Errorf("web roots = %v, want %v", got, want)
-	}
 	if got, complete := resolveWebRootsChecked(context.Background(), cfg); !complete || !slices.Equal(got, want) {
 		t.Errorf("checked roots = %v, %v; want %v, true", got, complete, want)
 	}

@@ -508,7 +508,7 @@ func webRootPatternsChecked(cfg *config.Config) ([]string, bool) {
 }
 
 // ResolveWebRoots returns the document roots used to map realtime events.
-// Filesystem scans use ResolveScanWebRoots or resolveWebRootsChecked.
+// Filesystem scans use scanWebRoots.
 //
 // Resolution order:
 //  1. If cfg.AccountRoots is set, expand each glob and return the result.
@@ -525,14 +525,6 @@ func ResolveWebRoots(cfg *config.Config) []string {
 	return roots
 }
 
-// ResolveScanWebRoots returns the roots ordinary filesystem scans walk,
-// pruning jail mounts. On a host without a panel it adds the sites a fresh
-// discovery finds.
-func ResolveScanWebRoots(cfg *config.Config) []string {
-	roots, _ := scanWebRoots(context.Background(), cfg)
-	return webRootPaths(roots)
-}
-
 // ResolveFixWebRoots returns the configured roots, or the cPanel default,
 // with jail mounts pruned. File fixes stay inside them: a discovered site
 // carries no fix authority yet.
@@ -541,13 +533,15 @@ func ResolveFixWebRoots(cfg *config.Config) []string {
 	return roots
 }
 
+// scanWebRoots returns the roots a stateful scan walks. complete is false
+// when any of them could not be read or proven.
 func scanWebRoots(ctx context.Context, cfg *config.Config) ([]docrootScanRoot, bool) {
-	return webRootSet(ctx, cfg, fileGlob(scanGlob))
+	return webRootSet(ctx, cfg, checkedWebRootGlob)
 }
 
 // Stateful scans must distinguish an unreadable root from a removed one.
 func resolveWebRootsChecked(ctx context.Context, cfg *config.Config) ([]string, bool) {
-	roots, complete := webRootSet(ctx, cfg, checkedWebRootGlob)
+	roots, complete := scanWebRoots(ctx, cfg)
 	return webRootPaths(roots), complete
 }
 
@@ -582,7 +576,7 @@ func webRootSet(ctx context.Context, cfg *config.Config, glob func(string) ([]st
 	}
 
 	snap := siteRootsFrom(ctx, cfg)
-	complete = complete && discoveryComplete(snap)
+	complete = complete && snap.Complete
 	byID := make(map[siteDirectoryID]int, len(snap.Roots))
 	for i, rec := range snap.Roots {
 		byID[siteDirectoryID{rec.Dev, rec.Ino}] = i
@@ -616,26 +610,6 @@ func webRootSet(ctx context.Context, cfg *config.Config, glob func(string) ([]st
 		roots = append(roots, docrootScanRoot{path: rec.Path, account: siteRootAccount(rec)})
 	}
 	return roots, complete
-}
-
-// discoveryComplete reports whether the snapshot proves that every served
-// site was found. Its account_roots issues concern write authority: the
-// scan judges its own expansion of those patterns.
-func discoveryComplete(snap SiteRoots) bool {
-	if snap.Complete {
-		return true
-	}
-	gaps := 0
-	for _, issue := range snap.Issues {
-		if issue.Severity != SiteIssueGap {
-			continue
-		}
-		if issue.Source.Kind != "account_roots" {
-			return false
-		}
-		gaps++
-	}
-	return gaps > 0
 }
 
 // siteRootAccount is the tenant a root's findings belong to. An owner
