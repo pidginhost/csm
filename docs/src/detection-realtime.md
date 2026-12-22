@@ -39,7 +39,7 @@ A file renamed or hard-linked into a watched tree, or a directory moved into one
 
 ### Alerts and automatic quarantine
 
-- File alerts have a 30s cooldown per check and path. The cooldown starts when the alert enters the queue. While the queue is full, each matching event counts as another dropped alert. The next match can alert as soon as space is available.
+- File alerts have a 30s cooldown per check and path. It starts when an alert enters the queue, even after a slow scan. Workers skip concurrent duplicates without waiting. Each attempt that finds the queue full counts as one drop. The next match can alert as soon as space is available.
 - Each alert is enriched with process information: PID, command and UID.
 - With automatic quarantine enabled, CSM can quarantine a file on a high-confidence realtime signature match. The match is validated by category, size, entropy and hex/execution checks.
 - CSM also quarantines automatically on confirmed PHP request-to-execution flows and executable packed payloads. It uses the stable file version that was inspected.

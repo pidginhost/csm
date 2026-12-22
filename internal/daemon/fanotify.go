@@ -3110,37 +3110,38 @@ func (fm *FileMonitor) scanSignatures(data []byte, contentSize int64, path, ext,
 			if m.Severity == "critical" {
 				sev = alert.Critical
 			}
-			// Non-critical: dedup by rule+directory so 30 files in the same
-			// plugin matching the same rule produce one alert, not 30.
-			// Critical matches always alert per-file (real path for quarantine).
-			dirKey := ""
-			if sev != alert.Critical {
-				dirKey = m.RuleName + ":" + filepath.Dir(path)
+			finding := alert.Finding{
+				Severity:    sev,
+				Check:       "signature_match_realtime",
+				Message:     fmt.Sprintf("Signature match [%s]: %s", m.RuleName, path),
+				FilePath:    path,
+				ProcessInfo: procInfo,
+			}
+			prepare := func() {
+				finding.Details = fmt.Sprintf("Category: %s\nDescription: %s\nMatched: %s",
+					m.Category, m.Description, strings.Join(m.Matched, ", "))
+				finding.Details += signatures.ReferencedPayloadDetail(data)
+				checks.StampContentFingerprint(&finding)
 			}
 			var qPath string
 			var quarantined bool
 			var paused *alert.Finding
-			fm.withAlertCooldown("signature_match_realtime", dirKey, time.Now(), func() bool {
-				details := fmt.Sprintf("Category: %s\nDescription: %s\nMatched: %s",
-					m.Category, m.Description, strings.Join(m.Matched, ", "))
-				details += signatures.ReferencedPayloadDetail(data)
-				finding := alert.Finding{
-					Severity:    sev,
-					Check:       "signature_match_realtime",
-					Message:     fmt.Sprintf("Signature match [%s]: %s", m.RuleName, path),
-					Details:     details,
-					FilePath:    path,
-					ProcessInfo: procInfo,
-				}
-				if sev == alert.Critical {
-					// Capture provenance before remediation can remove the source.
-					checks.StampContentFingerprint(&finding)
-					qPath, quarantined, paused = checks.InlineQuarantineGatedIdentified(fm.currentCfg(), &finding, path, data, scanned)
-				}
-				// Publish after the inline decision so delivery sees its budget
-				// provenance. A rejected window can still get full-file validation.
-				return fm.sendFileFinding(finding)
-			})
+			if sev == alert.Critical {
+				// Capture provenance before remediation can remove the source.
+				// A file cooldown must not prevent quarantine.
+				prepare()
+				qPath, quarantined, paused = checks.InlineQuarantineGatedIdentified(fm.currentCfg(), &finding, path, data, scanned)
+				fm.sendFileFinding(finding)
+			} else {
+				// One alert per rule and directory for a plugin update.
+				dirKey := m.RuleName + ":" + filepath.Dir(path)
+				fm.withAlertCooldown(finding.Check, time.Now(), func() {
+					finding.Timestamp = time.Now()
+					prepare()
+				}, func() bool {
+					return fm.enqueueFinding(finding)
+				}, dirKey, path)
+			}
 			if paused != nil {
 				fm.enqueueFinding(*paused)
 			}
@@ -3284,7 +3285,7 @@ func (fm *FileMonitor) sendConfirmedPHPFinding(fd int, data []byte, scanned os.F
 	var qPath string
 	var quarantined bool
 	var paused *alert.Finding
-	fm.withAlertCooldown(check, dedupPath, time.Now(), func() bool {
+	fm.withAlertCooldown(check, time.Now(), func() {
 		finding.Timestamp = time.Now()
 		checks.StampContentFingerprint(&finding)
 		if scanned != nil {
@@ -3292,8 +3293,9 @@ func (fm *FileMonitor) sendConfirmedPHPFinding(fd int, data []byte, scanned os.F
 				fm.currentCfg(), &finding, filePath, data, scanned, fd,
 			)
 		}
+	}, func() bool {
 		return fm.enqueueFinding(finding)
-	})
+	}, dedupPath)
 	if paused != nil {
 		fm.enqueueFinding(*paused)
 	}
@@ -3317,11 +3319,12 @@ func (fm *FileMonitor) sendFileFinding(finding alert.Finding) bool {
 }
 
 func (fm *FileMonitor) sendFileFindingWithDedup(finding alert.Finding, dedupPath string) bool {
-	return fm.withAlertCooldown(finding.Check, dedupPath, time.Now(), func() bool {
+	return fm.withAlertCooldown(finding.Check, time.Now(), func() {
 		finding.Timestamp = time.Now()
 		checks.StampContentFingerprint(&finding)
+	}, func() bool {
 		return fm.enqueueFinding(finding)
-	})
+	}, dedupPath)
 }
 
 func fileVersionDedupPath(path string, data []byte, scanned os.FileInfo) string {
@@ -3335,34 +3338,55 @@ func fileVersionDedupPath(path string, data []byte, scanned os.FileInfo) string 
 	return fmt.Sprintf("%s\x00%d:%d:%x", path, scanned.Size(), scanned.ModTime().UnixNano(), digest)
 }
 
-// withAlertCooldown calls send unless this check+path alerted recently, and
-// reports whether send queued its alert. The claim taken before send keeps
-// concurrent workers from repeating it. They skip, never wait: one slow file
-// must not hold up the others. A failed send gives the claim back unless it
-// has expired and been taken again.
-func (fm *FileMonitor) withAlertCooldown(check, path string, now time.Time, send func() bool) bool {
-	if path == "" {
-		return send()
+// Claim all cooldown keys before doing file I/O. Other workers skip a
+// pending alert without waiting. Only a queued alert keeps its claims.
+func (fm *FileMonitor) withAlertCooldown(check string, now time.Time, prepare func(), send func() bool, paths ...string) (queued bool) {
+	keys := make([]string, 0, len(paths))
+	defer func() {
+		at := time.Now()
+		for _, key := range keys {
+			if queued {
+				fm.alertDedup.CompareAndSwap(key, now, at)
+			} else {
+				fm.alertDedup.CompareAndDelete(key, now)
+			}
+		}
+	}()
+	for _, path := range paths {
+		if path == "" {
+			continue
+		}
+		key := check + ":" + path
+		if !fm.claimAlert(key, now) {
+			return false
+		}
+		keys = append(keys, key)
 	}
-	key := check + ":" + path
+	if prepare != nil {
+		prepare()
+		// During slow preparation a sweep may have removed the claims
+		// or another worker may have reported. Reclaim without repeating
+		// preparation or any inline quarantine.
+		if time.Since(now) >= alertDedupTTL {
+			return fm.withAlertCooldown(check, time.Now(), nil, send, paths...)
+		}
+	}
+	return send()
+}
+
+func (fm *FileMonitor) claimAlert(key string, now time.Time) bool {
 	for {
 		prev, loaded := fm.alertDedup.LoadOrStore(key, now)
 		if !loaded {
-			break
+			return true
 		}
 		if now.Sub(prev.(time.Time)) < alertDedupTTL {
 			return false
 		}
 		if fm.alertDedup.CompareAndSwap(key, prev, now) {
-			break
+			return true
 		}
 	}
-	if !send() {
-		fm.alertDedup.CompareAndDelete(key, now)
-		return false
-	}
-	fm.alertDedup.CompareAndSwap(key, now, time.Now())
-	return true
 }
 
 // M7 - overflowReporter reports dropped events and alerts separately.

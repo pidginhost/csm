@@ -128,6 +128,64 @@ func TestAlertCooldownStartsAtEnqueue(t *testing.T) {
 	})
 }
 
+func TestAlertPreparationPanicReleasesClaim(t *testing.T) {
+	fm := newTestFileMonitor(t)
+	func() {
+		defer func() {
+			if recover() != "prepare" {
+				t.Fatal("expected preparation panic to reach the worker")
+			}
+		}()
+		fm.reportUnresolvedOnDevice(1, func() string { panic("prepare") })
+	}()
+	fm.reportUnresolvedOnDevice(1, func() string { return "retry" })
+	if len(fm.alertCh) != 1 {
+		t.Fatal("failed preparation muted the next report")
+	}
+}
+
+func TestSlowAlertSurvivesCooldownSweep(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fm := newTestFileMonitor(t)
+		fm.stopCh = make(chan struct{})
+		fm.wg.Add(1)
+		go fm.overflowReporter()
+		defer close(fm.stopCh)
+		calls := 0
+		fm.reportUnresolvedOnDevice(1, func() string {
+			calls++
+			time.Sleep(time.Minute + time.Second)
+			return "slow"
+		})
+		if calls != 1 || len(fm.alertCh) != 1 {
+			t.Fatalf("prepared %d times and queued %d alerts, want one of each", calls, len(fm.alertCh))
+		}
+		fm.reportUnresolvedOnDevice(1, func() string { return "duplicate" })
+		if len(fm.alertCh) != 1 {
+			t.Fatal("sweep prevented cooldown at enqueue")
+		}
+	})
+}
+
+func TestSlowAlertRespectsReplacementCooldown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ch := make(chan alert.Finding, 2)
+		fm := &FileMonitor{alertCh: ch}
+		fm.reportUnresolvedOnDevice(1, func() string {
+			time.Sleep(alertDedupTTL)
+			fm.reportUnresolvedOnDevice(1, func() string { return "replacement" })
+			return "slow"
+		})
+		if len(ch) != 1 || (<-ch).Details != "replacement" {
+			t.Fatal("only the replacement should report during its cooldown")
+		}
+		fm.reportUnresolvedOnDevice(1, func() string { return "duplicate" })
+		if len(ch) != 0 {
+			t.Fatal("late sender released the replacement cooldown")
+		}
+	})
+}
+
 func TestDroppedDropperOverflowKeepsUnreportedLosses(t *testing.T) {
 	fm := newDropperWiringTestMonitor(t.TempDir(), time.Minute)
 	fm.dropper.tr.maxTracked = 0
@@ -256,17 +314,17 @@ func TestHeldBackSignatureStartsNoDirectoryCooldown(t *testing.T) {
 func TestLateDropKeepsNewerCooldown(t *testing.T) {
 	fm := newTestFileMonitor(t)
 	old := time.Now().Add(-2 * alertDedupTTL)
-	fm.withAlertCooldown("c", "/a.php", old, func() bool {
+	fm.withAlertCooldown("c", old, nil, func() bool {
 		if !fm.shouldAlert("c", "/a.php") {
 			t.Fatal("expired cooldown was not claimed again")
 		}
 		return false
-	})
+	}, "/a.php")
 	if fm.shouldAlert("c", "/a.php") {
 		t.Fatal("a late drop released a newer cooldown")
 	}
 }
 
 func (fm *FileMonitor) shouldAlertAt(check, path string, now time.Time) bool {
-	return fm.withAlertCooldown(check, path, now, func() bool { return true })
+	return fm.withAlertCooldown(check, now, nil, func() bool { return true }, path)
 }
