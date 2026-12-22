@@ -1,9 +1,11 @@
 package checks
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -373,66 +375,174 @@ func (p *sitePin) crontabOf(path string, info os.FileInfo) error {
 	return nil
 }
 
+// maxCronCodeEntries bounds each directory cronCode lists.
+var maxCronCodeEntries = 4096
+
 // cronCode refuses a cron job for the install in dir while an account other
-// than the site owner could replace what the job runs. It reads through the
-// held directories, so the answer is about the install the fix edits.
-func (p *sitePin) cronCode(dir string) error {
+// than the site owner could replace what the job runs: a directory on the way
+// from / to it, the files that start WordPress, or a plugin, theme or drop-in.
+// config is wp-config.php. Files deeper in a plugin or theme are not checked,
+// nor are the uploads, which the web server may have to write.
+func (p *sitePin) cronCode(dir string, config []byte) error {
 	if p == nil {
 		return nil
 	}
-	refuse := func(path, problem string) error {
-		return refuseFileResponse(fmt.Errorf("%s %s, so CSM adds no cron job that runs this site as its owner. Nothing was changed. Correct it, or add the cron job by hand", EscapeSiteText(path), problem))
+	if err := p.cronPath(dir); err != nil {
+		return err
 	}
-	check := func(path string, info os.FileInfo) error {
-		if uid := siteEntryUID(path, info); uid != 0 && uid != p.site.UID {
-			return refuse(path, "belongs to another account")
+	for _, name := range []string{"wp-cron.php", "wp-load.php", "wp-settings.php", "wp-config.php"} {
+		if err := p.cronEntry(p.parent, filepath.Join(dir, name), true); err != nil {
+			return err
 		}
-		if info.Mode().Perm()&0o022 != 0 {
-			return refuse(path, "can be written by its group or by others")
-		}
-		return nil
 	}
-	relative, err := filepath.Rel(p.site.Root, dir)
+	for _, name := range []string{"WP_CONTENT_DIR", "WP_PLUGIN_DIR", "WPMU_PLUGIN_DIR"} {
+		if bytes.Contains(config, []byte(name)) {
+			return refuseCron(filepath.Join(dir, "wp-config.php"), "names "+name)
+		}
+	}
+	includes, err := p.cronDir(p.parent, filepath.Join(dir, "wp-includes"))
 	if err != nil {
 		return err
 	}
-	path := p.site.Root
-	current, err := p.root.Walk(".")
+	if includes == nil {
+		return refuseCron(filepath.Join(dir, "wp-includes"), "is missing")
+	}
+	_ = includes.Close()
+
+	path := filepath.Join(dir, "wp-content")
+	content, err := p.cronDir(p.parent, path)
+	if content == nil || err != nil {
+		return err
+	}
+	defer func() { _ = content.Close() }()
+	if err := p.cronEntries(content, path, func(name string) bool { return strings.HasSuffix(name, ".php") }); err != nil {
+		return err
+	}
+	for _, name := range []string{"plugins", "themes", "mu-plugins"} {
+		sub, err := p.cronDir(content, filepath.Join(path, name))
+		if err != nil {
+			return err
+		}
+		if sub == nil {
+			continue
+		}
+		err = p.cronEntries(sub, filepath.Join(path, name), func(string) bool { return true })
+		_ = sub.Close()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func refuseCron(path, problem string) error {
+	return refuseFileResponse(fmt.Errorf("%s %s, so CSM adds no cron job that runs this site as its owner. Nothing was changed. Correct it, or add the cron job by hand", EscapeSiteText(path), problem))
+}
+
+// cronPath checks every directory from / to dir without following a link. The
+// job opens this path again at every run.
+func (p *sitePin) cronPath(dir string) error {
+	current, err := safepath.OpenDirNoFollow("/")
 	if err != nil {
 		return err
 	}
 	defer func() { _ = current.Close() }()
-	for _, name := range append([]string{"."}, strings.Split(relative, string(filepath.Separator))...) {
-		next, walkErr := current.Walk(name)
+	path := "/"
+	for _, name := range append([]string{"."}, strings.Split(strings.TrimPrefix(dir, "/"), "/")...) {
+		next, err := current.Walk(name)
 		path = filepath.Join(path, name)
-		if walkErr != nil {
-			return refuse(path, "changed or cannot be read")
+		if err != nil {
+			return refuseCron(path, "is a link, changed or cannot be read")
 		}
 		_ = current.Close()
 		current = next
-		info, statErr := current.Info()
-		if statErr != nil {
-			return refuse(path, "cannot be read")
+		info, err := current.Info()
+		if err != nil {
+			return refuseCron(path, "cannot be read")
 		}
-		if err := check(path, info); err != nil {
+		inSite := isPathWithinOrEqual(path, p.site.Root)
+		// In a sticky directory of root nobody else can rename the next entry,
+		// whose owner this loop checks next.
+		if !inSite && info.Mode()&os.ModeSticky != 0 && siteEntryUID(path, info) == 0 {
+			continue
+		}
+		if err := p.cronOwned(path, info); err != nil {
 			return err
+		}
+		if path == p.site.Root {
+			if same, err := current.SameFile(p.root); err != nil || !same {
+				return refuseCron(path, "was moved or replaced")
+			}
 		}
 	}
 	if same, err := current.SameFile(p.parent); err != nil || !same {
-		return refuse(path, "was moved or replaced")
+		return refuseCron(path, "was moved or replaced")
 	}
-	for _, name := range []string{"wp-cron.php", "wp-load.php", "wp-settings.php", "wp-config.php"} {
-		file := filepath.Join(dir, name)
-		info, err := p.parent.Stat(name)
-		switch {
-		case errors.Is(err, os.ErrNotExist):
-			return refuse(file, "is missing")
-		case err != nil && !errors.Is(err, syscall.ELOOP):
-			return refuse(file, "cannot be read")
-		case err != nil || !info.Mode().IsRegular():
-			return refuse(file, "is not a regular file")
+	return nil
+}
+
+func (p *sitePin) cronOwned(path string, info os.FileInfo) error {
+	if uid := siteEntryUID(path, info); uid != 0 && uid != p.site.UID {
+		return refuseCron(path, "belongs to another account")
+	}
+	if info.Mode().Perm()&0o022 != 0 {
+		return refuseCron(path, "can be written by its group or by others")
+	}
+	return nil
+}
+
+// cronEntry checks the entry of dir at path.
+func (p *sitePin) cronEntry(dir *safepath.Dir, path string, fileOnly bool) error {
+	info, err := dir.Stat(filepath.Base(path))
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return refuseCron(path, "is missing")
+	case errors.Is(err, syscall.ELOOP):
+		return refuseCron(path, "is a link")
+	case err != nil:
+		return refuseCron(path, "cannot be read")
+	case !info.Mode().IsRegular() && (fileOnly || !info.IsDir()):
+		return refuseCron(path, "is not a regular file")
+	}
+	return p.cronOwned(path, info)
+}
+
+// cronDir opens and checks the directory at path, nil when it does not exist.
+func (p *sitePin) cronDir(parent *safepath.Dir, path string) (*safepath.Dir, error) {
+	dir, err := parent.Walk(filepath.Base(path))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, refuseCron(path, "is a link, not a directory or cannot be read")
+	}
+	info, err := dir.Info()
+	if err != nil {
+		err = refuseCron(path, "cannot be read")
+	} else {
+		err = p.cronOwned(path, info)
+	}
+	if err != nil {
+		_ = dir.Close()
+		return nil, err
+	}
+	return dir, nil
+}
+
+// cronEntries checks the direct entries of dir that loaded names.
+func (p *sitePin) cronEntries(dir *safepath.Dir, path string, loaded func(name string) bool) error {
+	entries, err := dir.ReadDirN(maxCronCodeEntries + 1)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return refuseCron(path, "cannot be read")
+	}
+	if len(entries) > maxCronCodeEntries {
+		return refuseCron(path, "has too many entries to check")
+	}
+	for _, entry := range entries {
+		if !loaded(entry.Name()) {
+			continue
 		}
-		if err := check(file, info); err != nil {
+		if err := p.cronEntry(dir, filepath.Join(path, entry.Name()), false); err != nil {
 			return err
 		}
 	}

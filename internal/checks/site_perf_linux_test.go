@@ -4,6 +4,7 @@ package checks
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -385,5 +386,168 @@ func TestWPCronFixBelowFixRootsIsUnchanged(t *testing.T) {
 	withMockCmd(t, (&crontabRecorder{}).mock())
 	if res := h.operator(nil).FixDisableWPCron(wpConfig, fixPerfAllowedRoots, WPCronFixOptions{PHPBin: "/usr/bin/php"}); !res.Success {
 		t.Errorf("result %+v", res)
+	}
+}
+
+// The job opens its path again at every run, and WordPress loads plugins,
+// themes and drop-ins with it, so all of them count.
+func TestWPCronFixChecksParentsAndPlugins(t *testing.T) {
+	const (
+		rel     = "var/www/c/apps/blog"
+		content = rel + "/wp-content"
+	)
+	type arrange = func(*testing.T, *siteActionHost)
+	must := func(t *testing.T, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	chmod := func(rel string, mode os.FileMode) arrange {
+		return func(t *testing.T, h *siteActionHost) { must(t, os.Chmod(h.p(rel), mode)) }
+	}
+	owned := func(rel string, uid uint32) arrange {
+		return func(t *testing.T, h *siteActionHost) {
+			prev := siteEntryUID
+			t.Cleanup(func() { siteEntryUID = prev })
+			siteEntryUID = func(path string, info os.FileInfo) uint32 {
+				if path == h.p(rel) {
+					return uid
+				}
+				return prev(path, info)
+			}
+		}
+	}
+	// swap replaces a directory while the walk is in the one above it.
+	swap := func(rel string, with func(old, path string) error) arrange {
+		return func(t *testing.T, h *siteActionHost) {
+			prev, done := siteEntryUID, false
+			t.Cleanup(func() { siteEntryUID = prev })
+			siteEntryUID = func(path string, info os.FileInfo) uint32 {
+				if dir := h.p(rel); path == filepath.Dir(dir) && !done {
+					done = true
+					must(t, errors.Join(os.Rename(dir, dir+".old"), with(dir+".old", dir)))
+				}
+				return prev(path, info)
+			}
+		}
+	}
+	empty := func(_, path string) error { return os.Mkdir(path, 0o755) }
+	link := func(rel string) arrange {
+		return func(t *testing.T, h *siteActionHost) {
+			must(t, errors.Join(os.Rename(h.p(rel), h.p(rel)+".real"), os.Symlink(h.p(rel)+".real", h.p(rel))))
+		}
+	}
+	all := func(steps ...arrange) arrange {
+		return func(t *testing.T, h *siteActionHost) {
+			for _, step := range steps {
+				step(t, h)
+			}
+		}
+	}
+	setting := func(name string) arrange {
+		return func(t *testing.T, h *siteActionHost) {
+			path := h.p(rel + "/wp-config.php")
+			data, err := os.ReadFile(path)
+			must(t, err)
+			must(t, os.WriteFile(path, []byte(strings.Replace(string(data), "$table_prefix", "define('"+name+"', '/srv/x');\n$table_prefix", 1)), 0o644))
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		arrange arrange
+		// problem is the path the refusal names, "" for a fix.
+		problem string
+	}{
+		{"normal site", func(*testing.T, *siteActionHost) {}, ""},
+		{"no wp-content", func(t *testing.T, h *siteActionHost) { must(t, os.RemoveAll(h.p(content))) }, ""},
+		{"group-writable uploads", chmod(content+"/uploads", 0o775), ""},
+		{"linked uploads", link(content + "/uploads"), ""},
+		{"sticky directory of root", all(owned("var/www", 0), chmod("var/www", 0o777|os.ModeSticky)), ""},
+
+		{"group-writable parent", chmod("var/www", 0o775), "var/www"},
+		{"parent of another account", owned("var", uidAlice), "var"},
+		{"group-writable directory of root", all(owned("var/www", 0), chmod("var/www", 0o775)), "var/www"},
+		{"sticky directory of the owner", chmod("var/www", 0o777|os.ModeSticky), "var/www"},
+		{"account below a sticky directory", all(owned("var", 0), chmod("var", 0o777|os.ModeSticky), owned("var/www", uidAlice)), "var/www"},
+		{"sticky site of root", all(owned("var/www/c", 0), chmod("var/www/c", 0o777|os.ModeSticky)), "var/www/c"},
+		{"site replaced by a link", swap("var/www/c", os.Symlink), "var/www/c"},
+		{"site replaced", swap("var/www/c", empty), "var/www/c"},
+		{"install replaced", swap(rel, empty), rel},
+
+		{"group-writable wp-includes", chmod(rel+"/wp-includes", 0o775), rel + "/wp-includes"},
+		{"linked wp-includes", link(rel + "/wp-includes"), rel + "/wp-includes"},
+		{"group-writable wp-content", chmod(content, 0o775), content},
+		{"linked wp-content", link(content), content},
+		{"plugins of another account", owned(content+"/plugins", uidAlice), content + "/plugins"},
+		{"group-writable themes", chmod(content+"/themes", 0o775), content + "/themes"},
+		{"linked mu-plugins", link(content + "/mu-plugins"), content + "/mu-plugins"},
+		{"group-writable plugin", chmod(content+"/plugins/shop", 0o775), content + "/plugins/shop"},
+		{"plugin file of another account", owned(content+"/plugins/hello.php", uidAlice), content + "/plugins/hello.php"},
+		{"linked plugin", link(content + "/plugins/shop"), content + "/plugins/shop"},
+		{"group-writable theme", chmod(content+"/themes/basic", 0o775), content + "/themes/basic"},
+		{"writable mu-plugin", chmod(content+"/mu-plugins/load.php", 0o666), content + "/mu-plugins/load.php"},
+		{"writable drop-in", chmod(content+"/object-cache.php", 0o664), content + "/object-cache.php"},
+		{"linked drop-in", link(content + "/object-cache.php"), content + "/object-cache.php"},
+		{"content elsewhere", setting("WP_CONTENT_DIR"), rel + "/wp-config.php"},
+		{"plugins elsewhere", setting("WP_PLUGIN_DIR"), rel + "/wp-config.php"},
+		{"mu-plugins elsewhere", setting("WPMU_PLUGIN_DIR"), rel + "/wp-config.php"},
+		{"too many plugins", func(t *testing.T, h *siteActionHost) {
+			prev := maxCronCodeEntries
+			t.Cleanup(func() { maxCronCodeEntries = prev })
+			maxCronCodeEntries = 1
+		}, content},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newSiteActionHost(t)
+			withPerfFixRoots(t, t.TempDir())
+			wpConfig, _ := h.siteWordPress(t, rel)
+			for _, dir := range []string{"uploads", "plugins/shop", "themes/basic", "mu-plugins"} {
+				h.dir(t, content+"/"+dir)
+			}
+			for _, name := range []string{"plugins/hello.php", "mu-plugins/load.php", "object-cache.php"} {
+				h.file(t, content+"/"+name)
+			}
+			tc.arrange(t, h)
+			held, err := os.Open(wpConfig)
+			must(t, err)
+			defer held.Close()
+			before, err := os.ReadFile(wpConfig)
+			must(t, err)
+			rec := &crontabRecorder{}
+			mock := rec.mock()
+			commands := 0
+			read, install := mock.runAllowNonZero, mock.run
+			mock.runAllowNonZero = func(name string, args ...string) ([]byte, error) { commands++; return read(name, args...) }
+			mock.run = func(name string, args ...string) ([]byte, error) { commands++; return install(name, args...) }
+			withMockCmd(t, mock)
+
+			res := h.operator(nil).FixDisableWPCron(wpConfig, fixPerfAllowedRoots, WPCronFixOptions{PHPBin: "/usr/bin/php"})
+			if tc.problem == "" {
+				if !res.Success || rec.installCalls != 1 {
+					t.Errorf("result %+v, %d crontab edits", res, rec.installCalls)
+				}
+				return
+			}
+			if res.Success || !res.Refused {
+				t.Errorf("result %+v, want a refusal", res)
+			}
+			for _, want := range []string{h.p(tc.problem) + " ", "Nothing was changed", "by hand"} {
+				if !strings.Contains(res.Error, want) {
+					t.Errorf("error %q, want %q", res.Error, want)
+				}
+			}
+			after, err := os.ReadFile(wpConfig)
+			if os.IsNotExist(err) {
+				// The case moved the directory, so follow the directory it moved to.
+				after, err = os.ReadFile(strings.Replace(wpConfig, h.p(tc.problem)+"/", h.p(tc.problem)+".old/", 1))
+			}
+			must(t, err)
+			still, err := io.ReadAll(held)
+			must(t, err)
+			if commands != 0 || string(after) != string(before) || string(still) != string(before) {
+				t.Errorf("a refusal ran %d commands, wp-config.php %q", commands, after)
+			}
+		})
 	}
 }

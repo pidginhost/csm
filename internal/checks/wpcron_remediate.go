@@ -105,10 +105,7 @@ func (s SiteTarget) FixDisableWPCron(path string, allowedRoots []string, opts WP
 		return RemediationResult{Error: fmt.Sprintf("automated WP-Cron fix only applies to wp-config.php (got %s)", filepath.Base(resolved))}
 	}
 
-	if err = pin.crontabOf(resolved, info); err == nil {
-		err = pin.cronCode(filepath.Dir(resolved))
-	}
-	if err != nil {
+	if err = pin.crontabOf(resolved, info); err != nil {
 		return RemediationResult{Refused: errors.Is(err, errFileResponseRefused), Error: err.Error()}
 	}
 
@@ -120,6 +117,9 @@ func (s SiteTarget) FixDisableWPCron(path string, allowedRoots []string, opts WP
 	data, err := readOwnedFile(target.File)
 	if err != nil {
 		return RemediationResult{Error: fmt.Sprintf("read failed: %v", err)}
+	}
+	if err = pin.cronCode(filepath.Dir(resolved), data); err != nil {
+		return RemediationResult{Refused: errors.Is(err, errFileResponseRefused), Error: err.Error()}
 	}
 	isWordPress, validateErr := wpCronInstallIsValid(resolved, data)
 	if validateErr != nil {
