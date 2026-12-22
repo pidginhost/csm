@@ -208,6 +208,11 @@ func buildFindingNameToRunnerNames() map[string][]string {
 			out[finding] = append(out[finding], runner)
 		}
 	}
+	// Document-root programs are one part of the process check, not a
+	// consumer to switch off alone: their name disables the whole check.
+	for _, name := range append([]string{logicalOwnerDocrootProcesses}, logicalOwnerFindingNames[logicalOwnerDocrootProcesses]...) {
+		out[name] = []string{"suspicious_processes"}
+	}
 	return out
 }
 

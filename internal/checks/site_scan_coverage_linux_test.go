@@ -251,19 +251,40 @@ func TestPanelConfiguredNestedRootsKeepIndependentPasses(t *testing.T) {
 	}
 }
 
-func TestDocrootDisablePreservesPanelProcessPolicy(t *testing.T) {
+// Either finding name turns off the whole scheduled process check on every
+// host, automatic process kills included. The exec poller runs the check
+// itself and has never read disabled_checks.
+func TestDocrootDisableStopsScheduledProcessCheck(t *testing.T) {
 	for _, panel := range []platform.Panel{platform.PanelNone, platform.PanelCPanel, platform.PanelDA, platform.PanelPlesk} {
-		t.Run(string(panel), func(t *testing.T) {
-			h := newPlainSiteHost(t)
-			withInventoryPanel(t, panel)
-			h.cfg.DisabledChecks = []string{"docroot_binary_exec"}
-			withMockOS(t, procTableOS{OS: osFS, procs: map[string]string{"500": "/srv/gsocket"}})
-			st := errorLogTestStore(t)
-			h.cycle(t, st, []namedCheck{{"suspicious_processes", CheckSuspiciousProcesses}})
-			if got := containsFindingCheck(st.LatestFindings(), "suspicious_process"); got != (panel == platform.PanelNone) {
-				t.Errorf("suspicious process enabled=%t for %s", got, panel)
-			}
-		})
+		for _, name := range []string{"docroot_binary_exec", "suspicious_process", "suspicious_processes"} {
+			t.Run(string(panel)+"/"+name, func(t *testing.T) {
+				h := newPlainSiteHost(t)
+				h.modelConfiguredPaths(t, nil)
+				withInventoryPanel(t, panel)
+				h.cfg.AccountRoots = []string{h.p("var/www/c")}
+				h.cfg.DisabledChecks = []string{name}
+				program := h.p("var/www/c/gsocket")
+				if err := os.WriteFile(program, []byte(testELFHeader+"program"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				withMockOS(t, procTableOS{OS: osFS, procs: map[string]string{"500": program}})
+				st := errorLogTestStore(t)
+				st.SetLatestFindings([]alert.Finding{
+					{Check: "suspicious_process", Severity: alert.Critical, Message: "prior"},
+					{Check: "docroot_binary_exec", Severity: alert.Critical, Message: "prior"},
+				})
+				h.cycle(t, st, []namedCheck{{"suspicious_processes", CheckSuspiciousProcesses}})
+				if got := st.LatestFindings(); len(got) != 0 {
+					t.Errorf("disabled check left %+v", got)
+				}
+				polled := CheckSuspiciousProcesses(context.Background(), h.cfg, nil)
+				for _, check := range []string{"suspicious_process", "docroot_binary_exec"} {
+					if !containsFindingCheck(polled, check) {
+						t.Errorf("exec poller lost %s: %+v", check, polled)
+					}
+				}
+			})
+		}
 	}
 }
 

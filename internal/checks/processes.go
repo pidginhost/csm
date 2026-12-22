@@ -14,7 +14,6 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
-	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/processctx"
 	"github.com/pidginhost/csm/internal/state"
 )
@@ -209,27 +208,16 @@ func CheckSuspiciousProcesses(ctx context.Context, cfg *config.Config, _ *state.
 	suspiciousNames := suspiciousExeNames
 	suspiciousCmdline := suspiciousCmdlinePatterns
 	suspiciousPaths := suspiciousExePaths
-	var docroots *DocrootIndex
-	var roots []docrootScanRoot
-	var complete bool
-	_, off := disabledLogicalOwners(cfg)[logicalOwnerDocrootProcesses]
-	// Panel operators could disable the whole process check, including
-	// automatic kills, by listing the document-root finding.
-	if off && platform.Detect().Panel != platform.PanelNone {
-		return nil
-	}
-	if !off {
-		ctx = withWebScanSites(ctx, cfg)
-		roots, complete = scanWebRoots(ctx, cfg)
-		// /proc names the executable at its real path, even when the
-		// configured scan path is a link to a served directory.
-		for i, root := range roots {
-			if root.canonical != "" {
-				roots[i].path = root.canonical
-			}
+	ctx = withWebScanSites(ctx, cfg)
+	roots, complete := scanWebRoots(ctx, cfg)
+	// /proc names the executable at its real path, even when the
+	// configured scan path is a link to a served directory.
+	for i, root := range roots {
+		if root.canonical != "" {
+			roots[i].path = root.canonical
 		}
-		docroots = NewDocrootIndex(webRootPaths(roots))
 	}
+	docroots := NewDocrootIndex(webRootPaths(roots))
 
 	// Glob discards directory read errors, making an inaccessible
 	// process table look like every document-root program exited.
@@ -347,7 +335,7 @@ func CheckSuspiciousProcesses(ctx context.Context, cfg *config.Config, _ *state.
 	if !tableRead {
 		markCheckIncomplete(ctx, "suspicious_processes")
 	}
-	if docroots != nil && (!complete || !tableRead || ctx.Err() != nil) {
+	if !complete || !tableRead || ctx.Err() != nil {
 		markCheckIncomplete(ctx, logicalOwnerDocrootProcesses)
 		if tableRead && ctx.Err() == nil {
 			recordCompletedWebRoots(ctx, logicalOwnerDocrootProcesses, roots, done)
