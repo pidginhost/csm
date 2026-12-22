@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -269,7 +270,7 @@ func TestAuditWriterEscapesHostileNames(t *testing.T) {
 func TestAuditWriterNamesTheTokenFile(t *testing.T) {
 	mockAuditLog(t, auditFixture(t), auditFixtureEnd)
 	got := auditContext(t, alert.Finding{Check: "api_tokens", Message: "WHM root cluster trust tokens changed"})
-	if !strings.Contains(got, `file "/var/cpanel/authn/api_tokens_v2/whostmgr/root.json"`) {
+	if !strings.Contains(got, "/var/cpanel/authn/api_tokens_v2/whostmgr/root.json") {
 		t.Fatalf("context = %q", got)
 	}
 }
@@ -449,5 +450,62 @@ type=SYSCALL msg=audit(1797972470.000:2): success=yes auid=0 uid=0 exe="/latest"
 `, time.Unix(1797972470, 0))
 	if got := auditContext(t, alert.Finding{Check: "shadow_change"}); !strings.Contains(got, "/latest") {
 		t.Fatalf("lost last event: %q", got)
+	}
+}
+
+// auditd's plain log format has no decoded syscall name, and mv replaces a
+// file through renameat2.
+func TestAuditWriterReadsRelativeReplaceInPlainLogs(t *testing.T) {
+	log := func(key, dir, name string) string {
+		return `type=SYSCALL msg=audit(1797972470.000:9): arch=c000003e syscall=316 success=yes a0=ffffff9c a1=1 a2=ffffff9c a3=2 auid=0 uid=0 comm="mv" exe="/usr/bin/mv" key="` + key + `"
+type=CWD msg=audit(1797972470.000:9): cwd="` + dir + `"
+type=PATH msg=audit(1797972470.000:9): item=0 name="new" nametype=DELETE
+type=PATH msg=audit(1797972470.000:9): item=1 name="` + name + `" nametype=CREATE
+`
+	}
+	mockAuditLog(t, log("csm_crond_change", "/etc/cron.d", "job"), time.Unix(1797972470, 0))
+	if got := auditContext(t, alert.Finding{Check: "crond_change", FilePath: "/etc/cron.d/job"}); !strings.Contains(got, "/usr/bin/mv") {
+		t.Errorf("cron.d: %q", got)
+	}
+	// One file per key: the name adds nothing, even relative to a descriptor.
+	mockAuditLog(t, strings.ReplaceAll(log("csm_shadow_change", "/", "shadow"), "ffffff9c", "5"), time.Unix(1797972470, 0))
+	if got := auditContext(t, alert.Finding{Check: "shadow_change"}); !strings.Contains(got, "/usr/bin/mv") {
+		t.Errorf("shadow: %q", got)
+	}
+}
+
+// Installs link the legacy config path to the current one.
+func TestAuditWriterFollowsTheConfigLink(t *testing.T) {
+	config := filepath.Join(t.TempDir(), "csm.yaml")
+	if err := os.WriteFile(config, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := fmt.Sprintf("%d.%03d:7", info.ModTime().Unix(), info.ModTime().Nanosecond()/int(time.Millisecond))
+	m := mockAuditLog(t, `type=SYSCALL msg=audit(`+at+`): success=yes auid=0 uid=0 exe="/bin/sh" key="csm_config_tamper"
+type=PATH msg=audit(`+at+`): name="/opt/csm/csm.yaml" nametype=NORMAL
+`, time.Time{})
+	m.stat = func(string) (os.FileInfo, error) { return info, nil }
+	got := auditContext(t, alert.Finding{Check: "integrity", FilePath: "/etc/csm/csm.yaml"})
+	if !strings.Contains(got, "/bin/sh") {
+		t.Fatalf("context = %q", got)
+	}
+}
+
+// cPanel does not document where it keeps root's tokens.
+func TestAuditWriterFindsRootTokenFileInAnyLayout(t *testing.T) {
+	finding := alert.Finding{Check: "api_tokens", Message: "WHM root API tokens changed"}
+	for logged, want := range map[string]bool{
+		"whostmgr/root.json": true, "root": true, "v3/root.yaml": true,
+		"whostmgr/alice.json": false, "cpanel/rooted.json": false,
+	} {
+		mockAuditLog(t, strings.ReplaceAll(auditFixture(t), "whostmgr/root.json", logged), auditFixtureEnd)
+		got := auditContext(t, finding)
+		if (got != "") != want || want && !strings.Contains(got, "/var/cpanel/authn/api_tokens_v2/"+logged) {
+			t.Errorf("%s: context = %q", logged, got)
+		}
 	}
 }

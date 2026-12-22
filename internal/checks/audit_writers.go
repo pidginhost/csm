@@ -21,7 +21,7 @@ const auditWritersPrefix = "Audited write access to "
 
 const (
 	rootAuthorizedKeys = "/root/.ssh/authorized_keys"
-	whmRootTokens      = "/var/cpanel/authn/api_tokens_v2/whostmgr/root.json" // #nosec G101 -- file name, not a credential
+	whmAPITokensDir    = "/var/cpanel/authn/api_tokens_v2/" // #nosec G101 -- directory name, not a credential
 	csmBinaryPath      = "/opt/csm/csm"
 	csmConfigPath      = "/etc/csm/csm.yaml"
 	legacyConfigPath   = "/opt/csm/csm.yaml"
@@ -39,13 +39,13 @@ const (
 
 // auditRuleKeys maps each path CSM's audit rules watch to the rule key. A
 // trailing slash covers the directory's entries.
-var auditRuleKeys = map[string]string{
+var auditRuleKeys = map[string]string{ // #nosec G101 -- rule keys, not credentials
 	"/etc/shadow":          "csm_shadow_change",
 	"/etc/passwd":          "csm_passwd_change",
 	"/etc/group":           "csm_group_change",
 	"/etc/ssh/sshd_config": "csm_sshd_change",
 	rootAuthorizedKeys:     "csm_root_ssh_keys",
-	whmRootTokens:          "csm_whm_api_tokens",
+	whmAPITokensDir:        "csm_whm_api_tokens",
 	"/var/spool/cron/":     "csm_crontab_change",
 	"/etc/cron.d/":         "csm_crond_change",
 	csmBinaryPath:          "csm_binary_tamper",
@@ -71,7 +71,7 @@ func auditedPath(f alert.Finding) string {
 		return "/etc/shadow"
 	case "api_tokens":
 		if f.Message == "WHM root API tokens changed" || f.Message == "WHM root cluster trust tokens changed" {
-			return whmRootTokens
+			return whmAPITokensDir
 		}
 	case "integrity":
 		switch f.FilePath {
@@ -109,7 +109,11 @@ func AttributeFileChanges(findings []alert.Finding) {
 	writes := readAuditWrites(keys)
 	for i, path := range wanted {
 		f := &findings[i]
-		note := auditWritersNote(path, f.Timestamp, writes[auditRuleKey(path)])
+		group := writes[auditRuleKey(path)]
+		if path == whmAPITokensDir {
+			path = whmRootTokenFile(group)
+		}
+		note := auditWritersNote(path, f.Timestamp, group)
 		if note == "" {
 			continue
 		}
@@ -129,13 +133,10 @@ type auditWrite struct {
 	names                []string
 }
 
-// A directory watch includes subdirectories. Both CSM configs also share
-// one key, so only a resolved PATH record identifies the affected file.
-func (w *auditWrite) touches(path string) bool {
-	if len(w.names) == 0 {
-		_, exact := auditRuleKeys[path]
-		return exact && path != whmRootTokens && path != csmConfigPath && path != legacyConfigPath
-	}
+// paths returns the files w names, leaving out those whose directory the
+// record does not tell.
+func (w *auditWrite) paths() []string {
+	var paths []string
 	for _, name := range w.names {
 		if !filepath.IsAbs(name) {
 			if !w.useCWD || !filepath.IsAbs(w.cwd) {
@@ -143,11 +144,45 @@ func (w *auditWrite) touches(path string) bool {
 			}
 			name = filepath.Join(w.cwd, name)
 		}
-		if filepath.Clean(name) == path {
-			return true
+		paths = append(paths, filepath.Clean(name))
+	}
+	return paths
+}
+
+// auditMatcher reports which events of path's rule key are about path. A
+// directory watch includes subdirectories and both CSM config paths share a
+// key, so those need the name; any other key covers one file.
+func auditMatcher(path string) func(*auditWrite) bool {
+	if _, exact := auditRuleKeys[path]; exact && path != csmConfigPath && path != legacyConfigPath {
+		return func(*auditWrite) bool { return true }
+	}
+	names := []string{path}
+	if other := map[string]string{csmConfigPath: legacyConfigPath, legacyConfigPath: csmConfigPath}[path]; other != "" {
+		// Installs link one to the other.
+		a, errA := osFS.Stat(path)
+		b, errB := osFS.Stat(other)
+		if errA == nil && errB == nil && os.SameFile(a, b) {
+			names = append(names, other)
 		}
 	}
-	return false
+	return func(w *auditWrite) bool {
+		return slices.ContainsFunc(w.paths(), func(p string) bool { return slices.Contains(names, p) })
+	}
+}
+
+// whmRootTokenFile returns the file root's tokens were last written to. The
+// watched directory holds every account's tokens and cPanel does not document
+// its layout, but no hosting account can be called root.
+func whmRootTokenFile(writes []*auditWrite) string {
+	for _, w := range slices.Backward(writes) {
+		for _, path := range w.paths() {
+			base := filepath.Base(path)
+			if strings.HasPrefix(path, whmAPITokensDir) && (base == "root" || strings.TrimSuffix(base, filepath.Ext(base)) == "root") {
+				return path
+			}
+		}
+	}
+	return ""
 }
 
 // A relative *at path is based on a directory descriptor. Only AT_FDCWD
@@ -171,12 +206,14 @@ func auditUsesCWD(line string) bool {
 		return true
 	case "c000003e:257", "40000003:295", "c00000b7:56": // openat on x86-64, i386 and arm64
 		return atCWD("a0")
+	case "c000003e:264", "c000003e:316", "c00000b7:38", "c00000b7:276": // renameat, renameat2 on x86-64 and arm64
+		return atCWD("a0") && atCWD("a2")
 	}
 	return false
 }
 
 func auditWritersNote(path string, observed time.Time, writes []*auditWrite) string {
-	if len(writes) == 0 {
+	if path == "" || len(writes) == 0 {
 		return ""
 	}
 	info, err := osFS.Stat(path)
@@ -192,6 +229,7 @@ func auditWritersNote(path string, observed time.Time, writes []*auditWrite) str
 	if !observed.IsZero() && observed.Before(latest) {
 		latest = observed
 	}
+	touches := auditMatcher(path)
 	var newest *auditWrite
 	var lines []string
 	seen := make(map[string]bool)
@@ -199,7 +237,7 @@ func auditWritersNote(path string, observed time.Time, writes []*auditWrite) str
 		if len(lines) == auditWriterMax || (newest != nil && newest.at.Sub(w.at) > auditWriterWindow) {
 			break
 		}
-		if w.at.After(latest) || !w.touches(path) {
+		if w.at.After(latest) || !touches(w) {
 			continue
 		}
 		if newest == nil {
@@ -222,11 +260,7 @@ func auditWritersNote(path string, observed time.Time, writes []*auditWrite) str
 		return ""
 	}
 	quoted := strconv.Quote(path)
-	label := quoted[1 : len(quoted)-1]
-	if path == whmRootTokens {
-		label = "file " + quoted
-	}
-	return auditWritersPrefix + label + "\n" + strings.Join(lines, "\n")
+	return auditWritersPrefix + quoted[1:len(quoted)-1] + "\n" + strings.Join(lines, "\n")
 }
 
 // describe names the writer. Program names are chosen by whoever ran the
