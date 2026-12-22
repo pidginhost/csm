@@ -739,7 +739,7 @@ func TestPlainHostDiscoveryGapKeepsOnlyDocrootProcessFindings(t *testing.T) {
 	st := errorLogTestStore(t)
 	st.SetLatestFindings([]alert.Finding{
 		{Check: "suspicious_process", Severity: alert.Critical, Message: "prior process"},
-		{Check: "docroot_binary_exec", Severity: alert.Critical, Message: "prior docroot program"},
+		{Check: "docroot_binary_exec", Severity: alert.Critical, Message: "prior docroot program", CoverageScope: webRootCoverageScope(h.p("var/www/c"))},
 	})
 	plainSiteBreaks["include"](t, h)
 
@@ -1060,5 +1060,67 @@ func TestPlainHostLiteSpeedKeepsFindingsOnReadErrors(t *testing.T) {
 				t.Fatalf("second cycle sites %q, want only unreadable B", got)
 			}
 		})
+	}
+}
+
+// Findings stored before the upgrade name no root. A plain host whose
+// discovery never completes would keep them for good, so a partial pass
+// that read at least one root retires them. Findings of an unread root stay.
+func TestPartialPassRetiresPreUpgradeFindings(t *testing.T) {
+	for _, tc := range []struct {
+		runner, finding string
+		fn              CheckFunc
+		legacyStays     bool
+	}{
+		{"perf_wp_config", "perf_wp_config", CheckWPConfig, false},
+		{"perf_wp_transients", "perf_wp_transients", CheckWPTransientBloat, false},
+		{"perf_wp_cron", "perf_wp_cron", CheckWPCron, false},
+		{"suspicious_processes", "docroot_binary_exec", CheckSuspiciousProcesses, false},
+		{"perf_error_logs", "perf_error_logs", CheckErrorLogBloat, true},
+	} {
+		for _, readable := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/readable=%t", tc.finding, readable), func(t *testing.T) {
+				withInventoryPanel(t, platform.PanelNone)
+				base := t.TempDir()
+				good, bad := filepath.Join(base, "good"), filepath.Join(base, "bad")
+				for _, dir := range []string{good, filepath.Join(bad, "site")} {
+					if err := os.MkdirAll(dir, 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+				withMockOS(t, procTableOS{OS: unreadableDirOS{OS: osFS, dir: bad}})
+				enabled := true
+				cfg := &config.Config{AccountRoots: []string{filepath.Join(bad, "*")}}
+				if readable {
+					cfg.AccountRoots = append(cfg.AccountRoots, good)
+				}
+				cfg.Performance.Enabled = &enabled
+				st := errorLogTestStore(t)
+				st.SetLatestFindings([]alert.Finding{
+					{Check: tc.finding, Severity: alert.High, Message: "legacy"},
+					{Check: tc.finding, Severity: alert.High, Message: "unread", CoverageScope: webRootCoverageScope(filepath.Join(bad, "site"))},
+				})
+				ctx, gaps := WithCoverageGaps(context.Background())
+				findings, purge := runParallelWithContext(ctx, cfg, nil, []namedCheck{{name: tc.runner,
+					fn: func(ctx context.Context, cfg *config.Config, _ *state.Store) []alert.Finding {
+						return tc.fn(ctx, cfg, st)
+					}}}, "test", true)
+				st.PurgeAndMergeFindingsDerivedWithCoverage(purge, findings, gaps.Snapshot(), nil, nil)
+				var got []string
+				for _, f := range st.LatestFindings() {
+					if f.Check == tc.finding {
+						got = append(got, f.Message)
+					}
+				}
+				slices.Sort(got)
+				want := []string{"legacy", "unread"}
+				if readable && !tc.legacyStays {
+					want = want[1:]
+				}
+				if !slices.Equal(got, want) {
+					t.Fatalf("kept %q, want %q: purge=%v", got, want, purge)
+				}
+			})
+		}
 	}
 }

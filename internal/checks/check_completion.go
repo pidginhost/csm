@@ -505,7 +505,7 @@ func recordCompletedCoverageScopes(ctx context.Context, owner string, scopes map
 	}
 	complete := make(map[string]bool)
 	for scope, covered := range scopes {
-		if covered && scope != "" {
+		if covered {
 			complete[scope] = true
 		}
 	}

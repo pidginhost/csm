@@ -2,6 +2,7 @@ package checks
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -89,8 +90,13 @@ func TestRecordCompletedWebRootsWaitsForNestedRoots(t *testing.T) {
 	roots := []docrootScanRoot{{path: "/srv/a"}, {path: "/srv/a/b"}, {path: "/srv/c"}}
 	recordCompletedWebRoots(ctx, "perf_wp_config", roots, map[string]bool{"/srv/a": true, "/srv/c": true})
 	got := collector.completedScopes("perf_wp_config")
-	want := map[string]bool{webRootCoverageScope("/srv/c"): true}
-	if len(got) != len(want) || !got[webRootCoverageScope("/srv/c")] {
+	// The empty scope covers findings stored before findings named a root.
+	want := map[string]bool{webRootCoverageScope("/srv/c"): true, "": true}
+	if !maps.Equal(got, want) {
 		t.Fatalf("completed scopes %v, want %v", got, want)
+	}
+	recordCompletedWebRoots(ctx, "perf_wp_config", roots, map[string]bool{"/srv/a": true})
+	if got := collector.completedScopes("perf_wp_config"); len(got) != 0 {
+		t.Fatalf("no root completed, but scopes %v did", got)
 	}
 }

@@ -334,7 +334,6 @@ func CheckSuspiciousProcesses(ctx context.Context, cfg *config.Config, _ *state.
 				delete(done, root)
 			}
 			if f != nil {
-				f.CoverageScope = webRootCoverageScope(docroots.Lookup(f.FilePath))
 				findings = append(findings, *f)
 			}
 		}

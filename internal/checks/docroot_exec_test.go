@@ -127,6 +127,9 @@ func TestInspectDocrootExecReportsMalwareProgram(t *testing.T) {
 	if len(got.ContentSHA256) != 64 {
 		t.Fatalf("content digest = %q, want the scanned file's sha256", got.ContentSHA256)
 	}
+	if want := webRootCoverageScope(f.roots.Lookup(path)); got.CoverageScope != want {
+		t.Fatalf("scope = %q, want %q: a scheduled pass must retire what real-time monitoring found", got.CoverageScope, want)
+	}
 }
 
 // Any launcher counts for a malware match: cron or a login shell can start a

@@ -84,7 +84,8 @@ type Finding struct {
 	// re-alert or undo a dismissal. Renderers show it after Details.
 	Context string `json:"context,omitempty"`
 	// CoverageScope identifies a scanner-owned unit that can be retired after
-	// complete coverage. Empty legacy scopes require whole-check completion.
+	// complete coverage. An empty legacy scope requires whole-check completion,
+	// unless the scanner lists the empty scope as completed.
 	// It is opaque, contains no credentials, and does not change dedup identity.
 	CoverageScope string `json:"coverage_scope,omitempty"`
 	// DedupKey, when set, pins the finding's dedup identity (Key and

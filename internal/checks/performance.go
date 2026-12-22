@@ -1570,6 +1570,11 @@ func recordCompletedWebRoots(ctx context.Context, owner string, roots []docrootS
 			}
 		}
 	}
+	if len(scopes) > 0 {
+		// Findings stored before an upgrade name no root. Where discovery
+		// never completes, nothing else would ever retire them.
+		scopes[""] = true
+	}
 	recordCompletedCoverageScopes(ctx, owner, scopes)
 }
 

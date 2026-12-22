@@ -134,6 +134,7 @@ func inspectDocrootExecChecked(cfg *config.Config, pid, uid int, filename, paren
 		FilePath:      exe,
 		PID:           pid,
 		ContentSHA256: v.sha256,
+		CoverageScope: webRootCoverageScope(docroot),
 		Timestamp:     time.Now(),
 	}
 	if userName, account := processIdentityForUID(uid); userName != "" {
