@@ -1028,7 +1028,7 @@ Scans still visit the sites CSM could resolve. They keep findings and baselines 
 
 WordPress performance findings from 4.21.0 and earlier do not name their site. They clear once the check finishes reading any site. A site that still has the problem is reported again when its scan succeeds.
 
-The WordPress settings check follows links to regular files on recognized local filesystems. It treats kernel interfaces, automounts, network mounts and unknown filesystems as unread. A linked WordPress configuration can show that WP-Cron is disabled, but does not qualify for an automatic edit.
+The WordPress settings check follows links to regular files on recognized local filesystems. It treats kernel interfaces, automounts, network mounts and unknown filesystems as unread. The WP-Cron check skips a linked `wp-config.php`.
 
 Real-time monitoring covers these sites too. The file monitor reads them when CSM starts. Restart CSM after adding or moving a site so the monitor covers it. Scheduled scans pick up the change on their next run.
 

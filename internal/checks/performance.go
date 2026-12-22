@@ -1339,42 +1339,17 @@ func parseMemoryLimit(s string) int {
 	return v * mult
 }
 
-// readWPPerformanceFile follows links: sites share settings through them.
+// readWPPerformanceFile reads a settings file. On plain hosts readHead decides
+// whether links count: readLinkedFileHead follows them, because sites share
+// settings that way, and readRegularFileHead does not.
 // Plain hosts can serve tenant-controlled files without any explicit
 // account_roots, so there only a regular file of bounded size is read. Panel
 // scans keep their existing configuration semantics.
-func readWPPerformanceFile(path string) ([]byte, error) {
+func readWPPerformanceFile(path string, readHead func(string, int64) ([]byte, bool, error)) ([]byte, error) {
 	if platform.Detect().Panel != platform.PanelNone {
 		return osFS.ReadFile(path)
 	}
-	data, truncated, err := readLinkedFileHead(path, maxCMSConfigBytes)
-	if truncated {
-		return nil, errCMSConfigTooLarge
-	}
-	return data, err
-}
-
-// Only a directly listed regular config can produce an automatic cron
-// action. Bind that decision to the same file we read, even across renames.
-func readWPCronConfig(path string, listed os.FileInfo) ([]byte, error) {
-	if platform.Detect().Panel != platform.PanelNone || listed.Mode()&os.ModeSymlink != 0 {
-		return readWPPerformanceFile(path)
-	}
-	data, truncated, err := openedFileHead(path, maxCMSConfigBytes, func(realOS) (*os.File, error) {
-		file, err := openSiteSettings(path, false)
-		if err != nil {
-			return nil, err
-		}
-		opened, err := file.Stat()
-		if err == nil && !sameFileSnapshot(listed, opened) {
-			err = errFileChanged
-		}
-		if err != nil {
-			_ = file.Close()
-			return nil, err
-		}
-		return file, nil
-	})
+	data, truncated, err := readHead(path, maxCMSConfigBytes)
 	if truncated {
 		return nil, errCMSConfigTooLarge
 	}
@@ -1425,7 +1400,7 @@ func scanWPConfigs(ctx context.Context, scanRoot, dir, account string, cfg *conf
 		}
 
 		// --- WP_MEMORY_LIMIT ---
-		wpData, readErr := readWPPerformanceFile(fullPath)
+		wpData, readErr := readWPPerformanceFile(fullPath, readLinkedFileHead)
 		if readErr != nil {
 			complete = false
 		}
@@ -1452,7 +1427,7 @@ func scanWPConfigs(ctx context.Context, scanRoot, dir, account string, cfg *conf
 		wpDir := filepath.Dir(fullPath)
 		for _, cfgFile := range []string{".htaccess", "php.ini", ".user.ini"} {
 			cfgPath := filepath.Join(wpDir, cfgFile)
-			data, readErr2 := readWPPerformanceFile(cfgPath)
+			data, readErr2 := readWPPerformanceFile(cfgPath, readLinkedFileHead)
 			if readErr2 != nil {
 				if !os.IsNotExist(readErr2) || slices.ContainsFunc(entries, func(e os.DirEntry) bool { return e.Name() == cfgFile }) {
 					complete = false
@@ -1882,11 +1857,8 @@ func scanWPCronCandidates(
 			}
 			continue
 		}
-		if name != "wp-config.php" {
-			continue
-		}
-		linked := entry.Type()&os.ModeSymlink != 0
-		if linked && platform.Detect().Panel != platform.PanelNone {
+		// A linked config is shared: never edit it, and its site is done.
+		if name != "wp-config.php" || entry.Type()&os.ModeSymlink != 0 {
 			continue
 		}
 		info, infoErr := entry.Info()
@@ -1894,24 +1866,16 @@ func scanWPCronCandidates(
 			complete = false
 			continue
 		}
-		if !info.Mode().IsRegular() && !linked || linked != (info.Mode()&os.ModeSymlink != 0) {
-			if platform.Detect().Panel == platform.PanelNone {
-				complete = false
-			}
+		if !info.Mode().IsRegular() {
 			continue
 		}
-		data, readErr := readWPCronConfig(fullPath, info)
+
+		data, readErr := readWPPerformanceFile(fullPath, readRegularFileHead)
 		if readErr != nil {
 			complete = complete && removedOnPanel(readErr)
 			continue
 		}
 		if wpCronHasActiveDisableDefine(data) {
-			continue
-		}
-		// A shared config can prove that cron is disabled, but must
-		// never become a new automatic edit target.
-		if linked {
-			complete = false
 			continue
 		}
 		isWordPress, validateErr := wpCronInstallIsValid(fullPath, data)

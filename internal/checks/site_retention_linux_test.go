@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -175,10 +176,7 @@ func TestSiteCronUnreadConfigKeepsFinding(t *testing.T) {
 	if !containsFindingCheck(st.LatestFindings(), "perf_wp_cron") {
 		t.Fatal("missing initial cron finding")
 	}
-	if err := os.Rename(config, config+".saved"); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("/proc/self/status", config); err != nil {
+	if err := os.Truncate(config, maxCMSConfigBytes+1); err != nil {
 		t.Fatal(err)
 	}
 	h.cycle(t, st, checks)
@@ -198,7 +196,7 @@ func TestSiteRefusedNestedRootKeepsParentScope(t *testing.T) {
 	}
 }
 
-func TestSiteCronReadsSharedDisableWithoutAuthorizingFix(t *testing.T) {
+func TestSiteCronSkipsSharedConfig(t *testing.T) {
 	h := newPlainSiteHost(t)
 	path := h.wordpress(t, "var/www/c", "c_wp", "")
 	target := path + ".shared"
@@ -215,7 +213,7 @@ func TestSiteCronReadsSharedDisableWithoutAuthorizingFix(t *testing.T) {
 			}
 		}
 		ctx, inc := withIncompleteCheckCollector(context.Background())
-		if got := CheckWPCron(ctx, h.cfg, nil); len(got) != 0 || inc.contains("perf_wp_cron") == disabled {
+		if got := CheckWPCron(ctx, h.cfg, nil); len(got) != 0 || inc.contains("perf_wp_cron") {
 			t.Errorf("disabled=%v, findings=%d incomplete=%v", disabled, len(got), inc.contains("perf_wp_cron"))
 		}
 	}
@@ -224,25 +222,14 @@ func TestSiteCronReadsSharedDisableWithoutAuthorizingFix(t *testing.T) {
 func TestSiteCronRejectsReplacedConfig(t *testing.T) {
 	h := newPlainSiteHost(t)
 	path := h.wordpress(t, "var/www/c", "c_wp", "")
-	info, err := os.Lstat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
 	if err := os.Rename(path, path+".saved"); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(path+".saved", path); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readWPCronConfig(path, info); err == nil {
+	if _, err := readWPPerformanceFile(path, readRegularFileHead); err == nil {
 		t.Fatal("replacement link authorized a cron edit")
-	}
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	h.wordpress(t, "var/www/c", "c_wp", "")
-	if _, err := readWPCronConfig(path, info); err == nil {
-		t.Fatal("replacement file authorized a cron edit")
 	}
 }
 
@@ -310,5 +297,30 @@ func TestSiteUnreadUserDirKeepsProgram(t *testing.T) {
 	h.cycle(t, st, []namedCheck{{"suspicious_processes", CheckSuspiciousProcesses}})
 	if got := st.LatestFindings(); len(got) != 1 || got[0].Message != "prior" {
 		t.Fatalf("want only prior, got %+v", got)
+	}
+}
+
+// A linked wp-config.php is never a WP-Cron target, and it must not hold
+// back the ordinary installs beside it.
+func TestLinkedCronConfigDoesNotHoldBackItsSite(t *testing.T) {
+	h := newPlainSiteHost(t)
+	linked := h.wordpress(t, "var/www/c/linked", "l_wp", "")
+	if err := os.Rename(linked, linked+".shared"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(linked+".shared", linked); err != nil {
+		t.Fatal(err)
+	}
+	plain := h.wordpress(t, "var/www/c/plain", "p_wp", "")
+	st := errorLogTestStore(t)
+	checks := []namedCheck{{"perf_wp_cron", CheckWPCron}}
+	h.cycle(t, st, checks)
+	if got := st.LatestFindings(); len(got) != 1 || !strings.Contains(got[0].Details, filepath.Dir(plain)) {
+		t.Fatalf("want the ordinary install only, got %+v", got)
+	}
+	h.wordpress(t, "var/www/c/plain", "p_wp", "define( 'DISABLE_WP_CRON', true );\n")
+	purged := h.cycle(t, st, checks)
+	if got := st.LatestFindings(); len(got) != 0 || !purged["perf_wp_cron"] {
+		t.Fatalf("complete=%t, kept %+v", purged["perf_wp_cron"], got)
 	}
 }
