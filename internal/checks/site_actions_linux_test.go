@@ -864,7 +864,7 @@ func TestTenantLinkDecidesTheRecordedSite(t *testing.T) {
 				}
 				return
 			}
-			if res.Success || !strings.Contains(res.Error, "changed owner") {
+			if res.Success || !strings.Contains(res.Error, "is now in the site") {
 				t.Errorf("result %+v, want a refusal", res)
 			}
 			assertPlanted(t, path)
@@ -1795,6 +1795,38 @@ func TestOperatorQuarantineDirectorySwapAfterSiteCheck(t *testing.T) {
 		t.Errorf("swapped directory reported as quarantined: %+v", res)
 	}
 	assertPlanted(t, h.p("var/www/c/deep.old/phish/x.php"))
+}
+
+// A site declared later inside the recorded one takes over the file. Nobody
+// replaced a directory, so the refusal must not say that.
+func TestBindingOfAnotherSiteSaysSo(t *testing.T) {
+	for _, tc := range []struct{ name, recorded, file, now string }{
+		{"declared later inside", "var/www/a", "var/www/a/b/deep", "var/www/a/b"},
+		{"inner site gone", "var/www/c/shop", "var/www/c/shop", "var/www/c"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newSiteActionHost(t)
+			recorded := h.dir(t, tc.recorded)
+			path := h.plant(t, h.p(tc.file), "x.php")
+			target := h.operator(diskBinding(t, recorded, uidAlice))
+			res := target.ApplyFix(context.Background(), "world_writable_php", "", "", path)
+			_, restoreErr := target.OpenRestoreTarget(filepath.Join(filepath.Dir(path), "back.php"), errOutsideFixRoots)
+			if restoreErr == nil {
+				t.Fatal("restore accepted the record of another site")
+			}
+			for action, text := range map[string]string{"fix": res.Error, "restore": restoreErr.Error()} {
+				for _, want := range []string{"recorded for the site " + recorded + ",", "now in the site " + h.p(tc.now) + ". ", "Nothing was changed", "Scan again"} {
+					if !strings.Contains(text, want) {
+						t.Errorf("%s: %q, want %q", action, text, want)
+					}
+				}
+				if strings.Contains(text, "replaced") {
+					t.Errorf("%s blames a replaced directory: %q", action, text)
+				}
+			}
+			assertPlanted(t, path)
+		})
+	}
 }
 
 // The owner moves the file while its permissions are fixed. The file that is

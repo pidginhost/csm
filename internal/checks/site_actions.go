@@ -229,6 +229,10 @@ func (s SiteTarget) pinRoot(path string, outside error) (*sitePin, error) {
 		return nil, refuseFileResponse(fmt.Errorf("this directory contains another site: %s. Nothing was changed", EscapeSiteText(nested[0])))
 	}
 
+	if s.Binding != nil && s.Binding.Root != root.Path {
+		return nil, refuseFileResponse(fmt.Errorf("this path was recorded for the site %s, but is now in the site %s. Nothing was changed. Scan again. To act without a new scan, or to restore, check the directory, then add it to account_roots", EscapeSiteText(s.Binding.Root), EscapeSiteText(root.Path)))
+	}
+
 	sources := slices.DeleteFunc(root.Sources, func(src SiteSource) bool {
 		return src.Kind == "account_roots" || src.Uses&SiteUseFileAction == 0
 	})
