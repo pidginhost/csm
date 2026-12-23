@@ -52,31 +52,18 @@ type dnfHost struct {
 	commands []string
 }
 
-func mockRPMDB(t *testing.T) string {
-	t.Helper()
-	t.Setenv("TMPDIR", t.TempDir())
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "rpmdb.sqlite"), []byte("rpm"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	old := rpmDBDirs
-	rpmDBDirs = []string{dir}
-	t.Cleanup(func() { rpmDBDirs = old })
-	return dir
-}
-
 func newDNFHost(t *testing.T, capture osUpdateCapture) *dnfHost {
 	t.Helper()
 	h := &dnfHost{t: t, cache: t.TempDir(), capture: capture, fail: map[string]error{}}
 	old := dnfSystemCache
 	dnfSystemCache = h.cache
 	t.Cleanup(func() { dnfSystemCache = old })
-	mockRPMDB(t)
+	t.Setenv("TMPDIR", t.TempDir())
 	withMockCmd(t, &mockCmd{
 		lookPath: func(string) (string, error) { return "/usr/bin/dnf", nil },
 		runContextStdout: func(_ context.Context, name string, args ...string) ([]byte, error) {
 			if name == "rpm" {
-				return nil, h.fail["rpm"]
+				return []byte("rpm-4.16.1.3-40.el9.x86_64\n"), h.fail["rpm"]
 			}
 			line := name + " " + strings.Join(args, " ")
 			h.commands = append(h.commands, line)
@@ -164,7 +151,7 @@ func TestOSUpdatesReadRealDNFOutput(t *testing.T) {
 			h := newDNFHost(t, capture)
 			h.standardRepos()
 			pending, unknown, incomplete := runOSUpdates(t, platform.OSAlma)
-			if pending == nil || unknown == nil || !incomplete {
+			if pending == nil || unknown == nil || incomplete {
 				t.Fatalf("pending %+v, unknown %+v, incomplete %v", pending, unknown, incomplete)
 			}
 			if pending.Severity != alert.High {
@@ -203,10 +190,7 @@ func TestOSUpdatesReadRealDNFOutput(t *testing.T) {
 			if strings.Contains(unknown.Details, "systemd") || strings.Contains(pending.Details, "systemd") {
 				t.Errorf("bug fix reported as security or unknown:\n%s\n%s", pending.Details, unknown.Details)
 			}
-			if !strings.Contains(unknown.Details, "Repository extras ") {
-				t.Errorf("missing repository with no advisories: %s", unknown.Details)
-			}
-			for _, repo := range []string{"baseos", "appstream", "crb"} {
+			for _, repo := range []string{"baseos", "appstream", "extras", "crb"} {
 				if strings.Contains(unknown.Details, repo) {
 					t.Errorf("current repository %s reported as unknown:\n%s", repo, unknown.Details)
 				}
@@ -229,9 +213,6 @@ func TestOSUpdatesNeverLockOrDownload(t *testing.T) {
 	private := ""
 	runner.runContextStdout = func(ctx context.Context, name string, args ...string) ([]byte, error) {
 		if name == "rpm" {
-			if !slices.Contains(args, "--root") {
-				t.Fatal("shared rpm database")
-			}
 			return inner(ctx, name, args...)
 		}
 		for _, arg := range args {
@@ -242,13 +223,14 @@ func TestOSUpdatesNeverLockOrDownload(t *testing.T) {
 		if !slices.Contains(args, "-C") || private == "" || private == h.cache || !slices.Contains(args, "--setopt=logdir="+private) {
 			t.Errorf("command uses the shared cache or the network: %v", args)
 		}
-		for _, name := range []string{"baseos.solv", "baseos-updateinfo.solvx", "expired_repos.json", "metadata_lock.pid"} {
-			if _, err := os.Lstat(filepath.Join(private, name)); !os.IsNotExist(err) {
-				t.Errorf("unexpected shared metadata %s", name)
+		for name, linked := range map[string]bool{
+			"baseos-a4ba83fa826b3b88": true, "baseos.solv": true, "baseos-updateinfo.solvx": true,
+			"expired_repos.json": false, "metadata_lock.pid": false,
+		} {
+			target, err := os.Readlink(filepath.Join(private, name))
+			if linked != (err == nil) || linked && target != filepath.Join(h.cache, name) {
+				t.Errorf("%s: link %q, %v", name, target, err)
 			}
-		}
-		if st, err := os.Lstat(filepath.Join(private, "baseos-a4ba83fa826b3b88")); !slices.Contains(args, "repolist") && (err != nil || !st.IsDir()) {
-			t.Fatal("expected a private repository directory")
 		}
 		return inner(ctx, name, args...)
 	}
@@ -267,7 +249,7 @@ func TestOSUpdatesNeverLockOrDownload(t *testing.T) {
 }
 
 func TestOSUpdatesClearAfterTheUpdate(t *testing.T) {
-	h := newDNFHost(t, osUpdateCapture{"repos": "repo id   repo name\nbaseos   BaseOS\nappstream  AppStream\n"})
+	h := newDNFHost(t, osUpdateCapture{"repos": loadOSUpdateCapture(t, "alma8")["repos"]})
 	h.standardRepos()
 	if pending, unknown, incomplete := runOSUpdates(t, platform.OSAlma); pending != nil || unknown != nil || incomplete {
 		t.Fatalf("up to date host: pending %+v, unknown %+v, incomplete %v", pending, unknown, incomplete)
@@ -277,16 +259,16 @@ func TestOSUpdatesClearAfterTheUpdate(t *testing.T) {
 func TestOSUpdatesFailedQueryIsUnknown(t *testing.T) {
 	timeout := context.DeadlineExceeded
 	for name, breakHost := range map[string]func(*dnfHost){
-		"unreadable rpm database": func(h *dnfHost) { h.fail["rpm"] = failedCommand(t, "1") },
-		"updateinfo exit":         func(h *dnfHost) { h.fail["updateinfo"] = failedCommand(t, "1") },
-		"upgrades timeout":        func(h *dnfHost) { h.fail["upgrades"] = timeout },
-		"repolist exit":           func(h *dnfHost) { h.fail["repos"] = failedCommand(t, "1") },
-		"unreadable row":          func(h *dnfHost) { h.capture["updateinfo"] += "ALSA-1 something new\n" },
-		"unreadable upgrade":      func(h *dnfHost) { h.capture["upgrades"] += "csm baseos openssl\n" },
-		"no repositories":         func(h *dnfHost) { h.capture["repos"] = "" },
-		"no repo header":          func(h *dnfHost) { h.capture["repos"] = "something else\n" },
-		"no metadata":             func(h *dnfHost) { dnfSystemCache = filepath.Join(h.cache, "missing") },
-		"empty metadata":          func(h *dnfHost) { dnfSystemCache = h.t.TempDir() },
+		"unreadable rpm db":  func(h *dnfHost) { h.fail["rpm"] = failedCommand(t, "1") },
+		"updateinfo exit":    func(h *dnfHost) { h.fail["updateinfo"] = failedCommand(t, "1") },
+		"upgrades timeout":   func(h *dnfHost) { h.fail["upgrades"] = timeout },
+		"repolist exit":      func(h *dnfHost) { h.fail["repos"] = failedCommand(t, "1") },
+		"unreadable row":     func(h *dnfHost) { h.capture["updateinfo"] += "ALSA-1 something new\n" },
+		"unreadable upgrade": func(h *dnfHost) { h.capture["upgrades"] += "csm baseos openssl\n" },
+		"no repositories":    func(h *dnfHost) { h.capture["repos"] = "" },
+		"no repo header":     func(h *dnfHost) { h.capture["repos"] = "something else\n" },
+		"no metadata":        func(h *dnfHost) { dnfSystemCache = filepath.Join(h.cache, "missing") },
+		"empty metadata":     func(h *dnfHost) { dnfSystemCache = h.t.TempDir() },
 		"no dnf": func(*dnfHost) {
 			cmdExec.(*mockCmd).lookPath = func(string) (string, error) { return "", exec.ErrNotFound }
 		},
@@ -317,13 +299,13 @@ func TestOSUpdatesUnusableRepositoryMetadata(t *testing.T) {
 		"stale": {func(h *dnfHost) {
 			h.repo("baseos", "a4ba83fa826b3b88", true, time.Hour)
 			h.repo("appstream", "7992bedf6cf283a9", true, 8*24*time.Hour)
-		}, "repository appstream was last refreshed more than 7 days ago"},
+		}, "repository appstream is more than 7 days old"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newDNFHost(t, osUpdateCapture{"repos": "repo id     repo name\nappstream   AppStream\nbaseos      BaseOS\n"})
 			tc.prepare(h)
 			pending, unknown, incomplete := runOSUpdates(t, platform.OSAlma)
-			if pending != nil || unknown == nil || !incomplete {
+			if pending != nil || unknown == nil || incomplete {
 				t.Fatalf("pending %+v, unknown %+v, incomplete %v", pending, unknown, incomplete)
 			}
 			if !strings.Contains(unknown.Details, tc.want) || strings.Contains(unknown.Details, "baseos") {
@@ -430,7 +412,7 @@ func TestOSUpdatesReadRealAPTOutput(t *testing.T) {
 		t.Run(release, func(t *testing.T) {
 			commands := newAPTHost(t, loadOSUpdateCapture(t, release), time.Now(), nil)
 			pending, unknown, incomplete := runOSUpdates(t, want.family)
-			if pending == nil || !incomplete {
+			if pending == nil || incomplete {
 				t.Fatalf("pending %+v, incomplete %v", pending, incomplete)
 			}
 			list, _, _ := strings.Cut(pending.Details, "\n\n")
@@ -451,7 +433,7 @@ func TestOSUpdatesReadRealAPTOutput(t *testing.T) {
 			if release == "ubuntu2004" && slices.ContainsFunc(got, func(line string) bool { return strings.HasPrefix(line, "apt ") }) {
 				t.Errorf("bug fix reported as security: %q", got)
 			}
-			if unknown == nil || !strings.Contains(unknown.Details, "nginx.org") || strings.Contains(unknown.Details, "Pending: nginx") != want.nginx {
+			if want.nginx != (unknown != nil) || unknown != nil && !strings.Contains(unknown.Details, "nginx.org") {
 				t.Errorf("unknown = %+v", unknown)
 			}
 			for _, command := range *commands {
@@ -565,9 +547,9 @@ func TestOSUpdatesAPTUnknown(t *testing.T) {
 		want       string
 		incomplete bool
 	}{
-		"no security repository": {change: func(c osUpdateCapture) { c["sources"] = noSecurity }, refreshed: time.Now(), want: "No security repository", incomplete: true},
-		"stale lists":            {refreshed: time.Now().Add(-8 * 24 * time.Hour), want: "more than 7 days ago", incomplete: true},
-		"no lists":               {want: "never been downloaded", incomplete: true},
+		"no security repository": {change: func(c osUpdateCapture) { c["sources"] = noSecurity }, refreshed: time.Now(), want: "No security repository"},
+		"stale lists":            {refreshed: time.Now().Add(-8 * 24 * time.Hour), want: "more than 7 days old"},
+		"no lists":               {want: "never been downloaded"},
 		"package query":          {fail: map[string]error{"packages": failedCommand(t, "2")}, refreshed: time.Now(), want: "exit status 2", incomplete: true},
 		"sources query":          {fail: map[string]error{"sources": failedCommand(t, "100")}, refreshed: time.Now(), want: "exit status 100", incomplete: true},
 		"policy timeout":         {fail: map[string]error{"policy": context.DeadlineExceeded}, refreshed: time.Now(), want: "deadline", incomplete: true},

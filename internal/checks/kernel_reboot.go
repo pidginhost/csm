@@ -134,12 +134,7 @@ func validKernelRelease(s string) bool { return len(s) <= 128 && kernelReleaseNa
 // /lib/modules. Every kernel package provides its exact uname -r. The query
 // includes rpm itself: a damaged database knows no package at all.
 func rpmKernels(ctx context.Context) ([]installedKernel, error) {
-	root, err := privateRPMRoot(ctx, kernelRebootCheck)
-	if err != nil {
-		return nil, err
-	}
-	defer root.close()
-	out, err := runPackageQuery(ctx, root, "rpm", "--root", root.path, "-q", "--qf", `[`+inventoryMark+`%{PROVIDENAME} %{PROVIDEVERSION}\n]`,
+	out, err := runPackageQuery(ctx, "rpm", "-q", "--qf", `[`+inventoryMark+`%{PROVIDENAME} %{PROVIDEVERSION}\n]`,
 		"--whatprovides", "kernel-uname-r", "rpm")
 	var kernels []installedKernel
 	readable, none := false, false

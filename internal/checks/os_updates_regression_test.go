@@ -17,9 +17,10 @@ import (
 	"github.com/pidginhost/csm/internal/state"
 )
 
-func TestOSUpdatesIncompletePreservesEarlierFinding(t *testing.T) {
-	h := newDNFHost(t, osUpdateCapture{"repos": "repo id   repo name\nbaseos    BaseOS\n"})
-	h.repo("baseos", "a4ba83fa826b3b88", false, time.Hour)
+func TestOSUpdatesEarlierFindingClearsOnlyAfterAnAnswer(t *testing.T) {
+	h := newDNFHost(t, osUpdateCapture{"repos": "repo id   repo name\nbaseos    BaseOS\nextras    Extras\n"})
+	h.repo("baseos", "a4ba83fa826b3b88", true, time.Hour)
+	h.repo("extras", "51010d403f6dc12e", false, time.Hour)
 	st, err := state.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -30,15 +31,24 @@ func TestOSUpdatesIncompletePreservesEarlierFinding(t *testing.T) {
 	checks := []namedCheck{{osUpdatesCheck, func(ctx context.Context, _ *config.Config, _ *state.Store) []alert.Finding {
 		return checkOSUpdates(ctx, platform.Info{OS: platform.OSAlma})
 	}}}
-	got, purge := runParallel(&config.Config{}, st, checks, "test", false)
-	StoreLatestScanFindings(st, purge, got)
-	if slices.Contains(purge, osUpdatesCheck) || len(got) != 1 || got[0].Check != "os_security_updates_unknown" || len(st.LatestFindings()) != 2 {
-		t.Fatalf("incomplete coverage retired findings: %v, %v", purge, st.LatestFindings())
+	scan := func() (names []string) {
+		got, purge := runParallel(&config.Config{}, st, checks, "test", false)
+		StoreLatestScanFindings(st, purge, got)
+		for _, f := range st.LatestFindings() {
+			names = append(names, f.Check)
+		}
+		slices.Sort(names)
+		return names
 	}
-	n := len(h.commands)
-	runParallel(&config.Config{}, st, checks, "test", false)
-	if len(h.commands) != n {
-		t.Fatal("retried the full scan before its interval")
+	h.fail["updateinfo"] = failedCommand(t, "1")
+	if got := scan(); !slices.Equal(got, []string{osUpdatesCheck, "os_security_updates_unknown"}) {
+		t.Fatalf("after a failed query: %v", got)
+	}
+	// The stock extras repository never publishes advisories. It must not
+	// keep the finding once the updates are installed.
+	h.fail["updateinfo"] = nil
+	if got := scan(); len(got) != 0 {
+		t.Fatalf("after the updates were installed: %v", got)
 	}
 }
 
@@ -76,8 +86,8 @@ func TestOSUpdatesRejectsUntrustedFields(t *testing.T) {
 			c := loadOSUpdateCapture(t, "debian12")
 			edit(c)
 			newAPTHost(t, c, time.Now(), nil)
-			pending, unknown, incomplete := runOSUpdates(t, platform.OSDebian)
-			if unknown == nil || !incomplete || strings.Contains(unknown.Details, "invalid@") || pending != nil && strings.Contains(pending.Details, "invalid@") {
+			pending, unknown, _ := runOSUpdates(t, platform.OSDebian)
+			if unknown == nil || strings.Contains(unknown.Details, "invalid@") || pending != nil && strings.Contains(pending.Details, "invalid@") {
 				t.Fatal("malformed policy accepted or exposed")
 			}
 		})
@@ -98,36 +108,6 @@ func TestOSUpdatesDNFUsesHighestEVR(t *testing.T) {
 	p, _, _ := runOSUpdates(t, platform.OSAlma)
 	if p == nil || !strings.HasPrefix(p.Details, "tool.x86_64 2:1.0-10 (Important)\n") {
 		t.Fatalf("pending = %+v", p)
-	}
-}
-
-func TestOSUpdatesPrivateCopy(t *testing.T) {
-	h := newDNFHost(t, loadOSUpdateCapture(t, "alma9"))
-	h.standardRepos()
-	runner := cmdExec.(*mockCmd)
-	inner := runner.runContextStdout
-	runner.runContextStdout = func(ctx context.Context, name string, args ...string) ([]byte, error) {
-		if name == "dnf" {
-			for _, opt := range []string{"-C", "--noplugins", "--setopt=*.skip_if_unavailable=False"} {
-				if !slices.Contains(args, opt) {
-					t.Errorf("missing %s", opt)
-				}
-			}
-			for _, arg := range args {
-				if dir, ok := strings.CutPrefix(arg, "--setopt=cachedir="); ok && !slices.Contains(args, "repolist") {
-					f := "baseos-a4ba83fa826b3b88/repodata/repomd.xml"
-					src, e1 := os.Stat(filepath.Join(h.cache, f))
-					dst, e2 := os.Stat(filepath.Join(dir, f))
-					if e1 != nil || e2 != nil || os.SameFile(src, dst) {
-						t.Fatal("metadata must be a separate regular file")
-					}
-				}
-			}
-		}
-		return inner(ctx, name, args...)
-	}
-	if p, _, _ := runOSUpdates(t, platform.OSAlma); p == nil {
-		t.Fatal("query did not run")
 	}
 }
 
@@ -164,8 +144,8 @@ func TestOSUpdatesRejectStaleSecurityIndex(t *testing.T) {
 		}
 		return stat(name)
 	}
-	_, unknown, incomplete := runOSUpdates(t, platform.OSDebian)
-	if unknown == nil || !incomplete || !strings.Contains(unknown.Details, "7 days") {
+	_, unknown, _ := runOSUpdates(t, platform.OSDebian)
+	if unknown == nil || !strings.Contains(unknown.Details, "7 days") {
 		t.Fatal("a recent refresh attempt hid a stale security index")
 	}
 }
@@ -178,45 +158,6 @@ func TestOSUpdatesCommandOutputLimit(t *testing.T) {
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 	if lines, err := queryLines(context.Background(), "apt-cache", "policy"); err == nil || len(lines) != 0 {
 		t.Fatal("overlong output accepted")
-	}
-}
-
-func TestOSUpdatesPrivateDatabaseRecovery(t *testing.T) {
-	src := mockRPMDB(t)
-	root, err := privateRPMRoot(t.Context(), osUpdatesCheck)
-	if err != nil {
-		t.Fatal(err)
-	}
-	db := filepath.Join(root.path, src, "rpmdb.sqlite")
-	if err = os.WriteFile(db, []byte("modified"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = privateRPMRoot(t.Context(), osUpdatesCheck); err == nil {
-		t.Fatal("second scan replaced active snapshot")
-	}
-	if err = root.lock.Close(); err != nil {
-		t.Fatal(err)
-	} // simulate a killed process
-	next, err := privateRPMRoot(t.Context(), osUpdatesCheck)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer next.close()
-	for _, file := range []string{filepath.Join(src, "rpmdb.sqlite"), filepath.Join(next.path, src, "rpmdb.sqlite")} {
-		if data, err := os.ReadFile(file); err != nil || string(data) != "rpm" {
-			t.Fatal("snapshot or live database changed")
-		}
-	}
-}
-
-func TestOSUpdatesRejectsLinkedMetadata(t *testing.T) {
-	h := newDNFHost(t, osUpdateCapture{"repos": "repo id   repo name\nbaseos    BaseOS\n"})
-	dir := h.repo("baseos", "a4ba83fa826b3b88", true, time.Hour)
-	if err := os.Symlink("repomd.xml", filepath.Join(dir, "repodata", "alias")); err != nil {
-		t.Fatal(err)
-	}
-	if p, u, incomplete := runOSUpdates(t, platform.OSAlma); p != nil || u == nil || !incomplete {
-		t.Fatalf("linked metadata was trusted: %v %v", p, u)
 	}
 }
 
@@ -244,25 +185,29 @@ func TestOSUpdatesUnratedListBound(t *testing.T) {
 	}
 }
 
-func TestOSUpdatesDiscardToolDiagnostics(t *testing.T) {
+func TestOSUpdatesIgnoreToolDiagnostics(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "apt-cache"), []byte("#!/bin/sh\necho 'incomplete metadata' >&2\nexit 0\n"), 0700); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "apt-cache"), []byte("#!/bin/sh\necho 'Failed loading plugin' >&2\necho answer\nexit $CODE\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
-	_, err := queryLines(t.Context(), "apt-cache", "policy")
-	if err == nil || strings.Contains(err.Error(), "incomplete metadata") {
-		t.Fatal("diagnostics accepted or exposed")
+	t.Setenv("CODE", "0")
+	if lines, err := queryLines(t.Context(), "apt-cache", "policy"); err != nil || !slices.Equal(lines, []string{"answer"}) {
+		t.Fatalf("a warning on stderr: %q, %v", lines, err)
+	}
+	t.Setenv("CODE", "1")
+	if _, err := queryLines(t.Context(), "apt-cache", "policy"); err == nil || strings.Contains(err.Error(), "plugin") {
+		t.Fatalf("a failure: %v", err)
 	}
 }
 
-func TestOSUpdatesTruncatedDNFCache(t *testing.T) {
-	h := newDNFHost(t, osUpdateCapture{"repos": "repo id   repo name\nbaseos    BaseOS\n"})
+func TestOSUpdatesOrphanedAdvisoriesAreNotCurrent(t *testing.T) {
+	h := newDNFHost(t, osUpdateCapture{"repos": "repo id   repo name\nbaseos    BaseOS\n", "upgrades": "csm baseos tool 0:2-1 x86_64\n"})
 	dir := h.repo("baseos", "a4ba83fa826b3b88", true, time.Hour)
 	if err := os.WriteFile(filepath.Join(dir, "repodata", "repomd.xml"), []byte("<repomd/>"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if p, u, incomplete := runOSUpdates(t, platform.OSAlma); p != nil || u == nil || !incomplete {
+	if p, u, _ := runOSUpdates(t, platform.OSAlma); p != nil || u == nil || !strings.Contains(u.Details, "tool.x86_64") {
 		t.Fatal("orphaned updateinfo counted as current")
 	}
 }
@@ -279,13 +224,15 @@ func TestOSUpdatesMultiarch(t *testing.T) {
 	}
 }
 
-func TestOSUpdatesPartialListDoesNotOverwriteComplete(t *testing.T) {
-	h := newDNFHost(t, osUpdateCapture{"repos": "repo id   repo name\nbaseos    BaseOS\n", "updateinfo": "A Important/Sec. tool-2-1.x86_64\n"})
-	h.repo("baseos", "a4ba83fa826b3b88", true, 8*24*time.Hour)
-	p, u, incomplete := runOSUpdates(t, platform.OSAlma)
-	full := osUpdatesFinding([]osUpdate{{"tool.x86_64", "2-1", "Important"}, {"other.x86_64", "3-1", "Important"}})
-	if !incomplete || u == nil || p == nil || p.Key() == full.Key() {
-		t.Fatal("partial result overwrites the last complete list")
+func TestOSUpdatesAcceptsHalfConfiguredPackage(t *testing.T) {
+	c := loadOSUpdateCapture(t, "debian12")
+	c["packages"] = strings.Replace(c["packages"], "installed tar", "half-configured tar", 1)
+	if !strings.Contains(c["packages"], "half-configured tar") {
+		t.Fatal("capture lists no tar")
+	}
+	newAPTHost(t, c, time.Now(), nil)
+	if pending, _, incomplete := runOSUpdates(t, platform.OSDebian); pending == nil || incomplete {
+		t.Fatal("one broken package hid the updates of the others")
 	}
 }
 

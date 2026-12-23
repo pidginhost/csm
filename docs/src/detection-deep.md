@@ -871,30 +871,30 @@ A re-check can resolve a finding only if the package still lists the flagged fil
 
 ### Security updates of system packages
 
-`os_security_updates` lists the installed packages that have a security update waiting, with the version to install. It runs on RHEL and Debian family hosts, at most every 6 hours. The finding clears at the first complete run after the update. CSM never installs updates.
+`os_security_updates` lists the installed packages that have a security update waiting, with the version to install. It runs on RHEL and Debian family hosts, at most every 6 hours. The finding clears at the first successful run after the update. CSM never installs updates.
 
 | Host | How CSM decides | Severity |
 |------|-----------------|----------|
 | RHEL family | The repository publishes a security advisory for the update. | High when the worst advisory is Critical or Important, else Warning. The finding names the rating of each package. |
 | Debian and Ubuntu | A release from a security archive is missing, also when a later ordinary update replaced it. | Warning. The archives publish no rating. |
 
-CSM reads only the metadata that the package manager already downloaded. It opens no connection and takes no package manager lock, so it does not hold up an update that is running. On RHEL family hosts it queries private snapshots of the rpm database and enabled repositories with dnf plugins disabled. On Debian family hosts it checks versions up to the APT candidate. Large lists show a count of omitted entries.
+CSM reads only the metadata that the package manager already downloaded. It opens no connection and takes no package manager lock, so it does not hold up an update that is running. An update that `excludepkgs` or an APT pin hides from the package manager is not reported. A package held with `dnf versionlock` or `apt-mark hold` still is. Large lists show a count of omitted entries.
 
-`os_security_updates_unknown` is a Warning. It means a host without an update finding may still miss updates. Earlier findings stay until a complete scan. Its details give the reason:
+`os_security_updates_unknown` is a Warning. It means a host without an update finding may still miss updates. Its details give the reason:
 
 | Reason | What to do |
 |--------|------------|
-| The package manager query failed. | Run `dnf -C updateinfo list --security` or `apt-cache policy` to see the error. |
+| The package manager query failed. | Run `dnf -C updateinfo list --security` or `apt-cache policy` to see the error. Findings from the last successful run stay. |
 | An enabled repository has no downloaded metadata. | Run `dnf makecache`, or disable the repository. |
 | The metadata or the package lists are more than 7 days old. | Run `dnf makecache` or `apt-get update`, and check why the scheduled refresh does not run. |
 | No security repository is configured. | Add the security archive of the distribution. |
-| A repository does not publish security advisories. | Review the vendor's notes and any listed updates. |
+| A repository does not say which updates fix vulnerabilities, and it has a pending update. Many vendor repositories publish no advisories. | Install the listed updates, or read the vendor's notes. |
 
 ### Kernels waiting for a reboot
 
 `kernel_reboot_pending` is a Warning. It reports an installed kernel package that is newer than the running kernel. It compares kernels of the same build only, so a debug or cloud kernel does not count as newer than the standard one. On Debian it also notices a new build under the same kernel name.
 
-CSM skips containers that share the host kernel. On RHEL family hosts it queries a private copy of the rpm database.
+CSM skips containers that share the host kernel.
 
 CSM reads KernelCare's effective version from `/proc/kcare/effective_version`. It suppresses the warning only when the patch covers the installed kernel series and flavour, including any Debian rebuild. Other live patches do not name the kernel version whose fixes they contain, so the finding stays and mentions the loaded patch.
 

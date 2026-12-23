@@ -1173,10 +1173,7 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 				if len(results) > 0 {
 					findings = append(findings, results...)
 				}
-				// A repository without advisories stays incomplete on every
-				// scan. Keep prior findings without repeating the full query
-				// on each deep cycle.
-				if throttleReserved && incompleteChecks.contains(c.name) && c.name != osUpdatesCheck {
+				if throttleReserved && incompleteChecks.contains(c.name) {
 					store.ReleaseThrottle(c.name)
 				} else if throttleReserved {
 					completedThrottled = append(completedThrottled, c.name)

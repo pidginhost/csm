@@ -23,9 +23,6 @@ type kernelHost struct {
 
 func (h kernelHost) scan(t *testing.T) []alert.Finding {
 	t.Helper()
-	if (platform.Info{OS: h.family}).IsRHELFamily() {
-		mockRPMDB(t)
-	}
 	withMockOS(t, &mockOS{
 		readFile: func(name string) ([]byte, error) {
 			switch name {

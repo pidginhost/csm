@@ -26,7 +26,7 @@ const osUpdatesCheck = "os_security_updates"
 // default, and a short outage of a mirror is not worth a finding.
 const osMetadataMaxAge = 7 * 24 * time.Hour
 
-const osMetadataStale = "last refreshed more than 7 days ago"
+const osMetadataStale = "more than 7 days old"
 
 var dnfSystemCache = "/var/cache/dnf"
 
@@ -41,9 +41,7 @@ func CheckOSUpdates(ctx context.Context, _ *config.Config, _ *state.Store) []ale
 }
 
 func checkOSUpdates(ctx context.Context, info platform.Info) []alert.Finding {
-	query := func(ctx context.Context) ([]osUpdate, []string, error) {
-		return dnfSecurityUpdates(ctx, info.OSVersion)
-	}
+	query := dnfSecurityUpdates
 	switch {
 	case info.IsRHELFamily():
 	case info.IsDebianFamily():
@@ -63,17 +61,9 @@ func checkOSUpdates(ctx context.Context, info platform.Info) []alert.Finding {
 	}
 	var findings []alert.Finding
 	if len(pending) > 0 {
-		finding := osUpdatesFinding(pending)
-		if len(gaps) > 0 {
-			// A partial list at the same severity must not replace the last
-			// complete list when the store merges by key.
-			finding.DedupKey = "partial:" + finding.DedupKey
-			finding.Details += "\nThis list is incomplete."
-		}
-		findings = append(findings, finding)
+		findings = append(findings, osUpdatesFinding(pending))
 	}
 	if len(gaps) > 0 {
-		markCheckIncomplete(ctx, osUpdatesCheck)
 		findings = append(findings, alert.Finding{
 			Severity: alert.Warning,
 			Check:    "os_security_updates_unknown",
@@ -144,14 +134,16 @@ func osUpdatesFinding(pending []osUpdate) alert.Finding {
 	}
 }
 
-// The description and error streams can contain authenticated URLs. Pass
-// only validated package fields, repository IDs and exit codes to findings.
-func queryLines(ctx context.Context, name string, args ...string) ([]string, error) {
-	return packageLines(ctx, nil, name, args...)
-}
+const maxQueryOutput = 16 << 20
 
-func packageLines(ctx context.Context, root *rpmRoot, name string, args ...string) ([]string, error) {
-	out, err := runPackageQuery(ctx, root, name, args...)
+var errQuerySize = errors.New("package query exceeds size limit")
+
+// queryLines returns the tool's non-empty output lines, untranslated. What the
+// tool says on stderr is dropped: a plugin that does not load prints there on
+// every successful query, and a message can quote a repository address with a
+// password in it.
+func queryLines(ctx context.Context, name string, args ...string) ([]string, error) {
+	out, err := runPackageQuery(ctx, name, args...)
 	if err != nil {
 		return nil, queryError(name, err)
 	}
@@ -170,6 +162,22 @@ func packageLines(ctx context.Context, root *rpmRoot, name string, args ...strin
 	return lines, nil
 }
 
+func runPackageQuery(ctx context.Context, name string, args ...string) ([]byte, error) {
+	return cmdExec.RunContextStdout(ctx, "env", append([]string{"LC_ALL=C", name}, args...)...)
+}
+
+func queryError(tool string, err error) error {
+	if code := packageExitCode(err); code > 0 {
+		return fmt.Errorf("%s: exit status %d", tool, code)
+	}
+	for _, safe := range []error{context.DeadlineExceeded, context.Canceled} {
+		if errors.Is(err, safe) {
+			return fmt.Errorf("%s: %w", tool, safe)
+		}
+	}
+	return errors.New(tool + " failed")
+}
+
 var (
 	repoID         = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9._:-]*$`)
 	rpmName        = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9._+-]*$`)
@@ -185,44 +193,51 @@ func validRPMFields(name, version, arch string) bool {
 	return len(name) <= 255 && len(arch) <= 32 && rpmName.MatchString(name) && rpmName.MatchString(arch) && validVersion(version)
 }
 
+// dnfRepo is the downloaded metadata of one repository.
 type dnfRepo struct {
-	path       string
 	refreshed  time.Time
 	advisories bool
 }
 
-// Ignore obsolete directories left behind by a URL change. Copy only
-// enabled repositories, never the package payloads or shared solver caches.
-func privateDNFCache(ctx context.Context, root *rpmRoot, cache string, enabled map[string]bool) (map[string]dnfRepo, error) {
+// privateDNFCache links the downloaded metadata into an own directory. dnf
+// takes its metadata lock, and rebuilds outdated indexes, in the cache
+// directory it is given, so a query never holds up a real transaction.
+func privateDNFCache() (dir string, repos map[string]dnfRepo, err error) {
 	entries, err := osFS.ReadDir(dnfSystemCache)
 	if err != nil {
-		return nil, errors.New("no package metadata")
+		return "", nil, fmt.Errorf("no package metadata: %w", err)
 	}
-	repos := map[string]dnfRepo{}
+	dir, err = os.MkdirTemp("", "csm-dnf-*")
+	if err != nil {
+		return "", nil, err
+	}
+	repos = map[string]dnfRepo{}
 	for _, entry := range entries {
-		match := dnfRepoDir.FindStringSubmatch(entry.Name())
-		if !entry.IsDir() || match == nil || !enabled[match[1]] {
+		name := entry.Name()
+		source := filepath.Join(dnfSystemCache, name)
+		if match := dnfRepoDir.FindStringSubmatch(name); match != nil {
+			// A repository whose address changed leaves its old directory.
+			if repo, ok := readDNFRepo(source); ok && repo.refreshed.After(repos[match[1]].refreshed) {
+				repos[match[1]] = repo
+			}
+		} else if !strings.HasSuffix(name, ".solv") && !strings.HasSuffix(name, ".solvx") {
 			continue
 		}
-		dir := filepath.Join(dnfSystemCache, entry.Name(), "repodata")
-		if st, err := osFS.Lstat(dir); err != nil || !st.IsDir() {
-			continue
-		}
-		index, err := osFS.Lstat(filepath.Join(dir, "repomd.xml"))
-		if err == nil && index.Mode().IsRegular() && index.ModTime().After(repos[match[1]].refreshed) {
-			repos[match[1]] = dnfRepo{path: entry.Name(), refreshed: index.ModTime()}
+		if err := os.Symlink(source, filepath.Join(dir, name)); err != nil {
+			_ = os.RemoveAll(dir)
+			return "", nil, err
 		}
 	}
-	for id, repo := range repos {
-		src := filepath.Join(dnfSystemCache, repo.path, "repodata")
-		dst := filepath.Join(cache, repo.path, "repodata")
-		if err := root.copyDir(ctx, src, dst, false); err != nil {
-			return nil, errors.New("cannot snapshot repository metadata")
-		}
-		repo.advisories = hasUpdateInfo(dst)
-		repos[id] = repo
+	return dir, repos, nil
+}
+
+func readDNFRepo(dir string) (dnfRepo, bool) {
+	repodata := filepath.Join(dir, "repodata")
+	index, err := osFS.Stat(filepath.Join(repodata, "repomd.xml"))
+	if err != nil {
+		return dnfRepo{}, false
 	}
-	return repos, nil
+	return dnfRepo{refreshed: index.ModTime(), advisories: hasUpdateInfo(repodata)}, true
 }
 
 // An old updateinfo file can remain next to an index that no longer
@@ -258,37 +273,26 @@ func hasUpdateInfo(dir string) bool {
 	return false
 }
 
-func dnfSecurityUpdates(ctx context.Context, version string) ([]osUpdate, []string, error) {
+func dnfSecurityUpdates(ctx context.Context) ([]osUpdate, []string, error) {
 	if _, err := cmdExec.LookPath("dnf"); err != nil {
 		return nil, nil, errors.New("dnf is not available")
 	}
-	root, err := privateRPMRoot(ctx, osUpdatesCheck)
+	// An empty rpm database looks like a machine with no available updates.
+	if _, err := queryLines(ctx, "rpm", "-q", "rpm"); err != nil {
+		return nil, nil, err
+	}
+	cache, repos, err := privateDNFCache()
 	if err != nil {
 		return nil, nil, err
 	}
-	defer root.close()
-	// An empty rpm database looks like a machine with no available updates.
-	if _, err = packageLines(ctx, root, "rpm", "--root", root.path, "-q", "--quiet", "rpm"); err != nil {
-		return nil, nil, err
+	defer func() { _ = os.RemoveAll(cache) }()
+	if len(repos) == 0 {
+		return nil, nil, errors.New("no repository metadata was downloaded")
 	}
-	cache := filepath.Join(root.path, "cache")
-	if err = os.Mkdir(cache, 0700); err != nil {
-		return nil, nil, errors.New("cannot prepare private package cache")
-	}
-	// DNF opens its logs even in quiet mode. Discard diagnostics at the
-	// source, including when a process dies before cleanup.
-	for _, name := range []string{"dnf.log", "dnf.librepo.log", "dnf.rpm.log", "hawkey.log"} {
-		if err = os.Symlink(os.DevNull, filepath.Join(cache, name)); err != nil {
-			return nil, nil, errors.New("cannot isolate dnf logs")
-		}
-	}
+	// -C answers from the downloaded metadata and never opens a connection.
+	// Plugins stay on: some vendors publish their repositories through one.
 	dnf := func(args ...string) ([]string, error) {
-		opts := []string{"-q", "-C", "--noplugins", "--installroot=" + root.path, "--setopt=cachedir=" + cache, "--setopt=logdir=" + cache, "--setopt=persistdir=" + root.path + "/persist", "--setopt=*.skip_if_unavailable=False"}
-		// The private root has no os-release for modular repositories.
-		if major, _, _ := strings.Cut(version, "."); major != "" && len(major) <= 2 && strings.Trim(major, "0123456789") == "" {
-			opts = append(opts, "--setopt=module_platform_id=platform:el"+major)
-		}
-		return packageLines(ctx, root, "dnf", append(opts, args...)...)
+		return queryLines(ctx, "dnf", append([]string{"-q", "-C", "--setopt=cachedir=" + cache, "--setopt=logdir=" + cache}, args...)...)
 	}
 	lines, err := dnf("repolist", "--enabled")
 	if err != nil {
@@ -306,10 +310,6 @@ func dnfSecurityUpdates(ctx context.Context, version string) ([]osUpdate, []stri
 		}
 		enabled[id] = true
 	}
-	repos, err := privateDNFCache(ctx, root, cache, enabled)
-	if err != nil {
-		return nil, nil, err
-	}
 	var gaps []string
 	for id := range enabled {
 		repo, downloaded := repos[id]
@@ -317,13 +317,10 @@ func dnfSecurityUpdates(ctx context.Context, version string) ([]osUpdate, []stri
 		case !downloaded:
 			gaps = append(gaps, fmt.Sprintf("Repository %s is enabled, but its metadata was never downloaded.", id))
 		case time.Since(repo.refreshed) > osMetadataMaxAge:
-			gaps = append(gaps, fmt.Sprintf("The metadata of repository %s was %s.", id, osMetadataStale))
+			gaps = append(gaps, fmt.Sprintf("The metadata of repository %s is %s.", id, osMetadataStale))
 		}
 	}
 	slices.Sort(gaps)
-	if len(repos) == 0 {
-		return nil, gaps, errors.New("no repository metadata was downloaded")
-	}
 	advisories, err := dnf("updateinfo", "list", "--security", "--updates")
 	if err != nil {
 		return nil, gaps, err
@@ -345,11 +342,6 @@ func dnfSecurityUpdates(ctx context.Context, version string) ([]osUpdate, []stri
 		return nil, gaps, err
 	}
 	unrated := map[string][]string{}
-	for id, repo := range repos {
-		if !repo.advisories {
-			unrated[id] = nil
-		}
-	}
 	for _, line := range upgrades {
 		entry, ok := strings.CutPrefix(line, inventoryMark)
 		fields := strings.Fields(entry)
@@ -372,26 +364,24 @@ func dnfSecurityUpdates(ctx context.Context, version string) ([]osUpdate, []stri
 	return pending, append(gaps, unratedGaps(unrated)...), nil
 }
 
+// unratedGaps names the pending updates that a repository offers without
+// saying whether they fix a vulnerability.
 func unratedGaps(byRepo map[string][]string) []string {
 	var gaps []string
 	for repo, names := range byRepo {
-		msg := fmt.Sprintf("Repository %s does not say which updates fix vulnerabilities.", repo)
-		if len(names) > 0 {
-			slices.Sort(names)
-			var list strings.Builder
-			for i, name := range names {
-				if i > 0 {
-					list.WriteString(", ")
-				}
-				if list.Len()+len(name) > 4096 {
-					fmt.Fprintf(&list, "... %d more", len(names)-i)
-					break
-				}
-				list.WriteString(name)
+		slices.Sort(names)
+		var list strings.Builder
+		for i, name := range names {
+			if i > 0 {
+				list.WriteString(", ")
 			}
-			msg += " Pending: " + list.String() + "."
+			if list.Len()+len(name) > 4096 {
+				fmt.Fprintf(&list, "... %d more", len(names)-i)
+				break
+			}
+			list.WriteString(name)
 		}
-		gaps = append(gaps, msg)
+		gaps = append(gaps, fmt.Sprintf("Repository %s does not say which updates fix vulnerabilities. Pending: %s.", repo, list.String()))
 	}
 	slices.Sort(gaps)
 	return gaps
@@ -419,7 +409,7 @@ func aptSecurityUpdates(ctx context.Context) ([]osUpdate, []string, error) {
 		if status == "not-installed" || status == "config-files" {
 			continue
 		}
-		if status != "installed" || !validDebPackage(name) {
+		if !validDebPackage(name) {
 			return nil, nil, errors.New("dpkg-query printed an unknown package line")
 		}
 		names = append(names, name)
@@ -452,11 +442,7 @@ func aptSecurityUpdates(ctx context.Context) ([]osUpdate, []string, error) {
 		if index == "/var/lib/dpkg/status" {
 			continue
 		}
-		if !source.distribution {
-			if _, ok := unrated[source.host]; !ok {
-				unrated[source.host] = nil
-			}
-		} else if source.security {
+		if source.distribution && source.security {
 			stamps[aptReleasePath(index)] = true
 		}
 	}
@@ -477,7 +463,7 @@ func aptSecurityUpdates(ctx context.Context) ([]osUpdate, []string, error) {
 			break
 		}
 		if time.Since(st.ModTime()) > osMetadataMaxAge {
-			gaps = append(gaps, "The security package lists were "+osMetadataStale+".")
+			gaps = append(gaps, "The security package lists are "+osMetadataStale+".")
 			break
 		}
 	}
