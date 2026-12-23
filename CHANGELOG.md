@@ -12,7 +12,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 ### Security
 
 - With automatic permission fixes on and dry run off, CSM removes unexpected setuid and setgid bits from packaged files unless you suppress the finding.
-- Quarantine now removes confirmed malicious files more reliably, also while they are in use, and puts back a file whose content changes during the move.
+- CSM can quarantine confirmed malicious files in use and saves their current permissions, ownership and modification time for restore.
 - Automatic file response now keeps running for other accounts when a file is busy.
 
 ### Changed

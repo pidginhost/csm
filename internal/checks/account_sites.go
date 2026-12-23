@@ -209,15 +209,29 @@ func scanIdentityPrefix(info os.FileInfo) string {
 // expected bounds the read even if the file grows. A change of times
 // alone between detection and quarantine is not a change of content.
 func scanFileIdentity(f *os.File, expected os.FileInfo) string {
+	identity, _ := readFileIdentity(f, expected, nil)
+	return identity
+}
+
+// readFileIdentity completes the detector's prefix from the same open file.
+// Callers that act on the file distinguish a changed source from an I/O error.
+func readFileIdentity(f *os.File, expected os.FileInfo, prefix []byte) (string, error) {
+	offset := int64(len(prefix))
+	remaining := expected.Size() - offset
 	h := sha256.New()
-	if _, err := io.CopyN(h, io.NewSectionReader(f, 0, expected.Size()), expected.Size()); err != nil {
-		return ""
+	_, _ = h.Write(prefix)
+	n, err := io.Copy(h, io.NewSectionReader(f, offset, remaining))
+	if err != nil {
+		return "", err
 	}
 	info, err := f.Stat()
-	if err != nil || !sameFileIdentity(expected, info) || expected.Size() != info.Size() {
-		return ""
+	if err != nil {
+		return "", err
 	}
-	return contentIdentity(info, fmt.Sprintf("%x", h.Sum(nil)))
+	if n != remaining || !sameFileAndSize(expected, info) {
+		return "", refuseFileResponse(fmt.Errorf("%s", changedSinceScan))
+	}
+	return contentIdentity(info, fmt.Sprintf("%x", h.Sum(nil))), nil
 }
 
 // nestedSite reports whether the walk of a site has reached another site. That

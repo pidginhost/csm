@@ -71,14 +71,17 @@ func copyQuarantineFileByFD(src *os.File, qPath string, metadata []byte, size in
 // tick, and the detector reads only a leading window of the file.
 func requireScannedHead(fd *os.File, head []byte) error {
 	if len(head) == 0 {
-		return errors.New("no scanned content to compare")
+		return refuseFileResponse(errors.New("no scanned content to compare"))
 	}
 	current := make([]byte, len(head))
 	if _, err := fd.ReadAt(current, 0); err != nil {
+		if errors.Is(err, io.EOF) {
+			return refuseFileResponse(err)
+		}
 		return fmt.Errorf("read scanned window: %w", err)
 	}
 	if !bytes.Equal(current, head) {
-		return errors.New("content differs from the scanned bytes")
+		return refuseFileResponse(errors.New("content differs from the scanned bytes"))
 	}
 	return nil
 }
@@ -97,10 +100,11 @@ func requireScannedContent(f *os.File, scanned string) error {
 		return changed
 	}
 	h := sha256.New()
-	if _, err := io.Copy(h, io.NewSectionReader(f, 0, info.Size())); err != nil {
+	n, err := io.Copy(h, io.NewSectionReader(f, 0, info.Size()))
+	if err != nil {
 		return err
 	}
-	if fmt.Sprintf("%x", h.Sum(nil)) != parts[3] {
+	if n != info.Size() || fmt.Sprintf("%x", h.Sum(nil)) != parts[3] {
 		return changed
 	}
 	return nil
@@ -134,19 +138,26 @@ func readJudgedContent(path string, info os.FileInfo) ([]byte, string, error) {
 
 // scannedEventIdentity names the content behind a detector's descriptor. data
 // is what the detector read, from the start of the file.
-func scannedEventIdentity(fd int, data []byte, scanned os.FileInfo) string {
-	if int64(len(data)) == scanned.Size() {
-		return contentIdentity(scanned, hashBytes(data))
+func scannedEventIdentity(fd int, data []byte, scanned os.FileInfo) (string, error) {
+	if !CanFingerprintContent(scanned.Size()) {
+		return "", nil
 	}
-	if fd < 0 || !CanFingerprintContent(scanned.Size()) {
-		return ""
+	head := int64(len(data))
+	if head > scanned.Size() {
+		return "", refuseFileResponse(fmt.Errorf("%s", changedSinceScan))
+	}
+	if head == scanned.Size() {
+		return contentIdentity(scanned, hashBytes(data)), nil
+	}
+	if fd < 0 {
+		return "", nil
 	}
 	f, err := dupFile(fd, "event")
 	if err != nil {
-		return ""
+		return "", err
 	}
 	defer func() { _ = f.Close() }()
-	return scanFileIdentity(f, scanned)
+	return readFileIdentity(f, scanned, data)
 }
 
 func dupFile(fd int, name string) (*os.File, error) {
@@ -159,11 +170,7 @@ func dupFile(fd int, name string) (*os.File, error) {
 
 // refreshQuarantineRecord gives a restore the mode, owner and time the file
 // has now, if they are not those of recorded.
-func refreshQuarantineRecord(qPath string, recorded os.FileInfo, fd *os.File) error {
-	info, err := fd.Stat()
-	if err != nil {
-		return err
-	}
+func refreshQuarantineRecord(qPath string, recorded, info os.FileInfo) error {
 	was, now := quarantineMetadata("", recorded, ""), quarantineMetadata("", info, "")
 	if was.Mode == now.Mode && was.Owner == now.Owner && was.Group == now.Group && was.OriginalModTime.Equal(now.OriginalModTime) {
 		return nil
@@ -218,7 +225,7 @@ func removeQuarantinedSourceMode(path, qPath string, original os.FileInfo, requi
 
 func discardUntrustworthyQuarantineCopy(qPath string, cause error) error {
 	if err := discardQuarantineCopy(qPath); err != nil {
-		return errors.Join(cause, err)
+		return fmt.Errorf("%v; discard quarantine copy: %w", cause, err)
 	}
 	return refuseFileResponse(cause)
 }

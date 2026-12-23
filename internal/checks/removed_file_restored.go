@@ -38,22 +38,25 @@ func requireRemovedContent(file *os.File, removed RemovedFile) error {
 		return err
 	}
 	if hex.EncodeToString(h.Sum(nil)) != removed.SHA256 {
-		return errors.New("content differs from the removed bytes")
+		return refuseFileResponse(errors.New("content differs from the removed bytes"))
 	}
 	return nil
 }
 
 func requireRemoval(removed RemovedFile) error {
 	if current, ok := RemovedFileAt(removed.Path); !ok || current != removed {
-		return errors.New("removal evidence changed")
+		return refuseFileResponse(errors.New("removal evidence changed"))
 	}
 	return nil
 }
 
-func quarantineRestoredTarget(path, qPath string, info os.FileInfo, metadata QuarantineMeta, removed RemovedFile) error {
+func quarantineRestoredTarget(path, qPath string, info os.FileInfo, metadata QuarantineMeta, removed RemovedFile, scanned string) error {
 	return quarantineTargetWith(path, qPath, info, metadata, func(path, qPath string, info os.FileInfo, data []byte) error {
-		return quarantineFileTOCTOUSafeMode(path, qPath, info, data, true, -1, func(*os.File) error {
+		return quarantineFileTOCTOUSafeMode(path, qPath, info, data, true, -1, func(file *os.File) error {
+			if scanned == "" {
+				return requireRemovedContent(file, removed)
+			}
 			return requireRemoval(removed)
-		}, contentIdentity(info, removed.SHA256))
+		}, scanned)
 	})
 }

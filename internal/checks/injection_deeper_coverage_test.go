@@ -930,34 +930,15 @@ func TestAutoQuarantineFilesSkipsSymlink(t *testing.T) {
 }
 
 func TestAutoQuarantineFilesRealtimeSkipsLowConfidence(t *testing.T) {
-	cfg := &config.Config{}
-	cfg.AutoResponse.Enabled = true
-	cfg.AutoResponse.QuarantineFiles = true
+	cfg, homes := fileResponseFixture(t, "")
+	body := []byte(strings.Repeat("<?php echo 'hello'; ?>\n", 30))
+	f := responseFile(t, homes, "alice", "test.php", body)
+	f.Check, f.Details = "signature_match_realtime", "Category: webshell\nRule: test_rule"
 
-	// Low-entropy content
-	lowEntropy := strings.Repeat("<?php echo 'hello'; ?>\n", 30)
-
-	withMockOS(t, &mockOS{
-		lstat: func(name string) (os.FileInfo, error) {
-			return fakeFileInfo{name: "test.php", size: int64(len(lowEntropy))}, nil
-		},
-		readFile: func(name string) ([]byte, error) {
-			return []byte(lowEntropy), nil
-		},
-	})
-
-	findings := []alert.Finding{{
-		Severity: alert.Critical,
-		Check:    "signature_match_realtime",
-		Message:  "YARA match: /home/alice/public_html/test.php",
-		FilePath: "/home/alice/public_html/test.php",
-		Details:  "Category: webshell\nRule: test_rule",
-	}}
-
-	actions := AutoQuarantineFiles(cfg, findings)
-	if len(actions) != 0 {
+	if actions := AutoQuarantineFiles(cfg, []alert.Finding{f}); len(actions) != 0 {
 		t.Errorf("low-confidence realtime match should be skipped, got %d actions", len(actions))
 	}
+	assertResponseFile(t, f.FilePath, body)
 }
 
 func TestAutoQuarantineFilesMultipleCheckTypes(t *testing.T) {

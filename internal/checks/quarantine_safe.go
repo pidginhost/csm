@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -119,7 +120,10 @@ func quarantineFileIn(source *safepath.Dir, pin *sitePin, path, qPath string, or
 	// shape at this point means someone is trying to move CSM at a
 	// device node or pipe.
 	if !cur.Mode().IsRegular() {
-		return fmt.Errorf("quarantine: refusing non-regular file at %s (mode=%v)", path, cur.Mode())
+		return refuseFileResponse(fmt.Errorf("quarantine: refusing non-regular file at %s (mode=%v)", path, cur.Mode()))
+	}
+	if scanned != "" && !strings.HasPrefix(scanned, scanIdentityPrefix(originalInfo)) {
+		return refuseFileResponse(fmt.Errorf("%s", changedSinceScan))
 	}
 	if prepareErr := quarantineBeforeLease(path); prepareErr != nil {
 		return fmt.Errorf("quarantine: prepare stable content for %s: %w", path, prepareErr)
@@ -134,7 +138,7 @@ func quarantineFileIn(source *safepath.Dir, pin *sitePin, path, qPath string, or
 			return refuseFileResponse(fmt.Errorf("quarantine: cannot hold stable content for %s while another descriptor is open: %w", path, leaseErr))
 		}
 		if contentErr := verifyContent(fd); contentErr != nil {
-			return refuseFileResponse(fmt.Errorf("quarantine: file at %s changed before atomic capture: %w", path, contentErr))
+			return fmt.Errorf("quarantine: file at %s changed before atomic capture: %w", path, contentErr)
 		}
 	}
 	if scanned != "" {
@@ -147,7 +151,7 @@ func quarantineFileIn(source *safepath.Dir, pin *sitePin, path, qPath string, or
 		return fmt.Errorf("quarantine: fstat stable source %s: %w", path, err)
 	}
 	versionChanged := !SameFileVersion(stable, originalInfo)
-	if scanned == "" && (!sameContentShape(stable, originalInfo) || versionChanged && (requireVersion || fileLinkCount(stable) <= 1)) {
+	if stable.Size() != originalInfo.Size() || scanned == "" && (!sameContentShape(stable, originalInfo) || versionChanged && (requireVersion || fileLinkCount(stable) <= 1)) {
 		return refuseFileResponse(fmt.Errorf("quarantine: file at %s changed before atomic capture", path))
 	}
 	cur = stable
@@ -159,7 +163,17 @@ func quarantineFileIn(source *safepath.Dir, pin *sitePin, path, qPath string, or
 		return fmt.Errorf("quarantine: copy %s -> %s: %w", path, qPath, err)
 	}
 
-	err = removeQuarantinedSourcePinned(source, pin, path, qPath, cur, originalInfo, requireVersion, fd, leased, scanned)
+	// Every later exit can retain this copy for recovery, including a
+	// refusal before the source name can be captured.
+	saved, err := verifyQuarantineCopy(qPath, scanned, originalInfo.Size())
+	if errors.Is(err, errFileResponseRefused) {
+		return discardUntrustworthyQuarantineCopy(qPath, err)
+	}
+	if err != nil {
+		return fmt.Errorf("quarantine: verify recovery copy at %s: %w", qPath, err)
+	}
+	evidence := quarantineEvidence{fd: fd, leased: leased, recorded: originalInfo, scanned: scanned, saved: saved}
+	err = removeQuarantinedSourcePinned(source, pin, path, qPath, cur, requireVersion, evidence)
 	if err != nil {
 		return err
 	}
@@ -203,15 +217,23 @@ func removeQuarantinedSourcePlatform(path, qPath string, original os.FileInfo, r
 		defer releaseQuarantineLease(fd)
 		leased = fd
 	}
-	return removeQuarantinedSourcePinned(source, nil, path, qPath, original, original, requireVersion, fd, leased, "")
+	evidence := quarantineEvidence{fd: fd, leased: leased, recorded: original}
+	return removeQuarantinedSourcePinned(source, nil, path, qPath, original, requireVersion, evidence)
+}
+
+type quarantineEvidence struct {
+	fd, leased *os.File
+	recorded   os.FileInfo // Source attributes in the restore record.
+	scanned    string
+	saved      os.FileInfo // Version of the verified private copy.
 }
 
 // removeQuarantinedSourcePinned atomically captures the live directory entry
 // into a private same-filesystem directory before checking and removing it.
 // Validation and unlink therefore operate on one name that tenant writers
-// cannot swap between syscalls. recorded is what the quarantine record was
-// made from. leased is nil when the caller holds no lease to recheck.
-func removeQuarantinedSourcePinned(source *safepath.Dir, pin *sitePin, path, qPath string, original, recorded os.FileInfo, requireVersion bool, fd, leased *os.File, scanned string) error {
+// cannot swap between syscalls.
+func removeQuarantinedSourcePinned(source *safepath.Dir, pin *sitePin, path, qPath string, original os.FileInfo, requireVersion bool, evidence quarantineEvidence) error {
+	scanned := evidence.scanned
 	sourceName := filepath.Base(path)
 	if err := pin.inPlace(path); err != nil {
 		return fmt.Errorf("quarantine: %w; recovery copy retained at %s", err, qPath)
@@ -231,7 +253,7 @@ func removeQuarantinedSourcePinned(source *safepath.Dir, pin *sitePin, path, qPa
 	beforeCapture, err := source.Lstat(sourceName)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return acceptMissingSource(source, qPath, scanned)
+			return evidence.acceptMissingSource(source, qPath)
 		}
 		return fmt.Errorf("quarantine: stat source before atomic capture %s; recovery copy retained at %s: %w", path, qPath, fileResponseSourceError(err))
 	}
@@ -245,7 +267,7 @@ func removeQuarantinedSourcePinned(source *safepath.Dir, pin *sitePin, path, qPa
 	if beforeCapture.Size() != original.Size() || scanned == "" && (!sameContentShape(beforeCapture, original) || versionChanged && (requireVersion || fileLinkCount(beforeCapture) <= 1)) {
 		return discardUntrustworthyQuarantineCopy(qPath, fmt.Errorf("quarantine: source changed before atomic capture %s", path))
 	}
-	if leaseErr := requireQuarantineLease(leased); leaseErr != nil && scanned == "" {
+	if leaseErr := requireQuarantineLease(evidence.leased); leaseErr != nil && scanned == "" {
 		return discardUntrustworthyQuarantineCopy(qPath, fmt.Errorf("quarantine: stable content lease broke before atomic capture %s: %w", path, leaseErr))
 	}
 
@@ -264,7 +286,7 @@ func removeQuarantinedSourcePinned(source *safepath.Dir, pin *sitePin, path, qPa
 	const capturedName = "captured"
 	if err := source.RenameTo(sourceName, stage, capturedName); err != nil {
 		if os.IsNotExist(err) {
-			return acceptMissingSource(source, qPath, scanned)
+			return evidence.acceptMissingSource(source, qPath)
 		}
 		return fmt.Errorf("quarantine: capture source before unlink %s; recovery copy retained at %s: %w", path, qPath, fileResponseSourceError(err))
 	}
@@ -315,7 +337,7 @@ func removeQuarantinedSourcePinned(source *safepath.Dir, pin *sitePin, path, qPa
 		}
 		return fmt.Errorf("quarantine: unlink source %s; recovery copy retained at %s: %w", path, qPath, unlinkErr)
 	}
-	if err := proveCapturedSource(stage, capturedName, captured, recorded, fd, leased, scanned, qPath); err != nil {
+	if err := evidence.proveCapturedSource(stage, capturedName, captured, qPath); err != nil {
 		cause := fmt.Errorf("quarantine: verify captured source before unlink %s: %w", path, err)
 		refused := errors.Is(err, errFileResponseRefused)
 		if rollbackErr := restoreCapturedSource(stage, capturedName, source, sourceName); rollbackErr != nil {
@@ -355,13 +377,13 @@ func removeQuarantinedSourcePinned(source *safepath.Dir, pin *sitePin, path, qPa
 }
 
 // acceptMissingSource ends a move whose source name is gone after the copy.
-// The copy may have content that was written while it was made.
-func acceptMissingSource(source *safepath.Dir, qPath, scanned string) error {
-	if scanned != "" {
-		if err := requireScannedCopy(qPath, scanned); errors.Is(err, errFileResponseRefused) {
-			return discardUntrustworthyQuarantineCopy(qPath, fmt.Errorf("quarantine: source vanished: %w", err))
-		} else if err != nil {
-			return fmt.Errorf("quarantine: source vanished; recovery copy retained at %s: %w", qPath, err)
+func (e quarantineEvidence) acceptMissingSource(source *safepath.Dir, qPath string) error {
+	if e.saved != nil {
+		if _, err := e.refreshRecord(qPath); err != nil {
+			return fmt.Errorf("quarantine: source vanished; check recovery copy at %s: %w", qPath, err)
+		}
+		if err := e.checkRecovery(qPath); err != nil {
+			return fmt.Errorf("quarantine: source vanished; check recovery copy at %s: %w", qPath, err)
 		}
 	}
 	if err := source.Sync(); err != nil {
@@ -370,55 +392,91 @@ func acceptMissingSource(source *safepath.Dir, qPath, scanned string) error {
 	return nil
 }
 
-func requireScannedCopy(qPath, scanned string) error {
-	saved, err := os.Open(qPath) // #nosec G304 -- CSM's own copy in its private quarantine directory.
+func verifyQuarantineCopy(qPath, scanned string, size int64) (os.FileInfo, error) {
+	info, err := os.Lstat(qPath)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("quarantine copy is not a regular file")
+	}
+	if info.Size() != size {
+		return nil, refuseFileResponse(errors.New("source size changed during copy"))
+	}
+	if scanned == "" {
+		return info, nil
+	}
+	saved, err := os.OpenFile(qPath, os.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW, 0) // #nosec G304 -- CSM's own copy in its private quarantine directory.
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = saved.Close() }()
+	return info, requireScannedContent(saved, scanned)
+}
+
+func (e *quarantineEvidence) refreshRecord(qPath string) (os.FileInfo, error) {
+	info, err := e.fd.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if err := refreshQuarantineRecord(qPath, e.recorded, info); err != nil {
+		return nil, fmt.Errorf("update quarantine record: %w", err)
+	}
+	e.recorded = info
+	return info, nil
+}
+
+func (e quarantineEvidence) checkRecovery(qPath string) error {
+	if e.saved == nil {
+		return nil
+	}
+	current, err := os.Lstat(qPath)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = saved.Close() }()
-	return requireScannedContent(saved, scanned)
-}
-
-// proveCapturedSource checks, right before the unlink, that the source and its
-// copy have the judged content, and that the record describes the file.
-func proveCapturedSource(stage *safepath.Dir, name string, captured, recorded os.FileInfo, fd, leased *os.File, scanned, qPath string) error {
-	if err := refreshQuarantineRecord(qPath, recorded, fd); err != nil {
-		return fmt.Errorf("update quarantine record: %w", err)
+	if !SameFileVersion(e.saved, current) {
+		return errors.New("quarantine copy changed")
 	}
-	if scanned == "" {
-		if err := validateCapturedQuarantineSource(stage, name, captured, leased); err != nil {
-			return refuseFileResponse(err)
-		}
-		return nil
-	}
-	// Nobody could write under a lease that is still held.
-	if leased != nil && requireQuarantineLease(leased) == nil {
-		return nil
-	}
-	if err := requireScannedCopy(qPath, scanned); err != nil {
+	meta, err := os.Lstat(qPath + ".meta")
+	if err != nil {
 		return err
 	}
-	return requireCapturedContent(fd, scanned)
+	if !meta.Mode().IsRegular() {
+		return errors.New("quarantine record is not a regular file")
+	}
+	return nil
 }
 
-// requireCapturedContent compares the source after its name is gone. If its
-// version changed during a read, it reads again.
-func requireCapturedContent(fd *os.File, scanned string) error {
+// proveCapturedSource checks the captured file against the verified copy.
+func (e quarantineEvidence) proveCapturedSource(stage *safepath.Dir, name string, captured os.FileInfo, qPath string) error {
+	// Persist changed attributes before the last lease check or source read.
 	for range 3 {
-		before, err := fd.Stat()
+		before, err := e.refreshRecord(qPath)
 		if err != nil {
 			return err
 		}
-		if err = requireScannedContent(fd, scanned); err != nil {
+		if e.scanned == "" {
+			if err = validateCapturedQuarantineSource(stage, name, captured, e.leased); err != nil {
+				return refuseFileResponse(err)
+			}
+			break
+		}
+		if e.leased != nil && requireQuarantineLease(e.leased) == nil {
+			break
+		}
+		if err = requireScannedContent(e.fd, e.scanned); err != nil {
 			return err
 		}
 		quarantineAfterCapturedRead()
-		after, err := fd.Stat()
-		if err != nil || SameFileVersion(before, after) {
+		after, err := e.fd.Stat()
+		if err != nil {
 			return err
 		}
+		if SameFileVersion(before, after) {
+			break
+		}
 	}
-	return nil
+	return e.checkRecovery(qPath)
 }
 
 func validateCapturedQuarantineSource(stage *safepath.Dir, name string, captured os.FileInfo, leased *os.File) error {

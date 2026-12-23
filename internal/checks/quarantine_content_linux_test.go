@@ -843,9 +843,13 @@ func TestContentIdentityLimit(t *testing.T) {
 				t.Errorf("%d bytes: a file of another size was accepted: %v", size, err)
 			}
 		}
+		event, eventErr := scannedEventIdentity(int(f.Fd()), []byte("content"), info)
+		if eventErr != nil {
+			t.Fatal(eventErr)
+		}
 		for name, got := range map[string]string{
 			"response": judged,
-			"event":    scannedEventIdentity(int(f.Fd()), []byte("content"), info),
+			"event":    event,
 			"scan":     accountFileIdentity(ctx, path, info),
 		} {
 			if got != want {

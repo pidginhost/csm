@@ -295,10 +295,14 @@ func quarantineChosenTarget(path string, info os.FileInfo, pin *sitePin) Remedia
 	if free, err := quarantineFreeSpace(quarantineDir); err == nil && info.Size() > 0 && uint64(info.Size()) > free { // #nosec G115 -- the size is positive.
 		return RemediationResult{Error: fmt.Sprintf("not enough free space to quarantine the file: it has %d MiB, and %s has %d MiB free. The file was not moved", info.Size()>>20, quarantineDir, free>>20)}
 	}
-	scanned := ""
-	if target, err := pin.open(path, info); err == nil {
-		scanned = scanFileIdentity(target.File, info)
-		target.Close()
+	target, err := pin.open(path, info)
+	if err != nil {
+		return fixError(fileResponseSourceError(err))
+	}
+	scanned, err := readFileIdentity(target.File, info, nil)
+	target.Close()
+	if err != nil {
+		return fixError(err)
 	}
 	return quarantineVerifiedTarget(path, info, pin, scanned)
 }

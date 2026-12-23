@@ -56,11 +56,6 @@ func (s SiteTarget) QuarantineFindingFile(f alert.Finding) (RemediationResult, b
 	if f.ScanQuarantineRefusal != "" {
 		return RemediationResult{Refused: true, Error: f.ScanQuarantineRefusal}, true
 	}
-	// The move below reports a file that cannot be read.
-	content, scanned, _ := readJudgedContent(f.FilePath, info)
-	if cleanedSinceScan(f, f.FilePath, info, content) {
-		return RemediationResult{}, false
-	}
 	roots := effectiveFixRoots(fixQuarantineAllowedRoots, quarantineExtraRoots...)
 	s.scan = true
 	pin, site, err := s.permit(f.FilePath, roots)
@@ -71,6 +66,13 @@ func (s SiteTarget) QuarantineFindingFile(f alert.Finding) (RemediationResult, b
 	// Both the clean and the move copy the file first.
 	if pin.readOnly(f.FilePath) {
 		return pin.readOnlyRefusal(), true
+	}
+	content, scanned, err := readJudgedContent(f.FilePath, info)
+	if err != nil {
+		return fixError(err), true
+	}
+	if cleanedSinceScan(f, f.FilePath, info, content) {
+		return RemediationResult{}, false
 	}
 	// The package lookup may take time. Verify the file after it returns.
 	shouldClean := ShouldCleanInsteadOfQuarantine(f.FilePath)
