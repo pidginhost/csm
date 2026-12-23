@@ -1040,6 +1040,49 @@ func TestScanQuarantineRefusesCompanionInReplacedSite(t *testing.T) {
 	}
 }
 
+// What the refusal of a replaced site advises works. Listing the site lifts it
+// for a fix, but not for the quarantine of a scan: that needs a new scan.
+func TestReplacedSiteAdviceWorks(t *testing.T) {
+	h := newAccountSiteHost(t)
+	h.drop(t, "var/www/c")
+	path := h.p("var/www/c/c99.php")
+	old := *diskBinding(t, h.p("var/www/c"), uidBob)
+	old.Ino++
+	fix := func() RemediationResult {
+		return h.operator(&old).ApplyFix(context.Background(), "webshell", "", "", path)
+	}
+	quarantine := func(site *alert.SiteBinding) RemediationResult {
+		res, _ := h.operator(site).QuarantineFindingFile(siteScanFinding(path, site))
+		return res
+	}
+	if res := fix(); res.Success || !strings.Contains(res.Error, "add it to account_roots") {
+		t.Errorf("fix: %+v", res)
+	}
+	for _, listed := range []bool{false, true} {
+		if listed {
+			fixQuarantineAllowedRoots = []string{h.p("var/www/c")}
+		}
+		if res := quarantine(&old); res.Success || !strings.HasSuffix(res.Error, "Check the directory, then scan again") {
+			t.Errorf("quarantine, listed %v: %+v", listed, res)
+		}
+		if listed {
+			if res := fix(); !res.Success {
+				t.Errorf("fix after the site was listed: %+v", res)
+			}
+			h.drop(t, "var/www/c")
+		}
+		scanned := h.scan(context.Background(), "bob")
+		i := slices.IndexFunc(scanned, func(f alert.Finding) bool { return f.FilePath == path && f.Check == "webshell" })
+		if i < 0 {
+			t.Fatalf("control: findings %q", h.rows(scanned))
+		}
+		if res := quarantine(scanned[i].Site); !res.Success {
+			t.Errorf("quarantine after a new scan, listed %v: %+v", listed, res)
+		}
+		h.drop(t, "var/www/c")
+	}
+}
+
 // Below a fix root the binding only guards the quarantine. A site that was
 // replaced or got another owner is refused. In an unchanged one the file is
 // moved or cleaned, and its record names no site: the restore needs none.
@@ -1072,6 +1115,9 @@ func TestScanQuarantineBelowFixRoot(t *testing.T) {
 				res, eligible := h.operator(f.Site).QuarantineFindingFile(f)
 				if !eligible || res.Success != (change == "none") {
 					t.Errorf("%s: %+v, %v", f.FilePath, res, eligible)
+				}
+				if change != "none" && (!strings.HasSuffix(res.Error, "Check the directory, then scan again") || strings.Contains(res.Error, "account_roots")) {
+					t.Errorf("advice in %q", res.Error)
 				}
 				done[filepath.Base(f.FilePath)] = true
 			}

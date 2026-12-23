@@ -155,7 +155,7 @@ If the site changes during a fix, quarantine or restore, CSM reports the problem
 |------------------|------------|
 | No write access to this site | Install the [write grant](#write-grant-for-a-found-site) and restart the service |
 | The file must have a single hard link | Check linked releases and backups. Give the live site a separate copy before retrying |
-| The site directory was replaced, moved or changed owner | Find out who changed it. If the directory is right, [list the site in `account_roots`](#before-you-list-a-site) |
+| The site directory was replaced, moved or changed owner | Find out who changed it. If the directory is right and the message comes from a scan, scan again. For a fix or a restore, [list the site in `account_roots`](#before-you-list-a-site) |
 | The path was recorded for one site and is now in another | Scan again as described above. If you added or moved a site, also restart CSM so that real-time monitoring knows it. To restore, [list the site in `account_roots`](#before-you-list-a-site) |
 | Discovery no longer finds a site | Check the web server configuration, or [list the site in `account_roots`](#before-you-list-a-site) |
 | The site of the file is not certain | Run `csm doctor`. It names the site or variable CSM could not resolve |

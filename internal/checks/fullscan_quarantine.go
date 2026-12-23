@@ -42,7 +42,7 @@ var eligibleFullScanChecks = map[string]bool{
 // WordPress core, plugin or theme file is cleaned in place rather than moved,
 // because moving it takes the site down while only the injected code had to go.
 func QuarantineFindingFile(f alert.Finding) (RemediationResult, bool) {
-	return SiteTarget{}.QuarantineFindingFile(f)
+	return SiteTarget{Binding: f.Site}.QuarantineFindingFile(f)
 }
 
 // QuarantineFindingFile can also clean a file in a found site, or move it out.
@@ -55,9 +55,7 @@ func (s SiteTarget) QuarantineFindingFile(f alert.Finding) (RemediationResult, b
 		return RemediationResult{}, false
 	}
 	roots := effectiveFixRoots(fixQuarantineAllowedRoots, quarantineExtraRoots...)
-	if s.Binding == nil {
-		s.Binding = f.Site
-	}
+	s.scan = true
 	site, err := s.permit(f.FilePath, roots)
 	if err != nil {
 		return RemediationResult{Error: err.Error()}, true

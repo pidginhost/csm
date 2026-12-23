@@ -51,6 +51,9 @@ type SiteTarget struct {
 	// Binding is the site recorded with the finding, nil when none was. The
 	// selected site must equal it.
 	Binding *alert.SiteBinding
+	// scan marks the quarantine of a scan. Its findings keep the site they
+	// were made in, so an account_roots entry does not lift a refusal.
+	scan bool
 }
 
 // sitePin holds the checked site and the directory of the target open, so
@@ -242,7 +245,7 @@ func (s SiteTarget) pinRoot(path string, outside error) (*sitePin, error) {
 	if len(sources) == 0 {
 		return nil, refuseFileResponse(fmt.Errorf("the web server configuration alone does not allow changes in %s. Nothing was changed. %s", EscapeSiteText(root.Path), listSiteAdvice))
 	}
-	changed := siteReplaced(root.Path)
+	changed := s.replaced(root.Path)
 	site := siteBinding(root)
 	declared := func() bool {
 		return slices.ContainsFunc(sources, func(src SiteSource) bool { return a.stillNames(src, root) })
@@ -262,8 +265,12 @@ func (s SiteTarget) pinRoot(path string, outside error) (*sitePin, error) {
 	return &sitePin{root: dir, site: site, declared: declared}, nil
 }
 
-func siteReplaced(root string) error {
-	return refuseFileResponse(fmt.Errorf("the site directory %s was replaced, moved or changed owner. Nothing was changed. %s", EscapeSiteText(root), listSiteAdvice))
+func (s SiteTarget) replaced(root string) error {
+	advice := listSiteAdvice
+	if s.scan {
+		advice = "Check the directory, then scan again"
+	}
+	return refuseFileResponse(fmt.Errorf("the site directory %s was replaced, moved or changed owner. Nothing was changed. %s", EscapeSiteText(root), advice))
 }
 
 // permit checks a file before a change that asks for no site itself. A
@@ -272,7 +279,7 @@ func siteReplaced(root string) error {
 // roots: a restore there needs none.
 func (s SiteTarget) permit(path string, roots []string) (*alert.SiteBinding, error) {
 	if s.Binding != nil && !siteStillBound(s.Binding) {
-		return nil, siteReplaced(s.Binding.Root)
+		return nil, s.replaced(s.Binding.Root)
 	}
 	_, err := sanitizeFixPath(path, roots)
 	switch {
