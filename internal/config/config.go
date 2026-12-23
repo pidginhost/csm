@@ -1684,82 +1684,6 @@ func (c *Config) BotRangesAutoUpdate() bool {
 	return *c.Reputation.BotRanges.AutoUpdate
 }
 
-type defaultPresence struct {
-	smtpProbeThreshold         bool
-	smtpBruteSlowThreshold     bool
-	mailBruteSlowThreshold     bool
-	mailSprayBreadth           bool
-	mailSprayMissingNetworks   bool
-	forwardGuard               forwardGuardPresence
-	antispam                   antispamPresence
-	phpRelay                   phpRelayPresence
-	retention                  retentionPresence
-	backupRetentionDays        bool
-	blockDigestMinBlock        bool
-	thresholdsRollingCoverage  bool
-	thresholdsDropperDetection bool
-	httpASNCrawlMinIPs         bool
-	httpASNCrawlReverseProxy   bool
-	xmlrpcThreshold            bool
-	integrityImmutable         bool
-	backdoorPorts              bool
-	suppressWebmail            bool
-	autoResponse               autoResponsePresence
-	// The trusted_proxies lists as written, null entries kept as "".
-	webServerProxies, challengeProxies         []string
-	webServerProxiesRead, challengeProxiesRead bool
-	// firewall records which firewall: keys the operator wrote, so a
-	// partial block keeps the defaults for everything unlisted. nil means
-	// the whole block was absent.
-	firewall map[string]bool
-}
-
-// autoResponsePresence distinguishes omitted values from explicit zero or
-// empty values that validation must reject while the corresponding feature is
-// enabled.
-type autoResponsePresence struct {
-	blockExpiry       bool
-	netBlockThreshold bool
-	netBlockWindow    bool
-	permBlockCount    bool
-	permBlockInterval bool
-}
-
-// forwardGuardPresence records which forward-guard fields were set explicitly,
-// so an operator's literal false survives the safe default-true.
-type forwardGuardPresence struct {
-	dryRun            bool
-	retention         bool
-	bounceBackscatter bool
-	spamFlagged       bool
-	malware           bool
-	badSenderIP       bool
-	authFail          bool
-}
-
-// antispamPresence records which antispam fields were set to a non-null
-// value, so an explicit false or zero survives the defaults.
-type antispamPresence struct {
-	dryRun      bool
-	socket      bool
-	rejectScore bool
-	tagScore    bool
-	reporter    bool
-}
-
-// phpRelayPresence records PHP-relay fields where a literal zero has runtime
-// meaning and must not be overwritten by defaults.
-type phpRelayPresence struct {
-	fanoutDistinctRecipients bool
-	ipRecipientSpread        bool
-}
-
-// retentionPresence records fields where a literal zero has runtime meaning and
-// must not be overwritten by defaults.
-type retentionPresence struct {
-	compactMinSizeMB bool
-}
-
 // ForwardGuardConfig configures the email forward-guard. Enabled is the master
 // switch (default off); DryRun (default true) accounts without holding. Each
 // hold signal is individually toggleable; unset signals default on but only
@@ -1817,87 +1741,33 @@ type ForwardHoldSignals struct {
 	AuthFail          bool `yaml:"auth_fail"`
 }
 
-func applyDefaults(cfg *Config, presence defaultPresence) {
-	if presence.webServerProxiesRead {
-		cfg.WebServer.TrustedProxies = presence.webServerProxies
+// applyDefaults fills unset keys from the built-in table, then settles the
+// values one key derives from another.
+func applyDefaults(cfg *Config, written writtenKeys) {
+	// yaml.v3 drops null sequence entries when decoding []string. Keep them
+	// as "" so Validate reports them instead of losing them silently.
+	if list, ok := trustedProxyList(written.node("web_server.trusted_proxies")); ok {
+		cfg.WebServer.TrustedProxies = list
 	}
-	if presence.challengeProxiesRead {
-		cfg.Challenge.TrustedProxies = presence.challengeProxies
+	if list, ok := trustedProxyList(written.node("challenge.trusted_proxies")); ok {
+		cfg.Challenge.TrustedProxies = list
 	}
 	for i, name := range cfg.Alerts.Email.DisabledChecks {
 		cfg.Alerts.Email.DisabledChecks[i] = CanonicalCheckName(strings.TrimSpace(name))
 	}
-	// Defaults
-	if cfg.StatePath == "" {
-		cfg.StatePath = "/var/lib/csm/state"
+	// Exemptions are compared in lower case.
+	for i, e := range cfg.EmailProtection.Antispam.Exempt {
+		cfg.EmailProtection.Antispam.Exempt[i] = strings.ToLower(e)
 	}
-	if cfg.Mode == "" {
-		cfg.Mode = ModeEnforce
-	} else {
-		cfg.Mode = normalizeMode(cfg.Mode)
-	}
-	// Binary immutability defaults on; a config written before the key existed
-	// must not read as "disable protection". Explicit false is kept.
-	if !presence.integrityImmutable {
-		cfg.Integrity.Immutable = true
-	}
-	// Webmail login suppression defaults on, as both shipped templates and
-	// the documentation say; a config that omits the key must not start
-	// alerting on every webmail login. Explicit false is kept.
-	if !presence.suppressWebmail {
-		cfg.Suppressions.SuppressWebmail = true
-	}
-	if cfg.Alerts.AuditLog.File.Enabled && cfg.Alerts.AuditLog.File.Path == "" {
-		cfg.Alerts.AuditLog.File.Path = "/var/log/csm/audit.jsonl"
-	}
-	if cfg.Alerts.AuditLog.Syslog.Enabled {
-		if cfg.Alerts.AuditLog.Syslog.Network == "" {
-			cfg.Alerts.AuditLog.Syslog.Network = "udp"
-		}
-		if cfg.Alerts.AuditLog.Syslog.Facility == "" {
-			cfg.Alerts.AuditLog.Syslog.Facility = "local0"
-		}
-	}
+	cfg.AutoResponse.MaxBlocksPerHourDefaulted = cfg.AutoResponse.MaxBlocksPerHour == 0
+
+	fillDefaults(cfg, written)
+
+	cfg.Mode = normalizeMode(cfg.Mode)
 	if cfg.Alerts.Webhook.HMACSecretEnv != "" {
 		if v := os.Getenv(cfg.Alerts.Webhook.HMACSecretEnv); v != "" {
 			cfg.Alerts.Webhook.HMACSecret = v
 		}
-	}
-	{
-		bd := &cfg.Alerts.BlockDigest
-		if bd.Interval == "" {
-			bd.Interval = "1h"
-		}
-		if bd.SendOn == "" {
-			bd.SendOn = "any"
-		}
-		// A literal min_block: 0 means "always show the summary section" and
-		// must survive; only an absent key falls back to 1.
-		if bd.MinBlock == 0 && !presence.blockDigestMinBlock {
-			bd.MinBlock = 1
-		}
-	}
-
-	if cfg.Signatures.RulesDir == "" {
-		cfg.Signatures.RulesDir = "/opt/csm/rules"
-	}
-	if cfg.Signatures.YaraForge.Tier == "" {
-		cfg.Signatures.YaraForge.Tier = "core"
-	}
-	if cfg.Signatures.YaraForge.UpdateInterval == "" {
-		cfg.Signatures.YaraForge.UpdateInterval = "168h"
-	}
-	if cfg.Reputation.BotRanges.UpdateInterval == "" {
-		cfg.Reputation.BotRanges.UpdateInterval = "24h"
-	}
-	if cfg.WebUI.SessionLifetime == "" {
-		cfg.WebUI.SessionLifetime = DefaultBrowserSessionLifetime
-	}
-	if cfg.WebUI.SessionIdleTimeout == "" {
-		cfg.WebUI.SessionIdleTimeout = DefaultBrowserSessionIdleTimeout
-	}
-	if cfg.WebUI.Listen == "" {
-		cfg.WebUI.Listen = "0.0.0.0:9443"
 	}
 	if cfg.WebUI.AuthToken != "" && len(cfg.WebUI.Tokens) == 0 {
 		cfg.WebUI.Tokens = []WebUIToken{{
@@ -1905,511 +1775,15 @@ func applyDefaults(cfg *Config, presence defaultPresence) {
 			IssuedAt: cfg.WebUI.AuthTokenIssuedAt, ExpiresAt: cfg.WebUI.AuthTokenExpiresAt,
 		}}
 	}
-	if cfg.Thresholds.MailQueueWarn == 0 {
-		cfg.Thresholds.MailQueueWarn = 500
-	}
-	if cfg.Thresholds.MailQueueCrit == 0 {
-		cfg.Thresholds.MailQueueCrit = 2000
-	}
-	if cfg.Thresholds.DeepScanIntervalMin == 0 {
-		cfg.Thresholds.DeepScanIntervalMin = 60
-	}
-	if cfg.Thresholds.ExposedFileScanDepth == 0 {
-		cfg.Thresholds.ExposedFileScanDepth = DefaultExposedFileScanDepth
-	}
-	if cfg.Thresholds.PluginCheckIntervalMin == 0 {
-		cfg.Thresholds.PluginCheckIntervalMin = 1440
-	}
-	if cfg.Thresholds.BruteForceWindow == 0 {
-		cfg.Thresholds.BruteForceWindow = 5000
-	}
-	if cfg.Thresholds.PHPConfigWalkMaxDirs <= 0 {
-		cfg.Thresholds.PHPConfigWalkMaxDirs = 50000
-	}
-	if cfg.Thresholds.PHPConfigWalkMaxEntries <= 0 {
-		cfg.Thresholds.PHPConfigWalkMaxEntries = 500000
-	}
-	if cfg.Thresholds.DomlogMaxFiles == 0 {
-		cfg.Thresholds.DomlogMaxFiles = 1000
-	}
-	if cfg.Thresholds.AccountScanMaxFiles == 0 {
-		cfg.Thresholds.AccountScanMaxFiles = 10000
-	}
-	if cfg.Thresholds.CrontabBase64BlobMaxBytes == 0 {
-		cfg.Thresholds.CrontabBase64BlobMaxBytes = 16384
-	}
-	if cfg.Thresholds.DomlogTailLines == 0 {
-		cfg.Thresholds.DomlogTailLines = 500
-	}
-	if cfg.Thresholds.DomlogMaxAgeMin == 0 {
-		cfg.Thresholds.DomlogMaxAgeMin = 30
-	}
-	if cfg.Thresholds.MailLogTailLines == 0 {
-		cfg.Thresholds.MailLogTailLines = 500
-	}
-	if cfg.Thresholds.SyslogMessagesTailLines == 0 {
-		cfg.Thresholds.SyslogMessagesTailLines = 200
-	}
-	if cfg.Thresholds.FTPFailWindowMin == 0 {
-		cfg.Thresholds.FTPFailWindowMin = 30
-	}
-	if cfg.Thresholds.CredStuffingDistinctAccounts == 0 {
-		cfg.Thresholds.CredStuffingDistinctAccounts = 5
-	}
-	if cfg.Thresholds.PAMBruteforceThreshold == 0 {
-		cfg.Thresholds.PAMBruteforceThreshold = 5
-	}
-	if cfg.Thresholds.PAMBruteforceWindowMin == 0 {
-		cfg.Thresholds.PAMBruteforceWindowMin = 10
-	}
-	if cfg.Thresholds.ModSecEscalationHits == 0 {
-		cfg.Thresholds.ModSecEscalationHits = 3
-	}
-	if cfg.Thresholds.ModSecEscalationWindowMin == 0 {
-		cfg.Thresholds.ModSecEscalationWindowMin = 10
-	}
-	if cfg.Thresholds.ModSecLowConfidenceEscalationHits == 0 {
-		cfg.Thresholds.ModSecLowConfidenceEscalationHits = 30
-	}
-	if cfg.Thresholds.HTTPFloodWindowMin <= 0 {
-		cfg.Thresholds.HTTPFloodWindowMin = 5
-	}
-	// HTTPFloodThreshold has no nonzero default: 0 means disabled and
-	// that is the shipped behavior.
-	if cfg.Thresholds.HTTPUASpoofThreshold <= 0 {
-		cfg.Thresholds.HTTPUASpoofThreshold = 30
-	}
-	if cfg.Thresholds.HTTPScannerErrorPct == 0 {
-		cfg.Thresholds.HTTPScannerErrorPct = DefaultHTTPScannerErrorPct
-	}
-	if cfg.Thresholds.HTTPScannerMinDistinctPaths == 0 {
-		cfg.Thresholds.HTTPScannerMinDistinctPaths = DefaultHTTPScannerMinDistinctPaths
-	}
-	if len(cfg.Thresholds.HTTPScannerStatusCodes) == 0 {
-		cfg.Thresholds.HTTPScannerStatusCodes = DefaultHTTPScannerStatusCodes()
-	}
-	if cfg.AutoResponse.HTTPScannerAction == "" {
-		cfg.AutoResponse.HTTPScannerAction = "challenge"
-	}
-	if cfg.Thresholds.SMTPBruteForceThreshold == 0 {
-		cfg.Thresholds.SMTPBruteForceThreshold = 5
-	}
-	if cfg.Thresholds.SMTPBruteForceWindowMin == 0 {
-		cfg.Thresholds.SMTPBruteForceWindowMin = 10
-	}
-	if cfg.Thresholds.SMTPBruteForceSuppressMin == 0 {
-		cfg.Thresholds.SMTPBruteForceSuppressMin = 60
-	}
-	if cfg.Thresholds.SMTPBruteForceSubnetThresh == 0 {
-		cfg.Thresholds.SMTPBruteForceSubnetThresh = 8
-	}
-	if cfg.Thresholds.SMTPAccountSprayThreshold == 0 {
-		cfg.Thresholds.SMTPAccountSprayThreshold = 12
-	}
-	if cfg.Thresholds.SMTPBruteForceMaxTracked == 0 {
-		cfg.Thresholds.SMTPBruteForceMaxTracked = 20000
-	}
-	// Explicit 0 disables the slow-brute signal; absence gets the default.
-	if cfg.Thresholds.SMTPBruteForceSlowThreshold == 0 && !presence.smtpBruteSlowThreshold {
-		cfg.Thresholds.SMTPBruteForceSlowThreshold = 40
-	}
-	if cfg.Thresholds.SMTPBruteForceSlowWindowMin == 0 {
-		cfg.Thresholds.SMTPBruteForceSlowWindowMin = 360
-	}
-	if cfg.Thresholds.SMTPProbeThreshold == 0 && !presence.smtpProbeThreshold {
-		cfg.Thresholds.SMTPProbeThreshold = 100
-	}
-	if cfg.Thresholds.SMTPProbeWindowMin == 0 {
-		cfg.Thresholds.SMTPProbeWindowMin = 5
-	}
-	if cfg.Thresholds.SMTPProbeSuppressMin == 0 {
-		cfg.Thresholds.SMTPProbeSuppressMin = 60
-	}
-	if cfg.Thresholds.SMTPProbeMaxTracked == 0 {
-		cfg.Thresholds.SMTPProbeMaxTracked = 20000
-	}
-	if cfg.Thresholds.MailBruteForceThreshold == 0 {
-		cfg.Thresholds.MailBruteForceThreshold = 5
-	}
-	if cfg.Thresholds.MailBruteForceWindowMin == 0 {
-		cfg.Thresholds.MailBruteForceWindowMin = 10
-	}
-	if cfg.Thresholds.MailBruteForceSuppressMin == 0 {
-		cfg.Thresholds.MailBruteForceSuppressMin = 60
-	}
-	if cfg.Thresholds.MailBruteForceSubnetThresh == 0 {
-		cfg.Thresholds.MailBruteForceSubnetThresh = 8
-	}
-	if cfg.Thresholds.MailAccountSprayThreshold == 0 {
-		cfg.Thresholds.MailAccountSprayThreshold = 12
-	}
-	if cfg.Thresholds.MailBruteForceMaxTracked == 0 {
-		cfg.Thresholds.MailBruteForceMaxTracked = 20000
-	}
-	// Explicit 0 disables the slow-brute signal; absence gets the default.
-	if cfg.Thresholds.MailBruteForceSlowThreshold == 0 && !presence.mailBruteSlowThreshold {
-		cfg.Thresholds.MailBruteForceSlowThreshold = 40
-	}
-	if cfg.Thresholds.MailBruteForceSlowWindowMin == 0 {
-		cfg.Thresholds.MailBruteForceSlowWindowMin = 360
-	}
-	if cfg.Thresholds.MailSprayMode == "" {
-		cfg.Thresholds.MailSprayMode = "observe"
-	}
-	if cfg.Thresholds.MailSprayWindowMin == 0 {
-		cfg.Thresholds.MailSprayWindowMin = 7 * 24 * 60
-	}
-	// Explicit 0 disables the rule; absence gets the default.
-	if cfg.Thresholds.MailSprayBreadthMailboxes == 0 && !presence.mailSprayBreadth {
-		cfg.Thresholds.MailSprayBreadthMailboxes = 2
-	}
-	if cfg.Thresholds.MailSprayMissingNetworks == 0 && !presence.mailSprayMissingNetworks {
-		cfg.Thresholds.MailSprayMissingNetworks = 3
-	}
-	if cfg.Thresholds.MailSprayBlockExpiry == "" {
-		cfg.Thresholds.MailSprayBlockExpiry = DefaultMailSprayBlockExpiry
-	}
-	if cfg.Alerts.MaxPerHour == 0 {
-		cfg.Alerts.MaxPerHour = 30
-	}
-	if cfg.Challenge.ListenAddr == "" {
-		cfg.Challenge.ListenAddr = "127.0.0.1"
-	}
-	if cfg.Challenge.ListenPort == 0 {
-		cfg.Challenge.ListenPort = 8439
-	}
-	if cfg.Challenge.Difficulty == 0 {
-		cfg.Challenge.Difficulty = 2
-	}
-	// An explicit empty list means no port is a backdoor port.
-	if !presence.backdoorPorts {
-		cfg.BackdoorPorts = []int{4444, 5555, 55553, 55555, 31337}
-	}
-	if cfg.Firewall == nil {
-		cfg.Firewall = firewall.DefaultConfig()
-	}
-	applyFirewallFieldDefaults(cfg.Firewall, presence.firewall)
-	if len(cfg.GeoIP.Editions) == 0 {
-		cfg.GeoIP.Editions = []string{"GeoLite2-City", "GeoLite2-ASN"}
-	}
-	if cfg.GeoIP.UpdateInterval == "" {
-		cfg.GeoIP.UpdateInterval = "24h"
-	}
-	EmailAVDefaults(&cfg.EmailAV)
-
-	if cfg.EmailProtection.PasswordCheckIntervalMin == 0 {
-		cfg.EmailProtection.PasswordCheckIntervalMin = 1440
-	}
-	if cfg.EmailProtection.RateWarnThreshold == 0 {
-		cfg.EmailProtection.RateWarnThreshold = 50
-	}
-	if cfg.EmailProtection.RateCritThreshold == 0 {
-		cfg.EmailProtection.RateCritThreshold = 100
-	}
-	if cfg.EmailProtection.RateWindowMin == 0 {
-		cfg.EmailProtection.RateWindowMin = 10
-	}
-
-	applyForwardGuardDefaults(&cfg.EmailProtection.ForwardGuard, presence.forwardGuard)
-	applyAntispamDefaults(&cfg.EmailProtection.Antispam, presence.antispam)
-
-	// EmailProtection.PHPRelay defaults. Freeze/DryRun are *bool and
-	// remain nil here -- accessors resolve the safe defaults
-	// (PHPRelayFreezeEnabled / PHPRelayDryRunEnabled) so we do NOT
-	// mutate them. AccountVolumePerHour stays at 0 by default to mark
-	// "auto-derive from cPanel maxemailsperhour" downstream.
-	if cfg.EmailProtection.PHPRelay.RateWindowMin == 0 {
-		cfg.EmailProtection.PHPRelay.RateWindowMin = 5
-	}
-	if cfg.EmailProtection.PHPRelay.HeaderScoreVolumeMin == 0 {
-		cfg.EmailProtection.PHPRelay.HeaderScoreVolumeMin = 5
-	}
-	if cfg.EmailProtection.PHPRelay.AbsoluteVolumePerHour == 0 {
-		cfg.EmailProtection.PHPRelay.AbsoluteVolumePerHour = 30
-	}
-	if cfg.EmailProtection.PHPRelay.FanoutDistinctScripts == 0 {
-		cfg.EmailProtection.PHPRelay.FanoutDistinctScripts = 3
-	}
-	if cfg.EmailProtection.PHPRelay.FanoutDistinctRecipients == 0 && !presence.phpRelay.fanoutDistinctRecipients {
-		cfg.EmailProtection.PHPRelay.FanoutDistinctRecipients = 5
-	}
-	if cfg.EmailProtection.PHPRelay.FanoutWindowMin == 0 {
-		cfg.EmailProtection.PHPRelay.FanoutWindowMin = 5
-	}
-	if cfg.EmailProtection.PHPRelay.IPRecipientSpread == 0 && !presence.phpRelay.ipRecipientSpread {
-		cfg.EmailProtection.PHPRelay.IPRecipientSpread = 5
-	}
-	if cfg.EmailProtection.PHPRelay.IPRecipientWindowHours == 0 {
-		cfg.EmailProtection.PHPRelay.IPRecipientWindowHours = 24
-	}
-	if cfg.EmailProtection.PHPRelay.IPRecipientMode == "" {
-		cfg.EmailProtection.PHPRelay.IPRecipientMode = "observe"
-	}
-	if cfg.EmailProtection.PHPRelay.PoliciesDir == "" {
-		cfg.EmailProtection.PHPRelay.PoliciesDir = "/opt/csm/policies/php_relay"
-	}
-	if cfg.AutoResponse.PHPRelay.MaxActionsPerMinute == 0 {
-		cfg.AutoResponse.PHPRelay.MaxActionsPerMinute = 60
-	}
-	if cfg.AutoResponse.MaxFileActionsPerHour == 0 {
-		cfg.AutoResponse.MaxFileActionsPerHour = DefaultMaxFileActionsPerHour
-	}
-	if cfg.AutoResponse.MaxFileActionsPerAccountPerHour == 0 {
-		cfg.AutoResponse.MaxFileActionsPerAccountPerHour = DefaultMaxFileActionsPerAccountPerHour
-	}
-	if cfg.AutoResponse.MaxFileActionFailuresPerHour == 0 {
-		cfg.AutoResponse.MaxFileActionFailuresPerHour = DefaultMaxFileActionFailuresPerHour
-	}
-	if cfg.AutoResponse.MaxBlocksPerHour == 0 {
-		cfg.AutoResponse.MaxBlocksPerHour = DefaultMaxBlocksPerHour
-		cfg.AutoResponse.MaxBlocksPerHourDefaulted = true
-	}
-	// The block path keeps fallbacks for Config values assembled in code.
-	// Loaded configs resolve omitted values here so status surfaces report the
-	// effective settings and validation can reject explicit invalid values.
-	if cfg.AutoResponse.BlockExpiry == "" && !presence.autoResponse.blockExpiry {
-		cfg.AutoResponse.BlockExpiry = DefaultBlockExpiry
-	}
-	if cfg.AutoResponse.NetBlockThreshold == 0 && !presence.autoResponse.netBlockThreshold {
-		cfg.AutoResponse.NetBlockThreshold = DefaultNetBlockThreshold
-	}
-	if cfg.AutoResponse.NetBlockWindow == "" && !presence.autoResponse.netBlockWindow {
-		cfg.AutoResponse.NetBlockWindow = DefaultNetBlockWindow
-	}
-	if cfg.AutoResponse.PermBlockCount == 0 && !presence.autoResponse.permBlockCount {
-		cfg.AutoResponse.PermBlockCount = DefaultPermBlockCount
-	}
-	if cfg.AutoResponse.PermBlockInterval == "" && !presence.autoResponse.permBlockInterval {
-		cfg.AutoResponse.PermBlockInterval = DefaultPermBlockInterval
-	}
-	if cfg.AutoResponse.MailAuthRecovery.DownGrace == "" {
-		cfg.AutoResponse.MailAuthRecovery.DownGrace = "10m"
-	}
-	if cfg.AutoResponse.MailAuthRecovery.MaxRestartsPerHour == 0 {
-		cfg.AutoResponse.MailAuthRecovery.MaxRestartsPerHour = 3
-	}
-	if cfg.AutoResponse.MailAuthRecovery.RestartCommand == "" {
-		cfg.AutoResponse.MailAuthRecovery.RestartCommand = "/usr/local/cpanel/scripts/restartsrv_dovecot"
-	}
-
-	// Performance defaults.
-	// Enabled is a tri-state *bool: nil means "use system default (on)", true means
-	// explicitly enabled, false means explicitly disabled. We do NOT apply a default
-	// here so that callers can distinguish "operator left it unset" (nil) from
-	// "operator set it to true" (&true). All callers must nil-check before dereferencing;
-	// perfEnabled() in checks/performance.go treats nil as true.
-	if cfg.Performance.LoadHighMultiplier == 0 {
-		cfg.Performance.LoadHighMultiplier = 1.0
-	}
-	if cfg.Performance.LoadCriticalMultiplier == 0 {
-		cfg.Performance.LoadCriticalMultiplier = 2.0
-	}
-	if cfg.Performance.PHPProcessWarnPerUser == 0 {
-		cfg.Performance.PHPProcessWarnPerUser = 20
-	}
-	if cfg.Performance.PHPProcessCriticalTotalMult == 0 {
-		cfg.Performance.PHPProcessCriticalTotalMult = 5
-	}
-	if cfg.Performance.ErrorLogWarnSizeMB == 0 {
-		cfg.Performance.ErrorLogWarnSizeMB = 50
-	}
-	if cfg.Performance.ErrorLogCriticalSizeMB == 0 {
-		cfg.Performance.ErrorLogCriticalSizeMB = 1024
-	}
-	if cfg.Performance.MySQLJoinBufferMaxMB == 0 {
-		cfg.Performance.MySQLJoinBufferMaxMB = 64
-	}
-	if cfg.Performance.MySQLWaitTimeoutMax == 0 {
-		cfg.Performance.MySQLWaitTimeoutMax = 3600
-	}
-	if cfg.Performance.MySQLMaxConnectionsPerUser == 0 {
-		cfg.Performance.MySQLMaxConnectionsPerUser = 10
-	}
-	if cfg.Performance.RedisBgsaveMinInterval == 0 {
-		cfg.Performance.RedisBgsaveMinInterval = 900
-	}
-	if cfg.Performance.RedisLargeDatasetGB == 0 {
-		cfg.Performance.RedisLargeDatasetGB = 4
-	}
-	if cfg.Performance.WPMemoryLimitMaxMB == 0 {
-		cfg.Performance.WPMemoryLimitMaxMB = 512
-	}
-	if cfg.Performance.WPTransientWarnMB == 0 {
-		cfg.Performance.WPTransientWarnMB = 1
-	}
-	if cfg.Performance.WPTransientCriticalMB == 0 {
-		cfg.Performance.WPTransientCriticalMB = 10
-	}
-	if cfg.Performance.WPCronFix.IntervalMinutes == 0 {
-		cfg.Performance.WPCronFix.IntervalMinutes = 15
-	}
-
-	if cfg.Cloudflare.RefreshHours == 0 {
-		cfg.Cloudflare.RefreshHours = 6
-	}
-
-	// Retention: defaults apply whether or not the feature is enabled, so
-	// that flipping `enabled: true` without further tuning gives the
-	// documented behaviour.
-	if cfg.Retention.FindingsDays == 0 {
-		cfg.Retention.FindingsDays = 90
-	}
-	if cfg.Retention.HistoryDays == 0 {
-		cfg.Retention.HistoryDays = 30
-	}
-	if cfg.Retention.ReputationDays == 0 {
-		cfg.Retention.ReputationDays = 180
-	}
-	if cfg.Retention.SweepInterval == "" {
-		cfg.Retention.SweepInterval = "24h"
-	}
-	if cfg.Retention.CompactMinSizeMB == 0 && !presence.retention.compactMinSizeMB {
-		cfg.Retention.CompactMinSizeMB = 128
-	}
-	if cfg.Retention.CompactFillRatio == 0 {
-		cfg.Retention.CompactFillRatio = 0.5
-	}
-
-	if cfg.Backup.Schedule == "" {
-		cfg.Backup.Schedule = "24h"
-	}
-	if cfg.Backup.DestinationDir == "" {
-		cfg.Backup.DestinationDir = "/var/lib/csm/backups"
-	}
-	if cfg.Backup.Filename == "" {
-		cfg.Backup.Filename = "csm-{date}.csmbak"
-	}
-	// An explicit 0 stays 0 so Validate refuses it rather than pruning
-	// archives the operator meant to keep.
-	if cfg.Backup.RetentionDays == 0 && !presence.backupRetentionDays {
-		cfg.Backup.RetentionDays = 14
-	}
-
-	if cfg.MailLogs.Source == "" {
-		cfg.MailLogs.Source = "auto"
-	}
-	if len(cfg.MailLogs.Units) == 0 {
-		// Debian and Ubuntu run Postfix in the postfix@- instance unit.
-		// Journal matches are exact, so other instances must be listed.
-		cfg.MailLogs.Units = []string{"postfix", "postfix@-", "dovecot"}
-	}
-	if cfg.Stalwart.LogDir == "" {
-		cfg.Stalwart.LogDir = "/var/log/stalwart"
-	}
-	if cfg.Stalwart.LogPrefix == "" {
-		cfg.Stalwart.LogPrefix = "stalwart.log"
-	}
-	if cfg.Stalwart.APIURL == "" {
-		cfg.Stalwart.APIURL = "http://127.0.0.1:8080"
-	}
-	if cfg.Stalwart.APIKeyFile == "" {
-		cfg.Stalwart.APIKeyFile = "/etc/csm/stalwart-api.key"
-	}
-
-	if cfg.Updates.Interval == "" {
-		cfg.Updates.Interval = "24h"
-	}
-	if cfg.Updates.PackageName == "" {
-		cfg.Updates.PackageName = "csm"
-	}
-
-	if cfg.Thresholds.MailBruteAccountKey == "" {
-		cfg.Thresholds.MailBruteAccountKey = "builtin:dovecot-user"
-	}
-	if cfg.Thresholds.FullScanMaxFileMB == 0 {
-		cfg.Thresholds.FullScanMaxFileMB = 16
-	}
-	if cfg.Thresholds.ScanJobRetention == 0 {
-		cfg.Thresholds.ScanJobRetention = 20
-	}
-	// A literal rolling_coverage: false means "disable rolling coverage" and
-	// must survive; only an absent key falls back to the safe default of true.
-	if !presence.thresholdsRollingCoverage {
-		cfg.Thresholds.RollingCoverage = true
-	}
-
-	// Same shape as rolling_coverage: a literal dropper_detection: false is an
-	// operator opt-out; only an absent key defaults to enabled.
-	if !presence.thresholdsDropperDetection {
-		cfg.Thresholds.DropperDetection = true
-	}
-	if cfg.Thresholds.DropperUnlinkTTLSec == 0 {
-		cfg.Thresholds.DropperUnlinkTTLSec = DefaultDropperUnlinkTTLSec
-	}
-
-	// http_asn_crawl: min_ips uses presence so an explicit 0 disables the
-	// detector; an absent key defaults to 25.
-	if !presence.httpASNCrawlMinIPs && cfg.Thresholds.HTTPASNCrawlMinIPs == 0 {
-		cfg.Thresholds.HTTPASNCrawlMinIPs = DefaultHTTPASNCrawlMinIPs
-	}
-	// xmlrpc_threshold uses presence so an explicit 0 disables the check; an
-	// absent key defaults to 100.
-	if !presence.xmlrpcThreshold && cfg.Thresholds.XMLRPCThreshold == 0 {
-		cfg.Thresholds.XMLRPCThreshold = DefaultXMLRPCThreshold
-	}
-	if cfg.Thresholds.HTTPASNCrawlMinExpensive == 0 {
-		cfg.Thresholds.HTTPASNCrawlMinExpensive = DefaultHTTPASNCrawlMinExpensive
-	}
-	if cfg.Thresholds.HTTPASNCrawlMinSharePct == 0 {
-		cfg.Thresholds.HTTPASNCrawlMinSharePct = DefaultHTTPASNCrawlMinSharePct
-	}
-	if cfg.Thresholds.HTTPASNCrawlHighAmpPct == 0 {
-		cfg.Thresholds.HTTPASNCrawlHighAmpPct = DefaultHTTPASNCrawlHighAmpPct
-	}
-	if cfg.Thresholds.HTTPASNCrawlHighVolumeMult == 0 {
-		cfg.Thresholds.HTTPASNCrawlHighVolumeMult = DefaultHTTPASNCrawlHighVolMult
-	}
-	if cfg.Thresholds.HTTPASNCrawlMaxPrefix == 0 {
-		cfg.Thresholds.HTTPASNCrawlMaxPrefix = DefaultHTTPASNCrawlMaxPrefix
-	}
-	if cfg.Thresholds.HTTPASNCrawl16PrefPct == 0 {
-		cfg.Thresholds.HTTPASNCrawl16PrefPct = DefaultHTTPASNCrawl16PrefPct
-	}
-	if cfg.Thresholds.HTTPASNCrawlMaxTrackedIPs == 0 {
-		cfg.Thresholds.HTTPASNCrawlMaxTrackedIPs = DefaultHTTPASNCrawlMaxTrackedIPs
-	}
-	if cfg.Thresholds.HTTPASNCrawlWindowMin == 0 {
-		cfg.Thresholds.HTTPASNCrawlWindowMin = DefaultHTTPASNCrawlWindowMin
-	}
-	// Reverse-proxy seed: absent key keeps the safety seed; an explicit empty
-	// list is honored as an operator override.
-	if !presence.httpASNCrawlReverseProxy && len(cfg.Thresholds.HTTPASNCrawlReverseProxyASNs) == 0 {
-		cfg.Thresholds.HTTPASNCrawlReverseProxyASNs = append([]uint(nil), httpASNCrawlReverseProxySeed...)
-	}
-	if cfg.AutoResponse.HTTPASNCrawlTempban == "" {
-		cfg.AutoResponse.HTTPASNCrawlTempban = DefaultHTTPASNCrawlTempban
-	}
-
-	if cfg.Reputation.Rspamd.URL == "" {
-		cfg.Reputation.Rspamd.URL = "http://127.0.0.1:11334"
-	}
-	// Token resolution happens at query time (see RspamdSource.Score).
-
-	if cfg.Reputation.Upstream.CacheTTLMin == 0 {
-		cfg.Reputation.Upstream.CacheTTLMin = 15
-	}
-	if cfg.Reputation.Upstream.TimeoutSec == 0 {
-		cfg.Reputation.Upstream.TimeoutSec = 5
-	}
-	// Token resolution happens at query time (UpstreamSource.resolveToken).
-
-	if cfg.AutoResponse.VerdictCallback.TimeoutSec == 0 {
-		cfg.AutoResponse.VerdictCallback.TimeoutSec = 2 // tight; the hook is on the block hot path
-	}
-	// Secret resolution happens at call time (verdict.Client reads env per call).
-
-	// Direct SMTP egress detector defaults. Backend "auto" lets the runtime
-	// pick BPF where available and fall back to legacy polling. Standard
-	// submission/relay ports cover the bulk of mass-mail abuse seen in the
-	// wild; operators can override via YAML to add e.g. 2525.
-	if cfg.Detection.DirectSMTPEgress.Backend == "" {
-		cfg.Detection.DirectSMTPEgress.Backend = "auto"
-	}
-	if cfg.Detection.PlacementBackend == "" {
-		cfg.Detection.PlacementBackend = "auto"
-	}
-	if len(cfg.Detection.DirectSMTPEgress.Ports) == 0 {
-		cfg.Detection.DirectSMTPEgress.Ports = []int{25, 465, 587}
+	// The default passive range opens 16k public ports for an FTP server to
+	// use. Without one it stays closed unless the operator sets either end.
+	if written.value("firewall.passive_ftp_start") == nil && written.value("firewall.passive_ftp_end") == nil && !ftpServerInstalled() {
+		cfg.Firewall.PassiveFTPStart, cfg.Firewall.PassiveFTPEnd = 0, 0
+	}
+	// Every reader already treats a negative limit as 0, and earlier
+	// releases accepted one, so it loads as 0 with a warning.
+	if cfg.Firewall.DenyTempIPLimit < 0 {
+		cfg.Firewall.DenyTempIPLimit, cfg.Firewall.DenyTempIPLimitNegative = 0, true
 	}
 }
 
@@ -2458,7 +1832,7 @@ func LoadBytesWithOptions(data []byte, opts LoadOptions) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parsing config: %w", err)
 	}
-	presence, err := defaultPresenceFromYAML(data)
+	written, err := readWrittenKeys(data)
 	if err != nil {
 		return nil, fmt.Errorf("parsing config: %w", err)
 	}
@@ -2469,7 +1843,7 @@ func LoadBytesWithOptions(data []byte, opts LoadOptions) (*Config, error) {
 	if err := dec.Decode(cfg); err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("parsing config: %w", err)
 	}
-	applyDefaults(cfg, presence)
+	applyDefaults(cfg, written)
 	if err := validateMode(cfg); err != nil {
 		return nil, err
 	}
@@ -2517,9 +1891,9 @@ func LoadBytesWithOptions(data []byte, opts LoadOptions) (*Config, error) {
 
 // trustedProxyList reads a trusted_proxies sequence with each null entry kept
 // as "". Anything else is left to the typed decode, which reports it.
-func trustedProxyList(node yaml.Node) ([]string, bool) {
+func trustedProxyList(node *yaml.Node) ([]string, bool) {
 	var items []*string
-	if yamlResolvedTag(&node) != "!!seq" || node.Decode(&items) != nil {
+	if node == nil || yamlResolvedTag(node) != "!!seq" || node.Decode(&items) != nil {
 		return nil, false
 	}
 	out := make([]string, len(items))
@@ -2531,168 +1905,39 @@ func trustedProxyList(node yaml.Node) ([]string, bool) {
 	return out, true
 }
 
-func defaultPresenceFromYAML(data []byte) (defaultPresence, error) {
-	var presence defaultPresence
-	if len(bytes.TrimSpace(data)) == 0 {
-		return presence, nil
-	}
-
-	var raw struct {
-		Thresholds      map[string]yaml.Node `yaml:"thresholds"`
-		EmailProtection struct {
-			ForwardGuard map[string]yaml.Node `yaml:"forward_guard"`
-			PHPRelay     map[string]yaml.Node `yaml:"php_relay"`
-			Antispam     map[string]yaml.Node `yaml:"antispam"`
-		} `yaml:"email_protection"`
-		Alerts struct {
-			BlockDigest map[string]yaml.Node `yaml:"block_digest"`
-		} `yaml:"alerts"`
-		Retention     map[string]yaml.Node `yaml:"retention"`
-		Backup        map[string]yaml.Node `yaml:"backup"`
-		Integrity     map[string]yaml.Node `yaml:"integrity"`
-		Suppressions  map[string]yaml.Node `yaml:"suppressions"`
-		AutoResponse  map[string]yaml.Node `yaml:"auto_response"`
-		Firewall      map[string]yaml.Node `yaml:"firewall"`
-		BackdoorPorts yaml.Node            `yaml:"backdoor_ports"`
-		WebServer     map[string]yaml.Node `yaml:"web_server"`
-		Challenge     map[string]yaml.Node `yaml:"challenge"`
-	}
-	if err := yaml.Unmarshal(data, &raw); err != nil {
-		return presence, err
-	}
-	// yaml.v3 drops null sequence entries when decoding []string. Keep them
-	// as "" so Validate reports them instead of losing them silently.
-	if node, ok := raw.WebServer["trusted_proxies"]; ok {
-		presence.webServerProxies, presence.webServerProxiesRead = trustedProxyList(node)
-	}
-	if node, ok := raw.Challenge["trusted_proxies"]; ok {
-		presence.challengeProxies, presence.challengeProxiesRead = trustedProxyList(node)
-	}
-	if raw.Firewall != nil {
-		presence.firewall = make(map[string]bool, len(raw.Firewall))
-		for key, node := range raw.Firewall {
-			// A null node means "no value", which is what an absent key means,
-			// so it must not count as present. The distinction matters for
-			// every field whose zero value is a real setting: `x: null` has to
-			// keep the shipped default while `x: 0` (or `[]`, or `false`)
-			// stays the operator's explicit choice.
-			presence.firewall[key] = !yamlNodeIsNull(&node)
+// checkWrittenTypes refuses values that yaml.v3 would quietly convert during
+// the typed decode.
+func checkWrittenTypes(written writtenKeys) error {
+	// Fractions become ints, including zero sentinels.
+	for _, key := range []string{
+		"email_protection.php_relay.ip_recipient_spread",
+		"email_protection.php_relay.ip_recipient_window_hours",
+		"email_protection.antispam.reject_score",
+		"email_protection.antispam.tag_score",
+	} {
+		if node := written.value(key); node != nil && yamlResolvedTag(node) != "!!int" {
+			return fmt.Errorf("%s must be a whole number", key)
 		}
 	}
-	presence.backdoorPorts = raw.BackdoorPorts.Kind != 0 && !yamlNodeIsNull(&raw.BackdoorPorts)
-	_, presence.integrityImmutable = raw.Integrity["immutable"]
-	_, presence.suppressWebmail = raw.Suppressions["suppress_webmail_alerts"]
-	if node, ok := raw.AutoResponse["block_expiry"]; ok && !yamlNodeIsNull(&node) {
-		presence.autoResponse.blockExpiry = true
+	// Non-string scalars become strings. Reject them even when socket range
+	// checks are disabled.
+	if node := written.value("email_protection.antispam.rspamd_socket"); node != nil && yamlResolvedTag(node) != "!!str" {
+		return fmt.Errorf("email_protection.antispam.rspamd_socket must be a string")
 	}
-	if node, ok := raw.AutoResponse["netblock_threshold"]; ok && !yamlNodeIsNull(&node) {
-		presence.autoResponse.netBlockThreshold = true
-	}
-	if node, ok := raw.AutoResponse["netblock_window"]; ok && !yamlNodeIsNull(&node) {
-		presence.autoResponse.netBlockWindow = true
-	}
-	if node, ok := raw.AutoResponse["permblock_count"]; ok && !yamlNodeIsNull(&node) {
-		presence.autoResponse.permBlockCount = true
-	}
-	if node, ok := raw.AutoResponse["permblock_interval"]; ok && !yamlNodeIsNull(&node) {
-		presence.autoResponse.permBlockInterval = true
-	}
-	_, presence.smtpProbeThreshold = raw.Thresholds["smtp_probe_threshold"]
-	if node, ok := raw.Thresholds["smtp_bruteforce_slow_threshold"]; ok && !yamlNodeIsNull(&node) {
-		presence.smtpBruteSlowThreshold = true
-	}
-	if node, ok := raw.Thresholds["mail_bruteforce_slow_threshold"]; ok && !yamlNodeIsNull(&node) {
-		presence.mailBruteSlowThreshold = true
-	}
-	if node, ok := raw.Thresholds["mail_spray_breadth_mailboxes"]; ok && !yamlNodeIsNull(&node) {
-		presence.mailSprayBreadth = true
-	}
-	if node, ok := raw.Thresholds["mail_spray_missing_networks"]; ok && !yamlNodeIsNull(&node) {
-		presence.mailSprayMissingNetworks = true
-	}
-	_, presence.thresholdsRollingCoverage = raw.Thresholds["rolling_coverage"]
-	_, presence.thresholdsDropperDetection = raw.Thresholds["dropper_detection"]
-	_, presence.httpASNCrawlMinIPs = raw.Thresholds["http_asn_crawl_min_ips"]
-	_, presence.httpASNCrawlReverseProxy = raw.Thresholds["http_asn_crawl_reverse_proxy_asns"]
-	_, presence.xmlrpcThreshold = raw.Thresholds["xmlrpc_threshold"]
-	_, presence.phpRelay.fanoutDistinctRecipients = raw.EmailProtection.PHPRelay["fanout_distinct_recipients"]
-	// yaml.v3 truncates fractions into ints, including zero sentinels, so
-	// reject non-integer recipient settings before the typed decode.
-	for _, key := range []string{"ip_recipient_spread", "ip_recipient_window_hours"} {
-		if node, ok := raw.EmailProtection.PHPRelay[key]; ok && !yamlNodeIsNull(&node) && yamlResolvedTag(&node) != "!!int" {
-			return presence, fmt.Errorf("email_protection.php_relay.%s must be a whole number", key)
+	if node := written.value("email_protection.antispam.feeds"); node != nil {
+		if err := validateAntispamFeedTypes(*node); err != nil {
+			return err
 		}
 	}
-	if node, ok := raw.EmailProtection.PHPRelay["ip_recipient_spread"]; ok && !yamlNodeIsNull(&node) {
-		presence.phpRelay.ipRecipientSpread = true
-	}
-	if node, ok := raw.Alerts.BlockDigest["min_block"]; ok && node.Tag != "!!null" {
-		presence.blockDigestMinBlock = true
-	}
-	if node, ok := raw.Retention["compact_min_size_mb"]; ok && node.Tag != "!!null" {
-		presence.retention.compactMinSizeMB = true
-	}
-	if node, ok := raw.Backup["retention_days"]; ok && !yamlNodeIsNull(&node) {
-		presence.backupRetentionDays = true
-	}
-
-	fg := raw.EmailProtection.ForwardGuard
-	_, presence.forwardGuard.dryRun = fg["dry_run"]
-	_, presence.forwardGuard.retention = fg["quarantine_retention_days"]
-	if node, ok := fg["hold_signals"]; ok {
-		var sig map[string]yaml.Node
-		if err := node.Decode(&sig); err != nil {
-			return presence, err
-		}
-		_, presence.forwardGuard.bounceBackscatter = sig["bounce_backscatter"]
-		_, presence.forwardGuard.spamFlagged = sig["spam_flagged"]
-		_, presence.forwardGuard.malware = sig["malware"]
-		_, presence.forwardGuard.badSenderIP = sig["bad_sender_ip"]
-		_, presence.forwardGuard.authFail = sig["auth_fail"]
-	}
-
-	as := raw.EmailProtection.Antispam
-	set := func(fields map[string]yaml.Node, key string) bool {
-		node, ok := fields[key]
-		return ok && !yamlNodeIsNull(&node)
-	}
-	// yaml.v3 truncates 6.5 into an int field without an error, so a score
-	// must be checked as a YAML integer before decoding.
-	for _, key := range []string{"reject_score", "tag_score"} {
-		if node, ok := as[key]; ok && !yamlNodeIsNull(&node) && yamlResolvedTag(&node) != "!!int" {
-			return presence, fmt.Errorf("email_protection.antispam.%s must be a whole number", key)
+	if node := written.value("email_protection.antispam.learning"); node != nil {
+		if err := validateAntispamLearningTypes(*node); err != nil {
+			return err
 		}
 	}
-	// yaml.v3 also converts non-string scalars into strings. Reject these
-	// before decoding even when socket range checks are disabled.
-	if node, ok := as["rspamd_socket"]; ok && !yamlNodeIsNull(&node) && yamlResolvedTag(&node) != "!!str" {
-		return presence, fmt.Errorf("email_protection.antispam.rspamd_socket must be a string")
+	if node := written.value("email_protection.antispam.exempt"); node != nil {
+		return validateStringList(*node, "email_protection.antispam.exempt")
 	}
-	if node, ok := as["feeds"]; ok {
-		if err := validateAntispamFeedTypes(node); err != nil {
-			return presence, err
-		}
-	}
-	var learning map[string]yaml.Node
-	if node, ok := as["learning"]; ok && !yamlNodeIsNull(&node) {
-		var err error
-		if learning, err = antispamLearningFields(node); err != nil {
-			return presence, err
-		}
-	}
-	if node, ok := as["exempt"]; ok && !yamlNodeIsNull(&node) {
-		if err := validateStringList(node, "email_protection.antispam.exempt"); err != nil {
-			return presence, err
-		}
-	}
-	presence.antispam = antispamPresence{
-		dryRun:      set(as, "dry_run"),
-		socket:      set(as, "rspamd_socket"),
-		rejectScore: set(as, "reject_score"),
-		tagScore:    set(as, "tag_score"),
-		reporter:    set(learning, "reporter"),
-	}
-	return presence, nil
+	return nil
 }
 
 func yamlNodeIsNull(node *yaml.Node) bool {
@@ -2716,147 +1961,7 @@ func yamlResolvedTag(node *yaml.Node) string {
 	return node.Tag
 }
 
-// applyForwardGuardDefaults fills unset forward-guard fields. dry_run and every
-// hold signal default on; an explicit false (tracked via presence) is kept.
-func applyForwardGuardDefaults(fg *ForwardGuardConfig, p forwardGuardPresence) {
-	if !p.dryRun {
-		fg.DryRun = true
-	}
-	if !p.bounceBackscatter {
-		fg.HoldSignals.BounceBackscatter = true
-	}
-	if !p.spamFlagged {
-		fg.HoldSignals.SpamFlagged = true
-	}
-	if !p.malware {
-		fg.HoldSignals.Malware = true
-	}
-	if !p.badSenderIP {
-		fg.HoldSignals.BadSenderIP = true
-	}
-	if !p.authFail {
-		fg.HoldSignals.AuthFail = true
-	}
-	if !p.retention {
-		fg.QuarantineRetentionDays = 14
-	}
-}
-
 var ftpServerInstalled = platform.FTPServerInstalled
-
-// applyFirewallFieldDefaults fills absent firewall: keys from DefaultConfig.
-// The whole-pointer default used to be all-or-nothing: any partial firewall
-// block ("enabled: true" alone) lost every unlisted default and produced a
-// DROP-policy chain with empty accept lists - an instant lockout. Presence
-// tracking keeps operator-explicit values, including empty lists, zeros,
-// and false. Fields whose default is the zero value need no entry here.
-func applyFirewallFieldDefaults(fc *firewall.FirewallConfig, present map[string]bool) {
-	def := firewall.DefaultConfig()
-	// The default passive range opens 16k public ports for an FTP server to
-	// use. Without one it stays closed unless the operator sets either end.
-	if !present["passive_ftp_start"] && !present["passive_ftp_end"] && !ftpServerInstalled() {
-		def.PassiveFTPStart, def.PassiveFTPEnd = 0, 0
-	}
-	if !present["tcp_in"] {
-		fc.TCPIn = def.TCPIn
-	}
-	if !present["tcp_out"] {
-		fc.TCPOut = def.TCPOut
-	}
-	if !present["udp_in"] {
-		fc.UDPIn = def.UDPIn
-	}
-	if !present["udp_out"] {
-		fc.UDPOut = def.UDPOut
-	}
-	if !present["restricted_tcp"] {
-		fc.RestrictedTCP = def.RestrictedTCP
-	}
-	if !present["passive_ftp_start"] {
-		fc.PassiveFTPStart = def.PassiveFTPStart
-	}
-	if !present["passive_ftp_end"] {
-		fc.PassiveFTPEnd = def.PassiveFTPEnd
-	}
-	if !present["conn_rate_limit"] {
-		fc.ConnRateLimit = def.ConnRateLimit
-	}
-	if !present["syn_flood_protection"] {
-		fc.SYNFloodProtection = def.SYNFloodProtection
-	}
-	if !present["conn_limit"] {
-		fc.ConnLimit = def.ConnLimit
-	}
-	if !present["drop_ipv4_options"] {
-		fc.DropIPv4Options = def.DropIPv4Options
-	}
-	if !present["block_forwarded"] {
-		fc.BlockForwarded = def.BlockForwarded
-	}
-	if !present["port_flood"] {
-		fc.PortFlood = def.PortFlood
-	}
-	if !present["udp_flood"] {
-		fc.UDPFlood = def.UDPFlood
-	}
-	if !present["udp_flood_rate"] {
-		fc.UDPFloodRate = def.UDPFloodRate
-	}
-	if !present["udp_flood_burst"] {
-		fc.UDPFloodBurst = def.UDPFloodBurst
-	}
-	if !present["drop_nolog"] {
-		fc.DropNoLog = def.DropNoLog
-	}
-	if !present["deny_ip_limit"] {
-		fc.DenyIPLimit = def.DenyIPLimit
-	}
-	if !present["deny_temp_ip_limit"] {
-		fc.DenyTempIPLimit = def.DenyTempIPLimit
-	}
-	// Every reader already treats a negative limit as 0, and earlier
-	// releases accepted one, so it loads as 0 with a warning.
-	if fc.DenyTempIPLimit < 0 {
-		fc.DenyTempIPLimit, fc.DenyTempIPLimitNegative = 0, true
-	}
-	if !present["smtp_allow_users"] {
-		fc.SMTPAllowUsers = def.SMTPAllowUsers
-	}
-	if !present["smtp_ports"] {
-		fc.SMTPPorts = def.SMTPPorts
-	}
-	if !present["log_dropped"] {
-		fc.LogDropped = def.LogDropped
-	}
-	if !present["log_rate"] {
-		fc.LogRate = def.LogRate
-	}
-}
-
-// applyAntispamDefaults fills omitted or null antispam fields. dry_run defaults
-// on and the learning reporter to domain; an explicit false, empty socket,
-// empty reporter or zero score is kept for validation. Exemptions are lowered
-// to their canonical case before validation.
-func applyAntispamDefaults(as *AntispamConfig, p antispamPresence) {
-	for i, e := range as.Exempt {
-		as.Exempt[i] = strings.ToLower(e)
-	}
-	if !p.dryRun {
-		as.DryRun = true
-	}
-	if !p.socket {
-		as.RspamdSocket = antispam.DefaultSocket
-	}
-	if !p.rejectScore {
-		as.RejectScore = antispam.DefaultRejectScore
-	}
-	if !p.tagScore {
-		as.TagScore = antispam.DefaultTagScore
-	}
-	if !p.reporter {
-		as.Learning.Reporter = antispam.ReporterDomain
-	}
-}
 
 // validateAntispam checks the values CSM renders into Exim and rspamd. A
 // disabled block is not range-checked, so dormant values never stop an

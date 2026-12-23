@@ -49,31 +49,3 @@ func (c *EmailAVConfig) ScanTimeoutDuration() time.Duration {
 // RHEL's clamd-scan path; other packagings put it elsewhere, which is what
 // ResolveClamdSocket exists to cope with.
 const DefaultClamdSocket = "/var/run/clamd.scan/clamd.sock"
-
-// EmailAVDefaults applies default values to an EmailAVConfig.
-func EmailAVDefaults(c *EmailAVConfig) {
-	if c.ClamdSocket == "" {
-		c.ClamdSocket = DefaultClamdSocket
-	}
-	if c.ScanTimeout == "" {
-		c.ScanTimeout = "30s"
-	}
-	if c.MaxAttachmentSize == 0 {
-		c.MaxAttachmentSize = 25 * 1024 * 1024 // 25 MB
-	}
-	if c.MaxArchiveDepth == 0 {
-		c.MaxArchiveDepth = 1
-	}
-	if c.MaxArchiveFiles == 0 {
-		c.MaxArchiveFiles = 50
-	}
-	if c.MaxExtractionSize == 0 {
-		c.MaxExtractionSize = 100 * 1024 * 1024 // 100 MB
-	}
-	if c.ScanConcurrency == 0 {
-		c.ScanConcurrency = 4
-	}
-	if c.WorkerMemoryLimit == 0 {
-		c.WorkerMemoryLimit = DefaultWorkerMemoryLimit
-	}
-}

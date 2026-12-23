@@ -2103,15 +2103,17 @@ func TestDOSExemptKnownMailProvidersFalseSurvivesConfD(t *testing.T) {
 }
 
 func TestEmailAVDefaultsWorkerMemoryLimit(t *testing.T) {
-	c := &EmailAVConfig{}
-	EmailAVDefaults(c)
-	if c.WorkerMemoryLimit != 536870912 {
-		t.Fatalf("default worker memory limit = %d, want 536870912", c.WorkerMemoryLimit)
-	}
-	c = &EmailAVConfig{WorkerMemoryLimit: 268435456}
-	EmailAVDefaults(c)
-	if c.WorkerMemoryLimit != 268435456 {
-		t.Fatalf("worker memory limit = %d, want the configured 268435456", c.WorkerMemoryLimit)
+	for body, want := range map[string]int64{
+		"{}": 536870912,
+		"email_av: {worker_memory_limit: 268435456}": 268435456,
+	} {
+		cfg, err := LoadBytes([]byte(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.EmailAV.WorkerMemoryLimit != want {
+			t.Errorf("%s: worker memory limit = %d, want %d", body, cfg.EmailAV.WorkerMemoryLimit, want)
+		}
 	}
 }
 

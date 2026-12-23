@@ -357,7 +357,7 @@ func Validate(cfg *Config) []ValidationResult {
 			// 0 disables the connection meter: it is what the engine does with
 			// the value and what the web UI's own help text promises. Absent
 			// keys are filled from the shipped defaults before validation runs
-			// (see applyFirewallFieldDefaults), so a 0 reaching here is always
+			// (see builtInDefaults), so a 0 reaching here is always
 			// the operator's explicit choice rather than an unset field.
 			if cfg.Firewall.ConnRateLimit < 0 {
 				results = append(results, ValidationResult{"error", "firewall.conn_rate_limit", fmt.Sprintf("conn_rate_limit must be >= 0 when firewall enabled (0 = disabled), got %d", cfg.Firewall.ConnRateLimit)})
@@ -490,7 +490,7 @@ func Validate(cfg *Config) []ValidationResult {
 
 	// --- EmailProtection.PHPRelay bounds ---
 	// Bounds checks fire only when the operator has supplied a value
-	// (zero means "use the applyDefaults value" or, for AccountVolumePerHour,
+	// (zero means "use the built-in default" or, for AccountVolumePerHour,
 	// "auto-derive from cPanel maxemailsperhour"). PoliciesDir is NOT
 	// validated here -- filesystem state probes belong in ValidateDeep.
 	pr := cfg.EmailProtection.PHPRelay

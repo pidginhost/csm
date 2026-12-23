@@ -141,8 +141,8 @@ The Web UI work extends the existing `/email` page (`handleEmail`, `internal/web
 
 The settings extend `EmailProtection` in `internal/config/config.go`. Two rules apply:
 
-- Remember the three-places rule: `DefaultConfig`, the installer template and the packaging `csm.yaml.default`. A CI drift test enforces it.
-- Use presence checks (`yamlPathExists`) where a literal 0/false must be distinguishable from unset.
+- A default goes in the table in `internal/config/defaults.go`. A CI test lists every key whose value in the packaging `csm.yaml.default` differs on purpose.
+- The rule next to the default says whether a literal 0/false or a null still means unset.
 
 ```yaml
 email_protection:
