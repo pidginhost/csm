@@ -2228,8 +2228,11 @@ func (s *phpContentScan) scanDir(ctx context.Context, dir string, maxDepth int, 
 	if maxDepth <= 0 {
 		return
 	}
-	entries, err := osFS.ReadDir(dir)
+	entries, err := readAccountPHPDir(ctx, dir)
 	if err != nil {
+		if accountSitesFrom(ctx) != nil {
+			markScanReadError(ctx, "php_content", err)
+		}
 		// A directory that is gone has no files left to cache. One we cannot
 		// read may still hold them, so its stamps stay.
 		if os.IsNotExist(err) {
@@ -2243,7 +2246,12 @@ func (s *phpContentScan) scanDir(ctx context.Context, dir string, maxDepth int, 
 	// extension to the PHP interpreter (the LEVIATHAN .htaccess trick) or who
 	// SetHandlers the whole directory must not be able to hide executable PHP
 	// behind a name the stock handler would not run. Read once per directory.
-	overlay, _ = overlay.mergeDirHtaccess(dir)
+	if accountSitesFrom(ctx) != nil {
+		overlay, err = overlay.mergeHandlerFile(readTenantHtaccessBounded("/", dir))
+		markScanReadError(ctx, "php_content", err)
+	} else {
+		overlay, _ = overlay.mergeDirHtaccess(dir)
+	}
 
 	for _, entry := range entries {
 		if ctx.Err() != nil {
@@ -2274,6 +2282,9 @@ func (s *phpContentScan) scanDir(ctx context.Context, dir string, maxDepth int, 
 			continue
 		}
 
+		if accountSitesFrom(ctx) != nil && !entry.Type().IsRegular() {
+			continue
+		}
 		s.scanFile(ctx, fullPath, overlay, findings)
 	}
 	s.visited[dir] = true
@@ -2329,8 +2340,17 @@ func (s *phpContentScan) scanFile(ctx context.Context, fullPath string, overlay 
 		return
 	}
 
-	f, err := osFS.Open(fullPath)
+	var f *os.File
+	var err error
+	if accountSitesFrom(ctx) != nil {
+		f, err = openAccountContent(ctx, fullPath)
+	} else {
+		f, err = osFS.Open(fullPath)
+	}
 	if err != nil {
+		if accountSitesFrom(ctx) != nil {
+			markScanReadError(ctx, "php_content", err)
+		}
 		return
 	}
 	defer func() { _ = f.Close() }()
@@ -2352,8 +2372,13 @@ func (s *phpContentScan) scanFile(ctx context.Context, fullPath string, overlay 
 	// them, and any skip is a place an attacker can hide a backdoor.
 	result := analyzePHPContentReaderAt(fullPath, f, size)
 	readOK = result.readOK
+	if !readOK && accountSitesFrom(ctx) != nil {
+		markCheckIncomplete(ctx, "php_content")
+	}
 	if result.severity >= 0 {
-		*findings = append(*findings, phpContentFinding(fullPath, result, info, openFileContentSHA256(f)))
+		finding := phpContentFinding(fullPath, result, info, openFileContentSHA256(f))
+		finding.FileResponseIdentity = accountFileIdentity(ctx, opened)
+		*findings = append(*findings, finding)
 		return
 	}
 

@@ -59,7 +59,7 @@ func StubSiteDiscoveryForTest(discover func() SiteRoots) func() {
 // AccountRootsSteps follows every advice to add a site to account_roots.
 // Without the directory or the grant the account root check of csm doctor
 // fails. Without csm rehash the daemon may refuse to start.
-const AccountRootsSteps = `but only if root alone controls a dedicated directory above it. Then run csm rehash, install the output of csm systemd-roots and restart CSM; see "Before you list a site" in the custom account roots guide`
+const AccountRootsSteps = `but only if root alone controls a dedicated directory above it. Then run csm rehash, install the output of csm systemd-roots, run systemctl daemon-reload and restart CSM. See "Before you list a site" in the custom account roots guide`
 
 const (
 	remedySiteCoverage    = " To cover a site until then, add its directory to account_roots, " + AccountRootsSteps + ". Discovery stays incomplete until the mapping is resolved."

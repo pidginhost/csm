@@ -479,15 +479,17 @@ func checkFileIndexAnalyzeNewFiles(ctx context.Context, cfg *config.Config, newF
 
 		if severity >= 0 {
 			details := ""
-			if info, err := osFS.Stat(path); err == nil {
+			info, err := osFS.Stat(path)
+			if err == nil {
 				details = fmt.Sprintf("Size: %d, Mtime: %s", info.Size(), info.ModTime().Format("2006-01-02 15:04:05"))
 			}
 			f := alert.Finding{
-				Severity: severity,
-				Check:    check,
-				Message:  message,
-				Details:  details,
-				FilePath: path,
+				Severity:             severity,
+				Check:                check,
+				Message:              message,
+				Details:              details,
+				FilePath:             path,
+				FileResponseIdentity: accountFileIdentity(ctx, info),
 			}
 			if IsContentReverifiable(f.Check) {
 				f.ContentSHA256 = contentSHA256

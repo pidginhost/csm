@@ -49,6 +49,8 @@ func foundSitesDropIn(cfg *config.Config, notes io.Writer) (string, error) {
 	}
 	var found, covered int
 	var grants []string
+	type omittedSite struct{ path, location, reason, fix string }
+	var omitted []omittedSite
 	for _, site := range snap.Roots {
 		sources := webServerSources(site)
 		if len(sources) == 0 {
@@ -61,12 +63,23 @@ func foundSitesDropIn(cfg *config.Config, notes io.Writer) (string, error) {
 		}
 		grant, reason, fix := foundSiteGrant(site, sources)
 		if reason != "" {
-			fmt.Fprintf(notes, "no grant for %s (%s): %s. Fix: %s\n", checks.EscapeSiteText(site.Path), checks.EscapeSiteText(sources[0].Location()), checks.EscapeSiteText(reason), checks.EscapeSiteText(fix))
+			omitted = append(omitted, omittedSite{site.Path, sources[0].Location(), reason, fix})
 			continue
 		}
 		grants = append(grants, grant)
 	}
-	fmt.Fprintf(notes, "web server sites: %d; covered by csm systemd-roots: %d; covered by this output: %d; left out: %d\n", found, covered, len(grants), found-covered-len(grants))
+	// One directory may also give write access to sites that could not
+	// justify a grant of their own.
+	left := 0
+	for _, site := range omitted {
+		if slices.ContainsFunc(grants, func(grant string) bool { return servicePathWithin(site.path, grant) }) {
+			fmt.Fprintf(notes, "covered by a shared grant: %s (%s). No separate grant: %s\n", checks.EscapeSiteText(site.path), checks.EscapeSiteText(site.location), checks.EscapeSiteText(site.reason))
+			continue
+		}
+		left++
+		fmt.Fprintf(notes, "no grant for %s (%s): %s. Fix: %s\n", checks.EscapeSiteText(site.path), checks.EscapeSiteText(site.location), checks.EscapeSiteText(site.reason), checks.EscapeSiteText(site.fix))
+	}
+	fmt.Fprintf(notes, "web server sites: %d; covered by csm systemd-roots: %d; covered by this output: %d; left out: %d\n", found, covered, found-covered-left, left)
 	switch {
 	case len(grants) == 0 && covered > 0:
 		return "", errors.New("no further site needs or can get one; csm systemd-roots without --found-sites prints the grants for the covered sites")

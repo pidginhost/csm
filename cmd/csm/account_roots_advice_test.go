@@ -104,7 +104,7 @@ func TestAccountRootsAdviceCarriesTheSteps(t *testing.T) {
 // doctor fails.
 func TestAccountRootsStepsAreComplete(t *testing.T) {
 	rest := checks.AccountRootsSteps
-	for _, step := range []string{"only if root alone controls a dedicated directory above it", "csm rehash", "csm systemd-roots", "restart", "Before you list a site", "custom account roots guide"} {
+	for _, step := range []string{"only if root alone controls a dedicated directory above it", "csm rehash", "csm systemd-roots", "systemctl daemon-reload", "restart", "Before you list a site", "custom account roots guide"} {
 		_, after, ok := strings.Cut(rest, step)
 		if !ok {
 			t.Fatalf("%q lacks %q, or has it too early", checks.AccountRootsSteps, step)

@@ -51,7 +51,13 @@ func (s SiteTarget) QuarantineFindingFile(f alert.Finding) (RemediationResult, b
 		return RemediationResult{}, false
 	}
 	info, err := osFS.Lstat(f.FilePath)
-	if err != nil || !info.Mode().IsRegular() || cleanedSinceScan(f, f.FilePath, info) {
+	if err != nil || !info.Mode().IsRegular() {
+		return RemediationResult{}, false
+	}
+	if f.ScanQuarantineRefusal != "" {
+		return RemediationResult{Refused: true, Error: f.ScanQuarantineRefusal}, true
+	}
+	if cleanedSinceScan(f, f.FilePath, info) {
 		return RemediationResult{}, false
 	}
 	roots := effectiveFixRoots(fixQuarantineAllowedRoots, quarantineExtraRoots...)
@@ -59,6 +65,9 @@ func (s SiteTarget) QuarantineFindingFile(f alert.Finding) (RemediationResult, b
 	site, err := s.permit(f.FilePath, roots)
 	if err != nil {
 		return RemediationResult{Error: err.Error()}, true
+	}
+	if s.Binding != nil && f.FileResponseIdentity != "" && fileResponseIdentity(info) != f.FileResponseIdentity {
+		return RemediationResult{Refused: true, Error: "The file changed after detection. Check the file, then scan again"}, true
 	}
 	var clean CleanResult
 	if ShouldCleanInsteadOfQuarantine(f.FilePath) {

@@ -80,13 +80,15 @@ func (s SiteRoots) siteToBind(f *alert.Finding, covered func() []string) (SiteRo
 		return SiteRoot{}, false
 	}
 	root, found := s.Deepest(path)
-	if !found || root.Path == filepath.Clean(path) {
+	if !found {
 		return SiteRoot{}, false
 	}
 	if covered == nil {
+		// An account scan can flag the site directory itself. A later
+		// regular file at that name must never inherit the finding.
 		return root, true
 	}
-	if !serverDeclaredSite(root) {
+	if root.Path == filepath.Clean(path) || !serverDeclaredSite(root) {
 		return SiteRoot{}, false
 	}
 	// Performance fixes use narrower web roots. Even a site below an

@@ -313,15 +313,15 @@ func scanForPhishing(ctx context.Context, dir string, maxDepth int, user string,
 		}
 
 		if entry.IsDir() {
+			if nestedSite(ctx, fullPath) {
+				continue
+			}
 			// --- Directory anomaly detection ---
 			dirResult := analyzeDirectoryStructure(ctx, fullPath, user, cfg)
 			if dirResult != nil {
 				*findings = append(*findings, *dirResult)
 			}
 
-			if nestedSite(ctx, fullPath) {
-				continue
-			}
 			scanForPhishing(ctx, fullPath, maxDepth-1, user, cfg, findings)
 			continue
 		}
@@ -347,9 +347,10 @@ func scanForPhishing(ctx context.Context, dir string, maxDepth int, user string,
 				result := analyzeHTMLForPhishing(ctx, fullPath)
 				if result != nil {
 					*findings = append(*findings, alert.Finding{
-						Severity: alert.Critical,
-						Check:    "phishing_page",
-						Message:  fmt.Sprintf("Phishing page detected (%s impersonation): %s", result.brand, fullPath),
+						Severity:             alert.Critical,
+						Check:                "phishing_page",
+						FileResponseIdentity: accountFileIdentity(ctx, info),
+						Message:              fmt.Sprintf("Phishing page detected (%s impersonation): %s", result.brand, fullPath),
 						Details: fmt.Sprintf("Account: %s\nBrand: %s\nScore: %d/10\nIndicators:\n- %s\nSize: %d bytes",
 							user, result.brand, result.score, strings.Join(result.indicators, "\n- "), size),
 						FilePath: fullPath,
@@ -455,7 +456,7 @@ type phishingResult struct {
 }
 
 func analyzeHTMLForPhishing(ctx context.Context, path string) *phishingResult {
-	f, err := openTenantRegularFile(path)
+	f, err := openAccountContent(ctx, path)
 	if err != nil {
 		markScanReadError(ctx, "phishing", err)
 		return nil
@@ -1071,7 +1072,7 @@ func looksLikeBusinessName(name string) bool {
 // phishing kits in scope while letting tutorials and trivial forms drop
 // out without consulting any path-name allowlist.
 func quickPhishingCheck(ctx context.Context, path string) bool {
-	f, err := openTenantRegularFile(path)
+	f, err := openAccountContent(ctx, path)
 	if err != nil {
 		markScanReadError(ctx, "phishing", err)
 		return false
@@ -1129,7 +1130,7 @@ func quickPhishingCheck(ctx context.Context, path string) bool {
 // brand impersonation. PHP phishing kits often have PHP code at the top
 // (credential handling, emailing) and HTML output below.
 func analyzePHPForPhishing(ctx context.Context, path string) *phishingResult {
-	f, err := openTenantRegularFile(path)
+	f, err := openAccountContent(ctx, path)
 	if err != nil {
 		markScanReadError(ctx, "phishing", err)
 		return nil
@@ -1444,7 +1445,7 @@ func isKnownCMSFile(nameLower string) bool {
 // checkPHPRedirector reads a small PHP file and checks if it's an open
 // redirector - a file that redirects the visitor to a URL from a parameter.
 func checkPHPRedirector(ctx context.Context, path string) string {
-	f, err := openTenantRegularFile(path)
+	f, err := openAccountContent(ctx, path)
 	if err != nil {
 		markScanReadError(ctx, "phishing", err)
 		return ""
@@ -1620,7 +1621,7 @@ func normalizeCredentialLogText(data []byte) []byte {
 // checkCredentialLog reads a text file and checks if it contains harvested
 // credentials (email:password pairs, one per line) or a harvested address list.
 func checkCredentialLog(ctx context.Context, path string) string {
-	f, err := openTenantRegularFile(path)
+	f, err := openAccountContent(ctx, path)
 	if err != nil {
 		markScanReadError(ctx, "phishing", err)
 		return ""
@@ -1719,7 +1720,7 @@ func analyzeCredentialLog(data []byte, path string) string {
 // checkIframePhishing checks small HTML files for iframe-based phishing -
 // a minimal HTML page that just loads an external phishing page in a full-screen iframe.
 func checkIframePhishing(ctx context.Context, path string) string {
-	f, err := openTenantRegularFile(path)
+	f, err := openAccountContent(ctx, path)
 	if err != nil {
 		markScanReadError(ctx, "phishing", err)
 		return ""
@@ -1904,7 +1905,7 @@ const (
 // classifyKitZip opens path and judges it. A skipped zip comes with its
 // SHA-256.
 func classifyKitZip(ctx context.Context, path string) (zipVerdict, string) {
-	f, err := openTenantRegularFile(path)
+	f, err := openAccountContent(ctx, path)
 	if err != nil {
 		if err != errNonRegularFile {
 			markScanReadError(ctx, "phishing", err)

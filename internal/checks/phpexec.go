@@ -85,7 +85,10 @@ func (o phpHandlerOverlay) executes(nameLower string) bool {
 // mergeDirHtaccess merges dir's .htaccess. One that exists but cannot be read
 // whole may carry any handler, so every file below dir is then treated as PHP.
 func (o phpHandlerOverlay) mergeDirHtaccess(dir string) (phpHandlerOverlay, error) {
-	data, ok, err := readHtaccessBounded(filepath.Join(dir, ".htaccess"))
+	return o.mergeHandlerFile(readHtaccessBounded(filepath.Join(dir, ".htaccess")))
+}
+
+func (o phpHandlerOverlay) mergeHandlerFile(data []byte, ok bool, err error) (phpHandlerOverlay, error) {
 	switch {
 	case ok:
 		return o.mergeHtaccess(data), nil

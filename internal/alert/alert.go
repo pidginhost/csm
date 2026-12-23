@@ -126,6 +126,9 @@ type Finding struct {
 	// site only the web server configuration names. Storage-only: the public
 	// JSON leaves it out, and it takes no part in the finding's identity.
 	Site *SiteBinding `json:"-"`
+	// ScanQuarantineRefusal is local to the account scan. Its report can
+	// include another owner's site or one that moved and came back.
+	ScanQuarantineRefusal string `json:"-"`
 	// AutoIPResponseEvaluated records that challenge routing and IP blocking
 	// already considered the finding in this process, so a later pass over
 	// the same finding neither acts again nor reaches admission twice.

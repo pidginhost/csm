@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -87,6 +88,55 @@ func accountSitesFrom(ctx context.Context) *accountSites {
 	return s
 }
 
+// A site can contain links to other accounts. Read regular files through
+// their pinned parent, including files used by the phishing check.
+func openAccountContent(ctx context.Context, path string) (*os.File, error) {
+	if accountSitesFrom(ctx) == nil {
+		return openTenantRegularFile(path)
+	}
+	dir, err := openTenantDirectory(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = dir.Close() }()
+	file, err := dir.open(filepath.Base(path))
+	if err != nil {
+		return nil, err
+	}
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		_ = file.Close()
+		if err == nil {
+			err = errNonRegularFile
+		}
+		return nil, err
+	}
+	return file, nil
+}
+
+// The PHP check starts inside wp-content, without listing its parents.
+func readAccountPHPDir(ctx context.Context, path string) ([]os.DirEntry, error) {
+	if _, production := osFS.(realOS); !production || accountSitesFrom(ctx) == nil {
+		return osFS.ReadDir(path)
+	}
+	dir, err := openTenantDirectory(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = dir.Close() }()
+	return dir.ReadDir(-1)
+}
+
+// The scan report may wait in a queue before quarantine. Bind eligible
+// findings to the file version the detector saw.
+func accountFileIdentity(ctx context.Context, info os.FileInfo) string {
+	opts, accountScan := ScanOptionsFromContext(ctx)
+	if info == nil || !accountScan || opts.HomesOnly || ctx.Value(siteRootsRunKey{}) == nil {
+		return ""
+	}
+	return fileResponseIdentity(info)
+}
+
 // nestedSite reports whether the walk of a site has reached another site. That
 // one has a walk of its own. The walk of a home never stops.
 func nestedSite(ctx context.Context, dir string) bool {
@@ -109,10 +159,7 @@ func inNestedSite(ctx context.Context, site, dir string) bool {
 }
 
 // eachAccountSite calls walk for every site of this scan that is still the
-// discovered directory, and remembers a site that changed. A document root
-// right below the home is left out: the home walk reads the same directory to
-// the same depth. It looks for WordPress directories only below wp-content, so
-// a site with that name keeps its walk.
+// discovered directory, and remembers a site that changed.
 func eachAccountSite(ctx context.Context, walk func(path string)) {
 	s := accountSitesFrom(ctx)
 	if s == nil {
@@ -121,10 +168,6 @@ func eachAccountSite(ctx context.Context, walk func(path string)) {
 	for _, rec := range s.own {
 		if ctx.Err() != nil {
 			return
-		}
-		base := filepath.Base(rec.Path)
-		if filepath.Dir(rec.Path) == s.home && accountContentDir(base) && base != "wp-content" {
-			continue
 		}
 		if s.unchanged(rec) {
 			walk(rec.Path)
@@ -177,6 +220,11 @@ func (s *accountSites) scan(ctx context.Context, cfg *config.Config, store *stat
 			out = append(out, f)
 		}
 	}
+	for _, f := range companionSweepFindings(ctx, cfg, out) {
+		if isNew(f) {
+			out = append(out, f)
+		}
+	}
 	for _, rec := range s.own {
 		s.unchanged(rec)
 	}
@@ -195,6 +243,40 @@ func (s *accountSites) scan(ctx context.Context, cfg *config.Config, store *stat
 	return out
 }
 
+// bind uses the scan snapshot, including scan-only sites. A fresh action
+// lookup cannot tell whether the site changed and came back during the walk.
+func (s *accountSites) bind(rows []alert.Finding) {
+	roots := sync.OnceValue(func() []string {
+		return effectiveFixRoots(fixQuarantineAllowedRoots, quarantineExtraRoots...)
+	})
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range rows {
+		f := &rows[i]
+		root, ok := s.snap.siteToBind(f, nil)
+		if !ok {
+			continue
+		}
+		f.Site = siteBinding(root)
+		switch {
+		case s.changed[root.Path]:
+			f.ScanQuarantineRefusal = "The site changed during the scan. Check the directory, then scan again"
+		case root.Account == "" || root.Account != s.account:
+			f.ScanQuarantineRefusal = "The scanned account does not own this site. Check the file manually"
+		case !eligibleFullScanChecks[f.Check]:
+			continue
+		case f.FileResponseIdentity == "":
+			// A directory finding cannot authorize a later file at that name.
+			f.ScanQuarantineRefusal = "The scan could not identify a regular file here. Check the path, then scan again"
+		case root.Uses()&SiteUseFileAction == 0:
+			// A later discovery cannot upgrade a scan-only declaration.
+			if _, err := sanitizeFixPath(f.FilePath, roots()); outsideEveryRoot(f.FilePath, roots(), err) {
+				f.ScanQuarantineRefusal = fmt.Sprintf("the web server configuration alone does not allow changes in %s. Nothing was changed. %s", EscapeSiteText(root.Path), listSiteAdvice)
+			}
+		}
+	}
+}
+
 // siteDiscoveryGap tells the operator that sites may be missing. It does not
 // make the scan of an account incomplete: some hosts always have a gap.
 func siteDiscoveryGap(now time.Time) alert.Finding {
@@ -210,6 +292,9 @@ func siteDiscoveryGap(now time.Time) alert.Finding {
 // time budgets of their own.
 var siteContentChecks = []namedCheck{
 	{"site_webshells", siteContentCheck(func(ctx context.Context, cfg *config.Config, site string, findings *[]alert.Finding) {
+		if webshellDirs[filepath.Base(site)] && !ignoredSiteDirectory(ctx, cfg, site) {
+			*findings = append(*findings, webshellDirectoryFinding(site))
+		}
 		scanForWebshells(ctx, site, webshellScanMaxDepth, webshellNames, webshellDirs, cfg, findings)
 	})},
 	{"site_php_content", siteContentCheck(func(ctx context.Context, cfg *config.Config, site string, findings *[]alert.Finding) {
@@ -228,8 +313,17 @@ var siteContentChecks = []namedCheck{
 		}
 	})},
 	{"site_phishing", siteContentCheck(func(ctx context.Context, cfg *config.Config, site string, findings *[]alert.Finding) {
+		if !ignoredSiteDirectory(ctx, cfg, site) {
+			if f := analyzeDirectoryStructure(ctx, site, AccountFromContext(ctx), cfg); f != nil {
+				*findings = append(*findings, *f)
+			}
+		}
 		scanForPhishing(ctx, site, phishingScanMaxDepth, AccountFromContext(ctx), cfg, findings)
 	})},
+}
+
+func ignoredSiteDirectory(ctx context.Context, cfg *config.Config, site string) bool {
+	return scanRespectsIgnores(ctx, cfg) && PathMatchesIgnore(site, cfg.Suppressions.IgnorePaths)
 }
 
 func inSuspiciousPHPDir(site string) bool {
@@ -246,7 +340,14 @@ func siteContentCheck(walk func(ctx context.Context, cfg *config.Config, site st
 		var findings []alert.Finding
 		eachAccountSite(ctx, func(site string) {
 			first := len(findings)
-			walk(ctx, cfg, site, &findings)
+			siteCtx, gaps := withIncompleteCheckCollector(ctx)
+			walk(siteCtx, cfg, site, &findings)
+			if len(gaps.names) != 0 {
+				findings = append(findings, alert.Finding{
+					Severity: alert.Warning, Check: "account_scan",
+					Message: fmt.Sprintf("CSM could not read everything in the site %s. Check access and scan again", EscapeSiteText(site)),
+				})
+			}
 			// Keep finished sites when a later one runs out of time.
 			publishAccountScanFindings(ctx, findings[first:])
 		})

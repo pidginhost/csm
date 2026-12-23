@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
@@ -32,6 +33,7 @@ var (
 	// stay, so nobody can push a site out by adding others.
 	siteDroppedRecordCap = 5000
 	siteDroppedWarn      = csmlog.Warn
+	siteDroppedMu        sync.Mutex
 )
 
 // knownSite is a site an earlier scan found in the web server configuration.
@@ -59,6 +61,18 @@ type droppedSite struct {
 	down   bool
 }
 
+type knownSitesKey struct{}
+
+// Another check can finish the shared discovery before this check starts.
+// Keep the history that preceded that discovery.
+func withKnownSites(ctx context.Context, store *state.Store) context.Context {
+	if store == nil || platform.Detect().Panel != platform.PanelNone {
+		return ctx
+	}
+	raw, _ := store.GetRaw(siteDroppedStateKey)
+	return context.WithValue(ctx, knownSitesKey{}, raw)
+}
+
 // CheckSiteDropped warns when a site that an earlier scan found is no longer
 // part of this scan's discovery. Each run reports every such site again, so an
 // interrupted or repeated run loses none.
@@ -68,7 +82,10 @@ func CheckSiteDropped(ctx context.Context, cfg *config.Config, store *state.Stor
 	}
 	// Load before discovery: a site that a parallel run adds meanwhile must
 	// not look dropped here.
-	known := loadKnownSites(store)
+	raw, ok := ctx.Value(knownSitesKey{}).(string)
+	if !ok {
+		raw, _ = store.GetRaw(siteDroppedStateKey)
+	}
 	snap := siteRootsFrom(ctx, cfg)
 	if snap.unfinished() {
 		markCheckIncomplete(ctx, siteDroppedCheck)
@@ -76,6 +93,22 @@ func CheckSiteDropped(ctx context.Context, cfg *config.Config, store *state.Stor
 	}
 
 	current := servedSites(snap)
+	known := loadKnownSites(raw)
+	// Serialize only the comparison and update, never discovery.
+	siteDroppedMu.Lock()
+	defer siteDroppedMu.Unlock()
+	if ctx.Err() != nil {
+		markCheckIncomplete(ctx, siteDroppedCheck)
+		return nil
+	}
+	var concurrent []knownSite
+	toSave := current
+	if latest, _ := store.GetRaw(siteDroppedStateKey); latest != raw {
+		markCheckIncomplete(ctx, siteDroppedCheck)
+		// A site already saved can still explain where a declaration moved.
+		toSave = maps.Clone(current)
+		known, concurrent = mergeSiteHistory(known, loadKnownSites(latest), toSave)
+	}
 	dropped, kept := compareSites(known, current, snap, func(row, digest string) bool {
 		return store.Acknowledged(alert.Finding{Check: siteDroppedCheck, DedupKey: row, ContentSHA256: digest})
 	})
@@ -95,8 +128,33 @@ func CheckSiteDropped(ctx context.Context, cfg *config.Config, store *state.Stor
 	for _, d := range dropped {
 		kept = append(kept, d.knownSite)
 	}
-	storeKnownSites(store, known, kept, current)
+	storeKnownSites(store, known, append(kept, concurrent...), toSave)
 	return findings
+}
+
+// A parallel scan may have added, updated or dismissed sites while this one
+// was discovering them. Keep those decisions. Only unchanged records can be
+// judged against this snapshot, and a site new to both runs can still be added.
+func mergeSiteHistory(before, latest []knownSite, current map[string]knownSite) (unchanged, concurrent []knownSite) {
+	previous := make(map[string]knownSite, len(before))
+	for _, site := range before {
+		previous[site.Path] = site
+	}
+	for _, site := range latest {
+		old, ok := previous[site.Path]
+		delete(previous, site.Path)
+		if ok && old.Owner == site.Owner && slices.Equal(old.Declared, site.Declared) &&
+			slices.Equal(old.Servers, site.Servers) && maps.Equal(old.Rows, site.Rows) {
+			unchanged = append(unchanged, site)
+		} else {
+			concurrent = append(concurrent, site)
+			delete(current, site.Path)
+		}
+	}
+	for path := range previous {
+		delete(current, path)
+	}
+	return unchanged, concurrent
 }
 
 // unfinished reports a discovery that says nothing about the host: cancelled,
@@ -364,9 +422,8 @@ func serverDownText(problems []SiteIssue, server platform.WebServer) (cause, rem
 	return fmt.Sprintf("The %s service is stopped, so CSM does not look for its sites.", server), "Start the service if it should serve these sites."
 }
 
-func loadKnownSites(store *state.Store) []knownSite {
-	raw, ok := store.GetRaw(siteDroppedStateKey)
-	if !ok {
+func loadKnownSites(raw string) []knownSite {
+	if raw == "" {
 		return nil
 	}
 	var known []knownSite

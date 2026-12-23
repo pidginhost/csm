@@ -333,6 +333,15 @@ func CheckWebshells(ctx context.Context, cfg *config.Config, _ *state.Store) []a
 	return findings
 }
 
+func webshellDirectoryFinding(path string) alert.Finding {
+	return alert.Finding{
+		Severity: alert.Critical,
+		Check:    "webshell",
+		Message:  fmt.Sprintf("Webshell directory found: %s", path),
+		FilePath: path,
+	}
+}
+
 // scanForWebshells recursively reads directories looking for known webshell
 // files and directories. Uses ReadDir (getdents) - no stat unless matched.
 func scanForWebshells(ctx context.Context, dir string, maxDepth int, names map[string]bool, dirs map[string]bool, cfg *config.Config, findings *[]alert.Finding) {
@@ -370,21 +379,19 @@ func scanForWebshells(ctx context.Context, dir string, maxDepth int, names map[s
 		}
 
 		if entry.IsDir() {
-			if dirs[name] {
-				*findings = append(*findings, alert.Finding{
-					Severity: alert.Critical,
-					Check:    "webshell",
-					Message:  fmt.Sprintf("Webshell directory found: %s", fullPath),
-					FilePath: fullPath,
-				})
-			}
 			if nestedSite(ctx, fullPath) {
 				continue
+			}
+			if dirs[name] {
+				*findings = append(*findings, webshellDirectoryFinding(fullPath))
 			}
 			scanForWebshells(ctx, fullPath, maxDepth-1, names, dirs, cfg, findings)
 			continue
 		}
 
+		if accountSitesFrom(ctx) != nil && !entry.Type().IsRegular() {
+			continue
+		}
 		nameLower := strings.ToLower(name)
 		if names[nameLower] {
 			info, _ := osFS.Stat(fullPath)
@@ -393,21 +400,28 @@ func scanForWebshells(ctx context.Context, dir string, maxDepth int, names map[s
 				details = fmt.Sprintf("Size: %d, Mtime: %s", info.Size(), info.ModTime())
 			}
 			*findings = append(*findings, alert.Finding{
-				Severity: alert.Critical,
-				Check:    "webshell",
-				Message:  fmt.Sprintf("Known webshell found: %s", fullPath),
-				Details:  details,
-				FilePath: fullPath,
+				Severity:             alert.Critical,
+				Check:                "webshell",
+				Message:              fmt.Sprintf("Known webshell found: %s", fullPath),
+				FileResponseIdentity: accountFileIdentity(ctx, info),
+				Details:              details,
+				FilePath:             fullPath,
 			})
 		}
 
 		// .haxor extension
 		if strings.HasSuffix(nameLower, ".haxor") || strings.HasSuffix(nameLower, ".cgix") {
+			var info os.FileInfo
+			if ctx.Value(accountScanPartialKey{}) != nil {
+				info, err = entry.Info()
+				markScanReadError(ctx, "webshells", err)
+			}
 			*findings = append(*findings, alert.Finding{
-				Severity: alert.Critical,
-				Check:    "webshell",
-				Message:  fmt.Sprintf("Suspicious CGI file: %s", fullPath),
-				FilePath: fullPath,
+				Severity:             alert.Critical,
+				Check:                "webshell",
+				Message:              fmt.Sprintf("Suspicious CGI file: %s", fullPath),
+				FileResponseIdentity: accountFileIdentity(ctx, info),
+				FilePath:             fullPath,
 			})
 		}
 

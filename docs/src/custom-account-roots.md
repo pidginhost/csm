@@ -43,15 +43,16 @@ CSM adds no automatic action because it found a site. Automatic `.htaccess` clea
 
 On hosts without a panel, `csm scan <user>` covers the account's home and the sites it owns. The account needs no home directory. The scan reads `account_roots` entries the same way. `csm scan <user> --full --quarantine` also quarantines files in these sites. It needs the write grant below.
 
-In a site, the scan looks for web shells, malicious PHP and phishing pages. A full scan adds the YARA rules. The check for malicious PHP reads only the `languages`, `mu-plugins`, `plugins`, `themes` and `upgrade` directories in the `wp-content` directory at the root of the site. PHP files elsewhere get the web shell check, which goes by file name, and the phishing check. A full scan also runs the YARA rules on them. In a home, these checks have the same limits. The other checks of an account scan read only the home: `.htaccess` files, WordPress core files, databases, plugins, file permissions and new files in uploads. No findings from them does not mean a site outside the home is clean.
+In a site, the scan looks for web shells, malicious PHP and phishing pages. A full scan adds the YARA rules. The check for malicious PHP reads `languages`, `mu-plugins`, `plugins`, `themes` and `upgrade` under `wp-content` at the site root. If another site starts inside one of these directories, its own scan continues the PHP check there. PHP files elsewhere get the web shell check, which goes by file name, and the phishing check. A full scan also runs the YARA rules on them. In a home, these checks have the same limits. The other checks of an account scan read only the home: `.htaccess` files, WordPress core files, databases, plugins, file permissions and new files in uploads. No findings from them does not mean a site outside the home is clean.
 
-- A site inside another account's home or site belongs to its own owner. The scan of a site stops there. The scan of a home still reads all of it, so `--all` can report such a file for both accounts.
+- A site inside another account's home or site belongs to its own owner. The scan of a site stops there. The scan of a home still reads all of it, so `--all` can report such a file for both accounts. Only the site owner's scan can quarantine it.
 - With `--all`, a site without an owner that lies in a home is reported twice: for that account and under `(unknown)`.
 - A site without an owner is part of an account scan only when it lies in that account's home or site.
 - When a document root in a home is a link, YARA does not follow it. The scan then counts as incomplete, even if the link leads to a site that was scanned.
-- For a site that only a conditional section such as `<IfModule>` names, the scan reports findings but changes nothing. List the site in `account_roots` to act there. This does not apply below a home.
+- When only a conditional section such as `<IfModule>` names a site, the scan reports findings. It can change files only where CSM already permits fixes, for example below a home.
 - When several accounts share a user ID, CSM cannot tell which one owns the site, so it has no owner.
 - `csm scan --all --full` scans every account and then every site without an owner. The report lists the findings of the latter under `(unknown)`. No scan quarantines them. Check each file, then use `csm clean`, or Fix once a scheduled scan lists it on the Findings page.
+- If a site check cannot read a directory or file, the report names the site and the scan counts as incomplete.
 - If a site directory changes during the scan, CSM keeps the findings and says so. They can name files that are gone or replaced, and quarantine leaves the site alone. The scan counts as incomplete.
 - If CSM cannot resolve every site, the report has a `site_discovery_gap` finding. Run `csm doctor` for the reasons.
 
@@ -69,7 +70,7 @@ The command only prints. It exits with status 1 and prints no grant when no site
 
 A grant opens a whole directory: for `/var/www/shop` it is usually `/var/www`. It serves the fixes you start. If `auto_response.enabled` and `quarantine_files` are on, it also lets automatic quarantine act anywhere below that directory: CSM moves malicious files to quarantine, and cleans injected code out of PHP files that belong to WordPress, a plugin or a theme.
 
-If you agree with every line, install the grants and restart the service. The block stops at the first command that fails, so it never installs an empty file:
+The block below prints the exact file it will install. Review every line before typing `yes`. The block stops if a command fails.
 
 ```sh
 (
@@ -78,6 +79,9 @@ fragment="$(mktemp)"
 trap 'rm -f "$fragment"' EXIT
 csm systemd-roots --found-sites > "$fragment"
 cat "$fragment"
+printf 'Install these grants and restart CSM? Type yes to continue. '
+read -r answer </dev/tty
+[ "$answer" = yes ] || exit 1
 install -d -m 0755 /etc/systemd/system/csm.service.d
 install -m 0644 "$fragment" /etc/systemd/system/csm.service.d/60-found-sites.conf
 systemctl daemon-reload
@@ -93,7 +97,7 @@ csm doctor
 
 #### Sites the command leaves out
 
-The command names each site it prints no grant for, with the reason and what to do. CSM keeps scanning these sites, and `csm clean` works there from your shell, except on the `.htaccess` of a site that only conditional configuration names.
+The command lists sites covered by a shared grant and explains why it left others out. A shared grant gives the service write access to the whole directory. It does not change which fixes CSM permits. For sites CSM resolved, scans continue and `csm clean` works there from your shell, except on the `.htaccess` of a site that only conditional configuration names.
 
 CSM prints grants only for directories that root alone controls. If the command says that a directory is not under root's control alone, you can make root its owner. A common case on Debian and Ubuntu is `/var/www` owned by `www-data`, or writable by its group:
 
@@ -110,9 +114,9 @@ Before you change such a directory, check these points:
 - For `/var/www` this affects `www-data` and every PHP application that runs as `www-data`. `/var/www` is also the home directory of `www-data`, so some tools keep hidden files there.
 - If the directory is itself the document root of a site, the application can no longer create files at the top of that site. Move the site to a directory below it instead.
 
-If `www-data` owns `/var/www` and another user owns a site below it, CSM does not scan that site at all until you make this change. The command and doctor then say `path crosses directory owners`.
+If `www-data` owns `/var/www` and another user owns a site below it, discovery can report `path crosses directory owners`. CSM cannot include that site through this declaration until you resolve the ownership conflict.
 
-Without this change, the sites the command leaves out are still scanned, but stay read-only for the service.
+A site that CSM cannot resolve may still be scanned as part of a home or another site. Check `csm doctor` for discovery problems and service write access.
 
 You can also write a grant by hand, for example when `/data` holds nothing but sites:
 

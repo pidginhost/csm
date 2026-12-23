@@ -644,6 +644,7 @@ func printJSONTo(w io.Writer, raw json.RawMessage) {
 // runScanLegacy is the original in-process `csm scan <user> [--alert]` path.
 func runScanLegacy(f scanFlags) {
 	cfg := loadConfigLite()
+	doctorPlatformOverrides(cfg)
 	signatures.Init(cfg.Signatures.RulesDir, cfg.Signatures.DisabledRules...)
 
 	st, err := state.Open(cfg.StatePath)

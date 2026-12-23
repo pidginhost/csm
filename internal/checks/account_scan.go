@@ -206,12 +206,12 @@ func RunAccountScanWithOptions(ctx context.Context, cfg *config.Config, store *s
 			filtered = append(filtered, f)
 		}
 	}
+	// The home sweep must see only home detections. A site detection next
+	// to one of them would exclude that file from the companion checks.
+	filtered = append(filtered, companionSweepFindings(scanCtx, cfg, filtered)...)
 	if sites != nil {
 		filtered = append(filtered, sites.scan(scanCtx, cfg, store, opts, filtered)...)
 	}
-	// The report never reaches the dispatcher, so the companion sweep runs
-	// here, after the checks have released their scan slots.
-	filtered = append(filtered, companionSweepFindings(scanCtx, cfg, filtered)...)
 
 	filtered = stampTenantIDIfEmpty(filtered, account)
 	annotateModsecDisabledMalware(platform.Detect(), filtered)
@@ -219,7 +219,7 @@ func RunAccountScanWithOptions(ctx context.Context, cfg *config.Config, store *s
 	if sites != nil {
 		// Later file actions compare every file in a site with the directory
 		// this scan started from, also below the fix roots.
-		bindFindingSites(ctx, filtered, nil)
+		sites.bind(filtered)
 		if reportGap && !sites.snap.Complete && ctx.Err() == nil {
 			filtered = append(filtered, siteDiscoveryGap(now))
 		}

@@ -58,7 +58,7 @@ func siteAccessDoctorChecks(roots []checks.SiteRoot) []DoctorCheck {
 	switch {
 	case len(problems) > 0:
 		check.Message = fmt.Sprintf("the service cannot write to %d of %d sites, so its fixes, quarantine and restore fail there: %s", len(problems), len(sites), cageNameList(problems))
-		check.Fix = "run csm systemd-roots --found-sites, review and install the output, then restart csm.service; the command also names each site it leaves out and why"
+		check.Fix = "check the mount and service status. For missing grants, review and install the output of csm systemd-roots --found-sites, then run systemctl daemon-reload and restart csm.service"
 	case access.MainPID == 0:
 		check.Message = fmt.Sprintf("the grants cover all %d sites; start the service to verify its mount access", len(sites))
 		check.Fix = "start csm.service and run csm doctor again"

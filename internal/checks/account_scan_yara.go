@@ -195,6 +195,11 @@ func checkAccountYARA(ctx context.Context, cfg *config.Config, _ *state.Store) [
 		}
 	}
 	scanSite := func(site string) {
+		// The pinned home walk already covers direct document roots and
+		// reports any gap. Other checks need their own site read results.
+		if filepath.Dir(site) == accountSitesFrom(ctx).home && accountContentDir(filepath.Base(site)) {
+			return
+		}
 		if imagesPass && len(imageEntries[site]) == 0 || stop(site) || respectIgnores && ignoredPath(cfg, site) {
 			return
 		}
