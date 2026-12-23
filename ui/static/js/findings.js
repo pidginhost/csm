@@ -762,6 +762,17 @@ document.getElementById('scan-form').addEventListener('submit', function(e) {
         clearInterval(timerInterval);
         btn.disabled = false; btn.innerHTML = '<i class="ti ti-radar-2"></i>&nbsp;Scan';
         if (data.error) { status.textContent = data.error; status.className = 'mt-3 small text-danger'; return; }
+        // Only a host without a panel sends listed: how many of these findings
+        // the Findings list shows. Some checks skip the sites found there.
+        if (data.listed !== undefined && (data.count !== data.listed || !data.count || data.site_gap)) {
+            var text = 'The scan of ' + account + ' found ' + (data.count ? data.count + (data.count === 1 ? ' problem' : ' problems') : 'nothing') +
+                ' (' + CSM.formatDuration(data.elapsed_seconds) + ').';
+            if (data.count) text += ' The Findings list shows ' + data.listed + ' of ' + data.count + '.';
+            if (data.count !== data.listed) text += ' To see them all, run csm scan ' + account + ' --full.';
+            status.textContent = data.site_gap ? text + ' ' + data.site_gap : text;
+            status.className = 'mt-3 small';
+            return;
+        }
         if (!data.count) { status.textContent = account + ' is clean (' + CSM.formatDuration(data.elapsed_seconds) + ')'; status.className = 'mt-3 small text-success'; return; }
         // Redirect to filtered view for the scanned account
         window.location.href = '/findings?account=' + encodeURIComponent(account);

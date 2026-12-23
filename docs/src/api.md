@@ -1994,7 +1994,7 @@ POST /api/v1/verified-bots/apply  Validate, apply, and reload an edited verified
 POST /api/v1/fix                      Apply fix for a finding
 POST /api/v1/fix-bulk                 Bulk fix multiple findings
 POST /api/v1/dismiss                  Dismiss one finding {key} or up to 500 {keys}, optional {contents}; returns undo_token if any were dismissed
-POST /api/v1/scan-account             On-demand account scan
+POST /api/v1/scan-account             On-demand account scan; returns count, and on hosts without a panel listed (findings the Findings page shows) and any site_gap
 POST /api/v1/verify-finding           Re-check a single finding on demand (admin scope, CSRF)
 POST /api/v1/quarantine-restore       Restore quarantined file
 POST /api/v1/quarantine/bulk-delete   Bulk-delete quarantined files; returns count and the ids it could not delete

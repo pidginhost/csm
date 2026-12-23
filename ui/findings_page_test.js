@@ -172,6 +172,39 @@ test('an account scan waits for the server instead of the default request timeou
     assert.ok(opts && (opts.timeoutMs === 0 || opts.timeoutMs >= 600000), 'scan request keeps the 30s timeout');
 });
 
+const STAYS = 'https://csm.example.test/findings';
+
+async function scanAccount(answer) {
+    const page = await findingsPage([]);
+    page.document.getElementById('scan-account').value = 'alice';
+    page.document.getElementById('scan-form').dispatchEvent(new page.window.Event('submit', { cancelable: true }));
+    await settle();
+    page.respond('/api/v1/scan-account', 200, Object.assign({ ok: true, account: 'alice', elapsed_seconds: 125.4 }, answer));
+    await settle();
+    return { text: page.document.getElementById('scan-status').textContent, href: page.window.location.href };
+}
+
+test('an account scan on a host without a panel does not call the account clean', async () => {
+    const gap = 'CSM could not resolve every web server site.';
+    assert.deepEqual(await scanAccount({ count: 0, listed: 0 }), { text: 'The scan of alice found nothing (2m 5s).', href: STAYS });
+    assert.deepEqual(await scanAccount({ count: 0, listed: 0, site_gap: gap }), { text: 'The scan of alice found nothing (2m 5s). ' + gap, href: STAYS });
+});
+
+test('an account scan says when the list does not show its findings', async () => {
+    const gap = 'CSM could not resolve every web server site.';
+    assert.deepEqual(await scanAccount({ count: 1, listed: 0 }),
+        { text: 'The scan of alice found 1 problem (2m 5s). The Findings list shows 0 of 1. To see them all, run csm scan alice --full.', href: STAYS });
+    assert.deepEqual(await scanAccount({ count: 3, listed: 1, site_gap: gap }),
+        { text: 'The scan of alice found 3 problems (2m 5s). The Findings list shows 1 of 3. To see them all, run csm scan alice --full. ' + gap, href: STAYS });
+    assert.deepEqual(await scanAccount({ count: 2, listed: 2, site_gap: gap }),
+        { text: 'The scan of alice found 2 problems (2m 5s). The Findings list shows 2 of 2. ' + gap, href: STAYS });
+});
+
+test('an account scan opens the list that shows its findings', async () => {
+    assert.equal((await scanAccount({ count: 2, listed: 2 })).href, '/findings?account=alice');
+    assert.equal((await scanAccount({ count: 2 })).href, '/findings?account=alice');
+});
+
 test('a grouped view keeps a newly chosen page size, including All', async () => {
     for (const size of ['50', '0']) {
         const page = await findingsPage([finding('webshell', 'one')], { path: '/findings?group=check&perPage=' + size });

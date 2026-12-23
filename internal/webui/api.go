@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -23,6 +24,7 @@ import (
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/health"
+	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/state"
 	"github.com/pidginhost/csm/internal/store"
 )
@@ -1783,13 +1785,43 @@ func (s *Server) apiScanAccount(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	findings := checks.RunAccountScan(s.liveCfg(), s.store, req.Account)
 	elapsed := time.Since(start).Round(time.Millisecond)
-	s.auditLog(r, "scan_account", req.Account, fmt.Sprintf("%d findings in %s", len(findings), elapsed))
-
-	writeOK(w, map[string]interface{}{
+	answer := map[string]interface{}{
 		"account":         req.Account,
-		"count":           len(findings),
 		"elapsed_seconds": elapsed.Seconds(),
+	}
+	// The row about unresolved sites is no finding of the account.
+	findings = slices.DeleteFunc(findings, func(f alert.Finding) bool {
+		if f.Check != "site_discovery_gap" {
+			return false
+		}
+		answer["site_gap"] = f.Message
+		return true
 	})
+	answer["count"] = len(findings)
+	if platform.Detect().Panel == platform.PanelNone {
+		answer["listed"] = s.countListed(findings, req.Account)
+	}
+	s.auditLog(r, "scan_account", req.Account, fmt.Sprintf("%d findings in %s", len(findings), elapsed))
+	writeOK(w, answer)
+}
+
+// countListed says how many findings the Findings page shows for the account.
+// An account scan does not store what it finds.
+func (s *Server) countListed(findings []alert.Finding, account string) int {
+	suppressions := s.store.LoadSuppressions()
+	shown := map[string]bool{}
+	for _, f := range s.store.LatestFindings() {
+		if operatorFacingCheck(f.Check) && extractAccountFromFinding(f) == account && !s.store.IsSuppressed(f, suppressions) {
+			shown[f.Key()] = true
+		}
+	}
+	listed := 0
+	for _, f := range findings {
+		if shown[f.Key()] {
+			listed++
+		}
+	}
+	return listed
 }
 
 // parseModeString converts a permission string like "-rw-r--r--" to os.FileMode.

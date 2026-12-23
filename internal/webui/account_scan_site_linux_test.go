@@ -15,6 +15,8 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/platform"
+	"github.com/pidginhost/csm/internal/state"
 )
 
 // ownedPlainHostSites is plainHostSites with both sites owned by alice, who
@@ -91,6 +93,23 @@ func TestFullScanOfFoundSiteQuarantineAndRestore(t *testing.T) {
 	}
 }
 
+type accountScanAnswer struct {
+	Count   int
+	Listed  *int
+	SiteGap *string `json:"site_gap"`
+}
+
+func scanAlice(t *testing.T, s *Server) (accountScanAnswer, string) {
+	t.Helper()
+	w := httptest.NewRecorder()
+	s.apiScanAccount(w, jsonPost("/api/v1/scan-account", `{"account":"alice"}`))
+	var got accountScanAnswer
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("scan = %d %s, %v", w.Code, w.Body, err)
+	}
+	return got, w.Body.String()
+}
+
 func TestScanAccountCountsFoundSites(t *testing.T) {
 	root := ownedPlainHostSites(t)
 	for _, site := range []string{"srv/a", "srv/b"} {
@@ -99,11 +118,51 @@ func TestScanAccountCountsFoundSites(t *testing.T) {
 		}
 	}
 	s := newTestServer(t, "tok")
-	w := httptest.NewRecorder()
-	s.apiScanAccount(w, jsonPost("/api/v1/scan-account", `{"account":"alice"}`))
-	var got struct{ Count int }
-	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK || got.Count != 2 {
-		t.Fatalf("scan = %d %s, want 2 findings", w.Code, w.Body)
+	got, body := scanAlice(t, s)
+	if got.Count != 2 || got.Listed == nil || *got.Listed != 0 || got.SiteGap != nil {
+		t.Fatalf("scan = %s, want 2 findings, none listed, no gap", body)
+	}
+
+	// Only what the Findings page shows for this account counts as listed.
+	findings := checks.RunAccountScan(s.liveCfg(), nil, "alice")
+	if len(findings) != 2 {
+		t.Fatalf("findings %+v", findings)
+	}
+	findings[1].TenantID = "bob"
+	s.store.SetLatestFindings(findings)
+	if got, body = scanAlice(t, s); got.Count != 2 || got.Listed == nil || *got.Listed != 1 {
+		t.Errorf("scan = %s, want 1 of 2 findings listed", body)
+	}
+	if err := s.store.SaveSuppressions([]state.SuppressionRule{{ID: "1", Check: findings[0].Check}}); err != nil {
+		t.Fatal(err)
+	}
+	if got, body = scanAlice(t, s); got.Count != 2 || got.Listed == nil || *got.Listed != 0 {
+		t.Errorf("scan = %s, want no suppressed finding listed", body)
+	}
+}
+
+// The row about unresolved sites is no finding of the account.
+func TestScanAccountReportsSiteGapApart(t *testing.T) {
+	root := ownedPlainHostSites(t)
+	conf := "http {\n server {\n  root " + root + "/srv/a;\n }\n server {\n  root " + root + "/srv/$host;\n }\n}\n"
+	if err := os.WriteFile(filepath.Join(root, "nginx.conf"), []byte(conf), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, body := scanAlice(t, newTestServer(t, "tok"))
+	if got.Count != 0 || got.Listed == nil || got.SiteGap == nil || !strings.Contains(*got.SiteGap, "csm doctor") {
+		t.Errorf("scan = %s, want no finding and the gap", body)
+	}
+}
+
+func TestScanAccountAnswerOnPanelHost(t *testing.T) {
+	ownedPlainHostSites(t)
+	panel := platform.PanelCPanel
+	platform.ResetForTest()
+	if !platform.SetOverrides(platform.Overrides{Panel: &panel}) {
+		t.Fatal("panel fixture refused")
+	}
+	if got, body := scanAlice(t, newTestServer(t, "tok")); got.Listed != nil || got.SiteGap != nil {
+		t.Errorf("scan = %s, want the answer without fields for found sites", body)
 	}
 }
 
