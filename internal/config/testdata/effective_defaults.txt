@@ -1,0 +1,1394 @@
+# What the loader makes of each key, per way of writing it. *null is an
+# alias of a null. Generated:
+# go test ./internal/config -run TestEffectiveDefaults -update-effective-defaults
+# Other keys changed by the same line are listed in brackets.
+
+## main file
+hostname
+  omitted, "", null -> ""
+mode
+  omitted, "", null, *null -> "enforce"
+alerts
+  omitted, {}, null, *null -> defaults
+alerts.email
+  omitted, {}, null, *null -> defaults
+alerts.email.enabled
+  omitted, false, null, *null -> false
+alerts.email.to
+  omitted, null, *null -> null
+  [] -> []
+alerts.email.from
+  omitted, "", null, *null -> ""
+alerts.email.smtp
+  omitted, "", null, *null -> ""
+alerts.email.smtp_ca_file
+  omitted, "", null, *null -> ""
+alerts.email.disabled_checks
+  omitted, null, *null -> null
+  [] -> []
+alerts.webhook
+  omitted, {}, null, *null -> defaults
+alerts.webhook.enabled
+  omitted, false, null, *null -> false
+alerts.webhook.url
+  omitted, "", null, *null -> ""
+alerts.webhook.type
+  omitted, "", null, *null -> ""
+alerts.webhook.hmac_secret
+  omitted, "", null, *null -> ""
+alerts.webhook.hmac_secret_env
+  omitted, "", null, *null -> ""
+alerts.heartbeat
+  omitted, {}, null, *null -> defaults
+alerts.heartbeat.enabled
+  omitted, false, null, *null -> false
+alerts.heartbeat.url
+  omitted, "", null, *null -> ""
+alerts.max_per_hour
+  omitted, 0, null, *null -> 30
+  -1 -> -1
+alerts.audit_log
+  omitted, {}, null, *null -> defaults
+alerts.audit_log.file
+  omitted, {}, null, *null -> defaults
+alerts.audit_log.file.enabled
+  omitted, false, null, *null -> false
+alerts.audit_log.file.path
+  omitted, "", null, *null -> ""
+alerts.audit_log.syslog
+  omitted, {}, null, *null -> defaults
+alerts.audit_log.syslog.enabled
+  omitted, false, null, *null -> false
+alerts.audit_log.syslog.network
+  omitted, "", null, *null -> ""
+alerts.audit_log.syslog.address
+  omitted, "", null, *null -> ""
+alerts.audit_log.syslog.facility
+  omitted, "", null, *null -> ""
+alerts.audit_log.syslog.tls_ca
+  omitted, "", null, *null -> ""
+alerts.block_digest
+  omitted, {}, null, *null -> defaults
+alerts.block_digest.enabled
+  omitted, false, null, *null -> false
+alerts.block_digest.countries
+  omitted, null, *null -> null
+  [] -> []
+alerts.block_digest.interval
+  omitted, "", null, *null -> "1h"
+alerts.block_digest.live
+  omitted, false, null, *null -> false
+alerts.block_digest.send_on
+  omitted, "", null, *null -> "any"
+alerts.block_digest.channel
+  omitted, "", null, *null -> ""
+alerts.block_digest.min_block
+  omitted, null -> 1
+  0, *null -> 0
+  -1 -> -1
+integrity
+  omitted, {}, null, *null -> defaults
+integrity.binary_hash
+  omitted, "", null, *null -> ""
+integrity.config_hash
+  omitted, "", null, *null -> ""
+integrity.confd_hash
+  omitted, "", null, *null -> ""
+integrity.immutable
+  omitted -> true
+  false, null, *null -> false
+confd
+  omitted, {}, null, *null -> defaults
+confd.integrity_exempt
+  omitted, null, *null -> null
+  [] -> []
+thresholds
+  omitted, {}, null, *null -> defaults
+thresholds.mail_queue_warn
+  omitted, 0, null, *null -> 500
+  -1 -> -1
+thresholds.mail_queue_crit
+  omitted, 0, null, *null -> 2000
+  -1 -> -1
+thresholds.deep_scan_interval_min
+  omitted, 0, null, *null -> 60
+  -1 -> -1
+thresholds.exposed_file_scan_depth
+  omitted, 0, null, *null -> 2
+  -1 -> -1
+thresholds.multi_ip_login_threshold
+  omitted, 0, null, *null -> 0
+  -1 -> -1
+thresholds.multi_ip_login_window_min
+  omitted, 0, null, *null -> 0
+  -1 -> -1
+thresholds.cred_stuffing_distinct_accounts
+  omitted, 0, null, *null -> 5
+  -1 -> -1
+thresholds.pam_bruteforce_threshold
+  omitted, 0, null, *null -> 5
+  -1 -> -1
+thresholds.pam_bruteforce_window_min
+  omitted, 0, null, *null -> 10
+  -1 -> -1
+thresholds.plugin_check_interval_min
+  omitted, 0, null, *null -> 1440
+  -1 -> -1
+thresholds.brute_force_window
+  omitted, 0, null, *null -> 5000
+  -1 -> -1
+thresholds.domlog_max_files
+  omitted, 0, null, *null -> 1000
+  -1 -> -1
+thresholds.php_config_walk_max_dirs
+  omitted, 0, -1, null, *null -> 50000
+thresholds.php_config_walk_max_entries
+  omitted, 0, -1, null, *null -> 500000
+thresholds.account_scan_max_files
+  omitted, 0, null, *null -> 10000
+  -1 -> -1
+thresholds.crontab_base64_blob_max_bytes
+  omitted, 0, null, *null -> 16384
+  -1 -> -1
+thresholds.domlog_tail_lines
+  omitted, 0, null, *null -> 500
+  -1 -> -1
+thresholds.domlog_max_age_min
+  omitted, 0, null, *null -> 30
+  -1 -> -1
+thresholds.mail_log_tail_lines
+  omitted, 0, null, *null -> 500
+  -1 -> -1
+thresholds.syslog_messages_tail_lines
+  omitted, 0, null, *null -> 200
+  -1 -> -1
+thresholds.ftp_fail_window_min
+  omitted, 0, null, *null -> 30
+  -1 -> -1
+thresholds.smtp_bruteforce_threshold
+  omitted, 0, null, *null -> 5
+  -1 -> -1
+thresholds.smtp_bruteforce_window_min
+  omitted, 0, null, *null -> 10
+  -1 -> -1
+thresholds.smtp_bruteforce_suppress_min
+  omitted, 0, null, *null -> 60
+  -1 -> -1
+thresholds.smtp_bruteforce_subnet_threshold
+  omitted, 0, null, *null -> 8
+  -1 -> -1
+thresholds.smtp_account_spray_threshold
+  omitted, 0, null, *null -> 12
+  -1 -> -1
+thresholds.smtp_bruteforce_max_tracked
+  omitted, 0, null, *null -> 20000
+  -1 -> -1
+thresholds.smtp_bruteforce_slow_threshold
+  omitted, null, *null -> 40
+  0 -> 0
+  -1 -> -1
+thresholds.smtp_bruteforce_slow_window_min
+  omitted, 0, null, *null -> 360
+  -1 -> -1
+thresholds.smtp_probe_threshold
+  omitted -> 100
+  0, null, *null -> 0
+  -1 -> -1
+thresholds.smtp_probe_window_min
+  omitted, 0, null, *null -> 5
+  -1 -> -1
+thresholds.smtp_probe_suppress_min
+  omitted, 0, null, *null -> 60
+  -1 -> -1
+thresholds.smtp_probe_max_tracked
+  omitted, 0, null, *null -> 20000
+  -1 -> -1
+thresholds.mail_bruteforce_threshold
+  omitted, 0, null, *null -> 5
+  -1 -> -1
+thresholds.mail_bruteforce_window_min
+  omitted, 0, null, *null -> 10
+  -1 -> -1
+thresholds.mail_bruteforce_suppress_min
+  omitted, 0, null, *null -> 60
+  -1 -> -1
+thresholds.mail_bruteforce_subnet_threshold
+  omitted, 0, null, *null -> 8
+  -1 -> -1
+thresholds.mail_account_spray_threshold
+  omitted, 0, null, *null -> 12
+  -1 -> -1
+thresholds.mail_bruteforce_max_tracked
+  omitted, 0, null, *null -> 20000
+  -1 -> -1
+thresholds.mail_bruteforce_slow_threshold
+  omitted, null, *null -> 40
+  0 -> 0
+  -1 -> -1
+thresholds.mail_bruteforce_slow_window_min
+  omitted, 0, null, *null -> 360
+  -1 -> -1
+thresholds.mail_brute_account_key
+  omitted, "", null, *null -> "builtin:dovecot-user"
+thresholds.mail_spray_mode
+  omitted, "", null, *null -> "observe"
+thresholds.mail_spray_window_min
+  omitted, 0, null, *null -> 10080
+  -1 -> -1
+thresholds.mail_spray_breadth_mailboxes
+  omitted, null, *null -> 2
+  0 -> 0
+  -1 -> -1
+thresholds.mail_spray_missing_networks
+  omitted, null, *null -> 3
+  0 -> 0
+  -1 -> -1
+thresholds.mail_spray_block_expiry
+  omitted, "", null, *null -> "720h"
+thresholds.modsec_escalation_hits
+  omitted, 0, null, *null -> 3
+  -1 -> -1
+thresholds.modsec_escalation_window_min
+  omitted, 0, null, *null -> 10
+  -1 -> -1
+thresholds.modsec_low_confidence_escalation_hits
+  omitted, 0, null, *null -> 30
+  -1 -> -1
+thresholds.http_flood_threshold
+  omitted, 0, null, *null -> 0
+  -1 -> -1
+thresholds.http_flood_window_min
+  omitted, 0, -1, null, *null -> 5
+thresholds.http_ua_spoof_threshold
+  omitted, 0, -1, null, *null -> 30
+thresholds.http_distributed_min_ips
+  omitted, 0, null, *null -> 0
+  -1 -> -1
+thresholds.http_scanner_min_requests
+  omitted, 0, null, *null -> 0
+  -1 -> -1
+thresholds.http_scanner_error_pct
+  omitted, 0, null, *null -> 90
+  -1 -> -1
+thresholds.http_scanner_min_distinct_paths
+  omitted, 0, null, *null -> 10
+  -1 -> -1
+thresholds.http_scanner_status_codes
+  omitted, [], null, *null -> [404,403]
+thresholds.http_ua_scripting_enabled
+  omitted, false, null, *null -> false
+thresholds.http_ua_headless_enabled
+  omitted, false, null, *null -> false
+thresholds.http_ua_empty_enabled
+  omitted, false, null, *null -> false
+thresholds.full_scan_max_file_mb
+  omitted, 0, null, *null -> 16
+  -1 -> -1
+thresholds.scan_job_retention
+  omitted, 0, null, *null -> 20
+  -1 -> -1
+thresholds.rolling_coverage
+  omitted -> true
+  false, null, *null -> false
+thresholds.dropper_detection
+  omitted -> true
+  false, null, *null -> false
+thresholds.dropper_unlink_ttl_sec
+  omitted, 0, null, *null -> 300
+  -1 -> -1
+thresholds.http_asn_crawl_window_min
+  omitted, 0, null, *null -> 60
+  -1 -> error thresholds.http_asn_crawl_window_min must not be negative (got -1)
+thresholds.xmlrpc_threshold
+  omitted -> 100
+  0, null, *null -> 0
+  -1 -> -1
+thresholds.http_asn_crawl_min_ips
+  omitted -> 25
+  0, null, *null -> 0
+  -1 -> error thresholds.http_asn_crawl_min_ips must not be negative (got -1)
+thresholds.http_asn_crawl_min_expensive
+  omitted, 0, null, *null -> 250
+  -1 -> error thresholds.http_asn_crawl_min_expensive must not be negative (got -1)
+thresholds.http_asn_crawl_min_share_pct
+  omitted, 0, null, *null -> 50
+  -1 -> error thresholds.http_asn_crawl_min_share_pct must be in 1..100 (got -1)
+thresholds.http_asn_crawl_high_amp_pct
+  omitted, 0, null, *null -> 50
+  -1 -> error thresholds.http_asn_crawl_high_amp_pct must be in 1..100 (got -1)
+thresholds.http_asn_crawl_high_volume_mult
+  omitted, 0, null, *null -> 4
+  -1 -> error thresholds.http_asn_crawl_high_volume_mult must not be negative (got -1)
+thresholds.http_asn_crawl_saturation
+  omitted, 0, null, *null -> 0
+  -1 -> error thresholds.http_asn_crawl_saturation must not be negative (got -1)
+thresholds.http_asn_crawl_max_prefix
+  omitted, 0, null, *null -> 8
+  -1 -> error thresholds.http_asn_crawl_max_prefix must not be negative (got -1)
+thresholds.http_asn_crawl_16_pref_pct
+  omitted, 0, null, *null -> 60
+  -1 -> error thresholds.http_asn_crawl_16_pref_pct must be in 1..100 (got -1)
+thresholds.http_asn_crawl_max_tracked_ips
+  omitted, 0, null, *null -> 20000
+  -1 -> error thresholds.http_asn_crawl_max_tracked_ips must not be negative (got -1)
+thresholds.http_asn_crawl_allowlist_asns
+  omitted, null, *null -> null
+  [] -> []
+thresholds.http_asn_crawl_reverse_proxy_asns
+  omitted -> [13335,54113,20940]
+  [] -> []
+  null, *null -> null
+infra_ips
+  omitted, null, *null -> null
+  [] -> []
+state_path
+  omitted, "", null, *null -> "/var/lib/csm/state"
+detection
+  omitted, {}, null, *null -> defaults
+detection.db_object_scanning
+  omitted, null, *null -> null
+  false -> false
+detection.db_object_allowlist
+  omitted, null, *null -> null
+  [] -> []
+detection.vulnerable_plugin_scanning
+  omitted, null, *null -> null
+  false -> false
+detection.vulnerable_plugin_allow
+  omitted, null, *null -> null
+  [] -> []
+detection.admin_overlap_min_accounts
+  omitted, 0, null, *null -> 0
+  -1 -> -1
+detection.admin_overlap_trusted_emails
+  omitted, null, *null -> null
+  [] -> []
+detection.admin_overlap_trusted_domains
+  omitted, null, *null -> null
+  [] -> []
+detection.rescan_on_signature_update
+  omitted, null, *null -> null
+  false -> false
+detection.af_alg_backend
+  omitted, "", null, *null -> ""
+detection.connection_tracker_backend
+  omitted, "", null, *null -> ""
+detection.connection_poll_interval
+  omitted, 0s, null, *null -> 0
+  -1s -> -1000000000
+detection.exec_monitor_backend
+  omitted, "", null, *null -> ""
+detection.exec_monitor_poll_interval
+  omitted, 0s, null, *null -> 0
+  -1s -> -1000000000
+detection.sensitive_files_backend
+  omitted, "", null, *null -> ""
+detection.sensitive_files_poll_interval
+  omitted, 0s, null, *null -> 0
+  -1s -> -1000000000
+detection.placement_backend
+  omitted, "", null, *null -> "auto"
+detection.direct_smtp_egress
+  omitted, {}, null, *null -> defaults
+detection.direct_smtp_egress.enabled
+  omitted, false, null, *null -> false
+detection.direct_smtp_egress.backend
+  omitted, "", null, *null -> "auto"
+detection.direct_smtp_egress.dry_run
+  omitted, null, *null -> null
+  false -> false
+detection.direct_smtp_egress.ports
+  omitted, [], null, *null -> [25,465,587]
+detection.bad_asn_outbound
+  omitted, {}, null, *null -> defaults
+detection.bad_asn_outbound.enabled
+  omitted, false, null, *null -> false
+detection.bad_asn_outbound.blocked_asns
+  omitted, null, *null -> null
+  [] -> []
+detection.bad_asn_outbound.allowed_asns
+  omitted, null, *null -> null
+  [] -> []
+suppressions
+  omitted, {}, null, *null -> defaults
+suppressions.upcp_window_start
+  omitted, "", null, *null -> ""
+suppressions.upcp_window_end
+  omitted, "", null, *null -> ""
+suppressions.known_api_tokens
+  omitted, null, *null -> null
+  [] -> []
+suppressions.ignore_paths
+  omitted, null, *null -> null
+  [] -> []
+suppressions.suppress_webmail_alerts
+  omitted -> true
+  false, null, *null -> false
+suppressions.suppress_cpanel_login_alerts
+  omitted, false, null, *null -> false
+suppressions.trusted_countries
+  omitted, null, *null -> null
+  [] -> []
+auto_response
+  omitted, {}, null, *null -> defaults
+auto_response.enabled
+  omitted, false, null, *null -> false
+auto_response.kill_processes
+  omitted, false, null, *null -> false
+auto_response.quarantine_files
+  omitted, false, null, *null -> false
+auto_response.max_file_actions_per_hour
+  omitted, 0, null, *null -> 50
+  -1 -> -1
+auto_response.max_file_actions_per_account_per_hour
+  omitted, 0, null, *null -> 10
+  -1 -> -1
+auto_response.max_file_action_failures_per_hour
+  omitted, 0, null, *null -> 3
+  -1 -> -1
+auto_response.block_ips
+  omitted, false, null, *null -> false
+auto_response.block_expiry
+  omitted, null, *null -> "24h"
+  "" -> ""
+auto_response.http_asn_crawl_tempban
+  omitted, "", null, *null -> "24h"
+auto_response.enforce_permissions
+  omitted, false, null, *null -> false
+auto_response.fix_wp_cron
+  omitted, false, null, *null -> false
+auto_response.block_cpanel_logins
+  omitted, false, null, *null -> false
+auto_response.suspend_mailboxes
+  omitted, null, *null -> null
+  false -> false
+auto_response.http_scanner_action
+  omitted, "", null, *null -> "challenge"
+auto_response.netblock
+  omitted, false, null, *null -> false
+auto_response.netblock_threshold
+  omitted, null, *null -> 3
+  0 -> 0
+  -1 -> -1
+auto_response.netblock_window
+  omitted, null, *null -> "168h"
+  "" -> ""
+auto_response.max_blocks_per_hour
+  omitted, 0, null, *null -> 50
+  -1 -> -1 [auto_response.MaxBlocksPerHourDefaulted=false]
+auto_response.permblock
+  omitted, false, null, *null -> false
+auto_response.permblock_count
+  omitted, null, *null -> 4
+  0 -> 0
+  -1 -> -1
+auto_response.permblock_interval
+  omitted, null, *null -> "24h"
+  "" -> ""
+auto_response.clean_database
+  omitted, false, null, *null -> false
+auto_response.clean_htaccess
+  omitted, false, null, *null -> false
+auto_response.virtual_patch_exposed_files
+  omitted, "", null, *null -> ""
+auto_response.disable_enforce_af_alg
+  omitted, false, null, *null -> false
+auto_response.copy_fail_kill_process
+  omitted, false, null, *null -> false
+auto_response.mail_auth_recovery
+  omitted, {}, null, *null -> defaults
+auto_response.mail_auth_recovery.restart_enabled
+  omitted, false, null, *null -> false
+auto_response.mail_auth_recovery.down_grace
+  omitted, "", null, *null -> "10m"
+auto_response.mail_auth_recovery.max_restarts_per_hour
+  omitted, 0, null, *null -> 3
+  -1 -> -1
+auto_response.mail_auth_recovery.restart_command
+  omitted, "", null, *null -> "/usr/local/cpanel/scripts/restartsrv_dovecot"
+auto_response.dry_run
+  omitted, null, *null -> null
+  false -> false
+auto_response.php_relay
+  omitted, {}, null, *null -> defaults
+auto_response.php_relay.freeze
+  omitted, null, *null -> null
+  false -> false
+auto_response.php_relay.dry_run
+  omitted, null, *null -> null
+  false -> false
+auto_response.php_relay.max_actions_per_minute
+  omitted, 0, null, *null -> 60
+  -1 -> -1
+auto_response.verdict_callback
+  omitted, {}, null, *null -> defaults
+auto_response.verdict_callback.enabled
+  omitted, false, null, *null -> false
+auto_response.verdict_callback.url
+  omitted, "", null, *null -> ""
+auto_response.verdict_callback.hmac_secret
+  omitted, "", null, *null -> ""
+auto_response.verdict_callback.hmac_secret_env
+  omitted, "", null, *null -> ""
+auto_response.verdict_callback.timeout_sec
+  omitted, 0, null, *null -> 2
+  -1 -> error auto_response.verdict_callback.timeout_sec must be between 1 and 30
+auto_response.verdict_callback.require_response_signature
+  omitted, null, *null -> null
+  false -> false
+auto_response.verdict_callback.allow_unsigned
+  omitted, false, null, *null -> false
+bpf_enforcement
+  omitted, {}, null, *null -> defaults
+bpf_enforcement.enabled
+  omitted, false, null, *null -> false
+bpf_enforcement.dry_run
+  omitted, null, *null -> null
+  false -> false
+bpf_enforcement.direct_smtp_egress
+  omitted, false, null, *null -> false
+bpf_enforcement.verdict_callback
+  omitted, false, null, *null -> false
+kernel_mitigations
+  omitted, {}, null, *null -> defaults
+kernel_mitigations.enabled
+  omitted, null, *null -> null
+  false -> false
+kernel_mitigations.entries
+  omitted, null, *null -> null
+  {} -> {}
+challenge
+  omitted, {}, null, *null -> defaults
+challenge.enabled
+  omitted, false, null, *null -> false
+challenge.listen_addr
+  omitted, "", null, *null -> "127.0.0.1"
+challenge.listen_port
+  omitted, 0, null, *null -> 8439
+  -1 -> -1
+challenge.listen_group
+  omitted, "", null, *null -> ""
+challenge.secret
+  omitted, "", null, *null -> ""
+challenge.difficulty
+  omitted, 0, null, *null -> 2
+  -1 -> -1
+challenge.trusted_proxies
+  omitted, null, *null -> null
+  [] -> []
+challenge.tls_cert
+  omitted, "", null, *null -> ""
+challenge.tls_key
+  omitted, "", null, *null -> ""
+challenge.public_url
+  omitted, "", null, *null -> ""
+challenge.captcha_fallback
+  omitted, {}, null, *null -> defaults
+challenge.captcha_fallback.provider
+  omitted, "", null, *null -> ""
+challenge.captcha_fallback.site_key
+  omitted, "", null, *null -> ""
+challenge.captcha_fallback.secret_key
+  omitted, "", null, *null -> ""
+challenge.captcha_fallback.timeout
+  omitted, 0s, null, *null -> 0
+  -1s -> -1000000000
+challenge.verified_session
+  omitted, {}, null, *null -> defaults
+challenge.verified_session.enabled
+  omitted, false, null, *null -> false
+challenge.verified_session.cookie_name
+  omitted, "", null, *null -> ""
+challenge.verified_session.ttl
+  omitted, 0s, null, *null -> 0
+  -1s -> -1000000000
+challenge.verified_session.admin_secret
+  omitted, "", null, *null -> ""
+challenge.verified_crawlers
+  omitted, {}, null, *null -> defaults
+challenge.verified_crawlers.enabled
+  omitted, false, null, *null -> false
+challenge.verified_crawlers.providers
+  omitted, null, *null -> null
+  [] -> []
+challenge.verified_crawlers.cache_ttl
+  omitted, 0s, null, *null -> 0
+  -1s -> -1000000000
+challenge.port_gate
+  omitted, {}, null, *null -> defaults
+challenge.port_gate.enabled
+  omitted, false, null, *null -> false
+php_shield
+  omitted, {}, null, *null -> defaults
+php_shield.enabled
+  omitted, false, null, *null -> false
+php_shield.exempt_accounts
+  omitted, null, *null -> null
+  [] -> []
+reputation
+  omitted, {}, null, *null -> defaults
+reputation.abuseipdb_key
+  omitted, "", null, *null -> ""
+reputation.whitelist
+  omitted, null, *null -> null
+  [] -> []
+reputation.rspamd
+  omitted, {}, null, *null -> defaults
+reputation.rspamd.enabled
+  omitted, false, null, *null -> false
+reputation.rspamd.url
+  omitted, "", null, *null -> "http://127.0.0.1:11334"
+reputation.rspamd.token
+  omitted, "", null, *null -> ""
+reputation.rspamd.token_env
+  omitted, "", null, *null -> ""
+reputation.upstream
+  omitted, {}, null, *null -> defaults
+reputation.upstream.enabled
+  omitted, false, null, *null -> false
+reputation.upstream.url
+  omitted, "", null, *null -> ""
+reputation.upstream.token
+  omitted, "", null, *null -> ""
+reputation.upstream.token_env
+  omitted, "", null, *null -> ""
+reputation.upstream.cache_ttl_min
+  omitted, 0, null, *null -> 15
+  -1 -> error reputation.upstream.cache_ttl_min must be between 1 and 1440
+reputation.upstream.timeout_sec
+  omitted, 0, null, *null -> 5
+  -1 -> error reputation.upstream.timeout_sec must be between 1 and 60
+reputation.bot_verify_enabled
+  omitted, null, *null -> null
+  false -> false
+reputation.verified_bots
+  omitted, null, *null -> null
+  [] -> []
+reputation.bot_ranges
+  omitted, {}, null, *null -> defaults
+reputation.bot_ranges.auto_update
+  omitted, null, *null -> null
+  false -> false
+reputation.bot_ranges.update_interval
+  omitted, "", null, *null -> "24h"
+reputation.report
+  omitted, {}, null, *null -> defaults
+reputation.report.enabled
+  omitted, false, null, *null -> false
+reputation.report.classes
+  omitted, null, *null -> null
+  [] -> []
+reputation.report.spool_path
+  omitted, "", null, *null -> ""
+reputation.report.spool_max
+  omitted, 0, null, *null -> 0
+  -1 -> -1
+reputation.report.targets
+  omitted, null, *null -> null
+  [] -> []
+reputation.central
+  omitted, {}, null, *null -> defaults
+reputation.central.enabled
+  omitted, false, null, *null -> false
+reputation.central.set_url
+  omitted, "", null, *null -> ""
+reputation.central.pubkey_env
+  omitted, "", null, *null -> ""
+reputation.central.auth_target
+  omitted, "", null, *null -> ""
+reputation.central.refresh_interval
+  omitted, "", null, *null -> ""
+reputation.central.action
+  omitted, "", null, *null -> ""
+reputation.central.block_threshold
+  omitted, 0, null, *null -> 0
+  -1 -> -1
+signatures
+  omitted, {}, null, *null -> defaults
+signatures.rules_dir
+  omitted, "", null, *null -> "/opt/csm/rules"
+signatures.update_url
+  omitted, "", null, *null -> ""
+signatures.auto_update
+  omitted, false, null, *null -> false
+signatures.update_interval
+  omitted, "", null, *null -> ""
+signatures.signing_key
+  omitted, "", null, *null -> ""
+signatures.allow_rule_count_decrease
+  omitted, false, null, *null -> false
+signatures.yara_forge
+  omitted, {}, null, *null -> defaults
+signatures.yara_forge.enabled
+  omitted, false, null, *null -> false
+signatures.yara_forge.tier
+  omitted, "", null, *null -> "core"
+signatures.yara_forge.update_interval
+  omitted, "", null, *null -> "168h"
+signatures.yara_forge.download_url
+  omitted, "", null, *null -> ""
+signatures.disabled_rules
+  omitted, null, *null -> null
+  [] -> []
+signatures.yara_worker_enabled
+  omitted, null, *null -> null
+  false -> false
+webui
+  omitted, {}, null, *null -> defaults
+webui.session_lifetime
+  omitted, "", null, *null -> "24h"
+webui.session_idle_timeout
+  omitted, "", null, *null -> "30m"
+webui.enabled
+  omitted, false, null, *null -> false
+webui.listen
+  omitted, "", null, *null -> "0.0.0.0:9443"
+webui.auth_token
+  omitted, "", null, *null -> ""
+webui.auth_token_issued_at
+  omitted, "", null, *null -> ""
+webui.auth_token_expires_at
+  omitted, "", null, *null -> ""
+webui.metrics_token
+  omitted, "", null, *null -> ""
+webui.metrics_token_issued_at
+  omitted, "", null, *null -> ""
+webui.metrics_token_expires_at
+  omitted, "", null, *null -> ""
+webui.tls_cert
+  omitted, "", null, *null -> ""
+webui.tls_key
+  omitted, "", null, *null -> ""
+webui.ui_dir
+  omitted, "", null, *null -> ""
+webui.allowed_origins
+  omitted, null, *null -> null
+  [] -> []
+webui.require_mfa
+  omitted, false, null, *null -> false
+webui.tokens
+  omitted, null, *null -> null
+  [] -> []
+mcp
+  omitted, {}, null, *null -> defaults
+mcp.enabled
+  omitted, false, null, *null -> false
+mcp.tokens
+  omitted, null, *null -> null
+  [] -> []
+email_av
+  omitted, {}, null, *null -> defaults
+email_av.enabled
+  omitted, false, null, *null -> false
+email_av.clamd_socket
+  omitted, "", null, *null -> "/var/run/clamd.scan/clamd.sock"
+email_av.scan_timeout
+  omitted, "", null, *null -> "30s"
+email_av.max_attachment_size
+  omitted, 0, null, *null -> 26214400
+  -1 -> -1
+email_av.max_archive_depth
+  omitted, 0, null, *null -> 1
+  -1 -> -1
+email_av.max_archive_files
+  omitted, 0, null, *null -> 50
+  -1 -> -1
+email_av.max_extraction_size
+  omitted, 0, null, *null -> 104857600
+  -1 -> -1
+email_av.quarantine_infected
+  omitted, false, null, *null -> false
+email_av.scan_concurrency
+  omitted, 0, null, *null -> 4
+  -1 -> -1
+email_av.fail_mode
+  omitted, "", null, *null -> ""
+email_av.keep_crash_samples
+  omitted, false, null, *null -> false
+email_av.worker_memory_limit
+  omitted, 0, null, *null -> 536870912
+  -1 -> -1
+email_protection
+  omitted, {}, null, *null -> defaults
+email_protection.password_check_interval_min
+  omitted, 0, null, *null -> 1440
+  -1 -> -1
+email_protection.high_volume_senders
+  omitted, null, *null -> null
+  [] -> []
+email_protection.rate_warn_threshold
+  omitted, 0, null, *null -> 50
+  -1 -> -1
+email_protection.rate_crit_threshold
+  omitted, 0, null, *null -> 100
+  -1 -> -1
+email_protection.rate_window_min
+  omitted, 0, null, *null -> 10
+  -1 -> -1
+email_protection.known_forwarders
+  omitted, null, *null -> null
+  [] -> []
+email_protection.php_relay
+  omitted, {}, null, *null -> defaults
+email_protection.php_relay.enabled
+  omitted, false, null, *null -> false
+email_protection.php_relay.rate_window_min
+  omitted, 0, null, *null -> 5
+  -1 -> -1
+email_protection.php_relay.header_score_volume_min
+  omitted, 0, null, *null -> 5
+  -1 -> -1
+email_protection.php_relay.absolute_volume_per_hour
+  omitted, 0, null, *null -> 30
+  -1 -> -1
+email_protection.php_relay.account_volume_per_hour
+  omitted, 0, null, *null -> 0
+  -1 -> -1
+email_protection.php_relay.fanout_distinct_scripts
+  omitted, 0, null, *null -> 3
+  -1 -> -1
+email_protection.php_relay.fanout_distinct_recipients
+  omitted -> 5
+  0, null, *null -> 0
+  -1 -> -1
+email_protection.php_relay.fanout_window_min
+  omitted, 0, null, *null -> 5
+  -1 -> -1
+email_protection.php_relay.ip_recipient_spread
+  omitted, null, *null -> 5
+  0 -> 0
+  -1 -> -1
+email_protection.php_relay.ip_recipient_window_hours
+  omitted, 0, null, *null -> 24
+  -1 -> -1
+email_protection.php_relay.ip_recipient_mode
+  omitted, "", null, *null -> "observe"
+email_protection.php_relay.policies_dir
+  omitted, "", null, *null -> "/opt/csm/policies/php_relay"
+email_protection.cloud_relay
+  omitted, {}, null, *null -> defaults
+email_protection.cloud_relay.allow_users
+  omitted, null, *null -> null
+  [] -> []
+email_protection.cloud_relay.allow_domains
+  omitted, null, *null -> null
+  [] -> []
+email_protection.forward_guard
+  omitted, {}, null, *null -> defaults
+email_protection.forward_guard.enabled
+  omitted, false, null, *null -> false
+email_protection.forward_guard.dry_run
+  omitted -> true
+  false, null, *null -> false
+email_protection.forward_guard.hold_signals
+  omitted, {}, null, *null -> defaults
+email_protection.forward_guard.hold_signals.bounce_backscatter
+  omitted -> true
+  false, null, *null -> false
+email_protection.forward_guard.hold_signals.spam_flagged
+  omitted -> true
+  false, null, *null -> false
+email_protection.forward_guard.hold_signals.malware
+  omitted -> true
+  false, null, *null -> false
+email_protection.forward_guard.hold_signals.bad_sender_ip
+  omitted -> true
+  false, null, *null -> false
+email_protection.forward_guard.hold_signals.auth_fail
+  omitted -> true
+  false, null, *null -> false
+email_protection.forward_guard.quarantine_retention_days
+  omitted -> 14
+  0, null, *null -> 0
+  -1 -> -1
+email_protection.antispam
+  omitted, {}, null, *null -> defaults
+email_protection.antispam.enabled
+  omitted, false, null, *null -> false
+email_protection.antispam.dry_run
+  omitted, null, *null -> true
+  false -> false
+email_protection.antispam.rspamd_socket
+  omitted, null, *null -> "/run/rspamd/csm-normal.sock"
+  "" -> ""
+email_protection.antispam.reject_score
+  omitted, null, *null -> 15
+  0 -> 0
+  -1 -> -1
+email_protection.antispam.tag_score
+  omitted, null, *null -> 6
+  0 -> 0
+  -1 -> -1
+email_protection.antispam.feeds
+  omitted, {}, null, *null -> defaults
+email_protection.antispam.feeds.enabled
+  omitted, null, *null -> null
+  [] -> []
+email_protection.antispam.feeds.spamhaus_dqs_key_file
+  omitted, "", null, *null -> ""
+email_protection.antispam.learning
+  omitted, {}, null, *null -> defaults
+email_protection.antispam.learning.enabled
+  omitted, false, null, *null -> false
+email_protection.antispam.learning.redis_socket
+  omitted, "", null, *null -> ""
+email_protection.antispam.learning.reporter
+  omitted, null, *null -> "domain"
+  "" -> ""
+email_protection.antispam.exempt
+  omitted, null, *null -> null
+  [] -> []
+firewall
+  omitted, {}, null, *null -> defaults
+firewall.enabled
+  omitted, false, null, *null -> false
+firewall.tcp_in
+  omitted, null, *null -> [20,21,25,26,53,80,110,143,443,465,587,853,993,995,2077,2078,2079,2080,2082,2083,2091,2095,2096]
+  [] -> []
+firewall.tcp_out
+  omitted, null, *null -> [20,21,25,26,37,43,53,80,110,113,443,465,587,853,873,993,995,2082,2083,2086,2087,2089,2195,2325,2703]
+  [] -> []
+firewall.udp_in
+  omitted, null, *null -> [53,443,853]
+  [] -> []
+firewall.udp_out
+  omitted, null, *null -> [53,113,123,443,853,873,6277,24441]
+  [] -> []
+firewall.ipv6
+  omitted, false, null, *null -> false
+firewall.tcp6_in
+  omitted, null, *null -> null
+  [] -> []
+firewall.tcp6_out
+  omitted, null, *null -> null
+  [] -> []
+firewall.udp6_in
+  omitted, null, *null -> null
+  [] -> []
+firewall.udp6_out
+  omitted, null, *null -> null
+  [] -> []
+firewall.restricted_tcp
+  omitted, null, *null -> [2086,2087,2325,9443]
+  [] -> []
+firewall.required_tcp_out
+  omitted, null, *null -> null
+  [] -> []
+firewall.tcp_out_allow
+  omitted, null, *null -> null
+  [] -> []
+firewall.protocol_allow
+  omitted, null, *null -> null
+  [] -> []
+firewall.tcp_in_allow
+  omitted, null, *null -> null
+  [] -> []
+firewall.passive_ftp_start
+  omitted, null, *null -> 49152
+  0 -> 0
+  -1 -> -1
+firewall.passive_ftp_end
+  omitted, null, *null -> 65534
+  0 -> 0
+  -1 -> -1
+firewall.infra_ips
+  omitted, null, *null -> null
+  [] -> []
+firewall.conn_rate_limit
+  omitted, null, *null -> 200
+  0 -> 0
+  -1 -> -1
+firewall.syn_flood_protection
+  omitted, null, *null -> true
+  false -> false
+firewall.conn_limit
+  omitted, null, *null -> 400
+  0 -> 0
+  -1 -> -1
+firewall.drop_ipv4_options
+  omitted, null, *null -> true
+  false -> false
+firewall.block_forwarded
+  omitted, null, *null -> true
+  false -> false
+firewall.port_flood
+  omitted, null, *null -> [{"Port":25,"Proto":"tcp","Hits":600,"Seconds":300},{"Port":465,"Proto":"tcp","Hits":600,"Seconds":300},{"Port":587,"Proto":"tcp","Hits":600,"Seconds":300}]
+  [] -> []
+firewall.udp_flood
+  omitted, null, *null -> true
+  false -> false
+firewall.udp_flood_rate
+  omitted, null, *null -> 100
+  0 -> 0
+  -1 -> -1
+firewall.udp_flood_burst
+  omitted, null, *null -> 500
+  0 -> 0
+  -1 -> -1
+firewall.country_block
+  omitted, null, *null -> null
+  [] -> []
+firewall.country_db_path
+  omitted, "", null, *null -> ""
+firewall.drop_nolog
+  omitted, null, *null -> [23,67,68,111,113,135,136,137,138,139,445,500,513,520]
+  [] -> []
+firewall.deny_ip_limit
+  omitted, null, *null -> 3000
+  0 -> 0
+  -1 -> -1
+firewall.deny_temp_ip_limit
+  omitted, null, *null -> 500
+  0 -> 0
+  -1 -> 0 [firewall.DenyTempIPLimitNegative=true]
+firewall.smtp_block
+  omitted, false, null, *null -> false
+firewall.smtp_allow_users
+  omitted, null, *null -> ["cpanel","mailman"]
+  [] -> []
+firewall.smtp_ports
+  omitted, null, *null -> [25,465,587]
+  [] -> []
+firewall.local_port_locks
+  omitted, null, *null -> null
+  [] -> []
+firewall.dyndns_hosts
+  omitted, null, *null -> null
+  [] -> []
+firewall.log_dropped
+  omitted, null, *null -> true
+  false -> false
+firewall.log_rate
+  omitted, null, *null -> 5
+  0 -> 0
+  -1 -> -1
+firewall.dos_exempt_ranges
+  omitted, null, *null -> null
+  [] -> []
+firewall.dos_exempt_known_mail_providers
+  omitted, null, *null -> null
+  false -> false
+geoip
+  omitted, {}, null, *null -> defaults
+geoip.account_id
+  omitted, "", null, *null -> ""
+geoip.license_key
+  omitted, "", null, *null -> ""
+geoip.editions
+  omitted, [], null, *null -> ["GeoLite2-City","GeoLite2-ASN"]
+geoip.auto_update
+  omitted, null, *null -> null
+  false -> false
+geoip.update_interval
+  omitted, "", null, *null -> "24h"
+modsec_error_log
+  omitted, "", null, *null -> ""
+modsec
+  omitted, {}, null, *null -> defaults
+modsec.rules_file
+  omitted, "", null, *null -> ""
+modsec.overrides_file
+  omitted, "", null, *null -> ""
+modsec.reload_command
+  omitted, "", null, *null -> ""
+web_server
+  omitted, {}, null, *null -> defaults
+web_server.type
+  omitted, "", null, *null -> ""
+web_server.config_dir
+  omitted, "", null, *null -> ""
+web_server.access_logs
+  omitted, null, *null -> null
+  [] -> []
+web_server.error_logs
+  omitted, null, *null -> null
+  [] -> []
+web_server.modsec_audit_logs
+  omitted, null, *null -> null
+  [] -> []
+web_server.trusted_proxies
+  omitted, null, *null -> null
+  [] -> []
+web_server.domlog_globs
+  omitted, null, *null -> null
+  [] -> []
+account_roots
+  omitted, null, *null -> null
+  [] -> []
+performance
+  omitted, {}, null, *null -> defaults
+performance.enabled
+  omitted, null, *null -> null
+  false -> false
+performance.load_high_multiplier
+  omitted, 0, null, *null -> 1
+  -1 -> -1
+performance.load_critical_multiplier
+  omitted, 0, null, *null -> 2
+  -1 -> -1
+performance.php_process_warn_per_user
+  omitted, 0, null, *null -> 20
+  -1 -> -1
+performance.php_process_critical_total_multiplier
+  omitted, 0, null, *null -> 5
+  -1 -> -1
+performance.error_log_warn_size_mb
+  omitted, 0, null, *null -> 50
+  -1 -> -1
+performance.error_log_critical_size_mb
+  omitted, 0, null, *null -> 1024
+  -1 -> -1
+performance.mysql_join_buffer_max_mb
+  omitted, 0, null, *null -> 64
+  -1 -> -1
+performance.mysql_wait_timeout_max
+  omitted, 0, null, *null -> 3600
+  -1 -> -1
+performance.mysql_max_connections_per_user
+  omitted, 0, null, *null -> 10
+  -1 -> -1
+performance.redis_bgsave_min_interval
+  omitted, 0, null, *null -> 900
+  -1 -> -1
+performance.redis_large_dataset_gb
+  omitted, 0, null, *null -> 4
+  -1 -> -1
+performance.wp_memory_limit_max_mb
+  omitted, 0, null, *null -> 512
+  -1 -> -1
+performance.wp_transient_warn_mb
+  omitted, 0, null, *null -> 1
+  -1 -> -1
+performance.wp_transient_critical_mb
+  omitted, 0, null, *null -> 10
+  -1 -> -1
+performance.wp_cron_fix
+  omitted, {}, null, *null -> defaults
+performance.wp_cron_fix.interval_minutes
+  omitted, 0, null, *null -> 15
+  -1 -> -1
+performance.wp_cron_fix.php_bin
+  omitted, "", null, *null -> ""
+cloudflare
+  omitted, {}, null, *null -> defaults
+cloudflare.enabled
+  omitted, false, null, *null -> false
+cloudflare.refresh_hours
+  omitted, 0, null, *null -> 6
+  -1 -> -1
+c2_blocklist
+  omitted, null, *null -> null
+  [] -> []
+backdoor_ports
+  omitted, null, *null -> [4444,5555,55553,55555,31337]
+  [] -> []
+disabled_checks
+  omitted, null, *null -> null
+  [] -> []
+retention
+  omitted, {}, null, *null -> defaults
+retention.enabled
+  omitted, false, null, *null -> false
+retention.findings_days
+  omitted, 0, null, *null -> 90
+  -1 -> -1
+retention.history_days
+  omitted, 0, null, *null -> 30
+  -1 -> -1
+retention.reputation_days
+  omitted, 0, null, *null -> 180
+  -1 -> -1
+retention.sweep_interval
+  omitted, "", null, *null -> "24h"
+retention.compact_min_size_mb
+  omitted, null -> 128
+  0, *null -> 0
+  -1 -> -1
+retention.compact_fill_ratio
+  omitted, 0, null, *null -> 0.5
+  -1 -> -1
+backup
+  omitted, {}, null, *null -> defaults
+backup.enabled
+  omitted, false, null, *null -> false
+backup.schedule
+  omitted, "", null, *null -> "24h"
+backup.destination_dir
+  omitted, "", null, *null -> "/var/lib/csm/backups"
+backup.filename
+  omitted, "", null, *null -> "csm-{date}.csmbak"
+backup.retention_days
+  omitted, null, *null -> 14
+  0 -> 0
+  -1 -> -1
+sentry
+  omitted, {}, null, *null -> defaults
+sentry.enabled
+  omitted, false, null, *null -> false
+sentry.dsn
+  omitted, "", null, *null -> ""
+sentry.environment
+  omitted, "", null, *null -> ""
+sentry.sample_rate
+  omitted, 0, null, *null -> 0
+  -1 -> -1
+sentry.debug
+  omitted, false, null, *null -> false
+debug
+  omitted, {}, null, *null -> defaults
+debug.pprof_listen
+  omitted, "", null, *null -> ""
+mail_logs
+  omitted, {}, null, *null -> defaults
+mail_logs.source
+  omitted, "", null, *null -> "auto"
+mail_logs.file
+  omitted, "", null, *null -> ""
+mail_logs.units
+  omitted, [], null, *null -> ["postfix","postfix@-","dovecot"]
+stalwart
+  omitted, {}, null, *null -> defaults
+stalwart.log_dir
+  omitted, "", null, *null -> "/var/log/stalwart"
+stalwart.log_prefix
+  omitted, "", null, *null -> "stalwart.log"
+stalwart.ports
+  omitted, null, *null -> null
+  [] -> []
+stalwart.api_url
+  omitted, "", null, *null -> "http://127.0.0.1:8080"
+stalwart.api_key_file
+  omitted, "", null, *null -> "/etc/csm/stalwart-api.key"
+updates
+  omitted, {}, null, *null -> defaults
+updates.check_enabled
+  omitted, null, *null -> null
+  false -> false
+updates.interval
+  omitted, "", null, *null -> "24h"
+updates.github_api_url
+  omitted, "", null, *null -> ""
+updates.package_name
+  omitted, "", null, *null -> "csm"
+incidents
+  omitted, {}, null, *null -> defaults
+incidents.auto_close
+  omitted, {}, null, *null -> defaults
+incidents.auto_close.enabled
+  omitted, null, *null -> null
+  false -> false
+incidents.auto_close.dry_run
+  omitted, false, null, *null -> false
+incidents.auto_close.by_kind
+  omitted, null, *null -> null
+  {} -> {}
+incidents.spray_suppression
+  omitted, {}, null, *null -> defaults
+incidents.spray_suppression.enabled
+  omitted, false, null, *null -> false
+incidents.spray_suppression.dry_run
+  omitted, false, null, *null -> false
+incidents.spray_suppression.distinct_mailboxes
+  omitted, 0, null, *null -> 0
+  -1 -> -1
+incidents.spray_suppression.severity_escalate_at
+  omitted, 0, null, *null -> 0
+  -1 -> -1
+incidents.spray_suppression.per_check
+  omitted, null, *null -> null
+  [] -> []
+incidents.spray_suppression.max_tracked_ips
+  omitted, 0, null, *null -> 0
+  -1 -> -1
+incidents.spray_suppression.block_at_severity
+  omitted, "", null, *null -> ""
+incidents.auto_block
+  omitted, {}, null, *null -> defaults
+incidents.auto_block.enabled
+  omitted, false, null, *null -> false
+incidents.auto_block.block_at_severity
+  omitted, "", null, *null -> ""
+incidents.auto_block.kinds
+  omitted, null, *null -> null
+  [] -> []
+
+## conf.d fragment, where it differs from the main file
+alerts.block_digest.min_block
+  omitted, null, *null -> 1
+  0 -> 0
+  -1 -> -1
+integrity
+  omitted -> defaults
+  {}, null, *null -> error conf.d fragment conf.d/10-test.yaml must not set daemon-managed integrity metadata
+integrity.binary_hash
+  omitted -> ""
+  "", null, *null -> error conf.d fragment conf.d/10-test.yaml must not set daemon-managed integrity metadata
+integrity.config_hash
+  omitted -> ""
+  "", null, *null -> error conf.d fragment conf.d/10-test.yaml must not set daemon-managed integrity metadata
+integrity.confd_hash
+  omitted -> ""
+  "", null, *null -> error conf.d fragment conf.d/10-test.yaml must not set daemon-managed integrity metadata
+integrity.immutable
+  omitted -> true
+  false, null, *null -> error conf.d fragment conf.d/10-test.yaml must not set daemon-managed integrity metadata
+confd
+  omitted -> defaults
+  {}, null, *null -> error conf.d fragment conf.d/10-test.yaml must not set the confd policy block; it belongs in the main config
+confd.integrity_exempt
+  omitted -> null
+  [], null, *null -> error conf.d fragment conf.d/10-test.yaml must not set the confd policy block; it belongs in the main config
+retention.compact_min_size_mb
+  omitted, null, *null -> 128
+  0 -> 0
+  -1 -> -1
+
+## settings that depend on another setting
+alerts: {audit_log: {file: {enabled: true}}}
+  defaults [alerts.audit_log.file.enabled=true alerts.audit_log.file.path="/var/log/csm/audit.jsonl"]
+alerts: {audit_log: {file: {enabled: true, path: null}}}
+  defaults [alerts.audit_log.file.enabled=true alerts.audit_log.file.path="/var/log/csm/audit.jsonl"]
+alerts: {audit_log: {file: {enabled: true, path: /tmp/audit}}}
+  defaults [alerts.audit_log.file.enabled=true alerts.audit_log.file.path="/tmp/audit"]
+alerts: {audit_log: {syslog: {enabled: true}}}
+  defaults [alerts.audit_log.syslog.enabled=true alerts.audit_log.syslog.facility="local0" alerts.audit_log.syslog.network="udp"]
+alerts: {audit_log: {syslog: {enabled: true, network: '', facility: ''}}}
+  defaults [alerts.audit_log.syslog.enabled=true alerts.audit_log.syslog.facility="local0" alerts.audit_log.syslog.network="udp"]
+alerts: {audit_log: {syslog: {enabled: true, network: tcp, facility: mail}}}
+  defaults [alerts.audit_log.syslog.enabled=true alerts.audit_log.syslog.facility="mail" alerts.audit_log.syslog.network="tcp"]
+firewall: {passive_ftp_start: 60000}
+  defaults [firewall.passive_ftp_start=60000]
+firewall: {passive_ftp_end: 60000}
+  defaults [firewall.passive_ftp_end=60000]
+email_protection: {antispam: {enabled: true}}
+  defaults [email_protection.antispam.enabled=true]
+email_protection: {antispam: {enabled: true, reject_score: 0}}
+  error email_protection.antispam: reject_score must be between 1 and 1000
+email_protection: {antispam: {enabled: true, tag_score: 0}}
+  error email_protection.antispam: tag_score must be between 1 and 1000
+email_protection: {antispam: {enabled: true, rspamd_socket: ''}}
+  error email_protection.antispam: rspamd_socket is empty
+email_protection: {antispam: {enabled: true, learning: {enabled: true}}}
+  defaults [email_protection.antispam.enabled=true email_protection.antispam.learning.enabled=true]
+email_protection: {antispam: {enabled: true, learning: {enabled: true, reporter: ''}}}
+  error email_protection.antispam.learning.reporter must be domain or mailbox
+email_protection: {forward_guard: {enabled: true}}
+  defaults [email_protection.forward_guard.enabled=true]
+email_protection: {forward_guard: {enabled: true, quarantine_retention_days: 0}}
+  error email_protection.forward_guard.quarantine_retention_days must be > 0 when enabled
+firewall: {enabled: true}
+  defaults [firewall.enabled=true]
+
+## the passive FTP range on a host without an FTP server
+{}
+  defaults [firewall.passive_ftp_end=0 firewall.passive_ftp_start=0]
+firewall: {passive_ftp_start: null, passive_ftp_end: null}
+  defaults [firewall.passive_ftp_end=0 firewall.passive_ftp_start=0]
+firewall: {passive_ftp_start: 0}
+  defaults [firewall.passive_ftp_start=0]
+firewall: {passive_ftp_end: 0}
+  defaults [firewall.passive_ftp_end=0]
+firewall: {passive_ftp_start: 60000}
+  defaults [firewall.passive_ftp_start=60000]
+firewall: {passive_ftp_end: 60000}
+  defaults [firewall.passive_ftp_end=60000]
