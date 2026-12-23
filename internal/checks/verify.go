@@ -208,6 +208,9 @@ func VerifyFindingInput(in VerifyInput) VerifyResult {
 	if in.Path == "" {
 		in.Path = selectFindingPath(in.Message)
 	}
+	if (IsContentReverifiable(in.Check) || realtimePHPChecks[in.Check]) && in.Path != "" && filepath.Clean(in.Path) != in.Path {
+		return VerifyResult{Detail: "ambiguous file path, cannot verify content"}
+	}
 	if fn, ok := findingVerifiers[in.Check]; ok {
 		return fn(in)
 	}
@@ -245,7 +248,7 @@ func reverifyContentFinding(in VerifyInput) VerifyResult {
 			"identical content (sha256 unchanged) is no longer flagged by current detection logic (%s) -- superseded-heuristic false positive",
 			ContentDetectionVersion())}
 	}
-	stock, note, isStock := stockRecheck(clean, currentHash)
+	stock, note, isStock := stockRecheck(clean, currentHash, info, pin)
 	switch {
 	case isStock:
 		return stock

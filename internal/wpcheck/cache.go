@@ -22,8 +22,8 @@ type Cache struct {
 	// Retain admission times after completion so fast responses and repeated
 	// misses cannot turn tenant-written release names into unlimited fetches.
 	coreFetchAfter map[string]time.Time
-	// scanFetchAfter is the same record for plugin downloads scans started.
-	scanFetchAfter map[string]time.Time
+	// Scan downloads share their own budget, independent of realtime.
+	scanFetchAfter map[string]scanAdmission
 
 	// pluginNotFoundUntil records slug+version pairs that wordpress.org
 	// returned 404 for, paired with the absolute time at which the
@@ -54,7 +54,7 @@ func NewCache(statePath string) *Cache {
 		roots:               make(map[string]rootEntry),
 		fetching:            make(map[string]bool),
 		coreFetchAfter:      make(map[string]time.Time),
-		scanFetchAfter:      make(map[string]time.Time),
+		scanFetchAfter:      make(map[string]scanAdmission),
 		pluginNotFoundUntil: make(map[string]time.Time),
 	}
 	c.loadFromDisk()
@@ -180,33 +180,27 @@ func (c *Cache) startBackgroundFetch(version, locale string) {
 		c.mu.Unlock()
 		return
 	}
-	if !c.admitFetch(c.coreFetchAfter, key, coreFetchMaxPending) {
-		c.mu.Unlock()
-		return
-	}
-	c.fetching[key] = true
-	c.mu.Unlock()
-	go c.fetchWithRetry(version, locale, 0)
-}
-
-// admitFetch charges a download of key to history and reports whether its
-// budget allows it. Only downloads in history count: others keep their
-// in-flight flags for deduplication. The caller holds c.mu.
-func (c *Cache) admitFetch(history map[string]time.Time, key string, maxPending int) bool {
 	now := time.Now()
 	pending := 0
-	for oldKey, until := range history {
+	for oldKey, until := range c.coreFetchAfter {
+		// Only core admissions consume this budget. Plugin requests retain
+		// their in-flight flags for deduplication, without limiting core.
 		if c.fetching[oldKey] {
 			pending++
 		} else if !now.Before(until) {
-			delete(history, oldKey)
+			delete(c.coreFetchAfter, oldKey)
 		}
 	}
-	if pending >= maxPending || now.Before(history[key]) || len(history) >= coreFetchHistoryMax {
-		return false
+	if pending >= coreFetchMaxPending || now.Before(c.coreFetchAfter[key]) || len(c.coreFetchAfter) >= coreFetchHistoryMax {
+		c.mu.Unlock()
+		return
 	}
-	history[key] = now.Add(coreFetchCooldown)
-	return true
+	// An expired scan record must not charge this request to both budgets.
+	delete(c.scanFetchAfter, key)
+	c.coreFetchAfter[key] = now.Add(coreFetchCooldown)
+	c.fetching[key] = true
+	c.mu.Unlock()
+	go c.fetchWithRetry(version, locale, 0)
 }
 
 func (c *Cache) fetchWithRetry(version, locale string, attempt int) {
@@ -222,7 +216,12 @@ func (c *Cache) fetchWithRetry(version, locale string, attempt int) {
 	if err != nil {
 		if attempt >= len(backoffs) {
 			c.mu.Lock()
-			c.coreFetchAfter[key] = time.Now().Add(coreFetchCooldown)
+			if admission, scan := c.scanFetchAfter[key]; scan {
+				admission.until = time.Now().Add(coreFetchCooldown)
+				c.scanFetchAfter[key] = admission
+			} else {
+				c.coreFetchAfter[key] = time.Now().Add(coreFetchCooldown)
+			}
 			delete(c.fetching, key)
 			c.mu.Unlock()
 			fmt.Fprintf(os.Stderr, "wpcheck: core fetch abandoned for WP %s (%s) after %d attempts: %v\n",

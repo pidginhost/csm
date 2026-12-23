@@ -2,6 +2,7 @@ package checks
 
 import (
 	"context"
+	"os"
 	"sync/atomic"
 	"time"
 
@@ -11,14 +12,13 @@ import (
 )
 
 const (
-	// stockChecksumWait is how long a scan waits for checksums it is the first
-	// to need. A plugin release downloads within seconds; a finding that is
-	// still open afterwards clears on the re-check before the next deep scan.
+	// Only a single-account scan can wait for its own downloads. Host-wide
+	// scans and file responses use available checksums immediately.
 	stockChecksumWait = 15 * time.Second
 	stockPollInterval = 500 * time.Millisecond
 	// stockJudgeBudget bounds a host with very many flagged files. Findings
 	// not judged in time stay.
-	stockJudgeBudget = time.Minute
+	stockJudgeBudget = time.Second
 )
 
 // stockFileVerdictFunc judges scanned content, named by its SHA-256, against
@@ -59,43 +59,73 @@ func dropStockFindings(ctx context.Context, findings []alert.Finding, wait time.
 	}
 	type scanned struct{ path, digest string }
 	stock := make(map[scanned]bool)
-	var pending []scanned
+	// Give each account its first lookup before any gets a second. Keep
+	// report order independent of the order in which files are checked.
+	var rounds [][]scanned
+	counts := make(map[string]int)
+	var roots []string
 	for _, f := range findings {
 		s := scanned{f.FilePath, f.ContentSHA256}
 		if _, known := stock[s]; known || !IsContentReverifiable(f.Check) || s.path == "" || s.digest == "" {
 			continue
 		}
 		stock[s] = false
-		pending = append(pending, s)
+		account := f.TenantID
+		if account == "" && len(findings) > 1 {
+			if roots == nil {
+				roots = AccountHomeRoots()
+			}
+			_, account, _ = accountRootOfAt(s.path, roots)
+		}
+		i := counts[account]
+		if i == len(rounds) {
+			rounds = append(rounds, nil)
+		}
+		rounds[i] = append(rounds[i], s)
+		counts[account]++
 	}
-	if len(pending) == 0 {
+	if len(rounds) == 0 {
 		return findings
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, stockJudgeBudget)
+	ctx, cancel := context.WithTimeout(ctx, max(stockJudgeBudget, wait))
 	defer cancel()
 	giveUp := time.Now().Add(wait)
 	for {
 		var waiting []scanned
-		for _, s := range pending {
+		for _, round := range rounds {
 			if ctx.Err() != nil {
 				break
 			}
-			switch stockVerdictOf(s.path, s.digest) {
-			case wpcheck.VerdictVerified:
-				stock[s] = true
-			case wpcheck.VerdictPending:
-				waiting = append(waiting, s)
+			for _, s := range round {
+				if ctx.Err() != nil {
+					break
+				}
+				verdict := stockVerdictOf(s.path, s.digest)
+				if ctx.Err() != nil {
+					break
+				}
+				switch verdict {
+				case wpcheck.VerdictVerified:
+					stock[s] = true
+				case wpcheck.VerdictPending:
+					if wait > 0 {
+						waiting = append(waiting, s)
+					}
+				}
 			}
 		}
-		pending = waiting
-		if len(pending) == 0 || ctx.Err() != nil || !time.Now().Before(giveUp) {
+		if len(waiting) == 0 || ctx.Err() != nil || time.Until(giveUp) <= stockPollInterval {
 			break
 		}
 		select {
 		case <-ctx.Done():
 		case <-time.After(stockPollInterval):
 		}
+		if !time.Now().Before(giveUp) {
+			break
+		}
+		rounds = [][]scanned{waiting}
 	}
 
 	var kept []alert.Finding
@@ -116,9 +146,13 @@ func dropStockFindings(ctx context.Context, findings []alert.Finding, wait time.
 
 // stockRecheck settles a re-check on the content the file has now. ok is false
 // when the checksums cannot settle it; note says why when that will change.
-func stockRecheck(path, contentSHA256 string) (res VerifyResult, note string, ok bool) {
+func stockRecheck(path, contentSHA256 string, info os.FileInfo, pin *sitePin) (res VerifyResult, note string, ok bool) {
 	switch stockVerdictOf(path, contentSHA256) {
 	case wpcheck.VerdictVerified:
+		now, err := osFS.Lstat(path)
+		if err != nil || !SameFileVersion(info, now) || pin.stillAt(path, info) != nil {
+			return VerifyResult{Detail: "file changed during verification"}, "", true
+		}
 		return VerifyResult{Checked: true, Resolved: true,
 			Detail: "file matches the official wordpress.org release byte for byte: " + path}, "", true
 	case wpcheck.VerdictPending:
@@ -133,7 +167,7 @@ func stockRecheck(path, contentSHA256 string) (res VerifyResult, note string, ok
 func verifyRealtimePHPContent(in VerifyInput) VerifyResult {
 	roots := effectiveFixRoots(fixQuarantineAllowedRoots, quarantineExtraRoots...)
 	res := in.Site.verifyPathAbsent(in.Path, roots)
-	if !res.Checked || res.Resolved {
+	if !res.Checked || res.Resolved || stockFileVerdict.Load() == nil {
 		return res
 	}
 	clean, info, exists, pin, err := in.Site.lookup(in.Path, roots)
@@ -144,7 +178,7 @@ func verifyRealtimePHPContent(in VerifyInput) VerifyResult {
 	if !exists || !info.Mode().IsRegular() {
 		return res
 	}
-	stock, note, ok := stockRecheck(clean, FileContentSHA256(clean))
+	stock, note, ok := stockRecheck(clean, FileContentSHA256(clean), info, pin)
 	if ok {
 		return stock
 	}

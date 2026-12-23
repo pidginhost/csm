@@ -1627,7 +1627,7 @@ The exemption has limits:
 
 Core checksum downloads start in the background when capacity permits. Plugin downloads do not consume core checksum capacity or share its admission limit. Concurrent requests for a release reuse its download and cached result. A file still unverified at the deletion probe is reported.
 
-Plugin downloads that a scheduled scan or a re-check starts have their own, smaller limit. They cannot delay the ones real-time monitoring needs.
+Scans and re-checks share a separate download limit for core and plugins. One file owner can use at most half of that capacity.
 
 Core-release checksum downloads are non-blocking and bounded, including their retry timers. Repeated misses and streams of distinct release names share an admission budget. Release identifiers longer than 64 bytes are rejected before retention or lookup.
 

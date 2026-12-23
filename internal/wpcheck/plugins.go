@@ -267,12 +267,15 @@ func fetchPluginChecksumsFromURL(url, slug string) (map[string]string, error) {
 			// Skip; callers detect partial results by checking cache emptiness.
 			continue
 		}
-		rel := filepath.Clean(strings.TrimPrefix(name, prefix))
+		rel := strings.TrimPrefix(name, prefix)
 		// Reject path-traversal and absolute paths: a crafted ZIP entry
 		// named "<slug>/../../etc/passwd" would otherwise land in the
 		// checksum map. Defense-in-depth against a compromised CDN.
-		if rel == "." || strings.HasPrefix(rel, "..") || strings.HasPrefix(rel, "/") {
+		if rel == "." || !filepath.IsLocal(rel) || filepath.Clean(rel) != rel {
 			continue
+		}
+		if _, duplicate := out[rel]; duplicate || !zf.Mode().IsRegular() {
+			return nil, fmt.Errorf("ambiguous plugin zip entry %q", name)
 		}
 		rc, err := zf.Open()
 		if err != nil {
@@ -377,22 +380,7 @@ func (c *Cache) isPluginNotFound(slug, version string) bool {
 }
 
 func (c *Cache) startBackgroundPluginFetch(slug, version string) {
-	c.startPluginFetch(slug, version, false)
-}
-
-// reScanPluginRelease is the shape a scan downloads. One account can put many
-// invented releases in front of a scan, and only a plain name gets the clear
-// answer that frees its download slot.
-var reScanPluginRelease = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$`)
-
-// startPluginFetch starts a download unless one is pointless or running. A
-// scan meets every flagged plugin of the host at once, so its downloads share
-// a limit; an update seen in real time needs its manifest within a minute.
-func (c *Cache) startPluginFetch(slug, version string, scan bool) {
 	if c.isStopped() {
-		return
-	}
-	if scan && (!reScanPluginRelease.MatchString(slug) || !reScanPluginRelease.MatchString(version)) {
 		return
 	}
 	key := pluginKey(slug, version)
@@ -406,10 +394,7 @@ func (c *Cache) startPluginFetch(slug, version string, scan bool) {
 		c.mu.Unlock()
 		return
 	}
-	if scan && !c.admitFetch(c.scanFetchAfter, key, scanFetchMaxPending) {
-		c.mu.Unlock()
-		return
-	}
+	delete(c.scanFetchAfter, key)
 	c.fetching[key] = true
 	c.mu.Unlock()
 	go c.fetchPluginWithRetry(slug, version, 0)

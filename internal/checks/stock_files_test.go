@@ -374,3 +374,86 @@ func TestCompanionSweepDropsStockFile(t *testing.T) {
 		t.Errorf("sweep did not report the modified copy:\n%s", got)
 	}
 }
+
+func TestStockRecheckRejectsChangedTarget(t *testing.T) {
+	home := t.TempDir()
+	withQuarantineAllowedRoots(t, home)
+	for _, check := range []string{"suspicious_php_content", "php_dropper_realtime"} {
+		path, other := stockPluginFiles(t, home, loaderPHP)
+		stubStockVerdict(t, func(string, string) wpcheck.Verdict {
+			if err := os.Rename(other, path); err != nil {
+				t.Fatal(err)
+			}
+			return wpcheck.VerdictVerified
+		})
+		if res := recheckFile(t, check, path, "old"); res.Resolved {
+			t.Errorf("%s cleared a replacement: %+v", check, res)
+		}
+	}
+}
+
+func TestStockRecheckRejectsUncleanPath(t *testing.T) {
+	home := t.TempDir()
+	withQuarantineAllowedRoots(t, home)
+	path, _ := stockPluginFiles(t, home, loaderPHP)
+	stubStockVerdict(t, stockDigests(FileContentSHA256(path)))
+	for _, check := range []string{"suspicious_php_content", "php_dropper_realtime"} {
+		if res := recheckFile(t, check, filepath.Dir(path)+"/uploads/../load.php", "old"); res.Resolved {
+			t.Errorf("%s cleared an ambiguous path: %+v", check, res)
+		}
+	}
+}
+
+func TestStockHostScanDoesNotWaitForOneAccount(t *testing.T) {
+	stubStockVerdict(t, func(path, _ string) wpcheck.Verdict {
+		if path == "/a.php" {
+			return wpcheck.VerdictPending
+		}
+		return wpcheck.VerdictVerified
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	scan := func(context.Context, *config.Config, *state.Store) []alert.Finding {
+		return []alert.Finding{{Check: "obfuscated_php", FilePath: "/a.php", ContentSHA256: "a"}, {Check: "obfuscated_php", FilePath: "/b.php", ContentSHA256: "b"}}
+	}
+	got, _ := runParallelWithContext(ctx, &config.Config{}, nil, []namedCheck{{"php_content", scan}}, "test", true)
+	if ctx.Err() != nil || checkPaths(got) != "obfuscated_php /a.php" {
+		t.Fatalf("host scan blocked by pending lookup: %v, %q", ctx.Err(), checkPaths(got))
+	}
+}
+
+func TestStockWaitRejectsLateVerdict(t *testing.T) {
+	calls := 0
+	stubStockVerdict(t, func(string, string) wpcheck.Verdict {
+		calls++
+		if calls == 1 {
+			return wpcheck.VerdictPending
+		}
+		return wpcheck.VerdictVerified
+	})
+	f := []alert.Finding{{Check: "obfuscated_php", FilePath: "/a.php", ContentSHA256: "a"}}
+	if got := dropStockFindings(context.Background(), f, time.Millisecond); len(got) != 1 || calls != 1 {
+		t.Errorf("used a verdict after the deadline, calls %d, kept %d", calls, len(got))
+	}
+}
+
+func TestStockHostScanSharesLookupBudget(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	calls := 0
+	stubStockVerdict(t, func(path, _ string) wpcheck.Verdict {
+		calls++
+		if calls == 3 {
+			cancel()
+		}
+		return wpcheck.VerdictVerified
+	})
+	var findings []alert.Finding
+	for _, p := range []string{"a/one.php", "a/two.php", "a/three.php", "b/one.php"} {
+		findings = append(findings, alert.Finding{Check: "obfuscated_php", FilePath: "/home/" + p, TenantID: p[:1], ContentSHA256: "a"})
+	}
+	got := dropStockFindings(ctx, findings, 0)
+	if checkPaths(got) != "obfuscated_php /home/a/two.php\nobfuscated_php /home/a/three.php" {
+		t.Errorf("one account consumed the lookup budget or canceled lookup accepted: %s", checkPaths(got))
+	}
+}

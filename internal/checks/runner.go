@@ -1224,7 +1224,7 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 
 	wg.Wait()
 	// Before correlation and responses, which act on every finding left.
-	findings = dropStockFindings(scanCtx, findings, stockChecksumWait)
+	findings = dropStockFindings(scanCtx, findings, 0)
 
 	if scanCtx.Err() != nil {
 		for _, name := range completedThrottled {

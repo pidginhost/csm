@@ -1162,19 +1162,11 @@ Check crash alerts ignore stack-trace churn, keep account scans separate by acco
 
 ## Official WordPress files
 
-Before a scan reports what it found inside a file, it compares the file with the official wordpress.org release. The comparison uses the same checksums as real-time monitoring. A file that is byte for byte the official one is not reported.
+Scans and re-checks can dismiss a content finding on installed WordPress core or a wordpress.org plugin. The scanned bytes and the version declaration must both match the same official release at their exact installation paths.
 
-| Case | Result |
-|------|--------|
-| WordPress core file or wordpress.org plugin file, identical to the release the site declares | Findings about its content are dropped |
-| The same file with any change, or a file the release does not ship | Reported |
-| The checksums are missing, still downloading or refused by the download limit | Reported |
-| Files outside the official core and plugin releases, such as paid plugins and most themes | Reported |
+CSM keeps the finding if either checksum is missing, the file changes during verification, or a link makes the location uncertain. Copies in uploads, themes and update staging do not qualify. Findings about permissions, ownership, location, names, databases and incomplete scans stay.
 
-- The comparison covers the bytes the scan read. Putting the official file back while a scan runs does not hide what the scan saw.
-- Only findings about a file's content are dropped. Findings about permissions, location, file names, databases and incomplete scans stay.
-- A scan waits up to 15 seconds for checksums it needs for the first time. A finding still open after that clears at the next re-check or deep scan once the checksums are there.
-- The checksums belong to the running daemon with real-time monitoring. A scan run without it reports as before.
+Host-wide scans use the daemon's available checksums immediately. An account scan can wait up to 15 seconds for its own downloads. A later scan or re-check can verify the file once both checksums are available. Scans without the daemon's cache report as before.
 
 ## Re-verifying Findings
 
