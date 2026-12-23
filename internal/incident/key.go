@@ -24,12 +24,14 @@ type Key struct {
 // or degraded visibility rather than an event that needs containment.
 func excludedFromIncidents(check string) bool {
 	switch check {
-	case "vulnerable_plugins", "outdated_plugins", "java_runtime_exposure":
-		// An installed weakness is not evidence that the account was entered.
+	case "vulnerable_plugins", "outdated_plugins", "java_runtime_exposure",
+		"os_security_updates", "kernel_reboot_pending":
+		// An installed weakness is not evidence that anyone entered the host.
 		return true
 	case "auto_block", "auto_block_withheld_customer", "auto_response", "auto_response_paused", "challenge_route",
 		"reputation_quota_exhausted", "threat_feed_stale", "shared_senders_stale",
-		"wp_core_unverified", "wp_plugin_inventory_unverified", "site_dropped":
+		"wp_core_unverified", "wp_plugin_inventory_unverified", "site_dropped",
+		"os_security_updates_unknown":
 		// CSM output must not re-enter the incident response path. In
 		// particular, response findings may gain attacker attribution later.
 		return true

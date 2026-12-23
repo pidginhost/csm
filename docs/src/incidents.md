@@ -842,6 +842,7 @@ Attribution gaps:
 | `js_taint_scan_incomplete` | ignored | self-health |  |
 | `kernel_mitigation` | security event |  |  |
 | `kernel_module` | ignored | host-scope |  |
+| `kernel_reboot_pending` | ignored | posture |  |
 | `local_threat_score` | ignored | attacker-side |  |
 | `magento_admin_injection` | security event |  |  |
 | `magento_content_injection` | security event |  |  |
@@ -883,6 +884,8 @@ Attribution gaps:
 | `opencart_admin_injection` | security event |  |  |
 | `opencart_content_injection` | security event |  |  |
 | `opencart_settings_injection` | security event |  |  |
+| `os_security_updates` | ignored | posture |  |
+| `os_security_updates_unknown` | ignored | self-health |  |
 | `outdated_plugins` | ignored | posture |  |
 | `pam_auth_failures` | ignored | informational |  |
 | `pam_bruteforce` | ignored | attacker-side |  |

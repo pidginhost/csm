@@ -2020,3 +2020,49 @@ func FuzzHAProxyWords(f *testing.F) {
 		}
 	})
 }
+
+func FuzzParseAPTPolicy(f *testing.F) {
+	f.Add(" 500 http://security.example.com/debian-security stable-security/main amd64 Packages\n     release o=Debian,n=stable-security\n     origin security.example.com",
+		"openssl:\n  Installed: 3.0-1\n  Candidate: 3.0-2\n  Version table:\n     3.0-2 500\n        500 http://security.example.com/debian-security stable-security/main amd64 Packages\n *** 3.0-1 100\n        100 /var/lib/dpkg/status")
+	f.Add("", "a:\n  Candidate: 2\n     2 500\n        500 elsewhere")
+	f.Add("     origin x\n     release a=-security", " *** \n 500 ")
+	f.Fuzz(func(t *testing.T, sources, tables string) {
+		pending, unrated, answered := parseAPTPolicy(strings.Split(tables, "\n"), parseAPTSources(strings.Split(sources, "\n")))
+		total := len(pending)
+		for repo, names := range unrated {
+			if repo == "" {
+				t.Fatal("an update came from a repository without a name")
+			}
+			total += len(names)
+		}
+		if total > answered {
+			t.Fatalf("%d updates for %d packages", total, answered)
+		}
+	})
+}
+
+func FuzzDNFAdvisoryRow(f *testing.F) {
+	f.Add("ALSA-2024:0001 Important/Sec. openssl-libs-1:3.0.7-27.el9.x86_64")
+	f.Add("X Unknown/Sec. a-b-c.d-e.noarch")
+	f.Fuzz(func(t *testing.T, line string) {
+		if row := dnfAdvisoryRow.FindStringSubmatch(line); row != nil && !strings.HasSuffix(line, row[2]+"-"+row[3]+"."+row[4]) {
+			t.Fatalf("package of %q read as %q", line, row[2:])
+		}
+	})
+}
+
+func FuzzKernelVersionNewer(f *testing.F) {
+	f.Add("5.14.0-611.9.1.el9_7.x86_64", "5.14.0-611.11.1.el9_7.x86_64")
+	f.Add("6.12.74+deb13+1-amd64", "6.12.74+deb13-cloud-amd64")
+	f.Add("0", "a")
+	f.Fuzz(func(t *testing.T, a, b string) {
+		for _, release := range []string{a, b} {
+			if base, flavour := splitKernelRelease(release); base+flavour != release {
+				t.Fatalf("%q split into %q and %q", release, base, flavour)
+			}
+		}
+		if kernelVersionNewer(a, a) || kernelVersionNewer(a, b) && kernelVersionNewer(b, a) {
+			t.Fatalf("%q and %q have no order", a, b)
+		}
+	})
+}

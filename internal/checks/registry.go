@@ -479,6 +479,9 @@ var checkRegistry = []CheckInfo{
 	{Name: "signature_update_rescan_queued", Category: CategorySystem, Correlation: CorrelationIgnored, CorrelationReason: reasonSelfHealth},
 	{Name: "shell_startup_backdoor", Category: CategorySystem, Correlation: CorrelationSecurityEvent},
 	{Name: "suspicious_crontab", Category: CategorySystem, Correlation: CorrelationSecurityEvent, Response: ResponsePolicy{NeverChallenge: true}},
+	{Name: "os_security_updates", Category: CategorySystem, Correlation: CorrelationIgnored, CorrelationReason: reasonPosture},
+	{Name: "os_security_updates_unknown", Category: CategorySystem, Correlation: CorrelationIgnored, CorrelationReason: reasonSelfHealth},
+	{Name: "kernel_reboot_pending", Category: CategorySystem, Correlation: CorrelationIgnored, CorrelationReason: reasonPosture},
 	{Name: "java_runtime_exposure", Category: CategorySystem, Correlation: CorrelationIgnored, CorrelationReason: reasonPosture},
 
 	// --- WAF & ModSecurity ----------------------------------------------

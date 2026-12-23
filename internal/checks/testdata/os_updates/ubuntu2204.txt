@@ -1,0 +1,154 @@
+== packages
+installed apt
+installed coreutils
+installed dpkg
+installed libc6:amd64
+installed nginx
+installed openssl
+installed passwd
+installed perl-base
+installed tar
+== sources
+Package files:
+ 100 /var/lib/dpkg/status
+     release a=now
+ 500 http://nginx.org/packages/mainline/ubuntu jammy/nginx amd64 Packages
+     release o=nginx,a=stable,n=jammy,l=nginx,c=nginx,b=amd64
+     origin nginx.org
+ 500 http://security.ubuntu.com/ubuntu jammy-security/multiverse amd64 Packages
+     release v=22.04,o=Ubuntu,a=jammy-security,n=jammy,l=Ubuntu,c=multiverse,b=amd64
+     origin security.ubuntu.com
+ 500 http://security.ubuntu.com/ubuntu jammy-security/universe amd64 Packages
+     release v=22.04,o=Ubuntu,a=jammy-security,n=jammy,l=Ubuntu,c=universe,b=amd64
+     origin security.ubuntu.com
+ 500 http://security.ubuntu.com/ubuntu jammy-security/restricted amd64 Packages
+     release v=22.04,o=Ubuntu,a=jammy-security,n=jammy,l=Ubuntu,c=restricted,b=amd64
+     origin security.ubuntu.com
+ 500 http://security.ubuntu.com/ubuntu jammy-security/main amd64 Packages
+     release v=22.04,o=Ubuntu,a=jammy-security,n=jammy,l=Ubuntu,c=main,b=amd64
+     origin security.ubuntu.com
+ 100 http://archive.ubuntu.com/ubuntu jammy-backports/universe amd64 Packages
+     release v=22.04,o=Ubuntu,a=jammy-backports,n=jammy,l=Ubuntu,c=universe,b=amd64
+     origin archive.ubuntu.com
+ 100 http://archive.ubuntu.com/ubuntu jammy-backports/main amd64 Packages
+     release v=22.04,o=Ubuntu,a=jammy-backports,n=jammy,l=Ubuntu,c=main,b=amd64
+     origin archive.ubuntu.com
+ 500 http://archive.ubuntu.com/ubuntu jammy-updates/multiverse amd64 Packages
+     release v=22.04,o=Ubuntu,a=jammy-updates,n=jammy,l=Ubuntu,c=multiverse,b=amd64
+     origin archive.ubuntu.com
+ 500 http://archive.ubuntu.com/ubuntu jammy-updates/universe amd64 Packages
+     release v=22.04,o=Ubuntu,a=jammy-updates,n=jammy,l=Ubuntu,c=universe,b=amd64
+     origin archive.ubuntu.com
+ 500 http://archive.ubuntu.com/ubuntu jammy-updates/restricted amd64 Packages
+     release v=22.04,o=Ubuntu,a=jammy-updates,n=jammy,l=Ubuntu,c=restricted,b=amd64
+     origin archive.ubuntu.com
+ 500 http://archive.ubuntu.com/ubuntu jammy-updates/main amd64 Packages
+     release v=22.04,o=Ubuntu,a=jammy-updates,n=jammy,l=Ubuntu,c=main,b=amd64
+     origin archive.ubuntu.com
+ 500 http://archive.ubuntu.com/ubuntu jammy/multiverse amd64 Packages
+     release v=22.04,o=Ubuntu,a=jammy,n=jammy,l=Ubuntu,c=multiverse,b=amd64
+     origin archive.ubuntu.com
+ 500 http://archive.ubuntu.com/ubuntu jammy/universe amd64 Packages
+     release v=22.04,o=Ubuntu,a=jammy,n=jammy,l=Ubuntu,c=universe,b=amd64
+     origin archive.ubuntu.com
+ 500 http://archive.ubuntu.com/ubuntu jammy/restricted amd64 Packages
+     release v=22.04,o=Ubuntu,a=jammy,n=jammy,l=Ubuntu,c=restricted,b=amd64
+     origin archive.ubuntu.com
+ 500 http://archive.ubuntu.com/ubuntu jammy/main amd64 Packages
+     release v=22.04,o=Ubuntu,a=jammy,n=jammy,l=Ubuntu,c=main,b=amd64
+     origin archive.ubuntu.com
+Pinned packages:
+== policy
+apt:
+  Installed: 2.4.15ubuntu0.1
+  Candidate: 2.4.15ubuntu0.1
+  Version table:
+ *** 2.4.15ubuntu0.1 500
+        500 http://archive.ubuntu.com/ubuntu jammy-updates/main amd64 Packages
+        500 http://security.ubuntu.com/ubuntu jammy-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     2.4.5 500
+        500 http://archive.ubuntu.com/ubuntu jammy/main amd64 Packages
+coreutils:
+  Installed: 8.32-4.1ubuntu1.4
+  Candidate: 8.32-4.1ubuntu1.4
+  Version table:
+ *** 8.32-4.1ubuntu1.4 500
+        500 http://archive.ubuntu.com/ubuntu jammy-updates/main amd64 Packages
+        500 http://security.ubuntu.com/ubuntu jammy-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     8.32-4.1ubuntu1 500
+        500 http://archive.ubuntu.com/ubuntu jammy/main amd64 Packages
+dpkg:
+  Installed: 1.21.1ubuntu2.6
+  Candidate: 1.21.1ubuntu2.7
+  Version table:
+     1.21.1ubuntu2.7 500
+        500 http://archive.ubuntu.com/ubuntu jammy-updates/main amd64 Packages
+        500 http://security.ubuntu.com/ubuntu jammy-security/main amd64 Packages
+ *** 1.21.1ubuntu2.6 100
+        100 /var/lib/dpkg/status
+     1.21.1ubuntu2 500
+        500 http://archive.ubuntu.com/ubuntu jammy/main amd64 Packages
+libc6:
+  Installed: 2.35-0ubuntu3.19
+  Candidate: 2.35-0ubuntu3.19
+  Version table:
+ *** 2.35-0ubuntu3.19 500
+        500 http://archive.ubuntu.com/ubuntu jammy-updates/main amd64 Packages
+        500 http://security.ubuntu.com/ubuntu jammy-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     2.35-0ubuntu3 500
+        500 http://archive.ubuntu.com/ubuntu jammy/main amd64 Packages
+nginx:
+  Installed: 1.31.10-1~jammy
+  Candidate: 1.31.11-1~jammy
+  Version table:
+     1.31.11-1~jammy 500
+        500 http://nginx.org/packages/mainline/ubuntu jammy/nginx amd64 Packages
+ *** 1.31.10-1~jammy 500
+        500 http://nginx.org/packages/mainline/ubuntu jammy/nginx amd64 Packages
+        100 /var/lib/dpkg/status
+     1.31.9-1~jammy 500
+        500 http://nginx.org/packages/mainline/ubuntu jammy/nginx amd64 Packages
+openssl:
+  Installed: 3.0.2-0ubuntu1
+  Candidate: 3.0.2-0ubuntu1.31
+  Version table:
+     3.0.2-0ubuntu1.31 500
+        500 http://archive.ubuntu.com/ubuntu jammy-updates/main amd64 Packages
+        500 http://security.ubuntu.com/ubuntu jammy-security/main amd64 Packages
+ *** 3.0.2-0ubuntu1 500
+        500 http://archive.ubuntu.com/ubuntu jammy/main amd64 Packages
+        100 /var/lib/dpkg/status
+passwd:
+  Installed: 1:4.8.1-2ubuntu2.3
+  Candidate: 1:4.8.1-2ubuntu2.3
+  Version table:
+ *** 1:4.8.1-2ubuntu2.3 500
+        500 http://archive.ubuntu.com/ubuntu jammy-updates/main amd64 Packages
+        500 http://security.ubuntu.com/ubuntu jammy-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     1:4.8.1-2ubuntu2 500
+        500 http://archive.ubuntu.com/ubuntu jammy/main amd64 Packages
+perl-base:
+  Installed: 5.34.0-3ubuntu1.11
+  Candidate: 5.34.0-3ubuntu1.13
+  Version table:
+     5.34.0-3ubuntu1.13 500
+        500 http://archive.ubuntu.com/ubuntu jammy-updates/main amd64 Packages
+        500 http://security.ubuntu.com/ubuntu jammy-security/main amd64 Packages
+ *** 5.34.0-3ubuntu1.11 100
+        100 /var/lib/dpkg/status
+     5.34.0-3ubuntu1 500
+        500 http://archive.ubuntu.com/ubuntu jammy/main amd64 Packages
+tar:
+  Installed: 1.34+dfsg-1ubuntu0.1.22.04.7
+  Candidate: 1.34+dfsg-1ubuntu0.1.22.04.7
+  Version table:
+ *** 1.34+dfsg-1ubuntu0.1.22.04.7 500
+        500 http://archive.ubuntu.com/ubuntu jammy-updates/main amd64 Packages
+        500 http://security.ubuntu.com/ubuntu jammy-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     1.34+dfsg-1build3 500
+        500 http://archive.ubuntu.com/ubuntu jammy/main amd64 Packages

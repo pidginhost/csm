@@ -44,6 +44,8 @@ var attackCorpusDeepCheckKind = map[string]string{
 	"wp_plugin_inventory":   "host", // verification history of the wp-cli plugin inventory
 	"vulnerable_plugins":    "host", // wp-cli plugin inventory against the vulnerability feed
 	"vulnerable_timthumb":   "file", // TimThumb scripts in account doc roots
+	"os_security_updates":   "host", // package manager metadata against the installed system packages
+	"kernel_reboot_pending": "host", // installed kernel packages against the running kernel
 	"java_runtime_exposure": "host", // running JVMs from /proc and their runtime release files
 	"supply_chain":          "file", // dependency lockfiles in account trees against an advisory file in the state dir; dormant without one, as on a fresh install
 	"email_weak_password":   "host", // mailbox password hashes, mail credentials rather than web content

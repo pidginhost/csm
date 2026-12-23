@@ -265,6 +265,8 @@ var runnerFindingNames = map[string][]string{
 	"mysql_users":          {"mysql_superuser"},
 	"nulled_plugins":       {"nulled_plugin"},
 	"open_basedir":         {"open_basedir"},
+	osUpdatesCheck:         {osUpdatesCheck, "os_security_updates_unknown"},
+	kernelRebootCheck:      {kernelRebootCheck},
 	"outbound_connections": {"backdoor_port", "backdoor_port_outbound", "c2_connection"},
 	"outdated_plugins":     {"outdated_plugins"},
 	"vulnerable_plugins":   {"vulnerable_plugins"},
@@ -549,6 +551,8 @@ func deepChecks() []namedCheck {
 		{"phishing", CheckPhishing},
 		{"nulled_plugins", CheckNulledPlugins},
 		{"rpm_integrity", CheckRPMIntegrity},
+		{osUpdatesCheck, CheckOSUpdates},
+		{kernelRebootCheck, CheckKernelReboot},
 		{"group_writable_php", CheckGroupWritablePHP},
 		{"open_basedir", CheckOpenBasedir},
 		{"symlink_attacks", CheckSymlinkAttacks},
@@ -602,7 +606,10 @@ var checkThrottleMin = map[string]int{
 	// Every candidate is confirmed with a live request to the customer's
 	// vhost, and the findings are posture that does not change between
 	// cycles, so this runs a few times a day rather than on each deep cycle.
-	"exposed_files":      360,
+	"exposed_files": 360,
+	// Three package manager runs over the whole repository index. Advisories
+	// arrive a few times a week and distributions refresh metadata daily.
+	osUpdatesCheck:       360,
 	"perf_php_handler":   60,
 	"perf_mysql_config":  60,
 	"perf_redis_config":  60,

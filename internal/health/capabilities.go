@@ -68,6 +68,7 @@ func Capabilities() []string {
 		"store.backup.schedule.v1", // the backup: block runs store export on a schedule and prunes old archives
 		"response.preview_diff.v1",
 		"detect.java_runtime_exposure.v1",
+		"detect.os_security_updates.v1", // pending security updates of system packages, and kernels waiting for a reboot
 		"detect.java_spawned_shell.v1",
 		"webui.mfa.totp.v1", // optional authenticator-app code for admin browser logins, webui.require_mfa
 		"detect.wp_comment_flood.v1",

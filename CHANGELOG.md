@@ -9,6 +9,11 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ## [Unreleased]
 
+### Added
+
+- CSM now lists system packages with pending security updates, with the highest severity where the repository rates them, and says when it cannot tell.
+- CSM now warns when a newer installed kernel waits for a reboot, unless KernelCare already covers it.
+
 ### Security
 
 - With automatic permission fixes on and dry run off, CSM removes unexpected setuid and setgid bits from packaged files unless you suppress the finding.

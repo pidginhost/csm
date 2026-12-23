@@ -1,0 +1,150 @@
+== packages
+installed apt
+installed coreutils
+installed dpkg
+installed libc6:amd64
+installed nginx
+installed openssl
+installed passwd
+installed perl-base
+installed tar
+== sources
+Package files:
+ 100 /var/lib/dpkg/status
+     release a=now
+ 500 http://security.ubuntu.com/ubuntu resolute-security/multiverse amd64 Packages
+     release v=26.04,o=Ubuntu,a=resolute-security,n=resolute,l=Ubuntu,c=multiverse,b=amd64
+     origin security.ubuntu.com
+ 500 http://security.ubuntu.com/ubuntu resolute-security/restricted amd64 Packages
+     release v=26.04,o=Ubuntu,a=resolute-security,n=resolute,l=Ubuntu,c=restricted,b=amd64
+     origin security.ubuntu.com
+ 500 http://security.ubuntu.com/ubuntu resolute-security/universe amd64 Packages
+     release v=26.04,o=Ubuntu,a=resolute-security,n=resolute,l=Ubuntu,c=universe,b=amd64
+     origin security.ubuntu.com
+ 500 http://security.ubuntu.com/ubuntu resolute-security/main amd64 Packages
+     release v=26.04,o=Ubuntu,a=resolute-security,n=resolute,l=Ubuntu,c=main,b=amd64
+     origin security.ubuntu.com
+ 100 http://archive.ubuntu.com/ubuntu resolute-backports/universe amd64 Packages
+     release v=26.04,o=Ubuntu,a=resolute-backports,n=resolute,l=Ubuntu,c=universe,b=amd64
+     origin archive.ubuntu.com
+ 500 http://archive.ubuntu.com/ubuntu resolute-updates/multiverse amd64 Packages
+     release v=26.04,o=Ubuntu,a=resolute-updates,n=resolute,l=Ubuntu,c=multiverse,b=amd64
+     origin archive.ubuntu.com
+ 500 http://archive.ubuntu.com/ubuntu resolute-updates/restricted amd64 Packages
+     release v=26.04,o=Ubuntu,a=resolute-updates,n=resolute,l=Ubuntu,c=restricted,b=amd64
+     origin archive.ubuntu.com
+ 500 http://archive.ubuntu.com/ubuntu resolute-updates/universe amd64 Packages
+     release v=26.04,o=Ubuntu,a=resolute-updates,n=resolute,l=Ubuntu,c=universe,b=amd64
+     origin archive.ubuntu.com
+ 500 http://archive.ubuntu.com/ubuntu resolute-updates/main amd64 Packages
+     release v=26.04,o=Ubuntu,a=resolute-updates,n=resolute,l=Ubuntu,c=main,b=amd64
+     origin archive.ubuntu.com
+ 500 http://archive.ubuntu.com/ubuntu resolute/multiverse amd64 Packages
+     release v=26.04,o=Ubuntu,a=resolute,n=resolute,l=Ubuntu,c=multiverse,b=amd64
+     origin archive.ubuntu.com
+ 500 http://archive.ubuntu.com/ubuntu resolute/restricted amd64 Packages
+     release v=26.04,o=Ubuntu,a=resolute,n=resolute,l=Ubuntu,c=restricted,b=amd64
+     origin archive.ubuntu.com
+ 500 http://archive.ubuntu.com/ubuntu resolute/universe amd64 Packages
+     release v=26.04,o=Ubuntu,a=resolute,n=resolute,l=Ubuntu,c=universe,b=amd64
+     origin archive.ubuntu.com
+ 500 http://archive.ubuntu.com/ubuntu resolute/main amd64 Packages
+     release v=26.04,o=Ubuntu,a=resolute,n=resolute,l=Ubuntu,c=main,b=amd64
+     origin archive.ubuntu.com
+ 500 http://nginx.org/packages/mainline/ubuntu resolute/nginx amd64 Packages
+     release o=nginx,a=stable,n=resolute,l=nginx,c=nginx,b=amd64
+     origin nginx.org
+Pinned packages:
+== policy
+apt:
+  Installed: 3.2.1ubuntu0.1
+  Candidate: 3.2.2ubuntu0.1
+  Version table:
+     3.2.2ubuntu0.1 500
+        500 http://archive.ubuntu.com/ubuntu resolute-updates/main amd64 Packages
+ *** 3.2.1ubuntu0.1 500
+        500 http://security.ubuntu.com/ubuntu resolute-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     3.2.0 500
+        500 http://archive.ubuntu.com/ubuntu resolute/main amd64 Packages
+coreutils:
+  Installed: 9.5-1ubuntu2+0.0.0~ubuntu25
+  Candidate: 9.5-1ubuntu2+0.0.0~ubuntu25
+  Version table:
+ *** 9.5-1ubuntu2+0.0.0~ubuntu25 500
+        500 http://archive.ubuntu.com/ubuntu resolute/main amd64 Packages
+        100 /var/lib/dpkg/status
+dpkg:
+  Installed: 1.23.7ubuntu1
+  Candidate: 1.23.7ubuntu1.1
+  Version table:
+     1.23.7ubuntu1.1 500
+        500 http://archive.ubuntu.com/ubuntu resolute-updates/main amd64 Packages
+        500 http://security.ubuntu.com/ubuntu resolute-security/main amd64 Packages
+ *** 1.23.7ubuntu1 500
+        500 http://archive.ubuntu.com/ubuntu resolute/main amd64 Packages
+        100 /var/lib/dpkg/status
+libc6:
+  Installed: 2.43-2ubuntu2.7
+  Candidate: 2.43-2ubuntu2.8
+  Version table:
+     2.43-2ubuntu2.8 500
+        500 http://archive.ubuntu.com/ubuntu resolute-updates/main amd64 Packages
+        500 http://security.ubuntu.com/ubuntu resolute-security/main amd64 Packages
+ *** 2.43-2ubuntu2.7 100
+        100 /var/lib/dpkg/status
+     2.43-2ubuntu2 500
+        500 http://archive.ubuntu.com/ubuntu resolute/main amd64 Packages
+nginx:
+  Installed: 1.31.10-1~resolute
+  Candidate: 1.31.11-1~resolute
+  Version table:
+     1.31.11-1~resolute 500
+        500 http://nginx.org/packages/mainline/ubuntu resolute/nginx amd64 Packages
+ *** 1.31.10-1~resolute 500
+        500 http://nginx.org/packages/mainline/ubuntu resolute/nginx amd64 Packages
+        100 /var/lib/dpkg/status
+     1.31.9-1~resolute 500
+        500 http://nginx.org/packages/mainline/ubuntu resolute/nginx amd64 Packages
+openssl:
+  Installed: 3.5.5-1ubuntu3
+  Candidate: 3.5.5-1ubuntu3.8
+  Version table:
+     3.5.5-1ubuntu3.8 500
+        500 http://archive.ubuntu.com/ubuntu resolute-updates/main amd64 Packages
+        500 http://security.ubuntu.com/ubuntu resolute-security/main amd64 Packages
+ *** 3.5.5-1ubuntu3 500
+        500 http://archive.ubuntu.com/ubuntu resolute/main amd64 Packages
+        100 /var/lib/dpkg/status
+passwd:
+  Installed: 1:4.17.4-2ubuntu3
+  Candidate: 1:4.17.4-2ubuntu3.2
+  Version table:
+     1:4.17.4-2ubuntu3.2 500
+        500 http://archive.ubuntu.com/ubuntu resolute-updates/main amd64 Packages
+        500 http://security.ubuntu.com/ubuntu resolute-security/main amd64 Packages
+ *** 1:4.17.4-2ubuntu3 500
+        500 http://archive.ubuntu.com/ubuntu resolute/main amd64 Packages
+        100 /var/lib/dpkg/status
+perl-base:
+  Installed: 5.40.1-7ubuntu0.4
+  Candidate: 5.40.1-7ubuntu0.7
+  Version table:
+     5.40.1-7ubuntu0.7 500
+        500 http://archive.ubuntu.com/ubuntu resolute-updates/main amd64 Packages
+        500 http://security.ubuntu.com/ubuntu resolute-security/main amd64 Packages
+ *** 5.40.1-7ubuntu0.4 100
+        100 /var/lib/dpkg/status
+     5.40.1-7build1 500
+        500 http://archive.ubuntu.com/ubuntu resolute/main amd64 Packages
+tar:
+  Installed: 1.35+dfsg-4ubuntu0.4
+  Candidate: 1.35+dfsg-4ubuntu0.5
+  Version table:
+     1.35+dfsg-4ubuntu0.5 500
+        500 http://archive.ubuntu.com/ubuntu resolute-updates/main amd64 Packages
+        500 http://security.ubuntu.com/ubuntu resolute-security/main amd64 Packages
+ *** 1.35+dfsg-4ubuntu0.4 100
+        100 /var/lib/dpkg/status
+     1.35+dfsg-4 500
+        500 http://archive.ubuntu.com/ubuntu resolute/main amd64 Packages

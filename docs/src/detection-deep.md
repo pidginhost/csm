@@ -850,6 +850,9 @@ CSM never quarantines these files on its own. Review each one first.
 | Check | Description |
 |-------|-------------|
 | `rpm_integrity` | Changed programs and libraries, and added setuid or setgid bits, in system packages. See [System packages](#system-packages). |
+| `os_security_updates` | Installed system packages with a pending security update. See [Security updates of system packages](#security-updates-of-system-packages). |
+| `os_security_updates_unknown` | CSM cannot tell whether all security updates are installed. |
+| `kernel_reboot_pending` | A newer installed kernel waits for a reboot. See [Kernels waiting for a reboot](#kernels-waiting-for-a-reboot). |
 | `open_basedir` | open_basedir restriction validation |
 | `php_config_changes` | Security-weakening `.user.ini` and `php.ini` files under account web roots |
 | `java_runtime_exposure` | Running Java runtimes exposed to a known JVM vulnerability. See [Java runtimes](#java-runtimes). |
@@ -865,6 +868,35 @@ CSM never quarantines these files on its own. Review each one first.
 CSM keeps earlier findings if it cannot identify the package system, read the package inventory or checksums, or inspect a changed file. A partial report can add findings but cannot clear earlier ones. Missing documentation alone does not make the scan incomplete.
 
 A re-check can resolve a finding only if the package still lists the flagged file. On Debian and Ubuntu, a changed program or library also needs a recorded checksum. Changing its executable mode or removing the file does not by itself resolve a reported change. Removing an added setuid or setgid bit resolves that finding.
+
+### Security updates of system packages
+
+`os_security_updates` lists the installed packages that have a security update waiting, with the version to install. It runs on RHEL and Debian family hosts, at most every 6 hours. The finding clears at the first run after the update. CSM never installs updates.
+
+| Host | How CSM decides | Severity |
+|------|-----------------|----------|
+| RHEL family | The repository publishes a security advisory for the update. | High when the worst advisory is Critical or Important, else Warning. The finding names the rating of each package. |
+| Debian and Ubuntu | A release from a security archive is missing, also when a later ordinary update replaced it. | Warning. The archives publish no rating. |
+
+CSM reads only the metadata that the package manager already downloaded. It opens no connection and takes no package manager lock, so it does not hold up an update that is running. An update that you exclude or pin away in the package manager is not reported.
+
+`os_security_updates_unknown` is a Warning. It means a host without an update finding may still miss updates. Its details give the reason:
+
+| Reason | What to do |
+|--------|------------|
+| The package manager query failed. | Run `dnf -C updateinfo list --security` or `apt-cache policy` to see the error. Findings from the last complete run stay. |
+| An enabled repository has no downloaded metadata. | Run `dnf makecache`, or disable the repository. |
+| The metadata or the package lists are more than 7 days old. | Run `dnf makecache` or `apt-get update`, and check why the scheduled refresh does not run. |
+| No security repository is configured. | Add the security archive of the distribution. |
+| A repository does not say which updates fix vulnerabilities, and it has a pending update. Many vendor repositories publish no advisories. | Install the listed updates, or read the vendor's notes. |
+
+### Kernels waiting for a reboot
+
+`kernel_reboot_pending` is a Warning. It reports an installed kernel package that is newer than the running kernel. It compares kernels of the same build only, so a debug or cloud kernel does not count as newer than the standard one. On Debian it also notices a new build under the same kernel name.
+
+With KernelCare, there is no finding when `kcarectl --uname` reports at least the version of the newest installed kernel. Other live patches do not name the kernel version whose fixes they contain, so the finding stays and mentions the loaded patch.
+
+If CSM cannot read the installed kernels, it says so in a finding and keeps an earlier one.
 
 ### Java runtimes
 
@@ -1005,6 +1037,7 @@ Unresolved document-root aliases retain prior findings and cached plugin invento
 | `perf_error_logs`, `perf_wp_config`, `perf_wp_transients`, `perf_wp_cron` | They walk the web roots. On cPanel the error-log and WP-Cron checks also use the domain map for addon and subdomain roots. On a host without a panel they walk the [served sites](#sites-served-by-apache-and-nginx). |
 | `yara_deep` | The scheduled YARA sweep and its JavaScript and PHP passes walk the same web roots. |
 | `perf_wp_myisam` | It uses shared WordPress discovery in the deep tier, including account home layouts when no panel map is available. |
+| `os_security_updates`, `kernel_reboot_pending` | They read package data with dnf and rpm on RHEL family hosts, and with apt-cache and dpkg-query on Debian family hosts. |
 | `java_runtime_exposure` | It reads running processes and Java runtime files. Containers and CageFS are included. |
 | `site_dropped` | It runs only on hosts without a panel. See [Sites no longer found](#sites-no-longer-found). |
 
