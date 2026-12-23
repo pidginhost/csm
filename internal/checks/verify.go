@@ -55,7 +55,8 @@ type VerifyInput struct {
 // quarantines a single flagged file, so the honest, cheap re-check is "is the
 // flagged path still there?". Content-family checks are handled by
 // reverifyContentFinding only when this package can re-run the same classifier
-// that produced them; realtime PHP heuristic findings stay presence-based.
+// that produced them. Realtime PHP heuristic findings stay presence-based,
+// except that verifyRealtimePHPContent also accepts an official file.
 var presenceVerifiableChecks = []string{
 	"webshell", "webshell_realtime",
 	"webshell_content_realtime", "obfuscated_php_realtime",
@@ -114,6 +115,9 @@ func buildFindingVerifiers() map[string]func(VerifyInput) VerifyResult {
 		return in.Site.verifyPathAbsent(in.Path, effectiveFixRoots(fixQuarantineAllowedRoots, quarantineExtraRoots...))
 	},
 		presenceVerifiableChecks...)
+	for check := range realtimePHPChecks {
+		register(verifyRealtimePHPContent, check)
+	}
 	register(reverifyContentFinding, contentReverifiableChecks...)
 	register(func(in VerifyInput) VerifyResult { return in.Site.verifyHtaccessClean(in.Path, AuditHtaccessContent) },
 		htaccessGenericChecks...)
@@ -213,9 +217,10 @@ func VerifyFindingInput(in VerifyInput) VerifyResult {
 // reverifyContentFinding re-runs the content classifier that originally
 // produced the finding. It resolves only when the file is gone OR the file's
 // bytes are byte-for-byte identical to detection time AND the current
-// classifier no longer flags them -- a superseded-heuristic false positive.
-// A file modified since detection is never auto-cleared to prevent partial
-// cleans or evasion edits from being mistaken for a fix.
+// classifier no longer flags them -- a superseded-heuristic false positive --
+// OR they are the official wordpress.org file. Any other file modified since
+// detection is never auto-cleared to prevent partial cleans or evasion edits
+// from being mistaken for a fix.
 func reverifyContentFinding(in VerifyInput) VerifyResult {
 	if in.Path == "" {
 		return VerifyResult{Checked: false, Detail: "could not extract file path from finding"}
@@ -235,14 +240,17 @@ func reverifyContentFinding(in VerifyInput) VerifyResult {
 	if err != nil {
 		return VerifyResult{Checked: false, Detail: err.Error()}
 	}
-	if matched {
-		return VerifyResult{Checked: true, Resolved: false, Detail: fmt.Sprintf("still flagged by current detection logic: %s", label)}
-	}
-	switch {
-	case in.ContentSHA256 != "" && currentHash != "" && currentHash == in.ContentSHA256:
+	if !matched && in.ContentSHA256 != "" && currentHash == in.ContentSHA256 {
 		return VerifyResult{Checked: true, Resolved: true, Detail: fmt.Sprintf(
 			"identical content (sha256 unchanged) is no longer flagged by current detection logic (%s) -- superseded-heuristic false positive",
 			ContentDetectionVersion())}
+	}
+	stock, note, isStock := stockRecheck(clean, currentHash)
+	switch {
+	case isStock:
+		return stock
+	case matched:
+		return VerifyResult{Checked: true, Resolved: false, Detail: fmt.Sprintf("still flagged by current detection logic: %s%s", label, note)}
 	case in.ContentSHA256 != "":
 		return demotionForChangedContent(in.Check, clean, info, currentHash,
 			"file modified since detection (sha256 mismatch); not auto-cleared")

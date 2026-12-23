@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -208,7 +209,9 @@ func readPackageHeader(path string) ([]byte, error) {
 // pluginZipURL returns the canonical wordpress.org download URL for a given
 // plugin slug and version.
 func pluginZipURL(slug, version string) string {
-	return fmt.Sprintf("https://downloads.wordpress.org/plugin/%s.%s.zip", slug, version)
+	// The account writes both values. Escaped, they stay one file name of the
+	// plugin directory instead of choosing another path or a query.
+	return "https://downloads.wordpress.org/plugin/" + url.PathEscape(slug+"."+version+".zip")
 }
 
 // FetchPluginChecksums downloads the plugin ZIP from wordpress.org,
@@ -374,7 +377,22 @@ func (c *Cache) isPluginNotFound(slug, version string) bool {
 }
 
 func (c *Cache) startBackgroundPluginFetch(slug, version string) {
+	c.startPluginFetch(slug, version, false)
+}
+
+// reScanPluginRelease is the shape a scan downloads. One account can put many
+// invented releases in front of a scan, and only a plain name gets the clear
+// answer that frees its download slot.
+var reScanPluginRelease = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$`)
+
+// startPluginFetch starts a download unless one is pointless or running. A
+// scan meets every flagged plugin of the host at once, so its downloads share
+// a limit; an update seen in real time needs its manifest within a minute.
+func (c *Cache) startPluginFetch(slug, version string, scan bool) {
 	if c.isStopped() {
+		return
+	}
+	if scan && (!reScanPluginRelease.MatchString(slug) || !reScanPluginRelease.MatchString(version)) {
 		return
 	}
 	key := pluginKey(slug, version)
@@ -385,6 +403,10 @@ func (c *Cache) startBackgroundPluginFetch(slug, version string) {
 	// Recheck both outcomes under the admission lock: another request may
 	// have finished after the caller's cache lookup.
 	if c.fetching[key] || c.pluginChecksums[key] != nil || time.Now().Before(c.pluginNotFoundUntil[key]) {
+		c.mu.Unlock()
+		return
+	}
+	if scan && !c.admitFetch(c.scanFetchAfter, key, scanFetchMaxPending) {
 		c.mu.Unlock()
 		return
 	}

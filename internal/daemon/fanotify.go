@@ -755,6 +755,7 @@ func newFileMonitorCoreWithRoots(cfg *config.Config, alertCh chan<- alert.Findin
 	fm.wpCache = wpCache
 	// File responses tell a planted file from a shipped one by these lists.
 	checks.SetPackageListing(wpCache.PackageListing)
+	checks.SetStockFileVerdict(wpCache.VerifyScanned)
 	fm.wpPending = newStagedPackageQueue(stagedPackageQueueMax)
 
 	fm.siteRoots = roots

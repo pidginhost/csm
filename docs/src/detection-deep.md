@@ -1160,6 +1160,22 @@ PHP analyzer crashes and stalls are tracked by the failing file paths, contents,
 
 Check crash alerts ignore stack-trace churn, keep account scans separate by account, and re-arm after the same check returns successfully.
 
+## Official WordPress files
+
+Before a scan reports what it found inside a file, it compares the file with the official wordpress.org release. The comparison uses the same checksums as real-time monitoring. A file that is byte for byte the official one is not reported.
+
+| Case | Result |
+|------|--------|
+| WordPress core file or wordpress.org plugin file, identical to the release the site declares | Findings about its content are dropped |
+| The same file with any change, or a file the release does not ship | Reported |
+| The checksums are missing, still downloading or refused by the download limit | Reported |
+| Files outside the official core and plugin releases, such as paid plugins and most themes | Reported |
+
+- The comparison covers the bytes the scan read. Putting the official file back while a scan runs does not hide what the scan saw.
+- Only findings about a file's content are dropped. Findings about permissions, location, file names, databases and incomplete scans stay.
+- A scan waits up to 15 seconds for checksums it needs for the first time. A finding still open after that clears at the next re-check or deep scan once the checksums are there.
+- The checksums belong to the running daemon with real-time monitoring. A scan run without it reports as before.
+
 ## Re-verifying Findings
 
 A finding records what was true when it was raised. Someone else often resolves the condition behind it: an operator cleans a file, or a virtual patch denies an exposure. None of that changes CSM's own rules. So re-verification runs once per deep-scan cycle, and also when the re-check logic changes.
@@ -1185,7 +1201,7 @@ Each family is re-checked by running again the test that raised it. There are fo
 
 | Outcome | When |
 |---------|------|
-| **Cleared** | The condition is provably gone: the file was removed, or the server has stopped serving it as an exposure. If the same detection returns later, it alerts as a new finding. |
+| **Cleared** | The condition is provably gone: the file was removed, the server has stopped serving it as an exposure, or the file is now byte for byte the [official WordPress file](#official-wordpress-files). If the same detection returns later, it alerts as a new finding. |
 | **Demoted to Warning** | The flagged content is gone but the file changed since detection, so the cleanup cannot be proven byte-for-byte. |
 | **Restored** | A demoted finding whose replacement stops being inert returns to the severity it came from. |
 | **Left alone** | Anything uncertain: an unreachable or half-answered probe, a domain that this host has stopped serving, a replacement that changed while it was being read, a file that still matches. |

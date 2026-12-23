@@ -105,15 +105,21 @@ var reThemeNameHeader = regexp.MustCompile(`(?im)^[ \t/*#@]*Theme Name:[ \t]*[^ 
 // being fetched, or do not exist. It reads package headers only, never the
 // file at path, and starts a background fetch on a cache miss.
 func (c *Cache) Describe(path string) Verification {
+	return c.describe(path, false)
+}
+
+// describe is Describe for either caller. scan rations the plugin downloads
+// it may start.
+func (c *Cache) describe(path string, scan bool) Verification {
 	// The outer package owns every manifest path, including bundled plugins
 	// in a core ZIP and plugin files with core-like names or subdirectories.
 	stagedRoot, stagedSlug := detectStagedPluginRoot(path)
 	installedRoot, installedSlug := detectInstalledPluginRoot(path)
 	if installedRoot != "" && (stagedRoot == "" || len(installedRoot) < len(stagedRoot)) {
-		return c.describePluginRoot(installedRoot, installedSlug, path)
+		return c.describePluginRoot(installedRoot, installedSlug, path, scan)
 	}
 	if root, slug := stagedRoot, stagedSlug; root != "" {
-		return c.describeStagedRoot(root, slug, path)
+		return c.describeStagedRoot(root, slug, path, scan)
 	}
 	core := c.describeCore(path)
 	if core.Verdict != VerdictUnknown && core.Verdict != VerdictNoVersion {
@@ -125,13 +131,13 @@ func (c *Cache) Describe(path string) Verification {
 	return core
 }
 
-func (c *Cache) describeStagedRoot(root, slug, path string) Verification {
+func (c *Cache) describeStagedRoot(root, slug, path string, scan bool) Verification {
 	before, beforeErr := os.Lstat(root)
 	var v Verification
 	if slug == "wordpress" {
 		v = c.describeCoreRoot(root, path, true)
 	} else {
-		v = c.describePluginRoot(root, slug, path)
+		v = c.describePluginRoot(root, slug, path, scan)
 	}
 	v.Staged = true
 	after, afterErr := os.Lstat(root)
@@ -192,7 +198,7 @@ func (c *Cache) describeCoreRoot(root, path string, staged bool) Verification {
 	return v
 }
 
-func (c *Cache) describePluginRoot(root, slug, path string) Verification {
+func (c *Cache) describePluginRoot(root, slug, path string, scan bool) Verification {
 	rel := RelativePath(root, path)
 	if rel == "" {
 		return Verification{Verdict: VerdictUnknown}
@@ -216,7 +222,7 @@ func (c *Cache) describePluginRoot(root, slug, path string) Verification {
 	case c.isPluginNotFound(slug, version):
 		v.Verdict = VerdictUnavailable
 	default:
-		c.startBackgroundPluginFetch(slug, version)
+		c.startPluginFetch(slug, version, scan)
 		v.Verdict = VerdictPending
 	}
 	return v
@@ -396,7 +402,7 @@ func (c *Cache) describeMovedStagedPlugin(fd int, staged Verification) (Verifica
 	if err != nil || !pathIsFile(installed, event) {
 		return Verification{}, false
 	}
-	v := c.describePluginRoot(root, staged.Slug, installed)
+	v := c.describePluginRoot(root, staged.Slug, installed, false)
 	after, err := os.Lstat(root)
 	if v.Kind != KindPlugin || v.Version == "" || err != nil || !after.IsDir() ||
 		!os.SameFile(before, after) || !pathIsFile(installed, event) {
@@ -404,6 +410,43 @@ func (c *Cache) describeMovedStagedPlugin(fd int, staged Verification) (Verifica
 	}
 	v.Staged, v.RootInfo = true, before
 	return v, true
+}
+
+// VerifyScanned reports whether content read from path, with this SHA-256, is
+// the official file of the release its package declares. The caller's digest
+// names the bytes that were scanned, so a file swapped since then cannot
+// stand in for them. The account chooses the release and the path, but only
+// the bytes wordpress.org publishes for both can verify.
+func (c *Cache) VerifyScanned(path, scannedSHA256 string) Verdict {
+	v := c.describe(path, true)
+	if v.Verdict != VerdictReady {
+		return v.Verdict
+	}
+	switch v.Kind {
+	case KindPlugin:
+		v.Digest = scannedSHA256
+	case KindCore:
+		v.Digest = coreDigestOfScanned(path, scannedSHA256)
+	}
+	return c.Verify(v)
+}
+
+// coreDigestOfScanned returns the MD5 of the scanned bytes, or "" when path
+// does not hold them any more.
+func coreDigestOfScanned(path, scannedSHA256 string) string {
+	// #nosec G304 -- a path a scan read; only bytes matching its digest count.
+	f, err := os.OpenFile(path, os.O_RDONLY|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = f.Close() }()
+	data := readCompleteFileForHash(int(f.Fd())) // #nosec G115 -- a descriptor fits an int
+	sum := sha256.Sum256(data)
+	if data == nil || hex.EncodeToString(sum[:]) != scannedSHA256 {
+		return ""
+	}
+	core := md5.Sum(data) // #nosec G401 -- wordpress.org publishes MD5 digests for core files
+	return hex.EncodeToString(core[:])
 }
 
 func pathIsFile(path string, file unix.Stat_t) bool {

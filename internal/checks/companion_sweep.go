@@ -584,7 +584,7 @@ func scanCompanionFile(ctx context.Context, cfg *config.Config, dir *tenantDirec
 			findings = append(findings, audit...)
 		}
 	}
-	return findings, file
+	return dropStockFindings(ctx, findings, 0), file
 }
 
 // readCompanionFile reads the file the stat pass selected, refusing a symlink,

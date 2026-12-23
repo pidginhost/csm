@@ -2,6 +2,7 @@ package checks
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"io"
@@ -66,7 +67,8 @@ func EscalateRealtimePHP(cfg *config.Config, findings []alert.Finding) []alert.F
 			out = append(out, finding)
 		}
 	}
-	return out
+	// No wait: these findings lead to a quarantine.
+	return dropStockFindings(context.Background(), out, 0)
 }
 
 // scheduledPHPFinding analyses path as the scheduled content scan does. The

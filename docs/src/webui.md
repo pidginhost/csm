@@ -172,7 +172,8 @@ Re-check fails closed: when it cannot prove the condition is gone, the finding s
 | Case | Result |
 |------|--------|
 | Missing or unreadable evidence, package-manager errors, failed CMS discovery or failed database queries | The finding stays active. |
-| The file's bytes changed since detection | The finding is never cleared, because a partial clean and an evasion edit look alike. |
+| The file is byte for byte the official WordPress core or wordpress.org plugin file | A finding about its content clears. Findings about its permissions or location do not. |
+| The file's bytes changed since detection in any other way | The finding is never cleared, because a partial clean and an evasion edit look alike. |
 | The replacement can be proven inert: an empty file or a comment-only stub | The finding drops to Warning instead of clearing. The original severity comes back if the file stops being inert. |
 
 ## Email Security

@@ -22,6 +22,8 @@ type Cache struct {
 	// Retain admission times after completion so fast responses and repeated
 	// misses cannot turn tenant-written release names into unlimited fetches.
 	coreFetchAfter map[string]time.Time
+	// scanFetchAfter is the same record for plugin downloads scans started.
+	scanFetchAfter map[string]time.Time
 
 	// pluginNotFoundUntil records slug+version pairs that wordpress.org
 	// returned 404 for, paired with the absolute time at which the
@@ -52,6 +54,7 @@ func NewCache(statePath string) *Cache {
 		roots:               make(map[string]rootEntry),
 		fetching:            make(map[string]bool),
 		coreFetchAfter:      make(map[string]time.Time),
+		scanFetchAfter:      make(map[string]time.Time),
 		pluginNotFoundUntil: make(map[string]time.Time),
 	}
 	c.loadFromDisk()
@@ -163,6 +166,8 @@ const (
 	coreFetchMaxPending = 8
 	coreFetchHistoryMax = 64
 	coreFetchCooldown   = time.Hour
+	// Lower than for core: each of these downloads holds a whole ZIP in memory.
+	scanFetchMaxPending = 4
 )
 
 func (c *Cache) startBackgroundFetch(version, locale string) {
@@ -175,25 +180,33 @@ func (c *Cache) startBackgroundFetch(version, locale string) {
 		c.mu.Unlock()
 		return
 	}
-	now := time.Now()
-	pending := 0
-	for oldKey, until := range c.coreFetchAfter {
-		// Only core admissions consume this budget. Plugin requests retain
-		// their in-flight flags for deduplication, without limiting core.
-		if c.fetching[oldKey] {
-			pending++
-		} else if !now.Before(until) {
-			delete(c.coreFetchAfter, oldKey)
-		}
-	}
-	if pending >= coreFetchMaxPending || now.Before(c.coreFetchAfter[key]) || len(c.coreFetchAfter) >= coreFetchHistoryMax {
+	if !c.admitFetch(c.coreFetchAfter, key, coreFetchMaxPending) {
 		c.mu.Unlock()
 		return
 	}
-	c.coreFetchAfter[key] = now.Add(coreFetchCooldown)
 	c.fetching[key] = true
 	c.mu.Unlock()
 	go c.fetchWithRetry(version, locale, 0)
+}
+
+// admitFetch charges a download of key to history and reports whether its
+// budget allows it. Only downloads in history count: others keep their
+// in-flight flags for deduplication. The caller holds c.mu.
+func (c *Cache) admitFetch(history map[string]time.Time, key string, maxPending int) bool {
+	now := time.Now()
+	pending := 0
+	for oldKey, until := range history {
+		if c.fetching[oldKey] {
+			pending++
+		} else if !now.Before(until) {
+			delete(history, oldKey)
+		}
+	}
+	if pending >= maxPending || now.Before(history[key]) || len(history) >= coreFetchHistoryMax {
+		return false
+	}
+	history[key] = now.Add(coreFetchCooldown)
+	return true
 }
 
 func (c *Cache) fetchWithRetry(version, locale string, attempt int) {
