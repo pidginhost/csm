@@ -83,7 +83,7 @@ func (s SiteTarget) FixDisableWPCron(path string, allowedRoots []string, opts WP
 	pin, err := s.pinRoot(path, outside)
 	pin.close()
 	if errors.Is(err, errOutsideFixRoots) {
-		return RemediationResult{Error: err.Error()}
+		return fixError(err)
 	}
 	return RemediationResult{Refused: true, Error: fmt.Sprintf("CSM does not add cron jobs to this site because it cannot verify all the code the job would run as the site owner. Nothing was changed. To do it by hand, set DISABLE_WP_CRON to true in %s and add a cron job for wp-cron.php as the account that should run the site.", EscapeSiteText(path))}
 }
@@ -105,7 +105,7 @@ func FixDisableWPCronInRoots(path string, allowedRoots []string, opts WPCronFixO
 
 	lockPath, err := sanitizeFixPath(path, allowedRoots)
 	if err != nil {
-		return RemediationResult{Error: err.Error()}
+		return fixError(err)
 	}
 	lock := wpCronConfigLock(lockPath)
 	lock.Lock()
@@ -113,7 +113,7 @@ func FixDisableWPCronInRoots(path string, allowedRoots []string, opts WPCronFixO
 
 	resolved, info, err := resolveExistingFixPath(lockPath, allowedRoots)
 	if err != nil {
-		return RemediationResult{Error: err.Error()}
+		return fixError(err)
 	}
 	if info.IsDir() {
 		return RemediationResult{Error: "refusing to edit a directory"}

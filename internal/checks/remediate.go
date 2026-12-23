@@ -197,6 +197,11 @@ func (s SiteTarget) ApplyFix(ctx context.Context, checkType, message, details st
 	}
 }
 
+// fixError reports a fix that stopped with err, which may be a refusal.
+func fixError(err error) RemediationResult {
+	return RemediationResult{Refused: errors.Is(err, errFileResponseRefused), Error: err.Error()}
+}
+
 // fixPermissions sets file permissions to 0644. checkType selects which write
 // bit is the dangerous one: world-writable (0002) for world_writable_php,
 // group-writable (0020) for group_writable_php.
@@ -215,7 +220,7 @@ func (s SiteTarget) fixPermissions(path, checkType string) (RemediationResult, o
 
 	path, info, pin, err := s.resolve(path, effectiveFixRoots(fixPermissionsAllowedRoots))
 	if err != nil {
-		return RemediationResult{Error: err.Error()}, 0
+		return fixError(err), 0
 	}
 	defer pin.close()
 	target, err := pin.open(path, info)
@@ -252,7 +257,7 @@ func (s SiteTarget) fixPermissions(path, checkType string) (RemediationResult, o
 	// webserver needs to serve static content as the file owner.
 	if err := chmodFunc(target.File, 0644); err != nil {
 		if errors.Is(err, syscall.EROFS) {
-			return RemediationResult{Error: fmt.Sprintf(
+			return RemediationResult{Refused: true, Error: fmt.Sprintf(
 				"cannot fix %s: the file is on a read-only mount (e.g. a backup snapshot or bind mount), not the live site. Dismiss or suppress this finding instead.",
 				path)}, 0
 		}
@@ -277,7 +282,7 @@ func (s SiteTarget) fixQuarantine(path string) RemediationResult {
 
 	path, info, pin, err := s.resolve(path, effectiveFixRoots(fixQuarantineAllowedRoots, quarantineExtraRoots...))
 	if err != nil {
-		return RemediationResult{Error: err.Error()}
+		return fixError(err)
 	}
 	defer pin.close()
 	if pin.readOnly(path) {
@@ -305,7 +310,7 @@ func quarantineVerifiedTarget(path string, info os.FileInfo, pin *sitePin) Remed
 		var completed bool
 		quarantineWarning, completed = completedQuarantineWarning(err)
 		if !completed {
-			return RemediationResult{Error: err.Error()}
+			return fixError(err)
 		}
 		if quarantineKeepsFindingOpen(err) {
 			return RemediationResult{Action: fmt.Sprintf("quarantined %s -> %s", path, qPath), Error: err.Error()}
@@ -330,7 +335,7 @@ func (s SiteTarget) fixKillAndQuarantine(ctx context.Context, path, details stri
 	}
 	resolvedPath, target, pin, err := s.resolve(path, effectiveFixRoots(fixQuarantineAllowedRoots, quarantineExtraRoots...))
 	if err != nil {
-		return RemediationResult{Error: err.Error()}
+		return fixError(err)
 	}
 	defer pin.close()
 	if pin.readOnly(path) {
@@ -364,6 +369,8 @@ func (s SiteTarget) fixKillAndQuarantine(ctx context.Context, path, details stri
 	// Quarantine the same object used for the process decision. If the path was
 	// replaced after validation, the pinned-identity quarantine refuses it.
 	result := quarantineVerifiedTarget(path, target, pin)
+	// A refusal promises that nothing happened.
+	result.Refused = result.Refused && signalErr == nil && !killed
 	if signalErr != nil {
 		result.Success = false
 		if result.Error != "" {
@@ -401,7 +408,7 @@ func (s SiteTarget) fixHtaccess(path string) (result RemediationResult) {
 	}
 	path, info, pin, err := s.resolve(path, effectiveFixRoots(fixHtaccessAllowedRoots))
 	if err != nil {
-		return RemediationResult{Error: err.Error()}
+		return fixError(err)
 	}
 	defer pin.close()
 	// Same pinned-inode read and atomic replace as CleanHtaccessFile: the
@@ -447,7 +454,7 @@ func (s SiteTarget) fixHtaccess(path string) (result RemediationResult) {
 		target.original = data
 	}
 	if err := audit.replace(target, cleaned, backupPath); err != nil {
-		return RemediationResult{Error: fmt.Sprintf("write failed; backup retained at %s: %v", backupPath, err)}
+		return RemediationResult{Refused: errors.Is(err, errFileResponseRefused), Error: fmt.Sprintf("write failed; backup retained at %s: %v", backupPath, err)}
 	}
 	return RemediationResult{
 		Success:     true,

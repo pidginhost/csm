@@ -173,8 +173,8 @@ func TestWPCronFixIsRefusedInFoundSites(t *testing.T) {
 			mock.run = func(name string, args ...string) ([]byte, error) { commands++; return install(name, args...) }
 			withMockCmd(t, mock)
 			res := tc.target.FixDisableWPCron(path, fixPerfAllowedRoots, opts)
-			if res.Success || !strings.Contains(res.Error, tc.want) {
-				t.Errorf("result %+v, want %q", res, tc.want)
+			if res.Success || !res.Refused || !strings.Contains(res.Error, tc.want) {
+				t.Errorf("result %+v, want a refusal with %q", res, tc.want)
 			}
 			if refused := strings.HasPrefix(tc.want, "cannot"); refused {
 				for _, want := range []string{"Nothing was changed", "DISABLE_WP_CRON", path, "wp-cron.php"} {

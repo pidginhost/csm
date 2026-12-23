@@ -2,7 +2,6 @@ package checks
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -39,7 +38,7 @@ func (s SiteTarget) FixErrorLogBloat(path string, allowedRoots []string) Remedia
 
 	resolved, info, pin, err := s.resolve(path, allowedRoots)
 	if err != nil {
-		return RemediationResult{Error: err.Error()}
+		return fixError(err)
 	}
 	defer pin.close()
 	if info.IsDir() {
@@ -54,7 +53,7 @@ func (s SiteTarget) FixErrorLogBloat(path string, allowedRoots []string) Remedia
 	}
 	oldSize := info.Size()
 	if err := pin.truncate(resolved, info); err != nil {
-		return RemediationResult{Refused: pin != nil && errors.Is(err, errFileResponseRefused), Error: fmt.Sprintf("truncate failed: %v", err)}
+		return fixError(fmt.Errorf("truncate failed: %w", err))
 	}
 
 	return RemediationResult{
@@ -91,7 +90,7 @@ func (s SiteTarget) FixDisplayErrorsOn(path string, allowedRoots []string) Remed
 
 	resolved, info, pin, err := s.resolve(path, allowedRoots)
 	if err != nil {
-		return RemediationResult{Error: err.Error()}
+		return fixError(err)
 	}
 	defer pin.close()
 	if info.IsDir() {
@@ -116,7 +115,7 @@ func (s SiteTarget) FixDisplayErrorsOn(path string, allowedRoots []string) Remed
 
 	target, err := pin.open(resolved, info)
 	if err != nil {
-		return RemediationResult{Error: fmt.Sprintf("read failed: %v", err)}
+		return fixError(fmt.Errorf("read failed: %w", err))
 	}
 	defer target.Close()
 	data, err := readOwnedFile(target.File)
@@ -142,7 +141,7 @@ func (s SiteTarget) FixDisplayErrorsOn(path string, allowedRoots []string) Remed
 		target.original = data
 	}
 	if err := writeCleanedFileAtomic(target, rewritten); err != nil {
-		return RemediationResult{Error: err.Error()}
+		return fixError(err)
 	}
 
 	return RemediationResult{

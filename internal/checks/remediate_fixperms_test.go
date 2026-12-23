@@ -204,8 +204,8 @@ func TestFixPermissionsReadOnlyMountFriendlyError(t *testing.T) {
 	})
 
 	res := ApplyFix(context.Background(), "world_writable_php", "", "", target)
-	if res.Success {
-		t.Fatal("expected failure when the file is on a read-only mount")
+	if res.Success || !res.Refused {
+		t.Fatalf("expected a refusal when the file is on a read-only mount, got %+v", res)
 	}
 	low := strings.ToLower(res.Error)
 	if !strings.Contains(low, "read-only mount") {
