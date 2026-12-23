@@ -484,12 +484,12 @@ func checkFileIndexAnalyzeNewFiles(ctx context.Context, cfg *config.Config, newF
 				details = fmt.Sprintf("Size: %d, Mtime: %s", info.Size(), info.ModTime().Format("2006-01-02 15:04:05"))
 			}
 			f := alert.Finding{
-				Severity:             severity,
-				Check:                check,
-				Message:              message,
-				Details:              details,
-				FilePath:             path,
-				FileResponseIdentity: accountFileIdentity(ctx, info),
+				Severity:         severity,
+				Check:            check,
+				Message:          message,
+				Details:          details,
+				FilePath:         path,
+				ScanFileIdentity: accountFileIdentity(ctx, path, info),
 			}
 			if IsContentReverifiable(f.Check) {
 				f.ContentSHA256 = contentSHA256

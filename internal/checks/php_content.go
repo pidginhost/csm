@@ -2373,7 +2373,7 @@ func (s *phpContentScan) scanFile(ctx context.Context, fullPath string, overlay 
 	}
 	if result.severity >= 0 {
 		finding := phpContentFinding(fullPath, result, info, openFileContentSHA256(f))
-		finding.FileResponseIdentity = accountFileIdentity(ctx, opened)
+		finding.ScanFileIdentity = accountFileIdentity(ctx, fullPath, opened)
 		*findings = append(*findings, finding)
 		return
 	}

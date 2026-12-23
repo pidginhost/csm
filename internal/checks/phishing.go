@@ -347,10 +347,10 @@ func scanForPhishing(ctx context.Context, dir string, maxDepth int, user string,
 				result := analyzeHTMLForPhishing(ctx, fullPath)
 				if result != nil {
 					*findings = append(*findings, alert.Finding{
-						Severity:             alert.Critical,
-						Check:                "phishing_page",
-						FileResponseIdentity: accountFileIdentity(ctx, info),
-						Message:              fmt.Sprintf("Phishing page detected (%s impersonation): %s", result.brand, fullPath),
+						Severity:         alert.Critical,
+						Check:            "phishing_page",
+						ScanFileIdentity: accountFileIdentity(ctx, fullPath, info),
+						Message:          fmt.Sprintf("Phishing page detected (%s impersonation): %s", result.brand, fullPath),
 						Details: fmt.Sprintf("Account: %s\nBrand: %s\nScore: %d/10\nIndicators:\n- %s\nSize: %d bytes",
 							user, result.brand, result.score, strings.Join(result.indicators, "\n- "), size),
 						FilePath: fullPath,

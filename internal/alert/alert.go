@@ -129,6 +129,9 @@ type Finding struct {
 	// ScanQuarantineRefusal is local to the account scan. Its report can
 	// include another owner's site or one that moved and came back.
 	ScanQuarantineRefusal string `json:"-"`
+	// ScanFileIdentity is the file and content an account scan judged, without
+	// times. Quarantine outside the fix roots compares it.
+	ScanFileIdentity string `json:"-"`
 	// AutoIPResponseEvaluated records that challenge routing and IP blocking
 	// already considered the finding in this process, so a later pass over
 	// the same finding neither acts again nor reaches admission twice.

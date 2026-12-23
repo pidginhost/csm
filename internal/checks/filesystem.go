@@ -400,12 +400,12 @@ func scanForWebshells(ctx context.Context, dir string, maxDepth int, names map[s
 				details = fmt.Sprintf("Size: %d, Mtime: %s", info.Size(), info.ModTime())
 			}
 			*findings = append(*findings, alert.Finding{
-				Severity:             alert.Critical,
-				Check:                "webshell",
-				Message:              fmt.Sprintf("Known webshell found: %s", fullPath),
-				FileResponseIdentity: accountFileIdentity(ctx, info),
-				Details:              details,
-				FilePath:             fullPath,
+				Severity:         alert.Critical,
+				Check:            "webshell",
+				Message:          fmt.Sprintf("Known webshell found: %s", fullPath),
+				ScanFileIdentity: accountFileIdentity(ctx, fullPath, info),
+				Details:          details,
+				FilePath:         fullPath,
 			})
 		}
 
@@ -417,11 +417,11 @@ func scanForWebshells(ctx context.Context, dir string, maxDepth int, names map[s
 				markPathReadError(ctx, "webshells", fullPath, err)
 			}
 			*findings = append(*findings, alert.Finding{
-				Severity:             alert.Critical,
-				Check:                "webshell",
-				Message:              fmt.Sprintf("Suspicious CGI file: %s", fullPath),
-				FileResponseIdentity: accountFileIdentity(ctx, info),
-				FilePath:             fullPath,
+				Severity:         alert.Critical,
+				Check:            "webshell",
+				Message:          fmt.Sprintf("Suspicious CGI file: %s", fullPath),
+				ScanFileIdentity: accountFileIdentity(ctx, fullPath, info),
+				FilePath:         fullPath,
 			})
 		}
 

@@ -67,8 +67,18 @@ func (s SiteTarget) QuarantineFindingFile(f alert.Finding) (RemediationResult, b
 		return RemediationResult{Error: err.Error()}, true
 	}
 	// Only a file outside the fix roots has a site here.
-	if site != nil && f.FileResponseIdentity != "" && fileResponseIdentity(info) != f.FileResponseIdentity {
-		return RemediationResult{Refused: true, Error: "The file changed after detection. Check the file, then scan again"}, true
+	if site != nil && f.ScanFileIdentity != "" {
+		file, err := openTenantRegularFile(f.FilePath)
+		if err != nil {
+			return RemediationResult{Error: fmt.Sprintf("cannot read file: %v", err)}, true
+		}
+		identity, now := scanFileIdentity(file)
+		_ = file.Close()
+		if identity != f.ScanFileIdentity {
+			return RemediationResult{Refused: true, Error: "The file changed after detection. Check the file, then scan again"}, true
+		}
+		// The move below compares times. Only a change from here on is a race.
+		info = now
 	}
 	// Both the clean and the move copy the file first.
 	if fileResponseReadOnly(f.FilePath) {

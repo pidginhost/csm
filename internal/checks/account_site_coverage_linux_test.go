@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
@@ -471,25 +472,6 @@ func TestAccountSiteNamesUnreadableLinkTarget(t *testing.T) {
 	}
 }
 
-func TestAccountSiteQuarantineRechecksFile(t *testing.T) {
-	h := newAccountSiteHost(t)
-	h.drop(t, "var/www/c")
-	rows := RunAccountScan(h.cfg, nil, "bob")
-	i := slices.IndexFunc(rows, func(f alert.Finding) bool { return f.Check == "webshell" })
-	if i < 0 {
-		t.Fatal("missing webshell")
-	}
-	f := rows[i]
-	if err := os.Rename(f.FilePath, f.FilePath+".old"); err != nil {
-		t.Fatal(err)
-	}
-	h.put(t, "var/www/c/c99.php", "replacement")
-	result, eligible := h.operator(f.Site).QuarantineFindingFile(f)
-	if data, err := os.ReadFile(f.FilePath); err != nil || string(data) != "replacement" || !eligible || !result.Refused || result.Success {
-		t.Errorf("replacement: %v, %+v", err, result)
-	}
-}
-
 func TestAccountSiteConditionalScanLeavesPluginAlone(t *testing.T) {
 	h := conditionalSiteHost(t, "srv/shop")
 	body := wholeFileShell + "// https://pastebin.com/raw/abc\n?>\n<p>site</p>\n"
@@ -505,27 +487,6 @@ func TestAccountSiteConditionalScanLeavesPluginAlone(t *testing.T) {
 	result, eligible := QuarantineFindingFile(f)
 	if data, err := os.ReadFile(path); err != nil || string(data) != body || !eligible || !result.Refused {
 		t.Errorf("plugin in conditional site: %v, %+v", err, result)
-	}
-}
-
-func TestAccountSiteQuarantineRechecksCompanion(t *testing.T) {
-	h := newAccountSiteHost(t)
-	h.drop(t, "var/www/c")
-	const body = "<?php\n@eval(base64_decode($_POST['x'])); system($_GET['c']); // dormant malware\n"
-	path := h.put(t, "var/www/c/neighbor.php", body)
-	rows := RunAccountScan(h.cfg, nil, "bob")
-	i := slices.IndexFunc(rows, func(f alert.Finding) bool { return f.FilePath == path && eligibleFullScanChecks[f.Check] })
-	if i < 0 {
-		t.Fatalf("missing companion: %q", h.rows(rows))
-	}
-	f := rows[i]
-	if err := os.Rename(path, path+".old"); err != nil {
-		t.Fatal(err)
-	}
-	h.put(t, "var/www/c/neighbor.php", body)
-	result, eligible := h.operator(f.Site).QuarantineFindingFile(f)
-	if data, err := os.ReadFile(path); err != nil || string(data) != body || !eligible || !result.Refused {
-		t.Errorf("companion: %v, %+v", err, result)
 	}
 }
 
@@ -598,24 +559,147 @@ func TestAccountSiteQuarantineLeavesDirectoryReplacement(t *testing.T) {
 	}
 }
 
-func TestAccountSiteQuarantineRechecksIndexedFile(t *testing.T) {
-	h := newAccountSiteHost(t)
-	const site = "home/bob/public_html"
-	h.own(uidBob, site)
-	h.declare(t, site)
-	h.drop(t, site+"/wp-content/uploads")
-	rows := h.scan(context.Background(), "bob")
-	i := slices.IndexFunc(rows, func(f alert.Finding) bool { return f.Check == "new_webshell_file" })
-	if i < 0 {
-		t.Fatalf("missing file index finding: %q", h.rows(rows))
+// touchOnceOS touches path after its first Lstat.
+type touchOnceOS struct {
+	OS
+	path string
+	done *bool
+}
+
+func (o touchOnceOS) Lstat(name string) (os.FileInfo, error) {
+	info, err := o.OS.Lstat(name)
+	if name == o.path && !*o.done {
+		*o.done = true
+		_ = os.Chtimes(name, time.Now(), time.Now().Add(time.Hour))
 	}
-	f := rows[i]
-	if err := os.Rename(f.FilePath, f.FilePath+".old"); err != nil {
+	return info, err
+}
+
+// recheck scans a new host for every step, changes the file and quarantines
+// it. Outside the fix roots only another file or other content is refused.
+func recheck(t *testing.T, path, body string, arrange func(t *testing.T) (*accountSiteHost, []alert.Finding)) {
+	const changed = "The file changed after detection. Check the file, then scan again"
+	for _, step := range []struct {
+		name, want string
+		change     func(t *testing.T, path string)
+	}{
+		{"unchanged", "", func(*testing.T, string) {}},
+		{"touched", "", func(t *testing.T, path string) {
+			if err := os.Chtimes(path, time.Now(), time.Now().Add(time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"touched during the check", "", func(t *testing.T, path string) {
+			prev := osFS
+			t.Cleanup(func() { osFS = prev })
+			osFS = touchOnceOS{OS: prev, path: path, done: new(bool)}
+		}},
+		{"another file with the same content", changed, func(t *testing.T, path string) {
+			if err := os.WriteFile(path+".new", []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(path+".new", path); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"other content of the same size and time", changed, func(t *testing.T, path string) {
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(body[:len(body)-1]+"X"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			h, rows := arrange(t)
+			f := h.siteFinding(t, rows, path)
+			step.change(t, h.p(path))
+			h.wantMoved(t, f, step.want)
+		})
+	}
+}
+
+const criticalPHP = "<?php\n@eval(base64_decode($_POST['x'])); system($_GET['c']); // dormant malware\n"
+
+func TestAccountSiteQuarantineRechecksFile(t *testing.T) {
+	page := officePhishHTML + strings.Repeat(" ", 3500)
+	for path, body := range map[string]string{
+		"var/www/c/c99.php":                       "dormant malware",
+		"var/www/c/run.cgix":                      "dormant malware",
+		"var/www/c/login.html":                    page,
+		"var/www/c/wp-content/languages/load.php": criticalPHP,
+	} {
+		t.Run(filepath.Base(path), func(t *testing.T) {
+			recheck(t, path, body, func(t *testing.T) (*accountSiteHost, []alert.Finding) {
+				h := newAccountSiteHost(t)
+				h.put(t, path, body)
+				return h, RunAccountScan(h.cfg, nil, "bob")
+			})
+		})
+	}
+}
+
+func TestAccountSiteQuarantineRechecksCompanion(t *testing.T) {
+	recheck(t, "var/www/c/neighbor.php", criticalPHP, func(t *testing.T) (*accountSiteHost, []alert.Finding) {
+		h := newAccountSiteHost(t)
+		h.drop(t, "var/www/c")
+		h.put(t, "var/www/c/neighbor.php", criticalPHP)
+		return h, RunAccountScan(h.cfg, nil, "bob")
+	})
+}
+
+func TestAccountSiteQuarantineRechecksIndexedFile(t *testing.T) {
+	const site = "home/bob/public_html"
+	recheck(t, site+uploadsDir+"/c99.php", "dormant malware", func(t *testing.T) (*accountSiteHost, []alert.Finding) {
+		h := newAccountSiteHost(t)
+		h.own(uidBob, site)
+		h.declare(t, site)
+		h.drop(t, site+uploadsDir)
+		rows := slices.DeleteFunc(h.scan(context.Background(), "bob"), func(f alert.Finding) bool { return f.Check != "new_webshell_file" })
+		return h, rows
+	})
+}
+
+// The scan that stays in the homes leaves the check of a file to the callers
+// it always had.
+func TestHomesOnlyScanSetsNoFileIdentity(t *testing.T) {
+	h := newAccountSiteHost(t)
+	h.drop(t, "home/bob/public_html")
+	for _, homesOnly := range []bool{false, true} {
+		opts := DefaultAccountScanOptions(h.cfg)
+		opts.HomesOnly = homesOnly
+		f := h.siteFinding(t, RunAccountScanWithOptions(WithSiteRoots(context.Background(), h.cfg), h.cfg, nil, "bob", opts), "home/bob/public_html/c99.php")
+		if (f.ScanFileIdentity == "") != homesOnly || f.FileResponseIdentity != "" {
+			t.Errorf("homes only %t: identities %q, %q", homesOnly, f.ScanFileIdentity, f.FileResponseIdentity)
+		}
+	}
+}
+
+// A file that took the place of the detected one, or grew, has no identity.
+func TestScanIdentityNeedsTheDetectedFile(t *testing.T) {
+	h := newAccountSiteHost(t)
+	path := h.put(t, "var/www/c/c99.php", "dormant malware")
+	ctx := WithSiteRoots(ContextWithScanOptions(context.Background(), DefaultAccountScanOptions(h.cfg)), h.cfg)
+	info, err := os.Stat(path)
+	if err != nil {
 		t.Fatal(err)
 	}
-	h.put(t, site+"/wp-content/uploads/c99.php", "replacement")
-	result, eligible := h.operator(f.Site).QuarantineFindingFile(f)
-	if data, err := os.ReadFile(f.FilePath); err != nil || string(data) != "replacement" || !eligible || !result.Refused {
-		t.Errorf("replacement: %v, %+v", err, result)
+	if accountFileIdentity(ctx, path, info) == "" {
+		t.Fatal("control: no identity")
+	}
+	if err := os.WriteFile(path, []byte("dormant malware, more"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := accountFileIdentity(ctx, path, info); got != "" {
+		t.Errorf("identity of a changed file: %q", got)
+	}
+	other := h.put(t, "var/www/c/other", "dormant malware")
+	if got := accountFileIdentity(ctx, other, info); got != "" {
+		t.Errorf("identity of another file: %q", got)
 	}
 }

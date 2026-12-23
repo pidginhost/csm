@@ -567,7 +567,7 @@ func scanCompanionFile(ctx context.Context, cfg *config.Config, dir *tenantDirec
 	if contenttype.IsPHPSourceName(strings.ToLower(name)) && !runnerDisabled(cfg, "php_content") {
 		if result := analyzePHPContentReaderAt(path, bytes.NewReader(data), int64(len(data))); result.severity >= 0 {
 			finding := phpContentFinding(path, result, info, contentSHA256)
-			finding.FileResponseIdentity = accountFileIdentity(ctx, info)
+			finding.ScanFileIdentity = accountFileIdentity(ctx, path, info)
 			findings = append(findings, finding)
 		}
 	}

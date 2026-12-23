@@ -2,7 +2,9 @@ package checks
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -128,13 +130,41 @@ func readAccountPHPDir(ctx context.Context, path string) ([]os.DirEntry, error) 
 }
 
 // The scan report may wait in a queue before quarantine. Bind eligible
-// findings to the file version the detector saw.
-func accountFileIdentity(ctx context.Context, info os.FileInfo) string {
+// findings to the file the detector saw.
+func accountFileIdentity(ctx context.Context, path string, info os.FileInfo) string {
 	opts, accountScan := ScanOptionsFromContext(ctx)
 	if info == nil || !accountScan || opts.HomesOnly || ctx.Value(siteRootsRunKey{}) == nil {
 		return ""
 	}
-	return fileResponseIdentity(info)
+	f, err := openAccountContent(ctx, path)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = f.Close() }()
+	identity, opened := scanFileIdentity(f)
+	if opened == nil || !sameFileIdentity(info, opened) || info.Size() != opened.Size() {
+		return ""
+	}
+	return identity
+}
+
+// scanFileIdentity names an open file and its content, but not its times: an
+// owner who keeps touching a file must not keep it out of quarantine. It reads
+// a large file only up to the limit.
+func scanFileIdentity(f *os.File) (string, os.FileInfo) {
+	h := sha256.New()
+	if _, err := io.Copy(h, io.NewSectionReader(f, 0, contentFingerprintMaxBytes)); err != nil {
+		return "", nil
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return "", nil
+	}
+	id, ok := selfWriteIdentityFromFileInfo(info)
+	if !ok {
+		return "", nil
+	}
+	return fmt.Sprintf("%d:%d:%d:%x", id.Device, id.Inode, info.Size(), h.Sum(nil)), info
 }
 
 // nestedSite reports whether the walk of a site has reached another site. That
@@ -286,7 +316,7 @@ func (s *accountSites) bind(rows []alert.Finding) {
 			f.ScanQuarantineRefusal = siteOwnerUnknown
 		case root.Account != s.account:
 			f.ScanQuarantineRefusal = "The scanned account does not own this site. Check the file manually"
-		case f.FileResponseIdentity == "":
+		case f.ScanFileIdentity == "":
 			// A directory finding cannot authorize a later file at that name.
 			f.ScanQuarantineRefusal = "The scan could not identify a regular file here. Check the path, then scan again"
 		}
