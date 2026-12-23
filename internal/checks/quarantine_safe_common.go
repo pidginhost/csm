@@ -111,22 +111,25 @@ func sameFileAndSize(a, b os.FileInfo) bool {
 }
 
 // readJudgedContent reads a file once, so the bytes that are judged are the
-// ones the identity names. Both are empty for a file that is too large or
-// cannot be read whole.
-func readJudgedContent(path string, info os.FileInfo) ([]byte, string) {
+// ones the identity names. Both are empty for a file that is too large. An
+// automatic response calls it only after its admission.
+func readJudgedContent(path string, info os.FileInfo) ([]byte, string, error) {
 	if !info.Mode().IsRegular() || !CanFingerprintContent(info.Size()) {
-		return nil, ""
+		return nil, "", nil
 	}
 	target, err := openFixTarget(path, info)
 	if err != nil {
-		return nil, ""
+		return nil, "", fileResponseSourceError(err)
 	}
 	defer target.Close()
 	data, err := io.ReadAll(io.LimitReader(target.File, info.Size()+1))
-	if err != nil || int64(len(data)) != info.Size() {
-		return nil, ""
+	if err != nil {
+		return nil, "", err
 	}
-	return data, contentIdentity(info, hashBytes(data))
+	if int64(len(data)) != info.Size() {
+		return nil, "", refuseFileResponse(fmt.Errorf("%s", changedSinceScan))
+	}
+	return data, contentIdentity(info, hashBytes(data)), nil
 }
 
 // scannedEventIdentity names the content behind a detector's descriptor. data

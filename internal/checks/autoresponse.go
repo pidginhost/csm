@@ -247,17 +247,22 @@ func AutoQuarantineFiles(cfg *config.Config, findings []alert.Finding) []alert.F
 		if err != nil || info.Mode()&os.ModeSymlink != 0 {
 			continue
 		}
-		content, scanned := readJudgedContent(path, info)
-		if realtime && !realtimeMatchAt(f, path, content, info) {
+		if realtime && !realtimeMatchAt(f, path, nil, info) {
 			continue
 		}
-		if f.FileResponseIdentity != "" && f.FileResponseIdentity != fileResponseIdentity(info) {
-			now, critical := scheduledPHPFinding(path)
-			if !critical || scanned != "" && scanned != contentIdentity(info, now.ContentSHA256) {
-				continue
+		scanned := ""
+		if f.FileResponseIdentity != "" {
+			digest := f.ContentSHA256
+			if f.FileResponseIdentity != fileResponseIdentity(info) {
+				now, critical := scheduledPHPFinding(path)
+				if !critical {
+					continue
+				}
+				digest = now.ContentSHA256
 			}
+			scanned = contentIdentity(info, digest)
 		}
-		if cleanedSinceScan(f, path, info, content) {
+		if cleanedSinceScan(f, path, info, nil) {
 			continue
 		}
 		clean := !realtime && ShouldCleanInsteadOfQuarantine(path)
@@ -270,6 +275,7 @@ func AutoQuarantineFiles(cfg *config.Config, findings []alert.Finding) []alert.F
 			if info == nil {
 				continue
 			}
+			scanned = contentIdentity(info, removed.SHA256)
 			clean = removed.Action == "clean"
 			if clean && filepath.Base(path) == ".htaccess" {
 				seen[key] = true
@@ -282,11 +288,19 @@ func AutoQuarantineFiles(cfg *config.Config, findings []alert.Finding) []alert.F
 		seen[key] = true
 		paused := runAutoFileResponse(cfg, path, info, func() error {
 			if restored {
-				latest, ok := RemovedFileAt(path)
-				current, statErr := osFS.Lstat(path)
-				if !ok || latest != removed || statErr != nil || !sameFileAndSize(info, current) {
-					return refuseFileResponse(errors.New("restored file evidence changed before response"))
+				if err := requireRemoval(removed); err != nil {
+					return refuseFileResponse(err)
 				}
+			} else {
+				content, now, err := readJudgedContent(path, info)
+				// The cleaner opens the file itself and reports the error.
+				if err != nil && !clean {
+					return err
+				}
+				if content != nil && (scanned != "" && now != scanned || realtime && !realtimeMatchAt(f, path, content, info) || cleanedSinceScan(f, path, info, content)) {
+					return refuseFileResponse(errors.New("the file no longer has the detected content"))
+				}
+				scanned = now
 			}
 			// Cleaning is one response attempt. A failed cleaner leaves the file
 			// and any backup for review; it must not escalate to removing the file.
@@ -786,11 +800,13 @@ func InlineQuarantineGatedIdentified(cfg *config.Config, f *alert.Finding, path 
 	if f == nil || cfg == nil || !cfg.AutoResponse.Enabled || !cfg.AutoResponse.QuarantineFiles || cfg.ObserveMode() {
 		return "", false, nil
 	}
-	info, content, ok := inlineQuarantineInfo(*f, path, data, scanned)
+	info, ok := inlineQuarantineInfo(*f, path, data, scanned)
 	if !ok {
 		return "", false, nil
 	}
-	return inlineQuarantineGatedWithInfoFD(cfg, f, path, info, -1, nil, content)
+	return inlineQuarantineGatedWithInfoFD(cfg, f, path, info, -1, nil, func() (string, error) {
+		return signatureContent(path, info, data, scanned)
+	})
 }
 
 // InlineQuarantineConfirmedPHPGatedIdentified applies automatic quarantine to
@@ -816,27 +832,27 @@ func InlineQuarantineConfirmedPHPGatedIdentifiedFD(cfg *config.Config, f *alert.
 	if err != nil || info.Mode()&os.ModeSymlink != 0 {
 		return "", false, nil
 	}
-	content := scannedEventIdentity(sourceFD, data, scanned)
-	if !stillScanned(info, scanned, content) {
+	if !sameFileAndSize(info, scanned) || !CanFingerprintContent(info.Size()) && !SameFileVersion(info, scanned) {
 		return "", false, nil
 	}
-	return inlineQuarantineGatedWithInfoFD(cfg, f, path, info, sourceFD, data, content)
+	return inlineQuarantineGatedWithInfoFD(cfg, f, path, info, sourceFD, data, func() (string, error) {
+		content := scannedEventIdentity(sourceFD, data, scanned)
+		if content == "" && !SameFileVersion(info, scanned) {
+			return "", refuseFileResponse(errors.New("the file no longer has the detected content"))
+		}
+		return content, nil
+	})
 }
 
-// stillScanned reports whether info is the scanned file. The move compares
-// the content; without its identity the version must be the scanned one.
-func stillScanned(info, scanned os.FileInfo, content string) bool {
-	if content == "" {
-		return SameFileVersion(info, scanned)
-	}
-	return sameFileAndSize(info, scanned)
-}
-
-func inlineQuarantineGatedWithInfoFD(cfg *config.Config, f *alert.Finding, path string, info os.FileInfo, sourceFD int, scannedHead []byte, content string) (string, bool, *alert.Finding) {
+// readContent runs after the admission and returns the content identity.
+func inlineQuarantineGatedWithInfoFD(cfg *config.Config, f *alert.Finding, path string, info os.FileInfo, sourceFD int, scannedHead []byte, readContent func() (string, error)) (string, bool, *alert.Finding) {
 	var qPath string
 	f.AutoFileResponseEvaluated = true
 	paused := runAutoFileResponse(cfg, path, info, func() error {
-		var err error
+		content, err := readContent()
+		if err != nil {
+			return err
+		}
 		qPath, err = quarantineInlineTargetFD(*f, path, info, sourceFD, scannedHead, content)
 		return err
 	})
@@ -861,37 +877,48 @@ func InlineQuarantine(f alert.Finding, path string, data []byte) (string, bool) 
 // malware. A nil identity keeps the older path-based behaviour for callers that
 // began from a path in the first place, such as the batch dispatcher.
 func InlineQuarantineIdentified(f alert.Finding, path string, data []byte, scanned os.FileInfo) (string, bool) {
-	info, content, ok := inlineQuarantineInfo(f, path, data, scanned)
+	info, ok := inlineQuarantineInfo(f, path, data, scanned)
 	if !ok {
 		return "", false
 	}
-	qPath, err := quarantineInlineTargetFD(f, path, info, -1, nil, content)
+	content, err := signatureContent(path, info, data, scanned)
+	qPath := ""
+	if err == nil {
+		qPath, err = quarantineInlineTargetFD(f, path, info, -1, nil, content)
+	}
 	if err != nil {
 		csmlog.Warn("inline quarantine refused", "path", path, "err", err)
 	}
 	return qPath, err == nil
 }
 
-func inlineQuarantineInfo(f alert.Finding, path string, data []byte, scanned os.FileInfo) (info os.FileInfo, content string, ok bool) {
+func inlineQuarantineInfo(f alert.Finding, path string, data []byte, scanned os.FileInfo) (os.FileInfo, bool) {
 	info, err := osFS.Lstat(path)
 	if err != nil || info.Mode()&os.ModeSymlink != 0 {
-		return nil, "", false
+		return nil, false
 	}
 	if scanned != nil {
-		var whole []byte
-		whole, content = readJudgedContent(path, info)
-		same := sameFileAndSize(info, scanned) && bytes.HasPrefix(whole, data)
-		if content == "" {
-			same = sameFileIdentity(info, scanned) && sameContentShape(info, scanned) && startsWithScanned(path, info, data)
+		if !sameFileAndSize(info, scanned) {
+			return nil, false
 		}
-		if !same {
-			return nil, "", false
+		if !CanFingerprintContent(info.Size()) && (!sameContentShape(info, scanned) || !startsWithScanned(path, info, data)) {
+			return nil, false
 		}
 	}
-	if !realtimeMatchAt(f, path, data, info) {
-		return nil, "", false
+	return info, realtimeMatchAt(f, path, data, info)
+}
+
+// signatureContent reads the file that inlineQuarantineInfo accepted. It must
+// still start with data, what the detector read.
+func signatureContent(path string, info os.FileInfo, data []byte, scanned os.FileInfo) (string, error) {
+	if scanned == nil {
+		return "", nil
 	}
-	return info, content, true
+	whole, content, err := readJudgedContent(path, info)
+	if err == nil && content != "" && !bytes.HasPrefix(whole, data) {
+		err = refuseFileResponse(errors.New("the file no longer has the detected content"))
+	}
+	return content, err
 }
 
 func startsWithScanned(path string, info os.FileInfo, head []byte) bool {

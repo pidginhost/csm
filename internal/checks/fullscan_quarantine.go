@@ -56,7 +56,8 @@ func (s SiteTarget) QuarantineFindingFile(f alert.Finding) (RemediationResult, b
 	if f.ScanQuarantineRefusal != "" {
 		return RemediationResult{Refused: true, Error: f.ScanQuarantineRefusal}, true
 	}
-	content, scanned := readJudgedContent(f.FilePath, info)
+	// The move below reports a file that cannot be read.
+	content, scanned, _ := readJudgedContent(f.FilePath, info)
 	if cleanedSinceScan(f, f.FilePath, info, content) {
 		return RemediationResult{}, false
 	}

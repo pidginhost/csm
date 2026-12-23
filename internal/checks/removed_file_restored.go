@@ -26,11 +26,7 @@ func restoredFileResponseInfo(path, key string, expected os.FileInfo) (RemovedFi
 	if contentErr := requireRemovedContent(target.File, removed); contentErr != nil {
 		return RemovedFile{}, nil
 	}
-	after, err := target.File.Stat()
-	if err != nil || !sameFileAndSize(target.Info, after) {
-		return RemovedFile{}, nil
-	}
-	return removed, after
+	return removed, target.Info
 }
 
 func requireRemovedContent(file *os.File, removed RemovedFile) error {

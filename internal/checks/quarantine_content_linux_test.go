@@ -20,6 +20,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/actionlog"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/config"
 )
 
 // quarantineMove is a detected file and the response that moves it.
@@ -458,9 +459,11 @@ func TestQuarantineKeepsContentNobodyJudged(t *testing.T) {
 							}
 							return
 						}
-						if move.name == "realtime confirmed php head" && step.name == "after detection" && bytes.Equal(edited[:len(confirmedShell)], body[:len(confirmedShell)]) {
-							// The verdict is about the head, which is the same.
-							// Whatever follows it must be complete.
+						early := step.name == "after detection" || step.name == "during admission"
+						sameHead := move.name == "realtime confirmed php head" && bytes.Equal(edited[:len(confirmedShell)], body[:len(confirmedShell)])
+						if early && (sameHead || move.name == "scheduled binary" || move.name == "scheduled php") {
+							// The response reads the file after its admission. A
+							// file that still has the verdict must be complete.
 							if _, err := os.Lstat(m.path); os.IsNotExist(err) {
 								if _, kept := onlyQuarantineRecord(t); !bytes.Equal(kept, edited) {
 									t.Errorf("quarantine has %q, want %q", kept, edited)
@@ -768,7 +771,10 @@ func TestContentIdentityLimit(t *testing.T) {
 		if size > contentFingerprintMaxBytes {
 			want = ""
 		}
-		_, judged := readJudgedContent(path, info)
+		_, judged, err := readJudgedContent(path, info)
+		if err != nil {
+			t.Fatal(err)
+		}
 		for name, got := range map[string]string{
 			"response": judged,
 			"event":    scannedEventIdentity(int(f.Fd()), []byte("content"), info),
@@ -989,5 +995,122 @@ func TestQuarantineComparesTheCopyOfAMissingFile(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// bytesRead is what this process has read so far.
+func bytesRead(t *testing.T) int64 {
+	t.Helper()
+	data, err := os.ReadFile("/proc/self/io")
+	if err != nil {
+		t.Skip(err)
+	}
+	var n int64
+	if _, err := fmt.Sscanf(string(data), "rchar: %d", &n); err != nil {
+		t.Skip(err)
+	}
+	return n
+}
+
+// The limit is used up, so no response reads the file.
+func TestQuarantineReadsNothingAboveTheLimit(t *testing.T) {
+	shell := []byte(confirmedShell)
+	packed := []byte(generateHighEntropyPHP(8000))
+	for _, tc := range []struct {
+		name, check, details string
+		head                 []byte
+		respond              func(cfg *config.Config, f alert.Finding, head []byte, event *os.File, scanned os.FileInfo) *alert.Finding
+	}{
+		{"name", "backdoor_binary", "", []byte("x"), func(cfg *config.Config, f alert.Finding, _ []byte, _ *os.File, _ os.FileInfo) *alert.Finding {
+			return onlyPause(AutoQuarantineFiles(cfg, []alert.Finding{f}))
+		}},
+		{"php", "obfuscated_php", "", []byte(criticalPHP), func(cfg *config.Config, f alert.Finding, _ []byte, _ *os.File, _ os.FileInfo) *alert.Finding {
+			f.DetectLogic = ContentDetectionVersion()
+			return onlyPause(AutoQuarantineFiles(cfg, []alert.Finding{f}))
+		}},
+		{"confirmed php", "webshell_content_realtime", "", shell, func(cfg *config.Config, f alert.Finding, head []byte, event *os.File, scanned os.FileInfo) *alert.Finding {
+			_, _, paused := InlineQuarantineConfirmedPHPGatedIdentifiedFD(cfg, &f, f.FilePath, head, scanned, int(event.Fd()))
+			return paused
+		}},
+		{"signature", "signature_match_realtime", "Category: dropper\nDescription: x\nMatched: goto", packed, func(cfg *config.Config, f alert.Finding, head []byte, _ *os.File, scanned os.FileInfo) *alert.Finding {
+			_, _, paused := InlineQuarantineGatedIdentified(cfg, &f, f.FilePath, head, scanned)
+			return paused
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, homes := fileResponseFixture(t, "  max_file_actions_per_hour: 1\n")
+			first := responseFile(t, homes, "bob", "first", []byte("detected content"))
+			AutoQuarantineFiles(cfg, []alert.Finding{first})
+			if _, err := os.Lstat(first.FilePath); !os.IsNotExist(err) {
+				t.Fatalf("first file: %v", err)
+			}
+			f := responseFile(t, homes, "alice", "a.php", tc.head)
+			f.Check, f.Details = tc.check, tc.details
+			if err := os.Truncate(f.FilePath, contentFingerprintMaxBytes); err != nil {
+				t.Fatal(err)
+			}
+			event, err := os.Open(f.FilePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer event.Close()
+			scanned, err := event.Stat()
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := bytesRead(t)
+			paused := tc.respond(cfg, f, tc.head, event, scanned)
+			read := bytesRead(t) - before
+			if paused == nil || paused.Check != "auto_response_paused" {
+				t.Fatalf("the limit is not used up: %+v", paused)
+			}
+			if read > contentFingerprintMaxBytes/2 {
+				t.Errorf("read %d bytes", read)
+			}
+		})
+	}
+}
+
+func onlyPause(findings []alert.Finding) *alert.Finding {
+	if len(findings) != 1 {
+		return nil
+	}
+	return &findings[0]
+}
+
+// The content is judged again after the admission, on the bytes that move.
+func TestQuarantineJudgesTheBytesItMoves(t *testing.T) {
+	for _, tc := range []struct{ name, check, details, body, repaired string }{
+		{"php", "obfuscated_php", "", criticalPHP, "<?php echo 'site';\n"},
+		{"signature", "signature_match_realtime", "Category: dropper\nDescription: x\nMatched: goto", generateHighEntropyPHP(8000), "<?php echo 'site';\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := automaticMove(t, tc.check, "a.php", tc.body)
+			info, err := os.Stat(m.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The repair keeps the size and the time.
+			repaired := tc.repaired + strings.Repeat(" ", len(tc.body)-len(tc.repaired))
+			f := alert.Finding{Severity: alert.Critical, Check: tc.check, Details: tc.details, FilePath: m.path, Message: "x", DetectLogic: ContentDetectionVersion()}
+			repair := false
+			quarantineSteps[1].at(t, func() {
+				if !repair {
+					repair = true
+					if err := errors.Join(os.WriteFile(m.path, []byte(repaired), 0o600), os.Chtimes(m.path, info.ModTime(), info.ModTime())); err != nil {
+						t.Error(err)
+					}
+				}
+			})
+			cfg := &config.Config{StatePath: m.state}
+			cfg.AutoResponse.Enabled, cfg.AutoResponse.QuarantineFiles = true, true
+			report := reported(AutoQuarantineFiles(cfg, []alert.Finding{f}))
+			if got, err := os.ReadFile(m.path); !repair || err != nil || string(got) != repaired {
+				t.Fatalf("repaired=%t, file %.40q, %v; %s", repair, got, err, report)
+			}
+			if failedResponses(t, m.state) != 0 {
+				t.Error("counted as a failure")
+			}
+		})
 	}
 }
