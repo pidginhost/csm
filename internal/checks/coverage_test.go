@@ -204,7 +204,7 @@ func TestParsePHPIniSkipsSections(t *testing.T) {
 // --- parseCpanelConfig (hardening_audit.go) ----------------------------
 
 func TestParseCpanelConfigMissingFile(t *testing.T) {
-	got := parseCpanelConfig(filepath.Join(t.TempDir(), "missing.conf"))
+	got, _ := parseCpanelConfig(filepath.Join(t.TempDir(), "missing.conf"))
 	if len(got) != 0 {
 		t.Errorf("missing file should yield empty, got %v", got)
 	}
@@ -221,7 +221,7 @@ skipanalog=0
 	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
 		t.Fatal(err)
 	}
-	got := parseCpanelConfig(path)
+	got, _ := parseCpanelConfig(path)
 	if got["skipboxtrapper"] != "1" {
 		t.Errorf("skipboxtrapper = %q", got["skipboxtrapper"])
 	}

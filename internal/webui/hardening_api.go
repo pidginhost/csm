@@ -60,6 +60,19 @@ func markHardeningUndo(results []store.AuditResult) {
 	}
 }
 
+// acquireHardening takes the scan slot and the lock the daily audit holds. It
+// answers the request itself when either is taken.
+func (s *Server) acquireHardening(w http.ResponseWriter) (release func(), ok bool) {
+	if s.acquireScan() {
+		if unlock, free := checks.LockHardening(); free {
+			return func() { unlock(); s.releaseScan() }, true
+		}
+		s.releaseScan()
+	}
+	writeJSONError(w, "A scan is already in progress. Please wait.", http.StatusConflict)
+	return nil, false
+}
+
 // apiHardeningRun runs the audit, stores the result, and returns it (POST only).
 func (s *Server) apiHardeningRun(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -67,11 +80,11 @@ func (s *Server) apiHardeningRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !s.acquireScan() {
-		writeJSONError(w, "A scan is already in progress. Please wait.", http.StatusConflict)
+	release, ok := s.acquireHardening(w)
+	if !ok {
 		return
 	}
-	defer s.releaseScan()
+	defer release()
 
 	// The audit can outlast the server's WriteTimeout; extend, never shorten.
 	rc := http.NewResponseController(w)
@@ -112,11 +125,11 @@ func (s *Server) apiHardeningApply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !s.acquireScan() {
-		writeJSONError(w, "A scan is already in progress. Please wait.", http.StatusConflict)
+	release, ok := s.acquireHardening(w)
+	if !ok {
 		return
 	}
-	defer s.releaseScan()
+	defer release()
 
 	cfg := s.liveCfg()
 	apply := s.hardeningApply
@@ -135,6 +148,7 @@ func (s *Server) apiHardeningApply(w http.ResponseWriter, r *http.Request) {
 
 	// A failed worker may have changed some files, so it rechecks too.
 	report, err := recheckHardening(cfg, err)
+	checks.RecordHardeningApply(s.store, fixes, report.Results)
 	if err != nil {
 		writeHardeningRecheckError(w, "Hardening apply", err, report, nil)
 		return
@@ -165,11 +179,11 @@ func (s *Server) apiHardeningUndo(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Apply and undo change the same files and records.
-	if !s.acquireScan() {
-		writeJSONError(w, "A scan is already in progress. Please wait.", http.StatusConflict)
+	release, ok := s.acquireHardening(w)
+	if !ok {
 		return
 	}
-	defer s.releaseScan()
+	defer release()
 
 	cfg := s.liveCfg()
 	undo := s.hardeningUndo
@@ -189,6 +203,9 @@ func (s *Server) apiHardeningUndo(w http.ResponseWriter, r *http.Request) {
 	var result *checks.HardeningFixResult
 	if err == nil {
 		result = &res
+		if res.Status == "undone" {
+			checks.RecordHardeningUndo(s.store, req.Name)
+		}
 	}
 
 	var report *store.AuditReport

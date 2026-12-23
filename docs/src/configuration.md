@@ -465,7 +465,7 @@ auto_response:
     down_grace: "10m"                   # continuously-down duration before restart
     max_restarts_per_hour: 3            # hourly restart-attempt cap
     restart_command: "/usr/local/cpanel/scripts/restartsrv_dovecot"
-  dry_run: true                         # safe default; previews IP blocks, web-exposed-file virtual patches and removal of added setuid/setgid bits
+  dry_run: true                         # safe default; previews IP blocks, web-exposed-file virtual patches, removal of added setuid/setgid bits and re-applying lost hardening fixes
   verdict_callback:
     enabled: false                      # call panel before each auto-block
     url: ""                             # POST target for verdict requests

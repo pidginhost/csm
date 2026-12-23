@@ -49,7 +49,7 @@ In searchable tables, **No matches** means the current search or filters exclude
 | **Email Security** | `/email` | Headline numbers for the selected range, then one tab per job: queue, held mail, suspensions, rejects, senders, forwarders, provider delays and findings. See [Email Security](#email-security). |
 | **Verified Bots** | `/verified-bots` | Editor for the verified-crawler allowlist (`reputation.verified_bots`): UA, reverse-DNS suffix and IP-range identities, plus auto-update posture, with apply-and-reload. Admin scope. |
 | **Threat Intelligence** | `/threat` | IP lookup with scoring, GeoIP and ASN, block and whitelist actions, top attackers, attack type charts and trends. See [Threat Intelligence](#threat-intelligence). |
-| **Server Hardening** | `/hardening` | On-demand hardening audit, stored report, score and remediation guidance. See [Hardening audit of the web server configuration](#hardening-audit-of-the-web-server-configuration). |
+| **Server Hardening** | `/hardening` | Daily and on-demand hardening audit, stored report, score and remediation guidance. See [Hardening audit of the web server configuration](#hardening-audit-of-the-web-server-configuration). |
 | **Incidents** | `/incident` | Correlated incident list and grouped view, with a detail panel, bulk status changes and a forensic timeline search. See [Incidents](#incidents). |
 | **Rules** | `/rules` | YAML/YARA rule management, suppressions, state export/import, test alerts. |
 | **Account** | `/account` | Per-account analysis: findings, quarantine and history. An on-demand account scan runs from the Findings page. See [Account](#account). |

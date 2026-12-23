@@ -9,7 +9,7 @@ CSM can act on what it detects: block an attacking address, quarantine a malicio
 3. Leave `dry_run: true` at first and watch what CSM would block. See [Dry-run safety default](#dry-run-safety-default).
 4. Set `dry_run: false` and run `systemctl reload csm`.
 
-Dry run covers automatic IP blocks, automatic exposed-file virtual patches, mailbox suspensions, account mail holds and the removal of added setuid and setgid bits. File quarantine, cleaning and process termination act as soon as their switch is on, so leave those switches off while you evaluate the block policy. [Observe mode](observe-mode.md) disables automatic host remediation and integration updates.
+Dry run covers automatic IP blocks, automatic exposed-file virtual patches, mailbox suspensions, account mail holds, the removal of added setuid and setgid bits and applying lost hardening fixes again. File quarantine, cleaning and process termination act as soon as their switch is on, so leave those switches off while you evaluate the block policy. [Observe mode](observe-mode.md) disables automatic host remediation and integration updates.
 
 ## Actions
 
@@ -103,6 +103,7 @@ Dry run is not a simulation mode for everything:
 | Exposed-file virtual patches in `auto` mode | Permission fixes on PHP files |
 | Mailbox suspensions and account mail holds | Process termination |
 | Removal of added setuid and setgid bits | |
+| Applying lost hardening fixes again | |
 
 The actions in the right column follow their own `auto_response` switches. Manual firewall block commands bypass dry run. The firewall still checks their targets.
 
@@ -579,6 +580,22 @@ CSM leaves the file alone and keeps the finding when:
 If you set a bit on purpose, add a suppression rule for `rpm_integrity` or `dpkg_integrity` with the file's path before you turn dry run off. An entry in `dpkg-statoverride` does not keep the bit, since anyone who can add the bit can add the entry.
 
 The [action log](action-log.md) records permission fixes, dry runs and refusals as `respond.remove_privilege_bits`. An applied record holds the old mode and the `chmod` command that restores it. If shutdown or a timeout interrupts the worker, CSM reports how many results it could not confirm and keeps those findings.
+
+### Lost hardening fixes
+
+When the [daily hardening audit](detection-deep.md#daily-hardening-audit) finds that a setting you fixed from the Server Hardening page was lost, CSM applies the fix again. This needs `auto_response.enabled: true` and `dry_run: false`, and never happens in observe mode. Otherwise the finding says why CSM left the setting alone.
+
+CSM applies a fix again only when all of these hold:
+
+- You applied it from the Server Hardening page, and its [undo record](cli.md#undo-records) still exists. A fix you undid is not applied again.
+- The check passed after that and fails now.
+- No suppression rule matches the `hardening_regression` finding, and CSM can read the rules.
+
+When the check passes again, CSM reports the change as an `auto_response` finding with both values. If the fix fails or does not hold, the `hardening_regression` finding stays and says so.
+
+CSM applies one fix again at most 3 times in 30 days. If the setting is lost once more, something else keeps changing it. CSM stops, and the finding says so. Find what changes it, then apply the fix from the Server Hardening page. That also starts a new count.
+
+The [action log](action-log.md) records each attempt as `respond.reapply_hardening`.
 
 ### WordPress files
 

@@ -15,6 +15,11 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Quarantine now removes confirmed malicious files more reliably, also while they are in use, and restores them with their latest permissions, owner and modification time.
 - Automatic file response now pauses less often because of a single account.
 
+### Added
+
+- CSM runs the hardening audit daily and reports a setting that no longer passes, with its old and new value.
+- With automatic response on and dry run off, CSM applies a lost hardening fix again if you had applied it from the web UI.
+
 ### Changed
 
 - The setting for automatic permission fixes now appears in the web UI on servers without PHP too.

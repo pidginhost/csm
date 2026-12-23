@@ -12,6 +12,7 @@ import (
 	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -70,6 +71,7 @@ func (OSFS) Glob(pattern string) ([]string, error) { return filepath.Glob(patter
 // Config is a parsed sshd_config.
 type Config struct {
 	present bool
+	partial bool
 	values  map[string]string
 	files   []string
 	digests [][sha256.Size]byte
@@ -95,6 +97,11 @@ func Parse(fsys FS, path string) *Config {
 
 // Present reports whether the root config file was readable.
 func (c *Config) Present() bool { return c.present }
+
+// Partial reports whether a file or Include pattern sshd would read could not
+// be read, so the parsed values may not be the effective ones. A file that
+// does not exist is not a gap: sshd runs without it.
+func (c *Config) Partial() bool { return c.partial }
 
 // Files lists every file the parse read, root first then Includes in the
 // order sshd would read them. Change detection has to cover all of them:
@@ -161,6 +168,9 @@ func (c *Config) parseFile(fsys FS, path, rootDir string, depth int, seen map[st
 
 	f, err := fsys.Open(path)
 	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			c.partial = true
+		}
 		return false
 	}
 	defer func() { _ = f.Close() }()
@@ -173,7 +183,10 @@ func (c *Config) parseFile(fsys FS, path, rootDir string, depth int, seen map[st
 	inMatch := false
 	reader := bufio.NewReader(io.TeeReader(f, contentHash))
 	for {
-		rawLine, more := readLine(reader)
+		rawLine, more, err := readLine(reader)
+		if err != nil {
+			c.partial = true
+		}
 		if !more {
 			break
 		}
@@ -204,6 +217,7 @@ func (c *Config) parseFile(fsys FS, path, rootDir string, depth int, seen map[st
 				}
 				matches, globErr := fsys.Glob(pattern)
 				if globErr != nil {
+					c.partial = true
 					continue
 				}
 				for _, m := range matches {
@@ -233,15 +247,19 @@ func (c *Config) parseFile(fsys FS, path, rootDir string, depth int, seen map[st
 }
 
 // readLine returns the next line without its terminator, keeping at most
-// maxLineBytes of it, and reports whether one was read. bufio.Reader.ReadLine
+// maxLineBytes of it, and reports whether one was read. The error is a failed
+// read; reaching the end of the file is none. bufio.Reader.ReadLine
 // hands back the line in buffer-sized pieces, so the discarded tail of an
 // over-long line never accumulates.
-func readLine(r *bufio.Reader) (string, bool) {
+func readLine(r *bufio.Reader) (string, bool, error) {
 	var line strings.Builder
 	for {
 		chunk, isPrefix, err := r.ReadLine()
 		if err != nil {
-			return line.String(), line.Len() > 0
+			if errors.Is(err, io.EOF) {
+				err = nil
+			}
+			return line.String(), line.Len() > 0, err
 		}
 		if remaining := maxLineBytes - line.Len(); remaining > 0 {
 			if len(chunk) > remaining {
@@ -250,7 +268,7 @@ func readLine(r *bufio.Reader) (string, bool) {
 			line.Write(chunk)
 		}
 		if !isPrefix {
-			return line.String(), true
+			return line.String(), true, nil
 		}
 	}
 }

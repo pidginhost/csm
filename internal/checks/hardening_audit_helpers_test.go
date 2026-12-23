@@ -69,7 +69,7 @@ func TestParseCpanelConfigStandard(t *testing.T) {
 	content := "# comment\nskipboxcheck=1\nallow_deprecated_accesshash=1\n\n"
 	_ = os.WriteFile(path, []byte(content), 0600)
 
-	conf := parseCpanelConfig(path)
+	conf, _ := parseCpanelConfig(path)
 	if conf["skipboxcheck"] != "1" {
 		t.Errorf("skipboxcheck = %q", conf["skipboxcheck"])
 	}
@@ -79,7 +79,7 @@ func TestParseCpanelConfigStandard(t *testing.T) {
 }
 
 func TestParseCpanelConfigMissing(t *testing.T) {
-	conf := parseCpanelConfig(filepath.Join(t.TempDir(), "nope"))
+	conf, _ := parseCpanelConfig(filepath.Join(t.TempDir(), "nope"))
 	if len(conf) != 0 {
 		t.Errorf("missing file should return empty, got %v", conf)
 	}

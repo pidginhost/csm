@@ -1267,7 +1267,7 @@ func TestParseCpanelConfigSkipsComments(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "cpanel.config")
 	_ = os.WriteFile(path, []byte("# comment\nalwaysredirecttossl=1\n\nskipboxtrapper=1\n"), 0644)
-	conf := parseCpanelConfig(path)
+	conf, _ := parseCpanelConfig(path)
 	if conf["alwaysredirecttossl"] != "1" {
 		t.Errorf("expected 1, got %q", conf["alwaysredirecttossl"])
 	}

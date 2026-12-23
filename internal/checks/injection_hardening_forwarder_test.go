@@ -1178,7 +1178,7 @@ func TestParseCpanelConfigCommentsAndBlanks(t *testing.T) {
 	withMockOS(t, &mockOS{readFile: func(name string) ([]byte, error) {
 		return []byte("# comment\n\nalwaysredirecttossl=1\nresetpass=0\n"), nil
 	}})
-	conf := parseCpanelConfig("/var/cpanel/cpanel.config")
+	conf, _ := parseCpanelConfig("/var/cpanel/cpanel.config")
 	if conf["alwaysredirecttossl"] != "1" || conf["resetpass"] != "0" {
 		t.Errorf("unexpected config: %v", conf)
 	}

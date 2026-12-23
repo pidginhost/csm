@@ -705,6 +705,13 @@ func (s *Store) ReleaseThrottle(checkName string) {
 	}
 }
 
+// ResetThrottle forgets when checkName last ran, so the next scan runs it.
+func (s *Store) ResetThrottle(checkName string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.deleteRawLocked(throttleKey(checkName))
+}
+
 func (s *Store) ensureThrottleReservationsLocked() {
 	if s.throttleReservations == nil {
 		s.throttleReservations = make(map[string]struct{})

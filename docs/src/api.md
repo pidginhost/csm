@@ -1953,6 +1953,8 @@ POST /api/v1/hardening/undo      Undo the last apply of one fix, then re-run the
 
 A check whose fix CSM can undo carries `undo_available: true` in every hardening report reply. The undo body is `{"name": "<check name>"}`.
 
+A result with `not_checked: true` could not be checked, so its `status` says nothing about the setting. The report is also replaced once a day by the [daily hardening audit](detection-deep.md#daily-hardening-audit). While that audit runs, the three `POST` endpoints answer 409.
+
 The undo reply holds the root worker's `result` next to the report fields, as the apply reply holds `applied`. The `result` has a message and one of three statuses: `undone`, `refused` or `failed`.
 
 | Case | Status | What happened |

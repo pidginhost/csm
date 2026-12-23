@@ -853,6 +853,7 @@ CSM never quarantines these files on its own. Review each one first.
 | `open_basedir` | open_basedir restriction validation |
 | `php_config_changes` | Security-weakening `.user.ini` and `php.ini` files under account web roots |
 | `java_runtime_exposure` | Running Java runtimes exposed to a known JVM vulnerability. See [Java runtimes](#java-runtimes). |
+| `hardening_audit` | Hardening checks that passed before and fail now, reported as `hardening_regression`. See [Daily hardening audit](#daily-hardening-audit). |
 | `site_dropped` | Sites that CSM found in the web server configuration before and no longer finds. Only on hosts without a panel. See [Sites no longer found](#sites-no-longer-found). |
 
 ### System packages
@@ -865,6 +866,19 @@ CSM never quarantines these files on its own. Review each one first.
 CSM keeps earlier findings if it cannot identify the package system, read the package inventory or checksums, or inspect a changed file. A partial report can add findings but cannot clear earlier ones. Missing documentation alone does not make the scan incomplete.
 
 A re-check can resolve a finding only if the package still lists the flagged file. On Debian and Ubuntu, a changed program or library also needs a recorded checksum. Changing its executable mode or removing the file does not by itself resolve a reported change. Removing an added setuid or setgid bit resolves that finding.
+
+### Daily hardening audit
+
+`hardening_audit` runs the same audit as the web UI's Server Hardening page once a day and stores the report the page shows. The first run records which checks pass. After that:
+
+- A check that passed and now fails or warns raises one `hardening_regression` finding with the value before and the value now. A failed check is High, a warning is Warning.
+- The finding clears when the check passes again.
+- A check that already failed on the first run raises nothing until it has passed once.
+- A check that could not run changes nothing. A finding it raised earlier stays. The report marks its result `not_checked`.
+
+A check that is gone from the audit for more than 7 days, for example after a PHP version is removed, is forgotten together with its finding.
+
+CSM can [apply a lost fix again](auto-response.md#lost-hardening-fixes) when an operator had applied it through CSM. To turn the daily audit off, add `hardening_audit` to `disabled_checks`.
 
 ### Java runtimes
 
@@ -1006,6 +1020,7 @@ Unresolved document-root aliases retain prior findings and cached plugin invento
 | `yara_deep` | The scheduled YARA sweep and its JavaScript and PHP passes walk the same web roots. |
 | `perf_wp_myisam` | It uses shared WordPress discovery in the deep tier, including account home layouts when no panel map is available. |
 | `java_runtime_exposure` | It reads running processes and Java runtime files. Containers and CageFS are included. |
+| `hardening_audit` | It checks what the host has: SSH, kernel settings, the firewall, PHP, the web server and mail, plus cPanel where it is installed. |
 | `site_dropped` | It runs only on hosts without a panel. See [Sites no longer found](#sites-no-longer-found). |
 
 <a id="generic-web-roots-on-plain-linux"></a>

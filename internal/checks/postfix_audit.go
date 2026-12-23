@@ -58,7 +58,8 @@ func auditPostfix() []store.AuditResult {
 		return []store.AuditResult{{
 			Category: "mail", Name: "mail_postfix_config", Title: "Postfix Configuration",
 			Status: "warn", Message: "Cannot query postfix configuration",
-			Fix: "Make 'postconf' runnable so postfix mail hardening can be audited.",
+			Fix:        "Make 'postconf' runnable so postfix mail hardening can be audited.",
+			NotChecked: true,
 		}}
 	}
 	return []store.AuditResult{
