@@ -55,7 +55,7 @@ func TestSiteRootsDoctorSummary(t *testing.T) {
 		message  []string
 	}{
 		{"complete", checks.SiteRoots{Roots: []checks.SiteRoot{site, siteRoot("/srv/b", declared)}, Complete: true},
-			"ok", []string{"site directories found: 2", "discovery complete", "real-time monitoring", "manually clean or restore", "outside /home", "account_roots", "write grant", "custom account roots guide"}},
+			"ok", []string{"site directories found: 2", "discovery complete", "scans cover the sites found", "real-time monitoring"}},
 		{"complete empty", checks.SiteRoots{Complete: true}, "warn", []string{"site directories found: 0", "discovery complete", "no running Apache or Nginx"}},
 		{"absent directory", checks.SiteRoots{Roots: []checks.SiteRoot{site}, Issues: []checks.SiteIssue{absent}, Complete: true},
 			"ok warn", []string{"discovery complete"}},
@@ -85,6 +85,11 @@ func TestSiteRootsDoctorSummary(t *testing.T) {
 				if !strings.Contains(got[0].Message, want) {
 					t.Errorf("summary %q lacks %q", got[0].Message, want)
 				}
+			}
+			// CSM acts on found sites without an entry, and an entry can
+			// make the account root check fail.
+			if strings.Contains(got[0].Message, "add it to account_roots") {
+				t.Errorf("summary %q sends found sites to account_roots", got[0].Message)
 			}
 		})
 	}

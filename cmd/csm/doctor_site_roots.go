@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"slices"
 
@@ -22,7 +21,54 @@ func doctorSiteRoots(cfg *config.Config) []DoctorCheck {
 	if platform.Detect().Panel != platform.PanelNone {
 		return nil
 	}
-	return siteRootsDoctorChecks(checks.ResolveSiteRoots(context.Background(), cfg))
+	snap := resolveSiteRoots(cfg)
+	return append(siteRootsDoctorChecks(snap), siteAccessDoctorChecks(snap.Roots)...)
+}
+
+// siteAccessDoctorChecks reports whether the service can write to the sites
+// whose web server declaration allows file actions. Sites that account_roots
+// authorizes are in the account root row, which may fail. This one never does.
+func siteAccessDoctorChecks(roots []checks.SiteRoot) []DoctorCheck {
+	var sites []string
+	for _, r := range roots {
+		declared := slices.ContainsFunc(webServerSources(r), func(s checks.SiteSource) bool { return s.Uses&checks.SiteUseFileAction != 0 })
+		configured := slices.ContainsFunc(r.Sources, func(s checks.SiteSource) bool {
+			return s.Kind == "account_roots" && s.Uses&checks.SiteUseGrant != 0
+		})
+		if declared && !configured {
+			sites = append(sites, r.Path)
+		}
+	}
+	if len(sites) == 0 {
+		return nil
+	}
+	check := DoctorCheck{Name: "web server sites: write access", Status: "warn"}
+	access, err := readAccountServiceAccess()
+	if err != nil {
+		check.Message = "cannot inspect csm.service write access: " + err.Error()
+		check.Fix = "check that systemctl show csm.service works, then run csm doctor again"
+		return []DoctorCheck{check}
+	}
+	var problems []string
+	for _, site := range sites {
+		if problem := serviceRootProblem(access, "site directory", site); problem != "" {
+			problems = append(problems, checks.EscapeSiteText(problem))
+		}
+	}
+	switch {
+	case len(problems) > 0:
+		check.Message = fmt.Sprintf("the service cannot write to %d of %d sites, so its fixes, quarantine and restore fail there: %s", len(problems), len(sites), cageNameList(problems))
+		check.Fix = "run csm systemd-roots --found-sites, review and install the output, then restart csm.service; the command also names each site it leaves out and why"
+	case access.MainPID == 0:
+		check.Message = fmt.Sprintf("the grants cover all %d sites; start the service to verify its mount access", len(sites))
+		check.Fix = "start csm.service and run csm doctor again"
+	case access.ProtectSystem != "strict":
+		check.Message = "the sites are writable, but csm.service does not use ProtectSystem=strict"
+		check.Fix = "restore the packaged service sandbox and use narrow grants"
+	default:
+		check.Status, check.Message = "ok", fmt.Sprintf("the service can write to all %d sites", len(sites))
+	}
+	return []DoctorCheck{check}
 }
 
 // Every row is a warning at most. The deploy script rolls an upgrade back
@@ -64,7 +110,7 @@ func siteRootsDoctorChecks(snap checks.SiteRoots) []DoctorCheck {
 		summary.Fix = "if this host serves sites, start its web server or add the site directories to account_roots; otherwise no action is needed"
 	}
 	if len(snap.Roots) > 0 {
-		summary.Message += "; scans cover the sites found, and real-time monitoring covers those present when CSM started; " + manualSiteActionAdvice
+		summary.Message += "; scans cover the sites found, and real-time monitoring covers those present when CSM started"
 	}
 	return append(append([]DoctorCheck{summary}, rows...), conditionalSitesDoctorChecks(snap.Roots)...)
 }

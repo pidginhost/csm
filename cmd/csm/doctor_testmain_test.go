@@ -19,12 +19,15 @@ var productionDoctorHTTPRewrite, productionDoctorPlatformOverrides = doctorHTTPR
 // installing its platform overrides would change other tests' detection.
 // A daemon running on the test host must not add its MFA checks, and the
 // host's open connections must not add firewall warnings. Site discovery
-// sees no running web server.
+// sees no running web server, and csm.service is not inspected.
 func TestMain(m *testing.M) {
 	config.SetProcNetPath(filepath.Join(os.TempDir(), "csm-cmd-test-no-proc-net"))
 	doctorPlatformOverrides = func(*config.Config) bool { return true }
 	doctorHTTPRewrite = func(bool) checks.HTTPRewrite { return checks.HTTPRewrite{State: checks.RewriteNone} }
 	checks.PinSiteDiscoveryForTest()
+	readAccountServiceAccess = func() (accountServiceAccess, error) {
+		return accountServiceAccess{}, errors.New("no service in tests")
+	}
 	doctorProbeSMTPRelay = func(*config.Config) error { return nil }
 	doctorWebUIMFAList = func() (json.RawMessage, error) { return nil, errors.New("no daemon in tests") }
 	os.Exit(m.Run())

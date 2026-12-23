@@ -20,6 +20,7 @@ func TestDoctorSiteRootsReadsWebServerConfig(t *testing.T) {
 	const (
 		found   = "web server sites: site directories found: "
 		listed  = "web server site: @/"
+		access  = "warn web server sites: write access: cannot inspect"
 		nginxOK = "http {\n server {\n  root @/srv/a;\n }\n}\n"
 	)
 	for _, tc := range []struct {
@@ -27,23 +28,23 @@ func TestDoctorSiteRootsReadsWebServerConfig(t *testing.T) {
 		set        func(*platform.Info)
 		want       []string
 	}{
-		{"nginx complete", nginxOK, nginx, []string{"ok " + found + "1; discovery complete"}},
+		{"nginx complete", nginxOK, nginx, []string{"ok " + found + "1; discovery complete", access}},
 		{"nginx variable root", "http {\n server {\n  root @/srv/a;\n }\n server {\n  root @/srv/$host;\n }\n}\n", nginx,
-			[]string{"warn " + found + "1; discovery incomplete", "warn " + listed + "web.conf:6: @/srv/$host: variable-dependent path"}},
+			[]string{"warn " + found + "1; discovery incomplete", "warn " + listed + "web.conf:6: @/srv/$host: variable-dependent path", access}},
 		{"nginx default root", "http {\n server {\n  listen 80;\n }\n}\n", nginx,
 			[]string{"warn " + found + "0; discovery incomplete", "warn " + listed + "web.conf:2: html: no root is set and"}},
 		{"nginx missing include", nginxOK + "include @/none.conf;\n", nginx,
-			[]string{"warn " + found + "1; discovery incomplete", "warn " + listed + "web.conf:6: @/none.conf: unreadable"}},
+			[]string{"warn " + found + "1; discovery incomplete", "warn " + listed + "web.conf:6: @/none.conf: unreadable", access}},
 		{"nginx proxy only", "http {\n server {\n  location / {\n   proxy_pass http://192.0.2.1;\n  }\n }\n}\n", nginx,
 			[]string{"warn " + found + "0; discovery complete"}},
 		{"nginx unknown state", nginxOK, func(i *platform.Info) { i.WebServer, i.NginxState = platform.WSNginx, platform.ServiceUnknown },
 			[]string{"warn " + found + "0; discovery incomplete", "warn web server site: nginx service state is unknown"}},
 		{"apache complete and absent", "DocumentRoot @/srv/a\n<VirtualHost *:80>\nDocumentRoot @/srv/gone\n</VirtualHost>\n", apache,
-			[]string{"ok " + found + "1; discovery complete", "warn " + listed + "web.conf:3: @/srv/gone: directory does not exist"}},
+			[]string{"ok " + found + "1; discovery complete", "warn " + listed + "web.conf:3: @/srv/gone: directory does not exist", access}},
 		{"apache refused root", "DocumentRoot @/srv/a\n<VirtualHost *:80>\nDocumentRoot /etc/site\n</VirtualHost>\n", apache,
-			[]string{"warn " + found + "1; discovery incomplete", "warn " + listed + "web.conf:3: /etc/site: refused site root"}},
+			[]string{"warn " + found + "1; discovery incomplete", "warn " + listed + "web.conf:3: /etc/site: refused site root", access}},
 		{"apache conditional site", "DocumentRoot @/srv/a\n<IfModule ssl_module>\n<VirtualHost *:443>\nDocumentRoot @/srv/b\n</VirtualHost>\n</IfModule>\n", apache,
-			[]string{"ok " + found + "2; discovery complete", "warn web server sites: conditional: site directories found only in conditional configuration: 1"}},
+			[]string{"ok " + found + "2; discovery complete", "warn web server sites: conditional: site directories found only in conditional configuration: 1", access}},
 		{"litespeed", "", func(i *platform.Info) { i.WebServer = platform.WSLiteSpeed },
 			[]string{"warn " + found + "0; discovery incomplete", "warn web server site: native LiteSpeed configuration is not read yet"}},
 	} {
