@@ -14,6 +14,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - With automatic permission fixes on and dry run off, CSM removes unexpected setuid and setgid bits from packaged files unless you suppress the finding.
 - Quarantine now removes confirmed malicious files more reliably, also while they are in use, and restores them with their latest permissions, owner and modification time.
 - Automatic file response now pauses less often because of a single account.
+- With automatic .htaccess cleaning on, sites can no longer switch off PHP Shield on most PHP setups. Run `csm enable --php-shield` once to apply it.
+- One site can no longer stop CSM from restoring PHP Shield on other sites.
 
 ### Changed
 
@@ -55,8 +57,6 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 ### Security
 
 - WordPress plugin checks now verify the hosting account of a site before they run.
-- With automatic .htaccess cleaning on, sites can no longer switch off PHP Shield on most PHP setups. Run `csm enable --php-shield` once to apply it.
-- One account can no longer prevent other sites from keeping PHP Shield protection or cause blocked plugins to run.
 - On hosts without a panel, old cPanel settings no longer authorize performance fixes outside configured sites.
 - Mail password spray alerts now catch attempts split across equivalent spellings of the same mailbox.
 - With automatic `.htaccess` cleaning on, malicious directives are now removed when they are written, not at the next scan.

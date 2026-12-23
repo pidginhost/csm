@@ -457,3 +457,60 @@ func TestShieldPinDirsIgnoreStalePanelData(t *testing.T) {
 		t.Errorf("lost cPanel document root: %v", got)
 	}
 }
+
+// An account can put CSM's marker in a file itself. A path the list cannot
+// store must not stop the rebuild for every other site.
+func TestShieldUnstorableDirectoryDoesNotStopTheRebuild(t *testing.T) {
+	cfg, ini, list, f := shieldResponseFixture(t, "")
+	body, err := os.ReadFile(ini)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := filepath.Join(filepath.Dir(ini), "a\nb", ".user.ini")
+	if err := os.MkdirAll(filepath.Dir(bad), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bad, append([]byte(shieldOffMarkerINI), body...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := recordShieldOverrideFile(cfg.StatePath, bad); err != nil {
+		t.Fatal(err)
+	}
+	if _, fixed := AutoNeutralizeShieldOverrides(cfg, []alert.Finding{f}); len(fixed) != 1 {
+		t.Fatal("response failed")
+	}
+	if err := os.Remove(list); err != nil {
+		t.Fatal(err)
+	}
+	if err := SyncPreludeList(cfg.StatePath); err != nil {
+		t.Fatal(err)
+	}
+	if got := phpshield.ReadPreludeList(list, os.Geteuid()); len(got) != 1 || got[0].Dir != filepath.Dir(ini) {
+		t.Fatalf("list = %+v", got)
+	}
+}
+
+// Failures count against the whole host, so files CSM can never record must
+// not be tried.
+func TestShieldUnstorablePathsDoNotPauseOtherSites(t *testing.T) {
+	cfg, ini, _, f := shieldResponseFixture(t, "")
+	body, err := os.ReadFile(ini)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, failures := fileResponseLimits(cfg)
+	var findings []alert.Finding
+	for i := range failures + 1 {
+		path := filepath.Join(filepath.Dir(ini), fmt.Sprintf("x\xff%d", i), ".user.ini")
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, body, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		findings = append(findings, alert.Finding{Check: "php_shield_override", FilePath: path})
+	}
+	if _, fixed := AutoNeutralizeShieldOverrides(cfg, append(findings, f)); !slices.Equal(fixed, []string{f.Key()}) {
+		t.Fatalf("fixed = %v, want the other site's finding", fixed)
+	}
+}

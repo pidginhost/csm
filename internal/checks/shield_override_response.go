@@ -72,6 +72,11 @@ func AutoNeutralizeShieldOverrides(cfg *config.Config, findings []alert.Finding)
 			continue
 		}
 		seen[path] = true
+		// The record cannot hold this path, so a rewrite always fails, and
+		// a few failures pause the response for the whole host.
+		if !utf8.ValidString(path) {
+			continue
+		}
 		// A file already switched back spends no response capacity.
 		content, info, err := readShieldConfig(path)
 		if err != nil || info == nil {

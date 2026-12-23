@@ -58,16 +58,22 @@ func installedShieldPins(dir string) ([]string, error) {
 	return phpshield.PinnedDirs(data, phpShieldPath), nil
 }
 
-// A fresh installation can still deploy the global setting if registration
-// fails. Never undo an existing pin on a failed refresh or unreadable config.
+// configureShieldPHP writes the Shield's ini files. Only a config that loads
+// and forbids pinning may undo a pin. When CSM cannot decide, the pins in
+// place stay and also apply to PHP versions added since: the plugins were
+// registered for every site.
 func (inst *Installer) configureShieldPHP(cfg *config.Config) (int, error) {
 	dirs, pinErr := inst.preparePin(cfg)
 	if pinErr != nil || cfg == nil {
 		for _, dir := range discoverPHPShieldIniDirs() {
-			if pins, err := installedShieldPins(dir); len(pins) > 0 || err != nil && !errors.Is(err, os.ErrNotExist) {
-				return 0, errors.Join(pinErr, errors.New("kept existing PHP Shield settings because the pin could not be verified"))
+			pins, err := installedShieldPins(dir)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return 0, errors.Join(pinErr, fmt.Errorf("kept PHP settings, cannot read the installed one: %w", err))
 			}
+			dirs = append(dirs, pins...)
 		}
+		slices.Sort(dirs)
+		dirs = slices.Compact(dirs)
 	}
 	deployed, changed, writeErr := writePHPShieldIniFiles(dirs)
 	err := errors.Join(pinErr, writeErr, inst.restartShieldPHP(changed))

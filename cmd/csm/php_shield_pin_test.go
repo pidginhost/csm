@@ -191,3 +191,45 @@ func TestPHPShieldPinDoctorMissingVersion(t *testing.T) {
 		t.Fatalf("missing version counted as pinned: %+v", got)
 	}
 }
+
+// Only a config that loads and disallows it may unlock the setting.
+func TestShieldInstallKeepsPinWhenItCannotDecide(t *testing.T) {
+	const allowed = "auto_response:\n  enabled: true\n  clean_htaccess: true\n" + shieldPinIntegrity
+	for _, tc := range []struct {
+		name, config string
+		prepareErr   error
+		want         []string
+	}{
+		{"config does not load", "unfinished: [", nil, []string{"/home"}},
+		{"plugins not registered", allowed, errors.New("busy"), []string{"/home"}},
+		{"operator turned it off", shieldPinIntegrity, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			shieldRestartMarker(t, platform.WSLiteSpeed)
+			inst, ini := setupShieldInstall(t, tc.config)
+			inst.operations = &installerOperations{reloadApache: func() (bool, error) { return false, nil }}
+			withShieldPin(t, []string{"/home"}, func(context.Context, *config.Config) (checks.ShieldPinReport, error) {
+				return checks.ShieldPinReport{}, tc.prepareErr
+			})
+			if err := os.WriteFile(ini, []byte(phpshield.IniContent(phpShieldPath, []string{"/home"})), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			added := t.TempDir()
+			phpShieldIniDirGlobs = append(phpShieldIniDirGlobs, added)
+			if err := inst.InstallPHPShield(); !errors.Is(err, tc.prepareErr) {
+				t.Fatalf("err = %v", err)
+			}
+			data, err := os.ReadFile(ini)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fresh, err := os.ReadFile(filepath.Join(added, phpshield.IniName))
+			if err != nil || !slices.Equal(phpshield.PinnedDirs(fresh, phpShieldPath), tc.want) {
+				t.Errorf("PHP version added since: %q, %v; want pinned %v", fresh, err, tc.want)
+			}
+			if got := phpshield.PinnedDirs(data, phpShieldPath); !slices.Equal(got, tc.want) {
+				t.Fatalf("pinned = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
