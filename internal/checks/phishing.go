@@ -295,7 +295,7 @@ func scanForPhishing(ctx context.Context, dir string, maxDepth int, user string,
 	if maxDepth <= 0 {
 		return
 	}
-	entries, err := osFS.ReadDir(dir)
+	entries, err := readAccountDir(ctx, dir)
 	if err != nil {
 		markPathReadError(ctx, "phishing", dir, err)
 		return
@@ -336,6 +336,9 @@ func scanForPhishing(ctx context.Context, dir string, maxDepth int, user string,
 			continue
 		}
 		if !info.Mode().IsRegular() {
+			if entry.Type().IsRegular() {
+				siteReadGapsFrom(ctx).add(fullPath)
+			}
 			continue
 		}
 		size := info.Size()
@@ -909,7 +912,7 @@ func looksLikePersonName(name string) bool {
 // - Directory name looks like a business/organization name
 // - No CMS markers (wp-config, index.php, etc.)
 func analyzeDirectoryStructure(ctx context.Context, dir string, user string, cfg *config.Config) *alert.Finding {
-	entries, err := osFS.ReadDir(dir)
+	entries, err := readAccountDir(ctx, dir)
 	if err != nil {
 		markPathReadError(ctx, "phishing", dir, err)
 		return nil
@@ -1907,7 +1910,8 @@ const (
 func classifyKitZip(ctx context.Context, path string) (zipVerdict, string) {
 	f, err := openAccountContent(ctx, path)
 	if err != nil {
-		if err != errNonRegularFile {
+		// In a site it means that the file changed after the listing.
+		if err != errNonRegularFile || siteReadGapsFrom(ctx) != nil {
 			markPathReadError(ctx, "phishing", path, err)
 		}
 		return zipNotKit, ""

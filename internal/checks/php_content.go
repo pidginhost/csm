@@ -2228,7 +2228,7 @@ func (s *phpContentScan) scanDir(ctx context.Context, dir string, maxDepth int, 
 	if maxDepth <= 0 {
 		return
 	}
-	entries, err := readAccountPHPDir(ctx, dir)
+	entries, err := readAccountDir(ctx, dir)
 	if err != nil {
 		siteReadGapsFrom(ctx).addError(dir, err)
 		// A directory that is gone has no files left to cache. One we cannot

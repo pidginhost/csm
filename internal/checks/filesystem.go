@@ -351,7 +351,7 @@ func scanForWebshells(ctx context.Context, dir string, maxDepth int, names map[s
 	if maxDepth <= 0 {
 		return
 	}
-	entries, err := osFS.ReadDir(dir)
+	entries, err := readAccountDir(ctx, dir)
 	if err != nil {
 		markPathReadError(ctx, "webshells", dir, err)
 		return

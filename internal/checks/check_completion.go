@@ -2,7 +2,6 @@ package checks
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -10,7 +9,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"syscall"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/state"
@@ -187,16 +185,12 @@ func (g *siteReadGaps) add(path string) {
 	g.paths[path] = true
 }
 
+// addError is for a path that a listing named as a regular file or directory.
+// If it is a link or something else by now, it changed during the scan.
 func (g *siteReadGaps) addError(path string, err error) {
-	if err != nil && !nothingToRead(err) {
+	if err != nil && !os.IsNotExist(err) {
 		g.add(path)
 	}
-}
-
-// nothingToRead is true for a path that is gone, a link, or no regular file or
-// directory: a walk that follows no links would not have read it.
-func nothingToRead(err error) bool {
-	return os.IsNotExist(err) || errors.Is(err, errNonRegularFile) || errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.ENOTDIR)
 }
 
 // markPathReadError is markScanReadError for a check that reads homes and

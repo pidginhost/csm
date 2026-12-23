@@ -32,7 +32,7 @@ func (h *accountSiteHost) siteGapRows(rows []alert.Finding) []string {
 // A home reports no read failure of its web shell and PHP checks. A site
 // right below it is read by the scan of the home alone.
 func TestAccountSiteReadFailures(t *testing.T) {
-	const pages = "CSM could not read %s in the site @/var/www/c, so findings may be missing. Check access, then scan again"
+	const pages = "CSM could not read %s in the site @/var/www/c, so findings may be missing. Check the path and its permissions, then scan again"
 	for _, tc := range []struct{ site, denied, want string }{
 		{"var/www/c", "", fmt.Sprintf(pages, "@/var/www/c")},
 		{"home/bob/public_html", "", ""},
@@ -118,7 +118,7 @@ func TestAccountSiteCountsUnreadablePaths(t *testing.T) {
 	h.dir(t, "var/www/c/a")
 	h.dir(t, "var/www/c/b")
 	wantRows(t, "gaps", h.siteGapRows(RunAccountScan(h.cfg, nil, "bob")),
-		[]string{"account_scan: CSM could not read @/var/www/c/a and 1 more in the site @/var/www/c, so findings may be missing. Check access, then scan again"})
+		[]string{"account_scan: CSM could not read @/var/www/c/a and 1 more in the site @/var/www/c, so findings may be missing. Check the path and its permissions, then scan again"})
 }
 
 // Only a link to a directory that the PHP check needs leaves a scan
@@ -135,6 +135,7 @@ func TestAccountSiteLinksAndMissingPaths(t *testing.T) {
 		{name: "file instead of wp-content", arrange: func(t *testing.T, h *accountSiteHost) { h.put(t, "var/www/c/wp-content", "") }},
 		{name: "file instead of plugins", arrange: func(t *testing.T, h *accountSiteHost) { h.put(t, "var/www/c/wp-content/plugins", "") }},
 		{name: "broken link", arrange: func(t *testing.T, h *accountSiteHost) { h.link(t, h.p("gone"), "var/www/c/wp-content") }},
+		{name: "link to itself", arrange: func(t *testing.T, h *accountSiteHost) { h.link(t, "wp-content", "var/www/c/wp-content") }},
 		{name: "link to a file", arrange: func(t *testing.T, h *accountSiteHost) {
 			h.dir(t, "var/www/c/wp-content")
 			h.link(t, h.put(t, "shared/file", ""), "var/www/c/wp-content/plugins")
@@ -421,7 +422,7 @@ func TestAccountSiteReadsArePinned(t *testing.T) {
 	site := context.WithValue(context.Background(), accountSitesKey{}, &accountSites{})
 	for name, read := range map[string]func(context.Context) error{
 		"directory": func(ctx context.Context) error {
-			_, err := readAccountPHPDir(ctx, link)
+			_, err := readAccountDir(ctx, link)
 			return err
 		},
 		"file": func(ctx context.Context) error {
@@ -763,6 +764,64 @@ func TestAccountSiteDirectoryKeepsToIgnorePaths(t *testing.T) {
 	}
 }
 
+// swappedOS answers for path as after a swap between a listing and the open.
+type swappedOS struct {
+	OS
+	path string
+	err  error
+}
+
+func (o swappedOS) fail(op, name string) error {
+	switch {
+	case name != o.path:
+		return nil
+	case o.err == errNonRegularFile:
+		return o.err
+	default:
+		return &os.PathError{Op: op, Path: name, Err: o.err}
+	}
+}
+
+func (o swappedOS) Open(name string) (*os.File, error) {
+	if err := o.fail("open", name); err != nil {
+		return nil, err
+	}
+	return o.OS.Open(name)
+}
+
+func (o swappedOS) ReadDir(name string) ([]os.DirEntry, error) {
+	if err := o.fail("open", name); err != nil {
+		return nil, err
+	}
+	return o.OS.ReadDir(name)
+}
+
+// A path that a listing just named and that is no longer what it was changed
+// during the scan. One that is gone holds nothing.
+func TestAccountSiteNamesPathsSwappedDuringScan(t *testing.T) {
+	for _, path := range []string{"/sub", "/login.html", "/kit.php", "/wp-content/plugins/shop", pluginFile, "/office365.zip"} {
+		for _, swap := range []error{syscall.ELOOP, syscall.ENOTDIR, errNonRegularFile, syscall.ENOENT} {
+			t.Run(path+" "+swap.Error(), func(t *testing.T) {
+				h := newAccountSiteHost(t)
+				if filepath.Ext(path) == "" {
+					h.dir(t, "var/www/c"+path)
+				} else {
+					h.put(t, "var/www/c"+path, strings.Repeat(" ", 3500))
+				}
+				prev := osFS
+				t.Cleanup(func() { osFS = prev })
+				osFS = swappedOS{OS: prev, path: h.p("var/www/c" + path), err: swap}
+				rows := h.siteGapRows(RunAccountScan(h.cfg, nil, "bob"))
+				if errors.Is(swap, syscall.ENOENT) {
+					wantRows(t, "gone", rows, nil)
+				} else if len(rows) != 1 || !strings.Contains(rows[0], "could not read @/var/www/c"+path+" in the site") {
+					t.Errorf("rows %q", rows)
+				}
+			})
+		}
+	}
+}
+
 // countingOS counts the reads below dir.
 type countingOS struct {
 	OS
@@ -815,5 +874,123 @@ func TestAccountScanReadsDocumentRootBelowHomeOnce(t *testing.T) {
 	}
 	if len(reads[0]) == 0 || !maps.Equal(reads[0], reads[1]) {
 		t.Errorf("reads of the home scan %v, with the site %v", reads[0], reads[1])
+	}
+}
+
+func TestAccountSiteScanWithPinnedListing(t *testing.T) {
+	h := newAccountSiteHost(t)
+	prev := osFS
+	t.Cleanup(func() { osFS = prev })
+	osFS = realOS{}
+	h.put(t, "var/www/c/sub/login.html", officePhishHTML+strings.Repeat(" ", 3500))
+	h.put(t, "var/www/c/sub/run.cgix", "x")
+	rows := RunAccountScan(h.cfg, nil, "bob")
+	wantRows(t, "gaps", h.siteGapRows(rows), nil)
+	for _, name := range []string{"login.html", "run.cgix"} {
+		h.wantMoved(t, h.siteFinding(t, rows, "var/www/c/sub/"+name), "")
+	}
+}
+
+// afterListOS runs a change right after the first listing of dir.
+type afterListOS struct {
+	OS
+	dir    string
+	change func()
+}
+
+func (o afterListOS) ReadDir(name string) ([]os.DirEntry, error) {
+	entries, err := o.OS.ReadDir(name)
+	if name == o.dir {
+		o.change()
+	}
+	return entries, err
+}
+
+func TestAccountSiteNamesPageSwappedBeforeStat(t *testing.T) {
+	h := newAccountSiteHost(t)
+	page := h.put(t, "var/www/c/login.html", strings.Repeat(" ", 3500))
+	prev := osFS
+	t.Cleanup(func() { osFS = prev })
+	osFS = afterListOS{OS: prev, dir: h.p("var/www/c"), change: sync.OnceFunc(func() {
+		if err := errors.Join(os.Rename(page, h.p("moved")), os.Symlink(h.p("moved"), page)); err != nil {
+			t.Error(err)
+		}
+	})}
+	ctx := context.WithValue(context.Background(), accountSitesKey{}, &accountSites{})
+	gaps := &siteReadGaps{}
+	var findings []alert.Finding
+	scanForPhishing(context.WithValue(ctx, siteReadGapsKey{}, gaps), h.p("var/www/c"), 3, "bob", h.cfg, &findings)
+	if gaps.first != page {
+		t.Errorf("gap %q, want %q", gaps.first, page)
+	}
+}
+
+// Here a real link takes the place of a listed file and directory.
+func TestAccountSiteNamesLinkPutInPlace(t *testing.T) {
+	for _, path := range []string{pluginFile, "/wp-content/plugins/zshop"} {
+		t.Run(path, func(t *testing.T) {
+			h := newAccountSiteHost(t)
+			prev, now := osFS, phpContentNow
+			t.Cleanup(func() { osFS, phpContentNow = prev, now })
+			osFS = realOS{}
+			secret := h.put(t, "var/www/a/b/load.php", wholeFileShell)
+			h.put(t, "var/www/c"+pluginFile, "<?php\n")
+			listed := h.p("var/www/c" + path)
+			if path != pluginFile {
+				secret = filepath.Dir(secret)
+				h.put(t, "var/www/c"+path+"/load.php", "<?php\n")
+			}
+			swapped := false
+			phpContentNow = func() time.Time {
+				if !swapped {
+					swapped = true
+					if err := errors.Join(os.Rename(listed, h.p("moved")), os.Symlink(secret, listed)); err != nil {
+						t.Error(err)
+					}
+				}
+				return now()
+			}
+			ctx, sites := withAccountSites(ContextWithAccountScope(context.Background(), "bob"), h.cfg, "bob", AccountScanOptions{})
+			i := slices.IndexFunc(siteContentChecks, func(c namedCheck) bool { return c.name == "site_php_content" })
+			rows := siteContentChecks[i].fn(context.WithValue(ctx, accountSitesKey{}, sites), h.cfg, nil)
+			if gaps := h.siteGapRows(rows); len(rows) != 1 || len(gaps) != 1 || !strings.Contains(gaps[0], "could not read @/var/www/c"+path+" in the site") {
+				t.Errorf("rows %q", h.rows(rows))
+			}
+		})
+	}
+}
+
+func TestAccountSiteListingRefusesLinks(t *testing.T) {
+	h := newAccountSiteHost(t)
+	prev := osFS
+	t.Cleanup(func() { osFS = prev })
+	osFS = realOS{}
+	h.drop(t, "var/www/a/b/ExampleCompany")
+	h.put(t, "var/www/a/b/ExampleCompany/login.html", officePhishHTML+strings.Repeat(" ", 3500))
+	link := h.link(t, h.p("var/www/a/b/ExampleCompany"), "var/www/c/ExampleCompany")
+	for name, walk := range map[string]func(ctx context.Context, findings *[]alert.Finding){
+		"webshells": func(ctx context.Context, findings *[]alert.Finding) {
+			scanForWebshells(ctx, link, 3, webshellNames, webshellDirs, h.cfg, findings)
+		},
+		"phishing": func(ctx context.Context, findings *[]alert.Finding) {
+			scanForPhishing(ctx, link, 3, "bob", h.cfg, findings)
+		},
+		"directory": func(ctx context.Context, findings *[]alert.Finding) {
+			if f := analyzeDirectoryStructure(ctx, link, "bob", h.cfg); f != nil {
+				*findings = append(*findings, *f)
+			}
+		},
+	} {
+		var home, site []alert.Finding
+		walk(context.Background(), &home)
+		gaps := &siteReadGaps{}
+		ctx := context.WithValue(context.Background(), accountSitesKey{}, &accountSites{})
+		walk(context.WithValue(ctx, siteReadGapsKey{}, gaps), &site)
+		if len(home) == 0 {
+			t.Errorf("control: %s finds nothing", name)
+		}
+		if len(site) != 0 || gaps.first != link {
+			t.Errorf("%s: %q, gap %q", name, h.rows(site), gaps.first)
+		}
 	}
 }

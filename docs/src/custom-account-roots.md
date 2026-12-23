@@ -52,7 +52,7 @@ In a site, the scan looks for web shells, malicious PHP and phishing pages. A fu
 - When only a conditional section such as `<IfModule>` names a site, the scan reports findings. It can change files only where CSM already permits fixes, for example below a home.
 - When several accounts share a user ID, CSM cannot tell which one owns the site, so it has no owner.
 - `csm scan --all --full` scans every account and then every site without an owner. The report lists the findings of the latter under `(unknown)` and quarantines none of them. When such a site lies in a home, the scan of that account can still quarantine files there. Otherwise check each file, then use `csm clean` or remove the file yourself.
-- If a check cannot read a directory or file in a site, the report names it and the scan counts as incomplete. Missing files do not count.
+- If a check cannot read a directory or file in a site, or a link takes its place during the scan, the report names it and the scan counts as incomplete. Missing files do not count.
 - CSM does not follow symbolic links in a site. If `wp-content` or one of the directories the PHP check reads is a link, the report names the link and the scan counts as incomplete. Check the files behind the link yourself.
 - If a site directory changes during the scan, CSM keeps the findings and says so. They can name files that are gone or replaced, and quarantine leaves the site alone. The scan counts as incomplete.
 - If CSM cannot resolve every site, the report has a `site_discovery_gap` finding. Run `csm doctor` for the reasons.

@@ -3,13 +3,16 @@ package checks
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
@@ -116,8 +119,9 @@ func openAccountContent(ctx context.Context, path string) (*os.File, error) {
 	return file, nil
 }
 
-// The PHP check starts inside wp-content, without listing its parents.
-func readAccountPHPDir(ctx context.Context, path string) ([]os.DirEntry, error) {
+// readAccountDir lists a directory like osFS.ReadDir. In a site it follows no
+// link: one can take the place of a directory after the listing that named it.
+func readAccountDir(ctx context.Context, path string) ([]os.DirEntry, error) {
 	if _, production := osFS.(realOS); !production || accountSitesFrom(ctx) == nil {
 		return osFS.ReadDir(path)
 	}
@@ -126,8 +130,21 @@ func readAccountPHPDir(ctx context.Context, path string) ([]os.DirEntry, error) 
 		return nil, err
 	}
 	defer func() { _ = dir.Close() }()
-	return dir.ReadDir(-1)
+	entries, err := dir.ReadDir(-1)
+	slices.SortFunc(entries, func(a, b os.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+	for i, entry := range entries {
+		entries[i] = accountDirEntry{entry, filepath.Join(path, entry.Name())}
+	}
+	return entries, err
 }
+
+// The entries of a pinned directory do not know its path.
+type accountDirEntry struct {
+	os.DirEntry
+	path string
+}
+
+func (e accountDirEntry) Info() (os.FileInfo, error) { return osFS.Lstat(e.path) }
 
 // The scan report may wait in a queue before quarantine. Bind eligible
 // findings to the file the detector saw.
@@ -357,7 +374,12 @@ var siteContentChecks = []namedCheck{
 			if inNestedSite(ctx, site, dir) {
 				continue
 			}
-			if link := linkToPHPDir(site, dir); link != "" {
+			// Any of these directories can be missing.
+			info, err := osFS.Stat(dir)
+			if err == nil && !info.IsDir() || os.IsNotExist(err) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ELOOP) {
+				continue
+			}
+			if link := linkBelow(site, dir); link != "" {
 				// Other directories can lie behind the same link. The scan
 				// reports an equal row once.
 				*findings = append(*findings, siteGapFinding("The PHP check does not follow the symbolic link %s in the site %s, so findings may be missing. Check the files behind the link yourself", EscapeSiteText(link), EscapeSiteText(site)))
@@ -373,13 +395,8 @@ var siteContentChecks = []namedCheck{
 	})},
 }
 
-// linkToPHPDir returns the link between site and dir, or "" when there is none
-// or it leads to no directory.
-func linkToPHPDir(site, dir string) string {
-	info, err := osFS.Stat(dir)
-	if err == nil && !info.IsDir() || nothingToRead(err) {
-		return ""
-	}
+// linkBelow returns the first link on the way from site to dir, or "".
+func linkBelow(site, dir string) string {
 	link := ""
 	for ; dir != site; dir = filepath.Dir(dir) {
 		if info, err := osFS.Lstat(dir); err == nil && info.Mode()&os.ModeSymlink != 0 {
@@ -404,7 +421,7 @@ func inSuspiciousPHPDir(site string) bool {
 
 // siteContentCheck judges the directory of each site and then walks it. The
 // walk of a home already covers a document root right below it, but judges only
-// the directories inside. Its read failures stay unreported there.
+// the directories inside. Its read failures are not reported there.
 func siteContentCheck(directory func(ctx context.Context, cfg *config.Config, site string) *alert.Finding, walk func(ctx context.Context, cfg *config.Config, site string, findings *[]alert.Finding)) CheckFunc {
 	return func(ctx context.Context, cfg *config.Config, _ *state.Store) []alert.Finding {
 		var findings []alert.Finding
@@ -425,7 +442,7 @@ func siteContentCheck(directory func(ctx context.Context, cfg *config.Config, si
 				if n > 1 {
 					what += fmt.Sprintf(" and %d more", n-1)
 				}
-				findings = append(findings, siteGapFinding("CSM could not read %s in the site %s, so findings may be missing. Check access, then scan again", what, EscapeSiteText(site)))
+				findings = append(findings, siteGapFinding("CSM could not read %s in the site %s, so findings may be missing. Check the path and its permissions, then scan again", what, EscapeSiteText(site)))
 			}
 			// Keep finished sites when a later one runs out of time.
 			publishAccountScanFindings(ctx, findings[first:])
