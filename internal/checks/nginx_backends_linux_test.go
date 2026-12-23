@@ -26,7 +26,7 @@ func nginxProxy(t *testing.T, body string) (*siteDiscovery, *time.Time) {
 	d.age(t, -time.Hour)
 	d.nginx(t, 33, 11)
 	now := time.Now()
-	stubHAProxyBackends(t, func() (config.ProxyPorts, bool) { return config.ProxyPorts{}, true }, func() time.Time { return now })
+	stubHAProxyBackends(t, func() (proxyDials, bool) { return proxyDials{}, true }, func() time.Time { return now })
 	// Judge ownership as in production, on the modelled tree.
 	siteConfigInput = func() webConfigInput { return countedWebConfigInput{newTrustedWebConfigInput(), d} }
 	return d, &now

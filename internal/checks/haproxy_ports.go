@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"maps"
 	"net"
 	"net/netip"
 	"path/filepath"
@@ -36,26 +37,26 @@ func HAProxyPorts() config.ProxyPorts {
 // All fragments matter: a missing one can change inherited defaults. An edit
 // on disk is not evidence that the service uses it, so until a worker newer
 // than the files exists the answer is unknown and known is false.
-func runningHAProxyPorts() (ports config.ProxyPorts, known bool) {
-	host := findHAProxy()
-	if !host.Running || host.Rewrite != "" {
-		return config.ProxyPorts{}, true
-	}
-	// An account that can write this configuration could exempt any address.
+func runningHAProxyPorts() (proxyDials, bool) {
+	// Even an empty -f directory influences the loaded configuration.
 	in := siteConfigInput()
+	host := findHAProxyFrom(in)
+	if !host.Running || host.Rewrite != "" {
+		return proxyDials{}, true
+	}
 	var text strings.Builder
 	for _, path := range host.Configs {
-		before, err := osFS.Stat(path)
+		before, err := in.Stat(path)
 		if err != nil {
-			return config.ProxyPorts{}, true
+			return proxyDials{}, true
 		}
 		data, err := in.ReadFile(path)
 		if err != nil {
-			return config.ProxyPorts{}, true
+			return proxyDials{}, true
 		}
-		info, err := osFS.Stat(path)
+		info, err := in.Stat(path)
 		if err != nil || !sameFileSnapshot(before, info) {
-			return config.ProxyPorts{}, false
+			return proxyDials{}, true
 		}
 		if info.ModTime().After(host.changed) {
 			host.changed = info.ModTime()
@@ -63,11 +64,16 @@ func runningHAProxyPorts() (ports config.ProxyPorts, known bool) {
 		text.Write(data)
 		text.WriteByte('\n')
 	}
+	workers := maps.Clone(host.workers)
 	host.retainCurrentWorkers()
 	if len(host.workers) == 0 {
-		return config.ProxyPorts{}, false
+		return proxyDials{workers: workers}, len(workers) == 0
 	}
-	return haproxyConfigPorts(text.String()), true
+	ports, complete := parseHAProxyPorts(text.String())
+	if !complete {
+		return proxyDials{}, true
+	}
+	return proxyDials{workers: host.workers, backends: slices.Concat(ports.Backends, ports.Checks)}, true
 }
 
 var (
@@ -80,26 +86,39 @@ var (
 // connections are not an account phoning home. A hosting account that
 // happens to share the name is not the service.
 func haproxyBackend(uid uint32, user string, ip net.IP, port uint16) bool {
-	if uid >= 1000 || user != "haproxy" {
+	return scanConnections.haproxyBackend(uid, user, ip, port)
+}
+
+func (mode connectionMode) haproxyBackend(uid uint32, user string, ip net.IP, port uint16) bool {
+	if uid == 0 || uid >= 1000 || user != "haproxy" {
 		return false
 	}
 	return haproxyBackends.has(uid, ip, port, func() (proxyDials, bool) {
-		ports, known := haproxyPortsRead()
-		return proxyDials{backends: slices.Concat(ports.Backends, ports.Checks), anyUID: true}, known
-	})
+		dials, known := haproxyPortsRead()
+		dials.anyUID = true
+		return dials, known
+	}, bool(mode))
 }
 
 // haproxyConfigPorts lists the bind and server addresses in a haproxy
 // configuration. An address it cannot pin to a TCP port is left out: an
 // environment variable, a socket file, a port relative to the client's.
 func haproxyConfigPorts(text string) config.ProxyPorts {
+	ports, _ := parseHAProxyPorts(text)
+	return ports
+}
+
+// A partial parse can warn about a firewall conflict but cannot justify
+// suppressing an outbound alert.
+func parseHAProxyPorts(text string) (config.ProxyPorts, bool) {
 	ports := config.ProxyPorts{Name: "haproxy"}
 	listen := make(map[int]int) // port -> index in ports.Listen
 	backends := make(map[config.ProxyBackend]bool)
 	// IPv6 wildcard sockets inherit this default unless the bind overrides it.
 	// If unreadable, only an explicit v4v6 proves IPv4 reachability.
 	setting, _ := osFS.ReadFile(filepath.Join(haproxyProcPath, "sys/net/ipv6/bindv6only"))
-	for _, line := range haproxyPortLines(text, strings.TrimSpace(string(setting)) != "0") {
+	lines, complete := haproxyPortLines(text, strings.TrimSpace(string(setting)) != "0")
+	for _, line := range lines {
 		if line.bind {
 			for item := range strings.SplitSeq(line.address, ",") {
 				bound, last, valid := haproxyBind(item, line.v6only)
@@ -130,7 +149,7 @@ func haproxyConfigPorts(text string) config.ProxyPorts {
 			}
 		}
 	}
-	return ports
+	return ports, complete
 }
 
 type haproxyPortLine struct {
@@ -196,7 +215,8 @@ func (s haproxyServer) checkAddress(address string) (haproxyEndpoint, bool) {
 
 // A disabled directive may follow the binds and servers it disables.
 // Keep the start of each section so it can be withdrawn as a whole.
-func haproxyPortLines(text string, defaultV6Only bool) []haproxyPortLine {
+func haproxyPortLines(text string, defaultV6Only bool) ([]haproxyPortLine, bool) {
+	complete := true
 	type settings struct {
 		disabled bool
 		server   haproxyServer
@@ -220,7 +240,11 @@ func haproxyPortLines(text string, defaultV6Only bool) []haproxyPortLine {
 	}
 	for line := range strings.SplitSeq(text, "\n") {
 		words, ok := haproxyWords(line)
-		if !ok || len(words) == 0 || words[0].env {
+		if !ok {
+			complete = false
+			continue
+		}
+		if len(words) == 0 || words[0].env {
 			continue
 		}
 		key := words[0].text
@@ -229,6 +253,9 @@ func haproxyPortLines(text string, defaultV6Only bool) []haproxyPortLine {
 		case ".if":
 			depth++
 		case ".endif":
+			if depth == 0 {
+				complete = false
+			}
 			depth = max(0, depth-1)
 		}
 		if depth != 0 {
@@ -277,7 +304,7 @@ func haproxyPortLines(text string, defaultV6Only bool) []haproxyPortLine {
 		}
 	}
 	finish()
-	return lines
+	return lines, complete && depth == 0
 }
 
 func haproxyOption(words []haproxyWord, option string) bool {

@@ -26,6 +26,7 @@ const nginxUnit = "nginx.service"
 const (
 	nginxConfigMaxLookups = 8192
 	nginxConfigMaxBytes   = 16 << 20
+	nginxConfigMaxTokens  = 256 << 10
 )
 
 var (
@@ -41,6 +42,8 @@ var (
 // starts new workers on every reload, so the same workers mean the same
 // configuration, whatever the files say by now.
 type nginxConfigRead struct {
+	master   string
+	uids     map[uint32]bool
 	workers  map[int]time.Duration
 	backends []config.ProxyBackend
 	err      error
@@ -49,21 +52,25 @@ type nginxConfigRead struct {
 
 // nginxBackend reports whether the packaged nginx is configured to connect
 // to ip on port and uid is its workers' account. A hosting account never is.
-func nginxBackend(uid uint32, ip net.IP, port uint16) bool {
-	return uid < 1000 && nginxBackends.has(uid, ip, port, nginxRunning.dials)
+func (mode connectionMode) nginxBackend(uid uint32, ip net.IP, port uint16) bool {
+	return uid > 0 && uid < 1000 && nginxBackends.has(uid, ip, port, nginxRunning.dials, bool(mode))
 }
 
 func (r *nginxConfigRead) dials() (proxyDials, bool) {
 	masters, workers, uids := findNginx()
-	if len(masters) == 0 || len(workers) == 0 {
+	if len(masters) != 1 || len(workers) == 0 || len(uids) != 1 {
+		*r = nginxConfigRead{}
 		return proxyDials{}, true
+	}
+	if r.master != masters[0] || !maps.Equal(r.uids, uids) {
+		*r = nginxConfigRead{master: masters[0], uids: uids}
 	}
 	now := haproxyClock()
 	if !maps.Equal(r.workers, workers) || r.err != nil && !now.Before(r.retry) {
 		r.backends, r.err = readNginxBackends(masters, workers)
 		r.workers, r.retry = workers, now.Add(time.Minute)
 	}
-	return proxyDials{backends: r.backends, uids: uids}, !errors.Is(r.err, errNginxPending)
+	return proxyDials{backends: r.backends, uids: uids, workers: workers, master: r.master}, !errors.Is(r.err, errNginxPending)
 }
 
 // findNginx returns the command line of every root process of the packaged
@@ -83,17 +90,25 @@ func findNginx() (masters []string, workers map[int]time.Duration, uids map[uint
 		if err != nil {
 			continue
 		}
+		// #nosec G304 -- procfs command line of a numeric process directory.
+		raw, err := os.ReadFile(filepath.Join(proc, "cmdline"))
+		if err != nil {
+			continue
+		}
+		title := strings.TrimRight(string(raw), "\x00 ")
 		if ids[0] == "0" && ids[1] == "0" {
-			// #nosec G304 -- procfs command line of a numeric process directory.
-			if cmdline, readErr := os.ReadFile(filepath.Join(proc, "cmdline")); readErr == nil {
-				masters = append(masters, string(cmdline))
-			}
+			masters = append(masters, title)
+			continue
+		}
+		// Cache helpers and draining workers did not load the current
+		// upstreams. Never take a configuration path from a worker.
+		if title != "nginx: worker process" || ids[0] != ids[1] {
 			continue
 		}
 		pid, pidErr := strconv.Atoi(filepath.Base(proc))
 		uid, uidErr := strconv.ParseUint(ids[1], 10, 32)
 		started, ok := haproxyStart(pid)
-		if pidErr == nil && uidErr == nil && ok {
+		if pidErr == nil && uidErr == nil && uid > 0 && uid < 1000 && ok {
 			workers[pid], uids[uint32(uid)] = started, true
 		}
 	}
@@ -123,16 +138,16 @@ func readNginxBackends(masters []string, workers map[int]time.Duration) ([]confi
 		return nil, errors.New("boot time unknown")
 	}
 	in := &nginxBackendInput{webConfigInput: siteConfigInput(), lookups: nginxConfigMaxLookups, bytes: nginxConfigMaxBytes}
-	directives, issues := nginxDirectivesFrom(in, main.MainFile)
-	current := false
-	for _, started := range workers {
-		current = current || boot.Add(started).After(in.changed)
-	}
-	switch {
-	case !current:
-		return nil, errNginxPending
-	case len(issues) != 0:
+	tokens := nginxConfigMaxTokens
+	directives, issues := readNginxDirectives(in, main.MainFile, &tokens)
+	if len(issues) != 0 {
 		return nil, errors.New(issues[0].Reason)
+	}
+	// A single replacement worker can start after an edit without a reload.
+	for _, started := range workers {
+		if !boot.Add(started).After(in.changed) {
+			return nil, errNginxPending
+		}
 	}
 	return nginxConfigBackends(directives), nil
 }
@@ -142,15 +157,37 @@ func readNginxBackends(masters []string, workers map[int]time.Duration) ([]confi
 // arguments separated by spaces.
 func nginxLoads(cmdline, main string) bool {
 	args := strings.FieldsFunc(cmdline, func(r rune) bool { return r == 0 || unicode.IsSpace(r) })
-	for i, arg := range args {
-		path, ok := strings.CutPrefix(arg, "-c")
-		if !ok {
-			continue
+	if len(args) >= 3 && args[0] == "nginx:" && args[1] == "master" && args[2] == "process" {
+		args = args[3:]
+	}
+	if len(args) == 0 || filepath.Base(args[0]) != "nginx" {
+		return false
+	}
+	configured := false
+	for i := 1; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "-q":
+		case strings.HasPrefix(arg, "-c"):
+			path := arg[2:]
+			if path == "" && i+1 < len(args) {
+				i++
+				path = args[i]
+			}
+			// Cleaning a path across a symlink can select another file.
+			if configured || path != main {
+				return false
+			}
+			configured = true
+		case arg == "-g":
+			// Packaged units commonly pass these global directives. A
+			// command-line include would add unverified configuration.
+			for i+2 < len(args) && (args[i+1] == "daemon" || args[i+1] == "master_process") && (args[i+2] == "on;" || args[i+2] == "off;") {
+				i += 2
+			}
+		default:
+			return false
 		}
-		if path == "" && i+1 < len(args) {
-			path = args[i+1]
-		}
-		return filepath.Clean(path) == filepath.Clean(main)
 	}
 	return true
 }
@@ -188,32 +225,14 @@ func (in *nginxBackendInput) ReadFile(path string) ([]byte, error) {
 		return nil, err
 	}
 	in.bytes -= int64(len(data))
-	// An edit during the read must show in the time of the last change.
-	_, err = in.Stat(path)
-	return data, err
-}
-
-// Glob also records the directories the pattern lists: a file added to one
-// or removed from it is an edit no matching file shows.
-func (in *nginxBackendInput) Glob(pattern string, syntax pathGlobSyntax) ([]string, error) {
-	matches, err := in.webConfigInput.Glob(pattern, syntax)
+	after, err := in.Stat(path)
 	if err != nil {
-		return matches, err
+		return nil, err
 	}
-	for dir, wild := filepath.Dir(pattern), true; wild; dir = filepath.Dir(dir) {
-		listed := []string{dir}
-		if wild = syntax.hasMeta(dir); wild {
-			if listed, err = in.webConfigInput.Glob(dir, syntax); err != nil {
-				return matches, err
-			}
-		}
-		for _, d := range listed {
-			if _, err = in.Stat(d); err != nil && !webRootAbsent(err) {
-				return matches, err
-			}
-		}
+	if in.bytes < 0 || int64(len(data)) != info.Size() || !sameFileSnapshot(info, after) {
+		return nil, errors.New("nginx configuration changed during read")
 	}
-	return matches, nil
+	return data, nil
 }
 
 // nginxConfigBackends lists the servers of every upstream block and the
@@ -223,7 +242,7 @@ func (in *nginxBackendInput) Glob(pattern string, syntax pathGlobSyntax) ([]stri
 func nginxConfigBackends(directives []nginxDirective) []config.ProxyBackend {
 	upstreams := make(map[int]bool)
 	for _, d := range directives {
-		if d.Block && d.Name == "upstream" && d.Module != "" {
+		if d.Block && d.Name == "upstream" && d.Module != "" && d.Module == d.Context {
 			upstreams[d.BlockID] = true
 		}
 	}
@@ -238,9 +257,9 @@ func nginxConfigBackends(directives []nginxDirective) []config.ProxyBackend {
 			if slices.Contains(d.Args[1:], "down") {
 				continue
 			}
-		case d.Name == "proxy_pass" && d.Module == "http":
+		case d.Name == "proxy_pass" && len(d.Args) == 1 && d.Module == "http" && (d.Context == "location" || d.Context == "if" || d.Context == "limit_except"):
 			address = nginxProxyAuthority(address)
-		case d.Name == "proxy_pass":
+		case d.Name == "proxy_pass" && len(d.Args) == 1 && d.Module == "stream" && d.Context == "server":
 		default:
 			continue
 		}

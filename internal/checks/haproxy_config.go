@@ -135,6 +135,10 @@ func DetectHAProxy() HAProxyHost {
 // findHAProxy discovers service processes and configuration paths without
 // applying the separate rules for trusting client addresses in logs.
 func findHAProxy() HAProxyHost {
+	return findHAProxyFrom(auditWebConfigInput{})
+}
+
+func findHAProxyFrom(in webConfigInput) HAProxyHost {
 	host := HAProxyHost{workers: make(map[int]time.Duration), boot: haproxyBootTime()}
 	root, unread := false, ""
 	procs, _ := filepath.Glob(filepath.Join(haproxyProcPath, "[0-9]*"))
@@ -174,7 +178,7 @@ func findHAProxy() HAProxyHost {
 			continue
 		}
 		root = true
-		files, problem := host.configFiles(strings.Split(strings.TrimRight(string(cmdline), "\x00"), "\x00"))
+		files, problem := host.configFiles(in, strings.Split(strings.TrimRight(string(cmdline), "\x00"), "\x00"))
 		if unread == "" {
 			unread = problem
 		}
@@ -209,7 +213,7 @@ func (host *HAProxyHost) retainCurrentWorkers() {
 // configFiles lists the files haproxy loads for args: each -f file or
 // directory, and everything after --. From a directory it loads *.cfg except
 // hidden files, in name order.
-func (h *HAProxyHost) configFiles(args []string) (files []string, problem string) {
+func (h *HAProxyHost) configFiles(in webConfigInput, args []string) (files []string, problem string) {
 	var named []string
 	for i := 1; i < len(args); i++ {
 		if args[i] == "--" {
@@ -231,8 +235,7 @@ func (h *HAProxyHost) configFiles(args []string) (files []string, problem string
 		if !filepath.IsAbs(path) {
 			return files, "haproxy's configuration path " + path + " is relative"
 		}
-		// #nosec G703 -- a configuration path haproxy's root process names.
-		info, err := os.Stat(path)
+		info, err := in.Stat(path)
 		if err != nil {
 			return files, fmt.Sprintf("haproxy configuration not readable: %v", err)
 		}
@@ -244,13 +247,17 @@ func (h *HAProxyHost) configFiles(args []string) (files []string, problem string
 		if info.ModTime().After(h.changed) {
 			h.changed = info.ModTime()
 		}
-		entries, err := os.ReadDir(path)
+		entries, err := in.ReadDir(path)
 		if err != nil {
 			return files, fmt.Sprintf("haproxy configuration not readable: %v", err)
 		}
+		after, err := in.Stat(path)
+		if err != nil || !sameFileSnapshot(info, after) {
+			return files, "haproxy configuration directory changed during read"
+		}
 		for _, e := range entries {
 			if strings.HasSuffix(e.Name(), ".cfg") && !strings.HasPrefix(e.Name(), ".") {
-				files = append(files, filepath.Join(path, e.Name()))
+				files = append(files, joinWebConfigPath(path, e.Name()))
 			}
 		}
 	}

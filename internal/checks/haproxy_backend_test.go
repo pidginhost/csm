@@ -21,9 +21,9 @@ func TestEvaluateConnectionHAProxyBackend(t *testing.T) {
 	now := time.Unix(1000, 0)
 	backends := []config.ProxyBackend{{Host: "203.0.113.20", Port: 30080}, {Host: "2001:db8::20", Port: 30080}, {Host: "app.example", Port: 30443}}
 	reads := 0
-	stubHAProxyBackends(t, func() (config.ProxyPorts, bool) {
+	stubHAProxyBackends(t, func() (proxyDials, bool) {
 		reads++
-		return config.ProxyPorts{Backends: backends}, true
+		return proxyDials{backends: backends}, true
 	}, func() time.Time { return now })
 
 	reported := func(uid uint32, user, dst string, port uint16) bool {
@@ -73,7 +73,7 @@ func TestEvaluateConnectionHAProxyBackend(t *testing.T) {
 	}
 }
 
-func stubHAProxyBackends(t *testing.T, read func() (config.ProxyPorts, bool), clock func() time.Time) {
+func stubHAProxyBackends(t *testing.T, read func() (proxyDials, bool), clock func() time.Time) {
 	t.Helper()
 	previousRead, previousClock := haproxyPortsRead, haproxyClock
 	haproxyPortsRead, haproxyClock = read, clock
@@ -194,7 +194,7 @@ backend app
 func TestHAProxyBackendConcurrentRefresh(t *testing.T) {
 	now := time.Now()
 	reads := 0
-	stubHAProxyBackends(t, func() (config.ProxyPorts, bool) {
+	stubHAProxyBackends(t, func() (proxyDials, bool) {
 		if reads == 0 {
 			if !haproxyBackends.TryLock() {
 				t.Error("cache locked during process and file reads")
@@ -203,7 +203,7 @@ func TestHAProxyBackendConcurrentRefresh(t *testing.T) {
 			}
 		}
 		reads++
-		return config.ProxyPorts{Backends: []config.ProxyBackend{{Host: "192.0.2.1", Port: 30080}}}, true
+		return proxyDials{backends: []config.ProxyBackend{{Host: "192.0.2.1", Port: 30080}}}, true
 	}, func() time.Time { return now })
 	ip := net.ParseIP("192.0.2.1")
 	if !haproxyBackend(109, "haproxy", ip, 30080) {
@@ -311,8 +311,8 @@ func TestProxyBackendNameLimits(t *testing.T) {
 		backends = append(backends, config.ProxyBackend{Host: host, Port: 30080}, config.ProxyBackend{Host: host, Port: 30081})
 		zone["ip "+host] = []string{fmt.Sprintf("2001:db8:1::%x", i+1)}
 	}
-	stubHAProxyBackends(t, func() (config.ProxyPorts, bool) {
-		return config.ProxyPorts{Backends: backends}, true
+	stubHAProxyBackends(t, func() (proxyDials, bool) {
+		return proxyDials{backends: backends}, true
 	}, func() time.Time { return now })
 	dns := stubProxyLookup(t, zone)
 	exempt := func(dst string, port uint16) bool { return haproxyBackend(109, "haproxy", net.ParseIP(dst), port) }
