@@ -472,7 +472,7 @@ func (e quarantineEvidence) checkRecovery(qPath string) error {
 
 // proveCapturedSource checks the captured file against the verified copy.
 func (e quarantineEvidence) proveCapturedSource(stage *safepath.Dir, name string, captured os.FileInfo, qPath string) error {
-	// Persist changed attributes before the last lease check or source read.
+	// Persist changed attributes before the last source read.
 	for range 3 {
 		before, err := e.refreshRecord(qPath)
 		if err != nil {
@@ -491,9 +491,8 @@ func (e quarantineEvidence) proveCapturedSource(stage *safepath.Dir, name string
 				return refuseFileResponse(err)
 			}
 			return e.checkRecovery(qPath)
-		case e.leased != nil && requireQuarantineLease(e.leased) == nil:
-			return e.checkRecovery(qPath)
 		default:
+			// The lease alone does not prove the content.
 			if err = requireScannedContent(e.fd, e.scanned); err != nil {
 				return err
 			}
