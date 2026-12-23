@@ -40,6 +40,7 @@ type ShieldOverride struct {
 	indirect       bool
 	scoped, shared bool
 	unverified     bool
+	oldOnly        bool
 	module         bool
 	marker         string
 	// A setting can start mid-line. For a rewrite, end includes all text
@@ -77,7 +78,7 @@ func (p shieldParser) overrides(content []byte) []ShieldOverride {
 		end := 0
 		for i, o := range overrides {
 			if o.end > end {
-				end = phpshield.INILineEnd(content, o.end)
+				end = phpshield.INILineEnd(content, o.end, o.oldOnly)
 			}
 			overrides[i].end = end
 		}
@@ -151,7 +152,7 @@ func (p shieldParser) settings(content []byte) []ShieldOverride {
 		for _, setting := range phpshield.PrependSettings(content) {
 			add(ShieldOverride{
 				Target: setting.Value, scoped: setting.Scoped,
-				unverified: !setting.ExactKey, indirect: setting.Expression,
+				unverified: !setting.ExactKey, indirect: setting.Expression, oldOnly: setting.OldOnly,
 			}, setting.Start, setting.End)
 		}
 	}

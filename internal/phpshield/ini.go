@@ -123,6 +123,7 @@ type INISetting struct {
 	Scoped     bool
 	ExactKey   bool // PHP applies only the literal name. Detection also reports case variants.
 	Expression bool // The setting wins over earlier ones, but its text is not a literal path.
+	OldOnly    bool // Only PHP versions before 8 read this setting.
 	section    string
 }
 
@@ -198,6 +199,9 @@ func PrependSettings(data []byte) []INISetting {
 	out, old := readings[0], readings[1]
 	if slices.Equal(out, old) {
 		return out
+	}
+	for i := range old {
+		old[i].OldOnly = true
 	}
 	all := slices.Concat(out, old)
 	slices.SortStableFunc(all, func(a, b INISetting) int { return cmp.Compare(a.Start, b.Start) })

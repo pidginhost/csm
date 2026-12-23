@@ -237,3 +237,32 @@ func TestShieldDisagreementIsNotAChainablePlugin(t *testing.T) {
 		t.Fatalf("reported an unconfirmed plugin as chainable: %+v", got)
 	}
 }
+
+// PHP 7.4 reads the prepend and the setting after the NUL. PHP 8.3 stops
+// at the first line. Only the reader that saw the prepend can tell where
+// the comment must end.
+func TestShieldCommentsThroughTheReadingThatSawThePrepend(t *testing.T) {
+	const prefix = "a=\"${CSM_UNSET_TEST}\\\\${\"\n"
+	const prepend = "auto_prepend_file=/x.php\x00"
+	const suffix = "display_errors=0\n"
+	for name, tail := range map[string]string{
+		"keep quoted text inactive": "b=\"\\\\\" \nmemory_limit=192M\n; \"\n",
+		"keep next setting active":  "b=\"\\\\${\"\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := ".user.ini"
+			body := []byte(prefix + prepend + tail + suffix)
+			p := newShieldParser(path)
+			found := p.overrides(body)
+			if len(found) != 1 || found[0].Line != 2 || found[0].Target != "/x.php" || !found[0].unverified {
+				t.Fatalf("expected one PHP 7.4 override, got %+v", found)
+			}
+			got, clean := p.switchOff(body, found, false)
+			want := prefix + shieldBlockedMarkerINI + prepend +
+				strings.ReplaceAll(strings.TrimSuffix(tail, "\n"), "\n", "\n"+shieldBlockedMarkerINI) + "\n" + suffix
+			if !clean || string(got) != want {
+				t.Fatalf("cleanup = %q, clean %v, want %q", got, clean, want)
+			}
+		})
+	}
+}

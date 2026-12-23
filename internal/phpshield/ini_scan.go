@@ -38,9 +38,10 @@ func INIValue(rest []byte, old bool) []byte {
 }
 
 // INILineEnd returns the first line end at or after i where a setting also
-// ends. Commenting out less could uncover text that was inside a string.
-func INILineEnd(data []byte, i int) int {
-	s := iniScanner{data: data}
+// ends. Commenting out less could uncover text that was inside a string. old
+// selects the rules before PHP 8.
+func INILineEnd(data []byte, i int, old bool) int {
+	s := iniScanner{data: data, old: old}
 	for i < len(data) && (i == 0 || !s.lineBreak(i-1)) {
 		i = s.statement(i)
 	}
