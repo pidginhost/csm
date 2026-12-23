@@ -172,7 +172,8 @@ Re-check fails closed: when it cannot prove the condition is gone, the finding s
 | Case | Result |
 |------|--------|
 | Missing or unreadable evidence, package-manager errors, failed CMS discovery or failed database queries | The finding stays active. |
-| The file's bytes changed since detection | The finding is never cleared, because a partial clean and an evasion edit look alike. |
+| CSM verifies the installed file and its version against the [official WordPress release](detection-deep.md#official-wordpress-files) | A content finding clears. Findings about permissions, ownership or location stay. |
+| The file's bytes changed since detection in any other way | The finding is never cleared, because a partial clean and an evasion edit look alike. |
 | The replacement can be proven inert: an empty file or a comment-only stub | The finding drops to Warning instead of clearing. The original severity comes back if the file stops being inert. |
 
 ## Email Security

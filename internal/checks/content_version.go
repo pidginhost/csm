@@ -36,14 +36,9 @@ const JSTaintLogicVersion = 2
 // worker under the new logic.
 const PHPTaintLogicVersion = 4
 
-// contentReverifiableChecks are content findings whose condition can be
-// re-evaluated here by re-running the classifier that produced them on the
-// file's current bytes. Unlike presenceVerifiableChecks, a still-present file
-// may be resolved -- but ONLY when its bytes are byte-for-byte identical to
-// detection time (ContentSHA256 match) and the current classifier no longer
-// flags them. A file modified since detection is never auto-cleared (it could
-// be a partial clean or an evasion edit), preserving the guarantee behind the
-// presence-only design.
+// These classifiers can run again on the current bytes. A present file
+// clears only on a verified release match or an unchanged fingerprint
+// that the classifier no longer flags.
 var contentReverifiableChecks = []string{
 	"suspicious_php_content",
 	"obfuscated_php",
@@ -96,7 +91,7 @@ func ContentDetectionVersion() string {
 // its verifiers can reach. BUMP IT in the same commit as any such change, so an
 // upgraded host sweeps at startup instead of carrying the old behaviour until
 // its next deep-scan cycle.
-const reverifySweepLogicVersion = 2
+const reverifySweepLogicVersion = 4
 
 // FindingReverifyVersion identifies every verifier family the startup sweep
 // runs unattended, plus the sweep's own semantics. Including the exposure

@@ -1181,6 +1181,14 @@ PHP analyzer crashes and stalls are tracked by the failing file paths, contents,
 
 Check crash alerts ignore stack-trace churn, keep account scans separate by account, and re-arm after the same check returns successfully.
 
+## Official WordPress files
+
+Scans and re-checks can dismiss a content finding on installed WordPress core or a wordpress.org plugin. The scanned bytes and the version declaration must both match the same official release at their exact installation paths.
+
+CSM keeps the finding if either checksum is missing, the file changes during verification, or a link makes the location uncertain. Copies in uploads, themes and update staging do not qualify. Findings about permissions, ownership, location, names, databases and incomplete scans stay.
+
+Host-wide scans use the daemon's available checksums immediately. An account scan can wait up to 15 seconds for its own downloads. A later scan or re-check can verify the file once both checksums are available. Scans without the daemon's cache report as before.
+
 ## Re-verifying Findings
 
 A finding records what was true when it was raised. Someone else often resolves the condition behind it: an operator cleans a file, or a virtual patch denies an exposure. None of that changes CSM's own rules. So re-verification runs once per deep-scan cycle, and also when the re-check logic changes.
@@ -1206,7 +1214,7 @@ Each family is re-checked by running again the test that raised it. There are fo
 
 | Outcome | When |
 |---------|------|
-| **Cleared** | The condition is provably gone: the file was removed, or the server has stopped serving it as an exposure. If the same detection returns later, it alerts as a new finding. |
+| **Cleared** | The condition is provably gone: the file was removed, the server has stopped serving it as an exposure, or the file is now byte for byte the [official WordPress file](#official-wordpress-files). If the same detection returns later, it alerts as a new finding. |
 | **Demoted to Warning** | The flagged content is gone but the file changed since detection, so the cleanup cannot be proven byte-for-byte. |
 | **Restored** | A demoted finding whose replacement stops being inert returns to the severity it came from. |
 | **Left alone** | Anything uncertain: an unreachable or half-answered probe, a domain that this host has stopped serving, a replacement that changed while it was being read, a file that still matches. |

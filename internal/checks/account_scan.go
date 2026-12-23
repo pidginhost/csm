@@ -270,7 +270,7 @@ func runAccountChecksBounded(ctx context.Context, cfg *config.Config, store *sta
 	}
 
 	wg.Wait()
-	return findings
+	return dropStockFindings(ctx, findings, stockChecksumWait)
 }
 
 // runAccountScanCheck runs one check under a timeout, recovering any panic.

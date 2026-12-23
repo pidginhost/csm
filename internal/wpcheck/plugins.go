@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -208,7 +209,9 @@ func readPackageHeader(path string) ([]byte, error) {
 // pluginZipURL returns the canonical wordpress.org download URL for a given
 // plugin slug and version.
 func pluginZipURL(slug, version string) string {
-	return fmt.Sprintf("https://downloads.wordpress.org/plugin/%s.%s.zip", slug, version)
+	// The account writes both values. Escaped, they stay one file name of the
+	// plugin directory instead of choosing another path or a query.
+	return "https://downloads.wordpress.org/plugin/" + url.PathEscape(slug+"."+version+".zip")
 }
 
 // FetchPluginChecksums downloads the plugin ZIP from wordpress.org,
@@ -264,12 +267,15 @@ func fetchPluginChecksumsFromURL(url, slug string) (map[string]string, error) {
 			// Skip; callers detect partial results by checking cache emptiness.
 			continue
 		}
-		rel := filepath.Clean(strings.TrimPrefix(name, prefix))
+		rel := strings.TrimPrefix(name, prefix)
 		// Reject path-traversal and absolute paths: a crafted ZIP entry
 		// named "<slug>/../../etc/passwd" would otherwise land in the
 		// checksum map. Defense-in-depth against a compromised CDN.
-		if rel == "." || strings.HasPrefix(rel, "..") || strings.HasPrefix(rel, "/") {
+		if rel == "." || !filepath.IsLocal(rel) || filepath.Clean(rel) != rel {
 			continue
+		}
+		if _, duplicate := out[rel]; duplicate || !zf.Mode().IsRegular() {
+			return nil, fmt.Errorf("ambiguous plugin zip entry %q", name)
 		}
 		rc, err := zf.Open()
 		if err != nil {
@@ -388,6 +394,7 @@ func (c *Cache) startBackgroundPluginFetch(slug, version string) {
 		c.mu.Unlock()
 		return
 	}
+	delete(c.scanFetchAfter, key)
 	c.fetching[key] = true
 	c.mu.Unlock()
 	go c.fetchPluginWithRetry(slug, version, 0)

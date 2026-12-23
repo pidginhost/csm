@@ -2374,13 +2374,12 @@ func (s *phpContentScan) scanFile(ctx context.Context, fullPath string, overlay 
 	}
 	if result.severity >= 0 {
 		var digest string
-		if limit := scanIdentityLimit(ctx); limit > 0 && size >= 0 && size <= limit {
+		limit := scanIdentityLimit(ctx)
+		if size >= 0 && size <= max(limit, contentFingerprintMaxBytes) {
 			digest = phpWindowDigest(f, size, head, tail)
-			if digest == "" {
+			if digest == "" && limit > 0 {
 				siteReadGapsFrom(ctx).add(fullPath)
 			}
-		} else {
-			digest = openFileContentSHA256(f)
 		}
 		finding := phpContentFinding(fullPath, result, info, digest)
 		finding.ScanFileIdentity = accountContentIdentity(ctx, opened, digest)
