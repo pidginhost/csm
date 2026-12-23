@@ -67,6 +67,7 @@ import (
 	"github.com/pidginhost/csm/internal/webui"
 	"github.com/pidginhost/csm/internal/yara"
 	"github.com/pidginhost/csm/internal/yaraworker"
+	"golang.org/x/sync/semaphore"
 )
 
 const eximMainlogPath = platform.EximMainLog
@@ -1439,9 +1440,7 @@ func (d *Daemon) Run() error {
 	// Abort any in-flight periodic scan so d.wg.Wait below is not held for a
 	// whole tier. Scanners observe d.stopCh between cycles; this cancels the
 	// scan currently executing inside RunTier.
-	if d.scanCancel != nil {
-		d.scanCancel()
-	}
+	d.stopScans()
 
 	// Log watchers own their files and close them when their Run loop exits on
 	// d.stopCh; d.wg.Wait below blocks until that happens. Calling Stop here
@@ -1601,6 +1600,19 @@ func (d *Daemon) scanContext() context.Context {
 		return checks.WithModSecReload(d.scanCtx, &d.modsecReload)
 	}
 	return checks.WithModSecReload(context.Background(), &d.modsecReload)
+}
+
+func (d *Daemon) stopScans() {
+	if d.scanCancel == nil {
+		return
+	}
+	d.scanCancel()
+	// Control connections are outside d.wg. Once the scan context is
+	// cancelled no new worker can acquire this slot. Wait for any current
+	// holder to finish stopping its transient unit before closing state.
+	if err := privilegeBitsWorkers.Acquire(context.Background(), 1); err == nil {
+		privilegeBitsWorkers.Release(1)
+	}
 }
 
 // FindingBus returns the per-daemon broadcast.Bus used by passive
@@ -2166,6 +2178,9 @@ func (d *Daemon) processScanFindings(cfg *config.Config, findings []alert.Findin
 func (d *Daemon) processScanFindingsWithCoverage(cfg *config.Config, findings []alert.Finding, purgeChecks []string, coverage *state.ScanCoverage, label string) {
 	checks.StoreLatestScanFindingsWithCoverage(d.store, purgeChecks, findings, coverage)
 	d.applyWPCronAutoFix(cfg, findings)
+	if actions := d.removePrivilegeBits(cfg, findings); len(actions) > 0 {
+		findings = slices.Concat(findings, actions)
+	}
 	syncPHPShieldPreludes(cfg)
 	d.enqueueScanAlerts(findings, label)
 }
@@ -2248,6 +2263,39 @@ func (d *Daemon) applyWPCronAutoFix(cfg *config.Config, findings []alert.Finding
 	if len(actions) > 0 {
 		d.store.AppendHistory(actions)
 	}
+}
+
+// autoRemovePrivilegeBits lets daemon wiring tests avoid the root worker.
+var autoRemovePrivilegeBits = checks.AutoRemovePrivilegeBits
+
+// Scheduled and control scans can finish together. Wait for the earlier
+// worker before reading suppressions and checking the files again.
+var privilegeBitsWorkers = semaphore.NewWeighted(1)
+
+// removePrivilegeBits takes setuid and setgid bits added to packaged files
+// away, clears the findings that no longer hold and returns the actions. It
+// runs here and not in dispatchBatch, which must not wait for a root worker.
+func (d *Daemon) removePrivilegeBits(cfg *config.Config, findings []alert.Finding) []alert.Finding {
+	var candidates []alert.Finding
+	for _, f := range findings {
+		if f.Check == "rpm_integrity" || f.Check == "dpkg_integrity" {
+			candidates = append(candidates, f)
+		}
+	}
+	ctx := d.scanContext()
+	if len(candidates) == 0 || d.store == nil || privilegeBitsWorkers.Acquire(ctx, 1) != nil {
+		return nil
+	}
+	defer privilegeBitsWorkers.Release(1)
+	rules, err := d.store.LoadSuppressionsChecked()
+	if err != nil {
+		csmlog.Warn("leaving package permissions unchanged", "err", err)
+		return nil
+	}
+	candidates = filterUnsuppressedFindings(d.store, candidates, rules)
+	actions, fixedKeys := autoRemovePrivilegeBits(ctx, cfg, candidates)
+	d.store.DismissLatestSnapshots(candidates, fixedKeys)
+	return actions
 }
 
 func filterUnsuppressedFindings(store *state.Store, findings []alert.Finding, suppressions []state.SuppressionRule) []alert.Finding {

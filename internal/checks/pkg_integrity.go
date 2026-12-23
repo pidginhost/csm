@@ -14,6 +14,7 @@ import (
 	"syscall"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/platform"
 )
 
 const privilegeBits = os.ModeSetuid | os.ModeSetgid
@@ -41,17 +42,35 @@ type packageTools struct {
 }
 
 var rpmTools = packageTools{check: "rpm_integrity", installed: rpmInstalled, verify: rpmVerify}
-var debianTools = packageTools{check: "dpkg_integrity", installed: debianInstalled, verify: debianVerify}
+
+// Rechecks detect the platform on demand. Scans and repairs already have
+// a snapshot and must use the same release throughout the operation.
+var debianTools = packageTools{
+	check:  "dpkg_integrity",
+	verify: debianVerify,
+	installed: func(ctx context.Context, names []string) ([]packagedFiles, bool) {
+		return debianInstalled(ctx, names, platform.Detect())
+	},
+}
+
+func debianToolsFor(info platform.Info) packageTools {
+	tools := debianTools
+	tools.installed = func(ctx context.Context, names []string) ([]packagedFiles, bool) {
+		return debianInstalled(ctx, names, info)
+	}
+	return tools
+}
 
 // checkPackages verifies the installed packages among names. Anything short of
 // a full answer marks the check incomplete, so earlier findings stay.
 func (t packageTools) checkPackages(ctx context.Context, names []string) []alert.Finding {
 	var findings []alert.Finding
-	report := func(format, path, pkg, details string) {
+	report := func(prefix, path, pkg, details string) {
 		findings = append(findings, alert.Finding{
 			Severity: alert.Critical,
 			Check:    t.check,
-			Message:  fmt.Sprintf(format, path, pkg),
+			Message:  fmt.Sprintf("%s%s (package: %s)", prefix, path, pkg),
+			FilePath: path,
 			Details:  details,
 		})
 	}
@@ -67,12 +86,12 @@ func (t packageTools) checkPackages(ctx context.Context, names []string) []alert
 			program, inspected := looksExecutableOrLibrary(change.path)
 			complete = complete && inspected
 			if program {
-				report(modifiedPackageFile+"%s (package: %s)", change.path, pkg.name, change.details(t.check))
+				report(modifiedPackageFile, change.path, pkg.name, change.details(t.check))
 			}
 		}
 		added, examined := pkg.addedPrivilegeBits()
 		for _, path := range added {
-			report(privilegedPackageFile+"%s (package: %s)", path, pkg.name,
+			report(privilegedPackageFile, path, pkg.name,
 				"The package does not ship this file with that bit. A program with it runs with the rights of the file's owner or group.")
 		}
 		complete = complete && verified && examined
@@ -215,7 +234,7 @@ func rpmPrivilegeBits(mode uint64) os.FileMode {
 
 // debianInstalled asks for dpkg's own package too, because an absent status
 // file reads as a host with no packages.
-func debianInstalled(ctx context.Context, names []string) ([]packagedFiles, bool) {
+func debianInstalled(ctx context.Context, names []string, info platform.Info) ([]packagedFiles, bool) {
 	args := append([]string{"-W", "-f=" + inventoryMark + `${binary:Package} ${db:Status-Status}\n${db-fsys:Files}\n`, "dpkg"}, names...)
 	// Keep stderr separate so diagnostics cannot split a file name. Exit 1
 	// can mean that some requested packages are unknown. Exit 2 is fatal.
@@ -241,6 +260,7 @@ func debianInstalled(ctx context.Context, names []string) ([]packagedFiles, bool
 	}
 	var packages []packagedFiles
 	var current *packagedFiles
+	release := string(info.OS) + ":" + info.OSVersion
 	readable := false
 	for _, line := range strings.Split(string(out), "\n") {
 		if entry, ok := strings.CutPrefix(line, inventoryMark); ok {
@@ -276,7 +296,7 @@ func debianInstalled(ctx context.Context, names []string) ([]packagedFiles, bool
 		if !strings.HasPrefix(path, "/") {
 			complete = false
 		} else if current != nil {
-			current.bits[path] = debianShippedPrivilegeBits(path)
+			current.bits[path] = debianShippedPrivilegeBits(release, path)
 		}
 	}
 	if !readable {
@@ -299,6 +319,7 @@ func debianInstalled(ctx context.Context, names []string) ([]packagedFiles, bool
 // Debian 11 and later and Ubuntu 20.04 and later ship setuid or setgid. dpkg
 // records no modes. dpkg-statoverride is not consulted: whoever can add a bit
 // can add an override for it. Paths leave out /usr, which older releases do.
+// scripts/debian-privilege-bits.sh compares the list with a release's packages.
 var debianPrivilegedPrograms = map[string]os.FileMode{
 	"/bin/chage":                             os.ModeSetgid,
 	"/bin/chfn":                              os.ModeSetuid,
@@ -323,10 +344,24 @@ var debianPrivilegedPrograms = map[string]os.FileMode{
 	"/libexec/polkit-agent-helper-1":         os.ModeSetuid,
 	"/sbin/pam_extrausers_chkpwd":            os.ModeSetgid,
 	"/sbin/unix_chkpwd":                      os.ModeSetgid,
+
+	// Early bsdutils packages on these releases installed wall setgid tty.
+	// Later releases dropped the bit before their first stable packages.
+	"debian:11:/bin/wall":    os.ModeSetgid,
+	"debian:12:/bin/wall":    os.ModeSetgid,
+	"ubuntu:20.04:/bin/wall": os.ModeSetgid,
+	"ubuntu:20.10:/bin/wall": os.ModeSetgid,
+	"ubuntu:21.04:/bin/wall": os.ModeSetgid,
+	"ubuntu:21.10:/bin/wall": os.ModeSetgid,
+	"ubuntu:22.04:/bin/wall": os.ModeSetgid,
+	"ubuntu:22.10:/bin/wall": os.ModeSetgid,
+	"ubuntu:23.04:/bin/wall": os.ModeSetgid,
+	"ubuntu:23.10:/bin/wall": os.ModeSetgid,
 }
 
-func debianShippedPrivilegeBits(path string) os.FileMode {
-	return debianPrivilegedPrograms[strings.TrimPrefix(path, "/usr")]
+func debianShippedPrivilegeBits(release, path string) os.FileMode {
+	path = strings.TrimPrefix(path, "/usr")
+	return debianPrivilegedPrograms[path] | debianPrivilegedPrograms[release+":"+path]
 }
 
 func rpmVerify(ctx context.Context, pkg, _ string) ([]packageFileChange, bool) {

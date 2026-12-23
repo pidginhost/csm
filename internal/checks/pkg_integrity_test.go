@@ -13,6 +13,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/state"
 )
 
@@ -297,14 +298,48 @@ func TestDebianShippedPrivilegeBits(t *testing.T) {
 		"/usr/bin/crontab":          os.ModeSetgid,
 		"/usr/bin/ssh-agent":        os.ModeSetgid,
 		"/sbin/unix_chkpwd":         os.ModeSetgid,
+		"/usr/bin/wall":             os.ModeSetgid,
 		"/usr/lib/cargo/bin/sudo":   os.ModeSetuid,
 		"/usr/bin/bash":             0,
 		"/usr/local/bin/sudo":       0,
 		"/usr/lib/openssh/sudo":     0,
 		"/usr/sbin/unix_chkpwd.old": 0,
 	} {
-		if got := debianShippedPrivilegeBits(path); got != want {
+		if got := debianShippedPrivilegeBits("debian:12", path); got != want {
 			t.Errorf("%s: %v, want %v", path, got, want)
+		}
+	}
+}
+
+func TestWallShippedModeByRelease(t *testing.T) {
+	withPackageTools(t, false, map[string]toolReply{
+		"dpkg-query -W ": {out: "csm dpkg installed\n /usr/bin/dpkg\ncsm bsdutils installed\n /usr/bin/wall\n /bin/wall\n"},
+	})
+	for _, tc := range []struct {
+		os      platform.OSFamily
+		version string
+		want    os.FileMode
+	}{
+		{platform.OSDebian, "11", os.ModeSetgid},
+		{platform.OSDebian, "12", os.ModeSetgid},
+		{platform.OSDebian, "13", 0},
+		{platform.OSUbuntu, "20.04", os.ModeSetgid},
+		{platform.OSUbuntu, "23.10", os.ModeSetgid},
+		{platform.OSUbuntu, "24.04", 0},
+		{platform.OSUbuntu, "26.10", 0},
+	} {
+		tools, err := privilegeBitsTools(platform.Info{OS: tc.os, OSVersion: tc.version})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pkgs, complete := tools.installed(t.Context(), []string{"bsdutils"})
+		if !complete || len(pkgs) != 1 {
+			t.Fatalf("inventory = %+v, complete = %v", pkgs, complete)
+		}
+		for _, path := range []string{"/usr/bin/wall", "/bin/wall"} {
+			if mode, ok := pkgs[0].bits[path]; !ok || mode != tc.want {
+				t.Errorf("%s %s %s: got %v, listed %t, want %v", tc.os, tc.version, path, mode, ok, tc.want)
+			}
 		}
 	}
 }

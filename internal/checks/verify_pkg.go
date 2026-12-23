@@ -35,7 +35,7 @@ func parsePkgIntegrityFinding(prefix, message string) (file, pkg string, ok bool
 	if i < 0 || !strings.HasSuffix(rest, ")") {
 		return "", "", false
 	}
-	file = strings.TrimSpace(rest[:i])
+	file = rest[:i]
 	pkg = strings.TrimSpace(rest[i+len(sep) : len(rest)-1])
 	if file == "" || pkg == "" {
 		return "", "", false

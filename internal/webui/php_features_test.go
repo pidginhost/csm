@@ -12,7 +12,7 @@ import (
 
 var phpOnlySettingsFields = map[string][]string{
 	"thresholds":    {"xmlrpc_threshold"},
-	"auto_response": {"enforce_permissions", "fix_wp_cron"},
+	"auto_response": {"fix_wp_cron"},
 	"performance": {
 		"php_process_warn_per_user", "php_process_critical_total_multiplier",
 		"wp_memory_limit_max_mb", "wp_transient_warn_mb", "wp_transient_critical_mb",
@@ -52,11 +52,23 @@ func TestPHPSettingsHiddenWithoutPHP(t *testing.T) {
 	}
 }
 
+func TestPermissionHelpMatchesHost(t *testing.T) {
+	full, _ := LookupSettingsSection("auto_response")
+	for _, php := range []bool{false, true} {
+		sec, _ := filterSettingsSection(full, map[string]bool{"php": php})
+		help := lookupSchemaField(sec, "enforce_permissions").Help
+		if strings.Contains(help, "PHP") != php || !strings.Contains(help, "setuid") {
+			t.Errorf("php=%v: help = %q", php, help)
+		}
+	}
+}
+
 const phpSettingsYAML = `hostname: t.example.com
 auto_response:
   enabled: true
   block_ips: false
   enforce_permissions: true
+  fix_wp_cron: true
 performance:
   wp_cron_fix:
     interval_minutes: 18
@@ -72,7 +84,7 @@ func TestSettingsAPIWithoutPHP(t *testing.T) {
 	w := httptest.NewRecorder()
 	s.apiSettingsSections(w, settingsAuthedReq("GET", "/api/v1/settings", "tok", ""))
 	body := w.Body.String()
-	for _, hidden := range []string{`"id":"php_shield"`, "enforce_permissions", "php_process_warn_per_user", "wp_cron_fix"} {
+	for _, hidden := range []string{`"id":"php_shield"`, `"fix_wp_cron"`, "php_process_warn_per_user", "wp_cron_fix"} {
 		if strings.Contains(body, hidden) {
 			t.Errorf("section list shows %s without PHP", hidden)
 		}
@@ -95,13 +107,17 @@ func TestSettingsAPIWithoutPHP(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := resp.Values["enforce_permissions"]; ok {
-		t.Error("GET auto_response returns the hidden enforce_permissions value")
+	if _, ok := resp.Values["fix_wp_cron"]; ok {
+		t.Error("GET auto_response returns the hidden fix_wp_cron value")
+	}
+	// It also covers packaged files, which every host has.
+	if _, ok := resp.Values["enforce_permissions"]; !ok {
+		t.Error("GET auto_response hides enforce_permissions without PHP")
 	}
 
 	// A save neither accepts the hidden field nor drops its value on disk.
-	w = postSettingsChange(t, s, "auto_response", `{"enforce_permissions":false}`)
-	if got := settingsFieldErrors(t, w)["enforce_permissions"]; got != "unknown field" {
+	w = postSettingsChange(t, s, "auto_response", `{"fix_wp_cron":false}`)
+	if got := settingsFieldErrors(t, w)["fix_wp_cron"]; got != "unknown field" {
 		t.Errorf("status %d, field error %q; want unknown field", w.Code, got)
 	}
 	if w = postSettingsChange(t, s, "auto_response", `{"block_ips":true}`); w.Code != http.StatusOK {
@@ -111,7 +127,7 @@ func TestSettingsAPIWithoutPHP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"enforce_permissions: true", "block_ips: true"} {
+	for _, want := range []string{"fix_wp_cron: true", "block_ips: true"} {
 		if !strings.Contains(string(disk), want) {
 			t.Errorf("config lost or missed %q:\n%s", want, disk)
 		}

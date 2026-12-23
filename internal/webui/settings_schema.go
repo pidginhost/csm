@@ -46,6 +46,8 @@ type SettingsField struct {
 	// A host without it does not show the field and cannot set it; the
 	// value in csm.yaml is left alone. Empty means every host.
 	Feature string `json:"-"`
+	// PHPHelp goes before Help on hosts with PHP.
+	PHPHelp string `json:"-"`
 	// FileOnly fields are shown but can only be changed in csm.yaml. They
 	// name a command, executable, path, socket or environment variable the
 	// root daemon acts on, so a browser session must not be able to set them.
@@ -275,7 +277,7 @@ var settingsSections = []SettingsSection{
 			{YAMLPath: "block_ips", Type: "bool", Label: "Block attacker IPs"},
 			{YAMLPath: "block_expiry", Type: "string", Label: "Block expiry", Placeholder: config.DefaultBlockExpiry, Help: fmt.Sprintf("Positive temporary-block duration. Default %s. Admission caps new automatic lifetimes at this duration. Retries keep their first expiry. Existing blocking keeps its own lifetimes.", config.DefaultBlockExpiry)},
 			{YAMLPath: "max_blocks_per_hour", Type: "int", Label: "Max IP blocks per hour", Min: int64p(0), Help: fmt.Sprintf("Admission applies this ceiling to scan, challenge, central and incident IP blocks. Legacy blocking limits only scan-driven blocks. 0 uses the defaults: %d for scan-driven blocks and %d for the admission ledger, which caps any value at %d.", config.DefaultMaxBlocksPerHour, config.DefaultAdmissionCeiling, admission.MaxCeiling)},
-			{YAMLPath: "enforce_permissions", Type: "bool", Label: "Auto-chmod 644 world/group-writable PHP", Feature: "php"},
+			{YAMLPath: "enforce_permissions", Type: "bool", Label: "Fix unsafe file permissions", PHPHelp: "Set world-writable and group-writable PHP files to 644.", Help: "With dry run off, remove setuid and setgid bits that system packages do not ship. A suppression rule for the file keeps its bit."},
 			{YAMLPath: "fix_wp_cron", Type: "bool", Label: "Auto-disable WP-Cron + install system cron", Help: "On perf_wp_cron findings, edit wp-config.php and add a per-user cron. Tune interval/php under Performance.", Feature: "php"},
 			{YAMLPath: "block_cpanel_logins", Type: "bool", Label: "Block on cPanel/webmail login alerts", Feature: "cpanel"},
 			{YAMLPath: "suspend_mailboxes", Type: "bool", Label: "Suspend compromised mailboxes", Nullable: true, Help: "Suspend a mailbox when its compromise evidence adds up or it is caught sending abuse. Default on. Off keeps every finding and incident."},
@@ -288,7 +290,7 @@ var settingsSections = []SettingsSection{
 			{YAMLPath: "permblock_interval", Type: "string", Label: "Permblock window", Placeholder: "24h", Help: "Positive window for counting temporary blocks. Default 24h. Admission counts at most 168h."},
 			{YAMLPath: "clean_database", Type: "bool", Label: "Auto-clean DB injections"},
 			{YAMLPath: "virtual_patch_exposed_files", Type: "enum", Label: "Virtual-patch web-exposed files", Options: []string{"off", "manual", "auto"}, Help: "Write .htaccess 'Require all denied' rules for confirmed web-exposed files. off: detect only. manual: apply via `csm virtual-patch`. auto: apply each scan except warning-only sample SQL (gated by dry_run)."},
-			{YAMLPath: "dry_run", Type: "bool", Label: "Auto-response dry run", Help: "Preview automatic IP blocks and web-exposed-file virtual patches without enforcing them."},
+			{YAMLPath: "dry_run", Type: "bool", Label: "Auto-response dry run", Help: "Preview automatic IP blocks, web-exposed-file virtual patches and removal of added setuid and setgid bits without enforcing them."},
 			{YAMLPath: "verdict_callback.enabled", Type: "bool", Label: "Verdict callback hook"},
 			{YAMLPath: "verdict_callback.url", Type: "string", Label: "Verdict callback URL"},
 			{YAMLPath: "verdict_callback.hmac_secret", Type: "string", Label: "Verdict callback HMAC secret", Secret: true},

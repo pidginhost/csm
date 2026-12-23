@@ -132,6 +132,9 @@ func filterSettingsSection(sec SettingsSection, features map[string]bool) (Setti
 	fields := make([]SettingsField, 0, len(sec.Fields))
 	for _, f := range sec.Fields {
 		if f.Feature == "" || features[f.Feature] {
+			if f.PHPHelp != "" && features["php"] {
+				f.Help = f.PHPHelp + " " + f.Help
+			}
 			fields = append(fields, f)
 		}
 	}

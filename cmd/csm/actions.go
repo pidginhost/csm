@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/actionlog"
+	"github.com/pidginhost/csm/internal/config"
 )
 
 // defaultActionLogDir mirrors the LogsDirectory the packaged unit creates.
@@ -79,11 +80,17 @@ func argOrEmpty(args []string, i int) string {
 // actionLogFile puts the reader on the same file the daemon writes, following
 // the audit-log directory when the operator moved it.
 func actionLogFile() string {
+	cfg, err := tryLoadConfigLiteWith(secretFreeLoadOptions)
+	if err != nil {
+		cfg = nil
+	}
+	return actionLogFileFor(cfg)
+}
+
+func actionLogFileFor(cfg *config.Config) string {
 	dir := defaultActionLogDir
-	if cfg, err := tryLoadConfigLite(); err == nil && cfg != nil {
-		if configured := cfg.Alerts.AuditLog.File.Path; configured != "" {
-			dir = filepath.Dir(configured)
-		}
+	if cfg != nil && cfg.Alerts.AuditLog.File.Path != "" {
+		dir = filepath.Dir(cfg.Alerts.AuditLog.File.Path)
 	}
 	return actionlog.DefaultPath(dir)
 }
