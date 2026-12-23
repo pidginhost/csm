@@ -15,6 +15,8 @@ type ProxyPorts struct {
 	Name     string
 	Listen   []ProxyListen
 	Backends []ProxyBackend
+	// Checks are health check targets. The firewall checks leave them out.
+	Checks []ProxyBackend
 }
 
 // ProxyListen is one TCP port the proxy accepts clients on, on an address

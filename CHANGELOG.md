@@ -14,6 +14,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - With automatic permission fixes on and dry run off, CSM removes unexpected setuid and setgid bits from packaged files unless you suppress the finding.
 - Quarantine now removes confirmed malicious files more reliably, also while they are in use, and restores them with their latest permissions, owner and modification time.
 - Automatic file response now pauses less often because of a single account.
+- HAProxy connections are now left out of outbound connection alerts only when root alone can change its configuration.
 
 ### Changed
 
@@ -23,6 +24,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 - PHP files cleaned after detection no longer use automatic response capacity when their permissions or timestamps change.
 - CSM no longer reports an unexpected setgid bit on the `wall` command on Debian 11 and 12 and Ubuntu 20.04 to 23.10.
+- Outbound connection alerts no longer fire for HAProxy backends given by hostname, HAProxy health checks, or Nginx connecting to its configured backends.
 
 ## [4.22.0] - 2026-12-23
 

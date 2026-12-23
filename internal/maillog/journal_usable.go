@@ -175,18 +175,25 @@ func mailUnitsCovered(units []string) bool {
 // RootProcess reports whether the process whose /proc directory is proc runs
 // as root.
 func RootProcess(proc string) (bool, error) {
+	ids, err := ProcessUIDs(proc)
+	return err == nil && ids[0] == "0" && ids[1] == "0", err
+}
+
+// ProcessUIDs returns the real, effective, saved and filesystem uid of the
+// process whose /proc directory is proc.
+func ProcessUIDs(proc string) (ids [4]string, err error) {
 	// #nosec G304 -- procfs status of a numeric process directory under the probe root.
 	status, err := os.ReadFile(filepath.Join(proc, "status"))
 	if err != nil {
-		return false, err
+		return ids, err
 	}
 	for line := range strings.SplitSeq(string(status), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) == 5 && fields[0] == "Uid:" {
-			return fields[1] == "0" && fields[2] == "0", nil
+			return [4]string(fields[1:]), nil
 		}
 	}
-	return false, errors.New("process status has no Uid")
+	return ids, errors.New("process status has no Uid")
 }
 
 // ProcessUnit is the systemd service that process runs in, empty when none.

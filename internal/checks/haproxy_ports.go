@@ -4,10 +4,9 @@ import (
 	"net"
 	"net/netip"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/pidginhost/csm/internal/config"
 )
@@ -42,13 +41,15 @@ func runningHAProxyPorts() (ports config.ProxyPorts, known bool) {
 	if !host.Running || host.Rewrite != "" {
 		return config.ProxyPorts{}, true
 	}
+	// An account that can write this configuration could exempt any address.
+	in := siteConfigInput()
 	var text strings.Builder
 	for _, path := range host.Configs {
 		before, err := osFS.Stat(path)
 		if err != nil {
 			return config.ProxyPorts{}, true
 		}
-		data, err := readSensitiveRegularFile(path)
+		data, err := in.ReadFile(path)
 		if err != nil {
 			return config.ProxyPorts{}, true
 		}
@@ -71,12 +72,7 @@ func runningHAProxyPorts() (ports config.ProxyPorts, known bool) {
 
 var (
 	haproxyPortsRead = runningHAProxyPorts
-	haproxyBackends  struct {
-		sync.Mutex
-		read    time.Time
-		set     map[netip.AddrPort]bool
-		refresh sync.Mutex // one process scan at a time, cache lock not held
-	}
+	haproxyBackends  proxyBackends
 )
 
 // haproxyBackend reports whether the packaged haproxy is configured to send
@@ -84,49 +80,13 @@ var (
 // connections are not an account phoning home. A hosting account that
 // happens to share the name is not the service.
 func haproxyBackend(uid uint32, user string, ip net.IP, port uint16) bool {
-	addr, ok := netip.AddrFromSlice(ip)
-	if uid >= 1000 || user != "haproxy" || !ok {
+	if uid >= 1000 || user != "haproxy" {
 		return false
 	}
-	key := netip.AddrPortFrom(addr.Unmap(), port)
-	b := &haproxyBackends
-	// A hit stays usable for a minute. A miss reads the configuration
-	// again, since a reload can add a backend, but not for every connection.
-	cached := func() (hit, fresh bool) {
-		b.Lock()
-		defer b.Unlock()
-		age := haproxyClock().Sub(b.read)
-		hit = b.set[key]
-		return hit, b.set != nil && age < time.Minute && (hit || age < 5*time.Second)
-	}
-	if hit, fresh := cached(); fresh {
-		return hit
-	}
-	b.refresh.Lock()
-	defer b.refresh.Unlock()
-	// Another caller may have read it while this one waited.
-	if hit, fresh := cached(); fresh {
-		return hit
-	}
-	b.Lock()
-	set := b.set
-	b.Unlock()
-
-	// With an edit waiting for a reload, the service still runs what was
-	// read before, so that answer stands.
-	if ports, known := haproxyPortsRead(); known {
-		set = make(map[netip.AddrPort]bool)
-		for _, backend := range ports.Backends {
-			ip, err := netip.ParseAddr(backend.Host)
-			if err == nil && ip.Zone() == "" && backend.Port > 0 && backend.Port <= 65535 {
-				set[netip.AddrPortFrom(ip.Unmap(), uint16(backend.Port))] = true
-			}
-		}
-	}
-	b.Lock()
-	b.read, b.set = haproxyClock(), set
-	b.Unlock()
-	return set[key]
+	return haproxyBackends.has(uid, ip, port, func() (proxyDials, bool) {
+		ports, known := haproxyPortsRead()
+		return proxyDials{backends: slices.Concat(ports.Backends, ports.Checks), anyUID: true}, known
+	})
 }
 
 // haproxyConfigPorts lists the bind and server addresses in a haproxy
@@ -158,18 +118,16 @@ func haproxyConfigPorts(text string) config.ProxyPorts {
 			}
 			continue
 		}
-		addr, ok := haproxyAddress(line.address)
-		if !ok || addr.host == "" || addr.host == "*" {
-			continue
+		if addr, ok := haproxyAddress(line.address); ok {
+			if b, fixed := addr.backend(); fixed && !backends[b] {
+				backends[b] = true
+				ports.Backends = append(ports.Backends, b)
+			}
 		}
-		n, err := strconv.ParseUint(addr.port, 10, 16)
-		if err != nil || n == 0 {
-			continue
-		}
-		b := config.ProxyBackend{Host: addr.host, Port: int(n), Network: addr.network}
-		if !backends[b] {
-			backends[b] = true
-			ports.Backends = append(ports.Backends, b)
+		if addr, ok := line.server.checkAddress(line.address); ok {
+			if b, fixed := addr.backend(); fixed {
+				ports.Checks = append(ports.Checks, b)
+			}
 		}
 	}
 	return ports
@@ -178,12 +136,71 @@ func haproxyConfigPorts(text string) config.ProxyPorts {
 type haproxyPortLine struct {
 	address      string
 	bind, v6only bool
+	server       haproxyServer
+}
+
+// haproxyServer is what server and default-server options say about whether
+// a server is in use and where its health check connects.
+type haproxyServer struct {
+	disabled, check bool
+	port, addr      string
+}
+
+func (s haproxyServer) with(options []haproxyWord) haproxyServer {
+	for i := 0; i < len(options); i++ {
+		switch key := options[i].text; {
+		case key == "disabled", key == "enabled":
+			s.disabled = key == "disabled"
+		case key == "check", key == "no-check":
+			s.check = key == "check"
+		case i+1 == len(options):
+		case key == "port":
+			i++
+			s.port = options[i].text
+		case key == "addr":
+			i++
+			s.addr = options[i].text
+		case haproxyOptionNamed(key):
+			i++
+		}
+	}
+	return s
+}
+
+// checkAddress is where the health check of a server at address connects.
+// Without a port option it uses the port in addr, then the server's own. An
+// environment variable keeps its $ and is neither an address nor a port.
+func (s haproxyServer) checkAddress(address string) (haproxyEndpoint, bool) {
+	if !s.check {
+		return haproxyEndpoint{}, false
+	}
+	// The server's port is optional here: the check need not use it.
+	parse := func(raw string) (haproxyEndpoint, bool) {
+		if i := strings.LastIndexAny(raw, ":]"); i < 0 || raw[i] == ']' {
+			raw += ":"
+		}
+		return haproxyAddress(raw)
+	}
+	target, ok := parse(address)
+	if s.addr != "" {
+		port := target.port
+		if target, ok = parse(s.addr); target.port == "" {
+			target.port = port
+		}
+	}
+	if s.port != "" {
+		target.port = s.port
+	}
+	return target, ok
 }
 
 // A disabled directive may follow the binds and servers it disables.
 // Keep the start of each section so it can be withdrawn as a whole.
 func haproxyPortLines(text string, defaultV6Only bool) []haproxyPortLine {
-	type settings struct{ disabled, serverDisabled bool }
+	type settings struct {
+		disabled bool
+		server   haproxyServer
+	}
 	var defaults, current settings
 	named := make(map[string]settings)
 	var lines []haproxyPortLine
@@ -234,7 +251,7 @@ func haproxyPortLines(text string, defaultV6Only bool) []haproxyPortLine {
 		case "disabled", "enabled":
 			current.disabled = key == "disabled"
 		case "default-server":
-			current.serverDisabled = haproxyServerDisabled(words[1:], current.serverDisabled)
+			current.server = current.server.with(words[1:])
 		case "bind":
 			if len(words) < 2 || words[1].env {
 				continue
@@ -249,10 +266,14 @@ func haproxyPortLines(text string, defaultV6Only bool) []haproxyPortLine {
 				}
 				address++
 			}
-			if len(words) <= address || words[address].env || haproxyServerDisabled(words[address+1:], current.serverDisabled) {
+			if len(words) <= address || words[address].env {
 				continue
 			}
-			lines = append(lines, haproxyPortLine{address: words[address].text})
+			server := current.server.with(words[address+1:])
+			if server.disabled {
+				continue
+			}
+			lines = append(lines, haproxyPortLine{address: words[address].text, server: server})
 		}
 	}
 	finish()
@@ -261,21 +282,25 @@ func haproxyPortLines(text string, defaultV6Only bool) []haproxyPortLine {
 
 func haproxyOption(words []haproxyWord, option string) bool {
 	for i := 0; i < len(words); i++ {
-		switch words[i].text {
-		case "name", "cookie", "id", "track", "crt", "interface":
-			i++ // A name can spell an option.
-		case option:
+		if words[i].text == option {
 			return true
+		}
+		if haproxyOptionNamed(words[i].text) {
+			i++
 		}
 	}
 	return false
 }
 
-func haproxyServerDisabled(words []haproxyWord, disabled bool) bool {
-	if haproxyOption(words, "enabled") {
-		return false
+// haproxyOptionNamed reports whether a bind or server option takes a value
+// the operator chooses freely, which can spell another option.
+func haproxyOptionNamed(option string) bool {
+	switch option {
+	case "name", "cookie", "id", "track", "crt", "interface", "resolvers", "ca-file", "crl-file",
+		"sni", "check-sni", "verifyhost", "agent-send", "namespace", "guid":
+		return true
 	}
-	return disabled || haproxyOption(words, "disabled")
+	return false
 }
 
 func haproxyTemplateRange(raw string) bool {
@@ -292,6 +317,13 @@ type haproxyEndpoint struct {
 	host, port string
 	ip         netip.Addr
 	network    string
+}
+
+// backend is the endpoint as a fixed destination, when it is one.
+func (e haproxyEndpoint) backend() (config.ProxyBackend, bool) {
+	n, err := strconv.ParseUint(e.port, 10, 16)
+	return config.ProxyBackend{Host: e.host, Port: int(n), Network: e.network},
+		err == nil && n != 0 && e.host != "" && e.host != "*"
 }
 
 // HAProxy uses the last colon as the separator even for unbracketed IPv6.
