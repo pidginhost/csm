@@ -16,6 +16,13 @@ test('innerHTML round-trips the markup pages generate', () => {
     assert.match(document.getElementById('t').outerHTML, /web&lt;shell&gt;/);
 });
 
+test('HTML normalizes literal line endings before decoding character references', () => {
+    const { document } = createWindow('<div data-path="a\rb\r\nc&#13;d">a\rb\r\nc&#13;d</div>');
+    const div = document.querySelector('div');
+    assert.equal(div.getAttribute('data-path'), 'a\nb\nc\rd');
+    assert.equal(div.textContent, 'a\nb\nc\rd');
+});
+
 test('a table row lists its own cells', () => {
     const { document } = createWindow('<table><tbody><tr id="r"><th>H</th><td>A<table><tr><td>inner</td></tr></table></td></tr></tbody></table>');
     const cells = document.getElementById('r').cells;

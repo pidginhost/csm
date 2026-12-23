@@ -442,6 +442,7 @@ function serialize(n) {
 // attributes, text, comments and character references. It does not repair
 // malformed markup beyond closing an unclosed element at its parent's end.
 function parseHTML(doc, html, parent) {
+    html = html.replace(/\r\n?/g, '\n');
     const stack = [parent];
     const top = () => stack[stack.length - 1];
     let i = 0;

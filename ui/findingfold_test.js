@@ -301,3 +301,183 @@ test('the stylesheet hides a closed finding on screen and prints it', () => {
     assert.match(css, /^\.csm-fold-closed \{ display: none; \}$/m);
     assert.match(css, /^@media print \{ \.csm-fold-closed \{ display: table-row; \} \}$/m);
 });
+
+test('refresh keeps only the same selected findings across changes in a file row', async () => {
+    const page = await open(layers());
+    toggle(page).click();
+    fold(page).querySelector('input').click();
+    const [a, b, changed] = layers();
+    changed.content_sha256 = 'b'.repeat(64);
+    await refresh(page, [changed, b, finding('new_check', FILE), a]);
+    assert.equal(toggle(page).getAttribute('aria-expanded'), 'true');
+    assert.equal(selected(page), '1');
+    assert.equal(fold(page).querySelector('input').indeterminate, true);
+    assert.equal(page.document.getElementById('select-all').indeterminate, true);
+    assert.equal(page.document.getElementById('bulk-fix-btn').classList.contains('d-none'), true);
+    await refresh(page, [b, a]);
+    assert.equal(row(page, a.check).querySelector('input').checked, true);
+    page.document.getElementById('bulk-dismiss-btn').click();
+    await settle();
+    assert.deepEqual(page.pending('/api/v1/dismiss')[0].body.keys, [a.key]);
+});
+
+test('a keyboard user keeps focus and hears the file row state after refresh', async () => {
+    const page = await open(layers());
+    const before = fold(page);
+    press(page, page.document.body, 'j');
+    press(page, page.document.activeElement, ' ');
+    assert.equal(fold(page).getAttribute('aria-expanded'), 'true');
+    page.window.CSM.refresh.manual();
+    await settle();
+    page.respond('/api/v1/findings/enriched', 200, list(layers()));
+    await settle();
+    assert.notEqual(fold(page), before);
+    assert.equal(page.document.activeElement === fold(page), true);
+    press(page, page.document.activeElement, 'o');
+    assert.equal(fold(page).getAttribute('aria-expanded'), 'false');
+    assert.equal(toggle(page).getAttribute('aria-expanded'), 'false');
+    for (const key of ['d', 'f']) press(page, page.document.activeElement, key);
+    assert.equal(page.confirmed, undefined);
+});
+
+test('leaving the account input does not replace the file button being clicked', async () => {
+    const page = await open(layers());
+    const account = page.document.getElementById('account-filter');
+    account.value = 'alice';
+    account.dispatchEvent(new page.window.Event('input'));
+    const button = toggle(page);
+    account.dispatchEvent(new page.window.Event('change'));
+    assert.equal(button.isConnected, true);
+    button.click();
+    assert.equal(toggle(page).getAttribute('aria-expanded'), 'true');
+});
+
+test('a file absent on refresh releases its open state', async () => {
+    const page = await open(layers());
+    toggle(page).click();
+    await refresh(page, [layers()[1]]);
+    await refresh(page, layers());
+    assert.equal(toggle(page).getAttribute('aria-expanded'), 'false');
+});
+
+test('account folds never move a finding out of its collapsed account', async () => {
+    const [a, b, c, d] = layers();
+    d.account = 'bob';
+    const page = await open([a, b, c, d], { path: '/findings?group=account' });
+    page.document.querySelector('[data-csm-group-key="bob"] button').click();
+    assert.deepEqual(shown(page), ['# alice', c.check + '+' + a.check, '# bob']);
+    change(page, page.document.getElementById('select-all'), true);
+    page.document.getElementById('bulk-dismiss-btn').click();
+    await settle();
+    assert.deepEqual(page.pending('/api/v1/dismiss')[0].body.keys, [c.key, a.key]);
+    let rows;
+    page.window.CSM.exportTable = data => { rows = data; };
+    page.document.getElementById('export-json').click();
+    assert.deepEqual(Array.from(rows, r => r.check), [c.check, a.check]);
+});
+
+test('account names are literal, including all and object property names', async () => {
+    const [a, b, c, d] = layers();
+    a.account = c.account = '__proto__';
+    d.account = 'all';
+    const page = await open([a, b, c, d], { path: '/findings?account=all' });
+    assert.deepEqual(shown(page), [d.check]);
+    change(page, page.document.getElementById('account-filter'), '');
+    page.document.querySelector('[data-group-mode="account"]').click();
+    assert.deepEqual(shown(page), ['# __proto__', c.check + '+' + a.check, '# all', d.check, '# bob', b.check]);
+});
+
+test('a check disappearing during refresh does not expose unrelated findings', async () => {
+    const page = await open(layers(), { path: '/findings?check=webshell' });
+    await refresh(page, layers().filter(f => f.check !== 'webshell'));
+    assert.deepEqual(shown(page), []);
+    assert.equal(page.document.getElementById('check-filter').value, 'webshell');
+    assert.equal(summary(page), 'No matches (3 total)');
+});
+
+test('file identity and action attributes survive HTML parsing exactly', async () => {
+    const path = '/home/alice/x\r"<tag>&.php';
+    const message = 'one\r\ntwo"><input checked><b>three</b>';
+    const a = finding('a', path, { message, has_fix: true });
+    const page = await open([a, finding('b', path), finding('different', path.replace('\r', '\n'))]);
+    assert.deepEqual(shown(page), ['a+b', 'different']);
+    assert.equal(fold(page).querySelector('input').getAttribute('aria-label'), 'Select 2 findings on ' + path);
+    assert.equal(row(page, 'a').querySelectorAll('input').length, 1);
+    assert.equal(row(page, 'a').cells[3].textContent, message);
+    fold(page).querySelector('input').click();
+    page.document.getElementById('bulk-fix-btn').click();
+    await settle();
+    assert.deepEqual(page.pending('/api/v1/fix-bulk')[0].body, [
+        { key: a.key, check: 'a', message, details: '', file_path: path }
+    ]);
+});
+
+for (const [action, endpoint] of [['dismiss', 'dismiss'], ['fix', 'fix-bulk'], ['suppress', 'suppressions']]) {
+    test('bulk ' + action + ' stops when the file is hidden during confirmation', async () => {
+        const page = await open(layers(), { path: '/findings?group=account' });
+        let confirm;
+        page.window.CSM.confirm = () => new Promise(resolve => { confirm = resolve; });
+        fold(page).querySelector('input').click();
+        page.document.getElementById('bulk-' + action + '-btn').click();
+        page.document.querySelector('[data-csm-group-key="alice"] button').click();
+        assert.equal(selected(page), '0');
+        confirm();
+        await settle();
+        assert.equal(page.pending('/api/v1/' + endpoint).length, 0);
+    });
+}
+
+test('bulk suppress counts rules on one file and stops sending if the view changes', async () => {
+    const page = await open(layers());
+    fold(page).querySelector('input').click();
+    page.document.getElementById('bulk-suppress-btn').click();
+    await settle();
+    assert.match(page.confirmed, /3 suppression rule/);
+    change(page, page.document.getElementById('check-filter'), 'webshell');
+    row(page, 'webshell').querySelector('input').click();
+    page.respond('/api/v1/suppressions', 200, { ok: true });
+    await settle();
+    assert.equal(page.pending('/api/v1/suppressions').length, 0);
+    assert.equal(selected(page), '1', 'the interrupted batch cleared a new selection');
+});
+
+test('bulk suppress refuses a rule covering a filtered sibling of the same check', async () => {
+    const page = await open([
+        finding('a', FILE, { key: 'a:1', message: 'match' }),
+        finding('a', FILE, { key: 'a:2', message: 'excluded' }),
+        finding('b', FILE, { message: 'match' })
+    ], { path: '/findings?search=match' });
+    fold(page).querySelector('input').click();
+    page.document.getElementById('bulk-suppress-btn').click();
+    await settle();
+    assert.equal(page.confirmed, undefined);
+    assert.equal(page.pending('/api/v1/suppressions').length, 0);
+});
+
+test('bulk suppress never silently trims the selected file name', async () => {
+    const page = await open([finding('a', FILE + ' '), finding('b', FILE + ' '), finding('a', FILE)]);
+    fold(page).querySelector('input').click();
+    page.document.getElementById('bulk-suppress-btn').click();
+    await settle();
+    assert.equal(page.confirmed, undefined);
+    assert.equal(page.pending('/api/v1/suppressions').length, 0);
+});
+
+test('printing includes all matching file rows and restores paging and bulk scope', async () => {
+    const many = Array.from({ length: 25 }, (_, i) => finding('single', FILE + i));
+    const page = await open(many.concat(layers()));
+    change(page, page.document.getElementById('select-all'), true);
+    assert.equal(selected(page), '25');
+    page.document.querySelector('#findings-table-controls [data-page="2"]').click();
+    fold(page).querySelector('input').click();
+    assert.equal(selected(page), '3');
+    page.window.CSM.printTables.prepare();
+    assert.equal(shown(page).length, 27);
+    assert.equal(row(page, 'php_remote_taint').style.display, '');
+    page.window.CSM.printTables.restore();
+    assert.deepEqual(shown(page), [ALL_LAYERS, 'webshell']);
+    assert.equal(selected(page), '3');
+    page.document.getElementById('bulk-dismiss-btn').click();
+    await settle();
+    assert.deepEqual(page.pending('/api/v1/dismiss')[0].body.keys, [layers()[2].key, layers()[3].key, layers()[0].key]);
+});

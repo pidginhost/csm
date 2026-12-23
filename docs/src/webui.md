@@ -118,12 +118,14 @@ The open finding is kept in the URL as `?key=<finding key>`, so the link reopens
 
 When several checks flag the same file, the list and account views show one row for the file. The row has the strongest severity, the name of each check, the earliest first seen and the latest last seen time. Click it to see the findings.
 
-- Fix, Re-check, Dismiss and Suppress stay on each finding, so an action on one leaves the others in place.
-- Selecting the file row selects every finding it stands for. The bulk bar counts findings, not rows.
+- Open the row to use Fix, Re-check, Dismiss or Suppress on a finding.
+- Selecting the file row selects every finding it represents. The bulk bar counts individual findings.
+- Refresh keeps files open and preserves selections on unchanged findings. New findings start unchecked.
 - Filters and search pick findings first. If they leave out part of a file, the row says so, for example `2 of 3 findings`, and stands only for the ones shown. A single finding left shows as an ordinary row.
 - Search also matches the file path.
 - A file row counts as one row for the page size and sorts by the values it shows. The line under the table gives both numbers.
-- Exports and printed pages include the findings under a closed row.
+- Exports include findings under closed file rows on the current page. Printing includes all matching pages. Both omit collapsed account and check groups.
+- If a file has findings from different accounts, the account view groups them separately.
 - The check type view does not combine findings, because it puts each check in its own group.
 
 Alerts, automatic response and the API still treat each finding on its own.
@@ -430,11 +432,13 @@ Threat Intel bulk block and whitelist actions accept up to 100 selected IPs and 
 
 Findings bulk fix also asks for a smaller selection when the request would exceed the API body-size limit, which includes finding details.
 
-Findings bulk suppress creates one path rule per selected file, up to 100 files, with the file name matched literally:
+Bulk Suppress creates one rule per check and file, up to 100 rules. Each rule matches the file name literally.
 
 - Selected findings that name no file are skipped.
+- Select every finding for the same check and file. A rule would also hide any you left out.
+- Bulk Suppress refuses paths with leading or trailing whitespace.
 - A rule for a whole check is made from one finding.
-- Rules are saved one at a time. A failure stops the rest and reports how many were saved.
+- Rules are saved one at a time. A failure or a change to the selection stops the rest and reports how many were saved.
 
 ## Security
 
