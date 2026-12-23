@@ -192,22 +192,13 @@ func TestQuarantineEventIdentityUsesScannedHead(t *testing.T) {
 }
 
 func TestQuarantineAdmissionReads(t *testing.T) {
-	for _, check := range []string{"signature_match_realtime", "obfuscated_php", RemovedFileRestoredCheck} {
+	for _, check := range []string{"webshell", "backdoor_binary", "phishing_page"} {
 		t.Run(check, func(t *testing.T) {
 			cfg, homes := fileResponseFixture(t, "  max_file_actions_per_hour: 1\n")
 			first := responseFile(t, homes, "bob", "first", []byte("detected"))
 			AutoQuarantineFiles(cfg, []alert.Finding{first})
 			f := responseFile(t, homes, "alice", "next.php", makeHighEntropyContent(t, 2048))
-			f.Check, f.Details = check, "Category: dropper\n"
-			switch check {
-			case RemovedFileRestoredCheck:
-				st := actionlog.Stat(f.FilePath)
-				rememberRemovedFile(f.FilePath, st.Digest, st.Size, "quarantine")
-				f = restoredFinding(f.FilePath)
-			case "obfuscated_php":
-				f.DetectLogic = ContentDetectionVersion()
-				f.FileResponseIdentity = "earlier"
-			}
+			f.Check = check
 			event, err := os.Open(f.FilePath)
 			if err != nil {
 				t.Fatal(err)

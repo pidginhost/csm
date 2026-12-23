@@ -247,7 +247,17 @@ func AutoQuarantineFiles(cfg *config.Config, findings []alert.Finding) []alert.F
 		if err != nil || info.Mode()&os.ModeSymlink != 0 {
 			continue
 		}
-		if realtime && !realtimeCategory(f) {
+		// Judge first what needs the bytes, so that an outdated finding uses
+		// no attempt. responseContent judges the bytes that are moved.
+		if realtime && !realtimeMatchAt(f, path, nil, info) {
+			continue
+		}
+		if f.FileResponseIdentity != "" && f.FileResponseIdentity != fileResponseIdentity(info) {
+			if _, critical := scheduledPHPFinding(path); !critical {
+				continue
+			}
+		}
+		if cleanedSinceScan(f, path, info, nil) {
 			continue
 		}
 		clean := !realtime && ShouldCleanInsteadOfQuarantine(path)
@@ -256,16 +266,12 @@ func AutoQuarantineFiles(cfg *config.Config, findings []alert.Finding) []alert.F
 		if restored {
 			// Repeat what CSM did to these bytes before: the path alone does
 			// not say whether the whole file was malicious.
-			var ok bool
-			removed, ok = RemovedFileAt(path)
-			if !ok || removed.RestoreKey() != f.DedupKey || removed.Size != info.Size() || removed.SHA256 == "" {
+			removed, info = restoredFileResponseInfo(path, f.DedupKey, info)
+			if info == nil {
 				continue
 			}
 			clean = removed.Action == "clean"
 			if clean && filepath.Base(path) == ".htaccess" {
-				if _, matched := restoredFileResponseInfo(path, f.DedupKey, info); matched == nil {
-					continue
-				}
 				seen[key] = true
 				actions = append(actions, AutoCleanHtaccess(cfg, []alert.Finding{f})...)
 				continue
@@ -602,13 +608,11 @@ func isHighConfidenceRealtimeMatch(f alert.Finding, path string, data []byte) bo
 	return realtimeMatchAt(f, path, data, nil)
 }
 
-func realtimeCategory(f alert.Finding) bool {
-	cat := extractCategory(f.Details)
-	return cat == "dropper" || cat == "webshell"
-}
-
 func realtimeMatchAt(f alert.Finding, path string, data []byte, expected os.FileInfo) bool {
-	if !realtimeCategory(f) {
+	cat := extractCategory(f.Details)
+	switch cat {
+	case "dropper", "webshell":
+	default:
 		return false
 	}
 
@@ -939,9 +943,6 @@ func inlineQuarantineInfo(f alert.Finding, path string, data []byte, scanned os.
 		if !CanFingerprintContent(info.Size()) && !sameContentShape(info, scanned) {
 			return nil, false
 		}
-	}
-	if data == nil {
-		return info, realtimeCategory(f)
 	}
 	return info, realtimeMatchAt(f, path, data, info)
 }

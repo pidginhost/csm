@@ -1,0 +1,74 @@
+//go:build linux
+
+package checks
+
+import (
+	"bytes"
+	"os"
+	"testing"
+
+	"github.com/pidginhost/csm/internal/actionlog"
+	"github.com/pidginhost/csm/internal/alert"
+)
+
+const harmlessPHP = "<?php echo 'site';\n"
+
+// A finding that no longer holds takes nothing from the hourly limit.
+func TestOutdatedFindingLeavesTheLimit(t *testing.T) {
+	scheduled := func(f *alert.Finding) {
+		f.Check, f.DetectLogic, f.ContentSHA256 = "obfuscated_php", ContentDetectionVersion(), hashBytes([]byte(criticalPHP))
+	}
+	for _, tc := range []struct {
+		name, rel, body string
+		set             func(t *testing.T, f *alert.Finding)
+	}{
+		{"weak signature match", "a.php", string(bytes.Repeat([]byte("<?php echo 'hello'; ?>\n"), 40)), func(_ *testing.T, f *alert.Finding) {
+			f.Check, f.Details = "signature_match_realtime", "Category: dropper\n"
+		}},
+		{"cleaned file", "a.php", harmlessPHP, func(_ *testing.T, f *alert.Finding) { scheduled(f) }},
+		{"cleaned plugin file", "wp-content/plugins/example/a.php", harmlessPHP, func(_ *testing.T, f *alert.Finding) { scheduled(f) }},
+		{"rewritten scheduled file", "a.php", harmlessPHP, func(_ *testing.T, f *alert.Finding) {
+			scheduled(f)
+			f.FileResponseIdentity = "earlier"
+		}},
+		{"other file at a removed path", "a.php", "other content", func(t *testing.T, f *alert.Finding) {
+			rememberRemovedFile(f.FilePath, hashBytes([]byte("REMOVED BYTES")), int64(len("other content")), "quarantine")
+			*f = restoredFinding(f.FilePath)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sink := withActionSink(t)
+			cfg, homes := fileResponseFixture(t, "  max_file_actions_per_hour: 1\n")
+			outdated := responseFile(t, homes, "alice", tc.rel, []byte(tc.body))
+			tc.set(t, &outdated)
+			malware := responseFile(t, homes, "bob", "miner", []byte("detected content"))
+			actions := AutoQuarantineFiles(cfg, []alert.Finding{outdated, malware})
+			assertResponseFile(t, outdated.FilePath, []byte(tc.body))
+			if _, err := os.Lstat(malware.FilePath); !os.IsNotExist(err) {
+				t.Errorf("malware was not moved: %v", err)
+			}
+			if len(actions) != 1 || actions[0].RemediationStatus != "quarantined" {
+				t.Errorf("actions: %+v", actions)
+			}
+			for _, r := range sink.records {
+				if r.Result != actionlog.Applied {
+					t.Errorf("record: %+v", r)
+				}
+			}
+		})
+	}
+}
+
+// Without the scanned bytes the file itself is judged first.
+func TestWeakMatchWithoutDataLeavesTheLimit(t *testing.T) {
+	cfg, homes := fileResponseFixture(t, "  max_file_actions_per_hour: 1\n")
+	weak := responseFile(t, homes, "alice", "a.php", bytes.Repeat([]byte("<?php echo 'hello'; ?>\n"), 40))
+	weak.Check, weak.Details = "signature_match_realtime", "Category: dropper\n"
+	if _, moved := InlineQuarantineGated(cfg, weak, weak.FilePath, nil); moved {
+		t.Fatal("moved a weak match")
+	}
+	malware := responseFile(t, homes, "bob", "miner", []byte("detected content"))
+	if actions := AutoQuarantineFiles(cfg, []alert.Finding{malware}); responsePauses(actions) != 0 {
+		t.Fatalf("actions: %+v", actions)
+	}
+}
