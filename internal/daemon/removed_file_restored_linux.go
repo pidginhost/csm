@@ -15,6 +15,9 @@ import (
 	"github.com/pidginhost/csm/internal/checks"
 )
 
+// hashRemovedFile lets tests change the file after its hash.
+var hashRemovedFile = hashEventFD
+
 // checkRemovedFileRestored reports a write that puts back, byte for byte, the
 // content CSM quarantined or cleaned at the same path. A process doing that is
 // undoing a response, typically a loop that rewrites a webshell whenever it
@@ -30,12 +33,12 @@ func (fm *FileMonitor) checkRemovedFileRestored(event fileEvent, procInfo string
 		return false
 	}
 	// A removal too large to hash and a failed read both leave no digest.
-	if digest := hashEventFD(event.fd, nil, st.Size); digest == "" || digest != removed.SHA256 {
+	if digest := hashRemovedFile(event.fd, nil, st.Size); digest == "" || digest != removed.SHA256 {
 		return false
 	}
 	after := scannedIdentity(event.fd)
 	current, err := os.Lstat(event.path)
-	if err != nil || !sameFileAndSize(after, current) {
+	if err != nil || !sameFileAndSize(after, current) || after.Size() != removed.Size {
 		return false
 	}
 	// Check for a concurrent cleanup before the last ledger read. A

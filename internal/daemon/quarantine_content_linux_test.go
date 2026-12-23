@@ -118,3 +118,26 @@ func TestVersionedReadNeedsTheSameSize(t *testing.T) {
 		t.Fatalf("read %q, identity %v", data, scanned)
 	}
 }
+
+// Only the removed bytes are reported as written back.
+func TestWrittenBackFileHasTheRemovedSize(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a.php")
+	if err := os.WriteFile(path, []byte(restoredPayload), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stubRemovedFileAt(t, map[string]checks.RemovedFile{path: removalOf(path, restoredPayload, 1)})
+	prev := hashRemovedFile
+	t.Cleanup(func() { hashRemovedFile = prev })
+	hashRemovedFile = func(fd int, prefix []byte, size int64) string {
+		digest := prev(fd, prefix, size)
+		if err := os.WriteFile(path, []byte(restoredPayload+"more"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return digest
+	}
+	ch := make(chan alert.Finding, 1)
+	fm := &FileMonitor{cfg: &config.Config{}, alertCh: ch}
+	if fm.checkRemovedFileRestored(fileEvent{path: path, fd: openRawFd(t, path), pid: writerPID}, "") || len(ch) != 0 {
+		t.Fatal("reported a file of another size")
+	}
+}
