@@ -827,17 +827,14 @@ func InlineQuarantineGated(cfg *config.Config, f alert.Finding, path string, dat
 // InlineQuarantineGatedIdentified applies the auto-response policy gate and
 // then quarantines the exact file the caller scanned. See
 // InlineQuarantineIdentified for why the identity matters.
-// A sampled match can still qualify on the whole file during delivery.
-// An identity mismatch is final.
+// Marks the finding evaluated only once it reaches the shared budget gate and
+// the file still has the scanned content. The batch judges other files again.
 func InlineQuarantineGatedIdentified(cfg *config.Config, f *alert.Finding, path string, data []byte, scanned os.FileInfo) (string, bool, *alert.Finding) {
 	if f == nil || cfg == nil || !cfg.AutoResponse.Enabled || !cfg.AutoResponse.QuarantineFiles || cfg.ObserveMode() {
 		return "", false, nil
 	}
 	info, ok := inlineQuarantineInfo(*f, path, data, scanned)
 	if !ok {
-		if scanned != nil && info == nil {
-			f.AutoFileResponseEvaluated = true
-		}
 		return "", false, nil
 	}
 	return inlineQuarantineGatedWithInfoFD(cfg, f, path, info, -1, nil, func() (string, error) {
@@ -872,12 +869,15 @@ func InlineQuarantineConfirmedPHPGatedIdentifiedFD(cfg *config.Config, f *alert.
 		return "", false, nil
 	}
 	return inlineQuarantineGatedWithInfoFD(cfg, f, path, info, sourceFD, data, func() (string, error) {
+		if err := requireEventHead(sourceFD, data); err != nil {
+			return "", err
+		}
 		content, err := scannedEventIdentity(sourceFD, data, scanned)
 		if err != nil {
 			return "", err
 		}
 		if content == "" && !SameFileVersion(info, scanned) {
-			return "", refuseFileResponse(errors.New("the file no longer has the detected content"))
+			return "", refuseFileResponse(errChangedSinceScan)
 		}
 		return content, nil
 	})
@@ -890,6 +890,8 @@ func inlineQuarantineGatedWithInfoFD(cfg *config.Config, f *alert.Finding, path 
 	paused := runAutoFileResponse(cfg, path, info, func() error {
 		content, err := readContent()
 		if err != nil {
+			// The batch judges changed content once more, and keeps its mark.
+			f.AutoFileResponseEvaluated = !errors.Is(err, errChangedSinceScan)
 			return err
 		}
 		qPath, err = quarantineInlineTargetFD(*f, path, info, sourceFD, scannedHead, content)
@@ -957,11 +959,11 @@ func signatureContent(f alert.Finding, path string, info os.FileInfo, data []byt
 	switch {
 	case data == nil:
 		if !realtimeMatchAt(f, path, whole, info) {
-			return "", refuseFileResponse(errors.New("signature match no longer confirmed"))
+			return "", refuseFileResponse(fmt.Errorf("signature match no longer confirmed: %w", errChangedSinceScan))
 		}
 	case whole != nil:
 		if !bytes.HasPrefix(whole, data) {
-			return "", refuseFileResponse(fmt.Errorf("%s", changedSinceScan))
+			return "", refuseFileResponse(errChangedSinceScan)
 		}
 	case info.Mode().IsRegular():
 		target, err := openFixTarget(path, info)

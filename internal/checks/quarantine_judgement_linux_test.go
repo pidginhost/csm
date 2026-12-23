@@ -7,9 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/pidginhost/csm/internal/actionlog"
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/config"
 )
 
 const harmlessPHP = "<?php echo 'site';\n"
@@ -84,4 +86,131 @@ func TestFullScanLeavesACleanedFile(t *testing.T) {
 	if got, eligible := replaced.QuarantineFindingFile(f); eligible {
 		t.Fatalf("row: %+v", got)
 	}
+}
+
+type realtimeCase struct {
+	name, body string
+	inline     func(cfg *config.Config, f *alert.Finding, data []byte, event *os.File, scanned os.FileInfo) bool
+	set        func(f *alert.Finding)
+	batch      func(cfg *config.Config, f alert.Finding) []alert.Finding
+}
+
+func realtimeCases(t *testing.T) []realtimeCase {
+	signature := func(f *alert.Finding) {
+		f.Check, f.Details = "signature_match_realtime", "Category: dropper\n"
+	}
+	return []realtimeCase{
+		{"signature", "/* a */" + string(makeHighEntropyContent(t, 2048)),
+			func(cfg *config.Config, f *alert.Finding, data []byte, _ *os.File, scanned os.FileInfo) bool {
+				_, moved, _ := InlineQuarantineGatedIdentified(cfg, f, f.FilePath, data, scanned)
+				return moved
+			}, signature,
+			func(_ *config.Config, f alert.Finding) []alert.Finding { return []alert.Finding{f} }},
+		{"confirmed php", "<?php /* a */\n" + escalationCriticalPHP[len("<?php\n"):],
+			func(cfg *config.Config, f *alert.Finding, data []byte, event *os.File, scanned os.FileInfo) bool {
+				_, moved, _ := InlineQuarantineConfirmedPHPGatedIdentifiedFD(cfg, f, f.FilePath, data, scanned, int(event.Fd()))
+				return moved
+			}, func(f *alert.Finding) { f.Check = "obfuscated_php_realtime" },
+			func(cfg *config.Config, f alert.Finding) []alert.Finding {
+				return EscalateRealtimePHP(cfg, []alert.Finding{f})
+			}},
+	}
+}
+
+func scannedFile(t *testing.T, homes string, tc realtimeCase) (alert.Finding, *os.File, os.FileInfo) {
+	t.Helper()
+	f := responseFile(t, homes, "alice", "a.php", []byte(tc.body))
+	tc.set(&f)
+	old := time.Unix(1600000000, 0)
+	if err := os.Chtimes(f.FilePath, old, old); err != nil {
+		t.Fatal(err)
+	}
+	event, err := os.Open(f.FilePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = event.Close() })
+	scanned, err := event.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f, event, scanned
+}
+
+// The comment in the file changes before the response. The batch judges the
+// file again and moves it.
+func TestBatchJudgesAnEditedFileAgain(t *testing.T) {
+	for _, tc := range realtimeCases(t) {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, homes := fileResponseFixture(t, "")
+			f, event, scanned := scannedFile(t, homes, tc)
+			edited := bytes.Replace([]byte(tc.body), []byte("/* a */"), []byte("/* b */"), 1)
+			writeQuarantineSource(t, f.FilePath, string(edited))
+			if tc.inline(cfg, &f, []byte(tc.body), event, scanned) || f.AutoFileResponseEvaluated {
+				t.Fatalf("first response: evaluated=%t", f.AutoFileResponseEvaluated)
+			}
+			assertResponseFile(t, f.FilePath, edited)
+			batch := tc.batch(cfg, f)
+			actions := AutoQuarantineFiles(cfg, batch)
+			if _, err := os.Lstat(f.FilePath); !os.IsNotExist(err) {
+				t.Fatalf("the file stays: %v, %+v", err, actions)
+			}
+		})
+	}
+}
+
+// One detection leads to at most two responses.
+func TestDetectionHasAtMostTwoResponses(t *testing.T) {
+	for _, tc := range realtimeCases(t) {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, homes := fileResponseFixture(t, "")
+			f, event, scanned := scannedFile(t, homes, tc)
+			writeQuarantineSource(t, f.FilePath, string(bytes.Replace([]byte(tc.body), []byte("/* a */"), []byte("/* b */"), 1)))
+			prev := quarantineBeforeLease
+			t.Cleanup(func() { quarantineBeforeLease = prev })
+			quarantineBeforeLease = func(path string) error {
+				return os.WriteFile(path, bytes.Replace([]byte(tc.body), []byte("/* a */"), []byte("/* c */"), 1), 0o600)
+			}
+			tc.inline(cfg, &f, []byte(tc.body), event, scanned)
+			batch := tc.batch(cfg, f)
+			for range 3 {
+				AutoQuarantineFiles(cfg, batch)
+			}
+			if len(batch) != 1 || !batch[0].AutoFileResponseEvaluated {
+				t.Fatalf("batch: %+v", batch)
+			}
+			state, err := readFileResponseState(filepath.Join(cfg.StatePath, fileResponseStateName), time.Now())
+			if err != nil || len(state.Attempts) > 2 {
+				t.Fatalf("attempts: %+v, %v", state, err)
+			}
+			if _, err := os.Lstat(f.FilePath); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// The name has another file with the same content. The batch moves that file.
+func TestBatchJudgesAReplacedSignatureMatch(t *testing.T) {
+	cfg, homes := fileResponseFixture(t, "")
+	body := makeHighEntropyContent(t, 2048)
+	f := responseFile(t, homes, "alice", "a.php", body)
+	f.Check, f.Details = "signature_match_realtime", "Category: dropper\n"
+	info, err := os.Stat(f.FilePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(f.FilePath, f.FilePath+".old"); err != nil {
+		t.Fatal(err)
+	}
+	writeQuarantineSource(t, f.FilePath, string(body))
+	if _, moved, _ := InlineQuarantineGatedIdentified(cfg, &f, f.FilePath, body, info); moved || f.AutoFileResponseEvaluated {
+		t.Fatalf("moved=%t evaluated=%t", moved, f.AutoFileResponseEvaluated)
+	}
+	assertResponseFile(t, f.FilePath, body)
+	AutoQuarantineFiles(cfg, []alert.Finding{f})
+	if _, err := os.Lstat(f.FilePath); !os.IsNotExist(err) {
+		t.Fatalf("the file stays: %v", err)
+	}
+	assertResponseFile(t, f.FilePath+".old", body)
 }

@@ -229,7 +229,7 @@ func readFileIdentity(f *os.File, expected os.FileInfo, prefix []byte) (string, 
 		return "", err
 	}
 	if n != remaining || !sameFileAndSize(expected, info) {
-		return "", refuseFileResponse(fmt.Errorf("%s", changedSinceScan))
+		return "", refuseFileResponse(errChangedSinceScan)
 	}
 	return contentIdentity(info, fmt.Sprintf("%x", h.Sum(nil))), nil
 }

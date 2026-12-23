@@ -76,12 +76,12 @@ func requireScannedHead(fd *os.File, head []byte) error {
 	current := make([]byte, len(head))
 	if _, err := fd.ReadAt(current, 0); err != nil {
 		if errors.Is(err, io.EOF) {
-			return refuseFileResponse(err)
+			return refuseFileResponse(errChangedSinceScan)
 		}
 		return fmt.Errorf("read scanned window: %w", err)
 	}
 	if !bytes.Equal(current, head) {
-		return refuseFileResponse(errors.New("content differs from the scanned bytes"))
+		return refuseFileResponse(errChangedSinceScan)
 	}
 	return nil
 }
@@ -95,7 +95,7 @@ func requireScannedContent(f *os.File, scanned string) error {
 	}
 	// Device, inode, size and digest.
 	parts := strings.Split(scanned, ":")
-	changed := refuseFileResponse(fmt.Errorf("%s", changedSinceScan))
+	changed := refuseFileResponse(errChangedSinceScan)
 	if len(parts) != 4 || parts[2] != strconv.FormatInt(info.Size(), 10) {
 		return changed
 	}
@@ -131,7 +131,7 @@ func readJudgedContent(path string, info os.FileInfo) ([]byte, string, error) {
 		return nil, "", err
 	}
 	if int64(len(data)) != info.Size() {
-		return nil, "", refuseFileResponse(fmt.Errorf("%s", changedSinceScan))
+		return nil, "", refuseFileResponse(errChangedSinceScan)
 	}
 	return data, contentIdentity(info, hashBytes(data)), nil
 }
@@ -144,7 +144,7 @@ func scannedEventIdentity(fd int, data []byte, scanned os.FileInfo) (string, err
 	}
 	head := int64(len(data))
 	if head > scanned.Size() {
-		return "", refuseFileResponse(fmt.Errorf("%s", changedSinceScan))
+		return "", refuseFileResponse(errChangedSinceScan)
 	}
 	if head == scanned.Size() {
 		return contentIdentity(scanned, hashBytes(data)), nil
@@ -158,6 +158,20 @@ func scannedEventIdentity(fd int, data []byte, scanned os.FileInfo) (string, err
 	}
 	defer func() { _ = f.Close() }()
 	return readFileIdentity(f, scanned, data)
+}
+
+// requireEventHead checks that the file behind a detector's descriptor still
+// starts with data.
+func requireEventHead(fd int, data []byte) error {
+	if fd < 0 {
+		return nil
+	}
+	f, err := dupFile(fd, "event")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	return requireScannedHead(f, data)
 }
 
 func dupFile(fd int, name string) (*os.File, error) {

@@ -31,6 +31,9 @@ var eligibleFullScanChecks = map[string]bool{
 
 const changedSinceScan = "The file changed after detection. Check the file, then scan again"
 
+// errChangedSinceScan marks a refusal because of the content of the file.
+var errChangedSinceScan = fmt.Errorf("%s", changedSinceScan)
+
 // QuarantineFindingFile quarantines the file a malware/webshell finding points
 // at, for the full-scan --quarantine path. It deliberately covers ONLY the pure
 // file-quarantine check set — it never kills processes, cleans databases, or

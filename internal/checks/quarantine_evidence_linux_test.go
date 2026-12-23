@@ -256,28 +256,6 @@ func TestQuarantineReadFailure(t *testing.T) {
 	assertResponseFile(t, f.FilePath, []byte(confirmedShell+"tail"))
 }
 
-func TestQuarantineSignatureVerdictIsFinal(t *testing.T) {
-	cfg, homes := fileResponseFixture(t, "")
-	body := makeHighEntropyContent(t, 2048)
-	f := responseFile(t, homes, "alice", "a.php", body)
-	f.Check, f.Details = "signature_match_realtime", "Category: dropper\n"
-	info, err := os.Stat(f.FilePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(f.FilePath, f.FilePath+".old"); err != nil {
-		t.Fatal(err)
-	}
-	writeQuarantineSource(t, f.FilePath, string(body))
-	if _, moved, _ := InlineQuarantineGatedIdentified(cfg, &f, f.FilePath, body, info); moved {
-		t.Fatal("moved another file")
-	}
-	if actions := AutoQuarantineFiles(cfg, []alert.Finding{f}); len(actions) != 0 {
-		t.Fatalf("repeated response: %+v", actions)
-	}
-	assertResponseFile(t, f.FilePath, body)
-}
-
 func TestQuarantineRefreshPrecedesLastRead(t *testing.T) {
 	m := automaticMove(t, "backdoor_binary", "miner", "detected content")
 	file := handle(t, m.path)

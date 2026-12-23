@@ -123,7 +123,7 @@ func quarantineFileIn(source *safepath.Dir, pin *sitePin, path, qPath string, or
 		return refuseFileResponse(fmt.Errorf("quarantine: refusing non-regular file at %s (mode=%v)", path, cur.Mode()))
 	}
 	if scanned != "" && !strings.HasPrefix(scanned, scanIdentityPrefix(originalInfo)) {
-		return refuseFileResponse(fmt.Errorf("%s", changedSinceScan))
+		return refuseFileResponse(errChangedSinceScan)
 	}
 	if prepareErr := quarantineBeforeLease(path); prepareErr != nil {
 		return fmt.Errorf("quarantine: prepare stable content for %s: %w", path, prepareErr)
