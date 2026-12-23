@@ -38,10 +38,10 @@ func TestEscapeSiteText(t *testing.T) {
 }
 
 func TestSiteIssueEscapesEveryField(t *testing.T) {
-	src := SiteSource{Family: platform.WSApache, Kind: "Alias\n", File: "/etc/a\x1b.conf", Line: 4, Path: "/x\ny", Links: []string{"/l\x00"}}
+	src := SiteSource{Family: platform.WSApache, Kind: "Alias\n", File: "/etc/a\x1b.conf", Line: 4, Path: "/x\ny", Links: []string{"/l\x00"}, TenantLinks: []string{"/t\x00"}}
 	got := newSiteIssue(src, "/p\r", "reason\x07", "remedy\x1b", SiteIssueWarn)
 	want := SiteIssue{
-		Source:   SiteSource{Family: platform.WSApache, Kind: `Alias\x0a`, File: `/etc/a\x1b.conf`, Line: 4, Path: `/x\x0ay`, Links: []string{`/l\x00`}},
+		Source:   SiteSource{Family: platform.WSApache, Kind: `Alias\x0a`, File: `/etc/a\x1b.conf`, Line: 4, Path: `/x\x0ay`, Links: []string{`/l\x00`}, TenantLinks: []string{`/t\x00`}},
 		Path:     `/p\x0d`,
 		Reason:   `reason\x07`,
 		Remedy:   `remedy\x1b`,
@@ -50,7 +50,7 @@ func TestSiteIssueEscapesEveryField(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("newSiteIssue = %+v, want %+v", got, want)
 	}
-	if src.Links[0] != "/l\x00" {
+	if src.Links[0] != "/l\x00" || src.TenantLinks[0] != "/t\x00" {
 		t.Fatal("newSiteIssue changed the caller's link chain")
 	}
 }

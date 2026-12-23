@@ -31,13 +31,13 @@ On hosts without a panel, you can act on a file in a site that CSM found in the 
 | WP-Cron fix | Not offered; see [The WP-Cron fix](performance.md#the-wp-cron-fix) |
 | Restore from quarantine | Works when the quarantine record names the site and the site has not changed |
 | Scan of an account, with or without `--quarantine` | Covers the sites the account owns; see [Account scans of found sites](#account-scans-of-found-sites) |
-| `csm virtual-patch` | Does not work there. List the site in `account_roots` |
+| `csm virtual-patch` | Does not work there. To use it, [list the site in `account_roots`](#before-you-list-a-site) |
 
-Records of older items and of PHP files cleaned with `csm clean` do not name the site. To restore one of those, first list the site in `account_roots`.
+Records of older items and of PHP files cleaned with `csm clean` do not name the site. To restore one of those, first [list the site in `account_roots`](#before-you-list-a-site).
 
 In sites known only from the web server settings, CSM checks for hard links before and after changing permissions or emptying an error log. If the file already has another name, CSM refuses the fix. If CSM detects a new link or a permission change during the fix, it reports what changed.
 
-CSM adds no automatic action because it found a site. Automatic `.htaccess` cleaning, permission fixes and WP-Cron fixes still leave files there alone.
+CSM adds no automatic action because it found a site. Automatic `.htaccess` cleaning, permission fixes and WP-Cron fixes still leave files there alone. Automatic quarantine works there once the service has [write access](#write-grant-for-a-found-site).
 
 ### Account scans of found sites
 
@@ -58,15 +58,66 @@ Scans that CSM starts by itself, after a malicious process keeps coming back, st
 
 ### Write grant for a found site
 
-`csm systemd-roots` prints grants for `account_roots` only. For a found site, add the grant by hand. Name the site directory, or a directory above it, that root owns and tenants cannot write to:
+The packaged service cannot write to a site outside `/home`, `/tmp` and `/var/tmp`. `csm doctor` warns about each found site it cannot write to. Print the missing grants with:
 
-```ini
-# /etc/systemd/system/csm.service.d/60-found-sites.conf
-[Service]
-ReadWritePaths=-/var/www/shop
+```sh
+csm systemd-roots --found-sites > /root/60-found-sites.conf && cat /root/60-found-sites.conf
 ```
 
-The `-` lets the service start when the directory is missing. Then run `systemctl daemon-reload` and restart `csm.service`. Doctor does not check this grant.
+The command only prints. It installs nothing, and it exits with status 1 and prints no grant when no site needs or can get one. Messages go to the terminal, not to the file.
+
+A grant opens a whole directory: for `/var/www/shop` it is usually `/var/www`. It serves the fixes you start. If `auto_response.enabled` and `quarantine_files` are on, it also lets automatic quarantine act anywhere below that directory: CSM moves malicious files to quarantine, and cleans injected code out of PHP files that belong to WordPress, a plugin or a theme.
+
+If you agree with every line, install the file and restart the service:
+
+```sh
+install -d -m 0755 /etc/systemd/system/csm.service.d
+install -m 0644 /root/60-found-sites.conf /etc/systemd/system/csm.service.d/60-found-sites.conf
+systemctl daemon-reload
+systemctl restart csm.service
+csm doctor
+```
+
+- Run the command again after you add or move a site, or change who owns a directory above one. Compare the new output with the installed file first: a site CSM cannot resolve at that moment is missing from it.
+- The grants for `account_roots` stay in their own file. Run `csm systemd-roots` without the option for those.
+- To take the grants back, delete `60-found-sites.conf`, run `systemctl daemon-reload` and restart `csm.service`.
+- The service starts even when a granted directory is missing.
+
+#### Sites the command leaves out
+
+The command names each site it prints no grant for, with the reason and what to do. CSM keeps scanning these sites, and `csm clean` works there from your shell.
+
+A common case on Debian and Ubuntu is `/var/www` owned by `www-data`, or writable by its group. CSM prints grants only for directories that root alone controls. To get one, let root alone control that one directory:
+
+```sh
+chown root:root /var/www
+chmod 0755 /var/www
+```
+
+Do not use `-R`: the sites below keep their owners, and their applications can write inside them as before. What changes is `/var/www` itself. `www-data`, its group and every PHP application that runs as `www-data` can no longer create, rename or delete entries directly in it. That includes the hidden files some tools keep there, because `/var/www` is also the home directory of `www-data`. Root must create new site directories. A deployment that switches a link such as `/var/www/current` must run as root, or keep its link one level down. If `/var/www` is itself the document root of a site, the application can no longer create files at the top of that site; move the site to a directory below it instead.
+
+If the site below belongs to a user other than `www-data`, CSM does not scan it at all until you make this change. The command and doctor then say `path crosses directory owners`.
+
+If you do not want this change, the sites that `www-data` owns are still scanned, but stay read-only for the service.
+
+You can also write a grant by hand, for example when `/data` holds nothing but sites:
+
+```ini
+# /etc/systemd/system/csm.service.d/70-sites.conf
+[Service]
+ReadWritePaths=-/data
+```
+
+Name only a directory that root owns and no other user can write to, with parents of the same kind. The `-` lets the service start when the directory is missing. Doctor checks this grant too.
+
+### Before you list a site
+
+An entry in `account_roots` outside `/home` needs a write grant, and `csm doctor` fails until the service has it. An upgrade with the deploy script rolls back while doctor fails.
+
+1. Check that root alone controls a directory above the site that holds only sites, such as `/srv/sites`, and everything above that directory. For a site CSM found, `csm systemd-roots --found-sites` says when this is not so. Correct it first: without such a directory, `csm systemd-roots` prints no grants at all, not even for your other roots.
+2. Add the entry.
+3. Install the output of `csm systemd-roots` as described in [Service write access](#service-write-access), and restart `csm.service`.
+4. Check that `csm doctor` reports no failure.
 
 ### When CSM refuses
 
@@ -78,7 +129,7 @@ The Findings page shows only what scheduled scans and real-time monitoring repor
 
 - The deep scan covers these sites with the YARA, JavaScript and PHP passes and the performance checks. Performance checks run at most once an hour.
 - On a large server, one scan may not reach every file.
-- Some findings come only from real-time monitoring, such as an injected `.htaccess`. A deep scan does not renew them. List the site in `account_roots` to act on those.
+- Some findings come only from real-time monitoring, such as an injected `.htaccess`. A deep scan does not renew them. To act on those, [list the site in `account_roots`](#before-you-list-a-site).
 
 CSM refuses a fix or restore if it would have to change the recorded path, for example by removing a `..` component. In this case the item stays in quarantine.
 
@@ -88,15 +139,15 @@ If the site changes during a fix, quarantine or restore, CSM reports the problem
 
 | The message says | What to do |
 |------------------|------------|
-| No write access to this site | Add the write grant above and restart the service |
+| No write access to this site | Install the [write grant](#write-grant-for-a-found-site) and restart the service |
 | The file must have a single hard link | Check linked releases and backups. Give the live site a separate copy before retrying |
-| The site directory was replaced, moved or changed owner | Find out who changed it. If the directory is right, list it in `account_roots` |
-| The path was recorded for one site and is now in another | Scan again as described above. If you added or moved a site, also restart CSM so that real-time monitoring knows it. To restore, list the site in `account_roots` |
-| Discovery no longer finds a site | Check the web server configuration, or list the directory in `account_roots` |
+| The site directory was replaced, moved or changed owner | Find out who changed it. If the directory is right, [list the site in `account_roots`](#before-you-list-a-site) |
+| The path was recorded for one site and is now in another | Scan again as described above. If you added or moved a site, also restart CSM so that real-time monitoring knows it. To restore, [list the site in `account_roots`](#before-you-list-a-site) |
+| Discovery no longer finds a site | Check the web server configuration, or [list the site in `account_roots`](#before-you-list-a-site) |
 | The site of the file is not certain | Run `csm doctor`. It names the site or variable CSM could not resolve |
-| The web server configuration alone does not allow changes | CSM cannot confirm that the server uses the site, or cannot tell who owns it. Check both, then list the site in `account_roots` |
+| The web server configuration alone does not allow changes | CSM cannot confirm that the server uses the site, or cannot tell who owns it. Check both, then [list the site in `account_roots`](#before-you-list-a-site) |
 | The path is a site directory, or contains another site | Act on the files or directories inside the site instead |
-| The quarantine record names no site | List the site in `account_roots`, then restore |
+| The quarantine record names no site | [List the site in `account_roots`](#before-you-list-a-site), then restore |
 
 A change to `account_roots` needs a restart before it applies. An entry there authorizes CSM to change files, so check the directory and its owner first.
 
@@ -145,6 +196,7 @@ Changing `account_roots` requires a daemon restart. If integrity verification is
 - It grants existing content directories or their nearest root-controlled ancestor.
 - It grants each further cPanel home partition that holds a registered account, such as `/home2`, whole, as the packaged service grants `/home`.
 - It adds mount ordering for those paths.
+- With `--found-sites` it prints the grants for [found sites](#write-grant-for-a-found-site) instead. Without the option its output never depends on found sites.
 - It refuses symlink roots and broad grants such as `/`, `/srv`, or `/etc`.
 - It escapes path quoting and systemd specifiers.
 
@@ -162,7 +214,7 @@ If the command cannot find a narrow, root-controlled ancestor, move the accounts
 
 On hosts without a panel, the `web server sites` line says how many site directories CSM found in the Apache and Nginx configuration and in `account_roots`. The lines after it name each site CSM could not resolve, with the fix. See [Doctor](cli.md#web-server-sites).
 
-These sites get scans, real-time monitoring and [actions by hand](#sites-without-an-entry) without an entry here. Doctor does not check write access for sites that only the web server configuration names.
+These sites get scans, real-time monitoring and [actions by hand](#sites-without-an-entry) without an entry here. The `web server sites: write access` line warns when the service cannot write to them. It never makes doctor fail.
 
 If one `account_roots` pattern is invalid, doctor names it and stops at the configuration check. Until you correct it, CSM refuses manual fixes and restores under every configured root outside `/home`.
 

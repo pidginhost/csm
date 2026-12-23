@@ -108,7 +108,9 @@ type SiteSource struct {
 	// Path is the path as declared, before resolution.
 	Path string
 	// Links lists the links followed from Path to the root.
-	Links       []string
+	Links []string
+	// TenantLinks are those of Links that a user other than root controls.
+	TenantLinks []string
 	Conditional bool
 	Uses        SiteUse
 	// mapped and home let a file action follow a web server declaration
@@ -243,6 +245,10 @@ func newSiteIssue(src SiteSource, path, reason, remedy string, severity SiteIssu
 	for i, link := range src.Links {
 		src.Links[i] = EscapeSiteText(link)
 	}
+	src.TenantLinks = slices.Clone(src.TenantLinks)
+	for i, link := range src.TenantLinks {
+		src.TenantLinks[i] = EscapeSiteText(link)
+	}
 	return SiteIssue{
 		Source:   src,
 		Path:     EscapeSiteText(path),
@@ -357,6 +363,7 @@ func (s SiteRoots) ForAccount(account string) []SiteRoot {
 
 func cloneSiteSource(src SiteSource) SiteSource {
 	src.Links = slices.Clone(src.Links)
+	src.TenantLinks = slices.Clone(src.TenantLinks)
 	return src
 }
 

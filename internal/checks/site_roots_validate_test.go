@@ -1042,3 +1042,32 @@ func openFDs(t *testing.T) int {
 	}
 	return len(entries)
 }
+
+// A grant must not follow where a tenant points a link, so the source says
+// which of its links a tenant controls: also root's link in a tenant tree.
+func TestResolveSiteRootPathTenantLinks(t *testing.T) {
+	f := newSiteRootFixture(t)
+	f.dir(t, "alice/releases/live")
+	f.dir(t, "alice/nested")
+	f.own(uidAlice, "alice", "alice/releases", "alice/releases/live", "alice/nested")
+	f.link(t, "../releases/live", "alice/nested/current")
+	f.link(t, "releases/live", "alice/root-made")
+	f.link(t, "alice/nested/current", "entry")
+	f.link(t, "alice/releases/live", "direct")
+	f.own(uidAlice, "alice/nested/current")
+	for path, want := range map[string][]string{
+		"alice/releases/live":  {},
+		"direct":               {},
+		"alice/nested/current": {"alice/nested/current"},
+		"alice/root-made":      {"alice/root-made"},
+		"entry":                {"alice/nested/current"},
+	} {
+		root, issues, ok := resolveSiteRootPath(siteCandidate("root", f.p(path)))
+		if !ok || len(issues) != 0 || root.Path != f.p("alice/releases/live") {
+			t.Fatalf("%s: ok=%t root %+v issues %q", path, ok, root, f.issueRows(issues))
+		}
+		if got := f.rels(root.Sources[0].TenantLinks); !slices.Equal(got, want) {
+			t.Errorf("%s: tenant links %q, want %q", path, got, want)
+		}
+	}
+}

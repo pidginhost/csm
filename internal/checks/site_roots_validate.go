@@ -241,6 +241,16 @@ func (w *siteRootWalk) linkPaths() []string {
 	return out
 }
 
+func (w *siteRootWalk) tenantLinks() []string {
+	var out []string
+	for _, l := range w.links {
+		if l.uid != 0 {
+			out = append(out, l.path)
+		}
+	}
+	return out
+}
+
 // settle records the target directory of every link whose target the walk
 // has just finished.
 func (w *siteRootWalk) settle(remaining int) {
@@ -518,7 +528,7 @@ func resolveSiteRootPath(c siteRootCandidate) (root SiteRoot, issues []SiteIssue
 	src.chooser, links = w.chooser()
 	// Unlike a refused path, a missing one holds back no purge.
 	c.resolver.bound(src.chooser, w.absent)
-	src.Links = w.linkPaths()
+	src.Links, src.TenantLinks = w.linkPaths(), w.tenantLinks()
 	var finalUID uint32
 	var name string
 	var eligible bool

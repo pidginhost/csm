@@ -112,6 +112,7 @@ On hosts without a panel, a `site_discovery_gap` finding does not change the exi
 | `csm status` | Show current state, last run, active findings, automation rollout state, and which automatic block paths admission runs or still only previews. Add `--json` for the full health snapshot (watchers, severity counts, store health, blocklist size, capabilities, version, hashes, automation). |
 | `csm verify-release <key.pem> <file.sig> <file>` | Verify a release artifact's Ed25519 signature without OpenSSL; the supported verification path on EL8 and CloudLinux 8. |
 | `csm systemd-roots` | Print a validated systemd drop-in granting write access to configured account trees and further cPanel home partitions; see [custom account roots](custom-account-roots.md). |
+| `csm systemd-roots --found-sites` | Print the grants for [sites found from the web server configuration](custom-account-roots.md#write-grant-for-a-found-site) instead, for a drop-in of their own. Names each site it leaves out. |
 | `csm privileges [--json] [--markdown]` | Print every operation that needs privilege beyond reading CSM's own files, with what it writes and the config key that stops it. See [Privileges](#privileges). |
 | `csm action show <id>` | Print, as JSON, what the admission ledger recorded for one automatic response. Asks the running daemon. See [Action show](#action-show). |
 | `csm actions [--since <when>] [--op <id>] [--limit N] [--json]` | Print what CSM did to this host: quarantines, cleans, process kills and firewall changes, with the digest before and after a file change. Reads the log directly, so it answers after a crash. See [action log](action-log.md). |
@@ -210,7 +211,7 @@ Tokens for live BPF monitors appear only in the daemon's `GET /api/v1/capabiliti
 
 ### Doctor
 
-`csm doctor` is a sanity check of config, integrity, the daemon, the watchers and the store. It includes service write access for custom account roots. Add `--json` for machine-readable output.
+`csm doctor` is a sanity check of config, integrity, the daemon, the watchers and the store. It includes service write access for custom account roots and for sites found from the web server configuration. Add `--json` for machine-readable output.
 
 | Check | What it covers |
 |-------|----------------|
@@ -236,6 +237,8 @@ Scans still cover the sites CSM found. Listing the actual site directories in `a
 A `web server site` line follows for each problem, with the file and line when one applies, the reason and the fix. A declared directory that does not exist does not make discovery incomplete. Doctor lists up to 20 problems, those that leave discovery incomplete first, and counts the rest. The daemon log records the number of problems and the first few when the set changes.
 
 The `web server sites: conditional` line names sites declared only in conditional configuration, such as an Apache `<IfModule>` section. CSM cannot confirm that the server uses them. Scans, real-time monitoring and automatic responses are unchanged. Outside `/home`, such a declaration does not authorize manual cleanup or restore: add the site to `account_roots` and install the [service write grant](custom-account-roots.md#service-write-access). Sites under `/home` need no entry.
+
+The `web server sites: write access` line warns when `csm.service` cannot write to a site that only the web server configuration names, so fixes, quarantine and restore fail there. It never fails. See [Write grant for a found site](custom-account-roots.md#write-grant-for-a-found-site).
 
 Native LiteSpeed configuration is not read, so this check warns while LiteSpeed is the web server. Its sites still get scans and real-time monitoring when `account_roots` lists them.
 

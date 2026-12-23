@@ -815,6 +815,10 @@ func serverDeclaredSite(rec SiteRoot) bool {
 	return slices.ContainsFunc(rec.Sources, func(src SiteSource) bool { return src.Kind != "account_roots" })
 }
 
+// Unchanged reports whether the site is still the directory discovery found,
+// with the same owner. No component of its path may be a link.
+func (r SiteRoot) Unchanged() bool { return siteRootUnchanged(r) }
+
 func siteRootUnchanged(rec SiteRoot) bool {
 	if !serverDeclaredSite(rec) {
 		dir, info, err := openConfiguredSite(rec.Path)

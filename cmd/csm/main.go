@@ -266,7 +266,7 @@ Commands:
   incidents     List, show, and update correlated security incidents
   enable        Enable optional features (--php-shield)
   disable       Disable optional features (--php-shield, --php-shield-overrides)
-  systemd-roots Print a validated systemd drop-in for account write access
+  systemd-roots Print a validated systemd drop-in for account write access (--found-sites: for web server sites)
   privileges    Print what CSM does that needs privilege, and the key that stops each one (--json, --markdown)
   actions       Print what CSM did to this host (--since, --op, --limit, --json)
   action show <id>  Print one admission candidate and its attempts as JSON
