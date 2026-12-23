@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -921,6 +922,10 @@ func parsePHPIniDirectiveSets(content string) []map[string]string {
 	return append(sets, old...)
 }
 
+// intactINIValue matches one plain or quoted value and an optional comment.
+// PHP reads any other form as an expression or may stop there.
+var intactINIValue = regexp.MustCompile(`^[ \t]*("[^"\\$\x00]*"|'[^'\x00]+'|[^"'(){}|&^~!$;\x00]*)[ \t]*(;.*)?$`)
+
 func readPHPIniDirectiveSets(content string, old bool) []map[string]string {
 	type scope struct {
 		parent  int
@@ -979,9 +984,11 @@ func readPHPIniDirectiveSets(content string, old bool) []map[string]string {
 			continue
 		}
 		key, rest, assigned := strings.Cut(line, "=")
-		// PHP keeps what it read before a syntax error and stops. An operator
-		// may be one, so a later value must not hide an earlier one.
-		doubtful := assigned && strings.ContainsAny(rest, "(){}|&^~!$")
+		// PHP keeps what it read before a syntax error and stops. Unless this
+		// value is surely intact, it and later ones must not hide earlier ones.
+		// A comment that ends the file without a line break is an error too.
+		cutOff := strings.Contains(rest, ";") && !strings.HasSuffix(string(raw), "\n") && !strings.HasSuffix(string(raw), "\r")
+		doubtful := assigned && (cutOff || !intactINIValue.MatchString(rest))
 		if doubtful {
 			startOver()
 		}

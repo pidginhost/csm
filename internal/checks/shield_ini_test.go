@@ -333,6 +333,22 @@ func TestPHPConfigSyntaxErrorHidesNothing(t *testing.T) {
 	}
 }
 
+// The broken statement may assign the setting itself.
+func TestPHPConfigBrokenValueHidesNothing(t *testing.T) {
+	for _, value := range []string{`"0`, "'0", "''", "\x00", "$", "${x", `"'"0'`, `"0\"x`, `0"`, "0'1", "(0", ";", " ; x"} {
+		body := "allow_url_include=1\nallow_url_include=" + value
+		if got := PHPConfigSecurityBypasses(body); len(got) != 1 {
+			t.Errorf("%q: got %v", body, got)
+		}
+	}
+	for _, value := range []string{"0", " Off ", `"0"`, "'0'", "0 ; it's off (default)", `"0" ; "off"`} {
+		body := "allow_url_include=1\nallow_url_include=" + value + "\n"
+		if got := PHPConfigSecurityBypasses(body); len(got) != 0 {
+			t.Errorf("%q: got %v", body, got)
+		}
+	}
+}
+
 // Only the literal name counts, and an ordinary heading does not end a
 // conditional section.
 func TestPHPConfigReadsNamesAndSectionsLikePHP(t *testing.T) {
