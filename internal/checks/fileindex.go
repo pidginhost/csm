@@ -418,6 +418,12 @@ func checkFileIndexAnalyzeNewFiles(ctx context.Context, cfg *config.Config, newF
 		check := ""
 		message := ""
 		contentSHA256 := ""
+		// The stat for the report comes after classification. It can name
+		// a replacement, even one containing the same bytes.
+		var before os.FileInfo
+		if scanIdentityLimit(ctx) > 0 && (isSensitiveDirPHPPath(path) || strings.Contains(path, "/wp-content/uploads/")) {
+			before, _ = osFS.Lstat(path)
+		}
 
 		if strings.Contains(path, "/wp-content/uploads/") && phpPathExecutes(path, nameLower) {
 			// Content decides, never the path or name. A negative
@@ -484,16 +490,21 @@ func checkFileIndexAnalyzeNewFiles(ctx context.Context, cfg *config.Config, newF
 				details = fmt.Sprintf("Size: %d, Mtime: %s", info.Size(), info.ModTime().Format("2006-01-02 15:04:05"))
 			}
 			f := alert.Finding{
-				Severity:         severity,
-				Check:            check,
-				Message:          message,
-				Details:          details,
-				FilePath:         path,
-				ScanFileIdentity: accountFileIdentity(ctx, path, info),
+				Severity: severity,
+				Check:    check,
+				Message:  message,
+				Details:  details,
+				FilePath: path,
 			}
 			if IsContentReverifiable(f.Check) {
 				f.ContentSHA256 = contentSHA256
 				f.DetectLogic = ContentDetectionVersion()
+			}
+			switch {
+			case f.ContentSHA256 != "":
+				f.ScanFileIdentity = accountContentIdentity(ctx, before, f.ContentSHA256)
+			case eligibleFullScanChecks[f.Check]:
+				f.ScanFileIdentity = accountFileIdentity(ctx, path, info)
 			}
 			findings = append(findings, f)
 		}

@@ -2,6 +2,7 @@ package checks
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -93,19 +94,30 @@ func CleanInfectedFile(path string) CleanResult {
 
 // site goes into the backup's record, so a restore can check it. It grants
 // nothing here.
-func cleanInfectedFileIdentified(path string, expected os.FileInfo, site *alert.SiteBinding) (result CleanResult) {
+func cleanInfectedFileIdentified(path string, expected os.FileInfo, site *alert.SiteBinding) CleanResult {
+	return cleanInfectedFileAt(path, expected, site, nil, "")
+}
+
+func cleanInfectedFileAt(path string, expected os.FileInfo, site *alert.SiteBinding, pin *sitePin, identity string) (result CleanResult) {
 	result = CleanResult{Path: path}
 	audit := newCleanAction(path)
 	defer func() { audit.finish(result.Error) }()
 
-	target, err := openCleanTarget(path)
+	var target *cleanTarget
+	var err error
+	if pin != nil {
+		target, err = pin.open(path, expected)
+	} else {
+		target, err = openCleanTarget(path)
+	}
 	if err != nil {
 		result.Refused = errors.Is(fileResponseSourceError(err), errFileResponseRefused)
 		result.Error = fmt.Sprintf("cannot read file: %v", err)
 		return result
 	}
 	defer target.Close()
-	if expected != nil && (!sameFileIdentity(expected, target.Info) || !sameContentShape(expected, target.Info)) {
+	verify := site != nil && identity != ""
+	if expected != nil && (!sameFileIdentity(expected, target.Info) || !verify && !sameContentShape(expected, target.Info)) {
 		result.Refused = true
 		result.Error = "file changed before automatic cleaning"
 		return result
@@ -121,6 +133,12 @@ func cleanInfectedFileIdentified(path string, expected os.FileInfo, site *alert.
 		return result
 	}
 
+	if verify && scanIdentityPrefix(target.Info)+fmt.Sprintf("%x", sha256.Sum256(data)) != identity {
+		audit.rec.Result = actionlog.Refused
+		result.Refused = true
+		result.Error = changedSinceScan
+		return result
+	}
 	target.original = data
 	audit.capture(target, data)
 	// Create backup before any modification
@@ -152,8 +170,11 @@ func cleanInfectedFileIdentified(path string, expected os.FileInfo, site *alert.
 
 	audit.rec.Reason = strings.Join(removals, "; ")
 	if err := audit.replace(target, []byte(content), backupPath); err != nil {
-		result.Refused = errors.Is(err, errFileResponseRefused)
+		result.Refused = pin == nil && errors.Is(err, errFileResponseRefused)
 		result.Error = fmt.Sprintf("cannot write cleaned file: %v", err)
+		if pin != nil {
+			result.Error += "; backup retained at " + backupPath
+		}
 		return result
 	}
 

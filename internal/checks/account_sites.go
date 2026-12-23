@@ -146,42 +146,76 @@ type accountDirEntry struct {
 
 func (e accountDirEntry) Info() (os.FileInfo, error) { return osFS.Lstat(e.path) }
 
-// The scan report may wait in a queue before quarantine. Bind eligible
-// findings to the file the detector saw.
+// A partial digest cannot authorize a move. Use the same byte budget as
+// the account scan, including a larger limit chosen by the operator.
+func scanIdentityLimit(ctx context.Context) int64 {
+	opts, ok := ScanOptionsFromContext(ctx)
+	if !ok || opts.HomesOnly || ctx.Value(siteRootsRunKey{}) == nil {
+		return 0
+	}
+	if opts.MaxFileBytes > 0 {
+		return opts.MaxFileBytes
+	}
+	return contentFingerprintMaxBytes
+}
+
+// Name-based checks have no content snapshot of their own.
 func accountFileIdentity(ctx context.Context, path string, info os.FileInfo) string {
-	opts, accountScan := ScanOptionsFromContext(ctx)
-	if info == nil || !accountScan || opts.HomesOnly || ctx.Value(siteRootsRunKey{}) == nil {
+	limit := scanIdentityLimit(ctx)
+	if limit == 0 || info == nil || !info.Mode().IsRegular() || info.Size() > limit {
 		return ""
 	}
 	f, err := openAccountContent(ctx, path)
 	if err != nil {
+		siteReadGapsFrom(ctx).addError(path, err)
 		return ""
 	}
 	defer func() { _ = f.Close() }()
-	identity, opened := scanFileIdentity(f)
-	if opened == nil || !sameFileIdentity(info, opened) || info.Size() != opened.Size() {
-		return ""
+	identity, _ := scanFileIdentity(f, info)
+	if identity == "" {
+		siteReadGapsFrom(ctx).add(path)
 	}
 	return identity
 }
 
-// scanFileIdentity names an open file and its content, but not its times: an
-// owner who keeps touching a file must not keep it out of quarantine. It reads
-// a large file only up to the limit.
-func scanFileIdentity(f *os.File) (string, os.FileInfo) {
+// Content checks already have the digest of the bytes they inspected.
+// Reopening the name could bind the finding to a later edit.
+func accountContentIdentity(ctx context.Context, info os.FileInfo, digest string) string {
+	limit := scanIdentityLimit(ctx)
+	if limit == 0 || info == nil || info.Size() > limit || digest == "" {
+		return ""
+	}
+	prefix := scanIdentityPrefix(info)
+	if prefix == "" {
+		return ""
+	}
+	return prefix + digest
+}
+
+func scanIdentityPrefix(info os.FileInfo) string {
+	id, ok := selfWriteIdentityFromFileInfo(info)
+	if !ok {
+		return ""
+	}
+	return fmt.Sprintf("%d:%d:%d:", id.Device, id.Inode, info.Size())
+}
+
+// expected bounds the read even if the file grows. A change of times
+// alone between detection and quarantine is not a change of content.
+func scanFileIdentity(f *os.File, expected os.FileInfo) (string, os.FileInfo) {
 	h := sha256.New()
-	if _, err := io.Copy(h, io.NewSectionReader(f, 0, contentFingerprintMaxBytes)); err != nil {
+	if _, err := io.CopyN(h, io.NewSectionReader(f, 0, expected.Size()), expected.Size()); err != nil {
 		return "", nil
 	}
 	info, err := f.Stat()
-	if err != nil {
+	if err != nil || !sameFileIdentity(expected, info) || expected.Size() != info.Size() {
 		return "", nil
 	}
-	id, ok := selfWriteIdentityFromFileInfo(info)
-	if !ok {
+	prefix := scanIdentityPrefix(info)
+	if prefix == "" {
 		return "", nil
 	}
-	return fmt.Sprintf("%d:%d:%d:%x", id.Device, id.Inode, info.Size(), h.Sum(nil)), info
+	return fmt.Sprintf("%s%x", prefix, h.Sum(nil)), info
 }
 
 // nestedSite reports whether the walk of a site has reached another site. That
@@ -208,8 +242,7 @@ func inNestedSite(ctx context.Context, site, dir string) bool {
 // eachAccountSite calls walk for every site of this scan that is still the
 // discovered directory, and remembers a site that changed. inHome marks a
 // document root right below the home: the home walk reads the same directory to
-// the same depth. It looks for WordPress directories only below wp-content, so
-// a site with that name keeps its walk.
+// the same depth.
 func eachAccountSite(ctx context.Context, walk func(path string, inHome bool)) {
 	s := accountSitesFrom(ctx)
 	if s == nil {
@@ -220,7 +253,7 @@ func eachAccountSite(ctx context.Context, walk func(path string, inHome bool)) {
 			return
 		}
 		base := filepath.Base(rec.Path)
-		inHome := filepath.Dir(rec.Path) == s.home && accountContentDir(base) && base != "wp-content"
+		inHome := filepath.Dir(rec.Path) == s.home && accountContentDir(base)
 		if s.unchanged(rec) {
 			walk(rec.Path, inHome)
 			s.unchanged(rec)
@@ -333,7 +366,7 @@ func (s *accountSites) bind(rows []alert.Finding) {
 			f.ScanQuarantineRefusal = "The scanned account does not own this site. Check the file manually"
 		case f.ScanFileIdentity == "":
 			// A directory finding cannot authorize a later file at that name.
-			f.ScanQuarantineRefusal = "The scan could not identify a regular file here. Check the path, then scan again"
+			f.ScanQuarantineRefusal = "The scan could not verify the whole file. Check its path, size and read access before scanning again"
 		}
 	}
 }
@@ -361,13 +394,16 @@ var siteContentChecks = []namedCheck{
 	}, func(ctx context.Context, cfg *config.Config, site string, findings *[]alert.Finding) {
 		scanForWebshells(ctx, site, webshellScanMaxDepth, webshellNames, webshellDirs, cfg, findings)
 	})},
-	{"site_php_content", siteContentCheck(nil, func(ctx context.Context, cfg *config.Config, site string, findings *[]alert.Finding) {
-		dirs := suspiciousPHPDirs(site)
+	{"site_php_content", siteCheck(func(ctx context.Context, cfg *config.Config, site string, inHome bool, findings *[]alert.Finding) {
+		var dirs []string
+		if !inHome {
+			dirs = suspiciousPHPDirs(site)
+		}
 		// The scan of the site around it stops here.
 		if filepath.Base(site) == "wp-content" {
 			dirs = append(dirs, suspiciousPHPDirs(filepath.Dir(site))...)
 		}
-		if inSuspiciousPHPDir(site) {
+		if !inHome && inSuspiciousPHPDir(site) {
 			dirs = append(dirs, site)
 		}
 		for _, dir := range dirs {
@@ -380,6 +416,9 @@ var siteContentChecks = []namedCheck{
 				continue
 			}
 			if link := linkBelow(site, dir); link != "" {
+				if inHome {
+					continue
+				}
 				// Other directories can lie behind the same link. The scan
 				// reports an equal row once.
 				*findings = append(*findings, siteGapFinding("The PHP check does not follow the symbolic link %s in the site %s, so findings may be missing. Check the files behind the link yourself", EscapeSiteText(link), EscapeSiteText(site)))
@@ -423,21 +462,27 @@ func inSuspiciousPHPDir(site string) bool {
 // walk of a home already covers a document root right below it, but judges only
 // the directories inside. Its read failures are not reported there.
 func siteContentCheck(directory func(ctx context.Context, cfg *config.Config, site string) *alert.Finding, walk func(ctx context.Context, cfg *config.Config, site string, findings *[]alert.Finding)) CheckFunc {
+	return siteCheck(func(ctx context.Context, cfg *config.Config, site string, inHome bool, findings *[]alert.Finding) {
+		ignored := scanRespectsIgnores(ctx, cfg) && PathMatchesIgnore(site, cfg.Suppressions.IgnorePaths)
+		if directory != nil && !ignored {
+			if f := directory(ctx, cfg, site); f != nil {
+				*findings = append(*findings, *f)
+			}
+		}
+		if !inHome {
+			walk(ctx, cfg, site, findings)
+		}
+	})
+}
+
+func siteCheck(check func(context.Context, *config.Config, string, bool, *[]alert.Finding)) CheckFunc {
 	return func(ctx context.Context, cfg *config.Config, _ *state.Store) []alert.Finding {
 		var findings []alert.Finding
 		eachAccountSite(ctx, func(site string, inHome bool) {
 			first := len(findings)
 			gaps := &siteReadGaps{}
 			siteCtx := context.WithValue(ctx, siteReadGapsKey{}, gaps)
-			ignored := scanRespectsIgnores(ctx, cfg) && PathMatchesIgnore(site, cfg.Suppressions.IgnorePaths)
-			if directory != nil && !ignored {
-				if f := directory(siteCtx, cfg, site); f != nil {
-					findings = append(findings, *f)
-				}
-			}
-			if !inHome {
-				walk(siteCtx, cfg, site, &findings)
-			}
+			check(siteCtx, cfg, site, inHome, &findings)
 			report := func(g *siteReadGaps, format string) {
 				if g == nil || g.paths == nil || inHome {
 					return

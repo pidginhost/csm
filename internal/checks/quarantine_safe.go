@@ -104,19 +104,28 @@ func quarantineFileIn(source *safepath.Dir, pin *sitePin, path, qPath string, or
 	if !sameFileIdentity(cur, originalInfo) {
 		return refuseFileResponse(fmt.Errorf("quarantine: file at %s changed between detection and quarantine (TOCTOU)", path))
 	}
-	// Defence against inode reuse: on busy tmpfs / ext4 mounts the kernel
-	// can hand out the freed inode to whatever the attacker wrote next.
-	// A matching inode is necessary but not sufficient; also require the
-	// content shape (size + mtime) to match what the detector recorded.
-	if !sameContentShape(cur, originalInfo) || requireVersion && !SameFileVersion(cur, originalInfo) {
-		return refuseFileResponse(fmt.Errorf("quarantine: file at %s changed between detection and quarantine (TOCTOU, inode reused)", path))
-	}
 	// Refuse to quarantine a non-regular file (block, char, socket,
 	// FIFO). The detector only flags regular files, so a non-regular
 	// shape at this point means someone is trying to move CSM at a
 	// device node or pipe.
 	if !cur.Mode().IsRegular() {
 		return fmt.Errorf("quarantine: refusing non-regular file at %s (mode=%v)", path, cur.Mode())
+	}
+	// Compare the bytes on the source descriptor, including for a file
+	// with other names. Later edits must invalidate the copy in either case.
+	scanned := pin != nil && pin.scanIdentity != "" && !requireVersion
+	if scanned {
+		if cur.Size() != originalInfo.Size() {
+			return refuseFileResponse(fmt.Errorf("quarantine: %s", changedSinceScan))
+		}
+		identity, now := scanFileIdentity(fd, cur)
+		if identity != pin.scanIdentity {
+			return refuseFileResponse(fmt.Errorf("quarantine: %s", changedSinceScan))
+		}
+		originalInfo = now
+	} else if !sameContentShape(cur, originalInfo) || requireVersion && !SameFileVersion(cur, originalInfo) {
+		// Without a digest, check the size and mtime against inode reuse.
+		return refuseFileResponse(fmt.Errorf("quarantine: file at %s changed between detection and quarantine (TOCTOU, inode reused)", path))
 	}
 	var leased *os.File
 	if requireVersion {
@@ -137,7 +146,7 @@ func quarantineFileIn(source *safepath.Dir, pin *sitePin, path, qPath string, or
 		return fmt.Errorf("quarantine: fstat stable source %s: %w", path, err)
 	}
 	versionChanged := !SameFileVersion(stable, originalInfo)
-	if !sameFileIdentity(stable, originalInfo) || !sameContentShape(stable, originalInfo) || versionChanged && (requireVersion || fileLinkCount(stable) <= 1) {
+	if !sameFileIdentity(stable, originalInfo) || !sameContentShape(stable, originalInfo) || versionChanged && (scanned || requireVersion || fileLinkCount(stable) <= 1) {
 		return refuseFileResponse(fmt.Errorf("quarantine: file at %s changed before atomic capture", path))
 	}
 	cur = stable
@@ -149,7 +158,7 @@ func quarantineFileIn(source *safepath.Dir, pin *sitePin, path, qPath string, or
 		return fmt.Errorf("quarantine: copy %s -> %s: %w", path, qPath, err)
 	}
 
-	err = removeQuarantinedSourcePinned(source, pin, path, qPath, cur, requireVersion, leased)
+	err = removeQuarantinedSourcePinned(source, pin, path, qPath, cur, requireVersion || scanned, leased)
 	if err != nil {
 		return err
 	}

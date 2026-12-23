@@ -131,7 +131,6 @@ artifacts=/src/.cache/systemd-account-roots
 systemctl show csm.service --property=Result,ExecMainStatus,ReadWritePaths,ProtectSystem > "$artifacts/properties"
 if [[ "$(systemctl show csm.service --property=Result --value)" == success && "$(systemctl show csm.service --property=ExecMainStatus --value)" == 0 ]] &&
   grep -q '^--- PASS: TestCustomAccountRootsInSystemdService (' "$artifacts/service.log"; then
-  printf 'PASS\n' > "$artifacts/result"
   status=0
 else
   printf 'FAIL\n' > "$artifacts/result"
@@ -156,6 +155,9 @@ if ! timeout --kill-after=30 900 bash /src/scripts/systemd-found-sites-test.sh "
 fi
 grep -E '^FAIL|NOT RUN' "$artifacts/found-sites.log" > "$artifacts/console.log" || true
 journalctl -u csm.service --no-pager > "$artifacts/journal.log"
+if [[ "$status" == 0 ]]; then
+  printf 'PASS\n' > "$artifacts/result"
+fi
 # This container is root while the checkout belongs to the CI user. Output left
 # owned by root cannot be collected or cleaned by the runner, which would fail
 # every job after the first.

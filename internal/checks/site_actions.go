@@ -66,6 +66,8 @@ type sitePin struct {
 	root, parent *safepath.Dir
 	site         *alert.SiteBinding
 	declared     func() bool
+	// Only the quarantine step of an account scan supplies a file identity.
+	scanIdentity string
 }
 
 // resolve admits path like resolveExistingFixPath does. A path outside every
@@ -276,27 +278,24 @@ func (s SiteTarget) replaced(root string) error {
 	return refuseFileResponse(fmt.Errorf("the site directory %s was replaced, moved or changed owner. Nothing was changed. %s", EscapeSiteText(root), advice))
 }
 
-// permit checks a file before a change that asks for no site itself. A
-// directory that took the place of the recorded site can belong to someone
-// else. The result is the site for the backup's record, nil below the fix
-// roots: a restore there needs none.
-func (s SiteTarget) permit(path string, roots []string) (*alert.SiteBinding, error) {
+// permit keeps the checked site open through both cleaning and quarantine.
+// Below the fix roots the binding guards against a changed site but a
+// restore needs no site record.
+func (s SiteTarget) permit(path string, roots []string) (*sitePin, *alert.SiteBinding, error) {
 	if s.Binding != nil && !siteStillBound(s.Binding) {
-		return nil, s.replaced(s.Binding.Root)
+		return nil, nil, s.replaced(s.Binding.Root)
 	}
 	_, err := sanitizeFixPath(path, roots)
 	switch {
 	case !outsideEveryRoot(path, roots, err):
-		return nil, nil
+		return nil, nil, nil
 	case s.Actions == nil:
-		return s.Binding, nil
+		return nil, s.Binding, nil
+	case !s.maySelect(path, roots, err):
+		return nil, nil, err
 	}
 	pin, _, err := s.pin(path, err)
-	if err != nil {
-		return nil, err
-	}
-	defer pin.close()
-	return pin.binding(), nil
+	return pin, pin.binding(), err
 }
 
 // siteStillBound reports whether the directory at a recorded site is still the
@@ -418,10 +417,14 @@ func (p *sitePin) currentFile(path string, opened os.FileInfo) (os.FileInfo, err
 	if err := p.inPlace(path); err != nil {
 		return nil, err
 	}
-	if now, err := p.parent.Stat(filepath.Base(path)); err == nil && os.SameFile(now, opened) {
-		return now, nil
+	now, err := p.parent.Stat(filepath.Base(path))
+	if err != nil && !errors.Is(fileResponseSourceError(err), errFileResponseRefused) {
+		return nil, fmt.Errorf("cannot check %s again: %w", EscapeSiteText(path), escapedError{err})
 	}
-	return nil, fmt.Errorf("the file at %s is another one or gone", EscapeSiteText(path))
+	if err != nil || !os.SameFile(now, opened) {
+		return nil, refuseFileResponse(fmt.Errorf("the file at %s is another one or gone", EscapeSiteText(path)))
+	}
+	return now, nil
 }
 
 // move is quarantineTargetFn from the pinned directory, while path still leads

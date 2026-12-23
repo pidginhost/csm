@@ -2366,14 +2366,27 @@ func (s *phpContentScan) scanFile(ctx context.Context, fullPath string, overlay 
 	// Every PHP source file is content-analysed. No filename/path allowlist:
 	// clean files produce no finding, so there is no benefit to skipping
 	// them, and any skip is a place an attacker can hide a backdoor.
-	result := analyzePHPContentReaderAt(fullPath, f, size)
+	head, tail, offset, ok := readPHPContentWindows(f, size)
+	result := analyzePHPWindows(fullPath, head, tail, offset, ok)
 	readOK = result.readOK
 	if !readOK {
 		siteReadGapsFrom(ctx).add(fullPath)
 	}
 	if result.severity >= 0 {
-		finding := phpContentFinding(fullPath, result, info, openFileContentSHA256(f))
-		finding.ScanFileIdentity = accountFileIdentity(ctx, fullPath, opened)
+		var digest string
+		if limit := scanIdentityLimit(ctx); limit > 0 && size >= 0 && size <= limit {
+			digest = phpWindowDigest(f, size, head, tail)
+			if digest == "" {
+				siteReadGapsFrom(ctx).add(fullPath)
+			}
+		} else {
+			digest = openFileContentSHA256(f)
+		}
+		finding := phpContentFinding(fullPath, result, info, digest)
+		finding.ScanFileIdentity = accountContentIdentity(ctx, opened, digest)
+		if size > contentFingerprintMaxBytes {
+			finding.ContentSHA256 = ""
+		}
 		*findings = append(*findings, finding)
 		return
 	}
@@ -2467,8 +2480,25 @@ func analyzePHPContentWithFingerprint(path string) (phpAnalysisResult, string) {
 	return analyzePHPContentReaderAt(path, f, size), ""
 }
 
+// Keep the bytes the detector saw, even if the open file changes during
+// analysis. Only the gap between the two windows needs another read.
+func phpWindowDigest(f io.ReaderAt, size int64, head, tail []byte) string {
+	middle := size - int64(len(head)+len(tail))
+	h := sha256.New()
+	h.Write(head)
+	if _, err := io.CopyN(h, io.NewSectionReader(f, int64(len(head)), middle), middle); err != nil {
+		return ""
+	}
+	h.Write(tail)
+	return fmt.Sprintf("%x", h.Sum(nil))
+}
+
 func analyzePHPContentReaderAt(path string, f io.ReaderAt, size int64) phpAnalysisResult {
 	head, tail, tailOffset, readOK := readPHPContentWindows(f, size)
+	return analyzePHPWindows(path, head, tail, tailOffset, readOK)
+}
+
+func analyzePHPWindows(path string, head, tail []byte, tailOffset int64, readOK bool) phpAnalysisResult {
 	if !readOK {
 		return phpAnalysisResult{severity: -1, readOK: false}
 	}

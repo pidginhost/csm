@@ -111,7 +111,7 @@ func TestErrorLogMovedBeforeTheTruncateIsLeftAlone(t *testing.T) {
 		return prev(dir)
 	}
 	res := h.operator(nil).FixErrorLogBloat(path, fixPerfAllowedRoots)
-	if res.Success || !strings.Contains(res.Error, "Nothing was changed") {
+	if res.Success || !res.Refused || !strings.Contains(res.Error, "Nothing was changed") {
 		t.Errorf("result %+v, want a refusal", res)
 	}
 	assertPlanted(t, path+".old")
@@ -131,7 +131,7 @@ func TestErrorLogReplacedDuringTheFixIsNoSuccess(t *testing.T) {
 		return prev(f)
 	}
 	res := h.operator(nil).FixErrorLogBloat(path, fixPerfAllowedRoots)
-	if res.Success || !strings.Contains(res.Error, "the checked file was emptied") || !strings.Contains(res.Error, path) {
+	if res.Success || res.Refused || !strings.Contains(res.Error, "the checked file was emptied") || !strings.Contains(res.Error, path) {
 		t.Errorf("result %+v", res)
 	}
 	assertPlanted(t, path)

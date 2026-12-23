@@ -116,7 +116,10 @@ fi
 			}
 			// The found-site scenario restarts csm.service, so the result of
 			// the first service must be on disk before it starts.
-			sites := "test -s \"$CSM_TEST_ARTIFACTS/properties\" || exit 1\nprintf 'mode=%s\\nsteps do NOT RUN\\n' \"${1:-}\"\n"
+			sites := `if grep -qx PASS "$CSM_TEST_ARTIFACTS/result"; then exit 1; fi
+test -s "$CSM_TEST_ARTIFACTS/properties" || exit 1
+printf 'mode=%s\nsteps do NOT RUN\n' "${1:-}"
+`
 			wantConsole := "steps do NOT RUN\n"
 			if tc.sitesFail {
 				sites += "echo 'FAIL: a step'\nexit 1\n"
@@ -128,6 +131,7 @@ fi
 				passLog = "--- PASS: TestCustomAccountRootsInSystemdService (1.00s)\n"
 			}
 			write("service.log", passLog, 0o600)
+			write("result", "NOT RUN\n", 0o600)
 			cmd := exec.Command("bash", write("finish.sh", body, 0o700))
 			cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "CSM_TEST_ARTIFACTS="+dir,
 				"CSM_TEST_KERNEL_UNIT="+filepath.Join(dir, "kernel.service"),

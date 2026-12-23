@@ -353,7 +353,7 @@ func scanForPhishing(ctx context.Context, dir string, maxDepth int, user string,
 					*findings = append(*findings, alert.Finding{
 						Severity:         alert.Critical,
 						Check:            "phishing_page",
-						ScanFileIdentity: accountFileIdentity(ctx, fullPath, info),
+						ScanFileIdentity: result.scanIdentity,
 						Message:          fmt.Sprintf("Phishing page detected (%s impersonation): %s", result.brand, fullPath),
 						Details: fmt.Sprintf("Account: %s\nBrand: %s\nScore: %d/10\nIndicators:\n- %s\nSize: %d bytes",
 							user, result.brand, result.score, strings.Join(result.indicators, "\n- "), size),
@@ -454,9 +454,10 @@ func scanForPhishing(ctx context.Context, dir string, maxDepth int, user string,
 // ---------------------------------------------------------------------------
 
 type phishingResult struct {
-	brand      string
-	score      int
-	indicators []string
+	scanIdentity string
+	brand        string
+	score        int
+	indicators   []string
 }
 
 func analyzeHTMLForPhishing(ctx context.Context, path string) *phishingResult {
@@ -604,17 +605,26 @@ func analyzeHTMLForPhishing(ctx context.Context, path string) *phishingResult {
 	// signal). Generic pseudo-brand: need a higher floor since its title
 	// patterns are ubiquitous on legitimate login pages. No brand: need
 	// score >= 6 (multiple strong signals).
+	finding := func(brand string) *phishingResult {
+		result := &phishingResult{brand: brand, score: score, indicators: indicators}
+		if scanIdentityLimit(ctx) != 0 {
+			if info, statErr := f.Stat(); statErr == nil && info.Size() == int64(n) {
+				result.scanIdentity = accountContentIdentity(ctx, info, fmt.Sprintf("%x", sha256.Sum256(buf[:n])))
+			}
+		}
+		return result
+	}
 	if brandMatch != "" {
 		floor := 4
 		if matchedGeneric {
 			floor = phishingGenericBrandScoreFloor
 		}
 		if score >= floor {
-			return &phishingResult{brand: brandMatch, score: score, indicators: indicators}
+			return finding(brandMatch)
 		}
 	}
 	if brandMatch == "" && score >= 6 {
-		return &phishingResult{brand: "Unknown", score: score, indicators: indicators}
+		return finding("Unknown")
 	}
 
 	return nil
@@ -1977,7 +1987,11 @@ func hasNoZipStructure(ctx context.Context, f *os.File, before os.FileInfo) bool
 		if _, err := io.ReadFull(io.NewSectionReader(f, off, n), buf[:n]); err != nil || ctx.Err() != nil {
 			return false
 		}
-		for _, signature := range []string{"PK\x03\x04", "PK\x01\x02", "PK\x05\x06"} {
+		for _, signature := range []string{
+			"PK\x03\x04", "PK\x01\x02", "PK\x05\x06", // Local, central and end records.
+			"PK\x06\x06", "PK\x06\x07", // ZIP64 end and locator.
+			"PK\x07\x08", "PK\x06\x08", "PK\x05\x05", // Descriptor, extra data and signature.
+		} {
 			if bytes.Contains(buf[:n], []byte(signature)) {
 				return false
 			}

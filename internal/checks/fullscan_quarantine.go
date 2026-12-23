@@ -29,6 +29,8 @@ var eligibleFullScanChecks = map[string]bool{
 	"phishing_directory":     true,
 }
 
+const changedSinceScan = "The file changed after detection. Check the file, then scan again"
+
 // QuarantineFindingFile quarantines the file a malware/webshell finding points
 // at, for the full-scan --quarantine path. It deliberately covers ONLY the pure
 // file-quarantine check set — it never kills processes, cleans databases, or
@@ -62,34 +64,35 @@ func (s SiteTarget) QuarantineFindingFile(f alert.Finding) (RemediationResult, b
 	}
 	roots := effectiveFixRoots(fixQuarantineAllowedRoots, quarantineExtraRoots...)
 	s.scan = true
-	site, err := s.permit(f.FilePath, roots)
+	pin, site, err := s.permit(f.FilePath, roots)
 	if err != nil {
-		return RemediationResult{Error: err.Error()}, true
+		return fixError(err), true
 	}
+	defer pin.close()
+	// Both the clean and the move copy the file first.
+	if pin.readOnly(f.FilePath) {
+		return pin.readOnlyRefusal(), true
+	}
+	// The package lookup may take time. Verify the file after it returns.
+	shouldClean := ShouldCleanInsteadOfQuarantine(f.FilePath)
 	// Only a file outside the fix roots has a site here.
 	if site != nil && f.ScanFileIdentity != "" {
-		file, openErr := openTenantRegularFile(f.FilePath)
-		if openErr != nil {
-			return RemediationResult{Error: fmt.Sprintf("cannot read file: %v", openErr)}, true
+		// Refresh the times for the recovery record. Compare the digest on
+		// the descriptor used for the move or the bytes used for the clean.
+		if pin != nil {
+			info, err = pin.currentFile(f.FilePath, info)
+			if err != nil {
+				return fixError(err), true
+			}
+			pin.scanIdentity = f.ScanFileIdentity
 		}
-		identity, now := scanFileIdentity(file)
-		_ = file.Close()
-		if identity != f.ScanFileIdentity {
-			return RemediationResult{Refused: true, Error: "The file changed after detection. Check the file, then scan again"}, true
+		if prefix := scanIdentityPrefix(info); prefix == "" || !strings.HasPrefix(f.ScanFileIdentity, prefix) {
+			return RemediationResult{Refused: true, Error: changedSinceScan}, true
 		}
-		// The move below compares times. Only a change from here on is a race.
-		info = now
-	}
-	// Both the clean and the move copy the file first.
-	if fileResponseReadOnly(f.FilePath) {
-		if site == nil {
-			return fileReadOnly, true
-		}
-		return siteReadOnly, true
 	}
 	var clean CleanResult
-	if ShouldCleanInsteadOfQuarantine(f.FilePath) {
-		clean = cleanInfectedFileIdentified(f.FilePath, info, site)
+	if shouldClean {
+		clean = cleanInfectedFileAt(f.FilePath, info, site, pin, f.ScanFileIdentity)
 		switch {
 		case clean.WholeFile:
 			// A clean would leave a stub. Quarantine the whole file below.
@@ -100,6 +103,8 @@ func (s SiteTarget) QuarantineFindingFile(f alert.Finding) (RemediationResult, b
 				Description:       fmt.Sprintf("Removed: %s (backup: %s)", strings.Join(clean.Removals, "; "), clean.BackupPath),
 				RemediationStatus: "cleaned",
 			}, true
+		case site != nil && clean.Refused && clean.BackupPath == "":
+			return RemediationResult{Refused: true, Error: clean.Error}, true
 		case clean.Refused || clean.Error == "":
 			// Nothing the cleaner recognises: a core file with no removable
 			// injection is an operator decision, not a move.
@@ -113,13 +118,15 @@ func (s SiteTarget) QuarantineFindingFile(f alert.Finding) (RemediationResult, b
 	}
 	// Keep the manual boundary checks, but never substitute an alias or
 	// a fresh identity for the file judged above.
-	path, _, pin, err := s.resolve(f.FilePath, roots)
-	if err != nil {
-		return RemediationResult{Error: err.Error()}, true
-	}
-	defer pin.close()
-	if path != f.FilePath {
-		return RemediationResult{}, false
+	path := f.FilePath
+	if pin == nil {
+		resolved, _, resolveErr := resolveExistingFixPath(path, roots)
+		if resolveErr != nil {
+			return RemediationResult{Error: resolveErr.Error()}, true
+		}
+		if resolved != path {
+			return RemediationResult{}, false
+		}
 	}
 	if clean.WholeFile {
 		return quarantineWholeFile(path, clean, pin), true
