@@ -277,12 +277,12 @@ func TestOperatorFixRefusedOutsideTheSelectedSite(t *testing.T) {
 			h.fail[h.p("var/www/a/b")] = syscall.EACCES
 			return h.p("var/www/a/b/sub"), nil
 		}},
-		{name: "conditional site", want: listSiteAdvice, arrange: func(t *testing.T, h *siteActionHost) (string, *alert.SiteBinding) {
+		{name: "conditional site", want: "the web server configuration alone does not allow changes in ", arrange: func(t *testing.T, h *siteActionHost) (string, *alert.SiteBinding) {
 			h.conf(t, "etc/apache2/apache2.conf", "DocumentRoot @/var/www/a\n<IfModule ssl_module>\n<VirtualHost *:443>\nDocumentRoot @/srv/cond\n</VirtualHost>\n</IfModule>\n")
 			h.set(func(i *platform.Info) { i.ApacheState = platform.ServiceActive })
 			return h.dir(t, "srv/cond"), nil
 		}},
-		{name: "owner lookup failed", want: listSiteAdvice, arrange: func(t *testing.T, h *siteActionHost) (string, *alert.SiteBinding) {
+		{name: "owner lookup failed", want: "the web server configuration alone does not allow changes in ", arrange: func(t *testing.T, h *siteActionHost) (string, *alert.SiteBinding) {
 			h.own(uidBroken, "var/www/c")
 			return h.p("var/www/c"), nil
 		}},
