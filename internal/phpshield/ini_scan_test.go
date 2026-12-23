@@ -104,7 +104,7 @@ func TestPrependSettingsRequireReachableKeys(t *testing.T) {
 	const set = "auto_prepend_file=/x.php\n"
 	for prefix, reachable := range map[string]bool{
 		"\ufeff[PHP]\n": true, "label\t": true, "a[key]=value\n": true, "a=x\x00": true,
-		"a[key]\n": false, "a[key] ": false, "=value\n": false, "(\n": false,
+		"a[key]\n": false, "a[key]": false, "=value\n": false, "(\n": false,
 	} {
 		got := PrependSettings([]byte(prefix + set))
 		if len(got) != 1 || got[0].Value != "/x.php" || got[0].ExactKey != reachable {
