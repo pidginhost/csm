@@ -98,10 +98,21 @@ func nestedSite(ctx context.Context, dir string) bool {
 	return site
 }
 
+// inNestedSite reports whether dir, at or below site, lies in another site.
+func inNestedSite(ctx context.Context, site, dir string) bool {
+	for ; dir != site; dir = filepath.Dir(dir) {
+		if nestedSite(ctx, dir) {
+			return true
+		}
+	}
+	return false
+}
+
 // eachAccountSite calls walk for every site of this scan that is still the
 // discovered directory, and remembers a site that changed. A document root
 // right below the home is left out: the home walk reads the same directory to
-// the same depth.
+// the same depth. It looks for WordPress directories only below wp-content, so
+// a site with that name keeps its walk.
 func eachAccountSite(ctx context.Context, walk func(path string)) {
 	s := accountSitesFrom(ctx)
 	if s == nil {
@@ -111,7 +122,8 @@ func eachAccountSite(ctx context.Context, walk func(path string)) {
 		if ctx.Err() != nil {
 			return
 		}
-		if filepath.Dir(rec.Path) == s.home && accountContentDir(filepath.Base(rec.Path)) {
+		base := filepath.Base(rec.Path)
+		if filepath.Dir(rec.Path) == s.home && accountContentDir(base) && base != "wp-content" {
 			continue
 		}
 		if s.unchanged(rec) {
@@ -202,12 +214,17 @@ var siteContentChecks = []namedCheck{
 	})},
 	{"site_php_content", siteContentCheck(func(ctx context.Context, cfg *config.Config, site string, findings *[]alert.Finding) {
 		dirs := suspiciousPHPDirs(site)
-		// The walk of the site around it stops here.
+		// The scan of the site around it stops here.
+		if filepath.Base(site) == "wp-content" {
+			dirs = append(dirs, suspiciousPHPDirs(filepath.Dir(site))...)
+		}
 		if inSuspiciousPHPDir(site) {
 			dirs = append(dirs, site)
 		}
 		for _, dir := range dirs {
-			scanDirForObfuscatedPHP(ctx, dir, suspiciousPHPMaxDepth, cfg, findings)
+			if !inNestedSite(ctx, site, dir) {
+				scanDirForObfuscatedPHP(ctx, dir, suspiciousPHPMaxDepth, cfg, findings)
+			}
 		}
 	})},
 	{"site_phishing", siteContentCheck(func(ctx context.Context, cfg *config.Config, site string, findings *[]alert.Finding) {

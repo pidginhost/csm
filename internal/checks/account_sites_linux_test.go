@@ -805,6 +805,57 @@ func TestAccountScanSiteBelowPlugins(t *testing.T) {
 	}
 }
 
+// The PHP pass starts in the WordPress directories of a site. Where these lie
+// in another site, they belong to the scan of that one.
+func TestAccountScanSiteIsWordPressDirectory(t *testing.T) {
+	for _, tc := range []struct {
+		name, outer, site, file string
+		want                    map[string]bool
+	}{
+		{"wp-content", "srv/www", "srv/www/wp-content", "srv/www/wp-content/plugins/z/load.php", map[string]bool{"bob": true, "": false}},
+		{"plugins", "srv/www", "srv/www/wp-content/plugins", "srv/www/wp-content/plugins/z/load.php", map[string]bool{"bob": true, "": false}},
+		{"wp-content in a home that is a site", "home/bob", "home/bob/wp-content", "home/bob/wp-content/plugins/z/load.php", map[string]bool{"bob": true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newAccountSiteHost(t)
+			path := h.put(t, tc.file, wholeFileShell)
+			if tc.outer == "home/bob" {
+				h.own(uidBob, tc.outer)
+			}
+			h.own(uidBob, tc.site)
+			h.declare(t, tc.outer, tc.site)
+			for account, want := range tc.want {
+				findings := RunAccountScanWithOptions(context.Background(), h.cfg, nil, account, DefaultAccountScanOptions(h.cfg))
+				if got := slices.ContainsFunc(findings, func(f alert.Finding) bool { return f.FilePath == path }); got != want {
+					t.Errorf("scan of %q reports the file: %v, want %v: %q", account, got, want, h.rows(findings))
+				}
+			}
+		})
+	}
+}
+
+// The file index reads homes. A full scan without one leaves it out: it would
+// count as unfinished, or read the homes of every account.
+func TestFullScanWithoutHomeSkipsFileIndex(t *testing.T) {
+	h := newAccountSiteHost(t)
+	h.drop(t, "var/www/a", "var/www/c")
+	upload := h.put(t, "home/alice/public_html/wp-content/uploads/load.php", wholeFileShell)
+	reported := func(f alert.Finding) bool { return f.FilePath == upload }
+	if !slices.ContainsFunc(h.scan(context.Background(), "alice"), reported) {
+		t.Fatal("control: the file index does not report the upload")
+	}
+	for _, account := range []string{"bob", ""} {
+		ctx, completion := withIncompleteCheckCollector(context.Background())
+		findings := h.scan(ctx, account)
+		if len(findings) == 0 {
+			t.Errorf("control: scan of %q found nothing", account)
+		}
+		if slices.ContainsFunc(findings, reported) || completion.contains("file_index") {
+			t.Errorf("scan of %q ran the file index: %q", account, h.rows(findings))
+		}
+	}
+}
+
 // Every check that covers sites, at the depth it has in a document root, plus
 // the crontab of an owner without a home.
 func TestAccountScanSiteChecks(t *testing.T) {
