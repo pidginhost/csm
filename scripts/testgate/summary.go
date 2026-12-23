@@ -47,8 +47,8 @@ var (
 	revision       = regexp.MustCompile(`^[a-f0-9]{40}$`)
 	// A local kernel suffix can contain a hostname or a commit hash.
 	kernelRelease = regexp.MustCompile(`^[0-9]{1,2}\.[0-9]{1,3}\.[0-9]{1,4}` +
-		`(\+deb[0-9]{1,2}-(cloud-)?amd64|-[0-9]{1,5}(-generic|-amd64|-cloud-amd64|-pve|` +
-		`(\.[0-9]{1,4}){0,2}\.el[0-9]{1,2}(_[0-9]{1,2})?\.(x86_64|aarch64))?)?$`)
+		`(\+deb[0-9]{1,2}-(cloud-)?amd64|-[0-9]{1,5}(-generic|-kvm|-amd64|-cloud-amd64|-pve|` +
+		`(\.[0-9]{1,4}){0,2}(\.lve)?\.el[0-9]{1,2}(_[0-9]{1,2})?\.(x86_64|aarch64))?)?$`)
 	hostResult   = regexp.MustCompile(`^ *--- (PASS|SKIP|FAIL): (\S+) \([0-9]+\.[0-9]+s\)$`)
 	coverageLine = regexp.MustCompile(`^coverage: [0-9]+\.[0-9]+% of statements in \./internal/\.\.\.$`)
 	fixtureScan  = regexp.MustCompile(`^[1-9][0-9]* fixture file\(s\) checked; no disallowed IPv4 literals\.\n[1-9][0-9]* file\(s\) scanned for private terms; none found\.\n$`)

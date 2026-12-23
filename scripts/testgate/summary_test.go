@@ -441,3 +441,29 @@ func TestSummaryAcceptsDebianKernelRunner(t *testing.T) {
 		t.Fatalf("kernel runner report rejected: %v", err)
 	}
 }
+
+func TestKernelReleaseNames(t *testing.T) {
+	for _, name := range []string{
+		"4.18.0-553.el8_10.x86_64",
+		"4.18.0-553.5.1.lve.el8.x86_64",
+		"5.14.0-611.49.2.el9_7.x86_64",
+		"6.8.0-90-generic",
+		"6.8.0-1031-kvm",
+		"6.12.57+deb13-amd64",
+	} {
+		if !kernelRelease.MatchString(name) {
+			t.Errorf("%s: a distribution kernel must not block a release", name)
+		}
+	}
+	for _, name := range []string{
+		"6.8.0-90-generic-host1",
+		"6.8.0-host1",
+		"5.14.0-611.host1.el9_7.x86_64",
+		"6.8.0-g0123456789ab",
+		"192.0.2.10",
+	} {
+		if kernelRelease.MatchString(name) {
+			t.Errorf("%s: a local suffix can name a host and must not be published", name)
+		}
+	}
+}
