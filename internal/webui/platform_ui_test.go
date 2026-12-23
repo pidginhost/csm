@@ -193,7 +193,7 @@ func TestCpanelWordingFollowsPlatform(t *testing.T) {
 	}{
 		{"firewall", "Inspect and manage dynamic blocks, allow rules, subnet bans, and cPanel lockout cleanup.", "Inspect and manage dynamic blocks, allow rules and subnet bans."},
 		{"firewall", "Enter an IP to check direct blocks, subnet coverage, and cPanel lockout status.", "Enter an IP to check direct blocks and subnet coverage."},
-		{"findings", "Run every security check on a single cPanel account.", "Run every security check on a single account."},
+		{"findings", "Run a quick scan of one cPanel account.", "Run a quick scan of one account."},
 		{"findings", `for="scan-account">cPanel account</label>`, `for="scan-account">Account</label>`},
 		{"incident", "for a source IP or cPanel account.", "for a source IP or account."},
 	}

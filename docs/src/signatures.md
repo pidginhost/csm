@@ -208,7 +208,13 @@ The standard service runs as root and reads the rule files. The YARA workers get
 
 ### What scheduled sweeps scan
 
-Scheduled YARA sweeps scan regular, non-empty files. On hosts without a panel they find the sites that the running Apache and Nginx serve. Set `account_roots` to add other content directories; read [Before you list a site](custom-account-roots.md#before-you-list-a-site) first. On hosts with a panel they scan the configured `account_roots`, or the cPanel `/home/*/public_html` roots when none are configured. They skip files larger than `thresholds.full_scan_max_file_mb`, symlinks and special files.
+Scheduled YARA sweeps scan regular, non-empty files. They skip files larger than `thresholds.full_scan_max_file_mb`, symlinks and special files.
+
+- Without a panel, sweeps cover [sites found in Apache and Nginx settings](detection-deep.md#sites-served-by-apache-and-nginx) and any directories in `account_roots`.
+- On cPanel, sweeps use `account_roots` when configured. Otherwise they use each account's `public_html` directory.
+- On Plesk and DirectAdmin, set `account_roots` to the directories to scan.
+
+Read [Before you list a site](custom-account-roots.md#before-you-list-a-site) before setting `account_roots`.
 
 Scheduled findings and real-time fanotify findings have separate ownership, so one path cannot purge the other's results.
 

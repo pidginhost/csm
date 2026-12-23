@@ -63,6 +63,8 @@ Server-wide scans and scheduled deep checks follow registered accounts when they
 
 A scan of an account covers its home and the sites it owns in the Apache and Nginx configuration and in `account_roots`. The account needs no home directory. With `--all`, the scan covers every home, every site owner and the sites without an owner. Not every check covers a site outside the home; see [Account scans of found sites](custom-account-roots.md#account-scans-of-found-sites).
 
+If CSM cannot resolve every site, the report shows a discovery warning. That warning does not change the exit status and `--alert` does not send it. Run `csm doctor` for the reasons.
+
 ### Full scans
 
 A full scan (`--full`) bypasses the per-account file cap. It also runs the YARA rules over the account's document roots, one file at a time through the YARA worker. The default account scan has no YARA pass.

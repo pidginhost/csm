@@ -1748,7 +1748,7 @@ func (s *Server) apiTestAlert(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, nil)
 }
 
-// apiScanAccount runs an on-demand scan for a single cPanel account.
+// apiScanAccount runs an on-demand scan for a single account.
 // POST /api/v1/scan-account  body: {"account": "username"}
 func (s *Server) apiScanAccount(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -1764,7 +1764,14 @@ func (s *Server) apiScanAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := validateAccountName(req.Account); err != nil {
+	plain := platform.Detect().Panel == platform.PanelNone
+	if plain {
+		// The form offers the same site owners as the full scan.
+		if !platform.ValidAccountName(req.Account) {
+			writeJSONError(w, "Invalid account name", http.StatusBadRequest)
+			return
+		}
+	} else if err := validateAccountName(req.Account); err != nil {
 		writeJSONError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -1789,18 +1796,24 @@ func (s *Server) apiScanAccount(w http.ResponseWriter, r *http.Request) {
 		"account":         req.Account,
 		"elapsed_seconds": elapsed.Seconds(),
 	}
-	// The row about unresolved sites is no finding of the account.
-	findings = slices.DeleteFunc(findings, func(f alert.Finding) bool {
-		if f.Check != "site_discovery_gap" {
-			return false
+	if plain {
+		// The row about unresolved sites is no finding of the account.
+		findings = slices.DeleteFunc(findings, func(f alert.Finding) bool {
+			if f.Check != "site_discovery_gap" {
+				return false
+			}
+			answer["site_gap"] = f.Message
+			return true
+		})
+		for _, f := range findings {
+			if checks.ScanCoverageFailure(f.Check) {
+				answer["incomplete"] = f.Message
+				break
+			}
 		}
-		answer["site_gap"] = f.Message
-		return true
-	})
-	answer["count"] = len(findings)
-	if platform.Detect().Panel == platform.PanelNone {
 		answer["listed"] = s.countListed(findings, req.Account)
 	}
+	answer["count"] = len(findings)
 	s.auditLog(r, "scan_account", req.Account, fmt.Sprintf("%d findings in %s", len(findings), elapsed))
 	writeOK(w, answer)
 }
@@ -1808,16 +1821,26 @@ func (s *Server) apiScanAccount(w http.ResponseWriter, r *http.Request) {
 // countListed says how many findings the Findings page shows for the account.
 // An account scan does not store what it finds.
 func (s *Server) countListed(findings []alert.Finding, account string) int {
+	if len(findings) == 0 {
+		return 0
+	}
 	suppressions := s.store.LoadSuppressions()
-	shown := map[string]bool{}
-	for _, f := range s.store.LatestFindings() {
-		if operatorFacingCheck(f.Check) && extractAccountFromFinding(f) == account && !s.store.IsSuppressed(f, suppressions) {
-			shown[f.Key()] = true
+	latest := s.store.LatestFindings()
+	shown := make(map[string]*alert.Finding)
+	for i := range latest {
+		f := &latest[i]
+		if operatorFacingCheck(f.Check) && extractAccountFromFinding(*f) == account && !s.store.IsSuppressed(*f, suppressions) {
+			shown[f.Key()] = f
 		}
 	}
+	// Each stored row counts once. The same key can survive a change in
+	// severity, the contents of a file or the text of a coverage warning.
 	listed := 0
 	for _, f := range findings {
-		if shown[f.Key()] {
+		key := f.Key()
+		if row := shown[key]; row != nil && row.Severity == f.Severity && row.FilePath == f.FilePath &&
+			row.ContentSHA256 == f.ContentSHA256 && row.Message == f.Message && row.Details == f.Details {
+			delete(shown, key)
 			listed++
 		}
 	}

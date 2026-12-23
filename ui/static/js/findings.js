@@ -764,13 +764,22 @@ document.getElementById('scan-form').addEventListener('submit', function(e) {
         if (data.error) { status.textContent = data.error; status.className = 'mt-3 small text-danger'; return; }
         // Only a host without a panel sends listed: how many of these findings
         // the Findings list shows. Some checks skip the sites found there.
-        if (data.listed !== undefined && (data.count !== data.listed || !data.count || data.site_gap)) {
-            var text = 'The scan of ' + account + ' found ' + (data.count ? data.count + (data.count === 1 ? ' problem' : ' problems') : 'nothing') +
-                ' (' + CSM.formatDuration(data.elapsed_seconds) + ').';
+        if (data.listed !== undefined && (data.count !== data.listed || !data.count || data.site_gap || data.incomplete)) {
+            var duration = ' (' + CSM.formatDuration(data.elapsed_seconds) + ').';
+            var text = 'The scan of ' + account;
+            if (data.incomplete) {
+                text += ' was incomplete' + duration + ' ' + data.incomplete;
+                if (!/[.!?]$/.test(text)) text += '.';
+            } else {
+                text += ' found ' + (data.count ? data.count + (data.count === 1 ? ' problem' : ' problems') : 'nothing') + duration;
+            }
             if (data.count) text += ' The Findings list shows ' + data.listed + ' of ' + data.count + '.';
-            if (data.count !== data.listed) text += ' To see them all, run csm scan ' + account + ' --full.';
+            if (data.count !== data.listed) {
+                text += account.startsWith('--') ? ' For a new full report, use the scan jobs API.' :
+                    ' For a new full report, run csm scan ' + account + ' --full --wait.';
+            }
             status.textContent = data.site_gap ? text + ' ' + data.site_gap : text;
-            status.className = 'mt-3 small';
+            status.className = data.incomplete ? 'mt-3 small text-warning' : 'mt-3 small';
             return;
         }
         if (!data.count) { status.textContent = account + ' is clean (' + CSM.formatDuration(data.elapsed_seconds) + ')'; status.className = 'mt-3 small text-success'; return; }

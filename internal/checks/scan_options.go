@@ -2,6 +2,7 @@ package checks
 
 import (
 	"context"
+	"strings"
 
 	"github.com/pidginhost/csm/internal/config"
 )
@@ -10,6 +11,16 @@ const (
 	fullScanMaxFileMBDefault = 16
 	fullScanMaxFileMBMax     = 4096
 )
+
+// ScanCoverageFailure reports whether a finding means the account scan
+// missed part of its scope. Unresolved sites are reported separately.
+func ScanCoverageFailure(check string) bool {
+	switch check {
+	case "check_timeout", "check_panic", "full_scan_file_too_large", "phishing_kit_archive_unscannable", "account_scan", "account_scan_error":
+		return true
+	}
+	return strings.HasSuffix(check, "_incomplete") || strings.HasSuffix(check, "_truncated")
+}
 
 // scanForceContent reports whether the current scan should bypass the
 // clean-file content cache (phpcontentcache.json). True only when ctx carries

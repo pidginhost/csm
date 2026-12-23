@@ -87,7 +87,7 @@ Requirements:
 
 On hosts without cPanel:
 
-- Without a panel, scheduled YARA sweeps and web-root performance checks find the sites that the running Apache and Nginx serve. Set `account_roots` to add other content directories, for real-time document-root rules and for the WP-Cron fix.
+- Without a panel, scheduled YARA sweeps, web-root performance checks and real-time monitoring cover sites CSM finds in the Apache and Nginx settings. CSM reads the settings of running and failed services and skips stopped ones. Restart CSM after adding or moving a site so the file monitor picks it up. Set `account_roots` to add other content directories or to use the WP-Cron fix.
 - With Plesk or DirectAdmin, set `account_roots` to the web roots. Real-time document-root rules, scheduled YARA sweeps, web-root performance checks and remediation then cover them.
 - Before you set `account_roots`, read [Before you list a site](docs/src/custom-account-roots.md#before-you-list-a-site).
 - Many account and CMS scans still expect `public_html` beneath account homes; see [Deep checks](docs/src/detection-deep.md#platform-support).

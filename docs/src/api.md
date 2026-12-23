@@ -1994,7 +1994,7 @@ POST /api/v1/verified-bots/apply  Validate, apply, and reload an edited verified
 POST /api/v1/fix                      Apply fix for a finding
 POST /api/v1/fix-bulk                 Bulk fix multiple findings
 POST /api/v1/dismiss                  Dismiss one finding {key} or up to 500 {keys}, optional {contents}; returns undo_token if any were dismissed
-POST /api/v1/scan-account             On-demand account scan; returns count, and on hosts without a panel listed (findings the Findings page shows) and any site_gap
+POST /api/v1/scan-account             Run a quick account scan
 POST /api/v1/verify-finding           Re-check a single finding on demand (admin scope, CSRF)
 POST /api/v1/quarantine-restore       Restore quarantined file
 POST /api/v1/quarantine/bulk-delete   Bulk-delete quarantined files; returns count and the ids it could not delete
@@ -2002,6 +2002,14 @@ POST /api/v1/db-object-backup-restore Restore a dropped MySQL object from its db
 POST /api/v1/test-alert               Send test alert through all channels
 POST /api/v1/import                   Import state bundle (suppressions, whitelist)
 ```
+
+### Reading an account scan result
+
+`scan-account` returns `account`, `elapsed_seconds` and `count`. The scan does not save findings. On hosts without a panel it accepts the same names as an account scan job and returns additional fields.
+
+- `listed` counts matching rows already visible for the account on the Findings page. Each row counts once.
+- `incomplete` gives the first reason the scan missed part of its scope, if any. These warnings count as findings.
+- `site_gap` explains any gap in site discovery. This warning is separate from the count.
 
 ### Which file a fix acts on
 

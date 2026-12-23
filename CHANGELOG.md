@@ -13,7 +13,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 - On hosts without a panel, scans and real-time monitoring now cover sites CSM can identify from Apache and Nginx settings.
 - On hosts without a panel, `csm doctor` lists the web server sites it could not resolve, with the file, line and fix.
-- On hosts without a panel, account scans now cover the sites an account owns, even without a home directory, and `csm scan --all` covers sites without an owner.
+- On hosts without a panel, account scans now cover the sites an account owns, even without a home directory, and `csm scan --all --full` covers sites without an owner.
 - On hosts without a panel, `csm clean`, scans with quarantine, re-checks, restores and some performance fixes now work in sites found from the web server settings.
 - On hosts without a panel, `csm systemd-roots --found-sites` prints write grants for sites found from the web server settings, and `csm doctor` warns where one is missing.
 - On hosts without a panel, CSM now warns when a site it used to scan is no longer found, with the reason and what to do.
@@ -39,6 +39,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Fixed
 
+- On hosts without a panel, the web UI now accepts account names with dots or hyphens for quick scans.
 - On Plesk, WordPress sites are now checked for outdated and vulnerable plugins.
 - CSM warns when it skips a file in a read-only directory and keeps automatic file response running for other accounts.
 - On hosts without a panel, a scan that cannot read a site no longer clears its WordPress performance and running program findings.

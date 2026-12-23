@@ -174,12 +174,12 @@ test('an account scan waits for the server instead of the default request timeou
 
 const STAYS = 'https://csm.example.test/findings';
 
-async function scanAccount(answer) {
+async function scanAccount(answer, account = 'alice') {
     const page = await findingsPage([]);
-    page.document.getElementById('scan-account').value = 'alice';
+    page.document.getElementById('scan-account').value = account;
     page.document.getElementById('scan-form').dispatchEvent(new page.window.Event('submit', { cancelable: true }));
     await settle();
-    page.respond('/api/v1/scan-account', 200, Object.assign({ ok: true, account: 'alice', elapsed_seconds: 125.4 }, answer));
+    page.respond('/api/v1/scan-account', 200, Object.assign({ ok: true, account, elapsed_seconds: 125.4 }, answer));
     await settle();
     return { text: page.document.getElementById('scan-status').textContent, href: page.window.location.href };
 }
@@ -193,11 +193,26 @@ test('an account scan on a host without a panel does not call the account clean'
 test('an account scan says when the list does not show its findings', async () => {
     const gap = 'CSM could not resolve every web server site.';
     assert.deepEqual(await scanAccount({ count: 1, listed: 0 }),
-        { text: 'The scan of alice found 1 problem (2m 5s). The Findings list shows 0 of 1. To see them all, run csm scan alice --full.', href: STAYS });
+        { text: 'The scan of alice found 1 problem (2m 5s). The Findings list shows 0 of 1. For a new full report, run csm scan alice --full --wait.', href: STAYS });
     assert.deepEqual(await scanAccount({ count: 3, listed: 1, site_gap: gap }),
-        { text: 'The scan of alice found 3 problems (2m 5s). The Findings list shows 1 of 3. To see them all, run csm scan alice --full. ' + gap, href: STAYS });
+        { text: 'The scan of alice found 3 problems (2m 5s). The Findings list shows 1 of 3. For a new full report, run csm scan alice --full --wait. ' + gap, href: STAYS });
     assert.deepEqual(await scanAccount({ count: 2, listed: 2, site_gap: gap }),
         { text: 'The scan of alice found 2 problems (2m 5s). The Findings list shows 2 of 2. ' + gap, href: STAYS });
+});
+
+test('a skipped directory stays visible even when the findings are listed', async () => {
+    const incomplete = 'CSM could not read the plugins directory';
+    const result = await scanAccount({ count: 1, listed: 1, incomplete });
+    assert.equal(result.href, STAYS);
+    assert.match(result.text, /[Ii]ncomplete/);
+    assert.ok(result.text.includes(incomplete));
+});
+
+test('the scan form never suggests a command that treats the account as an option', async () => {
+    const result = await scanAccount({ count: 1, listed: 0 }, '--all');
+    assert.equal(result.href, STAYS);
+    assert.doesNotMatch(result.text, /csm scan --all/);
+    assert.match(result.text, /scan jobs API/);
 });
 
 test('an account scan opens the list that shows its findings', async () => {

@@ -457,11 +457,7 @@ func scanReportComplete(resp control.ScanReportResponse) bool {
 		return false
 	}
 	for _, f := range resp.Findings {
-		switch f.Check {
-		case "check_timeout", "check_panic", "full_scan_file_too_large", "phishing_kit_archive_unscannable", "account_scan", "account_scan_error":
-			return false
-		}
-		if strings.HasSuffix(f.Check, "_incomplete") || strings.HasSuffix(f.Check, "_truncated") {
+		if checks.ScanCoverageFailure(f.Check) {
 			return false
 		}
 	}

@@ -94,9 +94,10 @@ func TestFullScanOfFoundSiteQuarantineAndRestore(t *testing.T) {
 }
 
 type accountScanAnswer struct {
-	Count   int
-	Listed  *int
-	SiteGap *string `json:"site_gap"`
+	Count      int
+	Listed     *int
+	SiteGap    *string `json:"site_gap"`
+	Incomplete string
 }
 
 func scanAlice(t *testing.T, s *Server) (accountScanAnswer, string) {
@@ -154,6 +155,62 @@ func TestScanAccountReportsSiteGapApart(t *testing.T) {
 	}
 }
 
+func TestScanAccountNamesSkippedSiteDirectory(t *testing.T) {
+	root := ownedPlainHostSites(t)
+	link := filepath.Join(root, "srv/a/wp-content/plugins")
+	if err := os.Mkdir(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), link); err != nil {
+		t.Fatal(err)
+	}
+	got, body := scanAlice(t, newTestServer(t, "tok"))
+	if got.Count != 1 || got.SiteGap != nil || !strings.Contains(got.Incomplete, link) {
+		t.Errorf("scan = %s, want the skipped directory", body)
+	}
+}
+
+func TestScanAccountAcceptsSiteOwnerName(t *testing.T) {
+	root := ownedPlainHostSites(t)
+	t.Cleanup(checks.SetSiteOwnerForTest(func(uint32) (string, bool, error) { return "shop-1.prod", true, nil }))
+	if err := os.WriteFile(filepath.Join(root, "srv/a/c99.php"), []byte("<?php\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := newTestServer(t, "tok")
+	w := httptest.NewRecorder()
+	s.apiScanAccount(w, jsonPost("/api/v1/scan-account", `{"account":"shop-1.prod"}`))
+	var got accountScanAnswer
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK || got.Count != 1 || got.Incomplete != "" {
+		t.Errorf("scan = %d %s, %v", w.Code, w.Body, err)
+	}
+}
+
+func TestCountListedMatchesEachCurrentFindingOnce(t *testing.T) {
+	s := newTestServer(t, "tok")
+	f := alert.Finding{
+		TenantID: "alice", Check: "obfuscated_php", FilePath: "/srv/a/load.php",
+		Message: "PHP", Severity: alert.Critical, ContentSHA256: strings.Repeat("a", 64),
+	}
+	s.store.SetLatestFindings([]alert.Finding{f})
+	if n := s.countListed([]alert.Finding{f, f}, "alice"); n != 1 {
+		t.Errorf("listed %d times, want one row", n)
+	}
+	changed := f
+	changed.ContentSHA256 = strings.Repeat("b", 64)
+	demoted := f
+	demoted.Severity = alert.Warning
+	if n := s.countListed([]alert.Finding{changed, demoted}, "alice"); n != 0 {
+		t.Errorf("listed %d stale matches", n)
+	}
+
+	gap := alert.Finding{TenantID: "alice", Check: "account_scan_truncated", DedupKey: "alice", Message: "1 file skipped"}
+	s.store.SetLatestFindings([]alert.Finding{gap})
+	gap.Message = "2 files skipped"
+	if n := s.countListed([]alert.Finding{gap}, "alice"); n != 0 {
+		t.Errorf("a different warning with the same key counted as listed")
+	}
+}
+
 func TestScanAccountAnswerOnPanelHost(t *testing.T) {
 	ownedPlainHostSites(t)
 	panel := platform.PanelCPanel
@@ -161,8 +218,14 @@ func TestScanAccountAnswerOnPanelHost(t *testing.T) {
 	if !platform.SetOverrides(platform.Overrides{Panel: &panel}) {
 		t.Fatal("panel fixture refused")
 	}
-	if got, body := scanAlice(t, newTestServer(t, "tok")); got.Listed != nil || got.SiteGap != nil {
+	s := newTestServer(t, "tok")
+	if got, body := scanAlice(t, s); got.Listed != nil || got.SiteGap != nil || got.Incomplete != "" {
 		t.Errorf("scan = %s, want the answer without fields for found sites", body)
+	}
+	w := httptest.NewRecorder()
+	s.apiScanAccount(w, jsonPost("/api/v1/scan-account", `{"account":"shop-1.prod"}`))
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("panel accepted a non-cPanel name: %d", w.Code)
 	}
 }
 
