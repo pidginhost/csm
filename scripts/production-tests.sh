@@ -52,25 +52,7 @@ fi
 # the output exactly where a failure would be reported. Print the failures.
 status=0
 go test -json -race -count=1 -p="$parallel" -timeout=30m -tags "$tags" -run "$pattern" "${packages[@]}" > "$artifacts/tests.jsonl" || status=$?
-python3 - "$artifacts/tests.jsonl" <<'SUMMARY'
-import json, sys
-failed, output = [], {}
-for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
-    try:
-        event = json.loads(line)
-    except ValueError:
-        continue
-    if event.get("Action") == "fail":
-        failed.append((event.get("Package", "?"), event.get("Test", "")))
-    if event.get("Action") == "output" and event.get("Test"):
-        key = (event.get("Package", "?"), event.get("Test"))
-        output.setdefault(key, []).append(event.get("Output", ""))
-for package, test in failed:
-    for line in output.get((package, test), [])[-40:]:
-        print(f"{package}: {line.rstrip()}")
-for package, test in failed:
-    print(f'FAILED {package} {test}'.rstrip())
-SUMMARY
+go run ./scripts/testgate -failures "$artifacts/tests.jsonl"
 # Match the checkout's ownership before any early exit, so a root container run
 # never leaves results the CI runner cannot collect or clean up on its next job.
 chown -R --reference="$PWD" "$PWD/production-results" 2>/dev/null || true

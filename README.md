@@ -181,7 +181,7 @@ make ci
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and the [development guide](docs/src/development.md).
 
-Public releases land on GitHub. Packaging and integration tests run through GitLab CI. Each release page leads with highlights and security fixes; the full record is in [CHANGELOG.md](CHANGELOG.md).
+Public releases land on GitHub. Packaging and integration tests run through GitLab CI. Each release page leads with highlights and security fixes and links a summary of that release's test results; the full record is in [CHANGELOG.md](CHANGELOG.md).
 
 ## Support and development
 

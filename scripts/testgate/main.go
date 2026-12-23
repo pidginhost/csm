@@ -1,8 +1,10 @@
-// testgate records selected tests and verifies that go test executed them.
+// testgate records selected tests, verifies that go test executed them, prints
+// the failures of a run and summarizes the job reports of a release.
 package main
 
 import (
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"flag"
 	"fmt"
@@ -164,7 +166,24 @@ func run() error {
 	output := flag.String("inventory", "", "inventory JSON path")
 	events := flag.String("events", "", "verify an existing go test JSON stream")
 	requiredPath := flag.String("required", "", "required test JSON path")
+	failures := flag.String("failures", "", "print the failed tests of a go test JSON stream")
+	summary := flag.String("summary", "", "summarize the job reports below the current directory into this directory")
+	release := flag.String("release", "", "release name shown in the summary")
 	flag.Parse()
+	if *failures != "" {
+		file, err := os.Open(*failures) // #nosec G304 -- the caller names the event stream to print.
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		return printFailures(file, os.Stdout)
+	}
+	if *summary != "" {
+		if *release == "" {
+			return errors.New("-summary requires -release")
+		}
+		return writeSummary(".", *summary, *release, os.Stdout)
+	}
 	if *output == "" {
 		return errors.New("-inventory is required")
 	}
@@ -207,8 +226,12 @@ func run() error {
 		}
 		return os.WriteFile(*output, append(data, '\n'), 0o600)
 	}
+	return verifyFiles(*output, *requiredPath, *events)
+}
+
+func verifyFiles(inventoryPath, requiredPath, eventsPath string) error {
 	var selected, required []testID
-	for name, dest := range map[string]*[]testID{*output: &selected, *requiredPath: &required} {
+	for name, dest := range map[string]*[]testID{inventoryPath: &selected, requiredPath: &required} {
 		if name == "" {
 			continue
 		}
@@ -216,11 +239,14 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		if err := json.Unmarshal(data, dest); err != nil {
+		if err := jsonv2.Unmarshal(data, dest); err != nil {
 			return err
 		}
+		if len(*dest) == 0 {
+			return errors.New("empty test list")
+		}
 	}
-	file, err := os.Open(*events)
+	file, err := os.Open(eventsPath)
 	if err != nil {
 		return err
 	}

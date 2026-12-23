@@ -26,10 +26,10 @@ func writeChangelog(t *testing.T, body string) string {
 // runReleaseNotes renders the release body for one version and reports the
 // script's exit code. Stdout and stderr are returned separately so a failure
 // message cannot be mistaken for release copy.
-func runReleaseNotes(t *testing.T, changelog, version, tag string) (string, string, int) {
+func runReleaseNotes(t *testing.T, changelog, version, tag string, results ...string) (string, string, int) {
 	t.Helper()
 
-	cmd := exec.Command("./release-notes.sh", changelog, version, tag, "pidginhost/csm")
+	cmd := exec.Command("./release-notes.sh", append([]string{changelog, version, tag, "pidginhost/csm"}, results...)...)
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
 	var stdout, stderr strings.Builder
 	cmd.Stdout = &stdout
@@ -439,6 +439,44 @@ func TestOverlongEntryProblems(t *testing.T) {
 	for entry, want := range cases {
 		if got := len(overlongEntryProblems(entry)); got != want {
 			t.Errorf("%q: %d problems, want %d", entry, got, want)
+		}
+	}
+}
+
+// The release job passes the line rendered from the job reports. It stays in
+// view, above the collapsed ledger, and links the full summary.
+func TestReleaseNotesCarryTheTestResults(t *testing.T) {
+	const line = "Test results: 8 suites and 9 gates passed."
+	const want = line + " Details: [test-summary.txt](https://github.com/pidginhost/csm/releases/download/v3.32.0/test-summary.txt)\n"
+	results := filepath.Join(t.TempDir(), "line.txt")
+	write := func(content string) {
+		t.Helper()
+		if err := os.WriteFile(results, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(line + "\n")
+
+	body, stderr, code := runReleaseNotes(t, writeChangelog(t, changelogWithHighlights), "3.32.0", "v3.32.0", results)
+	if code != 0 {
+		t.Fatalf("exit %d, stderr %s", code, stderr)
+	}
+	visible, _, collapsed := strings.Cut(body, "<details>")
+	if !collapsed || !strings.Contains(visible, "\n\n"+want+"\n") {
+		t.Errorf("release page hides or misses the test results:\n%s", body)
+	}
+
+	whole := strings.Replace(changelogWithHighlights, "### Highlights", "### Notes", 1)
+	body, stderr, code = runReleaseNotes(t, writeChangelog(t, whole), "3.32.0", "v3.32.0", results)
+	if code != 0 || !strings.HasSuffix(body, "\n\n"+want) {
+		t.Errorf("exit %d, stderr %s, a section published whole misses the test results:\n%s", code, stderr, body)
+	}
+
+	write("\n")
+	for name, path := range map[string]string{"blank": results, "missing": results + ".absent"} {
+		body, stderr, code := runReleaseNotes(t, writeChangelog(t, changelogWithHighlights), "3.32.0", "v3.32.0", path)
+		if code == 0 || body != "" || !strings.Contains(stderr, "test results") {
+			t.Errorf("%s results: exit %d, stderr %q, body:\n%s", name, code, stderr, body)
 		}
 	}
 }

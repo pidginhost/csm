@@ -9,6 +9,10 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ## [Unreleased]
 
+### Added
+
+- Each release page now links verified test counts, suite and gate results, tested platforms and kernels, and any waiver.
+
 ### Security
 
 - After a baseline, CSM reports new changes even when scans overlap or a check could not finish.

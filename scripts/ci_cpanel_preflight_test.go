@@ -70,6 +70,13 @@ esac
 		{name: "single word is not a reason", tag: "v9.0.0", waiver: "acknowledged"},
 		{name: "padded words are not a reason", tag: "v9.0.0", waiver: "   yes yes   "},
 		{name: "multiline reason", tag: "v9.0.0", waiver: "no licensed\ncPanel server available"},
+		// Keep private identifiers out of the evidence.
+		{name: "reason names a host", tag: "v9.0.0", waiver: "server cp1.example.com is down for maintenance"},
+		{name: "reason names an IPv4 address", tag: "v9.0.0", waiver: "server 192.0.2.10 is down for maintenance"},
+		{name: "reason names an IPv6 address", tag: "v9.0.0", waiver: "server 2001:db8::10 is down for maintenance"},
+		{name: "reason names a mailbox", tag: "v9.0.0", waiver: "ask ops@localhost about the test server"},
+		{name: "reason names a path", tag: "v9.0.0", waiver: "the server lost its /home directory"},
+		{name: "punctuated sentences", tag: "v9.0.0", waiver: "Test server is down: maintenance. No licensed cPanel server available.", valid: true},
 		{name: "padded sentence", tag: "v9.0.0", waiver: "  no licensed cPanel server available  ", valid: true},
 		{name: "acknowledgement cannot excuse a broken server", tag: "v9.0.0", server: "91", snapshot: "missing", waiver: "no licensed cPanel server available"},
 	} {
@@ -92,6 +99,9 @@ esac
 			}
 			// A release published without cPanel coverage must say so in its
 			// own log, not only in whoever set the variable's memory.
+			if reason := strings.TrimSpace(tc.waiver); len(reason) >= 12 && strings.Contains(string(output), reason) {
+				t.Fatal("preflight printed a private waiver reason")
+			}
 			if tc.valid && tc.waiver != "" && !strings.Contains(string(output), "WITHOUT cPanel coverage") {
 				t.Fatalf("release evidence does not disclose the gap: %s", output)
 			}

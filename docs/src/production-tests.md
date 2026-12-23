@@ -27,6 +27,8 @@ The inventory comes from `go list` and the selected Go test files across all pac
 
 Verification rejects missing tests, package failures, and skipped required regressions. Other environment skips remain visible in the JSON events. These are not kernel coverage.
 
+Each release publishes the results and test counts of both gates in its [test summary](development.md#published-test-results).
+
 ## Kernel runner
 
 `test:kernel` is a required job on a dedicated Linux shell runner tagged `csm-kernel`. The ordinary Kubernetes runner does not satisfy this contract automatically.
