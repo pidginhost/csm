@@ -22,6 +22,7 @@ import (
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/state"
 	"github.com/pidginhost/csm/internal/workerproc"
+	"github.com/pidginhost/csm/internal/zipdir"
 	"golang.org/x/net/html"
 )
 
@@ -1931,13 +1932,13 @@ func classifyKitZip(ctx context.Context, path string) (zipVerdict, string) {
 	}
 	lister := currentZipLister()
 	if lister == nil || ctx.Err() != nil {
-		markPathIncomplete(ctx, "phishing", path)
+		markArchiveUnchecked(ctx, "phishing", path)
 		return zipNotKit, ""
 	}
 	if zipStrikes.Len() > 0 {
 		sum, hashErr := zipSHA256(f, info)
 		if hashErr != nil || ctx.Err() != nil {
-			markPathIncomplete(ctx, "phishing", path)
+			markArchiveUnchecked(ctx, "phishing", path)
 			return zipNotKit, ""
 		}
 		if zipStrikes.Blocked(sum) {
@@ -1946,8 +1947,15 @@ func classifyKitZip(ctx context.Context, path string) (zipVerdict, string) {
 	}
 	kit, err := phishingKitZipHasEvidence(ctx, lister, f, info.Size())
 	if err != nil {
-		markPathIncomplete(ctx, "phishing", path)
-		if errors.Is(err, workerproc.ErrWorkerFailed) {
+		workerFailed := errors.Is(err, workerproc.ErrWorkerFailed)
+		// A file that is no valid ZIP stays one. It must not leave every scan
+		// of its site incomplete. No directory in a file this small exceeds
+		// the scan limit either.
+		invalid := !workerFailed && (errors.Is(err, zipdir.ErrFormat) || errors.Is(err, zipdir.ErrScanLimit))
+		if !invalid || siteReadGapsFrom(ctx) == nil {
+			markArchiveUnchecked(ctx, "phishing", path)
+		}
+		if workerFailed {
 			if sum, hashErr := zipSHA256(f, info); hashErr == nil {
 				zipStrikes.Record(sum)
 				saveZipCrashSample(sum, f, info.Size())

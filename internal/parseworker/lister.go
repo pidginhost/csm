@@ -12,6 +12,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/queuehealth"
 	"github.com/pidginhost/csm/internal/workerproc"
+	"github.com/pidginhost/csm/internal/zipdir"
 )
 
 // errIncomplete wraps a worker's report that it could not list the whole
@@ -54,8 +55,8 @@ func NewLister(cfg ListerConfig) (*Lister, error) {
 // directory order. The worker's listing is checked in full before visit
 // sees any of it; a listing that fails the check kills the worker and the
 // error matches workerproc.ErrWorkerFailed. A zip the worker could not list
-// completely is an error that is not a worker failure. visit's error comes
-// back unwrapped.
+// completely is an error that is not a worker failure; it matches the zipdir
+// error that says why the zip is invalid. visit's error comes back unwrapped.
 func (l *Lister) ListZip(ctx context.Context, zip *os.File, size int64, maxDirBytes uint64, visit func(name string, dir bool) error) error {
 	payload, err := json.Marshal(ListZipArgs{MaxDirBytes: maxDirBytes})
 	if err != nil {
@@ -92,6 +93,12 @@ func (l *Lister) ListZip(ctx context.Context, zip *os.File, size int64, maxDirBy
 		return err
 	}
 	if res.Incomplete != "" {
+		// Only the text crosses the process boundary.
+		for _, invalid := range []error{zipdir.ErrFormat, zipdir.ErrScanLimit} {
+			if res.Incomplete == invalid.Error() {
+				return fmt.Errorf("%w: %w", errIncomplete, invalid)
+			}
+		}
 		return fmt.Errorf("%w: %s", errIncomplete, res.Incomplete)
 	}
 	defer func() { _ = fds[0].Close() }()

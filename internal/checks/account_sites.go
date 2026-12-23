@@ -438,13 +438,18 @@ func siteContentCheck(directory func(ctx context.Context, cfg *config.Config, si
 			if !inHome {
 				walk(siteCtx, cfg, site, &findings)
 			}
-			if n := len(gaps.paths); n != 0 && !inHome {
-				what := EscapeSiteText(gaps.first)
-				if n > 1 {
+			report := func(g *siteReadGaps, format string) {
+				if g == nil || g.paths == nil || inHome {
+					return
+				}
+				what := EscapeSiteText(g.first)
+				if n := len(g.paths); n > 1 {
 					what += fmt.Sprintf(" and %d more", n-1)
 				}
-				findings = append(findings, siteGapFinding("CSM could not read %s in the site %s, so findings may be missing. Check the path and its permissions, then scan again", what, EscapeSiteText(site)))
+				findings = append(findings, siteGapFinding(format, what, EscapeSiteText(site)))
 			}
+			report(gaps, "CSM could not read %s in the site %s, so findings may be missing. Check the path and its permissions, then scan again")
+			report(gaps.archives, "CSM could not check the archive %s in the site %s, so findings may be missing. Scan again. If this repeats, look for archive worker errors in the CSM log")
 			// Keep finished sites when a later one runs out of time.
 			publishAccountScanFindings(ctx, findings[first:])
 		})

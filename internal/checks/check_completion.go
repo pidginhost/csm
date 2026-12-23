@@ -166,6 +166,8 @@ func markScanReadError(ctx context.Context, owner string, err error) {
 type siteReadGaps struct {
 	first string
 	paths map[string]bool
+	// archives are the ZIP files that the parse worker did not list.
+	archives *siteReadGaps
 }
 
 type siteReadGapsKey struct{}
@@ -209,6 +211,20 @@ func markPathIncomplete(ctx context.Context, owner, path string) {
 		return
 	}
 	markCheckIncomplete(ctx, owner)
+}
+
+// markArchiveUnchecked is for a ZIP that was readable but not checked, which
+// permissions on the path do not explain.
+func markArchiveUnchecked(ctx context.Context, owner, path string) {
+	g := siteReadGapsFrom(ctx)
+	if g == nil {
+		markCheckIncomplete(ctx, owner)
+		return
+	}
+	if g.archives == nil {
+		g.archives = &siteReadGaps{}
+	}
+	g.archives.add(path)
 }
 
 // Unlike the best-effort inventory, partial discovery cannot authorize a

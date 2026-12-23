@@ -15,6 +15,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/pidginhost/csm/internal/workerproc"
+	"github.com/pidginhost/csm/internal/zipdir"
 )
 
 // TestParseWorkerHelper is not a real test: it is the worker the lister
@@ -210,7 +211,7 @@ func TestListZipCorruptIsIncompleteNotFailure(t *testing.T) {
 	}
 	for range 2 {
 		err := listVia(t, l, junk, collect(new([]entry)))
-		if !errors.Is(err, errIncomplete) || errors.Is(err, workerproc.ErrWorkerFailed) {
+		if !errors.Is(err, errIncomplete) || !errors.Is(err, zipdir.ErrFormat) || errors.Is(err, workerproc.ErrWorkerFailed) {
 			t.Fatalf("corrupt zip = %v", err)
 		}
 	}

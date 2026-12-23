@@ -19,7 +19,9 @@ import (
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/state"
+	"github.com/pidginhost/csm/internal/workerproc"
 	"github.com/pidginhost/csm/internal/yara"
+	"github.com/pidginhost/csm/internal/zipdir"
 )
 
 const uploadsDir = "/wp-content/uploads"
@@ -1041,5 +1043,58 @@ func TestAccountSiteListingRefusesLinks(t *testing.T) {
 		if len(site) != 0 || gaps.first != link {
 			t.Errorf("%s: %q, gap %q", name, h.rows(site), gaps.first)
 		}
+	}
+}
+
+// A file that is no ZIP stays one, so it must not leave every scan of its site
+// incomplete. An archive nobody could check does.
+func TestAccountSiteArchiveGaps(t *testing.T) {
+	const kit, other = "/office365.zip", "/paypal-login.zip"
+	const unchecked = "account_scan: CSM could not check the archive @/var/www/c" + kit + "%s in the site @/var/www/c, so findings may be missing. Scan again. If this repeats, look for archive worker errors in the CSM log"
+	junk := strings.Repeat("no archive ", 200)
+	archive, err := os.ReadFile(kitZip(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		lister ZipLister
+		files  map[string]string
+		want   string
+	}{
+		{name: "no ZIP", lister: inProcessZipLister{}, files: map[string]string{kit: junk}},
+		{name: "cut short", lister: inProcessZipLister{}, files: map[string]string{kit: string(archive[:len(archive)-1])}},
+		{name: "directory over the limit", lister: &fakeZipLister{err: zipdir.ErrScanLimit}, files: map[string]string{kit: string(archive)}},
+		{name: "no worker", files: map[string]string{kit: string(archive)}, want: fmt.Sprintf(unchecked, "")},
+		{name: "no worker, two archives", files: map[string]string{kit: string(archive), other: string(archive)}, want: fmt.Sprintf(unchecked, " and 1 more")},
+		{name: "worker fails", lister: &fakeZipLister{err: fmt.Errorf("listing: %w: %w", zipdir.ErrScanLimit, workerproc.ErrWorkerFailed)},
+			files: map[string]string{kit: string(archive)}, want: fmt.Sprintf(unchecked, "")},
+		{name: "worker does not start", lister: &fakeZipLister{err: workerproc.ErrSpawn}, files: map[string]string{kit: string(archive)}, want: fmt.Sprintf(unchecked, "")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newAccountSiteHost(t)
+			useZipLister(t, tc.lister)
+			for name, body := range tc.files {
+				h.put(t, "var/www/c"+name, body)
+			}
+			var want []string
+			if tc.want != "" {
+				want = []string{tc.want}
+			}
+			wantRows(t, "gaps", h.siteGapRows(RunAccountScan(h.cfg, nil, "bob")), want)
+		})
+	}
+}
+
+// The walk of a home keeps its rule: an archive it could not list retires no
+// finding.
+func TestDamagedArchiveInHomeKeepsFindings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "office365.zip")
+	if err := os.WriteFile(path, []byte(strings.Repeat("no archive ", 200)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx, c := withIncompleteCheckCollector(context.Background())
+	if v, _ := classifyKitZip(ctx, path); v != zipNotKit || !c.contains("phishing") {
+		t.Errorf("verdict %v, incomplete %v", v, c.contains("phishing"))
 	}
 }
