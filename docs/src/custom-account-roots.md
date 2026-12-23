@@ -24,8 +24,8 @@ On hosts without a panel, you can act on a file in a site that CSM found in the 
 
 | Action | In a found site |
 |--------|-----------------|
-| Fix and Bulk fix on the Findings page | Works for a finding CSM has stored |
-| Re-check of a finding | Works. If CSM cannot be sure of the site, the finding stays and counts as not checked |
+| Fix and Bulk fix on the Findings page | Not offered outside the homes, because no finding listed there has one; see [When CSM refuses](#when-csm-refuses) |
+| Re-check of a finding | Works for a finding about the content of a file. If CSM cannot be sure of the site, the finding stays and counts as not checked |
 | `csm clean` | Works. It runs in your shell, so it needs no write grant |
 | Emptying an `error_log`, turning off `display_errors` | Works from the Performance page |
 | WP-Cron fix | Not offered; see [The WP-Cron fix](performance.md#the-wp-cron-fix) |
@@ -35,7 +35,7 @@ On hosts without a panel, you can act on a file in a site that CSM found in the 
 
 Records of older items and of PHP files cleaned with `csm clean` do not name the site. To restore one of those, first [list the site in `account_roots`](#before-you-list-a-site).
 
-In sites known only from the web server settings, CSM checks for hard links before and after changing permissions or emptying an error log. If the file already has another name, CSM refuses the fix. If CSM detects a new link or a permission change during the fix, it reports what changed.
+In sites known only from the web server settings, CSM checks for hard links before and after emptying an error log. If the file already has another name, CSM refuses the fix. If CSM detects a new link or a permission change during the fix, it reports what changed.
 
 CSM adds no automatic action because it found a site. Automatic `.htaccess` cleaning, permission fixes and WP-Cron fixes still leave files there alone. Automatic quarantine works there once the service has [write access](#write-grant-for-a-found-site).
 
@@ -51,7 +51,7 @@ In a site, the scan looks for web shells, malicious PHP and phishing pages. A fu
 - When a document root in a home is a link, YARA does not follow it. The scan then counts as incomplete, even if the link leads to a site that was scanned.
 - When only a conditional section such as `<IfModule>` names a site, the scan reports findings. It can change files only where CSM already permits fixes, for example below a home.
 - When several accounts share a user ID, CSM cannot tell which one owns the site, so it has no owner.
-- `csm scan --all --full` scans every account and then every site without an owner. The report lists the findings of the latter under `(unknown)`. No scan quarantines them. Check each file, then use `csm clean`, or Fix once a scheduled scan lists it on the Findings page.
+- `csm scan --all --full` scans every account and then every site without an owner. The report lists the findings of the latter under `(unknown)`. No scan quarantines them. Check each file, then use `csm clean` or remove the file yourself.
 - If a site check cannot read a directory or file, the report names the site and the scan counts as incomplete.
 - If a site directory changes during the scan, CSM keeps the findings and says so. They can name files that are gone or replaced, and quarantine leaves the site alone. The scan counts as incomplete.
 - If CSM cannot resolve every site, the report has a `site_discovery_gap` finding. Run `csm doctor` for the reasons.
@@ -68,7 +68,7 @@ csm systemd-roots --found-sites
 
 The command only prints. It exits with status 1 and prints no grant when no site needs or can get one.
 
-A grant opens a whole directory: for `/var/www/shop` it is usually `/var/www`. It serves the fixes you start. If `auto_response.enabled` and `quarantine_files` are on, it also lets automatic quarantine act anywhere below that directory: CSM moves malicious files to quarantine, and cleans injected code out of PHP files that belong to WordPress, a plugin or a theme.
+A grant opens a whole directory: for `/var/www/shop` it is usually `/var/www`. The performance fixes, scan quarantine and restores you start need it. If `auto_response.enabled` and `quarantine_files` are on, it also lets automatic quarantine act anywhere below that directory: CSM moves malicious files to quarantine, and cleans injected code out of PHP files that belong to WordPress, a plugin or a theme.
 
 The block below prints the exact file it will install. Review every line before typing `yes`. The block stops if a command fails.
 
@@ -142,17 +142,23 @@ An entry in `account_roots` outside `/home` needs a write grant, and `csm doctor
 
 CSM looks up the site again for each action. This includes fixes on the Performance page. If the site directory or its owner has changed since the scan, check the site and scan it again before retrying.
 
-To scan the sites of one account again and quarantine what the scan finds, use `csm scan <user> --full --quarantine`.
+To scan the sites of one account again and quarantine critical web shell, malicious PHP and phishing findings, use `csm scan <user> --full --quarantine`. YARA matches stay for review.
 
-The Findings page shows only what scheduled scans and real-time monitoring report. To get a new finding there, wait for the next scheduled deep scan or start one with `csm run-deep`. The command also sends alerts.
+The Findings page lists what scheduled scans store. For files in a found site outside the homes, those are YARA, JavaScript, PHP data-flow and performance findings. None of them has a Fix there:
+
+- Use the Performance page to empty an `error_log` or turn off `display_errors`.
+- Use `csm clean <path>` for injected code in a PHP file or an `.htaccess`.
+- Use the account scan above to quarantine files.
+
+To get a new finding on the page, wait for the next scheduled deep scan or start one with `csm run-deep`. The command also sends alerts.
 
 - The deep scan covers these sites with the YARA, JavaScript and PHP passes and the performance checks. Performance checks run at most once an hour.
 - On a large server, one scan may not reach every file.
-- Some findings come only from real-time monitoring, such as an injected `.htaccess`. A deep scan does not renew them. To act on those, [list the site in `account_roots`](#before-you-list-a-site).
+- Some findings come only from real-time monitoring, such as an injected `.htaccess`. They go to alerts and the History tab, not to the list of active findings, and a deep scan does not renew them. Take the path from there for `csm clean`.
 
 CSM refuses a fix or restore if it would have to change the recorded path, for example by removing a `..` component. In this case the item stays in quarantine.
 
-If CSM detects a concurrent edit while fixing a configuration file, the finding stays open. Check the current file before retrying. If another file appears at the original location during quarantine, CSM keeps the quarantine copy and leaves the finding open.
+If CSM detects a concurrent edit while fixing a configuration file, the finding stays open. Check the current file before retrying. If another file appears at the original location during quarantine, CSM keeps the quarantine copy and reports the problem.
 
 If the site changes during a fix, quarantine or restore, CSM reports the problem. If the final site check fails during a directory restore, CSM tries to return the directory to quarantine. Check the original location and any recovery copy named in the message before retrying.
 
