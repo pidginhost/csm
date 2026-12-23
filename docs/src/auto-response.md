@@ -561,18 +561,21 @@ Automatic permission fixes dismiss the original finding after a successful fix, 
 
 #### Added setuid and setgid bits
 
-After a deep scan, CSM asks the package system again and removes only the added bits. The file's content, its owner and its other mode bits stay as they are. A program whose content changed is still only reported.
+After a deep scan, CSM asks the package system again and removes only the added bits. The file's content, its owner and its other mode bits stay as they are. A separate finding for changed content stays open.
+
+Overlapping scans take turns fixing permissions. Each scan clears only the findings it confirmed. A refusal on one file does not prevent fixes on the others.
 
 CSM leaves the file alone and keeps the finding when:
 
 - The package system gives an incomplete answer, or the package no longer lists the file.
-- The file was replaced during the check, or is a link.
+- CSM cannot read the suppression rules.
+- The file is a symbolic link, or its name, contents or permissions change during the check.
 - The file has another hard link, because the other name can be a program that needs the bit.
 - The host runs a Debian or Ubuntu release other than Debian 11 to 13 or Ubuntu 20.04, 22.04, 24.04 or 26.04. Packages there do not record the bits they ship, and CSM knows them only for these releases.
 
 If you set a bit on purpose, add a suppression rule for `rpm_integrity` or `dpkg_integrity` with the file's path before you turn dry run off. An entry in `dpkg-statoverride` does not keep the bit, since anyone who can add the bit can add the entry.
 
-Each decision is in the [action log](action-log.md) as `respond.remove_privilege_bits`, dry runs and refusals included. An applied record holds the old mode and the `chmod` command that restores it.
+The [action log](action-log.md) records permission fixes, dry runs and refusals as `respond.remove_privilege_bits`. An applied record holds the old mode and the `chmod` command that restores it. If shutdown or a timeout interrupts the worker, CSM reports how many results it could not confirm and keeps those findings.
 
 ### WordPress files
 

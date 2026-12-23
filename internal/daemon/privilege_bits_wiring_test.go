@@ -2,7 +2,10 @@ package daemon
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
@@ -111,4 +114,99 @@ func TestOperatorScanRemovesAddedPrivilegeBitsOnlyWhenLive(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPrivilegeBitsLateReplyKeepsNewObservation(t *testing.T) {
+	d := newTestDaemon(t)
+	first := addedBitFinding()
+	newer := first
+	newer.Timestamp = first.Timestamp.Add(time.Second)
+	orig := autoRemovePrivilegeBits
+	t.Cleanup(func() { autoRemovePrivilegeBits = orig })
+	autoRemovePrivilegeBits = func(context.Context, *config.Config, []alert.Finding) ([]alert.Finding, []string) {
+		d.store.PurgeAndMergeFindings(nil, []alert.Finding{newer})
+		return nil, []string{first.Key()}
+	}
+	d.processScanFindings(&config.Config{}, []alert.Finding{first}, nil, "test")
+	if got := d.store.LatestFindings(); len(got) != 1 || !got[0].Timestamp.Equal(newer.Timestamp) {
+		t.Errorf("late reply cleared newer evidence: %+v", got)
+	}
+}
+
+func TestPrivilegeBitsUnreadableSuppressions(t *testing.T) {
+	dir := t.TempDir()
+	st, err := state.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if err := os.WriteFile(filepath.Join(dir, "suppressions.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d := New(&config.Config{}, st, nil, "")
+	calls := stubPrivilegeBits(t)
+	d.processScanFindings(&config.Config{}, []alert.Finding{addedBitFinding()}, nil, "test")
+	if *calls != 0 || len(st.LatestFindings()) != 1 {
+		t.Fatalf("remover called %d times with unreadable suppressions", *calls)
+	}
+}
+
+func TestPrivilegeBitsOverlappingScansWaitForWorker(t *testing.T) {
+	d := newTestDaemon(t)
+	orig := autoRemovePrivilegeBits
+	t.Cleanup(func() { autoRemovePrivilegeBits = orig })
+	synctest.Test(t, func(t *testing.T) {
+		entered := make(chan struct{}, 2)
+		release := make(chan struct{})
+		autoRemovePrivilegeBits = func(context.Context, *config.Config, []alert.Finding) ([]alert.Finding, []string) {
+			entered <- struct{}{}
+			<-release
+			return nil, nil
+		}
+		run := func() { d.removePrivilegeBits(&config.Config{}, []alert.Finding{addedBitFinding()}) }
+		go run()
+		<-entered
+		go run()
+		synctest.Wait()
+		if len(entered) != 0 {
+			t.Error("overlapping scans ran two workers together")
+		}
+		close(release)
+		synctest.Wait()
+		if len(entered) != 1 {
+			t.Error("second scan did not run")
+		}
+	})
+}
+
+func TestPrivilegeBitsShutdownDrainsControlWorker(t *testing.T) {
+	d := newTestDaemon(t)
+	orig := autoRemovePrivilegeBits
+	t.Cleanup(func() { autoRemovePrivilegeBits = orig })
+	synctest.Test(t, func(t *testing.T) {
+		d.scanCtx, d.scanCancel = context.WithCancel(t.Context())
+		started := make(chan struct{})
+		stopped := make(chan struct{})
+		autoRemovePrivilegeBits = func(ctx context.Context, _ *config.Config, _ []alert.Finding) ([]alert.Finding, []string) {
+			close(started)
+			<-ctx.Done()
+			<-stopped
+			return nil, nil
+		}
+		go d.removePrivilegeBits(&config.Config{}, []alert.Finding{addedBitFinding()})
+		<-started
+		drained := make(chan struct{})
+		go func() {
+			d.stopScans()
+			close(drained)
+		}()
+		synctest.Wait()
+		select {
+		case <-drained:
+			t.Error("shutdown returned while the worker was still stopping")
+		default:
+		}
+		close(stopped)
+		<-drained
+	})
 }

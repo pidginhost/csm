@@ -23,6 +23,9 @@ func removePrivilegeBitsWithConfig(files []checks.PrivilegeBitsFile) ([]checks.P
 	if err != nil {
 		return nil, err
 	}
+	if !checks.PrivilegeBitsEnabled(cfg) || cfg.AutoResponseDryRunEnabled() {
+		return nil, fmt.Errorf("current configuration does not permit privilege bit removal")
+	}
 	actionlog.SetSink(actionlog.NewFileSink(func() string { return actionLogFileFor(cfg) }, func(err error) { fmt.Fprintf(os.Stderr, "action log write failed: %v\n", err) }), cfg.Hostname)
 	return checks.RemoveAddedPrivilegeBits(context.Background(), platform.Detect(), files, false), nil
 }

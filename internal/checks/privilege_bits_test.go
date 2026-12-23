@@ -469,3 +469,190 @@ func TestPrivilegeBitsWorkerRunsOutsideSandbox(t *testing.T) {
 		t.Errorf("request = %s, want %s", sent, want)
 	}
 }
+
+func TestPrivilegeBitsRejectsStaleModeAndName(t *testing.T) {
+	const suid = os.ModeSetuid | 0o755
+	for _, change := range []string{"mode", "hard link", "parent", "cancel"} {
+		t.Run(change, func(t *testing.T) {
+			path := packagedProgram(t, suid)
+			packageOwning(t, "100755", path)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			wantPath, wantMode := path, os.FileMode(suid)
+			old := beforePrivilegeBitsChange
+			t.Cleanup(func() { beforePrivilegeBitsChange = old })
+			beforePrivilegeBitsChange = func() {
+				var err error
+				switch change {
+				case "mode":
+					wantMode = 0o600
+					err = os.Chmod(path, wantMode)
+				case "hard link":
+					err = os.Link(path, path+".alias")
+				case "parent":
+					moved := filepath.Join(t.TempDir(), "old")
+					err = os.Rename(filepath.Dir(path), moved)
+					wantPath = filepath.Join(moved, filepath.Base(path))
+				case "cancel":
+					cancel()
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			got := RemoveAddedPrivilegeBits(ctx, almaHost, sudoFile(path), false)
+			if len(got) != 1 || got[0].Status != "refused" || fileMode(t, wantPath) != wantMode {
+				t.Fatalf("result %+v, mode %v, want refused and %v", got, fileMode(t, wantPath), wantMode)
+			}
+		})
+	}
+}
+
+func TestPrivilegeBitsRejectsUncheckedDebianPackage(t *testing.T) {
+	path := packagedProgram(t, os.ModeSetuid|0o755)
+	withPackageTools(t, false, map[string]toolReply{
+		"dpkg-query -W ": {out: "csm dpkg installed\n /nonexistent/dpkg\ncsm unrelated installed\n " + path + "\n"},
+	})
+	got := RemoveAddedPrivilegeBits(t.Context(), debianHost, []PrivilegeBitsFile{{Package: "unrelated", Path: path}}, false)
+	if len(got) != 1 || got[0].Status != "refused" || fileMode(t, path) != os.ModeSetuid|0o755 {
+		t.Fatalf("unverified package modes used for remediation: %+v", got)
+	}
+}
+
+func TestPrivilegeBitsFindingKeepsExactPath(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tool with spaces ")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o755|os.ModeSetuid); err != nil {
+		t.Fatal(err)
+	}
+	packageOwning(t, "100755", path)
+	findings := rpmTools.checkPackages(t.Context(), []string{"sudo"})
+	if len(findings) != 1 || findings[0].FilePath != path {
+		t.Errorf("missing suppression path in %+v", findings)
+	}
+	var sent []PrivilegeBitsFile
+	stubPrivilegeBitsWorker(t, func(files []PrivilegeBitsFile) ([]PrivilegeBitsResult, error) {
+		sent = files
+		return []PrivilegeBitsResult{{Path: path, Status: privilegeBitsUnchanged}}, nil
+	})
+	AutoRemovePrivilegeBits(t.Context(), liveCfg(), findings)
+	if len(sent) != 1 || sent[0].Path != path {
+		t.Errorf("worker got %+v, want exact path %q", sent, path)
+	}
+}
+
+func TestPrivilegeBitsStopsTransientUnitOnCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var unit, stopped string
+	run := func(ctx context.Context, input []byte, name string, args ...string) ([]byte, error) {
+		if filepath.Base(name) == "systemctl" {
+			if len(args) == 2 && args[0] == "stop" && ctx.Err() == nil {
+				stopped = args[1]
+			}
+			return nil, nil
+		}
+		if len(input) == 0 {
+			return nil, nil
+		}
+		for _, arg := range args {
+			if strings.HasPrefix(arg, "--unit=") {
+				unit = strings.TrimPrefix(arg, "--unit=")
+			}
+		}
+		cancel()
+		return nil, ctx.Err()
+	}
+	look := func(name string) (string, error) { return "/usr/bin/" + name, nil }
+	_, err := launchPrivilegeBitsWorker(ctx, "/usr/sbin/csm", liveCfg(), look, run, sudoFile("/usr/bin/x"))
+	if !errors.Is(err, context.Canceled) || unit == "" || stopped != unit {
+		t.Fatalf("unit %q, stopped %q, error %v", unit, stopped, err)
+	}
+}
+
+func TestPrivilegeBitsLargeScanReachesLastFile(t *testing.T) {
+	const count = 3000
+	findings := make([]alert.Finding, count)
+	for i := range findings {
+		findings[i] = privilegeFinding("/usr/" + strings.Repeat("long/", 600) + fmt.Sprint(i))
+	}
+	var calls, seen int
+	stubPrivilegeBitsWorker(t, func(files []PrivilegeBitsFile) ([]PrivilegeBitsResult, error) {
+		body, err := json.Marshal(privilegeBitsRequest{Files: files})
+		if err != nil || len(body) > privilegeBitsRequestLimit {
+			t.Fatalf("worker would reject %d bytes: %v", len(body), err)
+		}
+		calls++
+		results := make([]PrivilegeBitsResult, len(files))
+		for i, f := range files {
+			results[i] = PrivilegeBitsResult{Path: f.Path, Status: "refused"}
+			if seen == count-1 {
+				results[i].Status = privilegeBitsUnchanged
+			}
+			seen++
+		}
+		return results, nil
+	})
+	_, fixed := AutoRemovePrivilegeBits(t.Context(), liveCfg(), findings)
+	if seen != count || calls < 2 || !slices.Equal(fixed, []string{findings[count-1].Key()}) {
+		t.Fatalf("seen %d in %d calls, fixed %d", seen, calls, len(fixed))
+	}
+}
+
+func TestPrivilegeBitsUnconfirmedChangeKeepsFinding(t *testing.T) {
+	for _, result := range []PrivilegeBitsResult{
+		{Status: "applied"},
+		{Status: "applied", OldMode: "4755", NewMode: "0777"},
+		{Status: "applied", OldMode: "0755", NewMode: "0755"},
+		{Status: "unchanged", Error: "not verified"},
+	} {
+		result.Path = "/usr/bin/x"
+		stubPrivilegeBitsWorker(t, func([]PrivilegeBitsFile) ([]PrivilegeBitsResult, error) {
+			return []PrivilegeBitsResult{result}, nil
+		})
+		actions, fixed := AutoRemovePrivilegeBits(t.Context(), liveCfg(), []alert.Finding{privilegeFinding(result.Path)})
+		if len(actions) != 0 || len(fixed) != 0 {
+			t.Errorf("accepted %+v", result)
+		}
+	}
+}
+
+func TestPrivilegeBitsCancelledWorkerDoesNotFloodLog(t *testing.T) {
+	sink := captureActions(t)
+	cfg := liveCfg()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	stubPrivilegeBitsWorker(t, func([]PrivilegeBitsFile) ([]PrivilegeBitsResult, error) {
+		cancel()
+		return nil, ctx.Err()
+	})
+	var findings []alert.Finding
+	for i := range 3000 {
+		findings = append(findings, privilegeFinding(fmt.Sprintf("/usr/bin/tool%d", i)))
+	}
+	actions, fixed := AutoRemovePrivilegeBits(ctx, cfg, findings)
+	if len(actions) != 0 || len(fixed) != 0 || len(sink.records) != 1 || sink.records[0].Result != actionlog.Failed ||
+		sink.records[0].Count != 3000 || !strings.Contains(sink.records[0].Error, "3000") {
+		t.Fatalf("cancelled scan got %d actions, %d fixed, %d records", len(actions), len(fixed), len(sink.records))
+	}
+}
+
+func TestPrivilegeBitsChangeDuringChmodWithholdsUndo(t *testing.T) {
+	path := packagedProgram(t, 0o755|os.ModeSetuid)
+	packageOwning(t, "100755", path)
+	sink := captureActions(t)
+	old := chmodFunc
+	t.Cleanup(func() { chmodFunc = old })
+	chmodFunc = func(f *os.File, mode os.FileMode) error {
+		if err := old(f, mode); err != nil {
+			return err
+		}
+		return os.WriteFile(path, []byte("new program"), 0o600)
+	}
+	got := RemoveAddedPrivilegeBits(t.Context(), almaHost, sudoFile(path), false)
+	if len(got) != 1 || got[0].Status != "failed" || len(sink.records) != 1 || sink.records[0].Undo != "" {
+		t.Fatalf("changed program should have no confirmed result or undo: %+v, %+v", got, sink.records)
+	}
+}

@@ -2,6 +2,7 @@ package checks
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"errors"
@@ -12,8 +13,11 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/pidginhost/csm/internal/actionlog"
 	"github.com/pidginhost/csm/internal/alert"
@@ -31,8 +35,7 @@ const PrivilegeBitsWorkerCommand = "privilege-bits-worker"
 
 const (
 	privilegeBitsTimeout = 5 * time.Minute
-	// Room for every file of every checked package, so that files that cannot
-	// be changed never crowd out the others.
+	// Bound each request independently of the size of the scan.
 	privilegeBitsRequestLimit = 8 << 20
 )
 
@@ -67,10 +70,21 @@ type privilegeBitsReply struct {
 
 func (f PrivilegeBitsFile) validate() error {
 	if !filepath.IsAbs(f.Path) || filepath.Clean(f.Path) != f.Path || f.Path == "/" ||
+		!utf8.ValidString(f.Path) || strings.ContainsRune(f.Path, 0) ||
 		!pkgNameRe.MatchString(f.Package) || !privilegeBitsFindingID.MatchString(f.FindingID) {
 		return errors.New("invalid privilege bits request")
 	}
 	return nil
+}
+
+// The Debian mode table covers only the packages the scanner checks.
+// binary:Package may include a multiarch suffix.
+func checkedPackage(info platform.Info, pkg string) bool {
+	if info.IsDebianFamily() {
+		base, _, _ := strings.Cut(pkg, ":")
+		return slices.Contains(debianCriticalPackages, base)
+	}
+	return slices.Contains(rpmCriticalPackages, pkg)
 }
 
 // debianPrivilegedReleases are the releases debianPrivilegedPrograms was
@@ -104,21 +118,32 @@ func RemoveAddedPrivilegeBits(ctx context.Context, info platform.Info, files []P
 	tools, toolsErr := privilegeBitsTools(info)
 	results := make([]PrivilegeBitsResult, 0, len(files))
 	for _, file := range files {
+		if err := ctx.Err(); err != nil {
+			// Cancellation leaves the remaining files unexamined. Do not
+			// hold shutdown for a separate log write per skipped file.
+			results = append(results, PrivilegeBitsResult{Path: file.Path, Status: string(actionlog.Refused), Error: err.Error()})
+			continue
+		}
 		rec := actionlog.Record{
 			Op: "respond.remove_privilege_bits", Actor: actionlog.Daemon, Target: file.Path,
 			FindingID: file.FindingID, Reason: "bit not shipped by package " + file.Package, Result: actionlog.Refused,
 		}
 		result := PrivilegeBitsResult{Path: file.Path}
 		err := toolsErr
+		if err == nil && !checkedPackage(info, file.Package) {
+			err = errors.New("package outside the checked inventory")
+		}
 		if err == nil {
 			inv, asked := inventories[file.Package]
 			if !asked {
-				inv.packages, inv.complete = tools.installed(ctx, []string{file.Package})
+				queryCtx, cancel := context.WithTimeout(ctx, pkgVerifyTimeout)
+				inv.packages, inv.complete = tools.installed(queryCtx, []string{file.Package})
+				cancel()
 				inventories[file.Package] = inv
 			}
 			var shipped os.FileMode
 			if shipped, err = shippedPrivilegeBits(inv.packages, inv.complete, file); err == nil {
-				result.OldMode, result.NewMode, err = removePrivilegeBits(file.Path, shipped, dryRun, &rec)
+				result.OldMode, result.NewMode, err = removePrivilegeBits(ctx, file.Path, shipped, dryRun, &rec)
 			}
 		}
 		if err == nil && result.OldMode == "" {
@@ -160,7 +185,7 @@ var beforePrivilegeBitsChange = func() {}
 // removePrivilegeBits changes only the file it opened, and only while path
 // still names that file. It returns the old and new mode, or empty modes when
 // there was nothing to remove, and fills in rec.
-func removePrivilegeBits(path string, shipped os.FileMode, dryRun bool, rec *actionlog.Record) (oldMode, newMode string, err error) {
+func removePrivilegeBits(ctx context.Context, path string, shipped os.FileMode, dryRun bool, rec *actionlog.Record) (oldMode, newMode string, err error) {
 	// Older releases list /bin/su while /bin is a link. The directory may be
 	// reached through links, the file itself may not be one.
 	parent, err := filepath.EvalSymlinks(filepath.Dir(path))
@@ -189,7 +214,7 @@ func removePrivilegeBits(path string, shipped os.FileMode, dryRun bool, rec *act
 	}
 	added := before.Mode() & privilegeBits &^ shipped
 	if added == 0 {
-		return "", "", nil
+		return "", "", sameNamedFile(path, before)
 	}
 	// The other name can be a program that needs the bit.
 	if stat.Nlink > 1 {
@@ -199,7 +224,10 @@ func removePrivilegeBits(path string, shipped os.FileMode, dryRun bool, rec *act
 	oldMode, newMode = octalMode(before.Mode()), octalMode(want)
 
 	beforePrivilegeBitsChange()
-	if err = sameNamedFile(dir, name, before); err != nil {
+	if err = sameNamedFile(path, before); err != nil {
+		return oldMode, newMode, err
+	}
+	if err = ctx.Err(); err != nil {
 		return oldMode, newMode, err
 	}
 	if dryRun {
@@ -218,22 +246,33 @@ func removePrivilegeBits(path string, shipped os.FileMode, dryRun bool, rec *act
 	if after.Mode() != want {
 		return oldMode, newMode, fmt.Errorf("the file has mode %s after the change", octalMode(after.Mode()))
 	}
-	rec.Undo = "chmod " + oldMode + " " + shellQuote(path)
-	if err = sameNamedFile(dir, name, before); err != nil {
-		rec.Undo = ""
+	// Chmod changes ctime. Compare the remaining metadata before offering
+	// an undo that would restore privileges to this program.
+	current, ok := after.Sys().(*syscall.Stat_t)
+	if !ok || stat.Uid != current.Uid || stat.Gid != current.Gid || !sameContentShape(before, after) {
+		return oldMode, newMode, errors.New("file contents or ownership changed during chmod")
+	}
+	if err = sameNamedFile(path, after); err != nil {
 		return oldMode, newMode, err
 	}
+	rec.Undo = "chmod " + oldMode + " " + shellQuote(path)
 	rec.Result = actionlog.Applied
 	return oldMode, newMode, nil
 }
 
-func sameNamedFile(dir *safepath.Dir, name string, want os.FileInfo) error {
-	got, err := dir.Stat(name)
+// Recheck the full name because a pinned directory can itself move. Reusing
+// a stale mode could put back permissions another writer just removed.
+func sameNamedFile(path string, want os.FileInfo) error {
+	got, err := osFS.Lstat(path)
 	if err != nil {
 		return err
 	}
 	if !os.SameFile(want, got) {
 		return errors.New("the file was replaced while it was being checked")
+	}
+	stat, ok := got.Sys().(*syscall.Stat_t)
+	if !ok || stat.Nlink != 1 || got.Mode() != want.Mode() || !SameFileVersion(want, got) {
+		return errors.New("the file changed while it was being checked")
 	}
 	return nil
 }
@@ -295,9 +334,24 @@ func launchPrivilegeBitsWorker(ctx context.Context, binary string, cfg *config.C
 	if err != nil {
 		return nil, err
 	}
-	// Without systemd-run there is no sandbox to leave. If there is one after
-	// all, the change fails on the read-only mount and is recorded as failed.
-	out, err := systemdrun.RunInput(ctx, lookPath, run, systemdrun.Options{RuntimeMax: privilegeBitsTimeout}, body, binary, args...)
+	// CommandContext kills systemd-run, not the service started by PID 1.
+	// Stop only this invocation, even if a later scan is already running.
+	unit := "csm-privilege-bits-" + rand.Text() + ".service"
+	opt := systemdrun.Options{Unit: unit, RuntimeMax: privilegeBitsTimeout, Properties: []string{"PartOf=csm.service"}}
+	runUnit := func(ctx context.Context, input []byte, name string, args ...string) ([]byte, error) {
+		out, runErr := run(ctx, input, name, args...)
+		if ctx.Err() != nil && slices.Contains(args, "--unit="+unit) {
+			stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			ctl, stopErr := lookPath("systemctl")
+			if stopErr == nil {
+				_, stopErr = run(stopCtx, nil, ctl, "stop", unit)
+			}
+			return nil, errors.Join(ctx.Err(), stopErr)
+		}
+		return out, runErr
+	}
+	out, err := systemdrun.RunInput(ctx, lookPath, runUnit, opt, body, binary, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -308,22 +362,59 @@ func launchPrivilegeBitsWorker(ctx context.Context, binary string, cfg *config.C
 	return reply.Results, nil
 }
 
+// PrivilegeBitsEnabled is the permission policy shared by the scan and the
+// worker, which may load a newer configuration.
+func PrivilegeBitsEnabled(cfg *config.Config) bool {
+	return cfg != nil && cfg.AutoResponse.Enabled && cfg.AutoResponse.EnforcePermissions && !cfg.ObserveMode()
+}
+
+// Count encoded bytes, including escaped path characters. A single oversized
+// entry must fail by itself so the next file still gets a turn.
+func privilegeBitsBatchLen(files []PrivilegeBitsFile) int {
+	size := len(`{"files":[]}`)
+	for i, file := range files {
+		entry, _ := json.Marshal(file)
+		size += len(entry)
+		if size > privilegeBitsRequestLimit {
+			return max(i, 1)
+		}
+		size++ // comma before the next entry
+	}
+	return len(files)
+}
+
+func (r PrivilegeBitsResult) confirmed() bool {
+	if r.Error != "" {
+		return false
+	}
+	if r.Status == privilegeBitsUnchanged {
+		return r.OldMode == "" && r.NewMode == ""
+	}
+	if r.Status != string(actionlog.Applied) || len(r.OldMode) != 4 || len(r.NewMode) != 4 {
+		return false
+	}
+	old, oldErr := strconv.ParseUint(r.OldMode, 8, 12)
+	newMode, newErr := strconv.ParseUint(r.NewMode, 8, 12)
+	removed := old &^ newMode
+	return oldErr == nil && newErr == nil && removed != 0 && removed&^0o6000 == 0 && newMode&^old == 0
+}
+
 // AutoRemovePrivilegeBits takes away setuid and setgid bits added to packaged
 // files. It returns the action findings and the keys of the findings that no
 // longer hold. The caller leaves out suppressed findings.
 func AutoRemovePrivilegeBits(ctx context.Context, cfg *config.Config, findings []alert.Finding) (actions []alert.Finding, fixedKeys []string) {
-	if cfg == nil || !cfg.AutoResponse.Enabled || !cfg.AutoResponse.EnforcePermissions || cfg.ObserveMode() {
+	if !PrivilegeBitsEnabled(cfg) || ctx.Err() != nil {
 		return nil, nil
 	}
 	var files []PrivilegeBitsFile
 	var keys []string
 	for _, f := range findings {
-		if f.Check != rpmTools.check && f.Check != debianTools.check {
+		if f.ScanCarryForward || (f.Check != rpmTools.check && f.Check != debianTools.check) {
 			continue
 		}
 		path, pkg, ok := parsePkgIntegrityFinding(privilegedPackageFile, f.Message)
 		file := PrivilegeBitsFile{Path: path, Package: pkg, FindingID: alert.FindingID(f)}
-		if !ok || file.validate() != nil {
+		if !ok || file.validate() != nil || (f.FilePath != "" && f.FilePath != path) {
 			continue
 		}
 		files, keys = append(files, file), append(keys, f.Key())
@@ -331,18 +422,41 @@ func AutoRemovePrivilegeBits(ctx context.Context, cfg *config.Config, findings [
 	if len(files) == 0 {
 		return nil, nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, privilegeBitsTimeout)
-	defer cancel()
 	if cfg.AutoResponseDryRunEnabled() {
-		RemoveAddedPrivilegeBits(ctx, platform.Detect(), files, true)
+		previewCtx, cancel := context.WithTimeout(ctx, privilegeBitsTimeout)
+		defer cancel()
+		RemoveAddedPrivilegeBits(previewCtx, platform.Detect(), files, true)
 		return nil, nil
 	}
+	for len(files) > 0 && ctx.Err() == nil {
+		n := privilegeBitsBatchLen(files)
+		batchActions, fixed := applyPrivilegeBitsBatch(ctx, cfg, files[:n], keys[:n])
+		actions = append(actions, batchActions...)
+		fixedKeys = append(fixedKeys, fixed...)
+		files, keys = files[n:], keys[n:]
+	}
+	observeAutoResponse("privilege_bits", len(actions))
+	return actions, fixedKeys
+}
+
+func applyPrivilegeBitsBatch(ctx context.Context, cfg *config.Config, files []PrivilegeBitsFile, keys []string) (actions []alert.Finding, fixedKeys []string) {
+	ctx, cancel := context.WithTimeout(ctx, privilegeBitsTimeout)
+	defer cancel()
 	results, err := runPrivilegeBitsWorker(ctx, cfg, files)
 	if err == nil && !slices.EqualFunc(files, results, func(f PrivilegeBitsFile, r PrivilegeBitsResult) bool { return f.Path == r.Path }) {
 		err = errors.New("the worker did not answer for every file")
 	}
 	if err != nil {
-		for _, file := range files {
+		for i, file := range files {
+			if ctx.Err() != nil {
+				remaining := uint64(len(files[i:]))
+				actionlog.Write(actionlog.Record{
+					Op: "respond.remove_privilege_bits", Actor: actionlog.Daemon, Result: actionlog.Failed,
+					Count: remaining,
+					Error: fmt.Sprintf("not confirmed for %d files: %v", remaining, err),
+				})
+				break
+			}
 			actionlog.Write(actionlog.Record{
 				Op: "respond.remove_privilege_bits", Actor: actionlog.Daemon, Target: file.Path, FindingID: file.FindingID,
 				Reason: "bit not shipped by package " + file.Package, Result: actionlog.Failed, Error: "not confirmed: " + err.Error(),
@@ -351,19 +465,18 @@ func AutoRemovePrivilegeBits(ctx context.Context, cfg *config.Config, findings [
 		return nil, nil
 	}
 	for i, r := range results {
-		switch r.Status {
-		case string(actionlog.Applied):
+		if !r.confirmed() {
+			continue
+		}
+		fixedKeys = append(fixedKeys, keys[i])
+		if r.Status == string(actionlog.Applied) {
 			actions = append(actions, alert.Finding{
 				Severity:  alert.Warning,
 				Check:     "auto_response",
 				Message:   fmt.Sprintf("AUTO-FIX: %s mode set to %s (was %s), removing a setuid or setgid bit package %s does not ship", r.Path, r.NewMode, r.OldMode, files[i].Package),
 				Timestamp: time.Now(),
 			})
-			fixedKeys = append(fixedKeys, keys[i])
-		case privilegeBitsUnchanged:
-			fixedKeys = append(fixedKeys, keys[i])
 		}
 	}
-	observeAutoResponse("privilege_bits", len(actions))
 	return actions, fixedKeys
 }

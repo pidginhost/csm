@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -1537,6 +1538,34 @@ func (s *Store) DismissLatestFinding(key string) {
 	s.persistLatestLocked()
 }
 
+// DismissLatestSnapshots clears a batch of confirmed fixes in one write.
+// A scan may have refreshed the same keys while the worker was running.
+func (s *Store) DismissLatestSnapshots(observed []alert.Finding, fixedKeys []string) {
+	if len(fixedKeys) == 0 {
+		return
+	}
+	expected := make(map[string]*alert.Finding, len(fixedKeys))
+	for _, key := range fixedKeys {
+		expected[key] = nil
+	}
+	for i := range observed {
+		key := observed[i].Key()
+		if _, ok := expected[key]; ok {
+			expected[key] = &observed[i]
+		}
+	}
+	s.latestMu.Lock()
+	defer s.latestMu.Unlock()
+	before := len(s.latestFindings)
+	s.latestFindings = slices.DeleteFunc(s.latestFindings, func(f alert.Finding) bool {
+		want := expected[f.Key()]
+		return want != nil && sameLatestFindingSnapshot(f, *want)
+	})
+	if len(s.latestFindings) != before {
+		s.persistLatestLocked()
+	}
+}
+
 // DemoteLatestFinding conditionally lowers a finding's severity in the latest
 // scan results. The expected snapshot prevents a completed scan or realtime
 // alert from being overwritten by an older re-verification result.
@@ -1860,15 +1889,25 @@ type SuppressionRule struct {
 
 // LoadSuppressions reads suppression rules from disk.
 func (s *Store) LoadSuppressions() []SuppressionRule {
+	rules, _ := s.LoadSuppressionsChecked()
+	return rules
+}
+
+// LoadSuppressionsChecked distinguishes an absent rule set from an unreadable
+// one for operations that must leave the host alone on a read error.
+func (s *Store) LoadSuppressionsChecked() ([]SuppressionRule, error) {
 	data, err := os.ReadFile(filepath.Join(s.path, "suppressions.json"))
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var rules []SuppressionRule
 	if err := json.Unmarshal(data, &rules); err != nil {
-		return nil
+		return nil, err
 	}
-	return rules
+	return rules, nil
 }
 
 // SaveSuppressions writes suppression rules to disk atomically with fsync.

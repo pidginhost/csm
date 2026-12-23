@@ -80,7 +80,7 @@ func argOrEmpty(args []string, i int) string {
 // actionLogFile puts the reader on the same file the daemon writes, following
 // the audit-log directory when the operator moved it.
 func actionLogFile() string {
-	cfg, err := tryLoadConfigLite()
+	cfg, err := tryLoadConfigLiteWith(secretFreeLoadOptions)
 	if err != nil {
 		cfg = nil
 	}

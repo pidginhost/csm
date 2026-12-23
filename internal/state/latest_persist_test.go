@@ -110,3 +110,33 @@ func TestDismissLatestFindingUpdatesPersistedDigest(t *testing.T) {
 		t.Fatalf("unchanged merge rewrote after dismiss: writes = %d", writes)
 	}
 }
+
+func TestDismissLatestSnapshotsWritesOnce(t *testing.T) {
+	s := openTestStore(t)
+	findings := sampleFindings(3000)
+	s.PurgeAndMergeFindings(nil, findings)
+	newer := findings[0]
+	newer.Timestamp = newer.Timestamp.Add(time.Hour)
+	s.PurgeAndMergeFindings(nil, []alert.Finding{newer})
+	writes := 0
+	old := latestFindingsWriter
+	latestFindingsWriter = func(path string, perm os.FileMode, data []byte) error {
+		writes++
+		return old(path, perm, data)
+	}
+	t.Cleanup(func() { latestFindingsWriter = old })
+
+	keys := make([]string, len(findings)-1)
+	for i := range keys {
+		keys[i] = findings[i].Key()
+	}
+	s.DismissLatestSnapshots(findings, keys)
+	if writes != 1 {
+		t.Fatalf("got %d writes for one response", writes)
+	}
+	got := findingsByKey(s.LatestFindings())
+	last := findings[len(findings)-1]
+	if len(got) != 2 || !sameLatestFindingSnapshot(got[newer.Key()], newer) || !sameLatestFindingSnapshot(got[last.Key()], last) {
+		t.Fatal("wanted only the newer observation and the unfixed finding")
+	}
+}

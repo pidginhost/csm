@@ -47,11 +47,12 @@ var debianTools = packageTools{check: "dpkg_integrity", installed: debianInstall
 // a full answer marks the check incomplete, so earlier findings stay.
 func (t packageTools) checkPackages(ctx context.Context, names []string) []alert.Finding {
 	var findings []alert.Finding
-	report := func(format, path, pkg, details string) {
+	report := func(prefix, path, pkg, details string) {
 		findings = append(findings, alert.Finding{
 			Severity: alert.Critical,
 			Check:    t.check,
-			Message:  fmt.Sprintf(format, path, pkg),
+			Message:  fmt.Sprintf("%s%s (package: %s)", prefix, path, pkg),
+			FilePath: path,
 			Details:  details,
 		})
 	}
@@ -67,12 +68,12 @@ func (t packageTools) checkPackages(ctx context.Context, names []string) []alert
 			program, inspected := looksExecutableOrLibrary(change.path)
 			complete = complete && inspected
 			if program {
-				report(modifiedPackageFile+"%s (package: %s)", change.path, pkg.name, change.details(t.check))
+				report(modifiedPackageFile, change.path, pkg.name, change.details(t.check))
 			}
 		}
 		added, examined := pkg.addedPrivilegeBits()
 		for _, path := range added {
-			report(privilegedPackageFile+"%s (package: %s)", path, pkg.name,
+			report(privilegedPackageFile, path, pkg.name,
 				"The package does not ship this file with that bit. A program with it runs with the rights of the file's owner or group.")
 		}
 		complete = complete && verified && examined
