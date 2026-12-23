@@ -236,10 +236,7 @@ func removeQuarantinedSourcePinned(source *safepath.Dir, pin *sitePin, path, qPa
 	beforeCapture, err := source.Lstat(sourceName)
 	if err != nil {
 		if os.IsNotExist(err) {
-			if syncErr := source.Sync(); syncErr != nil {
-				return fmt.Errorf("quarantine: source vanished but removal is not durable; recovery copy retained at %s: %w", qPath, syncErr)
-			}
-			return nil
+			return acceptMissingSource(source, qPath, scanned)
 		}
 		return fmt.Errorf("quarantine: stat source before atomic capture %s; recovery copy retained at %s: %w", path, qPath, fileResponseSourceError(err))
 	}
@@ -272,10 +269,7 @@ func removeQuarantinedSourcePinned(source *safepath.Dir, pin *sitePin, path, qPa
 	const capturedName = "captured"
 	if err := source.RenameTo(sourceName, stage, capturedName); err != nil {
 		if os.IsNotExist(err) {
-			if syncErr := source.Sync(); syncErr != nil {
-				return fmt.Errorf("quarantine: source vanished but removal is not durable; recovery copy retained at %s: %w", qPath, syncErr)
-			}
-			return nil
+			return acceptMissingSource(source, qPath, scanned)
 		}
 		return fmt.Errorf("quarantine: capture source before unlink %s; recovery copy retained at %s: %w", path, qPath, fileResponseSourceError(err))
 	}
@@ -365,6 +359,31 @@ func removeQuarantinedSourcePinned(source *safepath.Dir, pin *sitePin, path, qPa
 	return nil
 }
 
+// acceptMissingSource ends a move whose source name is gone after the copy.
+// The copy may have content that was written while it was made.
+func acceptMissingSource(source *safepath.Dir, qPath, scanned string) error {
+	if scanned != "" {
+		if err := requireScannedCopy(qPath, scanned); errors.Is(err, errFileResponseRefused) {
+			return discardUntrustworthyQuarantineCopy(qPath, fmt.Errorf("quarantine: source vanished: %w", err))
+		} else if err != nil {
+			return fmt.Errorf("quarantine: source vanished; recovery copy retained at %s: %w", qPath, err)
+		}
+	}
+	if err := source.Sync(); err != nil {
+		return fmt.Errorf("quarantine: source vanished but removal is not durable; recovery copy retained at %s: %w", qPath, err)
+	}
+	return nil
+}
+
+func requireScannedCopy(qPath, scanned string) error {
+	saved, err := os.Open(qPath) // #nosec G304 -- CSM's own copy in its private quarantine directory.
+	if err != nil {
+		return err
+	}
+	defer func() { _ = saved.Close() }()
+	return requireScannedContent(saved, scanned)
+}
+
 // proveCapturedSource checks, right before the unlink, that the source and its
 // copy have the judged content, and that the record describes the file.
 func proveCapturedSource(stage *safepath.Dir, name string, captured, recorded os.FileInfo, fd, leased *os.File, scanned, qPath string) error {
@@ -381,12 +400,7 @@ func proveCapturedSource(stage *safepath.Dir, name string, captured, recorded os
 	if leased != nil && requireQuarantineLease(leased) == nil {
 		return nil
 	}
-	saved, err := os.Open(qPath) // #nosec G304 -- CSM's own copy in its private quarantine directory.
-	if err != nil {
-		return err
-	}
-	defer func() { _ = saved.Close() }()
-	if err := requireScannedContent(saved, scanned); err != nil {
+	if err := requireScannedCopy(qPath, scanned); err != nil {
 		return err
 	}
 	return requireCapturedContent(fd, scanned)

@@ -941,3 +941,53 @@ func TestQuarantineOfABusyFileIsARefusal(t *testing.T) {
 		})
 	}
 }
+
+// The name is gone after the copy. The copy counts as the removed file only
+// with the judged content.
+func TestQuarantineComparesTheCopyOfAMissingFile(t *testing.T) {
+	for _, move := range quarantineMoves {
+		for _, mixed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/mixed %t", move.name, mixed), func(t *testing.T) {
+				m := move.make(t)
+				body, err := os.ReadFile(m.path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var writer *os.File
+				if mixed {
+					if writer, err = os.OpenFile(m.path, os.O_WRONLY, 0); err != nil {
+						t.Fatal(err)
+					}
+					defer writer.Close()
+				}
+				elsewhere := filepath.Join(filepath.Dir(m.path), "elsewhere")
+				prev := quarantineCopyByFD
+				t.Cleanup(func() { quarantineCopyByFD = prev })
+				quarantineCopyByFD = func(fd *os.File, dst string, meta []byte, size int64) error {
+					if mixed {
+						if _, err := writer.WriteAt([]byte("X"), 0); err != nil {
+							return err
+						}
+					}
+					return errors.Join(prev(fd, dst, meta, size), os.Rename(m.path, elsewhere))
+				}
+				report := m.respond()
+				if _, err := os.Lstat(elsewhere); err != nil {
+					t.Fatalf("%v; %s", err, report)
+				}
+				if !mixed {
+					if _, kept := onlyQuarantineRecord(t); !bytes.Equal(kept, body) {
+						t.Errorf("quarantine has %q, want %q", kept, body)
+					}
+					return
+				}
+				if copies, _ := filepath.Glob(filepath.Join(quarantineDir, "2*")); len(copies) != 0 {
+					t.Errorf("copies left: %q; %s", copies, report)
+				}
+				if m.state != "" && failedResponses(t, m.state) != 0 {
+					t.Errorf("counted as a failure: %s", report)
+				}
+			})
+		}
+	}
+}
