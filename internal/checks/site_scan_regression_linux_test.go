@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/safepath"
@@ -309,6 +310,82 @@ func TestSiteScanChecksFileAtUse(t *testing.T) {
 				t.Errorf("file holds %q, %v", data, err)
 			}
 		})
+	}
+}
+
+// editScannedSource quarantines a scanned file with a second name. hook
+// installs the edit, which keeps size and mtime, at one point of the move.
+func editScannedSource(t *testing.T, hook func(edit func())) {
+	t.Helper()
+	h := newAccountSiteHost(t)
+	const name = "var/www/c/c99.php"
+	path := h.put(t, name, "<?php // scanned\n")
+	if err := os.Link(path, h.p("other-name")); err != nil {
+		t.Fatal(err)
+	}
+	f := h.siteFinding(t, RunAccountScan(h.cfg, nil, "bob"), name)
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const edited = "<?php // changed\n"
+	edits := 0
+	hook(func() {
+		edits++
+		// A coarse clock could give the edit the change time of the file.
+		for deadline := time.Now().Add(5 * time.Second); ; {
+			if err := os.WriteFile(path, []byte(edited), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
+				t.Fatal(err)
+			}
+			if now, err := os.Stat(path); err != nil || time.Now().After(deadline) {
+				t.Fatalf("the edit left no trace: %v", err)
+			} else if !SameFileVersion(now, info) {
+				return
+			}
+		}
+	})
+	res, eligible := h.operator(f.Site).QuarantineFindingFile(f)
+	if edits != 1 || !eligible || res.Success || !res.Refused {
+		t.Errorf("edits %d, eligible %t, result %+v, want a refusal", edits, eligible, res)
+	}
+	if moved := h.quarantined(t); len(moved) != 0 {
+		t.Errorf("quarantine holds %q", moved)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != edited {
+		t.Errorf("file holds %q, %v", data, err)
+	}
+}
+
+func TestSiteScanRefusesEditDuringCopy(t *testing.T) {
+	editScannedSource(t, func(edit func()) {
+		prev := quarantineCopyByFD
+		t.Cleanup(func() { quarantineCopyByFD = prev })
+		quarantineCopyByFD = func(fd *os.File, dst string, metadata []byte, size int64) error {
+			err := prev(fd, dst, metadata, size)
+			edit()
+			return err
+		}
+	})
+}
+
+func TestSiteScanContentIdentityLimit(t *testing.T) {
+	h := newAccountSiteHost(t)
+	info, err := os.Stat(h.put(t, "var/www/c/c99.php", "sample"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithSiteRoots(context.Background(), h.cfg)
+	identity := func(limit int64) string {
+		return accountContentIdentity(ContextWithScanOptions(ctx, AccountScanOptions{MaxFileBytes: limit}), info, "digest")
+	}
+	if got := identity(info.Size() - 1); got != "" {
+		t.Errorf("content above the limit received the identity %q", got)
+	}
+	if identity(info.Size()) == "" {
+		t.Error("no identity at the limit")
 	}
 }
 
