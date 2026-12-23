@@ -243,12 +243,19 @@ func (s *accountSites) scan(ctx context.Context, cfg *config.Config, store *stat
 	return out
 }
 
+const siteOwnerUnknown = "CSM knows no owner for this site. Nothing was changed. Check the file, then run csm clean on it or remove it yourself"
+
 // bind uses the scan snapshot, including scan-only sites. A fresh action
 // lookup cannot tell whether the site changed and came back during the walk.
+// Below the fix roots an account scan acts whoever owns the site.
 func (s *accountSites) bind(rows []alert.Finding) {
 	roots := sync.OnceValue(func() []string {
 		return effectiveFixRoots(fixQuarantineAllowedRoots, quarantineExtraRoots...)
 	})
+	outside := func(path string) bool {
+		_, err := sanitizeFixPath(path, roots())
+		return outsideEveryRoot(path, roots(), err)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i := range rows {
@@ -261,18 +268,20 @@ func (s *accountSites) bind(rows []alert.Finding) {
 		switch {
 		case s.changed[root.Path]:
 			f.ScanQuarantineRefusal = "The site changed during the scan. Check the directory, then scan again"
-		case root.Account == "" || root.Account != s.account:
-			f.ScanQuarantineRefusal = "The scanned account does not own this site. Check the file manually"
-		case !eligibleFullScanChecks[f.Check]:
+		case s.account == "":
+			f.ScanQuarantineRefusal = siteOwnerUnknown
+		case !eligibleFullScanChecks[f.Check] || !outside(f.FilePath):
 			continue
+		case root.Uses()&SiteUseFileAction == 0:
+			// A later discovery cannot upgrade a scan-only declaration.
+			f.ScanQuarantineRefusal = fmt.Sprintf("the web server configuration alone does not allow changes in %s. Nothing was changed. %s", EscapeSiteText(root.Path), listSiteAdvice)
+		case root.Account == "":
+			f.ScanQuarantineRefusal = siteOwnerUnknown
+		case root.Account != s.account:
+			f.ScanQuarantineRefusal = "The scanned account does not own this site. Check the file manually"
 		case f.FileResponseIdentity == "":
 			// A directory finding cannot authorize a later file at that name.
 			f.ScanQuarantineRefusal = "The scan could not identify a regular file here. Check the path, then scan again"
-		case root.Uses()&SiteUseFileAction == 0:
-			// A later discovery cannot upgrade a scan-only declaration.
-			if _, err := sanitizeFixPath(f.FilePath, roots()); outsideEveryRoot(f.FilePath, roots(), err) {
-				f.ScanQuarantineRefusal = fmt.Sprintf("the web server configuration alone does not allow changes in %s. Nothing was changed. %s", EscapeSiteText(root.Path), listSiteAdvice)
-			}
 		}
 	}
 }

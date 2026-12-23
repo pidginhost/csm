@@ -45,13 +45,13 @@ On hosts without a panel, `csm scan <user>` covers the account's home and the si
 
 In a site, the scan looks for web shells, malicious PHP and phishing pages. A full scan adds the YARA rules. The check for malicious PHP reads `languages`, `mu-plugins`, `plugins`, `themes` and `upgrade` under `wp-content` at the site root. If another site starts inside one of these directories, its own scan continues the PHP check there. PHP files elsewhere get the web shell check, which goes by file name, and the phishing check. A full scan also runs the YARA rules on them. In a home, these checks have the same limits. The other checks of an account scan read only the home: `.htaccess` files, WordPress core files, databases, plugins, file permissions and new files in uploads. No findings from them does not mean a site outside the home is clean.
 
-- A site inside another account's home or site belongs to its own owner. The scan of a site stops there. The scan of a home still reads all of it, so `--all` can report such a file for both accounts. Only the site owner's scan can quarantine it.
+- A site inside another account's home or site belongs to its own owner. The scan of a site stops there. The scan of a home still reads all of it, so `--all` can report such a file for both accounts. With `--quarantine`, the scan of a home also acts on such files. Outside the homes, only the scan of the site's owner does.
 - With `--all`, a site without an owner that lies in a home is reported twice: for that account and under `(unknown)`.
 - A site without an owner is part of an account scan only when it lies in that account's home or site.
 - When a document root in a home is a link, YARA does not follow it. The scan then counts as incomplete, even if the link leads to a site that was scanned.
 - When only a conditional section such as `<IfModule>` names a site, the scan reports findings. It can change files only where CSM already permits fixes, for example below a home.
 - When several accounts share a user ID, CSM cannot tell which one owns the site, so it has no owner.
-- `csm scan --all --full` scans every account and then every site without an owner. The report lists the findings of the latter under `(unknown)`. No scan quarantines them. Check each file, then use `csm clean` or remove the file yourself.
+- `csm scan --all --full` scans every account and then every site without an owner. The report lists the findings of the latter under `(unknown)` and quarantines none of them. When such a site lies in a home, the scan of that account can still quarantine files there. Otherwise check each file, then use `csm clean` or remove the file yourself.
 - If a site check cannot read a directory or file, the report names the site and the scan counts as incomplete.
 - If a site directory changes during the scan, CSM keeps the findings and says so. They can name files that are gone or replaced, and quarantine leaves the site alone. The scan counts as incomplete.
 - If CSM cannot resolve every site, the report has a `site_discovery_gap` finding. Run `csm doctor` for the reasons.

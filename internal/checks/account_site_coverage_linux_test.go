@@ -4,6 +4,7 @@ package checks
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,6 +16,8 @@ import (
 	"github.com/pidginhost/csm/internal/state"
 	"github.com/pidginhost/csm/internal/yara"
 )
+
+const uploadsDir = "/wp-content/uploads"
 
 func TestAccountSiteReadFailures(t *testing.T) {
 	for _, tc := range []struct{ site, denied string }{
@@ -69,23 +72,98 @@ func TestAccountScanNestedDirectoryOwner(t *testing.T) {
 	}
 }
 
+// siteFinding is the row of a check that a scan with quarantine may act on.
+func (h *accountSiteHost) siteFinding(t *testing.T, rows []alert.Finding, path string) alert.Finding {
+	t.Helper()
+	i := slices.IndexFunc(rows, func(f alert.Finding) bool { return f.FilePath == h.p(path) && eligibleFullScanChecks[f.Check] })
+	if i < 0 {
+		t.Fatalf("no finding for %s in %q", path, h.rows(rows))
+	}
+	return rows[i]
+}
+
+// wantMoved quarantines the file of f, or expects a refusal with these words.
+func (h *accountSiteHost) wantMoved(t *testing.T, f alert.Finding, refusal string) {
+	t.Helper()
+	before, err := os.ReadFile(f.FilePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, eligible := h.operator(f.Site).QuarantineFindingFile(f)
+	after, err := os.ReadFile(f.FilePath)
+	switch {
+	case refusal == "":
+		if !eligible || !result.Success || !os.IsNotExist(err) {
+			t.Errorf("%s was not moved: %+v, %v", f.FilePath, result, err)
+		}
+	case !eligible || result.Success || !result.Refused || !strings.Contains(result.Error, refusal):
+		t.Errorf("%s: %+v, want a refusal with %q", f.FilePath, result, refusal)
+	case err != nil || string(after) != string(before):
+		t.Errorf("%s changed: %v", f.FilePath, err)
+	}
+}
+
+// Below the fix roots an account scan moves what it moved before sites were
+// found, whoever owns the site. Elsewhere it needs the owner's own scan.
 func TestAccountScanQuarantineRespectsSiteOwner(t *testing.T) {
+	const none, other = "CSM knows no owner for this site. Nothing was changed. Check the file, then run csm clean on it or remove it yourself",
+		"The scanned account does not own this site. Check the file manually"
+	for _, tc := range []struct {
+		name    string
+		uid     uint32
+		outside string
+	}{
+		{"alice", uidAlice, ""},
+		{"bob", uidBob, other},
+		{"root", 0, none},
+		{"www-data", 33, none},
+		{"shared", 1010, none},
+		{"unknown", 4242, none},
+	} {
+		for _, below := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s below fix roots %t", tc.name, below), func(t *testing.T) {
+				h := newAccountSiteHost(t)
+				withSiteAccounts(t, "root:x:0", "www-data:x:33", "alice:x:1001", "bob:x:1003", "one:x:1010", "two:x:1010")
+				h.drop(t, "home/alice/public_html", "home/alice/public_html"+uploadsDir)
+				h.own(tc.uid, "home/alice/public_html")
+				h.declare(t, "home/alice/public_html")
+				want := tc.outside
+				if below {
+					fixQuarantineAllowedRoots, want = []string{h.p("home")}, ""
+				}
+				rows := RunAccountScan(h.cfg, nil, "alice")
+				if below {
+					h.put(t, "home/alice/public_html/new.php", "another file")
+					if err := os.Rename(h.p("home/alice/public_html/new.php"), h.p("home/alice/public_html/c99.php")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for _, file := range []string{"/c99.php", uploadsDir + "/c99.php"} {
+					h.wantMoved(t, h.siteFinding(t, rows, "home/alice/public_html"+file), want)
+				}
+			})
+		}
+	}
+}
+
+func TestUnownedSiteScanNeverQuarantines(t *testing.T) {
 	h := overlapHost(t)
-	fixQuarantineAllowedRoots = []string{h.p("home")}
-	for _, site := range []string{"home/alice/bobsite", "home/alice/none"} {
-		path := h.p(site + "/c99.php")
-		rows := RunAccountScan(h.cfg, nil, "alice")
-		i := slices.IndexFunc(rows, func(f alert.Finding) bool { return f.Check == "webshell" && f.FilePath == path })
-		if i < 0 {
-			t.Fatalf("missing home row %s", path)
+	fixQuarantineAllowedRoots = []string{h.p("home"), h.p("srv")}
+	rows := h.scan(context.Background(), "")
+	for _, site := range []string{"home/alice/none", "srv/none", "var/www/a"} {
+		h.wantMoved(t, h.siteFinding(t, rows, site+"/c99.php"), "CSM knows no owner for this site")
+	}
+}
+
+func TestAccountScanQuarantineInConditionalSite(t *testing.T) {
+	for _, below := range []bool{true, false} {
+		h := conditionalSiteHost(t, "home/bob/public_html")
+		h.drop(t, "home/bob/public_html")
+		want := "add it to account_roots"
+		if below {
+			fixQuarantineAllowedRoots, want = []string{h.p("home")}, ""
 		}
-		f := rows[i]
-		if result, eligible := h.operator(f.Site).QuarantineFindingFile(f); !eligible || !result.Refused || result.Success {
-			t.Errorf("expected refusal for %s, got %+v", path, result)
-		}
-		if _, err := os.Stat(path); err != nil {
-			t.Error(err)
-		}
+		h.wantMoved(t, h.siteFinding(t, RunAccountScan(h.cfg, nil, "bob"), "home/bob/public_html/c99.php"), want)
 	}
 }
 
@@ -301,7 +379,6 @@ func TestAccountSiteQuarantineLeavesDirectoryReplacement(t *testing.T) {
 			if filepath.Dir(path) == "var/www" {
 				h.declare(t, path)
 			}
-			fixQuarantineAllowedRoots = []string{h.p("var/www")}
 			rows := RunAccountScan(h.cfg, nil, "bob")
 			i := slices.IndexFunc(rows, func(f alert.Finding) bool { return f.FilePath == h.p(path) && f.Check == "webshell" })
 			if i < 0 {
@@ -329,7 +406,6 @@ func TestAccountSiteQuarantineRechecksIndexedFile(t *testing.T) {
 	h.own(uidBob, site)
 	h.declare(t, site)
 	h.drop(t, site+"/wp-content/uploads")
-	fixQuarantineAllowedRoots = []string{h.p("home")}
 	rows := h.scan(context.Background(), "bob")
 	i := slices.IndexFunc(rows, func(f alert.Finding) bool { return f.Check == "new_webshell_file" })
 	if i < 0 {

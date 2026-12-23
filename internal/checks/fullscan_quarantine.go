@@ -66,7 +66,8 @@ func (s SiteTarget) QuarantineFindingFile(f alert.Finding) (RemediationResult, b
 	if err != nil {
 		return RemediationResult{Error: err.Error()}, true
 	}
-	if s.Binding != nil && f.FileResponseIdentity != "" && fileResponseIdentity(info) != f.FileResponseIdentity {
+	// Only a file outside the fix roots has a site here.
+	if site != nil && f.FileResponseIdentity != "" && fileResponseIdentity(info) != f.FileResponseIdentity {
 		return RemediationResult{Refused: true, Error: "The file changed after detection. Check the file, then scan again"}, true
 	}
 	// Both the clean and the move copy the file first.
