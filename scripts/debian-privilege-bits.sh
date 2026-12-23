@@ -147,7 +147,7 @@ for deb do
 done
 stage=inventory
 sort /tmp/got > /tmp/downloaded
-cmp /tmp/want /tmp/downloaded
+[ "$(cat /tmp/want)" = "$(cat /tmp/downloaded)" ]
 
 stage=comparison
 sed 's/^\.//; s/^\/usr\//\//' /tmp/raw > /tmp/paths

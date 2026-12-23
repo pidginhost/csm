@@ -10,8 +10,9 @@ import (
 	"testing"
 )
 
-// Exercise the container body under dash with isolated apt files and fake
-// package tools. A tool can fail after producing plausible output.
+// Exercise the container body with isolated apt files and fake package tools.
+// sh is dash on Debian and Ubuntu, as in the images the script runs in. A tool
+// can fail after producing plausible output.
 func TestDebianPrivilegeBits(t *testing.T) {
 	script, err := os.ReadFile("../../scripts/debian-privilege-bits.sh")
 	if err != nil {
@@ -22,7 +23,7 @@ func TestDebianPrivilegeBits(t *testing.T) {
 	if !ok || !end {
 		t.Fatal("missing source lists")
 	}
-	read := exec.Command("dash", "-ec", "PKGS="+lists+`printf '%s\n%s' "$PKGS" "$KNOWN"`)
+	read := exec.Command("sh", "-ec", "PKGS="+lists+`printf '%s\n%s' "$PKGS" "$KNOWN"`)
 	read.Dir = "../.."
 	output, err := read.Output()
 	if err != nil {
@@ -131,7 +132,7 @@ case "$1" in
 esac
 `)
 			run := strings.NewReplacer("/etc/", dir+"/etc/", "/debs", dir+"/debs", "/tmp/", dir+"/").Replace(body)
-			cmd := exec.Command("dash", "-c", run)
+			cmd := exec.Command("sh", "-c", run)
 			cmd.Dir = dir
 			cmd.Env = []string{"ROOT=" + dir, "CASE=" + tc.name, "PATH=" + dir + ":/usr/bin:/bin",
 				"PKGS=" + pkgs, "KNOWN=" + known}
