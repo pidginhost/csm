@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -262,6 +263,12 @@ func (c *ControlListener) recordTierRunFindings(cfg *config.Config, findings []a
 	checks.StoreLatestScanFindingsWithCoverage(c.d.store, purgeChecks, findings, coverage)
 	if live {
 		c.d.applyWPCronAutoFix(cfg, findings)
+		actions := c.d.removePrivilegeBits(cfg, findings)
+		if alerts {
+			findings = slices.Concat(findings, actions)
+		} else if len(actions) > 0 {
+			c.d.store.AppendHistory(actions)
+		}
 	}
 	if alerts {
 		c.d.enqueueScanAlerts(findings, "control")

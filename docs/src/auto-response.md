@@ -9,7 +9,7 @@ CSM can act on what it detects: block an attacking address, quarantine a malicio
 3. Leave `dry_run: true` at first and watch what CSM would block. See [Dry-run safety default](#dry-run-safety-default).
 4. Set `dry_run: false` and run `systemctl reload csm`.
 
-Dry run covers automatic IP blocks, automatic exposed-file virtual patches, mailbox suspensions and account mail holds. File quarantine, cleaning and process termination act as soon as their switch is on, so leave those switches off while you evaluate the block policy. [Observe mode](observe-mode.md) disables automatic host remediation and integration updates.
+Dry run covers automatic IP blocks, automatic exposed-file virtual patches, mailbox suspensions, account mail holds and the removal of added setuid and setgid bits. File quarantine, cleaning and process termination act as soon as their switch is on, so leave those switches off while you evaluate the block policy. [Observe mode](observe-mode.md) disables automatic host remediation and integration updates.
 
 ## Actions
 
@@ -20,6 +20,7 @@ Dry run covers automatic IP blocks, automatic exposed-file virtual patches, mail
 | **Block IPs** | Adds attacker addresses to the nftables firewall for a set time. See [IP blocks](#ip-blocks). |
 | **Clean supported malware** | Removes injected code from PHP and `.htaccess` files, and backdoor loader lines from shell startup files and user crontabs, after saving a backup. Database cleanup has a separate opt-in. |
 | **Drop malicious DB objects** | With `clean_database` on, drops confirmed-malicious stored triggers, events, procedures and functions. A `SHOW CREATE` backup is saved first, so the drop can be reversed. Detection runs either way. |
+| **Fix file permissions** | With `enforce_permissions` on, sets world-writable and group-writable PHP files to 644, and removes setuid and setgid bits that system packages do not ship. See [Permission fixes](#permission-fixes). |
 | **PHP shield** | Blocks PHP execution from uploads and tmp directories. Inspects directly executed `wp-content` scripts for request-fed command sinks and packed eval loaders. |
 | **PAM blocking** | Blocks an address at once after too many failed SSH logins. See [PAM blocking](#pam-blocking). |
 | **Subnet blocking** | Blocks an IPv4 /24 or IPv6 /64 after several of its addresses were blocked. See [Subnet blocking](#subnet-blocking). |
@@ -99,8 +100,9 @@ Dry run is not a simulation mode for everything:
 | Covered by `dry_run` | Not covered |
 |----------------------|-------------|
 | Automatic IP and subnet blocks and related network enforcement | File quarantine and cleaning |
-| Exposed-file virtual patches in `auto` mode | Permission fixes |
+| Exposed-file virtual patches in `auto` mode | Permission fixes on PHP files |
 | Mailbox suspensions and account mail holds | Process termination |
+| Removal of added setuid and setgid bits | |
 
 The actions in the right column follow their own `auto_response` switches. Manual firewall block commands bypass dry run. The firewall still checks their targets.
 
@@ -548,7 +550,29 @@ Manual full scans leave cleaner refusals for review and do not report them as fa
 - A preview over the display limit fails without writing.
 - Integrations can check for `response.preview_diff.v1` in the capabilities list.
 
+### Permission fixes
+
+`auto_response.enforce_permissions` is off by default. It covers two findings:
+
+- World-writable and group-writable PHP files are set to 644. Dry run does not apply to this fix.
+- Setuid and setgid bits on a packaged file that its [package does not ship](detection-deep.md#system-packages) are removed. This needs `dry_run: false`.
+
 Automatic permission fixes dismiss the original finding after a successful fix, or after confirming the unsafe permission is already gone. A confirmation alone does not report a permission change.
+
+#### Added setuid and setgid bits
+
+After a deep scan, CSM asks the package system again and removes only the added bits. The file's content, its owner and its other mode bits stay as they are. A program whose content changed is still only reported.
+
+CSM leaves the file alone and keeps the finding when:
+
+- The package system gives an incomplete answer, or the package no longer lists the file.
+- The file was replaced during the check, or is a link.
+- The file has another hard link, because the other name can be a program that needs the bit.
+- The host runs a Debian or Ubuntu release other than Debian 11 to 13 or Ubuntu 20.04, 22.04, 24.04 or 26.04. Packages there do not record the bits they ship, and CSM knows them only for these releases.
+
+If you set a bit on purpose, add a suppression rule for `rpm_integrity` or `dpkg_integrity` with the file's path before you turn dry run off. An entry in `dpkg-statoverride` does not keep the bit, since anyone who can add the bit can add the entry.
+
+Each decision is in the [action log](action-log.md) as `respond.remove_privilege_bits`, dry runs and refusals included. An applied record holds the old mode and the `chmod` command that restores it.
 
 ### WordPress files
 

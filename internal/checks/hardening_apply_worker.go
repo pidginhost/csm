@@ -145,20 +145,31 @@ func runHardeningApplyWorker(ctx context.Context, binary string, cfg *config.Con
 // an undo never change the same files and records at once.
 const hardeningWorkerUnit = "csm-hardening-apply.service"
 
+// rootWorkerArgs hands a root worker the daemon's main configuration and
+// drop-in directory.
+func rootWorkerArgs(cfg *config.Config, command string) ([]string, error) {
+	args := []string{command}
+	if cfg.ConfigFile == "" {
+		return args, nil
+	}
+	path, err := filepath.Abs(cfg.ConfigFile)
+	if err != nil {
+		return nil, err
+	}
+	args = append(args, "--config", path)
+	if cfg.ConfigDir != "" {
+		args = append(args, "--config-dir", cfg.ConfigDir)
+	}
+	return args, nil
+}
+
 // runHardeningWorker runs a hardening worker command as a transient unit
 // outside the sandbox, with body on stdin, and returns its stdout. The
 // worker receives the same main configuration and drop-in directory.
 func runHardeningWorker(ctx context.Context, binary string, cfg *config.Config, lookPath systemdrun.LookPathFunc, run systemdrun.InputRunnerFunc, command string, body []byte) ([]byte, error) {
-	args := []string{command}
-	if cfg.ConfigFile != "" {
-		path, err := filepath.Abs(cfg.ConfigFile)
-		if err != nil {
-			return nil, err
-		}
-		args = append(args, "--config", path)
-		if cfg.ConfigDir != "" {
-			args = append(args, "--config-dir", cfg.ConfigDir)
-		}
+	args, err := rootWorkerArgs(cfg, command)
+	if err != nil {
+		return nil, err
 	}
 	// Required: inside the sandbox most fixes would fail half-way, after
 	// the /tmp ones had already changed the host.

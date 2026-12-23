@@ -102,6 +102,7 @@ func TestInventoryMatchesRuntimeContracts(t *testing.T) {
 		{"state.update_signatures", "daemon/daemon.go: signatureUpdater tests UpdateURL", "signatures.update_url", "\"\"", []Privilege{Root}, []string{"/opt/csm/rules"}},
 		{"state.update_forge", "daemon/daemon.go: signatureUpdater separately tests YaraForge.Enabled", "signatures.yara_forge.enabled", "false", []Privilege{Root}, []string{"/opt/csm/rules"}},
 		{"respond.clean_file", "checks/autoresponse.go: AutoQuarantineFiles also cleans PHP", "auto_response.enabled", "false", []Privilege{Root}, []string{"/home", "/tmp", "/var/tmp", "/dev/shm", "/var/spool/cron", "/opt/csm/quarantine"}},
+		{"respond.remove_privilege_bits", "checks/privilege_bits.go: AutoRemovePrivilegeBits starts the privilege-bits-worker transient unit", "auto_response.enforce_permissions", "false", []Privilege{Root}, []string{"filesystem:mode bits of files from the checked system packages"}},
 		{"respond.af_alg_kill", "daemon/af_alg_react.go: separate CopyFailKillProcess gate", "auto_response.copy_fail_kill_process", "false", []Privilege{CapKill}, []string{"process:signal"}},
 		{"respond.af_alg_marker", "checks/af_alg_enforce.go: repairs marker inside daemon sandbox", "auto_response.disable_enforce_af_alg", "true", []Privilege{Root}, []string{"/etc/modprobe.d"}},
 		{"respond.forward_guard", "daemon/forward_guard.go: disabled guard still removes configuration", "mode", "observe", []Privilege{Root}, []string{"/etc/exim.conf.local", "/var/lib/csm"}},
@@ -485,6 +486,7 @@ func TestAuditedOperationsArePinned(t *testing.T) {
 		"respond.hold_outgoing_mail",
 		"respond.kill_process",
 		"respond.quarantine_file",
+		"respond.remove_privilege_bits",
 		"respond.suspend_mailbox",
 	}
 	if !reflect.DeepEqual(audited, want) {
@@ -642,6 +644,7 @@ var reviewedRiskTiers = map[string]RiskTier{
 	"respond.mail_delivery_gate":    RiskReversible,
 	"respond.quarantine_file":       RiskContain,
 	"respond.quarantine_mail":       RiskContain,
+	"respond.remove_privilege_bits": RiskContain,
 	"respond.restart_mail_auth":     RiskDestructive,
 	"respond.suspend_mailbox":       RiskReversible,
 	"operate.release_mailbox":       RiskReversible,
@@ -741,6 +744,7 @@ var reviewedRecoveryGaps = map[string]string{
 	"respond.kill_process":          "Process termination and restart cannot restore lost process state; this inventory does not yet specify a full recovery contract.",
 	"respond.mail_delivery_gate":    "This inventory does not yet specify identity checks for releasing or restoring mail, or recovery after a restart.",
 	"respond.quarantine_mail":       "This inventory does not yet specify identity checks for releasing or restoring mail, or recovery after a restart.",
+	"respond.remove_privilege_bits": "The action log keeps the old mode and the chmod command that restores it; nothing checks that the file is still the same before an operator runs it.",
 	"respond.restart_mail_auth":     "Process termination and restart cannot restore lost process state; this inventory does not yet specify a full recovery contract.",
 	"respond.suspend_mailbox":       "This inventory does not yet specify identity checks for releasing or restoring mail, or recovery after a restart.",
 	"operate.release_mailbox":       "This inventory does not yet specify identity checks for releasing or restoring mail, or recovery after a restart.",

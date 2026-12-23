@@ -445,7 +445,7 @@ auto_response:
   # Outside dry run, with the firewall on, the ledger caps the IP blocks it applies.
   # See Automatic response admission in the API reference.
   # max_blocks_per_hour: 0
-  enforce_permissions: false            # auto-chmod 644 world/group-writable PHP files
+  enforce_permissions: false            # auto-chmod 644 world/group-writable PHP files; outside dry run, also remove setuid/setgid bits system packages do not ship
   fix_wp_cron: false                    # on perf_wp_cron findings, auto-disable WP-Cron and install a per-user system cron
   http_scanner_action: "challenge"      # response for http_scanner_profile: "challenge" (default) routes to the PoW page, "block" bans the IP
   block_cpanel_logins: false            # block IPs on cPanel/webmail/FTP/API thresholded brute findings (multi-IP login, webmail/API brute, FTP brute). Single direct cPanel form logins stay audit-only regardless of this flag.
@@ -465,7 +465,7 @@ auto_response:
     down_grace: "10m"                   # continuously-down duration before restart
     max_restarts_per_hour: 3            # hourly restart-attempt cap
     restart_command: "/usr/local/cpanel/scripts/restartsrv_dovecot"
-  dry_run: true                         # safe default; previews IP blocks and web-exposed-file virtual patches
+  dry_run: true                         # safe default; previews IP blocks, web-exposed-file virtual patches and removal of added setuid/setgid bits
   verdict_callback:
     enabled: false                      # call panel before each auto-block
     url: ""                             # POST target for verdict requests

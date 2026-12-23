@@ -2166,6 +2166,7 @@ func (d *Daemon) processScanFindings(cfg *config.Config, findings []alert.Findin
 func (d *Daemon) processScanFindingsWithCoverage(cfg *config.Config, findings []alert.Finding, purgeChecks []string, coverage *state.ScanCoverage, label string) {
 	checks.StoreLatestScanFindingsWithCoverage(d.store, purgeChecks, findings, coverage)
 	d.applyWPCronAutoFix(cfg, findings)
+	findings = slices.Concat(findings, d.removePrivilegeBits(cfg, findings))
 	syncPHPShieldPreludes(cfg)
 	d.enqueueScanAlerts(findings, label)
 }
@@ -2248,6 +2249,21 @@ func (d *Daemon) applyWPCronAutoFix(cfg *config.Config, findings []alert.Finding
 	if len(actions) > 0 {
 		d.store.AppendHistory(actions)
 	}
+}
+
+// autoRemovePrivilegeBits lets daemon wiring tests avoid the root worker.
+var autoRemovePrivilegeBits = checks.AutoRemovePrivilegeBits
+
+// removePrivilegeBits takes setuid and setgid bits added to packaged files
+// away, clears the findings that no longer hold and returns the actions. It
+// runs here and not in dispatchBatch, which must not wait for a root worker.
+func (d *Daemon) removePrivilegeBits(cfg *config.Config, findings []alert.Finding) []alert.Finding {
+	findings = filterUnsuppressedFindings(d.store, findings, d.store.LoadSuppressions())
+	actions, fixedKeys := autoRemovePrivilegeBits(d.scanContext(), cfg, findings)
+	for _, key := range fixedKeys {
+		d.store.DismissLatestFinding(key)
+	}
+	return actions
 }
 
 func filterUnsuppressedFindings(store *state.Store, findings []alert.Finding, suppressions []state.SuppressionRule) []alert.Finding {

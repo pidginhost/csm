@@ -9,6 +9,10 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ## [Unreleased]
 
+### Security
+
+- With automatic permission fixes on and dry run off, CSM now removes setuid and setgid bits that system packages do not ship. Add suppression rules for any you set on purpose.
+
 ## [4.22.0] - 2026-12-23
 
 ### Highlights
