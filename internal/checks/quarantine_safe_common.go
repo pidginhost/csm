@@ -183,6 +183,18 @@ func refreshQuarantineRecord(qPath string, recorded os.FileInfo, fd *os.File) er
 	return atomicio.AtomicWrite(qPath+".meta", 0600, data)
 }
 
+// quarantineFreeSpace returns the bytes that root can still write to the
+// filesystem of dir. A missing dir will be created on that of its parent.
+var quarantineFreeSpace = func(dir string) (uint64, error) {
+	var fs unix.Statfs_t
+	err := unix.Statfs(dir, &fs)
+	for errors.Is(err, os.ErrNotExist) && dir != filepath.Dir(dir) {
+		dir = filepath.Dir(dir)
+		err = unix.Statfs(dir, &fs)
+	}
+	return fs.Bfree * uint64(fs.Bsize), err // #nosec G115 -- the kernel reports a positive block size.
+}
+
 // Test hooks fail a transaction at the two durability boundaries without
 // replacing the descriptor-relative operations used in production.
 var quarantineBeforeLease = func(string) error { return nil }

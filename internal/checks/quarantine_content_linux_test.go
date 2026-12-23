@@ -784,9 +784,6 @@ func TestContentIdentityLimit(t *testing.T) {
 				t.Errorf("%d bytes: %s identity %q, want %q", size, name, got, want)
 			}
 		}
-		if got := chosenContent(path, info, nil); got != whole {
-			t.Errorf("%d bytes: manual identity %q, want %q", size, got, whole)
-		}
 		if err := requireScannedContent(f, whole); err != nil {
 			t.Errorf("%d bytes: %v", size, err)
 		}
@@ -1112,5 +1109,107 @@ func TestQuarantineJudgesTheBytesItMoves(t *testing.T) {
 				t.Error("counted as a failure")
 			}
 		})
+	}
+}
+
+// A file that cannot fit is not read. A process that uses it is stopped first,
+// and the report says so.
+func TestManualQuarantineNeedsFreeSpace(t *testing.T) {
+	prevFree := quarantineFreeSpace
+	t.Cleanup(func() { quarantineFreeSpace = prevFree })
+	for _, tc := range []struct {
+		free  uint64
+		moved bool
+	}{{contentFingerprintMaxBytes - 1, false}, {contentFingerprintMaxBytes, true}} {
+		for _, kill := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%d free/kill %t", tc.free, kill), func(t *testing.T) {
+				root, _ := redirectQuarantineForFullScan(t)
+				path := filepath.Join(root, "alice", "public_html", "miner")
+				writeQuarantineSource(t, path, "miner")
+				if err := os.Truncate(path, contentFingerprintMaxBytes); err != nil {
+					t.Fatal(err)
+				}
+				signalled := false
+				prev := signalProcess
+				t.Cleanup(func() { signalProcess = prev })
+				signalProcess = func(context.Context, int, syscall.Signal, func() error) error { signalled = true; return nil }
+				quarantineFreeSpace = func(string) (uint64, error) {
+					if signalled != kill {
+						t.Error("the space was checked before the signal")
+					}
+					return tc.free, nil
+				}
+				before := bytesRead(t)
+				var result RemediationResult
+				if kill {
+					result = fixKillAndQuarantine(t.Context(), path, "PID: 4242")
+				} else {
+					result = fixQuarantine(path)
+				}
+				_, err := os.Lstat(path)
+				if result.Success != tc.moved || os.IsNotExist(err) != tc.moved || signalled != kill {
+					t.Fatalf("signalled=%t, source %v; %+v", signalled, err, result)
+				}
+				if tc.moved {
+					return
+				}
+				if read := bytesRead(t) - before; read > contentFingerprintMaxBytes/2 {
+					t.Errorf("read %d bytes", read)
+				}
+				if result.Refused || !strings.Contains(result.Error, "not enough free space") {
+					t.Errorf("unclear report: %+v", result)
+				}
+				if kill && !strings.Contains(result.Action, "killed PID 4242") {
+					t.Errorf("the signal is not reported: %+v", result)
+				}
+			})
+		}
+	}
+}
+
+func TestQuarantineFreeSpaceOfAMissingDirectory(t *testing.T) {
+	dir := t.TempDir()
+	if free, err := quarantineFreeSpace(filepath.Join(dir, "not", "there")); err != nil || free == 0 {
+		t.Fatalf("free %d, %v", free, err)
+	}
+}
+
+// An operator can move a file of any size, and only with its content.
+func TestManualQuarantineOfAnySize(t *testing.T) {
+	for _, size := range []int64{contentFingerprintMaxBytes - 1, contentFingerprintMaxBytes, contentFingerprintMaxBytes + 1} {
+		for _, edit := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%d/edit %t", size, edit), func(t *testing.T) {
+				root, _ := redirectQuarantineForFullScan(t)
+				path := filepath.Join(root, "alice", "public_html", "miner")
+				writeQuarantineSource(t, path, "miner")
+				if err := os.Truncate(path, size); err != nil {
+					t.Fatal(err)
+				}
+				info, err := os.Stat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				quarantineSteps[3].at(t, func() {
+					if edit {
+						f, err := os.OpenFile(path, os.O_WRONLY, 0)
+						if err != nil {
+							t.Fatal(err)
+						}
+						_, err = f.WriteAt([]byte("X"), size-1)
+						if err = errors.Join(err, f.Close(), os.Chtimes(path, info.ModTime(), info.ModTime())); err != nil {
+							t.Error(err)
+						}
+						return
+					}
+					if err := os.Chmod(path, 0o640); err != nil {
+						t.Error(err)
+					}
+				})
+				result := fixQuarantine(path)
+				if _, err := os.Lstat(path); result.Success == edit || os.IsNotExist(err) == edit {
+					t.Fatalf("source %v; %+v", err, result)
+				}
+			})
+		}
 	}
 }

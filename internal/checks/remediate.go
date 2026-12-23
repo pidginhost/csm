@@ -282,20 +282,25 @@ func (s SiteTarget) fixQuarantine(path string) RemediationResult {
 	if pin.readOnly(path) {
 		return pin.readOnlyRefusal()
 	}
-	return quarantineVerifiedTarget(path, info, pin, chosenContent(path, info, pin))
+	return quarantineChosenTarget(path, info, pin)
 }
 
-// chosenContent names the content of the file an operator chose, at any size.
-func chosenContent(path string, info os.FileInfo, pin *sitePin) string {
+// quarantineChosenTarget moves what an operator chose, with the content it has
+// now, at any size. The copy has every byte of a sparse file, so a file that
+// cannot fit is not even read.
+func quarantineChosenTarget(path string, info os.FileInfo, pin *sitePin) RemediationResult {
 	if !info.Mode().IsRegular() {
-		return ""
+		return quarantineVerifiedTarget(path, info, pin, "")
 	}
-	target, err := pin.open(path, info)
-	if err != nil {
-		return ""
+	if free, err := quarantineFreeSpace(quarantineDir); err == nil && info.Size() > 0 && uint64(info.Size()) > free { // #nosec G115 -- the size is positive.
+		return RemediationResult{Error: fmt.Sprintf("not enough free space to quarantine the file: it has %d MiB, and %s has %d MiB free. The file was not moved", info.Size()>>20, quarantineDir, free>>20)}
 	}
-	defer target.Close()
-	return scanFileIdentity(target.File, info)
+	scanned := ""
+	if target, err := pin.open(path, info); err == nil {
+		scanned = scanFileIdentity(target.File, info)
+		target.Close()
+	}
+	return quarantineVerifiedTarget(path, info, pin, scanned)
 }
 
 // quarantineVerifiedTarget quarantines the exact object admitted by the
@@ -392,7 +397,7 @@ func (s SiteTarget) fixKillAndQuarantine(ctx context.Context, path, details stri
 		// Quarantine the same object used for the process decision. If the path was
 		// replaced after validation, the pinned-identity quarantine refuses it.
 		// The file is read only now, so its size cannot delay the signal.
-		result = quarantineVerifiedTarget(path, target, pin, chosenContent(path, target, pin))
+		result = quarantineChosenTarget(path, target, pin)
 	}
 	// A refusal promises that nothing happened.
 	result.Refused = result.Refused && signalErr == nil && !killed
