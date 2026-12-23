@@ -279,7 +279,7 @@ func TestQuarantineRefreshPrecedesLastRead(t *testing.T) {
 	}
 }
 
-func TestQuarantineWrittenBackFileSizeLimit(t *testing.T) {
+func TestQuarantineOfALargeWrittenBackFile(t *testing.T) {
 	cfg, homes := fileResponseFixture(t, "")
 	f := responseFile(t, homes, "alice", "a.php", []byte("restored file"))
 	if err := os.Truncate(f.FilePath, contentFingerprintMaxBytes+1); err != nil {

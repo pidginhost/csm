@@ -464,8 +464,7 @@ func TestQuarantineKeepsContentNobodyJudged(t *testing.T) {
 						early := step.name == "after detection" || step.name == "during admission"
 						sameHead := move.name == "realtime confirmed php head" && bytes.Equal(edited[:len(confirmedShell)], body[:len(confirmedShell)])
 						if early && (sameHead || move.name == "scheduled binary" || move.name == "scheduled php") {
-							// The response reads the file after its admission. A
-							// file that still has the verdict must be complete.
+							// A moved file must be complete.
 							if _, err := os.Lstat(m.path); os.IsNotExist(err) {
 								if _, kept := onlyQuarantineRecord(t); !bytes.Equal(kept, edited) {
 									t.Errorf("quarantine has %q, want %q", kept, edited)
@@ -985,8 +984,7 @@ func TestQuarantineOfALargeSignatureMatch(t *testing.T) {
 	}
 }
 
-// A busy file is the account's own state. It stays, and the host-wide count of
-// failures does not grow.
+// A refusal is not a failure.
 func TestQuarantineOfABusyFileIsARefusal(t *testing.T) {
 	for name, rel := range map[string]string{
 		"file":   "miner",
