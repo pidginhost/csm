@@ -13,6 +13,7 @@ import (
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/state"
+	"github.com/pidginhost/csm/internal/yara"
 )
 
 // outsideFixRoots points every fix root of 4.21.0 at an unrelated
@@ -80,6 +81,50 @@ func TestRunBindsFindingsToTheirSite(t *testing.T) {
 	}
 	if h.detections != 1 {
 		t.Fatalf("run made %d discoveries, want the check's own", h.detections)
+	}
+}
+
+// The documentation tells an operator to start a deep scan when a finding
+// names another site. The scan must find the file and record its new site.
+func TestDeepScanRenewsTheRecordedSite(t *testing.T) {
+	h := newSiteActionHost(t)
+	path := h.plant(t, h.p("var/www/c/shop"), "x.php")
+	if err := os.WriteFile(path, []byte("dormant malware"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	yara.SetActive(&deepYARATestBackend{})
+	t.Cleanup(func() { yara.SetActive(nil) })
+	st, err := state.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	var deep []namedCheck
+	for _, c := range checksForTier(TierDeep) {
+		if c.name == "yara_deep" {
+			deep = append(deep, c)
+		}
+	}
+	scan := func() (stored alert.Finding) {
+		findings, purge := runParallel(h.cfg, nil, deep, "deep", true)
+		StoreLatestScanFindings(st, purge, findings)
+		for _, f := range st.LatestFindings() {
+			if f.FilePath == path {
+				stored = f
+			}
+		}
+		return stored
+	}
+	if f := scan(); !reflect.DeepEqual(f.Site, diskBinding(t, h.p("var/www/c"), uidBob)) {
+		t.Fatalf("first scan bound %+v", f)
+	}
+	h.serve(t, "var/www/c/shop")
+	f := scan()
+	if f.Site == nil || f.Site.Root != h.p("var/www/c/shop") {
+		t.Fatalf("second scan bound %+v", f.Site)
+	}
+	if res := h.operator(f.Site).ApplyFix(t.Context(), "webshell", "", "", path); !res.Success {
+		t.Errorf("fix after the scan: %+v", res)
 	}
 }
 

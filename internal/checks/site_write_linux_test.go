@@ -230,20 +230,24 @@ func TestSiteWriteParentMovedDuringChmodAndTruncate(t *testing.T) {
 // A replacement is already installed by the time the directory is synced.
 // Keep the backup and report what changed if the file is no longer there.
 func TestSiteWriteChecksInstalledFile(t *testing.T) {
-	h := newSiteActionHost(t)
-	parent := h.p("var/www/c/deep")
-	path := h.plant(t, parent, ".htaccess")
-	syncDir := syncCleanParent
-	t.Cleanup(func() { syncCleanParent = syncDir })
-	syncCleanParent = func(dir *safepath.Dir) error {
-		return errors.Join(os.Rename(parent, parent+".old"), syncDir(dir))
-	}
-	res := h.operator(nil).ApplyFix(t.Context(), "htaccess_injection", "", "", path)
-	if res.Success || !strings.Contains(res.Error, "replacement installed") || len(h.quarantined(t)) != 2 {
-		t.Errorf("want an error and retained backup, got %+v", res)
-	}
-	if data, err := os.ReadFile(filepath.Join(parent+".old", ".htaccess")); err != nil || string(data) == siteHtaccessBody {
-		t.Fatalf("want the installed file, got %q, %v", data, err)
+	for _, check := range []string{"htaccess_injection", "htaccess_handler_abuse"} {
+		t.Run(check, func(t *testing.T) {
+			h := newSiteActionHost(t)
+			parent := h.p("var/www/c/deep")
+			path := h.plant(t, parent, ".htaccess")
+			syncDir := syncCleanParent
+			t.Cleanup(func() { syncCleanParent = syncDir })
+			syncCleanParent = func(dir *safepath.Dir) error {
+				return errors.Join(os.Rename(parent, parent+".old"), syncDir(dir))
+			}
+			res := h.operator(nil).ApplyFix(t.Context(), check, "", "", path)
+			if res.Success || !strings.Contains(res.Error, "replacement installed") || len(h.quarantined(t)) != 2 {
+				t.Errorf("want an error and retained backup, got %+v", res)
+			}
+			if data, err := os.ReadFile(filepath.Join(parent+".old", ".htaccess")); err != nil || string(data) == siteHtaccessBody {
+				t.Fatalf("want the installed file, got %q, %v", data, err)
+			}
+		})
 	}
 }
 
