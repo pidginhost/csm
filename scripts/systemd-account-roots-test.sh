@@ -43,7 +43,8 @@ partition_content=/home2/carol/public_html
 mkdir -p /home /home2
 mount -t tmpfs -o mode=0755 tmpfs /home2
 getent passwd carol >/dev/null || useradd --no-create-home --home-dir /home2/carol --uid 1003 --no-user-group --gid 100 carol
-mkdir -p "$partition_content" /var/cpanel/users
+mkdir -p "$partition_content" /var/cpanel/users /usr/local/cpanel
+printf '11.0.0.0\n' > /usr/local/cpanel/version
 chown 1003:100 /home2/carol "$partition_content"
 printf 'USER=carol\n' > /var/cpanel/users/carol
 mkdir -p /etc/csm/conf.d /opt/csm/quarantine /opt/csm/policies /opt/csm/rules /var/lib/csm /var/log/csm
