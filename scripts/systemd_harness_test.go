@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -58,17 +59,20 @@ func TestSystemdHarnessCollectsResultsBeforeImmediateExit(t *testing.T) {
 	body := systemdHarnessSection(t, "cat > \"$artifacts/finish.sh\" <<'FINISH'", "FINISH")
 	body = strings.ReplaceAll(body, "artifacts=/src/.cache/systemd-account-roots", `artifacts="$CSM_TEST_ARTIFACTS"`)
 	body = strings.ReplaceAll(body, "/etc/systemd/system/csm-production-kernel.service", `"$CSM_TEST_KERNEL_UNIT"`)
+	body = strings.ReplaceAll(body, "/src/scripts/systemd-found-sites-test.sh", `"$CSM_TEST_ARTIFACTS/sites.sh"`)
 	for _, tc := range []struct {
 		name, serviceResult, serviceStatus, kernelResult, kernelStatus, want string
-		kernel, passLog                                                      bool
+		kernel, passLog, sitesFail                                           bool
 	}{
-		{"service pass", "success", "0", "success", "0", "0", false, true},
-		{"both pass", "success", "0", "success", "0", "0", true, true},
-		{"service failed", "exit-code", "1", "success", "0", "1", true, true},
-		{"service status failed", "success", "1", "success", "0", "1", true, true},
-		{"missing pass record", "success", "0", "success", "0", "1", true, false},
-		{"kernel failed", "success", "0", "exit-code", "1", "1", true, true},
-		{"kernel status failed", "success", "0", "success", "1", "1", true, true},
+		{"service pass", "success", "0", "success", "0", "0", false, true, false},
+		{"both pass", "success", "0", "success", "0", "0", true, true, false},
+		{"service failed", "exit-code", "1", "success", "0", "1", true, true, false},
+		{"service status failed", "success", "1", "success", "0", "1", true, true, false},
+		{"missing pass record", "success", "0", "success", "0", "1", true, false, false},
+		{"kernel failed", "success", "0", "exit-code", "1", "1", true, true, false},
+		{"kernel status failed", "success", "0", "success", "1", "1", true, true, false},
+		{"found sites failed", "success", "0", "success", "0", "1", false, true, true},
+		{"found sites failed after the kernel tests", "success", "0", "success", "0", "1", true, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -98,6 +102,7 @@ else
   test -s "$CSM_TEST_ARTIFACTS/result"
   test -s "$CSM_TEST_ARTIFACTS/properties"
   test -s "$CSM_TEST_ARTIFACTS/journal.log"
+  test -s "$CSM_TEST_ARTIFACTS/found-sites.log"
   if test -f "$CSM_TEST_KERNEL_UNIT"; then
     test -s "$CSM_TEST_ARTIFACTS/kernel-properties"
     test -s "$CSM_TEST_ARTIFACTS/kernel-journal.log"
@@ -109,6 +114,13 @@ fi
 			if tc.kernel {
 				write("kernel.service", "present", 0o600)
 			}
+			// The found-site scenario restarts csm.service, so the result of
+			// the first service must be on disk before it starts.
+			sites := "test -s \"$CSM_TEST_ARTIFACTS/properties\" || exit 1\nprintf 'mode=%s\\n' \"${1:-}\"\n"
+			if tc.sitesFail {
+				sites += "exit 1\n"
+			}
+			write("sites.sh", sites, 0o600)
 			passLog := ""
 			if tc.passLog {
 				passLog = "--- PASS: TestCustomAccountRootsInSystemdService (1.00s)\n"
@@ -139,6 +151,18 @@ fi
 			}
 			if string(result) != wantResult {
 				t.Errorf("result = %q, want %q", result, wantResult)
+			}
+			// Only the production run may demand the real-time file monitor.
+			mode, err := os.ReadFile(filepath.Join(dir, "found-sites.log"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantMode := "mode=\n"
+			if tc.kernel {
+				wantMode = "mode=production\n"
+			}
+			if string(mode) != wantMode {
+				t.Errorf("found-site scenario started with %q, want %q", mode, wantMode)
 			}
 		})
 	}
@@ -178,5 +202,51 @@ func TestHarnessLeavesResultsOwnedByTheCheckout(t *testing.T) {
 				t.Fatalf("%s leaves its output owned by root", script)
 			}
 		})
+	}
+}
+
+// The scenario installs the grants with the commands an operator copies from
+// the guide. Each block must be found once and be complete, or the test would
+// prove other commands than the documented ones.
+func TestFoundSiteScenarioRunsTheDocumentedBlocks(t *testing.T) {
+	for dropIn, command := range map[string]string{
+		"60-found-sites.conf":   "csm systemd-roots --found-sites > ",
+		"50-account-roots.conf": "csm systemd-roots > ",
+	} {
+		t.Run(dropIn, func(t *testing.T) {
+			cmd := exec.Command("bash", "-c", `set -euo pipefail
+eval "$(sed -n '/^doc_block() {$/,/^}$/p' systemd-found-sites-test.sh)"
+doc_block "$1" ../docs/src/custom-account-roots.md`, "bash", dropIn)
+			block, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("no single documented block installs %s: %v\n%s", dropIn, err, block)
+			}
+			for _, want := range []string{"(\nset -e\n", command, "csm.service.d/" + dropIn + "\n", "systemctl daemon-reload\nsystemctl restart csm.service\ncsm doctor\n)\n"} {
+				if !strings.Contains(string(block), want) {
+					t.Errorf("documented block lacks %q:\n%s", want, block)
+				}
+			}
+			script, err := os.ReadFile("systemd-found-sites-test.sh")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(script), "run_doc_block "+dropIn) {
+				t.Errorf("the scenario never runs the documented block for %s", dropIn)
+			}
+		})
+	}
+}
+
+// Site discovery reads the configuration of a running web server, so both
+// images the harness boots need a real one.
+func TestSystemdHarnessImagesHaveAWebServer(t *testing.T) {
+	for _, name := range []string{"Dockerfile.systemd-test", "Dockerfile.production-test"} {
+		data, err := os.ReadFile(filepath.Join(repoRoot(t), "build", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !regexp.MustCompile(`(?m)^[^#\n]* install .*\bnginx\b`).Match(data) {
+			t.Errorf("%s installs no web server", name)
+		}
 	}
 }

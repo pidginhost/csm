@@ -44,6 +44,7 @@ mkdir -p /home /home2
 mount -t tmpfs -o mode=0755 tmpfs /home2
 getent passwd carol >/dev/null || useradd --no-create-home --home-dir /home2/carol --uid 1003 --no-user-group --gid 100 carol
 mkdir -p "$partition_content" /var/cpanel/users /usr/local/cpanel
+# Without a panel, CSM ignores the account registry.
 printf '11.0.0.0\n' > /usr/local/cpanel/version
 chown 1003:100 /home2/carol "$partition_content"
 printf 'USER=carol\n' > /var/cpanel/users/carol
@@ -136,6 +137,7 @@ else
   printf 'FAIL\n' > "$artifacts/result"
   status=1
 fi
+sites_mode=
 if [[ -f /etc/systemd/system/csm-production-kernel.service ]]; then
   systemctl show csm-production-kernel.service --property=Result,ExecMainStatus > "$artifacts/kernel-properties"
   if [[ "$(systemctl show csm-production-kernel.service --property=Result --value)" != success || "$(systemctl show csm-production-kernel.service --property=ExecMainStatus --value)" != 0 ]]; then
@@ -143,6 +145,13 @@ if [[ -f /etc/systemd/system/csm-production-kernel.service ]]; then
     status=1
   fi
   journalctl -u csm-production-kernel.service --no-pager > "$artifacts/kernel-journal.log"
+  sites_mode=production
+fi
+# This runs last: it replaces csm.service with the real daemon, and the result
+# of the first service is collected above.
+if ! timeout --kill-after=30 900 bash /src/scripts/systemd-found-sites-test.sh "$sites_mode" > "$artifacts/found-sites.log" 2>&1; then
+  printf 'FAIL\n' > "$artifacts/result"
+  status=1
 fi
 journalctl -u csm.service --no-pager > "$artifacts/journal.log"
 # This container is root while the checkout belongs to the CI user. Output left

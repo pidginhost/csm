@@ -71,7 +71,7 @@ Some capabilities differ across those kernels. For example, `pidfd_open` is pres
 
 The job builds `build/Dockerfile.production-test` on the release builder. It uses `scripts/go-linux.sh` to boot systemd inside a disposable container. Systemd then runs two test services. Both the CLI and the service test binary use the shipped tags.
 
-The first service is the packaged service sandbox regression. It verifies remediation and restore under the packaged unit, custom account-root grants, doctor checks, and process-handle signaling. It does not exercise the daemon's complete watcher startup. The cPanel package gate and cloud integration cover that separately.
+The first service is the packaged service sandbox regression. It verifies remediation and restore under the packaged unit, custom account-root grants, doctor checks, and process-handle signaling. It runs a test program in place of the daemon.
 
 The second service executes the shipped tags plus `nftkernel,kernelintegration`. Its inventory selects every test added by those tags across all packages, plus explicitly required attachment tests. New kernel test names need no prefix.
 
@@ -83,6 +83,8 @@ Required checks in the second service include:
 - journal delivery from two actual services, followed by reader cancellation.
 
 The journal test covers both empty and existing history, excludes unrelated services, and rejects replayed records.
+
+After both services, `scripts/systemd-found-sites-test.sh` replaces the first one with the real daemon on a host without a panel, with Nginx serving a few test sites. It checks that nothing in a found site changes before the write grant, and that quarantine, cleaning and restore work after it. It runs the grant commands from [Write grant for a found site](custom-account-roots.md#write-grant-for-a-found-site) as printed there. The job fails if the daemon runs without its real-time file monitor. The cPanel package gate and cloud integration cover startup on real servers.
 
 ### Running the kernel job locally
 

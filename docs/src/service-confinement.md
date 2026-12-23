@@ -237,7 +237,8 @@ Reducing capabilities, or separating privileged operations behind a separately p
 - atomic replacement in a managed directory,
 - ModSecurity overrides,
 - Exim helper apply/remove/rollback, using a fixed command fixture,
-- account quarantine, restore and process signaling.
+- account quarantine, restore and process signaling,
+- the real daemon on a host without a panel: what it may change in found sites before and after their [write grant](custom-account-roots.md#write-grant-for-a-found-site).
 
 The Exim fixture validates the helper transport and filesystem behavior. It does not validate a real cPanel rebuild. The [cPanel release tests](cpanel-release-tests.md) exercise real daemon restarts. They require a licensed image and a live run to establish that platform's acceptance.
 

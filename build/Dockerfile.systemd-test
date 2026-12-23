@@ -2,5 +2,5 @@ ARG GO_VERSION=1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b
 FROM golang:${GO_VERSION}
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends systemd systemd-sysv dbus php-cli libsystemd-dev \
+    && apt-get install -y --no-install-recommends systemd systemd-sysv dbus php-cli libsystemd-dev nginx \
     && rm -rf /var/lib/apt/lists/*

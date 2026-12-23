@@ -5,5 +5,6 @@ FROM ${BUILDER_IMAGE}
 # the builder image already carries php-cli.
 # nftables: the firewall kernel tests shell out to nft, and without it they
 # fail on a missing binary rather than on the behaviour they exist to check.
-RUN dnf -y install systemd dbus nftables \
+# nginx: the found-site scenario needs a running web server to discover.
+RUN dnf -y install systemd dbus nftables nginx \
     && dnf clean all

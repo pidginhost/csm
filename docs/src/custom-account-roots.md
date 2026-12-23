@@ -284,6 +284,8 @@ cat .cache/systemd-account-roots/result
 
 The test runs production detection, quarantine, listing, restore, and doctor inside the packaged sandbox, with a generated grant for a separate test volume. It verifies owner, permissions, timestamps, and rejected sibling and symlink destinations.
 
-This tests service confinement. It does not start the daemon's watchers or replace panel integration coverage.
+It then starts the real daemon with Nginx and a few found sites. It checks that the service changes nothing there before the grant, and that quarantine, cleaning and restore work after it. The log is `found-sites.log`. Where the container has no fanotify, the log says that the real-time steps did not run.
+
+This tests service confinement. It does not replace panel integration coverage.
 
 Logs and generated grants are saved beside the result file. The harness refuses to run outside its disposable Linux container.
