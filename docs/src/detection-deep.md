@@ -25,7 +25,7 @@ Both the packaged service unit and the installer-generated one give CSM a lower 
 | `webshells` | Known webshell patterns (c99, r57, b374k, etc.) |
 | `htaccess` | .htaccess injection (auto_prepend_file, eval, base64 handlers), plus ten hardened per-pattern detectors. See [.htaccess checks](#htaccess-checks). |
 | `file_index` | Indexed file listing to detect new/unauthorized files |
-| `php_content` | Suspicious PHP functions (exec, eval, system, passthru) |
+| `php_content` | Suspicious PHP functions (exec, eval, system, passthru), including names a script hides. See [Hidden function names](#hidden-function-names). |
 | `group_writable_php` | World/group-writable PHP files (privilege escalation) |
 | `js_keylogger_dataflow` | JavaScript keystroke exfiltration found by AST data-flow analysis. See [JavaScript keylogger analysis](#javascript-keylogger-analysis). |
 | `symlink_attacks` | Symlink-based privilege escalation attempts |
@@ -130,6 +130,24 @@ Automatic cleaning runs only when `auto_response.enabled` and `auto_response.cle
 Manual removal of a malicious rewrite also removes its condition chain, so the conditions cannot affect the next rule.
 
 [.htaccess detection rules](#htaccess-detection-rules) lists what each detector reports and what it leaves alone.
+
+### Hidden function names
+
+The PHP content analysis works out which function a script calls through a variable or an expression. It reads names that are:
+
+- joined from pieces, also across several statements or array elements,
+- written with character escapes,
+- built with `chr()`,
+- decoded from decimal character codes, such as three digits per character.
+
+| What the script does | Finding |
+|----------------------|---------|
+| Passes request input to a hidden command, `eval`-type or `assert` call | Critical `obfuscated_php` |
+| Evaluates the output of a decoder whose name is hidden | Critical `obfuscated_php` |
+| Calls a hidden command or `assert` function without visible request input | High `suspicious_php_content` |
+| Passes request input to a function built from character codes that CSM cannot resolve | High `suspicious_php_content` |
+
+A hidden decoder name on its own is not reported, because some plugins split `base64_decode`. Automatic quarantine acts on the Critical finding. The realtime monitor does not run this analysis on every write; scheduled scans do.
 
 ### JavaScript keylogger analysis
 

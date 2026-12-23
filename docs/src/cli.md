@@ -119,7 +119,7 @@ On hosts without a panel, a `site_discovery_gap` finding does not change the exi
 | `csm privileges [--json] [--markdown]` | Print every operation that needs privilege beyond reading CSM's own files, with what it writes and the config key that stops it. See [Privileges](#privileges). |
 | `csm action show <id>` | Print, as JSON, what the admission ledger recorded for one automatic response. Asks the running daemon. See [Action show](#action-show). |
 | `csm actions [--since <when>] [--op <id>] [--limit N] [--json]` | Print what CSM did to this host: quarantines, cleans, process kills and firewall changes, with the digest before and after a file change. Reads the log directly, so it answers after a crash. See [action log](action-log.md). |
-| `csm selftest [--json]` | Scan a bundle of samples with known verdicts and report what the installed rules catch, including the gaps the bundle records. Reads no account data. See [self-test](self-test.md). |
+| `csm selftest [--json]` | Scan a bundle of samples with known verdicts and report what the installed rules and the built-in PHP analysis catch, including the gaps the bundle records. Reads no account data. See [self-test](self-test.md). |
 | `csm doctor` | Sanity check of config, integrity, daemon, watchers and store. Add `--json` for machine-readable output. See [Doctor](#doctor). |
 | `csm validate` | Validate config (`--deep` for connectivity probes) |
 | `csm config show [--no-redact] [--json]` | Display the redacted config even when callback secrets are set only in the service environment. With `--no-redact`, a missing required callback secret stops the command before it prints the config. Use `--json` for JSON output. |

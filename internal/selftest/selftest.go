@@ -25,16 +25,17 @@ type Sample struct {
 	// Malicious is what the sample is, not what the rules do with it.
 	Malicious   bool
 	Description string
-	// RealtimeGap and YaraGap record that the shipped rule set does not fire
-	// on this sample today. They are measurements, not permissions: the gates
+	// RealtimeGap, YaraGap and PHPGap record that one engine does not fire on
+	// this sample today. They are measurements, not permissions: the gates
 	// fail when a gap closes as well as when one opens, so closing one is a
-	// deliberate edit here rather than a silent change in behaviour.
+	// deliberate edit here rather than a silent change in behaviour. No sample
+	// may be a gap in every engine.
 	//
-	// A gap is a gap in the signature engines only. Taint analysis, the
-	// behavioural checks and PHP Shield are separate layers and are not
-	// measured by this bundle.
+	// Taint analysis, the behavioural checks and PHP Shield are separate
+	// layers and are not measured by this bundle.
 	RealtimeGap bool
 	YaraGap     bool
+	PHPGap      bool
 	// Encoded is the sample content, base64-encoded at rest.
 	Encoded string
 }
@@ -67,7 +68,7 @@ type Result struct {
 // fired on the content, or an error if the scan could not complete.
 type ScanFunc func(content []byte, ext string) ([]string, error)
 
-// Engine names the rule set being measured, so a sample's recorded gap is
+// Engine names the detection being measured, so a sample's recorded gap is
 // compared against the engine that has it.
 type Engine string
 
@@ -77,13 +78,20 @@ const (
 	// Yara is the YARA-X rule set used by scheduled and email scanning. It is
 	// present only in builds compiled with the yara tag.
 	Yara Engine = "yara"
+	// PHP is the built-in analysis scheduled scans run on PHP files. It has no
+	// rule files, so the configuration cannot disable any part of it.
+	PHP Engine = "php"
 )
 
 func (s Sample) gap(engine Engine) bool {
-	if engine == Yara {
+	switch engine {
+	case Yara:
 		return s.YaraGap
+	case PHP:
+		return s.PHPGap
+	default:
+		return s.RealtimeGap
 	}
-	return s.RealtimeGap
 }
 
 // Run scans every sample with one engine and reports whether the outcome

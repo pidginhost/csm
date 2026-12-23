@@ -20,10 +20,13 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - PHP Shield keeps loading recognised plugins when settings share a line, and doctor warns when PHP versions disagree about protection.
 - PHP Shield no longer loads a different plugin when a site uses an expression for its filename.
 - PHP Shield no longer loads a plugin that a later site setting overrides.
+- Scheduled scans now detect more PHP shells that hide the function they run, and quarantine them when automatic response allows it.
+- Some crafted PHP files no longer hold up scheduled content scans.
 
 ### Changed
 
 - The setting for automatic permission fixes now appears in the web UI on servers without PHP too.
+- `csm selftest` now also measures the built-in PHP analysis, separately from the rule sets.
 
 ### Fixed
 

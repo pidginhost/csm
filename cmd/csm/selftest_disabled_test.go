@@ -19,13 +19,20 @@ func TestSelfTestMeasuresFullyDisabledRuleset(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(runs) != 2 {
-		t.Fatalf("got %d engines, want both measured or skipped", len(runs))
+	if len(runs) != 3 {
+		t.Fatalf("got %d engines, want all measured or skipped", len(runs))
 	}
-	if runs[0].Engine != selftest.Realtime || runs[1].Engine != selftest.Yara {
-		t.Fatal("expected realtime and YARA engines")
+	if runs[0].Engine != selftest.Realtime || runs[1].Engine != selftest.PHP || runs[2].Engine != selftest.Yara {
+		t.Fatal("expected realtime, PHP and YARA engines")
 	}
 	for _, run := range runs {
+		if run.Engine == selftest.PHP {
+			// Built-in analysis has no rules to disable.
+			if len(run.Results) != len(selftest.Samples()) || run.Summary.Failed() {
+				t.Errorf("disabled rules changed the PHP analysis: %+v", run.Summary)
+			}
+			continue
+		}
 		if run.Engine == selftest.Yara && !yara.Available() {
 			if run.Skipped == "" {
 				t.Fatal("absent YARA engine must be reported as skipped")
@@ -74,10 +81,13 @@ func TestSelfTestMeasuresDisabledRuleCoverage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Disable every rule responsible for this one sample, across both engines.
+	// Disable every rule responsible for this one sample, across both rule engines.
 	const sample = "webshell_request_eval"
 	var disabled []string
 	for _, run := range enabled {
+		if run.Engine == selftest.PHP {
+			continue
+		}
 		for _, result := range run.Results {
 			if result.Name == sample {
 				if !result.Detected || len(result.Rules) == 0 {
@@ -95,7 +105,7 @@ func TestSelfTestMeasuresDisabledRuleCoverage(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, run := range runs {
-		if run.Skipped != "" {
+		if run.Skipped != "" || run.Engine == selftest.PHP {
 			continue
 		}
 		if run.RuleCount >= enabled[i].RuleCount || !run.Summary.Failed() || run.Summary.Missed == 0 {

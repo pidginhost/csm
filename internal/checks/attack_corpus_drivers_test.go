@@ -583,8 +583,9 @@ func TestAttackCorpusTierPinsPHPContentCadence(t *testing.T) {
 		"expect": {
 			"realtime": {"gap": "not driven by this test"},
 			"tier": {
-				"findings": [{"check": "suspicious_php_content", "file": %[1]q, "min_severity": "high"}],
-				"incident_gap": "one high suspicious_php_content finding stays below the open threshold"
+				"findings": [{"check": "obfuscated_php", "file": %[1]q, "min_severity": "critical"}],
+				"remediation": {%[1]q: "quarantined"},
+				"incident": {"kind": "web_account_compromise", "min_severity": "critical"}
 			},
 			"fullscan": {"gap": "not driven by this test"}
 		}}`, loader))

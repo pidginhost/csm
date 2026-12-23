@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 
+	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/selftest"
 	"github.com/pidginhost/csm/internal/signatures"
 	"github.com/pidginhost/csm/internal/yara"
@@ -14,7 +15,7 @@ import (
 // packagedRulesDir is where the package installs the shipped rule files.
 const packagedRulesDir = "/opt/csm/rules"
 
-// engineRun is one rule set's results.
+// engineRun is one engine's results.
 type engineRun struct {
 	Engine    selftest.Engine   `json:"engine"`
 	RuleCount int               `json:"rule_count"`
@@ -24,7 +25,7 @@ type engineRun struct {
 }
 
 // runSelfTest scans a bundle of samples with known verdicts and reports what
-// the installed rules catch. It reads no account data and writes nothing, so
+// the installed detection catches. It reads no account data and writes nothing, so
 // it is safe on a production host, and it answers the question an evaluator
 // actually has: what does this detect, and what does it miss.
 func runSelfTest() {
@@ -64,7 +65,7 @@ func runSelfTest() {
 	}
 }
 
-// selfTestRuns measures every rule set this build has. A build without YARA-X
+// selfTestRuns measures every engine this build has. A build without YARA-X
 // explicitly reports YARA-X as skipped so partial coverage stays visible.
 func selfTestRuns(rulesDir string, disabled ...string) ([]engineRun, error) {
 	scanner := signatures.NewScanner(rulesDir, disabled...)
@@ -82,11 +83,18 @@ func selfTestRuns(rulesDir string, disabled ...string) ([]engineRun, error) {
 		}
 		return names, nil
 	})
+	phpResults := selftest.Run(selftest.PHP, func(content []byte, _ string) ([]string, error) {
+		return checks.PHPContentIndicators(content), nil
+	})
 	runs := []engineRun{{
 		Engine:    selftest.Realtime,
 		RuleCount: scanner.RuleCount(),
 		Summary:   selftest.Summarize(results),
 		Results:   results,
+	}, {
+		Engine:  selftest.PHP,
+		Summary: selftest.Summarize(phpResults),
+		Results: phpResults,
 	}}
 
 	if !yara.Available() {
@@ -135,7 +143,11 @@ func writeSelfTest(w io.Writer, rulesDir string, runs []engineRun, asJSON bool) 
 			}
 			continue
 		}
-		if _, err := fmt.Fprintf(w, "%s rules (%d loaded from %s)\n", run.Engine, run.RuleCount, rulesDir); err != nil {
+		header := fmt.Sprintf("%s rules (%d loaded from %s)", run.Engine, run.RuleCount, rulesDir)
+		if run.Engine == selftest.PHP {
+			header = "php analysis (built in, uses no rules)"
+		}
+		if _, err := fmt.Fprintln(w, header); err != nil {
 			return err
 		}
 		for _, r := range run.Results {

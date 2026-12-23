@@ -94,6 +94,8 @@ func TestReverifyWithholdsDemotionFromHighEntropyReplacement(t *testing.T) {
 func TestReverifyWithholdsDemotionFromLowEntropyLivePHP(t *testing.T) {
 	for name, body := range map[string]string{
 		"direct shell using environment input": "<?php system(getenv('HTTP_X_COMMAND'));\n",
+		"computed callback":                    "<?php call_user_func(strrev('metsys'), getenv('HTTP_X_COMMAND'));\n",
+		"callback API with computed target":    "<?php array_map(strrev('metsys'), [getenv('HTTP_X_COMMAND')]);\n",
 		"fragmented callback":                  "<?php call_user_func('sy'.'stem', getenv('HTTP_X_COMMAND'));\n",
 		"expression function call":             "<?php ${'sy'.'stem'}(getenv('HTTP_X_COMMAND'));\n",
 		"callback API with fragmented target":  "<?php array_map('sy'.'stem', [getenv('HTTP_X_COMMAND')]);\n",
@@ -123,8 +125,14 @@ func TestReverifyWithholdsDemotionFromLowEntropyLivePHP(t *testing.T) {
 			if res.Resolved || res.Demote {
 				t.Fatalf("live replacement must stay at its prior severity: %+v", res)
 			}
-			if !strings.Contains(res.Detail, "active PHP or web content") {
-				t.Fatalf("detail should identify the active replacement, got %q", res.Detail)
+			// The content analysis reads names joined from literals itself, so
+			// those are withheld as a live detection.
+			want := "active PHP or web content"
+			if name == "fragmented callback" || name == "callback API with fragmented target" {
+				want = "still flagged by current detection logic: " + indicatorHiddenName
+			}
+			if !strings.Contains(res.Detail, want) {
+				t.Fatalf("detail should contain %q, got %q", want, res.Detail)
 			}
 		})
 	}

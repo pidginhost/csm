@@ -261,7 +261,7 @@ func hasCallbackExecName(code string) bool {
 			i = nameEnd - 1
 			continue
 		}
-		callbackName, _, ok := readPHPFunctionString(code, firstArg)
+		callbackName, ok := readPHPFunctionString(code, firstArg)
 		if !ok {
 			i = nameEnd - 1
 			continue
@@ -2493,6 +2493,12 @@ func phpWindowDigest(f io.ReaderAt, size int64, head, tail []byte) string {
 	return fmt.Sprintf("%x", h.Sum(nil))
 }
 
+// PHPContentIndicators returns what the scheduled PHP analysis finds in a
+// complete file held in memory.
+func PHPContentIndicators(content []byte) []string {
+	return analyzePHPContentReaderAt("", bytes.NewReader(content), int64(len(content))).indicators
+}
+
 func analyzePHPContentReaderAt(path string, f io.ReaderAt, size int64) phpAnalysisResult {
 	head, tail, tailOffset, readOK := readPHPContentWindows(f, size)
 	return analyzePHPWindows(path, head, tail, tailOffset, readOK)
@@ -2782,21 +2788,19 @@ func analyzePHPCode(path, content string, readOK bool) phpAnalysisResult {
 	// function-name obfuscation always pairs concat with hex escapes
 	// and is still caught by the combined branch above.
 
-	// --- Critical: variable-function indirection that resolves to a
-	// decoder. Attackers slip past the literal "eval(base64_decode("
-	// detector by binding the dangerous name to a variable on one line
-	// and calling it on another:
+	// --- Critical: function names resolved through variables ---
+	// Attackers slip past the literal "eval(base64_decode(" detector by
+	// binding the dangerous name to a variable on one line and calling it on
+	// another:
 	//     $d = "base64_decode";
 	//     $r = "eval";
 	//     $r($d("AAAA"));
-	// The heuristic looks for an assignment $var = "decoder_or_exec"
-	// followed by a $var( invocation in the same file. Hits must
-	// reference at least one decoder OR one shell-exec primitive,
-	// since plain variable function calls show up in legitimate
-	// metaprogramming.
-	if detectVarFuncDangerousAssignment(content) {
-		indicators = append(indicators, "variable function name resolves to decoder or exec primitive")
-	}
+	// Hits must form an execution sink, since plain variable function calls
+	// show up in legitimate metaprogramming. A name that was also put together
+	// from pieces or character codes is a second, independent indicator:
+	// ordinary code has no reason to hide the function it runs request input
+	// through.
+	indicators = append(indicators, phpIndirectCallIndicators(content)...)
 
 	// --- High: Variable function calls with obfuscated names ---
 	// call_user_func + decoder alone is too broad - Elementor, WooCommerce, and
