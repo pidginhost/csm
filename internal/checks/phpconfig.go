@@ -913,9 +913,9 @@ func parsePHPIniDirectiveSets(content string) []map[string]string {
 	sets := []map[string]string{{}}
 	sections := make(map[string]int)
 	current := 0
-	for raw := range phpshield.INILines([]byte(content)) {
-		line := strings.TrimSpace(string(raw))
-		line = strings.TrimPrefix(line, "\ufeff")
+	content = strings.TrimPrefix(content, "\ufeff")
+	for raw := range phpshield.INIStatements([]byte(content)) {
+		line := strings.Trim(string(raw), " \t\r\n")
 		if line == "" || strings.HasPrefix(line, ";") || strings.HasPrefix(line, "#") {
 			continue
 		}
@@ -952,7 +952,7 @@ func parsePHPIniDirectiveSets(content string) []map[string]string {
 		if len(parts) != 2 {
 			continue
 		}
-		key := strings.ToLower(strings.TrimSpace(parts[0]))
+		key := strings.ToLower(strings.Trim(parts[0], " \t"))
 		switch key {
 		case "disable_functions", "allow_url_include", "open_basedir":
 			sets[current][key] = parts[1]

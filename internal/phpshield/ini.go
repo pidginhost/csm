@@ -68,6 +68,9 @@ func iniDirLoadsShield(dir, script string) bool {
 			return false
 		}
 		for _, setting := range settings {
+			if !setting.ExactKey {
+				continue
+			}
 			if setting.Scoped {
 				if setting.Value != script {
 					return false
@@ -144,6 +147,58 @@ func INILines(data []byte) iter.Seq[[]byte] {
 	}
 }
 
+// INIStatements keeps each assignment together, including line endings
+// inside quoted fragments. Comments still end at the first physical break.
+func INIStatements(data []byte) iter.Seq[[]byte] {
+	return func(yield func([]byte) bool) {
+		for start := 0; start < len(data); {
+			end := iniLineEnd(data, start)
+			line := data[start:end]
+			if start == 0 {
+				line = bytes.TrimPrefix(line, []byte("\ufeff"))
+			}
+			line = bytes.TrimLeft(line, " \t")
+			if len(line) > 0 && line[0] != '#' && line[0] != '[' {
+				if i := bytes.IndexAny(line, ";="); i >= 0 && line[i] == '=' {
+					value := end - len(line) + i + 1
+					end = iniLineEnd(data, iniValueEnd(data, value))
+				}
+			}
+			if !yield(data[start:end]) {
+				return
+			}
+			start = end
+		}
+	}
+}
+
+// A quote can start anywhere in the value, including after another quote.
+func iniValueEnd(data []byte, start int) int {
+	for i := start; i < len(data); i++ {
+		switch data[i] {
+		case ';', '\r', '\n':
+			return i
+		case '\'', '"':
+			i = iniQuoteEnd(data, i)
+		}
+	}
+	return len(data)
+}
+
+func iniQuoteEnd(data []byte, start int) int {
+	quote := data[start]
+	for i := start + 1; i < len(data); i++ {
+		if data[i] == quote {
+			return i
+		}
+		// In single quotes even a trailing backslash is literal.
+		if quote == '"' && data[i] == '\\' {
+			i++
+		}
+	}
+	return len(data)
+}
+
 // PrependSettings reads literal prepend assignments outside comments and
 // quoted values belonging to other directives. Expressions stay literal and
 // cannot establish the identity of a plugin.
@@ -151,50 +206,40 @@ func PrependSettings(data []byte) []INISetting {
 	var out []INISetting
 	scoped := false
 	var section string
-	for start, end := 0, 0; start < len(data); start = end {
-		end = iniLineEnd(data, start)
-		line := bytes.TrimSpace(data[start:end])
+	end := 0
+	for raw := range INIStatements(data) {
+		start := end
+		end += len(raw)
+		if start == 0 {
+			raw = bytes.TrimPrefix(raw, []byte("\ufeff"))
+		}
+		line := bytes.Trim(raw, " \t\r\n")
 		if len(line) == 0 || line[0] == ';' || line[0] == '#' {
 			continue
 		}
 		if line[0] == '[' {
+			if close := bytes.IndexByte(line, ']'); close >= 0 {
+				line = line[:close+1]
+			}
 			section = string(line)
 			upper := strings.ToUpper(section)
 			scoped = strings.HasPrefix(upper, "[PATH=") || strings.HasPrefix(upper, "[HOST=")
 			continue
 		}
-		key, raw, ok := bytes.Cut(data[start:end], []byte("="))
-		if !ok {
+		key, value, ok := bytes.Cut(line, []byte("="))
+		key = bytes.Trim(key, " \t")
+		if !ok || !bytes.EqualFold(key, []byte("auto_prepend_file")) {
 			continue
 		}
-		raw = bytes.TrimLeft(raw, " \t")
-		value, _, _ := bytes.Cut(raw, []byte(";"))
-		value = bytes.TrimSpace(value)
-		if len(raw) > 0 && (raw[0] == '"' || raw[0] == '\'') {
-			begin := end - len(raw)
-			close := begin + 1
-			for close < len(data) && data[close] != raw[0] {
-				if data[close] == '\\' && close+1 < len(data) && (data[close+1] == raw[0] || data[close+1] == '\\') {
-					close++
-				}
-				close++
-			}
-			end = iniLineEnd(data, close)
-			value = bytes.TrimSpace(data[begin:end])
-			if close < len(data) {
-				tail := bytes.TrimSpace(data[close+1 : end])
-				if len(tail) == 0 || tail[0] == ';' {
-					value = data[begin+1 : close]
-				}
-			}
+		// Other whitespace can be part of the actual filename.
+		value = bytes.Trim(value[:iniValueEnd(value, 0)], " \t")
+		if len(value) >= 2 && (value[0] == '"' || value[0] == '\'') && iniQuoteEnd(value, 0) == len(value)-1 {
+			value = value[1 : len(value)-1]
 		}
-		key = bytes.TrimSpace(key)
-		if bytes.EqualFold(key, []byte("auto_prepend_file")) {
-			out = append(out, INISetting{
-				Start: start, End: end, Value: string(value), Scoped: scoped,
-				ExactKey: string(key) == "auto_prepend_file", section: section,
-			})
-		}
+		out = append(out, INISetting{
+			Start: start, End: end, Value: string(value), Scoped: scoped,
+			ExactKey: string(key) == "auto_prepend_file", section: section,
+		})
 	}
 	return out
 }

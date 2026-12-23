@@ -24,3 +24,19 @@ func FuzzShieldFPMUnit(f *testing.F) {
 		}
 	})
 }
+
+func FuzzINIQuotedFragments(f *testing.F) {
+	f.Add("first\rauto_prepend_file=/other.php\r\nlast")
+	f.Add("\"; \\\n[PATH=/other]\r")
+	f.Add("")
+	escape := strings.NewReplacer("\\", "\\\\", "\"", "\\\"")
+	f.Fuzz(func(t *testing.T, text string) {
+		prefix := "error_log=prefix\"" + escape.Replace(text) + "\" ; comment\r"
+		body := prefix + "auto_prepend_file=/s.php\r\n"
+		settings := PrependSettings([]byte(body))
+		if len(settings) != 1 || settings[0].Start != len(prefix) || settings[0].End != len(body) ||
+			settings[0].Scoped || settings[0].Value != "/s.php" {
+			t.Fatalf("quoted text changed prepend settings: %+v", settings)
+		}
+	})
+}

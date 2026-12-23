@@ -49,3 +49,22 @@ func TestIniDirsWithoutShield(t *testing.T) {
 		t.Fatalf("dirs without the Shield = %v, want %v", got, want)
 	}
 }
+
+func TestIniCoverageRequiresExactKey(t *testing.T) {
+	dir := t.TempDir()
+	body := "auto_prepend_file=none\rAUTO_PREPEND_FILE=/s.php\r"
+	if err := os.WriteFile(filepath.Join(dir, IniName), []byte(body), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, got := IniCoverage([]string{dir}, "/s.php"); !slices.Equal(got, []string{dir}) {
+		t.Fatalf("case variant counted as coverage: missing %v", got)
+	}
+}
+
+func TestPinnedDirsWithCommentsAndMultilineValues(t *testing.T) {
+	body := "[PATH=/home] ; sites\rauto_prepend_file=/s.php\r" +
+		"error_log=prefix\"text\r[PATH=/other]\rauto_prepend_file=/s.php\rend\"\r"
+	if got := PinnedDirs([]byte(body), "/s.php"); !slices.Equal(got, []string{"/home"}) {
+		t.Fatalf("installed pins = %v, want /home only", got)
+	}
+}

@@ -572,3 +572,93 @@ func TestPHPIniSettingsAfterCarriageReturn(t *testing.T) {
 		t.Errorf("missed a live setting: %v", sets)
 	}
 }
+
+func TestShieldINIMixedLineNumbers(t *testing.T) {
+	const body = "\ufeffauto_prepend_file=none\r; comment\r\nerror_log='a\\'\rauto_prepend_file=none\n" +
+		"auto_prepend_file=prefix\"first\rsecond\"\r\nauto_prepend_file=none"
+	found := FindShieldOverrides(".user.ini", []byte(body))
+	var lines []int
+	for _, o := range found {
+		lines = append(lines, o.Line)
+	}
+	if !slices.Equal(lines, []int{1, 4, 5, 7}) {
+		t.Fatalf("lines = %v, want 1, 4, 5, 7", lines)
+	}
+	want := shieldOffMarkerINI + "\ufeffauto_prepend_file=none\r; comment\r\nerror_log='a\\'\r" +
+		shieldOffMarkerINI + "auto_prepend_file=none\n" +
+		shieldBlockedMarkerINI + "auto_prepend_file=prefix\"first\r" + shieldBlockedMarkerINI + "second\"\r\n" +
+		shieldOffMarkerINI + "auto_prepend_file=none"
+	if got := markShieldOverrides(".user.ini", []byte(body), found); string(got) != want {
+		t.Fatalf("marked = %q, want %q", got, want)
+	}
+}
+
+func TestShieldSyncIgnoresQuotedPluginText(t *testing.T) {
+	cfg, ini, list, _ := shieldResponseFixture(t, "")
+	plugin, err := os.ReadFile(ini)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report, err := PrepareShieldPin(context.Background(), cfg); err != nil || len(report.Kept) != 1 {
+		t.Fatalf("prepare = %+v, %v", report, err)
+	}
+	if err := recordShieldOverrideFile(cfg.StatePath, ini); err != nil {
+		t.Fatal(err)
+	}
+	for _, prefix := range []string{"prefix", "\"first\""} {
+		for _, marker := range []string{"", shieldOffMarkerINI, shieldBlockedMarkerINI} {
+			body := "error_prepend_string=" + prefix + "\"text\r" + marker + string(plugin) + "end\"\r"
+			if err := os.WriteFile(ini, []byte(body), 0644); err != nil {
+				t.Fatal(err)
+			}
+			if err := SyncPreludeList(cfg.StatePath); err != nil {
+				t.Fatal(err)
+			}
+			if got := phpshield.ReadPreludeList(list, os.Geteuid()); len(got) != 0 {
+				t.Errorf("quoted text registered a plugin: %+v", got)
+			}
+			if found := FindShieldOverrides(ini, []byte(body)); len(found) != 0 {
+				t.Errorf("quoted text treated as an override: %+v", found)
+			}
+			if n, err := RestoreShieldOverrides(ini); err != nil || n != 0 {
+				t.Errorf("restored a marker inside a string: %d, %v", n, err)
+			}
+			if got, err := os.ReadFile(ini); err != nil || string(got) != body {
+				t.Fatalf("changed quoted text: %q, %v", got, err)
+			}
+		}
+	}
+}
+
+func TestPHPIniSettingsIgnoreQuotedLines(t *testing.T) {
+	for _, value := range []string{
+		"\"text\rallow_url_include=0\rend\"",
+		"prefix'text\rallow_url_include=0\rend'",
+		"\"a\"\"b\rallow_url_include=0\rend\"",
+	} {
+		body := "allow_url_include=1\rerror_log=" + value + " ; \"\rdisplay_errors=0\r"
+		if got := parsePHPIniDirectiveSets(body)[0]["allow_url_include"]; got != "1" {
+			t.Errorf("%q: quoted text replaced the active value with %q", body, got)
+		}
+	}
+}
+
+func TestShieldINIOnlyTrimsPHPWhitespace(t *testing.T) {
+	site, plugin := shieldOverrideSite(t)
+	parser := newShieldParser(filepath.Join(site, ".user.ini"))
+	for _, setting := range []string{
+		"\u00a0auto_prepend_file=" + plugin,
+		"auto_prepend_file=\u00a0" + plugin,
+		"auto_prepend_file=" + plugin + "\u00a0",
+	} {
+		if got := parser.prelude([]byte("; note\r"+setting), ""); len(got) != 0 {
+			t.Errorf("registered a different key or filename: %q", setting)
+		}
+	}
+	for _, prefix := range []string{"\ufeff", "\u00a0"} {
+		body := "\ufeffallow_url_include=1\r" + prefix + "allow_url_include=0"
+		if got := parsePHPIniDirectiveSets(body)[0]["allow_url_include"]; got != "1" {
+			t.Errorf("a different key replaced the real setting: %q", body)
+		}
+	}
+}

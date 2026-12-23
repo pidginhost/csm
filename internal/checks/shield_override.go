@@ -86,7 +86,9 @@ func (p shieldParser) settings(content []byte) []ShieldOverride {
 	var out []ShieldOverride
 	pos, line := 0, 1
 	add := func(o ShieldOverride, start, end int) {
-		line += bytes.Count(content[pos:start], []byte("\n"))
+		for range shieldConfigLines(p.path, content[pos:start]) {
+			line++
+		}
 		pos = start
 		o.Line, o.start, o.end = line, start, end
 		o.Text = strings.TrimSpace(string(content[start:end]))
@@ -282,7 +284,7 @@ func (p shieldParser) originalSettings(content []byte) []ShieldOverride {
 	}
 	var original bytes.Buffer
 	markers := make(map[int]string)
-	for line := range shieldConfigLines(p.path, content) {
+	for line := range shieldMarkerLines(p.path, content) {
 		for _, marker := range []string{off, blocked} {
 			if bytes.HasPrefix(line, []byte(marker)) {
 				markers[original.Len()] = marker
@@ -439,7 +441,7 @@ func RestoreShieldOverrides(path string) (int, error) {
 	marker := []byte(shieldOffMarker(path))
 	var count int
 	rw, result := SiteTarget{}.rewriteAccountConfigFile(path, nil, func(_ string, original []byte) ([]byte, string, error) {
-		lines := slices.Collect(shieldConfigLines(path, original))
+		lines := slices.Collect(shieldMarkerLines(path, original))
 		count = 0
 		for i, line := range lines {
 			if bytes.HasPrefix(line, marker) {
@@ -462,6 +464,15 @@ func RestoreShieldOverrides(path string) (int, error) {
 		return 0, nil
 	}
 	return count, nil
+}
+
+// Inside a live quoted value a marker is ordinary text. A commented
+// setting, in contrast, has a separate comment on each physical line.
+func shieldMarkerLines(path string, content []byte) iter.Seq[[]byte] {
+	if filepath.Base(path) == ".user.ini" {
+		return phpshield.INIStatements(content)
+	}
+	return bytes.Lines(content)
 }
 
 // shieldConfigLines splits a file the way its reader does. A marker missing
