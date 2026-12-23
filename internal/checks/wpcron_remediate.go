@@ -90,10 +90,14 @@ func (s SiteTarget) FixDisableWPCron(path string, allowedRoots []string, opts WP
 
 // WPCronFixByHand reports whether the fix of a WP-Cron finding at path is not
 // offered. On a host without a panel a finding outside the fix roots is in a
-// found site.
-func WPCronFixByHand(path string, allowedRoots []string) bool {
+// found site. Only such a host needs the roots, which take time to resolve.
+func WPCronFixByHand(path string, roots func() []string) bool {
+	if platform.Detect().Panel != platform.PanelNone {
+		return false
+	}
+	allowedRoots := roots()
 	_, err := sanitizeFixPath(path, allowedRoots)
-	return platform.Detect().Panel == platform.PanelNone && outsideEveryRoot(path, allowedRoots, err)
+	return outsideEveryRoot(path, allowedRoots, err)
 }
 
 // FixDisableWPCronInRoots is FixDisableWPCron with caller-supplied roots so the

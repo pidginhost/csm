@@ -467,7 +467,7 @@ func (s *Server) apiPerformance(w http.ResponseWriter, r *http.Request) {
 			Key:       key,
 			FirstSeen: firstSeen.UTC(),
 			LastSeen:  lastSeen.UTC(),
-			ManualFix: f.Check == "perf_wp_cron" && checks.WPCronFixByHand(wpCronFindingPath(f), wpCronRoots()),
+			ManualFix: f.Check == "perf_wp_cron" && checks.WPCronFixByHand(wpCronFindingPath(f), wpCronRoots),
 		})
 	}
 

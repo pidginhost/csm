@@ -140,6 +140,7 @@ func TestErrorLogReplacedDuringTheFixIsNoSuccess(t *testing.T) {
 // CSM cannot check all the code the cron job would run as the site owner, so
 // an operator's request changes nothing in a found site.
 func TestWPCronFixIsRefusedInFoundSites(t *testing.T) {
+	roots := func() []string { return fixPerfAllowedRoots }
 	h := newSiteActionHost(t)
 	withPerfFixRoots(t, h.p("var/www/a"))
 	covered := h.wordpress(t, "var/www/a", "alice_wp", "")
@@ -186,7 +187,7 @@ func TestWPCronFixIsRefusedInFoundSites(t *testing.T) {
 			if after, err := os.ReadFile(path); err != nil || string(after) != string(before) || commands != 0 {
 				t.Errorf("%d commands ran, wp-config.php %q, %v", commands, after, err)
 			}
-			if !WPCronFixByHand(path, fixPerfAllowedRoots) {
+			if !WPCronFixByHand(path, roots) {
 				t.Error("the fix is still offered")
 			}
 		})
@@ -195,7 +196,7 @@ func TestWPCronFixIsRefusedInFoundSites(t *testing.T) {
 	// Below today's fix roots nothing changes, and no site is asked for.
 	rec := &crontabRecorder{}
 	withMockCmd(t, rec.mock())
-	if WPCronFixByHand(covered, fixPerfAllowedRoots) {
+	if WPCronFixByHand(covered, roots) {
 		t.Error("the fix is not offered below a fix root")
 	}
 	h.noDiscovery(t, func() {
@@ -204,7 +205,11 @@ func TestWPCronFixIsRefusedInFoundSites(t *testing.T) {
 		}
 	})
 	withInventoryPanel(t, platform.PanelCPanel)
-	if WPCronFixByHand(h.p("var/www/c/wp-config.php"), fixPerfAllowedRoots) {
+	resolved := false
+	if WPCronFixByHand(h.p("var/www/c/wp-config.php"), func() []string { resolved = true; return fixPerfAllowedRoots }) {
 		t.Error("a panel host stopped offering the fix")
+	}
+	if resolved {
+		t.Error("a panel host resolved every document root for the offer")
 	}
 }
