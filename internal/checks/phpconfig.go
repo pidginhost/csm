@@ -922,9 +922,13 @@ func parsePHPIniDirectiveSets(content string) []map[string]string {
 }
 
 func readPHPIniDirectiveSets(content string, old bool) []map[string]string {
+	type scope struct {
+		parent  int
+		heading string
+	}
 	sets := []map[string]string{{}}
-	sections := map[string]int{"": 0}
-	current, section := 0, ""
+	sections := make(map[scope]int)
+	current, section := 0, 0
 	content = strings.TrimPrefix(content, "\ufeff")
 	for raw := range phpshield.INIStatements([]byte(content), old) {
 		line := strings.Trim(string(raw), " \t\r\n")
@@ -935,17 +939,26 @@ func readPHPIniDirectiveSets(content string, old bool) []map[string]string {
 			// PHP keeps a conditional section open below an ordinary heading.
 			// Report those settings on their own, so that they hide neither
 			// the section's earlier values nor the global ones.
-			section = phpshield.INISection([]byte(line), section)
-			scope := section
-			if section != "" {
-				scope += "\n" + line
+			conditional := phpshield.INISection([]byte(line), "") != ""
+			if !conditional && section == 0 {
+				continue
 			}
-			if index, exists := sections[scope]; exists {
-				current = index
-			} else {
+			// A numeric parent avoids copying and hashing a potentially
+			// long section name for every ordinary heading below it.
+			key := scope{parent: section, heading: line}
+			if conditional {
+				key.parent = 0
+			}
+			// A heading PHP evaluates can be ordinary in different sections
+			// or select different sections each time it appears.
+			current = sections[key]
+			if current == 0 || conditional && strings.ContainsAny(line, `"'$\`) {
 				current = len(sets)
-				sections[scope] = current
+				sections[key] = current
 				sets = append(sets, make(map[string]string))
+			}
+			if conditional {
+				section = current
 			}
 			continue
 		}

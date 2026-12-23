@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -299,19 +300,66 @@ func TestShieldPluginDoesNotProtectItsLine(t *testing.T) {
 	}
 }
 
+// A later plugin must not be registered if PHP stops before reaching it.
+func TestShieldPluginAfterINISyntaxError(t *testing.T) {
+	site, plugin := shieldOverrideSite(t)
+	ini := filepath.Join(site, ".user.ini")
+	p := newShieldParser(ini)
+	for _, invalid := range []string{"'[y]", "'a(\x00"} {
+		body := []byte("auto_prepend_file=none\x00" + invalid + " auto_prepend_file=" + plugin + "\n")
+		if got := p.prelude(body, ""); len(got) != 0 {
+			t.Errorf("%q: registered unreachable plugin: %+v", invalid, got)
+		}
+		marked, clean := p.switchOff(body, shieldOverridesToSwitchOff(ini, p.overrides(body), true), true)
+		if !clean || string(marked) != shieldOffMarkerINI+string(body) {
+			t.Fatalf("%q: shared line was not switched off: %q", invalid, marked)
+		}
+		if got := switchedOffPrelude(ini, marked); len(got) != 0 {
+			t.Errorf("%q: marked line enabled unreachable plugin: %+v", invalid, got)
+		}
+	}
+}
+
 // Only the literal name counts, and an ordinary heading does not end a
 // conditional section.
 func TestPHPConfigReadsNamesAndSectionsLikePHP(t *testing.T) {
 	for body, want := range map[string]int{
-		"allow_url_include=1\nALLOW_URL_INCLUDE=0\n":                      1,
-		"open_basedir=/\nOPEN_BASEDIR=/home/alice\n":                      1,
-		"disable_functions=\nDisable_Functions=exec,system,passthru\n":    1,
-		"allow_url_include=1\n[PATH=/x]\n[PHP]\nallow_url_include=0\n":    1,
-		"[PATH=/x]\nallow_url_include=1\n[PATH=/x ]\nallow_url_include=0": 1,
-		"ALLOW_URL_INCLUDE=1\nOPEN_BASEDIR=/\nDISABLE_FUNCTIONS=\n":       0,
+		"allow_url_include=1\nALLOW_URL_INCLUDE=0\n":                               1,
+		"open_basedir=/\nOPEN_BASEDIR=/home/alice\n":                               1,
+		"disable_functions=\nDisable_Functions=exec,system,passthru\n":             1,
+		"allow_url_include=1\n[PATH=/x]\n[PHP]\nallow_url_include=0\n":             1,
+		"[PATH=/x]\nallow_url_include=1\n[PATH=/x ]\nallow_url_include=0":          1,
+		"[\"\" PATH=/x]\nallow_url_include=1\n[\"\" PATH=/x]\nallow_url_include=0": 1,
+		"ALLOW_URL_INCLUDE=1\nOPEN_BASEDIR=/\nDISABLE_FUNCTIONS=\n":                0,
 	} {
 		if got := PHPConfigSecurityBypasses(body); len(got) != want {
 			t.Errorf("%q: got %v, want %d", body, got, want)
 		}
+	}
+}
+
+func TestPHPConfigKeepsOrdinaryHeadingsInTheirSection(t *testing.T) {
+	for _, heading := range []string{"[PHP]", `["PHP"]`, "['PHP']", "[${CSM_UNSET_TEST}PHP]"} {
+		for _, first := range []string{"", "[PATH=/one]\n"} {
+			body := first + heading + "\nallow_url_include=1\n[HOST=two.example]\n" + heading + "\nallow_url_include=0\n"
+			if got := PHPConfigSecurityBypasses(body); len(got) != 1 || !strings.Contains(got[0], "allow_url_include") {
+				t.Errorf("%q: earlier setting lost: %v", body, got)
+			}
+		}
+	}
+}
+
+func TestPHPConfigLongSectionIsNotCopiedForEachHeading(t *testing.T) {
+	body := "[PATH=/" + strings.Repeat("a", 64<<10) + "]\n" + strings.Repeat("[PHP]\n", 512) + "allow_url_include=1\n"
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	got := PHPConfigSecurityBypasses(body)
+	runtime.ReadMemStats(&after)
+	if len(got) != 1 {
+		t.Fatalf("lost setting after ordinary headings: %v", got)
+	}
+	// Allow both readers and runtime overhead, but not a copy per heading.
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 128*uint64(len(body)) {
+		t.Fatalf("allocated %d bytes for %d bytes of INI", allocated, len(body))
 	}
 }

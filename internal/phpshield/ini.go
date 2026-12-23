@@ -121,7 +121,7 @@ type INISetting struct {
 	Start, End int
 	Value      string
 	Scoped     bool
-	ExactKey   bool // PHP applies only the literal name. Detection also reports case variants.
+	ExactKey   bool // A literal name reached before any malformed key.
 	Expression bool // The setting wins over earlier ones, but its text is not a literal path.
 	OldOnly    bool // Only PHP versions before 8 read this setting.
 	section    string
@@ -161,12 +161,12 @@ func INIBlocks(data []byte) iter.Seq[[]byte] {
 	return func(yield func([]byte) bool) {
 		current, old := iniScanner{data: data}, iniScanner{data: data, old: true}
 		for start, i, j := 0, 0, 0; i < len(data); {
-			i = current.statement(i)
+			i, _ = current.statement(i)
 			if i != len(data) && !current.lineBreak(i-1) {
 				continue
 			}
 			for j < i {
-				j = old.statement(j)
+				j, _ = old.statement(j)
 			}
 			if i == j {
 				if !yield(data[start:i]) {
@@ -224,12 +224,31 @@ func PrependSettings(data []byte) []INISetting {
 
 // INISection returns the conditional section in effect after heading, or "" for
 // PHP's global settings. An ordinary heading does not end a section. A name
-// that starts with PATH or HOST opens one, and so may a name with quotes or
-// variables, which PHP evaluates first.
+// that starts with PATH or HOST opens one. PHP joins quoted fragments before
+// comparing the prefix. Treat an unresolved prefix as possibly conditional.
 func INISection(heading []byte, current string) string {
 	name := heading[1:]
-	if bytes.ContainsAny(name, `"'$`) || len(name) >= 4 &&
-		(bytes.EqualFold(name[:4], []byte("PATH")) || bytes.EqualFold(name[:4], []byte("HOST"))) {
+	var prefix [4]byte
+	var quote byte
+	n, quoted := 0, false
+	for _, c := range name {
+		switch {
+		case c == quote && quote != 0:
+			quote = 0
+		case quote == 0 && (c == '"' || c == '\''):
+			quote, quoted = c, true
+		// PHP drops some blanks after a quoted fragment.
+		case c == '$' || c == '\\' && quote == '"' || quoted && quote == 0 && (c == ' ' || c == '\t'):
+			return string(heading)
+		default:
+			prefix[n] = c
+			n++
+		}
+		if n == len(prefix) {
+			break
+		}
+	}
+	if bytes.EqualFold(prefix[:], []byte("PATH")) || bytes.EqualFold(prefix[:], []byte("HOST")) {
 		return string(heading)
 	}
 	return current
@@ -238,8 +257,11 @@ func INISection(heading []byte, current string) string {
 func (s iniScanner) prependSettings() []INISetting {
 	var out []INISetting
 	var section string
+	reachable := true
 	for start, end := 0, 0; start < len(s.data); start = end {
-		end = s.statement(start)
+		var malformed bool
+		end, malformed = s.statement(start)
+		reachable = reachable && !malformed
 		raw := s.data[start:end]
 		if start == 0 {
 			raw = bytes.TrimPrefix(raw, []byte("\ufeff"))
@@ -269,7 +291,7 @@ func (s iniScanner) prependSettings() []INISetting {
 		target, expression := prependValue(value, s.old)
 		out = append(out, INISetting{
 			Start: start, End: end, Value: target, Scoped: section != "", Expression: expression,
-			ExactKey: string(key) == "auto_prepend_file", section: section,
+			ExactKey: reachable && string(key) == "auto_prepend_file", section: section,
 		})
 	}
 	return out
