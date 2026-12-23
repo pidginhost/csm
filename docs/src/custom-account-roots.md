@@ -93,8 +93,19 @@ csm doctor
 
 - Run the command again after you add or move a site, or change who owns a directory above one. Compare the new output with the installed file before you install it: a site CSM cannot resolve at that moment is missing from it.
 - The grants for `account_roots` stay in their own file. Run `csm systemd-roots` without the option for those. Sites counted as `covered by csm systemd-roots` are below a grant which that output prints. The command does not check whether you installed it; `csm doctor` does.
-- To take the grants back, delete `60-found-sites.conf`, run `systemctl daemon-reload` and restart `csm.service`.
 - The service starts even when a granted directory is missing.
+
+To take the grants back, remove the file and restart the service:
+
+```sh
+(
+set -e
+rm /etc/systemd/system/csm.service.d/60-found-sites.conf
+systemctl daemon-reload
+systemctl restart csm.service
+csm doctor
+)
+```
 
 #### Sites the command leaves out
 

@@ -150,9 +150,11 @@ fi
 # This runs last: it replaces csm.service with the real daemon, and the result
 # of the first service is collected above.
 if ! timeout --kill-after=30 900 bash /src/scripts/systemd-found-sites-test.sh "$sites_mode" > "$artifacts/found-sites.log" 2>&1; then
+  printf 'FAIL: found-site scenario\n' >> "$artifacts/found-sites.log"
   printf 'FAIL\n' > "$artifacts/result"
   status=1
 fi
+grep -E '^FAIL|NOT RUN' "$artifacts/found-sites.log" > "$artifacts/console.log" || true
 journalctl -u csm.service --no-pager > "$artifacts/journal.log"
 # This container is root while the checkout belongs to the CI user. Output left
 # owned by root cannot be collected or cleaned by the runner, which would fail
@@ -173,4 +175,8 @@ After=csm.service
 Type=oneshot
 ExecStart=/bin/bash $artifacts/finish.sh
 UNIT
+# systemd closes the output of this container, so a child it leaves alone shows
+# the lines meant for the job log.
+: > "$artifacts/console.log"
+tail -n +1 -f "$artifacts/console.log" &
 exec env container=other /lib/systemd/systemd --system --unit=csm-audit.service --log-target=console

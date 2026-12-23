@@ -7,12 +7,18 @@
 # "production" as the first argument demands the real-time file monitor. Without
 # it, a container that has no fanotify skips those steps and says so.
 set -Eeuo pipefail
+shopt -s inherit_errexit
 umask 022
 
 guide=/src/docs/src/custom-account-roots.md
 artifacts=/src/.cache/systemd-account-roots
 
-# Prints the one shell block of a page that installs the named drop-in.
+# The command that picks a shell block of the guide.
+install_found_sites='install -m 0644 "$fragment" /etc/systemd/system/csm.service.d/60-found-sites.conf'
+remove_found_sites='rm /etc/systemd/system/csm.service.d/60-found-sites.conf'
+install_account_roots='install -m 0644 "$fragment" /etc/systemd/system/csm.service.d/50-account-roots.conf'
+
+# Prints the one shell block of a page that has the given command.
 doc_block() {
   awk -v want="$1" '
     /^```sh$/ { block = ""; inside = 1; next }
@@ -34,6 +40,7 @@ token=found-site-service-test-token
 shop=/var/www/shop
 blog=/var/www/blog
 portal=/srv/sites/portal
+quarantine=/opt/csm/quarantine
 grants=/etc/systemd/system/csm.service.d/60-found-sites.conf
 read_only='The CSM service has no write access to this site. Nothing was changed.'
 
@@ -56,6 +63,13 @@ unchanged() {
   shift
   diff <(printf '%s\n' "$before") <(fingerprint "$@") || fail "$* changed"
 }
+# Records the given paths and the quarantine. After a refusal, untouched
+# requires all of it as it was: no change, no new copy, no leftover.
+record() {
+  recorded=("$@" "$quarantine")
+  record=$(fingerprint "${recorded[@]}")
+}
+untouched() { unchanged "$record" "${recorded[@]}"; }
 attributes() { stat -c '%u:%g %a' "$1"; }
 
 # Prints one line for each entry of the JSON document $1 that the Python
@@ -85,7 +99,7 @@ post() {
   body=$(cat "$work/response")
   printf '%s -> %s %s\n' "$path" "$code" "$body"
 }
-get() { curl -skf --max-time 60 -H "Authorization: Bearer $token" "https://127.0.0.1:9443/api/v1/$1" > "$work/$2"; }
+get() { curl -skf --max-time 60 -H "Authorization: Bearer $token" "https://127.0.0.1:9443/api/v1/$1" > "$work/$2" || fail "GET $1"; }
 
 # The key of the one stored finding of check $1 for file $2.
 finding_key() {
@@ -146,16 +160,38 @@ restart() {
   systemctl reset-failed csm.service 2>/dev/null || true
   systemctl restart csm.service
 }
+# Runs a script on a terminal of its own, types the answer once it is asked for
+# and prints what the terminal showed. The status is the one of the script.
+on_terminal() {
+  timeout 180 python3 -c '
+import os, pty, sys
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp("bash", ["bash", sys.argv[1]])
+shown, asked = b"", False
+while True:
+    try:
+        data = os.read(fd, 4096)
+    except OSError:
+        break
+    shown += data
+    if not asked and b"Type yes to continue. " in shown:
+        asked = True
+        os.write(fd, sys.argv[2].encode() + b"\n")
+print(shown.decode().replace("\r\n", "\n"))
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+' "$@"
+}
 # Runs the commands from the guide as they are printed there.
 run_doc_block() {
-  local block status=0 expected=0
-  block=$(doc_block "$1" "$guide")
+  local status=0 expected=0
+  doc_block "$1" "$guide" > "$work/block.sh"
   systemctl reset-failed csm.service
-  bash -c "$block" > "$work/block.out" 2> "$work/block.err" || status=$?
+  on_terminal "$work/block.sh" yes > "$work/block.out" 2>&1 || status=$?
   # The block ends with doctor, whose status is its own.
   [[ "$monitor" == yes ]] || expected=1
-  grep -q '^=== csm doctor ===$' "$work/block.out" && [[ "$status" == "$expected" ]] ||
-    fail "the documented block for $1 exited with $status: $(cat "$work/block.out" "$work/block.err")"
+  [[ "$status" == "$expected" ]] && grep -q '^=== csm doctor ===$' "$work/block.out" ||
+    fail "the documented block with \"$1\" exited with $status: $(cat "$work/block.out")"
 }
 
 write_grants() { systemctl show csm.service --property=ReadWritePaths --value; }
@@ -241,6 +277,8 @@ mail_logs:
   file: /var/log/csm-test-mail.log
 detection:
   af_alg_backend: none
+kernel_mitigations:
+  enabled: false
 updates:
   check_enabled: false
 reputation:
@@ -294,7 +332,6 @@ printf '%s\n' "$access_before"
 contains "$access_before" 'warn|the service cannot write to 5 of 5 sites' 'write access row'
 contains "$access_before" "service has no write grant for $shop" 'write access row'
 service_cannot_write "$shop"
-grants_before=$(write_grants)
 
 step 'Before the grant: csm clean works from the shell'
 csm clean "$forms" 2>&1 | grep '^CLEANED '
@@ -305,33 +342,32 @@ deep_scan
 shop_key=$(finding_key perf_wp_config "$shop/.user.ini")
 blog_key=$(finding_key perf_wp_config "$blog/.user.ini")
 release_key=$(finding_key perf_wp_config /var/www/releases/1/.user.ini)
-sites_before=$(fingerprint /var/www /srv/sites)
+record /var/www /srv/sites /home/archive
 scan_sites
 [[ "$(scanned webshell "$shop/wso.php")" == 'found|' && "$(scanned obfuscated_php "$gallery")" == 'found|' ]] || fail 'the scan missed a planted file'
 scan_sites --quarantine
 scanned webshell "$shop/wso.php"
 scanned obfuscated_php "$gallery"
 [[ "$(scanned webshell "$shop/wso.php")" == "failed|$read_only" ]] || fail 'quarantine was not refused as read-only'
-[[ "$(scanned obfuscated_php "$gallery")" == 'failed|'* ]] || fail 'the clean was not refused'
+[[ "$(scanned obfuscated_php "$gallery")" == "failed|$read_only" ]] || fail 'the clean was not refused as read-only'
+untouched
 fix_display_errors "$shop/.user.ini" "$shop_key"
 [[ "$code" == 422 ]] || fail "the fix answered $code"
 contains "$body" "$read_only" 'refused fix'
-[[ -z "$(quarantine_id "$shop/wso.php")" ]] || fail 'a refused file is in quarantine'
-unchanged "$sites_before" /var/www /srv/sites
+untouched
 
 step 'A refused automatic response does not pause other accounts'
-archive_before=$(fingerprint /home/archive)
 deep_scan
 journalctl -u csm.service --no-pager | grep -F 'automatic file response refused' | grep -F /home/archive/public_html/wso.php | tail -n 1
-unchanged "$archive_before" /home/archive
+untouched
 plant_named /home/homeowner/public_html/wso.php
 chown homeowner: /home/homeowner/public_html/wso.php
 deep_scan
-[[ ! -e /home/homeowner/public_html/wso.php && -n "$(quarantine_id /home/homeowner/public_html/wso.php)" ]] ||
-  fail 'automatic quarantine stopped for another account'
-unchanged "$archive_before" /home/archive
-unchanged "$sites_before" /var/www /srv/sites
+item=$(quarantine_id /home/homeowner/public_html/wso.php)
+[[ ! -e /home/homeowner/public_html/wso.php && -n "$item" ]] || fail 'automatic quarantine stopped for another account'
 mount -o remount,rw /home/archive
+# The running service keeps its read-only view of that mount.
+restart
 
 # The site's own user writes these, as a real change would come in.
 news="$shop/wp-content/plugins/news/news.php"
@@ -342,6 +378,7 @@ as_owner() { runuser -u siteowner -- bash -c 'umask 022; set -e; '"$1" bash "${@
 refused_automatically() { [[ "$(journalctl -u csm.service --no-pager)" == *"automatic file response refused  path=$1 "* ]]; }
 if [[ "$monitor" == yes ]]; then
   step 'Before the grant: real-time findings change nothing'
+  quarantine_before=$(fingerprint "$quarantine")
   as_owner 'plant_plugin "$1"' "$news"
   as_owner 'printf "Options -Indexes\nphp_value auto_prepend_file sample.php\n" > "$1"' "$htaccess"
   shop_before=$(fingerprint "$shop")
@@ -350,6 +387,7 @@ if [[ "$monitor" == yes ]]; then
   wait_for refused_automatically "$news"
   wait_for reported htaccess_auto_prepend "$htaccess"
   unchanged "$shop_before" "$shop"
+  unchanged "$quarantine_before" "$quarantine"
 fi
 
 step 'A site that leaves the web server configuration is reported once'
@@ -364,14 +402,31 @@ contains "$(dropped)" "$blog" 'dropped site'
 serve "${all_sites[@]}"
 deep_scan
 get findings/enriched findings.json
-[[ -z "$(dropped)" ]] || fail "the warning stayed: $(dropped)"
+left=$(dropped)
+[[ -z "$left" ]] || fail "the warning stayed: $left"
+
+step 'Any answer but yes installs nothing'
+service_state() { systemctl show csm.service --property=MainPID,InvocationID,ReadWritePaths,DropInPaths; }
+[[ ! -e "$grants" ]] || fail 'a grant file exists already'
+doctor
+access_before=$(doctor_row 'web server sites: write access')
+grants_before=$(write_grants)
+state_before=$(service_state)
+doc_block "$install_found_sites" "$guide" > "$work/block.sh"
+for answer in '' no y YES 'yes please'; do
+  status=0
+  on_terminal "$work/block.sh" "$answer" > "$work/block.out" 2>&1 || status=$?
+  [[ "$status" == 1 ]] || fail "answer \"$answer\": the block exited with $status"
+  contains "$(cat "$work/block.out")" 'ReadWritePaths="-/var/www"' 'shown grants'
+  [[ ! -e "$grants" && "$(service_state)" == "$state_before" ]] || fail "answer \"$answer\" installed a grant or restarted the service"
+done
+service_cannot_write "$shop"
 
 step 'Install the grant with the documented commands'
-[[ ! -e "$grants" ]] || fail 'a grant file exists already'
 csm systemd-roots > "$work/default.conf" 2>/dev/null
-run_doc_block 60-found-sites.conf
+run_doc_block "$install_found_sites"
 cat "$grants"
-[[ "$(grep '^ReadWritePaths=' "$grants")" == $'ReadWritePaths="-/srv/sites"\nReadWritePaths="-/var/www"' ]] || fail 'unexpected grants'
+[[ "$(grep -v '^#' "$grants")" == $'[Service]\nReadWritePaths="-/srv/sites"\nReadWritePaths="-/var/www"' ]] || fail 'the drop-in has other lines'
 csm systemd-roots 2>/dev/null | cmp - "$work/default.conf"
 doctor_does_not_fail
 doctor_row 'web server sites: write access'
@@ -400,15 +455,18 @@ post quarantine-restore id "$(quarantine_id "$shop/wso.php")"
 fix_display_errors "$shop/.user.ini" "$shop_key"
 [[ "$code" == 200 && "$(attributes "$shop/.user.ini")" == '1101:1101 644' ]] || fail 'the fix failed or changed owner or mode'
 ! grep -Eq '^display_errors *= *On' "$shop/.user.ini" || fail 'display_errors is still on'
-[[ -z "$(find /var/www /srv/sites -name '.csm-*')" ]] || fail 'a temporary file stayed in a site'
+left=$(find /var/www /srv/sites -name '.csm-*')
+[[ -z "$left" ]] || fail "a temporary file stayed in a site: $left"
 
 step 'A sibling outside the grant stays read-only'
 service_cannot_write /var/www-extra
 serve "${all_sites[@]}" /var/www-extra/news
-extra_before=$(fingerprint /var/www-extra)
+# The scan would quarantine the restored file again, in a site it may change.
+rm "$shop/wso.php"
+record /var/www-extra
 scan_sites --quarantine
 [[ "$(scanned webshell /var/www-extra/news/wso.php)" == "failed|$read_only" ]] || fail 'quarantine in the sibling was not refused'
-unchanged "$extra_before" /var/www-extra
+untouched
 doctor_does_not_fail
 contains "$(doctor_row 'web server sites: write access')" 'cannot write to 1 of 6 sites' 'write access row'
 serve "${all_sites[@]}"
@@ -419,14 +477,15 @@ blog_item=$(quarantine_id "$blog/wso.php")
 mv "$blog" /var/www/blog.away
 plant_wordpress "$blog"
 chown -R siteowner: "$blog"
-replaced_before=$(fingerprint "$blog" /var/www/blog.away)
+record "$blog" /var/www/blog.away
 fix_display_errors "$blog/.user.ini" "$blog_key"
-[[ "$code" != 200 ]] || fail 'the fix changed a replaced site'
+[[ "$code" == 422 ]] || fail "the fix in a replaced site answered $code"
 contains "$body" "the site directory $blog was replaced, moved or changed owner. Nothing was changed." 'fix in a replaced site'
+untouched
 post quarantine-restore id "$blog_item"
-[[ "$code" != 200 ]] || fail 'the restore wrote into a replaced site'
+[[ "$code" == 409 ]] || fail "the restore into a replaced site answered $code"
 contains "$body" "$blog was replaced, moved or changed owner. Nothing was changed." 'restore into a replaced site'
-unchanged "$replaced_before" "$blog" /var/www/blog.away
+untouched
 [[ "$(quarantine_id "$blog/wso.php")" == "$blog_item" ]] || fail 'the refused item left the quarantine'
 rm -r "$blog"
 mv /var/www/blog.away "$blog"
@@ -435,11 +494,11 @@ post quarantine-restore id "$blog_item"
 
 step 'A release that is no longer served is refused'
 ln -sfn releases/2 /var/www/current
-releases_before=$(fingerprint /var/www/releases)
+record /var/www
 fix_display_errors /var/www/releases/1/.user.ini "$release_key"
-[[ "$code" != 200 ]] || fail 'the fix changed a release that is not served'
+[[ "$code" == 422 ]] || fail "the fix in an old release answered $code"
 contains "$body" 'site discovery no longer finds a site in /var/www/releases/1. Nothing was changed.' 'fix in an old release'
-unchanged "$releases_before" /var/www/releases
+untouched
 ln -sfn releases/1 /var/www/current
 
 step 'A missing granted directory does not stop the service'
@@ -447,35 +506,39 @@ systemctl stop csm.service
 mv /srv/sites /srv/sites.away
 restart
 systemctl is-active csm.service
+service_can_write "$shop"
 mv /srv/sites.away /srv/sites
 
+rolled_back() {
+  [[ ! -e "$grants" && "$(write_grants)" == "$grants_before" ]] || fail 'the grants differ from before'
+  doctor_does_not_fail
+  [[ "$(doctor_row 'web server sites: write access')" == "$access_before" ]] || fail 'the write access row differs from before'
+  service_cannot_write "$shop"
+  service_cannot_write "$portal"
+}
 step 'Roll back without an earlier file'
-rm "$grants"
-systemctl daemon-reload
-restart
-[[ "$(write_grants)" == "$grants_before" ]] || fail 'the grants differ from before'
-doctor_does_not_fail
-contains "$(doctor_row 'web server sites: write access')" "service has no write grant for $shop" 'write access row'
-service_cannot_write "$shop"
-service_cannot_write "$portal"
+run_doc_block "$remove_found_sites"
+rolled_back
 
 step 'Roll back to an earlier file'
 serve "$portal"
-run_doc_block 60-found-sites.conf
+run_doc_block "$install_found_sites"
+doctor_does_not_fail
 cp -p "$grants" "$work/earlier.conf"
 earlier_grants=$(write_grants)
 serve "${all_sites[@]}"
-run_doc_block 60-found-sites.conf
+run_doc_block "$install_found_sites"
+doctor_does_not_fail
 service_can_write "$shop"
 cp -p "$work/earlier.conf" "$grants"
 systemctl daemon-reload
 restart
 [[ "$(write_grants)" == "$earlier_grants" ]] || fail 'the grants differ from the earlier file'
+doctor_does_not_fail
 service_can_write "$portal"
 service_cannot_write "$shop"
-rm "$grants"
-systemctl daemon-reload
-restart
+run_doc_block "$remove_found_sites"
+rolled_back
 
 step 'Before you list a site, step by step'
 csm systemd-roots --found-sites > /dev/null 2> "$work/notes"
@@ -485,7 +548,7 @@ csm rehash > /dev/null 2>&1
 csm validate > /dev/null 2>&1
 doctor
 contains "$(doctor_row 'account root access')" "fail|service has no write grant for $portal" 'account root row before the grant'
-run_doc_block 50-account-roots.conf
+run_doc_block "$install_account_roots"
 doctor_does_not_fail
 [[ "$(doctor_row 'account root access')" == 'ok|'* ]] || fail 'the listed site has no access'
 service_can_write "$portal"

@@ -116,9 +116,11 @@ fi
 			}
 			// The found-site scenario restarts csm.service, so the result of
 			// the first service must be on disk before it starts.
-			sites := "test -s \"$CSM_TEST_ARTIFACTS/properties\" || exit 1\nprintf 'mode=%s\\n' \"${1:-}\"\n"
+			sites := "test -s \"$CSM_TEST_ARTIFACTS/properties\" || exit 1\nprintf 'mode=%s\\nsteps do NOT RUN\\n' \"${1:-}\"\n"
+			wantConsole := "steps do NOT RUN\n"
 			if tc.sitesFail {
-				sites += "exit 1\n"
+				sites += "echo 'FAIL: a step'\nexit 1\n"
+				wantConsole += "FAIL: a step\nFAIL: found-site scenario\n"
 			}
 			write("sites.sh", sites, 0o600)
 			passLog := ""
@@ -153,7 +155,7 @@ fi
 				t.Errorf("result = %q, want %q", result, wantResult)
 			}
 			// Only the production run may demand the real-time file monitor.
-			mode, err := os.ReadFile(filepath.Join(dir, "found-sites.log"))
+			sitesLog, err := os.ReadFile(filepath.Join(dir, "found-sites.log"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -161,8 +163,15 @@ fi
 			if tc.kernel {
 				wantMode = "mode=production\n"
 			}
-			if string(mode) != wantMode {
-				t.Errorf("found-site scenario started with %q, want %q", mode, wantMode)
+			if !strings.HasPrefix(string(sitesLog), wantMode) {
+				t.Errorf("found-site scenario started with %q, want %q", sitesLog, wantMode)
+			}
+			console, err := os.ReadFile(filepath.Join(dir, "console.log"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(console) != wantConsole {
+				t.Errorf("job output = %q, want %q", console, wantConsole)
 			}
 		})
 	}
@@ -205,33 +214,40 @@ func TestHarnessLeavesResultsOwnedByTheCheckout(t *testing.T) {
 	}
 }
 
-// The scenario installs the grants with the commands an operator copies from
-// the guide. Each block must be found once and be complete, or the test would
-// prove other commands than the documented ones.
+// The scenario installs and removes the grants with the commands an operator
+// copies from the guide. Each block must be found once and be complete, or the
+// test would prove other commands than the documented ones.
 func TestFoundSiteScenarioRunsTheDocumentedBlocks(t *testing.T) {
-	for dropIn, command := range map[string]string{
-		"60-found-sites.conf":   "csm systemd-roots --found-sites > ",
-		"50-account-roots.conf": "csm systemd-roots > ",
+	const dropIns = "/etc/systemd/system/csm.service.d/"
+	script, err := os.ReadFile("systemd-found-sites-test.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, lines := range map[string][]string{
+		"install_found_sites": {
+			"csm systemd-roots --found-sites > \"$fragment\"", "read -r answer </dev/tty", "[ \"$answer\" = yes ] || exit 1",
+			"install -m 0644 \"$fragment\" " + dropIns + "60-found-sites.conf",
+		},
+		"remove_found_sites": {"rm " + dropIns + "60-found-sites.conf"},
+		"install_account_roots": {
+			"csm systemd-roots > \"$fragment\"", "install -m 0644 \"$fragment\" " + dropIns + "50-account-roots.conf",
+		},
 	} {
-		t.Run(dropIn, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			cmd := exec.Command("bash", "-c", `set -euo pipefail
-eval "$(sed -n '/^doc_block() {$/,/^}$/p' systemd-found-sites-test.sh)"
-doc_block "$1" ../docs/src/custom-account-roots.md`, "bash", dropIn)
+eval "$(sed -n -e '/^doc_block() {$/,/^}$/p' -e "/^$1=/p" systemd-found-sites-test.sh)"
+doc_block "${!1}" ../docs/src/custom-account-roots.md`, "bash", name)
 			block, err := cmd.CombinedOutput()
 			if err != nil {
-				t.Fatalf("no single documented block installs %s: %v\n%s", dropIn, err, block)
+				t.Fatalf("no single documented block for %s: %v\n%s", name, err, block)
 			}
-			for _, want := range []string{"(\nset -e\n", command, "csm.service.d/" + dropIn + "\n", "systemctl daemon-reload\nsystemctl restart csm.service\ncsm doctor\n)\n"} {
-				if !strings.Contains(string(block), want) {
+			for _, want := range append(lines, "(\nset -e", "systemctl daemon-reload\nsystemctl restart csm.service\ncsm doctor\n)") {
+				if !strings.Contains(string(block), want+"\n") {
 					t.Errorf("documented block lacks %q:\n%s", want, block)
 				}
 			}
-			script, err := os.ReadFile("systemd-found-sites-test.sh")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !strings.Contains(string(script), "run_doc_block "+dropIn) {
-				t.Errorf("the scenario never runs the documented block for %s", dropIn)
+			if !strings.Contains(string(script), "run_doc_block \"$"+name+"\"") {
+				t.Errorf("the scenario never runs the documented block for %s", name)
 			}
 		})
 	}
