@@ -3,10 +3,9 @@ package main
 import (
 	"bufio"
 	"bytes"
-	"encoding/json"
+	json "encoding/json/v2"
 	"errors"
 	"fmt"
-	"html"
 	"io"
 	"os"
 	"path/filepath"
@@ -18,8 +17,8 @@ import (
 
 // The summary is published, while the reports behind it are private: they name
 // attack samples, hosts and build machines. Only fixed labels, counts, checked
-// platform and kernel strings and the waiver reason leave this file. Errors go
-// to the job log and name the report, never its content.
+// platform and kernel strings and fixed waiver descriptions leave this file.
+// Errors name the report, never its content.
 
 const (
 	passed  = "pass"
@@ -42,10 +41,18 @@ type suite struct {
 }
 
 var (
-	kernelRelease = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z._+-]*$`)
-	hostPlatform  = regexp.MustCompile(`^[a-z]+ [0-9]+(\.[0-9]+)*$`)
-	fixtureScan   = regexp.MustCompile(`(?m)^[1-9][0-9]* file\(s\) scanned for private terms; none found\.$`)
-	promtoolPass  = regexp.MustCompile(`(?m)^ SUCCESS: \S+ is valid prometheus config file syntax$`)
+	invalidReason  = regexp.MustCompile(`[[:cntrl:]@/\\]|[.:][^[:blank:]]`)
+	reasonWords    = regexp.MustCompile(`[[:alpha:]]{2,}[[:blank:]]+[[:alpha:]]{2,}`)
+	releaseVersion = regexp.MustCompile(`^v[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}$`)
+	revision       = regexp.MustCompile(`^[a-f0-9]{40}$`)
+	// A local kernel suffix can contain a hostname or a commit hash.
+	kernelRelease = regexp.MustCompile(`^[0-9]{1,2}\.[0-9]{1,3}\.[0-9]{1,4}` +
+		`(\+deb[0-9]{1,2}-(cloud-)?amd64|-[0-9]{1,5}(-generic|-amd64|-cloud-amd64|-pve|` +
+		`(\.[0-9]{1,4}){0,2}\.el[0-9]{1,2}(_[0-9]{1,2})?\.(x86_64|aarch64))?)?$`)
+	hostResult   = regexp.MustCompile(`^ *--- (PASS|SKIP|FAIL): (\S+) \([0-9]+\.[0-9]+s\)$`)
+	coverageLine = regexp.MustCompile(`^coverage: [0-9]+\.[0-9]+% of statements in \./internal/\.\.\.$`)
+	fixtureScan  = regexp.MustCompile(`^[1-9][0-9]* fixture file\(s\) checked; no disallowed IPv4 literals\.\n[1-9][0-9]* file\(s\) scanned for private terms; none found\.\n$`)
+	promtoolPass = regexp.MustCompile(`^Checking docs/src/examples/prometheus-scrape\.yml\n SUCCESS: docs/src/examples/prometheus-scrape\.yml is valid prometheus config file syntax\n\n$`)
 )
 
 var suites = []suite{
@@ -54,20 +61,20 @@ var suites = []suite{
 	{"Kernel tests", kernelSuite("production-results/kernel")},
 	{"Clean application corpus", eventSuite("corpus-results/tests.jsonl")},
 	{"Attack replay corpus", eventSuite("attack-corpus-results/tests.jsonl")},
-	{"Integration, AlmaLinux", hostSuite("dist/integ-alma9.log")},
-	{"Integration, Ubuntu", hostSuite("dist/integ-ubuntu24.log")},
-	{"Integration, cPanel", unlessWaived(hostSuite("dist/integ-cpanel.log"))},
+	{"Integration, AlmaLinux", hostSuite("dist/integ-alma9.log", "almalinux")},
+	{"Integration, Ubuntu", hostSuite("dist/integ-ubuntu24.log", "ubuntu")},
+	{"Integration, cPanel", unlessWaived(hostSuite("dist/integ-cpanel.log", "almalinux|rocky|cloudlinux|ubuntu"))},
 }
 
 var gates = []suite{
 	// The package checks are recorded in the report that carries the waiver.
 	{"cPanel package install and upgrade", unlessWaived(func(string) (outcome, error) { return outcome{verdict: passed}, nil })},
 	{"Packaged service under systemd", serviceGate(".cache/systemd-account-roots/result")},
-	{"Lint", sarifGate("gate-results/lint.sarif", false)},
-	{"Lint, all build tags", sarifGate("gate-results/lint-tagged.sarif", false)},
-	{"Security analysis", sarifGate("gosec.sarif", false)},
-	{"Security analysis, shipped build", sarifGate("gate-results/gosec-tagged.sarif", false)},
-	{"Known vulnerabilities", sarifGate("gate-results/govulncheck.sarif", true)},
+	{"Lint", sarifGate("gate-results/lint.sarif", "golangci-lint")},
+	{"Lint, all build tags", sarifGate("gate-results/lint-tagged.sarif", "golangci-lint")},
+	{"Security analysis", sarifGate("gosec.sarif", "gosec")},
+	{"Security analysis, shipped build", sarifGate("gate-results/gosec-tagged.sarif", "gosec")},
+	{"Known vulnerabilities", sarifGate("gate-results/govulncheck.sarif", "govulncheck")},
 	{"Fixture privacy", textGate("gate-results/fixtures.txt", fixtureScan)},
 	{"Prometheus example", textGate("gate-results/promtool.txt", promtoolPass)},
 }
@@ -76,55 +83,120 @@ func readReport(dir, name string) ([]byte, error) {
 	return os.ReadFile(filepath.Join(dir, name)) // #nosec G304 -- fixed report names below the job's own checkout.
 }
 
-// countEvents reads a go test -json stream. Only top-level tests count, as in
-// the inventories and the integration logs.
+// The jobs use -count=1. A second run or result is ambiguous, even if the
+// last attempt passed. Track subtests too, but count only top-level tests.
+type testRun struct {
+	tests     map[string]string
+	open      int
+	subFailed bool
+	counts    counts
+}
+
+func (r *testRun) record(test, action string) error {
+	if r.tests == nil {
+		r.tests = make(map[string]string)
+	}
+	switch action {
+	case "run":
+		if r.tests[test] != "" {
+			return errors.New("repeated test")
+		}
+		if parent, _, sub := strings.Cut(test, "/"); sub && r.tests[parent] != "run" {
+			return errors.New("subtest outside a running test")
+		}
+		r.open++
+	case passed, "skip", failed:
+		if r.tests[test] != "run" {
+			return errors.New("unmatched test result")
+		}
+		r.open--
+		if !strings.Contains(test, "/") {
+			switch action {
+			case passed:
+				r.counts.passed++
+			case "skip":
+				r.counts.skipped++
+			case failed:
+				r.counts.failed++
+			}
+		} else if action == failed {
+			r.subFailed = true
+		}
+	default:
+		return errors.New("unknown test action")
+	}
+	r.tests[test] = action
+	return nil
+}
+
 func countEvents(events io.Reader) (counts, error) {
-	var result counts
-	brokenPackage := false
-	finished := make(map[string]bool)
-	decoder := json.NewDecoder(events)
+	var total counts
+	// A nil entry marks a finished package. Release its test names promptly.
+	packages := make(map[string]*testRun)
+	reader := bufio.NewReader(events)
 	for {
-		var event struct{ Package, Test, Action string }
-		if err := decoder.Decode(&event); errors.Is(err, io.EOF) {
+		line, err := reader.ReadBytes('\n')
+		if errors.Is(err, io.EOF) && len(line) == 0 {
 			break
-		} else if err != nil {
+		}
+		var e struct{ Package, Test, Action, ImportPath string }
+		if err != nil || json.Unmarshal(line, &e) != nil {
 			return counts{}, errors.New("invalid test event")
 		}
-		if event.Package == "" || strings.Contains(event.Test, "/") {
+		if e.Action == "build-output" && e.ImportPath != "" {
 			continue
 		}
-		done := event.Action == "pass" || event.Action == "skip" || event.Action == "fail"
-		if event.Test == "" {
-			finished[event.Package] = done
-			brokenPackage = brokenPackage || event.Action == "fail"
+		if e.Action == "build-fail" {
+			// A failed build may not start a package at all.
+			total.failed++
+			return total, nil
+		}
+		if e.Package == "" {
+			return counts{}, errors.New("event without package")
+		}
+		run, seen := packages[e.Package]
+		switch {
+		case e.Action == "start" && !seen && e.Test == "":
+			packages[e.Package] = &testRun{}
+		case e.Action == failed && e.Test == "" && run == nil:
+			return counts{failed: 1}, nil
+		case run == nil:
+			return counts{}, errors.New("event outside a package run")
+		case e.Action == "output":
 			continue
+		case e.Action == "pause", e.Action == "cont", e.Action == "attr", e.Action == "artifacts":
+			if run.tests[e.Test] != "run" {
+				return counts{}, errors.New("event without a running test")
+			}
+		case e.Test != "":
+			if err := run.record(e.Test, e.Action); err != nil {
+				return counts{}, err
+			}
+		case e.Action == passed || e.Action == failed || e.Action == "skip" && len(run.tests) == 0:
+			// A panic can end a package before the test reports its failure.
+			if e.Action == failed && run.counts.failed == 0 {
+				run.counts.failed++
+			}
+			if e.Action != failed && (run.open != 0 || run.subFailed) {
+				return counts{}, errors.New("unfinished test")
+			}
+			total.passed += run.counts.passed
+			total.skipped += run.counts.skipped
+			total.failed += run.counts.failed
+			packages[e.Package] = nil
+		default:
+			return counts{}, errors.New("invalid package event")
 		}
-		finished[event.Package] = false
-		switch event.Action {
-		case "pass":
-			result.passed++
-		case "skip":
-			result.skipped++
-		case "fail":
-			result.failed++
-		}
 	}
-	// A package that does not build, or dies outside a test, fails no test.
-	if brokenPackage && result.failed == 0 {
-		result.failed = 1
-	}
-	if result.failed > 0 {
-		return result, nil
-	}
-	for _, done := range finished {
-		if !done {
+	for _, run := range packages {
+		if run != nil {
 			return counts{}, errors.New("a package has no result")
 		}
 	}
-	if result.passed == 0 {
+	if total.passed == 0 && total.failed == 0 {
 		return counts{}, errors.New("no test passed")
 	}
-	return result, nil
+	return total, nil
 }
 
 func (c counts) verdict() string {
@@ -141,6 +213,16 @@ func eventSuite(name string) func(string) (outcome, error) {
 			return outcome{}, err
 		}
 		defer file.Close()
+		// JSONL has no trailer. A cut after the last event of one package
+		// otherwise looks like a complete run with fewer packages.
+		size, err := readReport(dir, name+".size")
+		if err != nil {
+			return outcome{}, err
+		}
+		info, err := file.Stat()
+		if err != nil || string(size) != fmt.Sprintln(info.Size()) {
+			return outcome{}, fmt.Errorf("%s: incomplete event stream", name)
+		}
 		result, err := countEvents(file)
 		if err != nil {
 			return outcome{}, fmt.Errorf("%s: %w", name, err)
@@ -175,53 +257,77 @@ func kernelSuite(directory string) func(string) (outcome, error) {
 		if err != nil {
 			return outcome{}, err
 		}
-		for line := range strings.Lines(string(data)) {
-			// uname -a: the second field is the build machine's name.
-			if fields := strings.Fields(line); len(fields) > 2 && fields[0] == "Linux" && kernelRelease.MatchString(fields[2]) {
-				result.kernel = fields[2]
-				return result, nil
-			}
+		// The producer ends with uname -a and the checkout revision. Never
+		// copy the machine name, build metadata or revision to the summary.
+		lines := strings.Split(string(data), "\n")
+		if len(lines) < 4 || lines[len(lines)-1] != "" || !revision.MatchString(lines[len(lines)-2]) {
+			return outcome{}, fmt.Errorf("%s/engines.txt: incomplete report", directory)
 		}
-		return outcome{}, fmt.Errorf("%s/engines.txt: no kernel release", directory)
+		fields := strings.Fields(lines[len(lines)-3])
+		if len(fields) < 4 || fields[0] != "Linux" || !kernelRelease.MatchString(fields[2]) {
+			return outcome{}, fmt.Errorf("%s/engines.txt: no kernel release", directory)
+		}
+		result.kernel = fields[2]
+		return result, nil
 	}
 }
 
 // hostSuite reads the verbose log of one integration host.
-func hostSuite(name string) func(string) (outcome, error) {
+func hostSuite(name, platform string) func(string) (outcome, error) {
+	expected := regexp.MustCompile("^(" + platform + ") [0-9]{1,2}([.][0-9]{1,2})?$")
 	return func(dir string) (outcome, error) {
 		data, err := readReport(dir, name)
 		if err != nil {
 			return outcome{}, err
 		}
-		result := outcome{}
-		complete := false
-		for line := range strings.Lines(string(data)) {
-			line = strings.TrimRight(line, "\r\n")
-			label, value, _ := strings.Cut(line, ": ")
+		invalid := fmt.Errorf("%s: invalid or incomplete integration log", name)
+		var result outcome
+		var run testRun
+		var complete, covered bool
+		for raw := range strings.Lines(string(data)) {
+			line := strings.TrimSuffix(raw, "\n")
 			switch {
-			case label == "platform" && result.platform == "":
-				result.platform = value
-			case label == "kernel" && result.kernel == "":
-				result.kernel = value
-			case label == "--- PASS":
-				result.counts.passed++
-			case label == "--- SKIP":
-				result.counts.skipped++
-			case label == "--- FAIL":
-				result.counts.failed++
+			case complete:
+				if covered || !coverageLine.MatchString(line) {
+					return outcome{}, invalid
+				}
+				covered = true
+			case strings.HasPrefix(line, "platform: "):
+				if result.platform != "" {
+					return outcome{}, invalid
+				}
+				result.platform = strings.TrimPrefix(line, "platform: ")
+				if !expected.MatchString(result.platform) {
+					return outcome{}, invalid
+				}
+			case strings.HasPrefix(line, "kernel: "):
+				if result.platform == "" || result.kernel != "" {
+					return outcome{}, invalid
+				}
+				result.kernel = strings.TrimPrefix(line, "kernel: ")
+				if !kernelRelease.MatchString(result.kernel) {
+					return outcome{}, invalid
+				}
+			case strings.HasPrefix(line, "=== RUN"):
+				test, ok := strings.CutPrefix(line, "=== RUN   ")
+				if !ok || test == "" || result.kernel == "" || run.record(test, "run") != nil {
+					return outcome{}, invalid
+				}
+			case strings.HasPrefix(strings.TrimLeft(line, " "), "--- "):
+				m := hostResult.FindStringSubmatch(line)
+				if m == nil || run.record(m[2], strings.ToLower(m[1])) != nil {
+					return outcome{}, invalid
+				}
 			case line == "PASS":
 				complete = true
 			case line == "FAIL":
-				// A panic ends the suite without a result for its test.
-				result.counts.failed = max(result.counts.failed, 1)
+				return outcome{verdict: failed}, nil
 			}
 		}
-		if !hostPlatform.MatchString(result.platform) || !kernelRelease.MatchString(result.kernel) {
-			return outcome{}, fmt.Errorf("%s: no platform or kernel", name)
+		if !covered || !bytes.HasSuffix(data, []byte("\n")) || run.open != 0 || run.subFailed || run.counts.passed+run.counts.failed == 0 {
+			return outcome{}, invalid
 		}
-		if result.counts.failed == 0 && (!complete || result.counts.passed == 0) {
-			return outcome{}, fmt.Errorf("%s: the suite did not finish", name)
-		}
+		result.counts = run.counts
 		result.verdict = result.counts.verdict()
 		return result, nil
 	}
@@ -229,8 +335,7 @@ func hostSuite(name string) func(string) (outcome, error) {
 
 const cpanelReport = "dist/cpanel-release.json"
 
-// cpanelWaiver returns the recorded reason for a release without cPanel
-// coverage, or nothing when the package checks passed on cPanel.
+// cpanelWaiver returns a public description or an empty string after a pass.
 func cpanelWaiver(dir string) (string, error) {
 	data, err := readReport(dir, cpanelReport)
 	if err != nil {
@@ -244,12 +349,27 @@ func cpanelWaiver(dir string) (string, error) {
 	if json.Unmarshal(data, &report) != nil {
 		return "", fmt.Errorf("%s: invalid report", cpanelReport)
 	}
-	reason := strings.Join(strings.Fields(report.Reason), " ")
+	reason := strings.TrimSpace(report.Reason)
 	switch {
-	case report.Coverage == "present" && report.Checks == "passed":
+	case report.Coverage == "present" && report.Checks == "passed" && report.Reason == "":
 		return "", nil
-	case report.Coverage == "absent" && reason != "":
-		return reason, nil
+	case report.Coverage == "absent" && report.Checks == "not run" && len(reason) >= 12 && reasonWords.MatchString(reason):
+		if invalidReason.MatchString(reason) {
+			return "", errors.New("waiver details require sanitisation")
+		}
+		if _, err := os.Stat(filepath.Join(dir, "dist/integ-cpanel.log")); !errors.Is(err, os.ErrNotExist) {
+			return "", errors.New("waiver conflicts with cPanel integration evidence")
+		}
+		// The full operator explanation stays in the private job report.
+		// Even a bare account or sample name can look like ordinary prose.
+		switch reason {
+		case "cPanel test server is down for maintenance":
+			return "cPanel test server is down for maintenance", nil
+		case "no licensed cPanel server available":
+			return "no licensed cPanel server available", nil
+		default:
+			return "cPanel test server unavailable", nil
+		}
 	}
 	return "", fmt.Errorf("%s: neither passed checks nor a reason for their absence", cpanelReport)
 }
@@ -267,35 +387,53 @@ func unlessWaived(read func(string) (outcome, error)) func(string) (outcome, err
 	}
 }
 
-// sarifGate passes on a report without findings. With errorsOnly, lower levels
-// are advice that the gate itself accepts.
-func sarifGate(name string, errorsOnly bool) func(string) (outcome, error) {
+// Each pinned analyzer emits one run, including an explicit results array
+// on a clean scan. Only govulncheck accepts uncalled advisories.
+func sarifGate(name, driver string) func(string) (outcome, error) {
 	return func(dir string) (outcome, error) {
 		data, err := readReport(dir, name)
 		if err != nil {
 			return outcome{}, err
 		}
 		var report struct {
-			Runs []struct {
-				Results *[]struct{ Level string }
+			Version string `json:"version"`
+			Runs    []struct {
+				Tool struct {
+					Driver struct {
+						Name string `json:"name"`
+					} `json:"driver"`
+				} `json:"tool"`
+				Invocations []struct {
+					ExecutionSuccessful bool `json:"executionSuccessful"`
+				} `json:"invocations"`
+				Results []struct {
+					Level  string `json:"level"`
+					RuleID string `json:"ruleId"`
+				} `json:"results"`
+			} `json:"runs"`
+		}
+		invalid := fmt.Errorf("%s: invalid report", name)
+		if json.Unmarshal(data, &report) != nil || report.Version != "2.1.0" || len(report.Runs) != 1 {
+			return outcome{}, invalid
+		}
+		run := report.Runs[0]
+		if run.Tool.Driver.Name != driver || run.Results == nil {
+			return outcome{}, invalid
+		}
+		for _, invocation := range run.Invocations {
+			if !invocation.ExecutionSuccessful {
+				return outcome{}, invalid
 			}
 		}
-		if json.Unmarshal(data, &report) != nil || len(report.Runs) == 0 {
-			return outcome{}, fmt.Errorf("%s: invalid report", name)
-		}
-		result := outcome{verdict: passed}
-		for _, run := range report.Runs {
-			if run.Results == nil {
-				return outcome{}, fmt.Errorf("%s: invalid report", name)
+		for _, finding := range run.Results {
+			if driver != "govulncheck" || finding.Level == "error" {
+				return outcome{verdict: failed}, nil
 			}
-			for _, finding := range *run.Results {
-				// SARIF reads an absent level as a warning.
-				if !errorsOnly || finding.Level == "error" {
-					result.verdict = failed
-				}
+			if finding.RuleID == "" || (finding.Level != "warning" && finding.Level != "note") {
+				return outcome{}, invalid
 			}
 		}
-		return result, nil
+		return outcome{verdict: passed}, nil
 	}
 }
 
@@ -318,10 +456,10 @@ func serviceGate(name string) func(string) (outcome, error) {
 		if err != nil {
 			return outcome{}, err
 		}
-		switch strings.TrimSpace(string(data)) {
-		case "PASS":
+		switch string(data) {
+		case "PASS\n":
 			return outcome{verdict: passed}, nil
-		case "FAIL":
+		case "FAIL\n":
 			return outcome{verdict: failed}, nil
 		}
 		return outcome{}, fmt.Errorf("%s: no result", name)
@@ -332,6 +470,9 @@ func serviceGate(name string) func(string) (outcome, error) {
 // dir. The job log always gets the table. The files for publication are only
 // written when every suite and gate passed or is waived.
 func writeSummary(dir, output, release string, log io.Writer) error {
+	if !releaseVersion.MatchString(release) {
+		return errors.New("invalid release version")
+	}
 	var problems []error
 	read := func(s suite) outcome {
 		result, err := s.read(dir)
@@ -398,7 +539,7 @@ func writeSummary(dir, output, release string, log io.Writer) error {
 		fmt.Fprintln(&text, "\nWaivers: none")
 	} else {
 		fmt.Fprintf(&text, "\nWaivers: cPanel: %s\n", waiver)
-		line += fmt.Sprintf(" Waived: cPanel (%s).", html.EscapeString(waiver))
+		line += fmt.Sprintf(" Waived: cPanel (%s).", waiver)
 	}
 
 	if _, err := log.Write(text.Bytes()); err != nil {

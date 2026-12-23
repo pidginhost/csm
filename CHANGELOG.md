@@ -11,7 +11,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Added
 
-- Each release page now links a test summary with the result of every suite and gate, test counts, tested platforms and kernels, and any waiver.
+- Each release page now links verified test counts, suite and gate results, tested platforms and kernels, and any waiver.
 
 ### Security
 

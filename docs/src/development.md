@@ -264,7 +264,7 @@ Inside the integration job, the Ubuntu package index update is retried while the
 
 ### Test and gate reports
 
-Every lint, test and integration job keeps a machine-readable report. Analyzers write SARIF and tests write the `go test -json` event stream. Jobs whose existing artifacts hold no such report write one to `gate-results/`.
+Every lint, test and integration job keeps a machine-readable report. Analyzers write SARIF. Each job that produces a `go test -json` stream records its final size alongside it so a cut between packages is detectable. Integration keeps verbose test logs with coverage results. Jobs whose existing artifacts hold no such report write one to `gate-results/`.
 
 The event stream is longer than GitLab's log limit, so the default test job sends it to `gate-results/unit.jsonl` and prints only the failures. To print the failures of a saved stream:
 
@@ -375,17 +375,17 @@ Every GitHub release carries `test-summary.txt`, and its page carries one line t
 - each test suite, with its result and the number of passed, skipped and failed tests,
 - the platform and kernel of the kernel tests and of each integration host,
 - each gate, with its result,
-- any waiver, with its reason.
+- any [cPanel waiver](cpanel-release-tests.md#releasing-without-cpanel-coverage) in fixed public wording.
 
-Only top-level tests count, not their subtests. Suites marked `container` run on the CI runner's own kernel, which is not kernel coverage, so they show no kernel.
+Only top-level tests count. Skips have a separate count. Repeated tests or conflicting results stop publication. The kernel suite reports its runner's kernel. Other container suites show no kernel.
 
 The `test-summary` job writes both texts from the reports of the lint, test and integration jobs. Nothing in them is written by hand. The job fails when:
 
-- a report is missing, empty, unreadable or incomplete. It reads as `missing`, never as a pass,
+- a report is missing, empty, unreadable or incomplete,
 - a suite or gate failed,
-- the [fixture privacy check](#fixture-privacy-check) finds a private term or a non-documentation IPv4 address in the text, or has no list of private terms.
+- the [fixture privacy check](#fixture-privacy-check) finds a private term or a disallowed address in the waiver reason or public text, or has no list of private terms.
 
-Every publishing job waits for `test-summary`, so a failure stops the release before anything is published. The job log shows the table and names the reports at fault. The reports themselves stay in GitLab, because they name attack samples and hosts.
+On a release tag, publication waits for `test-summary`. The GitHub release job verifies both files against the checksums recorded after the privacy scan. The job log shows the table and names the reports at fault. The reports themselves stay in GitLab, because they name attack samples and hosts.
 
 To render the summary from downloaded job artifacts, unpack them into one directory and run there:
 

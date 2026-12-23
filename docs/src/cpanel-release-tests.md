@@ -41,7 +41,9 @@ The reason must:
 - fit on one line,
 - contain no address, hostname, mailbox or path.
 
-Blank values and bare flags such as `1` are rejected. The reason is published on the release page and in the [test summary](development.md#published-test-results). It is also in the pipeline log and in `dist/cpanel-release.json`, next to `cpanel_coverage: "absent"`. The variable has no effect while `INTEGRATION_CPANEL_SERVER` is set.
+Blank values and bare flags such as `1` are rejected. The variable has no effect while `INTEGRATION_CPANEL_SERVER` is set.
+
+The full reason stays in the private integration report, `dist/cpanel-release.json`, next to `cpanel_coverage: "absent"`. The pipeline log records the waiver. The release page and [test summary](development.md#published-test-results) use fixed wording. They identify maintenance for the example above and lack of a licence for `no licensed cPanel server available`. Other reasons appear as `cPanel test server unavailable`.
 
 Do not read such a release as cPanel-tested. That pipeline does not validate:
 

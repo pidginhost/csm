@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -17,6 +18,7 @@ func events(pkg string, actions ...string) string {
 	for i, action := range actions {
 		name := "Test" + string(rune('A'+i))
 		out.WriteString(`{"Action":"run","Package":"` + pkg + `","Test":"` + name + `"}` + "\n")
+		out.WriteString(`{"Action":"run","Package":"` + pkg + `","Test":"` + name + `/private-sample-case"}` + "\n")
 		out.WriteString(`{"Action":"` + action + `","Package":"` + pkg + `","Test":"` + name + `/private-sample-case"}` + "\n")
 		out.WriteString(`{"Action":"` + action + `","Package":"` + pkg + `","Test":"` + name + `"}` + "\n")
 		if action == "fail" {
@@ -28,9 +30,9 @@ func events(pkg string, actions ...string) string {
 }
 
 const (
-	cleanSARIF = `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"tool"}},"results":[]}]}`
+	cleanSARIF = `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"gosec"}},"results":[]}]}`
 	coverage   = `{"cpanel_coverage":"present","package_checks":"passed","server":"91","snapshot":"fixture"}`
-	waiver     = `{"cpanel_coverage":"absent","reason":"cPanel test server is down for <b>maintenance</b>","package_checks":"not run"}`
+	waiver     = `{"cpanel_coverage":"absent","reason":"cPanel test server is down for maintenance","package_checks":"not run"}`
 )
 
 func hostLog(platform, kernel string) string {
@@ -42,7 +44,7 @@ func hostLog(platform, kernel string) string {
 // passingReports holds every report a release pipeline keeps, all clean.
 func passingReports() map[string]string {
 	inventory := `[{"Package":"pkg","Name":"TestA"}]`
-	return map[string]string{
+	reports := map[string]string{
 		"gate-results/unit.jsonl":                         events("first", "pass", "pass", "skip") + events("second", "pass"),
 		"production-results/portable/tests.jsonl":         events("pkg", "pass", "skip"),
 		"production-results/portable/inventory.json":      inventory,
@@ -50,7 +52,7 @@ func passingReports() map[string]string {
 		"production-results/kernel/tests.jsonl":           events("pkg", "pass"),
 		"production-results/kernel/inventory.json":        inventory,
 		"production-results/kernel/queue-required.json":   inventory,
-		"production-results/kernel/engines.txt":           "go version go1.27.5 linux/amd64\nCPUs 8\nLinux build-host 5.14.0-611.49.2.el9_7.x86_64 #1 SMP x86_64 GNU/Linux\n",
+		"production-results/kernel/engines.txt":           "go version go1.27.5 linux/amd64\nCPUs 8\nLinux build-host 5.14.0-611.49.2.el9_7.x86_64 #1 SMP x86_64 GNU/Linux\n" + strings.Repeat("a", 40) + "\n",
 		"corpus-results/tests.jsonl":                      events("corpus", "pass"),
 		"attack-corpus-results/tests.jsonl":               events("attack", "pass", "pass"),
 		"dist/integ-alma9.log":                            hostLog("almalinux 9.7", "5.14.0-611.49.2.el9_7.x86_64"),
@@ -58,14 +60,20 @@ func passingReports() map[string]string {
 		"dist/integ-cpanel.log":                           hostLog("almalinux 8.10", "4.18.0-553.186.1.el8_10.x86_64"),
 		"dist/cpanel-release.json":                        coverage,
 		".cache/systemd-account-roots/result":             "PASS\n",
-		"gate-results/lint.sarif":                         cleanSARIF,
-		"gate-results/lint-tagged.sarif":                  cleanSARIF,
+		"gate-results/lint.sarif":                         strings.Replace(cleanSARIF, "gosec", "golangci-lint", 1),
+		"gate-results/lint-tagged.sarif":                  strings.Replace(cleanSARIF, "gosec", "golangci-lint", 1),
 		"gosec.sarif":                                     cleanSARIF,
 		"gate-results/gosec-tagged.sarif":                 cleanSARIF,
-		"gate-results/govulncheck.sarif":                  cleanSARIF,
+		"gate-results/govulncheck.sarif":                  strings.Replace(cleanSARIF, "gosec", "govulncheck", 1),
 		"gate-results/fixtures.txt":                       "282 fixture file(s) checked; no disallowed IPv4 literals.\n4000 file(s) scanned for private terms; none found.\n",
-		"gate-results/promtool.txt":                       "Checking example.yml\n SUCCESS: example.yml is valid prometheus config file syntax\n\n",
+		"gate-results/promtool.txt":                       "Checking docs/src/examples/prometheus-scrape.yml\n SUCCESS: docs/src/examples/prometheus-scrape.yml is valid prometheus config file syntax\n\n",
 	}
+	for name, content := range reports {
+		if strings.HasSuffix(name, ".jsonl") {
+			reports[name+".size"] = fmt.Sprintln(len(content))
+		}
+	}
+	return reports
 }
 
 // summarize writes the reports to a scratch directory and returns what the job
@@ -152,14 +160,14 @@ func TestSummaryShowsTheWaiverWithItsReason(t *testing.T) {
 	for _, want := range []string{
 		"Integration, cPanel        waived  -       -        -       -              -\n",
 		"cPanel package install and upgrade  waived\n",
-		"Waivers: cPanel: cPanel test server is down for <b>maintenance</b>\n",
+		"Waivers: cPanel: cPanel test server is down for maintenance\n",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("summary misses %q:\n%s", want, text)
 		}
 	}
 	// GitHub renders the line as Markdown, so the reason must not add markup.
-	for _, want := range []string{"7 suites and 8 gates passed", "Waived: cPanel (cPanel test server is down for &lt;b&gt;maintenance&lt;/b&gt;)."} {
+	for _, want := range []string{"7 suites and 8 gates passed", "Waived: cPanel (cPanel test server is down for maintenance)."} {
 		if !strings.Contains(line, want) {
 			t.Errorf("line misses %q: %s", want, line)
 		}
@@ -168,7 +176,7 @@ func TestSummaryShowsTheWaiverWithItsReason(t *testing.T) {
 		t.Errorf("line claims a platform that did not run: %s", line)
 	}
 
-	reports["dist/cpanel-release.json"] = `{"cpanel_coverage":"absent","reason":" "}`
+	reports["dist/cpanel-release.json"] = `{"cpanel_coverage":"absent","package_checks":"not run","reason":" "}`
 	if _, _, _, err := summarize(t, reports); err == nil {
 		t.Error("a waiver without a reason was published")
 	}
@@ -216,7 +224,7 @@ func TestSummaryRefusesFailedAndIncompleteResults(t *testing.T) {
 		{"host with an odd platform", "dist/integ-alma9.log", hostLog("server1.example.com", "5.14.0"), "missing"},
 		{"kernel line with an odd release", "production-results/kernel/engines.txt", "Linux build-host server1.example.com #1\n", "missing"},
 		{"analyser finding", "gosec.sarif", strings.Replace(cleanSARIF, `"results":[]`, `"results":[{"ruleId":"G101","level":"note"}]`, 1), "fail"},
-		{"called vulnerability", "gate-results/govulncheck.sarif", strings.Replace(cleanSARIF, `"results":[]`, `"results":[{"level":"error"}]`, 1), "fail"},
+		{"called vulnerability", "gate-results/govulncheck.sarif", strings.Replace(passingReports()["gate-results/govulncheck.sarif"], `"results":[]`, `"results":[{"level":"error"}]`, 1), "fail"},
 		{"analyser without results", "gosec.sarif", strings.Replace(cleanSARIF, `,"results":[]`, "", 1), "missing"},
 		{"analyser without runs", "gosec.sarif", `{"version":"2.1.0","runs":[]}`, "missing"},
 		{"service failed", ".cache/systemd-account-roots/result", "FAIL\n", "fail"},
@@ -227,6 +235,9 @@ func TestSummaryRefusesFailedAndIncompleteResults(t *testing.T) {
 		t.Run(tc.label, func(t *testing.T) {
 			reports := passingReports()
 			reports[tc.report] = tc.content
+			if strings.HasSuffix(tc.report, ".jsonl") {
+				reports[tc.report+".size"] = fmt.Sprintln(len(tc.content))
+			}
 			log, text, line, err := summarize(t, reports)
 			if err == nil || text != "" || line != "" {
 				t.Fatalf("release accepted: err=%v\n%s", err, log)
@@ -242,7 +253,7 @@ func TestSummaryRefusesFailedAndIncompleteResults(t *testing.T) {
 // Its own gate passes on those.
 func TestSummaryAcceptsUncalledVulnerabilities(t *testing.T) {
 	reports := passingReports()
-	reports["gate-results/govulncheck.sarif"] = strings.Replace(cleanSARIF, `"results":[]`, `"results":[{"level":"note"},{"level":"warning"}]`, 1)
+	reports["gate-results/govulncheck.sarif"] = strings.Replace(reports["gate-results/govulncheck.sarif"], `"results":[]`, `"results":[{"ruleId":"A","level":"note"},{"ruleId":"B","level":"warning"}]`, 1)
 	if log, _, _, err := summarize(t, reports); err != nil {
 		t.Fatalf("uncalled advisories block the release: %v\n%s", err, log)
 	}
@@ -254,6 +265,7 @@ func TestSummaryNamesNoTestSampleOrHost(t *testing.T) {
 	for _, action := range []string{"pass", "fail"} {
 		reports := passingReports()
 		reports["attack-corpus-results/tests.jsonl"] = events("attack", "pass", action)
+		reports["attack-corpus-results/tests.jsonl.size"] = fmt.Sprintln(len(reports["attack-corpus-results/tests.jsonl"]))
 		log, text, line, err := summarize(t, reports)
 		if (err == nil) != (action == "pass") {
 			t.Fatalf("%s: err=%v", action, err)
@@ -318,3 +330,114 @@ FAILED bad
 type errorReader struct{}
 
 func (errorReader) Read([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+func TestSummaryRejectsInconsistentReports(t *testing.T) {
+	good := passingReports()
+	const host = "dist/integ-alma9.log"
+	const unit = "gate-results/unit.jsonl"
+	replaceHost := func(old, next string) string { return strings.Replace(good[host], old, next, 1) }
+	for _, tc := range []struct{ label, name, bad string }{
+		{"cut at package boundary", unit, events("first", "pass", "pass", "skip")},
+		{"host retry", host, replaceHost("TestTwo", "TestOne")},
+		{"host retry after skip", host, replaceHost("\nPASS\n", "\n=== RUN   TestTwo\n--- PASS: TestTwo (0.01s)\nPASS\n")},
+		{"host unfinished", host, replaceHost("--- SKIP: TestTwo (0.00s)", "")},
+		{"host malformed", host, replaceHost("--- PASS: TestOne (0.00s)", "--- PASS: junk")},
+		{"host trailing run", host, good[host] + "=== RUN   TestThree\n"},
+		{"host truncated coverage", host, strings.TrimSuffix(good[host], "...\n")},
+		{"host address", host, replaceHost("5.14.0-611.49.2.el9_7.x86_64", "192.0.2.1")},
+		{"host suffix", host, replaceHost("x86_64", "x86_64.example.invalid")},
+		{"platform name", host, replaceHost("almalinux", "privateaccount")},
+		{"platform mismatch", host, replaceHost("almalinux 9.7", "ubuntu 24.04")},
+		{"kernel truncated", "production-results/kernel/engines.txt", strings.TrimSuffix(good["production-results/kernel/engines.txt"], strings.Repeat("a", 40)+"\n")},
+		{"empty requirements", "production-results/kernel/queue-required.json", "[]"},
+		{"null requirements", "production-results/portable/queue-required.json", "null"},
+		{"duplicate status", cpanelReport, strings.Replace(coverage, `"package_checks":`, `"package_checks":"failed","package_checks":`, 1)},
+		{"duplicate results", "gosec.sarif", strings.Replace(cleanSARIF, `"results":[]`, `"results":[{"level":"error"}],"results":[]`, 1)},
+		{"waiver with host results", cpanelReport, waiver},
+		{"inconsistent waiver", cpanelReport, strings.Replace(waiver, "not run", "failed", 1)},
+		{"partial privacy check", "gate-results/fixtures.txt", "4 file(s) scanned for private terms; none found.\n"},
+		{"contradictory privacy check", "gate-results/fixtures.txt", good["gate-results/fixtures.txt"] + "FAIL\n"},
+		{"two promtool results", "gate-results/promtool.txt", good["gate-results/promtool.txt"] + " FAILED\n"},
+		{"partial sarif", "gosec.sarif", `{"runs":[{"results":[]}]}`},
+		{"wrong tool", "gosec.sarif", good["gate-results/lint.sarif"]},
+		{"failed invocation", "gosec.sarif", strings.Replace(cleanSARIF, `"results":[]`, `"invocations":[{"executionSuccessful":false}],"results":[]`, 1)},
+		{"invalid advisory", "gate-results/govulncheck.sarif", strings.Replace(good["gate-results/govulncheck.sarif"], `"results":[]`, `"results":[{}]`, 1)},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			reports := passingReports()
+			reports[tc.name] = tc.bad
+			if tc.label == "inconsistent waiver" {
+				delete(reports, "dist/integ-cpanel.log")
+			}
+			if _, text, line, err := summarize(t, reports); err == nil || text != "" || line != "" {
+				t.Fatal("invalid report produced public results")
+			}
+		})
+	}
+}
+
+func TestCountEventsRequiresCompleteUniqueTests(t *testing.T) {
+	ok := events("pkg", "pass", "skip")
+	for label, stream := range map[string]string{
+		"duplicate action":        strings.Replace(ok, `"Action":"pass"`, `"Action":"skip","Action":"pass"`, 1),
+		"duplicate final outcome": strings.Replace(ok, `"Action":"pass","Package":"pkg","Test":"TestA"`, `"Action":"skip","Action":"pass","Package":"pkg","Test":"TestA"`, 1),
+		"unmatched pause":         strings.Replace(ok, "\n", "\n"+`{"Action":"pause","Package":"pkg","Test":"TestMissing"}`+"\n", 1),
+		"retry":                   ok + ok,
+		"skip then pass":          strings.ReplaceAll(events("pkg", "skip", "pass"), "TestB", "TestA"),
+		"no package start":        strings.SplitN(ok, "\n", 2)[1],
+		"unfinished test":         strings.Replace(ok, `{"Action":"skip","Package":"pkg","Test":"TestB"}`, "", 1),
+		"missing test start":      strings.Replace(ok, `{"Action":"run","Package":"pkg","Test":"TestA"}`, "", 1),
+		"test after package":      ok + `{"Action":"run","Package":"pkg","Test":"TestA/case"}` + "\n",
+		"missing package":         ok + "{}\n",
+		"invalid build":           ok + `{"Action":"build-fail","ImportPath":"p"}` + "\n",
+		"unknown action":          strings.Replace(ok, `"skip"`, `"other"`, 1),
+		"subtest failed":          strings.Replace(ok, `"skip"`, `"fail"`, 1),
+		"unterminated":            strings.TrimSpace(ok),
+	} {
+		t.Run(label, func(t *testing.T) {
+			if result, err := countEvents(strings.NewReader(stream)); err == nil && result.failed == 0 {
+				t.Fatalf("invalid events passed with %+v", result)
+			}
+		})
+	}
+}
+
+func TestSummaryProtectsPrivateWaiverDetails(t *testing.T) {
+	for _, detail := range []string{"privateaccount", "private-sample-case", "2001:db8::1", "192.0.2.1", "host.example.invalid", "/private", strings.Repeat("a", 64), "[link](file)", "<b>maintenance</b>"} {
+		reports := passingReports()
+		delete(reports, "dist/integ-cpanel.log")
+		reports[cpanelReport] = strings.Replace(waiver, "maintenance", detail, 1)
+		log, text, line, err := summarize(t, reports)
+		if detail == "privateaccount" && (err != nil || !strings.Contains(text, "Waivers: cPanel: cPanel test server unavailable") || !strings.Contains(line, "Waived: cPanel (cPanel test server unavailable)")) {
+			t.Fatal("a valid private reason must yield a fixed public waiver")
+		}
+		if strings.Contains(log+text+line+fmt.Sprint(err), detail) {
+			t.Error("waiver detail escaped into output")
+		}
+	}
+}
+
+func TestSummaryRejectsNonVersionTag(t *testing.T) {
+	var log bytes.Buffer
+	if err := writeSummary(t.TempDir(), t.TempDir(), "v1.2.3/privateaccount", &log); err == nil || strings.Contains(log.String(), "privateaccount") {
+		t.Fatal("unsafe tag echoed in summary")
+	}
+}
+
+func TestCountEventsKeepsTopLevelFailureCounts(t *testing.T) {
+	stream := events("pkg", "pass", "fail", "skip", "fail")
+	got, err := countEvents(strings.NewReader(stream))
+	if err != nil || got != (counts{passed: 1, failed: 2, skipped: 1}) {
+		t.Fatalf("counts = %+v, error = %v", got, err)
+	}
+}
+
+func TestSummaryAcceptsDebianKernelRunner(t *testing.T) {
+	reports := passingReports()
+	const path = "production-results/kernel/engines.txt"
+	const kernel = "6.12.57+deb13-amd64"
+	reports[path] = strings.Replace(reports[path], "5.14.0-611.49.2.el9_7.x86_64", kernel, 1)
+	if _, text, line, err := summarize(t, reports); err != nil || !strings.Contains(text, kernel) || !strings.Contains(line, kernel) {
+		t.Fatalf("kernel runner report rejected: %v", err)
+	}
+}

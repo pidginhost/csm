@@ -22,14 +22,13 @@ if [[ -n "${CI_COMMIT_TAG:-}" ]] && [[ -z "$server" ]]; then
         echo "ERROR: CSM_RELEASE_WITHOUT_CPANEL must state why cPanel coverage is unavailable in a single-line reason of at least 12 characters and two words" >&2
         exit 1
     fi
-    # The release page shows the reason. Every address, hostname, mailbox and
-    # path has one of these shapes; private names without one are left to the
-    # scan of the finished summary.
+    # The reason stays in private evidence. Reject obvious identifiers
+    # here before the summary job checks it against the private terms.
     if [[ "$waiver" =~ [@/\\] ]] || [[ "$waiver" =~ [.:][^[:blank:]] ]]; then
-        echo "ERROR: CSM_RELEASE_WITHOUT_CPANEL is published with the release and must not contain an address, hostname, mailbox or path" >&2
+        echo "ERROR: CSM_RELEASE_WITHOUT_CPANEL must not contain an address, hostname, mailbox or path" >&2
         exit 1
     fi
-    echo "NOTICE: releasing WITHOUT cPanel coverage: ${waiver}" >&2
+    echo "NOTICE: releasing WITHOUT cPanel coverage" >&2
     echo "NOTICE: WHM plugin installation, mail integration, platform paths and upgrade behaviour are NOT validated by this pipeline" >&2
 fi
 if [[ -z "$server" ]] && [[ -z "$snapshot" ]]; then

@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"flag"
 	"fmt"
@@ -238,8 +239,11 @@ func verifyFiles(inventoryPath, requiredPath, eventsPath string) error {
 		if err != nil {
 			return err
 		}
-		if err := json.Unmarshal(data, dest); err != nil {
+		if err := jsonv2.Unmarshal(data, dest); err != nil {
 			return err
+		}
+		if len(*dest) == 0 {
+			return errors.New("empty test list")
 		}
 	}
 	file, err := os.Open(eventsPath)
