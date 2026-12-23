@@ -20,6 +20,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - PHP Shield keeps loading recognised plugins when settings share a line, and doctor warns when PHP versions disagree about protection.
 - PHP Shield no longer loads a different plugin when a site uses an expression for its filename.
 - PHP Shield no longer loads a plugin that a later site setting overrides.
+- CSM keeps security plugins active when PHP Shield coverage is uncertain.
 
 ### Changed
 
@@ -29,8 +30,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 - PHP files cleaned after detection no longer use automatic response capacity when their permissions or timestamps change.
 - CSM no longer reports an unexpected setgid bit on the `wall` command on Debian 11 and 12 and Ubuntu 20.04 to 23.10.
-- `csm doctor` no longer warns that a removed PHP version runs without PHP Shield.
-- A removed PHP version no longer stops CSM from restoring PHP Shield on sites that load a security plugin.
+- Removed PHP versions no longer trigger false warnings or prevent PHP Shield from protecting sites.
 
 ## [4.22.0] - 2026-12-23
 

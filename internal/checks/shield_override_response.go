@@ -50,7 +50,7 @@ func shieldChainsPreludes() bool {
 		return false
 	}
 	masters, err := phpshield.FPMMasters(shieldProcRoot)
-	return err == nil && len(phpshield.UncoveredFPM(masters, written)) == 0
+	return err == nil && len(phpshield.UncoveredFPM(masters, written, shieldIniDirGlobs)) == 0
 }
 
 // AutoNeutralizeShieldOverrides switches off the per-directory settings that

@@ -89,11 +89,12 @@ func TestFPMMastersStartedBeforeShieldIni(t *testing.T) {
 		t.Fatalf("units = %v", units)
 	}
 	var uncovered []string
-	written, missing, _ := IniCoverage([]string{filepath.Join(base, "*", "etc", "php.d")}, "x")
+	globs := []string{filepath.Join(base, "*", "etc", "php.d")}
+	written, missing, _ := IniCoverage(globs, "x")
 	if !slices.Equal(missing, []string{noShield}) {
 		t.Fatalf("missing = %v", missing)
 	}
-	for _, m := range UncoveredFPM(masters, written) {
+	for _, m := range UncoveredFPM(masters, written, globs) {
 		uncovered = append(uncovered, m.IniDir)
 	}
 	// PHP outside the Shield's directories is not the Shield's to cover.

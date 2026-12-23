@@ -36,18 +36,14 @@ func phpShieldCoverageDoctorChecks(cfg *config.Config, snap *health.Snapshot) []
 		}}
 	}
 	written, missing, installed := phpshield.IniCoverage(phpShieldIniDirGlobs, phpShieldPath)
-	if !installed {
-		return []DoctorCheck{{Name: name, Status: "warn", Message: "no supported PHP version was found", Fix: "verify the active PHP configuration"}}
-	}
-	if len(missing) > 0 {
-		return []DoctorCheck{{
-			Name:    name,
-			Status:  "warn",
-			Message: "PHP runs without the Shield for the versions configured in " + strings.Join(missing, ", "),
-			Fix:     "run `csm enable --php-shield`, then restart PHP",
-		}}
-	}
 	var warnings, fixes []string
+	if !installed {
+		warnings = append(warnings, "no supported PHP installation was found")
+		fixes = append(fixes, "verify the active PHP configuration")
+	} else if len(missing) > 0 {
+		warnings = append(warnings, "cannot confirm PHP Shield coverage in "+strings.Join(missing, ", "))
+		fixes = append(fixes, "run `csm enable --php-shield`, then restart PHP")
+	}
 	if warning, fix := fpmCoverageWarning(written); warning != "" {
 		warnings = append(warnings, warning)
 		fixes = append(fixes, fix)
@@ -74,7 +70,7 @@ func fpmCoverageWarning(written map[string]time.Time) (string, string) {
 	if err != nil {
 		return "PHP-FPM coverage could not be verified: " + err.Error(), "check access to /proc and run csm doctor again"
 	}
-	uncovered := phpshield.UncoveredFPM(masters, written)
+	uncovered := phpshield.UncoveredFPM(masters, written, phpShieldIniDirGlobs)
 	if len(uncovered) == 0 {
 		return "", ""
 	}

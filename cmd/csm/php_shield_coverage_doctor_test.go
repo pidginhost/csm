@@ -44,7 +44,7 @@ func setupShieldCoverageDoctor(t *testing.T, shield string, bothLoad bool) (cfg 
 	if err := os.WriteFile(filepath.Join(phpShieldProcRoot, "uptime"), []byte("1000.00 123.00\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	phpShieldIniDirGlobs = []string{filepath.Join(dir, "*", "php.d")}
+	phpShieldIniDirGlobs = []string{filepath.Join(dir, "*php[0-9]*", "php.d")}
 	cfg = &config.Config{}
 	cfg.PHPShield.Enabled = true
 	return cfg, unloaded
@@ -112,7 +112,7 @@ func TestPHPShieldCoverageDoctorUnprotected(t *testing.T) {
 // A removed PHP version leaves its ini directory behind. It serves no request,
 // so doctor reports it only while a PHP-FPM started before the removal runs.
 func TestPHPShieldCoverageDoctorRemovedPHP(t *testing.T) {
-	cfg, _ := setupShieldCoverageDoctor(t, shieldContent, true)
+	cfg, installed := setupShieldCoverageDoctor(t, shieldContent, true)
 	leftover := filepath.Join(t.TempDir(), "ea-php74", "root", "etc", "php.d")
 	if err := os.MkdirAll(leftover, 0o755); err != nil {
 		t.Fatal(err)
@@ -132,10 +132,39 @@ func TestPHPShieldCoverageDoctorRemovedPHP(t *testing.T) {
 		t.Fatalf("removed PHP version still running: %+v", checks)
 	}
 
+	if err := os.Remove(filepath.Join(installed, phpshield.IniName)); err != nil {
+		t.Fatal(err)
+	}
+	checks = phpShieldCoverageDoctorChecks(cfg, &health.Snapshot{})
+	if len(checks) != 1 || checks[0].Status != "warn" || !strings.Contains(checks[0].Message, installed) || !strings.Contains(checks[0].Message, leftover) {
+		t.Fatalf("missing concurrent PHP-FPM warning: %+v", checks)
+	}
+
 	phpShieldIniDirGlobs = []string{leftover}
 	checks = phpShieldCoverageDoctorChecks(cfg, &health.Snapshot{})
-	if len(checks) != 1 || checks[0].Status != "warn" || !strings.Contains(checks[0].Message, "no supported PHP") {
+	if len(checks) != 1 || checks[0].Status != "warn" || !strings.Contains(checks[0].Message, "no supported PHP") || !strings.Contains(checks[0].Message, leftover) {
 		t.Fatalf("only a removed PHP version: %+v", checks)
+	}
+}
+
+func TestPHPShieldPinDoctorRemovedPHP(t *testing.T) {
+	cfg, _ := setupShieldCoverageDoctor(t, shieldContent, true)
+	cfg.AutoResponse.Enabled, cfg.AutoResponse.CleanHtaccess = true, true
+	withShieldPin(t, []string{"/home"}, nil)
+	if _, _, err := writePHPShieldIniFiles([]string{"/home"}); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "php74", "etc", "php.d")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	phpShieldIniDirGlobs = append(phpShieldIniDirGlobs, dir)
+	if got := phpShieldPinDoctorChecks(cfg); len(got) != 1 || got[0].Status != "ok" {
+		t.Fatalf("removed version reported as unpinned: %+v", got)
+	}
+	setupShieldAltFPM(t, dir)
+	if got := phpShieldPinDoctorChecks(cfg); len(got) != 1 || got[0].Status != "warn" || !strings.Contains(got[0].Message, "/home") {
+		t.Fatalf("missed running unpinned version: %+v", got)
 	}
 }
 

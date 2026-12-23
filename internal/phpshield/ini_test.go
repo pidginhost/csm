@@ -33,10 +33,10 @@ func installedIniDir(t *testing.T) string {
 
 func TestIniDirsWithoutShield(t *testing.T) {
 	dir := t.TempDir()
-	addPHP(t, dir, "usr/bin/php")
 	script := filepath.Join(dir, "php_shield.php")
 	write := func(name, body string) string {
-		d := filepath.Join(dir, name, "php.d")
+		addPHP(t, filepath.Join(dir, name), "usr/bin/php")
+		d := filepath.Join(dir, name, "etc", "php.d")
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -64,10 +64,10 @@ func TestIniDirsWithoutShield(t *testing.T) {
 	emptied := write("emptied", "; nothing\n")
 	elsewhere := write("elsewhere", "auto_prepend_file = /tmp/other.php\n")
 	linked := write("linked", "")
-	if err := os.Symlink(filepath.Join(dir, "loads", "php.d", IniName), filepath.Join(linked, IniName)); err != nil {
+	if err := os.Symlink(filepath.Join(dir, "loads", "etc", "php.d", IniName), filepath.Join(linked, IniName)); err != nil {
 		t.Fatal(err)
 	}
-	_, got, _ := IniCoverage([]string{filepath.Join(dir, "*", "php.d")}, script)
+	_, got, _ := IniCoverage([]string{filepath.Join(dir, "*", "etc", "php.d")}, script)
 	want := []string{emptied, elsewhere, linked, missing, comment, overridden, suffix, later, scoped}
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
@@ -136,9 +136,19 @@ func TestIniCoverageSkipsRemovedPHP(t *testing.T) {
 			link(t, filepath.Join(root, "usr/bin/php-gone"), filepath.Join(root, "usr/bin/php"))
 		}, false},
 		{"leftover build tools", alt, func(t *testing.T, root string) {
-			for _, name := range []string{"phpize", "php-config", "pear"} {
+			for _, name := range []string{"phpize", "php-config", "pear", "phpize82", "php-config8.2", "phpenmod", "php8.2-helper", "php-fpm-exporter"} {
 				addPHP(t, root, "usr/bin/"+name)
 			}
+		}, false},
+		{"non-executable leftover", ea, func(t *testing.T, root string) {
+			addPHP(t, root, "usr/bin/php")
+			if err := os.Chmod(filepath.Join(root, "usr/bin/php"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+		{"dangling chain", ls, func(t *testing.T, root string) {
+			link(t, "lsphp82", filepath.Join(root, "bin/lsphp"))
+			link(t, "gone", filepath.Join(root, "bin/lsphp82"))
 		}, false},
 		{"file in place of a program directory", ea, program("usr"), false},
 		{"directory named like PHP", ea, program("usr/bin/php/readme"), false},
@@ -146,11 +156,30 @@ func TestIniCoverageSkipsRemovedPHP(t *testing.T) {
 		{"ea fpm without cli", ea, program("usr/sbin/php-fpm"), true},
 		{"ea litespeed only", ea, program("usr/bin/lsphp"), true},
 		{"ea apache module only", ea, program("usr/lib64/apache2/modules/libphp7.so"), true},
+		{"apache module without execute bits", ea, func(t *testing.T, root string) {
+			path := "usr/lib64/apache2/modules/mod_php.so"
+			addPHP(t, root, path)
+			if err := os.Chmod(filepath.Join(root, path), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, true},
+		{"phpdbg", ea, program("usr/bin/phpdbg"), true},
 		{"alt cgi only", alt, program("usr/bin/php-cgi"), true},
 		{"alt fpm without cli", alt, program("usr/sbin/php-fpm"), true},
 		{"alt apache module only", alt, program("usr/lib64/httpd/modules/libphp.so"), true},
 		{"litespeed", ls, program("bin/lsphp"), true},
+		{"litespeed versioned fcgi", ls, program("../fcgi-bin/lsphp82"), true},
+		{"litespeed other version", ls, program("../fcgi-bin/lsphp83"), false},
+		{"litespeed dangling fcgi", ls, func(t *testing.T, root string) {
+			link(t, "../lsphp82/bin/lsphp", filepath.Join(root, "../fcgi-bin/lsphp82"))
+		}, false},
 		{"versioned program", ls, program("bin/php8.2"), true},
+		{"versioned fpm", alt, program("usr/sbin/php82-fpm"), true},
+		{"chained program", ls, func(t *testing.T, root string) {
+			addPHP(t, root, "bin/runtime")
+			link(t, "runtime", filepath.Join(root, "bin/active"))
+			link(t, "active", filepath.Join(root, "bin/lsphp"))
+		}, true},
 		{"program behind a link", ea, func(t *testing.T, root string) {
 			elsewhere := t.TempDir()
 			addPHP(t, elsewhere, "php")
@@ -176,6 +205,31 @@ func TestIniCoverageSkipsRemovedPHP(t *testing.T) {
 				t.Fatal(err)
 			}
 			link(t, filepath.Join(chroot, "etc"), filepath.Join(root, "etc"))
+		}, true},
+		{"intermediate installation", alt, func(t *testing.T, root string) {
+			middle := t.TempDir()
+			addPHP(t, middle, "usr/bin/lsphp")
+			dir := filepath.Join(root, "etc/php.d")
+			if err := os.Remove(dir); err != nil {
+				t.Fatal(err)
+			}
+			link(t, t.TempDir(), filepath.Join(middle, "etc/php.d"))
+			link(t, filepath.Join(middle, "etc/php.d"), dir)
+		}, true},
+		{"ini directory link loop", ea, func(t *testing.T, root string) {
+			dir := filepath.Join(root, "etc/php.d")
+			if err := os.Remove(dir); err != nil {
+				t.Fatal(err)
+			}
+			link(t, "php.d", dir)
+		}, true},
+		{"dangling ini directory with live php", ls, func(t *testing.T, root string) {
+			addPHP(t, root, "bin/lsphp")
+			dir := filepath.Join(root, "etc/php.d")
+			if err := os.Remove(dir); err != nil {
+				t.Fatal(err)
+			}
+			link(t, "gone", dir)
 		}, true},
 		{"program cannot be resolved", ea, func(t *testing.T, root string) {
 			link(t, "php", filepath.Join(root, "usr/bin/php"))

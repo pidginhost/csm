@@ -10,8 +10,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
+
+	"github.com/pidginhost/csm/internal/platform"
 )
 
 // IniName is the scan-directory ini file that loads the Shield.
@@ -31,75 +34,144 @@ var IniDirGlobs = []string{
 // removal can outlive it. installed is false if only such versions are left.
 func IniCoverage(globs []string, script string) (written map[string]time.Time, missing []string, installed bool) {
 	written = map[string]time.Time{}
-	for _, pattern := range globs {
-		matches, _ := filepath.Glob(pattern)
-		for _, dir := range matches {
-			if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-				continue
+	for _, dir := range iniDirectories(globs) {
+		installed = installed || dir.installed
+		var at time.Time
+		if dir.readable {
+			ini, err := os.Lstat(filepath.Join(dir.path, IniName))
+			if err == nil && ini.Mode().IsRegular() && iniDirLoadsShield(dir.path, script) {
+				at = ini.ModTime()
 			}
-			present := phpInstalled(dir)
-			installed = installed || present
-			ini, err := os.Lstat(filepath.Join(dir, IniName))
-			if err != nil || !ini.Mode().IsRegular() || !iniDirLoadsShield(dir, script) {
-				written[dir] = time.Time{}
-				if present {
-					missing = append(missing, dir)
-				}
-				continue
-			}
-			written[dir] = ini.ModTime()
+		}
+		if dir.installed && at.IsZero() {
+			missing = append(missing, dir.path)
+		}
+		for _, alias := range dir.aliases {
+			written[alias] = at
 		}
 	}
 	slices.Sort(missing)
 	return written, slices.Compact(missing), installed
 }
 
-// phpProgramDirs are where the EasyApache, alt-php and LiteSpeed packages put
-// PHP's programs and Apache modules, relative to the parent of etc/php.d.
-var phpProgramDirs = []string{
-	"bin", "sbin", "usr/bin", "usr/sbin",
-	"usr/lib64/apache2/modules", "usr/lib64/httpd/modules",
-	"usr/lib/apache2/modules", "usr/lib/httpd/modules",
+// ActiveIniDirs limits the account override check to PHP versions that may
+// still serve sites. Installation and removal must manage every directory.
+func ActiveIniDirs(globs []string, procRoot string) []string {
+	var dirs []string
+	scan := sync.OnceValues(func() ([]FPMMaster, error) { return FPMMasters(procRoot) })
+	for _, dir := range iniDirectories(globs) {
+		if !dir.installed {
+			masters, scanErr := scan()
+			if scanErr == nil && !slices.ContainsFunc(masters, func(m FPMMaster) bool {
+				return slices.Contains(dir.aliases, m.IniDir)
+			}) {
+				continue
+			}
+		}
+		dirs = append(dirs, dir.path)
+	}
+	return dirs
 }
 
-// phpInstalled reports whether the PHP version that reads iniDir may still be
-// installed. The Shield's own ini is in no package, so it keeps the directory
-// after PHP is removed. Anything that cannot be inspected counts as installed,
-// so that a doubt never hides a PHP version running without the Shield.
-func phpInstalled(iniDir string) bool {
-	resolved, err := filepath.EvalSymlinks(iniDir)
-	if err != nil {
-		return true
-	}
-	// A linked ini directory may belong to an installation elsewhere.
-	for _, dir := range []string{iniDir, resolved} {
-		for _, sub := range phpProgramDirs {
-			if holdsPHP(filepath.Join(filepath.Dir(filepath.Dir(dir)), sub)) {
-				return true
+type iniDirectory struct {
+	path      string
+	aliases   []string
+	installed bool
+	readable  bool
+}
+
+func iniDirectories(globs []string) []iniDirectory {
+	var out []iniDirectory
+	for _, pattern := range globs {
+		dirs, err := iniCandidates(pattern)
+		if err != nil {
+			out = append(out, iniDirectory{path: pattern, installed: true})
+			continue
+		}
+		for _, dir := range dirs {
+			aliases, err := iniDirAliases(dir)
+			present := err != nil && !isAbsent(err) || slices.ContainsFunc(aliases, func(alias string) bool {
+				return platform.MayHavePHP(filepath.Dir(filepath.Dir(alias)))
+			})
+			if present || err == nil {
+				out = append(out, iniDirectory{path: dir, aliases: aliases, installed: present, readable: err == nil})
 			}
 		}
 	}
-	return false
+	return out
 }
 
-func holdsPHP(dir string) bool {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return !isAbsent(err)
+// Only the version component varies. filepath.Glob silently drops unreadable
+// installations, which would let the response switch off a plugin there.
+func iniCandidates(pattern string) ([]string, error) {
+	i := strings.IndexAny(pattern, "*?[")
+	if i < 0 {
+		return []string{pattern}, nil
 	}
+	root, _ := filepath.Split(pattern[:i])
+	version, rest, _ := strings.Cut(pattern[len(root):], "/")
+	entries, err := os.ReadDir(root)
+	if isAbsent(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var dirs []string
 	for _, entry := range entries {
-		name := entry.Name()
-		// Each SAPI can be installed alone. These two only build extensions.
-		if name == "phpize" || name == "php-config" ||
-			!strings.HasPrefix(name, "php") && !strings.HasPrefix(name, "lsphp") && !strings.HasPrefix(name, "libphp") {
+		match, err := filepath.Match(version, entry.Name())
+		if err != nil {
+			return nil, err
+		}
+		if match {
+			dirs = append(dirs, filepath.Join(root, entry.Name(), rest))
+		}
+	}
+	return dirs, nil
+}
+
+// An installation can link its etc or php.d to another installation which
+// links it on again. EvalSymlinks loses the intermediate program roots and
+// the paths a running PHP-FPM can use for its configuration.
+func iniDirAliases(dir string) ([]string, error) {
+	aliases := []string{dir}
+	prefix, rest := "", dir
+	if filepath.IsAbs(dir) {
+		prefix = "/"
+	}
+	for rest != "" {
+		part, tail, _ := strings.Cut(rest, "/")
+		if part == "" {
+			rest = tail
 			continue
 		}
-		info, err := os.Stat(filepath.Join(dir, name))
-		if err != nil && !isAbsent(err) || err == nil && !info.IsDir() {
-			return true
+		path := filepath.Join(prefix, part)
+		info, err := os.Lstat(path)
+		if err != nil {
+			return aliases, err
 		}
+		if info.IsDir() {
+			prefix, rest = path, tail
+			continue
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			return aliases, syscall.ENOTDIR
+		}
+		// Linux follows at most 40 links during a single lookup.
+		if len(aliases) > 40 {
+			return aliases, syscall.ELOOP
+		}
+		target, err := os.Readlink(path)
+		if err != nil {
+			return aliases, err
+		}
+		if filepath.IsAbs(target) {
+			prefix = "/"
+		}
+		rest = target + "/" + tail
+		aliases = append(aliases, filepath.Join(prefix, rest))
 	}
-	return false
+	return aliases, nil
 }
 
 func isAbsent(err error) bool {

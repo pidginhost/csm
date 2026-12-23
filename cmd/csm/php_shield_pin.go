@@ -122,7 +122,7 @@ func phpShieldPinDoctorChecks(cfg *config.Config) []DoctorCheck {
 		want = shieldPinDirs(cfg)
 	}
 	installed := false
-	for _, dir := range discoverPHPShieldIniDirs() {
+	for _, dir := range phpshield.ActiveIniDirs(phpShieldIniDirGlobs, phpShieldProcRoot) {
 		have, err := installedShieldPins(dir)
 		if err == nil {
 			installed = true

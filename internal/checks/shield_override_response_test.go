@@ -150,7 +150,7 @@ func installShieldForResponse(t *testing.T, chains, loaded bool) (iniDir string)
 	}
 	prevScript, prevGlobs, prevProc := shieldScriptPath, shieldIniDirGlobs, shieldProcRoot
 	t.Cleanup(func() { shieldScriptPath, shieldIniDirGlobs, shieldProcRoot = prevScript, prevGlobs, prevProc })
-	shieldScriptPath, shieldIniDirGlobs, shieldProcRoot = script, []string{filepath.Join(dir, "*", "php.d")}, t.TempDir()
+	shieldScriptPath, shieldIniDirGlobs, shieldProcRoot = script, []string{filepath.Join(dir, "*php[0-9]*", "php.d")}, t.TempDir()
 	if err := os.WriteFile(filepath.Join(shieldProcRoot, "uptime"), []byte("1000.00 123.00\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -225,6 +225,39 @@ func TestAutoNeutralizeKeepsPluginWhenShieldCannotChain(t *testing.T) {
 			installShieldForResponse(t, true, true)
 			runStaleFPM(t, removedPHPIniDir(t))
 		},
+		"deleted versioned fpm executable": func(t *testing.T) {
+			runStaleFPM(t, removedPHPIniDir(t))
+			exe := filepath.Join(shieldProcRoot, "42", "exe")
+			if err := os.Remove(exe); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("/usr/sbin/php74-fpm (deleted)", exe); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"removed php version and ini tree still running": func(t *testing.T) {
+			base := t.TempDir()
+			shieldIniDirGlobs = append(shieldIniDirGlobs, filepath.Join(base, "ea-php*/root/etc/php.d"))
+			runStaleFPM(t, filepath.Join(base, "ea-php74/root/etc/php.d"))
+		},
+		"master uses linked configuration directory": func(t *testing.T) {
+			dir := removedPHPIniDir(t)
+			target := filepath.Join(t.TempDir(), "etc")
+			if err := os.Rename(filepath.Dir(dir), target); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, filepath.Dir(dir)); err != nil {
+				t.Fatal(err)
+			}
+			runStaleFPM(t, filepath.Join(target, "php.d"))
+		},
+		"unreadable version directory": func(t *testing.T) {
+			base := t.TempDir()
+			if err := os.Symlink("alt", filepath.Join(base, "alt")); err != nil {
+				t.Fatal(err)
+			}
+			shieldIniDirGlobs = append(shieldIniDirGlobs, filepath.Join(base, "alt/php*/etc/php.d"))
+		},
 		"php-fpm started before the shield ini": func(t *testing.T) {
 			runStaleFPM(t, installShieldForResponse(t, true, true))
 		},
@@ -266,6 +299,45 @@ func TestAutoNeutralizeIgnoresRemovedPHP(t *testing.T) {
 	if _, fixed := AutoNeutralizeShieldOverrides(cfg, []alert.Finding{f}); len(fixed) != 1 {
 		body, _ := os.ReadFile(ini)
 		t.Fatalf("plugin left on because of a removed PHP version: %q", body)
+	}
+}
+
+func TestAutoNeutralizeHtaccessWithLinkedPHP(t *testing.T) {
+	cfg, _, list, _ := shieldResponseFixture(t, "")
+	site, plugin := shieldOverrideSite(t)
+	ht := filepath.Join(site, ".htaccess")
+	body := "php_value auto_prepend_file '" + plugin + "'\n"
+	if err := os.WriteFile(ht, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dir := removedPHPIniDir(t)
+	root := t.TempDir()
+	bin := filepath.Join(root, "usr/bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	php := filepath.Join(bin, "lsphp")
+	if err := os.WriteFile(php, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Dir(dir), filepath.Join(root, "etc")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "etc"), filepath.Dir(dir)); err != nil {
+		t.Fatal(err)
+	}
+	findings := ShieldOverrideFindings(ht, []byte(body))
+	actions, fixed := AutoNeutralizeShieldOverrides(cfg, findings)
+	if got, err := os.ReadFile(ht); err != nil || string(got) != body || len(actions)+len(fixed) != 0 {
+		t.Fatalf("changed live plugin: %q, %v, %v, %v", got, err, actions, fixed)
+	}
+	if err := os.Remove(php); err != nil {
+		t.Fatal(err)
+	}
+	_, fixed = AutoNeutralizeShieldOverrides(cfg, findings)
+	entries := phpshield.ReadPreludeList(list, os.Geteuid())
+	if len(fixed) != 1 || len(entries) != 1 || entries[0].Prelude != plugin {
+		t.Fatalf("plugin not chained after PHP removal: %v, %+v", fixed, entries)
 	}
 }
 
