@@ -102,6 +102,7 @@ The Findings page lists active findings. It has:
 
 - search, and filters by check and account
 - list, account and check type views on the Active tab
+- one row for all findings on the same file
 - CSV and JSON exports of the visible active findings
 - a detail panel
 - fix, dismiss and suppress actions on each finding
@@ -112,6 +113,22 @@ The Findings page lists active findings. It has:
 Opening a Findings link restores its search and filters. Grouped results show all matching rows. Returning to the list uses the selected page size.
 
 The open finding is kept in the URL as `?key=<finding key>`, so the link reopens it.
+
+### Several findings on one file
+
+When several checks flag the same file, the list and account views show one row for the file. The row has the strongest severity, the name of each check, the earliest first seen and the latest last seen time. Click it to see the findings.
+
+- Open the row to use Fix, Re-check, Dismiss or Suppress on a finding.
+- Selecting the file row selects every finding it represents. The bulk bar counts individual findings.
+- Refresh keeps files open and preserves selections on unchanged findings. New findings start unchecked.
+- Filters and search pick findings first. If they leave out part of a file, the row says so, for example `2 of 3 findings`, and stands only for the ones shown. A single finding left shows as an ordinary row.
+- Search also matches the file path.
+- A file row counts as one row for the page size and sorts by the values it shows. The line under the table gives both numbers.
+- Exports include findings under closed file rows on the current page. Printing includes all matching pages. Both omit collapsed account and check groups.
+- If a file has findings from different accounts, the account view groups them separately.
+- The check type view does not combine findings, because it puts each check in its own group.
+
+Alerts, automatic response and the API still treat each finding on its own.
 
 ### History tab
 
@@ -416,11 +433,13 @@ Threat Intel bulk block and whitelist actions accept up to 100 selected IPs and 
 
 Findings bulk fix also asks for a smaller selection when the request would exceed the API body-size limit, which includes finding details.
 
-Findings bulk suppress creates one path rule per selected file, up to 100 files, with the file name matched literally:
+Bulk Suppress creates one rule per check and file, up to 100 rules. Each rule matches the file name literally.
 
 - Selected findings that name no file are skipped.
+- Select every finding for the same check and file. A rule would also hide any you left out.
+- Bulk Suppress refuses paths with leading or trailing whitespace.
 - A rule for a whole check is made from one finding.
-- Rules are saved one at a time. A failure stops the rest and reports how many were saved.
+- Rules are saved one at a time. A failure or a change to the selection stops the rest and reports how many were saved.
 
 ## Security
 
@@ -653,15 +672,17 @@ If the daemon cannot read its enrollments at startup, it keeps running but refus
 | Key | Action |
 |-----|--------|
 | `j / k` | Move selection down/up (focus moves to the row) |
-| `o` / `Enter` | Open selected finding |
+| `o` / `Enter` | Open selected finding, or show and hide the findings of a file row |
 | `d` | Dismiss selected finding |
 | `f` | Fix selected finding |
+
+On a file row, `d` and `f` do nothing: open it and select a finding.
 
 Shortcuts act on the focused finding and stay inactive while a dialog or detail panel is open. [Actions on a finding](#actions-on-a-finding) explains what Fix and Dismiss do.
 
 ### Keyboard access and focus
 
-- Finding and incident rows, finding group headers and sortable table headers also work from the keyboard: Tab to them and press Enter or Space.
+- Finding and incident rows, file rows, finding group headers and sortable table headers also work from the keyboard: Tab to them and press Enter or Space.
 - A sorted header reports its order to screen readers.
 - Closing the detail panel or a dialog returns focus to what opened it. If a refresh removes the opener, focus returns to the open detail panel or main content.
 - A dialog opened from the detail panel keeps Tab and Escape to itself.

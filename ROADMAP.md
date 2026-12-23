@@ -82,7 +82,6 @@ Two gates are open:
 - Observation, finding, incident and action identity
 - Corroboration grading
 - Sequence correlation
-- Join findings on file identity
 - Spray correlation ingesting HTTP signals
 - Cross-server fleet ingest
 

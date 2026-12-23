@@ -61,6 +61,38 @@ function linkedFindingGone() {
     CSM.toast('That finding is no longer active. The History tab keeps past findings.', 'info');
 }
 
+// A key can outlive a file replacement. Never carry a selection over to new
+// content, or from the file checkbox to a finding that just arrived.
+function findingIdentity(row) {
+    return JSON.stringify([row.dataset.key, row.dataset.filepath, row.dataset.account, row.dataset.contentSha256]);
+}
+
+function rowFocusID(row) {
+    return row.dataset.foldId || findingIdentity(row);
+}
+
+function rememberFindings() {
+    var selected = new Set();
+    document.querySelectorAll('.finding-row .row-checkbox:checked').forEach(function(cb) {
+        selected.add(findingIdentity(cb.closest('tr')));
+    });
+    var active = document.activeElement;
+    var row = active && active.closest('.finding-row, .csm-fold-row');
+    return { selected: selected, focus: row && rowFocusID(row), control: row && active !== row ? active.className : '' };
+}
+
+function restoreFindingFocus(state) {
+    if (!state.focus) return;
+    var row = Array.from(document.querySelectorAll('.finding-row, .csm-fold-row')).find(function(r) {
+        return rowFocusID(r) === state.focus && r.offsetParent !== null;
+    });
+    if (!row) return;
+    var control = Array.from(row.querySelectorAll('button, input')).find(function(el) {
+        return el.className === state.control;
+    });
+    (control || row).focus({ preventScroll: true });
+}
+
 function renderFindings(data) {
     var findings = data.items;
     var checkTypes = data.check_types || [];
@@ -75,6 +107,7 @@ function renderFindings(data) {
     var currentSearch = findingsTable ? document.getElementById('findings-search').value : null;
     var previousPage = findingsTable && currentSearch.toLowerCase() === findingsTable.searchText
         ? findingsTable.currentPage : 1;
+    var state = rememberFindings();
 
     // renderFindings runs on first load and again after every in-place action
     // refresh, so it must be idempotent: drop the previous table (and its
@@ -84,10 +117,9 @@ function renderFindings(data) {
     CSM.clearLoadError(document.getElementById('findings-error'));
     var refreshBanner = document.getElementById('refresh-banner');
     if (refreshBanner) refreshBanner.classList.add('d-none');
-    // The header select-all persists across renders; the rebuilt rows are all
-    // unchecked, so reset it to match.
-    var selectAll = document.getElementById('select-all');
-    if (selectAll) { selectAll.checked = false; selectAll.indeterminate = false; }
+    _folds = [];
+    _foldByRow.clear();
+    _files = indexFiles(findings);
     var tbody = document.getElementById('findings-tbody');
 
     // Update header count and severity badges
@@ -108,6 +140,10 @@ function renderFindings(data) {
     var checkFilter = document.getElementById('check-filter');
     if (checkFilter) {
         while (checkFilter.options.length > 1) checkFilter.remove(1);
+        // A refresh can remove the last match. Keep the requested filter
+        // available rather than silently widening a bulk selection.
+        var requested = CSM.urlState.get('check');
+        if (requested && requested !== 'all' && !checkTypes.includes(requested)) checkTypes = checkTypes.concat(requested);
         for (var i = 0; i < checkTypes.length; i++) {
             var opt = document.createElement('option');
             opt.value = checkTypes[i];
@@ -167,7 +203,9 @@ function renderFindings(data) {
             '<td class="text-nowrap action-cell"></td>' +
             '</tr>';
     }
-    tbody.innerHTML = html;
+    // HTML normalizes literal CR and CRLF to LF, even inside attributes.
+    // Those are different file names and finding keys on Linux.
+    tbody.innerHTML = html.replace(/\r/g, '&#13;');
 
     // Show the table wrapper
     document.getElementById('findings-table-wrap').classList.remove('d-none');
@@ -175,6 +213,12 @@ function renderFindings(data) {
     // Build action buttons for each row
     var rows = tbody.querySelectorAll('.finding-row');
     for (var r = 0; r < rows.length; r++) {
+        if (state.selected.size && state.selected.has(findingIdentity(rows[r]))) {
+            rows[r].querySelector('.row-checkbox').checked = true;
+        }
+        // The file is on screen when its findings are folded, so a search
+        // has to find it even if no message names it.
+        rows[r].setAttribute('data-search', rows[r].textContent + ' ' + rows[r].getAttribute('data-filepath'));
         buildActionButtons(rows[r]);
     }
 
@@ -198,11 +242,16 @@ function renderFindings(data) {
         perPage: 25,
         search: true,
         searchId: 'findings-search',
+        searchAttr: 'data-search',
+        fold: foldFindings,
+        foldNoun: 'findings',
         sortable: true,
-        filters: [
-            { id: 'check-filter', attr: 'data-check' },
-            { id: 'account-filter', attr: 'data-account' }
-        ],
+        filters: [{ id: 'check-filter', attr: 'data-check' }],
+        // This is a free-text account name. Only an empty value means all.
+        rowFilter: function(row) {
+            var account = this.filterValues['account-filter'];
+            return !account || row.dataset.account === account;
+        },
         perPageSelectId: 'per-page',
         stateKey: 'csm-findings-table',
         onRender: function() {
@@ -217,7 +266,136 @@ function renderFindings(data) {
         findingsTable.render();
         findingsTable._saveState();
     }
+    restoreFindingFocus(state);
     openLinkedFinding();
+}
+
+// --- Same-file rows ---
+// Several scan layers can flag one file. The list shows the file as one row
+// that opens to its findings. Only the view folds: the findings keep their own
+// rows, actions and checkboxes, and every count and export works on them.
+var _folds = [];
+var _foldByRow = new Map(); // finding row -> its fold
+var _files = new Map();
+
+// Keep open rows only while their paths are still present. Count all
+// layers before filtering, including any from a different account.
+function indexFiles(findings) {
+    var files = new Map();
+    findings.forEach(function(finding) {
+        var path = finding.file_path;
+        if (!path) return;
+        var file = files.get(path);
+        if (!file) {
+            var previous = _files.get(path);
+            file = { count: 0, owners: new Set(), open: previous ? previous.open : new Set() };
+            files.set(path, file);
+        }
+        file.count++;
+        if (finding.account) file.owners.add(finding.account);
+    });
+    return files;
+}
+
+// foldFindings runs after the filters, so a file row never stands for a
+// finding the operator filtered out.
+function foldFindings(items) {
+    _folds = [];
+    _foldByRow.clear();
+    this.allRows.forEach(function(item) { item.row.classList.remove('csm-fold-member', 'csm-fold-closed'); });
+    // The check type view puts each layer in its own group.
+    var mode = document.getElementById('group-by').value;
+    if (mode === 'check') return items;
+
+    // Most files have one owner. Keep unassigned layers with that owner,
+    // but never put one account's finding under another account's header.
+    var matching = new Map();
+    var out = [];
+    items.forEach(function(item) {
+        var path = item.row.dataset.filepath;
+        var file = _files.get(path);
+        if (!file || file.count === 1) { out.push(item); return; }
+        var split = mode === 'account' && file.owners.size > 1;
+        var id = JSON.stringify([path, split ? item.row.dataset.account : null]);
+        if (!matching.has(id)) {
+            matching.set(id, { path: path, index: out.length, members: [] });
+            out.push(item);
+        }
+        matching.get(id).members.push(item);
+    });
+    matching.forEach(function(group, id) {
+        if (group.members.length > 1) out[group.index] = foldFile(id, group.path, group.members);
+    });
+    return out;
+}
+
+// foldFile builds the row of one file from the cells of its findings.
+function foldFile(id, path, items) {
+    var file = _files.get(path);
+    var total = file.count;
+    function rank(item) { return Number(item.row.cells[1].getAttribute('data-sort')); }
+    function time(item, col) { return CSM.parseTimestamp(item.row.cells[col].querySelector('[data-timestamp]').getAttribute('data-timestamp')); }
+    var members = items.slice().sort(function(a, b) { return rank(b) - rank(a); });
+    var first = members.reduce(function(a, b) { return time(b, 4) < time(a, 4) ? b : a; });
+    var last = members.reduce(function(a, b) { return time(b, 5) > time(a, 5) ? b : a; });
+    var owned = members.find(function(m) { return m.row.getAttribute('data-account'); });
+    var checks = new Map();
+    members.forEach(function(m) {
+        var check = m.row.getAttribute('data-check');
+        checks.set(check, (checks.get(check) || 0) + 1);
+    });
+    var checksHTML = Array.from(checks, function(entry) {
+        return '<div><code>' + CSM.esc(entry[0]) + '</code>' + (entry[1] > 1 ? ' (' + entry[1] + ')' : '') + '</div>';
+    }).join('');
+    var count = (members.length < total ? members.length + ' of ' + total : total) + ' findings';
+
+    var lead = document.createElement('tr');
+    lead.className = 'csm-fold-row';
+    lead.dataset.foldId = id;
+    lead.tabIndex = -1; // j/k stop here; Tab reaches the button inside
+    lead.setAttribute('data-account', owned ? owned.row.getAttribute('data-account') : '');
+    lead.setAttribute('data-message', path);
+    var escapedPath = CSM.esc(path).replace(/\r/g, '&#13;');
+    lead.innerHTML = '<td><input type="checkbox" class="form-check-input" aria-label="Select ' + members.length + ' findings on ' + escapedPath + '"></td>' +
+        members[0].row.cells[1].outerHTML +
+        '<td>' + checksHTML + '</td>' +
+        '<td class="csm-break-all" data-sort="' + escapedPath + '"><button type="button" class="csm-group-toggle">' +
+        '<span class="csm-group-arrow" aria-hidden="true">&#9660;</span><strong>' + count + '</strong> on <code>' + escapedPath + '</code></button></td>' +
+        first.row.cells[4].outerHTML + last.row.cells[5].outerHTML + '<td></td>';
+
+    var fold = { lead: lead, box: lead.querySelector('input'), rows: members.map(function(m) { return m.row; }) };
+    function setOpen(open) {
+        lead.classList.toggle('collapsed', !open);
+        lead.setAttribute('aria-expanded', open ? 'true' : 'false');
+        lead.querySelector('.csm-group-toggle').setAttribute('aria-expanded', open ? 'true' : 'false');
+        fold.rows.forEach(function(row) { row.classList.toggle('csm-fold-closed', !open); });
+    }
+    function toggle() {
+        var open = !file.open.has(id);
+        if (open) file.open.add(id);
+        else file.open.delete(id);
+        setOpen(open);
+    }
+    fold.rows.forEach(function(row) {
+        row.classList.add('csm-fold-member');
+        _foldByRow.set(row, fold);
+    });
+    _folds.push(fold);
+    setOpen(file.open.has(id));
+
+    lead.addEventListener('click', function(e) {
+        if (!e.target.closest('input')) toggle();
+    });
+    lead.addEventListener('keydown', function(e) {
+        if (e.target !== lead || (e.key !== 'Enter' && e.key !== ' ')) return;
+        e.preventDefault();
+        toggle();
+    });
+    fold.box.addEventListener('change', function() {
+        fold.rows.forEach(function(row) { row.querySelector('.row-checkbox').checked = fold.box.checked; });
+        updateSelection();
+    });
+    return { row: lead, members: members };
 }
 
 // --- Build action buttons for a row ---
@@ -341,14 +519,21 @@ if (perPageEl) perPageEl.addEventListener('change', syncFindingsURL);
 
 // --- Selection management ---
 // The shared bulk helper counts only rows the operator can see: rows on
-// other pages, filtered out, or in a collapsed group are never selected.
+// other pages, filtered out, or in a collapsed group are never selected. A
+// finding under a file row is seen, and selected, through that row.
 var _findingsBulk = null;
+function findingVisible(cb) {
+    var fold = _foldByRow.get(cb.closest('.finding-row'));
+    return (fold ? fold.lead : cb).offsetParent !== null;
+}
+
 function findingsBulk() {
     if (!_findingsBulk) {
         _findingsBulk = CSM.bulk({
             rowCheckboxSelector: '.finding-row .row-checkbox',
             selectAllSelector: '#select-all',
             valueAttr: 'aria-label',
+            isVisible: findingVisible,
             onChange: paintSelection
         });
     }
@@ -369,6 +554,11 @@ function paintSelection(count) {
     var hasFixable = getSelectedRows().some(function(r) { return r.getAttribute('data-hasFix') === 'true'; });
     var fixBtn = document.getElementById('bulk-fix-btn');
     if (fixBtn) fixBtn.classList.toggle('d-none', !hasFixable);
+    _folds.forEach(function(fold) {
+        var n = fold.rows.filter(function(row) { return row.querySelector('.row-checkbox').checked; }).length;
+        fold.box.checked = n === fold.rows.length;
+        fold.box.indeterminate = n > 0 && n < fold.rows.length;
+    });
 }
 
 function updateSelection() {
@@ -396,21 +586,23 @@ if (checkFilterEl) checkFilterEl.addEventListener('change', function() {
 
 // Account filter - bind 'input' to trigger table filtering
 var accountFilterEl = document.getElementById('account-filter');
-if (accountFilterEl) accountFilterEl.addEventListener('input', function() {
+function filterAccount() {
     if (findingsTable) {
+        if (findingsTable.filterValues['account-filter'] === this.value) return;
         findingsTable.filterValues['account-filter'] = this.value;
         findingsTable.currentPage = 1;
         findingsTable.applyFilters();
+        findingsTable._saveState();
     }
     clearAllSelections();
     syncFindingsURL();
-});
+}
+accountFilterEl.addEventListener('input', filterAccount);
+accountFilterEl.addEventListener('change', filterAccount);
 
 // Re-fetch and re-render the findings list in place after an action. This
 // keeps the operator's filters, search, grouping, page size, and scroll
 // position instead of throwing them away with a full page reload mid-triage.
-// renderFindings rebuilds the rows (and their unchecked checkboxes), so the
-// selection clears on its own.
 function refreshFindings() {
     loadFindings();
 }
@@ -629,11 +821,8 @@ function bulkFixFailures(results) {
     return '\n' + lines.join('\n');
 }
 
-function bulkAction(action) {
-    var selected = getSelectedRows();
-    if (selected.length === 0) return;
-
-    var items = selected.map(function(row) {
+function selectedItems() {
+    return getSelectedRows().map(function(row) {
         return {
             key: row.getAttribute('data-key') || '',
             check: row.getAttribute('data-check'),
@@ -644,6 +833,39 @@ function bulkAction(action) {
             fixable: row.getAttribute('data-hasFix') === 'true'
         };
     });
+}
+
+// A pending search, refresh or page change can hide a selection while a
+// confirmation is open. Do not send a different set or act on stale rows.
+function selectionMatches(items) {
+    var current = selectedItems();
+    return items.length === current.length && items.every(function(item, index) {
+        return Object.keys(item).every(function(key) { return item[key] === current[index][key]; });
+    });
+}
+
+// A refreshed row with new content loses its checkmark. If it is still
+// visible, submit the original hash so the server can refuse that dismissal
+// and process the unchanged findings in the same request.
+function dismissalStillVisible(items) {
+    if (selectionMatches(items)) return true;
+    if (!findingsTable) return false;
+    var visible = new Map();
+    findingsTable.allRows.forEach(function(entry) {
+        var cb = entry.row.querySelector('.row-checkbox');
+        if (findingVisible(cb)) visible.set(entry.row.dataset.key, cb);
+    });
+    return items.every(function(item) {
+        var cb = visible.get(item.key);
+        if (!cb) return false;
+        var data = cb.closest('tr').dataset;
+        return data.filepath === item.file_path && (cb.checked || data.contentSha256 !== item.content_sha256);
+    });
+}
+
+function bulkAction(action) {
+    var items = selectedItems();
+    if (!items.length) return;
 
     if (action === 'fix') {
         var fixable = items.filter(function(i) { return i.fixable; });
@@ -651,6 +873,7 @@ function bulkAction(action) {
         var fixItems = bulkFixPayload(fixable);
         if (!fixItems) return;
         CSM.confirm('Fix ' + fixable.length + ' finding(s)?\n\nThis will apply automated fixes (chmod, quarantine, etc.) to the selected items.').then(function() {
+            if (!selectionMatches(items)) return CSM.toast('Selection changed. Review the findings and try again.', 'warning');
             CSM.post('/api/v1/fix-bulk', fixItems).then(function(data) {
                 var why = bulkFixFailures(data.results);
                 CSM.toast('Fixed ' + data.succeeded + ' of ' + data.total + (data.failed > 0 ? ' (' + data.failed + ' failed)' : '') + why,
@@ -674,6 +897,7 @@ function bulkAction(action) {
             labels[key] = i.file_path || i.message || key;
         });
         CSM.confirm('Dismiss ' + items.length + ' finding(s)?\n\n' + DISMISS_EXPLAINED).then(function() {
+            if (!dismissalStillVisible(items)) return CSM.toast('Selection changed. Review the findings and try again.', 'warning');
             return CSM.post('/api/v1/dismiss', { keys: keys, contents: contents }).then(function(data) {
                 var refused = (data && data.refused) || [];
                 if (refused.length > 0) {
@@ -691,36 +915,59 @@ function bulkAction(action) {
     }
 }
 
-// bulkSuppress creates one path rule per selected file. A finding without a
+// bulkSuppress creates one rule per check and file. A finding without a
 // file is skipped: its only rule would hide the whole check, which stays a
 // deliberate choice made from that one finding.
 var _bulkSuppressInFlight = false;
 function bulkSuppress(items) {
     if (_bulkSuppressInFlight) return;
-    var seen = {}, rules = [], skipped = 0;
-    items.forEach(function(i) {
-        var pattern = suppressDefaultPattern(i.message, i.file_path);
-        if (!pattern) { skipped++; return; }
-        var id = i.check + '\u0000' + pattern;
-        if (seen[id]) return;
-        seen[id] = true;
-        rules.push(CSM.suppressionRequest(i.check, 'path', pattern, '', 'Suppressed from findings page'));
-    });
+    var seen = new Set(), rules = [], skipped = 0;
+    for (var i = 0; i < items.length; i++) {
+        var item = items[i];
+        var pattern = suppressDefaultPattern(item.message, item.file_path);
+        if (!pattern) { skipped++; continue; }
+        var id = item.check + '\u0000' + pattern;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        var rule = CSM.suppressionRequest(item.check, 'path', pattern, '', 'Suppressed from findings page');
+        if (rule.path_pattern !== pattern) {
+            CSM.toast('Cannot suppress a file with leading or trailing whitespace in its path.', 'warning');
+            return;
+        }
+        rules.push(rule);
+    }
     if (rules.length === 0) {
         CSM.toast('None of the selected findings names a file. Suppress them one at a time to choose a scope.', 'warning');
         return;
     }
     if (rules.length > CSM.SUPPRESS_BULK_MAX) {
-        CSM.toast('Too many files selected (' + rules.length + '); the bulk suppress limit is ' + CSM.SUPPRESS_BULK_MAX + '. Narrow the selection and repeat.', 'error');
+        CSM.toast('Too many suppression rules (' + rules.length + '); the bulk suppress limit is ' + CSM.SUPPRESS_BULK_MAX + '. Narrow the selection and repeat.', 'error');
         return;
     }
-    var question = 'Suppress ' + rules.length + ' file(s)?\n\nOne rule per file: matching findings are hidden, and their alerts and remediation stop. IP blocking is not affected.';
+    // A check and path rule applies to every match, including siblings
+    // omitted by a filter or left unchecked inside an open file.
+    var selected = new Set(items.map(function(i) { return i.key; }));
+    function coversOthers() {
+        return findingsTable && findingsTable.allRows.some(function(entry) {
+            var data = entry.row.dataset;
+            if (selected.has(data.key)) return false;
+            return seen.has(data.check + '\u0000' + suppressDefaultPattern(data.message, data.filepath));
+        });
+    }
+    if (coversOthers()) {
+        CSM.toast('A rule would suppress unselected findings. Select all findings for that check and file first.', 'warning');
+        return;
+    }
+    var question = 'Create ' + rules.length + ' suppression rule(s)?\n\nOne rule per check and file: matching findings are hidden, and their alerts and remediation stop. IP blocking is not affected.';
     if (skipped) question += '\n\n' + skipped + ' selected finding(s) without a file are skipped.';
     _bulkSuppressInFlight = true;
     CSM.confirm(question).then(function() {
         var saved = 0, warnings = [];
         function next() {
             if (saved >= rules.length) return Promise.resolve();
+            if (!selectionMatches(items) || coversOthers()) {
+                return Promise.reject(new Error('The findings or selection changed. Review the selection and try again.'));
+            }
             return CSM.post('/api/v1/suppressions', rules[saved]).then(function(resp) {
                 saved++;
                 if (resp && resp.warning && warnings.indexOf(resp.warning) < 0) warnings.push(resp.warning);
@@ -728,13 +975,13 @@ function bulkSuppress(items) {
             });
         }
         return next().then(function() {
-            CSM.toast('Suppressed ' + saved + ' file(s)', 'success');
+            CSM.toast('Created ' + saved + ' suppression rule(s)', 'success');
             if (warnings.length) CSM.toast(warnings.join('\n'), 'warning');
         }, function(err) {
             CSM.toast('Saved ' + saved + ' of ' + rules.length + ' suppression rule(s); the rest were not sent: ' + (err && err.message ? err.message : 'request failed'), 'error');
         }).then(function() {
             _bulkSuppressInFlight = false;
-            clearAllSelections();
+            if (selectionMatches(items)) clearAllSelections();
             refreshFindings();
         });
     }, function() { _bulkSuppressInFlight = false; });
@@ -849,7 +1096,11 @@ if (_findingsSearchEl) _findingsSearchEl.addEventListener('input', CSM.debounce(
     }
 
     function getGroupKey(row, mode) {
-        if (mode === 'account') return extractAccount(row);
+        if (mode === 'account') {
+            // A file stays in one group, under the row that stands for it.
+            var fold = _foldByRow.get(row);
+            return extractAccount(fold ? fold.lead : row);
+        }
         if (mode === 'check') return row.getAttribute('data-check') || '(unknown)';
         return null;
     }
@@ -884,11 +1135,11 @@ if (_findingsSearchEl) _findingsSearchEl.addEventListener('input', CSM.debounce(
         var tbody = document.getElementById('findings-tbody');
         if (!tbody) return;
 
-        var visibleRows = Array.from(tbody.querySelectorAll('.finding-row')).filter(function(r) {
+        var visibleRows = Array.from(tbody.querySelectorAll('.finding-row, .csm-fold-row')).filter(function(r) {
             return r.style.display !== 'none';
         });
 
-        var groups = {};
+        var groups = Object.create(null);
         var groupOrder = [];
         visibleRows.forEach(function(row) {
             var key = getGroupKey(row, mode);
@@ -906,6 +1157,7 @@ if (_findingsSearchEl) _findingsSearchEl.addEventListener('input', CSM.debounce(
         if (theadRow) colCount = theadRow.children.length;
 
         groupOrder.forEach(function(key) {
+            var count = groups[key].filter(function(row) { return row.classList.contains('finding-row'); }).length;
             var collapsed = !!_collapsedGroups[mode + '\u0000' + key];
             var headerRow = document.createElement('tr');
             headerRow.className = 'csm-group-header' + (collapsed ? ' collapsed' : '');
@@ -915,7 +1167,7 @@ if (_findingsSearchEl) _findingsSearchEl.addEventListener('input', CSM.debounce(
             td.colSpan = colCount;
             td.innerHTML = '<button type="button" class="csm-group-toggle" aria-expanded="' + (collapsed ? 'false' : 'true') + '">' +
                 '<span class="csm-group-arrow" aria-hidden="true">&#9660;</span>' + CSM.esc(key) + '</button>' +
-                ' <span class="text-muted small">(' + groups[key].length + ' finding' + (groups[key].length !== 1 ? 's' : '') + ')</span>';
+                ' <span class="text-muted small">(' + count + ' finding' + (count !== 1 ? 's' : '') + ')</span>';
             var accountURL = mode === 'account' ? CSM.accountURL(key) : '';
             if (accountURL) {
                 td.innerHTML += ' <a class="ms-2 small" href="' + CSM.attr(accountURL) + '">Account page</a>';
@@ -939,6 +1191,7 @@ if (_findingsSearchEl) _findingsSearchEl.addEventListener('input', CSM.debounce(
                 groups[key].forEach(function(row) {
                     row.style.display = isCollapsed ? 'none' : '';
                 });
+                updateSelection();
             });
         });
     }

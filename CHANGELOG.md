@@ -32,10 +32,13 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 ### Changed
 
 - The setting for automatic permission fixes now appears in the web UI on servers without PHP too.
+- The Findings page groups findings on the same file in one expandable row.
 
 ### Fixed
 
 - After `csm baseline`, CSM no longer reports conditions as new that existed when you ran it.
+- Bulk actions on the Findings page respect account groups, filters and page changes during confirmation.
+- Refreshing Findings keeps open rows, keyboard focus and selections on unchanged findings.
 - PHP files cleaned after detection no longer use automatic response capacity when their permissions or timestamps change.
 - When the firewall is off, CSM reports leftover rules or says when it cannot check them.
 - CSM no longer reports an unexpected setgid bit on the `wall` command on Debian 11 and 12 and Ubuntu 20.04 to 23.10.

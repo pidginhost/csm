@@ -159,12 +159,20 @@
     padding: 8px 12px !important;
 }
 .theme-dark .csm-group-header td { background-color: rgba(255, 255, 255, 0.04); }
-.csm-group-header .csm-group-arrow {
+.csm-group-arrow {
     display: inline-block;
     transition: transform 0.2s;
     margin-right: 6px;
 }
-.csm-group-header.collapsed .csm-group-arrow { transform: rotate(-90deg); }
+.csm-group-header.collapsed .csm-group-arrow,
+.csm-fold-row.collapsed .csm-group-arrow { transform: rotate(-90deg); }
+
+/* --- findings.html: one row for the findings on a file -------------------- */
+.csm-fold-row { cursor: pointer; }
+.csm-fold-member > td:first-child { padding-left: 2rem; }
+.csm-fold-closed { display: none; }
+/* Paper cannot open a row. */
+@media print { .csm-fold-closed { display: table-row; } }
 
 /* --- layout.html: sortable table headers --------------------------------- */
 th.sort-asc::after { content: ' ▲'; opacity: 0.5; }

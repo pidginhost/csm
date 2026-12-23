@@ -67,8 +67,11 @@ CSM.shortcuts = (function() {
         return !!document.getElementById('findings-table');
     }
 
+    // The row of a file with several findings is a stop too; it opens to them.
+    var ROWS = '.finding-row, .csm-fold-row';
+
     function _getVisibleFindingRows() {
-        return Array.from(document.querySelectorAll('.finding-row')).filter(function(r) {
+        return Array.from(document.querySelectorAll(ROWS)).filter(function(r) {
             return r.offsetParent !== null;
         });
     }
@@ -77,14 +80,14 @@ CSM.shortcuts = (function() {
     function _focusedRowIndex() {
         var rows = _getVisibleFindingRows();
         var active = document.activeElement;
-        var row = active && active.closest ? active.closest('.finding-row') : null;
+        var row = active && active.closest ? active.closest(ROWS) : null;
         if (row) return rows.indexOf(row);
-        var selected = document.querySelector('.finding-row.csm-kbd-selected');
+        var selected = document.querySelector('.csm-kbd-selected');
         return rows.indexOf(selected);
     }
 
     function _clearSelection() {
-        var prev = document.querySelector('.finding-row.csm-kbd-selected');
+        var prev = document.querySelector('.csm-kbd-selected');
         if (prev) prev.classList.remove('csm-kbd-selected');
         _selectedRowIndex = -1;
     }

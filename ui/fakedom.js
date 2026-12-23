@@ -310,7 +310,7 @@ class Element extends Node {
     get offsetParent() {
         if (!this.isConnected) return null;
         for (let n = this; n && n.nodeType === 1; n = n.parentNode) {
-            if (n.style.display === 'none' || n.hidden || n.classList.contains('d-none')) return null;
+            if (n.style.display === 'none' || n.hidden || n.classList.contains('d-none') || n.classList.contains('csm-fold-closed')) return null;
         }
         return this.ownerDocument.body;
     }
@@ -442,6 +442,7 @@ function serialize(n) {
 // attributes, text, comments and character references. It does not repair
 // malformed markup beyond closing an unclosed element at its parent's end.
 function parseHTML(doc, html, parent) {
+    html = html.replace(/\r\n?/g, '\n');
     const stack = [parent];
     const top = () => stack[stack.length - 1];
     let i = 0;
