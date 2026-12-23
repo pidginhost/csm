@@ -93,7 +93,7 @@ test('bulk dismiss over the server limit sends nothing', async () => {
     assert.ok(toasts.some(t => /500/.test(t.message)));
 });
 
-const changedMessage = 'The file changed since the page loaded. Review the finding again.';
+const changedMessage = 'The finding changed since the page loaded. Review it again.';
 
 test('dismiss sends the content the row showed', async () => {
     const { context, requests } = findingsPage();

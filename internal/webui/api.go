@@ -1586,7 +1586,7 @@ func (s *Server) apiDismissFinding(w http.ResponseWriter, r *http.Request) {
 		s.auditLog(r, "dismiss", key, "")
 	}
 	if len(keys) == 1 && len(refused) == 1 {
-		writeJSONError(w, "The file changed since the page loaded. Review the finding again.", http.StatusConflict)
+		writeJSONError(w, "The finding changed since the page loaded. Review it again.", http.StatusConflict)
 		return
 	}
 	resp := map[string]interface{}{"count": len(applied)}
@@ -2080,7 +2080,11 @@ func extractAccountFromFinding(f alert.Finding) string {
 			return owner
 		}
 	}
-	if f.FilePath == "" && (f.Check == "wp_core_unverified" || f.Check == "wp_plugin_inventory_unverified" || f.Check == "site_dropped") {
+	if f.Check == "site_dropped" {
+		// The text can quote a problem in another account's directory.
+		f.Message, f.Details = "", ""
+	}
+	if f.FilePath == "" && (f.Check == "wp_core_unverified" || f.Check == "wp_plugin_inventory_unverified") {
 		// Collapsed coverage warnings carry an account only when every
 		// installation shares it. Their bounded path sample cannot establish
 		// ownership, even when it happens to show just one account.

@@ -49,3 +49,16 @@ func TestWPVerificationSummaryAccountAttribution(t *testing.T) {
 		}
 	}
 }
+
+// A site_dropped row can quote a problem in another account's directory.
+func TestSiteDroppedAccountComesFromItsPath(t *testing.T) {
+	for path, want := range map[string]string{"/srv/bob": "", "/home/bob/public_html": "bob"} {
+		f := alert.Finding{
+			Check: "site_dropped", FilePath: path, Message: "Site no longer scanned: " + path,
+			Details: "could not read everything: /home/alice/current: link target has a different owner. user: carol",
+		}
+		if got := extractAccountFromFinding(f); got != want {
+			t.Errorf("account of %s = %q, want %q", path, got, want)
+		}
+	}
+}

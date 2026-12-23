@@ -513,7 +513,7 @@ function handleDismissError(err) {
 }
 
 // sha is the content hash the row showed; the server refuses the dismissal
-// with 409 when the file changed since the page loaded.
+// with 409 when the finding changed since the page loaded.
 function dismissOne(key, sha) {
     var body = {key: key};
     if (typeof sha === 'string') {
