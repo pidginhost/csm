@@ -4,7 +4,6 @@ import (
 	"context"
 	"path/filepath"
 	"strings"
-	"sync"
 
 	"github.com/pidginhost/csm/internal/alert"
 )
@@ -18,7 +17,8 @@ func siteBinding(root SiteRoot) *alert.SiteBinding {
 // It reads the run's finished discovery and never starts one: without it the
 // operator's action selects the site. Files every fix may already reach need
 // no binding. A temp tree admits only quarantine, so files there get one.
-func bindFindingSites(ctx context.Context, findings []alert.Finding) {
+// Without covered every file in a found site gets one.
+func bindFindingSites(ctx context.Context, findings []alert.Finding, covered func() []string) {
 	run, ok := ctx.Value(siteRootsRunKey{}).(*siteRootsRun)
 	if !ok {
 		return
@@ -31,8 +31,7 @@ func bindFindingSites(ctx context.Context, findings []alert.Finding) {
 	if len(run.snap.Roots) == 0 {
 		return
 	}
-	covered := sync.OnceValue(bindingFixRoots)
-	sites := run.snap.forActions()
+	sites := run.actions()
 	for i := range findings {
 		if root, ok := sites.siteToBind(&findings[i], covered); ok {
 			findings[i].Site = siteBinding(root)
@@ -81,7 +80,13 @@ func (s SiteRoots) siteToBind(f *alert.Finding, covered func() []string) (SiteRo
 		return SiteRoot{}, false
 	}
 	root, found := s.Deepest(path)
-	if !found || root.Path == filepath.Clean(path) || !serverDeclaredSite(root) {
+	if !found || root.Path == filepath.Clean(path) {
+		return SiteRoot{}, false
+	}
+	if covered == nil {
+		return root, true
+	}
+	if !serverDeclaredSite(root) {
 		return SiteRoot{}, false
 	}
 	// Performance fixes use narrower web roots. Even a site below an

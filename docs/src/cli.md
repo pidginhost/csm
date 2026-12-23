@@ -44,7 +44,7 @@ The daemon checks ModSecurity rule actions every five minutes using file content
 | `csm check` | Run all checks via the daemon, print findings to stdout, no alerts / auto-response |
 | `csm check-critical` | Test critical checks only (dry-run via daemon) |
 | `csm check-deep` | Test deep checks only (dry-run via daemon) |
-| `csm scan <user> [--alert]` | Scan a single cPanel account (capped quick scan). `--alert` sends alerts for the findings. |
+| `csm scan <user> [--alert]` | Scan a single account (capped quick scan). `--alert` sends alerts for the findings. |
 | `csm scan <user> --full [--wait] [--json] [--respect-ignores] [--quarantine]` | Uncapped deep scan of one account, routed through the daemon. Report-only by default. See [Full scans](#full-scans). |
 | `csm scan --all --full [--wait] [--json] [--respect-ignores]` | Server-wide uncapped full scan across every account. Quarantine per account after review (`--quarantine` is rejected with `--all`). |
 | `csm scan --status [id] [--json]` | List full-scan jobs, or show one job by id. |
@@ -58,6 +58,10 @@ An account whose home is on an additional home partition is found through the cP
 Passwd home fallback accepts an account-named directory directly under a sibling home volume, such as `/home2`. It rejects symlinked volumes and homes. Arbitrary passwd locations outside this boundary are not used for account scans.
 
 Server-wide scans and scheduled deep checks follow registered accounts when they move between home partitions. On additional partitions, the default deep scan visits each registered home's `public_html`. An unreadable registry or passwd file makes discovery incomplete. Quarantine and restore on these partitions need a write grant. See [further home partitions](custom-account-roots.md#further-home-partitions).
+
+### Scans on hosts without a panel
+
+A scan of an account covers its home and the sites it owns in the Apache and Nginx configuration and in `account_roots`. The account needs no home directory. Not every check covers a site outside the home; see [Account scans of found sites](custom-account-roots.md#account-scans-of-found-sites).
 
 ### Full scans
 
@@ -90,8 +94,11 @@ Exit status 3 means the scan did not cover everything:
 
 - a check timed out or failed;
 - a file was skipped as oversize or unreadable;
-- the account was not found;
+- the account was not found, or it has no home and CSM could not resolve every web server site;
+- a site directory changed during the scan;
 - not every finding was stored.
+
+On hosts without a panel, a `site_discovery_gap` finding does not change the exit status. It means the account may own further sites that the scan did not cover. Scripts that need to know this must look for the finding in the `--json` report.
 
 ## Management
 

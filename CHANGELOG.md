@@ -13,6 +13,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 - On hosts without a panel, scans and real-time monitoring now cover sites CSM can identify from Apache and Nginx settings.
 - On hosts without a panel, `csm doctor` lists the web server sites it could not resolve, with the file, line and fix.
+- On hosts without a panel, account scans now cover the sites an account owns, even when it has no home directory.
 - On hosts without a panel, you can now fix, clean, re-check, quarantine and restore files in sites found from the web server settings.
 
 ### Changed

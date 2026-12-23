@@ -378,6 +378,9 @@ func scanForWebshells(ctx context.Context, dir string, maxDepth int, names map[s
 					FilePath: fullPath,
 				})
 			}
+			if nestedSite(ctx, fullPath) {
+				continue
+			}
 			scanForWebshells(ctx, fullPath, maxDepth-1, names, dirs, cfg, findings)
 			continue
 		}

@@ -250,6 +250,7 @@
       "signature_match_realtime",
       "signature_update_rescan_queued",
       "signature_update_rollback",
+      "site_discovery_gap",
       "spam_evidence_evicted",
       "ssh_keys",
       "ssh_login_unknown_ip",

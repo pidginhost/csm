@@ -319,6 +319,9 @@ func scanForPhishing(ctx context.Context, dir string, maxDepth int, user string,
 				*findings = append(*findings, *dirResult)
 			}
 
+			if nestedSite(ctx, fullPath) {
+				continue
+			}
 			scanForPhishing(ctx, fullPath, maxDepth-1, user, cfg, findings)
 			continue
 		}

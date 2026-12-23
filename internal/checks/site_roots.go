@@ -394,6 +394,8 @@ type siteRootsRun struct {
 	once sync.Once
 	done chan struct{}
 	snap SiteRoots
+	// actions is snap.forActions, for use once done is closed.
+	actions func() SiteRoots
 }
 
 // WithSiteRoots attaches a site discovery for one run: the first caller
@@ -405,6 +407,7 @@ func WithSiteRoots(ctx context.Context, cfg *config.Config) context.Context {
 		ctx = context.Background()
 	}
 	run := &siteRootsRun{cfg: cfg, done: make(chan struct{})}
+	run.actions = sync.OnceValue(func() SiteRoots { return run.snap.forActions() })
 	run.ctx = context.WithValue(ctx, siteRootsRunKey{}, run)
 	return run.ctx
 }

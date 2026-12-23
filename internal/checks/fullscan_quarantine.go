@@ -45,8 +45,7 @@ func QuarantineFindingFile(f alert.Finding) (RemediationResult, bool) {
 	return SiteTarget{}.QuarantineFindingFile(f)
 }
 
-// QuarantineFindingFile can also move a file out of a found site. The clean in
-// place never asked for a site and still does not.
+// QuarantineFindingFile can also clean a file in a found site, or move it out.
 func (s SiteTarget) QuarantineFindingFile(f alert.Finding) (RemediationResult, bool) {
 	if !eligibleFullScanChecks[f.Check] || f.FilePath == "" || f.Severity != alert.Critical {
 		return RemediationResult{}, false
@@ -55,9 +54,17 @@ func (s SiteTarget) QuarantineFindingFile(f alert.Finding) (RemediationResult, b
 	if err != nil || !info.Mode().IsRegular() || cleanedSinceScan(f, f.FilePath, info) {
 		return RemediationResult{}, false
 	}
+	roots := effectiveFixRoots(fixQuarantineAllowedRoots, quarantineExtraRoots...)
+	if s.Binding == nil {
+		s.Binding = f.Site
+	}
+	site, err := s.permit(f.FilePath, roots)
+	if err != nil {
+		return RemediationResult{Error: err.Error()}, true
+	}
 	var clean CleanResult
 	if ShouldCleanInsteadOfQuarantine(f.FilePath) {
-		clean = cleanInfectedFileIdentified(f.FilePath, info, f.Site)
+		clean = cleanInfectedFileIdentified(f.FilePath, info, site)
 		switch {
 		case clean.WholeFile:
 			// A clean would leave a stub. Quarantine the whole file below.
@@ -81,7 +88,7 @@ func (s SiteTarget) QuarantineFindingFile(f alert.Finding) (RemediationResult, b
 	}
 	// Keep the manual boundary checks, but never substitute an alias or
 	// a fresh identity for the file judged above.
-	path, _, pin, err := s.resolve(f.FilePath, effectiveFixRoots(fixQuarantineAllowedRoots, quarantineExtraRoots...))
+	path, _, pin, err := s.resolve(f.FilePath, roots)
 	if err != nil {
 		return RemediationResult{Error: err.Error()}, true
 	}

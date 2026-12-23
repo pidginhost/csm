@@ -182,6 +182,14 @@ func SiteAccounts() ([]SiteAccount, error) {
 	return out, nil
 }
 
+// SetPasswdPathForTest makes SiteAccounts read path and returns the undo.
+// Exported so test packages other than platform can use the real policy.
+func SetPasswdPathForTest(path string) (restore func()) {
+	prev := passwdPath
+	passwdPath = path
+	return func() { passwdPath = prev }
+}
+
 // overflowUID is the owner the kernel reports for a file whose real owner has
 // no mapping here, so an account with this UID proves nothing.
 const overflowUID = 65534

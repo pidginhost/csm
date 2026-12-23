@@ -467,6 +467,10 @@ var heavyChecks = map[string]bool{
 	"yara_deep":          true,
 	"php_config_changes": true,
 	"db_content":         true,
+	"site_webshells":     true,
+	"site_php_content":   true,
+	"site_phishing":      true,
+	"site_yara":          true,
 }
 
 // timeoutFor returns the per-check execution budget. Heavy host-wide scans
@@ -1256,7 +1260,7 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 	}
 	findings = append(findings, correlated.Derived...)
 	ReportUnattributedCorrelation(correlated.Unattributed)
-	bindFindingSites(scanCtx, findings)
+	bindFindingSites(scanCtx, findings, sync.OnceValue(bindingFixRoots))
 
 	// Auto-response: skip when the caller requested a dry run
 	// (check/baseline commands).

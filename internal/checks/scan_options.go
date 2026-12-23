@@ -75,6 +75,9 @@ type AccountScanOptions struct {
 	ForceFileIndex bool  // true = bypass file-index dir mtime cache, do not write live index
 	RespectIgnores bool  // false = also scan suppressions.ignore_paths
 	MaxFileBytes   int64 // 0 = use each check's existing per-file limit
+	// HomesOnly leaves out the sites of a host without a panel. An automatic
+	// scan sets it: a found site authorizes only what an operator starts.
+	HomesOnly bool
 }
 
 // DefaultAccountScanOptions returns the options that reproduce today's

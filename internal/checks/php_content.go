@@ -2267,6 +2267,9 @@ func (s *phpContentScan) scanDir(ctx context.Context, dir string, maxDepth int, 
 		}
 
 		if entry.IsDir() {
+			if nestedSite(ctx, fullPath) {
+				continue
+			}
 			s.scanDir(ctx, fullPath, maxDepth-1, overlay, findings)
 			continue
 		}

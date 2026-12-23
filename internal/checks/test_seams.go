@@ -38,3 +38,20 @@ func SetJailMountRootsForTest(roots []string) (restore func()) {
 	jailMountRoots = func() []string { return roots }
 	return func() { jailMountRoots = prev }
 }
+
+// SetSiteOwnerForTest replaces the lookup of a site's account and returns a
+// function that restores it. For tests outside this package.
+func SetSiteOwnerForTest(owner func(uid uint32) (name string, ok bool, err error)) (restore func()) {
+	prev := siteOwner
+	siteOwner = owner
+	return func() { siteOwner = prev }
+}
+
+// SetQuarantineFixRootsForTest replaces the roots a quarantine may reach
+// without a found site, temp trees included, and returns a function that
+// restores them. For tests outside this package.
+func SetQuarantineFixRootsForTest(roots []string) (restore func()) {
+	prev := fixQuarantineAllowedRoots
+	fixQuarantineAllowedRoots = roots
+	return func() { fixQuarantineAllowedRoots = prev }
+}

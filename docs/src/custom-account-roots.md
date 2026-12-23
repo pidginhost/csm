@@ -30,7 +30,7 @@ On hosts without a panel, you can act on a file in a site that CSM found in the 
 | Emptying an `error_log`, turning off `display_errors` | Works from the Performance page |
 | WP-Cron fix | Not offered; see [The WP-Cron fix](performance.md#the-wp-cron-fix) |
 | Restore from quarantine | Works when the quarantine record names the site and the site has not changed |
-| Full scan of an account, with or without `--quarantine` | Does not cover these sites. Scheduled scans and real-time monitoring report files there, and you can fix those from the Findings page |
+| Scan of an account, with or without `--quarantine` | Covers the sites the account owns; see [Account scans of found sites](#account-scans-of-found-sites) |
 | `csm virtual-patch` | Does not work there. List the site in `account_roots` |
 
 Records of older items and of PHP files cleaned with `csm clean` do not name the site. To restore one of those, first list the site in `account_roots`.
@@ -38,6 +38,22 @@ Records of older items and of PHP files cleaned with `csm clean` do not name the
 In sites known only from the web server settings, CSM checks for hard links before and after changing permissions or emptying an error log. If the file already has another name, CSM refuses the fix. If CSM detects a new link or a permission change during the fix, it reports what changed.
 
 CSM adds no automatic action because it found a site. Automatic `.htaccess` cleaning, permission fixes and WP-Cron fixes still leave files there alone.
+
+### Account scans of found sites
+
+On hosts without a panel, `csm scan <user>` covers the account's home and the sites it owns. The account needs no home directory. The scan reads `account_roots` entries the same way. `csm scan <user> --full --quarantine` also quarantines files in these sites. It needs the write grant below.
+
+In a site, the scan looks for web shells, malicious PHP and phishing pages. A full scan adds the YARA rules. The other checks of an account scan read only the home: `.htaccess` files, WordPress core files, databases, plugins, file permissions and new files in uploads. No findings from them does not mean a site outside the home is clean.
+
+- A site inside another account's home or site belongs to its own owner. The scan of a site stops there. The scan of a home still reads all of it.
+- A site without an owner is part of an account scan only when it lies in that account's home or site.
+- When a document root in a home is a link, YARA does not follow it. The scan then counts as incomplete, even if the link leads to a site that was scanned.
+- For a site that only a conditional section such as `<IfModule>` names, the scan reports findings but changes nothing. List the site in `account_roots` to act there. This does not apply below a home.
+- When several accounts share a user ID, CSM cannot tell which one owns the site, so it has no owner.
+- If a site directory changes during the scan, CSM keeps the findings and says so. They can name files that are gone or replaced, and quarantine leaves the site alone. The scan counts as incomplete.
+- If CSM cannot resolve every site, the report has a `site_discovery_gap` finding. Run `csm doctor` for the reasons.
+
+Scans that CSM starts by itself, after a malicious process keeps coming back, stay in the home directory.
 
 ### Write grant for a found site
 
@@ -55,9 +71,11 @@ The `-` lets the service start when the directory is missing. Then run `systemct
 
 CSM looks up the site again for each action. This includes fixes on the Performance page. If the site directory or its owner has changed since the scan, check the site and scan it again before retrying.
 
-To scan these sites again, wait for the next scheduled deep scan or start one with `csm run-deep`. The command also sends alerts. Then act on the finding from the new scan.
+To scan the sites of one account again and quarantine what the scan finds, use `csm scan <user> --full --quarantine`.
 
-- The scan covers these sites with the YARA, JavaScript and PHP passes and the performance checks. Performance checks run at most once an hour.
+The Findings page shows only what scheduled scans and real-time monitoring report. To get a new finding there, wait for the next scheduled deep scan or start one with `csm run-deep`. The command also sends alerts.
+
+- The deep scan covers these sites with the YARA, JavaScript and PHP passes and the performance checks. Performance checks run at most once an hour.
 - On a large server, one scan may not reach every file.
 - Some findings come only from real-time monitoring, such as an injected `.htaccess`. A deep scan does not renew them. List the site in `account_roots` to act on those.
 

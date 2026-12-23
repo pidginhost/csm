@@ -239,7 +239,7 @@ func (s SiteTarget) pinRoot(path string, outside error) (*sitePin, error) {
 	if len(sources) == 0 {
 		return nil, refuseFileResponse(fmt.Errorf("the web server configuration alone does not allow changes in %s. Nothing was changed. Check the directory, then add it to account_roots to act there", EscapeSiteText(root.Path)))
 	}
-	changed := refuseFileResponse(fmt.Errorf("the site directory %s was replaced, moved or changed owner. Nothing was changed. Check the directory, then add it to account_roots to act there", EscapeSiteText(root.Path)))
+	changed := siteReplaced(root.Path)
 	site := siteBinding(root)
 	declared := func() bool {
 		return slices.ContainsFunc(sources, func(src SiteSource) bool { return a.stillNames(src, root) })
@@ -257,6 +257,44 @@ func (s SiteTarget) pinRoot(path string, outside error) (*sitePin, error) {
 		return nil, changed
 	}
 	return &sitePin{root: dir, site: site, declared: declared}, nil
+}
+
+func siteReplaced(root string) error {
+	return refuseFileResponse(fmt.Errorf("the site directory %s was replaced, moved or changed owner. Nothing was changed. Check the directory, then add it to account_roots to act there", EscapeSiteText(root)))
+}
+
+// permit checks a file before a change that asks for no site itself. A
+// directory that took the place of the recorded site can belong to someone
+// else. The result is the site for the backup's record, nil below the fix
+// roots: a restore there needs none.
+func (s SiteTarget) permit(path string, roots []string) (*alert.SiteBinding, error) {
+	if s.Binding != nil && !siteStillBound(s.Binding) {
+		return nil, siteReplaced(s.Binding.Root)
+	}
+	_, err := sanitizeFixPath(path, roots)
+	switch {
+	case !outsideEveryRoot(path, roots, err):
+		return nil, nil
+	case s.Actions == nil:
+		return s.Binding, nil
+	}
+	pin, _, err := s.pin(path, err)
+	if err != nil {
+		return nil, err
+	}
+	defer pin.close()
+	return pin.binding(), nil
+}
+
+// siteStillBound reports whether the directory at a recorded site is still the
+// recorded one, with the same owner.
+func siteStillBound(b *alert.SiteBinding) bool {
+	dir, info, err := openConfiguredSite(b.Root)
+	if err != nil {
+		return false
+	}
+	_ = dir.Close()
+	return siteDirectoryMatches(SiteRoot{Dev: b.Dev, Ino: b.Ino, UID: b.UID}, info)
 }
 
 // escapedError keeps err but escapes its text, which can quote a name a tenant

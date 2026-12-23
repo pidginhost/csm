@@ -946,6 +946,7 @@ Attribution gaps:
 | `signature_match_realtime` | security event |  |  |
 | `signature_update_rescan_queued` | ignored | self-health |  |
 | `signature_update_rollback` | ignored | self-health |  |
+| `site_discovery_gap` | ignored | self-health |  |
 | `smtp_account_spray` | ignored | attacker-side |  |
 | `smtp_bruteforce` | ignored | attacker-side |  |
 | `smtp_probe_abuse` | ignored | attacker-side |  |

@@ -76,6 +76,25 @@ func TestReportFlagsFailedChecks(t *testing.T) {
 	}
 }
 
+// Some hosts always have a site the web server settings do not resolve. The
+// report shows it; the exit status stays that of the scan itself.
+func TestReportShowsDiscoveryGapWithoutFailing(t *testing.T) {
+	job, _ := incompleteScanFixture()
+	for _, scope := range []string{"account", "all"} {
+		job.Scope = scope
+		for _, asJSON := range []bool{false, true} {
+			var out bytes.Buffer
+			gap := []alert.Finding{{Severity: alert.Warning, Check: "site_discovery_gap", Message: "some sites are missing"}}
+			if !printScanReportTo(job.ID, asJSON, &out, makeScanReportSender(job, gap)) {
+				t.Errorf("%s, JSON=%v: a discovery gap made the scan incomplete", scope, asJSON)
+			}
+			if !strings.Contains(out.String(), "some sites are missing") {
+				t.Errorf("%s, JSON=%v: the gap is not shown: %s", scope, asJSON, out.String())
+			}
+		}
+	}
+}
+
 func TestReportFlagsTruncatedStoredFindings(t *testing.T) {
 	job, _ := incompleteScanFixture()
 	job.FindingsTruncated = true

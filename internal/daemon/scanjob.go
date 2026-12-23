@@ -813,5 +813,7 @@ func (d *Daemon) startScanJobManager() (*ScanJobManager, error) {
 func (d *Daemon) requestAccountScan(account string) (string, error) {
 	cfg := d.currentCfg()
 	quarantine := cfg.AutoResponse.Enabled && cfg.AutoResponse.QuarantineFiles && !cfg.ObserveMode()
-	return d.scanJobs.enqueue("account", account, checks.DefaultAccountScanOptions(cfg), quarantine, true)
+	opts := checks.DefaultAccountScanOptions(cfg)
+	opts.HomesOnly = true
+	return d.scanJobs.enqueue("account", account, opts, quarantine, true)
 }

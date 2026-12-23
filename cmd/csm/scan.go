@@ -17,6 +17,7 @@ import (
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/control"
 	"github.com/pidginhost/csm/internal/parseworker"
+	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/signatures"
 	"github.com/pidginhost/csm/internal/state"
 	"github.com/pidginhost/csm/internal/store"
@@ -688,6 +689,11 @@ func printLegacyScanFindings(w io.Writer, findings []alert.Finding, coverageErr 
 	if len(findings) == 0 {
 		if coverageErr != nil {
 			fmt.Fprintln(w, "No findings. Scan is incomplete.")
+			return
+		}
+		if platform.Detect().Panel == platform.PanelNone {
+			// Not every check covers the sites outside the home.
+			fmt.Fprintln(w, "No findings.")
 			return
 		}
 		fmt.Fprintln(w, "No findings. Account is clean.")

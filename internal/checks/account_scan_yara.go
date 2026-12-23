@@ -20,8 +20,8 @@ import (
 )
 
 // checkAccountYARA is the YARA content pass of a full account scan. It walks
-// the scoped account's document roots, the same roots the other content
-// checks use, and sends one file at a time through the active backend: the
+// the scoped account's document roots, or its sites, the same roots the other
+// content checks use, and sends one file at a time through the active backend: the
 // isolated worker in production, which serves one request at a time. It
 // keeps no cursor, cache or carry-forward state; an account scan only
 // reports.
@@ -113,6 +113,9 @@ func checkAccountYARA(ctx context.Context, cfg *config.Config, _ *state.Store) [
 			// necessarily the account's and may be anywhere on the host.
 			switch {
 			case entry.IsDir():
+				if nestedSite(ctx, path) {
+					continue
+				}
 				// Replaced image directories must fail the pinned walk
 				// instead of disappearing from the coverage report.
 				child, err := pinned.Walk(entry.Name())
@@ -191,7 +194,22 @@ func checkAccountYARA(ctx context.Context, cfg *config.Config, _ *state.Store) [
 			}
 		}
 	}
-	homes, err := GetScanHomeDirs(ctx)
+	scanSite := func(site string) {
+		if imagesPass && len(imageEntries[site]) == 0 || stop(site) || respectIgnores && ignoredPath(cfg, site) {
+			return
+		}
+		pinned, _, err := openConfiguredSite(site)
+		if err != nil {
+			locationGap(site, fmt.Sprintf("opening %s: %v", site, err))
+			return
+		}
+		walk(site, pinned)
+	}
+	var homes []os.DirEntry
+	var err error
+	if accountSitesFrom(ctx) == nil {
+		homes, err = GetScanHomeDirs(ctx)
+	}
 	if err != nil {
 		gaps.recordUnknownRange(fmt.Sprintf("resolving the account home: %v", err))
 	}
@@ -205,6 +223,7 @@ func checkAccountYARA(ctx context.Context, cfg *config.Config, _ *state.Store) [
 		for _, home := range homes {
 			scanHome(scanHomeDirPath(home))
 		}
+		eachAccountSite(ctx, scanSite)
 	}
 	if !gaps.empty() {
 		findings = append(findings, gaps.finding())

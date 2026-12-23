@@ -1015,6 +1015,7 @@ On a host without a panel, CSM reads the Apache and Nginx configurations to find
 - the scheduled YARA sweep and its JavaScript and PHP passes
 - `perf_error_logs`, `perf_wp_config`, `perf_wp_transients` and `perf_wp_cron`
 - the check for programs started from a document root
+- scans of one account; see [Account scans of found sites](custom-account-roots.md#account-scans-of-found-sites)
 
 CSM reads these directives:
 

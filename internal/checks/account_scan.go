@@ -103,16 +103,33 @@ func RunAccountScan(cfg *config.Config, store *state.Store, account string) []al
 }
 
 // RunAccountScanWithOptions is the options-aware entry point for per-account scans.
+// On a host without a panel it covers the account's home and the sites it owns.
 // Scope is propagated through ctx via ContextWithAccountScope, so parallel
 // scans of different accounts no longer block on a single process-wide
 // mutex and never bleed scope into each other.
 func RunAccountScanWithOptions(ctx context.Context, cfg *config.Config, store *state.Store, account string, opts AccountScanOptions) []alert.Finding {
+	// A job over all accounts shares one discovery and reports its gap once.
+	reportGap := account == "" || ctx.Value(siteRootsRunKey{}) == nil
+	ctx, sites := withAccountSites(ctx, cfg, account, opts)
+
 	// Verify account exists
-	if _, err := statScanHome(account); os.IsNotExist(err) {
+	home := sites == nil || account != ""
+	if home {
+		_, err := statScanHome(account)
+		home = !os.IsNotExist(err)
+	}
+	if !home && account != "" && (sites == nil || len(sites.own) == 0) {
+		message := fmt.Sprintf("Account '%s' not found", account)
+		if sites != nil && !sites.snap.Complete {
+			if ctx.Err() != nil {
+				return nil
+			}
+			message = fmt.Sprintf("Account '%s' has no home directory. CSM could not resolve every web server site, so it cannot tell whether the account owns one. Run csm doctor for the reasons", account)
+		}
 		return []alert.Finding{{
 			Severity:  alert.Warning,
 			Check:     "account_scan",
-			Message:   fmt.Sprintf("Account '%s' not found", account),
+			Message:   message,
 			Timestamp: time.Now(),
 		}}
 	}
@@ -141,19 +158,27 @@ func RunAccountScanWithOptions(ctx context.Context, cfg *config.Config, store *s
 		namedCheck{"backdoor_binaries", makeAccountBackdoorCheck(account)},
 	)
 
+	if !home {
+		// Every other check reads a home.
+		accountChecks = nil
+		if account != "" {
+			accountChecks = append(accountChecks, namedCheck{"crontab_account", makeAccountCrontabCheck(account)})
+		}
+	}
+
 	// File-index audit: only included for full scans (ForceFileIndex=true).
 	// In default scans CheckFileIndex writes live state (fileindex.current,
 	// fileindex.previous, dircache.json) that the host-wide incremental
 	// baseline relies on. Adding it unconditionally would corrupt that state
 	// once per triggered account scan. The audit branch (ForceFileIndex=true)
 	// is read-only and account-scoped so it is safe to include here.
-	if opts.ForceFileIndex {
+	if opts.ForceFileIndex && home {
 		accountChecks = append(accountChecks, namedCheck{"file_index", CheckFileIndex})
 	}
 	// The YARA content pass belongs to the explicit full-scan audit only: it
 	// reads every file in the account's document roots, and the default scan
 	// keeps its existing cost.
-	if opts.ForceContent {
+	if opts.ForceContent && home {
 		accountChecks = append(accountChecks, namedCheck{"yara_deep", checkAccountYARA})
 	}
 
@@ -181,6 +206,9 @@ func RunAccountScanWithOptions(ctx context.Context, cfg *config.Config, store *s
 			filtered = append(filtered, f)
 		}
 	}
+	if sites != nil {
+		filtered = append(filtered, sites.scan(scanCtx, cfg, store, opts, filtered)...)
+	}
 	// The report never reaches the dispatcher, so the companion sweep runs
 	// here, after the checks have released their scan slots.
 	filtered = append(filtered, companionSweepFindings(scanCtx, cfg, filtered)...)
@@ -188,6 +216,14 @@ func RunAccountScanWithOptions(ctx context.Context, cfg *config.Config, store *s
 	filtered = stampTenantIDIfEmpty(filtered, account)
 	annotateModsecDisabledMalware(platform.Detect(), filtered)
 	AttributeFileChanges(filtered)
+	if sites != nil {
+		// Later file actions compare every file in a site with the directory
+		// this scan started from, also below the fix roots.
+		bindFindingSites(ctx, filtered, nil)
+		if reportGap && !sites.snap.Complete && ctx.Err() == nil {
+			filtered = append(filtered, siteDiscoveryGap(now))
+		}
+	}
 	return filtered
 }
 

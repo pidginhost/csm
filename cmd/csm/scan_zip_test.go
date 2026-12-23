@@ -10,6 +10,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/parseworker"
+	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/workerproc"
 )
 
@@ -89,9 +90,15 @@ func TestLegacyScanZipVisitorStopIsNotCoverageFailure(t *testing.T) {
 			t.Fatalf("successful listing marked incomplete: %v", err)
 		}
 	}
-	var out bytes.Buffer
-	printLegacyScanFindings(&out, nil, coverage.Err())
-	if got := out.String(); got != "No findings. Account is clean.\n" {
-		t.Fatalf("complete scan output = %q", got)
+	// Without a panel some checks do not cover the found sites of the account.
+	for panel, want := range map[platform.Panel]string{platform.PanelCPanel: "No findings. Account is clean.\n", platform.PanelNone: "No findings.\n"} {
+		platform.ResetForTest()
+		t.Cleanup(platform.ResetForTest)
+		platform.SetOverrides(platform.Overrides{Panel: &panel})
+		var out bytes.Buffer
+		printLegacyScanFindings(&out, nil, coverage.Err())
+		if got := out.String(); got != want {
+			t.Fatalf("complete scan output with panel %q = %q", panel, got)
+		}
 	}
 }
