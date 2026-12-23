@@ -548,7 +548,7 @@ Each retained copy raises one `antispam_file_replaced` warning, in the same chec
 
 Move any settings you still need into a file CSM does not manage, then delete the copy to clear the warning. The warnings describe past replacements, including after antispam is disabled.
 
-`csm uninstall` restores the newest copy over each file CSM still owns, including the Roundcube include on cPanel. Your own Junk folder settings stay in effect. If a restored file changes during the reload, CSM keeps the backup and reports the conflict.
+`csm uninstall` and removing the CSM package restore the newest copy over each file CSM still owns, including the Roundcube include on cPanel. Your own Junk folder settings stay in effect. If a restored file changes during the reload, CSM keeps the backup and reports the conflict.
 
 If you already disabled antispam on cPanel, the original permissions may no longer be available. Uninstall leaves copies for missing or independently replaced files in the backup directory and reports them. Review those copies and any older versions before using `--purge`.
 

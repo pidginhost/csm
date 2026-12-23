@@ -105,7 +105,6 @@ Two gates are open:
 
 - Job model for every long-running operation
 - cPanel release test coverage
-- Package removal leaves mail integrations applied
 - Fleet validation evidence
 
 ## Priority 7 -- performance budgets and debt

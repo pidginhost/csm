@@ -1,6 +1,16 @@
 #!/bin/bash
 set -e
 
+# dpkg calls this hook again when it backs out of a removal or an upgrade. The
+# installed version is already set up; only the binary protection may be off.
+case "${1:-}" in
+    abort-*)
+        /opt/csm/csm config apply-immutability || \
+            echo "WARNING: could not apply configured binary immutability; run: /opt/csm/csm config apply-immutability" >&2
+        exit 0
+        ;;
+esac
+
 PREFERRED_CONFIG="/etc/csm/csm.yaml"
 LEGACY_CONFIG="/opt/csm/csm.yaml"
 DEFAULT_CONFIG="/usr/lib/csm/csm.yaml.default"

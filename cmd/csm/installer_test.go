@@ -226,14 +226,19 @@ func TestParseInstallFlags(t *testing.T) {
 }
 
 func TestParseUninstallFlags(t *testing.T) {
-	if purge, err := parseUninstallFlags([]string{"csm", "uninstall"}); err != nil || purge {
-		t.Fatalf("default uninstall = purge %t, error %v; want preserve", purge, err)
+	if purge, packageMode, err := parseUninstallFlags([]string{"csm", "uninstall"}); err != nil || purge || packageMode {
+		t.Fatalf("default uninstall = purge %t, package %t, error %v; want preserve", purge, packageMode, err)
 	}
-	if purge, err := parseUninstallFlags([]string{"csm", "uninstall", "--purge"}); err != nil || !purge {
-		t.Fatalf("purge uninstall = purge %t, error %v; want purge", purge, err)
+	if purge, packageMode, err := parseUninstallFlags([]string{"csm", "uninstall", "--purge"}); err != nil || !purge || packageMode {
+		t.Fatalf("purge uninstall = purge %t, package %t, error %v; want purge", purge, packageMode, err)
 	}
-	if _, err := parseUninstallFlags([]string{"csm", "uninstall", "--force"}); err == nil {
-		t.Fatal("unknown uninstall flag must fail")
+	if purge, packageMode, err := parseUninstallFlags([]string{"csm", "uninstall", "--package-mode"}); err != nil || purge || !packageMode {
+		t.Fatalf("package uninstall = purge %t, package %t, error %v; want package mode", purge, packageMode, err)
+	}
+	for _, args := range [][]string{{"--force"}, {"--purge", "--package-mode"}} {
+		if _, _, err := parseUninstallFlags(append([]string{"csm", "uninstall"}, args...)); err == nil {
+			t.Fatalf("uninstall accepted %v", args)
+		}
 	}
 }
 

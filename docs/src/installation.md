@@ -322,8 +322,20 @@ The package uses FHS paths for config, state, drop-ins, and shipped profiles. Up
 | Quarantine | `/opt/csm/quarantine/` |
 | YARA / signature rules | `/opt/csm/rules/` |
 
-### Removing the package on Debian and Ubuntu
+### Removing the package
 
+Removing the RPM or Debian package stops CSM and takes out the forward guard and antispam integration before the executable is deleted. It restores the mail files CSM replaced, like [`csm uninstall`](cli.md#uninstall). Upgrades leave the mail integrations alone.
+
+If a mail change fails, the package stays installed and the package manager shows the reason. CSM stays stopped. Earlier changes may already have taken effect.
+
+1. Fix the reported problem.
+2. Remove the package again. To keep CSM instead, run `systemctl start csm`. It applies the configured integrations again.
+
+If `/opt/csm/csm` is missing while a mail integration is still applied, reinstall the package first, then remove it.
+
+On Debian and Ubuntu:
+
+- Finish an interrupted upgrade with `dpkg --configure csm` before you remove the package. `dpkg` skips the mail step for a version it has not configured, and the removal then prints a warning.
 - Removing the package keeps the main config.
 - Purging the package removes the main config and its package-created compatibility link.
 - If the main config is a symlink, purge leaves its target in place.

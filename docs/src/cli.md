@@ -155,6 +155,8 @@ With `--purge`, CSM first checks for held forwards and backups it cannot restore
 | Config, drop-ins, state, logs, signature rules and quarantine data | Preserved | Removed except for the mail worker records above |
 | Operator ModSecurity rules and the ModSecurity user rules file | Never removed | Never removed |
 
+Removing the RPM or Debian package takes out the forward guard and antispam integration the same way. If a mail change fails, the package stays installed. See [Removing the package](installation.md#removing-the-package).
+
 RPM and Debian package removal also keep the ModSecurity user rules file, even when it held only CSM rules. Apache can still load its required include.
 
 Uninstall is intentionally non-destructive unless `--purge` is supplied.

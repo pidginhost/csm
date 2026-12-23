@@ -1,14 +1,16 @@
 #!/bin/bash
 # Post-removal hook.
 #
-# rpm passes $1=0 on full uninstall and $1=1 on upgrade-leftover. deb passes
-# "remove" / "purge" / "upgrade". On upgrade the old package's postremove
-# runs AFTER the new package's postinstall, so deleting plugin files, audit
-# rules, the install marker, and announcing "CSM removed" would corrupt the
-# freshly-installed version.
-if [[ "${1:-}" = "1" ]] || [[ "${1:-}" = "upgrade" ]]; then
-    exit 0
-fi
+# rpm passes the number of versions left: 0 on full uninstall, more on an
+# upgrade. dpkg passes "remove" or "purge", and "upgrade", "failed-upgrade",
+# "abort-install" or "abort-upgrade" while a version is going in or staying.
+# On upgrade this runs AFTER the new package's postinstall, so deleting plugin
+# files, audit rules, the install marker, and announcing "CSM removed" would
+# corrupt the installed version.
+case "${1:-}" in
+    0 | remove | purge) ;;
+    *) exit 0 ;;
+esac
 
 remove_csm_modsec_sections() {
     local path="$1" tmp newlines metadata
@@ -165,6 +167,13 @@ remove_challenge_snippets() {
 }
 
 systemctl daemon-reload 2>/dev/null || true
+
+# dpkg skips the pre-removal hook for a version it never configured, and the
+# binary that could revert mail is gone by now.
+if [[ -e /var/lib/csm/antispam/installed.json ]] ||
+    grep -qE '^# CSM-(ANTISPAM|FORWARD-GUARD [A-Z]+) BEGIN' /etc/exim.conf.local 2>/dev/null; then
+    echo "WARNING: mail integrations are still applied. Install the package again, then remove it." >&2
+fi
 
 # Reload auditd (rules file already removed by package manager)
 if command -v augenrules >/dev/null 2>&1; then
