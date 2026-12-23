@@ -193,7 +193,9 @@ func cleanShellLoaderFile(path string) (result RemediationResult) {
 	if fileResponseReadOnly(path) {
 		return fileReadOnly
 	}
-	return c.apply(audit)
+	result = c.apply(audit)
+	result.Refused = result.Refused && !c.target.entryKept
+	return result
 }
 
 func (c *loaderCleanup) apply(audit *cleanAction) RemediationResult {

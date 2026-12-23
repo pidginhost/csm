@@ -42,10 +42,10 @@ func (s SiteTarget) FixErrorLogBloat(path string, allowedRoots []string) Remedia
 	}
 	defer pin.close()
 	if info.IsDir() {
-		return RemediationResult{Error: "refusing to truncate a directory"}
+		return RemediationResult{Refused: true, Error: "refusing to truncate a directory"}
 	}
 	if filepath.Base(resolved) != "error_log" {
-		return RemediationResult{Error: fmt.Sprintf("refusing to truncate non error_log file: %s", resolved)}
+		return RemediationResult{Refused: true, Error: fmt.Sprintf("refusing to truncate non error_log file: %s", resolved)}
 	}
 
 	if pin.readOnly(resolved) {
@@ -94,7 +94,7 @@ func (s SiteTarget) FixDisplayErrorsOn(path string, allowedRoots []string) Remed
 	}
 	defer pin.close()
 	if info.IsDir() {
-		return RemediationResult{Error: "refusing to edit a directory"}
+		return RemediationResult{Refused: true, Error: "refusing to edit a directory"}
 	}
 
 	base := filepath.Base(resolved)
@@ -110,7 +110,7 @@ func (s SiteTarget) FixDisplayErrorsOn(path string, allowedRoots []string) Remed
 		isHtaccess = true
 	}
 	if !supported {
-		return RemediationResult{Error: fmt.Sprintf("automated display_errors fix only supports .user.ini, php.ini, and .htaccess (got %s)", base)}
+		return RemediationResult{Refused: true, Error: fmt.Sprintf("automated display_errors fix only supports .user.ini, php.ini, and .htaccess (got %s)", base)}
 	}
 
 	target, err := pin.open(resolved, info)
@@ -125,7 +125,7 @@ func (s SiteTarget) FixDisplayErrorsOn(path string, allowedRoots []string) Remed
 
 	rewritten, changedLines := commentDisplayErrorsLines(data)
 	if changedLines == 0 {
-		return RemediationResult{Error: "no display_errors directive found in file"}
+		return RemediationResult{Refused: true, Error: "no display_errors directive found in file"}
 	}
 	if pin.readOnly(resolved) {
 		return pin.readOnlyRefusal()
@@ -141,7 +141,9 @@ func (s SiteTarget) FixDisplayErrorsOn(path string, allowedRoots []string) Remed
 		target.original = data
 	}
 	if err := writeCleanedFileAtomic(target, rewritten); err != nil {
-		return fixError(err)
+		result := fixError(err)
+		result.Refused = result.Refused && !target.entryKept
+		return result
 	}
 
 	return RemediationResult{

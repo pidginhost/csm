@@ -310,7 +310,13 @@ func quarantineVerifiedTarget(path string, info os.FileInfo, pin *sitePin) Remed
 		var completed bool
 		quarantineWarning, completed = completedQuarantineWarning(err)
 		if !completed {
-			return fixError(err)
+			result := fixError(err)
+			// The automatic responses count this error as a refusal even when
+			// a recovery copy stays. An operator must hear about the copy.
+			if _, statErr := os.Lstat(qPath); !errors.Is(statErr, os.ErrNotExist) {
+				result.Refused = false
+			}
+			return result
 		}
 		if quarantineKeepsFindingOpen(err) {
 			return RemediationResult{Action: fmt.Sprintf("quarantined %s -> %s", path, qPath), Error: err.Error()}
@@ -413,7 +419,7 @@ func (s SiteTarget) fixHtaccess(path string) (result RemediationResult) {
 		return RemediationResult{Error: "could not extract file path"}
 	}
 	if filepath.Base(path) != ".htaccess" {
-		return RemediationResult{Error: "automated .htaccess remediation only applies to .htaccess files"}
+		return RemediationResult{Refused: true, Error: "automated .htaccess remediation only applies to .htaccess files"}
 	}
 	path, info, pin, err := s.resolve(path, effectiveFixRoots(fixHtaccessAllowedRoots))
 	if err != nil {
@@ -445,7 +451,7 @@ func (s SiteTarget) fixHtaccess(path string) (result RemediationResult) {
 	cleaned := applyRangeRemoval(data, ranges)
 
 	if removed == 0 {
-		return RemediationResult{Error: "no malicious directives found to remove"}
+		return RemediationResult{Refused: true, Error: "no malicious directives found to remove"}
 	}
 	if pin.readOnly(path) {
 		return pin.readOnlyRefusal()
@@ -463,7 +469,7 @@ func (s SiteTarget) fixHtaccess(path string) (result RemediationResult) {
 		target.original = data
 	}
 	if err := audit.replace(target, cleaned, backupPath); err != nil {
-		return RemediationResult{Refused: errors.Is(err, errFileResponseRefused), Error: fmt.Sprintf("write failed; backup retained at %s: %v", backupPath, err)}
+		return RemediationResult{Error: fmt.Sprintf("write failed; backup retained at %s: %v", backupPath, err)}
 	}
 	return RemediationResult{
 		Success:     true,

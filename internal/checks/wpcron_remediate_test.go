@@ -592,23 +592,28 @@ func TestFixDisableWPCronRejectsNonConfigFile(t *testing.T) {
 }
 
 func TestFixDisableWPCronRefusesWithoutInsertionPoint(t *testing.T) {
-	// No "stop editing" marker and no wp-settings require: refuse rather
-	// than corrupt an unfamiliar PHP file.
-	bad := "<?php\ndefine( 'DB_NAME', 'x' );\n// nothing else\n"
-	cfgPath, _ := wpCronTestEnv(t, bad)
-	rec := &crontabRecorder{}
-	withMockCmd(t, rec.mock())
+	for _, tc := range []struct{ bad, want string }{
+		// No "stop editing" marker and no wp-settings require: refuse rather
+		// than corrupt an unfamiliar PHP file.
+		{"<?php\ndefine( 'DB_NAME', 'x' );\n// nothing else\n", "not a complete WordPress install"},
+		// The line of the require starts inside a comment.
+		{"<?php\n$table_prefix = 'wp_';\n/* load\n*/ require_once ABSPATH . 'wp-settings.php';\n", "safe insertion point"},
+	} {
+		cfgPath, _ := wpCronTestEnv(t, tc.bad)
+		rec := &crontabRecorder{}
+		withMockCmd(t, rec.mock())
 
-	res := FixDisableWPCron(cfgPath, WPCronFixOptions{IntervalMinutes: 5, PHPBin: "/usr/local/bin/php"})
-	if res.Success {
-		t.Fatalf("expected refusal without a safe insertion point")
-	}
-	out, _ := os.ReadFile(cfgPath)
-	if string(out) != bad {
-		t.Errorf("file must be unchanged on refusal")
-	}
-	if rec.installCalls != 0 {
-		t.Errorf("must not install cron on refusal")
+		res := FixDisableWPCron(cfgPath, WPCronFixOptions{IntervalMinutes: 5, PHPBin: "/usr/local/bin/php"})
+		if res.Success || !res.Refused || !strings.Contains(res.Error, tc.want) {
+			t.Fatalf("result %+v, want a refusal with %q", res, tc.want)
+		}
+		out, _ := os.ReadFile(cfgPath)
+		if string(out) != tc.bad {
+			t.Errorf("file must be unchanged on refusal")
+		}
+		if rec.installCalls != 0 {
+			t.Errorf("must not install cron on refusal")
+		}
 	}
 }
 

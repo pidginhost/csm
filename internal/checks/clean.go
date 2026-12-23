@@ -266,7 +266,9 @@ type cleanTarget struct {
 	GID             int
 	replacementInfo os.FileInfo
 	installed       bool
-	OwnerKnown      bool
+	// entryKept: a refused replacement left a file in its recovery directory.
+	entryKept  bool
+	OwnerKnown bool
 	// Only a file in a discovered site has a pin. The caller owns it.
 	pin *sitePin
 }

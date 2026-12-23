@@ -422,7 +422,8 @@ func TestSiteConfigKeepsConcurrentEdit(t *testing.T) {
 			} else {
 				res = h.operator(nil).FixDisplayErrorsOn(path, fixPerfAllowedRoots)
 			}
-			if res.Success || res.Error == "" {
+			// Only the .htaccess fix has made a backup by then.
+			if res.Success || res.Error == "" || res.Refused != (name == ".user.ini") {
 				t.Errorf("want a refusal, got %+v", res)
 			}
 			if got, err := os.ReadFile(path); err != nil || string(got) != edit {

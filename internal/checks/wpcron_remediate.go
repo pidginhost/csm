@@ -116,10 +116,10 @@ func FixDisableWPCronInRoots(path string, allowedRoots []string, opts WPCronFixO
 		return fixError(err)
 	}
 	if info.IsDir() {
-		return RemediationResult{Error: "refusing to edit a directory"}
+		return RemediationResult{Refused: true, Error: "refusing to edit a directory"}
 	}
 	if filepath.Base(resolved) != "wp-config.php" {
-		return RemediationResult{Error: fmt.Sprintf("automated WP-Cron fix only applies to wp-config.php (got %s)", filepath.Base(resolved))}
+		return RemediationResult{Refused: true, Error: fmt.Sprintf("automated WP-Cron fix only applies to wp-config.php (got %s)", filepath.Base(resolved))}
 	}
 
 	target, err := openFixTarget(resolved, info)
@@ -136,7 +136,7 @@ func FixDisableWPCronInRoots(path string, allowedRoots []string, opts WPCronFixO
 		return RemediationResult{Error: fmt.Sprintf("WordPress validation failed: %v", validateErr)}
 	}
 	if !isWordPress {
-		return RemediationResult{Error: "refusing WP-Cron fix because the directory is not a complete WordPress install"}
+		return RemediationResult{Refused: true, Error: "refusing WP-Cron fix because the directory is not a complete WordPress install"}
 	}
 
 	var actions []string
@@ -146,7 +146,7 @@ func FixDisableWPCronInRoots(path string, allowedRoots []string, opts WPCronFixO
 		var ok bool
 		rewritten, ok = insertDisableWPCron(data)
 		if !ok {
-			return RemediationResult{Error: "could not find a safe insertion point in wp-config.php (no \"stop editing\" marker or wp-settings.php require)"}
+			return RemediationResult{Refused: true, Error: "could not find a safe insertion point in wp-config.php (no \"stop editing\" marker or wp-settings.php require)"}
 		}
 	}
 

@@ -219,6 +219,7 @@ func (c *pinnedReplacement) restoreConcurrentEdit(stage *safepath.Dir, staged, r
 	// The installed file was briefly visible. Retain its inode when it
 	// could still have a writer, and report where it can be recovered.
 	if live != nil {
+		t.entryKept = true
 		return refuseFileResponse(fmt.Errorf("concurrent edit restored; exchanged file retained in %s", recovery))
 	}
 	return refuseFileResponse(errors.New("file changed during cleaning"))
