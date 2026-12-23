@@ -25,14 +25,14 @@ const (
 	hardeningRegressionCheck = "hardening_regression"
 	// hardeningDriftStateKey is underscore-prefixed so state.Store.Update does
 	// not prune it as a stale non-finding key.
-	hardeningDriftStateKey = "_hardening_drift"
+	hardeningDriftStateKey = state.HardeningDriftKey
 
 	// A setting lost this often in the window is being changed by something
 	// CSM does not control, and applying it again only hides that.
 	hardeningReapplyLimit  = 3
 	hardeningReapplyWindow = 30 * 24 * time.Hour
 	// hardeningDriftForget is how long a check may be absent from the audit,
-	// as after a PHP version is removed, before its history is dropped.
+	// as after a PHP version is removed, before its finding and baseline are dropped.
 	hardeningDriftForget = 7 * 24 * time.Hour
 
 	hardeningDriftMaxValue = 300
@@ -58,8 +58,8 @@ func LockHardening() (unlock func(), ok bool) {
 	return hardeningMu.Unlock, true
 }
 
-// hardeningDrift holds, by check name, every check that has passed an audit. A
-// check without an entry was already failing when CSM first saw it.
+// hardeningDrift tracks passing settings and retains retry limits and
+// operator decisions even after a setting disappears.
 type hardeningDrift map[string]*hardeningCheckHistory
 
 type hardeningCheckHistory struct {
@@ -67,6 +67,8 @@ type hardeningCheckHistory struct {
 	Lost      *hardeningLoss `json:"lost,omitempty"`
 	Reapplied []time.Time    `json:"reapplied,omitempty"`
 	Stopped   bool           `json:"stopped,omitempty"`
+	Undone    bool           `json:"undone,omitempty"`
+	Forgotten bool           `json:"forgotten,omitempty"`
 	Gone      time.Time      `json:"gone,omitzero"`
 }
 
@@ -135,17 +137,37 @@ func (d hardeningDrift) observe(results []store.AuditResult, now time.Time) {
 		present[r.Name] = true
 		h := d[r.Name]
 		if r.NotChecked {
+			// A failed postconf query replaces all its individual results.
+			if r.Name == "mail_postfix_config" {
+				for name := range d {
+					if strings.HasPrefix(name, "mail_postfix_") {
+						present[name] = true
+					}
+				}
+			}
 			continue
+		}
+		if h != nil {
+			h.Gone = time.Time{}
 		}
 		if r.Status == "pass" {
 			if h == nil {
 				h = &hardeningCheckHistory{}
 				d[r.Name] = h
 			}
+			h.Forgotten = false
 			h.Value, h.Lost = sanitizeJSTaintDisplay(r.Message, hardeningDriftMaxValue), nil
 			continue
 		}
-		if h == nil || h.Lost != nil {
+		if h == nil || h.Forgotten {
+			continue
+		}
+		if h.Lost != nil {
+			// The daemon can exit after reserving the last attempt but
+			// before settling the worker's reply.
+			if !h.Stopped && h.atLimit(now) {
+				h.stop()
+			}
 			continue
 		}
 		h.Lost = &hardeningLoss{
@@ -154,22 +176,49 @@ func (d hardeningDrift) observe(results []store.AuditResult, now time.Time) {
 			Value:  sanitizeJSTaintDisplay(r.Message, hardeningDriftMaxValue),
 			Fix:    sanitizeJSTaintDisplay(r.Fix, hardeningDriftMaxFix),
 		}
-		h.Reapplied = slices.DeleteFunc(h.Reapplied, func(t time.Time) bool { return now.Sub(t) > hardeningReapplyWindow })
-		h.Stopped = len(h.Reapplied) >= hardeningReapplyLimit
-		if h.Stopped {
-			h.Lost.Note = fmt.Sprintf("CSM applied this fix again %d times in 30 days and the setting was lost each time. Something else keeps changing it, so CSM stopped. Find what changes it, then apply the fix from the Server Hardening page.", len(h.Reapplied))
+		if h.Stopped || h.atLimit(now) {
+			h.stop()
 		}
 	}
 	for name, h := range d {
 		switch {
 		case present[name]:
-			h.Gone = time.Time{}
+			continue
 		case h.Gone.IsZero():
 			h.Gone = now
 		case now.Sub(h.Gone) > hardeningDriftForget:
-			delete(d, name)
+			// Retire the finding and its baseline independently of the
+			// retry budget. A returning check must pass again first.
+			if h.Stopped || h.Undone || len(h.Reapplied) != 0 {
+				h.Value, h.Lost, h.Forgotten = "", nil, true
+			} else {
+				delete(d, name)
+			}
 		}
 	}
+}
+
+// Keep the newest timestamps even when the clock says they have expired.
+// After a backward step, future timestamps still count toward the limit.
+func (h *hardeningCheckHistory) atLimit(now time.Time) bool {
+	recent := 0
+	for _, t := range h.Reapplied {
+		if now.Sub(t) <= hardeningReapplyWindow {
+			recent++
+		}
+	}
+	return recent >= hardeningReapplyLimit
+}
+
+func (h *hardeningCheckHistory) countAttempt(now time.Time) {
+	times := append(slices.Clone(h.Reapplied), now)
+	slices.SortFunc(times, time.Time.Compare)
+	h.Reapplied = times[max(0, len(times)-hardeningReapplyLimit):]
+}
+
+func (h *hardeningCheckHistory) stop() {
+	h.Stopped = true
+	h.Lost.Note = fmt.Sprintf("After %d attempts in 30 days CSM stopped. Something else keeps changing it or the fix did not hold. Find the cause, then apply the fix from the Server Hardening page.", hardeningReapplyLimit)
 }
 
 // hardeningReapplyBlocked says why the configuration keeps CSM from applying a
@@ -186,70 +235,67 @@ func hardeningReapplyBlocked(cfg *config.Config) string {
 	return ""
 }
 
-// reapply applies the lost fixes the operator had applied through CSM: the
-// ones with an undo record, which an undo deletes. It returns what became of
-// each fix it tried, by check name.
-func (d hardeningDrift) reapply(ctx context.Context, cfg *config.Config, st *state.Store, results []store.AuditResult) map[string]hardeningAttempt {
-	recorded, err := HardeningUndoNames()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "hardening_audit: listing undo records: %v\n", err)
-		return nil
-	}
-	suppressions, err := st.LoadSuppressionsChecked()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "hardening_audit: reading suppression rules, no fix applied: %v\n", err)
-		return nil
-	}
-	blocked := hardeningReapplyBlocked(cfg)
-	targets := make(map[string][]string)
-	now := hardeningDriftNow()
-	for _, r := range results {
-		h := d[r.Name]
-		if h == nil || h.Lost == nil || h.Stopped || r.NotChecked || r.AutoFix == "" || !slices.Contains(recorded, r.Name) ||
-			st.IsSuppressed(h.finding(r.Name), suppressions) {
+// A reload can revoke permission while the audit or another worker runs.
+// Require both the scan's policy and the current policy to allow the fix.
+func hardeningBlocked(cfg *config.Config, name string) string {
+	for _, policy := range []*config.Config{cfg, config.Active()} {
+		if policy == nil {
 			continue
 		}
-		h.Lost.Note = blocked
-		if blocked != "" {
+		if reason := hardeningReapplyBlocked(policy); reason != "" {
+			return reason
+		}
+		for _, disabled := range policy.DisabledChecks {
+			switch strings.TrimSpace(disabled) {
+			case hardeningAuditCheck, hardeningRegressionCheck, name:
+				return "CSM did not apply this fix again because the check is disabled."
+			}
+		}
+	}
+	return ""
+}
+
+func (d hardeningDrift) reapply(ctx context.Context, cfg *config.Config, st *state.Store, results []store.AuditResult) map[string]hardeningAttempt {
+	targets := make(map[string][]string)
+	for _, r := range results {
+		h := d[r.Name]
+		if h == nil || h.Lost == nil || h.Stopped || h.Undone || r.NotChecked || r.AutoFix == "" {
 			continue
 		}
 		targets[r.Category] = append(targets[r.Category], r.Name)
-		h.Reapplied = append(h.Reapplied, now)
 	}
-	if len(targets) == 0 {
-		return nil
-	}
-	// An attempt that is not on disk would not count after a crash.
-	if err := d.save(st); err != nil {
-		fmt.Fprintf(os.Stderr, "hardening_audit: saving the history, no fix applied: %v\n", err)
-		for _, names := range targets {
-			d.uncount(names, "CSM did not apply this fix again because it could not save its history.")
-		}
-		return nil
-	}
-
-	// A canceled scan must not stop a worker half-way through a change.
-	workerCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), HardeningApplyWorkerTimeout+time.Minute)
-	defer cancel()
 	tried := make(map[string]hardeningAttempt)
 	for category, all := range targets {
-		for names := range slices.Chunk(all, hardeningApplyMaxNames) {
-			if ctx.Err() != nil || workerCtx.Err() != nil {
-				d.uncount(names, "")
+		for batch := range slices.Chunk(all, hardeningApplyMaxNames) {
+			if ctx.Err() != nil {
+				return tried
+			}
+			names, prior := d.reserve(cfg, st, batch)
+			if len(names) == 0 {
 				continue
 			}
+			if ctx.Err() != nil {
+				d.uncount(prior, "")
+				return tried
+			}
+			// Hold the lock for each worker's full lifetime even if
+			// the scan times out midway through a change.
+			workerCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), HardeningApplyWorkerTimeout+time.Minute)
 			fixes, err := hardeningDriftReapply(workerCtx, cfg, HardeningApplyRequest{Category: category, Names: names})
+			cancel()
 			if errors.Is(err, systemdrun.ErrUnavailable) {
-				d.uncount(names, "CSM did not apply this fix again because systemd-run is not available.")
+				d.uncount(prior, "CSM did not apply this fix again because systemd-run is not available.")
 				continue
 			}
 			for _, name := range names {
 				fix := HardeningFixResult{Name: name, Status: "failed", Message: "the worker did not answer for this fix"}
 				if err != nil {
 					fix.Message = err.Error()
-				}
-				if i := slices.IndexFunc(fixes, func(f HardeningFixResult) bool { return f.Name == name }); i >= 0 {
+				} else if i := slices.IndexFunc(fixes, func(f HardeningFixResult) bool { return f.Name == name }); i >= 0 {
 					fix = fixes[i]
+				}
+				if fix.Status == "skipped" {
+					d[name].Reapplied = prior[name]
 				}
 				tried[name] = hardeningAttempt{fix: fix, lost: *d[name].Lost}
 				d.logReapply(name, fix)
@@ -259,12 +305,53 @@ func (d hardeningDrift) reapply(ctx context.Context, cfg *config.Config, st *sta
 	return tried
 }
 
-// uncount takes back the attempt counted for fixes that were not started.
-func (d hardeningDrift) uncount(names []string, note string) {
-	for _, name := range names {
+// reserve checks permission and persists attempts for just the next worker.
+// A failure or restart must not spend the budget of later batches.
+func (d hardeningDrift) reserve(cfg *config.Config, st *state.Store, batch []string) ([]string, map[string][]time.Time) {
+	recorded, err := HardeningUndoNames()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "hardening_audit: listing undo records: %v\n", err)
+		return nil, nil
+	}
+	suppressions, err := st.LoadSuppressionsChecked()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "hardening_audit: reading suppression rules, no fix applied: %v\n", err)
+		return nil, nil
+	}
+	var names []string
+	prior := make(map[string][]time.Time)
+	now := hardeningDriftNow()
+	for _, name := range batch {
 		h := d[name]
-		h.Reapplied = h.Reapplied[:len(h.Reapplied)-1]
-		h.Lost.Note = note
+		if _, reserved := prior[name]; reserved || !slices.Contains(recorded, name) || st.IsSuppressed(h.finding(name), suppressions) {
+			continue
+		}
+		h.Lost.Note = hardeningBlocked(cfg, name)
+		if h.Lost.Note != "" {
+			continue
+		}
+		if h.atLimit(now) {
+			h.stop()
+			continue
+		}
+		names = append(names, name)
+		prior[name] = h.Reapplied
+		h.countAttempt(now)
+	}
+	if len(names) != 0 {
+		if err := d.save(st); err != nil {
+			fmt.Fprintf(os.Stderr, "hardening_audit: saving the history, no fix applied: %v\n", err)
+			d.uncount(prior, "CSM did not apply this fix again because it could not save its history.")
+			return nil, nil
+		}
+	}
+	return names, prior
+}
+
+func (d hardeningDrift) uncount(prior map[string][]time.Time, note string) {
+	for name, attempts := range prior {
+		d[name].Reapplied = attempts
+		d[name].Lost.Note = note
 	}
 }
 
@@ -297,7 +384,6 @@ func (d hardeningDrift) settle(tried map[string]hardeningAttempt) []alert.Findin
 		h, fix := d[name], tried[name].fix
 		if fix.Status == "skipped" {
 			// The worker found nothing to change.
-			h.Reapplied = h.Reapplied[:len(h.Reapplied)-1]
 			continue
 		}
 		if h.Lost == nil {
@@ -316,9 +402,10 @@ func (d hardeningDrift) settle(tried map[string]hardeningAttempt) []alert.Findin
 		} else {
 			h.Lost.Note = "CSM tried to apply this fix again and failed: " + sanitizeJSTaintDisplay(fix.Message, hardeningDriftMaxValue)
 		}
-		if len(h.Reapplied) >= hardeningReapplyLimit {
-			h.Stopped = true
-			h.Lost.Note += fmt.Sprintf(" After %d attempts in 30 days CSM stopped. Apply the fix from the Server Hardening page.", len(h.Reapplied))
+		if h.Stopped || h.atLimit(hardeningDriftNow()) {
+			reason := h.Lost.Note
+			h.stop()
+			h.Lost.Note = reason + " " + h.Lost.Note
 		}
 	}
 	observeAutoResponse("hardening_reapply", len(actions))
@@ -380,6 +467,12 @@ func RecordHardeningApply(st *state.Store, fixes []HardeningFixResult, results [
 // LockHardening.
 func RecordHardeningUndo(st *state.Store, name string) {
 	changeHardeningDrift(st, func(drift hardeningDrift) bool {
+		// A successful undo can leave its record behind if unlink fails.
+		// Do not treat it as permission after a later unrelated pass.
+		if names, err := HardeningUndoNames(); err != nil || slices.Contains(names, name) {
+			drift[name] = &hardeningCheckHistory{Undone: true, Forgotten: true}
+			return true
+		}
 		_, known := drift[name]
 		delete(drift, name)
 		return known

@@ -82,6 +82,9 @@ func auditPostfixRelay(settings map[string]string) store.AuditResult {
 			return result
 		}
 	}
+	_, relay := settings["smtpd_relay_restrictions"]
+	_, recipient := settings["smtpd_recipient_restrictions"]
+	result.NotChecked = !relay || !recipient
 	result.Status = "fail"
 	result.Message = "No restriction list rejects relaying to unauthorised destinations"
 	result.Fix = "Add 'reject_unauth_destination' to smtpd_relay_restrictions in main.cf."
@@ -113,6 +116,9 @@ func auditPostfixTLS(settings map[string]string) store.AuditResult {
 		result.Message = "Inbound TLS is offered via the legacy smtpd_use_tls setting"
 		return result
 	}
+	_, security := settings["smtpd_tls_security_level"]
+	_, legacy := settings["smtpd_use_tls"]
+	result.NotChecked = !security || !legacy
 	result.Status = "warn"
 	result.Message = "Inbound TLS is not offered, so mail and credentials cross the network in the clear"
 	result.Fix = "Set 'smtpd_tls_security_level = may' in main.cf."
@@ -123,7 +129,11 @@ func auditPostfixTLSProtocols(settings map[string]string) store.AuditResult {
 	result := store.AuditResult{Category: "mail", Name: "mail_postfix_tls_protocols", Title: "Postfix TLS Protocols"}
 	var weak []string
 	for _, key := range []string{"smtpd_tls_protocols", "smtpd_tls_mandatory_protocols"} {
-		if !postfixProtocolsExcludeSSL(settings[key]) {
+		value, ok := settings[key]
+		if !ok {
+			result.NotChecked = true
+		}
+		if !postfixProtocolsExcludeSSL(value) {
 			weak = append(weak, key)
 		}
 	}
@@ -160,12 +170,16 @@ func postfixProtocolsExcludeSSL(value string) bool {
 
 func auditPostfixAuthOnly(settings map[string]string) store.AuditResult {
 	result := store.AuditResult{Category: "mail", Name: "mail_postfix_auth_only", Title: "Postfix Authentication Over TLS"}
-	if !isPostfixYes(settings["smtpd_sasl_auth_enable"]) {
+	auth, known := settings["smtpd_sasl_auth_enable"]
+	result.NotChecked = !known
+	if !isPostfixYes(auth) {
 		result.Status = "pass"
 		result.Message = "SMTP authentication is not offered, so no credentials can be exposed"
 		return result
 	}
-	if isPostfixYes(settings["smtpd_tls_auth_only"]) {
+	onlyTLS, known := settings["smtpd_tls_auth_only"]
+	result.NotChecked = !known
+	if isPostfixYes(onlyTLS) {
 		result.Status = "pass"
 		result.Message = "SMTP authentication is offered only over TLS"
 		return result
@@ -178,7 +192,9 @@ func auditPostfixAuthOnly(settings map[string]string) store.AuditResult {
 
 func auditPostfixVrfy(settings map[string]string) store.AuditResult {
 	result := store.AuditResult{Category: "mail", Name: "mail_postfix_vrfy", Title: "Postfix VRFY Command"}
-	if isPostfixYes(settings["disable_vrfy_command"]) {
+	disabled, known := settings["disable_vrfy_command"]
+	result.NotChecked = !known
+	if isPostfixYes(disabled) {
 		result.Status = "pass"
 		result.Message = "The VRFY command is disabled"
 		return result

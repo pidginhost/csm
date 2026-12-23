@@ -368,3 +368,14 @@ test('category headers open by keyboard and say whether they are open', async ()
     header.dispatchEvent(ev);
     assert.equal(clicked, 1);
 });
+
+test('unchecked results offer no fixes and never count as passes', async () => {
+    const page = loadPage(templateBody('hardening'), SHARED.concat(['hardening.js']));
+    const results = [{ ...FAILING[0], not_checked: true }, { ...FAILING[1], status: 'pass', not_checked: true }];
+    page.respond('/api/v1/hardening', 200, { results });
+    await settle();
+    assert.equal(page.document.getElementById('score-text').textContent, '0 / 2 checks passed');
+    assert.match(page.document.getElementById('categories-container').textContent, /2 not checked/);
+    assert.equal(boxes(page, 'ssh').length, 0);
+    assert.equal(page.document.querySelectorAll('[data-apply-cat]').length, 0);
+});

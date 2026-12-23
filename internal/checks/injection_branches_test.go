@@ -147,7 +147,7 @@ func TestGetListeningAddrMocked(t *testing.T) {
 		},
 	})
 
-	addr := getListeningAddr(3306)
+	addr := readListeningSockets().getListeningAddr(3306)
 	if addr == "" {
 		t.Error("port 3306 should be found as listening")
 	}
@@ -165,7 +165,7 @@ func TestIsPortListeningTrue(t *testing.T) {
 		},
 	})
 
-	if !isPortListening(80) {
+	if !readListeningSockets().isPortListening(80) {
 		t.Error("port 80 should be listening")
 	}
 }
@@ -177,7 +177,7 @@ func TestIsPortListeningFalse(t *testing.T) {
 		},
 	})
 
-	if isPortListening(80) {
+	if readListeningSockets().isPortListening(80) {
 		t.Error("empty tcp should not have port 80")
 	}
 }

@@ -46,7 +46,7 @@ func TestCheckMySQLExposedWildcardForwardDropDoesNotCount(t *testing.T) {
 			return nil, os.ErrNotExist
 		},
 	})
-	results := checkMySQLExposed(true, dockerStyleRuleset, false, "")
+	results := readListeningSockets().checkMySQLExposed(true, dockerStyleRuleset, false, "")
 	if len(results) == 0 {
 		t.Fatal("expected a result")
 	}

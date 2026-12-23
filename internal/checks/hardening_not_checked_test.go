@@ -339,3 +339,130 @@ func TestHardeningNotCheckedMail(t *testing.T) {
 		t.Error("a postfix CSM could not query counts as checked")
 	}
 }
+
+func TestHardeningNotCheckedReport(t *testing.T) {
+	withMockOS(t, &mockOS{})
+	withMockCmd(t, &mockCmd{run: func(string, ...string) ([]byte, error) { return nil, os.ErrPermission }})
+	report := RunHardeningAudit(nil)
+	passed := 0
+	for _, r := range report.Results {
+		if r.NotChecked && r.AutoFix != "" {
+			t.Errorf("%s offers an automatic fix without evidence", r.Name)
+		}
+		if r.Status == "pass" && !r.NotChecked {
+			passed++
+		}
+	}
+	if report.Score != passed {
+		t.Errorf("score = %d, want %d verified passes", report.Score, passed)
+	}
+}
+
+func TestHardeningNotCheckedIncompleteInputs(t *testing.T) {
+	withMockOS(t, filesOS(map[string]any{
+		"/proc/swaps": os.ErrPermission, "/etc/pure-ftpd.conf": os.ErrPermission,
+		"/etc/cpupdate.conf": os.ErrPermission, "/proc/sys/fs/enforce_symlinksifowner": os.ErrPermission,
+		"/proc/sys/fs/proc_can_see_other_uid": os.ErrPermission,
+		"/proc/sys/net/ipv4/tcp_syncookies":   "", "/php.ini": os.ErrPermission,
+		"/proc/net/tcp": " 0: 00000000:0CEA 00000000:0000 0A\n",
+	}))
+	withMockCmd(t, &mockCmd{run: func(string, ...string) ([]byte, error) { return nil, os.ErrPermission }})
+	t.Run("os", func(t *testing.T) { wantStates(t, auditOS(), "not checked", "os_swap", "os_sysctl_syncookies") })
+	t.Run("cp", func(t *testing.T) {
+		wantStates(t, auditCPanel("cloudlinux"), "not checked", "cp_ftp_anonymous", "cp_updates", "cl_symlink_protection", "cl_proc_virtualization")
+	})
+	t.Run("php", func(t *testing.T) {
+		wantStates(t, auditPHPInstalls([]phpInstall{{iniPath: "/php.ini", version: "8.3", shortID: "83"}}), "not checked", "php_expose_83")
+	})
+	t.Run("mysql", func(t *testing.T) { wantStates(t, auditFirewall(), "not checked", "fw_mysql_exposed") })
+	withMockCmd(t, &mockCmd{run: func(string, ...string) ([]byte, error) {
+		return []byte("CONNECTED(00000003)\nerror:SSL routines::no protocols available\n"), errors.New("exit status 1")
+	}})
+	t.Run("tls", func(t *testing.T) {
+		wantStates(t, auditWebTLS(), "not checked", "web_tls_version", "web_tls11_version")
+	})
+}
+
+func TestHardeningAuditDistinctPHPBuilds(t *testing.T) {
+	withFakePHPFiles(t, map[string]string{
+		"/opt/cpanel/ea-php83/root/etc/php.ini": "expose_php = Off",
+		"/opt/alt/php83/etc/php.ini":            "expose_php = On",
+	})
+	installs := discoverPHPInstalls("cloudlinux")
+	rows := auditPHPInstalls(installs)
+	annotateAutoFixes(rows, installs)
+	wantStates(t, rows, "pass", "php_expose_83")
+	var other int
+	for _, r := range rows {
+		if strings.HasPrefix(r.Name, "php_expose_") && r.Status != "pass" {
+			other++
+			if r.Name == "php_expose_83" || r.AutoFix != "" {
+				t.Fatalf("alt-php used the EA4 identity or fix: %+v", r)
+			}
+		}
+	}
+	if other != 1 {
+		t.Fatalf("got %d alt-php results, want 1", other)
+	}
+}
+
+func TestHardeningNotCheckedPostfixPreservesHistory(t *testing.T) {
+	h := newDriftHost(t)
+	h.set(driftPass("mail_postfix_tls"))
+	h.run()
+	h.set(driftFail("mail_postfix_tls"))
+	h.run()
+	before, _ := h.st.GetRaw(hardeningDriftStateKey)
+	delete(h.results, "mail_postfix_tls")
+	withMockCmd(t, &mockCmd{run: func(string, ...string) ([]byte, error) { return nil, os.ErrPermission }})
+	h.set(auditPostfix()...)
+	for range 10 {
+		h.run()
+	}
+	if after, _ := h.st.GetRaw(hardeningDriftStateKey); after != before {
+		t.Fatalf("unavailable postconf changed history: %s", after)
+	}
+}
+
+func TestHardeningNotCheckedSSHTruncation(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sshd_config")
+	if err := os.WriteFile(path, []byte("Include "+strings.Repeat(" ", 65536)+"settings.conf\nUseDNS yes\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	prev := sshdConfigPath
+	sshdConfigPath = path
+	t.Cleanup(func() { sshdConfigPath = prev })
+	wantStates(t, auditSSH(), "not checked", "ssh_use_dns")
+}
+
+func TestHardeningNotCheckedPartialPostfix(t *testing.T) {
+	withMockCmd(t, postfixCmd("disable_vrfy_command = yes\n"))
+	rows := auditPostfix()
+	wantStates(t, rows, "pass", "mail_postfix_vrfy")
+	wantStates(t, rows, "not checked", "mail_postfix_tls", "mail_postfix_auth_only", "mail_postfix_tls_protocols", "mail_postfix_relay")
+}
+
+func TestHardeningNotCheckedInvalidKernelValues(t *testing.T) {
+	withMockOS(t, filesOS(map[string]any{
+		"/proc/sys/fs/enforce_symlinksifowner": "", "/proc/sys/fs/proc_can_see_other_uid": "invalid",
+	}))
+	withMockCmd(t, &mockCmd{run: func(string, ...string) ([]byte, error) { return nil, os.ErrPermission }})
+	wantStates(t, auditCloudLinux(), "not checked", "cl_symlink_protection", "cl_proc_virtualization")
+}
+
+func TestHardeningAuditUsesOneSocketSnapshot(t *testing.T) {
+	reads := 0
+	withMockOS(t, &mockOS{readFile: func(path string) ([]byte, error) {
+		if path != "/proc/net/tcp" {
+			return nil, os.ErrNotExist
+		}
+		reads++
+		if reads > 1 {
+			return nil, os.ErrPermission
+		}
+		return []byte("0: 00000000:0017 00000000:0000 0A\n1: 00000000:0CEA 00000000:0000 0A\n"), nil
+	}})
+	withMockCmd(t, &mockCmd{run: func(string, ...string) ([]byte, error) { return nil, nil }})
+	wantStates(t, auditFirewall(), "fail", "fw_telnet", "fw_mysql_exposed")
+}

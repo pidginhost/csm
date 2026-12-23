@@ -541,3 +541,262 @@ func TestHardeningAuditIsScheduledDaily(t *testing.T) {
 		t.Fatal("the budget ends before a worker can")
 	}
 }
+
+func TestHardeningAuditRestartAtLimit(t *testing.T) {
+	const name = "ssh_use_dns"
+	h := newDriftHost(t)
+	h.operatorApplied(name)
+	h.set(driftPass(name))
+	h.run()
+	h.set(driftFail(name))
+	h.broken = true
+	for range hardeningReapplyLimit - 1 {
+		h.run()
+	}
+	// Reopen the last durable state before the third worker replies.
+	var restart *state.Store
+	h.apply = func() ([]HardeningFixResult, error) {
+		var err error
+		restart, err = state.Open(h.dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = restart.Close() })
+		return nil, errors.New("interrupted")
+	}
+	h.run()
+	if restart == nil {
+		t.Fatal("third worker never ran")
+	}
+	h.st, h.apply = restart, nil
+	h.now = h.now.Add(-7 * 24 * time.Hour)
+	lost, _ := h.run()
+	if len(h.applied) != hardeningReapplyLimit || len(lost) != 1 || !strings.Contains(lost[0].Details, "stopped") || !loadHardeningDrift(h.st)[name].Stopped {
+		t.Fatalf("after restart: %d attempts, findings %v", len(h.applied), lost)
+	}
+}
+
+func TestHardeningAuditAttemptHistorySurvives(t *testing.T) {
+	const name = "ssh_use_dns"
+	for _, event := range []string{"baseline", "gone", "clock correction", "temporary recovery after stop"} {
+		t.Run(event, func(t *testing.T) {
+			h := newDriftHost(t)
+			h.set(driftPass(name))
+			h.operatorApplied(name)
+			h.run()
+			for range hardeningReapplyLimit {
+				h.set(driftFail(name))
+				h.run()
+			}
+			switch event {
+			case "baseline":
+				h.st.SetBaseline(nil)
+			case "gone":
+				delete(h.results, name)
+				h.run()
+				h.now = h.now.Add(hardeningDriftForget)
+				h.run()
+			case "clock correction":
+				now := h.now
+				h.now = now.Add(2 * hardeningReapplyWindow)
+				h.cfg.Mode = "observe"
+				h.set(driftFail(name))
+				h.run()
+				h.cfg.Mode, h.now = "", now
+			case "temporary recovery after stop":
+				h.set(driftFail(name))
+				h.run()
+				if !loadHardeningDrift(h.st)[name].Stopped {
+					t.Fatal("repeated loss did not persist the stopped state")
+				}
+				h.now = h.now.Add(2 * hardeningReapplyWindow)
+			}
+			h.set(driftPass(name))
+			h.run()
+			h.set(driftFail(name))
+			lost, _ := h.run()
+			if len(h.applied) != hardeningReapplyLimit || len(lost) != 1 || !loadHardeningDrift(h.st)[name].Stopped {
+				t.Fatalf("attempts %d, findings %v", len(h.applied), lost)
+			}
+		})
+	}
+}
+
+func TestHardeningAuditUncheckedAfterAbsence(t *testing.T) {
+	h := newDriftHost(t)
+	const name = "ssh_use_dns"
+	h.set(driftPass(name))
+	h.run()
+	delete(h.results, name)
+	h.run()
+	before, _ := h.st.GetRaw(hardeningDriftStateKey)
+	r := driftFail(name)
+	r.NotChecked = true
+	h.set(r)
+	h.run()
+	if after, _ := h.st.GetRaw(hardeningDriftStateKey); after != before {
+		t.Fatalf("unchecked result changed history from %s to %s", before, after)
+	}
+}
+
+func TestHardeningAuditHonorsLivePolicy(t *testing.T) {
+	const name = "ssh_use_dns"
+	for _, change := range []string{"hardening_audit", "hardening_regression", name, "observe", "disabled", "dry run"} {
+		t.Run(change, func(t *testing.T) {
+			h := newDriftHost(t)
+			h.operatorApplied(name)
+			h.set(driftPass(name))
+			h.run()
+			h.set(driftFail(name))
+			prev := config.Active()
+			t.Cleanup(func() { config.SetActive(prev) })
+			live := *h.cfg
+			switch change {
+			case "observe":
+				live.Mode = "observe"
+			case "disabled":
+				live.AutoResponse.Enabled = false
+			case "dry run":
+				live.AutoResponse.DryRun = nil
+			default:
+				live.DisabledChecks = []string{" " + change + " "}
+			}
+			config.SetActive(&live)
+			h.run()
+			if len(h.applied) != 0 || len(loadHardeningDrift(h.st)[name].Reapplied) != 0 {
+				t.Fatal("stale scan started or counted a worker after reload")
+			}
+		})
+	}
+}
+
+func TestHardeningAuditRechecksSuppressionBetweenWorkers(t *testing.T) {
+	h := newDriftHost(t)
+	for _, name := range []string{"ssh_use_dns", "os_sysctl_aslr"} {
+		h.operatorApplied(name)
+		h.set(driftPass(name))
+	}
+	h.run()
+	r := driftFail("os_sysctl_aslr")
+	r.Category = "os"
+	h.set(r, driftFail("ssh_use_dns"))
+	h.apply = func() ([]HardeningFixResult, error) {
+		if err := h.st.SaveSuppressions([]state.SuppressionRule{{Check: hardeningRegressionCheck}}); err != nil {
+			t.Fatal(err)
+		}
+		return nil, errors.New("failed")
+	}
+	h.run()
+	d := loadHardeningDrift(h.st)
+	if len(h.applied) != 1 || len(d[r.Name].Reapplied)+len(d["ssh_use_dns"].Reapplied) != 1 {
+		t.Fatalf("workers = %v, want only the first", h.applied)
+	}
+}
+
+func TestHardeningAuditStaleUndoRecord(t *testing.T) {
+	h := newDriftHost(t)
+	const name = "ssh_use_dns"
+	h.operatorApplied(name)
+	h.set(driftPass(name))
+	h.run()
+	// An undo can succeed even when deleting its record fails.
+	RecordHardeningUndo(h.st, name)
+	h.run()
+	h.set(driftFail(name))
+	h.run()
+	if len(h.applied) != 0 {
+		t.Fatal("applied a fix the operator undid")
+	}
+}
+
+func TestHardeningAuditPageChangeDuringDeepScan(t *testing.T) {
+	h := newDriftHost(t)
+	if !h.st.ReserveThrottle(hardeningAuditCheck, 1440) {
+		t.Fatal("reserve failed")
+	}
+	h.set(driftPass("ssh_use_dns"))
+	h.run()
+	RecordHardeningUndo(h.st, "ssh_use_dns")
+	// The runner stamps completed checks only when every other check finishes.
+	h.st.MarkThrottledRan(hardeningAuditCheck)
+	if !h.st.ThrottleAllows(hardeningAuditCheck, 1440) {
+		t.Fatal("completion of the earlier scan overwrote the page reset")
+	}
+}
+
+func TestHardeningAuditClockRollbackAfterAttempt(t *testing.T) {
+	const name = "ssh_use_dns"
+	h := newDriftHost(t)
+	h.operatorApplied(name)
+	h.set(driftPass(name))
+	h.run()
+	for range hardeningReapplyLimit - 1 {
+		h.set(driftFail(name))
+		h.run()
+	}
+	before := h.now
+	h.now = h.now.Add(2 * hardeningReapplyWindow)
+	h.set(driftFail(name))
+	h.run()
+	h.now = before
+	h.set(driftFail(name))
+	lost, _ := h.run()
+	if len(h.applied) != hardeningReapplyLimit || len(lost) != 1 || !loadHardeningDrift(h.st)[name].Stopped {
+		t.Fatalf("clock rollback allowed %d attempts, findings %v", len(h.applied), lost)
+	}
+}
+
+func TestHardeningAuditUncheckedWorkerSkipsWithoutCounting(t *testing.T) {
+	const name = "ssh_use_dns"
+	h := newDriftHost(t)
+	h.operatorApplied(name)
+	h.set(driftPass(name))
+	h.run()
+	h.set(driftFail(name))
+	h.broken = true
+	for range hardeningReapplyLimit - 1 {
+		h.run()
+	}
+	h.apply = func() ([]HardeningFixResult, error) {
+		return []HardeningFixResult{{Name: name, Status: "skipped"}}, nil
+	}
+	h.run()
+	history := loadHardeningDrift(h.st)[name]
+	if history.Stopped || len(history.Reapplied) != hardeningReapplyLimit-1 {
+		t.Fatalf("skipped fix used budget: %+v", history)
+	}
+	h.apply = nil
+	h.run()
+	if !loadHardeningDrift(h.st)[name].Stopped {
+		t.Fatal("last failed attempt did not set the stopped state")
+	}
+}
+
+func TestHardeningAuditEachWorkerHasItsOwnDeadline(t *testing.T) {
+	h := newDriftHost(t)
+	for _, name := range []string{"ssh_use_dns", "os_sysctl_aslr"} {
+		h.operatorApplied(name)
+		h.set(driftPass(name))
+	}
+	h.run()
+	r := driftFail("os_sysctl_aslr")
+	r.Category = "os"
+	h.set(r, driftFail("ssh_use_dns"))
+	var deadlines []time.Time
+	hardeningDriftReapply = func(ctx context.Context, _ *config.Config, _ HardeningApplyRequest) ([]HardeningFixResult, error) {
+		deadline, ok := ctx.Deadline()
+		if !ok || time.Until(deadline) < HardeningApplyWorkerTimeout {
+			t.Fatal("worker can outlive the caller's lock")
+		}
+		deadlines = append(deadlines, deadline)
+		if unlock, free := LockHardening(); free {
+			unlock()
+			t.Fatal("page could act during a worker")
+		}
+		return nil, errors.New("worker failed")
+	}
+	h.run()
+	if len(deadlines) != 2 || !deadlines[1].After(deadlines[0]) {
+		t.Fatalf("later worker inherited the earlier worker's timeout: %v", deadlines)
+	}
+}

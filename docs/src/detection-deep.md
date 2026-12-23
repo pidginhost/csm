@@ -874,9 +874,9 @@ A re-check can resolve a finding only if the package still lists the flagged fil
 - A check that passed and now fails or warns raises one `hardening_regression` finding with the value before and the value now. A failed check is High, a warning is Warning.
 - The finding clears when the check passes again.
 - A check that already failed on the first run raises nothing until it has passed once.
-- A check that could not run changes nothing. A finding it raised earlier stays. The report marks its result `not_checked`.
+- A check that could not run leaves its history and any earlier finding unchanged. The page labels it "Not checked" and offers no automatic fix. Only verified passes count toward the score.
 
-A check that is gone from the audit for more than 7 days, for example after a PHP version is removed, is forgotten together with its finding.
+When a check disappears for more than 7 days, for example after you remove a PHP version, CSM clears its finding. If it returns, it must pass again before it can raise a new finding. The retry limit still applies.
 
 CSM can [apply a lost fix again](auto-response.md#lost-hardening-fixes) when an operator had applied it through CSM. To turn the daily audit off, add `hardening_audit` to `disabled_checks`.
 

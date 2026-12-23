@@ -588,12 +588,13 @@ When the [daily hardening audit](detection-deep.md#daily-hardening-audit) finds 
 CSM applies a fix again only when all of these hold:
 
 - You applied it from the Server Hardening page, and its [undo record](cli.md#undo-records) still exists. A fix you undid is not applied again.
-- The check passed after that and fails now.
+- The check passed after that and now reports a failure or warning. The worker verifies the setting before changing it.
+- The audit, the regression finding and the individual check are all enabled.
 - No suppression rule matches the `hardening_regression` finding, and CSM can read the rules.
 
 When the check passes again, CSM reports the change as an `auto_response` finding with both values. If the fix fails or does not hold, the `hardening_regression` finding stays and says so.
 
-CSM applies one fix again at most 3 times in 30 days. If the setting is lost once more, something else keeps changing it. CSM stops, and the finding says so. Find what changes it, then apply the fix from the Server Hardening page. That also starts a new count.
+CSM tries each fix at most 3 times in 30 days. Failed and interrupted attempts count. A restart or a new baseline keeps the count. If the setting still fails or is lost again at the limit, CSM stops and the finding says so. Find the cause, then apply the fix from the Server Hardening page. Automatic retries resume once the audit confirms your fix.
 
 The [action log](action-log.md) records each attempt as `respond.reapply_hardening`.
 

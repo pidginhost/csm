@@ -17,8 +17,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Added
 
-- CSM runs the hardening audit daily and reports a setting that no longer passes, with its old and new value.
-- With automatic response on and dry run off, CSM applies a lost hardening fix again if you had applied it from the web UI.
+- CSM reports lost hardening settings daily and can retry fixes you applied from the web UI.
 
 ### Changed
 

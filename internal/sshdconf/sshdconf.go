@@ -155,6 +155,7 @@ func (c *Config) RemoteListenPorts() (ipv4, ipv6 []int) {
 // rootDir. It reports whether the file was readable.
 func (c *Config) parseFile(fsys FS, path, rootDir string, depth int, seen map[string]struct{}, collectOnly bool) bool {
 	if depth > maxIncludeDepth {
+		c.partial = true
 		return false
 	}
 	path = filepath.Clean(path)
@@ -247,28 +248,28 @@ func (c *Config) parseFile(fsys FS, path, rootDir string, depth int, seen map[st
 }
 
 // readLine returns the next line without its terminator, keeping at most
-// maxLineBytes of it, and reports whether one was read. The error is a failed
-// read; reaching the end of the file is none. bufio.Reader.ReadLine
+// maxLineBytes of it, and reports whether one was read. A read failure
+// or truncation marks the configuration incomplete. bufio.Reader.ReadLine
 // hands back the line in buffer-sized pieces, so the discarded tail of an
 // over-long line never accumulates.
 func readLine(r *bufio.Reader) (string, bool, error) {
 	var line strings.Builder
+	var truncated error
 	for {
 		chunk, isPrefix, err := r.ReadLine()
 		if err != nil {
 			if errors.Is(err, io.EOF) {
-				err = nil
+				err = truncated
 			}
 			return line.String(), line.Len() > 0, err
 		}
-		if remaining := maxLineBytes - line.Len(); remaining > 0 {
-			if len(chunk) > remaining {
-				chunk = chunk[:remaining]
-			}
-			line.Write(chunk)
+		if remaining := maxLineBytes - line.Len(); len(chunk) > remaining {
+			truncated = bufio.ErrTooLong
+			chunk = chunk[:remaining]
 		}
+		line.Write(chunk)
 		if !isPrefix {
-			return line.String(), true, nil
+			return line.String(), true, truncated
 		}
 	}
 }

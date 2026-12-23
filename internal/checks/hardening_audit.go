@@ -48,7 +48,7 @@ func RunHardeningAudit(cfg *config.Config) *store.AuditReport {
 
 	score := 0
 	for _, r := range results {
-		if r.Status == "pass" {
+		if !r.NotChecked && r.Status == "pass" {
 			score++
 		}
 	}
@@ -344,6 +344,11 @@ func auditOS() []store.AuditResult {
 				Fix: "Configure swap space to prevent OOM kills: fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile",
 			})
 		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		results = append(results, store.AuditResult{
+			Category: "os", Name: "os_swap", Title: "Swap Configured",
+			Status: "warn", Message: "Cannot read the setting", NotChecked: true,
+		})
 	}
 
 	// Distro EOL
@@ -379,14 +384,14 @@ func auditOS() []store.AuditResult {
 	}
 	for _, sc := range sysctlChecks {
 		data, err := osFS.ReadFile(sc.path)
-		if err != nil {
+		val := strings.TrimSpace(string(data))
+		if _, parseErr := strconv.Atoi(val); err != nil || parseErr != nil {
 			results = append(results, store.AuditResult{
 				Category: "os", Name: sc.id, Title: sc.title,
 				Status: "warn", Message: fmt.Sprintf("Cannot read %s", sc.path), NotChecked: true,
 			})
 			continue
 		}
-		val := strings.TrimSpace(string(data))
 		// Convert /proc/sys path to sysctl dotted notation for fix command
 		sysctlKey := strings.TrimPrefix(sc.path, "/proc/sys/")
 		sysctlKey = strings.ReplaceAll(sysctlKey, "/", ".")
@@ -781,16 +786,16 @@ func auditFirewall() []store.AuditResult {
 	policy.NotChecked = policy.Status != "pass" && unread
 	results = append(results, policy)
 
-	socketsUnread := listeningSocketsUnread()
+	sockets := readListeningSockets()
 
 	// fw_mysql_exposed
-	for _, r := range checkMySQLExposed(hasNft, nftRules, hasIpt, iptRules) {
-		r.NotChecked = r.Status == "pass" && socketsUnread
+	for _, r := range sockets.checkMySQLExposed(hasNft, nftRules, hasIpt, iptRules) {
+		r.NotChecked = (r.Status == "pass" && sockets.unread) || (r.Status == "fail" && unread)
 		results = append(results, r)
 	}
 
 	// fw_telnet
-	if isPortListening(23) {
+	if sockets.isPortListening(23) {
 		results = append(results, store.AuditResult{
 			Category: "firewall", Name: "fw_telnet", Title: "Telnet Service",
 			Status: "fail", Message: "Something is listening on port 23 (telnet)",
@@ -799,7 +804,7 @@ func auditFirewall() []store.AuditResult {
 	} else {
 		results = append(results, store.AuditResult{
 			Category: "firewall", Name: "fw_telnet", Title: "Telnet Service",
-			Status: "pass", Message: "Nothing listening on port 23", NotChecked: socketsUnread,
+			Status: "pass", Message: "Nothing listening on port 23", NotChecked: sockets.unread,
 		})
 	}
 
@@ -822,44 +827,44 @@ func firewallListingFailed(nftErr, iptErr error, iptOut string) bool {
 	return (nftErr != nil && !nftMissing) || (iptErr != nil && !iptMissing && !iptRefused)
 }
 
-// listeningSocketsUnread reports whether a socket table could not be read. A
-// kernel without IPv6 has no tcp6 table.
-func listeningSocketsUnread() bool {
-	if _, err := osFS.ReadFile("/proc/net/tcp"); err != nil {
-		return true
-	}
-	_, err := osFS.ReadFile("/proc/net/tcp6")
-	return err != nil && !errors.Is(err, os.ErrNotExist)
+// Use the same socket tables for the verdicts and the read errors.
+// A second read can fail after a successful first one.
+type listeningSockets struct {
+	addrs  map[string]string
+	unread bool
 }
 
-// getListeningAddr reads /proc/net/tcp for a port in LISTEN state (0A)
-// and returns the hex-encoded local IP, or "" if not found.
-func getListeningAddr(port int) string {
-	hexPort := fmt.Sprintf("%04X", port)
+func readListeningSockets() listeningSockets {
+	sockets := listeningSockets{addrs: make(map[string]string)}
 	for _, path := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
 		data, err := osFS.ReadFile(path)
 		if err != nil {
+			// A kernel without IPv6 has no tcp6 table.
+			if path != "/proc/net/tcp6" || !errors.Is(err, os.ErrNotExist) {
+				sockets.unread = true
+			}
 			continue
 		}
-		for _, line := range strings.Split(string(data), "\n") {
+		for line := range strings.SplitSeq(string(data), "\n") {
 			fields := strings.Fields(line)
-			if len(fields) < 4 {
+			if len(fields) < 4 || fields[3] != "0A" { // LISTEN
 				continue
 			}
-			// fields[1] = local_address (hex_ip:hex_port), fields[3] = state
-			if fields[3] != "0A" { // 0A = LISTEN
-				continue
-			}
-			parts := strings.SplitN(fields[1], ":", 2)
-			if len(parts) != 2 {
-				continue
-			}
-			if parts[1] == hexPort {
-				return parts[0]
+			addr, port, ok := strings.Cut(fields[1], ":")
+			if ok && sockets.addrs[port] == "" {
+				sockets.addrs[port] = addr
 			}
 		}
 	}
-	return ""
+	return sockets
+}
+
+func (s listeningSockets) getListeningAddr(port int) string {
+	return s.addrs[fmt.Sprintf("%04X", port)]
+}
+
+func (s listeningSockets) isPortListening(port int) bool {
+	return s.getListeningAddr(port) != ""
 }
 
 // hexToIPv4 converts a /proc/net/tcp hex IP (little-endian 32-bit) to dotted notation.
@@ -883,33 +888,8 @@ func isLocalBindAddress(ip string) bool {
 	return valid && private
 }
 
-// isPortListening checks /proc/net/tcp and /proc/net/tcp6 for a port in LISTEN state.
-func isPortListening(port int) bool {
-	hexPort := fmt.Sprintf("%04X", port)
-	for _, path := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
-		data, err := osFS.ReadFile(path)
-		if err != nil {
-			continue
-		}
-		for _, line := range strings.Split(string(data), "\n") {
-			fields := strings.Fields(line)
-			if len(fields) < 4 {
-				continue
-			}
-			if fields[3] != "0A" {
-				continue
-			}
-			parts := strings.SplitN(fields[1], ":", 2)
-			if len(parts) == 2 && parts[1] == hexPort {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func checkMySQLExposed(hasNft bool, nftRules string, hasIpt bool, iptRules string) []store.AuditResult {
-	hexAddr := getListeningAddr(3306)
+func (s listeningSockets) checkMySQLExposed(hasNft bool, nftRules string, hasIpt bool, iptRules string) []store.AuditResult {
+	hexAddr := s.getListeningAddr(3306)
 	if hexAddr == "" {
 		return []store.AuditResult{{
 			Category: "firewall", Name: "fw_mysql_exposed", Title: "MySQL Exposure",
@@ -1212,6 +1192,11 @@ func auditCPanel(serverType string) []store.AuditResult {
 				Fix: "Set 'NoAnonymous yes' in /etc/pure-ftpd.conf and restart pure-ftpd.",
 			})
 		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		results = append(results, store.AuditResult{
+			Category: "cpanel", Name: "cp_ftp_anonymous", Title: "Anonymous FTP Disabled",
+			Status: "warn", Message: "Cannot read the setting", NotChecked: true,
+		})
 	}
 
 	// cp_updates: parse /etc/cpupdate.conf
@@ -1241,6 +1226,11 @@ func auditCPanel(serverType string) []store.AuditResult {
 				Fix: "Set UPDATES=daily in /etc/cpupdate.conf or WHM > Update Preferences.",
 			})
 		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		results = append(results, store.AuditResult{
+			Category: "cpanel", Name: "cp_updates", Title: "cPanel Auto-Updates",
+			Status: "warn", Message: "Cannot read the setting", NotChecked: true,
+		})
 	}
 
 	// CloudLinux-specific checks
@@ -1295,39 +1285,32 @@ func auditCloudLinux() []store.AuditResult {
 		})
 	}
 
-	// cl_symlink_protection
-	if data, err := osFS.ReadFile("/proc/sys/fs/enforce_symlinksifowner"); err == nil {
-		val := strings.TrimSpace(string(data))
-		n, _ := strconv.Atoi(val)
-		if n >= 1 {
-			results = append(results, store.AuditResult{
-				Category: "cpanel", Name: "cl_symlink_protection", Title: "CloudLinux Symlink Protection",
-				Status: "pass", Message: fmt.Sprintf("enforce_symlinksifowner = %s", val),
-			})
-		} else {
-			results = append(results, store.AuditResult{
-				Category: "cpanel", Name: "cl_symlink_protection", Title: "CloudLinux Symlink Protection",
-				Status: "fail", Message: fmt.Sprintf("enforce_symlinksifowner = %s (expected >= 1)", val),
-				Fix: "sysctl -w fs.enforce_symlinksifowner=1",
-			})
+	for _, sc := range []struct {
+		name, title, key, expected string
+		passes                     func(int) bool
+	}{
+		{"cl_symlink_protection", "CloudLinux Symlink Protection", "enforce_symlinksifowner", ">= 1", func(n int) bool { return n >= 1 }},
+		{"cl_proc_virtualization", "CloudLinux /proc Virtualization", "proc_can_see_other_uid", "0", func(n int) bool { return n == 0 }},
+	} {
+		data, err := osFS.ReadFile("/proc/sys/fs/" + sc.key)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
 		}
-	}
-
-	// cl_proc_virtualization
-	if data, err := osFS.ReadFile("/proc/sys/fs/proc_can_see_other_uid"); err == nil {
+		r := store.AuditResult{Category: "cpanel", Name: sc.name, Title: sc.title}
 		val := strings.TrimSpace(string(data))
-		if val == "0" {
-			results = append(results, store.AuditResult{
-				Category: "cpanel", Name: "cl_proc_virtualization", Title: "CloudLinux /proc Virtualization",
-				Status: "pass", Message: "proc_can_see_other_uid = 0",
-			})
-		} else {
-			results = append(results, store.AuditResult{
-				Category: "cpanel", Name: "cl_proc_virtualization", Title: "CloudLinux /proc Virtualization",
-				Status: "fail", Message: fmt.Sprintf("proc_can_see_other_uid = %s (expected 0)", val),
-				Fix: "sysctl -w fs.proc_can_see_other_uid=0",
-			})
+		n, parseErr := strconv.Atoi(val)
+		switch {
+		case err != nil || parseErr != nil:
+			r.Status, r.Message, r.NotChecked = "warn", "Cannot read "+sc.key, true
+		case sc.passes(n):
+			r.Status, r.Message = "pass", sc.key+" = "+val
+		default:
+			r.Status = "fail"
+			r.Message = fmt.Sprintf("%s = %s (expected %s)", sc.key, val, sc.expected)
+			fix := sysctlFixes[sc.name]
+			r.Fix = "sysctl -w " + fix.key + "=" + fix.value
 		}
+		results = append(results, r)
 	}
 
 	return results
@@ -1409,7 +1392,9 @@ func discoverPHPInstalls(serverType string) []phpInstall {
 				// PHP Selector writes global settings into php.ini itself.
 				installs = append(installs, phpInstall{
 					version: ver,
-					shortID: shortID,
+					// EA4 and alt-php can ship the same version. Only EA4
+					// has a writable scan directory and an automatic fix.
+					shortID: "alt_" + shortID,
 					iniPath: ini,
 				})
 			}
@@ -1477,12 +1462,9 @@ func auditPHPInstalls(installs []phpInstall) []store.AuditResult {
 	var results []store.AuditResult
 	for _, inst := range installs {
 		data, err := osFS.ReadFile(inst.iniPath)
-		if err != nil {
-			continue
-		}
+		complete := err == nil
 		settings := phpAuditINI{"": {}}
 		settings.merge(string(data), false)
-		complete := true
 
 		// PHP reads the scan dir in name order after php.ini, so a later
 		// file overrides an earlier one.
@@ -1927,9 +1909,9 @@ func auditWebTLS() []store.AuditResult {
 			results = append(results, store.AuditResult{
 				Category: "webserver", Name: tc.id, Title: tc.title,
 				Status: "pass", Message: fmt.Sprintf("%s is rejected", tc.version),
-				// openssl prints this once the TCP connection is up. Without
-				// it no server answered, so nothing was rejected.
-				NotChecked: !strings.Contains(output, "CONNECTED"),
+				// A TCP connection alone proves nothing when the local
+				// OpenSSL policy prevents even sending a ClientHello.
+				NotChecked: !strings.Contains(output, "CONNECTED(") || !strings.Contains(strings.ToLower(output), " alert"),
 			})
 		}
 	}
