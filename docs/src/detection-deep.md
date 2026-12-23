@@ -851,7 +851,7 @@ CSM never quarantines these files on its own. Review each one first.
 |-------|-------------|
 | `rpm_integrity` | Changed programs and libraries, and added setuid or setgid bits, in system packages. See [System packages](#system-packages). |
 | `os_security_updates` | Installed system packages with a pending security update. See [Security updates of system packages](#security-updates-of-system-packages). |
-| `os_security_updates_unknown` | CSM cannot tell whether all security updates are installed. |
+| `os_security_updates_unknown` | CSM cannot tell whether all security updates are installed. Shown on the Findings page, not sent by email or webhook. |
 | `kernel_reboot_pending` | A newer installed kernel waits for a reboot. See [Kernels waiting for a reboot](#kernels-waiting-for-a-reboot). |
 | `open_basedir` | open_basedir restriction validation |
 | `php_config_changes` | Security-weakening `.user.ini` and `php.ini` files under account web roots |

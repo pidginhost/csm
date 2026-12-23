@@ -1764,6 +1764,10 @@ func isOperatorAlertableCheck(check string) bool {
 		return false // Fully automated and visible on the ModSecurity page.
 	case "outdated_plugins":
 		return false // Routine update posture remains on the findings page.
+	case "os_security_updates_unknown":
+		// A vendor repository without security data raises this at each of its
+		// updates, and the operator cannot change what the vendor publishes.
+		return false
 	case "email_dkim_failure", "email_spf_rejection":
 		return false // Operational email authentication issues are informational.
 	case "email_auth_failure_realtime", "pam_bruteforce", "exim_frozen_realtime":
