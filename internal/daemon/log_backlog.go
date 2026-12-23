@@ -2,13 +2,16 @@ package daemon
 
 import (
 	"cmp"
+	"container/heap"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"iter"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,6 +21,7 @@ import (
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/eximlog"
 	csmlog "github.com/pidginhost/csm/internal/log"
 	"github.com/pidginhost/csm/internal/maillog"
 	"github.com/pidginhost/csm/internal/metrics"
@@ -64,7 +68,26 @@ func logReplaying() bool { return replayClock.Load() != nil }
 // replayTooOldToAct reports whether evidence logged at at is replayed and too
 // old to act on. The finding is still reported.
 func replayTooOldToAct(at time.Time) bool {
-	return logReplaying() && time.Since(at) > admission.RootFreshness
+	return logReplaying() && !freshLogTime(at)
+}
+
+func freshLogTime(at time.Time) bool {
+	age := time.Since(at)
+	return age >= 0 && age < admission.RootFreshness
+}
+
+// A queued finding may wait for the baseline or another mailbox response.
+func expiredLogFinding(f alert.Finding) bool {
+	return !f.LogReplayAt.IsZero() && !freshLogTime(f.LogReplayAt)
+}
+
+// Keep the full batch for history and notification. A held report must
+// not seed a new incident or an automatic response when it finally leaves.
+func currentResponseEvidence(findings []alert.Finding) []alert.Finding {
+	if !slices.ContainsFunc(findings, expiredLogFinding) {
+		return findings
+	}
+	return slices.DeleteFunc(slices.Clone(findings), expiredLogFinding)
 }
 
 // setReplayIdentity keeps an old replayed finding apart from a recent one it
@@ -73,8 +96,18 @@ func replayTooOldToAct(at time.Time) bool {
 // Findings from a log any local user can write never block, and the scheduled
 // scans must recognise them as the ones they build themselves.
 func setReplayIdentity(f *alert.Finding, producer admission.ProducerID, at time.Time) {
-	const prefix = "backlog:"
-	if logReplaying() && time.Since(at) > replayFresh && !checks.ProducerWritableLog(producer) && !strings.HasPrefix(f.DedupKey, prefix) {
+	if !logReplaying() {
+		return
+	}
+	f.LogReplayAt = at
+	prefix := "backlog:"
+	if !freshLogTime(at) {
+		f.AutoIPResponseEvaluated = true
+		prefix = "expired:"
+	} else if time.Since(at) <= replayFresh {
+		return
+	}
+	if !checks.ProducerWritableLog(producer) && !strings.HasPrefix(f.DedupKey, prefix) {
 		f.DedupKey = prefix + f.Key()
 	}
 }
@@ -91,13 +124,134 @@ func backlogTime(producer admission.ProducerID, line string, now time.Time) (tim
 		at, ok = modsec.ErrorLogTime(line)
 	case checks.ProducerCpanelAccessLog:
 		at, ok = checks.CPanelAccessLogTime(line)
+	case checks.ProducerEximLog:
+		at, ok = eximlog.LineTime(line, now.Location())
+	case checks.ProducerMailLog, checks.ProducerFTPLog, checks.ProducerStalwartLog:
+		at, ok = backlogSyslogTime(line, now, producer != checks.ProducerStalwartLog)
 	default:
 		at, ok = logLineTime(line, now)
 	}
-	if !ok || at.After(now.Add(time.Second)) {
+	if !ok || at.IsZero() || at.After(now) {
 		return time.Time{}, false
 	}
+	switch producer {
+	case checks.ProducerAccessLog, checks.ProducerCpanelAccessLog:
+		if !uniqueWebTime(line, at) {
+			return time.Time{}, false
+		}
+	case checks.ProducerEximLog:
+		// In a spring-forward gap ParseInLocation silently chooses
+		// another hour. An explicit offset does not have that ambiguity.
+		if localLogStamp(producer, line) && !strings.HasPrefix(line, at.Format(time.DateTime)) {
+			return time.Time{}, false
+		}
+	}
 	return at, true
+}
+
+// The common access parser accepts the first request-shaped field.
+// A quoted username containing a second such field cannot date a replay.
+// Compare the offset as written too: time.Parse normalizes invalid minutes.
+func uniqueWebTime(line string, at time.Time) bool {
+	_, offset := at.Zone()
+	if offset <= -86400 || offset >= 86400 {
+		return false
+	}
+	found := false
+	for {
+		before, rest, ok := strings.Cut(line, "]")
+		if !ok {
+			return found
+		}
+		line = rest
+		open := strings.LastIndexByte(before, '[')
+		if open < 0 || !strings.HasPrefix(strings.TrimLeft(rest, " \t"), `"`) {
+			continue
+		}
+		stamp := before[open+1:]
+		if len(stamp) < len("01/02/2006:15:04:05 -0700") || stamp[len(stamp)-6] != ' ' {
+			continue
+		}
+		if found || !strings.HasSuffix(stamp, at.Format("-0700")) {
+			return false
+		}
+		found = true
+	}
+}
+
+// A traditional syslog stamp has no year. Resolve it in the server's
+// location and reject calendar and daylight-saving normalization.
+func backlogSyslogTime(line string, now time.Time, traditional bool) (time.Time, bool) {
+	if end := strings.IndexAny(line, " \t"); end > 0 {
+		stamp := line[:end]
+		if at, err := time.Parse(time.RFC3339Nano, stamp); err == nil {
+			// time.Parse accepts +24:00 and normalizes +00:60.
+			if !strings.HasSuffix(stamp, "Z") && (stamp[len(stamp)-5:len(stamp)-3] >= "24" || stamp[len(stamp)-2:] >= "60") {
+				return time.Time{}, false
+			}
+			return at, true
+		}
+	}
+	if !traditional || len(line) <= len(time.Stamp) || (line[len(time.Stamp)] != ' ' && line[len(time.Stamp)] != '\t') {
+		return time.Time{}, false
+	}
+	at := smtpAuthLogTime(line, now)
+	return at, !at.IsZero() && at.Format(time.Stamp) == line[:len(time.Stamp)]
+}
+
+// Zone-free stamps are ambiguous when the host changed its local zone
+// while stopped, or when the same wall time occurs twice during a fold.
+func ambiguousLocalTime(at time.Time) bool {
+	start, end := at.ZoneBounds()
+	_, offset := at.Zone()
+	for _, boundary := range []time.Time{start, end} {
+		if boundary.IsZero() || at.Sub(boundary).Abs() > 24*time.Hour {
+			continue
+		}
+		_, before := boundary.Add(-time.Second).Zone()
+		_, after := boundary.Zone()
+		if before <= after {
+			continue
+		}
+		other := at.Add(time.Duration(before-after) * time.Second)
+		if offset == after {
+			other = at.Add(-time.Duration(before-after) * time.Second)
+		}
+		if other.Format(time.DateTime) == at.Format(time.DateTime) {
+			return true
+		}
+	}
+	return false
+}
+
+func localLogStamp(producer admission.ProducerID, line string) bool {
+	switch producer {
+	case checks.ProducerAccessLog, checks.ProducerCpanelAccessLog, checks.ProducerStalwartLog:
+		return false
+	case checks.ProducerModSecLog:
+		return true
+	case checks.ProducerMailLog, checks.ProducerFTPLog:
+		return len(line) > 3 && line[3] == ' '
+	}
+	// Only the zone beside the server's timestamp counts. A later field
+	// can contain arbitrary client text.
+	if strings.HasPrefix(line, "[") {
+		stamp, _, _ := strings.Cut(line, "]")
+		return len(strings.Fields(stamp)) < 3
+	}
+	i := 0
+	for field := range strings.FieldsSeq(line) {
+		i++
+		if i <= 2 {
+			continue
+		}
+		if i == 3 && len(field) >= 3 && field[0] == '[' && field[len(field)-1] == ']' &&
+			strings.Trim(field[1:len(field)-1], "0123456789") == "" {
+			continue
+		}
+		return field[0] != '+' && field[0] != '-'
+	}
+	return true
 }
 
 // logPart is one file of a backlog and where to read it from.
@@ -113,7 +267,10 @@ type logBacklog struct {
 	parts []logPart // oldest first; the last is the file being followed
 	// handledUntil: lines dated up to here may have been handled before the
 	// restart. The first later line ends the doubt, as logs grow in order.
-	handledUntil time.Time
+	handledUntil   time.Time
+	replacedBefore time.Time
+	zoneChanged    bool
+	started        time.Time
 	// last is the latest time read so far, the best guess for an undated line.
 	last time.Time
 	// next waits for the turn of a line written at at; false means stop.
@@ -124,7 +281,17 @@ type logBacklog struct {
 // date returns the time to count line at, whether the line itself says so,
 // and whether it may have been handled before the restart.
 func (b *logBacklog) date(producer admission.ProducerID, line string) (at time.Time, dated, handled bool) {
-	at, dated = backlogTime(producer, line, time.Now())
+	now := b.started
+	if now.IsZero() {
+		now = time.Now()
+	}
+	at, dated = backlogTime(producer, line, now)
+	if dated && localLogStamp(producer, line) && (b.zoneChanged || ambiguousLocalTime(at)) {
+		dated = false
+	}
+	if dated && at.Before(b.replacedBefore) {
+		return at, true, true
+	}
 	if !b.handledUntil.IsZero() {
 		if !dated || !at.After(b.handledUntil) {
 			return at, dated, true
@@ -132,7 +299,13 @@ func (b *logBacklog) date(producer admission.ProducerID, line string) (at time.T
 		b.handledUntil = time.Time{}
 	}
 	if !dated {
-		return b.last, false, false
+		// Keep the report in sequence without lending an undated line
+		// a recent timestamp, even when the previous line was fresh.
+		fallback := now.Add(-admission.RootFreshness)
+		if b.last.Before(fallback) {
+			fallback = b.last
+		}
+		return fallback, false, false
 	}
 	if at.After(b.last) {
 		b.last = at
@@ -154,16 +327,25 @@ func openLogBacklog(path, base string, pos logPosition, boot string, open func(s
 	if err != nil {
 		return nil, err
 	}
-	b := &logBacklog{last: pos.At, handledUntil: pos.maybeHandledUntil(boot)}
-	if pos.matches(cur.f, info) {
+	_, offset := pos.At.In(time.Local).Zone()
+	b := &logBacklog{last: pos.At, handledUntil: pos.maybeHandledUntil(boot), started: time.Now(), zoneChanged: pos.LocalOffset != nil && *pos.LocalOffset != offset}
+	if pos.Offset > 0 && pos.sameFile(info) && pos.matches(cur.f, info) {
 		cur.offset = pos.Offset
 		b.parts = []logPart{cur}
 	} else {
 		rotated, found := openRotatedParts(filepath.Dir(path), base, info, pos)
+		if !found && pos.matches(cur.f, info) {
+			// A restored copy can have a new inode. Prefer a rotated
+			// original when available, even if the new prefix repeats.
+			cur.offset = pos.Offset
+			found = true
+		}
 		if !found {
 			csmlog.Warn("the log was replaced while CSM was down and its unread rest was not found", "log", path)
-			// Truncation keeps no proof of which lines are new.
-			b.handledUntil = later(b.handledUntil, pos.At)
+			// A restored prefix can contain already handled lines. Do not
+			// discard the whole second containing the checkpoint or every
+			// undated record up to the next usable timestamp.
+			b.replacedBefore = pos.At.Truncate(time.Second)
 		}
 		b.parts = slices.Concat(rotated, []logPart{cur})
 	}
@@ -213,58 +395,142 @@ func openRegularLog(path string) (*os.File, error) {
 // openRotatedParts opens the rotated file pos was saved in, from pos on, and
 // the ones rotated after it. current is the file now being written.
 func openRotatedParts(dir, base string, current os.FileInfo, pos logPosition) ([]logPart, bool) {
-	entries, err := os.ReadDir(dir)
+	listing, err := os.Open(dir) // #nosec G304 -- parent of the configured log.
 	if err != nil {
 		csmlog.Warn("cannot look for rotated logs", "dir", dir, "err", err)
 		return nil, false
 	}
+	defer listing.Close()
+	// Keep memory and the number of open descriptors independent of the
+	// number of domains sharing a log directory.
 	var files []fs.FileInfo
-	for _, e := range entries {
-		if !isRotatedLogName(e.Name(), base) {
-			continue
+	for {
+		entries, err := listing.ReadDir(256)
+		for _, e := range entries {
+			if !isRotatedLogName(e.Name(), base) || !e.Type().IsRegular() {
+				continue
+			}
+			info, infoErr := e.Info()
+			if infoErr != nil || !info.Mode().IsRegular() || os.SameFile(info, current) {
+				continue
+			}
+			idx, _ := slices.BinarySearchFunc(files, info, compareRotations)
+			if idx == 0 && len(files) == maxRotatedLogs {
+				continue
+			}
+			files = slices.Insert(files, idx, info)
+			if len(files) > maxRotatedLogs {
+				files = files[1:]
+			}
 		}
-		if info, err := e.Info(); err == nil && info.Mode().IsRegular() && !os.SameFile(info, current) {
-			files = append(files, info)
+		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				csmlog.Warn("cannot list rotated logs", "dir", dir, "err", err)
+			}
+			break
 		}
 	}
-	slices.SortFunc(files, func(a, b fs.FileInfo) int {
-		return cmp.Or(a.ModTime().Compare(b.ModTime()), cmp.Compare(a.Name(), b.Name()))
-	})
-	files = files[max(0, len(files)-maxRotatedLogs):]
+	if pos.Offset == 0 && pos.sameFile(current) {
+		// Copytruncate leaves an empty checkpoint on the very same
+		// inode. There is no prefix to match. Only copies written
+		// after the empty file was observed can contain unread bytes.
+		files = slices.DeleteFunc(files, func(f fs.FileInfo) bool { return !f.ModTime().After(pos.At) })
+		return openLaterRotations(dir, files, nil), true
+	}
+	// Prefer the actual file over a copy with the same marker.
+	exact := slices.ContainsFunc(files, pos.sameFile)
 	for i := len(files) - 1; i >= 0; i-- {
-		part, info, err := openLogPart(filepath.Join(dir, files[i].Name()), openRegularLog)
+		candidate := files[i]
+		if exact && !pos.sameFile(candidate) {
+			continue
+		}
+		name := filepath.Join(dir, candidate.Name())
+		if isCompressedLog(name) {
+			skipLogBytes(name, candidate.Size(), "the rotated log is compressed")
+			continue
+		}
+		part, info, err := openLogPart(name, openRegularLog)
 		if err != nil {
 			continue
 		}
-		if !pos.matches(part.f, info) {
+		if !os.SameFile(info, candidate) || !pos.matches(part.f, info) {
 			_ = part.f.Close()
 			continue
 		}
 		part.offset = pos.Offset
-		parts := []logPart{part}
-		for _, next := range files[i+1:] {
-			name := filepath.Join(dir, next.Name())
-			if isCompressedLog(name) {
-				skipLogBytes(name, next.Size(), "the rotated log is compressed")
-				continue
-			}
-			part, _, err := openLogPart(name, openRegularLog)
-			if err != nil {
-				skipLogBytes(name, next.Size(), err.Error())
-				continue
-			}
-			parts = append(parts, part)
-		}
-		return parts, true
+		return openLaterRotations(dir, files[i+1:], []logPart{part}), true
 	}
 	return nil, false
 }
 
-// isRotatedLogName reports whether name is base with the number or date
-// rotation adds: log.1, log-20060102, log.2006-01-02.
+func openLaterRotations(dir string, files []fs.FileInfo, parts []logPart) []logPart {
+	seen := make(map[logFileID]bool)
+	for _, p := range parts {
+		seen[p.id] = true
+	}
+	for _, next := range files {
+		name := filepath.Join(dir, next.Name())
+		if isCompressedLog(name) {
+			skipLogBytes(name, next.Size(), "the rotated log is compressed")
+			continue
+		}
+		part, opened, err := openLogPart(name, openRegularLog)
+		if err != nil {
+			skipLogBytes(name, next.Size(), err.Error())
+			continue
+		}
+		if !os.SameFile(next, opened) || seen[part.id] {
+			_ = part.f.Close()
+			continue
+		}
+		seen[part.id] = true
+		parts = append(parts, part)
+	}
+	return parts
+}
+
+// Numeric rotations count backwards. Dates, including Stalwart's UTC
+// days, count forwards. A writer can keep the older file open longer.
+func compareRotations(a, b fs.FileInfo) int {
+	x, y := rotationSuffix(a.Name()), rotationSuffix(b.Name())
+	if len(x) < 8 && len(y) < 8 {
+		i, e1 := strconv.Atoi(x)
+		j, e2 := strconv.Atoi(y)
+		if e1 == nil && e2 == nil {
+			return cmp.Or(cmp.Compare(j, i), cmp.Compare(a.Name(), b.Name()))
+		}
+	}
+	if len(x) >= 8 && len(y) >= 8 {
+		return cmp.Or(cmp.Compare(x, y), cmp.Compare(a.Name(), b.Name()))
+	}
+	// Different naming conventions must still form a total order.
+	return cmp.Compare(len(x), len(y))
+}
+
+func rotationSuffix(name string) string {
+	if isCompressedLog(name) {
+		name = strings.TrimSuffix(name, filepath.Ext(name))
+	}
+	if len(name) > 10 && name[len(name)-6] == '-' {
+		return name[len(name)-10:]
+	}
+	return name[strings.LastIndexAny(name, ".-")+1:]
+}
+
 func isRotatedLogName(name, base string) bool {
 	rest, ok := strings.CutPrefix(name, base)
-	return ok && len(rest) > 1 && (rest[0] == '.' || rest[0] == '-') && rest[1] >= '0' && rest[1] <= '9'
+	if !ok || len(rest) < 2 || (rest[0] != '.' && rest[0] != '-') {
+		return false
+	}
+	suffix := rest[1:]
+	if isCompressedLog(name) {
+		suffix = strings.TrimSuffix(suffix, filepath.Ext(name))
+	}
+	if len(suffix) == 10 {
+		_, err := time.Parse(time.DateOnly, suffix)
+		return err == nil
+	}
+	return len(suffix) > 0 && len(suffix) <= 8 && strings.Trim(suffix, "0123456789") == ""
 }
 
 func isCompressedLog(name string) bool {
@@ -328,6 +594,11 @@ func (d *Daemon) resumeWatcher(w *LogWatcher, name, base string) {
 	if ok {
 		b, err := openLogBacklog(w.path, base, saved, d.logPositions.boot, w.openPath)
 		if err == nil {
+			if len(b.parts) == 1 && b.parts[0].id.same(w.fileID) && b.parts[0].offset == w.offset && b.parts[0].size == w.offset {
+				b.closeFiles()
+				w.savePosition()
+				return
+			}
 			b.stop = d.stopCh
 			w.backlog = b
 			return
@@ -347,6 +618,7 @@ type backlogSource struct {
 // logReplay is the start of log reading: the backlogs, then live.
 type logReplay struct {
 	sources []backlogSource
+	history *Daemon
 	// ready is closed once what the handlers use is in place, live once the
 	// backlogs are read.
 	ready     chan struct{}
@@ -391,8 +663,9 @@ func (d *Daemon) runLogReplay() {
 		}
 		started := time.Now()
 		restore := d.limitReplaySuppression()
+		defer restore()
+		defer func() { r.history, r.sources = nil, nil }()
 		replayInOrder(r.sources, d.stopCh)
-		restore()
 		forgetReplayedAlerts(time.Now())
 		csmlog.Info("log lines written while CSM was down were read", "logs", len(r.sources), "elapsed_ms", time.Since(started).Milliseconds())
 	})
@@ -406,46 +679,69 @@ func (d *Daemon) allowLogReplay() {
 	}
 }
 
+// Keep just the next record of each source in a heap. Advancing one
+// busy source must not scan every other log for every line.
+type replayHead struct {
+	at    time.Time
+	index int
+	next  func() (time.Time, bool)
+	close func()
+}
+
+type replayHeads []*replayHead
+
+func (h replayHeads) Len() int { return len(h) }
+func (h replayHeads) Less(i, j int) bool {
+	return cmp.Or(h[i].at.Compare(h[j].at), cmp.Compare(h[i].index, h[j].index)) < 0
+}
+func (h replayHeads) Swap(i, j int) { h[i], h[j] = h[j], h[i] }
+func (h *replayHeads) Push(x any)   { *h = append(*h, x.(*replayHead)) }
+func (h *replayHeads) Pop() any {
+	last := len(*h) - 1
+	x := (*h)[last]
+	(*h)[last] = nil
+	*h = (*h)[:last]
+	return x
+}
+
 // replayInOrder merges the sources by the time of their lines. Each source
 // keeps its own order, so a line with a forged time can only delay the log it
 // is in.
 func replayInOrder(sources []backlogSource, stop <-chan struct{}) {
-	type head struct {
-		at    time.Time
-		next  func() (time.Time, bool)
-		close func()
-	}
-	var heads []*head
+	heads := make(replayHeads, 0, len(sources))
 	defer replayClock.Store(nil)
 	defer func() {
 		for _, h := range heads {
 			h.close()
 		}
 	}()
-	for _, s := range sources {
+	for i, s := range sources {
+		select {
+		case <-stop:
+			return
+		default:
+		}
 		next, closeSource := iter.Pull(iter.Seq[time.Time](s.read))
-		h := &head{next: next, close: closeSource}
-		heads = append(heads, h)
+		if at, ok := next(); ok {
+			heap.Push(&heads, &replayHead{at: at, index: i, next: next, close: closeSource})
+		}
 	}
-	advance := func(h *head) bool {
-		at, ok := h.next()
-		h.at = at
-		return !ok
-	}
-	heads = slices.DeleteFunc(heads, advance)
-	var clock time.Time
 	for len(heads) > 0 {
 		select {
 		case <-stop:
 			return
 		default:
 		}
-		h := slices.MinFunc(heads, func(a, b *head) int { return a.at.Compare(b.at) })
-		clock = later(clock, h.at)
-		at := clock
+		h := heads[0]
+		// A late line must retain its own age. The preceding head may
+		// be a newer record from this same log.
+		at := h.at
 		replayClock.Store(&at)
-		if advance(h) {
-			heads = slices.DeleteFunc(heads, func(o *head) bool { return o == h })
+		if next, ok := h.next(); ok {
+			h.at = next
+			heap.Fix(&heads, 0)
+		} else {
+			heap.Pop(&heads)
 		}
 	}
 }
@@ -500,13 +796,6 @@ func (d *Daemon) limitReplaySuppression() (restore func()) {
 // forgetReplayedAlerts lets a source alert again after the replay where its
 // detector would otherwise stay quiet for as long as the source keeps going.
 func forgetReplayedAlerts(now time.Time) {
-	accessLogTrackers.Range(func(_, v any) bool {
-		t := v.(*accessLogTracker)
-		t.mu.Lock()
-		t.wpLoginAlerted, t.xmlrpcAlerted, t.adminPanelAlerted = false, false, false
-		t.mu.Unlock()
-		return true
-	})
 	modsecBlockCount.Range(func(_, v any) bool {
 		c := v.(*modsecIPCounter)
 		c.mu.Lock()
@@ -534,12 +823,16 @@ func (s *readerStart) apply(r maillog.Reader) {
 	case *maillog.FileReader:
 		if w := s.file; w != nil {
 			s.file = nil
+			// Other sources may have kept this file waiting through a
+			// truncate and regrowth since its snapshot was drained.
+			if !w.offsetMarkerMatches(w.file) {
+				w.offset = 0
+			}
 			r.StartFrom(s.path, w.file, w.offset)
 		}
 	case *maillog.JournalReader:
 		if s.cursor != "" {
 			r.StartAfter(s.cursor)
-			s.cursor = ""
 		}
 	}
 }
@@ -559,6 +852,7 @@ func (s *readerStart) claimed(consume func(maillog.Line) bool) func(maillog.Line
 		if at.IsZero() || line.Source == "file" {
 			at = time.Now()
 		}
+		s.cursor = line.Resume.Cursor
 		s.pos.saveLine(line, at)
 		return consume(line)
 	}
@@ -609,7 +903,10 @@ func (d *Daemon) resumeJournal(name string, units, identifiers []string, rules f
 		if err != nil {
 			csmlog.Warn("cannot read all journal entries written while CSM was down", "log", name, "err", err)
 		}
-		if len(lines) == 0 && err != nil {
+		if len(lines) == 0 && (err != nil || !complete) {
+			if err == nil {
+				csmlog.Warn("journal entry exceeds backlog limit", "log", name)
+			}
 			// Continuing at the saved entry would read the backlog as live.
 			s.startAtJournalTail(name, units, identifiers)
 			return
@@ -619,20 +916,21 @@ func (d *Daemon) resumeJournal(name string, units, identifiers []string, rules f
 				"from", saved.At.Format(time.RFC3339), "to", lines[0].Position.ObservedAt.Format(time.RFC3339))
 		}
 		s.cursor = saved.Cursor
-		b := logBacklog{last: saved.At, handledUntil: saved.maybeHandledUntil(d.logPositions.boot)}
+		until := saved.maybeHandledUntil(d.logPositions.boot)
+		started := time.Now()
 		for _, line := range lines {
 			at := line.Position.ObservedAt
-			if at.After(b.handledUntil) {
-				if at.After(b.last) {
-					b.last = at
-				}
-				if !next(b.last) {
+			if at.After(until) && !at.After(started) {
+				if !next(at) {
 					return
 				}
-				s.pos.saveLine(line, b.last)
+				s.pos.saveLine(line, at)
 				if !consume(line) {
 					return
 				}
+			} else {
+				// Do not reconsider a future entry after the clock catches up.
+				s.pos.saveLine(line, time.Now())
 			}
 			s.cursor = line.Resume.Cursor
 		}
@@ -649,6 +947,9 @@ func (s *readerStart) startAtJournalTail(name string, units, identifiers []strin
 	if len(tail) == 1 {
 		s.pos.saveLine(tail[0], tail[0].Position.ObservedAt)
 		s.cursor = tail[0].Resume.Cursor
+	} else if err == nil {
+		s.cursor = maillog.JournalHead
+		s.pos.save(logPosition{Cursor: s.cursor, At: time.Now()})
 	}
 }
 

@@ -29,12 +29,17 @@ type Line struct {
 	ticket queuehealth.Ticket
 }
 
+// JournalHead marks a journal that had no matching entry at attachment.
+// It is local state, never passed to systemd as a cursor.
+const JournalHead = "head"
+
 // Resume names the place after a line: an offset in the file with that inode,
 // or the line's own journald cursor.
 type Resume struct {
-	Ino    uint64
-	Offset int64
-	Cursor string
+	Dev, Ino uint64
+	Head     string
+	Offset   int64
+	Cursor   string
 }
 
 // Reader streams mail-log lines until the context is cancelled. Implementations

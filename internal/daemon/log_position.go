@@ -8,13 +8,17 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"io"
 	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	csmlog "github.com/pidginhost/csm/internal/log"
 	"github.com/pidginhost/csm/internal/maillog"
@@ -28,14 +32,9 @@ const (
 	// never changes the size replaces the old position, without a rename or a
 	// sync for every line.
 	logPositionBytes = 1024
-	// logPositionUnique is how many bytes before the position must agree to
-	// recognise a log by its content alone, when its inode differs.
-	logPositionUnique = 40
 	// logPositionLag is how far a position can trail what was read when the
 	// host itself went down and the last writes never reached the disk. A
 	// position is synced each time it moves by half of that.
-	// shortcut: positions are not synced during a replay, so a host that goes
-	// down in those seconds repeats lines; sync per batch if that shows up.
 	logPositionLag = time.Minute
 )
 
@@ -50,6 +49,8 @@ type logPosition struct {
 	// Ino, Offset and the hash of the TailLen bytes before Offset name a
 	// place in a file. The hash keeps log text, which can hold session
 	// tokens, out of the state directory.
+	Dev     uint64 `json:"dev,omitempty"`
+	Head    string `json:"head,omitempty"`
 	Ino     uint64 `json:"ino,omitempty"`
 	Offset  int64  `json:"offset,omitempty"`
 	TailLen int    `json:"tail_len,omitempty"`
@@ -57,7 +58,8 @@ type logPosition struct {
 	// Cursor names a journal entry instead of a place in a file.
 	Cursor string `json:"cursor,omitempty"`
 	// At is the time lines had been read up to.
-	At time.Time `json:"at"`
+	At          time.Time `json:"at"`
+	LocalOffset *int      `json:"local_offset,omitempty"`
 	// Boot is the boot that wrote the position, Clean that the daemon had
 	// stopped reading when it did.
 	Boot  string `json:"boot,omitempty"`
@@ -77,14 +79,14 @@ func (p logPosition) maybeHandledUntil(boot string) time.Time {
 // position still in it. A copy made by copytruncate has another inode, so
 // enough matching content is proof too.
 func (p logPosition) matches(f *os.File, info os.FileInfo) bool {
-	sameFile := fileID(info).ino == p.Ino
+	sameFile := p.sameFile(info)
 	if p.Offset == 0 {
 		return sameFile
 	}
 	if p.TailLen <= 0 || p.TailLen > logWatcherOffsetMarkerBytes || int64(p.TailLen) > p.Offset || info.Size() < p.Offset {
 		return false
 	}
-	if !sameFile && p.TailLen < logPositionUnique {
+	if p.Head != "" && maillog.FileHead(f, p.Offset) != p.Head {
 		return false
 	}
 	tail := make([]byte, p.TailLen)
@@ -94,6 +96,11 @@ func (p logPosition) matches(f *os.File, info os.FileInfo) bool {
 	return tailHash(tail) == p.Tail
 }
 
+func (p logPosition) sameFile(info os.FileInfo) bool {
+	id := fileID(info)
+	return id.known && id.ino == p.Ino && (p.Dev == 0 || p.Dev == id.dev)
+}
+
 func tailHash(tail []byte) string {
 	sum := sha256.Sum256(tail)
 	return hex.EncodeToString(sum[:16])
@@ -101,9 +108,10 @@ func tailHash(tail []byte) string {
 
 // logPositions is the directory of saved positions; nil saves nothing.
 type logPositions struct {
-	dir, boot string
-	mu        sync.Mutex
-	files     map[string]*logPositionFile
+	dir   *os.File
+	boot  string
+	mu    sync.Mutex
+	files map[string]*logPositionFile
 }
 
 func openLogPositions(statePath string) *logPositions {
@@ -115,9 +123,22 @@ func openLogPositions(statePath string) *logPositions {
 		csmlog.Warn("cannot save log positions; log lines written while CSM is down will be skipped", "err", err)
 		return nil
 	}
+	// All subsequent opens and removals are relative to this descriptor.
+	// Replacing the directory between saving and cleanup cannot redirect them.
+	root, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_DIRECTORY, 0) // #nosec G304 -- dedicated directory below the configured state path.
+	if err == nil {
+		err = checkPositionFile(root, true)
+		if err != nil {
+			_ = root.Close()
+		}
+	}
+	if err != nil {
+		csmlog.Warn("cannot use log position directory", "err", err)
+		return nil
+	}
 	// Without a boot id every position from an unclean stop is inexact.
 	boot, _ := os.ReadFile(bootIDPath)
-	return &logPositions{dir: dir, boot: strings.TrimSpace(string(boot)), files: make(map[string]*logPositionFile)}
+	return &logPositions{dir: root, boot: strings.TrimSpace(string(boot)), files: make(map[string]*logPositionFile)}
 }
 
 // source returns the position file of the named log. The first call reads
@@ -131,9 +152,10 @@ func (p *logPositions) source(name string) *logPositionFile {
 	if f := p.files[name]; f != nil {
 		return f
 	}
-	f := &logPositionFile{path: filepath.Join(p.dir, logPositionName(name)), boot: p.boot}
+	base := logPositionName(name)
+	f := &logPositionFile{dir: p.dir, base: base, path: filepath.Join(p.dir.Name(), base), boot: p.boot}
 	f.last.Source = name
-	if saved, err := readLogPosition(f.path, name); err == nil {
+	if saved, err := f.read(name); err == nil {
 		f.saved = &saved
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		csmlog.Warn("saved log position is unreadable; the log is read from its end", "log", name, "err", err)
@@ -146,26 +168,64 @@ func (p *logPositions) source(name string) *logPositionFile {
 // the filesystem is hashed; the position itself names its log.
 func logPositionName(source string) string {
 	name := url.PathEscape(source)
-	if len(name) > 200 {
+	if name == "" || name == "." || name == ".." || len(name) > 200 {
 		name = tailHash([]byte(source))
 	}
 	return name
 }
 
-func readLogPosition(path, source string) (logPosition, error) {
+func checkPositionFile(f *os.File, directory bool) error {
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || int(st.Uid) != os.Geteuid() || info.Mode().Perm()&0077 != 0 ||
+		(directory && !info.IsDir()) || (!directory && (!info.Mode().IsRegular() || st.Nlink != 1)) {
+		return errors.New("unsafe log position owner, mode or link")
+	}
+	return nil
+}
+
+func (p *logPositionFile) open(flags int) (*os.File, error) {
+	fd, err := unix.Openat(int(p.dir.Fd()), p.base, flags|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0600)
+	if err != nil {
+		return nil, err
+	}
+	f := os.NewFile(uintptr(fd), p.path) // #nosec G115 -- successful open returns a non-negative file descriptor.
+	if err := checkPositionFile(f, false); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+func (pf *logPositionFile) read(source string) (logPosition, error) {
 	var p logPosition
-	data, err := os.ReadFile(path) // #nosec G304 -- a name built by logPositionName inside the private state directory.
+	f, err := pf.open(os.O_RDONLY)
 	if err != nil {
 		return p, err
 	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, logPositionBytes+1))
+	if err != nil {
+		return p, err
+	}
+	if len(data) != logPositionBytes {
+		return p, errors.New("damaged")
+	}
+	data, _, _ = bytes.Cut(data, []byte("\n"))
 	sum, body, ok := bytes.Cut(bytes.TrimRight(data, " \n"), []byte(" "))
-	if !ok || len(data) != logPositionBytes || string(sum) != positionSum(body) {
+	if !ok || string(sum) != positionSum(body) {
 		return p, errors.New("damaged")
 	}
 	if err := json.Unmarshal(body, &p); err != nil {
 		return p, err
 	}
-	if p.Source != source || p.Offset < 0 {
+	if p.Source != source || p.At.IsZero() || p.Offset < 0 ||
+		(p.Cursor == "" && (p.Ino == 0 || p.TailLen < 0 || p.TailLen > logWatcherOffsetMarkerBytes || int64(p.TailLen) > p.Offset ||
+			(p.Offset > 0 && (p.TailLen == 0 || len(p.Tail) != 32)))) ||
+		(p.Cursor != "" && (p.Offset != 0 || p.Ino != 0)) {
 		return p, errors.New("does not describe this log")
 	}
 	return p, nil
@@ -185,13 +245,13 @@ func (p *logPositions) dropUnused() {
 	for name := range p.files {
 		used[logPositionName(name)] = true
 	}
-	entries, err := os.ReadDir(p.dir)
+	entries, err := p.dir.ReadDir(-1)
 	if err != nil {
 		csmlog.Warn("cannot list saved log positions", "err", err)
 		return
 	}
 	for _, e := range entries {
-		if used[e.Name()] {
+		if used[e.Name()] || !e.Type().IsRegular() {
 			continue
 		}
 		name, err := url.PathUnescape(e.Name())
@@ -199,7 +259,9 @@ func (p *logPositions) dropUnused() {
 			name = e.Name()
 		}
 		csmlog.Info("saved log position dropped; the log is not read now", "log", name)
-		_ = os.Remove(filepath.Join(p.dir, e.Name()))
+		if err := unix.Unlinkat(int(p.dir.Fd()), e.Name(), 0); err != nil {
+			csmlog.Warn("cannot remove unused log position", "log", name, "err", err)
+		}
 	}
 }
 
@@ -213,17 +275,22 @@ func (p *logPositions) close() {
 	for _, f := range p.files {
 		f.close()
 	}
+	_ = p.dir.Close()
 }
 
 // logPositionFile saves one log's position. A nil one saves nothing.
 type logPositionFile struct {
+	dir        *os.File
+	base       string
 	path, boot string
 	mu         sync.Mutex
 	saved      *logPosition // what the previous run left, until taken
 	last       logPosition
 	f          *os.File
 	synced     time.Time // At of the last position known to be on disk
-	failed     bool
+	syncTime   time.Time // elapsed time, independent of replay timestamps
+	retryAfter time.Time
+	closed     bool
 }
 
 // take returns the previous run's position, once.
@@ -247,15 +314,20 @@ func (p *logPositionFile) saveFile(ino uint64, offset int64, read string, at tim
 	if p == nil {
 		return
 	}
+	p.saveOffset(logFileID{ino: ino}, offset, read, "", at)
+}
+
+func (p *logPositionFile) saveOffset(id logFileID, offset int64, read, head string, at time.Time) {
 	tail := []byte(read[max(0, len(read)-logWatcherOffsetMarkerBytes):])
-	p.save(logPosition{Ino: ino, Offset: offset, TailLen: len(tail), Tail: tailHash(tail), At: at})
+	p.save(logPosition{Dev: id.dev, Ino: id.ino, Head: head, Offset: offset, TailLen: len(tail), Tail: tailHash(tail), At: at})
 }
 
 // atFile reports whether the last saved position is this one.
-func (p *logPositionFile) atFile(ino uint64, offset int64) bool {
+func (p *logPositionFile) atFile(id logFileID, offset int64, marker []byte) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return !p.last.At.IsZero() && p.last.Cursor == "" && p.last.Ino == ino && p.last.Offset == offset
+	return !p.last.At.IsZero() && p.last.Cursor == "" && p.last.Dev == id.dev && p.last.Ino == id.ino && p.last.Offset == offset &&
+		p.last.TailLen <= len(marker) && p.last.Tail == tailHash(marker[len(marker)-p.last.TailLen:])
 }
 
 // saveLine records a mail or journal reader's line as read, up to time at.
@@ -265,26 +337,33 @@ func (p *logPositionFile) saveLine(line maillog.Line, at time.Time) {
 	case line.Resume.Cursor != "":
 		p.save(logPosition{Cursor: line.Resume.Cursor, At: at})
 	case line.Resume.Offset > 0:
-		p.saveFile(line.Resume.Ino, line.Resume.Offset, line.Message, at)
+		p.saveOffset(logFileID{dev: line.Resume.Dev, ino: line.Resume.Ino}, line.Resume.Offset, line.Message, line.Resume.Head, at)
 	}
 }
 
 func (p *logPositionFile) save(pos logPosition) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.failed {
+	if p.closed || time.Now().Before(p.retryAfter) {
 		return
 	}
 	pos.Source, pos.Boot = p.last.Source, p.boot
+	_, offset := pos.At.In(time.Local).Zone()
+	pos.LocalOffset = &offset
 	if err := p.write(pos); err != nil {
 		// A position that no longer moves would replay handled lines. With
 		// none, the next start reads the log from its end.
-		p.failed = true
+		p.retryAfter = time.Now().Add(logPositionLag)
+		p.synced = time.Time{}
 		if p.f != nil {
+			// Invalidate in place too, in case removal fails.
+			_ = p.f.Truncate(0)
 			_ = p.f.Close()
 			p.f = nil
 		}
-		_ = os.Remove(p.path)
+		if removeErr := unix.Unlinkat(int(p.dir.Fd()), p.base, 0); removeErr != nil && !errors.Is(removeErr, fs.ErrNotExist) {
+			csmlog.Warn("cannot invalidate stale log position", "log", pos.Source, "err", removeErr)
+		}
 		csmlog.Warn("cannot save the log position; lines written while CSM is down will be skipped", "log", pos.Source, "err", err)
 		return
 	}
@@ -300,10 +379,11 @@ func (p *logPositionFile) write(pos logPosition) error {
 	if len(record) >= logPositionBytes {
 		return errors.New("position does not fit its file")
 	}
-	record = append(record, bytes.Repeat([]byte(" "), logPositionBytes-len(record))...)
+	// End the checksummed record explicitly. A shorter update need not
+	// overwrite the unused space in the preallocated file.
+	record = append(record, '\n')
 	if p.f == nil {
-		// #nosec G304 -- a name built by logPositionName inside the private state directory.
-		if p.f, err = os.OpenFile(p.path, os.O_RDWR|os.O_CREATE, 0o600); err != nil {
+		if p.f, err = p.open(os.O_RDWR | os.O_CREATE); err != nil {
 			return err
 		}
 		if err = p.f.Truncate(logPositionBytes); err != nil {
@@ -315,16 +395,27 @@ func (p *logPositionFile) write(pos logPosition) error {
 	}
 	// The first one also replaces the previous run's, which may claim to be
 	// exact and would no longer be.
-	if !p.synced.IsZero() && (logReplaying() || pos.At.Sub(p.synced) <= logPositionLag/2) {
-		return nil
+	if !pos.Clean && !p.synced.IsZero() {
+		elapsed := pos.At.Sub(p.synced).Abs()
+		// A second of replay can cover days of log timestamps.
+		if logReplaying() {
+			elapsed = time.Since(p.syncTime)
+		}
+		if elapsed <= logPositionLag/2 {
+			return nil
+		}
 	}
-	p.synced = pos.At
-	return p.f.Sync()
+	if err = p.f.Sync(); err != nil {
+		return err
+	}
+	p.synced, p.syncTime = pos.At, time.Now()
+	return nil
 }
 
 func (p *logPositionFile) close() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.closed = true
 	if p.f == nil {
 		return
 	}
@@ -334,6 +425,4 @@ func (p *logPositionFile) close() {
 	}
 	_ = p.f.Close()
 	p.f = nil
-	// Nothing may move the position after it was declared exact.
-	p.failed = true
 }

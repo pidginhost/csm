@@ -35,7 +35,8 @@ func TestJournalBacklogReadsBackToTheSavedEntry(t *testing.T) {
 		{"nothing new", 9, 1 << 20, at(4), nil, true},
 		{"to the start of the journal", 9, 1 << 20, never, []string{"s=1;i=0", "s=1;i=1", "s=1;i=2", "s=1;i=3", "s=1;i=4"}, true},
 		{"newest by count", 2, 1 << 20, at(0), []string{"s=1;i=3", "s=1;i=4"}, false},
-		{"newest by size", 9, size + 1, at(0), []string{"s=1;i=3", "s=1;i=4"}, false},
+		{"newest by size", 9, size + 1, at(0), []string{"s=1;i=4"}, false},
+		{"exact fit", 9, 2 * size, at(0), []string{"s=1;i=3", "s=1;i=4"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			lines, complete, err := readJournalBack(newTailJournal(5), tc.n, tc.maxBytes, tc.stop)
@@ -70,7 +71,7 @@ func (j *cursorFake) SeekCursor(c string) error {
 
 func (j *cursorFake) TestCursor(c string) error {
 	if j.present[j.pos] != c {
-		return errors.New("another entry")
+		return sdjournal.ErrNoTestCursor
 	}
 	return nil
 }
@@ -123,5 +124,33 @@ func TestJournalContinuesAfterTheSavedEntry(t *testing.T) {
 				t.Fatalf("continues at %q, want %q", next, tc.next)
 			}
 		})
+	}
+}
+
+type cursorFault struct{ cursorFake }
+
+func (j *cursorFault) TestCursor(string) error { return errUnreadable }
+
+func TestJournalCursorTestErrorStopsResume(t *testing.T) {
+	j := &cursorFault{cursorFake{present: []string{"1", "2"}}}
+	if ok, err := seekAfter(j, "1"); ok || !errors.Is(err, errUnreadable) {
+		t.Fatalf("positioned %v, err %v", ok, err)
+	}
+}
+
+func TestJournalBacklogByteBound(t *testing.T) {
+	j := newTailJournal(3)
+	lines, complete, err := readJournalBack(j, 3, 1, func(*sdjournal.JournalEntry) bool { return false })
+	if err != nil || complete || len(lines) != 0 {
+		t.Fatalf("oversize tail delivered %d entries, complete %v, error %v", len(lines), complete, err)
+	}
+}
+
+func TestJournalUnreadableBoundary(t *testing.T) {
+	j := newTailJournal(5)
+	j.unreadable[2] = true
+	lines, complete, err := readJournalRange(j, 5, 1<<20, j.entries[2].Cursor, func(*sdjournal.JournalEntry) bool { return false })
+	if !errors.Is(err, errUnreadable) || complete || !slices.Equal(entryCursors(lines), []string{"s=1;i=3", "s=1;i=4"}) {
+		t.Errorf("crossed unreadable cursor: %v, complete %v, err %v", entryCursors(lines), complete, err)
 	}
 }

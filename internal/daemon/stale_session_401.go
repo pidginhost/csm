@@ -229,6 +229,9 @@ func pruneExplanations[K comparable](entries map[K]observedExplanation, now time
 // the stale-session correlation and the known-customer set before the
 // regular session handling, and webmail logins to the mailbox geo check.
 func (d *Daemon) cpanelSessionLogHandler(line string, cfg *config.Config) []alert.Finding {
+	if replayTooOldToAct(logNow()) {
+		return parseSessionLogLine(line, cfg)
+	}
 	ParseSessionLineForHijack(line, d.hijackDetector)
 	d.staleSession401.observeSessionLine(line, logNow())
 	if r, ip, ok := parseSessionNew(line); ok {

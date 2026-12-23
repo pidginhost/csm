@@ -212,14 +212,17 @@ func (w *LogWatcher) openPath(path string) (*os.File, error) {
 
 // savePosition records where the next read starts, unless it is recorded.
 func (w *LogWatcher) savePosition() {
-	if w.pos == nil || w.pos.atFile(w.fileID.ino, w.offset) {
+	if w.pos == nil || w.pos.atFile(w.fileID, w.offset, w.marker) {
 		return
 	}
 	at := time.Now()
 	if w.backlog != nil {
 		at = w.backlog.last
+		if w.offset == 0 && len(w.backlog.parts) == 0 {
+			at = w.backlog.started
+		}
 	}
-	w.pos.saveFile(w.fileID.ino, w.offset, string(w.marker), at)
+	w.pos.saveOffset(w.fileID, w.offset, string(w.marker), maillog.FileHead(w.file, w.offset), at)
 }
 
 // replayBacklog reads the lines written before this start. next waits for
@@ -234,7 +237,7 @@ func (w *LogWatcher) replayBacklog(next func(time.Time) bool) {
 		w.file, w.fileID, w.offset = part.f, part.id, part.offset
 		w.refreshOffsetMarker()
 		w.unframed = len(w.marker) > 0 && w.marker[len(w.marker)-1] != '\n'
-		if !w.readLines(w.file) || len(b.parts) == 0 {
+		if !w.readLines(io.LimitReader(w.file, part.size-part.offset)) || len(b.parts) == 0 {
 			break
 		}
 		_ = part.f.Close()
@@ -457,13 +460,13 @@ func (w *LogWatcher) readNewLines() {
 	}
 	// A loss-sensitive log cannot keep using an old inode until the periodic
 	// reopen: its replacement may already contain a forged-client record.
-	if w.onReset != nil && w.file != nil {
+	if (w.onReset != nil || w.pos != nil) && w.file != nil {
 		info, err := os.Stat(w.path)
-		if err != nil {
+		if err != nil && w.onReset != nil {
 			w.reset()
 			return
 		}
-		if !w.fileID.same(fileID(info)) {
+		if err == nil && !w.fileID.same(fileID(info)) {
 			w.reset()
 			w.reopen()
 		}
@@ -524,9 +527,14 @@ func (w *LogWatcher) readLines(source io.Reader) bool {
 	reader := bufio.NewReaderSize(source, 64*1024)
 	committedOffset := w.offset
 	markerUnknown := false
+	var head string
+	lineLimit := logWatcherMaxLineBytes
+	if w.deliver != nil {
+		lineLimit = maillog.MaxFileLineBytes
+	}
 	for {
 		lineStart := committedOffset
-		rawLine, truncated, readErr := readBoundedWatcherLine(reader, logWatcherMaxLineBytes)
+		rawLine, truncated, readErr := readBoundedWatcherLine(reader, lineLimit)
 		if len(rawLine) > 0 && readErr != nil {
 			w.reset()
 			break
@@ -535,12 +543,15 @@ func (w *LogWatcher) readLines(source io.Reader) bool {
 		if readErr == nil {
 			// This line ends here, so the next one starts a record.
 			w.unframed = false
-			if current, seekErr := w.file.Seek(0, io.SeekCurrent); seekErr == nil {
+			if !truncated {
+				committedOffset += int64(len(rawLine))
+			} else if current, seekErr := w.file.Seek(0, io.SeekCurrent); seekErr == nil {
 				committedOffset = current - int64(reader.Buffered())
 			}
-			if w.onReset != nil {
+			if w.onReset != nil || w.pos != nil {
 				if truncated {
 					markerUnknown = true
+					w.marker = nil
 				} else {
 					// Save bytes actually read, not bytes a concurrent truncate
 					// and append may put at the same position afterwards.
@@ -550,7 +561,7 @@ func (w *LogWatcher) readLines(source io.Reader) bool {
 		}
 		if truncated {
 			w.reset()
-			fmt.Fprintf(os.Stderr, "[%s] Warning: skipped oversized log line from %s at %d bytes\n", ts(), w.path, logWatcherMaxLineBytes)
+			fmt.Fprintf(os.Stderr, "[%s] Warning: skipped oversized log line from %s at %d bytes\n", ts(), w.path, lineLimit)
 		}
 		if len(rawLine) > 0 && !truncated {
 			if !framed && w.onReset != nil {
@@ -584,7 +595,12 @@ func (w *LogWatcher) readLines(source io.Reader) bool {
 				readTo = b.last
 				w.flushModSecNotices(now.Add(-logWatcherPollInterval))
 			}
-			w.pos.saveFile(w.fileID.ino, committedOffset, rawLine, later(readTo, now))
+			if w.pos != nil {
+				if head == "" || lineStart < logWatcherOffsetMarkerBytes {
+					head = maillog.FileHead(w.file, committedOffset)
+				}
+				w.pos.saveOffset(w.fileID, committedOffset, string(w.marker), head, later(readTo, now))
+			}
 			if w.backlog != nil && w.deliver != nil {
 				if !w.deliver(w.mailLine(rawLine, lineStart, dated, now)) {
 					stopped = true
@@ -593,7 +609,7 @@ func (w *LogWatcher) readLines(source io.Reader) bool {
 				continue
 			}
 			cfg := w.currentCfg()
-			if framed && w.producer == checks.ProducerModSecLog && w.holdModSecTwin(line, lineStart, now, cfg) {
+			if framed && dated && w.producer == checks.ProducerModSecLog && w.holdModSecTwin(line, lineStart, now, cfg) {
 				continue
 			}
 			var findings []alert.Finding
@@ -616,7 +632,7 @@ func (w *LogWatcher) readLines(source io.Reader) bool {
 
 	w.offset = committedOffset
 	switch {
-	case w.onReset == nil:
+	case stopped || (w.onReset == nil && w.pos == nil):
 		w.refreshOffsetMarker()
 	case markerUnknown:
 		// An oversized record has no complete saved bytes. Everything up to
@@ -642,7 +658,7 @@ func (w *LogWatcher) mailLine(raw string, start int64, dated bool, at time.Time)
 
 func (w *LogWatcher) emitLineFindings(findings []alert.Finding, line string, obs alert.Observation, now time.Time) {
 	for _, f := range findings {
-		if f.Timestamp.IsZero() {
+		if w.backlog != nil || f.Timestamp.IsZero() {
 			f.Timestamp = now
 		}
 		f.Observation = obs
@@ -702,7 +718,7 @@ func trimWatcherLineEnding(line string) string {
 }
 
 func (w *LogWatcher) reopen() {
-	if w.file != nil {
+	if w.file != nil && w.pos == nil {
 		_ = w.file.Close()
 		// Drop the closed handle so a failed open below doesn't leave a dead
 		// fd behind for the next readNewLines to Stat in a loop.
@@ -722,8 +738,18 @@ func (w *LogWatcher) reopen() {
 		return
 	}
 
-	w.file = f
 	id := fileID(info)
+	if w.file != nil {
+		// Pin the old descriptor until a replacement is open. Bytes
+		// appended between the last poll and rename still belong to it.
+		if !w.fileID.same(id) && w.offsetMarkerMatches(w.file) {
+			if old, statErr := w.file.Stat(); statErr == nil && old.Size() > w.offset {
+				w.readLines(io.LimitReader(w.file, old.Size()-w.offset))
+			}
+		}
+		_ = w.file.Close()
+	}
+	w.file = f
 	prevOffset, prevID := w.offset, w.fileID
 	switch {
 	case w.fileID.known && id.known && !w.fileID.same(id):
@@ -786,7 +812,7 @@ func parseSessionLogLine(line string, cfg *config.Config) []alert.Finding {
 	if r.Service == "cpaneld" && r.Event == "NEW" {
 		addr, isAddr := r.ClientAddr()
 		// Track IP→account for purge correlation (before any filtering)
-		if isAddr {
+		if isAddr && !replayTooOldToAct(logNow()) {
 			purgeTracker.recordLogin(addr.String(), r.Account)
 		}
 
@@ -824,7 +850,9 @@ func parseSessionLogLine(line string, cfg *config.Config) []alert.Finding {
 
 	// Password purge
 	if r.Event == "PURGE" && r.Reason() == "password_change" {
-		purgeTracker.recordPurge(r.Account)
+		if !replayTooOldToAct(logNow()) {
+			purgeTracker.recordPurge(r.Account)
+		}
 		findings = append(findings, alert.Finding{
 			Severity: alert.High,
 			Check:    "cpanel_password_purge_realtime",
@@ -1075,6 +1103,12 @@ func parseEximLogLine(line string, cfg *config.Config) []alert.Finding {
 				})
 			}
 		}
+	}
+
+	// These windows also drive later actions, so even one expired send
+	// must stay out of them.
+	if replayTooOldToAct(logNow()) {
+		return findings
 	}
 
 	// 9. Outbound rate limiting for authenticated users

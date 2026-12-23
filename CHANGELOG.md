@@ -15,6 +15,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Quarantine now removes confirmed malicious files more reliably, also while they are in use, and restores them with their latest permissions, owner and modification time.
 - Automatic file response now pauses less often because of a single account.
 - After a restart, CSM now reads the log lines written while it was down and reports what they show with the original time.
+- Old log entries no longer trigger automatic responses after a restart.
 
 ### Changed
 

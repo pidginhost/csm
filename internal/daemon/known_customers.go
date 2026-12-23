@@ -803,7 +803,7 @@ func revokesCustomerStanding(f alert.Finding) bool {
 // address or its range. Call before admission, even for repeat findings.
 func (d *Daemon) revokeCompromisedStanding(findings []alert.Finding) {
 	for _, f := range findings {
-		if !revokesCustomerStanding(f) {
+		if expiredLogFinding(f) || !revokesCustomerStanding(f) {
 			continue
 		}
 		account := f.Mailbox

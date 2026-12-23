@@ -145,6 +145,23 @@ func (d *Daemon) handleStalwartLine(line string, obs alert.Observation, cfg *con
 		return nil
 	}
 	s.stats.parsed.Add(1)
+	if logReplaying() && obs.ObservedAt.IsZero() {
+		return nil
+	}
+	trackers := d.mailTrackersAt(ev.Time)
+	if trackers != d {
+		session, ok := ev.Session()
+		if !ok {
+			return nil
+		}
+		switch ev.Name {
+		case "auth.failed", "auth.success":
+			return trackers.stalwartAuth(ev, session, obs, cfg)
+		case "security.authentication-ban", "security.abuse-ban", "security.scan-ban":
+			return trackers.stalwartBan(ev, session, cfg)
+		}
+		return nil
+	}
 	d.sweepStalwartVerdicts(logNow(), cfg)
 	switch ev.Name {
 	case "auth.failed", "auth.success":

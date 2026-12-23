@@ -132,6 +132,9 @@ type Finding struct {
 	// ScanFileIdentity is the file and content an account scan judged, without
 	// times. Quarantine outside the fix roots compares it.
 	ScanFileIdentity string `json:"-"`
+	// LogReplayAt dates a line read after restart. Queued responses must
+	// check its age again even after the readers have gone live.
+	LogReplayAt time.Time `json:"-"`
 	// AutoIPResponseEvaluated records that challenge routing and IP blocking
 	// already considered the finding in this process, so a later pass over
 	// the same finding neither acts again nor reaches admission twice.

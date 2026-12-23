@@ -25,6 +25,7 @@ type mailFileInput struct {
 	reader       *bufio.Reader
 	dev, ino     uint64
 	offset, size int64
+	boundary     fileBoundary
 	// unframed: offset is inside a line that began before this open.
 	unframed bool
 }

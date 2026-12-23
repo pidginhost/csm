@@ -52,7 +52,10 @@ func (r *JournalReader) Run(ctx context.Context) (<-chan Line, error) {
 		return nil, err
 	}
 	placed := false
-	if r.after != "" {
+	if r.after == JournalHead {
+		err = j.SeekHead()
+		placed = true
+	} else if r.after != "" {
 		placed, err = seekAfter(j, r.after)
 	}
 	if err == nil && !placed {
@@ -110,8 +113,10 @@ func seekAfter(j cursorJournal, cursor string) (bool, error) {
 	if moved == 0 {
 		return false, nil
 	}
-	if j.TestCursor(cursor) == nil {
+	if err := j.TestCursor(cursor); err == nil {
 		return true, nil
+	} else if !errors.Is(err, sdjournal.ErrNoTestCursor) {
+		return false, fmt.Errorf("test cursor: %w", err)
 	}
 	// The entry is gone and j stands on the one after it, not read yet.
 	moved, err = j.Previous()
@@ -232,24 +237,38 @@ func ReadJournalTail(units, identifiers []string, rules []SenderRule, n int) ([]
 }
 
 // ReadJournalAfter returns the entries written after the one cursor names,
-// which was recorded at at, oldest first. It walks back from the tail over at
+// oldest first. It walks back from the tail over at
 // most maxEntries entries and maxBytes of messages, so the newest are kept;
 // complete is false when that bound left older entries unread.
-func ReadJournalAfter(units, identifiers []string, rules []SenderRule, cursor string, at time.Time, maxEntries, maxBytes int) (lines []Line, complete bool, err error) {
+func ReadJournalAfter(units, identifiers []string, rules []SenderRule, cursor string, _ time.Time, maxEntries, maxBytes int) (lines []Line, complete bool, err error) {
 	j, err := openJournal(units, identifiers, rules)
 	if err != nil {
 		return nil, false, err
 	}
 	// A read-only handle: closing it cannot lose an entry already read.
 	defer func() { _ = j.Close() }()
+	// Bound the walk by the first unread cursor in this selection. The
+	// saved entry can be absent from the trusted sender filter, and wall
+	// time can run backwards or be equal for consecutive entries.
+	first := ""
+	if cursor != JournalHead {
+		placed, err := seekAfter(j, cursor)
+		if err != nil || !placed {
+			return nil, err == nil, err
+		}
+		moved, err := j.Next()
+		if err != nil || moved == 0 {
+			return nil, err == nil, err
+		}
+		first, err = j.GetCursor()
+		if err != nil {
+			return nil, false, err
+		}
+	}
 	if err := j.SeekTail(); err != nil {
 		return nil, false, fmt.Errorf("seek tail: %w", err)
 	}
-	return readJournalBack(j, maxEntries, maxBytes, func(e *sdjournal.JournalEntry) bool {
-		// Rotation may have removed the entry itself; anything recorded
-		// before it was read already.
-		return e.Cursor == cursor || e.RealtimeTimestamp <= math.MaxInt64 && time.UnixMicro(int64(e.RealtimeTimestamp)).Before(at)
-	})
+	return readJournalRange(j, maxEntries, maxBytes, first, func(e *sdjournal.JournalEntry) bool { return e.Cursor == cursor })
 }
 
 type tailEntries interface {
@@ -269,6 +288,10 @@ func readJournalTail(j tailEntries, n int) ([]Line, error) {
 // names and once the messages pass maxBytes. complete reports that it reached
 // that entry or the start of the journal.
 func readJournalBack(j tailEntries, n, maxBytes int, stop func(*sdjournal.JournalEntry) bool) (lines []Line, complete bool, readErr error) {
+	return readJournalRange(j, n, maxBytes, "", stop)
+}
+
+func readJournalRange(j tailEntries, n, maxBytes int, first string, stop func(*sdjournal.JournalEntry) bool) (lines []Line, complete bool, readErr error) {
 	for size := 0; n > 0 && size < maxBytes; n-- {
 		moved, err := j.Previous()
 		if err != nil {
@@ -284,6 +307,11 @@ func readJournalBack(j tailEntries, n, maxBytes int, stop func(*sdjournal.Journa
 			if readErr == nil {
 				readErr = fmt.Errorf("journal entry: %w", err)
 			}
+			// The unreadable entry might be the first unread cursor.
+			// Crossing it could count already handled entries again.
+			if first != "" {
+				break
+			}
 			continue
 		}
 		if stop(entry) {
@@ -291,8 +319,15 @@ func readJournalBack(j tailEntries, n, maxBytes int, stop func(*sdjournal.Journa
 			break
 		}
 		line := journalEntryLine(entry)
+		if len(line.Message) > maxBytes-size {
+			break
+		}
 		size += len(line.Message)
 		lines = append(lines, line)
+		if first != "" && entry.Cursor == first {
+			complete = true
+			break
+		}
 	}
 	slices.Reverse(lines)
 	return lines, complete, readErr

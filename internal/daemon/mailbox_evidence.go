@@ -151,6 +151,9 @@ func pruneMailboxEvidence(db *store.DB, now time.Time) error {
 // ledger reaches the compromise score it also suspends the mailbox and
 // returns the one incident finding.
 func observeMailboxSignal(cfg *config.Config, mailbox string, s mailboxSignal) (out []alert.Finding) {
+	if replayTooOldToAct(s.at) {
+		return nil
+	}
 	mailbox = store.MailboxEvidenceKey(mailbox)
 	if len(mailbox) > maxSprayMailboxBytes || !strings.Contains(mailbox, "@") {
 		return nil

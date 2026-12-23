@@ -263,11 +263,11 @@ cPanel-only log watchers are not registered on non-cPanel hosts, so you will not
 
 CSM saves how far it read each log and continues there after a restart, before it follows the logs again. A log it has not read before starts at its end.
 
-- Rotation: the rest of a rotated file is read when CSM can recognize the file, under a name such as `log.1` or `log-20060102`. A compressed file is not read and is reported.
-- Truncation without a copy: the log is read from its start, without the lines older than the saved position.
-- Limit: the newest 8 MiB per log file, and for a journal the newest 50000 entries within the same size. CSM logs a warning with the skipped bytes, or for a journal the skipped time span. `csm_log_backlog_skipped_bytes_total` counts the bytes. See [Metrics](metrics.md).
-- Time: findings carry the time the line was written, and failures are counted at that time. Evidence more than 2 hours old still alerts but never blocks an address, suspends a mailbox or holds mail. A line without a usable time never counts as recent. On cPanel, the scan for cloud relay abuse at every start keeps its own 24-hour window and covers these lines.
-- Repeats: a position is saved before its line is handled, so no line counts twice. A line being handled when CSM is killed is not read again. After a crash of the server itself, lines from about a minute after the saved position are skipped.
+- CSM follows a renamed log or a copy left by rotation, then reads the new file. It reports compressed logs and skips them. If truncation left no copy, CSM can only read the replacement. It skips records dated before the saved second.
+- CSM reads the newest 8 MiB per log across all its rotations. For a journal it reads at most 50000 entries within the same size. CSM warns when it skips data. `csm_log_backlog_skipped_bytes_total` counts skipped file bytes. See [Metrics](metrics.md).
+- CSM counts failures at the time the server recorded them. Entries at least two hours old can still produce alerts. They cannot trigger an automatic block, mailbox suspension or mail hold. CSM treats missing, ambiguous and future times as undated. An undated line cannot count as recent. On cPanel the separate startup scan for cloud relay abuse keeps its own 24-hour window.
+- CSM records each position before handling the line. It skips an interrupted line on restart. After a host crash it skips about a minute of uncertain records after the saved position.
+- CSM warns if it cannot save a position and retries while following the log. A missing, unsafe or damaged position starts the log at its end.
 - FTP journal entries written while CSM was down only alert.
 - Changing a log's source between file and journal starts the new source at its end. So does a log that was missing when CSM started.
 
