@@ -60,6 +60,9 @@ type Store struct {
 	now                  func() time.Time // save clock; nil means time.Now
 	throttleReservations map[string]struct{}
 	emailPending         map[string]*Entry
+	// baselinePrior holds the values a running baseline has hidden from the
+	// checks. It is nil outside of one.
+	baselinePrior map[string]*Entry
 
 	pendingHealthOnce sync.Once
 	pendingQueue      *pendingQueue
@@ -257,7 +260,7 @@ func (s *Store) save() error {
 	// A failed write counts too: a full disk is retried once per
 	// saveInterval, not on every alert batch.
 	s.lastSave = s.clock()
-	data, err := json.MarshalIndent(s.entries, "", "  ")
+	data, err := json.MarshalIndent(s.durableEntriesLocked(), "", "  ")
 	if err != nil {
 		return err
 	}
@@ -574,17 +577,15 @@ func (s *Store) MarkAlerted(findings []alert.Finding) {
 	s.dirty = true
 }
 
+// SetBaseline accepts the findings of a baseline scan and drops all other
+// alert state. Call BeginBaseline before that scan.
 func (s *Store) SetBaseline(findings []alert.Finding) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.dirty = true
-	var baselineAt *Entry
-	if entry, ok := s.entries[baselineAtMetaKey]; ok {
-		entryCopy := *entry
-		baselineAt = &entryCopy
-	}
 	previous := s.entries
-	s.entries = make(map[string]*Entry)
+	s.entries = s.baselineInternalLocked()
+	s.baselinePrior = nil
 	now := time.Now()
 
 	for _, f := range findings {
@@ -609,9 +610,6 @@ func (s *Store) SetBaseline(findings []alert.Finding) {
 			IsBaseline:    true,
 			ContentSHA256: content,
 		}
-	}
-	if baselineAt != nil {
-		s.entries[baselineAtMetaKey] = baselineAt
 	}
 
 	if err := s.save(); err != nil {

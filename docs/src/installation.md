@@ -211,6 +211,8 @@ Start `csm.service` before running `csm baseline`. The daemon must be running be
 
 If the store contains history, the command stops and tells you to rerun it with `--confirm`. Use `csm baseline --confirm` only if you intend to replace the baseline.
 
+The baseline accepts the server as it is, so review the open findings before you run it. Later changes are reported as usual. See [Baseline](cli.md#baseline).
+
 ### What it does
 
 - It scans all cPanel accounts for malware, permissions, and configuration issues.

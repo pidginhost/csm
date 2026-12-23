@@ -11,7 +11,10 @@ import (
 	"github.com/pidginhost/csm/internal/store"
 )
 
-// handleBaseline clears existing state and captures the current host as
+// baselineScan runs the baseline sweep; a seam for tests.
+var baselineScan = checks.RunAllDryRun
+
+// handleBaseline clears the alert state and captures the current host as
 // the new known-good reference. Mirrors the old `csm baseline` flow but
 // runs inside the daemon so no external lock coordination is needed.
 //
@@ -49,7 +52,9 @@ func (c *ControlListener) handleBaseline(argsRaw json.RawMessage) (any, error) {
 	defer func() { checks.ForceAll = prevForceAll }()
 
 	cfg := c.d.currentCfg()
-	findings, _ := checks.RunAllDryRun(cfg, c.d.store)
+	c.d.store.BeginBaseline()
+	defer c.d.store.AbandonBaseline()
+	findings, _ := baselineScan(cfg, c.d.store)
 	c.d.store.SetBaseline(findings)
 
 	binaryHash, err := integrity.HashFile(c.d.binaryPath)

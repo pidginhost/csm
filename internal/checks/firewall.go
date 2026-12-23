@@ -161,10 +161,12 @@ func CheckFirewall(ctx context.Context, cfg *config.Config, store *state.Store) 
 	}
 	if exists && prev != hash {
 		findings = append(findings, alert.Finding{
-			Severity:  alert.High,
-			Check:     "firewall",
-			Message:   "nftables ruleset modified outside of CSM",
-			Timestamp: time.Now(),
+			Severity: alert.High,
+			Check:    "firewall",
+			Message:  "nftables ruleset modified outside of CSM",
+			// A dismissal or baseline accepts these rules, not the next edit.
+			ContentSHA256: hash,
+			Timestamp:     time.Now(),
 		})
 	}
 	// Retain the trusted baseline while a mismatch persists so acknowledging

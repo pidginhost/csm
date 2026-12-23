@@ -1056,6 +1056,10 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 				// timeouts and interrupted scans can retry without allowing
 				// concurrent scans to start the same expensive check in the
 				// meantime.
+				if ForceAll {
+					// A baseline accepts only what its scan reports.
+					min = 0
+				}
 				if !store.ReserveThrottle(c.name, min) {
 					return
 				}
