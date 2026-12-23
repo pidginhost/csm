@@ -1,9 +1,42 @@
 package phpshield
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 )
+
+func FuzzINIBlocks(f *testing.F) {
+	f.Add("")
+	f.Add("[PHP] auto_prepend_file=none\x00a=1\r\nmemory_limit=128M")
+	f.Add("a=\"\\\\\" \rauto_prepend_file=none\r; \"\nother=1\n")
+	f.Add("a=\"\\\\\" \"\rauto_prepend_file=none\r; \"\nother=1\n")
+	f.Fuzz(func(t *testing.T, input string) {
+		data := []byte(input)
+		ends := make([]byte, len(data)+1)
+		for _, old := range []bool{false, true} {
+			pos := 0
+			for raw := range INIStatements(data, old) {
+				pos += len(raw)
+				if pos == len(data) || data[pos-1] == '\r' || data[pos-1] == '\n' {
+					ends[pos]++
+				}
+			}
+		}
+		start := 0
+		for block := range INIBlocks(data) {
+			end := start + len(block)
+			if len(block) == 0 || ends[end] != 2 || !bytes.Equal(block, data[start:end]) ||
+				bytes.IndexByte(ends[start+1:end], 2) >= 0 {
+				t.Fatalf("invalid block at %d..%d", start, end)
+			}
+			start = end
+		}
+		if start != len(data) {
+			t.Fatalf("split stopped at %d of %d bytes", start, len(data))
+		}
+	})
+}
 
 func FuzzShieldFPMUnit(f *testing.F) {
 	f.Add("0::/system.slice/ea-php84-php-fpm.service\n")

@@ -1,12 +1,15 @@
 package checks
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/phpshield"
 )
 
@@ -188,5 +191,49 @@ func TestShieldSyncRequiresLiteralINIPath(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestShieldExhaustedPassesPreserveIndependentSettings(t *testing.T) {
+	const prefix = "memory_limit=128M\n" + shieldOffMarkerINI + "auto_prepend_file=none\n"
+	const suffix = "display_errors=0\n"
+	const path = ".user.ini"
+	body := []byte(prefix + "a=\"\\\\\" \"\r''\r" + strings.Repeat("\x00\rauto_prepend_file=/ea=\"\\\\\" \r[a]", 12) + "\n" + suffix)
+	p := newShieldParser(path)
+	got, clean := p.switchOff(body, p.overrides(body), false)
+	if !clean || len(p.overrides(got)) != 0 || !bytes.HasPrefix(got, []byte(prefix)) || !bytes.HasSuffix(got, []byte(suffix)) {
+		t.Fatalf("cleanup changed unrelated settings or left a live prepend: %q", got)
+	}
+}
+
+func TestShieldSyncChecksWhatRestoreWouldLoad(t *testing.T) {
+	cfg, ini, list, f := shieldResponseFixture(t, "")
+	if _, fixed := AutoNeutralizeShieldOverrides(cfg, []alert.Finding{f}); len(fixed) != 1 {
+		t.Fatal("initial response failed")
+	}
+	marked, err := os.ReadFile(ini)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, later := range []string{"auto_prepend_file=none\n", "auto_prepend_file=" + phpshield.ScriptPath + "\n"} {
+		body := string(marked) + shieldBlockedMarkerINI + "error_log=\"\n" + later + "; \"\n"
+		if err := os.WriteFile(ini, []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := SyncPreludeList(cfg.StatePath); err != nil {
+			t.Fatal(err)
+		}
+		if got := phpshield.ReadPreludeList(list, os.Geteuid()); len(got) != 0 {
+			t.Errorf("a blocked line hid %q and enabled %+v", later, got)
+		}
+	}
+}
+
+func TestShieldDisagreementIsNotAChainablePlugin(t *testing.T) {
+	site, plugin := shieldOverrideSite(t)
+	ini := filepath.Join(site, ".user.ini")
+	body := []byte("a=\"\\\\\" \rauto_prepend_file=" + plugin + "\r; \"\n")
+	if got := ShieldOverrideFindings(ini, body); len(got) != 1 || got[0].Severity != alert.High {
+		t.Fatalf("reported an unconfirmed plugin as chainable: %+v", got)
 	}
 }

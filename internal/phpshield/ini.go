@@ -153,6 +153,30 @@ func INILines(data []byte) iter.Seq[[]byte] {
 	}
 }
 
+// INIBlocks splits at physical line breaks that end a statement in both
+// PHP readings. A whole block can be commented out without changing how
+// either version parses the next one.
+func INIBlocks(data []byte) iter.Seq[[]byte] {
+	return func(yield func([]byte) bool) {
+		current, old := iniScanner{data: data}, iniScanner{data: data, old: true}
+		for start, i, j := 0, 0, 0; i < len(data); {
+			i = current.statement(i)
+			if i != len(data) && !current.lineBreak(i-1) {
+				continue
+			}
+			for j < i {
+				j = old.statement(j)
+			}
+			if i == j {
+				if !yield(data[start:i]) {
+					return
+				}
+				start = i
+			}
+		}
+	}
+}
+
 func prependReadings(data []byte) [2][]INISetting {
 	return [2][]INISetting{
 		iniScanner{data: data}.prependSettings(),

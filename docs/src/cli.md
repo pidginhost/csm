@@ -253,7 +253,9 @@ With PHP Shield enabled, doctor warns about each place PHP runs without it: an i
 
 Only the exact name `auto_prepend_file` counts toward coverage. CSM checks how PHP 7 and PHP 8 read quoted values. If either reading disables the Shield, doctor warns. CSM ignores directives and restore markers that both versions read as quoted text.
 
-CSM counts CR, LF and CRLF as line endings. Settings on the same line share its line number. If commenting out a setting would also disable a plugin CSM cannot load, CSM leaves the setting in place, unless PHP versions read the file differently.
+CSM counts CR, LF and CRLF as line endings. Settings on the same line share its line number. If commenting out a setting would also disable a plugin CSM cannot load, CSM normally leaves the setting in place.
+
+If PHP versions disagree about a prepend override in `.user.ini`, CSM reports a High finding. With automatic cleaning enabled, CSM switches off all overrides in that file, including recognised plugins. It blocks inseparable lines together and leaves independent settings alone. The Shield loads a plugin it switched off only if restoring the site settings would still select that plugin.
 
 Use a literal plugin filename in `.user.ini`. CSM cannot register a plugin from an expression or a variable. Single quotes keep characters such as `&` and `$` literal.
 

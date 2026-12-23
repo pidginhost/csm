@@ -19,6 +19,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - PHP Shield now reads site PHP settings files the way PHP does and reports the correct line.
 - PHP Shield keeps loading recognised plugins when settings share a line, and doctor warns when PHP versions disagree about protection.
 - PHP Shield no longer loads a different plugin when a site uses an expression for its filename.
+- PHP Shield preserves unrelated settings during cleanup and no longer loads a plugin that a later site setting overrides.
 
 ### Changed
 

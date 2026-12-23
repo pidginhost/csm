@@ -385,12 +385,15 @@ func (p shieldParser) prelude(content []byte, marker string) []phpshield.Prelude
 	if last == nil || last.indirect || last.scoped || last.marker != marker {
 		return nil
 	}
-	if marker == "" {
-		// Comments must not change the effective setting or close a scope.
-		live := lastConfirmedSetting(p.settings(content))
-		if live == nil || live.indirect || live.scoped || live.Target != last.Target {
-			return nil
-		}
+	// A blocked line can open a quote or close a scope in originalSettings.
+	// Check the version PHP actually reads, with only restorable markers
+	// removed for a plugin CSM switched off.
+	if marker != "" {
+		content, _ = restoredShieldContent(p.path, content)
+	}
+	live := lastConfirmedSetting(p.settings(content))
+	if live == nil || live.indirect || live.scoped || live.Target != last.Target {
+		return nil
 	}
 	if entry, ok := identifyShieldPrelude(p.path, last.Target); ok && entry.Valid() {
 		return []phpshield.PreludeEntry{entry}
@@ -409,7 +412,7 @@ func ShieldOverrideFindings(path string, content []byte) []alert.Finding {
 	severity := alert.Warning
 	lines := make([]string, 0, len(overrides))
 	for _, o := range overrides {
-		if !overrideChainable(path, o) {
+		if !confirmedShieldPlugin(path, o) {
 			severity = alert.High
 		}
 		lines = append(lines, fmt.Sprintf("line %d: %s", o.Line, o.Text))
@@ -424,8 +427,16 @@ func ShieldOverrideFindings(path string, content []byte) []alert.Finding {
 	}}
 }
 
-// overrideChainable reports whether the Shield can load the override's
-// target after itself in place of the setting.
+func confirmedShieldPlugin(path string, o ShieldOverride) bool {
+	// A plugin visible in just one PHP reading cannot stand in for the
+	// directory's prepend. It is still a known file for restoration.
+	if o.unverified && filepath.Base(path) == ".user.ini" {
+		return false
+	}
+	return overrideChainable(path, o)
+}
+
+// overrideChainable reports whether the target itself is a known plugin.
 func overrideChainable(path string, o ShieldOverride) bool {
 	if o.indirect {
 		return false
@@ -446,10 +457,7 @@ func shieldOverridesToSwitchOff(path string, overrides []ShieldOverride, keepCha
 	keepFrom := len(overrides)
 	for i := len(overrides) - 1; i >= 0; i-- {
 		o := overrides[i]
-		// A plugin that only one PHP version loads protects nothing: a site
-		// can arrange that, and the other version loads something else.
-		keepPlugin := keepChainable && (!o.unverified || filepath.Base(path) != ".user.ini")
-		if o.shared || keepPlugin && overrideChainable(path, o) {
+		if o.shared || keepChainable && confirmedShieldPlugin(path, o) {
 			keepFrom = i
 			continue
 		}
@@ -509,21 +517,14 @@ func neutralizeShieldOverrides(path string, expected os.FileInfo, keepChainable 
 // RestoreShieldOverrides puts back every setting CSM switched off in path,
 // leaving every other byte as the customer last wrote it.
 func RestoreShieldOverrides(path string) (int, error) {
-	marker := []byte(shieldOffMarker(path))
 	var count int
 	rw, result := SiteTarget{}.rewriteAccountConfigFile(path, nil, func(_ string, original []byte) ([]byte, string, error) {
-		lines := slices.Collect(shieldMarkerLines(path, original))
-		count = 0
-		for i, line := range lines {
-			if bytes.HasPrefix(line, marker) {
-				lines[i] = line[len(marker):]
-				count++
-			}
-		}
+		var restored []byte
+		restored, count = restoredShieldContent(path, original)
 		if count == 0 {
 			return nil, "", errConfigUnchanged
 		}
-		return bytes.Join(lines, nil), fmt.Sprintf("PHP Shield off: %d prepend setting line(s) restored", count), nil
+		return restored, fmt.Sprintf("PHP Shield off: %d prepend setting line(s) restored", count), nil
 	})
 	if !result.Success {
 		if rw.openErr != nil {
@@ -535,6 +536,21 @@ func RestoreShieldOverrides(path string) (int, error) {
 		return 0, nil
 	}
 	return count, nil
+}
+
+func restoredShieldContent(path string, original []byte) ([]byte, int) {
+	marker := []byte(shieldOffMarker(path))
+	var out bytes.Buffer
+	out.Grow(len(original))
+	count := 0
+	for line := range shieldMarkerLines(path, original) {
+		if bytes.HasPrefix(line, marker) {
+			line = line[len(marker):]
+			count++
+		}
+		out.Write(line)
+	}
+	return out.Bytes(), count
 }
 
 // Only a comment can be a marker. A setting visible to just one PHP
@@ -611,16 +627,31 @@ func (p shieldParser) switchOff(content []byte, overrides []ShieldOverride, keep
 	if filepath.Base(p.path) != ".user.ini" {
 		return content, false
 	}
-	// Only a file built for it gets here, and more passes would let it pick
-	// their number. With every line a comment, no reading has anything left.
+	return blockAmbiguousINI(content, overrides), true
+}
+
+// Bound the work even when each pass reveals one more setting. Block only
+// the unresolved statements, leaving independent settings and markers intact.
+func blockAmbiguousINI(content []byte, overrides []ShieldOverride) []byte {
 	var out bytes.Buffer
-	for line := range phpshield.INILines(content) {
-		if len(bytes.Trim(line, " \t\r\n")) > 0 {
-			out.WriteString(shieldBlockedMarkerINI)
+	end := 0
+	for block := range phpshield.INIBlocks(content) {
+		end += len(block)
+		if len(overrides) == 0 || overrides[0].start >= end {
+			out.Write(block)
+			continue
 		}
-		out.Write(line)
+		for line := range phpshield.INILines(block) {
+			if len(bytes.Trim(line, " \t\r\n")) > 0 {
+				out.WriteString(shieldBlockedMarkerINI)
+			}
+			out.Write(line)
+		}
+		for len(overrides) > 0 && overrides[0].start < end {
+			overrides = overrides[1:]
+		}
 	}
-	return out.Bytes(), true
+	return out.Bytes()
 }
 
 // markShieldOverrides prefixes every physical line of each override with
