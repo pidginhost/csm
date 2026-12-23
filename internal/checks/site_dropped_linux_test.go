@@ -758,6 +758,15 @@ func TestSiteDroppedParallelRunAddsSite(t *testing.T) {
 	h.want(t, "both known", "site:@/srv/a", "site:@/srv/new")
 }
 
+// scanDismissing dismisses shown after the check ran and before its rows are
+// stored.
+func (h *droppedHost) scanDismissing(t *testing.T, shown []alert.Finding) {
+	t.Helper()
+	findings, purge := runParallelWithContext(context.Background(), h.cfg, h.st, []namedCheck{{"site_dropped", CheckSiteDropped}}, "test", true)
+	h.dismiss(t, shown...)
+	StoreLatestScanFindingsWithCoverage(h.st, purge, findings, nil)
+}
+
 // The operator can dismiss the listed row while a scan that already counted
 // one more site has not stored its rows yet.
 func TestSiteDroppedDismissalDuringScan(t *testing.T) {
@@ -768,9 +777,7 @@ func TestSiteDroppedDismissalDuringScan(t *testing.T) {
 	h.nginx(t, "", alice[11], "srv/keep")
 	shown := h.want(t, "eleven", "owner:alice")
 	h.nginx(t, "", "srv/keep")
-	findings, purge := runParallelWithContext(context.Background(), h.cfg, h.st, []namedCheck{{"site_dropped", CheckSiteDropped}}, "test", true)
-	h.dismiss(t, shown...)
-	StoreLatestScanFindingsWithCoverage(h.st, purge, findings, nil)
+	h.scanDismissing(t, shown)
 	// The error is a repeated warning, never a lost one.
 	rows := h.want(t, "the twelfth was never judged", "owner:alice")
 	mustContain(t, rows[0].Message, ": 12")
@@ -905,7 +912,7 @@ func TestSiteDroppedMoveBeatsRefusedHome(t *testing.T) {
 	h.want(t, "record")
 	relink("r2")
 	withAccountRoots(t, h.p("srv"))
-	if newSiteRefusals(ResolveSiteRoots(context.Background(), h.cfg).Issues).find(h.p("home/alice/public_html")) == nil {
+	if refusedPaths(ResolveSiteRoots(context.Background(), h.cfg).Issues)[h.p("home/alice/public_html")] == nil {
 		t.Fatal("the home is not refused")
 	}
 	h.want(t, "moved")
@@ -986,4 +993,120 @@ func TestSiteDroppedLogsFailedSave(t *testing.T) {
 	if len(logged) != 1 || !strings.Contains(logged[0], "was not saved") {
 		t.Errorf("logged %q", logged)
 	}
+}
+
+// The same number of sites is not the same sites.
+func TestSiteDroppedDismissalComparesSites(t *testing.T) {
+	h := newDroppedHost(t)
+	alice := h.many(uidAlice, "srv/alice", 12)
+	h.serve(t, append(alice, "srv/keep")...)
+	h.want(t, "record")
+	h.nginx(t, "", alice[11], "srv/keep")
+	shown := h.want(t, "eleven", "owner:alice")
+	h.nginx(t, "", alice[0], "srv/keep")
+	h.scanDismissing(t, shown)
+	rows := h.want(t, "one came back, another went", "owner:alice")
+	mustContain(t, rows[0].Message, ": 11")
+	if rows[0].ContentSHA256 == shown[0].ContentSHA256 {
+		t.Error("two sets of sites share a digest")
+	}
+}
+
+// A dismissed row stays tied to the sites it listed while another row keeps
+// the site stored.
+func TestSiteDroppedDismissedRowKeepsDigest(t *testing.T) {
+	h := newDroppedHost(t)
+	h.serve(t, "srv/both", "srv/n")
+	h.apache(t, "srv/both")
+	h.want(t, "record")
+	h.set(func(i *platform.Info) {
+		i.ApacheState, i.NginxState = platform.ServiceInactive, platform.ServiceInactive
+	})
+	for _, f := range h.want(t, "both down", "server:apache", "server:nginx") {
+		if f.DedupKey != "server:nginx" {
+			continue
+		}
+		h.dismiss(t, f)
+		h.want(t, "nginx dismissed", "server:apache")
+		mustContain(t, h.saved(t), `"server:nginx":"`+f.ContentSHA256+`"`)
+	}
+}
+
+// One server refuses the site, the other one that served it is stopped.
+func TestSiteDroppedRefusalComesBeforeServerDown(t *testing.T) {
+	h := newDroppedHost(t)
+	h.serve(t, "srv/both", "srv/n")
+	h.apache(t, "srv/both")
+	h.want(t, "record")
+	h.fail[h.p("srv/both")] = os.ErrPermission
+	h.set(func(i *platform.Info) { i.NginxState = platform.ServiceInactive })
+	for _, f := range h.want(t, "refused and down", "site:@/srv/both", "server:nginx") {
+		if f.DedupKey == "server:nginx" {
+			mustContain(t, f.Message, ": 1")
+		} else {
+			mustContain(t, f.Details, "still names this site")
+		}
+	}
+}
+
+// A refused home costs the folders UserDir names, not every site below it.
+func TestSiteDroppedWideHomeClaimsOnlyItsFolders(t *testing.T) {
+	h, accounts, _ := userDirHost(t, "alice")
+	*accounts = append(*accounts, platform.SiteAccount{UID: 1999, Name: "deploy", Home: h.p("srv")})
+	sites := []string{"srv/a", "srv/b", "srv/c"}
+	for i, site := range sites {
+		h.own(uint32(5000+i), site)
+	}
+	h.serve(t, sites...)
+	h.set(func(i *platform.Info) { i.NginxState = platform.ServiceActive })
+	h.want(t, "record")
+	h.nginx(t, "", "srv/b", "srv/c")
+	f := h.want(t, "one removed", "site:@/srv/a")[0]
+	mustContain(t, f.Details, "found no declaration for this site")
+	h.nginx(t, "", sites...)
+	h.want(t, "found again")
+	h.set(func(i *platform.Info) { i.NginxState = platform.ServiceInactive })
+	mustContain(t, h.want(t, "nginx stopped", "server:nginx")[0].Message, ": 3")
+}
+
+// Every folder of a refused home is named, and the home stays one problem.
+func TestSiteDroppedRefusedHomeWithTwoFolders(t *testing.T) {
+	h, accounts, _ := userDirHost(t, "alice", "bob")
+	h.conf(t, "etc/apache2/apache2.conf", "DocumentRoot @/srv/main\nUserDir www public_html\n")
+	h.dir(t, "home/bob/www")
+	h.own((*accounts)[1].UID, "home/bob/www")
+	h.want(t, "bob uses the other folder", "site:@/home/bob/public_html")
+	for i := range *accounts {
+		(*accounts)[i].UID++
+	}
+	rows := h.want(t, "both homes refused", "site:@/home/alice/public_html", "site:@/home/bob/public_html", "site:@/home/bob/www")
+	for _, f := range rows {
+		mustContain(t, f.Details, "still names this site", filepath.Dir(f.FilePath)+": home not owned by the account")
+	}
+	if n := len(ResolveSiteRoots(context.Background(), h.cfg).Issues); n != 2 {
+		t.Errorf("%d problems for two homes", n)
+	}
+}
+
+func TestSiteDroppedUserDirFolders(t *testing.T) {
+	dirs := []apacheSetting{{args: []string{"www", "../bob/www", "/srv/*/www", "${DIR}"}}, {args: []string{"sites/main/"}}}
+	want := []string{"/home/alice/www", "/home/alice/sites/main"}
+	if got := userDirFolders("/home/alice", dirs); !slices.Equal(got, want) {
+		t.Errorf("folders %q, want %q", got, want)
+	}
+}
+
+// Each owner can break the own home, so many of them are still many causes.
+func TestSiteDroppedRefusedHomesStayApart(t *testing.T) {
+	var names, rows []string
+	for i := range siteDroppedCollapseCap + 1 {
+		name := fmt.Sprintf("user%02d", i)
+		names = append(names, name)
+		rows = append(rows, "site:@/home/"+name+"/public_html")
+	}
+	h, accounts, _ := userDirHost(t, names...)
+	for i := range *accounts {
+		(*accounts)[i].UID++
+	}
+	h.want(t, "all refused", rows...)
 }

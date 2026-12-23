@@ -2155,7 +2155,7 @@ CSM skips a key if the stored content digest differs from the one in the request
 | A bulk request | The rest are dismissed. `refused` returns the refused keys, and `count` counts only the applied dismissals. |
 | Every key refused | No `undo_token`. |
 
-A key missing from `contents` is dismissed as before and covers the listed content.
+A key missing from `contents` is dismissed as before and covers the listed content. For a `site_dropped` warning about several sites, a dismissal without `contents` covers whatever the row stands for when the scan stores it.
 
 Undo skips findings changed by a later dismissal, a successful re-check or a baseline reset. Its `count` reports only the dismissals it actually reversed. Newer scan copies remain in the current findings list.
 

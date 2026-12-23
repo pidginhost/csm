@@ -121,9 +121,10 @@ type SiteSource struct {
 	// mapped and home let a file action follow a web server declaration
 	// again. They are unset for account_roots. An issue about one
 	// declared path carries mapped too. One about a whole UserDir home carries
-	// the home there and has no Path.
-	mapped string
-	home   *apacheUserHome
+	// the home there, and in folders the paths UserDir would declare below it.
+	mapped  string
+	folders []string
+	home    *apacheUserHome
 	// chooser is whose link led to the root, as siteBoundary.uid.
 	chooser uint32
 }
@@ -374,6 +375,7 @@ func (s SiteRoots) ForAccount(account string) []SiteRoot {
 func cloneSiteSource(src SiteSource) SiteSource {
 	src.Links = slices.Clone(src.Links)
 	src.TenantLinks = slices.Clone(src.TenantLinks)
+	src.folders = slices.Clone(src.folders)
 	return src
 }
 

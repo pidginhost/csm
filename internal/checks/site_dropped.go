@@ -148,7 +148,7 @@ func compareSites(known []knownSite, current map[string]knownSite, snap SiteRoot
 		}
 	}
 	problems := snap.Problems()
-	refusals := newSiteRefusals(problems)
+	refused := refusedPaths(problems)
 
 	for _, site := range known {
 		if _, ok := current[site.Path]; ok {
@@ -160,7 +160,7 @@ func compareSites(known []knownSite, current map[string]knownSite, snap SiteRoot
 			if resolved[path] {
 				moved = true
 			} else if refusal == nil {
-				refusal = refusals.find(path)
+				refusal = refused[path]
 			}
 		}
 		if moved && refusal == nil && !roots[site.Path] {
@@ -225,38 +225,21 @@ func compareSites(known []knownSite, current map[string]knownSite, snap SiteRoot
 	return dropped, present
 }
 
-// siteRefusals holds the issues that cost one declared path, and those that
-// cost every path below a UserDir home.
-type siteRefusals struct{ paths, homes map[string]SiteIssue }
-
-func newSiteRefusals(problems []SiteIssue) siteRefusals {
-	r := siteRefusals{make(map[string]SiteIssue), make(map[string]SiteIssue)}
-	for _, issue := range problems {
-		if issue.Source.mapped == "" {
-			continue
+// refusedPaths maps each declared path CSM could not use to its first issue.
+func refusedPaths(problems []SiteIssue) map[string]*SiteIssue {
+	refused := make(map[string]*SiteIssue)
+	for i, issue := range problems {
+		paths := issue.Source.folders
+		if paths == nil && issue.Source.mapped != "" {
+			paths = []string{issue.Source.mapped}
 		}
-		into := r.paths
-		if issue.Source.Kind == "UserDir" && issue.Source.Path == "" {
-			into = r.homes
-		}
-		path := EscapeSiteText(issue.Source.mapped)
-		if _, seen := into[path]; !seen {
-			into[path] = issue
+		for _, path := range paths {
+			if path = EscapeSiteText(path); refused[path] == nil {
+				refused[path] = &problems[i]
+			}
 		}
 	}
-	return r
-}
-
-func (r siteRefusals) find(path string) *SiteIssue {
-	if issue, ok := r.paths[path]; ok {
-		return &issue
-	}
-	for dir := filepath.Dir(path); dir != path; path, dir = dir, filepath.Dir(dir) {
-		if issue, ok := r.homes[dir]; ok {
-			return &issue
-		}
-	}
-	return nil
+	return refused
 }
 
 func siteWithin(path string, roots map[string]bool) bool {

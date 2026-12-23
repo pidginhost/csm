@@ -637,6 +637,7 @@ func (x *apacheSiteRootExtractor) userDir(scopes []apacheUserDir, id int) {
 			x.resolver.refuse(home.path)
 			src := at
 			src.mapped = filepath.Clean(home.path)
+			src.folders = userDirFolders(src.mapped, dirs)
 			x.issue(src, home.path, home.reason, home.remedy)
 		} else if home.path != "" {
 			for _, d := range dirs {
@@ -680,6 +681,18 @@ func userDirHome(a platform.SiteAccount, bases []string) apacheUserHome {
 		return apacheUserHome{path: home, reason: "home not owned by the account", remedy: remedyApacheHomeOwner}
 	}
 	return apacheUserHome{path: home, account: a, info: info}
+}
+
+// userDirFolders lists every folder dirs can name below home.
+func userDirFolders(home string, dirs []apacheSetting) (folders []string) {
+	for _, d := range dirs {
+		for _, alt := range d.args {
+			if !apacheArgumentHasVariable(alt) && userDirAlternativeReason(alt) == "" {
+				folders = append(folders, filepath.Join(home, alt))
+			}
+		}
+	}
+	return folders
 }
 
 type apacheFolderStatus uint8
