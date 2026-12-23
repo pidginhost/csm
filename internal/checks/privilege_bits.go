@@ -89,10 +89,14 @@ func checkedPackage(info platform.Info, pkg string) bool {
 
 // debianPrivilegedReleases are the releases debianPrivilegedPrograms was
 // compared with. dpkg records no modes, so on any other release an unlisted
-// bit can be one the package ships.
+// bit can be one the package ships. Run scripts/debian-privilege-bits.sh before
+// adding a release.
 var debianPrivilegedReleases = map[platform.OSFamily][]string{
 	platform.OSDebian: {"11", "12", "13"},
-	platform.OSUbuntu: {"20.04", "22.04", "24.04", "26.04"},
+	platform.OSUbuntu: {
+		"20.04", "20.10", "21.04", "21.10", "22.04", "22.10", "23.04", "23.10",
+		"24.04", "24.10", "25.04", "25.10", "26.04", "26.10",
+	},
 }
 
 func privilegeBitsTools(info platform.Info) (packageTools, error) {

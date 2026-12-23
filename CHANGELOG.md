@@ -12,7 +12,10 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 ### Security
 
 - With automatic permission fixes on and dry run off, CSM removes unexpected setuid and setgid bits from packaged files unless you suppress the finding.
-- Automatic permission fixes continue through large package scans and keep newer findings visible when scans overlap.
+
+### Fixed
+
+- CSM no longer reports the `wall` command on Debian and Ubuntu as having an unexpected setgid bit when the package ships it that way.
 
 ## [4.22.0] - 2026-12-23
 

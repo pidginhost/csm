@@ -151,7 +151,7 @@ func TestRemoveAddedPrivilegeBitsChangesNothing(t *testing.T) {
 			}
 		}, "hard link"},
 		{"unverified debian release", platform.Info{OS: platform.OSDebian, OSVersion: "10"}, owned, "release"},
-		{"unverified ubuntu release", platform.Info{OS: platform.OSUbuntu, OSVersion: "25.10"}, owned, "release"},
+		{"unverified ubuntu release", platform.Info{OS: platform.OSUbuntu, OSVersion: "27.04"}, owned, "release"},
 		{"debian without a version", platform.Info{OS: platform.OSDebian}, owned, "release"},
 		{"unknown system", platform.Info{}, owned, "package system"},
 		{"swapped before the change", almaHost, func(t *testing.T, path string) {
@@ -505,6 +505,19 @@ func TestPrivilegeBitsRejectsStaleModeAndName(t *testing.T) {
 				t.Fatalf("result %+v, mode %v, want refused and %v", got, fileMode(t, wantPath), wantMode)
 			}
 		})
+	}
+}
+
+func TestPrivilegeBitsCoversSupportedReleases(t *testing.T) {
+	for family, versions := range map[platform.OSFamily]string{
+		platform.OSDebian: "11 12 13",
+		platform.OSUbuntu: "20.04 20.10 21.04 21.10 22.04 22.10 23.04 23.10 24.04 24.10 25.04 25.10 26.04 26.10",
+	} {
+		for _, version := range strings.Fields(versions) {
+			if _, err := privilegeBitsTools(platform.Info{OS: family, OSVersion: version}); err != nil {
+				t.Errorf("%s %s: %v", family, version, err)
+			}
+		}
 	}
 }
 

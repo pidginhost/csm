@@ -300,6 +300,7 @@ func debianInstalled(ctx context.Context, names []string) ([]packagedFiles, bool
 // Debian 11 and later and Ubuntu 20.04 and later ship setuid or setgid. dpkg
 // records no modes. dpkg-statoverride is not consulted: whoever can add a bit
 // can add an override for it. Paths leave out /usr, which older releases do.
+// scripts/debian-privilege-bits.sh compares the list with a release's packages.
 var debianPrivilegedPrograms = map[string]os.FileMode{
 	"/bin/chage":                             os.ModeSetgid,
 	"/bin/chfn":                              os.ModeSetuid,
@@ -316,6 +317,7 @@ var debianPrivilegedPrograms = map[string]os.FileMode{
 	"/bin/sudo":                              os.ModeSetuid,
 	"/bin/sudo.ws":                           os.ModeSetuid,
 	"/bin/umount":                            os.ModeSetuid,
+	"/bin/wall":                              os.ModeSetgid,
 	"/lib/cargo/bin/su":                      os.ModeSetuid,
 	"/lib/cargo/bin/sudo":                    os.ModeSetuid,
 	"/lib/openssh/ssh-keysign":               os.ModeSetuid,

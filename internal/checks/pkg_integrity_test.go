@@ -297,6 +297,7 @@ func TestDebianShippedPrivilegeBits(t *testing.T) {
 		"/usr/bin/crontab":          os.ModeSetgid,
 		"/usr/bin/ssh-agent":        os.ModeSetgid,
 		"/sbin/unix_chkpwd":         os.ModeSetgid,
+		"/usr/bin/wall":             os.ModeSetgid,
 		"/usr/lib/cargo/bin/sudo":   os.ModeSetuid,
 		"/usr/bin/bash":             0,
 		"/usr/local/bin/sudo":       0,

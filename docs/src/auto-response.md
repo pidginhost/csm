@@ -571,7 +571,7 @@ CSM leaves the file alone and keeps the finding when:
 - CSM cannot read the suppression rules.
 - The file is a symbolic link, or its name, contents or permissions change during the check.
 - The file has another hard link, because the other name can be a program that needs the bit.
-- The host runs a Debian or Ubuntu release other than Debian 11 to 13 or Ubuntu 20.04, 22.04, 24.04 or 26.04. Packages there do not record the bits they ship, and CSM knows them only for these releases.
+- The host runs a Debian release other than 11 to 13, or an Ubuntu release outside 20.04 to 26.10. Packages there do not record the bits they ship, and CSM knows them only for these releases.
 
 If you set a bit on purpose, add a suppression rule for `rpm_integrity` or `dpkg_integrity` with the file's path before you turn dry run off. An entry in `dpkg-statoverride` does not keep the bit, since anyone who can add the bit can add the entry.
 
