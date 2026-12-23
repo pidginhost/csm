@@ -43,9 +43,10 @@ CSM adds no automatic action because it found a site. Automatic `.htaccess` clea
 
 On hosts without a panel, `csm scan <user>` covers the account's home and the sites it owns. The account needs no home directory. The scan reads `account_roots` entries the same way. `csm scan <user> --full --quarantine` also quarantines files in these sites. It needs the write grant below.
 
-In a site, the scan looks for web shells, malicious PHP and phishing pages. A full scan adds the YARA rules. The other checks of an account scan read only the home: `.htaccess` files, WordPress core files, databases, plugins, file permissions and new files in uploads. No findings from them does not mean a site outside the home is clean.
+In a site, the scan looks for web shells, malicious PHP and phishing pages. A full scan adds the YARA rules. The check for malicious PHP reads only the `languages`, `mu-plugins`, `plugins`, `themes` and `upgrade` directories in the `wp-content` directory at the root of the site. PHP files elsewhere get the web shell check, which goes by file name, and the phishing check. A full scan also runs the YARA rules on them. In a home, these checks have the same limits. The other checks of an account scan read only the home: `.htaccess` files, WordPress core files, databases, plugins, file permissions and new files in uploads. No findings from them does not mean a site outside the home is clean.
 
 - A site inside another account's home or site belongs to its own owner. The scan of a site stops there. The scan of a home still reads all of it, so `--all` can report such a file for both accounts.
+- With `--all`, a site without an owner that lies in a home is reported twice: for that account and under `(unknown)`.
 - A site without an owner is part of an account scan only when it lies in that account's home or site.
 - When a document root in a home is a link, YARA does not follow it. The scan then counts as incomplete, even if the link leads to a site that was scanned.
 - For a site that only a conditional section such as `<IfModule>` names, the scan reports findings but changes nothing. List the site in `account_roots` to act there. This does not apply below a home.
