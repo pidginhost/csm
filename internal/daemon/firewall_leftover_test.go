@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/pidginhost/csm/internal/config"
@@ -45,5 +47,25 @@ func TestDisabledFirewallReportsRulesLeft(t *testing.T) {
 				t.Errorf("snapshot = %t, %q; want %t, %q", got.FirewallRulesLeft, got.FirewallRulesLeftError, tc.wantLeft, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestDisabledFirewallStatusWithUnreadableBlockState(t *testing.T) {
+	old := firewallTablePresent
+	t.Cleanup(func() { firewallTablePresent = old })
+	firewallTablePresent = func() (bool, error) { return true, nil }
+	c := newListenerForTest(t)
+	c.d.cfg.StatePath = t.TempDir()
+	if err := os.Mkdir(filepath.Join(c.d.cfg.StatePath, "firewall"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(c.d.cfg.StatePath, "firewall", "state.json"), "{")
+	raw, err := c.handleFirewallStatus(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := raw.(control.FirewallStatusResult)
+	if !status.RulesLeft || status.StateError == "" {
+		t.Fatalf("want leftover table and unknown block counts, got %+v", status)
 	}
 }

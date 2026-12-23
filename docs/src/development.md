@@ -790,7 +790,7 @@ The backend is active from boot, before the first compile. While no rules are lo
 
 #### Compile failures
 
-The boot compile runs before the daemon reports ready to systemd, so it is bounded to 45 seconds. A compile that cannot start, crashes, times out or outlives that bound is retried in the background with backoff. When the boot attempt and three retries have failed, a Critical `yara_backend_unavailable` finding fires.
+The boot compile runs before the daemon reports ready to systemd, so it is bounded to 45 seconds. A compile that cannot start, crashes, times out or outlives that bound is retried in the background with backoff. After three failed retries, CSM raises a Critical `yara_backend_unavailable` finding. If the queue is full, each subsequent failure retries the alert until it is queued.
 
 Rules that do not compile raise Critical `yara_worker_compile_failed` and are not retried. So does a rule set the compile unit cannot fit:
 

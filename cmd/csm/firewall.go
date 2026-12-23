@@ -228,8 +228,12 @@ func fwStatus() {
 		fmt.Printf("%-12s %s\n", label, line)
 	}
 	fmt.Printf("Infra IPs:   %d entries\n", s.InfraIPCount)
-	fmt.Printf("Blocked:     %d IPs, %d subnets\n", s.BlockedCount, s.BlockedNetCount)
-	fmt.Printf("Allowed:     %d IPs\n", s.AllowedCount)
+	if s.StateError != "" {
+		fmt.Printf("Blocked:     unknown (cannot read firewall state: %s)\nAllowed:     unknown\n", s.StateError)
+	} else {
+		fmt.Printf("Blocked:     %d IPs, %d subnets\n", s.BlockedCount, s.BlockedNetCount)
+		fmt.Printf("Allowed:     %d IPs\n", s.AllowedCount)
+	}
 	fmt.Printf("SYN Flood:   %v\n", s.SYNFlood)
 	fmt.Printf("Rate Limit:  %d conn/min\n", s.ConnRateLimit)
 	fmt.Printf("Drop Log:    %v", s.LogDropped)

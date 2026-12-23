@@ -74,7 +74,7 @@ func startPHPRelayLinuxAt(d *Daemon, paths phpRelayPaths) {
 	// Path 2b activates as soon as the first message arrives.
 	prMetrics := newPHPRelayMetrics()
 	eng := newEvaluator(psw, pip, pacct, d.cfg, prMetrics)
-	eng.SetPolicies(pol)
+	eng.alertCh = d.alertCh
 	_, enabled, capped := deriveEffectiveAccountLimit(d.cfg, limit, status)
 	if !enabled {
 		emitPHPRelayFinding(d, alert.Warning, "email_php_relay_path2b_disabled",
@@ -85,7 +85,6 @@ func startPHPRelayLinuxAt(d *Daemon, paths phpRelayPaths) {
 			"operator AccountVolumePerHour capped to 95% of cPanel hourly limit")
 	}
 	eng.SetAccountLimitSource(limit, status)
-	SetPHPRelayEvaluator(eng)
 
 	// 5. msgIDIndex + persister. Bbolt access is via store.Global() --
 	// the daemon does not hold a *store.DB directly; the global handle
@@ -140,6 +139,9 @@ func startPHPRelayLinuxAt(d *Daemon, paths phpRelayPaths) {
 	freezer := newAutoFreezer(psw, d.cfg, paths.spool, eximBinary,
 		runner, auditor, prMetrics, controller.DryRunFn())
 	d.autoFreezer = freezer
+	// The Exim watcher already runs. Publish only after the index and
+	// policies it can read have been attached.
+	SetPHPRelayEvaluator(eng)
 
 	// 10. Startup walker BEFORE the watcher to rebuild script state for
 	// messages already on the spool when the daemon starts.
@@ -265,6 +267,11 @@ func sweepFormRelay(d *Daemon, eng *evaluator, now, lastFull time.Time) time.Tim
 	}
 	if !emitPHPRelayFinding(d, alert.Warning, "email_php_form_relay_table_full",
 		fmt.Sprintf("Form relay client table reached its cap of %d; clients with the fewest outside recipients were dropped", eng.form.maxIPs)) {
+		// A sweep consumes the eviction flag. Keep it until delivery even
+		// if the next interval has no new evictions.
+		eng.form.mu.Lock()
+		eng.form.hitCap = true
+		eng.form.mu.Unlock()
 		return lastFull
 	}
 	return now

@@ -797,6 +797,7 @@ const (
 // detector code path is callable from inotify watcher, retro scan, and
 // startup spool walker without rebuilding the dependency graph each time.
 type evaluator struct {
+	alertCh               chan<- alert.Finding
 	scripts               *perScriptWindow
 	ips                   *perIPWindow
 	accounts              *perAccountWindow
@@ -1034,6 +1035,17 @@ func (e *evaluator) config() *config.Config { return e.cfgFn() }
 // SetPolicies is called by daemon wiring once the policies file has loaded.
 func (e *evaluator) SetPolicies(p *emailspool.Policies) { e.policies = p }
 
+func (e *evaluator) claimPath(s *scriptState, path string, now time.Time) bool {
+	if !s.shouldFire(path, now, phpRelayPathCooldown) {
+		return false
+	}
+	if dropAlertIfFull(e.alertCh) {
+		s.release(path, now)
+		return false
+	}
+	return true
+}
+
 // evaluatePaths inspects the script's window state (and IP window) and
 // returns the set of findings that fire at this moment. Cooldowns prevent
 // duplicate emissions per (script, path).
@@ -1052,7 +1064,7 @@ func (e *evaluator) evaluatePaths(k scriptKey, sourceIP, cpuser string, now time
 		return ev.FromMismatch && ev.AdditionalSignal
 	})
 	if qualifying >= relayCfg.HeaderScoreVolumeMin {
-		if s.shouldFire("header", now, phpRelayPathCooldown) {
+		if e.claimPath(s, "header", now) {
 			f := e.makeFinding(k, "header", sourceIP, cpuser, s, fmtHeaderMessage(qualifying, win), now)
 			f.RelayTotal = qualifying
 			f.RelayBreakdown = e.scriptRelayBreakdown(k, now.Add(-win), func(ev scriptEvent) bool {
@@ -1066,7 +1078,7 @@ func (e *evaluator) evaluatePaths(k scriptKey, sourceIP, cpuser string, now time
 	absVol := s.volumeCount(now.Add(-60 * time.Minute))
 	if absVol >= relayCfg.AbsoluteVolumePerHour &&
 		!e.scriptIsLowDiversityNotification(s, now.Add(-60*time.Minute), relayCfg.FanoutDistinctRecipients) {
-		if s.shouldFire("volume", now, phpRelayPathCooldown) {
+		if e.claimPath(s, "volume", now) {
 			f := e.makeFinding(k, "volume", sourceIP, cpuser, s,
 				fmt.Sprintf("Path 2: %d outbound mails from one script in last 60 min", absVol), now)
 			f.RelayTotal = absVol
@@ -1084,7 +1096,7 @@ func (e *evaluator) evaluatePaths(k scriptKey, sourceIP, cpuser string, now time
 			distinct := e.ips.distinctScriptsSince(sourceIP, now.Add(-fwin))
 			if distinct >= relayCfg.FanoutDistinctScripts &&
 				!e.fanoutIsLowDiversityNotification(sourceIP, now.Add(-fwin), relayCfg.FanoutDistinctRecipients) {
-				if s.shouldFire("fanout", now, phpRelayPathCooldown) {
+				if e.claimPath(s, "fanout", now) {
 					f := e.makeFinding(k, "fanout", sourceIP, cpuser, s,
 						fmt.Sprintf("Path 4: HTTP source IP %s triggered %d distinct scripts in last %s", sourceIP, distinct, fwin), now)
 					f.RelayTotal = distinct
@@ -1105,6 +1117,12 @@ func (e *evaluator) evaluatePaths(k scriptKey, sourceIP, cpuser string, now time
 func (e *evaluator) formRelayFindings(k scriptKey, ip, cpuser string, spread int, window time.Duration, now time.Time, ignored func(scriptKey) bool) []alert.Finding {
 	mode := e.config().EmailProtection.PHPRelay.IPRecipientMode
 	key := formRelayKey(ip)
+	// The first refusal counted the qualifying client and its scripts.
+	// Keep recording mail, but defer the snapshot and staff log reads
+	// until the queue can accept a retry.
+	if cap(e.alertCh) > 0 && len(e.alertCh) == cap(e.alertCh) && e.form.retryPending(key) {
+		return nil
+	}
 	since := now.Add(-window)
 	hours := fmt.Sprintf("%dh", window/time.Hour)
 	snapshot := e.form.evaluate(key, now, window, spread, ignored, mode, false)
@@ -1176,6 +1194,10 @@ func (e *evaluator) formRelayFindings(k scriptKey, ip, cpuser string, spread int
 		if share.Count < 2 || !e.form.claimScript(sk, now, window) {
 			continue
 		}
+		if dropAlertIfFull(e.alertCh) {
+			e.form.releaseScript(sk, now)
+			continue
+		}
 		out = append(out, alert.Finding{
 			Severity: alert.High,
 			Check:    "email_php_form_relay_script",
@@ -1211,7 +1233,7 @@ func (e *evaluator) finishFinding(f alert.Finding, queued bool) {
 	case "volume_account":
 		e.accounts.release(f.CPUser, f.Timestamp)
 	case "form_relay":
-		e.form.releaseClient(formRelayKey(f.SourceIP), f.Timestamp)
+		e.form.releaseClient(formRelayKey(f.SourceIP), f.Timestamp, f.Check == "email_php_form_relay")
 	case "form_relay_script":
 		e.form.releaseScript(f.ScriptKey, f.Timestamp)
 	default:
@@ -1557,6 +1579,10 @@ func (e *evaluator) parsePHPRelayAccountVolumeAt(line string, eventTime, now tim
 		return nil
 	}
 	if !e.accounts.shouldFire(user, now, phpRelayAccountFireCooldown) {
+		return nil
+	}
+	if dropAlertIfFull(e.alertCh) {
+		e.accounts.release(user, now)
 		return nil
 	}
 	return []alert.Finding{{

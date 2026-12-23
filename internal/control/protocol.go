@@ -435,8 +435,10 @@ type FirewallStatusResult struct {
 	Enabled bool `json:"enabled"`
 	// RulesLeft: the firewall is off but an earlier run's rules still
 	// enforce. RulesLeftError says why the daemon could not tell.
-	RulesLeft       bool                   `json:"rules_left,omitempty"`
-	RulesLeftError  string                 `json:"rules_left_error,omitempty"`
+	RulesLeft      bool   `json:"rules_left,omitempty"`
+	RulesLeftError string `json:"rules_left_error,omitempty"`
+	// StateError means the saved block and allow counts are unknown.
+	StateError      string                 `json:"state_error,omitempty"`
 	TCPIn           []string               `json:"tcp_in"`
 	TCPOut          []string               `json:"tcp_out"`
 	UDPIn           []string               `json:"udp_in"`

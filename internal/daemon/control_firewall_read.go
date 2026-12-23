@@ -63,12 +63,6 @@ func (d *Daemon) firewallRulesLeft(enabled bool) (left bool, unknown string) {
 func (c *ControlListener) handleFirewallStatus(_ json.RawMessage) (any, error) {
 	cfg := c.d.currentCfg()
 
-	// LoadState tolerates a missing file (returns empty state).
-	state, err := firewall.LoadState(cfg.StatePath)
-	if err != nil {
-		return nil, fmt.Errorf("loading firewall state: %w", err)
-	}
-
 	fwCfg := c.firewallReadConfig(cfg)
 
 	result := control.FirewallStatusResult{
@@ -84,9 +78,6 @@ func (c *ControlListener) handleFirewallStatus(_ json.RawMessage) (any, error) {
 		ProtocolAllow:   fmtProtocolAllow(fwCfg.ProtocolAllow),
 		TCPInAllow:      fmtInAllow(fwCfg.TCPInAllow),
 		InfraIPCount:    len(fwCfg.InfraIPs),
-		BlockedCount:    len(state.Blocked),
-		BlockedNetCount: len(state.BlockedNet),
-		AllowedCount:    len(state.Allowed),
 		SYNFlood:        fwCfg.SYNFloodProtection,
 		ConnRateLimit:   fwCfg.ConnRateLimit,
 		LogDropped:      fwCfg.LogDropped,
@@ -94,6 +85,20 @@ func (c *ControlListener) handleFirewallStatus(_ json.RawMessage) (any, error) {
 	}
 
 	result.RulesLeft, result.RulesLeftError = c.d.firewallRulesLeft(fwCfg.Enabled)
+
+	// A corrupt saved list says nothing about a disabled firewall's
+	// kernel table. Keep its warning visible even without the counts.
+	state, err := firewall.LoadState(cfg.StatePath)
+	if err != nil {
+		if result.Enabled {
+			return nil, fmt.Errorf("loading firewall state: %w", err)
+		}
+		result.StateError = err.Error()
+		return result, nil
+	}
+	result.BlockedCount = len(state.Blocked)
+	result.BlockedNetCount = len(state.BlockedNet)
+	result.AllowedCount = len(state.Allowed)
 
 	// Recent blocked: last 10, newest-first, matching cmd/csm/firewall.go:fwStatus.
 	// Time values emitted as RFC3339 so the wire schema is not tied to

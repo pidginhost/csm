@@ -27,7 +27,7 @@ func TestRetryStartEmitsOnceThenSucceeds(t *testing.T) {
 		},
 		nil,
 		time.Millisecond, 4*time.Millisecond, failUntil,
-		func(attempt int, err error) { persistent++ },
+		func(attempt int, err error) bool { persistent++; return true },
 	)
 	if !ok {
 		t.Fatal("retryStart should report success once start stops failing")
@@ -88,7 +88,7 @@ func TestRetryStartSuppressesPersistentAlertAfterStopDuringFailure(t *testing.T)
 		},
 		stop,
 		time.Millisecond, time.Millisecond, 1,
-		func(attempt int, err error) { persistent++ },
+		func(attempt int, err error) bool { persistent++; return true },
 	)
 	if ok {
 		t.Fatal("retryStart must not report success after stop")

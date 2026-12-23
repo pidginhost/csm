@@ -623,11 +623,14 @@ func TestEvictEmailRateWindows_ResetsAlertedOnEmpty(t *testing.T) {
 
 	rw := &rateWindow{}
 	rw.times = []time.Time{time.Now().Add(-2 * time.Hour)}
-	rw.alerted = "crit"
+	rw.criticalAt = rw.times[0]
 	emailRateWindows.Store("alerted-user@test.com", rw)
 
 	evictEmailRateWindows(time.Now())
 
+	if !rw.criticalAt.IsZero() {
+		t.Error("eviction retained the critical claim")
+	}
 	// The entry should be deleted because all timestamps were pruned.
 	if _, loaded := emailRateWindows.Load("alerted-user@test.com"); loaded {
 		t.Error("fully pruned window should be deleted")

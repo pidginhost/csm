@@ -11,6 +11,17 @@ import (
 // condition lasts until an operator fixes the host, so once an hour is enough.
 const isolationAlertInterval = time.Hour
 
+// dropAlertIfFull counts a refused finding before a producer does
+// expensive work to format it. A concurrent fill after this check
+// still goes through TryEnqueue. Unbuffered sends always need a try.
+func dropAlertIfFull(ch chan<- alert.Finding) bool {
+	if cap(ch) == 0 || len(ch) < cap(ch) {
+		return false
+	}
+	alert.RecordQueueLoss(ch, 1)
+	return true
+}
+
 // findingLimiter emits each check at most once per interval. Only a
 // delivered finding uses up the allowance, so a full alert queue cannot hide
 // a condition for a whole interval.

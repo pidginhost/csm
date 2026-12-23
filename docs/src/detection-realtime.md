@@ -259,6 +259,8 @@ CSM tails auth, access, and mail logs in real time. It chooses the exact file pa
 
 cPanel-only log watchers are not registered on non-cPanel hosts, so you will not see "not found, retrying every 60s" warnings for them on plain Ubuntu or AlmaLinux.
 
+Exim alerts for outgoing mail holds, signing failures, SPF or DMARC rejections and sending rates start their repeat limits only when queued. If the queue fills, the next qualifying line can raise the alert again.
+
 ### Auth log source
 
 Where syslog goes through journald, CSM reads sshd's own journal entries (`sshd.service` or `ssh.service`, sent as root). Otherwise it reads the auth log file: `/var/log/auth.log` on Debian/Ubuntu, `/var/log/secure` on RHEL family and cPanel. Lines read from either file only alert.

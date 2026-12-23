@@ -22,7 +22,9 @@ CSM never removes its rules by itself, so a restart or a crash does not open the
 - `csm doctor` warns under `firewall rules left`.
 - `/api/v1/status` and `csm status --json` set `automation.firewall_rules_left`.
 
-If CSM cannot read the kernel tables, it says that it cannot tell, and `automation.firewall_rules_left_error` carries the reason. Check with `nft list table inet csm`. This does not degrade health.
+CSM checks for the table without loading kernel modules. If it cannot tell whether the table exists, `automation.firewall_rules_left_error` gives the reason. This does not degrade health. You can check manually with `nft list table inet csm`.
+
+If CSM cannot read its saved blocks and allowances, `csm firewall status` shows their counts as unknown and still reports the kernel table.
 
 ## Features
 

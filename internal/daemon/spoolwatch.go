@@ -135,6 +135,7 @@ type SpoolWatcher struct {
 	lastEncryptedAt time.Time
 	panicMu         sync.Mutex
 	lastPanicAt     time.Time
+	lastPanicLog    time.Time
 	// findings rate-limits parse worker findings, shared with the daemon;
 	// ownFindings stands in for hand-built test watchers.
 	findings    *findingLimiter
@@ -597,16 +598,24 @@ func (sw *SpoolWatcher) handleSpoolEventSafe(evt spoolEvent) {
 // reportScannerPanic logs the panic with its stack, forwards it to
 // observability and raises a critical finding at most once per ten minutes.
 func (sw *SpoolWatcher) reportScannerPanic(path string, r interface{}) {
-	obs.CaptureMsg("spool-scanner", fmt.Sprintf("panic scanning %s: %v", path, r))
-	fmt.Fprintf(os.Stderr, "[%s] spool watcher: recovered panic scanning %s: %v\n%s", ts(), path, r, debug.Stack())
 	sw.panicMu.Lock()
-	defer sw.panicMu.Unlock()
-	if !sw.lastPanicAt.IsZero() && time.Since(sw.lastPanicAt) < 10*time.Minute {
-		return
+	logPanic := time.Since(sw.lastPanicLog) >= 10*time.Minute
+	if logPanic {
+		sw.lastPanicLog = time.Now()
 	}
-	if sw.emitFinding("email_av_scanner_panic", alert.Critical,
-		fmt.Sprintf("Email AV scanner panicked on %s and let it through unscanned: %v", filepath.Base(path), r)) {
-		sw.lastPanicAt = time.Now()
+	if time.Since(sw.lastPanicAt) >= 10*time.Minute && !dropAlertIfFull(sw.alertCh) {
+		if sw.emitFinding("email_av_scanner_panic", alert.Critical,
+			fmt.Sprintf("Email AV scanner panicked on %s and let it through unscanned: %v", filepath.Base(path), r)) {
+			sw.lastPanicAt = time.Now()
+		}
+	}
+	sw.panicMu.Unlock()
+
+	// Bound stack dumps separately so a full queue cannot flood stderr
+	// or hold up other workers while a report is written.
+	if logPanic {
+		obs.CaptureMsg("spool-scanner", fmt.Sprintf("panic scanning %s: %v", path, r))
+		fmt.Fprintf(os.Stderr, "[%s] spool watcher: recovered panic scanning %s: %v\n%s", ts(), path, r, debug.Stack())
 	}
 }
 

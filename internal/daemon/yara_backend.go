@@ -256,8 +256,8 @@ func (d *Daemon) retryYaraStart(b *yaraworker.Backend, minBackoff time.Duration)
 		},
 		d.stopCh,
 		minBackoff, 60*time.Second, 3,
-		func(attempt int, err error) {
-			d.emitYaraFinding(alert.Critical, "yara_backend_unavailable",
+		func(attempt int, err error) bool {
+			return d.emitYaraFinding(alert.Critical, "yara_backend_unavailable",
 				fmt.Sprintf("YARA-X rules could not be compiled: the compile worker failed %d times (%v). Files and mail parts are reported as not scanned while CSM keeps retrying.", attempt, err))
 		},
 	)
@@ -276,7 +276,7 @@ func (d *Daemon) retryYaraStart(b *yaraworker.Backend, minBackoff time.Duration)
 	d.activateYaraBackend(b)
 }
 
-func retryStartWithStopContext(start func(context.Context) error, stop <-chan struct{}, minBackoff, maxBackoff time.Duration, alertAfter int, onPersistent func(attempt int, err error)) bool {
+func retryStartWithStopContext(start func(context.Context) error, stop <-chan struct{}, minBackoff, maxBackoff time.Duration, alertAfter int, onPersistent func(attempt int, err error) bool) bool {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	retryDone := make(chan struct{})
@@ -298,10 +298,10 @@ func retryStartWithStopContext(start func(context.Context) error, stop <-chan st
 }
 
 // retryStart calls start with capped exponential backoff until it returns nil,
-// stop is signalled, or forever. onPersistent, if set, fires exactly once
-// after alertAfter consecutive failures so a persistent outage raises a single
-// finding. Returns true if start eventually succeeded.
-func retryStart(start func() error, stop <-chan struct{}, minBackoff, maxBackoff time.Duration, alertAfter int, onPersistent func(attempt int, err error)) bool {
+// stop is signalled, or forever. After alertAfter consecutive failures, retry
+// onPersistent until it queues one finding for the outage.
+// Returns true if start eventually succeeded.
+func retryStart(start func() error, stop <-chan struct{}, minBackoff, maxBackoff time.Duration, alertAfter int, onPersistent func(attempt int, err error) bool) bool {
 	backoff := minBackoff
 	for attempt := 1; ; attempt++ {
 		select {
@@ -314,11 +314,13 @@ func retryStart(start func() error, stop <-chan struct{}, minBackoff, maxBackoff
 		}
 		if err := start(); err == nil {
 			return !stopRequested(stop)
-		} else if attempt == alertAfter && onPersistent != nil {
+		} else if attempt >= alertAfter && onPersistent != nil {
 			if stopRequested(stop) {
 				return false
 			}
-			onPersistent(attempt, err)
+			if onPersistent(attempt, err) {
+				onPersistent = nil
+			}
 		}
 		backoff *= 2
 		if backoff > maxBackoff {
@@ -403,6 +405,10 @@ func (d *Daemon) onYaraWorkerFailure(reason string, err error) {
 	// Only a queued alert starts the quiet minute: failures seconds apart
 	// must not keep pushing it forward and silence a persistent fault.
 	if last := d.yaraLastCrashAlert; !last.IsZero() && time.Since(last) < time.Minute {
+		return
+	}
+	if dropAlertIfFull(d.alertCh) {
+		atomic.AddInt64(&d.droppedAlerts, 1)
 		return
 	}
 	detail := err.Error()

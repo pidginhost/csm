@@ -4,9 +4,9 @@ package firewall
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
-	"slices"
 
 	"github.com/google/nftables"
 	"golang.org/x/sys/unix"
@@ -30,24 +30,42 @@ func TablePresent() (bool, error) {
 func tablePresent(options ...nftables.ConnOption) (bool, error) {
 	// Any query loads nf_tables on a host that does not use it. Without the
 	// module there is no table, unless the kernel has nftables built in.
-	if modules := loadedModules(); modules != nil && !modules["nf_tables"] {
+	if modules := loadedModules(); !modules["nf_tables"] {
 		config, err := os.ReadFile(kernelConfigPath()) // #nosec G304 -- fixed name under /boot, replaced only by tests
 		if err != nil {
-			return false, fmt.Errorf("nf_tables is not a loaded module and the kernel configuration cannot be read: %w", err)
+			return false, fmt.Errorf("cannot confirm nf_tables is loaded and the kernel configuration cannot be read: %w", err)
 		}
-		if !bytes.Contains(config, []byte("\nCONFIG_NF_TABLES=y\n")) {
+		// Match whole lines, including the first and an unterminated last line.
+		config = append(append([]byte{'\n'}, config...), '\n')
+		switch {
+		case bytes.Contains(config, []byte("\nCONFIG_NF_TABLES=y\n")):
+			// Built in, even on kernels without /proc/modules.
+		case bytes.Contains(config, []byte("\nCONFIG_NF_TABLES=m\n")):
+			if modules == nil {
+				return false, errors.New("cannot read the kernel module list")
+			}
 			return false, nil
+		case bytes.Contains(config, []byte("\n# CONFIG_NF_TABLES is not set\n")):
+			return false, nil
+		default:
+			return false, errors.New("kernel configuration does not specify CONFIG_NF_TABLES")
 		}
 	}
 	conn, err := nftables.New(options...)
 	if err != nil {
 		return false, fmt.Errorf("nftables connection: %w", err)
 	}
-	tables, err := conn.ListTables()
+	// A table dump can be interrupted by unrelated ruleset changes. Only
+	// ENOENT on the exact lookup establishes absence.
+	table, err := conn.ListTableOfFamily("csm", nftables.TableFamilyINet)
+	if errors.Is(err, unix.ENOENT) {
+		return false, nil
+	}
 	if err != nil {
 		return false, fmt.Errorf("%w: %w", errTableListing, err)
 	}
-	return slices.ContainsFunc(tables, func(t *nftables.Table) bool {
-		return t.Name == "csm" && t.Family == nftables.TableFamilyINet
-	}), nil
+	if table.Name != "csm" || table.Family != nftables.TableFamilyINet {
+		return false, fmt.Errorf("%w: unexpected table in reply", errTableListing)
+	}
+	return true, nil
 }

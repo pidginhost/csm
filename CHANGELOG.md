@@ -14,7 +14,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - With automatic permission fixes on and dry run off, CSM removes unexpected setuid and setgid bits from packaged files unless you suppress the finding.
 - Quarantine now removes confirmed malicious files more reliably, also while they are in use, and restores them with their latest permissions, owner and modification time.
 - Automatic file response now pauses less often because of a single account.
-- Mail scanning, YARA worker and PHP mail relay alerts dropped under heavy load no longer delay the next alert about the same problem.
+- Dropped mail and YARA worker alerts no longer delay the next alert about the same problem.
 
 ### Changed
 
@@ -23,7 +23,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 ### Fixed
 
 - PHP files cleaned after detection no longer use automatic response capacity when their permissions or timestamps change.
-- With the firewall turned off, `csm firewall status` and `csm doctor` now say when its old rules still enforce and how to remove them.
+- When the firewall is off, CSM reports leftover rules or says when it cannot check them.
 - CSM no longer reports an unexpected setgid bit on the `wall` command on Debian 11 and 12 and Ubuntu 20.04 to 23.10.
 
 ## [4.22.0] - 2026-12-23
