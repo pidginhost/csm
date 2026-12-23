@@ -230,12 +230,12 @@ func TestOperatorFixRefusedOutsideTheSelectedSite(t *testing.T) {
 		{name: "no site at all", want: "outside the allowed remediation roots", arrange: func(_ *testing.T, h *siteActionHost) (string, *alert.SiteBinding) {
 			return h.p("srv/other"), nil
 		}},
-		{name: "new owner", want: "add it to account_roots", arrange: func(t *testing.T, h *siteActionHost) (string, *alert.SiteBinding) {
+		{name: "new owner", want: listSiteAdvice, arrange: func(t *testing.T, h *siteActionHost) (string, *alert.SiteBinding) {
 			dir, b := siteC(t, h)
 			h.own(uidAlice, "var/www/c")
 			return dir, b
 		}},
-		{name: "replaced directory", want: "add it to account_roots", arrange: func(t *testing.T, h *siteActionHost) (string, *alert.SiteBinding) {
+		{name: "replaced directory", want: listSiteAdvice, arrange: func(t *testing.T, h *siteActionHost) (string, *alert.SiteBinding) {
 			dir, b := siteC(t, h)
 			replaceDir(t, dir)
 			return dir, b
@@ -261,7 +261,7 @@ func TestOperatorFixRefusedOutsideTheSelectedSite(t *testing.T) {
 			h.conf(t, "etc/nginx/c.conf", "server {\n root @/srv/current;\n}\n")
 			return old, diskBinding(t, old, 0)
 		}},
-		{name: "rotated link, new release", want: "add it to account_roots", arrange: func(t *testing.T, h *siteActionHost) (string, *alert.SiteBinding) {
+		{name: "rotated link, new release", want: listSiteAdvice, arrange: func(t *testing.T, h *siteActionHost) (string, *alert.SiteBinding) {
 			old := h.dir(t, "srv/r1")
 			h.dir(t, "srv/r2")
 			h.link(t, "r2", "srv/current")
@@ -277,12 +277,12 @@ func TestOperatorFixRefusedOutsideTheSelectedSite(t *testing.T) {
 			h.fail[h.p("var/www/a/b")] = syscall.EACCES
 			return h.p("var/www/a/b/sub"), nil
 		}},
-		{name: "conditional site", want: "add it to account_roots", arrange: func(t *testing.T, h *siteActionHost) (string, *alert.SiteBinding) {
+		{name: "conditional site", want: listSiteAdvice, arrange: func(t *testing.T, h *siteActionHost) (string, *alert.SiteBinding) {
 			h.conf(t, "etc/apache2/apache2.conf", "DocumentRoot @/var/www/a\n<IfModule ssl_module>\n<VirtualHost *:443>\nDocumentRoot @/srv/cond\n</VirtualHost>\n</IfModule>\n")
 			h.set(func(i *platform.Info) { i.ApacheState = platform.ServiceActive })
 			return h.dir(t, "srv/cond"), nil
 		}},
-		{name: "owner lookup failed", want: "add it to account_roots", arrange: func(t *testing.T, h *siteActionHost) (string, *alert.SiteBinding) {
+		{name: "owner lookup failed", want: listSiteAdvice, arrange: func(t *testing.T, h *siteActionHost) (string, *alert.SiteBinding) {
 			h.own(uidBroken, "var/www/c")
 			return h.p("var/www/c"), nil
 		}},
@@ -399,7 +399,7 @@ func TestOperatorFixRefusedBesideVariableRoots(t *testing.T) {
 					}
 					return
 				}
-				if res.Success || !strings.Contains(res.Error, "through a variable") || !strings.Contains(res.Error, "add it to account_roots") {
+				if res.Success || !strings.Contains(res.Error, "through a variable") || !strings.Contains(res.Error, listSiteAdvice) {
 					t.Errorf("result %+v, want a refusal that names the variable and account_roots", res)
 				}
 				assertPlanted(t, path)
@@ -1130,7 +1130,7 @@ func TestOperatorFixOfAVanishedSiteNamesAccountRoots(t *testing.T) {
 	path, binding := h.plant(t, site, "x.php"), diskBinding(t, site, uidBob)
 	h.conf(t, "etc/nginx/c.conf", "")
 	res := h.operator(binding).ApplyFix(context.Background(), "webshell", "", "", path)
-	want := "site discovery no longer finds a site in " + site + ". Nothing was changed. Check the directory, then add it to account_roots to act there"
+	want := "site discovery no longer finds a site in " + site + ". Nothing was changed. " + listSiteAdvice
 	if res.Success || res.Error != want {
 		t.Errorf("result %+v, want %q", res, want)
 	}

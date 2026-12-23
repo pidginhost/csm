@@ -131,7 +131,7 @@ func TestRestoreIntoFoundSite(t *testing.T) {
 }
 
 func TestRestoreIntoFoundSiteRefusals(t *testing.T) {
-	const advice = "add it to account_roots"
+	const advice = "only if root alone controls a dedicated directory above it"
 	for _, tc := range []struct {
 		name string
 		// arrange changes the record or the host before the restore.

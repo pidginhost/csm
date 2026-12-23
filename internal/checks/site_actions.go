@@ -109,6 +109,11 @@ func (s SiteTarget) lookup(path string, roots []string) (clean string, info os.F
 	return clean, info, err == nil, pin, err
 }
 
+// listSiteAdvice ends the refusals that an account_roots entry can lift. An
+// entry without a root-controlled directory above it gets no write grant, and
+// then the account root check of csm doctor fails.
+const listSiteAdvice = "Check the directory, then add it to account_roots, but only if root alone controls a dedicated directory above it; see the custom account roots guide"
+
 var errSiteFileMissing = errors.New("file not found")
 
 // pin selects the site of path and opens the directory holding it. outside
@@ -151,7 +156,7 @@ func (s SiteTarget) OpenRestoreTarget(path string, outside error) (*safepath.Tar
 	}
 	defer pin.close()
 	if s.Binding == nil {
-		return nil, fmt.Errorf("the quarantine record names no site for this item. Nothing was changed. Check the directory %s, then add it to account_roots to restore there", EscapeSiteText(pin.site.Root))
+		return nil, fmt.Errorf("the quarantine record names no site for this item. The item belongs in %s. Nothing was changed. %s", EscapeSiteText(pin.site.Root), listSiteAdvice)
 	}
 	if errors.Is(siteWriteAccess(pin.root), syscall.EROFS) {
 		return nil, errors.New(siteReadOnly.Error)
@@ -205,7 +210,7 @@ func (s SiteTarget) pinRoot(path string, outside error) (*sitePin, error) {
 	}
 	root, found := a.sites.Deepest(path)
 	if !found && s.Binding != nil {
-		return nil, refuseFileResponse(fmt.Errorf("site discovery no longer finds a site in %s. Nothing was changed. Check the directory, then add it to account_roots to act there", EscapeSiteText(s.Binding.Root)))
+		return nil, refuseFileResponse(fmt.Errorf("site discovery no longer finds a site in %s. Nothing was changed. %s", EscapeSiteText(s.Binding.Root), listSiteAdvice))
 	}
 	if !found || !serverDeclaredSite(root) {
 		return nil, outside
@@ -223,21 +228,21 @@ func (s SiteTarget) pinRoot(path string, outside error) (*sitePin, error) {
 		if !isPathWithinOrEqual(dir.path, root.Path) || !dir.stops(root, path) {
 			continue
 		}
-		return nil, refuseFileResponse(fmt.Errorf("the web server names sites in %s through a variable, so the site of this file is not certain. Nothing was changed. Check the directory, then add it to account_roots to act there", EscapeSiteText(dir.path)))
+		return nil, refuseFileResponse(fmt.Errorf("the web server names sites in %s through a variable, so the site of this file is not certain. Nothing was changed. %s", EscapeSiteText(dir.path), listSiteAdvice))
 	}
 	if nested := a.sites.Nested(path); len(nested) != 0 {
 		return nil, refuseFileResponse(fmt.Errorf("this directory contains another site: %s. Nothing was changed", EscapeSiteText(nested[0])))
 	}
 
 	if s.Binding != nil && s.Binding.Root != root.Path {
-		return nil, refuseFileResponse(fmt.Errorf("this path was recorded for the site %s, but is now in the site %s. Nothing was changed. Scan again. To act without a new scan, or to restore, check the directory, then add it to account_roots", EscapeSiteText(s.Binding.Root), EscapeSiteText(root.Path)))
+		return nil, refuseFileResponse(fmt.Errorf("this path was recorded for the site %s, but is now in the site %s. Nothing was changed. Scan again. If you cannot, or if you restore: %s", EscapeSiteText(s.Binding.Root), EscapeSiteText(root.Path), listSiteAdvice))
 	}
 
 	sources := slices.DeleteFunc(root.Sources, func(src SiteSource) bool {
 		return src.Kind == "account_roots" || src.Uses&SiteUseFileAction == 0
 	})
 	if len(sources) == 0 {
-		return nil, refuseFileResponse(fmt.Errorf("the web server configuration alone does not allow changes in %s. Nothing was changed. Check the directory, then add it to account_roots to act there", EscapeSiteText(root.Path)))
+		return nil, refuseFileResponse(fmt.Errorf("the web server configuration alone does not allow changes in %s. Nothing was changed. %s", EscapeSiteText(root.Path), listSiteAdvice))
 	}
 	changed := siteReplaced(root.Path)
 	site := siteBinding(root)
@@ -260,7 +265,7 @@ func (s SiteTarget) pinRoot(path string, outside error) (*sitePin, error) {
 }
 
 func siteReplaced(root string) error {
-	return refuseFileResponse(fmt.Errorf("the site directory %s was replaced, moved or changed owner. Nothing was changed. Check the directory, then add it to account_roots to act there", EscapeSiteText(root)))
+	return refuseFileResponse(fmt.Errorf("the site directory %s was replaced, moved or changed owner. Nothing was changed. %s", EscapeSiteText(root), listSiteAdvice))
 }
 
 // permit checks a file before a change that asks for no site itself. A

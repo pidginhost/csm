@@ -85,7 +85,7 @@ csm doctor
 
 #### Sites the command leaves out
 
-The command names each site it prints no grant for, with the reason and what to do. CSM keeps scanning these sites, and `csm clean` works there from your shell.
+The command names each site it prints no grant for, with the reason and what to do. CSM keeps scanning these sites, and `csm clean` works there from your shell, except on the `.htaccess` of a site that only conditional configuration names.
 
 A common case on Debian and Ubuntu is `/var/www` owned by `www-data`, or writable by its group. CSM prints grants only for directories that root alone controls. To get one, let root alone control that one directory:
 

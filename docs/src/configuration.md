@@ -100,7 +100,7 @@ The setting covers:
 - real-time `php.ini` monitoring
 - the performance fix roots, including WP-Cron
 
-A site found only in the web server configuration is scanned and monitored in real time, and you can act on its files by hand. The WP-Cron fix and `csm virtual-patch` do not reach it; list it here for those. File actions by the service need a write grant. See [Sites without an entry](custom-account-roots.md#sites-without-an-entry).
+A site found only in the web server configuration is scanned and monitored in real time, and you can act on its files by hand. The WP-Cron fix and `csm virtual-patch` do not reach it. To use those, [list it here](custom-account-roots.md#before-you-list-a-site). File actions by the service need a write grant. See [Sites without an entry](custom-account-roots.md#sites-without-an-entry).
 
 CMS integrity, phishing, `.htaccess` and file-index scans do not use this setting. They use the platform's account layout: every directory under `/home` on cPanel, DirectAdmin and plain hosts, and under `/var/www/vhosts` on Plesk.
 
