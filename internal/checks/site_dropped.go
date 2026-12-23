@@ -208,7 +208,7 @@ func compareSites(known []knownSite, current map[string]knownSite, snap SiteRoot
 			d.remedy = gap.Remedy
 		default:
 			d.cause = "No web server declaration leads to an existing site here."
-			d.remedy = "If the site is still in use, restore its configuration or add the directory to account_roots."
+			d.remedy = "If the site is still in use, restore its configuration, or add the directory to account_roots, " + AccountRootsSteps + "."
 		}
 		if !d.down {
 			d.groups = []string{"owner:" + site.Owner}

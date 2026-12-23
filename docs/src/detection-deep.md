@@ -1064,7 +1064,7 @@ On a host without a panel, each deep scan compares the sites it found with those
 |------------------|------------|
 | The configuration still names the site, but CSM cannot use it | Follow the fix in the warning. `csm doctor` shows the same one |
 | CSM found no declaration, but could not read everything | Fix the named problem first. The site may still be served |
-| No declaration leads to an existing site there | If the site is still in use, restore its configuration or list the directory in `account_roots` |
+| No declaration leads to an existing site there | If the site is still in use, restore its configuration, or [list the site in `account_roots`](custom-account-roots.md#before-you-list-a-site) |
 | The service of a web server is stopped, or its configuration cannot be read | Start the service or fix the configuration. One warning covers all sites of that server, except those that were already gone |
 | Sites owned by one account, or sites of one server, are no longer scanned | More than 10 sites went together. The warning counts them and lists the first ones |
 
