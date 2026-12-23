@@ -469,7 +469,7 @@ func preserveDisplacedSource(stage *safepath.Dir, capturedName, qPath, path stri
 	}
 	file, err := stage.OpenFile(capturedName, os.O_RDONLY, 0)
 	if err != nil {
-		return "", err
+		return "", fileResponseSourceError(err)
 	}
 	defer file.Close()
 	meta := quarantineMetadata(path, info, "Source replacement preserved during quarantine race")

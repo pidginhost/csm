@@ -908,3 +908,36 @@ func TestQuarantineOfALargeSignatureMatch(t *testing.T) {
 		})
 	}
 }
+
+// A busy file is the account's own state. It stays, and the host-wide count of
+// failures does not grow.
+func TestQuarantineOfABusyFileIsARefusal(t *testing.T) {
+	for name, rel := range map[string]string{
+		"file":   "miner",
+		"plugin": "wp-content/plugins/example/includes/index.php",
+	} {
+		t.Run(name, func(t *testing.T) {
+			check, body := "backdoor_binary", "detected content"
+			if name == "plugin" {
+				check, body = "obfuscated_php", wholeFileShell
+			}
+			m := automaticMove(t, check, rel, body)
+			f, err := os.Open(m.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			if err = acquireQuarantineLease(f); err != nil {
+				t.Skipf("no lease: %v", err)
+			}
+			defer releaseQuarantineLease(f)
+			report := m.respond()
+			if _, err := os.Lstat(m.path); err != nil {
+				t.Fatalf("%v; %s", err, report)
+			}
+			if failedResponses(t, m.state) != 0 {
+				t.Errorf("counted as a failure: %s", report)
+			}
+		})
+	}
+}
