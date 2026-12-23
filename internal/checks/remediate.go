@@ -286,7 +286,7 @@ func (s SiteTarget) fixQuarantine(path string) RemediationResult {
 	}
 	defer pin.close()
 	if pin.readOnly(path) {
-		return siteReadOnly
+		return pin.readOnlyRefusal()
 	}
 	return quarantineVerifiedTarget(path, info, pin)
 }
@@ -338,9 +338,6 @@ func (s SiteTarget) fixKillAndQuarantine(ctx context.Context, path, details stri
 		return fixError(err)
 	}
 	defer pin.close()
-	if pin.readOnly(path) {
-		return siteReadOnly
-	}
 	path = resolvedPath
 
 	// Try to extract and kill PID from details
@@ -366,9 +363,21 @@ func (s SiteTarget) fixKillAndQuarantine(ctx context.Context, path, details stri
 		return RemediationResult{Error: err.Error()}
 	}
 
-	// Quarantine the same object used for the process decision. If the path was
-	// replaced after validation, the pinned-identity quarantine refuses it.
-	result := quarantineVerifiedTarget(path, target, pin)
+	var result RemediationResult
+	if pin.readOnly(path) {
+		refusal := pin.readOnlyRefusal()
+		if !killed {
+			if signalErr != nil {
+				refusal.Error += " The process was not stopped: " + signalErr.Error()
+			}
+			return refusal
+		}
+		result.Error = "The process was stopped, but the file is still there. " + strings.TrimSuffix(refusal.Error, " Nothing was changed.")
+	} else {
+		// Quarantine the same object used for the process decision. If the path was
+		// replaced after validation, the pinned-identity quarantine refuses it.
+		result = quarantineVerifiedTarget(path, target, pin)
+	}
 	// A refusal promises that nothing happened.
 	result.Refused = result.Refused && signalErr == nil && !killed
 	if signalErr != nil {
@@ -439,7 +448,7 @@ func (s SiteTarget) fixHtaccess(path string) (result RemediationResult) {
 		return RemediationResult{Error: "no malicious directives found to remove"}
 	}
 	if pin.readOnly(path) {
-		return siteReadOnly
+		return pin.readOnlyRefusal()
 	}
 
 	backupPath := newQuarantinePath(htaccessBackupDirRoot, path)

@@ -49,7 +49,7 @@ func (s SiteTarget) FixErrorLogBloat(path string, allowedRoots []string) Remedia
 	}
 
 	if pin.readOnly(resolved) {
-		return siteReadOnly
+		return pin.readOnlyRefusal()
 	}
 	oldSize := info.Size()
 	if err := pin.truncate(resolved, info); err != nil {
@@ -128,7 +128,7 @@ func (s SiteTarget) FixDisplayErrorsOn(path string, allowedRoots []string) Remed
 		return RemediationResult{Error: "no display_errors directive found in file"}
 	}
 	if pin.readOnly(resolved) {
-		return siteReadOnly
+		return pin.readOnlyRefusal()
 	}
 
 	if isHtaccess {

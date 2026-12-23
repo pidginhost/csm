@@ -85,8 +85,8 @@ var cleanMaxFileSize int64 = 8 << 20
 // 4. Inline eval injection - remove eval(base64_decode(...)) single-line injections
 func CleanInfectedFile(path string) CleanResult {
 	if absolute, err := filepath.Abs(path); err == nil && fileResponseReadOnly(absolute) {
-		newCleanAction(path).finish(siteReadOnly.Error)
-		return CleanResult{Path: path, Refused: true, Error: siteReadOnly.Error}
+		newCleanAction(path).finish(fileReadOnly.Error)
+		return CleanResult{Path: path, Refused: true, Error: fileReadOnly.Error}
 	}
 	return cleanInfectedFileIdentified(path, nil, nil)
 }

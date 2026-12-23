@@ -82,7 +82,7 @@ func (s SiteTarget) rewriteAccountConfigFile(path string, expected os.FileInfo, 
 	}
 	rw.content = content
 	if s.operator && pin.readOnly(resolved) {
-		return rw, siteReadOnly
+		return rw, pin.readOnlyRefusal()
 	}
 
 	rw.backupPath = newQuarantinePath(htaccessBackupDirRoot, resolved)

@@ -477,6 +477,13 @@ var siteReadOnly = RemediationResult{Refused: true, Error: "The CSM service has 
 // fileReadOnly is the same answer for an account file outside a site.
 var fileReadOnly = RemediationResult{Refused: true, Error: "The CSM service has no write access to this file. Nothing was changed."}
 
+func (p *sitePin) readOnlyRefusal() RemediationResult {
+	if p == nil {
+		return fileReadOnly
+	}
+	return siteReadOnly
+}
+
 // readOnly asks about the directory of path, which a nil pin does not hold.
 func (p *sitePin) readOnly(path string) bool {
 	if p == nil {

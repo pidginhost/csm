@@ -4,12 +4,15 @@ package checks
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/pidginhost/csm/internal/actionlog"
 )
@@ -57,26 +60,29 @@ func TestOperatorActionOnReadOnlyFileLeavesNoCopy(t *testing.T) {
 	for _, tc := range []struct {
 		name, file, body string
 		act              func(SiteTarget, string) (string, bool)
-		want             string
 	}{
-		{"scan, injected plugin", plugin, injectedPlugin, scan, readOnlySiteAnswer},
-		{"scan, nothing to clean", plugin, "<?php\necho 'site';\n", scan, readOnlySiteAnswer},
-		{"scan, whole plugin file", plugin, wholeFileShell, scan, readOnlySiteAnswer},
-		{"scan, other file", "drop.php", wholeFileShell, scan, readOnlySiteAnswer},
+		{"scan, injected plugin", plugin, injectedPlugin, scan},
+		{"scan, nothing to clean", plugin, "<?php\necho 'site';\n", scan},
+		{"scan, whole plugin file", plugin, wholeFileShell, scan},
+		{"scan, other file", "drop.php", wholeFileShell, scan},
 		{"clean", plugin, injectedPlugin, func(_ SiteTarget, path string) (string, bool) {
 			res := CleanInfectedFile(path)
 			return res.Error, res.Refused && !res.Cleaned && res.BackupPath == ""
-		}, readOnlySiteAnswer},
-		{"quarantine", "drop.php", wholeFileShell, apply("webshell"), readOnlySiteAnswer},
-		{"kill and quarantine", "drop.php", wholeFileShell, apply("backdoor_binary"), readOnlySiteAnswer},
-		{"htaccess injection", ".htaccess", siteHtaccessBody, apply("htaccess_injection"), readOnlySiteAnswer},
-		{"htaccess clean", ".htaccess", siteHtaccessBody, apply("htaccess_handler_abuse"), readOnlySiteAnswer},
+		}},
+		{"quarantine", "drop.php", wholeFileShell, apply("webshell")},
+		{"kill and quarantine", "drop.php", wholeFileShell, apply("backdoor_binary")},
+		{"htaccess injection", ".htaccess", siteHtaccessBody, apply("htaccess_injection")},
+		{"htaccess clean", ".htaccess", siteHtaccessBody, apply("htaccess_handler_abuse")},
 	} {
 		for _, target := range []string{"found site", "fix root", "fix root, no stored finding"} {
 			t.Run(tc.name+", "+target, func(t *testing.T) {
 				h := newSiteActionHost(t)
-				actions := h.operator(nil)
+				actions, want := h.operator(nil), readOnlySiteAnswer
+				if tc.name == "clean" {
+					want = readOnlyFileAnswer // csm clean does not look for a site.
+				}
 				if target != "found site" {
+					want = readOnlyFileAnswer
 					roots := []string{h.p("var/www")}
 					fixPermissionsAllowedRoots, fixQuarantineAllowedRoots, fixHtaccessAllowedRoots = roots, roots, roots
 				}
@@ -90,8 +96,8 @@ func TestOperatorActionOnReadOnlyFileLeavesNoCopy(t *testing.T) {
 				h.plant(t, filepath.Join(h.quarantine, "pre_clean"), "older")
 				before, site := treeState(t, h.quarantine), treeState(t, h.p("var/www/c"))
 				withSiteWriteAccess(t, func() error { return syscall.EROFS })
-				if got, refused := tc.act(actions, path); got != tc.want || !refused {
-					t.Errorf("answer %q, refused %t, want %q", got, refused, tc.want)
+				if got, refused := tc.act(actions, path); got != want || !refused {
+					t.Errorf("answer %q, refused %t, want %q", got, refused, want)
 				}
 				if after := treeState(t, h.quarantine); !maps.Equal(before, after) {
 					t.Errorf("quarantine changed from\n%v\nto\n%v", before, after)
@@ -151,10 +157,10 @@ func TestCleanOfReadOnlyFileIsRecorded(t *testing.T) {
 	}
 	withSiteWriteAccess(t, func() error { return syscall.EROFS })
 	res := CleanInfectedFile("main.php")
-	if !res.Refused || res.Error != readOnlySiteAnswer {
+	if !res.Refused || res.Error != readOnlyFileAnswer {
 		t.Errorf("result %+v", res)
 	}
-	if len(sink.records) != 1 || sink.records[0].Result != actionlog.Refused || sink.records[0].Error != readOnlySiteAnswer {
+	if len(sink.records) != 1 || sink.records[0].Result != actionlog.Refused || sink.records[0].Error != readOnlyFileAnswer {
 		t.Errorf("records %+v", sink.records)
 	}
 }
@@ -191,5 +197,96 @@ func TestAutomaticCleanersIgnoreOperatorWriteProbe(t *testing.T) {
 	}
 	if res, mode := (SiteTarget{}).fixPermissions(loose, "world_writable_php"); !res.Success || mode != 0o666 {
 		t.Errorf("permission fix: %+v, mode %o", res, mode)
+	}
+}
+
+// On a read-only mount the file cannot go away, but its process can.
+func TestKillOnReadOnlyMountStopsTheProcess(t *testing.T) {
+	shell, err := os.ReadFile("/bin/sh")
+	if err != nil {
+		t.Skip(err)
+	}
+	const site, file = " The CSM service has no write access to this site.", " The CSM service has no write access to this file."
+	for _, tc := range []struct {
+		name, noAccess string
+		process        string
+		signal         error
+		refused        bool
+		want           string
+	}{
+		{name: "found site, live process", noAccess: site, process: "live", want: "The process was stopped, but the file is still there." + site},
+		{name: "fix root, live process", noAccess: file, process: "live", want: "The process was stopped, but the file is still there." + file},
+		{name: "found site, no process", noAccess: site, refused: true, want: readOnlySiteAnswer},
+		{name: "fix root, no process", noAccess: file, refused: true, want: readOnlyFileAnswer},
+		{name: "found site, other process", noAccess: site, process: "other", refused: true, want: readOnlySiteAnswer},
+		{name: "found site, signal fails", noAccess: site, process: "live", signal: syscall.EPERM, refused: true,
+			want: readOnlySiteAnswer + " The process was not stopped: operation not permitted"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if os.Getuid() == 0 && tc.process == "live" && tc.signal == nil {
+				t.Skip("CSM stops no process of root")
+			}
+			h := newSiteActionHost(t)
+			if tc.noAccess == file {
+				fixQuarantineAllowedRoots = []string{h.p("var/www")}
+			}
+			path := h.plant(t, h.p("var/www/c"), "drop.php")
+			if err := os.WriteFile(path, shell, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(path, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(path, "-c", "read line")
+			cmd.Args[0] = "sh"
+			// The open pipe keeps the shell waiting for its line.
+			if _, err := cmd.StdinPipe(); err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- cmd.Wait() }()
+			t.Cleanup(func() { _ = cmd.Process.Kill() })
+			if tc.signal != nil {
+				prev := signalProcess
+				t.Cleanup(func() { signalProcess = prev })
+				signalProcess = func(context.Context, int, syscall.Signal, func() error) error { return tc.signal }
+			}
+			details := map[string]string{
+				"live":  fmt.Sprintf("PID: %d", cmd.Process.Pid),
+				"other": fmt.Sprintf("PID: %d", os.Getpid()),
+			}[tc.process]
+			h.plant(t, h.quarantine, "older")
+			before := treeState(t, h.quarantine)
+			withSiteWriteAccess(t, func() error { return syscall.EROFS })
+			res := h.operator(nil).ApplyFix(context.Background(), "backdoor_binary", "", details, path)
+			if res.Success || res.Refused != tc.refused || res.Error != tc.want {
+				t.Errorf("result %+v, want refused %t with %q", res, tc.refused, tc.want)
+			}
+			if tc.refused {
+				select {
+				case err := <-done:
+					t.Errorf("the process ended: %v", err)
+				default:
+				}
+			} else {
+				select {
+				case <-done:
+				case <-time.After(5 * time.Second):
+					t.Error("the process is still running")
+				}
+				if !strings.HasPrefix(res.Action, "killed PID ") {
+					t.Errorf("action %q", res.Action)
+				}
+			}
+			if after := treeState(t, h.quarantine); !maps.Equal(before, after) {
+				t.Errorf("quarantine changed from\n%v\nto\n%v", before, after)
+			}
+			if _, err := os.Lstat(path); err != nil {
+				t.Error(err)
+			}
+		})
 	}
 }

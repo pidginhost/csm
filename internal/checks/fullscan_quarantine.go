@@ -82,6 +82,9 @@ func (s SiteTarget) QuarantineFindingFile(f alert.Finding) (RemediationResult, b
 	}
 	// Both the clean and the move copy the file first.
 	if fileResponseReadOnly(f.FilePath) {
+		if site == nil {
+			return fileReadOnly, true
+		}
 		return siteReadOnly, true
 	}
 	var clean CleanResult
