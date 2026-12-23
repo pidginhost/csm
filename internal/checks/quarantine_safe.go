@@ -31,12 +31,12 @@ var quarantineCopyByFD = copyQuarantineFileByFD
 //     open time.
 //  2. Fstat the fd and verify it still matches the inode we detected
 //     earlier (sameFileIdentity). A late swap loses here.
-//  3. Realtime PHP response takes an exclusive Linux file lease, so another
-//     open descriptor refuses the action and a later open breaks the lease
-//     before removal. Under the lease it checks the file still starts with
-//     the scanned bytes, because a coarse-clock kernel can rewrite it within
-//     one timestamp tick. Other callers skip both: Linux never grants the
-//     lease while any other process has the file open or is executing it.
+//  3. Compare the content with the judged content. Realtime PHP response also
+//     takes an exclusive Linux file lease, so nobody can write before the
+//     removal. Linux never grants it while any other process has the file
+//     open or is executing it, and a later open breaks it. Without a lease
+//     the copy and the source are compared again right before the unlink. A
+//     caller that needs the lease and has no content identity is refused.
 //  4. Copy from that verified fd into a private, independent quarantine
 //     inode. A hardlink is never used: the account could add another name
 //     after the initial fstat and keep the quarantine inode writable.
@@ -130,11 +130,13 @@ func quarantineFileIn(source *safepath.Dir, pin *sitePin, path, qPath string, or
 	}
 	var leased *os.File
 	if requireVersion {
-		if leaseErr := acquireQuarantineLease(fd); leaseErr != nil {
+		leaseErr := acquireQuarantineLease(fd)
+		if leaseErr == nil {
+			defer releaseQuarantineLease(fd)
+			leased = fd
+		} else if scanned == "" {
 			return refuseFileResponse(fmt.Errorf("quarantine: cannot hold stable content for %s while another descriptor is open: %w", path, leaseErr))
 		}
-		defer releaseQuarantineLease(fd)
-		leased = fd
 		if contentErr := verifyContent(fd); contentErr != nil {
 			return refuseFileResponse(fmt.Errorf("quarantine: file at %s changed before atomic capture: %w", path, contentErr))
 		}
@@ -251,7 +253,7 @@ func removeQuarantinedSourcePinned(source *safepath.Dir, pin *sitePin, path, qPa
 	if beforeCapture.Size() != original.Size() || scanned == "" && (!sameContentShape(beforeCapture, original) || versionChanged && (requireVersion || fileLinkCount(beforeCapture) <= 1)) {
 		return discardUntrustworthyQuarantineCopy(qPath, fmt.Errorf("quarantine: source changed before atomic capture %s", path))
 	}
-	if leaseErr := requireQuarantineLease(leased); leaseErr != nil {
+	if leaseErr := requireQuarantineLease(leased); leaseErr != nil && scanned == "" {
 		return discardUntrustworthyQuarantineCopy(qPath, fmt.Errorf("quarantine: stable content lease broke before atomic capture %s: %w", path, leaseErr))
 	}
 
@@ -369,10 +371,14 @@ func proveCapturedSource(stage *safepath.Dir, name string, captured, recorded os
 	if err := refreshQuarantineRecord(qPath, recorded, fd); err != nil {
 		return fmt.Errorf("update quarantine record: %w", err)
 	}
-	if leased != nil || scanned == "" {
+	if scanned == "" {
 		if err := validateCapturedQuarantineSource(stage, name, captured, leased); err != nil {
 			return refuseFileResponse(err)
 		}
+		return nil
+	}
+	// Nobody could write under a lease that is still held.
+	if leased != nil && requireQuarantineLease(leased) == nil {
 		return nil
 	}
 	saved, err := os.Open(qPath) // #nosec G304 -- CSM's own copy in its private quarantine directory.

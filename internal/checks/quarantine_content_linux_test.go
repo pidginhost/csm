@@ -764,3 +764,78 @@ func TestContentIdentityLimit(t *testing.T) {
 		}
 	}
 }
+
+// Another process has the file open, maps it or opens it during the move. The
+// judged content goes all the same.
+func TestQuarantineMovesAFileInUse(t *testing.T) {
+	uses := map[string]func(t *testing.T, path string){
+		"read": func(t *testing.T, path string) {
+			f, err := os.Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = f.Close() })
+		},
+		"write": func(t *testing.T, path string) {
+			f, err := os.OpenFile(path, os.O_RDWR, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = f.Close() })
+		},
+		"mapping": func(t *testing.T, path string) {
+			f, err := os.Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			mapped, err := unix.Mmap(int(f.Fd()), 0, 1, unix.PROT_READ, unix.MAP_SHARED)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = unix.Munmap(mapped) })
+		},
+		// A held lease turns this open away and is broken by it.
+		"open": func(t *testing.T, path string) {
+			f, err := os.OpenFile(path, os.O_WRONLY|unix.O_NONBLOCK, 0)
+			if err == nil {
+				_ = f.Close()
+			} else if !errors.Is(err, unix.EWOULDBLOCK) {
+				t.Error(err)
+			}
+		},
+	}
+	for _, move := range quarantineMoves {
+		for _, step := range quarantineSteps {
+			for name, use := range uses {
+				t.Run(move.name+"/"+step.name+"/"+name, func(t *testing.T) {
+					m := move.make(t)
+					if m.leased && name != "open" && (step.name == "after copy" || step.name == "after capture") {
+						t.Skip("a held lease makes this wait")
+					}
+					body, err := os.ReadFile(m.path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					file, acted := handle(t, m.path), false
+					step.at(t, func() {
+						if !acted {
+							acted = true
+							use(t, file)
+						}
+					})
+					report := m.respond()
+					if !acted {
+						t.Skip("this move has no such step")
+					}
+					if _, err := os.Lstat(m.path); !os.IsNotExist(err) {
+						t.Fatalf("not moved: %s", report)
+					}
+					if _, kept := onlyQuarantineRecord(t); !bytes.Equal(kept, body) {
+						t.Errorf("quarantine has %q, want %q", kept, body)
+					}
+				})
+			}
+		}
+	}
+}

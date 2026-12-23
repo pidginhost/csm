@@ -497,7 +497,7 @@ These limits apply under the existing `enabled`, `quarantine_files` and `clean_h
 
 Two kinds of Critical realtime PHP finding are sent for a file response immediately, within the limits above: request data that reaches an execution primitive, and executable PHP that unwraps and runs encoded content.
 
-For these, and for whole-file malware the cleaner identifies, quarantine holds an exclusive Linux lease on the open file until the file is removed. It refuses while another process has the file open or is running it, and when the content or the path identity changes. Other quarantines take no lease, so they can still move a file that is open or running.
+For these, and for whole-file malware the cleaner identifies, quarantine holds an exclusive Linux lease on the open file until the file is removed. It cannot hold one while another process has the file open or is running it. Then, as for other quarantines, CSM compares the content with what was detected, so it can still move a file that is open or running. It refuses when the content or the path identity changes.
 
 These matches stay for review and are never moved automatically: comment-only matches, URL-only droppers, filename-only checks, tail-window matches and YARA-only findings.
 
