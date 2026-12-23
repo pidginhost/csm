@@ -6,10 +6,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -701,5 +703,117 @@ func TestScanIdentityNeedsTheDetectedFile(t *testing.T) {
 	other := h.put(t, "var/www/c/other", "dormant malware")
 	if got := accountFileIdentity(ctx, other, info); got != "" {
 		t.Errorf("identity of another file: %q", got)
+	}
+}
+
+// The walk of a home reads a document root right below it, but does not judge
+// the directory itself. The scan of the site does, and reads nothing twice.
+func TestAccountScanJudgesDocumentRootBelowHome(t *testing.T) {
+	const shells, pages = "home/bob/LEVIATHAN", "home/bob/ExampleCompany"
+	for _, ignored := range []bool{false, true} {
+		h := newAccountSiteHost(t)
+		h.drop(t, shells, shells+"/sub")
+		h.dir(t, shells+"/sub/LEVIATHAN")
+		h.put(t, pages+"/login.html", officePhishHTML+strings.Repeat(" ", 3500))
+		h.own(uidBob, shells, pages)
+		h.declare(t, shells, pages)
+		want := []string{
+			"phishing_page @/" + pages + "/login.html bob [@/" + pages + "]",
+			"webshell @/" + shells + "/sub/LEVIATHAN bob [@/" + shells + "]",
+		}
+		opts := FullScanOptions(h.cfg, ignored)
+		if ignored {
+			h.cfg.Suppressions.IgnorePaths = []string{h.p(shells), h.p(pages)}
+		} else {
+			want = append(want, "phishing_directory @/"+pages+" bob [@/"+pages+"]", "webshell @/"+shells+" bob [@/"+shells+"]")
+			want = append(want, both(shells, "bob", shells)...)
+			want = append(want, both(shells+"/sub", "bob", shells)...)
+		}
+		rows := RunAccountScanWithOptions(context.Background(), h.cfg, nil, "bob", opts)
+		if ignored {
+			// The walk of the home applies the setting to what it lists.
+			want = nil
+			rows = slices.DeleteFunc(rows, func(f alert.Finding) bool { return f.FilePath != h.p(shells) && f.FilePath != h.p(pages) })
+		}
+		wantRows(t, fmt.Sprintf("ignored %t", ignored), h.rows(rows), want)
+		if n := len(h.yara.scans()); !ignored && n != 3 {
+			t.Errorf("YARA read %d files, want 3", n)
+		}
+	}
+}
+
+// ignore_paths also covers the site directory of a site that has its own walk.
+func TestAccountSiteDirectoryKeepsToIgnorePaths(t *testing.T) {
+	const shells, pages = "srv/LEVIATHAN", "srv/ExampleCompany"
+	for _, ignored := range []bool{false, true} {
+		h := newAccountSiteHost(t)
+		h.dir(t, shells)
+		h.put(t, pages+"/login.html", officePhishHTML+strings.Repeat(" ", 3500))
+		h.own(uidBob, shells, pages)
+		h.declare(t, shells, pages)
+		if ignored {
+			h.cfg.Suppressions.IgnorePaths = []string{h.p(shells), h.p(pages)}
+		}
+		rows := RunAccountScanWithOptions(context.Background(), h.cfg, nil, "bob", DefaultAccountScanOptions(h.cfg))
+		for _, dir := range []string{shells, pages} {
+			if got := slices.ContainsFunc(rows, func(f alert.Finding) bool { return f.FilePath == h.p(dir) }); got == ignored {
+				t.Errorf("ignored %t: row for %s: %t", ignored, dir, got)
+			}
+		}
+	}
+}
+
+// countingOS counts the reads below dir.
+type countingOS struct {
+	OS
+	dir   string
+	mu    *sync.Mutex
+	reads map[string]int
+}
+
+func (o countingOS) count(name string) {
+	if strings.HasPrefix(name, o.dir+"/") {
+		o.mu.Lock()
+		o.reads[name]++
+		o.mu.Unlock()
+	}
+}
+
+func (o countingOS) Open(name string) (*os.File, error) {
+	o.count(name)
+	return o.OS.Open(name)
+}
+
+func (o countingOS) ReadDir(name string) ([]os.DirEntry, error) {
+	o.count(name)
+	return o.OS.ReadDir(name)
+}
+
+func TestAccountScanReadsDocumentRootBelowHomeOnce(t *testing.T) {
+	const site = "home/bob/public_html"
+	var reads []map[string]int
+	for _, homesOnly := range []bool{true, false} {
+		h := newAccountSiteHost(t)
+		h.dir(t, site+"/sub")
+		h.put(t, site+"/login.html", strings.Repeat(" ", 3500))
+		h.put(t, site+pluginFile, "<?php\n")
+		h.own(uidBob, site)
+		h.declare(t, site)
+		prev := osFS
+		t.Cleanup(func() { osFS = prev })
+		fs := countingOS{OS: prev, dir: h.p(site), mu: &sync.Mutex{}, reads: map[string]int{}}
+		osFS = fs
+		opts := DefaultAccountScanOptions(h.cfg)
+		opts.HomesOnly = homesOnly
+		RunAccountScanWithOptions(context.Background(), h.cfg, nil, "bob", opts)
+		osFS = prev
+		counts := map[string]int{}
+		for name, n := range fs.reads {
+			counts[strings.TrimPrefix(name, h.root)] = n
+		}
+		reads = append(reads, counts)
+	}
+	if len(reads[0]) == 0 || !maps.Equal(reads[0], reads[1]) {
+		t.Errorf("reads of the home scan %v, with the site %v", reads[0], reads[1])
 	}
 }

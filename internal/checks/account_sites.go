@@ -189,11 +189,11 @@ func inNestedSite(ctx context.Context, site, dir string) bool {
 }
 
 // eachAccountSite calls walk for every site of this scan that is still the
-// discovered directory, and remembers a site that changed. A document root
-// right below the home is left out: the home walk reads the same directory to
+// discovered directory, and remembers a site that changed. inHome marks a
+// document root right below the home: the home walk reads the same directory to
 // the same depth. It looks for WordPress directories only below wp-content, so
 // a site with that name keeps its walk.
-func eachAccountSite(ctx context.Context, walk func(path string)) {
+func eachAccountSite(ctx context.Context, walk func(path string, inHome bool)) {
 	s := accountSitesFrom(ctx)
 	if s == nil {
 		return
@@ -203,11 +203,9 @@ func eachAccountSite(ctx context.Context, walk func(path string)) {
 			return
 		}
 		base := filepath.Base(rec.Path)
-		if filepath.Dir(rec.Path) == s.home && accountContentDir(base) && base != "wp-content" {
-			continue
-		}
+		inHome := filepath.Dir(rec.Path) == s.home && accountContentDir(base) && base != "wp-content"
 		if s.unchanged(rec) {
-			walk(rec.Path)
+			walk(rec.Path, inHome)
 			s.unchanged(rec)
 		}
 	}
@@ -337,13 +335,16 @@ func siteDiscoveryGap(now time.Time) alert.Finding {
 // siteContentChecks walk the sites of an account scan. Homes have checks and
 // time budgets of their own.
 var siteContentChecks = []namedCheck{
-	{"site_webshells", siteContentCheck(func(ctx context.Context, cfg *config.Config, site string, findings *[]alert.Finding) {
-		if webshellDirs[filepath.Base(site)] && !ignoredSiteDirectory(ctx, cfg, site) {
-			*findings = append(*findings, webshellDirectoryFinding(site))
+	{"site_webshells", siteContentCheck(func(_ context.Context, _ *config.Config, site string) *alert.Finding {
+		if !webshellDirs[filepath.Base(site)] {
+			return nil
 		}
+		f := webshellDirectoryFinding(site)
+		return &f
+	}, func(ctx context.Context, cfg *config.Config, site string, findings *[]alert.Finding) {
 		scanForWebshells(ctx, site, webshellScanMaxDepth, webshellNames, webshellDirs, cfg, findings)
 	})},
-	{"site_php_content", siteContentCheck(func(ctx context.Context, cfg *config.Config, site string, findings *[]alert.Finding) {
+	{"site_php_content", siteContentCheck(nil, func(ctx context.Context, cfg *config.Config, site string, findings *[]alert.Finding) {
 		dirs := suspiciousPHPDirs(site)
 		// The scan of the site around it stops here.
 		if filepath.Base(site) == "wp-content" {
@@ -365,18 +366,11 @@ var siteContentChecks = []namedCheck{
 			scanDirForObfuscatedPHP(ctx, dir, suspiciousPHPMaxDepth, cfg, findings)
 		}
 	})},
-	{"site_phishing", siteContentCheck(func(ctx context.Context, cfg *config.Config, site string, findings *[]alert.Finding) {
-		if !ignoredSiteDirectory(ctx, cfg, site) {
-			if f := analyzeDirectoryStructure(ctx, site, AccountFromContext(ctx), cfg); f != nil {
-				*findings = append(*findings, *f)
-			}
-		}
+	{"site_phishing", siteContentCheck(func(ctx context.Context, cfg *config.Config, site string) *alert.Finding {
+		return analyzeDirectoryStructure(ctx, site, AccountFromContext(ctx), cfg)
+	}, func(ctx context.Context, cfg *config.Config, site string, findings *[]alert.Finding) {
 		scanForPhishing(ctx, site, phishingScanMaxDepth, AccountFromContext(ctx), cfg, findings)
 	})},
-}
-
-func ignoredSiteDirectory(ctx context.Context, cfg *config.Config, site string) bool {
-	return scanRespectsIgnores(ctx, cfg) && PathMatchesIgnore(site, cfg.Suppressions.IgnorePaths)
 }
 
 // linkToPHPDir returns the link between site and dir, or "" when there is none
@@ -408,14 +402,25 @@ func inSuspiciousPHPDir(site string) bool {
 	return false
 }
 
-func siteContentCheck(walk func(ctx context.Context, cfg *config.Config, site string, findings *[]alert.Finding)) CheckFunc {
+// siteContentCheck judges the directory of each site and then walks it. The
+// walk of a home already covers a document root right below it, but judges only
+// the directories inside. Its read failures stay unreported there.
+func siteContentCheck(directory func(ctx context.Context, cfg *config.Config, site string) *alert.Finding, walk func(ctx context.Context, cfg *config.Config, site string, findings *[]alert.Finding)) CheckFunc {
 	return func(ctx context.Context, cfg *config.Config, _ *state.Store) []alert.Finding {
 		var findings []alert.Finding
-		eachAccountSite(ctx, func(site string) {
+		eachAccountSite(ctx, func(site string, inHome bool) {
 			first := len(findings)
 			gaps := &siteReadGaps{}
-			walk(context.WithValue(ctx, siteReadGapsKey{}, gaps), cfg, site, &findings)
-			if n := len(gaps.paths); n != 0 {
+			siteCtx := context.WithValue(ctx, siteReadGapsKey{}, gaps)
+			if directory != nil && !(scanRespectsIgnores(ctx, cfg) && PathMatchesIgnore(site, cfg.Suppressions.IgnorePaths)) {
+				if f := directory(siteCtx, cfg, site); f != nil {
+					findings = append(findings, *f)
+				}
+			}
+			if !inHome {
+				walk(siteCtx, cfg, site, &findings)
+			}
+			if n := len(gaps.paths); n != 0 && !inHome {
 				what := EscapeSiteText(gaps.first)
 				if n > 1 {
 					what += fmt.Sprintf(" and %d more", n-1)

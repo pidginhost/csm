@@ -194,8 +194,8 @@ func checkAccountYARA(ctx context.Context, cfg *config.Config, _ *state.Store) [
 			}
 		}
 	}
-	scanSite := func(site string) {
-		if imagesPass && len(imageEntries[site]) == 0 || stop(site) || respectIgnores && ignoredPath(cfg, site) {
+	scanSite := func(site string, inHome bool) {
+		if inHome || imagesPass && len(imageEntries[site]) == 0 || stop(site) || respectIgnores && ignoredPath(cfg, site) {
 			return
 		}
 		pinned, _, err := openConfiguredSite(site)

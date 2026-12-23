@@ -592,7 +592,7 @@ func TestAccountScanKeepsFinishedSitesOnTimeout(t *testing.T) {
 	ctx = context.WithValue(ctx, accountSitesKey{}, sites)
 	partial := &accountScanPartialResults{}
 	ctx, cancel := context.WithCancel(context.WithValue(ctx, accountScanPartialKey{}, partial))
-	siteContentCheck(func(ctx context.Context, _ *config.Config, site string, findings *[]alert.Finding) {
+	siteContentCheck(nil, func(ctx context.Context, _ *config.Config, site string, findings *[]alert.Finding) {
 		if site == h.p("var/www/c") {
 			cancel()
 			return
