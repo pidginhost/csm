@@ -39,6 +39,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - PHP files cleaned after detection no longer use automatic response capacity when their permissions or timestamps change.
 - When the firewall is off, CSM reports leftover rules or says when it cannot check them.
 - CSM no longer reports an unexpected setgid bit on the `wall` command on Debian 11 and 12 and Ubuntu 20.04 to 23.10.
+- If CSM cannot undo its mail changes, package removal stops and CSM tries to resume monitoring.
+- On Debian and Ubuntu, CSM keeps its service settings and web server rules after a failed upgrade or package conflict.
 
 ## [4.22.0] - 2026-12-23
 

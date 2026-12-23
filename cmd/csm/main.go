@@ -572,22 +572,26 @@ func parseInstallFlags(args []string) (phpShield, phpShieldOnly, packageMode boo
 	return phpShield, phpShieldOnly, packageMode
 }
 
-func parseUninstallFlags(args []string) (bool, error) {
-	purge := false
+func parseUninstallFlags(args []string) (purge, packageMode bool, err error) {
 	for i := 2; i < len(args); i++ {
 		switch args[i] {
 		case "--purge":
 			purge = true
+		case "--package-mode":
+			packageMode = true
 		case "--config", "--config-dir":
 			i++
 			if i >= len(args) {
-				return false, fmt.Errorf("%s requires a path", args[i-1])
+				return false, false, fmt.Errorf("%s requires a path", args[i-1])
 			}
 		default:
-			return false, fmt.Errorf("unknown uninstall flag %q", args[i])
+			return false, false, fmt.Errorf("unknown uninstall flag %q", args[i])
 		}
 	}
-	return purge, nil
+	if purge && packageMode {
+		return false, false, errors.New("--purge cannot be combined with --package-mode")
+	}
+	return purge, packageMode, nil
 }
 
 func runInstall() {
@@ -674,10 +678,23 @@ func runPHPShieldSwitch(verb string, apply func(*Installer) error) {
 }
 
 func runUninstall() {
-	purge, err := parseUninstallFlags(os.Args)
+	purge, packageMode, err := parseUninstallFlags(os.Args)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Uninstall failed: %v\n", err)
 		os.Exit(2)
+	}
+	if packageMode {
+		installer := &Installer{
+			BinaryPath: binaryPath,
+			StatePath: packageStatePath(func() (*config.Config, error) {
+				return tryLoadConfigLiteWith(secretFreeLoadOptions)
+			}, os.Stderr),
+		}
+		if err := installer.RevertMailForPackage(); err != nil {
+			fmt.Fprintf(os.Stderr, "Uninstall failed: %v\n", err)
+			os.Exit(1)
+		}
+		return
 	}
 	cfgPath, configExplicit := configPathFromArgs(os.Args)
 	if !configExplicit {
@@ -706,6 +723,20 @@ func runUninstall() {
 		fmt.Fprintf(os.Stderr, "Uninstall failed: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+// packageStatePath finds the state directory whose lock keeps the daemon out.
+// No daemon starts on a config that does not load, so a broken config falls
+// back to the default instead of keeping the package on the host.
+func packageStatePath(load func() (*config.Config, error), warnings io.Writer) string {
+	cfg, err := load()
+	if err == nil {
+		return cfg.StatePath
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		fmt.Fprintf(warnings, "Warning: config not loaded, using state directory %s: %v\n", defaultStatePath, err)
+	}
+	return defaultStatePath
 }
 
 func resolveUninstallStorage(purge bool, configPath string, load func() (*config.Config, error)) (string, string, string, error) {

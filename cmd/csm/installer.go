@@ -396,37 +396,69 @@ func (inst *Installer) removeService(ops installerOperations, purge bool) error 
 	return removeInstallerPath(ops.remove, systemdUnitPath)
 }
 
+// stopForRemoval stops the daemon and keeps it from starting until release.
+// stopErr is systemctl's own failure, which matters only to the restart hint.
+func (inst *Installer) stopForRemoval(ops installerOperations) (release func(), stopErr, err error) {
+	if ops.getuid() != 0 {
+		return nil, nil, fmt.Errorf("uninstall must be run as root")
+	}
+
+	stopErr = ops.runCommand("systemctl", "stop", "csm.service")
+	if ops.daemonLive() {
+		return nil, stopErr, fmt.Errorf("csm.service is still running; refusing to remove files")
+	}
+	releaseStateLock, lockErr := ops.acquireStateLock(inst.StatePath)
+	if lockErr != nil {
+		return nil, stopErr, fmt.Errorf("csm.service state lock is held; refusing to remove files: %w", lockErr)
+	}
+	if ops.daemonLive() {
+		releaseStateLock()
+		return nil, stopErr, fmt.Errorf("csm.service started while uninstall was acquiring its state lock; refusing to remove files")
+	}
+	return releaseStateLock, stopErr, nil
+}
+
+// withRestartHint tells the operator how to get the stopped daemon back.
+func (inst *Installer) withRestartHint(err, stopErr error) error {
+	// A retry after partial removal can find no unit or executable
+	// even when the daemon is no longer running.
+	if stopErr != nil {
+		return fmt.Errorf("%w. Could not stop csm.service (%v). Check its status before restarting", err, stopErr)
+	}
+	info, statErr := os.Stat(inst.BinaryPath)
+	if statErr != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+		return fmt.Errorf("%w. CSM is stopped. Check the executable at %s before restarting", err, inst.BinaryPath)
+	}
+	return fmt.Errorf("%w. CSM is stopped. To start it again, run systemctl start csm", err)
+}
+
+// RevertMailForPackage is the part of Uninstall a package removal needs while
+// the binary still exists. The package manager removes the files itself.
+func (inst *Installer) RevertMailForPackage() error {
+	ops := inst.ops()
+	release, stopErr, err := inst.stopForRemoval(ops)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if err := ops.revertMailIntegrations(); err != nil {
+		return inst.withRestartHint(fmt.Errorf("reverting mail integrations: %w", err), stopErr)
+	}
+	fmt.Println("  mail integrations reverted")
+	return nil
+}
+
 func (inst *Installer) Uninstall(purge bool) error {
 	fmt.Println("=== Continuous Security Monitor - Uninstall ===")
 	ops := inst.ops()
 
-	if ops.getuid() != 0 {
-		return fmt.Errorf("uninstall must be run as root")
-	}
-
-	stopErr := ops.runCommand("systemctl", "stop", "csm.service")
-	if ops.daemonLive() {
-		return fmt.Errorf("csm.service is still running; refusing to remove files")
-	}
-	releaseStateLock, lockErr := ops.acquireStateLock(inst.StatePath)
-	if lockErr != nil {
-		return fmt.Errorf("csm.service state lock is held; refusing to remove files: %w", lockErr)
+	releaseStateLock, stopErr, err := inst.stopForRemoval(ops)
+	if err != nil {
+		return err
 	}
 	defer releaseStateLock()
-	if ops.daemonLive() {
-		return fmt.Errorf("csm.service started while uninstall was acquiring its state lock; refusing to remove files")
-	}
 	if err := inst.removeService(ops, purge); err != nil {
-		// A retry after partial removal can find no unit or executable
-		// even when the daemon is no longer running.
-		if stopErr != nil {
-			return fmt.Errorf("%w. Could not stop csm.service (%v). Check its status before restarting", err, stopErr)
-		}
-		info, statErr := os.Stat(inst.BinaryPath)
-		if statErr != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
-			return fmt.Errorf("%w. CSM is stopped. Check the executable at %s before restarting", err, inst.BinaryPath)
-		}
-		return fmt.Errorf("%w. CSM is stopped. To start it again, run systemctl start csm", err)
+		return inst.withRestartHint(err, stopErr)
 	}
 	for _, name := range []string{"csm.timer", "csm-critical.service", "csm-critical.timer", "csm-deep.service", "csm-deep.timer"} {
 		if err := removeInstallerPath(ops.remove, "/etc/systemd/system/"+name); err != nil {

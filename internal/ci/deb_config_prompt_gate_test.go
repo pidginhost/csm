@@ -100,7 +100,7 @@ func (tree packageConfigTree) run(t *testing.T, script string, args ...string) e
 			"MARKER=$TEST_ROOT$MARKER\nLEGACY_MARKER=$TEST_ROOT$LEGACY_MARKER\n" +
 			detection + "is_placeholder_config() {" + funcs
 	} else {
-		const purge = `if [[ "${1:-}" = purge ]]; then`
+		const purge = `if [ "${1:-}" = purge ]; then`
 		_, tail, start := strings.Cut(source, "\nPREFERRED_CONFIG=")
 		paths, cleanup, end := strings.Cut(tail, purge)
 		if !start || !end {
@@ -108,7 +108,7 @@ func (tree packageConfigTree) run(t *testing.T, script string, args ...string) e
 		}
 		body = "PREFERRED_CONFIG=" + paths + relocate + purge + cleanup
 	}
-	cmd := exec.Command("bash", append([]string{"-c", body, script}, args...)...)
+	cmd := exec.Command("sh", append([]string{"-c", body, script}, args...)...)
 	cmd.Env = append(os.Environ(), "TEST_ROOT="+tree.root)
 	return cmd.Run()
 }

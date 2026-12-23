@@ -1,17 +1,95 @@
-#!/bin/bash
+#!/bin/sh
 # Pre-removal hook.
 #
-# rpm passes $1=0 on full uninstall and $1=1 on upgrade-leftover. deb passes
-# "remove" or "upgrade". On upgrade the new package's postinstall has already
-# unpacked, restarted, and restored the configured binary protection. Running
-# the uninstall body here would alter that protection and disable the unit.
-if [[ "${1:-}" = "1" ]] || [[ "${1:-}" = "upgrade" ]]; then
-    exit 0
+# rpm passes the number of versions left: 0 on full uninstall, more on an
+# upgrade. dpkg passes "remove", and calls this hook with "upgrade",
+# "failed-upgrade" or "deconfigure" while CSM stays installed. On upgrade the
+# new package's postinstall may already have restarted the daemon and restored
+# the binary protection, so anything but a full removal leaves the host alone.
+case "${1:-}" in
+    0 | remove) ;;
+    *) exit 0 ;;
+esac
+
+# Both removal scripts must work without any files from the package.
+# A missing completion record alone does not rule out a partial install.
+mail_applied() {
+    [ ! -e /var/lib/csm/antispam/installed.json ] || return 0
+    for file in /etc/exim.conf.local /etc/exim.conf \
+        /usr/local/cpanel/etc/exim/acls/ACL_SPAM_SCAN_CHECK_BLOCK/custom_begin_spam_scan_check \
+        /usr/local/cpanel/etc/exim/acls/ACL_SPAM_SCAN_BLOCK/custom_begin_spam_scan \
+        /usr/local/cpanel/etc/exim/acls/ACL_CHECK_MESSAGE_POST_BLOCK/custom_begin_check_message_post; do
+        [ -f "$file" ] || continue
+        grep -qE '# CSM-(ANTISPAM|FORWARD-GUARD (ROUTER|TRANSPORT)) (BEGIN|END)|csm_forward_(guard|hold):' "$file"
+        [ "$?" -eq 1 ] || return 0
+    done
+    for file in /etc/rspamd/local.d/*.conf /etc/rspamd/override.d/*.conf \
+        /etc/rspamd/override.d/worker-fuzzy.inc /etc/rspamd/lua.local.d/csm_*.lua \
+        /usr/local/cpanel/base/3rdparty/roundcube/config/inc.d/zz-csm-antispam.inc.php; do
+        [ -f "$file" ] || continue
+        awk '
+            FILENAME ~ /[.]php$/ && NR == 1 && $0 == "<?php" { php = 1; next }
+            {
+                if (FILENAME ~ /[.]php$/) owned = php && $0 == "# csm-managed-version: 1"
+                else if (FILENAME ~ /[.]lua$/) owned = $0 == "-- csm-managed-version: 1"
+                else owned = $0 == "# csm-managed-version: 1"
+                exit
+            }
+            END { exit !owned }
+        ' "$file"
+        [ "$?" -eq 1 ] || return 0
+    done
+    return 1
+}
+
+active=0
+systemctl is-active --quiet csm.service 2>/dev/null && active=1
+
+# dpkg may back out of a conflict after this script has succeeded. Remember
+# enablement separately: a running service need not be enabled at boot.
+restore=/var/lib/csm/.pkg-removing
+if [ "$1" = remove ] && [ "${2:-}" = in-favour ]; then
+    enabled=0
+    systemctl is-enabled --quiet csm.service 2>/dev/null && enabled=1
+    rm -f "$restore" || exit 1
+    if [ "$enabled" = 1 ] || [ "$active" = 1 ]; then
+        printf '%s %s\n' "$enabled" "$active" > "$restore" || exit 1
+    fi
 fi
+
+# The worker needs the binary. Only a failure to execute it can fall back
+# to checking the host directly. Never ignore an error from a running worker.
+status=127
+if [ -f /opt/csm/csm ] && [ -x /opt/csm/csm ]; then
+    status=0
+    /opt/csm/csm uninstall --package-mode || status=$?
+fi
+case "$status" in
+    0) ;;
+    126 | 127)
+        if mail_applied; then
+            rm -f "$restore"
+            echo "csm: mail integrations are still applied and /opt/csm/csm is unavailable, so the package was not removed. Reinstall the package, then remove it again." >&2
+            exit 1
+        fi
+        ;;
+    *)
+        # The command stops the daemon before taking its lock. It has
+        # released that lock by now, even on a failed mail transaction.
+        rm -f "$restore"
+        if [ "$active" = 1 ]; then
+            systemctl start csm.service || echo "WARNING: could not restart CSM. Check systemctl status csm.service." >&2
+        fi
+        echo "csm: the package was not removed. Fix the error above and remove it again." >&2
+        exit 1
+        ;;
+esac
 
 chattr -i /opt/csm/csm 2>/dev/null || true
 systemctl stop csm.service 2>/dev/null || true
 # Put back the website prepend settings the PHP Shield response switched off.
 # On failure the Shield and its plugin list stay, so plugins keep loading.
-/opt/csm/csm disable --php-shield-overrides || echo "csm: some website PHP prepend settings were not restored; see the error above" >&2
+if [ "$status" = 0 ]; then
+    /opt/csm/csm disable --php-shield-overrides || echo "csm: some website PHP prepend settings were not restored; see the error above" >&2
+fi
 systemctl disable csm.service 2>/dev/null || true
