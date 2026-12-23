@@ -23,8 +23,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 - PHP files cleaned after detection no longer use automatic response capacity when their permissions or timestamps change.
 - CSM no longer reports an unexpected setgid bit on the `wall` command on Debian 11 and 12 and Ubuntu 20.04 to 23.10.
-- Removing the RPM or Debian package now takes out the forward guard and antispam integration first and stays installed, with the reason shown, if that fails.
-- On Debian and Ubuntu, a failed upgrade or a package conflict no longer stops CSM or removes its web server rules while it stays installed.
+- If CSM cannot undo its mail changes, package removal stops and CSM tries to resume monitoring.
+- On Debian and Ubuntu, CSM keeps its service settings and web server rules after a failed upgrade or package conflict.
 
 ## [4.22.0] - 2026-12-23
 

@@ -43,7 +43,7 @@ func postremoveChallengeFunction(t *testing.T, root string) string {
 
 func runPostremoveChallengeFunction(t *testing.T, fn, suffix string) ([]byte, error) {
 	t.Helper()
-	cmd := exec.Command("bash", "-c", fn+"\n"+suffix) // #nosec G204 -- fn is extracted from the checked-in package script and paths are test temp dirs.
+	cmd := exec.Command("sh", "-c", fn+"\n"+suffix) // #nosec G204 -- fn is extracted from the checked-in package script and paths are test temp dirs.
 	return cmd.CombinedOutput()
 }
 
@@ -362,7 +362,7 @@ func TestPostinstallCreatesThePeerLogDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "[[ -d " + filepath.Dir(webserver.PeerLogFile) + " ]] || install -d -m 0750 " + filepath.Dir(webserver.PeerLogFile)
+	want := "[ -d " + filepath.Dir(webserver.PeerLogFile) + " ] || install -d -m 0750 " + filepath.Dir(webserver.PeerLogFile)
 	if !strings.Contains(string(body), want) {
 		t.Fatalf("postinstall.sh does not create the peer log directory: want %q", want)
 	}

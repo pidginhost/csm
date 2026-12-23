@@ -326,12 +326,12 @@ The package uses FHS paths for config, state, drop-ins, and shipped profiles. Up
 
 Removing the RPM or Debian package stops CSM and takes out the forward guard and antispam integration before the executable is deleted. It restores the mail files CSM replaced, like [`csm uninstall`](cli.md#uninstall). Upgrades leave the mail integrations alone.
 
-If a mail change fails, the package stays installed and the package manager shows the reason. CSM stays stopped. Earlier changes may already have taken effect.
+If a mail change fails, the package stays installed and the package manager shows the reason. If CSM was running, the package manager tries to start it again. A stopped service stays stopped.
 
-1. Fix the reported problem.
-2. Remove the package again. To keep CSM instead, run `systemctl start csm`. It applies the configured integrations again.
+1. Check `systemctl status csm` and fix the reported problem. Earlier mail changes may already have taken effect.
+2. Retry removal. If you keep CSM and it is stopped, run `systemctl start csm` to apply the configured integrations again.
 
-If `/opt/csm/csm` is missing while a mail integration is still applied, reinstall the package first, then remove it.
+If `/opt/csm/csm` is missing or cannot run while a mail integration is still applied, reinstall the package first, then remove it.
 
 On Debian and Ubuntu:
 

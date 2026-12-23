@@ -43,7 +43,7 @@ Commands:
 }
 
 func configApplyImmutability() {
-	cfg := loadConfigLite()
+	cfg := loadConfigLiteWith(secretFreeLoadOptions)
 	if err := setBinaryImmutable(binaryPath, cfg.Integrity.Immutable); err != nil {
 		if errors.Is(err, errImmutableUnsupported) {
 			fmt.Fprintf(os.Stderr, "Warning: binary immutable flag not applied: %v\n", err)
