@@ -1071,3 +1071,34 @@ func TestResolveSiteRootPathTenantLinks(t *testing.T) {
 		}
 	}
 }
+
+// Unchanged compares the owner too: a chown keeps the device and inode.
+func TestSiteRootUnchangedComparesIdentity(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := info.Sys().(*syscall.Stat_t)
+	prev := siteRootReopen
+	t.Cleanup(func() { siteRootReopen = prev })
+	siteRootReopen = func(string) (os.FileInfo, error) { return os.Lstat(dir) }
+	same := SiteRoot{Path: dir, Dev: uint64(st.Dev), Ino: st.Ino, UID: st.Uid, Sources: []SiteSource{{Kind: "root"}}}
+	if !same.Unchanged() {
+		t.Error("the same directory counts as changed")
+	}
+	for name, change := range map[string]func(*SiteRoot){
+		"owner":  func(r *SiteRoot) { r.UID++ },
+		"inode":  func(r *SiteRoot) { r.Ino++ },
+		"device": func(r *SiteRoot) { r.Dev++ },
+	} {
+		other := same
+		change(&other)
+		if other.Unchanged() {
+			t.Errorf("another %s counts as unchanged", name)
+		}
+	}
+}

@@ -175,16 +175,20 @@ func TestSiteRootsOwnerWalksVisitEachFileOnce(t *testing.T) {
 }
 
 func TestSiteRootsCopiesAreIndependent(t *testing.T) {
-	s := SiteRoots{Roots: []SiteRoot{{Path: "/srv/a", Account: "alice", Sources: []SiteSource{{Kind: "root", Links: []string{"/srv/l"}, Uses: SiteUseScan}}}},
-		Issues: []SiteIssue{{Source: SiteSource{Links: []string{"/srv/l"}}, Reason: "r"}}}
+	s := SiteRoots{Roots: []SiteRoot{{Path: "/srv/a", Account: "alice", Sources: []SiteSource{{Kind: "root", Links: []string{"/srv/l"}, TenantLinks: []string{"/srv/l"}, Uses: SiteUseScan}}}},
+		Issues: []SiteIssue{{Source: SiteSource{Links: []string{"/srv/l"}, TenantLinks: []string{"/srv/l"}}, Reason: "r"}}}
 	c := s.clone()
 	c.Roots[0].Sources[0].Links[0], c.Roots[0].Sources[0].Uses, c.Issues[0].Source.Links[0] = "x", 0, "x"
+	c.Roots[0].Sources[0].TenantLinks[0], c.Issues[0].Source.TenantLinks[0] = "x", "x"
 	own := s.ForAccount("alice")
 	own[0].Sources[0].Links[0] = "y"
 	deep, _ := s.Deepest("/srv/a/x")
 	deep.Sources[0].Uses = 0
 	if s.Roots[0].Sources[0].Links[0] != "/srv/l" || s.Roots[0].Sources[0].Uses != SiteUseScan || s.Issues[0].Source.Links[0] != "/srv/l" {
 		t.Fatalf("copies alias the snapshot: %+v", s)
+	}
+	if s.Roots[0].Sources[0].TenantLinks[0] != "/srv/l" || s.Issues[0].Source.TenantLinks[0] != "/srv/l" {
+		t.Fatalf("copies share the tenant links: %+v", s)
 	}
 }
 

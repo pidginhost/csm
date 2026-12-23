@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
@@ -64,8 +66,11 @@ func foundSitesDropIn(cfg *config.Config, notes io.Writer) (string, error) {
 		}
 		grants = append(grants, grant)
 	}
-	fmt.Fprintf(notes, "web server sites: %d; already covered: %d; covered by this output: %d; left out: %d\n", found, covered, len(grants), found-covered-len(grants))
-	if len(grants) == 0 {
+	fmt.Fprintf(notes, "web server sites: %d; covered by csm systemd-roots: %d; covered by this output: %d; left out: %d\n", found, covered, len(grants), found-covered-len(grants))
+	switch {
+	case len(grants) == 0 && covered > 0:
+		return "", errors.New("no further site needs or can get one; csm systemd-roots without --found-sites prints the grants for the covered sites")
+	case len(grants) == 0:
 		return "", errors.New("no site needs or can get one")
 	}
 
@@ -97,6 +102,12 @@ func webServerSources(site checks.SiteRoot) []checks.SiteSource {
 	return slices.DeleteFunc(slices.Clone(site.Sources), func(s checks.SiteSource) bool { return s.Kind == "account_roots" })
 }
 
+// unsafeUnitRune reports runes that systemd refuses in a unit file, and ones
+// that could hide text from the operator who reviews it.
+func unsafeUnitRune(r rune) bool {
+	return unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp, unicode.Noncharacter_Code_Point)
+}
+
 const moveFoundSite = "move the site below a root-owned directory such as /srv/sites"
 
 // foundSiteGrant returns the directory to grant for a site, or why there is
@@ -118,18 +129,24 @@ func foundSiteGrant(site checks.SiteRoot, sources []checks.SiteSource) (grant, r
 		name, _, _ := strings.Cut(below, "/")
 		blocking := filepath.Join("/", grant, name)
 		fix = moveFoundSite
-		if blocking != site.Path {
-			fix = fmt.Sprintf("make root the owner of %s itself, not of its contents, and remove write access for group and others there, or %s", blocking, moveFoundSite)
+		// Changing the owner is no help when the directory above the site can
+		// never be a grant, such as /data for /data/shop.
+		if blocking != site.Path && (filepath.Dir(site.Path) != blocking || !platform.RefusedSiteRoot(blocking)) {
+			fix = fmt.Sprintf("make root the owner of %s itself, not of its contents, and remove write access for group and others there. For example, mode 0755 lets the previous owner and the web server still enter it. The previous owner can then no longer create, rename or delete entries directly in it, such as a link to a release. Or %s", blocking, moveFoundSite)
 		}
 		// Such an entry gets no grant either, and stops the default output.
 		return "", blocking + " is not under root's control alone", fix + ". Do not add the site to account_roots before that."
-	case checks.EscapeSiteText(strings.ReplaceAll(grant, `\`, "")) != strings.ReplaceAll(grant, `\`, ""):
+	case !utf8.ValidString(grant) || strings.ContainsFunc(grant, unsafeUnitRune):
 		return "", "a directory name has control or format characters, or is not UTF-8", "rename the directory"
 	}
 
 	sources = slices.DeleteFunc(slices.Clone(sources), func(s checks.SiteSource) bool { return s.Uses&checks.SiteUseGrant == 0 })
 	if len(sources) == 0 {
-		return "", "the web server configuration names it only under a condition", "if CSM may change files there, add it to account_roots and install the output of csm systemd-roots"
+		return "", "the web server configuration names it only under a condition", "if CSM may change files there, add it to account_roots, " + checks.AccountRootsSteps
+	}
+	sources = slices.DeleteFunc(sources, func(s checks.SiteSource) bool { return s.Uses&checks.SiteUseFileAction == 0 })
+	if len(sources) == 0 {
+		return "", "the owner of the site directory could not be resolved", "correct the local account records or the UID_MIN setting, then run the command again"
 	}
 	// A tenant must not choose with a link which directory gets the grant.
 	outside := ""

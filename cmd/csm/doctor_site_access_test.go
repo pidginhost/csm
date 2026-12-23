@@ -71,6 +71,11 @@ func TestSiteAccessDoctor(t *testing.T) {
 		{name: "authorized by account_roots", access: strict(), sites: []checks.SiteRoot{
 			siteRoot("/srv/a", checks.SiteSource{Kind: "account_roots", Uses: checks.SiteUseFileAction | checks.SiteUseGrant}),
 			siteRoot("/srv/b", shop.Sources[0], checks.SiteSource{Kind: "account_roots", Uses: checks.SiteUseFileAction | checks.SiteUseGrant})}},
+		{name: "account_roots without a grant", access: strict(), status: "warn", message: []string{"cannot write to 1 of 1 sites"}, sites: []checks.SiteRoot{
+			siteRoot("/srv/b", shop.Sources[0], checks.SiteSource{Kind: "account_roots", Uses: checks.SiteUseScan})}},
+		{name: "owner not known", sites: []checks.SiteRoot{siteRoot("/srv/u", webSource(checks.SiteUseScan|checks.SiteUseGrant))}, access: strict()},
+		{name: "only account_roots allows file actions", access: strict(), sites: []checks.SiteRoot{
+			siteRoot("/srv/c", webSource(checks.SiteUseScan), checks.SiteSource{Kind: "account_roots", Uses: checks.SiteUseScan | checks.SiteUseFileAction})}},
 		{name: "no site", access: strict()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

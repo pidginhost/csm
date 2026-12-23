@@ -110,7 +110,7 @@ func (s SiteTarget) lookup(path string, roots []string) (clean string, info os.F
 }
 
 // listSiteAdvice ends the refusals that an account_roots entry can lift.
-const listSiteAdvice = "Check the directory, then add it to account_roots, " + AccountRootsCondition
+const listSiteAdvice = "Check the directory, then add it to account_roots, " + AccountRootsSteps
 
 var errSiteFileMissing = errors.New("file not found")
 

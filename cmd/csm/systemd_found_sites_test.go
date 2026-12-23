@@ -117,23 +117,23 @@ func TestSystemdRootsFoundSites(t *testing.T) {
 		counts    string
 	}{
 		{"one site", []checks.SiteRoot{webSite("/var/www/shop")}, map[string]string{"/var/www/shop": "/var/www"},
-			foundDropIn(`"-/var/www"`), "1; already covered: 0; covered by this output: 1; left out: 0"},
+			foundDropIn(`"-/var/www"`), "1; covered by csm systemd-roots: 0; covered by this output: 1; left out: 0"},
 		// "-" sorts before "/", so the sibling comes between parent and child.
 		{"nested and siblings", []checks.SiteRoot{webSite("/srv/a/c/x"), webSite("/srv/a-b/x"), webSite("/srv/a/y"), webSite("/srv/a/z")},
 			map[string]string{"/srv/a/c/x": "/srv/a/c", "/srv/a-b/x": "/srv/a-b", "/srv/a/y": "/srv/a", "/srv/a/z": "/srv/a"},
-			foundDropIn(`"-/srv/a"`, `"-/srv/a-b"`), "4; already covered: 0; covered by this output: 4; left out: 0"},
+			foundDropIn(`"-/srv/a"`, `"-/srv/a-b"`), "4; covered by csm systemd-roots: 0; covered by this output: 4; left out: 0"},
 		{"quoting", []checks.SiteRoot{webSite(`/srv/a "b" \c 5%n/x`)}, map[string]string{`/srv/a "b" \c 5%n/x`: `/srv/a "b" \c 5%n`},
-			foundDropIn(`"-/srv/a \"b\" \\c 5%%n"`), "1; already covered: 0; covered by this output: 1; left out: 0"},
+			foundDropIn(`"-/srv/a \"b\" \\c 5%%n"`), "1; covered by csm systemd-roots: 0; covered by this output: 1; left out: 0"},
 		{"covered by the default output", []checks.SiteRoot{webSite("/usr/lib/www/a"), webSite("/usr/lib-www/b"), siteRoot("/srv/only", checks.SiteSource{Kind: "account_roots"})},
 			map[string]string{"/usr/lib-www/b": "/usr/lib-www/b"},
-			foundDropIn(`"-/usr/lib-www/b"`), "2; already covered: 1; covered by this output: 1; left out: 0"},
+			foundDropIn(`"-/usr/lib-www/b"`), "2; covered by csm systemd-roots: 1; covered by this output: 1; left out: 0"},
 		{"one of two declarations is conditional", []checks.SiteRoot{both}, map[string]string{"/var/www/both": "/var/www"},
-			foundDropIn(`"-/var/www"`), "1; already covered: 0; covered by this output: 1; left out: 0"},
+			foundDropIn(`"-/var/www"`), "1; covered by csm systemd-roots: 0; covered by this output: 1; left out: 0"},
 		{"root's link outside the grant", []checks.SiteRoot{rootLink}, map[string]string{"/var/www/linked": "/var/www"},
-			foundDropIn(`"-/var/www"`), "1; already covered: 0; covered by this output: 1; left out: 0"},
-		{"tenant links inside the grant", []checks.SiteRoot{siteRoot("/var/www/a/rel", webSource(checks.SiteUseGrant, "/var/www/a/current"))},
+			foundDropIn(`"-/var/www"`), "1; covered by csm systemd-roots: 0; covered by this output: 1; left out: 0"},
+		{"tenant links inside the grant", []checks.SiteRoot{siteRoot("/var/www/a/rel", webSource(checks.SiteUseGrant|checks.SiteUseFileAction, "/var/www/a/current"))},
 			map[string]string{"/var/www/a/rel": "/var/www"},
-			foundDropIn(`"-/var/www"`), "1; already covered: 0; covered by this output: 1; left out: 0"},
+			foundDropIn(`"-/var/www"`), "1; covered by csm systemd-roots: 0; covered by this output: 1; left out: 0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			foundSitesHost(t, checks.SiteRoots{Roots: tc.sites, Complete: true}, tc.ancestors)
@@ -148,7 +148,10 @@ func TestSystemdRootsFoundSites(t *testing.T) {
 // A site without a grant is named with the reason and what to do. It never
 // takes the grant of a good site away, and alone it leaves stdout empty.
 func TestSystemdRootsNamesLeftOutSites(t *testing.T) {
-	const grantUses = checks.SiteUseScan | checks.SiteUseGrant
+	const grantUses = checks.SiteUseScan | checks.SiteUseGrant | checks.SiteUseFileAction
+	const badName = "a directory name has control or format characters, or is not UTF-8. Fix: rename the directory"
+	escaped := siteRoot("/srv/a\x1b/b/x", webSource(grantUses))
+	escaped.Sources[0].File = "/etc/nginx/b\x1b.conf"
 	const notListed = " Do not add the site to account_roots before that."
 	for _, tc := range []struct {
 		name     string
@@ -157,9 +160,9 @@ func TestSystemdRootsNamesLeftOutSites(t *testing.T) {
 		want     string
 	}{
 		{"conditional", siteRoot("/srv/s/c", webSource(checks.SiteUseScan)), "/srv/s",
-			"the web server configuration names it only under a condition. Fix: if CSM may change files there, add it to account_roots and install the output of csm systemd-roots"},
+			"the web server configuration names it only under a condition. Fix: if CSM may change files there, add it to account_roots, " + checks.AccountRootsSteps},
 		{"conditional below a tenant", siteRoot("/srv/t/c", webSource(checks.SiteUseScan)), "/srv",
-			"/srv/t is not under root's control alone. Fix: make root the owner of /srv/t itself, not of its contents, and remove write access for group and others there, or move the site below a root-owned directory such as /srv/sites." + notListed},
+			"/srv/t is not under root's control alone. Fix: " + rootOwner("/srv/t") + notListed},
 		{"tmp", webSite("/tmp/s/x"), "/tmp/s", "it is below /tmp. Fix: move the site below a root-owned directory such as /srv/sites"},
 		{"var tmp", webSite("/var/tmp/x"), "", "it is below /var/tmp. Fix: move the site below a root-owned directory such as /srv/sites"},
 		{"var lib", webSite("/var/lib/x/y"), "/var/lib/x", "it is below /var/lib. Fix: move the site below a root-owned directory such as /srv/sites"},
@@ -167,37 +170,72 @@ func TestSystemdRootsNamesLeftOutSites(t *testing.T) {
 		{"changed", webSite("/srv/s/gone"), "", "the site directory changed. Fix: run the command again"},
 		{"unreadable", webSite("/srv/s/e"), "error", "cannot check its directories: permission denied. Fix: correct the problem, then run the command again"},
 		{"parent of www-data", webSite("/var/www/html"), "/var",
-			"/var/www is not under root's control alone. Fix: make root the owner of /var/www itself, not of its contents, and remove write access for group and others there, or move the site below a root-owned directory such as /srv/sites." + notListed},
+			"/var/www is not under root's control alone. Fix: " + rootOwner("/var/www") + notListed},
 		{"site directly below a top-level directory", webSite("/data/shop"), "/data",
 			"/data/shop is not under root's control alone. Fix: move the site below a root-owned directory such as /srv/sites." + notListed},
+		{"top-level directory of a user", webSite("/data/shop"), "",
+			"/data is not under root's control alone. Fix: move the site below a root-owned directory such as /srv/sites." + notListed},
+		{"below a top-level directory of a user", webSite("/data/bob/www"), "",
+			"/data is not under root's control alone. Fix: " + rootOwner("/data") + notListed},
+		{"below a group-writable /usr/local", webSite("/usr/local/shop"), "/usr",
+			"/usr/local is not under root's control alone. Fix: move the site below a root-owned directory such as /srv/sites." + notListed},
 		{"system directory", webSite("/usr/local/www/x"), "/usr/local",
-			"/usr/local/www is not under root's control alone. Fix: make root the owner of /usr/local/www itself, not of its contents, and remove write access for group and others there, or move the site below a root-owned directory such as /srv/sites." + notListed},
+			"/usr/local/www is not under root's control alone. Fix: " + rootOwner("/usr/local/www") + notListed},
 		{"tenant link outside", siteRoot("/srv/r/x", webSource(grantUses, "/srv/r/ok", "/var/www/a/current")), "/srv/r",
 			"the link /var/www/a/current leads to it from outside /srv/r. Fix: point the web server at the real directory"},
-		{"control character", webSite("/srv/a\x1b/x"), "/srv/a\x1b", "a directory name has control or format characters, or is not UTF-8. Fix: rename the directory"},
-		{"format character", webSite("/srv/a\u202e/x"), "/srv/a\u202e", "a directory name has control or format characters, or is not UTF-8. Fix: rename the directory"},
-		{"not UTF-8", webSite("/srv/a\xff/x"), "/srv/a\xff", "a directory name has control or format characters, or is not UTF-8. Fix: rename the directory"},
+		{"escaped link", siteRoot("/srv/r/x", webSource(grantUses, "/var/www/a\x1b")), "/srv/r",
+			`the link /var/www/a\x1b leads to it from outside /srv/r. Fix: point the web server at the real directory`},
+		{"escaped directory", escaped, "/srv", `/srv/a\x1b is not under root's control alone. Fix: ` + rootOwner(`/srv/a\x1b`) + notListed},
+		{"owner not known", siteRoot("/srv/s/u", webSource(checks.SiteUseScan|checks.SiteUseGrant)), "/srv/s",
+			"the owner of the site directory could not be resolved. Fix: correct the local account records or the UID_MIN setting, then run the command again"},
+		// Without the backslash the bytes around it are valid UTF-8.
+		{"backslash inside a rune", webSite("/srv/a\xc3\\\xa9/x"), "/srv/a\xc3\\\xa9", badName},
+		{"noncharacter", webSite("/srv/a\ufdd0/x"), "/srv/a\ufdd0", badName},
+		{"last code point of a plane", webSite("/srv/a\U0001ffff/x"), "/srv/a\U0001ffff", badName},
+		{"line separator", webSite("/srv/a\u2028/x"), "/srv/a\u2028", badName},
+		{"control character", webSite("/srv/a\x1b/x"), "/srv/a\x1b", badName},
+		{"format character", webSite("/srv/a\u202e/x"), "/srv/a\u202e", badName},
+		{"not UTF-8", webSite("/srv/a\xff/x"), "/srv/a\xff", badName},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ancestors := map[string]string{"/var/www/good": "/srv/good"}
-			if tc.ancestor != "" {
+			switch {
+			case tc.ancestor != "":
 				ancestors[tc.site.Path] = tc.ancestor
+			case strings.HasPrefix(tc.site.Path, "/data/"):
+				ancestors[tc.site.Path] = "" // no directory of root at all
 			}
-			line := "no grant for " + checks.EscapeSiteText(tc.site.Path) + " (/etc/nginx/site.conf:4): " + tc.want + "\n"
+			line := "no grant for " + checks.EscapeSiteText(tc.site.Path) + " (" + checks.EscapeSiteText(tc.site.Sources[0].Location()) + "): " + tc.want + "\n"
 
 			foundSitesHost(t, checks.SiteRoots{Roots: []checks.SiteRoot{webSite("/var/www/good"), tc.site}, Complete: true}, ancestors)
 			status, stdout, stderr := runRoots(&config.Config{}, true)
-			if want := line + "web server sites: 2; already covered: 0; covered by this output: 1; left out: 1\n"; status != 0 || stderr != want || stdout != foundDropIn(`"-/srv/good"`) {
+			if want := line + "web server sites: 2; covered by csm systemd-roots: 0; covered by this output: 1; left out: 1\n"; status != 0 || stderr != want || stdout != foundDropIn(`"-/srv/good"`) {
 				t.Errorf("beside a good site: status %d, stdout %q, stderr\n%s\nwant\n%s", status, stdout, stderr, want)
 			}
 
 			foundSitesHost(t, checks.SiteRoots{Roots: []checks.SiteRoot{tc.site}, Complete: true}, ancestors)
 			status, stdout, stderr = runRoots(&config.Config{}, true)
-			if want := line + "web server sites: 1; already covered: 0; covered by this output: 0; left out: 1\n" +
+			if want := line + "web server sites: 1; covered by csm systemd-roots: 0; covered by this output: 0; left out: 1\n" +
 				"Cannot generate found-site grants: no site needs or can get one\n"; status != 1 || stdout != "" || stderr != want {
 				t.Errorf("alone: status %d, stdout %q, stderr\n%s\nwant\n%s", status, stdout, stderr, want)
 			}
 		})
+	}
+}
+
+func rootOwner(dir string) string {
+	return "make root the owner of " + dir + " itself, not of its contents, and remove write access for group and others there. For example, mode 0755 lets the previous owner and the web server still enter it. The previous owner can then no longer create, rename or delete entries directly in it, such as a link to a release. Or move the site below a root-owned directory such as /srv/sites."
+}
+
+// Sites under the grants of the other output need nothing from this one. That
+// output may not be installed yet, so the last line names its command.
+func TestSystemdRootsNamesTheOtherOutput(t *testing.T) {
+	foundSitesHost(t, checks.SiteRoots{Roots: []checks.SiteRoot{webSite("/usr/lib/www/a")}, Complete: true}, nil)
+	status, stdout, stderr := runRoots(&config.Config{}, true)
+	want := "web server sites: 1; covered by csm systemd-roots: 1; covered by this output: 0; left out: 0\n" +
+		"Cannot generate found-site grants: no further site needs or can get one; csm systemd-roots without --found-sites prints the grants for the covered sites\n"
+	if status != 1 || stdout != "" || stderr != want {
+		t.Errorf("status %d, stdout %q, stderr:\n%s\nwant\n%s", status, stdout, stderr, want)
 	}
 }
 
@@ -209,7 +247,7 @@ func TestSystemdRootsFoundSitesGap(t *testing.T) {
 	status, stdout, stderr := runRoots(&config.Config{}, true)
 	want := "not resolved: native LiteSpeed configuration is not read yet. Fix: list the sites\n" +
 		"not resolved: /a.conf:6: /etc/x: refused site root. Fix: move it\n" +
-		"web server sites: 1; already covered: 0; covered by this output: 1; left out: 0\n"
+		"web server sites: 1; covered by csm systemd-roots: 0; covered by this output: 1; left out: 0\n"
 	if status != 0 || stdout != foundDropIn(`"-/var/www"`) || stderr != want {
 		t.Errorf("status %d, stdout:\n%s\nstderr:\n%s\nwant\n%s", status, stdout, stderr, want)
 	}

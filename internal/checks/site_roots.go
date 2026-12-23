@@ -56,13 +56,13 @@ func StubSiteDiscoveryForTest(discover func() SiteRoots) func() {
 	return func() { discoverSiteRoots = prev }
 }
 
-// AccountRootsCondition follows every advice to add a site to account_roots.
-// Without such a directory the entry gets no write grant, and then the
-// account root check of csm doctor fails.
-const AccountRootsCondition = "but only if root alone controls a dedicated directory above it (see the custom account roots guide)"
+// AccountRootsSteps follows every advice to add a site to account_roots.
+// Without the directory or the grant the account root check of csm doctor
+// fails. Without csm rehash the daemon may refuse to start.
+const AccountRootsSteps = `but only if root alone controls a dedicated directory above it. Then run csm rehash, install the output of csm systemd-roots and restart CSM; see "Before you list a site" in the custom account roots guide`
 
 const (
-	remedySiteCoverage    = " To cover a site until then, add its directory to account_roots and restart CSM, " + AccountRootsCondition + ". Discovery stays incomplete until the mapping is resolved."
+	remedySiteCoverage    = " To cover a site until then, add its directory to account_roots, " + AccountRootsSteps + ". Discovery stays incomplete until the mapping is resolved."
 	remedySiteLiteralPath = "Use a literal absolute path to the intended file or directory." + remedySiteCoverage
 	remedySiteRootPath    = "Choose a dedicated site directory outside system trees and jailed mounts, such as /srv/sites/shop. Avoid links, parent traversal and control characters."
 	remedySiteRootAbsent  = "Create the directory or remove the directive."
@@ -71,10 +71,10 @@ const (
 	remedySiteRootOwner   = "Fix the local account records or the UID_MIN setting so the site owner can be resolved."
 	remedySiteService     = "Check that systemctl can report the web server service, then run csm doctor again."
 	remedySiteMainFile    = "Check the main file and its permissions. The web_server.config_dir setting applies only to the primary server. For Apache on RHEL, use the directory containing conf/httpd.conf."
-	remedySiteLiteSpeed   = "To let scans and real-time monitoring cover a LiteSpeed site, add its directory to account_roots and restart CSM, " + AccountRootsCondition + ". Discovery stays incomplete while LiteSpeed is the web server, because CSM cannot tell whether account_roots names every site."
+	remedySiteLiteSpeed   = "To let scans and real-time monitoring cover a LiteSpeed site, add its directory to account_roots, " + AccountRootsSteps + ". Discovery stays incomplete while LiteSpeed is the web server, because CSM cannot tell whether account_roots names every site."
 	remedySiteConfigured  = "Create the directory or correct the account_roots entry."
 	remedySitePattern     = "Correct this entry. Until then CSM refuses manual fixes and restores under every account_roots entry outside /home."
-	remedySiteTreeOwner   = "Use a path whose directories and links belong to root or the same site owner. Check both sides of each link. For example, when www-data owns /var/www and another user owns a site below it, change the owner of /var/www itself to root, not of its contents."
+	remedySiteTreeOwner   = "Use a path whose directories and links belong to root or the same site owner. Check both sides of each link. For example, when www-data owns /var/www and another user owns a site below it, change the owner of /var/www itself to root, not of its contents, and keep it open for the site owners and the web server, for example with mode 0755. Then www-data can no longer create, rename or delete entries directly in it."
 	remedySiteSharedAll   = "Remove write access for other users and any non-root group from the directory that holds this entry. If it must stay shared, such as /tmp, point the directive at a path outside it."
 	remedySiteSharedGroup = "Remove group write access from the directory that holds this entry, or set the sticky bit on that directory."
 	remedySiteCancelled   = "Run the command again; each run repeats discovery."

@@ -58,28 +58,35 @@ Scans that CSM starts by itself, after a malicious process keeps coming back, st
 
 ### Write grant for a found site
 
-The packaged service cannot write to a site outside `/home`, `/tmp` and `/var/tmp`. `csm doctor` warns about each found site it cannot write to. Print the missing grants with:
+The packaged service cannot write to a site outside `/home`, `/tmp` and `/var/tmp`. `csm doctor` warns about each found site it cannot write to. Print the missing grants and review them:
 
 ```sh
-csm systemd-roots --found-sites > /root/60-found-sites.conf && cat /root/60-found-sites.conf
+csm systemd-roots --found-sites
 ```
 
-The command only prints. It installs nothing, and it exits with status 1 and prints no grant when no site needs or can get one. Messages go to the terminal, not to the file.
+The command only prints. It exits with status 1 and prints no grant when no site needs or can get one.
 
 A grant opens a whole directory: for `/var/www/shop` it is usually `/var/www`. It serves the fixes you start. If `auto_response.enabled` and `quarantine_files` are on, it also lets automatic quarantine act anywhere below that directory: CSM moves malicious files to quarantine, and cleans injected code out of PHP files that belong to WordPress, a plugin or a theme.
 
-If you agree with every line, install the file and restart the service:
+If you agree with every line, install the grants and restart the service. The block stops at the first command that fails, so it never installs an empty file:
 
 ```sh
+(
+set -e
+fragment="$(mktemp)"
+trap 'rm -f "$fragment"' EXIT
+csm systemd-roots --found-sites > "$fragment"
+cat "$fragment"
 install -d -m 0755 /etc/systemd/system/csm.service.d
-install -m 0644 /root/60-found-sites.conf /etc/systemd/system/csm.service.d/60-found-sites.conf
+install -m 0644 "$fragment" /etc/systemd/system/csm.service.d/60-found-sites.conf
 systemctl daemon-reload
 systemctl restart csm.service
 csm doctor
+)
 ```
 
-- Run the command again after you add or move a site, or change who owns a directory above one. Compare the new output with the installed file first: a site CSM cannot resolve at that moment is missing from it.
-- The grants for `account_roots` stay in their own file. Run `csm systemd-roots` without the option for those.
+- Run the command again after you add or move a site, or change who owns a directory above one. Compare the new output with the installed file before you install it: a site CSM cannot resolve at that moment is missing from it.
+- The grants for `account_roots` stay in their own file. Run `csm systemd-roots` without the option for those. Sites counted as `covered by csm systemd-roots` are below a grant which that output prints. The command does not check whether you installed it; `csm doctor` does.
 - To take the grants back, delete `60-found-sites.conf`, run `systemctl daemon-reload` and restart `csm.service`.
 - The service starts even when a granted directory is missing.
 
@@ -87,18 +94,24 @@ csm doctor
 
 The command names each site it prints no grant for, with the reason and what to do. CSM keeps scanning these sites, and `csm clean` works there from your shell, except on the `.htaccess` of a site that only conditional configuration names.
 
-A common case on Debian and Ubuntu is `/var/www` owned by `www-data`, or writable by its group. CSM prints grants only for directories that root alone controls. To get one, let root alone control that one directory:
+CSM prints grants only for directories that root alone controls. If the command says that a directory is not under root's control alone, you can make root its owner. A common case on Debian and Ubuntu is `/var/www` owned by `www-data`, or writable by its group:
 
 ```sh
 chown root:root /var/www
 chmod 0755 /var/www
 ```
 
-Do not use `-R`: the sites below keep their owners, and their applications can write inside them as before. What changes is `/var/www` itself. `www-data`, its group and every PHP application that runs as `www-data` can no longer create, rename or delete entries directly in it. That includes the hidden files some tools keep there, because `/var/www` is also the home directory of `www-data`. Root must create new site directories. A deployment that switches a link such as `/var/www/current` must run as root, or keep its link one level down. If `/var/www` is itself the document root of a site, the application can no longer create files at the top of that site; move the site to a directory below it instead.
+Before you change such a directory, check these points:
 
-If the site below belongs to a user other than `www-data`, CSM does not scan it at all until you make this change. The command and doctor then say `path crosses directory owners`.
+- Change only the directory itself, never with `-R`. The sites below keep their owners, and their applications can write inside them as before.
+- The previous owner and the web server must still be able to enter it. Set the mode together with the owner. For example, a directory with mode `0750` shuts out its previous owner once root owns it, and the site may go offline. With mode `0755` everyone can enter it and list its names.
+- The previous owner, and every member of a group that could write there, can no longer create, rename or delete entries directly in it. Root must create new site directories. A deployment that switches a link there, such as `/var/www/current`, must run as root, or keep its link one level down.
+- For `/var/www` this affects `www-data` and every PHP application that runs as `www-data`. `/var/www` is also the home directory of `www-data`, so some tools keep hidden files there.
+- If the directory is itself the document root of a site, the application can no longer create files at the top of that site. Move the site to a directory below it instead.
 
-If you do not want this change, the sites that `www-data` owns are still scanned, but stay read-only for the service.
+If `www-data` owns `/var/www` and another user owns a site below it, CSM does not scan that site at all until you make this change. The command and doctor then say `path crosses directory owners`.
+
+Without this change, the sites the command leaves out are still scanned, but stay read-only for the service.
 
 You can also write a grant by hand, for example when `/data` holds nothing but sites:
 
@@ -115,9 +128,10 @@ Name only a directory that root owns and no other user can write to, with parent
 An entry in `account_roots` outside `/home` needs a write grant, and `csm doctor` fails until the service has it. An upgrade with the deploy script rolls back while doctor fails.
 
 1. Add a site only if root alone controls a dedicated directory above it. That is a directory that holds only sites, such as `/srv/sites`. Root must also control everything above it. Sites under `/home` already meet this. For a site CSM found, `csm systemd-roots --found-sites` says when this is not so. Correct it first: without such a directory, `csm systemd-roots` prints no grants at all, not even for your other roots.
-2. Add the entry.
-3. Install the output of `csm systemd-roots` as described in [Service write access](#service-write-access), and restart `csm.service`.
-4. Check that `csm doctor` reports no failure.
+2. Add the entry to `/etc/csm/csm.yaml`.
+3. Run `csm rehash`, then `csm validate`. CSM records hashes of its configuration and refuses to start after an edit you did not record; see [Editing csm.yaml by hand](configuration.md#editing-csmyaml-by-hand).
+4. Run the block in [Service write access](#service-write-access). It installs the output of `csm systemd-roots`, restarts `csm.service` and runs `csm doctor`.
+5. Check that `csm doctor` reports no failure.
 
 ### When CSM refuses
 
@@ -149,7 +163,7 @@ If the site changes during a fix, quarantine or restore, CSM reports the problem
 | The path is a site directory, or contains another site | Act on the files or directories inside the site instead |
 | The quarantine record names no site | [List the site in `account_roots`](#before-you-list-a-site), then restore |
 
-A change to `account_roots` needs a restart before it applies. An entry there authorizes CSM to change files, so check the directory and its owner first.
+A change to `account_roots` needs `csm rehash` and a restart before it applies. An entry there authorizes CSM to change files, so check the directory and its owner first.
 
 ## Service write access
 
