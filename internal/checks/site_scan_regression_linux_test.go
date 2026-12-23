@@ -94,6 +94,46 @@ func TestSiteScanWordPressRootBelowHome(t *testing.T) {
 	}
 }
 
+// No home check reads these directories, so the site check must name what it
+// left out. The home walk reports nothing about the site directory itself.
+func TestSiteScanWordPressRootBelowHomeNamesItsGaps(t *testing.T) {
+	const site = "home/bob/wp-content"
+	for name, tc := range map[string]struct {
+		arrange func(t *testing.T, h *accountSiteHost)
+		want    string
+	}{
+		"link": {func(t *testing.T, h *accountSiteHost) {
+			h.put(t, "shared/shop/load.php", criticalPHP)
+			h.link(t, h.p("shared"), site+"/plugins")
+		}, "does not follow the symbolic link @/" + site + "/plugins in the site"},
+		"unreadable directory": {func(t *testing.T, h *accountSiteHost) {
+			osFS = eaccesOS{OS: osFS, deny: map[string]bool{h.p(site + "/plugins/shop"): true}}
+		}, "could not read @/" + site + "/plugins/shop in the site"},
+		"unreadable site": {func(t *testing.T, h *accountSiteHost) {
+			osFS = eaccesOS{OS: osFS, deny: map[string]bool{h.p(site): true}}
+		}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newAccountSiteHost(t)
+			h.dir(t, site)
+			if name != "link" {
+				h.put(t, site+"/plugins/shop/load.php", "<?php\n")
+			}
+			h.own(uidBob, site)
+			h.declare(t, site)
+			prev := osFS
+			t.Cleanup(func() { osFS = prev })
+			tc.arrange(t, h)
+			gaps := h.siteGapRows(RunAccountScan(h.cfg, nil, "bob"))
+			if tc.want == "" {
+				wantRows(t, "gaps", gaps, nil)
+			} else if len(gaps) != 1 || !strings.Contains(gaps[0], tc.want) {
+				t.Errorf("gaps %q, want one with %q", gaps, tc.want)
+			}
+		})
+	}
+}
+
 func TestSiteScanRejectedZipRecords(t *testing.T) {
 	for name, signature := range map[string]string{
 		"zip64 end": "PK\x06\x06", "zip64 locator": "PK\x06\x07",

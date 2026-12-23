@@ -416,9 +416,6 @@ var siteContentChecks = []namedCheck{
 				continue
 			}
 			if link := linkBelow(site, dir); link != "" {
-				if inHome {
-					continue
-				}
 				// Other directories can lie behind the same link. The scan
 				// reports an equal row once.
 				*findings = append(*findings, siteGapFinding("The PHP check does not follow the symbolic link %s in the site %s, so findings may be missing. Check the files behind the link yourself", EscapeSiteText(link), EscapeSiteText(site)))
@@ -460,9 +457,12 @@ func inSuspiciousPHPDir(site string) bool {
 
 // siteContentCheck judges the directory of each site and then walks it. The
 // walk of a home already covers a document root right below it, but judges only
-// the directories inside. Its read failures are not reported there.
+// the directories inside. Read failures of that directory are not reported.
 func siteContentCheck(directory func(ctx context.Context, cfg *config.Config, site string) *alert.Finding, walk func(ctx context.Context, cfg *config.Config, site string, findings *[]alert.Finding)) CheckFunc {
 	return siteCheck(func(ctx context.Context, cfg *config.Config, site string, inHome bool, findings *[]alert.Finding) {
+		if inHome {
+			ctx = context.WithValue(ctx, siteReadGapsKey{}, &siteReadGaps{})
+		}
 		ignored := scanRespectsIgnores(ctx, cfg) && PathMatchesIgnore(site, cfg.Suppressions.IgnorePaths)
 		if directory != nil && !ignored {
 			if f := directory(ctx, cfg, site); f != nil {
@@ -484,7 +484,7 @@ func siteCheck(check func(context.Context, *config.Config, string, bool, *[]aler
 			siteCtx := context.WithValue(ctx, siteReadGapsKey{}, gaps)
 			check(siteCtx, cfg, site, inHome, &findings)
 			report := func(g *siteReadGaps, format string) {
-				if g == nil || g.paths == nil || inHome {
+				if g == nil || g.paths == nil {
 					return
 				}
 				what := EscapeSiteText(g.first)
