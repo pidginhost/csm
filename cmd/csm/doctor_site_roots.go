@@ -13,7 +13,7 @@ import (
 const siteIssueCap = 20
 
 // Fixes and restores always include /home on a host without a panel.
-const manualSiteActionAdvice = "to manually clean or restore files in a site outside /home, add it to account_roots and install the service write grant; see the custom account roots guide"
+const manualSiteActionAdvice = "to manually clean or restore files in a site outside /home, add it to account_roots, " + checks.AccountRootsCondition + ", and install the service write grant"
 
 // doctorSiteRoots reports the sites CSM finds in the web server
 // configuration. Panel hosts take their sites from the panel.
@@ -99,7 +99,7 @@ func siteRootsDoctorChecks(snap checks.SiteRoots) []DoctorCheck {
 	case !snap.Complete:
 		summary.Status = "warn"
 		summary.Message = fmt.Sprintf("site directories found: %d; discovery incomplete, so scans and real-time monitoring may miss sites", len(snap.Roots))
-		summary.Fix = "fix the problems listed below, then run csm doctor again; a site added to account_roots is scanned, and monitored after a CSM restart, but discovery stays incomplete until they are fixed"
+		summary.Fix = "fix the problems listed below, then run csm doctor again; to cover a site until then, add its directory to account_roots and restart CSM, " + checks.AccountRootsCondition
 		if len(listed) == 0 || listed[0].Severity != checks.SiteIssueGap {
 			summary.Message += "; discovery gave no reason"
 			summary.Fix = "run csm doctor again, and report the problem if it repeats"
@@ -107,7 +107,7 @@ func siteRootsDoctorChecks(snap checks.SiteRoots) []DoctorCheck {
 	case len(snap.Roots) == 0:
 		summary.Status = "warn"
 		summary.Message += "; no running Apache or Nginx declares an existing site directory and account_roots adds none"
-		summary.Fix = "if this host serves sites, start its web server or add the site directories to account_roots; otherwise no action is needed"
+		summary.Fix = "if this host serves sites, start its web server, or add each site directory to account_roots, " + checks.AccountRootsCondition + "; otherwise no action is needed"
 	}
 	if len(snap.Roots) > 0 {
 		summary.Message += "; scans cover the sites found, and real-time monitoring covers those present when CSM started"

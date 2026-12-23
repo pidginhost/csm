@@ -80,7 +80,7 @@ modsec_error_log: "/opt/myapp/logs/modsec_audit.log"
 
 On cPanel, the web-root performance checks walk `/home/*/public_html` by default. The WP-Cron check and its remediation also use cPanel's domain map to find validated addon and subdomain document roots.
 
-On a host without a panel, these checks and the scheduled YARA sweep also scan the sites that the running Apache and Nginx serve. See [Sites served by Apache and Nginx](detection-deep.md#sites-served-by-apache-and-nginx). `account_roots` adds to those sites and never removes one. List other content directories here:
+On a host without a panel, these checks and the scheduled YARA sweep also scan the sites that the running Apache and Nginx serve. See [Sites served by Apache and Nginx](detection-deep.md#sites-served-by-apache-and-nginx). `account_roots` adds to those sites and never removes one. To cover another content directory, [add it here](custom-account-roots.md#before-you-list-a-site), but only if root alone controls a dedicated directory above it:
 
 ```yaml
 account_roots:

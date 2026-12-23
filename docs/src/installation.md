@@ -20,7 +20,7 @@ Install CSM from the signed APT or DNF repository. That is the recommended metho
 
 Postfix hosts with Dovecot also get mail login detection and optional [rspamd spam filtering](antispam.md#postfix-hosts).
 
-On hosts without a panel, scheduled YARA sweeps and web-root performance checks find the sites that the running Apache and Nginx serve. Set `account_roots` to add other content directories, for real-time document-root rules and for the WP-Cron fix. Other account and CMS scans still depend on account layouts; see [deep check platform support](detection-deep.md#platform-support).
+On hosts without a panel, scheduled YARA sweeps and web-root performance checks find the sites that the running Apache and Nginx serve. Set `account_roots` to add other content directories, for real-time document-root rules and for the WP-Cron fix; read [Before you list a site](custom-account-roots.md#before-you-list-a-site) first. Other account and CMS scans still depend on account layouts; see [deep check platform support](detection-deep.md#platform-support).
 
 The daemon auto-detects the OS, the control panel (cPanel/Plesk/DirectAdmin/none) and the web server (Apache/Nginx/LiteSpeed) at startup. See [Verifying platform auto-detection](#verifying-platform-auto-detection).
 

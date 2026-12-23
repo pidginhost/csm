@@ -1022,7 +1022,7 @@ CSM reads these directives:
 - Apache: `DocumentRoot`, `Alias`, `ScriptAlias`, literal `AliasMatch` and `ScriptAliasMatch` targets, and `UserDir` directory names. `VirtualDocumentRoot`, `VirtualDocumentRootIP`, `VirtualScriptAlias` and `VirtualScriptAliasIP` are reported but not followed. To cover the site directories they serve, [list them in `account_roots`](custom-account-roots.md#before-you-list-a-site).
 - Nginx: `root` and `alias` in `http` servers and their locations.
 
-CSM reads the configuration of running and failed servers. It skips stopped servers. List native LiteSpeed sites in `account_roots`.
+CSM reads the configuration of running and failed servers. It skips stopped servers. To cover a native LiteSpeed site, [add its directory to `account_roots`](custom-account-roots.md#before-you-list-a-site), but only if root alone controls a dedicated directory above it.
 
 `account_roots` adds to the served sites. It never removes one. A site inside another site is scanned once, as its own site.
 

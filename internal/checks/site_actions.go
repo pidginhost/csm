@@ -109,10 +109,8 @@ func (s SiteTarget) lookup(path string, roots []string) (clean string, info os.F
 	return clean, info, err == nil, pin, err
 }
 
-// listSiteAdvice ends the refusals that an account_roots entry can lift. An
-// entry without a root-controlled directory above it gets no write grant, and
-// then the account root check of csm doctor fails.
-const listSiteAdvice = "Check the directory, then add it to account_roots, but only if root alone controls a dedicated directory above it; see the custom account roots guide"
+// listSiteAdvice ends the refusals that an account_roots entry can lift.
+const listSiteAdvice = "Check the directory, then add it to account_roots, " + AccountRootsCondition
 
 var errSiteFileMissing = errors.New("file not found")
 

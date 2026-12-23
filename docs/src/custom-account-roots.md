@@ -114,7 +114,7 @@ Name only a directory that root owns and no other user can write to, with parent
 
 An entry in `account_roots` outside `/home` needs a write grant, and `csm doctor` fails until the service has it. An upgrade with the deploy script rolls back while doctor fails.
 
-1. Check that root alone controls a directory above the site that holds only sites, such as `/srv/sites`, and everything above that directory. For a site CSM found, `csm systemd-roots --found-sites` says when this is not so. Correct it first: without such a directory, `csm systemd-roots` prints no grants at all, not even for your other roots.
+1. Add a site only if root alone controls a dedicated directory above it. That is a directory that holds only sites, such as `/srv/sites`. Root must also control everything above it. Sites under `/home` already meet this. For a site CSM found, `csm systemd-roots --found-sites` says when this is not so. Correct it first: without such a directory, `csm systemd-roots` prints no grants at all, not even for your other roots.
 2. Add the entry.
 3. Install the output of `csm systemd-roots` as described in [Service write access](#service-write-access), and restart `csm.service`.
 4. Check that `csm doctor` reports no failure.

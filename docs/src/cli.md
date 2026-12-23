@@ -232,15 +232,15 @@ On hosts without a panel, doctor reads the configuration of the running Apache a
 
 Site discovery never makes doctor fail or changes its exit status. To alert on missing sites, check this line for `discovery incomplete`.
 
-Scans still cover the sites CSM found. Listing the actual site directories in `account_roots` adds coverage. Discovery stays incomplete while the web server mapping is unresolved.
+Scans still cover the sites CSM found. To cover a missing site, [add its directory to `account_roots`](custom-account-roots.md#before-you-list-a-site), but only if root alone controls a dedicated directory above it. Discovery stays incomplete while the web server mapping is unresolved.
 
 A `web server site` line follows for each problem, with the file and line when one applies, the reason and the fix. A declared directory that does not exist does not make discovery incomplete. Doctor lists up to 20 problems, those that leave discovery incomplete first, and counts the rest. The daemon log records the number of problems and the first few when the set changes.
 
-The `web server sites: conditional` line names sites declared only in conditional configuration, such as an Apache `<IfModule>` section. CSM cannot confirm that the server uses them. Scans, real-time monitoring and automatic responses are unchanged. Outside `/home`, such a declaration does not authorize manual cleanup or restore: add the site to `account_roots` and install the [service write grant](custom-account-roots.md#service-write-access). Sites under `/home` need no entry.
+The `web server sites: conditional` line names sites declared only in conditional configuration, such as an Apache `<IfModule>` section. CSM cannot confirm that the server uses them. Scans, real-time monitoring and automatic responses are unchanged. Outside `/home`, such a declaration does not authorize manual cleanup or restore: [add the site to `account_roots`](custom-account-roots.md#before-you-list-a-site), but only if root alone controls a dedicated directory above it, and install the [service write grant](custom-account-roots.md#service-write-access). Sites under `/home` need no entry.
 
 The `web server sites: write access` line warns when `csm.service` cannot write to a site that only the web server configuration names, so fixes, quarantine and restore fail there. It never fails. See [Write grant for a found site](custom-account-roots.md#write-grant-for-a-found-site).
 
-Native LiteSpeed configuration is not read, so this check warns while LiteSpeed is the web server. Its sites still get scans and real-time monitoring when `account_roots` lists them.
+Native LiteSpeed configuration is not read, so this check warns while LiteSpeed is the web server. To let scans and real-time monitoring cover its sites, [add each site directory to `account_roots`](custom-account-roots.md#before-you-list-a-site), but only if root alone controls a dedicated directory above it.
 
 See [Sites served by Apache and Nginx](detection-deep.md#sites-served-by-apache-and-nginx) for the directives CSM reads.
 
