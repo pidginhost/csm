@@ -1948,11 +1948,10 @@ func classifyKitZip(ctx context.Context, path string) (zipVerdict, string) {
 	kit, err := phishingKitZipHasEvidence(ctx, lister, f, info.Size())
 	if err != nil {
 		workerFailed := errors.Is(err, workerproc.ErrWorkerFailed)
-		// A file that is no valid ZIP stays one. It must not leave every scan
-		// of its site incomplete. No directory in a file this small exceeds
-		// the scan limit either.
-		invalid := !workerFailed && (errors.Is(err, zipdir.ErrFormat) || errors.Is(err, zipdir.ErrScanLimit))
-		if !invalid || siteReadGapsFrom(ctx) == nil {
+		// A file that is no archive at all must not leave every scan of its
+		// site incomplete. One that CSM rejects can still open elsewhere.
+		noArchive := siteReadGapsFrom(ctx) != nil && !workerFailed && errors.Is(err, zipdir.ErrFormat) && hasNoZipStructure(ctx, f, info)
+		if !noArchive {
 			markArchiveUnchecked(ctx, "phishing", path)
 		}
 		if workerFailed {
@@ -1966,6 +1965,26 @@ func classifyKitZip(ctx context.Context, path string) (zipVerdict, string) {
 		return zipKit, ""
 	}
 	return zipNotKit, ""
+}
+
+// hasNoZipStructure reports whether f holds no ZIP record signature. A read
+// error or a change since before was taken proves nothing.
+func hasNoZipStructure(ctx context.Context, f *os.File, before os.FileInfo) bool {
+	const overlap = 3 // A signature can lie across two reads.
+	buf := make([]byte, overlap+64<<10)
+	for off := int64(0); off < before.Size(); off += 64 << 10 {
+		n := min(before.Size()-off, int64(len(buf)))
+		if _, err := io.ReadFull(io.NewSectionReader(f, off, n), buf[:n]); err != nil || ctx.Err() != nil {
+			return false
+		}
+		for _, signature := range []string{"PK\x03\x04", "PK\x01\x02", "PK\x05\x06"} {
+			if bytes.Contains(buf[:n], []byte(signature)) {
+				return false
+			}
+		}
+	}
+	after, err := f.Stat()
+	return err == nil && SameFileVersion(before, after)
 }
 
 func zipSHA256(f *os.File, before os.FileInfo) (string, error) {

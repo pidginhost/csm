@@ -1046,16 +1046,28 @@ func TestAccountSiteListingRefusesLinks(t *testing.T) {
 	}
 }
 
-// A file that is no ZIP stays one, so it must not leave every scan of its site
-// incomplete. An archive nobody could check does.
+// Only a file without any ZIP structure is no gap. Another program can open an
+// archive that CSM rejects, so everything else CSM could not list is one.
 func TestAccountSiteArchiveGaps(t *testing.T) {
 	const kit, other = "/office365.zip", "/paypal-login.zip"
 	const unchecked = "account_scan: CSM could not check the archive @/var/www/c" + kit + "%s in the site @/var/www/c, so findings may be missing. Scan again. If this repeats, look for archive worker errors in the CSM log"
 	junk := strings.Repeat("no archive ", 200)
+	row := fmt.Sprintf(unchecked, "")
 	archive, err := os.ReadFile(kitZip(t))
 	if err != nil {
 		t.Fatal(err)
 	}
+	damaged := strings.ReplaceAll(string(archive), "PK\x01\x02", "PK\x01\xff")
+	if damaged == string(archive) {
+		t.Fatal("the archive has no central directory")
+	}
+	// The owner makes the file harmless while CSM looks at it.
+	rewrite := zipListerFunc(func(_ context.Context, f *os.File, _ int64, _ uint64, _ func(string, bool) error) error {
+		if err := os.WriteFile(f.Name(), []byte(junk), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return zipdir.ErrFormat
+	})
 	for _, tc := range []struct {
 		name   string
 		lister ZipLister
@@ -1063,13 +1075,20 @@ func TestAccountSiteArchiveGaps(t *testing.T) {
 		want   string
 	}{
 		{name: "no ZIP", lister: inProcessZipLister{}, files: map[string]string{kit: junk}},
-		{name: "cut short", lister: inProcessZipLister{}, files: map[string]string{kit: string(archive[:len(archive)-1])}},
-		{name: "directory over the limit", lister: &fakeZipLister{err: zipdir.ErrScanLimit}, files: map[string]string{kit: string(archive)}},
-		{name: "no worker", files: map[string]string{kit: string(archive)}, want: fmt.Sprintf(unchecked, "")},
+		{name: "cut short", lister: inProcessZipLister{}, files: map[string]string{kit: string(archive[:len(archive)-1])}, want: row},
+		{name: "damaged directory", lister: inProcessZipLister{}, files: map[string]string{kit: damaged}, want: row},
+		{name: "local header", lister: inProcessZipLister{}, files: map[string]string{kit: junk + "PK\x03\x04" + junk}, want: row},
+		{name: "directory header", lister: inProcessZipLister{}, files: map[string]string{kit: junk + "PK\x01\x02" + junk}, want: row},
+		{name: "end of directory", lister: inProcessZipLister{}, files: map[string]string{kit: junk + "PK\x05\x06"}, want: row},
+		{name: "signature across two reads", lister: inProcessZipLister{}, files: map[string]string{kit: strings.Repeat("x", 64<<10-2) + "PK\x03\x04" + junk}, want: row},
+		{name: "longer while read", lister: rewrite, files: map[string]string{kit: strings.Repeat("other text ", 150)}, want: row},
+		{name: "shorter while read", lister: rewrite, files: map[string]string{kit: junk + junk}, want: row},
+		{name: "directory over the limit", lister: &fakeZipLister{err: zipdir.ErrScanLimit}, files: map[string]string{kit: junk}, want: row},
+		{name: "no worker", files: map[string]string{kit: junk}, want: row},
 		{name: "no worker, two archives", files: map[string]string{kit: string(archive), other: string(archive)}, want: fmt.Sprintf(unchecked, " and 1 more")},
-		{name: "worker fails", lister: &fakeZipLister{err: fmt.Errorf("listing: %w: %w", zipdir.ErrScanLimit, workerproc.ErrWorkerFailed)},
-			files: map[string]string{kit: string(archive)}, want: fmt.Sprintf(unchecked, "")},
-		{name: "worker does not start", lister: &fakeZipLister{err: workerproc.ErrSpawn}, files: map[string]string{kit: string(archive)}, want: fmt.Sprintf(unchecked, "")},
+		{name: "worker fails", lister: &fakeZipLister{err: fmt.Errorf("listing: %w: %w", zipdir.ErrFormat, workerproc.ErrWorkerFailed)},
+			files: map[string]string{kit: junk}, want: row},
+		{name: "worker does not start", lister: &fakeZipLister{err: workerproc.ErrSpawn}, files: map[string]string{kit: junk}, want: row},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newAccountSiteHost(t)
