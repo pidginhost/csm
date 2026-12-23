@@ -28,6 +28,9 @@ func fixSuspiciousCrontab(path string) RemediationResult {
 		return RemediationResult{Error: err.Error()}
 	}
 
+	if fileResponseReadOnly(path) {
+		return fileReadOnly
+	}
 	data, err := osFS.ReadFile(path)
 	if err != nil {
 		return RemediationResult{Error: fmt.Sprintf("cannot read: %v", err)}

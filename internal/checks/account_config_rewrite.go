@@ -81,7 +81,7 @@ func (s SiteTarget) rewriteAccountConfigFile(path string, expected os.FileInfo, 
 		return rw, RemediationResult{Refused: refused, Error: err.Error()}
 	}
 	rw.content = content
-	if pin.readOnly() {
+	if s.operator && pin.readOnly(resolved) {
 		return rw, siteReadOnly
 	}
 

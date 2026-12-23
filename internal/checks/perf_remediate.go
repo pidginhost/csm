@@ -49,7 +49,7 @@ func (s SiteTarget) FixErrorLogBloat(path string, allowedRoots []string) Remedia
 		return RemediationResult{Error: fmt.Sprintf("refusing to truncate non error_log file: %s", resolved)}
 	}
 
-	if pin.readOnly() {
+	if pin.readOnly(resolved) {
 		return siteReadOnly
 	}
 	oldSize := info.Size()
@@ -128,7 +128,7 @@ func (s SiteTarget) FixDisplayErrorsOn(path string, allowedRoots []string) Remed
 	if changedLines == 0 {
 		return RemediationResult{Error: "no display_errors directive found in file"}
 	}
-	if pin.readOnly() {
+	if pin.readOnly(resolved) {
 		return siteReadOnly
 	}
 

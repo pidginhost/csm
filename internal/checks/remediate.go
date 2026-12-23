@@ -239,7 +239,7 @@ func (s SiteTarget) fixPermissions(path, checkType string) (RemediationResult, o
 			Description: fmt.Sprintf("File is already not %s; no change needed", label),
 		}, 0
 	}
-	if pin.readOnly() {
+	if pin != nil && pin.readOnly(path) {
 		return siteReadOnly, 0
 	}
 	if err := target.checkInPlaceWrite(oldMode); err != nil {
@@ -280,7 +280,7 @@ func (s SiteTarget) fixQuarantine(path string) RemediationResult {
 		return RemediationResult{Error: err.Error()}
 	}
 	defer pin.close()
-	if pin.readOnly() {
+	if pin.readOnly(path) {
 		return siteReadOnly
 	}
 	return quarantineVerifiedTarget(path, info, pin)
@@ -333,7 +333,7 @@ func (s SiteTarget) fixKillAndQuarantine(ctx context.Context, path, details stri
 		return RemediationResult{Error: err.Error()}
 	}
 	defer pin.close()
-	if pin.readOnly() {
+	if pin.readOnly(path) {
 		return siteReadOnly
 	}
 	path = resolvedPath
@@ -431,7 +431,7 @@ func (s SiteTarget) fixHtaccess(path string) (result RemediationResult) {
 	if removed == 0 {
 		return RemediationResult{Error: "no malicious directives found to remove"}
 	}
-	if pin.readOnly() {
+	if pin.readOnly(path) {
 		return siteReadOnly
 	}
 

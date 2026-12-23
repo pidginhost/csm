@@ -54,6 +54,9 @@ type SiteTarget struct {
 	// scan marks the quarantine of a scan. Its findings keep the site they
 	// were made in, so an account_roots entry does not lift a refusal.
 	scan bool
+	// operator marks a clean an operator started. An automatic one answers a
+	// read-only file before it takes a slot.
+	operator bool
 }
 
 // sitePin holds the checked site and the directory of the target open, so
@@ -471,6 +474,13 @@ func (p *sitePin) binding() *alert.SiteBinding {
 // of backups. Other write errors come from the write itself.
 var siteReadOnly = RemediationResult{Refused: true, Error: "The CSM service has no write access to this site. Nothing was changed."}
 
-func (p *sitePin) readOnly() bool {
-	return p != nil && errors.Is(siteWriteAccess(p.parent), syscall.EROFS)
+// fileReadOnly is the same answer for an account file outside a site.
+var fileReadOnly = RemediationResult{Refused: true, Error: "The CSM service has no write access to this file. Nothing was changed."}
+
+// readOnly asks about the directory of path, which a nil pin does not hold.
+func (p *sitePin) readOnly(path string) bool {
+	if p == nil {
+		return fileResponseReadOnly(path)
+	}
+	return errors.Is(siteWriteAccess(p.parent), syscall.EROFS)
 }

@@ -69,6 +69,10 @@ func (s SiteTarget) QuarantineFindingFile(f alert.Finding) (RemediationResult, b
 	if s.Binding != nil && f.FileResponseIdentity != "" && fileResponseIdentity(info) != f.FileResponseIdentity {
 		return RemediationResult{Refused: true, Error: "The file changed after detection. Check the file, then scan again"}, true
 	}
+	// Both the clean and the move copy the file first.
+	if fileResponseReadOnly(f.FilePath) {
+		return siteReadOnly, true
+	}
 	var clean CleanResult
 	if ShouldCleanInsteadOfQuarantine(f.FilePath) {
 		clean = cleanInfectedFileIdentified(f.FilePath, info, site)
@@ -102,9 +106,6 @@ func (s SiteTarget) QuarantineFindingFile(f alert.Finding) (RemediationResult, b
 	defer pin.close()
 	if path != f.FilePath {
 		return RemediationResult{}, false
-	}
-	if pin.readOnly() {
-		return siteReadOnly, true
 	}
 	if clean.WholeFile {
 		return quarantineWholeFile(path, clean, pin), true

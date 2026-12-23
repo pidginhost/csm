@@ -868,6 +868,7 @@ func CleanHtaccessFile(path string) RemediationResult {
 // CleanHtaccessFile is the clean an operator started: s can also select the
 // discovered site path is in.
 func (s SiteTarget) CleanHtaccessFile(path string) RemediationResult {
+	s.operator = true
 	return s.cleanHtaccessFile(path, nil, nil)
 }
 

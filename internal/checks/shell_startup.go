@@ -190,6 +190,9 @@ func cleanShellLoaderFile(path string) (result RemediationResult) {
 		return RemediationResult{Refused: errors.Is(err, errFileResponseRefused), Error: err.Error()}
 	}
 	defer c.target.Close()
+	if fileResponseReadOnly(path) {
+		return fileReadOnly
+	}
 	return c.apply(audit)
 }
 

@@ -84,6 +84,10 @@ var cleanMaxFileSize int64 = 8 << 20
 // 3. Append injection - remove malicious code after closing ?> or end of PSR-12 file
 // 4. Inline eval injection - remove eval(base64_decode(...)) single-line injections
 func CleanInfectedFile(path string) CleanResult {
+	if absolute, err := filepath.Abs(path); err == nil && fileResponseReadOnly(absolute) {
+		newCleanAction(path).finish(siteReadOnly.Error)
+		return CleanResult{Path: path, Refused: true, Error: siteReadOnly.Error}
+	}
 	return cleanInfectedFileIdentified(path, nil, nil)
 }
 

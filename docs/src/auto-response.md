@@ -539,7 +539,7 @@ A failed PHP cleaner leaves the file and any pre-clean backup for manual review.
 
 Automatic actions check the file again after reserving budget. A special file swapped into the path cannot stall response processing.
 
-Manual full scans leave cleaner refusals for review and do not report them as failed remediation. `csm clean` also tells a refusal from a failure. Both return a nonzero exit status when the file was not cleaned.
+Manual full scans leave cleaner refusals for review and do not report them as failed remediation. A file in a read-only directory is the exception: the scan reports it as failed and makes no copy. `csm clean` also tells a refusal from a failure. Both return a nonzero exit status when the file was not cleaned.
 
 `csm clean --preview` runs the same cleaner without a backup or a write and prints the change as a unified diff:
 
