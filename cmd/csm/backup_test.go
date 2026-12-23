@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -182,6 +183,9 @@ func TestBackupArchiveSkipsPendingFirewallRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	names := tarNames(t, out)
+	if !slices.Contains(daemonStateTransientPaths, "log-positions") {
+		t.Fatal("backup would include how far this host's logs were read")
+	}
 	for _, rel := range daemonStateTransientPaths {
 		if names["state/"+rel] || archiveHasPrefix(names, "state/"+rel+"/") {
 			t.Fatalf("backup included transient rollback state %q", rel)

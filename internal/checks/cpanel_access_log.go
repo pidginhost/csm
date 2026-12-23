@@ -24,7 +24,7 @@ type CpanelAccessRecord struct {
 	// the host:port of the last quoted field when the first candidate's
 	// suffix parses strictly through the end of the line.
 	Port string
-	// At is the time cpsrvd stamped, zero unless cpanelAccessLogTime dates
+	// At is the time cpsrvd stamped, zero unless CPanelAccessLogTime dates
 	// the line.
 	At time.Time
 	// Proxy marks the "proxy" ident cpsrvd writes on service-subdomain
@@ -95,7 +95,7 @@ func ParseCpanelAccessRecord(line string) (CpanelAccessRecord, bool) {
 			break
 		}
 	}
-	rec.At, _ = cpanelAccessLogTime(line)
+	rec.At, _ = CPanelAccessLogTime(line)
 	return rec, true
 }
 
@@ -364,13 +364,13 @@ func cpanelServedPort(line string) string {
 	return line[i+1:]
 }
 
-// cpanelAccessLogTime reads the time cpsrvd stamped on an access_log line
+// CPanelAccessLogTime reads the time cpsrvd stamped on an access_log line
 // with ident "-". The client chooses the user, which may hold spaces,
 // brackets and quotes, so only one complete parse dates the line: a user
 // holding its own timestamp followed by a quote leaves the line with no
 // time, never the time the client wrote. An earlier bracketed candidate
 // or a suffix that cannot be parsed strictly leaves the line undated.
-func cpanelAccessLogTime(line string) (time.Time, bool) {
+func CPanelAccessLogTime(line string) (time.Time, bool) {
 	peer, rest, ok := strings.Cut(line, " ")
 	if !ok || net.ParseIP(peer) == nil {
 		return time.Time{}, false

@@ -230,7 +230,7 @@ func pruneExplanations[K comparable](entries map[K]observedExplanation, now time
 // regular session handling, and webmail logins to the mailbox geo check.
 func (d *Daemon) cpanelSessionLogHandler(line string, cfg *config.Config) []alert.Finding {
 	ParseSessionLineForHijack(line, d.hijackDetector)
-	d.staleSession401.observeSessionLine(line, time.Now())
+	d.staleSession401.observeSessionLine(line, logNow())
 	if r, ip, ok := parseSessionNew(line); ok {
 		d.noteSessionCustomer(r, ip, cfg)
 	}
@@ -287,8 +287,10 @@ func (d *Daemon) cpanelAccessLogObservedHandler(line string, obs alert.Observati
 		if findings[i].Observation == (alert.Observation{}) {
 			findings[i].Observation = obs
 		}
+		// A held finding leaves without passing the watcher again.
+		setReplayIdentity(&findings[i], checks.ProducerCpanelAccessLog, logNow())
 	}
-	return d.staleSession401.filter(line, findings, time.Now())
+	return d.staleSession401.filter(line, findings, logNow())
 }
 
 // Keep the same queue contract as LogWatcher: backpressure is counted and
@@ -315,7 +317,7 @@ func (d *Daemon) flushStaleSession401() {
 			return
 		case <-ticker.C:
 			// A queued tick can be old after a large batch was processed.
-			d.emitDueStaleSession401(time.Now())
+			d.emitDueStaleSession401(logNow())
 		}
 	}
 }

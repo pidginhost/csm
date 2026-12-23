@@ -129,6 +129,13 @@ func (s *fileSourceQueue) settledAt(g *fileSourceGeneration) int64 {
 	return g.settled
 }
 
+// readAt is the offset after the line just read.
+func (s *fileSourceQueue) readAt(g *fileSourceGeneration) int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return g.read
+}
+
 func (s *fileSourceQueue) complete(g *fileSourceGeneration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

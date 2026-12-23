@@ -66,6 +66,14 @@ func (d *Daemon) startStalwartLogReader(cfg *config.Config) {
 	d.MarkWatcher(stalwartLogWatcher, false)
 	queue := maillog.NewQueue()
 	d.registerQueueSource("stalwart", queue)
+	newest := func() (string, error) { return stalwartlog.NewestFile(dir, prefix, time.Now()) }
+	consume := func(line maillog.Line) bool {
+		return d.dispatchLogLine(checks.ProducerStalwartLog, line, d.handleStalwartLine)
+	}
+	start := &readerStart{pos: d.logPositions.source(stalwartLogWatcher)}
+	if path, err := newest(); err == nil {
+		start = d.resumeMailFile(stalwartLogWatcher, path, prefix, checks.ProducerStalwartLog, consume)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	d.wg.Add(3)
 	obs.Go("stalwart-log-health", func() {
@@ -78,8 +86,8 @@ func (d *Daemon) startStalwartLogReader(cfg *config.Config) {
 			select {
 			case <-d.stopCh:
 				return
-			case now := <-verdictTicker.C:
-				d.sweepStalwartVerdicts(now, d.currentCfg())
+			case <-verdictTicker.C:
+				d.sweepStalwartVerdicts(logNow(), d.currentCfg())
 			case now := <-ticker.C:
 				// A missing log already reports itself as unavailable.
 				active := d.WatcherStatuses()[stalwartLogWatcher] && stalwartServiceActive()
@@ -103,8 +111,15 @@ func (d *Daemon) startStalwartLogReader(cfg *config.Config) {
 		defer d.wg.Done()
 		defer cancel()
 		defer d.MarkWatcher(stalwartLogWatcher, false)
+		defer start.close()
+		d.waitLogsLive()
 		maillog.Supervise(ctx, func() (maillog.Reader, error) {
-			return maillog.NewResolvedFileReader(func() (string, error) { return stalwartlog.NewestFile(dir, prefix, time.Now()) }, queue)
+			reader, err := maillog.NewResolvedFileReader(newest, queue)
+			if err != nil {
+				return nil, err
+			}
+			start.apply(reader)
+			return reader, nil
 		}, func(err error) {
 			if err != nil {
 				csmlog.Warn("stalwart log unavailable; retrying", "err", err)
@@ -112,9 +127,7 @@ func (d *Daemon) startStalwartLogReader(cfg *config.Config) {
 			} else {
 				d.handleStalwartLogRestored()
 			}
-		}, func(line maillog.Line) bool {
-			return d.dispatchLogLine(checks.ProducerStalwartLog, line, d.handleStalwartLine)
-		})
+		}, start.claimed(consume))
 	})
 }
 
@@ -132,7 +145,7 @@ func (d *Daemon) handleStalwartLine(line string, obs alert.Observation, cfg *con
 		return nil
 	}
 	s.stats.parsed.Add(1)
-	d.sweepStalwartVerdicts(time.Now(), cfg)
+	d.sweepStalwartVerdicts(logNow(), cfg)
 	switch ev.Name {
 	case "auth.failed", "auth.success":
 		session, ok := ev.Session()

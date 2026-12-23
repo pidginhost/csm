@@ -188,7 +188,7 @@ func webLoginFindings(source, raw, method, path string, cfg *config.Config, cent
 		return nil
 	}
 
-	now := time.Now()
+	now := logNow()
 	tracker := loadAccessLogTracker(source+ip, now)
 	defer tracker.mu.Unlock()
 

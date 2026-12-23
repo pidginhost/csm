@@ -259,6 +259,20 @@ CSM tails auth, access, and mail logs in real time. It chooses the exact file pa
 
 cPanel-only log watchers are not registered on non-cPanel hosts, so you will not see "not found, retrying every 60s" warnings for them on plain Ubuntu or AlmaLinux.
 
+### Lines written while CSM is down
+
+CSM saves how far it read each log and continues there after a restart, before it follows the logs again. A log it has not read before starts at its end.
+
+- Rotation: the rest of a rotated file is read when CSM can recognize the file, under a name such as `log.1` or `log-20060102`. A compressed file is not read and is reported.
+- Truncation without a copy: the log is read from its start, without the lines older than the saved position.
+- Limit: the newest 8 MiB per log file, and for a journal the newest 50000 entries within the same size. CSM logs a warning with the skipped bytes, or for a journal the skipped time span. `csm_log_backlog_skipped_bytes_total` counts the bytes. See [Metrics](metrics.md).
+- Time: findings carry the time the line was written, and failures are counted at that time. Evidence more than 2 hours old still alerts but never blocks an address, suspends a mailbox or holds mail. A line without a usable time never counts as recent. On cPanel, the scan for cloud relay abuse at every start keeps its own 24-hour window and covers these lines.
+- Repeats: a position is saved before its line is handled, so no line counts twice. A line being handled when CSM is killed is not read again. After a crash of the server itself, lines from about a minute after the saved position are skipped.
+- FTP journal entries written while CSM was down only alert.
+- Changing a log's source between file and journal starts the new source at its end. So does a log that was missing when CSM started.
+
+The SSH auth log file is not continued this way, because the periodic `ssh_logins` check already reads it from its own position. Positions are kept under `log-positions` in the state directory and are not part of a backup.
+
 ### Auth log source
 
 Where syslog goes through journald, CSM reads sshd's own journal entries (`sshd.service` or `ssh.service`, sent as root). Otherwise it reads the auth log file: `/var/log/auth.log` on Debian/Ubuntu, `/var/log/secure` on RHEL family and cPanel. Lines read from either file only alert.

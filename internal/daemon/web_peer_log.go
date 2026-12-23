@@ -55,8 +55,10 @@ func (p *webPeerLog) spec(path string) logWatchSpec {
 	return logWatchSpec{
 		name: "web_peer_log", path: path, handler: p.handle,
 		optional: true, truncateAt: webPeerLogMaxBytes,
-		reset:   func() { checks.MarkWebPeerLoss(time.Now()) },
-		onWatch: func(w *LogWatcher) { checks.SetWebPeerDrain(w.Drain) },
+		// What was written unwatched proves no address, so it is not read.
+		liveOnly: true,
+		reset:    func() { checks.MarkWebPeerLoss(time.Now()) },
+		onWatch:  func(w *LogWatcher) { checks.SetWebPeerDrain(w.Drain) },
 	}
 }
 

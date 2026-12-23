@@ -136,7 +136,10 @@ type Daemon struct {
 	// health is held with it, so the baseline is not reported as a stall. Closed by
 	// releaseAlertDispatch once the baseline has published; nil means the
 	// dispatcher never holds.
-	alertHold        chan struct{}
+	alertHold chan struct{}
+	// logPositions and logReplay are set when the log watchers start.
+	logPositions     *logPositions
+	logReplay        *logReplay
 	alertReleaseOnce sync.Once
 	droppedAlerts    int64 // atomic counter for alert channel backpressure drops
 	// emailFailureMu guards lastEmailFailure, when the last
@@ -369,7 +372,7 @@ func New(cfg *config.Config, store *state.Store, lock *state.LockFile, binaryPat
 		forwardGuardWake: make(chan struct{}, 1),
 
 		mailStats:    mailstats.New(time.Now),
-		mailStatsNow: time.Now,
+		mailStatsNow: logNow,
 		webPeer:      newWebPeerLog(),
 	}
 	d.phpEscalations = make(chan alert.Finding, cap(d.alertCh))
@@ -389,7 +392,7 @@ func New(cfg *config.Config, store *state.Store, lock *state.LockFile, binaryPat
 		cfg.Thresholds.SMTPBruteForceSlowThreshold,
 		time.Duration(cfg.Thresholds.SMTPBruteForceSlowWindowMin)*time.Minute,
 		cfg.Thresholds.SMTPBruteForceMaxTracked,
-		time.Now,
+		logNow,
 	)
 	d.fileSMTPAuthTracker = newSMTPAuthTracker(
 		cfg.Thresholds.SMTPBruteForceThreshold,
@@ -400,14 +403,14 @@ func New(cfg *config.Config, store *state.Store, lock *state.LockFile, binaryPat
 		cfg.Thresholds.SMTPBruteForceSlowThreshold,
 		time.Duration(cfg.Thresholds.SMTPBruteForceSlowWindowMin)*time.Minute,
 		cfg.Thresholds.SMTPBruteForceMaxTracked,
-		time.Now,
+		logNow,
 	)
 	d.smtpProbeTracker = newSMTPProbeTracker(
 		cfg.Thresholds.SMTPProbeThreshold,
 		time.Duration(cfg.Thresholds.SMTPProbeWindowMin)*time.Minute,
 		time.Duration(cfg.Thresholds.SMTPProbeSuppressMin)*time.Minute,
 		cfg.Thresholds.SMTPProbeMaxTracked,
-		time.Now,
+		logNow,
 		smtpProbeBlockExpiryString,
 	)
 	d.mailAuthTracker = newMailAuthTracker(
@@ -419,7 +422,7 @@ func New(cfg *config.Config, store *state.Store, lock *state.LockFile, binaryPat
 		cfg.Thresholds.MailBruteForceSlowThreshold,
 		time.Duration(cfg.Thresholds.MailBruteForceSlowWindowMin)*time.Minute,
 		cfg.Thresholds.MailBruteForceMaxTracked,
-		time.Now,
+		logNow,
 	)
 	d.fileMailAuthTracker = newMailAuthTracker(
 		cfg.Thresholds.MailBruteForceThreshold,
@@ -430,11 +433,11 @@ func New(cfg *config.Config, store *state.Store, lock *state.LockFile, binaryPat
 		cfg.Thresholds.MailBruteForceSlowThreshold,
 		time.Duration(cfg.Thresholds.MailBruteForceSlowWindowMin)*time.Minute,
 		cfg.Thresholds.MailBruteForceMaxTracked,
-		time.Now,
+		logNow,
 	)
-	// time.Now is lock-free; mailSpray calls it under its own mutex while a
+	// logNow is lock-free; mailSpray calls it under its own mutex while a
 	// tracker may hold its lock.
-	d.mailSpray = newMailSpray(sprayConfigFromThresholds(cfg), time.Now)
+	d.mailSpray = newMailSpray(sprayConfigFromThresholds(cfg), logNow)
 	d.smtpAuthTracker.SetSpray(d.mailSpray)
 	d.mailAuthTracker.SetSpray(d.mailSpray)
 	d.dovecotSessions = newDovecotSessionVerdicts()
@@ -442,7 +445,7 @@ func New(cfg *config.Config, store *state.Store, lock *state.LockFile, binaryPat
 	// Lines read from a mail log file keep a spray memory of their own, in
 	// memory only: they raise alert-only verdicts and never touch trusted
 	// spray state.
-	d.fileMailSpray = newMailSpray(sprayConfigFromThresholds(cfg), time.Now)
+	d.fileMailSpray = newMailSpray(sprayConfigFromThresholds(cfg), logNow)
 	d.fileSMTPAuthTracker.SetSpray(d.fileMailSpray)
 	d.fileMailAuthTracker.SetSpray(d.fileMailSpray)
 	d.fileSMTPAuthTracker.SetFileLines()
@@ -1104,6 +1107,9 @@ func (d *Daemon) Run() error {
 	// Initialize GeoIP databases (after webServer so SetGeoIPDB can attach)
 	d.initGeoIP()
 
+	// The backlog's handlers look addresses up, so it had to wait for GeoIP.
+	d.allowLogReplay()
+
 	// Signal systemd we're up as soon as the real-time watchers and the
 	// control surfaces are attached. The initial baseline scan, the
 	// kernel-state probes, and the BPF tracker wiring below all run
@@ -1493,6 +1499,7 @@ func (d *Daemon) Run() error {
 	// Every producer has stopped: close the ingress generation cleanly.
 	d.stopAdmission()
 	csmlog.Info("workers drained", "elapsed_ms", time.Since(shutdownStart).Milliseconds())
+	d.logPositions.close()
 	// The log watchers have stopped, so this save holds every frozen message
 	// they reported and the next start does not report them again.
 	d.persistEximFrozenDedup()
@@ -2551,6 +2558,11 @@ func (d *Daemon) startPHPRelay() {
 }
 
 func (d *Daemon) startLogWatchers() {
+	d.logPositions = openLogPositions(d.cfg.StatePath)
+	d.logReplay = newLogReplay()
+	// Every return leaves the live readers waiting for the backlog.
+	defer d.runLogReplay()
+	defer d.logPositions.dropUnused()
 	d.loadMailGoodSource()
 	d.loadMailSpray()
 	d.restoreEximFrozenDedup()
@@ -2566,6 +2578,7 @@ func (d *Daemon) startLogWatchers() {
 	checks.SetSSHLoginsFromJournal(d.syslogFromJournal)
 	checks.SetFTPLoginsFromJournal(d.syslogFromJournal)
 	checks.SetTrustedMailLoginLookup(d.trustedMailLoginSince)
+	d.logPositions.source(rspamdLogPosition)
 	logFiles := d.fixedLogSpecs(hostInfo, d.handleEximLine, watchExim)
 	if d.syslogFromJournal {
 		d.startJournalSource(sshJournal)
@@ -2632,12 +2645,15 @@ func (d *Daemon) startLogWatchers() {
 					if err != nil {
 						continue
 					}
+					w.pos = d.logPositions.source(path)
+					w.savePosition()
 					d.logWatchersMu.Lock()
 					d.logWatchers = append(d.logWatchers, w)
 					d.logWatchersMu.Unlock()
 					d.wg.Add(1)
 					obs.Go("logwatch-modsec", func() {
 						defer d.wg.Done()
+						d.waitLogsLive()
 						w.Run(d.stopCh)
 					})
 					csmlog.Info("watching log (appeared after retry)", "path", path)
@@ -2814,12 +2830,21 @@ func (d *Daemon) startLogWatch(lf logWatchSpec) {
 		}
 		return
 	}
+	if !lf.liveOnly {
+		d.resumeWatcher(w, lf.path, filepath.Base(lf.path))
+		if w.backlog != nil {
+			d.addBacklog(lf.path, w.replayBacklog)
+		}
+	}
 	d.logWatchersMu.Lock()
 	d.logWatchers = append(d.logWatchers, w)
 	d.logWatchersMu.Unlock()
 	d.wg.Add(1)
 	obs.Go("logwatch", func() {
 		defer d.wg.Done()
+		if !lf.liveOnly {
+			d.waitLogsLive()
+		}
 		w.Run(d.stopCh)
 	})
 	csmlog.Info("watching log", "path", lf.path)
@@ -2966,7 +2991,7 @@ func (d *Daemon) handleEximLine(line string, obs alert.Observation, cfg *config.
 // time.
 func lineReadAt(obs alert.Observation) time.Time {
 	if obs.ObservedAt.IsZero() {
-		return time.Now()
+		return logNow()
 	}
 	return obs.ObservedAt
 }
@@ -3182,13 +3207,18 @@ func (d *Daemon) dispatchLogLine(producer admission.ProducerID, line maillog.Lin
 		obs = alert.Observation{Producer: string(producer), Stream: line.Position.Stream, Cursor: line.Position.Cursor, ObservedAt: line.Position.ObservedAt}
 	}
 	findings := handler(line.Message, obs, d.currentCfg())
+	at := lineReadAt(obs)
 	for i, f := range findings {
 		f.Observation = obs
+		if f.Timestamp.IsZero() && logReplaying() {
+			f.Timestamp = at
+		}
 		if producer == checks.ProducerMailLog {
 			// File mail alerts must not consume a trusted finding's identity in
 			// batch deduplication or the persisted notification history.
 			f.DedupKey = "writable-log:" + f.Key()
 		}
+		setReplayIdentity(&f, producer, at)
 		if !alert.Enqueue(d.alertCh, f, d.stopCh) {
 			alert.RecordQueueLoss(d.alertCh, uint64(len(findings[i+1:])))
 			return false
@@ -3213,7 +3243,9 @@ func (d *Daemon) fixedLogSpecs(hostInfo platform.Info, exim ObservedLineHandler,
 	// the journal instead (startJournalSource).
 	var specs []logWatchSpec
 	if !d.syslogFromJournal {
-		auth := logWatchSpec{path: "/var/log/secure", handler: parseSecureLogLine, producer: checks.ProducerSSHLog}
+		// The scheduled scan follows this log from a position of its own and
+		// reports the same logins.
+		auth := logWatchSpec{path: "/var/log/secure", handler: parseSecureLogLine, producer: checks.ProducerSSHLog, liveOnly: true}
 		if hostInfo.IsDebianFamily() {
 			auth.path = "/var/log/auth.log"
 		}

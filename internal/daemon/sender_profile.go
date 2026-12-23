@@ -183,7 +183,7 @@ func observeEximSend(line string, cfg *config.Config, now time.Time) []alert.Fin
 	if ip != "" && !isHighVolumeSender(user, cfg.EmailProtection.HighVolumeSenders) {
 		findings = senderProfileAtCountry(cfg, user, ip, country, recipients, now)
 		for _, f := range findings {
-			if f.Severity == alert.Critical {
+			if f.Severity == alert.Critical && !replayTooOldToAct(f.Timestamp) {
 				respondToMailboxCompromise(cfg, user, "email_compromised_account", "authenticated sends outside the mailbox's own source and recipient history", f.Timestamp)
 			}
 		}

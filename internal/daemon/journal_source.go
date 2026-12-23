@@ -212,7 +212,7 @@ func (d *Daemon) handleFTPSessionLine(line string, cfg *config.Config) []alert.F
 	findings := parseFTPLogLine(line, cfg)
 	for i, f := range findings {
 		if f.Check == "ftp_login" {
-			if login, ok := d.ftpFails.LoginFinding(line, time.Now(), cfg); ok {
+			if login, ok := d.ftpFails.LoginFinding(line, logNow(), cfg); ok {
 				findings[i] = login
 			}
 		}
@@ -229,7 +229,7 @@ func (d *Daemon) handleFTPJournalLine(line string, cfg *config.Config) []alert.F
 		if f.Check != "ftp_auth_failure_realtime" || skipSourceAddress(f.SourceIP) {
 			continue
 		}
-		now := time.Now()
+		now := logNow()
 		at := customerLoginTime(line, now)
 		n, windowMin, report := d.ftpFails.Failure(f.SourceIP, at, now, cfg)
 		if report {
@@ -282,11 +282,14 @@ func newHAProxyRewrite(probe func() checks.HAProxyHost, now func() time.Time) fu
 	}
 }
 
-// startJournalSource follows src's units from the journal tail.
+// startJournalSource follows src's units from where the previous run stopped,
+// or from the journal tail.
 func (d *Daemon) startJournalSource(src journalSource) {
 	d.MarkWatcher(src.name, false)
 	queue := maillog.NewQueue()
 	d.registerQueueSource(src.name, queue)
+	consume := func(line maillog.Line) bool { return d.dispatchJournalLine(src, line) }
+	start := d.resumeJournal(src.name, src.units, src.identifiers, src.trusted, consume)
 	ctx, cancel := context.WithCancel(context.Background())
 	d.wg.Add(2)
 	obs.Go(src.name+"-stop", func() {
@@ -301,17 +304,30 @@ func (d *Daemon) startJournalSource(src journalSource) {
 		defer d.wg.Done()
 		defer cancel()
 		defer d.MarkWatcher(src.name, false)
+		d.waitLogsLive()
 		maillog.Supervise(ctx, func() (maillog.Reader, error) {
-			return maillog.NewJournalReaderFor(src.units, src.identifiers, queue), nil
+			reader := maillog.NewJournalReaderFor(src.units, src.identifiers, queue)
+			start.apply(reader)
+			return reader, nil
 		}, func(err error) {
 			if err != nil {
 				csmlog.Warn("journal source unavailable; retrying", "source", src.name, "err", err)
 			}
 			d.MarkWatcher(src.name, err == nil)
-		}, func(line maillog.Line) bool {
-			return d.dispatchJournalLine(src, line)
-		})
+		}, start.claimed(consume))
 	})
+}
+
+// trusted lists every sender whose entries src hands to a handler.
+func (src journalSource) trusted() []maillog.SenderRule {
+	rules := src.rules
+	if src.senders != nil {
+		rules = src.senders()
+	}
+	if src.session != nil {
+		rules = slices.Concat(rules, src.session.rules)
+	}
+	return rules
 }
 
 // dispatchJournalLine hands an entry src's service wrote to its handler, or
@@ -328,9 +344,10 @@ func (d *Daemon) dispatchJournalLine(src journalSource, line maillog.Line) bool 
 		}
 		src = *src.session
 	}
-	if (src.producer == checks.ProducerFTPJournal || src.producer == checks.ProducerFTPLog) && !pureFTPDNumericPeers() {
+	if (src.producer == checks.ProducerFTPJournal || src.producer == checks.ProducerFTPLog) && (logReplaying() || !pureFTPDNumericPeers()) {
 		// A numeric PTR name is not a peer: it must neither add failures nor
-		// borrow a real peer's earlier failures to escalate a login.
+		// borrow a real peer's earlier failures to escalate a login. The
+		// configuration read now says nothing about a line logged before.
 		src.producer = checks.ProducerFTPLog
 		src.handler = parseFTPLogLine
 	}

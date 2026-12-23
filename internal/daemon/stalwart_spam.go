@@ -144,7 +144,7 @@ func (d *Daemon) stalwartQueued(ev stalwartlog.Event, s stalwartlog.Session) {
 		st.verdicts.invalidate(id)
 		return
 	}
-	if !st.verdicts.queued(id, s, ev.Time, time.Now()) {
+	if !st.verdicts.queued(id, s, ev.Time, logNow()) {
 		d.mailStats.RecordFilterVerdict(ev.Time, mailstats.FilterUnmatched)
 	}
 }

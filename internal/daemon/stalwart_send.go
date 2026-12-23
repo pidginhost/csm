@@ -147,7 +147,7 @@ func (d *Daemon) stalwartSend(ev stalwartlog.Event, s stalwartlog.Session, cfg *
 	if ip := s.RemoteIP.String(); smtp && !skipSourceAddress(ip) && !isInfraIPDaemon(ip, cfg.InfraIPs) {
 		signalIP = ip
 	}
-	now := time.Now()
+	now := logNow()
 	findings := checkEmailRate(account, cfg)
 	for _, f := range senderProfileObserve(cfg, account, signalIP, ev.Lists["to"], now) {
 		if f.Severity == alert.Critical {
@@ -172,6 +172,9 @@ func (d *Daemon) stalwartSend(ev stalwartlog.Event, s stalwartlog.Session, cfg *
 // marking its domain would only quiet other mailboxes' rate alerts. The
 // finding stands either way.
 func respondToStalwartCompromise(cfg *config.Config, account, check, reason string, at time.Time) string {
+	if replayTooOldToAct(at) {
+		return ""
+	}
 	stopped := false
 	if extractDomainFromEmail(account) != "" {
 		stopped = respondToMailboxCompromise(cfg, account, check, reason, at)

@@ -348,7 +348,7 @@ func parseModSecLogLineDeduped(line string, cfg *config.Config) []alert.Finding 
 	}
 	f := raw[0]
 
-	now := time.Now()
+	now := logNow()
 	var results []alert.Finding
 
 	// --- Step 1: block escalation (before dedup) ---

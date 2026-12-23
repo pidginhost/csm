@@ -2,10 +2,8 @@ package daemon
 
 import (
 	"context"
-	"fmt"
-	"os"
+	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
@@ -42,6 +40,10 @@ func (d *Daemon) rspamdLogLoop(ctx context.Context) {
 	}
 }
 
+// rspamdLogPosition names the saved position; rspamd's configuration names
+// the file long after the other logs are opened.
+const rspamdLogPosition = "rspamd"
+
 // rspamdLogTail is what rspamdLogLoop keeps between polls.
 type rspamdLogTail struct {
 	w *LogWatcher
@@ -76,8 +78,7 @@ func (d *Daemon) followRspamdLog(t *rspamdLogTail) {
 		t.missing = ""
 		return
 	}
-	// Like every log CSM watches, a file is read from where it ends.
-	w, err := newLogWatcher(path, d.cfg, nil, d.alertCh, openRspamdLog)
+	w, err := newLogWatcher(path, d.cfg, nil, d.alertCh, openRegularLog)
 	if err != nil {
 		if t.missing != path {
 			t.missing = path
@@ -91,26 +92,19 @@ func (d *Daemon) followRspamdLog(t *rspamdLogTail) {
 	t.missing = ""
 	w.observed = d.handleRspamdLogLine
 	t.w = w
-}
-
-// openRspamdLog opens rspamd's log without following a symlink or blocking
-// on a FIFO, and only as a regular file: rspamd's user owns the log
-// directory and can put either there.
-func openRspamdLog(path string) (*os.File, error) {
-	// #nosec G304 -- rspamd's log file as its configuration names it; no-follow and the regular-file check below bound the open.
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, err
+	d.resumeWatcher(w, rspamdLogPosition, filepath.Base(path))
+	if w.backlog != nil {
+		// Scan records touch no login or address counter, so they need no
+		// turn among the other logs.
+		w.replayBacklog(func(time.Time) bool {
+			select {
+			case <-d.stopCh:
+				return false
+			default:
+				return true
+			}
+		})
 	}
-	info, err := f.Stat()
-	if err == nil && !info.Mode().IsRegular() {
-		err = fmt.Errorf("%s is not a regular file", path)
-	}
-	if err != nil {
-		_ = f.Close()
-		return nil, err
-	}
-	return f, nil
 }
 
 // handleRspamdLogLine counts a scan record in rspamd's log for scan health

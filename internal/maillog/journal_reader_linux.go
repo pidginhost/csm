@@ -20,6 +20,8 @@ type JournalReader struct {
 	units       []string
 	identifiers []string
 	queue       *Queue
+	// after is the cursor of the last entry already read, set by StartAfter.
+	after string
 }
 
 // NewJournalReader constructs a JournalReader matching the given systemd
@@ -37,6 +39,10 @@ func NewJournalReaderFor(units, identifiers []string, queue *Queue) *JournalRead
 
 func JournalSupported() bool { return true }
 
+// StartAfter makes Run continue after the entry cursor names instead of
+// starting at the journal's tail.
+func (r *JournalReader) StartAfter(cursor string) { r.after = cursor }
+
 func (r *JournalReader) Run(ctx context.Context) (<-chan Line, error) {
 	out := r.queue.channel()
 
@@ -45,30 +51,77 @@ func (r *JournalReader) Run(ctx context.Context) (<-chan Line, error) {
 		close(out)
 		return nil, err
 	}
-	if err = j.SeekTail(); err != nil {
-		_ = j.Close()
-		close(out)
-		return nil, fmt.Errorf("seek tail: %w", err)
+	placed := false
+	if r.after != "" {
+		placed, err = seekAfter(j, r.after)
 	}
-	previous, err := j.Previous()
+	if err == nil && !placed {
+		err = seekJournalTail(j)
+	}
 	if err != nil {
 		_ = j.Close()
 		close(out)
-		return nil, fmt.Errorf("position tail: %w", err)
-	}
-	// An empty filtered journal has no tail cursor. Start at the head so the
-	// first record from a selected service can advance the reader.
-	if previous == 0 {
-		if err := j.SeekHead(); err != nil {
-			_ = j.Close()
-			close(out)
-			return nil, fmt.Errorf("seek empty journal: %w", err)
-		}
+		return nil, err
 	}
 
 	r.queue.file.replaced()
 	go r.loop(ctx, j, out)
 	return out, nil
+}
+
+// seekJournalTail places j so that Next returns the first entry written from
+// now on.
+func seekJournalTail(j *sdjournal.Journal) error {
+	if err := j.SeekTail(); err != nil {
+		return fmt.Errorf("seek tail: %w", err)
+	}
+	previous, err := j.Previous()
+	if err != nil {
+		return fmt.Errorf("position tail: %w", err)
+	}
+	// An empty filtered journal has no tail cursor. Start at the head so the
+	// first record from a selected service can advance the reader.
+	if previous == 0 {
+		if err := j.SeekHead(); err != nil {
+			return fmt.Errorf("seek empty journal: %w", err)
+		}
+	}
+	return nil
+}
+
+type cursorJournal interface {
+	SeekCursor(cursor string) error
+	TestCursor(cursor string) error
+	Next() (uint64, error)
+	Previous() (uint64, error)
+	SeekHead() error
+}
+
+// seekAfter places j so that Next returns the first entry after cursor. It
+// reports false when the journal has nothing at or after it.
+func seekAfter(j cursorJournal, cursor string) (bool, error) {
+	if err := j.SeekCursor(cursor); err != nil {
+		return false, fmt.Errorf("seek cursor: %w", err)
+	}
+	moved, err := j.Next()
+	if err != nil {
+		return false, fmt.Errorf("position cursor: %w", err)
+	}
+	if moved == 0 {
+		return false, nil
+	}
+	if j.TestCursor(cursor) == nil {
+		return true, nil
+	}
+	// The entry is gone and j stands on the one after it, not read yet.
+	moved, err = j.Previous()
+	if err == nil && moved == 0 {
+		err = j.SeekHead()
+	}
+	if err != nil {
+		return false, fmt.Errorf("position cursor: %w", err)
+	}
+	return true, nil
 }
 
 type journalEntries interface {
@@ -128,7 +181,7 @@ func (r *JournalReader) loop(ctx context.Context, j journalEntries, out chan<- L
 			continue
 		}
 		r.queue.journal.outcome(false, false)
-		if !r.queue.sendJournal(ctx, out, JournalLine(entry.Fields, journalPosition(entry))) {
+		if !r.queue.sendJournal(ctx, out, journalEntryLine(entry)) {
 			normal = true
 			return
 		}
@@ -178,6 +231,27 @@ func ReadJournalTail(units, identifiers []string, rules []SenderRule, n int) ([]
 	return readJournalTail(j, n)
 }
 
+// ReadJournalAfter returns the entries written after the one cursor names,
+// which was recorded at at, oldest first. It walks back from the tail over at
+// most maxEntries entries and maxBytes of messages, so the newest are kept;
+// complete is false when that bound left older entries unread.
+func ReadJournalAfter(units, identifiers []string, rules []SenderRule, cursor string, at time.Time, maxEntries, maxBytes int) (lines []Line, complete bool, err error) {
+	j, err := openJournal(units, identifiers, rules)
+	if err != nil {
+		return nil, false, err
+	}
+	// A read-only handle: closing it cannot lose an entry already read.
+	defer func() { _ = j.Close() }()
+	if err := j.SeekTail(); err != nil {
+		return nil, false, fmt.Errorf("seek tail: %w", err)
+	}
+	return readJournalBack(j, maxEntries, maxBytes, func(e *sdjournal.JournalEntry) bool {
+		// Rotation may have removed the entry itself; anything recorded
+		// before it was read already.
+		return e.Cursor == cursor || e.RealtimeTimestamp <= math.MaxInt64 && time.UnixMicro(int64(e.RealtimeTimestamp)).Before(at)
+	})
+}
+
 type tailEntries interface {
 	Previous() (uint64, error)
 	GetEntry() (*sdjournal.JournalEntry, error)
@@ -187,15 +261,22 @@ type tailEntries interface {
 // unreadable entry still takes its place in the window: damaged entries must
 // not stretch one read over the whole journal.
 func readJournalTail(j tailEntries, n int) ([]Line, error) {
-	var lines []Line
-	var readErr error
-	for range n {
+	lines, _, err := readJournalBack(j, n, math.MaxInt, func(*sdjournal.JournalEntry) bool { return false })
+	return lines, err
+}
+
+// readJournalBack is readJournalTail that also stops before the entry stop
+// names and once the messages pass maxBytes. complete reports that it reached
+// that entry or the start of the journal.
+func readJournalBack(j tailEntries, n, maxBytes int, stop func(*sdjournal.JournalEntry) bool) (lines []Line, complete bool, readErr error) {
+	for size := 0; n > 0 && size < maxBytes; n-- {
 		moved, err := j.Previous()
 		if err != nil {
 			readErr = errors.Join(readErr, fmt.Errorf("journal previous: %w", err))
 			break
 		}
 		if moved == 0 {
+			complete = true
 			break
 		}
 		entry, err := j.GetEntry()
@@ -205,10 +286,22 @@ func readJournalTail(j tailEntries, n int) ([]Line, error) {
 			}
 			continue
 		}
-		lines = append(lines, JournalLine(entry.Fields, journalPosition(entry)))
+		if stop(entry) {
+			complete = true
+			break
+		}
+		line := journalEntryLine(entry)
+		size += len(line.Message)
+		lines = append(lines, line)
 	}
 	slices.Reverse(lines)
-	return lines, readErr
+	return lines, complete, readErr
+}
+
+func journalEntryLine(entry *sdjournal.JournalEntry) Line {
+	line := JournalLine(entry.Fields, journalPosition(entry))
+	line.Resume.Cursor = entry.Cursor
+	return line
 }
 
 // journalPosition names the entry by its cursor and the time journald

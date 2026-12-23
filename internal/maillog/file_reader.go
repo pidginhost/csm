@@ -37,6 +37,9 @@ type FileReader struct {
 	// resolve, when set, names the file to follow, so the reader moves to a
 	// newer dated file when the source starts one.
 	resolve func() (string, error)
+	// start is an open log and the offset to read it from, set by StartFrom.
+	start       *os.File
+	startOffset int64
 
 	// onGone, when set, fires once when the source path has been missing
 	// continuously for goneGrace. A FileReader whose path vanishes mid-run
@@ -96,6 +99,17 @@ func (r *FileReader) switchTarget(atEOF bool) (string, error) {
 	return next, nil
 }
 
+// StartFrom makes the first Run read f, already open at path, from offset
+// instead of starting at the end of the log. The reader owns f from here. A
+// reader that follows one fixed path refuses a file opened at another.
+func (r *FileReader) StartFrom(path string, f *os.File, offset int64) {
+	if r.resolve == nil && path != r.path {
+		_ = f.Close()
+		return
+	}
+	r.path, r.start, r.startOffset = path, f, offset
+}
+
 // SetOnGone installs a callback invoked once when the source path has been
 // missing, or a resolved target unavailable, for longer than the grace period.
 // Must be called before Run.
@@ -144,7 +158,14 @@ func (r *FileReader) recordRestored() {
 // error only when the path can't be opened at all; runtime errors during
 // polling are best-effort logged via stderr but do not stop the reader.
 func (r *FileReader) Run(ctx context.Context) (<-chan Line, error) {
-	input, err := r.open()
+	var input *mailFileInput
+	var err error
+	if f := r.start; f != nil {
+		r.start = nil
+		input, err = newMailFileInput(f, r.startOffset, io.SeekStart)
+	} else {
+		input, err = r.open()
+	}
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", r.path, err)
 	}
@@ -216,6 +237,11 @@ func (r *FileReader) openAt(offset int64, whence int) (*mailFileInput, error) {
 	if err != nil {
 		return nil, err
 	}
+	return newMailFileInput(f, offset, whence)
+}
+
+// newMailFileInput reads f from offset; it closes f when it cannot.
+func newMailFileInput(f *os.File, offset int64, whence int) (*mailFileInput, error) {
 	position, seekErr := f.Seek(offset, whence)
 	if seekErr != nil {
 		_ = f.Close()
@@ -400,7 +426,8 @@ func (r *FileReader) loop(ctx context.Context, out chan<- Line, input *mailFileI
 				if framed {
 					position = FilePosition(lastDev, lastIno, r.queue.file.settledAt(source), line)
 				}
-				if !r.queue.sendFile(ctx, out, Line{Source: "file", Message: line, Position: position}, source) {
+				resume := Resume{Ino: lastIno, Offset: r.queue.file.readAt(source)}
+				if !r.queue.sendFile(ctx, out, Line{Source: "file", Message: line, Position: position, Resume: resume}, source) {
 					normal = true
 					return
 				}

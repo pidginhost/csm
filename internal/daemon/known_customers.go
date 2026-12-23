@@ -742,18 +742,23 @@ func (k *knownCustomers) requeue(upserts map[string]store.KnownCustomer, deletes
 // customerLoginTime keeps buffered records from renewing an old login.
 // Timestamp-free journal messages use the receipt time.
 func customerLoginTime(line string, now time.Time) time.Time {
-	if strings.HasPrefix(line, "[") {
-		if at, ok := checks.CPanelLogTime(line); ok {
-			return at
-		}
-	}
-	if at := smtpAuthLogTime(line, now); !at.IsZero() {
-		return at
-	}
-	if at, ok := eximlog.LineTime(line, now.Location()); ok {
+	if at, ok := logLineTime(line, now); ok {
 		return at
 	}
 	return now
+}
+
+// logLineTime reads the time a cPanel, syslog or Exim line starts with.
+func logLineTime(line string, now time.Time) (time.Time, bool) {
+	if strings.HasPrefix(line, "[") {
+		if at, ok := checks.CPanelLogTime(line); ok {
+			return at, true
+		}
+	}
+	if at := smtpAuthLogTime(line, now); !at.IsZero() {
+		return at, true
+	}
+	return eximlog.LineTime(line, now.Location())
 }
 
 // noteFTPCustomers remembers the addresses of successful FTP logins. A login

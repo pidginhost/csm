@@ -766,6 +766,28 @@
       "queue": "placement.dir_walk"
     },
     {
+      "id": "internal/daemon/log_backlog.go::newLogReplay::live::channel::1",
+      "path": "internal/daemon/log_backlog.go",
+      "owner": "newLogReplay",
+      "target": "live",
+      "kind": "channel",
+      "source": "make(chan struct{})",
+      "capacity": "0",
+      "class": "lifecycle",
+      "rationale": "Closed once the lines written while the daemon was down are read; carries no findings or scans."
+    },
+    {
+      "id": "internal/daemon/log_backlog.go::newLogReplay::ready::channel::1",
+      "path": "internal/daemon/log_backlog.go",
+      "owner": "newLogReplay",
+      "target": "ready",
+      "kind": "channel",
+      "source": "make(chan struct{})",
+      "capacity": "0",
+      "class": "lifecycle",
+      "rationale": "Closed once the detectors' lookups are in place; carries no findings or scans."
+    },
+    {
       "id": "internal/daemon/placement_fid_linux.go::newPlacementFID::out::accounted_channel::1",
       "path": "internal/daemon/placement_fid_linux.go",
       "owner": "newPlacementFID",
