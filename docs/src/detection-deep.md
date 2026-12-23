@@ -1106,7 +1106,7 @@ There is no warning in these cases:
 | A warning that covers several sites | When more sites join it, the count changes without a new alert |
 | A site that comes and goes | Alert email is sent again only after a day without the warning |
 | 5000 stored sites | CSM logs a line and does not remember further sites |
-| `csm baseline` | It clears the stored sites. The next deep scan records the sites again without a warning |
+| `csm baseline` | It forgets the sites that are already gone and records the ones it finds. A site that goes later gets a warning |
 
 ## Alert delivery
 

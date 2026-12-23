@@ -392,11 +392,12 @@ func CheckPHPConfigChanges(ctx context.Context, cfg *config.Config, store *state
 			}
 			if len(dangerous) > 0 {
 				findings = append(findings, alert.Finding{
-					Severity: alert.Critical,
-					Check:    phpIniFindingCheck,
-					Message:  fmt.Sprintf("Dangerous PHP configuration: %s (user: %s)", iniPath, user),
-					Details:  fmt.Sprintf("Dangerous settings:\n- %s", strings.Join(dangerous, "\n- ")),
-					FilePath: iniPath,
+					Severity:      alert.Critical,
+					Check:         phpIniFindingCheck,
+					Message:       fmt.Sprintf("Dangerous PHP configuration: %s (user: %s)", iniPath, user),
+					ContentSHA256: hashBytes(data),
+					Details:       fmt.Sprintf("Dangerous settings:\n- %s", strings.Join(dangerous, "\n- ")),
+					FilePath:      iniPath,
 				})
 			}
 			if cfg.PHPShield.Enabled {

@@ -164,7 +164,9 @@ Uninstall is intentionally non-destructive unless `--purge` is supplied.
 `csm baseline` runs a full server scan through the daemon and records the current state for change tracking. It is required on first install, and the daemon must be running.
 
 - It takes 5-10 min on large servers.
-- Dangerous privileged accounts or WHM root tokens can still be reported on the first scan.
+- It accepts what completed checks observe, including privileged MySQL accounts and WHM root tokens. Review the open findings first.
+- The next scan reports new changes. Mail audits run again without waiting for their usual interval.
+- A skipped or unfinished check keeps its earlier reference. It can then still report a change made before the baseline.
 - If the store contains history, add `--confirm` only if you intend to replace the baseline.
 
 ### Rehash

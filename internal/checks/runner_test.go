@@ -658,6 +658,31 @@ func TestRunParallelThrottledCheckSkippedAndExcludedFromPurge(t *testing.T) {
 	}
 }
 
+// A baseline accepts what its scan reports. A check skipped by its interval
+// would report the same condition as new right after the baseline.
+func TestRunParallelBaselineRunsThrottledChecks(t *testing.T) {
+	const name = "test_throttled_baseline"
+	checkThrottleMin[name] = 60
+	previous := ForceAll
+	ForceAll = true
+	t.Cleanup(func() {
+		delete(checkThrottleMin, name)
+		ForceAll = previous
+	})
+	st, err := state.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	st.MarkThrottledRan(name)
+	findings, _ := runParallel(&config.Config{}, st, []namedCheck{{name, func(context.Context, *config.Config, *state.Store) []alert.Finding {
+		return []alert.Finding{{Check: name, Severity: alert.Warning, Message: "fired"}}
+	}}}, "test", true)
+	if !containsFindingCheck(findings, name) {
+		t.Fatalf("findings = %+v, want the check to run", findings)
+	}
+}
+
 func TestRunParallelThrottledCheckReservationBlocksConcurrentRun(t *testing.T) {
 	const name = "test_throttled_concurrent"
 	prev, had := checkThrottleMin[name]

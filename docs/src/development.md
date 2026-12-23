@@ -2651,7 +2651,7 @@ An owner that executes blocks ends, as `disabled`, the incident and spray blocks
 
 ## Details
 
-This section is reference material on three smaller pieces of state.
+This section is reference material on four smaller pieces of state.
 
 ### Content-bound dismissal state
 
@@ -2679,6 +2679,22 @@ For an ended dismissal, the call returns the batch without that key's hashless, 
 The initial scan retains the full batch in history and audit, including the observations omitted from notification and response. Pending shutdown findings retain `ScanCarryForward` in their private storage format, so replay cannot treat stale content as fresh.
 
 Undo restores the earlier content hash only when the dismissal created the baseline or changed its content. Content adopted after a dismissal that left it alone survives the undo.
+
+### Stored references and the baseline
+
+Many checks compare the host with a value they stored in the state file through `SetRaw`. `baselineRules` in `internal/state/baseline.go` decides for each of these keys what `csm baseline` does with it, and why.
+
+| Action | Effect |
+|--------|--------|
+| `baselineRecord` | The check records a fresh reference in a private view. An unexamined value keeps its earlier reference |
+| `baselineKeep` | The value stays. It is a log position, a counter or a similar record, not a reference |
+| `baselineClear` | The value is dropped |
+
+- `listedBy` names the key that a check writes after it listed a whole set, such as all kernel modules. The scan forgets missing members and keeps unreadable ones. CMS administrators share an inventory identifier per installation.
+- `BeginBaseline` gives the scan a private view. Only workers that finish in time contribute references and findings. `CommitBaseline` preserves concurrent daemon updates.
+- The scan stages mail and external script references in `store.BaselineBatch`. A failed state file write cancels the database transaction. A completed mail inventory leaves the next audit due.
+
+A new raw key needs a rule. `TestBaselineRulesAreComplete` reads the source and fails without one.
 
 ### Mail login standing index
 

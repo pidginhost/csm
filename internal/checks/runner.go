@@ -427,7 +427,7 @@ type namedCheck struct {
 	fn   CheckFunc
 }
 
-// ForceAll forces all checks to run regardless of throttle (used by baseline).
+// ForceAll forces all checks to run regardless of throttle.
 var ForceAll bool
 
 // Tier identifies which set of checks to run.
@@ -903,8 +903,12 @@ func RunAllDryRun(cfg *config.Config, store *state.Store) ([]alert.Finding, []st
 
 func runAll(cfg *config.Config, store *state.Store, dryRun bool) ([]alert.Finding, []string) {
 	toRun := criticalChecks()
-	if ForceAll || store.ShouldRunThrottled("deep_scan", cfg.Thresholds.DeepScanIntervalMin) {
+	if store.Baselining() || ForceAll || store.ShouldRunThrottled("deep_scan", cfg.Thresholds.DeepScanIntervalMin) {
 		toRun = append(toRun, deepChecks()...)
+	}
+	if store.Baselining() {
+		// The fallback poller runs outside both scheduled tiers.
+		toRun = append(toRun, namedCheck{"sensitive_file_modified", CheckSensitiveFiles})
 	}
 	return runParallelWithContext(context.Background(), cfg, store, toRun, string(TierAll), dryRun)
 }
@@ -959,7 +963,7 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 		}
 	}
 	for owner := range disabledOwnerSet {
-		if stateKey, ok := reputationHealthStateKeys[owner]; ok {
+		if stateKey, ok := reputationHealthStateKeys[owner]; ok && !store.Baselining() {
 			clearReputationHealthState(store, stateKey)
 		}
 	}
@@ -1056,6 +1060,10 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 				// timeouts and interrupted scans can retry without allowing
 				// concurrent scans to start the same expensive check in the
 				// meantime.
+				if store.Baselining() || ForceAll {
+					// A baseline accepts only what its scan reports.
+					min = 0
+				}
 				if !store.ReserveThrottle(c.name, min) {
 					return
 				}
@@ -1065,9 +1073,10 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 			// Run with cancellable context so timed-out checks stop
 			budget := timeoutFor(c.name)
 			ctx, cancel := context.WithTimeout(withCheckDispatch(scanCtx, task), budget)
+			checkStore := store.BaselineCheck()
 			start := time.Now()
 			execution := executeCheckAsync(ctx, "check-exec", func() []alert.Finding {
-				return c.fn(ctx, cfg, store)
+				return c.fn(ctx, cfg, checkStore)
 			})
 			defer execution.finishCaller()
 
@@ -1080,6 +1089,9 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 						store.ReleaseThrottle(c.name)
 					}
 					observeCheckDuration(c.name, tier, time.Since(start))
+					if store.Baselining() {
+						return
+					}
 					mu.Lock()
 					// The stack trace carries goroutine ids and addresses that
 					// differ on every run; a check that panics each cycle is
@@ -1103,7 +1115,7 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 						store.ReleaseThrottle(c.name)
 					}
 					observeCheckDuration(c.name, tier, time.Since(start))
-					if scanCtx.Err() != nil {
+					if scanCtx.Err() != nil || store.Baselining() {
 						return
 					}
 					mu.Lock()
@@ -1126,11 +1138,14 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 				// An internal interval skip did not run an audit. Like a runner
 				// throttle skip, it cannot replace per-run coverage summaries
 				// or acknowledge recovery from an earlier failure.
-				if incompleteChecks.wasSkipped(c.name) {
+				if incompleteChecks.wasSkipped(c.name) || store.Baselining() && incompleteChecks.contains(c.name) {
 					if throttleReserved {
 						store.ReleaseThrottle(c.name)
 					}
 					return
+				}
+				if store.Baselining() {
+					store.AcceptCheck(checkStore)
 				}
 				mu.Lock()
 				recoveredPanicKeys = append(recoveredPanicKeys, (alert.Finding{Check: "check_panic", DedupKey: "check:" + c.name}).Key())
@@ -1203,7 +1218,7 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 				// On shutdown the parent scan context is cancelled, so abort
 				// quietly rather than flooding the scan with bogus check_timeout
 				// findings for work that was deliberately interrupted.
-				if scanCtx.Err() != nil {
+				if scanCtx.Err() != nil || store.Baselining() {
 					return
 				}
 				mu.Lock()
@@ -1381,6 +1396,22 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 		for _, name := range perRunFindingNames[owner] {
 			delete(incompleteFindingNames, name)
 		}
+	}
+	if store.Baselining() {
+		for _, name := range withLogicalOwnerPurgeNames(disabledChecks) {
+			incompleteFindingNames[name] = true
+		}
+		// A disabled consumer can share a worker with enabled checks.
+		// Its ordinary cleanup must not reset an unexamined reminder.
+		for owner := range disabledOwnerSet {
+			for _, name := range logicalOwnerFindingNames[owner] {
+				incompleteFindingNames[name] = true
+			}
+			if key, ok := reputationHealthStateKeys[owner]; ok {
+				store.KeepReference(key)
+			}
+		}
+		store.PreserveChecks(incompleteFindingNames)
 	}
 	coverageGaps.replace(coverageGapPaths, completedScopeNames, incompleteFindingNames)
 	return findings, mergePerRunPurgeNames(purgeNames, incompleteRan)

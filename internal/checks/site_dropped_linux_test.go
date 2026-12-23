@@ -617,6 +617,25 @@ func TestSiteDroppedAfterBaseline(t *testing.T) {
 	}
 }
 
+// The scan of a baseline records the served sites anew: a site already gone is
+// forgotten, and one that goes afterwards is reported.
+func TestSiteDroppedBaselineScan(t *testing.T) {
+	h := newDroppedHost(t)
+	h.serve(t, "srv/a", "srv/b", "srv/c")
+	h.want(t, "record")
+	h.serve(t, "srv/b", "srv/c", "srv/new")
+	scan := h.st.BeginBaseline()
+	findings, _ := runParallel(h.cfg, scan, []namedCheck{{siteDroppedCheck, CheckSiteDropped}}, "test", true)
+	if len(findings) != 0 {
+		t.Fatalf("baseline reported a prior loss: %+v", findings)
+	}
+	if err := scan.CommitBaseline(findings); err != nil {
+		t.Fatal(err)
+	}
+	h.nginx(t, "", "srv/c")
+	h.want(t, "gone after the baseline", "site:@/srv/b", "site:@/srv/new")
+}
+
 func TestSiteDroppedGroupsPerOwner(t *testing.T) {
 	h := newDroppedHost(t)
 	alice := h.many(uidAlice, "srv/alice", 11)

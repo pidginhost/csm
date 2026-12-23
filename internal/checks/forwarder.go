@@ -255,7 +255,7 @@ func fileContentHash(path string) (string, error) {
 // CheckForwarders audits all valiases and vfilters files for dangerous forwarder
 // patterns. Uses internal throttle: skips if last refresh was less than
 // password_check_interval_min ago (reuses the same interval).
-func CheckForwarders(ctx context.Context, cfg *config.Config, _ *state.Store) []alert.Finding {
+func CheckForwarders(ctx context.Context, cfg *config.Config, st *state.Store) []alert.Finding {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -264,8 +264,9 @@ func CheckForwarders(ctx context.Context, cfg *config.Config, _ *state.Store) []
 		return nil
 	}
 
+	ctx = withBaselineBatch(ctx, st)
 	// Internal throttle (24h) - reuse PasswordCheckIntervalMin
-	if !ForceAll {
+	if !st.Baselining() && !ForceAll {
 		lastRefreshStr := db.GetMetaString("email:fwd_last_refresh")
 		if lastRefreshStr != "" {
 			if lastRefresh, err := time.Parse(time.RFC3339, lastRefreshStr); err == nil {
@@ -283,6 +284,7 @@ func CheckForwarders(ctx context.Context, cfg *config.Config, _ *state.Store) []
 		return nil
 	}
 
+	retireMissing := st.BaselineBatch().ForwarderInventory()
 	localDomains := loadLocalDomains()
 	var findings []alert.Finding
 
@@ -292,11 +294,7 @@ func CheckForwarders(ctx context.Context, cfg *config.Config, _ *state.Store) []
 		return findings
 	}
 	maxFiles := accountScanMaxFiles(ctx, cfg)
-	baselineComplete := true
-	valiasFiles, err := osFS.Glob("/etc/valiases/*")
-	if err != nil {
-		baselineComplete = false
-	}
+	valiasFiles, baselineComplete := inventoryGlob(st.Baselining(), "/etc/valiases/*")
 	baselineComplete = baselineComplete && scanCoversAllFiles(valiasFiles, maxFiles)
 	rankedValiasFiles := rankPathsByMtimeDesc(ctx, valiasFiles, maxFiles)
 	if ctx.Err() != nil {
@@ -318,10 +316,8 @@ func CheckForwarders(ctx context.Context, cfg *config.Config, _ *state.Store) []
 	if ctx.Err() != nil {
 		return findings
 	}
-	vfilterFiles, err := osFS.Glob("/etc/vfilters/*")
-	if err != nil {
-		baselineComplete = false
-	}
+	vfilterFiles, complete := inventoryGlob(st.Baselining(), "/etc/vfilters/*")
+	baselineComplete = baselineComplete && complete
 	baselineComplete = baselineComplete && scanCoversAllFiles(vfilterFiles, maxFiles)
 	rankedVfilterFiles := rankPathsByMtimeDesc(ctx, vfilterFiles, maxFiles)
 	if ctx.Err() != nil {
@@ -342,9 +338,12 @@ func CheckForwarders(ctx context.Context, cfg *config.Config, _ *state.Store) []
 	if ctx.Err() != nil {
 		return findings
 	}
+	if baselineComplete {
+		retireMissing()
+	}
 	baselineExists := db.GetMetaString("email:fwd_last_refresh") != ""
 	if baselineComplete || baselineExists {
-		_ = db.SetMetaString("email:fwd_last_refresh", time.Now().Format(time.RFC3339))
+		_ = st.BaselineBatch().Refresh(db, "email:fwd_last_refresh")
 	}
 
 	return findings
@@ -387,15 +386,18 @@ func auditValiasFileWithStatus(ctx context.Context, path, domain string, localDo
 	if finding, oversized := OversizedFileFinding("email_suspicious_forwarder", path, err); oversized {
 		recordCoverageGapPaths(ctx, "email_forwarder_audit", coveragePathAliases(path))
 		finding.Domain, finding.TenantID = domain, MailOwner(domain)
-		return []alert.Finding{finding}, true
+		return []alert.Finding{finding}, baselineBatch(ctx) == nil
 	}
 
 	db := store.Global()
 	var findings []alert.Finding
 	complete := err == nil
+	if !complete && baselineBatch(ctx) != nil {
+		return nil, false
+	}
 	hashKey := "valiases:" + domain
 	currentHash := fmt.Sprintf("%x", h.Sum(nil))
-	isNew := db != nil && forwarderFileIsNew(db, "email:fwd_last_refresh", hashKey, currentHash)
+	isNew := baselineBatch(ctx) != nil || db != nil && forwarderFileIsNew(db, "email:fwd_last_refresh", hashKey, currentHash)
 	for _, e := range entries {
 		localPart, mailDomain, d := e.LocalPart, e.Domain, e.Dest
 
@@ -403,17 +405,14 @@ func auditValiasFileWithStatus(ctx context.Context, path, domain string, localDo
 			continue
 		}
 
-		newContext := ""
-		if isNew {
-			newContext = " (newly added)"
-		}
-
+		// Pipes and blackholes report on every audit. A file-wide
+		// change does not make an existing destination new.
 		if IsPipeForwarder(d) {
 			findings = append(findings, alert.Finding{
 				Severity: alert.Critical,
 				Check:    "email_pipe_forwarder",
 				FilePath: path,
-				Message:  fmt.Sprintf("Pipe forwarder detected: %s@%s -> %s%s", localPart, mailDomain, d, newContext),
+				Message:  fmt.Sprintf("Pipe forwarder detected: %s@%s -> %s", localPart, mailDomain, d),
 				Details:  fmt.Sprintf("Domain: %s\nLocal part: %s\nDestination: %s\nFile: %s\nPipe forwarders execute arbitrary commands on incoming mail.", mailDomain, localPart, d, path),
 				Domain:   domain,
 				TenantID: MailOwner(domain),
@@ -426,7 +425,7 @@ func auditValiasFileWithStatus(ctx context.Context, path, domain string, localDo
 				Severity: alert.High,
 				Check:    "email_suspicious_forwarder",
 				FilePath: path,
-				Message:  fmt.Sprintf("Mail blackhole: %s@%s -> /dev/null%s", localPart, mailDomain, newContext),
+				Message:  fmt.Sprintf("Mail blackhole: %s@%s -> /dev/null", localPart, mailDomain),
 				Details:  fmt.Sprintf("Domain: %s\nLocal part: %s\nDestination: /dev/null\nFile: %s\nAll mail to this address is silently discarded.", mailDomain, localPart, path),
 				Domain:   domain,
 				TenantID: MailOwner(domain),
@@ -436,9 +435,9 @@ func auditValiasFileWithStatus(ctx context.Context, path, domain string, localDo
 
 		if IsExternalDest(d, localDomains) && isNew {
 			severity := alert.High
-			msg := fmt.Sprintf("External forwarder: %s@%s -> %s%s", localPart, mailDomain, d, newContext)
+			msg := fmt.Sprintf("External forwarder: %s@%s -> %s (newly added)", localPart, mailDomain, d)
 			if localPart == "*" {
-				msg = fmt.Sprintf("Wildcard catch-all to external: *@%s -> %s%s", mailDomain, d, newContext)
+				msg = fmt.Sprintf("Wildcard catch-all to external: *@%s -> %s (newly added)", mailDomain, d)
 			}
 			findings = append(findings, alert.Finding{
 				Severity: severity,
@@ -453,7 +452,7 @@ func auditValiasFileWithStatus(ctx context.Context, path, domain string, localDo
 	}
 
 	if complete && db != nil {
-		if err := db.SetForwarderHash(hashKey, currentHash); err != nil {
+		if err := baselineBatch(ctx).SetForwarderHash(db, hashKey, currentHash); err != nil {
 			complete = false
 		}
 	}
@@ -468,7 +467,7 @@ func auditVfilterFileWithStatus(ctx context.Context, path, domain string, localD
 	if finding, oversized := OversizedFileFinding("email_suspicious_forwarder", path, err); oversized {
 		recordCoverageGapPaths(ctx, "email_forwarder_audit", coveragePathAliases(path))
 		finding.Domain, finding.TenantID = domain, MailOwner(domain)
-		return []alert.Finding{finding}, true
+		return []alert.Finding{finding}, baselineBatch(ctx) == nil
 	}
 	if err != nil {
 		return nil, false
@@ -482,8 +481,8 @@ func auditVfilterFileWithStatus(ctx context.Context, path, domain string, localD
 	isNew := false
 	if db != nil {
 		currentHash := fmt.Sprintf("%x", sha256.Sum256(data))
-		isNew = forwarderFileIsNew(db, "email:fwd_last_refresh", "vfilters:"+domain, currentHash)
-		if err := db.SetForwarderHash("vfilters:"+domain, currentHash); err != nil {
+		isNew = baselineBatch(ctx) != nil || forwarderFileIsNew(db, "email:fwd_last_refresh", "vfilters:"+domain, currentHash)
+		if err := baselineBatch(ctx).SetForwarderHash(db, "vfilters:"+domain, currentHash); err != nil {
 			complete = false
 		}
 	}

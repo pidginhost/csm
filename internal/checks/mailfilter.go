@@ -871,8 +871,9 @@ func CheckMailFilters(ctx context.Context, cfg *config.Config, st *state.Store) 
 	// so the new source is inventoried instead of waiting a full audit interval.
 	// Explicit account scans also bypass the host-wide throttle; they write only
 	// their per-file hashes and never establish either shared baseline below.
+	ctx = withBaselineBatch(ctx, st)
 	sieveRefresh := db.GetMetaString("email:mailsieve_last_refresh")
-	if !ForceAll && AccountFromContext(ctx) == "" && sieveRefresh != "" {
+	if !st.Baselining() && !ForceAll && AccountFromContext(ctx) == "" && sieveRefresh != "" {
 		if last := db.GetMetaString("email:mailfilter_last_refresh"); last != "" {
 			if ts, err := time.Parse(time.RFC3339, last); err == nil {
 				interval := time.Duration(cfg.EmailProtection.PasswordCheckIntervalMin) * time.Minute
@@ -888,18 +889,19 @@ func CheckMailFilters(ctx context.Context, cfg *config.Config, st *state.Store) 
 	}
 
 	// Edits made after a script is read must be visible on the next tick.
+	retireMissing := st.BaselineBatch().FilterInventory()
 	scanStarted := time.Now()
 	localDomains := loadLocalDomains()
 
 	var files []string
 	baselineComplete := true
-	if perMailbox, err := homeGlob(ctx, "etc", "*", "*", "filter"); err == nil {
+	if perMailbox, ok := inventoryHomeGlob(ctx, st.Baselining(), "etc", "*", "*", "filter"); ok {
 		files = append(files, perMailbox...)
 	} else {
 		baselineComplete = false
 	}
 	if AccountFromContext(ctx) == "" {
-		if vfilters, err := osFS.Glob("/etc/vfilters/*"); err == nil {
+		if vfilters, ok := inventoryGlob(st.Baselining(), "/etc/vfilters/*"); ok {
 			files = append(files, vfilters...)
 		} else {
 			baselineComplete = false
@@ -923,6 +925,9 @@ func CheckMailFilters(ctx context.Context, cfg *config.Config, st *state.Store) 
 		data, err := osFS.ReadFile(path)
 		if pending, oversized := oversizedMailFilter(ctx, path, mailboxFromFilterPath(path), mailFilterMechanismExim, err); oversized {
 			collected = append(collected, pending)
+			if st.Baselining() {
+				baselineComplete = false
+			}
 			continue
 		}
 		if err != nil {
@@ -931,8 +936,8 @@ func CheckMailFilters(ctx context.Context, cfg *config.Config, st *state.Store) 
 		}
 
 		currentHash := sha256Hex(data)
-		isNew := forwarderFileIsNew(db, "email:mailfilter_last_refresh", "mailfilter:"+path, currentHash)
-		if err := db.SetForwarderHash("mailfilter:"+path, currentHash); err != nil {
+		isNew := baselineBatch(ctx) != nil || forwarderFileIsNew(db, "email:mailfilter_last_refresh", "mailfilter:"+path, currentHash)
+		if err := baselineBatch(ctx).SetForwarderHash(db, "mailfilter:"+path, currentHash); err != nil {
 			baselineComplete = false
 		}
 
@@ -953,12 +958,15 @@ func CheckMailFilters(ctx context.Context, cfg *config.Config, st *state.Store) 
 	// an account-scoped scan hashes one account's files, and marking it
 	// complete would make the next full scan treat every other account's
 	// existing filters as newly created.
+	if baselineComplete && AccountFromContext(ctx) == "" {
+		retireMissing()
+	}
 	baselineExists := db.GetMetaString("email:mailfilter_last_refresh") != ""
 	if AccountFromContext(ctx) == "" && sieveComplete {
-		_ = db.SetMetaString("email:mailsieve_last_refresh", scanStarted.Format(time.RFC3339Nano))
+		_ = st.BaselineBatch().SetMetaString(db, "email:mailsieve_last_refresh", scanStarted.Format(time.RFC3339Nano))
 	}
 	if AccountFromContext(ctx) == "" && (baselineComplete || baselineExists) {
-		_ = db.SetMetaString("email:mailfilter_last_refresh", time.Now().Format(time.RFC3339))
+		_ = st.BaselineBatch().Refresh(db, "email:mailfilter_last_refresh")
 	}
 	return findingsFromPending(collected)
 }
@@ -1068,14 +1076,14 @@ func scanSieveMailFilters(ctx context.Context, db *store.DB, cfg *config.Config,
 			files = append(files, path)
 		}
 	}
-	if scripts, err := homeGlob(ctx, "mail", "*", "*", "sieve", "*.sieve"); err == nil {
+	if scripts, ok := inventoryHomeGlob(ctx, baselineBatch(ctx) != nil, "mail", "*", "*", "sieve", "*.sieve"); ok {
 		for _, path := range scripts {
 			addFile(path)
 		}
 	} else {
 		complete = false
 	}
-	if active, err := homeGlob(ctx, "mail", "*", "*", ".dovecot.sieve"); err == nil {
+	if active, ok := inventoryHomeGlob(ctx, baselineBatch(ctx) != nil, "mail", "*", "*", ".dovecot.sieve"); ok {
 		for _, path := range active {
 			// The active file normally links to a source already included by the
 			// sieve/*.sieve glob. Remove that alias before quota accounting so it
@@ -1135,6 +1143,9 @@ func scanSieveMailFilters(ctx context.Context, db *store.DB, cfg *config.Config,
 				recordCoverageGapPaths(ctx, "email_mail_filters", []string{pointer.path})
 			}
 			out = append(out, pending)
+			if baselineBatch(ctx) != nil {
+				complete = false
+			}
 			continue
 		}
 		if err != nil {
@@ -1142,16 +1153,16 @@ func scanSieveMailFilters(ctx context.Context, db *store.DB, cfg *config.Config,
 			continue
 		}
 		currentHash := sha256Hex(data)
-		isNew := forwarderFileIsNew(db, "email:mailsieve_last_refresh", "mailsieve:"+path, currentHash)
+		isNew := baselineBatch(ctx) != nil || forwarderFileIsNew(db, "email:mailsieve_last_refresh", "mailsieve:"+path, currentHash)
 		for _, pointer := range activePointers[path] {
 			if forwarderFileIsNew(db, "email:mailsieve_last_refresh", "mailsieve-active:"+pointer.path, pointer.hash) {
 				isNew = true
 			}
-			if err := db.SetForwarderHash("mailsieve-active:"+pointer.path, pointer.hash); err != nil {
+			if err := baselineBatch(ctx).SetForwarderHash(db, "mailsieve-active:"+pointer.path, pointer.hash); err != nil {
 				complete = false
 			}
 		}
-		if err := db.SetForwarderHash("mailsieve:"+path, currentHash); err != nil {
+		if err := baselineBatch(ctx).SetForwarderHash(db, "mailsieve:"+path, currentHash); err != nil {
 			complete = false
 		}
 		mb := mailboxFromSievePath(path)

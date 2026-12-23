@@ -60,6 +60,7 @@ type Store struct {
 	now                  func() time.Time // save clock; nil means time.Now
 	throttleReservations map[string]struct{}
 	emailPending         map[string]*Entry
+	baseline             *baselineScan
 
 	pendingHealthOnce sync.Once
 	pendingQueue      *pendingQueue
@@ -251,6 +252,10 @@ func (s *Store) Close() error {
 }
 
 func (s *Store) save() error {
+	if s.baseline != nil {
+		// Private check writes become durable only at commit.
+		return nil
+	}
 	// Even a fresh or reset store can persist observations before its first
 	// successful delivery. They must never be mistaken for pre-gate state.
 	s.setRawLocked(emailGateMetaKey, "1")
@@ -574,47 +579,9 @@ func (s *Store) MarkAlerted(findings []alert.Finding) {
 	s.dirty = true
 }
 
+// SetBaseline accepts a batch without running a scan.
 func (s *Store) SetBaseline(findings []alert.Finding) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.dirty = true
-	var baselineAt *Entry
-	if entry, ok := s.entries[baselineAtMetaKey]; ok {
-		entryCopy := *entry
-		baselineAt = &entryCopy
-	}
-	previous := s.entries
-	s.entries = make(map[string]*Entry)
-	now := time.Now()
-
-	for _, f := range findings {
-		key := findingKey(f)
-		hash := findingHash(f)
-		content := f.ContentSHA256
-		if content == "" {
-			// Missing evidence must not erase known content, including when
-			// another result in this baseline already supplied it.
-			entry := s.entries[key]
-			if entry == nil {
-				entry = previous[key]
-			}
-			if entry != nil {
-				content = entry.ContentSHA256
-			}
-		}
-		s.entries[key] = &Entry{
-			Hash:          hash,
-			FirstSeen:     now,
-			LastSeen:      now,
-			IsBaseline:    true,
-			ContentSHA256: content,
-		}
-	}
-	if baselineAt != nil {
-		s.entries[baselineAtMetaKey] = baselineAt
-	}
-
-	if err := s.save(); err != nil {
+	if err := s.CommitBaseline(findings); err != nil {
 		fmt.Fprintf(os.Stderr, "state: error saving baseline: %v\n", err)
 	}
 }
@@ -716,6 +683,7 @@ func throttleKey(checkName string) string {
 }
 
 func (s *Store) GetRaw(key string) (string, bool) {
+	s = s.rawStore(key)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	entry, ok := s.entries[key]
@@ -726,6 +694,7 @@ func (s *Store) GetRaw(key string) (string, bool) {
 }
 
 func (s *Store) SetRaw(key, value string) {
+	s = s.rawStore(key)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.setRawLocked(key, value)
@@ -734,6 +703,7 @@ func (s *Store) SetRaw(key, value string) {
 // DeleteRaw drops a raw housekeeping entry. Underscore-prefixed keys are exempt
 // from the sweeper, so a caller that no longer wants one has to say so.
 func (s *Store) DeleteRaw(key string) {
+	s = s.rawStore(key)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.deleteRawLocked(key)
@@ -742,6 +712,7 @@ func (s *Store) DeleteRaw(key string) {
 // DeleteRawAndSave drops a raw housekeeping entry and persists the deletion
 // before returning.
 func (s *Store) DeleteRawAndSave(key string) error {
+	s = s.rawStore(key)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	changed := s.deleteRawLocked(key)
@@ -764,6 +735,7 @@ func (s *Store) deleteRawLocked(key string) bool {
 // state file. Use it for cursors where a completed scan must survive restart
 // even when no finding is emitted later in the cycle.
 func (s *Store) SetRawAndSave(key, value string) error {
+	s = s.rawStore(key)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	changed := s.setRawLocked(key, value)
@@ -778,6 +750,7 @@ func (s *Store) SetRawAndSave(key, value string) error {
 // timestamp can result from a backward wall-clock step; rebase it to now so
 // the window does not stay suppressed until the old clock value catches up.
 func (s *Store) ClaimRawTimestamp(key string, now time.Time, interval time.Duration) (bool, error) {
+	s = s.rawStore(key)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1483,6 +1456,9 @@ func (s *Store) ClearLatestFindings() {
 // LatestFindings returns the full results of the most recent scan.
 // This is what the Findings page shows - "what's wrong right now."
 func (s *Store) LatestFindings() []alert.Finding {
+	if s.baseline != nil {
+		return s.baseline.live.LatestFindings()
+	}
 	s.latestMu.RLock()
 	defer s.latestMu.RUnlock()
 	result := make([]alert.Finding, len(s.latestFindings))

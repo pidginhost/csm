@@ -282,7 +282,8 @@ func (c *dbScanCoverage) summary() string {
 
 // CheckDatabaseContent scans WordPress databases for injected malware,
 // spam content, siteurl hijacking, and rogue admin accounts.
-func CheckDatabaseContent(ctx context.Context, _ *config.Config, _ *state.Store) []alert.Finding {
+func CheckDatabaseContent(ctx context.Context, _ *config.Config, st *state.Store) []alert.Finding {
+	ctx = withBaselineBatch(ctx, st)
 	var findings []alert.Finding
 
 	coverage := &dbScanCoverage{}
@@ -939,8 +940,24 @@ func checkWPOptions(user string, creds wpDBCreds, prefix string) []alert.Finding
 	query = fmt.Sprintf(
 		"SELECT option_name, option_value FROM %soptions WHERE option_value LIKE '%%<script%%src%%' LIMIT 20",
 		prefix)
+	batch := baselineBatch(creds.queryCtx)
+	// Database names can repeat across accounts and database servers.
+	// Keep the previous inventory until this installation is rebaselined.
+	site := dbContentDedupKey(user, creds, prefix)
+	if batch == nil {
+		if db := store.Global(); db != nil {
+			site = db.ExternalScriptInventorySite(site, externalScriptSiteKey(creds.dbName, prefix))
+		}
+	}
+	retireMissing := batch.ScriptInventory(site)
 	lines = runMySQLQuery(creds, query)
-	firstSeen := storeFirstSeen(externalScriptSiteKey(creds.dbName, prefix))
+	firstSeen := storeFirstSeen(site)
+	if batch != nil {
+		firstSeen = func(option, host string) bool {
+			_ = batch.RecordExternalScript(site, option, host)
+			return false
+		}
+	}
 
 	for _, line := range lines {
 		parts := strings.SplitN(line, "\t", 2)
@@ -981,8 +998,14 @@ func checkWPOptions(user string, creds wpDBCreds, prefix string) []alert.Finding
 	}
 	queryComplete := creds.queryState == nil || !creds.queryState.failed
 	if queryComplete {
-		if sdb := store.Global(); sdb != nil {
-			_ = sdb.FinishExternalScriptBaseline(externalScriptSiteKey(creds.dbName, prefix), time.Now())
+		if batch != nil {
+			_ = batch.FinishExternalScripts(site)
+			// A full page may omit hosts. Keep their earlier references.
+			if len(lines) < 20 {
+				retireMissing()
+			}
+		} else if sdb := store.Global(); sdb != nil {
+			_ = sdb.FinishExternalScriptBaseline(site, time.Now())
 		}
 	}
 

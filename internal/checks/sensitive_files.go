@@ -54,17 +54,24 @@ const sensitiveFileScheduleKeyPrefix = "_sensitive_file_schedule:"
 // silently; the next refresh picks them up once they are created. root
 // is "/" in production and a t.TempDir in tests.
 func ExpandWatchset(root string) []string {
+	paths, _ := expandWatchset(root, false)
+	return paths
+}
+
+func expandWatchset(root string, baseline bool) ([]string, bool) {
+	complete := true
 	var out []string
 	for _, pat := range sensitiveWatchset {
 		full := filepath.Join(root, pat)
 		if strings.ContainsAny(pat, "*?[") {
-			matches, _ := filepath.Glob(full)
+			matches, ok := inventoryGlob(baseline, full)
+			complete = complete && ok
 			out = append(out, matches...)
 			continue
 		}
 		out = append(out, full)
 	}
-	return out
+	return out, complete
 }
 
 // classifySensitive returns a stable kind label for a watchset path so
@@ -403,9 +410,16 @@ func CheckSensitiveFiles(_ context.Context, _ *config.Config, store *state.Store
 	}
 	var findings []alert.Finding
 	_, baselineComplete := store.GetRaw(sensitiveFileBaselineKey)
-	for _, path := range ExpandWatchset("/") {
+	paths, complete := expandWatchset("/", store.Baselining())
+	for _, path := range paths {
+		key := "_sensitive_file_hash:" + path
+		scheduleKey := sensitiveFileScheduleKeyPrefix + path
 		data, err := osFS.ReadFile(path)
 		if err != nil {
+			if !os.IsNotExist(err) {
+				store.KeepReference(key)
+				store.KeepReference(scheduleKey)
+			}
 			if f, oversized := OversizedFileFinding("sensitive_file_modified", path, err); oversized {
 				f.Timestamp = time.Now()
 				findings = append(findings, f)
@@ -415,10 +429,8 @@ func CheckSensitiveFiles(_ context.Context, _ *config.Config, store *state.Store
 		sum := sha256.Sum256(data)
 		hashHex := hex.EncodeToString(sum[:])
 
-		key := "_sensitive_file_hash:" + path
 		prev, ok := store.GetRaw(key)
 		schedule := cronScheduleSnapshotFingerprint(path, data)
-		scheduleKey := sensitiveFileScheduleKeyPrefix + path
 		prevSchedule, _ := store.GetRaw(scheduleKey)
 		if schedule != "" {
 			store.SetRaw(scheduleKey, hashHex+":"+schedule)
@@ -462,7 +474,7 @@ func CheckSensitiveFiles(_ context.Context, _ *config.Config, store *state.Store
 		scheduleOnly := cronScheduleBaselineUnchanged(prev, prevSchedule, schedule)
 		findings = append(findings, rescoreSensitive(hashChange, kind, contentForScore, 0, scheduleOnly, time.Now()))
 	}
-	if !baselineComplete {
+	if complete && !baselineComplete {
 		store.SetRaw(sensitiveFileBaselineKey, "1")
 	}
 	return findings

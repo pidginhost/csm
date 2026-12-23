@@ -1,0 +1,758 @@
+package checks
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/mysqlclient"
+	"github.com/pidginhost/csm/internal/state"
+)
+
+// trackedHost is a host whose files live below a temporary directory, for
+// checks that compare the host with stored state.
+type trackedHost struct {
+	t       *testing.T
+	root    string
+	st      *state.Store
+	cfg     *config.Config
+	stamp   time.Time
+	ruleset string
+	tokens  map[string]bool
+	supers  []string
+}
+
+func newTrackedHost(t *testing.T) *trackedHost {
+	t.Helper()
+	h := &trackedHost{
+		t: t, root: t.TempDir(), st: newCrontabTestStore(t), cfg: firewallCfg(""),
+		stamp: time.Now().Add(-time.Hour), ruleset: nftRulesetA, tokens: map[string]bool{},
+	}
+	h.cfg.Firewall.IPv6 = true
+	below := func(name string) string { return filepath.Join(h.root, name) }
+	withMockOS(t, &mockOS{
+		readFile:        func(name string) ([]byte, error) { return os.ReadFile(below(name)) },
+		readRegularFile: func(name string) ([]byte, error) { return os.ReadFile(below(name)) },
+		readDir:         func(name string) ([]os.DirEntry, error) { return os.ReadDir(below(name)) },
+		stat:            func(name string) (os.FileInfo, error) { return os.Stat(below(name)) },
+		lstat:           func(name string) (os.FileInfo, error) { return os.Lstat(below(name)) },
+		open:            func(name string) (*os.File, error) { return os.Open(below(name)) },
+		glob: func(pattern string) ([]string, error) {
+			matches, err := filepath.Glob(below(pattern))
+			for i := range matches {
+				matches[i] = strings.TrimPrefix(matches[i], h.root)
+			}
+			return matches, err
+		},
+	})
+	withMockCmd(t, &mockCmd{run: func(name string, _ ...string) ([]byte, error) {
+		switch name {
+		case "nft":
+			return []byte(h.ruleset), nil
+		case "whmapi1":
+			return []byte(whmTokensJSON(h.tokens)), nil
+		}
+		return nil, nil
+	}})
+	mysqlclient.SetRootQueryForTest(func(_ context.Context, _, query string, _ ...any) ([]string, error) {
+		if strings.Contains(query, "mysql.user") {
+			return h.supers, nil
+		}
+		return nil, nil
+	})
+	t.Cleanup(func() { mysqlclient.SetRootQueryForTest(nil) })
+	return h
+}
+
+// write replaces a file and moves its modification time forward.
+func (h *trackedHost) write(name, content string) {
+	h.t.Helper()
+	path := filepath.Join(h.root, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		h.t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		h.t.Fatal(err)
+	}
+	h.stamp = h.stamp.Add(time.Minute)
+	if err := os.Chtimes(path, h.stamp, h.stamp); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func (h *trackedHost) remove(name string) {
+	h.t.Helper()
+	if err := os.Remove(filepath.Join(h.root, name)); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func (h *trackedHost) scan(check CheckFunc) []alert.Finding {
+	return check(context.Background(), h.cfg, h.st)
+}
+
+// alerts scans and returns the findings an operator would be alerted about.
+func (h *trackedHost) alerts(check CheckFunc) []alert.Finding {
+	return h.st.FilterNew(h.st.ReconcileDismissedContent(h.scan(check)))
+}
+
+func (h *trackedHost) baseline(check CheckFunc) {
+	scan := h.st.BeginBaseline()
+	if err := scan.CommitBaseline(check(context.Background(), h.cfg, scan)); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+type trackedCase struct {
+	name, finding string
+	check         CheckFunc
+	// start is the first state, before a change the baseline accepts, and
+	// after one made once the baseline is taken.
+	start, before, after func(h *trackedHost)
+}
+
+func trackedCases() []trackedCase {
+	const (
+		key1 = "ssh-ed25519 AAAA1 a\n"
+		key2 = key1 + "ssh-ed25519 AAAA2 b\n"
+		key3 = key2 + "ssh-ed25519 AAAA3 c\n"
+	)
+	file := func(name, content string) func(*trackedHost) {
+		return func(h *trackedHost) { h.write(name, content) }
+	}
+	return []trackedCase{
+		{"root password", "root_password_change", CheckShadowChanges,
+			file("/etc/shadow", "root:a:1\nbob:b:1\n"), file("/etc/shadow", "root:c:1\nbob:b:1\n"), file("/etc/shadow", "root:d:1\nbob:b:1\n")},
+		{"root SSH key", "ssh_keys", CheckSSHKeys,
+			file(rootAuthorizedKeys, key1), file(rootAuthorizedKeys, key2), file(rootAuthorizedKeys, key3)},
+		{"account SSH key", "ssh_keys", CheckSSHKeys,
+			file("/home/alice/.ssh/authorized_keys", key1), file("/home/alice/.ssh/authorized_keys", key2), file("/home/alice/.ssh/authorized_keys", key3)},
+		{"root API token", "api_tokens", CheckAPITokens,
+			func(h *trackedHost) { h.tokens["one"] = true },
+			func(h *trackedHost) { h.tokens["two"] = true },
+			// The finding repeats the identity of the change before the baseline.
+			func(h *trackedHost) { h.tokens["three"] = true }},
+		{"root crontab", "crontab_change", CheckCrontabs,
+			file(cronSpoolDir()+"/root", "1 * * * * true\n"), file(cronSpoolDir()+"/root", "2 * * * * true\n"), file(cronSpoolDir()+"/root", "3 * * * * true\n")},
+		{"cron.d edit", "crond_change", CheckCrontabs,
+			file("/etc/cron.d/job", "* * * * * root /usr/bin/a\n"), file("/etc/cron.d/job", "* * * * * root /usr/bin/b\n"), file("/etc/cron.d/job", "* * * * * root /usr/bin/c\n")},
+		{"cron.d addition", "crond_change", CheckCrontabs,
+			file("/etc/cron.d/job", "* * * * * root /usr/bin/a\n"), file("/etc/cron.d/two", "* * * * * root /usr/bin/b\n"), file("/etc/cron.d/three", "* * * * * root /usr/bin/c\n")},
+		{"cron.d file back", "crond_change", CheckCrontabs,
+			func(h *trackedHost) {
+				h.write("/etc/cron.d/job", "* * * * * root /usr/bin/a\n")
+				h.write("/etc/cron.d/two", "* * * * * root /usr/bin/b\n")
+			},
+			func(h *trackedHost) { h.remove("/etc/cron.d/two") }, file("/etc/cron.d/two", "* * * * * root /usr/bin/b\n")},
+		{"sensitive file edit", "sensitive_file_modified", CheckSensitiveFiles,
+			file("/etc/sudoers", "one\n"), file("/etc/sudoers", "two\n"), file("/etc/sudoers", "three\n")},
+		{"sensitive file back", "sensitive_file_modified", CheckSensitiveFiles,
+			file("/etc/sudoers", "one\n"), func(h *trackedHost) { h.remove("/etc/sudoers") }, file("/etc/sudoers", "one\n")},
+		{"kernel module", "kernel_module", CheckKernelModules,
+			file("/proc/modules", "ext4 1 1 - Live\n"), file("/proc/modules", "ext4 1 1 - Live\nmod_a 1 1 - Live\n"),
+			file("/proc/modules", "ext4 1 1 - Live\nmod_a 1 1 - Live\nmod_b 1 1 - Live\n")},
+		{"kernel module back", "kernel_module", CheckKernelModules,
+			file("/proc/modules", "ext4 1 1 - Live\nmod_a 1 1 - Live\n"), file("/proc/modules", "ext4 1 1 - Live\n"),
+			file("/proc/modules", "ext4 1 1 - Live\nmod_a 1 1 - Live\n")},
+		{"MySQL superuser", "mysql_superuser", CheckMySQLUsers,
+			func(h *trackedHost) { h.supers = []string{"a\tlocalhost"} },
+			func(h *trackedHost) { h.supers = []string{"a\tlocalhost", "b\t%"} },
+			func(h *trackedHost) { h.supers = []string{"a\tlocalhost", "b\t%", "c\t%"} }},
+		{"sshd settings", "sshd_config_change", CheckSSHDConfig,
+			file(sshdConfigPath, "Port 22\n"), file(sshdConfigPath, "Port 23\n"), file(sshdConfigPath, "Port 24\n")},
+		{"DNS zone", "dns_zone_change", CheckDNSZoneChanges,
+			file("/var/named/example.com.db", zoneFixture(1, 1, "192.0.2.1", "ns1.example.net.", "mx.example.net.", "")),
+			file("/var/named/example.com.db", zoneFixture(1, 2, "192.0.2.2", "ns1.example.net.", "mx.example.net.", "")),
+			file("/var/named/example.com.db", zoneFixture(1, 3, "192.0.2.3", "ns1.example.net.", "mx.example.net.", ""))},
+		{"AutoSSL certificate", "ssl_cert_issued", CheckSSLCertIssuance,
+			file("/var/cpanel/logs/autossl/1", "certificate installed\n"), file("/var/cpanel/logs/autossl/2", "certificate installed\n"),
+			file("/var/cpanel/logs/autossl/3", "certificate installed\n")},
+		{"PHP settings", "php_config_change", CheckPHPConfigChanges,
+			file("/home/alice/public_html/.user.ini", "memory_limit = 64M\n"), file("/home/alice/public_html/.user.ini", "disable_functions =\n"),
+			file("/home/alice/public_html/.user.ini", "disable_functions =\nallow_url_include = On\n")},
+		{"firewall rules", "firewall", CheckFirewall,
+			func(*trackedHost) {},
+			func(h *trackedHost) { h.ruleset = nftRulesetB },
+			func(h *trackedHost) { h.ruleset = strings.Replace(nftRulesetB, "2087", "2083", 1) }},
+	}
+}
+
+func reports(findings []alert.Finding, check string) bool {
+	return slices.ContainsFunc(findings, func(f alert.Finding) bool { return f.Check == check })
+}
+
+// A baseline accepts the host as it is. Every check still reports the first
+// change after it, also when that change reads like one before it.
+func TestBaselineKeepsTrackingChanges(t *testing.T) {
+	for _, tc := range trackedCases() {
+		t.Run(tc.name+"/accepts", func(t *testing.T) {
+			h := newTrackedHost(t)
+			tc.start(h)
+			h.scan(tc.check)
+			tc.before(h)
+			h.baseline(tc.check)
+			if got := h.alerts(tc.check); len(got) != 0 {
+				t.Fatalf("the accepted state is reported after the baseline: %+v", got)
+			}
+			tc.after(h)
+			if got := h.alerts(tc.check); !reports(got, tc.finding) {
+				t.Fatalf("findings = %+v, want the later change", got)
+			}
+		})
+		t.Run(tc.name+"/next scan", func(t *testing.T) {
+			h := newTrackedHost(t)
+			tc.start(h)
+			h.scan(tc.check)
+			tc.before(h)
+			h.baseline(tc.check)
+			tc.after(h)
+			if got := h.alerts(tc.check); !reports(got, tc.finding) {
+				t.Fatalf("findings = %+v, want the change right after the baseline", got)
+			}
+		})
+	}
+}
+
+// A check that recorded nothing during the baseline scan compares its next run
+// with the state from before the baseline.
+func TestBaselineKeepsStateOfUnfinishedChecks(t *testing.T) {
+	for _, tc := range trackedCases() {
+		if strings.HasSuffix(tc.name, "back") {
+			continue // the second change undoes the first
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			h := newTrackedHost(t)
+			tc.start(h)
+			h.scan(tc.check)
+			h.baseline(func(context.Context, *config.Config, *state.Store) []alert.Finding { return nil })
+			tc.before(h)
+			if got := h.alerts(tc.check); !reports(got, tc.finding) {
+				t.Fatalf("findings = %+v, want the change since the last scan", got)
+			}
+		})
+	}
+}
+
+// With the engine running, the reference is the ruleset it applied. The
+// baseline accepts the edit it saw, not every later one.
+func TestBaselineAcceptsOneFirewallEdit(t *testing.T) {
+	previous := getIPBlocker()
+	t.Cleanup(func() { SetIPBlocker(previous) })
+	monitor := &monitoredFirewall{current: nftRulesetA, applied: nftRulesetA}
+	SetIPBlocker(monitor)
+	h := newTrackedHost(t)
+	h.scan(CheckFirewall)
+	monitor.current = nftRulesetB
+	h.baseline(CheckFirewall)
+	if got := h.alerts(CheckFirewall); len(got) != 0 {
+		t.Fatalf("accepted edit reported: %+v", got)
+	}
+	monitor.current = strings.Replace(nftRulesetB, "2087", "2083", 1)
+	if got := h.alerts(CheckFirewall); len(got) != 1 {
+		t.Fatalf("second edit = %+v, want one finding", got)
+	}
+}
+
+func TestBaselineKeepsTrackingCMSAdministrators(t *testing.T) {
+	h := newPSEmployeeHarness(t)
+	h.scan("1\t1\ta@example.test", "2\t4\tb@example.test")
+	live := h.store
+	h.store = live.BeginBaseline()
+	h.store.SetBaseline(h.scan("1\t1\ta@example.test", "2\t4\tb@example.test", "3\t4\tc@example.test"))
+	h.store = live
+	got := h.scan("1\t1\ta@example.test", "2\t1\tb@example.test", "3\t4\tc@example.test", "4\t4\td@example.test")
+	if len(got) != 2 || !strings.Contains(got[0].Message, "id_employee=2") || !strings.Contains(got[1].Message, "id_employee=4") {
+		t.Fatalf("findings = %+v, want one promotion and one new employee", got)
+	}
+}
+
+func TestBaselineKeepsTrackingForwarders(t *testing.T) {
+	withTestStore(t)
+	h := newTrackedHost(t)
+	h.write("/etc/valiases/example.com", "a@example.com: a@example.net\n")
+	h.scan(CheckForwarders)
+	h.write("/etc/valiases/example.com", "a@example.com: a@example.net\nb@example.com: b@example.net\n")
+	h.baseline(CheckForwarders)
+	if got := h.alerts(CheckForwarders); len(got) != 0 {
+		t.Fatalf("accepted forwarders reported: %+v", got)
+	}
+	h.write("/etc/valiases/example.com", "a@example.com: a@example.net\nb@example.com: b@example.net\nc@example.com: c@example.net\n")
+	got := h.alerts(CheckForwarders)
+	if len(got) != 1 || !strings.Contains(got[0].Message, "c@example.net") {
+		t.Fatalf("findings = %+v, want the new forwarder only", got)
+	}
+}
+
+func TestBaselineRejectsUnfinishedWrites(t *testing.T) {
+	for _, outcome := range []string{"panic", "skipped", "incomplete", "timeout"} {
+		t.Run(outcome, func(t *testing.T) {
+			h := newTrackedHost(t)
+			h.st.SetRaw("_shadow_hash", "old")
+			h.st.SetRaw("_ssh_login_follow", "old")
+			prior := alert.Finding{Check: "root_password_change", Message: "prior", DedupKey: "account"}
+			h.st.SetBaseline([]alert.Finding{prior})
+			scan := h.st.BeginBaseline()
+			const name = "shadow_changes"
+			late := make(chan struct{})
+			release := make(chan struct{})
+			if outcome == "timeout" {
+				prev, grace := timeoutForFunc, checkTimeoutDrainGrace
+				timeoutForFunc = func(string) time.Duration { return 100 * time.Millisecond }
+				checkTimeoutDrainGrace = time.Millisecond
+				t.Cleanup(func() { timeoutForFunc, checkTimeoutDrainGrace = prev, grace })
+			}
+			f := alert.Finding{Check: "shadow_change", Message: "partial"}
+			fn := func(ctx context.Context, _ *config.Config, st *state.Store) []alert.Finding {
+				defer close(late)
+				st.SetRaw("_shadow_hash", "partial")
+				st.SetRaw("_ssh_login_follow", "partial")
+				switch outcome {
+				case "panic":
+					panic("interrupted")
+				case "skipped":
+					markCheckSkipped(ctx, name)
+				case "incomplete":
+					markCheckIncomplete(ctx, name)
+				case "timeout":
+					<-release
+					st.SetRaw("_shadow_hash", "late")
+				}
+				return []alert.Finding{f}
+			}
+			got, _ := runParallel(h.cfg, scan, []namedCheck{{name, fn}}, "test", true)
+			scan.SetBaseline(got)
+			close(release)
+			<-late
+			if raw, _ := h.st.GetRaw("_shadow_hash"); raw != "old" {
+				t.Errorf("reference = %q, want old", raw)
+			}
+			if raw, _ := h.st.GetRaw("_ssh_login_follow"); raw != "old" {
+				t.Errorf("cursor = %q, want old", raw)
+			}
+			if len(got) != 0 {
+				t.Errorf("accepted findings from failed check: %d", len(got))
+			}
+			if !h.st.Acknowledged(prior) {
+				t.Error("forgot earlier acknowledgement from the same check")
+			}
+			if h.st.Acknowledged(f) {
+				t.Error("accepted a partial result")
+			}
+		})
+	}
+}
+
+func TestBaselineUnreadableFilesKeepReferences(t *testing.T) {
+	h := newTrackedHost(t)
+	h.write("/etc/shadow", "root:a:1\n")
+	h.write("/etc/sudoers", "one")
+	h.scan(CheckShadowChanges)
+	h.scan(CheckSensitiveFiles)
+	mock := osFS.(*mockOS)
+	read := mock.readFile
+	mock.readFile = func(string) ([]byte, error) { return nil, os.ErrPermission }
+	scan := h.st.BeginBaseline()
+	CheckShadowChanges(context.Background(), h.cfg, scan)
+	CheckSensitiveFiles(context.Background(), h.cfg, scan)
+	scan.SetBaseline(nil)
+	mock.readFile = read
+	if got := h.alerts(CheckSensitiveFiles); len(got) != 0 {
+		t.Errorf("unreadable file reported new: %+v", got)
+	}
+	h.write("/etc/shadow", "root:b:1\n")
+	// The stat succeeded even though the read did not. The old timestamp
+	// and hash must still describe the same observation.
+	mock.readFile = func(string) ([]byte, error) { return nil, os.ErrPermission }
+	h.baseline(CheckShadowChanges)
+	mock.readFile = read
+	if got := h.alerts(CheckShadowChanges); !reports(got, "root_password_change") {
+		t.Errorf("lost password change: %+v", got)
+	}
+}
+
+func TestBaselineRepeatedPHPChange(t *testing.T) {
+	h := newTrackedHost(t)
+	const path = "/home/alice/public_html/.user.ini"
+	h.write(path, "allow_url_include = On\n")
+	h.baseline(CheckPHPConfigChanges)
+	h.write(path, "allow_url_include = On\nmemory_limit = 64M\n")
+	if got := h.alerts(CheckPHPConfigChanges); !reports(got, "php_config_change") {
+		t.Fatalf("changed file hidden: %+v", got)
+	}
+}
+
+func TestBaselineForgetsRemovedAdministrator(t *testing.T) {
+	h := newPSEmployeeHarness(t)
+	const row = "2\t4\tb@example.test"
+	h.scan(row)
+	for range 2 {
+		live := h.store
+		h.store = live.BeginBaseline()
+		h.store.SetBaseline(h.scan())
+		h.store = live
+		if got := h.scan(row); len(got) != 1 || !strings.Contains(got[0].Message, "id_employee=2") {
+			t.Fatalf("returning employee = %+v", got)
+		}
+	}
+}
+
+func TestBaselineEmptyModuleList(t *testing.T) {
+	h := newTrackedHost(t)
+	h.write("/proc/modules", "ext4 1 1 - Live\n")
+	h.scan(CheckKernelModules)
+	h.write("/proc/modules", "")
+	h.baseline(CheckKernelModules)
+	h.write("/proc/modules", "ext4 1 1 - Live\n")
+	if got := h.alerts(CheckKernelModules); !reports(got, "kernel_module") {
+		t.Fatalf("reload = %+v", got)
+	}
+}
+
+func TestBaselineMailAuditsRunNextScan(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, content, checkName string
+		fn                             CheckFunc
+	}{
+		{"forwarder", "/etc/valiases/example.com", "a: %s@example.net\n", "email_suspicious_forwarder", CheckForwarders},
+		{"filter", "/home/alice/etc/example.com/sales/filter", "# Exim filter\nif $header_subject: contains \"invoice\" then\n deliver %s@example.net\nendif\n", "email_filter_forwarder", CheckMailFilters},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withTestStore(t)
+			h := newTrackedHost(t)
+			h.cfg.EmailProtection.PasswordCheckIntervalMin = 1440
+			h.write(tc.path, strings.Replace(tc.content, "%s", "first", 1))
+			h.scan(tc.fn)
+			h.write(tc.path, strings.Replace(tc.content, "%s", "accepted", 1))
+			h.baseline(tc.fn)
+			h.write(tc.path, strings.Replace(tc.content, "%s", "next", 1))
+			if got := h.alerts(tc.fn); len(got) != 1 || got[0].Check != tc.checkName || !strings.Contains(got[0].Details, "next@example.net") {
+				t.Fatalf("next scan = %+v", got)
+			}
+		})
+	}
+}
+
+func TestBaselineStableForwarderConditions(t *testing.T) {
+	withTestStore(t)
+	h := newTrackedHost(t)
+	const path = "/etc/valiases/example.com"
+	h.write(path, "a: a@example.net\n")
+	h.scan(CheckForwarders)
+	h.write(path, "a: a@example.net\nb: /dev/null\n")
+	h.baseline(CheckForwarders)
+	if got := h.alerts(CheckForwarders); len(got) != 0 {
+		t.Fatalf("unchanged forwarder = %+v", got)
+	}
+}
+
+func TestBaselineAbandonedMailAudit(t *testing.T) {
+	db := withTestStore(t)
+	h := newTrackedHost(t)
+	const path = "/etc/valiases/example.com"
+	h.write(path, "a: a@example.net\n")
+	h.scan(CheckForwarders)
+	before, _ := db.GetForwarderHash("valiases:example.com")
+	h.write(path, "b: b@example.net\n")
+	scan := h.st.BeginBaseline()
+	CheckForwarders(context.Background(), h.cfg, scan)
+	if after, _ := db.GetForwarderHash("valiases:example.com"); before != after {
+		t.Error("abandoned scan persisted its hash")
+	}
+	if got := h.alerts(CheckForwarders); len(got) != 1 || !strings.Contains(got[0].Message, "b@example.net") {
+		t.Errorf("unaccepted change = %+v", got)
+	}
+}
+
+func TestBaselineFirstAppearance(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, check string
+		fn                CheckFunc
+	}{
+		{"account SSH", "/home/alice/.ssh/authorized_keys", "ssh_keys", CheckSSHKeys},
+		{"root SSH", rootAuthorizedKeys, "ssh_keys", CheckSSHKeys},
+		{"root cron", cronSpoolDir() + "/root", "crontab_change", CheckCrontabs},
+		{"cron marker", "/etc/cron.d/_baseline_complete", "crond_change", CheckCrontabs},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newTrackedHost(t)
+			h.baseline(tc.fn)
+			h.write(tc.path, "entry\n")
+			if got := h.alerts(tc.fn); len(got) != 1 || got[0].Check != tc.check {
+				t.Fatalf("new file = %+v", got)
+			}
+			if got := h.alerts(tc.fn); len(got) != 0 {
+				t.Errorf("unchanged file = %+v", got)
+			}
+			h.remove(tc.path)
+			h.baseline(tc.fn)
+			h.write(tc.path, "entry\n")
+			if got := h.alerts(tc.fn); len(got) != 1 || got[0].Check != tc.check {
+				t.Fatalf("returning file = %+v", got)
+			}
+		})
+	}
+}
+
+func TestBaselineRunsSensitiveFilePoller(t *testing.T) {
+	h := newTrackedHost(t)
+	for _, c := range checksForTier(TierAll) {
+		h.cfg.DisabledChecks = append(h.cfg.DisabledChecks, c.name)
+	}
+	h.write("/etc/sudoers", "one")
+	h.scan(CheckSensitiveFiles)
+	h.write("/etc/sudoers", "two")
+	scan := h.st.BeginBaseline()
+	findings, _ := RunAllDryRun(h.cfg, scan)
+	scan.SetBaseline(findings)
+	if got := h.alerts(CheckSensitiveFiles); len(got) != 0 {
+		t.Fatalf("accepted edit = %+v", got)
+	}
+	h.write("/etc/sudoers", "three")
+	if got := h.alerts(CheckSensitiveFiles); len(got) != 1 || got[0].Check != "sensitive_file_modified" {
+		t.Fatalf("new edit = %+v", got)
+	}
+}
+
+func TestBaselineSameTimestamp(t *testing.T) {
+	h := newTrackedHost(t)
+	h.write("/etc/shadow", "root:a:1\n")
+	h.baseline(CheckShadowChanges)
+	h.stamp = h.stamp.Add(-time.Minute)
+	h.write("/etc/shadow", "root:b:1\n")
+	if got := h.alerts(CheckShadowChanges); !reports(got, "root_password_change") {
+		t.Errorf("changed content = %+v", got)
+	}
+}
+
+func TestBaselineMailReferences(t *testing.T) {
+	t.Run("unchanged entries in changed file", func(t *testing.T) {
+		withTestStore(t)
+		h := newTrackedHost(t)
+		const path = "/etc/valiases/example.com"
+		const before = "a: a@example.net\nb: /dev/null\n"
+		h.write(path, before)
+		h.scan(CheckForwarders)
+		h.baseline(CheckForwarders)
+		h.write(path, before+"c: c@example.net\n")
+		if got := h.alerts(CheckForwarders); len(got) != 1 || !strings.Contains(got[0].Message, "c@example.net") {
+			t.Fatalf("new forwarder = %+v", got)
+		}
+	})
+	t.Run("returning forwarder", func(t *testing.T) {
+		withTestStore(t)
+		h := newTrackedHost(t)
+		const path = "/etc/valiases/example.com"
+		h.write(path, "a: a@example.net\n")
+		h.scan(CheckForwarders)
+		h.remove(path)
+		h.baseline(CheckForwarders)
+		h.write(path, "a: a@example.net\n")
+		if got := h.alerts(CheckForwarders); len(got) != 1 || !strings.Contains(got[0].Message, "a@example.net") {
+			t.Fatalf("returning forwarder = %+v", got)
+		}
+	})
+	t.Run("incomplete file", func(t *testing.T) {
+		db := withTestStore(t)
+		h := newTrackedHost(t)
+		const path = "/etc/valiases/example.com"
+		h.write(path, "a: a@example.net\n")
+		h.scan(CheckForwarders)
+		before, _ := db.GetForwarderHash("valiases:example.com")
+		mock := osFS.(*mockOS)
+		open := mock.open
+		mock.open = func(string) (*os.File, error) { return nil, os.ErrPermission }
+		h.baseline(CheckForwarders)
+		mock.open = open
+		if got, _ := db.GetForwarderHash("valiases:example.com"); got != before {
+			t.Fatal("lost prior hash")
+		}
+		h.write(path, "b: b@example.net\n")
+		if got := h.alerts(CheckForwarders); len(got) != 1 || !strings.Contains(got[0].Message, "b@example.net") {
+			t.Fatalf("unverified entry = %+v", got)
+		}
+	})
+}
+
+func TestBaselineMailPasswordRefresh(t *testing.T) {
+	db := withTestStore(t)
+	h := newTrackedHost(t)
+	h.cfg.EmailProtection.PasswordCheckIntervalMin = 1440
+	if err := db.SetEmailPWLastRefresh(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	h.baseline(CheckEmailPasswords)
+	if time.Since(db.GetEmailPWLastRefresh()) < 24*time.Hour {
+		t.Fatal("next audit after an empty inventory is throttled")
+	}
+}
+
+func TestBaselineExternalScriptInventory(t *testing.T) {
+	db := withTestStore(t)
+	h := newTrackedHost(t)
+	var rows []string
+	prev := runMySQLQuery
+	runMySQLQuery = func(_ wpDBCreds, q string) []string {
+		if strings.Contains(q, "option_value LIKE '%<script%src%'") {
+			return rows
+		}
+		return nil
+	}
+	t.Cleanup(func() { runMySQLQuery = prev })
+	check := func(ctx context.Context, _ *config.Config, st *state.Store) []alert.Finding {
+		return checkWPOptions("alice", wpDBCreds{dbName: "alice_wp", queryCtx: withBaselineBatch(ctx, st)}, "wp_")
+	}
+	const row = "widget_text\t<script src=\"https://cdn.example.net/script.js\"></script>"
+	rows = []string{row}
+	if err := db.FinishExternalScriptBaseline(externalScriptSiteKey("alice_wp", "wp_"), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.alerts(check); !reports(got, "db_options_new_external_script") {
+		t.Fatal("lost the existing inventory before a new baseline")
+	}
+	rows = nil
+	h.baseline(check)
+	rows = []string{row}
+	if got := h.alerts(check); !reports(got, "db_options_new_external_script") {
+		t.Fatalf("returning host = %+v", got)
+	}
+	if got := h.alerts(check); reports(got, "db_options_new_external_script") {
+		t.Fatal("unchanged host reported twice")
+	}
+}
+
+func TestBaselineUnreadableDirectories(t *testing.T) {
+	for _, tc := range []struct {
+		dir, path, key string
+		fn             CheckFunc
+	}{
+		{"/etc/cron.d", "/etc/cron.d/job", "_crond:job", CheckCrontabs},
+		{"/etc/sudoers.d", "/etc/sudoers.d/job", "_sensitive_file_hash:/etc/sudoers.d/job", CheckSensitiveFiles},
+		{"/home", "/home/alice/.ssh/authorized_keys", "_ssh_user_keys:/home/alice/.ssh/authorized_keys", CheckSSHKeys},
+		{"/etc/valiases", "/etc/valiases/example.com", "valiases:example.com", CheckForwarders},
+		{"/home", "/home/alice/etc/example.com/sales/filter", "mailfilter:/home/alice/etc/example.com/sales/filter", CheckMailFilters},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			db := withTestStore(t)
+			h := newTrackedHost(t)
+			h.write(tc.path, "first")
+			h.scan(tc.fn)
+			get := h.st.GetRaw
+			if !strings.HasPrefix(tc.key, "_") {
+				get = db.GetForwarderHash
+			}
+			before, ok := get(tc.key)
+			if !ok {
+				t.Fatal("missing initial reference")
+			}
+			mock := osFS.(*mockOS)
+			readDir := mock.readDir
+			mock.readDir = func(dir string) ([]os.DirEntry, error) {
+				if dir == tc.dir {
+					return nil, os.ErrPermission
+				}
+				return readDir(dir)
+			}
+			// filepath.Glob silently omits inaccessible directories.
+			mock.glob = func(string) ([]string, error) { return nil, nil }
+			h.baseline(tc.fn)
+			if got, ok := get(tc.key); !ok || got != before {
+				t.Error("forgot reference in unreadable directory")
+			}
+		})
+	}
+}
+
+func TestBaselineMailboxInventory(t *testing.T) {
+	db := withTestStore(t)
+	h := newTrackedHost(t)
+	const key = "email:pwaudit:alice:sales@example.com"
+	if err := db.SetMetaString(key, "prior"); err != nil {
+		t.Fatal(err)
+	}
+	h.write("/home/alice/etc/example.com/shadow", "")
+	mock := osFS.(*mockOS)
+	open := mock.open
+	mock.open = func(string) (*os.File, error) { return nil, os.ErrPermission }
+	h.baseline(CheckEmailPasswords)
+	if got := db.GetMetaString(key); got != "prior" {
+		t.Error("forgot mailbox after failed read")
+	}
+	mock.open = open
+	h.baseline(CheckEmailPasswords)
+	if got := db.GetMetaString(key); got != "" {
+		t.Error("removed mailbox still treated as audited")
+	}
+}
+
+func TestBaselineSeparatesScriptHostsByAccount(t *testing.T) {
+	withTestStore(t)
+	h := newTrackedHost(t)
+	prev := runMySQLQuery
+	var rows []string
+	runMySQLQuery = func(_ wpDBCreds, q string) []string {
+		if strings.Contains(q, "option_value LIKE '%<script%src%'") {
+			return rows
+		}
+		return nil
+	}
+	t.Cleanup(func() { runMySQLQuery = prev })
+	check := func(ctx context.Context, _ *config.Config, st *state.Store) []alert.Finding {
+		creds := wpDBCreds{dbName: "wordpress", queryCtx: withBaselineBatch(ctx, st)}
+		rows = nil
+		first := checkWPOptions("alice", creds, "wp_")
+		rows = []string{"widget_text\t<script src=\"https://cdn.example.net/script.js\"></script>"}
+		return append(first, checkWPOptions("bob", creds, "wp_")...)
+	}
+	h.baseline(check)
+	creds := wpDBCreds{dbName: "wordpress"}
+	if got := checkWPOptions("bob", creds, "wp_"); reports(got, "db_options_new_external_script") {
+		t.Error("unchanged script reported")
+	}
+	if got := checkWPOptions("alice", creds, "wp_"); !reports(got, "db_options_new_external_script") {
+		t.Error("another account's baseline hid a new script host")
+	}
+}
+
+func TestBaselineDisabledCheckRetainsHistory(t *testing.T) {
+	h := newTrackedHost(t)
+	f := alert.Finding{Check: "root_password_change", Message: "prior"}
+	h.st.SetBaseline([]alert.Finding{f})
+	h.cfg.DisabledChecks = []string{f.Check}
+	scan := h.st.BeginBaseline()
+	findings, _ := runParallel(h.cfg, scan, []namedCheck{{"shadow_changes", CheckShadowChanges}}, "test", true)
+	scan.SetBaseline(findings)
+	if !h.st.Acknowledged(f) {
+		t.Fatal("forgot disabled check acknowledgement")
+	}
+}
+
+func TestBaselineDisabledReminder(t *testing.T) {
+	for _, disabled := range []string{"ip_reputation", "reputation_quota_exhausted"} {
+		t.Run(disabled, func(t *testing.T) {
+			h := newTrackedHost(t)
+			f := alert.Finding{Check: "reputation_quota_exhausted", Message: "prior"}
+			h.st.SetRaw(reputationQuotaStateKey, "prior")
+			h.st.SetBaseline([]alert.Finding{f})
+			h.cfg.DisabledChecks = []string{disabled}
+			scan := h.st.BeginBaseline()
+			fn := func(_ context.Context, _ *config.Config, st *state.Store) []alert.Finding {
+				clearReputationHealthState(st, reputationQuotaStateKey)
+				return nil
+			}
+			findings, _ := runParallel(h.cfg, scan, []namedCheck{{"ip_reputation", fn}}, "test", true)
+			scan.SetBaseline(findings)
+			if got, _ := h.st.GetRaw(reputationQuotaStateKey); got != "prior" {
+				t.Error("disabled reminder lost its timestamp")
+			}
+			if !h.st.Acknowledged(f) {
+				t.Error("disabled reminder lost its acknowledgement")
+			}
+		})
+	}
+}

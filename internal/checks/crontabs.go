@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -58,6 +59,13 @@ func CheckCrontabs(ctx context.Context, cfg *config.Config, store *state.Store) 
 			continue
 		}
 		accountCrontabs = append(accountCrontabs, path)
+	}
+	if store.Baselining() && len(rootCrontabs) == 0 {
+		// Glob suppresses directory read errors. Confirm absence before
+		// replacing a previous reference.
+		if _, err := osFS.Lstat(filepath.Join(cronSpoolDir(), "root")); os.IsNotExist(err) {
+			store.SetRaw("_crontab_root_hash", "absent")
+		}
 	}
 	rankedRootCrontabs := rankPathsByMtimeDesc(ctx, rootCrontabs, 0)
 	if ctx.Err() != nil {
@@ -142,7 +150,7 @@ func CheckCrontabs(ctx context.Context, cfg *config.Config, store *state.Store) 
 	if ctx.Err() != nil {
 		return findings
 	}
-	cronDFiles, globErr := osFS.Glob("/etc/cron.d/*")
+	cronDFiles, cronDBaselineComplete := inventoryGlob(store.Baselining(), "/etc/cron.d/*")
 	rankedCronDFiles := rankPathsByMtimeDesc(ctx, cronDFiles, 0)
 	if ctx.Err() != nil {
 		return findings
@@ -151,13 +159,22 @@ func CheckCrontabs(ctx context.Context, cfg *config.Config, store *state.Store) 
 	// only gets baselined; afterwards a file with no stored hash appeared
 	// since the last run and is reported, not silently absorbed.
 	_, cronDBaselined := store.GetRaw(cronDBaselineKey)
-	cronDBaselineComplete := globErr == nil
 	for _, path := range rankedCronDFiles {
 		if ctx.Err() != nil {
 			return findings
 		}
+		name := filepath.Base(path)
+		// A basename cannot contain a slash. Keep a file named like the
+		// inventory marker in a separate slot.
+		if name == "_baseline_complete" {
+			name = "/" + name
+		}
+		key := fmt.Sprintf("_crond:%s", name)
+		scheduleKey := cronDScheduleKeyPrefix + name
 		data, err := osFS.ReadFile(path)
 		if err != nil {
+			store.KeepReference(key)
+			store.KeepReference(scheduleKey)
 			if f, oversized := OversizedFileFinding("crond_change", path, err); oversized {
 				recordCoverageGapPaths(ctx, "crontabs", coveragePathAliases(path))
 				findings = append(findings, f)
@@ -170,12 +187,10 @@ func CheckCrontabs(ctx context.Context, cfg *config.Config, store *state.Store) 
 			return findings
 		}
 		hash := hashBytes(data)
-		key := fmt.Sprintf("_crond:%s", filepath.Base(path))
 		prev, exists := store.GetRaw(key)
 		// Bind the fingerprint to its hash: a partial baseline update must
 		// not make a changed command look like a time-of-day move.
 		schedule := cronScheduleSnapshotFingerprint(path, data)
-		scheduleKey := cronDScheduleKeyPrefix + filepath.Base(path)
 		prevSchedule, _ := store.GetRaw(scheduleKey)
 		// The same file reaches the realtime write detector, which rescores
 		// a vendor-driven change instead of paging. Scoring the scheduled

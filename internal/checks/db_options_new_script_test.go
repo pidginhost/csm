@@ -60,7 +60,7 @@ func TestExternalScriptBaselineWaitsForSuccessfulQuery(t *testing.T) {
 
 	creds := wpDBCreds{dbName: "alice_wp", queryState: failure}
 	_ = checkWPOptions("alice", creds, "wp_")
-	isNew, err := sdb.MarkExternalScriptSeen(externalScriptSiteKey(creds.dbName, "wp_"), "widget_text", "cdn.example", time.Now())
+	isNew, err := sdb.MarkExternalScriptSeen(dbContentDedupKey("alice", creds, "wp_"), "widget_text", "cdn.example", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -2,12 +2,16 @@ package daemon
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/control"
+	"github.com/pidginhost/csm/internal/state"
 	"github.com/pidginhost/csm/internal/store"
 )
 
@@ -29,6 +33,61 @@ func TestHandleBaselineNeedsConfirmWhenHistoryExists(t *testing.T) {
 	}
 	if r.HistoryCleared != 3 {
 		t.Errorf("HistoryCleared=%d; want 3 (count that WOULD be cleared)", r.HistoryCleared)
+	}
+}
+
+// runBaselineScan takes a baseline whose scan is scan. The daemon of the test
+// has no binary to sign, so the handler always ends with that error.
+func runBaselineScan(t *testing.T, d *Daemon, scan func(*state.Store) []alert.Finding) {
+	t.Helper()
+	previous := baselineScan
+	t.Cleanup(func() { baselineScan = previous })
+	baselineScan = func(_ *config.Config, st *state.Store) ([]alert.Finding, []string) {
+		if !st.Baselining() {
+			t.Error("the baseline scan waits out check intervals")
+		}
+		return scan(st), nil
+	}
+	if _, err := (&ControlListener{d: d}).handleBaseline(nil); err == nil || !strings.Contains(err.Error(), "hashing binary") {
+		t.Fatalf("handleBaseline: %v", err)
+	}
+}
+
+func TestHandleBaselineRecordsReferencesAgain(t *testing.T) {
+	d := newDaemonForListener(t)
+	d.binaryPath = filepath.Join(t.TempDir(), "missing")
+	d.store.SetRaw("_shadow_hash", "old")
+	d.store.SetRaw("_sshd_config_hash", "old")
+	runBaselineScan(t, d, func(st *state.Store) []alert.Finding {
+		if _, ok := st.GetRaw("_shadow_hash"); ok {
+			t.Error("the baseline scan compares with the state from before it")
+		}
+		st.SetRaw("_shadow_hash", "new")
+		return nil
+	})
+	for key, want := range map[string]string{"_shadow_hash": "new", "_sshd_config_hash": "old"} {
+		if got, _ := d.store.GetRaw(key); got != want {
+			t.Errorf("%s = %q, want %q", key, got, want)
+		}
+	}
+}
+
+func TestHandleBaselinePanicKeepsReferences(t *testing.T) {
+	d := newDaemonForListener(t)
+	d.store.SetRaw("_shadow_hash", "old")
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("the scan did not panic")
+			}
+		}()
+		runBaselineScan(t, d, func(st *state.Store) []alert.Finding {
+			st.SetRaw("_shadow_hash", "new")
+			panic("scan")
+		})
+	}()
+	if got, _ := d.store.GetRaw("_shadow_hash"); got != "old" {
+		t.Errorf("reference after a failed baseline = %q, want the earlier one", got)
 	}
 }
 
@@ -100,4 +159,34 @@ func seedHistoryForBaselineTest(t *testing.T, d *Daemon, n int) {
 		}
 	}
 	d.store.AppendHistory(findings)
+}
+
+func TestHandleBaselineIsolatesLiveUpdates(t *testing.T) {
+	d := newDaemonForListener(t)
+	d.binaryPath = filepath.Join(t.TempDir(), "missing")
+	d.store.SetRaw("_kmod:existing", "baseline")
+	d.store.SetRaw("_shadow_hash", "old")
+	f := alert.Finding{Check: "live", Message: "concurrent observation"}
+	runBaselineScan(t, d, func(st *state.Store) []alert.Finding {
+		if checks.ForceAll {
+			t.Error("baseline changed live scan throttles")
+		}
+		if got, _ := d.store.GetRaw("_shadow_hash"); got != "old" {
+			t.Error("live scan lost its reference")
+		}
+		d.store.SetRaw("_kmod:concurrent", "new")
+		d.store.SetRaw("_shadow_hash", "live")
+		d.store.Update([]alert.Finding{f})
+		st.SetRaw("_kmod_baseline_set", "true")
+		st.SetRaw("_shadow_hash", "stale")
+		return nil
+	})
+	for key, want := range map[string]string{"_shadow_hash": "live", "_kmod:concurrent": "new", "_kmod:existing": ""} {
+		if got, _ := d.store.GetRaw(key); got != want {
+			t.Errorf("%s = %q, want %q", key, got, want)
+		}
+	}
+	if _, ok := d.store.EntryForKey(f.Key()); !ok {
+		t.Error("live alert state lost")
+	}
 }

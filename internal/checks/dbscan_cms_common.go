@@ -2,6 +2,7 @@ package checks
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"strings"
 
@@ -140,6 +141,17 @@ func cmsAdminSeenKey(account string, creds wpDBCreds, cms, id string) string {
 	return cmsAdminSeenPrefix + dbContentDedupKey(account, creds, creds.tablePrefix, "cms-admin="+cms, "id="+id)
 }
 
+// A complete explicit inventory starts a new generation for this site.
+// Older per-id keys are opaque hashes and cannot safely be enumerated by
+// site. An id from an older generation is new if it returns.
+func cmsAdminGeneration(store *state.Store, baselineKey string) (string, bool) {
+	marker, ok := store.GetRaw(baselineKey)
+	if !ok || marker == "1" {
+		return "seen", ok
+	}
+	return marker, true
+}
+
 // cmsAdminFindingsEscalated is cmsAdminFindings with an optional escalation
 // applied to new administrators on the store path. Without a store, rows stay
 // one Warning each.
@@ -157,9 +169,12 @@ func cmsAdminFindingsEscalated(store *state.Store, cms, check, account string, c
 	// Each database and prefix gets a fresh baseline after the key migration.
 	siteKey := dbContentDedupKey(account, creds, creds.tablePrefix, "cms-admin="+cms)
 	baselineKey := "_cmsadmin_baseline:v2:" + siteKey
-	baselined := false
+	generation, baselined := "", false
 	if store != nil {
-		_, baselined = store.GetRaw(baselineKey)
+		generation, baselined = cmsAdminGeneration(store, baselineKey)
+		if store.Baselining() && complete && !baselined {
+			generation = rand.Text()
+		}
 	}
 	seenIDs := make(map[string]bool, len(rows))
 	for _, row := range rows {
@@ -183,11 +198,11 @@ func cmsAdminFindingsEscalated(store *state.Store, cms, check, account string, c
 			continue
 		}
 		key := cmsAdminSeenPrefix + dedupKey
-		if _, seen := store.GetRaw(key); seen {
+		if value, seen := store.GetRaw(key); seen && value == generation {
 			continue
 		}
 		if complete {
-			store.SetRaw(key, "seen")
+			store.SetRaw(key, generation)
 		}
 		if !baselined {
 			continue
@@ -210,7 +225,10 @@ func cmsAdminFindingsEscalated(store *state.Store, cms, check, account string, c
 		findings = append(findings, finding)
 	}
 	if store != nil && !baselined && complete {
-		store.SetRaw(baselineKey, "1")
+		if generation == "seen" {
+			generation = "1"
+		}
+		store.SetRaw(baselineKey, generation)
 	}
 	return findings
 }
