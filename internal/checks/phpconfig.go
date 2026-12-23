@@ -541,6 +541,9 @@ func phpIniStateLock(path string) *sync.Mutex {
 // The caller holds the path's state lock so the state update stays ordered
 // with its file snapshot.
 func assessPHPIniFile(store *state.Store, path, hash, content string) []string {
+	if store == nil {
+		return PHPConfigSecurityBypasses(content)
+	}
 	key := "_phpini:" + path
 	raw, exists := store.GetRaw(key)
 	previous := decodePHPIniFileState(raw)

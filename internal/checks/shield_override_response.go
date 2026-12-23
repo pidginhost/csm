@@ -58,7 +58,7 @@ func shieldChainsPreludes() bool {
 // prelude so the Shield loads it after itself. It returns the actions taken
 // and the keys of the findings it fixed.
 func AutoNeutralizeShieldOverrides(cfg *config.Config, findings []alert.Finding) (actions []alert.Finding, fixedKeys []string) {
-	if cfg == nil || !cfg.AutoResponse.Enabled || !cfg.AutoResponse.CleanHtaccess || !cfg.PHPShield.Enabled || cfg.ObserveMode() {
+	if !ShieldPinAllowed(cfg) || !cfg.PHPShield.Enabled {
 		return nil, nil
 	}
 	seen := make(map[string]bool)
@@ -92,8 +92,11 @@ func AutoNeutralizeShieldOverrides(cfg *config.Config, findings []alert.Finding)
 		key := f.Key()
 		_, account, _ := accountRootOf(path)
 		paused := runBucketedFileResponse(cfg, shieldResponseBucket, path, info, account, false, func() error {
-			shieldOverrideMu.Lock()
-			defer shieldOverrideMu.Unlock()
+			release, err := lockShieldOverrides(cfg.StatePath)
+			if err != nil {
+				return err
+			}
+			defer release()
 			listAttempted := false
 			result, complete := neutralizeShieldOverrides(path, info, !chains, func(resolved string, chain []phpshield.PreludeEntry) error {
 				if err := recordShieldOverrideFile(cfg.StatePath, resolved); err != nil {
@@ -163,13 +166,20 @@ func recordShieldPreludes(path string, entries []phpshield.PreludeEntry) error {
 	})
 }
 
-// SyncPreludeList rebuilds the chain list from the settings CSM switched
-// off: for each recorded file, the last restorable setting whose plugin is
-// still installed. An entry lost with the list comes back; one whose plugin
-// or setting is gone is dropped.
+// SyncPreludeList rebuilds the chain list from the recorded files: for each,
+// the last plugin setting that is still installed, whether CSM switched it
+// off or only registered it. An entry lost with the list comes back; one
+// whose plugin or setting is gone is dropped.
 func SyncPreludeList(statePath string) error {
-	shieldOverrideMu.Lock()
-	defer shieldOverrideMu.Unlock()
+	release, err := lockShieldOverrides(statePath)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return syncPreludeListLocked(statePath)
+}
+
+func syncPreludeListLocked(statePath string) error {
 	paths, err := readShieldOverrideRecord(statePath)
 	if err != nil {
 		return err
@@ -262,8 +272,14 @@ func ShieldOverridesRecorded(statePath string) bool {
 // RestoreAllShieldOverrides puts back every setting CSM switched off and,
 // when all of them are back, removes the record and the prelude list.
 func RestoreAllShieldOverrides(ctx context.Context, statePath string) (int, error) {
-	shieldOverrideMu.Lock()
-	defer shieldOverrideMu.Unlock()
+	if !ShieldOverridesRecorded(statePath) {
+		return 0, removeShieldRecords(statePath)
+	}
+	release, err := lockShieldOverrides(statePath)
+	if err != nil {
+		return 0, err
+	}
+	defer release()
 	paths, err := readShieldOverrideRecord(statePath)
 	if err != nil {
 		return 0, err
@@ -283,10 +299,14 @@ func RestoreAllShieldOverrides(ctx context.Context, statePath string) (int, erro
 	if len(failed) > 0 {
 		return restored, errors.Join(failed...)
 	}
+	return restored, removeShieldRecords(statePath)
+}
+
+func removeShieldRecords(statePath string) error {
 	for _, p := range []string{shieldPreludeListPath, shieldOverrideRecord(statePath)} {
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return restored, err
+			return err
 		}
 	}
-	return restored, nil
+	return nil
 }

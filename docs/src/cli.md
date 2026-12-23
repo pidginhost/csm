@@ -251,6 +251,10 @@ See [Sites served by Apache and Nginx](detection-deep.md#sites-served-by-apache-
 
 With PHP Shield enabled, doctor warns about each place PHP runs without it: an installed PHP version whose configuration does not load the Shield, a PHP-FPM service whose coverage CSM cannot verify, and each `.htaccess` or `.user.ini` whose prepend setting still switches it off. It also warns while the installed Shield is too old to load a security plugin's prelude.
 
+#### `php shield: account overrides`
+
+With PHP Shield and automatic `.htaccess` cleaning on, doctor warns about each home volume where sites can still replace the Shield. It also warns when site settings are still locked out after cleaning was turned off. In both cases run `csm enable --php-shield`. See [Locking the setting](detection-deep.md#locking-the-setting).
+
 #### PHP Shield on CloudLinux
 
 On CloudLinux with PHP Shield enabled, doctor reports whether the Shield event mount has been applied to the cages.
@@ -640,6 +644,8 @@ To exempt an account from PHP Shield blocking, list it as root in `php_shield.ex
 CSM reports website settings that replace PHP Shield. With `auto_response.enabled` and `auto_response.clean_htaccess` on, CSM switches off eligible settings and lets the Shield load recognised plugins after its checks. Conditional plugin settings and rules with other effects need operator review. See [PHP Shield prepend settings](detection-deep.md#php-shield-prepend-settings).
 
 Disabling the Shield restores the marked plugin and cleared-value lines when CSM restarts. Uninstall and package removal restore them before removing CSM. With the daemon stopped, `csm disable --php-shield-overrides` restores them using the configured state directory.
+
+With the same two options on and outside observe mode, `csm enable --php-shield` also stops sites from replacing the Shield. Before it does, it checks every site and makes the Shield load the security plugins it recognises. It then lists the settings that no longer apply. Run the command again after changing these options or adding a home volume. An upgrade does not change it. See [Locking the setting](detection-deep.md#locking-the-setting).
 
 Shields before 2.2.0 let any account switch the Shield off with a `.csm-shield-disable` file in its home. Replacing a Shield that honored these files moves each such account into `php_shield.exempt_accounts`, prints the names for review, and deletes the files. Fresh installs and later updates ignore these files. After a package upgrade, or if an older deploy script deferred the migration until after rehash, run `csm install --php-shield-only`. `csm doctor` warns while the old Shield is installed.
 

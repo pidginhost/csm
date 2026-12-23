@@ -99,7 +99,7 @@ func TestShieldInstallFallsBackToDetection(t *testing.T) {
 				inst.ConfigPath:         tc.main,
 				phpShieldExemptListPath: "/home/alice\n",
 				phpShieldPath:           shieldContent,
-				ini:                     phpShieldIniContent(),
+				ini:                     phpshield.IniContent(phpShieldPath, nil),
 			} {
 				if got, err := os.ReadFile(path); err != nil || string(got) != want {
 					t.Errorf("unexpected contents of %s: %v", path, err)

@@ -267,6 +267,7 @@ func buildDoctorReport(loadConfig func() (*config.Config, error), readStatus fun
 	}
 	report.Checks = append(report.Checks, phpShieldExemptDoctorChecks(cfg)...)
 	report.Checks = append(report.Checks, phpShieldCoverageDoctorChecks(cfg, sr.Snapshot)...)
+	report.Checks = append(report.Checks, phpShieldPinDoctorChecks(cfg)...)
 
 	report.OverallStatus = collapseDoctor(report.Checks)
 	return report

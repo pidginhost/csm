@@ -91,6 +91,25 @@ The closest matching directory supplies the plugin. A `.user.ini` entry applies 
 
 The response has its own hourly budget with the same limits as automatic quarantine. Each line it comments out keeps the original text after the marker. Automatic rewrites require a filesystem that supports atomic file exchange. A concurrent site edit takes precedence. Uninstalling CSM, removing the package, or disabling the Shield and restarting CSM puts the `csm-shield-off` lines back. With the daemon stopped, `csm disable --php-shield-overrides` restores them from the configured state directory. A restore error stops `csm uninstall` before it removes anything. Package removal warns and continues; the Shield then keeps loading the listed plugins.
 
+##### Locking the setting
+
+`csm enable --php-shield` can make PHP ignore every site setting that would replace the Shield. It does so only with `auto_response.enabled` and `auto_response.clean_htaccess` on, outside observe mode.
+
+| PHP handler | Effect |
+|-------------|--------|
+| PHP-FPM, CGI, LiteSpeed PHP, mod_lsapi | `.user.ini`, `.htaccess`, `PHP_VALUE` and `PHP_ADMIN_VALUE` cannot replace the Shield. |
+| PHP as an Apache module (`mod_php`) | No effect. CSM reports and switches off the settings as above. |
+
+| Site setting | After locking |
+|--------------|---------------|
+| A recognised security plugin | Keeps loading, after the Shield's checks. The command registers at most `auto_response.max_file_actions_per_account_per_hour` settings per account. The daemon adds the rest within its hourly limits. |
+| A recognised plugin inside a condition such as `<Files>` | Stops loading. The command lists the file. |
+| Any other prepend file | Stops loading. The command lists the file. |
+
+A security plugin installed later starts loading once CSM has seen its setting and switched it off, usually within seconds. `php_shield_override` still reports site settings, because CSM cannot tell which handler serves each site.
+
+To let sites use their own setting again, turn either option off and run `csm enable --php-shield`, or disable the Shield.
+
 #### Automatic .htaccess cleaning
 
 Automatic cleaning runs only when `auto_response.enabled` and `auto_response.clean_htaccess` are on. It acts on scan findings and on realtime findings. Observe mode changes nothing.

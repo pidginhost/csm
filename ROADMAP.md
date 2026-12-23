@@ -50,7 +50,7 @@ Two gates are open:
 
 ## Priority 1 -- protection that fails silently
 
-- An account can override PHP Shield
+- An account can override PHP Shield where PHP runs as an Apache module
 
 ## Priority 2 -- detection precision and response safety
 

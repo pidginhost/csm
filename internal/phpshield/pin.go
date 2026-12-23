@@ -1,0 +1,74 @@
+package phpshield
+
+import (
+	"bytes"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+var pinDirName = regexp.MustCompile(`^/[A-Za-z0-9._-]+$`)
+
+// IniContent returns the ini file that loads the Shield. For scripts below a
+// pinned directory, PHP refuses any later change to the setting: .user.ini,
+// .htaccess, PHP_VALUE and PHP_ADMIN_VALUE. This holds for PHP-FPM, CGI and
+// LiteSpeed PHP. Apache's own PHP module ignores these sections.
+func IniContent(script string, pinned []string) string {
+	setting := "auto_prepend_file = " + script + "\n"
+	var b strings.Builder
+	b.WriteString("; CSM PHP Shield - runtime protection\n" + setting)
+	if len(pinned) > 0 {
+		b.WriteString("; Accounts cannot override a setting in these sections.\n")
+	}
+	for _, dir := range pinned {
+		b.WriteString("[PATH=" + dir + "]\n" + setting)
+	}
+	return b.String()
+}
+
+// PinnedDirs returns the directories data, an ini file written by IniContent,
+// pins script for.
+func PinnedDirs(data []byte, script string) []string {
+	var dirs []string
+	section := ""
+	for line := range bytes.SplitSeq(data, []byte("\n")) {
+		text := string(bytes.TrimSpace(line))
+		if strings.HasPrefix(text, "[") {
+			dir, ok := strings.CutPrefix(text, "[PATH=")
+			section = strings.TrimSuffix(dir, "]")
+			if !ok {
+				section = ""
+			}
+			continue
+		}
+		if section != "" && text == "auto_prepend_file = "+script {
+			dirs = append(dirs, section)
+		}
+	}
+	return dirs
+}
+
+// PinDirs returns the first-level directory of each path and of the place it
+// resolves to: a web server may pass PHP either form. PHP never applies a
+// section for "/" itself.
+func PinDirs(paths []string, resolve func(string) (string, error)) []string {
+	var dirs []string
+	add := func(path string) {
+		if !filepath.IsAbs(path) {
+			return
+		}
+		first, _, _ := strings.Cut(filepath.Clean(path)[1:], "/")
+		if dir := "/" + first; pinDirName.MatchString(dir) && !slices.Contains(dirs, dir) {
+			dirs = append(dirs, dir)
+		}
+	}
+	for _, path := range paths {
+		add(path)
+		if resolved, err := resolve(path); err == nil {
+			add(resolved)
+		}
+	}
+	slices.Sort(dirs)
+	return dirs
+}

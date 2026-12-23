@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pidginhost/csm/internal/phpshield"
 	"github.com/pidginhost/csm/internal/platform"
 )
 
@@ -64,7 +65,7 @@ func TestShieldIniWriteRestartsStaleFPM(t *testing.T) {
 		}
 	}
 	// ea-php83 already loads the current setting.
-	if err := os.WriteFile(filepath.Join(dir, "ea-php83", "php.d", "zzz_csm_shield.ini"), []byte(phpShieldIniContent()), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "ea-php83", "php.d", "zzz_csm_shield.ini"), []byte(phpshield.IniContent(phpShieldPath, nil)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	var restarted []string
@@ -77,7 +78,7 @@ func TestShieldIniWriteRestartsStaleFPM(t *testing.T) {
 		return nil
 	}}}
 
-	deployed, changed, err := writePHPShieldIniFiles()
+	deployed, changed, err := writePHPShieldIniFiles(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +102,7 @@ func TestShieldIniWriteRestartsStaleFPM(t *testing.T) {
 	if !slices.Equal(restarted, []string{"systemctl restart ea-php82-php-fpm.service"}) {
 		t.Errorf("failed restart attempted more than once: %v", restarted)
 	}
-	if _, changed, err := writePHPShieldIniFiles(); err != nil || len(changed) != 0 {
+	if _, changed, err := writePHPShieldIniFiles(nil); err != nil || len(changed) != 0 {
 		t.Fatalf("unchanged setting rewritten: %v", changed)
 	}
 }
@@ -294,7 +295,7 @@ func TestShieldIniWriteDoesNotFollowLinks(t *testing.T) {
 	if err := os.Symlink(target, path); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := writePHPShieldIniFiles(); err != nil {
+	if _, _, err := writePHPShieldIniFiles(nil); err != nil {
 		t.Fatal(err)
 	}
 	if data, err := os.ReadFile(target); err != nil || string(data) != "preserve" {

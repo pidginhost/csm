@@ -1,0 +1,117 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/daemon"
+	"github.com/pidginhost/csm/internal/phpshield"
+	"github.com/pidginhost/csm/internal/platform"
+)
+
+var (
+	shieldPinDirs    = checks.ShieldPinDirs
+	prepareShieldPin = checks.PrepareShieldPin
+)
+
+// shieldPinListMax bounds how many site files each list prints.
+const shieldPinListMax = 20
+
+// preparePin returns the directories to pin the Shield for, or none when the
+// operator does not let CSM change site settings. A failure returns none too:
+// pinning would stop the plugins it could not register.
+func (inst *Installer) preparePin(cfg *config.Config) ([]string, error) {
+	if !checks.ShieldPinAllowed(cfg) {
+		return nil, nil
+	}
+	// .htaccess conditions are read for the web server in use.
+	platform.SetOverrides(daemon.PlatformOverridesFrom(cfg))
+	fmt.Println("  Checking site PHP settings...")
+	report, err := prepareShieldPin(context.Background(), cfg)
+	if err != nil {
+		return nil, fmt.Errorf("sites can still replace the Shield, their plugins could not be registered: %w", err)
+	}
+	fmt.Print(shieldPinSummary(report))
+	return shieldPinDirs(cfg), nil
+}
+
+func shieldPinSummary(r checks.ShieldPinReport) string {
+	var b strings.Builder
+	list := func(title string, paths []string) {
+		if len(paths) == 0 {
+			return
+		}
+		fmt.Fprintf(&b, "  %s\n", title)
+		for _, path := range paths[:min(len(paths), shieldPinListMax)] {
+			fmt.Fprintf(&b, "    %s\n", checks.EscapeSiteText(path))
+		}
+		if extra := len(paths) - shieldPinListMax; extra > 0 {
+			fmt.Fprintf(&b, "    and %d more\n", extra)
+		}
+	}
+	if len(r.Kept) > 0 {
+		fmt.Fprintf(&b, "  The Shield now loads the security plugin of %d site setting(s)\n", len(r.Kept))
+	}
+	list("Security plugins over the account limit. They stop loading until CSM registers them, a few per hour:", r.Deferred)
+	list("Settings that no longer apply. Their PHP file is not loaded any more:", r.Stopped)
+	if r.Incomplete {
+		b.WriteString("  Warning: CSM could not read every site. A security plugin it missed stops loading until a scan finds it.\n")
+	}
+	return b.String()
+}
+
+// phpShieldPinDoctorChecks reports whether accounts can replace the Shield on
+// a host where the operator lets CSM prevent it.
+func phpShieldPinDoctorChecks(cfg *config.Config) []DoctorCheck {
+	if !cfg.PHPShield.Enabled {
+		return nil
+	}
+	const name = "php shield: account overrides"
+	const fix = "run `csm enable --php-shield`"
+	allowed := checks.ShieldPinAllowed(cfg)
+	var want, open, pinned []string
+	if allowed {
+		want = shieldPinDirs(cfg)
+	}
+	installed := false
+	for _, dir := range discoverPHPShieldIniDirs() {
+		// #nosec G304 -- fixed file name in a root-owned PHP scan directory.
+		data, err := os.ReadFile(filepath.Join(dir, phpshield.IniName))
+		if err != nil {
+			continue // the coverage check reports it
+		}
+		installed = true
+		have := phpshield.PinnedDirs(data, phpShieldPath)
+		pinned = append(pinned, have...)
+		for _, d := range want {
+			if !slices.Contains(have, d) && !slices.Contains(open, d) {
+				open = append(open, d)
+			}
+		}
+	}
+	switch {
+	case !installed, !allowed && len(pinned) == 0:
+		return nil
+	case !allowed:
+		return []DoctorCheck{{
+			Name:    name,
+			Status:  "warn",
+			Message: "site prepend settings are ignored while automatic .htaccess cleaning is off, so security plugins added since then do not load",
+			Fix:     fix + " to let sites use their own setting again",
+		}}
+	case len(open) > 0:
+		return []DoctorCheck{{
+			Name:    name,
+			Status:  "warn",
+			Message: "accounts can still replace the Shield in " + strings.Join(open, ", "),
+			Fix:     fix,
+		}}
+	}
+	return []DoctorCheck{{Name: name, Status: "ok", Message: "accounts cannot replace it under PHP-FPM, CGI or LiteSpeed PHP"}}
+}

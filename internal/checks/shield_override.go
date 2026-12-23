@@ -271,35 +271,38 @@ func apacheShieldSetting(fields []string, condition bool) (ShieldOverride, bool)
 }
 
 // Keep active settings and both marker kinds in source order.
-func (p shieldParser) originalSettings(content []byte) ([]ShieldOverride, map[int]bool) {
+// refused holds where blocked lines start.
+func (p shieldParser) originalSettings(content []byte) (settings []ShieldOverride, refused map[int]bool) {
 	off, blocked := shieldOffMarker(p.path), shieldBlockedMarker(p.path)
 	var original bytes.Buffer
-	restorable := make(map[int]bool)
+	refused = make(map[int]bool)
 	for line := range bytes.SplitAfterSeq(content, []byte("\n")) {
 		switch {
 		case bytes.HasPrefix(line, []byte(off)):
-			restorable[original.Len()] = true
 			line = line[len(off):]
 		case bytes.HasPrefix(line, []byte(blocked)):
+			refused[original.Len()] = true
 			line = line[len(blocked):]
 		}
 		original.Write(line)
 	}
-	return p.settings(original.Bytes()), restorable
+	return p.settings(original.Bytes()), refused
 }
 
 func switchedOffPrelude(path string, content []byte) []phpshield.PreludeEntry {
 	return newShieldParser(path).prelude(content)
 }
 
-// A duplicate in an unverified module cannot authorize a blocked prelude.
+// prelude returns the plugin the file loads, or would load without CSM's
+// marker. A duplicate in an unverified module cannot authorize a blocked
+// prelude.
 func (p shieldParser) prelude(content []byte) []phpshield.PreludeEntry {
-	settings, restorable := p.originalSettings(content)
-	if len(settings) == 0 || !restorable[settings[len(settings)-1].start] {
+	settings, refused := p.originalSettings(content)
+	if len(settings) == 0 || refused[settings[len(settings)-1].start] {
 		return nil
 	}
 	last := lastConfirmedSetting(settings)
-	if last == nil || last.env || last.scoped || !restorable[last.start] {
+	if last == nil || last.env || last.scoped || refused[last.start] {
 		return nil
 	}
 	if entry, ok := identifyShieldPrelude(p.path, last.Target); ok {

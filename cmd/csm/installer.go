@@ -1618,15 +1618,11 @@ func discoverPHPShieldIniDirs() []string {
 	return dirs
 }
 
-func phpShieldIniContent() string {
-	return fmt.Sprintf("; CSM PHP Shield - runtime protection\nauto_prepend_file = %s\n", phpShieldPath)
-}
-
 // writePHPShieldIniFiles returns how many PHP versions are set to load the
 // Shield and the ini directories whose setting it wrote. An unchanged file
 // is left alone, so its PHP-FPM needs no restart.
-func writePHPShieldIniFiles() (deployed int, changed []string, err error) {
-	iniContent := phpShieldIniContent()
+func writePHPShieldIniFiles(pinDirs []string) (deployed int, changed []string, err error) {
+	iniContent := phpshield.IniContent(phpShieldPath, pinDirs)
 	for _, iniDir := range discoverPHPShieldIniDirs() {
 		iniPath := filepath.Join(iniDir, phpshield.IniName)
 		if info, statErr := os.Lstat(iniPath); statErr == nil && info.Mode().IsRegular() && info.Size() == int64(len(iniContent)) {
@@ -1759,7 +1755,8 @@ func (inst *Installer) installPHPShield(redeploy bool) error {
 		fmt.Fprintln(os.Stderr, "  Warning: cannot load config. PHP Shield policy and monitoring unchanged. Fix the config and rerun csm install --php-shield.")
 	}
 
-	deployed, changed, writeErr := writePHPShieldIniFiles()
+	pinDirs, pinErr := inst.preparePin(cfg)
+	deployed, changed, writeErr := writePHPShieldIniFiles(pinDirs)
 	restartErr := inst.restartShieldPHP(changed)
 
 	if deployed == 0 {
@@ -1773,7 +1770,7 @@ func (inst *Installer) installPHPShield(redeploy bool) error {
 	if loadErr == nil {
 		patchErr = inst.patchConfigPHPShield(true)
 	}
-	return errors.Join(writeErr, restartErr, patchErr)
+	return errors.Join(pinErr, writeErr, restartErr, patchErr)
 }
 
 // EnablePHPShield re-creates .ini files and enables config monitoring.
@@ -1800,10 +1797,11 @@ func (inst *Installer) EnablePHPShield() error {
 	}
 
 	inst.deployShieldConfig()
-	deployed, changed, writeErr := writePHPShieldIniFiles()
+	pinDirs, pinErr := inst.preparePin(cfg)
+	deployed, changed, writeErr := writePHPShieldIniFiles(pinDirs)
 	restartErr := inst.restartShieldPHP(changed)
 
-	if err := errors.Join(writeErr, restartErr, inst.patchConfigPHPShield(true)); err != nil {
+	if err := errors.Join(pinErr, writeErr, restartErr, inst.patchConfigPHPShield(true)); err != nil {
 		return err
 	}
 
