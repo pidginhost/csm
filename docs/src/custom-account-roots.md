@@ -55,6 +55,12 @@ The `-` lets the service start when the directory is missing. Then run `systemct
 
 CSM looks up the site again for each action. This includes fixes on the Performance page. If the site directory or its owner has changed since the scan, check the site and scan it again before retrying.
 
+To scan these sites again, wait for the next scheduled deep scan or start one with `csm run-deep`. The command also sends alerts. Then act on the finding from the new scan.
+
+- The scan covers these sites with the YARA, JavaScript and PHP passes and the performance checks. Performance checks run at most once an hour.
+- On a large server, one scan may not reach every file.
+- Some findings come only from real-time monitoring, such as an injected `.htaccess`. A deep scan does not renew them. List the site in `account_roots` to act on those.
+
 CSM refuses a fix or restore if it would have to change the recorded path, for example by removing a `..` component. In this case the item stays in quarantine.
 
 If CSM detects a concurrent edit while fixing a configuration file, the finding stays open. Check the current file before retrying. If another file appears at the original location during quarantine, CSM keeps the quarantine copy and leaves the finding open.
@@ -66,7 +72,7 @@ If the site changes during a fix, quarantine or restore, CSM reports the problem
 | No write access to this site | Add the write grant above and restart the service |
 | The file must have a single hard link | Check linked releases and backups. Give the live site a separate copy before retrying |
 | The site directory was replaced, moved or changed owner | Find out who changed it. If the directory is right, list it in `account_roots` |
-| The path was recorded for one site and is now in another | Scan again. Restart CSM first if you added or moved a site, so that real-time monitoring knows it. To restore, list the site in `account_roots` |
+| The path was recorded for one site and is now in another | Scan again as described above. If you added or moved a site, also restart CSM so that real-time monitoring knows it. To restore, list the site in `account_roots` |
 | Discovery no longer finds a site | Check the web server configuration, or list the directory in `account_roots` |
 | The site of the file is not certain | Run `csm doctor`. It names the site or variable CSM could not resolve |
 | The web server configuration alone does not allow changes | CSM cannot confirm that the server uses the site, or cannot tell who owns it. Check both, then list the site in `account_roots` |
