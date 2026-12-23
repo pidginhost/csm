@@ -104,6 +104,15 @@ func quarantineFileIn(source *safepath.Dir, pin *sitePin, path, qPath string, or
 	if !sameFileIdentity(cur, originalInfo) {
 		return refuseFileResponse(fmt.Errorf("quarantine: file at %s changed between detection and quarantine (TOCTOU)", path))
 	}
+	// Defence against inode reuse: on busy tmpfs / ext4 mounts the kernel
+	// can hand out the freed inode to whatever the attacker wrote next.
+	// A matching inode is necessary but not sufficient; also require the
+	// content shape (size + mtime) to match what the detector recorded. The
+	// quarantine of an account scan compares the content below instead.
+	scanned := pin != nil && pin.scanIdentity != "" && !requireVersion
+	if !scanned && (!sameContentShape(cur, originalInfo) || requireVersion && !SameFileVersion(cur, originalInfo)) {
+		return refuseFileResponse(fmt.Errorf("quarantine: file at %s changed between detection and quarantine (TOCTOU, inode reused)", path))
+	}
 	// Refuse to quarantine a non-regular file (block, char, socket,
 	// FIFO). The detector only flags regular files, so a non-regular
 	// shape at this point means someone is trying to move CSM at a
@@ -113,7 +122,6 @@ func quarantineFileIn(source *safepath.Dir, pin *sitePin, path, qPath string, or
 	}
 	// Compare the bytes on the source descriptor, including for a file
 	// with other names. Later edits must invalidate the copy in either case.
-	scanned := pin != nil && pin.scanIdentity != "" && !requireVersion
 	if scanned {
 		if cur.Size() != originalInfo.Size() {
 			return refuseFileResponse(fmt.Errorf("quarantine: %s", changedSinceScan))
@@ -123,9 +131,6 @@ func quarantineFileIn(source *safepath.Dir, pin *sitePin, path, qPath string, or
 			return refuseFileResponse(fmt.Errorf("quarantine: %s", changedSinceScan))
 		}
 		originalInfo = now
-	} else if !sameContentShape(cur, originalInfo) || requireVersion && !SameFileVersion(cur, originalInfo) {
-		// Without a digest, check the size and mtime against inode reuse.
-		return refuseFileResponse(fmt.Errorf("quarantine: file at %s changed between detection and quarantine (TOCTOU, inode reused)", path))
 	}
 	var leased *os.File
 	if requireVersion {
