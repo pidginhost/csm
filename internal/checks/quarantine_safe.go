@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -122,9 +121,6 @@ func quarantineFileIn(source *safepath.Dir, pin *sitePin, path, qPath string, or
 	if !cur.Mode().IsRegular() {
 		return fmt.Errorf("quarantine: refusing non-regular file at %s (mode=%v)", path, cur.Mode())
 	}
-	if scanned != "" && !strings.HasPrefix(scanned, scanIdentityPrefix(cur)) {
-		return refuseFileResponse(fmt.Errorf("quarantine: %s", changedSinceScan))
-	}
 	if prepareErr := quarantineBeforeLease(path); prepareErr != nil {
 		return fmt.Errorf("quarantine: prepare stable content for %s: %w", path, prepareErr)
 	}
@@ -151,7 +147,7 @@ func quarantineFileIn(source *safepath.Dir, pin *sitePin, path, qPath string, or
 		return fmt.Errorf("quarantine: fstat stable source %s: %w", path, err)
 	}
 	versionChanged := !SameFileVersion(stable, originalInfo)
-	if !sameFileAndSize(stable, originalInfo) || scanned == "" && (!sameContentShape(stable, originalInfo) || versionChanged && (requireVersion || fileLinkCount(stable) <= 1)) {
+	if scanned == "" && (!sameContentShape(stable, originalInfo) || versionChanged && (requireVersion || fileLinkCount(stable) <= 1)) {
 		return refuseFileResponse(fmt.Errorf("quarantine: file at %s changed before atomic capture", path))
 	}
 	cur = stable
@@ -275,7 +271,7 @@ func removeQuarantinedSourcePinned(source *safepath.Dir, pin *sitePin, path, qPa
 
 	captured, statErr := stage.Lstat(capturedName)
 	identityOK := statErr == nil && captured.Mode()&os.ModeSymlink == 0 && sameFileIdentity(captured, original)
-	shapeOK := identityOK && (sameContentShape(captured, original) || scanned != "" && captured.Size() == original.Size())
+	shapeOK := identityOK && (scanned != "" || sameContentShape(captured, original))
 	if !shapeOK {
 		cause := fmt.Errorf("quarantine: source at %s was replaced before atomic capture", path)
 		if identityOK {
@@ -406,7 +402,7 @@ func proveCapturedSource(stage *safepath.Dir, name string, captured, recorded os
 }
 
 // requireCapturedContent compares the source after its name is gone. If its
-// version changed during a read, it reads again, at most three times in all.
+// version changed during a read, it reads again.
 func requireCapturedContent(fd *os.File, scanned string) error {
 	for range 3 {
 		before, err := fd.Stat()

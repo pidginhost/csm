@@ -105,19 +105,12 @@ func scheduledPHPFinding(path string) (alert.Finding, bool) {
 	} else {
 		result = analyzePHPContentReaderAt(path, f, info.Size())
 	}
-	// Other times ask for a second look at the content.
-	unchanged := func(now os.FileInfo) bool {
-		if SameFileVersion(info, now) {
-			return true
-		}
-		return digest != "" && scanFileIdentity(f, info) == contentIdentity(info, digest) && sameFileAndSize(info, now)
-	}
 	after, err := f.Stat()
-	if err != nil || !unchanged(after) || target.Check() != nil {
+	if err != nil || !stillAnalyzed(f, info, after, digest) || target.Check() != nil {
 		return alert.Finding{}, false
 	}
 	current, err := target.Parent.Stat(target.Name)
-	if err != nil || !unchanged(current) {
+	if err != nil || !stillAnalyzed(f, info, current, digest) {
 		return alert.Finding{}, false
 	}
 	if !result.readOK || result.severity != alert.Critical {
@@ -129,6 +122,15 @@ func scheduledPHPFinding(path string) (alert.Finding, bool) {
 		return alert.Finding{}, false
 	}
 	return finding, true
+}
+
+// stillAnalyzed reports whether now is the file f with the analyzed content.
+// Another version asks for a second look at the content that digest names.
+func stillAnalyzed(f *os.File, analyzed, now os.FileInfo, digest string) bool {
+	if SameFileVersion(analyzed, now) {
+		return true
+	}
+	return digest != "" && sameFileAndSize(analyzed, now) && scanFileIdentity(f, analyzed) == contentIdentity(analyzed, digest)
 }
 
 // The token includes ctime so restoring size and mtime cannot disguise a

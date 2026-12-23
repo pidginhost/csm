@@ -29,14 +29,13 @@ func (fm *FileMonitor) checkRemovedFileRestored(event fileEvent, procInfo string
 	if err := unix.Fstat(event.fd, &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Size != removed.Size {
 		return false
 	}
-	before := scannedIdentity(event.fd)
 	// A removal too large to hash and a failed read both leave no digest.
 	if digest := hashEventFD(event.fd, nil, st.Size); digest == "" || digest != removed.SHA256 {
 		return false
 	}
 	after := scannedIdentity(event.fd)
 	current, err := os.Lstat(event.path)
-	if err != nil || !sameFileAndSize(before, after) || !sameFileAndSize(after, current) {
+	if err != nil || !sameFileAndSize(after, current) {
 		return false
 	}
 	// Check for a concurrent cleanup before the last ledger read. A
