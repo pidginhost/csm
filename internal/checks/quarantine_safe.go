@@ -213,9 +213,8 @@ func removeQuarantinedSourcePlatform(path, qPath string, original os.FileInfo, r
 // removeQuarantinedSourcePinned atomically captures the live directory entry
 // into a private same-filesystem directory before checking and removing it.
 // Validation and unlink therefore operate on one name that tenant writers
-// cannot swap between syscalls. recorded is what the
-// quarantine record was made from. leased is nil when the caller holds no
-// lease to recheck.
+// cannot swap between syscalls. recorded is what the quarantine record was
+// made from. leased is nil when the caller holds no lease to recheck.
 func removeQuarantinedSourcePinned(source *safepath.Dir, pin *sitePin, path, qPath string, original, recorded os.FileInfo, requireVersion bool, fd, leased *os.File, scanned string) error {
 	sourceName := filepath.Base(path)
 	if err := pin.inPlace(path); err != nil {
@@ -406,9 +405,8 @@ func proveCapturedSource(stage *safepath.Dir, name string, captured, recorded os
 	return requireCapturedContent(fd, scanned)
 }
 
-// requireCapturedContent reads the source after its name is gone, so it sees
-// every write that ended before. A write during the read changes the times;
-// then the content is read again.
+// requireCapturedContent compares the source after its name is gone. If its
+// version changed during a read, it reads again, at most three times in all.
 func requireCapturedContent(fd *os.File, scanned string) error {
 	for range 3 {
 		before, err := fd.Stat()

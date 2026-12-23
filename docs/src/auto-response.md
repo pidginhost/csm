@@ -497,13 +497,13 @@ These limits apply under the existing `enabled`, `quarantine_files` and `clean_h
 
 Two kinds of Critical realtime PHP finding are sent for a file response immediately, within the limits above: request data that reaches an execution primitive, and executable PHP that unwraps and runs encoded content.
 
-For these, and for whole-file malware the cleaner identifies, quarantine holds an exclusive Linux lease on the open file until the file is removed. It cannot hold one while another process has the file open or is running it. Then, as for other quarantines, CSM compares the content with what was detected, so it can still move a file that is open or running. It refuses when the content or the path identity changes.
+For these, and for whole-file malware the cleaner identifies, quarantine holds an exclusive Linux lease on the open file until the file is removed. It cannot hold one while another process has the file open or is running it. Then, as for other quarantines, CSM compares the content again before it removes the file, so it can still move a file that is open or running. It refuses when the path identity changes, and puts back a file whose content changes during the move.
 
 These matches stay for review and are never moved automatically: comment-only matches, URL-only droppers, filename-only checks, tail-window matches and YARA-only findings.
 
 Realtime signature quarantine also needs high confidence; see [Safety guards](#safety-guards).
 
-Quarantine copies exactly the file size it verified and checks its content again before removing it. A file that changed in between is restored and its copy discarded. If the name was recreated meanwhile, the error names the private directory that holds the changed file.
+Quarantine copies exactly the file size it verified and checks its content again before removing it. A file whose content changes during the move is put back and its copy discarded. If the name was recreated meanwhile, the error names the private directory that holds the changed file.
 
 ### Shell startup files and crontabs
 
