@@ -31,6 +31,7 @@ func TestFPMMastersStartedBeforeShieldIni(t *testing.T) {
 		}
 	}
 	iniDir := func(name string, written time.Duration) string {
+		addPHP(t, filepath.Join(base, name), "usr/sbin/php-fpm")
 		dir := filepath.Join(base, name, "etc", "php.d")
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
@@ -88,7 +89,7 @@ func TestFPMMastersStartedBeforeShieldIni(t *testing.T) {
 		t.Fatalf("units = %v", units)
 	}
 	var uncovered []string
-	written, missing := IniCoverage([]string{filepath.Join(base, "*", "etc", "php.d")}, "x")
+	written, missing, _ := IniCoverage([]string{filepath.Join(base, "*", "etc", "php.d")}, "x")
 	if !slices.Equal(missing, []string{noShield}) {
 		t.Fatalf("missing = %v", missing)
 	}

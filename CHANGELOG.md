@@ -29,6 +29,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 - PHP files cleaned after detection no longer use automatic response capacity when their permissions or timestamps change.
 - CSM no longer reports an unexpected setgid bit on the `wall` command on Debian 11 and 12 and Ubuntu 20.04 to 23.10.
+- `csm doctor` no longer warns that a removed PHP version runs without PHP Shield.
+- A removed PHP version no longer stops CSM from restoring PHP Shield on sites that load a security plugin.
 
 ## [4.22.0] - 2026-12-23
 

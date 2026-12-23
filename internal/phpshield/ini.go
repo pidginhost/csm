@@ -3,12 +3,14 @@ package phpshield
 import (
 	"bytes"
 	"cmp"
+	"errors"
 	"io"
 	"iter"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -23,28 +25,85 @@ var IniDirGlobs = []string{
 }
 
 // IniCoverage records the Shield ini write time for each discovered PHP
-// directory. A missing or ineffective setting has a zero time and its
-// directory is also listed in the second result.
-func IniCoverage(globs []string, script string) (map[string]time.Time, []string) {
-	var out []string
-	all := map[string]time.Time{}
+// directory. A missing or ineffective setting has a zero time, and its
+// directory is also listed in missing if PHP is still installed there.
+// A removed version stays in written because a PHP-FPM started before the
+// removal can outlive it. installed is false if only such versions are left.
+func IniCoverage(globs []string, script string) (written map[string]time.Time, missing []string, installed bool) {
+	written = map[string]time.Time{}
 	for _, pattern := range globs {
 		matches, _ := filepath.Glob(pattern)
 		for _, dir := range matches {
 			if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 				continue
 			}
+			present := phpInstalled(dir)
+			installed = installed || present
 			ini, err := os.Lstat(filepath.Join(dir, IniName))
 			if err != nil || !ini.Mode().IsRegular() || !iniDirLoadsShield(dir, script) {
-				all[dir] = time.Time{}
-				out = append(out, dir)
+				written[dir] = time.Time{}
+				if present {
+					missing = append(missing, dir)
+				}
 				continue
 			}
-			all[dir] = ini.ModTime()
+			written[dir] = ini.ModTime()
 		}
 	}
-	slices.Sort(out)
-	return all, slices.Compact(out)
+	slices.Sort(missing)
+	return written, slices.Compact(missing), installed
+}
+
+// phpProgramDirs are where the EasyApache, alt-php and LiteSpeed packages put
+// PHP's programs and Apache modules, relative to the parent of etc/php.d.
+var phpProgramDirs = []string{
+	"bin", "sbin", "usr/bin", "usr/sbin",
+	"usr/lib64/apache2/modules", "usr/lib64/httpd/modules",
+	"usr/lib/apache2/modules", "usr/lib/httpd/modules",
+}
+
+// phpInstalled reports whether the PHP version that reads iniDir may still be
+// installed. The Shield's own ini is in no package, so it keeps the directory
+// after PHP is removed. Anything that cannot be inspected counts as installed,
+// so that a doubt never hides a PHP version running without the Shield.
+func phpInstalled(iniDir string) bool {
+	resolved, err := filepath.EvalSymlinks(iniDir)
+	if err != nil {
+		return true
+	}
+	// A linked ini directory may belong to an installation elsewhere.
+	for _, dir := range []string{iniDir, resolved} {
+		for _, sub := range phpProgramDirs {
+			if holdsPHP(filepath.Join(filepath.Dir(filepath.Dir(dir)), sub)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func holdsPHP(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return !isAbsent(err)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		// Each SAPI can be installed alone. These two only build extensions.
+		if name == "phpize" || name == "php-config" ||
+			!strings.HasPrefix(name, "php") && !strings.HasPrefix(name, "lsphp") && !strings.HasPrefix(name, "libphp") {
+			continue
+		}
+		info, err := os.Stat(filepath.Join(dir, name))
+		if err != nil && !isAbsent(err) || err == nil && !info.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
+func isAbsent(err error) bool {
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
 }
 
 func iniDirLoadsShield(dir, script string) bool {

@@ -45,8 +45,8 @@ func shieldChainsPreludes() bool {
 	if err != nil || !bytes.Contains(script, []byte("'"+phpshield.PreludeListPath+"'")) {
 		return false
 	}
-	written, missing := phpshield.IniCoverage(shieldIniDirGlobs, shieldScriptPath)
-	if len(written) == 0 || len(missing) != 0 {
+	written, missing, installed := phpshield.IniCoverage(shieldIniDirGlobs, shieldScriptPath)
+	if !installed || len(missing) != 0 {
 		return false
 	}
 	masters, err := phpshield.FPMMasters(shieldProcRoot)

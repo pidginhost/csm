@@ -35,9 +35,9 @@ func phpShieldCoverageDoctorChecks(cfg *config.Config, snap *health.Snapshot) []
 			Fix:     "run `csm install --php-shield-only`",
 		}}
 	}
-	written, missing := phpshield.IniCoverage(phpShieldIniDirGlobs, phpShieldPath)
-	if len(written) == 0 {
-		return []DoctorCheck{{Name: name, Status: "warn", Message: "no supported PHP ini directories were found", Fix: "verify the active PHP configuration"}}
+	written, missing, installed := phpshield.IniCoverage(phpShieldIniDirGlobs, phpShieldPath)
+	if !installed {
+		return []DoctorCheck{{Name: name, Status: "warn", Message: "no supported PHP version was found", Fix: "verify the active PHP configuration"}}
 	}
 	if len(missing) > 0 {
 		return []DoctorCheck{{

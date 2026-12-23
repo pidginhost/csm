@@ -3,15 +3,18 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/health"
+	"github.com/pidginhost/csm/internal/phpshield"
+	"github.com/pidginhost/csm/internal/platform"
 )
 
 // setupShieldCoverageDoctor installs shield as the Shield script and makes
-// two PHP ini directories, the first with the Shield's ini file.
+// two installed PHP versions, the first with the Shield's ini file.
 func setupShieldCoverageDoctor(t *testing.T, shield string, bothLoad bool) (cfg *config.Config, unloaded string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -21,10 +24,14 @@ func setupShieldCoverageDoctor(t *testing.T, shield string, bothLoad bool) (cfg 
 	}
 	loaded := filepath.Join(dir, "ea-php84", "php.d")
 	unloaded = filepath.Join(dir, "alt-php83", "php.d")
-	for _, d := range []string{loaded, unloaded} {
+	for _, d := range []string{loaded, unloaded, filepath.Join(dir, "usr", "bin")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// Both ini directories belong to the installation in dir.
+	if err := os.WriteFile(filepath.Join(dir, "usr", "bin", "php"), nil, 0o755); err != nil {
+		t.Fatal(err)
 	}
 	for _, d := range []string{loaded, unloaded}[:map[bool]int{false: 1, true: 2}[bothLoad]] {
 		if err := os.WriteFile(filepath.Join(d, "zzz_csm_shield.ini"), []byte("auto_prepend_file = "+script+"\n"), 0o644); err != nil {
@@ -99,6 +106,67 @@ func TestPHPShieldCoverageDoctorUnprotected(t *testing.T) {
 	checks = phpShieldCoverageDoctorChecks(cfg, nil)
 	if len(checks) != 1 || checks[0].Status != "warn" || !strings.Contains(checks[0].Message, unloaded) {
 		t.Fatalf("emptied ini: %+v", checks)
+	}
+}
+
+// A removed PHP version leaves its ini directory behind. It serves no request,
+// so doctor reports it only while a PHP-FPM started before the removal runs.
+func TestPHPShieldCoverageDoctorRemovedPHP(t *testing.T) {
+	cfg, _ := setupShieldCoverageDoctor(t, shieldContent, true)
+	leftover := filepath.Join(t.TempDir(), "ea-php74", "root", "etc", "php.d")
+	if err := os.MkdirAll(leftover, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../php.ini", filepath.Join(leftover, "default.ini")); err != nil {
+		t.Fatal(err)
+	}
+	phpShieldIniDirGlobs = append(slices.Clone(phpShieldIniDirGlobs), leftover)
+	checks := phpShieldCoverageDoctorChecks(cfg, &health.Snapshot{})
+	if len(checks) != 1 || checks[0].Status != "ok" {
+		t.Fatalf("removed PHP version: %+v", checks)
+	}
+
+	setupShieldAltFPM(t, leftover)
+	checks = phpShieldCoverageDoctorChecks(cfg, &health.Snapshot{})
+	if len(checks) != 1 || checks[0].Status != "warn" || !strings.Contains(checks[0].Message, leftover) {
+		t.Fatalf("removed PHP version still running: %+v", checks)
+	}
+
+	phpShieldIniDirGlobs = []string{leftover}
+	checks = phpShieldCoverageDoctorChecks(cfg, &health.Snapshot{})
+	if len(checks) != 1 || checks[0].Status != "warn" || !strings.Contains(checks[0].Message, "no supported PHP") {
+		t.Fatalf("only a removed PHP version: %+v", checks)
+	}
+}
+
+// Install keeps writing to the directory of a removed PHP version, and
+// disable has to take that setting out again.
+func TestShieldSettingsInRemovedPHPDirAreCleanedUp(t *testing.T) {
+	shieldRestartMarker(t, platform.WSApache)
+	configPath := shieldRestartConfig(t)
+	_, dir := setupShieldCoverageDoctor(t, shieldContent, true)
+	if err := os.RemoveAll(filepath.Join(filepath.Dir(filepath.Dir(dir)), "usr")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, installed := phpshield.IniCoverage(phpShieldIniDirGlobs, phpShieldPath); installed {
+		t.Fatal("fixture still has PHP installed")
+	}
+	if deployed, _, err := writePHPShieldIniFiles([]string{"/home"}); err != nil || deployed != 2 {
+		t.Fatalf("deployed = %d, %v", deployed, err)
+	}
+	ini := filepath.Join(dir, "zzz_csm_shield.ini")
+	if body, err := os.ReadFile(ini); err != nil || !slices.Equal(phpshield.PinnedDirs(body, phpShieldPath), []string{"/home"}) {
+		t.Fatalf("pins not updated: %q, %v", body, err)
+	}
+	inst := &Installer{ConfigPath: configPath, operations: &installerOperations{
+		getuid:     func() int { return 0 },
+		runCommand: func(string, ...string) error { return nil },
+	}}
+	if err := inst.DisablePHPShield(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(ini); !os.IsNotExist(err) {
+		t.Fatalf("setting left behind: %v", err)
 	}
 }
 

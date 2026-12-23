@@ -134,7 +134,13 @@ func installShieldForResponse(t *testing.T, chains, loaded bool) (iniDir string)
 		t.Fatal(err)
 	}
 	iniDir = filepath.Join(dir, "ea-php84", "php.d")
-	if err := os.MkdirAll(iniDir, 0o755); err != nil {
+	bin := filepath.Join(dir, "usr", "bin")
+	for _, d := range []string{iniDir, bin} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(bin, "php"), nil, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if loaded {
@@ -209,6 +215,16 @@ func TestAutoNeutralizeKeepsPluginWhenShieldCannotChain(t *testing.T) {
 		},
 		"old shield":                     func(t *testing.T) { installShieldForResponse(t, false, true) },
 		"php version without the shield": func(t *testing.T) { installShieldForResponse(t, true, false) },
+		"only a removed php version": func(t *testing.T) {
+			dir := installShieldForResponse(t, true, true)
+			if err := os.RemoveAll(filepath.Join(filepath.Dir(filepath.Dir(dir)), "usr")); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"removed php version still running": func(t *testing.T) {
+			installShieldForResponse(t, true, true)
+			runStaleFPM(t, removedPHPIniDir(t))
+		},
 		"php-fpm started before the shield ini": func(t *testing.T) {
 			runStaleFPM(t, installShieldForResponse(t, true, true))
 		},
@@ -230,6 +246,26 @@ func TestAutoNeutralizeKeepsPluginWhenShieldCannotChain(t *testing.T) {
 				t.Fatal("cleared value left in place")
 			}
 		})
+	}
+}
+
+// removedPHPIniDir adds the ini directory a removed PHP version left behind.
+func removedPHPIniDir(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "ea-php74", "root", "etc", "php.d")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	shieldIniDirGlobs = append(slices.Clone(shieldIniDirGlobs), dir)
+	return dir
+}
+
+func TestAutoNeutralizeIgnoresRemovedPHP(t *testing.T) {
+	cfg, ini, _, f := shieldResponseFixture(t, "")
+	removedPHPIniDir(t)
+	if _, fixed := AutoNeutralizeShieldOverrides(cfg, []alert.Finding{f}); len(fixed) != 1 {
+		body, _ := os.ReadFile(ini)
+		t.Fatalf("plugin left on because of a removed PHP version: %q", body)
 	}
 }
 
