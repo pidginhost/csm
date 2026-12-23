@@ -136,7 +136,10 @@ type Daemon struct {
 	// health is held with it, so the baseline is not reported as a stall. Closed by
 	// releaseAlertDispatch once the baseline has published; nil means the
 	// dispatcher never holds.
-	alertHold        chan struct{}
+	alertHold chan struct{}
+	// logPositions and logReplay are set when the log watchers start.
+	logPositions     *logPositions
+	logReplay        *logReplay
 	alertReleaseOnce sync.Once
 	droppedAlerts    int64 // atomic counter for alert channel backpressure drops
 	// emailFailureMu guards lastEmailFailure, when the last
@@ -369,7 +372,7 @@ func New(cfg *config.Config, store *state.Store, lock *state.LockFile, binaryPat
 		forwardGuardWake: make(chan struct{}, 1),
 
 		mailStats:    mailstats.New(time.Now),
-		mailStatsNow: time.Now,
+		mailStatsNow: logNow,
 		webPeer:      newWebPeerLog(),
 	}
 	d.phpEscalations = make(chan alert.Finding, cap(d.alertCh))
@@ -380,83 +383,7 @@ func New(cfg *config.Config, store *state.Store, lock *state.LockFile, binaryPat
 	if store != nil {
 		d.registerQueueSource("state", store)
 	}
-	d.smtpAuthTracker = newSMTPAuthTracker(
-		cfg.Thresholds.SMTPBruteForceThreshold,
-		cfg.Thresholds.SMTPBruteForceSubnetThresh,
-		cfg.Thresholds.SMTPAccountSprayThreshold,
-		time.Duration(cfg.Thresholds.SMTPBruteForceWindowMin)*time.Minute,
-		time.Duration(cfg.Thresholds.SMTPBruteForceSuppressMin)*time.Minute,
-		cfg.Thresholds.SMTPBruteForceSlowThreshold,
-		time.Duration(cfg.Thresholds.SMTPBruteForceSlowWindowMin)*time.Minute,
-		cfg.Thresholds.SMTPBruteForceMaxTracked,
-		time.Now,
-	)
-	d.fileSMTPAuthTracker = newSMTPAuthTracker(
-		cfg.Thresholds.SMTPBruteForceThreshold,
-		cfg.Thresholds.SMTPBruteForceSubnetThresh,
-		cfg.Thresholds.SMTPAccountSprayThreshold,
-		time.Duration(cfg.Thresholds.SMTPBruteForceWindowMin)*time.Minute,
-		time.Duration(cfg.Thresholds.SMTPBruteForceSuppressMin)*time.Minute,
-		cfg.Thresholds.SMTPBruteForceSlowThreshold,
-		time.Duration(cfg.Thresholds.SMTPBruteForceSlowWindowMin)*time.Minute,
-		cfg.Thresholds.SMTPBruteForceMaxTracked,
-		time.Now,
-	)
-	d.smtpProbeTracker = newSMTPProbeTracker(
-		cfg.Thresholds.SMTPProbeThreshold,
-		time.Duration(cfg.Thresholds.SMTPProbeWindowMin)*time.Minute,
-		time.Duration(cfg.Thresholds.SMTPProbeSuppressMin)*time.Minute,
-		cfg.Thresholds.SMTPProbeMaxTracked,
-		time.Now,
-		smtpProbeBlockExpiryString,
-	)
-	d.mailAuthTracker = newMailAuthTracker(
-		cfg.Thresholds.MailBruteForceThreshold,
-		cfg.Thresholds.MailBruteForceSubnetThresh,
-		cfg.Thresholds.MailAccountSprayThreshold,
-		time.Duration(cfg.Thresholds.MailBruteForceWindowMin)*time.Minute,
-		time.Duration(cfg.Thresholds.MailBruteForceSuppressMin)*time.Minute,
-		cfg.Thresholds.MailBruteForceSlowThreshold,
-		time.Duration(cfg.Thresholds.MailBruteForceSlowWindowMin)*time.Minute,
-		cfg.Thresholds.MailBruteForceMaxTracked,
-		time.Now,
-	)
-	d.fileMailAuthTracker = newMailAuthTracker(
-		cfg.Thresholds.MailBruteForceThreshold,
-		cfg.Thresholds.MailBruteForceSubnetThresh,
-		cfg.Thresholds.MailAccountSprayThreshold,
-		time.Duration(cfg.Thresholds.MailBruteForceWindowMin)*time.Minute,
-		time.Duration(cfg.Thresholds.MailBruteForceSuppressMin)*time.Minute,
-		cfg.Thresholds.MailBruteForceSlowThreshold,
-		time.Duration(cfg.Thresholds.MailBruteForceSlowWindowMin)*time.Minute,
-		cfg.Thresholds.MailBruteForceMaxTracked,
-		time.Now,
-	)
-	// time.Now is lock-free; mailSpray calls it under its own mutex while a
-	// tracker may hold its lock.
-	d.mailSpray = newMailSpray(sprayConfigFromThresholds(cfg), time.Now)
-	d.smtpAuthTracker.SetSpray(d.mailSpray)
-	d.mailAuthTracker.SetSpray(d.mailSpray)
-	d.dovecotSessions = newDovecotSessionVerdicts()
-	d.fileDovecotSessions = newDovecotSessionVerdicts()
-	// Lines read from a mail log file keep a spray memory of their own, in
-	// memory only: they raise alert-only verdicts and never touch trusted
-	// spray state.
-	d.fileMailSpray = newMailSpray(sprayConfigFromThresholds(cfg), time.Now)
-	d.fileSMTPAuthTracker.SetSpray(d.fileMailSpray)
-	d.fileMailAuthTracker.SetSpray(d.fileMailSpray)
-	d.fileSMTPAuthTracker.SetFileLines()
-	d.fileMailAuthTracker.SetFileLines()
-	d.knownCustomers = newKnownCustomers(time.Now)
-	d.ftpFails = checks.NewFTPFailWindow()
-	d.knownCustomers.isInfra = func(ip string) bool { return isInfraIPDaemon(ip, d.currentCfg().InfraIPs) }
-	d.smtpAuthTracker.SetKnownCustomers(d.knownCustomers)
-	d.mailAuthTracker.SetKnownCustomers(d.knownCustomers)
-	// Only the trackers of the services' own logs share login standing:
-	// lines from a log file any local user can write never earn or use it.
-	d.loginStanding = newLoginStanding(time.Now)
-	d.smtpAuthTracker.SetLoginStanding(d.loginStanding)
-	d.mailAuthTracker.SetLoginStanding(d.loginStanding)
+	d.initMailTrackers(cfg)
 	mailboxResponseStanding.Store(d.loginStanding)
 
 	// Mail auth backend (cpdoveauthd) health: an active socket probe drives
@@ -480,6 +407,105 @@ func New(cfg *config.Config, store *state.Store, lock *state.LockFile, binaryPat
 	d.mailAuthTracker.SetBackendDownCheck(d.authBackend.Degraded)
 	d.smtpAuthTracker.SetBackendDownCheck(d.authBackend.Degraded)
 	return d
+}
+
+func (d *Daemon) initMailTrackers(cfg *config.Config) {
+	d.smtpAuthTracker = newSMTPAuthTracker(
+		cfg.Thresholds.SMTPBruteForceThreshold,
+		cfg.Thresholds.SMTPBruteForceSubnetThresh,
+		cfg.Thresholds.SMTPAccountSprayThreshold,
+		time.Duration(cfg.Thresholds.SMTPBruteForceWindowMin)*time.Minute,
+		time.Duration(cfg.Thresholds.SMTPBruteForceSuppressMin)*time.Minute,
+		cfg.Thresholds.SMTPBruteForceSlowThreshold,
+		time.Duration(cfg.Thresholds.SMTPBruteForceSlowWindowMin)*time.Minute,
+		cfg.Thresholds.SMTPBruteForceMaxTracked,
+		logNow,
+	)
+	d.fileSMTPAuthTracker = newSMTPAuthTracker(
+		cfg.Thresholds.SMTPBruteForceThreshold,
+		cfg.Thresholds.SMTPBruteForceSubnetThresh,
+		cfg.Thresholds.SMTPAccountSprayThreshold,
+		time.Duration(cfg.Thresholds.SMTPBruteForceWindowMin)*time.Minute,
+		time.Duration(cfg.Thresholds.SMTPBruteForceSuppressMin)*time.Minute,
+		cfg.Thresholds.SMTPBruteForceSlowThreshold,
+		time.Duration(cfg.Thresholds.SMTPBruteForceSlowWindowMin)*time.Minute,
+		cfg.Thresholds.SMTPBruteForceMaxTracked,
+		logNow,
+	)
+	d.smtpProbeTracker = newSMTPProbeTracker(
+		cfg.Thresholds.SMTPProbeThreshold,
+		time.Duration(cfg.Thresholds.SMTPProbeWindowMin)*time.Minute,
+		time.Duration(cfg.Thresholds.SMTPProbeSuppressMin)*time.Minute,
+		cfg.Thresholds.SMTPProbeMaxTracked,
+		logNow,
+		smtpProbeBlockExpiryString,
+	)
+	d.mailAuthTracker = newMailAuthTracker(
+		cfg.Thresholds.MailBruteForceThreshold,
+		cfg.Thresholds.MailBruteForceSubnetThresh,
+		cfg.Thresholds.MailAccountSprayThreshold,
+		time.Duration(cfg.Thresholds.MailBruteForceWindowMin)*time.Minute,
+		time.Duration(cfg.Thresholds.MailBruteForceSuppressMin)*time.Minute,
+		cfg.Thresholds.MailBruteForceSlowThreshold,
+		time.Duration(cfg.Thresholds.MailBruteForceSlowWindowMin)*time.Minute,
+		cfg.Thresholds.MailBruteForceMaxTracked,
+		logNow,
+	)
+	d.fileMailAuthTracker = newMailAuthTracker(
+		cfg.Thresholds.MailBruteForceThreshold,
+		cfg.Thresholds.MailBruteForceSubnetThresh,
+		cfg.Thresholds.MailAccountSprayThreshold,
+		time.Duration(cfg.Thresholds.MailBruteForceWindowMin)*time.Minute,
+		time.Duration(cfg.Thresholds.MailBruteForceSuppressMin)*time.Minute,
+		cfg.Thresholds.MailBruteForceSlowThreshold,
+		time.Duration(cfg.Thresholds.MailBruteForceSlowWindowMin)*time.Minute,
+		cfg.Thresholds.MailBruteForceMaxTracked,
+		logNow,
+	)
+	// logNow is lock-free; mailSpray calls it under its own mutex while a
+	// tracker may hold its lock.
+	d.mailSpray = newMailSpray(sprayConfigFromThresholds(cfg), logNow)
+	d.smtpAuthTracker.SetSpray(d.mailSpray)
+	d.mailAuthTracker.SetSpray(d.mailSpray)
+	d.dovecotSessions = newDovecotSessionVerdicts()
+	d.fileDovecotSessions = newDovecotSessionVerdicts()
+	// Lines read from a mail log file keep a spray memory of their own, in
+	// memory only: they raise alert-only verdicts and never touch trusted
+	// spray state.
+	d.fileMailSpray = newMailSpray(sprayConfigFromThresholds(cfg), logNow)
+	d.fileSMTPAuthTracker.SetSpray(d.fileMailSpray)
+	d.fileMailAuthTracker.SetSpray(d.fileMailSpray)
+	d.fileSMTPAuthTracker.SetFileLines()
+	d.fileMailAuthTracker.SetFileLines()
+	d.knownCustomers = newKnownCustomers(time.Now)
+	d.ftpFails = checks.NewFTPFailWindow()
+	d.knownCustomers.isInfra = func(ip string) bool { return isInfraIPDaemon(ip, d.currentCfg().InfraIPs) }
+	d.smtpAuthTracker.SetKnownCustomers(d.knownCustomers)
+	d.mailAuthTracker.SetKnownCustomers(d.knownCustomers)
+	// Only the trackers of the services' own logs share login standing:
+	// lines from a log file any local user can write never earn or use it.
+	d.loginStanding = newLoginStanding(time.Now)
+	d.smtpAuthTracker.SetLoginStanding(d.loginStanding)
+	d.mailAuthTracker.SetLoginStanding(d.loginStanding)
+}
+
+// Historical login windows can still report a burst. They must never
+// contribute to a later block, trusted login or suspended mailbox. Only
+// the serial replay calls this method before live readers are released.
+func (d *Daemon) mailTrackersAt(at time.Time) *Daemon {
+	if d.logReplay == nil || !replayTooOldToAct(at) {
+		return d
+	}
+	r := d.logReplay
+	if r.history == nil {
+		h := &Daemon{cfg: d.cfg, smtpAuthFromExim: d.smtpAuthFromExim, mailboxes: d.mailboxes}
+		h.initMailTrackers(d.currentCfg())
+		if d.stalwart != nil {
+			h.stalwart = newStalwartState(d.stalwart.ports, at)
+		}
+		r.history = h
+	}
+	return r.history
 }
 
 // reconcileBruteThresholds pushes the live config's SMTP/mail brute-force
@@ -1104,6 +1130,9 @@ func (d *Daemon) Run() error {
 	// Initialize GeoIP databases (after webServer so SetGeoIPDB can attach)
 	d.initGeoIP()
 
+	// The backlog's handlers look addresses up, so it had to wait for GeoIP.
+	d.allowLogReplay()
+
 	// Signal systemd we're up as soon as the real-time watchers and the
 	// control surfaces are attached. The initial baseline scan, the
 	// kernel-state probes, and the BPF tracker wiring below all run
@@ -1493,6 +1522,7 @@ func (d *Daemon) Run() error {
 	// Every producer has stopped: close the ingress generation cleanly.
 	d.stopAdmission()
 	csmlog.Info("workers drained", "elapsed_ms", time.Since(shutdownStart).Milliseconds())
+	d.logPositions.close()
 	// The log watchers have stopped, so this save holds every frozen message
 	// they reported and the next start does not report them again.
 	d.persistEximFrozenDedup()
@@ -1821,6 +1851,11 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 		return !d.store.IsSuppressed(f, suppressions)
 	})
 	findings = alert.Deduplicate(findings)
+	for i := range findings {
+		if expiredLogFinding(findings[i]) {
+			findings[i].AutoIPResponseEvaluated = true
+		}
+	}
 	d.noteFTPCustomers(findings)
 	remediableFindings := filterUnsuppressedFindings(d.store, findings, suppressions)
 	d.revokeCompromisedStanding(remediableFindings)
@@ -1840,7 +1875,9 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	// the alert is suppressed by FilterNew or a suppression rule).
 	if adb := attackdb.Global(); adb != nil {
 		for _, f := range findings {
-			adb.RecordFinding(f)
+			if !expiredLogFinding(f) {
+				adb.RecordFinding(f)
+			}
 		}
 	}
 
@@ -1886,7 +1923,7 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	// the action outcome alongside the original finding. Nil-guard for
 	// non-cPanel / non-linux hosts where wiring is skipped.
 	if d.autoFreezer != nil {
-		if freezeFindings := d.autoFreezer.Apply(remediableFindings); len(freezeFindings) > 0 {
+		if freezeFindings := d.autoFreezer.Apply(currentResponseEvidence(remediableFindings)); len(freezeFindings) > 0 {
 			responseFindings = append(responseFindings, freezeFindings...)
 		}
 	}
@@ -1935,12 +1972,13 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 
 	// Correlation derives notifications, so it reads only unsuppressed
 	// findings; its derived findings still reach incidents and enforcement.
-	uncorrelated := len(newFindings)
-	newFindings = expandWithCorrelation(newFindings, time.Now())
-	responseFindings = append(responseFindings, newFindings[uncorrelated:]...)
+	active := currentResponseEvidence(newFindings)
+	derived := expandWithCorrelation(active, time.Now())[len(active):]
+	newFindings = append(newFindings, derived...)
+	responseFindings = append(responseFindings, derived...)
 
 	co := IncidentCorrelator()
-	for _, f := range alert.Deduplicate(responseFindings) {
+	for _, f := range alert.Deduplicate(currentResponseEvidence(responseFindings)) {
 		_, _, _ = co.OnFinding(f)
 	}
 	// Derived findings may themselves be suppressed. Keep them in the
@@ -1951,7 +1989,7 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	// observers receive the findings, so muting email does not lose evidence.
 	auditSources = append(auditSources, responseFindings...)
 	candidates := d.deliveryCandidates(remediableFindings, newFindings, suppressions)
-	if err := alert.DispatchWithNotificationFilter(cfg, newFindings, auditSources, responseFindings, candidates, operatorAlertableFindings, d.store); err != nil {
+	if err := alert.DispatchWithNotificationFilter(cfg, newFindings, auditSources, currentResponseEvidence(responseFindings), candidates, operatorAlertableFindings, d.store); err != nil {
 		fmt.Fprintf(os.Stderr, "[%s] Alert dispatch error: %v\n", ts(), err)
 	}
 
@@ -1968,6 +2006,9 @@ func (d *Daemon) respondToMailEvidence(cfg *config.Config, findings []alert.Find
 	var out []alert.Finding
 	for _, respond := range responders {
 		for i := range findings {
+			if expiredLogFinding(findings[i]) {
+				continue
+			}
 			responses := respond(cfg, findings[i:i+1])
 			if len(responses) == 0 {
 				continue
@@ -2551,6 +2592,11 @@ func (d *Daemon) startPHPRelay() {
 }
 
 func (d *Daemon) startLogWatchers() {
+	d.logPositions = openLogPositions(d.cfg.StatePath)
+	d.logReplay = newLogReplay()
+	// Every return leaves the live readers waiting for the backlog.
+	defer d.runLogReplay()
+	defer d.logPositions.dropUnused()
 	d.loadMailGoodSource()
 	d.loadMailSpray()
 	d.restoreEximFrozenDedup()
@@ -2566,6 +2612,7 @@ func (d *Daemon) startLogWatchers() {
 	checks.SetSSHLoginsFromJournal(d.syslogFromJournal)
 	checks.SetFTPLoginsFromJournal(d.syslogFromJournal)
 	checks.SetTrustedMailLoginLookup(d.trustedMailLoginSince)
+	d.logPositions.source(rspamdLogPosition)
 	logFiles := d.fixedLogSpecs(hostInfo, d.handleEximLine, watchExim)
 	if d.syslogFromJournal {
 		d.startJournalSource(sshJournal)
@@ -2632,12 +2679,15 @@ func (d *Daemon) startLogWatchers() {
 					if err != nil {
 						continue
 					}
+					w.pos = d.logPositions.source(path)
+					w.savePosition()
 					d.logWatchersMu.Lock()
 					d.logWatchers = append(d.logWatchers, w)
 					d.logWatchersMu.Unlock()
 					d.wg.Add(1)
 					obs.Go("logwatch-modsec", func() {
 						defer d.wg.Done()
+						d.waitLogsLive()
 						w.Run(d.stopCh)
 					})
 					csmlog.Info("watching log (appeared after retry)", "path", path)
@@ -2814,12 +2864,21 @@ func (d *Daemon) startLogWatch(lf logWatchSpec) {
 		}
 		return
 	}
+	if !lf.liveOnly {
+		d.resumeWatcher(w, lf.path, filepath.Base(lf.path))
+		if w.backlog != nil {
+			d.addBacklog(lf.path, w.replayBacklog)
+		}
+	}
 	d.logWatchersMu.Lock()
 	d.logWatchers = append(d.logWatchers, w)
 	d.logWatchersMu.Unlock()
 	d.wg.Add(1)
 	obs.Go("logwatch", func() {
 		defer d.wg.Done()
+		if !lf.liveOnly {
+			d.waitLogsLive()
+		}
 		w.Run(d.stopCh)
 	})
 	csmlog.Info("watching log", "path", lf.path)
@@ -2902,6 +2961,12 @@ func (d *Daemon) handleMailLogSourceRestored() {
 // subnet spray can name the line that last counted each address.
 func (d *Daemon) handleEximLine(line string, obs alert.Observation, cfg *config.Config) []alert.Finding {
 	findings := parseEximLogLine(line, cfg)
+	at := lineReadAt(obs)
+	d.recordMailStatsExim(line, at)
+	if logReplaying() && obs.ObservedAt.IsZero() {
+		return findings
+	}
+	trackers := d.mailTrackersAt(at)
 
 	// Connect-rate signal fires before any AUTH attempt.
 	if probeIP := parseEximSMTPConnectIP(line); probeIP != "" {
@@ -2911,8 +2976,8 @@ func (d *Daemon) handleEximLine(line string, obs alert.Observation, cfg *config.
 			}
 		}
 		if !isInfraIPDaemon(probeIP, cfg.InfraIPs) && !skipSourceAddress(probeIP) {
-			if d.smtpProbeTracker != nil {
-				findings = append(findings, d.smtpProbeTracker.Record(probeIP)...)
+			if trackers.smtpProbeTracker != nil {
+				findings = append(findings, trackers.smtpProbeTracker.Record(probeIP)...)
 			}
 		}
 	}
@@ -2930,15 +2995,15 @@ func (d *Daemon) handleEximLine(line string, obs alert.Observation, cfg *config.
 			}
 		}
 
-		if ip != "" && !isInfraIPDaemon(ip, cfg.InfraIPs) && !skipSourceAddress(ip) && d.smtpAuthTracker != nil {
+		if ip != "" && !isInfraIPDaemon(ip, cfg.InfraIPs) && !skipSourceAddress(ip) && trackers.smtpAuthTracker != nil {
 			// Exim answers 435 when the Dovecot auth socket cannot answer.
 			// Only a permanent (5xx) reply says the credentials were checked;
 			// any other reply still counts per IP but is not spray evidence.
 			if strings.HasPrefix(failure.Code, "5") {
 				mb := d.sprayMailboxFor(account, mailboxExistenceUnknown)
-				findings = append(findings, d.smtpAuthTracker.RecordResolvedFailure(ip, account, mb, obs)...)
+				findings = append(findings, trackers.smtpAuthTracker.RecordResolvedFailure(ip, account, mb, obs)...)
 			} else {
-				findings = append(findings, d.smtpAuthTracker.RecordTemporaryFailure(ip, account, obs)...)
+				findings = append(findings, trackers.smtpAuthTracker.RecordTemporaryFailure(ip, account, obs)...)
 			}
 		}
 	}
@@ -2946,13 +3011,11 @@ func (d *Daemon) handleEximLine(line string, obs alert.Observation, cfg *config.
 	// An authenticated delivery is a successful login on its mailbox: it
 	// earns trust for that mailbox only, or is reported as a possible
 	// compromise when it follows failures on other mailboxes.
-	findings = append(findings, recordEximSMTPAuthSuccess(line, cfg, d.smtpAuthTracker)...)
+	findings = append(findings, recordEximSMTPAuthSuccess(line, cfg, trackers.smtpAuthTracker)...)
 
 	// CSM's scan hook logs one marker per scan; a failed scan raises
 	// antispam_scan_error while antispam is enabled.
-	at := lineReadAt(obs)
-	d.recordMailStatsExim(line, at)
-	if s, ok := antispam.ParseScan(line); ok {
+	if s, ok := antispam.ParseScan(line); ok && !replayTooOldToAct(at) {
 		// Exim logs the marker with the SMTP client's own address, so it is
 		// evidence about that sender.
 		d.recordSpamEvidence(s, at, cfg)
@@ -2966,7 +3029,7 @@ func (d *Daemon) handleEximLine(line string, obs alert.Observation, cfg *config.
 // time.
 func lineReadAt(obs alert.Observation) time.Time {
 	if obs.ObservedAt.IsZero() {
-		return time.Now()
+		return logNow()
 	}
 	return obs.ObservedAt
 }
@@ -2980,15 +3043,22 @@ func lineReadAt(obs alert.Observation) time.Time {
 // verdict for a login session only tells that session's login summary whether
 // its mailbox exists.
 func (d *Daemon) handleMailLine(line string, obs alert.Observation, cfg *config.Config) []alert.Finding {
-	tracker, smtp, sessions := d.mailAuthTracker, d.smtpAuthTracker, d.dovecotSessions
-	if !trustedMailLogin(obs) {
-		tracker, smtp, sessions = d.fileMailAuthTracker, d.fileSMTPAuthTracker, d.fileDovecotSessions
+	if logReplaying() && obs.ObservedAt.IsZero() {
+		return nil
 	}
 	d.recordMailStatsMail(line, obs.ObservedAt)
-	findings := parseDovecotLogLine(line, cfg, trustedMailLogin(obs))
+	trackers := d.mailTrackersAt(obs.ObservedAt)
+	tracker, smtp, sessions := trackers.mailAuthTracker, trackers.smtpAuthTracker, trackers.dovecotSessions
+	if !trustedMailLogin(obs) {
+		tracker, smtp, sessions = trackers.fileMailAuthTracker, trackers.fileSMTPAuthTracker, trackers.fileDovecotSessions
+	}
+	var findings []alert.Finding
+	if trackers == d {
+		findings = parseDovecotLogLine(line, cfg, trustedMailLogin(obs))
+	}
 	// Mail postfix could not pass to rspamd has no scan record; the
 	// failure counts as a failed scan.
-	if src := d.antispamScanSource.Load(); src != nil && postfixMilterFailure(line, src.Milters) {
+	if src := d.antispamScanSource.Load(); trackers == d && src != nil && postfixMilterFailure(line, src.Milters) {
 		return append(findings, d.recordAntispamScan(antispam.Scan{}, lineReadAt(obs))...)
 	}
 	if paired, handled := d.handleSMTPAuthPairing(smtp, line, obs, cfg); handled {
@@ -3182,13 +3252,18 @@ func (d *Daemon) dispatchLogLine(producer admission.ProducerID, line maillog.Lin
 		obs = alert.Observation{Producer: string(producer), Stream: line.Position.Stream, Cursor: line.Position.Cursor, ObservedAt: line.Position.ObservedAt}
 	}
 	findings := handler(line.Message, obs, d.currentCfg())
+	at := lineReadAt(obs)
 	for i, f := range findings {
 		f.Observation = obs
+		if logReplaying() {
+			f.Timestamp = at
+		}
 		if producer == checks.ProducerMailLog {
 			// File mail alerts must not consume a trusted finding's identity in
 			// batch deduplication or the persisted notification history.
 			f.DedupKey = "writable-log:" + f.Key()
 		}
+		setReplayIdentity(&f, producer, at)
 		if !alert.Enqueue(d.alertCh, f, d.stopCh) {
 			alert.RecordQueueLoss(d.alertCh, uint64(len(findings[i+1:])))
 			return false
@@ -3213,7 +3288,9 @@ func (d *Daemon) fixedLogSpecs(hostInfo platform.Info, exim ObservedLineHandler,
 	// the journal instead (startJournalSource).
 	var specs []logWatchSpec
 	if !d.syslogFromJournal {
-		auth := logWatchSpec{path: "/var/log/secure", handler: parseSecureLogLine, producer: checks.ProducerSSHLog}
+		// The scheduled scan follows this log from a position of its own and
+		// reports the same logins.
+		auth := logWatchSpec{path: "/var/log/secure", handler: parseSecureLogLine, producer: checks.ProducerSSHLog, liveOnly: true}
 		if hostInfo.IsDebianFamily() {
 			auth.path = "/var/log/auth.log"
 		}

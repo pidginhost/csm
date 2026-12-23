@@ -714,3 +714,18 @@ func FuzzParseStandingKey(f *testing.F) {
 		}
 	})
 }
+
+func FuzzBacklogSyslogTime(f *testing.F) {
+	for _, line := range []string{"Dec 31 23:59:59 mail", "Feb 29 00:00:00 mail", "2026-01-01T00:00:01Z mail", "2026-01-01T00:00:00+00:60 mail"} {
+		f.Add(line)
+	}
+	f.Fuzz(func(t *testing.T, line string) {
+		now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		if at, ok := backlogTime(checks.ProducerMailLog, line, now); ok && (at.IsZero() || at.After(now)) {
+			t.Fatalf("invalid replay time %v", at)
+		}
+		if at, ok := backlogTime(checks.ProducerMailLog, "Dec 31 23:59:59 "+line, now); !ok || !at.Equal(now.Add(-time.Second)) {
+			t.Fatalf("message changed server timestamp to %v", at)
+		}
+	})
+}

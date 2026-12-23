@@ -143,6 +143,12 @@ curl -o goroutine.txt 'http://127.0.0.1:<port>/debug/pprof/goroutine?debug=2'
   - Space savings depend on record sizes and arrival order.
   - Archive imports keep the snapshot's page layout. Compaction repacks an existing file.
 
+### Log watchers
+
+- `csm_log_backlog_skipped_bytes_total` (counter): bytes of watched log files written while CSM was down that it did not read at start.
+  - Counts what exceeds 8 MiB for one log, and rotated files that are compressed or cannot be read. Absent until something is skipped.
+  - Journal entries past the limit are reported in the daemon log, not here.
+
 ### Fanotify realtime monitor
 
 - `csm_fanotify_queue_depth` (gauge): current number of queued events waiting for the analyzer pool.

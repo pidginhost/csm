@@ -28,6 +28,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - PHP Shield no longer loads a different plugin when a site uses an expression for its filename.
 - PHP Shield no longer loads a plugin that a later site setting overrides.
 - Dropped mail and YARA worker alerts no longer delay the next alert about the same problem.
+- After a restart, CSM now reads the log lines written while it was down and reports what they show with the original time.
+- Old log entries no longer trigger automatic responses after a restart.
 
 ### Changed
 

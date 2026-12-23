@@ -188,7 +188,10 @@ func webLoginFindings(source, raw, method, path string, cfg *config.Config, cent
 		return nil
 	}
 
-	now := time.Now()
+	now := logNow()
+	if replayTooOldToAct(now) {
+		source = "historical " + source
+	}
 	tracker := loadAccessLogTracker(source+ip, now)
 	defer tracker.mu.Unlock()
 

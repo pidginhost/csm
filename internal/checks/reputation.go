@@ -870,7 +870,7 @@ func collectRecentSightings(cfg *config.Config, now time.Time) (ips map[string]s
 				continue
 			}
 			if ip := firstField(rec.text); ip != "" {
-				at, _ := cpanelAccessLogTime(rec.text)
+				at, _ := CPanelAccessLogTime(rec.text)
 				// A trusted proxy in front of cpsrvd is not the visitor.
 				r := scanned(rec, at)
 				if IsTrustedProxy(ip, cfg) {

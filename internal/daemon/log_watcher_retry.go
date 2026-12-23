@@ -27,12 +27,19 @@ func (d *Daemon) retryLogWatcherCandidates(paths []string, spec logWatchSpec) {
 				if err != nil {
 					continue
 				}
+				if !spec.liveOnly {
+					w.pos = d.logPositions.source(path)
+					w.savePosition()
+				}
 				d.logWatchersMu.Lock()
 				d.logWatchers = append(d.logWatchers, w)
 				d.logWatchersMu.Unlock()
 				d.wg.Add(1)
 				obs.Go("logwatch-late", func() {
 					defer d.wg.Done()
+					if !spec.liveOnly {
+						d.waitLogsLive()
+					}
 					w.Run(d.stopCh)
 				})
 				csmlog.Info("watching log (appeared after retry)", "path", path)

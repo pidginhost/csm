@@ -23,6 +23,9 @@ var daemonStateTransientPaths = []string{
 	"firewall/rollback.nft.state.json",
 	"firewall/rollback.nft.config.json",
 	"firewall/rollback.sh",
+	// Where this host's logs were read to: nothing on another host, and old
+	// lines again after a later restore on this one.
+	"log-positions",
 }
 
 var errBackupDaemonLive = errors.New("daemon is running; stop it first (systemctl stop csm)")

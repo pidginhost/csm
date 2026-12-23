@@ -348,7 +348,7 @@ func parseModSecLogLineDeduped(line string, cfg *config.Config) []alert.Finding 
 	}
 	f := raw[0]
 
-	now := time.Now()
+	now := logNow()
 	var results []alert.Finding
 
 	// --- Step 1: block escalation (before dedup) ---
@@ -388,7 +388,11 @@ func parseModSecLogLineDeduped(line string, cfg *config.Config) []alert.Finding 
 		hits, win := modsecEscalationParams(cfg)
 		lowConfHits := modsecLowConfEscalationHits(cfg)
 		rearmAfter := modsecEscalationRearmInterval(cfg)
-		outcome := recordModSecEventWithRearm(ip, now, ruleNum, conf, isBlock, hits, lowConfHits, win, rearmAfter)
+		key := ip
+		if replayTooOldToAct(now) {
+			key = "historical " + ip
+		}
+		outcome := recordModSecEventWithRearm(key, now, ruleNum, conf, isBlock, hits, lowConfHits, win, rearmAfter)
 		switch {
 		case outcome.escalate:
 			check := "modsec_block_escalation"

@@ -86,6 +86,10 @@ func (w *LogWatcher) holdModSecTwin(line string, start int64, now time.Time, cfg
 func (w *LogWatcher) releaseModSecNotice() {
 	p := w.modsecPending[0]
 	w.modsecPending = slices.Delete(w.modsecPending, 0, 1)
+	if w.backlog != nil {
+		// The following record can release a notice hours older than itself.
+		defer replayClock.Store(replayClock.Swap(&p.received))
+	}
 	w.emitLineFindings(w.handler(p.line, w.currentCfg()), p.line, p.obs, p.received)
 }
 

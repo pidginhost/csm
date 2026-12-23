@@ -39,7 +39,7 @@ func (ps *purgeState) recordLogin(ip, account string) {
 func (ps *purgeState) recordPurge(account string) {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
-	ps.purges[account] = time.Now()
+	ps.purges[account] = logNow()
 }
 
 // isPostPurge401 returns true if the IP's 401 is likely a stale session
@@ -55,12 +55,12 @@ func (ps *purgeState) isPostPurge401(ip string) bool {
 	if !ok {
 		return false
 	}
-	return time.Since(purgeTime) < purgeSuppressionWindow
+	return logNow().Sub(purgeTime) < purgeSuppressionWindow
 }
 
 // cleanupLocked removes stale entries. Caller must hold ps.mu.
 func (ps *purgeState) cleanupLocked() {
-	cutoff := time.Now().Add(-2 * purgeSuppressionWindow)
+	cutoff := logNow().Add(-2 * purgeSuppressionWindow)
 	for k, t := range ps.purges {
 		if t.Before(cutoff) {
 			delete(ps.purges, k)

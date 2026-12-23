@@ -24,7 +24,22 @@ type Line struct {
 	Message string // log line (for file: full line; for journal: see JournalLine)
 	// Position is where the line was read; empty Stream when unknown.
 	Position Position
-	ticket   queuehealth.Ticket
+	// Resume is where reading continues after this line; zero when unknown.
+	Resume Resume
+	ticket queuehealth.Ticket
+}
+
+// JournalHead marks a journal that had no matching entry at attachment.
+// It is local state, never passed to systemd as a cursor.
+const JournalHead = "head"
+
+// Resume names the place after a line: an offset in the file with that inode,
+// or the line's own journald cursor.
+type Resume struct {
+	Dev, Ino uint64
+	Head     string
+	Offset   int64
+	Cursor   string
 }
 
 // Reader streams mail-log lines until the context is cancelled. Implementations

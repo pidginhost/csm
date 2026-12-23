@@ -25,6 +25,7 @@ type mailFileInput struct {
 	reader       *bufio.Reader
 	dev, ino     uint64
 	offset, size int64
+	boundary     fileBoundary
 	// unframed: offset is inside a line that began before this open.
 	unframed bool
 }
@@ -127,6 +128,13 @@ func (s *fileSourceQueue) settledAt(g *fileSourceGeneration) int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return g.settled
+}
+
+// readAt is the offset after the line just read.
+func (s *fileSourceQueue) readAt(g *fileSourceGeneration) int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return g.read
 }
 
 func (s *fileSourceQueue) complete(g *fileSourceGeneration) {

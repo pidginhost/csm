@@ -22,8 +22,10 @@ import (
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/eximlog"
 	"github.com/pidginhost/csm/internal/firewall"
+	"github.com/pidginhost/csm/internal/maillog"
 	"github.com/pidginhost/csm/internal/modsec"
 	"github.com/pidginhost/csm/internal/obs"
+	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/store"
 )
 
@@ -62,6 +64,9 @@ type logWatchSpec struct {
 	beforeRead func()
 	// onWatch, when set, receives each watcher created for the spec.
 	onWatch func(*LogWatcher)
+	// liveOnly logs start at their end every time: what they missed is read
+	// elsewhere or proves nothing later.
+	liveOnly bool
 }
 
 // LogWatcher tails a log file using inotify and processes new lines.
@@ -99,6 +104,13 @@ type LogWatcher struct {
 	truncateAt int64
 	onReset    func()
 	beforeRead func()
+	// pos saves how far the log was read; nil saves nothing.
+	pos *logPositionFile
+	// backlog is what is left to read from before this start; nil once live.
+	backlog *logBacklog
+	// deliver, when set, replaces the handlers during the backlog: a mail
+	// reader takes over the log afterwards.
+	deliver func(maillog.Line) bool
 }
 
 type logFileID struct {
@@ -190,12 +202,51 @@ func newLogWatcher(path string, cfg *config.Config, handler LogLineHandler, aler
 	return w, nil
 }
 
-func (w *LogWatcher) openFile() (*os.File, error) {
+func (w *LogWatcher) openFile() (*os.File, error) { return w.openPath(w.path) }
+
+func (w *LogWatcher) openPath(path string) (*os.File, error) {
 	if w.open != nil {
-		return w.open(w.path)
+		return w.open(path)
 	}
 	// #nosec G304 -- path is operator-configured log path from csm.yaml.
-	return os.Open(w.path)
+	return os.Open(path)
+}
+
+// savePosition records where the next read starts, unless it is recorded.
+func (w *LogWatcher) savePosition() {
+	if w.pos == nil || w.pos.atFile(w.fileID, w.offset, w.marker) {
+		return
+	}
+	at := time.Now()
+	if w.backlog != nil {
+		at = w.backlog.last
+		if w.offset == 0 && len(w.backlog.parts) == 0 {
+			at = w.backlog.started
+		}
+	}
+	w.pos.saveOffset(w.fileID, w.offset, string(w.marker), maillog.FileHead(w.file, w.offset), at)
+}
+
+// replayBacklog reads the lines written before this start. next waits for
+// each line's turn; false leaves the rest for the next start.
+func (w *LogWatcher) replayBacklog(next func(time.Time) bool) {
+	b := w.backlog
+	b.next = next
+	_ = w.file.Close()
+	for len(b.parts) > 0 {
+		part := b.parts[0]
+		b.parts = b.parts[1:]
+		w.file, w.fileID, w.offset = part.f, part.id, part.offset
+		w.refreshOffsetMarker()
+		w.unframed = len(w.marker) > 0 && w.marker[len(w.marker)-1] != '\n'
+		if !w.readLines(io.LimitReader(w.file, part.size-part.offset)) || len(b.parts) == 0 {
+			break
+		}
+		_ = part.f.Close()
+	}
+	w.flushModSecNotices(time.Time{})
+	b.closeFiles()
+	w.backlog = nil
 }
 
 // newObservedLogWatcher watches a log as the evidence producer spec names.
@@ -393,6 +444,9 @@ func (w *LogWatcher) closeFile() {
 		if w.file != nil {
 			_ = w.file.Close()
 		}
+		if w.backlog != nil {
+			w.backlog.closeFiles()
+		}
 		if w.done != nil {
 			close(w.done)
 		}
@@ -408,13 +462,13 @@ func (w *LogWatcher) readNewLines() {
 	}
 	// A loss-sensitive log cannot keep using an old inode until the periodic
 	// reopen: its replacement may already contain a forged-client record.
-	if w.onReset != nil && w.file != nil {
+	if (w.onReset != nil || w.pos != nil) && w.file != nil {
 		info, err := os.Stat(w.path)
-		if err != nil {
+		if err != nil && w.onReset != nil {
 			w.reset()
 			return
 		}
-		if !w.fileID.same(fileID(info)) {
+		if err == nil && !w.fileID.same(fileID(info)) {
 			w.reset()
 			w.reopen()
 		}
@@ -450,14 +504,8 @@ func (w *LogWatcher) readNewLines() {
 
 	// A watcher attaches at EOF, which may already be past the cap.
 	if info.Size() == w.offset {
+		w.savePosition()
 		w.truncateIfFull()
-		return
-	}
-
-	// Seek to where we left off
-	_, err = w.file.Seek(w.offset, io.SeekStart)
-	if err != nil {
-		w.reset()
 		return
 	}
 
@@ -466,12 +514,29 @@ func (w *LogWatcher) readNewLines() {
 		// Finishing pending notices on shutdown must not chase new writes.
 		source = io.LimitReader(w.file, info.Size()-w.offset)
 	}
+	w.readLines(source)
+	w.truncateIfFull()
+}
+
+// readLines handles every complete line of source, which reads the open file
+// from the current offset. It reports false when the replay was stopped.
+func (w *LogWatcher) readLines(source io.Reader) bool {
+	if _, err := w.file.Seek(w.offset, io.SeekStart); err != nil {
+		w.reset()
+		return true
+	}
+	stopped := false
 	reader := bufio.NewReaderSize(source, 64*1024)
 	committedOffset := w.offset
 	markerUnknown := false
+	var head string
+	lineLimit := logWatcherMaxLineBytes
+	if w.deliver != nil {
+		lineLimit = maillog.MaxFileLineBytes
+	}
 	for {
 		lineStart := committedOffset
-		rawLine, truncated, readErr := readBoundedWatcherLine(reader, logWatcherMaxLineBytes)
+		rawLine, truncated, readErr := readBoundedWatcherLine(reader, lineLimit)
 		if len(rawLine) > 0 && readErr != nil {
 			w.reset()
 			break
@@ -480,12 +545,15 @@ func (w *LogWatcher) readNewLines() {
 		if readErr == nil {
 			// This line ends here, so the next one starts a record.
 			w.unframed = false
-			if current, seekErr := w.file.Seek(0, io.SeekCurrent); seekErr == nil {
+			if !truncated {
+				committedOffset += int64(len(rawLine))
+			} else if current, seekErr := w.file.Seek(0, io.SeekCurrent); seekErr == nil {
 				committedOffset = current - int64(reader.Buffered())
 			}
-			if w.onReset != nil {
+			if w.onReset != nil || w.pos != nil {
 				if truncated {
 					markerUnknown = true
+					w.marker = nil
 				} else {
 					// Save bytes actually read, not bytes a concurrent truncate
 					// and append may put at the same position afterwards.
@@ -495,7 +563,7 @@ func (w *LogWatcher) readNewLines() {
 		}
 		if truncated {
 			w.reset()
-			fmt.Fprintf(os.Stderr, "[%s] Warning: skipped oversized log line from %s at %d bytes\n", ts(), w.path, logWatcherMaxLineBytes)
+			fmt.Fprintf(os.Stderr, "[%s] Warning: skipped oversized log line from %s at %d bytes\n", ts(), w.path, lineLimit)
 		}
 		if len(rawLine) > 0 && !truncated {
 			if !framed && w.onReset != nil {
@@ -511,18 +579,48 @@ func (w *LogWatcher) readNewLines() {
 				continue
 			}
 
-			now := time.Now()
+			now, readTo, dated := time.Now(), time.Time{}, true
+			if b := w.backlog; b != nil {
+				// A line cut off by the cap can start inside client text.
+				if !framed {
+					continue
+				}
+				var handled bool
+				now, dated, handled = b.date(w.producer, line)
+				if handled {
+					continue
+				}
+				if !b.next(now) {
+					committedOffset, stopped = lineStart, true
+					break
+				}
+				readTo = b.last
+				w.flushModSecNotices(now.Add(-logWatcherPollInterval))
+			}
+			if w.pos != nil {
+				if head == "" || lineStart < logWatcherOffsetMarkerBytes {
+					head = maillog.FileHead(w.file, committedOffset)
+				}
+				w.pos.saveOffset(w.fileID, committedOffset, string(w.marker), head, later(readTo, now))
+			}
+			if w.backlog != nil && w.deliver != nil {
+				if !w.deliver(w.mailLine(rawLine, lineStart, dated, now)) {
+					stopped = true
+					break
+				}
+				continue
+			}
 			cfg := w.currentCfg()
-			if framed && w.producer == checks.ProducerModSecLog && w.holdModSecTwin(line, lineStart, now, cfg) {
+			if framed && dated && w.producer == checks.ProducerModSecLog && w.holdModSecTwin(line, lineStart, now, cfg) {
 				continue
 			}
 			var findings []alert.Finding
 			var obs alert.Observation
 			if w.observed != nil {
-				obs = w.lineObservation(framed, lineStart, line, now)
+				obs = w.lineObservation(framed && dated, lineStart, line, now)
 				findings = w.observed(line, obs, cfg)
 			} else if findings = w.handler(line, cfg); len(findings) > 0 {
-				obs = w.lineObservation(framed, lineStart, line, now)
+				obs = w.lineObservation(framed && dated, lineStart, line, now)
 			}
 			w.emitLineFindings(findings, line, obs, now)
 		}
@@ -536,7 +634,7 @@ func (w *LogWatcher) readNewLines() {
 
 	w.offset = committedOffset
 	switch {
-	case w.onReset == nil:
+	case stopped || (w.onReset == nil && w.pos == nil):
 		w.refreshOffsetMarker()
 	case markerUnknown:
 		// An oversized record has no complete saved bytes. Everything up to
@@ -546,15 +644,29 @@ func (w *LogWatcher) readNewLines() {
 	case !w.offsetMarkerMatches(w.file):
 		w.reset()
 	}
-	w.truncateIfFull()
+	w.savePosition()
+	return !stopped
+}
+
+// mailLine is a backlog line as the mail reader would deliver it.
+func (w *LogWatcher) mailLine(raw string, start int64, dated bool, at time.Time) maillog.Line {
+	line := maillog.Line{Source: "file", Message: raw}
+	if dated {
+		line.Position = maillog.FilePosition(w.fileID.dev, w.fileID.ino, start, raw)
+		line.Position.ObservedAt = at
+	}
+	return line
 }
 
 func (w *LogWatcher) emitLineFindings(findings []alert.Finding, line string, obs alert.Observation, now time.Time) {
 	for _, f := range findings {
-		if f.Timestamp.IsZero() {
+		if w.backlog != nil || f.Timestamp.IsZero() {
 			f.Timestamp = now
 		}
 		f.Observation = obs
+		if w.backlog != nil {
+			setReplayIdentity(&f, w.producer, now)
+		}
 		if !w.enqueueLineFinding(f, line) {
 			// Queue health counts every loss. Keep stderr bounded when a
 			// persistent fault qualifies on every line during backpressure.
@@ -592,10 +704,16 @@ func (w *LogWatcher) enqueueLineFinding(f alert.Finding, line string) bool {
 			return true
 		}
 	}
-	queued := alert.TryEnqueue(w.alertCh, f)
+	var queued bool
+	if w.backlog != nil {
+		// Nothing else waits on a replay, so it can wait for room.
+		queued = alert.Enqueue(w.alertCh, f, w.backlog.stop)
+	} else {
+		queued = alert.TryEnqueue(w.alertCh, f)
+	}
 	if queued {
 		if key != "" && db != nil {
-			_ = db.SetMetaString(key, time.Now().Format(time.RFC3339Nano))
+			_ = db.SetMetaString(key, logNow().Format(time.RFC3339Nano))
 		}
 		if f.Domain != "" && (f.Check == "email_spam_outbreak" || f.Check == "email_compromised_account" && key != "") {
 			RecordCompromisedDomain(f.Domain)
@@ -656,7 +774,7 @@ func trimWatcherLineEnding(line string) string {
 }
 
 func (w *LogWatcher) reopen() {
-	if w.file != nil {
+	if w.file != nil && w.pos == nil {
 		_ = w.file.Close()
 		// Drop the closed handle so a failed open below doesn't leave a dead
 		// fd behind for the next readNewLines to Stat in a loop.
@@ -676,8 +794,18 @@ func (w *LogWatcher) reopen() {
 		return
 	}
 
-	w.file = f
 	id := fileID(info)
+	if w.file != nil {
+		// Pin the old descriptor until a replacement is open. Bytes
+		// appended between the last poll and rename still belong to it.
+		if !w.fileID.same(id) && w.offsetMarkerMatches(w.file) {
+			if old, statErr := w.file.Stat(); statErr == nil && old.Size() > w.offset {
+				w.readLines(io.LimitReader(w.file, old.Size()-w.offset))
+			}
+		}
+		_ = w.file.Close()
+	}
+	w.file = f
 	prevOffset, prevID := w.offset, w.fileID
 	switch {
 	case w.fileID.known && id.known && !w.fileID.same(id):
@@ -740,7 +868,7 @@ func parseSessionLogLine(line string, cfg *config.Config) []alert.Finding {
 	if r.Service == "cpaneld" && r.Event == "NEW" {
 		addr, isAddr := r.ClientAddr()
 		// Track IP→account for purge correlation (before any filtering)
-		if isAddr {
+		if isAddr && !replayTooOldToAct(logNow()) {
 			purgeTracker.recordLogin(addr.String(), r.Account)
 		}
 
@@ -778,7 +906,9 @@ func parseSessionLogLine(line string, cfg *config.Config) []alert.Finding {
 
 	// Password purge
 	if r.Event == "PURGE" && r.Reason() == "password_change" {
-		purgeTracker.recordPurge(r.Account)
+		if !replayTooOldToAct(logNow()) {
+			purgeTracker.recordPurge(r.Account)
+		}
 		findings = append(findings, alert.Finding{
 			Severity: alert.High,
 			Check:    "cpanel_password_purge_realtime",
@@ -809,7 +939,7 @@ func parseEximLogLine(line string, cfg *config.Config) []alert.Finding {
 	// freeze event ("Frozen (delivery error message)"); the lowercase form is
 	// exim re-logging "Message is frozen" on every queue run. Dedup by queue
 	// ID so one stuck message alerts once, and unfreeze events never do.
-	if eximFrozenShouldAlert(line, time.Now()) {
+	if eximFrozenShouldAlert(line, logNow()) {
 		findings = append(findings, alert.Finding{
 			Severity: alert.Warning,
 			Check:    "exim_frozen_realtime",
@@ -878,7 +1008,7 @@ func parseEximLogLine(line string, cfg *config.Config) []alert.Finding {
 			return findings
 		}
 		if domainHasOutboundBlast(domain, cfg) {
-			held := maybeHoldOutgoingMail(cfg, domain)
+			held := !replayTooOldToAct(logNow()) && maybeHoldOutgoingMail(cfg, domain)
 			if held {
 				recordRecentOutgoingMailHold(domain)
 			}
@@ -997,7 +1127,7 @@ func parseEximLogLine(line string, cfg *config.Config) []alert.Finding {
 					Check:     "email_dkim_failure",
 					Message:   fmt.Sprintf("DKIM signing failed for %s - check key file and DNS TXT record", dkimDomain),
 					Details:   truncateDaemon(line, 300),
-					Timestamp: time.Now(),
+					Timestamp: logNow(),
 					Domain:    dkimDomain,
 				})
 			}
@@ -1015,11 +1145,17 @@ func parseEximLogLine(line string, cfg *config.Config) []alert.Finding {
 					Check:     "email_spf_rejection",
 					Message:   fmt.Sprintf("Outbound mail from %s rejected due to SPF/DMARC failure", spfDomain),
 					Details:   fmt.Sprintf("Reason: %s\n%s", spfReason, truncateDaemon(line, 200)),
-					Timestamp: time.Now(),
+					Timestamp: logNow(),
 					Domain:    spfDomain,
 				})
 			}
 		}
+	}
+
+	// These windows also drive later actions, so even one expired send
+	// must stay out of them.
+	if replayTooOldToAct(logNow()) {
+		return findings
 	}
 
 	// 9. Outbound rate limiting for authenticated users
@@ -1037,18 +1173,24 @@ func parseEximLogLine(line string, cfg *config.Config) []alert.Finding {
 	// the envelope-from can be forged by the attacker, while the AUTH
 	// identity is the credential actually being abused and the one we
 	// must lock out.
-	for _, f := range parseCloudRelayFinding(line, cfg) {
-		handleCloudRelayCredentialAbuse(cfg, extractAuthUser(line), f.Timestamp)
-		findings = append(findings, f)
+	// On cPanel the startup scan covers a replayed line.
+	if !logReplaying() || !platform.Detect().IsCPanel() {
+		for _, f := range parseCloudRelayFinding(line, cfg) {
+			if !replayTooOldToAct(f.Timestamp) {
+				handleCloudRelayCredentialAbuse(cfg, extractAuthUser(line), f.Timestamp)
+			}
+			findings = append(findings, f)
+		}
 	}
 
 	// 11. Authenticated sender profile: country diversity, source address
 	// churn and recipient fan-out judged against the mailbox's own history.
-	findings = append(findings, observeEximSend(line, cfg, time.Now())...)
-	findings = append(findings, observeReputationOutcome(cfg, line, time.Now())...)
+	findings = append(findings, observeEximSend(line, cfg, logNow())...)
+	findings = append(findings, observeReputationOutcome(cfg, line, logNow())...)
 
-	if eng := PHPRelayEvaluator(); eng != nil {
-		findings = append(findings, eng.parsePHPRelayAccountVolume(line, time.Now())...)
+	// The evaluator reads the log's history itself when it starts.
+	if eng := PHPRelayEvaluator(); eng != nil && !logReplaying() {
+		findings = append(findings, eng.parsePHPRelayAccountVolume(line, logNow())...)
 	}
 
 	return findings
@@ -1172,7 +1314,7 @@ func maybeHoldOutgoingMail(cfg *config.Config, domainOrEmail string) bool {
 		Check:    "email_spam_outbreak",
 		Reason:   "outbound spam blast with deferred and failed deliveries",
 		Evidence: evidenceSending,
-		At:       time.Now(),
+		At:       logNow(),
 	})
 	return stopped
 }
@@ -1302,7 +1444,7 @@ func recordRecentOutgoingMailHold(domain string) {
 	if db == nil {
 		return
 	}
-	_ = db.SetMetaString("email_hold_seen:"+domain, time.Now().Format(time.RFC3339))
+	_ = db.SetMetaString("email_hold_seen:"+domain, logNow().Format(time.RFC3339))
 }
 
 func recentOutgoingMailHold(domain string) bool {
@@ -1408,7 +1550,7 @@ func isDedupExpired(stored string, window time.Duration) bool {
 	if err != nil {
 		return true
 	}
-	return time.Since(t) > window
+	return logNow().Sub(t) > window
 }
 
 // --- Outbound email rate limiting ---
@@ -1527,7 +1669,7 @@ func hasRecentCompromisedFinding(domain string) bool {
 	emailRateSuppressed.mu.Lock()
 	defer emailRateSuppressed.mu.Unlock()
 	if ts, ok := emailRateSuppressed.domains[domain]; ok {
-		if time.Since(ts) < time.Hour {
+		if logNow().Sub(ts) < time.Hour {
 			return true
 		}
 		delete(emailRateSuppressed.domains, domain)
@@ -1545,7 +1687,7 @@ var emailRateSuppressed = struct {
 func RecordCompromisedDomain(domain string) {
 	emailRateSuppressed.mu.Lock()
 	defer emailRateSuppressed.mu.Unlock()
-	emailRateSuppressed.domains[domain] = time.Now()
+	emailRateSuppressed.domains[domain] = logNow()
 }
 
 // domainHasOutboundBlast reports whether authenticated senders under the given
@@ -1563,7 +1705,7 @@ func domainHasOutboundBlast(domain string, cfg *config.Config) bool {
 	if threshold <= 0 || windowDur <= 0 {
 		return false
 	}
-	now := time.Now()
+	now := logNow()
 	total := 0
 	emailRateWindows.Range(func(key, val any) bool {
 		user, ok := key.(string)
@@ -1599,7 +1741,7 @@ func checkEmailRate(user string, cfg *config.Config) (findings []alert.Finding) 
 	val, _ := emailRateWindows.LoadOrStore(user, &rateWindow{})
 	rw := val.(*rateWindow)
 
-	now := time.Now()
+	now := logNow()
 	windowDur := time.Duration(cfg.EmailProtection.RateWindowMin) * time.Minute
 
 	rw.mu.Lock()

@@ -3,6 +3,8 @@ package maillog
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -37,6 +39,9 @@ type FileReader struct {
 	// resolve, when set, names the file to follow, so the reader moves to a
 	// newer dated file when the source starts one.
 	resolve func() (string, error)
+	// start is an open log and the offset to read it from, set by StartFrom.
+	start       *os.File
+	startOffset int64
 
 	// onGone, when set, fires once when the source path has been missing
 	// continuously for goneGrace. A FileReader whose path vanishes mid-run
@@ -96,6 +101,17 @@ func (r *FileReader) switchTarget(atEOF bool) (string, error) {
 	return next, nil
 }
 
+// StartFrom makes the first Run read f, already open at path, from offset
+// instead of starting at the end of the log. The reader owns f from here. A
+// reader that follows one fixed path refuses a file opened at another.
+func (r *FileReader) StartFrom(path string, f *os.File, offset int64) {
+	if r.resolve == nil && path != r.path {
+		_ = f.Close()
+		return
+	}
+	r.path, r.start, r.startOffset = path, f, offset
+}
+
 // SetOnGone installs a callback invoked once when the source path has been
 // missing, or a resolved target unavailable, for longer than the grace period.
 // Must be called before Run.
@@ -144,7 +160,14 @@ func (r *FileReader) recordRestored() {
 // error only when the path can't be opened at all; runtime errors during
 // polling are best-effort logged via stderr but do not stop the reader.
 func (r *FileReader) Run(ctx context.Context) (<-chan Line, error) {
-	input, err := r.open()
+	var input *mailFileInput
+	var err error
+	if f := r.start; f != nil {
+		r.start = nil
+		input, err = newMailFileInput(f, r.startOffset, io.SeekStart)
+	} else {
+		input, err = r.open()
+	}
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", r.path, err)
 	}
@@ -216,6 +239,11 @@ func (r *FileReader) openAt(offset int64, whence int) (*mailFileInput, error) {
 	if err != nil {
 		return nil, err
 	}
+	return newMailFileInput(f, offset, whence)
+}
+
+// newMailFileInput reads f from offset; it closes f when it cannot.
+func newMailFileInput(f *os.File, offset int64, whence int) (*mailFileInput, error) {
 	position, seekErr := f.Seek(offset, whence)
 	if seekErr != nil {
 		_ = f.Close()
@@ -245,13 +273,52 @@ func (r *FileReader) openAt(offset int64, whence int) (*mailFileInput, error) {
 		}
 	}
 	dev, ino := fileIdentity(st)
-	return &mailFileInput{file: f, reader: bufio.NewReader(f), dev: dev, ino: ino, offset: position, size: st.Size(), unframed: unframed}, nil
+	return &mailFileInput{file: f, reader: bufio.NewReader(f), dev: dev, ino: ino, offset: position, size: st.Size(), boundary: boundaryAt(f, position), unframed: unframed}, nil
+}
+
+// A copytruncate can regrow past the saved offset between polls.
+// Compare both ends of the consumed prefix before following it further.
+const markerBytes = 256
+
+func fileMarker(f io.ReaderAt, start, n int64) string {
+	if n <= 0 {
+		return ""
+	}
+	var buf [markerBytes]byte
+	if _, err := f.ReadAt(buf[:n], start); err != nil {
+		return ""
+	}
+	hash := sha256.Sum256(buf[:n])
+	return hex.EncodeToString(hash[:16])
+}
+
+// FileHead identifies the beginning of the file up to a saved position.
+func FileHead(f io.ReaderAt, offset int64) string {
+	return fileMarker(f, 0, min(markerBytes, offset))
+}
+
+type fileBoundary struct {
+	offset     int64
+	head, tail string
+}
+
+func boundaryAt(f mailLogFile, offset int64) fileBoundary {
+	input, ok := f.(io.ReaderAt)
+	if !ok || offset == 0 {
+		return fileBoundary{}
+	}
+	b := fileBoundary{offset: offset, head: FileHead(input, offset)}
+	if offset > markerBytes {
+		b.tail = fileMarker(input, offset-markerBytes, markerBytes)
+	}
+	return b
 }
 
 func (r *FileReader) loop(ctx context.Context, out chan<- Line, input *mailFileInput) {
 	defer close(out)
 	f, reader, lastDev, lastIno, unframed := input.file, input.reader, input.dev, input.ino, input.unframed
 	source := r.queue.file.attach(input, true)
+	boundary := input.boundary
 	sampleCtx, stopSample := context.WithCancel(ctx)
 	sampleDone := make(chan struct{})
 	go r.queue.file.sampleLoop(sampleCtx, sampleDone)
@@ -292,12 +359,19 @@ func (r *FileReader) loop(ctx context.Context, out chan<- Line, input *mailFileI
 	rewindOnTruncate := func() {
 		buffered := bufferedMailRecords(reader)
 		reset, err := rewindTruncatedFile(f, reader)
+		if err == nil && !reset && boundary.offset > 0 && boundaryAt(f, boundary.offset) != boundary {
+			if _, err = f.Seek(0, io.SeekStart); err == nil {
+				reader.Reset(f)
+				reset = true
+			}
+		}
 		r.queue.file.outcome(fileCursorFault, err != nil)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "maillog file_reader %s rewind: %v\n", r.path, err)
 		} else if reset {
 			r.queue.discardFile(source, buffered)
 			source = r.queue.file.attach(&mailFileInput{file: f}, false)
+			boundary = fileBoundary{}
 			pending.reset()
 			unframed = false
 		}
@@ -308,6 +382,7 @@ func (r *FileReader) loop(ctx context.Context, out chan<- Line, input *mailFileI
 		r.queue.discardFile(source, bufferedMailRecords(reader))
 		f, reader, lastDev, lastIno, unframed = next.file, next.reader, next.dev, next.ino, next.unframed
 		source = r.queue.file.attach(next, true)
+		boundary = next.boundary
 		pending.reset()
 		r.recordRestored()
 	}
@@ -383,6 +458,7 @@ func (r *FileReader) loop(ctx context.Context, out chan<- Line, input *mailFileI
 					// hits EOF or any I/O error we re-stat the path so a
 					// post-rotate log is picked up by the next poll tick
 					// rather than waiting for the safety-net ticker.
+					boundary = boundaryAt(f, r.queue.file.readAt(source))
 					reopenOnRotate(true)
 					break
 				}
@@ -400,7 +476,12 @@ func (r *FileReader) loop(ctx context.Context, out chan<- Line, input *mailFileI
 				if framed {
 					position = FilePosition(lastDev, lastIno, r.queue.file.settledAt(source), line)
 				}
-				if !r.queue.sendFile(ctx, out, Line{Source: "file", Message: line, Position: position}, source) {
+				offset := r.queue.file.readAt(source)
+				if boundary.offset < markerBytes {
+					boundary = boundaryAt(f, offset)
+				}
+				resume := Resume{Dev: lastDev, Ino: lastIno, Offset: offset, Head: boundary.head}
+				if !r.queue.sendFile(ctx, out, Line{Source: "file", Message: line, Position: position, Resume: resume}, source) {
 					normal = true
 					return
 				}

@@ -85,7 +85,7 @@ func TestCpanelAccessLogTime(t *testing.T) {
 		`203.0.113.9 - - [11/09/2026:12:00:10 -0000]`:                                                   {},
 		"": {},
 	} {
-		got, ok := cpanelAccessLogTime(line)
+		got, ok := CPanelAccessLogTime(line)
 		if ok != !want.IsZero() || !got.Equal(want) {
 			t.Errorf("time of %q is %v (%v), want %v", line, got, ok, want)
 		}
@@ -170,7 +170,7 @@ func TestCpanelAccessLogTimeRejectsAmbiguousUserTime(t *testing.T) {
 		"date only":       "x " + forged + " y",
 		"bracketed stamp": "[" + cpanelUTCStamp(now) + "]",
 	} {
-		if got, ok := cpanelAccessLogTime(line(user)); !ok || !got.Equal(server) {
+		if got, ok := CPanelAccessLogTime(line(user)); !ok || !got.Equal(server) {
 			t.Errorf("%s: time %v (%v), want the server time %v", name, got, ok, server)
 		}
 	}
@@ -194,7 +194,7 @@ func TestCpanelAccessLogTimeRejectsAmbiguousUserTime(t *testing.T) {
 		"apache date":          `203.0.113.9 - - [09/Nov/2026:12:00:09 +0000] "GET / HTTP/1.1" 401 0`,
 		"unterminated request": "203.0.113.9 - - [" + cpanelUTCStamp(server) + ` -0000] "GET / HTTP/1.1 401 0`,
 	} {
-		if got, ok := cpanelAccessLogTime(l); ok || !got.IsZero() {
+		if got, ok := CPanelAccessLogTime(l); ok || !got.IsZero() {
 			t.Errorf("%s: %q dated %v (%v), want no time", name, l, got, ok)
 		}
 	}
@@ -204,7 +204,7 @@ func TestCpanelAccessLogTimeRejectsAmbiguousUserTime(t *testing.T) {
 		"2001:db8::9 - - [" + cpanelUTCStamp(server) + ` -0000] "POST /login/?session=2096 HTTP/1.1" 200 0 "-" "Mozilla/5.0" "-" "-" 2096`,
 		"203.0.113.9 - - [" + cpanelUTCStamp(server) + ` -0000] "GET / HTTP/2" 401 -`,
 	} {
-		if got, ok := cpanelAccessLogTime(l); !ok || !got.Equal(server) {
+		if got, ok := CPanelAccessLogTime(l); !ok || !got.Equal(server) {
 			t.Errorf("%q dated %v (%v), want the server time %v", l, got, ok, server)
 		}
 	}

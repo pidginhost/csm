@@ -24,6 +24,7 @@ var removePendingFindingsFile = os.Remove
 // process-local.
 type pendingFinding struct {
 	alert.Finding
+	LogReplayAt          time.Time          `json:"log_replay_at,omitzero"`
 	ResponseCIDRs        []string           `json:"response_cidrs,omitempty"`
 	ResponseSprayTargets []string           `json:"response_spray_targets,omitempty"`
 	ResponseClaims       []admission.Claim  `json:"response_claims,omitempty"`
@@ -54,7 +55,7 @@ type pendingFinding struct {
 func toPendingRecords(findings []alert.Finding) []pendingFinding {
 	records := make([]pendingFinding, len(findings))
 	for i, f := range findings {
-		records[i] = pendingFinding{Finding: f, ResponseCIDRs: f.CIDRs, ResponseSprayTargets: f.SprayTargets, ResponseClaims: f.Claims,
+		records[i] = pendingFinding{Finding: f, LogReplayAt: f.LogReplayAt, ResponseCIDRs: f.CIDRs, ResponseSprayTargets: f.SprayTargets, ResponseClaims: f.Claims,
 			ResponseSprayConstituents: f.SprayConstituents, ResponseCause: f.Cause, ResponseMailLoginFailure: f.MailLoginFailure,
 			ResponseBlockTTL: f.BlockTTL, ResponseLoginAccount: f.LoginAccount, ResponseAttribution: f.Attribution,
 			ScanCarryForward: f.ScanCarryForward, ResponseFileIdentity: f.FileResponseIdentity, SiteBinding: f.Site}
@@ -81,6 +82,7 @@ func fromPendingRecords(records []pendingFinding) []alert.Finding {
 	findings := make([]alert.Finding, len(records))
 	for i, r := range records {
 		findings[i] = r.Finding
+		findings[i].LogReplayAt = r.LogReplayAt
 		if r.ResponseCIDRs != nil {
 			findings[i].CIDRs = r.ResponseCIDRs
 		}

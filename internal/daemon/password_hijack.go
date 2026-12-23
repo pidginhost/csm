@@ -66,7 +66,7 @@ func (d *PasswordHijackDetector) HandlePasswordChange(account, ip string) {
 	d.recentChanges[account] = &passwordChange{
 		account:   account,
 		ip:        ip,
-		timestamp: time.Now(),
+		timestamp: logNow(),
 	}
 	d.mu.Unlock()
 
@@ -78,7 +78,7 @@ func (d *PasswordHijackDetector) HandlePasswordChange(account, ip string) {
 		Check:     "whm_password_change_noninfra",
 		Message:   fmt.Sprintf("WHM password change from non-infra IP: %s (account: %s)", ip, account),
 		Details:   "Password was changed via WHM from an IP outside your infrastructure. This is a strong indicator of account takeover.",
-		Timestamp: time.Now(),
+		Timestamp: logNow(),
 		SourceIP:  ip,
 		TenantID:  account,
 	})
@@ -102,7 +102,7 @@ func (d *PasswordHijackDetector) HandleLogin(account, loginIP string) {
 	}
 
 	// Check if within the hijack window
-	if time.Since(change.timestamp) > hijackWindow {
+	if logNow().Sub(change.timestamp) > hijackWindow {
 		return
 	}
 
@@ -110,9 +110,9 @@ func (d *PasswordHijackDetector) HandleLogin(account, loginIP string) {
 	d.emit(alert.Finding{
 		Severity:  alert.Critical,
 		Check:     "password_hijack_confirmed",
-		Message:   fmt.Sprintf("CONFIRMED ACCOUNT HIJACK: %s - password changed from %s, login from %s within %ds", account, change.ip, loginIP, int(time.Since(change.timestamp).Seconds())),
-		Details:   fmt.Sprintf("Attack pattern: WHM password change from non-infra IP followed by immediate cPanel login.\nPassword change IP: %s\nLogin IP: %s\nTime between: %ds\n\nBoth IPs should be permanently blocked.", change.ip, loginIP, int(time.Since(change.timestamp).Seconds())),
-		Timestamp: time.Now(),
+		Message:   fmt.Sprintf("CONFIRMED ACCOUNT HIJACK: %s - password changed from %s, login from %s within %ds", account, change.ip, loginIP, int(logNow().Sub(change.timestamp).Seconds())),
+		Details:   fmt.Sprintf("Attack pattern: WHM password change from non-infra IP followed by immediate cPanel login.\nPassword change IP: %s\nLogin IP: %s\nTime between: %ds\n\nBoth IPs should be permanently blocked.", change.ip, loginIP, int(logNow().Sub(change.timestamp).Seconds())),
+		Timestamp: logNow(),
 		SourceIP:  loginIP,
 		TenantID:  account,
 	})
@@ -124,7 +124,7 @@ func (d *PasswordHijackDetector) Cleanup() {
 	defer d.mu.Unlock()
 
 	for account, change := range d.recentChanges {
-		if time.Since(change.timestamp) > hijackWindow*2 {
+		if logNow().Sub(change.timestamp) > hijackWindow*2 {
 			delete(d.recentChanges, account)
 		}
 	}

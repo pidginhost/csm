@@ -261,6 +261,20 @@ cPanel-only log watchers are not registered on non-cPanel hosts, so you will not
 
 Exim alerts for outgoing mail holds, signing failures, SPF or DMARC rejections and sending rates start their repeat limits only when queued. If the queue fills, the next qualifying line can raise the alert again.
 
+### Lines written while CSM is down
+
+CSM saves how far it read each log and continues there after a restart, before it follows the logs again. A log it has not read before starts at its end.
+
+- CSM follows a renamed log or a copy left by rotation, then reads the new file. It reports compressed logs and skips them. If truncation left no copy, CSM can only read the replacement. It skips records dated before the saved second.
+- CSM reads the newest 8 MiB per log across all its rotations. For a journal it reads at most 50000 entries within the same size. CSM warns when it skips data. `csm_log_backlog_skipped_bytes_total` counts skipped file bytes. See [Metrics](metrics.md).
+- CSM counts failures at the time the server recorded them. Entries at least two hours old can still produce alerts. They cannot trigger an automatic block, mailbox suspension or mail hold. CSM treats missing, ambiguous and future times as undated. An undated line cannot count as recent. On cPanel the separate startup scan for cloud relay abuse keeps its own 24-hour window.
+- CSM records each position before handling the line. It skips an interrupted line on restart. After a host crash it skips about a minute of uncertain records after the saved position.
+- CSM warns if it cannot save a position and retries while following the log. A missing, unsafe or damaged position starts the log at its end.
+- FTP journal entries written while CSM was down only alert.
+- Changing a log's source between file and journal starts the new source at its end. So does a log that was missing when CSM started.
+
+The SSH auth log file is not continued this way, because the periodic `ssh_logins` check already reads it from its own position. Positions are kept under `log-positions` in the state directory and are not part of a backup.
+
 ### Auth log source
 
 Where syslog goes through journald, CSM reads sshd's own journal entries (`sshd.service` or `ssh.service`, sent as root). Otherwise it reads the auth log file: `/var/log/auth.log` on Debian/Ubuntu, `/var/log/secure` on RHEL family and cPanel. Lines read from either file only alert.

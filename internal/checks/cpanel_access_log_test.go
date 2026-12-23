@@ -409,7 +409,7 @@ func TestCpanelAccessProxyIdentIsNotPeerEvidence(t *testing.T) {
 	if !ok || rec.IP != "192.0.2.77" || rec.Port != "2083" || rec.Status != "401" {
 		t.Fatalf("record = %+v (%v)", rec, ok)
 	}
-	if at, ok := cpanelAccessLogTime(line); ok || !at.IsZero() {
+	if at, ok := CPanelAccessLogTime(line); ok || !at.IsZero() {
 		t.Fatalf("proxy record dated %v", at)
 	}
 	if r, ok := ParseStaleSessionRequest(line); ok {

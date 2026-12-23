@@ -47,7 +47,7 @@ func parseDovecotLogLine(line string, cfg *config.Config, trusted bool) []alert.
 	if user == "" || ip == "" {
 		return nil
 	}
-	return observeMailboxLoginGeo(cfg, user, ip, customerLoginTime(line, time.Now()), false, trusted)
+	return observeMailboxLoginGeo(cfg, user, ip, customerLoginTime(line, logNow()), false, trusted)
 }
 
 // unverifiedGeoAlerts holds when each mailbox last had a suspicious-geo
@@ -90,7 +90,7 @@ func observeMailboxLoginGeo(cfg *config.Config, user, ip string, at time.Time, w
 	if country == "" && !webmail {
 		return nil
 	}
-	now := time.Now()
+	now := logNow()
 	if at.After(now) {
 		at = now
 	}

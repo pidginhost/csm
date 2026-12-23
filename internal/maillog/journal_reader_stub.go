@@ -5,6 +5,7 @@ package maillog
 import (
 	"context"
 	"errors"
+	"time"
 )
 
 // JournalReader is a no-op stub on builds without the `journal` tag.
@@ -27,9 +28,17 @@ func JournalSupported() bool { return false }
 // the `journal` tag (default builds).
 var ErrJournalUnsupported = errors.New("journal reader not compiled in (build with JOURNAL=1)")
 
+// StartAfter matches the linux+journal method.
+func (*JournalReader) StartAfter(string) {}
+
 // Run returns ErrJournalUnsupported immediately on stub builds.
 func (*JournalReader) Run(_ context.Context) (<-chan Line, error) {
 	return nil, ErrJournalUnsupported
+}
+
+// ReadJournalAfter returns ErrJournalUnsupported on stub builds.
+func ReadJournalAfter(_, _ []string, _ []SenderRule, _ string, _ time.Time, _, _ int) ([]Line, bool, error) {
+	return nil, false, ErrJournalUnsupported
 }
 
 // ReadJournalTail returns ErrJournalUnsupported on stub builds.

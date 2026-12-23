@@ -1580,7 +1580,7 @@ func FuzzCpanelAccessLogTimeUserField(f *testing.F) {
 		return `203.0.113.9 - ` + user + ` [` + server.Format("01/02/2006:15:04:05") +
 			` -0000] "GET /execute/Themes/list HTTP/1.1" 401 0 "https://example.com:2083/" "Mozilla/5.0" "-" "-" 2083`
 	}
-	if got, ok := cpanelAccessLogTime(line("-")); !ok || !got.Equal(server) {
+	if got, ok := CPanelAccessLogTime(line("-")); !ok || !got.Equal(server) {
 		f.Fatalf("control: time %v (%v), want %v", got, ok, server)
 	}
 	for _, user := range []string{
@@ -1598,7 +1598,7 @@ func FuzzCpanelAccessLogTimeUserField(f *testing.F) {
 		if user == "" || strings.ContainsAny(user, "\r\n") {
 			t.Skip("cpsrvd writes a nonempty user on one line")
 		}
-		got, ok := cpanelAccessLogTime(line(user))
+		got, ok := CPanelAccessLogTime(line(user))
 		switch {
 		case ok && !got.Equal(server):
 			t.Fatalf("user %q dated the record %v, want the server time %v", user, got, server)

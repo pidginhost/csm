@@ -217,7 +217,7 @@ func parseCloudRelayFinding(line string, cfg *config.Config) (findings []alert.F
 	if !strings.Contains(line, " <= ") || !strings.Contains(line, "A=dovecot_") {
 		return nil
 	}
-	return cloudRelayObserve(cfg, extractAuthUser(line), eximlog.ClientIP(line), extractEximHostname(line), time.Now())
+	return cloudRelayObserve(cfg, extractAuthUser(line), eximlog.ClientIP(line), extractEximHostname(line), logNow())
 }
 
 // cloudRelayObserve evaluates one authenticated send by user from ip, whose
