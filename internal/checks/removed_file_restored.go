@@ -20,23 +20,22 @@ func restoredFileResponseInfo(path, key string, expected os.FileInfo) (RemovedFi
 		return RemovedFile{}, nil
 	}
 	defer target.Close()
-	if target.Info.Size() != removed.Size || !SameFileVersion(expected, target.Info) {
+	if target.Info.Size() != removed.Size || !sameFileAndSize(expected, target.Info) {
 		return RemovedFile{}, nil
 	}
 	if contentErr := requireRemovedContent(target.File, removed); contentErr != nil {
 		return RemovedFile{}, nil
 	}
 	after, err := target.File.Stat()
-	if err != nil || !SameFileVersion(target.Info, after) {
+	if err != nil || !sameFileAndSize(target.Info, after) {
 		return RemovedFile{}, nil
 	}
 	return removed, after
 }
 
 func requireRemovedContent(file *os.File, removed RemovedFile) error {
-	current, ok := RemovedFileAt(removed.Path)
-	if !ok || current != removed {
-		return errors.New("removal evidence changed")
+	if err := requireRemoval(removed); err != nil {
+		return err
 	}
 	h := sha256.New()
 	if _, err := io.Copy(h, io.NewSectionReader(file, 0, removed.Size)); err != nil {
@@ -48,12 +47,17 @@ func requireRemovedContent(file *os.File, removed RemovedFile) error {
 	return nil
 }
 
+func requireRemoval(removed RemovedFile) error {
+	if current, ok := RemovedFileAt(removed.Path); !ok || current != removed {
+		return errors.New("removal evidence changed")
+	}
+	return nil
+}
+
 func quarantineRestoredTarget(path, qPath string, info os.FileInfo, metadata QuarantineMeta, removed RemovedFile) error {
 	return quarantineTargetWith(path, qPath, info, metadata, func(path, qPath string, info os.FileInfo, data []byte) error {
-		// Validate the whole digest under the existing exclusive lease. A
-		// same-tick rewrite must not substitute content after the first hash.
-		return quarantineFileTOCTOUSafeMode(path, qPath, info, data, true, -1, func(file *os.File) error {
-			return requireRemovedContent(file, removed)
-		})
+		return quarantineFileTOCTOUSafeMode(path, qPath, info, data, true, -1, func(*os.File) error {
+			return requireRemoval(removed)
+		}, contentIdentity(info, removed.SHA256))
 	})
 }

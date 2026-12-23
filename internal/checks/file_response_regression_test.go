@@ -244,11 +244,11 @@ func TestAutoFileResponseQuarantineIdentityRefusalDoesNotTripBreaker(t *testing.
 	cfg, homes := fileResponseFixture(t, "  max_file_action_failures_per_hour: 1\n")
 	f := responseFile(t, homes, "alice", "target.bin", []byte("test evidence"))
 	oldMove := quarantineTargetFn
-	quarantineTargetFn = func(path, qpath string, info os.FileInfo, data []byte) error {
+	quarantineTargetFn = func(path, qpath string, info os.FileInfo, data []byte, scanned string) error {
 		if err := os.WriteFile(path, []byte("updated content"), 0600); err != nil {
 			return err
 		}
-		return oldMove(path, qpath, info, data)
+		return oldMove(path, qpath, info, data, scanned)
 	}
 	t.Cleanup(func() { quarantineTargetFn = oldMove })
 	AutoQuarantineFiles(cfg, []alert.Finding{f})

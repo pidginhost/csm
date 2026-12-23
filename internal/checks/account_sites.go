@@ -171,7 +171,7 @@ func accountFileIdentity(ctx context.Context, path string, info os.FileInfo) str
 		return ""
 	}
 	defer func() { _ = f.Close() }()
-	identity, _ := scanFileIdentity(f, info)
+	identity := scanFileIdentity(f, info)
 	if identity == "" {
 		siteReadGapsFrom(ctx).add(path)
 	}
@@ -185,8 +185,14 @@ func accountContentIdentity(ctx context.Context, info os.FileInfo, digest string
 	if limit == 0 || info == nil || info.Size() > limit || digest == "" {
 		return ""
 	}
+	return contentIdentity(info, digest)
+}
+
+// contentIdentity names a file and its whole content, without times. It is
+// empty when either is unknown.
+func contentIdentity(info os.FileInfo, digest string) string {
 	prefix := scanIdentityPrefix(info)
-	if prefix == "" {
+	if prefix == "" || digest == "" {
 		return ""
 	}
 	return prefix + digest
@@ -202,20 +208,16 @@ func scanIdentityPrefix(info os.FileInfo) string {
 
 // expected bounds the read even if the file grows. A change of times
 // alone between detection and quarantine is not a change of content.
-func scanFileIdentity(f *os.File, expected os.FileInfo) (string, os.FileInfo) {
+func scanFileIdentity(f *os.File, expected os.FileInfo) string {
 	h := sha256.New()
 	if _, err := io.CopyN(h, io.NewSectionReader(f, 0, expected.Size()), expected.Size()); err != nil {
-		return "", nil
+		return ""
 	}
 	info, err := f.Stat()
 	if err != nil || !sameFileIdentity(expected, info) || expected.Size() != info.Size() {
-		return "", nil
+		return ""
 	}
-	prefix := scanIdentityPrefix(info)
-	if prefix == "" {
-		return "", nil
-	}
-	return fmt.Sprintf("%s%x", prefix, h.Sum(nil)), info
+	return contentIdentity(info, fmt.Sprintf("%x", h.Sum(nil)))
 }
 
 // nestedSite reports whether the walk of a site has reached another site. That

@@ -597,7 +597,7 @@ func TestQuarantineQueuesCompanionSweepWithTheOriginalStat(t *testing.T) {
 	q := withCompanionQueue(t)
 	orig := quarantineTargetFn
 	t.Cleanup(func() { quarantineTargetFn = orig })
-	quarantineTargetFn = func(path, _ string, _ os.FileInfo, _ []byte) error { return os.Remove(path) }
+	quarantineTargetFn = func(path, _ string, _ os.FileInfo, _ []byte, _ string) error { return os.Remove(path) }
 
 	dir := kitDir(t)
 	path := writeKitFile(t, dir, "shell.php", []byte("<?php\n"))

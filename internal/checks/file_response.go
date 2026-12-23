@@ -190,11 +190,11 @@ func runBucketedFileResponse(cfg *config.Config, bucket fileResponseBucket, path
 		return reserved
 	}
 	defer activeFileResponses.Delete(attemptID)
-	// The caller's snapshot predates budget persistence. Recheck it after that
-	// I/O; the descriptor-based quarantine/cleaner checks it again when opening.
+	// The caller's snapshot predates budget persistence. Recheck the file after
+	// that I/O; the quarantine or cleaner compares its version or content.
 	current, err := os.Lstat(path)
 	err = fileResponseSourceError(err)
-	if err == nil && (!sameFileIdentity(info, current) || !sameContentShape(info, current)) {
+	if err == nil && !sameFileAndSize(info, current) {
 		err = refuseFileResponse(errors.New("file changed before automatic response"))
 	}
 	if err == nil {

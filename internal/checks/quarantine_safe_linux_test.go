@@ -323,7 +323,7 @@ func TestQuarantineFileVersionedTOCTOUSafeUsesPinnedDescriptorLease(t *testing.T
 		t.Fatal(err)
 	}
 
-	err = quarantineFileVersionedTOCTOUSafeFD(src, dst, info, []byte("{}"), int(pinned.Fd()), original)
+	err = quarantineFileVersionedTOCTOUSafeFD(src, dst, info, []byte("{}"), int(pinned.Fd()), original, "")
 	if err != nil {
 		t.Fatalf("quarantine through pinned descriptor: %v", err)
 	}

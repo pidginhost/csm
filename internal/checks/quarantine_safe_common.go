@@ -2,12 +2,19 @@ package checks
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 
+	"golang.org/x/sys/unix"
+
+	"github.com/pidginhost/csm/internal/atomicio"
 	"github.com/pidginhost/csm/internal/quarantinefs"
 )
 
@@ -76,11 +83,111 @@ func requireScannedHead(fd *os.File, head []byte) error {
 	return nil
 }
 
+// requireScannedContent checks that f has the size and digest in scanned, a
+// content identity. Other content is a refusal, a failed read is not.
+func requireScannedContent(f *os.File, scanned string) error {
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	// Device, inode, size and digest.
+	parts := strings.Split(scanned, ":")
+	changed := refuseFileResponse(fmt.Errorf("%s", changedSinceScan))
+	if len(parts) != 4 || parts[2] != strconv.FormatInt(info.Size(), 10) {
+		return changed
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, io.NewSectionReader(f, 0, info.Size())); err != nil {
+		return err
+	}
+	if fmt.Sprintf("%x", h.Sum(nil)) != parts[3] {
+		return changed
+	}
+	return nil
+}
+
+func sameFileAndSize(a, b os.FileInfo) bool {
+	return sameFileIdentity(a, b) && a.Size() == b.Size()
+}
+
+// readJudgedContent reads a file once, so the bytes that are judged are the
+// ones the identity names. Both are empty for a file that is too large or
+// cannot be read whole.
+func readJudgedContent(path string, info os.FileInfo) ([]byte, string) {
+	if !info.Mode().IsRegular() || !CanFingerprintContent(info.Size()) {
+		return nil, ""
+	}
+	target, err := openFixTarget(path, info)
+	if err != nil {
+		return nil, ""
+	}
+	defer target.Close()
+	data, err := io.ReadAll(io.LimitReader(target.File, info.Size()+1))
+	if err != nil || int64(len(data)) != info.Size() {
+		return nil, ""
+	}
+	return data, contentIdentity(info, hashBytes(data))
+}
+
+// scannedEventIdentity names the content behind a detector's descriptor. data
+// is what the detector read, from the start of the file.
+func scannedEventIdentity(fd int, data []byte, scanned os.FileInfo) string {
+	if int64(len(data)) == scanned.Size() {
+		return contentIdentity(scanned, hashBytes(data))
+	}
+	if fd < 0 || !CanFingerprintContent(scanned.Size()) {
+		return ""
+	}
+	f, err := dupFile(fd, "event")
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = f.Close() }()
+	return scanFileIdentity(f, scanned)
+}
+
+func dupFile(fd int, name string) (*os.File, error) {
+	dup, err := unix.FcntlInt(uintptr(fd), unix.F_DUPFD_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(dup), name), nil
+}
+
+// refreshQuarantineRecord gives a restore the mode, owner and time the file
+// has now, if they are not those of recorded.
+func refreshQuarantineRecord(qPath string, recorded os.FileInfo, fd *os.File) error {
+	info, err := fd.Stat()
+	if err != nil {
+		return err
+	}
+	was, now := quarantineMetadata("", recorded, ""), quarantineMetadata("", info, "")
+	if was.Mode == now.Mode && was.Owner == now.Owner && was.Group == now.Group && was.OriginalModTime.Equal(now.OriginalModTime) {
+		return nil
+	}
+	data, err := os.ReadFile(qPath + ".meta") // #nosec G304 -- CSM's own record in its private quarantine directory.
+	if err != nil {
+		return err
+	}
+	var meta QuarantineMeta
+	if err = json.Unmarshal(data, &meta); err != nil {
+		return err
+	}
+	meta.Mode, meta.Owner, meta.Group, meta.OriginalModTime = now.Mode, now.Owner, now.Group, now.OriginalModTime
+	if data, err = json.MarshalIndent(meta, "", "  "); err != nil {
+		return err
+	}
+	return atomicio.AtomicWrite(qPath+".meta", 0600, data)
+}
+
 // Test hooks fail a transaction at the two durability boundaries without
 // replacing the descriptor-relative operations used in production.
 var quarantineBeforeLease = func(string) error { return nil }
 var quarantineBeforeCapturedUnlink = func(string) error { return nil }
 var quarantineBeforeSourceSync = func(string) error { return nil }
+
+// quarantineAfterCapturedRead runs after each read of the captured source.
+var quarantineAfterCapturedRead = func() {}
 
 // removeQuarantinedSource removes the detected name once the content sits in
 // quarantine. Production Linux capture binds the final identity check and
@@ -95,14 +202,18 @@ func removeQuarantinedSourceMode(path, qPath string, original os.FileInfo, requi
 }
 
 func discardUntrustworthyQuarantineCopy(qPath string, cause error) error {
-	if err := os.Remove(qPath); err != nil && !os.IsNotExist(err) {
-		return errors.Join(cause, err)
-	}
-	if err := os.Remove(qPath + ".meta"); err != nil && !os.IsNotExist(err) {
-		return errors.Join(cause, err)
-	}
-	if err := quarantinefs.SyncDir(filepath.Dir(qPath)); err != nil {
+	if err := discardQuarantineCopy(qPath); err != nil {
 		return errors.Join(cause, err)
 	}
 	return refuseFileResponse(cause)
+}
+
+func discardQuarantineCopy(qPath string) error {
+	if err := os.Remove(qPath); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if err := os.Remove(qPath + ".meta"); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return quarantinefs.SyncDir(filepath.Dir(qPath))
 }

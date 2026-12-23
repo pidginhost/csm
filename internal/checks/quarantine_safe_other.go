@@ -14,11 +14,11 @@ import (
 // Non-Linux builds share the private-copy transaction, without Linux's
 // surviving-hardlink warning used by production hosts.
 func quarantineFileTOCTOUSafe(path, qPath string, originalInfo os.FileInfo, metadata []byte) error {
-	return quarantineFileTOCTOUSafeMode(path, qPath, originalInfo, metadata, false, -1, nil)
+	return quarantineFileTOCTOUSafeMode(path, qPath, originalInfo, metadata, false, -1, nil, "")
 }
 
 // Site discovery runs only on Linux, so no site directory is ever pinned here.
-func quarantineSiteFile(_ *sitePin, path, _ string, _ os.FileInfo, _, _ []byte) error {
+func quarantineSiteFile(_ *sitePin, path, _ string, _ os.FileInfo, _, _ []byte, _ string) error {
 	return refuseFileResponse(fmt.Errorf("quarantine: site files need Linux: %s", path))
 }
 
@@ -57,15 +57,17 @@ func removeQuarantinedSourcePlatform(path, qPath string, original os.FileInfo, r
 func quarantineFileVersionedTOCTOUSafe(path, qPath string, originalInfo os.FileInfo, metadata, scannedHead []byte) error {
 	return quarantineFileTOCTOUSafeMode(path, qPath, originalInfo, metadata, true, -1, func(fd *os.File) error {
 		return requireScannedHead(fd, scannedHead)
-	})
+	}, "")
 }
 
-func quarantineFileVersionedTOCTOUSafeFD(path, qPath string, originalInfo os.FileInfo, metadata []byte, sourceFD int, scannedHead []byte) error {
+func quarantineFileVersionedTOCTOUSafeFD(path, qPath string, originalInfo os.FileInfo, metadata []byte, sourceFD int, scannedHead []byte, scanned string) error {
 	_ = sourceFD
-	return quarantineFileVersionedTOCTOUSafe(path, qPath, originalInfo, metadata, scannedHead)
+	return quarantineFileTOCTOUSafeMode(path, qPath, originalInfo, metadata, true, -1, func(fd *os.File) error {
+		return requireScannedHead(fd, scannedHead)
+	}, scanned)
 }
 
-func quarantineFileTOCTOUSafeMode(path, qPath string, originalInfo os.FileInfo, metadata []byte, requireVersion bool, _ int, verifyContent func(*os.File) error) error {
+func quarantineFileTOCTOUSafeMode(path, qPath string, originalInfo os.FileInfo, metadata []byte, requireVersion bool, _ int, verifyContent func(*os.File) error, scanned string) error {
 	if originalInfo == nil {
 		return fmt.Errorf("quarantine: missing original stat")
 	}
@@ -97,6 +99,11 @@ func quarantineFileTOCTOUSafeMode(path, qPath string, originalInfo os.FileInfo, 
 	if requireVersion {
 		if err := verifyContent(fd); err != nil {
 			return refuseFileResponse(fmt.Errorf("quarantine: file at %s changed before atomic capture: %w", path, err))
+		}
+	}
+	if scanned != "" {
+		if err := requireScannedContent(fd, scanned); err != nil {
+			return fmt.Errorf("quarantine: %w", err)
 		}
 	}
 

@@ -20,12 +20,19 @@ import (
 // action. It is the single point every quarantine passes through, which is why
 // the action record is taken here rather than at each caller.
 func quarantineTarget(path, qPath string, info os.FileInfo, metadata QuarantineMeta) (err error) {
-	return quarantineTargetWith(path, qPath, info, metadata, quarantineTargetFn)
+	return quarantineScannedTarget(path, qPath, info, metadata, "")
 }
 
-func quarantineVersionedTargetFD(path, qPath string, info os.FileInfo, metadata QuarantineMeta, sourceFD int, scannedHead []byte) (err error) {
+// quarantineScannedTarget moves the file only with the content scanned names.
+func quarantineScannedTarget(path, qPath string, info os.FileInfo, metadata QuarantineMeta, scanned string) error {
 	return quarantineTargetWith(path, qPath, info, metadata, func(path, qPath string, info os.FileInfo, data []byte) error {
-		return quarantineFileVersionedTOCTOUSafeFD(path, qPath, info, data, sourceFD, scannedHead)
+		return quarantineTargetFn(path, qPath, info, data, scanned)
+	})
+}
+
+func quarantineVersionedTargetFD(path, qPath string, info os.FileInfo, metadata QuarantineMeta, sourceFD int, scannedHead []byte, scanned string) (err error) {
+	return quarantineTargetWith(path, qPath, info, metadata, func(path, qPath string, info os.FileInfo, data []byte) error {
+		return quarantineFileVersionedTOCTOUSafeFD(path, qPath, info, data, sourceFD, scannedHead, scanned)
 	})
 }
 
@@ -54,11 +61,11 @@ func quarantineTargetWith(path, qPath string, info os.FileInfo, metadata Quarant
 
 // quarantineTargetFn performs the move. It is indirected so the action record
 // can be tested against a failing move without a read-only filesystem.
-var quarantineTargetFn = func(path, qPath string, info os.FileInfo, data []byte) error {
+var quarantineTargetFn = func(path, qPath string, info os.FileInfo, data []byte, scanned string) error {
 	if info.IsDir() {
 		return quarantineDirectory(path, qPath, info, data)
 	}
-	return quarantineFileTOCTOUSafe(path, qPath, info, data)
+	return quarantineFileTOCTOUSafeMode(path, qPath, info, data, false, -1, nil, scanned)
 }
 
 // recordQuarantineAction writes the unified action record for one quarantine.

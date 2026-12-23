@@ -1,0 +1,101 @@
+//go:build linux
+
+package daemon
+
+import (
+	"os"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+
+	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/config"
+)
+
+const quarantineShell = `<?php system($_POST['command']);`
+
+func quarantineMonitor(t *testing.T) (*FileMonitor, string) {
+	t.Helper()
+	root := t.TempDir()
+	t.Cleanup(checks.SetQuarantineDirForTest(filepath.Join(root, "quarantine")))
+	cfg := &config.Config{StatePath: root}
+	cfg.AutoResponse.Enabled, cfg.AutoResponse.QuarantineFiles = true, true
+	return &FileMonitor{cfg: cfg, alertCh: make(chan alert.Finding, 64)}, root
+}
+
+func TestRealtimeQuarantineAfterModeChange(t *testing.T) {
+	fm, root := quarantineMonitor(t)
+	path := filepath.Join(root, "a.php")
+	if err := os.WriteFile(path, []byte(quarantineShell), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prev := inlineQuarantineConfirmedPHP
+	t.Cleanup(func() { inlineQuarantineConfirmedPHP = prev })
+	inlineQuarantineConfirmedPHP = func(cfg *config.Config, f *alert.Finding, p string, data []byte, scanned os.FileInfo, fd int) (string, bool, *alert.Finding) {
+		if err := os.Chmod(path, 0o640); err != nil {
+			t.Error(err)
+		}
+		return prev(cfg, f, p, data, scanned, fd)
+	}
+	if !fm.checkPHPContent(openRawFd(t, path), path, "") {
+		t.Fatal("not detected")
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatalf("not moved: %v", err)
+	}
+}
+
+func TestVersionedReadIgnoresAttributes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a.php")
+	if err := os.WriteFile(path, []byte(quarantineShell), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mode := os.FileMode(0o600)
+	stat := func(fd int) os.FileInfo {
+		mode ^= 0o40
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+		return scannedIdentity(fd)
+	}
+	data, scanned := readVersionedFromFd(openRawFd(t, path), 4096, stat)
+	if string(data) != quarantineShell || scanned == nil {
+		t.Fatalf("read %q, identity %v", data, scanned)
+	}
+}
+
+// Content decides, whatever the attributes are.
+func TestRealtimeResponseDecidesOnContent(t *testing.T) {
+	for range 10 {
+		fm, root := quarantineMonitor(t)
+		path, back := filepath.Join(root, "a.php"), filepath.Join(root, "back.php")
+		for name, body := range map[string]string{path: quarantineShell, back: restoredPayload} {
+			if err := os.WriteFile(name, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		stubRemovedFileAt(t, map[string]checks.RemovedFile{back: removalOf(back, restoredPayload, 1)})
+		fd, backFD := openRawFd(t, path), openRawFd(t, back)
+		var quit atomic.Bool
+		started, done := make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(done)
+			for i := 0; !quit.Load(); i++ {
+				_ = os.Chmod(path, 0o600+os.FileMode(i%2)*0o40)
+				_ = os.Chmod(back, 0o600+os.FileMode(i%2)*0o40)
+				if i == 10 {
+					close(started)
+				}
+			}
+		}()
+		<-started
+		detected := fm.checkPHPContent(fd, path, "")
+		reported := fm.checkRemovedFileRestored(fileEvent{path: back, fd: backFD, pid: writerPID}, "")
+		quit.Store(true)
+		<-done
+		if _, err := os.Lstat(path); !detected || !reported || !os.IsNotExist(err) {
+			t.Fatalf("detected=%t reported=%t, file: %v", detected, reported, err)
+		}
+	}
+}

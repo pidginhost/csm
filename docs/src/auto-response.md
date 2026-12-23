@@ -503,7 +503,7 @@ These matches stay for review and are never moved automatically: comment-only ma
 
 Realtime signature quarantine also needs high confidence; see [Safety guards](#safety-guards).
 
-Quarantine copies exactly the file size it verified and checks the file again before removing it. A file that changed in between is restored and its copy discarded. If the name was recreated meanwhile, the error names the private directory that holds the changed file.
+Quarantine copies exactly the file size it verified and checks its content again before removing it. A file that changed in between is restored and its copy discarded. If the name was recreated meanwhile, the error names the private directory that holds the changed file.
 
 ### Shell startup files and crontabs
 

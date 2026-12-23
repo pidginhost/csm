@@ -36,7 +36,7 @@ func (fm *FileMonitor) checkRemovedFileRestored(event fileEvent, procInfo string
 	}
 	after := scannedIdentity(event.fd)
 	current, err := os.Lstat(event.path)
-	if err != nil || !checks.SameFileVersion(before, after) || !checks.SameFileVersion(after, current) {
+	if err != nil || !sameFileAndSize(before, after) || !sameFileAndSize(after, current) {
 		return false
 	}
 	// Check for a concurrent cleanup before the last ledger read. A
@@ -68,6 +68,11 @@ func (fm *FileMonitor) checkRemovedFileRestored(event fileEvent, procInfo string
 	}
 	fm.sendFileFinding(f)
 	return true
+}
+
+// sameFileAndSize ignores the times: the digest decides on the content.
+func sameFileAndSize(a, b os.FileInfo) bool {
+	return a != nil && b != nil && os.SameFile(a, b) && a.Size() == b.Size()
 }
 
 // Capture before analyzer queuing: the writer may exit during content analysis,

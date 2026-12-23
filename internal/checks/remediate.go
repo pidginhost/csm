@@ -282,15 +282,27 @@ func (s SiteTarget) fixQuarantine(path string) RemediationResult {
 	if pin.readOnly(path) {
 		return pin.readOnlyRefusal()
 	}
-	return quarantineVerifiedTarget(path, info, pin)
+	return quarantineVerifiedTarget(path, info, pin, chosenContent(path, info, pin))
+}
+
+// chosenContent names the content of the file an operator chose, at any size.
+func chosenContent(path string, info os.FileInfo, pin *sitePin) string {
+	if !info.Mode().IsRegular() {
+		return ""
+	}
+	target, err := pin.open(path, info)
+	if err != nil {
+		return ""
+	}
+	defer target.Close()
+	return scanFileIdentity(target.File, info)
 }
 
 // quarantineVerifiedTarget quarantines the exact object admitted by the
 // caller's boundary check. Regular-file quarantine reopens the path and
 // verifies this identity before copying or unlinking it. A file in a
 // discovered site is taken from the directory pin holds.
-func quarantineVerifiedTarget(path string, info os.FileInfo, pin *sitePin) RemediationResult {
-
+func quarantineVerifiedTarget(path string, info os.FileInfo, pin *sitePin, scanned string) RemediationResult {
 	qPath := newQuarantinePath(quarantineDir, path)
 	var quarantineWarning string
 
@@ -300,7 +312,10 @@ func quarantineVerifiedTarget(path string, info os.FileInfo, pin *sitePin) Remed
 	if pin != nil {
 		move = pin.move
 	}
-	if err := quarantineTargetWith(path, qPath, info, meta, move); err != nil {
+	err := quarantineTargetWith(path, qPath, info, meta, func(path, qPath string, info os.FileInfo, data []byte) error {
+		return move(path, qPath, info, data, scanned)
+	})
+	if err != nil {
 		var completed bool
 		quarantineWarning, completed = completedQuarantineWarning(err)
 		if !completed {
@@ -376,7 +391,8 @@ func (s SiteTarget) fixKillAndQuarantine(ctx context.Context, path, details stri
 	} else {
 		// Quarantine the same object used for the process decision. If the path was
 		// replaced after validation, the pinned-identity quarantine refuses it.
-		result = quarantineVerifiedTarget(path, target, pin)
+		// The file is read only now, so its size cannot delay the signal.
+		result = quarantineVerifiedTarget(path, target, pin, chosenContent(path, target, pin))
 	}
 	// A refusal promises that nothing happened.
 	result.Refused = result.Refused && signalErr == nil && !killed

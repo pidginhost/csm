@@ -99,7 +99,7 @@ func TestFailedQuarantineIsRecordedAsFailed(t *testing.T) {
 
 	orig := quarantineTargetFn
 	t.Cleanup(func() { quarantineTargetFn = orig })
-	quarantineTargetFn = func(string, string, os.FileInfo, []byte) error {
+	quarantineTargetFn = func(string, string, os.FileInfo, []byte, string) error {
 		return errors.New("read-only file system")
 	}
 
@@ -278,7 +278,7 @@ func TestQuarantineAuditCoversSetupAndCompletedWarnings(t *testing.T) {
 				want = actionlog.Refused
 			case "replacement":
 				old := quarantineTargetFn
-				quarantineTargetFn = func(p, q string, i os.FileInfo, data []byte) error {
+				quarantineTargetFn = func(p, q string, i os.FileInfo, data []byte, scanned string) error {
 					if err := os.WriteFile(p, []byte("changed!"), 0600); err != nil {
 						return err
 					}
@@ -286,7 +286,7 @@ func TestQuarantineAuditCoversSetupAndCompletedWarnings(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					return old(p, q, fresh, data)
+					return old(p, q, fresh, data, scanned)
 				}
 				t.Cleanup(func() { quarantineTargetFn = old })
 			}

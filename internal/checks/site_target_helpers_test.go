@@ -22,7 +22,7 @@ func fixKillAndQuarantine(ctx context.Context, path, details string) Remediation
 func fixHtaccess(path string) RemediationResult { return SiteTarget{}.fixHtaccess(path) }
 
 func quarantineResolvedTarget(path string, info os.FileInfo) RemediationResult {
-	return quarantineVerifiedTarget(path, info, nil)
+	return quarantineVerifiedTarget(path, info, nil, "")
 }
 
 func cleanHtaccessFileIdentified(path string, expected os.FileInfo) RemediationResult {

@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -1600,7 +1601,11 @@ func readVersionedFromFd(fd, maxBytes int, stat func(int) os.FileInfo) ([]byte, 
 		return nil, nil
 	}
 	after := stat(fd)
-	if !checks.SameFileVersion(before, after) {
+	if checks.SameFileVersion(before, after) {
+		return data, after
+	}
+	// The same bytes in a second read are still the file that was scanned.
+	if !sameFileAndSize(before, after) || !bytes.Equal(data, readFromFd(fd, maxBytes)) {
 		return data, nil
 	}
 	return data, after

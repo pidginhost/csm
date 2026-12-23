@@ -2,7 +2,6 @@ package checks
 
 import (
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -116,8 +115,7 @@ func cleanInfectedFileAt(path string, expected os.FileInfo, site *alert.SiteBind
 		return result
 	}
 	defer target.Close()
-	verify := site != nil && identity != ""
-	if expected != nil && (!sameFileIdentity(expected, target.Info) || !verify && !sameContentShape(expected, target.Info)) {
+	if expected != nil && (!sameFileIdentity(expected, target.Info) || identity == "" && !sameContentShape(expected, target.Info)) {
 		result.Refused = true
 		result.Error = "file changed before automatic cleaning"
 		return result
@@ -133,7 +131,7 @@ func cleanInfectedFileAt(path string, expected os.FileInfo, site *alert.SiteBind
 		return result
 	}
 
-	if verify && scanIdentityPrefix(target.Info)+fmt.Sprintf("%x", sha256.Sum256(data)) != identity {
+	if identity != "" && contentIdentity(target.Info, hashBytes(data)) != identity {
 		audit.rec.Result = actionlog.Refused
 		result.Refused = true
 		result.Error = changedSinceScan

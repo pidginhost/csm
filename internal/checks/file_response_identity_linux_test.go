@@ -143,14 +143,14 @@ func TestAutoFileResponseSocketReplacementDoesNotTripBreaker(t *testing.T) {
 	sink := withActionSink(t)
 	f := responseFile(t, homes, "alice", "source.bin", []byte("original content"))
 	oldMove := quarantineTargetFn
-	quarantineTargetFn = func(path, qpath string, info os.FileInfo, data []byte) error {
+	quarantineTargetFn = func(path, qpath string, info os.FileInfo, data []byte, scanned string) error {
 		if err := os.Remove(path); err != nil {
 			return err
 		}
 		if err := unix.Mknod(path, unix.S_IFSOCK|0600, 0); err != nil {
 			return err
 		}
-		return oldMove(path, qpath, info, data)
+		return oldMove(path, qpath, info, data, scanned)
 	}
 	t.Cleanup(func() { quarantineTargetFn = oldMove })
 	AutoQuarantineFiles(cfg, []alert.Finding{f})

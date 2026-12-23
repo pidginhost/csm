@@ -66,8 +66,6 @@ type sitePin struct {
 	root, parent *safepath.Dir
 	site         *alert.SiteBinding
 	declared     func() bool
-	// Only the quarantine step of an account scan supplies a file identity.
-	scanIdentity string
 }
 
 // resolve admits path like resolveExistingFixPath does. A path outside every
@@ -429,13 +427,13 @@ func (p *sitePin) currentFile(path string, opened os.FileInfo) (os.FileInfo, err
 
 // move is quarantineTargetFn from the pinned directory, while path still leads
 // there. Both moves compare again right before they take the name.
-func (p *sitePin) move(path, qPath string, info os.FileInfo, data []byte) error {
-	return p.moveScanned(path, qPath, info, data, nil)
+func (p *sitePin) move(path, qPath string, info os.FileInfo, data []byte, scanned string) error {
+	return p.moveScanned(path, qPath, info, data, nil, scanned)
 }
 
 // moveScanned moves a regular file only while it is the version that was read
 // and still starts with scannedHead. Without scannedHead it is move.
-func (p *sitePin) moveScanned(path, qPath string, info os.FileInfo, data, scannedHead []byte) error {
+func (p *sitePin) moveScanned(path, qPath string, info os.FileInfo, data, scannedHead []byte, scanned string) error {
 	if err := p.inPlace(path); err != nil {
 		return err
 	}
@@ -443,7 +441,7 @@ func (p *sitePin) moveScanned(path, qPath string, info os.FileInfo, data, scanne
 	if info.IsDir() {
 		err = quarantineDirectoryIn(p.parent, path, qPath, info, data, func() error { return p.inPlace(path) })
 	} else {
-		err = quarantineSiteFile(p, path, qPath, info, data, scannedHead)
+		err = quarantineSiteFile(p, path, qPath, info, data, scannedHead, scanned)
 	}
 	warning, completed := completedQuarantineWarning(err)
 	if err != nil && !completed {

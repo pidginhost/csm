@@ -58,7 +58,7 @@ func TestFailedQuarantineIsNotRemembered(t *testing.T) {
 
 	orig := quarantineTargetFn
 	t.Cleanup(func() { quarantineTargetFn = orig })
-	quarantineTargetFn = func(string, string, os.FileInfo, []byte) error {
+	quarantineTargetFn = func(string, string, os.FileInfo, []byte, string) error {
 		return errors.New("read-only file system")
 	}
 

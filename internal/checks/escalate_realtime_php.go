@@ -105,12 +105,19 @@ func scheduledPHPFinding(path string) (alert.Finding, bool) {
 	} else {
 		result = analyzePHPContentReaderAt(path, f, info.Size())
 	}
+	// Other times ask for a second look at the content.
+	unchanged := func(now os.FileInfo) bool {
+		if SameFileVersion(info, now) {
+			return true
+		}
+		return digest != "" && scanFileIdentity(f, info) == contentIdentity(info, digest) && sameFileAndSize(info, now)
+	}
 	after, err := f.Stat()
-	if err != nil || !SameFileVersion(info, after) || target.Check() != nil {
+	if err != nil || !unchanged(after) || target.Check() != nil {
 		return alert.Finding{}, false
 	}
 	current, err := target.Parent.Stat(target.Name)
-	if err != nil || !SameFileVersion(info, current) {
+	if err != nil || !unchanged(current) {
 		return alert.Finding{}, false
 	}
 	if !result.readOK || result.severity != alert.Critical {

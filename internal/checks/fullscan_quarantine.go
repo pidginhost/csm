@@ -56,7 +56,8 @@ func (s SiteTarget) QuarantineFindingFile(f alert.Finding) (RemediationResult, b
 	if f.ScanQuarantineRefusal != "" {
 		return RemediationResult{Refused: true, Error: f.ScanQuarantineRefusal}, true
 	}
-	if cleanedSinceScan(f, f.FilePath, info) {
+	content, scanned := readJudgedContent(f.FilePath, info)
+	if cleanedSinceScan(f, f.FilePath, info, content) {
 		return RemediationResult{}, false
 	}
 	roots := effectiveFixRoots(fixQuarantineAllowedRoots, quarantineExtraRoots...)
@@ -81,15 +82,15 @@ func (s SiteTarget) QuarantineFindingFile(f alert.Finding) (RemediationResult, b
 			if err != nil {
 				return fixError(err), true
 			}
-			pin.scanIdentity = f.ScanFileIdentity
 		}
+		scanned = f.ScanFileIdentity
 		if prefix := scanIdentityPrefix(info); prefix == "" || !strings.HasPrefix(f.ScanFileIdentity, prefix) {
 			return RemediationResult{Refused: true, Error: changedSinceScan}, true
 		}
 	}
 	var clean CleanResult
 	if shouldClean {
-		clean = cleanInfectedFileAt(f.FilePath, info, site, pin, f.ScanFileIdentity)
+		clean = cleanInfectedFileAt(f.FilePath, info, site, pin, scanned)
 		switch {
 		case clean.WholeFile:
 			// A clean would leave a stub. Quarantine the whole file below.
@@ -128,7 +129,7 @@ func (s SiteTarget) QuarantineFindingFile(f alert.Finding) (RemediationResult, b
 	if clean.WholeFile {
 		return quarantineWholeFile(path, clean, pin), true
 	}
-	return quarantineVerifiedTarget(path, info, pin), true
+	return quarantineVerifiedTarget(path, info, pin, scanned), true
 }
 
 // The cleaner's refusal describes bytes it read earlier, not whatever now
@@ -136,12 +137,13 @@ func (s SiteTarget) QuarantineFindingFile(f alert.Finding) (RemediationResult, b
 func quarantineWholeFile(path string, clean CleanResult, pin *sitePin) RemediationResult {
 	qPath := newQuarantinePath(quarantineDir, path)
 	meta := quarantineMetadata(path, clean.wholeFileInfo, "Whole-file malware")
+	scanned := contentIdentity(clean.wholeFileInfo, hashBytes(clean.wholeFileContent))
 	meta.Site = pin.binding()
 	err := quarantineTargetWith(path, qPath, clean.wholeFileInfo, meta, func(path, qPath string, info os.FileInfo, data []byte) error {
 		if pin != nil {
-			return pin.moveScanned(path, qPath, info, data, clean.wholeFileContent)
+			return pin.moveScanned(path, qPath, info, data, clean.wholeFileContent, scanned)
 		}
-		return quarantineFileVersionedTOCTOUSafeFD(path, qPath, info, data, -1, clean.wholeFileContent)
+		return quarantineFileVersionedTOCTOUSafeFD(path, qPath, info, data, -1, clean.wholeFileContent, scanned)
 	})
 	warning := ""
 	if err != nil {
