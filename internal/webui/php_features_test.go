@@ -52,6 +52,17 @@ func TestPHPSettingsHiddenWithoutPHP(t *testing.T) {
 	}
 }
 
+func TestPermissionHelpMatchesHost(t *testing.T) {
+	full, _ := LookupSettingsSection("auto_response")
+	for _, php := range []bool{false, true} {
+		sec, _ := filterSettingsSection(full, map[string]bool{"php": php})
+		help := lookupSchemaField(sec, "enforce_permissions").Help
+		if strings.Contains(help, "PHP") != php || !strings.Contains(help, "setuid") {
+			t.Errorf("php=%v: help = %q", php, help)
+		}
+	}
+}
+
 const phpSettingsYAML = `hostname: t.example.com
 auto_response:
   enabled: true
