@@ -143,7 +143,7 @@ func TestSiteDroppedWarnsOncePerSite(t *testing.T) {
 	rows := h.want(t, "after a restart", "site:@/srv/a", "site:@/srv/b")
 	for _, f := range rows {
 		mustContain(t, f.Message, "Site no longer scanned: "+f.FilePath)
-		mustContain(t, f.Details, "No web server declaration leads to this directory any more", "account_roots")
+		mustContain(t, f.Details, "No web server declaration leads to an existing site here.", "account_roots")
 	}
 	h.want(t, "still gone", "site:@/srv/a", "site:@/srv/b")
 	saved := h.saved(t)
@@ -245,32 +245,117 @@ func TestSiteDroppedRefusedDeclarationIsNoMove(t *testing.T) {
 	mustContain(t, h.want(t, "one moved, one refused", "site:@/srv/r1")[0].Details, "still names this site")
 }
 
-// UserDir declares every user's site with the same text.
-func TestSiteDroppedUserDirKeepsUsersApart(t *testing.T) {
-	h := newDroppedHost(t)
+// userDirHost serves one UserDir site per name. The returned accounts and
+// error are what the next discovery reads.
+func userDirHost(t *testing.T, names ...string) (h *droppedHost, accounts *[]platform.SiteAccount, listErr *error) {
+	t.Helper()
+	h, accounts, listErr = newDroppedHost(t), new([]platform.SiteAccount), new(error)
 	uid := uint32(os.Getuid())
-	var accounts []platform.SiteAccount
-	for _, name := range []string{"alice", "bob"} {
+	for _, name := range names {
 		h.dir(t, "home/"+name+"/public_html")
 		h.own(uid, "home/"+name, "home/"+name+"/public_html")
-		accounts = append(accounts, platform.SiteAccount{UID: uid, Name: name, Home: h.p("home/" + name)})
+		*accounts = append(*accounts, platform.SiteAccount{UID: uid, Name: name, Home: h.p("home/" + name)})
 	}
 	prev := siteAccounts
 	t.Cleanup(func() { siteAccounts = prev })
-	siteAccounts = func() ([]platform.SiteAccount, error) { return accounts, nil }
+	siteAccounts = func() ([]platform.SiteAccount, error) { return *accounts, *listErr }
 	withAccountRoots(t, h.p("home"))
 	h.set(func(i *platform.Info) {
 		i.ApacheState, i.NginxState = platform.ServiceActive, platform.ServiceInactive
 	})
-	h.conf(t, "etc/apache2/apache2.conf", "UserDir public_html\n")
+	h.dir(t, "srv/main")
+	h.conf(t, "etc/apache2/apache2.conf", "DocumentRoot @/srv/main\nUserDir public_html\n")
 	h.want(t, "record")
-	if n := strings.Count(h.saved(t), `"path"`); n != 2 {
-		t.Fatalf("recorded %d user sites: %s", n, h.saved(t))
+	if n := strings.Count(h.saved(t), `"path"`); n != len(names)+1 {
+		t.Fatalf("recorded %d sites, want %d: %s", n, len(names)+1, h.saved(t))
 	}
+	return h, accounts, listErr
+}
+
+// UserDir declares every user's site with the same text.
+func TestSiteDroppedUserDirKeepsUsersApart(t *testing.T) {
+	h, _, _ := userDirHost(t, "alice", "bob")
 	if err := os.Remove(h.p("home/alice/public_html")); err != nil {
 		t.Fatal(err)
 	}
-	h.want(t, "one user removed the directory", "site:@/home/alice/public_html")
+	rows := h.want(t, "one user removed the directory", "site:@/home/alice/public_html")
+	mustContain(t, rows[0].Details, "No web server declaration leads to an existing site here.")
+}
+
+// Each broken user gets the reason csm doctor gives for that user.
+func TestSiteDroppedUserDirReasons(t *testing.T) {
+	h, accounts, _ := userDirHost(t, "alice", "bob", "carol", "dave")
+	(*accounts)[0].UID++
+	prev := userDirStat
+	t.Cleanup(func() { userDirStat = prev })
+	userDirStat = func(p string) (os.FileInfo, error) {
+		if strings.Contains(p, "/bob/") || strings.Contains(p, "/carol/") {
+			return nil, os.ErrPermission
+		}
+		return prev(p)
+	}
+	rows := h.want(t, "broken", "site:@/home/alice/public_html", "site:@/home/bob/public_html", "site:@/home/carol/public_html")
+	details := map[string]string{}
+	for _, f := range rows {
+		details[f.FilePath] = f.Details
+	}
+	for path, reason := range map[string]string{"home/alice": "home not owned by the account", "home/bob/public_html": "folder unreadable", "home/carol/public_html": "folder unreadable"} {
+		issues := ResolveSiteRoots(context.Background(), h.cfg).Issues
+		i := slices.IndexFunc(issues, func(i SiteIssue) bool { return i.Path == h.p(path) })
+		if i < 0 {
+			t.Fatalf("doctor has no problem for %s: %+v", path, issues)
+		}
+		site := h.p(strings.TrimSuffix(path, "/public_html") + "/public_html")
+		mustContain(t, details[site], "still names this site", reason, issues[i].Message(), issues[i].Remedy)
+	}
+}
+
+// A fault no tenant can cause is one row, whoever owns the sites it hides.
+func TestSiteDroppedHostWideGapIsOneRow(t *testing.T) {
+	t.Run("variable root", func(t *testing.T) {
+		h := newDroppedHost(t)
+		var sites []string
+		for i := range 40 {
+			site := fmt.Sprintf("srv/s%02d", i)
+			h.own(uint32(5000+i), site)
+			sites = append(sites, site)
+		}
+		h.serve(t, append(sites, "srv/keep")...)
+		h.want(t, "record")
+		h.nginx(t, "server {\n root @/srv/$host;\n}\n", "srv/keep")
+		f := h.want(t, "variable root", "server:nginx")[0]
+		mustContain(t, f.Message, ": 40")
+		mustContain(t, f.Details, "variable-dependent path")
+	})
+	t.Run("owner of a link", func(t *testing.T) {
+		h := newDroppedHost(t)
+		var sites []string
+		for i := range 40 {
+			home := fmt.Sprintf("srv/s%02d", i)
+			h.dir(t, home+"/r1")
+			h.link(t, "r1", home+"/current")
+			h.own(uint32(5000+i), home, home+"/r1", home+"/current")
+			sites = append(sites, home+"/current")
+		}
+		siteOwner = func(uid uint32) (string, bool, error) { return fmt.Sprintf("user%d", uid), uid >= 5000, nil }
+		h.nginx(t, "", sites...)
+		h.want(t, "record")
+		siteOwner = func(uint32) (string, bool, error) { return "", false, os.ErrPermission }
+		f := h.want(t, "unreadable", "server:nginx")[0]
+		mustContain(t, f.Message, ": 40")
+		mustContain(t, f.Details, "still names this site", "owner lookup failed")
+	})
+	t.Run("account records", func(t *testing.T) {
+		var names []string
+		for i := range 40 {
+			names = append(names, fmt.Sprintf("user%02d", i))
+		}
+		h, _, listErr := userDirHost(t, names...)
+		*listErr = os.ErrPermission
+		f := h.want(t, "unreadable", "server:apache")[0]
+		mustContain(t, f.Message, ": 40")
+		mustContain(t, f.Details, "account enumeration failed")
+	})
 }
 
 func TestSiteDroppedWholeServer(t *testing.T) {
@@ -448,7 +533,7 @@ func TestSiteDroppedDuringScanIsReportedNext(t *testing.T) {
 func (h *droppedHost) dismiss(t *testing.T, rows ...alert.Finding) {
 	t.Helper()
 	for _, f := range rows {
-		if _, ok := h.st.DismissFindingAsShown(f.Key(), ""); !ok {
+		if _, ok := h.st.DismissFindingAsShown(f.Key(), f.ContentSHA256); !ok {
 			t.Fatalf("dismissing %s was refused", f.Key())
 		}
 	}
@@ -643,6 +728,8 @@ func TestSiteDroppedSuppression(t *testing.T) {
 	if f := h.want(t, "gone", "site:@/srv/a")[0]; !h.st.IsSuppressed(f, rules) {
 		t.Error("the rule for the site does not hide its row")
 	}
+	h.nginx(t, "", "srv/a", "srv/b")
+	h.want(t, "found again")
 	h.set(func(i *platform.Info) { i.NginxState = platform.ServiceInactive })
 	f := h.want(t, "down", "server:nginx")[0]
 	mustContain(t, f.Details, h.p("srv/a"))
@@ -669,4 +756,234 @@ func TestSiteDroppedParallelRunAddsSite(t *testing.T) {
 	h.want(t, "next run")
 	h.nginx(t, "")
 	h.want(t, "both known", "site:@/srv/a", "site:@/srv/new")
+}
+
+// The operator can dismiss the listed row while a scan that already counted
+// one more site has not stored its rows yet.
+func TestSiteDroppedDismissalDuringScan(t *testing.T) {
+	h := newDroppedHost(t)
+	alice := h.many(uidAlice, "srv/alice", 12)
+	h.serve(t, append(alice, "srv/keep")...)
+	h.want(t, "record")
+	h.nginx(t, "", alice[11], "srv/keep")
+	shown := h.want(t, "eleven", "owner:alice")
+	h.nginx(t, "", "srv/keep")
+	findings, purge := runParallelWithContext(context.Background(), h.cfg, h.st, []namedCheck{{"site_dropped", CheckSiteDropped}}, "test", true)
+	h.dismiss(t, shown...)
+	StoreLatestScanFindingsWithCoverage(h.st, purge, findings, nil)
+	// The error is a repeated warning, never a lost one.
+	rows := h.want(t, "the twelfth was never judged", "owner:alice")
+	mustContain(t, rows[0].Message, ": 12")
+	if h.st.Acknowledged(rows[0]) {
+		t.Error("the dismissal of eleven sites covers twelve")
+	}
+	// The list the operator loaded earlier no longer matches the row.
+	if _, ok := h.st.DismissFindingAsShown(rows[0].Key(), shown[0].ContentSHA256); ok {
+		t.Error("a stale page dismissed a row that lists another site")
+	}
+	h.st.DismissFindingWithUndo(rows[0].Key())
+	h.want(t, "all twelve judged")
+	h.want(t, "and forgotten")
+}
+
+func TestSiteDroppedDropsUnusableRecords(t *testing.T) {
+	h := newDroppedHost(t)
+	h.serve(t, "srv/a")
+	prev := siteDroppedWarn
+	t.Cleanup(func() { siteDroppedWarn = prev })
+	var logged []string
+	siteDroppedWarn = func(msg string, _ ...any) { logged = append(logged, msg) }
+	h.st.SetRaw(siteDroppedStateKey, `[{"path":"/srv/x"},{"servers":["nginx"]},{"path":"/srv/y","servers":["nginx"]}]`)
+	h.nginx(t, "include @/etc/nginx/missing.conf;\n", "srv/a")
+	h.want(t, "one usable record", "site:/srv/y")
+	if len(logged) != 1 || strings.Contains(h.saved(t), "/srv/x") {
+		t.Errorf("logged %q, state %s", logged, h.saved(t))
+	}
+}
+
+func TestSiteDroppedServersAreDismissedApart(t *testing.T) {
+	h := newDroppedHost(t)
+	h.serve(t, "srv/both", "srv/n")
+	h.apache(t, "srv/both")
+	h.want(t, "record")
+	servers := func(apache, nginx platform.ServiceState) {
+		h.set(func(i *platform.Info) { i.ApacheState, i.NginxState = apache, nginx })
+	}
+	servers(platform.ServiceInactive, platform.ServiceInactive)
+	rows := h.want(t, "both down", "server:apache", "server:nginx")
+	apache := slices.IndexFunc(rows, func(f alert.Finding) bool { return f.DedupKey == "server:apache" })
+	h.dismiss(t, rows[1-apache])
+	h.want(t, "nginx dismissed", "server:apache")
+	h.want(t, "and stays so", "server:apache")
+	// The dismissal was about Nginx. Apache running without the site is news.
+	servers(platform.ServiceActive, platform.ServiceInactive)
+	h.dir(t, "srv/other")
+	h.apache(t, "srv/other")
+	h.dismiss(t, h.want(t, "apache lost it", "site:@/srv/both")...)
+	h.want(t, "both dismissed")
+	if strings.Contains(h.saved(t), "srv/both") {
+		t.Error("the site is still stored")
+	}
+}
+
+// A site that was gone before its server stopped keeps its own row.
+func TestSiteDroppedBeforeServerStopped(t *testing.T) {
+	h := newDroppedHost(t)
+	h.serve(t, "srv/a", "srv/b")
+	h.want(t, "record")
+	h.nginx(t, "", "srv/b")
+	h.want(t, "a removed", "site:@/srv/a")
+	for _, down := range []platform.ServiceState{platform.ServiceInactive, platform.ServiceUnknown} {
+		h.set(func(i *platform.Info) { i.NginxState = down })
+		for _, f := range h.want(t, "nginx down", "site:@/srv/a", "server:nginx") {
+			if f.DedupKey == "server:nginx" {
+				mustContain(t, f.Message, ": 1")
+				h.dismiss(t, f)
+			}
+		}
+		h.set(func(i *platform.Info) { i.NginxState = platform.ServiceActive })
+		h.want(t, "nginx up, a still gone", "site:@/srv/a")
+	}
+}
+
+// Coverage ends a drop-out. A dismissal of the old row, made before the scan
+// that found the site covered, says nothing about the next one.
+func TestSiteDroppedAfterCoverageIsNew(t *testing.T) {
+	h := newDroppedHost(t)
+	h.modelConfiguredPaths(t, nil)
+	h.serve(t, "srv/a", "srv/b")
+	h.want(t, "record")
+	h.nginx(t, "", "srv/b")
+	h.dismiss(t, h.want(t, "gone", "site:@/srv/a")...)
+	h.cfg.AccountRoots = []string{h.p("srv/a")}
+	h.want(t, "covered")
+	h.cfg.AccountRoots = nil
+	if rows := h.want(t, "uncovered", "site:@/srv/a"); h.st.Acknowledged(rows[0]) {
+		t.Error("the old dismissal still covers the site")
+	}
+}
+
+func TestSiteDroppedCollapsesAboveTen(t *testing.T) {
+	h := newDroppedHost(t)
+	alice := h.many(uidAlice, "srv/alice", siteDroppedCollapseCap+1)
+	h.serve(t, append(alice, "srv/keep")...)
+	h.want(t, "record")
+	var own []string
+	for _, site := range alice[1:] {
+		own = append(own, "site:@/"+site)
+	}
+	h.nginx(t, "", alice[0], "srv/keep")
+	h.want(t, "ten", own...)
+	if strings.Contains(h.saved(t), "owner:alice") {
+		t.Errorf("stored a row that was not reported: %s", h.saved(t))
+	}
+	h.nginx(t, "", "srv/keep")
+	h.want(t, "eleven", "owner:alice")
+	if strings.Contains(h.saved(t), "site:") {
+		t.Errorf("stored a row that was not reported: %s", h.saved(t))
+	}
+}
+
+// A refused UserDir home does not hold back a site that another declaration
+// of the same path has moved.
+func TestSiteDroppedMoveBeatsRefusedHome(t *testing.T) {
+	h, accounts, _ := userDirHost(t, "alice")
+	h.dir(t, "home/alice/r1")
+	h.dir(t, "home/alice/r2")
+	h.own((*accounts)[0].UID, "home/alice/r1", "home/alice/r2")
+	relink := func(to string) {
+		if err := os.Remove(h.p("home/alice/public_html")); err != nil {
+			t.Fatal(err)
+		}
+		h.link(t, to, "home/alice/public_html")
+		h.own((*accounts)[0].UID, "home/alice/public_html")
+	}
+	siteOwner = func(uid uint32) (string, bool, error) { return "alice", uid == (*accounts)[0].UID, nil }
+	relink("r1")
+	h.nginx(t, "", "home/alice/public_html")
+	h.set(func(i *platform.Info) { i.NginxState = platform.ServiceActive })
+	h.want(t, "record")
+	relink("r2")
+	withAccountRoots(t, h.p("srv"))
+	if newSiteRefusals(ResolveSiteRoots(context.Background(), h.cfg).Issues).find(h.p("home/alice/public_html")) == nil {
+		t.Fatal("the home is not refused")
+	}
+	h.want(t, "moved")
+	if strings.Contains(h.saved(t), "alice/r1") || !strings.Contains(h.saved(t), "alice/r2") {
+		t.Errorf("state %s, want only r2", h.saved(t))
+	}
+}
+
+func TestSiteDroppedOwnerText(t *testing.T) {
+	src := []SiteSource{{Family: platform.WSNginx, Kind: "root", mapped: "/srv/a"}}
+	sites := servedSites(SiteRoots{Roots: []SiteRoot{
+		{Path: "/srv/a", UID: 1001, Account: "al\u202eice", Sources: src},
+		{Path: "/srv/b", UID: 33, Sources: src},
+	}})
+	if a, b := sites["/srv/a"].Owner, sites["/srv/b"].Owner; a != `al\u202eice` || b != "UID 33" {
+		t.Errorf("owners %q and %q", a, b)
+	}
+}
+
+func TestSiteDroppedHidingIssue(t *testing.T) {
+	issue := func(family platform.WebServer, mapped string) SiteIssue {
+		return SiteIssue{Source: SiteSource{Family: family, mapped: mapped}}
+	}
+	site, home := issue(platform.WSNginx, "/srv/a"), issue(platform.WSNginx, "/srv/b")
+	whole, other := issue(platform.WSNginx, ""), issue(platform.WSApache, "")
+	warn := issue(platform.WSNginx, "")
+	warn.Severity = SiteIssueWarn
+	for _, tc := range []struct {
+		name     string
+		problems []SiteIssue
+		want     SiteIssue
+	}{
+		{"one that hides any site", []SiteIssue{other, site, whole}, whole},
+		{"else the first of the server", []SiteIssue{other, site, home}, site},
+		{"else the first", []SiteIssue{other, warn}, other},
+	} {
+		if got := hidingIssue(tc.problems, platform.WSNginx); got.Source.Family != tc.want.Source.Family || got.Source.mapped != tc.want.Source.mapped || got.Severity != tc.want.Severity {
+			t.Errorf("%s: got %+v, want %+v", tc.name, got.Source, tc.want.Source)
+		}
+	}
+}
+
+// The check's own time can end just after discovery did.
+func TestSiteDroppedCancelledAfterDiscovery(t *testing.T) {
+	h := newDroppedHost(t)
+	h.serve(t, "srv/a", "srv/b")
+	h.want(t, "record")
+	h.nginx(t, "", "srv/b")
+	saved := h.saved(t)
+	prev := discoverSiteRoots
+	t.Cleanup(func() { discoverSiteRoots = prev })
+	ctx, cancel := context.WithCancel(context.Background())
+	discoverSiteRoots = func(ctx context.Context, cfg *config.Config) SiteRoots {
+		defer cancel()
+		return prev(ctx, cfg)
+	}
+	if rows := CheckSiteDropped(ctx, h.cfg, h.st); rows != nil || h.saved(t) != saved {
+		t.Errorf("rows %+v state %s, want none and no change", rows, h.saved(t))
+	}
+}
+
+func TestSiteDroppedLogsFailedSave(t *testing.T) {
+	h := newDroppedHost(t)
+	dir := filepath.Join(t.TempDir(), "state")
+	st, err := state.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev := siteDroppedWarn
+	t.Cleanup(func() { siteDroppedWarn = prev })
+	var logged []string
+	siteDroppedWarn = func(msg string, _ ...any) { logged = append(logged, msg) }
+	h.serve(t, "srv/a")
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	CheckSiteDropped(context.Background(), h.cfg, st)
+	if len(logged) != 1 || !strings.Contains(logged[0], "was not saved") {
+		t.Errorf("logged %q", logged)
+	}
 }

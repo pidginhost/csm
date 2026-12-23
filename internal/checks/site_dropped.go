@@ -20,9 +20,11 @@ const (
 	siteDroppedCheck    = "site_dropped"
 	siteDroppedStateKey = "_site_dropped_known"
 	// siteDroppedCollapseCap is how many sites may share one owner or server
-	// before one row stands for them: a single fault must not spend the whole
-	// alerts.max_per_hour budget. It also bounds the sites such a row lists.
+	// before one row stands for them: a single fault must not fill the findings
+	// list and the alert with one row per site. It also bounds the sites such a
+	// row lists.
 	siteDroppedCollapseCap = 10
+	siteDroppedServerRow   = "server:"
 )
 
 var (
@@ -42,9 +44,10 @@ type knownSite struct {
 	Declared []string             `json:"declared"`
 	Servers  []platform.WebServer `json:"servers"`
 	Owner    string               `json:"owner"`
-	// Rows names the group rows that listed this site. Dismissing such a row
-	// covers these sites, not those that joined the group later.
-	Rows []string `json:"rows,omitempty"`
+	// Rows are the rows that last reported this dropped site, each with the
+	// digest of the sites it stood for, empty for a row of its own. The site is
+	// forgotten once every one of them is dismissed as it was.
+	Rows map[string]string `json:"rows,omitempty"`
 }
 
 type droppedSite struct {
@@ -67,49 +70,34 @@ func CheckSiteDropped(ctx context.Context, cfg *config.Config, store *state.Stor
 	// not look dropped here.
 	known := loadKnownSites(store)
 	snap := siteRootsFrom(ctx, cfg)
-	if ctx.Err() != nil || snap.unfinished() {
+	if snap.unfinished() {
 		markCheckIncomplete(ctx, siteDroppedCheck)
 		return nil
 	}
 
 	current := servedSites(snap)
-	dropped, present := compareSites(known, current, snap)
-	dismissed := func(row string) bool {
-		return store.Acknowledged(alert.Finding{Check: siteDroppedCheck, DedupKey: row})
-	}
-	dropped = slices.DeleteFunc(dropped, func(d droppedSite) bool {
-		return dismissed(siteDroppedRow(d.Path)) || slices.ContainsFunc(d.Rows, dismissed)
+	dropped, kept := compareSites(known, current, snap, func(row, digest string) bool {
+		return store.Acknowledged(alert.Finding{Check: siteDroppedCheck, DedupKey: row, ContentSHA256: digest})
 	})
-	findings, groups := droppedSiteFindings(dropped, snap.Problems())
+	findings := droppedSiteFindings(dropped, snap.Problems())
 	if ctx.Err() != nil {
 		markCheckIncomplete(ctx, siteDroppedCheck)
 		return nil
 	}
 
-	// A dismissal ends when its site is found again. One that still names a
-	// group is stale: the sites it covered were left out above.
-	rearm := slices.Clone(groups)
-	for path := range current {
-		rearm = append(rearm, siteDroppedRow(path))
+	// Whatever a dismissal covers was left out above, so one that still names a
+	// reported row is stale.
+	var reported []string
+	for _, f := range findings {
+		reported = append(reported, f.Key())
 	}
-	for _, site := range present {
-		rearm = append(rearm, siteDroppedRow(site.Path))
-	}
-	for i, row := range rearm {
-		rearm[i] = alert.Finding{Check: siteDroppedCheck, DedupKey: row}.Key()
-	}
-	store.RearmDismissedFindings(rearm)
-
-	kept := present
+	store.RearmDismissedFindings(reported)
 	for _, d := range dropped {
-		d.Rows = slices.DeleteFunc(slices.Clone(d.groups), func(g string) bool { return !slices.Contains(groups, g) })
 		kept = append(kept, d.knownSite)
 	}
 	storeKnownSites(store, known, kept, current)
 	return findings
 }
-
-func siteDroppedRow(path string) string { return "site:" + path }
 
 // unfinished reports a discovery that says nothing about the host: cancelled,
 // panicked, or on a host that turned out to have a panel.
@@ -145,9 +133,10 @@ func servedSites(snap SiteRoots) map[string]knownSite {
 }
 
 // compareSites splits the known sites that no server declares now into those
-// dropped from discovery and those a scan still covers. A site whose declared
-// path leads to another directory has moved and is in neither.
-func compareSites(known []knownSite, current map[string]knownSite, snap SiteRoots) (dropped []droppedSite, present []knownSite) {
+// dropped from discovery and those a scan still covers. In neither are a site
+// whose declared path leads to another directory, because it has moved, and
+// one whose rows are all dismissed.
+func compareSites(known []knownSite, current map[string]knownSite, snap SiteRoots, dismissed func(row, digest string) bool) (dropped []droppedSite, present []knownSite) {
 	roots := make(map[string]bool, len(snap.Roots))
 	for _, root := range snap.Roots {
 		roots[EscapeSiteText(root.Path)] = true
@@ -159,28 +148,22 @@ func compareSites(known []knownSite, current map[string]knownSite, snap SiteRoot
 		}
 	}
 	problems := snap.Problems()
-	refused := make(map[string]SiteIssue)
-	for _, issue := range problems {
-		path := EscapeSiteText(issue.Source.mapped)
-		if _, seen := refused[path]; path != "" && !seen && !resolved[path] {
-			refused[path] = issue
-		}
-	}
+	refusals := newSiteRefusals(problems)
 
 	for _, site := range known {
 		if _, ok := current[site.Path]; ok {
 			continue
 		}
-		d := droppedSite{knownSite: site}
-		var issue *SiteIssue
+		var refusal *SiteIssue
 		moved := false
 		for _, path := range site.Declared {
-			if i, ok := refused[path]; ok && issue == nil {
-				issue = &i
+			if resolved[path] {
+				moved = true
+			} else if refusal == nil {
+				refusal = refusals.find(path)
 			}
-			moved = moved || resolved[path]
 		}
-		if moved && issue == nil && !roots[site.Path] {
+		if moved && refusal == nil && !roots[site.Path] {
 			continue
 		}
 		if siteWithin(site.Path, roots) {
@@ -188,40 +171,92 @@ func compareSites(known []knownSite, current map[string]knownSite, snap SiteRoot
 			present = append(present, site)
 			continue
 		}
-		if issue != nil {
-			d.cause = "The web server configuration still names this site, but CSM cannot use it: " + issue.Message() + "."
-			d.remedy = issue.Remedy
-			d.groups = []string{"owner:" + site.Owner}
-			dropped = append(dropped, d)
+
+		d := droppedSite{knownSite: site}
+		d.Rows = make(map[string]string)
+		ownRow := false
+		for row, digest := range site.Rows {
+			if dismissed(row, digest) {
+				d.Rows[row] = digest
+			}
+			ownRow = ownRow || !strings.HasPrefix(row, siteDroppedServerRow)
+		}
+		if len(site.Rows) > 0 && len(d.Rows) == len(site.Rows) {
 			continue
 		}
-		for _, server := range site.Servers {
-			if slices.Contains(snap.down, server) {
-				d.down = true
-				d.groups = append(d.groups, "server:"+string(server))
+		// A site that was gone before its server went down keeps its own row.
+		if refusal == nil && !ownRow {
+			for _, server := range site.Servers {
+				row := siteDroppedServerRow + string(server)
+				if _, done := d.Rows[row]; !done && slices.Contains(snap.down, server) {
+					d.groups = append(d.groups, row)
+				}
 			}
+			d.down = len(d.groups) > 0
 		}
+		issue := refusal
 		switch {
 		case d.down:
 			// The row of each server gives the reason.
+		case refusal != nil:
+			d.cause = "The web server configuration still names this site, but CSM cannot use it: " + refusal.Message() + "."
+			d.remedy = refusal.Remedy
 		case !snap.Complete:
 			gap := hidingIssue(problems, site.Servers[0])
+			issue = &gap
 			d.cause = "CSM found no declaration for this site, but could not read everything: " + gap.Message() + "."
 			d.remedy = gap.Remedy
-			d.groups = []string{"owner:" + site.Owner}
-			if gap.Source.Kind == "" && gap.Source.Family == site.Servers[0] {
-				// Unread configuration can hide sites of every owner. A tenant
-				// can cause the other gaps, and they must not merge owners.
-				d.groups = []string{"server:" + string(site.Servers[0])}
-			}
 		default:
-			d.cause = "No web server declaration leads to this directory any more."
+			d.cause = "No web server declaration leads to an existing site here."
 			d.remedy = "If the site is still in use, restore its configuration or add the directory to account_roots."
+		}
+		if !d.down {
 			d.groups = []string{"owner:" + site.Owner}
+			// A tenant can cause a problem of one path or home, which must not
+			// merge owners. Any other, or unreadable account records, can cost
+			// sites of every owner.
+			hostWide := issue != nil && (issue.Source.mapped == "" || issue.Remedy == remedySiteRootOwner)
+			if hostWide && !slices.Contains(snap.down, site.Servers[0]) {
+				d.groups = []string{siteDroppedServerRow + string(site.Servers[0])}
+			}
 		}
 		dropped = append(dropped, d)
 	}
 	return dropped, present
+}
+
+// siteRefusals holds the issues that cost one declared path, and those that
+// cost every path below a UserDir home.
+type siteRefusals struct{ paths, homes map[string]SiteIssue }
+
+func newSiteRefusals(problems []SiteIssue) siteRefusals {
+	r := siteRefusals{make(map[string]SiteIssue), make(map[string]SiteIssue)}
+	for _, issue := range problems {
+		if issue.Source.mapped == "" {
+			continue
+		}
+		into := r.paths
+		if issue.Source.Kind == "UserDir" && issue.Source.Path == "" {
+			into = r.homes
+		}
+		path := EscapeSiteText(issue.Source.mapped)
+		if _, seen := into[path]; !seen {
+			into[path] = issue
+		}
+	}
+	return r
+}
+
+func (r siteRefusals) find(path string) *SiteIssue {
+	if issue, ok := r.paths[path]; ok {
+		return &issue
+	}
+	for dir := filepath.Dir(path); dir != path; path, dir = dir, filepath.Dir(dir) {
+		if issue, ok := r.homes[dir]; ok {
+			return &issue
+		}
+	}
+	return nil
 }
 
 func siteWithin(path string, roots map[string]bool) bool {
@@ -238,15 +273,15 @@ func siteWithin(path string, roots map[string]bool) bool {
 }
 
 // hidingIssue picks the gap that best explains a missing declaration of
-// server: configuration it could not read, then any gap of that server, then
-// the first one.
+// server: one of that server that can hide any site, then any gap of that
+// server, then the first one.
 func hidingIssue(problems []SiteIssue, server platform.WebServer) SiteIssue {
 	best, rank := problems[0], 0
 	for _, issue := range problems {
 		if issue.Severity != SiteIssueGap || issue.Source.Family != server {
 			continue
 		}
-		if issue.Source.Kind == "" {
+		if issue.Source.mapped == "" {
 			return issue
 		}
 		if rank == 0 {
@@ -257,9 +292,9 @@ func hidingIssue(problems []SiteIssue, server platform.WebServer) SiteIssue {
 }
 
 // droppedSiteFindings gives each dropped site a row of its own, or one row per
-// server that is down and per group above the cap. It returns the group rows
-// it used.
-func droppedSiteFindings(dropped []droppedSite, problems []SiteIssue) (findings []alert.Finding, groups []string) {
+// server that is down and per group above the cap. It notes the row in every
+// site it stands for.
+func droppedSiteFindings(dropped []droppedSite, problems []SiteIssue) (findings []alert.Finding) {
 	members := make(map[string][]droppedSite)
 	for _, d := range dropped {
 		for _, group := range d.groups {
@@ -272,13 +307,13 @@ func droppedSiteFindings(dropped []droppedSite, problems []SiteIssue) (findings 
 		down := slices.ContainsFunc(sites, func(d droppedSite) bool { return d.down })
 		if !down && len(sites) <= siteDroppedCollapseCap {
 			for _, d := range sites {
-				f := siteDroppedFinding("Site no longer scanned: "+d.Path, siteDroppedRow(d.Path), d.cause, d.remedy)
+				f := siteDroppedFinding("Site no longer scanned: "+d.Path, "site:"+d.Path, d.cause, d.remedy)
 				f.FilePath = d.Path
+				d.Rows[f.DedupKey] = ""
 				findings = append(findings, f)
 			}
 			continue
 		}
-		groups = append(groups, group)
 		if down {
 			cause, remedy := serverDownText(problems, platform.WebServer(name))
 			for i := range sites {
@@ -289,9 +324,18 @@ func droppedSiteFindings(dropped []droppedSite, problems []SiteIssue) (findings 
 		if kind == "owner" {
 			message = fmt.Sprintf("Sites owned by %s no longer scanned: %d", name, len(sites))
 		}
-		findings = append(findings, siteDroppedFinding(message, group, siteDroppedList(sites)...))
+		f := siteDroppedFinding(message, group, siteDroppedList(sites)...)
+		var paths []string
+		for _, d := range sites {
+			paths = append(paths, d.Path)
+		}
+		f.ContentSHA256 = hashBytes([]byte(strings.Join(paths, "\n")))
+		for _, d := range sites {
+			d.Rows[group] = f.ContentSHA256
+		}
+		findings = append(findings, f)
 	}
-	return findings, groups
+	return findings
 }
 
 func siteDroppedFinding(message, row string, details ...string) alert.Finding {
@@ -347,7 +391,11 @@ func loadKnownSites(store *state.Store) []knownSite {
 		siteDroppedWarn("the stored list of found sites cannot be read; this scan starts a new one", "err", err)
 		return nil
 	}
-	return known
+	usable := slices.DeleteFunc(known, func(s knownSite) bool { return s.Path == "" || len(s.Servers) == 0 })
+	if n := len(known) - len(usable); n > 0 {
+		siteDroppedWarn("the stored list of found sites has entries that cannot be used; they are dropped", "count", n)
+	}
+	return usable
 }
 
 // storeKnownSites saves the sites of this scan and the earlier ones still

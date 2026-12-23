@@ -635,7 +635,9 @@ func (x *apacheSiteRootExtractor) userDir(scopes []apacheUserDir, id int) {
 		}
 		if home.reason != "" {
 			x.resolver.refuse(home.path)
-			x.issue(at, home.path, home.reason, home.remedy)
+			src := at
+			src.mapped = filepath.Clean(home.path)
+			x.issue(src, home.path, home.reason, home.remedy)
 		} else if home.path != "" {
 			for _, d := range dirs {
 				x.userDirFolder(&home, d, mapCond)
@@ -726,6 +728,7 @@ func (x *apacheSiteRootExtractor) userDirFolder(home *apacheUserHome, d apacheSe
 			continue
 		case folderUnreadable:
 			x.resolver.refuse(path)
+			src.mapped = filepath.Clean(path)
 			x.issue(src, path, "per-user folder unreadable", remedyApacheUserDirFolder)
 			uncertain = true
 		case folderNotDirectory:

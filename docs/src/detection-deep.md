@@ -1058,17 +1058,17 @@ Discovery does not change automatic responses. Automatic file actions in these s
 
 ### Sites no longer found
 
-On a host without a panel, each deep scan compares the sites it found with those of earlier scans. `site_dropped` is a warning for each site that is gone, because scans no longer cover it. The first scan only records the sites.
+On a host without a panel, each deep scan compares the sites it found with those of earlier scans. `site_dropped` is a warning for each site that is gone, because the scans listed under [Sites served by Apache and Nginx](#sites-served-by-apache-and-nginx) no longer cover it as a site. The first scan only records the sites.
 
 | The warning says | What to do |
 |------------------|------------|
 | The configuration still names the site, but CSM cannot use it | Follow the fix in the warning. `csm doctor` shows the same one |
 | CSM found no declaration, but could not read everything | Fix the named problem first. The site may still be served |
-| No declaration leads to the directory any more | If the site is still in use, restore its configuration or list the directory in `account_roots` |
-| The service of a web server is stopped, or its configuration cannot be read | Start the service or fix the configuration. One warning covers all sites of that server |
-| Sites owned by one account, or sites of one server, are no longer scanned | More than 10 sites went for this reason. The warning counts them and lists the first ones |
+| No declaration leads to an existing site there | If the site is still in use, restore its configuration or list the directory in `account_roots` |
+| The service of a web server is stopped, or its configuration cannot be read | Start the service or fix the configuration. One warning covers all sites of that server, except those that were already gone |
+| Sites owned by one account, or sites of one server, are no longer scanned | More than 10 sites went together. The warning counts them and lists the first ones |
 
-If the change is intended, dismiss the warning. It returns only if CSM finds the site again and then loses it. A dismissed warning for several sites covers the sites it counted, not those that go later. A suppression rule for the path stays in force, so it hides later warnings for that site too.
+If the change is intended, dismiss the warning. It returns only if CSM finds the site again and then loses it. A dismissed warning for several sites covers the sites it counted, not those that go later. If those sites changed while you dismissed it, it comes back. A suppression rule for the path stays in force, so it hides later warnings for that site too.
 
 The warning clears when a deep scan finds the site again. A scan that could not finish looking for sites changes nothing.
 
@@ -1081,6 +1081,7 @@ There is no warning in these cases:
 | Limit | Effect |
 |-------|--------|
 | Real-time monitoring | It keeps watching the sites found when CSM started, including a dropped one, until CSM restarts |
+| A site that two stopped servers served | Both warnings count it. It is dismissed once you dismiss both |
 | A warning that covers several sites | When more sites join it, the count changes without a new alert |
 | A site that comes and goes | Alert email is sent again only after a day without the warning |
 | 5000 stored sites | CSM logs a line and does not remember further sites |

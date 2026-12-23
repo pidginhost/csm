@@ -119,8 +119,9 @@ type SiteSource struct {
 	Conditional bool
 	Uses        SiteUse
 	// mapped and home let a file action follow a web server declaration
-	// again. They are unset for account_roots. An issue of one declaration
-	// carries mapped too.
+	// again. They are unset for account_roots. An issue about one
+	// declared path carries mapped too. One about a whole UserDir home carries
+	// the home there and has no Path.
 	mapped string
 	home   *apacheUserHome
 	// chooser is whose link led to the root, as siteBoundary.uid.

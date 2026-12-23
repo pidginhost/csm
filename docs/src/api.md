@@ -2145,6 +2145,8 @@ A dismissal accepts at most 500 keys per request and deduplicates repeated keys.
 
 `contents` maps a key to the `content_sha256` its row showed. The value is an empty string for a finding without one, or a string of 64 lowercase hex characters. All other values, including `null`, answer 400 before any finding is dismissed.
 
+For a `site_dropped` warning about several sites, the digest covers the list of sites instead of a file.
+
 CSM skips a key if the stored content digest differs from the one in the request:
 
 | Request | Answer |

@@ -103,6 +103,8 @@ type Finding struct {
 	// existed. The re-verification re-check uses it to tell a superseded-
 	// heuristic false positive (identical bytes, current logic no longer
 	// flags) from a file edited after detection (never auto-cleared).
+	// site_dropped sets it to a digest of the sites a shared row stands for,
+	// so a dismissal covers only those.
 	ContentSHA256 string `json:"content_sha256,omitempty"`
 	// DetectLogic is the checks.ContentDetectionVersion() token in effect when
 	// this content finding was emitted. Optional; used for sweep gating and
