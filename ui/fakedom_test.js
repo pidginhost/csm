@@ -71,8 +71,11 @@ test('offsetParent follows display none, hidden and d-none up the tree', () => {
     document.getElementById('r').style.display = 'none';
     assert.equal(cb.offsetParent, null);
     document.getElementById('r').style.display = '';
-    document.getElementById('r').classList.add('d-none');
-    assert.equal(cb.offsetParent, null);
+    for (const cls of ['d-none', 'csm-fold-closed']) {
+        document.getElementById('r').classList.add(cls);
+        assert.equal(cb.offsetParent, null, cls);
+        document.getElementById('r').classList.remove(cls);
+    }
     const detached = document.createElement('input');
     assert.equal(detached.offsetParent, null);
 });

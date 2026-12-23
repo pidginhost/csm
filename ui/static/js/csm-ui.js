@@ -498,9 +498,10 @@ CSM.bulk = function(opts) {
     // on other pages (a permanent-delete footgun), and a selection left
     // checked but hidden by a later filter change must not be acted upon.
     // "Act on everything" is still reachable by setting the page size to All.
-    function isVisible(cb) {
+    // A page that shows some rows through another one passes its own test.
+    var isVisible = opts.isVisible || function(cb) {
         return cb.offsetParent !== null;
-    }
+    };
     function visible() {
         return all().filter(isVisible);
     }

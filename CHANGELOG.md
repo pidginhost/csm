@@ -24,9 +24,11 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 ### Changed
 
 - The setting for automatic permission fixes now appears in the web UI on servers without PHP too.
+- The Findings page now shows several findings on the same file as one row; open it to act on each finding.
 
 ### Fixed
 
+- Collapsing a group on the Findings page now updates the number of selected findings.
 - PHP files cleaned after detection no longer use automatic response capacity when their permissions or timestamps change.
 - CSM no longer reports an unexpected setgid bit on the `wall` command on Debian 11 and 12 and Ubuntu 20.04 to 23.10.
 

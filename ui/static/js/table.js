@@ -26,6 +26,10 @@
  *     },
  *     clearFiltersId: 'my-clear',   // optional id of a clear-filters button
  *     mobileRowCard: true,          // optional: stack rows as cards on narrow viewports
+ *     fold: function(items) {},     // optional: returns the filtered items with some replaced by
+ *                                   // { row: leadTr, members: [items] }; sorting and paging treat
+ *                                   // the lead as one row and keep its members under it
+ *     foldNoun: 'findings',         // what the summary calls the rows the leads stand for
  *   });
  */
 var CSM = CSM || {};
@@ -364,6 +368,7 @@ CSM.Table.prototype.destroy = function() {
 
 CSM.Table.prototype.applyFilters = function() {
     var self = this;
+    this.filteredRows.forEach(function(item) { if (item.members) item.row.remove(); });
     this.filteredRows = this.allRows.filter(function(item) {
         // Search filter
         if (self.searchText && item.text.indexOf(self.searchText) < 0) return false;
@@ -390,6 +395,7 @@ CSM.Table.prototype.applyFilters = function() {
         }
         return true;
     });
+    if (this.opts.fold) this.filteredRows = this.opts.fold.call(this, this.filteredRows);
 
     this.applySort();
     this.render();
@@ -432,6 +438,13 @@ CSM.Table.prototype.applySort = function() {
     });
 };
 
+// setItemDisplay shows or hides an item with everything that follows its row.
+function setItemDisplay(item, display) {
+    item.row.style.display = display;
+    if (item.detail) item.detail.style.display = display;
+    if (item.members) item.members.forEach(function(m) { setItemDisplay(m, display); });
+}
+
 CSM.Table.prototype.render = function() {
     var total = this.filteredRows.length;
     var showAll = !this.perPage;
@@ -443,17 +456,13 @@ CSM.Table.prototype.render = function() {
     var end = showAll ? total : Math.min(start + perPage, total);
 
     // Hide all rows first
-    for (var i = 0; i < this.allRows.length; i++) {
-        this.allRows[i].row.style.display = 'none';
-        if (this.allRows[i].detail) this.allRows[i].detail.style.display = 'none';
-    }
+    this.allRows.concat(this.filteredRows).forEach(function(item) { setItemDisplay(item, 'none'); });
     this._orderRows();
 
     // Show only current page rows. A details row follows its row; the
     // stylesheet keeps it closed until its expand button opens it.
     for (var j = start; j < end; j++) {
-        this.filteredRows[j].row.style.display = '';
-        if (this.filteredRows[j].detail) this.filteredRows[j].detail.style.display = '';
+        setItemDisplay(this.filteredRows[j], '');
     }
 
     // Empty-state placeholder when filteredRows is empty
@@ -482,6 +491,7 @@ CSM.Table.prototype._orderRows = function() {
         seen.add(item);
         fragment.appendChild(item.row);
         if (item.detail) fragment.appendChild(item.detail);
+        if (item.members) item.members.forEach(appendItem);
     };
     for (var i = 0; i < this.filteredRows.length; i++) {
         appendItem(this.filteredRows[i]);
@@ -498,8 +508,14 @@ CSM.Table.prototype._renderControls = function(total, totalPages) {
     var start = total === 0 ? 0 : (showAll ? 1 : (this.currentPage - 1) * this.perPage + 1);
     var end = showAll ? total : Math.min(this.currentPage * this.perPage, total);
     var totalAll = this.allRows ? this.allRows.length : total;
-    var suffix = (total < totalAll) ? ' (' + totalAll + ' total)' : '';
+    // A lead row stands for several rows, so the two are counted apart.
+    var matched = this.filteredRows.reduce(function(n, item) { return n + (item.members ? item.members.length : 1); }, 0);
+    var suffix = (matched < totalAll) ? ' (' + totalAll + ' total)' : '';
     var countText = 'Showing ' + start + '\u2013' + end + ' of ' + total + suffix;
+    if (matched !== total) {
+        countText = 'Showing ' + start + '\u2013' + end + ' of ' + total + (total === 1 ? ' row, ' : ' rows, ') +
+            matched + (matched < totalAll ? ' of ' + totalAll : '') + ' ' + this.opts.foldNoun;
+    }
     if (!total) countText = totalAll ? 'No matches' + suffix : 'No results';
     if (this.countTargetEl) {
         this.countTargetEl.textContent = countText;

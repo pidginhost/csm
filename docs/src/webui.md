@@ -102,6 +102,7 @@ The Findings page lists active findings. It has:
 
 - search, and filters by check and account
 - list, account and check type views on the Active tab
+- one row for all findings on the same file
 - CSV and JSON exports of the visible active findings
 - a detail panel
 - fix, dismiss and suppress actions on each finding
@@ -112,6 +113,20 @@ The Findings page lists active findings. It has:
 Opening a Findings link restores its search and filters. Grouped results show all matching rows. Returning to the list uses the selected page size.
 
 The open finding is kept in the URL as `?key=<finding key>`, so the link reopens it.
+
+### Several findings on one file
+
+When several checks flag the same file, the list and account views show one row for the file. The row has the strongest severity, the name of each check, the earliest first seen and the latest last seen time. Click it to see the findings.
+
+- Fix, Re-check, Dismiss and Suppress stay on each finding, so an action on one leaves the others in place.
+- Selecting the file row selects every finding it stands for. The bulk bar counts findings, not rows.
+- Filters and search pick findings first. If they leave out part of a file, the row says so, for example `2 of 3 findings`, and stands only for the ones shown. A single finding left shows as an ordinary row.
+- Search also matches the file path.
+- A file row counts as one row for the page size and sorts by the values it shows. The line under the table gives both numbers.
+- Exports and printed pages include the findings under a closed row.
+- The check type view does not combine findings, because it puts each check in its own group.
+
+Alerts, automatic response and the API still treat each finding on its own.
 
 ### History tab
 
@@ -652,15 +667,17 @@ If the daemon cannot read its enrollments at startup, it keeps running but refus
 | Key | Action |
 |-----|--------|
 | `j / k` | Move selection down/up (focus moves to the row) |
-| `o` / `Enter` | Open selected finding |
+| `o` / `Enter` | Open selected finding, or show and hide the findings of a file row |
 | `d` | Dismiss selected finding |
 | `f` | Fix selected finding |
+
+On a file row, `d` and `f` do nothing: open it and select a finding.
 
 Shortcuts act on the focused finding and stay inactive while a dialog or detail panel is open. [Actions on a finding](#actions-on-a-finding) explains what Fix and Dismiss do.
 
 ### Keyboard access and focus
 
-- Finding and incident rows, finding group headers and sortable table headers also work from the keyboard: Tab to them and press Enter or Space.
+- Finding and incident rows, file rows, finding group headers and sortable table headers also work from the keyboard: Tab to them and press Enter or Space.
 - A sorted header reports its order to screen readers.
 - Closing the detail panel or a dialog returns focus to what opened it. If a refresh removes the opener, focus returns to the open detail panel or main content.
 - A dialog opened from the detail panel keeps Tab and Escape to itself.
