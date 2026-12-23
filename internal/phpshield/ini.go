@@ -222,9 +222,21 @@ func PrependSettings(data []byte) []INISetting {
 	return merged
 }
 
+// INISection returns the conditional section in effect after heading, or "" for
+// PHP's global settings. An ordinary heading does not end a section. A name
+// that starts with PATH or HOST opens one, and so may a name with quotes or
+// variables, which PHP evaluates first.
+func INISection(heading []byte, current string) string {
+	name := heading[1:]
+	if bytes.ContainsAny(name, `"'$`) || len(name) >= 4 &&
+		(bytes.EqualFold(name[:4], []byte("PATH")) || bytes.EqualFold(name[:4], []byte("HOST"))) {
+		return string(heading)
+	}
+	return current
+}
+
 func (s iniScanner) prependSettings() []INISetting {
 	var out []INISetting
-	scoped := false
 	var section string
 	for start, end := 0, 0; start < len(s.data); start = end {
 		end = s.statement(start)
@@ -237,9 +249,7 @@ func (s iniScanner) prependSettings() []INISetting {
 			continue
 		}
 		if line[0] == '[' {
-			section = string(line)
-			upper := strings.ToUpper(section)
-			scoped = strings.HasPrefix(upper, "[PATH=") || strings.HasPrefix(upper, "[HOST=")
+			section = INISection(line, section)
 			continue
 		}
 		key, rest, ok := bytes.Cut(raw, []byte("="))
@@ -258,7 +268,7 @@ func (s iniScanner) prependSettings() []INISetting {
 		}
 		target, expression := prependValue(value, s.old)
 		out = append(out, INISetting{
-			Start: start, End: end, Value: target, Scoped: scoped, Expression: expression,
+			Start: start, End: end, Value: target, Scoped: section != "", Expression: expression,
 			ExactKey: string(key) == "auto_prepend_file", section: section,
 		})
 	}

@@ -75,3 +75,19 @@ func TestPrependSettingsTrailingBlanks(t *testing.T) {
 		}
 	}
 }
+
+// Each heading was checked against PHP 7.4 and 8.3.
+func TestPrependSettingsFollowPHPSections(t *testing.T) {
+	const set = "\nauto_prepend_file=/x.php\n"
+	for heading, scoped := range map[string]bool{
+		"[PHP]": false, "[ PATH=/x]": false, "[a PATH=/x]": false, `[\PATH=/x]`: false, "[]": false,
+		"[PATH=/x]": true, "[PATH /x]": true, "[PATHx]": true, "[hosting]": true, "[HOST=a]b": true,
+		`["PATH=/x"]`: true, "['HOST=a']": true, "[${U}PATH=/x]": true, "[a][HOST=b]": true,
+		"[PATH=/x]\n[y]": true, "[HOST=a]\n[PHP]\n[y]": true,
+	} {
+		got := PrependSettings([]byte(heading + set))
+		if len(got) != 1 || got[0].Scoped != scoped {
+			t.Errorf("%q: got %+v, want scoped %v", heading, got, scoped)
+		}
+	}
+}

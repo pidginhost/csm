@@ -923,8 +923,8 @@ func parsePHPIniDirectiveSets(content string) []map[string]string {
 
 func readPHPIniDirectiveSets(content string, old bool) []map[string]string {
 	sets := []map[string]string{{}}
-	sections := make(map[string]int)
-	current := 0
+	sections := map[string]int{"": 0}
+	current, section := 0, ""
 	content = strings.TrimPrefix(content, "\ufeff")
 	for raw := range phpshield.INIStatements([]byte(content), old) {
 		line := strings.Trim(string(raw), " \t\r\n")
@@ -932,30 +932,19 @@ func readPHPIniDirectiveSets(content string, old bool) []map[string]string {
 			continue
 		}
 		if strings.HasPrefix(line, "[") {
-			end := strings.IndexByte(line, ']')
-			if end <= 1 {
-				continue
+			// PHP keeps a conditional section open below an ordinary heading.
+			// Report those settings on their own, so that they hide neither
+			// the section's earlier values nor the global ones.
+			section = phpshield.INISection([]byte(line), section)
+			scope := section
+			if section != "" {
+				scope += "\n" + line
 			}
-			section := strings.TrimSpace(line[1:end])
-			upperSection := strings.ToUpper(section)
-			var sectionKey string
-			switch {
-			case strings.HasPrefix(upperSection, "PATH="):
-				sectionKey = "PATH=" + strings.TrimSpace(section[len("PATH="):])
-			case strings.HasPrefix(upperSection, "HOST="):
-				sectionKey = "HOST=" + strings.ToLower(strings.TrimSpace(section[len("HOST="):]))
-			default:
-				// Ordinary php.ini section headings are ignored by PHP and
-				// return parsing to the global directive set. Only PATH and
-				// HOST headings create conditional settings.
-				current = 0
-				continue
-			}
-			if index, exists := sections[sectionKey]; exists {
+			if index, exists := sections[scope]; exists {
 				current = index
 			} else {
 				current = len(sets)
-				sections[sectionKey] = current
+				sections[scope] = current
 				sets = append(sets, make(map[string]string))
 			}
 			continue
@@ -964,7 +953,8 @@ func readPHPIniDirectiveSets(content string, old bool) []map[string]string {
 		if len(parts) != 2 {
 			continue
 		}
-		key := strings.ToLower(strings.Trim(parts[0], " \t"))
+		// PHP applies only the literal name.
+		key := strings.Trim(parts[0], " \t")
 		switch key {
 		case "disable_functions", "allow_url_include", "open_basedir":
 			sets[current][key] = string(phpshield.INIValue([]byte(parts[1]), old))

@@ -452,21 +452,15 @@ func overrideChainable(path string, o ShieldOverride) bool {
 func shieldOverridesToSwitchOff(path string, overrides []ShieldOverride, keepChainable bool) []ShieldOverride {
 	// A site-wide list cannot express a request-specific Apache condition.
 	keepChainable = keepChainable || slices.ContainsFunc(overrides, func(o ShieldOverride) bool { return o.scoped || o.shared })
-	// A comment on an earlier statement must not swallow a plugin that
-	// has to stay live further along the same line.
+	// A comment can also cover a plugin further along the same line. Never
+	// keep the earlier setting for its sake: PHP may not get as far as the
+	// plugin, or not apply it.
 	var out []ShieldOverride
-	keepFrom := len(overrides)
-	for i := len(overrides) - 1; i >= 0; i-- {
-		o := overrides[i]
-		if o.shared || keepChainable && confirmedShieldPlugin(path, o) {
-			keepFrom = i
-			continue
-		}
-		if keepFrom == len(overrides) || o.end <= overrides[keepFrom].start {
+	for _, o := range overrides {
+		if !o.shared && (!keepChainable || !confirmedShieldPlugin(path, o)) {
 			out = append(out, o)
 		}
 	}
-	slices.Reverse(out)
 	return out
 }
 
