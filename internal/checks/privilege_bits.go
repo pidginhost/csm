@@ -108,7 +108,7 @@ func privilegeBitsTools(info platform.Info) (packageTools, error) {
 	case !slices.Contains(debianPrivilegedReleases[info.OS], info.OSVersion):
 		return packageTools{}, errors.New("the bits packages ship on this release are not known")
 	}
-	return debianTools, nil
+	return debianToolsFor(info), nil
 }
 
 // RemoveAddedPrivilegeBits takes away the setuid and setgid bits the packages

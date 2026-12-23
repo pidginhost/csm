@@ -172,7 +172,7 @@ func checkPlatformPackages(ctx context.Context, info platform.Info) []alert.Find
 	case info.IsRHELFamily():
 		return rpmTools.checkPackages(ctx, rpmCriticalPackages)
 	case info.IsDebianFamily():
-		return debianTools.checkPackages(ctx, debianCriticalPackages)
+		return debianToolsFor(info).checkPackages(ctx, debianCriticalPackages)
 	}
 	markCheckSkipped(ctx, "rpm_integrity")
 	return nil

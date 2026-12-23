@@ -563,6 +563,8 @@ Automatic permission fixes dismiss the original finding after a successful fix, 
 
 After a deep scan, CSM asks the package system again and removes only the added bits. The file's content, its owner and its other mode bits stay as they are. A separate finding for changed content stays open.
 
+On Debian 11 and 12 and Ubuntu 20.04 through 23.10, some packages shipped `wall` with setgid. CSM keeps that bit throughout those releases, even after package updates. On Debian 13 and Ubuntu 24.04 or later, CSM treats it as an added bit.
+
 Overlapping scans take turns fixing permissions. Each scan clears only the findings it confirmed. A refusal on one file does not prevent fixes on the others.
 
 CSM leaves the file alone and keeps the finding when:
