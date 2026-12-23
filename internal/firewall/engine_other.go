@@ -57,6 +57,9 @@ type FirewallState struct {
 	PortAllowed []PortAllowEntry `json:"port_allowed"`
 }
 
+// TablePresent reports false: only Linux has nftables.
+func TablePresent() (bool, error) { return false, nil }
+
 func NewEngine(_ *FirewallConfig, _ string) (*Engine, error) {
 	return nil, ErrUnsupportedPlatform
 }

@@ -432,7 +432,11 @@ type FirewallRollbackStatus struct {
 // Fields match the CLI output one-to-one so the client can format
 // identically without calling firewall.LoadState itself.
 type FirewallStatusResult struct {
-	Enabled         bool                   `json:"enabled"`
+	Enabled bool `json:"enabled"`
+	// RulesLeft: the firewall is off but an earlier run's rules still
+	// enforce. RulesLeftError says why the daemon could not tell.
+	RulesLeft       bool                   `json:"rules_left,omitempty"`
+	RulesLeftError  string                 `json:"rules_left_error,omitempty"`
 	TCPIn           []string               `json:"tcp_in"`
 	TCPOut          []string               `json:"tcp_out"`
 	UDPIn           []string               `json:"udp_in"`

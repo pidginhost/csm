@@ -44,6 +44,22 @@ func (c *ControlListener) firewallReadConfig(cfg *config.Config) *firewall.Firew
 	return config.EffectiveFirewallConfig(cfg)
 }
 
+var firewallTablePresent = firewall.TablePresent
+
+// firewallRulesLeft reports whether rules of an earlier run still enforce
+// while the firewall is off, or why it cannot tell. The daemon never removes
+// them by itself: opening the host is the operator's decision.
+func (d *Daemon) firewallRulesLeft(enabled bool) (left bool, unknown string) {
+	if enabled || d.fwEngine != nil {
+		return false, ""
+	}
+	left, err := firewallTablePresent()
+	if err != nil {
+		return false, err.Error()
+	}
+	return left, ""
+}
+
 func (c *ControlListener) handleFirewallStatus(_ json.RawMessage) (any, error) {
 	cfg := c.d.currentCfg()
 
@@ -76,6 +92,8 @@ func (c *ControlListener) handleFirewallStatus(_ json.RawMessage) (any, error) {
 		LogDropped:      fwCfg.LogDropped,
 		LogRate:         fwCfg.LogRate,
 	}
+
+	result.RulesLeft, result.RulesLeftError = c.d.firewallRulesLeft(fwCfg.Enabled)
 
 	// Recent blocked: last 10, newest-first, matching cmd/csm/firewall.go:fwStatus.
 	// Time values emitted as RFC3339 so the wire schema is not tied to

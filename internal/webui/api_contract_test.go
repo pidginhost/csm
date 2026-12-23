@@ -58,6 +58,8 @@ func TestAPIStatusCarriesHealthSnapshotContract(t *testing.T) {
 			ChallengePending:              2,
 			FirewallEnabled:               true,
 			FirewallStartupError:          "fixture apply failure",
+			FirewallRulesLeft:             true,
+			FirewallRulesLeftError:        "fixture table list failure",
 			FirewallStateSetAside:         "/var/lib/csm/firewall/state.json.unreadable-20260512T100000Z",
 			FirewallLedgerError:           "fixture ledger damage",
 			FirewallLocalPortLocks:        []int{8080},

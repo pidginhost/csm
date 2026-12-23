@@ -164,6 +164,31 @@ func decodeFirewallList(raw json.RawMessage) control.FirewallListResult {
 	return r
 }
 
+// The commands an operator needs for the rules a disabled firewall leaves in
+// the kernel. CSM never removes them by itself.
+const (
+	fwRemoveRulesCommand = "nft delete table inet csm"
+	fwListRulesCommand   = "nft list table inet csm"
+)
+
+// fwStatusHead renders the status line. A disabled firewall whose rules still
+// enforce, or may, must not read as off.
+func fwStatusHead(s control.FirewallStatusResult) string {
+	const next = "\n             "
+	switch {
+	case s.Enabled:
+		return "Status:      ACTIVE\n"
+	case s.RulesLeft:
+		return "Status:      DISABLED, but rules and blocks from an earlier run are still enforcing" +
+			next + "Remove them: " + fwRemoveRulesCommand + "\n"
+	case s.RulesLeftError != "":
+		return "Status:      DISABLED, but CSM cannot tell whether old rules are still enforcing: " + s.RulesLeftError +
+			next + "Check with:  " + fwListRulesCommand +
+			next + "Remove them: " + fwRemoveRulesCommand + "\n"
+	}
+	return "Status:      DISABLED\n"
+}
+
 func fwStatus() {
 	raw := requireDaemon(control.CmdFirewallStatus, nil)
 	var s control.FirewallStatusResult
@@ -172,14 +197,9 @@ func fwStatus() {
 		os.Exit(1)
 	}
 
-	status := "DISABLED"
-	if s.Enabled {
-		status = "ACTIVE"
-	}
-
 	fmt.Printf("CSM Firewall Status\n")
 	fmt.Printf("===================\n")
-	fmt.Printf("Status:      %s\n", status)
+	fmt.Print(fwStatusHead(s))
 	fmt.Printf("TCP In:      %s\n", fmtPortsStr(s.TCPIn))
 	fmt.Printf("TCP Out:     %s\n", fmtPortsStr(s.TCPOut))
 	fmt.Printf("UDP In:      %s\n", fmtPortsStr(s.UDPIn))

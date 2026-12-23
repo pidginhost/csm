@@ -118,8 +118,13 @@ type AutomationStatus struct {
 	// not read; the firewall then runs without the entries that file held.
 	// FirewallLedgerError says why startup could not read the ledger: rows
 	// its attempts wrote were restored without proof of their outcome.
+	// FirewallRulesLeft means the firewall is off but rules an earlier run
+	// installed are still in the kernel and enforcing. FirewallRulesLeftError
+	// says why CSM could not tell.
 	FirewallEnabled        bool   `json:"firewall_enabled"`
 	FirewallManaged        bool   `json:"firewall_managed"`
+	FirewallRulesLeft      bool   `json:"firewall_rules_left,omitempty"`
+	FirewallRulesLeftError string `json:"firewall_rules_left_error,omitempty"`
 	FirewallStartupError   string `json:"firewall_startup_error,omitempty"`
 	FirewallStateSetAside  string `json:"firewall_state_set_aside,omitempty"`
 	FirewallLedgerError    string `json:"firewall_ledger_error,omitempty"`

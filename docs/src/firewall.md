@@ -11,6 +11,19 @@ CSM includes a native nftables firewall that replaces LFD and fail2ban. It write
 
 Automatic IP blocks from [auto-response](auto-response.md) need the firewall on. See [Auto-response interaction](#auto-response-interaction).
 
+## Turning it off
+
+1. Set `firewall.enabled: false`, run `csm rehash` and `systemctl restart csm`.
+2. Remove the rules: `nft delete table inet csm`. The `nft` command is in the `nftables` package.
+
+CSM never removes its rules by itself, so a restart or a crash does not open the host. Until you remove them or reboot, the old rules and blocks keep enforcing. CSM reports this in three places:
+
+- `csm firewall status` prints DISABLED, says the old rules are still enforcing and prints the command that removes them.
+- `csm doctor` warns under `firewall rules left`.
+- `/api/v1/status` and `csm status --json` set `automation.firewall_rules_left`.
+
+If CSM cannot read the kernel tables, it says that it cannot tell, and `automation.firewall_rules_left_error` carries the reason. Check with `nft list table inet csm`. This does not degrade health.
+
 ## Features
 
 | Feature | What it does |
@@ -661,7 +674,7 @@ If all attempts fail, CSM continues monitoring but reports degraded health:
 
 To recover, inspect `journalctl -u csm.service`, correct the reported configuration or nftables permissions problem, and restart `csm.service`. A successful startup clears the error and enables the firewall-dependent services.
 
-Disabling the firewall deliberately does not degrade health.
+Disabling the firewall deliberately does not degrade health. See [Turning it off](#turning-it-off) for the rules that stay behind.
 
 ### The state file cannot be read
 
