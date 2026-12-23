@@ -75,6 +75,7 @@ Calibration reads these fields, so the tool keeps them unless they contain an id
 - plugin and file names,
 - process names,
 - the reader that saw each finding's input,
+- ATT&CK technique identifiers,
 - whether an address finding came from failed mail logins.
 
 Loopback addresses, system users such as `root` or `nobody`, and bare numeric uids are kept too. A numeric name submitted at login is treated as an account.
@@ -92,7 +93,7 @@ Before writing, the tool scans its own output for:
 
 It refuses to write if it finds one. A name glued to underscores or file extensions is still found.
 
-The tool refuses unknown reader names and source addresses outside the expected pseudonyms and loopback addresses. The raw-id scan includes reader names, check names and severity labels. These fields otherwise keep their original vocabulary. Structured finding ids must be ids this run emitted.
+The tool refuses unknown reader names, malformed technique identifiers, and source addresses outside the expected pseudonyms and loopback addresses. The raw-id scan includes reader names, check names and severity labels. These fields otherwise keep their original vocabulary. Structured finding ids must be ids this run emitted.
 
 ### What the tool prints
 

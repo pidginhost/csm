@@ -12,6 +12,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 ### Added
 
 - Each release page now links verified test counts, suite and gate results, tested platforms and kernels, and any waiver.
+- Audit log records and exports now carry the MITRE ATT&CK technique identifiers of checks that describe an attack.
+- The audit log page now has tested rules and setup steps for reading CSM findings in Wazuh 4.14 and 5.0.
 
 ### Security
 

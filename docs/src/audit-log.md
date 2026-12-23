@@ -10,6 +10,8 @@ The audit log carries source observations and notification findings. It includes
 2. Give the SIEM its history with [Backfill](#backfill).
 3. Watch the sink health metrics in [Delivery failures and recovery](#delivery-failures-and-recovery).
 
+Using Wazuh? Follow [Wazuh](#wazuh) for the collector settings and ready-made rules.
+
 ### File sink (JSONL)
 
 ```yaml
@@ -72,6 +74,117 @@ CSM severities map onto the standard syslog level set:
 
 Automated tests cover RFC 5424 output and UDP, TCP, TLS, Unix datagram, and Unix stream framing. Validate the chosen receiver configuration in a staging environment before production rollout.
 
+### Wazuh
+
+The examples read the [file sink](#file-sink-jsonl). They keep `finding_id` in every alert, so an alert leads back to the finding in CSM. The severities map like this:
+
+| CSM severity | Wazuh 4.14 rule level | Wazuh 5.0 rule level |
+|--------------|-----------------------|----------------------|
+| CRITICAL | 14 | critical |
+| HIGH | 10 | high |
+| WARNING | 7 | medium |
+
+Both examples were tested with an agent or manager reading an audit log that CSM wrote, on Wazuh 4.14.12 and 5.0.0.
+
+#### Collect the file
+
+This step is the same for both versions. Add this to `/var/ossec/etc/ossec.conf` on the CSM host, then restart the Wazuh agent:
+
+```xml
+<ossec_config>
+  <localfile>
+    <log_format>json</log_format>
+    <location>/var/log/csm/audit.jsonl</location>
+  </localfile>
+</ossec_config>
+```
+
+- Use the file sink, not the syslog sink. The JSON decoder does not read a record behind a syslog header.
+- Wazuh skips a line longer than 64 KB, so a finding with very long details can be missing there. It is still in the CSM log.
+
+#### Wazuh 4.14
+
+The rules ship as [`csm-rules-4.14.xml`](examples/wazuh/csm-rules-4.14.xml). Wazuh's own JSON decoder reads the record, so no custom decoder is needed.
+
+1. Copy the file to `/var/ossec/etc/rules/csm_rules.xml` on the manager. Its rule ids are 117200 to 117203. Change them if another custom rule uses them.
+2. Paste a line from `audit.jsonl` into `/var/ossec/bin/wazuh-logtest`. It names the rule and its level.
+3. Restart the manager with `systemctl restart wazuh-manager`.
+
+Every key of the record is available under `data`, for example `data.finding_id`, `data.check` and `data.attack_techniques`. Wazuh 4.14 sets the MITRE ATT&CK fields of an alert from the rule and not from the event, so its MITRE ATT&CK dashboard does not count CSM findings. Filter on `data.attack_techniques` instead.
+
+#### Wazuh 5.0
+
+The integration, its decoder and three rules ship as [`csm-integration-5.0.json`](examples/wazuh/csm-integration-5.0.json). Wazuh 5.0 stores them in the indexer, so you load them through its API. You need `curl`, `jq`, the indexer's CA certificate, and a netrc file with an indexer administrator.
+
+Create the integration, the decoder and the rules in the draft space:
+
+```bash
+wz() { curl -sS --fail-with-body --netrc-file ~/.wazuh-netrc --cacert root-ca.pem \
+  -H 'Content-Type: application/json' -X "$1" "https://indexer.example.com:9200/_plugins/$2" -d @-; }
+
+f=csm-integration-5.0.json
+integration=$(jq '{resource: .integration}' $f | wz POST _content_manager/integrations | jq -r .message)
+decoder=$(jq --arg i "$integration" '{integration: $i, resource: .decoder}' $f | wz POST _content_manager/decoders | jq -r .message)
+rules=$(for n in 0 1 2; do
+  jq --arg i "$integration" --argjson n $n '{integration: $i, resource: .rules[$n]}' $f | wz POST _content_manager/rules | jq .message
+done)
+```
+
+Custom content needs a root decoder. Run this only when you have no custom decoders yet. Otherwise your own root decoder stays in place and the CSM decoder attaches to it:
+
+```bash
+jq -n --arg d "$decoder" '{resource: {root_decoder: $d, enabled: true,
+  index_unclassified_events: false, index_discarded_events: false,
+  metadata: {title: "Custom policy", author: "admin", description: "Custom content", documentation: "", references: []}}}' |
+  wz PUT _content_manager/policy/draft
+```
+
+Promote the content to the test space. This also promotes anything else that waits in the draft space, so look at the changes first:
+
+```bash
+changes() { echo '{}' | wz GET "_content_manager/promote?space=$1" | jq --arg s "$1" '{space: $s, changes}'; }
+
+changes draft
+changes draft | wz POST _content_manager/promote
+```
+
+Check a record with logtest. The answer must show `event.id` with the finding id and one matching rule:
+
+```bash
+tail -n 1 audit.jsonl | jq -R --arg i "$integration" '{integration: $i, space: "test", queue: 1,
+  location: "/var/log/csm/audit.jsonl", event: .}' | wz POST _content_manager/logtest | jq .
+```
+
+Promote from the test space to the custom space, then create the detector that runs the rules:
+
+```bash
+changes test
+changes test | wz POST _content_manager/promote
+
+echo "$rules" | jq -s '{type: "detector", name: "csm", detector_type: "csm", enabled: true, triggers: [],
+  schedule: {period: {interval: 1, unit: "MINUTES"}},
+  inputs: [{detector_input: {description: "CSM audit log", indices: ["wazuh-events-v5-security"],
+    custom_rules: map({id: .}), pre_packaged_rules: []}}]}' | wz POST _security_analytics/detectors
+```
+
+Findings appear in `wazuh-findings-v5-security`. The decoder fills these fields:
+
+| Wazuh field | Audit log key |
+|-------------|---------------|
+| `event.id` | `finding_id` |
+| `event.action` | `check` |
+| `event.start` | `ts` |
+| `log.level` | `severity`, in lower case |
+| `message` | `message` |
+| `host.name` | `hostname` |
+| `user.name` | `tenant_id` |
+| `file.path` | `file_path` |
+| `source.ip` | `source_ip` |
+| `process.pid`, `process.executable` | `process.pid`, `process.exe` |
+| `threat.technique.id`, `threat.technique.subtechnique.id` | `attack_techniques` |
+
+The rules copy the technique identifiers into the finding. The whole record stays in `event.original`.
+
 ### Backfill
 
 When you first turn on the audit log, the SIEM has no history. Use `csm export --since <when>` to dump prior findings in the same JSONL schema:
@@ -125,7 +238,8 @@ Every event, regardless of transport, has the same shape:
   "message": "PHP execution primitive in uploads/",
   "details": "...",
   "file_path": "/home/customer/public_html/uploads/x.php",
-  "hostname": "host.example.com"
+  "hostname": "host.example.com",
+  "attack_techniques": ["T1505.003"]
 }
 ```
 
@@ -148,6 +262,15 @@ A producer that builds a finding without a time gets the moment the daemon recei
 An optional `context` key carries background beside the details. An example is ModSecurity being switched off for the account a malware finding concerns.
 
 `context` is not part of `finding_id` or receipt matching, so a change in it alone never produces a new record. Recognized credentials in context are redacted before alert and audit output, using the same policy as messages and details.
+
+#### `attack_techniques`
+
+An optional list of [MITRE ATT&CK](https://attack.mitre.org/) Enterprise technique identifiers for the check that raised the finding.
+
+- The identifiers belong to the check, not to the single finding. A check that covers two techniques lists both, and one finding may show only one of them.
+- The key is missing when no technique fits. That covers posture, health and audit events, matches whose meaning depends on the signature rule, and findings that several techniques could explain.
+- The identifiers follow ATT&CK Enterprise 20.2. A tool with an older catalog may not know the newest ones, such as `T1685`.
+- Rows from earlier versions lack the key. `csm export` adds it to older findings.
 
 #### Incident inputs
 

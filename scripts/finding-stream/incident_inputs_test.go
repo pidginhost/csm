@@ -22,6 +22,7 @@ func TestAnonymizerScrubsIncidentInputs(t *testing.T) {
 		SprayTargets:     []string{"bob@example.org", "carol"},
 		MailLoginFailure: true,
 		Producer:         "mail_log",
+		AttackTechniques: []string{"T1110", "T1110.003"},
 	}
 	a := NewAnonymizer(testSalt())
 	a.Learn([]alert.AuditEvent{input})
@@ -44,6 +45,9 @@ func TestAnonymizerScrubsIncidentInputs(t *testing.T) {
 	if !out.MailLoginFailure || out.Producer != "mail_log" {
 		t.Errorf("non-identity inputs changed: failure %v, producer %q", out.MailLoginFailure, out.Producer)
 	}
+	if !slices.Equal(out.AttackTechniques, input.AttackTechniques) {
+		t.Errorf("techniques = %v, want %v", out.AttackTechniques, input.AttackTechniques)
+	}
 	if !slices.Equal(input.SprayTargets, []string{"bob@example.org", "carol"}) {
 		t.Errorf("anonymization changed the input targets: %v", input.SprayTargets)
 	}
@@ -56,6 +60,7 @@ func TestAnonymizerScrubsIncidentInputs(t *testing.T) {
 		"cp_user":       {CPUser: "alice"},
 		"spray_targets": {SprayTargets: []string{"bob@example.org"}},
 		"producer":      {Producer: "alice"},
+		"technique":     {AttackTechniques: []string{"T1110", "alice"}},
 	} {
 		if len(a.Verify([]alert.AuditEvent{raw})) == 0 {
 			t.Errorf("leak check ignored a raw %s", name)
@@ -73,6 +78,7 @@ func TestAnonymizerCoversEveryAuditField(t *testing.T) {
 		"file_path": "scrubbed", "hostname": "scrubbed", "tenant_id": "scrubbed", "domain": "scrubbed",
 		"mailbox": "scrubbed", "process": "scrubbed", "cidrs": "scrubbed", "source_ip": "scrubbed",
 		"cp_user": "scrubbed", "spray_targets": "scrubbed", "producer": "registered reader",
+		"attack_techniques": "identifier shape",
 	}
 	typ := reflect.TypeFor[alert.AuditEvent]()
 	seen := map[string]bool{}

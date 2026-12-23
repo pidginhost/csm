@@ -13,6 +13,7 @@ func init() {
 	alert.SetIPResponsePolicy(IPResponseAnswersFinding)
 	alert.SetSummaryNoticePolicy(IsSummaryNotice)
 	alert.SetWebTrafficPolicy(webTrafficFinding)
+	alert.SetAttackTechniques(AttackTechniques)
 }
 
 // IPResponseAnswersFinding is the alert.IPResponsePolicy that decides which

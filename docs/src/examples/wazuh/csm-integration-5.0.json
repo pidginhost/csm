@@ -1,0 +1,193 @@
+{
+  "integration": {
+    "metadata": {
+      "title": "csm",
+      "author": "CSM",
+      "description": "Findings from the CSM audit log."
+    },
+    "category": "security",
+    "enabled": true
+  },
+  "decoder": {
+    "name": "decoder/csm-audit/0",
+    "enabled": true,
+    "metadata": {
+      "title": "CSM audit log",
+      "author": "CSM",
+      "description": "Maps CSM audit events, schema version 1, to the Wazuh Common Schema."
+    },
+    "check": "starts_with($event.original, '{\"v\":1,') AND contains($event.original, '\"finding_id\":\"')",
+    "normalize": [
+      {
+        "map": [
+          {
+            "_csm": "parse_json($event.original)"
+          },
+          {
+            "event.dataset": "csm.audit"
+          },
+          {
+            "event.kind": "alert"
+          },
+          {
+            "event.id": "$_csm.finding_id"
+          },
+          {
+            "event.action": "$_csm.check"
+          },
+          {
+            "event.start": "$_csm.ts"
+          },
+          {
+            "log.level": "lowercase($_csm.severity)"
+          },
+          {
+            "message": "$_csm.message"
+          },
+          {
+            "host.name": "$_csm.hostname"
+          },
+          {
+            "user.name": "$_csm.tenant_id"
+          },
+          {
+            "file.path": "$_csm.file_path"
+          },
+          {
+            "source.ip": "$_csm.source_ip"
+          },
+          {
+            "process.pid": "$_csm.process.pid"
+          },
+          {
+            "process.executable": "$_csm.process.exe"
+          },
+          {
+            "observer.product": "CSM"
+          }
+        ]
+      },
+      {
+        "map": [
+          {
+            "_csm_techniques": "join($_csm.attack_techniques, ' ')"
+          },
+          {
+            "threat.technique.id": "regex_extract_all($_csm_techniques, '(T[0-9]{4})')"
+          },
+          {
+            "threat.technique.subtechnique.id": "regex_extract_all($_csm_techniques, '(T[0-9]{4}[.][0-9]{3})')"
+          },
+          {
+            "threat.framework": "MITRE ATT&CK"
+          }
+        ],
+        "check": "is_array($_csm.attack_techniques)"
+      }
+    ]
+  },
+  "rules": [
+    {
+      "metadata": {
+        "title": "CSM warning finding: {{ event.action }}",
+        "author": "CSM",
+        "description": "CSM raised a finding of severity WARNING."
+      },
+      "enabled": true,
+      "status": "stable",
+      "level": "medium",
+      "logsource": {
+        "product": "csm"
+      },
+      "detection": {
+        "condition": "selection",
+        "selection": {
+          "event.dataset": "csm.audit",
+          "log.level": "warning"
+        }
+      },
+      "mitre": {
+        "technique": {
+          "id": [
+            "{{ threat.technique.id }}"
+          ],
+          "name": []
+        },
+        "subtechnique": {
+          "id": [
+            "{{ threat.technique.subtechnique.id }}"
+          ],
+          "name": []
+        }
+      }
+    },
+    {
+      "metadata": {
+        "title": "CSM high finding: {{ event.action }}",
+        "author": "CSM",
+        "description": "CSM raised a finding of severity HIGH."
+      },
+      "enabled": true,
+      "status": "stable",
+      "level": "high",
+      "logsource": {
+        "product": "csm"
+      },
+      "detection": {
+        "condition": "selection",
+        "selection": {
+          "event.dataset": "csm.audit",
+          "log.level": "high"
+        }
+      },
+      "mitre": {
+        "technique": {
+          "id": [
+            "{{ threat.technique.id }}"
+          ],
+          "name": []
+        },
+        "subtechnique": {
+          "id": [
+            "{{ threat.technique.subtechnique.id }}"
+          ],
+          "name": []
+        }
+      }
+    },
+    {
+      "metadata": {
+        "title": "CSM critical finding: {{ event.action }}",
+        "author": "CSM",
+        "description": "CSM raised a finding of severity CRITICAL."
+      },
+      "enabled": true,
+      "status": "stable",
+      "level": "critical",
+      "logsource": {
+        "product": "csm"
+      },
+      "detection": {
+        "condition": "selection",
+        "selection": {
+          "event.dataset": "csm.audit",
+          "log.level": "critical"
+        }
+      },
+      "mitre": {
+        "technique": {
+          "id": [
+            "{{ threat.technique.id }}"
+          ],
+          "name": []
+        },
+        "subtechnique": {
+          "id": [
+            "{{ threat.technique.subtechnique.id }}"
+          ],
+          "name": []
+        }
+      }
+    }
+  ]
+}

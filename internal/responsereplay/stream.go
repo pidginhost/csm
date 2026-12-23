@@ -129,6 +129,7 @@ type wireEvent struct {
 	SprayTargets     []string `json:"spray_targets,omitempty"`
 	MailLoginFailure bool     `json:"mail_login_failure,omitempty"`
 	Producer         string   `json:"producer,omitempty"`
+	AttackTechniques []string `json:"attack_techniques,omitempty"`
 }
 
 type wireProcess struct {
