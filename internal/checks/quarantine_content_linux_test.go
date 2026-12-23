@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -533,7 +534,8 @@ func TestQuarantineRefusesWhenBothNamesHaveNewContent(t *testing.T) {
 // Without a readable copy or a current record the file goes back, as a failure.
 func TestQuarantineStorageErrorIsAFailure(t *testing.T) {
 	for name, damage := range map[string]func(file, qPath string) error{
-		"copy": func(_, qPath string) error { return os.Remove(qPath) },
+		"copy":          func(_, qPath string) error { return os.Remove(qPath) },
+		"copy and name": func(string, string) error { return nil }, // done while copying
 		"record": func(file, qPath string) error {
 			return errors.Join(os.Chmod(file, 0o640), os.Remove(qPath+".meta"), os.Mkdir(qPath+".meta", 0o700))
 		},
@@ -541,6 +543,14 @@ func TestQuarantineStorageErrorIsAFailure(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			m := automaticMove(t, "backdoor_binary", "miner", "detected content")
 			file := handle(t, m.path)
+			elsewhere := filepath.Join(filepath.Dir(m.path), "elsewhere")
+			if name == "copy and name" {
+				prev := quarantineCopyByFD
+				t.Cleanup(func() { quarantineCopyByFD = prev })
+				quarantineCopyByFD = func(fd *os.File, dst string, meta []byte, size int64) error {
+					return errors.Join(prev(fd, dst, meta, size), os.Remove(dst), os.Rename(m.path, elsewhere))
+				}
+			}
 			prev := quarantineBeforeCapturedUnlink
 			t.Cleanup(func() { quarantineBeforeCapturedUnlink = prev })
 			quarantineBeforeCapturedUnlink = func(string) error {
@@ -554,11 +564,14 @@ func TestQuarantineStorageErrorIsAFailure(t *testing.T) {
 				return nil
 			}
 			report := m.respond()
+			if failedResponses(t, m.state) != 1 {
+				t.Errorf("not counted as a failure: %s", report)
+			}
+			if name == "copy and name" {
+				return // the file is where the account moved it
+			}
 			if got, err := os.ReadFile(m.path); err != nil || string(got) != "detected content" {
 				t.Fatalf("the file has %q, %v; %s", got, err, report)
-			}
-			if failedResponses(t, m.state) != 1 {
-				t.Error("not counted as a failure")
 			}
 			if left, _ := filepath.Glob(filepath.Join(quarantineDir, "2*")); len(left) != 0 {
 				t.Errorf("left in quarantine: %q", left)
@@ -656,36 +669,81 @@ func TestQuarantineSparesRepairedPHP(t *testing.T) {
 
 // A large file is moved only as it was detected.
 func TestQuarantineRefusesAChangedLargeFile(t *testing.T) {
-	m := automaticMove(t, "backdoor_binary", "miner", "detected content")
-	if err := os.Truncate(m.path, contentFingerprintMaxBytes+1); err != nil {
-		t.Fatal(err)
-	}
-	info, err := os.Stat(m.path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	prev := quarantineBeforeLease
-	t.Cleanup(func() { quarantineBeforeLease = prev })
-	quarantineBeforeLease = func(string) error {
-		time.Sleep(20 * time.Millisecond)
-		f, err := os.OpenFile(m.path, os.O_WRONLY, 0)
-		if err != nil {
-			return err
+	for _, kind := range []string{"name", "confirmed php"} {
+		for i, step := range quarantineSteps {
+			for _, edit := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/edit %t", kind, step.name, edit), func(t *testing.T) {
+					cfg, homes := fileResponseFixture(t, "")
+					f := responseFile(t, homes, "alice", "a.php", []byte(confirmedShell))
+					if err := os.Truncate(f.FilePath, contentFingerprintMaxBytes+1); err != nil {
+						t.Fatal(err)
+					}
+					info, err := os.Stat(f.FilePath)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if i == 0 && kind == "name" {
+						t.Skip("the finding does not name the content")
+					}
+					file, acted := handle(t, f.FilePath), false
+					step.at(t, func() {
+						if acted || !edit {
+							return
+						}
+						acted = true
+						time.Sleep(20 * time.Millisecond) // past a coarse clock tick
+						w, err := os.OpenFile(file, os.O_WRONLY|unix.O_NONBLOCK, 0)
+						if errors.Is(err, unix.EWOULDBLOCK) {
+							return // the lease turns this away and is broken by it
+						}
+						if err != nil {
+							t.Error(err)
+							return
+						}
+						_, err = w.WriteAt([]byte("X"), contentFingerprintMaxBytes)
+						if err = errors.Join(err, w.Close(), os.Chtimes(file, info.ModTime(), info.ModTime())); err != nil {
+							t.Error(err)
+						}
+					})
+					report := ""
+					if kind == "name" {
+						report = reported(AutoQuarantineFiles(cfg, []alert.Finding{f}))
+					} else {
+						f.Check = "webshell_content_realtime"
+						_, ok, _ := InlineQuarantineConfirmedPHPGatedIdentified(cfg, &f, f.FilePath, []byte(confirmedShell), info)
+						report = fmt.Sprintf("ok=%t", ok)
+					}
+					if _, err := os.Lstat(f.FilePath); os.IsNotExist(err) == edit {
+						t.Fatalf("source %v; %s", err, report)
+					}
+				})
+			}
 		}
-		defer f.Close()
-		if _, err := f.WriteAt([]byte("X"), 0); err != nil {
-			return err
-		}
-		return os.Chtimes(m.path, info.ModTime(), info.ModTime())
 	}
-	report := m.respond()
-	if _, err := os.Lstat(m.path); err != nil {
-		t.Fatalf("%v; %s", err, report)
-	}
-	quarantineBeforeLease = prev
-	m.respond()
-	if _, err := os.Lstat(m.path); !os.IsNotExist(err) {
-		t.Fatal("an unchanged large file must still be moved")
+}
+
+// Without the detector's descriptor, too, an edited file stays.
+func TestConfirmedPHPWithoutADescriptor(t *testing.T) {
+	for _, edit := range []bool{false, true} {
+		t.Run(fmt.Sprintf("edit %t", edit), func(t *testing.T) {
+			cfg, homes := fileResponseFixture(t, "")
+			f := responseFile(t, homes, "alice", "a.php", []byte(confirmedShell+"// tail"))
+			f.Check = "webshell_content_realtime"
+			info, err := os.Stat(f.FilePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if edit {
+				time.Sleep(20 * time.Millisecond) // past a coarse clock tick
+				if err := errors.Join(os.WriteFile(f.FilePath, []byte(confirmedShell+"// edit"), 0o600), os.Chtimes(f.FilePath, info.ModTime(), info.ModTime())); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, ok, _ := InlineQuarantineConfirmedPHPGatedIdentified(cfg, &f, f.FilePath, []byte(confirmedShell), info)
+			if _, err := os.Lstat(f.FilePath); ok == edit || os.IsNotExist(err) == edit {
+				t.Fatalf("moved=%t, source %v", ok, err)
+			}
+		})
 	}
 }
 
@@ -751,6 +809,10 @@ func TestContentIdentityLimit(t *testing.T) {
 	if err := os.WriteFile(path, []byte("content"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	seen, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	h := newAccountSiteHost(t)
 	ctx := WithSiteRoots(ContextWithScanOptions(t.Context(), FullScanOptions(h.cfg, false)), h.cfg)
 	for _, size := range []int64{contentFingerprintMaxBytes - 1, contentFingerprintMaxBytes, contentFingerprintMaxBytes + 1} {
@@ -774,6 +836,12 @@ func TestContentIdentityLimit(t *testing.T) {
 		_, judged, err := readJudgedContent(path, info)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if size < contentFingerprintMaxBytes {
+			// The file has another size than the caller saw.
+			if _, _, err := readJudgedContent(path, seen); !errors.Is(err, errFileResponseRefused) {
+				t.Errorf("%d bytes: a file of another size was accepted: %v", size, err)
+			}
 		}
 		for name, got := range map[string]string{
 			"response": judged,
@@ -1211,5 +1279,178 @@ func TestManualQuarantineOfAnySize(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// The lease is lost after the capture, and the file is written.
+func TestQuarantineChecksThatTheLeaseHeld(t *testing.T) {
+	for _, move := range quarantineMoves {
+		t.Run(move.name, func(t *testing.T) {
+			m := move.make(t)
+			if !m.leased {
+				t.Skip("this move takes no lease")
+			}
+			info, err := os.Stat(m.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			file, lost := handle(t, m.path), 0
+			prev := quarantineBeforeCapturedUnlink
+			t.Cleanup(func() { quarantineBeforeCapturedUnlink = prev })
+			quarantineBeforeCapturedUnlink = func(string) error {
+				lost = releaseLeasesOn(t, info)
+				f, err := os.OpenFile(file, os.O_WRONLY|unix.O_NONBLOCK, 0)
+				if err != nil {
+					t.Error(err)
+					return nil
+				}
+				_, err = f.WriteAt([]byte("X"), 0)
+				if err = errors.Join(err, f.Close(), os.Chtimes(file, info.ModTime(), info.ModTime())); err != nil {
+					t.Error(err)
+				}
+				return nil
+			}
+			report := m.respond()
+			if lost != 1 {
+				t.Fatalf("%d leases; %s", lost, report)
+			}
+			if got, err := os.ReadFile(m.path); err != nil || got[0] != 'X' {
+				t.Fatalf("the written file: %v; %s", err, report)
+			}
+		})
+	}
+}
+
+// releaseLeasesOn does what the kernel does when a lease runs out.
+func releaseLeasesOn(t *testing.T, info os.FileInfo) int {
+	t.Helper()
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	released := 0
+	for _, e := range entries {
+		now, err := os.Stat("/proc/self/fd/" + e.Name())
+		if err != nil || !os.SameFile(now, info) {
+			continue
+		}
+		fd, err := strconv.Atoi(e.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if held, err := unix.FcntlInt(uintptr(fd), unix.F_GETLEASE, 0); err != nil || held != unix.F_WRLCK {
+			continue
+		}
+		if _, err := unix.FcntlInt(uintptr(fd), unix.F_SETLEASE, unix.F_UNLCK); err != nil {
+			t.Fatal(err)
+		}
+		released++
+	}
+	return released
+}
+
+// The record of the removal is withdrawn while the response runs.
+func TestQuarantineOfAWrittenBackFileNeedsTheRemoval(t *testing.T) {
+	for _, step := range quarantineSteps[1:3] {
+		t.Run(step.name, func(t *testing.T) {
+			var m quarantineMove
+			for _, move := range quarantineMoves {
+				if move.name == "removed file written back" {
+					m = move.make(t)
+				}
+			}
+			step.at(t, func() { ForgetRemovedFile(m.path) })
+			report := m.respond()
+			if _, err := os.Lstat(m.path); err != nil {
+				t.Fatalf("%v; %s", err, report)
+			}
+			if failedResponses(t, m.state) != 0 {
+				t.Errorf("counted as a failure: %s", report)
+			}
+		})
+	}
+}
+
+func TestAnalyzedContentIsComparedAgain(t *testing.T) {
+	const body = "<?php echo 'site';"
+	for _, tc := range []struct {
+		name   string
+		same   bool
+		change func(path string, info os.FileInfo) error
+	}{
+		{"nothing", true, func(string, os.FileInfo) error { return nil }},
+		{"mode", true, func(path string, _ os.FileInfo) error { return os.Chmod(path, 0o640) }},
+		{"content", false, func(path string, info os.FileInfo) error {
+			return errors.Join(os.WriteFile(path, []byte("<?php echo 'edit';"), 0o600), os.Chtimes(path, info.ModTime(), info.ModTime()))
+		}},
+		{"other file", false, func(path string, _ os.FileInfo) error {
+			return errors.Join(os.WriteFile(path+".new", []byte(body), 0o600), os.Rename(path+".new", path))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "a.php")
+			if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			f, err := os.Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			info, err := f.Stat()
+			if err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(20 * time.Millisecond) // past a coarse clock tick
+			if err = tc.change(path, info); err != nil {
+				t.Fatal(err)
+			}
+			now, err := os.Lstat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := stillAnalyzed(f, info, now, hashBytes([]byte(body))); got != tc.same {
+				t.Errorf("same content %t, want %t", got, tc.same)
+			}
+		})
+	}
+}
+
+// The same for a file that is cleaned and not moved.
+func TestCleanOfAWrittenBackFileNeedsTheRemoval(t *testing.T) {
+	const infected = "<?php\n\x00\x0b@include(base64_decode(\"ZXZpbA==\"));\necho 'ok';\n"
+	for _, withdrawn := range []bool{false, true} {
+		t.Run(fmt.Sprintf("withdrawn %t", withdrawn), func(t *testing.T) {
+			cfg, homes := fileResponseFixture(t, "")
+			withActionSink(t)
+			path := responseFile(t, homes, "alice", "a.php", []byte(infected)).FilePath
+			snapshot := actionlog.Stat(path)
+			rememberRemovedFile(path, snapshot.Digest, snapshot.Size, "clean")
+			f := restoredFinding(path)
+			quarantineSteps[1].at(t, func() {
+				if withdrawn {
+					ForgetRemovedFile(path)
+				}
+			})
+			report := reported(AutoQuarantineFiles(cfg, []alert.Finding{f}))
+			if got, err := os.ReadFile(path); err != nil || (string(got) == infected) != withdrawn {
+				t.Fatalf("file %q, %v; %s", got, err, report)
+			}
+		})
+	}
+}
+
+// Another file at the name is not the detected one and uses no admission.
+func TestConfirmedPHPDoesNotAdmitAnotherFile(t *testing.T) {
+	m := confirmedMove(t, confirmedShell, len(confirmedShell))
+	if err := errors.Join(os.Rename(m.path, m.path+".old"), os.WriteFile(m.path, []byte(confirmedShell), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	report := m.respond()
+	if _, err := os.Lstat(m.path); err != nil {
+		t.Fatalf("%v; %s", err, report)
+	}
+	if _, err := os.Lstat(filepath.Join(m.state, fileResponseStateName)); !os.IsNotExist(err) {
+		t.Errorf("an admission was used: %v; %s", err, report)
 	}
 }

@@ -99,3 +99,22 @@ func TestRealtimeResponseDecidesOnContent(t *testing.T) {
 		}
 	}
 }
+
+func TestVersionedReadNeedsTheSameSize(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a.php")
+	if err := os.WriteFile(path, []byte(quarantineShell+"tail"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	size := int64(len(quarantineShell) + 4)
+	stat := func(fd int) os.FileInfo {
+		size++
+		if err := os.Truncate(path, size); err != nil {
+			t.Fatal(err)
+		}
+		return scannedIdentity(fd)
+	}
+	data, scanned := readVersionedFromFd(openRawFd(t, path), len(quarantineShell), stat)
+	if string(data) != quarantineShell || scanned != nil {
+		t.Fatalf("read %q, identity %v", data, scanned)
+	}
+}
