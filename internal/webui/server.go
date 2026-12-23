@@ -192,7 +192,7 @@ type Server struct {
 	// accountRoots and scanAccounts are the platform's account inventory;
 	// per server so handler tests can supply their own tree.
 	accountRoots func() []string
-	scanAccounts func(*config.Config) ([]string, error)
+	scanAccounts func(context.Context, *config.Config) ([]string, error)
 
 	// featureState caches the platform features the UI renders.
 	featureState

@@ -88,7 +88,7 @@ func TestAccountHomeRootsWithoutRegistryKeepPlatformRoots(t *testing.T) {
 
 func TestEnumerateScanAccountsIncludesHomeVolumes(t *testing.T) {
 	partitionedHost(t)
-	got, err := EnumerateScanAccounts(nil)
+	got, err := EnumerateScanAccounts(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,7 +258,7 @@ func TestDiscoveredVolumeValidatesEachAccountHome(t *testing.T) {
 			t.Errorf("scoped home = %q, want %q", got, want)
 		}
 	}
-	accounts, err := EnumerateScanAccounts(nil)
+	accounts, err := EnumerateScanAccounts(context.Background(), nil)
 	if err != nil || !slices.Equal(accounts, []string{"alice", "carol"}) {
 		t.Errorf("scan accounts = %q, %v", accounts, err)
 	}
@@ -343,7 +343,7 @@ func TestEnumerateAfterRegistryRemovalUsesOnlyPlatformRoots(t *testing.T) {
 		t.Fatal("missing initial partition", got)
 	}
 	withMockOS(t, registryReadErrOS{registryOS{users: filepath.Join(base, "users")}, os.ErrNotExist})
-	got, err := EnumerateScanAccounts(nil)
+	got, err := EnumerateScanAccounts(context.Background(), nil)
 	if err != nil || !slices.Equal(got, []string{"alice"}) {
 		t.Fatalf("accounts without registry = %v, %v", got, err)
 	}

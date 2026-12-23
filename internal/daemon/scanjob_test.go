@@ -249,7 +249,7 @@ func TestAllScopeQuarantineSkipsTruncatedFindings(t *testing.T) {
 	defer func() { maxScanJobFindingsPerJob = restore }()
 
 	m.quarantineFile = fakeQuarantineFile(qdir)
-	m.enumerateAccounts = func(_ *config.Config) ([]string, error) {
+	m.enumerateAccounts = func(context.Context, *config.Config) ([]string, error) {
 		return []string{"acct"}, nil
 	}
 	m.runAccountScan = func(ctx context.Context, cfg *config.Config, st *state.Store, target string, opts checks.AccountScanOptions) []alert.Finding {
@@ -537,7 +537,7 @@ func TestAllScopeAggregatesFindings(t *testing.T) {
 	defer m.Stop()
 
 	accounts := []string{"alice", "bob", "charlie"}
-	m.enumerateAccounts = func(_ *config.Config) ([]string, error) {
+	m.enumerateAccounts = func(context.Context, *config.Config) ([]string, error) {
 		return accounts, nil
 	}
 	m.runAccountScan = func(ctx context.Context, cfg *config.Config, st *state.Store, target string, opts checks.AccountScanOptions) []alert.Finding {
@@ -595,7 +595,7 @@ func TestAllScopePanicIsolation(t *testing.T) {
 	}
 	defer m.Stop()
 
-	m.enumerateAccounts = func(_ *config.Config) ([]string, error) {
+	m.enumerateAccounts = func(context.Context, *config.Config) ([]string, error) {
 		return []string{"alice", "bob", "charlie"}, nil
 	}
 	m.runAccountScan = func(ctx context.Context, cfg *config.Config, st *state.Store, target string, opts checks.AccountScanOptions) []alert.Finding {
@@ -648,7 +648,7 @@ func TestAllScopeEnumerateError(t *testing.T) {
 	}
 	defer m.Stop()
 
-	m.enumerateAccounts = func(_ *config.Config) ([]string, error) {
+	m.enumerateAccounts = func(context.Context, *config.Config) ([]string, error) {
 		return nil, errors.New("disk read failure")
 	}
 
@@ -672,7 +672,7 @@ func TestAllScopeCancelMidIteration(t *testing.T) {
 	}
 	defer m.Stop()
 
-	m.enumerateAccounts = func(_ *config.Config) ([]string, error) {
+	m.enumerateAccounts = func(context.Context, *config.Config) ([]string, error) {
 		return []string{"alice", "bob", "charlie"}, nil
 	}
 
@@ -724,7 +724,7 @@ func TestAllScopeTenantIDNotClobbered(t *testing.T) {
 	}
 	defer m.Stop()
 
-	m.enumerateAccounts = func(_ *config.Config) ([]string, error) {
+	m.enumerateAccounts = func(context.Context, *config.Config) ([]string, error) {
 		return []string{"alice"}, nil
 	}
 	m.runAccountScan = func(ctx context.Context, cfg *config.Config, st *state.Store, target string, opts checks.AccountScanOptions) []alert.Finding {

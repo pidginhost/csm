@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"html/template"
@@ -105,7 +106,7 @@ func TestAccountPageShowsTheAccountHome(t *testing.T) {
 // The scan dropdown offers the accounts a server-wide scan would cover.
 func TestAPIAccountsListsTheScanAccounts(t *testing.T) {
 	s := newTestServer(t, "tok")
-	s.scanAccounts = func(*config.Config) ([]string, error) { return []string{"alice", "bob"}, nil }
+	s.scanAccounts = func(context.Context, *config.Config) ([]string, error) { return []string{"alice", "bob"}, nil }
 	w := httptest.NewRecorder()
 	s.apiAccounts(w, httptest.NewRequest(http.MethodGet, "/api/v1/accounts", nil))
 	var got []string
@@ -114,7 +115,7 @@ func TestAPIAccountsListsTheScanAccounts(t *testing.T) {
 		t.Fatalf("accounts = %v, want alice,bob", got)
 	}
 
-	s.scanAccounts = func(*config.Config) ([]string, error) { return nil, errors.New("registry unreadable") }
+	s.scanAccounts = func(context.Context, *config.Config) ([]string, error) { return nil, errors.New("registry unreadable") }
 	w = httptest.NewRecorder()
 	s.apiAccounts(w, httptest.NewRequest(http.MethodGet, "/api/v1/accounts", nil))
 	if w.Code != http.StatusInternalServerError {

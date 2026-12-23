@@ -280,19 +280,24 @@ func scanForSUID(ctx context.Context, dir string, maxDepth int, findings *[]aler
 	}
 }
 
-// CheckWebshells uses pure Go ReadDir to scan for known webshell files
-// and directories. No `find` command needed.
-func CheckWebshells(ctx context.Context, cfg *config.Config, _ *state.Store) []alert.Finding {
-	var findings []alert.Finding
-
-	webshellNames := map[string]bool{
+var (
+	webshellNames = map[string]bool{
 		"h4x0r.php": true, "c99.php": true, "r57.php": true,
 		"wso.php": true, "alfa.php": true, "b374k.php": true,
 		"mini.php": true, "adminer.php": true,
 	}
-	webshellDirs := map[string]bool{
+	webshellDirs = map[string]bool{
 		"LEVIATHAN": true, "haxorcgiapi": true,
 	}
+)
+
+// webshellScanMaxDepth is how deep a walk of one document root goes.
+const webshellScanMaxDepth = 8
+
+// CheckWebshells uses pure Go ReadDir to scan for known webshell files
+// and directories. No `find` command needed.
+func CheckWebshells(ctx context.Context, cfg *config.Config, _ *state.Store) []alert.Finding {
+	var findings []alert.Finding
 
 	// Scan each user's public_html and addon domains
 	homeDirs := scanHomeDirsWithCoverage(ctx, "webshells")
@@ -318,7 +323,7 @@ func CheckWebshells(ctx context.Context, cfg *config.Config, _ *state.Store) []a
 		}
 
 		for _, docRoot := range docRoots {
-			scanForWebshells(ctx, docRoot, 8, webshellNames, webshellDirs, cfg, &findings)
+			scanForWebshells(ctx, docRoot, webshellScanMaxDepth, webshellNames, webshellDirs, cfg, &findings)
 			if ctx.Err() != nil {
 				return findings
 			}

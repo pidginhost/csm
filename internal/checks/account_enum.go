@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -34,7 +35,7 @@ func accountSuspended(account string) bool {
 //
 // A hard FS error reading the registry (not os.ErrNotExist) is propagated as
 // an error. An empty registry returns ([]string{}, nil).
-func EnumerateScanAccounts(_ *config.Config) ([]string, error) {
+func EnumerateScanAccounts(_ context.Context, _ *config.Config) ([]string, error) {
 	registryEntries, err := osFS.ReadDir("/var/cpanel/users")
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err

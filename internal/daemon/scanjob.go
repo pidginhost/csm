@@ -63,7 +63,7 @@ type scanJobRunner func(ctx context.Context, cfg *config.Config, st *state.Store
 // accountEnumerator lists cPanel accounts for scope="all" jobs.
 // It is a field on ScanJobManager so tests can substitute a fake without
 // touching the filesystem.
-type accountEnumerator func(cfg *config.Config) ([]string, error)
+type accountEnumerator func(ctx context.Context, cfg *config.Config) ([]string, error)
 
 // scanJobRequest is what Enqueue pushes into the work channel.
 type scanJobRequest struct {
@@ -578,7 +578,7 @@ func (m *ScanJobManager) persistFindings(req scanJobRequest, stored int, finding
 func (m *ScanJobManager) runAllAccounts(req scanJobRequest, rec store.ScanJobRecord, cfg *config.Config) (findingCount, findingsStored int, truncated bool, jobState string) {
 	db := req.trackedStore(m.db)
 	req.work.progressed()
-	accounts, err := m.enumerateAccounts(cfg)
+	accounts, err := m.enumerateAccounts(req.cancelCtx, cfg)
 	req.work.progressed()
 	if err != nil {
 		req.work.fail()

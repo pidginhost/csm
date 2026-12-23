@@ -206,7 +206,7 @@ func TestScopedAndRegisteredJailHomes(t *testing.T) {
 			t.Errorf("%s evidence home = %q", account, got)
 		}
 	}
-	if got, err := EnumerateScanAccounts(nil); err != nil || !slices.Equal(got, []string{"alice"}) {
+	if got, err := EnumerateScanAccounts(context.Background(), nil); err != nil || !slices.Equal(got, []string{"alice"}) {
 		t.Errorf("accounts = %v, %v", got, err)
 	}
 	if got := AccountHomeRoots(); !slices.Equal(got, []string{home}) {

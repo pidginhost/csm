@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 
@@ -26,6 +27,7 @@ type siteRootFixture struct {
 	gids    map[string]uint32
 	fail    map[string]error
 	before  map[string]func()
+	mu      sync.Mutex // concurrent discoveries share visited and before
 	visited []string
 }
 
@@ -76,13 +78,18 @@ type modelledSiteInfo struct {
 func (m modelledSiteInfo) Sys() any { return m.st }
 
 func (f *siteRootFixture) entry(parent *safepath.Dir, path, name string, judge func(string, os.FileInfo) error) (*safepath.Dir, *os.File, string, os.FileInfo, error) {
+	f.mu.Lock()
 	f.visited = append(f.visited, path)
+	f.mu.Unlock()
 	if err := f.fail[path]; err != nil {
 		return nil, nil, "", nil, err
 	}
 	hooked := func(p string, info os.FileInfo) error {
-		if fn := f.before[p]; fn != nil {
-			delete(f.before, p)
+		f.mu.Lock()
+		fn := f.before[p]
+		delete(f.before, p)
+		f.mu.Unlock()
+		if fn != nil {
 			fn()
 		}
 		return judge(p, info)

@@ -95,7 +95,7 @@ func TestCustomAccountRootsInSystemdService(t *testing.T) {
 		if roots := checks.AccountHomeRoots(); !slices.Contains(roots, "/home2") {
 			t.Fatalf("account roots %q lack the registered home partition", roots)
 		}
-		accounts, err := checks.EnumerateScanAccounts(server.cfg)
+		accounts, err := checks.EnumerateScanAccounts(context.Background(), server.cfg)
 		if err != nil || !slices.Contains(accounts, "carol") {
 			t.Fatalf("scan accounts %q lack carol: %v", accounts, err)
 		}

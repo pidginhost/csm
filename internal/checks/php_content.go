@@ -2138,6 +2138,20 @@ func accountDocRootsComplete(homeDir string) ([]string, bool) {
 	return docRoots, err == nil || os.IsNotExist(err)
 }
 
+const suspiciousPHPMaxDepth = 4
+
+// suspiciousPHPDirs are the directories of a document root that should not
+// contain user PHP.
+func suspiciousPHPDirs(docRoot string) []string {
+	return []string{
+		filepath.Join(docRoot, "wp-content", "languages"),
+		filepath.Join(docRoot, "wp-content", "upgrade"),
+		filepath.Join(docRoot, "wp-content", "mu-plugins"),
+		filepath.Join(docRoot, "wp-content", "plugins"),
+		filepath.Join(docRoot, "wp-content", "themes"),
+	}
+}
+
 func CheckPHPContent(ctx context.Context, cfg *config.Config, _ *state.Store) []alert.Finding {
 	var findings []alert.Finding
 
@@ -2168,17 +2182,8 @@ accounts:
 		docRoots := accountDocRoots(homeDir)
 
 		for _, docRoot := range docRoots {
-			// Scan directories that shouldn't contain user PHP
-			suspiciousDirs := []string{
-				filepath.Join(docRoot, "wp-content", "languages"),
-				filepath.Join(docRoot, "wp-content", "upgrade"),
-				filepath.Join(docRoot, "wp-content", "mu-plugins"),
-				filepath.Join(docRoot, "wp-content", "plugins"),
-				filepath.Join(docRoot, "wp-content", "themes"),
-			}
-
-			for _, dir := range suspiciousDirs {
-				scan.scanDir(ctx, dir, 4, phpHandlerOverlay{}, &findings)
+			for _, dir := range suspiciousPHPDirs(docRoot) {
+				scan.scanDir(ctx, dir, suspiciousPHPMaxDepth, phpHandlerOverlay{}, &findings)
 				if ctx.Err() != nil {
 					break accounts
 				}

@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"context"
 	"errors"
 	"os"
 	"testing"
@@ -48,7 +49,7 @@ func TestEnumerateScanAccounts_RegistryWithHomes(t *testing.T) {
 		},
 	})
 
-	got, err := EnumerateScanAccounts(&config.Config{})
+	got, err := EnumerateScanAccounts(context.Background(), &config.Config{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -89,7 +90,7 @@ func TestEnumerateScanAccounts_SortedDeduplicated(t *testing.T) {
 		},
 	})
 
-	got, err := EnumerateScanAccounts(&config.Config{})
+	got, err := EnumerateScanAccounts(context.Background(), &config.Config{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -123,7 +124,7 @@ func TestEnumerateScanAccounts_MissingRegistry(t *testing.T) {
 		},
 	})
 
-	got, err := EnumerateScanAccounts(&config.Config{})
+	got, err := EnumerateScanAccounts(context.Background(), &config.Config{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -163,7 +164,7 @@ func TestEnumerateScanAccounts_TraversalJunkExcluded(t *testing.T) {
 		},
 	})
 
-	got, err := EnumerateScanAccounts(&config.Config{})
+	got, err := EnumerateScanAccounts(context.Background(), &config.Config{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -185,7 +186,7 @@ func TestEnumerateScanAccounts_RegistryReadError(t *testing.T) {
 		},
 	})
 
-	got, err := EnumerateScanAccounts(&config.Config{})
+	got, err := EnumerateScanAccounts(context.Background(), &config.Config{})
 	if err == nil {
 		t.Fatalf("expected error, got %v", got)
 	}
@@ -209,7 +210,7 @@ func TestEnumerateScanAccounts_FallbackHomeReadError(t *testing.T) {
 		},
 	})
 
-	got, err := EnumerateScanAccounts(&config.Config{})
+	got, err := EnumerateScanAccounts(context.Background(), &config.Config{})
 	if err == nil {
 		t.Fatalf("expected error from fallback /home read, got %v", got)
 	}
@@ -230,7 +231,7 @@ func TestEnumerateScanAccounts_EmptyRegistry(t *testing.T) {
 		},
 	})
 
-	got, err := EnumerateScanAccounts(&config.Config{})
+	got, err := EnumerateScanAccounts(context.Background(), &config.Config{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
