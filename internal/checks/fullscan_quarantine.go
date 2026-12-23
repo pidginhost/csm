@@ -68,9 +68,9 @@ func (s SiteTarget) QuarantineFindingFile(f alert.Finding) (RemediationResult, b
 	}
 	// Only a file outside the fix roots has a site here.
 	if site != nil && f.ScanFileIdentity != "" {
-		file, err := openTenantRegularFile(f.FilePath)
-		if err != nil {
-			return RemediationResult{Error: fmt.Sprintf("cannot read file: %v", err)}, true
+		file, openErr := openTenantRegularFile(f.FilePath)
+		if openErr != nil {
+			return RemediationResult{Error: fmt.Sprintf("cannot read file: %v", openErr)}, true
 		}
 		identity, now := scanFileIdentity(file)
 		_ = file.Close()

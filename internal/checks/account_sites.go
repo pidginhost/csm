@@ -429,7 +429,8 @@ func siteContentCheck(directory func(ctx context.Context, cfg *config.Config, si
 			first := len(findings)
 			gaps := &siteReadGaps{}
 			siteCtx := context.WithValue(ctx, siteReadGapsKey{}, gaps)
-			if directory != nil && !(scanRespectsIgnores(ctx, cfg) && PathMatchesIgnore(site, cfg.Suppressions.IgnorePaths)) {
+			ignored := scanRespectsIgnores(ctx, cfg) && PathMatchesIgnore(site, cfg.Suppressions.IgnorePaths)
+			if directory != nil && !ignored {
 				if f := directory(siteCtx, cfg, site); f != nil {
 					findings = append(findings, *f)
 				}
