@@ -112,6 +112,8 @@ type INISetting struct {
 	Start, End int
 	Value      string
 	Scoped     bool
+	ExactKey   bool // PHP applies only the literal name. Detection also reports case variants.
+	section    string
 }
 
 func iniLineEnd(data []byte, start int) int {
@@ -127,6 +129,7 @@ func iniLineEnd(data []byte, start int) int {
 func PrependSettings(data []byte) []INISetting {
 	var out []INISetting
 	scoped := false
+	var section string
 	for start, end := 0, 0; start < len(data); start = end {
 		end = iniLineEnd(data, start)
 		line := bytes.TrimSpace(data[start:end])
@@ -134,8 +137,9 @@ func PrependSettings(data []byte) []INISetting {
 			continue
 		}
 		if line[0] == '[' {
-			section := strings.ToUpper(string(line))
-			scoped = strings.HasPrefix(section, "[PATH=") || strings.HasPrefix(section, "[HOST=")
+			section = string(line)
+			upper := strings.ToUpper(section)
+			scoped = strings.HasPrefix(upper, "[PATH=") || strings.HasPrefix(upper, "[HOST=")
 			continue
 		}
 		key, raw, ok := bytes.Cut(data[start:end], []byte("="))
@@ -163,8 +167,12 @@ func PrependSettings(data []byte) []INISetting {
 				}
 			}
 		}
-		if bytes.EqualFold(bytes.TrimSpace(key), []byte("auto_prepend_file")) {
-			out = append(out, INISetting{Start: start, End: end, Value: string(value), Scoped: scoped})
+		key = bytes.TrimSpace(key)
+		if bytes.EqualFold(key, []byte("auto_prepend_file")) {
+			out = append(out, INISetting{
+				Start: start, End: end, Value: string(value), Scoped: scoped,
+				ExactKey: string(key) == "auto_prepend_file", section: section,
+			})
 		}
 	}
 	return out

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -135,5 +136,58 @@ func TestPHPShieldPinDoctor(t *testing.T) {
 				t.Errorf("fix = %q", got[0].Fix)
 			}
 		})
+	}
+}
+
+func TestShieldFailedPreparationKeepsExistingPins(t *testing.T) {
+	shieldRestartMarker(t, platform.WSLiteSpeed)
+	inst, ini := setupShieldInstall(t, "auto_response:\n  enabled: true\n  clean_htaccess: true\n"+shieldPinIntegrity)
+	inst.operations = &installerOperations{reloadApache: func() (bool, error) { return false, nil }}
+	before := phpshield.IniContent(phpShieldPath, []string{"/home"})
+	if err := os.WriteFile(ini, []byte(before), 0644); err != nil {
+		t.Fatal(err)
+	}
+	failed := errors.New("state directory busy")
+	withShieldPin(t, []string{"/home", "/home2"}, func(context.Context, *config.Config) (checks.ShieldPinReport, error) {
+		return checks.ShieldPinReport{}, failed
+	})
+	if err := inst.InstallPHPShield(); !errors.Is(err, failed) {
+		t.Fatalf("err = %v", err)
+	}
+	if data, err := os.ReadFile(ini); err != nil || string(data) != before {
+		t.Fatalf("lost existing pin: %q, %v", data, err)
+	}
+}
+
+func TestShieldUpgradeDoesNotPin(t *testing.T) {
+	inst, ini := setupShieldInstall(t, "auto_response:\n  enabled: true\n  clean_htaccess: true\n"+shieldPinIntegrity)
+	before := phpshield.IniContent(phpShieldPath, nil)
+	if err := os.WriteFile(ini, []byte(before), 0644); err != nil {
+		t.Fatal(err)
+	}
+	withShieldPin(t, []string{"/home"}, func(context.Context, *config.Config) (checks.ShieldPinReport, error) {
+		t.Fatal("upgrade prepared a pin")
+		return checks.ShieldPinReport{}, nil
+	})
+	if err := inst.RedeployPHPShield(); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(ini); err != nil || string(data) != before {
+		t.Fatalf("upgrade changed the ini: %q, %v", data, err)
+	}
+}
+
+func TestPHPShieldPinDoctorMissingVersion(t *testing.T) {
+	cfg, dir := setupShieldCoverageDoctor(t, shieldContent, true)
+	cfg.AutoResponse.Enabled, cfg.AutoResponse.CleanHtaccess = true, true
+	withShieldPin(t, []string{"/home"}, nil)
+	if _, _, err := writePHPShieldIniFiles([]string{"/home"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, phpshield.IniName)); err != nil {
+		t.Fatal(err)
+	}
+	if got := phpShieldPinDoctorChecks(cfg); len(got) != 1 || got[0].Status != "warn" {
+		t.Fatalf("missing version counted as pinned: %+v", got)
 	}
 }

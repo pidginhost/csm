@@ -58,3 +58,13 @@ func TestIniCoverageAcceptsPinnedShield(t *testing.T) {
 		t.Fatalf("written = %v, missing = %v", written, missing)
 	}
 }
+
+func TestPinnedDirsUsesEffectiveSettings(t *testing.T) {
+	data := IniContent("/s.php", []string{"/home", "/home2"}) +
+		"auto_prepend_file = none\n" +
+		"other = \"example\n[PATH=/fake]\nauto_prepend_file = /s.php\n\"\n" +
+		"[PATH=/broken\nauto_prepend_file = /s.php\n"
+	if got := PinnedDirs([]byte(data), "/s.php"); !slices.Equal(got, []string{"/home"}) {
+		t.Fatalf("counted ineffective pins: %v", got)
+	}
+}

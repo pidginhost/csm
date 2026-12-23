@@ -1755,14 +1755,12 @@ func (inst *Installer) installPHPShield(redeploy bool) error {
 		fmt.Fprintln(os.Stderr, "  Warning: cannot load config. PHP Shield policy and monitoring unchanged. Fix the config and rerun csm install --php-shield.")
 	}
 
-	pinDirs, pinErr := inst.preparePin(cfg)
-	deployed, changed, writeErr := writePHPShieldIniFiles(pinDirs)
-	restartErr := inst.restartShieldPHP(changed)
+	deployed, configureErr := inst.configureShieldPHP(cfg)
 
-	if deployed == 0 {
+	if deployed == 0 && configureErr == nil {
 		fmt.Println("  Warning: no PHP versions found to configure. Deploy manually:")
 		fmt.Printf("  echo 'auto_prepend_file = %s' > /path/to/php.d/zzz_csm_shield.ini\n", phpShieldPath)
-	} else {
+	} else if deployed > 0 {
 		fmt.Printf("  PHP Shield configured for %d PHP versions\n", deployed)
 	}
 
@@ -1770,7 +1768,7 @@ func (inst *Installer) installPHPShield(redeploy bool) error {
 	if loadErr == nil {
 		patchErr = inst.patchConfigPHPShield(true)
 	}
-	return errors.Join(pinErr, writeErr, restartErr, patchErr)
+	return errors.Join(configureErr, patchErr)
 }
 
 // EnablePHPShield re-creates .ini files and enables config monitoring.
@@ -1797,11 +1795,9 @@ func (inst *Installer) EnablePHPShield() error {
 	}
 
 	inst.deployShieldConfig()
-	pinDirs, pinErr := inst.preparePin(cfg)
-	deployed, changed, writeErr := writePHPShieldIniFiles(pinDirs)
-	restartErr := inst.restartShieldPHP(changed)
+	deployed, configureErr := inst.configureShieldPHP(cfg)
 
-	if err := errors.Join(pinErr, writeErr, restartErr, inst.patchConfigPHPShield(true)); err != nil {
+	if err := errors.Join(configureErr, inst.patchConfigPHPShield(true)); err != nil {
 		return err
 	}
 

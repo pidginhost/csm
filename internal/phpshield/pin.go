@@ -1,7 +1,6 @@
 package phpshield
 
 import (
-	"bytes"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -30,22 +29,27 @@ func IniContent(script string, pinned []string) string {
 // PinnedDirs returns the directories data, an ini file written by IniContent,
 // pins script for.
 func PinnedDirs(data []byte, script string) []string {
-	var dirs []string
-	section := ""
-	for line := range bytes.SplitSeq(data, []byte("\n")) {
-		text := string(bytes.TrimSpace(line))
-		if strings.HasPrefix(text, "[") {
-			dir, ok := strings.CutPrefix(text, "[PATH=")
-			section = strings.TrimSuffix(dir, "]")
-			if !ok {
-				section = ""
-			}
+	effective := make(map[string]bool)
+	for _, setting := range PrependSettings(data) {
+		section, ok := strings.CutPrefix(setting.section, "[PATH=")
+		if !ok {
 			continue
 		}
-		if section != "" && text == "auto_prepend_file = "+script {
-			dirs = append(dirs, section)
+		dir, ok := strings.CutSuffix(section, "]")
+		if !ok || !pinDirName.MatchString(dir) {
+			continue
+		}
+		if setting.ExactKey {
+			effective[dir] = setting.Value == script
 		}
 	}
+	var dirs []string
+	for dir, pinned := range effective {
+		if pinned {
+			dirs = append(dirs, dir)
+		}
+	}
+	slices.Sort(dirs)
 	return dirs
 }
 

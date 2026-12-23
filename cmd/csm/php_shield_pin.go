@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -35,10 +36,45 @@ func (inst *Installer) preparePin(cfg *config.Config) ([]string, error) {
 	fmt.Println("  Checking site PHP settings...")
 	report, err := prepareShieldPin(context.Background(), cfg)
 	if err != nil {
-		return nil, fmt.Errorf("sites can still replace the Shield, their plugins could not be registered: %w", err)
+		return nil, fmt.Errorf("cannot register site plugins for PHP Shield: %w", err)
 	}
 	fmt.Print(shieldPinSummary(report))
 	return shieldPinDirs(cfg), nil
+}
+
+func installedShieldPins(dir string) ([]string, error) {
+	path := filepath.Join(dir, phpshield.IniName)
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, os.ErrInvalid
+	}
+	data, err := readBoundedFile(path, 64<<10)
+	if err != nil {
+		return nil, err
+	}
+	return phpshield.PinnedDirs(data, phpShieldPath), nil
+}
+
+// A fresh installation can still deploy the global setting if registration
+// fails. Never undo an existing pin on a failed refresh or unreadable config.
+func (inst *Installer) configureShieldPHP(cfg *config.Config) (int, error) {
+	dirs, pinErr := inst.preparePin(cfg)
+	if pinErr != nil || cfg == nil {
+		for _, dir := range discoverPHPShieldIniDirs() {
+			if pins, err := installedShieldPins(dir); len(pins) > 0 || err != nil && !errors.Is(err, os.ErrNotExist) {
+				return 0, errors.Join(pinErr, errors.New("kept existing PHP Shield settings because the pin could not be verified"))
+			}
+		}
+	}
+	deployed, changed, writeErr := writePHPShieldIniFiles(dirs)
+	err := errors.Join(pinErr, writeErr, inst.restartShieldPHP(changed))
+	if err == nil && cfg != nil && !checks.ShieldPinAllowed(cfg) {
+		err = checks.ClearShieldPin(cfg.StatePath)
+	}
+	return deployed, err
 }
 
 func shieldPinSummary(r checks.ShieldPinReport) string {
@@ -81,13 +117,10 @@ func phpShieldPinDoctorChecks(cfg *config.Config) []DoctorCheck {
 	}
 	installed := false
 	for _, dir := range discoverPHPShieldIniDirs() {
-		// #nosec G304 -- fixed file name in a root-owned PHP scan directory.
-		data, err := os.ReadFile(filepath.Join(dir, phpshield.IniName))
-		if err != nil {
-			continue // the coverage check reports it
+		have, err := installedShieldPins(dir)
+		if err == nil {
+			installed = true
 		}
-		installed = true
-		have := phpshield.PinnedDirs(data, phpShieldPath)
 		pinned = append(pinned, have...)
 		for _, d := range want {
 			if !slices.Contains(have, d) && !slices.Contains(open, d) {

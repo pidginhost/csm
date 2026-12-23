@@ -4,12 +4,15 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/pidginhost/csm/internal/atomicio"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/phpshield"
+	"github.com/pidginhost/csm/internal/platform"
 )
 
 // ShieldPinAllowed reports whether the operator lets CSM switch off site
@@ -22,10 +25,17 @@ func ShieldPinAllowed(cfg *config.Config) bool {
 // ShieldPinDirs returns the directories to pin the Shield for.
 func ShieldPinDirs(cfg *config.Config) []string {
 	paths := append(AccountHomeRoots(), WebRootPatterns(cfg)...)
-	if data, err := osFS.ReadFile(userdataDomainsPath); err == nil {
-		vhosts, _ := parseUserdataDomainRootsChecked(string(data))
-		for _, vh := range vhosts {
-			paths = append(paths, vh.docroot)
+	// Resolve aliases in operator-configured globs. Scan discovery alone
+	// does not authorize changing a volume's PHP settings.
+	if cfg != nil && len(cfg.AccountRoots) > 0 {
+		paths = append(paths, ResolveFixWebRoots(cfg)...)
+	}
+	if platform.Detect().IsCPanel() {
+		if data, err := osFS.ReadFile(userdataDomainsPath); err == nil {
+			vhosts, _ := parseUserdataDomainRootsChecked(string(data))
+			for _, vh := range vhosts {
+				paths = append(paths, vh.docroot)
+			}
 		}
 	}
 	return phpshield.PinDirs(paths, filepath.EvalSymlinks)
@@ -49,6 +59,9 @@ type ShieldPinReport struct {
 // not changed.
 func PrepareShieldPin(ctx context.Context, cfg *config.Config) (ShieldPinReport, error) {
 	var report ShieldPinReport
+	if !ShieldPinAllowed(cfg) {
+		return report, nil
+	}
 	scanCfg := *cfg
 	scanCfg.PHPShield.Enabled = true
 	ctx, incomplete := withIncompleteCheckCollector(ctx)
@@ -73,15 +86,16 @@ func PrepareShieldPin(ctx context.Context, cfg *config.Config) (ShieldPinReport,
 		return report, err
 	}
 	defer release()
-	recorded, err := readShieldOverrideRecord(cfg.StatePath)
+	recorded, err := readShieldPaths(cfg.StatePath, shieldPinRecordName)
 	if err != nil {
 		return report, err
 	}
 	// The limit is per account, so take the settings that reach most of a
 	// site first, and never swap out one already registered.
+	paths = append(paths, recorded...)
 	slices.SortFunc(paths, func(a, b string) int {
 		return cmp.Or(
-			-cmp.Compare(boolInt(slices.Contains(recorded, a)), boolInt(slices.Contains(recorded, b))),
+			-cmp.Compare(boolInt(registeredPin(recorded, a)), boolInt(registeredPin(recorded, b))),
 			cmp.Compare(strings.Count(a, "/"), strings.Count(b, "/")),
 			cmp.Compare(a, b))
 	})
@@ -89,34 +103,91 @@ func PrepareShieldPin(ctx context.Context, cfg *config.Config) (ShieldPinReport,
 	_, limit, _ := fileResponseLimits(cfg)
 	used := make(map[string]int)
 	for _, path := range paths {
-		content, _, err := readShieldConfig(path)
-		if err != nil {
+		if err := ctx.Err(); err != nil {
+			return report, err
+		}
+		content, info, err := readShieldConfig(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil || info == nil {
 			report.Incomplete = true
 			continue
 		}
-		overrides := FindShieldOverrides(path, content)
-		kept := len(switchedOffPrelude(path, content)) > 0
+		parser := newShieldParser(path)
+		overrides := parser.overrides(content)
+		kept := len(parser.prelude(content, "")) > 0
 		if !kept && slices.ContainsFunc(overrides, func(o ShieldOverride) bool { return !o.Cleared }) {
 			report.Stopped = append(report.Stopped, path)
 		}
 		if !kept {
 			continue
 		}
-		account := RemediationAccountBoundary(path)
+		_, account, _ := accountRootOf(path)
 		if used[account] >= limit {
 			report.Deferred = append(report.Deferred, path)
 			continue
 		}
 		used[account]++
-		if err := recordShieldOverrideFile(cfg.StatePath, path); err != nil {
-			return report, err
-		}
 		report.Kept = append(report.Kept, path)
 	}
 	for _, list := range [][]string{report.Kept, report.Deferred, report.Stopped} {
 		slices.Sort(list)
 	}
-	return report, syncPreludeListLocked(cfg.StatePath)
+	return report, publishShieldPins(cfg.StatePath, recorded, report.Kept)
+}
+
+// Registration is a bounded snapshot, separate from the durable history of
+// edits to restore. A tenant cannot collect slots by rotating settings.
+const shieldPinRecordName = "shield_pins.json"
+
+func registeredPin(paths []string, path string) bool {
+	_, found := slices.BinarySearch(paths, path)
+	return found
+}
+
+// The daemon treats the registration record as authoritative. A failed
+// list write must not become a successful registration on its next sync.
+func publishShieldPins(statePath string, previous, next []string) error {
+	if slices.Equal(previous, next) {
+		return syncPreludeListLocked(statePath)
+	}
+	write := func(paths []string) error {
+		path := filepath.Join(statePath, shieldPinRecordName)
+		if len(paths) == 0 {
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			return nil
+		}
+		return atomicio.AtomicWriteJSON(path, 0600, paths)
+	}
+	if err := write(next); err != nil {
+		return err
+	}
+	if err := syncPreludeListLocked(statePath); err != nil {
+		return errors.Join(err, write(previous))
+	}
+	return nil
+}
+
+// ClearShieldPin drops live registrations after PHP accepts site settings
+// again. Plugins CSM switched off still need their chain entries.
+func ClearShieldPin(statePath string) error {
+	record := filepath.Join(statePath, shieldPinRecordName)
+	if _, err := os.Lstat(record); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	release, err := lockShieldOverrides(statePath)
+	if err != nil {
+		return err
+	}
+	defer release()
+	pins, err := readShieldPaths(statePath, shieldPinRecordName)
+	if err != nil {
+		return err
+	}
+	return publishShieldPins(statePath, pins, nil)
 }
 
 func boolInt(b bool) int {

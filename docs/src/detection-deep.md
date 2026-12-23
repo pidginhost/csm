@@ -106,9 +106,11 @@ The response has its own hourly budget with the same limits as automatic quarant
 | A recognised plugin inside a condition such as `<Files>` | Stops loading. The command lists the file. |
 | Any other prepend file | Stops loading. The command lists the file. |
 
+CSM registers only plugins that apply to the whole directory. It lists settings it cannot keep and continues with the other sites. Running the command again keeps existing registrations that still qualify and applies the same account limit. If registration fails, existing locks stay in place.
+
 A security plugin installed later starts loading once CSM has seen its setting and switched it off, usually within seconds. `php_shield_override` still reports site settings, because CSM cannot tell which handler serves each site.
 
-To let sites use their own setting again, turn either option off and run `csm enable --php-shield`, or disable the Shield.
+To let sites use their own setting again, turn either option off and run `csm enable --php-shield`, or disable the Shield. Unlocking drops registrations for active site settings. The Shield still loads plugins whose settings CSM switched off. Uninstall leaves files that CSM only registered untouched.
 
 #### Automatic .htaccess cleaning
 

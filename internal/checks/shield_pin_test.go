@@ -13,6 +13,7 @@ import (
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/phpshield"
+	"github.com/pidginhost/csm/internal/platform"
 )
 
 func TestShieldPinAllowed(t *testing.T) {
@@ -173,4 +174,286 @@ func tryShieldOverrideFileLock(statePath string) error {
 	}
 	defer lock.Close()
 	return unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+}
+
+func TestShieldPinOnlyRegistersLiveSettings(t *testing.T) {
+	cfg, ini, list, _ := shieldResponseFixture(t, "")
+	site := filepath.Dir(ini)
+	plugin := filepath.Join(site, "wordfence-waf.php")
+	line := "auto_prepend_file = '" + plugin + "'\n"
+	for _, tc := range []struct{ name, file, body string }{
+		{"unrecorded marker", ini, "auto_prepend_file = none\n" + shieldOffMarkerINI + line},
+		{"wrong case", ini, "AUTO_PREPEND_FILE = '" + plugin + "'\n"},
+		{"blocked continuation", filepath.Join(site, ".htaccess"), "php_value auto_prepend_file none\nphp_value auto_prepend_file \\\n" + shieldBlockedMarkerHtaccess + plugin + "\n"},
+		{"hidden scope", filepath.Join(site, ".htaccess"), "<Files login.php>\n" + shieldOffMarkerHtaccess + "</Files>\nphp_value auto_prepend_file " + plugin + "\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.Remove(ini); err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(tc.file, []byte(tc.body), 0644); err != nil {
+				t.Fatal(err)
+			}
+			report, err := PrepareShieldPin(context.Background(), cfg)
+			if err != nil || len(report.Kept) != 0 || len(phpshield.ReadPreludeList(list, os.Geteuid())) != 0 {
+				t.Fatalf("registered an ineffective setting: %+v, %v", report, err)
+			}
+		})
+	}
+}
+
+func TestShieldPinInvalidSiteNamesDoNotStopOtherSites(t *testing.T) {
+	cfg, ini, list, _ := shieldResponseFixture(t, "")
+	body, readErr := os.ReadFile(ini)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	for _, name := range []string{"bad\nname", "bad\xffname"} {
+		dir := filepath.Join(filepath.Dir(ini), name)
+		if err := os.Mkdir(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, ".user.ini"), body, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report, err := PrepareShieldPin(context.Background(), cfg)
+	if err != nil || !slices.Equal(report.Kept, []string{ini}) || len(report.Stopped) != 2 || len(phpshield.ReadPreludeList(list, os.Geteuid())) != 1 {
+		t.Fatalf("invalid names affected the pin: %+v, %v", report, err)
+	}
+}
+
+func TestShieldPinRebuildHonorsAccountLimit(t *testing.T) {
+	cfg, ini, list, _ := shieldResponseFixture(t, "")
+	cfg.AutoResponse.MaxFileActionsPerAccountPerHour = 1
+	body, err := os.ReadFile(ini)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PrepareShieldPin(context.Background(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(ini); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(filepath.Dir(ini), "second")
+	if err := os.Mkdir(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	second := filepath.Join(dir, ".user.ini")
+	if err := os.WriteFile(second, body, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if report, err := PrepareShieldPin(context.Background(), cfg); err != nil || !slices.Equal(report.Kept, []string{second}) {
+		t.Fatalf("replacement = %+v, %v", report, err)
+	}
+	if err := os.WriteFile(ini, body, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := SyncPreludeList(cfg.StatePath); err != nil {
+		t.Fatal(err)
+	}
+	if got := phpshield.ReadPreludeList(list, os.Geteuid()); len(got) != 1 || got[0].Dir != dir {
+		t.Fatalf("old registrations escaped the limit: %+v", got)
+	}
+}
+
+func TestShieldSyncDoesNotRegisterActiveSettingsOnUpgrade(t *testing.T) {
+	cfg, ini, list, _ := shieldResponseFixture(t, "")
+	if err := recordShieldOverrideFile(cfg.StatePath, ini); err != nil {
+		t.Fatal(err)
+	}
+	if err := SyncPreludeList(cfg.StatePath); err != nil {
+		t.Fatal(err)
+	}
+	if got := phpshield.ReadPreludeList(list, os.Geteuid()); len(got) != 0 {
+		t.Fatalf("restore history alone authorized an active plugin: %+v", got)
+	}
+}
+
+func TestShieldRestoreLeavesRegisteredOnlyFilesAlone(t *testing.T) {
+	cfg, ini, list, _ := shieldResponseFixture(t, "")
+	if _, err := PrepareShieldPin(context.Background(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	body := shieldOffMarkerINI + "auto_prepend_file = none\n"
+	if err := os.WriteFile(ini, []byte(body), 0644); err != nil {
+		t.Fatal(err)
+	}
+	n, err := RestoreAllShieldOverrides(context.Background(), cfg.StatePath)
+	if err != nil || n != 0 || ShieldOverridesRecorded(cfg.StatePath) {
+		t.Fatalf("restore = %d, %v", n, err)
+	}
+	if got, err := os.ReadFile(ini); err != nil || string(got) != body {
+		t.Fatalf("edited a file that was only registered: %q, %v", got, err)
+	}
+	if _, err := os.Stat(list); !os.IsNotExist(err) {
+		t.Fatalf("list left behind: %v", err)
+	}
+}
+
+func TestShieldRestoreLocksBeforeCheckingForRecords(t *testing.T) {
+	cfg, _, list, _ := shieldResponseFixture(t, "")
+	if err := os.Mkdir(filepath.Join(cfg.StatePath, shieldOverrideLockName), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := phpshield.WritePreludeList(list, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RestoreAllShieldOverrides(context.Background(), cfg.StatePath); err == nil {
+		t.Fatal("removed records without the lock")
+	}
+	if _, err := os.Stat(list); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(t.TempDir(), "absent")
+	if n, err := RestoreAllShieldOverrides(context.Background(), missing); err != nil || n != 0 {
+		t.Fatalf("missing state directory: %d, %v", n, err)
+	}
+	if _, err := os.Stat(missing); !os.IsNotExist(err) {
+		t.Fatalf("created state on uninstall: %v", err)
+	}
+	if _, err := os.Stat(list); !os.IsNotExist(err) {
+		t.Fatalf("orphaned list: %v", err)
+	}
+}
+
+func TestShieldPinDirsIncludesConfiguredAliases(t *testing.T) {
+	useCPanelPlatform(t)
+	alias := filepath.Join(t.TempDir(), "sites")
+	if err := os.Symlink("/usr", alias); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{AccountRoots: []string{filepath.Join(alias, "bi*")}}
+	if got := ShieldPinDirs(cfg); !slices.Contains(got, "/usr") {
+		t.Fatalf("missed the target of a configured web root glob: %v", got)
+	}
+}
+
+func TestClearShieldPinKeepsOnlyEditedSettings(t *testing.T) {
+	cfg, ini, list, f := shieldResponseFixture(t, "")
+	ht := filepath.Join(filepath.Dir(ini), ".htaccess")
+	if err := os.WriteFile(ht, []byte("php_value auto_prepend_file "+filepath.Join(filepath.Dir(ini), "wordfence-waf.php")+"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if report, err := PrepareShieldPin(context.Background(), cfg); err != nil || len(report.Kept) != 2 {
+		t.Fatalf("prepare = %+v, %v", report, err)
+	}
+	if _, fixed := AutoNeutralizeShieldOverrides(cfg, []alert.Finding{f}); len(fixed) != 1 {
+		t.Fatal("response failed")
+	}
+	if err := ClearShieldPin(cfg.StatePath); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if got := phpshield.ReadPreludeList(list, os.Geteuid()); len(got) != 1 || got[0].Kind != phpshield.PreludeKindUserINI {
+			t.Fatalf("entries after unlocking: %+v", got)
+		}
+		if err := SyncPreludeList(cfg.StatePath); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestPrepareShieldPinRespectsObserveMode(t *testing.T) {
+	cfg, _, list, _ := shieldResponseFixture(t, "")
+	cfg.Mode = config.ModeObserve
+	report, err := PrepareShieldPin(context.Background(), cfg)
+	if err != nil || len(report.Kept) != 0 || ShieldOverridesRecorded(cfg.StatePath) {
+		t.Fatalf("registered plugins in observe mode: %+v, %v", report, err)
+	}
+	if _, err := os.Stat(list); !os.IsNotExist(err) {
+		t.Fatalf("created a list in observe mode: %v", err)
+	}
+}
+
+func TestShieldPinPartialResponseKeepsRegisteredPlugin(t *testing.T) {
+	cfg, ini, list, _ := shieldResponseFixture(t, "")
+	plugin, err := os.ReadFile(ini)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := append([]byte("auto_prepend_file = none\n"), plugin...)
+	if err := os.WriteFile(ini, body, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if report, err := PrepareShieldPin(context.Background(), cfg); err != nil || len(report.Kept) != 1 {
+		t.Fatalf("prepare = %+v, %v", report, err)
+	}
+	runStaleFPM(t, installShieldForResponse(t, true, true))
+	actions, fixed := AutoNeutralizeShieldOverrides(cfg, ShieldOverrideFindings(ini, body))
+	if len(actions) != 1 || len(fixed) != 0 {
+		t.Fatalf("partial response = %+v, %v", actions, fixed)
+	}
+	if got := phpshield.ReadPreludeList(list, os.Geteuid()); len(got) != 1 || got[0].Dir != filepath.Dir(ini) {
+		t.Fatalf("partial response lost the active plugin: %+v", got)
+	}
+}
+
+func TestShieldPinRejectsMixedRequestSettings(t *testing.T) {
+	cfg, ini, list, _ := shieldResponseFixture(t, "")
+	site := filepath.Dir(ini)
+	ht := filepath.Join(site, ".htaccess")
+	if err := os.Remove(ini); err != nil {
+		t.Fatal(err)
+	}
+	line := "php_value auto_prepend_file " + filepath.Join(site, "wordfence-waf.php") + "\n"
+	if err := os.WriteFile(ht, []byte(line), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if report, err := PrepareShieldPin(context.Background(), cfg); err != nil || len(report.Kept) != 1 {
+		t.Fatalf("prepare = %+v, %v", report, err)
+	}
+	for _, body := range []string{
+		"SetEnvIf Request_URI ^/login PHP_VALUE=auto_prepend_file=none\n" + line,
+		shieldBlockedMarkerHtaccess + line,
+		"php_value auto_prepend_file \\\n" + shieldBlockedMarkerHtaccess + filepath.Join(site, "wordfence-waf.php") + "\n",
+		"<Files login.php>\n" + line + "</Files>\n",
+	} {
+		if err := os.WriteFile(ht, []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := SyncPreludeList(cfg.StatePath); err != nil {
+			t.Fatal(err)
+		}
+		if got := phpshield.ReadPreludeList(list, os.Geteuid()); len(got) != 0 {
+			t.Errorf("registered %q as directory-wide: %+v", body, got)
+		}
+	}
+}
+
+func TestShieldPinFailedPublicationDoesNotAuthorizeActivePlugin(t *testing.T) {
+	cfg, _, list, _ := shieldResponseFixture(t, "")
+	if err := os.WriteFile(filepath.Dir(list), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PrepareShieldPin(context.Background(), cfg); err == nil {
+		t.Fatal("accepted an unwritable list")
+	}
+	if err := os.Remove(filepath.Dir(list)); err != nil {
+		t.Fatal(err)
+	}
+	if err := SyncPreludeList(cfg.StatePath); err != nil {
+		t.Fatal(err)
+	}
+	if got := phpshield.ReadPreludeList(list, os.Geteuid()); len(got) != 0 {
+		t.Fatalf("failed registration became active after sync: %+v", got)
+	}
+}
+
+func TestShieldPinDirsIgnoreStalePanelData(t *testing.T) {
+	withMockOS(t, phpIniFS(map[string]string{
+		userdataDomainsPath: "example.com: alice==root==main==example.com==/oldvolume/alice/public_html\n",
+	}))
+	t.Cleanup(StubSiteDiscoveryForTest(func() SiteRoots {
+		return SiteRoots{Roots: []SiteRoot{{Path: "/scanonly/site"}}}
+	}))
+	setCallerPanel(t, platform.PanelNone)
+	if got := ShieldPinDirs(&config.Config{}); slices.Contains(got, "/oldvolume") || slices.Contains(got, "/scanonly") {
+		t.Errorf("stale or scan-only site selected for pinning: %v", got)
+	}
+	setCallerPanel(t, platform.PanelCPanel)
+	if got := ShieldPinDirs(&config.Config{}); !slices.Contains(got, "/oldvolume") {
+		t.Errorf("lost cPanel document root: %v", got)
+	}
 }

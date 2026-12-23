@@ -97,8 +97,12 @@ func AutoNeutralizeShieldOverrides(cfg *config.Config, findings []alert.Finding)
 				return err
 			}
 			defer release()
+			pins, err := readShieldPaths(cfg.StatePath, shieldPinRecordName)
+			if err != nil {
+				return err
+			}
 			listAttempted := false
-			result, complete := neutralizeShieldOverrides(path, info, !chains, func(resolved string, chain []phpshield.PreludeEntry) error {
+			result, complete := neutralizeShieldOverrides(path, info, !chains, pins, func(resolved string, chain []phpshield.PreludeEntry) error {
 				if err := recordShieldOverrideFile(cfg.StatePath, resolved); err != nil {
 					return err
 				}
@@ -109,7 +113,7 @@ func AutoNeutralizeShieldOverrides(cfg *config.Config, findings []alert.Finding)
 				return nil
 			}
 			if !result.Success && listAttempted {
-				if err := recordShieldPreludes(path, switchedOffChain(path)); err != nil {
+				if err := recordShieldPreludes(path, recordedChain(path, true, registeredPin(pins, path))); err != nil {
 					result.Error += "; could not reconcile the prelude list: " + err.Error()
 				}
 			}
@@ -184,21 +188,35 @@ func syncPreludeListLocked(statePath string) error {
 	if err != nil {
 		return err
 	}
+	pins, err := readShieldPaths(statePath, shieldPinRecordName)
+	if err != nil {
+		return err
+	}
+	all := slices.Concat(paths, pins)
+	slices.Sort(all)
 	var want []phpshield.PreludeEntry
-	for _, path := range paths {
-		want = append(want, switchedOffChain(path)...)
+	for _, path := range slices.Compact(all) {
+		_, edited := slices.BinarySearch(paths, path)
+		want = append(want, recordedChain(path, edited, registeredPin(pins, path))...)
 	}
 	return phpshield.ReconcilePreludeList(shieldPreludeListPath, shieldPreludeListOwner, want)
 }
 
-// switchedOffChain reads the restorable lines CSM commented out in path back
-// as settings and returns the prelude the Shield should load for them.
-func switchedOffChain(path string) []phpshield.PreludeEntry {
+func recordedChain(path string, edited, registered bool) []phpshield.PreludeEntry {
 	content, _, err := readShieldConfig(path)
 	if err != nil {
 		return nil
 	}
-	return switchedOffPrelude(path, content)
+	parser := newShieldParser(path)
+	if registered {
+		if chain := parser.prelude(content, ""); len(chain) > 0 {
+			return chain
+		}
+	}
+	if edited {
+		return switchedOffPrelude(path, content)
+	}
+	return nil
 }
 
 func readShieldConfig(path string) ([]byte, os.FileInfo, error) {
@@ -228,7 +246,11 @@ func shieldOverrideRecord(statePath string) string {
 }
 
 func readShieldOverrideRecord(statePath string) ([]string, error) {
-	data, err := os.ReadFile(shieldOverrideRecord(statePath)) // #nosec G304 -- fixed name in the root-only state directory.
+	return readShieldPaths(statePath, shieldOverrideRecordName)
+}
+
+func readShieldPaths(statePath, name string) ([]string, error) {
+	data, err := os.ReadFile(filepath.Join(statePath, name)) // #nosec G304 -- fixed name in the root-only state directory.
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -237,7 +259,7 @@ func readShieldOverrideRecord(statePath string) ([]string, error) {
 	}
 	var paths []string
 	if err := json.Unmarshal(data, &paths); err != nil {
-		return nil, fmt.Errorf("%s: %w", shieldOverrideRecordName, err)
+		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 	return paths, nil
 }
@@ -265,17 +287,26 @@ func recordShieldOverrideFile(statePath, path string) error {
 
 // ShieldOverridesRecorded reports whether CSM has settings to put back.
 func ShieldOverridesRecorded(statePath string) bool {
-	_, err := os.Lstat(shieldOverrideRecord(statePath))
-	return err == nil
+	for _, name := range []string{shieldOverrideRecordName, shieldPinRecordName} {
+		if _, err := os.Lstat(filepath.Join(statePath, name)); !errors.Is(err, os.ErrNotExist) {
+			return true
+		}
+	}
+	return false
 }
 
 // RestoreAllShieldOverrides puts back every setting CSM switched off and,
 // when all of them are back, removes the record and the prelude list.
 func RestoreAllShieldOverrides(ctx context.Context, statePath string) (int, error) {
-	if !ShieldOverridesRecorded(statePath) {
-		return 0, removeShieldRecords(statePath)
-	}
 	release, err := lockShieldOverrides(statePath)
+	if errors.Is(err, os.ErrNotExist) {
+		// Uninstall can outlive the state directory. No writer can
+		// acquire its lock there, and no state files need removal.
+		if removeErr := os.Remove(shieldPreludeListPath); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+			return 0, removeErr
+		}
+		return 0, nil
+	}
 	if err != nil {
 		return 0, err
 	}
@@ -303,7 +334,7 @@ func RestoreAllShieldOverrides(ctx context.Context, statePath string) (int, erro
 }
 
 func removeShieldRecords(statePath string) error {
-	for _, p := range []string{shieldPreludeListPath, shieldOverrideRecord(statePath)} {
+	for _, p := range []string{shieldPreludeListPath, filepath.Join(statePath, shieldPinRecordName), shieldOverrideRecord(statePath)} {
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}

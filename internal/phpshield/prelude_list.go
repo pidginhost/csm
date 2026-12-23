@@ -43,7 +43,8 @@ func validPreludePath(p string) bool {
 	return utf8.ValidString(p) && filepath.IsAbs(p) && filepath.Clean(p) == p && !strings.ContainsAny(p, "\x00\r\n")
 }
 
-func (e PreludeEntry) valid() bool {
+// Valid reports whether the entry can be stored in the shared list.
+func (e PreludeEntry) Valid() bool {
 	return e.FileID != "" && validPreludePath(e.Dir) && validPreludePath(e.Prelude) &&
 		(e.Kind == PreludeKindUserINI || e.Kind == PreludeKindHtaccess)
 }
@@ -72,7 +73,7 @@ func readPreludeList(path string, owner int) ([]PreludeEntry, error) {
 		return nil, err
 	}
 	for _, e := range entries {
-		if !e.valid() {
+		if !e.Valid() {
 			return nil, errors.New("invalid plugin in PHP Shield prelude list")
 		}
 	}
@@ -86,7 +87,7 @@ func WritePreludeList(path string, entries []PreludeEntry) error {
 	type key struct{ dir, kind string }
 	byKey := make(map[key]PreludeEntry, len(entries))
 	for _, e := range entries {
-		if !e.valid() {
+		if !e.Valid() {
 			return fmt.Errorf("invalid PHP Shield prelude entry %q -> %q (%s)", e.Dir, e.Prelude, e.Kind)
 		}
 		byKey[key{e.Dir, e.Kind}] = e
