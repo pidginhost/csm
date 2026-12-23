@@ -43,7 +43,7 @@ func TestShieldRestoresINIInEitherPHPReading(t *testing.T) {
 	}
 }
 
-func TestShieldDoesNotSwitchOffUnconfirmedINIPlugin(t *testing.T) {
+func TestShieldSwitchesOffUnconfirmedINIPlugin(t *testing.T) {
 	site, plugin := shieldOverrideSite(t)
 	ini := filepath.Join(site, ".user.ini")
 	body := "a=\"\\\\\" \rauto_prepend_file=" + plugin + "\r; \"\n"
@@ -54,8 +54,8 @@ func TestShieldDoesNotSwitchOffUnconfirmedINIPlugin(t *testing.T) {
 	if len(found) != 1 || found[0].Target != plugin {
 		t.Fatalf("unconfirmed override missing: %+v", found)
 	}
-	if got := shieldOverridesToSwitchOff(ini, found, false); len(got) != 0 {
-		t.Fatalf("would switch off a plugin the Shield cannot chain: %+v", got)
+	if got := shieldOverridesToSwitchOff(ini, found, false); len(got) != 1 {
+		t.Fatalf("left a site without the Shield: %+v", got)
 	}
 }
 

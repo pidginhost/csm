@@ -17,7 +17,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - With automatic .htaccess cleaning on, sites can no longer switch off PHP Shield on most PHP setups. Run `csm enable --php-shield` once to apply it.
 - One site can no longer stop CSM from restoring PHP Shield on other sites.
 - PHP Shield now reads site PHP settings files the way PHP does and reports the correct line.
-- PHP Shield preserves recognised plugins when settings share a line and warns when PHP versions disagree about protection.
+- PHP Shield keeps loading recognised plugins when settings share a line, and doctor warns when PHP versions disagree about protection.
 - PHP Shield no longer loads a different plugin when a site uses an expression for its filename.
 
 ### Changed

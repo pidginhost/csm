@@ -735,3 +735,75 @@ func TestPHPIniSettingsEndWherePHPEndsThem(t *testing.T) {
 		}
 	}
 }
+
+// A file built to need one more cleaning pass than CSM makes must still end up
+// without a live setting.
+func TestShieldSwitchOffCannotBeExhausted(t *testing.T) {
+	const path = "/home/alice/public_html/.user.ini"
+	content := []byte("a=\"\\\\\" \"\r''\r" + strings.Repeat("\x00\rauto_prepend_file=/ea=\"\\\\\" \r[a]", 12))
+	marked, clean := newShieldParser(path).switchOff(content, FindShieldOverrides(path, content), false)
+	if left := FindShieldOverrides(path, marked); !clean || len(left) != 0 {
+		t.Fatalf("clean = %v, %d settings still live", clean, len(left))
+	}
+}
+
+func TestShieldPluginDoesNotHideOtherReading(t *testing.T) {
+	site, plugin := shieldOverrideSite(t)
+	path := filepath.Join(site, ".user.ini")
+	for _, quote := range []string{"a=\"\\\\\" \r", "a=\"\\\\\" \"\r"} {
+		body := []byte(quote + "auto_prepend_file=" + plugin + " ; \"\x00auto_prepend_file=/tmp/x.php\n")
+		found := FindShieldOverrides(path, body)
+		if len(shieldOverridesToSwitchOff(path, found, true)) == 0 {
+			t.Errorf("%q: kept as a plugin", body)
+		}
+		if marked, _ := newShieldParser(path).switchOff(body, found, false); strings.Contains(string(marked), shieldOffMarkerINI) {
+			t.Errorf("%q would be restored", marked)
+		}
+	}
+}
+
+// Two readings joined into one text must not name a file the account made.
+func TestShieldJoinedReadingsAreNoPath(t *testing.T) {
+	site, plugin := shieldOverrideSite(t)
+	path := filepath.Join(site, ".user.ini")
+	body, err := os.ReadFile(plugin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, joint := range []string{" or ", "\n"} {
+		decoy := site + "/x" + joint + plugin
+		for _, file := range []string{decoy, filepath.Join(filepath.Dir(decoy), "wp-content/plugins/wordfence/waf/bootstrap.php")} {
+			if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, body, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, quote := range []string{"a=\"\\\\\" \r", "a=\"\\\\\" \"\r"} {
+		content := []byte(quote + "auto_prepend_file=" + site + "/x ; \"\x00auto_prepend_file=" + plugin + "\n")
+		for _, o := range FindShieldOverrides(path, content) {
+			if overrideChainable(path, o) {
+				t.Errorf("%q: chained %q", content, o.Target)
+			}
+		}
+	}
+}
+
+// A site can make PHP versions disagree on purpose. A plugin that only one of
+// them loads must not keep another file, or the missing Shield, in place.
+func TestShieldDoubtfulPluginProtectsNothing(t *testing.T) {
+	site, plugin := shieldOverrideSite(t)
+	path := filepath.Join(site, ".user.ini")
+	for _, quote := range []string{"\x00a=\"\\\\\" \x00", "\x00a=\"\\\\\" \"\x00", "\ra=\"\\\\\" \r", "\ra=\"\\\\\" \"\r"} {
+		body := []byte("auto_prepend_file=/tmp/x.php" + quote + "auto_prepend_file=" + plugin + "\r; \"\n")
+		for _, stale := range []bool{false, true} {
+			found := shieldOverridesToSwitchOff(path, FindShieldOverrides(path, body), stale)
+			marked, clean := newShieldParser(path).switchOff(body, found, stale)
+			if left := FindShieldOverrides(path, marked); !clean || len(left) != 0 {
+				t.Errorf("%q, stale Shield %v: %q leaves %d live", body, stale, marked, len(left))
+			}
+		}
+	}
+}

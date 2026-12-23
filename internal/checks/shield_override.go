@@ -94,6 +94,10 @@ func (p shieldParser) overrides(content []byte) []ShieldOverride {
 	return overrides
 }
 
+func clearedPrepend(value string) bool {
+	return value == "" || strings.EqualFold(value, "none")
+}
+
 func (p shieldParser) settings(content []byte) []ShieldOverride {
 	var out []ShieldOverride
 	pos, line := 0, 1
@@ -106,7 +110,7 @@ func (p shieldParser) settings(content []byte) []ShieldOverride {
 		pos = start
 		o.Line, o.start, o.end = line, start, end
 		o.Text = strings.TrimSpace(string(content[start:end]))
-		o.Cleared = o.Target == "" || strings.EqualFold(o.Target, "none")
+		o.Cleared = clearedPrepend(o.Target)
 		out = append(out, o)
 	}
 	switch filepath.Base(p.path) {
@@ -308,7 +312,7 @@ func environmentPrepend(settings []phpshield.INISetting) string {
 			continue
 		}
 		target = s.Value
-		if target != "" && !strings.EqualFold(target, "none") {
+		if !clearedPrepend(target) {
 			break
 		}
 	}
@@ -442,8 +446,9 @@ func shieldOverridesToSwitchOff(path string, overrides []ShieldOverride, keepCha
 	keepFrom := len(overrides)
 	for i := len(overrides) - 1; i >= 0; i-- {
 		o := overrides[i]
-		// Different PHP readings cannot confirm a directory-wide plugin.
-		keepPlugin := keepChainable || o.unverified && filepath.Base(path) == ".user.ini"
+		// A plugin that only one PHP version loads protects nothing: a site
+		// can arrange that, and the other version loads something else.
+		keepPlugin := keepChainable && (!o.unverified || filepath.Base(path) != ".user.ini")
 		if o.shared || keepPlugin && overrideChainable(path, o) {
 			keepFrom = i
 			continue
@@ -603,7 +608,19 @@ func (p shieldParser) switchOff(content []byte, overrides []ShieldOverride, keep
 			return content, true
 		}
 	}
-	return content, false
+	if filepath.Base(p.path) != ".user.ini" {
+		return content, false
+	}
+	// Only a file built for it gets here, and more passes would let it pick
+	// their number. With every line a comment, no reading has anything left.
+	var out bytes.Buffer
+	for line := range phpshield.INILines(content) {
+		if len(bytes.Trim(line, " \t\r\n")) > 0 {
+			out.WriteString(shieldBlockedMarkerINI)
+		}
+		out.Write(line)
+	}
+	return out.Bytes(), true
 }
 
 // markShieldOverrides prefixes every physical line of each override with

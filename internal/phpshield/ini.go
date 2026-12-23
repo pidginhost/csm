@@ -160,6 +160,11 @@ func prependReadings(data []byte) [2][]INISetting {
 	}
 }
 
+// conflictingValue replaces the values of overlapping settings that differ, so
+// that neither the Shield, a known plugin nor an empty value can stand in for
+// the other reading. No prelude path may hold a line break.
+const conflictingValue = "\n"
+
 // PrependSettings reads literal prepend assignments the way PHP does.
 // Expressions stay literal and cannot establish the identity of a plugin. PHP
 // versions disagree about some quotes. A setting that is live in either
@@ -179,9 +184,8 @@ func PrependSettings(data []byte) []INISetting {
 			last := &merged[n-1]
 			last.End, last.Scoped = max(last.End, o.End), last.Scoped || o.Scoped
 			last.Expression = last.Expression || o.Expression
-			// The Shield in one reading must not hide the other one.
-			if last.Value == ScriptPath {
-				last.Value = o.Value
+			if last.Value != o.Value {
+				last.Value = conflictingValue
 			}
 			continue
 		}
