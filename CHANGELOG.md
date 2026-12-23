@@ -9,6 +9,18 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ## [Unreleased]
 
+## [4.22.0] - 2026-12-23
+
+### Highlights
+
+- On hosts without a panel, CSM now finds the sites in the Apache and Nginx settings and scans and monitors them. Expect new findings after the upgrade.
+- Web UI fixes and restores in those sites need a write grant outside `/home`: `csm doctor` names the sites, `csm systemd-roots --found-sites` prints the grant. It also lets automatic quarantine act there.
+- On hosts without a panel, CSM warns when a site it used to scan is no longer found.
+- On Plesk, WordPress sites are now checked for outdated and vulnerable plugins.
+- With automatic `.htaccess` cleaning on, malicious directives are removed when they are written, not at the next scan.
+- System package checks cover more login, privilege, cron, shell and crypto packages, and report added setuid and setgid bits.
+- CSM no longer installs audit rules for account commands and programs run from temporary directories. Add your own if you search for them.
+
 ### Added
 
 - On hosts without a panel, scans and real-time monitoring now cover sites CSM can identify from Apache and Nginx settings.
@@ -39,17 +51,28 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Fixed
 
+#### Sites and account scans
+
 - On hosts without a panel, the web UI now accepts account names with dots or hyphens for quick scans.
 - On Plesk, WordPress sites are now checked for outdated and vulnerable plugins.
-- CSM warns when it skips a file in a read-only directory and keeps automatic file response running for other accounts.
 - On hosts without a panel, a scan that cannot read a site no longer clears its WordPress performance and running program findings.
 - Apache audits keep virtual hosts separate across broken snippets and skip relative includes when the server root is unknown.
 - Account scans now reject names made entirely of dots.
-- Mail password spray alerts no longer treat logins typed without a domain as attacks on one shared mailbox.
+
+#### Automatic file response
+
+- CSM warns when it skips a file in a read-only directory and keeps automatic file response running for other accounts.
 - Automatic `.htaccess` cleaning now leaves directives covered by a suppression rule in place.
-- Realtime alerts dropped under heavy load no longer delay the next alert about the same file or problem.
 - Automatic quarantine now leaves a PHP file in place when it was cleaned after the scan that flagged it.
 - A refused file response in one account no longer pauses automatic responses for the others.
+
+#### Alerts
+
+- Mail password spray alerts no longer treat logins typed without a domain as attacks on one shared mailbox.
+- Realtime alerts dropped under heavy load no longer delay the next alert about the same file or problem.
+
+#### Antispam
+
 - Antispam learning requests that finish just as their time runs out are now reported as finished, not failed.
 - If an antispam learning request times out partway through a message, the reply shows which clusters finished and which are pending.
 - The Spam folder watcher no longer resubmits reports already accepted for learning when publication fails.
