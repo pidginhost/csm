@@ -432,15 +432,14 @@ func (sw *SpoolWatcher) handleQueueOverflow() {
 	}
 
 	sw.overflowMu.Lock()
+	defer sw.overflowMu.Unlock()
 	if !sw.lastOverflowAt.IsZero() && time.Since(sw.lastOverflowAt) < time.Minute {
-		sw.overflowMu.Unlock()
 		return
 	}
-	sw.lastOverflowAt = time.Now()
-	sw.overflowMu.Unlock()
-
-	sw.emitFinding("email_av_queue_overflow", alert.Warning,
-		"Spool fanotify queue overflowed: the kernel dropped spool open events. In permission mode overflowing opens are allowed through, so one or more messages may have been delivered unscanned during the storm. Investigate the mail spike and consider a manual rescan of recent messages.")
+	if sw.emitFinding("email_av_queue_overflow", alert.Warning,
+		"Spool fanotify queue overflowed: the kernel dropped spool open events. In permission mode overflowing opens are allowed through, so one or more messages may have been delivered unscanned during the storm. Investigate the mail spike and consider a manual rescan of recent messages.") {
+		sw.lastOverflowAt = time.Now()
+	}
 }
 
 // dispatchEvent decides what to do with a single fanotify event: allow our own
@@ -605,9 +604,10 @@ func (sw *SpoolWatcher) reportScannerPanic(path string, r interface{}) {
 	if !sw.lastPanicAt.IsZero() && time.Since(sw.lastPanicAt) < 10*time.Minute {
 		return
 	}
-	sw.lastPanicAt = time.Now()
-	sw.emitFinding("email_av_scanner_panic", alert.Critical,
-		fmt.Sprintf("Email AV scanner panicked on %s and let it through unscanned: %v", filepath.Base(path), r))
+	if sw.emitFinding("email_av_scanner_panic", alert.Critical,
+		fmt.Sprintf("Email AV scanner panicked on %s and let it through unscanned: %v", filepath.Base(path), r)) {
+		sw.lastPanicAt = time.Now()
+	}
 }
 
 func (sw *SpoolWatcher) handleSpoolEvent(evt spoolEvent) {
@@ -861,19 +861,20 @@ func (sw *SpoolWatcher) emitEncryptedArchiveWarning(msgID string, entries []emim
 // that hit it, which differs on every report of the same condition.
 func (sw *SpoolWatcher) emitDegradedWarning(kind, message string) {
 	sw.degradedMu.Lock()
+	defer sw.degradedMu.Unlock()
 	if time.Since(sw.lastDegradedAt) < time.Minute {
-		sw.degradedMu.Unlock()
 		return
 	}
-	sw.lastDegradedAt = time.Now()
-	sw.degradedMu.Unlock()
-	alert.TryEnqueue(sw.alertCh, alert.Finding{
+	now := time.Now()
+	if alert.TryEnqueue(sw.alertCh, alert.Finding{
 		Severity:  alert.Warning,
 		Check:     "email_av_degraded",
 		Message:   message,
 		DedupKey:  kind,
-		Timestamp: time.Now(),
-	})
+		Timestamp: now,
+	}) {
+		sw.lastDegradedAt = now
+	}
 }
 
 func (sw *SpoolWatcher) drainAndClose() {

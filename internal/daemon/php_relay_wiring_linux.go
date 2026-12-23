@@ -135,7 +135,7 @@ func startPHPRelayLinuxAt(d *Daemon, paths phpRelayPaths) {
 
 	// 9. Spool pipeline (Flow A) + autoFreezer (post-emit hook).
 	pipeline := newSpoolPipeline(eng, domains, pol, idx, ignores, func(f alert.Finding) {
-		alert.TryEnqueue(d.alertCh, f)
+		sendPHPRelayFinding(d.alertCh, eng, f)
 	})
 	freezer := newAutoFreezer(psw, d.cfg, paths.spool, eximBinary,
 		runner, auditor, prMetrics, controller.DryRunFn())
@@ -194,7 +194,7 @@ func startPHPRelayLinuxAt(d *Daemon, paths phpRelayPaths) {
 	obs.Go("php-relay-history-scan", func() {
 		defer d.wg.Done()
 		ScanEximHistoryForPHPRelayAccountVolume(ctx, paths.historyLog, eng, time.Now(), func(f alert.Finding) {
-			alert.TryEnqueue(d.alertCh, f)
+			sendPHPRelayFinding(d.alertCh, eng, f)
 		})
 	})
 
@@ -263,20 +263,29 @@ func sweepFormRelay(d *Daemon, eng *evaluator, now, lastFull time.Time) time.Tim
 	if !eng.form.sweep(now, window) || !lastFull.IsZero() && now.Sub(lastFull) < 24*time.Hour {
 		return lastFull
 	}
-	emitPHPRelayFinding(d, alert.Warning, "email_php_form_relay_table_full",
-		fmt.Sprintf("Form relay client table reached its cap of %d; clients with the fewest outside recipients were dropped", eng.form.maxIPs))
+	if !emitPHPRelayFinding(d, alert.Warning, "email_php_form_relay_table_full",
+		fmt.Sprintf("Form relay client table reached its cap of %d; clients with the fewest outside recipients were dropped", eng.form.maxIPs)) {
+		return lastFull
+	}
 	return now
 }
 
 // Nonblocking delivery keeps a full findings channel from stopping mail
-// supervision; the shared queue tracker retains any delivery loss.
-func emitPHPRelayFinding(d *Daemon, sev alert.Severity, check, msg string) {
-	alert.TryEnqueue(d.alertCh, alert.Finding{
+// supervision; the shared queue tracker retains any delivery loss. It reports
+// whether the finding was queued.
+func emitPHPRelayFinding(d *Daemon, sev alert.Severity, check, msg string) bool {
+	return alert.TryEnqueue(d.alertCh, alert.Finding{
 		Severity:  sev,
 		Check:     check,
 		Message:   msg,
 		Timestamp: time.Now(),
 	})
+}
+
+// sendPHPRelayFinding queues a detection finding without blocking and settles
+// its cooldown by the result.
+func sendPHPRelayFinding(ch chan<- alert.Finding, eng *evaluator, f alert.Finding) {
+	eng.finishFinding(f, alert.TryEnqueue(ch, f))
 }
 
 // stopChContext bridges the daemon's stopCh (chan struct{}) to a

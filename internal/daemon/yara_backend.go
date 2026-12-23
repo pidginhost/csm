@@ -397,25 +397,20 @@ func (d *Daemon) onYaraWorkerFailure(reason string, err error) {
 	if stopRequested(d.stopCh) {
 		return
 	}
-	now := time.Now()
 	d.yaraCrashMu.Lock()
+	defer d.yaraCrashMu.Unlock()
 	d.MarkWatcher(yaraWorkerWatcher, false)
-	// Only an emitted alert starts the quiet minute: failures seconds apart
+	// Only a queued alert starts the quiet minute: failures seconds apart
 	// must not keep pushing it forward and silence a persistent fault.
-	if last := d.yaraLastCrashAlert; !last.IsZero() && now.Sub(last) < time.Minute {
-		d.yaraCrashMu.Unlock()
+	if last := d.yaraLastCrashAlert; !last.IsZero() && time.Since(last) < time.Minute {
 		return
 	}
-	d.yaraLastCrashAlert = now
-	d.yaraCrashMu.Unlock()
 	detail := err.Error()
 	if len(detail) > maxYaraFindingErr {
 		detail = strings.ToValidUTF8(detail[:maxYaraFindingErr], "") + "..."
 	}
-	alert.TryEnqueue(d.alertCh, alert.Finding{
-		Severity:  alert.Critical,
-		Check:     "yara_worker_crashed",
-		Timestamp: now,
-		Message:   fmt.Sprintf("YARA-X worker failed (%s: %s); files and mail parts are reported as not scanned until a replacement worker loads the rules.", reason, detail),
-	})
+	if d.emitYaraFinding(alert.Critical, "yara_worker_crashed",
+		fmt.Sprintf("YARA-X worker failed (%s: %s); files and mail parts are reported as not scanned until a replacement worker loads the rules.", reason, detail)) {
+		d.yaraLastCrashAlert = time.Now()
+	}
 }

@@ -802,7 +802,7 @@ Each message names `signatures.yara_worker_enabled: false`, which compiles in th
 
 #### Scan worker failures
 
-Any counted scan worker failure (failed start, timeout, crash, out of memory, protocol) marks `watcher: yara_worker` failed and raises Critical `yara_worker_crashed`, at most once a minute after the last alert. An attached worker is killed. The next request starts a replacement, and a served request marks the watcher attached again.
+Any counted scan worker failure (failed start, timeout, crash, out of memory, protocol) marks `watcher: yara_worker` failed and raises Critical `yara_worker_crashed`, at most once a minute after the last queued alert. An attached worker is killed. The next request starts a replacement, and a served request marks the watcher attached again.
 
 Only failed starts count toward the worker breaker (`BreakOnSpawnOnly`). Content that kills the worker costs one restart per scan and cannot switch YARA off for other files.
 

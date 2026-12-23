@@ -1123,7 +1123,7 @@ To opt a known-noisy contact form out, run `csm phprelay ignore-script <host:/pa
 
 ### The five paths
 
-The detector runs five paths. Paths 1, 2, 2b and 4 fire `email_php_relay_abuse` (Critical) when one of them crosses threshold. Path 6 has its own findings.
+The detector runs five paths. Paths 1, 2, 2b and 4 fire `email_php_relay_abuse` (Critical) when one of them crosses threshold. Path 6 has its own findings. A finding that a full alert queue refuses starts no repeat limit, so the next qualifying message raises it again.
 
 | Path | Scope | Finding |
 |------|-------|---------|

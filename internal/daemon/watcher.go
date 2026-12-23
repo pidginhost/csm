@@ -553,7 +553,11 @@ func (w *LogWatcher) emitLineFindings(findings []alert.Finding, line string, obs
 			f.Timestamp = now
 		}
 		f.Observation = obs
-		if !alert.TryEnqueue(w.alertCh, f) {
+		queued := alert.TryEnqueue(w.alertCh, f)
+		if eng := PHPRelayEvaluator(); eng != nil && f.Check == "email_php_relay_abuse" {
+			eng.finishFinding(f, queued)
+		}
+		if !queued {
 			if f.Check == "exim_frozen_realtime" {
 				releaseEximFrozenDedup(line)
 			}

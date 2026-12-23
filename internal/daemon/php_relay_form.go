@@ -301,6 +301,30 @@ func (w *formRelayWindow) claimScript(id scriptKey, at time.Time, window time.Du
 	return true
 }
 
+// releaseClient ends the client cooldown claimed at the given time.
+func (w *formRelayWindow) releaseClient(key string, at time.Time) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	c := w.ips[key]
+	if c == nil {
+		return
+	}
+	for _, claimed := range []*time.Time{&c.firedAt, &c.observedAt} {
+		if claimed.Equal(at) {
+			*claimed = time.Time{}
+		}
+	}
+}
+
+// releaseScript ends the script cooldown claimed at the given time.
+func (w *formRelayWindow) releaseScript(id scriptKey, at time.Time) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.scriptFired[id].Equal(at) {
+		delete(w.scriptFired, id)
+	}
+}
+
 // markStaff records that key sent mail through an authenticated admin page
 // of cpuser. Each account keeps its newest formRelayStaffPerAccount keys.
 func (w *formRelayWindow) markStaff(cpuser, key string, at time.Time) {
