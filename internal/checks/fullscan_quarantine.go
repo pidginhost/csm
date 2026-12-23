@@ -117,6 +117,9 @@ func quarantineWholeFile(path string, clean CleanResult, pin *sitePin) Remediati
 		if !completed {
 			return RemediationResult{Error: err.Error()}
 		}
+		if quarantineKeepsFindingOpen(err) {
+			return RemediationResult{Action: fmt.Sprintf("quarantined %s", path), Error: err.Error()}
+		}
 	}
 	description := fmt.Sprintf("Moved to quarantine: %s", qPath)
 	if warning != "" {

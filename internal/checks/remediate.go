@@ -307,6 +307,9 @@ func quarantineVerifiedTarget(path string, info os.FileInfo, pin *sitePin) Remed
 		if !completed {
 			return RemediationResult{Error: err.Error()}
 		}
+		if quarantineKeepsFindingOpen(err) {
+			return RemediationResult{Action: fmt.Sprintf("quarantined %s -> %s", path, qPath), Error: err.Error()}
+		}
 	}
 
 	description := fmt.Sprintf("Moved to quarantine: %s", qPath)
@@ -369,10 +372,15 @@ func (s SiteTarget) fixKillAndQuarantine(ctx context.Context, path, details stri
 		result.Error += "process was not stopped: " + signalErr.Error()
 	}
 	if killed {
-		if result.Success {
+		switch {
+		case result.Success:
 			result.Action = fmt.Sprintf("killed PID %s and %s", pid, result.Action)
 			result.Description = "Process killed and file quarantined"
-		} else {
+		case result.Action != "":
+			// The file did move; only its original path is unclear.
+			result.Action = fmt.Sprintf("killed PID %s and %s", pid, result.Action)
+			result.Description = "Process killed and file quarantined. Check the original path"
+		default:
 			result.Action = fmt.Sprintf("killed PID %s; quarantine failed", pid)
 			result.Description = "Process killed, but the file was not quarantined"
 		}

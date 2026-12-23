@@ -13,6 +13,9 @@ import (
 
 type quarantineCompletedWarning struct {
 	message string
+	// The item is in quarantine, but its original path needs another look,
+	// so the operator gets an error and the finding stays open.
+	keepOpen bool
 }
 
 func (w *quarantineCompletedWarning) Error() string {
@@ -25,6 +28,11 @@ func completedQuarantineWarning(err error) (string, bool) {
 		return "", false
 	}
 	return warning.Error(), true
+}
+
+func quarantineKeepsFindingOpen(err error) bool {
+	var warning *quarantineCompletedWarning
+	return errors.As(err, &warning) && warning.keepOpen
 }
 
 // sameContentShape verifies that two stats describe a file with the same

@@ -391,18 +391,24 @@ func (p *sitePin) moveScanned(path, qPath string, info os.FileInfo, data, scanne
 	} else {
 		err = quarantineSiteFile(p, path, qPath, info, data, scannedHead)
 	}
-	if _, completed := completedQuarantineWarning(err); err != nil && !completed {
+	warning, completed := completedQuarantineWarning(err)
+	if err != nil && !completed {
 		return err
-	}
-	if changed := p.inPlace(path); changed != nil {
-		return fmt.Errorf("item quarantined at %s, but %v. Check the original path", EscapeSiteText(qPath), changed)
 	}
 	// A successful fix clears the finding. Keep it open if the original
 	// name was filled again, including during the final directory sync.
-	if _, statErr := p.parent.Stat(filepath.Base(path)); !errors.Is(statErr, os.ErrNotExist) {
-		return fmt.Errorf("item quarantined at %s, but cannot confirm removal of %s. Check the original path", EscapeSiteText(qPath), EscapeSiteText(path))
+	problem := p.inPlace(path)
+	if problem == nil {
+		if _, statErr := p.parent.Stat(filepath.Base(path)); errors.Is(statErr, os.ErrNotExist) {
+			return err
+		}
+		problem = fmt.Errorf("cannot confirm removal of %s", EscapeSiteText(path))
 	}
-	return err
+	message := fmt.Sprintf("item quarantined at %s, but %v. Check the original path", EscapeSiteText(qPath), problem)
+	if completed {
+		message += ". Warning: " + EscapeSiteText(warning)
+	}
+	return &quarantineCompletedWarning{message: message, keepOpen: true}
 }
 
 // binding is what a recovery record keeps, so a restore can check the site.

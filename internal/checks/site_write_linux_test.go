@@ -8,8 +8,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
+	"github.com/pidginhost/csm/internal/actionlog"
 	"github.com/pidginhost/csm/internal/safepath"
 )
 
@@ -282,6 +284,106 @@ func TestSiteQuarantineReportsMoveDuringSync(t *testing.T) {
 	res := h.operator(nil).ApplyFix(t.Context(), "webshell", "", "", path)
 	if res.Success || !strings.Contains(res.Error, "item quarantined") || len(h.quarantined(t)) != 2 {
 		t.Errorf("want an error and retained copy, got %+v", res)
+	}
+}
+
+// The item is in quarantine although the operator gets an error. The records
+// must say so, and the finding stays open for the original path.
+func TestSiteQuarantineRecordsAnUnclearEnding(t *testing.T) {
+	const refilled, moved = "cannot confirm removal", "moved or replaced"
+	for _, tc := range []struct{ name, check, target, want string }{
+		{"file, name filled", "webshell", "deep/x.php", refilled},
+		{"file, site moved", "webshell", "deep/x.php", moved},
+		{"killed file, name filled", "backdoor_binary", "deep/x.php", refilled},
+		{"killed file, site moved", "backdoor_binary", "deep/x.php", moved},
+		{"whole file, name filled", "", "wp-content/plugins/shop/load.php", refilled},
+		{"whole file, site moved", "", "wp-content/plugins/shop/load.php", moved},
+		{"directory, name filled", "phishing_directory", "deep/phish", refilled},
+		{"directory, site moved", "phishing_directory", "deep/phish", moved},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newSiteActionHost(t)
+			sink, queue := withActionSink(t), withCompanionQueue(t)
+			path := h.p("var/www/c/" + tc.target)
+			parent, directory := filepath.Dir(path), tc.check == "phishing_directory"
+			if directory {
+				h.plant(t, path, "index.php")
+			} else {
+				h.plant(t, parent, filepath.Base(path))
+			}
+			if tc.check == "" {
+				if err := os.WriteFile(path, []byte(wholeFileShell), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// A second name makes the quarantine itself end with a warning.
+			linked := tc.check == "webshell" && tc.want == moved
+			if linked {
+				if err := os.Link(path, filepath.Join(t.TempDir(), "other")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			digest := actionlog.Stat(path).Digest
+			change := func() error {
+				if tc.want == moved {
+					return os.Rename(parent, parent+".old")
+				}
+				if directory {
+					return os.Mkdir(path, 0o755)
+				}
+				return os.WriteFile(path, []byte("new file"), 0o600)
+			}
+			syncFile, syncDir := quarantineBeforeSourceSync, syncQuarantineDirectory
+			t.Cleanup(func() { quarantineBeforeSourceSync, syncQuarantineDirectory = syncFile, syncDir })
+			quarantineBeforeSourceSync = func(string) error { return change() }
+			syncs := 0
+			syncQuarantineDirectory = func(dir *safepath.Dir) error {
+				// The destination is synced first, then the source.
+				if syncs++; syncs == 2 {
+					return errors.Join(change(), syncDir(dir))
+				}
+				return syncDir(dir)
+			}
+			kill := signalProcess
+			t.Cleanup(func() { signalProcess = kill })
+			signalProcess = func(context.Context, int, syscall.Signal, func() error) error { return nil }
+
+			var res RemediationResult
+			if tc.check == "" {
+				res, _ = h.operator(nil).QuarantineFindingFile(siteScanFinding(path, nil))
+			} else {
+				res = h.operator(nil).ApplyFix(t.Context(), tc.check, "", "PID: 4242", path)
+			}
+			if res.Success || res.Refused || !strings.Contains(res.Error, "item quarantined at") || !strings.Contains(res.Error, tc.want) {
+				t.Errorf("result %+v, want an error with %q", res, tc.want)
+			}
+			if !directory && tc.want == refilled && !strings.Contains(res.Error, "another entry now occupies that name") {
+				t.Errorf("earlier warning dropped: %q", res.Error)
+			}
+			if linked && !strings.Contains(res.Error, "other hard link") {
+				t.Errorf("earlier warning dropped: %q", res.Error)
+			}
+			if tc.check == "backdoor_binary" && (!strings.Contains(res.Action, "killed PID 4242 and quarantined") || strings.Contains(res.Description, "not quarantined")) {
+				t.Errorf("result denies the quarantine: %+v", res)
+			}
+
+			var recs []actionlog.Record
+			for _, rec := range sink.records {
+				if rec.Op == "respond.quarantine_file" {
+					recs = append(recs, rec)
+				}
+			}
+			if len(recs) != 1 || recs[0].Result != actionlog.Applied || recs[0].Error != res.Error || recs[0].RecoveryPath == "" {
+				t.Errorf("records %+v, want one applied with the error", recs)
+			}
+			removed, remembered := RemovedFileAt(path)
+			if remembered == directory || remembered && (removed.SHA256 != digest || removed.Action != "quarantine") {
+				t.Errorf("remembered %v %+v, want digest %q", remembered, removed, digest)
+			}
+			if queued := len(queue.pending) == 1 && queue.pending[0].path == path; queued == directory {
+				t.Errorf("companion sweeps %+v", queue.pending)
+			}
+		})
 	}
 }
 
