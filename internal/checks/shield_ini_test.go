@@ -1,0 +1,192 @@
+package checks
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/pidginhost/csm/internal/phpshield"
+)
+
+func TestShieldReportsPhysicalINIPositions(t *testing.T) {
+	const set = "auto_prepend_file=none"
+	body := "[PHP] " + set + "\x00" + set + "\r\na\t" + set + "\r" + set + "\n"
+	var lines []int
+	for _, o := range FindShieldOverrides(".user.ini", []byte(body)) {
+		lines = append(lines, o.Line)
+	}
+	if !slices.Equal(lines, []int{1, 1, 2, 3}) {
+		t.Fatalf("override lines = %v", lines)
+	}
+}
+
+func TestShieldRestoresINIInEitherPHPReading(t *testing.T) {
+	site, _ := shieldOverrideSite(t)
+	ini := filepath.Join(site, ".user.ini")
+	for _, prefix := range []string{"a=\"\\\\\" \r", "a=\"\\\\\" \"\r"} {
+		body := prefix + "auto_prepend_file=none\r; \"\n"
+		if err := os.WriteFile(ini, []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+		result := NeutralizeShieldOverrides(ini, false, func(string, []phpshield.PreludeEntry) error { return nil })
+		if !result.Success || result.Action == "" {
+			t.Fatalf("neutralize = %+v", result)
+		}
+		if n, err := RestoreShieldOverrides(ini); err != nil || n != 1 {
+			t.Errorf("%q: restored %d, %v", body, n, err)
+		}
+		if got, err := os.ReadFile(ini); err != nil || string(got) != body {
+			t.Errorf("restored file = %q, %v, want %q", got, err, body)
+		}
+	}
+}
+
+func TestShieldDoesNotSwitchOffUnconfirmedINIPlugin(t *testing.T) {
+	site, plugin := shieldOverrideSite(t)
+	ini := filepath.Join(site, ".user.ini")
+	body := "a=\"\\\\\" \rauto_prepend_file=" + plugin + "\r; \"\n"
+	if got := newShieldParser(ini).prelude([]byte(body), ""); len(got) != 0 {
+		t.Fatalf("unconfirmed plugin registered: %+v", got)
+	}
+	found := FindShieldOverrides(ini, []byte(body))
+	if len(found) != 1 || found[0].Target != plugin {
+		t.Fatalf("unconfirmed override missing: %+v", found)
+	}
+	if got := shieldOverridesToSwitchOff(ini, found, false); len(got) != 0 {
+		t.Fatalf("would switch off a plugin the Shield cannot chain: %+v", got)
+	}
+}
+
+func TestShieldEnvironmentUsesLiteralDirective(t *testing.T) {
+	const variant = "AUTO_PREPEND_FILE=none\r"
+	for _, target := range []string{phpshield.ScriptPath, "/other.php"} {
+		set := "auto_prepend_file=" + target + "\r"
+		for _, value := range []string{variant + set, set + variant} {
+			got, ok := apacheShieldSetting([]string{"SetEnv", "PHP_VALUE", value}, false)
+			if !ok || got.Target != target {
+				t.Errorf("%q: got %+v, %v, want %q", value, got, ok, target)
+			}
+		}
+	}
+	// A clear in just one reading must never make a file restorable.
+	value := "auto_prepend_file=/other.php\ra=\"\\\\\" \rauto_prepend_file=none\r; \"\n"
+	if got, ok := apacheShieldSetting([]string{"SetEnv", "PHP_VALUE", value}, false); !ok || got.Target != "/other.php" {
+		t.Errorf("lost the file in the other reading: %+v, %v", got, ok)
+	}
+}
+
+// PHP 7.4 and 8.3 both apply the last setting on this line. One comment
+// covers both settings, including when rebuilding from the recorded file.
+func TestShieldSharedINIMarker(t *testing.T) {
+	cfg, ini, list, _ := shieldResponseFixture(t, "")
+	plugin := filepath.Join(filepath.Dir(ini), "wordfence-waf.php")
+	body := "auto_prepend_file=none\x00auto_prepend_file=" + plugin + "\n"
+	if err := os.WriteFile(ini, []byte(body), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, fixed := AutoNeutralizeShieldOverrides(cfg, ShieldOverrideFindings(ini, []byte(body))); len(fixed) != 1 {
+		t.Fatal("did not switch off the shared line")
+	}
+	if got, err := os.ReadFile(ini); err != nil || string(got) != shieldOffMarkerINI+body {
+		t.Fatalf("marked file = %q, %v", got, err)
+	}
+	for pass := range 2 {
+		if got := phpshield.ReadPreludeList(list, os.Geteuid()); len(got) != 1 || got[0].Prelude != plugin {
+			t.Fatalf("pass %d: lost the effective plugin: %+v", pass, got)
+		}
+		if pass == 0 {
+			if err := os.Remove(list); err != nil {
+				t.Fatal(err)
+			}
+			if err := SyncPreludeList(cfg.StatePath); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if n, err := RestoreShieldOverrides(ini); err != nil || n != 1 {
+		t.Fatalf("restored %d, %v", n, err)
+	}
+	if got, err := os.ReadFile(ini); err != nil || string(got) != body {
+		t.Fatalf("restored file = %q, %v", got, err)
+	}
+	if report, err := PrepareShieldPin(context.Background(), cfg); err != nil || !slices.Equal(report.Kept, []string{ini}) {
+		t.Fatalf("prepare = %+v, %v", report, err)
+	}
+	if err := os.WriteFile(ini, []byte(shieldBlockedMarkerINI+body), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := SyncPreludeList(cfg.StatePath); err != nil {
+		t.Fatal(err)
+	}
+	if got := phpshield.ReadPreludeList(list, os.Geteuid()); len(got) != 0 {
+		t.Fatalf("loaded a blocked plugin: %+v", got)
+	}
+}
+
+func TestShieldKeepsPluginSharingINILine(t *testing.T) {
+	site, plugin := shieldOverrideSite(t)
+	ini := filepath.Join(site, ".user.ini")
+	for _, middle := range []string{"\x00", "\x00a=\"one\ntwo\"\x00"} {
+		shared := "auto_prepend_file=none" + middle + "auto_prepend_file=" + plugin + "\n"
+		const separate = "auto_prepend_file=none\n"
+		if err := os.WriteFile(ini, []byte(shared+separate), 0644); err != nil {
+			t.Fatal(err)
+		}
+		result, complete := neutralizeShieldOverrides(ini, nil, true, nil, func(_ string, chain []phpshield.PreludeEntry) error {
+			if len(chain) != 0 {
+				t.Errorf("unexpected chain: %+v", chain)
+			}
+			return nil
+		})
+		got, err := os.ReadFile(ini)
+		if err != nil || !result.Success || complete || string(got) != shared+shieldOffMarkerINI+separate {
+			t.Errorf("partial rewrite = %q, %+v, complete %v, %v", got, result, complete, err)
+		}
+	}
+}
+
+// Both PHP 7.4 and 8.3 evaluate an unquoted ampersand and expand variables
+// in double quotes. The text of the expression can name a different file.
+func TestShieldSyncRequiresLiteralINIPath(t *testing.T) {
+	cfg, ini, list, _ := shieldResponseFixture(t, "")
+	if report, err := PrepareShieldPin(context.Background(), cfg); err != nil || len(report.Kept) != 1 {
+		t.Fatalf("prepare = %+v, %v", report, err)
+	}
+	if err := recordShieldOverrideFile(cfg.StatePath, ini); err != nil {
+		t.Fatal(err)
+	}
+	site := filepath.Dir(ini)
+	for _, tc := range []struct{ dir, quote string }{
+		{"sales&service", ""},
+		{"site${CSM_UNSET_TEST}", "\""},
+		{`site\\name`, "\""},
+		{`site"demo"`, ""},
+	} {
+		dir := filepath.Join(site, tc.dir)
+		plugin := filepath.Join(dir, "wordfence-waf.php")
+		writeShieldPreludeFile(t, plugin)
+		writeShieldPreludeFile(t, filepath.Join(dir, "wp-content", "plugins", "wordfence", "waf", "bootstrap.php"))
+		for _, marker := range []string{"", shieldOffMarkerINI} {
+			for _, quote := range []string{"'", tc.quote} {
+				body := marker + "auto_prepend_file=" + filepath.Join(site, "wordfence-waf.php") + "\n" +
+					marker + "auto_prepend_file=" + quote + plugin + quote + "\n"
+				if err := os.WriteFile(ini, []byte(body), 0644); err != nil {
+					t.Fatal(err)
+				}
+				if err := SyncPreludeList(cfg.StatePath); err != nil {
+					t.Fatal(err)
+				}
+				got := phpshield.ReadPreludeList(list, os.Geteuid())
+				if quote == "'" {
+					if len(got) != 1 || got[0].Prelude != plugin {
+						t.Errorf("lost literal path for %q: %+v", body, got)
+					}
+				} else if len(got) != 0 {
+					t.Errorf("chained an expression for %q: %+v", body, got)
+				}
+			}
+		}
+	}
+}

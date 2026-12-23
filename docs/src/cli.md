@@ -251,7 +251,11 @@ See [Sites served by Apache and Nginx](detection-deep.md#sites-served-by-apache-
 
 With PHP Shield enabled, doctor warns about each place PHP runs without it: an installed PHP version whose configuration does not load the Shield, a PHP-FPM service whose coverage CSM cannot verify, and each `.htaccess` or `.user.ini` whose prepend setting still switches it off. It also warns while the installed Shield is too old to load a security plugin's prelude.
 
-Only the exact name `auto_prepend_file` counts toward coverage. In PHP settings files, CSM counts CR, LF and CRLF as line endings. It ignores apparent directives and restore markers inside other settings' quoted values.
+Only the exact name `auto_prepend_file` counts toward coverage. CSM checks how PHP 7 and PHP 8 read quoted values. If either reading disables the Shield, doctor warns. CSM ignores directives and restore markers that both versions read as quoted text.
+
+CSM counts CR, LF and CRLF as line endings. Settings on the same line share its line number. If commenting out a setting would also disable a plugin CSM cannot load, CSM leaves the setting in place.
+
+Use a literal plugin filename in `.user.ini`. CSM cannot register a plugin from an expression or a variable. Single quotes keep characters such as `&` and `$` literal.
 
 #### `php shield: account overrides`
 

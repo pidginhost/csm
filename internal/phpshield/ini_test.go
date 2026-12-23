@@ -61,6 +61,32 @@ func TestIniCoverageRequiresExactKey(t *testing.T) {
 	}
 }
 
+func TestIniCoverageRequiresBothPHPReadings(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, IniName), []byte(IniContent("/s.php", nil)), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, prefix := range []string{"a=\"\\\\\" \r", "a=\"\\\\\" \"\r"} {
+		for _, target := range []string{"none", "/s.php"} {
+			body := prefix + "auto_prepend_file=" + target + "\r; \"\n"
+			if err := os.WriteFile(filepath.Join(dir, "zzzz-site.ini"), []byte(body), 0644); err != nil {
+				t.Fatal(err)
+			}
+			_, missing := IniCoverage([]string{dir}, "/s.php")
+			if (len(missing) != 0) != (target == "none") {
+				t.Errorf("later setting %q: missing = %v", body, missing)
+			}
+		}
+	}
+}
+
+func TestPinnedDirsKeepsUndisputedPins(t *testing.T) {
+	body := IniContent("/s.php", []string{"/home", "/home2"}) + "a=\"\\\\\" \rauto_prepend_file=none\r; \"\n"
+	if got := PinnedDirs([]byte(body), "/s.php"); !slices.Equal(got, []string{"/home"}) {
+		t.Fatalf("installed pins = %v, want /home only", got)
+	}
+}
+
 func TestPinnedDirsWithCommentsAndMultilineValues(t *testing.T) {
 	body := "[PATH=/home] ; sites\rauto_prepend_file=/s.php\r" +
 		"error_log=prefix\"text\r[PATH=/other]\rauto_prepend_file=/s.php\rend\"\r"

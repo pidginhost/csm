@@ -29,8 +29,23 @@ func IniContent(script string, pinned []string) string {
 // PinnedDirs returns the directories data, an ini file written by IniContent,
 // pins script for.
 func PinnedDirs(data []byte, script string) []string {
+	// Disagreement in one section does not invalidate the other pins.
+	readings := prependReadings(data)
+	current := effectivePins(readings[0], script)
+	old := effectivePins(readings[1], script)
+	var dirs []string
+	for dir, pinned := range current {
+		if pinned && old[dir] {
+			dirs = append(dirs, dir)
+		}
+	}
+	slices.Sort(dirs)
+	return dirs
+}
+
+func effectivePins(settings []INISetting, script string) map[string]bool {
 	effective := make(map[string]bool)
-	for _, setting := range PrependSettings(data) {
+	for _, setting := range settings {
 		section, ok := strings.CutPrefix(setting.section, "[PATH=")
 		if !ok {
 			continue
@@ -43,14 +58,7 @@ func PinnedDirs(data []byte, script string) []string {
 			effective[dir] = setting.Value == script
 		}
 	}
-	var dirs []string
-	for dir, pinned := range effective {
-		if pinned {
-			dirs = append(dirs, dir)
-		}
-	}
-	slices.Sort(dirs)
-	return dirs
+	return effective
 }
 
 // PinDirs returns the first-level directory of each path and of the place it

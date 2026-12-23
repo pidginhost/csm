@@ -2,6 +2,7 @@ package checks
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"iter"
@@ -35,13 +36,14 @@ type ShieldOverride struct {
 	Text    string
 	Target  string
 	Cleared bool
-	// env marks a PHP_VALUE environment setting, never a plugin's own line.
-	env            bool
+	// Environment directives and INI expressions cannot identify a plugin.
+	indirect       bool
 	scoped, shared bool
 	unverified     bool
 	module         bool
 	marker         string
-	// start and end cover the whole physical lines of the setting.
+	// A setting can start mid-line. For a rewrite, end includes all text
+	// that the comment would switch off.
 	start, end int
 }
 
@@ -70,6 +72,16 @@ func (p shieldParser) overrides(content []byte) []ShieldOverride {
 	overrides := slices.DeleteFunc(p.settings(content), func(o ShieldOverride) bool {
 		return o.Target == phpshield.ScriptPath
 	})
+	if filepath.Base(p.path) == ".user.ini" {
+		// Several statements can share one comment. Scan each suffix once.
+		end := 0
+		for i, o := range overrides {
+			if o.end > end {
+				end = phpshield.INILineEnd(content, o.end)
+			}
+			overrides[i].end = end
+		}
+	}
 	// A partial response can hide a conflicting handler on the next scan.
 	// Use the same evidence as the prelude list before switching a plugin.
 	if len(overrides) != 0 && filepath.Base(p.path) == ".htaccess" &&
@@ -86,8 +98,10 @@ func (p shieldParser) settings(content []byte) []ShieldOverride {
 	var out []ShieldOverride
 	pos, line := 0, 1
 	add := func(o ShieldOverride, start, end int) {
-		for range shieldConfigLines(p.path, content[pos:start]) {
-			line++
+		for part := range shieldConfigLines(p.path, content[pos:start]) {
+			if last := part[len(part)-1]; last == '\n' || last == '\r' {
+				line++
+			}
 		}
 		pos = start
 		o.Line, o.start, o.end = line, start, end
@@ -131,7 +145,10 @@ func (p shieldParser) settings(content []byte) []ShieldOverride {
 		}
 	case ".user.ini":
 		for _, setting := range phpshield.PrependSettings(content) {
-			add(ShieldOverride{Target: setting.Value, scoped: setting.Scoped, unverified: !setting.ExactKey}, setting.Start, setting.End)
+			add(ShieldOverride{
+				Target: setting.Value, scoped: setting.Scoped,
+				unverified: !setting.ExactKey, indirect: setting.Expression,
+			}, setting.Start, setting.End)
 		}
 	}
 	return out
@@ -148,7 +165,7 @@ func directoryWideShieldSettings(settings []ShieldOverride) bool {
 	for _, o := range settings {
 		// PHP_VALUE can select a different setting for individual requests,
 		// independent of the order of php_value directives.
-		if o.scoped || o.env != last.env || o.unverified && last.env {
+		if o.scoped || o.indirect != last.indirect || o.unverified && last.indirect {
 			return false
 		}
 		// LiteSpeed can apply multiple handlers. Do not choose between
@@ -236,13 +253,7 @@ func apacheShieldSetting(fields []string, condition bool) (ShieldOverride, bool)
 		if len(settings) == 0 {
 			return ShieldOverride{}, false
 		}
-		target := settings[len(settings)-1].Value
-		for _, s := range settings {
-			if !s.ExactKey && s.Value != phpshield.ScriptPath {
-				target = s.Value // PHP versions may not agree which one is last
-			}
-		}
-		return ShieldOverride{Target: target, env: true, shared: shared}, true
+		return ShieldOverride{Target: environmentPrepend(settings), indirect: true, shared: shared}, true
 	}
 	switch strings.ToLower(fields[0]) {
 	case "php_value", "php_admin_value":
@@ -282,6 +293,28 @@ func apacheShieldSetting(fields []string, condition bool) (ShieldOverride, bool)
 	return ShieldOverride{}, false
 }
 
+func environmentPrepend(settings []phpshield.INISetting) string {
+	// When both versions agree, a case variant cannot replace a literal key.
+	for i := len(settings) - 1; i >= 0; i-- {
+		if settings[i].ExactKey {
+			return settings[i].Value
+		}
+	}
+	// A single marker covers the entire environment directive. A file in
+	// either reading takes priority over a clear or the Shield itself.
+	target := phpshield.ScriptPath
+	for _, s := range settings {
+		if s.Value == phpshield.ScriptPath {
+			continue
+		}
+		target = s.Value
+		if target != "" && !strings.EqualFold(target, "none") {
+			break
+		}
+	}
+	return target
+}
+
 // Keep active settings and both marker kinds in source order.
 func (p shieldParser) originalSettings(content []byte) []ShieldOverride {
 	off, blocked := shieldOffMarker(p.path), shieldBlockedMarker(p.path)
@@ -289,26 +322,41 @@ func (p shieldParser) originalSettings(content []byte) []ShieldOverride {
 		return p.settings(content)
 	}
 	var original bytes.Buffer
-	markers := make(map[int]string)
+	type markedLine struct {
+		start, end int
+		marker     string
+	}
+	var markers []markedLine
 	for line := range shieldMarkerLines(p.path, content) {
 		for _, marker := range []string{off, blocked} {
 			if bytes.HasPrefix(line, []byte(marker)) {
-				markers[original.Len()] = marker
 				line = line[len(marker):]
+				markers = append(markers, markedLine{original.Len(), original.Len() + len(line), marker})
 				break
 			}
 		}
 		original.Write(line)
 	}
+	// A marker applies through the physical break, including a second
+	// assignment after a NUL. Settings and their lines are in source order.
+	markerAt := func(pos int) string {
+		for len(markers) > 0 && markers[0].end <= pos {
+			markers = markers[1:]
+		}
+		if len(markers) > 0 && markers[0].start <= pos {
+			return markers[0].marker
+		}
+		return ""
+	}
 	settings := p.settings(original.Bytes())
 	for i := range settings {
 		o := &settings[i]
-		o.marker = markers[o.start]
+		o.marker = markerAt(o.start)
 		// A continuation may not borrow a blocked line or mix live
 		// text with a marker CSM would have put on every line.
 		pos := o.start
 		for line := range shieldConfigLines(p.path, original.Bytes()[o.start:o.end]) {
-			if markers[pos] != o.marker {
+			if markerAt(pos) != o.marker {
 				o.marker = blocked
 				break
 			}
@@ -330,13 +378,13 @@ func (p shieldParser) prelude(content []byte, marker string) []phpshield.Prelude
 		return nil
 	}
 	last := lastConfirmedSetting(settings)
-	if last == nil || last.env || last.scoped || last.marker != marker {
+	if last == nil || last.indirect || last.scoped || last.marker != marker {
 		return nil
 	}
 	if marker == "" {
 		// Comments must not change the effective setting or close a scope.
 		live := lastConfirmedSetting(p.settings(content))
-		if live == nil || live.env || live.scoped || live.Target != last.Target {
+		if live == nil || live.indirect || live.scoped || live.Target != last.Target {
 			return nil
 		}
 	}
@@ -375,7 +423,7 @@ func ShieldOverrideFindings(path string, content []byte) []alert.Finding {
 // overrideChainable reports whether the Shield can load the override's
 // target after itself in place of the setting.
 func overrideChainable(path string, o ShieldOverride) bool {
-	if o.env {
+	if o.indirect {
 		return false
 	}
 	entry, ok := identifyShieldPrelude(path, o.Target)
@@ -388,12 +436,23 @@ func overrideChainable(path string, o ShieldOverride) bool {
 func shieldOverridesToSwitchOff(path string, overrides []ShieldOverride, keepChainable bool) []ShieldOverride {
 	// A site-wide list cannot express a request-specific Apache condition.
 	keepChainable = keepChainable || slices.ContainsFunc(overrides, func(o ShieldOverride) bool { return o.scoped || o.shared })
+	// A comment on an earlier statement must not swallow a plugin that
+	// has to stay live further along the same line.
 	var out []ShieldOverride
-	for _, o := range overrides {
-		if !o.shared && (!keepChainable || !overrideChainable(path, o)) {
+	keepFrom := len(overrides)
+	for i := len(overrides) - 1; i >= 0; i-- {
+		o := overrides[i]
+		// Different PHP readings cannot confirm a directory-wide plugin.
+		keepPlugin := keepChainable || o.unverified && filepath.Base(path) == ".user.ini"
+		if o.shared || keepPlugin && overrideChainable(path, o) {
+			keepFrom = i
+			continue
+		}
+		if keepFrom == len(overrides) || o.end <= overrides[keepFrom].start {
 			out = append(out, o)
 		}
 	}
+	slices.Reverse(out)
 	return out
 }
 
@@ -473,13 +532,42 @@ func RestoreShieldOverrides(path string) (int, error) {
 	return count, nil
 }
 
-// Inside a live quoted value a marker is ordinary text. A commented
-// setting, in contrast, has a separate comment on each physical line.
+// Only a comment can be a marker. A setting visible to just one PHP
+// version must also be restorable under that version's quote rules.
 func shieldMarkerLines(path string, content []byte) iter.Seq[[]byte] {
-	if filepath.Base(path) == ".user.ini" {
-		return phpshield.INIStatements(content, false)
+	if filepath.Base(path) != ".user.ini" {
+		return bytes.Lines(content)
 	}
-	return bytes.Lines(content)
+	return func(yield func([]byte) bool) {
+		type span struct{ start, end int }
+		var comments []span
+		for _, old := range []bool{false, true} {
+			pos := 0
+			for raw := range phpshield.INIStatements(content, old) {
+				if bytes.HasPrefix(raw, []byte(shieldOffMarkerINI)) || bytes.HasPrefix(raw, []byte(shieldBlockedMarkerINI)) {
+					comments = append(comments, span{pos, pos + len(raw)})
+				}
+				pos += len(raw)
+			}
+		}
+		slices.SortFunc(comments, func(a, b span) int { return cmp.Compare(a.start, b.start) })
+		pos := 0
+		for _, c := range comments {
+			if c.start < pos {
+				continue
+			}
+			if pos < c.start && !yield(content[pos:c.start]) {
+				return
+			}
+			if !yield(content[c.start:c.end]) {
+				return
+			}
+			pos = c.end
+		}
+		if pos < len(content) {
+			yield(content[pos:])
+		}
+	}
 }
 
 // shieldConfigLines splits a file the way its reader does. A marker missing
@@ -533,9 +621,6 @@ func markShieldOverrides(path string, content []byte, overrides []ShieldOverride
 				marker = shieldBlockedMarker(path)
 			}
 			end = max(end, o.end)
-			if filepath.Base(path) == ".user.ini" {
-				end = phpshield.INILineEnd(content, end)
-			}
 		}
 		out.Write(content[pos:start])
 		for line := range shieldConfigLines(path, content[start:end]) {

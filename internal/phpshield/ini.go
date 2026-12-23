@@ -52,7 +52,10 @@ func iniDirLoadsShield(dir, script string) bool {
 	if err != nil {
 		return false
 	}
-	loaded, installed := false, false
+	// Keep the two PHP readings separate across files. An override in
+	// just one version still invalidates coverage.
+	var loaded [2]bool
+	installed := false
 	for _, file := range files {
 		name := file.Name()
 		if !strings.HasSuffix(name, ".ini") {
@@ -64,30 +67,32 @@ func iniDirLoadsShield(dir, script string) bool {
 			}
 			installed = true
 		}
-		settings, err := readPrependSettings(filepath.Join(dir, name))
+		data, err := readINIFile(filepath.Join(dir, name))
 		if err != nil {
 			return false
 		}
-		for _, setting := range settings {
-			if !setting.ExactKey {
-				continue
-			}
-			if setting.Scoped {
-				if setting.Value != script {
-					return false
+		for i, settings := range prependReadings(data) {
+			for _, setting := range settings {
+				if !setting.ExactKey {
+					continue
 				}
-			} else if name >= IniName {
-				loaded = setting.Value == script
+				if setting.Scoped {
+					if setting.Value != script {
+						return false
+					}
+				} else if name >= IniName {
+					loaded[i] = setting.Value == script
+				}
 			}
-		}
-		if name == IniName && !loaded {
-			return false
+			if name == IniName && !loaded[i] {
+				return false
+			}
 		}
 	}
-	return loaded && installed
+	return installed && loaded[0] && loaded[1]
 }
 
-func readPrependSettings(path string) ([]INISetting, error) {
+func readINIFile(path string) ([]byte, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return nil, err
@@ -108,16 +113,16 @@ func readPrependSettings(path string) ([]INISetting, error) {
 	if len(data) > maxINI {
 		return nil, os.ErrInvalid
 	}
-	return PrependSettings(data), nil
+	return data, nil
 }
 
-// INISetting includes the complete physical lines, including a quoted value
-// that spans several lines.
+// INISetting spans one statement, which may start or end mid-line.
 type INISetting struct {
 	Start, End int
 	Value      string
 	Scoped     bool
 	ExactKey   bool // PHP applies only the literal name. Detection also reports case variants.
+	Expression bool // The setting wins over earlier ones, but its text is not a literal path.
 	section    string
 }
 
@@ -148,12 +153,20 @@ func INILines(data []byte) iter.Seq[[]byte] {
 	}
 }
 
+func prependReadings(data []byte) [2][]INISetting {
+	return [2][]INISetting{
+		iniScanner{data: data}.prependSettings(),
+		iniScanner{data: data, old: true}.prependSettings(),
+	}
+}
+
 // PrependSettings reads literal prepend assignments the way PHP does.
 // Expressions stay literal and cannot establish the identity of a plugin. PHP
 // versions disagree about some quotes. A setting that is live in either
 // reading is returned, and then none of them counts as exact.
 func PrependSettings(data []byte) []INISetting {
-	out, old := iniScanner{data: data}.prependSettings(), iniScanner{data: data, old: true}.prependSettings()
+	readings := prependReadings(data)
+	out, old := readings[0], readings[1]
 	if slices.Equal(out, old) {
 		return out
 	}
@@ -165,6 +178,7 @@ func PrependSettings(data []byte) []INISetting {
 		if n := len(merged); n > 0 && o.Start < merged[n-1].End {
 			last := &merged[n-1]
 			last.End, last.Scoped = max(last.End, o.End), last.Scoped || o.Scoped
+			last.Expression = last.Expression || o.Expression
 			// The Shield in one reading must not hide the other one.
 			if last.Value == ScriptPath {
 				last.Value = o.Value
@@ -210,14 +224,33 @@ func (s iniScanner) prependSettings() []INISetting {
 		if trimmed := bytes.TrimRight(value, " \t"); s.lineBreak(to) || s.at(to) == ';' || bytes.HasSuffix(trimmed, []byte("\"")) {
 			value = trimmed
 		}
-		if n := len(value); n >= 2 && value[n-1] == value[0] && (value[0] == '"' && (iniScanner{data: value, old: s.old}).quoted(1) == n ||
-			value[0] == '\'' && bytes.IndexByte(value[1:], '\'') == n-2) {
-			value = value[1 : n-1]
-		}
+		target, expression := prependValue(value, s.old)
 		out = append(out, INISetting{
-			Start: start, End: end, Value: string(value), Scoped: scoped,
+			Start: start, End: end, Value: target, Scoped: scoped, Expression: expression,
 			ExactKey: string(key) == "auto_prepend_file", section: section,
 		})
 	}
 	return out
+}
+
+// Keep expressions for reporting. Resolving them here would require the
+// PHP worker's environment, and the raw spelling can name another file.
+func prependValue(value []byte, old bool) (string, bool) {
+	n := len(value)
+	if n >= 2 && value[n-1] == value[0] {
+		switch value[0] {
+		case '\'':
+			if bytes.IndexByte(value[1:], '\'') == n-2 {
+				return string(value[1 : n-1]), false
+			}
+		case '"':
+			if (iniScanner{data: value, old: old}).quoted(1) == n {
+				s := string(value[1 : n-1])
+				return s, strings.Contains(s, "${") || strings.Contains(s, `\\`) ||
+					strings.Contains(s, `\"`) || strings.Contains(s, `\$`)
+			}
+		}
+	}
+	s := string(value)
+	return s, strings.Contains(s, "${") || strings.ContainsAny(s, `"'&|^~!()`)
 }
