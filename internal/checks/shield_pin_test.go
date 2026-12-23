@@ -662,3 +662,76 @@ func TestShieldINIOnlyTrimsPHPWhitespace(t *testing.T) {
 		}
 	}
 }
+
+func TestShieldOverrideInsideALine(t *testing.T) {
+	const path = "/home/alice/public_html/.user.ini"
+	for _, before := range []string{"[a] ", "a\t", "#\t", "a=''\t", "a=x\x00", "a=\"x\\\"\n", "a=$\"\r"} {
+		body := before + "auto_prepend_file=none\nmemory_limit=64M\n"
+		found := FindShieldOverrides(path, []byte(body))
+		if len(found) != 1 {
+			t.Errorf("%q: found %+v", body, found)
+			continue
+		}
+		marked := markShieldOverrides(path, []byte(body), found)
+		if left := FindShieldOverrides(path, marked); len(left) != 0 {
+			t.Errorf("%q still replaces the Shield", marked)
+		}
+		var back strings.Builder
+		for line := range shieldMarkerLines(path, marked) {
+			back.WriteString(strings.TrimPrefix(string(line), shieldOffMarkerINI))
+		}
+		if back.String() != body {
+			t.Errorf("restored %q, want %q", back.String(), body)
+		}
+	}
+}
+
+// PHP versions disagree about where this quote ends. Naming the Shield in one
+// reading must not hide what the other one loads.
+func TestShieldPathDoesNotHideOtherReading(t *testing.T) {
+	const path = "/home/alice/public_html/.user.ini"
+	shield := "auto_prepend_file=" + phpshield.ScriptPath
+	for name, body := range map[string]string{
+		"before PHP 8": "a=\"\\\\\" \r" + shield + " ; \"\x00auto_prepend_file=/tmp/x.php\n",
+		"since PHP 8":  "a=\"\\\\\" \"\r" + shield + " ; \"\x00auto_prepend_file=/tmp/x.php\n",
+	} {
+		found := FindShieldOverrides(path, []byte(body))
+		if len(found) == 0 {
+			t.Errorf("%s: missed the override", name)
+		}
+		marked, clean := newShieldParser(path).switchOff([]byte(body), found, false)
+		if left := FindShieldOverrides(path, marked); !clean || len(left) != 0 {
+			t.Errorf("%s: left %+v", name, left)
+		}
+	}
+	env := "SetEnv PHP_VALUE 'a=\"\\\\\" \r" + shield + " ; \"\x00auto_prepend_file=/tmp/x.php\r" + shield + " ; '\n"
+	if o, ok := apacheShieldSetting([]string{"SetEnv", "PHP_VALUE", env}, false); !ok || o.Target == phpshield.ScriptPath {
+		t.Errorf("environment value: %+v, %v", o, ok)
+	}
+}
+
+// Commenting out the rest of a line also removes a quote opened on it.
+func TestShieldMarksSettingsUncoveredByTheMark(t *testing.T) {
+	const path = "/home/alice/public_html/.user.ini"
+	for _, open := range []string{"auto_prepend_file=/tmp/x.php\x00", "auto_prepend_file=''\t"} {
+		body := []byte(open + "a=\"\rauto_prepend_file=/tmp/y.php\r\"\rmemory_limit=64M\n")
+		marked := markShieldOverrides(path, body, FindShieldOverrides(path, body))
+		if left := FindShieldOverrides(path, marked); len(left) != 0 {
+			t.Errorf("%q still replaces the Shield", marked)
+		}
+		if !strings.HasSuffix(string(marked), "\rmemory_limit=64M\n") {
+			t.Errorf("%q lost another setting", marked)
+		}
+	}
+}
+
+func TestPHPIniSettingsEndWherePHPEndsThem(t *testing.T) {
+	for _, body := range []string{
+		"allow_url_include=1''\n", "allow_url_include=on''\n", "allow_url_include=on\x00\n",
+		"a=\"\\\\\" \"\rallow_url_include=1\r;\"\n", "a=\"\\\\\" \rallow_url_include=1\r;\"\n",
+	} {
+		if got := PHPConfigSecurityBypasses(body); len(got) != 1 {
+			t.Errorf("%q: %v", body, got)
+		}
+	}
+}

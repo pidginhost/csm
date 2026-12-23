@@ -2,6 +2,7 @@ package phpshield
 
 import (
 	"bytes"
+	"cmp"
 	"io"
 	"iter"
 	"os"
@@ -147,94 +148,71 @@ func INILines(data []byte) iter.Seq[[]byte] {
 	}
 }
 
-// INIStatements keeps each assignment together, including line endings
-// inside quoted fragments. Comments still end at the first physical break.
-func INIStatements(data []byte) iter.Seq[[]byte] {
-	return func(yield func([]byte) bool) {
-		for start := 0; start < len(data); {
-			end := iniLineEnd(data, start)
-			line := data[start:end]
-			if start == 0 {
-				line = bytes.TrimPrefix(line, []byte("\ufeff"))
-			}
-			line = bytes.TrimLeft(line, " \t")
-			if len(line) > 0 && line[0] != '#' && line[0] != '[' {
-				if i := bytes.IndexAny(line, ";="); i >= 0 && line[i] == '=' {
-					value := end - len(line) + i + 1
-					end = iniLineEnd(data, iniValueEnd(data, value))
-				}
-			}
-			if !yield(data[start:end]) {
-				return
-			}
-			start = end
-		}
-	}
-}
-
-// A quote can start anywhere in the value, including after another quote.
-func iniValueEnd(data []byte, start int) int {
-	for i := start; i < len(data); i++ {
-		switch data[i] {
-		case ';', '\r', '\n':
-			return i
-		case '\'', '"':
-			i = iniQuoteEnd(data, i)
-		}
-	}
-	return len(data)
-}
-
-func iniQuoteEnd(data []byte, start int) int {
-	quote := data[start]
-	for i := start + 1; i < len(data); i++ {
-		if data[i] == quote {
-			return i
-		}
-		// In single quotes even a trailing backslash is literal.
-		if quote == '"' && data[i] == '\\' {
-			i++
-		}
-	}
-	return len(data)
-}
-
-// PrependSettings reads literal prepend assignments outside comments and
-// quoted values belonging to other directives. Expressions stay literal and
-// cannot establish the identity of a plugin.
+// PrependSettings reads literal prepend assignments the way PHP does.
+// Expressions stay literal and cannot establish the identity of a plugin. PHP
+// versions disagree about some quotes. A setting that is live in either
+// reading is returned, and then none of them counts as exact.
 func PrependSettings(data []byte) []INISetting {
+	out, old := iniScanner{data: data}.prependSettings(), iniScanner{data: data, old: true}.prependSettings()
+	if slices.Equal(out, old) {
+		return out
+	}
+	all := slices.Concat(out, old)
+	slices.SortStableFunc(all, func(a, b INISetting) int { return cmp.Compare(a.Start, b.Start) })
+	merged := all[:0]
+	for _, o := range all {
+		o.ExactKey = false
+		if n := len(merged); n > 0 && o.Start < merged[n-1].End {
+			last := &merged[n-1]
+			last.End, last.Scoped = max(last.End, o.End), last.Scoped || o.Scoped
+			// The Shield in one reading must not hide the other one.
+			if last.Value == ScriptPath {
+				last.Value = o.Value
+			}
+			continue
+		}
+		merged = append(merged, o)
+	}
+	return merged
+}
+
+func (s iniScanner) prependSettings() []INISetting {
 	var out []INISetting
 	scoped := false
 	var section string
-	end := 0
-	for raw := range INIStatements(data) {
-		start := end
-		end += len(raw)
+	for start, end := 0, 0; start < len(s.data); start = end {
+		end = s.statement(start)
+		raw := s.data[start:end]
 		if start == 0 {
 			raw = bytes.TrimPrefix(raw, []byte("\ufeff"))
 		}
 		line := bytes.Trim(raw, " \t\r\n")
-		if len(line) == 0 || line[0] == ';' || line[0] == '#' {
+		if len(line) == 0 || line[0] == ';' {
 			continue
 		}
 		if line[0] == '[' {
-			if close := bytes.IndexByte(line, ']'); close >= 0 {
-				line = line[:close+1]
-			}
 			section = string(line)
 			upper := strings.ToUpper(section)
 			scoped = strings.HasPrefix(upper, "[PATH=") || strings.HasPrefix(upper, "[HOST=")
 			continue
 		}
-		key, value, ok := bytes.Cut(line, []byte("="))
+		key, rest, ok := bytes.Cut(raw, []byte("="))
 		key = bytes.Trim(key, " \t")
 		if !ok || !bytes.EqualFold(key, []byte("auto_prepend_file")) {
 			continue
 		}
+		from := end - len(rest)
+		to, _ := s.value(from)
 		// Other whitespace can be part of the actual filename.
-		value = bytes.Trim(value[:iniValueEnd(value, 0)], " \t")
-		if len(value) >= 2 && (value[0] == '"' || value[0] == '\'') && iniQuoteEnd(value, 0) == len(value)-1 {
-			value = value[1 : len(value)-1]
+		value := bytes.TrimLeft(s.data[from:to], " \t")
+		// PHP drops trailing blanks only before a line end, a comment or
+		// after a double quote.
+		if trimmed := bytes.TrimRight(value, " \t"); s.lineBreak(to) || s.at(to) == ';' || bytes.HasSuffix(trimmed, []byte("\"")) {
+			value = trimmed
+		}
+		if n := len(value); n >= 2 && value[n-1] == value[0] && (value[0] == '"' && (iniScanner{data: value, old: s.old}).quoted(1) == n ||
+			value[0] == '\'' && bytes.IndexByte(value[1:], '\'') == n-2) {
+			value = value[1 : n-1]
 		}
 		out = append(out, INISetting{
 			Start: start, End: end, Value: string(value), Scoped: scoped,

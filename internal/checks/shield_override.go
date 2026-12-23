@@ -236,7 +236,13 @@ func apacheShieldSetting(fields []string, condition bool) (ShieldOverride, bool)
 		if len(settings) == 0 {
 			return ShieldOverride{}, false
 		}
-		return ShieldOverride{Target: settings[len(settings)-1].Value, env: true, shared: shared}, true
+		target := settings[len(settings)-1].Value
+		for _, s := range settings {
+			if !s.ExactKey && s.Value != phpshield.ScriptPath {
+				target = s.Value // PHP versions may not agree which one is last
+			}
+		}
+		return ShieldOverride{Target: target, env: true, shared: shared}, true
 	}
 	switch strings.ToLower(fields[0]) {
 	case "php_value", "php_admin_value":
@@ -412,7 +418,8 @@ func neutralizeShieldOverrides(path string, expected os.FileInfo, keepChainable 
 		if len(overrides) == 0 {
 			return nil, "", errConfigUnchanged
 		}
-		content := markShieldOverrides(resolved, original, overrides)
+		content, clean := parser.switchOff(original, overrides, keepChainable)
+		complete = complete && clean
 		if len(content) > htaccessMaxFileBytes {
 			return nil, "", refuseFileResponse(errors.New("marked configuration would exceed the restore limit"))
 		}
@@ -470,7 +477,7 @@ func RestoreShieldOverrides(path string) (int, error) {
 // setting, in contrast, has a separate comment on each physical line.
 func shieldMarkerLines(path string, content []byte) iter.Seq[[]byte] {
 	if filepath.Base(path) == ".user.ini" {
-		return phpshield.INIStatements(content)
+		return phpshield.INIStatements(content, false)
 	}
 	return bytes.Lines(content)
 }
@@ -498,22 +505,44 @@ func shieldBlockedMarker(path string) string {
 	return shieldBlockedMarkerHtaccess
 }
 
+// switchOff marks overrides and reads the result again. PHP versions can start
+// a setting at different places, so one pass may leave it live in one of them.
+func (p shieldParser) switchOff(content []byte, overrides []ShieldOverride, keepChainable bool) ([]byte, bool) {
+	for range 4 {
+		content = markShieldOverrides(p.path, content, overrides)
+		overrides = shieldOverridesToSwitchOff(p.path, p.overrides(content), keepChainable)
+		if len(overrides) == 0 {
+			return content, true
+		}
+	}
+	return content, false
+}
+
 // markShieldOverrides prefixes every physical line of each override with
 // the restorable marker or, for an unknown target, the blocked marker.
+// Overrides that share a line share its marker.
 func markShieldOverrides(path string, content []byte, overrides []ShieldOverride) []byte {
 	var out bytes.Buffer
 	pos := 0
-	for _, o := range overrides {
+	for i := 0; i < len(overrides); {
+		start, end := overrides[i].start, overrides[i].end
 		marker := shieldOffMarker(path)
-		if !o.Cleared && !overrideChainable(path, o) {
-			marker = shieldBlockedMarker(path)
+		for ; i < len(overrides) && (overrides[i].start < end || overrides[i].start == start); i++ {
+			o := overrides[i]
+			if !o.Cleared && !overrideChainable(path, o) {
+				marker = shieldBlockedMarker(path)
+			}
+			end = max(end, o.end)
+			if filepath.Base(path) == ".user.ini" {
+				end = phpshield.INILineEnd(content, end)
+			}
 		}
-		out.Write(content[pos:o.start])
-		for line := range shieldConfigLines(path, content[o.start:o.end]) {
+		out.Write(content[pos:start])
+		for line := range shieldConfigLines(path, content[start:end]) {
 			out.WriteString(marker)
 			out.Write(line)
 		}
-		pos = o.end
+		pos = end
 	}
 	out.Write(content[pos:])
 	return out.Bytes()

@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -909,14 +911,24 @@ func disabledPHPFunctions(val string) map[string]bool {
 	return disabled
 }
 
+// parsePHPIniDirectiveSets returns the settings of each scope. PHP versions
+// disagree about some quotes, so a file can yield the scopes of two readings.
 func parsePHPIniDirectiveSets(content string) []map[string]string {
+	sets, old := readPHPIniDirectiveSets(content, false), readPHPIniDirectiveSets(content, true)
+	if slices.EqualFunc(sets, old, maps.Equal) {
+		return sets
+	}
+	return append(sets, old...)
+}
+
+func readPHPIniDirectiveSets(content string, old bool) []map[string]string {
 	sets := []map[string]string{{}}
 	sections := make(map[string]int)
 	current := 0
 	content = strings.TrimPrefix(content, "\ufeff")
-	for raw := range phpshield.INIStatements([]byte(content)) {
+	for raw := range phpshield.INIStatements([]byte(content), old) {
 		line := strings.Trim(string(raw), " \t\r\n")
-		if line == "" || strings.HasPrefix(line, ";") || strings.HasPrefix(line, "#") {
+		if line == "" || strings.HasPrefix(line, ";") {
 			continue
 		}
 		if strings.HasPrefix(line, "[") {
@@ -955,7 +967,7 @@ func parsePHPIniDirectiveSets(content string) []map[string]string {
 		key := strings.ToLower(strings.Trim(parts[0], " \t"))
 		switch key {
 		case "disable_functions", "allow_url_include", "open_basedir":
-			sets[current][key] = parts[1]
+			sets[current][key] = string(phpshield.INIValue([]byte(parts[1]), old))
 		}
 	}
 	return sets

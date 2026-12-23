@@ -1,0 +1,76 @@
+package phpshield
+
+import (
+	"slices"
+	"testing"
+)
+
+// Each file makes PHP 7.4, 8.3 or both load /x.php.
+func TestPrependSettingsFollowPHPScanner(t *testing.T) {
+	const set = "auto_prepend_file=/x.php"
+	for name, before := range map[string]string{
+		"after a section":          "[a] ",
+		"quoted section end":       "[\"]\"] ",
+		"escaped section end":      "[a\\]] ",
+		"longest section match":    "[$\\\\]] ",
+		"bare name and tab":        "a\t",
+		"hash is not a comment":    "#\t",
+		"empty single quotes":      "a=''\t",
+		"NUL ends the value":       "a=x\x00",
+		"escaped quote ends line":  "a=\"x\\\"\n",
+		"two escaped quotes":       "a=\"\\\"\\\"\r",
+		"dollar takes the quote":   "a=$\"\r",
+		"longest value match":      "a=$\\$\"\r",
+		"quote in a fallback":      "a=\"${xy:-\"b\"}\"\n",
+		"closed only before PHP 8": "a=\"\\\\\" \"\r",
+		"closed only since PHP 8":  "a=\"\\\\\" \r",
+	} {
+		data := before + set
+		got := PrependSettings([]byte(data))
+		if len(got) != 1 || got[0].Value != "/x.php" || data[got[0].End:] != "" {
+			t.Errorf("%s: %q gives %+v", name, data, got)
+		}
+	}
+	for name, data := range map[string]string{
+		"comment":                 "; a\t" + set + "\n",
+		"comment after a value":   "a=1 ;\t" + set + "\n",
+		"double quotes":           "a=\"\r" + set + "\r\"\n",
+		"single quotes":           "a='\r" + set + "\r'\n",
+		"another name":            "# " + set + "\n",
+		"unclosed single quote":   "a='\r" + set + "\n",
+		"last line is a comment":  "a=1;\t" + set,
+		"PHP stops at a bad name": "a=${\n}\n" + set + "\n",
+		"PHP stops in a section":  "[a\n" + set + "\n",
+	} {
+		if got := PrependSettings([]byte(data)); len(got) != 0 {
+			t.Errorf("%s: %q gives %+v", name, data, got)
+		}
+	}
+}
+
+// When PHP versions disagree, no setting may count as confirmed.
+func TestPrependSettingsDoubtfulQuotes(t *testing.T) {
+	data := []byte("auto_prepend_file=/a.php\ra=\"\\\\\" \rauto_prepend_file=/x.php\r\"\r")
+	got := PrependSettings(data)
+	if len(got) != 2 || slices.ContainsFunc(got, func(s INISetting) bool { return s.ExactKey }) {
+		t.Fatalf("settings = %+v, want two unconfirmed", got)
+	}
+}
+
+func TestPrependSettingsUnclosedQuote(t *testing.T) {
+	got := PrependSettings([]byte("auto_prepend_file=\"/home/alice/wordfence-waf.phpx"))
+	if len(got) != 1 || got[0].Value != "\"/home/alice/wordfence-waf.phpx" {
+		t.Fatalf("settings = %+v", got)
+	}
+}
+
+func TestPrependSettingsTrailingBlanks(t *testing.T) {
+	for data, want := range map[string]string{
+		"/s.php \n": "/s.php", "/s.php\t; x\n": "/s.php", "\"/s.php\" ": "/s.php",
+		"/s.php ": "/s.php ", "/s.php\t\x00": "/s.php\t",
+	} {
+		if got := PrependSettings([]byte("auto_prepend_file= " + data)); len(got) != 1 || got[0].Value != want {
+			t.Errorf("%q gives %+v, want %q", data, got, want)
+		}
+	}
+}
