@@ -607,7 +607,7 @@ var checkThrottleMin = map[string]int{
 	// vhost, and the findings are posture that does not change between
 	// cycles, so this runs a few times a day rather than on each deep cycle.
 	"exposed_files": 360,
-	// Three package manager runs over the whole repository index. Advisories
+	// Queries over the whole package index. Advisories
 	// arrive a few times a week and distributions refresh metadata daily.
 	osUpdatesCheck:       360,
 	"perf_php_handler":   60,
@@ -723,7 +723,7 @@ func StoreLatestScanFindingsWithCoverage(st *state.Store, purgeChecks []string, 
 	for _, check := range purgeChecks {
 		switch check {
 		case "php_taint_scan_incomplete", "js_taint_scan_incomplete", "yara_scan_incomplete",
-			"email_password_audit_incomplete":
+			"email_password_audit_incomplete", "os_security_updates_unknown":
 			healthChecks = append(healthChecks, check)
 		case "db_content_scan_incomplete":
 			// Only the host summary is a per-run condition. A partial run
@@ -1173,7 +1173,10 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 				if len(results) > 0 {
 					findings = append(findings, results...)
 				}
-				if throttleReserved && incompleteChecks.contains(c.name) {
+				// A repository without advisories stays incomplete on every
+				// scan. Keep prior findings without repeating the full query
+				// on each deep cycle.
+				if throttleReserved && incompleteChecks.contains(c.name) && c.name != osUpdatesCheck {
 					store.ReleaseThrottle(c.name)
 				} else if throttleReserved {
 					completedThrottled = append(completedThrottled, c.name)

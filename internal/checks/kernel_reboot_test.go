@@ -3,7 +3,6 @@ package checks
 import (
 	"context"
 	"os"
-	"os/exec"
 	"strings"
 	"testing"
 
@@ -24,12 +23,19 @@ type kernelHost struct {
 
 func (h kernelHost) scan(t *testing.T) []alert.Finding {
 	t.Helper()
+	if (platform.Info{OS: h.family}).IsRHELFamily() {
+		mockRPMDB(t)
+	}
 	withMockOS(t, &mockOS{
 		readFile: func(name string) ([]byte, error) {
 			switch name {
 			case "/proc/sys/kernel/osrelease":
 				if h.running != "" {
 					return []byte(h.running + "\n"), nil
+				}
+			case "/proc/kcare/effective_version":
+				if h.kcare != "" || h.kcareErr != nil {
+					return []byte(h.kcare), h.kcareErr
 				}
 			case "/proc/version":
 				return []byte(h.procVersion), nil
@@ -43,20 +49,10 @@ func (h kernelHost) scan(t *testing.T) []alert.Finding {
 			return nil, nil // the kernel provides the directory without a patch too
 		},
 	})
-	hasKernelCare := h.kcare != "" || h.kcareErr != nil
 	withMockCmd(t, &mockCmd{
-		lookPath: func(name string) (string, error) {
-			if name == "kcarectl" && hasKernelCare {
-				return "/usr/bin/kcarectl", nil
-			}
-			return "", exec.ErrNotFound
-		},
 		runContextStdout: func(_ context.Context, name string, args ...string) ([]byte, error) {
-			if name == "kcarectl" {
-				if strings.Join(args, " ") != "--uname" {
-					t.Errorf("kcarectl %v", args)
-				}
-				return []byte(h.kcare), h.kcareErr
+			if name != "rpm" && name != "dpkg-query" {
+				t.Errorf("unexpected command %s", name)
 			}
 			return []byte(h.installed), h.queryErr
 		},
@@ -122,9 +118,9 @@ func TestKernelRebootPending(t *testing.T) {
 			kcare: "4.18.0-553.201.1.el8_10\n"}, ""},
 		"live patch is older": {kernelHost{family: platform.OSAlma, running: "4.18.0-553.el8_10.x86_64", installed: rpmDB + el8New + el8Old,
 			kcare: "4.18.0-553.200.1.el8_10.x86_64\n"}, "installed 4.18.0-553.201.1.el8_10.x86_64"},
-		"live patch tool fails": {kernelHost{family: platform.OSAlma, running: "4.18.0-553.el8_10.x86_64", installed: rpmDB + el8New + el8Old,
+		"live patch read fails": {kernelHost{family: platform.OSAlma, running: "4.18.0-553.el8_10.x86_64", installed: rpmDB + el8New + el8Old,
 			kcare: "4.18.0-553.201.1.el8_10.x86_64\n", kcareErr: failedCommand(t, "1")}, "installed 4.18.0-553.201.1.el8_10.x86_64"},
-		"live patch tool prints an error": {kernelHost{family: platform.OSAlma, running: "4.18.0-553.el8_10.x86_64", installed: rpmDB + el8New + el8Old,
+		"invalid live patch banner": {kernelHost{family: platform.OSAlma, running: "4.18.0-553.el8_10.x86_64", installed: rpmDB + el8New + el8Old,
 			kcare: "9 unexpected errors\n"}, "installed 4.18.0-553.201.1.el8_10.x86_64"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -189,5 +185,122 @@ func TestKernelRebootStaysQuietWhenCancelled(t *testing.T) {
 	cancel()
 	if got := checkKernelReboot(ctx, platform.Info{OS: host.family}); got != nil || !checkMarkedIncomplete(ctx, "kernel_reboot_pending") {
 		t.Fatalf("findings = %+v", got)
+	}
+}
+
+func TestKernelRebootComparisons(t *testing.T) {
+	const rpmDB = "csm rpm 4.18\ncsm kernel-uname-r 5.14.0-101.el9.x86_64\n"
+	const debDB = "csm installed dpkg 1.21\n"
+	for name, tc := range map[string]struct {
+		host kernelHost
+		want string
+	}{
+		"other arch":               {kernelHost{family: platform.OSAlma, running: "5.14.0-99.el9.x86_64", installed: rpmDB, kcare: "5.14.0-101.el9.aarch64"}, "installed 5.14"},
+		"other series":             {kernelHost{family: platform.OSAlma, running: "5.14.0-99.el9.x86_64", installed: rpmDB, kcare: "6.1.0-101.el9.x86_64"}, "installed 5.14"},
+		"other flavour":            {kernelHost{family: platform.OSUbuntu, running: "6.8.0-45-generic", installed: debDB + "csm installed linux-image-6.8.0-46-generic 6.8.0-46.46\n", kcare: "6.8.0-1011-aws"}, "installed 6.8"},
+		"older build":              {kernelHost{family: platform.OSDebian, running: "6.1.0-21-amd64", procVersion: "Linux version 6.1.0-21-amd64 #1 Debian 6.1.90-10 (2024-06-08)", installed: debDB + "csm installed linux-image-6.1.0-21-amd64 6.1.90-9\n"}, ""},
+		"prerelease build":         {kernelHost{family: platform.OSDebian, running: "6.1.0-21-amd64", procVersion: "Linux version 6.1.0-21-amd64 #1 Debian 6.1.90-1 (2024-06-08)", installed: debDB + "csm installed linux-image-6.1.0-21-amd64 6.1.90-1~bpo1\n"}, ""},
+		"version release boundary": {kernelHost{family: platform.OSAlma, running: "5.14.0-99.el9.x86_64", installed: "csm rpm 4.18\ncsm kernel-uname-r 5.14.0.1-1.el9.x86_64\n"}, "installed 5.14.0.1"},
+		"other rpm flavour":        {kernelHost{family: platform.OSAlma, running: "5.14.0-99.el9.x86_64", installed: "csm rpm 4.18\ncsm kernel-uname-r 5.14.0-101.el9.rt.x86_64\n"}, ""},
+		"custom":                   {kernelHost{family: platform.OSAlma, running: "5.14.0-99.custom.x86_64", installed: rpmDB}, ""},
+		"numeric architecture":     {kernelHost{family: platform.OSDebian, running: "6.1.0-21-686-pae", installed: debDB + "csm installed linux-image-6.1.0-22-686-pae 6.1.95-1\n"}, "installed 6.1.0-22-686-pae"},
+		"invalid running":          {kernelHost{family: platform.OSAlma, running: " ", installed: rpmDB}, "cannot tell"},
+		"invalid release":          {kernelHost{family: platform.OSAlma, running: "5.14.0-99.el9.x86_64", installed: rpmDB + "csm kernel-uname-r malformed\n"}, "cannot tell"},
+		"invalid package":          {kernelHost{family: platform.OSDebian, running: "6.1.0-21-amd64", installed: debDB + "csm installed linux-image-6.1.0-22-amd64\n"}, "cannot tell"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := tc.host.scan(t)
+			if tc.want == "" && len(got) != 0 || tc.want != "" && (len(got) != 1 || !strings.Contains(got[0].Message, tc.want)) {
+				t.Fatalf("got %+v, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestKernelRebootInContainer(t *testing.T) {
+	h := kernelHost{family: platform.OSUbuntu, running: "6.8.0-45-generic", installed: "csm installed dpkg 1.21\ncsm installed linux-image-6.8.0-46-generic 6.8.0-46.46\n"}
+	h.scan(t)
+	marker := t.TempDir()
+	osFS.(*mockOS).stat = func(name string) (os.FileInfo, error) {
+		if name == "/run/systemd/container" {
+			return os.Stat(marker)
+		}
+		return nil, os.ErrNotExist
+	}
+	ctx, collector := withIncompleteCheckCollector(context.Background())
+	if got := checkKernelReboot(ctx, platform.Info{OS: h.family}); got != nil || !collector.wasSkipped(kernelRebootCheck) {
+		t.Fatalf("container: %+v", got)
+	}
+}
+
+func TestKernelRebootKernelCareBuild(t *testing.T) {
+	h := kernelHost{family: platform.OSDebian, running: "6.1.0-21-amd64", procVersion: "Linux version 6.1.0-21-amd64 #1 Debian 6.1.90-1 (2024-06-08)", installed: "csm installed dpkg 1.21\ncsm installed linux-image-6.1.0-21-amd64 6.1.95-1\n"}
+	for _, banner := range []string{"6.1.0-21-amd64", "Linux version 6.1.0-21-amd64 #1 Debian 6.1.94-1 (2024-06-08)"} {
+		h.kcare = banner
+		if len(h.scan(t)) != 1 {
+			t.Fatal("release alone cannot prove build coverage")
+		}
+	}
+	h.kcare = "Linux version 6.1.0-21-amd64 #1 Debian 6.1.95-1 (2024-06-08)"
+	if len(h.scan(t)) != 0 {
+		t.Fatal("covered build still reported")
+	}
+}
+
+func TestKernelRebootRejectUnrelatedPatches(t *testing.T) {
+	h := kernelHost{family: platform.OSAlma, running: "5.14.0-99.el9.x86_64", installed: "csm rpm 4.18\ncsm kernel-uname-r 5.14.0-101.el9.x86_64\n"}
+	for _, version := range []string{"5.14.0-999.el8.x86_64", "5.14.0-999.local.x86_64", "5.14.0-999.error"} {
+		h.kcare = version
+		if len(h.scan(t)) != 1 {
+			t.Errorf("%s cannot prove coverage", version)
+		}
+	}
+	h.kcare = "Linux version 5.14.0-105.el9.x86_64 #1 SMP"
+	if len(h.scan(t)) != 0 {
+		t.Fatal("covered release still reported")
+	}
+}
+
+func TestKernelRebootIncompleteKernelInventory(t *testing.T) {
+	for name, h := range map[string]kernelHost{
+		"ambiguous dpkg failure": {family: platform.OSDebian, running: "6.1.0-21-amd64", installed: "csm installed dpkg 1.21\n", queryErr: failedCommand(t, "1")},
+		"unknown dpkg status":    {family: platform.OSDebian, running: "6.1.0-21-amd64", installed: "csm installed dpkg 1.21\ncsm broken linux-image-6.1.0-22-amd64 6.1.95-1\n"},
+		"invalid rpm line":       {family: platform.OSAlma, running: "5.14.0-101.el9.x86_64", installed: "csm rpm 4.18\ncsm kernel-uname-r 5.14.0-101.el9.x86_64\ninvalid\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := h.scan(t)
+			if len(got) != 1 || got[0].DedupKey != "unknown" {
+				t.Fatal("unreadable inventory treated as complete")
+			}
+		})
+	}
+}
+
+func TestKernelRebootPatchCoversInstalledDebianBuild(t *testing.T) {
+	h := kernelHost{family: platform.OSDebian, running: "6.1.0-20-amd64", installed: "csm installed dpkg 1.21\ncsm installed linux-image-6.1.0-21-amd64 6.1.95-1\n", kcare: "Linux version 6.1.0-21-amd64 #1 Debian 6.1.90-1 (2024-06-08)"}
+	if len(h.scan(t)) != 1 {
+		t.Fatal("earlier build masked the required reboot")
+	}
+	h.kcare = "Linux version 6.1.0-21-amd64 #1 Debian 6.1.95-1 (2024-06-08)"
+	if len(h.scan(t)) != 0 {
+		t.Fatal("covered build still reported")
+	}
+}
+
+func TestKernelRebootUnreadableDebianBuild(t *testing.T) {
+	h := kernelHost{family: platform.OSDebian, running: "6.1.0-21-amd64", installed: "csm installed dpkg 1.21\ncsm installed linux-image-6.1.0-21-amd64 6.1.95-1\n"}
+	h.scan(t)
+	fs := osFS.(*mockOS)
+	read := fs.readFile
+	fs.readFile = func(name string) ([]byte, error) {
+		if name == "/proc/version" {
+			return nil, os.ErrPermission
+		}
+		return read(name)
+	}
+	ctx, _ := withIncompleteCheckCollector(t.Context())
+	got := checkKernelReboot(ctx, platform.Info{OS: h.family})
+	if len(got) != 1 || got[0].DedupKey != "unknown" || !checkMarkedIncomplete(ctx, kernelRebootCheck) {
+		t.Fatal("unreadable Debian build could clear a previous warning")
 	}
 }

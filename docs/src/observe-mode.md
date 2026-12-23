@@ -112,8 +112,8 @@ The sections below are reference material. You do not need them to run observe m
 Three host writes remain in observe mode. The [capability matrix](capability-matrix.md) marks the first two as not configurable.
 
 - On a BPF build, capability discovery loads and briefly attaches probe programs to find out what the kernel supports.
-- The Copy Fail check runs `kcarectl --patch-info` to see whether a livepatch covers the host, and the pending-reboot check runs `kcarectl --uname`. kcarectl refreshes its own cache under `/var/cache/kcare` on every run, including a read-only query.
-- On RHEL family hosts, the security update check links the downloaded dnf metadata into a private directory under `/tmp` and removes it after the query. Add `os_security_updates` to `disabled_checks` to stop it.
+- The Copy Fail check runs `kcarectl --patch-info` to see whether a livepatch covers the host, and kcarectl refreshes its own cache under `/var/cache/kcare` on every run, including a read-only query.
+- On RHEL family hosts, the update and reboot checks copy the rpm database into separate private directories under `/tmp`. The update check also copies downloaded repository metadata. Each check removes its copy when done and recovers interrupted copies on its next run. Add `os_security_updates` and `kernel_reboot_pending` to `disabled_checks` to stop both.
 
 None of them changes the host's security configuration, and skipping them would cost the detection they exist for. They are listed here so that "observe" is not read as a promise of zero writes.
 
