@@ -87,7 +87,10 @@ Requirements:
 
 On hosts without cPanel:
 
-- Set `account_roots` to the web roots; read [Before you list a site](docs/src/custom-account-roots.md#before-you-list-a-site) first. Real-time document-root rules, scheduled YARA sweeps, web-root performance checks and remediation then cover them. Many account and CMS scans still expect `public_html` beneath account homes; see [Deep checks](docs/src/detection-deep.md#platform-support).
+- Without a panel, scheduled YARA sweeps and web-root performance checks find the sites that the running Apache and Nginx serve. Set `account_roots` to add other content directories, for real-time document-root rules and for the WP-Cron fix.
+- With Plesk or DirectAdmin, set `account_roots` to the web roots. Real-time document-root rules, scheduled YARA sweeps, web-root performance checks and remediation then cover them.
+- Before you set `account_roots`, read [Before you list a site](docs/src/custom-account-roots.md#before-you-list-a-site).
+- Many account and CMS scans still expect `public_html` beneath account homes; see [Deep checks](docs/src/detection-deep.md#platform-support).
 - SMTP brute-force detection on Postfix needs [Dovecot rejection logging](docs/src/detection-realtime.md#smtp--dovecot-brute-force-tracker). Learning from Junk folders needs Dovecot 2.3 and Maildir; see [Postfix hosts](docs/src/antispam.md#postfix-hosts).
 - PHP Shield setup finds EA-PHP, alt-PHP and lsphp builds and handles CageFS on CloudLinux. Other PHP builds need a manual `auto_prepend_file` line.
 
