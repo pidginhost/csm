@@ -880,7 +880,11 @@ func inlineQuarantineInfo(f alert.Finding, path string, data []byte, scanned os.
 	if scanned != nil {
 		var whole []byte
 		whole, content = readJudgedContent(path, info)
-		if !stillScanned(info, scanned, content) || content != "" && !bytes.HasPrefix(whole, data) {
+		same := sameFileAndSize(info, scanned) && bytes.HasPrefix(whole, data)
+		if content == "" {
+			same = sameFileIdentity(info, scanned) && sameContentShape(info, scanned) && startsWithScanned(path, info, data)
+		}
+		if !same {
 			return nil, "", false
 		}
 	}
@@ -888,6 +892,15 @@ func inlineQuarantineInfo(f alert.Finding, path string, data []byte, scanned os.
 		return nil, "", false
 	}
 	return info, content, true
+}
+
+func startsWithScanned(path string, info os.FileInfo, head []byte) bool {
+	target, err := openFixTarget(path, info)
+	if err != nil {
+		return false
+	}
+	defer target.Close()
+	return requireScannedHead(target.File, head) == nil
 }
 
 // isPinnedCriticalPHPContent accepts only the strongest realtime PHP findings

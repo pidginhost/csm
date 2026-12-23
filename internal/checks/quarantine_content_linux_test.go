@@ -861,3 +861,50 @@ func TestQuarantineMovesAFileInUse(t *testing.T) {
 		}
 	}
 }
+
+// A signature match moves the large file that was scanned.
+func TestQuarantineOfALargeSignatureMatch(t *testing.T) {
+	head := []byte(generateHighEntropyPHP(8000))
+	for _, tc := range []struct {
+		name   string
+		moved  bool
+		change func(path string, scanned os.FileInfo) error
+	}{
+		{"unchanged", true, func(string, os.FileInfo) error { return nil }},
+		{"other mode", true, func(path string, _ os.FileInfo) error { return os.Chmod(path, 0o640) }},
+		{"other time", false, func(path string, scanned os.FileInfo) error {
+			at := scanned.ModTime().Add(time.Second)
+			return os.Chtimes(path, at, at)
+		}},
+		{"other head", false, func(path string, scanned os.FileInfo) error {
+			f, err := os.OpenFile(path, os.O_WRONLY, 0)
+			if err != nil {
+				return err
+			}
+			_, err = f.WriteAt([]byte("X"), 0)
+			return errors.Join(err, f.Close(), os.Chtimes(path, scanned.ModTime(), scanned.ModTime()))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, homes := fileResponseFixture(t, "")
+			f := responseFile(t, homes, "alice", "a.php", head)
+			f.Check, f.Details = "signature_match_realtime", "Category: dropper\nDescription: x\nMatched: goto"
+			if err := os.Truncate(f.FilePath, contentFingerprintMaxBytes+1); err != nil {
+				t.Fatal(err)
+			}
+			scanned, err := os.Stat(f.FilePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(20 * time.Millisecond) // past a coarse clock tick
+			if err = tc.change(f.FilePath, scanned); err != nil {
+				t.Fatal(err)
+			}
+			_, moved, _ := InlineQuarantineGatedIdentified(cfg, &f, f.FilePath, head, scanned)
+			_, err = os.Lstat(f.FilePath)
+			if moved != tc.moved || os.IsNotExist(err) != tc.moved {
+				t.Fatalf("moved=%t, want %t; source: %v", moved, tc.moved, err)
+			}
+		})
+	}
+}
