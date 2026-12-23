@@ -5,11 +5,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/control"
+	"github.com/pidginhost/csm/internal/platform"
 )
 
 // accountSuspended reports whether cPanel has suspended an account. cPanel
@@ -25,17 +26,27 @@ func accountSuspended(account string) bool {
 	return err == nil
 }
 
-// EnumerateScanAccounts returns the sorted list of cPanel account usernames
-// eligible for a server-wide scan. Source of truth: the cPanel user registry
-// intersected with present account homes, including registered sibling partitions.
+// EnumerateScanAccounts returns the sorted account names a server-wide scan
+// covers.
 //
-// Fallback: when /var/cpanel/users is absent (non-cPanel platform), the
-// function falls back to enumerating /home subdirectories whose names pass
-// name validation. This makes the function usable on generic Linux hosts.
+// On a panel host the source of truth is the cPanel user registry intersected
+// with present account homes, including registered sibling partitions. Without
+// a registry it is the directories under the account roots. A hard read error
+// returns a nil list. An empty registry returns ([]string{}, nil).
 //
-// A hard FS error reading the registry (not os.ErrNotExist) is propagated as
-// an error. An empty registry returns ([]string{}, nil).
-func EnumerateScanAccounts(_ context.Context, _ *config.Config) ([]string, error) {
+// On a host without a panel it is the homes and the owners of found sites. A
+// failed home read returns that error with a non-nil list of the accounts
+// found anyway.
+func EnumerateScanAccounts(ctx context.Context, cfg *config.Config) ([]string, error) {
+	if platform.Detect().Panel == platform.PanelNone {
+		homes, err := readPlatformHomes(accountHomeRoots())
+		names := homeNames(homes)
+		for _, site := range siteRootsFrom(ctx, cfg).Roots {
+			names = append(names, site.Account)
+		}
+		return scanAccountNames(names), err
+	}
+
 	registryEntries, err := osFS.ReadDir("/var/cpanel/users")
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
@@ -57,28 +68,33 @@ func EnumerateScanAccounts(_ context.Context, _ *config.Config) ([]string, error
 		homeSet[h.Name()] = struct{}{}
 	}
 
-	seen := make(map[string]struct{}, len(registryEntries))
-	var accounts []string
+	var names []string
 	for _, e := range registryEntries {
-		name := e.Name()
-		if !control.ValidScanAccountTarget(name) {
-			continue
+		if _, inHome := homeSet[e.Name()]; inHome {
+			names = append(names, e.Name())
 		}
-		if _, inHome := homeSet[name]; !inHome {
-			continue
-		}
-		if _, dup := seen[name]; dup {
-			continue
-		}
-		seen[name] = struct{}{}
-		accounts = append(accounts, name)
 	}
+	return scanAccountNames(names), nil
+}
 
-	sort.Strings(accounts)
-	if accounts == nil {
-		accounts = []string{}
+// scanAccountNames returns the valid names, sorted and once each.
+func scanAccountNames(names []string) []string {
+	accounts := []string{}
+	for _, name := range names {
+		if control.ValidScanAccountTarget(name) {
+			accounts = append(accounts, name)
+		}
 	}
-	return accounts, nil
+	slices.Sort(accounts)
+	return slices.Compact(accounts)
+}
+
+func homeNames(homes []accountHome) []string {
+	names := make([]string, len(homes))
+	for i, home := range homes {
+		names[i] = home.Name()
+	}
+	return names
 }
 
 // enumerateFromHome lists /home subdirectory names that pass name validation.
@@ -90,23 +106,5 @@ func enumerateFromHome() ([]string, error) {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	seen := make(map[string]struct{}, len(homes))
-	var accounts []string
-	for _, h := range homes {
-		name := h.Name()
-		if !control.ValidScanAccountTarget(name) {
-			continue
-		}
-		if _, dup := seen[name]; dup {
-			continue
-		}
-		seen[name] = struct{}{}
-		accounts = append(accounts, name)
-	}
-
-	sort.Strings(accounts)
-	if accounts == nil {
-		accounts = []string{}
-	}
-	return accounts, nil
+	return scanAccountNames(homeNames(homes)), nil
 }

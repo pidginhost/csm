@@ -1191,7 +1191,7 @@ type bulkItemFailure struct {
 //nolint:unused // registered via mux.Handle in server.go
 func (s *Server) apiAccounts(w http.ResponseWriter, r *http.Request) {
 	accounts, err := s.scanAccounts(r.Context(), s.liveCfg())
-	if err != nil {
+	if err != nil && len(accounts) == 0 {
 		writeJSONError(w, "Could not list accounts", http.StatusInternalServerError)
 		return
 	}

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -103,5 +104,33 @@ func TestScanAccountCountsFoundSites(t *testing.T) {
 	var got struct{ Count int }
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK || got.Count != 2 {
 		t.Fatalf("scan = %d %s, want 2 findings", w.Code, w.Body)
+	}
+}
+
+// The scan form offers a site owner without a home. A list that is only
+// partly readable is still useful; an empty one would hide the problem.
+func TestAccountsListSiteOwners(t *testing.T) {
+	root := ownedPlainHostSites(t)
+	if err := os.MkdirAll(filepath.Join(root, "homes/bob"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s := newTestServer(t, "tok")
+	s.scanAccounts = checks.EnumerateScanAccounts
+	list := func() (int, string) {
+		w := httptest.NewRecorder()
+		s.apiAccounts(w, httptest.NewRequest(http.MethodGet, "/api/v1/accounts", nil))
+		return w.Code, w.Body.String()
+	}
+	if code, body := list(); code != http.StatusOK || !strings.Contains(body, "alice") || !strings.Contains(body, "bob") {
+		t.Errorf("accounts = %d %s", code, body)
+	}
+	file := filepath.Join(root, "nginx.conf")
+	t.Cleanup(checks.SetAccountHomeRootsForTest([]string{file}))
+	if code, body := list(); code != http.StatusOK || !strings.Contains(body, "alice") {
+		t.Errorf("without homes = %d %s", code, body)
+	}
+	t.Cleanup(checks.SetSiteOwnerForTest(func(uint32) (string, bool, error) { return "", false, nil }))
+	if code, body := list(); code != http.StatusInternalServerError {
+		t.Errorf("without any account = %d %s", code, body)
 	}
 }

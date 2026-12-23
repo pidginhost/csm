@@ -113,6 +113,10 @@ type ScanJobManager struct {
 	// enumerateAccounts lists accounts for scope="all" jobs. Tests replace it.
 	enumerateAccounts accountEnumerator
 
+	// runUnownedSites scans the sites without an owner, once per
+	// scope="all" job. Tests replace it.
+	runUnownedSites func(ctx context.Context, cfg *config.Config, st *state.Store, opts checks.AccountScanOptions) []alert.Finding
+
 	// quarantineFile performs the pure file quarantine for a single finding.
 	// Tests replace it to operate on a temp dir without touching real /home or
 	// /opt/csm.
@@ -153,6 +157,7 @@ func NewScanJobManager(st *state.Store, cfg *config.Config) (*ScanJobManager, er
 		health:            newScanJobHealth(),
 		runAccountScan:    defaultScanRunner,
 		enumerateAccounts: checks.EnumerateScanAccounts,
+		runUnownedSites:   checks.RunUnownedSiteScan,
 		quarantineFile:    checks.SiteTarget.QuarantineFindingFile,
 		siteActions:       checks.NewSiteActions,
 		workCh:            make(chan scanJobRequest, scanJobQueueDepth),
@@ -567,20 +572,22 @@ func (m *ScanJobManager) persistFindings(req scanJobRequest, stored int, finding
 }
 
 // runAllAccounts executes the scan body for a scope="all" job: enumerates
-// accounts, scans each with panic isolation, persists findings incrementally,
-// and returns (findingCount, terminalState). Terminal state is "error" if
-// enumeration fails, "canceled" if the context is done after the loop,
-// "done" otherwise.
+// accounts, scans each with panic isolation, then the sites without an
+// owner, persists findings incrementally, and returns (findingCount,
+// terminalState). Terminal state is "error" if enumeration returns no list,
+// "canceled" if the context is done after the loop, "done" otherwise.
 //
 // For cancel mid-iteration: the check at the top of the per-account loop
 // detects a canceled context before starting the next account, so partial
 // findings already persisted from completed accounts are retained.
 func (m *ScanJobManager) runAllAccounts(req scanJobRequest, rec store.ScanJobRecord, cfg *config.Config) (findingCount, findingsStored int, truncated bool, jobState string) {
 	db := req.trackedStore(m.db)
+	// The list of accounts and every scan below use the same found sites.
+	req.cancelCtx = checks.WithSiteRoots(req.cancelCtx, cfg)
 	req.work.progressed()
 	accounts, err := m.enumerateAccounts(req.cancelCtx, cfg)
 	req.work.progressed()
-	if err != nil {
+	if err != nil && accounts == nil {
 		req.work.fail()
 		// Persist error state immediately so the outer runJob terminal write
 		// picks up the correct state (it will overwrite State/Finished again,
@@ -601,8 +608,36 @@ func (m *ScanJobManager) runAllAccounts(req scanJobRequest, rec store.ScanJobRec
 		csmlog.Warn("scan job accounts_total persist failed", "job_id", req.id, "err", putErr)
 	}
 
-	findingCount = 0
-	findingsStored = 0
+	// Attribute each finding to the account when the check did not already set
+	// TenantID, then persist them as one batch. The per-job cap spans accounts
+	// via the running findingsStored counter.
+	record := func(account string, findings []alert.Finding) {
+		now := time.Now().UTC()
+		for i := range findings {
+			if findings[i].TenantID == "" {
+				findings[i].TenantID = account
+			}
+			if findings[i].Timestamp.IsZero() {
+				findings[i].Timestamp = now
+			}
+		}
+		written, trunc := m.persistFindings(req, findingsStored, findings, func(f alert.Finding) alert.Finding {
+			return m.annotateQuarantine(req, f)
+		})
+		findingsStored += written
+		truncated = truncated || trunc
+		findingCount += len(findings)
+	}
+
+	if err != nil {
+		req.work.fail()
+		record("", []alert.Finding{{
+			Severity: alert.High,
+			Check:    "account_scan_error",
+			Message:  "CSM could not read every account home, so this scan does not cover all accounts",
+			Details:  err.Error(),
+		}})
+	}
 
 	for _, account := range accounts {
 		// Cancel check: stop before starting next account.
@@ -621,25 +656,7 @@ func (m *ScanJobManager) runAllAccounts(req scanJobRequest, rec store.ScanJobRec
 		req.work.progressed()
 		findings := m.runAccountScanIsolated(req, cfg, account)
 		req.work.progressed()
-
-		// Attribute each finding to the account when the check did not already
-		// set TenantID, then persist the account's findings as one batch. The
-		// per-job cap spans accounts via the running findingsStored counter.
-		now := time.Now().UTC()
-		for i := range findings {
-			if findings[i].TenantID == "" {
-				findings[i].TenantID = account
-			}
-			if findings[i].Timestamp.IsZero() {
-				findings[i].Timestamp = now
-			}
-		}
-		written, trunc := m.persistFindings(req, findingsStored, findings, func(f alert.Finding) alert.Finding {
-			return m.annotateQuarantine(req, f)
-		})
-		findingsStored += written
-		truncated = truncated || trunc
-		findingCount += len(findings)
+		record(account, findings)
 
 		rec.AccountsDone++
 		rec.FindingCount = findingCount
@@ -648,6 +665,19 @@ func (m *ScanJobManager) runAllAccounts(req scanJobRequest, rec store.ScanJobRec
 		if putErr := db.PutScanJob(rec); putErr != nil {
 			csmlog.Warn("scan job accounts_done persist failed", "job_id", req.id, "err", putErr)
 		}
+	}
+
+	if req.cancelCtx.Err() == nil {
+		rec.CurrentAccount = ""
+		if putErr := db.PutScanJob(rec); putErr != nil {
+			csmlog.Warn("scan job progress persist failed", "job_id", req.id, "err", putErr)
+		}
+		req.work.progressed()
+		findings := isolateScan(req, "sites without an account", "", func() []alert.Finding {
+			return m.runUnownedSites(req.cancelCtx, cfg, m.st, req.opts)
+		})
+		req.work.progressed()
+		record("", findings)
 	}
 
 	// Clear the transient CurrentAccount field before terminal state is written.
@@ -660,24 +690,31 @@ func (m *ScanJobManager) runAllAccounts(req scanJobRequest, rec store.ScanJobRec
 	return findingCount, findingsStored, truncated, jobState
 }
 
-// runAccountScanIsolated calls m.runAccountScan inside a recover() so a panic
-// in any account's scanner is converted to a synthetic account_scan_error
-// finding rather than crashing the worker goroutine and aborting the job.
-func (m *ScanJobManager) runAccountScanIsolated(req scanJobRequest, cfg *config.Config, account string) (findings []alert.Finding) {
+// runAccountScanIsolated runs the scan of one account of a job.
+func (m *ScanJobManager) runAccountScanIsolated(req scanJobRequest, cfg *config.Config, account string) []alert.Finding {
+	return isolateScan(req, "account "+account, account, func() []alert.Finding {
+		return m.runAccountScan(req.cancelCtx, cfg, m.st, account, req.opts)
+	})
+}
+
+// isolateScan calls scan inside a recover() so a panic in a scanner is
+// converted to a synthetic account_scan_error finding rather than crashing the
+// worker goroutine and aborting the job.
+func isolateScan(req scanJobRequest, what, account string, scan func() []alert.Finding) (findings []alert.Finding) {
 	defer func() {
 		if r := recover(); r != nil {
 			req.work.fail()
 			findings = []alert.Finding{{
 				Severity:  alert.High,
 				Check:     "account_scan_error",
-				Message:   fmt.Sprintf("scan failed for account %s", account),
+				Message:   "scan failed for " + what,
 				Details:   fmt.Sprintf("%v", r),
 				TenantID:  account,
 				Timestamp: time.Now().UTC(),
 			}}
 		}
 	}()
-	return m.runAccountScan(req.cancelCtx, cfg, m.st, account, req.opts)
+	return scan()
 }
 
 // setTerminal writes a terminal state for a job without running any scan.

@@ -5,6 +5,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -147,5 +148,57 @@ func TestRespawnScanStaysInHomes(t *testing.T) {
 	waitForState(t, m, id, "done", 5*time.Second)
 	if !<-homesOnly {
 		t.Error("an automatic scan covers found sites")
+	}
+}
+
+// One discovery serves the list of accounts, every account and the sites
+// without an owner. alice is in the list although she has no home.
+func TestAllScopeSharesOneSiteDiscovery(t *testing.T) {
+	root, _ := siteJobHost(t)
+	if err := os.MkdirAll(filepath.Join(root, "homes/bob"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	discoveries := 0
+	t.Cleanup(checks.StubSiteDiscoveryForTest(func() checks.SiteRoots {
+		discoveries++
+		sites := checks.ResolveSiteRoots(context.Background(), nil)
+		for i := range sites.Roots {
+			if filepath.Base(sites.Roots[i].Path) == "c" {
+				sites.Roots[i].Account = ""
+			}
+		}
+		return sites
+	}))
+	cfg := &config.Config{StatePath: t.TempDir()}
+	st, db := openTestScanJobStores(t)
+	m, err := NewScanJobManager(st, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Stop()
+	id, err := m.Enqueue("all", "", checks.FullScanOptions(cfg, false), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := waitForState(t, m, id, "done", 60*time.Second)
+	if rec.AccountsTotal != 2 {
+		t.Errorf("%d accounts, want alice and bob", rec.AccountsTotal)
+	}
+	findings, _, err := db.ListScanJobFindings(id, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, f := range findings {
+		if f.FilePath != "" {
+			got[strings.TrimPrefix(f.FilePath, root)] += "[" + f.TenantID + "]"
+		}
+	}
+	want := map[string]string{"/srv/a/c99.php": "[alice]", "/srv/b/c99.php": "[alice]", "/srv/c/c99.php": "[]"}
+	if !maps.Equal(got, want) {
+		t.Errorf("findings %v, want %v", got, want)
+	}
+	if discoveries != 1 {
+		t.Errorf("%d discoveries, want 1", discoveries)
 	}
 }

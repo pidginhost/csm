@@ -61,7 +61,7 @@ Server-wide scans and scheduled deep checks follow registered accounts when they
 
 ### Scans on hosts without a panel
 
-A scan of an account covers its home and the sites it owns in the Apache and Nginx configuration and in `account_roots`. The account needs no home directory. Not every check covers a site outside the home; see [Account scans of found sites](custom-account-roots.md#account-scans-of-found-sites).
+A scan of an account covers its home and the sites it owns in the Apache and Nginx configuration and in `account_roots`. The account needs no home directory. With `--all`, the scan covers every home, every site owner and the sites without an owner. Not every check covers a site outside the home; see [Account scans of found sites](custom-account-roots.md#account-scans-of-found-sites).
 
 ### Full scans
 
@@ -95,6 +95,7 @@ Exit status 3 means the scan did not cover everything:
 - a check timed out or failed;
 - a file was skipped as oversize or unreadable;
 - the account was not found, or it has no home and CSM could not resolve every web server site;
+- with `--all`, CSM could not read every account home;
 - a site directory changed during the scan;
 - not every finding was stored.
 

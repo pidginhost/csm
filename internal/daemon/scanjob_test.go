@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -1048,5 +1049,86 @@ func TestScanJobQuarantine_EligibleButFailed(t *testing.T) {
 	}
 	if health := waitScanJobsEmpty(t, m); health.DroppedTotal != 1 {
 		t.Errorf("failed remediation missing from job health: %+v", health)
+	}
+}
+
+// The sites without an owner are scanned once, after the accounts, also when
+// there are none. Their findings name no account.
+func TestAllScopeScansUnownedSitesOnce(t *testing.T) {
+	unowned := alert.Finding{Severity: alert.Critical, Check: "webshell", FilePath: "/srv/site/x.php"}
+	for _, tc := range []struct {
+		name     string
+		accounts []string
+		err      error
+		cancel   bool
+		panics   bool
+		state    string
+		calls    string
+		checks   string
+	}{
+		{name: "accounts", accounts: []string{"alice", "bob"}, state: "done", calls: "alice bob -", checks: "webshell"},
+		{name: "no accounts", accounts: []string{}, state: "done", calls: "-", checks: "webshell"},
+		{name: "partial list", accounts: []string{"alice"}, err: errors.New("read /home: input/output error"), state: "done", calls: "alice -", checks: "account_scan_error webshell"},
+		{name: "no list", err: errors.New("read registry"), state: "error"},
+		{name: "canceled", accounts: []string{"alice", "bob"}, cancel: true, state: "canceled", calls: "alice"},
+		{name: "panic", accounts: []string{"alice"}, panics: true, state: "done", calls: "alice -", checks: "account_scan_error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, db := openTestScanJobStores(t)
+			m, err := NewScanJobManager(st, &config.Config{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer m.Stop()
+			var id string
+			var calls []string
+			enqueued := make(chan struct{})
+			m.enumerateAccounts = func(context.Context, *config.Config) ([]string, error) {
+				<-enqueued
+				return tc.accounts, tc.err
+			}
+			m.runAccountScan = func(_ context.Context, _ *config.Config, _ *state.Store, target string, _ checks.AccountScanOptions) []alert.Finding {
+				calls = append(calls, target)
+				if tc.cancel {
+					if cancelErr := m.Cancel(id); cancelErr != nil {
+						t.Error(cancelErr)
+					}
+				}
+				return nil
+			}
+			m.runUnownedSites = func(context.Context, *config.Config, *state.Store, checks.AccountScanOptions) []alert.Finding {
+				calls = append(calls, "-")
+				if tc.panics {
+					panic("unowned")
+				}
+				return []alert.Finding{unowned}
+			}
+			id, err = m.Enqueue("all", "", checks.AccountScanOptions{}, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			close(enqueued)
+			rec := waitForState(t, m, id, tc.state, 5*time.Second)
+			if got := strings.Join(calls, " "); got != tc.calls {
+				t.Errorf("scans %q, want %q", got, tc.calls)
+			}
+			if rec.State == "done" && (rec.AccountsTotal != len(tc.accounts) || rec.AccountsDone != len(tc.accounts)) {
+				t.Errorf("progress %d of %d, want %d", rec.AccountsDone, rec.AccountsTotal, len(tc.accounts))
+			}
+			findings, total, err := db.ListScanJobFindings(id, 0, 0)
+			if err != nil || total != rec.FindingCount {
+				t.Fatalf("%d stored findings, recorded %d, %v", total, rec.FindingCount, err)
+			}
+			var got []string
+			for _, f := range findings {
+				got = append(got, f.Check)
+				if f.TenantID != "" || f.Timestamp.IsZero() {
+					t.Errorf("finding %+v names an account or no time", f)
+				}
+			}
+			if strings.Join(got, " ") != tc.checks {
+				t.Errorf("findings %q, want %q", got, tc.checks)
+			}
+		})
 	}
 }

@@ -87,6 +87,7 @@ func TestAccountHomeRootsWithoutRegistryKeepPlatformRoots(t *testing.T) {
 }
 
 func TestEnumerateScanAccountsIncludesHomeVolumes(t *testing.T) {
+	withInventoryPanel(t, platform.PanelCPanel)
 	partitionedHost(t)
 	got, err := EnumerateScanAccounts(context.Background(), nil)
 	if err != nil {

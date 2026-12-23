@@ -641,6 +641,151 @@ func TestScanQuarantineContinuesPastChangedSite(t *testing.T) {
 	}
 }
 
+// A server-wide scan covers every home and every site owner, once each.
+func TestEnumerateScanAccountsOnPlainHost(t *testing.T) {
+	list := func(h *accountSiteHost) string {
+		accounts, err := EnumerateScanAccounts(context.Background(), h.cfg)
+		if accounts == nil {
+			t.Error("no list")
+		}
+		return strings.Join(accounts, " ") + map[bool]string{true: " and an error"}[err != nil]
+	}
+	h := newAccountSiteHost(t)
+	h.dir(t, "home/bob")
+	h.dir(t, "home/carol")
+	if got := list(h); got != "alice bob carol" {
+		t.Errorf("accounts %q", got)
+	}
+	// What an earlier cPanel left behind says nothing about this host.
+	h.dir(t, "users")
+	if err := os.WriteFile(h.p("users/dave"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.dir(t, "home/dave-old")
+	prev := osFS
+	osFS = registryOS{users: h.p("users")}
+	if got := list(h); got != "alice bob carol dave-old" {
+		t.Errorf("with an old registry: %q", got)
+	}
+	osFS = prev
+	h.fail[h.p("var/www/c")] = os.ErrPermission
+	if got := list(h); got != "alice bob carol dave-old" {
+		t.Errorf("with a discovery gap: %q", got)
+	}
+	delete(h.fail, h.p("var/www/c"))
+	// The site owners stay usable when the homes cannot be read.
+	file := h.p("var/www/c/index.html")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	withAccountHomeRoots(t, file)
+	if got := list(h); got != "alice bob and an error" {
+		t.Errorf("without homes: %q", got)
+	}
+	h.declare(t)
+	h.own(0, "var/www/a/b", "var/www/c")
+	withAccountHomeRoots(t, h.p("absent"))
+	if got := list(h); got != "" {
+		t.Errorf("without accounts: %q", got)
+	}
+}
+
+func TestUnownedSiteScanNeedsPlainHost(t *testing.T) {
+	h := newAccountSiteHost(t)
+	h.drop(t, "var/www/a")
+	opts := FullScanOptions(h.cfg, false)
+	wantRows(t, "plain", h.rows(RunUnownedSiteScan(context.Background(), h.cfg, nil, opts)), both("var/www/a", "", "var/www/a"))
+	withInventoryPanel(t, platform.PanelCPanel)
+	wantRows(t, "panel", h.rows(RunUnownedSiteScan(context.Background(), h.cfg, nil, opts)))
+}
+
+// The whole of a server-wide scan on a host with every kind of owner: each
+// planted file is reported, outside the homes exactly once, and nothing the
+// scan of the homes alone reports goes missing.
+func TestAllAccountsReportEveryFile(t *testing.T) {
+	h := newAccountSiteHost(t)
+	h.drop(t, "var/www/a", "var/www/a/b", "var/www/c",
+		"srv/none", "srv/shared", "srv/nobody",
+		"home/alice/public_html", "home/alice/public_html/blog", "home/alice/bobsite", "home/alice/bobsite/more", "home/alice/none", "home/alice/shared", "home/alice/plain",
+		"home/bob/public_html", "home/carol/www")
+	h.own(uidAlice, "home/alice/public_html", "home/alice/public_html/blog")
+	h.own(uidBob, "home/alice/bobsite", "home/alice/bobsite/more")
+	h.own(1010, "srv/shared", "home/alice/shared")
+	h.own(65534, "srv/nobody")
+	h.declare(t, "srv/none", "srv/shared", "srv/nobody", "home/alice/public_html", "home/alice/public_html/blog",
+		"home/alice/bobsite", "home/alice/bobsite/more", "home/alice/none", "home/alice/shared")
+	// Only checks of a home report these.
+	planted := map[string]string{}
+	for _, dir := range []string{"home/alice/public_html/sub", "home/alice/bobsite", "home/alice/bobsite/sub", "home/alice/none/sub", "home/bob/public_html/sub"} {
+		planted[h.plant(t, h.p(dir), ".htaccess")] = "htaccess_injection"
+	}
+	for _, dir := range []string{"home/alice/bobsite/wp-content/uploads", "home/alice/public_html/wp-content/uploads"} {
+		h.dir(t, dir)
+		path := h.p(dir + "/load.php")
+		if err := os.WriteFile(path, []byte(wholeFileShell), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		planted[path] = ""
+	}
+	withSiteAccounts(t, "alice:x:1001", "bob:x:1003", "one:x:1010", "two:x:1010", "nobody:x:65534")
+
+	type row struct{ check, path string }
+	all := func(homesOnly bool) map[row]int {
+		t.Helper()
+		ctx := WithSiteRoots(context.Background(), h.cfg)
+		accounts, err := EnumerateScanAccounts(ctx, h.cfg)
+		if err != nil || !slices.Equal(accounts, []string{"alice", "bob", "carol"}) {
+			t.Fatalf("accounts %q, %v", accounts, err)
+		}
+		opts := FullScanOptions(h.cfg, false)
+		opts.HomesOnly = homesOnly
+		var findings []alert.Finding
+		for _, account := range accounts {
+			findings = append(findings, RunAccountScanWithOptions(ctx, h.cfg, nil, account, opts)...)
+		}
+		if !homesOnly {
+			findings = append(findings, RunUnownedSiteScan(ctx, h.cfg, nil, opts)...)
+		}
+		rows := map[row]int{}
+		for _, f := range findings {
+			rows[row{f.Check, strings.TrimPrefix(f.FilePath, h.root)}]++
+		}
+		return rows
+	}
+	before, now := all(true), all(false)
+	for r := range before {
+		if now[r] == 0 {
+			t.Errorf("%s %s is no longer reported", r.check, r.path)
+		}
+	}
+	files := 0
+	err := filepath.WalkDir(h.root, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.Name() != "c99.php" {
+			return err
+		}
+		files++
+		for _, check := range []string{"webshell", "yara_match_scheduled"} {
+			r := row{check, strings.TrimPrefix(path, h.root)}
+			if n := now[r]; n == 0 || n > 1 && !strings.HasPrefix(r.path, "/home/alice/") {
+				t.Errorf("%s %s reported %d times", r.check, r.path, n)
+			}
+		}
+		return nil
+	})
+	if err != nil || files != 15 {
+		t.Fatalf("%d planted files, %v", files, err)
+	}
+	for path, check := range planted {
+		found := false
+		for r := range before {
+			found = found || r.path == strings.TrimPrefix(path, h.root) && (check == "" || r.check == check)
+		}
+		if !found {
+			t.Errorf("control: the homes alone do not report %s", path)
+		}
+	}
+}
+
 // A site in a plugin directory of another site stops the walk around it. Its
 // own walk then reads what that one would have read.
 func TestAccountScanSiteBelowPlugins(t *testing.T) {
@@ -782,6 +927,9 @@ func TestAccountScanConditionalSite(t *testing.T) {
 	h := conditionalSiteHost(t, "srv/shop")
 	h.drop(t, "srv/shop")
 	h.put(t, "srv/shop"+pluginFile, wholeFileShell+"?>\n<p>site</p>\n")
+	if accounts, err := EnumerateScanAccounts(context.Background(), h.cfg); err != nil || !slices.Contains(accounts, "bob") {
+		t.Errorf("accounts %q, %v", accounts, err)
+	}
 	findings := RunAccountScan(h.cfg, nil, "bob")
 	names := map[string]bool{}
 	actions := NewSiteActions(context.Background(), h.cfg)

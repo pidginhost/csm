@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/platform"
 )
 
 // mockDirEntryByName is a minimal os.DirEntry whose only meaningful field is
@@ -29,6 +30,7 @@ func dirEntry(name string, isDir bool) os.DirEntry {
 // contains {alice, bob, sys} but only alice and bob have /home/<user> dirs.
 // sys must be excluded. Result must be sorted.
 func TestEnumerateScanAccounts_RegistryWithHomes(t *testing.T) {
+	withInventoryPanel(t, platform.PanelCPanel)
 	withMockOS(t, &mockOS{
 		readDir: func(name string) ([]os.DirEntry, error) {
 			switch name {
@@ -67,6 +69,7 @@ func TestEnumerateScanAccounts_RegistryWithHomes(t *testing.T) {
 // TestEnumerateScanAccounts_SortedDeduplicated verifies that even if the FS
 // returns names out of order the result is sorted and de-duplicated.
 func TestEnumerateScanAccounts_SortedDeduplicated(t *testing.T) {
+	withInventoryPanel(t, platform.PanelCPanel)
 	withMockOS(t, &mockOS{
 		readDir: func(name string) ([]os.DirEntry, error) {
 			switch name {
@@ -144,6 +147,7 @@ func TestEnumerateScanAccounts_MissingRegistry(t *testing.T) {
 // names contain path separators or are dot-only are excluded regardless of
 // which code path is taken (registry or home-dir fallback).
 func TestEnumerateScanAccounts_TraversalJunkExcluded(t *testing.T) {
+	withInventoryPanel(t, platform.PanelCPanel)
 	withMockOS(t, &mockOS{
 		readDir: func(name string) ([]os.DirEntry, error) {
 			switch name {
@@ -176,6 +180,7 @@ func TestEnumerateScanAccounts_TraversalJunkExcluded(t *testing.T) {
 // TestEnumerateScanAccounts_RegistryReadError verifies that a hard FS error
 // reading /var/cpanel/users (not just ErrNotExist) is propagated as an error.
 func TestEnumerateScanAccounts_RegistryReadError(t *testing.T) {
+	withInventoryPanel(t, platform.PanelCPanel)
 	hardErr := errors.New("disk I/O error")
 	withMockOS(t, &mockOS{
 		readDir: func(name string) ([]os.DirEntry, error) {
@@ -219,6 +224,7 @@ func TestEnumerateScanAccounts_FallbackHomeReadError(t *testing.T) {
 // TestEnumerateScanAccounts_EmptyRegistry returns an empty (non-nil) slice
 // when /var/cpanel/users exists but is empty (no accounts at all).
 func TestEnumerateScanAccounts_EmptyRegistry(t *testing.T) {
+	withInventoryPanel(t, platform.PanelCPanel)
 	withMockOS(t, &mockOS{
 		readDir: func(name string) ([]os.DirEntry, error) {
 			switch name {

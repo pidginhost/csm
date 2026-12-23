@@ -72,6 +72,15 @@ func (s *accountSites) ownerAround(site string) string {
 	}
 }
 
+// RunUnownedSiteScan scans the sites of a host without a panel that have no
+// owner.
+func RunUnownedSiteScan(ctx context.Context, cfg *config.Config, store *state.Store, opts AccountScanOptions) []alert.Finding {
+	if platform.Detect().Panel != platform.PanelNone {
+		return nil
+	}
+	return RunAccountScanWithOptions(ctx, cfg, store, "", opts)
+}
+
 // accountSitesFrom is nil in every walk of a home.
 func accountSitesFrom(ctx context.Context) *accountSites {
 	s, _ := ctx.Value(accountSitesKey{}).(*accountSites)

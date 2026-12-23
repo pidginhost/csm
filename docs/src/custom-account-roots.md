@@ -45,11 +45,12 @@ On hosts without a panel, `csm scan <user>` covers the account's home and the si
 
 In a site, the scan looks for web shells, malicious PHP and phishing pages. A full scan adds the YARA rules. The other checks of an account scan read only the home: `.htaccess` files, WordPress core files, databases, plugins, file permissions and new files in uploads. No findings from them does not mean a site outside the home is clean.
 
-- A site inside another account's home or site belongs to its own owner. The scan of a site stops there. The scan of a home still reads all of it.
+- A site inside another account's home or site belongs to its own owner. The scan of a site stops there. The scan of a home still reads all of it, so `--all` can report such a file for both accounts.
 - A site without an owner is part of an account scan only when it lies in that account's home or site.
 - When a document root in a home is a link, YARA does not follow it. The scan then counts as incomplete, even if the link leads to a site that was scanned.
 - For a site that only a conditional section such as `<IfModule>` names, the scan reports findings but changes nothing. List the site in `account_roots` to act there. This does not apply below a home.
 - When several accounts share a user ID, CSM cannot tell which one owns the site, so it has no owner.
+- `csm scan --all --full` scans every account and then every site without an owner. The report lists the findings of the latter under `(unknown)`. No scan quarantines them. Check each file, then use `csm clean`, or Fix once a scheduled scan lists it on the Findings page.
 - If a site directory changes during the scan, CSM keeps the findings and says so. They can name files that are gone or replaced, and quarantine leaves the site alone. The scan counts as incomplete.
 - If CSM cannot resolve every site, the report has a `site_discovery_gap` finding. Run `csm doctor` for the reasons.
 
