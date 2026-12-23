@@ -493,6 +493,55 @@ func TestAccountSiteConditionalScanLeavesPluginAlone(t *testing.T) {
 	}
 }
 
+// What a parallel scan changed, added or removed meanwhile stays its decision.
+func TestSiteHistoryKeepsParallelDecisions(t *testing.T) {
+	site := func(path, owner string) knownSite { return knownSite{Path: path, Owner: owner} }
+	before := []knownSite{site("/a", "x"), site("/b", "x"), site("/removed", "x")}
+	latest := []knownSite{site("/a", "x"), site("/b", "y"), site("/added", "x")}
+	current := map[string]knownSite{}
+	for _, path := range []string{"/a", "/b", "/removed", "/added", "/new"} {
+		current[path] = site(path, "x")
+	}
+	unchanged, concurrent := mergeSiteHistory(before, latest, current)
+	paths := func(sites []knownSite) string {
+		var out []string
+		for _, s := range sites {
+			out = append(out, s.Path)
+		}
+		return strings.Join(out, " ")
+	}
+	if paths(unchanged) != "/a" || paths(concurrent) != "/b /added" {
+		t.Errorf("unchanged %q, concurrent %q", paths(unchanged), paths(concurrent))
+	}
+	if got := strings.Join(slices.Sorted(maps.Keys(current)), " "); got != "/a /new" {
+		t.Errorf("left to save %q, want /a and /new", got)
+	}
+}
+
+// A run that met the changes of another one has not judged every site.
+func TestSiteDroppedIncompleteAfterParallelChange(t *testing.T) {
+	for _, parallel := range []bool{false, true} {
+		h := newDroppedHost(t)
+		h.serve(t, "srv/a")
+		h.want(t, "first")
+		prev := discoverSiteRoots
+		t.Cleanup(func() { discoverSiteRoots = prev })
+		discoverSiteRoots = func(ctx context.Context, cfg *config.Config) SiteRoots {
+			discoverSiteRoots = prev
+			if parallel {
+				h.serve(t, "srv/a", "srv/new")
+				h.want(t, "parallel")
+			}
+			return prev(ctx, cfg)
+		}
+		ctx, collector := withIncompleteCheckCollector(context.Background())
+		CheckSiteDropped(WithSiteRoots(ctx, h.cfg), h.cfg, h.st)
+		if _, marked := collector.names[siteDroppedCheck]; marked != parallel {
+			t.Errorf("parallel %t: incomplete %t", parallel, marked)
+		}
+	}
+}
+
 func TestSiteDroppedReportsLossAlongsideParallelAddition(t *testing.T) {
 	h := newDroppedHost(t)
 	h.serve(t, "srv/a", "srv/b")
