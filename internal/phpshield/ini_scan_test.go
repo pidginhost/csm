@@ -81,7 +81,7 @@ func TestPrependSettingsFollowPHPSections(t *testing.T) {
 	const set = "\nauto_prepend_file=/x.php\n"
 	for heading, scoped := range map[string]bool{
 		"[PHP]": false, "[ PATH=/x]": false, "[a PATH=/x]": false, `[\PATH=/x]`: false, "[]": false,
-		`["PHP"]`: false, "['Date']": false, `[P"H"P]`: false, `[P"AT"H=/x]`: true, `["" PATH=/x]`: true, `["PA" TH=/x]`: true,
+		`["PHP"]`: false, "['Date']": false, `[P"H"P]`: false, `[P"AT"H=/x]`: true, `["" PATH=/x]`: true, `["PA" TH=/x]`: true, `[ "PATH=/x"]`: true, "[\t\"HOST=a\"]": true,
 		"[PATH=/x]": true, "[PATH /x]": true, "[PATHx]": true, "[hosting]": true, "[HOST=a]b": true,
 		`["PATH=/x"]`: true, "['HOST=a']": true, "[${U}PATH=/x]": true, "[a][HOST=b]": true,
 		"[PATH=/x]\n[y]": true, "[HOST=a]\n[PHP]\n[y]": true,

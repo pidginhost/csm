@@ -230,15 +230,15 @@ func INISection(heading []byte, current string) string {
 	name := heading[1:]
 	var prefix [4]byte
 	var quote byte
-	n, quoted := 0, false
+	n := 0
 	for _, c := range name {
 		switch {
 		case c == quote && quote != 0:
 			quote = 0
 		case quote == 0 && (c == '"' || c == '\''):
-			quote, quoted = c, true
-		// PHP drops some blanks after a quoted fragment.
-		case c == '$' || c == '\\' && quote == '"' || quoted && quote == 0 && (c == ' ' || c == '\t'):
+			quote = c
+		// PHP drops some blanks next to a quoted fragment.
+		case c == '$' || c == '\\' && quote == '"' || quote == 0 && (c == ' ' || c == '\t') && bytes.ContainsAny(name, `"'`):
 			return string(heading)
 		default:
 			prefix[n] = c

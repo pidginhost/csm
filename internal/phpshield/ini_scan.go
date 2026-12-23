@@ -16,13 +16,13 @@ type iniScanner struct {
 	old  bool // the quote and variable rules before PHP 8
 }
 
-// INIStatements splits data where PHP does. old selects the rules before
-// PHP 8.
-func INIStatements(data []byte, old bool) iter.Seq[[]byte] {
-	return func(yield func([]byte) bool) {
+// INIStatements splits data where PHP does and reports whether each statement
+// is malformed. old selects the rules before PHP 8.
+func INIStatements(data []byte, old bool) iter.Seq2[[]byte, bool] {
+	return func(yield func([]byte, bool) bool) {
 		for start := 0; start < len(data); {
-			end, _ := iniScanner{data: data, old: old}.statement(start)
-			if !yield(data[start:end]) {
+			end, malformed := iniScanner{data: data, old: old}.statement(start)
+			if !yield(data[start:end], malformed) {
 				return
 			}
 			start = end

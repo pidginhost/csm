@@ -926,12 +926,25 @@ func readPHPIniDirectiveSets(content string, old bool) []map[string]string {
 		parent  int
 		heading string
 	}
-	sets := []map[string]string{{}}
+	sets := []map[string]string{nil}
 	sections := make(map[scope]int)
 	current, section := 0, 0
+	// startOver makes what follows count on its own.
+	startOver := func() {
+		current = len(sets)
+		sets = append(sets, nil)
+		sections = nil
+		if section != 0 {
+			section = current
+		}
+	}
 	content = strings.TrimPrefix(content, "\ufeff")
-	for raw := range phpshield.INIStatements([]byte(content), old) {
+	for raw, malformed := range phpshield.INIStatements([]byte(content), old) {
 		line := strings.Trim(string(raw), " \t\r\n")
+		if malformed {
+			startOver()
+			continue
+		}
 		if line == "" || strings.HasPrefix(line, ";") {
 			continue
 		}
@@ -954,23 +967,37 @@ func readPHPIniDirectiveSets(content string, old bool) []map[string]string {
 			current = sections[key]
 			if current == 0 || conditional && strings.ContainsAny(line, `"'$\`) {
 				current = len(sets)
+				sets = append(sets, nil)
+				if sections == nil {
+					sections = make(map[scope]int)
+				}
 				sections[key] = current
-				sets = append(sets, make(map[string]string))
 			}
 			if conditional {
 				section = current
 			}
 			continue
 		}
-		parts := strings.SplitN(line, "=", 2)
-		if len(parts) != 2 {
-			continue
+		key, rest, assigned := strings.Cut(line, "=")
+		// PHP keeps what it read before a syntax error and stops. An operator
+		// may be one, so a later value must not hide an earlier one.
+		doubtful := assigned && strings.ContainsAny(rest, "(){}|&^~!$")
+		if doubtful {
+			startOver()
 		}
 		// PHP applies only the literal name.
-		key := strings.Trim(parts[0], " \t")
-		switch key {
+		switch key = strings.Trim(key, " \t"); key {
 		case "disable_functions", "allow_url_include", "open_basedir":
-			sets[current][key] = string(phpshield.INIValue([]byte(parts[1]), old))
+			if !assigned {
+				break
+			}
+			if sets[current] == nil {
+				sets[current] = make(map[string]string)
+			}
+			sets[current][key] = string(phpshield.INIValue([]byte(rest), old))
+		}
+		if doubtful {
+			startOver()
 		}
 	}
 	return sets

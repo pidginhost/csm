@@ -320,6 +320,19 @@ func TestShieldPluginAfterINISyntaxError(t *testing.T) {
 	}
 }
 
+// PHP stops at a syntax error and keeps what it read before, so a later value
+// cannot make an earlier one safe.
+func TestPHPConfigSyntaxErrorHidesNothing(t *testing.T) {
+	for _, broken := range []string{"(", "=v", "a[k]", "a=(", "a=1|", "a=)", "a=!", "a=1=2", "[PHP] =v", "a=\"b\\\"\n\""} {
+		for _, section := range []string{"", "[PATH=/x]\n", "[PATH=/x]\n[y]\n"} {
+			body := section + "allow_url_include=1\n" + broken + "\n" + section + "allow_url_include=0\n"
+			if got := PHPConfigSecurityBypasses(body); len(got) != 1 {
+				t.Errorf("%q: got %v", body, got)
+			}
+		}
+	}
+}
+
 // Only the literal name counts, and an ordinary heading does not end a
 // conditional section.
 func TestPHPConfigReadsNamesAndSectionsLikePHP(t *testing.T) {
