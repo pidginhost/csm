@@ -181,6 +181,7 @@ For this layout, `/srv/csm-accounts` is root-owned. The account directories belo
 Provision the directories before generating the drop-in:
 
 ```sh
+(
 set -e
 fragment="$(mktemp)"
 trap 'rm -f "$fragment"' EXIT
@@ -191,6 +192,7 @@ install -m 0644 "$fragment" /etc/systemd/system/csm.service.d/50-account-roots.c
 systemctl daemon-reload
 systemctl restart csm.service
 csm doctor
+)
 ```
 
 ### Further home partitions
