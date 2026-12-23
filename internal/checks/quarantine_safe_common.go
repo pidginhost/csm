@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -205,13 +206,17 @@ func refreshQuarantineRecord(qPath string, recorded, info os.FileInfo) error {
 }
 
 // quarantineFreeSpace returns the bytes that root can still write to the
-// filesystem of dir. A missing dir will be created on that of its parent.
+// filesystem of dir. A missing dir will be created on that of its parent. A
+// filesystem that reports no size has no limit.
 var quarantineFreeSpace = func(dir string) (uint64, error) {
 	var fs unix.Statfs_t
 	err := unix.Statfs(dir, &fs)
 	for errors.Is(err, os.ErrNotExist) && dir != filepath.Dir(dir) {
 		dir = filepath.Dir(dir)
 		err = unix.Statfs(dir, &fs)
+	}
+	if err == nil && fs.Blocks == 0 {
+		return math.MaxUint64, nil
 	}
 	return fs.Bfree * uint64(fs.Bsize), err // #nosec G115 -- the kernel reports a positive block size.
 }

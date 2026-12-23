@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -1239,8 +1240,12 @@ func TestManualQuarantineNeedsFreeSpace(t *testing.T) {
 	}
 }
 
-func TestQuarantineFreeSpaceOfAMissingDirectory(t *testing.T) {
+func TestQuarantineFreeSpace(t *testing.T) {
 	dir := t.TempDir()
+	// procfs reports no size.
+	if free, err := quarantineFreeSpace("/proc"); err != nil || free != math.MaxUint64 {
+		t.Errorf("filesystem without a size: %d, %v", free, err)
+	}
 	if free, err := quarantineFreeSpace(filepath.Join(dir, "not", "there")); err != nil || free == 0 {
 		t.Fatalf("free %d, %v", free, err)
 	}
