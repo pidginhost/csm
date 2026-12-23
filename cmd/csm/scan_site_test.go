@@ -3,9 +3,11 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/platform"
@@ -31,6 +33,28 @@ func TestLegacyScanUsesWebServerOverride(t *testing.T) {
 	runScanLegacy(scanFlags{account: "alice"})
 	if seen != dir {
 		t.Errorf("discovery used %q, want %q", seen, dir)
+	}
+}
+
+// The row about unresolved sites belongs in the output, not in an alert.
+func TestScanAlertLeavesOutSiteGap(t *testing.T) {
+	findings := []alert.Finding{
+		{Check: "webshell", Severity: alert.Critical},
+		{Check: "site_discovery_gap", Severity: alert.Warning, Message: "sites missing"},
+		{Check: "perf_wp_cron", Severity: alert.Warning},
+		{Check: "perf_error_logs", Severity: alert.High},
+	}
+	var got []string
+	for _, f := range scanAlertFindings(findings) {
+		got = append(got, f.Check)
+	}
+	if want := []string{"webshell", "perf_error_logs"}; !slices.Equal(got, want) {
+		t.Errorf("alerts for %q, want %q", got, want)
+	}
+	var out strings.Builder
+	printLegacyScanFindings(&out, findings, nil)
+	if !strings.Contains(out.String(), "sites missing") {
+		t.Errorf("output %q does not name the gap", out.String())
 	}
 }
 

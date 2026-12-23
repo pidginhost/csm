@@ -670,17 +670,23 @@ func runScanLegacy(f scanFlags) {
 	}
 
 	if f.sendAlert {
-		var alertFindings []alert.Finding
-		for _, finding := range findings {
-			if strings.HasPrefix(finding.Check, "perf_") && finding.Severity == alert.Warning {
-				continue
-			}
-			alertFindings = append(alertFindings, finding)
-		}
-		if err := alert.Dispatch(cfg, alertFindings); err != nil {
+		if err := alert.Dispatch(cfg, scanAlertFindings(findings)); err != nil {
 			fmt.Fprintf(os.Stderr, "Alert dispatch error: %v\n", err)
 		}
 	}
+}
+
+// scanAlertFindings leaves out performance warnings and the row about sites
+// CSM could not resolve.
+func scanAlertFindings(findings []alert.Finding) []alert.Finding {
+	var out []alert.Finding
+	for _, finding := range findings {
+		if finding.Check == "site_discovery_gap" || strings.HasPrefix(finding.Check, "perf_") && finding.Severity == alert.Warning {
+			continue
+		}
+		out = append(out, finding)
+	}
+	return out
 }
 
 func printLegacyScanFindings(w io.Writer, findings []alert.Finding, coverageErr error) {
