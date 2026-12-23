@@ -359,6 +359,14 @@ func editScannedSource(t *testing.T, hook func(edit func())) {
 	}
 }
 
+func TestSiteScanRefusesEditBeforeCopy(t *testing.T) {
+	editScannedSource(t, func(edit func()) {
+		prev := quarantineBeforeLease
+		t.Cleanup(func() { quarantineBeforeLease = prev })
+		quarantineBeforeLease = func(string) error { edit(); return nil }
+	})
+}
+
 func TestSiteScanRefusesEditDuringCopy(t *testing.T) {
 	editScannedSource(t, func(edit func()) {
 		prev := quarantineCopyByFD

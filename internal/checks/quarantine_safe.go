@@ -132,11 +132,11 @@ func quarantineFileIn(source *safepath.Dir, pin *sitePin, path, qPath string, or
 		}
 		originalInfo = now
 	}
+	if prepareErr := quarantineBeforeLease(path); prepareErr != nil {
+		return fmt.Errorf("quarantine: prepare stable content for %s: %w", path, prepareErr)
+	}
 	var leased *os.File
 	if requireVersion {
-		if prepareErr := quarantineBeforeLease(path); prepareErr != nil {
-			return fmt.Errorf("quarantine: prepare stable content for %s: %w", path, prepareErr)
-		}
 		if leaseErr := acquireQuarantineLease(fd); leaseErr != nil {
 			return refuseFileResponse(fmt.Errorf("quarantine: cannot hold stable content for %s while another descriptor is open: %w", path, leaseErr))
 		}
