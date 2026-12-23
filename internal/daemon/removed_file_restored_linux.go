@@ -25,15 +25,14 @@ var hashRemovedFile = hashEventFD
 // make of the bytes.
 func (fm *FileMonitor) checkRemovedFileRestored(event fileEvent, procInfo string) bool {
 	removed, ok := removedFileAt(event.path)
-	if !ok || int(event.pid) == os.Getpid() {
+	if !ok || removed.SHA256 == "" || int(event.pid) == os.Getpid() {
 		return false
 	}
 	var st unix.Stat_t
 	if err := unix.Fstat(event.fd, &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Size != removed.Size {
 		return false
 	}
-	// A removal too large to hash and a failed read both leave no digest.
-	if digest := hashRemovedFile(event.fd, nil, st.Size); digest == "" || digest != removed.SHA256 {
+	if digest := hashRemovedFile(event.fd, nil, st.Size); digest != removed.SHA256 {
 		return false
 	}
 	after := scannedIdentity(event.fd)

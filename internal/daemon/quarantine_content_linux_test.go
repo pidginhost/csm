@@ -141,3 +141,23 @@ func TestWrittenBackFileHasTheRemovedSize(t *testing.T) {
 		t.Fatal("reported a file of another size")
 	}
 }
+
+func TestWrittenBackFileNeedsARecordedDigest(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a.php")
+	if err := os.WriteFile(path, []byte(restoredPayload), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	removed := removalOf(path, restoredPayload, 1)
+	removed.SHA256 = ""
+	stubRemovedFileAt(t, map[string]checks.RemovedFile{path: removed})
+	prev := hashRemovedFile
+	t.Cleanup(func() { hashRemovedFile = prev })
+	hashRemovedFile = func(int, []byte, int64) string {
+		t.Fatal("hashed a file without a recorded digest")
+		return ""
+	}
+	fm := &FileMonitor{cfg: &config.Config{}, alertCh: make(chan alert.Finding, 1)}
+	if fm.checkRemovedFileRestored(fileEvent{path: path, fd: openRawFd(t, path), pid: writerPID}, "") {
+		t.Fatal("reported an unhashed removal")
+	}
+}

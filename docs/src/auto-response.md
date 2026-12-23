@@ -466,7 +466,7 @@ Zero or an omitted key uses the default. Negative values and values above 10000 
 
 How the budget is counted:
 
-- Each attempt is reserved before CSM touches the file. Successful, failed and interrupted attempts all use capacity.
+- CSM checks eligible findings before reserving an attempt. A PHP file already found clean during this check uses no capacity. Successful, failed and interrupted attempts all use capacity.
 - Switching off a website setting that disables PHP Shield has its own budget with the same limits, in `<state_path>/shield-response.json`, so it never pauses quarantine.
 - Reservations live in `<state_path>/file-response.json`. They survive config reloads and daemon restarts and expire one hour after they were made. If the clock is set backwards, future-dated reservations stay charged until their hour has passed.
 - The account comes from the file's account-home path, not from the finding text. Paths outside recognized account homes share one unknown-account budget.
@@ -518,7 +518,8 @@ With `quarantine_files` on, CSM removes backdoor loader lines from a flagged she
 ### Repeat detections
 
 - Duplicate detections of one unchanged file share a single realtime response attempt. A different file planted at the same path is eligible again.
-- Within one daemon run, alert delivery does not repeat a file response that a scan already evaluated or the realtime gate already admitted, budget refusals included.
+- Alert delivery does not repeat a completed response or a budget refusal within the same daemon run.
+- If realtime quarantine refuses changed content or a replacement file, alert delivery can assess the current file once more. A new attempt counts toward the same limits.
 - A realtime detection rejected on sampled content stays eligible for full-file validation during delivery.
 - The original findings still reach alerts and history. A new detection can be evaluated again.
 - Findings still queued at shutdown are evaluated again by the next daemon run, under the same saved limits.
@@ -1046,6 +1047,7 @@ These guarantees depend on the filesystem and storage device honoring sync reque
 Quarantine:
 
 - For a regular file, quarantine and pre-clean backup write and sync the private content copy, the metadata and the directory entries before the original is removed or changed.
+- Quarantine checks the saved restore record before removing the original file.
 - Directory quarantine syncs the tree and metadata before moving it on the same filesystem. A directory move across filesystems is refused and leaves the source in place.
 - A storage failure never counts as a successful remediation.
 - New quarantine and pre-clean records store the original modification time, owner, group, permissions and size.

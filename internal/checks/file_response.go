@@ -59,22 +59,36 @@ var errFileResponseRefused = errors.New("file response refused")
 // fileResponseRefusal classifies an error as a refusal for errors.Is while
 // keeping the refusing check's message. Manual remediation shares these
 // checks, so the breaker's accounting must not show up in operator text.
-type fileResponseRefusal struct{ err error }
+type fileResponseRefusal struct {
+	err    error
+	reason error
+}
 
 func (r fileResponseRefusal) Error() string { return r.err.Error() }
 
 func (r fileResponseRefusal) Unwrap() error { return r.err }
 
-func (fileResponseRefusal) Is(target error) bool { return target == errFileResponseRefused }
+func (r fileResponseRefusal) Is(target error) bool {
+	return target == errFileResponseRefused || target == r.reason
+}
 
 func refuseFileResponse(err error) error { return fileResponseRefusal{err: err} }
+
+// Keep the reason for a second judgement even if the name changes again
+// before the attempt is recorded.
+func refuseChangedFile(err error) error {
+	return fileResponseRefusal{err: err, reason: errChangedSinceScan}
+}
 
 func fileResponseSourceError(err error) error {
 	// A socket replacement cannot be opened as a file and returns ENXIO
 	// before the descriptor-based regular-file check can refuse it. A file
 	// that is busy returns EAGAIN, because no open here waits.
-	if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.ENXIO) {
+	if errors.Is(err, unix.EAGAIN) {
 		return refuseFileResponse(err)
+	}
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.ENXIO) {
+		return refuseChangedFile(err)
 	}
 	return err
 }
@@ -123,27 +137,34 @@ func runReservedFileResponse(cfg *config.Config, path string, info os.FileInfo, 
 }
 
 func runBucketedFileResponse(cfg *config.Config, bucket fileResponseBucket, path string, info os.FileInfo, account string, refundRefusal bool, apply func() error) *alert.Finding {
+	paused, _ := runFileResponseAttempt(cfg, bucket, path, info, account, refundRefusal, apply)
+	return paused
+}
+
+// The inline caller needs the outcome of both the admission recheck and
+// the move. A pause or a failed outcome save never requests a second try.
+func runFileResponseAttempt(cfg *config.Config, bucket fileResponseBucket, path string, info os.FileInfo, account string, refundRefusal bool, apply func() error) (*alert.Finding, error) {
 	now := fileResponseNow()
 	notice := func(reason, account, detail string) *alert.Finding {
 		return fileResponseNotice(cfg.StatePath, now, reason, account, detail)
 	}
 	if !info.Mode().IsRegular() {
-		return notice("file_type", "", "Automatic file response refused a directory or special file. Review the detection and use manual remediation for this target.")
+		return notice("file_type", "", "Automatic file response refused a directory or special file. Review the detection and use manual remediation for this target."), nil
 	}
 	if fileResponseInJail(path) {
-		return notice("jail_mount", "", "Automatic file response refused a file inside a jailed-shell mount. Such a path is a system file seen through the jail; review the finding at the file's real location.")
+		return notice("jail_mount", "", "Automatic file response refused a file inside a jailed-shell mount. Such a path is a system file seen through the jail; review the finding at the file's real location."), nil
 	}
 	if fileResponseReadOnly(path) {
 		// The notice is throttled and names no file.
 		csmlog.Warn("automatic file response refused", "path", EscapeSiteText(path), "err", "read-only directory")
-		return notice("read_only", "", "Automatic file response refused a file because the CSM service has no write access to its directory. Nothing was changed or copied. Detection continues; give the service write access there or review the finding by hand.")
+		return notice("read_only", "", "Automatic file response refused a file because the CSM service has no write access to its directory. Nothing was changed or copied. Detection continues; give the service write access there or review the finding by hand."), nil
 	}
 	hostLimit, accountLimit, failureLimit := fileResponseLimits(cfg)
 	if hostLimit < 1 || accountLimit < 1 || failureLimit < 1 || hostLimit > config.MaxFileResponseLimit || accountLimit > config.MaxFileResponseLimit || failureLimit > config.MaxFileResponseLimit {
-		return notice("state", "", "Automatic file response is paused because its safety limits are invalid. Correct the configuration; detection continues.")
+		return notice("state", "", "Automatic file response is paused because its safety limits are invalid. Correct the configuration; detection continues."), nil
 	}
 	if cfg.StatePath == "" || !filepath.IsAbs(cfg.StatePath) {
-		return notice("state", "", "Automatic file response is paused because its safety state directory is unavailable. Detection continues.")
+		return notice("state", "", "Automatic file response is paused because its safety state directory is unavailable. Detection continues."), nil
 	}
 	// The operator-owned state directory is provisioned at daemon startup.
 	// Never create a new directory here and silently reset a missing state root.
@@ -188,7 +209,7 @@ func runBucketedFileResponse(cfg *config.Config, bucket fileResponseBucket, path
 		return nil
 	}()
 	if !admitted {
-		return reserved
+		return reserved, nil
 	}
 	defer activeFileResponses.Delete(attemptID)
 	// The caller's snapshot predates budget persistence. Recheck the file after
@@ -196,7 +217,7 @@ func runBucketedFileResponse(cfg *config.Config, bucket fileResponseBucket, path
 	current, err := os.Lstat(path)
 	err = fileResponseSourceError(err)
 	if err == nil && !sameFileAndSize(info, current) {
-		err = refuseFileResponse(errors.New("file changed before automatic response"))
+		err = refuseFileResponse(errChangedSinceScan)
 	}
 	if err == nil {
 		err = apply()
@@ -208,17 +229,17 @@ func runBucketedFileResponse(cfg *config.Config, bucket fileResponseBucket, path
 	} else if refused {
 		csmlog.Warn("automatic file response refused", "path", path, "err", err)
 	}
-	failures, err := finishFileResponseAttempt(lockPath, statePath, attemptID, now, failed, refundRefusal && refused)
-	if err != nil {
+	failures, saveErr := finishFileResponseAttempt(lockPath, statePath, attemptID, now, failed, refundRefusal && refused)
+	if saveErr != nil {
 		// The durable reservation remains charged even when outcome persistence
 		// fails. Never retry the action or refund its slot based on this error.
-		csmlog.Warn("automatic file response outcome save failed", "err", err)
-		return notice("state", "", "An automatic file response completed but its safety outcome could not be saved. Its reservation remains charged; inspect storage and recovery evidence.")
+		csmlog.Warn("automatic file response outcome save failed", "err", saveErr)
+		return notice("state", "", "An automatic file response completed but its safety outcome could not be saved. Its reservation remains charged; inspect storage and recovery evidence."), nil
 	}
 	if failed && failures >= failureLimit {
-		return notice("failures", "", "Automatic file response is paused after repeated action failures in the rolling hour. Detection continues; inspect the action log and recovery copies before manual remediation.")
+		return notice("failures", "", "Automatic file response is paused after repeated action failures in the rolling hour. Detection continues; inspect the action log and recovery copies before manual remediation."), err
 	}
-	return nil
+	return nil, err
 }
 
 func acquireFileResponseLock(path string) (*os.File, error) {

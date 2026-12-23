@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -296,7 +295,7 @@ func AutoQuarantineFiles(cfg *config.Config, findings []alert.Finding) []alert.F
 			// and any backup for review; it must not escalate to removing the file.
 			var wholeFile CleanResult
 			if clean {
-				result := cleanInfectedFileAt(path, info, f.Site, nil, scanned)
+				result := cleanInfectedFileAt(path, info, f.Site, nil, scanned.identity)
 				// Malware that is the whole file is quarantined below: a
 				// clean would leave an empty stub in its place.
 				if !result.WholeFile {
@@ -325,12 +324,12 @@ func AutoQuarantineFiles(cfg *config.Config, findings []alert.Finding) []alert.F
 			meta.Site = f.Site
 			switch {
 			case restored:
-				err = quarantineRestoredTarget(path, qPath, info, meta, removed, scanned)
+				err = quarantineRestoredTarget(path, qPath, info, meta, removed, scanned.identity)
 			case wholeFile.WholeFile:
 				err = quarantineVersionedTargetFD(path, qPath, wholeFile.wholeFileInfo, meta, -1, wholeFile.wholeFileContent,
 					contentIdentity(wholeFile.wholeFileInfo, hashBytes(wholeFile.wholeFileContent)))
 			default:
-				err = quarantineScannedTarget(path, qPath, info, meta, scanned)
+				err = scanned.move(path, qPath, info, meta)
 			}
 			warning := ""
 			if err != nil {
@@ -358,43 +357,62 @@ func autoCleanError(path, outcome, detail string) alert.Finding {
 	return alert.Finding{Severity: alert.Warning, Check: "auto_response", RemediationStatus: outcome, Message: fmt.Sprintf("AUTO-CLEAN %s for %s; manual review required", outcome, path), Details: detail, Timestamp: time.Now()}
 }
 
+// A signature can identify a scanned window even without a whole-file digest.
+type judgedContent struct {
+	identity string
+	head     []byte
+}
+
+func (c judgedContent) move(path, qPath string, info os.FileInfo, meta QuarantineMeta) error {
+	if c.identity != "" || len(c.head) == 0 {
+		return quarantineScannedTarget(path, qPath, info, meta, c.identity)
+	}
+	verify := func(file *os.File) error { return requireScannedHead(file, c.head) }
+	return quarantineTargetWith(path, qPath, info, meta, func(path, qPath string, info os.FileInfo, data []byte) error {
+		return quarantineFileTOCTOUSafeMode(path, qPath, info, data, false, -1, verify, "")
+	})
+}
+
 // responseContent runs only inside an admitted attempt. Recheck the verdict
 // on the same bytes that will identify the file during the move.
-func responseContent(f alert.Finding, path string, info os.FileInfo, removed RemovedFile) (string, error) {
+func responseContent(f alert.Finding, path string, info os.FileInfo, removed RemovedFile) (judgedContent, error) {
+	if f.Check == "signature_match_realtime" {
+		return signatureContent(f, path, info, nil)
+	}
 	changed := refuseFileResponse(errors.New("the file no longer has the detected content"))
 	content, scanned, err := readJudgedContent(path, info)
 	if err != nil {
-		return "", err
+		return judgedContent{}, err
 	}
 	if f.Check == RemovedFileRestoredCheck {
 		if err := requireRemoval(removed); err != nil {
-			return "", err
+			return judgedContent{}, err
 		}
 		if scanned != "" && scanned != contentIdentity(info, removed.SHA256) {
-			return "", changed
+			return judgedContent{}, changed
 		}
-		return scanned, nil
+		return judgedContent{identity: scanned}, nil
 	}
 	if f.FileResponseIdentity != "" {
 		if f.FileResponseIdentity != fileResponseIdentity(info) {
 			if content != nil {
 				result := analyzePHPContentReaderAt(path, bytes.NewReader(content), int64(len(content)))
 				if !result.readOK || result.severity != alert.Critical {
-					return "", changed
+					return judgedContent{}, changed
 				}
 			} else if _, critical := scheduledPHPFinding(path); !critical {
-				return "", changed
+				return judgedContent{}, changed
 			}
-			return scanned, nil
+			return judgedContent{identity: scanned}, nil
 		}
 		if scanned != "" && scanned != contentIdentity(info, f.ContentSHA256) {
-			return "", changed
+			return judgedContent{}, changed
 		}
 	}
-	if f.Check == "signature_match_realtime" && !realtimeMatchAt(f, path, content, info) || cleanedSinceScan(f, path, info, content) {
-		return "", changed
+	if cleanedSinceScan(f, path, info, content) {
+		return judgedContent{}, changed
 	}
-	return scanned, nil
+	return judgedContent{identity: scanned}, nil
 }
 
 // AutoFixPermissions sets world/group-writable PHP files to 0644.
@@ -585,8 +603,9 @@ func cleanedSinceScan(f alert.Finding, path string, info os.FileInfo, content []
 	}
 	defer target.Close()
 	result := analyzePHPContentReaderAt(path, target.File, target.Info.Size())
-	after, err := target.File.Stat()
-	return err == nil && SameFileVersion(target.Info, after) && result.readOK && result.severity != alert.Critical
+	// This verdict can only cancel a move. An attribute change does not
+	// turn a clean result into a reason to reserve an attempt.
+	return result.readOK && result.severity != alert.Critical
 }
 
 // isHighConfidenceRealtimeMatch validates whether a realtime signature match
@@ -617,17 +636,8 @@ func realtimeMatchAt(f alert.Finding, path string, data []byte, expected os.File
 	}
 
 	if data == nil {
-		// The account can swap the reported file before this runs on the
-		// alert dispatcher: never wait on a FIFO or load a file without end.
-		target, err := openCleanTarget(path)
-		if err != nil {
-			return false
-		}
-		defer target.Close()
-		if expected != nil && !sameFileIdentity(expected, target.Info) {
-			return false
-		}
-		data, err = io.ReadAll(io.LimitReader(target.File, contentFingerprintMaxBytes))
+		var err error
+		data, err = readResponseWindow(path, expected, contentFingerprintMaxBytes)
 		if err != nil {
 			return false
 		}
@@ -837,7 +847,7 @@ func InlineQuarantineGatedIdentified(cfg *config.Config, f *alert.Finding, path 
 	if !ok {
 		return "", false, nil
 	}
-	return inlineQuarantineGatedWithInfoFD(cfg, f, path, info, -1, nil, func() (string, error) {
+	return inlineQuarantineGatedWithInfoFD(cfg, f, path, info, -1, func() (judgedContent, error) {
 		return signatureContent(*f, path, info, data)
 	})
 }
@@ -868,35 +878,35 @@ func InlineQuarantineConfirmedPHPGatedIdentifiedFD(cfg *config.Config, f *alert.
 	if !sameFileAndSize(info, scanned) || !CanFingerprintContent(info.Size()) && !SameFileVersion(info, scanned) {
 		return "", false, nil
 	}
-	return inlineQuarantineGatedWithInfoFD(cfg, f, path, info, sourceFD, data, func() (string, error) {
+	return inlineQuarantineGatedWithInfoFD(cfg, f, path, info, sourceFD, func() (judgedContent, error) {
 		if err := requireEventHead(sourceFD, data); err != nil {
-			return "", err
+			return judgedContent{}, err
 		}
 		content, err := scannedEventIdentity(sourceFD, data, scanned)
 		if err != nil {
-			return "", err
+			return judgedContent{}, err
 		}
 		if content == "" && !SameFileVersion(info, scanned) {
-			return "", refuseFileResponse(errChangedSinceScan)
+			return judgedContent{}, refuseFileResponse(errChangedSinceScan)
 		}
-		return content, nil
+		return judgedContent{identity: content, head: data}, nil
 	})
 }
 
 // readContent runs after the admission and returns the content identity.
-func inlineQuarantineGatedWithInfoFD(cfg *config.Config, f *alert.Finding, path string, info os.FileInfo, sourceFD int, scannedHead []byte, readContent func() (string, error)) (string, bool, *alert.Finding) {
+func inlineQuarantineGatedWithInfoFD(cfg *config.Config, f *alert.Finding, path string, info os.FileInfo, sourceFD int, readContent func() (judgedContent, error)) (string, bool, *alert.Finding) {
 	var qPath string
-	f.AutoFileResponseEvaluated = true
-	paused := runAutoFileResponse(cfg, path, info, func() error {
+	_, account, _ := accountRootOf(path)
+	paused, err := runFileResponseAttempt(cfg, quarantineResponseBucket, path, info, account, false, func() error {
 		content, err := readContent()
 		if err != nil {
-			// The batch judges changed content once more, and keeps its mark.
-			f.AutoFileResponseEvaluated = !errors.Is(err, errChangedSinceScan)
 			return err
 		}
-		qPath, err = quarantineInlineTargetFD(*f, path, info, sourceFD, scannedHead, content)
+		qPath, err = quarantineInlineTargetFD(*f, path, info, sourceFD, content)
 		return err
 	})
+	// Only the inline response can leave the finding open for the batch.
+	f.AutoFileResponseEvaluated = !errors.Is(err, errChangedSinceScan)
 	return qPath, qPath != "", paused
 }
 
@@ -925,7 +935,7 @@ func InlineQuarantineIdentified(f alert.Finding, path string, data []byte, scann
 	content, err := signatureContent(f, path, info, data)
 	qPath := ""
 	if err == nil {
-		qPath, err = quarantineInlineTargetFD(f, path, info, -1, nil, content)
+		qPath, err = quarantineInlineTargetFD(f, path, info, -1, content)
 	}
 	if err != nil {
 		csmlog.Warn("inline quarantine refused", "path", path, "err", err)
@@ -949,31 +959,31 @@ func inlineQuarantineInfo(f alert.Finding, path string, data []byte, scanned os.
 	return info, realtimeMatchAt(f, path, data, info)
 }
 
-// signatureContent reads the file that inlineQuarantineInfo accepted. It must
-// still start with data, what the detector read.
-func signatureContent(f alert.Finding, path string, info os.FileInfo, data []byte) (string, error) {
-	whole, content, err := readJudgedContent(path, info)
+// A batch reads its own window. Inline matches must still start with
+// the bytes supplied by the detector.
+func signatureContent(f alert.Finding, path string, info os.FileInfo, data []byte) (judgedContent, error) {
+	if !info.Mode().IsRegular() {
+		return judgedContent{}, nil
+	}
+	whole, identity, err := readJudgedContent(path, info)
 	if err != nil {
-		return "", err
+		return judgedContent{}, err
 	}
-	switch {
-	case data == nil:
-		if !realtimeMatchAt(f, path, whole, info) {
-			return "", refuseFileResponse(fmt.Errorf("signature match no longer confirmed: %w", errChangedSinceScan))
+	if data == nil {
+		data = whole
+		if data == nil {
+			data, err = readResponseWindow(path, info, contentFingerprintMaxBytes)
+			if err != nil {
+				return judgedContent{}, err
+			}
 		}
-	case whole != nil:
-		if !bytes.HasPrefix(whole, data) {
-			return "", refuseFileResponse(errChangedSinceScan)
+		if !realtimeMatchAt(f, path, data, info) {
+			return judgedContent{}, refuseFileResponse(fmt.Errorf("signature match no longer confirmed: %w", errChangedSinceScan))
 		}
-	case info.Mode().IsRegular():
-		target, err := openFixTarget(path, info)
-		if err != nil {
-			return "", fileResponseSourceError(err)
-		}
-		defer target.Close()
-		return "", requireScannedHead(target.File, data)
+	} else if whole != nil && !bytes.HasPrefix(whole, data) {
+		return judgedContent{}, refuseFileResponse(errChangedSinceScan)
 	}
-	return content, nil
+	return judgedContent{identity: identity, head: data}, nil
 }
 
 // isPinnedCriticalPHPContent accepts only the strongest realtime PHP findings
@@ -998,16 +1008,14 @@ func isConfirmedPHPResponseCheck(check string) bool {
 	}
 }
 
-func quarantineInlineTargetFD(f alert.Finding, path string, info os.FileInfo, sourceFD int, scannedHead []byte, content string) (string, error) {
+func quarantineInlineTargetFD(f alert.Finding, path string, info os.FileInfo, sourceFD int, content judgedContent) (string, error) {
 	qPath := newQuarantinePath(quarantineDir, path)
 	reason := "Inline quarantine: high-confidence realtime signature match"
-	move := func(path, qPath string, info os.FileInfo, metadata QuarantineMeta) error {
-		return quarantineScannedTarget(path, qPath, info, metadata, content)
-	}
+	move := content.move
 	if isConfirmedPHPResponseCheck(f.Check) {
 		reason = "Inline quarantine: confirmed realtime PHP content"
 		move = func(path, qPath string, info os.FileInfo, metadata QuarantineMeta) error {
-			return quarantineVersionedTargetFD(path, qPath, info, metadata, sourceFD, scannedHead, content)
+			return quarantineVersionedTargetFD(path, qPath, info, metadata, sourceFD, content.head, content.identity)
 		}
 	}
 	meta := quarantineMetadata(path, info, reason)

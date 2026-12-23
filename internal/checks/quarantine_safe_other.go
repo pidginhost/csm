@@ -96,7 +96,7 @@ func quarantineFileTOCTOUSafeMode(path, qPath string, originalInfo os.FileInfo, 
 	if !cur.Mode().IsRegular() {
 		return fmt.Errorf("quarantine: refusing non-regular file at %s (mode=%v)", path, cur.Mode())
 	}
-	if requireVersion {
+	if verifyContent != nil {
 		if err := verifyContent(fd); err != nil {
 			return refuseFileResponse(fmt.Errorf("quarantine: file at %s changed before atomic capture: %w", path, err))
 		}

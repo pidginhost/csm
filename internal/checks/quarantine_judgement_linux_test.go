@@ -4,8 +4,10 @@ package checks
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -213,4 +215,332 @@ func TestBatchJudgesAReplacedSignatureMatch(t *testing.T) {
 		t.Fatalf("the file stays: %v", err)
 	}
 	assertResponseFile(t, f.FilePath+".old", body)
+}
+
+func TestBatchJudgesChangesDuringInlineQuarantine(t *testing.T) {
+	for _, tc := range realtimeCases(t) {
+		for _, step := range quarantineSteps[1:] {
+			t.Run(tc.name+"/"+step.name, func(t *testing.T) {
+				cfg, homes := fileResponseFixture(t, "")
+				f, event, scanned := scannedFile(t, homes, tc)
+				edited := bytes.Replace([]byte(tc.body), []byte("/* a */"), []byte("/* b */"), 1)
+				writer, openErr := os.OpenFile(f.FilePath, os.O_WRONLY, 0)
+				if openErr != nil {
+					t.Fatal(openErr)
+				}
+				defer writer.Close()
+				changed := false
+				step.at(t, func() {
+					if changed {
+						return
+					}
+					changed = true
+					if step.name == "during admission" {
+						if err := os.Rename(f.FilePath, f.FilePath+".old"); err != nil {
+							t.Fatal(err)
+						}
+						writeQuarantineSource(t, f.FilePath, string(edited))
+					} else if _, err := writer.WriteAt(edited, 0); err != nil {
+						t.Fatal(err)
+					}
+				})
+				if tc.inline(cfg, &f, []byte(tc.body), event, scanned) || !changed || f.AutoFileResponseEvaluated {
+					t.Fatalf("changed=%t evaluated=%t", changed, f.AutoFileResponseEvaluated)
+				}
+				assertResponseFile(t, f.FilePath, edited)
+				batch := tc.batch(cfg, f)
+				got := AutoQuarantineFiles(cfg, batch)
+				state, err := readFileResponseState(filepath.Join(cfg.StatePath, fileResponseStateName), time.Now())
+				if err != nil || len(state.Attempts) != 2 || state.Attempts[0].Failed || state.Attempts[1].Failed {
+					t.Fatalf("attempts: %+v, %v", state, err)
+				}
+				if len(got) != 1 || got[0].RemediationStatus != "quarantined" {
+					t.Fatalf("batch response: %+v", got)
+				}
+				if _, kept := onlyQuarantineRecord(t); !bytes.Equal(kept, edited) {
+					t.Fatal("wrong content in quarantine")
+				}
+			})
+		}
+	}
+}
+
+func TestQuarantineChecksTheRestoreRecord(t *testing.T) {
+	for _, changeMode := range []bool{false, true} {
+		m := automaticMove(t, "backdoor_binary", "miner", "detected content")
+		file := handle(t, m.path)
+		quarantineSteps[4].at(t, func() {
+			files, err := filepath.Glob(filepath.Join(quarantineDir, "*.meta"))
+			if err != nil || len(files) != 1 {
+				t.Fatalf("records: %v, %v", files, err)
+			}
+			if err := os.WriteFile(files[0], []byte("{}"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if changeMode {
+				if err := os.Chmod(file, 0640); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+		m.respond()
+		if failedResponses(t, m.state) != 1 {
+			t.Errorf("missing failure for changed record, mode change=%t", changeMode)
+		}
+		assertResponseFile(t, m.path, []byte("detected content"))
+	}
+}
+
+func sparseSignatureCopy(t *testing.T, head []byte, copied *bool) {
+	t.Helper()
+	prev := quarantineCopyByFD
+	t.Cleanup(func() { quarantineCopyByFD = prev })
+	quarantineCopyByFD = func(_ *os.File, dst string, meta []byte, size int64) error {
+		if err := os.WriteFile(dst, head, 0600); err != nil {
+			return err
+		}
+		if err := os.Truncate(dst, size); err != nil {
+			return err
+		}
+		*copied = true
+		return os.WriteFile(dst+".meta", meta, 0600)
+	}
+}
+
+func TestLargeSignatureDuringMove(t *testing.T) {
+	for _, step := range quarantineSteps[1:] {
+		for _, change := range []string{"mode", "head", "mtime"} {
+			t.Run(step.name+"/"+change, func(t *testing.T) {
+				cfg, homes := fileResponseFixture(t, "")
+				head := makeHighEntropyContent(t, 2048)
+				f := responseFile(t, homes, "alice", "a.php", head)
+				f.Check, f.Details = "signature_match_realtime", "Category: dropper\n"
+				if err := os.Truncate(f.FilePath, contentFingerprintMaxBytes+1); err != nil {
+					t.Fatal(err)
+				}
+				info, err := os.Stat(f.FilePath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				path := handle(t, f.FilePath)
+				copied, changed := false, false
+				sparseSignatureCopy(t, head, &copied)
+				step.at(t, func() {
+					if changed {
+						return
+					}
+					changed = true
+					switch change {
+					case "mode":
+						err = os.Chmod(path, 0640)
+					case "head":
+						w, openErr := os.OpenFile(path, os.O_WRONLY, 0)
+						if openErr != nil {
+							t.Fatal(openErr)
+						}
+						_, err = w.WriteAt([]byte{head[0] ^ 1}, 0)
+						err = errors.Join(err, w.Close(), os.Chtimes(path, info.ModTime(), info.ModTime()))
+					case "mtime":
+						at := info.ModTime().Add(time.Second)
+						err = os.Chtimes(path, at, at)
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+				})
+				_, moved, _ := InlineQuarantineGatedIdentified(cfg, &f, f.FilePath, head, info)
+				_, err = os.Lstat(f.FilePath)
+				if !changed || moved != (change == "mode") || moved != f.AutoFileResponseEvaluated || moved != os.IsNotExist(err) || failedResponses(t, cfg.StatePath) != 0 {
+					t.Fatalf("changed=%t moved=%t evaluated=%t source=%v", changed, moved, f.AutoFileResponseEvaluated, err)
+				}
+				if moved {
+					if meta, kept := onlyQuarantineRecord(t); !copied || meta.Mode != "-rw-r-----" || !bytes.HasPrefix(kept, head) {
+						t.Fatalf("copied=%t mode=%s", copied, meta.Mode)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestLargeSignatureCopyHasTheScannedHead(t *testing.T) {
+	for _, mode := range []string{"inline", "batch"} {
+		t.Run(mode, func(t *testing.T) {
+			cfg, homes := fileResponseFixture(t, "")
+			block := make([]byte, 256)
+			for i := range block {
+				block[i] = byte(i)
+			}
+			head := bytes.Repeat(block, 8)
+			if mode == "batch" {
+				head = bytes.Repeat(block, 10<<12)
+			}
+			f := responseFile(t, homes, "alice", "a.php", head)
+			f.Check, f.Details = "signature_match_realtime", "Category: dropper\n"
+			if err := os.Truncate(f.FilePath, contentFingerprintMaxBytes+1); err != nil {
+				t.Fatal(err)
+			}
+			info, err := os.Stat(f.FilePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			copied := false
+			sparseSignatureCopy(t, nil, &copied)
+			var moved bool
+			if mode == "batch" {
+				moved = len(AutoQuarantineFiles(cfg, []alert.Finding{f})) != 0
+			} else {
+				_, moved, _ = InlineQuarantineGatedIdentified(cfg, &f, f.FilePath, head, info)
+			}
+			if !copied || moved || f.AutoFileResponseEvaluated || failedResponses(t, cfg.StatePath) != 0 {
+				t.Fatalf("copied=%t moved=%t evaluated=%t", copied, moved, f.AutoFileResponseEvaluated)
+			}
+			if _, err := os.Stat(f.FilePath); err != nil {
+				t.Fatal(err)
+			}
+			if left, err := os.ReadDir(quarantineDir); err != nil || len(left) != 0 {
+				t.Fatalf("quarantine entries: %v, %v", left, err)
+			}
+		})
+	}
+}
+
+func TestWrittenBackFileNeedsADigestBeforeOpen(t *testing.T) {
+	path, info := seedRemovedFileTarget(t, "removed")
+	rememberRemovedFile(path, "", info.Size(), "quarantine")
+	f := restoredFinding(path)
+	event, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer event.Close()
+	if err := acquireQuarantineLease(event); err != nil {
+		t.Fatal(err)
+	}
+	defer releaseQuarantineLease(event)
+	if _, matched := restoredFileResponseInfo(path, f.DedupKey, info); matched != nil {
+		t.Fatal("matched an unhashed removal")
+	}
+	if err := requireQuarantineLease(event); err != nil {
+		t.Fatal("opened the file without a digest")
+	}
+}
+
+func TestInlineQuarantineLeavesChangedNamesForTheBatch(t *testing.T) {
+	for _, when := range []string{"before open", "original name restored", "after copy", "other size"} {
+		t.Run(when, func(t *testing.T) {
+			cfg, homes := fileResponseFixture(t, "")
+			tc := realtimeCases(t)[0]
+			f, event, scanned := scannedFile(t, homes, tc)
+			changed := false
+			replace := func() {
+				if changed {
+					return
+				}
+				changed = true
+				if when == "other size" {
+					writeQuarantineSource(t, f.FilePath, tc.body+"more")
+					return
+				}
+				if err := os.Chmod(f.FilePath, 0640); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Rename(f.FilePath, f.FilePath+".old"); err != nil {
+					t.Fatal(err)
+				}
+				writeQuarantineSource(t, f.FilePath, tc.body)
+			}
+			if when == "before open" || when == "original name restored" {
+				prev := quarantineTargetFn
+				t.Cleanup(func() { quarantineTargetFn = prev })
+				quarantineTargetFn = func(src, dst string, info os.FileInfo, meta []byte, id string) error {
+					quarantineTargetFn = prev
+					replace()
+					err := prev(src, dst, info, meta, id)
+					if when == "original name restored" {
+						if renameErr := os.Rename(src+".old", src); renameErr != nil {
+							t.Fatal(renameErr)
+						}
+					}
+					return err
+				}
+			} else {
+				quarantineSteps[3].at(t, replace)
+			}
+			if tc.inline(cfg, &f, []byte(tc.body), event, scanned) || !changed || f.AutoFileResponseEvaluated {
+				t.Errorf("changed=%t evaluated=%t", changed, f.AutoFileResponseEvaluated)
+			}
+			if when == "after copy" {
+				meta, kept := onlyQuarantineRecord(t)
+				if meta.Mode != "-rw-r-----" || string(kept) != tc.body {
+					t.Errorf("retained mode=%s", meta.Mode)
+				}
+			}
+			if got := AutoQuarantineFiles(cfg, []alert.Finding{f}); len(got) != 1 || got[0].RemediationStatus != "quarantined" {
+				t.Fatalf("batch response: %+v", got)
+			}
+		})
+	}
+}
+
+func TestRemovedContentNeedsTheRecordedSize(t *testing.T) {
+	const body = "removed content"
+	path, info := seedRemovedFileTarget(t, body+"more")
+	rememberRemovedFile(path, hashBytes([]byte(body)), int64(len(body)), "quarantine")
+	removed, ok := RemovedFileAt(path)
+	if !ok || removed.Size == info.Size() {
+		t.Fatal("expected a removal of a different size")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if err := requireRemovedContent(file, removed); !errors.Is(err, errFileResponseRefused) {
+		t.Fatalf("size mismatch: %v", err)
+	}
+}
+
+func TestCleanPHPKeepsTheBudgetDuringAttributeChanges(t *testing.T) {
+	cfg, homes := fileResponseFixture(t, "")
+	body := []byte(harmlessPHP + strings.Repeat(" ", 65536))
+	f := responseFile(t, homes, "alice", "page.php", body)
+	f.Check, f.DetectLogic = "obfuscated_php", ContentDetectionVersion()
+	started, done := make(chan struct{}), make(chan error, 1)
+	stop := make(chan struct{})
+	go func() {
+		for i := int64(0); ; i++ {
+			at := time.Unix(1600000000+i, 0)
+			if err := os.Chtimes(f.FilePath, at, at); err != nil {
+				done <- err
+				return
+			}
+			if i == 0 {
+				close(started)
+			}
+			select {
+			case <-stop:
+				done <- nil
+				return
+			default:
+			}
+		}
+	}()
+	select {
+	case err := <-done:
+		t.Fatal(err)
+	case <-started:
+	}
+	for range 3 {
+		AutoQuarantineFiles(cfg, []alert.Finding{f})
+	}
+	close(stop)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	assertResponseFile(t, f.FilePath, body)
+	state, err := readFileResponseState(filepath.Join(cfg.StatePath, fileResponseStateName), time.Now())
+	if err != nil || len(state.Attempts) != 0 {
+		t.Fatalf("attempts: %+v, %v", state, err)
+	}
 }

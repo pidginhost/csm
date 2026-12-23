@@ -83,9 +83,11 @@ func quarantineFileTOCTOUSafeMode(path, qPath string, originalInfo os.FileInfo, 
 // quarantineSiteFile takes the file from the site directory the caller
 // pinned and checked. With scannedHead it asks for the version that was read.
 func quarantineSiteFile(pin *sitePin, path, qPath string, originalInfo os.FileInfo, metadata, scannedHead []byte, scanned string) error {
-	return quarantineFileIn(pin.parent, pin, path, qPath, originalInfo, metadata, scannedHead != nil, -1, func(fd *os.File) error {
-		return requireScannedHead(fd, scannedHead)
-	}, scanned)
+	var verify func(*os.File) error
+	if scannedHead != nil {
+		verify = func(fd *os.File) error { return requireScannedHead(fd, scannedHead) }
+	}
+	return quarantineFileIn(pin.parent, pin, path, qPath, originalInfo, metadata, scannedHead != nil, -1, verify, scanned)
 }
 
 // scanned is the content identity of the judged bytes. With it, content alone
@@ -105,7 +107,7 @@ func quarantineFileIn(source *safepath.Dir, pin *sitePin, path, qPath string, or
 		return fmt.Errorf("quarantine: fstat %s: %w", path, err)
 	}
 	if !sameFileIdentity(cur, originalInfo) {
-		return refuseFileResponse(fmt.Errorf("quarantine: file at %s changed between detection and quarantine (TOCTOU)", path))
+		return refuseChangedFile(fmt.Errorf("quarantine: file at %s changed between detection and quarantine (TOCTOU)", path))
 	}
 	// Defence against inode reuse: on busy tmpfs / ext4 mounts the kernel
 	// can hand out the freed inode to whatever the attacker wrote next.
@@ -113,7 +115,7 @@ func quarantineFileIn(source *safepath.Dir, pin *sitePin, path, qPath string, or
 	// content shape (size + mtime) to match what the detector recorded, or
 	// compare the content below.
 	if scanned == "" && (!sameContentShape(cur, originalInfo) || requireVersion && !SameFileVersion(cur, originalInfo)) {
-		return refuseFileResponse(fmt.Errorf("quarantine: file at %s changed between detection and quarantine (TOCTOU, inode reused)", path))
+		return refuseChangedFile(fmt.Errorf("quarantine: file at %s changed between detection and quarantine (TOCTOU, inode reused)", path))
 	}
 	// Refuse to quarantine a non-regular file (block, char, socket,
 	// FIFO). The detector only flags regular files, so a non-regular
@@ -137,6 +139,8 @@ func quarantineFileIn(source *safepath.Dir, pin *sitePin, path, qPath string, or
 		} else if scanned == "" {
 			return refuseFileResponse(fmt.Errorf("quarantine: cannot hold stable content for %s while another descriptor is open: %w", path, leaseErr))
 		}
+	}
+	if verifyContent != nil {
 		if contentErr := verifyContent(fd); contentErr != nil {
 			return fmt.Errorf("quarantine: file at %s changed before atomic capture: %w", path, contentErr)
 		}
@@ -150,9 +154,12 @@ func quarantineFileIn(source *safepath.Dir, pin *sitePin, path, qPath string, or
 	if err != nil {
 		return fmt.Errorf("quarantine: fstat stable source %s: %w", path, err)
 	}
-	versionChanged := !SameFileVersion(stable, originalInfo)
-	if stable.Size() != originalInfo.Size() || scanned == "" && (!sameContentShape(stable, originalInfo) || versionChanged && (requireVersion || fileLinkCount(stable) <= 1)) {
-		return refuseFileResponse(fmt.Errorf("quarantine: file at %s changed before atomic capture", path))
+	evidence := quarantineEvidence{fd: fd, leased: leased, recorded: originalInfo, scanned: scanned, metadata: metadata}
+	if !requireVersion {
+		evidence.verifyWindow = verifyContent
+	}
+	if !evidence.matchesSource(stable, originalInfo, requireVersion) {
+		return refuseChangedFile(fmt.Errorf("quarantine: file at %s changed before atomic capture", path))
 	}
 	cur = stable
 
@@ -165,14 +172,16 @@ func quarantineFileIn(source *safepath.Dir, pin *sitePin, path, qPath string, or
 
 	// Every later exit can retain this copy for recovery, including a
 	// refusal before the source name can be captured.
-	saved, err := verifyQuarantineCopy(qPath, scanned, originalInfo.Size())
+	evidence.saved, err = verifyQuarantineCopy(qPath, scanned, originalInfo.Size(), evidence.verifyWindow)
 	if errors.Is(err, errFileResponseRefused) {
 		return discardUntrustworthyQuarantineCopy(qPath, err)
 	}
 	if err != nil {
 		return fmt.Errorf("quarantine: verify recovery copy at %s: %w", qPath, err)
 	}
-	evidence := quarantineEvidence{fd: fd, leased: leased, recorded: originalInfo, scanned: scanned, saved: saved}
+	if _, err = evidence.refreshRecord(qPath); err != nil {
+		return fmt.Errorf("quarantine: check recovery copy at %s: %w", qPath, err)
+	}
 	err = removeQuarantinedSourcePinned(source, pin, path, qPath, cur, requireVersion, evidence)
 	if err != nil {
 		return err
@@ -211,21 +220,49 @@ func removeQuarantinedSourcePlatform(path, qPath string, original os.FileInfo, r
 	}
 	var leased *os.File
 	if requireVersion {
-		if err := acquireQuarantineLease(fd); err != nil {
+		if err = acquireQuarantineLease(fd); err != nil {
 			return refuseFileResponse(fmt.Errorf("quarantine: cannot hold stable content for %s while another descriptor is open: %w", path, err))
 		}
 		defer releaseQuarantineLease(fd)
 		leased = fd
 	}
-	evidence := quarantineEvidence{fd: fd, leased: leased, recorded: original}
+	// This caller has already stored the copy and its record.
+	saved, err := verifyQuarantineCopy(qPath, "", original.Size(), nil)
+	if err != nil {
+		return err
+	}
+	record, err := realOS{}.openRegularFile(qPath+".meta", unix.O_NOFOLLOW)
+	if err != nil {
+		return err
+	}
+	defer record.Close()
+	metadata, err := readOwnedFile(record)
+	if err != nil {
+		return err
+	}
+	evidence := quarantineEvidence{fd: fd, leased: leased, recorded: original, saved: saved, metadata: metadata}
 	return removeQuarantinedSourcePinned(source, nil, path, qPath, original, requireVersion, evidence)
 }
 
 type quarantineEvidence struct {
-	fd, leased *os.File
-	recorded   os.FileInfo // Source attributes in the restore record.
-	scanned    string
-	saved      os.FileInfo // Version of the verified private copy.
+	fd, leased   *os.File
+	recorded     os.FileInfo // Source attributes in the restore record.
+	scanned      string
+	verifyWindow func(*os.File) error // Large signature matches have no full digest.
+	metadata     []byte               // Exact record written alongside the copy.
+	saved        os.FileInfo          // Version of the verified private copy.
+}
+
+func (e quarantineEvidence) matchesSource(current, original os.FileInfo, requireVersion bool) bool {
+	if e.scanned != "" {
+		return current.Size() == original.Size()
+	}
+	if !sameContentShape(current, original) {
+		return false
+	}
+	// A signature also checks the scanned bytes. Generic moves can accept
+	// a new hard link because the surviving name keeps the inode recoverable.
+	return e.verifyWindow != nil || !requireVersion && fileLinkCount(current) > 1 || SameFileVersion(current, original)
 }
 
 // removeQuarantinedSourcePinned atomically captures the live directory entry
@@ -240,15 +277,15 @@ func removeQuarantinedSourcePinned(source *safepath.Dir, pin *sitePin, path, qPa
 	}
 	currentParent, err := safepath.OpenDirNoFollow(filepath.Dir(path))
 	if err != nil {
-		return refuseFileResponse(fmt.Errorf("quarantine: source parent changed before atomic capture %s; recovery copy retained at %s: %w", path, qPath, err))
+		return refuseChangedFile(fmt.Errorf("quarantine: source parent changed before atomic capture %s; recovery copy retained at %s: %w", path, qPath, err))
 	}
 	sameParent, compareErr := source.SameFile(currentParent)
 	_ = currentParent.Close()
 	if compareErr != nil {
-		return refuseFileResponse(fmt.Errorf("quarantine: source parent changed before atomic capture %s; recovery copy retained at %s: %v", path, qPath, compareErr))
+		return refuseChangedFile(fmt.Errorf("quarantine: source parent changed before atomic capture %s; recovery copy retained at %s: %v", path, qPath, compareErr))
 	}
 	if !sameParent {
-		return refuseFileResponse(fmt.Errorf("quarantine: source parent changed before atomic capture %s; recovery copy retained at %s", path, qPath))
+		return refuseChangedFile(fmt.Errorf("quarantine: source parent changed before atomic capture %s; recovery copy retained at %s", path, qPath))
 	}
 	beforeCapture, err := source.Lstat(sourceName)
 	if err != nil {
@@ -258,14 +295,10 @@ func removeQuarantinedSourcePinned(source *safepath.Dir, pin *sitePin, path, qPa
 		return fmt.Errorf("quarantine: stat source before atomic capture %s; recovery copy retained at %s: %w", path, qPath, fileResponseSourceError(err))
 	}
 	if beforeCapture.Mode()&os.ModeSymlink != 0 || !sameFileIdentity(beforeCapture, original) {
-		return refuseFileResponse(fmt.Errorf("quarantine: source at %s was replaced before atomic capture; the detected content is kept at %s and the replacement was left in place", path, qPath))
+		return refuseChangedFile(fmt.Errorf("quarantine: source at %s was replaced before atomic capture; the detected content is kept at %s and the replacement was left in place", path, qPath))
 	}
-	// A generic quarantine can accept a new hard link because the surviving
-	// name keeps the inode recoverable. With scanned, the content is compared
-	// after the capture.
-	versionChanged := !SameFileVersion(beforeCapture, original)
-	if beforeCapture.Size() != original.Size() || scanned == "" && (!sameContentShape(beforeCapture, original) || versionChanged && (requireVersion || fileLinkCount(beforeCapture) <= 1)) {
-		return discardUntrustworthyQuarantineCopy(qPath, fmt.Errorf("quarantine: source changed before atomic capture %s", path))
+	if !evidence.matchesSource(beforeCapture, original, requireVersion) {
+		return discardUntrustworthyQuarantineCopy(qPath, errChangedSinceScan)
 	}
 	if leaseErr := requireQuarantineLease(evidence.leased); leaseErr != nil && scanned == "" {
 		return discardUntrustworthyQuarantineCopy(qPath, fmt.Errorf("quarantine: stable content lease broke before atomic capture %s: %w", path, leaseErr))
@@ -305,22 +338,22 @@ func removeQuarantinedSourcePinned(source *safepath.Dir, pin *sitePin, path, qPa
 				keepStage = true
 				kept := fmt.Errorf("%w; displaced entry retained in private source directory %s after rollback failed: %v", cause, stageName, errors.Join(err, preserveErr))
 				if errors.Is(err, os.ErrExist) && errors.Is(preserveErr, errFileResponseRefused) {
-					return refuseFileResponse(kept)
+					return refuseChangedFile(kept)
 				}
 				return kept
 			}
 			if syncErr := source.Sync(); syncErr != nil {
 				return fmt.Errorf("%w; displaced entry retained at %s but source directory sync failed: %v", cause, recovery, syncErr)
 			}
-			return refuseFileResponse(fmt.Errorf("%w; displaced entry retained at %s because the source name was recreated", cause, recovery))
+			return refuseChangedFile(fmt.Errorf("%w; displaced entry retained at %s because the source name was recreated", cause, recovery))
 		}
 		if syncErr := errors.Join(stage.Sync(), source.Sync()); syncErr != nil {
 			return fmt.Errorf("%w; restored source sync failed: %v", cause, syncErr)
 		}
 		if identityOK {
-			return discardUntrustworthyQuarantineCopy(qPath, cause)
+			return discardUntrustworthyQuarantineCopy(qPath, refuseChangedFile(cause))
 		}
-		return refuseFileResponse(fmt.Errorf("%w; the detected content is kept at %s and the replacement was restored", cause, qPath))
+		return refuseChangedFile(fmt.Errorf("%w; the detected content is kept at %s and the replacement was restored", cause, qPath))
 	}
 
 	unlinkErr := quarantineBeforeCapturedUnlink(path)
@@ -342,12 +375,11 @@ func removeQuarantinedSourcePinned(source *safepath.Dir, pin *sitePin, path, qPa
 		refused := errors.Is(err, errFileResponseRefused)
 		if rollbackErr := restoreCapturedSource(stage, capturedName, source, sourceName); rollbackErr != nil {
 			keepStage = true
-			kept := fmt.Errorf("%v; captured source retained in private directory %s and recovery copy retained at %s: %v", cause, stageName, qPath, rollbackErr)
-			// Another file at the name is the account's change, not a fault.
+			kept := fmt.Errorf("%w; captured source retained in private directory %s and recovery copy retained at %s", cause, stageName, qPath)
 			if refused && errors.Is(rollbackErr, os.ErrExist) {
-				return refuseFileResponse(kept)
+				return fmt.Errorf("%w: %v", kept, rollbackErr)
 			}
-			return kept
+			return fmt.Errorf("%v: %w", kept, rollbackErr)
 		}
 		if syncErr := errors.Join(stage.Sync(), source.Sync()); syncErr != nil {
 			return fmt.Errorf("%v; restored source sync failed and recovery copy retained at %s: %v", cause, qPath, syncErr)
@@ -378,13 +410,11 @@ func removeQuarantinedSourcePinned(source *safepath.Dir, pin *sitePin, path, qPa
 
 // acceptMissingSource ends a move whose source name is gone after the copy.
 func (e quarantineEvidence) acceptMissingSource(source *safepath.Dir, qPath string) error {
-	if e.saved != nil {
-		if _, err := e.refreshRecord(qPath); err != nil {
-			return fmt.Errorf("quarantine: source vanished; check recovery copy at %s: %w", qPath, err)
-		}
-		if err := e.checkRecovery(qPath); err != nil {
-			return fmt.Errorf("quarantine: source vanished; check recovery copy at %s: %w", qPath, err)
-		}
+	if _, err := e.refreshRecord(qPath); err != nil {
+		return fmt.Errorf("quarantine: source vanished; check recovery copy at %s: %w", qPath, err)
+	}
+	if err := e.checkRecovery(qPath); err != nil {
+		return fmt.Errorf("quarantine: source vanished; check recovery copy at %s: %w", qPath, err)
 	}
 	if err := source.Sync(); err != nil {
 		return fmt.Errorf("quarantine: source vanished but removal is not durable; recovery copy retained at %s: %w", qPath, err)
@@ -392,7 +422,7 @@ func (e quarantineEvidence) acceptMissingSource(source *safepath.Dir, qPath stri
 	return nil
 }
 
-func verifyQuarantineCopy(qPath, scanned string, size int64) (os.FileInfo, error) {
+func verifyQuarantineCopy(qPath, scanned string, size int64, verifyContent func(*os.File) error) (os.FileInfo, error) {
 	info, err := os.Lstat(qPath)
 	if err != nil {
 		return nil, err
@@ -401,9 +431,9 @@ func verifyQuarantineCopy(qPath, scanned string, size int64) (os.FileInfo, error
 		return nil, errors.New("quarantine copy is not a regular file")
 	}
 	if info.Size() != size {
-		return nil, refuseFileResponse(errors.New("source size changed during copy"))
+		return nil, refuseFileResponse(errChangedSinceScan)
 	}
-	if scanned == "" {
+	if scanned == "" && verifyContent == nil {
 		return info, nil
 	}
 	saved, err := os.OpenFile(qPath, os.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW, 0) // #nosec G304 -- CSM's own copy in its private quarantine directory.
@@ -411,7 +441,10 @@ func verifyQuarantineCopy(qPath, scanned string, size int64) (os.FileInfo, error
 		return nil, err
 	}
 	defer func() { _ = saved.Close() }()
-	return info, requireScannedContent(saved, scanned)
+	if scanned != "" {
+		return info, requireScannedContent(saved, scanned)
+	}
+	return info, verifyContent(saved)
 }
 
 func (e *quarantineEvidence) refreshRecord(qPath string) (os.FileInfo, error) {
@@ -419,7 +452,7 @@ func (e *quarantineEvidence) refreshRecord(qPath string) (os.FileInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := refreshQuarantineRecord(qPath, e.recorded, info); err != nil {
+	if e.metadata, err = refreshQuarantineRecord(qPath, e.recorded, info, e.metadata); err != nil {
 		return nil, fmt.Errorf("update quarantine record: %w", err)
 	}
 	e.recorded = info
@@ -427,9 +460,6 @@ func (e *quarantineEvidence) refreshRecord(qPath string) (os.FileInfo, error) {
 }
 
 func (e quarantineEvidence) checkRecovery(qPath string) error {
-	if e.saved == nil {
-		return nil
-	}
 	current, err := os.Lstat(qPath)
 	if err != nil {
 		return err
@@ -437,14 +467,7 @@ func (e quarantineEvidence) checkRecovery(qPath string) error {
 	if !SameFileVersion(e.saved, current) {
 		return errors.New("quarantine copy changed")
 	}
-	meta, err := os.Lstat(qPath + ".meta")
-	if err != nil {
-		return err
-	}
-	if !meta.Mode().IsRegular() {
-		return errors.New("quarantine record is not a regular file")
-	}
-	return nil
+	return checkQuarantineRecord(qPath, e.metadata)
 }
 
 // proveCapturedSource checks the captured file against the verified copy.
@@ -455,17 +478,25 @@ func (e quarantineEvidence) proveCapturedSource(stage *safepath.Dir, name string
 		if err != nil {
 			return err
 		}
-		if e.scanned == "" {
+		switch {
+		case e.verifyWindow != nil:
+			if !sameContentShape(before, captured) {
+				return refuseFileResponse(errChangedSinceScan)
+			}
+			if err = e.verifyWindow(e.fd); err != nil {
+				return err
+			}
+		case e.scanned == "":
 			if err = validateCapturedQuarantineSource(stage, name, captured, e.leased); err != nil {
 				return refuseFileResponse(err)
 			}
-			break
-		}
-		if e.leased != nil && requireQuarantineLease(e.leased) == nil {
-			break
-		}
-		if err = requireScannedContent(e.fd, e.scanned); err != nil {
-			return err
+			return e.checkRecovery(qPath)
+		case e.leased != nil && requireQuarantineLease(e.leased) == nil:
+			return e.checkRecovery(qPath)
+		default:
+			if err = requireScannedContent(e.fd, e.scanned); err != nil {
+				return err
+			}
 		}
 		quarantineAfterCapturedRead()
 		after, err := e.fd.Stat()

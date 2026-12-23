@@ -115,6 +115,18 @@ func sameFileAndSize(a, b os.FileInfo) bool {
 	return sameFileIdentity(a, b) && a.Size() == b.Size()
 }
 
+func readResponseWindow(path string, expected os.FileInfo, limit int64) ([]byte, error) {
+	target, err := openCleanTarget(path)
+	if err != nil {
+		return nil, fileResponseSourceError(err)
+	}
+	defer target.Close()
+	if expected != nil && !sameFileAndSize(expected, target.Info) {
+		return nil, refuseFileResponse(errChangedSinceScan)
+	}
+	return io.ReadAll(io.LimitReader(target.File, limit))
+}
+
 // readJudgedContent reads a file once, so the bytes that are judged are the
 // ones the identity names. Both are empty for a file that is too large. An
 // automatic response calls it only after its admission.
@@ -122,12 +134,7 @@ func readJudgedContent(path string, info os.FileInfo) ([]byte, string, error) {
 	if !info.Mode().IsRegular() || !CanFingerprintContent(info.Size()) {
 		return nil, "", nil
 	}
-	target, err := openFixTarget(path, info)
-	if err != nil {
-		return nil, "", fileResponseSourceError(err)
-	}
-	defer target.Close()
-	data, err := io.ReadAll(io.LimitReader(target.File, info.Size()+1))
+	data, err := readResponseWindow(path, info, info.Size()+1)
 	if err != nil {
 		return nil, "", err
 	}
@@ -183,26 +190,42 @@ func dupFile(fd int, name string) (*os.File, error) {
 	return os.NewFile(uintptr(dup), name), nil
 }
 
-// refreshQuarantineRecord gives a restore the mode, owner and time the file
-// has now, if they are not those of recorded.
-func refreshQuarantineRecord(qPath string, recorded, info os.FileInfo) error {
-	was, now := quarantineMetadata("", recorded, ""), quarantineMetadata("", info, "")
-	if was.Mode == now.Mode && was.Owner == now.Owner && was.Group == now.Group && was.OriginalModTime.Equal(now.OriginalModTime) {
-		return nil
-	}
-	data, err := os.ReadFile(qPath + ".meta") // #nosec G304 -- CSM's own record in its private quarantine directory.
+func checkQuarantineRecord(qPath string, expected []byte) error {
+	file, err := realOS{}.openRegularFile(qPath+".meta", unix.O_NOFOLLOW)
 	if err != nil {
 		return err
 	}
-	var meta QuarantineMeta
-	if err = json.Unmarshal(data, &meta); err != nil {
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, int64(len(expected))+1))
+	if err != nil {
 		return err
+	}
+	if !bytes.Equal(data, expected) {
+		return errors.New("quarantine record changed")
+	}
+	return nil
+}
+
+// Refresh only the record written by this move. Keep its exact bytes for
+// the last check before removal.
+func refreshQuarantineRecord(qPath string, recorded, info os.FileInfo, data []byte) ([]byte, error) {
+	was, now := quarantineMetadata("", recorded, ""), quarantineMetadata("", info, "")
+	if was.Mode == now.Mode && was.Owner == now.Owner && was.Group == now.Group && was.OriginalModTime.Equal(now.OriginalModTime) {
+		return data, nil
+	}
+	if err := checkQuarantineRecord(qPath, data); err != nil {
+		return nil, err
+	}
+	var meta QuarantineMeta
+	if err := json.Unmarshal(data, &meta); err != nil {
+		return nil, err
 	}
 	meta.Mode, meta.Owner, meta.Group, meta.OriginalModTime = now.Mode, now.Owner, now.Group, now.OriginalModTime
-	if data, err = json.MarshalIndent(meta, "", "  "); err != nil {
-		return err
+	data, err := json.MarshalIndent(meta, "", "  ")
+	if err != nil {
+		return nil, err
 	}
-	return atomicio.AtomicWrite(qPath+".meta", 0600, data)
+	return data, atomicio.AtomicWrite(qPath+".meta", 0600, data)
 }
 
 // quarantineFreeSpace returns the bytes that root can still write to the

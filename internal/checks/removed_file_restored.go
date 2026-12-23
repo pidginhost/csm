@@ -12,7 +12,7 @@ import (
 // Only a current removal and a stable read authorize repeating the response.
 func restoredFileResponseInfo(path, key string, expected os.FileInfo) (RemovedFile, os.FileInfo) {
 	removed, ok := RemovedFileAt(path)
-	if !ok || key != removed.RestoreKey() {
+	if !ok || removed.SHA256 == "" || key != removed.RestoreKey() {
 		return RemovedFile{}, nil
 	}
 	target, err := openCleanTarget(path)
@@ -37,7 +37,11 @@ func requireRemovedContent(file *os.File, removed RemovedFile) error {
 	if _, err := io.Copy(h, io.NewSectionReader(file, 0, removed.Size)); err != nil {
 		return err
 	}
-	if hex.EncodeToString(h.Sum(nil)) != removed.SHA256 {
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	if info.Size() != removed.Size || hex.EncodeToString(h.Sum(nil)) != removed.SHA256 {
 		return refuseFileResponse(errors.New("content differs from the removed bytes"))
 	}
 	return nil
