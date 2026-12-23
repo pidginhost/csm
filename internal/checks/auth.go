@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -30,6 +31,9 @@ func CheckShadowChanges(ctx context.Context, cfg *config.Config, store *state.St
 
 	// Load current shadow entries (user:hash pairs, no sensitive data stored)
 	currentEntries := parseShadowUsers()
+	if currentEntries == nil {
+		return nil
+	}
 	currentHash := hashBytes([]byte(fmt.Sprintf("%v", currentEntries)))
 
 	prevMtimeRaw, mtimeExists := store.GetRaw(mtimeKey)
@@ -38,7 +42,7 @@ func CheckShadowChanges(ctx context.Context, cfg *config.Config, store *state.St
 	if mtimeExists {
 		var lastMtime time.Time
 		if err := json.Unmarshal([]byte(prevMtimeRaw), &lastMtime); err == nil {
-			if mtime.After(lastMtime) {
+			if mtime.After(lastMtime) || hashExists && prevHash != currentHash {
 				// Shadow file was modified - find what changed
 				var details string
 				if hashExists && prevHash != currentHash {
@@ -237,23 +241,28 @@ func CheckSSHKeys(ctx context.Context, cfg *config.Config, store *state.Store) [
 			})
 		}
 		store.SetRaw(key, hash)
+	} else if store.Baselining() && os.IsNotExist(err) {
+		store.SetRaw("_ssh_root_keys_hash", "absent")
 	}
 
 	// Check for new authorized_keys in /home. Rank by mtime desc so
 	// recently-touched accounts are processed first when the check timeout
 	// cuts iteration short.
-	homes, _ := accountHomeGlob("*/.ssh/authorized_keys")
-	for _, keyFile := range rankPathsByMtimeDesc(ctx, homes, accountScanMaxFiles(ctx, cfg)) {
+	homes, complete := inventoryHomeGlob(ctx, store.Baselining(), ".ssh", "authorized_keys")
+	_, listed := store.GetRaw("_ssh_user_keys_complete")
+	ranked := rankPathsByMtimeDesc(ctx, homes, accountScanMaxFiles(ctx, cfg))
+	for _, keyFile := range ranked {
 		if ctx.Err() != nil {
 			break
 		}
-		hash, err := hashFileContent(keyFile)
-		if err != nil {
+		key := fmt.Sprintf("_ssh_user_keys:%s", keyFile)
+		hash, readErr := hashFileContent(keyFile)
+		if readErr != nil {
+			store.KeepReference(key)
 			continue
 		}
-		key := fmt.Sprintf("_ssh_user_keys:%s", keyFile)
 		prev, exists := store.GetRaw(key)
-		if exists && prev != hash {
+		if (exists || listed) && prev != hash {
 			findings = append(findings, alert.Finding{
 				Severity: alert.High,
 				Check:    "ssh_keys",
@@ -261,6 +270,9 @@ func CheckSSHKeys(ctx context.Context, cfg *config.Config, store *state.Store) [
 			})
 		}
 		store.SetRaw(key, hash)
+	}
+	if store.Baselining() && complete && ctx.Err() == nil && len(ranked) == len(homes) {
+		store.SetRaw("_ssh_user_keys_complete", "1")
 	}
 
 	return findings

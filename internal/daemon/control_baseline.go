@@ -18,9 +18,8 @@ var baselineScan = checks.RunAllDryRun
 // the new known-good reference. Mirrors the old `csm baseline` flow but
 // runs inside the daemon so no external lock coordination is needed.
 //
-// Concurrency: a sync.Mutex on the daemon serialises baselines against
-// each other. The baseline sweep still uses checks.ForceAll to bypass
-// throttles; dry-run state is scoped to RunAllDryRun.
+// The daemon serialises baseline requests. Periodic scans keep using
+// the live store until the baseline commits.
 func (c *ControlListener) handleBaseline(argsRaw json.RawMessage) (any, error) {
 	var args control.BaselineArgs
 	if len(argsRaw) > 0 {
@@ -44,18 +43,12 @@ func (c *ControlListener) handleBaseline(argsRaw json.RawMessage) (any, error) {
 		}, nil
 	}
 
-	// Force-all bypasses throttles for the baseline sweep. Dry-run threads
-	// through RunAllDryRun so a concurrent periodic scanner running in live
-	// mode is never silenced by this caller.
-	prevForceAll := checks.ForceAll
-	checks.ForceAll = true
-	defer func() { checks.ForceAll = prevForceAll }()
-
 	cfg := c.d.currentCfg()
-	c.d.store.BeginBaseline()
-	defer c.d.store.AbandonBaseline()
-	findings, _ := baselineScan(cfg, c.d.store)
-	c.d.store.SetBaseline(findings)
+	scan := c.d.store.BeginBaseline()
+	findings, _ := baselineScan(cfg, scan)
+	if err := scan.CommitBaseline(findings); err != nil {
+		return nil, fmt.Errorf("saving baseline: %w", err)
+	}
 
 	binaryHash, err := integrity.HashFile(c.d.binaryPath)
 	if err != nil {

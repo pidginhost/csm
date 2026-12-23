@@ -2686,13 +2686,13 @@ Many checks compare the host with a value they stored in the state file through 
 
 | Action | Effect |
 |--------|--------|
-| `baselineRecord` | The value is hidden during the baseline scan, so the check records the host as on its first run. A value that the scan did not record again comes back |
+| `baselineRecord` | The check records a fresh reference in a private view. An unexamined value keeps its earlier reference |
 | `baselineKeep` | The value stays. It is a log position, a counter or a similar record, not a reference |
 | `baselineClear` | The value is dropped |
 
-- `listedBy` names the key that a check writes after it listed a whole set, such as all kernel modules. Members the scan did not record are then forgotten, so their return is reported.
-- The baseline takes effect in one step, in `SetBaseline`. Until then the state file keeps the earlier values. A daemon that stops during the scan has lost nothing.
-- References in the database, such as those for mail forwarders and mail filters, are not changed by a baseline. The baseline scan updates them like any other scan.
+- `listedBy` names the key that a check writes after it listed a whole set, such as all kernel modules. The scan forgets missing members and keeps unreadable ones. CMS administrators share an inventory identifier per installation.
+- `BeginBaseline` gives the scan a private view. Only workers that finish in time contribute references and findings. `CommitBaseline` preserves concurrent daemon updates.
+- The scan stages mail and external script references in `store.BaselineBatch`. A failed state file write cancels the database transaction. A completed mail inventory leaves the next audit due.
 
 A new raw key needs a rule. `TestBaselineRulesAreComplete` reads the source and fails without one.
 

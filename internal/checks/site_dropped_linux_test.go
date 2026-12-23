@@ -623,11 +623,17 @@ func TestSiteDroppedBaselineScan(t *testing.T) {
 	h := newDroppedHost(t)
 	h.serve(t, "srv/a", "srv/b", "srv/c")
 	h.want(t, "record")
-	h.nginx(t, "", "srv/b", "srv/c")
-	h.st.BeginBaseline()
-	h.st.SetBaseline(h.want(t, "baseline"))
+	h.serve(t, "srv/b", "srv/c", "srv/new")
+	scan := h.st.BeginBaseline()
+	findings, _ := runParallel(h.cfg, scan, []namedCheck{{siteDroppedCheck, CheckSiteDropped}}, "test", true)
+	if len(findings) != 0 {
+		t.Fatalf("baseline reported a prior loss: %+v", findings)
+	}
+	if err := scan.CommitBaseline(findings); err != nil {
+		t.Fatal(err)
+	}
 	h.nginx(t, "", "srv/c")
-	h.want(t, "gone after the baseline", "site:@/srv/b")
+	h.want(t, "gone after the baseline", "site:@/srv/b", "site:@/srv/new")
 }
 
 func TestSiteDroppedGroupsPerOwner(t *testing.T) {

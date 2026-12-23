@@ -682,6 +682,7 @@ func prestashopPromotions(store *state.Store, account string, w wpDBCreds, rows 
 	}
 	setKey := "_pssuperadmin:v1:" + dbContentDedupKey(account, w, w.tablePrefix, "cms-admin=prestashop", "superadmins")
 	stored, recorded := store.GetRaw(setKey)
+	generation, _ := cmsAdminGeneration(store, "_cmsadmin_baseline:v2:"+dbContentDedupKey(account, w, w.tablePrefix, "cms-admin=prestashop"))
 	known := map[string]bool{}
 	for _, id := range strings.Split(stored, ",") {
 		known[id] = id != ""
@@ -704,7 +705,7 @@ func prestashopPromotions(store *state.Store, account string, w wpDBCreds, rows 
 		if !recorded || known[id] {
 			continue
 		}
-		if _, existing := store.GetRaw(cmsAdminSeenKey(account, w, "prestashop", id)); !existing {
+		if value, existing := store.GetRaw(cmsAdminSeenKey(account, w, "prestashop", id)); !existing || value != generation {
 			continue
 		}
 		message, details := describe(fields)

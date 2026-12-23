@@ -1,8 +1,13 @@
 package state
 
 import (
+	"errors"
 	"maps"
 	"strings"
+	"time"
+
+	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/store"
 )
 
 // baselineAction is what a baseline does with a stored internal value.
@@ -32,17 +37,15 @@ type baselineRule struct {
 	reason   string
 }
 
-// baselineRules covers every internal key of the state file. Reference values
-// that checks keep in the database are not here, because a baseline does not
-// touch the database: mail forwarders, mail filters, audited mail passwords and
-// external scripts are recorded there under names that already identify the
-// entry, so accepting one does not hide another.
+// baselineRules covers the raw state file keys. Database writes for the
+// same scan are staged in store.BaselineBatch.
 var baselineRules = []baselineRule{
 	{key: "_shadow_mtime", action: baselineRecord, reason: "reference for password changes"},
 	{key: "_shadow_hash", action: baselineRecord, reason: "reference for password changes"},
-	{key: "_shadow_user:", action: baselineRecord, reason: "reference that names the changed accounts"},
+	{key: "_shadow_user:", action: baselineRecord, listedBy: "_shadow_hash", reason: "reference that names the changed accounts"},
 	{key: "_ssh_root_keys_hash", action: baselineRecord, reason: "reference for root SSH keys"},
-	{key: "_ssh_user_keys:", action: baselineRecord, reason: "reference for account SSH keys; a file that returns is compared with its last content"},
+	{key: "_ssh_user_keys_complete", action: baselineRecord, reason: "marks a complete inventory of account SSH keys"},
+	{key: "_ssh_user_keys:", action: baselineRecord, listedBy: "_ssh_user_keys_complete", reason: "reference for account SSH keys"},
 	{key: "_whm_api_tokens_state", action: baselineRecord, reason: "reference for root API tokens"},
 	{key: "_whm_api_tokens_hash", action: baselineRecord, listedBy: "_whm_api_tokens_state", reason: "older token reference, outdated once the token list is recorded"},
 	{key: "_mysql_super_users", action: baselineRecord, reason: "reference for MySQL superusers"},
@@ -53,7 +56,7 @@ var baselineRules = []baselineRule{
 	{key: "_crond:_baseline_complete", action: baselineRecord, reason: "marks that every cron.d file is recorded"},
 	{key: "_crond:", action: baselineRecord, listedBy: "_crond:_baseline_complete", reason: "reference for cron.d files"},
 	{key: "_crond_schedule:", action: baselineRecord, listedBy: "_crond:_baseline_complete", reason: "schedule that belongs to a recorded cron.d file"},
-	{key: "_sensitive_file_hash:__baseline_complete", action: baselineRecord, reason: "marks that the sensitive files are recorded; one the scan could not read is reported as new later"},
+	{key: "_sensitive_file_hash:__baseline_complete", action: baselineRecord, reason: "marks a completed inventory of sensitive files"},
 	{key: "_sensitive_file_hash:", action: baselineRecord, listedBy: "_sensitive_file_hash:__baseline_complete", reason: "reference for sensitive files"},
 	{key: "_sensitive_file_schedule:", action: baselineRecord, listedBy: "_sensitive_file_hash:__baseline_complete", reason: "schedule that belongs to a recorded sensitive file"},
 	{key: "_kmod_baseline_set", action: baselineRecord, reason: "marks that every kernel module is recorded"},
@@ -63,7 +66,7 @@ var baselineRules = []baselineRule{
 	{key: "_ssl_autossl_count", action: baselineRecord, reason: "reference for certificate logs"},
 	{key: "_phpini:", action: baselineRecord, reason: "reference for account PHP settings"},
 	{key: "_cmsadmin_baseline:v2:", action: baselineRecord, reason: "marks that every administrator of a site is recorded"},
-	{key: "_cmsadmin:v2:", action: baselineRecord, reason: "administrators seen; the key does not name its site, so one the scan did not see stays known"},
+	{key: "_cmsadmin:v2:", action: baselineRecord, reason: "site inventory that last included this administrator"},
 	{key: "_pssuperadmin:v1:", action: baselineRecord, reason: "reference for PrestaShop promotions"},
 	{key: "_site_dropped_known", action: baselineRecord, reason: "sites found; the baseline accepts that earlier ones are gone"},
 
@@ -97,70 +100,209 @@ func baselineRuleFor(key string) (rule baselineRule, ok bool) {
 	return rule, ok
 }
 
-func baselineRecords(key string, _ *Entry) bool {
-	rule, _ := baselineRuleFor(key)
-	return rule.action == baselineRecord
+// A baseline has a private write set. The live store continues to compare
+// against the previous references, including while a worker outlives its
+// deadline. Only the snapshot is shared between workers.
+type baselineScan struct {
+	live     *Store
+	prior    map[string]Entry
+	preserve map[string]bool
+	worker   bool
+	cursors  map[string]bool
+	db       *store.BaselineBatch
 }
 
-// BeginBaseline hides the reference values of the checks, so the scan that
-// follows records the current host as known. SetBaseline ends it.
-// AbandonBaseline undoes it. Until then the state file keeps the earlier
-// values, so a daemon that stops halfway has lost nothing.
-func (s *Store) BeginBaseline() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.entries = s.durableEntriesLocked()
-	s.baselinePrior = make(map[string]*Entry)
+// BeginBaseline returns the store to pass to the scan. Dropping this view
+// abandons the baseline without affecting the daemon.
+func (s *Store) BeginBaseline() *Store {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	prior := make(map[string]Entry, len(s.entries))
 	for key, entry := range s.entries {
-		if baselineRecords(key, entry) {
-			s.baselinePrior[key] = entry
-			delete(s.entries, key)
-		}
+		prior[key] = *entry
+	}
+	return baselineView(s, prior)
+}
+
+func baselineView(live *Store, prior map[string]Entry) *Store {
+	return &Store{
+		path: live.path, entries: make(map[string]*Entry),
+		baseline: &baselineScan{live: live, prior: prior, cursors: make(map[string]bool), db: store.NewBaselineBatch(store.Global())},
 	}
 }
 
-// AbandonBaseline restores the reference values from before a baseline that
-// SetBaseline did not finish. It does nothing outside of one.
-func (s *Store) AbandonBaseline() {
+// Baselining distinguishes the forced dry run from an ordinary dry run.
+func (s *Store) Baselining() bool { return s != nil && s.baseline != nil }
+
+// BaselineBatch stages database references in the same scope as raw keys.
+func (s *Store) BaselineBatch() *store.BaselineBatch {
+	if !s.Baselining() {
+		return nil
+	}
+	return s.baseline.db
+}
+
+// BaselineCheck isolates the writes of one worker until it returns in budget.
+func (s *Store) BaselineCheck() *Store {
+	if !s.Baselining() {
+		return s
+	}
+	check := baselineView(s.baseline.live, s.baseline.prior)
+	check.baseline.worker = true
+	return check
+}
+
+// AcceptCheck merges a completed worker. No worker writes directly to the
+// scan, so an incomplete check can neither overwrite nor undo another.
+func (s *Store) AcceptCheck(check *Store) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.entries = s.durableEntriesLocked()
-	s.baselinePrior = nil
-}
-
-// durableEntriesLocked returns the entries as they are without an unfinished
-// baseline.
-func (s *Store) durableEntriesLocked() map[string]*Entry {
-	if s.baselinePrior == nil {
-		return s.entries
-	}
-	entries := maps.Clone(s.entries)
-	maps.DeleteFunc(entries, baselineRecords)
-	maps.Copy(entries, s.baselinePrior)
-	return entries
-}
-
-// baselineInternalLocked returns the internal entries a finished baseline
-// leaves.
-func (s *Store) baselineInternalLocked() map[string]*Entry {
-	entries := make(map[string]*Entry)
-	for key, entry := range s.entries {
-		if !strings.HasPrefix(key, "_") {
+	for key := range check.baseline.cursors {
+		old, exists := check.baseline.prior[key]
+		current := check.entries[key]
+		if current == nil && !exists || current != nil && exists && *current == old {
+			delete(check.entries, key)
 			continue
 		}
-		if rule, _ := baselineRuleFor(key); rule.action != baselineClear {
-			entries[key] = entry
+		s.baseline.cursors[key] = true
+		delete(s.entries, key)
+	}
+	maps.Copy(s.entries, check.entries)
+	s.baseline.db.Merge(check.baseline.db)
+}
+
+// PreserveChecks keeps alert history for checks that did not finish.
+func (s *Store) PreserveChecks(names map[string]bool) {
+	s.baseline.preserve = names
+}
+
+// KeepReference distinguishes an unreadable member of a listed set from
+// one that is known to have gone away.
+func (s *Store) KeepReference(key string) {
+	if s.Baselining() {
+		if entry, ok := s.baseline.prior[key]; ok {
+			s.mu.Lock()
+			s.entries[key] = &entry
+			s.mu.Unlock()
 		}
 	}
-	for key, entry := range s.baselinePrior {
-		if _, recorded := s.entries[key]; recorded {
+}
+
+// A worker reads cursors from the snapshot on first access. Keep the
+// copy private until completion, including an explicit cursor deletion.
+func (s *Store) rawStore(key string) *Store {
+	run := s.baseline
+	if run == nil {
+		return s
+	}
+	if rule, _ := baselineRuleFor(key); rule.action != baselineKeep {
+		return s
+	}
+	if !run.worker {
+		return run.live
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !run.cursors[key] {
+		run.cursors[key] = true
+		if entry, ok := run.prior[key]; ok {
+			s.entries[key] = &entry
+		}
+	}
+	return s
+}
+
+// CommitBaseline publishes only references that the scan actually recorded.
+// A live update or deletion since the snapshot wins over a stale scan.
+func (s *Store) CommitBaseline(findings []alert.Finding) error {
+	live := s
+	run := s.baseline
+	if run != nil {
+		live = run.live
+	}
+	live.mu.Lock()
+	defer live.mu.Unlock()
+	previous := live.entries
+	next := make(map[string]*Entry, len(previous))
+	changed := func(key string) bool {
+		if run == nil {
+			return false
+		}
+		old, ok := run.prior[key]
+		current, exists := previous[key]
+		return ok != exists || exists && old != *current
+	}
+	for key, entry := range previous {
+		if changed(key) {
+			next[key] = entry
+			continue
+		}
+		if !strings.HasPrefix(key, "_") {
+			check, _, _ := strings.Cut(strings.TrimPrefix(key, "dedup:"), ":")
+			if run != nil && run.preserve[check] {
+				next[key] = entry
+			}
 			continue
 		}
 		rule, _ := baselineRuleFor(key)
-		if _, listed := s.entries[rule.listedBy]; listed {
+		if rule.action == baselineClear || run != nil && run.cursors[key] {
 			continue
 		}
-		entries[key] = entry
+		if run != nil && rule.listedBy != "" && s.entries[rule.listedBy] != nil {
+			continue
+		}
+		next[key] = entry
 	}
-	return entries
+	if run != nil {
+		for key, entry := range s.entries {
+			if rule, _ := baselineRuleFor(key); (rule.action == baselineRecord || run.cursors[key]) && !changed(key) {
+				copy := *entry
+				next[key] = &copy
+			}
+		}
+	}
+
+	now := time.Now()
+	for _, f := range findings {
+		key := findingKey(f)
+		if f.ScanCarryForward {
+			if next[key] == nil && previous[key] != nil {
+				next[key] = previous[key]
+			}
+			continue
+		}
+		if changed(key) || run != nil && run.preserve[f.Check] {
+			continue
+		}
+		content := f.ContentSHA256
+		if content == "" {
+			entry := next[key]
+			if entry == nil {
+				entry = previous[key]
+			}
+			if entry != nil {
+				content = entry.ContentSHA256
+			}
+		}
+		next[key] = &Entry{Hash: findingHash(f), FirstSeen: now, LastSeen: now, IsBaseline: true, ContentSHA256: content}
+	}
+	save := func() error {
+		live.entries = next
+		return live.save()
+	}
+	var err error
+	if run == nil {
+		err = save()
+	} else {
+		err = run.db.Commit(save)
+	}
+	if err != nil {
+		// Directory sync or the database commit can fail after rename.
+		// Force the old view back to disk even if its digest is cached.
+		live.entries = previous
+		live.savedHash = ""
+		live.dirty = true
+		return errors.Join(err, live.save())
+	}
+	return nil
 }

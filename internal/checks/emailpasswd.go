@@ -208,6 +208,10 @@ type mailboxEntry struct {
 // iteration; 0 disables the cap.
 func discoverShadowFiles(ctx context.Context, maxFiles int) []shadowFile {
 	matches, _ := accountHomeGlob("*/etc/*/shadow")
+	return rankShadowFiles(ctx, matches, maxFiles)
+}
+
+func rankShadowFiles(ctx context.Context, matches []string, maxFiles int) []shadowFile {
 	ranked := rankPathsByMtimeDesc(ctx, matches, maxFiles)
 	results := make([]shadowFile, 0, len(ranked))
 	for _, m := range ranked {
@@ -236,7 +240,7 @@ func readShadowFile(sf shadowFile) []mailboxEntry {
 	if err != nil {
 		return nil
 	}
-	var entries []mailboxEntry
+	entries := []mailboxEntry{}
 	scanner := bufio.NewScanner(r)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
@@ -257,7 +261,7 @@ func readShadowFile(sf shadowFile) []mailboxEntry {
 			hash:    hash,
 		})
 	}
-	if errors.Is(scanner.Err(), errAccountFileTooLarge) {
+	if scanner.Err() != nil {
 		return nil
 	}
 	return entries
@@ -287,7 +291,7 @@ func loadWeakPasswords() []string {
 // CheckEmailPasswords audits Dovecot email account passwords for weak/predictable
 // patterns. Uses internal throttle: skips if last refresh was less than
 // password_check_interval_min ago.
-func CheckEmailPasswords(ctx context.Context, cfg *config.Config, _ *state.Store) []alert.Finding {
+func CheckEmailPasswords(ctx context.Context, cfg *config.Config, st *state.Store) []alert.Finding {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -301,7 +305,7 @@ func CheckEmailPasswords(ctx context.Context, cfg *config.Config, _ *state.Store
 	// nothing to report from until it runs again. Returning nothing silently
 	// would read as "ran, found nothing" and let the runner retire the weak
 	// passwords the last run found, so the skipped scope is declared.
-	if !ForceAll {
+	if !st.Baselining() && !ForceAll {
 		lastRefresh := db.GetEmailPWLastRefresh()
 		interval := time.Duration(cfg.EmailProtection.PasswordCheckIntervalMin) * time.Minute
 		if time.Since(lastRefresh) < interval {
@@ -310,9 +314,21 @@ func CheckEmailPasswords(ctx context.Context, cfg *config.Config, _ *state.Store
 		}
 	}
 
-	shadowFiles := discoverShadowFiles(ctx, accountScanMaxFiles(ctx, cfg))
-	if len(shadowFiles) == 0 {
-		return nil
+	retireMissing := st.BaselineBatch().PasswordInventory()
+	maxFiles := accountScanMaxFiles(ctx, cfg)
+	var shadowFiles []shadowFile
+	if st.Baselining() {
+		paths, complete := inventoryHomeGlob(ctx, true, "etc", "*", "shadow")
+		if !complete || !scanCoversAllFiles(paths, maxFiles) {
+			markCheckIncomplete(ctx, "email_weak_password")
+			return nil
+		}
+		shadowFiles = rankShadowFiles(ctx, paths, maxFiles)
+	} else {
+		shadowFiles = discoverShadowFiles(ctx, maxFiles)
+		if len(shadowFiles) == 0 {
+			return nil
+		}
 	}
 
 	// Collect all mailbox entries
@@ -321,14 +337,20 @@ func CheckEmailPasswords(ctx context.Context, cfg *config.Config, _ *state.Store
 		if ctx.Err() != nil {
 			return nil
 		}
-		allEntries = append(allEntries, readShadowFile(sf)...)
+		entries := readShadowFile(sf)
+		if st.Baselining() && entries == nil {
+			markCheckIncomplete(ctx, "email_weak_password")
+			return nil
+		}
+		allEntries = append(allEntries, entries...)
 	}
 	if ctx.Err() != nil {
 		return nil
 	}
 
 	if len(allEntries) == 0 {
-		_ = db.SetEmailPWLastRefresh(time.Now())
+		retireMissing()
+		_ = st.BaselineBatch().Refresh(db, "email:pw_last_refresh")
 		return nil
 	}
 
@@ -362,6 +384,9 @@ mailboxes:
 				// Older versions also cached failed verifications as clean.
 				fp := "v2:" + hashFingerprint(entry.hash)
 				if db.GetMetaString(storeKey) == fp {
+					if st.Baselining() {
+						_ = st.BaselineBatch().SetMetaString(db, storeKey, fp)
+					}
 					return
 				}
 
@@ -379,7 +404,9 @@ mailboxes:
 					} else {
 						incomplete++
 					}
-				} else if finding != nil {
+				} else if finding != nil && !st.Baselining() {
+					// The cached fingerprint already accepts this password.
+					// A dismissal by mailbox would hide the next weak one.
 					findings = append(findings, *finding)
 				}
 				mu.Unlock()
@@ -390,7 +417,7 @@ mailboxes:
 					work.withdraw(err)
 					return
 				}
-				if err := db.SetMetaString(storeKey, fp); err != nil {
+				if err := st.BaselineBatch().SetMetaString(db, storeKey, fp); err != nil {
 					work.fail()
 				}
 			})
@@ -414,7 +441,10 @@ mailboxes:
 	// scan" and re-verified the whole mailbox set each cycle. A cycle skipped
 	// by the stamp now declares its skipped scope, so the findings survive it.
 	if incomplete == 0 && ctx.Err() == nil {
-		_ = db.SetEmailPWLastRefresh(time.Now())
+		if unauditable == 0 {
+			retireMissing()
+		}
+		_ = st.BaselineBatch().Refresh(db, "email:pw_last_refresh")
 	}
 	return findings
 }

@@ -68,15 +68,15 @@ func TestBaselineScanRecordsReferencesAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s.BeginBaseline()
-	rawValue(t, s, "_shadow_hash", "")
-	rawValue(t, s, "_ssh_login_follow", "position")
-	s.SetRaw("_shadow_hash", "new")
-	s.SetRaw("_kmod_baseline_set", "new")
-	s.SetRaw("_kmod:kept", "new")
+	scan := s.BeginBaseline()
+	rawValue(t, scan, "_shadow_hash", "")
+	rawValue(t, scan, "_ssh_login_follow", "position")
+	scan.SetRaw("_shadow_hash", "new")
+	scan.SetRaw("_kmod_baseline_set", "new")
+	scan.SetRaw("_kmod:kept", "new")
 	// Listing cron.d did not finish, so its marker is not written.
-	s.SetRaw("_crond:read", "new")
-	if err := s.SetRawAndSave("_ssh_login_follow", "next"); err != nil {
+	scan.SetRaw("_crond:read", "new")
+	if err := scan.SetRawAndSave("_ssh_login_follow", "next"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -87,7 +87,7 @@ func TestBaselineScanRecordsReferencesAgain(t *testing.T) {
 	rawValue(t, halfway, "_crond:read", "")
 	rawValue(t, halfway, "_ssh_login_follow", "next")
 
-	s.SetBaseline(nil)
+	scan.SetBaseline(nil)
 	for _, st := range []*Store{s, openTestState(t, dir)} {
 		rawValue(t, st, "_shadow_hash", "new")
 		rawValue(t, st, "_mysql_super_users", "old")
@@ -98,17 +98,18 @@ func TestBaselineScanRecordsReferencesAgain(t *testing.T) {
 		rawValue(t, st, "_crond:read", "new")
 		rawValue(t, st, "_ssh_login_follow", "next")
 	}
-	s.AbandonBaseline()
+
+	scan.SetRaw("_shadow_hash", "late")
 	rawValue(t, s, "_shadow_hash", "new")
 }
 
 func TestAbandonBaselineRestoresReferences(t *testing.T) {
 	s := openTestState(t, t.TempDir())
 	s.SetRaw("_shadow_hash", "old")
-	s.BeginBaseline()
-	s.SetRaw("_shadow_hash", "new")
-	s.SetRaw("_kmod:late", "new")
-	s.AbandonBaseline()
+	scan := s.BeginBaseline()
+	scan.SetRaw("_shadow_hash", "new")
+	scan.SetRaw("_kmod:late", "new")
+
 	rawValue(t, s, "_shadow_hash", "old")
 	rawValue(t, s, "_kmod:late", "")
 }
@@ -391,4 +392,88 @@ func (p *rawKeySource) resolveName(fn *ast.FuncDecl, name *ast.Ident, depth int,
 		errs = append(errs, fail)
 	}
 	return keys, errors.Join(errs...)
+}
+
+func TestBaselineSaveFailureKeepsOldState(t *testing.T) {
+	s := openTestState(t, t.TempDir())
+	s.SetRaw("_shadow_hash", "old")
+	scan := s.BeginBaseline()
+	scan.SetRaw("_shadow_hash", "new")
+	old := stateFileWriter
+	t.Cleanup(func() { stateFileWriter = old })
+	stateFileWriter = func(string, fs.FileMode, []byte) error { return fs.ErrPermission }
+	if err := scan.CommitBaseline(nil); !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("commit error = %v", err)
+	}
+	rawValue(t, s, "_shadow_hash", "old")
+}
+
+func TestBaselineDoesNotAcceptCarriedFinding(t *testing.T) {
+	s := openTestState(t, t.TempDir())
+	f := alert.Finding{Check: "unread", Message: "prior", ScanCarryForward: true}
+	scan := s.BeginBaseline()
+	scan.SetBaseline([]alert.Finding{f})
+	f.ScanCarryForward = false
+	if s.Acknowledged(f) {
+		t.Fatal("unobserved finding was accepted")
+	}
+}
+
+func TestBaselineKeepsCarriedAcknowledgement(t *testing.T) {
+	s := openTestState(t, t.TempDir())
+	f := alert.Finding{Check: "unread", Message: "prior"}
+	s.SetBaseline([]alert.Finding{f})
+	f.ScanCarryForward = true
+	s.BeginBaseline().SetBaseline([]alert.Finding{f})
+	f.ScanCarryForward = false
+	if !s.Acknowledged(f) {
+		t.Error("lost prior acknowledgement for unexamined finding")
+	}
+}
+
+func TestBaselineWorkerCursors(t *testing.T) {
+	s := openTestState(t, t.TempDir())
+	s.SetRaw("_ssh_login_follow", "old")
+	s.SetRaw("_wpcron_scan_cursor", "old")
+	s.SetRaw("_perf_error_log_sizes", "old")
+	scan := s.BeginBaseline()
+	check := scan.BaselineCheck()
+	rawValue(t, check, "_ssh_login_follow", "old")
+	check.SetRaw("_ssh_login_follow", "new")
+	check.DeleteRaw("_wpcron_scan_cursor")
+	check.SetRaw("_perf_error_log_sizes", "new")
+	rawValue(t, check, "_wpcron_scan_cursor", "")
+	rawValue(t, s, "_ssh_login_follow", "old")
+	rawValue(t, s, "_wpcron_scan_cursor", "old")
+	s.SetRaw("_ssh_login_follow", "live")
+	scan.AcceptCheck(check)
+	scan.SetBaseline(nil)
+	rawValue(t, s, "_ssh_login_follow", "live")
+	rawValue(t, s, "_wpcron_scan_cursor", "")
+	rawValue(t, s, "_perf_error_log_sizes", "new")
+}
+
+func TestBaselineSaveFailureAfterRename(t *testing.T) {
+	dir := t.TempDir()
+	s := openTestState(t, dir)
+	if err := s.SetRawAndSave("_shadow_hash", "old"); err != nil {
+		t.Fatal(err)
+	}
+	scan := s.BeginBaseline()
+	scan.SetRaw("_shadow_hash", "new")
+	write := stateFileWriter
+	t.Cleanup(func() { stateFileWriter = write })
+	stateFileWriter = func(path string, mode fs.FileMode, data []byte) error {
+		stateFileWriter = write
+		if err := write(path, mode, data); err != nil {
+			return err
+		}
+		// Directory sync can fail after the replacement is visible.
+		return fs.ErrPermission
+	}
+	if err := scan.CommitBaseline(nil); !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("commit error = %v", err)
+	}
+	rawValue(t, s, "_shadow_hash", "old")
+	rawValue(t, openTestState(t, dir), "_shadow_hash", "old")
 }

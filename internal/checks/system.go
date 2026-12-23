@@ -29,7 +29,7 @@ func CheckKernelModules(ctx context.Context, cfg *config.Config, store *state.St
 	var findings []alert.Finding
 
 	modules := loadModuleList()
-	if len(modules) == 0 {
+	if modules == nil {
 		return nil
 	}
 
@@ -149,13 +149,16 @@ func loadModuleList() []string {
 	}
 	defer func() { _ = f.Close() }()
 
-	var modules []string
+	modules := []string{}
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
 		fields := strings.Fields(scanner.Text())
 		if len(fields) >= 1 {
 			modules = append(modules, fields[0])
 		}
+	}
+	if scanner.Err() != nil {
+		return nil
 	}
 	return modules
 }

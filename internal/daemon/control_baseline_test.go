@@ -43,7 +43,7 @@ func runBaselineScan(t *testing.T, d *Daemon, scan func(*state.Store) []alert.Fi
 	previous := baselineScan
 	t.Cleanup(func() { baselineScan = previous })
 	baselineScan = func(_ *config.Config, st *state.Store) ([]alert.Finding, []string) {
-		if !checks.ForceAll {
+		if !st.Baselining() {
 			t.Error("the baseline scan waits out check intervals")
 		}
 		return scan(st), nil
@@ -159,4 +159,34 @@ func seedHistoryForBaselineTest(t *testing.T, d *Daemon, n int) {
 		}
 	}
 	d.store.AppendHistory(findings)
+}
+
+func TestHandleBaselineIsolatesLiveUpdates(t *testing.T) {
+	d := newDaemonForListener(t)
+	d.binaryPath = filepath.Join(t.TempDir(), "missing")
+	d.store.SetRaw("_kmod:existing", "baseline")
+	d.store.SetRaw("_shadow_hash", "old")
+	f := alert.Finding{Check: "live", Message: "concurrent observation"}
+	runBaselineScan(t, d, func(st *state.Store) []alert.Finding {
+		if checks.ForceAll {
+			t.Error("baseline changed live scan throttles")
+		}
+		if got, _ := d.store.GetRaw("_shadow_hash"); got != "old" {
+			t.Error("live scan lost its reference")
+		}
+		d.store.SetRaw("_kmod:concurrent", "new")
+		d.store.SetRaw("_shadow_hash", "live")
+		d.store.Update([]alert.Finding{f})
+		st.SetRaw("_kmod_baseline_set", "true")
+		st.SetRaw("_shadow_hash", "stale")
+		return nil
+	})
+	for key, want := range map[string]string{"_shadow_hash": "live", "_kmod:concurrent": "new", "_kmod:existing": ""} {
+		if got, _ := d.store.GetRaw(key); got != want {
+			t.Errorf("%s = %q, want %q", key, got, want)
+		}
+	}
+	if _, ok := d.store.EntryForKey(f.Key()); !ok {
+		t.Error("live alert state lost")
+	}
 }
