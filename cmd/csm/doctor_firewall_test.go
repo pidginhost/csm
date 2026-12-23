@@ -165,3 +165,64 @@ func TestStatusPrintsAPendingFirewallConfirmation(t *testing.T) {
 		}
 	}
 }
+
+// Rules a disabled firewall left behind still filter traffic. Doctor names
+// the command that removes them, and never reads an unknown state as clean.
+func TestDoctorReportsRulesLeftByADisabledFirewall(t *testing.T) {
+	for name, tc := range map[string]struct {
+		automation health.AutomationStatus
+		message    string
+	}{
+		"clean":   {},
+		"left":    {health.AutomationStatus{FirewallRulesLeft: true}, "still enforcing"},
+		"unknown": {health.AutomationStatus{FirewallRulesLeftError: "fixture list failure"}, "cannot tell whether old rules are still enforcing: fixture list failure"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			payload, err := json.Marshal(control.StatusResult{Snapshot: &health.Snapshot{
+				StartedAt: time.Now(), StoreHealthy: true, Watchers: map[string]bool{"file": true}, Automation: tc.automation,
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			report := buildDoctorReport(func() (*config.Config, error) { return validDoctorConfig(), nil }, func() ([]byte, error) { return payload, nil }, integrityOK)
+			var rows []DoctorCheck
+			for _, check := range report.Checks {
+				if check.Name == "firewall rules left" {
+					rows = append(rows, check)
+				}
+			}
+			if tc.message == "" {
+				if len(rows) != 0 {
+					t.Fatalf("clean host reported %+v", rows)
+				}
+				return
+			}
+			if len(rows) != 1 || rows[0].Status != "warn" || !strings.Contains(rows[0].Message, tc.message) || !strings.Contains(rows[0].Fix, "`nft delete table inet csm`") {
+				t.Fatalf("rows = %+v", rows)
+			}
+		})
+	}
+}
+
+func TestFirewallStatusNamesRulesLeft(t *testing.T) {
+	const remove = "Remove them: nft delete table inet csm\n"
+	for name, tc := range map[string]struct {
+		status control.FirewallStatusResult
+		want   []string
+	}{
+		"active":   {control.FirewallStatusResult{Enabled: true}, []string{"Status:      ACTIVE\n"}},
+		"disabled": {control.FirewallStatusResult{}, []string{"Status:      DISABLED\n"}},
+		"left":     {control.FirewallStatusResult{RulesLeft: true}, []string{"DISABLED, but rules and blocks from an earlier run are still enforcing\n", remove}},
+		"unknown":  {control.FirewallStatusResult{RulesLeftError: "fixture"}, []string{"DISABLED, but CSM cannot tell whether old rules are still enforcing: fixture\n", "nft list table inet csm\n", remove}},
+	} {
+		got := fwStatusHead(tc.status)
+		for _, want := range tc.want {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s: %q lacks %q", name, got, want)
+			}
+		}
+		if len(tc.want) == 1 && got != tc.want[0] {
+			t.Errorf("%s: %q, want only %q", name, got, tc.want[0])
+		}
+	}
+}

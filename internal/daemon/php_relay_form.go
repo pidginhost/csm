@@ -43,6 +43,7 @@ type formRelayClient struct {
 	lastSeen   time.Time
 	firedAt    time.Time
 	observedAt time.Time
+	retry      bool // last client finding could not enter the queue
 	rcpts      map[string]formRelayRcpt
 }
 
@@ -119,6 +120,7 @@ func (w *formRelayWindow) evaluate(key string, at time.Time, window time.Duratio
 	if !seenAtOrAfter(*firedAt, at.Add(-window)) {
 		if claim {
 			*firedAt = at
+			c.retry = false
 		}
 		out.FireClient = true
 	}
@@ -299,6 +301,40 @@ func (w *formRelayWindow) claimScript(id scriptKey, at time.Time, window time.Du
 	}
 	w.scriptFired[id] = at
 	return true
+}
+
+func (w *formRelayWindow) retryPending(key string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	c := w.ips[key]
+	return c != nil && c.retry
+}
+
+// releaseClient ends the client cooldown claimed at the given time.
+func (w *formRelayWindow) releaseClient(key string, at time.Time, enforce bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	c := w.ips[key]
+	if c == nil {
+		return
+	}
+	claimed := &c.observedAt
+	if enforce {
+		claimed = &c.firedAt
+	}
+	if claimed.Equal(at) {
+		*claimed = time.Time{}
+		c.retry = true
+	}
+}
+
+// releaseScript ends the script cooldown claimed at the given time.
+func (w *formRelayWindow) releaseScript(id scriptKey, at time.Time) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.scriptFired[id].Equal(at) {
+		delete(w.scriptFired, id)
+	}
 }
 
 // markStaff records that key sent mail through an authenticated admin page

@@ -830,7 +830,7 @@ The backend is active from boot, before the first compile. While no rules are lo
 
 #### Compile failures
 
-The boot compile runs before the daemon reports ready to systemd, so it is bounded to 45 seconds. A compile that cannot start, crashes, times out or outlives that bound is retried in the background with backoff. When the boot attempt and three retries have failed, a Critical `yara_backend_unavailable` finding fires.
+The boot compile runs before the daemon reports ready to systemd, so it is bounded to 45 seconds. A compile that cannot start, crashes, times out or outlives that bound is retried in the background with backoff. After three failed retries, CSM raises a Critical `yara_backend_unavailable` finding. If the queue is full, each subsequent failure retries the alert until it is queued.
 
 Rules that do not compile raise Critical `yara_worker_compile_failed` and are not retried. So does a rule set the compile unit cannot fit:
 
@@ -842,7 +842,7 @@ Each message names `signatures.yara_worker_enabled: false`, which compiles in th
 
 #### Scan worker failures
 
-Any counted scan worker failure (failed start, timeout, crash, out of memory, protocol) marks `watcher: yara_worker` failed and raises Critical `yara_worker_crashed`, at most once a minute after the last alert. An attached worker is killed. The next request starts a replacement, and a served request marks the watcher attached again.
+Any counted scan worker failure (failed start, timeout, crash, out of memory, protocol) marks `watcher: yara_worker` failed and raises Critical `yara_worker_crashed`, at most once a minute after the last queued alert. An attached worker is killed. The next request starts a replacement, and a served request marks the watcher attached again.
 
 Only failed starts count toward the worker breaker (`BreakOnSpawnOnly`). Content that kills the worker costs one restart per scan and cannot switch YARA off for other files.
 

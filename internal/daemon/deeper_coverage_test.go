@@ -517,14 +517,14 @@ func TestCheckEmailRate_SuppressedDomain(t *testing.T) {
 // rateWindow methods — detailed edge cases
 // ---------------------------------------------------------------------------
 
-func TestRateWindow_PruneResetsAlertedWhenEmpty(t *testing.T) {
+func TestRateWindow_PruneLeavesAlertResetToEviction(t *testing.T) {
 	rw := &rateWindow{}
 	rw.times = []time.Time{time.Now().Add(-2 * time.Hour)}
-	rw.alerted = "crit"
+	rw.criticalAt = rw.times[0]
 
 	rw.mu.Lock()
 	rw.prune(time.Now(), time.Hour)
-	alerted := rw.alerted
+	alerted := rw.criticalAt
 	empty := len(rw.times) == 0
 	rw.mu.Unlock()
 
@@ -533,7 +533,9 @@ func TestRateWindow_PruneResetsAlertedWhenEmpty(t *testing.T) {
 	}
 	// The prune method itself does not reset alerted; the caller
 	// (evictEmailRateWindows) handles that. But times should be empty.
-	_ = alerted
+	if alerted.IsZero() {
+		t.Error("pruning alone cleared the critical claim")
+	}
 }
 
 func TestRateWindow_CountInWindowExcludesOld(t *testing.T) {
@@ -1085,6 +1087,7 @@ func TestParseEximLogLine_DKIMFailure(t *testing.T) {
 			t.Errorf("expected DKIM failure finding, got %v", findings)
 		}
 
+		queueParsedMail(t, line, findings)
 		// Second call should be deduped
 		findings2 := parseEximLogLine(line, cfg)
 		for _, f := range findings2 {

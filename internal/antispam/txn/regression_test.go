@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/pidginhost/csm/internal/antispam"
@@ -307,30 +308,33 @@ func TestTransactionRollsBackWritesThatFinishAfterCancellation(t *testing.T) {
 	}
 }
 
+// The bubble clock stands still while the steps before the reload run, however
+// long they take on a loaded machine, and jumps to the deadline at the wait.
 func TestApplyCannotCompleteAfterForwardDeadline(t *testing.T) {
-	f := newFake(t)
-	before := f.state()
-	h := f.host()
-	h.now = func() time.Time { return time.Now().Add(-forwardBudget + time.Second) }
-	run := h.run
-	waited := false
-	h.run = func(ctx context.Context, limit time.Duration, name string, args ...string) antispam.CommandResult {
-		if name == "systemctl" && len(args) == 2 && args[0] == "reload" && args[1] == antispam.EximUnit && f.count("systemctl reload exim.service") == 0 {
-			// A command can finish successfully just as the budget expires.
-			<-ctx.Done()
-			waited = true
+	synctest.Test(t, func(t *testing.T) {
+		f := newFake(t)
+		before := f.state()
+		h := f.host()
+		run := h.run
+		waited := false
+		h.run = func(ctx context.Context, limit time.Duration, name string, args ...string) antispam.CommandResult {
+			if name == "systemctl" && len(args) == 2 && args[0] == "reload" && args[1] == antispam.EximUnit && f.count("systemctl reload exim.service") == 0 {
+				// A command can finish successfully just as the budget expires.
+				<-ctx.Done()
+				waited = true
+			}
+			return run(ctx, limit, name, args...)
 		}
-		return run(ctx, limit, name, args...)
-	}
-	r := h.Apply(enforce())
-	if !waited || r.FailedStep != StepEximReload || r.Rollback != antispam.RollbackVerified {
-		t.Fatalf("apply did not roll back the expired reload: %+v, waited %t", r, waited)
-	}
-	for p, text := range before {
-		if f.file(p) != text {
-			t.Errorf("expired reload did not restore %s", p)
+		r := h.Apply(enforce())
+		if !waited || r.FailedStep != StepEximReload || r.Rollback != antispam.RollbackVerified {
+			t.Fatalf("apply did not roll back the expired reload: %+v, waited %t", r, waited)
 		}
-	}
+		for p, text := range before {
+			if f.file(p) != text {
+				t.Errorf("expired reload did not restore %s", p)
+			}
+		}
+	})
 }
 
 func TestRollbackStopsAtItsDeadline(t *testing.T) {

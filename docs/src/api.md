@@ -369,6 +369,10 @@ These findings are separate from queue health. A command that completed with a r
 
 This window is separate from the Web UI configuration rollback timer.
 
+### Rules left by a disabled firewall
+
+`automation.firewall_rules_left` is true when the firewall is disabled but rules from an earlier run are still enforcing. `automation.firewall_rules_left_error` says why CSM could not tell. Both are absent otherwise. See [Turning it off](firewall.md#turning-it-off).
+
 ### Automatic response admission
 
 Admission is the part of CSM that every automatic response is handed to. When it executes, it decides and applies the automatic IP blocks. Otherwise it only previews or forecasts. It keeps its records in a ledger. `status.admission.v1` advertises the `admission` object on status responses.

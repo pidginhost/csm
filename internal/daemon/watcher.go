@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -66,6 +67,7 @@ type logWatchSpec struct {
 // LogWatcher tails a log file using inotify and processes new lines.
 type LogWatcher struct {
 	modsecPending []modsecNativeNotice
+	lastDropLog   atomic.Int64
 	// drainCh asks Run for an immediate read to the end; done closes when
 	// Run returns or Stop closes a watcher that never ran.
 	drainCh   chan chan struct{}
@@ -553,14 +555,65 @@ func (w *LogWatcher) emitLineFindings(findings []alert.Finding, line string, obs
 			f.Timestamp = now
 		}
 		f.Observation = obs
-		if !alert.TryEnqueue(w.alertCh, f) {
-			if f.Check == "exim_frozen_realtime" {
-				releaseEximFrozenDedup(line)
+		if !w.enqueueLineFinding(f, line) {
+			// Queue health counts every loss. Keep stderr bounded when a
+			// persistent fault qualifies on every line during backpressure.
+			last := w.lastDropLog.Load()
+			if now.Unix()-last >= 60 && w.lastDropLog.CompareAndSwap(last, now.Unix()) {
+				fmt.Fprintf(os.Stderr, "[%s] Warning: alert channel full, dropping findings from %s\n", ts(), w.path)
 			}
-			// Channel full - drop (backpressure)
-			fmt.Fprintf(os.Stderr, "[%s] Warning: alert channel full, dropping finding from %s\n", ts(), w.path)
 		}
 	}
+}
+
+// Two watchers can parse the same domain before either has queued its
+// finding. Recheck under the lock through delivery and marker publication.
+var mailAlertMu sync.Mutex
+
+func (w *LogWatcher) enqueueLineFinding(f alert.Finding, line string) bool {
+	var key string
+	window := 24 * time.Hour
+	switch f.Check {
+	case "email_dkim_failure":
+		key = "dkim_fail:" + f.Domain
+	case "email_spf_rejection":
+		key = "spf_reject:" + f.Domain
+	case "email_compromised_account":
+		if strings.Contains(mailPermissionLogText(line), "outgoing mail hold") {
+			key = "email_hold:" + f.Domain
+			window = time.Hour
+		}
+	}
+	db := store.Global()
+	if key != "" && db != nil {
+		mailAlertMu.Lock()
+		defer mailAlertMu.Unlock()
+		if !isDedupExpired(db.GetMetaString(key), window) {
+			return true
+		}
+	}
+	queued := alert.TryEnqueue(w.alertCh, f)
+	if queued {
+		if key != "" && db != nil {
+			_ = db.SetMetaString(key, time.Now().Format(time.RFC3339Nano))
+		}
+		if f.Domain != "" && (f.Check == "email_spam_outbreak" || f.Check == "email_compromised_account" && key != "") {
+			RecordCompromisedDomain(f.Domain)
+		}
+	} else {
+		switch f.Check {
+		case "exim_frozen_realtime":
+			releaseEximFrozenDedup(line)
+		case "email_rate_warning", "email_rate_critical":
+			releaseEmailRate(f)
+		}
+	}
+	if f.Check == "email_php_relay_abuse" {
+		if eng := PHPRelayEvaluator(); eng != nil {
+			eng.finishFinding(f, queued)
+		}
+	}
+	return queued
 }
 
 func appendWatcherMarker(marker []byte, line string) []byte {
@@ -788,17 +841,13 @@ func parseEximLogLine(line string, cfg *config.Config) []alert.Finding {
 
 		if domain != "" {
 			recordRecentOutgoingMailHold(domain)
-			RecordCompromisedDomain(domain)
 		}
 
 		// Alert only once per domain per hour
 		dedupKey := "email_hold:" + domain
 		if db := store.Global(); db != nil {
 			lastAlert := db.GetMetaString(dedupKey)
-			if lastAlert != "" && !isDedupExpired(lastAlert, 1*time.Hour) {
-				// Already alerted for this domain recently - skip finding
-			} else {
-				_ = db.SetMetaString(dedupKey, time.Now().Format(time.RFC3339))
+			if isDedupExpired(lastAlert, time.Hour) {
 				findings = append(findings, alert.Finding{
 					Severity: alert.Critical,
 					Check:    "email_compromised_account",
@@ -845,9 +894,6 @@ func parseEximLogLine(line string, cfg *config.Config) []alert.Finding {
 				Domain:   domain,
 				TenantID: checks.MailOwner(domain),
 			})
-			if domain != "" {
-				RecordCompromisedDomain(domain)
-			}
 		} else {
 			findings = append(findings, alert.Finding{
 				Severity: alert.High,
@@ -946,7 +992,6 @@ func parseEximLogLine(line string, cfg *config.Config) []alert.Finding {
 		if db := store.Global(); db != nil {
 			lastAlert := db.GetMetaString(dedupKey)
 			if lastAlert == "" || isDedupExpired(lastAlert, 24*time.Hour) {
-				_ = db.SetMetaString(dedupKey, time.Now().Format(time.RFC3339))
 				findings = append(findings, alert.Finding{
 					Severity:  alert.Warning,
 					Check:     "email_dkim_failure",
@@ -965,7 +1010,6 @@ func parseEximLogLine(line string, cfg *config.Config) []alert.Finding {
 		if db := store.Global(); db != nil {
 			lastAlert := db.GetMetaString(dedupKey)
 			if lastAlert == "" || isDedupExpired(lastAlert, 24*time.Hour) {
-				_ = db.SetMetaString(dedupKey, time.Now().Format(time.RFC3339))
 				findings = append(findings, alert.Finding{
 					Severity:  alert.High,
 					Check:     "email_spf_rejection",
@@ -1371,9 +1415,9 @@ func isDedupExpired(stored string, window time.Duration) bool {
 
 // rateWindow tracks send timestamps for a single authenticated user.
 type rateWindow struct {
-	mu      sync.Mutex
-	times   []time.Time
-	alerted string // last threshold level alerted ("warn" or "crit") - prevents repeated alerts per window
+	mu                   sync.Mutex
+	times                []time.Time
+	warnedAt, criticalAt time.Time
 }
 
 // add appends a timestamp to the window.
@@ -1498,7 +1542,6 @@ var emailRateSuppressed = struct {
 }{domains: make(map[string]time.Time)}
 
 // RecordCompromisedDomain marks a domain as having a recent compromised finding.
-// Called from parseEximLogLine when email_compromised_account or email_spam_outbreak fires.
 func RecordCompromisedDomain(domain string) {
 	emailRateSuppressed.mu.Lock()
 	defer emailRateSuppressed.mu.Unlock()
@@ -1575,37 +1618,60 @@ func checkEmailRate(user string, cfg *config.Config) (findings []alert.Finding) 
 	// Reset alerted state when count drops below warn threshold -
 	// allows re-alerting on the next burst after the window slides.
 	if count < cfg.EmailProtection.RateWarnThreshold {
-		rw.alerted = ""
+		rw.warnedAt, rw.criticalAt = time.Time{}, time.Time{}
 	}
 
 	mailbox, domain, _ := splitMailAccount(user)
 	if count >= cfg.EmailProtection.RateCritThreshold {
-		if rw.alerted != "crit" {
-			rw.alerted = "crit"
+		if rw.criticalAt.IsZero() {
+			rw.criticalAt = now
 			findings = append(findings, alert.Finding{
-				Severity: alert.Critical,
-				Check:    "email_rate_critical",
-				Message:  fmt.Sprintf("Email rate CRITICAL: %s sent %d messages in %d minutes (threshold: %d)", user, count, cfg.EmailProtection.RateWindowMin, cfg.EmailProtection.RateCritThreshold),
-				Details:  fmt.Sprintf("User: %s\nMessages in window: %d\nWindow: %d minutes\nThreshold: %d", user, count, cfg.EmailProtection.RateWindowMin, cfg.EmailProtection.RateCritThreshold),
-				Mailbox:  mailbox,
-				Domain:   domain,
+				Severity:     alert.Critical,
+				Check:        "email_rate_critical",
+				Timestamp:    now,
+				LoginAccount: user,
+				Message:      fmt.Sprintf("Email rate CRITICAL: %s sent %d messages in %d minutes (threshold: %d)", user, count, cfg.EmailProtection.RateWindowMin, cfg.EmailProtection.RateCritThreshold),
+				Details:      fmt.Sprintf("User: %s\nMessages in window: %d\nWindow: %d minutes\nThreshold: %d", user, count, cfg.EmailProtection.RateWindowMin, cfg.EmailProtection.RateCritThreshold),
+				Mailbox:      mailbox,
+				Domain:       domain,
 			})
 		}
 	} else if count >= cfg.EmailProtection.RateWarnThreshold {
-		if rw.alerted != "warn" && rw.alerted != "crit" {
-			rw.alerted = "warn"
+		if rw.warnedAt.IsZero() && rw.criticalAt.IsZero() {
+			rw.warnedAt = now
 			findings = append(findings, alert.Finding{
-				Severity: alert.High,
-				Check:    "email_rate_warning",
-				Message:  fmt.Sprintf("Email rate WARNING: %s sent %d messages in %d minutes (threshold: %d)", user, count, cfg.EmailProtection.RateWindowMin, cfg.EmailProtection.RateWarnThreshold),
-				Details:  fmt.Sprintf("User: %s\nMessages in window: %d\nWindow: %d minutes\nThreshold: %d", user, count, cfg.EmailProtection.RateWindowMin, cfg.EmailProtection.RateWarnThreshold),
-				Mailbox:  mailbox,
-				Domain:   domain,
+				Severity:     alert.High,
+				Check:        "email_rate_warning",
+				Timestamp:    now,
+				LoginAccount: user,
+				Message:      fmt.Sprintf("Email rate WARNING: %s sent %d messages in %d minutes (threshold: %d)", user, count, cfg.EmailProtection.RateWindowMin, cfg.EmailProtection.RateWarnThreshold),
+				Details:      fmt.Sprintf("User: %s\nMessages in window: %d\nWindow: %d minutes\nThreshold: %d", user, count, cfg.EmailProtection.RateWindowMin, cfg.EmailProtection.RateWarnThreshold),
+				Mailbox:      mailbox,
+				Domain:       domain,
 			})
 		}
 	}
 
 	return findings
+}
+
+// Release just this threshold's claim. A critical drop must not forget a
+// delivered warning, nor may a delayed refusal undo a later burst.
+func releaseEmailRate(f alert.Finding) {
+	v, ok := emailRateWindows.Load(f.LoginAccount)
+	if !ok {
+		return
+	}
+	rw := v.(*rateWindow)
+	rw.mu.Lock()
+	defer rw.mu.Unlock()
+	claimed := &rw.warnedAt
+	if f.Check == "email_rate_critical" {
+		claimed = &rw.criticalAt
+	}
+	if claimed.Equal(f.Timestamp) {
+		*claimed = time.Time{}
+	}
 }
 
 // StartEmailRateEviction starts a background goroutine that prunes expired
@@ -1636,7 +1702,7 @@ func evictEmailRateWindows(now time.Time) {
 		rw.prune(now, evictWindow)
 		empty := len(rw.times) == 0
 		if empty {
-			rw.alerted = ""
+			rw.warnedAt, rw.criticalAt = time.Time{}, time.Time{}
 		}
 		rw.mu.Unlock()
 		if empty {

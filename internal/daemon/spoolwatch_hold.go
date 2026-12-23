@@ -154,6 +154,9 @@ type holdWatchdog struct {
 	mu          sync.Mutex
 	expiries    []time.Time
 	bypassUntil time.Time
+	// unreported is a bypass finding the full alert queue refused. A bypass
+	// starts once, so without a retry nobody learns that mail went unscanned.
+	unreported *alert.Finding
 }
 
 // recordExpiry notes one expiry and reports whether it started a bypass.
@@ -169,6 +172,25 @@ func (w *holdWatchdog) recordExpiry(now time.Time) bool {
 	w.bypassUntil = now.Add(spoolBypassCooldown)
 	w.expiries = w.expiries[:0]
 	return true
+}
+
+// deliver queues f, or keeps it for a later retry.
+func (w *holdWatchdog) deliver(ch chan<- alert.Finding, f alert.Finding) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !alert.TryEnqueue(ch, f) {
+		w.unreported = &f
+	}
+}
+
+// retry offers a kept finding again. Its first refusal was already counted
+// as a loss. The time stays that of the bypass, which its text counts from.
+func (w *holdWatchdog) retry(ch chan<- alert.Finding) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.unreported != nil && alert.TryEnqueueRetained(ch, *w.unreported) {
+		w.unreported = nil
+	}
 }
 
 func (w *holdWatchdog) bypassing(now time.Time) bool {
@@ -188,15 +210,21 @@ func (sw *SpoolWatcher) noteHoldExpiry(now time.Time) {
 		action = "deferred without scanning (tempfail mode)"
 	}
 	fmt.Fprintf(os.Stderr, "[%s] spool watcher: scan capacity repeatedly exhausted - mail %s for %s\n", ts(), action, spoolBypassCooldown)
-	sw.emitFinding("email_av_hold_bypass", alert.Critical,
-		fmt.Sprintf("Email AV scanning fell behind mail delivery: scan capacity was exhausted. %d messages within %s could not start scanning within the %s hold budget, or found the scan queue full. New messages are %s for the next %s; these messages are not queued for a later scan. Scans already running continue. Investigate scanner load.",
-			spoolHoldExpiryThreshold, spoolHoldExpiryWindow, spoolHoldBudget, action, spoolBypassCooldown))
+	sw.holds.deliver(sw.alertCh, alert.Finding{
+		Severity:  alert.Critical,
+		Check:     "email_av_hold_bypass",
+		Timestamp: now,
+		Message: fmt.Sprintf("Email AV scanning fell behind mail delivery: scan capacity was exhausted. %d messages within %s could not start scanning within the %s hold budget, or found the scan queue full. New messages are %s for the next %s; these messages are not queued for a later scan. Scans already running continue. Investigate scanner load.",
+			spoolHoldExpiryThreshold, spoolHoldExpiryWindow, spoolHoldBudget, action, spoolBypassCooldown),
+	})
 }
 
 // dispatchBypass answers an open immediately while bypassing, without
 // queueing it. Queueing is what left Exim waiting behind a saturated scanner.
-// Reports whether it handled the event.
+// Every open also retries a bypass alert the queue refused. Reports whether it
+// handled the event.
 func (sw *SpoolWatcher) dispatchBypass(fd int32, needResp bool) bool {
+	sw.holds.retry(sw.alertCh)
 	if !sw.holds.bypassing(time.Now()) {
 		return false
 	}

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/store"
 )
@@ -270,6 +271,16 @@ func TestParseEximLogLine_AuthFailureWordingInClientTextIgnored(t *testing.T) {
 	}
 }
 
+func queueParsedMail(t *testing.T, line string, findings []alert.Finding) {
+	t.Helper()
+	ch := make(chan alert.Finding, len(findings))
+	w := &LogWatcher{alertCh: ch}
+	w.emitLineFindings(findings, line, alert.Observation{}, time.Now())
+	if len(ch) != len(findings) {
+		t.Fatalf("queued %d of %d mail findings", len(ch), len(findings))
+	}
+}
+
 func TestParseEximLogLine_OutgoingMailHoldDedup(t *testing.T) {
 	withGlobalStore(t, func(db *store.DB) {
 		cfg := &config.Config{}
@@ -283,6 +294,7 @@ func TestParseEximLogLine_OutgoingMailHoldDedup(t *testing.T) {
 			t.Fatalf("check = %q, want email_compromised_account", first[0].Check)
 		}
 
+		queueParsedMail(t, line, first)
 		second := parseEximLogLine(line, cfg)
 		if len(second) != 0 {
 			t.Fatalf("expected second hold line to be deduped, got %v", second)

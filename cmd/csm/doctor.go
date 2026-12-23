@@ -224,6 +224,20 @@ func buildDoctorReport(loadConfig func() (*config.Config, error), readStatus fun
 		}
 	}
 
+	if automation := sr.Snapshot.Automation; automation.FirewallRulesLeft {
+		report.Checks = append(report.Checks, DoctorCheck{
+			Name: "firewall rules left", Status: "warn",
+			Message: "the firewall is disabled, but rules and blocks from an earlier run are still enforcing",
+			Fix:     "run `" + fwRemoveRulesCommand + "` to remove them, or set firewall.enabled: true, run `csm rehash` and restart csm.service to manage them again",
+		})
+	} else if automation.FirewallRulesLeftError != "" {
+		report.Checks = append(report.Checks, DoctorCheck{
+			Name: "firewall rules left", Status: "warn",
+			Message: "the firewall is disabled, but CSM cannot tell whether old rules are still enforcing: " + automation.FirewallRulesLeftError,
+			Fix:     "check with `" + fwListRulesCommand + "`; if it prints a table, run `" + fwRemoveRulesCommand + "` to remove the rules",
+		})
+	}
+
 	if w := sr.Snapshot.Automation.FirewallConfirmation; w != nil {
 		check := DoctorCheck{
 			Name: "firewall confirmation", Status: "warn",

@@ -292,6 +292,9 @@ func (d *Daemon) AutomationStatus() health.AutomationStatus {
 			out.FirewallStateSetAside = d.firewallStateSetAside()
 		}
 	}
+	if cfg != nil {
+		out.FirewallRulesLeft, out.FirewallRulesLeftError = d.firewallRulesLeft(out.FirewallEnabled)
+	}
 	// FirewallManaged is true only when a live engine is wired. Reporting it
 	// (alongside FirewallEnabled) lets monitoring detect "enabled but not
 	// managed" -- the engine-failed-to-apply condition that previously left the

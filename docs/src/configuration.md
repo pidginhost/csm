@@ -718,6 +718,7 @@ email_av:
   # message is already being scanned does not count. During this cooldown new
   # opens are allowed unscanned ("open") or deferred ("tempfail"). Scanning
   # resumes automatically afterwards; bypassed messages are not scanned later.
+  # If the alert queue is full, CSM sends the finding on a later mail open.
   # One sender's messages normally use at most half the scan_concurrency
   # slots (at least one), leaving slots for others when concurrency exceeds
   # one. The sender is the authenticated user, else the sending address (an

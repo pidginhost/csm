@@ -259,6 +259,8 @@ CSM tails auth, access, and mail logs in real time. It chooses the exact file pa
 
 cPanel-only log watchers are not registered on non-cPanel hosts, so you will not see "not found, retrying every 60s" warnings for them on plain Ubuntu or AlmaLinux.
 
+Exim alerts for outgoing mail holds, signing failures, SPF or DMARC rejections and sending rates start their repeat limits only when queued. If the queue fills, the next qualifying line can raise the alert again.
+
 ### Auth log source
 
 Where syslog goes through journald, CSM reads sshd's own journal entries (`sshd.service` or `ssh.service`, sent as root). Otherwise it reads the auth log file: `/var/log/auth.log` on Debian/Ubuntu, `/var/log/secure` on RHEL family and cPanel. Lines read from either file only alert.
@@ -1123,7 +1125,7 @@ To opt a known-noisy contact form out, run `csm phprelay ignore-script <host:/pa
 
 ### The five paths
 
-The detector runs five paths. Paths 1, 2, 2b and 4 fire `email_php_relay_abuse` (Critical) when one of them crosses threshold. Path 6 has its own findings.
+The detector runs five paths. Paths 1, 2, 2b and 4 fire `email_php_relay_abuse` (Critical) when one of them crosses threshold. Path 6 has its own findings. A finding that a full alert queue refuses starts no repeat limit, so the next qualifying message raises it again.
 
 | Path | Scope | Finding |
 |------|-------|---------|
