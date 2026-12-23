@@ -55,7 +55,7 @@ func TestCleanBackupFailurePreservesOriginal(t *testing.T) {
 				result := CleanInfectedFile(path)
 				success, resultErr = result.Cleaned, result.Error
 			case "htaccess":
-				result := CleanHtaccessFile(path)
+				result := SiteTarget{}.CleanHtaccessFile(path)
 				success, resultErr = result.Success, result.Error
 			case "legacy-htaccess":
 				result := fixHtaccess(path)

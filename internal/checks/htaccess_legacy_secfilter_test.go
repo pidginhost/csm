@@ -85,7 +85,7 @@ func TestLegacySecFilterFindingIsCleanedByFixAndAutoResponse(t *testing.T) {
 	cfg.AutoResponse.CleanHtaccess = true
 	path := writeHtaccess(t, root, "site", magentoStockSecFilterBlock)
 
-	result := ApplyFix(context.Background(), "htaccess_security_disabled", "", "", path)
+	result := SiteTarget{}.ApplyFix(context.Background(), "htaccess_security_disabled", "", "", path)
 	if !result.Success {
 		t.Fatalf("ApplyFix = %+v, want success", result)
 	}

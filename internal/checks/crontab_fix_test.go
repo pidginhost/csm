@@ -298,7 +298,7 @@ func TestApplyFix_SuspiciousCrontab_RouteWired(t *testing.T) {
 		t.Fatalf("stage: %v", err)
 	}
 
-	res := ApplyFix(context.Background(), "suspicious_crontab",
+	res := SiteTarget{}.ApplyFix(context.Background(), "suspicious_crontab",
 		"Suspicious pattern in crontab for user victim1: defunct-kernel",
 		"",
 		target)

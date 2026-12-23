@@ -319,7 +319,7 @@ func TestHtaccessCleaningQueuesOriginalCompanionTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	want, _ := changeTimeOf(info)
-	if result := CleanHtaccessFile(path); !result.Success {
+	if result := (SiteTarget{}).CleanHtaccessFile(path); !result.Success {
 		t.Fatalf("clean failed: %+v", result)
 	}
 	if len(q.pending) != 1 || !q.pending[0].changed.Equal(want) {

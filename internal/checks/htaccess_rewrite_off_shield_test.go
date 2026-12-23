@@ -93,7 +93,7 @@ func TestCleanHtaccessFileRemovesRewriteOffShield(t *testing.T) {
 	prefix := "# kept\n\nOptions -Indexes\n\n"
 	suffix := "\n# untouched\nDirectoryIndex index.html\n"
 	path := writeHtaccess(t, dir, "site/assets", prefix+rewriteOffShieldTemplate+suffix)
-	res := CleanHtaccessFile(path)
+	res := SiteTarget{}.CleanHtaccessFile(path)
 	if !res.Success {
 		t.Fatalf("clean failed: %+v", res)
 	}

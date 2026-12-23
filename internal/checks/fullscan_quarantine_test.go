@@ -60,7 +60,7 @@ func TestQuarantineFindingFile_WebshellEligible(t *testing.T) {
 		FilePath: src,
 	}
 
-	result, eligible := QuarantineFindingFile(f)
+	result, eligible := SiteTarget{Binding: f.Site}.QuarantineFindingFile(f)
 	if !eligible {
 		t.Fatal("webshell finding must be eligible")
 	}
@@ -107,7 +107,7 @@ func TestQuarantineFindingFile_BackdoorBinaryExcluded(t *testing.T) {
 		FilePath: src,
 	}
 
-	_, eligible := QuarantineFindingFile(f)
+	_, eligible := SiteTarget{Binding: f.Site}.QuarantineFindingFile(f)
 	if eligible {
 		t.Fatal("backdoor_binary must NOT be eligible (kill path excluded)")
 	}
@@ -127,7 +127,7 @@ func TestQuarantineFindingFile_EmptyFilePath(t *testing.T) {
 		FilePath: "",
 	}
 
-	_, eligible := QuarantineFindingFile(f)
+	_, eligible := SiteTarget{Binding: f.Site}.QuarantineFindingFile(f)
 	if eligible {
 		t.Fatal("empty FilePath must be ineligible")
 	}
@@ -142,7 +142,7 @@ func TestQuarantineFindingFile_NonMalwareCheck(t *testing.T) {
 		FilePath: "/home/192-0-2-1/some_file.php",
 	}
 
-	_, eligible := QuarantineFindingFile(f)
+	_, eligible := SiteTarget{Binding: f.Site}.QuarantineFindingFile(f)
 	if eligible {
 		t.Fatal("account_scan_truncated must be ineligible")
 	}

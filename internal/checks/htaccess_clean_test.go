@@ -280,7 +280,7 @@ func TestCleanHtaccessFileRemovesAndBacksUp(t *testing.T) {
 		"# end\n"
 	path := writeHtaccess(t, dir, "site", body)
 
-	res := CleanHtaccessFile(path)
+	res := SiteTarget{}.CleanHtaccessFile(path)
 	if !res.Success {
 		t.Fatalf("Clean: %v", res.Error)
 	}
@@ -337,7 +337,7 @@ func TestCleanHtaccessFileNoOpWhenNothingToClean(t *testing.T) {
 	body := "# clean file\nHeader set X-Frame-Options \"SAMEORIGIN\"\nErrorDocument 404 /errors/404.html\n"
 	path := writeHtaccess(t, dir, "site", body)
 
-	res := CleanHtaccessFile(path)
+	res := SiteTarget{}.CleanHtaccessFile(path)
 	if res.Success {
 		t.Errorf("CleanHtaccessFile reported success on a clean file: %+v", res)
 	}
@@ -432,7 +432,7 @@ func TestCleanHtaccessFileMetaIsValidQuarantineJSON(t *testing.T) {
 	body := "ErrorDocument 404 https://attacker.tk/oops.html\n"
 	path := writeHtaccess(t, dir, "site", body)
 
-	res := CleanHtaccessFile(path)
+	res := SiteTarget{}.CleanHtaccessFile(path)
 	if !res.Success {
 		t.Fatalf("Clean: %v", res.Error)
 	}

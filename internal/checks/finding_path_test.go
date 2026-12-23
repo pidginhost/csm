@@ -139,7 +139,7 @@ func TestPermissionFindingOutsideDefaultRoots(t *testing.T) {
 							t.Fatalf("message-only finding was acted on: %v, %v", actions, fixed)
 						}
 					} else {
-						result := ApplyFix(context.Background(), check, f.Message, "", f.FilePath)
+						result := SiteTarget{}.ApplyFix(context.Background(), check, f.Message, "", f.FilePath)
 						if result.Success != explicit || (!explicit && result.Error == "") {
 							t.Fatalf("explicit = %v, result = %+v", explicit, result)
 						}

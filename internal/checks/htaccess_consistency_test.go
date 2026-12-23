@@ -41,7 +41,7 @@ func TestHtaccessGenericFindingUsesSharedCleaner(t *testing.T) {
 				if v := VerifyFinding(check, "", "", path); !v.Checked || v.Resolved {
 					t.Fatalf("verification before cleaning = %+v", v)
 				}
-				if result := ApplyFix(context.Background(), check, "", "", path); !result.Success {
+				if result := (SiteTarget{}).ApplyFix(context.Background(), check, "", "", path); !result.Success {
 					t.Fatalf("manual %s result = %+v", check, result)
 				}
 				if v := VerifyFinding(check, "", "", path); !v.Checked || !v.Resolved {
@@ -116,7 +116,7 @@ func TestHtaccessOversizedResponsesPreserveFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, check := range []string{"htaccess_injection", "htaccess_injection_realtime", "htaccess_security_disabled"} {
-		if result := ApplyFix(context.Background(), check, "", "", path); !result.Refused || !strings.Contains(result.Error, "too large") {
+		if result := (SiteTarget{}).ApplyFix(context.Background(), check, "", "", path); !result.Refused || !strings.Contains(result.Error, "too large") {
 			t.Errorf("oversized manual %s result = %+v, want size refusal", check, result)
 		}
 		if v := VerifyFinding(check, "", "", path); v.Checked || v.Resolved || !strings.Contains(v.Detail, "too large") {
@@ -182,7 +182,7 @@ func TestHtaccessAutoCleanLeavesGenericFindingsAlone(t *testing.T) {
 	if v := VerifyFinding("htaccess_injection", "", "", path); !v.Checked || v.Resolved {
 		t.Errorf("generic re-check before its fix = %+v, want unresolved", v)
 	}
-	if result := ApplyFix(context.Background(), "htaccess_injection", "", "", path); !result.Success {
+	if result := (SiteTarget{}).ApplyFix(context.Background(), "htaccess_injection", "", "", path); !result.Success {
 		t.Fatalf("manual generic fix = %+v", result)
 	}
 	if got, err := os.ReadFile(path); err != nil || string(got) != "keep\n" {

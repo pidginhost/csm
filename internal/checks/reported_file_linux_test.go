@@ -66,7 +66,7 @@ func TestQuarantineRechecksChangedFile(t *testing.T) {
 				if response == "automatic" {
 					AutoQuarantineFiles(cfg, findings)
 				} else {
-					QuarantineFindingFile(findings[0])
+					SiteTarget{Binding: findings[0].Site}.QuarantineFindingFile(findings[0])
 				}
 				if _, err := os.Lstat(path); (err == nil) != tc.keep {
 					t.Errorf("file still in place = %v, want %v", err == nil, tc.keep)
@@ -297,7 +297,7 @@ func TestFullScanPreservesLinkedHome(t *testing.T) {
 	}
 	f.FilePath = filepath.Join(link, "shell.php")
 	f.Check = "webshell"
-	if result, _ := QuarantineFindingFile(f); result.Success {
+	if result, _ := (SiteTarget{Binding: f.Site}).QuarantineFindingFile(f); result.Success {
 		t.Error("unattended scan moved a file through a linked parent")
 	}
 	assertResponseFile(t, f.FilePath, body)
@@ -320,7 +320,7 @@ func TestFullScanKeepsReplacementAfterRecheck(t *testing.T) {
 		swapped = true
 		return false, true
 	})
-	if result, _ := QuarantineFindingFile(f); !swapped || result.Success {
+	if result, _ := (SiteTarget{Binding: f.Site}).QuarantineFindingFile(f); !swapped || result.Success {
 		t.Fatalf("swapped = %v, result = %+v", swapped, result)
 	}
 	assertResponseFile(t, path, clean)
@@ -402,7 +402,7 @@ func TestFullScanKeepsWholeFileUnderChangedParent(t *testing.T) {
 		}
 		return nil
 	}
-	if result, _ := QuarantineFindingFile(f); result.Success {
+	if result, _ := (SiteTarget{Binding: f.Site}).QuarantineFindingFile(f); result.Success {
 		t.Fatal("moved a file through a linked parent after cleaning")
 	}
 	if _, err := os.Readlink(parent); err != nil {

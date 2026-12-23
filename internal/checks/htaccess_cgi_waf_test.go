@@ -298,7 +298,7 @@ func TestNewHtaccessDetectorsApplyAndAutoClean(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			path := writeHtaccess(t, root, strings.TrimPrefix(tt.name, "htaccess_"), tt.body)
-			result := ApplyFix(context.Background(), tt.name, "", "", path)
+			result := SiteTarget{}.ApplyFix(context.Background(), tt.name, "", "", path)
 			if !result.Success {
 				t.Fatalf("ApplyFix failed: %s", result.Error)
 			}

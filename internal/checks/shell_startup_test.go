@@ -297,7 +297,7 @@ func TestShellStartupBackdoorHasManualFix(t *testing.T) {
 	if desc := FixDescription("shell_startup_backdoor", "", path); !strings.Contains(desc, path) {
 		t.Fatalf("description = %q", desc)
 	}
-	res := ApplyFix(context.Background(), "shell_startup_backdoor", "", "", path)
+	res := SiteTarget{}.ApplyFix(context.Background(), "shell_startup_backdoor", "", "", path)
 	if !res.Success {
 		t.Fatalf("fix failed: %+v", res)
 	}

@@ -49,7 +49,7 @@ func TestCheckFirewallEnabled_MissingNftCriticalFinding(t *testing.T) {
 // /tmp/ path which is not within /home, producing a validation error.
 func TestApplyFixPermissions_PathOutsideAllowedRoots(t *testing.T) {
 	withSimulatedProcessSignal(t)
-	r := ApplyFix(context.Background(), "world_writable_php", "", "", "/tmp/out-of-bounds.php")
+	r := SiteTarget{}.ApplyFix(context.Background(), "world_writable_php", "", "", "/tmp/out-of-bounds.php")
 	if r.Success {
 		t.Error("paths outside /home should not be remediated")
 	}
@@ -61,7 +61,7 @@ func TestApplyFixPermissions_PathOutsideAllowedRoots(t *testing.T) {
 // TestApplyFixPermissions_PathIsRelative ensures a non-absolute path is rejected.
 func TestApplyFixPermissions_PathIsRelative(t *testing.T) {
 	withSimulatedProcessSignal(t)
-	r := ApplyFix(context.Background(), "world_writable_php", "", "", "relative/path.php")
+	r := SiteTarget{}.ApplyFix(context.Background(), "world_writable_php", "", "", "relative/path.php")
 	if r.Success {
 		t.Error("relative paths should not be remediated")
 	}
@@ -132,7 +132,7 @@ func TestFixQuarantineSpoolMessage_SpoolDirAbsent(t *testing.T) {
 // TestApplyFix_PhishingPageDispatch exercises the phishing_page switch case.
 func TestApplyFix_PhishingPageDispatch(t *testing.T) {
 	withSimulatedProcessSignal(t)
-	r := ApplyFix(context.Background(), "phishing_page", "phishing at /home/alice/public_html/login.php", "")
+	r := SiteTarget{}.ApplyFix(context.Background(), "phishing_page", "phishing at /home/alice/public_html/login.php", "")
 	// Will fail because file does not exist, but dispatch path is covered.
 	if r.Success {
 		t.Error("nonexistent file should not succeed")
@@ -142,7 +142,7 @@ func TestApplyFix_PhishingPageDispatch(t *testing.T) {
 // TestApplyFix_NewPhpInLanguagesDispatch exercises the new_php_in_languages path.
 func TestApplyFix_NewPhpInLanguagesDispatch(t *testing.T) {
 	withSimulatedProcessSignal(t)
-	r := ApplyFix(context.Background(), "new_php_in_languages", "", "", "/home/alice/public_html/wp-admin/x.php")
+	r := SiteTarget{}.ApplyFix(context.Background(), "new_php_in_languages", "", "", "/home/alice/public_html/wp-admin/x.php")
 	if r.Success {
 		t.Error("nonexistent file should not succeed")
 	}
@@ -151,7 +151,7 @@ func TestApplyFix_NewPhpInLanguagesDispatch(t *testing.T) {
 // TestApplyFix_NewPhpInUpgradeDispatch exercises the new_php_in_upgrade path.
 func TestApplyFix_NewPhpInUpgradeDispatch(t *testing.T) {
 	withSimulatedProcessSignal(t)
-	r := ApplyFix(context.Background(), "new_php_in_upgrade", "", "", "/home/alice/public_html/wp-admin/x.php")
+	r := SiteTarget{}.ApplyFix(context.Background(), "new_php_in_upgrade", "", "", "/home/alice/public_html/wp-admin/x.php")
 	if r.Success {
 		t.Error("nonexistent file should not succeed")
 	}
@@ -161,7 +161,7 @@ func TestApplyFix_NewPhpInUpgradeDispatch(t *testing.T) {
 // any release; ApplyFix must report it as unknown rather than act on it.
 func TestApplyFix_PhantomDropperHasNoDispatch(t *testing.T) {
 	withSimulatedProcessSignal(t)
-	r := ApplyFix(context.Background(), "php_dropper", "dropper at /home/alice/public_html/d.php", "")
+	r := SiteTarget{}.ApplyFix(context.Background(), "php_dropper", "dropper at /home/alice/public_html/d.php", "")
 	if r.Success || r.Error != "no automated fix available for check type 'php_dropper'" {
 		t.Errorf("phantom name dispatched: %+v", r)
 	}

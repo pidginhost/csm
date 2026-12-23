@@ -223,7 +223,7 @@ func TestFixThatKeepsAnEntryIsNoRefusal(t *testing.T) {
 			t.Fatal(err)
 		}
 		check(t, path, "# keep\n"+testLoaderLine()+"\n", func() RemediationResult {
-			return ApplyFix(context.Background(), "shell_startup_backdoor", "", "", path)
+			return SiteTarget{}.ApplyFix(context.Background(), "shell_startup_backdoor", "", "", path)
 		})
 	})
 	t.Run("display errors", func(t *testing.T) {
@@ -242,7 +242,7 @@ func TestFixThatDoesNotApplyIsARefusal(t *testing.T) {
 	}
 	htaccess := func(path string, roots []string) RemediationResult {
 		fixHtaccessAllowedRoots = roots
-		return ApplyFix(context.Background(), "htaccess_injection", "", "", path)
+		return SiteTarget{}.ApplyFix(context.Background(), "htaccess_injection", "", "", path)
 	}
 	for _, tc := range []struct {
 		name, file, body string

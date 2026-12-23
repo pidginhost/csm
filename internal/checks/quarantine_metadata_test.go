@@ -96,7 +96,7 @@ func TestQuarantineWritersPreserveOriginalMetadata(t *testing.T) {
 				}
 				qDir = filepath.Join(qDir, "pre_clean")
 			case "htaccess-clean":
-				if result := CleanHtaccessFile(path); !result.Success {
+				if result := (SiteTarget{}).CleanHtaccessFile(path); !result.Success {
 					t.Fatal(result)
 				}
 				reason = fmt.Sprintf("htaccess clean: 1 ranges removed (%d -> %d bytes)", len(content), len("# keep\n# end\n"))

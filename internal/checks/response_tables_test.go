@@ -208,7 +208,7 @@ func TestQuarantineMoveDispatchPerName(t *testing.T) {
 			if desc := FixDescription(name, "", path); !strings.HasPrefix(desc, "Quarantine "+path) {
 				t.Fatalf("FixDescription = %q", desc)
 			}
-			r := ApplyFix(context.Background(), name, "", "", path)
+			r := SiteTarget{}.ApplyFix(context.Background(), name, "", "", path)
 			if !r.Success || !strings.HasPrefix(r.Action, "quarantined "+path) {
 				t.Fatalf("ApplyFix = %+v", r)
 			}
@@ -220,14 +220,14 @@ func TestQuarantineMoveDispatchPerName(t *testing.T) {
 			}
 
 			again := writeResponseFixture(t, root, name+"-fullscan.php")
-			res, eligible := QuarantineFindingFile(alert.Finding{Check: name, Severity: alert.Critical, FilePath: again})
+			res, eligible := SiteTarget{}.QuarantineFindingFile(alert.Finding{Check: name, Severity: alert.Critical, FilePath: again})
 			if !eligible || !res.Success {
 				t.Fatalf("full-scan quarantine = %+v eligible=%v", res, eligible)
 			}
 			if _, err := os.Stat(again); !os.IsNotExist(err) {
 				t.Fatalf("source still present after full-scan move: %v", err)
 			}
-			low, eligible := QuarantineFindingFile(alert.Finding{Check: name, Severity: alert.High, FilePath: writeResponseFixture(t, root, name+"-high.php")})
+			low, eligible := SiteTarget{}.QuarantineFindingFile(alert.Finding{Check: name, Severity: alert.High, FilePath: writeResponseFixture(t, root, name+"-high.php")})
 			if eligible || low.Success {
 				t.Fatalf("full-scan accepted a High finding: %+v", low)
 			}
@@ -340,7 +340,7 @@ func TestResponseCleaningFailurePerName(t *testing.T) {
 			cfg.StatePath = t.TempDir()
 			path := writeResponseFixture(t, root, "wp-content/plugins/example/main.php")
 			finding := alert.Finding{Check: name, Severity: alert.Critical, FilePath: path}
-			result, eligible := QuarantineFindingFile(finding)
+			result, eligible := SiteTarget{Binding: finding.Site}.QuarantineFindingFile(finding)
 			if !eligible || result.Success || !strings.Contains(result.Error, "cannot create durable backup") {
 				t.Fatalf("full-scan must report cleaning failure: eligible=%v, result=%+v", eligible, result)
 			}
@@ -374,7 +374,7 @@ func TestFullScanExcludesNonMoveActions(t *testing.T) {
 		"suspicious_crontab", "email_phishing_content", "htaccess_injection", "htaccess_handler_abuse",
 	} {
 		path := writeResponseFixture(t, root, name+".php")
-		res, eligible := QuarantineFindingFile(alert.Finding{Check: name, Severity: alert.Critical, FilePath: path})
+		res, eligible := SiteTarget{}.QuarantineFindingFile(alert.Finding{Check: name, Severity: alert.Critical, FilePath: path})
 		if eligible || res.Success {
 			t.Errorf("%s: full-scan quarantine acted: %+v", name, res)
 		}
@@ -404,7 +404,7 @@ func TestPhantomNameHasNoResponse(t *testing.T) {
 	if desc := FixDescription(phantom, "", path); desc != "" {
 		t.Errorf("FixDescription = %q", desc)
 	}
-	r := ApplyFix(context.Background(), phantom, "", "", path)
+	r := SiteTarget{}.ApplyFix(context.Background(), phantom, "", "", path)
 	if r.Success || r.Error != "no automated fix available for check type 'php_dropper'" {
 		t.Errorf("ApplyFix = %+v", r)
 	}
@@ -415,7 +415,7 @@ func TestPhantomNameHasNoResponse(t *testing.T) {
 	if actions := AutoQuarantineFiles(cfg, []alert.Finding{finding}); len(actions) != 0 {
 		t.Errorf("automatic quarantine acted: %+v", actions)
 	}
-	if res, eligible := QuarantineFindingFile(finding); eligible || res.Success {
+	if res, eligible := (SiteTarget{Binding: finding.Site}).QuarantineFindingFile(finding); eligible || res.Success {
 		t.Errorf("full-scan quarantine acted: %+v", res)
 	}
 	after, err := os.ReadFile(path) // #nosec G304 -- test fixture

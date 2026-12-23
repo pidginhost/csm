@@ -171,7 +171,7 @@ func TestReallySimpleSecurityPreludeDoesNotRetainAppend(t *testing.T) {
 	if len(ranges) != 1 {
 		t.Fatalf("removal ranges = %v, want only the append directive", ranges)
 	}
-	if res := CleanHtaccessFile(path); !res.Success {
+	if res := (SiteTarget{}).CleanHtaccessFile(path); !res.Success {
 		t.Fatalf("cleaning append: %s", res.Error)
 	}
 	content, err := os.ReadFile(path)

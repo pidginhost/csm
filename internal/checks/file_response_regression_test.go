@@ -290,7 +290,7 @@ func TestQuarantineFindingFileCleanerRefusalNeedsReview(t *testing.T) {
 				cleanMaxFileSize = 1
 				t.Cleanup(func() { cleanMaxFileSize = oldMax })
 			}
-			if result, eligible := QuarantineFindingFile(f); eligible || result.Success {
+			if result, eligible := (SiteTarget{Binding: f.Site}).QuarantineFindingFile(f); eligible || result.Success {
 				t.Errorf("refusal should be left for review: eligible=%v result=%+v", eligible, result)
 			}
 			assertResponseFile(t, f.FilePath, body)

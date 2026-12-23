@@ -70,7 +70,7 @@ func TestHtaccessEnvironmentPreludeChecksEveryTarget(t *testing.T) {
 			if v := VerifyFinding("htaccess_injection_realtime", "", "", path); !v.Checked || v.Resolved {
 				t.Errorf("hidden target: verification=%+v", v)
 			}
-			if result := ApplyFix(context.Background(), "htaccess_injection_realtime", "", "", path); !result.Success {
+			if result := (SiteTarget{}).ApplyFix(context.Background(), "htaccess_injection_realtime", "", "", path); !result.Success {
 				t.Errorf("hidden target: manual fix=%+v", result)
 			}
 			if got, err := os.ReadFile(path); err != nil || len(got) != 0 {
@@ -111,7 +111,7 @@ func TestHtaccessEnvironmentPreludeCleanRemovesConditionChain(t *testing.T) {
 	const keep = "RewriteRule ^index.php$ - [L]\n"
 	const malicious = "RewriteCond %{HTTP:X-N} \\\n(.+)\n# condition still applies\n\nRewriteRule .* - [E=%1:auto_prepend_file=/tmp/x.php]\n"
 	path := writeHtaccess(t, root, "site", before+malicious+keep)
-	if result := ApplyFix(context.Background(), "htaccess_injection_realtime", "", "", path); !result.Success {
+	if result := (SiteTarget{}).ApplyFix(context.Background(), "htaccess_injection_realtime", "", "", path); !result.Success {
 		t.Fatalf("manual fix=%+v", result)
 	}
 	if got, err := os.ReadFile(path); err != nil || string(got) != before+keep {

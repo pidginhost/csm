@@ -138,7 +138,7 @@ func TestFixPermissionsDoesNotFollowSwappedFile(t *testing.T) {
 		}
 	})
 
-	res := ApplyFix(context.Background(), "world_writable_php", "", "", path)
+	res := SiteTarget{}.ApplyFix(context.Background(), "world_writable_php", "", "", path)
 
 	assertSwapVictimUntouched(t, victim)
 	if res.Success || !res.Refused {
@@ -187,7 +187,7 @@ func TestCleanHtaccessFileDoesNotFollowSwappedAncestor(t *testing.T) {
 		}
 	})
 
-	res := CleanHtaccessFile(path)
+	res := SiteTarget{}.CleanHtaccessFile(path)
 
 	data, err := os.ReadFile(victim)
 	if err != nil {

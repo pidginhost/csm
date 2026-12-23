@@ -215,7 +215,7 @@ func TestAuditCloudLinuxWithMocks(t *testing.T) {
 
 func TestApplyFixUnknownCheck(t *testing.T) {
 	withSimulatedProcessSignal(t)
-	result := ApplyFix(context.Background(), "unknown_check", "msg", "details")
+	result := SiteTarget{}.ApplyFix(context.Background(), "unknown_check", "msg", "details")
 	if result.Success {
 		t.Error("unknown check should not succeed")
 	}
@@ -223,7 +223,7 @@ func TestApplyFixUnknownCheck(t *testing.T) {
 
 func TestApplyFixNoPath(t *testing.T) {
 	withSimulatedProcessSignal(t)
-	result := ApplyFix(context.Background(), "world_writable_php", "no path in message", "")
+	result := SiteTarget{}.ApplyFix(context.Background(), "world_writable_php", "no path in message", "")
 	if result.Success {
 		t.Error("no path should not succeed")
 	}

@@ -32,7 +32,7 @@ func TestHtaccessHandlerAbuseRequiresExtensionArgument(t *testing.T) {
 			if findings, ranges := auditHtaccessPatterns(path, []byte(body)); len(findings) != 0 || len(ranges) != 0 {
 				t.Errorf("automatic audit findings=%+v ranges=%v, want neither", findings, ranges)
 			}
-			if result := CleanHtaccessFile(path); result.Success {
+			if result := (SiteTarget{}).CleanHtaccessFile(path); result.Success {
 				t.Errorf("cleaner removed inert handler text: %+v", result)
 			}
 			if got, err := os.ReadFile(path); err != nil || string(got) != body {
@@ -66,7 +66,7 @@ func TestHtaccessHandlerAbuseReportsOneFindingPerDirective(t *testing.T) {
 			if len(findings) != 1 || len(ranges) != 1 || string(applyRangeRemoval([]byte(keep+directive), ranges)) != keep {
 				t.Errorf("automatic audit findings=%+v ranges=%v, want one removable directive", findings, ranges)
 			}
-			if result := ApplyFix(context.Background(), "htaccess_handler_abuse", "", "", path); !result.Success {
+			if result := (SiteTarget{}).ApplyFix(context.Background(), "htaccess_handler_abuse", "", "", path); !result.Success {
 				t.Fatalf("manual fix=%+v", result)
 			}
 			if got, err := os.ReadFile(path); err != nil || string(got) != keep {

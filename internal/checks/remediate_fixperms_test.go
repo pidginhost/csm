@@ -38,7 +38,7 @@ func TestFixPermissionsAlreadyCompliantIsResolved(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res := ApplyFix(context.Background(), "world_writable_php", "", "", target)
+	res := SiteTarget{}.ApplyFix(context.Background(), "world_writable_php", "", "", target)
 	if !res.Success {
 		t.Fatalf("expected success for already-compliant file, got error %q", res.Error)
 	}
@@ -71,7 +71,7 @@ func TestFixPermissionsGroupWritableAlreadyCompliant(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res := ApplyFix(context.Background(), "group_writable_php", "", "", target)
+	res := SiteTarget{}.ApplyFix(context.Background(), "group_writable_php", "", "", target)
 	if !res.Success {
 		t.Fatalf("expected success for already-compliant group file, got error %q", res.Error)
 	}
@@ -90,7 +90,7 @@ func TestFixPermissionsGroupWritableGetsChmodded(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res := ApplyFix(context.Background(), "group_writable_php", "", "", target)
+	res := SiteTarget{}.ApplyFix(context.Background(), "group_writable_php", "", "", target)
 	if !res.Success {
 		t.Fatalf("expected success, got error %q", res.Error)
 	}
@@ -139,7 +139,7 @@ func TestFixPermissionsResolvedWhenOnlyOtherWriteBitRemains(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			res := ApplyFix(context.Background(), tc.checkType, "", "", target)
+			res := SiteTarget{}.ApplyFix(context.Background(), tc.checkType, "", "", target)
 			if !res.Success {
 				t.Fatalf("expected resolved finding, got error %q", res.Error)
 			}
@@ -171,7 +171,7 @@ func TestFixPermissionsWorldWritableGetsChmodded(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res := ApplyFix(context.Background(), "world_writable_php", "", "", target)
+	res := SiteTarget{}.ApplyFix(context.Background(), "world_writable_php", "", "", target)
 	if !res.Success {
 		t.Fatalf("expected success, got error %q", res.Error)
 	}
@@ -203,7 +203,7 @@ func TestFixPermissionsReadOnlyMountFriendlyError(t *testing.T) {
 		return &os.PathError{Op: "chmod", Path: f.Name(), Err: syscall.EROFS}
 	})
 
-	res := ApplyFix(context.Background(), "world_writable_php", "", "", target)
+	res := SiteTarget{}.ApplyFix(context.Background(), "world_writable_php", "", "", target)
 	if res.Success || !res.Refused {
 		t.Fatalf("expected a refusal when the file is on a read-only mount, got %+v", res)
 	}
@@ -232,7 +232,7 @@ func TestFixPermissionsOtherChmodErrorSurfaced(t *testing.T) {
 	}
 	withChmodFunc(t, func(*os.File, os.FileMode) error { return syscall.EPERM })
 
-	res := ApplyFix(context.Background(), "world_writable_php", "", "", target)
+	res := SiteTarget{}.ApplyFix(context.Background(), "world_writable_php", "", "", target)
 	if res.Success {
 		t.Fatal("expected failure")
 	}

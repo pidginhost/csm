@@ -81,7 +81,7 @@ func TestHtaccessCleanPinsValidatedFile(t *testing.T) {
 			})
 			var res RemediationResult
 			if kind == "clean" {
-				res = CleanHtaccessFile(path)
+				res = SiteTarget{}.CleanHtaccessFile(path)
 			} else {
 				res = fixHtaccess(path)
 			}

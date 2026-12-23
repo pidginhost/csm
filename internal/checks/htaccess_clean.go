@@ -861,12 +861,9 @@ func auditHtaccessPatternsContext(ctx context.Context, path string, content []by
 // Caller is responsible for gating on cfg.AutoResponse.CleanHtaccess
 // before invoking; this function will clean unconditionally if
 // detectors find anything.
-func CleanHtaccessFile(path string) RemediationResult {
-	return SiteTarget{}.CleanHtaccessFile(path)
-}
-
-// CleanHtaccessFile is the clean an operator started: s can also select the
-// discovered site path is in.
+//
+// It is the clean an operator started: s can also select the discovered site
+// path is in.
 func (s SiteTarget) CleanHtaccessFile(path string) RemediationResult {
 	s.operator = true
 	return s.cleanHtaccessFile(path, nil, nil)
@@ -918,11 +915,6 @@ func cleanHtaccessContent(path string, original []byte, allow func(string) bool)
 
 // PreviewCleanHtaccessFile shows the change CleanHtaccessFile would make to
 // path as a unified diff. It writes no backup, file or action record.
-func PreviewCleanHtaccessFile(path string) (string, error) {
-	return SiteTarget{}.PreviewCleanHtaccessFile(path)
-}
-
-// PreviewCleanHtaccessFile previews s.CleanHtaccessFile.
 func (s SiteTarget) PreviewCleanHtaccessFile(path string) (string, error) {
 	if filepath.Base(path) != ".htaccess" {
 		return "", errors.New("automated .htaccess remediation only applies to .htaccess files")

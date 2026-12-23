@@ -489,7 +489,7 @@ func TestAccountSiteConditionalScanLeavesPluginAlone(t *testing.T) {
 		t.Fatal("missing plugin finding")
 	}
 	f := rows[i]
-	result, eligible := QuarantineFindingFile(f)
+	result, eligible := SiteTarget{Binding: f.Site}.QuarantineFindingFile(f)
 	if data, err := os.ReadFile(path); err != nil || string(data) != body || !eligible || !result.Refused {
 		t.Errorf("plugin in conditional site: %v, %+v", err, result)
 	}

@@ -126,7 +126,7 @@ func TestAutomaticRecordsNameTheSite(t *testing.T) {
 		t.Run(name+"clean of a manual scan", func(t *testing.T) {
 			h, f := setup(t, "wp-content/plugins/shop/load.php", injected)
 			h.noDiscovery(t, func() {
-				if res, _ := QuarantineFindingFile(f); res.RemediationStatus != "cleaned" {
+				if res, _ := (SiteTarget{Binding: f.Site}).QuarantineFindingFile(f); res.RemediationStatus != "cleaned" {
 					t.Fatalf("result %+v", res)
 				}
 			})

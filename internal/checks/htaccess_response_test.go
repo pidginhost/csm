@@ -148,7 +148,7 @@ func TestHtaccessRestoreCancelledDuringReservation(t *testing.T) {
 	t.Cleanup(SetHtaccessBackupDirForTest(t.TempDir()))
 	content := []byte("Options -Indexes\nSecRuleEngine Off\n")
 	path := responseFile(t, homes, "alice", ".htaccess", content).FilePath
-	if result := CleanHtaccessFile(path); !result.Success {
+	if result := (SiteTarget{}).CleanHtaccessFile(path); !result.Success {
 		t.Fatal(result.Error)
 	}
 	if err := os.WriteFile(path, content, 0600); err != nil {

@@ -180,7 +180,7 @@ func TestPreviewCleanHtaccessFileMatchesTheAppliedAction(t *testing.T) {
 	const body = "# keep\nErrorDocument 404 https://phish.example.tk/oops.html\n# end\n"
 	path := writeHtaccess(t, root, "site", body)
 
-	diff, err := PreviewCleanHtaccessFile(path)
+	diff, err := SiteTarget{}.PreviewCleanHtaccessFile(path)
 	if err != nil {
 		t.Fatalf("preview: %v", err)
 	}
@@ -189,7 +189,7 @@ func TestPreviewCleanHtaccessFileMatchesTheAppliedAction(t *testing.T) {
 	}
 	assertNothingWritten(t, sink, path, body, htaccessBackupDirRoot)
 
-	if res := CleanHtaccessFile(path); !res.Success {
+	if res := (SiteTarget{}).CleanHtaccessFile(path); !res.Success {
 		t.Fatalf("clean: %+v", res)
 	}
 	assertAppliedMatchesPreview(t, sink, path, diff)
@@ -201,7 +201,7 @@ func TestPreviewCleanHtaccessFileFailsOnBinaryContent(t *testing.T) {
 	const body = "# \x00\nErrorDocument 404 https://phish.example.tk/oops.html\n"
 	path := writeHtaccess(t, root, "site", body)
 
-	if diff, err := PreviewCleanHtaccessFile(path); !errors.Is(err, errPreviewBinary) {
+	if diff, err := (SiteTarget{}).PreviewCleanHtaccessFile(path); !errors.Is(err, errPreviewBinary) {
 		t.Fatalf("preview = %q, %v; want the binary refusal", diff, err)
 	}
 	assertNothingWritten(t, sink, path, body, htaccessBackupDirRoot)

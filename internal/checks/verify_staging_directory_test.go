@@ -25,7 +25,7 @@ func TestStagingDirectoryFindingPresenceAndRemediation(t *testing.T) {
 	if HasFix(check) {
 		t.Fatal("staging warning exposed a file remediation action")
 	}
-	if got := ApplyFix(context.Background(), check, "", "", path); got.Error == "" {
+	if got := (SiteTarget{}).ApplyFix(context.Background(), check, "", "", path); got.Error == "" {
 		t.Fatalf("unexpected remediation: %+v", got)
 	}
 	cfg := &config.Config{}
@@ -33,7 +33,7 @@ func TestStagingDirectoryFindingPresenceAndRemediation(t *testing.T) {
 	if got := AutoQuarantineFiles(cfg, []alert.Finding{finding}); len(got) != 0 {
 		t.Fatalf("staging warning auto-remediated: %+v", got)
 	}
-	if _, eligible := QuarantineFindingFile(finding); eligible {
+	if _, eligible := (SiteTarget{Binding: finding.Site}).QuarantineFindingFile(finding); eligible {
 		t.Fatal("staging directory admitted for scan quarantine")
 	}
 	if _, err := os.Stat(path); err != nil {

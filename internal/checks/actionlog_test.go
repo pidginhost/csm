@@ -351,7 +351,7 @@ func TestAccessCleanActionsAndWriteFailures(t *testing.T) {
 				case "php":
 					CleanInfectedFile(path)
 				case "htaccess":
-					CleanHtaccessFile(path)
+					SiteTarget{}.CleanHtaccessFile(path)
 				default:
 					fixHtaccess(path)
 				}

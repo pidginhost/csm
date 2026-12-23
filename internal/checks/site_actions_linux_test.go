@@ -138,7 +138,7 @@ func TestOperatorFixesFilesInDiscoveredSites(t *testing.T) {
 				// Without an operator's authority the same file is refused as
 				// in 4.21.0, and nothing is discovered.
 				h.noDiscovery(t, func() {
-					if res := ApplyFix(context.Background(), fix.check, "", "", path); res.Success || !strings.Contains(res.Error, "outside the allowed remediation roots") {
+					if res := (SiteTarget{}).ApplyFix(context.Background(), fix.check, "", "", path); res.Success || !strings.Contains(res.Error, "outside the allowed remediation roots") {
 						t.Fatalf("fix without authority: %+v", res)
 					}
 				})
@@ -1391,7 +1391,7 @@ func TestPreviewCleanHtaccessInDiscoveredSite(t *testing.T) {
 	h := newSiteActionHost(t)
 	path := h.plant(t, h.p("var/www/c"), ".htaccess")
 	h.noDiscovery(t, func() {
-		if _, err := PreviewCleanHtaccessFile(path); err == nil {
+		if _, err := (SiteTarget{}).PreviewCleanHtaccessFile(path); err == nil {
 			t.Fatal("preview without authority")
 		}
 	})

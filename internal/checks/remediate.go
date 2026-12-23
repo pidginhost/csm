@@ -155,12 +155,6 @@ func HasFix(checkType string) bool {
 	return fixableChecks[checkType]
 }
 
-// ApplyFix executes the remediation action for a finding, below the account
-// and temp roots only.
-func ApplyFix(ctx context.Context, checkType, message, details string, filePath ...string) RemediationResult {
-	return SiteTarget{}.ApplyFix(ctx, checkType, message, details, filePath...)
-}
-
 // ApplyFix is the fix an operator started. A file outside the fix roots
 // needs s to select its discovered site.
 func (s SiteTarget) ApplyFix(ctx context.Context, checkType, message, details string, filePath ...string) RemediationResult {

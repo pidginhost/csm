@@ -47,7 +47,7 @@ func TestCleanHtaccessFileDoesNotFollowPlantedStagingSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res := CleanHtaccessFile(path)
+	res := SiteTarget{}.CleanHtaccessFile(path)
 
 	after, err := os.ReadFile(victim)
 	if err != nil {
@@ -85,7 +85,7 @@ func TestCleanHtaccessFilePreservesOriginalMode(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if res := CleanHtaccessFile(path); !res.Success {
+	if res := (SiteTarget{}).CleanHtaccessFile(path); !res.Success {
 		t.Fatalf("Clean: %v", res.Error)
 	}
 	info, err := os.Stat(path)

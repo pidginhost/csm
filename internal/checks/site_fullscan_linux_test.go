@@ -29,7 +29,7 @@ func TestScanQuarantineReachesFoundSites(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.noDiscovery(t, func() {
-		if res, eligible := QuarantineFindingFile(siteScanFinding(plain, nil)); !eligible || res.Success || !strings.Contains(res.Error, "outside the allowed remediation roots") {
+		if res, eligible := (SiteTarget{}).QuarantineFindingFile(siteScanFinding(plain, nil)); !eligible || res.Success || !strings.Contains(res.Error, "outside the allowed remediation roots") {
 			t.Fatalf("without authority: %+v, %v", res, eligible)
 		}
 	})

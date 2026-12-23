@@ -22,7 +22,7 @@ func TestCleanHtaccessUsesConfiguredAccountRoot(t *testing.T) {
 	config.SetActive(&config.Config{AccountRoots: []string{filepath.Join(root, "*", "public")}})
 	t.Cleanup(func() { config.SetActive(previous) })
 	withHtaccessBackupRoot(t)
-	result := CleanHtaccessFile(path)
+	result := SiteTarget{}.CleanHtaccessFile(path)
 	if !result.Success {
 		t.Fatal(result)
 	}
@@ -35,7 +35,7 @@ func TestCleanHtaccessUsesConfiguredAccountRoot(t *testing.T) {
 	if writeErr := os.WriteFile(sibling, malicious, 0600); writeErr != nil {
 		t.Fatal(writeErr)
 	}
-	if result := CleanHtaccessFile(sibling); result.Success {
+	if result := (SiteTarget{}).CleanHtaccessFile(sibling); result.Success {
 		t.Fatal("cleaned an unconfigured sibling")
 	}
 	unchanged, readErr := os.ReadFile(sibling)

@@ -133,7 +133,7 @@ func TestOperatorAccountFixOnReadOnlyFileLeavesNoCopy(t *testing.T) {
 			}
 			before := treeState(t, quarantine)
 			withSiteWriteAccess(t, func() error { return syscall.EROFS })
-			res := ApplyFix(context.Background(), check, "", "", path)
+			res := SiteTarget{}.ApplyFix(context.Background(), check, "", "", path)
 			if res.Success || !res.Refused || res.Error != readOnlyFileAnswer {
 				t.Errorf("result %+v", res)
 			}

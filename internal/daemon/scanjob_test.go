@@ -843,7 +843,7 @@ func TestScanJobDoesNotCallAlertDispatch(t *testing.T) {
 
 // fakeQuarantineFile returns a quarantine func that moves the file to qdir,
 // allowing daemon tests to operate on a temp dir without touching real paths.
-// It mirrors the minimal behaviour of checks.QuarantineFindingFile:
+// It mirrors the minimal behaviour of checks.SiteTarget.QuarantineFindingFile:
 //   - eligible set: the pure file-quarantine checks (webshell, obfuscated_php, …)
 //   - ineligible: everything else (backdoor_binary, suspicious_crontab, …)
 //   - moves the file to qdir and reports Success when eligible + file exists

@@ -43,11 +43,8 @@ const changedSinceScan = "The file changed after detection. Check the file, then
 // a regular file that is not a symlink, never on a whole directory, and a
 // WordPress core, plugin or theme file is cleaned in place rather than moved,
 // because moving it takes the site down while only the injected code had to go.
-func QuarantineFindingFile(f alert.Finding) (RemediationResult, bool) {
-	return SiteTarget{Binding: f.Site}.QuarantineFindingFile(f)
-}
-
-// QuarantineFindingFile can also clean a file in a found site, or move it out.
+//
+// With s it can also clean a file in a found site, or move it out.
 func (s SiteTarget) QuarantineFindingFile(f alert.Finding) (RemediationResult, bool) {
 	if !eligibleFullScanChecks[f.Check] || f.FilePath == "" || f.Severity != alert.Critical {
 		return RemediationResult{}, false

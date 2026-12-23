@@ -554,7 +554,7 @@ func TestHtaccessReinjectionDuringLaterCleaning(t *testing.T) {
 		t.Fatal("missing report of the process that wrote the file back")
 	}
 	// Advance the removal record before delivery.
-	if result := checks.CleanHtaccessFile(h.path); !result.Success {
+	if result := (checks.SiteTarget{}).CleanHtaccessFile(h.path); !result.Success {
 		t.Fatal(result.Error)
 	}
 	h.inject(t)

@@ -42,7 +42,7 @@ func quarantineSpoolMessage(t *testing.T) (qdir, spoolDir string) {
 	t.Cleanup(checks.SetQuarantineDirForTest(qdir))
 	t.Cleanup(checks.SetEximSpoolDirsForTest([]string{input}))
 
-	res := checks.ApplyFix(context.Background(), "email_phishing_content", "Phishing queued (message: "+restoreSpoolMsgID+")", "")
+	res := checks.SiteTarget{}.ApplyFix(context.Background(), "email_phishing_content", "Phishing queued (message: "+restoreSpoolMsgID+")", "")
 	if !res.Success {
 		t.Fatalf("quarantine spool message: %+v", res)
 	}

@@ -118,7 +118,7 @@ func testOutboundEmailActions(t *testing.T, sender string) {
 			t.Fatal(err)
 		}
 	}
-	res := ApplyFix(context.Background(), finding.Check, finding.Message, finding.Details)
+	res := SiteTarget{}.ApplyFix(context.Background(), finding.Check, finding.Message, finding.Details)
 	if !res.Success || !strings.Contains(res.Action, target) {
 		t.Errorf("quarantine targeted sender text: %+v", res)
 	}

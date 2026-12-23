@@ -446,7 +446,7 @@ func quarantineAsScanJob(t *testing.T, findings []alert.Finding) error {
 		if remediated[f.FilePath] && f.FilePath != "" {
 			continue
 		}
-		result, eligible := QuarantineFindingFile(f)
+		result, eligible := SiteTarget{Binding: f.Site}.QuarantineFindingFile(f)
 		switch {
 		case !eligible:
 		case result.Success:

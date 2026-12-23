@@ -38,7 +38,7 @@ func TestQuarantineFindingFile_RequiresCritical(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, eligible := QuarantineFindingFile(alert.Finding{Severity: alert.High, Check: "suspicious_php_content", FilePath: src})
+	_, eligible := SiteTarget{}.QuarantineFindingFile(alert.Finding{Severity: alert.High, Check: "suspicious_php_content", FilePath: src})
 	if eligible {
 		t.Fatal("a High single-indicator finding must be left for review, not quarantined")
 	}
@@ -59,7 +59,7 @@ func TestQuarantineFindingFile_RefusesDirectories(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, eligible := QuarantineFindingFile(alert.Finding{Severity: alert.Critical, Check: "phishing_directory", FilePath: dir})
+	_, eligible := SiteTarget{}.QuarantineFindingFile(alert.Finding{Severity: alert.Critical, Check: "phishing_directory", FilePath: dir})
 	if eligible {
 		t.Fatal("a directory must be left for review, not moved")
 	}
@@ -79,7 +79,7 @@ func TestQuarantineFindingFile_SkipsSymlinks(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, eligible := QuarantineFindingFile(alert.Finding{Severity: alert.Critical, Check: "webshell", FilePath: link})
+	_, eligible := SiteTarget{}.QuarantineFindingFile(alert.Finding{Severity: alert.Critical, Check: "webshell", FilePath: link})
 	if eligible {
 		t.Fatal("a symlink must be left for review")
 	}
@@ -106,7 +106,7 @@ func TestQuarantineFindingFile_CleansPluginFileInsteadOfMoving(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result, eligible := QuarantineFindingFile(alert.Finding{Severity: alert.Critical, Check: "obfuscated_php", FilePath: src})
+	result, eligible := SiteTarget{}.QuarantineFindingFile(alert.Finding{Severity: alert.Critical, Check: "obfuscated_php", FilePath: src})
 	if !eligible || !result.Success {
 		t.Fatalf("plugin file must be cleaned in place, got eligible=%v result=%+v", eligible, result)
 	}
@@ -149,7 +149,7 @@ func TestQuarantineFindingFile_DoesNotMoveWordPressFileWhenCleaningFails(t *test
 	storeQuarantineBackup = func(string, []byte, QuarantineMeta, os.FileMode) error { return os.ErrPermission }
 	t.Cleanup(func() { storeQuarantineBackup = oldStore })
 
-	result, eligible := QuarantineFindingFile(alert.Finding{
+	result, eligible := SiteTarget{}.QuarantineFindingFile(alert.Finding{
 		Severity: alert.Critical,
 		Check:    "obfuscated_php",
 		FilePath: src,
@@ -175,7 +175,7 @@ func TestQuarantineFindingFile_RefusesNonRegularObjects(t *testing.T) {
 	osFS = fullScanLstatOS{OS: oldOS, info: fullScanFileInfo{mode: os.ModeNamedPipe | 0o600}}
 	t.Cleanup(func() { osFS = oldOS })
 
-	_, eligible := QuarantineFindingFile(alert.Finding{
+	_, eligible := SiteTarget{}.QuarantineFindingFile(alert.Finding{
 		Severity: alert.Critical,
 		Check:    "webshell",
 		FilePath: path,
