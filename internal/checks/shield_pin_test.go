@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -512,5 +513,62 @@ func TestShieldUnstorablePathsDoNotPauseOtherSites(t *testing.T) {
 	}
 	if _, fixed := AutoNeutralizeShieldOverrides(cfg, append(findings, f)); !slices.Equal(fixed, []string{f.Key()}) {
 		t.Fatalf("fixed = %v, want the other site's finding", fixed)
+	}
+}
+
+// PHP also ends an ini line at a lone carriage return, so text CSM takes for
+// a comment can hold a live setting.
+func TestShieldOverrideAfterCarriageReturn(t *testing.T) {
+	const path = "/home/alice/public_html/.user.ini"
+	for _, before := range []string{"; note\r", "# note\r", "[a]\r", "display_errors=0\r", "error_log=\"a\"\r"} {
+		for _, setting := range []string{"auto_prepend_file=/tmp/x.php\n", "auto_prepend_file=\"/tmp/x\r.php\"\r\n", "auto_prepend_file=none\r"} {
+			content := []byte(before + setting + "memory_limit=64M\n")
+			found := FindShieldOverrides(path, content)
+			if len(found) != 1 {
+				t.Errorf("%q: found %+v", content, found)
+				continue
+			}
+			marked := markShieldOverrides(path, content, found)
+			if left := FindShieldOverrides(path, marked); len(left) != 0 {
+				t.Errorf("%q still replaces the Shield: %+v", marked, left)
+			}
+			for line := range phpshield.INILines(marked) {
+				if text := strings.TrimSpace(string(line)); strings.HasPrefix(text, ".php") {
+					t.Errorf("%q leaves part of the value live", marked)
+				}
+			}
+			if !strings.HasPrefix(string(marked), before) || !strings.HasSuffix(string(marked), "memory_limit=64M\n") {
+				t.Errorf("%q changed other settings", marked)
+			}
+		}
+	}
+	quoted := []byte("error_log=\"a\rauto_prepend_file=/tmp/x.php\n\"\n")
+	if found := FindShieldOverrides(path, quoted); len(found) != 0 {
+		t.Errorf("text inside a quoted value reported: %+v", found)
+	}
+}
+
+func TestShieldRestoresSettingAfterCarriageReturn(t *testing.T) {
+	_, path, _, _ := shieldResponseFixture(t, "")
+	body := "; note\rauto_prepend_file=\"none\"\rmemory_limit=64M\n"
+	content := []byte(body)
+	if err := os.WriteFile(path, markShieldOverrides(path, content, FindShieldOverrides(path, content)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := RestoreShieldOverrides(path); err != nil || n != 1 {
+		t.Fatalf("restored %d, %v", n, err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != body {
+		t.Fatalf("restored %q, %v; want %q", got, err, body)
+	}
+}
+
+func TestPHPIniSettingsAfterCarriageReturn(t *testing.T) {
+	sets := parsePHPIniDirectiveSets("; note\rallow_url_include=1\r\n# note\rdisable_functions=\n")
+	if sets[0]["allow_url_include"] != "1" {
+		t.Errorf("missed a live setting: %v", sets)
+	}
+	if _, ok := sets[0]["disable_functions"]; !ok {
+		t.Errorf("missed a live setting: %v", sets)
 	}
 }

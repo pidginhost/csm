@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"iter"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -281,7 +282,7 @@ func (p shieldParser) originalSettings(content []byte) []ShieldOverride {
 	}
 	var original bytes.Buffer
 	markers := make(map[int]string)
-	for line := range bytes.SplitAfterSeq(content, []byte("\n")) {
+	for line := range shieldConfigLines(p.path, content) {
 		for _, marker := range []string{off, blocked} {
 			if bytes.HasPrefix(line, []byte(marker)) {
 				markers[original.Len()] = marker
@@ -297,16 +298,13 @@ func (p shieldParser) originalSettings(content []byte) []ShieldOverride {
 		o.marker = markers[o.start]
 		// A continuation may not borrow a blocked line or mix live
 		// text with a marker CSM would have put on every line.
-		for pos := o.start; pos < o.end; {
+		pos := o.start
+		for line := range shieldConfigLines(p.path, original.Bytes()[o.start:o.end]) {
 			if markers[pos] != o.marker {
 				o.marker = blocked
 				break
 			}
-			n := bytes.IndexByte(original.Bytes()[pos:o.end], '\n')
-			if n < 0 {
-				break
-			}
-			pos += n + 1
+			pos += len(line)
 		}
 	}
 	return settings
@@ -441,7 +439,7 @@ func RestoreShieldOverrides(path string) (int, error) {
 	marker := []byte(shieldOffMarker(path))
 	var count int
 	rw, result := SiteTarget{}.rewriteAccountConfigFile(path, nil, func(_ string, original []byte) ([]byte, string, error) {
-		lines := bytes.SplitAfter(original, []byte("\n"))
+		lines := slices.Collect(shieldConfigLines(path, original))
 		count = 0
 		for i, line := range lines {
 			if bytes.HasPrefix(line, marker) {
@@ -464,6 +462,15 @@ func RestoreShieldOverrides(path string) (int, error) {
 		return 0, nil
 	}
 	return count, nil
+}
+
+// shieldConfigLines splits a file the way its reader does. A marker missing
+// from any of these lines would leave part of a setting live.
+func shieldConfigLines(path string, content []byte) iter.Seq[[]byte] {
+	if filepath.Base(path) == ".user.ini" {
+		return phpshield.INILines(content)
+	}
+	return bytes.Lines(content)
 }
 
 func shieldOffMarker(path string) string {
@@ -491,11 +498,9 @@ func markShieldOverrides(path string, content []byte, overrides []ShieldOverride
 			marker = shieldBlockedMarker(path)
 		}
 		out.Write(content[pos:o.start])
-		for _, line := range bytes.SplitAfter(content[o.start:o.end], []byte("\n")) {
-			if len(line) > 0 {
-				out.WriteString(marker)
-				out.Write(line)
-			}
+		for line := range shieldConfigLines(path, content[o.start:o.end]) {
+			out.WriteString(marker)
+			out.Write(line)
 		}
 		pos = o.end
 	}

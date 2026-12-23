@@ -3,6 +3,7 @@ package phpshield
 import (
 	"bytes"
 	"io"
+	"iter"
 	"os"
 	"path/filepath"
 	"slices"
@@ -116,11 +117,31 @@ type INISetting struct {
 	section    string
 }
 
+// iniLineEnd ends a line where PHP does: at a line feed, a carriage return or
+// both together.
 func iniLineEnd(data []byte, start int) int {
-	if n := bytes.IndexByte(data[start:], '\n'); n >= 0 {
-		return start + n + 1
+	n := bytes.IndexAny(data[start:], "\r\n")
+	if n < 0 {
+		return len(data)
 	}
-	return len(data)
+	end := start + n + 1
+	if data[end-1] == '\r' && end < len(data) && data[end] == '\n' {
+		end++
+	}
+	return end
+}
+
+// INILines yields the lines PHP reads from an ini file, with their endings.
+func INILines(data []byte) iter.Seq[[]byte] {
+	return func(yield func([]byte) bool) {
+		for start := 0; start < len(data); {
+			end := iniLineEnd(data, start)
+			if !yield(data[start:end]) {
+				return
+			}
+			start = end
+		}
+	}
 }
 
 // PrependSettings reads literal prepend assignments outside comments and

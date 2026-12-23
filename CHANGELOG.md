@@ -16,6 +16,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Automatic file response now pauses less often because of a single account.
 - With automatic .htaccess cleaning on, sites can no longer switch off PHP Shield on most PHP setups. Run `csm enable --php-shield` once to apply it.
 - One site can no longer stop CSM from restoring PHP Shield on other sites.
+- CSM now reads site PHP settings files line by line exactly as PHP does.
 
 ### Changed
 

@@ -14,6 +14,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/phpshield"
 	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/state"
 )
@@ -912,8 +913,8 @@ func parsePHPIniDirectiveSets(content string) []map[string]string {
 	sets := []map[string]string{{}}
 	sections := make(map[string]int)
 	current := 0
-	for _, raw := range strings.Split(content, "\n") {
-		line := strings.TrimSpace(raw)
+	for raw := range phpshield.INILines([]byte(content)) {
+		line := strings.TrimSpace(string(raw))
 		line = strings.TrimPrefix(line, "\ufeff")
 		if line == "" || strings.HasPrefix(line, ";") || strings.HasPrefix(line, "#") {
 			continue
