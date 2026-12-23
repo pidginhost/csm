@@ -56,6 +56,9 @@ func (s SiteTarget) QuarantineFindingFile(f alert.Finding) (RemediationResult, b
 	if f.ScanQuarantineRefusal != "" {
 		return RemediationResult{Refused: true, Error: f.ScanQuarantineRefusal}, true
 	}
+	if cleanedSinceScan(f, f.FilePath, info, nil) {
+		return RemediationResult{}, false
+	}
 	roots := effectiveFixRoots(fixQuarantineAllowedRoots, quarantineExtraRoots...)
 	s.scan = true
 	pin, site, err := s.permit(f.FilePath, roots)

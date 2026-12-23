@@ -5,6 +5,7 @@ package checks
 import (
 	"bytes"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/pidginhost/csm/internal/actionlog"
@@ -70,5 +71,17 @@ func TestWeakMatchWithoutDataLeavesTheLimit(t *testing.T) {
 	malware := responseFile(t, homes, "bob", "miner", []byte("detected content"))
 	if actions := AutoQuarantineFiles(cfg, []alert.Finding{malware}); responsePauses(actions) != 0 {
 		t.Fatalf("actions: %+v", actions)
+	}
+}
+
+// A cleaned file gives no row, also when its site was replaced.
+func TestFullScanLeavesACleanedFile(t *testing.T) {
+	replaced := SiteTarget{Binding: &alert.SiteBinding{Root: filepath.Join(t.TempDir(), "site")}}
+	path := filepath.Join(t.TempDir(), "a.php")
+	writeQuarantineSource(t, path, harmlessPHP)
+	f := alert.Finding{Check: "obfuscated_php", Severity: alert.Critical, FilePath: path,
+		DetectLogic: ContentDetectionVersion(), ContentSHA256: hashBytes([]byte(criticalPHP))}
+	if got, eligible := replaced.QuarantineFindingFile(f); eligible {
+		t.Fatalf("row: %+v", got)
 	}
 }
