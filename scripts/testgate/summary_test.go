@@ -1,0 +1,320 @@
+package main
+
+import (
+	"bytes"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// events renders one completed package with the given top-level results.
+func events(pkg string, actions ...string) string {
+	var out strings.Builder
+	out.WriteString(`{"Action":"start","Package":"` + pkg + `"}` + "\n")
+	final := "pass"
+	for i, action := range actions {
+		name := "Test" + string(rune('A'+i))
+		out.WriteString(`{"Action":"run","Package":"` + pkg + `","Test":"` + name + `"}` + "\n")
+		out.WriteString(`{"Action":"` + action + `","Package":"` + pkg + `","Test":"` + name + `/private-sample-case"}` + "\n")
+		out.WriteString(`{"Action":"` + action + `","Package":"` + pkg + `","Test":"` + name + `"}` + "\n")
+		if action == "fail" {
+			final = "fail"
+		}
+	}
+	out.WriteString(`{"Action":"` + final + `","Package":"` + pkg + `"}` + "\n")
+	return out.String()
+}
+
+const (
+	cleanSARIF = `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"tool"}},"results":[]}]}`
+	coverage   = `{"cpanel_coverage":"present","package_checks":"passed","server":"91","snapshot":"fixture"}`
+	waiver     = `{"cpanel_coverage":"absent","reason":"cPanel test server is down for <b>maintenance</b>","package_checks":"not run"}`
+)
+
+func hostLog(platform, kernel string) string {
+	return "remote banner\nplatform: " + platform + "\nkernel: " + kernel + "\n" +
+		"=== RUN   TestOne\n    one_test.go:1: host detail\n=== RUN   TestOne/case\n--- PASS: TestOne (0.00s)\n    --- PASS: TestOne/case (0.00s)\n" +
+		"=== RUN   TestTwo\n--- SKIP: TestTwo (0.00s)\nPASS\ncoverage: 5.5% of statements in ./internal/...\n"
+}
+
+// passingReports holds every report a release pipeline keeps, all clean.
+func passingReports() map[string]string {
+	inventory := `[{"Package":"pkg","Name":"TestA"}]`
+	return map[string]string{
+		"gate-results/unit.jsonl":                         events("first", "pass", "pass", "skip") + events("second", "pass"),
+		"production-results/portable/tests.jsonl":         events("pkg", "pass", "skip"),
+		"production-results/portable/inventory.json":      inventory,
+		"production-results/portable/queue-required.json": inventory,
+		"production-results/kernel/tests.jsonl":           events("pkg", "pass"),
+		"production-results/kernel/inventory.json":        inventory,
+		"production-results/kernel/queue-required.json":   inventory,
+		"production-results/kernel/engines.txt":           "go version go1.27.5 linux/amd64\nCPUs 8\nLinux build-host 5.14.0-611.49.2.el9_7.x86_64 #1 SMP x86_64 GNU/Linux\n",
+		"corpus-results/tests.jsonl":                      events("corpus", "pass"),
+		"attack-corpus-results/tests.jsonl":               events("attack", "pass", "pass"),
+		"dist/integ-alma9.log":                            hostLog("almalinux 9.7", "5.14.0-611.49.2.el9_7.x86_64"),
+		"dist/integ-ubuntu24.log":                         hostLog("ubuntu 24.04", "6.8.0-90-generic"),
+		"dist/integ-cpanel.log":                           hostLog("almalinux 8.10", "4.18.0-553.186.1.el8_10.x86_64"),
+		"dist/cpanel-release.json":                        coverage,
+		".cache/systemd-account-roots/result":             "PASS\n",
+		"gate-results/lint.sarif":                         cleanSARIF,
+		"gate-results/lint-tagged.sarif":                  cleanSARIF,
+		"gosec.sarif":                                     cleanSARIF,
+		"gate-results/gosec-tagged.sarif":                 cleanSARIF,
+		"gate-results/govulncheck.sarif":                  cleanSARIF,
+		"gate-results/fixtures.txt":                       "282 fixture file(s) checked; no disallowed IPv4 literals.\n4000 file(s) scanned for private terms; none found.\n",
+		"gate-results/promtool.txt":                       "Checking example.yml\n SUCCESS: example.yml is valid prometheus config file syntax\n\n",
+	}
+}
+
+// summarize writes the reports to a scratch directory and returns what the job
+// log and the two published files hold.
+func summarize(t *testing.T, reports map[string]string) (log, text, line string, err error) {
+	t.Helper()
+	dir := t.TempDir()
+	for name, content := range reports {
+		path := filepath.Join(dir, name)
+		if mkErr := os.MkdirAll(filepath.Dir(path), 0o700); mkErr != nil {
+			t.Fatal(mkErr)
+		}
+		if writeErr := os.WriteFile(path, []byte(content), 0o600); writeErr != nil {
+			t.Fatal(writeErr)
+		}
+	}
+	output := filepath.Join(dir, "release-summary")
+	var out bytes.Buffer
+	err = writeSummary(dir, output, "v9.0.0", &out)
+	read := func(name string) string {
+		data, readErr := os.ReadFile(filepath.Join(output, name))
+		if readErr != nil && !os.IsNotExist(readErr) {
+			t.Fatal(readErr)
+		}
+		return string(data)
+	}
+	return out.String(), read("test-summary.txt"), read("test-summary-line.txt"), err
+}
+
+func TestSummaryListsSuitesGatesPlatformsAndCounts(t *testing.T) {
+	log, text, line, err := summarize(t, passingReports())
+	if err != nil {
+		t.Fatalf("clean reports refused: %v\n%s", err, log)
+	}
+	const wantText = `CSM v9.0.0 test results
+
+SUITE                      RESULT  PASSED  SKIPPED  FAILED  PLATFORM        KERNEL
+Unit tests                 pass    3       1        0       container       -
+Unit tests, shipped build  pass    1       1        0       container       -
+Kernel tests               pass    1       0        0       container       5.14.0-611.49.2.el9_7.x86_64
+Clean application corpus   pass    1       0        0       container       -
+Attack replay corpus       pass    2       0        0       container       -
+Integration, AlmaLinux     pass    1       1        0       almalinux 9.7   5.14.0-611.49.2.el9_7.x86_64
+Integration, Ubuntu        pass    1       1        0       ubuntu 24.04    6.8.0-90-generic
+Integration, cPanel        pass    1       1        0       almalinux 8.10  4.18.0-553.186.1.el8_10.x86_64
+
+GATE                                RESULT
+cPanel package install and upgrade  pass
+Packaged service under systemd      pass
+Lint                                pass
+Lint, all build tags                pass
+Security analysis                   pass
+Security analysis, shipped build    pass
+Known vulnerabilities               pass
+Fixture privacy                     pass
+Prometheus example                  pass
+
+Waivers: none
+`
+	if text != wantText {
+		t.Errorf("summary:\n%s\nwant:\n%s", text, wantText)
+	}
+	if log != text {
+		t.Errorf("the job log shows a different summary:\n%s", log)
+	}
+	const wantLine = "Test results: 8 suites and 9 gates passed, with 11 tests passed and 5 skipped. " +
+		"Platforms: almalinux 9.7, ubuntu 24.04, almalinux 8.10. " +
+		"Kernels: 5.14.0-611.49.2.el9_7.x86_64, 6.8.0-90-generic, 4.18.0-553.186.1.el8_10.x86_64.\n"
+	if line != wantLine {
+		t.Errorf("line = %q\nwant   %q", line, wantLine)
+	}
+}
+
+// Integration records the reason when the licensed test server is
+// unavailable. The release must show it and count nothing as passed there.
+func TestSummaryShowsTheWaiverWithItsReason(t *testing.T) {
+	reports := passingReports()
+	reports["dist/cpanel-release.json"] = waiver
+	delete(reports, "dist/integ-cpanel.log")
+	log, text, line, err := summarize(t, reports)
+	if err != nil {
+		t.Fatalf("recorded waiver refused: %v\n%s", err, log)
+	}
+	for _, want := range []string{
+		"Integration, cPanel        waived  -       -        -       -              -\n",
+		"cPanel package install and upgrade  waived\n",
+		"Waivers: cPanel: cPanel test server is down for <b>maintenance</b>\n",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("summary misses %q:\n%s", want, text)
+		}
+	}
+	// GitHub renders the line as Markdown, so the reason must not add markup.
+	for _, want := range []string{"7 suites and 8 gates passed", "Waived: cPanel (cPanel test server is down for &lt;b&gt;maintenance&lt;/b&gt;)."} {
+		if !strings.Contains(line, want) {
+			t.Errorf("line misses %q: %s", want, line)
+		}
+	}
+	if strings.Contains(line, "8.10") || strings.Contains(line, "4.18") {
+		t.Errorf("line claims a platform that did not run: %s", line)
+	}
+
+	reports["dist/cpanel-release.json"] = `{"cpanel_coverage":"absent","reason":" "}`
+	if _, _, _, err := summarize(t, reports); err == nil {
+		t.Error("a waiver without a reason was published")
+	}
+}
+
+func TestSummaryRefusesMissingAndUnreadableReports(t *testing.T) {
+	for name := range passingReports() {
+		for label, content := range map[string]string{"absent": "", "empty": "", "unparsable": "not a report\n"} {
+			t.Run(name+"/"+label, func(t *testing.T) {
+				reports := passingReports()
+				reports[name] = content
+				if label == "absent" {
+					delete(reports, name)
+				}
+				log, text, line, err := summarize(t, reports)
+				if err == nil {
+					t.Fatalf("release accepted without a usable report:\n%s", log)
+				}
+				if !strings.Contains(log, " missing") {
+					t.Errorf("report does not read as missing:\n%s", log)
+				}
+				if text != "" || line != "" {
+					t.Error("an incomplete summary was written for publication")
+				}
+			})
+		}
+	}
+}
+
+func TestSummaryRefusesFailedAndIncompleteResults(t *testing.T) {
+	truncated := events("pkg", "pass")
+	truncated = truncated[:strings.LastIndex(strings.TrimSpace(truncated), "\n")+1]
+	for _, tc := range []struct{ label, report, content, want string }{
+		{"failed test", "gate-results/unit.jsonl", events("pkg", "pass", "fail"), "fail"},
+		{"package that does not build", "gate-results/unit.jsonl", events("ok", "pass") + `{"Action":"fail","Package":"broken"}` + "\n", "fail"},
+		{"package without a verdict", "gate-results/unit.jsonl", events("ok", "pass") + truncated, "missing"},
+		{"nothing ran", "gate-results/unit.jsonl", events("pkg"), "missing"},
+		{"everything skipped", "attack-corpus-results/tests.jsonl", events("pkg", "skip"), "missing"},
+		{"required kernel test skipped", "production-results/kernel/tests.jsonl", events("pkg", "skip", "pass"), "missing"},
+		{"selected test not run", "production-results/portable/inventory.json", `[{"Package":"pkg","Name":"TestGone"}]`, "missing"},
+		{"failed host test", "dist/integ-alma9.log", strings.Replace(hostLog("almalinux 9.7", "5.14.0"), "--- PASS: TestOne (", "--- FAIL: TestOne (", 1), "fail"},
+		{"host suite cut short", "dist/integ-alma9.log", strings.Replace(hostLog("almalinux 9.7", "5.14.0"), "\nPASS\n", "\n", 1), "missing"},
+		{"host suite panicked", "dist/integ-alma9.log", strings.Replace(hostLog("almalinux 9.7", "5.14.0"), "\nPASS\n", "\nFAIL\n", 1), "fail"},
+		{"host without a kernel", "dist/integ-alma9.log", hostLog("almalinux 9.7", ""), "missing"},
+		{"host with an odd platform", "dist/integ-alma9.log", hostLog("server1.example.com", "5.14.0"), "missing"},
+		{"kernel line with an odd release", "production-results/kernel/engines.txt", "Linux build-host server1.example.com #1\n", "missing"},
+		{"analyser finding", "gosec.sarif", strings.Replace(cleanSARIF, `"results":[]`, `"results":[{"ruleId":"G101","level":"note"}]`, 1), "fail"},
+		{"called vulnerability", "gate-results/govulncheck.sarif", strings.Replace(cleanSARIF, `"results":[]`, `"results":[{"level":"error"}]`, 1), "fail"},
+		{"analyser without results", "gosec.sarif", strings.Replace(cleanSARIF, `,"results":[]`, "", 1), "missing"},
+		{"analyser without runs", "gosec.sarif", `{"version":"2.1.0","runs":[]}`, "missing"},
+		{"service failed", ".cache/systemd-account-roots/result", "FAIL\n", "fail"},
+		{"service not run", ".cache/systemd-account-roots/result", "NOT RUN\n", "missing"},
+		{"private-term scan skipped", "gate-results/fixtures.txt", "282 fixture file(s) checked; no disallowed IPv4 literals.\nprivate-term scan skipped: no terms file\n", "missing"},
+		{"package checks failed", "dist/cpanel-release.json", strings.Replace(coverage, "passed", "failed", 1), "missing"},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			reports := passingReports()
+			reports[tc.report] = tc.content
+			log, text, line, err := summarize(t, reports)
+			if err == nil || text != "" || line != "" {
+				t.Fatalf("release accepted: err=%v\n%s", err, log)
+			}
+			if !strings.Contains(log, " "+tc.want) {
+				t.Errorf("result does not read as %q:\n%s", tc.want, log)
+			}
+		})
+	}
+}
+
+// govulncheck lists advisories for code CSM never calls as warnings and notes.
+// Its own gate passes on those.
+func TestSummaryAcceptsUncalledVulnerabilities(t *testing.T) {
+	reports := passingReports()
+	reports["gate-results/govulncheck.sarif"] = strings.Replace(cleanSARIF, `"results":[]`, `"results":[{"level":"note"},{"level":"warning"}]`, 1)
+	if log, _, _, err := summarize(t, reports); err != nil {
+		t.Fatalf("uncalled advisories block the release: %v\n%s", err, log)
+	}
+}
+
+// Attack corpus tests are named after private samples, and uname names the
+// build host. Neither may reach the published text, the job log or an error.
+func TestSummaryNamesNoTestSampleOrHost(t *testing.T) {
+	for _, action := range []string{"pass", "fail"} {
+		reports := passingReports()
+		reports["attack-corpus-results/tests.jsonl"] = events("attack", "pass", action)
+		log, text, line, err := summarize(t, reports)
+		if (err == nil) != (action == "pass") {
+			t.Fatalf("%s: err=%v", action, err)
+		}
+		all := log + text + line
+		if err != nil {
+			all += err.Error()
+		}
+		for _, private := range []string{"private-sample-case", "TestB", "build-host", "remote banner", "fixture\"", "host detail"} {
+			if strings.Contains(all, private) {
+				t.Errorf("%s: %q was published:\n%s", action, private, all)
+			}
+		}
+	}
+}
+
+// The job log caps out below the size of the event stream, so it gets the
+// failures only, with everything needed to read them.
+func TestFailuresPrintsOnlyWhatFailed(t *testing.T) {
+	const stream = `{"Action":"start","Package":"good"}
+{"Action":"output","Package":"good","Test":"TestGood","Output":"quiet detail\n"}
+{"Action":"pass","Package":"good","Test":"TestGood"}
+{"Action":"output","Package":"good","Output":"ok good\n"}
+{"Action":"pass","Package":"good"}
+{"ImportPath":"broken","Action":"build-output","Output":"broken.go:3: undefined: x\n"}
+{"ImportPath":"broken","Action":"build-fail"}
+plain text from the toolchain
+{"Action":"output","Package":"bad","Test":"TestBad","Output":"    bad_test.go:9: wrong value\n"}
+{"Action":"fail","Package":"bad","Test":"TestBad"}
+{"Action":"output","Package":"bad","Output":"panic: outside a test\n"}
+{"Action":"fail","Package":"bad"}
+`
+	var out strings.Builder
+	if err := printFailures(strings.NewReader(stream), &out); err != nil {
+		t.Fatal(err)
+	}
+	const want = `broken.go:3: undefined: x
+plain text from the toolchain
+    bad_test.go:9: wrong value
+FAILED bad TestBad
+panic: outside a test
+FAILED bad
+`
+	if out.String() != want {
+		t.Errorf("failures:\n%s\nwant:\n%s", out.String(), want)
+	}
+
+	// One runaway test must not push the others out of the log.
+	long := strings.Repeat(`{"Action":"output","Package":"p","Test":"T","Output":"line\n"}`+"\n", 5000)
+	out.Reset()
+	if err := printFailures(strings.NewReader(long+`{"Action":"fail","Package":"p","Test":"T"}`), &out); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(out.String(), "line\n"); got != failureLines {
+		t.Errorf("printed %d lines of one test, want %d", got, failureLines)
+	}
+	if err := printFailures(io.MultiReader(strings.NewReader("{"), errorReader{}), io.Discard); err == nil {
+		t.Error("a read error was hidden")
+	}
+}
+
+type errorReader struct{}
+
+func (errorReader) Read([]byte) (int, error) { return 0, io.ErrClosedPipe }

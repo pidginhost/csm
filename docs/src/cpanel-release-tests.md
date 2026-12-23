@@ -38,9 +38,10 @@ The reason must:
 
 - have at least 12 characters after trimming,
 - contain at least two words,
-- fit on one line.
+- fit on one line,
+- contain no address, hostname, mailbox or path.
 
-Blank values and bare flags such as `1` are rejected. The reason is published in the pipeline log and in `dist/cpanel-release.json` as `cpanel_coverage: "absent"`. The variable has no effect while `INTEGRATION_CPANEL_SERVER` is set.
+Blank values and bare flags such as `1` are rejected. The reason is published on the release page and in the [test summary](development.md#published-test-results). It is also in the pipeline log and in `dist/cpanel-release.json`, next to `cpanel_coverage: "absent"`. The variable has no effect while `INTEGRATION_CPANEL_SERVER` is set.
 
 Do not read such a release as cPanel-tested. That pipeline does not validate:
 
@@ -101,7 +102,7 @@ Integration retains these for one year:
 - cPanel package output,
 - service and journal diagnostics,
 - baseline and candidate status snapshots,
-- integration test output per host,
+- integration test output per host, with the host's platform and kernel,
 - `cpanel-release.json`.
 
 The test server faces the internet, so its journal and logs record third-party addresses. Remote output is written outside the retained paths first, and only copies with every public IP address replaced reach the artifacts and the job log. The preflight log uses the same filter. Reverse DNS names are checked against the address they represent. Documentation, private and loopback addresses stay readable.

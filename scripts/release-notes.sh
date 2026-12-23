@@ -2,7 +2,10 @@
 #
 # Render the GitHub release body for one version of CHANGELOG.md.
 #
-#   release-notes.sh <changelog> <version> <tag> [repo-slug]
+#   release-notes.sh <changelog> <version> <tag> [repo-slug] [test-results]
+#
+# test-results names a file with the one line that sums up the release's test
+# results. The body carries it with a link to the full summary.
 #
 # The changelog is a per-change ledger: a busy cycle leaves well over a
 # hundred entries under one version, and pasting that whole section onto the
@@ -19,8 +22,8 @@
 
 set -eu
 
-if [ "$#" -lt 3 ] || [ "$#" -gt 4 ]; then
-	echo "usage: release-notes.sh <changelog> <version> <tag> [repo-slug]" >&2
+if [ "$#" -lt 3 ] || [ "$#" -gt 5 ]; then
+	echo "usage: release-notes.sh <changelog> <version> <tag> [repo-slug] [test-results]" >&2
 	exit 2
 fi
 
@@ -96,9 +99,20 @@ if [ -z "$SECTION" ]; then
 	exit 1
 fi
 
+RESULTS=""
+if [ "$#" -eq 5 ]; then
+	# A release page without its results would look like one that has none.
+	if ! grep -q '[^[:space:]]' "$5"; then
+		echo "release-notes: no test results in $5" >&2
+		exit 1
+	fi
+	RESULTS="$(cat "$5") Details: [test-summary.txt](https://github.com/$SLUG/releases/download/$TAG/test-summary.txt)"
+fi
+
 HIGHLIGHTS="$(block Highlights)"
 if [ -z "$HIGHLIGHTS" ]; then
 	printf '%s\n' "$SECTION"
+	[ -z "$RESULTS" ] || printf '\n%s\n' "$RESULTS"
 	exit 0
 fi
 
@@ -108,6 +122,8 @@ SECURITY="$(block Security)"
 if [ -n "$SECURITY" ]; then
 	printf '\n%s\n' "$SECURITY"
 fi
+
+[ -z "$RESULTS" ] || printf '\n%s\n' "$RESULTS"
 
 printf '\n%s in this release. Full detail: [CHANGELOG.md](https://github.com/%s/blob/%s/CHANGELOG.md)\n' \
 	"$(changes_phrase)" "$SLUG" "$TAG"

@@ -73,7 +73,6 @@ Two gates are open:
 - WebAuthn for browser administrators
 - Web UI module split
 - Parser and input hardening
-- Published test results per release
 - External security review
 
 ## Priority 4 -- correlation

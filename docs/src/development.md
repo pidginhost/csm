@@ -51,7 +51,7 @@ CGO_LDFLAGS="$(pkg-config --libs --static yara_x_capi)" go build -tags yara ./cm
 
 ### The default CI suite
 
-The default CI job runs every package with the race detector, no extra build tags, and a 30-minute per-package timeout. Run its exact test command on Linux:
+The default CI job runs every package with the race detector, no extra build tags, and a 30-minute per-package timeout. The job adds `-count=1`, so no result is reused, and `-json` for its [report](#test-and-gate-reports). Run the same suite on Linux:
 
 ```bash
 go test -race -timeout=30m -covermode=atomic -coverprofile=coverage.out -coverpkg=./internal/... ./...
@@ -262,6 +262,18 @@ Lint and test jobs use the shared Go cache runner. Compiled and analysis caches 
 
 Inside the integration job, the Ubuntu package index update is retried while the mirror syncs. The image repair and the CSM install run once.
 
+### Test and gate reports
+
+Every lint, test and integration job keeps a machine-readable report. Analyzers write SARIF and tests write the `go test -json` event stream. Jobs whose existing artifacts hold no such report write one to `gate-results/`.
+
+The event stream is longer than GitLab's log limit, so the default test job sends it to `gate-results/unit.jsonl` and prints only the failures. To print the failures of a saved stream:
+
+```bash
+go run ./scripts/testgate -failures gate-results/unit.jsonl
+```
+
+The tag pipeline builds the [published test results](#published-test-results) from these reports. A new job in the lint, test or integration stage needs a report and a row there. A pipeline test fails until it has both.
+
 ### Coverage
 
 The test job uses `gocover-cobertura -strict`, so unresolved package information fails coverage conversion. A successful test job must include every covered package in its report.
@@ -331,7 +343,7 @@ To cut a release:
    git tag vX.Y.Z
    git push origin main vX.Y.Z
    ```
-3. Wait. The tag pipeline runs integration, publishes packages to the mirror, creates the GitHub release, and uploads every artifact including the fresh `merged-coverage.out`. No manual pipeline clicks needed.
+3. Wait. The tag pipeline runs integration, publishes packages to the mirror, creates the GitHub release, and uploads every artifact including the fresh `merged-coverage.out` and the test summary. No manual pipeline clicks needed.
 4. Pin the new release as the cPanel upgrade baseline in `build/integration-upgrade.json`. The test suite fails until you do. See [cPanel release tests](cpanel-release-tests.md#upgrade-from-the-pinned-baseline).
 
 Installs and upgrades on end-user servers come from the GitHub release artifacts or the apt/dnf mirror. The internal GitLab package registry is operational tooling only.
@@ -348,12 +360,40 @@ A release taken without cPanel coverage records `cpanel_coverage: "absent"` in `
 The publishing jobs depend on the gates like this:
 
 - Tag-specific `publish` dependencies require preflight, unit tests, fixtures, corpus, production tags, kernel tests, signed artifacts and integration.
+- Tag-specific `publish` dependencies also require the test summary.
 - Repository publication and the GitLab release depend on `publish`.
-- The GitHub release also directly requires integration and the test gates.
+- The GitHub release also directly requires integration, the test gates and the test summary.
 
 A missing `csm-kernel` runner leaves publication pending. A tag without the cPanel test server needs a waiver to pass preflight.
 
 See [cPanel release tests](cpanel-release-tests.md) for snapshot requirements and [the roadmap](https://github.com/pidginhost/csm/blob/main/ROADMAP.md#release-readiness-gates) for remaining operational readiness work. These configured dependencies are not evidence of a successful live release run.
+
+### Published test results
+
+Every GitHub release carries `test-summary.txt`, and its page carries one line that sums it up. The summary lists:
+
+- each test suite, with its result and the number of passed, skipped and failed tests,
+- the platform and kernel of the kernel tests and of each integration host,
+- each gate, with its result,
+- any waiver, with its reason.
+
+Only top-level tests count, not their subtests. Suites marked `container` run on the CI runner's own kernel, which is not kernel coverage, so they show no kernel.
+
+The `test-summary` job writes both texts from the reports of the lint, test and integration jobs. Nothing in them is written by hand. The job fails when:
+
+- a report is missing, empty, unreadable or incomplete. It reads as `missing`, never as a pass,
+- a suite or gate failed,
+- the [fixture privacy check](#fixture-privacy-check) finds a private term or a non-documentation IPv4 address in the text, or has no list of private terms.
+
+Every publishing job waits for `test-summary`, so a failure stops the release before anything is published. The job log shows the table and names the reports at fault. The reports themselves stay in GitLab, because they name attack samples and hosts.
+
+To render the summary from downloaded job artifacts, unpack them into one directory and run there:
+
+```bash
+testgate -summary release-summary -release vX.Y.Z
+```
+
+Build `testgate` first with `go build -o <path> ./scripts/testgate`.
 
 ### Coverage report on Pages
 
