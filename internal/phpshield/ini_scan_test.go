@@ -23,6 +23,7 @@ func TestPrependSettingsFollowPHPScanner(t *testing.T) {
 		"longest value match":      "a=$\\$\"\r",
 		"quote in a fallback":      "a=\"${xy:-\"b\"}\"\n",
 		"closed only before PHP 8": "a=\"\\\\\" \"\r",
+		"no variable before PHP 8": "a=\"\\\\${\"\r",
 		"closed only since PHP 8":  "a=\"\\\\\" \r",
 	} {
 		data := before + set

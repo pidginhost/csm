@@ -175,7 +175,16 @@ func (s iniScanner) bracket(i int) int {
 
 // quoted returns the offset after the double quote that closes a string.
 func (s iniScanner) quoted(i int) int {
+	first := true // of the string, or of the text after a variable
 	for i < len(s.data) {
+		variable := s.data[i] == '$' && s.at(i+1) == '{'
+		// Older versions take the first byte as it is, even a backslash.
+		if s.old && first && s.data[i] != '"' && !variable {
+			first = false
+			i++
+			continue
+		}
+		first = variable
 		switch s.data[i] {
 		case '"':
 			// Older versions look only at the byte before the quote.
@@ -185,7 +194,7 @@ func (s iniScanner) quoted(i int) int {
 			}
 			return i + 1
 		case '$':
-			if s.at(i+1) == '{' {
+			if variable {
 				i = s.variable(i + 2)
 				continue
 			}
