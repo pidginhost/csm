@@ -288,6 +288,12 @@ func TestQuarantineRecordsAttributesAtTheMove(t *testing.T) {
 					if !bytes.Equal(kept, body) {
 						t.Errorf("quarantine has %q, want %q", kept, body)
 					}
+					if meta.OriginalPath != m.path || meta.Reason == "" || meta.Size != int64(len(body)) {
+						t.Errorf("record lost a field: %+v", meta)
+					}
+					if m.state != "" && strings.HasPrefix(move.name, "scheduled") && meta.FindingID == "" {
+						t.Errorf("record lost the finding: %+v", meta)
+					}
 					if name == "mode" && meta.Mode != "-rw-r-----" {
 						t.Errorf("record has mode %s", meta.Mode)
 					}
@@ -521,24 +527,40 @@ func TestQuarantineRefusesWhenBothNamesHaveNewContent(t *testing.T) {
 	}
 }
 
-// A copy that cannot be read back is a failure, and the file stays.
-func TestQuarantineReadErrorIsAFailure(t *testing.T) {
-	m := automaticMove(t, "backdoor_binary", "miner", "detected content")
-	prev := quarantineBeforeCapturedUnlink
-	t.Cleanup(func() { quarantineBeforeCapturedUnlink = prev })
-	quarantineBeforeCapturedUnlink = func(string) error {
-		copies, err := filepath.Glob(filepath.Join(quarantineDir, "*_miner"))
-		if err != nil || len(copies) != 1 {
-			return fmt.Errorf("copies %q, %v", copies, err)
-		}
-		return os.Remove(copies[0])
-	}
-	report := m.respond()
-	if got, err := os.ReadFile(m.path); err != nil || string(got) != "detected content" {
-		t.Fatalf("the file has %q, %v; %s", got, err, report)
-	}
-	if failedResponses(t, m.state) != 1 {
-		t.Error("not counted as a failure")
+// Without a readable copy or a current record the file goes back, as a failure.
+func TestQuarantineStorageErrorIsAFailure(t *testing.T) {
+	for name, damage := range map[string]func(file, qPath string) error{
+		"copy": func(_, qPath string) error { return os.Remove(qPath) },
+		"record": func(file, qPath string) error {
+			return errors.Join(os.Chmod(file, 0o640), os.Remove(qPath+".meta"), os.Mkdir(qPath+".meta", 0o700))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := automaticMove(t, "backdoor_binary", "miner", "detected content")
+			file := handle(t, m.path)
+			prev := quarantineBeforeCapturedUnlink
+			t.Cleanup(func() { quarantineBeforeCapturedUnlink = prev })
+			quarantineBeforeCapturedUnlink = func(string) error {
+				copies, err := filepath.Glob(filepath.Join(quarantineDir, "*_miner"))
+				if err != nil || len(copies) != 1 {
+					return fmt.Errorf("copies %q, %v", copies, err)
+				}
+				if err := damage(file, copies[0]); err != nil {
+					t.Error(err)
+				}
+				return nil
+			}
+			report := m.respond()
+			if got, err := os.ReadFile(m.path); err != nil || string(got) != "detected content" {
+				t.Fatalf("the file has %q, %v; %s", got, err, report)
+			}
+			if failedResponses(t, m.state) != 1 {
+				t.Error("not counted as a failure")
+			}
+			if left, _ := filepath.Glob(filepath.Join(quarantineDir, "2*")); len(left) != 0 {
+				t.Errorf("left in quarantine: %q", left)
+			}
+		})
 	}
 }
 
