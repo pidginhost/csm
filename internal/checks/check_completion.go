@@ -2,6 +2,7 @@ package checks
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/state"
@@ -159,6 +161,60 @@ func markScanReadError(ctx context.Context, owner string, err error) {
 	if err != nil && !os.IsNotExist(err) {
 		markCheckIncomplete(ctx, owner)
 	}
+}
+
+// siteReadGaps are the paths that one check could not read in a found site. A
+// nil value, as in the walk of a home, records nothing.
+type siteReadGaps struct {
+	first string
+	paths map[string]bool
+}
+
+type siteReadGapsKey struct{}
+
+func siteReadGapsFrom(ctx context.Context) *siteReadGaps {
+	g, _ := ctx.Value(siteReadGapsKey{}).(*siteReadGaps)
+	return g
+}
+
+func (g *siteReadGaps) add(path string) {
+	switch {
+	case g == nil:
+		return
+	case g.paths == nil:
+		g.first, g.paths = path, make(map[string]bool)
+	}
+	g.paths[path] = true
+}
+
+func (g *siteReadGaps) addError(path string, err error) {
+	if err != nil && !nothingToRead(err) {
+		g.add(path)
+	}
+}
+
+// nothingToRead is true for a path that is gone, a link, or no regular file or
+// directory: a walk that follows no links would not have read it.
+func nothingToRead(err error) bool {
+	return os.IsNotExist(err) || errors.Is(err, errNonRegularFile) || errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.ENOTDIR)
+}
+
+// markPathReadError is markScanReadError for a check that reads homes and
+// found sites. In a site the scan report names the path.
+func markPathReadError(ctx context.Context, owner, path string, err error) {
+	if g := siteReadGapsFrom(ctx); g != nil {
+		g.addError(path, err)
+		return
+	}
+	markScanReadError(ctx, owner, err)
+}
+
+func markPathIncomplete(ctx context.Context, owner, path string) {
+	if g := siteReadGapsFrom(ctx); g != nil {
+		g.add(path)
+		return
+	}
+	markCheckIncomplete(ctx, owner)
 }
 
 // Unlike the best-effort inventory, partial discovery cannot authorize a

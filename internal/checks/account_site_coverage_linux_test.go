@@ -4,11 +4,13 @@ package checks
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/pidginhost/csm/internal/alert"
@@ -19,12 +21,22 @@ import (
 
 const uploadsDir = "/wp-content/uploads"
 
+// siteGapRows are the rows that make a scan incomplete.
+func (h *accountSiteHost) siteGapRows(rows []alert.Finding) []string {
+	return slices.DeleteFunc(h.rows(rows), func(row string) bool { return !strings.HasPrefix(row, "account_scan: ") })
+}
+
+// A home reports no read failure of its web shell and PHP checks. A site
+// right below it is read by the scan of the home alone.
 func TestAccountSiteReadFailures(t *testing.T) {
-	for _, tc := range []struct{ site, denied string }{
-		{"var/www/c", ""},
-		{"home/bob/public_html", ""},
-		{"var/www/c", pluginFile},
-		{"var/www/c", "/login.html"},
+	const pages = "CSM could not read %s in the site @/var/www/c, so findings may be missing. Check access, then scan again"
+	for _, tc := range []struct{ site, denied, want string }{
+		{"var/www/c", "", fmt.Sprintf(pages, "@/var/www/c")},
+		{"home/bob/public_html", "", ""},
+		{"var/www/c", pluginFile, fmt.Sprintf(pages, "@/var/www/c"+pluginFile)},
+		{"var/www/c", "/wp-content/plugins/shop/.htaccess", fmt.Sprintf(pages, "@/var/www/c/wp-content/plugins/shop/.htaccess")},
+		{"var/www/c", "/login.html", fmt.Sprintf(pages, "@/var/www/c/login.html")},
+		{"var/www/c", "/wp-content/plugins", fmt.Sprintf(pages, "@/var/www/c/wp-content/plugins")},
 	} {
 		t.Run(tc.site+tc.denied, func(t *testing.T) {
 			h := newAccountSiteHost(t)
@@ -36,17 +48,139 @@ func TestAccountSiteReadFailures(t *testing.T) {
 			path := h.p(tc.site + tc.denied)
 			prev := osFS
 			t.Cleanup(func() { osFS = prev })
-			if tc.denied == "" {
+			if filepath.Ext(tc.denied) == "" {
+				h.dir(t, tc.site+tc.denied)
 				osFS = eaccesOS{OS: prev, deny: map[string]bool{path: true}}
 			} else {
 				h.put(t, tc.site+tc.denied, strings.Repeat(" ", 3500))
 				osFS = unreadableFileOS{OS: prev, deny: map[string]bool{path: true}}
 			}
+			var want []string
+			if tc.want != "" {
+				want = []string{"account_scan: " + tc.want}
+			}
+			wantRows(t, "gaps", h.siteGapRows(RunAccountScan(h.cfg, nil, "bob")), want)
+		})
+	}
+}
+
+// brokenReadOS opens a file whose content cannot be read.
+type brokenReadOS struct {
+	OS
+	path string
+}
+
+func (o brokenReadOS) Open(name string) (*os.File, error) {
+	if name == o.path {
+		return os.OpenFile(name, os.O_WRONLY, 0)
+	}
+	return o.OS.Open(name)
+}
+
+// The other checks of a site read some of the same paths. Here the PHP check
+// runs alone.
+func TestAccountSitePHPCheckNamesItsGaps(t *testing.T) {
+	const dir = "/wp-content/plugins/shop"
+	for name, tc := range map[string]struct {
+		path string
+		fs   func(prev OS, path string) OS
+	}{
+		"directory": {dir, func(prev OS, path string) OS { return eaccesOS{OS: prev, deny: map[string]bool{path: true}} }},
+		"file":      {pluginFile, func(prev OS, path string) OS { return unreadableFileOS{OS: prev, deny: map[string]bool{path: true}} }},
+		".htaccess": {dir + "/.htaccess", func(prev OS, path string) OS { return unreadableFileOS{OS: prev, deny: map[string]bool{path: true}} }},
+		"content":   {pluginFile, func(prev OS, path string) OS { return brokenReadOS{OS: prev, path: path} }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newAccountSiteHost(t)
+			h.put(t, "var/www/c"+pluginFile, "<?php\n")
+			h.put(t, "var/www/c"+dir+"/.htaccess", "")
+			prev := osFS
+			t.Cleanup(func() { osFS = prev })
+			osFS = tc.fs(prev, h.p("var/www/c"+tc.path))
+			ctx, sites := withAccountSites(ContextWithAccountScope(context.Background(), "bob"), h.cfg, "bob", AccountScanOptions{})
+			i := slices.IndexFunc(siteContentChecks, func(c namedCheck) bool { return c.name == "site_php_content" })
+			rows := h.siteGapRows(siteContentChecks[i].fn(context.WithValue(ctx, accountSitesKey{}, sites), h.cfg, nil))
+			if len(rows) != 1 || !strings.Contains(rows[0], "could not read @/var/www/c"+tc.path+" in the site") {
+				t.Errorf("rows %q", rows)
+			}
+		})
+	}
+}
+
+func TestAccountSiteCountsUnreadablePaths(t *testing.T) {
+	h := newAccountSiteHost(t)
+	prev := osFS
+	t.Cleanup(func() { osFS = prev })
+	osFS = eaccesOS{OS: prev, deny: map[string]bool{h.p("var/www/c/a"): true, h.p("var/www/c/b"): true}}
+	h.dir(t, "var/www/c/a")
+	h.dir(t, "var/www/c/b")
+	wantRows(t, "gaps", h.siteGapRows(RunAccountScan(h.cfg, nil, "bob")),
+		[]string{"account_scan: CSM could not read @/var/www/c/a and 1 more in the site @/var/www/c, so findings may be missing. Check access, then scan again"})
+}
+
+// Only a link to a directory that the PHP check needs leaves a scan
+// incomplete. Nothing is read through any link.
+func TestAccountSiteLinksAndMissingPaths(t *testing.T) {
+	const linked = "account_scan: The PHP check does not follow the symbolic link @/var/www/c/%s in the site @/var/www/c, so findings may be missing. Check the files behind the link yourself"
+	for _, tc := range []struct {
+		name    string
+		arrange func(t *testing.T, h *accountSiteHost)
+		want    string
+		file    string
+	}{
+		{name: "no WordPress directory", arrange: func(*testing.T, *accountSiteHost) {}},
+		{name: "file instead of wp-content", arrange: func(t *testing.T, h *accountSiteHost) { h.put(t, "var/www/c/wp-content", "") }},
+		{name: "file instead of plugins", arrange: func(t *testing.T, h *accountSiteHost) { h.put(t, "var/www/c/wp-content/plugins", "") }},
+		{name: "broken link", arrange: func(t *testing.T, h *accountSiteHost) { h.link(t, h.p("gone"), "var/www/c/wp-content") }},
+		{name: "link to a file", arrange: func(t *testing.T, h *accountSiteHost) {
+			h.dir(t, "var/www/c/wp-content")
+			h.link(t, h.put(t, "shared/file", ""), "var/www/c/wp-content/plugins")
+		}},
+		{name: "link to a directory without PHP directories", arrange: func(t *testing.T, h *accountSiteHost) {
+			h.dir(t, "shared/uploads")
+			h.link(t, h.p("shared"), "var/www/c/wp-content")
+		}},
+		{name: "linked wp-content", want: "wp-content", arrange: func(t *testing.T, h *accountSiteHost) {
+			h.put(t, "shared/plugins/shop/load.php", wholeFileShell)
+			h.dir(t, "shared/themes")
+			h.link(t, h.p("shared"), "var/www/c/wp-content")
+		}},
+		{name: "links behind a link", want: "wp-content", arrange: func(t *testing.T, h *accountSiteHost) {
+			h.put(t, "other/shop/load.php", wholeFileShell)
+			h.dir(t, "shared")
+			h.link(t, h.p("other"), "shared/plugins")
+			h.link(t, h.p("shared"), "var/www/c/wp-content")
+		}},
+		{name: "linked plugins", want: "wp-content/plugins", arrange: func(t *testing.T, h *accountSiteHost) {
+			h.put(t, "shared/shop/load.php", wholeFileShell)
+			h.dir(t, "var/www/c/wp-content")
+			h.link(t, h.p("shared"), "var/www/c/wp-content/plugins")
+		}},
+		{name: "linked .htaccess", file: "/wp-content/plugins/shop/notes.txt", arrange: func(t *testing.T, h *accountSiteHost) {
+			h.put(t, "var/www/c/wp-content/plugins/shop/notes.txt", wholeFileShell)
+			h.link(t, h.put(t, "shared/rules", ""), "var/www/c/wp-content/plugins/shop/.htaccess")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newAccountSiteHost(t)
+			prev := osFS
+			t.Cleanup(func() { osFS = prev })
+			osFS = realOS{}
+			tc.arrange(t, h)
 			rows := RunAccountScan(h.cfg, nil, "bob")
-			if !slices.ContainsFunc(rows, func(f alert.Finding) bool {
-				return f.Check == "account_scan" && strings.Contains(f.Message, h.p(tc.site))
-			}) {
-				t.Errorf("no incomplete scan warning for %s: %q", path, h.rows(rows))
+			var want []string
+			if tc.want != "" {
+				want = []string{fmt.Sprintf(linked, tc.want)}
+			}
+			wantRows(t, "gaps", h.siteGapRows(rows), want)
+			var files []string
+			for _, f := range rows {
+				if f.FilePath != "" {
+					files = append(files, strings.TrimPrefix(f.FilePath, h.p("var/www/c")))
+				}
+			}
+			if strings.Join(files, " ") != tc.file {
+				t.Errorf("files %q, want %q", files, tc.file)
 			}
 		})
 	}
@@ -270,6 +404,70 @@ func TestAccountSiteDoesNotFollowPHPLinks(t *testing.T) {
 				t.Errorf("reported another site's PHP: %q", h.rows(rows))
 			}
 		})
+	}
+}
+
+// Each read of a site refuses a link that appears after the listing.
+func TestAccountSiteReadsArePinned(t *testing.T) {
+	h := newAccountSiteHost(t)
+	prev := osFS
+	t.Cleanup(func() { osFS = prev })
+	osFS = realOS{}
+	h.put(t, "var/www/a/b/shop/load.php", wholeFileShell)
+	link := h.link(t, h.p("var/www/a/b/shop"), "var/www/c/shop")
+	site := context.WithValue(context.Background(), accountSitesKey{}, &accountSites{})
+	for name, read := range map[string]func(context.Context) error{
+		"directory": func(ctx context.Context) error {
+			_, err := readAccountPHPDir(ctx, link)
+			return err
+		},
+		"file": func(ctx context.Context) error {
+			f, err := openAccountContent(ctx, link+"/load.php")
+			if err == nil {
+				_ = f.Close()
+			}
+			return err
+		},
+	} {
+		if err := read(context.Background()); err != nil {
+			t.Errorf("control: %s: %v", name, err)
+		}
+		if err := read(site); !errors.Is(err, syscall.ELOOP) && !errors.Is(err, syscall.ENOTDIR) {
+			t.Errorf("%s was read through a link: %v", name, err)
+		}
+	}
+}
+
+// A linked file is no file of the site, whatever its name or size.
+func TestAccountSiteSkipsLinkedFiles(t *testing.T) {
+	h := newAccountSiteHost(t)
+	big := h.put(t, "var/www/a/b/load.php", strings.Repeat(" ", 4096))
+	h.dir(t, "var/www/c/wp-content/plugins/shop")
+	h.link(t, big, "var/www/c"+pluginFile)
+	h.link(t, big, "var/www/c/c99.php")
+	opts := FullScanOptions(h.cfg, false)
+	opts.MaxFileBytes = 1024
+	var files []string
+	for _, f := range RunAccountScanWithOptions(context.Background(), h.cfg, nil, "bob", opts) {
+		if f.FilePath != "" {
+			files = append(files, f.FilePath)
+		}
+	}
+	if len(files) != 0 {
+		t.Errorf("reported %q", files)
+	}
+}
+
+func TestAccountSiteNamesUnreadableLinkTarget(t *testing.T) {
+	h := newAccountSiteHost(t)
+	h.dir(t, "shared")
+	h.dir(t, "var/www/c/wp-content")
+	plugins := h.link(t, h.p("shared"), "var/www/c/wp-content/plugins")
+	prev := osFS
+	t.Cleanup(func() { osFS = prev })
+	osFS = eaccesOS{OS: prev, deny: map[string]bool{plugins: true}}
+	if rows := h.siteGapRows(RunAccountScan(h.cfg, nil, "bob")); len(rows) != 1 || !strings.Contains(rows[0], "symbolic link @/var/www/c/wp-content/plugins ") {
+		t.Errorf("rows %q", rows)
 	}
 }
 

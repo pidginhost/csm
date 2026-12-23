@@ -353,7 +353,7 @@ func scanForWebshells(ctx context.Context, dir string, maxDepth int, names map[s
 	}
 	entries, err := osFS.ReadDir(dir)
 	if err != nil {
-		markScanReadError(ctx, "webshells", err)
+		markPathReadError(ctx, "webshells", dir, err)
 		return
 	}
 
@@ -414,7 +414,7 @@ func scanForWebshells(ctx context.Context, dir string, maxDepth int, names map[s
 			var info os.FileInfo
 			if ctx.Value(accountScanPartialKey{}) != nil {
 				info, err = entry.Info()
-				markScanReadError(ctx, "webshells", err)
+				markPathReadError(ctx, "webshells", fullPath, err)
 			}
 			*findings = append(*findings, alert.Finding{
 				Severity:             alert.Critical,
@@ -428,7 +428,7 @@ func scanForWebshells(ctx context.Context, dir string, maxDepth int, names map[s
 		// File permission anomalies - only check PHP-executable files to keep it fast
 		if isExecutablePHPName(nameLower) {
 			info, err := entry.Info()
-			markScanReadError(ctx, "webshells", err)
+			markPathReadError(ctx, "webshells", fullPath, err)
 			if err == nil {
 				mode := info.Mode()
 				// World-writable PHP

@@ -2230,9 +2230,7 @@ func (s *phpContentScan) scanDir(ctx context.Context, dir string, maxDepth int, 
 	}
 	entries, err := readAccountPHPDir(ctx, dir)
 	if err != nil {
-		if accountSitesFrom(ctx) != nil {
-			markScanReadError(ctx, "php_content", err)
-		}
+		siteReadGapsFrom(ctx).addError(dir, err)
 		// A directory that is gone has no files left to cache. One we cannot
 		// read may still hold them, so its stamps stay.
 		if os.IsNotExist(err) {
@@ -2247,8 +2245,8 @@ func (s *phpContentScan) scanDir(ctx context.Context, dir string, maxDepth int, 
 	// SetHandlers the whole directory must not be able to hide executable PHP
 	// behind a name the stock handler would not run. Read once per directory.
 	if accountSitesFrom(ctx) != nil {
-		overlay, err = overlay.mergeHandlerFile(readTenantHtaccessBounded("/", dir))
-		markScanReadError(ctx, "php_content", err)
+		// After a failed read scanFile reads the file itself and names it.
+		overlay, _ = overlay.mergeHandlerFile(readTenantHtaccessBounded("/", dir))
 	} else {
 		overlay, _ = overlay.mergeDirHtaccess(dir)
 	}
@@ -2348,9 +2346,7 @@ func (s *phpContentScan) scanFile(ctx context.Context, fullPath string, overlay 
 		f, err = osFS.Open(fullPath)
 	}
 	if err != nil {
-		if accountSitesFrom(ctx) != nil {
-			markScanReadError(ctx, "php_content", err)
-		}
+		siteReadGapsFrom(ctx).addError(fullPath, err)
 		return
 	}
 	defer func() { _ = f.Close() }()
@@ -2372,8 +2368,8 @@ func (s *phpContentScan) scanFile(ctx context.Context, fullPath string, overlay 
 	// them, and any skip is a place an attacker can hide a backdoor.
 	result := analyzePHPContentReaderAt(fullPath, f, size)
 	readOK = result.readOK
-	if !readOK && accountSitesFrom(ctx) != nil {
-		markCheckIncomplete(ctx, "php_content")
+	if !readOK {
+		siteReadGapsFrom(ctx).add(fullPath)
 	}
 	if result.severity >= 0 {
 		finding := phpContentFinding(fullPath, result, info, openFileContentSHA256(f))

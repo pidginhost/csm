@@ -159,7 +159,10 @@ func inNestedSite(ctx context.Context, site, dir string) bool {
 }
 
 // eachAccountSite calls walk for every site of this scan that is still the
-// discovered directory, and remembers a site that changed.
+// discovered directory, and remembers a site that changed. A document root
+// right below the home is left out: the home walk reads the same directory to
+// the same depth. It looks for WordPress directories only below wp-content, so
+// a site with that name keeps its walk.
 func eachAccountSite(ctx context.Context, walk func(path string)) {
 	s := accountSitesFrom(ctx)
 	if s == nil {
@@ -168,6 +171,10 @@ func eachAccountSite(ctx context.Context, walk func(path string)) {
 	for _, rec := range s.own {
 		if ctx.Err() != nil {
 			return
+		}
+		base := filepath.Base(rec.Path)
+		if filepath.Dir(rec.Path) == s.home && accountContentDir(base) && base != "wp-content" {
+			continue
 		}
 		if s.unchanged(rec) {
 			walk(rec.Path)
@@ -316,9 +323,16 @@ var siteContentChecks = []namedCheck{
 			dirs = append(dirs, site)
 		}
 		for _, dir := range dirs {
-			if !inNestedSite(ctx, site, dir) {
-				scanDirForObfuscatedPHP(ctx, dir, suspiciousPHPMaxDepth, cfg, findings)
+			if inNestedSite(ctx, site, dir) {
+				continue
 			}
+			if link := linkToPHPDir(site, dir); link != "" {
+				// Other directories can lie behind the same link. The scan
+				// reports an equal row once.
+				*findings = append(*findings, siteGapFinding("The PHP check does not follow the symbolic link %s in the site %s, so findings may be missing. Check the files behind the link yourself", EscapeSiteText(link), EscapeSiteText(site)))
+				continue
+			}
+			scanDirForObfuscatedPHP(ctx, dir, suspiciousPHPMaxDepth, cfg, findings)
 		}
 	})},
 	{"site_phishing", siteContentCheck(func(ctx context.Context, cfg *config.Config, site string, findings *[]alert.Finding) {
@@ -335,6 +349,26 @@ func ignoredSiteDirectory(ctx context.Context, cfg *config.Config, site string) 
 	return scanRespectsIgnores(ctx, cfg) && PathMatchesIgnore(site, cfg.Suppressions.IgnorePaths)
 }
 
+// linkToPHPDir returns the link between site and dir, or "" when there is none
+// or it leads to no directory.
+func linkToPHPDir(site, dir string) string {
+	info, err := osFS.Stat(dir)
+	if err == nil && !info.IsDir() || nothingToRead(err) {
+		return ""
+	}
+	link := ""
+	for ; dir != site; dir = filepath.Dir(dir) {
+		if info, err := osFS.Lstat(dir); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			link = dir
+		}
+	}
+	return link
+}
+
+func siteGapFinding(format string, args ...any) alert.Finding {
+	return alert.Finding{Severity: alert.Warning, Check: "account_scan", Message: fmt.Sprintf(format, args...)}
+}
+
 func inSuspiciousPHPDir(site string) bool {
 	for dir := site; dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
 		if slices.Contains(suspiciousPHPDirs(filepath.Dir(filepath.Dir(dir))), dir) {
@@ -349,13 +383,14 @@ func siteContentCheck(walk func(ctx context.Context, cfg *config.Config, site st
 		var findings []alert.Finding
 		eachAccountSite(ctx, func(site string) {
 			first := len(findings)
-			siteCtx, gaps := withIncompleteCheckCollector(ctx)
-			walk(siteCtx, cfg, site, &findings)
-			if len(gaps.names) != 0 {
-				findings = append(findings, alert.Finding{
-					Severity: alert.Warning, Check: "account_scan",
-					Message: fmt.Sprintf("CSM could not read everything in the site %s. Check access and scan again", EscapeSiteText(site)),
-				})
+			gaps := &siteReadGaps{}
+			walk(context.WithValue(ctx, siteReadGapsKey{}, gaps), cfg, site, &findings)
+			if n := len(gaps.paths); n != 0 {
+				what := EscapeSiteText(gaps.first)
+				if n > 1 {
+					what += fmt.Sprintf(" and %d more", n-1)
+				}
+				findings = append(findings, siteGapFinding("CSM could not read %s in the site %s, so findings may be missing. Check access, then scan again", what, EscapeSiteText(site)))
 			}
 			// Keep finished sites when a later one runs out of time.
 			publishAccountScanFindings(ctx, findings[first:])

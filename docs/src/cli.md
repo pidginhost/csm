@@ -96,7 +96,8 @@ Exit status 3 means the scan did not cover everything:
 - a file was skipped as oversize or unreadable;
 - the account was not found, or it has no home and CSM could not resolve every web server site;
 - with `--all`, CSM could not read every account home;
-- a site directory changed during the scan or a site check could not read it;
+- a site directory changed during the scan;
+- a check could not read a directory or file in a found site, or did not follow a symbolic link to a directory the PHP check reads;
 - not every finding was stored.
 
 On hosts without a panel, a `site_discovery_gap` finding does not change the exit status. It means the account may own further sites that the scan did not cover. Scripts that need to know this must look for the finding in the `--json` report.

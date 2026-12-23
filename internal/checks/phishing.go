@@ -297,7 +297,7 @@ func scanForPhishing(ctx context.Context, dir string, maxDepth int, user string,
 	}
 	entries, err := osFS.ReadDir(dir)
 	if err != nil {
-		markScanReadError(ctx, "phishing", err)
+		markPathReadError(ctx, "phishing", dir, err)
 		return
 	}
 
@@ -332,7 +332,7 @@ func scanForPhishing(ctx context.Context, dir string, maxDepth int, user string,
 		}
 		info, err := entry.Info()
 		if err != nil {
-			markScanReadError(ctx, "phishing", err)
+			markPathReadError(ctx, "phishing", fullPath, err)
 			continue
 		}
 		if !info.Mode().IsRegular() {
@@ -458,7 +458,7 @@ type phishingResult struct {
 func analyzeHTMLForPhishing(ctx context.Context, path string) *phishingResult {
 	f, err := openAccountContent(ctx, path)
 	if err != nil {
-		markScanReadError(ctx, "phishing", err)
+		markPathReadError(ctx, "phishing", path, err)
 		return nil
 	}
 	defer func() { _ = f.Close() }()
@@ -468,7 +468,7 @@ func analyzeHTMLForPhishing(ctx context.Context, path string) *phishingResult {
 	buf := *bufp
 	n, err := io.ReadFull(f, buf)
 	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
-		markCheckIncomplete(ctx, "phishing")
+		markPathIncomplete(ctx, "phishing", path)
 	}
 	if n == 0 {
 		return nil
@@ -911,7 +911,7 @@ func looksLikePersonName(name string) bool {
 func analyzeDirectoryStructure(ctx context.Context, dir string, user string, cfg *config.Config) *alert.Finding {
 	entries, err := osFS.ReadDir(dir)
 	if err != nil {
-		markScanReadError(ctx, "phishing", err)
+		markPathReadError(ctx, "phishing", dir, err)
 		return nil
 	}
 
@@ -1074,7 +1074,7 @@ func looksLikeBusinessName(name string) bool {
 func quickPhishingCheck(ctx context.Context, path string) bool {
 	f, err := openAccountContent(ctx, path)
 	if err != nil {
-		markScanReadError(ctx, "phishing", err)
+		markPathReadError(ctx, "phishing", path, err)
 		return false
 	}
 	defer func() { _ = f.Close() }()
@@ -1082,7 +1082,7 @@ func quickPhishingCheck(ctx context.Context, path string) bool {
 	buf := make([]byte, 4096) // first 4KB is enough for the head, form attrs, brand strings
 	n, err := io.ReadFull(f, buf)
 	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
-		markCheckIncomplete(ctx, "phishing")
+		markPathIncomplete(ctx, "phishing", path)
 	}
 	if n == 0 {
 		return false
@@ -1132,7 +1132,7 @@ func quickPhishingCheck(ctx context.Context, path string) bool {
 func analyzePHPForPhishing(ctx context.Context, path string) *phishingResult {
 	f, err := openAccountContent(ctx, path)
 	if err != nil {
-		markScanReadError(ctx, "phishing", err)
+		markPathReadError(ctx, "phishing", path, err)
 		return nil
 	}
 	defer func() { _ = f.Close() }()
@@ -1142,7 +1142,7 @@ func analyzePHPForPhishing(ctx context.Context, path string) *phishingResult {
 	buf := *bufp
 	n, err := io.ReadFull(f, buf)
 	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
-		markCheckIncomplete(ctx, "phishing")
+		markPathIncomplete(ctx, "phishing", path)
 	}
 	if n == 0 || !mayBePHPPhishing(buf[:n]) {
 		return nil
@@ -1447,7 +1447,7 @@ func isKnownCMSFile(nameLower string) bool {
 func checkPHPRedirector(ctx context.Context, path string) string {
 	f, err := openAccountContent(ctx, path)
 	if err != nil {
-		markScanReadError(ctx, "phishing", err)
+		markPathReadError(ctx, "phishing", path, err)
 		return ""
 	}
 	defer func() { _ = f.Close() }()
@@ -1455,7 +1455,7 @@ func checkPHPRedirector(ctx context.Context, path string) string {
 	buf := make([]byte, 1024)
 	n, err := io.ReadFull(f, buf)
 	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
-		markCheckIncomplete(ctx, "phishing")
+		markPathIncomplete(ctx, "phishing", path)
 	}
 	if n == 0 {
 		return ""
@@ -1623,7 +1623,7 @@ func normalizeCredentialLogText(data []byte) []byte {
 func checkCredentialLog(ctx context.Context, path string) string {
 	f, err := openAccountContent(ctx, path)
 	if err != nil {
-		markScanReadError(ctx, "phishing", err)
+		markPathReadError(ctx, "phishing", path, err)
 		return ""
 	}
 	defer func() { _ = f.Close() }()
@@ -1636,7 +1636,7 @@ func checkCredentialLog(ctx context.Context, path string) string {
 	head := make([]byte, 8192)
 	hn, err := io.ReadFull(f, head)
 	if err != nil && err != io.ErrUnexpectedEOF && err != io.EOF {
-		markCheckIncomplete(ctx, "phishing")
+		markPathIncomplete(ctx, "phishing", path)
 		return ""
 	}
 	head = head[:hn]
@@ -1646,7 +1646,7 @@ func checkCredentialLog(ctx context.Context, path string) string {
 
 	rest, err := io.ReadAll(io.LimitReader(f, credentialLogReadLimit+1-int64(hn)))
 	if err != nil {
-		markScanReadError(ctx, "phishing", err)
+		markPathReadError(ctx, "phishing", path, err)
 		return ""
 	}
 	return analyzeCredentialLog(append(head, rest...), path)
@@ -1722,7 +1722,7 @@ func analyzeCredentialLog(data []byte, path string) string {
 func checkIframePhishing(ctx context.Context, path string) string {
 	f, err := openAccountContent(ctx, path)
 	if err != nil {
-		markScanReadError(ctx, "phishing", err)
+		markPathReadError(ctx, "phishing", path, err)
 		return ""
 	}
 	defer func() { _ = f.Close() }()
@@ -1730,7 +1730,7 @@ func checkIframePhishing(ctx context.Context, path string) string {
 	buf := make([]byte, 3000)
 	n, err := io.ReadFull(f, buf)
 	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
-		markCheckIncomplete(ctx, "phishing")
+		markPathIncomplete(ctx, "phishing", path)
 	}
 	if n == 0 {
 		return ""
@@ -1908,14 +1908,14 @@ func classifyKitZip(ctx context.Context, path string) (zipVerdict, string) {
 	f, err := openAccountContent(ctx, path)
 	if err != nil {
 		if err != errNonRegularFile {
-			markScanReadError(ctx, "phishing", err)
+			markPathReadError(ctx, "phishing", path, err)
 		}
 		return zipNotKit, ""
 	}
 	defer func() { _ = f.Close() }()
 	info, err := f.Stat()
 	if err != nil {
-		markScanReadError(ctx, "phishing", err)
+		markPathReadError(ctx, "phishing", path, err)
 		return zipNotKit, ""
 	}
 	// Out of bounds or not a regular file is a scope decision, not a coverage
@@ -1927,13 +1927,13 @@ func classifyKitZip(ctx context.Context, path string) (zipVerdict, string) {
 	}
 	lister := currentZipLister()
 	if lister == nil || ctx.Err() != nil {
-		markCheckIncomplete(ctx, "phishing")
+		markPathIncomplete(ctx, "phishing", path)
 		return zipNotKit, ""
 	}
 	if zipStrikes.Len() > 0 {
 		sum, hashErr := zipSHA256(f, info)
 		if hashErr != nil || ctx.Err() != nil {
-			markCheckIncomplete(ctx, "phishing")
+			markPathIncomplete(ctx, "phishing", path)
 			return zipNotKit, ""
 		}
 		if zipStrikes.Blocked(sum) {
@@ -1942,7 +1942,7 @@ func classifyKitZip(ctx context.Context, path string) (zipVerdict, string) {
 	}
 	kit, err := phishingKitZipHasEvidence(ctx, lister, f, info.Size())
 	if err != nil {
-		markCheckIncomplete(ctx, "phishing")
+		markPathIncomplete(ctx, "phishing", path)
 		if errors.Is(err, workerproc.ErrWorkerFailed) {
 			if sum, hashErr := zipSHA256(f, info); hashErr == nil {
 				zipStrikes.Record(sum)
