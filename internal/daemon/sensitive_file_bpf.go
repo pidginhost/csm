@@ -145,6 +145,7 @@ func (s *sensitiveFileBPF) refreshDigests(present []string, reportNew bool) map[
 	prevDigests := s.digests
 	s.mu.RUnlock()
 
+	started := time.Now()
 	digests, contents := checks.NextSensitiveDigests(prevDigests, present)
 
 	// Run handles BPF events and refresh ticks in the same select loop, so no
@@ -158,6 +159,13 @@ func (s *sensitiveFileBPF) refreshDigests(present []string, reportNew bool) map[
 	var newFindings []alert.Finding
 	if reportNew {
 		newFindings = checks.DiffSensitiveWatchset(prevDigests, digests, contents, liveReported)
+		var quiet []string
+		for path := range contents {
+			if prevDigests[path] == digests[path] {
+				quiet = append(quiet, path)
+			}
+		}
+		checks.ForgetFileReports(s.store, started, quiet...)
 	} else {
 		newFindings = initialSensitiveFindings(digests)
 	}
@@ -344,7 +352,11 @@ type sensitiveReport struct {
 
 func (s *sensitiveFileBPF) sendWrite(r sensitiveReport) bool {
 	path := r.finding.FilePath
-	digest := contentOnlyDigest(s.digests[path], r.snapshot)
+	previous := s.digests[path]
+	if live, ok := s.liveReported[path]; ok && r.replaceFrom == nil {
+		previous = live
+	}
+	digest := contentOnlyDigest(previous, r.snapshot)
 	if !checks.ReportWatchedChange(sensitiveFileCfg(s.cfg), s.store, r.finding, digest, func(f alert.Finding) bool {
 		return alert.TryEnqueueRetained(s.alertCh, f)
 	}) {

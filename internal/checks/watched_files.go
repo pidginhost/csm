@@ -3,12 +3,15 @@ package checks
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/bpf"
 	"github.com/pidginhost/csm/internal/config"
 	csmlog "github.com/pidginhost/csm/internal/log"
 	"github.com/pidginhost/csm/internal/sshdconf"
@@ -120,7 +123,7 @@ func watchedPatterns(pick func(watchedFile) bool) []string {
 type fileJudgement struct {
 	// findings holds at most one entry per finding name, best one first.
 	findings []alert.Finding
-	// digests maps each file the check read to the SHA-256 of its content.
+	// digests identifies the files behind a change. A removal has no digest.
 	digests map[string]string
 	// accept records the judged state as the check's new reference. Nil means
 	// the file could not be judged.
@@ -129,8 +132,9 @@ type fileJudgement struct {
 
 type fileJudge func(ctx context.Context, cfg *config.Config, st *state.Store, path string) (fileJudgement, error)
 
-// watchedFileMu keeps a watcher and a scheduled check from judging the same
-// change at the same time.
+// Serialize comparisons against the scheduled references. Settling claims
+// on shutdown must never wait for a check stuck reading a file.
+var judgementMu sync.Mutex
 var watchedFileMu sync.Mutex
 
 // reportedFilesKey holds the content each file had when its last change was
@@ -140,6 +144,7 @@ const reportedFilesKey = "_watched_files_reported"
 type reportedFile struct {
 	Digest   string         `json:"digest"`
 	Severity alert.Severity `json:"severity"`
+	Observed int64          `json:"observed,omitempty"`
 }
 
 // covers reports whether a finding about digest says nothing new. A writer
@@ -153,7 +158,7 @@ func reportedFiles(st *state.Store) map[string]reportedFile {
 	reported := make(map[string]reportedFile)
 	if raw, ok := st.GetRaw(reportedFilesKey); ok {
 		// An unreadable record costs a repeated finding, never a missed one.
-		if json.Unmarshal([]byte(raw), &reported) != nil {
+		if json.Unmarshal([]byte(raw), &reported) != nil || reported == nil {
 			return make(map[string]reportedFile)
 		}
 	}
@@ -170,14 +175,20 @@ func saveReportedFiles(st *state.Store, reported map[string]reportedFile) {
 	}
 }
 
+type fileReference struct {
+	st   *state.Store
+	path string
+}
+
 // fileClaim is a change a scheduled check found in a scan that still runs. The
 // scan can be abandoned with its findings, so what a watcher withholds because
 // of the claim is kept until the scan settles it.
 type fileClaim struct {
-	st       *state.Store
-	path     string
-	reported reportedFile
-	withheld []alert.Finding
+	fileReference
+	reported     reportedFile
+	scheduled    alert.Finding
+	watcherMuted bool
+	withheld     *alert.Finding
 }
 
 // checkClaims collects the claims of one check in one scan.
@@ -185,31 +196,63 @@ type checkClaims struct{ claims []*fileClaim }
 
 type checkClaimsKey struct{}
 
-// openClaims holds the claims of every running scan, under watchedFileMu.
-var openClaims []*fileClaim
+// Only the newest, unconsumed claim can cover a watcher observation.
+// An older scan may finish last. Its withheld finding still belongs to it.
+var openClaims = make(map[fileReference]*fileClaim)
 
 func withCheckClaims(ctx context.Context) (context.Context, *checkClaims) {
 	c := &checkClaims{}
 	return context.WithValue(ctx, checkClaimsKey{}, c), c
 }
 
-// settle closes the claims. When the scan delivered them, the watchers that
-// have not looked yet stay silent. Otherwise it returns the findings withheld
-// for them, which nothing else will report.
 func (c *checkClaims) settle(delivered bool) []alert.Finding {
+	return c.finish(delivered, false)
+}
+
+// Only a poller with a different stored reference can catch up after a
+// failed check. The live hook starts over with fresh snapshots on restart.
+func (claim *fileClaim) pollCanRecover() bool {
+	switch bpf.ActiveKind("sensitive_files") {
+	case bpf.BackendBPF, bpf.BackendNone:
+		return false
+	}
+	prev, ok := claim.st.GetRaw("_sensitive_file_hash:" + claim.path)
+	return ok && prev != claim.reported.Digest && !claim.watcherMuted
+}
+
+func (c *checkClaims) finish(delivered, shutdown bool) []alert.Finding {
 	watchedFileMu.Lock()
 	defer watchedFileMu.Unlock()
 	var withheld []alert.Finding
+	var reported map[string]reportedFile
 	for _, claim := range c.claims {
-		openClaims = slices.DeleteFunc(openClaims, func(open *fileClaim) bool { return open == claim })
-		switch {
-		case !delivered:
-			withheld = append(withheld, claim.withheld...)
-		case len(claim.withheld) == 0:
-			reported := reportedFiles(claim.st)
-			reported[claim.path] = claim.reported
-			saveReportedFiles(claim.st, reported)
+		current := openClaims[claim.fileReference] == claim
+		if current {
+			delete(openClaims, claim.fileReference)
 		}
+		if !delivered {
+			if claim.withheld != nil {
+				withheld = append(withheld, *claim.withheld)
+				continue
+			}
+			if !shutdown && current && claim.pollCanRecover() {
+				continue
+			}
+			withheld = append(withheld, claim.scheduled)
+			if shutdown {
+				continue
+			}
+		}
+		if !current {
+			continue
+		}
+		if reported == nil {
+			reported = reportedFiles(claim.st)
+		}
+		reported[claim.path] = claim.reported
+	}
+	if reported != nil {
+		saveReportedFiles(c.claims[0].st, reported)
 	}
 	c.claims = nil
 	return withheld
@@ -220,7 +263,7 @@ func (c *checkClaims) settle(delivered bool) []alert.Finding {
 func parkWithheld(st *state.Store, claims ...*checkClaims) {
 	var withheld []alert.Finding
 	for _, c := range claims {
-		withheld = append(withheld, c.settle(false)...)
+		withheld = append(withheld, c.finish(false, true)...)
 	}
 	if len(withheld) == 0 {
 		return
@@ -237,31 +280,73 @@ func reportScheduledChange(ctx context.Context, cfg *config.Config, st *state.St
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	watchedFileMu.Lock()
-	defer watchedFileMu.Unlock()
+	judgementMu.Lock()
+	defer judgementMu.Unlock()
 	j, err := judge(ctx, cfg, st, path)
 	if err != nil {
 		return j.findings, err
 	}
-	j.accept()
+	dryRun, _ := ctx.Value(scanDryRunKey{}).(bool)
+	preview := dryRun && !st.Baselining()
 	if len(j.findings) == 0 {
+		if ctx.Err() == nil {
+			j.accept()
+		}
 		return nil, nil
 	}
-	f, muted := pickFinding(cfg, st, j.findings)
-	// Nobody is alerted by a muted finding, a dry run or a check that ran out
-	// of time, so the watcher must still report the change.
-	dryRun, _ := ctx.Value(scanDryRunKey{}).(bool)
-	scan, _ := ctx.Value(checkClaimsKey{}).(*checkClaims)
-	if scan != nil && !muted && !dryRun && ctx.Err() == nil {
-		for file, digest := range j.digests {
-			if judgedFile(file) != nil {
-				claim := &fileClaim{st: st, path: file, reported: reportedFile{digest, f.Severity}}
-				scan.claims = append(scan.claims, claim)
-				openClaims = append(openClaims, claim)
-			}
-		}
+	rules := st.LoadSuppressions()
+	f, muted := pickFinding(cfg, st, rules, j.findings)
+	f = changeEvent(f)
+	if preview || ctx.Err() != nil {
+		return []alert.Finding{f}, nil
 	}
-	return []alert.Finding{withSeverityIdentity(f)}, nil
+	scan, _ := ctx.Value(checkClaimsKey{}).(*checkClaims)
+	watchedFileMu.Lock()
+	defer watchedFileMu.Unlock()
+	if ctx.Err() != nil {
+		return []alert.Finding{f}, nil
+	}
+	j.accept()
+	reported := reportedFiles(st)
+	changed := false
+	for file, digest := range j.digests {
+		ref := fileReference{st, file}
+		delete(openClaims, ref)
+		if _, ok := reported[file]; ok {
+			delete(reported, file)
+			changed = true
+		}
+		if scan == nil || muted || dryRun || digest == "" || file != f.FilePath || judgedFile(file) == nil {
+			continue
+		}
+		watcher := alert.Finding{Check: "sensitive_file_modified", FilePath: file}
+		_, silent := pickFinding(cfg, st, rules, []alert.Finding{watcher})
+		claim := &fileClaim{
+			fileReference: ref,
+			reported:      reportedFile{Digest: digest, Severity: f.Severity, Observed: f.Timestamp.UnixNano()},
+			scheduled:     f, watcherMuted: silent,
+		}
+		scan.claims = append(scan.claims, claim)
+		openClaims[ref] = claim
+	}
+	if changed {
+		saveReportedFiles(st, reported)
+	}
+	return []alert.Finding{f}, nil
+}
+
+// An accepted change is an event, even when it restores earlier bytes or
+// preserves the mtime. Keep its identity through queueing and replay. A
+// persistent size warning, in contrast, is the same condition on every scan.
+func changeEvent(f alert.Finding) alert.Finding {
+	if f.Timestamp.IsZero() {
+		f.Timestamp = time.Now()
+	}
+	if f.DedupKey == "" {
+		f.DedupKey = fmt.Sprintf("path=%q", f.FilePath)
+	}
+	f.DedupKey = fmt.Sprintf("%s severity=%s change=%d", f.DedupKey, f.Severity, f.Timestamp.UnixNano())
+	return f
 }
 
 // ReportWatchedChange delivers the finding f of the live or polling watcher.
@@ -274,29 +359,21 @@ func ReportWatchedChange(cfg *config.Config, st *state.Store, f alert.Finding, d
 	if row == nil || cfg == nil || st == nil {
 		return deliver(f)
 	}
-	watchedFileMu.Lock()
-	defer watchedFileMu.Unlock()
-	reported := reportedFiles(st)
+	judgementMu.Lock()
+	defer judgementMu.Unlock()
+	ref := fileReference{st, f.FilePath}
 	if digest != "" {
-		for _, claim := range openClaims {
-			if claim.st == st && claim.path == f.FilePath && claim.reported.covers(f, digest) {
-				claim.withheld = append(claim.withheld, f)
-				return true
-			}
-		}
-		if reported[f.FilePath].covers(f, digest) {
-			delete(reported, f.FilePath)
-			saveReportedFiles(st, reported)
+		f = changeEvent(f)
+		if yieldToScan(ref, f, digest) {
 			return true
 		}
 	}
-	delete(reported, f.FilePath)
 	candidates := []alert.Finding{f}
 	var j fileJudgement
 	if !runnerDisabled(cfg, row.runner) {
 		// Without a judgement f stands on its own.
 		j, _ = row.judge(context.Background(), cfg, st, f.FilePath)
-		if digest != "" && j.digests[f.FilePath] != digest {
+		if !j.matches(f, digest) {
 			// The file changed again after the watcher read it. What explains
 			// the first content says nothing about the next, which the
 			// detector that sees it reports.
@@ -306,9 +383,12 @@ func ReportWatchedChange(cfg *config.Config, st *state.Store, f alert.Finding, d
 			candidates = slices.Insert(candidates, i, withWatcherEvidence(own, f, row.scoring == scoreWriter && digest != ""))
 		}
 	}
-	chosen, _ := pickFinding(cfg, st, candidates)
+	chosen, _ := pickFinding(cfg, st, st.LoadSuppressions(), candidates)
 	if chosen.Check != f.Check {
 		// A scan adds this to its findings, and none will report this one.
+		if j.accept != nil {
+			chosen = changeEvent(chosen)
+		}
 		found := []alert.Finding{chosen}
 		AttributeFileChanges(found)
 		chosen = found[0]
@@ -319,13 +399,80 @@ func ReportWatchedChange(cfg *config.Config, st *state.Store, f alert.Finding, d
 	if j.accept != nil {
 		j.accept()
 	}
-	// The finding also covers new content the watcher did not name, which must
-	// not come back as another change.
-	if read := j.digests[f.FilePath]; len(j.findings) > 0 && read != digest {
-		reported[f.FilePath] = reportedFile{read, chosen.Severity}
-	}
-	saveReportedFiles(st, reported)
+	ForgetFileReports(st, time.Now(), f.FilePath)
 	return true
+}
+
+// ForgetFileReports retires the scheduled reports for paths the watcher
+// has caught up with. Even a quiet poll may have observed a reversion
+// between two writes of the same bytes. Leave reports made during the
+// poll alone, since a scan can see a change after the poll read the file.
+func ForgetFileReports(st *state.Store, started time.Time, paths ...string) {
+	if st == nil || len(paths) == 0 {
+		return
+	}
+	watchedFileMu.Lock()
+	defer watchedFileMu.Unlock()
+	reported := reportedFiles(st)
+	before := len(reported)
+	for _, path := range paths {
+		ref := fileReference{st, path}
+		if claim := openClaims[ref]; claim != nil && claim.reported.Observed <= started.UnixNano() {
+			delete(openClaims, ref)
+		}
+		if reported[path].Observed <= started.UnixNano() {
+			delete(reported, path)
+		}
+	}
+	if len(reported) != before {
+		saveReportedFiles(st, reported)
+	}
+}
+
+func (j fileJudgement) matches(f alert.Finding, digest string) bool {
+	if digest == "" {
+		// Metadata and unknown content cannot vouch for a later read.
+		// Two identical size warnings describe the same ongoing condition.
+		return j.accept == nil && len(j.findings) == 1 && j.findings[0].Message == f.Message
+	}
+	return j.digests[f.FilePath] == digest && (len(j.findings) == 0 || j.findings[0].FilePath == f.FilePath)
+}
+
+func yieldToScan(ref fileReference, f alert.Finding, digest string) bool {
+	watchedFileMu.Lock()
+	defer watchedFileMu.Unlock()
+	if claim := openClaims[ref]; claim != nil && claim.reported.covers(f, digest) {
+		delete(openClaims, ref)
+		if claim.watcherMuted {
+			f = withWatcherEvidence(claim.scheduled, f, false)
+		}
+		claim.withheld = &f
+		return true
+	}
+	reported := reportedFiles(ref.st)
+	if !reported[ref.path].covers(f, digest) {
+		return false
+	}
+	delete(reported, ref.path)
+	saveReportedFiles(ref.st, reported)
+	return true
+}
+
+// StartLiveFileBaseline discards reports against a previous watchset. The
+// live hook starts with a fresh snapshot, unlike the persistent poller.
+func StartLiveFileBaseline(st *state.Store) {
+	if st == nil {
+		return
+	}
+	watchedFileMu.Lock()
+	defer watchedFileMu.Unlock()
+	st.DeleteRaw(reportedFilesKey)
+}
+
+// IsSharedFileFinding identifies scan results the watcher also relies on.
+func IsSharedFileFinding(f alert.Finding) bool {
+	row := judgedFile(f.FilePath)
+	return row != nil && (f.Check == "sensitive_file_modified" || slices.Contains(runnerFindingNames[row.runner], f.Check))
 }
 
 // judgedFile returns the row of a file that both a scheduled check and the
@@ -360,23 +507,13 @@ func withWatcherEvidence(own, seen alert.Finding, lower bool) alert.Finding {
 	if lower || seen.Severity > own.Severity {
 		own.Severity = seen.Severity
 	}
-	return withSeverityIdentity(own)
-}
-
-// withSeverityIdentity keeps a change that evidence lowered from hiding a
-// later one to the same content that nothing explains.
-func withSeverityIdentity(f alert.Finding) alert.Finding {
-	if f.DedupKey != "" {
-		f.DedupKey += " severity=" + f.Severity.String()
-	}
-	return f
+	return own
 }
 
 // pickFinding returns the first candidate the operator has not muted, so
 // muting one finding name never hides a change another name still reports. It
 // also returns whether every candidate was muted.
-func pickFinding(cfg *config.Config, st *state.Store, candidates []alert.Finding) (alert.Finding, bool) {
-	rules := st.LoadSuppressions()
+func pickFinding(cfg *config.Config, st *state.Store, rules []state.SuppressionRule, candidates []alert.Finding) (alert.Finding, bool) {
 	muted := func(f alert.Finding) int {
 		switch {
 		case st.IsSuppressed(f, rules):

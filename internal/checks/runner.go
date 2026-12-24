@@ -1006,6 +1006,7 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 	// scanClaims holds what the watchers left to checks whose findings this
 	// scan returns, unless it is interrupted.
 	scanClaims := make([]*checkClaims, 0, len(enabledChecks))
+	var failedClaims []*checkClaims
 	// incompleteRan collects checks that returned within budget but marked
 	// themselves incomplete; their per-run status finding names still purge.
 	incompleteRan := make([]string, 0)
@@ -1096,9 +1097,8 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 					if store.Baselining() {
 						return
 					}
-					withheld := claims.settle(false)
 					mu.Lock()
-					findings = append(findings, withheld...)
+					failedClaims = append(failedClaims, claims)
 					// The stack trace carries goroutine ids and addresses that
 					// differ on every run; a check that panics each cycle is
 					// one ongoing condition.
@@ -1233,11 +1233,12 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 					parkWithheld(store, claims)
 					return
 				}
-				if !returned {
-					drained = claims.settle(false)
-				}
 				mu.Lock()
-				scanClaims = append(scanClaims, claims)
+				if returned {
+					scanClaims = append(scanClaims, claims)
+				} else {
+					failedClaims = append(failedClaims, claims)
+				}
 				// The check stays out of completedChecks, so these merge into
 				// the latest set without authorizing a purge of the range the
 				// run never reached.
@@ -1261,12 +1262,17 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 		for _, name := range completedThrottled {
 			store.ReleaseThrottle(name)
 		}
-		parkWithheld(store, scanClaims...)
+		parkWithheld(store, append(scanClaims, failedClaims...)...)
 		// The scan did not complete, so keep the caller from replacing the
 		// last completed scan state with partial findings or an empty purge.
 		return nil, nil
 	}
 
+	// A check can fail before another check interrupts the whole scan.
+	// Keep its withheld findings available for replay until this point.
+	for _, claims := range failedClaims {
+		findings = append(findings, claims.settle(false)...)
+	}
 	for _, claims := range scanClaims {
 		claims.settle(true)
 	}

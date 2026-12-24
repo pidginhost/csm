@@ -47,8 +47,8 @@ func (p *sensitiveFilePoller) Run(ctx context.Context) {
 func (p *sensitiveFilePoller) poll() {
 	checks.PollSensitiveFiles(sensitiveFileCfg(p.cfg), p.store, func(f alert.Finding) bool {
 		p.count.Add(1)
-		if !alert.TryEnqueue(p.alertCh, f) {
-			csmlog.Warn("sensitive_file legacy: alert channel full, dropping finding")
+		if !alert.TryEnqueueRetained(p.alertCh, f) {
+			csmlog.Warn("sensitive_file legacy: alert channel full, will retry on next poll")
 			return false
 		}
 		return true

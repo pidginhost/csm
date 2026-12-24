@@ -191,7 +191,11 @@ A scheduled check also reads some of these files. The watcher and the check shar
 | `/etc/cron.d` | `crond_change` |
 | root's crontab | `crontab_change` |
 
-The finding combines what both know, such as the changed accounts and the writing process.
+When the watcher sees the change first, the finding can include both the changed accounts and the writing process. A change to a single SSH drop-in names that drop-in.
+
+Restoring earlier content counts as a new change, even if you dismissed the earlier alert. A dry run leaves the change available for a live alert. The watcher can still report a higher severity or a change to permissions, ownership or a symlink target.
+
+If the alert queue fills, the poller retries on its next pass. CSM saves shared findings left behind by an interrupted scan or a queue timeout for delivery on restart.
 
 When the root password changes together with other passwords, the finding is `root_password_change` and its details list the other accounts.
 

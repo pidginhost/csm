@@ -3,6 +3,7 @@ package checks
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net"
 	"os"
@@ -373,8 +374,12 @@ func judgeSSHDConfig(_ context.Context, _ *config.Config, store *state.Store, _ 
 	hashKey := "_sshd_config_hash"
 	passKey := "_sshd_passwordauthentication"
 	rootKey := "_sshd_permitrootlogin"
+	filesKey := "_sshd_config_files"
 
-	j := fileJudgement{digests: parsed.FileDigests(), accept: func() {
+	digests := parsed.FileDigests()
+	files, _ := json.Marshal(digests)
+	j := fileJudgement{digests: digests, accept: func() {
+		store.SetRaw(filesKey, string(files))
 		store.SetRaw(hashKey, hash)
 		store.SetRaw(passKey, current.PasswordAuthentication)
 		store.SetRaw(rootKey, current.PermitRootLogin)
@@ -383,6 +388,23 @@ func judgeSSHDConfig(_ context.Context, _ *config.Config, store *state.Store, _ 
 	if !exists || prevHash == hash {
 		return j, nil
 	}
+	// The aggregate hash remains authoritative, including on upgrade. Only
+	// attribute a change to a specific file when the previous parse proves it.
+	var previous map[string]string
+	last, _ := store.GetRaw(filesKey)
+	changed := make(map[string]string)
+	if json.Unmarshal([]byte(last), &previous) == nil && previous != nil {
+		for path, digest := range digests {
+			if previous[path] != digest {
+				changed[path] = digest
+			}
+			delete(previous, path)
+		}
+		for removed := range previous {
+			changed[removed] = ""
+		}
+	}
+	j.digests = changed
 	prevPass, _ := store.GetRaw(passKey)
 	prevRoot, _ := store.GetRaw(rootKey)
 	// Without the content in its identity, a dismissal or a recent alert would
@@ -393,6 +415,11 @@ func judgeSSHDConfig(_ context.Context, _ *config.Config, store *state.Store, _ 
 		Message:  "sshd_config modified",
 		FilePath: sshdConfigPath,
 		DedupKey: "content=" + hash,
+	}
+	if len(changed) == 1 {
+		for path := range changed {
+			f.FilePath = path
+		}
 	}
 	// Only alert when the effective setting changed into a dangerous value.
 	// This avoids false positives from commented defaults or Match blocks.

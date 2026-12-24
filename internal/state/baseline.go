@@ -49,6 +49,7 @@ var baselineRules = []baselineRule{
 	{key: "_whm_api_tokens_state", action: baselineRecord, reason: "reference for root API tokens"},
 	{key: "_whm_api_tokens_hash", action: baselineRecord, listedBy: "_whm_api_tokens_state", reason: "older token reference, outdated once the token list is recorded"},
 	{key: "_mysql_super_users", action: baselineRecord, reason: "reference for MySQL superusers"},
+	{key: "_sshd_config_files", action: baselineRecord, reason: "identifies which SSH server configuration file changed"},
 	{key: "_sshd_config_hash", action: baselineRecord, reason: "reference for the SSH server settings"},
 	{key: "_sshd_passwordauthentication", action: baselineRecord, reason: "reference for the SSH server settings"},
 	{key: "_sshd_permitrootlogin", action: baselineRecord, reason: "reference for the SSH server settings"},

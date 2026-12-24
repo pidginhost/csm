@@ -3,9 +3,11 @@
 package daemon
 
 import (
+	"context"
 	"testing"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/bpf"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/state"
@@ -113,5 +115,31 @@ func TestSensitiveFileBPFHoldsFirstLookAtSharedFile(t *testing.T) {
 	}
 	if f := <-alerts; f.Check != "sensitive_file_modified" {
 		t.Fatalf("held finding lost its name: %+v", f)
+	}
+}
+
+func TestSensitiveFileBPFComparesLastDeliveredWrite(t *testing.T) {
+	s, alerts := sharedFileMonitor(t, 2)
+	snapshot := checks.SensitiveFileState{ContentDigest: "b", PathIdentity: "id"}
+	s.liveReported[sharedCronPath] = snapshot
+	s.store.SetRaw("_watched_files_reported", `{"`+sharedCronPath+`":{"digest":"b","severity":1}}`)
+	f := alert.Finding{Check: "sensitive_file_modified", Severity: alert.High, FilePath: sharedCronPath}
+	if !s.sendWrite(sensitiveReport{finding: f, snapshot: snapshot}) || len(alerts) != 1 {
+		t.Fatal("a second write undone before refresh was lost")
+	}
+}
+
+func TestSensitiveFileBPFStartsWithFreshClaims(t *testing.T) {
+	s, alerts := sharedFileMonitor(t, 2)
+	s.store.SetRaw("_watched_files_reported", `{"`+sharedCronPath+`":{"digest":"b","severity":1}}`)
+	old := tryStartSensitiveFileBPFFn
+	t.Cleanup(func() { tryStartSensitiveFileBPFFn = old })
+	tryStartSensitiveFileBPFFn = func(context.Context, chan<- alert.Finding, *config.Config) (bpf.Backend, error) { return s, nil }
+	s.cfg.Detection.SensitiveFilesBackend = "bpf"
+	StartSensitiveFileMonitor(alerts, s.cfg, s.store)
+	f := alert.Finding{Check: "sensitive_file_modified", Severity: alert.High, FilePath: sharedCronPath}
+	snapshot := checks.SensitiveFileState{ContentDigest: "b", PathIdentity: "id"}
+	if !s.sendWrite(sensitiveReport{finding: f, snapshot: snapshot}) || len(alerts) != 1 {
+		t.Fatal("a report from a previous daemon hid a new write")
 	}
 }

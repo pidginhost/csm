@@ -380,24 +380,29 @@ func sensitiveLiveReportMatches(reported, cur SensitiveFileState) bool {
 // daemon delivers from.
 func CheckSensitiveFiles(_ context.Context, _ *config.Config, store *state.Store) []alert.Finding {
 	var findings []alert.Finding
-	pollSensitiveFiles(store, func(f alert.Finding, _ string) { findings = append(findings, f) })
+	pollSensitiveFiles(store, func(f alert.Finding, _ string) bool {
+		findings = append(findings, f)
+		return true
+	})
 	return findings
 }
 
 // PollSensitiveFiles runs CheckSensitiveFiles and delivers each change that no
 // scheduled check has reported.
 func PollSensitiveFiles(cfg *config.Config, store *state.Store, deliver func(alert.Finding) bool) {
-	pollSensitiveFiles(store, func(f alert.Finding, digest string) {
-		ReportWatchedChange(cfg, store, f, digest, deliver)
+	pollSensitiveFiles(store, func(f alert.Finding, digest string) bool {
+		return ReportWatchedChange(cfg, store, f, digest, deliver)
 	})
 }
 
 // pollSensitiveFiles hands emit each finding with the digest of the content it
 // describes, which is empty for a file that was too large to read.
-func pollSensitiveFiles(store *state.Store, emit func(f alert.Finding, digest string)) {
+func pollSensitiveFiles(store *state.Store, emit func(f alert.Finding, digest string) bool) {
 	if store == nil {
 		return
 	}
+	started := time.Now()
+	var quiet []string
 	_, baselineComplete := store.GetRaw(sensitiveFileBaselineKey)
 	paths, complete := expandWatchset("/", store.Baselining())
 	for _, path := range paths {
@@ -421,30 +426,30 @@ func pollSensitiveFiles(store *state.Store, emit func(f alert.Finding, digest st
 		prev, ok := store.GetRaw(key)
 		schedule := cronScheduleSnapshotFingerprint(path, data)
 		prevSchedule, _ := store.GetRaw(scheduleKey)
-		if schedule != "" {
-			store.SetRaw(scheduleKey, hashHex+":"+schedule)
-		} else {
-			store.DeleteRaw(scheduleKey)
+		// Commit both references only after delivery. A rejected change
+		// must still compare against the same content and schedule on retry.
+		accept := func() {
+			store.SetRaw(key, hashHex)
+			if schedule != "" {
+				store.SetRaw(scheduleKey, hashHex+":"+schedule)
+			} else {
+				store.DeleteRaw(scheduleKey)
+			}
 		}
 		if !ok {
-			store.SetRaw(key, hashHex)
 			if baselineComplete {
-				if f, report := EvaluateSensitiveFileAppearance(path); report {
-					emit(f, hashHex)
+				f, report := evaluateSensitiveWatchsetChange(path, "New sensitive system file appeared", data, true, false)
+				if report && !emit(f, hashHex) {
+					continue
 				}
 			}
+			quiet = append(quiet, path)
+			accept()
 			continue
 		}
-		if prev == hashHex {
-			continue
-		}
-		store.SetRaw(key, hashHex)
-		// A content change CSM itself made (e.g. installing a wp-cron) updates
-		// the stored baseline above but raises no finding.
-		if isExpectedSelfWrite(path, data) {
-			continue
-		}
-		if suppressedAsManagedWPCron(path, data) {
+		if prev == hashHex || isExpectedSelfWrite(path, data) || suppressedAsManagedWPCron(path, data) {
+			quiet = append(quiet, path)
+			accept()
 			continue
 		}
 		kind := classifySensitive(path)
@@ -461,8 +466,11 @@ func pollSensitiveFiles(store *state.Store, emit func(f alert.Finding, digest st
 			Timestamp: time.Now(),
 		}
 		scheduleOnly := cronScheduleBaselineUnchanged(prev, prevSchedule, schedule)
-		emit(rescoreSensitive(hashChange, kind, contentForScore, 0, scheduleOnly, time.Now()), hashHex)
+		if emit(rescoreSensitive(hashChange, kind, contentForScore, 0, scheduleOnly, time.Now()), hashHex) {
+			accept()
+		}
 	}
+	ForgetFileReports(store, started, quiet...)
 	if complete && !baselineComplete {
 		store.SetRaw(sensitiveFileBaselineKey, "1")
 	}

@@ -550,14 +550,15 @@ func TestScanInterruptedAfterTheCheckParksWithheldFindings(t *testing.T) {
 func TestWatchedChangeNamesItsAuditedWriter(t *testing.T) {
 	disableSensitiveProvenanceForTest(t)
 	m := mockAuditLog(t, auditFixture(t), auditFixtureEnd)
-	m.readFile = func(string) ([]byte, error) { return []byte("root:b:1\n"), nil }
+	data := []byte("root:b:1\n")
+	m.readFile = func(string) ([]byte, error) { return data, nil }
 	st := newCrontabTestStore(t)
 	st.SetRaw("_shadow_mtime", `"2020-01-01T00:00:00Z"`)
 	st.SetRaw("_shadow_hash", "earlier")
 	st.SetRaw("_shadow_user:root", "earlier")
 	f := alert.Finding{Check: "sensitive_file_modified", Severity: alert.High, FilePath: shadowPath, Timestamp: auditFixtureEnd}
 	var got []alert.Finding
-	ReportWatchedChange(&config.Config{}, st, f, "", func(f alert.Finding) bool { got = append(got, f); return true })
+	ReportWatchedChange(&config.Config{}, st, f, hashBytes(data), func(f alert.Finding) bool { got = append(got, f); return true })
 	if one := requireOne(t, got, "root_password_change"); !strings.Contains(one.Context, auditWritersPrefix) {
 		t.Fatalf("finding names no writer: %+v", one)
 	}

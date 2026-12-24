@@ -5,6 +5,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/bpf"
+	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/state"
 )
@@ -17,6 +18,7 @@ func StartSensitiveFileMonitor(alertCh chan<- alert.Finding, cfg *config.Config,
 		func() bpf.Backend { return newSensitiveFilePoller(cfg, store, alertCh) })
 	if live, ok := backend.(*sensitiveFileBPF); ok {
 		live.store = store
+		checks.StartLiveFileBaseline(store)
 	}
 	return backend
 }
