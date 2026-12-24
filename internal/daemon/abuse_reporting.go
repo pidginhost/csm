@@ -7,7 +7,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"slices"
 	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
@@ -140,23 +139,34 @@ func (d *Daemon) neverReported(ip string) bool {
 	if local, known := netutil.IsHostLocal(addr); local || !known {
 		return true
 	}
-	if db := checks.GetThreatDB(); db == nil || db.IsWhitelisted(ip) {
+	// A startup retry may have a fresh engine after the previous attempt
+	// kept an unreadable list aside. Missing state is only normal otherwise.
+	if d.firewallStateSetAside() != "" {
+		if _, err := os.Stat(filepath.Join(d.cfg.StatePath, "firewall", "state.json")); err != nil {
+			return true
+		}
+	}
+	engine := d.blockEngine.Load()
+	if engine != nil {
+		if engine.ReportProtected(addr) {
+			return true
+		}
+	} else {
+		// The saved list still applies when the firewall is off or failed to start.
+		state, err := firewall.LoadState(d.cfg.StatePath)
+		if err != nil || state.AllowsAddress(addr, time.Now()) {
+			return true
+		}
+	}
+
+	// Read the live lists after waiting for the firewall, without holding
+	// its lock. An answer from a replaced engine cannot authorize a report.
+	db := checks.GetThreatDB()
+	if db == nil {
 		return true
 	}
-	cfg := d.currentCfg()
-	if checks.IsTrustedProxy(ip, cfg) {
-		return true
-	}
-	if engine := d.blockEngine.Load(); engine != nil {
-		return engine.BlockProtected(ip) || engine.AutoBlockSoftAllowed(ip)
-	}
-	// The saved allow list still holds while the firewall is off or failed to start.
-	state, err := firewall.LoadState(cfg.StatePath)
-	if err != nil {
-		return true
-	}
-	return slices.ContainsFunc(state.Allowed, func(e firewall.AllowedEntry) bool { return addr.Equal(net.ParseIP(e.IP)) }) ||
-		slices.ContainsFunc(state.PortAllowed, func(e firewall.PortAllowEntry) bool { return addr.Equal(net.ParseIP(e.IP)) })
+	listed, known := db.WhitelistStatus(ip)
+	return !known || listed || checks.IsTrustedProxy(ip, d.currentCfg()) || d.blockEngine.Load() != engine
 }
 
 type abuseReportQueues struct {

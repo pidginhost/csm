@@ -33,6 +33,7 @@ const (
 // running, hands findings to its alert hook and returns what was queued.
 func reportedBy(t *testing.T, change func(*Daemon), findings ...alert.Finding) []reporting.Report {
 	t.Helper()
+	t.Cleanup(checks.SetGlobalThreatDBForTest(t.TempDir()))
 	reportEveryAddress(t)
 	prevHook, prevCfg := alert.ReportHook, config.Active()
 	t.Cleanup(func() { alert.SetReportHook(prevHook); config.SetActive(prevCfg) })
@@ -106,6 +107,7 @@ func TestAbuseReportNeedsASourceLocalAccountsCannotWrite(t *testing.T) {
 		{"email_php_relay_abuse", "", false},
 		{"email_php_relay_abuse", checks.ProducerPHPRelaySpool, false},
 		{"email_php_form_relay", checks.ProducerPHPRelaySpool, false},
+		{"email_php_form_relay", "", false},
 
 		{"mail_bruteforce", checks.ProducerMailJournal, true},
 		{"mail_bruteforce", checks.ProducerStalwartLog, true},
@@ -176,6 +178,13 @@ func TestAbuseReportSkipsListedAndOwnAddresses(t *testing.T) {
 		want   []string
 	}{
 		{"nothing listed", func(*testing.T, *Daemon) {}, both},
+		{"unreadable state kept aside before startup retry", func(t *testing.T, d *Daemon) {
+			d.fwStateAside = filepath.Join(d.cfg.StatePath, "firewall", "state.json.unreadable")
+			useFirewallEngine(t, d, firewall.FirewallConfig{Enabled: true})
+		}, nil},
+		{"unreadable state kept aside during failed startup", func(t *testing.T, d *Daemon) {
+			d.fwStateAside = filepath.Join(d.cfg.StatePath, "firewall", "state.json.unreadable")
+		}, nil},
 		{"running firewall lists nothing", func(t *testing.T, d *Daemon) {
 			useFirewallEngine(t, d, firewall.FirewallConfig{Enabled: true})
 		}, both},
@@ -199,6 +208,8 @@ func TestAbuseReportSkipsListedAndOwnAddresses(t *testing.T) {
 		{"port allow without a running firewall", func(t *testing.T, d *Daemon) { writeFirewallState(t, d, portAllowed) }, control},
 		{"expired allow without a running firewall", func(t *testing.T, d *Daemon) { writeFirewallState(t, d, expired) }, both},
 		{"unreadable allow list", func(t *testing.T, d *Daemon) { writeFirewallStateBytes(t, d, []byte("{")) }, nil},
+		{"mapped threat whitelist", func(*testing.T, *Daemon) { checks.GetThreatDB().AddWhitelist("::ffff:" + gateIP) }, control},
+		{"expired threat whitelist", func(*testing.T, *Daemon) { checks.GetThreatDB().TempWhitelist(gateIP, -time.Hour) }, both},
 		{"threat whitelist", func(*testing.T, *Daemon) { checks.GetThreatDB().AddWhitelist(gateIP) }, control},
 		{"temporary threat whitelist", func(*testing.T, *Daemon) { checks.GetThreatDB().TempWhitelist(gateIP, time.Hour) }, control},
 		{"configured whitelist", func(*testing.T, *Daemon) { checks.GetThreatDB().SetConfigWhitelist([]string{gateIP}) }, control},
@@ -296,6 +307,7 @@ func TestCentralNeedsConfirmationLocalAccountsCannotWrite(t *testing.T) {
 		{"wp_login_bruteforce", checks.ProducerHAProxyRewritten, false},
 		{"email_php_relay_abuse", "", false},
 		{"email_php_form_relay", checks.ProducerPHPRelaySpool, false},
+		{"email_php_form_relay", "", false},
 
 		{"mail_bruteforce", checks.ProducerMailJournal, true},
 		{"smtp_bruteforce", checks.ProducerEximLog, true},
@@ -313,6 +325,106 @@ func TestCentralNeedsConfirmationLocalAccountsCannotWrite(t *testing.T) {
 			}
 			if _, ok := d.planCentralAction(store, reporting.ActionBlockIfLocalCorroborated, 80, notProtected, f); ok != tc.want {
 				t.Errorf("block planned = %v, want %v", ok, tc.want)
+			}
+		})
+	}
+}
+
+func TestAbuseReportAllowRanges(t *testing.T) {
+	for _, running := range []bool{false, true} {
+		mode := "saved"
+		if running {
+			mode = "running"
+		}
+		t.Run(mode, func(t *testing.T) {
+			cfg := &config.Config{StatePath: t.TempDir()}
+			prev := config.Active()
+			config.SetActive(cfg)
+			t.Cleanup(func() { config.SetActive(prev) })
+			t.Cleanup(checks.SetGlobalThreatDBForTest(t.TempDir()))
+			d := New(cfg, nil, nil, "")
+			if running {
+				useFirewallEngine(t, d, firewall.FirewallConfig{Enabled: true})
+			}
+			for _, tc := range []struct {
+				name  string
+				state firewall.FirewallState
+				ip    string
+				want  bool
+			}{
+				{"mapped", firewall.FirewallState{Allowed: []firewall.AllowedEntry{{IP: "::ffff:" + gateIP}}}, gateIP, true},
+				{"network", firewall.FirewallState{Allowed: []firewall.AllowedEntry{{IP: "198.51.100.0/24", ExpiresAt: time.Now().Add(time.Hour)}}}, gateIP, true},
+				{"mapped network", firewall.FirewallState{PortAllowed: []firewall.PortAllowEntry{{IP: "::ffff:198.51.100.0/120", Port: 22, Proto: "tcp"}}}, gateIP, true},
+				{"IPv6", firewall.FirewallState{Allowed: []firewall.AllowedEntry{{IP: "2001:db8::/64"}}}, "2001:db8::1", true},
+				{"expired network", firewall.FirewallState{Allowed: []firewall.AllowedEntry{{IP: "198.51.100.0/24", ExpiresAt: time.Now().Add(-time.Hour)}}}, gateIP, false},
+			} {
+				writeFirewallState(t, d, tc.state)
+				if got := d.neverReported(tc.ip); got != tc.want {
+					t.Errorf("%s protected = %v, want %v", tc.name, got, tc.want)
+				}
+				if d.neverReported(gateControl) {
+					t.Errorf("%s excluded unrelated address", tc.name)
+				}
+			}
+			writeFirewallStateBytes(t, d, []byte("{"))
+			if !d.neverReported(gateControl) {
+				t.Error("allowed report with unreadable state after a good read")
+			}
+			writeFirewallState(t, d, firewall.FirewallState{})
+			if d.neverReported(gateControl) {
+				t.Error("reporting did not resume after state was readable")
+			}
+		})
+	}
+}
+
+func TestAbuseReportColdFirewallState(t *testing.T) {
+	cfg := &config.Config{StatePath: t.TempDir()}
+	t.Cleanup(checks.SetGlobalThreatDBForTest(t.TempDir()))
+	d := New(cfg, nil, nil, "")
+	useFirewallEngine(t, d, firewall.FirewallConfig{Enabled: true})
+	writeFirewallStateBytes(t, d, []byte("{"))
+	if !d.neverReported(gateIP) {
+		t.Error("reported with unreadable firewall state")
+	}
+	if _, err := os.Stat(filepath.Join(cfg.StatePath, "firewall", "state.json")); err != nil {
+		t.Errorf("report lookup disturbed firewall state: %v", err)
+	}
+}
+
+// A firewall lookup can wait behind a reload. The consumer must see a
+// protection published while it waited, including during the final drain.
+func TestAbuseReportReloadDuringLookup(t *testing.T) {
+	for _, change := range []string{"engine", "infra", "whitelist", "proxy"} {
+		t.Run(change, func(t *testing.T) {
+			got := reportedBy(t, func(d *Daemon) {
+				e := useFirewallEngine(t, d, firewall.FirewallConfig{Enabled: true})
+				replacement, err := firewall.NewEngine(&firewall.FirewallConfig{Enabled: true, InfraIPs: []string{gateIP}}, d.cfg.StatePath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				e.SetSoftAllowChecker(func(ip string) bool {
+					if ip == gateIP {
+						switch change {
+						case "engine":
+							d.setFirewallEngine(replacement)
+						case "infra":
+							e.SetConfig(&firewall.FirewallConfig{Enabled: true, InfraIPs: []string{gateIP}})
+						case "whitelist":
+							checks.GetThreatDB().SetConfigWhitelist([]string{gateIP})
+						case "proxy":
+							cfg := *d.cfg
+							cfg.WebServer.TrustedProxies = []string{gateIP}
+							config.SetActive(&cfg)
+						}
+					}
+					return false
+				})
+				close(d.stopCh)
+			}, gateFinding("pam_bruteforce", checks.ProducerPAMSocket, gateIP),
+				gateFinding("pam_bruteforce", checks.ProducerPAMSocket, gateControl))
+			if len(got) != 1 || got[0].IP != gateControl {
+				t.Fatalf("queued %+v, want only the control", got)
 			}
 		})
 	}

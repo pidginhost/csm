@@ -35,6 +35,8 @@ type ThreatDB struct {
 	feedNets      map[string][]*net.IPNet        // feed name -> CIDRs, so a failed feed keeps coverage
 	whitelist     map[string]bool                // operator-managed (persisted) IPs to never flag
 	whitelistMeta map[string]*whitelistEntry     // expiry metadata
+	// A partial startup read cannot establish that an address is absent.
+	whitelistReadFailed bool
 	// configWhitelist mirrors reputation.whitelist from csm.yaml. It is
 	// replaced wholesale on config reload and never persisted, so the
 	// file stays the source of truth for these entries.
@@ -639,6 +641,29 @@ func SetThreatFeedForTest(name string, ips, nets []string) {
 func (db *ThreatDB) IsWhitelisted(ip string) bool {
 	db.mu.RLock()
 	defer db.mu.RUnlock()
+	return db.isWhitelistedLocked(ip)
+}
+
+// WhitelistStatus checks a canonical report address against the live lists.
+// Older persisted entries can use a different spelling. Keep their original
+// keys for removal and expiry, but treat those aliases as the same address.
+func (db *ThreatDB) WhitelistStatus(ip string) (listed, known bool) {
+	db.mu.RLock()
+	defer db.mu.RUnlock()
+	known = !db.whitelistReadFailed
+	if db.isWhitelistedLocked(ip) {
+		return true, known
+	}
+	addr := net.ParseIP(ip)
+	for raw := range db.whitelist {
+		if strings.Contains(raw, ":") && addr.Equal(net.ParseIP(raw)) && db.isWhitelistedLocked(raw) {
+			return true, known
+		}
+	}
+	return false, known
+}
+
+func (db *ThreatDB) isWhitelistedLocked(ip string) bool {
 	if db.configWhitelist[ip] {
 		return true
 	}
@@ -778,7 +803,8 @@ func (db *ThreatDB) loadPersistedWhitelist() {
 	}
 
 	if sdb := store.Global(); sdb != nil {
-		entries := sdb.ListWhitelist()
+		entries, err := sdb.ReadWhitelist()
+		db.whitelistReadFailed = err != nil
 		now := time.Now()
 		for _, e := range entries {
 			// Skip expired entries
@@ -796,6 +822,7 @@ func (db *ThreatDB) loadPersistedWhitelist() {
 	path := filepath.Join(db.dbPath, "whitelist.txt")
 	f, err := osFS.Open(path)
 	if err != nil {
+		db.whitelistReadFailed = !os.IsNotExist(err)
 		return
 	}
 	defer func() { _ = f.Close() }()
@@ -838,6 +865,10 @@ func (db *ThreatDB) loadPersistedWhitelist() {
 		delete(db.badIPs, ip)
 	}
 
+	if scanner.Err() != nil {
+		db.whitelistReadFailed = true
+		return
+	}
 	if needsRewrite {
 		// Synchronous: the load path runs once at startup, so the cost
 		// is negligible, and a fire-and-forget goroutine would race the

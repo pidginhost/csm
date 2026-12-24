@@ -6,7 +6,10 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
+
+	"github.com/pidginhost/csm/internal/netutil"
 )
 
 // ErrPermanentBlock requires an explicit unblock before a timed Web UI block.
@@ -126,4 +129,27 @@ func (s SubnetEntry) expired(wall, lease time.Time) bool {
 
 func (s SubnetEntry) enforced(wall, lease time.Time) bool {
 	return !s.Unverified && !s.expired(wall, lease)
+}
+
+// AllowsAddress includes port-specific allows because reports name only an
+// address. The live snapshot can still contain expired temporary entries.
+func (s *FirewallState) AllowsAddress(addr net.IP, now time.Time) bool {
+	matches := func(raw string) bool {
+		if !strings.Contains(raw, "/") {
+			return addr.Equal(net.ParseIP(strings.TrimSpace(raw)))
+		}
+		n := netutil.ParseCIDROrIP(raw)
+		return n != nil && n.Contains(addr)
+	}
+	for _, entry := range s.Allowed {
+		if (entry.ExpiresAt.IsZero() || now.Before(entry.ExpiresAt)) && matches(entry.IP) {
+			return true
+		}
+	}
+	for _, entry := range s.PortAllowed {
+		if matches(entry.IP) {
+			return true
+		}
+	}
+	return false
 }

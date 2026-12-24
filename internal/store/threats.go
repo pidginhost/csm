@@ -7,6 +7,7 @@ import (
 	"time"
 
 	bolt "go.etcd.io/bbolt"
+	bolterrors "go.etcd.io/bbolt/errors"
 )
 
 // Threat entry sources. Rows written before source tagging existed carry
@@ -459,21 +460,36 @@ func (db *DB) IsWhitelisted(ip string) bool {
 
 // ListWhitelist returns all whitelist entries (including expired - caller filters).
 func (db *DB) ListWhitelist() []WhitelistEntry {
-	var entries []WhitelistEntry
+	entries, _ := db.ReadWhitelist()
+	return entries
+}
 
-	_ = db.bolt.View(func(tx *bolt.Tx) error {
+// ReadWhitelist keeps readable entries for local lookups, but reports an
+// incomplete list so callers that require a definite absence can refuse.
+func (db *DB) ReadWhitelist() ([]WhitelistEntry, error) {
+	var entries []WhitelistEntry
+	var decodeErr error
+	err := db.bolt.View(func(tx *bolt.Tx) error {
 		b := tx.Bucket([]byte("threats:whitelist"))
+		if b == nil {
+			return bolterrors.ErrBucketNotFound
+		}
 		return b.ForEach(func(k, v []byte) error {
 			var entry WhitelistEntry
-			if json.Unmarshal(v, &entry) != nil {
-				return nil //nolint:nilerr // skip corrupt entry
+			if err := json.Unmarshal(v, &entry); err != nil {
+				decodeErr = err
+			} else if entry.IP == "" || entry.IP != string(k) {
+				decodeErr = fmt.Errorf("invalid whitelist entry")
+			} else {
+				entries = append(entries, entry)
 			}
-			entries = append(entries, entry)
 			return nil
 		})
 	})
-
-	return entries
+	if err != nil {
+		return entries, err
+	}
+	return entries, decodeErr
 }
 
 // PruneExpiredWhitelist deletes expired non-permanent whitelist entries.

@@ -34,15 +34,15 @@ The protection checks exclude an address in any of these groups:
 - Literal IPs and CIDRs in `infra_ips` and `firewall.infra_ips`.
 - Cloudflare edges.
 - Built-in or operator-configured crawler IP ranges.
-- The firewall allow list, including temporary and port-specific entries. While the firewall is off, the saved list still applies.
+- The firewall allow list, including address ranges, temporary entries and port-specific entries. While the firewall is off, the saved list still applies.
 - The threat whitelist, permanent or temporary, and `reputation.whitelist`.
 - The trusted proxies in `web_server.trusted_proxies` and `challenge.trusted_proxies`.
 - The host's own interface addresses.
 - The current addresses of infrastructure hostnames, while the CSM firewall runs.
 
-CSM reads the allow list, whitelists and trusted proxies when it queues each report, so a change applies to the next report without a restart. It refreshes the host's addresses every few minutes. A report already queued for delivery is still sent.
+CSM reads the allow list, whitelists and trusted proxies when it queues each report, so a change applies to the next report without a restart. It refreshes the host's addresses every few minutes. List changes do not affect reports already on disk.
 
-If CSM has never been able to read the host's addresses, or cannot read the saved allow list while the firewall is off, it sends no report. A missed report is safer than a wrong one.
+CSM queues no new reports if it cannot read the firewall allow list, could not load the threat whitelist at startup or has never read the host's addresses. A missing list on a new host counts as empty.
 
 These checks do not consult rDNS crawler results. Teredo clients are not excluded solely for using Teredo. For NAT64 and 6to4 sources, the range, `infra_ips`, Cloudflare and crawler checks also apply to the embedded IPv4 address.
 
@@ -181,7 +181,7 @@ Repeated 429 answers can increase short waits. [Threat Intelligence](threat-inte
 
 Reports first enter a bounded memory queue, then CSM writes them to disk. Memory overflow, failed persistence or a crash before persistence can lose reports. Normal shutdown drains accepted memory work to disk.
 
-Persisted reports survive restarts and are sent to each target in queue order. When a target fails, its later reports wait for the next pass. Other targets can continue receiving theirs.
+CSM discards queued PHP relay reports without sending them. Other persisted reports survive restarts and are sent to each target in queue order. When a target fails, its later reports wait for the next pass. Other targets can continue receiving theirs.
 
 ### Capacity
 
