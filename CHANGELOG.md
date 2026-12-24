@@ -37,7 +37,6 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM reports new AutoSSL certificates even when more logs arrive before it can read an earlier one.
 - WordPress transient alerts stay listed when the local database server is overloaded.
 - On CloudLinux, CSM no longer asks for a reboot when KernelCare already covers the newer installed kernel.
-- CSM keeps the reboot warning when KernelCare names a different kernel with a similar flavour.
 - The next scan still reports changes to DNS records, kernel modules, certificates and MySQL superusers that a canceled scan could not report.
 
 ## [4.23.0] - 2026-12-24
