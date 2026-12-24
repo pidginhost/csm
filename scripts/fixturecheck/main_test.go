@@ -63,7 +63,7 @@ func TestCheckAcceptsDocumentationAddresses(t *testing.T) {
 // configuration names it, so fixtures may carry it.
 func TestCheckAcceptsLoopbackAddresses(t *testing.T) {
 	root := fixtureRepo(t)
-	writeFixture(t, root, "internal/testdata/hook.golden", "!hosts = <; 127.0.0.0/8 ; ::1\nconnect 127.0.0.1\n")
+	writeFixture(t, root, "internal/testdata/hook.golden", "!hosts = <; 127.0.0.0/8 ; ::1\nconnect 127.0.0.1\nlisten 0.0.0.0:9443\n")
 	var output bytes.Buffer
 	if err := check(root, nil, &output); err != nil {
 		t.Fatalf("loopback rejected: %v\n%s", err, &output)

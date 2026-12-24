@@ -21,13 +21,15 @@ import (
 
 var ipv4Literal = regexp.MustCompile(`\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b`)
 
-// allowedRanges identify no real host: the documentation ranges, and loopback,
-// which rendered mail-server configuration names.
+// allowedRanges identify no real host: the documentation ranges, loopback,
+// which rendered mail-server configuration names, and the unspecified address
+// a service listens on by default.
 var allowedRanges = []netip.Prefix{
 	netip.MustParsePrefix("192.0.2.0/24"),
 	netip.MustParsePrefix("198.51.100.0/24"),
 	netip.MustParsePrefix("203.0.113.0/24"),
 	netip.MustParsePrefix("127.0.0.0/8"),
+	netip.MustParsePrefix("0.0.0.0/32"),
 }
 
 func disallowedIPv4(line []byte) bool {

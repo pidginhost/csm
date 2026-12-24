@@ -20,12 +20,12 @@ ALSA-2026:109203 Important/Sec. libzstd-1.5.5-9.el10_3.1.x86_64
 ALSA-2026:111468 Important/Sec. openssl-libs-1:3.5.10-1.el10_3.alma.1.x86_64
 ALSA-2026:107640 Moderate/Sec.  python3-3.12.16-3.el10_3.x86_64
 ALSA-2026:107640 Moderate/Sec.  python3-libs-3.12.16-3.el10_3.x86_64
-ALSA-2026:112781 Moderate/Sec.  python3-rpm-4.19.1.1-31.el10_3.alma.2.x86_64
-ALSA-2026:112781 Moderate/Sec.  rpm-4.19.1.1-31.el10_3.alma.2.x86_64
-ALSA-2026:112781 Moderate/Sec.  rpm-build-libs-4.19.1.1-31.el10_3.alma.2.x86_64
-ALSA-2026:112781 Moderate/Sec.  rpm-libs-4.19.1.1-31.el10_3.alma.2.x86_64
-ALSA-2026:112781 Moderate/Sec.  rpm-plugin-syslog-4.19.1.1-31.el10_3.alma.2.x86_64
-ALSA-2026:112781 Moderate/Sec.  rpm-sign-libs-4.19.1.1-31.el10_3.alma.2.x86_64
+ALSA-2026:112781 Moderate/Sec.  python3-rpm-4.19.1-31.el10_3.alma.2.x86_64
+ALSA-2026:112781 Moderate/Sec.  rpm-4.19.1-31.el10_3.alma.2.x86_64
+ALSA-2026:112781 Moderate/Sec.  rpm-build-libs-4.19.1-31.el10_3.alma.2.x86_64
+ALSA-2026:112781 Moderate/Sec.  rpm-libs-4.19.1-31.el10_3.alma.2.x86_64
+ALSA-2026:112781 Moderate/Sec.  rpm-plugin-syslog-4.19.1-31.el10_3.alma.2.x86_64
+ALSA-2026:112781 Moderate/Sec.  rpm-sign-libs-4.19.1-31.el10_3.alma.2.x86_64
 ALSA-2026:118837 Important/Sec. shadow-utils-2:4.15.0-13.el10_3.1.x86_64
 ALSA-2026:104829 Important/Sec. sqlite-libs-3.46.1-7.el10_3.x86_64
 ALSA-2026:120622 Important/Sec. sqlite-libs-3.46.1-8.el10_3.x86_64
@@ -50,12 +50,12 @@ csm baseos openssl-fips-provider 1:3.5.10-1.el10_3.alma.1 x86_64
 csm baseos openssl-libs 1:3.5.10-1.el10_3.alma.1 x86_64
 csm baseos python3 3.12.16-3.el10_3 x86_64
 csm baseos python3-libs 3.12.16-3.el10_3 x86_64
-csm baseos python3-rpm 4.19.1.1-31.el10_3.alma.2 x86_64
-csm baseos rpm 4.19.1.1-31.el10_3.alma.2 x86_64
-csm baseos rpm-build-libs 4.19.1.1-31.el10_3.alma.2 x86_64
-csm baseos rpm-libs 4.19.1.1-31.el10_3.alma.2 x86_64
-csm baseos rpm-plugin-syslog 4.19.1.1-31.el10_3.alma.2 x86_64
-csm baseos rpm-sign-libs 4.19.1.1-31.el10_3.alma.2 x86_64
+csm baseos python3-rpm 4.19.1-31.el10_3.alma.2 x86_64
+csm baseos rpm 4.19.1-31.el10_3.alma.2 x86_64
+csm baseos rpm-build-libs 4.19.1-31.el10_3.alma.2 x86_64
+csm baseos rpm-libs 4.19.1-31.el10_3.alma.2 x86_64
+csm baseos rpm-plugin-syslog 4.19.1-31.el10_3.alma.2 x86_64
+csm baseos rpm-sign-libs 4.19.1-31.el10_3.alma.2 x86_64
 csm baseos shadow-utils 2:4.15.0-13.el10_3.1 x86_64
 csm baseos sqlite-libs 3.46.1-8.el10_3 x86_64
 csm baseos systemd 257-33.el10_3.4.alma.1 x86_64

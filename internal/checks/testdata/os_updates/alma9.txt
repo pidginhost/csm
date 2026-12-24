@@ -24,11 +24,11 @@ ALSA-2026:109345 Important/Sec. python3-3.9.25-17.el9_9.1.x86_64
 ALSA-2026:104736 Moderate/Sec.  python3-3.9.25-17.el9_9.x86_64
 ALSA-2026:109345 Important/Sec. python3-libs-3.9.25-17.el9_9.1.x86_64
 ALSA-2026:104736 Moderate/Sec.  python3-libs-3.9.25-17.el9_9.x86_64
-ALSA-2026:111400 Moderate/Sec.  python3-rpm-4.16.1.3-45.el9_9.x86_64
-ALSA-2026:111400 Moderate/Sec.  rpm-4.16.1.3-45.el9_9.x86_64
-ALSA-2026:111400 Moderate/Sec.  rpm-build-libs-4.16.1.3-45.el9_9.x86_64
-ALSA-2026:111400 Moderate/Sec.  rpm-libs-4.16.1.3-45.el9_9.x86_64
-ALSA-2026:111400 Moderate/Sec.  rpm-sign-libs-4.16.1.3-45.el9_9.x86_64
+ALSA-2026:111400 Moderate/Sec.  python3-rpm-4.16.1-45.el9_9.x86_64
+ALSA-2026:111400 Moderate/Sec.  rpm-4.16.1-45.el9_9.x86_64
+ALSA-2026:111400 Moderate/Sec.  rpm-build-libs-4.16.1-45.el9_9.x86_64
+ALSA-2026:111400 Moderate/Sec.  rpm-libs-4.16.1-45.el9_9.x86_64
+ALSA-2026:111400 Moderate/Sec.  rpm-sign-libs-4.16.1-45.el9_9.x86_64
 ALSA-2026:121299 Important/Sec. shadow-utils-2:4.9-17.el9_9.1.x86_64
 ALSA-2026:104830 Important/Sec. sqlite-libs-3.34.1-12.el9_9.x86_64
 ALSA-2026:120656 Important/Sec. sqlite-libs-3.34.1-13.el9_9.x86_64
@@ -55,11 +55,11 @@ csm baseos openssl-fips-provider 1:3.5.10-1.el9_9 x86_64
 csm baseos openssl-libs 1:3.5.10-1.el9_9 x86_64
 csm baseos python3 3.9.25-17.el9_9.1 x86_64
 csm baseos python3-libs 3.9.25-17.el9_9.1 x86_64
-csm baseos python3-rpm 4.16.1.3-45.el9_9 x86_64
-csm baseos rpm 4.16.1.3-45.el9_9 x86_64
-csm baseos rpm-build-libs 4.16.1.3-45.el9_9 x86_64
-csm baseos rpm-libs 4.16.1.3-45.el9_9 x86_64
-csm baseos rpm-sign-libs 4.16.1.3-45.el9_9 x86_64
+csm baseos python3-rpm 4.16.1-45.el9_9 x86_64
+csm baseos rpm 4.16.1-45.el9_9 x86_64
+csm baseos rpm-build-libs 4.16.1-45.el9_9 x86_64
+csm baseos rpm-libs 4.16.1-45.el9_9 x86_64
+csm baseos rpm-sign-libs 4.16.1-45.el9_9 x86_64
 csm baseos shadow-utils 2:4.9-17.el9_9.1 x86_64
 csm baseos sqlite-libs 3.34.1-13.el9_9 x86_64
 csm baseos systemd 252-79.el9_9.4.alma.1 x86_64
