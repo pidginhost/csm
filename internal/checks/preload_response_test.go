@@ -24,6 +24,7 @@ import (
 type preloadHost struct {
 	dir, file string
 	owned     []string // paths the package system lists
+	diverted  []string // paths an administrator diverted with dpkg-divert
 	broken    bool     // the package database has lost its records
 	fails     bool     // the package system does not answer
 	queries   int
@@ -36,7 +37,10 @@ func newPreloadHost(t *testing.T) *preloadHost {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &preloadHost{dir: dir, file: filepath.Join(dir, "ld.so.preload")}
+	h := &preloadHost{dir: dir, file: filepath.Join(dir, "etc", "ld.so.preload")}
+	if err := os.Mkdir(filepath.Dir(h.file), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	oldFile, oldDir, oldOwner := preloadFile, hardeningUndoDir, hardeningUndoOwner
 	preloadFile, hardeningUndoDir, hardeningUndoOwner = h.file, filepath.Join(t.TempDir(), "undo"), os.Getuid()
 	t.Cleanup(func() { preloadFile, hardeningUndoDir, hardeningUndoOwner = oldFile, oldDir, oldOwner })
@@ -64,6 +68,10 @@ func (h *preloadHost) query(_ context.Context, name string, args ...string) ([]b
 		answers := name == "rpm" || path != arg || !strings.ContainsAny(arg, "[*?")
 		owned := !h.broken && answers && (path == packageQueryControl || slices.Contains(h.owned, path))
 		missing = missing || !owned
+		if name != "rpm" && slices.Contains(h.diverted, path) {
+			out.WriteString("local diversion from: " + path + "\nlocal diversion to: " + path + ".distrib\n")
+			out.WriteString("diversion by pkg from: " + path + "\ndiversion by pkg to: " + path + ".distrib\n")
+		}
 		switch {
 		case name == "rpm" && owned:
 			out.WriteString("pkg\n")
@@ -194,6 +202,16 @@ func TestPreloadOwnerIsFoundUnderEitherSpelling(t *testing.T) {
 	}
 	if _, err := unpackagedFiles(t.Context(), platform.Info{OS: platform.OSUnknown}, paths); err == nil {
 		t.Error("a host without a known package system says nothing about ownership")
+	}
+}
+
+// Any root process can divert any path, so a diversion is no owner.
+func TestPreloadDivertedLibraryHasNoOwner(t *testing.T) {
+	h := newPreloadHost(t)
+	h.owned, h.diverted = []string{"/opt/x/shipped.so"}, []string{"/opt/x/shipped.so", "/opt/x/new.so"}
+	unowned, err := unpackagedFiles(t.Context(), debianHost, slices.Clone(h.diverted))
+	if err != nil || !slices.Equal(unowned, []string{"/opt/x/new.so"}) {
+		t.Errorf("unowned = %v, %v; want only the file no package lists", unowned, err)
 	}
 }
 
@@ -375,6 +393,92 @@ func TestPreloadResponseTakesOnlyWhatWasAdded(t *testing.T) {
 	}
 	if again := RespondToPreload(t.Context(), preloadCfg(), st, preloadFinding(h.file)); len(again) != 0 || *calls != 1 {
 		t.Errorf("nothing new, but the worker ran again: %+v", again)
+	}
+}
+
+// The periodic scan compares with what it saw last. CSM's own removal is no
+// change, and the same entry coming back is one.
+func TestPreloadEntryThatComesBackIsReportedAgain(t *testing.T) {
+	for name, known := range map[string]bool{"file removed": false, "file kept": true} {
+		t.Run(name, func(t *testing.T) {
+			h, st := newPreloadHost(t), newTestStore(t)
+			captureActions(t)
+			stubPreloadWorker(t)
+			poll := func() (reports int) {
+				pollRootPersistence(st, []string{h.file}, true, func(f alert.Finding, _ string) bool {
+					if f.FilePath == h.file {
+						reports++
+					}
+					return true
+				})
+				return reports
+			}
+			before := ""
+			if known {
+				before = h.library(t, "known.so") + "\n"
+				putFile(t, h.file, before)
+			}
+			poll()
+			RecordPreloadEntries(st)
+			body := before + h.library(t, "new.so") + "\n"
+			for round := range 2 {
+				// The second time it returns before the scan saw the removal.
+				putFile(t, h.file, body)
+				if got := poll(); got != 1 {
+					t.Fatalf("round %d: %d findings for the entry, want 1", round, got)
+				}
+				if got := RespondToPreload(t.Context(), preloadCfg(), st, preloadFinding(h.file)); len(got) != 1 {
+					t.Fatalf("round %d: actions = %+v", round, got)
+				}
+			}
+			if got := poll(); got != 0 {
+				t.Errorf("CSM's own removal raised %d findings", got)
+			}
+		})
+	}
+}
+
+// A refused entry is looked at again: its library can appear later.
+func TestPreloadEntryWhoseLibraryAppearsLater(t *testing.T) {
+	h, st, sink := newPreloadHost(t), newTestStore(t), captureActions(t)
+	calls := stubPreloadWorker(t)
+	RecordPreloadEntries(st)
+	later := filepath.Join(h.dir, "later.so")
+	putFile(t, h.file, later+"\n")
+	if got := RespondToPreload(t.Context(), preloadCfg(), st, preloadFinding(h.file)); len(got) != 0 || *calls != 1 {
+		t.Fatalf("actions = %+v, %d calls", got, *calls)
+	}
+	refusals := len(sink.records)
+	for range 3 {
+		if preloadRemovalDue(t.Context(), almaHost, preloadCfg(), st) {
+			t.Fatal("due although nothing can be decided yet")
+		}
+	}
+	if len(sink.records) != refusals {
+		t.Errorf("looking again wrote %d records", len(sink.records)-refusals)
+	}
+	h.library(t, "later.so")
+	if !preloadRemovalDue(t.Context(), almaHost, preloadCfg(), st) {
+		t.Fatal("not due although no package owns the library")
+	}
+	h.owned = []string{later}
+	if preloadRemovalDue(t.Context(), almaHost, preloadCfg(), st) {
+		t.Error("due although a package owns the library")
+	}
+	h.owned = nil
+	for name, set := range map[string]func(*config.Config){
+		"off":     func(c *config.Config) { c.AutoResponse.Enabled = false },
+		"dry run": func(c *config.Config) { c.AutoResponse.DryRun = nil },
+	} {
+		cfg := preloadCfg()
+		set(cfg)
+		if preloadRemovalDue(t.Context(), almaHost, cfg, st) {
+			t.Errorf("due with the response %s", name)
+		}
+	}
+	AcceptPreloadEntries(st)
+	if preloadRemovalDue(t.Context(), almaHost, preloadCfg(), st) {
+		t.Error("due although the entry was accepted")
 	}
 }
 

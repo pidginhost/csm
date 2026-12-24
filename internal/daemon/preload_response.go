@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"slices"
+	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/checks"
@@ -9,7 +10,12 @@ import (
 	"github.com/pidginhost/csm/internal/state"
 )
 
-var respondToPreload = checks.RespondToPreload
+// Variables so that tests can stand in for the host.
+var (
+	respondToPreload  = checks.RespondToPreload
+	preloadRemovalDue = checks.PreloadRemovalDue
+	preloadRecheck    = 10 * time.Minute
+)
 
 // queuePreloadResponse hands a change of the preload file to its worker. It
 // takes repeated findings too, because an entry that comes back is the same
@@ -34,17 +40,32 @@ func (d *Daemon) queuePreloadResponse(cfg *config.Config, findings []alert.Findi
 // not wait for it.
 func (d *Daemon) preloadResponder() {
 	defer d.wg.Done()
+	recheck := time.NewTicker(preloadRecheck)
+	defer recheck.Stop()
 	for {
 		select {
 		case <-d.stopCh:
 			return
 		case f := <-d.preloadChanges:
-			// A rule can have been added while the finding waited.
-			rules, err := d.store.LoadSuppressionsChecked()
-			if err != nil || d.store.IsSuppressed(f, rules) {
-				continue
+			d.answerPreloadChange(f)
+		case <-recheck.C:
+			// An entry can stay after its finding was answered, and a finding
+			// that is still open is not raised again.
+			if preloadRemovalDue(d.scanContext(), d.currentCfg(), d.store) {
+				d.answerPreloadChange(checks.PreloadEntryFinding())
 			}
-			d.enqueueScanAlerts(respondToPreload(d.scanContext(), d.currentCfg(), d.store, f), "preload response")
 		}
 	}
+}
+
+func (d *Daemon) answerPreloadChange(f alert.Finding) {
+	rules, err := d.store.LoadSuppressionsChecked()
+	if err != nil {
+		return
+	}
+	if d.store.IsSuppressed(f, rules) {
+		checks.AcceptPreloadEntries(d.store)
+		return
+	}
+	d.enqueueScanAlerts(respondToPreload(d.scanContext(), d.currentCfg(), d.store, f), "preload response")
 }

@@ -594,11 +594,11 @@ CSM removes an entry only when all of these hold:
 - It is an absolute path to an existing regular file.
 - `rpm` or `dpkg` answers completely, and no package owns the file under any of its names.
 
-Otherwise the entry stays, the finding stays open, and the [action log](action-log.md) gives the reason. An entry that was reported while this response was off or suppressed also counts as known from then on.
+Otherwise the entry stays, the finding stays open, and the [action log](action-log.md) gives the reason. CSM checks the entry again every ten minutes, in case its library appears later. A path diverted with `dpkg-divert` counts as unowned unless a package lists it. An entry that was reported while this response was off or suppressed also counts as known from then on.
 
 CSM changes nothing else. Other entries and comments stay, and the library stays in place so that you can inspect it. A file with no entries left is removed. If the file was locked with `chattr +i`, CSM clears the lock first and says so in the finding. Programs that already run keep the library until they restart.
 
-Some monitoring agents install a preload library without a package. Before you install one, add a suppression rule for `sensitive_file_modified` with the path `/etc/ld.so.preload`. Without the rule CSM removes the entry again each time it returns.
+Some monitoring agents install a preload library without a package. Before you install one, add a suppression rule for `sensitive_file_modified` with the path `/etc/ld.so.preload`. Without the rule CSM removes the entry again each time it returns, within ten minutes at the latest.
 
 The action finding and the action log hold the command that restores the previous file, from a copy in `/var/lib/csm-hardening-undo`. Add the suppression rule before you run it.
 

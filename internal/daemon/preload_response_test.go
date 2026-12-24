@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -88,6 +89,56 @@ func TestPreloadChangeLeftAlone(t *testing.T) {
 			d.dispatchBatch([]alert.Finding{f})
 			if len(d.preloadChanges) != 0 {
 				t.Error("handed to the worker")
+			}
+		})
+	}
+}
+
+// An entry can stay after its finding was answered, so the worker looks again
+// without a new finding. A suppression rule accepts it instead.
+func TestPreloadEntryIsCheckedAgain(t *testing.T) {
+	for _, suppressed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("suppressed=%v", suppressed), func(t *testing.T) {
+			d, seen := preloadTestDaemon(t)
+			if suppressed {
+				if err := d.store.SaveSuppressions([]state.SuppressionRule{{ID: "1", Check: "sensitive_file_modified", PathPattern: "/etc/ld.so.preload", Reason: "monitoring agent"}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			looked := make(chan struct{}, 1)
+			oldDue, oldEvery := preloadRemovalDue, preloadRecheck
+			preloadRecheck = time.Millisecond
+			preloadRemovalDue = func(context.Context, *config.Config, *state.Store) bool {
+				select {
+				case looked <- struct{}{}:
+				default:
+				}
+				return true
+			}
+			d.wg.Add(1)
+			go d.preloadResponder()
+			t.Cleanup(func() { preloadRemovalDue, preloadRecheck = oldDue, oldEvery })
+			t.Cleanup(func() { close(d.stopCh); d.wg.Wait() })
+			for range 2 {
+				select {
+				case <-looked:
+				case <-time.After(5 * time.Second):
+					t.Fatal("never looked again")
+				}
+			}
+			if suppressed {
+				if len(seen) != 0 {
+					t.Error("a suppressed entry was removed")
+				}
+				return
+			}
+			select {
+			case f := <-seen:
+				if f.Check != "sensitive_file_modified" || f.FilePath != "/etc/ld.so.preload" {
+					t.Errorf("answered %+v", f)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("the entry was not removed")
 			}
 		})
 	}

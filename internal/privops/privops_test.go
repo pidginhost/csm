@@ -1056,7 +1056,7 @@ var reviewedSafetyContracts = map[string]SafetyContract{
 		Authority: "requires auto_response.enabled, quarantine_files, dry_run off and non-observe mode, checked by the daemon and again by the worker; a suppression rule for the finding leaves the file alone",
 		Identity:  "only an entry added since CSM recorded the file, given as an absolute path to an existing regular file that a complete package query calls unowned; the worker compares the displaced file with the one it read and puts it back on a difference",
 		Recovery:  "a root-only copy is on disk before the change and the action log holds the command that restores it; the library itself is never touched",
-		Limit:     "one file and one worker at a time; an entry that comes back is removed again each time it is reported",
+		Limit:     "one file and one worker at a time; an entry that stays or comes back is checked again every ten minutes",
 	},
 	"respond.quarantine_file": {
 		Authority: "automatic quarantine requires auto_response.enabled, quarantine_files and non-observe mode; the batch path selects eligible Critical findings and realtime signatures pass the high-confidence validator; directories and special files are refused by the automatic gate",

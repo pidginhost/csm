@@ -395,7 +395,11 @@ func unpackagedDebian(ctx context.Context, paths []string) ([]string, error) {
 	}
 	listed := map[string]bool{}
 	for _, line := range lines {
-		// "package, package: /path", also for a diverted file.
+		// Root can divert any path, so a diversion says nothing of an owner.
+		if strings.HasPrefix(line, "local diversion ") || strings.HasPrefix(line, "diversion by ") {
+			continue
+		}
+		// "package, package: /path"
 		if i := strings.Index(line, ": /"); i >= 0 {
 			listed[line[i+2:]] = true
 		}
@@ -515,6 +519,14 @@ func IsPreloadChange(f alert.Finding) bool {
 	return f.Check == "sensitive_file_modified" && f.FilePath == preloadFile
 }
 
+// PreloadEntryFinding stands for an entry that stayed in the file.
+func PreloadEntryFinding() alert.Finding {
+	return alert.Finding{
+		Severity: alert.High, Check: "sensitive_file_modified", FilePath: preloadFile,
+		Message: "An entry that no package owns is still in " + preloadFile, Timestamp: time.Now(),
+	}
+}
+
 // runPreloadWorker lets tests stand in for the root worker.
 var runPreloadWorker = func(ctx context.Context, cfg *config.Config, req PreloadRequest) (PreloadResult, error) {
 	binary, err := os.Executable()
@@ -540,26 +552,56 @@ func launchPreloadWorker(ctx context.Context, binary string, cfg *config.Config,
 	return result, nil
 }
 
-// RespondToPreload takes new unpackaged entries out of the preload file and
-// returns the action finding. The caller leaves out suppressed findings.
-func RespondToPreload(ctx context.Context, cfg *config.Config, st *state.Store, f alert.Finding) []alert.Finding {
-	if !PreloadRemovalEnabled(cfg) || st == nil || ctx.Err() != nil {
-		return nil
+// PreloadRemovalDue reports whether the file has a new entry that can be
+// removed now. The response to a finding can have left it: the library was not
+// there yet, or the package system did not answer.
+func PreloadRemovalDue(ctx context.Context, cfg *config.Config, st *state.Store) bool {
+	return preloadRemovalDue(ctx, platform.Detect(), cfg, st)
+}
+
+func preloadRemovalDue(ctx context.Context, info platform.Info, cfg *config.Config, st *state.Store) bool {
+	if !PreloadRemovalEnabled(cfg) || cfg.AutoResponseDryRunEnabled() {
+		return false
 	}
-	req := PreloadRequest{FindingID: alert.FindingID(f)}
+	_, _, fresh := unknownPreloadEntries(st)
+	if len(fresh) == 0 {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, preloadTimeout)
+	defer cancel()
+	foreign, _, err := foreignLibraries(ctx, info, fresh)
+	return err == nil && len(foreign) > 0
+}
+
+// unknownPreloadEntries returns the recorded entries, the present content and
+// the entries that were added since. Without a record nothing is new.
+func unknownPreloadEntries(st *state.Store) (known []string, content []byte, fresh []string) {
+	if st == nil {
+		return nil, nil, nil
+	}
 	raw, ok := st.GetRaw(preloadEntriesKey)
-	if !ok || json.Unmarshal([]byte(raw), &req.Known) != nil {
-		return nil
+	if !ok || json.Unmarshal([]byte(raw), &known) != nil {
+		return nil, nil, nil
 	}
 	file, content, err := openPreload()
 	if err != nil {
-		return nil
+		return nil, nil, nil
 	}
 	_ = file.Close()
-	fresh := newPreloadEntries(content, req.Known)
+	return known, content, newPreloadEntries(content, known)
+}
+
+// RespondToPreload takes new unpackaged entries out of the preload file and
+// returns the action finding. The caller leaves out suppressed findings.
+func RespondToPreload(ctx context.Context, cfg *config.Config, st *state.Store, f alert.Finding) []alert.Finding {
+	if !PreloadRemovalEnabled(cfg) || ctx.Err() != nil {
+		return nil
+	}
+	known, content, fresh := unknownPreloadEntries(st)
 	if len(fresh) == 0 {
 		return nil
 	}
+	req := PreloadRequest{Known: known, FindingID: alert.FindingID(f)}
 	ctx, cancel := context.WithTimeout(ctx, preloadTimeout)
 	defer cancel()
 	if cfg.AutoResponseDryRunEnabled() {
@@ -582,9 +624,13 @@ func RespondToPreload(ctx context.Context, cfg *config.Config, st *state.Store, 
 		forgetSelfWrites(preloadFile)
 		return nil
 	}
+	// Without a reference the next look reports whatever CSM did not write
+	// itself, also when the same entry is back.
+	st.DeleteRaw(rootReferencePrefix + preloadFile)
+	left := withoutPreloadEntries(content, result.Removed)
 	if file, now, err := openPreload(); err == nil {
 		_ = file.Close()
-		if bytes.Equal(now, expected) {
+		if bytes.Equal(now, left) {
 			RecordSelfWrite(preloadFile, now)
 		}
 	}
