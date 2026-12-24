@@ -745,6 +745,9 @@ func computeSignals(h emailspool.Headers, authDomains map[string]struct{}, pol *
 	return s
 }
 
+// maxScriptKeyBytes bounds a script key; longer ones share their prefix.
+const maxScriptKeyBytes = 4096
+
 // parseXPHPScript splits an X-PHP-Script header value into (scriptKey, sourceIP).
 // cPanel's EA-PHP header is `<SERVER_NAME><PHP_SELF> for <REMOTE_ADDR>`, or
 // `... for <X-Forwarded-For>, <REMOTE_ADDR>` when the client sent
@@ -778,6 +781,7 @@ func parseXPHPScript(v string) (scriptKey, string) {
 	if q := strings.IndexByte(url, '?'); q > 0 {
 		url = url[:q]
 	}
+	url = url[:min(len(url), maxScriptKeyBytes)]
 	slash := strings.IndexByte(url, '/')
 	if slash < 0 {
 		// Bare host with no path.
