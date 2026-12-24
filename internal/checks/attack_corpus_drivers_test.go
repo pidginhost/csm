@@ -406,6 +406,10 @@ func (c *corpusSample) replayFullScan(t *testing.T, s attackcorpus.Sample) (out 
 	}
 	incomplete.mu.Lock()
 	names := slices.Sorted(maps.Keys(incomplete.names))
+	if !incomplete.failed["wp_core"] {
+		// offlineCmd takes wp-cli away, so no install can be verified.
+		names = slices.DeleteFunc(names, func(name string) bool { return name == "wp_core" })
+	}
 	incomplete.mu.Unlock()
 	if len(names) != 0 {
 		return fail(fmt.Errorf("incomplete: %v", names))

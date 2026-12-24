@@ -257,6 +257,12 @@ func newFullInputHost(t *testing.T) *inputHost {
 		h.write(t, dir+"/stat", pid+" (p) S "+parent+" 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 100 0 0\n")
 		h.link(t, dir+"/exe", exe)
 	}
+	// The uid cache reads the real passwd file, whose users differ by host.
+	passwd := filepath.Join(t.TempDir(), "passwd")
+	if err := os.WriteFile(passwd, []byte("alice:x:1000:1000::/home/alice:/bin/bash\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(swapDefaultUIDCacheForTest(passwd))
 	user := func(name string) string { return "Name:\t" + name + "\nUid:\t1000\t1000\t1000\t1000\n" }
 	process("1", "0", "Name:\tinit\nUid:\t0\t0\t0\t0\n", "/sbin/init", "/usr/lib/systemd/systemd")
 	process("20", "1", user("[kworker]"), "[kworker]", "/tmp/x")
@@ -404,6 +410,7 @@ func inputCases() []inputCase {
 		{"ssh_logins", []string{"read from " + authLogPath()}, nil},
 		{"api_tokens", []string{"run whmapi1 api_token_list --output=json", "read /home/alice/.cpanel/api_tokens/t"}, []harmlessInput{{"stat *", onlyOrder}}},
 		{"crontabs", []string{"read " + cronSpoolDir() + "/root", "read " + cronSpoolDir() + "/alice", "read /etc/cron.d/job"}, []harmlessInput{
+			{"list /var/cpanel/users", onlyNaming},
 			{"stat *", onlyOrder}, {"lstat /etc/cron.d/job", onlyNaming},
 		}},
 		{"shell_startup", []string{"read from /home/alice/.bashrc"}, nil},

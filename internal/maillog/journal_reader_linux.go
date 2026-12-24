@@ -113,9 +113,11 @@ func seekAfter(j cursorJournal, cursor string) (bool, error) {
 	if moved == 0 {
 		return false, nil
 	}
-	if err := j.TestCursor(cursor); err == nil {
+	err = j.TestCursor(cursor)
+	if err == nil {
 		return true, nil
-	} else if !errors.Is(err, sdjournal.ErrNoTestCursor) {
+	}
+	if !errors.Is(err, sdjournal.ErrNoTestCursor) {
 		return false, fmt.Errorf("test cursor: %w", err)
 	}
 	// The entry is gone and j stands on the one after it, not read yet.
