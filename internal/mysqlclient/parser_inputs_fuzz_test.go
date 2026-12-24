@@ -59,6 +59,7 @@ func FuzzServerReply(f *testing.F) {
 	f.Add([]byte(resultSet(2)), uint8(7))
 	f.Add([]byte(packet(1, okMoreFollow)+packet(2, hugeCount)), uint8(1))
 	f.Add([]byte(packet(1, "\xfd\x01\x10\x00")), uint8(255))
+	f.Add([]byte(packet(1, "\xfc\x00\x00")+packet(2, hugeCount)), uint8(9))
 	f.Add([]byte(packet(1, "")+packet(2, "\xfb/etc/passwd")+packet(3, "\xffno")), uint8(3))
 	f.Add([]byte("\xff\xff\xff\x01\x00"), uint8(3))
 	f.Fuzz(func(t *testing.T, stream []byte, step uint8) {
@@ -80,7 +81,7 @@ func FuzzServerReply(f *testing.F) {
 			size := int(rest[0]) | int(rest[1])<<8 | int(rest[2])<<16
 			body := rest[4:min(len(rest), 4+size)]
 			rest = rest[4+len(body):]
-			if len(body) == 0 || body[0] == 0x00 || body[0] == 0xfb {
+			if len(body) == 0 || body[0] == 0xfb {
 				continue
 			}
 			var count uint64
@@ -98,7 +99,9 @@ func FuzzServerReply(f *testing.F) {
 			if count > maxColumns {
 				t.Fatalf("a claim of %d columns got through", count)
 			}
-			break
+			if count > 0 || body[0] == 0xff {
+				break
+			}
 		}
 	})
 }

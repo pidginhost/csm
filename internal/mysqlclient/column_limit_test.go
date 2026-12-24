@@ -100,11 +100,14 @@ func TestClaimedColumnCountIsBounded(t *testing.T) {
 		replies    []string
 		args       []any
 	}{
-		"first reply":        {replies: []string{packet(1, hugeCount)}},
-		"just over":          {replies: []string{packet(1, overLimit)}},
-		"negative":           {replies: []string{packet(1, "\xfe"+strings.Repeat("\xff", 8))}},
-		"after an empty one": {replies: []string{packet(1, okMoreFollow) + packet(2, hugeCount)}},
-		"sent early":         {afterLogin: packet(1, hugeCount), replies: []string{""}},
+		"first reply":             {replies: []string{packet(1, hugeCount)}},
+		"just over":               {replies: []string{packet(1, overLimit)}},
+		"negative":                {replies: []string{packet(1, "\xfe"+strings.Repeat("\xff", 8))}},
+		"after an empty one":      {replies: []string{packet(1, okMoreFollow) + packet(2, hugeCount)}},
+		"after two bytes of zero": {replies: []string{packet(1, okMoreFollow) + packet(2, "\xfc\x00\x00") + packet(3, hugeCount)}},
+		"after three":             {replies: []string{packet(1, okMoreFollow) + packet(2, "\xfd\x00\x00\x00") + packet(3, hugeCount)}},
+		"after eight":             {replies: []string{packet(1, okMoreFollow) + packet(2, "\xfe"+strings.Repeat("\x00", 8)) + packet(3, hugeCount)}},
+		"sent early":              {afterLogin: packet(1, hugeCount), replies: []string{""}},
 		"prepared": {args: []any{1}, replies: []string{
 			packet(1, "\x00\x01\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00") + packet(2, column("?")) + packet(3, eofPacket),
 			packet(1, hugeCount),

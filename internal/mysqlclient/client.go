@@ -277,12 +277,12 @@ func (c *queryConn) startPacket() error {
 	return nil
 }
 
-// replyColumns reads the column count at the start of a reply. After an OK or
-// a request for a local file, which is refused, another reply can follow.
+// replyColumns reads the column count at the start of a reply. Without any
+// columns, as after an OK, another reply can follow.
 func replyColumns(body []byte) (columns uint64, final bool) {
 	width := 0
 	switch body[0] {
-	case 0x00, 0xfb:
+	case 0xfb: // a request for a local file, which is refused
 		return 0, false
 	case 0xff: // an error
 		return 0, true
@@ -293,11 +293,12 @@ func replyColumns(body []byte) (columns uint64, final bool) {
 	case 0xfe:
 		width = 8
 	default:
-		return uint64(body[0]), true
+		return uint64(body[0]), body[0] != 0
 	}
 	var count [8]byte
 	copy(count[:width], body[1:])
-	return binary.LittleEndian.Uint64(count[:]), true
+	columns = binary.LittleEndian.Uint64(count[:])
+	return columns, columns != 0
 }
 
 // Write notes the start of a command, whose first packet has number zero. The
