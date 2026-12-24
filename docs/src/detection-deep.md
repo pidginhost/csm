@@ -51,7 +51,9 @@ The scan's earlier findings stay active until a complete scan can replace them. 
 
 The same rules apply to every scheduled check, including the [critical checks](detection-critical.md#checks-that-cannot-finish). `csm doctor` names a check that several scans in a row could not complete.
 
-A file or program that a host does not have is not a failed read. In the scans that walk account homes, neither is a looping link, socket or file that an account puts where a directory belongs. For the WordPress performance checks on a panel host, neither is a site that cannot reach its own database while the local server answers.
+A missing file or program counts as absent. So does a looping link, socket or file that an account puts where a directory belongs. The nulled plugin, TimThumb, PHP isolation and panel WordPress settings checks skip files under a write lease and continue with other accounts. Earlier nulled plugin and TimThumb alerts for the leased script stay active.
+
+On a panel host, a site with stale database credentials does not hold up the WordPress transient check. If the local database server times out or runs out of connections during the follow-up query, earlier alerts stay active.
 
 `wp_core` updates each WordPress install independently. A timeout, a failed checksum download or an interrupted verification leaves the install's earlier findings active. CSM clears findings for removed installs only after it finishes listing sites.
 
@@ -1004,6 +1006,8 @@ How findings are grouped:
 | `dns_zones` | Security-sensitive DNS zone changes (delegation, mail, apex, and wildcard records) |
 | `ssl_certs` | SSL certificate issuance (subdomain takeover) |
 | `waf_status` | WAF mode, staleness, bypass detection. See [WAF rule staleness](#waf-rule-staleness). |
+
+CSM checks each new AutoSSL log separately. If a read fails, CSM retries that log on the next scan even if other logs have arrived or expired.
 
 ### WAF rule staleness
 

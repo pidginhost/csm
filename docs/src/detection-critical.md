@@ -263,6 +263,8 @@ The MySQL audit exempts `mysql@localhost` only when MariaDB confirms its stock s
 - Other host literals.
 - Accounts whose setup cannot be verified.
 
+If the lookup fails, CSM keeps the last verified list. It still reports new superusers, including a local MySQL account missing from the last successful scan.
+
 ## Threat Intelligence
 
 | Check | Description |

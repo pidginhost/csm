@@ -31,12 +31,6 @@ func openSiteSettings(name string, lookupFlags int) (*os.File, error) {
 	return openPinned(name, lookupFlags, unix.O_NONBLOCK, judgeSiteFile)
 }
 
-// openLinkedReadable is openReadable for a file that may be a link an account
-// made. Like it, it waits out a lease.
-func openLinkedReadable(name string) (*os.File, error) {
-	return openPinned(name, 0, 0, judgeSiteFile)
-}
-
 func judgeSiteFile(fd int, kind uint32) error {
 	if kind != unix.S_IFREG {
 		return errNonRegularFile

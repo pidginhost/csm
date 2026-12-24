@@ -34,10 +34,26 @@ func ownedFileReader(f *os.File) (io.Reader, error) {
 	if fileOwnerTrusted(info) {
 		return f, nil
 	}
+	return boundedAccountReader(f, info)
+}
+
+func boundedAccountReader(f *os.File, info os.FileInfo) (io.Reader, error) {
 	if info.Size() > accountFileMaxBytes {
 		return nil, oversizedReadError(f)
 	}
 	return &accountReader{limited: io.LimitedReader{R: f, N: accountFileMaxBytes + 1}, file: f}, nil
+}
+
+func readAccountSettings(f *os.File) ([]byte, error) {
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	r, err := boundedAccountReader(f, info)
+	if err != nil {
+		return nil, err
+	}
+	return io.ReadAll(r)
 }
 
 type accountReader struct {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -521,6 +520,7 @@ func CheckNulledPlugins(ctx context.Context, _ *config.Config, _ *state.Store) [
 						findings = append(findings, alert.Finding{
 							Severity: alert.High,
 							Check:    "nulled_plugin",
+							FilePath: mainFile,
 							Message:  fmt.Sprintf("Possible nulled plugin: %s/%s", homeEntry.Name(), plugin.Name()),
 							Details:  fmt.Sprintf("File: %s\nSignature: %s", mainFile, sig),
 						})
@@ -534,7 +534,6 @@ func CheckNulledPlugins(ctx context.Context, _ *config.Config, _ *state.Store) [
 	return findings
 }
 
-// readFileHead reads the first N bytes of a file.
 // readFileHead reads the start of a file an account controls.
 func readFileHead(path string, maxBytes int) ([]byte, error) {
 	f, err := openLinkedTenantFile(path)
@@ -543,13 +542,9 @@ func readFileHead(path string, maxBytes int) ([]byte, error) {
 	}
 	defer func() { _ = f.Close() }()
 
-	buf := make([]byte, maxBytes)
-	n, err := f.Read(buf)
-	if errors.Is(err, io.EOF) {
-		err = nil
-	}
-	if n == 0 {
+	data, err := io.ReadAll(io.LimitReader(f, int64(maxBytes)))
+	if len(data) == 0 {
 		return nil, err
 	}
-	return buf[:n], err
+	return data, err
 }

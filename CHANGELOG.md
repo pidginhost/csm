@@ -9,6 +9,10 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ## [Unreleased]
 
+### Security
+
+- One account can no longer delay PHP and WordPress checks for other sites.
+
 ### Fixed
 
 - Installing the CSM package in an unprivileged container now completes, with a warning when the container cannot protect the CSM binary.
@@ -16,8 +20,10 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM still reports successful cPanel logins from several addresses without blocking or challenging any of them.
 - CSM now stops a scan worker stuck at its memory limit within seconds and reports it as out of memory instead of timed out.
 - Every scheduled check now keeps its earlier alerts listed when it could not read what it needed, instead of clearing them.
-- A failed MySQL lookup no longer raises a false alert that the superuser accounts changed.
-- A new AutoSSL certificate is still reported when its log could not be read at first.
+- A failed MySQL lookup no longer raises a false change alert or hides a newly listed superuser.
+- CSM reports new AutoSSL certificates even when more logs arrive before it can read an earlier one.
+- WordPress transient alerts stay listed when the local database server is overloaded.
+- The next scan still reports changes to DNS records, kernel modules, certificates and MySQL superusers that a canceled scan could not report.
 
 ## [4.23.0] - 2026-12-24
 

@@ -19,8 +19,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/go-sql-driver/mysql"
-
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/mysqlclient"
@@ -1418,15 +1416,7 @@ func parseMemoryLimit(s string) int {
 // because it only considers directly installed configurations.
 func readWPPerformanceFile(path string, listed os.FileInfo) ([]byte, error) {
 	if platform.Detect().Panel != platform.PanelNone {
-		if _, production := osFS.(realOS); !production {
-			return osFS.ReadFile(path)
-		}
-		f, err := openLinkedTenantFile(path)
-		if err != nil {
-			return nil, err
-		}
-		defer func() { _ = f.Close() }()
-		return readOwnedFile(f)
+		return readLinkedTenantSettings(path)
 	}
 	var data []byte
 	var truncated bool
@@ -1632,8 +1622,7 @@ func removedOnPanel(err error) bool {
 // a panel host. There a dead copy or anything an account put at the path counts
 // as read, and only a failure of the host leaves the check incomplete.
 func markPanelReadError(ctx context.Context, owner string, err error) {
-	// An open that does not wait gives EAGAIN while the account holds a lease.
-	if platform.Detect().Panel != platform.PanelNone && !errors.Is(err, syscall.EAGAIN) {
+	if platform.Detect().Panel != platform.PanelNone {
 		markTenantReadError(ctx, owner, err)
 	}
 }
@@ -1648,11 +1637,20 @@ func markPanelRootsUnread(ctx context.Context, owner string, complete bool) {
 // local server that does not answer. An account chooses its database host and
 // password, so on a panel host only the server itself decides.
 func markUnansweredServer(ctx context.Context, owner string, siteErr error) {
-	var answered *mysql.MySQLError
-	if platform.Detect().Panel == platform.PanelNone || errors.As(siteErr, &answered) || checkMarkedIncomplete(ctx, owner) {
+	if platform.Detect().Panel == platform.PanelNone || checkMarkedIncomplete(ctx, owner) {
 		return
 	}
-	if _, err := mysqlclient.RootQuery(ctx, "SELECT 1"); err != nil && !localServerAbsent(err) && !errors.As(err, &answered) {
+	// A site can have stale credentials or tables. A server that has run
+	// out of connections can also return a SQL error, even to the probe.
+	class, _, halt := databaseQueryErrorClass(siteErr)
+	if !halt || class == "authentication" || class == "database_missing" {
+		return
+	}
+	_, err := mysqlclient.RootQuery(ctx, "SELECT 1")
+	if err == nil || localServerAbsent(err) {
+		return
+	}
+	if class, _, _ := databaseQueryErrorClass(err); class != "authentication" {
 		markCheckIncomplete(ctx, owner)
 	}
 }
@@ -2010,7 +2008,7 @@ func scanWPCronCandidates(
 		if readErr != nil {
 			// Only panels replace findings host-wide. A plain host must
 			// keep the unread site open whichever read limit fired first.
-			skippable := errors.Is(readErr, fs.ErrNotExist) || errors.Is(readErr, errAccountFileTooLarge)
+			skippable := errors.Is(readErr, fs.ErrNotExist) || errors.Is(readErr, errAccountFileTooLarge) || tenantLeasePath(readErr) != ""
 			if !skippable || platform.Detect().Panel == platform.PanelNone {
 				complete = false
 			}

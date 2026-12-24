@@ -53,7 +53,7 @@ func (realOS) Readlink(name string) (string, error)       { return os.Readlink(n
 func (realOS) openRegularFile(name string, extraFlags int) (*os.File, error) {
 	fd, err := unix.Open(name, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NONBLOCK|extraFlags, 0)
 	if err != nil {
-		return nil, err
+		return nil, &os.PathError{Op: "open", Path: name, Err: err}
 	}
 	// #nosec G115 -- unix.Open returns a non-negative descriptor whenever err is nil.
 	file := os.NewFile(uintptr(fd), name)
@@ -225,9 +225,23 @@ func openListedSiteSettings(path string, listed os.FileInfo) (*os.File, error) {
 // openLinkedTenantFile is openTenantRegularFile for a file that may be a link.
 func openLinkedTenantFile(path string) (*os.File, error) {
 	if _, production := osFS.(realOS); production {
-		return openLinkedReadable(path)
+		return openSiteSettings(path, 0)
 	}
 	return osFS.Open(path)
+}
+
+// A link chosen by an account can name a large root-owned file. Bound the
+// read even when the owner of the target would normally be trusted.
+func readLinkedTenantSettings(path string) ([]byte, error) {
+	if _, production := osFS.(realOS); !production {
+		return osFS.ReadFile(path)
+	}
+	f, err := openSiteSettings(path, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return readAccountSettings(f)
 }
 
 func openedFileHead(path string, limit int64, open func(realOS) (*os.File, error)) (data []byte, truncated bool, err error) {

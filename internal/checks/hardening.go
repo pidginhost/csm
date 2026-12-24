@@ -97,8 +97,8 @@ func getCageFSDisabledUsers(ctx context.Context, mode string) (map[string]bool, 
 
 	// Check cagefsctl --list-disabled
 	out, err := cmdExec.RunContextStdout(ctx, "cagefsctl", "--list-disabled")
-	if mode != "enabled" || commandAbsent(err) {
-		err = nil
+	if err != nil && (mode != "enabled" || commandAbsent(err)) {
+		return disabled, nil
 	}
 	if out != nil {
 		for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
@@ -109,21 +109,13 @@ func getCageFSDisabledUsers(ctx context.Context, mode string) (map[string]bool, 
 		}
 	}
 
-	// If mode is unknown (no CageFS), all users are "disabled"
-	if mode == "unknown" && len(disabled) == 0 {
-		userDirs, _ := osFS.ReadDir("/var/cpanel/users")
-		for _, u := range userDirs {
-			disabled[u.Name()] = true
-		}
-	}
-
 	return disabled, err
 }
 
 func hasOpenBasedir(user string) bool {
 	// Check .user.ini in public_html
 	userIni := filepath.Join(accountHomeDir(user), "public_html", ".user.ini")
-	if data, err := osFS.ReadFile(userIni); err == nil {
+	if data, err := readLinkedTenantSettings(userIni); err == nil {
 		if strings.Contains(strings.ToLower(string(data)), "open_basedir") {
 			return true
 		}
@@ -131,7 +123,7 @@ func hasOpenBasedir(user string) bool {
 
 	// Check .htaccess for php_value open_basedir
 	htaccess := filepath.Join(accountHomeDir(user), "public_html", ".htaccess")
-	if data, err := osFS.ReadFile(htaccess); err == nil {
+	if data, err := readLinkedTenantSettings(htaccess); err == nil {
 		if strings.Contains(strings.ToLower(string(data)), "open_basedir") {
 			return true
 		}

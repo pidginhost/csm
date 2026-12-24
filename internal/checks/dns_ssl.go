@@ -49,7 +49,13 @@ func CheckDNSZoneChanges(ctx context.Context, _ *config.Config, store *state.Sto
 	}
 
 	var findings []alert.Finding
+	// A later zone read can outlive the runner. Do not consume a change
+	// until the pass can return its findings.
+	updates := make(map[string]string)
 	for _, zone := range zones {
+		if ctx.Err() != nil {
+			return findings
+		}
 		if zone.IsDir() {
 			continue
 		}
@@ -65,8 +71,7 @@ func CheckDNSZoneChanges(ctx context.Context, _ *config.Config, store *state.Sto
 			continue
 		}
 
-		key := "_dns_zone:" + name
-		rawPrev, exists := store.GetRaw(key)
+		rawPrev, exists := store.GetRaw("_dns_zone:" + name)
 		var prev dnsZoneState
 		prevOK := false
 		if exists {
@@ -90,7 +95,9 @@ func CheckDNSZoneChanges(ctx context.Context, _ *config.Config, store *state.Sto
 		} else if exists && prevOK && prev.Panel && cur.Prov < prev.Prov {
 			cur.Prov = prev.Prov
 		}
-		store.SetRaw(key, cur.encode())
+		if value := cur.encode(); value != rawPrev {
+			updates[name] = value
+		}
 
 		if !exists {
 			continue // first sight: baseline only
@@ -126,6 +133,11 @@ func CheckDNSZoneChanges(ctx context.Context, _ *config.Config, store *state.Sto
 		})
 	}
 
+	if ctx.Err() == nil {
+		for name, value := range updates {
+			store.SetRaw("_dns_zone:"+name, value)
+		}
+	}
 	return findings
 }
 
@@ -720,63 +732,81 @@ func CheckSSLCertIssuance(ctx context.Context, _ *config.Config, store *state.St
 		return nil
 	}
 
-	// Track the count of log files as a simple change indicator
-	currentCount := len(entries)
+	// A count cannot identify the log to retry after rotation or another
+	// issuance. Keep only the names still present that we finished reading.
 	key := "_ssl_autossl_count"
 	prev, exists := store.GetRaw(key)
-	if !exists {
-		store.SetRaw(key, fmt.Sprintf("%d", currentCount))
-		return nil
-	}
-
-	prevCount := 0
-	fmt.Sscanf(prev, "%d", &prevCount)
-
-	if currentCount > prevCount {
-		// New AutoSSL activity - check the latest log
-		var latestLog string
-		var latestTime int64
-		for _, entry := range entries {
-			if entry.IsDir() {
-				continue
-			}
-			info, err := entry.Info()
-			if err != nil {
-				if !os.IsNotExist(err) {
-					markCheckIncomplete(ctx, "ssl_certs")
-					return nil
-				}
-				continue
-			}
-			if info.ModTime().Unix() > latestTime {
-				latestTime = info.ModTime().Unix()
-				latestLog = filepath.Join(logPath, entry.Name())
-			}
-		}
-
-		if latestLog != "" {
-			// Read the tail of the latest log for certificate issuance
-			records, err := tailFileRecordsChecked(latestLog, 50)
-			if err != nil && !os.IsNotExist(err) {
-				// The old count stays, so the next scan reads this log again.
-				markCheckIncomplete(ctx, "ssl_certs")
+	seen := make(map[string]bool)
+	if exists {
+		if count, err := strconv.Atoi(prev); err == nil {
+			// Older scans recorded only the directory size. On the first
+			// pass read the newest additions before switching to names.
+			if !seedAutoSSLHistory(ctx, entries, count, seen) {
 				return nil
 			}
-			lines := recordLines(records)
-			for _, line := range lines {
-				lineLower := strings.ToLower(line)
-				if strings.Contains(lineLower, "installed") || strings.Contains(lineLower, "issued") {
-					findings = append(findings, alert.Finding{
-						Severity: alert.Warning,
-						Check:    "ssl_cert_issued",
-						Message:  "New SSL certificate issued via AutoSSL",
-						Details:  truncate(line, 300),
-					})
-				}
+		} else if err := json.Unmarshal([]byte(prev), &seen); err != nil {
+			markCheckIncomplete(ctx, "ssl_certs")
+			return nil
+		}
+	}
+
+	done := make(map[string]bool)
+	for _, entry := range entries {
+		if ctx.Err() != nil {
+			return findings
+		}
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !exists || seen[name] {
+			done[name] = true
+			continue
+		}
+		records, err := tailFileRecordsChecked(filepath.Join(logPath, name), 50)
+		if err != nil {
+			markScanReadError(ctx, "ssl_certs", err)
+			continue
+		}
+		done[name] = true
+		for _, line := range recordLines(records) {
+			lineLower := strings.ToLower(line)
+			if strings.Contains(lineLower, "installed") || strings.Contains(lineLower, "issued") {
+				findings = append(findings, alert.Finding{
+					Severity: alert.Warning,
+					Check:    "ssl_cert_issued",
+					Message:  "New SSL certificate issued via AutoSSL",
+					Details:  truncate(line, 300),
+				})
 			}
 		}
 	}
-	store.SetRaw(key, fmt.Sprintf("%d", currentCount))
-
+	raw, _ := json.Marshal(done)
+	if ctx.Err() == nil {
+		store.SetRaw(key, string(raw))
+	}
 	return findings
+}
+
+func seedAutoSSLHistory(ctx context.Context, entries []os.DirEntry, count int, seen map[string]bool) bool {
+	var logs []os.FileInfo
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			markScanReadError(ctx, "ssl_certs", err)
+			return false
+		}
+		logs = append(logs, info)
+	}
+	sort.SliceStable(logs, func(i, j int) bool {
+		return logs[i].ModTime().Before(logs[j].ModTime())
+	})
+	added := max(0, len(entries)-count)
+	for _, info := range logs[:max(0, len(logs)-added)] {
+		seen[info.Name()] = true
+	}
+	return true
 }

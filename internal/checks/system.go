@@ -38,7 +38,9 @@ func CheckKernelModules(ctx context.Context, cfg *config.Config, store *state.St
 		return nil
 	}
 
-	// Check if baseline exists for kernel modules
+	if ctx.Err() != nil {
+		return nil
+	}
 	_, baselineExists := store.GetRaw("_kmod_baseline_set")
 
 	if !baselineExists {
@@ -54,6 +56,9 @@ func CheckKernelModules(ctx context.Context, cfg *config.Config, store *state.St
 	now := time.Now()
 	pkgActive := filesModifiedSince(kmodPkgTransactionFiles, kmodPkgCutoff(store, now))
 	ownFirewall := firewallOwnModules(cfg.StatePath)
+	if ctx.Err() != nil {
+		return nil
+	}
 	store.SetRaw(kmodLastScanKey, now.UTC().Format(time.RFC3339Nano))
 
 	// Check for modules not seen at baseline
@@ -278,8 +283,9 @@ func CheckMySQLUsers(ctx context.Context, _ *config.Config, store *state.Store) 
 	// fetching password hashes. MySQL lacks global_priv; there, and on any
 	// lookup failure, the account remains in the audit for operator review.
 	withoutLocal := slices.DeleteFunc(slices.Clone(rows), func(row string) bool { return row == "mysql\tlocalhost" })
+	hasLocal := len(withoutLocal) != len(rows)
 	unverified := false
-	if len(withoutLocal) != len(rows) {
+	if hasLocal {
 		stock, err := mysqlclient.RootQuery(ctx, stockMariaDBAccountQuery)
 		switch {
 		case err == nil && len(stock) == 1 && stock[0] == "1":
@@ -295,9 +301,13 @@ func CheckMySQLUsers(ctx context.Context, _ *config.Config, store *state.Store) 
 	// Track known MySQL superusers
 	key := "_mysql_super_users"
 	prev, exists := store.GetRaw(key)
+	// Older hashes cannot distinguish an absent account from a verified
+	// stock one. Remember a confirmed absence so a newly listed account
+	// still goes to the operator if its authentication cannot be checked.
+	prev, absent := strings.CutPrefix(prev, "absent:")
 	if unverified && exists {
 		// The lost lookup must not look like a change of the accounts.
-		if _, stockHash := superuserSet(withoutLocal); prev == hash || prev == stockHash {
+		if _, stockHash := superuserSet(withoutLocal); prev == hash || !absent && prev == stockHash {
 			return nil
 		}
 	}
@@ -330,7 +340,10 @@ func CheckMySQLUsers(ctx context.Context, _ *config.Config, store *state.Store) 
 			Details:  details,
 		})
 	}
-	if !unverified {
+	if !unverified && ctx.Err() == nil {
+		if !hasLocal {
+			hash = "absent:" + hash
+		}
 		store.SetRaw(key, hash)
 	}
 
@@ -343,9 +356,6 @@ func superuserSet(rows []string) (list, hash string) {
 	return list, hashBytes([]byte(list))
 }
 
-// Match the authentication definition installed by mariadb-install-db:
-// only the mysql OS user can log in, and password authentication is disabled.
-// Extra alternatives or socket identity mappings must remain auditable.
 // withoutMariaDBAccounts reports that the server does not know the table or
 // the functions of the stock account lookup, so it is not MariaDB. Which of
 // them MySQL misses first depends on its version.
@@ -361,6 +371,9 @@ func withoutMariaDBAccounts(err error) bool {
 	return false
 }
 
+// Match the authentication definition installed by mariadb-install-db:
+// only the mysql OS user can log in, and password authentication is disabled.
+// Extra alternatives or socket identity mappings must remain auditable.
 const stockMariaDBAccountQuery = `SELECT 1 FROM mysql.global_priv
 WHERE User='mysql' AND Host='localhost'
 AND BINARY JSON_VALUE(Priv, '$.plugin') = 'mysql_native_password'

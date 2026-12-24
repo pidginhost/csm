@@ -241,10 +241,29 @@ func tenantReadFailed(err error) bool {
 	return err != nil && !userDirFolderAbsent(err) &&
 		!errors.Is(err, errNonRegularFile) && !errors.Is(err, errAccountFileTooLarge) &&
 		!errors.Is(err, syscall.EISDIR) && !errors.Is(err, syscall.ENXIO) &&
-		!onKernelFilesystem(err)
+		tenantLeasePath(err) == "" && !onKernelFilesystem(err)
+}
+
+// A nonblocking open can fail while an account holds a write lease. EAGAIN
+// from a later read or directory listing is still a failure of the scan.
+func tenantLeasePath(err error) string {
+	if !errors.Is(err, syscall.EAGAIN) {
+		return ""
+	}
+	var pathErr *os.PathError
+	if errors.As(err, &pathErr) && pathErr.Op == "open" {
+		return pathErr.Path
+	}
+	return ""
 }
 
 func markTenantReadError(ctx context.Context, owner string, err error) {
+	if path := tenantLeasePath(err); path != "" {
+		// The finding names the script we tried to open. Following a link
+		// again could preserve another account's findings after a retarget.
+		recordCoverageGapPaths(ctx, owner, []string{coverageLexicalPath(path)})
+		return
+	}
 	if tenantReadFailed(err) {
 		markCheckIncomplete(ctx, owner)
 	}
