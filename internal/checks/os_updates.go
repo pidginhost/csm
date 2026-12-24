@@ -25,6 +25,13 @@ const osUpdatesCheck = "os_security_updates"
 // default, and a short outage of a mirror is not worth a finding.
 const osMetadataMaxAge = 7 * 24 * time.Hour
 
+// dnfAllowOmission makes dnf leave out repositories it cannot load.
+const dnfAllowOmission = "--setopt=*.skip_if_unavailable=True"
+
+// errOmittedRepository comes with the updates of the repositories dnf could
+// load. It is no reason to drop an earlier finding.
+var errOmittedRepository = errors.New("dnf left out a repository")
+
 const osMetadataStale = "more than 7 days old"
 
 var dnfSystemCache = "/var/cache/dnf"
@@ -56,7 +63,9 @@ func checkOSUpdates(ctx context.Context, info platform.Info) []alert.Finding {
 		if ctx.Err() != nil {
 			return nil
 		}
-		pending, gaps = nil, append(gaps, fmt.Sprintf("The package manager query failed: %v.", err))
+		if !errors.Is(err, errOmittedRepository) {
+			pending, gaps = nil, append(gaps, fmt.Sprintf("The package manager query failed: %v.", err))
+		}
 	}
 	var findings []alert.Finding
 	if len(pending) > 0 {
@@ -292,8 +301,6 @@ func dnfSecurityUpdates(ctx context.Context) ([]osUpdate, []string, error) {
 	// -C answers from the downloaded metadata and never opens a connection.
 	// Plugins stay on: some vendors publish their repositories through one.
 	dnf := func(args ...string) ([]string, error) {
-		// skip_if_unavailable stays as configured: a repository dnf leaves out
-		// is named below, and must not hide the updates of all others.
 		opts := []string{"-q", "-C", "--setopt=cachedir=" + cache, "--setopt=logdir=" + cache}
 		return queryLines(ctx, "dnf", append(opts, args...)...)
 	}
@@ -331,7 +338,28 @@ func dnfSecurityUpdates(ctx context.Context) ([]osUpdate, []string, error) {
 	if len(repos) == 0 {
 		return nil, gaps, errors.New("no repository metadata was downloaded")
 	}
-	advisories, err := dnf("updateinfo", "list", "--security", "--updates")
+	// dnf may leave out only the repositories already named as a gap. Should
+	// another one be damaged, still list the updates of the rest.
+	var strict []string
+	for id := range enabled {
+		_, downloaded := repos[id]
+		strict = append(strict, fmt.Sprintf("--setopt=%s.skip_if_unavailable=%t", id, !downloaded))
+	}
+	slices.Sort(strict)
+	var omitted error
+	query := func(args ...string) ([]string, error) {
+		out, queryErr := dnf(append(slices.Clone(strict), args...)...)
+		if !errors.Is(queryErr, errQueryStatus) {
+			return out, queryErr
+		}
+		out, queryErr = dnf(append([]string{dnfAllowOmission}, args...)...)
+		if queryErr == nil && omitted == nil {
+			omitted = errOmittedRepository
+			gaps = append(gaps, "dnf left out a repository whose metadata it cannot load.")
+		}
+		return out, queryErr
+	}
+	advisories, err := query("updateinfo", "list", "--security", "--updates")
 	if err != nil {
 		return nil, gaps, err
 	}
@@ -347,7 +375,7 @@ func dnfSecurityUpdates(ctx context.Context) ([]osUpdate, []string, error) {
 			versions[name] = row[3]
 		}
 	}
-	upgrades, err := dnf("repoquery", "--upgrades", "--latest-limit=1", "--qf", inventoryMark+"%{repoid} %{name} %{evr} %{arch}")
+	upgrades, err := query("repoquery", "--upgrades", "--latest-limit=1", "--qf", inventoryMark+"%{repoid} %{name} %{evr} %{arch}")
 	if err != nil {
 		return nil, gaps, err
 	}
@@ -379,7 +407,7 @@ func dnfSecurityUpdates(ctx context.Context) ([]osUpdate, []string, error) {
 	for name, rating := range ratings {
 		pending = append(pending, osUpdate{name, versions[name], rating})
 	}
-	return pending, append(gaps, unratedGaps(unrated)...), nil
+	return pending, append(gaps, unratedGaps(unrated)...), omitted
 }
 
 // unratedGaps names the pending updates that a repository offers without

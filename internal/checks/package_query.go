@@ -13,7 +13,10 @@ import (
 
 const maxQueryOutput = 16 << 20
 
-var errQuerySize = errors.New("package query exceeds size limit")
+var (
+	errQuerySize   = errors.New("package query exceeds size limit")
+	errQueryStatus = errors.New("exit status")
+)
 
 // queryLines returns the tool's non-empty output lines, untranslated. What the
 // tool says on stderr is dropped: a plugin that does not load prints there on
@@ -87,7 +90,7 @@ func runPackageQuery(ctx context.Context, name string, args ...string) ([]byte, 
 
 func queryError(tool string, err error) error {
 	if code := packageExitCode(err); code > 0 {
-		return fmt.Errorf("%s: exit status %d", tool, code)
+		return fmt.Errorf("%s: %w %d", tool, errQueryStatus, code)
 	}
 	for _, safe := range []error{context.DeadlineExceeded, context.Canceled, errQuerySize} {
 		if errors.Is(err, safe) {

@@ -924,7 +924,7 @@ An update that `excludepkgs` or an APT pin hides from the package manager is not
 | Reason | What to do |
 |--------|------------|
 | The query failed, returned invalid data or ran during a metadata refresh. | Run `dnf -C updateinfo list --security` or `apt-cache policy` to see the error. Findings from the last successful run stay. |
-| An enabled repository has no downloaded metadata. | Run `dnf makecache`, or disable the repository. |
+| An enabled repository has no downloaded metadata, or dnf cannot load it. The updates of the other repositories are still listed. | Run `dnf makecache`, or disable the repository. |
 | The metadata or the package lists are more than 7 days old. | Run `dnf makecache` or `apt-get update`, and check why the scheduled refresh does not run. |
 | No security repository is configured. | Add the security archive of the distribution. |
 | A repository does not say which updates fix vulnerabilities, and it has a pending update. Many vendor repositories publish no advisories. | Review the vendor's notes or install the listed updates. This warning clears when the repository has no updates waiting. |
