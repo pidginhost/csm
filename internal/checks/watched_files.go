@@ -137,18 +137,30 @@ var watchedFileMu sync.Mutex
 // reported, for the watcher that has not looked at the file since.
 const reportedFilesKey = "_watched_files_reported"
 
-func reportedFiles(st *state.Store) map[string]string {
-	reported := make(map[string]string)
+type reportedFile struct {
+	Digest   string         `json:"digest"`
+	Severity alert.Severity `json:"severity"`
+}
+
+// covers reports whether a finding about digest says nothing new. A writer
+// other than root is Critical and always news: the scheduled check never knows
+// who wrote.
+func (r reportedFile) covers(f alert.Finding, digest string) bool {
+	return r.Digest == digest && f.Severity <= r.Severity && f.Severity < alert.Critical
+}
+
+func reportedFiles(st *state.Store) map[string]reportedFile {
+	reported := make(map[string]reportedFile)
 	if raw, ok := st.GetRaw(reportedFilesKey); ok {
 		// An unreadable record costs a repeated finding, never a missed one.
 		if json.Unmarshal([]byte(raw), &reported) != nil {
-			return make(map[string]string)
+			return make(map[string]reportedFile)
 		}
 	}
 	return reported
 }
 
-func saveReportedFiles(st *state.Store, reported map[string]string) {
+func saveReportedFiles(st *state.Store, reported map[string]reportedFile) {
 	if len(reported) == 0 {
 		st.DeleteRaw(reportedFilesKey)
 		return
@@ -162,9 +174,10 @@ func saveReportedFiles(st *state.Store, reported map[string]string) {
 // scan can be abandoned with its findings, so what a watcher withholds because
 // of the claim is kept until the scan settles it.
 type fileClaim struct {
-	st           *state.Store
-	path, digest string
-	withheld     []alert.Finding
+	st       *state.Store
+	path     string
+	reported reportedFile
+	withheld []alert.Finding
 }
 
 // checkClaims collects the claims of one check in one scan.
@@ -194,7 +207,7 @@ func (c *checkClaims) settle(delivered bool) []alert.Finding {
 			withheld = append(withheld, claim.withheld...)
 		case len(claim.withheld) == 0:
 			reported := reportedFiles(claim.st)
-			reported[claim.path] = claim.digest
+			reported[claim.path] = claim.reported
 			saveReportedFiles(claim.st, reported)
 		}
 	}
@@ -242,7 +255,7 @@ func reportScheduledChange(ctx context.Context, cfg *config.Config, st *state.St
 	if scan != nil && !muted && !dryRun && ctx.Err() == nil {
 		for file, digest := range j.digests {
 			if judgedFile(file) != nil {
-				claim := &fileClaim{st: st, path: file, digest: digest}
+				claim := &fileClaim{st: st, path: file, reported: reportedFile{digest, f.Severity}}
 				scan.claims = append(scan.claims, claim)
 				openClaims = append(openClaims, claim)
 			}
@@ -254,7 +267,7 @@ func reportScheduledChange(ctx context.Context, cfg *config.Config, st *state.St
 // ReportWatchedChange delivers the finding f of the live or polling watcher.
 // Where a scheduled check judges the same file, its finding replaces f and its
 // reference moves on, so the next scan stays silent. digest is the content f
-// describes, or empty when f reports more than changed content. It returns
+// describes, or empty when f reports something else than changed content. It returns
 // false when the change was not delivered and has to be offered again.
 func ReportWatchedChange(cfg *config.Config, st *state.Store, f alert.Finding, digest string, deliver func(alert.Finding) bool) bool {
 	row := judgedFile(f.FilePath)
@@ -264,15 +277,14 @@ func ReportWatchedChange(cfg *config.Config, st *state.Store, f alert.Finding, d
 	watchedFileMu.Lock()
 	defer watchedFileMu.Unlock()
 	reported := reportedFiles(st)
-	// A writer other than root is evidence the scheduled check did not have.
-	if digest != "" && f.Severity < alert.Critical {
+	if digest != "" {
 		for _, claim := range openClaims {
-			if claim.st == st && claim.path == f.FilePath && claim.digest == digest {
+			if claim.st == st && claim.path == f.FilePath && claim.reported.covers(f, digest) {
 				claim.withheld = append(claim.withheld, f)
 				return true
 			}
 		}
-		if reported[f.FilePath] == digest {
+		if reported[f.FilePath].covers(f, digest) {
 			delete(reported, f.FilePath)
 			saveReportedFiles(st, reported)
 			return true
@@ -284,8 +296,14 @@ func ReportWatchedChange(cfg *config.Config, st *state.Store, f alert.Finding, d
 	if !runnerDisabled(cfg, row.runner) {
 		// Without a judgement f stands on its own.
 		j, _ = row.judge(context.Background(), cfg, st, f.FilePath)
+		if digest != "" && j.digests[f.FilePath] != digest {
+			// The file changed again after the watcher read it. What explains
+			// the first content says nothing about the next, which the
+			// detector that sees it reports.
+			j = fileJudgement{}
+		}
 		for i, own := range j.findings {
-			candidates = slices.Insert(candidates, i, withWatcherEvidence(own, f, row.scoring))
+			candidates = slices.Insert(candidates, i, withWatcherEvidence(own, f, row.scoring == scoreWriter && digest != ""))
 		}
 	}
 	chosen, _ := pickFinding(cfg, st, candidates)
@@ -301,10 +319,10 @@ func ReportWatchedChange(cfg *config.Config, st *state.Store, f alert.Finding, d
 	if j.accept != nil {
 		j.accept()
 	}
-	// The check read the file after the watcher did. Content it already
-	// covered must not come back as another change.
+	// The finding also covers new content the watcher did not name, which must
+	// not come back as another change.
 	if read := j.digests[f.FilePath]; len(j.findings) > 0 && read != digest {
-		reported[f.FilePath] = read
+		reported[f.FilePath] = reportedFile{read, chosen.Severity}
 	}
 	saveReportedFiles(st, reported)
 	return true
@@ -329,7 +347,8 @@ func JudgedByScheduledCheck(path string) bool { return judgedFile(path) != nil }
 
 // withWatcherEvidence adds to a scheduled check's finding what only the
 // watcher knows: which file, who wrote it and why the severity was lowered.
-func withWatcherEvidence(own, seen alert.Finding, scoring fileScoring) alert.Finding {
+// Evidence lowers the severity only where lower allows it.
+func withWatcherEvidence(own, seen alert.Finding, lower bool) alert.Finding {
 	own.Timestamp = seen.Timestamp
 	if own.Message == seen.Message {
 		// Both say that the file is too large. The next scan repeats this
@@ -338,7 +357,7 @@ func withWatcherEvidence(own, seen alert.Finding, scoring fileScoring) alert.Fin
 	}
 	own.FilePath = seen.FilePath
 	own.Details = strings.TrimPrefix(own.Details+"\n"+seen.Details, "\n")
-	if scoring == scoreWriter || seen.Severity > own.Severity {
+	if lower || seen.Severity > own.Severity {
 		own.Severity = seen.Severity
 	}
 	return withSeverityIdentity(own)

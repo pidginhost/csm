@@ -237,6 +237,55 @@ func TestLostScanReturnsWithheldFindings(t *testing.T) {
 	})
 }
 
+// The file can change again between the watcher's look and the check's. What
+// explains the first content must not lower or hide the second.
+func TestEvidenceForOneContentDoesNotCoverTheNext(t *testing.T) {
+	tc := twiceJudgedFiles()[0]
+	h := changedHost(t, tc)
+	seen, _ := EvaluateSensitiveFileWrite(tc.path, 0, 1, "dpkg")
+	seen.Severity = alert.Warning
+	h.write(tc.path, "* * * * * root /usr/bin/planted\n")
+	var delivered []alert.Finding
+	ReportWatchedChange(h.cfg, h.st, seen, hashBytes([]byte(tc.second)), func(f alert.Finding) bool {
+		delivered = append(delivered, f)
+		return true
+	})
+	requireOne(t, delivered, "sensitive_file_modified")
+	if f := requireOne(t, append(h.poll(), h.runScan(tc)...), tc.finding); f.Severity != alert.High {
+		t.Errorf("newer content reported as %v", f.Severity)
+	}
+}
+
+// A scheduled check that saw a reason to report less must not silence a watcher
+// that did not.
+func TestLowerScheduledReportDoesNotSilenceTheWatcher(t *testing.T) {
+	tc := twiceJudgedFiles()[3]
+	for name, duringScan := range map[string]bool{"after the scan": false, "during the scan": true} {
+		t.Run(name, func(t *testing.T) {
+			h := changedHost(t, tc)
+			h.cfg.Suppressions.UPCPWindowStart, h.cfg.Suppressions.UPCPWindowEnd = "00:00", "23:59"
+			var watched []alert.Finding
+			check := func(ctx context.Context, cfg *config.Config, st *state.Store) []alert.Finding {
+				findings := tc.check(ctx, cfg, st)
+				if duringScan {
+					watched = h.poll()
+				}
+				return findings
+			}
+			scanned, _ := runParallelWithContext(context.Background(), h.cfg, h.st, []namedCheck{{tc.runner, check}}, "test", false)
+			if !duringScan {
+				watched = h.poll()
+			}
+			if f := requireOne(t, scanned, tc.finding); f.Severity != alert.Warning {
+				t.Fatalf("scheduled severity = %v", f.Severity)
+			}
+			if f := requireOne(t, watched, "sensitive_file_modified"); f.Severity != alert.High {
+				t.Errorf("watcher severity = %v", f.Severity)
+			}
+		})
+	}
+}
+
 // A writer other than root is news even after the scheduled report.
 func TestCriticalWriterIsNotSilenced(t *testing.T) {
 	tc := twiceJudgedFiles()[0]

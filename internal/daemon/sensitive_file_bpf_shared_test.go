@@ -36,15 +36,22 @@ func TestSensitiveFileBPFLeavesReportedContentToTheScheduledCheck(t *testing.T) 
 		severity alert.Severity
 		want     int
 	}{
-		"same content":       {checks.SensitiveFileState{ContentDigest: "b", PathIdentity: "id"}, alert.High, 0},
-		"other content":      {checks.SensitiveFileState{ContentDigest: "c", PathIdentity: "id"}, alert.High, 1},
-		"new owner or mode":  {checks.SensitiveFileState{ContentDigest: "b", PathIdentity: "other"}, alert.High, 1},
-		"too large to read":  {checks.SensitiveFileState{ContentDigest: "b", PathIdentity: "id", OversizedVersion: "v"}, alert.High, 1},
-		"writer is not root": {checks.SensitiveFileState{ContentDigest: "b", PathIdentity: "id"}, alert.Critical, 1},
+		"same content":      {checks.SensitiveFileState{ContentDigest: "b", PathIdentity: "id"}, alert.High, 0},
+		"other content":     {checks.SensitiveFileState{ContentDigest: "c", PathIdentity: "id"}, alert.High, 1},
+		"new owner or mode": {checks.SensitiveFileState{ContentDigest: "b", PathIdentity: "other"}, alert.High, 1},
+		"too large to read": {checks.SensitiveFileState{ContentDigest: "b", PathIdentity: "id", OversizedVersion: "v"}, alert.High, 1},
+		// Changed and put back before the hook could look. The scan that
+		// recorded this content did not see that.
+		"written and restored": {checks.SensitiveFileState{ContentDigest: "a", PathIdentity: "id"}, alert.High, 1},
+		"writer is not root":   {checks.SensitiveFileState{ContentDigest: "b", PathIdentity: "id"}, alert.Critical, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, alerts := sharedFileMonitor(t, 4)
-			s.store.SetRaw("_watched_files_reported", `{"`+sharedCronPath+`":"b"}`)
+			recorded := "b"
+			if name == "written and restored" {
+				recorded = "a"
+			}
+			s.store.SetRaw("_watched_files_reported", `{"`+sharedCronPath+`":{"digest":"`+recorded+`","severity":1}}`)
 			f := alert.Finding{Check: "sensitive_file_modified", Severity: tc.severity, FilePath: sharedCronPath}
 			if !s.sendWrite(sensitiveReport{finding: f, snapshot: tc.snapshot}) {
 				t.Fatal("report was not accepted")
@@ -63,7 +70,7 @@ func TestSensitiveFileBPFLeavesReportedContentToTheScheduledCheck(t *testing.T) 
 func TestSensitiveFileBPFKeepsUndeliveredSharedReport(t *testing.T) {
 	s, alerts := sharedFileMonitor(t, 1)
 	alerts <- alert.Finding{}
-	s.store.SetRaw("_watched_files_reported", `{"`+sharedCronPath+`":"old"}`)
+	s.store.SetRaw("_watched_files_reported", `{"`+sharedCronPath+`":{"digest":"old","severity":1}}`)
 	r := sensitiveReport{
 		finding:  alert.Finding{Check: "sensitive_file_modified", Severity: alert.High, FilePath: sharedCronPath},
 		snapshot: checks.SensitiveFileState{ContentDigest: "c", PathIdentity: "id"},
@@ -71,7 +78,7 @@ func TestSensitiveFileBPFKeepsUndeliveredSharedReport(t *testing.T) {
 	if s.sendWrite(r) || len(s.liveReported) != 0 {
 		t.Fatal("a full queue acknowledged the report")
 	}
-	if raw, _ := s.store.GetRaw("_watched_files_reported"); raw != `{"`+sharedCronPath+`":"old"}` {
+	if raw, _ := s.store.GetRaw("_watched_files_reported"); raw != `{"`+sharedCronPath+`":{"digest":"old","severity":1}}` {
 		t.Fatalf("undelivered report changed the record: %s", raw)
 	}
 	<-alerts

@@ -178,11 +178,12 @@ func (s *sensitiveFileBPF) refreshDigests(present []string, reportNew bool) map[
 	return digests
 }
 
-// contentOnlyDigest returns the content of cur when nothing else about the
-// file changed since prev. A scheduled check compares content alone, so its
-// report covers neither a new owner or mode nor a file it could not read.
+// contentOnlyDigest returns the content of cur when that is all that changed
+// since prev. A scheduled check compares content alone, so its report covers
+// neither a new owner or mode, nor a file it could not read, nor a write that
+// was undone before anyone looked.
 func contentOnlyDigest(prev, cur checks.SensitiveFileState) string {
-	if cur.OversizedVersion != "" || prev.PathIdentity != "" && prev.PathIdentity != cur.PathIdentity {
+	if cur.OversizedVersion != "" || prev.ContentDigest == cur.ContentDigest || prev.PathIdentity != "" && prev.PathIdentity != cur.PathIdentity {
 		return ""
 	}
 	return cur.ContentDigest
