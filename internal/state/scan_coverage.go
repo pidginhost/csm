@@ -25,6 +25,29 @@ type ScanCoverage struct {
 	// UnreadUnits maps a known database to its current unread sites. A
 	// document root can move without changing the database it uses.
 	UnreadUnits map[string]map[string]string
+
+	// aboveUnread caches the parent directories of UnreadSites by check.
+	aboveUnread map[string]map[string]bool
+}
+
+// above returns the directories that hold an unread site of check. Accounts
+// decide how many sites and findings there are, so the merge cannot compare
+// each with each.
+func (c *ScanCoverage) above(check string) map[string]bool {
+	if dirs, ok := c.aboveUnread[check]; ok {
+		return dirs
+	}
+	dirs := make(map[string]bool)
+	for site := range c.UnreadSites[check] {
+		for dir := filepath.Dir(site); !dirs[dir]; dir = filepath.Dir(dir) {
+			dirs[dir] = true
+		}
+	}
+	if c.aboveUnread == nil {
+		c.aboveUnread = make(map[string]map[string]bool)
+	}
+	c.aboveUnread[check] = dirs
+	return dirs
 }
 
 // scopeSeparator cannot be part of a path, so no directory name can hide a
@@ -124,10 +147,8 @@ func (c *ScanCoverage) unreadScope(f alert.Finding) (string, bool) {
 		named = true
 		if prefix+":" == accountScopePrefix || f.Check == "perf_wp_cron" {
 			// A nested vhost may have belonged to a parent root last time.
-			for dir := range unread {
-				if strings.HasPrefix(dir, path+string(filepath.Separator)) {
-					return f.CoverageScope, true
-				}
+			if c.above(f.Check)[filepath.Clean(path)] {
+				return f.CoverageScope, true
 			}
 		}
 		for dir := filepath.Clean(path); ; dir = filepath.Dir(dir) {

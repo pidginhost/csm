@@ -38,7 +38,7 @@ func TestUnresolvedAliasProtectsPriorTargetOnlyInItsHome(t *testing.T) {
 		},
 	})
 	d := discoverWPInstalls(t.Context(), "")
-	if d.incomplete || !pathInAnyDir("/home2/alice/sites/old", d.unread) || pathInAnyDir("/home2/bob/other", d.unread) {
+	if unread := newDirSet(d.unread); d.incomplete || !unread.holds("/home2/alice/sites/old") || unread.holds("/home2/bob/other") {
 		t.Errorf("unresolved alias protects %q", d.unread)
 	}
 }

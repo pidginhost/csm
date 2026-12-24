@@ -96,14 +96,20 @@ func (c *unreadSiteCounter) record(check string, sites map[string]bool) {
 	c.runs[check] = next
 }
 
+// maxUnreadSitesPerAccount keeps one account from filling the report.
+const maxUnreadSitesPerAccount = 10
+
 // SitesStayingUnread returns the sites that the last scheduled scans could not
-// read, with the checks that tried.
+// read, with the checks that tried. An account with many such sites is named
+// by its home.
 func SitesStayingUnread() map[string][]string {
 	unreadSiteRuns.mu.Lock()
-	defer unreadSiteRuns.mu.Unlock()
+	// record replaces the counts of a check and never changes them in place.
+	counts := maps.Clone(unreadSiteRuns.runs)
+	unreadSiteRuns.mu.Unlock()
 	out := make(map[string][]string)
-	for _, check := range slices.Sorted(maps.Keys(unreadSiteRuns.runs)) {
-		sites := unreadSiteRuns.runs[check]
+	for _, check := range slices.Sorted(maps.Keys(counts)) {
+		sites := counts[check]
 		// Prefer a specific failing root to the enclosing account. Only
 		// another persistent gap can replace a directory in the report.
 		parents := make(map[string]bool)
@@ -115,8 +121,18 @@ func SitesStayingUnread() map[string][]string {
 				parents[dir] = true
 			}
 		}
+		byHome := make(map[string][]string)
 		for site, runs := range sites {
 			if runs >= stuckCheckRuns && !parents[site] {
+				home := wpInstallAccountRoot(filepath.Join(site, "wp-config.php"))
+				byHome[home] = append(byHome[home], site)
+			}
+		}
+		for home, named := range byHome {
+			if home != "" && len(named) > maxUnreadSitesPerAccount {
+				named = []string{home}
+			}
+			for _, site := range named {
 				out[site] = append(out[site], check)
 			}
 		}
@@ -268,12 +284,31 @@ func scanSite(ctx context.Context, root string, scan func(context.Context) []ale
 	return findings
 }
 
-// pathInAnyDir reports a path in or below one of dirs.
-func pathInAnyDir(path string, dirs []string) bool {
-	return slices.ContainsFunc(dirs, func(dir string) bool {
-		rel, err := filepath.Rel(dir, path)
-		return err == nil && filepath.IsLocal(rel)
-	})
+// dirSet holds directories to look paths up in. Accounts decide how many
+// there are, so a lookup must not walk through all of them.
+type dirSet map[string]bool
+
+func newDirSet(dirs []string) dirSet {
+	set := make(dirSet, len(dirs))
+	for _, dir := range dirs {
+		set[filepath.Clean(dir)] = true
+	}
+	return set
+}
+
+// holds reports a path in or below one of the directories.
+func (s dirSet) holds(path string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	for dir := filepath.Clean(path); ; dir = filepath.Dir(dir) {
+		if s[dir] {
+			return true
+		}
+		if dir == filepath.Dir(dir) {
+			return false
+		}
+	}
 }
 
 // shareScopes gives a finding that several sites report, as those with one

@@ -312,7 +312,7 @@ This line warns when three or more scans in a row could not complete a check. It
 
 #### `sites readable`
 
-This line warns when three or more scans in a row could not read a site. It names up to five site directories and the checks that tried. Only the earlier findings of these sites stay listed; other sites are not affected.
+This line warns when three or more scans in a row could not read a site. It names up to five site directories and the checks that tried. An account with more than ten such sites is named by its home directory. Only the earlier findings of these sites stay listed; other sites are not affected.
 
 - Look for a document root that is a broken link, a configuration file without a database login, or a database that refuses the login.
 - When the document root is a broken link, the earlier database and WordPress findings of the whole account stay listed.

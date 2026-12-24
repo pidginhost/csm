@@ -1,7 +1,9 @@
 package state
 
 import (
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
 )
@@ -110,5 +112,31 @@ func TestUnreadLegacyWaitsForFullScan(t *testing.T) {
 	gaps.UnreadSites = nil
 	if next, _ := purgeAndMergeLatestWithCoverage(got, []string{check}, nil, gaps, true); len(next) != 0 {
 		t.Fatal("full scan retained the unscoped finding")
+	}
+}
+
+func TestManyUnreadSitesMergeInTime(t *testing.T) {
+	const count = 20000
+	sites := make(map[string]bool, count)
+	findings := make([]alert.Finding, 0, 2*count)
+	for i := range count {
+		site := fmt.Sprintf("/home/alice/site%d", i)
+		sites[site+"/nested"] = true
+		findings = append(findings,
+			alert.Finding{Check: "perf_wp_cron", DedupKey: site, CoverageScope: SiteScopes(site)},
+			alert.Finding{Check: "perf_wp_cron", DedupKey: "read " + site, CoverageScope: SiteScopes(site + "-read")})
+	}
+	coverage := &ScanCoverage{UnreadSites: map[string]map[string]bool{"perf_wp_cron": sites}}
+	start, held := time.Now(), 0
+	for _, f := range findings {
+		if _, unread := coverage.unreadScope(f); unread {
+			held++
+		}
+	}
+	if held != count {
+		t.Errorf("held %d findings, want %d", held, count)
+	}
+	if took := time.Since(start); took > 20*time.Second {
+		t.Errorf("took %v", took)
 	}
 }

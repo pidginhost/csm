@@ -206,13 +206,27 @@ func pluginCacheFresh(db *store.DB, cfg *config.Config) bool {
 	return elapsed >= 0 && elapsed <= time.Duration(intervalMin)*time.Minute
 }
 
+// cachedPluginRefresh stands for the refresh that filled a fresh cache. The
+// sites that it could not read keep their last list, so a scan that reuses
+// the cache has not read them either.
+func cachedPluginRefresh(db *store.DB) pluginRefreshResult {
+	rows, err := db.WPVerification("plugins")
+	result := pluginRefreshResult{finished: err == nil, fresh: true, unread: make(map[string]bool)}
+	for path, row := range rows {
+		if row.State == "" || row.State == "unverified" {
+			result.unread[path] = true
+		}
+	}
+	return result
+}
+
 // ensurePluginCacheFreshShared coalesces refreshes shared by the outdated and
 // known-vulnerable detectors. The checks run concurrently, so list order in
 // the runner cannot establish the inventory dependency. Waiters reuse the
 // leader's failed result as well, avoiding a duplicate walk in the same scan.
 func ensurePluginCacheFreshShared(ctx context.Context, cfg *config.Config, db *store.DB) pluginRefreshResult {
 	if pluginCacheFresh(db, cfg) {
-		return pluginRefreshResult{finished: true, fresh: true}
+		return cachedPluginRefresh(db)
 	}
 
 	pluginCacheRefreshMu.Lock()
@@ -227,7 +241,7 @@ func ensurePluginCacheFreshShared(ctx context.Context, cfg *config.Config, db *s
 	}
 	if pluginCacheFresh(db, cfg) {
 		pluginCacheRefreshMu.Unlock()
-		return pluginRefreshResult{finished: true, fresh: true}
+		return cachedPluginRefresh(db)
 	}
 	call := &pluginCacheRefreshCall{done: make(chan struct{})}
 	pluginCacheRefreshes[db] = call
@@ -408,6 +422,7 @@ func refreshPluginCache(ctx context.Context, db *store.DB) {
 	for _, root := range found.unread {
 		unread = append(unread, found.aliases[root]...)
 	}
+	unreadDirs := newDirSet(unread)
 	discoveryIncomplete := checkMarkedIncomplete(ctx, "vulnerable_plugins")
 	coverage := newWPVerificationBatch(ctx, db, "plugins", "wp_plugin_inventory", wpConfigs)
 	defer func() {
@@ -423,7 +438,7 @@ func refreshPluginCache(ctx context.Context, db *store.DB) {
 			return
 		}
 		for path := range db.AllSitePlugins() {
-			if pathInAnyDir(path, unread) {
+			if unreadDirs.holds(path) {
 				continue
 			}
 			if err := db.DeleteSitePlugins(path); err != nil {
@@ -581,7 +596,7 @@ func refreshPluginCache(ctx context.Context, db *store.DB) {
 	if !discoveryIncomplete {
 		allCached := db.AllSitePlugins()
 		for path := range allCached {
-			if !discoveredPaths[path] && !pathInAnyDir(path, unread) {
+			if !discoveredPaths[path] && !unreadDirs.holds(path) {
 				if err := db.DeleteSitePlugins(path); err != nil {
 					fmt.Fprintf(os.Stderr, "plugincheck: prune failed for %s: %v\n", path, err)
 					cleanupFailCount++
@@ -598,8 +613,10 @@ func refreshPluginCache(ctx context.Context, db *store.DB) {
 		return
 	}
 
-	// The shared timestamp carries no site coverage. Advancing it after
-	// a partial refresh would make the next scan forget every failed site.
+	// Only mark refresh as complete if the majority of sites refreshed
+	// successfully. One broken site must not make every scan run WP-CLI for
+	// the whole server; cachedPluginRefresh still reports it as unread. But if
+	// most sites failed (e.g. transient PHP issue), allow retry next cycle.
 	mu.Lock()
 	sc := successCount
 	to, exf, pf, cf := timeoutCount, execFailCount, parseFailCount, cleanupFailCount
@@ -611,7 +628,7 @@ func refreshPluginCache(ctx context.Context, db *store.DB) {
 			ts, len(wpConfigs), failureBreakdown(to, exf, pf))
 		return
 	}
-	if failCount > 0 {
+	if failCount > sc {
 		fmt.Fprintf(os.Stderr, "[%s] plugincheck: refresh partial, %d/%d sites failed%s, not updating timestamp\n",
 			ts, failCount, len(wpConfigs), failureBreakdown(to, exf, pf))
 		return
@@ -624,6 +641,10 @@ func refreshPluginCache(ctx context.Context, db *store.DB) {
 	if discoveryIncomplete || len(unread) > 0 {
 		fmt.Fprintf(os.Stderr, "[%s] plugincheck: discovery incomplete, not updating timestamp\n", ts)
 		return
+	}
+	if failCount > 0 {
+		fmt.Fprintf(os.Stderr, "[%s] plugincheck: refreshed %d/%d sites%s\n",
+			ts, sc, len(wpConfigs), failureBreakdown(to, exf, pf))
 	}
 	if err := db.SetPluginRefreshTime(time.Now()); err != nil {
 		fmt.Fprintf(os.Stderr, "plugincheck: refresh timestamp failed: %v\n", err)

@@ -1267,6 +1267,7 @@ func CheckErrorLogBloat(ctx context.Context, cfg *config.Config, scanState *stat
 		return scan.logs[i].path < scan.logs[j].path
 	})
 	now := errorLogNow()
+	unreadDirs := newDirSet(unread)
 	current := make(map[string]errorLogObservation, len(scan.logs))
 	var findings []alert.Finding
 	for i, log := range scan.logs {
@@ -1282,7 +1283,7 @@ func CheckErrorLogBloat(ctx context.Context, cfg *config.Config, scanState *stat
 		}
 		// Without the map, a nested root may be hidden behind an ancestor's
 		// depth or directory exclusions. Only direct observations retire it.
-		if scan.covered[path] || complete && !pathInAnyDir(path, unread) {
+		if scan.covered[path] || complete && !unreadDirs.holds(path) {
 			scan.observe(path, nil, warnBytes)
 		} else {
 			current[path] = obs

@@ -2,9 +2,15 @@ package checks
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"maps"
+	"path/filepath"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
@@ -175,5 +181,63 @@ func TestSharedSchemaSurvivesOneRemovedAndOneUnreadSite(t *testing.T) {
 				t.Errorf("%s removed, %s unread (in two scans: %v): %d findings", removed, other, both, got)
 			}
 		}
+	}
+}
+
+// One broken site must not make every scan list the plugins of all sites.
+func TestBrokenSiteDoesNotRepeatThePluginRefresh(t *testing.T) {
+	db := setupPluginStore(t)
+	roots := pluginQueueRoots(t, 5)
+	broken := filepath.Dir(roots[0])
+	var lists atomic.Int32
+	withMockCmd(t, &mockCmd{runContextStdout: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		command := strings.Join(args, " ")
+		if !strings.Contains(command, "plugin list") {
+			return []byte("https://example.com"), nil
+		}
+		lists.Add(1)
+		if strings.Contains(command, broken) {
+			return nil, errors.New("unavailable")
+		}
+		return []byte("[]"), nil
+	}})
+	for scan := range 3 {
+		ctx, _ := withIncompleteCheckCollector(t.Context())
+		ctx, paths := withCoveragePathCollector(ctx)
+		ensurePluginCacheFresh(ctx, nil, db)
+		if got := paths.unreadSites("outdated_plugins"); !maps.Equal(got, map[string]bool{broken: true}) {
+			t.Errorf("scan %d: unread sites = %v", scan, got)
+		}
+	}
+	if got := lists.Load(); got != 5 {
+		t.Errorf("%d plugin lists for 5 sites in 3 scans", got)
+	}
+}
+
+func TestManyUnreadSitesOfOneAccount(t *testing.T) {
+	withAccountHomeRoots(t, "/home")
+	t.Cleanup(func() { unreadSiteRuns.record("db_objects", nil) })
+	const count = 20000
+	sites := map[string]bool{"/home/bob/public_html": true}
+	for i := range count {
+		sites[fmt.Sprintf("/home/alice/site%d", i)] = true
+	}
+	start := time.Now()
+	for range stuckCheckRuns {
+		unreadSiteRuns.record("db_objects", sites)
+	}
+	want := map[string][]string{"/home/alice": {"db_objects"}, "/home/bob/public_html": {"db_objects"}}
+	if got := SitesStayingUnread(); !maps.EqualFunc(got, want, slices.Equal) {
+		t.Errorf("%d sites reported, want the home of alice and the site of bob", len(got))
+	}
+	dirs := newDirSet(slices.Collect(maps.Keys(sites)))
+	for i := range count {
+		if !dirs.holds(fmt.Sprintf("/home/alice/site%d/wp", i)) || dirs.holds(fmt.Sprintf("/home/alice/site%d-old", i)) {
+			t.Fatalf("wrong match for site %d", i)
+		}
+	}
+	// Comparing each site with each takes minutes.
+	if took := time.Since(start); took > 20*time.Second {
+		t.Errorf("took %v", took)
 	}
 }
