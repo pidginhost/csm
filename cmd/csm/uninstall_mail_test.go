@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/pidginhost/csm/internal/antispam"
+	"github.com/pidginhost/csm/internal/antispam/txn"
 	"github.com/pidginhost/csm/internal/eximlock"
 	"github.com/pidginhost/csm/internal/ipmap"
 	"github.com/pidginhost/csm/internal/mailfwd/adapter"
@@ -217,6 +218,27 @@ func TestRevertAntispamFencesWorkersBeforeInspectingState(t *testing.T) {
 				t.Fatalf("fenced=%t inspected=%t ran=%t err=%v", fenced, inspected, ran, err)
 			}
 		})
+	}
+}
+
+// A refusal before any change must not read like a failed rollback.
+func TestRevertAntispamExplainsRefusal(t *testing.T) {
+	facts := antispam.HostFacts{Record: antispam.RecordFacts{Content: string(antispam.EncodeRecord(""))}}
+	for _, tc := range []struct {
+		result antispam.Result
+		want   string
+	}{
+		{antispam.Result{Operation: antispam.OpUninstall, FailedStep: txn.StepPreconditions, Rollback: antispam.RollbackNone, Error: "/etc/rspamd is writable by group or others"},
+			"CSM did not change the spam filter settings: /etc/rspamd is writable by group or others"},
+		{antispam.Result{Operation: antispam.OpUninstall, FailedStep: txn.StepRspamdReload, Rollback: antispam.RollbackVerified, Error: "reload failed"},
+			txn.StepRspamdReload + " failed (rollback " + antispam.RollbackVerified + "): reload failed"},
+	} {
+		err := revertAntispam(func(context.Context) error { return nil },
+			func() antispam.HostFacts { return facts },
+			func(context.Context, antispam.Request) (antispam.Result, error) { return tc.result, nil })
+		if err == nil || err.Error() != tc.want {
+			t.Errorf("err = %v, want %q", err, tc.want)
+		}
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -433,16 +434,17 @@ func (inst *Installer) withRestartHint(err, stopErr error) error {
 }
 
 // RevertMailForPackage is the part of Uninstall a package removal needs while
-// the binary still exists. The package manager removes the files itself.
+// the binary still exists. The package manager removes the files itself, and
+// its script restarts the daemon after a failure and reports its state.
 func (inst *Installer) RevertMailForPackage() error {
 	ops := inst.ops()
-	release, stopErr, err := inst.stopForRemoval(ops)
+	release, _, err := inst.stopForRemoval(ops)
 	if err != nil {
 		return err
 	}
 	defer release()
 	if err := ops.revertMailIntegrations(); err != nil {
-		return inst.withRestartHint(fmt.Errorf("reverting mail integrations: %w", err), stopErr)
+		return fmt.Errorf("reverting mail integrations: %w", err)
 	}
 	fmt.Println("  mail integrations reverted")
 	return nil
@@ -813,10 +815,10 @@ func configuredImmutable(path string) bool {
 }
 
 // errImmutableUnsupported marks a chattr failure that stems from the host not
-// supporting the immutable flag (e.g. overlayfs/tmpfs, or chattr absent) rather
-// than a real fault. Callers downgrade this to a warning so an install is not
+// supporting the immutable flag (e.g. overlayfs/tmpfs, chattr absent, or a
+// container that may not set it) rather than a real fault. Callers downgrade this to a warning so an install is not
 // blocked on filesystems that cannot enforce integrity.immutable.
-var errImmutableUnsupported = errors.New("filesystem or tooling does not support the immutable flag")
+var errImmutableUnsupported = errors.New("the immutable flag is not available here")
 
 // prepareWorkerExecutable sets the binary to 0711 and makes its directory
 // searchable by others: parse worker units run it as a dynamic user. It
@@ -863,7 +865,39 @@ func setBinaryImmutable(path string, enabled bool) error {
 	if errors.Is(err, exec.ErrNotFound) || immutableUnsupported(out) {
 		return fmt.Errorf("%w: %s", errImmutableUnsupported, detail)
 	}
+	// Clearing is refused only while the flag is set, so that stays an error.
+	if enabled && strings.Contains(strings.ToLower(detail), "operation not permitted") && !immutableAllowed() {
+		return fmt.Errorf("%w: this container or service may not set it, so %s is not protected against changes; set integrity.immutable to false in csm.yaml to skip this step", errImmutableUnsupported, path)
+	}
 	return fmt.Errorf("chattr %s %s: %w (%s)", flag, path, err, detail)
+}
+
+// immutableAllowed separates a container that can never set the flag from a
+// server where something blocks it. Tests replace it.
+var immutableAllowed = func() bool {
+	status, _ := os.ReadFile("/proc/self/status")
+	uidMap, _ := os.ReadFile("/proc/self/uid_map")
+	return capabilitySetsImmutable(string(status), string(uidMap))
+}
+
+// capLinuxImmutable is CAP_LINUX_IMMUTABLE, which x/sys defines on Linux only.
+const capLinuxImmutable = 9
+
+// capabilitySetsImmutable reports whether a command run by root here can hold
+// CAP_LINUX_IMMUTABLE in the host's user namespace, where the kernel checks
+// it. Root in an unprivileged container can hold it for its own namespace
+// only. Unreadable facts count as able, so the failure stays an error.
+func capabilitySetsImmutable(status, uidMap string) bool {
+	if ids := strings.Fields(uidMap); len(ids) > 0 && !slices.Equal(ids, []string{"0", "0", "4294967295"}) {
+		return false
+	}
+	for line := range strings.Lines(status) {
+		if value, ok := strings.CutPrefix(line, "CapBnd:"); ok {
+			bounding, err := strconv.ParseUint(strings.TrimSpace(value), 16, 64)
+			return err != nil || bounding&(1<<capLinuxImmutable) != 0
+		}
+	}
+	return true
 }
 
 func immutableUnsupported(chattrOutput []byte) bool {

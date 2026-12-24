@@ -44,25 +44,65 @@ func TestSetBinaryImmutableClassifiesCommandFailures(t *testing.T) {
 	}
 	t.Setenv("PATH", dir)
 
+	oldAllowed := immutableAllowed
+	t.Cleanup(func() { immutableAllowed = oldAllowed })
+	const notPermitted = "chattr: Operation not permitted while setting flags"
 	for _, tc := range []struct {
 		name            string
 		output          string
+		clear, confined bool
 		wantUnsupported bool
 	}{
 		{name: "filesystem", output: "chattr: Operation not supported while setting flags", wantUnsupported: true},
 		{name: "ioctl", output: "chattr: Inappropriate ioctl for device", wantUnsupported: true},
-		{name: "permission", output: "chattr: Operation not permitted while setting flags"},
+		{name: "blocked on a normal server", output: notPermitted},
+		{name: "container may not set it", output: notPermitted, confined: true, wantUnsupported: true},
+		// The kernel refuses to clear only a flag that is set, so the
+		// binary really is still locked.
+		{name: "container may not clear it", output: notPermitted, clear: true, confined: true},
+		{name: "other error in a container", output: "chattr: Permission denied while setting flags", confined: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("CHATTR_ERROR", tc.output)
-			err := setBinaryImmutable("/opt/csm/csm", true)
+			immutableAllowed = func() bool { return !tc.confined }
+			err := setBinaryImmutable("/opt/csm/csm", !tc.clear)
 			if err == nil {
 				t.Fatal("setBinaryImmutable returned nil for a failed chattr")
 			}
 			if got := errors.Is(err, errImmutableUnsupported); got != tc.wantUnsupported {
 				t.Fatalf("errors.Is(err, errImmutableUnsupported) = %v, want %v: %v", got, tc.wantUnsupported, err)
 			}
+			if tc.confined && tc.wantUnsupported && (!strings.Contains(err.Error(), "not protected") || !strings.Contains(err.Error(), "integrity.immutable")) {
+				t.Errorf("err = %v, want the consequence and the setting", err)
+			}
 		})
+	}
+}
+
+// Root in an unprivileged container can hold the capability for its own user
+// namespace only, and the kernel wants it in the host's.
+func TestCapabilitySetsImmutable(t *testing.T) {
+	const (
+		full     = "Name:\tcsm\nCapEff:\t000001ffffffffff\nCapBnd:\t000001ffffffffff\n"
+		docker   = "Name:\tcsm\nCapEff:\t00000000a80425fb\nCapBnd:\t00000000a80425fb\n"
+		hostMap  = "         0          0 4294967295\n"
+		guestMap = "         0     100000      65536\n"
+	)
+	for name, tc := range map[string]struct {
+		status, uidMap string
+		want           bool
+	}{
+		"host":                       {full, hostMap, true},
+		"docker default":             {docker, hostMap, false},
+		"rootless docker":            {docker, guestMap, false},
+		"unprivileged LXC":           {full, guestMap, false},
+		"split user namespace":       {full, "0 0 1\n1 1 4294967294\n", false},
+		"unreadable proc":            {"", "", true},
+		"unreadable capability line": {"CapBnd:\tzz\n", hostMap, true},
+	} {
+		if got := capabilitySetsImmutable(tc.status, tc.uidMap); got != tc.want {
+			t.Errorf("%s: %t, want %t", name, got, tc.want)
+		}
 	}
 }
 

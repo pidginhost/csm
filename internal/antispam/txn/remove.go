@@ -27,6 +27,26 @@ func (h Host) Uninstall() antispam.Result {
 	return h.remove(true)
 }
 
+// removalBlocked is blocking for an operator waiting on a removal: the codes
+// alone do not say what to fix. The details name only CSM's own target paths.
+func removalBlocked(problems []antispam.Problem) error {
+	var reasons []string
+	for _, p := range problems {
+		if p.Severity == antispam.Warning {
+			continue
+		}
+		reason := p.Detail
+		if p.Code == antispam.CodePlatform {
+			reason += "; make sure Postfix is running and Exim is not, then try again"
+		}
+		reasons = append(reasons, reason)
+	}
+	if len(reasons) == 0 {
+		return nil
+	}
+	return errors.New(strings.Join(reasons, "; "))
+}
+
 func (h *Host) remove(restoreAll bool) antispam.Result {
 	t := h.begin()
 	defer t.cancel()
@@ -41,7 +61,7 @@ func (h *Host) remove(restoreAll bool) antispam.Result {
 	stack := h.stack()
 	exim := stack != antispam.StackPostfix
 	targets := h.targets()
-	if err := blocking(antispam.CheckRemoval(stack, targets)); err != nil {
+	if err := removalBlocked(antispam.CheckRemoval(stack, targets)); err != nil {
 		return failed(StepPreconditions, err)
 	}
 	changes, err := plan(targets, nil)

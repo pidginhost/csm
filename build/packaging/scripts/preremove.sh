@@ -42,6 +42,17 @@ mail_applied() {
     return 1
 }
 
+# Every refusal ends here, so the message matches the service as it is left.
+refuse() {
+    rm -f "$restore"
+    if systemctl is-active --quiet csm.service 2>/dev/null; then
+        echo "csm: the package was not removed. CSM is running. $1" >&2
+    else
+        echo "csm: the package was not removed. CSM is not running. $1" >&2
+    fi
+    exit 1
+}
+
 active=0
 systemctl is-active --quiet csm.service 2>/dev/null && active=1
 
@@ -68,20 +79,16 @@ case "$status" in
     0) ;;
     126 | 127)
         if mail_applied; then
-            rm -f "$restore"
-            echo "csm: mail integrations are still applied and /opt/csm/csm is unavailable, so the package was not removed. Reinstall the package, then remove it again." >&2
-            exit 1
+            refuse "Mail integrations are still applied and /opt/csm/csm is unavailable. Reinstall the package, then remove it again."
         fi
         ;;
     *)
         # The command stops the daemon before taking its lock. It has
         # released that lock by now, even on a failed mail transaction.
-        rm -f "$restore"
         if [ "$active" = 1 ]; then
             systemctl start csm.service || echo "WARNING: could not restart CSM. Check systemctl status csm.service." >&2
         fi
-        echo "csm: the package was not removed. Fix the error above and remove it again." >&2
-        exit 1
+        refuse "Fix the error above and remove the package again. To keep CSM, check systemctl status csm."
         ;;
 esac
 

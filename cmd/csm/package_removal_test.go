@@ -46,7 +46,7 @@ func TestPackageRemovalStopsWhenMailCannotBeReverted(t *testing.T) {
 		set  func(*installerOperations)
 		want string
 	}{
-		"revert fails": {func(o *installerOperations) { o.revertMailIntegrations = func() error { return blocked } }, "systemctl start csm"},
+		"revert fails": {func(o *installerOperations) { o.revertMailIntegrations = func() error { return blocked } }, "reverting mail integrations"},
 		"daemon live":  {func(o *installerOperations) { o.daemonLive = func() bool { return true } }, "still running"},
 		"state locked": {func(o *installerOperations) {
 			o.acquireStateLock = func(string) (func(), error) { return nil, blocked }
@@ -66,6 +66,10 @@ func TestPackageRemovalStopsWhenMailCannotBeReverted(t *testing.T) {
 			}
 			if name == "revert fails" && !errors.Is(err, blocked) {
 				t.Fatalf("err = %v lost the reason", err)
+			}
+			// The package script restarts the daemon and reports its state.
+			if strings.Contains(err.Error(), "CSM is stopped") || strings.Contains(err.Error(), "systemctl start") {
+				t.Fatalf("err = %v describes a service the package script still changes", err)
 			}
 		})
 	}
@@ -111,7 +115,8 @@ func packageScript(t *testing.T, root, script string, args ...string) (string, [
 	}
 	stubs := "hostname() { echo test.example; }\n" +
 		"chattr() { echo \"chattr $*\" >> " + log + "; }\n" +
-		"systemctl() { case $1 in is-active|is-enabled) test -f " + root + "/${1#is-}; return;; esac; echo \"systemctl $*\" >> " + log + "; }\n" +
+		"systemctl() { case $1 in is-active|is-enabled) test -f " + root + "/${1#is-}; return;; esac; echo \"systemctl $*\" >> " + log +
+		"; case $1 in start) test ! -e " + root + "/nostart && touch " + root + "/active;; esac; }\n" +
 		"augenrules() { echo \"augenrules $*\" >> " + log + "; }\n"
 	cmd := exec.Command("sh", append([]string{"-c", stubs + moved, script}, args...)...) // #nosec G204 -- checked-in script moved onto a temporary tree.
 	out, runErr := cmd.CombinedOutput()
@@ -136,6 +141,7 @@ func packageRoot(t *testing.T) string {
 		}
 	}
 	binary := "#!/bin/sh\necho \"csm $*\" >> " + root + "/calls\n" +
+		"if [ \"$1\" = uninstall ] && [ ! -e " + root + "/nostop ]; then rm -f " + root + "/active; fi\n" +
 		"if [ \"$1\" = uninstall ] && [ -e " + root + "/broken ]; then echo 'mail lock busy' >&2; exit 1; fi\n"
 	if err := os.WriteFile(filepath.Join(root, "opt/csm/csm"), []byte(binary), 0o700); err != nil { // #nosec G306 -- the script must execute it.
 		t.Fatal(err)
@@ -324,6 +330,43 @@ func TestPreremoveRecoversRunningServiceOnFailure(t *testing.T) {
 		if err == nil || !strings.Contains(out, "mail lock busy") || !slices.Equal(calls, []string{"csm uninstall --package-mode", "systemctl start csm.service"}) {
 			t.Errorf("%s: %v %q %q", action, err, calls, out)
 		}
+	}
+}
+
+// The operator reads one message, so it must match the service as the script
+// leaves it, whatever happened on the way.
+func TestPreremoveRefusalReportsServiceState(t *testing.T) {
+	for name, tc := range map[string]struct {
+		files   []string
+		running bool
+	}{
+		"restarted":           {[]string{"broken", "active"}, true},
+		"restart fails":       {[]string{"broken", "active", "nostart"}, false},
+		"could not stop":      {[]string{"broken", "active", "nostop"}, true},
+		"was not running":     {[]string{"broken"}, false},
+		"no usable binary":    {[]string{"active", "var/lib/csm/antispam/installed.json"}, true},
+		"no binary, inactive": {[]string{"var/lib/csm/antispam/installed.json"}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := packageRoot(t)
+			for _, file := range tc.files {
+				if err := os.WriteFile(filepath.Join(root, file), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !slices.Contains(tc.files, "broken") {
+				if err := os.Remove(filepath.Join(root, "opt/csm/csm")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			out, _, err := packageScript(t, root, "preremove.sh", "remove")
+			if err == nil || !strings.Contains(out, "package was not removed") {
+				t.Fatalf("err = %v, output %q", err, out)
+			}
+			if strings.Contains(out, "CSM is running") != tc.running || strings.Contains(out, "CSM is not running") == tc.running {
+				t.Fatalf("output %q, want running %t", out, tc.running)
+			}
+		})
 	}
 }
 

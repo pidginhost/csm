@@ -10,6 +10,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/antispam"
 	"github.com/pidginhost/csm/internal/antispam/hostfacts"
+	"github.com/pidginhost/csm/internal/antispam/txn"
 	"github.com/pidginhost/csm/internal/antispam/worker"
 	"github.com/pidginhost/csm/internal/eximlock"
 	"github.com/pidginhost/csm/internal/ipmap"
@@ -108,6 +109,9 @@ func revertAntispam(invalidate func(context.Context) error, collect func() antis
 	}
 	if result.Busy {
 		return errors.New("another CSM mail change holds the lock, try again")
+	}
+	if result.FailedStep == txn.StepPreconditions && result.Rollback == antispam.RollbackNone {
+		return fmt.Errorf("CSM did not change the spam filter settings: %s", result.Error)
 	}
 	if !result.OK {
 		return fmt.Errorf("%s failed (rollback %s): %s", result.FailedStep, result.Rollback, result.Error)

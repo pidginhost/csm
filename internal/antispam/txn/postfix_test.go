@@ -513,6 +513,9 @@ func TestRemoveRefusesUnknownStack(t *testing.T) {
 	if r.OK || r.FailedStep != StepPreconditions || r.Rollback != antispam.RollbackNone {
 		t.Fatalf("result %+v", r)
 	}
+	if !strings.Contains(r.Error, "cannot tell which mail server") || !strings.Contains(r.Error, "try again") {
+		t.Errorf("error %q, want the reason and what to do", r.Error)
+	}
 	if len(f.calls) != 0 || fmt.Sprint(f.state()) != fmt.Sprint(before) {
 		t.Fatalf("refused remove ran %v or changed files", f.calls)
 	}
