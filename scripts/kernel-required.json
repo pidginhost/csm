@@ -24,6 +24,10 @@
     "Name": "TestKernelJournalDelivery"
   },
   {
+    "Package": "github.com/pidginhost/csm/internal/maillog",
+    "Name": "TestKernelJournalResume"
+  },
+  {
     "Package": "github.com/pidginhost/csm/internal/daemon",
     "Name": "TestKernelSensitiveFileStartupClosesReaderOnWatchsetFailure"
   },
