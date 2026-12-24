@@ -25,22 +25,33 @@ type ScanCoverage struct {
 	// UnreadUnits maps a known database to its current unread sites. A
 	// document root can move without changing the database it uses.
 	UnreadUnits map[string]map[string]string
+}
 
-	// aboveUnread caches the parent directories of UnreadSites by check.
+// Each merge builds its own index. Callers may share a coverage snapshot
+// between stores or replace its unread sites before the next merge.
+type mergeCoverage struct {
+	*ScanCoverage
 	aboveUnread map[string]map[string]bool
 }
 
 // above returns the directories that hold an unread site of check. Accounts
 // decide how many sites and findings there are, so the merge cannot compare
 // each with each.
-func (c *ScanCoverage) above(check string) map[string]bool {
+func (c *mergeCoverage) above(check string) map[string]bool {
 	if dirs, ok := c.aboveUnread[check]; ok {
 		return dirs
 	}
 	dirs := make(map[string]bool)
 	for site := range c.UnreadSites[check] {
-		for dir := filepath.Dir(site); !dirs[dir]; dir = filepath.Dir(dir) {
-			dirs[dir] = true
+		// Match a literal path plus a separator, including for old scopes
+		// whose spelling differs from the cleaned path.
+		for {
+			i := strings.LastIndexByte(site, filepath.Separator)
+			if i <= 0 || dirs[site[:i]] {
+				break
+			}
+			site = site[:i]
+			dirs[site] = true
 		}
 	}
 	if c.aboveUnread == nil {
@@ -127,8 +138,8 @@ func AccountScopes(homes ...string) string {
 // unreadScope returns only the owners still unexamined. Otherwise an
 // alternating failure can keep a shared finding forever, even after each
 // owner has been read clean. A finding about an account group is indivisible.
-func (c *ScanCoverage) unreadScope(f alert.Finding) (string, bool) {
-	if c == nil || len(c.UnreadSites[f.Check]) == 0 {
+func (c *mergeCoverage) unreadScope(f alert.Finding) (string, bool) {
+	if len(c.UnreadSites[f.Check]) == 0 {
 		return "", false
 	}
 	unread := c.UnreadSites[f.Check]
@@ -147,7 +158,7 @@ func (c *ScanCoverage) unreadScope(f alert.Finding) (string, bool) {
 		named = true
 		if prefix+":" == accountScopePrefix || f.Check == "perf_wp_cron" {
 			// A nested vhost may have belonged to a parent root last time.
-			if c.above(f.Check)[filepath.Clean(path)] {
+			if c.above(f.Check)[path] {
 				return f.CoverageScope, true
 			}
 		}

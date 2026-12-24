@@ -1193,6 +1193,7 @@ func purgeAndMergeLatestWithCoverage(current []alert.Finding, purgeChecks []stri
 	// A site that was not read keeps its part in a finding that another
 	// site reports again.
 	unreadScopes := make(map[string]string)
+	scopes := mergeCoverage{ScanCoverage: coverage}
 	for _, f := range current {
 		key := f.Key()
 		observations[key] = earliestObservation(alert.Finding{}, f)
@@ -1207,7 +1208,7 @@ func purgeAndMergeLatestWithCoverage(current []alert.Finding, purgeChecks []stri
 		// replaces it below; a protected snapshot stays authoritative against a
 		// colliding finding from another path.
 		preserved := holdChecks[f.Check] || pathMatchesPreservedAliases(f.FilePath, preserveAliases[f.Check])
-		unreadScope, unread := coverage.unreadScope(f)
+		unreadScope, unread := scopes.unreadScope(f)
 		completed := coverage.completed(f)
 		purge := shouldPurgeLatestFinding(f, remove)
 		retire := purge && !unread || retireScopes && completed

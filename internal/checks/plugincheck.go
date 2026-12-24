@@ -185,6 +185,7 @@ const defaultPluginCheckIntervalMin = 1440
 
 type pluginCacheRefreshCall struct {
 	done   chan struct{}
+	scope  string
 	result pluginRefreshResult
 }
 
@@ -210,14 +211,8 @@ func pluginCacheFresh(db *store.DB, cfg *config.Config) bool {
 // sites that it could not read keep their last list, so a scan that reuses
 // the cache has not read them either.
 func cachedPluginRefresh(db *store.DB) pluginRefreshResult {
-	rows, err := db.WPVerification("plugins")
-	result := pluginRefreshResult{finished: err == nil, fresh: true, unread: make(map[string]bool)}
-	for path, row := range rows {
-		if row.State == "" || row.State == "unverified" {
-			result.unread[path] = true
-		}
-	}
-	return result
+	unread, err := db.UnreadPluginSites()
+	return pluginRefreshResult{finished: err == nil, fresh: err == nil, historyFailed: err != nil, unread: unread}
 }
 
 // ensurePluginCacheFreshShared coalesces refreshes shared by the outdated and
@@ -225,16 +220,21 @@ func cachedPluginRefresh(db *store.DB) pluginRefreshResult {
 // the runner cannot establish the inventory dependency. Waiters reuse the
 // leader's failed result as well, avoiding a duplicate walk in the same scan.
 func ensurePluginCacheFreshShared(ctx context.Context, cfg *config.Config, db *store.DB) pluginRefreshResult {
-	if pluginCacheFresh(db, cfg) {
-		return cachedPluginRefresh(db)
-	}
-
-	pluginCacheRefreshMu.Lock()
-	if call := pluginCacheRefreshes[db]; call != nil {
+	scope := AccountFromContext(ctx)
+	for {
+		pluginCacheRefreshMu.Lock()
+		call := pluginCacheRefreshes[db]
+		if call == nil {
+			break
+		}
 		pluginCacheRefreshMu.Unlock()
 		select {
 		case <-call.done:
-			return call.result
+			// Different scopes write the same inventory but cannot use
+			// each other's coverage. Recheck the stamp after the writer.
+			if call.scope == scope {
+				return call.result
+			}
 		case <-ctx.Done():
 			return pluginRefreshResult{}
 		}
@@ -243,7 +243,7 @@ func ensurePluginCacheFreshShared(ctx context.Context, cfg *config.Config, db *s
 		pluginCacheRefreshMu.Unlock()
 		return cachedPluginRefresh(db)
 	}
-	call := &pluginCacheRefreshCall{done: make(chan struct{})}
+	call := &pluginCacheRefreshCall{done: make(chan struct{}), scope: scope}
 	pluginCacheRefreshes[db] = call
 	pluginCacheRefreshMu.Unlock()
 
@@ -417,6 +417,13 @@ func refreshPluginCache(ctx context.Context, db *store.DB) {
 	if incompleteCollectorFrom(ctx) == nil {
 		ctx, _ = withIncompleteCheckCollector(ctx)
 	}
+	// A later scan can reach the serialized inventory first. Its discovery
+	// supersedes our memo, even if too few sites answered to set the stamp.
+	if cycle := wpInstallCacheFrom(ctx); cycle != nil {
+		if superseded, err := db.PluginDiscoverySince(cycle.started); superseded || err != nil {
+			ctx = withWPInstallCache(ctx)
+		}
+	}
 	wpConfigs, found := findAllWPInstalls(ctx)
 	unread := slices.Clone(found.unread)
 	for _, root := range found.unread {
@@ -424,10 +431,19 @@ func refreshPluginCache(ctx context.Context, db *store.DB) {
 	}
 	unreadDirs := newDirSet(unread)
 	discoveryIncomplete := checkMarkedIncomplete(ctx, "vulnerable_plugins")
+	scope := AccountFromContext(ctx)
 	coverage := newWPVerificationBatch(ctx, db, "plugins", "wp_plugin_inventory", wpConfigs)
+	publish := false
 	defer func() {
 		if err := coverage.finish(ctx, !discoveryIncomplete && len(unread) == 0); err != nil {
 			fmt.Fprintln(os.Stderr, "plugincheck: could not save verification history")
+			return
+		}
+		// A reader of the host stamp must also see every failed attempt.
+		if publish && ctx.Err() == nil {
+			if err := db.SetPluginRefreshTime(time.Now()); err != nil {
+				fmt.Fprintf(os.Stderr, "plugincheck: refresh timestamp failed: %v\n", err)
+			}
 		}
 	}()
 	if ctx.Err() != nil {
@@ -438,7 +454,7 @@ func refreshPluginCache(ctx context.Context, db *store.DB) {
 			return
 		}
 		for path := range db.AllSitePlugins() {
-			if unreadDirs.holds(path) {
+			if scope != "" && wpConfigUser(path) != scope || unreadDirs.holds(path) {
 				continue
 			}
 			if err := db.DeleteSitePlugins(path); err != nil {
@@ -486,13 +502,15 @@ func refreshPluginCache(ctx context.Context, db *store.DB) {
 					discoveredPaths[wpPath] = true
 					mu.Unlock()
 
-					keepInventory := func() {
+					keepInventory := func(result store.WPVerificationResult) {
 						markPluginSiteUnread(ctx, wpPath)
 						mu.Lock()
 						for _, alias := range found.aliases[wpPath] {
 							discoveredPaths[alias] = true
+							result.Aliases = append(result.Aliases, []byte(alias))
 						}
 						mu.Unlock()
+						coverage.record(wpPath, result)
 					}
 					sitePlugins, err := inventoryWPSite(ctx, wpConfig)
 					work.progress()
@@ -506,8 +524,7 @@ func refreshPluginCache(ctx context.Context, db *store.DB) {
 							stop = true
 							return
 						}
-						coverage.record(wpPath, wpVerificationFailure(err, nil))
-						keepInventory()
+						keepInventory(wpVerificationFailure(err, nil))
 						mu.Lock()
 						switch {
 						case errors.Is(err, context.DeadlineExceeded):
@@ -527,17 +544,16 @@ func refreshPluginCache(ctx context.Context, db *store.DB) {
 					}
 					mu.Unlock()
 
-					coverage.record(wpPath, store.WPVerificationResult{State: "verified"})
 					if err := db.SetSitePlugins(wpPath, sitePlugins); err != nil {
-						coverage.record(wpPath, store.WPVerificationResult{State: "unverified", Reason: "CSM could not save the plugin inventory"})
 						work.fail()
 						fmt.Fprintf(os.Stderr, "plugincheck: store failed for %s: %v\n", wpPath, err)
-						keepInventory()
+						keepInventory(store.WPVerificationResult{State: "unverified", Reason: "CSM could not save the plugin inventory"})
 						mu.Lock()
 						cleanupFailCount++
 						mu.Unlock()
 						return
 					}
+					coverage.record(wpPath, store.WPVerificationResult{State: "verified"})
 
 					mu.Lock()
 					successCount++
@@ -596,7 +612,7 @@ func refreshPluginCache(ctx context.Context, db *store.DB) {
 	if !discoveryIncomplete {
 		allCached := db.AllSitePlugins()
 		for path := range allCached {
-			if !discoveredPaths[path] && !unreadDirs.holds(path) {
+			if !discoveredPaths[path] && !unreadDirs.holds(path) && (scope == "" || wpConfigUser(path) == scope) {
 				if err := db.DeleteSitePlugins(path); err != nil {
 					fmt.Fprintf(os.Stderr, "plugincheck: prune failed for %s: %v\n", path, err)
 					cleanupFailCount++
@@ -613,7 +629,7 @@ func refreshPluginCache(ctx context.Context, db *store.DB) {
 		return
 	}
 
-	// Only mark refresh as complete if the majority of sites refreshed
+	// Only mark refresh as complete if at least half the sites refreshed
 	// successfully. One broken site must not make every scan run WP-CLI for
 	// the whole server; cachedPluginRefresh still reports it as unread. But if
 	// most sites failed (e.g. transient PHP issue), allow retry next cycle.
@@ -646,9 +662,7 @@ func refreshPluginCache(ctx context.Context, db *store.DB) {
 		fmt.Fprintf(os.Stderr, "[%s] plugincheck: refreshed %d/%d sites%s\n",
 			ts, sc, len(wpConfigs), failureBreakdown(to, exf, pf))
 	}
-	if err := db.SetPluginRefreshTime(time.Now()); err != nil {
-		fmt.Fprintf(os.Stderr, "plugincheck: refresh timestamp failed: %v\n", err)
-	}
+	publish = scope == ""
 }
 
 // failureBreakdown formats " (timeout=N exec_fail=N json_fail=N)" when any
@@ -666,8 +680,18 @@ func pluginSitesForCheck(ctx context.Context, db *store.DB, owner string) map[st
 	if err != nil {
 		markCheckIncomplete(ctx, owner)
 	}
+	scope := AccountFromContext(ctx)
+	if scope != "" {
+		for path := range sites {
+			if wpConfigUser(path) != scope {
+				delete(sites, path)
+			}
+		}
+	}
 	for _, path := range unread {
-		markSiteUnread(ctx, owner, path)
+		if scope == "" || wpConfigUser(path) == scope {
+			markSiteUnread(ctx, owner, path)
+		}
 	}
 	return sites
 }

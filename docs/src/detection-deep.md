@@ -426,7 +426,9 @@ Root can link a standard home volume, an account home or a Plesk subscription to
 
 #### When verification keeps failing
 
-Core verification and plugin inventory report persistent failures separately from malware or integrity findings. The findings are `wp_core_unverified` and `wp_plugin_inventory_unverified`. CSM keeps the site's last known plugin list and its findings if WP-CLI fails, returns an invalid list or the inventory cannot be saved. When most sites answered, CSM retries the others at the next scheduled inventory. Otherwise it retries at the next deep scan.
+Core verification and plugin inventory report persistent failures separately from malware or integrity findings. The findings are `wp_core_unverified` and `wp_plugin_inventory_unverified`. CSM keeps the site's last known plugin list and its findings if WP-CLI fails, returns an invalid list or the inventory cannot be saved. This includes findings under an earlier name for the site.
+
+If at least half the sites return valid lists, CSM retries the others at the next scheduled inventory. If fewer sites answer, discovery is incomplete or CSM cannot save the results, it retries at the next deep scan.
 
 1. A failed attempt first appears in status.
 2. Repeated failed attempts in distinct scan cycles raise a Warning. It names the installation, the last attempt and a bounded reason category.

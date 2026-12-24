@@ -3,7 +3,10 @@ package store
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	bolt "go.etcd.io/bbolt"
 )
@@ -13,6 +16,9 @@ import (
 type WPVerificationResult struct {
 	State  string `json:"state"`
 	Reason string `json:"reason,omitempty"`
+	// A failed inventory can retain lists under former names. Keep the
+	// observed names byte-for-byte, even if a link later changes target.
+	Aliases [][]byte `json:"aliases,omitempty"`
 }
 
 // WPVerificationRecord retains the last result and a bounded failure streak.
@@ -37,11 +43,13 @@ type wpVerificationState struct {
 	Discovery map[string]time.Time `json:"discovery"`
 }
 
+const verificationPrefix = "wp_verification:"
+
 func wpVerificationKey(kind string) ([]byte, error) {
 	if kind != "core" && kind != "plugins" {
 		return nil, fmt.Errorf("unknown WordPress verification kind %q", kind)
 	}
-	return []byte("wp_verification:" + kind), nil
+	return []byte(verificationPrefix + kind), nil
 }
 
 func readWPVerification(b *bolt.Bucket, key []byte) (wpVerificationState, error) {
@@ -53,6 +61,16 @@ func readWPVerification(b *bolt.Bucket, key []byte) (wpVerificationState, error)
 	}
 	if s.Rows == nil {
 		s.Rows = make(map[string]WPVerificationRecord)
+	}
+	for path, row := range s.Rows {
+		if strings.HasPrefix(path, `"`) {
+			raw, err := strconv.Unquote(path)
+			if err != nil {
+				return s, fmt.Errorf("decode WordPress verification path: %w", err)
+			}
+			delete(s.Rows, path)
+			s.Rows[raw] = row
+		}
 	}
 	if s.Discovery == nil {
 		s.Discovery = make(map[string]time.Time)
@@ -116,6 +134,14 @@ func (db *DB) UpdateWPVerification(kind string, at time.Time, scope string, disc
 			}
 			s.Discovery[scope] = at
 		}
+		// JSON replaces invalid bytes in map keys. A quoted path cannot
+		// collide with an ordinary installation path, which starts with /.
+		for path, row := range s.Rows {
+			if !utf8.ValidString(path) {
+				delete(s.Rows, path)
+				s.Rows[strconv.Quote(path)] = row
+			}
+		}
 		data, err := json.Marshal(s)
 		if err != nil {
 			return err
@@ -163,4 +189,58 @@ func (db *DB) WPVerification(kind string) (map[string]WPVerificationRecord, erro
 		return readErr
 	})
 	return rows, err
+}
+
+// PluginDiscoverySince checks both completed discoveries (including empty
+// ones) and sites observed during an interrupted inventory. Equal times
+// can belong to distinct account and host attempts in the same scan.
+func (db *DB) PluginDiscoverySince(at time.Time) (bool, error) {
+	var found bool
+	err := db.bolt.View(func(tx *bolt.Tx) error {
+		s, err := readWPVerification(tx.Bucket([]byte("meta")), []byte(verificationPrefix+"plugins"))
+		if err != nil {
+			return err
+		}
+		for _, discovered := range s.Discovery {
+			if !discovered.Before(at) {
+				found = true
+				return nil
+			}
+		}
+		for _, row := range s.Rows {
+			if !row.ObservedAt.Before(at) {
+				found = true
+				break
+			}
+		}
+		return nil
+	})
+	return found, err
+}
+
+// UnreadPluginSites includes inventories left without verification evidence
+// by a scoped discovery. Read both sets in one snapshot without decoding lists.
+func (db *DB) UnreadPluginSites() (map[string]bool, error) {
+	unread := make(map[string]bool)
+	err := db.bolt.View(func(tx *bolt.Tx) error {
+		s, err := readWPVerification(tx.Bucket([]byte("meta")), []byte(verificationPrefix+"plugins"))
+		if err != nil {
+			return err
+		}
+		for path, row := range s.Rows {
+			if row.State != "verified" {
+				unread[path] = true
+				for _, alias := range row.Aliases {
+					unread[string(alias)] = true
+				}
+			}
+		}
+		return tx.Bucket([]byte("plugins:sites")).ForEach(func(k, _ []byte) error {
+			if _, known := s.Rows[string(k)]; !known {
+				unread[string(k)] = true
+			}
+			return nil
+		})
+	})
+	return unread, err
 }

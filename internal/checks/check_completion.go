@@ -121,21 +121,31 @@ func SitesStayingUnread() map[string][]string {
 				parents[dir] = true
 			}
 		}
-		byHome := make(map[string][]string)
 		for site, runs := range sites {
 			if runs >= stuckCheckRuns && !parents[site] {
-				home := wpInstallAccountRoot(filepath.Join(site, "wp-config.php"))
-				byHome[home] = append(byHome[home], site)
-			}
-		}
-		for home, named := range byHome {
-			if home != "" && len(named) > maxUnreadSitesPerAccount {
-				named = []string{home}
-			}
-			for _, site := range named {
 				out[site] = append(out[site], check)
 			}
 		}
+	}
+	// Count a site once even when several checks could not read it.
+	byHome := make(map[string][]string)
+	for site := range out {
+		if home := wpInstallAccountRoot(filepath.Join(site, "wp-config.php")); home != "" {
+			byHome[home] = append(byHome[home], site)
+		}
+	}
+	for home, named := range byHome {
+		if len(named) <= maxUnreadSitesPerAccount {
+			continue
+		}
+		checks := make(map[string]bool)
+		for _, site := range named {
+			for _, check := range out[site] {
+				checks[check] = true
+			}
+			delete(out, site)
+		}
+		out[home] = slices.Sorted(maps.Keys(checks))
 	}
 	return out
 }
@@ -305,7 +315,8 @@ func (s dirSet) holds(path string) bool {
 		if s[dir] {
 			return true
 		}
-		if dir == filepath.Dir(dir) {
+		// Moving above a leading ".." would give a non-local relative path.
+		if filepath.Base(dir) == ".." || dir == filepath.Dir(dir) {
 			return false
 		}
 	}

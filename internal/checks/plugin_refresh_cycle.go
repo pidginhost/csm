@@ -10,7 +10,12 @@ import (
 
 type wpInventoryCycle struct {
 	mu    sync.Mutex
-	calls map[*store.DB]*pluginCacheRefreshCall
+	calls map[pluginInventoryKey]*pluginCacheRefreshCall
+}
+
+type pluginInventoryKey struct {
+	db    *store.DB
+	scope string
 }
 
 // A refresh can have waiters in another scan with independent coverage
@@ -25,8 +30,11 @@ func (r pluginRefreshResult) apply(ctx context.Context) bool {
 		markWholeCheckIncomplete(ctx, "outdated_plugins")
 		markWholeCheckIncomplete(ctx, "vulnerable_plugins")
 	}
+	scope := AccountFromContext(ctx)
 	for path := range r.unread {
-		markPluginSiteUnread(ctx, path)
+		if scope == "" || wpConfigUser(path) == scope {
+			markPluginSiteUnread(ctx, path)
+		}
 	}
 	if r.historyFailed {
 		markWholeCheckIncomplete(ctx, "wp_plugin_inventory")
@@ -42,8 +50,9 @@ func ensurePluginCacheFresh(ctx context.Context, cfg *config.Config, db *store.D
 		return ensurePluginCacheFreshShared(ctx, cfg, db).apply(ctx)
 	}
 	inventory := &cycle.inventory
+	key := pluginInventoryKey{db, AccountFromContext(ctx)}
 	inventory.mu.Lock()
-	if call := inventory.calls[db]; call != nil {
+	if call := inventory.calls[key]; call != nil {
 		inventory.mu.Unlock()
 		select {
 		case <-call.done:
@@ -54,9 +63,9 @@ func ensurePluginCacheFresh(ctx context.Context, cfg *config.Config, db *store.D
 	}
 	call := &pluginCacheRefreshCall{done: make(chan struct{})}
 	if inventory.calls == nil {
-		inventory.calls = make(map[*store.DB]*pluginCacheRefreshCall)
+		inventory.calls = make(map[pluginInventoryKey]*pluginCacheRefreshCall)
 	}
-	inventory.calls[db] = call
+	inventory.calls[key] = call
 	inventory.mu.Unlock()
 	defer close(call.done)
 	call.result = ensurePluginCacheFreshShared(ctx, cfg, db)

@@ -241,3 +241,49 @@ func TestManyUnreadSitesOfOneAccount(t *testing.T) {
 		t.Errorf("took %v", took)
 	}
 }
+
+func TestUnreadReportCountsDistinctSitesAcrossChecks(t *testing.T) {
+	withAccountHomeRoots(t, "/home")
+	const first, second = "db_objects", "outdated_plugins"
+	t.Cleanup(func() {
+		unreadSiteRuns.record(first, nil)
+		unreadSiteRuns.record(second, nil)
+	})
+	a, b := map[string]bool{}, map[string]bool{}
+	for i := range maxUnreadSitesPerAccount {
+		site := fmt.Sprintf("/home/alice/site%d", i)
+		a[site], b[site] = true, true
+	}
+	for range stuckCheckRuns {
+		unreadSiteRuns.record(first, a)
+		unreadSiteRuns.record(second, b)
+	}
+	if got := SitesStayingUnread(); len(got) != len(a) {
+		t.Fatalf("counted the same site twice: %v", got)
+	}
+	b["/home/alice/extra"] = true
+	for range stuckCheckRuns {
+		unreadSiteRuns.record(second, b)
+	}
+	want := map[string][]string{"/home/alice": {first, second}}
+	if got := SitesStayingUnread(); !maps.EqualFunc(got, want, slices.Equal) {
+		t.Errorf("account exceeded the report limit: %v", got)
+	}
+	unreadSiteRuns.record(second, nil)
+	if got := SitesStayingUnread(); len(got) != len(a) {
+		t.Errorf("collapse lost individual streaks: %v", got)
+	}
+}
+
+func TestDirSetMatchesLocalRelativePaths(t *testing.T) {
+	paths := []string{"", ".", "..", "../..", "../a", "../../a", "a", "a/b", "ab", "a/../b", "/", "/a/", "/a/b", "/ab", "//a/../b"}
+	for _, dir := range paths {
+		set := newDirSet([]string{dir})
+		for _, path := range paths {
+			rel, err := filepath.Rel(dir, path)
+			if want := err == nil && filepath.IsLocal(rel); set.holds(path) != want {
+				t.Errorf("dir %q holds %q: want %v", dir, path, want)
+			}
+		}
+	}
+}

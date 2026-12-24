@@ -127,9 +127,10 @@ func TestManyUnreadSitesMergeInTime(t *testing.T) {
 			alert.Finding{Check: "perf_wp_cron", DedupKey: "read " + site, CoverageScope: SiteScopes(site + "-read")})
 	}
 	coverage := &ScanCoverage{UnreadSites: map[string]map[string]bool{"perf_wp_cron": sites}}
+	scopes := mergeCoverage{ScanCoverage: coverage}
 	start, held := time.Now(), 0
 	for _, f := range findings {
-		if _, unread := coverage.unreadScope(f); unread {
+		if _, unread := scopes.unreadScope(f); unread {
 			held++
 		}
 	}
@@ -138,5 +139,44 @@ func TestManyUnreadSitesMergeInTime(t *testing.T) {
 	}
 	if took := time.Since(start); took > 20*time.Second {
 		t.Errorf("took %v", took)
+	}
+}
+
+func TestUnreadParentsMatchLiteralDirectoryPrefixes(t *testing.T) {
+	const check = "perf_wp_cron"
+	for _, tc := range []struct {
+		parent, unread string
+		want           bool
+	}{
+		{"/", "/home/alice", false},
+		{"/home/alice", "/home/alice-old/sub", false},
+		{"/home/alice", "/home/alice/shop/../../bob", true},
+		{"/home/alice", "/home/other/../alice/shop", false},
+		{"/home/alice", "/home/alice/shop", true},
+	} {
+		c := &ScanCoverage{UnreadSites: map[string]map[string]bool{check: {tc.unread: true}}}
+		f := alert.Finding{Check: check, CoverageScope: SiteScopes(tc.parent)}
+		scopes := mergeCoverage{ScanCoverage: c}
+		if _, got := scopes.unreadScope(f); got != tc.want {
+			t.Errorf("parent %q, unread %q: held = %v", tc.parent, tc.unread, got)
+		}
+	}
+}
+
+func TestUnreadParentsBelongToOneMerge(t *testing.T) {
+	const check = "perf_wp_cron"
+	const root = "/home/alice/shop"
+	f := alert.Finding{Check: check, CoverageScope: SiteScopes(root)}
+	c := &ScanCoverage{UnreadSites: map[string]map[string]bool{check: {root + "/blog": true}}}
+	merge := func() int {
+		got, _ := purgeAndMergeLatestWithCoverage([]alert.Finding{f}, []string{check}, nil, c, true)
+		return len(got)
+	}
+	if merge() != 1 {
+		t.Fatal("unread child did not hold its parent")
+	}
+	c.UnreadSites[check] = map[string]bool{"/home/bob/shop": true}
+	if merge() != 0 {
+		t.Fatal("a previous merge still held the parent")
 	}
 }
