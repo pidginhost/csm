@@ -71,7 +71,7 @@ esac
 		{name: "padded words are not a reason", tag: "v9.0.0", waiver: "   yes yes   "},
 		{name: "multiline reason", tag: "v9.0.0", waiver: "no licensed\ncPanel server available"},
 		// Keep private identifiers out of the evidence.
-		{name: "reason names a host", tag: "v9.0.0", waiver: "server cp1.example.com is down for maintenance"},
+		{name: "reason names a host", tag: "v9.0.0", waiver: "server host.example.com is down for maintenance"},
 		{name: "reason names an IPv4 address", tag: "v9.0.0", waiver: "server 192.0.2.10 is down for maintenance"},
 		{name: "reason names an IPv6 address", tag: "v9.0.0", waiver: "server 2001:db8::10 is down for maintenance"},
 		{name: "reason names a mailbox", tag: "v9.0.0", waiver: "ask ops@localhost about the test server"},
