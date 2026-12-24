@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -88,6 +89,7 @@ var (
 	// Only complete address pseudonyms emitted by this run mask a login name.
 	emittedAddressRe = regexp.MustCompile(`(?:198\.(?:18|19)(?:\.[0-9]+){2}|2001:db8:[0-9a-f]+:[0-9a-f]+::[0-9a-f]+:[0-9a-f]+)(?:/[0-9]{1,3})?`)
 	ipv4Re           = regexp.MustCompile(`(?:[0-9]+\.){3}[0-9]+`)
+	techniqueRe      = regexp.MustCompile(`^T[0-9]{4}(?:\.[0-9]{3})?$`)
 )
 
 // fileExtensions keeps dotted file names out of the domain replacement.
@@ -284,6 +286,7 @@ func (a *Anonymizer) learnEmail(addr string) {
 func (a *Anonymizer) Event(e alert.AuditEvent) alert.AuditEvent {
 	out := e
 	out.FindingID = a.ID(idFinding, e.FindingID)
+	out.AttackTechniques = slices.Clone(e.AttackTechniques)
 	out.Hostname = a.Host(e.Hostname)
 	out.TenantID = a.Account(e.TenantID)
 	out.Domain = a.Domain(e.Domain)
@@ -661,6 +664,13 @@ func (a *Anonymizer) Verify(events []alert.AuditEvent) []string {
 				found = append(found, "unrecognized producer")
 			}
 		}
+		// Other releases can use different techniques. Check the syntax
+		// and still refuse a raw id that happens to fit it.
+		if slices.ContainsFunc(e.AttackTechniques, func(id string) bool { return !techniqueRe.MatchString(id) }) {
+			found = append(found, "unrecognized technique")
+		} else if len(e.AttackTechniques) > 0 {
+			found = append(found, a.rawIDLeaks(strings.Join(e.AttackTechniques, "\n"))...)
+		}
 		if !a.validFindingSource(e.SourceIP) {
 			found = append(found, "unrecognized source address")
 		}
@@ -890,7 +900,7 @@ func containsLabel(text, name string) bool {
 
 // eventText joins every free-text and identity field of an event, raw, so
 // the leak check sees the same bytes the fields hold rather than their
-// JSON escapes. The check, severity and producer are metadata the
+// JSON escapes. The check, severity, producer and techniques are metadata the
 // scrubber never rewrites; an account that happens to be called "abuse"
 // must not make every "xmlrpc_abuse" row a leak. The finding id is a hash
 // and is scanned in case a producer ever puts a path in it.

@@ -1,0 +1,31 @@
+<!-- CSM audit log rules for Wazuh 4.14. Install on the manager as
+     /var/ossec/etc/rules/csm_rules.xml. The rule ids are in the range Wazuh
+     reserves for custom rules; change them if another rule uses them. -->
+<group name="csm,">
+  <!-- Matches every CSM audit event and raises no alert itself. -->
+  <rule id="117200" level="0">
+    <decoded_as>json</decoded_as>
+    <field name="v">^1$</field>
+    <field name="finding_id" type="pcre2">^[0-9a-f]{16}$</field>
+    <field name="check">\.+</field>
+    <description>CSM audit event.</description>
+  </rule>
+
+  <rule id="117201" level="7">
+    <if_sid>117200</if_sid>
+    <field name="severity">^WARNING$</field>
+    <description>CSM warning: $(check)</description>
+  </rule>
+
+  <rule id="117202" level="10">
+    <if_sid>117200</if_sid>
+    <field name="severity">^HIGH$</field>
+    <description>CSM high: $(check)</description>
+  </rule>
+
+  <rule id="117203" level="14">
+    <if_sid>117200</if_sid>
+    <field name="severity">^CRITICAL$</field>
+    <description>CSM critical: $(check)</description>
+  </rule>
+</group>

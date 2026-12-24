@@ -322,3 +322,9 @@ func TestAdmissionPreviewEntriesCapability(t *testing.T) {
 		t.Error("missing admission preview entries capability")
 	}
 }
+
+func TestAuditTechniquesCapability(t *testing.T) {
+	if !contains(Capabilities(), "audit.fields.attack_techniques.v1") {
+		t.Error("missing audit technique capability")
+	}
+}

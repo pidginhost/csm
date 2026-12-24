@@ -14,6 +14,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Each release page now links verified test counts, suite and gate results, tested platforms and kernels, and any waiver.
 - CSM lists pending system security updates and keeps earlier warnings when a package query fails.
 - CSM warns when a newer installed kernel needs a reboot unless KernelCare covers it.
+- Audit logs and exports now list MITRE ATT&CK techniques supported by each check.
+- The audit log guide now shows how to read CSM findings in Wazuh 4.14 and 5.0.
 
 ### Security
 

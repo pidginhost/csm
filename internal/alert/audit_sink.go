@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/pidginhost/csm/internal/processctx"
@@ -43,6 +44,8 @@ type AuditEvent struct {
 	MailLoginFailure bool     `json:"mail_login_failure,omitempty"`
 	// Producer names the reader that saw the finding's input.
 	Producer string `json:"producer,omitempty"`
+	// AttackTechniques are the MITRE ATT&CK identifiers of the check.
+	AttackTechniques []string `json:"attack_techniques,omitempty"`
 }
 
 // AuditSink is what every audit-log destination implements. Emit must
@@ -100,7 +103,34 @@ func NewAuditEvent(hostname string, f Finding) AuditEvent {
 		SprayTargets:     targets,
 		MailLoginFailure: f.MailLoginFailure,
 		Producer:         f.Observation.Producer,
+		AttackTechniques: attackTechniques(f.Check),
 	}
+}
+
+var (
+	attackTechniquesMu     sync.RWMutex
+	attackTechniquesLookup func(check string) []string
+)
+
+// SetAttackTechniques installs or clears the lookup that names a check's MITRE
+// ATT&CK techniques, and returns the previous one. The checks package registers
+// it at package initialization, like SetIPResponsePolicy.
+func SetAttackTechniques(lookup func(check string) []string) func(check string) []string {
+	attackTechniquesMu.Lock()
+	defer attackTechniquesMu.Unlock()
+	previous := attackTechniquesLookup
+	attackTechniquesLookup = lookup
+	return previous
+}
+
+func attackTechniques(check string) []string {
+	attackTechniquesMu.RLock()
+	lookup := attackTechniquesLookup
+	attackTechniquesMu.RUnlock()
+	if lookup == nil {
+		return nil
+	}
+	return lookup(check)
 }
 
 // Finding rebuilds the finding a recorded row describes, with every field
