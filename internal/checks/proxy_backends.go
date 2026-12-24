@@ -202,15 +202,16 @@ func (a *proxyAnswer) lookup(ctx context.Context, name proxyName, now time.Time)
 	if err == nil && ctx.Err() == nil {
 		for _, addr := range addrs[:min(len(addrs), proxyNameAddrsMax)] {
 			addr = addr.Unmap()
-			if addr.Zone() != "" || !addr.IsGlobalUnicast() || addr.IsPrivate() ||
+			if addr.Zone() != "" || !addr.IsGlobalUnicast() ||
 				network == "ip4" && !addr.Is4() || network == "ip6" && !addr.Is6() {
 				continue
 			}
 			fresh[addr] = now
 		}
 	}
+	// The proxy keeps the address it resolved, whatever DNS says now, so
+	// earlier answers stay until they expire.
 	if len(fresh) == 0 {
-		a.seen = nil
 		a.retry = now.Add(proxyLookupRetry)
 		return
 	}

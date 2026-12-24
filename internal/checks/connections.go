@@ -61,8 +61,9 @@ var serverLocalPorts = map[uint16]bool{
 }
 
 // LiveConnections evaluates against cached proxy destinations so a refresh
-// cannot block the event consumer or the next poll. One-shot scans wait for
-// discovery because there may be no second pass.
+// cannot block the event consumer. Its finding for a system account can be a
+// proxy whose destinations are not verified yet, so the consumer asks
+// EvaluateConnection again outside the event loop before it reports one.
 type connectionMode bool
 
 const (
@@ -125,14 +126,10 @@ func (mode connectionMode) EvaluateConnection(cfg *config.Config, uid uint32, ds
 // outbound connections to IPs that aren't infra or well-known services.
 // Catches compromised accounts phoning home.
 func CheckOutboundUserConnections(ctx context.Context, cfg *config.Config, _ *state.Store) []alert.Finding {
-	return scanConnections.CheckOutboundUserConnections(cfg)
-}
-
-func (mode connectionMode) CheckOutboundUserConnections(cfg *config.Config) []alert.Finding {
 	var findings []alert.Finding
 
 	if data, err := osFS.ReadFile("/proc/net/tcp"); err == nil {
-		findings = append(findings, mode.scanProcNetTCP(cfg, data, false)...)
+		findings = append(findings, scanProcNetTCP(cfg, data, false)...)
 	} else {
 		// Preserve historical behaviour: if /proc/net/tcp is unreadable,
 		// return nil rather than continuing to tcp6.
@@ -140,7 +137,7 @@ func (mode connectionMode) CheckOutboundUserConnections(cfg *config.Config) []al
 	}
 
 	if tcp6Data, err := osFS.ReadFile("/proc/net/tcp6"); err == nil {
-		findings = append(findings, mode.scanProcNetTCP(cfg, tcp6Data, true)...)
+		findings = append(findings, scanProcNetTCP(cfg, tcp6Data, true)...)
 	}
 
 	return findings
@@ -155,10 +152,6 @@ func (mode connectionMode) CheckOutboundUserConnections(cfg *config.Config) []al
 // user-owned daemons listening on high ports) and not an outbound connect().
 // Wildcard listeners match every local address for that port.
 func scanProcNetTCP(cfg *config.Config, data []byte, ipv6 bool) []alert.Finding {
-	return scanConnections.scanProcNetTCP(cfg, data, ipv6)
-}
-
-func (mode connectionMode) scanProcNetTCP(cfg *config.Config, data []byte, ipv6 bool) []alert.Finding {
 	var findings []alert.Finding
 	proto := "tcp"
 	if ipv6 {
@@ -239,7 +232,7 @@ func (mode connectionMode) scanProcNetTCP(cfg *config.Config, data []byte, ipv6 
 
 		user := LookupUser(uidU32)
 		// #nosec G115 -- ports parsed from /proc/net/tcp[6] are bounded by uint16.
-		if f, ok := mode.EvaluateConnection(cfg, uidU32, dstIP, uint16(dstPort), uint16(localPort), proto, user); ok {
+		if f, ok := EvaluateConnection(cfg, uidU32, dstIP, uint16(dstPort), uint16(localPort), proto, user); ok {
 			f.Timestamp = time.Now()
 			findings = append(findings, f)
 		}

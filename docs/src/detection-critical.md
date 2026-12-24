@@ -146,11 +146,11 @@ Hosting accounts with those names are still reported.
 - **HAProxy:** the address on a `server` or `server-template` line, and the address its health check uses when `port` or `addr` is set, also through `default-server`. The port must be fixed.
 - **Nginx:** each `server` in an `upstream` block and each address in `proxy_pass`, in `http` and `stream` blocks. Includes are followed. The address and port must be written out, not taken from a variable.
 
-A backend can be an IP address or a hostname. CSM asks the host resolver about up to 128 names per proxy with a shared one-second deadline. Only global unicast answers outside private networks count. To cover rotating records, CSM keeps up to 256 addresses per name for up to an hour while the same workers and destinations remain configured. A failed lookup clears that name's exemption.
+A backend can be an IP address or a hostname. CSM asks the host resolver about up to 128 names per proxy with a shared one-second deadline. A proxy keeps the address it looked up when it started, so CSM keeps up to 256 addresses per name for an hour after DNS last returned them, while the same workers and destinations remain configured. A name that never resolved exempts nothing.
 
 Only root-controlled files, links and directories count, including directories with no matching files. CSM reads `nginx.conf` in the detected Nginx directory or in [`web_server.config_dir`](configuration.md). If CSM cannot verify the running configuration or an Nginx configuration exceeds the read limits, the usual checks apply.
 
-The live tracker refreshes destinations in the background. The first connection can raise an alert while CSM verifies a destination. An edit takes effect after the service reloads and CSM refreshes its cache.
+The live tracker verifies destinations in the background, before it reports a connection. An edit takes effect after the service reloads and CSM refreshes its cache.
 
 ### Container networks
 

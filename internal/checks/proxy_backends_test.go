@@ -11,13 +11,14 @@ import (
 	"github.com/pidginhost/csm/internal/config"
 )
 
-func TestProxyDNSOnlyGlobalUnicastInFamily(t *testing.T) {
+// A backend behind a private address is the usual setup.
+func TestProxyDNSKeepsRoutableAddressesInFamily(t *testing.T) {
 	stubHAProxyBackends(t, haproxyPortsRead, time.Now)
-	private := netip.AddrFrom4([4]byte{10, 0, 0, 1})
+	private, unique := netip.AddrFrom4([4]byte{10, 0, 0, 1}), netip.AddrFrom16([16]byte{0xfd})
 	v4, v6 := netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("2001:db8::1")
 	proxyLookup = func(context.Context, string, string) ([]netip.Addr, error) {
 		return []netip.Addr{
-			private, netip.AddrFrom16(private.As16()), netip.AddrFrom16([16]byte{0xfd}),
+			private, netip.AddrFrom16(private.As16()), unique,
 			netip.IPv6Loopback(), netip.IPv6Unspecified(), v4, v6,
 			netip.MustParseAddr("2001:db8::2").WithZone("eth0"),
 		}, nil
@@ -27,8 +28,17 @@ func TestProxyDNSOnlyGlobalUnicastInFamily(t *testing.T) {
 		{Host: "app.example", Network: "tcp4", Port: 8080},
 		{Host: "app.example", Network: "tcp6", Port: 8081},
 	})
-	if len(targets) != 2 || !targets.contains(netip.AddrPortFrom(v4, 8080), time.Now()) || !targets.contains(netip.AddrPortFrom(v6, 8081), time.Now()) {
-		t.Fatalf("unexpected DNS targets %v", targets)
+	want := []netip.AddrPort{
+		netip.AddrPortFrom(v4, 8080), netip.AddrPortFrom(private, 8080),
+		netip.AddrPortFrom(v6, 8081), netip.AddrPortFrom(unique, 8081),
+	}
+	for _, dst := range want {
+		if !targets.contains(dst, time.Now()) {
+			t.Errorf("%v is not exempt", dst)
+		}
+	}
+	if len(targets) != len(want) {
+		t.Errorf("unexpected DNS targets %v", targets)
 	}
 }
 
@@ -61,7 +71,12 @@ func TestProxyDNSCacheScope(t *testing.T) {
 			case "account":
 				uid++
 			case "failure":
+				// The proxy still uses the address it looked up earlier.
 				dns.set("ip app.example")
+				if !exempt("192.0.2.1") {
+					t.Error("one failed lookup dropped a verified address")
+				}
+				now = now.Add(proxyNameKeep)
 			case "pending":
 				known = false
 				if exempt("192.0.2.2") {

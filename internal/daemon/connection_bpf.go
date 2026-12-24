@@ -185,6 +185,9 @@ func (c *connectionBPF) Run(ctx context.Context) {
 		stopEnricher()
 		enricher.wait()
 	}()
+	// Runs before the enricher stops: a confirmed finding still needs it.
+	var confirmer outboundConfirmer
+	defer confirmer.wait()
 	// Resolve MTA identities once; platform.Detect() probes the FS so
 	// keep it out of the per-event hot path.
 	mta := platform.LocalMTAIdentities(platform.Detect())
@@ -208,13 +211,18 @@ func (c *connectionBPF) Run(ctx context.Context) {
 				liveCfg := activeConnectionCfg(c.cfg)
 				for _, finding := range evaluateConnectionEvent(liveCfg, mta, ev, user) {
 					attachProcessCtxToFinding(pcCache, pcEnr, &finding, ev)
-					if bpfVerdictEnabled(liveCfg, ev) {
-						enricher.annotate(&finding, ev.DstIP.String(),
-							bpfVerdictReason(finding.Check, ev.DstPort), finding.Severity.String())
-					}
-					if !alert.TryEnqueue(c.alertCh, finding) {
-						csmlog.Warn("connection bpf: alert channel full, dropping finding")
-					}
+					confirmer.report(finding, ev.UID, func() bool {
+						_, report := checks.EvaluateConnection(liveCfg, ev.UID, ev.DstIP, ev.DstPort, 0, protoFromFamily(ev.Family), user)
+						return report
+					}, func(finding alert.Finding) {
+						if bpfVerdictEnabled(liveCfg, ev) {
+							enricher.annotate(&finding, ev.DstIP.String(),
+								bpfVerdictReason(finding.Check, ev.DstPort), finding.Severity.String())
+						}
+						if !alert.TryEnqueue(c.alertCh, finding) {
+							csmlog.Warn("connection bpf: alert channel full, dropping finding")
+						}
+					})
 				}
 			})
 		}

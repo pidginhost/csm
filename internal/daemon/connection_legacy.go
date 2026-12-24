@@ -38,7 +38,7 @@ func (p *connectionPoller) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			findings := checks.LiveConnections.CheckOutboundUserConnections(activeConnectionCfg(p.cfg))
+			findings := checks.CheckOutboundUserConnections(ctx, activeConnectionCfg(p.cfg), nil)
 			for _, f := range findings {
 				p.count.Add(1)
 				if !alert.TryEnqueue(p.alertCh, f) {
