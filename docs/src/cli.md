@@ -207,8 +207,9 @@ With `auto_response.dry_run` enabled, an active forecast predicts blocks without
 
 | Result | Exit |
 |--------|------|
-| Unsupported filesystem, missing tooling, or a container that may not set the flag | A warning and a successful exit. The binary is not protected. |
-| Another permission error or unexpected error | Failure |
+| Unsupported filesystem or missing tooling | A warning and a successful exit. The flag stays unchanged. |
+| The container lacks permission to set the flag | A warning and a successful exit. The binary remains unprotected. |
+| Permission denied while reading or clearing the flag, or another unexpected error | Failure |
 
 ### Capabilities
 

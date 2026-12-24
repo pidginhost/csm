@@ -521,6 +521,31 @@ func TestRemoveRefusesUnknownStack(t *testing.T) {
 	}
 }
 
+func TestUninstallNamesUnsafePostfixFiles(t *testing.T) {
+	f := postfixFake(t)
+	wantOK(t, f.host().Apply(enforce()))
+	paths := []string{antispam.MilterHeadersPath, antispam.PostfixScopeLuaPath}
+	for _, path := range paths {
+		if err := os.Chmod(f.root+path, 0o660); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := f.state()
+	f.reset()
+	r := f.host().Uninstall()
+	if r.OK || r.FailedStep != StepPreconditions || r.Rollback != antispam.RollbackNone {
+		t.Fatalf("result %+v", r)
+	}
+	for _, path := range paths {
+		if !strings.Contains(r.Error, path+" is writable by group or others") {
+			t.Errorf("missing reason for %s in %q", path, r.Error)
+		}
+	}
+	if len(f.calls) != 0 || fmt.Sprint(f.state()) != fmt.Sprint(before) {
+		t.Fatalf("refused uninstall ran %v or changed files", f.calls)
+	}
+}
+
 // Disabling antispam on Postfix gives each file CSM took over back to the
 // operator, with its bytes, owner and mode, and consumes the copies; CSM's
 // other files go as before. rspamd enforces there, so leaving its built-in

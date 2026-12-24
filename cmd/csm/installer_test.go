@@ -39,10 +39,19 @@ func TestImmutableUnsupportedClassifiesFilesystemErrors(t *testing.T) {
 func TestSetBinaryImmutableClassifiesCommandFailures(t *testing.T) {
 	dir := t.TempDir()
 	chattr := filepath.Join(dir, "chattr")
-	if err := os.WriteFile(chattr, []byte("#!/bin/sh\nprintf '%s\\n' \"$CHATTR_ERROR\" >&2\nexit 1\n"), 0o700); err != nil {
+	const script = `#!/bin/sh
+if [ "$LC_ALL" = C ]; then
+    printf '%s\n' "$CHATTR_ERROR" >&2
+else
+    echo "chattr: Die Operation ist nicht erlaubt" >&2
+fi
+exit 1
+`
+	if err := os.WriteFile(chattr, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)
+	t.Setenv("LC_ALL", "de_DE.UTF-8")
 
 	oldAllowed := immutableAllowed
 	t.Cleanup(func() { immutableAllowed = oldAllowed })
@@ -57,6 +66,7 @@ func TestSetBinaryImmutableClassifiesCommandFailures(t *testing.T) {
 		{name: "ioctl", output: "chattr: Inappropriate ioctl for device", wantUnsupported: true},
 		{name: "blocked on a normal server", output: notPermitted},
 		{name: "container may not set it", output: notPermitted, confined: true, wantUnsupported: true},
+		{name: "container cannot read flags", output: "chattr: Operation not permitted while reading flags on /opt/csm/csm", confined: true},
 		// The kernel refuses to clear only a flag that is set, so the
 		// binary really is still locked.
 		{name: "container may not clear it", output: notPermitted, clear: true, confined: true},
@@ -72,8 +82,14 @@ func TestSetBinaryImmutableClassifiesCommandFailures(t *testing.T) {
 			if got := errors.Is(err, errImmutableUnsupported); got != tc.wantUnsupported {
 				t.Fatalf("errors.Is(err, errImmutableUnsupported) = %v, want %v: %v", got, tc.wantUnsupported, err)
 			}
-			if tc.confined && tc.wantUnsupported && (!strings.Contains(err.Error(), "not protected") || !strings.Contains(err.Error(), "integrity.immutable")) {
-				t.Errorf("err = %v, want the consequence and the setting", err)
+			if !tc.wantUnsupported && !strings.Contains(err.Error(), tc.output) {
+				t.Fatalf("lost chattr failure: %v", err)
+			}
+			if tc.confined && tc.wantUnsupported {
+				msg := err.Error()
+				if !strings.Contains(msg, "not protected") || !strings.Contains(msg, "integrity.immutable") || strings.Contains(msg, "skip this step") {
+					t.Errorf("err = %v, want the consequence and the setting", err)
+				}
 			}
 		})
 	}
@@ -93,11 +109,15 @@ func TestCapabilitySetsImmutable(t *testing.T) {
 		want           bool
 	}{
 		"host":                       {full, hostMap, true},
+		"root regains on exec":       {"CapEff:\t0\nCapBnd:\t00000200\n", hostMap, true},
+		"capability dropped on exec": {"CapEff:\t00000200\nCapBnd:\t0\n", hostMap, false},
 		"docker default":             {docker, hostMap, false},
 		"rootless docker":            {docker, guestMap, false},
 		"unprivileged LXC":           {full, guestMap, false},
 		"split user namespace":       {full, "0 0 1\n1 1 4294967294\n", false},
 		"unreadable proc":            {"", "", true},
+		"truncated uid map":          {full, "0 0", true},
+		"invalid uid map":            {full, "0 0 unknown\n", true},
 		"unreadable capability line": {"CapBnd:\tzz\n", hostMap, true},
 	} {
 		if got := capabilitySetsImmutable(tc.status, tc.uidMap); got != tc.want {

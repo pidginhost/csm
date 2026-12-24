@@ -115,8 +115,27 @@ func packageScript(t *testing.T, root, script string, args ...string) (string, [
 	}
 	stubs := "hostname() { echo test.example; }\n" +
 		"chattr() { echo \"chattr $*\" >> " + log + "; }\n" +
-		"systemctl() { case $1 in is-active|is-enabled) test -f " + root + "/${1#is-}; return;; esac; echo \"systemctl $*\" >> " + log +
-		"; case $1 in start) test ! -e " + root + "/nostart && touch " + root + "/active;; esac; }\n" +
+		`systemctl() {
+    case $1 in
+        is-active)
+            if [ -f ` + root + `/query ]; then
+                read -r reply < ` + root + `/query || return 1
+                if [ "$2" != --quiet ]; then echo "$reply"; fi
+                return 3
+            fi
+            if [ -f ` + root + `/active ]; then
+                if [ "$2" != --quiet ]; then echo active; fi
+                return 0
+            fi
+            if [ "$2" != --quiet ]; then echo inactive; fi
+            return 3
+            ;;
+        is-enabled) test -f ` + root + `/enabled; return;;
+    esac
+    echo "systemctl $*" >> ` + log + `
+    case $1 in start) test ! -e ` + root + `/nostart && touch ` + root + `/active;; esac
+}
+` +
 		"augenrules() { echo \"augenrules $*\" >> " + log + "; }\n"
 	cmd := exec.Command("sh", append([]string{"-c", stubs + moved, script}, args...)...) // #nosec G204 -- checked-in script moved onto a temporary tree.
 	out, runErr := cmd.CombinedOutput()
@@ -367,6 +386,46 @@ func TestPreremoveRefusalReportsServiceState(t *testing.T) {
 				t.Fatalf("output %q, want running %t", out, tc.running)
 			}
 		})
+	}
+}
+
+func TestPreremoveRefusalAfterNonzeroServiceQuery(t *testing.T) {
+	root := packageRoot(t)
+	if err := os.WriteFile(root+antispam.RecordPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, "opt/csm/csm")); err != nil {
+		t.Fatal(err)
+	}
+	for reply, want := range map[string]string{
+		"":               "systemctl could not determine the state of csm.service.",
+		"failed\n":       "CSM is not running.",
+		"activating\n":   "CSM is activating.",
+		"deactivating\n": "CSM is deactivating.",
+	} {
+		if err := os.WriteFile(root+"/query", []byte(reply), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out, calls, err := packageScript(t, root, "preremove.sh", "0")
+		if err == nil || len(calls) != 0 || !strings.Contains(out, "Reinstall") ||
+			!strings.Contains(out, "package was not removed. "+want) {
+			t.Fatalf("reply %q: err = %v, calls %q, output %q", reply, err, calls, out)
+		}
+	}
+}
+
+func TestPreremoveCannotSaveServiceState(t *testing.T) {
+	root := packageRoot(t)
+	if err := os.WriteFile(root+"/active", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(root+"/var/lib/csm", root+"/moved"); err != nil {
+		t.Fatal(err)
+	}
+	out, calls, err := packageScript(t, root, "preremove.sh", "remove", "in-favour", "other", "1.0")
+	if err == nil || len(calls) != 0 || !strings.Contains(out, "package was not removed. CSM is running") ||
+		!strings.Contains(out, "save") {
+		t.Fatalf("err = %v, calls %q, output %q", err, calls, out)
 	}
 }
 

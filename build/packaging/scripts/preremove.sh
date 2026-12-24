@@ -45,11 +45,17 @@ mail_applied() {
 # Every refusal ends here, so the message matches the service as it is left.
 refuse() {
     rm -f "$restore"
-    if systemctl is-active --quiet csm.service 2>/dev/null; then
-        echo "csm: the package was not removed. CSM is running. $1" >&2
+    # A nonzero exit also covers a failed query or a service changing state.
+    if state=$(systemctl is-active csm.service 2>/dev/null); then
+        message="CSM is running."
     else
-        echo "csm: the package was not removed. CSM is not running. $1" >&2
+        case "$state" in
+            inactive | failed) message="CSM is not running." ;;
+            activating | deactivating) message="CSM is $state." ;;
+            *) message="systemctl could not determine the state of csm.service." ;;
+        esac
     fi
+    echo "csm: the package was not removed. $message $1" >&2
     exit 1
 }
 
@@ -62,9 +68,10 @@ restore=/var/lib/csm/.pkg-removing
 if [ "$1" = remove ] && [ "${2:-}" = in-favour ]; then
     enabled=0
     systemctl is-enabled --quiet csm.service 2>/dev/null && enabled=1
-    rm -f "$restore" || exit 1
+    rm -f "$restore" || refuse "Cannot clear $restore. Check file access and try again."
     if [ "$enabled" = 1 ] || [ "$active" = 1 ]; then
-        printf '%s %s\n' "$enabled" "$active" > "$restore" || exit 1
+        printf '%s %s\n' "$enabled" "$active" > "$restore" ||
+            refuse "Cannot save the service state to $restore. Check file access and try again."
     fi
 fi
 

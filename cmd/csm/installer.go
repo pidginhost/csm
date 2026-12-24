@@ -814,10 +814,8 @@ func configuredImmutable(path string) bool {
 	return cfg.Integrity.Immutable
 }
 
-// errImmutableUnsupported marks a chattr failure that stems from the host not
-// supporting the immutable flag (e.g. overlayfs/tmpfs, chattr absent, or a
-// container that may not set it) rather than a real fault. Callers downgrade this to a warning so an install is not
-// blocked on filesystems that cannot enforce integrity.immutable.
+// Install can continue with a warning when the filesystem, tooling or
+// container cannot support integrity.immutable.
 var errImmutableUnsupported = errors.New("the immutable flag is not available here")
 
 // prepareWorkerExecutable sets the binary to 0711 and makes its directory
@@ -854,7 +852,10 @@ func setBinaryImmutable(path string, enabled bool) error {
 		flag = "+i"
 	}
 	// #nosec G204 -- path is the fixed installed binary or a test-controlled installer path.
-	out, err := exec.Command("chattr", flag, path).CombinedOutput()
+	cmd := exec.Command("chattr", flag, path)
+	// chattr reports the failing operation and errno only in its diagnostic.
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	out, err := cmd.CombinedOutput()
 	if err == nil {
 		return nil
 	}
@@ -865,9 +866,10 @@ func setBinaryImmutable(path string, enabled bool) error {
 	if errors.Is(err, exec.ErrNotFound) || immutableUnsupported(out) {
 		return fmt.Errorf("%w: %s", errImmutableUnsupported, detail)
 	}
-	// Clearing is refused only while the flag is set, so that stays an error.
-	if enabled && strings.Contains(strings.ToLower(detail), "operation not permitted") && !immutableAllowed() {
-		return fmt.Errorf("%w: this container or service may not set it, so %s is not protected against changes; set integrity.immutable to false in csm.yaml to skip this step", errImmutableUnsupported, path)
+	// The capability explains only a denied +i write. A failed -i can
+	// leave the binary locked, and even a confined root should read flags.
+	if enabled && bytes.Contains(out, []byte("Operation not permitted while setting flags")) && !immutableAllowed() {
+		return fmt.Errorf("%w: this container or service cannot enforce integrity.immutable. %s is not protected against changes", errImmutableUnsupported, path)
 	}
 	return fmt.Errorf("chattr %s %s: %w (%s)", flag, path, err, detail)
 }
@@ -875,8 +877,14 @@ func setBinaryImmutable(path string, enabled bool) error {
 // immutableAllowed separates a container that can never set the flag from a
 // server where something blocks it. Tests replace it.
 var immutableAllowed = func() bool {
-	status, _ := os.ReadFile("/proc/self/status")
-	uidMap, _ := os.ReadFile("/proc/self/uid_map")
+	status, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		status = nil
+	}
+	uidMap, err := os.ReadFile("/proc/self/uid_map")
+	if err != nil {
+		uidMap = nil
+	}
 	return capabilitySetsImmutable(string(status), string(uidMap))
 }
 
@@ -888,7 +896,7 @@ const capLinuxImmutable = 9
 // it. Root in an unprivileged container can hold it for its own namespace
 // only. Unreadable facts count as able, so the failure stays an error.
 func capabilitySetsImmutable(status, uidMap string) bool {
-	if ids := strings.Fields(uidMap); len(ids) > 0 && !slices.Equal(ids, []string{"0", "0", "4294967295"}) {
+	if remappedUIDs(uidMap) {
 		return false
 	}
 	for line := range strings.Lines(status) {
@@ -898,6 +906,21 @@ func capabilitySetsImmutable(status, uidMap string) bool {
 		}
 	}
 	return true
+}
+
+// The initial namespace has a single identity mapping covering all usable
+// UIDs. A partial read or malformed map cannot establish confinement.
+func remappedUIDs(uidMap string) bool {
+	ids := strings.Fields(uidMap)
+	if len(ids) == 0 || len(ids)%3 != 0 {
+		return false
+	}
+	for _, field := range ids {
+		if _, err := strconv.ParseUint(field, 10, 32); err != nil {
+			return false
+		}
+	}
+	return !slices.Equal(ids, []string{"0", "0", "4294967295"})
 }
 
 func immutableUnsupported(chattrOutput []byte) bool {
