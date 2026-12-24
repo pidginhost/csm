@@ -286,17 +286,14 @@ func removeNewPreloadEntries(ctx context.Context, info platform.Info, req Preloa
 		result.Status = preloadUnchanged
 		return result, nil
 	}
-	plan, left, err := foreignLibraries(ctx, info, fresh)
+	plan, err := foreignLibraries(ctx, info, fresh)
 	if err != nil {
 		return result, err
 	}
 	if len(plan.names) == 0 {
-		return result, errors.New(strings.Join(left, "; "))
+		return result, errors.New(strings.Join(plan.left, "; "))
 	}
-	rec.Reason = "no package owns " + strings.Join(plan.names, ", ")
-	if len(left) > 0 {
-		rec.Reason += "; left in place: " + strings.Join(left, "; ")
-	}
+	defer func() { rec.Reason = plan.reason() }()
 	if dryRun {
 		rec.Result = actionlog.DryRun
 		return result, nil
@@ -477,41 +474,53 @@ func (plan preloadPlan) unchanged(name string) bool {
 }
 
 type preloadPlan struct {
+	left      []string
 	names     []string
 	libraries map[string]preloadLibrary
 	spellings map[string][]string
 	undecided map[string]bool // paths whose names could not be looked up
 }
 
+func (plan preloadPlan) reason() string {
+	if len(plan.names) == 0 {
+		return strings.Join(plan.left, "; ")
+	}
+	reason := "no package owns " + strings.Join(plan.names, ", ")
+	if len(plan.left) > 0 {
+		reason += "; left in place: " + strings.Join(plan.left, "; ")
+	}
+	return reason
+}
+
 // foreignLibraries returns the names that lead to a file no package owns, and
 // why each other name is left alone.
-func foreignLibraries(ctx context.Context, info platform.Info, names []string) (plan preloadPlan, left []string, err error) {
+func foreignLibraries(ctx context.Context, info platform.Info, names []string) (plan preloadPlan, err error) {
 	plan.libraries = map[string]preloadLibrary{}
 	var ask []string
 	for _, name := range names {
 		if err = ctx.Err(); err != nil {
-			return preloadPlan{}, nil, err
+			return preloadPlan{}, err
 		}
 		// The loader looks a bare name up in its own directories and expands
 		// variables such as $LIB, so neither says which file it loads.
 		if !filepath.IsAbs(name) || strings.Contains(name, "$") {
-			left = append(left, name+" is not an absolute path")
+			plan.left = append(plan.left, name+" is not an absolute path")
 			continue
 		}
 		lib, ok := inspectPreloadLibrary(name)
 		if !ok {
-			left = append(left, name+" does not resolve to a regular file")
+			plan.left = append(plan.left, name+" does not resolve to a regular file")
 			continue
 		}
 		plan.libraries[name] = lib
 		ask = append(ask, lib.names...)
 	}
 	if len(ask) == 0 {
-		return plan, left, nil
+		return plan, nil
 	}
 	unowned, err := plan.unpackagedFiles(ctx, info, ask)
 	if err != nil {
-		return preloadPlan{}, nil, err
+		return preloadPlan{}, err
 	}
 	free := make(map[string]bool, len(unowned))
 	for _, path := range unowned {
@@ -522,16 +531,16 @@ func foreignLibraries(ctx context.Context, info platform.Info, names []string) (
 		switch {
 		case !ok:
 		case slices.ContainsFunc(lib.names, func(path string) bool { return plan.undecided[path] }):
-			left = append(left, name+" cannot be checked for an owner")
+			plan.left = append(plan.left, name+" cannot be checked for an owner")
 		case slices.ContainsFunc(lib.names, func(path string) bool { return !free[path] }):
-			left = append(left, name+" belongs to a package")
+			plan.left = append(plan.left, name+" belongs to a package")
 		case !plan.unchanged(name):
-			left = append(left, name+" changed during the package query")
+			plan.left = append(plan.left, name+" changed during the package query")
 		default:
 			plan.names = append(plan.names, name)
 		}
 	}
-	return plan, left, nil
+	return plan, nil
 }
 
 // unpackagedFiles returns the paths the package system says no package owns.
@@ -540,26 +549,111 @@ func (plan *preloadPlan) unpackagedFiles(ctx context.Context, info platform.Info
 	ask := unpackagedRPM
 	switch {
 	case info.IsDebianFamily():
-		plan.spellings = make(map[string][]string, len(paths))
-		plan.undecided = map[string]bool{}
-		ask = plan.unpackagedDebian
+		ask = unpackagedDebian
 	case !info.IsRHELFamily():
 		return nil, errors.New("the package system is not supported")
 	}
 	slices.Sort(paths)
 	paths = slices.Compact(paths)
+	plan.spellings = make(map[string][]string, len(paths))
+	plan.undecided = map[string]bool{}
+	free, err := plan.queryPreloadNames(ctx, paths, ask)
+	if err != nil {
+		return nil, err
+	}
 	var unowned []string
-	for batch := range slices.Chunk(paths, 64) {
-		found, err := ask(ctx, batch)
-		if err != nil {
-			return nil, err
+	for _, path := range paths {
+		spellings := plan.spellings[path]
+		if len(spellings) == 0 || !slices.Equal(spellings, mergedUsrSpellings(path)) {
+			plan.undecided[path] = true
+			continue
 		}
-		unowned = append(unowned, found...)
+		allFree := true
+		for _, name := range spellings {
+			unpackaged, answered := free[name]
+			if !answered {
+				plan.undecided[path] = true
+			}
+			allFree = allFree && unpackaged
+		}
+		if allFree {
+			unowned = append(unowned, path)
+		}
 	}
 	if len(paths) > 0 && len(plan.undecided) == len(paths) {
 		return nil, errors.New("cannot verify the names of the library")
 	}
 	return unowned, nil
+}
+
+// Only complete replies count. Split a failed batch to isolate bad arguments
+// without attributing diagnostics to paths by their text. Missing map keys
+// have no reliable answer, even if a failed command printed a result.
+func (plan preloadPlan) queryPreloadNames(ctx context.Context, paths []string, ask func(context.Context, []string) ([]string, error)) (map[string]bool, error) {
+	free := make(map[string]bool, len(paths))
+	var firstErr error
+	var query func([]string) error
+	query = func(batch []string) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		found, err := ask(ctx, batch)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err == nil {
+			for _, name := range batch {
+				free[name] = false
+			}
+			for _, name := range found {
+				free[name] = true
+			}
+			return nil
+		}
+		if firstErr == nil {
+			firstErr = err
+			// A broken package database would otherwise cost two
+			// failed queries per name. Check the control on its own.
+			if len(paths) > 1 || len(batch) > 1 {
+				if _, controlErr := ask(ctx, nil); controlErr != nil {
+					return controlErr
+				}
+			}
+		}
+		if len(batch) == 1 {
+			return nil
+		}
+		mid := len(batch) / 2
+		if err := query(batch[:mid]); err != nil {
+			return err
+		}
+		return query(batch[mid:])
+	}
+	// Snapshot each alias set once. A retry must not forget a name
+	// that disappeared during an earlier query.
+	seen := map[string]bool{}
+	for batch := range slices.Chunk(paths, 64) {
+		var names []string
+		for _, path := range batch {
+			plan.spellings[path] = mergedUsrSpellings(path)
+			for _, name := range plan.spellings[path] {
+				if !seen[name] {
+					names = append(names, name)
+					seen[name] = true
+				}
+			}
+		}
+		if len(names) == 0 {
+			continue
+		}
+		if err := query(names); err != nil {
+			return nil, err
+		}
+	}
+	if len(free) == 0 {
+		return nil, firstErr
+	}
+	return free, nil
 }
 
 // A successful control lookup alone is insufficient. A tool can stop
@@ -616,28 +710,42 @@ func unpackagedRPM(ctx context.Context, paths []string) ([]string, error) {
 			return nil, errPackageRecords
 		}
 	}
-	if len(lines) < len(paths)+1 || strings.ContainsAny(lines[0], " :/") {
+	// One argument can have several owners. Each run of bare names
+	// must cover the arguments between two explicit misses. The first
+	// run also has to cover the control.
+	misses := make(map[string]int, len(paths))
+	for i, path := range paths {
+		misses["file "+path+" is not owned by any package"] = i
+	}
+	var unowned []string
+	next, owners := -1, 0
+	covered := func(end int) bool {
+		return end == next && owners == 0 || end > next && owners >= end-next
+	}
+	for _, line := range lines {
+		if !strings.ContainsAny(line, " \t:/") {
+			owners++
+			continue
+		}
+		i, ok := misses[line]
+		if !ok || !covered(i) {
+			return nil, errPackageRecords
+		}
+		unowned = append(unowned, paths[i])
+		next, owners = i+1, 0
+	}
+	if !covered(len(paths)) {
 		return nil, errPackageRecords
 	}
-	return slices.DeleteFunc(slices.Clone(paths), func(path string) bool {
-		return !slices.Contains(lines, "file "+path+" is not owned by any package")
-	}), nil
+	return unowned, nil
 }
 
 var dpkgPattern = strings.NewReplacer(`\`, `\\`, "*", `\*`, "?", `\?`, "[", `\[`)
 
-func (plan preloadPlan) unpackagedDebian(ctx context.Context, paths []string) ([]string, error) {
+func unpackagedDebian(ctx context.Context, paths []string) ([]string, error) {
 	args := []string{"-S", packageQueryControl}
 	for _, path := range paths {
-		spellings := mergedUsrSpellings(path)
-		if len(spellings) == 0 {
-			plan.undecided[path] = true
-			continue
-		}
-		plan.spellings[path] = spellings
-		for _, spelling := range spellings {
-			args = append(args, dpkgPattern.Replace(spelling))
-		}
+		args = append(args, dpkgPattern.Replace(path))
 	}
 	lines, diagnostics, err := ownershipLines(ctx, "dpkg-query", args...)
 	if err != nil {
@@ -672,18 +780,7 @@ func (plan preloadPlan) unpackagedDebian(ctx context.Context, paths []string) ([
 			return nil, errPackageRecords
 		}
 	}
-	var unowned []string
-	for _, path := range paths {
-		// A changed layout can add an unqueried name or hide an owner.
-		if plan.undecided[path] || !slices.Equal(plan.spellings[path], mergedUsrSpellings(path)) {
-			plan.undecided[path] = true
-			continue
-		}
-		if !slices.ContainsFunc(plan.spellings[path], func(s string) bool { return listed[s] }) {
-			unowned = append(unowned, path)
-		}
-	}
-	return unowned, nil
+	return slices.DeleteFunc(slices.Clone(paths), func(path string) bool { return listed[path] }), nil
 }
 
 // Packages on a merged-usr host may list either of the two names. Elsewhere
@@ -752,8 +849,7 @@ func stagePreload(dir *safepath.Dir, file *os.File, cleaned []byte) (*os.File, o
 
 // Never unlink the live name. Capture the old entry in one rename when
 // removing the last line, or exchange it for the prepared replacement.
-func (plan preloadPlan) replace(ctx context.Context, entry os.FileInfo, file *os.File, content []byte, result *PreloadResult) (after os.FileInfo, err error) {
-	cleaned := withoutPreloadEntries(content, plan.names)
+func (plan *preloadPlan) replace(ctx context.Context, entry os.FileInfo, file *os.File, content []byte, result *PreloadResult) (after os.FileInfo, err error) {
 	parent := filepath.Dir(preloadFile)
 	dir, err := safepath.OpenDirNoFollow(parent)
 	if err != nil {
@@ -763,24 +859,51 @@ func (plan preloadPlan) replace(ctx context.Context, entry os.FileInfo, file *os
 	name, displaced := filepath.Base(preloadFile), ".csm-preload-"+rand.Text()
 	var staged *os.File
 	var prepared os.FileInfo
-	if len(bytes.Trim(cleaned, " \t\n:")) != 0 {
-		staged, prepared, err = stagePreload(dir, file, cleaned)
-		if err != nil {
+	var cleaned []byte
+	// A library can change while the backup or replacement is written.
+	// Keep it and stage the smaller removal set again, checking every
+	// remaining library after each write.
+	for {
+		if err = ctx.Err(); err != nil {
 			return nil, err
 		}
-		defer staged.Close()
-		displaced = staged.Name()
-	}
-	captured := false
-	defer func() {
-		if staged != nil && !captured {
-			_ = dir.Remove(displaced)
+		cleaned = withoutPreloadEntries(content, plan.names)
+		if len(bytes.Trim(cleaned, " \t\n:")) != 0 {
+			staged, prepared, err = stagePreload(dir, file, cleaned)
+			if err != nil {
+				return nil, err
+			}
 		}
-	}()
-	for _, library := range plan.names {
-		if !plan.unchanged(library) {
+		before := len(plan.names)
+		plan.names = slices.DeleteFunc(plan.names, func(name string) bool {
+			if plan.unchanged(name) {
+				return false
+			}
+			plan.left = append(plan.left, name+" changed while saving the previous file")
+			return true
+		})
+		if len(plan.names) == before {
+			break
+		}
+		if staged != nil {
+			if err = errors.Join(staged.Close(), dir.Remove(staged.Name())); err != nil {
+				return nil, err
+			}
+			staged = nil
+		}
+		if len(plan.names) == 0 {
 			return nil, errors.New("a library changed while saving the previous file")
 		}
+	}
+	captured := false
+	if staged != nil {
+		defer staged.Close()
+		displaced = staged.Name()
+		defer func() {
+			if !captured {
+				_ = dir.Remove(displaced)
+			}
+		}()
 	}
 	if !preloadMatches(preloadFile, entry, file, content) {
 		return nil, errors.New("the file changed during the check")
@@ -957,7 +1080,7 @@ func preloadRemovalDue(ctx context.Context, info platform.Info, cfg *config.Conf
 	}
 	ctx, cancel := context.WithTimeout(ctx, preloadTimeout)
 	defer cancel()
-	plan, _, err := foreignLibraries(ctx, info, fresh)
+	plan, err := foreignLibraries(ctx, info, fresh)
 	return err == nil && len(plan.names) > 0
 }
 
