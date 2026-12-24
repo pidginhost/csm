@@ -13,7 +13,9 @@ type Class string
 
 const (
 	ClassBruteforce Class = "bruteforce"
-	ClassPHPRelay   Class = "php_relay"
+	// ClassPHPRelay stays a valid class, but no check maps to it: a relay
+	// finding takes its address from a mail header a local account can forge.
+	ClassPHPRelay Class = "php_relay"
 	// #nosec G101 -- abuse-class label, not a credential.
 	ClassCredentialStuffing Class = "credential_stuffing"
 	ClassBadASNEgress       Class = "bad_asn_egress"
@@ -33,7 +35,6 @@ var checkClass = map[string]Class{
 	"mail_bruteforce":        ClassBruteforce,
 	"admin_panel_bruteforce": ClassBruteforce,
 	"credential_stuffing":    ClassCredentialStuffing,
-	"email_php_relay_abuse":  ClassPHPRelay,
 	"bad_asn_outbound":       ClassBadASNEgress,
 	"mail_spam_source":       ClassSpam,
 }
@@ -93,7 +94,7 @@ func (g Gate) Consider(f alert.Finding) (Report, bool) {
 		return Report{}, false
 	}
 	// Severity values grow more severe as they increase (Warning < High < Critical).
-	// Brute-force and relay classes need the Critical verdict; bad-ASN
+	// Brute-force classes need the Critical verdict; bad-ASN
 	// egress and spam are only ever emitted as High, so demanding Critical
 	// would make those classes dead options.
 	if f.Severity < classMinSeverity(class) {

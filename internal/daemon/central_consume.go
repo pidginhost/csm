@@ -172,10 +172,12 @@ func (d *Daemon) planCentralAction(store *reporting.CentralStore, action reporti
 	// as an attacker. A response record, a health finding, the remote end
 	// of an outbound connection, a customer login or an advisory does not.
 	// A trusted proxy carries every visitor behind it, so it is never
-	// challenged or blocked for one of them.
+	// challenged or blocked for one of them. An address a local account can
+	// write, in a log or in a mail header, confirms nothing.
 	ip := f.SourceIP
 	cfg := d.currentCfg()
-	if ip == "" || f.Observation.Producer == string(checks.ProducerHAProxyRewritten) ||
+	producer := admission.ProducerID(f.Observation.Producer)
+	if ip == "" || checks.ProducerWritableLog(producer) || producer == checks.ProducerPHPRelaySpool ||
 		!checks.CheckResponseEnabled(cfg, f.Check) || !checks.AddressEvidence(f.Check, f.Severity) || checks.IsTrustedProxy(ip, cfg) {
 		return centralQueuedAction{}, false
 	}

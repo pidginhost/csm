@@ -97,7 +97,7 @@ How it works today:
 
 - It is opt-in and off by default. A node enrolls with its own key, and the database operator approves it.
 - The report body contains only the source IP, abuse class, count, and first and last observation times. Signed request headers carry the node ID and key ID.
-- The classes are brute force, credential stuffing, PHP mail relays, outbound connections to bad networks, and spam sources.
+- The classes are brute force, credential stuffing, PHP mail relays, outbound connections to bad networks, and spam sources. Nodes do not report PHP mail relays at present.
 - The database scores addresses and publishes a signed list. An address is listed only when independent, trusted nodes report it. Reports from one node are not enough, however many it sends, unless that node is a honeypot run by the database operator.
 - The daemon verifies the list with the public key supplied at enrollment. The published [format 2 specification](protocol-v2.md) describes short-lived signing keys certified by a root key and an offline recovery root. The daemon still uses format 1.
 - The database never orders a block. It publishes scores and abuse classes, and each node decides.

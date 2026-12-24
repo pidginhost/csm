@@ -29,9 +29,13 @@ func TestCentralFirebreakProtectsCloudflareEdges(t *testing.T) {
 
 // reportEveryAddress lifts the abuse-report firebreak for a test whose
 // fixtures use RFC 5737 documentation addresses, which the firebreak
-// protects by design.
+// protects by design. It also loads an empty threat whitelist where the test has
+// none, as Run does before reporting starts: without one nothing is reported.
 func reportEveryAddress(t *testing.T) {
 	t.Helper()
+	if checks.GetThreatDB() == nil {
+		t.Cleanup(checks.SetGlobalThreatDBForTest(t.TempDir()))
+	}
 	orig := abuseReportFirebreak
 	abuseReportFirebreak = func(*Daemon) func(string) bool { return func(string) bool { return false } }
 	t.Cleanup(func() { abuseReportFirebreak = orig })
