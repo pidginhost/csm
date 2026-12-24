@@ -63,3 +63,21 @@ func TestPreloadWorkerObeysTheCurrentConfiguration(t *testing.T) {
 		}
 	}
 }
+
+func TestPreloadWorkerHonorsNewSuppression(t *testing.T) {
+	original := os.Args
+	t.Cleanup(func() { os.Args = original; platform.ResetForTest() })
+	dir := t.TempDir()
+	path := filepath.Join(dir, "csm.yaml")
+	if err := os.WriteFile(path, []byte("state_path: "+dir+"\nauto_response:\n  enabled: true\n  quarantine_files: true\n  dry_run: false\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "suppressions.json"), []byte(`[{"check":"sensitive_file_modified","path_pattern":"/etc/ld.so.preload"}]`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	platform.ResetForTest()
+	os.Args = []string{"csm", checks.PreloadWorkerCommand, "--config", path}
+	if _, err := preloadWorkerConfig(); err == nil || !strings.Contains(err.Error(), "suppress") {
+		t.Errorf("expected suppression, got %v", err)
+	}
+}

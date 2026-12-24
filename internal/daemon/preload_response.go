@@ -63,9 +63,10 @@ func (d *Daemon) answerPreloadChange(f alert.Finding) {
 	if err != nil {
 		return
 	}
-	if d.store.IsSuppressed(f, rules) {
+	cfg := d.currentCfg()
+	if !checks.PreloadRemovalEnabled(cfg) || d.store.IsSuppressed(f, rules) {
 		checks.AcceptPreloadEntries(d.store)
 		return
 	}
-	d.enqueueScanAlerts(respondToPreload(d.scanContext(), d.currentCfg(), d.store, f), "preload response")
+	d.enqueueScanAlerts(respondToPreload(d.scanContext(), cfg, d.store, f), "preload response")
 }

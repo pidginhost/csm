@@ -594,11 +594,13 @@ CSM removes an entry only when all of these hold:
 - It is an absolute path to an existing regular file.
 - `rpm` or `dpkg` answers completely, and no package owns the file under any of its names.
 
-Otherwise the entry stays, the finding stays open, and the [action log](action-log.md) gives the reason. CSM checks the entry again every ten minutes, in case its library appears later. A path diverted with `dpkg-divert` counts as unowned unless a package lists it. An entry that was reported while this response was off or suppressed also counts as known from then on.
+Otherwise the entry stays, the finding stays open, and the [action log](action-log.md) gives the reason. CSM checks the entry again every ten minutes, in case its library appears later. A path diverted with `dpkg-divert` counts as unowned unless a package lists it. CSM treats entries observed with the response off, in dry run or under suppression as known. Turning on live response later leaves them in place.
 
-CSM changes nothing else. Other entries and comments stay, and the library stays in place so that you can inspect it. A file with no entries left is removed. If the file was locked with `chattr +i`, CSM clears the lock first and says so in the finding. Programs that already run keep the library until they restart.
+If the list or a library changes during the check, CSM leaves the changed entry for another check. When concurrent edits conflict, the action log gives the location of any copy retained for recovery.
 
-Some monitoring agents install a preload library without a package. Before you install one, add a suppression rule for `sensitive_file_modified` with the path `/etc/ld.so.preload`. Without the rule CSM removes the entry again each time it returns, within ten minutes at the latest.
+Other entries and comments stay, and the library stays in place so that you can inspect it. CSM removes the file when only separators remain. If the file was locked with `chattr +i`, CSM clears the lock first and says so in the finding. Programs that already run keep the library until they restart.
+
+Some monitoring agents install a preload library without a package. Before you install one, add a suppression rule for `sensitive_file_modified` with the path `/etc/ld.so.preload`. Without the rule CSM checks the entry again each time it returns.
 
 The action finding and the action log hold the command that restores the previous file, from a copy in `/var/lib/csm-hardening-undo`. Add the suppression rule before you run it.
 

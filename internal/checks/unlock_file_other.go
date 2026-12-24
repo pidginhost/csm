@@ -4,4 +4,4 @@ package checks
 
 import "os"
 
-func unlockFile(*os.File) (bool, error) { return false, nil }
+func unlockFile(*os.File) (func() error, error) { return nil, nil }

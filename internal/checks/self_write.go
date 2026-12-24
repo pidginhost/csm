@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/pidginhost/csm/internal/state"
@@ -74,29 +75,33 @@ type durableSelfWriteRecord struct {
 func RecordSelfWrite(path string, content []byte) {
 	sum := sha256.Sum256(content)
 	hash := hex.EncodeToString(sum[:])
-	identity, hasIdentity := currentSelfWriteIdentity(path, content)
+	if identity, ok := currentSelfWriteIdentity(path, content); ok {
+		recordSelfWrite(path, hash, &identity)
+	} else {
+		recordSelfWrite(path, hash, nil)
+	}
+}
 
+func recordSelfWrite(path, hash string, identity *selfWriteFileIdentity) {
 	selfWriteMu.Lock()
 	defer selfWriteMu.Unlock()
 	now := selfWriteNow()
 	pruneExpiredSelfWritesLocked(now)
 	rec := selfWriteRecord{
-		hash:    hash,
-		expires: now.Add(selfWriteTTL),
-	}
-	if hasIdentity {
-		rec.identity = &identity
+		hash:     hash,
+		identity: identity,
+		expires:  now.Add(selfWriteTTL),
 	}
 	selfWrites[path] = rec
 
-	if selfWriteStore != nil && hasIdentity {
+	if selfWriteStore != nil && identity != nil {
 		// Marshal of a fixed struct of scalars cannot fail; if it somehow did,
 		// losing the durable record costs a redundant finding, not safety, so
 		// remediation must not die here.
 		raw, err := json.Marshal(durableSelfWriteRecord{
 			Version:  durableSelfWriteVersion,
 			Hash:     hash,
-			Identity: identity,
+			Identity: *identity,
 		})
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "self-write: encode %s: %v\n", path, err)
@@ -171,7 +176,15 @@ func pruneExpiredSelfWritesLocked(now time.Time) {
 }
 
 func currentSelfWriteIdentity(path string, content []byte) (selfWriteFileIdentity, bool) {
-	f, err := osFS.Open(path)
+	var f *os.File
+	var err error
+	if path == preloadFile {
+		// A later writer may have installed a link or taken a lease.
+		// Never follow the link or wait on a lease under selfWriteMu.
+		f, err = openSiteSettings(path, syscall.O_NOFOLLOW)
+	} else {
+		f, err = osFS.Open(path)
+	}
 	if err != nil {
 		return selfWriteFileIdentity{}, false
 	}

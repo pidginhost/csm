@@ -3,7 +3,9 @@ package checks
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"errors"
@@ -14,8 +16,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/pidginhost/csm/internal/actionlog"
 	"github.com/pidginhost/csm/internal/alert"
@@ -60,11 +62,12 @@ type PreloadRequest struct {
 // PreloadResult is what the worker did. Status is an action log result, or
 // "unchanged" when the file has no new entry.
 type PreloadResult struct {
-	Status   string   `json:"status"`
-	Removed  []string `json:"removed,omitempty"`
-	Unlocked bool     `json:"unlocked,omitempty"`
-	Undo     string   `json:"undo,omitempty"`
-	Error    string   `json:"error,omitempty"`
+	Status   string                  `json:"status"`
+	Written  *durableSelfWriteRecord `json:"written,omitempty"`
+	Removed  []string                `json:"removed,omitempty"`
+	Unlocked bool                    `json:"unlocked,omitempty"`
+	Undo     string                  `json:"undo,omitempty"`
+	Error    string                  `json:"error,omitempty"`
 }
 
 // preloadSpans returns where each name in content starts and ends. Like the
@@ -145,8 +148,9 @@ func withoutPreloadEntries(content []byte, names []string) []byte {
 }
 
 func openPreload() (*os.File, []byte, error) {
-	// #nosec G304 -- fixed path. A link is followed, as the loader does.
-	file, err := os.OpenFile(preloadFile, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	// Follow links as the loader does, but never open a device, wait for
+	// a lease or read a kernel interface via a substituted link.
+	file, err := openSiteSettings(preloadFile, 0)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -196,8 +200,43 @@ func AcceptPreloadEntries(st *state.Store) {
 	if err == nil {
 		_ = file.Close()
 	}
-	raw, _ := json.Marshal(preloadEntries(content))
+	acceptPreloadSnapshot(st, content)
+}
+
+func acceptPreloadSnapshot(st *state.Store, content []byte) {
+	raw, _ := json.Marshal(encodedPreloadNames(preloadEntries(content)))
 	st.SetRaw(preloadEntriesKey, string(raw))
+}
+
+// JSON replaces invalid UTF-8. Linux filenames are byte strings and
+// cannot contain NUL, so use that prefix for a lossless hex spelling.
+func encodedPreloadNames(names []string) []string {
+	out := slices.Clone(names)
+	for i, name := range out {
+		if !utf8.ValidString(name) {
+			out[i] = "\x00" + hex.EncodeToString([]byte(name))
+		}
+	}
+	return out
+}
+
+func decodePreloadNames(names []string) bool {
+	if names == nil {
+		return false
+	}
+	for i, name := range names {
+		if encoded, ok := strings.CutPrefix(name, "\x00"); ok {
+			data, err := hex.DecodeString(encoded)
+			if err != nil {
+				return false
+			}
+			names[i] = string(data)
+		}
+		if names[i] == "" || strings.ContainsAny(names[i], "#: \t\n\x00") {
+			return false
+		}
+	}
+	return true
 }
 
 // RemoveNewPreloadEntries takes out the entries that are not known and name an
@@ -217,6 +256,9 @@ func RemoveNewPreloadEntries(ctx context.Context, info platform.Info, req Preloa
 		result.Error, rec.Error = err.Error(), err.Error()
 	}
 	actionlog.Write(rec)
+	if rec.Result == actionlog.Applied {
+		result.recordWrite()
+	}
 	return result
 }
 
@@ -243,14 +285,14 @@ func removeNewPreloadEntries(ctx context.Context, info platform.Info, req Preloa
 		result.Status = preloadUnchanged
 		return result, nil
 	}
-	foreign, left, err := foreignLibraries(ctx, info, fresh)
+	plan, left, err := foreignLibraries(ctx, info, fresh)
 	if err != nil {
 		return result, err
 	}
-	if len(foreign) == 0 {
+	if len(plan.names) == 0 {
 		return result, errors.New(strings.Join(left, "; "))
 	}
-	rec.Reason = "no package owns " + strings.Join(foreign, ", ")
+	rec.Reason = "no package owns " + strings.Join(plan.names, ", ")
 	if len(left) > 0 {
 		rec.Reason += "; left in place: " + strings.Join(left, "; ")
 	}
@@ -267,67 +309,137 @@ func removeNewPreloadEntries(ctx context.Context, info platform.Info, req Preloa
 		return result, fmt.Errorf("saving a copy: %w", err)
 	}
 	rec.Result = actionlog.Failed
-	if entry.Mode().IsRegular() {
-		if result.Unlocked, err = unlockFile(file); err != nil {
-			return result, fmt.Errorf("clearing the immutable flag: %w", err)
-		}
-	}
-	if err = replacePreload(entry, file, content, withoutPreloadEntries(content, foreign)); err != nil {
+	rec.RecoveryPath = filepath.Join(hardeningUndoDir, saved)
+	rec.Undo = "install -m 0644 " + shellQuote(rec.RecoveryPath) + " " + shellQuote(preloadFile)
+	after, err := plan.replace(ctx, entry, file, content, &result)
+	if err != nil {
 		return result, err
 	}
-	if after, statErr := os.Stat(preloadFile); statErr == nil {
+	if after != nil {
 		rec.After = actionlog.FromInfo(after)
 	} else {
 		rec.After = &actionlog.FileState{}
 	}
-	rec.RecoveryPath = filepath.Join(hardeningUndoDir, saved)
-	rec.Undo = "install -m 0644 " + shellQuote(rec.RecoveryPath) + " " + shellQuote(preloadFile)
 	rec.Result = actionlog.Applied
-	result.Removed, result.Undo = foreign, rec.Undo
+	result.Removed, result.Undo = plan.names, rec.Undo
 	return result, nil
+}
+
+// The writer and the daemon can run in separate processes. Both use
+// the identity from the installed descriptor, never a predicted digest.
+func (result PreloadResult) recordWrite() {
+	if written := result.Written; written != nil {
+		recordSelfWrite(preloadFile, written.Hash, &written.Identity)
+	} else {
+		forgetSelfWrites(preloadFile)
+	}
+}
+
+// Keep every library name along a symlink chain. A package can own an
+// intermediate link even when it does not own the last file.
+type preloadLibrary struct {
+	names []string
+	file  os.FileInfo
+}
+
+func inspectPreloadLibrary(name string) (preloadLibrary, bool) {
+	var lib preloadLibrary
+	info, err := os.Stat(name)
+	if err != nil || !info.Mode().IsRegular() {
+		return lib, false
+	}
+	lib.file = info
+	lib.names = append(lib.names, filepath.Clean(name))
+	// Linux follows at most 40 links before reaching the file.
+	for range 41 {
+		dir, base := filepath.Split(name)
+		parent, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			return lib, false
+		}
+		path := filepath.Join(parent, base)
+		if strings.ContainsAny(path, "\r\n") {
+			return lib, false
+		}
+		if path != lib.names[len(lib.names)-1] {
+			lib.names = append(lib.names, path)
+		}
+		fi, err := os.Lstat(path)
+		if err != nil {
+			return lib, false
+		}
+		if fi.Mode()&os.ModeSymlink == 0 {
+			return lib, os.SameFile(info, fi)
+		}
+		name, err = os.Readlink(path)
+		if err != nil {
+			return lib, false
+		}
+		if !filepath.IsAbs(name) {
+			// A link before ".." must be resolved before walking up.
+			name = parent + "/" + name
+		}
+	}
+	return lib, false
+}
+
+func (lib preloadLibrary) unchanged(name string) bool {
+	now, ok := inspectPreloadLibrary(name)
+	return ok && slices.Equal(lib.names, now.names) && fileResponseIdentity(lib.file) == fileResponseIdentity(now.file)
+}
+
+type preloadPlan struct {
+	names     []string
+	libraries map[string]preloadLibrary
 }
 
 // foreignLibraries returns the names that lead to a file no package owns, and
 // why each other name is left alone.
-func foreignLibraries(ctx context.Context, info platform.Info, names []string) (foreign, left []string, err error) {
-	paths := map[string][]string{}
+func foreignLibraries(ctx context.Context, info platform.Info, names []string) (plan preloadPlan, left []string, err error) {
+	plan.libraries = map[string]preloadLibrary{}
 	var ask []string
 	for _, name := range names {
+		if err = ctx.Err(); err != nil {
+			return preloadPlan{}, nil, err
+		}
 		// The loader looks a bare name up in its own directories and expands
 		// variables such as $LIB, so neither says which file it loads.
 		if !filepath.IsAbs(name) || strings.Contains(name, "$") {
 			left = append(left, name+" is not an absolute path")
 			continue
 		}
-		resolved, pathErr := filepath.EvalSymlinks(name)
-		if pathErr != nil {
-			left = append(left, name+" cannot be resolved")
+		lib, ok := inspectPreloadLibrary(name)
+		if !ok {
+			left = append(left, name+" does not resolve to a regular file")
 			continue
 		}
-		if file, statErr := os.Stat(resolved); statErr != nil || !file.Mode().IsRegular() {
-			left = append(left, name+" is not a regular file")
-			continue
-		}
-		paths[name] = []string{filepath.Clean(name), resolved}
-		ask = append(ask, paths[name]...)
+		plan.libraries[name] = lib
+		ask = append(ask, lib.names...)
 	}
 	if len(ask) == 0 {
-		return nil, left, nil
+		return plan, left, nil
 	}
 	unowned, err := unpackagedFiles(ctx, info, ask)
 	if err != nil {
-		return nil, nil, err
+		return preloadPlan{}, nil, err
+	}
+	free := make(map[string]bool, len(unowned))
+	for _, path := range unowned {
+		free[path] = true
 	}
 	for _, name := range names {
+		lib, ok := plan.libraries[name]
 		switch {
-		case paths[name] == nil:
-		case !slices.ContainsFunc(paths[name], func(path string) bool { return !slices.Contains(unowned, path) }):
-			foreign = append(foreign, name)
-		default:
+		case !ok:
+		case slices.ContainsFunc(lib.names, func(path string) bool { return !free[path] }):
 			left = append(left, name+" belongs to a package")
+		case !lib.unchanged(name):
+			left = append(left, name+" changed during the package query")
+		default:
+			plan.names = append(plan.names, name)
 		}
 	}
-	return foreign, left, nil
+	return plan, left, nil
 }
 
 // unpackagedFiles returns the paths the package system says no package owns.
@@ -352,27 +464,61 @@ func unpackagedFiles(ctx context.Context, info platform.Info, paths []string) ([
 	return unowned, nil
 }
 
-// ownershipLines runs an ownership query. Both tools exit with a status when
-// a file has no owner, so only a missing answer about the control file tells
-// that the query failed.
-func ownershipLines(ctx context.Context, tool string, args ...string) ([]string, error) {
-	out, err := runPackageQuery(ctx, tool, args...)
-	if err != nil && packageExitCode(err) <= 0 {
-		return nil, queryError(tool, err)
+// A successful control lookup alone is insufficient. A tool can stop
+// midway through a batch after printing that result.
+func ownershipLines(ctx context.Context, tool string, args ...string) ([]string, []string, error) {
+	var stderr packageOutput
+	out, err := packageQueryOutput(ctx, &stderr, tool, args...)
+	code := packageExitCode(err)
+	if code < 0 || tool == "dpkg-query" && code > 1 {
+		return nil, nil, queryError(tool, err)
 	}
-	return packageOutputLines(out)
+	lines, err := packageOutputLines(out)
+	if err != nil {
+		return nil, nil, err
+	}
+	diagnostics, err := packageOutputLines(stderr.buf.Bytes())
+	if err != nil {
+		return nil, nil, err
+	}
+	// The dynamic loader can warn about a different, missing entry before
+	// the package tool starts. That warning is not a package query failure.
+	diagnostics = slices.DeleteFunc(diagnostics, func(line string) bool {
+		return strings.HasPrefix(line, "ERROR: ld.so: object '") && strings.HasSuffix(line, ": ignored.")
+	})
+	if tool == "dpkg-query" && (code == 1) != (len(diagnostics) > 0) {
+		return nil, nil, errPackageRecords
+	}
+	if tool == "rpm" {
+		missing := 0
+		for _, line := range lines {
+			if strings.HasPrefix(line, "file ") && strings.HasSuffix(line, " is not owned by any package") {
+				missing++
+			}
+		}
+		// rpm can report one failure for the batch or one per miss.
+		if code != missing && (code != 1 || missing == 0) {
+			return nil, nil, errPackageRecords
+		}
+	}
+	return lines, diagnostics, nil
 }
 
-var errPackageRecords = errors.New("the package system does not know the system's own files")
+var errPackageRecords = errors.New("incomplete package ownership records")
 
 func unpackagedRPM(ctx context.Context, paths []string) ([]string, error) {
 	args := append([]string{"-qf", "--qf", `%{NAME}\n`, packageQueryControl}, paths...)
-	lines, err := ownershipLines(ctx, "rpm", args...)
+	lines, diagnostics, err := ownershipLines(ctx, "rpm", args...)
 	if err != nil {
 		return nil, err
 	}
 	// Answers come in the order of the arguments, a bare name for an owner.
-	if len(lines) == 0 || strings.ContainsAny(lines[0], " :/") {
+	for _, line := range diagnostics {
+		if !rpmBackendWarning(line) {
+			return nil, errPackageRecords
+		}
+	}
+	if len(lines) < len(paths)+1 || strings.ContainsAny(lines[0], " :/") {
 		return nil, errPackageRecords
 	}
 	return slices.DeleteFunc(slices.Clone(paths), func(path string) bool {
@@ -389,62 +535,79 @@ func unpackagedDebian(ctx context.Context, paths []string) ([]string, error) {
 			args = append(args, dpkgPattern.Replace(spelling))
 		}
 	}
-	lines, err := ownershipLines(ctx, "dpkg-query", args...)
+	lines, diagnostics, err := ownershipLines(ctx, "dpkg-query", args...)
 	if err != nil {
 		return nil, err
 	}
 	listed := map[string]bool{}
-	for _, line := range lines {
-		// Root can divert any path, so a diversion says nothing of an owner.
-		if strings.HasPrefix(line, "local diversion ") || strings.HasPrefix(line, "diversion by ") {
-			continue
+	answered := map[string]bool{}
+	for _, line := range diagnostics {
+		pattern, ok := strings.CutPrefix(line, "dpkg-query: no path found matching pattern ")
+		if !ok {
+			return nil, errPackageRecords
 		}
-		// "package, package: /path"
-		if i := strings.Index(line, ": /"); i >= 0 {
-			listed[line[i+2:]] = true
+		answered[pattern] = true
+	}
+	for _, line := range lines {
+		// A diversion alone answers the query but does not confer ownership.
+		prefix, path, ok := strings.Cut(line, ": /")
+		if !ok || prefix == "" {
+			return nil, errPackageRecords
+		}
+		path = "/" + path
+		answered[dpkgPattern.Replace(path)] = true
+		if !strings.HasPrefix(prefix, "local diversion ") && !strings.HasPrefix(prefix, "diversion by ") {
+			listed[path] = true
 		}
 	}
 	if !listed[packageQueryControl] {
 		return nil, errPackageRecords
+	}
+	for _, pattern := range args[2:] {
+		if !answered[pattern] {
+			return nil, errPackageRecords
+		}
 	}
 	return slices.DeleteFunc(slices.Clone(paths), func(path string) bool {
 		return slices.ContainsFunc(mergedUsrSpellings(path), func(s string) bool { return listed[s] })
 	}), nil
 }
 
-// mergedUsrSpellings returns path with and without /usr. Where /lib is a link
-// to /usr/lib, a release's packages list files under one of the two.
+// Packages on a merged-usr host may list either of the two names.
 func mergedUsrSpellings(path string) []string {
-	if short, ok := strings.CutPrefix(path, "/usr/lib"); ok {
-		return []string{path, "/lib" + short}
-	}
-	if strings.HasPrefix(path, "/lib") {
-		return []string{path, "/usr" + path}
+	short := strings.TrimPrefix(strings.TrimPrefix(path, "/usr/"), "/")
+	dir, _, _ := strings.Cut(short, "/")
+	switch dir {
+	case "bin", "sbin", "lib", "lib32", "lib64", "libx32":
+		return []string{"/" + short, "/usr/" + short}
 	}
 	return []string{path}
 }
 
-// replacePreload swaps in the cleaned content and removes the file when nothing
-// is left of it. It puts everything back if what it displaced is not what was
-// read. entry is the directory entry and file what it leads to.
-func replacePreload(entry os.FileInfo, file *os.File, content, cleaned []byte) error {
-	parent := filepath.Dir(preloadFile)
-	dir, err := safepath.OpenDirNoFollow(parent)
-	if err != nil {
-		return err
+// A link and the file it points to can change independently. Keep the
+// displaced name in the same directory so relative links still resolve.
+func preloadMatches(path string, entry os.FileInfo, file *os.File, content []byte) bool {
+	now, err := os.Lstat(path)
+	if err != nil || !sameCleanFileState(now, entry) {
+		return false
 	}
-	defer func() { _ = dir.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return false
+	}
+	target, err := os.Stat(path)
+	if err != nil || !os.SameFile(info, target) {
+		return false
+	}
+	data, err := readPreload(file)
+	return err == nil && bytes.Equal(data, content)
+}
+
+func stagePreload(dir *safepath.Dir, file *os.File, cleaned []byte) (*os.File, os.FileInfo, error) {
 	staged, err := dir.CreateTemp()
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	name, stagedName := filepath.Base(preloadFile), staged.Name()
-	keep := false
-	defer func() {
-		if !keep {
-			_ = dir.Remove(stagedName)
-		}
-	}()
 	_, err = staged.Write(cleaned)
 	if err == nil {
 		err = preserveLoaderAccess(file, staged)
@@ -456,44 +619,138 @@ func replacePreload(entry os.FileInfo, file *os.File, content, cleaned []byte) e
 	if err == nil {
 		err = staged.Sync()
 	}
-	if err = errors.Join(err, staged.Close()); err != nil {
-		return err
+	info, statErr := staged.Stat()
+	if err = errors.Join(err, statErr); err != nil {
+		_ = staged.Close()
+		_ = dir.Remove(staged.Name())
+		return nil, nil, err
 	}
-	if err = dir.ExchangeTo(stagedName, dir, name); err != nil {
-		return err
+	return staged, info, nil
+}
+
+// Never unlink the live name. Capture the old entry in one rename when
+// removing the last line, or exchange it for the prepared replacement.
+func (plan preloadPlan) replace(ctx context.Context, entry os.FileInfo, file *os.File, content []byte, result *PreloadResult) (after os.FileInfo, err error) {
+	cleaned := withoutPreloadEntries(content, plan.names)
+	parent := filepath.Dir(preloadFile)
+	dir, err := safepath.OpenDirNoFollow(parent)
+	if err != nil {
+		return nil, err
 	}
-	displaced, err := os.Lstat(filepath.Join(parent, stagedName))
-	same := err == nil && os.SameFile(entry, displaced)
-	if same {
-		now, readErr := readPreload(file)
-		same = readErr == nil && bytes.Equal(now, content)
-	}
-	if !same {
-		if err = dir.ExchangeTo(stagedName, dir, name); err != nil {
-			keep = true
-			return fmt.Errorf("the file changed during the check; its last version is %s: %w", filepath.Join(parent, stagedName), err)
+	defer func() { _ = dir.Close() }()
+	name, displaced := filepath.Base(preloadFile), ".csm-preload-"+rand.Text()
+	var staged *os.File
+	var prepared os.FileInfo
+	if len(bytes.Trim(cleaned, " \t\n:")) != 0 {
+		staged, prepared, err = stagePreload(dir, file, cleaned)
+		if err != nil {
+			return nil, err
 		}
-		return errors.New("the file changed during the check")
+		defer staged.Close()
+		displaced = staged.Name()
 	}
-	if len(bytes.TrimSpace(cleaned)) == 0 {
-		if err = dir.Remove(name); err != nil {
-			return err
+	captured := false
+	defer func() {
+		if staged != nil && !captured {
+			_ = dir.Remove(displaced)
+		}
+	}()
+	for _, library := range plan.names {
+		if !plan.libraries[library].unchanged(library) {
+			return nil, errors.New("a library changed while saving the previous file")
 		}
 	}
-	return dir.Sync()
+	if !preloadMatches(preloadFile, entry, file, content) {
+		return nil, errors.New("the file changed during the check")
+	}
+	if err = ctx.Err(); err != nil {
+		return nil, err
+	}
+	if entry.Mode().IsRegular() {
+		restore, unlockErr := unlockFile(file)
+		if unlockErr != nil {
+			return nil, fmt.Errorf("clearing the immutable flag: %w", unlockErr)
+		}
+		if restore != nil {
+			result.Unlocked = true
+			defer func() {
+				if err != nil {
+					err = errors.Join(err, restore())
+				}
+			}()
+		}
+	}
+	if staged == nil {
+		err = dir.RenameTo(name, dir, displaced)
+	} else {
+		err = exchangeLoaderFile(dir, displaced, dir, name)
+	}
+	if err != nil {
+		return nil, err
+	}
+	captured = true
+	path := filepath.Join(parent, displaced)
+	if !preloadMatches(path, entry, file, content) {
+		return nil, restorePreload(dir, displaced, prepared, staged, cleaned)
+	}
+	if staged != nil {
+		if !preloadMatches(preloadFile, prepared, staged, cleaned) {
+			return nil, fmt.Errorf("another writer changed the replacement; previous file retained at %s", path)
+		}
+		after, err = staged.Stat()
+		if err != nil {
+			return nil, fmt.Errorf("previous file retained at %s: %w", path, err)
+		}
+		if identity, ok := selfWriteIdentityFromFileInfo(after); ok {
+			result.Written = &durableSelfWriteRecord{Version: durableSelfWriteVersion, Hash: fmt.Sprintf("%x", sha256.Sum256(cleaned)), Identity: identity}
+		}
+	}
+	if err = dir.Remove(displaced); err != nil {
+		return nil, fmt.Errorf("previous file retained at %s: %w", path, err)
+	}
+	return after, dir.Sync()
+}
+
+// Rollback can itself race a second writer. Move the live name aside,
+// check what we captured, and never overwrite a later arrival.
+func restorePreload(dir *safepath.Dir, displaced string, prepared os.FileInfo, staged *os.File, cleaned []byte) error {
+	parent, name := filepath.Dir(preloadFile), filepath.Base(preloadFile)
+	recovery := filepath.Join(parent, displaced)
+	if staged != nil {
+		live := ".csm-preload-" + rand.Text()
+		if err := dir.RenameTo(name, dir, live); err != nil {
+			return fmt.Errorf("changed file retained at %s: %w", recovery, err)
+		}
+		path := filepath.Join(parent, live)
+		if !preloadMatches(path, prepared, staged, cleaned) {
+			if err := dir.RenameTo(live, dir, name); err != nil {
+				return fmt.Errorf("concurrent edits retained at %s and %s: %w", recovery, path, err)
+			}
+			return errors.Join(fmt.Errorf("concurrent edit restored; earlier file retained at %s", recovery), dir.Sync())
+		}
+		if err := dir.Remove(live); err != nil {
+			return fmt.Errorf("changed file retained at %s: %w", recovery, err)
+		}
+	}
+	if err := dir.RenameTo(displaced, dir, name); err != nil {
+		return fmt.Errorf("changed file retained at %s: %w", recovery, err)
+	}
+	return errors.Join(errors.New("the file changed during the check"), dir.Sync())
 }
 
 // HandlePreload reads one request from in, runs remove on it, and writes the
 // result to out as JSON.
 func HandlePreload(in io.Reader, out io.Writer, remove func(PreloadRequest) (PreloadResult, error)) error {
-	body, err := io.ReadAll(io.LimitReader(in, 2*preloadSizeLimit+1))
+	// One byte can expand to six bytes in a JSON string.
+	const requestLimit = 6*preloadSizeLimit + 1024
+	body, err := io.ReadAll(io.LimitReader(in, requestLimit+1))
 	if err != nil {
 		return err
 	}
 	var req PreloadRequest
-	if len(body) > 2*preloadSizeLimit ||
+	if len(body) > requestLimit ||
 		jsonv2.Unmarshal(body, &req, jsonv2.RejectUnknownMembers(true)) != nil ||
-		!privilegeBitsFindingID.MatchString(req.FindingID) {
+		!decodePreloadNames(req.Known) || !privilegeBitsFindingID.MatchString(req.FindingID) {
 		return errors.New("invalid preload request")
 	}
 	for _, name := range req.Known {
@@ -538,6 +795,7 @@ var runPreloadWorker = func(ctx context.Context, cfg *config.Config, req Preload
 
 func launchPreloadWorker(ctx context.Context, binary string, cfg *config.Config, lookPath systemdrun.LookPathFunc, run systemdrun.InputRunnerFunc, req PreloadRequest) (PreloadResult, error) {
 	var result PreloadResult
+	req.Known = encodedPreloadNames(req.Known)
 	body, err := json.Marshal(req)
 	if err != nil {
 		return result, err
@@ -560,17 +818,25 @@ func PreloadRemovalDue(ctx context.Context, cfg *config.Config, st *state.Store)
 }
 
 func preloadRemovalDue(ctx context.Context, info platform.Info, cfg *config.Config, st *state.Store) bool {
-	if !PreloadRemovalEnabled(cfg) || cfg.AutoResponseDryRunEnabled() {
+	if ctx.Err() != nil {
 		return false
 	}
-	_, _, fresh := unknownPreloadEntries(st)
+	_, content, fresh := unknownPreloadEntries(st)
 	if len(fresh) == 0 {
+		return false
+	}
+	rules, err := st.LoadSuppressionsChecked()
+	if err != nil {
+		return false
+	}
+	if !PreloadRemovalEnabled(cfg) || cfg.AutoResponseDryRunEnabled() || st.IsSuppressed(PreloadEntryFinding(), rules) {
+		acceptPreloadSnapshot(st, content)
 		return false
 	}
 	ctx, cancel := context.WithTimeout(ctx, preloadTimeout)
 	defer cancel()
-	foreign, _, err := foreignLibraries(ctx, info, fresh)
-	return err == nil && len(foreign) > 0
+	plan, _, err := foreignLibraries(ctx, info, fresh)
+	return err == nil && len(plan.names) > 0
 }
 
 // unknownPreloadEntries returns the recorded entries, the present content and
@@ -580,7 +846,7 @@ func unknownPreloadEntries(st *state.Store) (known []string, content []byte, fre
 		return nil, nil, nil
 	}
 	raw, ok := st.GetRaw(preloadEntriesKey)
-	if !ok || json.Unmarshal([]byte(raw), &known) != nil {
+	if !ok || jsonv2.Unmarshal([]byte(raw), &known) != nil || !decodePreloadNames(known) {
 		return nil, nil, nil
 	}
 	file, content, err := openPreload()
@@ -605,15 +871,12 @@ func RespondToPreload(ctx context.Context, cfg *config.Config, st *state.Store, 
 	ctx, cancel := context.WithTimeout(ctx, preloadTimeout)
 	defer cancel()
 	if cfg.AutoResponseDryRunEnabled() {
+		acceptPreloadSnapshot(st, content)
 		RemoveNewPreloadEntries(ctx, platform.Detect(), req, true)
 		return nil
 	}
-	// The watchers can see the write before the worker's answer arrives.
-	expected := withoutPreloadEntries(content, fresh)
-	RecordSelfWrite(preloadFile, expected)
 	result, err := runPreloadWorker(ctx, cfg, req)
 	if err != nil {
-		forgetSelfWrites(preloadFile)
 		actionlog.Write(actionlog.Record{
 			Op: preloadOp, Actor: actionlog.Daemon, Target: preloadFile, FindingID: req.FindingID,
 			Result: actionlog.Failed, Error: "not confirmed: " + err.Error(),
@@ -621,19 +884,12 @@ func RespondToPreload(ctx context.Context, cfg *config.Config, st *state.Store, 
 		return nil
 	}
 	if result.Status != string(actionlog.Applied) || len(result.Removed) == 0 {
-		forgetSelfWrites(preloadFile)
 		return nil
 	}
 	// Without a reference the next look reports whatever CSM did not write
 	// itself, also when the same entry is back.
 	st.DeleteRaw(rootReferencePrefix + preloadFile)
-	left := withoutPreloadEntries(content, result.Removed)
-	if file, now, err := openPreload(); err == nil {
-		_ = file.Close()
-		if bytes.Equal(now, left) {
-			RecordSelfWrite(preloadFile, now)
-		}
-	}
+	result.recordWrite()
 	observeAutoResponse("preload", 1)
 	details := "No package owns the library. It stays in place for inspection, and running processes keep it until they restart.\n"
 	if result.Unlocked {

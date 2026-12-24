@@ -57,7 +57,7 @@ func (h *preloadHost) query(_ context.Context, name string, args ...string) ([]b
 	if h.fails {
 		return nil, errors.New("the database is locked")
 	}
-	var out strings.Builder
+	var out, diagnostics strings.Builder
 	missing := false
 	for _, arg := range args {
 		if !strings.HasPrefix(arg, "/") {
@@ -79,10 +79,19 @@ func (h *preloadHost) query(_ context.Context, name string, args ...string) ([]b
 			out.WriteString("file " + path + " is not owned by any package\n")
 		case owned:
 			out.WriteString("pkg:amd64, other: " + path + "\n")
+		default:
+			if !slices.Contains(h.diverted, path) {
+				diagnostics.WriteString("dpkg-query: no path found matching pattern " + arg + "\n")
+			}
 		}
 	}
-	if missing {
-		return []byte(out.String()), exitStatus(1)
+	if name == "rpm" && missing || diagnostics.Len() > 0 {
+		var exit *exec.ExitError
+		err := exitStatus(1)
+		if errors.As(err, &exit) {
+			exit.Stderr = []byte(diagnostics.String())
+		}
+		return []byte(out.String()), err
 	}
 	return []byte(out.String()), nil
 }
@@ -358,6 +367,9 @@ func stubPreloadWorker(t *testing.T) *int {
 				t.Errorf("own write reported: %+v", f)
 			}
 		}
+		// In production the two processes do not share the ledger.
+		// The daemon must use the identity in the reply.
+		forgetSelfWrites(preloadFile)
 		return result, nil
 	}
 	t.Cleanup(func() { runPreloadWorker = old })

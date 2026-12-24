@@ -161,3 +161,47 @@ func TestPreloadSuppressedWhileWaiting(t *testing.T) {
 		t.Error("a change suppressed while it waited was removed")
 	}
 }
+
+func TestPreloadDisabledWhileWaiting(t *testing.T) {
+	d, seen := preloadTestDaemon(t)
+	d.dispatchBatch([]alert.Finding{preloadChange()})
+	d.cfg.AutoResponse.QuarantineFiles = false
+	d.answerPreloadChange(<-d.preloadChanges)
+	if len(seen) != 0 {
+		t.Error("response ran with file quarantine off")
+	}
+	if _, ok := d.store.GetRaw("_ld_preload_entries"); !ok {
+		t.Error("change was not accepted")
+	}
+}
+
+func TestPreloadShutdownCancelsWorker(t *testing.T) {
+	d, _ := preloadTestDaemon(t)
+	d.scanCtx, d.scanCancel = context.WithCancel(t.Context())
+	entered := make(chan struct{})
+	respondToPreload = func(ctx context.Context, _ *config.Config, _ *state.Store, _ alert.Finding) []alert.Finding {
+		close(entered)
+		<-ctx.Done()
+		return nil
+	}
+	d.wg.Add(1)
+	go d.preloadResponder()
+	d.dispatchBatch([]alert.Finding{preloadChange()})
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		d.stopScans()
+		close(d.stopCh)
+		d.wg.Wait()
+		t.Fatal("worker never started")
+	}
+	close(d.stopCh)
+	d.stopScans()
+	done := make(chan struct{})
+	go func() { d.wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker held shutdown")
+	}
+}

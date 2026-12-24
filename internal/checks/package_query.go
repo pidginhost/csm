@@ -67,8 +67,19 @@ func (w *packageOutput) Write(p []byte) (int, error) {
 }
 
 func runPackageQuery(ctx context.Context, name string, args ...string) ([]byte, error) {
+	return packageQueryOutput(ctx, nil, name, args...)
+}
+
+// Ownership checks need the negative answers on stderr. Keep that stream
+// separate from package names and never include it in errors or logs.
+func packageQueryOutput(ctx context.Context, diagnostics *packageOutput, name string, args ...string) ([]byte, error) {
 	if _, production := cmdExec.(realCmd); !production {
-		return cmdExec.RunContextStdout(ctx, name, args...)
+		out, err := cmdExec.RunContextStdout(ctx, name, args...)
+		var exit *exec.ExitError
+		if diagnostics != nil && errors.As(err, &exit) {
+			diagnostics.buf.Write(exit.Stderr)
+		}
+		return out, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, cmdTimeout)
 	defer cancel()
@@ -77,9 +88,13 @@ func runPackageQuery(ctx context.Context, name string, args ...string) ([]byte, 
 	cmd.Env = append(os.Environ(), "LC_ALL=C", "PYTHONDONTWRITEBYTECODE=1")
 	out := packageOutput{cancel: cancel}
 	cmd.Stdout = &out
+	if diagnostics != nil {
+		diagnostics.cancel = cancel
+		cmd.Stderr = diagnostics
+	}
 	cmd.WaitDelay = time.Second
 	err := cmd.Run()
-	if out.oversized {
+	if out.oversized || diagnostics != nil && diagnostics.oversized {
 		return nil, errQuerySize
 	}
 	if ctx.Err() != nil {

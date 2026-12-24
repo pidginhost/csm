@@ -9,7 +9,9 @@ import (
 
 	"github.com/pidginhost/csm/internal/actionlog"
 	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/platform"
+	"github.com/pidginhost/csm/internal/state"
 )
 
 func runPreloadWorker() {
@@ -19,15 +21,30 @@ func runPreloadWorker() {
 // removePreloadWithConfig checks the current configuration again and records
 // to the daemon's action log, as removePrivilegeBitsWithConfig does.
 func removePreloadWithConfig(req checks.PreloadRequest) (checks.PreloadResult, error) {
-	cfg, err := loadHardeningWorkerConfig()
+	cfg, err := preloadWorkerConfig()
 	if err != nil {
 		return checks.PreloadResult{}, err
 	}
-	if !checks.PreloadRemovalEnabled(cfg) || cfg.AutoResponseDryRunEnabled() {
-		return checks.PreloadResult{}, errors.New("current configuration does not permit removing preload entries")
-	}
 	actionlog.SetSink(actionlog.NewFileSink(func() string { return actionLogFileFor(cfg) }, func(err error) { fmt.Fprintf(os.Stderr, "action log write failed: %v\n", err) }), cfg.Hostname)
 	return checks.RemoveNewPreloadEntries(context.Background(), platform.Detect(), req, false), nil
+}
+
+func preloadWorkerConfig() (*config.Config, error) {
+	cfg, err := loadHardeningWorkerConfig()
+	if err != nil {
+		return nil, err
+	}
+	if !checks.PreloadRemovalEnabled(cfg) || cfg.AutoResponseDryRunEnabled() {
+		return nil, errors.New("current configuration does not permit removing preload entries")
+	}
+	suppressed, err := state.SuppressedAt(cfg.StatePath, checks.PreloadEntryFinding())
+	if err != nil {
+		return nil, fmt.Errorf("reading suppressions: %w", err)
+	}
+	if suppressed {
+		return nil, errors.New("preload change is suppressed")
+	}
+	return cfg, nil
 }
 
 // preloadWorker handles one request for a root caller and writes the result to
