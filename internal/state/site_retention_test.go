@@ -49,7 +49,7 @@ func TestUnreadSiteSurvivesPersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 	st.SetLatestFindings([]alert.Finding{{Check: "db_malicious_trigger", DedupKey: "x", CoverageScope: SiteScopes(path)}})
-	if err := st.Close(); err != nil {
+	if err = st.Close(); err != nil {
 		t.Fatal(err)
 	}
 	st, err = Open(dir)
