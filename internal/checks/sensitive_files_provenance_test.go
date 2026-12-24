@@ -334,6 +334,7 @@ func TestRescoreSensitiveRandomDelay(t *testing.T) {
 		{"export before delay", change("test -x", "export PERL5OPT=-MExample && test -x"), alert.High},
 		{"quoted delay", change("&& "+delay+" &&", `&& echo "true && `+delay+` && true" &&`), alert.High},
 		{"joined lines", change("test -x", "true && \\\ntest -x"), alert.High},
+		{"ordinary command instead of certbot", change("certbot -q renew", "/usr/local/sbin/renew"), alert.High},
 		{"extra command", change("--no-random-sleep-on-renew", "--no-random-sleep-on-renew && id"), alert.High},
 		{"extra job", certbotCron + "@daily root id\n", alert.High},
 		{"script interpreter", "#!/bin/sh\n" + certbotCron, alert.High},
