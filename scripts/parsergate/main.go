@@ -107,7 +107,11 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 	if len(problems) != 0 {
 		return fmt.Errorf("parser inventory: %d problems", len(problems))
 	}
-	fmt.Fprintf(stdout, "Parser inventory: %d parsers, %d with a fuzz target.\n", len(source.parsers), len(inv.Fuzzed))
+	covered := "with a fuzz target"
+	if *runTargets {
+		covered = "reached by their fuzz target"
+	}
+	fmt.Fprintf(stdout, "Parser inventory: %d parsers, %d %s.\n", len(source.parsers), len(inv.Fuzzed), covered)
 	return nil
 }
 
