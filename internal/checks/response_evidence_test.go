@@ -351,7 +351,7 @@ var reviewedEvidenceRestores = map[string]reviewedEvidenceRestore{
 }`,
 	},
 	"internal/state.fromPendingRecords": {
-		reason: "restores the subnets, attribution and site a finding carried when it was parked at shutdown",
+		reason: "restores the subnets, attribution, site and log time a finding carried when it was parked at shutdown",
 		declaration: `func fromPendingRecords(records []pendingFinding) []alert.Finding {
 	if records == nil {
 		return nil
@@ -359,6 +359,7 @@ var reviewedEvidenceRestores = map[string]reviewedEvidenceRestore{
 	findings := make([]alert.Finding, len(records))
 	for i, r := range records {
 		findings[i] = r.Finding
+		findings[i].LogReplayAt = r.LogReplayAt
 		if r.ResponseCIDRs != nil {
 			findings[i].CIDRs = r.ResponseCIDRs
 		}
@@ -1124,6 +1125,7 @@ func TestAddressProducerScannerRejectsUnreviewedRestoreChanges(t *testing.T) {
 	findings := make([]alert.Finding, len(records))
 	for i, r := range records {
 		findings[i] = r.Finding
+		findings[i].LogReplayAt = r.LogReplayAt
 		if r.ResponseCIDRs != nil {
 			findings[i].CIDRs = r.ResponseCIDRs
 		}
