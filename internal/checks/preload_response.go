@@ -614,6 +614,7 @@ func stagePreload(dir *safepath.Dir, file *os.File, cleaned []byte) (*os.File, o
 	}
 	if err == nil {
 		// Last, because it also limits an access list copied above.
+		// #nosec G302 -- the loader reads this file in every user's programs.
 		err = staged.Chmod(0o644)
 	}
 	if err == nil {
