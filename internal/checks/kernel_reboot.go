@@ -90,12 +90,12 @@ func checkKernelReboot(ctx context.Context, info platform.Info) []alert.Finding 
 			return nil
 		}
 		version := kernels[same].version
-		if compareDebVersion(version, build[1]) <= 0 || kernelCareCovers(newest, version) {
+		if compareDebVersion(version, build[1]) <= 0 || kernelCareCovers(info, newest, version) {
 			return nil
 		}
 		running += " (" + build[1] + ")"
 		installed += " (" + version + ")"
-	} else if kernelCareCovers(newest, newestBuild) {
+	} else if kernelCareCovers(info, newest, newestBuild) {
 		return nil
 	}
 
@@ -234,7 +234,7 @@ var debianKernelBuild = regexp.MustCompile(`\bDebian (\S+) \(\d{4}-\d{2}-\d{2}\)
 
 // The proc banner describes applied patches without running kcarectl,
 // which updates a shared cache even for --uname.
-func kernelCareCovers(installed, build string) bool {
+func kernelCareCovers(info platform.Info, installed, build string) bool {
 	data, err := osFS.ReadFile("/proc/kcare/effective_version")
 	if err != nil {
 		return false
@@ -249,10 +249,14 @@ func kernelCareCovers(installed, build string) bool {
 	}
 	target, flavour := splitKernelRelease(installed)
 	patched, other := splitKernelRelease(release)
-	// KernelCare can leave out the architecture, also after a variant (".lve.el8").
-	arch, same := strings.CutPrefix(flavour, other)
-	if !same || arch != "" && !rpmArch.MatchString(arch) {
-		return false
+	if flavour != other {
+		// KernelCare can omit the RPM architecture after a variant such as
+		// .lve.el8. Match from the first architecture so a second one
+		// cannot turn a different kernel into a match.
+		arch := kernelFlavour.FindString(flavour)
+		if !info.IsRHELFamily() || !rpmArch.MatchString(arch) || strings.TrimSuffix(flavour, arch) != other {
+			return false
+		}
 	}
 	// A patch level from a different kernel series proves nothing about
 	// this installation, even when it sorts above the installed version.

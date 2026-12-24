@@ -961,7 +961,9 @@ An update that `excludepkgs` or an APT pin hides from the package manager is not
 
 CSM skips containers that share the host kernel.
 
-CSM reads KernelCare's effective version from `/proc/kcare/effective_version`. It suppresses the warning only when the patch covers the installed kernel series and flavour, including any Debian rebuild. Other live patches do not name the kernel version whose fixes they contain, so the finding stays and mentions the loaded patch.
+CSM reads KernelCare's effective version from `/proc/kcare/effective_version`. It suppresses the warning only when the patch covers the installed kernel series and flavour, including any Debian rebuild. On RHEL family hosts, KernelCare can omit the architecture. For example, `.lve.el8` matches `.lve.el8.x86_64`. An explicit architecture must match. On Debian and Ubuntu the full flavour must match.
+
+Other live patches do not name the kernel version whose fixes they contain, so the finding stays and mentions the loaded patch.
 
 If CSM cannot read the installed kernels, it says so in a finding and keeps an earlier one.
 
