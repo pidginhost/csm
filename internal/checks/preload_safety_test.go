@@ -223,6 +223,83 @@ func TestPreloadDotDotAfterALinkNamesTheRealFile(t *testing.T) {
 	}
 }
 
+// A relative symlink can have hard links in different directories. Its
+// inode then says nothing about which directory supplies the target.
+func TestPreloadDotDotDoesNotBorrowAHardLinksOwner(t *testing.T) {
+	for _, info := range []platform.Info{almaHost, debianHost} {
+		t.Run(string(info.OS), func(t *testing.T) {
+			h := newPreloadHost(t)
+			h.library(t, "lib/z.so.1")
+			target := h.library(t, "other/z.so.1")
+			if err := os.Mkdir(h.dir+"/other/sub", 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("../other/sub", h.dir+"/lib/link"); err != nil {
+				t.Fatal(err)
+			}
+			link := h.dir + "/other/z.so"
+			if err := os.Symlink("z.so.1", link); err != nil {
+				t.Fatal(err)
+			}
+			packaged := h.dir + "/lib/z.so"
+			if err := os.Link(link, packaged); err != nil {
+				t.Fatal(err)
+			}
+			h.owned = []string{packaged}
+			entry := h.dir + "/lib/link/../z.so"
+			lib, ok := inspectPreloadLibrary(entry)
+			if want := []string{link, target}; !ok || !slices.Equal(lib.names, want) {
+				t.Errorf("names %q, want %q", lib.names, want)
+			}
+			putFile(t, h.file, entry+"\n")
+			got := RemoveNewPreloadEntries(t.Context(), info, PreloadRequest{}, false)
+			if !slices.Equal(got.Removed, []string{entry}) || h.content(t) != "(no file)" {
+				t.Errorf("result %+v, file %q", got, h.content(t))
+			}
+		})
+	}
+}
+
+func TestPreloadPackageListsVersionUnderLinkedDirectory(t *testing.T) {
+	h := newPreloadHost(t)
+	real := h.library(t, "versions/z.so.1")
+	if err := os.Symlink("versions", h.dir+"/lib"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("z.so.1", h.dir+"/versions/z.so"); err != nil {
+		t.Fatal(err)
+	}
+	entry := h.dir + "/lib/z.so"
+	viaLink := h.dir + "/start.so"
+	if err := os.Symlink(entry, viaLink); err != nil {
+		t.Fatal(err)
+	}
+	for _, owner := range []string{entry, entry + ".1", real} {
+		h.owned = []string{owner}
+		body := entry + "\n" + viaLink + "\n"
+		putFile(t, h.file, body)
+		got := RemoveNewPreloadEntries(t.Context(), almaHost, PreloadRequest{}, false)
+		if len(got.Removed) != 0 || h.content(t) != body || strings.Count(got.Error, "belongs to a package") != 2 {
+			t.Errorf("owner %q: result %+v, file %q", owner, got, h.content(t))
+		}
+	}
+}
+
+func TestPreloadLinkedDirectoryWithLineBreak(t *testing.T) {
+	h := newPreloadHost(t)
+	h.library(t, "lib/z.so")
+	if err := os.Symlink("lib", h.dir+"/alias\r"); err != nil {
+		t.Fatal(err)
+	}
+	entry := h.dir + "/alias\r/z.so"
+	other := h.library(t, "other.so")
+	putFile(t, h.file, entry+"\n"+other+"\n")
+	got := RemoveNewPreloadEntries(t.Context(), almaHost, PreloadRequest{}, false)
+	if !slices.Equal(got.Removed, []string{other}) || h.content(t) != entry+"\n" {
+		t.Errorf("result %+v, file %q", got, h.content(t))
+	}
+}
+
 func TestPreloadPackageOwnsIntermediateLink(t *testing.T) {
 	h := newPreloadHost(t)
 	real := h.library(t, "real.so")
@@ -367,11 +444,44 @@ func TestPreloadRPMStatusMatchesMissingFiles(t *testing.T) {
 	}
 }
 
+func (h *preloadHost) mergeUsr(t *testing.T, paths ...string) {
+	t.Helper()
+	for _, path := range paths {
+		h.library(t, "usr/"+path)
+	}
+	for _, dir := range []string{"bin", "sbin", "lib"} {
+		if err := os.Symlink("usr/"+dir, h.dir+"/"+dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	withMockOS(t, &mockOS{stat: func(path string) (os.FileInfo, error) {
+		return os.Stat(h.dir + path)
+	}})
+}
+
 func TestPreloadMergedUsrNames(t *testing.T) {
 	h := newPreloadHost(t)
+	h.mergeUsr(t, "bin/sh", "sbin/tool")
 	h.owned = []string{"/bin/sh", "/usr/sbin/tool", "/usr/library/local.so"}
 	got, err := unpackagedFiles(t.Context(), debianHost, []string{"/usr/bin/sh", "/sbin/tool", "/library/local.so"})
 	if err != nil || len(got) != 1 || got[0] != "/library/local.so" {
 		t.Errorf("unowned = %q, err = %v", got, err)
+	}
+}
+
+func TestPreloadSeparateUsrNames(t *testing.T) {
+	h := newPreloadHost(t)
+	h.owned = []string{"/lib/a.so", "/usr/lib/b.so"}
+	h.library(t, "lib/a.so")
+	h.library(t, "lib/b.so")
+	h.library(t, "usr/lib/a.so")
+	h.library(t, "usr/lib/b.so")
+	withMockOS(t, &mockOS{stat: func(path string) (os.FileInfo, error) {
+		return os.Stat(h.dir + path)
+	}})
+	paths := []string{"/lib/b.so", "/usr/lib/a.so"}
+	got, err := unpackagedFiles(t.Context(), debianHost, slices.Clone(paths))
+	if err != nil || !slices.Equal(got, paths) {
+		t.Errorf("unowned = %q, err = %v, want %q", got, err, paths)
 	}
 }

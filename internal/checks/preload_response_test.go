@@ -203,6 +203,7 @@ func TestRemoveNewPreloadEntries(t *testing.T) {
 // one of them is a link to the other.
 func TestPreloadOwnerIsFoundUnderEitherSpelling(t *testing.T) {
 	h := newPreloadHost(t)
+	h.mergeUsr(t, "lib/x86_64-linux-gnu/a.so", "lib/x86_64-linux-gnu/b.so", "lib/x86_64-linux-gnu/c.so")
 	h.owned = []string{"/lib/x86_64-linux-gnu/a.so", "/usr/lib/x86_64-linux-gnu/b.so"}
 	paths := []string{"/usr/lib/x86_64-linux-gnu/a.so", "/lib/x86_64-linux-gnu/b.so", "/usr/lib/x86_64-linux-gnu/c.so"}
 	unowned, err := unpackagedFiles(t.Context(), debianHost, paths)

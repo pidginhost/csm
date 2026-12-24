@@ -349,11 +349,6 @@ func inspectPreloadLibrary(name string) (preloadLibrary, bool) {
 		return lib, false
 	}
 	lib.file = info
-	// A package can list the file under a linked directory. With ".." after a
-	// link the shortened name can be another file, which proves nothing.
-	if clean := filepath.Clean(name); sameEntry(clean, name) {
-		lib.names = append(lib.names, clean)
-	}
 	// Linux follows at most 40 links before reaching the file.
 	for range 41 {
 		dir, base := filepath.Split(name)
@@ -362,12 +357,16 @@ func inspectPreloadLibrary(name string) (preloadLibrary, bool) {
 			return lib, false
 		}
 		path := filepath.Join(parent, base)
-		if strings.ContainsAny(path, "\r\n") {
+		if strings.ContainsAny(name+path, "\r\n") {
 			return lib, false
 		}
-		if !slices.Contains(lib.names, path) {
-			lib.names = append(lib.names, path)
+		// A package can list the file under a linked directory. With ".."
+		// after a link the shortened name can be in another directory, and
+		// then says nothing about this file.
+		if clean := filepath.Clean(name); clean != path && sameDirectory(filepath.Dir(clean), parent) {
+			lib.names = append(lib.names, clean)
 		}
+		lib.names = append(lib.names, path)
 		fi, err := os.Lstat(path)
 		if err != nil {
 			return lib, false
@@ -380,16 +379,16 @@ func inspectPreloadLibrary(name string) (preloadLibrary, bool) {
 			return lib, false
 		}
 		if !filepath.IsAbs(name) {
-			// A link before ".." must be resolved before walking up.
-			name = parent + "/" + name
+			// Keep the spelling, and any ".." after a link, as it is.
+			name = dir + name
 		}
 	}
 	return lib, false
 }
 
-func sameEntry(a, b string) bool {
-	infoA, errA := os.Lstat(a)
-	infoB, errB := os.Lstat(b)
+func sameDirectory(a, b string) bool {
+	infoA, errA := osFS.Stat(a)
+	infoB, errB := osFS.Stat(b)
 	return errA == nil && errB == nil && os.SameFile(infoA, infoB)
 }
 
@@ -583,13 +582,16 @@ func unpackagedDebian(ctx context.Context, paths []string) ([]string, error) {
 	}), nil
 }
 
-// Packages on a merged-usr host may list either of the two names.
+// Packages on a merged-usr host may list either of the two names. Elsewhere
+// they are two files, and the owner of one says nothing about the other.
 func mergedUsrSpellings(path string) []string {
 	short := strings.TrimPrefix(strings.TrimPrefix(path, "/usr/"), "/")
 	dir, _, _ := strings.Cut(short, "/")
 	switch dir {
 	case "bin", "sbin", "lib", "lib32", "lib64", "libx32":
-		return []string{"/" + short, "/usr/" + short}
+		if sameDirectory("/"+dir, "/usr/"+dir) {
+			return []string{"/" + short, "/usr/" + short}
+		}
 	}
 	return []string{path}
 }
