@@ -217,7 +217,7 @@ func TestProbeWAFRulesCountsActiveCustomConfig(t *testing.T) {
 	}})
 
 	info := platform.Info{Panel: platform.PanelCPanel, WebServer: platform.WSApache}
-	if !probeWAFRules(info, nil) {
+	if !probeWAFRules(info, nil, nil) {
 		t.Fatal("an active custom ModSecurity config must count as loaded rules")
 	}
 }

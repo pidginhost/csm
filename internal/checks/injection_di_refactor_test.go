@@ -26,7 +26,7 @@ func TestCheckFirewallAllComponentsPresentNoStructuralFinding(t *testing.T) {
 	set infra_ips { type ipv4_addr; }
 }`
 	withMockCmd(t, &mockCmd{
-		runAllowNonZero: func(name string, args ...string) ([]byte, error) {
+		run: func(name string, args ...string) ([]byte, error) {
 			if name == "nft" {
 				return []byte(nftOut), nil
 			}
@@ -62,7 +62,7 @@ func TestCheckFirewallMissingComponentEmitsFinding(t *testing.T) {
 	set allowed_ips { type ipv4_addr; }
 }`
 	withMockCmd(t, &mockCmd{
-		runAllowNonZero: func(name string, args ...string) ([]byte, error) {
+		run: func(name string, args ...string) ([]byte, error) {
 			return []byte(nftOut), nil
 		},
 	})
@@ -93,7 +93,7 @@ func TestCheckFirewallMissingComponentEmitsFinding(t *testing.T) {
 
 func TestCheckFirewallDetectsRuleHashChange(t *testing.T) {
 	withMockCmd(t, &mockCmd{
-		runAllowNonZero: func(name string, args ...string) ([]byte, error) {
+		run: func(name string, args ...string) ([]byte, error) {
 			return []byte("table inet csm {\n  chain input { }\n  chain output { }\n  set blocked_ips { }\n  set allowed_ips { }\n  set infra_ips { }\n}"), nil
 		},
 	})
@@ -112,7 +112,7 @@ func TestCheckFirewallDetectsRuleHashChange(t *testing.T) {
 
 	// Second run with DIFFERENT nft output (simulating manual modification).
 	withMockCmd(t, &mockCmd{
-		runAllowNonZero: func(name string, args ...string) ([]byte, error) {
+		run: func(name string, args ...string) ([]byte, error) {
 			return []byte("table inet csm {\n  chain input { }\n  chain output { }\n  chain forward { }\n  set blocked_ips { }\n  set allowed_ips { }\n  set infra_ips { }\n}"), nil
 		},
 	})

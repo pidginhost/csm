@@ -2,7 +2,10 @@ package checks
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 
@@ -166,16 +169,16 @@ const (
 // duplicates on subsequent sweeps and survives daemon restarts.
 //
 // Filtering is delegated to grep so we don't load the whole multi-hundred-MB
-// audit log into memory each tick. RunAllowNonZero is required because grep returns exit 1 on
-// "no match" — the healthy default — and that must not surface as an error.
-func CheckAFAlgSocketUsage(_ context.Context, _ *config.Config, st *state.Store) []alert.Finding {
-	// RunAllowNonZero swallows every non-zero exit (see runCmdAllowNonZeroReal
-	// in helpers.go) — including exit 1 (no match) and exit 2 (audit log not
-	// installed). The non-error path is therefore the only one we need to
-	// reason about here: empty output means "nothing to do".
-	out, err := cmdExec.RunAllowNonZero("grep", "-a", "csm_af_alg_socket", afAlgLogPath)
-	if err != nil {
-		return nil
+// audit log into memory each tick.
+func CheckAFAlgSocketUsage(ctx context.Context, _ *config.Config, st *state.Store) []alert.Finding {
+	out, err := cmdExec.RunContextStdout(ctx, "grep", "-a", "csm_af_alg_socket", afAlgLogPath)
+	// grep exits 1 when nothing matches, the healthy default, and 2 when it
+	// could not read the log. A host without auditd has no log to read.
+	var exit *exec.ExitError
+	if err != nil && (!errors.As(err, &exit) || exit.ExitCode() != 1) {
+		if _, statErr := osFS.Stat(afAlgLogPath); !os.IsNotExist(statErr) {
+			markCheckIncomplete(ctx, "af_alg_socket_use")
+		}
 	}
 	if len(out) == 0 {
 		return nil

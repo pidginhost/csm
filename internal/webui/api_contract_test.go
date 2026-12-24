@@ -355,6 +355,27 @@ func (p learningStatusProvider) PHPShieldOff() []string {
 	return []string{"/home/alice/public_html/.user.ini"}
 }
 
+func (p learningStatusProvider) IncompleteChecks() map[string]int {
+	return map[string]int{"crontabs": 4}
+}
+
+// The checks that stay incomplete reach the status document by name.
+func TestAPIStatusCarriesIncompleteChecks(t *testing.T) {
+	s := &Server{cfg: capsTestCfg(), startTime: time.Now()}
+	s.SetHealthProvider(learningStatusProvider{})
+	rec := httptest.NewRecorder()
+	s.apiStatus(rec, httptest.NewRequest(http.MethodGet, "/api/v1/status", nil))
+	var body struct {
+		IncompleteChecks map[string]int `json:"incomplete_checks"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusOK || len(body.IncompleteChecks) != 1 || body.IncompleteChecks["crontabs"] != 4 {
+		t.Fatalf("status %d, incomplete_checks %v", rec.Code, body.IncompleteChecks)
+	}
+}
+
 // Forecast replacement fields have stable names and survive the HTTP
 // status path, including zero counters.
 func TestAPIStatusCarriesForecastReplacements(t *testing.T) {

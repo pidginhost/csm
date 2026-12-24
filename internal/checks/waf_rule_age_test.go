@@ -110,7 +110,7 @@ func TestCheckRuleAgeIgnoresAbandonedVendorWhenAnotherIsCurrent(t *testing.T) {
 		cPanelRuleAgeVendor{ID: "OWASP3", Path: active, Enabled: true, Active: true},
 	)
 
-	if age := checkRuleAge(cPanelRuleAgeInfo(), []string{root}); age != 0 {
+	if age := checkRuleAge(cPanelRuleAgeInfo(), []string{root}, nil); age != 0 {
 		t.Errorf("a currently-maintained ruleset must not be reported stale, got age=%d", age)
 	}
 }
@@ -126,7 +126,7 @@ func TestCheckRuleAgeReportsWhenEveryVendorIsStale(t *testing.T) {
 		cPanelRuleAgeVendor{ID: "OWASP3", Path: owasp, Enabled: true, Active: true},
 	)
 
-	age := checkRuleAge(cPanelRuleAgeInfo(), []string{root})
+	age := checkRuleAge(cPanelRuleAgeInfo(), []string{root}, nil)
 	if age < 89 || age > 91 {
 		t.Errorf("age = %d, want the stalest active ruleset's age (~90 days)", age)
 	}
@@ -139,7 +139,7 @@ func TestCheckRuleAgeReportsSingleActiveStaleVendor(t *testing.T) {
 		ID: "comodo_litespeed", Path: vendor, Enabled: true, Active: true,
 	})
 
-	if age := checkRuleAge(cPanelRuleAgeInfo(), []string{root}); age < 59 || age > 61 {
+	if age := checkRuleAge(cPanelRuleAgeInfo(), []string{root}, nil); age < 59 || age > 61 {
 		t.Errorf("age = %d, want the active ruleset age (~60 days)", age)
 	}
 }
@@ -154,7 +154,7 @@ func TestCheckRuleAgeReportsStaleActiveVendorAcrossMultipleRuleDirs(t *testing.T
 		cPanelRuleAgeVendor{ID: "OWASP3", Path: owasp, Enabled: true, Active: true},
 	)
 
-	age := checkRuleAge(cPanelRuleAgeInfo(), []string{stale, fresh})
+	age := checkRuleAge(cPanelRuleAgeInfo(), []string{stale, fresh}, nil)
 	if age < 39 || age > 41 {
 		t.Errorf("age = %d, want stale active vendor age (~40 days)", age)
 	}
@@ -175,7 +175,7 @@ func TestCheckRuleAgeUsesNewestArtifactWithinActiveVendor(t *testing.T) {
 		ID: "OWASP3", Path: vendor, Enabled: true, Active: true,
 	})
 
-	if age := checkRuleAge(cPanelRuleAgeInfo(), []string{root}); age != 0 {
+	if age := checkRuleAge(cPanelRuleAgeInfo(), []string{root}, nil); age != 0 {
 		t.Errorf("age = %d, want vendor refresh inferred from its newest artifact", age)
 	}
 }
@@ -189,7 +189,7 @@ func TestCheckRuleAgeDoesNotLetFreshActiveVendorHideStaleActiveVendor(t *testing
 		cPanelRuleAgeVendor{ID: "fresh", Path: fresh, Enabled: true, Active: true},
 	)
 
-	age := checkRuleAge(cPanelRuleAgeInfo(), []string{root})
+	age := checkRuleAge(cPanelRuleAgeInfo(), []string{root}, nil)
 	if age < 44 || age > 46 {
 		t.Errorf("age = %d, want stale active vendor age (~45 days)", age)
 	}
@@ -204,7 +204,7 @@ func TestCheckRuleAgeDoesNotLetInactiveFreshVendorHideStaleActiveVendor(t *testi
 		cPanelRuleAgeVendor{ID: "inactive", Path: inactive, Enabled: true},
 	)
 
-	age := checkRuleAge(cPanelRuleAgeInfo(), []string{root})
+	age := checkRuleAge(cPanelRuleAgeInfo(), []string{root}, nil)
 	if age < 44 || age > 46 {
 		t.Errorf("age = %d, want stale active vendor age (~45 days)", age)
 	}
@@ -219,7 +219,7 @@ func TestCheckRuleAgeUsesActiveConfigsOverVendorEnabledState(t *testing.T) {
 		cPanelRuleAgeVendor{ID: "not-loaded", Path: notLoaded, Enabled: true},
 	)
 
-	age := checkRuleAge(cPanelRuleAgeInfo(), []string{root})
+	age := checkRuleAge(cPanelRuleAgeInfo(), []string{root}, nil)
 	if age < 44 || age > 46 {
 		t.Errorf("age = %d, want the disabled vendor's active config age (~45 days)", age)
 	}
@@ -232,7 +232,7 @@ func TestCheckRuleAgeKeepsConservativeSemanticsWithoutActiveVendorAPI(t *testing
 	wafVendorDir(t, fresh, "not-loaded", time.Hour)
 
 	info := platform.Info{OS: platform.OSUbuntu, WebServer: platform.WSApache}
-	age := checkRuleAge(info, []string{stale, fresh})
+	age := checkRuleAge(info, []string{stale, fresh}, nil)
 	if age < 44 || age > 46 {
 		t.Errorf("age = %d, want oldest candidate age (~45 days)", age)
 	}
@@ -246,7 +246,7 @@ func TestCheckRuleAgeFallsBackConservativelyWhenCPanelAPIFails(t *testing.T) {
 		return nil, fmt.Errorf("WHM API unavailable")
 	}})
 
-	age := checkRuleAge(cPanelRuleAgeInfo(), []string{root})
+	age := checkRuleAge(cPanelRuleAgeInfo(), []string{root}, nil)
 	if age < 44 || age > 46 {
 		t.Errorf("age = %d, want conservative oldest age (~45 days)", age)
 	}
@@ -267,13 +267,13 @@ func TestRuleArtifactScanRecursesIntoVendorRulesDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if !hasRuleArtifacts([]string{root}) {
+	if !hasRuleArtifacts([]string{root}, nil) {
 		t.Fatal("nested vendor rules must count as rule artifacts")
 	}
 	withCPanelRuleAgeVendors(t, cPanelRuleAgeVendor{
 		ID: "OWASP", Path: filepath.Join(root, "OWASP"), Enabled: true, Active: true,
 	})
-	age := checkRuleAge(cPanelRuleAgeInfo(), []string{root})
+	age := checkRuleAge(cPanelRuleAgeInfo(), []string{root}, nil)
 	if age < 44 || age > 46 {
 		t.Errorf("age = %d, want nested active vendor age (~45 days)", age)
 	}

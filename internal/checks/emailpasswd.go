@@ -206,9 +206,9 @@ type mailboxEntry struct {
 // Results are ranked by mtime desc so recently touched mailbox password files
 // are inspected first when the check timeout cuts work short. maxFiles caps
 // iteration; 0 disables the cap.
-func discoverShadowFiles(ctx context.Context, maxFiles int) []shadowFile {
-	matches, _ := accountHomeGlob("*/etc/*/shadow")
-	return rankShadowFiles(ctx, matches, maxFiles)
+func discoverShadowFiles(ctx context.Context, maxFiles int) ([]shadowFile, error) {
+	matches, err := accountHomeGlob("*/etc/*/shadow")
+	return rankShadowFiles(ctx, matches, maxFiles), err
 }
 
 func rankShadowFiles(ctx context.Context, matches []string, maxFiles int) []shadowFile {
@@ -229,21 +229,29 @@ func rankShadowFiles(ctx context.Context, matches []string, maxFiles int) []shad
 }
 
 // readShadowFile reads all mailbox entries from a Dovecot shadow file.
-func readShadowFile(sf shadowFile) []mailboxEntry {
+func readShadowFile(sf shadowFile) ([]mailboxEntry, error) {
 	f, err := osFS.Open(sf.path)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer f.Close()
 
 	r, err := ownedFileReader(f)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	entries := []mailboxEntry{}
-	scanner := bufio.NewScanner(r)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
+	// A malformed line must not prevent auditing the next mailbox or
+	// hold up every other account. Keep actual read errors distinct.
+	reader := bufio.NewReader(r)
+	for err == nil {
+		var line string
+		var truncated bool
+		line, truncated, err = readBoundedLineLog(reader, bufio.MaxScanTokenSize)
+		if truncated || err != nil && !errors.Is(err, io.EOF) {
+			continue
+		}
+		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
@@ -261,10 +269,10 @@ func readShadowFile(sf shadowFile) []mailboxEntry {
 			hash:    hash,
 		})
 	}
-	if scanner.Err() != nil {
-		return nil
+	if !errors.Is(err, io.EOF) {
+		return entries, err
 	}
-	return entries
+	return entries, nil
 }
 
 // loadWeakPasswords reads the bundled wordlist once and caches it.
@@ -297,6 +305,7 @@ func CheckEmailPasswords(ctx context.Context, cfg *config.Config, st *state.Stor
 	}
 	db := store.Global()
 	if db == nil {
+		markCheckIncomplete(ctx, "email_weak_password")
 		return nil
 	}
 
@@ -317,6 +326,9 @@ func CheckEmailPasswords(ctx context.Context, cfg *config.Config, st *state.Stor
 	retireMissing := st.BaselineBatch().PasswordInventory()
 	maxFiles := accountScanMaxFiles(ctx, cfg)
 	var shadowFiles []shadowFile
+	// A file that could not be read is tried again on the next scan, not after
+	// the audit interval.
+	unread := false
 	if st.Baselining() {
 		paths, complete := inventoryHomeGlob(ctx, true, "etc", "*", "shadow")
 		if !complete || !scanCoversAllFiles(paths, maxFiles) {
@@ -325,7 +337,12 @@ func CheckEmailPasswords(ctx context.Context, cfg *config.Config, st *state.Stor
 		}
 		shadowFiles = rankShadowFiles(ctx, paths, maxFiles)
 	} else {
-		shadowFiles = discoverShadowFiles(ctx, maxFiles)
+		var err error
+		shadowFiles, err = discoverShadowFiles(ctx, maxFiles)
+		if err != nil {
+			unread = true
+			markCheckIncomplete(ctx, "email_weak_password")
+		}
 		if len(shadowFiles) == 0 {
 			return nil
 		}
@@ -337,8 +354,12 @@ func CheckEmailPasswords(ctx context.Context, cfg *config.Config, st *state.Stor
 		if ctx.Err() != nil {
 			return nil
 		}
-		entries := readShadowFile(sf)
-		if st.Baselining() && entries == nil {
+		entries, err := readShadowFile(sf)
+		if tenantReadFailed(err) {
+			unread = true
+			markCheckIncomplete(ctx, "email_weak_password")
+		}
+		if st.Baselining() && err != nil {
 			markCheckIncomplete(ctx, "email_weak_password")
 			return nil
 		}
@@ -349,6 +370,9 @@ func CheckEmailPasswords(ctx context.Context, cfg *config.Config, st *state.Stor
 	}
 
 	if len(allEntries) == 0 {
+		if unread {
+			return nil
+		}
 		retireMissing()
 		_ = st.BaselineBatch().Refresh(db, "email:pw_last_refresh")
 		return nil
@@ -440,7 +464,7 @@ mailboxes:
 	// it must not hold the stamp back: that turned the interval into "every
 	// scan" and re-verified the whole mailbox set each cycle. A cycle skipped
 	// by the stamp now declares its skipped scope, so the findings survive it.
-	if incomplete == 0 && ctx.Err() == nil {
+	if incomplete == 0 && !unread && ctx.Err() == nil {
 		if unauditable == 0 {
 			retireMissing()
 		}

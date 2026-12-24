@@ -109,7 +109,7 @@ func TestWPLoopbackCustomLogsDoNotDoubleCount(t *testing.T) {
 func TestDomlogReadersSkipNonRegularFileAtOpen(t *testing.T) {
 	// Discovery's stat can be stale by the time the reader opens the path.
 	dir := t.TempDir()
-	if got := tailDomlogsInto(context.Background(), []string{dir}, nil, newDomlogStats(), nopBotClassifier{}, 10); got != 0 {
+	if got := tailDomlogsInto(context.Background(), []string{dir}, nil, newDomlogStats(), nopBotClassifier{}, 10, nil); got != 0 {
 		t.Errorf("scanned %d logs after the path became a directory", got)
 	}
 	if _, ok := followWPLoopbackLog(context.Background(), dir, nil, time.Now()); ok {

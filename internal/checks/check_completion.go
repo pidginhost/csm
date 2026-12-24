@@ -2,6 +2,7 @@ package checks
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/state"
@@ -20,10 +22,56 @@ import (
 type incompleteCheckCollector struct {
 	mu      sync.Mutex
 	names   map[string]struct{}
+	failed  map[string]bool
 	skipped map[string]bool
 }
 
 type incompleteCheckContextKey struct{}
+
+// stuckCheckRuns is how many scans in a row a check fails to complete before
+// csm doctor names it. One bad read is usually gone at the next scan.
+const stuckCheckRuns = 3
+
+// incompleteRunCounter counts, per check or hosted owner, the scheduled scans
+// in a row that could not complete it.
+type incompleteRunCounter struct {
+	mu   sync.Mutex
+	runs map[string]int
+}
+
+var incompleteRuns incompleteRunCounter
+
+// record adds one scan. A name in neither list, such as a check whose interval
+// has not passed, keeps its count.
+func (c *incompleteRunCounter) record(failed, cleared []string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.runs == nil {
+		c.runs = make(map[string]int)
+	}
+	for _, name := range cleared {
+		delete(c.runs, name)
+	}
+	for _, name := range failed {
+		c.runs[name]++
+	}
+}
+
+func (c *incompleteRunCounter) stuck() map[string]int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make(map[string]int)
+	for name, runs := range c.runs {
+		if runs >= stuckCheckRuns {
+			out[name] = runs
+		}
+	}
+	return out
+}
+
+// ChecksStayingIncomplete returns the checks that the last scheduled scans
+// could not complete, with the number of those scans.
+func ChecksStayingIncomplete() map[string]int { return incompleteRuns.stuck() }
 
 type coverageGapsContextKey struct{}
 
@@ -128,8 +176,26 @@ func markCheckIncomplete(ctx context.Context, name string) {
 		return
 	}
 	collector.mu.Lock()
+	defer collector.mu.Unlock()
 	collector.names[name] = struct{}{}
-	collector.mu.Unlock()
+	if collector.failed == nil {
+		collector.failed = make(map[string]bool)
+	}
+	collector.failed[name] = true
+}
+
+// markCheckPartial keeps the owner's findings like markCheckIncomplete, for a
+// run that did all it was meant to: a rolling scan covers a part of the files
+// each time, and an inactive feature covers none. An operator has nothing to
+// repair, so it does not count as a check that stays incomplete.
+func markCheckPartial(ctx context.Context, name string) {
+	collector := incompleteCollectorFrom(ctx)
+	if collector == nil {
+		return
+	}
+	collector.mu.Lock()
+	defer collector.mu.Unlock()
+	collector.names[name] = struct{}{}
 }
 
 // markCheckSkipped preserves both discovered state and the last run's coverage
@@ -148,6 +214,12 @@ func markCheckSkipped(ctx context.Context, name string) {
 	collector.skipped[name] = true
 }
 
+func (c *incompleteCheckCollector) hasFailed(name string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.failed[name]
+}
+
 func (c *incompleteCheckCollector) wasSkipped(name string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -157,6 +229,21 @@ func (c *incompleteCheckCollector) wasSkipped(name string) bool {
 // A removed path is covered absence; a failed read is not evidence of cleanup.
 func markScanReadError(ctx context.Context, owner string, err error) {
 	if err != nil && !os.IsNotExist(err) {
+		markCheckIncomplete(ctx, owner)
+	}
+}
+
+// tenantReadFailed reports a failed read of a path an account controls. The
+// account chooses what stands there: a link that loops, a FIFO, a directory or
+// an oversized file must not let it freeze the findings of the whole check.
+func tenantReadFailed(err error) bool {
+	return err != nil && !userDirFolderAbsent(err) &&
+		!errors.Is(err, errNonRegularFile) && !errors.Is(err, errAccountFileTooLarge) &&
+		!errors.Is(err, syscall.EISDIR) && !errors.Is(err, syscall.ENXIO)
+}
+
+func markTenantReadError(ctx context.Context, owner string, err error) {
+	if tenantReadFailed(err) {
 		markCheckIncomplete(ctx, owner)
 	}
 }
@@ -203,6 +290,16 @@ func markPathReadError(ctx context.Context, owner, path string, err error) {
 		return
 	}
 	markScanReadError(ctx, owner, err)
+}
+
+// markAccountDirReadError is markPathReadError for a listing. In a home the
+// account can put a file or a looping link where the directory belongs, which
+// leaves nothing to scan there.
+func markAccountDirReadError(ctx context.Context, owner, dir string, err error) {
+	if siteReadGapsFrom(ctx) == nil && userDirFolderAbsent(err) {
+		return
+	}
+	markPathReadError(ctx, owner, dir, err)
 }
 
 func markPathIncomplete(ctx context.Context, owner, path string) {

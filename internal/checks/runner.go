@@ -3,6 +3,7 @@ package checks
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -668,6 +669,7 @@ func withLogicalOwnerPurgeNames(toScan []namedCheck) []string {
 // An empty entry lets a stateful logical owner preserve its last finding
 // without inventing a per-run status finding.
 var perRunFindingNames = map[string][]string{
+	"mail_queue":                    {"mail_queue_unavailable"},
 	"email_weak_password":           {"email_password_audit_incomplete"},
 	"yara_deep":                     {"yara_scan_incomplete"},
 	"db_content":                    {"db_content_scan_incomplete"},
@@ -1023,6 +1025,9 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 	// incompleteRan collects checks that returned within budget but marked
 	// themselves incomplete; their per-run status finding names still purge.
 	incompleteRan := make([]string, 0)
+	// failedRuns collects the checks and hosted owners that could not finish,
+	// without those that stopped where they were meant to.
+	failedRuns := make([]string, 0)
 	coverageGapPaths := make(map[string]map[string]bool)
 	completedScopeNames := make(map[string]map[string]bool)
 	addCoverageGapPaths := func(owner string) {
@@ -1112,6 +1117,7 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 					}
 					mu.Lock()
 					failedClaims = append(failedClaims, claims)
+					failedRuns = append(failedRuns, c.name)
 					// The stack trace carries goroutine ids and addresses that
 					// differ on every run; a check that panics each cycle is
 					// one ongoing condition.
@@ -1151,6 +1157,7 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 						Message:   fmt.Sprintf("Check '%s' timed out after %s", c.name, budget),
 						Timestamp: time.Now(),
 					})
+					failedRuns = append(failedRuns, c.name)
 					mu.Unlock()
 					return
 				}
@@ -1181,6 +1188,9 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 					addCoverageGapPaths(c.name)
 				} else {
 					incompleteRan = append(incompleteRan, c.name)
+					if incompleteChecks.hasFailed(c.name) {
+						failedRuns = append(failedRuns, c.name)
+					}
 				}
 				// A hosted logical owner completes or stays partial on its own
 				// mark, honored only because the physical check returned in
@@ -1197,6 +1207,9 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 						addCoverageGapPaths(owner)
 					} else {
 						incompleteRan = append(incompleteRan, owner)
+						if incompleteChecks.hasFailed(owner) {
+							failedRuns = append(failedRuns, owner)
+						}
 					}
 				}
 				if len(results) > 0 {
@@ -1262,6 +1275,7 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 					Message:   fmt.Sprintf("Check '%s' timed out after %s", c.name, budget),
 					Timestamp: time.Now(),
 				})
+				failedRuns = append(failedRuns, c.name)
 				mu.Unlock()
 			}
 		}))
@@ -1454,6 +1468,24 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 			}
 		}
 		store.PreserveChecks(incompleteFindingNames)
+	}
+	if !dryRun && !store.Baselining() {
+		cleared := slices.Clone(completedOwners)
+		for _, c := range completedChecks {
+			cleared = append(cleared, c.name)
+		}
+		for _, c := range disabledChecks {
+			cleared = append(cleared, c.name)
+		}
+		for owner := range disabledOwnerSet {
+			cleared = append(cleared, owner)
+		}
+		for _, name := range incompleteRan {
+			if !slices.Contains(failedRuns, name) {
+				cleared = append(cleared, name)
+			}
+		}
+		incompleteRuns.record(failedRuns, cleared)
 	}
 	coverageGaps.replace(coverageGapPaths, completedScopeNames, incompleteFindingNames)
 	return findings, mergePerRunPurgeNames(purgeNames, incompleteRan)

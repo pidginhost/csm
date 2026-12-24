@@ -152,6 +152,19 @@ func TestReputationSSHJournalKeepsEntriesReadBeforeAnError(t *testing.T) {
 	}
 }
 
+func TestReputationIsIncompleteWithoutTheSSHJournal(t *testing.T) {
+	cfg := listIPs(t, "203.0.113.70")
+	sightingLogs(t, map[string]string{})
+	for _, failure := range []error{nil, errors.New("journal read failed")} {
+		withSSHJournal(t, failure)
+		ctx, collector := withIncompleteCheckCollector(context.Background())
+		CheckIPReputation(ctx, cfg, nil)
+		if got := collector.contains("ip_reputation"); got != (failure != nil) {
+			t.Errorf("journal error %v: incomplete = %v", failure, got)
+		}
+	}
+}
+
 func TestReputationSSHJournalRequiresRecentPosition(t *testing.T) {
 	now := time.Now().Truncate(time.Microsecond)
 	const ip = "203.0.113.74"
@@ -168,7 +181,7 @@ func TestReputationSSHJournalRequiresRecentPosition(t *testing.T) {
 				line.Position = maillog.Position{}
 			}
 			withSSHJournal(t, nil, line)
-			ips, _, _ := collectRecentSightings(cfg, now)
+			ips, _, _ := collectRecentSightings(context.Background(), cfg, now)
 			if source, ok := ips[ip]; ok {
 				t.Errorf("unusable login nominated %s via %s", ip, source)
 			}
@@ -185,7 +198,7 @@ func TestReputationSSHJournalKeepsLastLoginAtSameTime(t *testing.T) {
 	last := first
 	last.Position.Cursor = "jc1:00000000000000000000000000000001"
 	withSSHJournal(t, nil, first, last)
-	_, records, _ := collectRecentSightings(cfg, now)
+	_, records, _ := collectRecentSightings(context.Background(), cfg, now)
 	if got := records[ip].cursor; got != last.Position.Cursor {
 		t.Errorf("kept cursor %q, want latest %q", got, last.Position.Cursor)
 	}

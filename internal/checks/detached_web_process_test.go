@@ -37,27 +37,24 @@ func (m *webProcTable) ReadFile(name string) ([]byte, error) {
 	return m.procTable.ReadFile(name)
 }
 
-func (m *webProcTable) Glob(pattern string) ([]string, error) {
-	if pattern == "/proc/[0-9]*" {
-		var out []string
+func (m *webProcTable) ReadDir(name string) ([]os.DirEntry, error) {
+	var ids []string
+	if name == "/proc" {
 		for pid := range m.procs {
-			out = append(out, "/proc/"+strconv.Itoa(pid))
+			ids = append(ids, strconv.Itoa(pid))
 		}
-		sort.Strings(out)
-		return out, nil
+		sort.Strings(ids)
+		return procDir(ids...)(name)
 	}
-	if strings.HasPrefix(pattern, "/proc/") && strings.HasSuffix(pattern, "/fd/*") {
-		pid, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(pattern, "/proc/"), "/fd/*"))
-		if err != nil {
-			return nil, err
-		}
-		var out []string
-		for i := range m.fds[pid] {
-			out = append(out, "/proc/"+strconv.Itoa(pid)+"/fd/"+strconv.Itoa(i))
-		}
-		return out, nil
+	pid, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(name, "/proc/"), "/fd"))
+	if err != nil || !strings.HasSuffix(name, "/fd") {
+		return nil, os.ErrNotExist
 	}
-	return nil, nil
+	var fds []os.DirEntry
+	for i := range m.fds[pid] {
+		fds = append(fds, dirEntry(strconv.Itoa(i), false))
+	}
+	return fds, nil
 }
 
 func (m *webProcTable) Readlink(name string) (string, error) {
@@ -269,17 +266,17 @@ func TestDetachedWebProcessesFilterBeforeReadingFDs(t *testing.T) {
 		900: {ppid: 1, uid: "1001", exe: bashPath},
 	}, map[int][]string{800: {socketFD(5005)}, 900: {socketFD(5005)}})
 	var reads []string
-	withMockOS(t, &mockOS{readFile: table.ReadFile, readlink: table.Readlink, glob: func(pattern string) ([]string, error) {
-		if strings.Contains(pattern, "/fd/") {
-			reads = append(reads, pattern)
+	withMockOS(t, &mockOS{readFile: table.ReadFile, readlink: table.Readlink, readDir: func(name string) ([]os.DirEntry, error) {
+		if strings.HasSuffix(name, "/fd") {
+			reads = append(reads, name)
 		}
-		return table.Glob(pattern)
+		return table.ReadDir(name)
 	}})
 	findings := CheckDetachedWebProcesses(context.Background(), &config.Config{}, nil)
 	if len(findings) != 1 || findings[0].PID != 900 {
 		t.Fatalf("lost PHP holder evidence: %+v", findings)
 	}
-	if !reflect.DeepEqual(reads, []string{"/proc/800/fd/*", "/proc/900/fd/*"}) {
+	if !reflect.DeepEqual(reads, []string{"/proc/800/fd", "/proc/900/fd"}) {
 		t.Fatalf("unnecessary descriptor scans: %v", reads)
 	}
 }
@@ -316,7 +313,7 @@ func TestUnixListenersPreservePaths(t *testing.T) {
 		t.Run(path, func(t *testing.T) {
 			table := withWebProcTable(t, nil, nil)
 			table.unix = "Num RefCount Protocol Flags Type St Inode Path\n" + "0000: 00000002 00000000 00010000 0001 01 42 " + path + "\n"
-			if got := unixListeners(); !reflect.DeepEqual(got, map[string]string{"42": path}) {
+			if got, _ := unixListeners(); !reflect.DeepEqual(got, map[string]string{"42": path}) {
 				t.Fatalf("listeners=%q, want full path %q", got, path)
 			}
 		})
@@ -545,5 +542,37 @@ func TestAutoKillDeduplicatesDetachedAndIndependentFindings(t *testing.T) {
 				t.Fatalf("killed = %v, want one signal", *killed)
 			}
 		})
+	}
+}
+
+type longPathProcTable struct {
+	*webProcTable
+	long string
+}
+
+func (m longPathProcTable) Readlink(name string) (string, error) {
+	if name == m.long {
+		return "", &os.PathError{Op: "readlink", Path: name, Err: syscall.ENAMETOOLONG}
+	}
+	return m.webProcTable.Readlink(name)
+}
+
+// An account can start a program, or open a file, whose path is longer than
+// the kernel prints. That must neither hide the process nor hold the check.
+func TestDetachedWebProcessesReportsUnprintablePaths(t *testing.T) {
+	for _, long := range []string{"/proc/700/exe", "/proc/700/fd/0", "/proc/690/exe"} {
+		table := withWebProcTable(t, map[int]fakeProc{
+			600: {ppid: 1, uid: "1001", exe: lsphpPath},
+			690: {ppid: 1, uid: "1001", exe: bashPath},
+			700: {ppid: 690, uid: "1001", exe: bashPath},
+		}, map[int][]string{600: {socketFD(5001)}, 700: {"/dev/null", socketFD(5001)}})
+		withMockOS(t, longPathProcTable{table, long})
+		ctx, c := withIncompleteCheckCollector(context.Background())
+		if got := detachedPIDs(CheckDetachedWebProcesses(ctx, &config.Config{}, nil)); len(got) != 1 {
+			t.Errorf("%s: found %v, want process 700", long, got)
+		}
+		if c.hasFailed(detachedWebProcessOwner) {
+			t.Errorf("%s: one long path held back the check", long)
+		}
 	}
 }

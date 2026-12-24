@@ -45,10 +45,8 @@ func scanGlob(pattern string) ([]string, error) {
 	if !pathGlobHasMeta(boundary) {
 		return nil, nil
 	}
-	parents, err := osFS.Glob(boundary)
-	if err != nil {
-		return nil, err
-	}
+	// An unreadable directory is no reason to skip the others.
+	parents, firstErr := osFS.Glob(boundary)
 	suffix := strings.TrimPrefix(pattern, boundary)
 	var matches []string
 	for _, parent := range parents {
@@ -60,12 +58,12 @@ func scanGlob(pattern string) ([]string, error) {
 			continue
 		}
 		children, err := scanGlob(quoteGlobPath.Replace(parent) + suffix)
-		if err != nil {
-			return matches, err
+		if firstErr == nil {
+			firstErr = err
 		}
 		matches = append(matches, children...)
 	}
-	return matches, nil
+	return matches, firstErr
 }
 
 var quoteGlobPath = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`)
@@ -76,6 +74,15 @@ func checkedWebRootGlob(pattern string) ([]string, bool) {
 	return checkedPathGlob(pattern, 0, pathGlobSyntax{match: filepath.Match, join: filepath.Join, hasMeta: pathGlobHasMeta}, osFS)
 }
 
+// accountGlobSyntax lists paths below account homes. A directory that an
+// account replaced with a looping link holds nothing, and must not make the
+// listing incomplete for every account.
+var accountGlobSyntax = pathGlobSyntax{match: filepath.Match, join: filepath.Join, hasMeta: pathGlobHasMeta, absent: userDirFolderAbsent}
+
+func checkedAccountGlob(pattern string) ([]string, bool) {
+	return checkedPathGlob(pattern, 0, accountGlobSyntax, osFS)
+}
+
 type pathGlobSyntax struct {
 	match   func(string, string) (bool, error)
 	join    func(...string) string
@@ -83,6 +90,11 @@ type pathGlobSyntax struct {
 	// Discovery must account for every component the server can traverse.
 	// Account and audit globs retain their directory-entry matching.
 	discovery bool
+	// absent decides which errors say that nothing is there. Nil means
+	// webRootAbsent.
+	absent func(error) bool
+	// intoJails keeps the jailed-shell trees, which scans prune.
+	intoJails bool
 }
 
 // pathGlobFS is the part of the filesystem a checked glob walks.
@@ -130,12 +142,16 @@ func checkedPathGlob(pattern string, depth int, syntax pathGlobSyntax, fs pathGl
 	if depth == pathSeparatorsLimit {
 		return nil, false
 	}
-	if InJailMount(pattern) {
+	if !syntax.intoJails && InJailMount(pattern) {
 		return nil, true
+	}
+	absent := syntax.absent
+	if absent == nil {
+		absent = webRootAbsent
 	}
 	if !syntax.hasMeta(pattern) {
 		if _, err := fs.Lstat(pattern); err != nil {
-			return nil, webRootAbsent(err)
+			return nil, absent(err)
 		}
 		return []string{pattern}, true
 	}
@@ -154,7 +170,7 @@ func checkedPathGlob(pattern string, depth int, syntax pathGlobSyntax, fs pathGl
 	for _, parent := range parents {
 		info, err := fs.Stat(parent)
 		if err != nil {
-			complete = complete && webRootAbsent(err)
+			complete = complete && absent(err)
 			continue
 		}
 		if !info.IsDir() {
@@ -166,9 +182,13 @@ func checkedPathGlob(pattern string, depth int, syntax pathGlobSyntax, fs pathGl
 		if literal && len(steps) != 0 {
 			continue
 		}
-		entries, err := readScanDirIn(fs, parent)
+		readDir := readScanDirIn
+		if syntax.intoJails {
+			readDir = pathGlobFS.ReadDir
+		}
+		entries, err := readDir(fs, parent)
 		if err != nil {
-			complete = complete && webRootAbsent(err)
+			complete = complete && absent(err)
 		}
 		for _, entry := range entries {
 			// Matching would unescape backslashes in literal Apache names.

@@ -33,7 +33,7 @@ func scanDomlogFile(t *testing.T, cfg *config.Config, bot botClassifier, lines [
 	}
 	withMockOS(t, &mockOS{open: os.Open})
 	stats := newDomlogStatsAt(domlogScanTime)
-	if n := tailDomlogsInto(context.Background(), []string{path}, cfg, stats, bot, 1000); n != 1 {
+	if n := tailDomlogsInto(context.Background(), []string{path}, cfg, stats, bot, 1000, nil); n != 1 {
 		t.Fatalf("tailed %d logs, want 1", n)
 	}
 	return path, stats.emit(cfg)
@@ -190,7 +190,7 @@ func scanDomlogFiles(t *testing.T, cfg *config.Config, bot botClassifier, logs .
 	}
 	withMockOS(t, &mockOS{open: os.Open})
 	stats := newDomlogStatsAt(domlogScanTime)
-	if n := tailDomlogsInto(context.Background(), paths, cfg, stats, bot, 1000); n != len(paths) {
+	if n := tailDomlogsInto(context.Background(), paths, cfg, stats, bot, 1000, nil); n != len(paths) {
 		t.Fatalf("tailed %d logs, want %d", n, len(paths))
 	}
 	return paths, stats.emit(cfg)
@@ -701,7 +701,7 @@ func TestScanObservationsMintAndRemainStable(t *testing.T) {
 		withMockOS(t, &mockOS{open: os.Open})
 		stable(t, func() alert.Finding {
 			stats := newDomlogStatsAt(domlogScanTime)
-			tailDomlogsInto(context.Background(), []string{path}, &config.Config{}, stats, nopBotClassifier{}, 1000)
+			tailDomlogsInto(context.Background(), []string{path}, &config.Config{}, stats, nopBotClassifier{}, 1000, nil)
 			return oneScanFinding(t, stats.emit(&config.Config{}), "wp_login_bruteforce")
 		})
 	})
@@ -800,7 +800,7 @@ func TestDomlogRescanKeepsEvidenceAcrossWindowChanges(t *testing.T) {
 	mintAt := func(scan time.Time) admission.Evidence {
 		t.Helper()
 		stats := newDomlogStatsAt(scan)
-		tailDomlogsInto(context.Background(), paths, cfg, stats, nopBotClassifier{}, 1000)
+		tailDomlogsInto(context.Background(), paths, cfg, stats, nopBotClassifier{}, 1000, nil)
 		f := oneScanFinding(t, stats.emit(cfg), "http_request_flood")
 		_, in, err := AdmissionEvidence(f)
 		if err != nil {

@@ -370,12 +370,19 @@ func parseHex6Addr(s string) (net.IP, int) {
 
 // CheckSSHDConfig monitors sshd_config for dangerous changes.
 func CheckSSHDConfig(ctx context.Context, cfg *config.Config, store *state.Store) []alert.Finding {
-	findings, _ := reportScheduledChange(ctx, cfg, store, sshdConfigPath, judgeSSHDConfig)
+	findings, err := reportScheduledChange(ctx, cfg, store, sshdConfigPath, judgeSSHDConfig)
+	markScanReadError(ctx, "sshd_config", err)
 	return findings
 }
 
 func judgeSSHDConfig(_ context.Context, _ *config.Config, store *state.Store, _ string) (fileJudgement, error) {
 	parsed := parseSSHDConfig()
+	if err := parsed.ReadError(); err != nil {
+		// A part of the configuration must neither be compared nor become the
+		// reference: the file CSM could not read may set the values. A change
+		// is reported by the first scan that can read all of it.
+		return fileJudgement{}, err
+	}
 	if !parsed.Present() {
 		return fileJudgement{}, os.ErrNotExist
 	}

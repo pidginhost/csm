@@ -297,6 +297,14 @@ This line appears on hosts where haproxy runs. It warns when CSM cannot see the 
 
 With email alerts on, doctor connects to `alerts.email.smtp` under the TLS rules alert delivery uses, then quits without sending mail. When the relay cannot be reached or fails those rules, doctor names the failed step and suggests a fix. It omits relay reply text and malformed addresses. A relay outage produces a warning and an upgrade can proceed.
 
+#### `scheduled checks complete`
+
+This line warns when three or more scans in a row could not complete a check. It names each check and the number of scans. The earlier findings of such a check stay listed, so a problem that is already fixed can still show.
+
+- Look for a failing disk or mount, a refused permission, or a command that hangs or times out.
+- A deep scan that covers a large host in parts is not counted.
+- The count starts again when the daemon restarts, and ends at the first scan that completes the check.
+
 #### `correlation attribution`
 
 This line looks at findings in the active set that have no hosting owner.

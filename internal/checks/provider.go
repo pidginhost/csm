@@ -252,7 +252,23 @@ func (realOS) WriteFile(name string, data []byte, perm os.FileMode) error {
 func (realOS) MkdirAll(path string, perm os.FileMode) error { return os.MkdirAll(path, perm) }
 func (realOS) Remove(name string) error                     { return os.Remove(name) }
 
-func (realOS) Glob(pattern string) ([]string, error) { return filepath.Glob(pattern) }
+// Glob returns what it found and, unlike filepath.Glob, an error when it could
+// not list a directory on the way. Without it an unreadable directory looks
+// like an empty one. A caller must still use the matches.
+func (fs realOS) Glob(pattern string) ([]string, error) {
+	if _, err := filepath.Match(pattern, ""); err != nil {
+		return nil, err
+	}
+	syntax := accountGlobSyntax
+	syntax.intoJails = true
+	matches, complete := checkedPathGlob(pattern, 0, syntax, fs)
+	if !complete {
+		return matches, errPartialListing
+	}
+	return matches, nil
+}
+
+var errPartialListing = errors.New("some directories could not be listed")
 
 // osFS is the package-level filesystem provider. All check functions use
 // this instead of calling os.ReadFile / os.ReadDir / etc. directly.

@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -51,13 +52,14 @@ func saveSSHLoginFollow(store *state.Store, st followState) {
 // checkSSHLoginsFollow reads the auth log forward from the stored offset, so
 // a login is seen however much brute-force noise follows it before the next
 // cycle, and skips logins older than sshLoginLookback (first-run catch-up).
-func checkSSHLoginsFollow(cfg *config.Config, store *state.Store) []alert.Finding {
+func checkSSHLoginsFollow(ctx context.Context, cfg *config.Config, store *state.Store) []alert.Finding {
 	sshLoginMu.Lock()
 	defer sshLoginMu.Unlock()
 
 	st := loadSSHLoginFollow(store)
 	records, next, _, err := readNewSyslogRecords(authLogPath(), st)
 	if err != nil {
+		markScanReadError(ctx, "ssh_logins", err)
 		return nil // leave stored state untouched
 	}
 	now := time.Now()

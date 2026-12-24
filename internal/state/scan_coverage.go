@@ -2,6 +2,7 @@ package state
 
 import (
 	"path/filepath"
+	"strings"
 
 	"github.com/pidginhost/csm/internal/alert"
 )
@@ -23,6 +24,18 @@ func (c *ScanCoverage) completed(f alert.Finding) bool {
 		return false
 	}
 	scopes := c.CompletedScopes[f.Check]
+	if f.Check == "perf_memory" && f.CoverageScope == "" {
+		// Older rows already distinguish the two inputs by stable key.
+		if f.DedupKey == "swap_high" {
+			return scopes["swap"]
+		}
+		if strings.HasPrefix(f.DedupKey, "oom:") {
+			return scopes["kernel_log"]
+		}
+	}
+	if f.Check == "wp_core_integrity" && len(scopes) != 0 {
+		return completedWPCore(scopes, f)
+	}
 	if f.Check == "docroot_binary_exec" {
 		// A real-time index may still assign a program in a refused
 		// nested site to its enclosing root. Check both identities.
@@ -30,10 +43,34 @@ func (c *ScanCoverage) completed(f alert.Finding) bool {
 			return false
 		}
 		if f.FilePath != "" || f.CoverageScope == "" {
-			return completedRootHolds(scopes, f.FilePath)
+			return completedRootHolds(scopes, f.FilePath, WebRootScope, false)
 		}
 	}
 	return scopes[f.CoverageScope]
+}
+
+// WPCoreInventory marks a complete list of installs. Only then can a
+// missing install retire its findings while another could not be verified.
+const WPCoreInventory = "wp_core_inventory"
+
+// WPCoreScope identifies one install by its directory.
+func WPCoreScope(root string) string { return "wp_core:" + root }
+
+// UnreadWPCoreScope distinguishes an unverified install from a removed one.
+func UnreadWPCoreScope(root string) string { return "unread_" + WPCoreScope(root) }
+
+func completedWPCore(scopes map[string]bool, f alert.Finding) bool {
+	root, scoped := strings.CutPrefix(f.CoverageScope, "wp_core:")
+	if !scoped && f.CoverageScope == "" {
+		// Before scopes the aggregate used the install as its dedup key.
+		// Match individual files to the deepest known install.
+		root, scoped = strings.CutPrefix(f.DedupKey, "extraneous:")
+		if !scoped {
+			return completedRootHolds(scopes, f.FilePath, WPCoreScope, scopes[WPCoreInventory])
+		}
+	}
+	return scoped && filepath.IsAbs(root) && !scopes[UnreadWPCoreScope(root)] &&
+		(scopes[WPCoreScope(root)] || scopes[WPCoreInventory])
 }
 
 // WebRootScope names one scanned site directory as a unit.
@@ -47,22 +84,22 @@ func UnreadWebRootScope(root string) string {
 	return "unread_" + WebRootScope(root)
 }
 
-// completedRootHolds matches a document-root program stored without a scope
-// to the deepest site holding its file. The kernel's " (deleted)" mark sits
-// on the file name, which is dropped here.
-func completedRootHolds(scopes map[string]bool, path string) bool {
+// completedRootHolds matches a file to its deepest known site. An unknown
+// parent means removal only when every site was listed.
+func completedRootHolds(scopes map[string]bool, path string, scope func(string) string, listed bool) bool {
 	if !filepath.IsAbs(path) {
 		return false
 	}
 	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
-		if scopes[UnreadWebRootScope(dir)] {
+		key := scope(dir)
+		if scopes["unread_"+key] {
 			return false
 		}
-		if scopes[WebRootScope(dir)] {
+		if scopes[key] {
 			return true
 		}
 		if dir == filepath.Dir(dir) {
-			return false
+			return listed
 		}
 	}
 }

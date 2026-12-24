@@ -127,6 +127,10 @@ func (d *Daemon) StoreSizeMB() float64 {
 
 // SeverityCounts implements health.Provider.
 // Buckets the latest findings by severity name.
+// IncompleteChecks names the checks that several scans in a row could not
+// complete.
+func (d *Daemon) IncompleteChecks() map[string]int { return checks.ChecksStayingIncomplete() }
+
 // PHPShieldOff lists the files whose open php_shield_override finding still
 // keeps the Shield from loading.
 func (d *Daemon) PHPShieldOff() []string {

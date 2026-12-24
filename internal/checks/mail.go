@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"strconv"
 	"strings"
 	"time"
@@ -26,6 +27,7 @@ func CheckMailQueue(ctx context.Context, cfg *config.Config, _ *state.Store) []a
 		if errors.Is(err, errEximNotInstalled) {
 			return nil
 		}
+		markCheckIncomplete(ctx, "mail_queue")
 		// A queue depth CSM cannot read is a monitoring blind spot, not a
 		// clean bill of health. Reporting nothing here is what let a fully
 		// broken probe run unnoticed on a production host for months.
@@ -66,8 +68,11 @@ func CheckMailQueue(ctx context.Context, cfg *config.Config, _ *state.Store) []a
 // directly.
 func eximQueueCount(parent context.Context) (int, error) {
 	eximPath, err := cmdExec.LookPath("exim")
+	if commandAbsent(err) || errors.Is(err, fs.ErrNotExist) {
+		return 0, errEximNotInstalled
+	}
 	if err != nil {
-		return 0, fmt.Errorf("%w: %v", errEximNotInstalled, err)
+		return 0, fmt.Errorf("locate exim: %w", err)
 	}
 	ctx, cancel := context.WithTimeout(parent, eximQueueTimeout)
 	defer cancel()

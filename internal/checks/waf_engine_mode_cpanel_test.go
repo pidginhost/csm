@@ -35,7 +35,7 @@ func TestCheckEngineModeCPanelLastDirectiveWins(t *testing.T) {
 		"/etc/apache2/conf.d/modsec/modsec2.cpanel.conf": "SecAuditEngine RelevantOnly\nSecRuleEngine DetectionOnly\n",
 	})
 	info := platform.Info{Panel: platform.PanelCPanel, OS: platform.OSAlma, WebServer: platform.WSApache, ApacheConfigDir: "/etc/apache2"}
-	if mode := checkEngineMode(info); mode != "detectiononly" {
+	if mode := checkEngineMode(info, nil); mode != "detectiononly" {
 		t.Fatalf("mode = %q, want detectiononly from the WHM global directive", mode)
 	}
 
@@ -46,7 +46,7 @@ func TestCheckEngineModeCPanelLastDirectiveWins(t *testing.T) {
 		"/etc/apache2/conf.d/modsec/modsec2.cpanel.conf": "SecRuleEngine DetectionOnly\n",
 		"/etc/apache2/conf.d/modsec/modsec2.user.conf":   "SecRequestBodyAccess On\nSecRuleEngine On\n",
 	})
-	if mode := checkEngineMode(info); mode != "on" {
+	if mode := checkEngineMode(info, nil); mode != "on" {
 		t.Fatalf("mode = %q, want on from modsec2.user.conf", mode)
 	}
 }
@@ -59,7 +59,7 @@ func TestCheckEngineModeCPanelLiteSpeedReadsApacheTree(t *testing.T) {
 		"/etc/apache2/conf.d/modsec/modsec2.cpanel.conf": "SecRuleEngine DetectionOnly\n",
 	})
 	info := platform.Info{Panel: platform.PanelCPanel, OS: platform.OSCloudLinux, WebServer: platform.WSLiteSpeed, ApacheConfigDir: "/etc/apache2"}
-	if mode := checkEngineMode(info); mode != "detectiononly" {
+	if mode := checkEngineMode(info, nil); mode != "detectiononly" {
 		t.Fatalf("mode = %q, want detectiononly", mode)
 	}
 }
@@ -82,7 +82,7 @@ SecRuleEngineDisabled Off
 `,
 	})
 	info := platform.Info{Panel: platform.PanelCPanel, OS: platform.OSAlma, WebServer: platform.WSApache, ApacheConfigDir: "/etc/apache2"}
-	if mode := checkEngineMode(info); mode != "on" {
+	if mode := checkEngineMode(info, nil); mode != "on" {
 		t.Fatalf("mode = %q, want active server-scope mode on", mode)
 	}
 }
@@ -92,7 +92,7 @@ func TestCheckEngineModeCPanelRejectsInlineComment(t *testing.T) {
 		"/etc/apache2/conf.d/modsec2.conf": "SecRuleEngine On # extra arguments\n",
 	})
 	info := platform.Info{Panel: platform.PanelCPanel, OS: platform.OSAlma, WebServer: platform.WSApache, ApacheConfigDir: "/etc/apache2"}
-	if mode := checkEngineMode(info); mode != "" {
+	if mode := checkEngineMode(info, nil); mode != "" {
 		t.Fatalf("mode = %q, want unknown for an invalid Apache directive", mode)
 	}
 }
@@ -102,7 +102,7 @@ func TestCheckEngineModeCPanelRejectsDirectiveInUnknownIfModule(t *testing.T) {
 		"/etc/apache2/conf.d/modsec2.conf": "SecRuleEngine On\n<IfModule ssl_module>\nSecRuleEngine Off\n</IfModule>\n",
 	})
 	info := platform.Info{Panel: platform.PanelCPanel, OS: platform.OSAlma, WebServer: platform.WSApache, ApacheConfigDir: "/etc/apache2"}
-	if mode := checkEngineMode(info); mode != "" {
+	if mode := checkEngineMode(info, nil); mode != "" {
 		t.Fatalf("mode = %q, want unknown because ssl_module load state is unavailable", mode)
 	}
 }
@@ -113,7 +113,7 @@ func TestCheckEngineModeCPanelRejectsAmbiguousLaterInclude(t *testing.T) {
 		"/etc/apache2/conf.d/modsec/modsec2.user.conf": "<IfModule ssl_module>\nSecRuleEngine Off\n</IfModule>\n",
 	})
 	info := platform.Info{Panel: platform.PanelCPanel, OS: platform.OSAlma, WebServer: platform.WSApache, ApacheConfigDir: "/etc/apache2"}
-	if mode := checkEngineMode(info); mode != "" {
+	if mode := checkEngineMode(info, nil); mode != "" {
 		t.Fatalf("mode = %q, want unknown because a later include is conditional", mode)
 	}
 }
@@ -123,7 +123,7 @@ func TestCheckEngineModeCPanelRejectsUnknownServerCondition(t *testing.T) {
 		"/etc/apache2/conf.d/modsec2.conf": "SecRuleEngine On\n<IfVersion >= 2.4>\nSecRuleEngine Off\n</IfVersion>\n",
 	})
 	info := platform.Info{Panel: platform.PanelCPanel, OS: platform.OSAlma, WebServer: platform.WSApache, ApacheConfigDir: "/etc/apache2"}
-	if mode := checkEngineMode(info); mode != "" {
+	if mode := checkEngineMode(info, nil); mode != "" {
 		t.Fatalf("mode = %q, want unknown because the server-scope condition cannot be evaluated", mode)
 	}
 }

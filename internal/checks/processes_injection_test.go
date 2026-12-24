@@ -12,9 +12,7 @@ import (
 
 func TestCheckFakeKernelThreadsDetectsFake(t *testing.T) {
 	withMockOS(t, &mockOS{
-		glob: func(pattern string) ([]string, error) {
-			return []string{"/proc/12345/status"}, nil
-		},
+		readDir: procDir("12345"),
 		readFile: func(name string) ([]byte, error) {
 			switch {
 			case strings.HasSuffix(name, "/status"):
@@ -40,9 +38,7 @@ func TestCheckFakeKernelThreadsDetectsFake(t *testing.T) {
 
 func TestCheckFakeKernelThreadsIgnoresReal(t *testing.T) {
 	withMockOS(t, &mockOS{
-		glob: func(pattern string) ([]string, error) {
-			return []string{"/proc/1/status"}, nil
-		},
+		readDir: procDir("1"),
 		readFile: func(name string) ([]byte, error) {
 			if strings.HasSuffix(name, "/status") {
 				return []byte("Name:\t[kworker/0:1]\nUid:\t0\t0\t0\t0\nPid:\t1\n"), nil

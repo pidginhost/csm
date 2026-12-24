@@ -25,7 +25,7 @@ const (
 func CheckCpanelLogins(ctx context.Context, cfg *config.Config, store *state.Store) []alert.Finding {
 	var findings []alert.Finding
 
-	lines := tailFile(sessionLogPath, sessionLogTailLines)
+	lines := tailCheckedLog(ctx, "cpanel_logins", sessionLogPath, sessionLogTailLines)
 	if len(lines) == 0 {
 		return nil
 	}
@@ -124,7 +124,7 @@ func CheckCpanelLogins(ctx context.Context, cfg *config.Config, store *state.Sto
 func CheckCpanelFileManager(ctx context.Context, cfg *config.Config, _ *state.Store) []alert.Finding {
 	var findings []alert.Finding
 
-	lines := tailFile("/usr/local/cpanel/logs/access_log", 300)
+	lines := tailCheckedLog(ctx, "cpanel_filemanager", "/usr/local/cpanel/logs/access_log", 300)
 
 	// Only match actual write actions - not read-only calls like get_homedir.
 	// Skip 401/403 responses - the server rejected the request, no write occurred.

@@ -28,7 +28,7 @@ func TestSymlinkAttackStampsOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	var findings []alert.Finding
-	scanForMaliciousSymlinks(filepath.Join(alice, "public_html"), "alice", alice, 4, &findings)
+	scanForMaliciousSymlinks(context.Background(), filepath.Join(alice, "public_html"), "alice", alice, 4, &findings)
 	seen := expectAttributed(t, findings, "alice")
 	requireChecks(t, seen, "symlink_attack")
 	for _, f := range findings {
@@ -76,12 +76,7 @@ func TestExfiltrationFindingStampsOwner(t *testing.T) {
 		"4343": {"65534", "curl\x00https://pastebin.com/raw/y\x00"},
 	}
 	withMockOS(t, &mockOS{
-		glob: func(pattern string) ([]string, error) {
-			if pattern == "/proc/[0-9]*/cmdline" {
-				return []string{"/proc/4242/cmdline", "/proc/4343/cmdline"}, nil
-			}
-			return nil, nil
-		},
+		readDir: procDir("4242", "4343"),
 		readFile: func(path string) ([]byte, error) {
 			pid := filepath.Base(filepath.Dir(path))
 			p, ok := procs[pid]
@@ -196,7 +191,7 @@ func TestSystemSymlinkAttackCarriesSourceOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	var findings []alert.Finding
-	scanForMaliciousSymlinks(dir, "alice", home, 4, &findings)
+	scanForMaliciousSymlinks(context.Background(), dir, "alice", home, 4, &findings)
 	if len(findings) != 1 || findings[0].Check != "symlink_attack" || findings[0].Severity != alert.Critical {
 		t.Fatalf("findings = %+v", findings)
 	}

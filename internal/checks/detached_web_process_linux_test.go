@@ -22,7 +22,11 @@ func TestUnixListenerLive(t *testing.T) {
 	})
 	assertPath := func(want string) {
 		t.Helper()
-		for _, got := range unixListeners() {
+		listeners, readErr := unixListeners()
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		for _, got := range listeners {
 			if got == want {
 				return
 			}

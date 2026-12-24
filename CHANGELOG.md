@@ -16,6 +16,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM warns when a newer installed kernel needs a reboot unless KernelCare covers it.
 - Audit logs and exports now list MITRE ATT&CK techniques supported by each check.
 - The audit log guide now shows how to read CSM findings in Wazuh 4.14 and 5.0.
+- `csm doctor` and the status API name checks that several scans in a row could not complete.
 
 ### Security
 
@@ -45,6 +46,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM reports unverified proxy destinations even during shutdown.
 - Scheduled scans catch more hidden PHP commands and avoid false alarms in plugins.
 - Some crafted PHP files no longer hold up scheduled content scans.
+- Critical alerts now stay listed when a later scan could not read what it needed, instead of clearing as if the server were clean.
+- One account can no longer keep old web shell, phishing and `.htaccess` alerts of other accounts listed.
 
 ### Changed
 
@@ -56,6 +59,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 ### Fixed
 
 - Existing configurations with shared YAML settings keep their previous values and validation results.
+- Scans keep findings for sites they could not verify and clear resolved findings for sites they checked.
 - After `csm baseline`, CSM no longer reports conditions as new that existed when you ran it.
 - Bulk actions on the Findings page respect account groups, filters and page changes during confirmation.
 - Refreshing Findings keeps open rows, keyboard focus and selections on unchanged findings.

@@ -801,12 +801,7 @@ func TestInlineQuarantine_StatErrorReturnsFalse(t *testing.T) {
 
 func TestCheckDatabaseDumps_NonRootMysqldump(t *testing.T) {
 	withMockOS(t, &mockOS{
-		glob: func(pattern string) ([]string, error) {
-			if pattern == "/proc/[0-9]*/cmdline" {
-				return []string{"/proc/1234/cmdline"}, nil
-			}
-			return nil, nil
-		},
+		readDir: procDir("1234"),
 		readFile: func(name string) ([]byte, error) {
 			switch name {
 			case "/proc/1234/status":
@@ -832,12 +827,7 @@ func TestCheckDatabaseDumps_NonRootMysqldump(t *testing.T) {
 
 func TestCheckDatabaseDumps_RootSkipped(t *testing.T) {
 	withMockOS(t, &mockOS{
-		glob: func(pattern string) ([]string, error) {
-			if pattern == "/proc/[0-9]*/cmdline" {
-				return []string{"/proc/1234/cmdline"}, nil
-			}
-			return nil, nil
-		},
+		readDir: procDir("1234"),
 		readFile: func(name string) ([]byte, error) {
 			switch name {
 			case "/proc/1234/status":
@@ -856,12 +846,7 @@ func TestCheckDatabaseDumps_RootSkipped(t *testing.T) {
 
 func TestCheckDatabaseDumps_PgDump(t *testing.T) {
 	withMockOS(t, &mockOS{
-		glob: func(pattern string) ([]string, error) {
-			if pattern == "/proc/[0-9]*/cmdline" {
-				return []string{"/proc/5678/cmdline"}, nil
-			}
-			return nil, nil
-		},
+		readDir: procDir("5678"),
 		readFile: func(name string) ([]byte, error) {
 			switch name {
 			case "/proc/5678/status":
@@ -882,12 +867,7 @@ func TestCheckDatabaseDumps_PgDump(t *testing.T) {
 
 func TestCheckDatabaseDumps_CmdlineReadError(t *testing.T) {
 	withMockOS(t, &mockOS{
-		glob: func(pattern string) ([]string, error) {
-			if pattern == "/proc/[0-9]*/cmdline" {
-				return []string{"/proc/9999/cmdline"}, nil
-			}
-			return nil, nil
-		},
+		readDir: procDir("9999"),
 		readFile: func(name string) ([]byte, error) {
 			switch name {
 			case "/proc/9999/status":
@@ -910,12 +890,7 @@ func TestCheckDatabaseDumps_CmdlineReadError(t *testing.T) {
 
 func TestCheckOutboundPasteSites_DetectsConnection(t *testing.T) {
 	withMockOS(t, &mockOS{
-		glob: func(pattern string) ([]string, error) {
-			if pattern == "/proc/[0-9]*/cmdline" {
-				return []string{"/proc/2222/cmdline"}, nil
-			}
-			return nil, nil
-		},
+		readDir: procDir("2222"),
 		readFile: func(name string) ([]byte, error) {
 			switch name {
 			case "/proc/2222/status":
@@ -939,12 +914,7 @@ func TestCheckOutboundPasteSites_DetectsConnection(t *testing.T) {
 
 func TestCheckOutboundPasteSites_RootSkipped(t *testing.T) {
 	withMockOS(t, &mockOS{
-		glob: func(pattern string) ([]string, error) {
-			if pattern == "/proc/[0-9]*/cmdline" {
-				return []string{"/proc/3333/cmdline"}, nil
-			}
-			return nil, nil
-		},
+		readDir: procDir("3333"),
 		readFile: func(name string) ([]byte, error) {
 			switch name {
 			case "/proc/3333/status":
@@ -963,12 +933,7 @@ func TestCheckOutboundPasteSites_RootSkipped(t *testing.T) {
 
 func TestCheckOutboundPasteSites_MultipleSites(t *testing.T) {
 	withMockOS(t, &mockOS{
-		glob: func(pattern string) ([]string, error) {
-			if pattern == "/proc/[0-9]*/cmdline" {
-				return []string{"/proc/4444/cmdline", "/proc/5555/cmdline"}, nil
-			}
-			return nil, nil
-		},
+		readDir: procDir("4444", "5555"),
 		readFile: func(name string) ([]byte, error) {
 			switch name {
 			case "/proc/4444/status":
@@ -993,12 +958,7 @@ func TestCheckOutboundPasteSites_MultipleSites(t *testing.T) {
 
 func TestCheckOutboundPasteSites_NoUIDLine(t *testing.T) {
 	withMockOS(t, &mockOS{
-		glob: func(pattern string) ([]string, error) {
-			if pattern == "/proc/[0-9]*/cmdline" {
-				return []string{"/proc/6666/cmdline"}, nil
-			}
-			return nil, nil
-		},
+		readDir: procDir("6666"),
 		readFile: func(name string) ([]byte, error) {
 			switch name {
 			case "/proc/6666/status":

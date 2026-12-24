@@ -107,7 +107,7 @@ func TestWebshellFlaggedFiles(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := webshellFlaggedFiles(tt.latest, tt.removed, docroots)
+			got := webshellFlaggedFiles(context.Background(), tt.latest, tt.removed, docroots)
 			removal, ok := got[tt.path]
 			if ok != tt.want || removal != tt.removal {
 				t.Fatalf("flagged[%s] = (%v, %v), want (%v, %v); set %v", tt.path, removal, ok, tt.removal, tt.want, got)
@@ -398,7 +398,7 @@ func TestWebshellCallersNilIsInert(t *testing.T) {
 }
 
 func TestLoadWebshellCallers(t *testing.T) {
-	if loadWebshellCallers(nil) != nil {
+	if loadWebshellCallers(context.Background(), nil) != nil {
 		t.Fatal("callers loaded without a store")
 	}
 	home := t.TempDir()
@@ -413,11 +413,11 @@ func TestLoadWebshellCallers(t *testing.T) {
 	store.SetLatestFindings([]alert.Finding{{Check: "webshell", Severity: alert.Critical, FilePath: shell, Message: "webshell"}})
 
 	setCallerPanel(t, platform.PanelNone)
-	if loadWebshellCallers(store) != nil {
+	if loadWebshellCallers(context.Background(), store) != nil {
 		t.Fatal("callers loaded on a host without cPanel")
 	}
 	setCallerPanel(t, platform.PanelCPanel)
-	callers := loadWebshellCallers(store)
+	callers := loadWebshellCallers(context.Background(), store)
 	if callers == nil || callers.docroots["example.com"] != docroot || len(callers.flagged) != 1 {
 		t.Fatalf("callers = %+v, want the flagged shell under example.com", callers)
 	}
@@ -426,7 +426,7 @@ func TestLoadWebshellCallers(t *testing.T) {
 	}
 
 	store.ClearLatestFindings()
-	if loadWebshellCallers(store) != nil {
+	if loadWebshellCallers(context.Background(), store) != nil {
 		t.Fatal("callers loaded with nothing flagged")
 	}
 }
@@ -577,7 +577,7 @@ func TestWebshellCallerFullRequestTarget(t *testing.T) {
 	}
 	stats := newDomlogStatsAt(domlogScanTime)
 	stats.callers = aliceCallers(map[string]bool{callerShell: false})
-	if n := tailDomlogsInto(context.Background(), []string{logPath}, &config.Config{}, stats, nopBotClassifier{}, 10); n != 1 {
+	if n := tailDomlogsInto(context.Background(), []string{logPath}, &config.Config{}, stats, nopBotClassifier{}, 10, nil); n != 1 {
 		t.Fatalf("scanned %d logs", n)
 	}
 	got := stats.callers.emit()

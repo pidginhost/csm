@@ -2,9 +2,11 @@ package checks
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
+	"os/exec"
 	"strconv"
 	"strings"
 	"time"
@@ -73,6 +75,7 @@ func CheckFirewall(ctx context.Context, cfg *config.Config, store *state.Store) 
 	if !cfg.Firewall.IPv6 {
 		addrs, err := firewallHostIPv6Addrs()
 		if err != nil {
+			markCheckIncomplete(ctx, "firewall")
 			findings = append(findings, alert.Finding{
 				Severity:  alert.Warning,
 				Check:     "firewall_ipv6_unmanaged",
@@ -105,9 +108,16 @@ func CheckFirewall(ctx context.Context, cfg *config.Config, store *state.Store) 
 		blockForwarded = snapshot.BlockGateRequired
 	} else {
 		// The listing the engine baselines: counters are traffic, not structure.
-		out, err = cmdExec.RunAllowNonZero("nft", "-s", "-t", "list", "table", "inet", "csm")
+		out, err = cmdExec.RunContextStdout(ctx, "nft", "-s", "-t", "list", "table", "inet", "csm")
+		// A missing table is an answer. Permission and netlink errors
+		// also exit nonzero and must not establish an empty baseline.
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() > 0 && strings.Contains(string(exit.Stderr), "No such file or directory") {
+			err = nil
+		}
 	}
 	if err != nil {
+		markCheckIncomplete(ctx, "firewall")
 		findings = append(findings, alert.Finding{
 			Severity:  alert.Critical,
 			Check:     "firewall",

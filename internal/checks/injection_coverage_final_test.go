@@ -55,7 +55,7 @@ func TestScanForMaliciousSymlinks_AnotherUserHome(t *testing.T) {
 	})
 
 	var findings []alert.Finding
-	scanForMaliciousSymlinks("/home/alice/public_html", "alice", "/home/alice", 3, &findings)
+	scanForMaliciousSymlinks(context.Background(), "/home/alice/public_html", "alice", "/home/alice", 3, &findings)
 	if len(findings) == 0 {
 		t.Fatal("symlink to another user's home should produce a finding")
 	}
@@ -85,7 +85,7 @@ func TestScanForMaliciousSymlinks_SafeTarget(t *testing.T) {
 	})
 
 	var findings []alert.Finding
-	scanForMaliciousSymlinks("/home/alice/public_html", "alice", "/home/alice", 3, &findings)
+	scanForMaliciousSymlinks(context.Background(), "/home/alice/public_html", "alice", "/home/alice", 3, &findings)
 	if len(findings) != 0 {
 		t.Errorf("symlink inside own home should be safe, got %d findings", len(findings))
 	}
@@ -109,7 +109,7 @@ func TestScanForMaliciousSymlinks_CPanelSafeTarget(t *testing.T) {
 	})
 
 	var findings []alert.Finding
-	scanForMaliciousSymlinks("/home/alice/public_html", "alice", "/home/alice", 3, &findings)
+	scanForMaliciousSymlinks(context.Background(), "/home/alice/public_html", "alice", "/home/alice", 3, &findings)
 	if len(findings) != 0 {
 		t.Errorf("cPanel-standard symlink should be safe, got %d", len(findings))
 	}
@@ -128,7 +128,7 @@ func TestScanForMaliciousSymlinks_ReadlinkErrorSkipped(t *testing.T) {
 	})
 
 	var findings []alert.Finding
-	scanForMaliciousSymlinks("/home/alice/public_html", "alice", "/home/alice", 3, &findings)
+	scanForMaliciousSymlinks(context.Background(), "/home/alice/public_html", "alice", "/home/alice", 3, &findings)
 	if len(findings) != 0 {
 		t.Errorf("readlink error should be skipped silently, got %d", len(findings))
 	}
@@ -146,7 +146,7 @@ func TestScanForMaliciousSymlinks_DepthLimitReached(t *testing.T) {
 	})
 
 	var findings []alert.Finding
-	scanForMaliciousSymlinks("/home/alice/public_html", "alice", "/home/alice", 0, &findings)
+	scanForMaliciousSymlinks(context.Background(), "/home/alice/public_html", "alice", "/home/alice", 0, &findings)
 	if called {
 		t.Error("readDir should not be called when maxDepth <= 0")
 	}
@@ -174,7 +174,7 @@ func TestScanForMaliciousSymlinks_DirectoryRecursion(t *testing.T) {
 	})
 
 	var findings []alert.Finding
-	scanForMaliciousSymlinks("/home/alice/public_html", "alice", "/home/alice", 3, &findings)
+	scanForMaliciousSymlinks(context.Background(), "/home/alice/public_html", "alice", "/home/alice", 3, &findings)
 	if len(findings) == 0 {
 		t.Error("nested symlink to /etc/shadow should produce finding")
 	}

@@ -9,6 +9,21 @@ The tables below name the finding identifiers CSM emits, grouped by area. Most a
 
 Checks that need cPanel are skipped on plain Linux hosts. See [Platform Support](#platform-support).
 
+### Checks that cannot finish
+
+A check that can raise a Critical finding does not take a failed read for a clean host. When a file, listing or command it needs fails or times out:
+
+- Its earlier findings stay active until a run can look again.
+- What the run did find is still reported.
+
+A log, file or program that the host does not have is not a failure.
+
+The memory check updates swap usage and out-of-memory alerts independently. If the kernel log is unreadable, a normal swap reading still clears a high swap alert.
+
+If the mail queue cannot be read, CSM keeps the last buildup alert and shows only the latest read error.
+
+`csm doctor` names each check that three or more scans in a row could not complete. See [scheduled checks complete](cli.md#scheduled-checks-complete).
+
 ## Process & System
 
 | Check | Description |

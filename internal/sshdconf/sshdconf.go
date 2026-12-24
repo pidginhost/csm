@@ -20,6 +20,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // DefaultPath is where sshd reads its configuration from.
@@ -78,6 +79,8 @@ type Config struct {
 
 	ports           []int
 	listenAddresses []listenAddress
+
+	readErr error
 }
 
 type listenAddress struct {
@@ -98,10 +101,28 @@ func Parse(fsys FS, path string) *Config {
 // Present reports whether the root config file was readable.
 func (c *Config) Present() bool { return c.present }
 
-// Partial reports whether a file or Include pattern sshd would read could not
-// be read, so the parsed values may not be the effective ones. A file that
-// does not exist is not a gap: sshd runs without it.
-func (c *Config) Partial() bool { return c.partial }
+// Partial reports whether something sshd would read was not read in full, so
+// the parsed values may not be the effective ones.
+func (c *Config) Partial() bool { return c.partial || c.readErr != nil }
+
+// ReadError reports the first file that is there but could not be read, or the
+// first Include that could not be listed. The settings and the digest then
+// describe only a part of what sshd reads. Unlike Partial, it leaves out a line
+// too long to keep and an Include nested too deep: every byte that was read is
+// in the digest, so a change is still seen.
+func (c *Config) ReadError() error { return c.readErr }
+
+// noteReadError skips an absent file and a directory that an Include matched:
+// sshd reads nothing from either.
+func (c *Config) noteReadError(err error) {
+	switch {
+	case err == nil, errors.Is(err, os.ErrNotExist), errors.Is(err, syscall.EISDIR):
+	case errors.Is(err, bufio.ErrTooLong):
+		c.partial = true
+	case c.readErr == nil:
+		c.readErr = err
+	}
+}
 
 // Files lists every file the parse read, root first then Includes in the
 // order sshd would read them. Change detection has to cover all of them:
@@ -178,9 +199,7 @@ func (c *Config) parseFile(fsys FS, path, rootDir string, depth int, seen map[st
 
 	f, err := fsys.Open(path)
 	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			c.partial = true
-		}
+		c.noteReadError(err)
 		return false
 	}
 	defer func() { _ = f.Close() }()
@@ -194,9 +213,7 @@ func (c *Config) parseFile(fsys FS, path, rootDir string, depth int, seen map[st
 	reader := bufio.NewReader(io.TeeReader(f, contentHash))
 	for {
 		rawLine, more, err := readLine(reader)
-		if err != nil {
-			c.partial = true
-		}
+		c.noteReadError(err)
 		if !more {
 			break
 		}
@@ -226,10 +243,7 @@ func (c *Config) parseFile(fsys FS, path, rootDir string, depth int, seen map[st
 					pattern = filepath.Join(rootDir, pattern)
 				}
 				matches, globErr := fsys.Glob(pattern)
-				if globErr != nil {
-					c.partial = true
-					continue
-				}
+				c.noteReadError(globErr)
 				for _, m := range matches {
 					c.parseFile(fsys, m, rootDir, depth+1, seen, collectOnly || inMatch)
 				}

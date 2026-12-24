@@ -3,6 +3,7 @@ package checks
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -110,6 +111,20 @@ func (m *mockOS) Glob(pattern string) ([]string, error) {
 		return m.glob(pattern)
 	}
 	return nil, nil
+}
+
+// procDir is a readDir mock that lists only a process table.
+func procDir(pids ...string) func(string) ([]os.DirEntry, error) {
+	return func(name string) ([]os.DirEntry, error) {
+		if name != "/proc" {
+			return nil, os.ErrNotExist
+		}
+		entries := make([]os.DirEntry, 0, len(pids))
+		for _, pid := range pids {
+			entries = append(entries, dirEntry(pid, true))
+		}
+		return entries, nil
+	}
 }
 
 type mockOwnerInfo struct {
@@ -225,6 +240,11 @@ func (m *mockCmd) LookPath(file string) (string, error) {
 // ---------------------------------------------------------------------------
 // Test helpers — save/restore pattern
 // ---------------------------------------------------------------------------
+
+// exitStatus is the error of a command that ran and exited with code.
+func exitStatus(code int) error {
+	return exec.Command("sh", "-c", "exit "+strconv.Itoa(code)).Run()
+}
 
 func withMockOS(t *testing.T, m OS) {
 	t.Helper()

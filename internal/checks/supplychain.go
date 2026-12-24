@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -67,7 +68,8 @@ func CheckSupplyChain(ctx context.Context, cfg *config.Config, _ *state.Store) [
 	if cfg == nil {
 		return nil
 	}
-	advisories := loadSupplyChainAdvisories(cfg.StatePath)
+	advisories, err := loadSupplyChainAdvisories(cfg.StatePath)
+	markScanReadError(ctx, "supply_chain", err)
 	if len(advisories) == 0 {
 		return nil // no data -> nothing to match against
 	}
@@ -80,6 +82,10 @@ func CheckSupplyChain(ctx context.Context, cfg *config.Config, _ *state.Store) [
 		}
 		data, err := osFS.ReadFile(lock.path)
 		if err != nil {
+			markTenantReadError(ctx, "supply_chain", err)
+			if !os.IsNotExist(err) {
+				recordCoverageGapPaths(ctx, "supply_chain", coveragePathAliases(lock.path))
+			}
 			continue
 		}
 		pkgs := lock.parse(data)
@@ -94,19 +100,19 @@ func CheckSupplyChain(ctx context.Context, cfg *config.Config, _ *state.Store) [
 	return findings
 }
 
-func loadSupplyChainAdvisories(statePath string) []supplyChainAdvisory {
+func loadSupplyChainAdvisories(statePath string) ([]supplyChainAdvisory, error) {
 	if statePath == "" {
-		return nil
+		return nil, nil
 	}
 	data, err := osFS.ReadFile(filepath.Join(statePath, supplyChainAdvisoryRelPath))
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var f supplyChainAdvisoryFile
-	if json.Unmarshal(data, &f) != nil {
-		return nil
+	if err := json.Unmarshal(data, &f); err != nil {
+		return nil, err
 	}
-	return f.Advisories
+	return f.Advisories, nil
 }
 
 func advisoryKey(ecosystem, pkg string) string {
@@ -157,7 +163,8 @@ func discoverLockfiles(ctx context.Context) []lockfile {
 		if ctx != nil && ctx.Err() != nil {
 			return out
 		}
-		matches, _ := accountHomeGlob(p.glob)
+		matches, err := accountHomeGlob(p.glob)
+		markScanReadError(ctx, "supply_chain", err)
 		for _, m := range matches {
 			if _, dup := seen[m]; dup {
 				continue

@@ -17,7 +17,7 @@ import (
 )
 
 func CheckOutboundConnections(ctx context.Context, cfg *config.Config, store *state.Store) []alert.Finding {
-	findings, sockets := scanOutboundConnections(cfg, store)
+	findings, sockets := scanOutboundConnections(ctx, cfg, store)
 	for inode, process := range socketProcesses(ctx, sockets) {
 		for _, i := range sockets[inode] {
 			findings[i].Details += ", " + process
@@ -30,7 +30,7 @@ func CheckOutboundConnections(ctx context.Context, cfg *config.Config, store *st
 // Process lookup happens after saving so it cannot delay another snapshot.
 var c2ScanMu sync.Mutex
 
-func scanOutboundConnections(cfg *config.Config, store *state.Store) ([]alert.Finding, map[string][]int) {
+func scanOutboundConnections(ctx context.Context, cfg *config.Config, store *state.Store) ([]alert.Finding, map[string][]int) {
 	c2ScanMu.Lock()
 	defer c2ScanMu.Unlock()
 
@@ -42,6 +42,7 @@ func scanOutboundConnections(cfg *config.Config, store *state.Store) ([]alert.Fi
 	// rem_address = IP:port of the remote end
 	data, err := osFS.ReadFile("/proc/net/tcp")
 	if err != nil {
+		markCheckIncomplete(ctx, "outbound_connections")
 		return nil, nil
 	}
 	lines := strings.Split(string(data), "\n")

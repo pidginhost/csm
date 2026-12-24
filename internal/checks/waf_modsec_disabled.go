@@ -34,14 +34,14 @@ type modsecDisabledScope struct {
 // The conf.d tree is mirrored into std and ssl. Because virtually all
 // traffic is HTTPS, a scope present only under ssl still leaves the site
 // unfiltered, so both trees carry equal weight here.
-func modsecDisabledScopes(info platform.Info) []modsecDisabledScope {
+func modsecDisabledScopes(info platform.Info, onError readErrorFunc) []modsecDisabledScope {
 	if !info.IsCPanel() {
 		return nil
 	}
 
 	var scopes []modsecDisabledScope
-	scopes = append(scopes, userdataDisabledScopes()...)
-	scopes = append(scopes, confTreeDisabledScopes(info)...)
+	scopes = append(scopes, userdataDisabledScopes(onError)...)
+	scopes = append(scopes, confTreeDisabledScopes(info, onError)...)
 	return dedupeScopes(scopes)
 }
 
@@ -107,12 +107,12 @@ func targetedConfTreeDisabledScopes(info platform.Info, account string, domains 
 	var scopes []modsecDisabledScope
 	for _, base := range userdataTreeBases(configDir) {
 		accountPath := filepath.Join(base, account, "modsec.conf")
-		if confSecRuleEngineOff(accountPath) {
+		if confSecRuleEngineOff(accountPath, nil) {
 			scopes = append(scopes, modsecDisabledScope{User: account, Source: accountPath})
 		}
 		for domain := range domains {
 			path := filepath.Join(base, account, domain, "modsec.conf")
-			if confSecRuleEngineOff(path) {
+			if confSecRuleEngineOff(path, nil) {
 				scopes = append(scopes, modsecDisabledScope{User: account, Domain: domain, Source: path})
 			}
 		}
@@ -123,14 +123,15 @@ func targetedConfTreeDisabledScopes(info platform.Info, account string, domains 
 // userdataDisabledScopes walks the per-domain userdata flag. cPanel keeps
 // <domain>, <domain>_SSL and <domain>.cache copies of the same record, so
 // the domain name is normalised and duplicates collapse later.
-func userdataDisabledScopes() []modsecDisabledScope {
+func userdataDisabledScopes(onError readErrorFunc) []modsecDisabledScope {
 	var scopes []modsecDisabledScope
-	for _, path := range globPaths("/var/cpanel/userdata/*/*") {
+	for _, path := range globPaths("/var/cpanel/userdata/*/*", onError) {
 		domain, ok := cpanelUserdataDomain(filepath.Base(path))
 		if !ok {
 			continue
 		}
 		data, err := osFS.ReadFile(path)
+		onError.report(err)
 		if err != nil || !userdataSecRuleEngineOff(string(data)) {
 			continue
 		}
@@ -157,7 +158,7 @@ func cpanelUserdataDomain(name string) (string, bool) {
 // confTreeDisabledScopes walks the Apache userdata include tree, where a
 // modsec.conf directly under the account directory disables every vhost
 // the account owns and one a level deeper disables a single domain.
-func confTreeDisabledScopes(info platform.Info) []modsecDisabledScope {
+func confTreeDisabledScopes(info platform.Info, onError readErrorFunc) []modsecDisabledScope {
 	configDir := info.ApacheCompatibleConfigDir()
 	if configDir == "" {
 		return nil
@@ -165,8 +166,8 @@ func confTreeDisabledScopes(info platform.Info) []modsecDisabledScope {
 
 	var scopes []modsecDisabledScope
 	for _, base := range userdataTreeBases(configDir) {
-		for _, path := range globPaths(filepath.Join(base, "*", "modsec.conf")) {
-			if !confSecRuleEngineOff(path) {
+		for _, path := range globPaths(filepath.Join(base, "*", "modsec.conf"), onError) {
+			if !confSecRuleEngineOff(path, onError) {
 				continue
 			}
 			scopes = append(scopes, modsecDisabledScope{
@@ -175,8 +176,8 @@ func confTreeDisabledScopes(info platform.Info) []modsecDisabledScope {
 			})
 		}
 
-		for _, path := range globPaths(filepath.Join(base, "*", "*", "modsec.conf")) {
-			if !confSecRuleEngineOff(path) {
+		for _, path := range globPaths(filepath.Join(base, "*", "*", "modsec.conf"), onError) {
+			if !confSecRuleEngineOff(path, onError) {
 				continue
 			}
 			domainDir := filepath.Dir(path)
@@ -209,9 +210,10 @@ func userdataTreeBases(configDir string) []string {
 	return bases
 }
 
-func confSecRuleEngineOff(path string) bool {
+func confSecRuleEngineOff(path string, onError readErrorFunc) bool {
 	data, err := osFS.ReadFile(path)
 	if err != nil {
+		onError.report(err)
 		return false
 	}
 	return secRuleEngineOffDirective(string(data))
@@ -244,13 +246,11 @@ func dedupeScopes(scopes []modsecDisabledScope) []modsecDisabledScope {
 	return out
 }
 
-// globPaths expands a pattern, discarding the error: a malformed pattern
-// is a programming bug and an unreadable directory simply yields nothing.
-func globPaths(pattern string) []string {
+// globPaths expands a pattern and returns what it found next to an unreadable
+// directory.
+func globPaths(pattern string, onError readErrorFunc) []string {
 	matches, err := osFS.Glob(pattern)
-	if err != nil {
-		return nil
-	}
+	onError.report(err)
 	return matches
 }
 
@@ -293,8 +293,8 @@ const modsecDisabledDetailCap = 20
 // modsecDisabledFindings reports disabled ModSecurity scopes as a single
 // aggregated finding. Hosts routinely accumulate hundreds of these over
 // the years, so one finding per scope would drown every other alert.
-func modsecDisabledFindings(info platform.Info) []alert.Finding {
-	scopes := modsecDisabledScopes(info)
+func modsecDisabledFindings(info platform.Info, onError readErrorFunc) []alert.Finding {
+	scopes := modsecDisabledScopes(info, onError)
 	if len(scopes) == 0 {
 		return nil
 	}

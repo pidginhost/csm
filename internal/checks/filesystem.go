@@ -127,7 +127,7 @@ func CheckFilesystem(ctx context.Context, cfg *config.Config, _ *state.Store) []
 				return findings
 			}
 			info, err := osFS.Stat(match)
-			markScanReadError(ctx, "filesystem", err)
+			markTenantReadError(ctx, "filesystem", err)
 			if err != nil || info.IsDir() {
 				continue
 			}
@@ -353,7 +353,7 @@ func scanForWebshells(ctx context.Context, dir string, maxDepth int, names map[s
 	}
 	entries, err := readAccountDir(ctx, dir)
 	if err != nil {
-		markPathReadError(ctx, "webshells", dir, err)
+		markAccountDirReadError(ctx, "webshells", dir, err)
 		return
 	}
 

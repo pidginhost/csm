@@ -224,7 +224,7 @@ func TestLoadSupplyChainAdvisories(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(advDir, "supply-chain.json"), []byte(body), 0600); err != nil {
 		t.Fatal(err)
 	}
-	advs := loadSupplyChainAdvisories(dir)
+	advs, _ := loadSupplyChainAdvisories(dir)
 	if len(advs) != 1 || advs[0].Package != "lodash" {
 		t.Fatalf("loaded advisories = %+v", advs)
 	}

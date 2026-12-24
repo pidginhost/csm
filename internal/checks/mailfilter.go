@@ -853,6 +853,7 @@ func CheckMailFilters(ctx context.Context, cfg *config.Config, st *state.Store) 
 	}
 	db := store.Global()
 	if db == nil {
+		markCheckIncomplete(ctx, "email_mail_filters")
 		if !shouldReportMailFilterStoreUnavailable(st, cfg) {
 			return nil
 		}
@@ -895,17 +896,16 @@ func CheckMailFilters(ctx context.Context, cfg *config.Config, st *state.Store) 
 
 	var files []string
 	baselineComplete := true
-	if perMailbox, ok := inventoryHomeGlob(ctx, st.Baselining(), "etc", "*", "*", "filter"); ok {
-		files = append(files, perMailbox...)
-	} else {
-		baselineComplete = false
-	}
+	perMailbox, listed := inventoryHomeGlob(ctx, st.Baselining(), "etc", "*", "*", "filter")
+	files = append(files, perMailbox...)
+	baselineComplete = baselineComplete && listed
 	if AccountFromContext(ctx) == "" {
-		if vfilters, ok := inventoryGlob(st.Baselining(), "/etc/vfilters/*"); ok {
-			files = append(files, vfilters...)
-		} else {
-			baselineComplete = false
-		}
+		vfilters, listed := inventoryGlob(st.Baselining(), "/etc/vfilters/*")
+		files = append(files, vfilters...)
+		baselineComplete = baselineComplete && listed
+	}
+	if !baselineComplete {
+		markCheckIncomplete(ctx, "email_mail_filters")
 	}
 
 	maxFiles := accountScanMaxFiles(ctx, cfg)
@@ -931,6 +931,7 @@ func CheckMailFilters(ctx context.Context, cfg *config.Config, st *state.Store) 
 			continue
 		}
 		if err != nil {
+			markTenantReadError(ctx, "email_mail_filters", err)
 			baselineComplete = false
 			continue
 		}
@@ -1065,7 +1066,6 @@ func scanSieveMailFilters(ctx context.Context, db *store.DB, cfg *config.Config,
 		hash string
 	}
 
-	complete := true
 	var files []string
 	seen := make(map[string]bool)
 	activePaths := make(map[string]bool)
@@ -1076,43 +1076,40 @@ func scanSieveMailFilters(ctx context.Context, db *store.DB, cfg *config.Config,
 			files = append(files, path)
 		}
 	}
-	if scripts, ok := inventoryHomeGlob(ctx, baselineBatch(ctx) != nil, "mail", "*", "*", "sieve", "*.sieve"); ok {
-		for _, path := range scripts {
-			addFile(path)
-		}
-	} else {
-		complete = false
+	scripts, scriptsListed := inventoryHomeGlob(ctx, baselineBatch(ctx) != nil, "mail", "*", "*", "sieve", "*.sieve")
+	for _, path := range scripts {
+		addFile(path)
 	}
-	if active, ok := inventoryHomeGlob(ctx, baselineBatch(ctx) != nil, "mail", "*", "*", ".dovecot.sieve"); ok {
-		for _, path := range active {
-			// The active file normally links to a source already included by the
-			// sieve/*.sieve glob. Remove that alias before quota accounting so it
-			// cannot crowd the real source out of every capped scan. A link to an
-			// unusual target must itself be scanned; on any metadata error, retain
-			// the path and let ReadFile make the final decision.
-			if info, statErr := osFS.Lstat(path); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
-				if target, linkErr := osFS.Readlink(path); linkErr == nil {
-					if !filepath.IsAbs(target) {
-						target = filepath.Join(filepath.Dir(path), target)
-					}
-					target = filepath.Clean(target)
-					if seen[target] && mailboxFromSievePath(path) == mailboxFromSievePath(target) {
-						activePaths[target] = true
-						activePointers[target] = append(activePointers[target], activePointer{
-							path: path,
-							hash: sha256Hex([]byte(target)),
-						})
-						continue
-					}
+	active, activeListed := inventoryHomeGlob(ctx, baselineBatch(ctx) != nil, "mail", "*", "*", ".dovecot.sieve")
+	for _, path := range active {
+		// The active file normally links to a source already included by the
+		// sieve/*.sieve glob. Remove that alias before quota accounting so it
+		// cannot crowd the real source out of every capped scan. A link to an
+		// unusual target must itself be scanned; on any metadata error, retain
+		// the path and let ReadFile make the final decision.
+		if info, statErr := osFS.Lstat(path); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
+			if target, linkErr := osFS.Readlink(path); linkErr == nil {
+				if !filepath.IsAbs(target) {
+					target = filepath.Join(filepath.Dir(path), target)
+				}
+				target = filepath.Clean(target)
+				if seen[target] && mailboxFromSievePath(path) == mailboxFromSievePath(target) {
+					activePaths[target] = true
+					activePointers[target] = append(activePointers[target], activePointer{
+						path: path,
+						hash: sha256Hex([]byte(target)),
+					})
+					continue
 				}
 			}
-			addFile(path)
-			activePaths[path] = true
 		}
-	} else {
-		complete = false
+		addFile(path)
+		activePaths[path] = true
 	}
-	complete = complete && scanCoversAllFiles(files, maxFiles)
+	if !scriptsListed || !activeListed {
+		markCheckIncomplete(ctx, "email_mail_filters")
+	}
+	complete := scriptsListed && activeListed && scanCoversAllFiles(files, maxFiles)
 	rankedByMtime := rankPathsByMtimeDesc(ctx, files, 0)
 	ranked := make([]string, 0, len(rankedByMtime))
 	for _, path := range rankedByMtime {
@@ -1149,6 +1146,7 @@ func scanSieveMailFilters(ctx context.Context, db *store.DB, cfg *config.Config,
 			continue
 		}
 		if err != nil {
+			markTenantReadError(ctx, "email_mail_filters", err)
 			complete = false
 			continue
 		}

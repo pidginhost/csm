@@ -141,7 +141,7 @@ func TestCheckWebshellsWithFiles(t *testing.T) {
 func TestCheckFirewallEnabled(t *testing.T) {
 	withMockOS(t, &mockOS{})
 	withMockCmd(t, &mockCmd{
-		runAllowNonZero: func(name string, args ...string) ([]byte, error) {
+		run: func(name string, args ...string) ([]byte, error) {
 			if name == "nft" {
 				return []byte("table inet csm_filter {}"), nil
 			}

@@ -187,7 +187,7 @@ func CheckIPReputation(ctx context.Context, cfg *config.Config, scanState *state
 	var findings []alert.Finding
 
 	supplementalAgg := newSupplementalThreatAggregator(cfg)
-	ips, sightings, rewritten := collectRecentSightings(cfg, now)
+	ips, sightings, rewritten := collectRecentSightings(ctx, cfg, now)
 	if len(ips) == 0 {
 		return reputationHealthFindings(ctx, cfg, sdb, scanState, now, quotaExhausted)
 	}
@@ -666,7 +666,7 @@ func sharedSendersHealthFinding(ctx context.Context, out *[]alert.Finding, scanS
 	case SharedSendersUnknown:
 		// Before the detector's first refresh, keep a warning from before a
 		// restart, and its reminder, as they are.
-		markCheckIncomplete(ctx, logicalOwnerSharedSendersStale)
+		markCheckPartial(ctx, logicalOwnerSharedSendersStale)
 	default:
 		clearReputationHealthState(scanState, sharedSendersStateKey)
 	}
@@ -679,7 +679,7 @@ func appendReputationHealthFinding(ctx context.Context, out *[]alert.Finding, sc
 			fmt.Fprintf(os.Stderr, "reputation: persisting %s reminder: %v\n", finding.Check, err)
 		}
 		if !emit {
-			markCheckIncomplete(ctx, owner)
+			markCheckPartial(ctx, owner)
 			return
 		}
 	}
@@ -731,7 +731,7 @@ func abuseQuotaReady(sdb *store.DB, now time.Time) bool {
 // collectRecentIPs gathers non-infra IPs from multiple log sources.
 // Returns map of IP → source description (e.g. "SSH login", "Dovecot IMAP auth failure").
 func collectRecentIPs(cfg *config.Config) map[string]string {
-	ips, _, _ := collectRecentSightings(cfg, time.Now())
+	ips, _, _ := collectRecentSightings(context.Background(), cfg, time.Now())
 	return ips
 }
 
@@ -758,7 +758,7 @@ const reputationSightingWindow = 24 * time.Hour
 // The kept record is that surface's newest within the sighting window. A
 // record its log dates before the window nominates nothing: the finding
 // would carry no sighting, and a legacy response would still act on it.
-func collectRecentSightings(cfg *config.Config, now time.Time) (ips map[string]string, records map[string]scanRecord, rewritten map[string]bool) {
+func collectRecentSightings(ctx context.Context, cfg *config.Config, now time.Time) (ips map[string]string, records map[string]scanRecord, rewritten map[string]bool) {
 	ips, records, rewritten = make(map[string]string), make(map[string]scanRecord), make(map[string]bool)
 	surfaces := make(map[string]string)
 	oldest := now.Add(-reputationSightingWindow)
@@ -784,6 +784,11 @@ func collectRecentSightings(cfg *config.Config, now time.Time) (ips map[string]s
 		}
 	}
 	info := platform.Detect()
+	tail := func(path string, lines int) []syslogRecord {
+		records, err := tailFileRecordsChecked(path, lines)
+		markScanReadError(ctx, "ip_reputation", err)
+		return records
+	}
 
 	// SSH logins. Where syslog goes through journald, from the entries
 	// sshd's privileged process wrote; the auth log file then only copies
@@ -793,6 +798,7 @@ func collectRecentSightings(cfg *config.Config, now time.Time) (ips map[string]s
 		_, _, rules := SSHJournal()
 		lines, err := sshJournalTail(50)
 		if err != nil {
+			markCheckIncomplete(ctx, "ip_reputation")
 			csmlog.Warn("reputation: reading sshd journal entries failed", "err", err)
 		}
 		// keepNewest retains the first journal cursor on a timestamp tie.
@@ -807,7 +813,7 @@ func collectRecentSightings(cfg *config.Config, now time.Time) (ips map[string]s
 			}
 		}
 	} else {
-		for _, rec := range tailFileRecords(info.AuthLogPath(), 50) {
+		for _, rec := range tail(info.AuthLogPath(), 50) {
 			if !strings.Contains(rec.text, "Accepted") {
 				continue
 			}
@@ -823,7 +829,7 @@ func collectRecentSightings(cfg *config.Config, now time.Time) (ips map[string]s
 		if path == "" || isWHMAccessLog(path) {
 			continue
 		}
-		records := tailFileRecords(path, 100)
+		records := tail(path, 100)
 		// All records in this read share one flush deadline, independent of
 		// the request timestamps or time spent evaluating earlier records.
 		seenAt := webPeerClock()
@@ -851,7 +857,7 @@ func collectRecentSightings(cfg *config.Config, now time.Time) (ips map[string]s
 
 	// Dovecot - IMAP/POP3 auth failures.
 	if mailLog := reputationMailLogPath(cfg, info); mailLog != "" {
-		for _, rec := range tailFileRecords(mailLog, 50) {
+		for _, rec := range tail(mailLog, 50) {
 			msg, _, _ := strings.Cut(DovecotLoginMessage(rec.text), "user=<")
 			if strings.Contains(msg, "auth failed") || strings.Contains(msg, "Aborted login") {
 				if ip := DovecotRemoteIP(rec.text); ip != "" {
@@ -865,7 +871,7 @@ func collectRecentSightings(cfg *config.Config, now time.Time) (ips map[string]s
 	if info.IsCPanel() {
 		// Service-subdomain records cannot nominate an address for an IP
 		// lookup, even when a malformed suffix prevents full parsing.
-		for _, rec := range tailFileRecords(reputationWHMAccessLog, 100) {
+		for _, rec := range tail(reputationWHMAccessLog, 100) {
 			if fields := strings.Fields(rec.text); len(fields) > 1 && fields[1] == "proxy" {
 				continue
 			}
@@ -882,7 +888,7 @@ func collectRecentSightings(cfg *config.Config, now time.Time) (ips map[string]s
 	}
 
 	if shouldCollectEximMainlog(info) {
-		for _, rec := range tailFileRecords(reputationEximMainlog, 50) {
+		for _, rec := range tail(reputationEximMainlog, 50) {
 			// Only the failure or rejection record names the client: the
 			// same wording in a subject or greeting is client text.
 			line := rec.text

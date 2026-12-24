@@ -27,7 +27,7 @@ func TestDomlogProxyPathCountsWhenTheLogNamesNoDomain(t *testing.T) {
 			t.Fatalf("fixture %q names domain %q; it must name none", name, domain)
 		}
 		stats := newDomlogStatsAt(time.Date(2026, 10, 2, 12, 0, 30, 0, time.UTC))
-		tailDomlogsInto(context.Background(), []string{path}, &config.Config{}, stats, nopBotClassifier{}, 10)
+		tailDomlogsInto(context.Background(), []string{path}, &config.Config{}, stats, nopBotClassifier{}, 10, nil)
 		if got := stats.wpLogin["192.0.2.88"]; got != 1 {
 			t.Errorf("%s: per-site request with a client-chosen proxy path counted %d logins, want 1", name, got)
 		}

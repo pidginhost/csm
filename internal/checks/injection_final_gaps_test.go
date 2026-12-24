@@ -33,7 +33,7 @@ func TestCheckFirewallDisabledReturnsNil(t *testing.T) {
 
 func TestCheckFirewallEnabledNftMissingProducesCritical(t *testing.T) {
 	calls := 0
-	withMockCmd(t, &mockCmd{runAllowNonZero: func(name string, _ ...string) ([]byte, error) {
+	withMockCmd(t, &mockCmd{run: func(name string, _ ...string) ([]byte, error) {
 		calls++
 		if name != "nft" {
 			t.Fatalf("unexpected command %q", name)

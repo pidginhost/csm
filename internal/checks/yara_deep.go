@@ -186,7 +186,7 @@ func CheckYARADeep(ctx context.Context, cfg *config.Config, st *state.Store) []a
 	if !phpOff && !phpReady {
 		// Keep prior state while the feature is inactive. Treating an inactive
 		// owner as completed would purge findings without examining their files.
-		markCheckIncomplete(ctx, logicalOwnerPHPTaintDeep)
+		markCheckPartial(ctx, logicalOwnerPHPTaintDeep)
 	}
 	// Disabled-consumer resets are persistent scan progress too. Commit them
 	// only on a normal return path so a hard-canceled shared walk writes no
@@ -211,8 +211,9 @@ func CheckYARADeep(ctx context.Context, cfg *config.Config, st *state.Store) []a
 		// the YARA owner incomplete and leave its cursor unchanged so it can
 		// neither purge nor skip its own unscanned range, while the JS pass
 		// below still covers its cycle.
-		markCheckIncomplete(ctx, "yara_deep")
+		markCheckPartial(ctx, "yara_deep")
 		if yaraAvailable() {
+			markCheckIncomplete(ctx, "yara_deep")
 			w.findings = append(w.findings, alert.Finding{
 				Severity: alert.High,
 				Check:    "yara_scan_incomplete",
@@ -867,6 +868,17 @@ func (w *yaraDeepWalk) reportStaleCycles(now time.Time) {
 	}
 }
 
+// markUnfinished keeps the findings of a consumer whose window did not cover
+// every file. Stopping at the time budget is how this scan works, and the
+// stale-cycle warning covers a pass that never ends. A lost range is a failure.
+func (w *yaraDeepWalk) markUnfinished(owner string, gaps *gapPathSet) {
+	if !w.rootsComplete || gaps.pathsIncomplete() {
+		markCheckIncomplete(w.ctx, owner)
+		return
+	}
+	markCheckPartial(w.ctx, owner)
+}
+
 // reportCoverage closes each dispatching consumer's window: it marks a
 // partial window incomplete, reports gaps, and carries forward prior
 // findings for known-path gaps when the window may replace the finding set.
@@ -880,7 +892,7 @@ func (w *yaraDeepWalk) reportCoverage(st *state.Store) {
 		// identical to a lost subtree, and froze every YARA finding on a host.
 		yaraPartial := w.stoppedEarly || !w.rootsComplete || w.yaraConsumer.resume != "" || w.yaraGaps.pathsIncomplete()
 		if yaraPartial {
-			markCheckIncomplete(w.ctx, "yara_deep")
+			w.markUnfinished("yara_deep", &w.yaraGaps.gapPathSet)
 		}
 		if !w.yaraGaps.empty() {
 			w.findings = append(w.findings, w.yaraGaps.finding())
@@ -902,7 +914,7 @@ func (w *yaraDeepWalk) reportCoverage(st *state.Store) {
 		if phpPartial {
 			// Only a partial or unknown-range window suppresses the normal
 			// purge; a known-path gap is handled by the carry-forward below.
-			markCheckIncomplete(w.ctx, logicalOwnerPHPTaintDeep)
+			w.markUnfinished(logicalOwnerPHPTaintDeep, &w.phpGaps.gapPathSet)
 		}
 		if !w.phpGaps.empty() {
 			w.findings = append(w.findings, w.phpGaps.findings()...)
@@ -925,7 +937,7 @@ func (w *yaraDeepWalk) reportCoverage(st *state.Store) {
 		if jsPartial {
 			// Only a partial or unknown-range window suppresses the normal JS
 			// purge; a known-path gap is handled by the carry-forward below.
-			markCheckIncomplete(w.ctx, logicalOwnerJSTaintDeep)
+			w.markUnfinished(logicalOwnerJSTaintDeep, &w.jsGaps.gapPathSet)
 		}
 		if !w.jsGaps.empty() {
 			w.findings = append(w.findings, w.jsGaps.finding())

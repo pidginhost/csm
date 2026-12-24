@@ -50,7 +50,10 @@ func CheckCrontabs(ctx context.Context, cfg *config.Config, store *state.Store) 
 	if ctx.Err() != nil {
 		return findings
 	}
-	crontabs, _ := osFS.Glob(filepath.Join(cronSpoolDir(), "*"))
+	crontabs, spoolListed := inventoryGlob(store.Baselining(), filepath.Join(cronSpoolDir(), "*"))
+	if !spoolListed {
+		markCheckIncomplete(ctx, "crontabs")
+	}
 	var rootCrontabs []string
 	accountCrontabs := make([]string, 0, len(crontabs))
 	for _, path := range crontabs {
@@ -60,12 +63,8 @@ func CheckCrontabs(ctx context.Context, cfg *config.Config, store *state.Store) 
 		}
 		accountCrontabs = append(accountCrontabs, path)
 	}
-	if store.Baselining() && len(rootCrontabs) == 0 {
-		// Glob suppresses directory read errors. Confirm absence before
-		// replacing a previous reference.
-		if _, err := osFS.Lstat(filepath.Join(cronSpoolDir(), "root")); os.IsNotExist(err) {
-			store.SetRaw("_crontab_root_hash", "absent")
-		}
+	if store.Baselining() && len(rootCrontabs) == 0 && spoolListed {
+		store.SetRaw("_crontab_root_hash", "absent")
 	}
 	rankedRootCrontabs := rankPathsByMtimeDesc(ctx, rootCrontabs, 0)
 	if ctx.Err() != nil {
@@ -77,6 +76,7 @@ func CheckCrontabs(ctx context.Context, cfg *config.Config, store *state.Store) 
 		}
 		changes, err := reportScheduledChange(ctx, cfg, store, path, judgeRootCrontab)
 		findings = append(findings, changes...)
+		markTenantReadError(ctx, "crontabs", err)
 		if err != nil && len(changes) > 0 {
 			recordCoverageGapPaths(ctx, "crontabs", coveragePathAliases(path))
 		}
@@ -103,6 +103,7 @@ func CheckCrontabs(ctx context.Context, cfg *config.Config, store *state.Store) 
 				f.TenantID = owner
 				findings = append(findings, f)
 			}
+			markTenantReadError(ctx, "crontabs", err)
 			continue
 		}
 		if ctx.Err() != nil {
@@ -133,6 +134,9 @@ func CheckCrontabs(ctx context.Context, cfg *config.Config, store *state.Store) 
 		return findings
 	}
 	cronDFiles, cronDBaselineComplete := inventoryGlob(store.Baselining(), cronDGlob)
+	if !cronDBaselineComplete {
+		markCheckIncomplete(ctx, "crontabs")
+	}
 	rankedCronDFiles := rankPathsByMtimeDesc(ctx, cronDFiles, 0)
 	if ctx.Err() != nil {
 		return findings
@@ -144,6 +148,7 @@ func CheckCrontabs(ctx context.Context, cfg *config.Config, store *state.Store) 
 		changes, err := reportScheduledChange(ctx, cfg, store, path, judgeCronD)
 		findings = append(findings, changes...)
 		if err != nil {
+			markTenantReadError(ctx, "crontabs", err)
 			store.KeepReference(cronDKeyPrefix + cronDKeyName(path))
 			store.KeepReference(cronDScheduleKeyPrefix + cronDKeyName(path))
 			if len(changes) > 0 {

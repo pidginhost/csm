@@ -50,7 +50,8 @@ func rollingContentPass(ctx context.Context, cfg *config.Config, scan *phpConten
 	db := store.Global()
 	if db == nil {
 		// Cannot persist a cursor, so rolling would scan from the start every
-		// cycle without making progress. Skip rather than spin in place.
+		// cycle without making progress. Retain the last rolling findings.
+		markCheckIncomplete(ctx, "php_content")
 		return
 	}
 	rollingContentCursors.retain(db, homeDirs)
@@ -62,7 +63,11 @@ func rollingContentPass(ctx context.Context, cfg *config.Config, scan *phpConten
 		if ctx.Err() != nil || budget <= 0 {
 			break
 		}
-		whole, used := rollingContentCoverage(ctx, cfg, scan, account.name, accountDocRoots(account.home), budget, findings)
+		roots, listed := accountDocRootsComplete(account.home)
+		if !listed {
+			markCheckIncomplete(ctx, "php_content")
+		}
+		whole, used := rollingContentCoverage(ctx, cfg, scan, account.name, roots, budget, findings)
 		budget -= used
 		if whole {
 			wrapped++
@@ -72,7 +77,7 @@ func rollingContentPass(ctx context.Context, cfg *config.Config, scan *phpConten
 		// The accounts this cycle did not finish are not re-emitting their
 		// earlier findings, and completing the check would purge them
 		// (mirrors yara_deep).
-		markCheckIncomplete(ctx, "php_content")
+		markCheckPartial(ctx, "php_content")
 	}
 }
 
@@ -136,7 +141,10 @@ func rollingAccountOrder(db *store.DB, homeDirs []os.DirEntry) []rollingAccount 
 func rollingContentCoverage(ctx context.Context, cfg *config.Config, scan *phpContentScan, account string, docRoots []string, limit int, findings *[]alert.Finding) (bool, int) {
 	db := store.Global()
 
-	files := enumeratePHPFiles(ctx, cfg, docRoots)
+	files, listed := enumeratePHPFilesComplete(ctx, cfg, docRoots)
+	if !listed {
+		markCheckIncomplete(ctx, "php_content")
+	}
 	if ctx.Err() != nil {
 		return false, 0
 	}
@@ -145,7 +153,7 @@ func rollingContentCoverage(ctx context.Context, cfg *config.Config, scan *phpCo
 	// keep growing before the cursor can ever wrap.
 	scan.pruneMissing(docRoots, files)
 	if len(files) == 0 {
-		return true, 0
+		return listed, 0
 	}
 
 	cur, curErr := rollingContentCursors.load(db, account)
@@ -156,13 +164,13 @@ func rollingContentCoverage(ctx context.Context, cfg *config.Config, scan *phpCo
 	}
 	selected, newLast, wrapped := rollingCandidatesAfter(files, cur.LastPath, limit)
 	if len(selected) == 0 {
-		return true, 0
+		return listed, 0
 	}
 	// Crossing the end of the list completes a traversal across several
 	// windows, but this run still did not re-emit findings from the earlier
 	// windows. Only a window containing the whole list is safe to report as a
 	// completed check to the runner.
-	windowComplete := len(selected) == len(files)
+	windowComplete := listed && len(selected) == len(files)
 	fullTraversal := wrapped || windowComplete
 
 	// Reconstruct the .htaccess handler overlay once per directory: every file
@@ -183,7 +191,12 @@ func rollingContentCoverage(ctx context.Context, cfg *config.Config, scan *phpCo
 		}
 		// Opening FIFOs or device nodes can block the scan; rolling only needs
 		// regular PHP files (including symlinks that resolve to regular files).
-		if !rollingRegularCandidate(file) {
+		info, err := osFS.Stat(file)
+		if err != nil || !info.Mode().IsRegular() {
+			if tenantReadFailed(err) {
+				windowComplete = false
+				markCheckIncomplete(ctx, "php_content")
+			}
 			// A failed stat or changed file type invalidates any earlier
 			// clean result just like an unsuccessful content read.
 			delete(scan.prev, file)
@@ -375,7 +388,7 @@ func rollingChangedAccount(ctx context.Context, cfg *config.Config, scan *phpCon
 		if err != nil || !info.Mode().IsRegular() {
 			delete(scan.prev, file)
 			delete(scan.next, file)
-			cur.ChangedLapFailed = cur.ChangedLapFailed || (err != nil && !os.IsNotExist(err))
+			cur.ChangedLapFailed = cur.ChangedLapFailed || tenantReadFailed(err)
 		} else {
 			changed := ctime == 0 || !time.Unix(0, ctime).Before(cur.ChangedThrough)
 			// Changes made after this lap started belong to the next lap. This
@@ -440,11 +453,6 @@ func saveRollingCursor(db *store.DB, cur store.ScanCursorRecord) {
 	}
 }
 
-func rollingRegularCandidate(file string) bool {
-	info, err := osFS.Stat(file)
-	return err == nil && info.Mode().IsRegular()
-}
-
 // rollingDocRootFor returns the docRoot that contains file. file always sits
 // under exactly one of docRoots (enumeratePHPFiles built it by descending from
 // them); the longest matching prefix wins so nested account roots resolve to
@@ -505,7 +513,7 @@ func walkPHPFiles(ctx context.Context, cfg *config.Config, dir string, maxDepth 
 	}
 	entries, err := osFS.ReadDir(dir)
 	if err != nil {
-		return os.IsNotExist(err)
+		return !tenantReadFailed(err)
 	}
 	complete := true
 	for _, entry := range entries {

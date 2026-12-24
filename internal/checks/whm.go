@@ -28,7 +28,7 @@ import (
 func CheckWHMAccess(ctx context.Context, cfg *config.Config, _ *state.Store) []alert.Finding {
 	var findings []alert.Finding
 
-	lines := tailFile("/usr/local/cpanel/logs/access_log", 200)
+	lines := tailCheckedLog(ctx, "whm_access", "/usr/local/cpanel/logs/access_log", 200)
 
 	for _, line := range lines {
 		rec, ok := ParseCpanelAccessRecord(line)
@@ -95,10 +95,10 @@ func CheckSSHLogins(ctx context.Context, cfg *config.Config, store *state.Store)
 		cfg = &config.Config{}
 	}
 	if store != nil {
-		return checkSSHLoginsFollow(cfg, store)
+		return checkSSHLoginsFollow(ctx, cfg, store)
 	}
 	var findings []alert.Finding
-	for _, line := range tailFile(authLogPath(), 100) {
+	for _, line := range tailCheckedLog(ctx, "ssh_logins", authLogPath(), 100) {
 		if !strings.Contains(line, "Accepted") {
 			continue
 		}
@@ -216,9 +216,21 @@ func isSSHDProgramToken(field string) bool {
 	return false
 }
 
+// tailCheckedLog is tailFile for a check whose findings come from the log: a
+// log that is there but cannot be read marks owner incomplete. A host
+// without the service has no log, and that is an answer.
+func tailCheckedLog(ctx context.Context, owner, path string, maxLines int) []string {
+	records, err := tailFileRecordsChecked(path, maxLines)
+	markScanReadError(ctx, owner, err)
+	return recordLines(records)
+}
+
 // tailFile reads the last N lines of a file efficiently.
 func tailFile(path string, maxLines int) []string {
-	records := tailFileRecords(path, maxLines)
+	return recordLines(tailFileRecords(path, maxLines))
+}
+
+func recordLines(records []syslogRecord) []string {
 	if records == nil {
 		return nil
 	}
@@ -233,33 +245,39 @@ func tailFile(path string, maxLines int) []string {
 // starts at and the file's stream, so a scan that re-reads the window names
 // a record the way every reader of the file names it.
 func tailFileRecords(path string, maxLines int) []syslogRecord {
+	records, _ := tailFileRecordsChecked(path, maxLines)
+	return records
+}
+
+func tailFileRecordsChecked(path string, maxLines int) ([]syslogRecord, error) {
 	if maxLines <= 0 {
-		return nil
+		return nil, nil
 	}
 	f, err := osFS.Open(path)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer func() { _ = f.Close() }()
 
 	return tailOpenFileRecords(f, maxLines)
 }
 
-func tailOpenFileRecords(f *os.File, maxLines int) []syslogRecord {
+// tailOpenFileRecords returns the lines it read before an error with it.
+func tailOpenFileRecords(f *os.File, maxLines int) ([]syslogRecord, error) {
 	// Seek to end and read backwards to find last N lines
 	info, err := f.Stat()
 	if err != nil {
-		return nil
+		return nil, err
 	}
 
 	var records []syslogRecord
 	if info.Size() < 1024*1024 {
 		// For small files, just read all
-		records = readAllRecords(f, 0, maxLines)
-	} else if data, start, err := readTailWindow(f, info.Size(), maxLines, maxTailWindowBytes); err != nil {
-		records = readAllRecords(f, 0, maxLines)
+		records, err = readAllRecords(f, 0, maxLines)
+	} else if data, start, windowErr := readTailWindow(f, info.Size(), maxLines, maxTailWindowBytes); windowErr != nil {
+		records, err = readAllRecords(f, 0, maxLines)
 	} else {
-		records = readAllRecords(bytes.NewReader(data), start, maxLines)
+		records, err = readAllRecords(bytes.NewReader(data), start, maxLines)
 	}
 	if id, ok := selfWriteIdentityFromFileInfo(info); ok {
 		stream := alert.FileStream(id.Device, id.Inode)
@@ -269,7 +287,7 @@ func tailOpenFileRecords(f *os.File, maxLines int) []syslogRecord {
 			}
 		}
 	}
-	return records
+	return records, err
 }
 
 // readTailWindow returns the complete lines of the last maxBytes of the file
@@ -339,15 +357,8 @@ const (
 )
 
 func readAllLines(r io.Reader, maxLines int) []string {
-	records := readAllRecords(r, 0, maxLines)
-	if records == nil {
-		return nil
-	}
-	lines := make([]string, len(records))
-	for i, rec := range records {
-		lines[i] = rec.text
-	}
-	return lines
+	records, _ := readAllRecords(r, 0, maxLines)
+	return recordLines(records)
 }
 
 // countingReader counts the bytes read through it.
@@ -364,15 +375,17 @@ func (c *countingReader) Read(p []byte) (int, error) {
 
 // readAllRecords reads the last maxLines lines of r, which starts at offset
 // base of its file, with the offset each line starts at. Oversized lines are
-// skipped; their bytes still count toward the next line's offset.
-func readAllRecords(r io.Reader, base int64, maxLines int) []syslogRecord {
+// skipped; their bytes still count toward the next line's offset. An error
+// means that the lines after the returned ones were not read.
+func readAllRecords(r io.Reader, base int64, maxLines int) ([]syslogRecord, error) {
 	if maxLines <= 0 {
-		return nil
+		return nil, nil
 	}
 
 	counter := &countingReader{r: r}
 	br := bufio.NewReaderSize(counter, 64*1024)
 	var records []syslogRecord
+	var readErr error
 	for {
 		start := base + counter.n - int64(br.Buffered())
 		line, truncated, err := readBoundedLineLog(br, maxLogLineBytes)
@@ -380,14 +393,17 @@ func readAllRecords(r io.Reader, base int64, maxLines int) []syslogRecord {
 			records = append(records, syslogRecord{text: trimLogLineEnding(line), offset: start, unterminated: err != nil})
 		}
 		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				readErr = err
+			}
 			break
 		}
 	}
 
 	if len(records) > maxLines {
-		return records[len(records)-maxLines:]
+		return records[len(records)-maxLines:], readErr
 	}
-	return records
+	return records, readErr
 }
 
 func trimLogLineEnding(line string) string {

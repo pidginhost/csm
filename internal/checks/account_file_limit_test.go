@@ -248,7 +248,7 @@ func TestHtaccessAtLimitKeepsScanComplete(t *testing.T) {
 func TestOversizedAccountMailboxList(t *testing.T) {
 	tenantOwned(t)
 	path := sparseFile(t, filepath.Join(t.TempDir(), "list"), "alice:invalid\n", accountFileMaxBytes+1)
-	if entries := readShadowFile(shadowFile{path: path}); len(entries) != 0 {
+	if entries, _ := readShadowFile(shadowFile{path: path}); len(entries) != 0 {
 		t.Error("accepted a partial account mailbox list")
 	}
 }

@@ -93,7 +93,7 @@ func TestGetCPUCoresMocked(t *testing.T) {
 		},
 	})
 
-	cores := getCPUCores()
+	cores, _ := getCPUCores()
 	// May return cached value from previous test runs (sync.Once).
 	if cores < 1 {
 		t.Errorf("cores = %d, want >= 1", cores)

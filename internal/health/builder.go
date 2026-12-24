@@ -62,7 +62,12 @@ func Build(p Provider, version string, capabilities []string) Snapshot {
 	if sp, ok := p.(ShieldCoverageProvider); ok {
 		shieldOff = slices.Clone(sp.PHPShieldOff())
 	}
+	var incomplete map[string]int
+	if ip, ok := p.(IncompleteCheckProvider); ok {
+		incomplete = maps.Clone(ip.IncompleteChecks())
+	}
 	return Snapshot{
+		IncompleteChecks:       incomplete,
 		PHPShieldOff:           shieldOff,
 		WordPressVerification:  wordpress,
 		Queues:                 maps.Clone(p.QueueStatuses()),

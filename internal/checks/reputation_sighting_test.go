@@ -254,7 +254,7 @@ func TestReputationSightingScanTimeBoundaries(t *testing.T) {
 	}
 	paths := sightingLogs(t, map[string]string{"/var/log/secure": strings.Join(lines, "\n") + "\n"})
 	offsets := recordOffsets(lines)
-	ips, records, _ := collectRecentSightings(&config.Config{}, now)
+	ips, records, _ := collectRecentSightings(context.Background(), &config.Config{}, now)
 	for i, c := range cases {
 		if source, ok := ips[c.ip]; ok != c.collected || (ok && source != "SSH login") {
 			t.Errorf("%s collected as %q, want collected %v", c.ip, ips[c.ip], c.collected)
@@ -316,7 +316,7 @@ func TestReputationEximSightingUsesFullServerTime(t *testing.T) {
 	}
 	paths := sightingLogs(t, map[string]string{reputationEximMainlog: strings.Join(lines, "\n") + "\n"})
 	offsets := recordOffsets(lines)
-	ips, records, _ := collectRecentSightings(&config.Config{}, now)
+	ips, records, _ := collectRecentSightings(context.Background(), &config.Config{}, now)
 	for i, c := range cases {
 		if source, ok := ips[c.ip]; ok != c.collected || (ok && source != "SMTP auth failure") {
 			t.Errorf("%s: collected as %q, want collected %v", c.name, ips[c.ip], c.collected)
@@ -491,7 +491,7 @@ func TestReputationSightingPreservesLegacySurfaceChoice(t *testing.T) {
 		g: {reputationEximMainlog, exim, 0, at(time.Minute)},
 		i: {sightingAccessLog, httpLog, 3, at(4 * time.Minute)},
 	}
-	ips, records, _ := collectRecentSightings(cfg, now)
+	ips, records, _ := collectRecentSightings(context.Background(), cfg, now)
 	if fmt.Sprint(ips) != fmt.Sprint(wantIPs) {
 		t.Fatalf("sightings collected %v, want %v", ips, wantIPs)
 	}
