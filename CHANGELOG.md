@@ -11,12 +11,6 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Security
 
-- Realtime monitoring recognizes bind mounts whose names contain nonbreaking spaces.
-- CSM checks long mail filters promptly and keeps quoted text from changing which messages a filter matches.
-- CSM reports oversized mail envelopes even when the first line is too long.
-- Concurrent database reads share the same response limit.
-- CSM rejects oversized update downloads and incomplete release information.
-- WordPress plugins that expand too far during verification still receive the usual malware checks.
 - One account can no longer delay PHP and WordPress checks for other sites.
 - CSM reports changes to root startup files, scheduled jobs, login settings, system services and preloaded libraries, including changes made while monitoring was stopped.
 - With file quarantine on, CSM takes new libraries that no package owns off the system preload list and records how to undo it.
@@ -44,6 +38,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 - Queued findings now survive a restart even when a subnet spray includes an invalid timestamp.
 - An incomplete release reply no longer hides an available CSM update.
+- Escaped quotes in a mail filter no longer change which messages CSM thinks the filter matches.
+- Realtime monitoring now follows bind mounts whose names contain nonbreaking spaces.
 - A threat feed download that breaks off no longer replaces the complete list.
 - Installing the CSM package in an unprivileged container now completes, with a warning when the container cannot protect the CSM binary.
 - If package removal stops, CSM explains what to fix and reports whether the service is running or its status is unknown.
