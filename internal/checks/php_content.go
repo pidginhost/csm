@@ -1835,7 +1835,7 @@ func phpStringLiteralValue(code string, start, end int) string {
 			continue
 		}
 		switch esc {
-		case 'x':
+		case 'x', 'X':
 			if i+1 >= end || !isHexDigit(code[i+1]) {
 				b.WriteByte('\\')
 				b.WriteByte(esc)
@@ -1857,7 +1857,7 @@ func phpStringLiteralValue(code string, start, end int) string {
 			}
 			value := 0
 			j := i + 2
-			for ; j < end && isHexDigit(code[j]); j++ {
+			for ; j < end && isHexDigit(code[j]) && value <= 0x10ffff; j++ {
 				value = value*16 + hexVal(code[j])
 			}
 			if j >= end || code[j] != '}' {

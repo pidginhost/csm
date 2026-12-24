@@ -128,7 +128,7 @@ func TestReverifyWithholdsDemotionFromLowEntropyLivePHP(t *testing.T) {
 			// The content analysis reads names joined from literals itself, so
 			// those are withheld as a live detection.
 			want := "active PHP or web content"
-			if name == "fragmented callback" || name == "callback API with fragmented target" {
+			if name == "fragmented callback" || name == "callback API with fragmented target" || name == "indexed callable" {
 				want = "still flagged by current detection logic: " + indicatorHiddenName
 			}
 			if !strings.Contains(res.Detail, want) {

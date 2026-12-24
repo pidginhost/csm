@@ -14,23 +14,27 @@ const (
 )
 
 var indirectFuncKinds = map[string]indirectFuncKind{
-	"base64_decode":   indirectDecoder,
-	"gzinflate":       indirectDecoder,
-	"gzuncompress":    indirectDecoder,
-	"gzdecode":        indirectDecoder,
-	"bzdecompress":    indirectDecoder,
-	"str_rot13":       indirectDecoder,
-	"rawurldecode":    indirectDecoder,
-	"eval":            indirectEval,
-	"assert":          indirectEval,
-	"create_function": indirectEval,
-	"system":          indirectShell,
-	"passthru":        indirectShell,
-	"exec":            indirectShell,
-	"shell_exec":      indirectShell,
-	"popen":           indirectShell,
-	"proc_open":       indirectShell,
-	"pcntl_exec":      indirectShell,
+	"base64_decode":    indirectDecoder,
+	"gzinflate":        indirectDecoder,
+	"gzuncompress":     indirectDecoder,
+	"gzdecode":         indirectDecoder,
+	"bzdecompress":     indirectDecoder,
+	"str_rot13":        indirectDecoder,
+	"rawurldecode":     indirectDecoder,
+	"hex2bin":          indirectDecoder,
+	"strrev":           indirectDecoder,
+	"urldecode":        indirectDecoder,
+	"convert_uudecode": indirectDecoder,
+	"eval":             indirectEval,
+	"assert":           indirectEval,
+	"create_function":  indirectEval,
+	"system":           indirectShell,
+	"passthru":         indirectShell,
+	"exec":             indirectShell,
+	"shell_exec":       indirectShell,
+	"popen":            indirectShell,
+	"proc_open":        indirectShell,
+	"pcntl_exec":       indirectShell,
 }
 
 // callbackLaterArgFuncs invoke a callback that is not always their first
@@ -84,10 +88,20 @@ type phpNameValue struct {
 	known     bool
 	assembled bool             // text was put together from pieces
 	kind      indirectFuncKind // named by the latest assignment
-	// hidden is named by any assignment that spelled it in pieces or numbers.
-	// Later assignments do not clear it, so a dead decoy cannot.
-	hidden indirectFuncKind
-	marks  phpValueMark
+	hidden    indirectFuncKind
+	digits    indirectFuncKind
+	marks     phpValueMark
+	array     *phpNameArray
+	depth     int
+}
+
+func (v *phpNameValue) classify() {
+	v.known = true
+	v.kind = indirectNameKind(v.text)
+	if v.assembled {
+		v.hidden = v.kind
+	}
+	v.digits = phpDigitNameKind(v.text)
 }
 
 // phpCallWindow gathers what one statement, or one line, does.
@@ -99,26 +113,52 @@ type phpCallWindow struct {
 	codedCall bool             // a value built from character codes is called
 }
 
-// phpIndirectScan walks code once. Variables are not scoped to functions:
-// `global`, captures and includes all cross them, and a name has to resolve to
-// a dangerous function before a collision matters.
+type phpCallFrame struct {
+	phpCallWindow
+	callback  int // argument number, counting down to the callback
+	start     int // start of this argument, excluding whitespace
+	brackets  int
+	condition bool
+}
+
+type phpNameWrite struct {
+	block     int
+	base, key string
+	value     phpNameValue
+}
+
+type phpFunctionScope struct {
+	outer map[string]*phpNameValue
+	depth int
+}
+
 type phpIndirectScan struct {
 	code string
 	vars map[string]*phpNameValue
 	stmt phpCallWindow
 	line phpCallWindow
 
-	targets    []string         // variables the current statement assigns
-	carried    indirectFuncKind // names the statement's values spell
-	binding    bool             // between a foreach `as` and its closing paren
-	foldedTo   int              // end of the last folded expression
-	codes      []byte           // current run of comma-separated numbers
-	callback   int              // open paren of the latest callback function
-	parens     []bool           // open parens; true when it takes a callback
-	indirect   bool
-	sameLine   bool
-	hiddenName bool
-	charCodes  bool
+	targets       []phpNameWrite   // variables the current statement assigns
+	carried       indirectFuncKind // names the statement's values spell
+	binding       bool             // between a foreach `as` and its closing paren
+	foldedTo      int              // end of the last folded expression
+	codes         []byte           // current run of comma-separated numbers
+	callback      int
+	callbackArg   int
+	conditionOpen int
+	conditional   bool
+	parens        []phpCallFrame
+	openings      map[int]phpCallWindow
+	scopes        []phpFunctionScope
+	depth         int
+	function      bool
+	captures      map[string]*phpNameValue
+	global        bool
+	branches      []phpNameWrite
+	indirect      bool
+	sameLine      bool
+	hiddenName    bool
+	charCodes     bool
 }
 
 // detectVarFuncDangerousAssignment reports whether content calls a decoder,
@@ -144,6 +184,7 @@ func phpIndirectCallIndicators(content string) []string {
 		code:     stripPHPCommentsFromCode(content),
 		vars:     map[string]*phpNameValue{},
 		callback: -1,
+		openings: make(map[int]phpCallWindow),
 	}
 	for i := 0; i < len(p.code); {
 		i = p.step(i)
@@ -172,6 +213,7 @@ func (p *phpIndirectScan) step(i int) int {
 		p.endCodes()
 	}
 	if label, body, ok := phpHeredocOpen(p.code, i); ok {
+		p.fold(i)
 		end := phpHeredocEnd(p.code, body, label)
 		if !strings.Contains(p.code[i:body], "'") {
 			p.readInterpolated(p.code[body:end])
@@ -183,11 +225,53 @@ func (p *phpIndirectScan) step(i int) int {
 		p.endLine()
 	case c == ';' || c == '{' || c == '}':
 		p.endStatement()
+		if c == '{' {
+			p.depth++
+			if p.function {
+				p.scopes = append(p.scopes, phpFunctionScope{p.vars, p.depth})
+				p.vars = p.captures
+				if p.vars == nil {
+					p.vars = make(map[string]*phpNameValue)
+				}
+				p.captures = nil
+			}
+		} else if c == '}' && p.depth > 0 {
+			p.mergeBranch()
+			if n := len(p.scopes); n > 0 && p.scopes[n-1].depth == p.depth {
+				p.vars = p.scopes[n-1].outer
+				p.scopes = p.scopes[:n-1]
+			}
+			p.depth--
+		}
+		p.function = false
+		p.captures = nil
+		p.global = false
+		p.conditional = false
 	case c == '(':
 		if !p.opensArguments(i) {
 			p.fold(i)
 		}
-		p.parens = append(p.parens, p.callback == i)
+		frame := phpCallFrame{phpCallWindow: p.openings[i], start: skipPHPWhitespace(p.code, i+1)}
+		delete(p.openings, i)
+		frame.condition = p.conditionOpen == i && i > 0
+		if p.callback == i {
+			frame.callback = p.callbackArg
+		}
+		p.parens = append(p.parens, frame)
+	case c == '[' || c == ']' || c == ',':
+		if f := p.frame(); f != nil {
+			switch {
+			case c == '[':
+				f.brackets++
+			case c == ']':
+				f.brackets--
+			case f.brackets == 0:
+				f.start = skipPHPWhitespace(p.code, i+1)
+				if f.callback > 0 {
+					f.callback--
+				}
+			}
+		}
 	case c == ')':
 		p.closeParen(i)
 	case c == '`':
@@ -219,19 +303,39 @@ func (p *phpIndirectScan) endStatement() {
 	if p.stmt.hidden&indirectDecoder != 0 {
 		marks |= markHiddenDecoded
 	}
-	for _, name := range p.targets {
-		v := p.value(name)
+	for _, write := range p.targets {
+		v := write.value
 		v.marks |= marks
-		v.hidden |= p.carried
+		v.digits |= p.carried
+		p.storeValue(write.base, write.key, v)
 	}
-	sink, hidden := p.stmt.sink()
-	p.indirect = p.indirect || sink
-	p.hiddenName = p.hiddenName || hidden
-	p.charCodes = p.charCodes || p.stmt.codedCall && p.stmt.marks&markRequest != 0
 	p.stmt = phpCallWindow{}
 	p.targets = p.targets[:0]
 	p.carried = 0
 	p.binding = false
+}
+
+func (v *phpNameValue) merge(old phpNameValue) {
+	v.depth = old.depth
+	v.hidden |= old.hidden
+	v.kind |= old.kind
+	v.digits |= old.digits
+	v.marks |= old.marks
+}
+
+// Bindings from the untaken path become possible again after the block.
+func (p *phpIndirectScan) mergeBranch() {
+	for len(p.branches) > 0 {
+		i := len(p.branches) - 1
+		old := p.branches[i]
+		if old.block != p.depth {
+			break
+		}
+		p.branches = p.branches[:i]
+		v := p.lookup(old.base, old.key)
+		v.merge(old.value)
+		p.storeValue(old.base, old.key, v)
+	}
 }
 
 func (p *phpIndirectScan) endLine() {
@@ -253,39 +357,77 @@ func (w phpCallWindow) sink() (found, hidden bool) {
 	if (w.calls|w.direct)&indirectEval != 0 {
 		sinks |= w.calls & indirectDecoder
 	}
-	decoded := w.direct&indirectEval != 0 && w.marks&markIndirectDecoded != 0
+	decoded := (w.calls|w.direct)&indirectEval != 0 && w.marks&markIndirectDecoded != 0
 	return sinks != 0 || decoded, sinks&w.hidden != 0 || decoded && w.marks&markHiddenDecoded != 0
 }
 
-func (p *phpIndirectScan) value(name string) *phpNameValue {
-	v := p.vars[name]
-	if v == nil {
-		v = &phpNameValue{}
-		p.vars[name] = v
+// A literal $GLOBALS index aliases the top-level variable in both directions.
+func (p *phpIndirectScan) bindings(base, key string) (map[string]*phpNameValue, string, string) {
+	if base == "GLOBALS" && len(key) > 2 && key[0] == '[' && isPHPIdentifier(key[1:len(key)-1]) {
+		name := key[1 : len(key)-1]
+		if len(p.scopes) > 0 {
+			return p.scopes[0].outer, name, name
+		}
+		return p.vars, name, name
 	}
-	return v
+	return p.vars, base, key
+}
+
+func (p *phpIndirectScan) storeValue(base, key string, v phpNameValue) {
+	vars, base, key := p.bindings(base, key)
+	b := vars[base]
+	if b == nil {
+		b = &phpNameValue{}
+		vars[base] = b
+	}
+	if key == base {
+		*b = v
+		return
+	}
+	if b.array == nil {
+		b.array = new(phpNameArray)
+	}
+	b.array.put(key, v)
+}
+
+func (p *phpIndirectScan) frame() *phpCallFrame {
+	if len(p.parens) == 0 {
+		return nil
+	}
+	return &p.parens[len(p.parens)-1]
 }
 
 func (p *phpIndirectScan) mark(marks phpValueMark) {
 	p.stmt.marks |= marks
 	p.line.marks |= marks
+	if f := p.frame(); f != nil {
+		f.marks |= marks
+	}
 }
 
-func (p *phpIndirectScan) call(kind, hidden indirectFuncKind, coded bool) {
-	for _, w := range []*phpCallWindow{&p.stmt, &p.line} {
-		w.calls |= kind | hidden
-		w.hidden |= hidden
-		w.codedCall = w.codedCall || coded
+// Bind evidence to the argument list of the actual call. Other arguments
+// of an enclosing expression must not turn a finding into a quarantine.
+func (p *phpIndirectScan) call(open int, kind, hidden indirectFuncKind, coded bool) {
+	w := phpCallWindow{calls: kind | hidden, hidden: hidden, codedCall: coded}
+	if open < 0 {
+		f := p.frame()
+		f.calls |= w.calls
+		f.hidden |= hidden
+		f.codedCall = f.codedCall || coded
+	} else {
+		p.openings[open] = w
 	}
-	// Decoders are left out: plugins split base64_decode to pass marketplace
-	// validators, and decoding alone runs nothing.
+	p.line.calls |= w.calls
+	p.stmt.calls |= w.calls
+	p.stmt.hidden |= hidden
 	if hidden&(indirectEval|indirectShell) != 0 {
 		p.hiddenName = true
 	}
 }
 
-func (p *phpIndirectScan) inCallback() bool {
-	return len(p.parens) > 0 && p.parens[len(p.parens)-1]
+func (p *phpIndirectScan) inCallback(i int) bool {
+	f := p.frame()
+	return f != nil && f.callback == 1 && f.start == i
 }
 
 func (p *phpIndirectScan) nextIs(pos int, c byte) bool {
@@ -295,12 +437,33 @@ func (p *phpIndirectScan) nextIs(pos int, c byte) bool {
 
 func (p *phpIndirectScan) closeParen(i int) {
 	p.binding = false
-	if len(p.parens) > 0 {
-		p.parens = p.parens[:len(p.parens)-1]
+	f := p.frame()
+	if f == nil {
+		return
 	}
-	// The result of an expression that spells a name is called in place.
-	if (p.carried != 0 || p.stmt.marks&markCharCodes != 0) && p.nextIs(i+1, '(') {
-		p.call(0, p.carried, p.carried == 0)
+	p.parens = p.parens[:len(p.parens)-1]
+	if f.condition && !p.nextIs(i+1, '{') {
+		p.conditional = true
+	}
+	sink, hidden := f.sink()
+	p.indirect = p.indirect || sink
+	p.hiddenName = p.hiddenName || hidden
+	p.charCodes = p.charCodes || f.codedCall && f.marks&markRequest != 0
+	marks := f.marks
+	if (f.calls|f.direct)&indirectDecoder != 0 {
+		marks |= markDecoded
+	}
+	if f.calls&indirectDecoder != 0 {
+		marks |= markIndirectDecoded
+	}
+	if f.hidden&indirectDecoder != 0 {
+		marks |= markHiddenDecoded
+	}
+	p.mark(marks)
+	if open := skipPHPWhitespace(p.code, i+1); open < len(p.code) && p.code[open] == '(' {
+		if _, known := p.openings[open]; !known && (p.carried != 0 || f.marks&markCharCodes != 0) {
+			p.call(open, 0, p.carried, p.carried == 0)
+		}
 	}
 }
 
@@ -313,14 +476,21 @@ func (p *phpIndirectScan) fold(i int) {
 	}
 	v, end, ok := p.constant(i, 0)
 	p.foldedTo = end
-	kind := indirectNameKind(v.text)
-	if kind == 0 || !v.assembled || p.follows(i, ".") {
+	if !ok && p.inCallback(i) && phpBuiltinOpen(p.code, i, "chr") >= 0 {
+		p.call(-1, 0, 0, true)
+	}
+	if !v.assembled {
 		return
 	}
-	called := end < len(p.code) &&
-		(p.code[end] == '(' || p.code[end] == ')' && p.nextIs(end+1, '('))
-	if called || ok && p.inCallback() {
-		p.call(0, kind, false)
+	kind := indirectNameKind(v.text)
+	switch {
+	case end < len(p.code) && p.code[end] == '(':
+		p.call(end, 0, kind, false)
+	case ok && p.inCallback(i):
+		p.call(-1, 0, kind, false)
+	case kind != 0 && len(p.targets) > 0 && !p.follows(i, ".") && (p.follows(i, "?:") || end < len(p.code) && p.code[end] == '?'):
+		// A dynamic alternative does not invalidate a complete constant arm.
+		p.targets[len(p.targets)-1].value.hidden |= kind
 	}
 }
 
@@ -334,7 +504,15 @@ func (p *phpIndirectScan) follows(i int, chars string) bool {
 // grouping an expression.
 func (p *phpIndirectScan) opensArguments(i int) bool {
 	prev := skipPHPWhitespaceBack(p.code, 0, i)
-	return prev > 0 && (isPHPIdentifierPart(p.code[prev-1]) || p.follows(i, ")]}"))
+	start := prev
+	for start > 0 && isPHPIdentifierPart(p.code[start-1]) {
+		start--
+	}
+	switch strings.ToLower(p.code[start:prev]) {
+	case "return", "echo", "print", "yield", "throw", "php":
+		return false
+	}
+	return start < prev || p.follows(i, ")]}")
 }
 
 // literal reads the quoted string at i for the values it carries.
@@ -348,7 +526,7 @@ func (p *phpIndirectScan) literal(i int) int {
 		p.carried |= phpDigitNameKind(text)
 		switch text {
 		case "chr":
-			p.stmt.marks |= markCharCodes
+			p.mark(markCharCodes)
 		case "php://input":
 			p.mark(markRequest)
 		}
@@ -377,106 +555,131 @@ func (p *phpIndirectScan) readInterpolated(body string) {
 }
 
 func (p *phpIndirectScan) read(name string) {
-	if isRequestSuperglobalVariable(name) {
+	p.readValue(name, name)
+}
+
+func (p *phpIndirectScan) lookup(base, key string) phpNameValue {
+	vars, base, key := p.bindings(base, key)
+	b := vars[base]
+	if b == nil {
+		return phpNameValue{}
+	}
+	if key == base {
+		return *b
+	}
+	if b.array != nil {
+		return b.array.lookup(key)
+	}
+	return phpNameValue{marks: b.marks}
+}
+
+func (p *phpIndirectScan) readValue(base, key string) {
+	if isRequestSuperglobalVariable(base) {
 		p.mark(markRequest)
 		return
 	}
-	if v := p.vars[name]; v != nil {
-		p.mark(v.marks)
-		p.carried |= v.hidden
-	}
+	v := p.lookup(base, key)
+	p.mark(v.marks)
+	p.carried |= v.digits
+}
+
+func (p *phpIndirectScan) member(i int) bool {
+	end := skipPHPWhitespaceBack(p.code, 0, i)
+	return strings.HasSuffix(p.code[:end], "->") || strings.HasSuffix(p.code[:end], "::")
 }
 
 func (p *phpIndirectScan) variable(i int) int {
-	base, key, next, ok := phpVariableAt(p.code, i)
+	base, key, next, ok := p.phpVariableAt(p.code, i)
 	if !ok {
 		return i + 1
 	}
+	if p.captures != nil {
+		if v := p.vars[base]; v != nil {
+			captured := *v
+			captured.depth = p.depth + 1
+			p.captures[base] = &captured
+		}
+	}
+	if p.global {
+		p.vars[base] = p.scopes[0].outer[base]
+	}
+	if p.member(i) {
+		return i + 1 + len(base)
+	}
 	at := skipPHPWhitespace(p.code, next)
 	if at < len(p.code) && p.code[at] == '(' {
-		p.callVariable(base, key)
+		p.callVariable(base, key, at)
 		return next
 	}
 	if op, direct, appended, assigns := phpAssignmentOperator(p.code, at); assigns {
-		p.targets = append(p.targets, base)
+		write := phpNameWrite{base: base, key: key}
 		if direct || appended {
-			p.assign(base, key, at+op, appended)
+			write.value = p.assign(base, key, at+op, appended)
 		}
+		p.targets = append(p.targets, write)
 		return at + op
 	}
 
 	p.fold(i)
-	p.read(base)
+	p.readValue(base, key)
 	if p.binding {
-		p.targets = append(p.targets, base)
+		p.targets = append(p.targets, phpNameWrite{base: base, key: key})
 	}
-	if v := p.vars[key]; v != nil && p.inCallback() && (p.nextIs(next, ',') || p.nextIs(next, ')')) {
-		p.call(v.kind, v.hidden, false)
+	if p.inCallback(i) && (p.nextIs(next, ',') || p.nextIs(next, ')')) {
+		p.callVariable(base, key, -1)
 	}
-	// Resume inside an index, whose own reads count too.
 	return i + 1 + len(base)
 }
 
-func (p *phpIndirectScan) callVariable(base, key string) {
-	b := p.vars[base]
-	if b == nil {
-		return
-	}
-	if key == "" {
-		// An index known only at runtime can pick any element.
-		p.call(0, b.hidden, false)
-		return
-	}
-	v := p.vars[key]
-	if v == nil {
-		v = b
-	}
-	coded := v.kind|v.hidden == 0 && !v.known && b.marks&markCharCodes != 0
-	p.call(v.kind, v.hidden, coded)
+func (p *phpIndirectScan) callVariable(base, key string, open int) {
+	v := p.lookup(base, key)
+	hidden := v.hidden | v.digits
+	coded := v.kind|hidden == 0 && !v.known && v.marks&markCharCodes != 0
+	p.call(open, v.kind, hidden, coded)
 }
 
-func (p *phpIndirectScan) assign(base, key string, pos int, appended bool) {
+// Apply writes at the end of the statement so a read on the right hand
+// side, including a call through the old binding, sees the previous value.
+func (p *phpIndirectScan) assign(base, key string, pos int, appended bool) phpNameValue {
 	pos = skipPHPWhitespace(p.code, pos)
 	if pos < len(p.code) && p.code[pos] == '&' {
-		pos++
+		pos = skipPHPWhitespace(p.code, pos+1)
 	}
+	prev := p.lookup(base, key)
 	set, end, ok := p.constant(pos, 0)
 	if ok {
 		p.foldedTo = max(p.foldedTo, end)
 	}
-	if key == "" {
-		if ok && set.assembled {
-			p.value(base).hidden |= indirectNameKind(set.text)
-		}
-		return
-	}
-	v := p.value(key)
 	if appended {
-		if !ok || !v.known || len(v.text)+len(set.text) > maxPHPNameText {
-			v.known = false
-			return
+		if !ok || !prev.known || len(prev.text)+len(set.text) > maxPHPNameText {
+			return phpNameValue{marks: prev.marks, digits: prev.digits, depth: p.depth}
 		}
-		set.text, set.assembled = v.text+set.text, true
-	} else {
-		v.marks &^= markCharCodes
+		set.text, set.assembled = prev.text+set.text, true
+		set.marks = prev.marks
 	}
-	v.text, v.known, v.assembled = set.text, ok, set.assembled
-	v.kind = 0
 	if ok {
-		v.kind = indirectNameKind(set.text)
-		if set.assembled {
-			v.hidden |= v.kind
+		set.classify()
+		if end < len(p.code) && p.code[end] == ')' && p.nextIs(end+1, '(') {
+			p.call(skipPHPWhitespace(p.code, end+1), set.kind, set.hidden, false)
 		}
-		v.hidden |= phpDigitNameKind(set.text)
-	} else if pos < len(p.code) && isPHPQuote(p.code[pos]) {
-		// The rest of the expression is unknown; the name in front still counts.
-		if text, _, _, literal := p.literalText(pos); literal {
-			v.kind = indirectNameKind(text)
+	} else {
+		if end < len(p.code) && p.code[end] == '?' {
+			set.classify()
+			set.known = false
+		} else {
+			set = phpNameValue{}
+			if !appended {
+				set.array, _ = p.arrayText(pos, 0)
+			}
 		}
 	}
-	if key != base {
-		p.value(base).hidden |= v.hidden
+	set.depth = p.depth
+	if p.conditional {
+		set.merge(prev)
+	} else if prev.depth < p.depth && (prev.hidden|prev.kind|prev.digits != 0 || prev.marks != 0) {
+		p.branches = append(p.branches, phpNameWrite{base: base, key: key, value: prev, block: p.depth})
 	}
+	return set
 }
 
 func (p *phpIndirectScan) identifier(i int) int {
@@ -485,6 +688,18 @@ func (p *phpIndirectScan) identifier(i int) int {
 		end++
 	}
 	name := strings.ToLower(p.code[i:end])
+	if name == "function" && !p.member(i) {
+		p.function = true
+	}
+	if name == "use" && p.function {
+		p.captures = make(map[string]*phpNameValue)
+	}
+	if name == "global" && len(p.scopes) > 0 && !p.member(i) {
+		p.global = true
+	}
+	if (name == "if" || name == "elseif") && !p.member(i) {
+		p.conditionOpen = skipPHPWhitespace(p.code, end)
+	}
 	if name == "as" {
 		p.binding = true
 		return end
@@ -492,7 +707,7 @@ func (p *phpIndirectScan) identifier(i int) int {
 	kind := indirectFuncKinds[name]
 	_, first := callbackFirstArgFuncs[name]
 	_, later := callbackLaterArgFuncs[name]
-	if name != "chr" && kind == 0 && !first && !later {
+	if name != "join" && name != "implode" && name != "chr" && kind == 0 && !first && !later {
 		return end
 	}
 	open := skipPHPWhitespace(p.code, end)
@@ -501,18 +716,25 @@ func (p *phpIndirectScan) identifier(i int) int {
 		start--
 	}
 	if open >= len(p.code) || p.code[open] != '(' || !canStartPHPFunctionName(p.code, start) ||
-		precededByFunctionKeyword(p.code, i) {
+		p.member(start) || precededByFunctionKeyword(p.code, i) {
 		return end
 	}
 	switch {
-	case name == "chr":
-		p.fold(i)
-		p.stmt.marks |= markCharCodes
+	case name == "chr" || name == "implode" || name == "join":
+		p.fold(start)
+		if name == "chr" {
+			p.mark(markCharCodes)
+		}
 	case kind != 0:
+		p.openings[open] = phpCallWindow{direct: kind}
 		p.stmt.direct |= kind
 		p.line.direct |= kind
 	default:
 		p.callback = open
+		p.callbackArg = 1
+		if later {
+			p.callbackArg = 2
+		}
 	}
 	return end
 }
@@ -559,12 +781,17 @@ func (p *phpIndirectScan) constant(pos, depth int) (phpNameValue, int, bool) {
 	for terms := 0; ; terms++ {
 		pos = skipPHPWhitespace(p.code, pos)
 		term, next, ok := p.operand(pos, depth)
+		// A call binds more tightly than concatenation. The final
+		// operand is the callee even after unrelated literal output.
+		pos = skipPHPWhitespace(p.code, next)
+		if ok && pos < len(p.code) && p.code[pos] == '(' {
+			return term, pos, false
+		}
 		if !ok || len(out.text)+len(term.text) > maxPHPNameText {
 			return phpNameValue{}, next, false
 		}
 		out.text += term.text
 		out.assembled = terms > 0 || term.assembled
-		pos = skipPHPWhitespace(p.code, next)
 		if pos >= len(p.code) {
 			return out, pos, true
 		}
@@ -580,6 +807,18 @@ func (p *phpIndirectScan) operand(pos, depth int) (phpNameValue, int, bool) {
 		return phpNameValue{}, pos, false
 	}
 	switch c := p.code[pos]; {
+	case c == '<':
+		return p.heredocText(pos)
+	case isPHPDecimalDigit(c):
+		end := pos + 1
+		for end < len(p.code) && isPHPIdentifierPart(p.code[end]) {
+			end++
+		}
+		if end-pos > maxPHPNameText {
+			return phpNameValue{}, end, false
+		}
+		n, err := strconv.ParseInt(p.code[pos:end], 0, 64)
+		return phpNameValue{text: strconv.FormatInt(n, 10)}, end, err == nil
 	case isPHPQuote(c):
 		text, assembled, end, ok := p.literalText(pos)
 		return phpNameValue{text: text, assembled: assembled}, end, ok
@@ -592,7 +831,12 @@ func (p *phpIndirectScan) operand(pos, depth int) (phpNameValue, int, bool) {
 	case c == '$':
 		return p.variableText(pos)
 	case c == '\\' || c == 'c' || c == 'C':
-		return p.chrText(pos)
+		if phpBuiltinOpen(p.code, pos, "chr") >= 0 {
+			return p.chrText(pos)
+		}
+		return p.joinText(pos, depth)
+	case c == 'i' || c == 'I' || c == 'j' || c == 'J':
+		return p.joinText(pos, depth)
 	}
 	return phpNameValue{}, pos, false
 }
@@ -600,15 +844,15 @@ func (p *phpIndirectScan) operand(pos, depth int) (phpNameValue, int, bool) {
 // variableText is the constant held by the variable at pos, or by one
 // character of it: $alphabet[4].
 func (p *phpIndirectScan) variableText(pos int) (phpNameValue, int, bool) {
-	base, key, next, ok := phpVariableAt(p.code, pos)
+	base, key, next, ok := p.phpVariableAt(p.code, pos)
 	if !ok || key == "" {
 		return phpNameValue{}, pos + 1, false
 	}
-	if v := p.vars[key]; v != nil && v.known {
+	if v := p.lookup(base, key); v.known {
 		return phpNameValue{text: v.text, assembled: v.assembled}, next, true
 	}
-	if v := p.vars[base]; v != nil && v.known && len(key) > len(base)+2 {
-		if at, err := strconv.Atoi(key[len(base)+1 : len(key)-1]); err == nil && at >= 0 && at < len(v.text) {
+	if v := p.vars[base]; v != nil && v.known && len(key) > 2 && key != base {
+		if at, err := strconv.Atoi(key[1 : len(key)-1]); err == nil && at >= 0 && at < len(v.text) {
 			return phpNameValue{text: v.text[at : at+1], assembled: true}, next, true
 		}
 	}
@@ -616,42 +860,42 @@ func (p *phpIndirectScan) variableText(pos int) (phpNameValue, int, bool) {
 }
 
 func (p *phpIndirectScan) chrText(pos int) (phpNameValue, int, bool) {
-	at := pos
-	if p.code[at] == '\\' {
-		at++
-	}
-	if len(p.code)-at < 3 || !strings.EqualFold(p.code[at:at+3], "chr") {
-		return phpNameValue{}, pos, false
-	}
-	at = skipPHPWhitespace(p.code, at+3)
-	if at >= len(p.code) || p.code[at] != '(' {
-		return phpNameValue{}, pos, false
-	}
-	at = skipPHPWhitespace(p.code, at+1)
-	if at >= len(p.code) {
-		return phpNameValue{}, pos, false
-	}
-	token, base := "", 0
-	if isPHPQuote(p.code[at]) {
-		text, _, end, ok := p.literalText(at)
-		if !ok {
-			return phpNameValue{}, pos, false
-		}
-		token, base, at = text, 10, end
-	} else {
-		end := at
-		for end < len(p.code) && isPHPIdentifierPart(p.code[end]) {
-			end++
-		}
-		token, at = p.code[at:end], end
-	}
-	code, err := strconv.ParseInt(token, base, 32)
-	at = skipPHPWhitespace(p.code, at)
-	if err != nil || at >= len(p.code) || p.code[at] != ')' {
+	at := phpBuiltinOpen(p.code, pos, "chr") + 1
+	bounded := *p
+	bounded.code = p.code[:min(len(p.code), at+maxPHPNameText)]
+	code, at, ok := bounded.codeInteger(at, 0, 0)
+	if !ok || at >= len(bounded.code) || p.code[at] != ')' {
 		return phpNameValue{}, pos, false
 	}
 	// PHP takes the code modulo 256.
 	return phpNameValue{text: string([]byte{byte(code & 0xff)}), assembled: true}, at + 1, true
+}
+
+func (p *phpIndirectScan) heredocText(pos int) (phpNameValue, int, bool) {
+	label, body, ok := phpHeredocOpen(p.code, pos)
+	if !ok {
+		return phpNameValue{}, pos, false
+	}
+	end := phpHeredocEnd(p.code, body, label)
+	if end-body > maxPHPNameLiteral || end-body < len(label) || !strings.HasSuffix(p.code[body:end], label) {
+		return phpNameValue{}, end, false
+	}
+	line := strings.LastIndexAny(p.code[body:end-len(label)], "\r\n") + 1
+	indent := p.code[body+line : end-len(label)]
+	if strings.Trim(indent, " \t") != "" {
+		return phpNameValue{}, end, false
+	}
+	raw := p.code[body : body+line]
+	raw = strings.TrimSuffix(strings.TrimSuffix(raw, "\n"), "\r")
+	if !strings.HasPrefix(raw, indent) {
+		return phpNameValue{}, end, false
+	}
+	raw = raw[len(indent):]
+	if strings.Contains(p.code[pos:body], "'") {
+		return phpNameValue{text: raw}, end, len(raw) <= maxPHPNameText
+	}
+	text, assembled, _, ok := p.doubleQuotedText(raw, end)
+	return phpNameValue{text: text, assembled: assembled}, end, ok
 }
 
 // literalText is the runtime text of the quoted string at pos. assembled
@@ -662,9 +906,17 @@ func (p *phpIndirectScan) literalText(pos int) (text string, assembled bool, nex
 		return "", false, end + 1, false
 	}
 	raw := p.code[pos+1 : end]
-	if p.code[pos] == '\'' || !strings.Contains(raw, "$") {
+	if p.code[pos] == '\'' {
 		text = phpStringLiteralValue(p.code, pos, end)
-		return text, text != strings.ReplaceAll(raw, `\\`, `\`), end + 1, len(text) <= maxPHPNameText
+		return text, false, end + 1, len(text) <= maxPHPNameText
+	}
+	return p.doubleQuotedText(raw, end+1)
+}
+
+func (p *phpIndirectScan) doubleQuotedText(raw string, next int) (text string, assembled bool, _ int, ok bool) {
+	if !strings.Contains(raw, "$") {
+		text = phpStringLiteralValue(`"`+raw, 0, len(raw)+1)
+		return text, text != strings.ReplaceAll(raw, `\\`, `\`), next, len(text) <= maxPHPNameText
 	}
 	from := 0
 	for i := 0; i < len(raw); i++ {
@@ -681,14 +933,15 @@ func (p *phpIndirectScan) literalText(pos int) (text string, assembled bool, nex
 		} else if i > from && raw[i-1] == '{' {
 			start, braced = i-1, true // "{$name}"
 		}
-		_, key, after, found := phpVariableAt(raw, name)
-		v := p.vars[key]
-		if !found || v == nil || !v.known || (braced && (after >= len(raw) || raw[after] != '}')) {
-			return "", false, end + 1, false
+		inner := *p
+		inner.code = raw
+		v, after, found := inner.variableText(name)
+		if !found || (braced && (after >= len(raw) || raw[after] != '}')) {
+			return "", false, next, false
 		}
 		text += phpStringLiteralValue(`"`+raw[from:start], 0, start-from+1) + v.text
 		if len(text) > maxPHPNameText {
-			return "", false, end + 1, false
+			return "", false, next, false
 		}
 		if braced {
 			after++
@@ -696,35 +949,45 @@ func (p *phpIndirectScan) literalText(pos int) (text string, assembled bool, nex
 		from, i = after, after-1
 	}
 	text += phpStringLiteralValue(`"`+raw[from:], 0, len(raw)-from+1)
-	return text, true, end + 1, len(text) <= maxPHPNameText
+	return text, true, next, len(text) <= maxPHPNameText
 }
 
 // phpVariableAt reads the variable at dollar with its constant indexes. key
 // names the element, or is empty when an index is only known at runtime. next
 // is the position after the indexes that could be read.
-func phpVariableAt(code string, dollar int) (base, key string, next int, ok bool) {
+func (p *phpIndirectScan) phpVariableAt(code string, dollar int) (base, key string, next int, ok bool) {
 	base, next, ok = readPHPVariableName(code, dollar)
 	if !ok {
 		return "", "", next, false
 	}
-	key = base
+	key = ""
+	indexed := false
 	for {
-		index, end, constant := phpIndexAt(code, next)
+		index, end, constant := p.phpIndexAt(code, next)
 		if end == 0 {
+			if !indexed {
+				key = base
+			}
 			return base, key, next, true
 		}
-		if !constant || key == "" || len(key) > maxPHPNameText {
+		// Keep a single unresolved variable index distinct from literal keys
+		// so a later write through the same expression replaces the old value.
+		switch {
+		case !indexed && !constant && strings.HasPrefix(index, "$") && isPHPIdentifier(index[1:]):
+			key = index
+		case !constant || indexed && (key == "" || key[0] == '$') || len(key) > maxPHPNameText:
 			key = ""
-		} else {
+		default:
 			key += "[" + index + "]"
 		}
+		indexed = true
 		next = end
 	}
 }
 
 // phpIndexAt reads [index] or the older {index} at open. end is 0 when there
 // is no index there, or one too long or nested to be worth following.
-func phpIndexAt(code string, open int) (index string, end int, constant bool) {
+func (p *phpIndirectScan) phpIndexAt(code string, open int) (index string, end int, constant bool) {
 	open = skipPHPWhitespace(code, open)
 	if open >= len(code) || (code[open] != '[' && code[open] != '{') {
 		return "", 0, false
@@ -737,12 +1000,20 @@ func phpIndexAt(code string, open int) (index string, end int, constant bool) {
 		switch code[i] {
 		case closing:
 			index = strings.TrimSpace(code[open+1 : i])
+			if index == "" && closing == ']' {
+				return "", i + 1, true
+			}
+			if closing == ']' && strings.HasPrefix(index, "$") {
+				if v := p.vars[index[1:]]; v != nil && v.known {
+					return v.text, i + 1, true
+				}
+			}
 			_, err := strconv.ParseUint(index, 10, 32)
 			if closing == '}' && err != nil {
 				return "", 0, false
 			}
 			if len(index) >= 2 && isPHPQuote(index[0]) && index[len(index)-1] == index[0] {
-				return index[1 : len(index)-1], i + 1, true
+				return phpStringLiteralValue(index, 0, len(index)-1), i + 1, true
 			}
 			return index, i + 1, err == nil
 		case '[', '(', '{', ';':

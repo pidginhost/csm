@@ -135,9 +135,9 @@ Manual removal of a malicious rewrite also removes its condition chain, so the c
 
 The PHP content analysis works out which function a script calls through a variable or an expression. It reads names that are:
 
-- joined from pieces, also across several statements or array elements,
-- written with character escapes,
-- built with `chr()`,
+- joined from pieces across statements or with `implode()` or `join()` on array elements,
+- written with character escapes in double quotes or heredocs,
+- built with `chr()` and integer arithmetic,
 - decoded from decimal character codes, such as three digits per character.
 
 | What the script does | Finding |
@@ -147,7 +147,7 @@ The PHP content analysis works out which function a script calls through a varia
 | Calls a hidden command or `assert` function without visible request input | High `suspicious_php_content` |
 | Passes request input to a function built from character codes that CSM cannot resolve | High `suspicious_php_content` |
 
-A hidden decoder name on its own is not reported, because some plugins split `base64_decode`. Automatic quarantine acts on the Critical finding. The realtime monitor does not run this analysis on every write; scheduled scans do.
+CSM checks which argument supplies a callback and tracks replacement values before the call. A hidden decoder name on its own is not reported, because some plugins split `base64_decode`. Automatic quarantine acts on the Critical finding. The realtime monitor does not run this analysis on every write; scheduled scans do.
 
 ### JavaScript keylogger analysis
 

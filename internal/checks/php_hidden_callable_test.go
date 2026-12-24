@@ -97,7 +97,7 @@ func TestOneCallableSignalIsHigh(t *testing.T) {
 		"unresolved codes mapped":   `$s=implode('',array_map('chr',$n)); $s(REQ);`,
 		"plain name as a callback":  `$a='system'; array_map($a, array(REQ));`,
 		"plain name in a choice":    `$a='system' ?: 'trim'; $a(REQ);`,
-		"computed codes":            `$s=chr(100+15).chr(100+21).chr(100+15); $s(REQ);`,
+		"computed codes":            `$s=chr(100+15).chr(100+$offset).chr(100+15); $s(REQ);`,
 		"unresolved codes inline":   `(chr($x).chr($y))(REQ);`,
 		"request on the same line":  `$a='shell_'.'exec'; $a('uptime'); echo REQ;`,
 		"decoder on the same line":  `$f='base'.'64_decode'; $x=$f($y); echo $x; EVAL($tpl);`,
@@ -125,6 +125,7 @@ func TestUnresolvedCallableIsNoQuarantineSignal(t *testing.T) {
 
 func TestHiddenCallableLeavesOrdinaryCodeAlone(t *testing.T) {
 	for name, src := range map[string]string{
+		"computed harmless name":    `$s=chr(100+15).chr(100+21).chr(100+15); $s(REQ);`,
 		"split harmless name":       `$a='str'.'len'; $a(REQ);`,
 		"chr built harmless name":   `$a=chr(116).chr(114).chr(105).chr(109); $a(REQ);`,
 		"decoder without a sink":    `$f='base'.'64_decode'; $x=$f(REQ); echo $x;`,

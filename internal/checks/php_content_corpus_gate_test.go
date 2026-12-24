@@ -1,12 +1,12 @@
 package checks
 
 import (
-	"bytes"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/pidginhost/csm/internal/contenttype"
 	"github.com/pidginhost/csm/internal/corpusgate"
 )
 
@@ -31,7 +31,7 @@ func TestPHPContentAgainstCleanCorpus(t *testing.T) {
 		if readErr != nil {
 			return readErr
 		}
-		if !bytes.Contains(content, []byte("<?php")) {
+		if !contenttype.HasPHPOpenTag(content) {
 			return nil
 		}
 		report.Scanned++
