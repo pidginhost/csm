@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -922,53 +923,89 @@ func parsePHPIniDirectiveSets(content string) []map[string]string {
 	return append(sets, old...)
 }
 
+// intactINIValue matches one plain or quoted value and an optional comment.
+// PHP reads any other form as an expression or may stop there.
+var intactINIValue = regexp.MustCompile(`^[ \t]*("[^"\\$\x00]*"|'[^'\x00]+'|[^"'(){}|&^~!$;\x00]*)[ \t]*(;.*)?$`)
+
 func readPHPIniDirectiveSets(content string, old bool) []map[string]string {
-	sets := []map[string]string{{}}
-	sections := make(map[string]int)
-	current := 0
+	type scope struct {
+		parent  int
+		heading string
+	}
+	sets := []map[string]string{nil}
+	sections := make(map[scope]int)
+	current, section := 0, 0
+	// startOver makes what follows count on its own.
+	startOver := func() {
+		current = len(sets)
+		sets = append(sets, nil)
+		sections = nil
+		if section != 0 {
+			section = current
+		}
+	}
 	content = strings.TrimPrefix(content, "\ufeff")
-	for raw := range phpshield.INIStatements([]byte(content), old) {
+	for raw, malformed := range phpshield.INIStatements([]byte(content), old) {
 		line := strings.Trim(string(raw), " \t\r\n")
+		if malformed {
+			startOver()
+			continue
+		}
 		if line == "" || strings.HasPrefix(line, ";") {
 			continue
 		}
 		if strings.HasPrefix(line, "[") {
-			end := strings.IndexByte(line, ']')
-			if end <= 1 {
+			// PHP keeps a conditional section open below an ordinary heading.
+			// Report those settings on their own, so that they hide neither
+			// the section's earlier values nor the global ones.
+			conditional := phpshield.INISection([]byte(line), "") != ""
+			if !conditional && section == 0 {
 				continue
 			}
-			section := strings.TrimSpace(line[1:end])
-			upperSection := strings.ToUpper(section)
-			var sectionKey string
-			switch {
-			case strings.HasPrefix(upperSection, "PATH="):
-				sectionKey = "PATH=" + strings.TrimSpace(section[len("PATH="):])
-			case strings.HasPrefix(upperSection, "HOST="):
-				sectionKey = "HOST=" + strings.ToLower(strings.TrimSpace(section[len("HOST="):]))
-			default:
-				// Ordinary php.ini section headings are ignored by PHP and
-				// return parsing to the global directive set. Only PATH and
-				// HOST headings create conditional settings.
-				current = 0
-				continue
+			// A numeric parent avoids copying and hashing a potentially
+			// long section name for every ordinary heading below it.
+			key := scope{parent: section, heading: line}
+			if conditional {
+				key.parent = 0
 			}
-			if index, exists := sections[sectionKey]; exists {
-				current = index
-			} else {
+			// A heading PHP evaluates can be ordinary in different sections
+			// or select different sections each time it appears.
+			current = sections[key]
+			if current == 0 || conditional && strings.ContainsAny(line, `"'$\`) {
 				current = len(sets)
-				sections[sectionKey] = current
-				sets = append(sets, make(map[string]string))
+				sets = append(sets, nil)
+				if sections == nil {
+					sections = make(map[scope]int)
+				}
+				sections[key] = current
+			}
+			if conditional {
+				section = current
 			}
 			continue
 		}
-		parts := strings.SplitN(line, "=", 2)
-		if len(parts) != 2 {
-			continue
+		key, rest, assigned := strings.Cut(line, "=")
+		// PHP keeps what it read before a syntax error and stops. Unless this
+		// value is surely intact, it and later ones must not hide earlier ones.
+		// A comment that ends the file without a line break is an error too.
+		cutOff := strings.Contains(rest, ";") && !strings.HasSuffix(string(raw), "\n") && !strings.HasSuffix(string(raw), "\r")
+		doubtful := assigned && (cutOff || !intactINIValue.MatchString(rest))
+		if doubtful {
+			startOver()
 		}
-		key := strings.ToLower(strings.Trim(parts[0], " \t"))
-		switch key {
+		// PHP applies only the literal name.
+		switch key = strings.Trim(key, " \t"); key {
 		case "disable_functions", "allow_url_include", "open_basedir":
-			sets[current][key] = string(phpshield.INIValue([]byte(parts[1]), old))
+			if !assigned {
+				break
+			}
+			if sets[current] == nil {
+				sets[current] = make(map[string]string)
+			}
+			sets[current][key] = string(phpshield.INIValue([]byte(rest), old))
+		}
+		if doubtful {
+			startOver()
 		}
 	}
 	return sets

@@ -16,13 +16,13 @@ type iniScanner struct {
 	old  bool // the quote and variable rules before PHP 8
 }
 
-// INIStatements splits data where PHP does. old selects the rules before
-// PHP 8.
-func INIStatements(data []byte, old bool) iter.Seq[[]byte] {
-	return func(yield func([]byte) bool) {
+// INIStatements splits data where PHP does and reports whether each statement
+// is malformed. old selects the rules before PHP 8.
+func INIStatements(data []byte, old bool) iter.Seq2[[]byte, bool] {
+	return func(yield func([]byte, bool) bool) {
 		for start := 0; start < len(data); {
-			end := iniScanner{data: data, old: old}.statement(start)
-			if !yield(data[start:end]) {
+			end, malformed := iniScanner{data: data, old: old}.statement(start)
+			if !yield(data[start:end], malformed) {
 				return
 			}
 			start = end
@@ -43,7 +43,7 @@ func INIValue(rest []byte, old bool) []byte {
 func INILineEnd(data []byte, i int, old bool) int {
 	s := iniScanner{data: data, old: old}
 	for i < len(data) && (i == 0 || !s.lineBreak(i-1)) {
-		i = s.statement(i)
+		i, _ = s.statement(i)
 	}
 	return i
 }
@@ -73,36 +73,43 @@ func (s iniScanner) labelChar(c byte) bool {
 	return strings.IndexByte("=\n\r\t;&|^$~(){}!\"[", c) < 0
 }
 
-// statement returns the end of the section, comment or setting at i.
-func (s iniScanner) statement(i int) int {
+// statement also reports malformed keys. PHP accepts a bare label, but an
+// array offset requires an assignment. Keep scanning for detection even
+// when PHP would stop before applying the next setting.
+func (s iniScanner) statement(i int) (end int, malformed bool) {
+	// A leading BOM is not a label before a section's opening bracket.
+	if i == 0 && bytes.HasPrefix(s.data, []byte("\ufeff")) {
+		i += len("\ufeff")
+	}
 	i = s.skipBlanks(i)
 	if i == len(s.data) || s.lineBreak(i) || s.data[i] == ';' {
-		return iniLineEnd(s.data, i)
+		return iniLineEnd(s.data, i), false
 	}
 	if s.data[i] == '[' {
 		if i = s.skipBlanks(s.bracket(i + 1)); s.lineBreak(i) {
-			return iniLineEnd(s.data, i)
+			return iniLineEnd(s.data, i), false
 		}
-		return i
+		return i, false
 	}
 	name := i
 	for i < len(s.data) && s.labelChar(s.data[i]) {
 		i++
 	}
-	if i > name && s.at(i) == '[' {
+	indexed := i > name && s.at(i) == '['
+	if indexed {
 		i = s.bracket(i + 1)
 	}
 	i = s.skipBlanks(i)
 	switch {
 	case s.at(i) == '=':
 		_, next := s.value(i + 1)
-		return next
+		return next, i == name
 	case s.lineBreak(i):
-		return iniLineEnd(s.data, i)
+		return iniLineEnd(s.data, i), indexed
 	case i == name:
-		return i + 1
+		return i + 1, true
 	}
-	return i
+	return i, indexed
 }
 
 // value returns where the value starting at i ends and where PHP looks for

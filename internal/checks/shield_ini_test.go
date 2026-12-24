@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -128,12 +129,15 @@ func TestShieldSharedINIMarker(t *testing.T) {
 	}
 }
 
-func TestShieldKeepsPluginSharingINILine(t *testing.T) {
+// Keeping a plugin live must not keep the setting before it on the same line.
+// Every byte is still there to restore.
+func TestShieldSwitchesOffLineSharedWithPlugin(t *testing.T) {
 	site, plugin := shieldOverrideSite(t)
 	ini := filepath.Join(site, ".user.ini")
 	for _, middle := range []string{"\x00", "\x00a=\"one\ntwo\"\x00"} {
 		shared := "auto_prepend_file=none" + middle + "auto_prepend_file=" + plugin + "\n"
 		const separate = "auto_prepend_file=none\n"
+		want := shieldOffMarkerINI + strings.ReplaceAll(shared, "\ntwo", "\n"+shieldOffMarkerINI+"two") + shieldOffMarkerINI + separate
 		if err := os.WriteFile(ini, []byte(shared+separate), 0644); err != nil {
 			t.Fatal(err)
 		}
@@ -144,8 +148,14 @@ func TestShieldKeepsPluginSharingINILine(t *testing.T) {
 			return nil
 		})
 		got, err := os.ReadFile(ini)
-		if err != nil || !result.Success || complete || string(got) != shared+shieldOffMarkerINI+separate {
-			t.Errorf("partial rewrite = %q, %+v, complete %v, %v", got, result, complete, err)
+		if err != nil || !result.Success || complete || string(got) != want {
+			t.Errorf("rewrite = %q, want %q, %+v, complete %v, %v", got, want, result, complete, err)
+		}
+		if _, err := RestoreShieldOverrides(ini); err != nil {
+			t.Error(err)
+		}
+		if got, err := os.ReadFile(ini); err != nil || string(got) != shared+separate {
+			t.Errorf("restored %q, %v", got, err)
 		}
 	}
 }
@@ -264,5 +274,121 @@ func TestShieldCommentsThroughTheReadingThatSawThePrepend(t *testing.T) {
 				t.Fatalf("cleanup = %q, clean %v, want %q", got, clean, want)
 			}
 		})
+	}
+}
+
+// PHP does not apply a conditional section of a .user.ini and stops at a
+// syntax error, so a plugin cannot vouch for a setting earlier on its line.
+func TestShieldPluginDoesNotProtectItsLine(t *testing.T) {
+	for _, section := range []string{"[HOST=other.example]", "[PATH=/x]", "[PATH=/x][PHP]", "[hosting]", `["PATH=/x"]`, "'[y]", "'a(\x00", ""} {
+		for _, target := range []string{"/x.php", "none"} {
+			site, plugin := shieldOverrideSite(t)
+			ini := filepath.Join(site, ".user.ini")
+			body := "auto_prepend_file=" + target + "\x00" + section + " auto_prepend_file=" + plugin + "\n"
+			if err := os.WriteFile(ini, []byte(body), 0644); err != nil {
+				t.Fatal(err)
+			}
+			result := NeutralizeShieldOverrides(ini, false, func(string, []phpshield.PreludeEntry) error { return nil })
+			got, err := os.ReadFile(ini)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !result.Success || !strings.HasPrefix(string(got), "; csm-shield-") {
+				t.Errorf("%s left %q live: %q, %+v", section, target, got, result)
+			}
+		}
+	}
+}
+
+// A later plugin must not be registered if PHP stops before reaching it.
+func TestShieldPluginAfterINISyntaxError(t *testing.T) {
+	site, plugin := shieldOverrideSite(t)
+	ini := filepath.Join(site, ".user.ini")
+	p := newShieldParser(ini)
+	for _, invalid := range []string{"'[y]", "'a(\x00"} {
+		body := []byte("auto_prepend_file=none\x00" + invalid + " auto_prepend_file=" + plugin + "\n")
+		if got := p.prelude(body, ""); len(got) != 0 {
+			t.Errorf("%q: registered unreachable plugin: %+v", invalid, got)
+		}
+		marked, clean := p.switchOff(body, shieldOverridesToSwitchOff(ini, p.overrides(body), true), true)
+		if !clean || string(marked) != shieldOffMarkerINI+string(body) {
+			t.Fatalf("%q: shared line was not switched off: %q", invalid, marked)
+		}
+		if got := switchedOffPrelude(ini, marked); len(got) != 0 {
+			t.Errorf("%q: marked line enabled unreachable plugin: %+v", invalid, got)
+		}
+	}
+}
+
+// PHP stops at a syntax error and keeps what it read before, so a later value
+// cannot make an earlier one safe.
+func TestPHPConfigSyntaxErrorHidesNothing(t *testing.T) {
+	for _, broken := range []string{"(", "=v", "a[k]", "a=(", "a=1|", "a=)", "a=!", "a=1=2", "[PHP] =v", "a=\"b\\\"\n\""} {
+		for _, section := range []string{"", "[PATH=/x]\n", "[PATH=/x]\n[y]\n"} {
+			body := section + "allow_url_include=1\n" + broken + "\n" + section + "allow_url_include=0\n"
+			if got := PHPConfigSecurityBypasses(body); len(got) != 1 {
+				t.Errorf("%q: got %v", body, got)
+			}
+		}
+	}
+}
+
+// The broken statement may assign the setting itself.
+func TestPHPConfigBrokenValueHidesNothing(t *testing.T) {
+	for _, value := range []string{`"0`, "'0", "''", "\x00", "$", "${x", `"'"0'`, `"0\"x`, `0"`, "0'1", "(0", ";", " ; x"} {
+		body := "allow_url_include=1\nallow_url_include=" + value
+		if got := PHPConfigSecurityBypasses(body); len(got) != 1 {
+			t.Errorf("%q: got %v", body, got)
+		}
+	}
+	for _, value := range []string{"0", " Off ", `"0"`, "'0'", "0 ; it's off (default)", `"0" ; "off"`} {
+		body := "allow_url_include=1\nallow_url_include=" + value + "\n"
+		if got := PHPConfigSecurityBypasses(body); len(got) != 0 {
+			t.Errorf("%q: got %v", body, got)
+		}
+	}
+}
+
+// Only the literal name counts, and an ordinary heading does not end a
+// conditional section.
+func TestPHPConfigReadsNamesAndSectionsLikePHP(t *testing.T) {
+	for body, want := range map[string]int{
+		"allow_url_include=1\nALLOW_URL_INCLUDE=0\n":                               1,
+		"open_basedir=/\nOPEN_BASEDIR=/home/alice\n":                               1,
+		"disable_functions=\nDisable_Functions=exec,system,passthru\n":             1,
+		"allow_url_include=1\n[PATH=/x]\n[PHP]\nallow_url_include=0\n":             1,
+		"[PATH=/x]\nallow_url_include=1\n[PATH=/x ]\nallow_url_include=0":          1,
+		"[\"\" PATH=/x]\nallow_url_include=1\n[\"\" PATH=/x]\nallow_url_include=0": 1,
+		"ALLOW_URL_INCLUDE=1\nOPEN_BASEDIR=/\nDISABLE_FUNCTIONS=\n":                0,
+	} {
+		if got := PHPConfigSecurityBypasses(body); len(got) != want {
+			t.Errorf("%q: got %v, want %d", body, got, want)
+		}
+	}
+}
+
+func TestPHPConfigKeepsOrdinaryHeadingsInTheirSection(t *testing.T) {
+	for _, heading := range []string{"[PHP]", `["PHP"]`, "['PHP']", "[${CSM_UNSET_TEST}PHP]"} {
+		for _, first := range []string{"", "[PATH=/one]\n"} {
+			body := first + heading + "\nallow_url_include=1\n[HOST=two.example]\n" + heading + "\nallow_url_include=0\n"
+			if got := PHPConfigSecurityBypasses(body); len(got) != 1 || !strings.Contains(got[0], "allow_url_include") {
+				t.Errorf("%q: earlier setting lost: %v", body, got)
+			}
+		}
+	}
+}
+
+func TestPHPConfigLongSectionIsNotCopiedForEachHeading(t *testing.T) {
+	body := "[PATH=/" + strings.Repeat("a", 64<<10) + "]\n" + strings.Repeat("[PHP]\n", 512) + "allow_url_include=1\n"
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	got := PHPConfigSecurityBypasses(body)
+	runtime.ReadMemStats(&after)
+	if len(got) != 1 {
+		t.Fatalf("lost setting after ordinary headings: %v", got)
+	}
+	// Allow both readers and runtime overhead, but not a copy per heading.
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 128*uint64(len(body)) {
+		t.Fatalf("allocated %d bytes for %d bytes of INI", allocated, len(body))
 	}
 }

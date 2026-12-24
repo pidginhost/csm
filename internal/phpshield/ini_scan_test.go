@@ -75,3 +75,40 @@ func TestPrependSettingsTrailingBlanks(t *testing.T) {
 		}
 	}
 }
+
+// Each heading was checked against PHP 7.4 and 8.3.
+func TestPrependSettingsFollowPHPSections(t *testing.T) {
+	const set = "\nauto_prepend_file=/x.php\n"
+	for heading, scoped := range map[string]bool{
+		"[PHP]": false, "[ PATH=/x]": false, "[a PATH=/x]": false, `[\PATH=/x]`: false, "[]": false,
+		`["PHP"]`: false, "['Date']": false, `[P"H"P]`: false, `[P"AT"H=/x]`: true, `["" PATH=/x]`: true, `["PA" TH=/x]`: true, `[ "PATH=/x"]`: true, "[\t\"HOST=a\"]": true,
+		"[PATH=/x]": true, "[PATH /x]": true, "[PATHx]": true, "[hosting]": true, "[HOST=a]b": true,
+		`["PATH=/x"]`: true, "['HOST=a']": true, "[${U}PATH=/x]": true, "[a][HOST=b]": true,
+		"[PATH=/x]\n[y]": true, "[HOST=a]\n[PHP]\n[y]": true,
+	} {
+		got := PrependSettings([]byte(heading + set))
+		if len(got) != 1 || got[0].Scoped != scoped {
+			t.Errorf("%q: got %+v, want scoped %v", heading, got, scoped)
+		}
+	}
+}
+
+func TestPinnedDirsAfterQuotedOrdinaryHeading(t *testing.T) {
+	body := IniContent("/s.php", []string{"/home", "/srv"}) + "[\"PHP\"]\nauto_prepend_file=none\n"
+	if got := PinnedDirs([]byte(body), "/s.php"); !slices.Equal(got, []string{"/home"}) {
+		t.Fatalf("pins after the override = %v, want /home only", got)
+	}
+}
+
+func TestPrependSettingsRequireReachableKeys(t *testing.T) {
+	const set = "auto_prepend_file=/x.php\n"
+	for prefix, reachable := range map[string]bool{
+		"\ufeff[PHP]\n": true, "label\t": true, "a[key]=value\n": true, "a=x\x00": true,
+		"a[key]\n": false, "a[key]": false, "=value\n": false, "(\n": false,
+	} {
+		got := PrependSettings([]byte(prefix + set))
+		if len(got) != 1 || got[0].Value != "/x.php" || got[0].ExactKey != reachable {
+			t.Errorf("%q: got %+v, want reachable %v", prefix, got, reachable)
+		}
+	}
+}
