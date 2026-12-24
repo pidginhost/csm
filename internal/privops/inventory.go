@@ -906,7 +906,7 @@ var operations = []Op{
 		Privileges:       []Privilege{Root},
 		Trigger:          Automatic,
 		Unsandboxed:      true,
-		Writes:           []string{"/etc/apache2/conf-enabled", "/etc/httpd/conf.d", "/etc/nginx/conf.d", "service:web server reload"},
+		Writes:           []string{"/etc/apache2/conf-enabled", "/etc/httpd/conf.d", "/etc/nginx/conf.d", "/var/lib/csm", "service:web server reload"},
 		DisableKey:       "mode",
 		DisableValue:     "observe",
 		WithoutPrivilege: "CSM's virtual-patch WAF rules are not installed",

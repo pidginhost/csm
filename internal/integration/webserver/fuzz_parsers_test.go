@@ -40,6 +40,7 @@ func FuzzModSecDiagnostic(f *testing.F) {
 	f.Add("AH00526: Syntax error on line 21 of /etc/httpd/site.conf:")
 	f.Add("nginx: [emerg] unknown directive in /etc/nginx/site.conf:17")
 	f.Add("nginx: [emerg] Rules error. File: /etc/nginx/test.rules. Line: 8.")
+	f.Add("2026/12/24 18:36:16 [emerg] 7#7: unknown directive in /etc/nginx/site.conf:17")
 	f.Add("Syntax error on line 1 of /" + strings.Repeat("x", 2048))
 	f.Fuzz(func(t *testing.T, diagnostic string) {
 		got := modSecDiagnostic([]byte(diagnostic))

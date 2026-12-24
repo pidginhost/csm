@@ -415,6 +415,17 @@ func TestModSecRefusalKeepsLocationWithoutDirectiveValues(t *testing.T) {
 			"nginx: [emerg] invalid parameter in /etc/nginx/site.conf:17", true,
 		},
 		{
+			// Debian and Ubuntu build nginx with its error log on stderr.
+			"nginx log format",
+			"2026/12/24 18:36:16 [emerg] 7#7: unknown directive \"private-value\" in /etc/nginx/site.conf:17\nnginx: configuration file /etc/nginx/nginx.conf test failed\n",
+			"nginx: [emerg] unknown directive in /etc/nginx/site.conf:17", true,
+		},
+		{
+			"modsecurity log format",
+			"2026/12/24 18:36:16 [emerg] 7#7: \"modsecurity_rules_file\" directive Rules error. File: /etc/nginx/csm-modsecurity.rules. Line: 8. Column: 1. private-value in /etc/nginx/site.conf:17\n",
+			"Rules error in /etc/nginx/csm-modsecurity.rules:8", true,
+		},
+		{
 			"apache",
 			"AH00526: Syntax error on line 21 of /etc/httpd/site.conf:\nInvalid command 'private-value'\n",
 			"AH00526: Syntax error on line 21 of /etc/httpd/site.conf", false,

@@ -11,7 +11,6 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Security
 
-- ModSecurity configuration errors no longer quote directive values in warnings or status reports.
 - One account can no longer delay PHP and WordPress checks for other sites.
 - CSM reports changes to root startup files, scheduled jobs, login settings, system services and preloaded libraries, including changes made while monitoring was stopped.
 - With file quarantine on, CSM takes new libraries that no package owns off the system preload list and records how to undo it.
@@ -28,7 +27,6 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Fixed
 
-- ModSecurity rule updates now wait for one another even when CSM restarts during an update.
 - Installing the CSM package in an unprivileged container now completes, with a warning when the container cannot protect the CSM binary.
 - If package removal stops, CSM explains what to fix and reports whether the service is running or its status is unknown.
 - CSM still reports successful cPanel logins from several addresses without blocking or challenging any of them.

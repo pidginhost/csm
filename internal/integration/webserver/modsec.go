@@ -115,9 +115,12 @@ func (m *ModSec) inspect() (modSecState, error) {
 }
 
 var (
-	apacheSyntax  = regexp.MustCompile(`^(?:AH[0-9]+: )?Syntax error(?: on line [0-9]+(?: of /[a-zA-Z0-9_./+-]+)?)?`)
-	rulesError    = regexp.MustCompile(`^nginx: \[emerg\] (?:"modsecurity_rules(?:_file)?" directive )?Rules error\. File: (/[a-zA-Z0-9_./+-]+)\. Line: ([0-9]+)\.`)
-	nginxCause    = regexp.MustCompile(`^nginx: \[emerg\] (unknown directive|invalid parameter|invalid number of arguments|unexpected end of file|duplicate directive)\b`)
+	apacheSyntax = regexp.MustCompile(`^(?:AH[0-9]+: )?Syntax error(?: on line [0-9]+(?: of /[a-zA-Z0-9_./+-]+)?)?`)
+	// nginx prints log format when its default error log is stderr, as
+	// Debian and Ubuntu build it.
+	nginxPrefix   = regexp.MustCompile(`^(?:nginx: \[emerg\]|[0-9/]+ [0-9:]+ \[emerg\] [0-9]+#[0-9]+:) `)
+	rulesError    = regexp.MustCompile(`^(?:"modsecurity_rules(?:_file)?" directive )?Rules error\. File: (/[a-zA-Z0-9_./+-]+)\. Line: ([0-9]+)\.`)
+	nginxCause    = regexp.MustCompile(`^(?:unknown directive|invalid parameter|invalid number of arguments|unexpected end of file|duplicate directive)\b`)
 	nginxLocation = regexp.MustCompile(` in (/[a-zA-Z0-9_./+-]+:[0-9]+)$`)
 )
 
@@ -128,8 +131,8 @@ func modSecDiagnostic(out []byte) string {
 	for line := range bytes.Lines(before) {
 		line = bytes.TrimSpace(line)
 		message := string(apacheSyntax.Find(line))
-		if bytes.HasPrefix(line, []byte("nginx: [emerg] ")) {
-			message = nginxDiagnostic(line)
+		if prefix := nginxPrefix.Find(line); prefix != nil {
+			message = nginxDiagnostic(line[len(prefix):])
 		}
 		if message != "" && len(message) < 2048 {
 			return "\n" + message
@@ -144,7 +147,7 @@ func nginxDiagnostic(line []byte) string {
 	}
 	cause := "nginx: [emerg]"
 	if match := nginxCause.Find(line); match != nil {
-		cause = string(match)
+		cause += " " + string(match)
 	}
 	return cause + string(nginxLocation.Find(line))
 }
