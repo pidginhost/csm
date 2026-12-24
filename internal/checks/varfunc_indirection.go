@@ -88,11 +88,20 @@ type phpNameValue struct {
 	known     bool
 	assembled bool             // text was put together from pieces
 	kind      indirectFuncKind // named by the latest assignment
-	hidden    indirectFuncKind
-	digits    indirectFuncKind
-	marks     phpValueMark
-	array     *phpNameArray
-	depth     int
+	// hidden, digits and marks collect what any assignment in this scope
+	// held. Later ones do not clear them: whether an assignment runs cannot
+	// be decided here, and a dead one must not hide the call.
+	hidden indirectFuncKind // spelled in pieces
+	digits indirectFuncKind // spelled in numbers
+	marks  phpValueMark
+	array  *phpNameArray
+}
+
+// keep carries what earlier assignments held into the new value.
+func (v *phpNameValue) keep(old phpNameValue) {
+	v.hidden |= old.hidden
+	v.digits |= old.digits
+	v.marks |= old.marks &^ markCharCodes
 }
 
 func (v *phpNameValue) classify() {
@@ -115,14 +124,12 @@ type phpCallWindow struct {
 
 type phpCallFrame struct {
 	phpCallWindow
-	callback  int // argument number, counting down to the callback
-	start     int // start of this argument, excluding whitespace
-	brackets  int
-	condition bool
+	callback int // argument number, counting down to the callback
+	start    int // start of this argument, excluding whitespace
+	brackets int
 }
 
 type phpNameWrite struct {
-	block     int
 	base, key string
 	value     phpNameValue
 }
@@ -138,27 +145,24 @@ type phpIndirectScan struct {
 	stmt phpCallWindow
 	line phpCallWindow
 
-	targets       []phpNameWrite   // variables the current statement assigns
-	carried       indirectFuncKind // names the statement's values spell
-	binding       bool             // between a foreach `as` and its closing paren
-	foldedTo      int              // end of the last folded expression
-	codes         []byte           // current run of comma-separated numbers
-	callback      int
-	callbackArg   int
-	conditionOpen int
-	conditional   bool
-	parens        []phpCallFrame
-	openings      map[int]phpCallWindow
-	scopes        []phpFunctionScope
-	depth         int
-	function      bool
-	captures      map[string]*phpNameValue
-	global        bool
-	branches      []phpNameWrite
-	indirect      bool
-	sameLine      bool
-	hiddenName    bool
-	charCodes     bool
+	targets     []phpNameWrite   // variables the current statement assigns
+	carried     indirectFuncKind // names the statement's values spell
+	binding     bool             // between a foreach `as` and its closing paren
+	foldedTo    int              // end of the last folded expression
+	codes       []byte           // current run of comma-separated numbers
+	callback    int
+	callbackArg int
+	parens      []phpCallFrame
+	openings    map[int]phpCallWindow
+	scopes      []phpFunctionScope
+	depth       int
+	function    bool
+	captures    map[string]*phpNameValue
+	global      bool
+	indirect    bool
+	sameLine    bool
+	hiddenName  bool
+	charCodes   bool
 }
 
 // detectVarFuncDangerousAssignment reports whether content calls a decoder,
@@ -236,7 +240,6 @@ func (p *phpIndirectScan) step(i int) int {
 				p.captures = nil
 			}
 		} else if c == '}' && p.depth > 0 {
-			p.mergeBranch()
 			if n := len(p.scopes); n > 0 && p.scopes[n-1].depth == p.depth {
 				p.vars = p.scopes[n-1].outer
 				p.scopes = p.scopes[:n-1]
@@ -246,14 +249,12 @@ func (p *phpIndirectScan) step(i int) int {
 		p.function = false
 		p.captures = nil
 		p.global = false
-		p.conditional = false
 	case c == '(':
 		if !p.opensArguments(i) {
 			p.fold(i)
 		}
 		frame := phpCallFrame{phpCallWindow: p.openings[i], start: skipPHPWhitespace(p.code, i+1)}
 		delete(p.openings, i)
-		frame.condition = p.conditionOpen == i && i > 0
 		if p.callback == i {
 			frame.callback = p.callbackArg
 		}
@@ -315,29 +316,6 @@ func (p *phpIndirectScan) endStatement() {
 	p.binding = false
 }
 
-func (v *phpNameValue) merge(old phpNameValue) {
-	v.depth = old.depth
-	v.hidden |= old.hidden
-	v.kind |= old.kind
-	v.digits |= old.digits
-	v.marks |= old.marks
-}
-
-// Bindings from the untaken path become possible again after the block.
-func (p *phpIndirectScan) mergeBranch() {
-	for len(p.branches) > 0 {
-		i := len(p.branches) - 1
-		old := p.branches[i]
-		if old.block != p.depth {
-			break
-		}
-		p.branches = p.branches[:i]
-		v := p.lookup(old.base, old.key)
-		v.merge(old.value)
-		p.storeValue(old.base, old.key, v)
-	}
-}
-
 func (p *phpIndirectScan) endLine() {
 	sink, _ := p.line.sink()
 	p.sameLine = p.sameLine || sink
@@ -373,14 +351,24 @@ func (p *phpIndirectScan) bindings(base, key string) (map[string]*phpNameValue, 
 	return p.vars, base, key
 }
 
+// binding is the shared entry of a variable. A reference made before the
+// first assignment sees that assignment too.
+func binding(vars map[string]*phpNameValue, name string) *phpNameValue {
+	if vars[name] == nil {
+		vars[name] = &phpNameValue{}
+	}
+	return vars[name]
+}
+
 func (p *phpIndirectScan) storeValue(base, key string, v phpNameValue) {
 	vars, base, key := p.bindings(base, key)
-	b := vars[base]
-	if b == nil {
-		b = &phpNameValue{}
-		vars[base] = b
-	}
+	b := binding(vars, base)
 	if key == base {
+		v.keep(*b)
+		if b.array != nil {
+			b.array.replace(v.array)
+			v.array = b.array
+		}
 		*b = v
 		return
 	}
@@ -442,9 +430,6 @@ func (p *phpIndirectScan) closeParen(i int) {
 		return
 	}
 	p.parens = p.parens[:len(p.parens)-1]
-	if f.condition && !p.nextIs(i+1, '{') {
-		p.conditional = true
-	}
 	sink, hidden := f.sink()
 	p.indirect = p.indirect || sink
 	p.hiddenName = p.hiddenName || hidden
@@ -568,7 +553,9 @@ func (p *phpIndirectScan) lookup(base, key string) phpNameValue {
 		return *b
 	}
 	if b.array != nil {
-		return b.array.lookup(key)
+		if v, found := b.array.lookup(key); found {
+			return v
+		}
 	}
 	return phpNameValue{marks: b.marks}
 }
@@ -594,14 +581,16 @@ func (p *phpIndirectScan) variable(i int) int {
 		return i + 1
 	}
 	if p.captures != nil {
-		if v := p.vars[base]; v != nil {
+		v := binding(p.vars, base)
+		if !p.follows(i, "&") {
 			captured := *v
-			captured.depth = p.depth + 1
-			p.captures[base] = &captured
+			captured.array = v.array.clone()
+			v = &captured
 		}
+		p.captures[base] = v
 	}
 	if p.global {
-		p.vars[base] = p.scopes[0].outer[base]
+		p.vars[base] = binding(p.scopes[0].outer, base)
 	}
 	if p.member(i) {
 		return i + 1 + len(base)
@@ -652,7 +641,7 @@ func (p *phpIndirectScan) assign(base, key string, pos int, appended bool) phpNa
 	}
 	if appended {
 		if !ok || !prev.known || len(prev.text)+len(set.text) > maxPHPNameText {
-			return phpNameValue{marks: prev.marks, digits: prev.digits, depth: p.depth}
+			return phpNameValue{marks: prev.marks}
 		}
 		set.text, set.assembled = prev.text+set.text, true
 		set.marks = prev.marks
@@ -673,12 +662,6 @@ func (p *phpIndirectScan) assign(base, key string, pos int, appended bool) phpNa
 			}
 		}
 	}
-	set.depth = p.depth
-	if p.conditional {
-		set.merge(prev)
-	} else if prev.depth < p.depth && (prev.hidden|prev.kind|prev.digits != 0 || prev.marks != 0) {
-		p.branches = append(p.branches, phpNameWrite{base: base, key: key, value: prev, block: p.depth})
-	}
 	return set
 }
 
@@ -696,9 +679,6 @@ func (p *phpIndirectScan) identifier(i int) int {
 	}
 	if name == "global" && len(p.scopes) > 0 && !p.member(i) {
 		p.global = true
-	}
-	if (name == "if" || name == "elseif") && !p.member(i) {
-		p.conditionOpen = skipPHPWhitespace(p.code, end)
 	}
 	if name == "as" {
 		p.binding = true

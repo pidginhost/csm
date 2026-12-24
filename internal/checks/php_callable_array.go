@@ -1,62 +1,110 @@
 package checks
 
 import (
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 )
 
-// Keep array elements separate from scalar bindings. Replacing the whole
-// array drops its keys together, without scanning the variable table.
+// phpNameArray holds the elements of one array variable. Replacing the whole
+// array starts a new generation: older elements lose their text, and keep
+// what they held, as scalars do.
 type phpNameArray struct {
-	elements   map[string]phpNameValue
-	order      []string
-	dynamic    indirectFuncKind
+	elements   map[string]phpNameElement
+	order      []string // keys of this generation
+	generation int
+	any        phpNameValue // held by any element
+	dynamic    phpNameValue // held by elements whose key is not known
 	unknownKey bool
 	next       int
+}
+
+type phpNameElement struct {
+	phpNameValue
+	generation int
 }
 
 func (a *phpNameArray) put(index string, v phpNameValue) {
 	if index == "[]" {
 		index = "[" + strconv.Itoa(a.next) + "]"
 	}
-	if index == "" {
+	a.any.keep(v)
+	a.any.marks |= v.marks
+	a.any.kind |= v.kind
+	if index == "" || index[0] == '$' {
 		a.unknownKey = true
-		a.dynamic |= v.hidden
-		return
-	}
-	if index[0] == '$' {
-		a.unknownKey = true
+		a.dynamic.keep(v)
+		a.dynamic.marks |= v.marks
+		a.dynamic.kind |= v.kind
+		if index == "" {
+			return
+		}
 	} else if i, err := strconv.ParseUint(index[1:len(index)-1], 10, 31); err == nil && int(i) >= a.next {
 		a.next = int(i) + 1
 	}
 	if a.elements == nil {
-		a.elements = make(map[string]phpNameValue)
+		a.elements = make(map[string]phpNameElement)
 	}
-	if _, exists := a.elements[index]; !exists {
+	old, exists := a.elements[index]
+	if !exists || old.generation != a.generation {
 		a.order = append(a.order, index)
 	}
-	a.elements[index] = v
+	v.keep(old.phpNameValue)
+	a.elements[index] = phpNameElement{v, a.generation}
 }
 
-func (a *phpNameArray) lookup(index string) phpNameValue {
-	if v, ok := a.elements[index]; ok {
-		return v
+// replace assigns another array, or an unknown value when it is nil.
+func (a *phpNameArray) replace(with *phpNameArray) {
+	a.generation++
+	a.order, a.next, a.unknownKey = a.order[:0], 0, false
+	a.any.kind, a.dynamic.kind = 0, 0
+	if with == nil {
+		return
 	}
-	dynamic := index == "" || index[0] == '$'
-	if !dynamic && !a.unknownKey {
-		return phpNameValue{}
+	for _, key := range with.order {
+		a.put(key, with.elements[key].phpNameValue)
 	}
-	v := phpNameValue{hidden: a.dynamic}
-	for _, k := range a.order[:min(len(a.order), maxPHPNameText)] {
-		if !dynamic && k[0] != '$' {
-			continue
-		}
-		item := a.elements[k]
-		v.hidden |= item.hidden
-		v.kind |= item.kind
-		v.marks |= item.marks
+}
+
+func (a *phpNameArray) lookup(index string) (phpNameValue, bool) {
+	if index == "" {
+		return a.any, true
 	}
-	return v
+	old, exists := a.elements[index]
+	v := old.phpNameValue
+	if old.generation != a.generation {
+		v.text, v.known, v.kind = "", false, 0
+	}
+	switch {
+	case exists:
+		// The element may since have been written through an unknown key.
+		v.keep(a.dynamic)
+		return v, true
+	case index[0] == '$':
+		return a.any, true
+	case a.unknownKey:
+		return a.dynamic, true
+	}
+	v.keep(a.dynamic)
+	return v, v.hidden|v.digits != 0
+}
+
+// clone copies a small array for a closure. Of a larger one it keeps only
+// what any element held, so capturing it repeatedly stays cheap.
+func (a *phpNameArray) clone() *phpNameArray {
+	if a == nil {
+		return nil
+	}
+	c := *a
+	if len(a.elements) > maxPHPNameCodes {
+		c.order, c.elements = nil, nil
+		c.unknownKey, c.dynamic = true, a.any
+		return &c
+	}
+	c.order = slices.Clone(a.order)
+	c.elements = maps.Clone(a.elements)
+	return &c
 }
 
 func phpBuiltinOpen(code string, pos int, name string) int {
