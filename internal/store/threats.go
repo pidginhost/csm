@@ -3,6 +3,7 @@ package store
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"strings"
 	"time"
 
@@ -478,14 +479,22 @@ func (db *DB) ReadWhitelist() ([]WhitelistEntry, error) {
 			var entry WhitelistEntry
 			if err := json.Unmarshal(v, &entry); err != nil {
 				decodeErr = err
+				return nil //nolint:nilerr // keep reading; the caller gets decodeErr
+			}
+			if net.ParseIP(entry.IP) == nil {
+				decodeErr = fmt.Errorf("invalid whitelist address")
 				return nil
 			}
 			if entry.IP != string(k) {
 				decodeErr = fmt.Errorf("whitelist entry does not match its key")
+				// Recover a misplaced address only if it has no readable
+				// row of its own. Otherwise its expiry depends on key order.
+				var own WhitelistEntry
+				if raw := b.Get([]byte(entry.IP)); raw != nil && json.Unmarshal(raw, &own) == nil && own.IP == entry.IP {
+					return nil
+				}
 			}
-			if entry.IP != "" {
-				entries = append(entries, entry)
-			}
+			entries = append(entries, entry)
 			return nil
 		})
 	})

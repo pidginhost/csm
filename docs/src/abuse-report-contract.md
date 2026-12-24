@@ -44,6 +44,8 @@ CSM reads the allow list, whitelists and trusted proxies when it queues each rep
 
 CSM queues no new reports if it cannot read the firewall allow list, could not load the threat whitelist at startup or has never read the host's addresses. A missing list on a new host counts as empty.
 
+If the saved threat whitelist is damaged, CSM still uses readable addresses locally. A misplaced copy cannot change the expiry of a valid entry. Reporting resumes after a restart loads the full list.
+
 These checks do not consult rDNS crawler results. Teredo clients are not excluded solely for using Teredo. For NAT64 and 6to4 sources, the range, `infra_ips`, Cloudflare and crawler checks also apply to the embedded IPv4 address.
 
 ## Request

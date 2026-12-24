@@ -16,6 +16,8 @@ func TestReadWhitelistReturnsEntriesAndDecodeErrors(t *testing.T) {
 	}{
 		{"corrupt", "{", []string{ip}},
 		{"no address", "{}", []string{ip}},
+		{"invalid address", `{"ip":"invalid"}`, []string{ip}},
+		{"duplicate of permanent entry", `{"ip":"192.0.2.1","expires_at":"2030-01-01T00:00:00Z"}`, []string{ip}},
 		// The whitelist keeps an address it can read, whatever its key says.
 		{"address differs from its key", `{"ip":"192.0.2.3","permanent":true}`, []string{ip, "192.0.2.3"}},
 	} {
@@ -37,6 +39,9 @@ func TestReadWhitelistReturnsEntriesAndDecodeErrors(t *testing.T) {
 			var got []string
 			for _, r := range rows {
 				got = append(got, r.IP)
+				if r.IP == ip && !r.Permanent {
+					t.Error("lost the permanent whitelist entry")
+				}
 			}
 			if err == nil || !slices.Equal(got, tc.want) {
 				t.Fatalf("read %v, error %v, want %v and an error", got, err, tc.want)

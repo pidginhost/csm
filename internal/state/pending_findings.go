@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
@@ -52,11 +53,41 @@ type pendingFinding struct {
 	SiteBinding *alert.SiteBinding `json:"site_binding,omitempty"`
 }
 
+// A producer can rule out a response even when the log's timestamp cannot
+// be saved. Keep its name without claiming a usable record position.
+func pendingObservation(o alert.Observation) alert.Observation {
+	if _, err := o.ObservedAt.MarshalJSON(); err != nil {
+		return alert.Observation{Producer: o.Producer}
+	}
+	return o
+}
+
+func pendingConstituents(in []alert.SprayConstituent) []alert.SprayConstituent {
+	var out []alert.SprayConstituent
+	for i, c := range in {
+		c.Observation = pendingObservation(c.Observation)
+		if _, err := c.LastSeen.MarshalJSON(); err != nil {
+			c.LastSeen = time.Time{}
+		}
+		if c == in[i] {
+			continue
+		}
+		if out == nil {
+			out = slices.Clone(in)
+		}
+		out[i] = c
+	}
+	if out == nil {
+		return in
+	}
+	return out
+}
+
 func toPendingRecords(findings []alert.Finding) []pendingFinding {
 	records := make([]pendingFinding, len(findings))
 	for i, f := range findings {
 		records[i] = pendingFinding{Finding: f, LogReplayAt: f.LogReplayAt, ResponseCIDRs: f.CIDRs, ResponseSprayTargets: f.SprayTargets, ResponseClaims: f.Claims,
-			ResponseSprayConstituents: f.SprayConstituents, ResponseCause: f.Cause, ResponseMailLoginFailure: f.MailLoginFailure,
+			ResponseSprayConstituents: pendingConstituents(f.SprayConstituents), ResponseCause: f.Cause, ResponseMailLoginFailure: f.MailLoginFailure,
 			ResponseBlockTTL: f.BlockTTL, ResponseLoginAccount: f.LoginAccount, ResponseAttribution: f.Attribution,
 			ScanCarryForward: f.ScanCarryForward, ResponseFileIdentity: f.FileResponseIdentity, SiteBinding: f.Site}
 		// An unencodable expiry costs only its intel, not the whole batch.
@@ -65,13 +96,7 @@ func toPendingRecords(findings []alert.Finding) []pendingFinding {
 				records[i].ResponseIntel = f.Intel
 			}
 		}
-		// A log can carry a time the JSON encoder refuses. Dropping that
-		// observation costs one finding its provenance, not the whole batch.
-		// The producer stays: what a finding may not do depends on it.
-		observation := f.Observation
-		if _, err := observation.ObservedAt.MarshalJSON(); err != nil {
-			observation = alert.Observation{Producer: observation.Producer}
-		}
+		observation := pendingObservation(f.Observation)
 		if observation != (alert.Observation{}) {
 			records[i].ResponseObservation = &observation
 		}

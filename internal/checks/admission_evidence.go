@@ -61,6 +61,11 @@ func AdmissionEvidence(f alert.Finding, peers ...*WebPeerBatch) (admission.Produ
 	if f.Attribution == admission.AttributionTrustedHTTPChain {
 		return "", admission.EvidenceInput{}, proxiedClientRefusal()
 	}
+	// A replay may retain only the source. It still identifies the
+	// refusals above, but supplies no observation to mint.
+	if f.Observation == (alert.Observation{Producer: f.Observation.Producer}) {
+		return "", admission.EvidenceInput{}, &admission.Error{Reason: admission.ReasonAttribution, Cause: admission.CauseNoObservation, Detail: "finding has no observation"}
+	}
 	target, err := admission.CanonicalAddress(f.SourceIP, admission.Caps{IPv6: true})
 	if err != nil {
 		return "", admission.EvidenceInput{}, err
