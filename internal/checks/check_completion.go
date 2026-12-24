@@ -104,10 +104,19 @@ func SitesStayingUnread() map[string][]string {
 	out := make(map[string][]string)
 	for _, check := range slices.Sorted(maps.Keys(unreadSiteRuns.runs)) {
 		sites := unreadSiteRuns.runs[check]
+		// Prefer a specific failing root to the enclosing account. Only
+		// another persistent gap can replace a directory in the report.
+		parents := make(map[string]bool)
 		for site, runs := range sites {
-			// The document root at fault says more than the account's home.
-			below := func(other string) bool { return other != site && pathInAnyDir(other, []string{site}) }
-			if runs >= stuckCheckRuns && !slices.ContainsFunc(slices.Collect(maps.Keys(sites)), below) {
+			if runs < stuckCheckRuns {
+				continue
+			}
+			for dir := filepath.Dir(site); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+				parents[dir] = true
+			}
+		}
+		for site, runs := range sites {
+			if runs >= stuckCheckRuns && !parents[site] {
 				out[site] = append(out[site], check)
 			}
 		}
@@ -122,6 +131,8 @@ type coveragePathCollectorContextKey struct{}
 type coveragePathCollector struct {
 	mu            sync.Mutex
 	sitesByOwner  map[string]map[string]bool
+	siteAliases   map[string]map[string][]string
+	unitsByOwner  map[string]map[string]string
 	pathsByOwner  map[string]map[string]bool
 	scopesByOwner map[string]map[string]bool
 }
@@ -131,11 +142,8 @@ type coveragePathCollector struct {
 // update made after the scanner read LatestFindings cannot be retired by a
 // stale carry-forward snapshot.
 type CoverageGaps struct {
-	mu               sync.Mutex
-	pathsByCheck     map[string]map[string]bool
-	completedScopes  map[string]map[string]bool
-	incompleteChecks map[string]bool
-	unreadSites      map[string]map[string]bool
+	mu       sync.Mutex
+	coverage state.ScanCoverage
 }
 
 // Paths returns an isolated snapshot of the completed run's path gaps. Each
@@ -146,7 +154,7 @@ func (g *CoverageGaps) Paths() map[string]map[string]bool {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return cloneCoverageGapPaths(g.pathsByCheck)
+	return cloneCoverageGapPaths(g.coverage.PreservePaths)
 }
 
 // WithCoverageGaps requests an atomic coverage-aware store operation from the
@@ -180,15 +188,13 @@ func coverageGapsFrom(ctx context.Context) *CoverageGaps {
 	return gaps
 }
 
-func (g *CoverageGaps) replace(pathsByCheck map[string]map[string]bool, completedScopes map[string]map[string]bool, incompleteChecks map[string]bool, unreadSites map[string]map[string]bool) {
+// The runner transfers ownership of its maps after all workers join.
+func (g *CoverageGaps) replace(coverage state.ScanCoverage) {
 	if g == nil {
 		return
 	}
 	g.mu.Lock()
-	g.pathsByCheck = cloneCoverageGapPaths(pathsByCheck)
-	g.completedScopes = cloneCoverageGapPaths(completedScopes)
-	g.incompleteChecks = maps.Clone(incompleteChecks)
-	g.unreadSites = cloneCoverageGapPaths(unreadSites)
+	g.coverage = coverage
 	g.mu.Unlock()
 }
 
@@ -224,6 +230,9 @@ func withScannedSite(ctx context.Context, root string) context.Context {
 // markSiteUnread keeps the findings that owner has for the sites in and below
 // a directory it could not read.
 func markSiteUnread(ctx context.Context, owner, root string) {
+	if ctx == nil {
+		return
+	}
 	collector, _ := ctx.Value(coveragePathCollectorContextKey{}).(*coveragePathCollector)
 	if collector == nil || !filepath.IsAbs(root) || ctx.Err() != nil {
 		markWholeCheckIncomplete(ctx, owner)
@@ -237,7 +246,11 @@ func markSiteUnread(ctx context.Context, owner, root string) {
 	if collector.sitesByOwner[owner] == nil {
 		collector.sitesByOwner[owner] = make(map[string]bool)
 	}
-	collector.sitesByOwner[owner][filepath.Clean(root)] = true
+	root = filepath.Clean(root)
+	collector.sitesByOwner[owner][root] = true
+	for _, alias := range collector.siteAliases[owner][root] {
+		collector.sitesByOwner[owner][alias] = true
+	}
 }
 
 func (c *coveragePathCollector) unreadSites(owner string) map[string]bool {
@@ -266,25 +279,50 @@ func pathInAnyDir(path string, dirs []string) bool {
 // shareScopes gives a finding that several sites report, as those with one
 // database do, to all of them.
 func shareScopes(findings []alert.Finding) []alert.Finding {
-	scopes := make(map[string]string, len(findings))
-	for _, f := range findings {
+	groups := make(map[string][]int)
+	for i, f := range findings {
 		key := f.Key()
-		if scope, seen := scopes[key]; seen {
-			f.CoverageScope = state.JoinScopes(scope, f.CoverageScope)
-		}
-		scopes[key] = f.CoverageScope
+		groups[key] = append(groups[key], i)
 	}
-	for i := range findings {
-		findings[i].CoverageScope = scopes[findings[i].Key()]
+	for _, indices := range groups {
+		if len(indices) < 2 {
+			continue
+		}
+		parts := make([]string, len(indices))
+		for i, index := range indices {
+			parts[i] = findings[index].CoverageScope
+		}
+		scope := state.JoinScopes(parts...)
+		for _, index := range indices {
+			findings[index].CoverageScope = scope
+		}
 	}
 	return findings
 }
 
-// accountsScope gives a finding to every site of the accounts it names.
-func accountsScope(accounts []string) string {
-	homes := make([]string, len(accounts))
-	for i, account := range accounts {
-		homes[i] = accountHomeDir(account)
+// The panel can map a numbered volume before the account registry lists
+// it. Prefer the actual homes discovery walked to a guessed default.
+func wpAccountHomes(configs []string) map[string][]string {
+	homes := make(map[string][]string)
+	for _, path := range configs {
+		if home := wpInstallAccountRoot(path); home != "" {
+			name := filepath.Base(home)
+			if !slices.Contains(homes[name], home) {
+				homes[name] = append(homes[name], home)
+			}
+		}
+	}
+	return homes
+}
+
+func accountsScope(accounts []string, discovered map[string][]string) string {
+	var homes []string
+	for _, account := range accounts {
+		if dirs := discovered[account]; len(dirs) > 0 {
+			homes = append(homes, dirs...)
+		} else {
+			homes = append(homes, accountHomeDir(account))
+		}
 	}
 	return state.AccountScopes(homes...)
 }
@@ -805,12 +843,51 @@ func (g *CoverageGaps) Snapshot() *state.ScanCoverage {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return &state.ScanCoverage{
-		PreservePaths:    cloneCoverageGapPaths(g.pathsByCheck),
-		CompletedScopes:  cloneCoverageGapPaths(g.completedScopes),
-		IncompleteChecks: maps.Clone(g.incompleteChecks),
-		UnreadSites:      cloneCoverageGapPaths(g.unreadSites),
+	snapshot := g.coverage
+	snapshot.PreservePaths = cloneCoverageGapPaths(snapshot.PreservePaths)
+	snapshot.CompletedScopes = cloneCoverageGapPaths(snapshot.CompletedScopes)
+	snapshot.IncompleteChecks = maps.Clone(snapshot.IncompleteChecks)
+	snapshot.UnreadSites = cloneCoverageGapPaths(snapshot.UnreadSites)
+	snapshot.UnreadUnits = maps.Clone(snapshot.UnreadUnits)
+	for check, units := range snapshot.UnreadUnits {
+		snapshot.UnreadUnits[check] = maps.Clone(units)
 	}
+	return &snapshot
+}
+
+func recordUnreadUnits(ctx context.Context, owner string, rootsByUnit map[string][]string) {
+	collector, _ := ctx.Value(coveragePathCollectorContextKey{}).(*coveragePathCollector)
+	if collector == nil || len(rootsByUnit) == 0 {
+		return
+	}
+	collector.mu.Lock()
+	defer collector.mu.Unlock()
+	sites := collector.sitesByOwner[owner]
+	if len(sites) == 0 {
+		return
+	}
+	units := make(map[string]string)
+	for unit, roots := range rootsByUnit {
+		var unread []string
+		for _, root := range roots {
+			if sites[root] {
+				unread = append(unread, root)
+			}
+		}
+		if len(unread) > 0 {
+			units[unit] = state.UnitScope(unit, unread...)
+		}
+	}
+	if collector.unitsByOwner == nil {
+		collector.unitsByOwner = make(map[string]map[string]string)
+	}
+	collector.unitsByOwner[owner] = units
+}
+
+func (c *coveragePathCollector) unreadUnits(owner string) map[string]string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return maps.Clone(c.unitsByOwner[owner])
 }
 
 func recordCompletedCoverageScopes(ctx context.Context, owner string, scopes map[string]bool) {

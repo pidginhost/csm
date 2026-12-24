@@ -1345,7 +1345,7 @@ func newErrorLogFinding(log bloatedErrorLog, details string, critBytes int64, no
 }
 
 func errorLogCoverageScope(path string) string {
-	return "error_log:" + path
+	return state.ErrorLogScope(path)
 }
 
 func loadErrorLogSizes(scanState *state.Store) map[string]errorLogObservation {
@@ -2018,10 +2018,12 @@ func scanWPCronCandidates(
 
 		data, readErr := readWPPerformanceFile(fullPath, info)
 		if readErr != nil {
-			// Only panels replace findings host-wide. A plain host must
-			// keep the unread site open whichever read limit fired first.
-			skippable := errors.Is(readErr, fs.ErrNotExist) || errors.Is(readErr, errAccountFileTooLarge) || tenantLeasePath(readErr) != ""
-			if !skippable || platform.Detect().Panel == platform.PanelNone {
+			// A tenant-controlled read limit leaves the panel walk
+			// complete, but cannot clear this site's earlier findings.
+			limited := errors.Is(readErr, errAccountFileTooLarge) || tenantLeasePath(readErr) != ""
+			if limited && platform.Detect().Panel != platform.PanelNone {
+				markSiteUnread(ctx, "perf_wp_cron", scanRoot)
+			} else if !removedOnPanel(readErr) {
 				complete = false
 			}
 			continue

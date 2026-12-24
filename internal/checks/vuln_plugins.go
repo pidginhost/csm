@@ -286,6 +286,7 @@ func CheckVulnerablePlugins(ctx context.Context, cfg *config.Config, _ *state.St
 	}
 	db := store.Global()
 	if db == nil {
+		markCheckIncomplete(ctx, "vulnerable_plugins")
 		return nil
 	}
 	// Whatever the refresh could not read keeps its last known plugin list.
@@ -297,7 +298,7 @@ func CheckVulnerablePlugins(ctx context.Context, cfg *config.Config, _ *state.St
 	if err != nil || len(feed) == 0 {
 		return nil
 	}
-	matches := evaluatePluginVulns(db.AllSitePlugins(), feed, vulnPluginAllowSet(cfg))
+	matches := evaluatePluginVulns(pluginSitesForCheck(ctx, db, "vulnerable_plugins"), feed, vulnPluginAllowSet(cfg))
 	if len(matches) == 0 {
 		return nil
 	}

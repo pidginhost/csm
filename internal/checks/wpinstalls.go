@@ -39,6 +39,9 @@ type wpDiscovery struct {
 	// unread are directories that may hold an install discovery could not
 	// see. Only the findings of the sites in and below them must survive.
 	unread []string
+	// An install may have been stored under the original name before
+	// its document root became a symlink.
+	aliases map[string][]string
 }
 
 // addUnread takes a directory that holds or may hold an install.
@@ -47,13 +50,14 @@ func (d *wpDiscovery) addUnread(dir string) { d.unread = append(d.unread, dir) }
 // addUnresolved takes a document root whose links could not be followed.
 // Findings name an install by its resolved directory: the place that could
 // not be read, or for a bad link any that it led to before in the account.
-func (d *wpDiscovery) addUnresolved(dir string, err error) {
+func (d *wpDiscovery) addUnresolved(dir string) {
 	d.addUnread(dir)
-	var pathErr *fs.PathError
-	if errors.As(err, &pathErr) && filepath.IsAbs(pathErr.Path) {
-		d.addUnread(pathErr.Path)
-	} else if home := wpInstallAccountRoot(filepath.Join(dir, "wp-config.php")); home != "" {
+	// A PathError names the component that failed now, not necessarily
+	// the directory reached on the last successful scan.
+	if home := wpInstallAccountRoot(filepath.Join(dir, "wp-config.php")); home != "" {
 		d.addUnread(home)
+	} else {
+		d.incomplete = true
 	}
 }
 
@@ -64,6 +68,16 @@ func (d *wpDiscovery) addUnresolved(dir string, err error) {
 func (d wpDiscovery) apply(ctx context.Context, gapCheck string) {
 	if gapCheck == "" {
 		return
+	}
+	if len(d.aliases) > 0 {
+		if paths, _ := ctx.Value(coveragePathCollectorContextKey{}).(*coveragePathCollector); paths != nil {
+			paths.mu.Lock()
+			if paths.siteAliases == nil {
+				paths.siteAliases = make(map[string]map[string][]string)
+			}
+			paths.siteAliases[gapCheck] = d.aliases
+			paths.mu.Unlock()
+		}
 	}
 	if d.incomplete {
 		markCheckIncomplete(ctx, gapCheck)
@@ -180,6 +194,18 @@ func discoverWPInstalls(ctx context.Context, account string) wpDiscovery {
 	mappedRoots := make(map[string]bool)
 	panelDomains := make(map[string][]string)
 
+	resolve := func(path string) (string, error) {
+		resolved, err := canonicalWPInstallPath(path)
+		if err == nil && resolved != path {
+			if d.aliases == nil {
+				d.aliases = make(map[string][]string)
+			}
+			root := filepath.Dir(resolved)
+			d.aliases[root] = append(d.aliases[root], filepath.Dir(path))
+		}
+		return resolved, err
+	}
+
 	add := func(path, owner string, state servedState, missingIsIncomplete bool) {
 		if seen[path] {
 			return
@@ -261,7 +287,7 @@ func discoverWPInstalls(ctx context.Context, account string) wpDiscovery {
 				continue
 			}
 			mappedConfig := filepath.Join(root, "wp-config.php")
-			wpConfig, err := canonicalWPInstallPath(mappedConfig)
+			wpConfig, err := resolve(mappedConfig)
 			if err != nil {
 				if errors.Is(err, errWPDocrootMissing) {
 					// Check the original path too: a symlink target containing
@@ -271,7 +297,7 @@ func discoverWPInstalls(ctx context.Context, account string) wpDiscovery {
 						continue
 					}
 				}
-				d.addUnresolved(root, err)
+				d.addUnresolved(root)
 				continue
 			}
 			mappedRoots[wpConfig] = true
@@ -306,14 +332,14 @@ func discoverWPInstalls(ctx context.Context, account string) wpDiscovery {
 		// account without WordPress, not a coverage gap.
 		primary := filepath.Join(accountHomeDir(scope), "public_html", "wp-config.php")
 		if _, err := osFS.Lstat(primary); err == nil {
-			canonical, resolveErr := canonicalWPInstallPath(primary)
+			canonical, resolveErr := resolve(primary)
 			if resolveErr != nil {
-				d.addUnresolved(filepath.Dir(primary), resolveErr)
+				d.addUnresolved(filepath.Dir(primary))
 			} else {
 				add(canonical, scope, homeState, false)
 			}
 		} else if !errors.Is(err, fs.ErrNotExist) {
-			d.addUnread(filepath.Dir(primary))
+			d.addUnresolved(filepath.Dir(primary))
 		}
 	}
 	for _, pattern := range []string{
@@ -329,9 +355,9 @@ func discoverWPInstalls(ctx context.Context, account string) wpDiscovery {
 			// A symlinked document root (cPanel's www -> public_html) resolves
 			// to its target first, so one install is not discovered twice and
 			// an alias is not mistaken for a directory that is never a root.
-			path, err := canonicalWPInstallPath(match)
+			path, err := resolve(match)
 			if err != nil {
-				d.addUnresolved(filepath.Dir(match), err)
+				d.addUnresolved(filepath.Dir(match))
 				continue
 			}
 			if seen[path] || skipWPDiscoveryPath(path) {

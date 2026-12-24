@@ -74,7 +74,7 @@ func CheckCredentialReuse(ctx context.Context, _ *config.Config, _ *state.Store)
 		}
 	}
 
-	return buildCredentialReuseFindings(byFingerprint, credentialReuseMinAccounts)
+	return buildCredentialReuseFindings(byFingerprint, credentialReuseMinAccounts, wpConfigs...)
 }
 
 // adminPasswordFingerprintsForSite returns fingerprints for the admin
@@ -117,7 +117,8 @@ func credentialHashFingerprint(rawHash string) string {
 // at least minAccounts distinct accounts. The finding never includes the
 // hash or fingerprint-as-secret -- only the affected account list and a
 // count, so an operator can rotate the shared credential.
-func buildCredentialReuseFindings(byFingerprint map[string]map[string]struct{}, minAccounts int) []alert.Finding {
+func buildCredentialReuseFindings(byFingerprint map[string]map[string]struct{}, minAccounts int, configs ...string) []alert.Finding {
+	homes := wpAccountHomes(configs)
 	if minAccounts < 2 {
 		minAccounts = 2
 	}
@@ -152,7 +153,7 @@ func buildCredentialReuseFindings(byFingerprint map[string]map[string]struct{}, 
 			Details: fmt.Sprintf("Accounts sharing one admin password hash: %s\n"+
 				"Rotate the shared credential: a single disclosure compromises every listed site.",
 				strings.Join(accounts, ", ")),
-			CoverageScope: accountsScope(accounts),
+			CoverageScope: accountsScope(accounts, homes),
 			Timestamp:     time.Now(),
 		})
 	}

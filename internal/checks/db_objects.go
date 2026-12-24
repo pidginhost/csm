@@ -125,30 +125,41 @@ func CheckDatabaseObjects(ctx context.Context, cfg *config.Config, _ *state.Stor
 	}
 
 	allowlist := dbObjectAllowlistMap(cfg)
+	roots := make(map[string][]string)
 
 	// Rank by mtime desc so recently touched WP installs are processed
 	// first when the check timeout cuts iteration short.
-	for _, wpConfig := range rankPathsByMtimeDesc(ctx, wpConfigs, accountScanMaxFiles(ctx, cfg)) {
+	for _, wpConfig := range rankCMSConfigs(ctx, "db_objects", wpConfigs, accountScanMaxFiles(ctx, cfg)) {
 		if ctx.Err() != nil {
 			return findings
 		}
-		findings = append(findings, scanSite(ctx, filepath.Dir(wpConfig), func(ctx context.Context) []alert.Finding {
-			return scanInstallObjects(ctx, wpConfig, allowlist)
-		})...)
+		root := filepath.Dir(wpConfig)
+		unit, hits := scanInstallObjects(withScannedSite(ctx, root), wpConfig, allowlist)
+		if unit != "" {
+			roots[unit] = append(roots[unit], root)
+		}
+		for i := range hits {
+			hits[i].CoverageScope = state.UnitScope(unit, root)
+		}
+		findings = append(findings, hits...)
 	}
+	recordUnreadUnits(ctx, "db_objects", roots)
 	return shareScopes(findings)
 }
 
-func scanInstallObjects(ctx context.Context, wpConfig string, allowlist map[string]bool) []alert.Finding {
+func scanInstallObjects(ctx context.Context, wpConfig string, allowlist map[string]bool) (string, []alert.Finding) {
 	account := wpConfigUser(filepath.Dir(wpConfig))
 	creds, complete := parseWPConfigChecked(wpConfig)
-	if !complete {
+	if !complete || creds.dbName == "" {
 		markCheckIncomplete(ctx, "db_objects")
-		return nil
+		return "", nil
 	}
-	if creds.dbName == "" || creds.dbUser == "" {
+	// The root query examines the entire local schema, independent of
+	// the login and table prefix in any particular install.
+	unit := dbContentDedupKey(account, wpDBCreds{dbName: creds.dbName}, "")
+	if creds.dbUser == "" {
 		markCheckIncomplete(ctx, "db_objects")
-		return nil
+		return unit, nil
 	}
 	var installFindings []alert.Finding
 	hits, err := dbObjectScanner(account, creds)
@@ -185,7 +196,7 @@ func scanInstallObjects(ctx context.Context, wpConfig string, allowlist map[stri
 	if ok {
 		installFindings = stampTenantIDIfEmpty(installFindings, owner)
 	}
-	return installFindings
+	return unit, installFindings
 }
 
 // Per-install scan boundaries. Tests replace them with inert scanners to

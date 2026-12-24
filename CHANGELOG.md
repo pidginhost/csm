@@ -22,6 +22,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM reports when site files, mail filters, mail headers, database results or service replies are too large to check in full.
 - CSM checks the date on verdict callback replies more strictly.
 - CSM masks more passwords and tokens in the process command lines it records.
+- Database alerts stay listed when a site moves and CSM cannot query the same database at its new location.
 
 ### Added
 
@@ -58,6 +59,9 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - The next scan still reports changes to DNS records, kernel modules, certificates and MySQL superusers that a canceled scan could not report.
 - One site that CSM cannot read no longer keeps fixed database, plugin and performance alerts of other accounts listed.
 - Alerts about outdated and vulnerable plugins stay listed while CSM cannot read the plugins of a site.
+- Shared database alerts clear once CSM has checked all affected sites and found them clean.
+- CSM checks Magento 1 and Magento 2 sites separately when they share an account.
+- WP-Cron alerts stay listed when CSM cannot read a site's WordPress configuration.
 
 ## [4.23.0] - 2026-12-24
 

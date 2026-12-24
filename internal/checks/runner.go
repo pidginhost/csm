@@ -959,7 +959,7 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 	coverageGaps := coverageGapsFrom(parent)
 	// Clear a reused handle before work starts. An interrupted run must never
 	// expose the preceding run's path set as its own.
-	coverageGaps.replace(nil, nil, nil, nil)
+	coverageGaps.replace(state.ScanCoverage{})
 	enabledChecks, disabledChecks := splitDisabledChecks(cfg, checks)
 
 	// Logical owners hosted by checks in this set: a disabled owner purges
@@ -1031,6 +1031,7 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 	coverageGapPaths := make(map[string]map[string]bool)
 	completedScopeNames := make(map[string]map[string]bool)
 	unreadSiteNames := make(map[string]map[string]bool)
+	unreadUnits := make(map[string]map[string]string)
 	unreadSites := make(map[string]map[string]bool)
 	addCoverageGapPaths := func(owner string) {
 		paths := coveragePaths.gapPaths(owner)
@@ -1192,8 +1193,12 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 					markCheckIncomplete(scanCtx, c.name)
 				}
 				unreadSites[c.name] = sites
+				units := coveragePaths.unreadUnits(c.name)
 				for _, name := range append([]string{c.name}, runnerFindingNames[c.name]...) {
 					unreadSiteNames[name] = sites
+					if len(units) > 0 {
+						unreadUnits[name] = units
+					}
 				}
 				if !incompleteChecks.contains(c.name) {
 					completedChecks = append(completedChecks, c)
@@ -1505,7 +1510,10 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 			unreadSiteRuns.record(name, sites)
 		}
 	}
-	coverageGaps.replace(coverageGapPaths, completedScopeNames, incompleteFindingNames, unreadSiteNames)
+	coverageGaps.replace(state.ScanCoverage{
+		PreservePaths: coverageGapPaths, CompletedScopes: completedScopeNames, IncompleteChecks: incompleteFindingNames,
+		UnreadSites: unreadSiteNames, UnreadUnits: unreadUnits,
+	})
 	return findings, mergePerRunPurgeNames(purgeNames, incompleteRan)
 }
 

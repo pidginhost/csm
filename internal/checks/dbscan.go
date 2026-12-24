@@ -178,10 +178,9 @@ func parseWildcardUserdataDomainRootsChecked(content string) ([]vhost, bool) {
 func docrootBelongsToCPanelUser(root, user string) bool {
 	parts := strings.Split(filepath.Clean(root), string(filepath.Separator))
 	for i, part := range parts {
-		if !isCPanelHomeBase(part) || i+2 >= len(parts) || parts[i+1] != user {
-			continue
+		if isCPanelHomeBase(part) {
+			return i+2 < len(parts) && parts[i+1] == user
 		}
-		return true
 	}
 	return false
 }
@@ -218,8 +217,7 @@ func spamCountLabel(n int, truncated bool) string {
 // keeps one example path per reason. Multisite limits have their own detailed
 // findings and are not counted again here.
 //
-// The owner remains incomplete when any install fails. Independently
-// completed database scopes can still retire their own previous findings.
+// Independently completed databases retire their own previous findings.
 type dbScanCoverage struct {
 	discovered           int
 	discoveryIncomplete  bool
@@ -410,6 +408,7 @@ func CheckDatabaseContent(ctx context.Context, _ *config.Config, st *state.Store
 		scope := findings[i].CoverageScope
 		findings[i].CoverageScope = state.UnitScope(scope, scopeRoots[scope]...)
 	}
+	recordUnreadUnits(ctx, "db_content", scopeRoots)
 	recordCompletedCoverageScopes(ctx, "db_content", completedScopes)
 	return appendDatabaseScanIncompleteFinding(ctx, findings, coverage)
 }
@@ -464,13 +463,10 @@ func scanWPBlog(user string, creds wpDBCreds, sitePrefix, usersPrefix string) []
 }
 
 func wpConfigUser(path string) string {
-	parts := strings.Split(filepath.Clean(path), string(filepath.Separator))
-	for i, part := range parts {
-		if isCPanelHomeBase(part) && i+1 < len(parts) {
-			return parts[i+1]
-		}
+	if home := wpInstallAccountRoot(filepath.Join(path, "wp-config.php")); home != "" {
+		return filepath.Base(home)
 	}
-	return extractUser(path)
+	return "unknown"
 }
 
 // dbContentHostCoverageDedupKey is the identity of the host-wide coverage

@@ -110,17 +110,6 @@ var (
 	magentoM2PrefixRe = regexp.MustCompile(`['"]table_prefix['"]\s*=>\s*['"]([^'"]*)['"]`)
 )
 
-// CheckMagentoContent discovers Magento installs (M1 + M2) and
-// scans the four canonical tables. Mirrors CheckJoomlaContent and
-// CheckDrupalContent without sharing code -- the version-branching
-// is local to this scanner.
-//
-// Accounts that produced creds via the M2 (env.php) path are
-// tracked in seenAccounts so the M1 fallback doesn't re-scan a
-// host that's already been processed -- including the common case
-// where M2 found zero malware findings (a clean install). Without
-// this, a half-migrated host with both env.php and stale local.xml
-// would scan the database twice with different credential sets.
 // scanMagentoInstall scans one discovered install (either configuration
 // layout) and stamps its findings with the owner resolved from the
 // configuration path. The display label stays as before; an install
@@ -135,12 +124,14 @@ func scanMagentoInstall(ctx context.Context, path, account string, creds magento
 	return findings
 }
 
+// CheckMagentoContent prefers env.php over a stale local.xml in the same
+// install. Other sites on the account can still be running Magento 1.
 func CheckMagentoContent(ctx context.Context, cfg *config.Config, store *state.Store) []alert.Finding {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	var findings []alert.Finding
-	seenAccounts := map[string]bool{}
+	seenRoots := map[string]bool{}
 
 	// M2 discovery first (active version). Rank by mtime desc so recently
 	// touched installs are processed first when the check timeout cuts
@@ -158,7 +149,7 @@ func CheckMagentoContent(ctx context.Context, cfg *config.Config, store *state.S
 			markSiteUnread(ctx, "db_content_magento", root)
 			continue
 		}
-		seenAccounts[account] = true
+		seenRoots[root] = true
 		findings = append(findings, scanSite(ctx, root, func(ctx context.Context) []alert.Finding {
 			return scanMagentoInstall(ctx, path, account, creds, store)
 		})...)
@@ -171,10 +162,10 @@ func CheckMagentoContent(ctx context.Context, cfg *config.Config, store *state.S
 			return findings
 		}
 		account := magentoAccountFromPath(path)
-		if seenAccounts[account] {
+		root := cmsSiteRoot(path, local)
+		if seenRoots[root] {
 			continue
 		}
-		root := cmsSiteRoot(path, local)
 		creds, err := parseMagentoM1(withScannedSite(ctx, root), path)
 		if err != nil || creds.dbName == "" || creds.dbUser == "" {
 			markSiteUnread(ctx, "db_content_magento", root)

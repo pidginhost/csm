@@ -2,8 +2,9 @@ package state
 
 import (
 	"path/filepath"
-	"slices"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/pidginhost/csm/internal/alert"
 )
@@ -21,6 +22,9 @@ type ScanCoverage struct {
 	// UnreadSites holds, by check, the directories a scan could not read as
 	// sites. Findings of the sites in and below them stay, others are replaced.
 	UnreadSites map[string]map[string]bool
+	// UnreadUnits maps a known database to its current unread sites. A
+	// document root can move without changing the database it uses.
+	UnreadUnits map[string]map[string]string
 }
 
 // scopeSeparator cannot be part of a path, so no directory name can hide a
@@ -47,20 +51,42 @@ func UnitScope(unit string, roots ...string) string {
 
 // JoinScopes gives a finding to the sites of both scopes. The unit stays that
 // of the first.
-func JoinScopes(scope, other string) string {
-	if scope == "" || other == "" {
-		return ""
+func JoinScopes(scopes ...string) string {
+	if len(scopes) == 1 {
+		return scopes[0]
 	}
-	parts := strings.Split(scope, scopeSeparator)
-	for part := range strings.SplitSeq(other, scopeSeparator) {
-		if !slices.Contains(parts, part) {
-			parts = append(parts, part)
+	seen := make(map[string]bool)
+	var parts []string
+	for _, scope := range scopes {
+		if scope == "" {
+			return ""
+		}
+		for part := range strings.SplitSeq(scope, scopeSeparator) {
+			if !seen[part] {
+				parts = append(parts, part)
+				seen[part] = true
+			}
 		}
 	}
 	return strings.Join(parts, scopeSeparator)
 }
 
+// JSON replaces invalid UTF-8 bytes. Preserve the exact filesystem name
+// across a restart, without changing ordinary scope keys.
+func pathScope(prefix, path string) string {
+	path = filepath.Clean(path)
+	if !utf8.ValidString(path) || strings.Contains(path, scopeSeparator) {
+		path = strconv.Quote(path)
+	}
+	return prefix + path
+}
+
 const accountScopePrefix = "account_home:"
+
+func isSiteScope(scope string) bool {
+	return strings.HasPrefix(scope, "web_root:") || strings.HasPrefix(scope, accountScopePrefix) ||
+		strings.Contains(scope, scopeSeparator+"web_root:") || strings.HasPrefix(scope, "error_log:")
+}
 
 // AccountScopes is the scope of a finding about whole accounts, by home. It
 // belongs to every site in them. Without a known home it can be anyone's.
@@ -70,45 +96,68 @@ func AccountScopes(homes ...string) string {
 		if !filepath.IsAbs(home) {
 			return ""
 		}
-		scopes[i] = accountScopePrefix + filepath.Clean(home)
+		scopes[i] = pathScope(accountScopePrefix, home)
 	}
 	return strings.Join(scopes, scopeSeparator)
 }
 
-// unread reports a finding that a site the scan could not read may still
-// have. One whose scope names no path can belong to any site.
-func (c *ScanCoverage) unread(f alert.Finding) bool {
+// unreadScope returns only the owners still unexamined. Otherwise an
+// alternating failure can keep a shared finding forever, even after each
+// owner has been read clean. A finding about an account group is indivisible.
+func (c *ScanCoverage) unreadScope(f alert.Finding) (string, bool) {
 	if c == nil || len(c.UnreadSites[f.Check]) == 0 {
-		return false
+		return "", false
 	}
-	unread, named := c.UnreadSites[f.Check], false
-	for scope := range strings.SplitSeq(f.CoverageScope, scopeSeparator) {
-		_, path, _ := strings.Cut(scope, ":")
+	unread := c.UnreadSites[f.Check]
+	unit, _, _ := strings.Cut(f.CoverageScope, scopeSeparator)
+	var retained []string
+	named, matched := false, false
+	for part := range strings.SplitSeq(f.CoverageScope, scopeSeparator) {
+		prefix, path, _ := strings.Cut(part, ":")
+		if strings.HasPrefix(path, `"`) {
+			path, _ = strconv.Unquote(path)
+		}
 		if !filepath.IsAbs(path) {
+			retained = append(retained, part)
 			continue
 		}
 		named = true
-		if home, ok := strings.CutPrefix(scope, accountScopePrefix); ok {
+		if prefix+":" == accountScopePrefix || f.Check == "perf_wp_cron" {
+			// A nested vhost may have belonged to a parent root last time.
 			for dir := range unread {
-				if strings.HasPrefix(dir, home+string(filepath.Separator)) {
-					return true
+				if strings.HasPrefix(dir, path+string(filepath.Separator)) {
+					return f.CoverageScope, true
 				}
 			}
 		}
 		for dir := filepath.Clean(path); ; dir = filepath.Dir(dir) {
 			if unread[dir] {
-				return true
+				if prefix+":" == accountScopePrefix {
+					return f.CoverageScope, true
+				}
+				matched = true
+				retained = append(retained, part)
+				break
 			}
 			if dir == filepath.Dir(dir) {
 				break
 			}
 		}
 	}
-	return !named
+	if !named {
+		return f.CoverageScope, true
+	}
+	if moved := c.UnreadUnits[f.Check][unit]; moved != "" {
+		return JoinScopes(strings.Join(retained, scopeSeparator), moved), true
+	}
+	if !matched {
+		return "", false
+	}
+	return strings.Join(retained, scopeSeparator), true
 }
 
 func (c *ScanCoverage) completed(f alert.Finding) bool {
-	if c == nil {
+	if c == nil || f.CoverageScope == "" && len(c.UnreadSites[f.Check]) > 0 {
 		return false
 	}
 	scopes := c.CompletedScopes[f.Check]
@@ -162,9 +211,14 @@ func completedWPCore(scopes map[string]bool, f alert.Finding) bool {
 		(scopes[WPCoreScope(root)] || scopes[WPCoreInventory])
 }
 
+// ErrorLogScope identifies one log, even when its site has several.
+func ErrorLogScope(path string) string {
+	return pathScope("error_log:", path)
+}
+
 // WebRootScope names one scanned site directory as a unit.
 func WebRootScope(root string) string {
-	return "web_root:" + filepath.Clean(root)
+	return pathScope("web_root:", root)
 }
 
 // UnreadWebRootScope marks a site directory the scan could not accept. No
@@ -191,10 +245,4 @@ func completedRootHolds(scopes map[string]bool, path string, scope func(string) 
 			return listed
 		}
 	}
-}
-
-// unexamined identifies retained state that must not be evicted to make room
-// for new findings from a completed scope in the same scanner.
-func (c *ScanCoverage) unexamined(f alert.Finding) bool {
-	return c.unread(f) || c != nil && (c.IncompleteChecks[f.Check] || c.CompletedScopes[f.Check] != nil) && !c.completed(f)
 }

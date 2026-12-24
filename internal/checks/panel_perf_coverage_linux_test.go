@@ -105,6 +105,24 @@ func TestPanelPerfChecksKeepCompleteness(t *testing.T) {
 	}
 }
 
+func TestUnreadPanelCronConfig(t *testing.T) {
+	for _, err := range []error{errAccountFileTooLarge, syscall.EAGAIN} {
+		t.Run(err.Error(), func(t *testing.T) {
+			h := newPlainSiteHost(t)
+			withInventoryPanel(t, platform.PanelCPanel)
+			root := h.p("var/www/c")
+			h.cfg.AccountRoots = []string{root}
+			h.wordpress(t, "var/www/c", "c_wp", "")
+			withMockOS(t, failingPathOS{OS: osFS, path: filepath.Join(root, "wp-config.php"), err: err})
+			ctx, gaps := withCoveragePathCollector(t.Context())
+			CheckWPCron(ctx, h.cfg, nil)
+			if !gaps.unreadSites("perf_wp_cron")[root] {
+				t.Fatal("an unread config counted as a clean scan")
+			}
+		})
+	}
+}
+
 // A capped or resumed WP-Cron pass still replaces the whole finding set on
 // a panel host.
 func TestPanelWPCronWindowReplacesFindings(t *testing.T) {

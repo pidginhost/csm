@@ -45,6 +45,7 @@ const adminEmailDefaultMinAccounts = 2
 func CheckAdminEmailOverlap(ctx context.Context, cfg *config.Config, _ *state.Store) []alert.Finding {
 	db := store.Global()
 	if db == nil {
+		markCheckIncomplete(ctx, "admin_overlap")
 		return nil
 	}
 	now := time.Now()
@@ -106,7 +107,7 @@ func CheckAdminEmailOverlap(ctx context.Context, cfg *config.Config, _ *state.St
 		return nil
 	}
 	overlaps = filterTrustedAdminOverlaps(overlaps, cfg)
-	return buildAdminOverlapFindings(overlaps)
+	return buildAdminOverlapFindings(overlaps, wpConfigs...)
 }
 
 // maxAdminEmailsPerSite bounds one site, because recording an address writes
@@ -129,7 +130,8 @@ func adminEmailsForSite(ctx context.Context, creds wpDBCreds, prefix string) ([]
 // finding. The sorted, de-duplicated account set feeds both operator-facing
 // text and the explicit identity, so input order and multiple schemas owned by
 // one account cannot change the finding key.
-func buildAdminOverlapFindings(overlaps map[string][]store.AdminEmailEntry) []alert.Finding {
+func buildAdminOverlapFindings(overlaps map[string][]store.AdminEmailEntry, configs ...string) []alert.Finding {
+	homes := wpAccountHomes(configs)
 	emails := make([]string, 0, len(overlaps))
 	for email := range overlaps {
 		emails = append(emails, email)
@@ -160,7 +162,7 @@ func buildAdminOverlapFindings(overlaps map[string][]store.AdminEmailEntry) []al
 			// Finding.Key() hashes Details, so without an explicit key every
 			// scan minted a new finding for an unchanged overlap.
 			DedupKey:      adminOverlapDedupKey(email, accounts),
-			CoverageScope: accountsScope(accounts),
+			CoverageScope: accountsScope(accounts, homes),
 			Message:       fmt.Sprintf("Admin email %s appears on %d accounts: %s", email, len(accounts), strings.Join(accounts, ", ")),
 			Details:       details.String(),
 			Timestamp:     time.Now(),
