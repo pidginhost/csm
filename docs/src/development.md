@@ -175,12 +175,31 @@ func FuzzMyParser(f *testing.F) {
     f.Add("corrupt/truncated")
 
     f.Fuzz(func(t *testing.T, s string) {
-        _ = myParser(s)   // must not panic on any input
+        got, err := myParser(s)
+        if err == nil && !strings.Contains(s, got) {
+            t.Errorf("%q is not in the input", got)
+        }
     })
 }
 ```
 
-Keep the target tight: call one function, assert it returns. Output verification belongs in a regular test.
+Keep the target tight, and assert something that callers rely on for any input: a returned address parses, an error comes without a result, or a hostile line does not hide the valid line after it. The seeds alone must take the parser past its first early return, because CI runs only the seeds.
+
+### Parser inventory
+
+`scripts/parser-inventory.json` lists every function under `internal` and `cmd` that parses input. A function counts as a parser when its name says so and it takes text, or when it calls a decoder such as `json.Unmarshal`. The list has two parts:
+
+- `fuzzed` names a fuzz target for each parser. Input of a hosting account, a network peer, a downloaded feed or an unprivileged worker belongs here.
+- `exempt` gives the origin of the input for each parser without a target: `operator` for the command line and the Web UI administrator, `own` for data CSM wrote, `rootconfig` for files only root can change, `tool` for output of system tools, and `notparser` for a function that only looks like one.
+
+A new, renamed or removed parser fails the tests until the inventory matches:
+
+```bash
+go run ./scripts/parsergate          # is every parser listed?
+go run ./scripts/parsergate -reach   # does each fuzz target reach its parsers?
+```
+
+Give every parser of outside input a limit on size, and on nesting and time where the input controls them, with a test that exceeds the limit. Exceeding it must not look like a clean result.
 
 ## Lint
 
