@@ -451,9 +451,11 @@ func samePreloadPath(a, b string) (bool, error) {
 	infoA, errA := osFS.Stat(a)
 	infoB, errB := osFS.Stat(b)
 	for _, err := range []error{errA, errB} {
-		// A shortened path can run into a non-directory. It cannot
-		// name this library. A lookup failure leaves ownership unknown.
-		if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+		// A shortened path can run into a non-directory or a loop. The
+		// loader could not open that either, so it does not name this
+		// library. Any other failure leaves ownership unknown.
+		if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) &&
+			!errors.Is(err, syscall.ELOOP) && !errors.Is(err, syscall.ENAMETOOLONG) {
 			return false, err
 		}
 	}
@@ -478,6 +480,7 @@ type preloadPlan struct {
 	names     []string
 	libraries map[string]preloadLibrary
 	spellings map[string][]string
+	undecided map[string]bool // paths whose names could not be looked up
 }
 
 // foreignLibraries returns the names that lead to a file no package owns, and
@@ -518,6 +521,8 @@ func foreignLibraries(ctx context.Context, info platform.Info, names []string) (
 		lib, ok := plan.libraries[name]
 		switch {
 		case !ok:
+		case slices.ContainsFunc(lib.names, func(path string) bool { return plan.undecided[path] }):
+			left = append(left, name+" cannot be checked for an owner")
 		case slices.ContainsFunc(lib.names, func(path string) bool { return !free[path] }):
 			left = append(left, name+" belongs to a package")
 		case !plan.unchanged(name):
@@ -536,18 +541,23 @@ func (plan *preloadPlan) unpackagedFiles(ctx context.Context, info platform.Info
 	switch {
 	case info.IsDebianFamily():
 		plan.spellings = make(map[string][]string, len(paths))
+		plan.undecided = map[string]bool{}
 		ask = plan.unpackagedDebian
 	case !info.IsRHELFamily():
 		return nil, errors.New("the package system is not supported")
 	}
 	slices.Sort(paths)
+	paths = slices.Compact(paths)
 	var unowned []string
-	for batch := range slices.Chunk(slices.Compact(paths), 64) {
+	for batch := range slices.Chunk(paths, 64) {
 		found, err := ask(ctx, batch)
 		if err != nil {
 			return nil, err
 		}
 		unowned = append(unowned, found...)
+	}
+	if len(paths) > 0 && len(plan.undecided) == len(paths) {
+		return nil, errors.New("cannot verify the names of the library")
 	}
 	return unowned, nil
 }
@@ -621,7 +631,8 @@ func (plan preloadPlan) unpackagedDebian(ctx context.Context, paths []string) ([
 	for _, path := range paths {
 		spellings := mergedUsrSpellings(path)
 		if len(spellings) == 0 {
-			return nil, errors.New("cannot verify library directory aliases")
+			plan.undecided[path] = true
+			continue
 		}
 		plan.spellings[path] = spellings
 		for _, spelling := range spellings {
@@ -664,8 +675,9 @@ func (plan preloadPlan) unpackagedDebian(ctx context.Context, paths []string) ([
 	var unowned []string
 	for _, path := range paths {
 		// A changed layout can add an unqueried name or hide an owner.
-		if !slices.Equal(plan.spellings[path], mergedUsrSpellings(path)) {
-			return nil, errors.New("library directory changed during the package query")
+		if plan.undecided[path] || !slices.Equal(plan.spellings[path], mergedUsrSpellings(path)) {
+			plan.undecided[path] = true
+			continue
 		}
 		if !slices.ContainsFunc(plan.spellings[path], func(s string) bool { return listed[s] }) {
 			unowned = append(unowned, path)

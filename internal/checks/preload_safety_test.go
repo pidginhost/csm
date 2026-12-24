@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/pidginhost/csm/internal/actionlog"
@@ -628,5 +629,87 @@ func TestPreloadUsrLookupFailure(t *testing.T) {
 	got, err := new(preloadPlan).unpackagedFiles(t.Context(), debianHost, []string{"/usr/lib/z.so"})
 	if len(got) != 0 || err == nil {
 		t.Errorf("unowned = %q, err = %v", got, err)
+	}
+}
+
+// A name that cannot be resolved is not a name of the library. Otherwise a
+// link to itself beside the entry is enough to keep the entry.
+func TestPreloadUnresolvableNameIsNotTheLibrary(t *testing.T) {
+	for name, target := range map[string]string{"loop": "x", "too long": strings.Repeat("d", 300)} {
+		t.Run(name, func(t *testing.T) {
+			h := newPreloadHost(t)
+			h.library(t, "lib/other.so")
+			h.library(t, "real/x/z.so")
+			if err := os.Mkdir(h.dir+"/real/sub", 0755); err != nil {
+				t.Fatal(err)
+			}
+			for link, to := range map[string]string{"/lib/link": "../real/sub", "/lib/x": target} {
+				if err := os.Symlink(to, h.dir+link); err != nil {
+					t.Fatal(err)
+				}
+			}
+			entry := h.dir + "/lib/link/../x/z.so"
+			putFile(t, h.file, entry+"\n")
+			got := RemoveNewPreloadEntries(t.Context(), debianHost, PreloadRequest{}, false)
+			if !slices.Equal(got.Removed, []string{entry}) {
+				t.Errorf("the entry stays: %+v", got)
+			}
+		})
+	}
+}
+
+// One entry that cannot be judged must not protect the others.
+func TestPreloadLookupFailureKeepsOnlyItsEntry(t *testing.T) {
+	h := newPreloadHost(t)
+	h.library(t, "usr/lib/bad/z.so")
+	h.library(t, "opt/new.so")
+	withMockOS(t, &mockOS{
+		stat: func(path string) (os.FileInfo, error) {
+			if strings.HasPrefix(path, "/lib/bad") {
+				return nil, syscall.EIO
+			}
+			return os.Stat(h.dir + path)
+		},
+		lstat: func(path string) (os.FileInfo, error) { return os.Lstat(h.dir + path) },
+	})
+	putFile(t, h.file, "/usr/lib/bad/z.so\n/opt/new.so\n")
+	sink := captureActions(t)
+	got := RemoveNewPreloadEntries(t.Context(), debianHost, PreloadRequest{}, false)
+	if !slices.Equal(got.Removed, []string{"/opt/new.so"}) || h.content(t) != "/usr/lib/bad/z.so\n" {
+		t.Errorf("result %+v, file %q", got, h.content(t))
+	}
+	if len(sink.records) != 1 || !strings.Contains(sink.records[0].Reason, "/usr/lib/bad/z.so cannot be checked") {
+		t.Errorf("the action log does not say why the entry stays: %+v", sink.records)
+	}
+}
+
+// The query runs in batches, and one entry can fill the list with others.
+func TestPreloadLookupFailureInALongList(t *testing.T) {
+	h := newPreloadHost(t)
+	h.library(t, "usr/lib/bad/z.so")
+	withMockOS(t, &mockOS{
+		stat: func(path string) (os.FileInfo, error) {
+			if strings.HasPrefix(path, "/lib/bad") {
+				return nil, syscall.EIO
+			}
+			return os.Stat(h.dir + path)
+		},
+		lstat: func(path string) (os.FileInfo, error) { return os.Lstat(h.dir + path) },
+	})
+	// Sorted, the entry that fails is in the first batch, and the last batch
+	// holds one path.
+	want := []string{"/usr/zz/last.so"}
+	for i := range 63 {
+		want = append(want, fmt.Sprintf("/opt/%02d.so", i))
+	}
+	for _, name := range want {
+		h.library(t, name)
+	}
+	slices.Sort(want)
+	putFile(t, h.file, "/usr/lib/bad/z.so\n"+strings.Join(want, "\n")+"\n")
+	got := RemoveNewPreloadEntries(t.Context(), debianHost, PreloadRequest{}, false)
+	slices.Sort(got.Removed)
+	if h.queries != 2 || !slices.Equal(got.Removed, want) || h.content(t) != "/usr/lib/bad/z.so\n" {
+		t.Errorf("%d queries, %d removed, error %q, file %q", h.queries, len(got.Removed), got.Error, h.content(t))
 	}
 }
