@@ -6,24 +6,31 @@ import (
 	"sync"
 	"time"
 
+	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/queuehealth"
 	"github.com/pidginhost/csm/internal/reporting"
 )
 
+// Keep the address evidence in memory only. The worker may wait for a log.
+type queuedReport struct {
+	report  reporting.Report
+	address checks.WebAddress
+}
+
 type abuseReportConsumer struct {
 	stop     <-chan struct{}
 	interval time.Duration
-	persist  func(reporting.Report) error
+	persist  func(queuedReport) error
 	drain    func(context.Context) time.Duration
-	queue    *queuehealth.Channel[reporting.Report]
+	queue    *queuehealth.Channel[queuedReport]
 	mu       sync.Mutex
 	closed   bool
 }
 
-func newAbuseReportConsumer(stop <-chan struct{}, capacity int, interval time.Duration, persist func(reporting.Report) error, drain func(context.Context) time.Duration) *abuseReportConsumer {
+func newAbuseReportConsumer(stop <-chan struct{}, capacity int, interval time.Duration, persist func(queuedReport) error, drain func(context.Context) time.Duration) *abuseReportConsumer {
 	return &abuseReportConsumer{
 		stop: stop, interval: interval, persist: persist, drain: drain,
-		queue: queuehealth.NewChannel[reporting.Report](capacity, time.Minute),
+		queue: queuehealth.NewChannel[queuedReport](capacity, time.Minute),
 	}
 }
 
@@ -31,7 +38,7 @@ func (c *abuseReportConsumer) QueueStatuses(now time.Time) map[string]queuehealt
 	return map[string]queuehealth.Status{"ingress": c.queue.Snapshot(now)}
 }
 
-func (c *abuseReportConsumer) enqueue(r reporting.Report) bool {
+func (c *abuseReportConsumer) enqueue(r queuedReport) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
@@ -108,7 +115,7 @@ func (c *abuseReportConsumer) persistRemaining() {
 	}
 }
 
-func (c *abuseReportConsumer) process(work queuehealth.Work[reporting.Report]) {
+func (c *abuseReportConsumer) process(work queuehealth.Work[queuedReport]) {
 	work.Ticket.Start(time.Now())
 	settled := false
 	defer func() {

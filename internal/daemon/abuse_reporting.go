@@ -7,8 +7,10 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
+	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/firewall"
@@ -21,8 +23,10 @@ const (
 	abuseReportSpoolFile    = "abuse_reports.db"
 	abuseReportSpoolDefault = 10000
 	abuseReportQueueDefault = abuseReportSpoolDefault
-	abuseReportDrainEvery   = time.Minute
 )
+
+// abuseReportDrainEvery is var so a test can watch a delivery pass.
+var abuseReportDrainEvery = time.Minute
 
 // abuseReportFirebreak returns the predicate that keeps protected addresses
 // out of abuse reports. Var so tests that report documentation-range
@@ -96,17 +100,39 @@ func (d *Daemon) startAbuseReporting() func() {
 	doneCh := make(chan struct{})
 	d.abuseReportStop = stopCh
 	d.abuseReportDone = doneCh
-	persist := func(r reporting.Report) error {
-		if d.neverReported(r.IP) {
+	// The lists can change while a report waits for its collector.
+	spooler.Protected = func(r reporting.Report) (protected, known bool) {
+		if firebreak(r.IP) {
+			return true, true
+		}
+		// Without a current list of shared mail services the report is dropped,
+		// not held: that can last, and would hold up every report behind it.
+		if r.Class == reporting.ClassSpam && (spam == nil || spam.covers(net.ParseIP(r.IP))) {
+			return true, true
+		}
+		return d.reportProtection(r.IP)
+	}
+	var withheld sync.Once
+	var reads checks.WebPeerReads
+	persist := func(q queuedReport) error {
+		if _, err := q.address.Verify(&reads); err != nil {
+			if admission.CauseOf(err) == admission.CauseRewrittenLog {
+				withheld.Do(func() {
+					log.Printf("abuse-reporting: a web finding was not reported: the web server may replace client addresses and the web peer log did not verify this one")
+				})
+			}
 			return nil
 		}
-		return spooler.Enqueue(r)
+		if d.neverReported(q.report.IP) {
+			return nil
+		}
+		return spooler.Enqueue(q.report)
 	}
 	consumer := newAbuseReportConsumer(stopCh, abuseReportQueueSize(max), abuseReportDrainEvery, persist, spooler.DrainOnce)
 	d.registerQueueSource("abuse_reporting", abuseReportQueues{ingress: consumer, spool: spool})
 	alert.SetReportHook(func(f alert.Finding) {
 		if r, ok := abuseReportFor(gate, f); ok {
-			consumer.enqueue(r)
+			consumer.enqueue(queuedReport{report: r, address: checks.WebAddressFor(f)})
 		}
 	})
 	if spam != nil {
@@ -134,33 +160,43 @@ func abuseReportFor(gate reporting.Gate, f alert.Finding) (reporting.Report, boo
 	return gate.Consider(f)
 }
 
-// neverReported reports whether ip is an address of this host or on a list
-// that keeps it from being treated as an attacker. The lists are read live.
-// One that cannot be read refuses the report: a wrong report harms other
-// servers, a missed one does not. The firewall lookups can wait for a rule
-// change to finish, so this must stay off the alert path.
+// neverReported reports whether a new report must not name ip. A list that
+// cannot be read refuses it: a wrong report harms other servers, a missed one
+// does not.
 func (d *Daemon) neverReported(ip string) bool {
+	protected, known := d.reportProtection(ip)
+	return protected || !known
+}
+
+// reportProtection reports whether ip is an address of this host or on a list
+// that keeps it from being treated as an attacker. The lists are read live,
+// and known is false when one cannot be. The firewall lookups can wait for a
+// rule change to finish, so this must stay off the alert path.
+func (d *Daemon) reportProtection(ip string) (protected, known bool) {
 	addr := net.ParseIP(ip)
-	if local, known := netutil.IsHostLocal(addr); local || !known {
-		return true
+	if local, readable := netutil.IsHostLocal(addr); local || !readable {
+		return local, readable
 	}
 	// A startup retry may have a fresh engine after the previous attempt
 	// kept an unreadable list aside. Missing state is only normal otherwise.
 	if d.firewallStateSetAside() != "" {
 		if _, err := os.Stat(filepath.Join(d.cfg.StatePath, "firewall", "state.json")); err != nil {
-			return true
+			return false, false
 		}
 	}
 	engine := d.blockEngine.Load()
 	if engine != nil {
-		if engine.ReportProtected(addr) {
-			return true
+		if listed, readable := engine.ReportProtection(addr); listed || !readable {
+			return listed, readable
 		}
 	} else {
 		// The saved list still applies when the firewall is off or failed to start.
 		state, err := firewall.LoadState(d.cfg.StatePath)
-		if err != nil || state.AllowsAddress(addr, time.Now()) {
-			return true
+		if err != nil {
+			return false, false
+		}
+		if state.AllowsAddress(addr, time.Now()) {
+			return true, true
 		}
 	}
 
@@ -168,10 +204,10 @@ func (d *Daemon) neverReported(ip string) bool {
 	// its lock. An answer from a replaced engine cannot authorize a report.
 	db := checks.GetThreatDB()
 	if db == nil {
-		return true
+		return false, false
 	}
-	listed, known := db.WhitelistStatus(ip)
-	return !known || listed || checks.IsTrustedProxy(ip, d.currentCfg()) || d.blockEngine.Load() != engine
+	listed, readable := db.WhitelistStatus(ip)
+	return listed || checks.IsTrustedProxy(ip, d.currentCfg()), readable && d.blockEngine.Load() == engine
 }
 
 type abuseReportQueues struct {

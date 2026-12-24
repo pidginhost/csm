@@ -24,6 +24,10 @@ type Spooler struct {
 	now      func() time.Time
 	drainMu  sync.Mutex
 	retries  map[string]targetRetry // guarded by drainMu
+	// Protected, when set before the first drain, is asked before each send.
+	// A report whose address became protected while it waited is dropped; one
+	// that cannot be checked yet stays queued.
+	Protected func(Report) (protected, known bool)
 }
 
 type targetRetry struct {
@@ -32,7 +36,10 @@ type targetRetry struct {
 	logAfter time.Time
 }
 
-var errRetryPending = errors.New("reporting: target waiting to retry")
+var (
+	errRetryPending      = errors.New("reporting: target waiting to retry")
+	errProtectionUnknown = errors.New("reporting: protected address lists cannot be read, report kept")
+)
 
 // maxRequestedWait bounds a collector's Retry-After. Retry state lives in
 // memory, so an unbounded value would park the target until a restart.
@@ -101,16 +108,22 @@ func (s *Spooler) DrainOnce(ctx context.Context) time.Duration {
 		}
 		// Reports persisted before the relay class was retired have no
 		// independent confirmation. Discard them before signing a retry.
-		var header struct {
-			Class Class `json:"class"`
-		}
-		if err := json.Unmarshal(body, &header); err != nil || header.Class == ClassPHPRelay {
+		var queued Report
+		if err := json.Unmarshal(body, &queued); err != nil || queued.Class == ClassPHPRelay {
 			return ErrReportRefused
 		}
 		retry := s.retries[target]
 		if s.now().Before(retry.ready) {
 			pending[target] = retry.ready
 			return errRetryPending
+		}
+		if s.Protected != nil {
+			switch protected, known := s.Protected(queued); {
+			case !known:
+				return errProtectionUnknown
+			case protected:
+				return nil
+			}
 		}
 		err := s.sender.Send(ctx, t, body)
 		if err == nil || errors.Is(err, ErrReportRefused) {

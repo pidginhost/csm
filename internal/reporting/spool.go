@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"slices"
 	"sync"
@@ -19,7 +20,14 @@ import (
 type spoolItem struct {
 	Target string `json:"t"`
 	Body   []byte `json:"b"`
+	// Rules is the report rules the item was queued under. The body cannot
+	// say where its address came from, so older items cannot be checked.
+	Rules int `json:"r,omitempty"`
 }
+
+// spoolRules rises when a report the previous rules allowed may name an
+// address the new ones refuse. NewSpool drops what was queued before.
+const spoolRules = 2
 
 // Spool is a durable, bounded outbound queue for reports, backed by bbolt so a
 // down collector or a daemon restart does not drop confirmed-abuse reports.
@@ -39,6 +47,7 @@ func NewSpool(path, bucket string, max int) (*Spool, error) {
 		return nil, err
 	}
 	s := &Spool{db: db, bucket: []byte(bucket), max: max, health: newSpoolHealth(max)}
+	var old [][]byte
 	if err := db.Update(func(tx *bolt.Tx) error {
 		b, err := tx.CreateBucketIfNotExists(s.bucket)
 		if err != nil {
@@ -46,13 +55,26 @@ func NewSpool(path, bucket string, max int) (*Spool, error) {
 		}
 		now := time.Now()
 		c := b.Cursor()
-		for k, _ := c.First(); k != nil; k, _ = c.Next() {
+		for k, v := c.First(); k != nil; k, v = c.Next() {
+			var item spoolItem
+			if json.Unmarshal(v, &item) == nil && item.Rules < spoolRules {
+				old = append(old, bytes.Clone(k))
+				continue
+			}
 			s.health.pending[string(k)] = &spoolWork{ticket: s.health.stats.Begin(now)}
+		}
+		for _, k := range old {
+			if err := b.Delete(k); err != nil {
+				return err
+			}
 		}
 		return nil
 	}); err != nil {
 		_ = db.Close()
 		return nil, err
+	}
+	if len(old) > 0 {
+		log.Printf("reporting: dropped %d reports queued by an older version: their addresses cannot be verified", len(old))
 	}
 	return s, nil
 }
@@ -68,7 +90,7 @@ func (s *Spool) Close() error {
 // cap, the oldest entries are dropped (FIFO) and the dropped count is returned
 // so the caller can surface it; reports are best-effort under sustained outage.
 func (s *Spool) Enqueue(target string, body []byte) (dropped int, err error) {
-	item := spoolItem{Target: target, Body: body}
+	item := spoolItem{Target: target, Body: body, Rules: spoolRules}
 	enc, err := json.Marshal(item)
 	if err != nil {
 		return 0, err

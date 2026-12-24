@@ -30,6 +30,9 @@ const (
 	// PeerForged: another peer, one this host must not trust for a
 	// forwarded address, made the web server log it.
 	PeerForged
+	// peerEdge counts as proxied for admission. Only a trusted remote
+	// proxy can also confirm the address to other hosts.
+	peerEdge
 )
 
 func (v PeerVerdict) String() string {
@@ -225,6 +228,12 @@ type directSeen struct {
 type relayedSeen struct {
 	proxied, forged peerRun
 	lostThrough     time.Time
+	// A proxied run can span gaps much wider than a request window.
+	// Keep short runs for positive evidence, as for direct visits.
+	trusted []peerRun
+	// A shared edge or local proxy rules out confirmation for the full window.
+	edge            peerRun
+	edgeLostThrough time.Time
 }
 
 func (s *relayedSeen) newest() time.Time {
@@ -304,15 +313,21 @@ var webPeers = newWebPeerIndex()
 // edge forwarded a client behind it; any other peer chose the address.
 func ObserveWebPeer(at time.Time, peer, client netip.Addr, cfg *config.Config) PeerVerdict {
 	peer, client = peer.Unmap(), client.Unmap()
-	class := PeerForged
-	switch {
-	case peer == client:
-		class = PeerDirect
-	case IsTrustedProxy(peer.String(), cfg) || KnownProxyPeer(peer.String(), cfg):
-		class = PeerProxied
+	if peer == client {
+		webPeers.observe(at, client, PeerDirect)
+		return PeerDirect
 	}
-	webPeers.observe(at, client, class)
-	return class
+	proxies := config.TrustedProxies(cfg)
+	switch {
+	case proxies.Has(peer):
+		webPeers.observe(at, client, PeerProxied)
+	case proxies.Covers(peer) || KnownProxyPeer(peer.String(), cfg):
+		webPeers.observe(at, client, peerEdge)
+	default:
+		webPeers.observe(at, client, PeerForged)
+		return PeerForged
+	}
+	return PeerProxied
 }
 
 func (x *webPeerIndex) observe(at time.Time, client netip.Addr, class PeerVerdict) {
@@ -351,10 +366,18 @@ func (x *webPeerIndex) observe(at time.Time, client netip.Addr, class PeerVerdic
 		x.relayed[client] = seen
 	}
 	var lostThrough time.Time
-	if class == PeerProxied {
-		lostThrough = seen.proxied.add(at, webPeerWindow+webPeerSkew)
-	} else {
+	if class == PeerForged {
 		lostThrough = seen.forged.add(at, webPeerWindow+webPeerSkew)
+	} else {
+		lostThrough = seen.proxied.add(at, webPeerWindow+webPeerSkew)
+	}
+	if class == PeerProxied {
+		seen.trusted = observeRun(seen.trusted, at, webPeerSkew, webPeerDirectRuns)
+	}
+	if class == peerEdge {
+		if lost := seen.edge.add(at, webPeerWindow+webPeerSkew); lost.After(seen.edgeLostThrough) {
+			seen.edgeLostThrough = lost
+		}
 	}
 	if lostThrough.After(seen.lostThrough) {
 		seen.lostThrough = lostThrough
@@ -559,6 +582,34 @@ func drainedWebPeerVerdict(client netip.Addr, at time.Time, version uint64) Peer
 func webPeerDirect(ip string, at, seenAt time.Time) bool {
 	client, err := netip.ParseAddr(strings.TrimSpace(ip))
 	return err == nil && settledWebPeerVerdict(client, at, seenAt) == PeerDirect
+}
+
+// reportVerdict reads the request and its proxy history under the same
+// reader registration and index lock. A proxy verdict is a refusal for
+// admission, but can confirm an address only after the log has settled.
+func (b *WebPeerBatch) reportVerdict(client netip.Addr, at, seenAt time.Time) (PeerVerdict, bool) {
+	if at.IsZero() || seenAt.IsZero() || seenAt.After(b.latest) {
+		return PeerUnknown, false
+	}
+	b.once.Do(b.drain)
+	webPeerDrainMu.Lock()
+	defer webPeerDrainMu.Unlock()
+	if !b.drained || b.version != webPeerDrainVersion {
+		return PeerUnknown, false
+	}
+	x := webPeers
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	client = client.Unmap()
+	v := x.verdictLocked(client, at, PeerUnknown)
+	if v != PeerProxied {
+		return v, v == PeerDirect
+	}
+	request := at.Truncate(time.Second)
+	from, to := request.Add(-webPeerWindow), at.Add(webPeerSkew)
+	r := x.relayed[client]
+	return v, !r.edge.within(from, to) && (r.edgeLostThrough.IsZero() || from.After(r.edgeLostThrough)) &&
+		slices.ContainsFunc(r.trusted, func(run peerRun) bool { return run.within(request, to) })
 }
 
 // MarkWebPeerLoss records that peer log lines up to at may be missing: the

@@ -22,9 +22,28 @@ Other servers act on a report, so CSM never reports an address a local account o
 
 - Mail, SMTP and FTP brute-force findings read from a syslog file. Any local account can write a line there. The same findings from the systemd journal or from the service's own log, such as Exim's, are reported. This is the rule that keeps these findings from [blocking an address](detection-realtime.md#file-lines-alert-but-never-block).
 - Findings from HAProxy's log while HAProxy may replace the client address it logs.
+- Web findings whose client address the web server may have replaced, unless CSM verified it. See [Web addresses](#web-addresses).
 - PHP relay findings. Their address comes from a mail header a local account can forge.
 
 CSM therefore sends no `php_relay` reports at present. The class name stays valid in `reputation.report.classes`: CSM starts normally and logs that the class is not reported.
+
+### Web addresses
+
+A web server can log a client address from a request header. CSM verifies that address in the background before reporting it or using it to confirm an entry on the [central list](threat-intel.md#acting-on-the-central-list). The address must qualify under both the original and the current settings.
+
+For nginx, CSM accepts a replacement address when the [nginx settings prove who supplied it](auto-response.md#verifying-an-address-with-the-web-peer-log), as for blocking.
+
+When verification requires the [web peer log](detection-realtime.md#web-peer-log-and-forged-client-addresses), CSM uses the following rules.
+
+| The peer log shows | Reported |
+|---|---|
+| The address connected itself | Yes |
+| A remote proxy from `web_server.trusted_proxies` or `challenge.trusted_proxies` forwarded that request | Yes |
+| Only a CDN edge you have not listed as a trusted proxy forwarded it | No |
+| Any other peer sent the address | No |
+| Nothing, or there is no peer log | No |
+
+An Apache or LiteSpeed server that replaces client addresses and has no peer log therefore sends no reports from web attacks. The daemon logs the first report it withholds for lack of verification after startup. Reports from other services continue.
 
 ### Addresses CSM does not report
 
@@ -40,9 +59,11 @@ The protection checks exclude an address in any of these groups:
 - The host's own interface addresses.
 - The current addresses of infrastructure hostnames, while the CSM firewall runs.
 
-CSM reads the allow list, whitelists and trusted proxies when it queues each report, so a change applies to the next report without a restart. It refreshes the host's addresses every few minutes. List changes do not affect reports already on disk.
+CSM reads the allow list, whitelists and trusted proxies when it queues each report, and again just before it sends one, so a change applies without a restart. It discards a queued report whose address is protected by then. It refreshes the host's addresses every few minutes.
 
-CSM queues no new reports if it cannot read the firewall allow list, could not load the threat whitelist at startup or has never read the host's addresses. A missing list on a new host counts as empty.
+CSM queues no new reports if it cannot read the firewall allow list, could not load the threat whitelist at startup or has never read the host's addresses. A missing list on a new host counts as empty. Reports already queued stay queued until the lists can be read.
+
+Before sending a queued spam report, CSM checks the shared mail service list again. It discards that report if the list is unavailable or out of date, the sender is listed or spam reporting is off. Other reports can continue.
 
 If the saved threat whitelist is damaged, CSM still uses readable addresses locally. A misplaced copy cannot change the expiry of a valid entry. Reporting resumes after a restart loads the full list.
 
@@ -183,7 +204,7 @@ Repeated 429 answers can increase short waits. [Threat Intelligence](threat-inte
 
 Reports first enter a bounded memory queue, then CSM writes them to disk. Memory overflow, failed persistence or a crash before persistence can lose reports. Normal shutdown drains accepted memory work to disk.
 
-CSM discards queued PHP relay reports without sending them. Other persisted reports survive restarts and are sent to each target in queue order. When a target fails, its later reports wait for the next pass. Other targets can continue receiving theirs.
+CSM discards queued PHP relay reports without sending them. It also discards reports queued under older address verification rules. Other persisted reports survive restarts and are sent to each target in queue order. When a target fails, its later reports wait for the next pass. Other targets can continue receiving theirs.
 
 ### Capacity
 

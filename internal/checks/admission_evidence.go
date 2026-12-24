@@ -26,25 +26,12 @@ func AdmissionEvidence(f alert.Finding, peers ...*WebPeerBatch) (admission.Produ
 		}
 		return "", admission.EvidenceInput{}, &admission.Error{Reason: admission.ReasonAttribution, Cause: admission.CauseWritableLog, Detail: detail}
 	}
-	// A known CDN or website-firewall edge carries every visitor behind it:
-	// blocking it as one of them is never an automatic response, whatever
-	// else is wrong with the finding.
-	if mayBeProxyEdge(f.Attribution, producer) && KnownProxyPeer(f.SourceIP, config.Active()) {
-		return "", admission.EvidenceInput{}, proxyPeerRefusal()
-	}
-	// When the web server may replace the logged address, only the peer log
-	// can verify it. An unknown state is treated the same way.
-	// nginx that only takes an address a CDN edge or a trusted proxy vouched
-	// for needs no peer log, and neither does haproxy: the web server's
-	// settings say nothing about the address haproxy itself logged.
 	var batch *WebPeerBatch
 	if len(peers) != 0 {
 		batch = peers[0]
 	}
-	if producer != ProducerHAProxyJournal && (f.Attribution == admission.AttributionHTTPPeer || f.Attribution == admission.AttributionTrustedHTTPChain) && batch.needsWebPeerLog() {
-		if err := rewrittenPeerRefusal(f, producer, batch); err != nil {
-			return "", admission.EvidenceInput{}, err
-		}
+	if err := webAddressRefusal(f, producer, batch); err != nil {
+		return "", admission.EvidenceInput{}, err
 	}
 	if producer == "" {
 		return "", admission.EvidenceInput{}, &admission.Error{Reason: admission.ReasonAttribution, Cause: admission.CauseNoObservation, Detail: "finding has no observation"}
@@ -77,6 +64,30 @@ func AdmissionEvidence(f alert.Finding, peers ...*WebPeerBatch) (admission.Produ
 	}, nil
 }
 
+// webAddressRefusal refuses an address that stands for a shared edge, or that
+// the web server may have logged for someone else.
+func webAddressRefusal(f alert.Finding, producer admission.ProducerID, batch *WebPeerBatch) error {
+	// A known CDN or website-firewall edge carries every visitor behind it:
+	// blocking it as one of them is never an automatic response, whatever
+	// else is wrong with the finding.
+	if mayBeProxyEdge(f.Attribution, producer) && KnownProxyPeer(f.SourceIP, config.Active()) {
+		return proxyPeerRefusal()
+	}
+	// When the web server may replace the logged address, only the peer log
+	// can verify it. An unknown state is treated the same way.
+	// nginx that only takes an address a CDN edge or a trusted proxy vouched
+	// for needs no peer log, and neither does haproxy: the web server's
+	// settings say nothing about the address haproxy itself logged.
+	if webServerAddress(f.Attribution, producer) && batch.needsWebPeerLog() {
+		return rewrittenPeerRefusal(f, producer, batch)
+	}
+	return nil
+}
+
+func webServerAddress(kind admission.Attribution, producer admission.ProducerID) bool {
+	return producer != ProducerHAProxyJournal && (kind == admission.AttributionHTTPPeer || kind == admission.AttributionTrustedHTTPChain)
+}
+
 func observationRef(o alert.Observation) admission.ObservationRef {
 	return admission.ObservationRef{Stream: o.Stream, Cursor: o.Cursor, Version: 1}
 }
@@ -87,12 +98,15 @@ func (b *WebPeerBatch) needsWebPeerLog() bool {
 	if b != nil && b.required.Load() {
 		return true
 	}
-	rw := CurrentHTTPRewrite()
-	required := rw.State != RewriteNone && !NginxRealIPVerified(rw, webTrustedProxies(config.Active()))
+	required := httpRewrite.Load().needsPeerLog(webTrustedProxies(config.Active()))
 	if b != nil && required {
 		b.required.Store(true)
 	}
 	return required
+}
+
+func (rw *HTTPRewrite) needsPeerLog(trusted []string) bool {
+	return rw == nil || (rw.State != RewriteNone && !NginxRealIPVerified(*rw, trusted))
 }
 
 // rewrittenPeerRefusal refuses an HTTP finding whose logged address the web
@@ -103,15 +117,26 @@ func (b *WebPeerBatch) needsWebPeerLog() bool {
 func rewrittenPeerRefusal(f alert.Finding, producer admission.ProducerID, peers *WebPeerBatch) error {
 	if f.Attribution == admission.AttributionHTTPPeer && producer != "" {
 		if client, err := netip.ParseAddr(strings.TrimSpace(f.SourceIP)); err == nil {
-			switch peers.verdict(client, f.Observation.ObservedAt, f.Timestamp) {
-			case PeerDirect:
-				return nil
-			case PeerProxied:
-				return &admission.Error{Reason: admission.ReasonAttribution, Cause: admission.CauseUnreachable, Detail: "the peer log shows the address behind a trusted proxy"}
-			case PeerForged:
-				return &admission.Error{Reason: admission.ReasonAttribution, Cause: admission.CauseForgedClient, Detail: "the peer log shows another peer chose the address"}
+			// Only range admission treats mixed visits as inconclusive.
+			// Central actions answer a single address even with a shared read.
+			if peers != nil && ResponsePolicyFor(f.Check).Subnet != admission.EntryASNCrawl {
+				v, _ := peers.reportVerdict(client, f.Observation.ObservedAt, f.Timestamp)
+				return peerRefusal(v)
 			}
+			return peerRefusal(peers.verdict(client, f.Observation.ObservedAt, f.Timestamp))
 		}
+	}
+	return peerRefusal(PeerUnknown)
+}
+
+func peerRefusal(v PeerVerdict) error {
+	switch v {
+	case PeerDirect:
+		return nil
+	case PeerProxied:
+		return &admission.Error{Reason: admission.ReasonAttribution, Cause: admission.CauseUnreachable, Detail: "the peer log shows the address behind a trusted proxy"}
+	case PeerForged:
+		return &admission.Error{Reason: admission.ReasonAttribution, Cause: admission.CauseForgedClient, Detail: "the peer log shows another peer chose the address"}
 	}
 	return &admission.Error{Reason: admission.ReasonAttribution, Cause: admission.CauseRewrittenLog, Detail: "the web server may replace the client address it logs"}
 }

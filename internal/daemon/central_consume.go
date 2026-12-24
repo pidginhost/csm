@@ -33,6 +33,7 @@ type centralQueuedAction struct {
 	root        admission.Evidence
 	rootFinding alert.Finding
 	rootErr     error
+	address     checks.WebAddress
 }
 
 // documentationNets are reserved/non-routable ranges (RFC 5737 documentation,
@@ -136,7 +137,10 @@ func (d *Daemon) startCentralConsume() func() {
 	}
 	store := reporting.NewCentralStore(puller)
 	firebreak := d.centralFirebreak()
-	consumer := newCentralActionConsumer(d.stopCh, centralActionQueue, interval, centralRefresh(store), d.performCentralAction)
+	var reads checks.WebPeerReads
+	consumer := newCentralActionConsumer(d.stopCh, centralActionQueue, interval, centralRefresh(store), func(a centralQueuedAction) error {
+		return d.performCentralActionWithPeers(a, &reads)
+	})
 	d.registerQueueSource("central", consumer)
 
 	alert.SetCentralHook(func(f alert.Finding) {
@@ -192,18 +196,50 @@ func (d *Daemon) planCentralAction(store *reporting.CentralStore, action reporti
 	if dec == reporting.DecisionIgnore {
 		return centralQueuedAction{}, false
 	}
-	root, rootErr := checks.PrepareAdmissionRoot(f)
-	return centralQueuedAction{decision: dec, ip: ip, findingID: alert.FindingID(f), root: root, rootFinding: f, rootErr: rootErr}, true
+	a := centralQueuedAction{decision: dec, ip: ip, findingID: alert.FindingID(f), rootFinding: f, address: checks.WebAddressFor(f)}
+	if !a.address.MayRewrite() {
+		// An empty batch cannot wait on the alert hook even if a reload
+		// starts requiring verification between the check and the mint.
+		a.root, a.rootErr = checks.PrepareAdmissionRoot(f, &checks.WebPeerBatch{})
+	}
+	return a, true
 }
 
 func (d *Daemon) performCentralAction(a centralQueuedAction) error {
+	return d.performCentralActionWithPeers(a, new(checks.WebPeerReads))
+}
+
+func (d *Daemon) performCentralActionWithPeers(a centralQueuedAction, reads *checks.WebPeerReads) error {
 	check := a.root.Check()
 	if check == "" {
 		check = a.rootFinding.Check
 	}
+	batch, verificationErr := a.address.Verify(reads)
+	if verificationErr == nil && (batch != nil || a.address.MayRewrite()) {
+		if batch == nil {
+			// nginx verified the address. A stricter configuration at mint
+			// time must refuse it without starting another read.
+			batch = &checks.WebPeerBatch{}
+		}
+		a.root, a.rootErr = checks.PrepareAdmissionRoot(a.rootFinding, batch)
+	}
+	// Admission rechecks live trust. A verified client behind a proxy
+	// still confirms the listing even though admission cannot reach it.
+	switch admission.CauseOf(a.rootErr) {
+	case admission.CauseRewrittenLog, admission.CauseForgedClient, admission.CauseProxyPeer:
+		verificationErr = a.rootErr
+	}
+	// A reload can trust this address during the wait for the peer log.
 	cfg := d.currentCfg()
-	// A reload may have trusted this address while its action was queued.
 	if !checks.CheckResponseEnabled(cfg, check) || checks.IsTrustedProxy(a.ip, cfg) {
+		return nil
+	}
+	if verificationErr != nil {
+		kind, ttl := admission.KindBlockIP, centralBlockTTL
+		if a.decision == reporting.DecisionChallenge {
+			kind, ttl = admission.KindChallenge, centralChallengeTTL
+		}
+		checks.AnswerPreparedRoot(kind, a.ip, a.root, admission.EntryCentral, a.rootFinding, verificationErr, ttl)
 		return nil
 	}
 	switch a.decision {
