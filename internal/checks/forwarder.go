@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"io"
+	"iter"
 	"path/filepath"
 	"strings"
 	"time"
@@ -62,11 +63,11 @@ func ParseValiasEntries(r io.Reader, fileDomain string) ([]ValiasEntry, error) {
 		if at := strings.LastIndexByte(key, '@'); at > 0 && at < len(key)-1 {
 			localPart, domain = key[:at], key[at+1:]
 		}
-		for _, d := range splitValiasDests(rawDest) {
+		for d := range splitValiasDests(rawDest) {
 			if d == "" {
 				continue
 			}
-			if budget -= entryOverhead + len(key) + len(d); budget < 0 {
+			if budget -= entryOverhead + len(localPart) + len(domain) + len(d); budget < 0 {
 				return nil, errAccountFileTooLarge
 			}
 			entries = append(entries, ValiasEntry{LocalPart: localPart, Domain: domain, Dest: d})
@@ -102,52 +103,50 @@ func unquoteValiasDest(s string) string {
 	return s
 }
 
-// splitValiasDests splits a comma-separated destination list, keeping
-// commas inside quotes with their destination, and unquotes each item.
-func splitValiasDests(dest string) []string {
-	var out []string
-	var cur strings.Builder
+// Stream the destinations so the entry budget applies before a long list
+// of commas can allocate a slice for every field. An unmatched quote makes
+// every comma a separator, including those before the unmatched quote.
+func splitValiasDests(dest string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		balanced := walkValiasCommas(dest, func(int) bool { return true })
+		if !balanced {
+			for part := range strings.SplitSeq(dest, ",") {
+				part = strings.Trim(part, " \t\r\n\v\f")
+				if !yield(strings.Trim(strings.Trim(part, "\"'"), " \t\r\n\v\f")) {
+					return
+				}
+			}
+			return
+		}
+		start := 0
+		walkValiasCommas(dest, func(end int) bool {
+			part := dest[start:end]
+			start = end + 1
+			return yield(unquoteValiasDest(part))
+		})
+	}
+}
+
+func walkValiasCommas(dest string, visit func(int) bool) bool {
 	var quote byte
 	for i := 0; i < len(dest); i++ {
 		c := dest[i]
 		switch {
 		case quote != 0:
-			if quote == '"' && c == '\\' && i+1 < len(dest) {
-				cur.WriteByte(c)
+			if quote == '"' && c == '\\' {
 				i++
-				cur.WriteByte(dest[i])
-				continue
-			}
-			if c == quote {
+			} else if c == quote {
 				quote = 0
 			}
-			cur.WriteByte(c)
 		case c == '"' || c == '\'':
 			quote = c
-			cur.WriteByte(c)
 		case c == ',':
-			out = append(out, unquoteValiasDest(cur.String()))
-			cur.Reset()
-		default:
-			cur.WriteByte(c)
+			if !visit(i) {
+				return false
+			}
 		}
 	}
-	if quote != 0 {
-		// A malformed unmatched quote must not turn every later comma into
-		// quoted data and hide a pipe or external forwarder. Fall back to a
-		// conservative raw split; false positives are preferable to dropping
-		// the rest of an attacker-controlled valias line.
-		parts := strings.Split(dest, ",")
-		out = out[:0]
-		for _, part := range parts {
-			part = strings.Trim(part, " \t\r\n\v\f")
-			part = strings.Trim(strings.Trim(part, "\"'"), " \t\r\n\v\f")
-			out = append(out, part)
-		}
-		return out
-	}
-	out = append(out, unquoteValiasDest(cur.String()))
-	return out
+	return quote == 0 && visit(len(dest))
 }
 
 // IsPipeForwarder returns true if the destination is a pipe forwarder,

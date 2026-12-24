@@ -31,11 +31,12 @@ func parseFolded(t *testing.T, header string) (Headers, error) {
 func TestFoldedHeaderIsBounded(t *testing.T) {
 	const spool = "010T From: a@site.example\n010  Subject: start\n"
 	h, err := parseFolded(t, spool+strings.Repeat(" ab\n", 300_000)+"010  X-Mailer: last\n")
-	if err != nil || h.Subject != "start"+strings.Repeat(" ab", 300_000) || h.From != "a@site.example" || h.XMailer != "last" {
+	if err != nil || h.Subject != "start"+strings.Repeat(" ab", 300_000) || h.From != "a@site.example" || h.XMailer != "last" || h.Incomplete {
 		t.Errorf("From %q, subject of %d bytes, X-Mailer %q, err = %v", h.From, len(h.Subject), h.XMailer, err)
 	}
-	if h, err = parseFolded(t, spool+strings.Repeat(" ab\n", 400_000)); !errors.Is(err, bufio.ErrTooLong) || h.From != "" {
-		t.Errorf("From %q, err = %v", h.From, err)
+	h, err = parseFolded(t, spool+strings.Repeat(" ab\n", 400_000)+"010  X-Mailer: last\n")
+	if err != nil || !h.Incomplete || h.Subject != "start"+strings.Repeat(" ab", (maxFoldedHeaderBytes-len("start"))/3) || h.XMailer != "last" {
+		t.Errorf("incomplete %v, subject of %d bytes, X-Mailer %q, err = %v", h.Incomplete, len(h.Subject), h.XMailer, err)
 	}
 }
 
@@ -44,5 +45,19 @@ func TestLongFoldedSenderKeepsItsAddress(t *testing.T) {
 	h, err := parseFolded(t, "010F From: \"a\n"+strings.Repeat(" "+strings.Repeat("a", 900)+"\n", 50)+" b\" <spoofed@other.example>\n")
 	if err != nil || !strings.HasSuffix(h.From, " b\" <spoofed@other.example>") {
 		t.Errorf("From of %d bytes, err = %v", len(h.From), err)
+	}
+}
+
+func TestSpoolWholeFileLimit(t *testing.T) {
+	const ceiling = MaxSpoolFileBytes
+	preamble := "id-H\nalice 100 100\n\n"
+	line := "010  Other: " + strings.Repeat("a", 1000) + "\n"
+	for _, extra := range []int{0, 1} {
+		n := ceiling + extra - len(preamble)
+		body := preamble + strings.Repeat(line, n/len(line)) + strings.Repeat(" ", n%len(line))
+		_, err := ParseHeadersReader(strings.NewReader(body))
+		if extra == 0 && err != nil || extra > 0 && !errors.Is(err, bufio.ErrTooLong) {
+			t.Errorf("extra %d: %v", extra, err)
+		}
 	}
 }

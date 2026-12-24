@@ -11,7 +11,9 @@ func TestSieveTestNestingIsBounded(t *testing.T) {
 		t.Error("200 negations are not evaluated")
 	}
 	// Past the limit the test counts as conditional, never as one that cannot match.
-	if got := sieveTestTruthValue(negated(5000)); got != sieveConditional {
+	budget := newFilterBudget()
+	budget.steps = 1 << 40
+	if got := budget.sieveExpressionTruth(negated(5000), 0); got != sieveConditional {
 		t.Errorf("10000 negations gave %v", got)
 	}
 }

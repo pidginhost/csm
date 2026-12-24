@@ -50,3 +50,36 @@ func TestPluginDownloadsShareAFewSlots(t *testing.T) {
 		waitForNotFetching(t, c, pluginKey("kit", "1."+strconv.Itoa(i)))
 	}
 }
+
+func TestPluginDownloadWaitStopsWithCache(t *testing.T) {
+	held := &heldTransport{release: make(chan struct{})}
+	previous := httpClient
+	httpClient = &http.Client{Transport: held}
+	t.Cleanup(func() { httpClient = previous })
+	c := NewCache(t.TempDir())
+	stop := make(chan struct{})
+	c.SetStopCh(stop)
+	for i := range maxPluginDownloads {
+		c.startBackgroundPluginFetch("kit", strconv.Itoa(i))
+	}
+	defer func() {
+		close(held.release)
+		for i := range maxPluginDownloads {
+			waitForNotFetching(t, c, pluginKey("kit", strconv.Itoa(i)))
+		}
+		waitForNotFetching(t, c, pluginKey("kit", "waiting"))
+		if got := held.total.Load(); got != maxPluginDownloads {
+			t.Errorf("started %d downloads, want %d", got, maxPluginDownloads)
+		}
+	}()
+	for deadline := time.Now().Add(2 * time.Second); held.active.Load() < maxPluginDownloads; {
+		if time.Now().After(deadline) {
+			t.Fatal("slots did not fill")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	c.startBackgroundPluginFetch("kit", "waiting")
+	time.Sleep(50 * time.Millisecond)
+	close(stop)
+	waitForNotFetching(t, c, pluginKey("kit", "waiting"))
+}

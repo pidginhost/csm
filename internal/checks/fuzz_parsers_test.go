@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -369,12 +370,12 @@ func FuzzSplitValiasDests(f *testing.F) {
 		f.Add(seed)
 	}
 	f.Fuzz(func(t *testing.T, input string) {
-		_ = splitValiasDests(input)
+		_ = slices.Collect(splitValiasDests(input))
 		// A quoted command can contain commas and escaped quotes without
 		// inventing destinations or absorbing the next forwarder.
 		command := "|/home/bob/" + input + "/relay"
 		escaped := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(command)
-		got := splitValiasDests(`"` + escaped + `", second@example.test`)
+		got := slices.Collect(splitValiasDests(`"` + escaped + `", second@example.test`))
 		if len(got) != 2 || got[0] != command || got[1] != "second@example.test" {
 			t.Fatalf("quoted pipe did not round-trip: input=%q destinations=%q", command, got)
 		}
@@ -1122,7 +1123,10 @@ func FuzzParseEximFilter(f *testing.F) {
 	f.Add("")                        // empty
 	f.Add("# comment only\n")        // comment, no tokens
 	f.Fuzz(func(t *testing.T, content string) {
-		rules := parseEximFilter(content)
+		rules, err := parseEximFilter(content)
+		if err != nil && len(rules) != 0 {
+			t.Fatalf("%d rules with error %v", len(rules), err)
+		}
 		mb := filterMailbox{localPart: "u", domain: "example.com"}
 		_ = scoreFilterRules(rules, mb, map[string]bool{"example.com": true}, nil)
 	})

@@ -188,12 +188,38 @@ type filterRuleNode struct {
 	parent *filterRuleNode
 }
 
+// Both grammars tokenize the whole script before visiting the rules.
+const maxFilterScriptBytes = 2 << 20
+
+// Parent actions and conditions are processed again in each child. Count
+// both visits and repeated text before allocating or scoring the flat rules.
+const maxFilterSteps = 1 << 20
+
+type filterBudget struct {
+	steps int
+	text  int
+}
+
+func newFilterBudget() filterBudget {
+	return filterBudget{steps: maxFilterSteps, text: accountFileMaxBytes}
+}
+
+func (b *filterBudget) take(steps, text int) bool {
+	b.steps -= steps
+	b.text -= text
+	return b.steps >= 0 && b.text >= 0
+}
+
 // parseEximFilter parses Exim filter source into a flat list of rules, one per
 // if/elif/else branch plus one for any unconditional top-level actions. Nested
 // branches include ancestor actions so split deliver/save patterns still score
 // as one executed branch.
-func parseEximFilter(content string) []filterRule {
+func parseEximFilter(content string) ([]filterRule, error) {
+	if len(content) > maxFilterScriptBytes {
+		return nil, errAccountFileTooLarge
+	}
 	toks := tokenizeExim(content)
+	budget := newFilterBudget()
 
 	top := &filterRuleNode{rule: filterRule{matchesAll: true}}
 	stack := []*filterRuleNode{top}
@@ -215,8 +241,17 @@ func parseEximFilter(content string) []filterRule {
 			}
 			parent := stack[len(stack)-1]
 			i++
-			condStart := i
+			condStart, depth := i, 0
 			for i < len(toks) && !tokenIs(toks[i], "then") {
+				// Each enclosing expression scans its operands again.
+				if tokenIs(toks[i], "(") {
+					depth++
+				} else if tokenIs(toks[i], ")") && depth > 0 {
+					depth--
+				}
+				if !budget.take(1+depth, 0) {
+					return nil, errAccountFileTooLarge
+				}
 				i++
 			}
 			cond := renderCondition(toks[condStart:i])
@@ -275,10 +310,14 @@ func parseEximFilter(content string) []filterRule {
 	out := make([]filterRule, 0, len(rules))
 	for _, r := range rules {
 		if len(r.rule.actions) > 0 {
-			out = append(out, flattenRuleNode(r))
+			rule, ok := flattenRuleNode(r, &budget)
+			if !ok {
+				return nil, errAccountFileTooLarge
+			}
+			out = append(out, rule)
 		}
 	}
-	return out
+	return out, nil
 }
 
 func tokenIs(t eximToken, word string) bool {
@@ -293,9 +332,17 @@ func isBareActionArg(t eximToken) bool {
 	return !controlWords[lower] && !actionVerbs[lower]
 }
 
-func flattenRuleNode(node *filterRuleNode) filterRule {
+func flattenRuleNode(node *filterRuleNode, budget *filterBudget) (filterRule, bool) {
 	var chain []*filterRuleNode
 	for n := node; n != nil; n = n.parent {
+		if !budget.take(1, len(n.rule.condition)) {
+			return filterRule{}, false
+		}
+		for _, action := range n.rule.actions {
+			if !budget.take(1, len(action.arg)) {
+				return filterRule{}, false
+			}
+		}
 		chain = append(chain, n)
 	}
 
@@ -312,7 +359,7 @@ func flattenRuleNode(node *filterRuleNode) filterRule {
 		out.actions = append(out.actions, r.actions...)
 	}
 	out.condition = strings.Join(conditions, " && ")
-	return out
+	return out, true
 }
 
 // conditionMatchesAll reports whether a filter condition fires on effectively
@@ -923,6 +970,10 @@ func CheckMailFilters(ctx context.Context, cfg *config.Config, st *state.Store) 
 			return findingsFromPending(collected)
 		}
 		data, err := readLinkedTenantFile(path)
+		var rules []filterRule
+		if err == nil {
+			rules, err = parseEximFilter(string(data))
+		}
 		if pending, oversized := oversizedMailFilter(ctx, path, mailboxFromFilterPath(path), mailFilterMechanismExim, err); oversized {
 			collected = append(collected, pending)
 			if st.Baselining() {
@@ -943,7 +994,6 @@ func CheckMailFilters(ctx context.Context, cfg *config.Config, st *state.Store) 
 		}
 
 		mb := mailboxFromFilterPath(path)
-		rules := parseEximFilter(string(data))
 		collected = append(collected, mailFilterPendings(path, mb, rules, localDomains, cfg.EmailProtection.KnownForwarders, isNew, mailFilterMechanismExim)...)
 	}
 

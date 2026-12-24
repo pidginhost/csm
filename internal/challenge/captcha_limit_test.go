@@ -36,3 +36,11 @@ func TestCaptchaReplyIsBounded(t *testing.T) {
 		t.Errorf("read %d bytes", body.read)
 	}
 }
+
+func TestCaptchaRejectsOversizeAfterSuccess(t *testing.T) {
+	body := &countedReply{Reader: strings.NewReader(`{"success":true}` + strings.Repeat(" ", maxCaptchaReplyBytes))}
+	p := &captchaProvider{endpoint: "http://captcha.example/", client: &http.Client{Transport: replyTransport{body}}}
+	if ok, err := p.Verify(t.Context(), "token", ""); ok || err == nil {
+		t.Errorf("accepted a partial response: %v, %v", ok, err)
+	}
+}

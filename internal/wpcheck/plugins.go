@@ -3,6 +3,7 @@ package wpcheck
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sync/semaphore"
 	"golang.org/x/sys/unix"
 
 	"github.com/pidginhost/csm/internal/zipdir"
@@ -239,7 +241,21 @@ const (
 // downloads wait for a slot; none is dropped.
 const maxPluginDownloads = 4
 
-var pluginDownloads = make(chan struct{}, maxPluginDownloads)
+var pluginDownloads = semaphore.NewWeighted(maxPluginDownloads)
+
+// Use the same shutdown signal for queued attempts and retry timers.
+type pluginDownloadContext struct {
+	context.Context
+	stop <-chan struct{}
+}
+
+func (c pluginDownloadContext) Done() <-chan struct{} { return c.stop }
+func (c pluginDownloadContext) Err() error {
+	if stopClosed(c.stop) {
+		return context.Canceled
+	}
+	return nil
+}
 
 // ErrPluginNotInWPOrg is returned when wordpress.org responds with HTTP 404
 // for a plugin slug+version. Plugins that are not in the wp.org repository
@@ -264,9 +280,12 @@ func fetchPluginChecksumsFromURL(url, slug string) (map[string]string, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("plugin zip HTTP %d from %s", resp.StatusCode, url)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxPluginZipBytes))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxPluginZipBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("reading plugin zip: %w", err)
+	}
+	if len(body) > maxPluginZipBytes {
+		return nil, errors.New("plugin zip exceeds download size limit")
 	}
 	return pluginZipChecksums(body, slug)
 }
@@ -453,14 +472,13 @@ func (c *Cache) fetchPluginWithRetry(slug, version string, attempt int) {
 	backoffs := []time.Duration{1 * time.Minute, 5 * time.Minute, 15 * time.Minute, 1 * time.Hour}
 	key := pluginKey(slug, version)
 
-	if c.isStopped() {
+	ctx := pluginDownloadContext{context.Background(), c.currentStopCh()}
+	if err := pluginDownloads.Acquire(ctx, 1); err != nil {
 		c.clearFetching(key)
 		return
 	}
-
-	pluginDownloads <- struct{}{}
 	checksums, err := FetchPluginChecksums(slug, version)
-	<-pluginDownloads
+	pluginDownloads.Release(1)
 	if err == nil {
 		c.setPluginChecksums(slug, version, checksums)
 		c.clearFetching(key)

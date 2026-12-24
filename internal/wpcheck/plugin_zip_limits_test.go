@@ -142,3 +142,31 @@ func TestFetchPluginChecksumsLimitsTheDirectory(t *testing.T) {
 		t.Errorf("err = %v, want the directory refused", err)
 	}
 }
+
+// A valid archive ending at the download ceiling is only a prefix if
+// another byte follows it. Avoid allocating the padding on the server.
+func TestPluginRejectsPartialDownload(t *testing.T) {
+	var plain bytes.Buffer
+	zw := zip.NewWriter(&plain)
+	if _, err := zw.Create("kit/a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.(http.Flusher).Flush()
+		block := make([]byte, 64<<10)
+		for left := maxPluginZipBytes - plain.Len(); left > 0; left -= len(block) {
+			if _, err := w.Write(block[:min(len(block), left)]); err != nil {
+				return
+			}
+		}
+		_, _ = w.Write(plain.Bytes())
+		_, _ = w.Write([]byte("x"))
+	}))
+	defer srv.Close()
+	if sums, err := fetchPluginChecksumsFromURL(srv.URL, "kit"); err == nil || sums != nil {
+		t.Errorf("accepted a partial download with %d entries", len(sums))
+	}
+}

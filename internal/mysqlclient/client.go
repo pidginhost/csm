@@ -59,9 +59,11 @@ type Creds struct {
 // dsn returns a go-sql-driver/mysql connection string. Empty Host
 // falls back to the Unix socket path the mysql CLI uses on cPanel
 // hosts; this matches the historical default when -h was omitted.
-func (c Creds) dsn() string { return c.config().FormatDSN() }
+func (c Creds) dsn() string {
+	return c.driverConfig().FormatDSN()
+}
 
-func (c Creds) config() *mysql.Config {
+func (c Creds) driverConfig() *mysql.Config {
 	cfg := mysql.NewConfig()
 	cfg.User = c.User
 	cfg.Passwd = c.Password
@@ -74,38 +76,6 @@ func (c Creds) config() *mysql.Config {
 
 	cfg.Net, cfg.Addr = c.networkAddr()
 	return cfg
-}
-
-// openAccount returns a handle whose connections deliver at most limit bytes.
-// The driver holds a whole row before it hands over any of it.
-func openAccount(creds Creds, limit int64) (*sql.DB, error) {
-	cfg := creds.config()
-	cfg.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
-		if err != nil {
-			return nil, err
-		}
-		return &limitedConn{Conn: conn, left: limit}, nil
-	}
-	connector, err := mysql.NewConnector(cfg)
-	if err != nil {
-		return nil, err
-	}
-	return sql.OpenDB(connector), nil
-}
-
-type limitedConn struct {
-	net.Conn
-	left int64
-}
-
-func (c *limitedConn) Read(p []byte) (int, error) {
-	if c.left <= 0 {
-		return 0, errResultTooLarge
-	}
-	n, err := c.Conn.Read(p[:min(int64(len(p)), c.left)])
-	c.left -= int64(n)
-	return n, err
 }
 
 func (c Creds) networkAddr() (string, string) {
@@ -184,35 +154,87 @@ func PerAccountQuery(ctx context.Context, creds Creds, query string, args ...any
 	if fn := getPerAccountQueryMock(); fn != nil {
 		return fn(ctx, creds, query, args...)
 	}
-	db, err := openAccount(creds, maxResultBytes)
+	var out []string
+	err := withAccount(ctx, creds, maxResultBytes, func(ctx context.Context, db *sql.DB) (err error) {
+		out, err = runQuery(ctx, db, query, args...)
+		return err
+	})
 	if err != nil {
-		return nil, fmt.Errorf("mysqlclient: open: %w", err)
+		return nil, err
 	}
+	return out, nil
+}
+
+// withAccount runs use on one short-lived connection that delivers at most
+// limit bytes.
+func withAccount(ctx context.Context, creds Creds, limit int, use func(context.Context, *sql.DB) error) error {
+	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
+	defer cancel()
+	ctx, abort := context.WithCancelCause(ctx)
+	defer abort(nil)
+	cfg := creds.driverConfig()
+	cfg.DialFunc = func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+		var d net.Dialer
+		raw, err := d.DialContext(dialCtx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		return newQueryConn(ctx, raw, limit, abort), nil
+	}
+	connector, err := mysql.NewConnector(cfg)
+	if err != nil {
+		return fmt.Errorf("mysqlclient: open: %w", err)
+	}
+	db := sql.OpenDB(connector)
 	defer func() { _ = db.Close() }()
-	// Single short-lived call: cap idle pool to avoid leaking
-	// connections on per-account scans across many tenants.
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(0)
-	db.SetConnMaxLifetime(queryTimeout)
 
-	return runQuery(ctx, db, query, args...)
+	err = use(ctx, db)
+	// The driver can translate a failed socket read into ErrInvalidConn.
+	if errors.Is(context.Cause(ctx), ErrResultTooLarge) {
+		return ErrResultTooLarge
+	}
+	return err
+}
+
+// The driver assembles packets before handing a row to database/sql. It
+// also drains unread rows on Close after detaching its cancellation handler.
+// Bound both on the single-use connection, including the handshake.
+type queryConn struct {
+	net.Conn
+	remaining int
+	abort     context.CancelCauseFunc
+}
+
+func newQueryConn(ctx context.Context, raw net.Conn, limit int, abort context.CancelCauseFunc) *queryConn {
+	context.AfterFunc(ctx, func() { _ = raw.Close() })
+	return &queryConn{Conn: raw, remaining: limit, abort: abort}
+}
+
+func (c *queryConn) Read(p []byte) (int, error) {
+	if c.remaining == 0 {
+		c.abort(ErrResultTooLarge)
+		return 0, ErrResultTooLarge
+	}
+	n, err := c.Conn.Read(p[:min(len(p), c.remaining)])
+	c.remaining -= n
+	return n, err
 }
 
 // PerAccountExec returns the number of rows changed using the same account
 // and schema as PerAccountQuery.
 func PerAccountExec(ctx context.Context, creds Creds, stmt string, args ...any) (int64, error) {
-	db, err := openAccount(creds, maxResultBytes)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = db.Close() }()
-	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
-	defer cancel()
-	res, err := db.ExecContext(ctx, stmt, args...)
-	if err != nil {
-		return 0, err
-	}
-	return res.RowsAffected()
+	var changed int64
+	err := withAccount(ctx, creds, maxResultBytes, func(ctx context.Context, db *sql.DB) error {
+		res, err := db.ExecContext(ctx, stmt, args...)
+		if err != nil {
+			return err
+		}
+		changed, err = res.RowsAffected()
+		return err
+	})
+	return changed, err
 }
 
 // PerAccountQueryFunc is the signature SetPerAccountQueryForTest accepts.
@@ -257,7 +279,8 @@ func runQuery(ctx context.Context, db *sql.DB, query string, args ...any) ([]str
 // uses, and that server can ignore every LIMIT.
 const maxResultBytes = 256 << 20
 
-var errResultTooLarge = errors.New("mysqlclient: result is too large")
+// ErrResultTooLarge means the query could not be checked in full.
+var ErrResultTooLarge = errors.New("mysqlclient: result is too large")
 
 // collectRows formats rows as `mysql -N -B` prints them.
 func collectRows(rows *sql.Rows, limit int) ([]string, error) {
@@ -273,32 +296,31 @@ func collectRows(rows *sql.Rows, limit int) ([]string, error) {
 		scanArgs[i] = &raw[i]
 	}
 	for rows.Next() {
-		if err := rows.Scan(scanArgs...); err != nil {
+		if err = rows.Scan(scanArgs...); err != nil {
 			return nil, fmt.Errorf("mysqlclient: scan: %w", err)
 		}
-		size := 0
-		for _, v := range raw {
-			size += len(v.String)
-		}
-		if size > limit {
-			return nil, errResultTooLarge
+		// Reserve space for the row and its separators before escaping
+		// any fields. A single field can exceed the remaining budget.
+		limit -= rowOverhead + max(0, len(cols)-1)
+		if limit < 0 {
+			return nil, ErrResultTooLarge
 		}
 		parts := make([]string, len(cols))
 		for i, v := range raw {
 			if v.Valid {
-				parts[i] = mysqlBatchEscape(v.String)
+				parts[i], err = mysqlBatchEscape(v.String, limit)
+				if err != nil {
+					return nil, err
+				}
 			} else {
-				// `mysql -N -B` prints NULL for SQL NULL; preserve
-				// that so legacy parsers that key off the literal
-				// see the same bytes.
 				parts[i] = "NULL"
 			}
+			limit -= len(parts[i])
+			if limit < 0 {
+				return nil, ErrResultTooLarge
+			}
 		}
-		row := strings.Join(parts, "\t")
-		if limit -= rowOverhead + len(row); limit < 0 {
-			return nil, errResultTooLarge
-		}
-		out = append(out, row)
+		out = append(out, strings.Join(parts, "\t"))
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("mysqlclient: iterate: %w", err)
@@ -306,25 +328,35 @@ func collectRows(rows *sql.Rows, limit int) ([]string, error) {
 	return out, nil
 }
 
-func mysqlBatchEscape(s string) string {
-	var b strings.Builder
+var batchEscapes = [256]byte{0: '0', '\n': 'n', '\r': 'r', '\t': 't', '\\': '\\'}
+
+func mysqlBatchEscape(s string, limit int) (string, error) {
+	size := len(s)
+	if size > limit {
+		return "", ErrResultTooLarge
+	}
 	for i := 0; i < len(s); i++ {
-		switch s[i] {
-		case 0:
-			b.WriteString(`\0`)
-		case '\n':
-			b.WriteString(`\n`)
-		case '\r':
-			b.WriteString(`\r`)
-		case '\t':
-			b.WriteString(`\t`)
-		case '\\':
-			b.WriteString(`\\`)
-		default:
+		if batchEscapes[s[i]] != 0 {
+			size++
+			if size > limit {
+				return "", ErrResultTooLarge
+			}
+		}
+	}
+	if size == len(s) {
+		return s, nil
+	}
+	var b strings.Builder
+	b.Grow(size)
+	for i := 0; i < len(s); i++ {
+		if escaped := batchEscapes[s[i]]; escaped != 0 {
+			b.WriteByte('\\')
+			b.WriteByte(escaped)
+		} else {
 			b.WriteByte(s[i])
 		}
 	}
-	return b.String()
+	return b.String(), nil
 }
 
 // BatchUnescape is the exact inverse of mysqlBatchEscape (and of `mysql -N -B`

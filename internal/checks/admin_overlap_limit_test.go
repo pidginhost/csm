@@ -30,10 +30,15 @@ func TestAdminOverlapBoundsTheAddressesOfOneSite(t *testing.T) {
 		lstat: func(name string) (os.FileInfo, error) { return mockPathInfo(name, []string{config}) },
 		open:  func(string) (*os.File, error) { return os.Open(file) },
 	})
+	var blankFirst bool
 	mysqlclient.SetRootQueryForTest(func(context.Context, string, string, ...any) ([]string, error) {
 		rows := make([]string, 5000)
 		for i := range rows {
 			rows[i] = fmt.Sprintf("a%d@site.example", i)
+		}
+		if blankFirst {
+			rows[0] = " "
+			return rows[:maxAdminEmailsPerSite+1], nil
 		}
 		return rows, nil
 	})
@@ -53,5 +58,12 @@ func TestAdminOverlapBoundsTheAddressesOfOneSite(t *testing.T) {
 	}
 	if !collector.contains("admin_overlap") {
 		t.Error("the check counts as complete")
+	}
+
+	blankFirst = true
+	ctx, collector = withIncompleteCheckCollector(context.Background())
+	CheckAdminEmailOverlap(ctx, nil, nil)
+	if !collector.contains("admin_overlap") {
+		t.Error("discarding a blank address hid the extra SQL row")
 	}
 }

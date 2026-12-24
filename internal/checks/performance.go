@@ -1637,6 +1637,10 @@ func markPanelRootsUnread(ctx context.Context, owner string, complete bool) {
 // local server that does not answer. An account chooses its database host and
 // password, so on a panel host only the server itself decides.
 func markUnansweredServer(ctx context.Context, owner string, siteErr error) {
+	if errors.Is(siteErr, mysqlclient.ErrResultTooLarge) {
+		markCheckIncomplete(ctx, owner)
+		return
+	}
 	if platform.Detect().Panel == platform.PanelNone || checkMarkedIncomplete(ctx, owner) {
 		return
 	}

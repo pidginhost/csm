@@ -17,7 +17,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Abuse reports and responses to the central abuse list now use only addresses read from sources that local accounts cannot write.
 - Abuse reports now skip allowed and whitelisted addresses, trusted proxies and the server's own addresses.
 - CSM limits how much data it unpacks from a downloaded WordPress plugin or GeoIP archive.
-- CSM limits the size and nesting of the site files, mail headers, database results and service replies it reads.
+- CSM reports when site files, mail filters, mail headers, database results or service replies are too large to check in full.
 - CSM checks the date on verdict callback replies more strictly.
 - CSM masks more passwords and tokens in the process command lines it records.
 

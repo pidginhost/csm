@@ -181,7 +181,10 @@ func checkHIBPWithContext(ctx context.Context, plaintext string) int {
 		return 0
 	}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxServiceReplyBytes))
+	body, err := readServiceReply(resp.Body)
+	if errors.Is(err, errServiceReplyTooLarge) {
+		markCheckIncomplete(ctx, "email_weak_password")
+	}
 	if err != nil {
 		return 0
 	}

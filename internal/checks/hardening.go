@@ -97,6 +97,9 @@ func getCageFSDisabledUsers(ctx context.Context, mode string) (map[string]bool, 
 
 	// Check cagefsctl --list-disabled
 	out, err := cmdExec.RunContextStdout(ctx, "cagefsctl", "--list-disabled")
+	if commandOutputLimited(err) {
+		return disabled, err
+	}
 	if err != nil && (mode != "enabled" || commandAbsent(err)) {
 		return disabled, nil
 	}

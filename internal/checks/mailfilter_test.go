@@ -114,8 +114,17 @@ then
 endif
 `
 
+func mustParseEximFilter(t *testing.T, content string) []filterRule {
+	t.Helper()
+	rules, err := parseEximFilter(content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rules
+}
+
 func TestParseEximFilterStealthRule(t *testing.T) {
-	rules := parseEximFilter(filterStealthForward)
+	rules := mustParseEximFilter(t, filterStealthForward)
 
 	// The boilerplate "if not first_delivery..." plus the #24 rule -> two rules,
 	// but only the #24 rule carries deliver actions.
@@ -141,7 +150,7 @@ func TestParseEximFilterStealthRule(t *testing.T) {
 }
 
 func TestParseEximFilterSingleLineFinishIsNotMatchAll(t *testing.T) {
-	rules := parseEximFilter(filterStealthForward)
+	rules := mustParseEximFilter(t, filterStealthForward)
 	for _, r := range rules {
 		if len(r.actions) == 1 && r.actions[0].verb == "finish" {
 			if r.matchesAll {
@@ -154,7 +163,7 @@ func TestParseEximFilterSingleLineFinishIsNotMatchAll(t *testing.T) {
 }
 
 func TestParseEximFilterUppercaseUnquotedUnseenDeliver(t *testing.T) {
-	rules := parseEximFilter(`IF
+	rules := mustParseEximFilter(t, `IF
  $HEADER_FROM: MATCHES "@"
 THEN
  UNSEEN DELIVER dropbox001@gmail.com
@@ -221,7 +230,7 @@ then
  endif
 endif
 `
-	rules := parseEximFilter(body)
+	rules := mustParseEximFilter(t, body)
 	got := scoreFilterRules(rules, filterMailbox{localPart: "alice", domain: "example.com"}, localDomains, nil)
 	var exfil *filterFinding
 	for i := range got {
@@ -251,7 +260,7 @@ func TestScoreFilterRulesStealthIsCriticalExfil(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			rules := parseEximFilter(tc.body)
+			rules := mustParseEximFilter(t, tc.body)
 			got := scoreFilterRules(rules, tc.mb, localDomains, nil)
 
 			var exfil *filterFinding
@@ -278,7 +287,7 @@ func TestScoreFilterRulesStealthIsCriticalExfil(t *testing.T) {
 
 func TestScoreFilterRulesLegitOwnerCopyNoFinding(t *testing.T) {
 	localDomains := map[string]bool{"example.com": true}
-	rules := parseEximFilter(filterGeorgeLegit)
+	rules := mustParseEximFilter(t, filterGeorgeLegit)
 	got := scoreFilterRules(rules, filterMailbox{localPart: "george", domain: "example.com"}, localDomains, nil)
 	if len(got) != 0 {
 		t.Fatalf("legit owner copy must not produce findings; got %+v", got)
@@ -287,7 +296,7 @@ func TestScoreFilterRulesLegitOwnerCopyNoFinding(t *testing.T) {
 
 func TestScoreFilterRulesPlainForwardOnlyIfNew(t *testing.T) {
 	localDomains := map[string]bool{"example.com": true}
-	rules := parseEximFilter(filterPlainForward)
+	rules := mustParseEximFilter(t, filterPlainForward)
 	got := scoreFilterRules(rules, filterMailbox{localPart: "office", domain: "example.com"}, localDomains, nil)
 	if len(got) != 1 {
 		t.Fatalf("plain forward should yield one finding; got %+v", got)
@@ -308,7 +317,7 @@ then
  deliver "owner-personal@gmail.com"
 endif
 `
-	rules := parseEximFilter(body)
+	rules := mustParseEximFilter(t, body)
 	got := scoreFilterRules(rules, filterMailbox{localPart: "office", domain: "example.com"}, localDomains, nil)
 	if len(got) != 1 {
 		t.Fatalf("len(findings) = %d, want 1: %+v", len(got), got)
@@ -320,7 +329,7 @@ endif
 
 func TestScoreFilterRulesDevNullInterceptIsStealth(t *testing.T) {
 	localDomains := map[string]bool{"example.com": true}
-	rules := parseEximFilter(filterDevNullIntercept)
+	rules := mustParseEximFilter(t, filterDevNullIntercept)
 	got := scoreFilterRules(rules, filterMailbox{localPart: "ceo", domain: "example.com"}, localDomains, nil)
 	var exfil *filterFinding
 	for i := range got {
@@ -342,7 +351,7 @@ then
  deliver "\"$local_part+INBOX\"@$domain"
 endif
 `
-	rules := parseEximFilter(body)
+	rules := mustParseEximFilter(t, body)
 	got := scoreFilterRules(rules, filterMailbox{localPart: "alice", domain: "example.com"}, localDomains, nil)
 	if len(got) != 1 {
 		t.Fatalf("len(findings) = %d, want 1: %+v", len(got), got)
@@ -361,7 +370,7 @@ then
  deliver "unknown@gmail.com"
 endif
 `
-	rules := parseEximFilter(body)
+	rules := mustParseEximFilter(t, body)
 	known := []string{"alice@example.com: known@gmail.com"}
 	got := scoreFilterRules(rules, filterMailbox{localPart: "alice", domain: "example.com"}, localDomains, known)
 	if len(got) != 1 {
@@ -380,7 +389,7 @@ then
  unseen deliver "dropbox001@gmail.com"
 endif
 `
-	rules := parseEximFilter(body)
+	rules := mustParseEximFilter(t, body)
 	got := scoreFilterRules(rules, filterMailbox{localPart: "alice", domain: "example.com"}, localDomains, nil)
 	if len(got) != 1 {
 		t.Fatalf("len(findings) = %d, want 1: %+v", len(got), got)
@@ -402,7 +411,7 @@ then
  save "/dev/null"
 endif
 `
-	got := scoreFilterRules(parseEximFilter(body), filterMailbox{localPart: "cfo", domain: "example.com"}, localDomains, nil)
+	got := scoreFilterRules(mustParseEximFilter(t, body), filterMailbox{localPart: "cfo", domain: "example.com"}, localDomains, nil)
 	if len(got) != 1 || got[0].kind != "exfil" {
 		t.Fatalf("findings = %+v, want one exfil finding", got)
 	}
@@ -424,7 +433,7 @@ then
  save "/dev/null"
 endif
 `
-	got := scoreFilterRules(parseEximFilter(body), filterMailbox{localPart: "cfo", domain: "example.com"}, localDomains, nil)
+	got := scoreFilterRules(mustParseEximFilter(t, body), filterMailbox{localPart: "cfo", domain: "example.com"}, localDomains, nil)
 	if len(got) != 1 || got[0].kind != "exfil" {
 		t.Fatalf("findings = %+v, want one exfil finding", got)
 	}
@@ -450,7 +459,7 @@ then
  save "/dev/null"
 endif
 `
-	got := scoreFilterRules(parseEximFilter(body), filterMailbox{localPart: "cfo", domain: "example.com"}, localDomains, nil)
+	got := scoreFilterRules(mustParseEximFilter(t, body), filterMailbox{localPart: "cfo", domain: "example.com"}, localDomains, nil)
 	if len(got) != 1 {
 		t.Fatalf("len(findings) = %d, want one merged destination: %+v", len(got), got)
 	}
@@ -464,7 +473,7 @@ endif
 
 func TestScoreFilterRulesSuppressedByKnownForwarder(t *testing.T) {
 	localDomains := map[string]bool{"example.com": true}
-	rules := parseEximFilter(filterPlainForward)
+	rules := mustParseEximFilter(t, filterPlainForward)
 	known := []string{"office@example.com: owner-personal@gmail.com"}
 	got := scoreFilterRules(rules, filterMailbox{localPart: "office", domain: "example.com"}, localDomains, known)
 	if len(got) != 0 {
@@ -474,7 +483,7 @@ func TestScoreFilterRulesSuppressedByKnownForwarder(t *testing.T) {
 
 func TestScoreFilterRulesKnownForwarderDoesNotSuppressStealth(t *testing.T) {
 	localDomains := map[string]bool{"example.com": true}
-	rules := parseEximFilter(filterStealthForward)
+	rules := mustParseEximFilter(t, filterStealthForward)
 	known := []string{"alice@example.com: dropbox001@gmail.com"}
 	got := scoreFilterRules(rules, filterMailbox{localPart: "alice", domain: "example.com"}, localDomains, known)
 	if len(got) != 1 {

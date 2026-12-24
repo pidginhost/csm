@@ -147,7 +147,7 @@ func TestSieveParserIsBounded(t *testing.T) {
 		})
 	}
 	t.Run("script size", func(t *testing.T) {
-		if _, err := parseSieveFilter(strings.Repeat("#\n", maxSieveScriptBytes)); !errors.Is(err, errAccountFileTooLarge) {
+		if _, err := parseSieveFilter(strings.Repeat("#\n", maxFilterScriptBytes)); !errors.Is(err, errAccountFileTooLarge) {
 			t.Errorf("err = %v", err)
 		}
 	})

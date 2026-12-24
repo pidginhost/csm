@@ -2,6 +2,8 @@ package mysqlclient
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"net"
 	"sync/atomic"
 	"testing"
@@ -41,13 +43,12 @@ func TestConnectionIsBoundedInsideOnePacket(t *testing.T) {
 	}()
 	creds := Creds{User: "site", Host: listener.Addr().String()}
 	const limit = 1 << 20
-	db, err := openAccount(creds, limit)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = db.Close() }()
-	if _, err = runQuery(context.Background(), db, "SELECT 1"); err == nil {
-		t.Fatal("an endless packet was accepted")
+	err = withAccount(t.Context(), creds, limit, func(ctx context.Context, db *sql.DB) error {
+		_, queryErr := runQuery(ctx, db, "SELECT 1")
+		return queryErr
+	})
+	if !errors.Is(err, ErrResultTooLarge) {
+		t.Errorf("err = %v", err)
 	}
 	t.Logf("sent %d bytes, err = %v", sent.Load(), err)
 	// The kernel buffers what the client did not read.

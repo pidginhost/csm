@@ -281,14 +281,6 @@ var sieveActions = map[string]bool{
 	"return":   true,
 }
 
-const (
-	// maxSieveScriptBytes is above the size Pigeonhole compiles by default.
-	maxSieveScriptBytes = 2 << 20
-	// maxSieveFlattenSteps bounds the blocks and actions copied into rules:
-	// every block repeats the actions of the blocks around it.
-	maxSieveFlattenSteps = 1 << 20
-)
-
 type sieveOrderedAction struct {
 	position int
 	action   filterAction
@@ -350,10 +342,11 @@ func composeSieveFlow(first, second sieveTruth) sieveTruth {
 // level, with ancestor actions folded into each branch so a keep in an outer
 // block still pairs with a redirect in an inner branch.
 func parseSieveFilter(content string) ([]filterRule, error) {
-	if len(content) > maxSieveScriptBytes {
+	if len(content) > maxFilterScriptBytes {
 		return nil, errAccountFileTooLarge
 	}
 	toks := tokenizeSieve(content)
+	budget := newFilterBudget()
 
 	top := &sieveNode{rule: filterRule{matchesAll: true}, reachable: true, flow: sieveAlways}
 	stack := []*sieveNode{top}
@@ -404,7 +397,10 @@ func parseSieveFilter(content string) ([]filterRule, error) {
 				chain.previousAlways = true
 				chain.allPreviousNever = false
 			} else {
-				truth := sieveTestTruthValue(toks[condStart:i])
+				truth := budget.sieveExpressionTruth(toks[condStart:i], 0)
+				if budget.steps < 0 {
+					return nil, errAccountFileTooLarge
+				}
 				branchReachable = branchReachable && truth != sieveNever
 				branchMatchesAll = branchMatchesAll && truth == sieveAlways
 				chain.previousAlways = chain.previousAlways || truth == sieveAlways
@@ -459,7 +455,6 @@ func parseSieveFilter(content string) ([]filterRule, error) {
 	finishSieveBranchChain(pendingChain)
 
 	out := make([]filterRule, 0, len(nodes))
-	budget := maxSieveFlattenSteps
 	for _, n := range nodes {
 		if n.reachable && len(n.actions) > 0 {
 			rule, ok := flattenSieveNode(n, &budget)
@@ -527,11 +522,16 @@ func sieveHasTag(args []sieveToken, tag string) bool {
 	return false
 }
 
-func flattenSieveNode(node *sieveNode, budget *int) (filterRule, bool) {
+func flattenSieveNode(node *sieveNode, budget *filterBudget) (filterRule, bool) {
 	var chain []*sieveNode
 	for n := node; n != nil; n = n.parent {
-		if *budget -= 1 + len(n.actions); *budget < 0 {
+		if !budget.take(1, 0) {
 			return filterRule{}, false
+		}
+		for _, action := range n.actions {
+			if !budget.take(1, len(action.action.arg)) {
+				return filterRule{}, false
+			}
 		}
 		chain = append(chain, n)
 	}
@@ -569,16 +569,13 @@ const (
 // operands from different subtests, and stays conservative on malformed or
 // excessively nested input.
 func sieveTestMatchesAll(test []sieveToken) bool {
-	return sieveTestTruthValue(test) == sieveAlways
+	budget := newFilterBudget()
+	return budget.sieveExpressionTruth(test, 0) == sieveAlways && budget.steps >= 0
 }
 
-func sieveTestTruthValue(test []sieveToken) sieveTruth {
-	return sieveExpressionTruth(test, 0)
-}
-
-func sieveExpressionTruth(test []sieveToken, depth int) sieveTruth {
+func (budget *filterBudget) sieveExpressionTruth(test []sieveToken, depth int) sieveTruth {
 	const maxSieveTestDepth = 256
-	if depth >= maxSieveTestDepth {
+	if depth >= maxSieveTestDepth || !budget.take(len(test), 0) {
 		return sieveConditional
 	}
 	test, ok := trimSieveOuterParens(test)
@@ -597,7 +594,7 @@ func sieveExpressionTruth(test []sieveToken, depth int) sieveTruth {
 			return sieveNever
 		}
 	case "not":
-		inner := sieveExpressionTruth(test[1:], depth+1)
+		inner := budget.sieveExpressionTruth(test[1:], depth+1)
 		switch inner {
 		case sieveAlways:
 			return sieveNever
@@ -614,7 +611,7 @@ func sieveExpressionTruth(test []sieveToken, depth int) sieveTruth {
 		if keyword == "anyof" {
 			allNever := true
 			for _, part := range parts {
-				truth := sieveExpressionTruth(part, depth+1)
+				truth := budget.sieveExpressionTruth(part, depth+1)
 				if truth == sieveAlways {
 					return sieveAlways
 				}
@@ -628,7 +625,7 @@ func sieveExpressionTruth(test []sieveToken, depth int) sieveTruth {
 
 		allAlways := true
 		for _, part := range parts {
-			truth := sieveExpressionTruth(part, depth+1)
+			truth := budget.sieveExpressionTruth(part, depth+1)
 			if truth == sieveNever {
 				return sieveNever
 			}

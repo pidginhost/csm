@@ -82,6 +82,9 @@ func CheckSupplyChain(ctx context.Context, cfg *config.Config, _ *state.Store) [
 		}
 		pkgs, err := lock.packages()
 		if err != nil {
+			if finding, oversized := OversizedFileFinding("supply_chain_vuln", lock.path, err); oversized {
+				findings = append(findings, finding)
+			}
 			markTenantReadError(ctx, "supply_chain", err)
 			if !os.IsNotExist(err) {
 				recordCoverageGapPaths(ctx, "supply_chain", coveragePathAliases(lock.path))

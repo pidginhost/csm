@@ -105,7 +105,14 @@ func (p *captchaProvider) Verify(ctx context.Context, token, remoteIP string) (b
 	var body struct {
 		Success bool `json:"success"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxCaptchaReplyBytes)).Decode(&body); err != nil {
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxCaptchaReplyBytes+1))
+	if err != nil {
+		return false, fmt.Errorf("reading siteverify response: %w", err)
+	}
+	if len(data) > maxCaptchaReplyBytes {
+		return false, errors.New("siteverify response too large")
+	}
+	if err := json.Unmarshal(data, &body); err != nil {
 		return false, fmt.Errorf("decoding siteverify response: %w", err)
 	}
 	return body.Success, nil
