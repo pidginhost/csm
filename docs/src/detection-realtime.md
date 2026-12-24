@@ -1873,7 +1873,7 @@ These rules add to the [Sensitive System File Watcher](#sensitive-system-file-wa
 
 #### Hook findings and refresh findings
 
-When the LSM hook has already delivered a finding for a write, the refresh does not report that change again, as long as the path still has the exact state captured for that finding. The refresh also:
+When the LSM hook has already delivered a finding for a write, the refresh does not report that change again, as long as the path still has the exact state captured for that finding. A write that happens during a refresh can raise two findings. The refresh also:
 
 - reports a later rename-over separately
 - retries a refresh finding if the alert queue was full
@@ -1881,7 +1881,7 @@ When the LSM hook has already delivered a finding for a write, the refresh does 
 
 #### A file written in many steps
 
-CSM evaluates the first write immediately and checks again every second while the process keeps writing. For root persistence files and files that a scheduled check also reads, the first finding waits for the next of these checks so it describes the written content. It reports changes in severity or evidence and checks the finished content after a pause, before a refresh and at shutdown. Even a single write gets a final check because the hook can run before the file changes.
+CSM evaluates the first write immediately and checks again every second while the process keeps writing. For root persistence files and files that a scheduled check also reads, the first finding waits for the next of these checks so it describes the written content. It reports changes in severity or evidence and checks the finished content after a pause, before a refresh and at shutdown. Even a single write gets a final check because the hook can run before the file changes. A write that is undone at once is still reported.
 
 The final check can use the same writer's proven ancestry after it exits. CSM evaluates the current content and package activity again. A replacement file gets a separate check without attributing its content to the previous writer.
 

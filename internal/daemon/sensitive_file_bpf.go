@@ -306,10 +306,7 @@ func (s *sensitiveFileBPF) Run(ctx context.Context) {
 			}
 			emitBPFReaderError(s.alertCh, "sensitive-file", err)
 		case <-refresh.C:
-			// Report finished writes first, or the refresh diff reports the
-			// same content again as an unseen change.
-			s.retryWrites()
-			writes.settle(s.reportWrite)
+			s.settleWrites(eventsCh, writes)
 			if err := s.refreshWatchset(true); err != nil {
 				csmlog.Warn("sensitive_file bpf: watchset refresh failed", "err", err)
 			}
@@ -323,6 +320,26 @@ func (s *sensitiveFileBPF) Run(ctx context.Context) {
 			})
 		}
 	}
+}
+
+// settleWrites reports the finished writes and those still queued, or the
+// refresh diff reports the same content again as an unseen change. A write
+// that arrives while the refresh reads the files can still raise a second
+// finding. Nothing about the file can tell it from one that was undone in
+// between, so it is never left out.
+func (s *sensitiveFileBPF) settleWrites(events <-chan queuehealth.Work[SensitiveFileEvent], writes sensitiveWrites) {
+	s.retryWrites()
+	for range len(events) {
+		work, ok := <-events
+		if !ok {
+			break
+		}
+		work.Process(func(ev SensitiveFileEvent) {
+			s.count.Add(1)
+			writes.add(ev, s.reportWrite)
+		})
+	}
+	writes.settle(s.reportWrite)
 }
 
 // reportWrite evaluates the write ev against the file as it is now and sends
@@ -355,17 +372,6 @@ func (s *sensitiveFileBPF) reportWrite(ev SensitiveFileEvent, last checks.Sensit
 		// replacement bytes suppress the path-based refresh finding.
 		content = nil
 		contentKnown = false
-	}
-	if stableEventPath && ev.UID == 0 && checks.IsRootPersistence(path) && (contentKnown || state[path].OversizedVersion != "") {
-		previous := s.digests[path]
-		if live, ok := s.liveReported[path]; ok {
-			previous = live
-		}
-		// A queued event can arrive after the refresh that reported it.
-		// Still evaluate the first look to capture the writer's ancestry.
-		if (settled || last.FilePath != "") && state[path] == previous {
-			return last
-		}
 	}
 	write, emit := checks.EvaluateSensitiveFileRewrite(last, path, ev.UID, ev.PID, ev.Comm, content, contentKnown)
 	if emit && stableEventPath && state[path].OversizedVersion != "" && checks.IsRootPersistence(path) {

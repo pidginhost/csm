@@ -9,9 +9,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/queuehealth"
 )
 
 func TestSensitiveTargetsHookRegularFilesOnly(t *testing.T) {
@@ -164,15 +166,12 @@ func TestSensitiveRootWatchLateEventAndReversion(t *testing.T) {
 	s.digests = s.refreshDigests(paths, false)
 	s.paths, _ = sensitiveTargets(paths)
 	write("after")
-	s.digests = s.refreshDigests(paths, true)
-	if len(s.paths) != 1 || len(alerts) != 1 {
-		t.Fatal("missing initial change or hook")
-	}
 	for id := range s.paths {
 		ev := SensitiveFileEvent{PID: 1 << 30, Dev: id.Dev, Ino: id.Ino}
-		s.reportWrite(ev, checks.SensitiveWrite{}, true)
-		if len(alerts) != 1 {
-			t.Error("event queued during refresh reported the same change")
+		s.settleWrites(waitingWrites(t, ev, ev), sensitiveWrites{})
+		s.digests = s.refreshDigests(paths, true)
+		if len(s.paths) != 1 || len(alerts) != 1 {
+			t.Fatalf("%d hooks and %d findings, want one finding for the queued write", len(s.paths), len(alerts))
 		}
 		write("live")
 		s.reportWrite(ev, checks.SensitiveWrite{}, true)
@@ -217,4 +216,83 @@ func TestSensitiveRootWatchParked(t *testing.T) {
 	if len(alerts) != 0 {
 		t.Fatal("restart repeated the parked change")
 	}
+}
+
+// A write that is undone before the file settles was still a write: whatever
+// started in between has read the other content.
+func TestSensitiveRootWriteUndoneAtOnceIsReported(t *testing.T) {
+	s, alerts := sharedFileMonitor(t, 6)
+	path := filepath.Join(t.TempDir(), "etc/ld.so.preload")
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(content string) {
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("/opt/a.so\n")
+	paths := []string{path}
+	s.digests = s.refreshDigests(paths, false)
+	s.paths, _ = sensitiveTargets(paths)
+	undone := func(before string) {
+		t.Helper()
+		for id := range s.paths {
+			writes := sensitiveWrites{}
+			write("/tmp/x.so\n")
+			writes.add(SensitiveFileEvent{PID: 1 << 30, Dev: id.Dev, Ino: id.Ino}, s.reportWrite)
+			write(before)
+			writes.settle(s.reportWrite)
+		}
+	}
+	undone("/opt/a.so\n")
+	if len(alerts) != 1 {
+		t.Fatalf("%d findings, want one for the write", len(alerts))
+	}
+	// Neither does a refresh that reported something else excuse one, nor a
+	// file that looks the same again.
+	write("/opt/b.so\n")
+	s.digests = s.refreshDigests(paths, true)
+	undone("/opt/b.so\n")
+	if len(alerts) != 3 {
+		t.Errorf("%d findings, want the change and one more write", len(alerts))
+	}
+}
+
+// Only the live event knows that somebody else than root wrote the file.
+func TestSensitiveWriteByAnotherUserIsReportedBesideTheRefresh(t *testing.T) {
+	s, alerts := sharedFileMonitor(t, 6)
+	path := filepath.Join(t.TempDir(), "etc/ld.so.preload")
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for i, content := range []string{"/opt/a.so\n", "/opt/b.so\n"} {
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		s.digests = s.refreshDigests([]string{path}, i > 0)
+	}
+	s.paths, _ = sensitiveTargets([]string{path})
+	for id := range s.paths {
+		s.settleWrites(waitingWrites(t, SensitiveFileEvent{UID: 1000, PID: 1 << 30, Dev: id.Dev, Ino: id.Ino}), sensitiveWrites{})
+	}
+	if len(alerts) != 2 {
+		t.Fatalf("%d findings, want the refresh and the live one", len(alerts))
+	}
+	<-alerts
+	if f := <-alerts; f.Severity != alert.Critical || !strings.Contains(f.Message, "uid=1000") {
+		t.Errorf("finding = %+v, want a Critical one that names the user", f)
+	}
+}
+
+// waitingWrites is an event queue that holds the given events.
+func waitingWrites(t *testing.T, events ...SensitiveFileEvent) <-chan queuehealth.Work[SensitiveFileEvent] {
+	t.Helper()
+	queue := queuehealth.NewChannel[SensitiveFileEvent](len(events)+1, time.Minute)
+	for _, ev := range events {
+		if !queue.TrySend(ev) {
+			t.Fatal("the event queue is full")
+		}
+	}
+	return queue.Items()
 }
