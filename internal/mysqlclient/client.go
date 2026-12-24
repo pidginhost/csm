@@ -212,7 +212,6 @@ type queryConn struct {
 	readMu     sync.Mutex
 	buffered   *bufio.Reader
 	packetLeft int
-	remaining  int
 	// awaitsReply is set from a command until its column count or error.
 	awaitsReply atomic.Bool
 	abort       context.CancelCauseFunc
@@ -220,7 +219,26 @@ type queryConn struct {
 
 func newQueryConn(ctx context.Context, raw net.Conn, limit int, abort context.CancelCauseFunc) *queryConn {
 	context.AfterFunc(ctx, func() { _ = raw.Close() })
-	return &queryConn{Conn: raw, buffered: bufio.NewReader(raw), remaining: limit, abort: abort}
+	reader := &resultReader{raw: raw, remaining: limit, abort: abort}
+	return &queryConn{Conn: raw, buffered: bufio.NewReader(reader), abort: abort}
+}
+
+// Charge reads below the buffer so even a Peek across a packet boundary
+// stops at the limit and reports the cause to withAccount.
+type resultReader struct {
+	raw       net.Conn
+	remaining int
+	abort     context.CancelCauseFunc
+}
+
+func (r *resultReader) Read(p []byte) (int, error) {
+	if r.remaining == 0 {
+		r.abort(ErrResultTooLarge)
+		return 0, ErrResultTooLarge
+	}
+	n, err := r.raw.Read(p[:min(len(p), r.remaining)])
+	r.remaining -= n
+	return n, err
 }
 
 func (c *queryConn) Read(p []byte) (int, error) {
@@ -231,17 +249,12 @@ func (c *queryConn) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
-	if c.remaining == 0 {
-		c.abort(ErrResultTooLarge)
-		return 0, ErrResultTooLarge
-	}
 	if c.packetLeft == 0 {
 		if err := c.startPacket(); err != nil {
 			return 0, err
 		}
 	}
-	n, err := c.buffered.Read(p[:min(len(p), c.remaining, c.packetLeft)])
-	c.remaining -= n
+	n, err := c.buffered.Read(p[:min(len(p), c.packetLeft)])
 	c.packetLeft -= n
 	return n, err
 }

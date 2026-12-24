@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql/driver"
 	"errors"
+	"io"
 	"net"
 	"strings"
 	"sync"
@@ -94,6 +95,38 @@ func TestQueryConnectionReadBudget(t *testing.T) {
 	}
 	if n, err = conn.Read(buf); n != 0 || !errors.Is(err, ErrResultTooLarge) {
 		t.Fatalf("read %d bytes over the limit, err = %v", n, err)
+	}
+}
+
+func TestPacketReadAheadSharesBudget(t *testing.T) {
+	first := packet(1, okMoreFollow)
+	stream := first + packet(2, "\xfc\xfb\x00") + packet(3, column("c"))
+	for name, extra := range map[string]int{
+		"packet boundary": 0,
+		"partial header":  3,
+		"partial count":   5,
+		"inside column":   22,
+	} {
+		t.Run(name, func(t *testing.T) {
+			limit := len(first) + extra
+			raw := strings.NewReader(stream)
+			ctx, abort := context.WithCancelCause(t.Context())
+			defer abort(nil)
+			conn := newQueryConn(ctx, streamConn{stream: raw}, limit, abort)
+			if _, err := conn.Write([]byte(packet(0, "\x03CALL p()"))); err != nil {
+				t.Fatal(err)
+			}
+			got, err := io.ReadAll(conn)
+			if !errors.Is(err, ErrResultTooLarge) || !errors.Is(context.Cause(ctx), ErrResultTooLarge) {
+				t.Fatalf("read error %v, cause %v", err, context.Cause(ctx))
+			}
+			if n := len(stream) - raw.Len(); n != limit {
+				t.Errorf("read %d bytes from the connection with budget %d", n, limit)
+			}
+			if !strings.HasPrefix(string(got), first) || !strings.HasPrefix(stream[:limit], string(got)) {
+				t.Errorf("unexpected bytes delivered: %q", got)
+			}
+		})
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/binary"
+	"errors"
 	"net"
 	"strings"
 	"testing"
@@ -76,12 +77,14 @@ func TestLaterResultsTakeNoMemory(t *testing.T) {
 			packet(5, hugeCount)},
 		{"cached", false, true, true,
 			packet(1, "\x01\x00") + packet(2, eofPacket) + packet(3, eofMore),
-			packet(4, hugeCount)},
+			packet(4, hugeCount+"\x01")}, // MariaDB includes a metadata flag after each count.
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stream := greeting("mysql_native_password", tc.modern, tc.cached) + packet(2, okPacket)
+			query := "CALL p()"
 			var args []any
 			if tc.prepared {
+				query = "CALL p(?)"
 				args = []any{1}
 				stream += prepareOK(1) + packet(2, column("?"))
 				if tc.modern {
@@ -93,17 +96,22 @@ func TestLaterResultsTakeNoMemory(t *testing.T) {
 			for _, op := range []string{"query", "exec"} {
 				t.Run(op, func(t *testing.T) {
 					ctx, db := replyDB(t, stream+tc.first+tc.next)
+					var err error
 					if op == "exec" {
-						_, _ = db.ExecContext(ctx, "CALL p(?)", args...)
+						_, err = db.ExecContext(ctx, query, args...)
 					} else {
-						rows, err := db.QueryContext(ctx, "CALL p(?)", args...)
-						if err != nil {
-							t.Fatal(err)
+						rows, queryErr := db.QueryContext(ctx, query, args...)
+						if queryErr != nil {
+							t.Fatal(queryErr)
 						}
-						if _, err := collectRows(rows, maxResultBytes); err != nil {
-							t.Error(err)
+						if _, scanErr := collectRows(rows, maxResultBytes); scanErr != nil {
+							t.Error(scanErr)
 						}
-						_ = rows.Close()
+						err = rows.Close()
+					}
+					// The stream ends before the next result's first column.
+					if !errors.Is(err, mysql.ErrInvalidConn) || context.Cause(ctx) != nil {
+						t.Errorf("draining later results: %v, cause %v", err, context.Cause(ctx))
 					}
 				})
 			}
@@ -117,6 +125,8 @@ func TestLoginAndTextRows(t *testing.T) {
 	for name, login := range map[string]string{
 		"switch":    greeting(native, false, false) + packet(2, "\xfe"+native+"\x00saltsaltsaltsaltsalt\x00") + packet(4, okPacket),
 		"fast auth": greeting(caching, false, false) + packet(2, "\x01\x03") + packet(3, okPacket),
+		"switch then fast auth": greeting(native, false, false) + packet(2, "\xfe"+caching+"\x00saltsaltsaltsaltsalt\x00") +
+			packet(4, "\x01\x03") + packet(5, okPacket),
 	} {
 		t.Run(name, func(t *testing.T) {
 			value := strings.Repeat("x", 4097)
