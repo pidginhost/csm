@@ -182,9 +182,13 @@ Each class covers these checks. Only Critical findings are reported, except `bad
 |---|---|
 | `bruteforce` | `pam_bruteforce`, `wp_login_bruteforce`, `xmlrpc_abuse`, `ftp_bruteforce`, `smtp_bruteforce`, `mail_bruteforce`, `admin_panel_bruteforce` |
 | `credential_stuffing` | `credential_stuffing` |
-| `php_relay` | `email_php_relay_abuse` |
+| `php_relay` | None at present |
 | `bad_asn_egress` | `bad_asn_outbound` |
 | `spam` | `mail_spam_source` |
+
+CSM accepts `php_relay` in the list but reports nothing for it: the address in a PHP relay finding comes from a mail header a local account can forge. The daemon log says so at startup.
+
+Findings read from a syslog file that local accounts can write are not reported either. To report mail brute force on such a host, read the mail log [from the journal](detection-realtime.md#mail-log-source). The [Abuse Report Contract](abuse-report-contract.md#what-csm-reports) lists every rule.
 
 ### The spam class
 
@@ -223,7 +227,7 @@ CSM keeps sender history across restarts. If that history cannot be read at star
    reputation:
      report:
        enabled: true
-       classes: [bruteforce, credential_stuffing, php_relay, bad_asn_egress]
+       classes: [bruteforce, credential_stuffing, bad_asn_egress]
        targets:
          - name: central
            url: https://abuse.example.net/report
@@ -254,6 +258,8 @@ To rotate the node key, run `csm report enroll` again and have the central opera
 | `action: off` | CSM pulls the list without taking central-driven actions. |
 
 Central data alone never blocks. An `ip_reputation` match also comes from outside data, not from what this node saw. It never counts as the local finding that either action needs.
+
+Neither does a finding whose address a local account can write: one read from a syslog file, one from HAProxy's log while HAProxy may replace the client address, or a PHP relay finding, whose address comes from a mail header.
 
 The challenge path requires `challenge.enabled: true`, an active firewall and a working [challenge setup](challenge.md).
 
@@ -322,7 +328,7 @@ The `spool_max` capacity is shared across all targets, not reserved per collecto
 
 ### Check delivery
 
-When reporting starts successfully, the log shows `abuse-reporting: enabled for 1 target(s), 4 class(es)` with your counts.
+When reporting starts successfully, the log shows `abuse-reporting: enabled for 1 target(s), 3 class(es)` with your counts.
 
 CSM skips a target, with a log line, when the target has one of these faults:
 
@@ -351,7 +357,9 @@ A target refuses the node, for example, before the node is approved or when the 
 
 ### Protected addresses
 
-Reporting and central intelligence actions share the [address protection checks](abuse-report-contract.md#what-csm-reports). These cover literal infrastructure IPs/CIDRs and crawler IP ranges, not infrastructure hostname resolution or rDNS crawler results. For NAT64 and 6to4 sources, protection of either the original IPv6 address or its embedded IPv4 address applies.
+Reporting and central intelligence actions share these address checks: non-public ranges, literal infrastructure IPs/CIDRs, Cloudflare edges, crawler IP ranges and trusted proxies. They do not consult rDNS crawler results. For NAT64 and 6to4 sources, protection of either the original IPv6 address or its embedded IPv4 address applies, except for trusted proxies.
+
+Reporting also skips the firewall allow list, the threat whitelist and the host's own addresses. See [Addresses CSM does not report](abuse-report-contract.md#addresses-csm-does-not-report).
 
 ## Web UI
 

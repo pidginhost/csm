@@ -3,10 +3,12 @@ package store
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"strings"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
+	bolterrors "go.etcd.io/bbolt/errors"
 )
 
 // Threat entry sources. Rows written before source tagging existed carry
@@ -459,21 +461,47 @@ func (db *DB) IsWhitelisted(ip string) bool {
 
 // ListWhitelist returns all whitelist entries (including expired - caller filters).
 func (db *DB) ListWhitelist() []WhitelistEntry {
-	var entries []WhitelistEntry
+	entries, _ := db.ReadWhitelist()
+	return entries
+}
 
-	_ = db.bolt.View(func(tx *bolt.Tx) error {
+// ReadWhitelist keeps readable entries for local lookups, but reports an
+// incomplete list so callers that require a definite absence can refuse.
+func (db *DB) ReadWhitelist() ([]WhitelistEntry, error) {
+	var entries []WhitelistEntry
+	var decodeErr error
+	err := db.bolt.View(func(tx *bolt.Tx) error {
 		b := tx.Bucket([]byte("threats:whitelist"))
+		if b == nil {
+			return bolterrors.ErrBucketNotFound
+		}
 		return b.ForEach(func(k, v []byte) error {
 			var entry WhitelistEntry
-			if json.Unmarshal(v, &entry) != nil {
-				return nil //nolint:nilerr // skip corrupt entry
+			if err := json.Unmarshal(v, &entry); err != nil {
+				decodeErr = err
+				return nil //nolint:nilerr // keep reading; the caller gets decodeErr
+			}
+			if net.ParseIP(entry.IP) == nil {
+				decodeErr = fmt.Errorf("invalid whitelist address")
+				return nil
+			}
+			if entry.IP != string(k) {
+				decodeErr = fmt.Errorf("whitelist entry does not match its key")
+				// Recover a misplaced address only if it has no readable
+				// row of its own. Otherwise its expiry depends on key order.
+				var own WhitelistEntry
+				if raw := b.Get([]byte(entry.IP)); raw != nil && json.Unmarshal(raw, &own) == nil && own.IP == entry.IP {
+					return nil
+				}
 			}
 			entries = append(entries, entry)
 			return nil
 		})
 	})
-
-	return entries
+	if err != nil {
+		return entries, err
+	}
+	return entries, decodeErr
 }
 
 // PruneExpiredWhitelist deletes expired non-permanent whitelist entries.

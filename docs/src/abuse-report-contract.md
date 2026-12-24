@@ -12,8 +12,19 @@ CSM reports a finding only when all of these hold:
 - It is Critical, or High or above for `bad_asn_egress` and `spam`.
 - It names a source address that parses as an IP address.
 - Its finding timestamp is not zero.
+- The address comes from a source local accounts cannot write. See [Sources CSM does not report from](#sources-csm-does-not-report-from).
 - That address passes CSM's protection checks. See [Addresses CSM does not report](#addresses-csm-does-not-report).
 - For `spam`, the address does not belong to a shared mail service.
+
+### Sources CSM does not report from
+
+Other servers act on a report, so CSM never reports an address a local account or the sender could have chosen:
+
+- Mail, SMTP and FTP brute-force findings read from a syslog file. Any local account can write a line there. The same findings from the systemd journal or from the service's own log, such as Exim's, are reported. This is the rule that keeps these findings from [blocking an address](detection-realtime.md#file-lines-alert-but-never-block).
+- Findings from HAProxy's log while HAProxy may replace the client address it logs.
+- PHP relay findings. Their address comes from a mail header a local account can forge.
+
+CSM therefore sends no `php_relay` reports at present. The class name stays valid in `reputation.report.classes`: CSM starts normally and logs that the class is not reported.
 
 ### Addresses CSM does not report
 
@@ -23,8 +34,19 @@ The protection checks exclude an address in any of these groups:
 - Literal IPs and CIDRs in `infra_ips` and `firewall.infra_ips`.
 - Cloudflare edges.
 - Built-in or operator-configured crawler IP ranges.
+- The firewall allow list, including address ranges, temporary entries and port-specific entries. While the firewall is off, the saved list still applies.
+- The threat whitelist, permanent or temporary, and `reputation.whitelist`.
+- The trusted proxies in `web_server.trusted_proxies` and `challenge.trusted_proxies`.
+- The host's own interface addresses.
+- The current addresses of infrastructure hostnames, while the CSM firewall runs.
 
-This check does not resolve infrastructure hostnames or consult rDNS crawler results. Teredo clients are not excluded solely for using Teredo. For NAT64 and 6to4 sources, the same checks also apply to the embedded IPv4 address.
+CSM reads the allow list, whitelists and trusted proxies when it queues each report, so a change applies to the next report without a restart. It refreshes the host's addresses every few minutes. List changes do not affect reports already on disk.
+
+CSM queues no new reports if it cannot read the firewall allow list, could not load the threat whitelist at startup or has never read the host's addresses. A missing list on a new host counts as empty.
+
+If the saved threat whitelist is damaged, CSM still uses readable addresses locally. A misplaced copy cannot change the expiry of a valid entry. Reporting resumes after a restart loads the full list.
+
+These checks do not consult rDNS crawler results. Teredo clients are not excluded solely for using Teredo. For NAT64 and 6to4 sources, the range, `infra_ips`, Cloudflare and crawler checks also apply to the embedded IPv4 address.
 
 ## Request
 
@@ -55,7 +77,7 @@ These rules apply to every request:
 | Field | Value |
 |---|---|
 | `ip` | The source address in canonical text form. IPv6 is compressed and lowercase. An IPv4-mapped IPv6 address is sent as dotted IPv4. |
-| `class` | `bruteforce`, `php_relay`, `credential_stuffing`, `bad_asn_egress` or `spam`. |
+| `class` | `bruteforce`, `php_relay`, `credential_stuffing`, `bad_asn_egress` or `spam`. CSM sends no `php_relay` reports at present; earlier releases did. |
 | `count` | Observations in this report. Version 1 always sends 1. |
 | `first_seen`, `last_seen` | RFC 3339 UTC time of the finding, which may carry fractional seconds. Version 1 sends the same value in both. |
 
@@ -161,7 +183,7 @@ Repeated 429 answers can increase short waits. [Threat Intelligence](threat-inte
 
 Reports first enter a bounded memory queue, then CSM writes them to disk. Memory overflow, failed persistence or a crash before persistence can lose reports. Normal shutdown drains accepted memory work to disk.
 
-Persisted reports survive restarts and are sent to each target in queue order. When a target fails, its later reports wait for the next pass. Other targets can continue receiving theirs.
+CSM discards queued PHP relay reports without sending them. Other persisted reports survive restarts and are sent to each target in queue order. When a target fails, its later reports wait for the next pass. Other targets can continue receiving theirs.
 
 ### Capacity
 

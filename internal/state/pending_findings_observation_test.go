@@ -99,7 +99,8 @@ func TestPendingIdentityCoversObservationAndClaims(t *testing.T) {
 }
 
 // An observed time the JSON encoder refuses (a UTC offset of 24 hours from a
-// log line) must cost only that observation, never the parked batch.
+// log line) must cost only that observation, never the parked batch or the
+// name of the producer, which says what the finding may not do.
 func TestPendingFindingsKeepBatchWithUnencodableObservation(t *testing.T) {
 	st, err := Open(t.TempDir())
 	if err != nil {
@@ -125,7 +126,7 @@ func TestPendingFindingsKeepBatchWithUnencodableObservation(t *testing.T) {
 	if len(got) != 2 || got[0].SourceIP != "192.0.2.80" || got[1].SourceIP != "198.51.100.80" {
 		t.Fatalf("replayed %+v, want both findings", got)
 	}
-	if got[0].Observation != (alert.Observation{}) || !reflect.DeepEqual(got[0].Claims, claims) {
-		t.Fatalf("replayed observation %+v claims %+v, want no observation and the claims", got[0].Observation, got[0].Claims)
+	if got[0].Observation != (alert.Observation{Producer: "ftp_scan"}) || !reflect.DeepEqual(got[0].Claims, claims) {
+		t.Fatalf("replayed observation %+v claims %+v, want only the producer and the claims", got[0].Observation, got[0].Claims)
 	}
 }

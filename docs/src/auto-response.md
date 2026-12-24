@@ -530,6 +530,8 @@ With `quarantine_files` on, CSM removes backdoor loader lines from a flagged she
 
 Findings saved at shutdown for the next start keep their offending subnets and targeted accounts, so subnet response and credential-spray correlation still work after the restart. Findings saved by an older version replay without that data. The subnets also appear in the public `cidrs` field.
 
+CSM keeps the log source for each finding and each address in a subnet spray. If an observation time cannot be saved, the source alone cannot establish that observation for admission. The other addresses and findings still replay.
+
 Saved reputation findings keep their intelligence source and expiry. If an expiry cannot be saved, only that intelligence metadata is dropped. The finding and the rest of the batch are still saved and replayed. There is no setting for this.
 
 ### Refusals and failures

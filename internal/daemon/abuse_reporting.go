@@ -11,6 +11,8 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/firewall"
+	"github.com/pidginhost/csm/internal/netutil"
 	"github.com/pidginhost/csm/internal/queuehealth"
 	"github.com/pidginhost/csm/internal/reporting"
 )
@@ -53,6 +55,15 @@ func (d *Daemon) startAbuseReporting() func() {
 		log.Printf("abuse-reporting: enabled but no valid classes configured; reporting stays off")
 		return nil
 	}
+	if enabled[reporting.ClassPHPRelay] {
+		log.Printf("abuse-reporting: class php_relay is not reported at present: its address comes from a mail header a local account can forge")
+	}
+
+	if db := checks.GetThreatDB(); db != nil {
+		if _, known := db.WhitelistStatus(""); !known {
+			log.Printf("abuse-reporting: the threat whitelist could not be read in full; no new reports are queued until a restart reads it")
+		}
+	}
 
 	spoolPath := rc.SpoolPath
 	if spoolPath == "" {
@@ -85,7 +96,13 @@ func (d *Daemon) startAbuseReporting() func() {
 	doneCh := make(chan struct{})
 	d.abuseReportStop = stopCh
 	d.abuseReportDone = doneCh
-	consumer := newAbuseReportConsumer(stopCh, abuseReportQueueSize(max), abuseReportDrainEvery, spooler.Enqueue, spooler.DrainOnce)
+	persist := func(r reporting.Report) error {
+		if d.neverReported(r.IP) {
+			return nil
+		}
+		return spooler.Enqueue(r)
+	}
+	consumer := newAbuseReportConsumer(stopCh, abuseReportQueueSize(max), abuseReportDrainEvery, persist, spooler.DrainOnce)
 	d.registerQueueSource("abuse_reporting", abuseReportQueues{ingress: consumer, spool: spool})
 	alert.SetReportHook(func(f alert.Finding) {
 		if r, ok := abuseReportFor(gate, f); ok {
@@ -109,12 +126,52 @@ func (d *Daemon) startAbuseReporting() func() {
 }
 
 // abuseReportFor returns the report gate allows for f. Other hosts act on a
-// report, so it never names an address haproxy took from someone else.
+// report, so it never names an address someone other than the client chose.
 func abuseReportFor(gate reporting.Gate, f alert.Finding) (reporting.Report, bool) {
-	if f.Observation.Producer == string(checks.ProducerHAProxyRewritten) {
+	if checks.UnverifiedAddress(f.Check, f.Observation.Producer) {
 		return reporting.Report{}, false
 	}
 	return gate.Consider(f)
+}
+
+// neverReported reports whether ip is an address of this host or on a list
+// that keeps it from being treated as an attacker. The lists are read live.
+// One that cannot be read refuses the report: a wrong report harms other
+// servers, a missed one does not. The firewall lookups can wait for a rule
+// change to finish, so this must stay off the alert path.
+func (d *Daemon) neverReported(ip string) bool {
+	addr := net.ParseIP(ip)
+	if local, known := netutil.IsHostLocal(addr); local || !known {
+		return true
+	}
+	// A startup retry may have a fresh engine after the previous attempt
+	// kept an unreadable list aside. Missing state is only normal otherwise.
+	if d.firewallStateSetAside() != "" {
+		if _, err := os.Stat(filepath.Join(d.cfg.StatePath, "firewall", "state.json")); err != nil {
+			return true
+		}
+	}
+	engine := d.blockEngine.Load()
+	if engine != nil {
+		if engine.ReportProtected(addr) {
+			return true
+		}
+	} else {
+		// The saved list still applies when the firewall is off or failed to start.
+		state, err := firewall.LoadState(d.cfg.StatePath)
+		if err != nil || state.AllowsAddress(addr, time.Now()) {
+			return true
+		}
+	}
+
+	// Read the live lists after waiting for the firewall, without holding
+	// its lock. An answer from a replaced engine cannot authorize a report.
+	db := checks.GetThreatDB()
+	if db == nil {
+		return true
+	}
+	listed, known := db.WhitelistStatus(ip)
+	return !known || listed || checks.IsTrustedProxy(ip, d.currentCfg()) || d.blockEngine.Load() != engine
 }
 
 type abuseReportQueues struct {

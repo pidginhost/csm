@@ -26,8 +26,9 @@ func TestClassifyKnownAndUnknown(t *testing.T) {
 	if c, ok := Classify("pam_bruteforce"); !ok || c != ClassBruteforce {
 		t.Fatalf("pam_bruteforce -> %q %v", c, ok)
 	}
-	if c, ok := Classify("email_php_relay_abuse"); !ok || c != ClassPHPRelay {
-		t.Fatalf("php relay -> %q %v", c, ok)
+	// The address of a relay finding comes from a forgeable mail header.
+	if c, ok := Classify("email_php_relay_abuse"); ok {
+		t.Fatalf("php relay classified as %q, want not reported", c)
 	}
 	if _, ok := Classify("some_random_check"); ok {
 		t.Fatal("unknown check classified")
@@ -110,7 +111,7 @@ func TestConsiderRequiresTimestamp(t *testing.T) {
 func TestMinimizedReportLeaksNoPII(t *testing.T) {
 	g := Gate{Enabled: allClasses()}
 	f := alert.Finding{
-		Check:     "email_php_relay_abuse",
+		Check:     "credential_stuffing",
 		Severity:  alert.Critical,
 		SourceIP:  "203.0.113.5",
 		Timestamp: ts,
@@ -144,7 +145,7 @@ func TestMinimizedReportLeaksNoPII(t *testing.T) {
 		}
 	}
 	wantJSON := "" +
-		`{"ip":"203.0.113.5","class":"php_relay","count":1,` +
+		`{"ip":"203.0.113.5","class":"credential_stuffing","count":1,` +
 		`"first_seen":"2023-11-14T22:13:20Z",` +
 		`"last_seen":"2023-11-14T22:13:20Z"}`
 	if string(body) != wantJSON {

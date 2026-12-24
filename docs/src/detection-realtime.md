@@ -454,6 +454,7 @@ Each journal record reaches the mail detectors with its program name, process id
 Any local user can write a line into a mail log file under any program name. File input has no sender credentials: a local user who can submit mail-facility syslog messages can forge failures or successes there. So CSM limits what a file line can do:
 
 - A line read from a file alerts but never blocks an address.
+- CSM never sends its address in an [abuse report](abuse-report-contract.md#what-csm-reports), and it never confirms an address on the [central list](threat-intel.md#acting-on-the-central-list).
 - A login read from a file earns no customer standing or mail trust.
 - File alerts use separate counters, authentication pairing, outage state and notification identities.
 - File lines cannot trigger or suppress a trusted authentication verdict or suspend a mailbox.
@@ -1262,7 +1263,9 @@ If the client table fills up, CSM drops the clients with the fewest recipients f
 
 After a reload from `observe` to `enforce`, the next eligible message can trigger enforcement using recipients still in the window. The earlier observe report does not delay enforcement.
 
-Switching back to `observe` prevents new responses from retained findings, queued blocks, challenge timeouts and central corroboration. Existing challenges and blocks keep their expiry.
+Switching back to `observe` prevents new responses from retained findings, queued blocks and challenge timeouts. Existing challenges and blocks keep their expiry.
+
+In either mode the finding never confirms an address on the [central list](threat-intel.md#acting-on-the-central-list).
 
 ### Shared addresses the per-IP paths skip
 

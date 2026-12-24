@@ -67,15 +67,15 @@ func TestPath6_CentralResponseRespectsModeReload(t *testing.T) {
 			feedVictims(t, p, "a", path6Form, path6IP, 0, 5, time.Now().Add(-2*time.Hour))
 			store := centralStoreWith(t, []reporting.ScoredEntry{{IP: path6IP, Score: 95, Classes: []reporting.Class{reporting.ClassBruteforce}, LastSeen: time.Now()}})
 			f := path6Of(*findings, path6Check)[0]
-			planned, ok := d.planCentralAction(store, reporting.ActionBlockIfLocalCorroborated, 80, func(string) bool { return false }, f)
-			if !ok {
-				t.Fatal("enforce finding did not corroborate central response")
+			// The client address comes from a mail header a local account can
+			// forge, so it confirms no central listing in either mode.
+			for _, mode := range []string{"enforce", "observe"} {
+				cfg.EmailProtection.PHPRelay.IPRecipientMode = mode
+				if _, ok := d.planCentralAction(store, reporting.ActionBlockIfLocalCorroborated, 80, func(string) bool { return false }, f); ok {
+					t.Errorf("%s mode planned a central response from a mail header address", mode)
+				}
 			}
-			planned.decision = decision
-			cfg.EmailProtection.PHPRelay.IPRecipientMode = "observe"
-			if _, ok := d.planCentralAction(store, reporting.ActionBlockIfLocalCorroborated, 80, func(string) bool { return false }, f); ok {
-				t.Error("observe mode planned a central response from enforce history")
-			}
+			planned := centralQueuedAction{decision: decision, ip: path6IP, findingID: alert.FindingID(f), rootFinding: f}
 			if err := d.performCentralAction(planned); err != nil {
 				t.Fatal(err)
 			}

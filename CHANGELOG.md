@@ -14,6 +14,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - One account can no longer delay PHP and WordPress checks for other sites.
 - CSM reports changes to root startup files, scheduled jobs, login settings, system services and preloaded libraries, including changes made while monitoring was stopped.
 - With file quarantine on, CSM takes new libraries that no package owns off the system preload list and records how to undo it.
+- Abuse reports and responses to the central abuse list now use only addresses read from sources that local accounts cannot write.
+- Abuse reports now skip allowed and whitelisted addresses, trusted proxies and the server's own addresses.
 
 ### Added
 
@@ -25,9 +27,12 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 - CSM ModSecurity rules have new numbers that no longer clash with OWASP CRS. If your own configuration excludes one, `csm doctor` names the file to update.
 - CSM's ModSecurity rules now also refuse Meta's AI search crawler and the SE Ranking crawler on shop cart and wishlist action links.
+- CSM still accepts the `php_relay` abuse report class but no longer sends reports for it, including ones already queued.
+- CSM holds back new abuse reports when it cannot read the lists of addresses to protect.
 
 ### Fixed
 
+- Queued findings now survive a restart even when a subnet spray includes an invalid timestamp.
 - Installing the CSM package in an unprivileged container now completes, with a warning when the container cannot protect the CSM binary.
 - If package removal stops, CSM explains what to fix and reports whether the service is running or its status is unknown.
 - CSM still reports successful cPanel logins from several addresses without blocking or challenging any of them.

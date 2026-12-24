@@ -99,6 +99,14 @@ func (s *Spooler) DrainOnce(ctx context.Context) time.Duration {
 			// Target removed from config: drop the item by reporting success.
 			return nil
 		}
+		// Reports persisted before the relay class was retired have no
+		// independent confirmation. Discard them before signing a retry.
+		var header struct {
+			Class Class `json:"class"`
+		}
+		if err := json.Unmarshal(body, &header); err != nil || header.Class == ClassPHPRelay {
+			return ErrReportRefused
+		}
 		retry := s.retries[target]
 		if s.now().Before(retry.ready) {
 			pending[target] = retry.ready
