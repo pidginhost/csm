@@ -292,9 +292,9 @@ func dnfSecurityUpdates(ctx context.Context) ([]osUpdate, []string, error) {
 	// -C answers from the downloaded metadata and never opens a connection.
 	// Plugins stay on: some vendors publish their repositories through one.
 	dnf := func(args ...string) ([]string, error) {
-		// In cache-only mode dnf can otherwise silently drop a repository
-		// whose metadata is unavailable and still return success.
-		opts := []string{"-q", "-C", "--setopt=cachedir=" + cache, "--setopt=logdir=" + cache, "--setopt=*.skip_if_unavailable=False"}
+		// skip_if_unavailable stays as configured: a repository dnf leaves out
+		// is named below, and must not hide the updates of all others.
+		opts := []string{"-q", "-C", "--setopt=cachedir=" + cache, "--setopt=logdir=" + cache}
 		return queryLines(ctx, "dnf", append(opts, args...)...)
 	}
 	lines, err := dnf("repolist", "--enabled")

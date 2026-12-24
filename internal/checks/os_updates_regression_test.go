@@ -343,8 +343,8 @@ func TestOSUpdatesOnlyLinksEnabledMetadata(t *testing.T) {
 	inner := runner.runContextStdout
 	runner.runContextStdout = func(ctx context.Context, name string, args ...string) ([]byte, error) {
 		if name == "dnf" {
-			if slices.Contains(args, "--noplugins") || !slices.Contains(args, "--setopt=*.skip_if_unavailable=False") {
-				t.Error("dnf can omit enabled repositories")
+			if slices.Contains(args, "--noplugins") || strings.Contains(strings.Join(args, " "), "skip_if_unavailable") {
+				t.Error("one repository can hide the updates of the others")
 			}
 			for _, arg := range args {
 				dir, ok := strings.CutPrefix(arg, "--setopt=cachedir=")
