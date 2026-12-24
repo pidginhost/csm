@@ -90,9 +90,7 @@ func (m *ModSec) inspect() (modSecState, error) {
 		return m.runner.Run(ctx, name, args...)
 	}, systemdrun.Options{Pipe: true, RuntimeMax: modSecTimeout}, m.dump[0], m.dump[1:]...)
 	if err != nil {
-		// Name the cause, but nothing of a configuration nginx -T printed.
-		cause, _, _ := bytes.Cut(out, []byte("# configuration file "))
-		return modSecState{}, fmt.Errorf("web server configuration test failed: %w\n%s", err, tail(cause, 2048))
+		return modSecState{}, fmt.Errorf("web server configuration test failed: %w%s", err, modSecDiagnostic(out))
 	}
 	s := modSecState{dump: string(out)}
 	if m.nginx {
@@ -114,6 +112,41 @@ func (m *ModSec) inspect() (modSecState, error) {
 		s.active = bytes.Contains(out, []byte(" security2_module "))
 	}
 	return s, nil
+}
+
+var (
+	apacheSyntax  = regexp.MustCompile(`^(?:AH[0-9]+: )?Syntax error(?: on line [0-9]+(?: of /[a-zA-Z0-9_./+-]+)?)?`)
+	rulesError    = regexp.MustCompile(`^nginx: \[emerg\] (?:"modsecurity_rules(?:_file)?" directive )?Rules error\. File: (/[a-zA-Z0-9_./+-]+)\. Line: ([0-9]+)\.`)
+	nginxCause    = regexp.MustCompile(`^nginx: \[emerg\] (unknown directive|invalid parameter|invalid number of arguments|unexpected end of file|duplicate directive)\b`)
+	nginxLocation = regexp.MustCompile(` in (/[a-zA-Z0-9_./+-]+:[0-9]+)$`)
+)
+
+// Diagnostics can quote directive arguments even before the nginx -T dump.
+// Report only known error labels and locations, never the surrounding text.
+func modSecDiagnostic(out []byte) string {
+	before, _, _ := bytes.Cut(out, []byte("# configuration file "))
+	for line := range bytes.Lines(before) {
+		line = bytes.TrimSpace(line)
+		message := string(apacheSyntax.Find(line))
+		if bytes.HasPrefix(line, []byte("nginx: [emerg] ")) {
+			message = nginxDiagnostic(line)
+		}
+		if message != "" && len(message) < 2048 {
+			return "\n" + message
+		}
+	}
+	return ""
+}
+
+func nginxDiagnostic(line []byte) string {
+	if match := rulesError.FindSubmatch(line); match != nil {
+		return fmt.Sprintf("Rules error in %s:%s", match[1], match[2])
+	}
+	cause := "nginx: [emerg]"
+	if match := nginxCause.Find(line); match != nil {
+		cause = string(match)
+	}
+	return cause + string(nginxLocation.Find(line))
 }
 
 func tail(out []byte, limit int) []byte {

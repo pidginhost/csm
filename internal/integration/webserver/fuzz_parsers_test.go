@@ -35,3 +35,20 @@ func FuzzApacheIncludes(f *testing.F) {
 		}
 	})
 }
+
+func FuzzModSecDiagnostic(f *testing.F) {
+	f.Add("AH00526: Syntax error on line 21 of /etc/httpd/site.conf:")
+	f.Add("nginx: [emerg] unknown directive in /etc/nginx/site.conf:17")
+	f.Add("nginx: [emerg] Rules error. File: /etc/nginx/test.rules. Line: 8.")
+	f.Add("Syntax error on line 1 of /" + strings.Repeat("x", 2048))
+	f.Fuzz(func(t *testing.T, diagnostic string) {
+		got := modSecDiagnostic([]byte(diagnostic))
+		if len(got) > 2048 || strings.ContainsAny(strings.TrimPrefix(got, "\n"), "\r\n\x00") {
+			t.Fatal("unbounded or multiline diagnostic")
+		}
+		withDump := diagnostic + "\n# configuration file /etc/nginx/site.conf:\nSyntax error on line 7 of /site.conf"
+		if modSecDiagnostic([]byte(withDump)) != got {
+			t.Fatal("configuration dump influenced diagnostic")
+		}
+	})
+}

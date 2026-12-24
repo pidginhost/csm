@@ -74,6 +74,8 @@ csm webserver-integration modsec status    # what is installed and whether it bl
 csm webserver-integration modsec install   # install or retry now
 ```
 
+If the configuration test fails, CSM reports the error type and file location when it recognizes them. It omits directive values. For the full diagnostic, run the web server's configuration test locally.
+
 CSM does not install its rules on LiteSpeed without cPanel.
 
 ### Rate limits outside cPanel
@@ -91,6 +93,8 @@ Some old CSM numbers now identify OWASP CRS setup rules. When you disable one of
 The ModSec Rules page shows current numbers even while the server logs old ones. Counts and escalation settings cover both numbers. Applying changes keeps exclusions for rules missing from the current installation. If CSM cannot read your overrides, the page reports an error and leaves them alone.
 
 ## Rule activation
+
+Rule changes from the CLI, daemon and ModSec Rules page share a lock that survives a daemon restart. If another update holds it for 30 seconds, CSM stops waiting. Retry after the other update finishes.
 
 ModSecurity reads rules only when the web server starts or reloads. Outside cPanel, CSM reloads the web server itself after it installs new rules. On cPanel, it does so when you set `modsec.reload_command`:
 

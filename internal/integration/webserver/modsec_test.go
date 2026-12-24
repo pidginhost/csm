@@ -393,3 +393,67 @@ func TestModSecFailureNamesTheCauseWithoutTheConfiguration(t *testing.T) {
 		}
 	})
 }
+
+type refusedConfig struct {
+	output string
+	err    error
+}
+
+func (r refusedConfig) Run(context.Context, string, ...string) ([]byte, error) {
+	return []byte(r.output), r.err
+}
+
+func TestModSecRefusalKeepsLocationWithoutDirectiveValues(t *testing.T) {
+	failure := errors.New("exit status 1")
+	for _, tc := range []struct {
+		name, output, want string
+		nginx              bool
+	}{
+		{
+			"nginx",
+			"nginx: [emerg] invalid parameter \"private-value\" in /etc/nginx/site.conf:17\nnginx: configuration file /etc/nginx/nginx.conf test failed\n",
+			"nginx: [emerg] invalid parameter in /etc/nginx/site.conf:17", true,
+		},
+		{
+			"apache",
+			"AH00526: Syntax error on line 21 of /etc/httpd/site.conf:\nInvalid command 'private-value'\n",
+			"AH00526: Syntax error on line 21 of /etc/httpd/site.conf", false,
+		},
+		{
+			"modsecurity",
+			"nginx: [emerg] \"modsecurity_rules_file\" directive Rules error. File: /etc/nginx/csm-modsecurity.rules. Line: 8. Column: 1. private-value in /etc/nginx/site.conf:17\n",
+			"Rules error in /etc/nginx/csm-modsecurity.rules:8", true,
+		},
+		{
+			"long diagnostic",
+			"AH00526: Syntax error on line 42 of /etc/httpd/site.conf:\n" + strings.Repeat("private-value", 200),
+			"AH00526: Syntax error on line 42 of /etc/httpd/site.conf", false,
+		},
+		{
+			"quoted text",
+			"nginx: [emerg] invalid parameter \"Rules error. File: /private-value. Line: 9.\" in /etc/nginx/site.conf:17",
+			"nginx: [emerg] invalid parameter in /etc/nginx/site.conf:17", true,
+		},
+		{"apache line only", "Syntax error on line 73: private-value", "Syntax error on line 73", false},
+		{"unrecognized", "private-value\n", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newModSecHost(t, tc.nginx)
+			f.m.runner = refusedConfig{tc.output, failure}
+			res, err := f.m.Status()
+			if !errors.Is(err, failure) || res.Status != "fail" || res.Message != err.Error() {
+				t.Fatal("configuration failure was lost")
+			}
+			if strings.Contains(res.Message, "private-value") {
+				t.Error("configuration value exposed in status")
+			}
+			want := "web server configuration test failed: " + failure.Error()
+			if tc.want != "" {
+				want += "\n" + tc.want
+			}
+			if res.Message != want {
+				t.Errorf("configuration diagnostic = %q, want %q", res.Message, want)
+			}
+		})
+	}
+}

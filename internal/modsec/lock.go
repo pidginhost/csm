@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
+	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -17,31 +19,31 @@ var ErrLocked = errors.New("another CSM process is changing the ModSecurity rule
 const lockName = "modsec.lock"
 
 var (
-	// Only root can create or open the lock file here. A lock on the
-	// configuration directory itself could be held by any local user.
-	lockDir = "/var/run/csm"
+	// A CLI can hold the lock across a daemon restart. systemd removes
+	// RuntimeDirectory on stop, but keeps the state root and its inodes.
+	lockDir = func() (string, error) { return "/var/lib/csm", nil }
 	// Longer than a usual configuration test and reload.
 	lockWait = 30 * time.Second
 )
 
-// SetLockDirForTest moves the lock file and returns the previous directory.
-// Test-only helper.
-func SetLockDirForTest(dir string) (previous string) {
-	previous, lockDir = lockDir, dir
-	return previous
-}
-
-// RunTestsWithLockDir runs a package's tests with the lock in a temporary
-// directory: they are not root and must not lock the test host's daemon out.
-// Test-only helper.
+// RunTestsWithLockDir isolates a package's tests from the host daemon.
+// Worker subprocesses exit without returning through TestMain, so only
+// allocate a directory when a test actually needs the lock.
 func RunTestsWithLockDir(run func() int) int {
-	dir, err := os.MkdirTemp("", "csm-modsec-lock-")
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return 1
-	}
-	defer func() { _ = os.RemoveAll(dir) }()
-	SetLockDirForTest(dir)
+	previous := lockDir
+	tmp := os.TempDir()
+	var dir string
+	lockDir = sync.OnceValues(func() (string, error) {
+		var err error
+		dir, err = os.MkdirTemp(tmp, "csm-modsec-lock-")
+		return dir, err
+	})
+	defer func() {
+		lockDir = previous
+		if dir != "" {
+			_ = os.RemoveAll(dir)
+		}
+	}()
 	return run()
 }
 
@@ -49,34 +51,73 @@ func RunTestsWithLockDir(run func() int) int {
 // until the returned file is closed. It fails with os.ErrNotExist when the
 // directory of path, the file about to change, does not exist.
 func LockConfig(path string) (*os.File, error) {
-	if _, err := os.Stat(filepath.Dir(path)); err != nil {
-		return nil, err
-	}
-	// #nosec G301 -- systemd creates this directory with the same mode.
-	if err := os.MkdirAll(lockDir, 0755); err != nil {
-		return nil, err
-	}
-	// The file stays after use: unlinking it would let two callers lock
-	// different inodes.
-	// #nosec G304 -- fixed CSM runtime directory.
-	lock, err := os.OpenFile(filepath.Join(lockDir, lockName), os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, 0600)
+	parent, err := os.Stat(filepath.Dir(path))
 	if err != nil {
 		return nil, err
 	}
-	for deadline := time.Now().Add(lockWait); ; time.Sleep(20 * time.Millisecond) {
+	if !parent.IsDir() {
+		return nil, &os.PathError{Op: "stat", Path: filepath.Dir(path), Err: unix.ENOTDIR}
+	}
+	lock, err := openConfigLock()
+	if err != nil {
+		// Callers treat ENOENT as a host with no rules installed.
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("open ModSecurity lock: %v", err)
+		}
+		return nil, err
+	}
+	deadline := time.Now().Add(lockWait)
+	for {
 		// #nosec G115 -- open file descriptor.
 		err = unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB)
 		if err == nil {
 			return lock, nil
 		}
-		busy := errors.Is(err, unix.EWOULDBLOCK)
-		if busy && time.Now().Before(deadline) || errors.Is(err, unix.EINTR) {
-			continue
+		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EINTR) {
+			_ = lock.Close()
+			return nil, fmt.Errorf("lock ModSecurity configuration: %w", err)
 		}
-		_ = lock.Close()
-		if busy {
+		time.Sleep(min(20*time.Millisecond, time.Until(deadline)))
+		if !time.Now().Before(deadline) {
+			_ = lock.Close()
 			return nil, ErrLocked
 		}
-		return nil, fmt.Errorf("lock ModSecurity configuration: %w", err)
 	}
+}
+
+func openConfigLock() (*os.File, error) {
+	dir, err := lockDir()
+	if err != nil {
+		return nil, err
+	}
+	// #nosec G301 -- match StateDirectoryMode so Exim can traverse the state root.
+	if err = os.Mkdir(dir, 0711); err != nil && !errors.Is(err, os.ErrExist) {
+		return nil, err
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return nil, err
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || !info.IsDir() || int(stat.Uid) != os.Geteuid() || info.Mode().Perm()&0022 != 0 {
+		return nil, fmt.Errorf("unsafe ModSecurity lock directory %s", dir)
+	}
+	// Keep the inode after use. Creation mode alone says nothing about
+	// an existing file, and even a read-only descriptor can take flock.
+	// #nosec G304 -- fixed CSM state root, checked above.
+	lock, err := os.OpenFile(filepath.Join(dir, lockName), os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0600)
+	if err != nil {
+		return nil, err
+	}
+	info, err = lock.Stat()
+	if err != nil {
+		_ = lock.Close()
+		return nil, err
+	}
+	stat, ok = info.Sys().(*syscall.Stat_t)
+	if !ok || !info.Mode().IsRegular() || int(stat.Uid) != os.Geteuid() || stat.Nlink != 1 || info.Mode().Perm() != 0600 {
+		_ = lock.Close()
+		return nil, fmt.Errorf("unsafe ModSecurity lock file %s", lock.Name())
+	}
+	return lock, nil
 }
