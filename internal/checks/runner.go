@@ -243,6 +243,7 @@ var runnerFindingNames = map[string][]string{
 	"email_weak_password":   {"email_weak_password", "email_password_audit_incomplete"},
 	"exfiltration_paste":    {"exfiltration_paste_site"},
 	"fake_kernel_threads":   {"fake_kernel_thread"},
+	"hardening_audit":       {"hardening_regression"},
 	"java_runtime_exposure": {"java_runtime_exposure"},
 	// new_php_in_languages and new_php_in_upgrade were emitted until a20c6f76;
 	// they stay here so a completed scan clears rows written by older versions.
@@ -455,7 +456,8 @@ const heavyCheckTimeout = 15 * time.Minute
 var checkTimeoutDrainGrace = 5 * time.Second
 
 // heavyChecks names the deep-tier checks that traverse every account's web
-// roots or databases. Keep this list short and explicit; only checks that
+// roots or databases, and the hardening audit, which can wait on a root worker
+// between two audits. Keep this list short and explicit; only checks that
 // observably blow past 5 minutes on production hosts belong here.
 var heavyChecks = map[string]bool{
 	"filesystem":         true,
@@ -472,6 +474,7 @@ var heavyChecks = map[string]bool{
 	"site_php_content":   true,
 	"site_phishing":      true,
 	"site_yara":          true,
+	hardeningAuditCheck:  true,
 }
 
 // timeoutFor returns the per-check execution budget. Heavy host-wide scans
@@ -572,6 +575,7 @@ func deepChecks() []namedCheck {
 		{"vulnerable_plugins", CheckVulnerablePlugins},
 		{"vulnerable_timthumb", CheckVulnerableTimThumb},
 		{"java_runtime_exposure", CheckJavaRuntimeExposure},
+		{hardeningAuditCheck, CheckHardeningAudit},
 		{"supply_chain", CheckSupplyChain},
 		{"email_weak_password", CheckEmailPasswords},
 		{"email_forwarder_audit", CheckForwarders},
@@ -602,7 +606,9 @@ var checkThrottleMin = map[string]int{
 	// Every candidate is confirmed with a live request to the customer's
 	// vhost, and the findings are posture that does not change between
 	// cycles, so this runs a few times a day rather than on each deep cycle.
-	"exposed_files":      360,
+	"exposed_files": 360,
+	// Settings drift slowly, and each run probes services and package tools.
+	hardeningAuditCheck:  1440,
 	"perf_php_handler":   60,
 	"perf_mysql_config":  60,
 	"perf_redis_config":  60,

@@ -25,6 +25,9 @@ type AuditResult struct {
 	// apply of this fix changed, so the hardening page offers to undo it.
 	// It is worked out when a report is served and never saved.
 	UndoAvailable bool `json:"undo_available,omitempty"`
+	// NotChecked says the audit could not read what this check needs, so
+	// Status is a placeholder and no evidence that the setting changed.
+	NotChecked bool `json:"not_checked,omitempty"`
 }
 
 // AuditReport is the full result of a hardening audit run.

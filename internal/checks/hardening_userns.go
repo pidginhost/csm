@@ -37,13 +37,13 @@ func auditUserNamespaces() store.AuditResult {
 	case clone == "0":
 		r.Status, r.Message = "pass", usernsCloneKey+" = 0, so unprivileged processes cannot create user namespaces."
 	case nsErr != nil:
-		r.Message = "Cannot determine kernel user namespace support from /proc/self/ns."
+		r.NotChecked, r.Message = true, "Cannot determine kernel user namespace support from /proc/self/ns."
 	case !limitOK:
-		r.Message = "Cannot read " + usernsLimitKey + "."
+		r.NotChecked, r.Message = true, "Cannot read "+usernsLimitKey+"."
 	case !cloneOK:
-		r.Message = "Cannot read " + usernsCloneKey + "."
+		r.NotChecked, r.Message = true, "Cannot read "+usernsCloneKey+"."
 	case limit == "" && clone == "":
-		r.Message = "No global user namespace settings are visible, so CSM cannot determine whether creation is blocked."
+		r.NotChecked, r.Message = true, "No global user namespace settings are visible, so CSM cannot determine whether creation is blocked."
 	default:
 		return auditUsernsPolicy(r, limit, clone)
 	}
@@ -63,7 +63,7 @@ func auditUsernsPolicy(r store.AuditResult, limit, clone string) store.AuditResu
 	// is sufficient even when sysfs is hidden from the daemon.
 	restrict, ok := readUsernsSysctl(usernsAppArmorKey)
 	if !ok {
-		r.Message = "Cannot read " + usernsAppArmorKey + "."
+		r.NotChecked, r.Message = true, "Cannot read "+usernsAppArmorKey+"."
 		return r
 	}
 	r.Status, r.Message = "fail", fmt.Sprintf("The kernel settings allow unprivileged user namespaces (%s = %s).", knob, value)
@@ -71,7 +71,7 @@ func auditUsernsPolicy(r store.AuditResult, limit, clone string) store.AuditResu
 		complain, ok := readUsernsSysctl(usernsComplainKey)
 		switch {
 		case !ok:
-			r.Status, r.Message = "warn", "Cannot read "+usernsComplainKey+"."
+			r.Status, r.NotChecked, r.Message = "warn", true, "Cannot read "+usernsComplainKey+"."
 			return r
 		case complain == "" || complain == "0":
 			r.Status, r.Message = "warn", "AppArmor restricts unprivileged user namespaces by profile. Permitted applications can still use them."

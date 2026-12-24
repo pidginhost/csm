@@ -32,7 +32,7 @@ func TestCheckMySQLExposedWildcardNftDropBlocks(t *testing.T) {
 		},
 	})
 	nftRules := "table inet filter {\n  chain input {\n    type filter hook input priority filter; policy drop;\n  }\n}"
-	results := checkMySQLExposed(true, nftRules, false, "")
+	results := readListeningSockets().checkMySQLExposed(true, nftRules, false, "")
 	if len(results) == 0 {
 		t.Fatal("expected at least 1 result")
 	}
@@ -55,7 +55,7 @@ func TestCheckMySQLExposedWildcardIptDropBlocks(t *testing.T) {
 		},
 	})
 	iptRules := "Chain INPUT (policy DROP)\ntarget     prot opt source               destination\nACCEPT     all  --  0.0.0.0/0            0.0.0.0/0\n"
-	results := checkMySQLExposed(false, "", true, iptRules)
+	results := readListeningSockets().checkMySQLExposed(false, "", true, iptRules)
 	if len(results) == 0 {
 		t.Fatal("expected results")
 	}
@@ -75,7 +75,7 @@ func TestCheckMySQLExposedPublicIPNoFirewall(t *testing.T) {
 			return nil, os.ErrNotExist
 		},
 	})
-	results := checkMySQLExposed(false, "", false, "")
+	results := readListeningSockets().checkMySQLExposed(false, "", false, "")
 	if len(results) == 0 {
 		t.Fatal("expected results")
 	}
@@ -97,7 +97,7 @@ func TestCheckMySQLExposedIPv6Wildcard(t *testing.T) {
 			return nil, os.ErrNotExist
 		},
 	})
-	results := checkMySQLExposed(false, "", false, "")
+	results := readListeningSockets().checkMySQLExposed(false, "", false, "")
 	if len(results) == 0 {
 		t.Fatal("expected results")
 	}
@@ -119,7 +119,7 @@ func TestCheckMySQLExposedIPv6Loopback(t *testing.T) {
 			return nil, os.ErrNotExist
 		},
 	})
-	results := checkMySQLExposed(false, "", false, "")
+	results := readListeningSockets().checkMySQLExposed(false, "", false, "")
 	if len(results) == 0 {
 		t.Fatal("expected results")
 	}
@@ -139,7 +139,7 @@ func TestCheckMySQLExposedNftHas3306Rule(t *testing.T) {
 		},
 	})
 	nftRules := "table inet filter {\n  chain input {\n    type filter hook input priority filter; policy drop;\n    tcp dport 3306 accept\n  }\n}"
-	results := checkMySQLExposed(true, nftRules, false, "")
+	results := readListeningSockets().checkMySQLExposed(true, nftRules, false, "")
 	if len(results) == 0 {
 		t.Fatal("expected results")
 	}
@@ -687,7 +687,7 @@ func TestAuditFirewallNftDefaultDeny_MySQLNotListening(t *testing.T) {
 		},
 	})
 	nftRules := "table inet filter {\n  chain input {\n    type filter hook input priority filter; policy drop;\n  }\n}"
-	results := checkMySQLExposed(true, nftRules, false, "")
+	results := readListeningSockets().checkMySQLExposed(true, nftRules, false, "")
 	if results[0].Status != "pass" {
 		t.Errorf("no MySQL listening should pass, got %q", results[0].Status)
 	}
@@ -1267,7 +1267,7 @@ func TestParseCpanelConfigSkipsComments(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "cpanel.config")
 	_ = os.WriteFile(path, []byte("# comment\nalwaysredirecttossl=1\n\nskipboxtrapper=1\n"), 0644)
-	conf := parseCpanelConfig(path)
+	conf, _ := parseCpanelConfig(path)
 	if conf["alwaysredirecttossl"] != "1" {
 		t.Errorf("expected 1, got %q", conf["alwaysredirecttossl"])
 	}
@@ -1288,7 +1288,7 @@ func TestGetListeningAddrNotListeningPort(t *testing.T) {
 			return nil, os.ErrNotExist
 		},
 	})
-	addr := getListeningAddr(8080)
+	addr := readListeningSockets().getListeningAddr(8080)
 	if addr != "" {
 		t.Errorf("no listening port should return empty, got %q", addr)
 	}
@@ -1303,7 +1303,7 @@ func TestGetListeningAddrFoundPort(t *testing.T) {
 			return nil, os.ErrNotExist
 		},
 	})
-	addr := getListeningAddr(3306)
+	addr := readListeningSockets().getListeningAddr(3306)
 	if addr != "0100007F" {
 		t.Errorf("expected 0100007F, got %q", addr)
 	}
@@ -1457,7 +1457,7 @@ func TestIsPortListeningMalformedLine(t *testing.T) {
 			return nil, os.ErrNotExist
 		},
 	})
-	if isPortListening(80) {
+	if readListeningSockets().isPortListening(80) {
 		t.Error("should not find port 80 listening")
 	}
 }
@@ -1471,7 +1471,7 @@ func TestIsPortListeningNoColonInAddr(t *testing.T) {
 			return nil, os.ErrNotExist
 		},
 	})
-	if isPortListening(80) {
+	if readListeningSockets().isPortListening(80) {
 		t.Error("malformed address should not match")
 	}
 }

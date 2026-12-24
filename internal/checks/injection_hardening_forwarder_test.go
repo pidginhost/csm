@@ -368,7 +368,7 @@ func TestAuditFirewallTelnetListening(t *testing.T) {
 
 func TestCheckMySQLExposedNotListening(t *testing.T) {
 	withMockOS(t, &mockOS{readFile: func(name string) ([]byte, error) { return nil, os.ErrNotExist }})
-	results := checkMySQLExposed(false, "", false, "")
+	results := readListeningSockets().checkMySQLExposed(false, "", false, "")
 	if len(results) != 1 || results[0].Status != "pass" {
 		t.Errorf("not listening should pass, got %v", results)
 	}
@@ -382,7 +382,7 @@ func TestCheckMySQLExposedLoopback(t *testing.T) {
 		}
 		return nil, os.ErrNotExist
 	}})
-	results := checkMySQLExposed(false, "", false, "")
+	results := readListeningSockets().checkMySQLExposed(false, "", false, "")
 	if len(results) != 1 || results[0].Status != "pass" {
 		t.Errorf("loopback bind should pass, got %v", results)
 	}
@@ -396,7 +396,7 @@ func TestCheckMySQLExposedWildcardNoFirewall(t *testing.T) {
 		}
 		return nil, os.ErrNotExist
 	}})
-	results := checkMySQLExposed(false, "", false, "")
+	results := readListeningSockets().checkMySQLExposed(false, "", false, "")
 	if len(results) != 1 || results[0].Status != "fail" {
 		t.Errorf("wildcard + no fw should fail, got %v", results)
 	}
@@ -411,7 +411,7 @@ func TestCheckMySQLExposedWildcardWithIptablesDrop(t *testing.T) {
 		return nil, os.ErrNotExist
 	}})
 	iptRules := "Chain INPUT (policy DROP)\ntarget prot source destination\nACCEPT tcp 0.0.0.0/0 0.0.0.0/0 tcp dpt:22\n"
-	results := checkMySQLExposed(false, "", true, iptRules)
+	results := readListeningSockets().checkMySQLExposed(false, "", true, iptRules)
 	if len(results) != 1 || results[0].Status != "warn" {
 		t.Errorf("wildcard + iptables DROP should warn, got %v", results)
 	}
@@ -425,7 +425,7 @@ func TestCheckMySQLExposedPrivateAddress(t *testing.T) {
 		}
 		return nil, os.ErrNotExist
 	}})
-	results := checkMySQLExposed(false, "", false, "")
+	results := readListeningSockets().checkMySQLExposed(false, "", false, "")
 	if len(results) != 1 || results[0].Status != "pass" {
 		t.Errorf("private bind should pass, got %v", results)
 	}
@@ -1069,7 +1069,7 @@ func TestIsPortListeningTrueWithMockTCP(t *testing.T) {
 		}
 		return nil, os.ErrNotExist
 	}})
-	if !isPortListening(80) {
+	if !readListeningSockets().isPortListening(80) {
 		t.Error("port 80 should be listening")
 	}
 }
@@ -1082,7 +1082,7 @@ func TestIsPortListeningFalseEstablished(t *testing.T) {
 		}
 		return nil, os.ErrNotExist
 	}})
-	if isPortListening(80) {
+	if readListeningSockets().isPortListening(80) {
 		t.Error("ESTABLISHED state should not be detected as listening")
 	}
 }
@@ -1095,7 +1095,7 @@ func TestIsPortListeningTcp6(t *testing.T) {
 		}
 		return nil, os.ErrNotExist
 	}})
-	if !isPortListening(443) {
+	if !readListeningSockets().isPortListening(443) {
 		t.Error("port 443 on tcp6 should be listening")
 	}
 }
@@ -1108,7 +1108,7 @@ func TestGetListeningAddrFound(t *testing.T) {
 		}
 		return nil, os.ErrNotExist
 	}})
-	if addr := getListeningAddr(3306); addr != "0100007F" {
+	if addr := readListeningSockets().getListeningAddr(3306); addr != "0100007F" {
 		t.Errorf("expected 0100007F, got %q", addr)
 	}
 }
@@ -1121,7 +1121,7 @@ func TestGetListeningAddrNotFound(t *testing.T) {
 		}
 		return nil, os.ErrNotExist
 	}})
-	if addr := getListeningAddr(3306); addr != "" {
+	if addr := readListeningSockets().getListeningAddr(3306); addr != "" {
 		t.Errorf("expected empty, got %q", addr)
 	}
 }
@@ -1178,7 +1178,7 @@ func TestParseCpanelConfigCommentsAndBlanks(t *testing.T) {
 	withMockOS(t, &mockOS{readFile: func(name string) ([]byte, error) {
 		return []byte("# comment\n\nalwaysredirecttossl=1\nresetpass=0\n"), nil
 	}})
-	conf := parseCpanelConfig("/var/cpanel/cpanel.config")
+	conf, _ := parseCpanelConfig("/var/cpanel/cpanel.config")
 	if conf["alwaysredirecttossl"] != "1" || conf["resetpass"] != "0" {
 		t.Errorf("unexpected config: %v", conf)
 	}

@@ -77,6 +77,7 @@ var baselineRules = []baselineRule{
 	{key: "_af_alg_last_seen", action: baselineKeep, reason: "log position; a reset would report every past event again"},
 	{key: "_c2_sockets_seen", action: baselineKeep, reason: "time a connection was first seen, which names the observation"},
 	{key: "_reputation_health:", action: baselineKeep, reason: "paces a daily reminder; a baseline must not repeat it"},
+	{key: HardeningDriftKey, action: baselineKeep, reason: "retry limits and undone fixes, which only an operator applying the fix may reset"},
 	{key: "_perf_wp_loopback", action: baselineKeep, reason: "request counts so far; a reset would delay the finding"},
 	{key: "_perf_error_log_sizes", action: baselineKeep, reason: "sizes that give the growth rate shown in a finding"},
 	{key: "_wpcron_scan_cursor", action: baselineKeep, reason: "position of a scan that takes several runs"},

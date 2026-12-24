@@ -58,7 +58,7 @@ type Store struct {
 	savedHash            string           // hash of last saved state
 	lastSave             time.Time        // start of the last save attempt
 	now                  func() time.Time // save clock; nil means time.Now
-	throttleReservations map[string]struct{}
+	throttleReservations map[string]bool  // true if reset while reserved
 	emailPending         map[string]*Entry
 	baseline             *baselineScan
 
@@ -154,7 +154,7 @@ func Open(path string) (*Store, error) {
 	s := &Store{
 		path:                 path,
 		entries:              make(map[string]*Entry),
-		throttleReservations: make(map[string]struct{}),
+		throttleReservations: make(map[string]bool),
 	}
 
 	stateFile := filepath.Join(path, "state.json")
@@ -579,6 +579,10 @@ func (s *Store) MarkAlerted(findings []alert.Finding) {
 	s.dirty = true
 }
 
+// HardeningDriftKey holds the retry budget for automatic hardening. Only an
+// operator applying the fix can reset it, even when replacing the baseline.
+const HardeningDriftKey = "_hardening_drift"
+
 // SetBaseline accepts a batch without running a scan.
 func (s *Store) SetBaseline(findings []alert.Finding) {
 	if err := s.CommitBaseline(findings); err != nil {
@@ -641,7 +645,7 @@ func (s *Store) ReserveThrottle(checkName string, intervalMin int) bool {
 	if exists && time.Since(entry.LastSeen) < time.Duration(intervalMin)*time.Minute {
 		return false
 	}
-	s.throttleReservations[key] = struct{}{}
+	s.throttleReservations[key] = false
 	return true
 }
 
@@ -651,8 +655,10 @@ func (s *Store) MarkThrottledRan(checkName string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	key := throttleKey(checkName)
-	if s.throttleReservations != nil {
-		delete(s.throttleReservations, key)
+	reset := s.throttleReservations[key]
+	delete(s.throttleReservations, key)
+	if reset {
+		return
 	}
 	if entry, exists := s.entries[key]; exists {
 		entry.LastSeen = time.Now()
@@ -672,9 +678,22 @@ func (s *Store) ReleaseThrottle(checkName string) {
 	}
 }
 
+// ResetThrottle forgets when checkName last ran, so the next scan runs it.
+func (s *Store) ResetThrottle(checkName string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := throttleKey(checkName)
+	s.deleteRawLocked(key)
+	// The check may have finished while other checks in its scan still run.
+	// Keep the reservation but ignore the pending completion stamp.
+	if _, running := s.throttleReservations[key]; running {
+		s.throttleReservations[key] = true
+	}
+}
+
 func (s *Store) ensureThrottleReservationsLocked() {
 	if s.throttleReservations == nil {
-		s.throttleReservations = make(map[string]struct{})
+		s.throttleReservations = make(map[string]bool)
 	}
 }
 

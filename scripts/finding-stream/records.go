@@ -107,6 +107,7 @@ var actionOps = map[string]opShape{
 	"respond.quarantine_file":    opFile,
 	"respond.clean_file":         opFile,
 	"operate.undo_hardening":     opHardeningFix,
+	"respond.reapply_hardening":  opHardeningFix,
 }
 
 // firewallActionLogActions is every action a firewall-family writer records,

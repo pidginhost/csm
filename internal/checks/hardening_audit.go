@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"os/user"
 	"path/filepath"
 	"slices"
@@ -47,7 +48,7 @@ func RunHardeningAudit(cfg *config.Config) *store.AuditReport {
 
 	score := 0
 	for _, r := range results {
-		if r.Status == "pass" {
+		if !r.NotChecked && r.Status == "pass" {
 			score++
 		}
 	}
@@ -233,6 +234,11 @@ func auditSSH() []store.AuditResult {
 		})
 	}
 
+	if !parsed.Present() || parsed.Partial() {
+		for i := range results {
+			results[i].NotChecked = true
+		}
+	}
 	return results
 }
 
@@ -242,7 +248,7 @@ func auditShadowPermissions() store.AuditResult {
 	r := store.AuditResult{Category: "os", Name: "os_shadow_permissions", Title: "/etc/shadow Permissions", Status: "warn"}
 	info, err := osFS.Stat("/etc/shadow")
 	if err != nil {
-		r.Message = "Cannot stat /etc/shadow"
+		r.Message, r.NotChecked = "Cannot stat /etc/shadow", true
 		return r
 	}
 	perm := info.Mode().Perm()
@@ -251,12 +257,12 @@ func auditShadowPermissions() store.AuditResult {
 	if perm == 0o640 {
 		st, ok := info.Sys().(*syscall.Stat_t)
 		if !ok {
-			r.Message = "Cannot determine the group owning /etc/shadow"
+			r.Message, r.NotChecked = "Cannot determine the group owning /etc/shadow", true
 			return r
 		}
 		mode, err := shadowFixMode(st.Gid, user.LookupGroup)
 		if err != nil {
-			r.Message = err.Error()
+			r.Message, r.NotChecked = err.Error(), true
 			return r
 		}
 		safe = st.Gid == 0 || mode == 0o640
@@ -287,7 +293,7 @@ func auditOS() []store.AuditResult {
 		if err != nil {
 			results = append(results, store.AuditResult{
 				Category: "os", Name: dir.id, Title: dir.title,
-				Status: "warn", Message: fmt.Sprintf("Cannot stat %s: %v", dir.path, err),
+				Status: "warn", Message: fmt.Sprintf("Cannot stat %s: %v", dir.path, err), NotChecked: true,
 			})
 			continue
 		}
@@ -301,7 +307,7 @@ func auditOS() []store.AuditResult {
 		if !ok {
 			results = append(results, store.AuditResult{
 				Category: "os", Name: dir.id, Title: dir.title,
-				Status: "warn", Message: fmt.Sprintf("Cannot read ownership of %s", dir.path),
+				Status: "warn", Message: fmt.Sprintf("Cannot read ownership of %s", dir.path), NotChecked: true,
 			})
 			continue
 		}
@@ -338,6 +344,11 @@ func auditOS() []store.AuditResult {
 				Fix: "Configure swap space to prevent OOM kills: fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile",
 			})
 		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		results = append(results, store.AuditResult{
+			Category: "os", Name: "os_swap", Title: "Swap Configured",
+			Status: "warn", Message: "Cannot read the setting", NotChecked: true,
+		})
 	}
 
 	// Distro EOL
@@ -373,14 +384,14 @@ func auditOS() []store.AuditResult {
 	}
 	for _, sc := range sysctlChecks {
 		data, err := osFS.ReadFile(sc.path)
-		if err != nil {
+		val := strings.TrimSpace(string(data))
+		if _, parseErr := strconv.Atoi(val); err != nil || parseErr != nil {
 			results = append(results, store.AuditResult{
 				Category: "os", Name: sc.id, Title: sc.title,
-				Status: "warn", Message: fmt.Sprintf("Cannot read %s", sc.path),
+				Status: "warn", Message: fmt.Sprintf("Cannot read %s", sc.path), NotChecked: true,
 			})
 			continue
 		}
-		val := strings.TrimSpace(string(data))
 		// Convert /proc/sys path to sysctl dotted notation for fix command
 		sysctlKey := strings.TrimPrefix(sc.path, "/proc/sys/")
 		sysctlKey = strings.ReplaceAll(sysctlKey, "/", ".")
@@ -513,7 +524,18 @@ func evaluateAlgifAEAD(loaded bool, confs map[string]string) store.AuditResult {
 // If any modprobe.d file is unreadable, return a "warn" AuditResult
 // naming the offending file rather than silently misreporting.
 func auditAlgifAEAD() store.AuditResult {
-	kernelState := observeAFAlgKernelState()
+	configText, configReadable := readKernelConfigText()
+	patchInfo, patchKnown := kernelCarePatchInfo()
+	kernelState := AFAlgKernelStateFrom(configText, configReadable, patchInfo)
+	r := auditAlgifAEADState(kernelState)
+	// A livepatch CSM could not ask about would only turn a failure around.
+	if !kernelState.LivepatchActive && (!configReadable || (!patchKnown && r.Status != "pass")) {
+		r.NotChecked = true
+	}
+	return r
+}
+
+func auditAlgifAEADState(kernelState AFAlgKernelState) store.AuditResult {
 	if kernelState.LivepatchActive {
 		return store.AuditResult{
 			Category: "os", Name: algifAEADAuditID, Title: algifAEADAuditTitle,
@@ -558,17 +580,20 @@ func auditAlgifAEAD() store.AuditResult {
 		}
 	}
 
-	loaded := moduleLoaded("algif_aead")
+	modules, modulesErr := readModuleList()
 	confs, err := readModprobeConfs()
 	if err != nil {
 		return store.AuditResult{
 			Category: "os", Name: algifAEADAuditID, Title: algifAEADAuditTitle,
-			Status:  "warn",
-			Message: "Cannot " + err.Error() + " — blacklist state undetermined",
+			Status:     "warn",
+			Message:    "Cannot " + err.Error() + " — blacklist state undetermined",
+			NotChecked: true,
 		}
 	}
 
-	return evaluateAlgifAEAD(loaded, confs)
+	r := evaluateAlgifAEAD(slices.Contains(modules, "algif_aead"), confs)
+	r.NotChecked = modulesErr != nil
+	return r
 }
 
 // readModprobeConfs returns /etc/modprobe.d/*.conf keyed by path. An
@@ -586,10 +611,6 @@ func readModprobeConfs() (map[string]string, error) {
 		confs[p] = string(data)
 	}
 	return confs, nil
-}
-
-func moduleLoaded(name string) bool {
-	return slices.Contains(loadModuleList(), name)
 }
 
 // distroEOLPolicy encodes the oldest supported major version per known OS.
@@ -618,7 +639,7 @@ func evaluateDistroEOL(info platform.Info, prettyName string) []store.AuditResul
 	if info.OS == platform.OSUnknown || info.OSVersion == "" {
 		return []store.AuditResult{{
 			Category: "os", Name: "os_distro_eol", Title: "Distribution End of Life",
-			Status: "warn", Message: "Unable to determine distribution version",
+			Status: "warn", Message: "Unable to determine distribution version", NotChecked: true,
 		}}
 	}
 
@@ -638,7 +659,7 @@ func evaluateDistroEOL(info platform.Info, prettyName string) []store.AuditResul
 	if err != nil {
 		return []store.AuditResult{{
 			Category: "os", Name: "os_distro_eol", Title: "Distribution End of Life",
-			Status: "warn", Message: fmt.Sprintf("%s — unable to parse version %q", prettyName, info.OSVersion),
+			Status: "warn", Message: fmt.Sprintf("%s — unable to parse version %q", prettyName, info.OSVersion), NotChecked: true,
 		}}
 	}
 
@@ -696,7 +717,7 @@ func checkUnnecessaryServices() []store.AuditResult {
 	if err != nil {
 		return []store.AuditResult{{
 			Category: "os", Name: "os_services", Title: "Unnecessary Services",
-			Status: "warn", Message: "Cannot query systemd unit files",
+			Status: "warn", Message: "Cannot query systemd unit files", NotChecked: true,
 		}}
 	}
 
@@ -743,6 +764,9 @@ func auditFirewall() []store.AuditResult {
 	iptRules := string(iptOut)
 	hasIpt := iptErr == nil && strings.TrimSpace(iptRules) != ""
 
+	// Rules CSM could not list are no evidence that they are gone.
+	unread := firewallListingFailed(nftErr, iptErr, iptRules)
+
 	// fw_active
 	if hasNft || hasIpt {
 		results = append(results, store.AuditResult{
@@ -753,17 +777,25 @@ func auditFirewall() []store.AuditResult {
 		results = append(results, store.AuditResult{
 			Category: "firewall", Name: "fw_active", Title: "Firewall Active",
 			Status: "fail", Message: "No active firewall rules detected",
-			Fix: "Install and configure nftables or iptables with a default-deny policy.",
+			Fix:        "Install and configure nftables or iptables with a default-deny policy.",
+			NotChecked: unread,
 		})
 	}
 
-	results = append(results, checkFirewallDefaultPolicy(hasNft, nftRules, hasIpt, iptRules))
+	policy := checkFirewallDefaultPolicy(hasNft, nftRules, hasIpt, iptRules)
+	policy.NotChecked = policy.Status != "pass" && unread
+	results = append(results, policy)
+
+	sockets := readListeningSockets()
 
 	// fw_mysql_exposed
-	results = append(results, checkMySQLExposed(hasNft, nftRules, hasIpt, iptRules)...)
+	for _, r := range sockets.checkMySQLExposed(hasNft, nftRules, hasIpt, iptRules) {
+		r.NotChecked = (r.Status == "pass" && sockets.unread) || (r.Status == "fail" && unread)
+		results = append(results, r)
+	}
 
 	// fw_telnet
-	if isPortListening(23) {
+	if sockets.isPortListening(23) {
 		results = append(results, store.AuditResult{
 			Category: "firewall", Name: "fw_telnet", Title: "Telnet Service",
 			Status: "fail", Message: "Something is listening on port 23 (telnet)",
@@ -772,7 +804,7 @@ func auditFirewall() []store.AuditResult {
 	} else {
 		results = append(results, store.AuditResult{
 			Category: "firewall", Name: "fw_telnet", Title: "Telnet Service",
-			Status: "pass", Message: "Nothing listening on port 23",
+			Status: "pass", Message: "Nothing listening on port 23", NotChecked: sockets.unread,
 		})
 	}
 
@@ -782,34 +814,57 @@ func auditFirewall() []store.AuditResult {
 	return results
 }
 
-// getListeningAddr reads /proc/net/tcp for a port in LISTEN state (0A)
-// and returns the hex-encoded local IP, or "" if not found.
-func getListeningAddr(port int) string {
-	hexPort := fmt.Sprintf("%04X", port)
+// firewallListingFailed reports whether the firewall commands left it open
+// which rules are loaded: one failed to list them, or neither is installed. A
+// host with only one of the two tools is read in full by that one. iptables
+// also refuses a table nft owns, and nft lists that table itself.
+func firewallListingFailed(nftErr, iptErr error, iptOut string) bool {
+	nftMissing, iptMissing := errors.Is(nftErr, exec.ErrNotFound), errors.Is(iptErr, exec.ErrNotFound)
+	if nftMissing && iptMissing {
+		return true
+	}
+	iptRefused := nftErr == nil && strings.Contains(iptOut, "use 'nft' tool")
+	return (nftErr != nil && !nftMissing) || (iptErr != nil && !iptMissing && !iptRefused)
+}
+
+// Use the same socket tables for the verdicts and the read errors.
+// A second read can fail after a successful first one.
+type listeningSockets struct {
+	addrs  map[string]string
+	unread bool
+}
+
+func readListeningSockets() listeningSockets {
+	sockets := listeningSockets{addrs: make(map[string]string)}
 	for _, path := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
 		data, err := osFS.ReadFile(path)
 		if err != nil {
+			// A kernel without IPv6 has no tcp6 table.
+			if path != "/proc/net/tcp6" || !errors.Is(err, os.ErrNotExist) {
+				sockets.unread = true
+			}
 			continue
 		}
-		for _, line := range strings.Split(string(data), "\n") {
+		for line := range strings.SplitSeq(string(data), "\n") {
 			fields := strings.Fields(line)
-			if len(fields) < 4 {
+			if len(fields) < 4 || fields[3] != "0A" { // LISTEN
 				continue
 			}
-			// fields[1] = local_address (hex_ip:hex_port), fields[3] = state
-			if fields[3] != "0A" { // 0A = LISTEN
-				continue
-			}
-			parts := strings.SplitN(fields[1], ":", 2)
-			if len(parts) != 2 {
-				continue
-			}
-			if parts[1] == hexPort {
-				return parts[0]
+			addr, port, ok := strings.Cut(fields[1], ":")
+			if ok && sockets.addrs[port] == "" {
+				sockets.addrs[port] = addr
 			}
 		}
 	}
-	return ""
+	return sockets
+}
+
+func (s listeningSockets) getListeningAddr(port int) string {
+	return s.addrs[fmt.Sprintf("%04X", port)]
+}
+
+func (s listeningSockets) isPortListening(port int) bool {
+	return s.getListeningAddr(port) != ""
 }
 
 // hexToIPv4 converts a /proc/net/tcp hex IP (little-endian 32-bit) to dotted notation.
@@ -833,33 +888,8 @@ func isLocalBindAddress(ip string) bool {
 	return valid && private
 }
 
-// isPortListening checks /proc/net/tcp and /proc/net/tcp6 for a port in LISTEN state.
-func isPortListening(port int) bool {
-	hexPort := fmt.Sprintf("%04X", port)
-	for _, path := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
-		data, err := osFS.ReadFile(path)
-		if err != nil {
-			continue
-		}
-		for _, line := range strings.Split(string(data), "\n") {
-			fields := strings.Fields(line)
-			if len(fields) < 4 {
-				continue
-			}
-			if fields[3] != "0A" {
-				continue
-			}
-			parts := strings.SplitN(fields[1], ":", 2)
-			if len(parts) == 2 && parts[1] == hexPort {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func checkMySQLExposed(hasNft bool, nftRules string, hasIpt bool, iptRules string) []store.AuditResult {
-	hexAddr := getListeningAddr(3306)
+func (s listeningSockets) checkMySQLExposed(hasNft bool, nftRules string, hasIpt bool, iptRules string) []store.AuditResult {
+	hexAddr := s.getListeningAddr(3306)
 	if hexAddr == "" {
 		return []store.AuditResult{{
 			Category: "firewall", Name: "fw_mysql_exposed", Title: "MySQL Exposure",
@@ -947,6 +977,7 @@ func checkIPv6Firewall() []store.AuditResult {
 		return []store.AuditResult{{
 			Category: "firewall", Name: "fw_ipv6", Title: "IPv6 Firewall",
 			Status: "pass", Message: "IPv6 not active (cannot read /proc/net/if_inet6)",
+			NotChecked: !errors.Is(err, os.ErrNotExist),
 		}}
 	}
 
@@ -978,8 +1009,8 @@ func checkIPv6Firewall() []store.AuditResult {
 	}
 
 	// Check nftables for inet/ip6 family chain with input hook and default deny
-	nftChains, err := auditRunCmd("nft", "list", "chains")
-	if err == nil {
+	nftChains, nftErr := auditRunCmd("nft", "list", "chains")
+	if nftErr == nil {
 		chainsStr := strings.ToLower(string(nftChains))
 		// Look for chains in inet or ip6 family with filter hook input
 		// nft list chains output looks like:
@@ -1029,7 +1060,8 @@ func checkIPv6Firewall() []store.AuditResult {
 	return []store.AuditResult{{
 		Category: "firewall", Name: "fw_ipv6", Title: "IPv6 Firewall",
 		Status: "fail", Message: "IPv6 is active but no default-deny input policy found",
-		Fix: "Configure ip6tables or nftables inet family with a default DROP policy for INPUT.",
+		Fix:        "Configure ip6tables or nftables inet family with a default DROP policy for INPUT.",
+		NotChecked: firewallListingFailed(nftErr, err, string(ip6Out)),
 	}}
 }
 
@@ -1038,7 +1070,7 @@ func checkIPv6Firewall() []store.AuditResult {
 func auditCPanel(serverType string) []store.AuditResult {
 	var results []store.AuditResult
 
-	cpConf := parseCpanelConfig("/var/cpanel/cpanel.config")
+	cpConf, cpConfErr := parseCpanelConfig("/var/cpanel/cpanel.config")
 
 	// Table-driven boolean checks on cpanel.config.
 	// fix is the human-readable remediation shown in the UI.
@@ -1104,6 +1136,11 @@ func auditCPanel(serverType string) []store.AuditResult {
 			Fix: "In WHM > Tweak Settings, set 'Max emails per hour per domain' to a reasonable limit (e.g., 200).",
 		})
 	}
+	if cpConfErr != nil {
+		for i := range results {
+			results[i].NotChecked = true
+		}
+	}
 
 	// cp_compilers: check /usr/bin/cc permissions
 	if info, err := osFS.Stat("/usr/bin/cc"); err == nil {
@@ -1124,6 +1161,7 @@ func auditCPanel(serverType string) []store.AuditResult {
 		results = append(results, store.AuditResult{
 			Category: "cpanel", Name: "cp_compilers", Title: "Compiler Access Restricted",
 			Status: "pass", Message: "No compiler found at /usr/bin/cc",
+			NotChecked: !errors.Is(err, os.ErrNotExist),
 		})
 	}
 
@@ -1154,6 +1192,11 @@ func auditCPanel(serverType string) []store.AuditResult {
 				Fix: "Set 'NoAnonymous yes' in /etc/pure-ftpd.conf and restart pure-ftpd.",
 			})
 		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		results = append(results, store.AuditResult{
+			Category: "cpanel", Name: "cp_ftp_anonymous", Title: "Anonymous FTP Disabled",
+			Status: "warn", Message: "Cannot read the setting", NotChecked: true,
+		})
 	}
 
 	// cp_updates: parse /etc/cpupdate.conf
@@ -1183,6 +1226,11 @@ func auditCPanel(serverType string) []store.AuditResult {
 				Fix: "Set UPDATES=daily in /etc/cpupdate.conf or WHM > Update Preferences.",
 			})
 		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		results = append(results, store.AuditResult{
+			Category: "cpanel", Name: "cp_updates", Title: "cPanel Auto-Updates",
+			Status: "warn", Message: "Cannot read the setting", NotChecked: true,
+		})
 	}
 
 	// CloudLinux-specific checks
@@ -1193,11 +1241,11 @@ func auditCPanel(serverType string) []store.AuditResult {
 	return results
 }
 
-func parseCpanelConfig(path string) map[string]string {
+func parseCpanelConfig(path string) (map[string]string, error) {
 	conf := make(map[string]string)
 	data, err := osFS.ReadFile(path)
 	if err != nil {
-		return conf
+		return conf, err
 	}
 	for _, line := range strings.Split(string(data), "\n") {
 		line = strings.TrimSpace(line)
@@ -1210,7 +1258,7 @@ func parseCpanelConfig(path string) map[string]string {
 			conf[key] = val
 		}
 	}
-	return conf
+	return conf, nil
 }
 
 func auditCloudLinux() []store.AuditResult {
@@ -1222,7 +1270,7 @@ func auditCloudLinux() []store.AuditResult {
 	case err != nil:
 		results = append(results, store.AuditResult{
 			Category: "cpanel", Name: "cl_cagefs", Title: "CageFS Enabled",
-			Status: "warn", Message: "Cannot check CageFS status",
+			Status: "warn", Message: "Cannot check CageFS status", NotChecked: true,
 		})
 	case strings.Contains(string(out), "Enabled"):
 		results = append(results, store.AuditResult{
@@ -1237,39 +1285,32 @@ func auditCloudLinux() []store.AuditResult {
 		})
 	}
 
-	// cl_symlink_protection
-	if data, err := osFS.ReadFile("/proc/sys/fs/enforce_symlinksifowner"); err == nil {
-		val := strings.TrimSpace(string(data))
-		n, _ := strconv.Atoi(val)
-		if n >= 1 {
-			results = append(results, store.AuditResult{
-				Category: "cpanel", Name: "cl_symlink_protection", Title: "CloudLinux Symlink Protection",
-				Status: "pass", Message: fmt.Sprintf("enforce_symlinksifowner = %s", val),
-			})
-		} else {
-			results = append(results, store.AuditResult{
-				Category: "cpanel", Name: "cl_symlink_protection", Title: "CloudLinux Symlink Protection",
-				Status: "fail", Message: fmt.Sprintf("enforce_symlinksifowner = %s (expected >= 1)", val),
-				Fix: "sysctl -w fs.enforce_symlinksifowner=1",
-			})
+	for _, sc := range []struct {
+		name, title, key, expected string
+		passes                     func(int) bool
+	}{
+		{"cl_symlink_protection", "CloudLinux Symlink Protection", "enforce_symlinksifowner", ">= 1", func(n int) bool { return n >= 1 }},
+		{"cl_proc_virtualization", "CloudLinux /proc Virtualization", "proc_can_see_other_uid", "0", func(n int) bool { return n == 0 }},
+	} {
+		data, err := osFS.ReadFile("/proc/sys/fs/" + sc.key)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
 		}
-	}
-
-	// cl_proc_virtualization
-	if data, err := osFS.ReadFile("/proc/sys/fs/proc_can_see_other_uid"); err == nil {
+		r := store.AuditResult{Category: "cpanel", Name: sc.name, Title: sc.title}
 		val := strings.TrimSpace(string(data))
-		if val == "0" {
-			results = append(results, store.AuditResult{
-				Category: "cpanel", Name: "cl_proc_virtualization", Title: "CloudLinux /proc Virtualization",
-				Status: "pass", Message: "proc_can_see_other_uid = 0",
-			})
-		} else {
-			results = append(results, store.AuditResult{
-				Category: "cpanel", Name: "cl_proc_virtualization", Title: "CloudLinux /proc Virtualization",
-				Status: "fail", Message: fmt.Sprintf("proc_can_see_other_uid = %s (expected 0)", val),
-				Fix: "sysctl -w fs.proc_can_see_other_uid=0",
-			})
+		n, parseErr := strconv.Atoi(val)
+		switch {
+		case err != nil || parseErr != nil:
+			r.Status, r.Message, r.NotChecked = "warn", "Cannot read "+sc.key, true
+		case sc.passes(n):
+			r.Status, r.Message = "pass", sc.key+" = "+val
+		default:
+			r.Status = "fail"
+			r.Message = fmt.Sprintf("%s = %s (expected %s)", sc.key, val, sc.expected)
+			fix := sysctlFixes[sc.name]
+			r.Fix = "sysctl -w " + fix.key + "=" + fix.value
 		}
+		results = append(results, r)
 	}
 
 	return results
@@ -1351,7 +1392,9 @@ func discoverPHPInstalls(serverType string) []phpInstall {
 				// PHP Selector writes global settings into php.ini itself.
 				installs = append(installs, phpInstall{
 					version: ver,
-					shortID: shortID,
+					// EA4 and alt-php can ship the same version. Only EA4
+					// has a writable scan directory and an automatic fix.
+					shortID: "alt_" + shortID,
 					iniPath: ini,
 				})
 			}
@@ -1419,12 +1462,9 @@ func auditPHPInstalls(installs []phpInstall) []store.AuditResult {
 	var results []store.AuditResult
 	for _, inst := range installs {
 		data, err := osFS.ReadFile(inst.iniPath)
-		if err != nil {
-			continue
-		}
+		complete := err == nil
 		settings := phpAuditINI{"": {}}
 		settings.merge(string(data), false)
-		complete := true
 
 		// PHP reads the scan dir in name order after php.ini, so a later
 		// file overrides an earlier one.
@@ -1497,6 +1537,7 @@ func auditPHPInstalls(installs []phpInstall) []store.AuditResult {
 		}
 
 		suffix := inst.shortID
+		first := len(results)
 
 		// php_version check
 		major, minor := parsePHPVersion(inst.version)
@@ -1617,6 +1658,13 @@ func auditPHPInstalls(installs []phpInstall) []store.AuditResult {
 					Category: "php", Name: name, Title: title,
 					Status: "pass", Message: "fatal_error_backtraces is off in all inspected settings; scripts can still enable it at runtime",
 				})
+			}
+		}
+
+		// A file that could not be read can set any of these either way.
+		if !complete {
+			for i := first; i < len(results); i++ {
+				results[i].NotChecked = !strings.HasPrefix(results[i].Name, "php_version_")
 			}
 		}
 	}
@@ -1779,7 +1827,8 @@ func auditApacheDirectives(configPath string) []store.AuditResult {
 			results = append(results, store.AuditResult{
 				Category: "webserver", Name: dc.id, Title: dc.title,
 				Status: "warn", Message: fmt.Sprintf("%s not set in %s or its included snippets", dc.directive, configPath),
-				Fix: fmt.Sprintf("Add '%s %s' to %s", dc.directive, dc.goodValues[0], configPath),
+				Fix:        fmt.Sprintf("Add '%s %s' to %s", dc.directive, dc.goodValues[0], configPath),
+				NotChecked: !assemblyComplete || !configValid,
 			})
 			continue
 		}
@@ -1793,6 +1842,7 @@ func auditApacheDirectives(configPath string) []store.AuditResult {
 		results = append(results, store.AuditResult{
 			Category: "webserver", Name: dc.id, Title: dc.title,
 			Status: "warn", Message: fmt.Sprintf("%s appears secure, but the Apache configuration could not be fully evaluated", dc.directive),
+			NotChecked: true,
 		})
 	}
 
@@ -1801,7 +1851,7 @@ func auditApacheDirectives(configPath string) []store.AuditResult {
 		if !assemblyComplete || !optionsValid {
 			results = append(results, store.AuditResult{
 				Category: "webserver", Name: "web_directory_listing", Title: "Directory Listing",
-				Status: "warn", Message: "Apache Options could not be fully evaluated",
+				Status: "warn", Message: "Apache Options could not be fully evaluated", NotChecked: true,
 			})
 			return results
 		}
@@ -1859,6 +1909,9 @@ func auditWebTLS() []store.AuditResult {
 			results = append(results, store.AuditResult{
 				Category: "webserver", Name: tc.id, Title: tc.title,
 				Status: "pass", Message: fmt.Sprintf("%s is rejected", tc.version),
+				// A TCP connection alone proves nothing when the local
+				// OpenSSL policy prevents even sending a ClientHello.
+				NotChecked: !strings.Contains(output, "CONNECTED(") || !strings.Contains(strings.ToLower(output), " alert"),
 			})
 		}
 	}
@@ -1879,7 +1932,8 @@ func auditMail() []store.AuditResult {
 		results = append(results, store.AuditResult{
 			Category: "mail", Name: "mail_root_forwarder", Title: "Root Mail Forwarder",
 			Status: "warn", Message: "/root/.forward does not exist — root mail may go unread",
-			Fix: "Create /root/.forward with an email address to receive root's mail.",
+			Fix:        "Create /root/.forward with an email address to receive root's mail.",
+			NotChecked: !errors.Is(err, os.ErrNotExist),
 		})
 	} else if info.Size() == 0 {
 		results = append(results, store.AuditResult{
@@ -1923,7 +1977,7 @@ func auditMail() []store.AuditResult {
 		} else {
 			results = append(results, store.AuditResult{
 				Category: "mail", Name: "mail_exim_logging", Title: "Exim Argument Logging",
-				Status: "warn", Message: "Cannot query exim configuration",
+				Status: "warn", Message: "Cannot query exim configuration", NotChecked: true,
 			})
 		}
 
@@ -1949,7 +2003,7 @@ func auditMail() []store.AuditResult {
 		} else {
 			results = append(results, store.AuditResult{
 				Category: "mail", Name: "mail_exim_tls", Title: "Exim TLS Ciphers",
-				Status: "warn", Message: "Cannot query exim TLS configuration",
+				Status: "warn", Message: "Cannot query exim TLS configuration", NotChecked: true,
 			})
 		}
 
@@ -1962,7 +2016,7 @@ func auditMail() []store.AuditResult {
 				case !valid:
 					results = append(results, store.AuditResult{
 						Category: "mail", Name: "mail_secure_auth", Title: "Exim Secure Authentication",
-						Status: "warn", Message: "Cannot evaluate require_secure_auth in /etc/exim.conf.localopts",
+						Status: "warn", Message: "Cannot evaluate require_secure_auth in /etc/exim.conf.localopts", NotChecked: true,
 					})
 				case disabled:
 					results = append(results, store.AuditResult{
@@ -1984,7 +2038,7 @@ func auditMail() []store.AuditResult {
 			} else {
 				results = append(results, store.AuditResult{
 					Category: "mail", Name: "mail_secure_auth", Title: "Exim Secure Authentication",
-					Status: "warn", Message: "Cannot read /etc/exim.conf.localopts",
+					Status: "warn", Message: "Cannot read /etc/exim.conf.localopts", NotChecked: true,
 				})
 			}
 		}
@@ -1999,7 +2053,10 @@ func auditMail() []store.AuditResult {
 	// settings outside the standard config files, so file parsing misses
 	// them. Routed through cmdExec so tests can mock the doveconf output.
 	dovecotTLS := false
-	if out, err := cmdExec.Run("doveconf", "-a"); err == nil {
+	out, err := cmdExec.Run("doveconf", "-a")
+	// A timeout comes back as an empty answer without an error.
+	dovecotUnread := err == nil && len(out) == 0
+	if err == nil {
 		for _, line := range strings.Split(string(out), "\n") {
 			trimmed := strings.TrimSpace(line)
 			if strings.HasPrefix(trimmed, "ssl_min_protocol") {
@@ -2011,10 +2068,12 @@ func auditMail() []store.AuditResult {
 			}
 		}
 	} else {
+		dovecotUnread = !errors.Is(err, exec.ErrNotFound)
 		// Fallback: try config files
 		for _, path := range []string{"/etc/dovecot/conf.d/10-ssl.conf", "/etc/dovecot/dovecot.conf"} {
 			data, readErr := osFS.ReadFile(path)
 			if readErr != nil {
+				dovecotUnread = dovecotUnread || !errors.Is(readErr, os.ErrNotExist)
 				continue
 			}
 			for _, line := range strings.Split(string(data), "\n") {
@@ -2035,19 +2094,20 @@ func auditMail() []store.AuditResult {
 	if dovecotTLS {
 		results = append(results, store.AuditResult{
 			Category: "mail", Name: "mail_dovecot_tls", Title: "Dovecot TLS Minimum",
-			Status: "pass", Message: "Dovecot ssl_min_protocol is TLSv1.2 or higher",
+			Status: "pass", Message: "Dovecot ssl_min_protocol is TLSv1.2 or higher", NotChecked: dovecotUnread,
 		})
 	} else {
 		if _, err := osFS.Stat("/etc/dovecot/dovecot.conf"); err != nil {
 			results = append(results, store.AuditResult{
 				Category: "mail", Name: "mail_dovecot_tls", Title: "Dovecot TLS Minimum",
-				Status: "warn", Message: "Dovecot configuration not found",
+				Status: "warn", Message: "Dovecot configuration not found", NotChecked: true,
 			})
 		} else {
 			results = append(results, store.AuditResult{
 				Category: "mail", Name: "mail_dovecot_tls", Title: "Dovecot TLS Minimum",
 				Status: "fail", Message: "Dovecot ssl_min_protocol not set to TLSv1.2 or higher",
-				Fix: "Set 'ssl_min_protocol = TLSv1.2' in /etc/dovecot/conf.d/10-ssl.conf.",
+				Fix:        "Set 'ssl_min_protocol = TLSv1.2' in /etc/dovecot/conf.d/10-ssl.conf.",
+				NotChecked: dovecotUnread,
 			})
 		}
 	}
@@ -2090,9 +2150,14 @@ func webUsersWithNobody(users []string) []string {
 // user. The result keeps the historical os_nobody_cron name so stored
 // audits and dashboards stay comparable across platforms.
 func auditWebUserCrontab(spoolDir string, users []string) store.AuditResult {
+	unread := false
 	for _, user := range users {
 		info, err := osFS.Stat(filepath.Join(spoolDir, user))
-		if err != nil || info.Size() == 0 {
+		if err != nil {
+			unread = unread || !errors.Is(err, os.ErrNotExist)
+			continue
+		}
+		if info.Size() == 0 {
 			continue
 		}
 		return store.AuditResult{
@@ -2104,6 +2169,7 @@ func auditWebUserCrontab(spoolDir string, users []string) store.AuditResult {
 	return store.AuditResult{
 		Category: "os", Name: "os_nobody_cron", Title: "Web User Crontab",
 		Status: "pass", Message: fmt.Sprintf("No crontab with content for web server user(s) %s", strings.Join(users, ", ")),
+		NotChecked: unread,
 	}
 }
 

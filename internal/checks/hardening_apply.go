@@ -261,7 +261,7 @@ var autoFixCautions = map[string]string{
 // the caution for fixes that can disrupt a working host.
 func annotateAutoFixes(results []store.AuditResult, installs []phpInstall) {
 	for i := range results {
-		if results[i].Status == "pass" {
+		if results[i].NotChecked || results[i].Status == "pass" {
 			continue
 		}
 		results[i].AutoFix = autoFixDescription(results[i], installs)
@@ -347,6 +347,9 @@ func ApplyHardening(cfg *config.Config, category string, names []string) ([]Hard
 }
 
 func skipReason(r store.AuditResult) string {
+	if r.NotChecked {
+		return "The audit could not check this setting."
+	}
 	if r.Status == "pass" {
 		return "Already passing."
 	}

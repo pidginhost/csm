@@ -256,6 +256,7 @@ func TestActionKnownWriterFixtures(t *testing.T) {
 		{"respond.quarantine_file", "", "/home/alice/public_html/x.php", "path"},
 		{"respond.clean_file", "", "/home/alice/public_html/y.php", "path"},
 		{"operate.undo_hardening", "", "ssh_max_auth_tries", "opaque"},
+		{"respond.reapply_hardening", "", "ssh_max_auth_tries", "opaque"},
 	} {
 		t.Run(tc.op+"/"+tc.action, func(t *testing.T) {
 			a := NewAnonymizer(testSalt())

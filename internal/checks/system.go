@@ -143,9 +143,17 @@ func kmodPkgCutoff(store *state.Store, now time.Time) time.Time {
 }
 
 func loadModuleList() []string {
+	modules, err := readModuleList()
+	if err != nil {
+		return nil // a partial list would read as unloaded modules
+	}
+	return modules
+}
+
+func readModuleList() ([]string, error) {
 	f, err := osFS.Open("/proc/modules")
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer func() { _ = f.Close() }()
 
@@ -157,10 +165,7 @@ func loadModuleList() []string {
 			modules = append(modules, fields[0])
 		}
 	}
-	if scanner.Err() != nil {
-		return nil
-	}
-	return modules
+	return modules, scanner.Err()
 }
 
 // CheckRPMIntegrity verifies the packages an intruder gains most from

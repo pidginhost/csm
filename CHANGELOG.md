@@ -34,6 +34,10 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM keeps alerting on unverified HAProxy and Nginx destinations.
 - CSM keeps security plugins active when PHP Shield coverage is uncertain.
 
+### Added
+
+- CSM reports lost hardening settings daily and can retry fixes you applied from the web UI.
+
 ### Changed
 
 - The setting for automatic permission fixes now appears in the web UI on servers without PHP too.

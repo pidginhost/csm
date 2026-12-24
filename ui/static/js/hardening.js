@@ -77,17 +77,23 @@
             var items = cats[cat];
             if (!items) continue;
 
-            var passed = 0, warned = 0, failed = 0, fixable = 0;
+            var warned = 0, failed = 0, unchecked = 0, fixable = 0;
             for (var j = 0; j < items.length; j++) {
-                if (items[j].status === 'pass') passed++;
+                if (items[j].status === 'pass') continue;
+                if (items[j].not_checked) unchecked++;
                 else if (items[j].status === 'warn') warned++;
                 else failed++;
-                if (items[j].status !== 'pass' && items[j].auto_fix) fixable++;
+                if (items[j].auto_fix) fixable++;
             }
 
             var badgeClass = 'bg-success', badgeText = 'All passed';
             if (failed > 0) { badgeClass = 'bg-danger'; badgeText = failed + ' failed'; }
             else if (warned > 0) { badgeClass = 'bg-warning'; badgeText = warned + ' warning' + (warned > 1 ? 's' : ''); }
+
+            if (unchecked) {
+                if (!failed && !warned) { badgeClass = 'bg-secondary'; badgeText = ''; }
+                badgeText += (badgeText ? ', ' : '') + unchecked + ' not checked';
+            }
 
             var card = document.createElement('div');
             card.className = 'card mb-2';
@@ -437,6 +443,18 @@
     ];
     var origRenderReport = renderReport;
     renderReport = function(report) {
+        // Older reports count placeholder passes and may offer fixes for
+        // unreadable settings. Use the same verified rows for display and export.
+        if (report && report.results && report.results.some(function(r) { return r.not_checked; })) {
+            report = Object.assign({}, report, {
+                score: null,
+                results: report.results.map(function(r) {
+                    return r.not_checked ? Object.assign({}, r, {
+                        status: 'not checked', message: 'Not checked', fix: '', auto_fix: ''
+                    }) : r;
+                })
+            });
+        }
         origRenderReport(report);
         _hardeningExportRows = ((report && report.results) || []).map(function(r) {
             return {

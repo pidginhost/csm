@@ -92,7 +92,8 @@ The [capability matrix](capability-matrix.md) has an "Action record" column. Tha
 - Mailbox suspension and the account-wide outgoing mail hold. A hold record carries the quoted `whmapi1 release_outgoing_email` command that lifts it.
 - An operator's release of a suspension or a hold (`operate.release_mailbox`), with one record per part undone.
 - Lifting Stalwart's ban of an address unblocked in CSM (`operate.clear_stalwart_ban`), with one record per ban.
-- Each undo of a Server Hardening fix that reaches the root worker (`operate.undo_hardening`), with one record per undo, refused ones included. Applying fixes does not write here.
+- Each undo of a Server Hardening fix that reaches the root worker (`operate.undo_hardening`), with one record per undo, refused ones included. Applying fixes from the page does not write here.
+- Each lost Server Hardening fix that CSM tried to apply again (`respond.reapply_hardening`), with one record per fix.
 
 Everything else appears in the daemon log only. Tests exercise the operation paths, including failures and concurrent blocks.
 

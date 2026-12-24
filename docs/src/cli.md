@@ -599,6 +599,10 @@ The records live in `/var/lib/csm-hardening-undo`, which only root can read or w
 - The daemon only lists their names to show the Undo button.
 - An undo request carries only the fix name.
 
+### When a fix is lost
+
+CSM audits the host once a day. When a setting you fixed from the Server Hardening page is lost, CSM can apply the fix again. See [Lost hardening fixes](auto-response.md#lost-hardening-fixes). A fix you undid is not applied again.
+
 ## Remediation
 
 | Command | Description |

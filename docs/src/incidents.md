@@ -810,6 +810,7 @@ Attribution gaps:
 | `ftp_login_after_bruteforce` | security event |  |  |
 | `full_scan_file_too_large` | ignored | self-health |  |
 | `group_writable_php` | ignored | posture |  |
+| `hardening_regression` | ignored | posture |  |
 | `htaccess_auto_prepend` | security event |  |  |
 | `htaccess_cgi_handler_abuse` | security event |  |  |
 | `htaccess_errordocument_hijack` | security event |  |  |

@@ -16,6 +16,13 @@ import (
 const sctpBlockFix = "Set the effective modprobe install directive to 'install sctp /bin/false' if this host does not need SCTP."
 
 func auditSCTP() store.AuditResult {
+	r := auditSCTPState()
+	// Every answer CSM could get is a pass or a fail.
+	r.NotChecked = r.Status == "warn"
+	return r
+}
+
+func auditSCTPState() store.AuditResult {
 	r := store.AuditResult{Category: "os", Name: "os_sctp_blocked", Title: "SCTP Kernel Module Blocked", Status: "warn"}
 	cfg, _ := readKernelConfigText()
 	config := sctpKernelConfig(cfg)

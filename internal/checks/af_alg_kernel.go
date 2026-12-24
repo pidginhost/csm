@@ -3,7 +3,9 @@ package checks
 import (
 	"bytes"
 	"compress/gzip"
+	"errors"
 	"os"
+	"os/exec"
 	"strings"
 
 	"github.com/pidginhost/csm/internal/kernelcare"
@@ -115,11 +117,19 @@ func readKernelRelease() (string, error) {
 // KernelCare is absent or the call fails. Kernel mitigations search it for
 // the CVEs they cover.
 func KernelCarePatchInfo() string {
+	info, _ := kernelCarePatchInfo()
+	return info
+}
+
+// kernelCarePatchInfo is KernelCarePatchInfo that also reports whether the
+// answer is known. A timeout comes back as an empty answer without an error;
+// a host without kcarectl has no livepatches.
+func kernelCarePatchInfo() (string, bool) {
 	out, err := cmdExec.Run("kcarectl", "--patch-info")
 	if err != nil {
-		return ""
+		return "", errors.Is(err, exec.ErrNotFound)
 	}
-	return string(out)
+	return string(out), len(out) > 0
 }
 
 // KernelConfigText returns the running kernel's build config and whether it

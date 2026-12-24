@@ -23,6 +23,7 @@ func TestApplyHardeningCautionsRequireExplicitNames(t *testing.T) {
 		for _, selection := range []string{"omitted", "empty", "explicit", "ordinary"} {
 			t.Run(category.name+"/"+selection, func(t *testing.T) {
 				useCPanelPlatform(t)
+				withHardeningUndoDir(t)
 				path := withTempSSHDConfig(t, "MaxAuthTries 6\nUseDNS yes\nX11Forwarding no\n")
 				dir := t.TempDir()
 				oldSysctl, oldShadow, oldTmp := hardeningSysctlConfPath, hardeningShadowPath, hardeningTmpDirs
@@ -31,6 +32,15 @@ func TestApplyHardeningCautionsRequireExplicitNames(t *testing.T) {
 				hardeningTmpDirs = nil
 				t.Cleanup(func() { hardeningSysctlConfPath, hardeningShadowPath, hardeningTmpDirs = oldSysctl, oldShadow, oldTmp })
 				withMockOS(t, &mockOS{
+					readFile: func(name string) ([]byte, error) {
+						switch name {
+						case "/proc/sys/kernel/randomize_va_space", "/proc/sys/net/ipv4/conf/all/rp_filter":
+							return []byte("0\n"), nil
+						case "/var/cpanel/cpanel.config":
+							return []byte("alwaysredirecttossl=0\ncookieipvalidation=loose\nnobodyspam=0\nmaxemailsperhour=0\n"), nil
+						}
+						return nil, os.ErrNotExist
+					},
 					open: func(name string) (*os.File, error) {
 						if name == path {
 							return os.Open(path)
