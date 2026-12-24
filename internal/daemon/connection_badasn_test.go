@@ -24,7 +24,7 @@ func TestEvaluateConnectionEventFlagsBadASNForNonRoot(t *testing.T) {
 		Comm:    "miner",
 	}
 
-	got := evaluateConnectionEvent(cfg, platform.MTAIdents{}, ev, "alice")
+	got := evaluateConnectionEvent(t.Context(), cfg, platform.MTAIdents{}, ev, "alice")
 	var found *struct{ ts bool }
 	for i := range got {
 		if got[i].Check == "bad_asn_outbound" {
@@ -58,7 +58,7 @@ func TestEvaluateConnectionEventSkipsRootBadASN(t *testing.T) {
 		Comm:    "miner",
 	}
 
-	for _, f := range evaluateConnectionEvent(cfg, platform.MTAIdents{}, ev, "root") {
+	for _, f := range evaluateConnectionEvent(t.Context(), cfg, platform.MTAIdents{}, ev, "root") {
 		if f.Check == "bad_asn_outbound" {
 			t.Fatalf("BPF root event must not flag bad_asn_outbound; got %+v", f)
 		}
@@ -83,7 +83,7 @@ func TestEvaluateConnectionEventGoodASNNotFlagged(t *testing.T) {
 		Comm:    "curl",
 	}
 
-	for _, f := range evaluateConnectionEvent(cfg, platform.MTAIdents{}, ev, "alice") {
+	for _, f := range evaluateConnectionEvent(t.Context(), cfg, platform.MTAIdents{}, ev, "alice") {
 		if f.Check == "bad_asn_outbound" {
 			t.Fatalf("good ASN must not flag bad_asn_outbound; got %+v", f)
 		}

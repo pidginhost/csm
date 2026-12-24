@@ -63,7 +63,7 @@ var serverLocalPorts = map[uint16]bool{
 // LiveConnections evaluates against cached proxy destinations so a refresh
 // cannot block the event consumer. Its finding for a system account can be a
 // proxy whose destinations are not verified yet, so the consumer asks
-// EvaluateConnection again outside the event loop before it reports one.
+// IsProxyBackend outside the event loop before it reports one.
 type connectionMode bool
 
 const (
@@ -73,6 +73,16 @@ const (
 
 func EvaluateConnection(cfg *config.Config, uid uint32, dstIP net.IP, dstPort, localPort uint16, proto, user string) (alert.Finding, bool) {
 	return scanConnections.EvaluateConnection(cfg, uid, dstIP, dstPort, localPort, proto, user)
+}
+
+// IsProxyBackend confirms only the proxy exemption. A later change in local
+// routes or host addresses cannot explain a connection already observed.
+func IsProxyBackend(uid uint32, user string, ip net.IP, port uint16) bool {
+	return scanConnections.proxyBackend(uid, user, ip, port)
+}
+
+func (mode connectionMode) proxyBackend(uid uint32, user string, ip net.IP, port uint16) bool {
+	return mode.haproxyBackend(uid, user, ip, port) || mode.nginxBackend(uid, ip, port)
 }
 
 // EvaluateConnection returns a finding when the connection should be reported.
@@ -106,7 +116,7 @@ func (mode connectionMode) EvaluateConnection(cfg *config.Config, uid uint32, ds
 	if uid < 1000 && safeUserPorts[user][dstPort] {
 		return alert.Finding{}, false
 	}
-	if localContainerAddress(dstIP) || mode.haproxyBackend(uid, user, dstIP, dstPort) || mode.nginxBackend(uid, dstIP, dstPort) {
+	if localContainerAddress(dstIP) || mode.proxyBackend(uid, user, dstIP, dstPort) {
 		return alert.Finding{}, false
 	}
 

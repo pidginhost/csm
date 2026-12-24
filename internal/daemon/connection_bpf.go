@@ -159,7 +159,7 @@ func (c *connectionBPF) QueueStatuses(now time.Time) map[string]queuehealth.Stat
 
 func (c *connectionBPF) Run(ctx context.Context) {
 	stopReader := c.reader.Start(ctx)
-	defer func() {
+	c.consume(ctx, c.reader.Events(), c.reader.Errors(), func() {
 		if c.uidRefresher != nil {
 			c.uidRefresher.Stop()
 		}
@@ -167,34 +167,35 @@ func (c *connectionBPF) Run(ctx context.Context) {
 		_ = c.link6.Close()
 		stopReader()
 		_ = c.objs.Close()
-	}()
+	})
+}
 
-	errorsCh := c.reader.Errors()
-	eventsCh := c.reader.Events()
+func (c *connectionBPF) consume(ctx context.Context, eventsCh <-chan queuehealth.Work[ConnectionEvent], errorsCh <-chan error, stop func()) {
 	pcCache, pcEnr := ProcessCtx()
 	// Verdict enrichment runs beside this loop, never inside it: the callback
 	// is a network round trip and this goroutine is the only reader of a
 	// 256-slot delivery queue.
 	enricher := c.enricher
-	// The loop also returns when the events channel closes, which does not
-	// cancel ctx; without a context of our own the wait below would never
-	// return.
+	// The reader can also close independently of ctx.
 	enrichCtx, stopEnricher := context.WithCancel(ctx)
 	enricher.start(enrichCtx)
+	var confirmer outboundConfirmer
 	defer func() {
+		// Detach the kernel producers before waiting on configuration or
+		// DNS. Confirmations can still use the verdict cache while draining.
+		stop()
+		confirmer.wait()
+		checks.WaitForProxyRefreshes()
 		stopEnricher()
 		enricher.wait()
 	}()
-	// Runs before the enricher stops: a confirmed finding still needs it.
-	var confirmer outboundConfirmer
-	defer confirmer.wait()
 	// Resolve MTA identities once; platform.Detect() probes the FS so
 	// keep it out of the per-event hot path.
 	mta := platform.LocalMTAIdentities(platform.Detect())
-	for {
+	// Cancellation stops the reader, which closes both channels. Drain
+	// every decoded event and any last reader error before returning.
+	for errorsCh != nil || eventsCh != nil {
 		select {
-		case <-ctx.Done():
-			return
 		case err, ok := <-errorsCh:
 			if !ok {
 				errorsCh = nil
@@ -203,17 +204,17 @@ func (c *connectionBPF) Run(ctx context.Context) {
 			emitBPFReaderError(c.alertCh, "connection", err)
 		case work, ok := <-eventsCh:
 			if !ok {
-				return
+				eventsCh = nil
+				continue
 			}
 			work.Process(func(ev ConnectionEvent) {
 				c.count.Add(1)
 				user := checks.LookupUser(ev.UID)
 				liveCfg := activeConnectionCfg(c.cfg)
-				for _, finding := range evaluateConnectionEvent(liveCfg, mta, ev, user) {
+				for _, finding := range evaluateConnectionEvent(ctx, liveCfg, mta, ev, user) {
 					attachProcessCtxToFinding(pcCache, pcEnr, &finding, ev)
 					confirmer.report(finding, ev.UID, func() bool {
-						_, report := checks.EvaluateConnection(liveCfg, ev.UID, ev.DstIP, ev.DstPort, 0, protoFromFamily(ev.Family), user)
-						return report
+						return !checks.IsProxyBackend(ev.UID, user, ev.DstIP, ev.DstPort)
 					}, func(finding alert.Finding) {
 						if bpfVerdictEnabled(liveCfg, ev) {
 							enricher.annotate(&finding, ev.DstIP.String(),

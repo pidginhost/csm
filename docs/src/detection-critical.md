@@ -148,9 +148,9 @@ Hosting accounts with those names are still reported.
 
 A backend can be an IP address or a hostname. CSM asks the host resolver about up to 128 names per proxy with a shared one-second deadline. A proxy keeps the address it looked up when it started, so CSM keeps up to 256 addresses per name for an hour after DNS last returned them, while the same workers and destinations remain configured. A name that never resolved exempts nothing.
 
-Only root-controlled files, links and directories count, including directories with no matching files. CSM reads `nginx.conf` in the detected Nginx directory or in [`web_server.config_dir`](configuration.md). If CSM cannot verify the running configuration or an Nginx configuration exceeds the read limits, the usual checks apply.
+At each refresh, CSM checks that only root controls the configuration files, links and directories, including directories with no matching files. CSM reads `nginx.conf` in the detected Nginx directory or in [`web_server.config_dir`](configuration.md). If CSM cannot verify the running configuration or an Nginx configuration exceeds the read limits, the usual checks apply.
 
-The live tracker verifies destinations in the background, before it reports a connection. An edit takes effect after the service reloads and CSM refreshes its cache.
+The live BPF tracker verifies proxy destinations in the background. If all verification slots are busy, it reports the connection immediately. On shutdown it finishes processing queued events and pending checks. An edit takes effect after the service reloads and CSM refreshes its cache.
 
 ### Container networks
 
