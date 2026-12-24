@@ -27,6 +27,7 @@ import (
 	"bufio"
 	"context"
 	"database/sql"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
@@ -34,6 +35,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
@@ -201,16 +203,24 @@ func withAccount(ctx context.Context, creds Creds, limit int, use func(context.C
 // The driver assembles packets before handing a row to database/sql. It
 // also drains unread rows on Close after detaching its cancellation handler.
 // Bound both on the single-use connection, including the handshake.
+//
+// The driver also makes room for every column that a reply claims to have, so
+// the claim is checked first. Each read ends with its packet: the server
+// cannot send a reply ahead of the command and have it taken for something else.
 type queryConn struct {
 	net.Conn
-	readMu    sync.Mutex
-	remaining int
-	abort     context.CancelCauseFunc
+	readMu     sync.Mutex
+	buffered   *bufio.Reader
+	packetLeft int
+	remaining  int
+	// awaitsReply is set from a command until its column count or error.
+	awaitsReply atomic.Bool
+	abort       context.CancelCauseFunc
 }
 
 func newQueryConn(ctx context.Context, raw net.Conn, limit int, abort context.CancelCauseFunc) *queryConn {
 	context.AfterFunc(ctx, func() { _ = raw.Close() })
-	return &queryConn{Conn: raw, remaining: limit, abort: abort}
+	return &queryConn{Conn: raw, buffered: bufio.NewReader(raw), remaining: limit, abort: abort}
 }
 
 func (c *queryConn) Read(p []byte) (int, error) {
@@ -218,13 +228,85 @@ func (c *queryConn) Read(p []byte) (int, error) {
 	// together, without blocking cancellation or writes.
 	c.readMu.Lock()
 	defer c.readMu.Unlock()
+	if len(p) == 0 {
+		return 0, nil
+	}
 	if c.remaining == 0 {
 		c.abort(ErrResultTooLarge)
 		return 0, ErrResultTooLarge
 	}
-	n, err := c.Conn.Read(p[:min(len(p), c.remaining)])
+	if c.packetLeft == 0 {
+		if err := c.startPacket(); err != nil {
+			return 0, err
+		}
+	}
+	n, err := c.buffered.Read(p[:min(len(p), c.remaining, c.packetLeft)])
 	c.remaining -= n
+	c.packetLeft -= n
 	return n, err
+}
+
+const (
+	packetHeaderSize = 4
+	maxPacketBody    = 1<<24 - 1
+)
+
+func (c *queryConn) startPacket() error {
+	header, err := c.buffered.Peek(packetHeaderSize)
+	if err != nil {
+		return err
+	}
+	size := int(header[0]) | int(header[1])<<8 | int(header[2])<<16
+	if c.awaitsReply.Load() && size > 0 {
+		// A count takes up to nine bytes.
+		start, err := c.buffered.Peek(packetHeaderSize + min(size, 9))
+		if err != nil {
+			return err
+		}
+		columns, final := replyColumns(start[packetHeaderSize:])
+		// The next packet would continue one of the largest size.
+		if columns > maxColumns || size == maxPacketBody {
+			c.abort(ErrResultTooLarge)
+			return ErrResultTooLarge
+		}
+		if final {
+			c.awaitsReply.Store(false)
+		}
+	}
+	c.packetLeft = packetHeaderSize + size
+	return nil
+}
+
+// replyColumns reads the column count at the start of a reply. After an OK or
+// a request for a local file, which is refused, another reply can follow.
+func replyColumns(body []byte) (columns uint64, final bool) {
+	width := 0
+	switch body[0] {
+	case 0x00, 0xfb:
+		return 0, false
+	case 0xff: // an error
+		return 0, true
+	case 0xfc:
+		width = 2
+	case 0xfd:
+		width = 3
+	case 0xfe:
+		width = 8
+	default:
+		return uint64(body[0]), true
+	}
+	var count [8]byte
+	copy(count[:width], body[1:])
+	return binary.LittleEndian.Uint64(count[:]), true
+}
+
+// Write notes the start of a command, whose first packet has number zero. The
+// login continues the numbers of the server.
+func (c *queryConn) Write(p []byte) (int, error) {
+	if len(p) >= packetHeaderSize && p[3] == 0 {
+		c.awaitsReply.Store(true)
+	}
+	return c.Conn.Write(p)
 }
 
 // PerAccountExec returns the number of rows changed using the same account
@@ -283,6 +365,9 @@ func runQuery(ctx context.Context, db *sql.DB, query string, args ...any) ([]str
 // maxResultBytes bounds one result. An account chooses the server its site
 // uses, and that server can ignore every LIMIT.
 const maxResultBytes = 256 << 20
+
+// maxColumns is the most that MySQL and MariaDB allow in one result.
+const maxColumns = 4096
 
 // ErrResultTooLarge means the query could not be checked in full.
 var ErrResultTooLarge = errors.New("mysqlclient: result is too large")
