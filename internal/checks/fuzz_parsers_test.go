@@ -1145,7 +1145,10 @@ func FuzzParseSieveFilter(f *testing.F) {
 	f.Add("")
 	f.Add("# comment only\n")
 	f.Fuzz(func(t *testing.T, content string) {
-		rules := parseSieveFilter(content)
+		rules, err := parseSieveFilter(content)
+		if err != nil && len(rules) != 0 {
+			t.Fatalf("%d rules with error %v", len(rules), err)
+		}
 		mb := filterMailbox{localPart: "u", domain: "example.com"}
 		_ = scoreFilterRules(rules, mb, map[string]bool{"example.com": true}, nil)
 		_ = sieveTestMatchesAll(tokenizeSieve(content))

@@ -27,7 +27,10 @@ func parseValiasFileForFindingsFiltered(path, domain string, localDomains map[st
 }
 
 func valiasFindings(data []byte, path, domain string, localDomains map[string]bool, knownForwarders []string, includeExternal bool) []alert.Finding {
-	entries, _ := checks.ParseValiasEntries(bytes.NewReader(data), domain)
+	entries, err := checks.ParseValiasEntries(bytes.NewReader(data), domain)
+	if finding, oversized := checks.OversizedFileFinding("email_suspicious_forwarder", path, err); oversized {
+		return []alert.Finding{finding}
+	}
 
 	var findings []alert.Finding
 	for _, e := range entries {

@@ -27,6 +27,7 @@ import (
 	"bufio"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -215,7 +216,18 @@ func runQuery(ctx context.Context, db *sql.DB, query string, args ...any) ([]str
 		return nil, fmt.Errorf("mysqlclient: query: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
+	return collectRows(rows, maxResultBytes)
+}
 
+// maxResultBytes bounds one result. An account chooses the server its site
+// uses, and that server can ignore every LIMIT.
+const maxResultBytes = 256 << 20
+
+var errResultTooLarge = errors.New("mysqlclient: result is too large")
+
+// collectRows formats rows as `mysql -N -B` prints them.
+func collectRows(rows *sql.Rows, limit int) ([]string, error) {
+	const rowOverhead = 64
 	cols, err := rows.Columns()
 	if err != nil {
 		return nil, fmt.Errorf("mysqlclient: columns: %w", err)
@@ -241,7 +253,11 @@ func runQuery(ctx context.Context, db *sql.DB, query string, args ...any) ([]str
 				parts[i] = "NULL"
 			}
 		}
-		out = append(out, strings.Join(parts, "\t"))
+		row := strings.Join(parts, "\t")
+		if limit -= rowOverhead + len(row); limit < 0 {
+			return nil, errResultTooLarge
+		}
+		out = append(out, row)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("mysqlclient: iterate: %w", err)

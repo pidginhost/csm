@@ -379,7 +379,9 @@ func appendFoldedHeaderValue(current, continuation string) string {
 	if current == "" {
 		return continuation
 	}
-	if continuation == "" {
+	// A sender can fold one header into any number of lines, and each one
+	// copies the value.
+	if continuation == "" || len(current)+len(continuation) >= MaxSpoolHeaderBytes {
 		return current
 	}
 	return current + " " + continuation

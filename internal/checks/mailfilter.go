@@ -922,7 +922,7 @@ func CheckMailFilters(ctx context.Context, cfg *config.Config, st *state.Store) 
 			applyMailFilterCorroboration(collected)
 			return findingsFromPending(collected)
 		}
-		data, err := osFS.ReadFile(path)
+		data, err := readLinkedTenantFile(path)
 		if pending, oversized := oversizedMailFilter(ctx, path, mailboxFromFilterPath(path), mailFilterMechanismExim, err); oversized {
 			collected = append(collected, pending)
 			if st.Baselining() {
@@ -1133,7 +1133,11 @@ func scanSieveMailFilters(ctx context.Context, db *store.DB, cfg *config.Config,
 		if ctx.Err() != nil {
 			return out, false
 		}
-		data, err := osFS.ReadFile(path)
+		data, err := readLinkedTenantFile(path)
+		var rules []filterRule
+		if err == nil {
+			rules, err = parseSieveFilter(string(data))
+		}
 		if pending, oversized := oversizedMailFilter(ctx, path, mailboxFromSievePath(path), mailFilterMechanismSieve, err); oversized {
 			// A deduplicated active link may change before the store merge.
 			for _, pointer := range activePointers[path] {
@@ -1165,7 +1169,6 @@ func scanSieveMailFilters(ctx context.Context, db *store.DB, cfg *config.Config,
 		}
 		mb := mailboxFromSievePath(path)
 		contentKey := mb.String() + "\x00" + currentHash
-		rules := parseSieveFilter(string(data))
 		pending := mailFilterPendings(path, mb, rules, localDomains, cfg.EmailProtection.KnownForwarders, isNew, mailFilterMechanismSieve)
 		if len(pending) > 0 && !reportedContent[contentKey] {
 			reportedContent[contentKey] = true

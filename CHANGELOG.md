@@ -17,6 +17,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Abuse reports and responses to the central abuse list now use only addresses read from sources that local accounts cannot write.
 - Abuse reports now skip allowed and whitelisted addresses, trusted proxies and the server's own addresses.
 - CSM limits how much data it unpacks from a downloaded WordPress plugin or GeoIP archive.
+- CSM limits the size and nesting of the site files, mail headers, database results and service replies it reads.
 
 ### Added
 
@@ -34,6 +35,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 ### Fixed
 
 - Queued findings now survive a restart even when a subnet spray includes an invalid timestamp.
+- A threat feed download that breaks off no longer replaces the complete list.
 - Installing the CSM package in an unprivileged container now completes, with a warning when the container cannot protect the CSM binary.
 - If package removal stops, CSM explains what to fix and reports whether the service is running or its status is unknown.
 - CSM still reports successful cPanel logins from several addresses without blocking or challenging any of them.

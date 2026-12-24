@@ -1239,6 +1239,8 @@ func (db *ThreatDB) rebuildFeedLookup(feedNames map[string]bool) (int, int) {
 	return totalIPs, len(nets)
 }
 
+const maxFeedBytes = 10 << 20
+
 func downloadFeed(client *http.Client, url string) ([]string, []*net.IPNet, error) {
 	resp, err := client.Get(url)
 	if err != nil {
@@ -1250,7 +1252,7 @@ func downloadFeed(client *http.Client, url string) ([]string, []*net.IPNet, erro
 		return nil, nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 
-	limited := io.LimitReader(resp.Body, 10*1024*1024)
+	limited := &io.LimitedReader{R: resp.Body, N: maxFeedBytes + 1}
 	scanner := bufio.NewScanner(limited)
 
 	var ips []string
@@ -1278,6 +1280,13 @@ func downloadFeed(client *http.Client, url string) ([]string, []*net.IPNet, erro
 		if net.ParseIP(ip) != nil {
 			ips = append(ips, ip)
 		}
+	}
+	// A part of the feed must not replace the complete list held.
+	if err := scanner.Err(); err != nil {
+		return nil, nil, err
+	}
+	if limited.N <= 0 {
+		return nil, nil, fmt.Errorf("feed is larger than %d bytes", maxFeedBytes)
 	}
 
 	return ips, nets, nil

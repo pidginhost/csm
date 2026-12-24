@@ -26,7 +26,10 @@ if true
 
 func scoreSieve(t *testing.T, content string, mb filterMailbox, localDomains map[string]bool, known []string) []filterFinding {
 	t.Helper()
-	rules := parseSieveFilter(content)
+	rules, err := parseSieveFilter(content)
+	if err != nil {
+		t.Fatal(err)
+	}
 	return scoreFilterRules(rules, mb, localDomains, known)
 }
 

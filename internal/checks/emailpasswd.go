@@ -181,7 +181,7 @@ func checkHIBPWithContext(ctx context.Context, plaintext string) int {
 		return 0
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxServiceReplyBytes))
 	if err != nil {
 		return 0
 	}

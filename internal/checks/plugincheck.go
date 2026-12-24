@@ -86,7 +86,7 @@ func fetchWPOrgPluginInfo(ctx context.Context, slug string) (store.PluginInfo, e
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxServiceReplyBytes))
 	if err != nil {
 		return store.PluginInfo{}, fmt.Errorf("wporg: reading response body: %w", err)
 	}

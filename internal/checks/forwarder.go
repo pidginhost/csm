@@ -41,7 +41,11 @@ type ValiasEntry struct {
 // ParseValiasEntries reads a valiases file for fileDomain and returns one
 // entry per destination. cPanel keys aliases by full address
 // ("bob@example.com"); a bare key ("bob", "*") belongs to fileDomain.
+// A file whose entries repeat more text than an account file may hold is
+// refused as too large: every entry can become a finding with its own copy.
 func ParseValiasEntries(r io.Reader, fileDomain string) ([]ValiasEntry, error) {
+	const entryOverhead = 128
+	budget := accountFileMaxBytes
 	var entries []ValiasEntry
 	// Callers already bound the file. A smaller line limit would drop
 	// every alias following a long line.
@@ -61,6 +65,9 @@ func ParseValiasEntries(r io.Reader, fileDomain string) ([]ValiasEntry, error) {
 		for _, d := range splitValiasDests(rawDest) {
 			if d == "" {
 				continue
+			}
+			if budget -= entryOverhead + len(key) + len(d); budget < 0 {
+				return nil, errAccountFileTooLarge
 			}
 			entries = append(entries, ValiasEntry{LocalPart: localPart, Domain: domain, Dest: d})
 		}

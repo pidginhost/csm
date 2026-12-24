@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -1217,7 +1218,7 @@ func queryAbuseIPDB(client *http.Client, ip, apiKey string, work *reputationQuer
 	}
 
 	var result abuseIPDBResponse
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxServiceReplyBytes)).Decode(&result); err != nil {
 		return 0, "", err
 	}
 

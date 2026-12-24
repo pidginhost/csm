@@ -235,6 +235,12 @@ const (
 	maxPluginZipDirectoryBytes = 16 << 20
 )
 
+// maxPluginDownloads bounds the archives held in memory at once. The other
+// downloads wait for a slot; none is dropped.
+const maxPluginDownloads = 4
+
+var pluginDownloads = make(chan struct{}, maxPluginDownloads)
+
 // ErrPluginNotInWPOrg is returned when wordpress.org responds with HTTP 404
 // for a plugin slug+version. Plugins that are not in the wp.org repository
 // (paid forks, custom internal plugins, slugs that simply do not exist) need
@@ -452,7 +458,9 @@ func (c *Cache) fetchPluginWithRetry(slug, version string, attempt int) {
 		return
 	}
 
+	pluginDownloads <- struct{}{}
 	checksums, err := FetchPluginChecksums(slug, version)
+	<-pluginDownloads
 	if err == nil {
 		c.setPluginChecksums(slug, version, checksums)
 		c.clearFetching(key)

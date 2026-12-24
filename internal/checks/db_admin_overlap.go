@@ -74,7 +74,14 @@ func CheckAdminEmailOverlap(ctx context.Context, cfg *config.Config, _ *state.St
 			markCheckIncomplete(ctx, "admin_overlap")
 			continue
 		}
+		if len(emails) > maxAdminEmailsPerSite {
+			markCheckIncomplete(ctx, "admin_overlap")
+			emails = emails[:maxAdminEmailsPerSite]
+		}
 		for _, email := range emails {
+			if ctx.Err() != nil {
+				return nil
+			}
 			if err := db.RecordAdminEmail(email, account, creds.dbName, now); err != nil {
 				markCheckIncomplete(ctx, "admin_overlap")
 			}
@@ -97,6 +104,10 @@ func CheckAdminEmailOverlap(ctx context.Context, cfg *config.Config, _ *state.St
 	return buildAdminOverlapFindings(overlaps)
 }
 
+// maxAdminEmailsPerSite bounds one site, because recording an address writes
+// to disk and an account can add administrators without end.
+const maxAdminEmailsPerSite = 1000
+
 // adminEmailsForSite returns the lowercase admin emails currently
 // configured on the WordPress site. Uses the existing root-MySQL
 // helper so it works on cPanel hosts where wp-config passwords drift.
@@ -104,8 +115,8 @@ func adminEmailsForSite(creds wpDBCreds, prefix string) ([]string, error) {
 	query := fmt.Sprintf(
 		"SELECT DISTINCT LOWER(u.user_email) FROM `%susers` u "+
 			"JOIN `%susermeta` um ON u.ID = um.user_id "+
-			"WHERE um.meta_key = '%scapabilities' AND um.meta_value LIKE '%%administrator%%'",
-		prefix, prefix, prefix,
+			"WHERE um.meta_key = '%scapabilities' AND um.meta_value LIKE '%%administrator%%' LIMIT %d",
+		prefix, prefix, prefix, maxAdminEmailsPerSite+1,
 	)
 	rows, err := runMySQLQueryRootWithError(creds.dbName, query)
 	if err != nil {

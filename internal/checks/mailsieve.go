@@ -194,8 +194,9 @@ func decodeSieveEncodedCharacters(s string) string {
 		body := s[i+2 : end]
 		colon := strings.IndexByte(body, ':')
 		if colon < 0 {
-			out.WriteByte(s[i])
-			i++
+			// Any "${" inside ends at the same brace and has no colon either.
+			out.WriteString(s[i : end+1])
+			i = end + 1
 			continue
 		}
 		decoded, ok := decodeSieveCharacterSequence(strings.ToLower(strings.TrimSpace(body[:colon])), body[colon+1:])
@@ -280,6 +281,14 @@ var sieveActions = map[string]bool{
 	"return":   true,
 }
 
+const (
+	// maxSieveScriptBytes is above the size Pigeonhole compiles by default.
+	maxSieveScriptBytes = 2 << 20
+	// maxSieveFlattenSteps bounds the blocks and actions copied into rules:
+	// every block repeats the actions of the blocks around it.
+	maxSieveFlattenSteps = 1 << 20
+)
+
 type sieveOrderedAction struct {
 	position int
 	action   filterAction
@@ -340,7 +349,10 @@ func composeSieveFlow(first, second sieveTruth) sieveTruth {
 // scorer consumes: one rule per if/elsif/else branch plus the unconditional top
 // level, with ancestor actions folded into each branch so a keep in an outer
 // block still pairs with a redirect in an inner branch.
-func parseSieveFilter(content string) []filterRule {
+func parseSieveFilter(content string) ([]filterRule, error) {
+	if len(content) > maxSieveScriptBytes {
+		return nil, errAccountFileTooLarge
+	}
 	toks := tokenizeSieve(content)
 
 	top := &sieveNode{rule: filterRule{matchesAll: true}, reachable: true, flow: sieveAlways}
@@ -447,12 +459,17 @@ func parseSieveFilter(content string) []filterRule {
 	finishSieveBranchChain(pendingChain)
 
 	out := make([]filterRule, 0, len(nodes))
+	budget := maxSieveFlattenSteps
 	for _, n := range nodes {
 		if n.reachable && len(n.actions) > 0 {
-			out = append(out, flattenSieveNode(n))
+			rule, ok := flattenSieveNode(n, &budget)
+			if !ok {
+				return nil, errAccountFileTooLarge
+			}
+			out = append(out, rule)
 		}
 	}
-	return out
+	return out, nil
 }
 
 // sieveActionToFilter lowers one Sieve action into the Exim filterAction the
@@ -510,9 +527,12 @@ func sieveHasTag(args []sieveToken, tag string) bool {
 	return false
 }
 
-func flattenSieveNode(node *sieveNode) filterRule {
+func flattenSieveNode(node *sieveNode, budget *int) (filterRule, bool) {
 	var chain []*sieveNode
 	for n := node; n != nil; n = n.parent {
+		if *budget -= 1 + len(n.actions); *budget < 0 {
+			return filterRule{}, false
+		}
 		chain = append(chain, n)
 	}
 	var actions []sieveOrderedAction
@@ -533,7 +553,7 @@ func flattenSieveNode(node *sieveNode) filterRule {
 			break
 		}
 	}
-	return out
+	return out, true
 }
 
 type sieveTruth int

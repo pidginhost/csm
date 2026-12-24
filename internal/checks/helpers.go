@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -154,7 +155,7 @@ func runCmdStdoutContextReal(parent context.Context, name string, args ...string
 	defer cancel()
 
 	// #nosec G204 -- see package-level trust note above.
-	out, err := systemdrun.Output(exec.CommandContext(ctx, resolveSystemCommand(name), args...))
+	out, err := boundedOutput(exec.CommandContext(ctx, resolveSystemCommand(name), args...))
 	if ctx.Err() == context.DeadlineExceeded {
 		return nil, context.DeadlineExceeded
 	}
@@ -162,6 +163,48 @@ func runCmdStdoutContextReal(parent context.Context, name string, args ...string
 		return nil, parent.Err()
 	}
 	return out, err
+}
+
+const (
+	// maxServiceReplyBytes is far above any reply of the services asked.
+	maxServiceReplyBytes = 4 << 20
+	maxCommandStdout     = 64 << 20
+	maxCommandStderr     = 4 << 20
+)
+
+var errCommandOutputTooLarge = errors.New("command output is too large")
+
+// limitedOutput refuses a write past its limit. That closes the pipe, and a
+// command that goes on writing stops.
+type limitedOutput struct {
+	buf      bytes.Buffer
+	limit    int
+	exceeded bool
+}
+
+func (w *limitedOutput) Write(p []byte) (int, error) {
+	if len(p) > w.limit-w.buf.Len() {
+		w.exceeded = true
+		return 0, errCommandOutputTooLarge
+	}
+	return w.buf.Write(p)
+}
+
+// boundedOutput is systemdrun.Output with a limit: a command that runs as an
+// account, such as WP-CLI, prints what the account chooses.
+func boundedOutput(cmd *exec.Cmd) ([]byte, error) {
+	stdout := &limitedOutput{limit: maxCommandStdout}
+	stderr := &limitedOutput{limit: maxCommandStderr}
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	err := systemdrun.RunCmd(cmd)
+	if stdout.exceeded || stderr.exceeded {
+		return nil, errCommandOutputTooLarge
+	}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		exit.Stderr = stderr.buf.Bytes()
+	}
+	return stdout.buf.Bytes(), err
 }
 
 func runCmdWithEnvReal(name string, args []string, extraEnv ...string) ([]byte, error) {
