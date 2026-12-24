@@ -16,6 +16,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - With file quarantine on, CSM takes new libraries that no package owns off the system preload list and records how to undo it.
 - Abuse reports and responses to the central abuse list now use only addresses read from sources that local accounts cannot write.
 - Abuse reports now skip allowed and whitelisted addresses, trusted proxies and the server's own addresses.
+- CSM limits how much data it unpacks from a downloaded WordPress plugin or GeoIP archive.
 
 ### Added
 

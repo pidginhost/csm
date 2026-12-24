@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/pidginhost/csm/internal/zipdir"
 )
 
 // Plugin verification mirrors the core-file verification path: when an
@@ -224,6 +226,15 @@ func FetchPluginChecksums(slug, version string) (map[string]string, error) {
 
 const maxPluginZipBytes = 100 << 20 // 100 MB ceiling
 
+const (
+	// maxPluginUnpackedBytes caps all entries together. Anyone can publish a
+	// plugin, and entries below the entry cap can still add up to a bomb.
+	maxPluginUnpackedBytes = 1 << 30
+	// maxPluginZipDirectoryBytes caps the listing, which zip.NewReader loads
+	// into memory before the first entry is read.
+	maxPluginZipDirectoryBytes = 16 << 20
+)
+
 // ErrPluginNotInWPOrg is returned when wordpress.org responds with HTTP 404
 // for a plugin slug+version. Plugins that are not in the wp.org repository
 // (paid forks, custom internal plugins, slugs that simply do not exist) need
@@ -251,9 +262,27 @@ func fetchPluginChecksumsFromURL(url, slug string) (map[string]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading plugin zip: %w", err)
 	}
-	zr, err := zip.NewReader(bytes.NewReader(body), int64(len(body)))
+	return pluginZipChecksums(body, slug)
+}
+
+func pluginZipChecksums(body []byte, slug string) (map[string]string, error) {
+	archive := bytes.NewReader(body)
+	if _, err := zipdir.Read(archive, archive.Size(), maxPluginZipDirectoryBytes); err != nil {
+		return nil, fmt.Errorf("reading plugin zip directory: %w", err)
+	}
+	zr, err := zip.NewReader(archive, archive.Size())
 	if err != nil {
 		return nil, fmt.Errorf("opening plugin zip: %w", err)
+	}
+	// The zip reader refuses an entry that is longer than it declares.
+	// Records can share one compressed stream, so its size counts as well.
+	remaining := uint64(maxPluginUnpackedBytes)
+	for _, zf := range zr.File {
+		cost := max(zf.CompressedSize64, zf.UncompressedSize64)
+		if cost > remaining {
+			return nil, fmt.Errorf("plugin zip exceeds the unpacked size limit of %d bytes", maxPluginUnpackedBytes)
+		}
+		remaining -= cost
 	}
 	out := make(map[string]string, len(zr.File))
 	prefix := slug + "/"

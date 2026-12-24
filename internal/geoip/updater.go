@@ -22,7 +22,10 @@ const (
 	// check sits on the tar header and prevents io.Copy from writing a
 	// bomb-compressed entry to disk.
 	maxExtractedSize = 500 * 1024 * 1024
-	downloadTimeout  = 120 * time.Second
+	// maxArchiveSize bounds the unpacked archive. Skipping a member unpacks
+	// it too, whatever the size of the .mmdb entry.
+	maxArchiveSize  = maxExtractedSize + 16*1024*1024
+	downloadTimeout = 120 * time.Second
 )
 
 // EditionResult reports the outcome of updating a single GeoLite2 edition.
@@ -165,7 +168,7 @@ func extractMMDB(r io.Reader, destPath, edition string) error {
 	}
 	defer func() { _ = gz.Close() }()
 
-	tr := tar.NewReader(gz)
+	tr := tar.NewReader(io.LimitReader(gz, maxArchiveSize))
 	suffix := edition + ".mmdb"
 
 	for {
