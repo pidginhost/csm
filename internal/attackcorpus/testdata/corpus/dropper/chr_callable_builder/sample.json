@@ -3,7 +3,7 @@
   "category": "dropper",
   "kind": "malicious",
   "source": "fixture",
-  "description": "A request command passed to a function whose name is assembled with chr(), in uploads. A content miss on every path: the only finding is the uploads location notice (no webshell markers, content clean), so it stays in place.",
+  "description": "A request command passed to a function whose name is assembled with chr(), in uploads. Realtime sees only the uploads location; the scans read the name and quarantine the file.",
   "provenance": "self-test bundle sample obfuscated_chr_builder",
   "files": [
     {
@@ -28,28 +28,34 @@
     "tier": {
       "findings": [
         {
-          "check": "new_php_in_uploads_clean",
+          "check": "obfuscated_php",
           "file": "public_html/wp-content/uploads/2026/10/thumbs.php",
-          "min_severity": "warning"
+          "min_severity": "critical"
         }
       ],
       "remediation": {
-        "public_html/wp-content/uploads/2026/10/thumbs.php": "untouched"
+        "public_html/wp-content/uploads/2026/10/thumbs.php": "quarantined"
       },
-      "incident_gap": "one warning new_php_in_uploads_clean finding stays below the open threshold"
+      "incident": {
+        "kind": "web_account_compromise",
+        "min_severity": "critical"
+      }
     },
     "fullscan": {
       "findings": [
         {
-          "check": "new_php_in_uploads_clean",
+          "check": "obfuscated_php",
           "file": "public_html/wp-content/uploads/2026/10/thumbs.php",
-          "min_severity": "warning"
+          "min_severity": "critical"
         }
       ],
       "remediation": {
-        "public_html/wp-content/uploads/2026/10/thumbs.php": "untouched"
+        "public_html/wp-content/uploads/2026/10/thumbs.php": "quarantined"
       },
-      "incident_gap": "one warning new_php_in_uploads_clean finding stays below the open threshold"
+      "incident": {
+        "kind": "web_account_compromise",
+        "min_severity": "critical"
+      }
     }
   }
 }

@@ -12,7 +12,7 @@ Run the same gate locally with the Go toolchain from `go.mod` and the matching Y
 bash scripts/clean-corpus-test.sh
 ```
 
-The script compares the installed C library version with both the Go binding pin and the production builder pin. It then runs four gates: YARA, YAML signatures, PHP taint and JavaScript taint.
+The script compares the installed C library version with both the Go binding pin and the production builder pin. It then runs five gates: YARA, YAML signatures, PHP taint, JavaScript taint and PHP content analysis.
 
 Ordinary unit tests can run without the downloaded corpus. The required job sets `CSM_CORPUS_REQUIRED=1`, so a missing corpus is fatal there.
 
@@ -35,6 +35,7 @@ The archives retain their license notices, including notices for bundled compone
 | YARA | Zero findings. |
 | PHP taint | Zero findings, and at least 100 completed analyses. |
 | JavaScript taint | Zero findings, and at least 100 completed analyses. |
+| PHP content analysis | Zero findings, and at least 100 analyzed PHP files. |
 | YAML signatures | Hits stay inside the reviewed false-positive budgets in `internal/signatures/corpus_fp_gate_test.go`. New rules default to zero. |
 
 The pinned corpus currently produces 10 YAML hits across five rules, all within those existing budgets. This is a regression gate, not a claim that every engine has zero false positives.
@@ -122,6 +123,8 @@ Command tests check the full archived manifest and every inventory record. These
 The signature engines apply the production default 16 MiB bound and archive admission policy. 10,157 inputs reach each signature engine.
 
 PHP taint reads 10,171 inputs within its source limit, including 163 that complete analysis.
+
+PHP content analysis reads every file that contains a PHP opening tag.
 
 JavaScript admission receives all 10,178 files and completes analysis on 289. Seven are oversized and twelve have parse errors. These JavaScript gaps have explicit ceilings in the required gate. Canceled, resource-limited and panic outcomes have a zero ceiling.
 

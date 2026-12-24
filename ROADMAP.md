@@ -87,7 +87,6 @@ Two gates are open:
 
 ## Priority 5 -- known coverage gaps
 
-- Three obfuscation shapes are missed by both rule sets
 - Account and CMS scans on hosts without cPanel
 - CMS discovery deeper than one directory below a document root
 - Email AV on Postfix hosts

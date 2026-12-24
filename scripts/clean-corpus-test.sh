@@ -6,7 +6,7 @@ output="${CSM_CORPUS_REPORT_DIR:-$PWD/corpus-results}"
 mkdir -p "$output" .cache
 output=$(cd "$output" && pwd)
 # Old local reports must never satisfy the current run after a missing test.
-for report in yara.json yaml.json phptaint.json jstaint.json manifest.json inventory.json engines.txt tests.jsonl; do
+for report in yara.json yaml.json phptaint.json jstaint.json phpcontent.json manifest.json inventory.json engines.txt tests.jsonl; do
     : > "$output/$report"
 done
 stage=$(mktemp -d "$PWD/.cache/clean-corpus.XXXXXX")
@@ -27,13 +27,13 @@ go run ./scripts/clean-corpus \
     --cache "${CSM_CORPUS_ARCHIVE_CACHE:-.cache/clean-corpus-archives}" \
     --destination "$stage/corpus" --output "$output"
 export CSM_CORPUS_REQUIRED=1 CSM_CORPUS_REPORT_DIR="$output"
-export YARA_FP_CORPUS="$stage/corpus" PHPTAINT_CORPUS="$stage/corpus" CSM_JSTAINT_CORPUS="$stage/corpus"
+export YARA_FP_CORPUS="$stage/corpus" PHPTAINT_CORPUS="$stage/corpus" CSM_JSTAINT_CORPUS="$stage/corpus" PHPCONTENT_CORPUS="$stage/corpus"
 chmod -R go-w configs
 export CGO_LDFLAGS="$(pkg-config --libs --static yara_x_capi)"
 go test -json -count=1 -timeout=30m -tags yara \
-    ./internal/corpusgate ./internal/yara ./internal/signatures ./internal/phptaint ./internal/jstaint \
-    -run '^(TestRepositoryRulesAgainstCleanCorpus|TestRepositoryYAMLRulesAgainstCleanCorpus|TestYAMLGatesSoundOnCleanCorpus|TestCorpusGate|TestPreparePinnedCorpus|TestReportRejectsBadDetectorAndMissingInput|TestCleanCorpusGateRejectsAlwaysMatchingRule)$' \
+    ./internal/corpusgate ./internal/yara ./internal/signatures ./internal/phptaint ./internal/jstaint ./internal/checks \
+    -run '^(TestRepositoryRulesAgainstCleanCorpus|TestRepositoryYAMLRulesAgainstCleanCorpus|TestYAMLGatesSoundOnCleanCorpus|TestCorpusGate|TestPHPContentAgainstCleanCorpus|TestPreparePinnedCorpus|TestReportRejectsBadDetectorAndMissingInput|TestCleanCorpusGateRejectsAlwaysMatchingRule)$' \
     | tee "$output/tests.jsonl"
-for engine in yara yaml phptaint jstaint; do
+for engine in yara yaml phptaint jstaint phpcontent; do
     [[ -s "$output/$engine.json" ]]
 done

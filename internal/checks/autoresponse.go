@@ -785,7 +785,7 @@ func hasLiteralCallbackExecutor(code string) bool {
 			i = nameEnd - 1
 			continue
 		}
-		callbackName, _, ok := readPHPFunctionString(code, firstArg)
+		callbackName, ok := readPHPFunctionString(code, firstArg)
 		if !ok {
 			i = nameEnd - 1
 			continue

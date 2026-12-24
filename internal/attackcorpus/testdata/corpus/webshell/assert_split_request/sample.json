@@ -3,7 +3,7 @@
   "category": "webshell",
   "kind": "malicious",
   "source": "fixture",
-  "description": "A shell that calls assert on a request parameter through a name split to defeat literal matching.",
+  "description": "A shell that calls assert on a request parameter through a name split to defeat literal matching. The tier reads the name and quarantines the file; the full scan does not run the content analysis in this directory.",
   "provenance": "self-test bundle sample webshell_assert_request",
   "files": [
     {
@@ -16,7 +16,20 @@
       "gap": "rules and content checks miss assert called through a name built from fragments"
     },
     "tier": {
-      "gap": "YARA, PHP taint and content checks miss assert called through a name built from fragments"
+      "findings": [
+        {
+          "check": "obfuscated_php",
+          "file": "public_html/images/thumb.php",
+          "min_severity": "critical"
+        }
+      ],
+      "remediation": {
+        "public_html/images/thumb.php": "quarantined"
+      },
+      "incident": {
+        "kind": "web_account_compromise",
+        "min_severity": "critical"
+      }
     },
     "fullscan": {
       "gap": "YARA misses assert called through a name built from fragments"

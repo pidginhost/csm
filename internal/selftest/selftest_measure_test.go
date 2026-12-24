@@ -3,6 +3,7 @@ package selftest
 import (
 	"testing"
 
+	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/signatures"
 )
 
@@ -29,6 +30,24 @@ func TestRealtimeRulesMatchTheBundle(t *testing.T) {
 	assertBundle(t, Realtime, results)
 }
 
+// The same gate over the built-in PHP analysis, which resolves names the rule
+// engines can only match as text.
+func TestPHPAnalysisMatchesTheBundle(t *testing.T) {
+	assertBundle(t, PHP, Run(PHP, func(content []byte, _ string) ([]string, error) {
+		return checks.PHPContentIndicators(content), nil
+	}))
+}
+
+// A gap in one engine is a measurement. A sample every engine misses is a shell
+// the shipped detection does not see at all.
+func TestEverySampleIsDetectedBySomeEngine(t *testing.T) {
+	for _, s := range Samples() {
+		if s.Malicious && s.RealtimeGap && s.YaraGap && s.PHPGap {
+			t.Errorf("%s: no engine detects this sample", s.Name)
+		}
+	}
+}
+
 func assertBundle(t *testing.T, engine Engine, results []Result) {
 	t.Helper()
 	var detections, controls int
@@ -50,11 +69,11 @@ func assertBundle(t *testing.T, engine Engine, results []Result) {
 		case r.Error != "":
 			t.Errorf("%s: %s", r.Name, r.Error)
 		case r.KnownGap && r.Detected:
-			t.Errorf("%s: the %s rules now detect this; clear the recorded gap in the bundle", r.Name, engine)
+			t.Errorf("%s: the %s engine now detects this; clear the recorded gap in the bundle", r.Name, engine)
 		case r.Malicious && !r.KnownGap && !r.Detected:
-			t.Errorf("%s: the %s rules no longer detect this sample (%s)", r.Name, engine, r.Description)
+			t.Errorf("%s: the %s engine no longer detects this sample (%s)", r.Name, engine, r.Description)
 		case !r.Malicious && r.Detected:
-			t.Errorf("%s: the %s rules fire on a benign control (%s): %v", r.Name, engine, r.Description, r.Rules)
+			t.Errorf("%s: the %s engine fires on a benign control (%s): %v", r.Name, engine, r.Description, r.Rules)
 		}
 	}
 }
@@ -79,7 +98,7 @@ func TestBundleHasBenignControls(t *testing.T) {
 // and marking a control would turn a false positive into an expectation.
 func TestBenignSamplesCarryNoGaps(t *testing.T) {
 	for _, s := range Samples() {
-		if !s.Malicious && (s.RealtimeGap || s.YaraGap) {
+		if !s.Malicious && (s.RealtimeGap || s.YaraGap || s.PHPGap) {
 			t.Errorf("%s is a benign control but records a detection gap", s.Name)
 		}
 	}

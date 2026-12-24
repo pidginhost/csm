@@ -43,12 +43,15 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 - CSM reports lost hardening settings daily and can retry fixes you applied from the web UI.
 - CSM reports unverified proxy destinations even during shutdown.
+- Scheduled scans catch more hidden PHP commands and avoid false alarms in plugins.
+- Some crafted PHP files no longer hold up scheduled content scans.
 
 ### Changed
 
 - A change to system passwords, SSH server settings, system cron jobs or root's crontab now raises one alert instead of two or three.
 - The setting for automatic permission fixes now appears in the web UI on servers without PHP too.
 - The Findings page groups findings on the same file in one expandable row.
+- `csm selftest` now also measures the built-in PHP analysis, separately from the rule sets.
 
 ### Fixed
 

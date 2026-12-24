@@ -3,7 +3,7 @@
   "category": "dropper",
   "kind": "malicious",
   "source": "fixture",
-  "description": "A loader that builds base64_decode from fragments and evaluates the decoded command shell. The tier rates it High only, below the Critical its responder needs, so it stays in place.",
+  "description": "A loader that builds base64_decode from fragments and evaluates the decoded command shell. The tier reads the name and quarantines the file.",
   "provenance": "self-test bundle sample obfuscated_base64_loader",
   "files": [
     {
@@ -18,15 +18,18 @@
     "tier": {
       "findings": [
         {
-          "check": "suspicious_php_content",
+          "check": "obfuscated_php",
           "file": "public_html/wp-content/cache/object/loader.php",
-          "min_severity": "high"
+          "min_severity": "critical"
         }
       ],
       "remediation": {
-        "public_html/wp-content/cache/object/loader.php": "untouched"
+        "public_html/wp-content/cache/object/loader.php": "quarantined"
       },
-      "incident_gap": "one high suspicious_php_content finding stays below the open threshold"
+      "incident": {
+        "kind": "web_account_compromise",
+        "min_severity": "critical"
+      }
     },
     "fullscan": {
       "gap": "YARA misses base64_decode built from fragments, and the full scan content pass raised nothing outside uploads"

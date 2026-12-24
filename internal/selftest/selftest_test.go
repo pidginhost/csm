@@ -6,7 +6,7 @@ import (
 )
 
 func TestScanErrorsFailEverySampleKind(t *testing.T) {
-	for _, engine := range []Engine{Realtime, Yara} {
+	for _, engine := range []Engine{Realtime, Yara, PHP} {
 		results := Run(engine, func([]byte, string) ([]string, error) {
 			return nil, errors.New("engine failed")
 		})
@@ -31,14 +31,14 @@ func TestSummaryRejectsEmptyRun(t *testing.T) {
 func TestDecodeErrorsFailEverySampleKind(t *testing.T) {
 	for _, sample := range []Sample{
 		{Name: "detected", Malicious: true},
-		{Name: "gap", Malicious: true, RealtimeGap: true, YaraGap: true},
+		{Name: "gap", Malicious: true, RealtimeGap: true, YaraGap: true, PHPGap: true},
 		{Name: "benign"},
 	} {
 		for _, encoded := range []string{"invalid!", ""} {
 			t.Run(sample.Name+"/"+encoded, func(t *testing.T) {
 				sample.Encoded = encoded
 				withSamples(t, []Sample{sample})
-				for _, engine := range []Engine{Realtime, Yara} {
+				for _, engine := range []Engine{Realtime, Yara, PHP} {
 					results := Run(engine, func([]byte, string) ([]string, error) {
 						t.Fatal("invalid sample reached scanner")
 						return nil, nil
@@ -57,7 +57,7 @@ func TestDecodeErrorsFailEverySampleKind(t *testing.T) {
 
 func TestRunRejectsEmptyBundle(t *testing.T) {
 	withSamples(t, nil)
-	for _, engine := range []Engine{Realtime, Yara} {
+	for _, engine := range []Engine{Realtime, Yara, PHP} {
 		results := Run(engine, func([]byte, string) ([]string, error) {
 			t.Fatal("empty bundle reached scanner")
 			return nil, nil
@@ -69,7 +69,7 @@ func TestRunRejectsEmptyBundle(t *testing.T) {
 }
 
 func TestRunRequiresWorkingDetection(t *testing.T) {
-	for _, engine := range []Engine{Realtime, Yara} {
+	for _, engine := range []Engine{Realtime, Yara, PHP} {
 		results := Run(engine, func([]byte, string) ([]string, error) { return nil, nil })
 		if summary := Summarize(results); !summary.Failed() || summary.Missed == 0 {
 			t.Fatalf("%s: a scanner returning nothing passed: %+v", engine, summary)
@@ -78,7 +78,7 @@ func TestRunRequiresWorkingDetection(t *testing.T) {
 }
 
 func TestRunGatesBothDirectionsAndFalsePositives(t *testing.T) {
-	for _, engine := range []Engine{Realtime, Yara} {
+	for _, engine := range []Engine{Realtime, Yara, PHP} {
 		for _, tc := range []struct {
 			name     string
 			sample   Sample
@@ -86,7 +86,7 @@ func TestRunGatesBothDirectionsAndFalsePositives(t *testing.T) {
 			want     Summary
 		}{
 			{"lost detection", Sample{Malicious: true}, false, Summary{Missed: 1}},
-			{"closed gap", Sample{Malicious: true, RealtimeGap: true, YaraGap: true}, true, Summary{ClosedGaps: 1}},
+			{"closed gap", Sample{Malicious: true, RealtimeGap: true, YaraGap: true, PHPGap: true}, true, Summary{ClosedGaps: 1}},
 			{"false positive", Sample{}, true, Summary{FalsePositives: 1}},
 		} {
 			t.Run(string(engine)+"/"+tc.name, func(t *testing.T) {

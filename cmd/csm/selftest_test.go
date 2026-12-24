@@ -99,14 +99,24 @@ func TestSelfTestRunsReportYaraAvailability(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runs: %v", err)
 	}
-	if len(runs) != 2 {
-		t.Fatalf("got %d engines, want both measured or explicitly skipped", len(runs))
+	if len(runs) != 3 {
+		t.Fatalf("got %d engines, want all measured or explicitly skipped", len(runs))
 	}
 	if runs[0].Engine != selftest.Realtime {
 		t.Fatalf("first engine = %q, want realtime", runs[0].Engine)
 	}
-	if runs[1].Engine != selftest.Yara || (runs[1].Skipped == "") != yara.Available() {
-		t.Fatalf("YARA availability = %v, run = %+v", yara.Available(), runs[1])
+	if runs[1].Engine != selftest.PHP || runs[1].Skipped != "" || len(runs[1].Results) != len(selftest.Samples()) {
+		t.Fatalf("second engine = %+v, want a measured PHP analysis", runs[1])
+	}
+	if runs[2].Engine != selftest.Yara || (runs[2].Skipped == "") != yara.Available() {
+		t.Fatalf("YARA availability = %v, run = %+v", yara.Available(), runs[2])
+	}
+	var out bytes.Buffer
+	if err := writeSelfTest(&out, "../../configs", runs, false); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "php analysis (built in, uses no rules)") {
+		t.Errorf("output does not separate the built-in analysis from the rule sets:\n%s", out.String())
 	}
 	for _, run := range runs {
 		if run.Skipped == "" && run.Summary.Failed() {

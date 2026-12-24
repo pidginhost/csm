@@ -2066,3 +2066,27 @@ func FuzzKernelVersionNewer(f *testing.F) {
 		}
 	})
 }
+
+// The scan resolves names from attacker-written source, so it must survive any
+// bytes and never report one call as more than two independent indicators.
+func FuzzPHPIndirectCallIndicators(f *testing.F) {
+	for _, src := range []string{
+		`$a='ass'.'ert'; $a($_GET['c']);`,
+		`$a="\x61${b}{$c}$d"; $a{0}[1]['k'](`,
+		`$s=chr(0x73).chr('121').chr(-1).chr(99999999999); $s($_POST);`,
+		`$f=''; foreach([115,121,300] as $k => $c) $f.=chr($c); $f($_REQUEST);`,
+		"$d='115121115116101109'; $x=<<<A\n$d\nA;\n('a'.('b'))($_COOKIE)",
+		`$a="`, `$a[`, `chr(`, `('`, `$`, `\`, "",
+	} {
+		f.Add(src)
+	}
+	f.Fuzz(func(t *testing.T, src string) {
+		got := phpIndirectCallIndicators("<?php " + src)
+		if len(got) > 2 {
+			t.Fatalf("one mechanism reported %d indicators: %v", len(got), got)
+		}
+		if again := phpIndirectCallIndicators("<?php " + src); strings.Join(again, "|") != strings.Join(got, "|") {
+			t.Fatalf("results differ between runs: %v and %v", got, again)
+		}
+	})
+}

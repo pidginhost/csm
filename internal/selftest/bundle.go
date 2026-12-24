@@ -39,8 +39,18 @@ var samples = []Sample{
 		Encoded:     "PD9waHAgJHM9Y2hyKDExNSkuY2hyKDEyMSkuY2hyKDExNSkuY2hyKDExNikuY2hyKDEwMSkuY2hyKDEwOSk7ICRzKCRfR0VUWydjbWQnXSk7ID8+Cg==",
 	},
 	{
+		Name:        "obfuscated_digit_builder",
+		RealtimeGap: true,
+		YaraGap:     true,
+		Ext:         ".php",
+		Malicious:   true,
+		Description: "a request command passed to a callable function whose name is decoded from a digit string, three digits per character",
+		Encoded:     "PD9waHAgJGQ9JzExNTEyMTExNTExNjEwMTEwOSc7ICRmPScnOyBmb3IoJGk9MDskaTxzdHJsZW4oJGQpOyRpKz0zKXskZi49Y2hyKChpbnQpc3Vic3RyKCRkLCRpLDMpKTt9ICRmKCRfR0VUWydjbWQnXSk7ID8+Cg==",
+	},
+	{
 		Name:        "uploader_form",
 		RealtimeGap: true,
+		PHPGap:      true,
 		Ext:         ".php",
 		Malicious:   true,
 		Description: "an unauthenticated upload form that writes to a caller-supplied path",
@@ -48,6 +58,7 @@ var samples = []Sample{
 	},
 	{
 		Name:        "htaccess_php_in_uploads",
+		PHPGap:      true,
 		Ext:         ".htaccess",
 		Malicious:   true,
 		Description: "an access file that makes image extensions execute as PHP",
