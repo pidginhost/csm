@@ -82,6 +82,10 @@ func IsSubdomainOrEqual(candidate, base string) bool {
 // without unbounded memory.
 const MaxSpoolHeaderBytes = 32 * 1024
 
+// maxFoldedHeaderBytes bounds the folded lines of one header. Exim refuses a
+// message whose headers together are larger, unless header_maxsize is raised.
+const maxFoldedHeaderBytes = 1 << 20
+
 // Headers is the parsed envelope + interesting RFC 5322 fields from a
 // cPanel-Exim spool -H file. EnvelopeUser comes from the file's line 2
 // (the local UID under which Exim accepted the message); the RFC 5322
@@ -167,6 +171,13 @@ func ParseHeadersReader(r io.Reader) (Headers, error) {
 	var preamble []string
 	lastHeader := ""
 	skippingDeleted := false
+	// Joined once: a sender can fold a header into any number of lines.
+	var folded []string
+	foldedBytes := 0
+	unfold := func() {
+		appendEximHeaderContinuation(&h, lastHeader, strings.Join(folded, " "))
+		folded, foldedBytes = nil, 0
+	}
 	for sc.Scan() {
 		line := sc.Text()
 		if !inHeaders {
@@ -183,11 +194,15 @@ func ParseHeadersReader(r io.Reader) (Headers, error) {
 		// (including folded continuation lines) and flag is a single Exim
 		// marker ('T', 'F', 'R', '*', space, etc.).
 		if isFoldedHeaderLine(line) {
-			if !skippingDeleted && lastHeader != "" {
-				appendEximHeaderContinuation(&h, lastHeader, line)
+			if value := trimLeadingSpace(line); value != "" && !skippingDeleted && lastHeader != "" {
+				if foldedBytes += len(value) + 1; foldedBytes > maxFoldedHeaderBytes {
+					return Headers{}, fmt.Errorf("folded header: %w", bufio.ErrTooLong)
+				}
+				folded = append(folded, value)
 			}
 			continue
 		}
+		unfold()
 		lastHeader = ""
 		skippingDeleted = false
 		name, value, deleted, ok := parseEximHeaderLine(line)
@@ -205,6 +220,7 @@ func ParseHeadersReader(r io.Reader) (Headers, error) {
 	if err := sc.Err(); err != nil {
 		return Headers{}, fmt.Errorf("scan spool: %w", err)
 	}
+	unfold()
 	if !inHeaders {
 		return Headers{}, errors.New("missing header section separator")
 	}
@@ -355,8 +371,7 @@ func setEximHeaderValue(h *Headers, name, value string) (string, bool) {
 	}
 }
 
-func appendEximHeaderContinuation(h *Headers, name, line string) {
-	value := trimLeadingSpace(line)
+func appendEximHeaderContinuation(h *Headers, name, value string) {
 	switch name {
 	case "from":
 		h.From = appendFoldedHeaderValue(h.From, value)
@@ -379,9 +394,7 @@ func appendFoldedHeaderValue(current, continuation string) string {
 	if current == "" {
 		return continuation
 	}
-	// A sender can fold one header into any number of lines, and each one
-	// copies the value.
-	if continuation == "" || len(current)+len(continuation) >= MaxSpoolHeaderBytes {
+	if continuation == "" {
 		return current
 	}
 	return current + " " + continuation

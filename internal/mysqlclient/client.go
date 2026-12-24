@@ -59,7 +59,9 @@ type Creds struct {
 // dsn returns a go-sql-driver/mysql connection string. Empty Host
 // falls back to the Unix socket path the mysql CLI uses on cPanel
 // hosts; this matches the historical default when -h was omitted.
-func (c Creds) dsn() string {
+func (c Creds) dsn() string { return c.config().FormatDSN() }
+
+func (c Creds) config() *mysql.Config {
 	cfg := mysql.NewConfig()
 	cfg.User = c.User
 	cfg.Passwd = c.Password
@@ -71,7 +73,39 @@ func (c Creds) dsn() string {
 	cfg.Loc = time.Local
 
 	cfg.Net, cfg.Addr = c.networkAddr()
-	return cfg.FormatDSN()
+	return cfg
+}
+
+// openAccount returns a handle whose connections deliver at most limit bytes.
+// The driver holds a whole row before it hands over any of it.
+func openAccount(creds Creds, limit int64) (*sql.DB, error) {
+	cfg := creds.config()
+	cfg.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		return &limitedConn{Conn: conn, left: limit}, nil
+	}
+	connector, err := mysql.NewConnector(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return sql.OpenDB(connector), nil
+}
+
+type limitedConn struct {
+	net.Conn
+	left int64
+}
+
+func (c *limitedConn) Read(p []byte) (int, error) {
+	if c.left <= 0 {
+		return 0, errResultTooLarge
+	}
+	n, err := c.Conn.Read(p[:min(int64(len(p)), c.left)])
+	c.left -= int64(n)
+	return n, err
 }
 
 func (c Creds) networkAddr() (string, string) {
@@ -150,7 +184,7 @@ func PerAccountQuery(ctx context.Context, creds Creds, query string, args ...any
 	if fn := getPerAccountQueryMock(); fn != nil {
 		return fn(ctx, creds, query, args...)
 	}
-	db, err := sql.Open("mysql", creds.dsn())
+	db, err := openAccount(creds, maxResultBytes)
 	if err != nil {
 		return nil, fmt.Errorf("mysqlclient: open: %w", err)
 	}
@@ -167,7 +201,7 @@ func PerAccountQuery(ctx context.Context, creds Creds, query string, args ...any
 // PerAccountExec returns the number of rows changed using the same account
 // and schema as PerAccountQuery.
 func PerAccountExec(ctx context.Context, creds Creds, stmt string, args ...any) (int64, error) {
-	db, err := sql.Open("mysql", creds.dsn())
+	db, err := openAccount(creds, maxResultBytes)
 	if err != nil {
 		return 0, err
 	}
@@ -241,6 +275,13 @@ func collectRows(rows *sql.Rows, limit int) ([]string, error) {
 	for rows.Next() {
 		if err := rows.Scan(scanArgs...); err != nil {
 			return nil, fmt.Errorf("mysqlclient: scan: %w", err)
+		}
+		size := 0
+		for _, v := range raw {
+			size += len(v.String)
+		}
+		if size > limit {
+			return nil, errResultTooLarge
 		}
 		parts := make([]string, len(cols))
 		for i, v := range raw {
