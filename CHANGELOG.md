@@ -28,6 +28,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM now installs its ModSecurity rules on Apache and Nginx servers without cPanel, where ModSecurity is in use.
 - `csm doctor` now warns when ModSecurity runs without the CSM rules, or when they only log.
 - The ModSec Rules page now works without any `modsec` settings.
+- `csm doctor` and the status API now name sites that several scans in a row could not read.
 
 ### Changed
 
@@ -55,6 +56,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - WordPress transient alerts stay listed when the local database server is overloaded.
 - On CloudLinux, CSM no longer asks for a reboot when KernelCare already covers the newer installed kernel.
 - The next scan still reports changes to DNS records, kernel modules, certificates and MySQL superusers that a canceled scan could not report.
+- One site that CSM cannot read no longer keeps fixed database, plugin and performance alerts of other accounts listed.
+- Alerts about outdated and vulnerable plugins stay listed while CSM cannot read the plugins of a site.
 
 ## [4.23.0] - 2026-12-24
 

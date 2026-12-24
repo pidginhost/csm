@@ -289,7 +289,7 @@ func CheckDatabaseContent(ctx context.Context, _ *config.Config, st *state.Store
 
 	coverage := &dbScanCoverage{}
 	installs, panelDomains := wpInstallsWithDomains(ctx, "db_content")
-	coverage.discoveryIncomplete = checkMarkedIncomplete(ctx, "db_content")
+	coverage.discoveryIncomplete = checkHasGap(ctx, "db_content")
 	if len(installs) == 0 {
 		return appendDatabaseScanIncompleteFinding(ctx, nil, coverage)
 	}
@@ -321,15 +321,18 @@ func CheckDatabaseContent(ctx context.Context, _ *config.Config, st *state.Store
 	// database are affected installs too, but must not repeat its queries.
 	seenDatabases := make(map[string]string, len(wpConfigs))
 	completedScopes := make(map[string]bool)
+	// scopeRoots are the sites that lead to each database.
+	scopeRoots := make(map[string][]string)
 	for _, wpConfig := range wpConfigs {
 		if ctx.Err() != nil {
 			return findings
 		}
-		user := wpConfigUser(filepath.Dir(wpConfig))
+		root := filepath.Dir(wpConfig)
+		user := wpConfigUser(root)
 		creds, complete := parseWPConfigChecked(wpConfig)
 		if !complete {
 			coverage.record("unreadable_config", wpConfig)
-			markCheckIncomplete(ctx, "db_content")
+			markSiteUnread(ctx, "db_content", root)
 			continue
 		}
 		if creds.dbName == "" || creds.dbUser == "" {
@@ -337,21 +340,25 @@ func CheckDatabaseContent(ctx context.Context, _ *config.Config, st *state.Store
 			// healthy alias must not retire findings this install could not
 			// examine, regardless of which config discovery returned first.
 			if prefix, ok := resolveTablePrefix(creds); creds.dbName != "" && ok {
-				completedScopes[dbContentDedupKey(user, creds, prefix)] = false
+				scope := dbContentDedupKey(user, creds, prefix)
+				completedScopes[scope] = false
+				scopeRoots[scope] = append(scopeRoots[scope], root)
 			}
 			coverage.record("missing_credentials", wpConfig)
-			markCheckIncomplete(ctx, "db_content")
+			markSiteUnread(ctx, "db_content", root)
 			continue
 		}
 		prefix, ok := resolveTablePrefix(creds)
 		if !ok {
 			coverage.record("unresolved_table_prefix", wpConfig)
-			markCheckIncomplete(ctx, "db_content")
+			markSiteUnread(ctx, "db_content", root)
 			continue
 		}
 		creds.tablePrefix = prefix
 		creds.docrootServed = servedRoots[wpConfig]
 		creds.panelDomains = domainOwnership
+		scope := dbContentDedupKey(user, creds, prefix)
+		scopeRoots[scope] = append(scopeRoots[scope], root)
 		databaseKey := strings.Join([]string{
 			user, creds.dbHost, creds.dbName, creds.dbUser, creds.dbPass, prefix,
 			strconv.FormatBool(creds.multisite),
@@ -359,6 +366,7 @@ func CheckDatabaseContent(ctx context.Context, _ *config.Config, st *state.Store
 		if reason, duplicate := seenDatabases[databaseKey]; duplicate {
 			if reason != "" {
 				coverage.record(reason, wpConfig)
+				markSiteUnread(ctx, "db_content", root)
 			}
 			continue
 		}
@@ -371,7 +379,6 @@ func CheckDatabaseContent(ctx context.Context, _ *config.Config, st *state.Store
 		// Stamp each install's own slice before merging: the host-wide
 		// summary appended below must never inherit an owner.
 		installFindings := capPhantomAuthorFindings(wpInstallScanner(ctx, user, creds, prefix), maxPhantomAuthorsReported)
-		scope := dbContentDedupKey(user, creds, prefix)
 		multisiteLimited := false
 		for i := range installFindings {
 			installFindings[i].CoverageScope = scope
@@ -395,10 +402,14 @@ func CheckDatabaseContent(ctx context.Context, _ *config.Config, st *state.Store
 		seenDatabases[databaseKey] = reason
 		if reason != "" {
 			coverage.record(reason, wpConfig)
-			markCheckIncomplete(ctx, "db_content")
+			markSiteUnread(ctx, "db_content", root)
 		}
 	}
 
+	for i := range findings {
+		scope := findings[i].CoverageScope
+		findings[i].CoverageScope = state.UnitScope(scope, scopeRoots[scope]...)
+	}
 	recordCompletedCoverageScopes(ctx, "db_content", completedScopes)
 	return appendDatabaseScanIncompleteFinding(ctx, findings, coverage)
 }
@@ -469,7 +480,7 @@ func wpConfigUser(path string) string {
 const dbContentHostCoverageDedupKey = "install_coverage"
 
 func appendDatabaseScanIncompleteFinding(ctx context.Context, findings []alert.Finding, coverage *dbScanCoverage) []alert.Finding {
-	if !checkMarkedIncomplete(ctx, "db_content") {
+	if !checkHasGap(ctx, "db_content") {
 		return findings
 	}
 	// A multisite-limit warning covers only its own network. Suppress the

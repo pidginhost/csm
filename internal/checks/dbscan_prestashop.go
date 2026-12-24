@@ -81,9 +81,12 @@ func CheckPrestaShopContent(ctx context.Context, cfg *config.Config, store *stat
 		if ctx.Err() != nil {
 			return findings
 		}
-		findings = append(findings, scanPrestaShopInstall(ctx, prestashopRoot(marker), store)...)
+		root := prestashopRoot(marker)
+		findings = append(findings, scanSite(ctx, root, func(ctx context.Context) []alert.Finding {
+			return scanPrestaShopInstall(ctx, root, store)
+		})...)
 	}
-	return findings
+	return shareScopes(findings)
 }
 
 func prestashopRoot(marker string) string {

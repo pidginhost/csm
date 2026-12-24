@@ -113,9 +113,18 @@ func scanCMSInstalls(ctx context.Context, cfg *config.Config, store *state.Store
 		if ctx.Err() != nil {
 			return findings
 		}
-		findings = append(findings, scan(ctx, path, store)...)
+		root := cmsSiteRoot(path, patterns[0])
+		findings = append(findings, scanSite(ctx, root, func(ctx context.Context) []alert.Finding {
+			return scan(ctx, path, store)
+		})...)
 	}
-	return findings
+	return shareScopes(findings)
+}
+
+// cmsSiteRoot is the document root of a configuration file found by pattern,
+// whose first two parts are the account and the document root.
+func cmsSiteRoot(path, pattern string) string {
+	return strings.TrimSuffix(path, "/"+strings.SplitN(pattern, "/", 3)[2])
 }
 
 // cmsAdminFindings reports CMS administrator rows. With a store, the first

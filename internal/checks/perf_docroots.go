@@ -43,7 +43,7 @@ func SetUserdataDomainsPathForTest(path string) func() {
 // Sites found by web server discovery are scanned but carry no fix
 // authority yet, so they are not listed here.
 func validatedDocroots(cfg *config.Config) []string {
-	rootSet, _ := configuredDocrootSet(cfg)
+	rootSet, _, _ := configuredDocrootSet(cfg)
 	return webRootPaths(rootSet)
 }
 
@@ -62,11 +62,13 @@ func ResolveValidatedDocroots(cfg *config.Config) []string {
 // Roots are de-duplicated and path-sorted. Nested roots stay in the list so
 // each gets its own full depth allowance; the scanner assigns the nested
 // subtree to the more-specific root to avoid duplicate work and findings.
-func validatedDocrootSet(ctx context.Context, cfg *config.Config) ([]docrootScanRoot, bool) {
+//
+// unread are roots that the panel maps and the scan could not follow.
+func validatedDocrootSet(ctx context.Context, cfg *config.Config) (roots []docrootScanRoot, unread []string, complete bool) {
 	if platform.Detect().Panel != platform.PanelNone {
 		return configuredDocrootSet(cfg)
 	}
-	roots, complete := scanWebRoots(ctx, cfg)
+	roots, complete = scanWebRoots(ctx, cfg)
 	byPath := make(map[string]docrootScanRoot, len(roots))
 	for _, root := range roots {
 		root.path = filepath.Clean(root.path)
@@ -74,10 +76,10 @@ func validatedDocrootSet(ctx context.Context, cfg *config.Config) ([]docrootScan
 			byPath[root.path] = root
 		}
 	}
-	return sortedDocrootScanRoots(byPath), complete
+	return sortedDocrootScanRoots(byPath), nil, complete
 }
 
-func configuredDocrootSet(cfg *config.Config) ([]docrootScanRoot, bool) {
+func configuredDocrootSet(cfg *config.Config) (roots []docrootScanRoot, unread []string, complete bool) {
 	configured, _, complete := configuredWebRoots(cfg, checkedWebRootGlob)
 	byPath := make(map[string]docrootScanRoot, len(configured))
 	for _, root := range configured {
@@ -86,7 +88,7 @@ func configuredDocrootSet(cfg *config.Config) ([]docrootScanRoot, bool) {
 	}
 
 	if platform.Detect().Panel == platform.PanelNone {
-		return sortedDocrootScanRoots(byPath), complete
+		return sortedDocrootScanRoots(byPath), unread, complete
 	}
 
 	data, err := osFS.ReadFile(userdataDomainsPath)
@@ -94,7 +96,7 @@ func configuredDocrootSet(cfg *config.Config) ([]docrootScanRoot, bool) {
 		if vhostMapFailureIsIncomplete(err) {
 			complete = false
 		}
-		return sortedDocrootScanRoots(byPath), complete
+		return sortedDocrootScanRoots(byPath), unread, complete
 	}
 	vhosts, parsedComplete := parseUserdataDomainRootsChecked(string(data))
 	complete = complete && parsedComplete
@@ -113,14 +115,14 @@ func configuredDocrootSet(cfg *config.Config) ([]docrootScanRoot, bool) {
 		}
 		exists, pathComplete := docrootMapRootIsSafe(homeBase, accountHome, clean)
 		if !pathComplete {
-			complete = false
+			unread = append(unread, clean)
 		}
 		if !exists {
 			continue
 		}
 		byPath[clean] = docrootScanRoot{path: clean, account: vhost.user}
 	}
-	return sortedDocrootScanRoots(byPath), complete
+	return sortedDocrootScanRoots(byPath), unread, complete
 }
 
 func sortedDocrootScanRoots(byPath map[string]docrootScanRoot) []docrootScanRoot {

@@ -47,7 +47,7 @@ func TestFindAllWPInstalls_CollapsesWWWSymlink(t *testing.T) {
 		},
 	})
 
-	results := findAllWPInstalls(context.Background())
+	results, _ := findAllWPInstalls(context.Background())
 	want := map[string]bool{
 		"/home/alice/public_html/wp-config.php": true,
 		"/home/alice/shop/wp-config.php":        true,

@@ -36,6 +36,25 @@ type wpDiscovery struct {
 	// incomplete records that discovery could not see the whole host. Findings
 	// from an incomplete scan must survive the cycle's purge.
 	incomplete bool
+	// unread are directories that may hold an install discovery could not
+	// see. Only the findings of the sites in and below them must survive.
+	unread []string
+}
+
+// addUnread takes a directory that holds or may hold an install.
+func (d *wpDiscovery) addUnread(dir string) { d.unread = append(d.unread, dir) }
+
+// addUnresolved takes a document root whose links could not be followed.
+// Findings name an install by its resolved directory: the place that could
+// not be read, or for a bad link any that it led to before in the account.
+func (d *wpDiscovery) addUnresolved(dir string, err error) {
+	d.addUnread(dir)
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) && filepath.IsAbs(pathErr.Path) {
+		d.addUnread(pathErr.Path)
+	} else if home := wpInstallAccountRoot(filepath.Join(dir, "wp-config.php")); home != "" {
+		d.addUnread(home)
+	}
 }
 
 // apply credits the coverage gap to the check that asked for the installs.
@@ -43,10 +62,15 @@ type wpDiscovery struct {
 // recorded under its own name or its findings are purged as if the scan had
 // been complete.
 func (d wpDiscovery) apply(ctx context.Context, gapCheck string) {
-	if !d.incomplete || gapCheck == "" {
+	if gapCheck == "" {
 		return
 	}
-	markCheckIncomplete(ctx, gapCheck)
+	if d.incomplete {
+		markCheckIncomplete(ctx, gapCheck)
+	}
+	for _, dir := range d.unread {
+		markSiteUnread(ctx, gapCheck, dir)
+	}
 }
 
 // wpInstalls returns every WordPress installation visible to CSM, honouring the
@@ -163,7 +187,7 @@ func discoverWPInstalls(ctx context.Context, account string) wpDiscovery {
 		info, err := osFS.Lstat(path)
 		if err != nil {
 			if missingIsIncomplete || !errors.Is(err, fs.ErrNotExist) {
-				d.incomplete = true
+				d.addUnread(filepath.Dir(path))
 			}
 			return
 		}
@@ -173,7 +197,7 @@ func discoverWPInstalls(ctx context.Context, account string) wpDiscovery {
 			// account's would have that tenant's database inventoried and
 			// attributed to this one. The install is dropped and the gap
 			// recorded instead.
-			d.incomplete = true
+			d.addUnread(filepath.Dir(path))
 			return
 		}
 		seen[path] = true
@@ -247,7 +271,7 @@ func discoverWPInstalls(ctx context.Context, account string) wpDiscovery {
 						continue
 					}
 				}
-				d.incomplete = true
+				d.addUnresolved(root, err)
 				continue
 			}
 			mappedRoots[wpConfig] = true
@@ -284,12 +308,12 @@ func discoverWPInstalls(ctx context.Context, account string) wpDiscovery {
 		if _, err := osFS.Lstat(primary); err == nil {
 			canonical, resolveErr := canonicalWPInstallPath(primary)
 			if resolveErr != nil {
-				d.incomplete = true
+				d.addUnresolved(filepath.Dir(primary), resolveErr)
 			} else {
 				add(canonical, scope, homeState, false)
 			}
 		} else if !errors.Is(err, fs.ErrNotExist) {
-			d.incomplete = true
+			d.addUnread(filepath.Dir(primary))
 		}
 	}
 	for _, pattern := range []string{
@@ -301,13 +325,13 @@ func discoverWPInstalls(ctx context.Context, account string) wpDiscovery {
 		if err != nil {
 			d.incomplete = true
 		}
-		for _, path := range matches {
+		for _, match := range matches {
 			// A symlinked document root (cPanel's www -> public_html) resolves
 			// to its target first, so one install is not discovered twice and
 			// an alias is not mistaken for a directory that is never a root.
-			path, err = canonicalWPInstallPath(path)
+			path, err := canonicalWPInstallPath(match)
 			if err != nil {
-				d.incomplete = true
+				d.addUnresolved(filepath.Dir(match), err)
 				continue
 			}
 			if seen[path] || skipWPDiscoveryPath(path) {

@@ -84,12 +84,22 @@ type Snapshot struct {
 	// IncompleteChecks names the checks that the last scans in a row could not
 	// complete, with the number of those scans. Their earlier findings stay.
 	IncompleteChecks map[string]int `json:"incomplete_checks,omitempty"`
+
+	// UnreadSites names the sites that the last scans in a row could not read,
+	// with the checks that tried. The earlier findings of these sites stay.
+	UnreadSites map[string][]string `json:"unread_sites,omitempty"`
 }
 
 // IncompleteCheckProvider is implemented by daemons that count the scans a
 // check could not complete.
 type IncompleteCheckProvider interface {
 	IncompleteChecks() map[string]int
+}
+
+// UnreadSiteProvider is implemented by daemons that count the scans a site
+// could not be read.
+type UnreadSiteProvider interface {
+	UnreadSites() map[string][]string
 }
 
 // ShieldCoverageProvider is implemented by daemons that track PHP Shield

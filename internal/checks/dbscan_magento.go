@@ -145,23 +145,27 @@ func CheckMagentoContent(ctx context.Context, cfg *config.Config, store *state.S
 	// M2 discovery first (active version). Rank by mtime desc so recently
 	// touched installs are processed first when the check timeout cuts
 	// iteration short.
-	m2Files := cmsDropSuspended(cmsDiscover(ctx, "db_content_magento", "*/public_html/app/etc/env.php", "*/*/app/etc/env.php"))
+	const env, local = "*/public_html/app/etc/env.php", "*/public_html/app/etc/local.xml"
+	m2Files := cmsDropSuspended(cmsDiscover(ctx, "db_content_magento", env, "*/*/app/etc/env.php"))
 	for _, path := range rankCMSConfigs(ctx, "db_content_magento", m2Files, accountScanMaxFiles(ctx, cfg)) {
 		if ctx.Err() != nil {
 			return findings
 		}
 		account := magentoAccountFromPath(path)
-		creds, err := parseMagentoM2(ctx, path)
+		root := cmsSiteRoot(path, env)
+		creds, err := parseMagentoM2(withScannedSite(ctx, root), path)
 		if err != nil || creds.dbName == "" || creds.dbUser == "" {
-			markCheckIncomplete(ctx, "db_content_magento")
+			markSiteUnread(ctx, "db_content_magento", root)
 			continue
 		}
 		seenAccounts[account] = true
-		findings = append(findings, scanMagentoInstall(ctx, path, account, creds, store)...)
+		findings = append(findings, scanSite(ctx, root, func(ctx context.Context) []alert.Finding {
+			return scanMagentoInstall(ctx, path, account, creds, store)
+		})...)
 	}
 
 	// M1 fallback for hosts where env.php is absent or unparseable.
-	m1Files := cmsDropSuspended(cmsDiscover(ctx, "db_content_magento", "*/public_html/app/etc/local.xml", "*/*/app/etc/local.xml"))
+	m1Files := cmsDropSuspended(cmsDiscover(ctx, "db_content_magento", local, "*/*/app/etc/local.xml"))
 	for _, path := range rankCMSConfigs(ctx, "db_content_magento", m1Files, accountScanMaxFiles(ctx, cfg)) {
 		if ctx.Err() != nil {
 			return findings
@@ -170,14 +174,17 @@ func CheckMagentoContent(ctx context.Context, cfg *config.Config, store *state.S
 		if seenAccounts[account] {
 			continue
 		}
-		creds, err := parseMagentoM1(ctx, path)
+		root := cmsSiteRoot(path, local)
+		creds, err := parseMagentoM1(withScannedSite(ctx, root), path)
 		if err != nil || creds.dbName == "" || creds.dbUser == "" {
-			markCheckIncomplete(ctx, "db_content_magento")
+			markSiteUnread(ctx, "db_content_magento", root)
 			continue
 		}
-		findings = append(findings, scanMagentoInstall(ctx, path, account, creds, store)...)
+		findings = append(findings, scanSite(ctx, root, func(ctx context.Context) []alert.Finding {
+			return scanMagentoInstall(ctx, path, account, creds, store)
+		})...)
 	}
-	return findings
+	return shareScopes(findings)
 }
 
 // magentoAccountFromPath strips the conventional cPanel prefix

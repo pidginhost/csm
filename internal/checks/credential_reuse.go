@@ -45,22 +45,22 @@ func CheckCredentialReuse(ctx context.Context, _ *config.Config, _ *state.Store)
 		}
 		creds, complete := parseWPConfigChecked(wpConfig)
 		if !complete {
-			markCheckIncomplete(ctx, "credential_reuse")
+			markSiteUnread(ctx, "credential_reuse", filepath.Dir(wpConfig))
 			continue
 		}
 		if creds.dbName == "" {
-			markCheckIncomplete(ctx, "credential_reuse")
+			markSiteUnread(ctx, "credential_reuse", filepath.Dir(wpConfig))
 			continue
 		}
 		prefix, ok := resolveTablePrefix(creds)
 		if !ok {
-			markCheckIncomplete(ctx, "credential_reuse")
+			markSiteUnread(ctx, "credential_reuse", filepath.Dir(wpConfig))
 			continue
 		}
 		creds.tablePrefix = prefix
 		fingerprints, err := adminPasswordFingerprintsForSite(creds, prefix)
 		if err != nil {
-			markCheckIncomplete(ctx, "credential_reuse")
+			markSiteUnread(ctx, "credential_reuse", filepath.Dir(wpConfig))
 			continue
 		}
 		for _, fp := range fingerprints {
@@ -152,7 +152,8 @@ func buildCredentialReuseFindings(byFingerprint map[string]map[string]struct{}, 
 			Details: fmt.Sprintf("Accounts sharing one admin password hash: %s\n"+
 				"Rotate the shared credential: a single disclosure compromises every listed site.",
 				strings.Join(accounts, ", ")),
-			Timestamp: time.Now(),
+			CoverageScope: accountsScope(accounts),
+			Timestamp:     time.Now(),
 		})
 	}
 	return out

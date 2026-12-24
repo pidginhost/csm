@@ -35,6 +35,8 @@ type inputHost struct {
 	// failure is the error of a failing file or listing. Nil means EIO.
 	failure  error
 	commands func(call string) ([]byte, error)
+	// unread are the sites the last scan could not read.
+	unread map[string]bool
 }
 
 func newInputHost(t *testing.T) *inputHost {
@@ -232,7 +234,9 @@ func (h *inputHost) scan(t *testing.T, name string, check CheckFunc) (incomplete
 		resetWeakPasswords(t)
 	}
 	ctx, collector := withIncompleteCheckCollector(context.Background())
+	ctx, paths := withCoveragePathCollector(ctx)
 	found := check(ctx, inputHostConfig(), st)
+	h.unread = paths.unreadSites(name)
 	return collector.contains(name), len(found)
 }
 
@@ -442,7 +446,7 @@ const (
 	ownCache     = "CSM's own cache; without it everything is read again"
 	hostedOwner  = "marks the hosted check whose findings need the document roots"
 	fileGap      = "leaves a gap on this file, which keeps its own findings"
-	siteGap      = "discards stale plugin versions and records an unverified site"
+	siteGap      = "keeps the last known plugin list and records an unverified site"
 	suspended    = "the account is then scanned like any other"
 )
 
@@ -744,7 +748,7 @@ func (c inputCase) scanInput(t *testing.T, h *inputHost, run CheckFunc) bool {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if ok || rows[path].State != "unverified" || rows[path].Failures != 1 {
+				if !ok || site.Domain != "old.example.com" || rows[path].State != "unverified" || rows[path].Failures != 1 {
 					t.Errorf("%q failed: cached = %v, verification = %+v", input, ok, rows[path])
 				}
 			case input == "" || reason == onlyNaming:
@@ -760,7 +764,7 @@ func (c inputCase) scanInput(t *testing.T, h *inputHost, run CheckFunc) bool {
 		}
 	}
 	incomplete, _ := h.scan(t, c.check, check)
-	return incomplete
+	return incomplete || len(h.unread) > 0
 }
 
 // Each input of a check fails in turn. The check has to say that it did not
@@ -796,7 +800,7 @@ func TestCheckIsIncompleteWhenAnInputFails(t *testing.T) {
 						t.Errorf("did not retry %q", input)
 					}
 					reason := tc.completionReason(input)
-					want := reason == ""
+					want := reason == "" || reason == siteGap
 					if incomplete != want {
 						t.Errorf("%q fails (timeout %v): incomplete = %v, want %v", input, timeout, incomplete, want)
 					}
@@ -844,6 +848,97 @@ func TestAbsentSourcesDoNotMakeAChecksIncomplete(t *testing.T) {
 	}
 }
 
+// unreadSitePaths are the paths without which a check cannot read a site. Its
+// findings name a site, a database or an account, but no file.
+var unreadSitePaths = map[string][]string{
+	"admin_overlap": wpSitePaths, "credential_reuse": wpSitePaths, "db_content": wpSitePaths, "db_objects": wpSitePaths,
+	"outdated_plugins": wpSitePaths, "vulnerable_plugins": wpSitePaths, "perf_wp_myisam": wpSitePaths,
+	"perf_error_logs": {"public_html"}, "perf_wp_cron": {"public_html"},
+	"db_content_drupal":     {"drupal/sites/default/settings.php", "drupal/core/lib/Drupal.php"},
+	"db_content_joomla":     {"joomla/configuration.php"},
+	"db_content_magento":    {"magento/app/etc/env.php"},
+	"db_content_opencart":   {"cart/config.php", "cart/admin/config.php"},
+	"db_content_prestashop": {"presta/config/defines.inc.php", "presta/app/config/parameters.php"},
+}
+
+var wpSitePaths = []string{"public_html", "public_html/wp-config.php"}
+
+func firstPart(path string) string {
+	first, _, _ := strings.Cut(path, "/")
+	return first
+}
+
+// Through the runner and the store: the findings of the unread site stay, and
+// what was fixed elsewhere clears.
+func TestUnreadSiteHoldsOnlyItsOwnFindings(t *testing.T) {
+	h := newFullInputHost(t)
+	link := func(path string) error { return os.Symlink(path, path) }
+	noLogin := func(path string) error { return os.WriteFile(path, []byte("<?php\n"), 0o600) }
+	type unreadable struct {
+		check, rest string
+		put         func(string) error
+	}
+	var cases []unreadable
+	for check, paths := range unreadSitePaths {
+		for _, rest := range paths {
+			cases = append(cases, unreadable{check, rest, link})
+		}
+	}
+	for _, check := range []string{"admin_overlap", "credential_reuse", "db_content", "db_objects", "perf_wp_myisam"} {
+		cases = append(cases, unreadable{check, "public_html/wp-config.php", noLogin})
+	}
+	for _, tc := range cases {
+		check, rest := tc.check, tc.rest
+		t.Run(check+" "+rest, func(t *testing.T) {
+			path, aside := filepath.Join(h.root, "home/alice", rest), filepath.Join(h.root, "aside")
+			if err := os.Rename(path, aside); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if err := errors.Join(os.Remove(path), os.Rename(aside, path)); err != nil {
+					t.Fatal(err)
+				}
+			}()
+			if err := tc.put(path); err != nil {
+				t.Fatal(err)
+			}
+			name := runnerFindingNames[check][0]
+			var stored []alert.Finding
+			for key, scope := range map[string]string{
+				"unread":  state.SiteScopes("/home/alice/" + firstPart(rest)),
+				"account": state.AccountScopes("/home/alice", "/home/carol"),
+				"fixed":   state.SiteScopes("/home/carol/public_html"),
+				"sibling": state.SiteScopes("/home/alice/other"),
+			} {
+				stored = append(stored, alert.Finding{Check: name, DedupKey: key, CoverageScope: scope, Severity: alert.High})
+			}
+			run := func(ctx context.Context, cfg *config.Config, st *state.Store) []alert.Finding {
+				st.PurgeAndMergeFindings(nil, stored)
+				ctx, gaps := WithCoverageGaps(ctx)
+				findings, purge := runParallelWithContext(ctx, cfg, st, []namedCheck{{name: check, fn: scheduledCheck(t, check)}}, "deep", true)
+				StoreLatestScanFindingsWithCoverage(st, purge, findings, gaps.Snapshot())
+				var got []string
+				for _, f := range st.LatestFindings() {
+					if slices.ContainsFunc(stored, func(s alert.Finding) bool { return s.Key() == f.Key() }) {
+						got = append(got, f.DedupKey)
+					}
+				}
+				slices.Sort(got)
+				want := []string{"account", "unread"}
+				if rest == "public_html" && check != "perf_error_logs" && check != "perf_wp_cron" {
+					// The link may have led to any site of the account.
+					want = []string{"account", "sibling", "unread"}
+				}
+				if !slices.Equal(got, want) {
+					t.Errorf("kept %q, want %q", got, want)
+				}
+				return nil
+			}
+			h.scan(t, check, run)
+		})
+	}
+}
+
 // An account decides what stands at its own paths. Nothing it can put there may
 // keep a check of the whole host incomplete, and so the findings of every other
 // account from ever being cleared.
@@ -861,24 +956,10 @@ func TestAccountCannotKeepACheckIncomplete(t *testing.T) {
 		"wp_core public_html": true, "wp_core public_html/wp-config.php": true,
 		"exposed_files public_html": true, "php_config_changes public_html": true,
 	}
-	// A site these cannot follow or log in to leaves the whole check incomplete.
-	// Their findings name a site or a database, for which there is no narrower
-	// gap yet, so they keep all findings instead.
-	wp := []string{"public_html", "public_html/wp-config.php"}
-	wholeCheck := map[string][]string{
-		"admin_overlap": wp, "credential_reuse": wp, "db_content": wp, "db_objects": wp,
-		"outdated_plugins": wp, "vulnerable_plugins": wp, "perf_wp_myisam": wp,
-		"perf_error_logs": {"public_html"}, "perf_wp_cron": {"public_html"},
-		"db_content_drupal":     {"drupal/sites/default/settings.php", "drupal/core/lib/Drupal.php"},
-		"db_content_joomla":     {"joomla/configuration.php"},
-		"db_content_magento":    {"magento/app/etc/env.php"},
-		"db_content_opencart":   {"cart/config.php", "cart/admin/config.php"},
-		"db_content_prestashop": {"presta/config/defines.inc.php", "presta/app/config/parameters.php"},
-	}
 	h := newFullInputHost(t)
 	for _, tc := range inputCases() {
 		t.Run(tc.check, func(t *testing.T) {
-			needed := map[string]bool{}
+			reported := map[string]bool{}
 			h.inputs = nil
 			check := scheduledCheck(t, tc.check)
 			if incomplete, _ := h.scan(t, tc.check, check); incomplete {
@@ -901,9 +982,14 @@ func TestAccountCannotKeepACheckIncomplete(t *testing.T) {
 						t.Fatal(err)
 					}
 					incomplete, _ := h.scan(t, tc.check, check)
-					needed[rest] = needed[rest] || incomplete
-					if incomplete && !slices.Contains(wholeCheck[tc.check], rest) && !recorded[tc.check+" "+rest] {
+					if incomplete && !recorded[tc.check+" "+rest] {
 						t.Errorf("a %s at %s keeps the check incomplete", shape, rest)
+					}
+					for site := range h.unread {
+						reported[rest] = true
+						if site != "/home/alice" && !strings.HasPrefix(site, "/home/alice/"+firstPart(rest)) {
+							t.Errorf("a %s at %s leaves %s unread", shape, rest, site)
+						}
 					}
 					if err := os.Remove(path); err != nil {
 						t.Fatal(err)
@@ -913,9 +999,9 @@ func TestAccountCannotKeepACheckIncomplete(t *testing.T) {
 					}
 				}
 			}
-			for _, path := range wholeCheck[tc.check] {
-				if !needed[path] {
-					t.Errorf("%s no longer keeps this check incomplete; take it off the list", path)
+			for _, path := range unreadSitePaths[tc.check] {
+				if !reported[path] {
+					t.Errorf("nothing reports the site when %s cannot be read", path)
 				}
 			}
 		})

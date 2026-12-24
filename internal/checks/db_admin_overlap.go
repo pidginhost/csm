@@ -57,26 +57,26 @@ func CheckAdminEmailOverlap(ctx context.Context, cfg *config.Config, _ *state.St
 		account := wpConfigUser(filepath.Dir(wpConfig))
 		creds, complete := parseWPConfigChecked(wpConfig)
 		if !complete {
-			markCheckIncomplete(ctx, "admin_overlap")
+			markSiteUnread(ctx, "admin_overlap", filepath.Dir(wpConfig))
 			continue
 		}
 		if creds.dbName == "" {
-			markCheckIncomplete(ctx, "admin_overlap")
+			markSiteUnread(ctx, "admin_overlap", filepath.Dir(wpConfig))
 			continue
 		}
 		prefix, ok := resolveTablePrefix(creds)
 		if !ok {
-			markCheckIncomplete(ctx, "admin_overlap")
+			markSiteUnread(ctx, "admin_overlap", filepath.Dir(wpConfig))
 			continue
 		}
 		creds.tablePrefix = prefix
 		emails, err := adminEmailsForSite(ctx, creds, prefix)
 		if err != nil {
-			markCheckIncomplete(ctx, "admin_overlap")
+			markSiteUnread(ctx, "admin_overlap", filepath.Dir(wpConfig))
 			continue
 		}
 		if len(emails) > maxAdminEmailsPerSite {
-			markCheckIncomplete(ctx, "admin_overlap")
+			markSiteUnread(ctx, "admin_overlap", filepath.Dir(wpConfig))
 			emails = emails[:maxAdminEmailsPerSite]
 		}
 		for _, email := range emails {
@@ -159,10 +159,11 @@ func buildAdminOverlapFindings(overlaps map[string][]store.AdminEmailEntry) []al
 			// accounts. Details carry each account's last-seen time, and
 			// Finding.Key() hashes Details, so without an explicit key every
 			// scan minted a new finding for an unchanged overlap.
-			DedupKey:  adminOverlapDedupKey(email, accounts),
-			Message:   fmt.Sprintf("Admin email %s appears on %d accounts: %s", email, len(accounts), strings.Join(accounts, ", ")),
-			Details:   details.String(),
-			Timestamp: time.Now(),
+			DedupKey:      adminOverlapDedupKey(email, accounts),
+			CoverageScope: accountsScope(accounts),
+			Message:       fmt.Sprintf("Admin email %s appears on %d accounts: %s", email, len(accounts), strings.Join(accounts, ", ")),
+			Details:       details.String(),
+			Timestamp:     time.Now(),
 		})
 	}
 	return out

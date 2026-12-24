@@ -45,7 +45,7 @@ func CheckHealth(ctx context.Context, cfg *config.Config, _ *state.Store) []aler
 			if cmd == "wp" {
 				// Failed discovery cannot establish that wp-cli is unnecessary.
 				discovery := lookupWPInstalls(ctx, "")
-				if len(discovery.installs) == 0 && !discovery.incomplete {
+				if len(discovery.installs) == 0 && !discovery.incomplete && len(discovery.unread) == 0 {
 					continue
 				}
 			}

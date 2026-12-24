@@ -359,6 +359,10 @@ func (p learningStatusProvider) IncompleteChecks() map[string]int {
 	return map[string]int{"crontabs": 4}
 }
 
+func (p learningStatusProvider) UnreadSites() map[string][]string {
+	return map[string][]string{"/home/alice/public_html": {"db_content"}}
+}
+
 // The checks that stay incomplete reach the status document by name.
 func TestAPIStatusCarriesIncompleteChecks(t *testing.T) {
 	s := &Server{cfg: capsTestCfg(), startTime: time.Now()}
@@ -366,13 +370,17 @@ func TestAPIStatusCarriesIncompleteChecks(t *testing.T) {
 	rec := httptest.NewRecorder()
 	s.apiStatus(rec, httptest.NewRequest(http.MethodGet, "/api/v1/status", nil))
 	var body struct {
-		IncompleteChecks map[string]int `json:"incomplete_checks"`
+		IncompleteChecks map[string]int      `json:"incomplete_checks"`
+		UnreadSites      map[string][]string `json:"unread_sites"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
 	if rec.Code != http.StatusOK || len(body.IncompleteChecks) != 1 || body.IncompleteChecks["crontabs"] != 4 {
 		t.Fatalf("status %d, incomplete_checks %v", rec.Code, body.IncompleteChecks)
+	}
+	if got := body.UnreadSites["/home/alice/public_html"]; len(got) != 1 || got[0] != "db_content" {
+		t.Fatalf("unread_sites %v", body.UnreadSites)
 	}
 }
 

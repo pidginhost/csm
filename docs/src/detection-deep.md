@@ -51,6 +51,8 @@ The scan's earlier findings stay active until a complete scan can replace them. 
 
 The same rules apply to every scheduled check, including the [critical checks](detection-critical.md#checks-that-cannot-finish). `csm doctor` names a check that several scans in a row could not complete.
 
+When a database, plugin, WP-Cron or error log check cannot read one site, it keeps the earlier findings of that site only. Findings that were fixed on other sites clear. `csm doctor` names a site that several scans in a row could not read. See [sites readable](cli.md#sites-readable).
+
 A missing file or program counts as absent. So does a looping link, socket or file that an account puts where a directory belongs. The nulled plugin, TimThumb, PHP isolation and panel WordPress settings checks skip files under a write lease and continue with other accounts. Earlier nulled plugin and TimThumb alerts for the leased script stay active.
 
 On a panel host, a site with stale database credentials does not hold up the WordPress transient check. If the local database server times out or runs out of connections during the follow-up query, earlier alerts stay active.
@@ -422,7 +424,7 @@ Root can link a standard home volume, an account home or a Plesk subscription to
 
 #### When verification keeps failing
 
-Core verification and plugin inventory report persistent failures separately from malware or integrity findings. The findings are `wp_core_unverified` and `wp_plugin_inventory_unverified`.
+Core verification and plugin inventory report persistent failures separately from malware or integrity findings. The findings are `wp_core_unverified` and `wp_plugin_inventory_unverified`. When WP-CLI fails for a site, CSM keeps the last known plugin list, so its outdated and vulnerable plugin findings stay listed until the next successful inventory.
 
 1. A failed attempt first appears in status.
 2. Repeated failed attempts in distinct scan cycles raise a Warning. It names the installation, the last attempt and a bounded reason category.

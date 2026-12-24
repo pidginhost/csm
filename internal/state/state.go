@@ -1190,6 +1190,9 @@ func purgeAndMergeLatestWithCoverage(current []alert.Finding, purgeChecks []stri
 	}
 	protectedKeys := make(map[string]struct{})
 	scopeProtectedKeys := make(map[string]struct{})
+	// A site that was not read keeps its part in a finding that another
+	// site reports again.
+	unreadScopes := make(map[string]string)
 	for _, f := range current {
 		key := f.Key()
 		observations[key] = earliestObservation(alert.Finding{}, f)
@@ -1204,9 +1207,12 @@ func purgeAndMergeLatestWithCoverage(current []alert.Finding, purgeChecks []stri
 		// replaces it below; a protected snapshot stays authoritative against a
 		// colliding finding from another path.
 		preserved := holdChecks[f.Check] || pathMatchesPreservedAliases(f.FilePath, preserveAliases[f.Check])
-		retire := shouldPurgeLatestFinding(f, remove) || (retireScopes && coverage.completed(f))
+		retire := (shouldPurgeLatestFinding(f, remove) && !coverage.unread(f)) || (retireScopes && coverage.completed(f))
 		if preserved || isAutomaticallyDemotedFinding(f) || !retire {
 			existing[key] = f
+			if f.CoverageScope != "" && coverage.unread(f) {
+				unreadScopes[key] = f.CoverageScope
+			}
 			if coverage.unexamined(f) {
 				scopeProtectedKeys[key] = struct{}{}
 			}
@@ -1230,6 +1236,9 @@ func purgeAndMergeLatestWithCoverage(current []alert.Finding, purgeChecks []stri
 		if _, currentIsAuthoritative := protectedKeys[key]; currentIsAuthoritative &&
 			!pathMatchesPreservedAliases(f.FilePath, preserveAliases[f.Check]) {
 			continue
+		}
+		if scope := unreadScopes[key]; scope != "" {
+			f.CoverageScope = JoinScopes(f.CoverageScope, scope)
 		}
 		f.ScanCarryForward = false
 		f.FirstSeen = earliestObservation(alert.Finding{FirstSeen: observations[key]}, f)

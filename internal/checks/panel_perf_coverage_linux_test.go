@@ -87,7 +87,14 @@ func TestPanelPerfChecksKeepCompleteness(t *testing.T) {
 				ctx, inc := withIncompleteCheckCollector(context.Background())
 				ctx, coverage := withCoveragePathCollector(ctx)
 				fn(ctx, h.cfg, nil)
-				if want := strings.Contains(tc.incomplete, name); inc.contains(name) != want {
+				gap := inc.contains(name)
+				if name == "perf_wp_cron" || name == "perf_error_logs" {
+					if gap {
+						t.Errorf("one site leaves the whole of %s incomplete", name)
+					}
+					gap = coverage.unreadSites(name)[h.p("var/www/c")]
+				}
+				if want := strings.Contains(tc.incomplete, name); gap != want {
 					t.Errorf("%s incomplete=%t, want %t", name, !want, want)
 				}
 				if name != "perf_error_logs" && len(coverage.completedScopes(name)) != 0 {

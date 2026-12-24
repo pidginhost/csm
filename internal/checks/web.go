@@ -519,9 +519,14 @@ func extractUser(path string) string {
 // (wpinstalls.go): core files are tampered with in subdomain and nested
 // installs as readily as in a primary document root.
 func wpCoreScanRoots(ctx context.Context) []string {
-	installs := wpInstalls(ctx, "wp_core")
-	out := make([]string, 0, len(installs))
-	for _, in := range installs {
+	found := lookupWPInstalls(ctx, "")
+	if found.incomplete || len(found.unread) > 0 {
+		// This check settles its findings per install and needs to know
+		// whether the list is whole.
+		markCheckIncomplete(ctx, "wp_core")
+	}
+	out := make([]string, 0, len(found.installs))
+	for _, in := range found.installs {
 		out = append(out, in.ConfigPath)
 	}
 	return out

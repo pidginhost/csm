@@ -190,7 +190,7 @@ func buildDoctorReport(loadConfig func() (*config.Config, error), readStatus fun
 	}
 
 	report.Checks = append(report.Checks, correlationAttributionCheck(sr.Snapshot.CorrelationAttribution))
-	report.Checks = append(report.Checks, incompleteDoctorCheck(sr.Snapshot.IncompleteChecks))
+	report.Checks = append(report.Checks, incompleteDoctorCheck(sr.Snapshot.IncompleteChecks), unreadSitesDoctorCheck(sr.Snapshot.UnreadSites))
 	report.Checks = append(report.Checks, queueDoctorChecks(sr.Snapshot.Queues, sr.Snapshot.Automation)...)
 	report.Checks = append(report.Checks, admissionDoctorChecks(sr.Snapshot.Admission, sr.Snapshot.StartedAt)...)
 

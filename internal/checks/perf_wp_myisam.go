@@ -63,7 +63,7 @@ func CheckWPMyISAM(ctx context.Context, cfg *config.Config, _ *state.Store) []al
 		}
 		creds, complete := readWPMyISAMConfig(ctx, in.ConfigPath)
 		if !complete {
-			markCheckIncomplete(ctx, "perf_wp_myisam")
+			markSiteUnread(ctx, "perf_wp_myisam", in.DocRoot)
 			if creds.dbName != "" {
 				unresolvedSchemas[creds.dbName] = true
 			} else {
@@ -145,16 +145,19 @@ func CheckWPMyISAM(ctx context.Context, cfg *config.Config, _ *state.Store) []al
 
 	var findings []alert.Finding
 	for _, scope := range scopes {
-		if len(scope.tables) == 0 || unresolvedSchemas[scope.schema] {
+		if len(scope.tables) == 0 {
 			continue
 		}
 		// An unreadable sibling may own a longer prefix. Its account's
 		// readable configs cannot establish ownership until it can be read.
-		ambiguous := false
+		ambiguous := unresolvedSchemas[scope.schema]
 		for _, in := range scope.installs {
 			ambiguous = ambiguous || unresolvedAccounts[in.Account]
 		}
 		if ambiguous {
+			for _, in := range scope.installs {
+				markSiteUnread(ctx, "perf_wp_myisam", in.DocRoot)
+			}
 			continue
 		}
 		if in, ok := wpMyISAMReportedInstall(scope.installs); ok {
@@ -207,10 +210,15 @@ func newWPMyISAMFinding(scope *wpMyISAMScope, in wpInstall) alert.Finding {
 	if owner == "" {
 		owner = in.DocRoot
 	}
+	roots := make([]string, len(scope.installs))
+	for i, install := range scope.installs {
+		roots[i] = install.DocRoot
+	}
 	return alert.Finding{
-		Severity: alert.Warning,
-		Check:    "perf_wp_myisam",
-		Message:  fmt.Sprintf("WordPress tables use MyISAM for %s", owner),
+		CoverageScope: state.SiteScopes(roots...),
+		Severity:      alert.Warning,
+		Check:         "perf_wp_myisam",
+		Message:       fmt.Sprintf("WordPress tables use MyISAM for %s", owner),
 		Details: fmt.Sprintf(
 			"Database: %s, prefix: %s, MyISAM tables: %d (%s): %s. File: %s - "+
 				"convert them to InnoDB after a backup; MyISAM locks the whole table on every write",

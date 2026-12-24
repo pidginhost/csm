@@ -237,6 +237,9 @@ GET  /api/v1/status              Full health snapshot: version, uptime, watchers
                                  `incomplete_checks` (present while any exist) maps each check
                                  that three or more scans in a row could not complete to the
                                  number of those scans.
+                                 `unread_sites` (present while any exist) maps each site
+                                 directory that three or more scans in a row could not
+                                 read to the checks that tried.
                                  `backends` names the backend each started live monitor
                                  selected (`af_alg`, `connection_tracker`, `exec_monitor`,
                                  `sensitive_files`, `placement`): `bpf`, `legacy` or `none`.

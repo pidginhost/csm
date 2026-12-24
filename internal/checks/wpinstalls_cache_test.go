@@ -120,7 +120,7 @@ func TestPluginDiscoveryCreditsBothInventoryConsumers(t *testing.T) {
 
 	ctx, collector := withIncompleteCheckCollector(context.Background())
 	ctx = withWPInstallCache(ctx)
-	_ = findAllWPInstalls(ctx)
+	_, _ = findAllWPInstalls(ctx)
 
 	if !collectorMarked(collector, "outdated_plugins") ||
 		!collectorMarked(collector, "vulnerable_plugins") {

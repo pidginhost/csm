@@ -24,3 +24,26 @@ func incompleteDoctorCheck(runs map[string]int) DoctorCheck {
 	check.Fix = "see what each check reads on the detection pages of the documentation, then look for a failing disk or mount, a refused permission or a command that hangs"
 	return check
 }
+
+const maxDoctorUnreadSites = 5
+
+// unreadSitesDoctorCheck names the sites that several scans in a row could not
+// read. An account chooses these directory names, so they are quoted.
+func unreadSitesDoctorCheck(sites map[string][]string) DoctorCheck {
+	check := DoctorCheck{Name: "sites readable", Status: "ok"}
+	if len(sites) == 0 {
+		return check
+	}
+	paths := slices.Sorted(maps.Keys(sites))
+	var parts []string
+	for _, path := range paths[:min(len(paths), maxDoctorUnreadSites)] {
+		parts = append(parts, fmt.Sprintf("%+q (%s)", path, strings.Join(sites[path], ", ")))
+	}
+	if more := len(paths) - len(parts); more > 0 {
+		parts = append(parts, fmt.Sprintf("%d more", more))
+	}
+	check.Status = "warn"
+	check.Message = "some checks could not read these sites, so earlier findings of these sites stay listed: " + strings.Join(parts, "; ")
+	check.Fix = "look for a document root that is a broken link, a configuration file without a database login or a database that refuses the site's login"
+	return check
+}
