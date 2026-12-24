@@ -112,7 +112,10 @@ func (c *Config) ReadError() error { return c.readErr }
 
 // An Include can match a directory. The main config must be a file.
 func (c *Config) noteReadError(err error, included bool) {
-	if c.readErr == nil && err != nil && !errors.Is(err, os.ErrNotExist) && !(included && errors.Is(err, syscall.EISDIR)) {
+	if errors.Is(err, os.ErrNotExist) || included && errors.Is(err, syscall.EISDIR) {
+		return
+	}
+	if c.readErr == nil {
 		c.readErr = err
 	}
 }
