@@ -45,10 +45,11 @@ type sensitiveFileBPF struct {
 	// inode and that is a modification, not a new file.
 	// liveReported collects exact file states whose LSM findings reached the
 	// alert pipeline, so the digest diff suppresses only the same write.
-	mu           sync.RWMutex
-	paths        map[fileid]string
-	digests      map[string]checks.SensitiveFileState
-	liveReported map[string]checks.SensitiveFileState
+	mu            sync.RWMutex
+	paths         map[fileid]string
+	previousPaths map[fileid]string
+	digests       map[string]checks.SensitiveFileState
+	liveReported  map[string]checks.SensitiveFileState
 }
 
 type fileid struct {
@@ -167,11 +168,17 @@ func (s *sensitiveFileBPF) refreshWatchset(reportNew bool) error {
 		// The backend selector gives us the state store after attachment.
 		s.initialPaths = present
 	}
-	s.mu.Lock()
-	s.paths = next
-	s.digests = digests
-	s.mu.Unlock()
+	s.publishWatchset(next, digests)
 	return updateErr
+}
+
+func (s *sensitiveFileBPF) publishWatchset(next map[fileid]string, digests map[string]checks.SensitiveFileState) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// Events queued during the refresh can name an inode we just unhooked.
+	// The next pre-refresh drain settles them before this map is retired.
+	s.previousPaths, s.paths = s.paths, next
+	s.digests = digests
 }
 
 func (s *sensitiveFileBPF) refreshDigests(present []string, reportNew bool) map[string]checks.SensitiveFileState {
@@ -339,15 +346,34 @@ func (s *sensitiveFileBPF) settleWrites(events <-chan queuehealth.Work[Sensitive
 			writes.add(ev, s.reportWrite)
 		})
 	}
-	writes.settle(s.reportWrite)
+	s.reportBatch(writes.settle)
 }
 
-// reportWrite evaluates the write ev against the file as it is now and sends
-// a finding unless it repeats last. It is a sensitiveEvaluate.
+// A batch can include both sides of a rename. Check replacements only
+// after every writer has had a chance to report the current inode, whatever
+// order the map of writers happens to visit them in.
+func (s *sensitiveFileBPF) reportBatch(batch func(sensitiveEvaluate)) {
+	replaced := make(map[string]struct{})
+	remember := func(path string) { replaced[path] = struct{}{} }
+	batch(func(ev SensitiveFileEvent, last checks.SensitiveWrite, settled bool) checks.SensitiveWrite {
+		return s.evaluateWrite(ev, last, settled, remember)
+	})
+	for path := range replaced {
+		s.reportReplacement(path)
+	}
+}
+
 func (s *sensitiveFileBPF) reportWrite(ev SensitiveFileEvent, last checks.SensitiveWrite, settled bool) checks.SensitiveWrite {
+	return s.evaluateWrite(ev, last, settled, s.reportReplacement)
+}
+
+func (s *sensitiveFileBPF) evaluateWrite(ev SensitiveFileEvent, last checks.SensitiveWrite, settled bool, replaced func(string)) checks.SensitiveWrite {
 	eventID := fileid{Dev: ev.Dev, Ino: ev.Ino}
 	s.mu.RLock()
 	path := s.paths[eventID]
+	if path == "" {
+		path = s.previousPaths[eventID]
+	}
 	s.mu.RUnlock()
 	if path == "" {
 		// Inode was just unwatched; skip rather than emit a path-less finding.
@@ -362,7 +388,7 @@ func (s *sensitiveFileBPF) reportWrite(ev SensitiveFileEvent, last checks.Sensit
 		if settled {
 			// A replacement needs its own path-based finding even when
 			// shutdown prevents the next scheduled refresh.
-			s.reportReplacement(path)
+			replaced(path)
 		}
 		if last.Check != "" && !last.Held {
 			return last
@@ -412,12 +438,12 @@ func (s *sensitiveFileBPF) reportReplacement(path string) {
 }
 
 // Leave the baseline unchanged while the matching report awaits delivery.
-// A live write alone cannot stand in for the appearance of a new path.
+// Only root persistence paths accept a live write as their first reference.
 func (s *sensitiveFileBPF) pendingChange(path string, snapshot checks.SensitiveFileState) bool {
 	_, known := s.digests[path]
 	for i := range s.pending {
 		r := &s.pending[i]
-		if r.finding.FilePath == path && r.snapshot == snapshot && (known || r.replaceFrom != nil) {
+		if r.finding.FilePath == path && r.snapshot == snapshot && (known || r.replaceFrom != nil || checks.IsRootPersistence(path)) {
 			return true
 		}
 	}
@@ -487,11 +513,11 @@ func (s *sensitiveFileBPF) retryWrites() {
 
 func (s *sensitiveFileBPF) flushWrites(writes sensitiveWrites) {
 	s.retryWrites()
-	writes.flush(s.reportWrite)
+	s.reportBatch(writes.flush)
 }
 
 func (s *sensitiveFileBPF) finishWrites(writes sensitiveWrites) {
-	writes.settle(s.reportWrite)
+	s.reportBatch(writes.settle)
 	s.retryWrites()
 	s.parkWrites()
 }
@@ -503,6 +529,10 @@ func (s *sensitiveFileBPF) parkWrites() {
 	batch := make([]alert.Finding, len(s.pending))
 	for i, r := range s.pending {
 		batch[i] = r.finding
+		if checks.IsRootPersistence(r.finding.FilePath) {
+			// Parking bypasses normal delivery through ReportWatchedChange.
+			batch[i] = checks.FileChangeEvent(r.finding)
+		}
 	}
 	pending := s.pending
 	s.pending = nil

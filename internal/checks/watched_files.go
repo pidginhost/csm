@@ -345,7 +345,7 @@ func reportScheduledChange(ctx context.Context, cfg *config.Config, st *state.St
 	}
 	rules := st.LoadSuppressions()
 	f, muted := pickFinding(cfg, st, rules, j.findings)
-	f = changeEvent(f)
+	f = FileChangeEvent(f)
 	if preview || ctx.Err() != nil {
 		return []alert.Finding{f}, nil
 	}
@@ -384,10 +384,10 @@ func reportScheduledChange(ctx context.Context, cfg *config.Config, st *state.St
 	return []alert.Finding{f}, nil
 }
 
-// An accepted change is an event, even when it restores earlier bytes or
+// FileChangeEvent identifies a change even when it restores earlier bytes or
 // preserves the mtime. Keep its identity through queueing and replay. A
 // persistent size warning, in contrast, is the same condition on every scan.
-func changeEvent(f alert.Finding) alert.Finding {
+func FileChangeEvent(f alert.Finding) alert.Finding {
 	if f.Timestamp.IsZero() {
 		f.Timestamp = time.Now()
 	}
@@ -405,7 +405,7 @@ func changeEvent(f alert.Finding) alert.Finding {
 // false when the change was not delivered and has to be offered again.
 func ReportWatchedChange(cfg *config.Config, st *state.Store, f alert.Finding, digest string, deliver func(alert.Finding) bool) bool {
 	if IsRootPersistence(f.FilePath) {
-		return deliver(changeEvent(f))
+		return deliver(FileChangeEvent(f))
 	}
 	row := judgedFile(f.FilePath)
 	if row == nil || cfg == nil || st == nil {
@@ -415,7 +415,7 @@ func ReportWatchedChange(cfg *config.Config, st *state.Store, f alert.Finding, d
 	defer judgementMu.Unlock()
 	ref := fileReference{st, f.FilePath}
 	if digest != "" {
-		f = changeEvent(f)
+		f = FileChangeEvent(f)
 		if yieldToScan(ref, f, digest) {
 			return true
 		}
@@ -439,7 +439,7 @@ func ReportWatchedChange(cfg *config.Config, st *state.Store, f alert.Finding, d
 	if chosen.Check != f.Check {
 		// A scan adds this to its findings, and none will report this one.
 		if j.accept != nil {
-			chosen = changeEvent(chosen)
+			chosen = FileChangeEvent(chosen)
 		}
 		found := []alert.Finding{chosen}
 		AttributeFileChanges(found)

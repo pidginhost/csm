@@ -223,7 +223,7 @@ Both backends key on the path, not the inode. Most tools replace a config file b
 
 - A rename-over is reported as a change on the existing file.
 - Only a path no previous refresh had seen is reported as newly appeared.
-- A regular-file rewrite that leaves bytes, permissions, and ownership unchanged is not reported.
+- A refresh finds no change when a regular file keeps the same bytes, permissions and ownership. The live hook still reports writes to root persistence files, including CSM-managed systemd drop-ins.
 - Symlink targets are tracked, so retargeting a watched path remains visible even when both targets contain the same bytes.
 - Non-regular entries are tracked by path identity without opening them for content reads.
 
@@ -1873,7 +1873,7 @@ These rules add to the [Sensitive System File Watcher](#sensitive-system-file-wa
 
 #### Hook findings and refresh findings
 
-When the LSM hook has already delivered a finding for a write, the refresh does not report that change again, as long as the path still has the exact state captured for that finding. A write that happens during a refresh can raise two findings. The refresh also:
+CSM processes queued writes before a refresh. If a live finding has been delivered and the file still matches that finding, the refresh stays quiet. A write during a refresh can raise two findings. If the file is replaced during the refresh, CSM keeps the original writer's details separate from the replacement's contents. The refresh also:
 
 - reports a later rename-over separately
 - retries a refresh finding if the alert queue was full

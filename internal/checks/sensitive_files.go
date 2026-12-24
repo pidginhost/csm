@@ -146,19 +146,10 @@ func EvaluateSensitiveFileRewrite(prior SensitiveWrite, path string, uid, pid ui
 	if kind == "" {
 		return SensitiveWrite{}, false
 	}
-	// Suppress writes CSM itself just performed (e.g. installing a per-user
-	// wp-cron). Content-bound: a tamper layered on top changes the hash and
-	// is still reported.
-	if contentKnown && isExpectedSelfWrite(path, content) {
-		return SensitiveWrite{}, false
-	}
-	// Durable complement to the TTL-bounded self-write ledger: a user crontab
-	// holding only CSM-installed WP-Cron jobs is CSM's own managed block, not
-	// attacker persistence, even after a restart cleared the ledger.
-	if suppressedAsManagedWPCron(path, content) {
-		return SensitiveWrite{}, false
-	}
-	if isOwnSeccompDropIn(path, content) {
+	// A root persistence file can be restored to CSM's own bytes before
+	// the hook is evaluated. Only a snapshot comparison may ignore that
+	// content. Keep self-write suppression for managed user crontabs.
+	if !IsRootPersistence(path) && (contentKnown && isExpectedSelfWrite(path, content) || suppressedAsManagedWPCron(path, content)) {
 		return SensitiveWrite{}, false
 	}
 	sev := alert.High

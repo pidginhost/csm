@@ -173,6 +173,17 @@ func TestRootWatchClassAndSuppression(t *testing.T) {
 	}
 }
 
+func TestRootWatchLiveWriteToManagedDropIn(t *testing.T) {
+	disableSensitiveProvenanceForTest(t)
+	path := seccompDropInPath("nginx.service")
+	for _, uid := range []uint32{0, 1000} {
+		f, ok := EvaluateSensitiveFileWriteSnapshot(path, uid, 42, "writer", []byte(seccompDropInContent), true)
+		if !ok || f.FilePath != path || uid != 0 && f.Severity != alert.Critical {
+			t.Errorf("uid %d: restored drop-in lost its live finding: %+v", uid, f)
+		}
+	}
+}
+
 func TestRootWatchDeliveryAndReversion(t *testing.T) {
 	disableSensitiveProvenanceForTest(t)
 	root := t.TempDir()

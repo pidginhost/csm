@@ -166,23 +166,116 @@ func TestSensitiveRootWatchLateEventAndReversion(t *testing.T) {
 	s.digests = s.refreshDigests(paths, false)
 	s.paths, _ = sensitiveTargets(paths)
 	write("after")
-	for id := range s.paths {
-		ev := SensitiveFileEvent{PID: 1 << 30, Dev: id.Dev, Ino: id.Ino}
-		s.settleWrites(waitingWrites(t, ev, ev), sensitiveWrites{})
-		s.digests = s.refreshDigests(paths, true)
-		if len(s.paths) != 1 || len(alerts) != 1 {
-			t.Fatalf("%d hooks and %d findings, want one finding for the queued write", len(s.paths), len(alerts))
-		}
-		write("live")
-		s.reportWrite(ev, checks.SensitiveWrite{}, true)
-		if len(alerts) != 2 {
-			t.Error("missing live write")
-		}
-		write("after")
-		s.digests = s.refreshDigests(paths, true)
-		if len(alerts) != 3 || s.digests[unit].ContentDigest == "" {
-			t.Error("missing reversion")
-		}
+	ev := rootWriteEvent(t, s.paths)
+	s.settleWrites(waitingWrites(t, ev, ev), sensitiveWrites{})
+	s.digests = s.refreshDigests(paths, true)
+	if s.EventCount() != 2 || len(alerts) != 1 {
+		t.Fatalf("%d events and %d findings, want two events folded into one finding", s.EventCount(), len(alerts))
+	}
+	write("live")
+	s.reportWrite(ev, checks.SensitiveWrite{}, true)
+	if len(alerts) != 2 {
+		t.Error("missing live write")
+	}
+	write("after")
+	s.digests = s.refreshDigests(paths, true)
+	if len(alerts) != 3 || s.digests[unit].ContentDigest == "" {
+		t.Error("missing reversion")
+	}
+}
+
+func rootWriteEvent(t *testing.T, paths map[fileid]string) SensitiveFileEvent {
+	t.Helper()
+	if len(paths) != 1 {
+		t.Fatalf("got %d hooks, want one", len(paths))
+	}
+	id := slices.Collect(maps.Keys(paths))[0]
+	return SensitiveFileEvent{PID: 1 << 30, Dev: id.Dev, Ino: id.Ino, Comm: "writer"}
+}
+
+func TestSensitiveRootWritesAcrossRefresh(t *testing.T) {
+	s, alerts := sharedFileMonitor(t, 3)
+	path := filepath.Join(t.TempDir(), "etc/crontab")
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("first"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	paths := []string{path}
+	s.digests = s.refreshDigests(paths, false)
+	s.paths, _ = sensitiveTargets(paths)
+	old := rootWriteEvent(t, s.paths)
+	old.UID = 1000
+	// The reader queues the old inode after the pre-refresh drain. The
+	// replacement is hooked before the refresh finishes hashing the files.
+	if err := os.WriteFile(path+".new", []byte("second"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path+".new", path); err != nil {
+		t.Fatal(err)
+	}
+	next, present := sensitiveTargets(paths)
+	current := rootWriteEvent(t, next)
+	events := waitingWrites(t, old, old, current, current)
+	for range cap(alerts) {
+		alerts <- alert.Finding{}
+	}
+	before := s.digests[path]
+	s.publishWatchset(next, s.refreshDigests(present, true))
+	if s.digests[path] != before {
+		t.Fatal("refresh adopted an undelivered change")
+	}
+	for range cap(alerts) {
+		<-alerts
+	}
+	writes := sensitiveWrites{}
+	s.settleWrites(events, writes)
+	s.finishWrites(writes)
+	s.digests = s.refreshDigests(present, true)
+	if len(alerts) != 2 || s.EventCount() != 4 || len(s.pending) != 0 {
+		t.Fatalf("got %d findings, %d events, %d pending, want one live finding per inode", len(alerts), s.EventCount(), len(s.pending))
+	}
+	got := map[bool]alert.Finding{}
+	for range 2 {
+		f := <-alerts
+		got[strings.Contains(f.Message, "uid=1000")] = f
+	}
+	if f := got[true]; f.FilePath != path || f.Severity != alert.Critical || strings.Contains(f.DedupKey, "content=") {
+		t.Errorf("old inode should identify its writer without replacement content: %+v", f)
+	}
+	want, _ := checks.NextSensitiveDigests(nil, paths)
+	if f := got[false]; f.FilePath != path || !strings.Contains(f.Message, "uid=0") || !strings.Contains(f.DedupKey, "content="+want[path].ContentDigest) || s.digests[path] != want[path] {
+		t.Errorf("current inode should report the new content: %+v", f)
+	}
+}
+
+func TestSensitiveRootNewPathWithPendingWrite(t *testing.T) {
+	s, alerts := sharedFileMonitor(t, 1)
+	s.digests = s.refreshDigests(nil, false)
+	path := filepath.Join(t.TempDir(), "etc/crontab")
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("new"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	paths := []string{path}
+	alerts <- alert.Finding{}
+	next, present := sensitiveTargets(paths)
+	s.publishWatchset(next, s.refreshDigests(present, true))
+	ev := rootWriteEvent(t, next)
+	s.settleWrites(waitingWrites(t, ev), sensitiveWrites{})
+	// The alert queue frees up after the live retry, before the next diff.
+	<-alerts
+	s.digests = s.refreshDigests(present, true)
+	if _, adopted := s.digests[path]; adopted || len(alerts) != 0 || len(s.pending) != 1 {
+		t.Fatal("refresh reported or adopted a new file whose live finding was pending")
+	}
+	s.retryWrites()
+	s.digests = s.refreshDigests(present, true)
+	if len(alerts) != 1 || !strings.Contains((<-alerts).Details, "PID:") || len(s.pending) != 0 || s.digests[path].ContentDigest == "" {
+		t.Fatal("missing live finding or reference after retry")
 	}
 }
 
@@ -202,14 +295,18 @@ func TestSensitiveRootWatchParked(t *testing.T) {
 		t.Fatal(err)
 	}
 	alerts <- alert.Finding{}
-	for id := range s.paths {
-		s.reportWrite(SensitiveFileEvent{PID: 1 << 30, Dev: id.Dev, Ino: id.Ino}, checks.SensitiveWrite{}, true)
-	}
-	s.finishWrites(sensitiveWrites{})
+	ev := rootWriteEvent(t, s.paths)
+	writes := sensitiveWrites{}
+	s.settleWrites(waitingWrites(t, ev, ev), writes)
+	writes.add(ev, s.reportWrite)
+	s.finishWrites(writes)
 	<-alerts
 	parked, err := s.store.TakePendingFindings()
-	if err != nil || len(parked) != 1 || parked[0].FilePath != path {
+	if err != nil || len(parked) != 2 || parked[0].FilePath != path || parked[1].FilePath != path {
 		t.Fatalf("parked %v, error %v", parked, err)
+	}
+	if parked[0].Key() == parked[1].Key() {
+		t.Fatal("replay would collapse two separate writes to the same content")
 	}
 	s.digests = nil
 	s.digests = s.refreshDigests(paths, false)
