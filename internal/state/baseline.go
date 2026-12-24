@@ -57,6 +57,8 @@ var baselineRules = []baselineRule{
 	{key: "_crond:_baseline_complete", action: baselineRecord, reason: "marks that every cron.d file is recorded"},
 	{key: "_crond:", action: baselineRecord, listedBy: "_crond:_baseline_complete", reason: "reference for cron.d files"},
 	{key: "_crond_schedule:", action: baselineRecord, listedBy: "_crond:_baseline_complete", reason: "schedule that belongs to a recorded cron.d file"},
+	{key: "_root_persistence:__baseline_complete", action: baselineRecord, reason: "generation of root persistence files recorded by either watcher"},
+	{key: "_root_persistence:", action: baselineRecord, listedBy: "_root_persistence:__baseline_complete", reason: "content and path identity of root persistence files"},
 	{key: "_sensitive_file_hash:__baseline_complete", action: baselineRecord, reason: "marks a completed inventory of sensitive files"},
 	{key: "_sensitive_file_hash:", action: baselineRecord, listedBy: "_sensitive_file_hash:__baseline_complete", reason: "reference for sensitive files"},
 	{key: "_sensitive_file_schedule:", action: baselineRecord, listedBy: "_sensitive_file_hash:__baseline_complete", reason: "schedule that belongs to a recorded sensitive file"},
@@ -308,4 +310,18 @@ func (s *Store) CommitBaseline(findings []alert.Finding) error {
 		return errors.Join(err, live.save())
 	}
 	return nil
+}
+
+// RawKeys lists the references a watcher may have to retire after a
+// complete inventory. A baseline view contains only its own observations.
+func (s *Store) RawKeys(prefix string) []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var keys []string
+	for key := range s.entries {
+		if strings.HasPrefix(key, prefix) {
+			keys = append(keys, key)
+		}
+	}
+	return keys
 }

@@ -404,6 +404,9 @@ func changeEvent(f alert.Finding) alert.Finding {
 // describes, or empty when f reports something else than changed content. It returns
 // false when the change was not delivered and has to be offered again.
 func ReportWatchedChange(cfg *config.Config, st *state.Store, f alert.Finding, digest string, deliver func(alert.Finding) bool) bool {
+	if IsRootPersistence(f.FilePath) {
+		return deliver(changeEvent(f))
+	}
 	row := judgedFile(f.FilePath)
 	if row == nil || cfg == nil || st == nil {
 		return deliver(f)

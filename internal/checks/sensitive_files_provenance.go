@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
@@ -71,16 +72,17 @@ var snapTransactionFiles = []string{"/var/lib/snapd/state.json"}
 // little for one that opens an account or a login.
 var packageRunVouches = []string{"cron", "systemd", "boot", kindRootShell}
 
-// writtenByPackageRun reports whether a package transaction ran when path last
-// changed.
-func writtenByPackageRun(path, class string) bool {
-	changed, ok := lastFileChange(path)
-	if !ok || !slices.Contains(packageRunVouches, class) {
+// snapd also updates its state between refreshes. Only use that evidence
+// for the units it generates.
+func snapUnit(path string) bool {
+	name := filepath.Base(path)
+	return strings.HasPrefix(name, "snap.") || strings.HasPrefix(name, "snap-") && strings.HasSuffix(name, ".mount")
+}
+
+func transactionNearChange(path string, files []string) bool {
+	_, changed := lastFileChange(path)
+	if changed.IsZero() {
 		return false
-	}
-	files := packageTransactionFiles
-	if class == "systemd" {
-		files = slices.Concat(files, snapTransactionFiles)
 	}
 	for _, file := range files {
 		if info, err := os.Stat(file); err == nil {
@@ -92,20 +94,23 @@ func writtenByPackageRun(path, class string) bool {
 	return false
 }
 
-// lastFileChange returns when path last changed. For a link that is the later
-// change of the link and of what it leads to.
-func lastFileChange(path string) (time.Time, bool) {
+// Use one snapshot for the time and for matching aliases in the audit log.
+// A link can have changed more recently than its target.
+func lastFileChange(path string) (os.FileInfo, time.Time) {
 	info, err := osFS.Lstat(path)
 	if err != nil {
-		return time.Time{}, false
+		return nil, time.Time{}
 	}
 	changed := platform.FileChanged(info)
 	if info.Mode()&os.ModeSymlink != 0 {
-		if target, err := osFS.Stat(path); err == nil && platform.FileChanged(target).After(changed) {
-			changed = platform.FileChanged(target)
+		if target, err := osFS.Stat(path); err == nil && target.Mode().IsRegular() {
+			info = target
+			if at := platform.FileChanged(target); at.After(changed) {
+				changed = at
+			}
 		}
 	}
-	return changed, true
+	return info, changed
 }
 
 // cronDangerTokens are byte fragments whose presence in a cron drop-in is
@@ -182,7 +187,10 @@ func sensitiveContentSeverity(path string, content []byte) alert.Severity {
 // isOwnSeccompDropIn recognizes by its exact content the drop-in that csm
 // harden writes from another process.
 func isOwnSeccompDropIn(path string, content []byte) bool {
-	return filepath.Base(path) == SeccompDropInBaseName && string(content) == seccompDropInContent
+	if filepath.Base(path) != SeccompDropInBaseName || string(content) != seccompDropInContent {
+		return false
+	}
+	return slices.ContainsFunc(afAlgSeccompCandidateUnits, func(unit string) bool { return path == seccompDropInPath(unit) })
 }
 
 // sensitiveContentVetoes reports a change whose severity no writer's
@@ -219,6 +227,8 @@ func (w *SensitiveWrite) rescore(f alert.Finding, class string, content []byte, 
 	switch {
 	case pkgManagerWindow(now, pkgWindowDefault):
 		reason = "package manager active within window"
+	case class == "systemd" && (w.pid == 0 || w.comm == "snapd") && snapUnit(f.FilePath) && transactionNearChange(f.FilePath, snapTransactionFiles):
+		reason = "snap refresh near the unit change"
 	case w.pid != 0:
 		if AncestryProvenance != nil {
 			if current := AncestryProvenance(w.pid); current != "" {
@@ -226,7 +236,7 @@ func (w *SensitiveWrite) rescore(f alert.Finding, class string, content []byte, 
 			}
 		}
 		reason = w.ancestry
-	case f.FilePath != "" && writtenByPackageRun(f.FilePath, class):
+	case f.FilePath != "" && slices.Contains(packageRunVouches, class) && transactionNearChange(f.FilePath, packageTransactionFiles):
 		reason = "package transaction ran when the file changed"
 	}
 	// The writer evidence above needs a pid or a package transaction in the

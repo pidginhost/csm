@@ -28,14 +28,16 @@ import (
 const sensitiveWriteFlush = time.Second
 
 type sensitiveFileBPF struct {
-	objs    *bpfprog.SensitiveFileObjects
-	link    io.Closer
-	reader  *bpf.Reader[SensitiveFileEvent]
-	alertCh chan<- alert.Finding
-	cfg     *config.Config
-	count   atomic.Uint64
-	store   *state.Store
-	pending []sensitiveReport
+	objs         *bpfprog.SensitiveFileObjects
+	link         io.Closer
+	reader       *bpf.Reader[SensitiveFileEvent]
+	alertCh      chan<- alert.Finding
+	cfg          *config.Config
+	count        atomic.Uint64
+	store        *state.Store
+	pending      []sensitiveReport
+	initialPaths []string
+	incomplete   bool
 
 	// paths resolves a ringbuf event's dev+inode back to a watchset path.
 	// digests tracks per-path content identity across refreshes; it is keyed
@@ -108,48 +110,68 @@ func (s *sensitiveFileBPF) initializeWatchset() error {
 // /dev/null, which the whole host writes to.
 func sensitiveTargets(paths []string) (hooked map[fileid]string, present []string) {
 	hooked = make(map[fileid]string)
+	links := checks.RootWatchLinks(paths)
 	for _, p := range paths {
 		var st syscall.Stat_t
-		if err := syscall.Stat(p, &st); err != nil {
+		if err := syscall.Lstat(p, &st); err != nil {
+			continue
+		}
+		present = append(present, p)
+		linked := st.Mode&syscall.S_IFMT == syscall.S_IFLNK
+		if linked && (links[p].Watched != "" || syscall.Stat(p, &st) != nil) {
 			continue
 		}
 		if st.Mode&syscall.S_IFMT == syscall.S_IFREG {
 			id := fileid{Dev: kernelDeviceID(uint64(st.Dev)), Ino: st.Ino}
 			// A write belongs to the file, not to a link that enables it.
-			var own syscall.Stat_t
-			linked := syscall.Lstat(p, &own) == nil && own.Mode&syscall.S_IFMT == syscall.S_IFLNK
 			if _, taken := hooked[id]; !taken || !linked {
 				hooked[id] = p
 			}
 		}
-		present = append(present, p)
 	}
 	return hooked, present
 }
 
 func (s *sensitiveFileBPF) refreshWatchset(reportNew bool) error {
-	next, present := sensitiveTargets(checks.ExpandWatchset("/"))
+	paths, complete := checks.SensitiveInventory()
+	s.incomplete = !complete
+	next, present := sensitiveTargets(paths)
 
-	for id := range next {
-		key := bpfprog.SensitiveFileFileid{Dev: id.Dev, Ino: id.Ino}
-		one := uint32(1)
-		if err := s.objs.Watched.Update(&key, &one, 0); err != nil {
-			return fmt.Errorf("update watched map: %w", err)
-		}
-	}
-
-	digests := s.refreshDigests(present, reportNew)
-	s.mu.Lock()
+	// Free obsolete slots before inserting replacements. A full inode map
+	// must not prevent the path comparison of an already running watcher.
 	for id := range s.paths {
 		if _, ok := next[id]; !ok {
 			key := bpfprog.SensitiveFileFileid{Dev: id.Dev, Ino: id.Ino}
 			_ = s.objs.Watched.Delete(&key)
 		}
 	}
+	var updateErr error
+	for id := range next {
+		if _, ok := s.paths[id]; ok {
+			continue
+		}
+		key := bpfprog.SensitiveFileFileid{Dev: id.Dev, Ino: id.Ino}
+		one := uint32(1)
+		if err := s.objs.Watched.Update(&key, &one, 0); err != nil {
+			updateErr = fmt.Errorf("update watched map: %w", err)
+			if !reportNew {
+				return updateErr
+			}
+			delete(next, id)
+		}
+	}
+	digests := s.digests
+	if reportNew {
+		digests = s.refreshDigests(present, true)
+	} else {
+		// The backend selector gives us the state store after attachment.
+		s.initialPaths = present
+	}
+	s.mu.Lock()
 	s.paths = next
 	s.digests = digests
 	s.mu.Unlock()
-	return nil
+	return updateErr
 }
 
 func (s *sensitiveFileBPF) refreshDigests(present []string, reportNew bool) map[string]checks.SensitiveFileState {
@@ -159,6 +181,9 @@ func (s *sensitiveFileBPF) refreshDigests(present []string, reportNew bool) map[
 	prevDigests := s.digests
 	s.mu.RUnlock()
 
+	if !reportNew {
+		prevDigests = checks.RootReferences(s.store)
+	}
 	started := time.Now()
 	digests, contents := checks.NextSensitiveDigests(prevDigests, present)
 
@@ -181,7 +206,14 @@ func (s *sensitiveFileBPF) refreshDigests(present []string, reportNew bool) map[
 		}
 		checks.ForgetFileReports(s.store, started, quiet...)
 	} else {
-		newFindings = initialSensitiveFindings(digests)
+		checks.SeedRootReferences(s.store, prevDigests, digests)
+		roots := make(map[string]checks.SensitiveFileState)
+		for path, current := range digests {
+			if checks.IsRootPersistence(path) {
+				roots[path] = current
+			}
+		}
+		newFindings = append(initialSensitiveFindings(digests), checks.DiffSensitiveWatchset(prevDigests, roots, contents, nil)...)
 	}
 	for _, f := range newFindings {
 		digest := contentOnlyDigest(prevDigests[f.FilePath], digests[f.FilePath])
@@ -191,12 +223,22 @@ func (s *sensitiveFileBPF) refreshDigests(present []string, reportNew bool) map[
 		}
 		// Do not absorb a finding that never reached the alert pipeline. Keeping
 		// the old state makes the next refresh retry it.
-		if prev, ok := prevDigests[f.FilePath]; ok {
+		if live, ok := liveReported[f.FilePath]; ok && checks.IsRootPersistence(f.FilePath) {
+			digests[f.FilePath] = live
+		} else if prev, ok := prevDigests[f.FilePath]; ok {
 			digests[f.FilePath] = prev
 		} else {
 			delete(digests, f.FilePath)
 		}
 	}
+	if s.incomplete {
+		for path, prior := range prevDigests {
+			if _, ok := digests[path]; !ok {
+				digests[path] = prior
+			}
+		}
+	}
+	checks.SaveRootReferences(s.store, prevDigests, digests, !s.incomplete)
 	return digests
 }
 
@@ -216,7 +258,7 @@ func contentOnlyDigest(prev, cur checks.SensitiveFileState) string {
 func initialSensitiveFindings(digests map[string]checks.SensitiveFileState) []alert.Finding {
 	oversized := make(map[string]checks.SensitiveFileState)
 	for path, snapshot := range digests {
-		if snapshot.OversizedVersion != "" {
+		if snapshot.OversizedVersion != "" && !checks.IsRootPersistence(path) {
 			oversized[path] = snapshot
 		}
 	}
@@ -231,6 +273,8 @@ func (s *sensitiveFileBPF) QueueStatuses(now time.Time) map[string]queuehealth.S
 }
 
 func (s *sensitiveFileBPF) Run(ctx context.Context) {
+	s.digests = s.refreshDigests(s.initialPaths, false)
+	s.initialPaths = nil
 	stopReader := s.reader.Start(ctx)
 	defer func() {
 		_ = s.link.Close()
@@ -312,11 +356,29 @@ func (s *sensitiveFileBPF) reportWrite(ev SensitiveFileEvent, last checks.Sensit
 		content = nil
 		contentKnown = false
 	}
+	if stableEventPath && ev.UID == 0 && checks.IsRootPersistence(path) && (contentKnown || state[path].OversizedVersion != "") {
+		previous := s.digests[path]
+		if live, ok := s.liveReported[path]; ok {
+			previous = live
+		}
+		// A queued event can arrive after the refresh that reported it.
+		// Still evaluate the first look to capture the writer's ancestry.
+		if (settled || last.FilePath != "") && state[path] == previous {
+			return last
+		}
+	}
 	write, emit := checks.EvaluateSensitiveFileRewrite(last, path, ev.UID, ev.PID, ev.Comm, content, contentKnown)
+	if emit && stableEventPath && state[path].OversizedVersion != "" && checks.IsRootPersistence(path) {
+		if write.Severity < alert.High {
+			write.Severity = alert.High
+		}
+		write.Message = "File is too large to check: " + path
+		write.DedupKey += " version=" + state[path].OversizedVersion
+	}
 	if !emit || !last.Held && sensitiveWriteRepeats(last.Finding, write.Finding, settled) {
 		return last
 	}
-	if !settled && last.FilePath == "" && checks.JudgedByScheduledCheck(path) {
+	if !settled && last.FilePath == "" && (checks.JudgedByScheduledCheck(path) || checks.IsRootPersistence(path)) {
 		// The hook runs before the bytes land. Reporting now and again for the
 		// finished content would raise two findings for one change. The next
 		// flush reports, also while the writer goes on, with the ancestry
@@ -376,18 +438,25 @@ func (s *sensitiveFileBPF) sendWrite(r sensitiveReport) bool {
 	}) {
 		return false
 	}
+	s.acceptWrite(r)
+	return true
+}
+
+func (s *sensitiveFileBPF) acceptWrite(r sensitiveReport) {
+	path := r.finding.FilePath
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if r.replaceFrom != nil {
 		// A retry may outlive the baseline it was compared against.
 		if s.digests[path] == *r.replaceFrom {
 			s.digests[path] = r.snapshot
+			checks.SaveRootReference(s.store, path, r.snapshot)
 			delete(s.liveReported, path)
 		}
-	} else if r.snapshot.ContentDigest != "" && r.snapshot.PathIdentity != "" {
+	} else if (r.snapshot.ContentDigest != "" || r.snapshot.OversizedVersion != "") && r.snapshot.PathIdentity != "" {
 		s.liveReported[path] = r.snapshot
+		checks.SaveRootReference(s.store, path, r.snapshot)
 	}
-	return true
 }
 
 func (s *sensitiveFileBPF) offerWrite(r sensitiveReport) {
@@ -429,10 +498,16 @@ func (s *sensitiveFileBPF) parkWrites() {
 	for i, r := range s.pending {
 		batch[i] = r.finding
 	}
+	pending := s.pending
 	s.pending = nil
 	if s.store != nil {
 		s.store.AppendHistory(batch)
 		if err := s.store.AppendPendingFindings(batch); err == nil {
+			for _, r := range pending {
+				if checks.IsRootPersistence(r.finding.FilePath) {
+					s.acceptWrite(r)
+				}
+			}
 			return
 		} else {
 			csmlog.Warn("sensitive_file bpf: cannot park findings", "err", err)

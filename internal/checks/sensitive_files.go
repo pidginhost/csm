@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -24,8 +23,7 @@ import (
 // watcher read. Glob entries expand at runtime; non-glob entries appear once.
 var sensitiveWatchset = watchedPatterns(func(w watchedFile) bool { return w.watch })
 
-// sensitiveFileBaselineKey holds the newest generation of the watched set of
-// which the poller recorded every file.
+// Older releases use this marker for the content-only poller.
 const sensitiveFileBaselineKey = "_sensitive_file_hash:__baseline_complete"
 
 // sensitiveFileScheduleKeyPrefix keys each cron.d fingerprint bound to its
@@ -40,6 +38,9 @@ func ExpandWatchset(root string) []string {
 	paths, _ := expandWatchset(root, false)
 	return paths
 }
+
+// SensitiveInventory reports whether a refresh may retire missing paths.
+func SensitiveInventory() ([]string, bool) { return expandWatchset("/", false) }
 
 func expandWatchset(root string, baseline bool) ([]string, bool) {
 	complete := true
@@ -75,27 +76,34 @@ func classifySensitive(path string) string {
 // compares trailing names, because ExpandWatchset can expand the set below
 // another root.
 func watchedRow(path string) *watchedFile {
+	// The longest matching suffix wins. In particular a unit subdirectory
+	// named cron.d does not turn its contents into scheduled jobs.
 	var row *watchedFile
+	best := 0
 	for i := range watchedFiles {
 		w := &watchedFiles[i]
 		if !w.watch {
 			continue
 		}
 		dir, entries, glob := strings.Cut(w.path, "/*")
-		if !glob {
-			if filepath.Base(w.path) == filepath.Base(path) {
-				row = w
-			}
-			continue
-		}
-		// Drop-in names are arbitrary; a cron file named after an auth file
-		// still needs cron-content scoring.
 		parent := path
-		for range 1 + strings.Count(entries, "/*") {
-			parent = filepath.Dir(parent)
+		if glob {
+			for range 1 + strings.Count(entries, "/*") {
+				parent = filepath.Dir(parent)
+			}
 		}
-		if filepath.Base(parent) == filepath.Base(dir) {
-			return w
+		score := 0
+		if strings.HasSuffix(parent, dir) {
+			score = len(dir)
+		} else if w.since < 2 && filepath.Base(parent) == filepath.Base(dir) {
+			// Older callers also supply paths relative to a relocated parent.
+			score = 1
+			if glob {
+				score = 2
+			}
+		}
+		if score > best {
+			best, row = score, w
 		}
 	}
 	return row
@@ -108,7 +116,7 @@ func watchedRow(path string) *watchedFile {
 // program already filters via its dev+inode map, but this guards against
 // stale map entries pointing at unrelated files.
 func EvaluateSensitiveFileWrite(path string, uid, pid uint32, comm string) (alert.Finding, bool) {
-	content, err := osFS.ReadFile(path)
+	content, err := readSensitiveContent(path)
 	return EvaluateSensitiveFileWriteSnapshot(path, uid, pid, comm, content, err == nil)
 }
 
@@ -192,7 +200,7 @@ func sensitiveWriteIdentity(path, kind string, uid uint32, severity alert.Severi
 // watchset refresh had seen shows up -- a genuinely new cron drop-in, sudoers
 // fragment, or user crontab.
 func EvaluateSensitiveFileAppearance(path string) (alert.Finding, bool) {
-	content, err := osFS.ReadFile(path)
+	content, err := readSensitiveContent(path)
 	return evaluateSensitiveWatchsetChange(path, "New sensitive system file appeared", content, err == nil, false)
 }
 
@@ -243,6 +251,8 @@ type SensitiveFileState struct {
 	PathIdentity     string
 	CronSchedule     string
 	OversizedVersion string
+	WatchedTarget    string
+	LinkIdentity     string
 }
 
 // NextSensitiveDigests builds the state snapshot for a refresh cycle and
@@ -254,74 +264,65 @@ type SensitiveFileState struct {
 func NextSensitiveDigests(prev map[string]SensitiveFileState, paths []string) (map[string]SensitiveFileState, map[string][]byte) {
 	next := make(map[string]SensitiveFileState, len(paths))
 	contents := make(map[string][]byte, len(paths))
-	links := watchedLinks(paths)
+	links := RootWatchLinks(paths)
 	for _, path := range paths {
-		if target, ok := links[path]; ok {
-			next[path] = SensitiveFileState{PathIdentity: "symlink\x00" + target + "\x00watched"}
+		if link, ok := links[path]; ok && link.Watched != "" {
+			next[path] = SensitiveFileState{PathIdentity: link.Identity, WatchedTarget: link.Watched}
 			continue
 		}
+		root := IsRootPersistence(path)
 		state := prev[path]
 		identity, regularContent, identityKnown, info := sensitivePathInfo(path)
 		if identityKnown {
+			if root {
+				link := links[path]
+				state.WatchedTarget = link.peer
+				state.LinkIdentity = link.Identity
+				identity = rootPathIdentity(identity, info, link)
+			}
 			state.PathIdentity = identity
 		}
 		if !regularContent {
+			if root && identityKnown {
+				state.ContentDigest = ""
+				state.OversizedVersion = ""
+			}
 			next[path] = state
 			continue
 		}
-		data, err := readSensitiveRegularFile(path)
-		if errors.Is(err, errAccountFileTooLarge) {
+		var data []byte
+		var err error
+		if root && info.Size() > accountFileMaxBytes {
+			err = errAccountFileTooLarge
+		} else {
+			data, err = readSensitiveRegularFile(path)
+		}
+		switch {
+		case errors.Is(err, errAccountFileTooLarge):
 			// A size refusal is evidence even on a same-mode replacement.
 			// Keep the last digest for comparison when reads resume.
 			state.OversizedVersion = integrity.FileChangeKey(info)
-		} else if err == nil {
+			if root {
+				// The version already identifies both size transitions. A live
+				// write has no prior digest to carry into its matching snapshot.
+				state.ContentDigest = ""
+			}
+		case err == nil:
 			state.OversizedVersion = ""
 			sum := sha256.Sum256(data)
 			state.ContentDigest = hex.EncodeToString(sum[:])
-			state.CronSchedule = cronScheduleFingerprint(path, data)
+			if !root {
+				state.CronSchedule = cronScheduleFingerprint(path, data)
+			}
 			contents[path] = data
+		case root && state.ContentDigest == "" && state.OversizedVersion == "":
+			// A forced baseline has no visible prior digest. Do not overwrite
+			// the live reference with a metadata-only snapshot of a regular file.
+			state = prev[path]
 		}
 		next[path] = state
 	}
 	return next, contents
-}
-
-// watchedLinks returns the links in paths that lead to another of the paths,
-// with that target. Its own path reports what the file holds, so an enabled
-// unit does not raise a second finding for its link. The older locations keep
-// comparing content, which is the reference hosts have stored for them.
-func watchedLinks(paths []string) map[string]string {
-	links := make(map[string]string)
-	for _, path := range paths {
-		if row := watchedRow(path); row == nil || row.since < 2 {
-			continue
-		}
-		info, err := osFS.Lstat(path)
-		if err != nil || info.Mode()&os.ModeSymlink == 0 {
-			continue
-		}
-		target, err := osFS.Readlink(path)
-		if err != nil {
-			continue
-		}
-		if !filepath.IsAbs(target) {
-			target = filepath.Join(filepath.Dir(path), target)
-		}
-		target = filepath.Clean(target)
-		if target == path || !slices.Contains(paths, target) {
-			continue
-		}
-		// The kernel resolves ".." from where a directory link leads, so the
-		// name alone does not say which file the link reaches.
-		reached, err := osFS.Stat(path)
-		if err != nil {
-			continue
-		}
-		if want, err := osFS.Stat(target); err == nil && os.SameFile(reached, want) {
-			links[path] = target
-		}
-	}
-	return links
 }
 
 type sensitiveRegularFileReader interface {
@@ -331,10 +332,24 @@ type sensitiveRegularFileReader interface {
 // Production uses a nonblocking, fd-verified read. The fallback keeps custom
 // test providers source-compatible after the preceding type check.
 func readSensitiveRegularFile(path string) ([]byte, error) {
+	if IsRootPersistence(path) {
+		return readSensitiveContent(path)
+	}
 	if reader, ok := osFS.(sensitiveRegularFileReader); ok {
 		return reader.ReadRegularFile(path)
 	}
 	return osFS.ReadFile(path)
+}
+
+func readSensitiveContent(path string) ([]byte, error) {
+	if !IsRootPersistence(path) {
+		return osFS.ReadFile(path)
+	}
+	data, large, err := readLinkedFileHead(path, accountFileMaxBytes)
+	if large {
+		return nil, errAccountFileTooLarge
+	}
+	return data, err
 }
 
 func sensitivePathIdentity(path string) (identity string, regularContent, ok bool) {
@@ -392,8 +407,8 @@ func sensitiveResolvedIdentity(info os.FileInfo) (string, bool) {
 //
 // liveReported holds the exact states whose live-hook findings were delivered
 // since the last refresh. A matching state is adopted without a duplicate.
-// An appearance is still reported: the hook describes a write, not the fact
-// that the path did not exist before.
+// For the original rows, a hook reporting a write still leaves the
+// appearance of the path for the refresh to report.
 func DiffSensitiveWatchset(prev, cur map[string]SensitiveFileState, contents map[string][]byte, liveReported map[string]SensitiveFileState) []alert.Finding {
 	paths := make([]string, 0, len(cur))
 	for path := range cur {
@@ -406,6 +421,26 @@ func DiffSensitiveWatchset(prev, cur map[string]SensitiveFileState, contents map
 		curState := cur[path]
 		prevState, known := prev[path]
 		content, contentKnown := contents[path]
+		if live, ok := liveReported[path]; ok && IsRootPersistence(path) && live.PathIdentity != "" {
+			// A return to the last refresh's bytes is a change if a live
+			// write in between delivered a different version.
+			prevState, known = live, true
+		}
+		// Two aliases for one vendor unit observe the same edit. A
+		// change of the alias itself still needs its own finding.
+		if peer, ok := cur[curState.WatchedTarget]; ok && known && curState.LinkIdentity != "" &&
+			prevState.LinkIdentity == curState.LinkIdentity && curState.ContentDigest == peer.ContentDigest && curState.OversizedVersion == peer.OversizedVersion {
+			continue
+		}
+		if target := curState.WatchedTarget; !known && target != "" {
+			// Installing and enabling a new unit is a single change,
+			// even when its size prevents a content comparison.
+			_, installed := cur[target]
+			_, existed := prev[target]
+			if installed && !existed {
+				continue
+			}
+		}
 		switch {
 		case curState.OversizedVersion != "" && curState.OversizedVersion != prevState.OversizedVersion:
 			f, _ := OversizedFileFinding("sensitive_file_modified", path, errAccountFileTooLarge)
@@ -448,9 +483,9 @@ func sensitiveLiveReportMatches(reported, cur SensitiveFileState) bool {
 }
 
 // CheckSensitiveFiles is the periodic safety-net that runs when the BPF
-// live monitor is unavailable or disabled. It content-hashes every watchset
-// path and emits a finding when a hash differs from the previous run. The
-// first run records baselines without emitting findings.
+// live monitor is unavailable or disabled. Root persistence rows share
+// their full snapshots with the live backend. The original rows keep
+// their content-only references.
 //
 // It returns every change of a watched file. PollSensitiveFiles is what the
 // daemon delivers from.
@@ -479,22 +514,16 @@ func pollSensitiveFiles(store *state.Store, emit func(f alert.Finding, digest st
 	}
 	started := time.Now()
 	var quiet []string
-	recorded := 0
-	if raw, ok := store.GetRaw(sensitiveFileBaselineKey); ok {
-		recorded = 1
-		if generation, err := strconv.Atoi(raw); err == nil {
-			recorded = generation
-		}
-	}
+	_, baselineComplete := store.GetRaw(sensitiveFileBaselineKey)
 	paths, complete := expandWatchset("/", store.Baselining())
-	links := watchedLinks(paths)
+	pollRootPersistence(store, paths, complete, emit)
 	for _, path := range paths {
+		if IsRootPersistence(path) {
+			continue
+		}
 		key := "_sensitive_file_hash:" + path
 		scheduleKey := sensitiveFileScheduleKeyPrefix + path
 		data, err := osFS.ReadFile(path)
-		if target, ok := links[path]; ok && err == nil {
-			data = []byte("link to " + target)
-		}
 		if err != nil {
 			if !os.IsNotExist(err) {
 				store.KeepReference(key)
@@ -523,7 +552,7 @@ func pollSensitiveFiles(store *state.Store, emit func(f alert.Finding, digest st
 			}
 		}
 		if !ok {
-			if row := watchedRow(path); recorded > 0 && (row == nil || row.since <= recorded) {
+			if baselineComplete {
 				f, report := evaluateSensitiveWatchsetChange(path, "New sensitive system file appeared", data, true, false)
 				if report && !emit(f, hashHex) {
 					continue
@@ -533,7 +562,7 @@ func pollSensitiveFiles(store *state.Store, emit func(f alert.Finding, digest st
 			accept()
 			continue
 		}
-		if prev == hashHex || isExpectedSelfWrite(path, data) || suppressedAsManagedWPCron(path, data) || isOwnSeccompDropIn(path, data) {
+		if prev == hashHex || isExpectedSelfWrite(path, data) || suppressedAsManagedWPCron(path, data) {
 			quiet = append(quiet, path)
 			accept()
 			continue
@@ -557,7 +586,7 @@ func pollSensitiveFiles(store *state.Store, emit func(f alert.Finding, digest st
 		}
 	}
 	ForgetFileReports(store, started, quiet...)
-	if complete && recorded < watchedGeneration {
-		store.SetRaw(sensitiveFileBaselineKey, strconv.Itoa(watchedGeneration))
+	if complete && !baselineComplete {
+		store.SetRaw(sensitiveFileBaselineKey, "1")
 	}
 }

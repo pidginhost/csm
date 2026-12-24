@@ -219,6 +219,10 @@ func auditUsesCWD(line string) (normal, create bool) {
 	case "open", "creat", "rename", "link", "unlink", "chmod", "chown", "truncate",
 		"c000003e:2", "c000003e:82", "40000003:5", "40000003:38": // open, rename
 		return true, true
+	case "symlink", "c000003e:88", "40000003:83":
+		return true, true
+	case "symlinkat", "c000003e:266", "40000003:304", "c00000b7:36":
+		return false, atCWD("a1")
 	case "renameat", "renameat2", "linkat",
 		"c000003e:264", "c000003e:316", "40000003:302", "40000003:353", "c00000b7:38", "c00000b7:276": // renameat, renameat2
 		dest := atCWD("a2")
@@ -235,20 +239,8 @@ func auditFileNote(path string, observed time.Time, writes []*auditWrite) string
 	if len(writes) == 0 {
 		return ""
 	}
-	info, err := osFS.Lstat(path)
-	if err != nil {
-		return ""
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		// A masked unit leads to a device, a disabled one to nothing.
-		if target, err := osFS.Stat(path); err == nil {
-			info = target
-		}
-	} else if !info.Mode().IsRegular() {
-		return ""
-	}
-	changed, ok := lastFileChange(path)
-	if !ok {
+	info, changed := lastFileChange(path)
+	if info == nil || !info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0 {
 		return ""
 	}
 	if !observed.IsZero() && changed.After(observed) {

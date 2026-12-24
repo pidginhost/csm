@@ -7,7 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checks"
 )
 
 func TestSensitiveTargetsHookRegularFilesOnly(t *testing.T) {
@@ -28,11 +32,189 @@ func TestSensitiveTargetsHookRegularFilesOnly(t *testing.T) {
 	}
 	// A write to an enabled unit is reported for the unit, not for its link.
 	for _, order := range [][]string{{unit, enabled}, {enabled, unit}} {
-		if hooked, _ := sensitiveTargets(order); len(hooked) != 1 || !slices.Contains(slices.Collect(maps.Values(hooked)), unit) {
-			t.Errorf("%v: hooked = %v, want only %s", order, hooked, unit)
+		if targets, _ := sensitiveTargets(order); len(targets) != 1 || !slices.Contains(slices.Collect(maps.Values(targets)), unit) {
+			t.Errorf("%v: hooked = %v, want only %s", order, targets, unit)
 		}
 	}
 	if len(hooked) != 1 || !slices.Contains(slices.Collect(maps.Values(hooked)), enabled) {
 		t.Errorf("hooked = %v, want only %s", hooked, enabled)
+	}
+}
+
+func TestSensitiveTargetsKeepDanglingLinks(t *testing.T) {
+	dir := t.TempDir()
+	link := filepath.Join(dir, "disabled.service")
+	if err := os.Symlink("missing", link); err != nil {
+		t.Fatal(err)
+	}
+	hooks, present := sensitiveTargets([]string{link})
+	if len(hooks) != 0 || !slices.Equal(present, []string{link}) {
+		t.Fatalf("hooks %v, present %v", hooks, present)
+	}
+}
+
+func TestSensitiveRootWriteSettlesOnce(t *testing.T) {
+	for _, oversized := range []bool{false, true} {
+		s, ev, alerts, path := sensitiveBurstFixture(t, 5)
+		unit := filepath.Join(t.TempDir(), "etc/systemd/system/x.service")
+		if err := os.MkdirAll(filepath.Dir(unit), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(path, unit); err != nil {
+			t.Fatal(err)
+		}
+		s.paths[fileid{Dev: ev.Dev, Ino: ev.Ino}] = unit
+		s.digests, _ = checks.NextSensitiveDigests(nil, []string{unit})
+		writes := sensitiveWrites{}
+		writes.add(ev, s.reportWrite)
+		if err := os.WriteFile(unit, []byte("finished"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if oversized {
+			if err := os.Truncate(unit, 17<<20); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writes.settle(s.reportWrite)
+		s.digests = s.refreshDigests([]string{unit}, true)
+		if len(alerts) != 1 {
+			t.Errorf("oversized=%v, got %d findings for one write", oversized, len(alerts))
+			continue
+		}
+		f := <-alerts
+		if !strings.Contains(f.Details, "PID:") || oversized != strings.Contains(f.Message, "too large") {
+			t.Errorf("unexpected finding %+v", f)
+		}
+	}
+}
+
+func TestSensitiveRootWatchWithoutStore(t *testing.T) {
+	s, alerts := sharedFileMonitor(t, 2)
+	s.store = nil
+	path := filepath.Join(t.TempDir(), "etc/crontab")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("existing"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.digests = s.refreshDigests([]string{path}, false)
+	if len(alerts) != 0 {
+		t.Fatal("first inventory reported existing files without a store")
+	}
+	if err := os.WriteFile(path, []byte("changed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.refreshDigests([]string{path}, true)
+	if len(alerts) != 1 || (<-alerts).FilePath != path {
+		t.Fatal("missing change after the initial inventory")
+	}
+}
+
+func TestSensitiveRootWatchRestart(t *testing.T) {
+	s, alerts := sharedFileMonitor(t, 5)
+	unit := filepath.Join(t.TempDir(), "etc/systemd/system/x.service")
+	if err := os.MkdirAll(filepath.Dir(unit), 0755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(content string) {
+		if err := os.WriteFile(unit, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("existing")
+	paths := []string{unit}
+	s.digests = s.refreshDigests(paths, false)
+	if len(alerts) != 0 {
+		t.Fatal("first inventory reported existing files")
+	}
+	write("changed while stopped")
+	s.digests = nil
+	s.digests = s.refreshDigests(paths, false)
+	if len(alerts) != 1 {
+		t.Fatalf("restart got %d alerts, want one", len(alerts))
+	}
+	<-alerts
+	write("live")
+	s.paths, _ = sensitiveTargets(paths)
+	for id := range s.paths {
+		s.reportWrite(SensitiveFileEvent{PID: 1 << 30, Dev: id.Dev, Ino: id.Ino}, checks.SensitiveWrite{}, true)
+	}
+	s.digests = nil
+	s.liveReported = nil
+	s.digests = s.refreshDigests(paths, false)
+	if len(alerts) != 1 || !strings.Contains((<-alerts).Details, "PID:") {
+		t.Fatal("did not preserve the delivered live write across restart")
+	}
+}
+
+func TestSensitiveRootWatchLateEventAndReversion(t *testing.T) {
+	s, alerts := sharedFileMonitor(t, 6)
+	unit := filepath.Join(t.TempDir(), "etc/systemd/system/x.service")
+	if err := os.MkdirAll(filepath.Dir(unit), 0755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(content string) {
+		if err := os.WriteFile(unit, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("existing")
+	paths := []string{unit}
+	s.digests = s.refreshDigests(paths, false)
+	s.paths, _ = sensitiveTargets(paths)
+	write("after")
+	s.digests = s.refreshDigests(paths, true)
+	if len(s.paths) != 1 || len(alerts) != 1 {
+		t.Fatal("missing initial change or hook")
+	}
+	for id := range s.paths {
+		ev := SensitiveFileEvent{PID: 1 << 30, Dev: id.Dev, Ino: id.Ino}
+		s.reportWrite(ev, checks.SensitiveWrite{}, true)
+		if len(alerts) != 1 {
+			t.Error("event queued during refresh reported the same change")
+		}
+		write("live")
+		s.reportWrite(ev, checks.SensitiveWrite{}, true)
+		if len(alerts) != 2 {
+			t.Error("missing live write")
+		}
+		write("after")
+		s.digests = s.refreshDigests(paths, true)
+		if len(alerts) != 3 || s.digests[unit].ContentDigest == "" {
+			t.Error("missing reversion")
+		}
+	}
+}
+
+func TestSensitiveRootWatchParked(t *testing.T) {
+	s, alerts := sharedFileMonitor(t, 1)
+	path := filepath.Join(t.TempDir(), "etc/crontab")
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("existing"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	paths := []string{path}
+	s.digests = s.refreshDigests(paths, false)
+	s.paths, _ = sensitiveTargets(paths)
+	if err := os.WriteFile(path, []byte("new"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	alerts <- alert.Finding{}
+	for id := range s.paths {
+		s.reportWrite(SensitiveFileEvent{PID: 1 << 30, Dev: id.Dev, Ino: id.Ino}, checks.SensitiveWrite{}, true)
+	}
+	s.finishWrites(sensitiveWrites{})
+	<-alerts
+	parked, err := s.store.TakePendingFindings()
+	if err != nil || len(parked) != 1 || parked[0].FilePath != path {
+		t.Fatalf("parked %v, error %v", parked, err)
+	}
+	s.digests = nil
+	s.digests = s.refreshDigests(paths, false)
+	if len(alerts) != 0 {
+		t.Fatal("restart repeated the parked change")
 	}
 }

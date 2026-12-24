@@ -3,6 +3,7 @@ package auditd
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -47,5 +48,36 @@ func TestPackagedRulesWatchNoCPanelPath(t *testing.T) {
 	}
 	if strings.Contains(string(body), "/var/cpanel/") || strings.Contains(string(body), "/usr/local/cpanel/") {
 		t.Fatal("packaged audit rules watch a cPanel-only path")
+	}
+}
+
+func TestRootPersistenceAuditRulesMatch(t *testing.T) {
+	body, err := os.ReadFile(filepath.Join("..", "..", "build", "packaging", "csm.audit.rules"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The package omits the panel-only watch. Host rendering needs just
+	// the parent of an optional file to install a watch for its creation.
+	rendered := renderRules(func(parent string) bool { return parent != "/var/cpanel/authn" })
+	watches := func(text string) []string {
+		var lines []string
+		for line := range strings.SplitSeq(text, "\n") {
+			if strings.HasPrefix(line, "-w ") {
+				lines = append(lines, line)
+			}
+		}
+		return lines
+	}
+	if !slices.Equal(watches(string(body)), watches(rendered)) {
+		t.Fatal("packaged and deployed file watches differ")
+	}
+	got := renderRules(func(parent string) bool { return parent == "/etc" || parent == "/root" })
+	for _, path := range []string{"/etc/ld.so.preload", "/etc/anacrontab", "/root/.zlogin"} {
+		if !strings.Contains(got, "-w "+path+" -p wa ") {
+			t.Errorf("missing creation watch for %s", path)
+		}
+	}
+	if strings.Contains(got, "-w /etc/systemd/system/") || !strings.Contains(got, "csm_af_alg_socket") {
+		t.Fatal("missing parent must not interrupt later rules")
 	}
 }

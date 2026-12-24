@@ -227,11 +227,13 @@ Both backends key on the path, not the inode. Most tools replace a config file b
 - Symlink targets are tracked, so retargeting a watched path remains visible even when both targets contain the same bytes.
 - Non-regular entries are tracked by path identity without opening them for content reads.
 
-The legacy poller compares content digests by path. It does not see a masked unit or a link that leads nowhere. CSM's own managed writes are suppressed by content, not by path.
+For systemd, PAM, login scripts, root's shell startup files, the system crontab, anacrontab, rc.local and the preload file, both backends compare content, security metadata and link targets. They share the last accepted state across restarts and backend changes. Masked and dangling links are tracked without reading devices. A file that disappears from a complete inventory and returns counts as new.
 
-A new or removed directory is not a change. The files in it are. A link that enables a watched unit counts as a link: editing the unit raises one finding, for the unit.
+The legacy poller compares only content for the other paths. CSM recognizes its own managed writes by their content.
 
-When an update of CSM adds paths to the set, the first pass records what is there without alerts. Check these files yourself if the server may already have been compromised.
+A new or removed directory is not a change. The files in it are. Installing and enabling a watched unit together raises one finding. Enabling it later or changing where the link points raises a finding for the link.
+
+When an update of CSM adds paths to the set, the first pass records existing files without judging their contents. CSM reports files too large to check. Check these files yourself if the server may already have been compromised.
 
 ### Who changed a file
 
@@ -254,7 +256,7 @@ When CSM cannot verify the file or match an audit event, it reports the same fin
 
 No writer lowers a change of `/etc/ld.so.preload`. Any other write is demoted to Warning when it happens inside a package-manager window, or when the writing process has a package manager or the control panel's own maintenance tooling as an ancestor.
 
-A new or replaced file is found by the next refresh, which cannot name the writer. A cron, systemd, boot or root shell file is demoted when a package transaction ran from two minutes before to 30 minutes after the file changed. For a systemd unit, a snap refresh counts too. Account, sudo, SSH and PAM files are not, because a transaction does not say which files it wrote.
+A new or replaced file is found by the next refresh, which cannot name the writer. A cron, systemd, boot or root shell file is demoted when a package transaction ran from two minutes before to 30 minutes after the file changed. For snap services and mounts, a snap refresh counts too. A live snap write also needs the snapd process name. Account, sudo, SSH and PAM files are not, because a transaction does not say which files it wrote.
 
 An administrator who edits a unit, a PAM file or root's shell startup files gets a High finding. So do `csm pam install` and similar tools.
 
@@ -1879,7 +1881,7 @@ When the LSM hook has already delivered a finding for a write, the refresh does 
 
 #### A file written in many steps
 
-CSM evaluates the first write immediately and checks again every second while the process keeps writing. For a file that a scheduled check also reads, the first finding waits for the next of these checks, so it describes the written content. It reports changes in severity or evidence and checks the finished content after a pause, before a refresh and at shutdown. Even a single write gets a final check because the hook can run before the file changes.
+CSM evaluates the first write immediately and checks again every second while the process keeps writing. For root persistence files and files that a scheduled check also reads, the first finding waits for the next of these checks so it describes the written content. It reports changes in severity or evidence and checks the finished content after a pause, before a refresh and at shutdown. Even a single write gets a final check because the hook can run before the file changes.
 
 The final check can use the same writer's proven ancestry after it exits. CSM evaluates the current content and package activity again. A replacement file gets a separate check without attributing its content to the previous writer.
 

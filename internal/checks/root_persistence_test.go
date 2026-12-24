@@ -66,7 +66,7 @@ func putFile(t *testing.T, path, content string) {
 // snapshotOf reads what the live watcher reads: the files that exist.
 func snapshotOf(prev map[string]SensitiveFileState, root string) (map[string]SensitiveFileState, map[string][]byte) {
 	return NextSensitiveDigests(prev, slices.DeleteFunc(ExpandWatchset(root), func(path string) bool {
-		_, err := os.Stat(path)
+		_, err := os.Lstat(path)
 		return err != nil
 	}))
 }
