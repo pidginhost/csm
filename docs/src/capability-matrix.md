@@ -106,6 +106,7 @@ Archive worker memory limits are also written inside the daemon sandbox. Their `
 - It maintains CSM state.
 - It loads temporary BPF capability probes in BPF builds.
 - It invokes the KernelCare probe, which can update its own cache.
+- On RHEL family hosts, the security update check uses a private temporary directory for dnf.
 - It runs the archive worker startup cleanup.
 - It launches archive worker units on demand. These are transient systemd units; see the `detect.parse_worker_units` row in the matrix.
 
@@ -224,7 +225,7 @@ Every other operation that changes the host states the recovery this inventory d
 | --- | --- |
 | `detect.bpf_probe`, `detect.outbound_connections`, `detect.process_exec`, `detect.sensitive_file_writes`, `detect.file_placement_bpf`, `detect.af_alg_sockets`, `detect.af_alg_writes`, `detect.unexplained_root`, `respond.bpf_deny_egress` | This inventory does not yet specify verified detach, map restoration and crash recovery for these kernel hooks. |
 | `detect.kernel_livepatch_probe`, `detect.mail_queue_probe` | This inventory does not specify recovery of incidental external cache or log writes by probe commands. |
-| `detect.os_updates` | A query that is killed can leave its private directory in the temporary directory. It holds links and logs only, and the system's temporary-file cleanup removes it. |
+| `detect.os_updates` | An interrupted query can leave links, logs and rebuilt indexes in a private temporary directory until the system cleans it up. |
 | `detect.parse_worker_memory`, `detect.phptaint_worker_memory`, `detect.yara_worker_memory` | Memory and swap limits end with the worker cgroup; this inventory specifies no separate cleanup contract. |
 | `detect.parse_worker_units`, `detect.phptaint_worker_units`, `detect.yara_worker_units` | Worker units and their cgroups end with the unit; empty slices and their runtime CPU weights remain until reboot. Startup attempts to kill leftover workers and logs failures. |
 | `respond.mail_delivery_gate`, `respond.hold_outgoing_mail`, `respond.suspend_mailbox`, `respond.freeze_mail`, `respond.quarantine_mail`, `operate.release_mailbox` | This inventory does not yet specify identity checks for releasing or restoring mail, or recovery after a restart. |

@@ -704,7 +704,7 @@ var reviewedRecoveryGaps = map[string]string{
 	"detect.file_placement_bpf":     "This inventory does not yet specify verified detach, map restoration and crash recovery for these kernel hooks.",
 	"detect.kernel_livepatch_probe": "This inventory does not specify recovery of incidental external cache or log writes by probe commands.",
 	"detect.mail_queue_probe":       "This inventory does not specify recovery of incidental external cache or log writes by probe commands.",
-	"detect.os_updates":             "A query that is killed can leave its private directory in the temporary directory. It holds links and logs only, and the system's temporary-file cleanup removes it.",
+	"detect.os_updates":             "An interrupted query can leave links, logs and rebuilt indexes in a private temporary directory until the system cleans it up.",
 	"detect.parse_worker_memory":    "Memory and swap limits end with the worker cgroup; this inventory specifies no separate cleanup contract.",
 	"detect.parse_worker_units":     "Worker units and their cgroups end with the unit; empty slices and their runtime CPU weights remain until reboot. Startup attempts to kill leftover workers and logs failures.",
 	"detect.phptaint_worker_memory": "Memory and swap limits end with the worker cgroup; this inventory specifies no separate cleanup contract.",

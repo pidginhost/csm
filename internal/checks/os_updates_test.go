@@ -63,7 +63,10 @@ func newDNFHost(t *testing.T, capture osUpdateCapture) *dnfHost {
 		lookPath: func(string) (string, error) { return "/usr/bin/dnf", nil },
 		runContextStdout: func(_ context.Context, name string, args ...string) ([]byte, error) {
 			if name == "rpm" {
-				return []byte("rpm-4.16.1.3-40.el9.x86_64\n"), h.fail["rpm"]
+				if !slices.Equal(args, []string{"-q", "--qf", `%{NAME}\n`, "rpm"}) {
+					t.Errorf("unexpected rpm query %q", args)
+				}
+				return []byte("rpm\n"), h.fail["rpm"]
 			}
 			line := name + " " + strings.Join(args, " ")
 			h.commands = append(h.commands, line)
@@ -227,6 +230,8 @@ func TestOSUpdatesNeverLockOrDownload(t *testing.T) {
 			"baseos-a4ba83fa826b3b88": true, "baseos.solv": true, "baseos-updateinfo.solvx": true,
 			"expired_repos.json": false, "metadata_lock.pid": false,
 		} {
+			// The enabled list determines which metadata to link.
+			linked = linked && !slices.Contains(args, "repolist")
 			target, err := os.Readlink(filepath.Join(private, name))
 			if linked != (err == nil) || linked && target != filepath.Join(h.cache, name) {
 				t.Errorf("%s: link %q, %v", name, target, err)

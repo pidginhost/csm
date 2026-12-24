@@ -290,7 +290,7 @@ var operations = []Op{
 	{
 		ID:               "detect.os_updates",
 		Risk:             RiskReversible,
-		RecoveryGap:      "A query that is killed can leave its private directory in the temporary directory. It holds links and logs only, and the system's temporary-file cleanup removes it.",
+		RecoveryGap:      "An interrupted query can leave links, logs and rebuilt indexes in a private temporary directory until the system cleans it up.",
 		Subsystem:        "detection",
 		Summary:          "query dnf, offline, for pending security updates through a private directory that links to the downloaded metadata",
 		Privileges:       []Privilege{Root},

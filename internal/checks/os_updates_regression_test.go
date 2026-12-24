@@ -253,3 +253,185 @@ func TestOSUpdatesUnknownDismissalRearmsAfterRecovery(t *testing.T) {
 		t.Fatal("recovered query left a permanent dismissal")
 	}
 }
+
+func TestOSUpdatesBoundPackageOutputWhileReading(t *testing.T) {
+	dir := t.TempDir()
+	tool := filepath.Join(dir, "rpm")
+	// The child must lose its stdout pipe before it can finish a much
+	// larger response. Checking the length after Output returns is too late.
+	script := "#!/bin/sh\nhead -c 20000000 /dev/zero && touch \"$DONE\"\n"
+	if err := os.WriteFile(tool, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	done := filepath.Join(dir, "done")
+	t.Setenv("DONE", done)
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	out, err := runPackageQuery(t.Context(), "rpm", "-q", "rpm")
+	if !errors.Is(err, errQuerySize) || len(out) != 0 {
+		t.Errorf("oversized response returned %d bytes, error %v", len(out), err)
+	}
+	if _, err := os.Stat(done); !os.IsNotExist(err) {
+		t.Fatal("package tool finished writing an oversized response")
+	}
+}
+
+func TestKernelRebootRejectsIncompleteRPMRecords(t *testing.T) {
+	const kernel = "csm kernel-uname-r 5.14.0-101.el9.x86_64\n"
+	for name, records := range map[string]string{
+		"empty rpm version": kernel + "csm rpm \n",
+		"long line":         kernel + "csm rpm 4.18\ncsm " + strings.Repeat("x", 1<<16) + "\n",
+		"too many lines":    kernel + "csm rpm 4.18\n" + strings.Repeat("csm symbol 1\n", 250000),
+		"missing release":   kernel + "csm rpm 4.18\ncsm kernel-uname-r\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := kernelHost{family: platform.OSAlma, running: "5.14.0-101.el9.x86_64", installed: records}
+			if got := h.scan(t); len(got) != 1 || got[0].DedupKey != "unknown" {
+				t.Fatal("incomplete kernel inventory cleared the reboot warning")
+			}
+		})
+	}
+}
+
+func TestOSUpdatesRejectsMalformedInventory(t *testing.T) {
+	for _, status := range []string{"unknown", "", "installe"} {
+		t.Run("dpkg-"+status, func(t *testing.T) {
+			c := loadOSUpdateCapture(t, "debian12")
+			c["packages"] = strings.Replace(c["packages"], "installed tar", status+" tar", 1)
+			commands := newAPTHost(t, c, time.Now(), nil)
+			if p, u, incomplete := runOSUpdates(t, platform.OSDebian); p != nil || u == nil || !incomplete || len(*commands) != 1 {
+				t.Fatal("invalid dpkg status accepted")
+			}
+		})
+	}
+	for name, output := range map[string]string{"empty": "", "unexpected": "unexpected output\n"} {
+		t.Run("rpm-"+name, func(t *testing.T) {
+			h := newDNFHost(t, loadOSUpdateCapture(t, "alma9"))
+			h.standardRepos()
+			runner := cmdExec.(*mockCmd)
+			inner := runner.runContextStdout
+			runner.runContextStdout = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+				if name == "rpm" {
+					return []byte(output), nil
+				}
+				return inner(ctx, name, args...)
+			}
+			if p, u, incomplete := runOSUpdates(t, platform.OSAlma); p != nil || u == nil || !incomplete || len(h.commands) != 0 {
+				t.Fatal("invalid rpm probe accepted")
+			}
+		})
+	}
+}
+
+func TestOSUpdatesPrivateCacheErrors(t *testing.T) {
+	h := newDNFHost(t, loadOSUpdateCapture(t, "alma8"))
+	h.standardRepos()
+	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "invalid@example.org\nmissing"))
+	if p, u, incomplete := runOSUpdates(t, platform.OSAlma); p != nil || u == nil || !incomplete || strings.Contains(u.Details, "invalid@") {
+		t.Fatal("private cache failure exposed a path or cleared earlier results")
+	}
+}
+
+func TestOSUpdatesOnlyLinksEnabledMetadata(t *testing.T) {
+	h := newDNFHost(t, osUpdateCapture{"repos": "repo id   repo name\nbaseos    BaseOS\n"})
+	h.standardRepos()
+	for _, name := range []string{"invalid@example.org.solv", "disabled.solv", "baseos.solv"} {
+		if err := os.WriteFile(filepath.Join(h.cache, name), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runner := cmdExec.(*mockCmd)
+	inner := runner.runContextStdout
+	runner.runContextStdout = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		if name == "dnf" {
+			if slices.Contains(args, "--noplugins") || !slices.Contains(args, "--setopt=*.skip_if_unavailable=False") {
+				t.Error("dnf can omit enabled repositories")
+			}
+			for _, arg := range args {
+				dir, ok := strings.CutPrefix(arg, "--setopt=cachedir=")
+				if !ok {
+					continue
+				}
+				for _, path := range []string{"invalid@example.org.solv", "disabled.solv", "extras-51010d403f6dc12e"} {
+					if _, err := os.Lstat(filepath.Join(dir, path)); !os.IsNotExist(err) {
+						t.Errorf("unexpected cache entry %q", path)
+					}
+				}
+			}
+		}
+		return inner(ctx, name, args...)
+	}
+	if p, u, incomplete := runOSUpdates(t, platform.OSAlma); p != nil || u != nil || incomplete {
+		t.Fatal("unrelated cache entries blocked the query")
+	}
+}
+
+func TestOSUpdatesInvalidRepositoryMetadata(t *testing.T) {
+	for _, path := range []string{"repo", "repodata", "repomd.xml", "advisories", "baseos.solv", "truncated"} {
+		t.Run(path, func(t *testing.T) {
+			h := newDNFHost(t, osUpdateCapture{"repos": "repo id   repo name\nbaseos    BaseOS\n"})
+			repo := h.repo("baseos", "a4ba83fa826b3b88", true, time.Hour)
+			index := filepath.Join(repo, "repodata", "repomd.xml")
+			if path == "truncated" {
+				if err := os.WriteFile(index, []byte("<repomd>"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				link := map[string]string{
+					"repo": repo, "repodata": filepath.Dir(index), "repomd.xml": index,
+					"advisories":  filepath.Join(filepath.Dir(index), strings.Repeat("a", 64)+"-updateinfo.xml.gz"),
+					"baseos.solv": filepath.Join(h.cache, path),
+				}[path]
+				target := filepath.Join(t.TempDir(), "target")
+				if path != "baseos.solv" {
+					if err := os.Rename(link, target); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := os.Symlink(target, link); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if p, u, incomplete := runOSUpdates(t, platform.OSAlma); p != nil || u == nil || !incomplete {
+				t.Fatal("unsafe or malformed cache treated as a successful query")
+			}
+		})
+	}
+}
+
+func TestOSUpdatesObsoleteMetadataCannotBlockCurrentQuery(t *testing.T) {
+	h := newDNFHost(t, osUpdateCapture{"repos": "repo id   repo name\nbaseos    BaseOS\n"})
+	old := h.repo("baseos", "0000000000000000", true, 24*time.Hour)
+	if err := os.Remove(filepath.Join(old, "repodata", strings.Repeat("a", 64)+"-updateinfo.xml.gz")); err != nil {
+		t.Fatal(err)
+	}
+	h.repo("baseos", "a4ba83fa826b3b88", true, time.Hour)
+	if p, u, incomplete := runOSUpdates(t, platform.OSAlma); p != nil || u != nil || incomplete {
+		t.Fatal("abandoned metadata blocked a current repository")
+	}
+}
+
+func TestOSUpdatesRejectsChangingMetadata(t *testing.T) {
+	h := newDNFHost(t, osUpdateCapture{"repos": "repo id   repo name\nbaseos    BaseOS\n"})
+	dir := h.repo("baseos", "a4ba83fa826b3b88", true, time.Hour)
+	runner := cmdExec.(*mockCmd)
+	inner := runner.runContextStdout
+	runner.runContextStdout = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		if slices.Contains(args, "updateinfo") {
+			if err := os.WriteFile(filepath.Join(dir, "repodata", "repomd.xml"), []byte("<repomd/>"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return inner(ctx, name, args...)
+	}
+	if p, u, incomplete := runOSUpdates(t, platform.OSAlma); p != nil || u == nil || !incomplete {
+		t.Fatal("mixed metadata from two refreshes cleared the previous finding")
+	}
+}
+
+func TestOSUpdatesRejectsMalformedRepoHeader(t *testing.T) {
+	h := newDNFHost(t, osUpdateCapture{"repos": "repo identity unavailable\nbaseos BaseOS\n"})
+	h.standardRepos()
+	if p, u, incomplete := runOSUpdates(t, platform.OSAlma); p != nil || u == nil || !incomplete {
+		t.Fatal("diagnostic in place of the repository header accepted")
+	}
+}

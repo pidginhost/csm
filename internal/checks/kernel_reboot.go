@@ -136,27 +136,37 @@ func validKernelRelease(s string) bool { return len(s) <= 128 && kernelReleaseNa
 func rpmKernels(ctx context.Context) ([]installedKernel, error) {
 	out, err := runPackageQuery(ctx, "rpm", "-q", "--qf", `[`+inventoryMark+`%{PROVIDENAME} %{PROVIDEVERSION}\n]`,
 		"--whatprovides", "kernel-uname-r", "rpm")
+	if err != nil && packageExitCode(err) != 1 {
+		return nil, queryError("rpm", err)
+	}
+	lines, parseErr := packageOutputLines(out)
+	if parseErr != nil {
+		return nil, parseErr
+	}
 	var kernels []installedKernel
 	readable, none := false, false
-	for line := range strings.SplitSeq(string(out), "\n") {
-		if line == "" {
-			continue
-		}
+	for _, line := range lines {
 		if line == "no package provides kernel-uname-r" {
 			none = true
 			continue
 		}
-		if !strings.HasPrefix(line, inventoryMark) {
+		record, marked := strings.CutPrefix(line, inventoryMark)
+		provide, release, ok := strings.Cut(record, " ")
+		if !marked || !ok || provide == "" {
 			return nil, errors.New("invalid rpm kernel record")
 		}
-		if release, ok := strings.CutPrefix(line, inventoryMark+"kernel-uname-r "); ok {
+		switch provide {
+		case "rpm":
+			if !validVersion(release) {
+				return nil, errors.New("invalid rpm package version")
+			}
+			readable = true
+		case "kernel-uname-r":
 			if !validKernelRelease(release) {
 				return nil, errors.New("invalid rpm kernel release")
 			}
 			kernels = append(kernels, installedKernel{release: release})
 		}
-		readable = readable || strings.HasPrefix(line, inventoryMark+"rpm ")
-
 	}
 	if none != (len(kernels) == 0) {
 		return nil, errors.New("incomplete rpm kernel inventory")

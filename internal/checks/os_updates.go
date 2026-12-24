@@ -5,7 +5,6 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
-	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -134,56 +133,13 @@ func osUpdatesFinding(pending []osUpdate) alert.Finding {
 	}
 }
 
-const maxQueryOutput = 16 << 20
-
-var errQuerySize = errors.New("package query exceeds size limit")
-
-// queryLines returns the tool's non-empty output lines, untranslated. What the
-// tool says on stderr is dropped: a plugin that does not load prints there on
-// every successful query, and a message can quote a repository address with a
-// password in it.
-func queryLines(ctx context.Context, name string, args ...string) ([]string, error) {
-	out, err := runPackageQuery(ctx, name, args...)
-	if err != nil {
-		return nil, queryError(name, err)
-	}
-	if len(out) > maxQueryOutput {
-		return nil, errQuerySize
-	}
-	var lines []string
-	for line := range strings.SplitSeq(string(out), "\n") {
-		if len(line) > 64<<10 || len(lines) >= 250000 {
-			return nil, errQuerySize
-		}
-		if strings.TrimSpace(line) != "" {
-			lines = append(lines, line)
-		}
-	}
-	return lines, nil
-}
-
-func runPackageQuery(ctx context.Context, name string, args ...string) ([]byte, error) {
-	return cmdExec.RunContextStdout(ctx, "env", append([]string{"LC_ALL=C", name}, args...)...)
-}
-
-func queryError(tool string, err error) error {
-	if code := packageExitCode(err); code > 0 {
-		return fmt.Errorf("%s: exit status %d", tool, code)
-	}
-	for _, safe := range []error{context.DeadlineExceeded, context.Canceled} {
-		if errors.Is(err, safe) {
-			return fmt.Errorf("%s: %w", tool, safe)
-		}
-	}
-	return errors.New(tool + " failed")
-}
-
 var (
 	repoID         = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9._:-]*$`)
 	rpmName        = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9._+-]*$`)
 	packageVersion = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._+~:^-]*$`)
 	debName        = regexp.MustCompile(`^[a-z0-9][a-z0-9.+-]*(?::[a-z0-9][a-z0-9-]*)?$`)
 	dnfRepoDir     = regexp.MustCompile(`^(.+)-[0-9a-f]{16}$`)
+	dnfSolverFile  = regexp.MustCompile(`^(.+)(?:\.solv|-[a-zA-Z0-9_]+\.solvx)$`)
 	dnfAdvisoryRow = regexp.MustCompile(`^\S+ +(\w+)/Sec\. +(\S+)-([^-\s]+-[^-\s]+)\.([^.\s-]+)$`)
 )
 
@@ -195,54 +151,98 @@ func validRPMFields(name, version, arch string) bool {
 
 // dnfRepo is the downloaded metadata of one repository.
 type dnfRepo struct {
-	refreshed  time.Time
+	name       string
+	index      os.FileInfo
 	advisories bool
 }
 
-// privateDNFCache links the downloaded metadata into an own directory. dnf
-// takes its metadata lock, and rebuilds outdated indexes, in the cache
-// directory it is given, so a query never holds up a real transaction.
-func privateDNFCache() (dir string, repos map[string]dnfRepo, err error) {
+// Keep dnf's locks, logs and rebuilt indexes private. Only link metadata
+// for enabled repositories. The system cache also holds obsolete entries.
+func privateDNFCache(ctx context.Context, dir string, enabled map[string]bool) (map[string]dnfRepo, error) {
 	entries, err := osFS.ReadDir(dnfSystemCache)
 	if err != nil {
-		return "", nil, fmt.Errorf("no package metadata: %w", err)
+		return nil, errors.New("no package metadata")
 	}
-	dir, err = os.MkdirTemp("", "csm-dnf-*")
-	if err != nil {
-		return "", nil, err
-	}
-	repos = map[string]dnfRepo{}
+	repos := map[string]dnfRepo{}
+	var links []string
 	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		name := entry.Name()
-		source := filepath.Join(dnfSystemCache, name)
-		if match := dnfRepoDir.FindStringSubmatch(name); match != nil {
-			// A repository whose address changed leaves its old directory.
-			if repo, ok := readDNFRepo(source); ok && repo.refreshed.After(repos[match[1]].refreshed) {
-				repos[match[1]] = repo
+		if match := dnfSolverFile.FindStringSubmatch(name); match != nil && enabled[match[1]] {
+			if !entry.Type().IsRegular() {
+				return nil, errors.New("invalid repository index")
 			}
-		} else if !strings.HasSuffix(name, ".solv") && !strings.HasSuffix(name, ".solvx") {
+			links = append(links, name)
 			continue
 		}
-		if err := os.Symlink(source, filepath.Join(dir, name)); err != nil {
-			_ = os.RemoveAll(dir)
-			return "", nil, err
+		match := dnfRepoDir.FindStringSubmatch(name)
+		if match == nil || !enabled[match[1]] {
+			continue
+		}
+		id := match[1]
+		if !entry.IsDir() {
+			return nil, errors.New("invalid repository directory")
+		}
+		index, err := dnfRepoIndex(name)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("cannot read metadata for repository %s", id)
+		}
+		// A changed address leaves an old directory. Its advisories may
+		// already be gone, so inspect only the newest index for each ID.
+		if old, ok := repos[id]; !ok || index.ModTime().After(old.index.ModTime()) {
+			repos[id] = dnfRepo{name: name, index: index}
 		}
 	}
-	return dir, repos, nil
+	for id, repo := range repos {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		advisories, err := hasUpdateInfo(filepath.Join(dnfSystemCache, repo.name, "repodata"))
+		if err != nil {
+			return nil, fmt.Errorf("cannot read metadata for repository %s", id)
+		}
+		repo.advisories = advisories
+		repos[id] = repo
+		links = append(links, repo.name)
+	}
+	for _, name := range links {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if err := os.Symlink(filepath.Join(dnfSystemCache, name), filepath.Join(dir, name)); err != nil {
+			return nil, errors.New("cannot link repository metadata")
+		}
+	}
+	return repos, nil
 }
 
-func readDNFRepo(dir string) (dnfRepo, bool) {
-	repodata := filepath.Join(dir, "repodata")
-	index, err := osFS.Stat(filepath.Join(repodata, "repomd.xml"))
+func dnfRepoIndex(name string) (os.FileInfo, error) {
+	repodata := filepath.Join(dnfSystemCache, name, "repodata")
+	info, err := osFS.Lstat(repodata)
 	if err != nil {
-		return dnfRepo{}, false
+		return nil, err
 	}
-	return dnfRepo{refreshed: index.ModTime(), advisories: hasUpdateInfo(repodata)}, true
+	if !info.IsDir() {
+		return nil, errNonRegularFile
+	}
+	index, err := osFS.Lstat(filepath.Join(repodata, "repomd.xml"))
+	if err != nil {
+		return nil, err
+	}
+	if !index.Mode().IsRegular() {
+		return nil, errNonRegularFile
+	}
+	return index, nil
 }
 
 // An old updateinfo file can remain next to an index that no longer
 // publishes advisories. Require the current index to reference it.
-func hasUpdateInfo(dir string) bool {
+func hasUpdateInfo(dir string) (bool, error) {
 	var index struct {
 		XMLName xml.Name `xml:"repomd"`
 		Data    []struct {
@@ -252,25 +252,24 @@ func hasUpdateInfo(dir string) bool {
 			} `xml:"location"`
 		} `xml:"data"`
 	}
-	file, err := os.Open(filepath.Join(dir, "repomd.xml"))
-	if err != nil {
-		return false
-	}
-	defer file.Close()
-	if xml.NewDecoder(io.LimitReader(file, 1<<20)).Decode(&index) != nil {
-		return false
+	raw, truncated, err := readRegularFileHead(filepath.Join(dir, "repomd.xml"), 1<<20)
+	if err != nil || truncated || xml.Unmarshal(raw, &index) != nil {
+		return false, errors.New("invalid repository metadata")
 	}
 	for _, data := range index.Data {
 		if data.Type == "updateinfo" {
 			name := filepath.Base(data.Location.Href)
-			if data.Location.Href != "repodata/"+name {
-				return false
+			if data.Location.Href != "repodata/"+name || name == "." || name == ".." {
+				return false, errors.New("invalid advisory location")
 			}
-			st, err := os.Stat(filepath.Join(dir, name))
-			return err == nil && st.Mode().IsRegular() && st.Size() > 0
+			st, err := osFS.Lstat(filepath.Join(dir, name))
+			if err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
+				return false, errors.New("missing or unreadable advisories")
+			}
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 func dnfSecurityUpdates(ctx context.Context) ([]osUpdate, []string, error) {
@@ -278,27 +277,31 @@ func dnfSecurityUpdates(ctx context.Context) ([]osUpdate, []string, error) {
 		return nil, nil, errors.New("dnf is not available")
 	}
 	// An empty rpm database looks like a machine with no available updates.
-	if _, err := queryLines(ctx, "rpm", "-q", "rpm"); err != nil {
-		return nil, nil, err
-	}
-	cache, repos, err := privateDNFCache()
+	rpm, err := queryLines(ctx, "rpm", "-q", "--qf", `%{NAME}\n`, "rpm")
 	if err != nil {
 		return nil, nil, err
 	}
-	defer func() { _ = os.RemoveAll(cache) }()
-	if len(repos) == 0 {
-		return nil, nil, errors.New("no repository metadata was downloaded")
+	if !slices.Contains(rpm, "rpm") {
+		return nil, nil, errors.New("rpm does not list its own package")
 	}
+	cache, err := os.MkdirTemp("", "csm-dnf-*")
+	if err != nil {
+		return nil, nil, errors.New("cannot prepare private package cache")
+	}
+	defer func() { _ = os.RemoveAll(cache) }()
 	// -C answers from the downloaded metadata and never opens a connection.
 	// Plugins stay on: some vendors publish their repositories through one.
 	dnf := func(args ...string) ([]string, error) {
-		return queryLines(ctx, "dnf", append([]string{"-q", "-C", "--setopt=cachedir=" + cache, "--setopt=logdir=" + cache}, args...)...)
+		// In cache-only mode dnf can otherwise silently drop a repository
+		// whose metadata is unavailable and still return success.
+		opts := []string{"-q", "-C", "--setopt=cachedir=" + cache, "--setopt=logdir=" + cache, "--setopt=*.skip_if_unavailable=False"}
+		return queryLines(ctx, "dnf", append(opts, args...)...)
 	}
 	lines, err := dnf("repolist", "--enabled")
 	if err != nil {
 		return nil, nil, err
 	}
-	if len(lines) < 2 || !strings.HasPrefix(lines[0], "repo id") {
+	if len(lines) < 2 || !slices.Equal(strings.Fields(lines[0]), []string{"repo", "id", "repo", "name"}) {
 		return nil, nil, errors.New("dnf lists no enabled repository")
 	}
 	enabled := map[string]bool{}
@@ -310,17 +313,24 @@ func dnfSecurityUpdates(ctx context.Context) ([]osUpdate, []string, error) {
 		}
 		enabled[id] = true
 	}
+	repos, err := privateDNFCache(ctx, cache, enabled)
+	if err != nil {
+		return nil, nil, err
+	}
 	var gaps []string
 	for id := range enabled {
 		repo, downloaded := repos[id]
 		switch {
 		case !downloaded:
 			gaps = append(gaps, fmt.Sprintf("Repository %s is enabled, but its metadata was never downloaded.", id))
-		case time.Since(repo.refreshed) > osMetadataMaxAge:
+		case time.Since(repo.index.ModTime()) > osMetadataMaxAge:
 			gaps = append(gaps, fmt.Sprintf("The metadata of repository %s is %s.", id, osMetadataStale))
 		}
 	}
 	slices.Sort(gaps)
+	if len(repos) == 0 {
+		return nil, gaps, errors.New("no repository metadata was downloaded")
+	}
 	advisories, err := dnf("updateinfo", "list", "--security", "--updates")
 	if err != nil {
 		return nil, gaps, err
@@ -340,6 +350,14 @@ func dnfSecurityUpdates(ctx context.Context) ([]osUpdate, []string, error) {
 	upgrades, err := dnf("repoquery", "--upgrades", "--latest-limit=1", "--qf", inventoryMark+"%{repoid} %{name} %{evr} %{arch}")
 	if err != nil {
 		return nil, gaps, err
+	}
+	// A concurrent refresh can replace the linked metadata between the
+	// two queries. A mixed answer must not clear an earlier warning.
+	for id, repo := range repos {
+		current, err := dnfRepoIndex(repo.name)
+		if err != nil || !sameFileSnapshot(repo.index, current) {
+			return nil, gaps, fmt.Errorf("metadata changed for repository %s", id)
+		}
 	}
 	unrated := map[string][]string{}
 	for _, line := range upgrades {
@@ -406,11 +424,15 @@ func aptSecurityUpdates(ctx context.Context) ([]osUpdate, []string, error) {
 	var names []string
 	for _, line := range installed {
 		status, name, _ := strings.Cut(line, " ")
-		if status == "not-installed" || status == "config-files" {
-			continue
-		}
 		if !validDebPackage(name) {
 			return nil, nil, errors.New("dpkg-query printed an unknown package line")
+		}
+		switch status {
+		case "not-installed", "config-files":
+			continue
+		case "installed", "unpacked", "half-installed", "half-configured", "triggers-awaited", "triggers-pending":
+		default:
+			return nil, nil, errors.New("dpkg-query printed an unknown package status")
 		}
 		names = append(names, name)
 	}
