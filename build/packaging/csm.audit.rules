@@ -15,6 +15,26 @@
 -w /var/spool/cron/ -p wa -k csm_crontab_change
 -w /etc/cron.d/ -p wa -k csm_crond_change
 
+# Files that run code as root at boot, at a login, on a schedule or in every
+# process
+-w /etc/crontab -p wa -k csm_system_crontab_change
+-w /etc/anacrontab -p wa -k csm_anacrontab_change
+-w /etc/ld.so.preload -p wa -k csm_ld_preload_change
+-w /etc/systemd/system/ -p wa -k csm_systemd_change
+-w /etc/pam.d/ -p wa -k csm_pam_change
+-w /etc/rc.local -p wa -k csm_rc_local_change
+-w /etc/profile.d/ -p wa -k csm_profile_change
+-w /root/.bashrc -p wa -k csm_root_shell_change
+-w /root/.bash_profile -p wa -k csm_root_shell_change
+-w /root/.bash_login -p wa -k csm_root_shell_change
+-w /root/.bash_logout -p wa -k csm_root_shell_change
+-w /root/.profile -p wa -k csm_root_shell_change
+-w /root/.zshrc -p wa -k csm_root_shell_change
+-w /root/.zshenv -p wa -k csm_root_shell_change
+-w /root/.zprofile -p wa -k csm_root_shell_change
+-w /root/.zlogin -p wa -k csm_root_shell_change
+-w /root/.zlogout -p wa -k csm_root_shell_change
+
 # CSM binary self-protection
 -w /opt/csm/csm -p wa -k csm_binary_tamper
 -w /etc/csm/csm.yaml -p wa -k csm_config_tamper

@@ -27,6 +27,7 @@ const (
 	inAccountHome = "~/"
 
 	kindShellStartup = "shell_startup"
+	kindRootShell    = "root_shell"
 )
 
 // fileScoring names the rules that set the severity of a finding.
@@ -55,6 +56,9 @@ type watchedFile struct {
 	runner string
 	// audit is the key of the audit rule on this path.
 	audit string
+	// since is the generation of the watched set that added the path. The
+	// poller records a path of a later generation than its baseline quietly.
+	since int
 
 	// judge is set where the scheduled check reports changes of a file the
 	// watchers cover too. Both then report through it, or one change would
@@ -87,6 +91,29 @@ var watchedFiles = []watchedFile{ // #nosec G101 -- paths and rule keys, not cre
 	{path: "/var/spool/cron/root", kind: "cron", scoring: scoreCheck, runner: "crontabs", judge: judgeSpoolRootCrontab},
 	{path: "/var/spool/cron/crontabs/root", kind: "cron", scoring: scoreCheck, runner: "crontabs", judge: judgeSpoolRootCrontab},
 
+	// Each of these runs code as root, at boot, on a schedule, at a login or in
+	// every process.
+	{path: "/etc/crontab", kind: "cron", scoring: scoreWriter, watch: true, audit: "csm_system_crontab_change", since: 2},
+	{path: "/etc/anacrontab", kind: "cron", scoring: scoreWriter, watch: true, audit: "csm_anacrontab_change", since: 2},
+	{path: "/etc/ld.so.preload", kind: "preload", scoring: scoreWriter, watch: true, audit: "csm_ld_preload_change", since: 2},
+	// Units, timers and enabling links, then drop-ins and what .wants and
+	// .requires pull in. One audit rule covers the whole tree.
+	{path: systemdUnitDir + "*", kind: "systemd", scoring: scoreWriter, watch: true, audit: "csm_systemd_change", since: 2},
+	{path: systemdUnitDir + "*/*", kind: "systemd", scoring: scoreWriter, watch: true, since: 2},
+	{path: "/etc/pam.d/*", kind: "pam", scoring: scoreWriter, watch: true, audit: "csm_pam_change", since: 2},
+	{path: "/etc/rc.local", kind: "boot", scoring: scoreWriter, watch: true, audit: "csm_rc_local_change", since: 2},
+	{path: "/etc/profile.d/*", kind: kindRootShell, scoring: scoreWriter, watch: true, audit: "csm_profile_change", since: 2},
+	{path: "/root/.bashrc", kind: kindRootShell, scoring: scoreWriter, watch: true, audit: rootShellAuditKey, since: 2},
+	{path: "/root/.bash_profile", kind: kindRootShell, scoring: scoreWriter, watch: true, audit: rootShellAuditKey, since: 2},
+	{path: "/root/.bash_login", kind: kindRootShell, scoring: scoreWriter, watch: true, audit: rootShellAuditKey, since: 2},
+	{path: "/root/.bash_logout", kind: kindRootShell, scoring: scoreWriter, watch: true, audit: rootShellAuditKey, since: 2},
+	{path: "/root/.profile", kind: kindRootShell, scoring: scoreWriter, watch: true, audit: rootShellAuditKey, since: 2},
+	{path: "/root/.zshrc", kind: kindRootShell, scoring: scoreWriter, watch: true, audit: rootShellAuditKey, since: 2},
+	{path: "/root/.zshenv", kind: kindRootShell, scoring: scoreWriter, watch: true, audit: rootShellAuditKey, since: 2},
+	{path: "/root/.zprofile", kind: kindRootShell, scoring: scoreWriter, watch: true, audit: rootShellAuditKey, since: 2},
+	{path: "/root/.zlogin", kind: kindRootShell, scoring: scoreWriter, watch: true, audit: rootShellAuditKey, since: 2},
+	{path: "/root/.zlogout", kind: kindRootShell, scoring: scoreWriter, watch: true, audit: rootShellAuditKey, since: 2},
+
 	{path: rootAuthorizedKeys, kind: "ssh_keys", scoring: scoreCheck, runner: "ssh_keys", audit: "csm_root_ssh_keys"},
 	{path: inAccountHome + ".ssh/authorized_keys", kind: "ssh_keys", scoring: scoreCheck, runner: "ssh_keys"},
 	{path: whmAPITokensDir + "*", kind: "api_tokens", scoring: scoreCheck, runner: "api_tokens", audit: "csm_whm_api_tokens"},
@@ -107,6 +134,15 @@ var watchedFiles = []watchedFile{ // #nosec G101 -- paths and rule keys, not cre
 	{path: inAccountHome + ".zlogin", kind: kindShellStartup, scoring: scoreContent, runner: "shell_startup"},
 	{path: inAccountHome + ".zlogout", kind: kindShellStartup, scoring: scoreContent, runner: "shell_startup"},
 }
+
+// watchedGeneration is the newest generation in watchedFiles.
+var watchedGeneration = func() int {
+	newest := 1
+	for _, w := range watchedFiles {
+		newest = max(newest, w.since)
+	}
+	return newest
+}()
 
 // watchedPatterns returns the paths of the rows pick accepts, in table order.
 func watchedPatterns(pick func(watchedFile) bool) []string {

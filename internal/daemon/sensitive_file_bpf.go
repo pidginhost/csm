@@ -103,18 +103,32 @@ func (s *sensitiveFileBPF) initializeWatchset() error {
 	return nil
 }
 
-func (s *sensitiveFileBPF) refreshWatchset(reportNew bool) error {
-	next := make(map[fileid]string)
-	var present []string
-	for _, p := range checks.ExpandWatchset("/") {
+// sensitiveTargets returns the files whose writes the hook reports, and all the
+// paths that exist. Only regular files are hooked: a masked unit is a link to
+// /dev/null, which the whole host writes to.
+func sensitiveTargets(paths []string) (hooked map[fileid]string, present []string) {
+	hooked = make(map[fileid]string)
+	for _, p := range paths {
 		var st syscall.Stat_t
 		if err := syscall.Stat(p, &st); err != nil {
 			continue
 		}
-		id := fileid{Dev: kernelDeviceID(uint64(st.Dev)), Ino: st.Ino}
-		next[id] = p
+		if st.Mode&syscall.S_IFMT == syscall.S_IFREG {
+			id := fileid{Dev: kernelDeviceID(uint64(st.Dev)), Ino: st.Ino}
+			// A write belongs to the file, not to a link that enables it.
+			var own syscall.Stat_t
+			linked := syscall.Lstat(p, &own) == nil && own.Mode&syscall.S_IFMT == syscall.S_IFLNK
+			if _, taken := hooked[id]; !taken || !linked {
+				hooked[id] = p
+			}
+		}
 		present = append(present, p)
 	}
+	return hooked, present
+}
+
+func (s *sensitiveFileBPF) refreshWatchset(reportNew bool) error {
+	next, present := sensitiveTargets(checks.ExpandWatchset("/"))
 
 	for id := range next {
 		key := bpfprog.SensitiveFileFileid{Dev: id.Dev, Ino: id.Ino}

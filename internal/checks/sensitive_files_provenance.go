@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/platform"
 )
 
 // pkgManagerLogs is the ordered set of package-manager log files whose
@@ -52,6 +55,52 @@ func filesModifiedSince(paths []string, cutoff time.Time) bool {
 		}
 	}
 	return false
+}
+
+// packageTransactionFiles change when a package transaction writes files, and
+// seldom otherwise. They can therefore vouch for a file found minutes after
+// its change, unlike the logs above, which a metadata refresh also rewrites.
+var packageTransactionFiles = kmodPkgTransactionFiles
+
+// snapTransactionFiles do the same for snapd, which writes units without the
+// system's package manager.
+var snapTransactionFiles = []string{"/var/lib/snapd/state.json"}
+
+// writtenByPackageRun reports whether a package transaction ran when path last
+// changed.
+func writtenByPackageRun(path, class string) bool {
+	changed, ok := lastFileChange(path)
+	if !ok {
+		return false
+	}
+	files := packageTransactionFiles
+	if class == "systemd" {
+		files = slices.Concat(files, snapTransactionFiles)
+	}
+	for _, file := range files {
+		if info, err := os.Stat(file); err == nil {
+			if since := info.ModTime().Sub(changed); since >= -pkgWindowDefault && since <= kmodPkgWindowMax {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// lastFileChange returns when path last changed. For a link that is the later
+// change of the link and of what it leads to.
+func lastFileChange(path string) (time.Time, bool) {
+	info, err := osFS.Lstat(path)
+	if err != nil {
+		return time.Time{}, false
+	}
+	changed := platform.FileChanged(info)
+	if info.Mode()&os.ModeSymlink != 0 {
+		if target, err := osFS.Stat(path); err == nil && platform.FileChanged(target).After(changed) {
+			changed = platform.FileChanged(target)
+		}
+	}
+	return changed, true
 }
 
 // cronDangerTokens are byte fragments whose presence in a cron drop-in is
@@ -102,6 +151,35 @@ func cronHasDangerTokens(content []byte) bool {
 	return len(MatchCrontabPatternsDeep(string(content), nil)) > 0
 }
 
+// ordinaryScriptPatterns are cron patterns that units and shell scripts also
+// use for ordinary work, such as "reverse" for a reverse proxy.
+var ordinaryScriptPatterns = []string{"base64_decode", "eval(", "reverse", "python -c", "perl -e"}
+
+// holdsKnownLoader reports a persistence loader in a watched file that no
+// scheduled check reads for content.
+func holdsKnownLoader(path string, content []byte) bool {
+	row := watchedRow(path)
+	if row == nil || row.runner != "" || len(content) == 0 {
+		return false
+	}
+	return slices.ContainsFunc(MatchCrontabPatternsDeep(string(content), nil), func(pattern string) bool {
+		return !slices.Contains(ordinaryScriptPatterns, pattern)
+	}) || slices.ContainsFunc(shellLoaderLines(content), func(hit shellLoaderHit) bool { return !hit.Inspect })
+}
+
+func sensitiveContentSeverity(path string, content []byte) alert.Severity {
+	if holdsKnownLoader(path, content) {
+		return alert.Critical
+	}
+	return alert.High
+}
+
+// isOwnSeccompDropIn recognizes by its exact content the drop-in that csm
+// harden writes from another process.
+func isOwnSeccompDropIn(path string, content []byte) bool {
+	return filepath.Base(path) == SeccompDropInBaseName && string(content) == seccompDropInContent
+}
+
 // sensitiveContentVetoes reports content whose severity no writer's
 // provenance lowers.
 func sensitiveContentVetoes(class string, content []byte) bool {
@@ -110,6 +188,8 @@ func sensitiveContentVetoes(class string, content []byte) bool {
 
 // rescoreSensitive returns f with severity adjusted per provenance signals:
 //   - package-manager activity inside pkgWindowDefault demotes High to Warning
+//   - for a change found without its writer, a package transaction around the
+//     time of the change demotes High to Warning
 //   - AncestryProvenance(pid) naming a trusted component demotes High to Warning
 //   - scheduleOnly, a cron.d change that only moved the time of day of its
 //     daily jobs (cronScheduleFingerprint), demotes High to Warning
@@ -130,15 +210,18 @@ func (w *SensitiveWrite) rescore(f alert.Finding, class string, content []byte, 
 		return f
 	}
 	var reason string
-	if pkgManagerWindow(now, pkgWindowDefault) {
+	switch {
+	case pkgManagerWindow(now, pkgWindowDefault):
 		reason = "package manager active within window"
-	} else if w.pid != 0 {
+	case w.pid != 0:
 		if AncestryProvenance != nil {
 			if current := AncestryProvenance(w.pid); current != "" {
 				w.ancestry = current
 			}
 		}
 		reason = w.ancestry
+	case f.FilePath != "" && writtenByPackageRun(f.FilePath, class):
+		reason = "package transaction ran when the file changed"
 	}
 	// The writer evidence above needs a pid or a package transaction in the
 	// last two minutes. The scheduled cron.d diff and the watchset refresh

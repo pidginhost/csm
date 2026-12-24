@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
-	"github.com/pidginhost/csm/internal/platform"
 )
 
 // auditWritersPrefix starts every note this file writes, which keeps a second
@@ -22,6 +21,8 @@ const auditWritersPrefix = "Audited write access to "
 const (
 	rootAuthorizedKeys = "/root/.ssh/authorized_keys"
 	whmAPITokensDir    = "/var/cpanel/authn/api_tokens_v2/" // #nosec G101 -- directory name, not a credential
+	systemdUnitDir     = "/etc/systemd/system/"
+	rootShellAuditKey  = "csm_root_shell_change"
 	csmBinaryPath      = "/opt/csm/csm"
 	csmConfigPath      = "/etc/csm/csm.yaml"
 	legacyConfigPath   = "/opt/csm/csm.yaml"
@@ -146,7 +147,10 @@ func (w *auditWrite) paths() []string {
 // A single-file key can identify a target even when auditd lacks a usable
 // name. A directory watch or a shared key always needs a matching path.
 func auditMatcher(path string, info os.FileInfo) func(*auditWrite) bool {
-	_, single := auditRuleKeys[path]
+	key, single := auditRuleKeys[path]
+	for other, otherKey := range auditRuleKeys {
+		single = single && (other == path || otherKey != key)
+	}
 	var alias string
 	switch path {
 	case csmConfigPath:
@@ -231,11 +235,22 @@ func auditFileNote(path string, observed time.Time, writes []*auditWrite) string
 	if len(writes) == 0 {
 		return ""
 	}
-	info, err := osFS.Stat(path)
-	if err != nil || !info.Mode().IsRegular() {
+	info, err := osFS.Lstat(path)
+	if err != nil {
 		return ""
 	}
-	changed := platform.FileChanged(info)
+	if info.Mode()&os.ModeSymlink != 0 {
+		// A masked unit leads to a device, a disabled one to nothing.
+		if target, err := osFS.Stat(path); err == nil {
+			info = target
+		}
+	} else if !info.Mode().IsRegular() {
+		return ""
+	}
+	changed, ok := lastFileChange(path)
+	if !ok {
+		return ""
+	}
 	if !observed.IsZero() && changed.After(observed) {
 		return ""
 	}

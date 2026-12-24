@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,6 +24,8 @@ import (
 // watcher read. Glob entries expand at runtime; non-glob entries appear once.
 var sensitiveWatchset = watchedPatterns(func(w watchedFile) bool { return w.watch })
 
+// sensitiveFileBaselineKey holds the newest generation of the watched set of
+// which the poller recorded every file.
 const sensitiveFileBaselineKey = "_sensitive_file_hash:__baseline_complete"
 
 // sensitiveFileScheduleKeyPrefix keys each cron.d fingerprint bound to its
@@ -45,7 +49,12 @@ func expandWatchset(root string, baseline bool) ([]string, bool) {
 		if strings.ContainsAny(pat, "*?[") {
 			matches, ok := inventoryGlob(baseline, full)
 			complete = complete && ok
-			out = append(out, matches...)
+			// A directory runs nothing by itself, and a link to one can
+			// bring in files, which the set holds as well.
+			out = append(out, slices.DeleteFunc(matches, func(path string) bool {
+				info, err := osFS.Lstat(path)
+				return err == nil && info.IsDir()
+			})...)
 			continue
 		}
 		out = append(out, full)
@@ -54,24 +63,42 @@ func expandWatchset(root string, baseline bool) ([]string, bool) {
 }
 
 // classifySensitive returns the kind of a watchset path so findings can vary
-// their severity and message. It compares trailing names, because
-// ExpandWatchset can expand the set below another root.
+// their severity and message.
 func classifySensitive(path string) string {
-	kind := ""
-	for _, w := range watchedFiles {
-		switch {
-		case !w.watch:
-		case filepath.Base(w.path) == "*":
-			// Drop-in names are arbitrary; a cron file named after an auth
-			// file still needs cron-content scoring.
-			if filepath.Base(filepath.Dir(w.path)) == filepath.Base(filepath.Dir(path)) {
-				return w.kind
+	if row := watchedRow(path); row != nil {
+		return row.kind
+	}
+	return ""
+}
+
+// watchedRow returns the row that puts path in the watchset, or nil. It
+// compares trailing names, because ExpandWatchset can expand the set below
+// another root.
+func watchedRow(path string) *watchedFile {
+	var row *watchedFile
+	for i := range watchedFiles {
+		w := &watchedFiles[i]
+		if !w.watch {
+			continue
+		}
+		dir, entries, glob := strings.Cut(w.path, "/*")
+		if !glob {
+			if filepath.Base(w.path) == filepath.Base(path) {
+				row = w
 			}
-		case filepath.Base(w.path) == filepath.Base(path):
-			kind = w.kind
+			continue
+		}
+		// Drop-in names are arbitrary; a cron file named after an auth file
+		// still needs cron-content scoring.
+		parent := path
+		for range 1 + strings.Count(entries, "/*") {
+			parent = filepath.Dir(parent)
+		}
+		if filepath.Base(parent) == filepath.Base(dir) {
+			return w
 		}
 	}
-	return kind
+	return row
 }
 
 // EvaluateSensitiveFileWrite returns a populated alert.Finding and true when
@@ -123,8 +150,11 @@ func EvaluateSensitiveFileRewrite(prior SensitiveWrite, path string, uid, pid ui
 	if suppressedAsManagedWPCron(path, content) {
 		return SensitiveWrite{}, false
 	}
+	if isOwnSeccompDropIn(path, content) {
+		return SensitiveWrite{}, false
+	}
 	sev := alert.High
-	if uid != 0 {
+	if uid != 0 || holdsKnownLoader(path, content) {
 		sev = alert.Critical
 	}
 	now := time.Now()
@@ -184,9 +214,12 @@ func evaluateSensitiveWatchsetChange(path, summary string, content []byte, conte
 	if suppressedAsManagedWPCron(path, content) {
 		return alert.Finding{}, false
 	}
+	if isOwnSeccompDropIn(path, content) {
+		return alert.Finding{}, false
+	}
 	now := time.Now()
 	f := alert.Finding{
-		Severity:  alert.High,
+		Severity:  sensitiveContentSeverity(path, content),
 		Check:     "sensitive_file_modified",
 		Message:   fmt.Sprintf("%s: %s", summary, path),
 		Details:   fmt.Sprintf("Class: %s", kind),
@@ -221,7 +254,12 @@ type SensitiveFileState struct {
 func NextSensitiveDigests(prev map[string]SensitiveFileState, paths []string) (map[string]SensitiveFileState, map[string][]byte) {
 	next := make(map[string]SensitiveFileState, len(paths))
 	contents := make(map[string][]byte, len(paths))
+	links := watchedLinks(paths)
 	for _, path := range paths {
+		if target, ok := links[path]; ok {
+			next[path] = SensitiveFileState{PathIdentity: "symlink\x00" + target + "\x00watched"}
+			continue
+		}
 		state := prev[path]
 		identity, regularContent, identityKnown, info := sensitivePathInfo(path)
 		if identityKnown {
@@ -246,6 +284,34 @@ func NextSensitiveDigests(prev map[string]SensitiveFileState, paths []string) (m
 		next[path] = state
 	}
 	return next, contents
+}
+
+// watchedLinks returns the links in paths that lead to another of the paths,
+// with that target. Its own path reports what the file holds, so an enabled
+// unit does not raise a second finding for its link. The older locations keep
+// comparing content, which is the reference hosts have stored for them.
+func watchedLinks(paths []string) map[string]string {
+	links := make(map[string]string)
+	for _, path := range paths {
+		if row := watchedRow(path); row == nil || row.since < 2 {
+			continue
+		}
+		info, err := osFS.Lstat(path)
+		if err != nil || info.Mode()&os.ModeSymlink == 0 {
+			continue
+		}
+		target, err := osFS.Readlink(path)
+		if err != nil {
+			continue
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(path), target)
+		}
+		if target = filepath.Clean(target); target != path && slices.Contains(paths, target) {
+			links[path] = target
+		}
+	}
+	return links
 }
 
 type sensitiveRegularFileReader interface {
@@ -403,12 +469,22 @@ func pollSensitiveFiles(store *state.Store, emit func(f alert.Finding, digest st
 	}
 	started := time.Now()
 	var quiet []string
-	_, baselineComplete := store.GetRaw(sensitiveFileBaselineKey)
+	recorded := 0
+	if raw, ok := store.GetRaw(sensitiveFileBaselineKey); ok {
+		recorded = 1
+		if generation, err := strconv.Atoi(raw); err == nil {
+			recorded = generation
+		}
+	}
 	paths, complete := expandWatchset("/", store.Baselining())
+	links := watchedLinks(paths)
 	for _, path := range paths {
 		key := "_sensitive_file_hash:" + path
 		scheduleKey := sensitiveFileScheduleKeyPrefix + path
 		data, err := osFS.ReadFile(path)
+		if target, ok := links[path]; ok && err == nil {
+			data = []byte("link to " + target)
+		}
 		if err != nil {
 			if !os.IsNotExist(err) {
 				store.KeepReference(key)
@@ -437,7 +513,7 @@ func pollSensitiveFiles(store *state.Store, emit func(f alert.Finding, digest st
 			}
 		}
 		if !ok {
-			if baselineComplete {
+			if row := watchedRow(path); recorded > 0 && (row == nil || row.since <= recorded) {
 				f, report := evaluateSensitiveWatchsetChange(path, "New sensitive system file appeared", data, true, false)
 				if report && !emit(f, hashHex) {
 					continue
@@ -447,7 +523,7 @@ func pollSensitiveFiles(store *state.Store, emit func(f alert.Finding, digest st
 			accept()
 			continue
 		}
-		if prev == hashHex || isExpectedSelfWrite(path, data) || suppressedAsManagedWPCron(path, data) {
+		if prev == hashHex || isExpectedSelfWrite(path, data) || suppressedAsManagedWPCron(path, data) || isOwnSeccompDropIn(path, data) {
 			quiet = append(quiet, path)
 			accept()
 			continue
@@ -458,7 +534,7 @@ func pollSensitiveFiles(store *state.Store, emit func(f alert.Finding, digest st
 			contentForScore = data
 		}
 		hashChange := alert.Finding{
-			Severity:  alert.High,
+			Severity:  sensitiveContentSeverity(path, data),
 			Check:     "sensitive_file_modified",
 			Message:   fmt.Sprintf("Periodic check: content hash changed for %s", path),
 			Details:   fmt.Sprintf("Previous: %s, Current: %s", prev, hashHex),
@@ -471,7 +547,7 @@ func pollSensitiveFiles(store *state.Store, emit func(f alert.Finding, digest st
 		}
 	}
 	ForgetFileReports(store, started, quiet...)
-	if complete && !baselineComplete {
-		store.SetRaw(sensitiveFileBaselineKey, "1")
+	if complete && recorded < watchedGeneration {
+		store.SetRaw(sensitiveFileBaselineKey, strconv.Itoa(watchedGeneration))
 	}
 }

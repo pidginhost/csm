@@ -44,6 +44,8 @@ func mockAuditLog(t *testing.T, content string, changed time.Time) *mockOS {
 			return timedFileInfo{fakeFileInfo{name: filepath.Base(name)}, changed}, nil
 		},
 	}
+	// Without a link both calls describe the same file.
+	m.lstat = func(name string) (os.FileInfo, error) { return m.stat(name) }
 	withMockOS(t, m)
 	return m
 }
@@ -70,16 +72,24 @@ var auditRuleReaders = map[string]struct {
 	finding alert.Finding
 	program string
 }{
-	"csm_shadow_change":  {alert.Finding{Check: "shadow_change"}, "/usr/sbin/chpasswd"},
-	"csm_passwd_change":  {alert.Finding{Check: "sensitive_file_modified", FilePath: "/etc/passwd"}, "/usr/sbin/usermod"},
-	"csm_group_change":   {alert.Finding{Check: "sensitive_file_modified", FilePath: "/etc/group"}, "/usr/sbin/useradd"},
-	"csm_sshd_change":    {alert.Finding{Check: "sensitive_file_modified", FilePath: "/etc/ssh/sshd_config"}, "/opt/my bash"},
-	"csm_root_ssh_keys":  {alert.Finding{Check: "ssh_keys", FilePath: "/root/.ssh/authorized_keys"}, "/usr/bin/bash"},
-	"csm_whm_api_tokens": {alert.Finding{Check: "api_tokens", Message: "WHM root API tokens changed"}, "/usr/bin/bash"},
-	"csm_crontab_change": {alert.Finding{Check: "crontab_change", FilePath: "/var/spool/cron/root"}, "/usr/bin/crontab"},
-	"csm_crond_change":   {alert.Finding{Check: "crond_change", FilePath: "/etc/cron.d/new"}, "/usr/bin/sed"},
-	"csm_binary_tamper":  {alert.Finding{Check: "integrity", FilePath: "/opt/csm/csm"}, "/usr/bin/mv"},
-	"csm_config_tamper":  {alert.Finding{Check: "integrity", FilePath: "/opt/csm/csm.yaml"}, "/usr/bin/bash"},
+	"csm_shadow_change":         {alert.Finding{Check: "shadow_change"}, "/usr/sbin/chpasswd"},
+	"csm_passwd_change":         {alert.Finding{Check: "sensitive_file_modified", FilePath: "/etc/passwd"}, "/usr/sbin/usermod"},
+	"csm_group_change":          {alert.Finding{Check: "sensitive_file_modified", FilePath: "/etc/group"}, "/usr/sbin/useradd"},
+	"csm_sshd_change":           {alert.Finding{Check: "sensitive_file_modified", FilePath: "/etc/ssh/sshd_config"}, "/opt/my bash"},
+	"csm_root_ssh_keys":         {alert.Finding{Check: "ssh_keys", FilePath: "/root/.ssh/authorized_keys"}, "/usr/bin/bash"},
+	"csm_whm_api_tokens":        {alert.Finding{Check: "api_tokens", Message: "WHM root API tokens changed"}, "/usr/bin/bash"},
+	"csm_crontab_change":        {alert.Finding{Check: "crontab_change", FilePath: "/var/spool/cron/root"}, "/usr/bin/crontab"},
+	"csm_crond_change":          {alert.Finding{Check: "crond_change", FilePath: "/etc/cron.d/new"}, "/usr/bin/sed"},
+	"csm_system_crontab_change": {alert.Finding{Check: "sensitive_file_modified", FilePath: "/etc/crontab"}, "/usr/bin/bash"},
+	"csm_anacrontab_change":     {alert.Finding{Check: "sensitive_file_modified", FilePath: "/etc/anacrontab"}, "/usr/bin/bash"},
+	"csm_ld_preload_change":     {alert.Finding{Check: "sensitive_file_modified", FilePath: "/etc/ld.so.preload"}, "/usr/bin/bash"},
+	"csm_systemd_change":        {alert.Finding{Check: "sensitive_file_modified", FilePath: "/etc/systemd/system/new.service"}, "/usr/bin/bash"},
+	"csm_pam_change":            {alert.Finding{Check: "sensitive_file_modified", FilePath: "/etc/pam.d/new"}, "/usr/bin/bash"},
+	"csm_rc_local_change":       {alert.Finding{Check: "sensitive_file_modified", FilePath: "/etc/rc.local"}, "/usr/bin/bash"},
+	"csm_profile_change":        {alert.Finding{Check: "sensitive_file_modified", FilePath: "/etc/profile.d/new.sh"}, "/usr/bin/bash"},
+	"csm_root_shell_change":     {alert.Finding{Check: "sensitive_file_modified", FilePath: "/root/.bashrc"}, "/usr/bin/bash"},
+	"csm_binary_tamper":         {alert.Finding{Check: "integrity", FilePath: "/opt/csm/csm"}, "/usr/bin/mv"},
+	"csm_config_tamper":         {alert.Finding{Check: "integrity", FilePath: "/opt/csm/csm.yaml"}, "/usr/bin/bash"},
 }
 
 func TestEveryDeployedAuditRuleHasAReader(t *testing.T) {

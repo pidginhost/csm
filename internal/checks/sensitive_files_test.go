@@ -49,9 +49,13 @@ func disableSensitiveProvenanceForTest(t *testing.T) {
 	oldLogs := pkgManagerLogs
 	oldProbe := AncestryProvenance
 	pkgManagerLogs = []string{filepath.Join(t.TempDir(), "missing-package-manager.log")}
+	oldFiles := packageTransactionFiles
+	oldSnap := snapTransactionFiles
+	packageTransactionFiles, snapTransactionFiles = nil, nil
 	AncestryProvenance = nil
 	t.Cleanup(func() {
 		pkgManagerLogs = oldLogs
+		packageTransactionFiles, snapTransactionFiles = oldFiles, oldSnap
 		AncestryProvenance = oldProbe
 	})
 }

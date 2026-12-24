@@ -175,8 +175,11 @@ CSM tracks a fixed set of system-configuration paths:
 - the account and credential databases
 - `sudoers` and its drop-in directory
 - the SSH daemon config and its drop-in directory
-- the system cron drop-in directories
+- `/etc/crontab`, `/etc/anacrontab` and the system cron drop-in directories
 - per-user crontabs
+- systemd units, timers, drop-ins and enabling links under `/etc/systemd/system`
+- `/etc/ld.so.preload`, `/etc/pam.d`, `/etc/profile.d` and `/etc/rc.local`
+- the shell startup files of root
 
 You cannot configure the set. If a path could be excluded, an attacker who knew about it could write there unnoticed. Findings are `sensitive_file_modified`, except for the files in the next section.
 
@@ -224,7 +227,11 @@ Both backends key on the path, not the inode. Most tools replace a config file b
 - Symlink targets are tracked, so retargeting a watched path remains visible even when both targets contain the same bytes.
 - Non-regular entries are tracked by path identity without opening them for content reads.
 
-The legacy poller compares content digests by path. CSM's own managed writes are suppressed by content, not by path.
+The legacy poller compares content digests by path. It does not see a masked unit or a link that leads nowhere. CSM's own managed writes are suppressed by content, not by path.
+
+A new or removed directory is not a change. The files in it are. A link that enables a watched unit counts as a link: editing the unit raises one finding, for the unit.
+
+When an update of CSM adds paths to the set, the first pass records what is there without alerts. Check these files yourself if the server may already have been compromised.
 
 ### Who changed a file
 
@@ -232,7 +239,8 @@ With `auditd` running, CSM can list programs that had write access around the ti
 
 - the account databases (`/etc/passwd`, `/etc/shadow`, `/etc/group`)
 - the SSH daemon config and root's authorized keys
-- system cron drop-ins and user crontabs
+- `/etc/crontab`, `/etc/anacrontab`, `/etc/cron.d` and user crontabs
+- systemd units, PAM files, `/etc/ld.so.preload`, `/etc/rc.local`, `/etc/profile.d` and root's shell startup files
 - WHM root API tokens
 - the CSM binary and main configuration
 
@@ -245,6 +253,12 @@ When CSM cannot verify the file or match an audit event, it reports the same fin
 ### Writes demoted to Warning
 
 A write is demoted to Warning when it happens inside a package-manager window, or when the writing process has a package manager or the control panel's own maintenance tooling as an ancestor.
+
+A new or replaced file is found by the next refresh, which cannot name the writer. It is demoted when a package transaction ran from two minutes before to 30 minutes after the file changed. For a systemd unit, a snap refresh counts too.
+
+An administrator who edits a unit, a PAM file or root's shell startup files gets a High finding. So do `csm pam install` and similar tools.
+
+A known persistence loader in one of these files raises the finding to Critical, whoever wrote it. The files that a scheduled check reads for content are left to that check.
 
 The demotion is refused when a cron payload carries obvious persistence tokens. This veto applies to live writes and to added and modified cron files found by polling. It includes the shared crontab persistence patterns and their bounded base64 inspection, in addition to suspicious shell fragments.
 

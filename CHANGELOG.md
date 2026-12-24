@@ -12,6 +12,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 ### Security
 
 - One account can no longer delay PHP and WordPress checks for other sites.
+### Added
+- CSM now reports changes to systemd units, PAM files, login scripts, `/etc/crontab`, `/etc/ld.so.preload` and root's shell startup files.
 
 ### Fixed
 
