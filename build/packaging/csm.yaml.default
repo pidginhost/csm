@@ -399,8 +399,10 @@ auto_response:
   http_asn_crawl_tempban: "24h"  # ban duration for http_asn_crawl findings
   # max_blocks_per_hour: omitted or 0 caps scan-driven blocks at 50 an hour
   # and sets the admission ceiling to 1000; a value sets both.
-  # Permit blocks for failed webmail, FTP and API logins.
-  # Successful logins never block.
+  # Permit blocks for webmail brute force, API authentication failures and
+  # realtime FTP authentication failures. Webmail counts login attempts
+  # regardless of outcome.
+  # Successful cPanel logins never trigger a block or challenge.
   block_cpanel_logins: false
   # http_scanner_action: response for http_scanner_profile findings.
   # "challenge" (default) routes the IP to the PoW challenge when the

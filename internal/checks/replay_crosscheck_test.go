@@ -523,6 +523,22 @@ func TestLegacyModelMatchesRealPathExpiryAndReblock(t *testing.T) {
 	}
 }
 
+func TestLegacyModelDropsQueuedSuccessfulLogin(t *testing.T) {
+	h := newReplayHarness(t, 1, replayT0, blockState{Pending: []pendingIP{
+		{IP: "192.0.2.10", Check: "cpanel_multi_ip_login", Severity: alert.Critical, QueuedAt: replayT0},
+		{IP: "192.0.2.11", Check: "api_auth_failure", Severity: alert.High, QueuedAt: replayT0},
+	}}, nil)
+	h.cfg.AutoResponse.BlockCpanelLogins = true
+	s := h.run(replayT0.Add(time.Minute))
+	want := []string{"192.0.2.11"}
+	if !slices.Equal(s.live, want) || !slices.Equal(s.model.BlockedIPs, want) || s.model.IneligiblePending != 1 {
+		t.Fatalf("want only the API failure blocked: live %v, replay %+v", s.live, s.model)
+	}
+	if real, model := h.realState(), h.model.Snapshot(); len(real.Pending) != 0 || len(model.Pending) != 0 {
+		t.Fatalf("queue did not drain: live %v, replay %v", real.Pending, model.Pending)
+	}
+}
+
 // A queued entry retries as a block even when its check now routes to the
 // challenge; only fresh findings are routed.
 func TestLegacyModelMatchesRealPathPendingIsNotRerouted(t *testing.T) {

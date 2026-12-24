@@ -151,7 +151,7 @@ func parseOptions(args []string) (options, error) {
 	fs.IntVar(&o.denyTempLimit, "deny-temp-ip-limit", 0, "temporary deny limit; 0 means unlimited")
 	fs.Int64Var(&o.seed, "seed", 0, "seed of the reproducible drain order")
 	fs.BoolVar(&o.challengeEnabled, "challenge-enabled", true, "whether challenge routing is on")
-	fs.BoolVar(&o.blockCpanelLogins, "block-cpanel-logins", false, "whether cPanel login checks may block")
+	fs.BoolVar(&o.blockCpanelLogins, "block-cpanel-logins", false, "allow blocks for webmail brute force, API authentication failures and realtime FTP authentication failures")
 	fs.BoolVar(&o.reconstructReputation, "reconstruct-reputation-source", false, "recover ip_reputation addresses from their message")
 	// A flag error names the flag or value it rejected.
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {

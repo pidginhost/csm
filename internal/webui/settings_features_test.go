@@ -16,6 +16,20 @@ var cpanelOnlySettingsFields = map[string][]string{
 	"auto_response": {"block_cpanel_logins"},
 }
 
+func TestCpanelLoginSettingDescribesResponseScope(t *testing.T) {
+	section, _ := LookupSettingsSection("auto_response")
+	field := lookupSchemaField(section, "block_cpanel_logins")
+	if field == nil {
+		t.Fatal("missing cPanel login setting")
+	}
+	text := strings.ToLower(field.Label + " " + field.Help)
+	for _, want := range []string{"webmail login attempts", "ftp", "api", "successful cpanel logins", "never block or challenge"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("login setting %q does not mention %q", text, want)
+		}
+	}
+}
+
 func TestFilterSettingsSectionDropsGatedFields(t *testing.T) {
 	for id, gated := range cpanelOnlySettingsFields {
 		full, _ := LookupSettingsSection(id)

@@ -28,8 +28,9 @@ const (
 	// the engine; callers retain their severity, mode and action gates.
 	BlockAlways
 	// BlockWithCpanelLogins: blockable only when block_cpanel_logins is
-	// enabled (disabled by default). Every such check reports FAILED
-	// authentication, which is real evidence.
+	// enabled (disabled by default). Webmail brute force counts login
+	// attempts regardless of outcome. API and realtime FTP checks count
+	// authentication failures.
 	//
 	// Checks that report a SUCCESSFUL operation are deliberately never
 	// blockable, and must stay that way. cpanel_login and

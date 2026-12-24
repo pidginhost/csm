@@ -1588,12 +1588,8 @@ func TestAutoBlock_SuspiciousGeoDoesNotHardBlockLoginIP(t *testing.T) {
 	}
 }
 
-// A single direct cPanel login from a non-infra IP is a Warning-level
-// audit row, not brute evidence. Even with block_cpanel_logins=true the
-// auto-blocker must not slam the firewall on one event; that turns a
-// legitimate customer logging in from a new country into a 24h lockout.
-// Thresholded checks (multi_ip_login, webmail/api bruteforce, etc.)
-// stay blockable under block_cpanel_logins.
+// Blocking a successful cPanel login could lock out the account owner.
+// That risk remains when the owner logs in from several addresses.
 func TestAutoBlock_CpanelLoginRealtimeDoesNotBlockSingleLogin(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AutoResponse.Enabled = true

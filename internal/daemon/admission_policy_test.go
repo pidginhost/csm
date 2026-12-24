@@ -157,6 +157,18 @@ func TestExecutionPolicyAllowsWhatTheConfigAllows(t *testing.T) {
 	if on.Allows == nil || !on.Allows(block("ftp_bruteforce"), noRoots) || on.Allows(block("api_auth_failure"), noRoots) {
 		t.Fatal("the policy does not follow the block switches")
 	}
+	publishTestConfig(t, "auto_response:\n  enabled: true\n  block_ips: true\n  block_cpanel_logins: true\nchallenge:\n  enabled: true\n")
+	if !on.Allows(block("api_auth_failure"), noRoots) {
+		t.Fatal("enabling login blocks did not allow a queued API failure")
+	}
+	login := block("cpanel_multi_ip_login")
+	if on.Allows(login, noRoots) {
+		t.Error("a queued successful login can still block")
+	}
+	login.Key.Kind = admission.KindChallenge
+	if on.Allows(login, noRoots) {
+		t.Error("a queued successful login can still challenge")
+	}
 	publishTestConfig(t, "auto_response:\n  enabled: false\n  block_ips: true\n")
 	if off := d.executionPolicy(); off.Allows(block("ftp_bruteforce"), noRoots) {
 		t.Fatal("a policy with blocking off allows a block")

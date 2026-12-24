@@ -72,7 +72,14 @@ func TestAutomaticResponseAllowedFollowsTheSwitches(t *testing.T) {
 		{"queued block keeps pending-drain semantics", on(func(c *config.Config) {
 			c.Challenge.Enabled, c.AutoResponse.HTTPScannerAction = true, "challenge"
 		}), block, admission.EntryScan, "http_scanner_profile", true},
-		{"cpanel login challenge off", on(func(c *config.Config) { c.Challenge.Enabled = true }), challenge, admission.EntryScan, "api_auth_failure", false},
+		{"API response off", on(func(c *config.Config) { c.Challenge.Enabled = true }), challenge, admission.EntryScan, "api_auth_failure", false},
+		{"API clients never challenged", on(func(c *config.Config) {
+			c.Challenge.Enabled, c.AutoResponse.BlockCpanelLogins = true, true
+		}), challenge, admission.EntryScan, "api_auth_failure", false},
+		{"webmail response off", on(func(c *config.Config) { c.Challenge.Enabled = true }), challenge, admission.EntryScan, "webmail_bruteforce", false},
+		{"webmail response on", on(func(c *config.Config) {
+			c.Challenge.Enabled, c.AutoResponse.BlockCpanelLogins = true, true
+		}), challenge, admission.EntryScan, "webmail_bruteforce", true},
 		{"central challenge", on(func(c *config.Config) { c.Challenge.Enabled, c.Reputation.Central.Enabled = true, true }), challenge, admission.EntryCentral, "ftp_bruteforce", true},
 		{"central off", on(func(c *config.Config) {
 			c.Challenge.Enabled, c.Reputation.Central.Enabled, c.Reputation.Central.Action = true, true, "off"

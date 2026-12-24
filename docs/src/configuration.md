@@ -448,7 +448,7 @@ auto_response:
   enforce_permissions: false            # auto-chmod 644 world/group-writable PHP files; outside dry run, also remove setuid/setgid bits system packages do not ship
   fix_wp_cron: false                    # on perf_wp_cron findings, auto-disable WP-Cron and install a per-user system cron
   http_scanner_action: "challenge"      # response for http_scanner_profile: "challenge" (default) routes to the PoW page, "block" bans the IP
-  block_cpanel_logins: false            # block IPs on failed webmail, FTP and API logins. Successful logins never block, from however many addresses.
+  block_cpanel_logins: false            # allow blocks for webmail brute force, API authentication failures and realtime FTP authentication failures. Successful cPanel logins never trigger a block or challenge.
   netblock: false                       # auto-block IPv4 /24 or IPv6 /64 subnets
   netblock_threshold: 3                 # IPs from same IPv4 /24 or IPv6 /64 before subnet block; minimum 2, omit for the default
   netblock_window: "168h"              # blocked IPs count this far back, expired blocks included; the admission rule counts over at most 168h and `csm doctor` warns past it with netblock on; omit for the 168h default

@@ -56,6 +56,9 @@ func TestSuccessfulAuthOperationsAreNeverBlockable(t *testing.T) {
 // One of several addresses on an account is its owner's, and a new address of
 // the owner looks the same as an attacker's.
 func TestSeveralLoginAddressesNeverBlockOne(t *testing.T) {
+	root := t.TempDir()
+	withAccountHomeRoots(t, root)
+	writePasswdFixture(t, root)
 	var log strings.Builder
 	stamp := time.Now().Format("2006-01-02 15:04:05 -0700")
 	for _, ip := range []string{"192.0.2.20", "198.51.100.20", "203.0.113.20"} {
@@ -68,21 +71,26 @@ func TestSeveralLoginAddressesNeverBlockOne(t *testing.T) {
 		cfg := pendingTestConfig(t)
 		cfg.AutoResponse.BlockCpanelLogins = true
 		cfg.Challenge.Enabled = challenge
-		SetIPBlocker(&recordingIPBlocker{})
-		SetChallengeIPList(&staticChallengeIPList{ips: make(map[string]bool)})
+		blocker := &recordingIPBlocker{}
+		list := &staticChallengeIPList{ips: make(map[string]bool)}
+		SetIPBlocker(blocker)
+		SetChallengeIPList(list)
 		findings := CheckCpanelLogins(context.Background(), cfg, nil)
-		reported := false
-		for i := range findings {
-			if findings[i].Check == "cpanel_multi_ip_login" {
-				reported = true
-				findings[i].SourceIP = "203.0.113.20"
-			}
+		login := oneScanFinding(t, findings, "cpanel_multi_ip_login")
+		if login.Severity != alert.Critical || login.SourceIP != "" || login.TenantID != "alice" {
+			t.Fatalf("expected a Critical account finding with no single source: %+v", login)
 		}
-		if !reported {
-			t.Fatalf("three addresses on one account are not reported: %+v", findings)
+		if got := CorrelateBatchFindings(findings).CriticalAccounts; got != 1 {
+			t.Errorf("got %d accounts in cross-account correlation, want 1", got)
 		}
-		if challenged, blocked := ChallengeThenBlock(cfg, findings); len(challenged)+len(blocked) != 0 {
-			t.Errorf("challenge=%v: actions %+v %+v, want none", challenge, challenged, blocked)
+		if AddressEvidence(login.Check, login.Severity) {
+			t.Error("successful logins supplied attack evidence to incidents or central intelligence")
+		}
+		// Even a retained finding with an address must be harmless.
+		login.SourceIP = "203.0.113.20"
+		challenged, blocked := ChallengeThenBlock(cfg, append(findings, login))
+		if len(challenged)+len(blocked) != 0 || len(list.ips) != 0 || len(blocker.blocked) != 0 {
+			t.Errorf("challenge=%v: actions %+v %+v, challenged %v, blocked %v, want none", challenge, challenged, blocked, list.ips, blocker.blocked)
 		}
 	}
 }
@@ -194,6 +202,7 @@ func TestPendingBlocksRecheckEligibility(t *testing.T) {
 		enabled, wantBlock bool
 	}{
 		{name: "legacy upload"},
+		{name: "successful multi-IP login", check: "cpanel_multi_ip_login", enabled: true},
 		{name: "removed upload", check: "cpanel_file_upload_realtime", enabled: true},
 		{name: "removed FTP success", check: "ftp_login", enabled: true},
 		{name: "removed webmail success", check: "webmail_login_realtime", enabled: true},
@@ -216,7 +225,9 @@ func TestPendingBlocksRecheckEligibility(t *testing.T) {
 			if err := json.Unmarshal(raw, &state); err != nil {
 				t.Fatal(err)
 			}
-			saveBlockState(cfg.StatePath, &state)
+			if err := writeBlockState(cfg.StatePath, &state); err != nil {
+				t.Fatal(err)
+			}
 			blocker := &recordingIPBlocker{}
 			old := getIPBlocker()
 			SetIPBlocker(blocker)
@@ -225,8 +236,9 @@ func TestPendingBlocksRecheckEligibility(t *testing.T) {
 			if got := len(blocker.blocked); got != 0 && !tt.wantBlock || got != 1 && tt.wantBlock {
 				t.Fatalf("blocked %d addresses; wantBlock=%v", got, tt.wantBlock)
 			}
-			if got := loadBlockState(cfg.StatePath).Pending; len(got) != 0 {
-				t.Fatalf("ineligible or completed candidate still pending: %+v", got)
+			drained, err := readBlockState(cfg.StatePath)
+			if err != nil || len(drained.Pending) != 0 {
+				t.Fatalf("pending queue did not drain: %+v, %v", drained, err)
 			}
 		})
 	}
