@@ -58,24 +58,24 @@ func TestAbuseQueueShutdownPersistsEveryAcceptedReport(t *testing.T) {
 		stopLoop := sync.OnceFunc(func() { close(stop) })
 		releaseWrite := sync.OnceFunc(func() { close(release) })
 		var persisted []string
-		consumer := newAbuseReportConsumer(stop, 3, time.Hour, func(r reporting.Report) error {
+		consumer := newAbuseReportConsumer(stop, 3, time.Hour, func(q queuedReport) error {
 			<-release
-			persisted = append(persisted, r.IP)
+			persisted = append(persisted, q.report.IP)
 			return nil
 		}, func(context.Context) time.Duration { return time.Hour })
 		done := make(chan struct{})
 		go func() { defer close(done); consumer.run() }()
 		defer func() { stopLoop(); releaseWrite(); <-done }()
-		if !consumer.enqueue(reporting.Report{IP: "192.0.2.1"}) {
+		if !consumer.enqueue(queuedReport{report: reporting.Report{IP: "192.0.2.1"}}) {
 			t.Fatal("first report refused")
 		}
 		synctest.Wait()
 		for _, ip := range []string{"192.0.2.2", "192.0.2.3", "192.0.2.4"} {
-			if !consumer.enqueue(reporting.Report{IP: ip}) {
+			if !consumer.enqueue(queuedReport{report: reporting.Report{IP: ip}}) {
 				t.Fatal("waiting report refused")
 			}
 		}
-		if consumer.enqueue(reporting.Report{IP: "192.0.2.5"}) {
+		if consumer.enqueue(queuedReport{report: reporting.Report{IP: "192.0.2.5"}}) {
 			t.Fatal("full queue accepted excess report")
 		}
 		time.Sleep(61 * time.Second)
@@ -85,7 +85,7 @@ func TestAbuseQueueShutdownPersistsEveryAcceptedReport(t *testing.T) {
 		}
 		captured := consumer.enqueue
 		stopLoop()
-		if captured(reporting.Report{IP: "192.0.2.6"}) {
+		if captured(queuedReport{report: reporting.Report{IP: "192.0.2.6"}}) {
 			t.Fatal("captured hook accepted report during shutdown")
 		}
 		synctest.Wait()
@@ -100,7 +100,7 @@ func TestAbuseQueueShutdownPersistsEveryAcceptedReport(t *testing.T) {
 		if !reflect.DeepEqual(persisted, []string{"192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4"}) || got.Depth != 0 || got.InFlight != 0 || got.DroppedTotal != 2 {
 			t.Fatalf("shutdown lost or repeated accepted reports: persisted=%v status=%+v", persisted, got)
 		}
-		if captured(reporting.Report{IP: "192.0.2.7"}) {
+		if captured(queuedReport{report: reporting.Report{IP: "192.0.2.7"}}) {
 			t.Fatal("captured hook accepted report after shutdown")
 		}
 		if got = consumer.QueueStatuses(time.Now())["ingress"]; got.DroppedTotal != 3 || got.Depth != 0 {
@@ -114,8 +114,8 @@ func TestAbuseQueueRetainsReportsDuringDeliveryAndCancelsOnStop(t *testing.T) {
 		stop := make(chan struct{})
 		var persisted []string
 		var deliveries int
-		consumer := newAbuseReportConsumer(stop, 2, time.Minute, func(r reporting.Report) error {
-			persisted = append(persisted, r.IP)
+		consumer := newAbuseReportConsumer(stop, 2, time.Minute, func(q queuedReport) error {
+			persisted = append(persisted, q.report.IP)
 			return nil
 		}, func(ctx context.Context) time.Duration { deliveries++; <-ctx.Done(); return time.Minute })
 		done := make(chan struct{})
@@ -124,7 +124,7 @@ func TestAbuseQueueRetainsReportsDuringDeliveryAndCancelsOnStop(t *testing.T) {
 		time.Sleep(time.Minute)
 		synctest.Wait()
 		for _, ip := range []string{"192.0.2.1", "192.0.2.2"} {
-			if !consumer.enqueue(reporting.Report{IP: ip}) {
+			if !consumer.enqueue(queuedReport{report: reporting.Report{IP: ip}}) {
 				t.Fatal("queued report refused")
 			}
 		}
@@ -150,7 +150,7 @@ func TestAbuseQueueDrainRunsWhenPassAsks(t *testing.T) {
 		start := time.Now()
 		var passes []time.Duration
 		delays := []time.Duration{2 * time.Second, 3 * time.Second, time.Minute}
-		consumer := newAbuseReportConsumer(stop, 1, time.Minute, func(reporting.Report) error { return nil },
+		consumer := newAbuseReportConsumer(stop, 1, time.Minute, func(queuedReport) error { return nil },
 			func(context.Context) time.Duration {
 				passes = append(passes, time.Since(start))
 				return delays[min(len(passes), len(delays))-1]
@@ -171,15 +171,15 @@ func TestAbuseQueueDrainRunsWhenPassAsks(t *testing.T) {
 func TestAbuseQueuePersistenceFailureContinuesShutdownDrain(t *testing.T) {
 	stop := make(chan struct{})
 	var attempted []string
-	consumer := newAbuseReportConsumer(stop, 3, time.Hour, func(r reporting.Report) error {
-		attempted = append(attempted, r.IP)
-		if r.IP == "192.0.2.2" {
+	consumer := newAbuseReportConsumer(stop, 3, time.Hour, func(q queuedReport) error {
+		attempted = append(attempted, q.report.IP)
+		if q.report.IP == "192.0.2.2" {
 			return errors.New("spool write failed")
 		}
 		return nil
 	}, func(context.Context) time.Duration { return time.Hour })
 	for _, ip := range []string{"192.0.2.1", "192.0.2.2", "192.0.2.3"} {
-		if !consumer.enqueue(reporting.Report{IP: ip}) {
+		if !consumer.enqueue(queuedReport{report: reporting.Report{IP: ip}}) {
 			t.Fatal("initial report refused")
 		}
 	}
@@ -195,9 +195,9 @@ func TestAbuseQueuePanicAccountsForUnpersistedReports(t *testing.T) {
 	for _, at := range []string{"running", "shutdown"} {
 		t.Run(at, func(t *testing.T) {
 			stop := make(chan struct{})
-			consumer := newAbuseReportConsumer(stop, 3, time.Hour, func(reporting.Report) error { panic("spool failed") }, func(context.Context) time.Duration { return time.Hour })
+			consumer := newAbuseReportConsumer(stop, 3, time.Hour, func(queuedReport) error { panic("spool failed") }, func(context.Context) time.Duration { return time.Hour })
 			for range 3 {
-				if !consumer.enqueue(reporting.Report{IP: "192.0.2.1"}) {
+				if !consumer.enqueue(queuedReport{report: reporting.Report{IP: "192.0.2.1"}}) {
 					t.Fatal("initial report refused")
 				}
 			}
@@ -213,7 +213,7 @@ func TestAbuseQueuePanicAccountsForUnpersistedReports(t *testing.T) {
 			if got.Depth != 0 || got.InFlight != 0 || got.DroppedTotal != 3 {
 				t.Fatalf("panic lost abandoned reports: %+v", got)
 			}
-			if consumer.enqueue(reporting.Report{IP: "192.0.2.2"}) {
+			if consumer.enqueue(queuedReport{report: reporting.Report{IP: "192.0.2.2"}}) {
 				t.Fatal("failed worker accepted report")
 			}
 		})
@@ -225,9 +225,9 @@ func TestAbuseQueueConcurrentShutdownConservesReports(t *testing.T) {
 	var accepted, refused atomic.Uint64
 	var failed uint64
 	attempts := make(map[int]int)
-	consumer := newAbuseReportConsumer(stop, 4, time.Hour, func(r reporting.Report) error {
-		attempts[r.Count]++
-		if r.Count%3 == 0 {
+	consumer := newAbuseReportConsumer(stop, 4, time.Hour, func(q queuedReport) error {
+		attempts[q.report.Count]++
+		if q.report.Count%3 == 0 {
 			failed++
 			return errors.New("spool write failed")
 		}
@@ -240,7 +240,7 @@ func TestAbuseQueueConcurrentShutdownConservesReports(t *testing.T) {
 		producers.Go(func() {
 			<-start
 			for n := range 64 {
-				if consumer.enqueue(reporting.Report{IP: "192.0.2.1", Count: p*64 + n}) {
+				if consumer.enqueue(queuedReport{report: reporting.Report{IP: "192.0.2.1", Count: p*64 + n}}) {
 					accepted.Add(1)
 				} else {
 					refused.Add(1)

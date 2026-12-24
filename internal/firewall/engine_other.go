@@ -77,7 +77,7 @@ func (e *Engine) UpdateInfraResolved(_ string, _ []string)          {}
 func (e *Engine) DropInfraResolved(_ string)                        {}
 func (e *Engine) BlockProtected(_ string) bool                      { return false }
 func (e *Engine) AutoBlockSoftAllowed(_ string) bool                { return false }
-func (e *Engine) ReportProtected(_ net.IP) bool                     { return true }
+func (e *Engine) ReportProtection(_ net.IP) (protected, known bool) { return false, false }
 func (e *Engine) BlockIPOutcome(_ string, _ string, _ time.Duration) (BlockOutcome, error) {
 	return BlockOutcomeNoop, ErrUnsupportedPlatform
 }

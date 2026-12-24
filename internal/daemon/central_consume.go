@@ -206,6 +206,18 @@ func (d *Daemon) performCentralAction(a centralQueuedAction) error {
 	if !checks.CheckResponseEnabled(cfg, check) || checks.IsTrustedProxy(a.ip, cfg) {
 		return nil
 	}
+	// A visitor who chose the logged address confirms nothing about its
+	// owner. This can wait for the web peer log, so planning leaves it here.
+	if checks.UnverifiedWebAddress(a.rootFinding) != nil {
+		if a.rootErr != nil {
+			kind, ttl := admission.KindBlockIP, centralBlockTTL
+			if a.decision == reporting.DecisionChallenge {
+				kind, ttl = admission.KindChallenge, centralChallengeTTL
+			}
+			checks.AnswerPreparedRoot(kind, a.ip, a.root, admission.EntryCentral, a.rootFinding, a.rootErr, ttl)
+		}
+		return nil
+	}
 	switch a.decision {
 	case reporting.DecisionChallenge:
 		if d.ipList != nil {

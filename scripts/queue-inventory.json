@@ -539,7 +539,7 @@
       "owner": "newAbuseReportConsumer",
       "target": "queue",
       "kind": "accounted_channel",
-      "source": "queuehealth.NewChannel[reporting.Report](capacity, time.Minute)",
+      "source": "queuehealth.NewChannel[queuedReport](capacity, time.Minute)",
       "capacity": "capacity",
       "class": "work",
       "rationale": "Transfers accepted reports to the durable spool writer.",

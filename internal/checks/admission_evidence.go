@@ -26,25 +26,12 @@ func AdmissionEvidence(f alert.Finding, peers ...*WebPeerBatch) (admission.Produ
 		}
 		return "", admission.EvidenceInput{}, &admission.Error{Reason: admission.ReasonAttribution, Cause: admission.CauseWritableLog, Detail: detail}
 	}
-	// A known CDN or website-firewall edge carries every visitor behind it:
-	// blocking it as one of them is never an automatic response, whatever
-	// else is wrong with the finding.
-	if mayBeProxyEdge(f.Attribution, producer) && KnownProxyPeer(f.SourceIP, config.Active()) {
-		return "", admission.EvidenceInput{}, proxyPeerRefusal()
-	}
-	// When the web server may replace the logged address, only the peer log
-	// can verify it. An unknown state is treated the same way.
-	// nginx that only takes an address a CDN edge or a trusted proxy vouched
-	// for needs no peer log, and neither does haproxy: the web server's
-	// settings say nothing about the address haproxy itself logged.
 	var batch *WebPeerBatch
 	if len(peers) != 0 {
 		batch = peers[0]
 	}
-	if producer != ProducerHAProxyJournal && (f.Attribution == admission.AttributionHTTPPeer || f.Attribution == admission.AttributionTrustedHTTPChain) && batch.needsWebPeerLog() {
-		if err := rewrittenPeerRefusal(f, producer, batch); err != nil {
-			return "", admission.EvidenceInput{}, err
-		}
+	if err := webAddressRefusal(f, producer, batch); err != nil {
+		return "", admission.EvidenceInput{}, err
 	}
 	if producer == "" {
 		return "", admission.EvidenceInput{}, &admission.Error{Reason: admission.ReasonAttribution, Cause: admission.CauseNoObservation, Detail: "finding has no observation"}
@@ -75,6 +62,48 @@ func AdmissionEvidence(f alert.Finding, peers ...*WebPeerBatch) (admission.Produ
 		Observation: observationRef(f.Observation),
 		ObservedAt:  f.Observation.ObservedAt, Parser: parser, Target: target, Attribution: f.Attribution, Claims: f.Claims, Intel: f.Intel,
 	}, nil
+}
+
+// webAddressRefusal refuses an address that stands for a shared edge, or that
+// the web server may have logged for someone else.
+func webAddressRefusal(f alert.Finding, producer admission.ProducerID, batch *WebPeerBatch) error {
+	// A known CDN or website-firewall edge carries every visitor behind it:
+	// blocking it as one of them is never an automatic response, whatever
+	// else is wrong with the finding.
+	if mayBeProxyEdge(f.Attribution, producer) && KnownProxyPeer(f.SourceIP, config.Active()) {
+		return proxyPeerRefusal()
+	}
+	// When the web server may replace the logged address, only the peer log
+	// can verify it. An unknown state is treated the same way.
+	// nginx that only takes an address a CDN edge or a trusted proxy vouched
+	// for needs no peer log, and neither does haproxy: the web server's
+	// settings say nothing about the address haproxy itself logged.
+	if producer != ProducerHAProxyJournal && (f.Attribution == admission.AttributionHTTPPeer || f.Attribution == admission.AttributionTrustedHTTPChain) && batch.needsWebPeerLog() {
+		return rewrittenPeerRefusal(f, producer, batch)
+	}
+	return nil
+}
+
+// UnverifiedWebAddress is why f's address must not be named to other hosts or
+// confirm what they reported: admission's own refusal, except that a client
+// the operator's trusted proxy forwarded is known even though no block can
+// reach it. It is nil for a finding that read no web request. It can wait for
+// the web server to flush its peer log, so keep it off the alert path.
+func UnverifiedWebAddress(f alert.Finding) error {
+	producer := admission.ProducerID(f.Observation.Producer)
+	// A scan that lost the request keeps no attribution. Nothing vouches
+	// for such an address where the web server can replace it.
+	if !f.Attribution.Valid() && ResponsePolicyFor(f.Check).Evidence == admission.FamilyHTTP {
+		f.Attribution = admission.AttributionTrustedHTTPChain
+	}
+	err := webAddressRefusal(f, producer, nil)
+	if admission.CauseOf(err) == admission.CauseUnreachable {
+		client, parseErr := netip.ParseAddr(strings.TrimSpace(f.SourceIP))
+		if parseErr == nil && webPeerVouched(client, f.Observation.ObservedAt, f.Timestamp) {
+			return nil
+		}
+	}
+	return err
 }
 
 func observationRef(o alert.Observation) admission.ObservationRef {

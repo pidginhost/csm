@@ -188,7 +188,9 @@ Each class covers these checks. Only Critical findings are reported, except `bad
 
 CSM accepts `php_relay` in the list but reports nothing for it: the address in a PHP relay finding comes from a mail header a local account can forge. The daemon log says so at startup.
 
-Findings read from a syslog file that local accounts can write are not reported either. To report mail brute force on such a host, read the mail log [from the journal](detection-realtime.md#mail-log-source). The [Abuse Report Contract](abuse-report-contract.md#what-csm-reports) lists every rule.
+Findings read from a syslog file that local accounts can write are not reported either. To report mail brute force on such a host, read the mail log [from the journal](detection-realtime.md#mail-log-source).
+
+On a server whose web server may replace client addresses, web findings are reported only for [addresses CSM verified](abuse-report-contract.md#web-addresses). The [Abuse Report Contract](abuse-report-contract.md#what-csm-reports) lists every rule.
 
 ### The spam class
 
@@ -259,7 +261,7 @@ To rotate the node key, run `csm report enroll` again and have the central opera
 
 Central data alone never blocks. An `ip_reputation` match also comes from outside data, not from what this node saw. It never counts as the local finding that either action needs.
 
-Neither does a finding whose address a local account can write: one read from a syslog file, one from HAProxy's log while HAProxy may replace the client address, or a PHP relay finding, whose address comes from a mail header.
+Neither does a finding whose address a local account can write: one read from a syslog file, one from HAProxy's log while HAProxy may replace the client address, or a PHP relay finding, whose address comes from a mail header. A web finding counts only when its address is one CSM [could verify](abuse-report-contract.md#web-addresses).
 
 The challenge path requires `challenge.enabled: true`, an active firewall and a working [challenge setup](challenge.md).
 

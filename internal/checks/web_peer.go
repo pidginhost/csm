@@ -30,6 +30,9 @@ const (
 	// PeerForged: another peer, one this host must not trust for a
 	// forwarded address, made the web server log it.
 	PeerForged
+	// peerEdge is a line a known CDN edge forwarded that no operator listed
+	// as a proxy. Verdicts read it as PeerProxied; webPeerVouched does not.
+	peerEdge
 )
 
 func (v PeerVerdict) String() string {
@@ -225,6 +228,10 @@ type directSeen struct {
 type relayedSeen struct {
 	proxied, forged peerRun
 	lostThrough     time.Time
+	// edge covers the proxied lines a known edge forwarded that is not one
+	// of the operator's proxies. Any edge customer can send through it.
+	edge            peerRun
+	edgeLostThrough time.Time
 }
 
 func (s *relayedSeen) newest() time.Time {
@@ -308,8 +315,11 @@ func ObserveWebPeer(at time.Time, peer, client netip.Addr, cfg *config.Config) P
 	switch {
 	case peer == client:
 		class = PeerDirect
-	case IsTrustedProxy(peer.String(), cfg) || KnownProxyPeer(peer.String(), cfg):
+	case IsTrustedProxy(peer.String(), cfg):
 		class = PeerProxied
+	case KnownProxyPeer(peer.String(), cfg):
+		webPeers.observe(at, client, peerEdge)
+		return PeerProxied
 	}
 	webPeers.observe(at, client, class)
 	return class
@@ -351,10 +361,15 @@ func (x *webPeerIndex) observe(at time.Time, client netip.Addr, class PeerVerdic
 		x.relayed[client] = seen
 	}
 	var lostThrough time.Time
-	if class == PeerProxied {
-		lostThrough = seen.proxied.add(at, webPeerWindow+webPeerSkew)
-	} else {
+	if class == PeerForged {
 		lostThrough = seen.forged.add(at, webPeerWindow+webPeerSkew)
+	} else {
+		lostThrough = seen.proxied.add(at, webPeerWindow+webPeerSkew)
+	}
+	if class == peerEdge {
+		if lost := seen.edge.add(at, webPeerWindow+webPeerSkew); lost.After(seen.edgeLostThrough) {
+			seen.edgeLostThrough = lost
+		}
 	}
 	if lostThrough.After(seen.lostThrough) {
 		seen.lostThrough = lostThrough
@@ -559,6 +574,28 @@ func drainedWebPeerVerdict(client netip.Addr, at time.Time, version uint64) Peer
 func webPeerDirect(ip string, at, seenAt time.Time) bool {
 	client, err := netip.ParseAddr(strings.TrimSpace(ip))
 	return err == nil && settledWebPeerVerdict(client, at, seenAt) == PeerDirect
+}
+
+// webPeerVouched reports whether a proxy the operator trusts forwarded client
+// for the request at at, and nothing else made the web server log it in the
+// same window. Other hosts act on the answer, so unlike a refusal it waits
+// for the request's own peer line, which was read at or before seenAt.
+func webPeerVouched(client netip.Addr, at, seenAt time.Time) bool {
+	batch := &WebPeerBatch{latest: seenAt}
+	return batch.read(client, at, seenAt).verdict == PeerProxied && webPeers.vouched(client.Unmap(), at)
+}
+
+func (x *webPeerIndex) vouched(client netip.Addr, at time.Time) bool {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.verdictLocked(client, at, PeerUnknown) != PeerProxied {
+		return false
+	}
+	request := at.Truncate(time.Second)
+	from, to := request.Add(-webPeerWindow), at.Add(webPeerSkew)
+	r := x.relayed[client]
+	return r.proxied.within(request, to) && !r.edge.within(from, to) &&
+		(r.edgeLostThrough.IsZero() || from.After(r.edgeLostThrough))
 }
 
 // MarkWebPeerLoss records that peer log lines up to at may be missing: the
