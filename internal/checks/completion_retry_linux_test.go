@@ -246,7 +246,7 @@ func TestReadFileHeadContinuesAfterShortRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer unix.Close(fds[1])
+	t.Cleanup(func() { _ = unix.Close(fds[1]) })
 	reader := os.NewFile(uintptr(fds[0]), "script.php")
 	withMockOS(t, &mockOS{open: func(string) (*os.File, error) { return reader, nil }})
 	for _, part := range []string{"abc", "def"} {
