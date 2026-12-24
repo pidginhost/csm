@@ -349,7 +349,11 @@ func inspectPreloadLibrary(name string) (preloadLibrary, bool) {
 		return lib, false
 	}
 	lib.file = info
-	lib.names = append(lib.names, filepath.Clean(name))
+	// A package can list the file under a linked directory. With ".." after a
+	// link the shortened name can be another file, which proves nothing.
+	if clean := filepath.Clean(name); sameEntry(clean, name) {
+		lib.names = append(lib.names, clean)
+	}
 	// Linux follows at most 40 links before reaching the file.
 	for range 41 {
 		dir, base := filepath.Split(name)
@@ -361,7 +365,7 @@ func inspectPreloadLibrary(name string) (preloadLibrary, bool) {
 		if strings.ContainsAny(path, "\r\n") {
 			return lib, false
 		}
-		if path != lib.names[len(lib.names)-1] {
+		if !slices.Contains(lib.names, path) {
 			lib.names = append(lib.names, path)
 		}
 		fi, err := os.Lstat(path)
@@ -381,6 +385,12 @@ func inspectPreloadLibrary(name string) (preloadLibrary, bool) {
 		}
 	}
 	return lib, false
+}
+
+func sameEntry(a, b string) bool {
+	infoA, errA := os.Lstat(a)
+	infoB, errB := os.Lstat(b)
+	return errA == nil && errB == nil && os.SameFile(infoA, infoB)
 }
 
 func (lib preloadLibrary) unchanged(name string) bool {

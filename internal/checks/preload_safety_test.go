@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -190,6 +191,35 @@ func TestPreloadConcurrentWriters(t *testing.T) {
 				t.Error("no recovery path for displaced edit")
 			}
 		})
+	}
+}
+
+// The kernel follows a link before "..", so an entry can spell the path of a
+// packaged library and lead to another file.
+func TestPreloadDotDotAfterALinkNamesTheRealFile(t *testing.T) {
+	for _, packaged := range []bool{true, false} {
+		h := newPreloadHost(t)
+		for _, dir := range []string{"lib", "other/sub"} {
+			if err := os.MkdirAll(filepath.Join(h.dir, dir), 0755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if packaged {
+			h.owned = []string{h.library(t, "lib/z.so")}
+		}
+		h.library(t, "other/z.so")
+		if err := os.Symlink(filepath.Join(h.dir, "other/sub"), filepath.Join(h.dir, "lib/link")); err != nil {
+			t.Fatal(err)
+		}
+		entry := h.dir + "/lib/link/../z.so"
+		lib, ok := inspectPreloadLibrary(entry)
+		if want := []string{filepath.Join(h.dir, "other/z.so")}; !ok || !slices.Equal(lib.names, want) {
+			t.Errorf("packaged=%v: names %q, want %q", packaged, lib.names, want)
+		}
+		putFile(t, h.file, entry+"\n")
+		if got := RemoveNewPreloadEntries(t.Context(), almaHost, PreloadRequest{}, false); len(got.Removed) != 1 {
+			t.Errorf("packaged=%v: the entry stays: %+v", packaged, got)
+		}
 	}
 }
 
