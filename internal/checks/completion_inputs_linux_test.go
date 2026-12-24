@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -79,7 +78,17 @@ func newInputHost(t *testing.T) *inputHost {
 			if err := h.use("lstat", name); err != nil {
 				return nil, err
 			}
-			return os.Lstat(below(name))
+			info, err := os.Lstat(below(name))
+			// WP-CLI requires a trusted parent and the account UID from passwd.
+			if err == nil {
+				switch name {
+				case "/home":
+					return mockOwnerInfo{info, 0}, nil
+				case "/home/alice":
+					return mockOwnerInfo{info, 1000}, nil
+				}
+			}
+			return info, err
 		},
 		readlink: func(name string) (string, error) {
 			if err := h.use("readlink", name); err != nil {
@@ -117,8 +126,9 @@ func newInputHost(t *testing.T) *inputHost {
 			return matches, err
 		},
 	}
-	yara.SetActive(&deepYARATestBackend{})
-	t.Cleanup(func() { yara.SetActive(nil) })
+	previous := activeYARABackend
+	activeYARABackend = func() yara.Backend { return &deepYARATestBackend{} }
+	t.Cleanup(func() { activeYARABackend = previous })
 	withMockOS(t, h)
 	withMockCmd(t, &mockCmd{
 		lookPath: func(name string) (string, error) {
@@ -160,7 +170,11 @@ func (h *inputHost) use(op, name string) error {
 func (h *inputHost) command(timeout error, name string, args ...string) ([]byte, error) {
 	call := strings.Join(append([]string{name}, args...), " ")
 	if h.use("run", call) != nil {
-		if h.timeout && name != "mysql" && name != "/usr/bin/redis-cli" {
+		if h.timeout {
+			// The mock command bridge stands in for context-aware database clients.
+			if name == "mysql" || name == "/usr/bin/redis-cli" {
+				return nil, context.DeadlineExceeded
+			}
 			return nil, timeout
 		}
 		return nil, fmt.Errorf("%s: %w", name, syscall.EIO)
@@ -214,6 +228,9 @@ func (h *inputHost) scan(t *testing.T, name string, check CheckFunc) (incomplete
 	defer func() { store.SetGlobal(previous); _ = db.Close() }()
 	resetHostCaches()
 	defer resetHostCaches()
+	if name == "email_weak_password" {
+		resetWeakPasswords(t)
+	}
 	ctx, collector := withIncompleteCheckCollector(context.Background())
 	found := check(ctx, inputHostConfig(), st)
 	return collector.contains(name), len(found)
@@ -239,6 +256,12 @@ func inputHostConfig() *config.Config {
 	cfg.Performance.MySQLWaitTimeoutMax, cfg.Performance.MySQLJoinBufferMaxMB, cfg.Performance.MySQLMaxConnectionsPerUser = 60, 64, 10
 	return cfg
 }
+
+const (
+	pluginCommand = "runuser -l -s /bin/bash -c " + wpCLIFlags
+	pluginSiteURL = pluginCommand + "option get siteurl --path='/home/alice/public_html' -- alice"
+	pluginList    = pluginCommand + "plugin list --fields=name,status,version,update_version --format=json --path='/home/alice/public_html' -- alice"
+)
 
 // newFullInputHost is a cPanel host on which every converted check gets to its
 // last input.
@@ -376,6 +399,8 @@ func newFullInputHost(t *testing.T) *inputHost {
 			{"/usr/bin/redis-cli info keyspace", "db0:keys=1,expires=0\n"},
 			{"/usr/bin/redis-cli config get", "x 0\n"},
 			{"dmesg", "x\n"},
+			{pluginSiteURL, "https://example.com"},
+			{pluginList, "[]"},
 			{"wp core verify-checksums", "Success: WordPress installation verifies against checksums.\n"},
 		}
 		for _, a := range answers {
@@ -417,7 +442,7 @@ const (
 	ownCache     = "CSM's own cache; without it everything is read again"
 	hostedOwner  = "marks the hosted check whose findings need the document roots"
 	fileGap      = "leaves a gap on this file, which keeps its own findings"
-	siteGap      = "lists the site as one without a plugin inventory"
+	siteGap      = "discards stale plugin versions and records an unverified site"
 	suspended    = "the account is then scanned like any other"
 )
 
@@ -432,6 +457,9 @@ type inputCase struct {
 // inputCases names paths that depend on the platform of the full host.
 func inputCases() []inputCase {
 	const wpConfig = "/home/alice/public_html/wp-config.php"
+	const wpQuery = "run mysql -N -B -u a -h localhost a -e "
+	pluginInputs := []string{"lstat " + wpConfig, "lstat /home", "lstat /home/alice", "run " + pluginSiteURL, "run " + pluginList}
+	pluginNaming := []harmlessInput{{"run " + pluginSiteURL, onlyNaming}}
 	return []inputCase{
 		{"fake_kernel_threads", []string{"read /proc/20/cmdline"}, []harmlessInput{{"readlink /proc/20/exe", onlyNaming}}},
 		{"suspicious_processes", []string{"readlink /proc/22/exe", "read /proc/22/cmdline"}, []harmlessInput{
@@ -529,16 +557,16 @@ func inputCases() []inputCase {
 		{"admin_overlap", []string{"read from " + wpConfig, "run mysql -N -B a -e SELECT DISTINCT LOWER(u.user_email) *"}, nil},
 		{"credential_reuse", []string{"read from " + wpConfig, "run mysql -N -B a -e SELECT DISTINCT u.user_pass *"}, nil},
 		{"db_objects", []string{"read from " + wpConfig, "run mysql -N -B a -e SELECT TRIGGER_NAME*", "run mysql -N -B a -e SELECT EVENT_NAME*", "run mysql -N -B a -e SELECT ROUTINE_NAME*"}, []harmlessInput{{"stat " + wpConfig, onlyOrder}}},
-		{"db_content", []string{"read from " + wpConfig, "run mysql * -e (SELECT 'site' AS kind*", "run mysql * -e (SELECT 'opt' AS kind*", "run mysql * -e SELECT u.user_login, u.user_email *"}, []harmlessInput{
+		{"db_content", []string{"read from " + wpConfig, wpQuery + "(SELECT 'site' AS kind*", wpQuery + "(SELECT 'opt' AS kind*", wpQuery + "SELECT u.user_login, u.user_email *"}, []harmlessInput{
 			{"stat /var/cpanel/suspended/alice", suspended},
 		}},
 		{"db_content_joomla", []string{"run mysql -N -B -u joomla_user *"}, []harmlessInput{{"stat /var/cpanel/suspended/alice", suspended}, {"stat /home/alice/joomla/configuration.php", onlyOrder}}},
-		{"db_content_drupal", []string{"run mysql -N -B -u drupal_user *"}, []harmlessInput{{"stat /var/cpanel/suspended/alice", suspended}, {"stat /home/alice/drupal/*", onlyOrder}}},
-		{"db_content_magento", []string{"run mysql -N -B -u m2user *"}, []harmlessInput{{"stat /var/cpanel/suspended/alice", suspended}, {"stat /home/alice/magento/*", onlyOrder}}},
+		{"db_content_drupal", []string{"run mysql -N -B -u drupal_user *"}, []harmlessInput{{"stat /var/cpanel/suspended/alice", suspended}, {"stat /home/alice/drupal/sites/default/settings.php", onlyOrder}}},
+		{"db_content_magento", []string{"run mysql -N -B -u m2user *"}, []harmlessInput{{"stat /var/cpanel/suspended/alice", suspended}, {"stat /home/alice/magento/app/etc/env.php", onlyOrder}}},
 		{"db_content_opencart", []string{"run mysql -N -B -u oc_user *"}, []harmlessInput{{"stat /var/cpanel/suspended/alice", suspended}, {"stat /home/alice/cart/config.php", onlyOrder}}},
-		{"db_content_prestashop", []string{"run mysql -N -B -u shop_user *"}, []harmlessInput{{"stat /var/cpanel/suspended/alice", suspended}, {"stat /home/alice/presta/*", onlyOrder}}},
-		{"outdated_plugins", []string{"lstat " + wpConfig}, []harmlessInput{{"lstat /home", siteGap}}},
-		{"vulnerable_plugins", []string{"lstat " + wpConfig}, []harmlessInput{{"lstat /home", siteGap}}},
+		{"db_content_prestashop", []string{"run mysql -N -B -u shop_user *"}, []harmlessInput{{"stat /var/cpanel/suspended/alice", suspended}, {"stat /home/alice/presta/config/defines.inc.php", onlyOrder}}},
+		{"outdated_plugins", pluginInputs, pluginNaming},
+		{"vulnerable_plugins", pluginInputs, pluginNaming},
 		{"perf_error_logs", []string{"lstat /home/alice/public_html/wp-content/error_log"}, nil},
 		{"perf_wp_cron", []string{"read " + wpConfig}, nil},
 		{"perf_wp_loopback", []string{"read from ROOT/domlogs/example.com"}, []harmlessInput{{"stat /var/log/*", onlySeenLogs}, {"stat /usr/local/*", onlySeenLogs}}},
@@ -558,8 +586,21 @@ func modsecAuditInputs() []string {
 	return nil
 }
 
-func (c inputCase) isHarmless(input string) bool {
-	return slices.ContainsFunc(c.harmless, func(h harmlessInput) bool { return matchesInput(h.input, input) })
+// A failed inventory is visible in verification history, but can retire plugin
+// findings. Keep these cases separate from harmless inputs.
+func (c inputCase) completionReason(input string) string {
+	if c.check == "outdated_plugins" || c.check == "vulnerable_plugins" {
+		switch input {
+		case "lstat /home", "lstat /home/alice", "run " + pluginList:
+			return siteGap
+		}
+	}
+	for _, h := range c.harmless {
+		if matchesInput(h.input, input) {
+			return h.reason
+		}
+	}
+	return ""
 }
 
 // matchesInput compares an input with a pattern in which * stands for any text.
@@ -578,43 +619,79 @@ func matchesInput(pattern, input string) bool {
 	return strings.HasSuffix(rest, parts[last])
 }
 
+func TestMatchesInput(t *testing.T) {
+	for _, tc := range []struct {
+		pattern, input string
+		want           bool
+	}{
+		{"lstat /home", "lstat /home/alice", false},
+		{"open /home/alice/public_html/*", "open /home/alice/public_html2/a.php", false},
+		{"read /proc/*/status", "read /proc/22/status", true},
+		{"read /proc/*/status", "read /proc/22/status.old", false},
+		{"run mysql * -e SELECT *", "run mysql -N -B -e SELECT 1", true},
+		{"run mysql * -e SELECT *", "run mysql -N -B -e SHOW TABLES", false},
+		{"a*b*c", "abc", true},
+		{"a*b*c", "acb", false},
+		{"ab*bc", "abc", false},
+	} {
+		if got := matchesInput(tc.pattern, tc.input); got != tc.want {
+			t.Errorf("matchesInput(%q, %q) = %v, want %v", tc.pattern, tc.input, got, tc.want)
+		}
+	}
+}
+
+func TestInputHostRestoresYARABackend(t *testing.T) {
+	previous := activeYARABackend
+	t.Cleanup(func() { activeYARABackend = previous })
+	outer := &deepYARATestBackend{}
+	activeYARABackend = func() yara.Backend { return outer }
+	t.Run("host", func(t *testing.T) {
+		newInputHost(t)
+		if activeYARABackend() == outer {
+			t.Error("the input host used the outer YARA backend")
+		}
+	})
+	if activeYARABackend() != outer {
+		t.Error("the input host discarded the previous YARA backend")
+	}
+}
+
+func TestInputHostDatabaseTimeout(t *testing.T) {
+	h := newInputHost(t)
+	h.failing = "*"
+	h.timeout = true
+	for _, name := range []string{"mysql", "/usr/bin/redis-cli"} {
+		if _, err := cmdExec.Run(name); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("%s timeout = %v, want deadline exceeded", name, err)
+		}
+	}
+}
+
 // ownInputTests holds the checks whose inputs fail in a test of their own,
 // because they need another host than the full one.
-var ownInputTests = map[string][]string{
-	"kernel_reboot_pending": {"TestKernelRebootUnknownIsReported", "TestKernelRebootIncompleteKernelInventory", "TestKernelRebootUnreadableDebianBuild"},
-	"os_security_updates":   {"TestOSUpdatesFailedQueryIsUnknown", "TestOSUpdatesAPTUnknown"},
-	"rpm_integrity":         {"TestPackageIntegrityFailureIsIncomplete"},
-	"site_dropped":          {"TestDroppedSiteCheckWithoutTheSiteListIsIncomplete"},
-	"wp_plugin_inventory":   {"TestPluginInventoryWithoutItsHistoryIsIncomplete"},
+var ownInputTests = map[string][]func(*testing.T){
+	"kernel_reboot_pending": {TestKernelRebootUnknownIsReported, TestKernelRebootIncompleteKernelInventory, TestKernelRebootUnreadableDebianBuild},
+	"os_security_updates":   {TestOSUpdatesFailedQueryIsUnknown, TestOSUpdatesAPTUnknown},
+	"rpm_integrity":         {TestPackageIntegrityFailureIsIncomplete},
+	"site_dropped":          {TestDroppedSiteCheckWithoutTheSiteListIsIncomplete},
+	"wp_plugin_inventory":   {TestPluginInventoryWithoutItsHistoryIsIncomplete},
 }
 
 // A check that says it reports a failed look has to prove it for its inputs.
 func TestEveryReportingCheckProvesItsInputs(t *testing.T) {
-	tests := map[string]bool{}
-	files, err := filepath.Glob("*_test.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	declared := regexp.MustCompile(`(?m)^func (Test\w+)\(t \*testing\.T\)`)
-	for _, name := range files {
-		source, err := os.ReadFile(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, match := range declared.FindAllSubmatch(source, -1) {
-			tests[string(match[1])] = true
-		}
-	}
 	proven := map[string]int{}
 	for _, tc := range inputCases() {
 		proven[tc.check]++
 	}
 	for name, own := range ownInputTests {
+		if len(own) == 0 || slices.ContainsFunc(own, func(test func(*testing.T)) bool { return test == nil }) {
+			t.Errorf("%s has no valid input test", name)
+		}
 		proven[name]++
-		for _, test := range own {
-			if !tests[test] {
-				t.Errorf("%s: there is no %s", name, test)
-			}
+	}
+	for name := range proven {
+		if _, ok := checkCompletionClass[name]; !ok {
+			t.Errorf("%s has input tests but no completion class", name)
 		}
 	}
 	for name, class := range checkCompletionClass {
@@ -629,6 +706,63 @@ func TestEveryReportingCheckProvesItsInputs(t *testing.T) {
 	}
 }
 
+// A complete check must be able to account for the unread file or site.
+func (c inputCase) scanInput(t *testing.T, h *inputHost, run CheckFunc) bool {
+	t.Helper()
+	input := h.failing
+	reason := c.completionReason(input)
+	check := run
+	switch c.check {
+	case "yara_deep":
+		if reason == fileGap {
+			check = func(ctx context.Context, cfg *config.Config, st *state.Store) []alert.Finding {
+				path := strings.TrimPrefix(strings.TrimPrefix(input, "open "), "read from ")
+				prior := alert.Finding{Check: "yara_match_scheduled", Message: "prior match", FilePath: path}
+				st.SetLatestFindings([]alert.Finding{prior})
+				ctx, paths := withCoveragePathCollector(ctx)
+				found := run(ctx, cfg, st)
+				if !paths.gapPaths(c.check)[path] || !slices.ContainsFunc(found, func(f alert.Finding) bool {
+					return f.ScanCarryForward && f.Key() == prior.Key() && f.FilePath == path
+				}) {
+					t.Errorf("%q failed without preserving its finding", input)
+				}
+				return found
+			}
+		}
+	case "outdated_plugins", "vulnerable_plugins":
+		check = func(ctx context.Context, cfg *config.Config, st *state.Store) []alert.Finding {
+			const path = "/home/alice/public_html"
+			db := store.Global()
+			if err := db.SetSitePlugins(path, store.SitePlugins{Domain: "old.example.com"}); err != nil {
+				t.Fatal(err)
+			}
+			found := run(ctx, cfg, st)
+			site, ok := db.GetSitePlugins(path)
+			switch {
+			case reason == siteGap:
+				rows, err := db.WPVerification("plugins")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if ok || rows[path].State != "unverified" || rows[path].Failures != 1 {
+					t.Errorf("%q failed: cached = %v, verification = %+v", input, ok, rows[path])
+				}
+			case input == "" || reason == onlyNaming:
+				domain := "example.com"
+				if input != "" {
+					domain = "alice"
+				}
+				if !ok || site.Account != "alice" || site.Domain != domain {
+					t.Errorf("missing plugin inventory for alice with domain %s", domain)
+				}
+			}
+			return found
+		}
+	}
+	incomplete, _ := h.scan(t, c.check, check)
+	return incomplete
+}
+
 // Each input of a check fails in turn. The check has to say that it did not
 // complete, or an earlier finding is cleared by a scan that did not look.
 func TestCheckIsIncompleteWhenAnInputFails(t *testing.T) {
@@ -637,7 +771,7 @@ func TestCheckIsIncompleteWhenAnInputFails(t *testing.T) {
 		t.Run(tc.check, func(t *testing.T) {
 			h.failing, h.timeout, h.inputs = "", false, nil
 			check := scheduledCheck(t, tc.check)
-			if incomplete, _ := h.scan(t, tc.check, check); incomplete {
+			if tc.scanInput(t, h, check) {
 				t.Fatal("incomplete although every input can be read")
 			}
 			inputs := h.inputs
@@ -656,16 +790,28 @@ func TestCheckIsIncompleteWhenAnInputFails(t *testing.T) {
 					modes = append(modes, true)
 				}
 				for _, timeout := range modes {
-					h.failing, h.timeout = input, timeout
-					incomplete, _ := h.scan(t, tc.check, check)
-					if harmless := tc.isHarmless(input); incomplete == harmless {
-						t.Errorf("%q fails (timeout %v): incomplete = %v, want %v", input, timeout, incomplete, !harmless)
+					h.failing, h.timeout, h.inputs = input, timeout, nil
+					incomplete := tc.scanInput(t, h, check)
+					if !slices.Contains(h.inputs, input) {
+						t.Errorf("did not retry %q", input)
+					}
+					reason := tc.completionReason(input)
+					want := reason == ""
+					if incomplete != want {
+						t.Errorf("%q fails (timeout %v): incomplete = %v, want %v", input, timeout, incomplete, want)
+					}
+					if reason == onlyOrder || reason == suspended {
+						for _, query := range inputs {
+							if strings.HasPrefix(query, "run mysql ") && !slices.Contains(h.inputs, query) {
+								t.Errorf("%q failed and the check skipped %q", input, query)
+							}
+						}
 					}
 				}
 			}
 			for _, harmless := range tc.harmless {
 				if !slices.ContainsFunc(inputs, func(input string) bool {
-					return inputCase{harmless: []harmlessInput{harmless}}.isHarmless(input)
+					return matchesInput(harmless.input, input)
 				}) {
 					t.Errorf("the check has no input %q", harmless.input)
 				}
@@ -718,18 +864,26 @@ func TestAccountCannotKeepACheckIncomplete(t *testing.T) {
 	// A site these cannot follow or log in to leaves the whole check incomplete.
 	// Their findings name a site or a database, for which there is no narrower
 	// gap yet, so they keep all findings instead.
-	wholeCheck := []string{
-		"admin_overlap", "credential_reuse", "db_content", "db_content_drupal", "db_content_joomla", "db_content_magento",
-		"db_content_opencart", "db_content_prestashop", "db_objects", "outdated_plugins", "vulnerable_plugins",
-		"perf_error_logs", "perf_wp_cron", "perf_wp_myisam",
+	wp := []string{"public_html", "public_html/wp-config.php"}
+	wholeCheck := map[string][]string{
+		"admin_overlap": wp, "credential_reuse": wp, "db_content": wp, "db_objects": wp,
+		"outdated_plugins": wp, "vulnerable_plugins": wp, "perf_wp_myisam": wp,
+		"perf_error_logs": {"public_html"}, "perf_wp_cron": {"public_html"},
+		"db_content_drupal":     {"drupal/sites/default/settings.php", "drupal/core/lib/Drupal.php"},
+		"db_content_joomla":     {"joomla/configuration.php"},
+		"db_content_magento":    {"magento/app/etc/env.php"},
+		"db_content_opencart":   {"cart/config.php", "cart/admin/config.php"},
+		"db_content_prestashop": {"presta/config/defines.inc.php", "presta/app/config/parameters.php"},
 	}
 	h := newFullInputHost(t)
 	for _, tc := range inputCases() {
 		t.Run(tc.check, func(t *testing.T) {
-			listed, needed := slices.Contains(wholeCheck, tc.check), false
+			needed := map[string]bool{}
 			h.inputs = nil
 			check := scheduledCheck(t, tc.check)
-			h.scan(t, tc.check, check)
+			if incomplete, _ := h.scan(t, tc.check, check); incomplete {
+				t.Fatal("incomplete before changing any site")
+			}
 			tried := map[string]bool{}
 			for _, input := range h.inputs {
 				op, rest, _ := strings.Cut(input, " /home/alice/")
@@ -747,8 +901,8 @@ func TestAccountCannotKeepACheckIncomplete(t *testing.T) {
 						t.Fatal(err)
 					}
 					incomplete, _ := h.scan(t, tc.check, check)
-					needed = needed || incomplete
-					if incomplete && !listed && !recorded[tc.check+" "+rest] {
+					needed[rest] = needed[rest] || incomplete
+					if incomplete && !slices.Contains(wholeCheck[tc.check], rest) && !recorded[tc.check+" "+rest] {
 						t.Errorf("a %s at %s keeps the check incomplete", shape, rest)
 					}
 					if err := os.Remove(path); err != nil {
@@ -759,8 +913,10 @@ func TestAccountCannotKeepACheckIncomplete(t *testing.T) {
 					}
 				}
 			}
-			if listed && !needed {
-				t.Error("no site keeps this check incomplete any more; take it off the list")
+			for _, path := range wholeCheck[tc.check] {
+				if !needed[path] {
+					t.Errorf("%s no longer keeps this check incomplete; take it off the list", path)
+				}
 			}
 		})
 	}
