@@ -78,10 +78,14 @@ func webAddressRefusal(f alert.Finding, producer admission.ProducerID, batch *We
 	// nginx that only takes an address a CDN edge or a trusted proxy vouched
 	// for needs no peer log, and neither does haproxy: the web server's
 	// settings say nothing about the address haproxy itself logged.
-	if producer != ProducerHAProxyJournal && (f.Attribution == admission.AttributionHTTPPeer || f.Attribution == admission.AttributionTrustedHTTPChain) && batch.needsWebPeerLog() {
+	if webServerAddress(f.Attribution, producer) && batch.needsWebPeerLog() {
 		return rewrittenPeerRefusal(f, producer, batch)
 	}
 	return nil
+}
+
+func webServerAddress(kind admission.Attribution, producer admission.ProducerID) bool {
+	return producer != ProducerHAProxyJournal && (kind == admission.AttributionHTTPPeer || kind == admission.AttributionTrustedHTTPChain)
 }
 
 func observationRef(o alert.Observation) admission.ObservationRef {
@@ -94,12 +98,15 @@ func (b *WebPeerBatch) needsWebPeerLog() bool {
 	if b != nil && b.required.Load() {
 		return true
 	}
-	rw := CurrentHTTPRewrite()
-	required := rw.State != RewriteNone && !NginxRealIPVerified(rw, webTrustedProxies(config.Active()))
+	required := httpRewrite.Load().needsPeerLog(webTrustedProxies(config.Active()))
 	if b != nil && required {
 		b.required.Store(true)
 	}
 	return required
+}
+
+func (rw *HTTPRewrite) needsPeerLog(trusted []string) bool {
+	return rw == nil || (rw.State != RewriteNone && !NginxRealIPVerified(*rw, trusted))
 }
 
 // rewrittenPeerRefusal refuses an HTTP finding whose logged address the web

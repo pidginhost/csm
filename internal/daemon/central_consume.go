@@ -197,7 +197,7 @@ func (d *Daemon) planCentralAction(store *reporting.CentralStore, action reporti
 		return centralQueuedAction{}, false
 	}
 	a := centralQueuedAction{decision: dec, ip: ip, findingID: alert.FindingID(f), rootFinding: f, address: checks.WebAddressFor(f)}
-	if !a.address.NeedsPeerLog() {
+	if !a.address.MayRewrite() {
 		// An empty batch cannot wait on the alert hook even if a reload
 		// starts requiring verification between the check and the mint.
 		a.root, a.rootErr = checks.PrepareAdmissionRoot(f, &checks.WebPeerBatch{})
@@ -215,6 +215,20 @@ func (d *Daemon) performCentralActionWithPeers(a centralQueuedAction, reads *che
 		check = a.rootFinding.Check
 	}
 	batch, verificationErr := a.address.Verify(reads)
+	if verificationErr == nil && (batch != nil || a.address.MayRewrite()) {
+		if batch == nil {
+			// nginx verified the address. A stricter configuration at mint
+			// time must refuse it without starting another read.
+			batch = &checks.WebPeerBatch{}
+		}
+		a.root, a.rootErr = checks.PrepareAdmissionRoot(a.rootFinding, batch)
+	}
+	// Admission rechecks live trust. A verified client behind a proxy
+	// still confirms the listing even though admission cannot reach it.
+	switch admission.CauseOf(a.rootErr) {
+	case admission.CauseRewrittenLog, admission.CauseForgedClient, admission.CauseProxyPeer:
+		verificationErr = a.rootErr
+	}
 	// A reload can trust this address during the wait for the peer log.
 	cfg := d.currentCfg()
 	if !checks.CheckResponseEnabled(cfg, check) || checks.IsTrustedProxy(a.ip, cfg) {
@@ -227,9 +241,6 @@ func (d *Daemon) performCentralActionWithPeers(a centralQueuedAction, reads *che
 		}
 		checks.AnswerPreparedRoot(kind, a.ip, a.root, admission.EntryCentral, a.rootFinding, verificationErr, ttl)
 		return nil
-	}
-	if batch != nil {
-		a.root, a.rootErr = checks.PrepareAdmissionRoot(a.rootFinding, batch)
 	}
 	switch a.decision {
 	case reporting.DecisionChallenge:

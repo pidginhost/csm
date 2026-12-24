@@ -2,6 +2,7 @@ package checks
 
 import (
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,7 +18,8 @@ type WebAddress struct {
 	at, seenAt, queuedAt time.Time
 	kind                 admission.Attribution
 	producer             admission.ProducerID
-	required             bool
+	rewrite              *HTTPRewrite
+	trusted              []string
 }
 
 func WebAddressFor(f alert.Finding) WebAddress {
@@ -28,17 +30,37 @@ func WebAddressFor(f alert.Finding) WebAddress {
 	if w.kind != admission.AttributionHTTPPeer && ResponsePolicyFor(f.Check).Evidence == admission.FamilyHTTP {
 		w.kind = admission.AttributionTrustedHTTPChain
 	}
-	w.required = w.NeedsPeerLog()
+	// Published settings are immutable. Keep the original trust decision's
+	// inputs so only the worker needs to enumerate the host's interfaces.
+	if webServerAddress(w.kind, w.producer) {
+		w.rewrite = httpRewrite.Load()
+		if w.rewrite != nil && w.rewrite.RealIP != nil {
+			w.trusted = webTrustedProxies(config.Active())
+		}
+	}
 	return w
 }
 
-// NeedsPeerLog reports whether admission would ask the peer log about the
-// address. It would not for nginx whose settings prove who named the client.
+// MayRewrite reports whether the original server settings require the
+// worker to verify the address before preparing admission evidence.
+func (w WebAddress) MayRewrite() bool {
+	return webServerAddress(w.kind, w.producer) && (w.rewrite == nil || w.rewrite.State != RewriteNone)
+}
+
+// NeedsPeerLog checks both the queued settings and the live ones. A reload
+// that starts trusting a proxy cannot vouch for earlier requests.
 func (w WebAddress) NeedsPeerLog() bool {
-	if w.producer == ProducerHAProxyJournal || (w.kind != admission.AttributionHTTPPeer && w.kind != admission.AttributionTrustedHTTPChain) {
+	if !webServerAddress(w.kind, w.producer) {
 		return false
 	}
-	return w.required || (*WebPeerBatch)(nil).needsWebPeerLog()
+	if w.rewrite.needsPeerLog(w.trusted) {
+		return true
+	}
+	current, trusted := httpRewrite.Load(), webTrustedProxies(config.Active())
+	if current == w.rewrite && slices.Equal(w.trusted, trusted) {
+		return false
+	}
+	return current.needsPeerLog(trusted)
 }
 
 // WebPeerReads shares a settled read, including a timeout, across a single

@@ -89,7 +89,7 @@ func (d *Daemon) newSpamSources(enabled map[reporting.Class]bool) *spamSourceRun
 		log.Printf("abuse-reporting: %v", err)
 	}
 	if !guard.Ready(now) {
-		log.Printf("abuse-reporting: shared mail services not loaded; spam reports wait for a refresh")
+		log.Printf("abuse-reporting: until the shared mail service list is current, new spam reports are paused and queued spam reports are discarded on delivery attempts")
 	}
 	resolver := d.spamSourceDNS
 	if resolver == nil {

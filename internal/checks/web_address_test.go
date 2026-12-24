@@ -98,6 +98,7 @@ func TestWebAddressNginxFollowsAdmission(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			withWebPeers(t, 10)
+			withHostAddresses(t, "192.0.2.15")
 			t.Cleanup(SetCloudflarePrefixesForTest([]netip.Prefix{netip.MustParsePrefix(edge + "/32")}))
 			withHTTPRewrite(t, HTTPRewrite{State: RewriteActive, Server: platform.WSNginx,
 				RealIP: &NginxRealIP{Headers: []string{"CF-Connecting-IP"}, From: tc.from}})
@@ -105,13 +106,48 @@ func TestWebAddressNginxFollowsAdmission(t *testing.T) {
 			f := alert.Finding{Check: "wp_login_bruteforce", SourceIP: "203.0.113.90", Timestamp: at,
 				Attribution: admission.AttributionHTTPPeer,
 				Observation: alert.Observation{Producer: string(ProducerAccessLog), Stream: "access", Cursor: "offset=9", ObservedAt: at}}
-			if _, _, err := AdmissionEvidence(f); admission.CauseOf(err) != tc.want {
+			if _, _, err := AdmissionEvidence(f); (err == nil) != (tc.want == 0) || admission.CauseOf(err) != tc.want {
 				t.Errorf("admission: %v, want cause %v", err, tc.want)
 			}
-			if err := UnverifiedWebAddress(f); admission.CauseOf(err) != tc.want {
+			if err := UnverifiedWebAddress(f); (err == nil) != (tc.want == 0) || admission.CauseOf(err) != tc.want {
 				t.Errorf("report: %v, want cause %v", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestWebAddressNginxQueuedTrust(t *testing.T) {
+	withWebPeers(t, 10)
+	const proxy = "192.0.2.10"
+	withHTTPRewrite(t, HTTPRewrite{State: RewriteActive, Server: platform.WSNginx,
+		RealIP: &NginxRealIP{Headers: []string{"proxy_protocol"}, From: []string{proxy}}})
+	previous := config.Active()
+	t.Cleanup(func() { config.SetActive(previous) })
+	trusted := &config.Config{}
+	trusted.WebServer.TrustedProxies = []string{proxy}
+	lookups := 0
+	t.Cleanup(netutil.SetHostAddressLookup(func() ([]net.IP, error) {
+		lookups++
+		return nil, nil
+	}))
+	f := httpPeerFinding("203.0.113.90")
+	config.SetActive(nil)
+	before := WebAddressFor(f)
+	config.SetActive(trusted)
+	during := WebAddressFor(f)
+	if lookups != 0 {
+		t.Errorf("queueing read host interfaces %d times", lookups)
+	}
+	var reads WebPeerReads
+	if _, err := before.Verify(&reads); admission.CauseOf(err) != admission.CauseRewrittenLog {
+		t.Errorf("trust added after queueing: %v, want refusal", err)
+	}
+	if _, err := during.Verify(&reads); err != nil || lookups == 0 {
+		t.Errorf("trusted proxy: %v, interface reads = %d", err, lookups)
+	}
+	config.SetActive(nil)
+	if _, err := during.Verify(&reads); admission.CauseOf(err) != admission.CauseRewrittenLog {
+		t.Errorf("trust removed after queueing: %v, want refusal", err)
 	}
 }
 

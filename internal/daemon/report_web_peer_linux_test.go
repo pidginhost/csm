@@ -4,10 +4,14 @@ package daemon
 
 import (
 	"encoding/json"
+	"errors"
+	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -17,6 +21,7 @@ import (
 	"github.com/pidginhost/csm/internal/challenge"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/netutil"
 	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/reporting"
 )
@@ -109,25 +114,43 @@ func TestCentralCountsAnUnverifiedWebAddressOnce(t *testing.T) {
 	}
 }
 
-// An address the operator allowed while its report was queued is not sent.
-// Neither is a spam report nothing can check any more, and it must not hold
-// up the reports queued behind it.
+// The control follows both spam reports, so its arrival proves that the
+// collector's queue advanced past every discarded report.
 func TestQueuedAbuseReportChecksTheListsBeforeSending(t *testing.T) {
-	for name, change := range map[string]func(*testing.T, *config.Config){
-		"shared mail service": func(*testing.T, *config.Config) {},
-		"shared mail services out of date": func(t *testing.T, cfg *config.Config) {
+	for _, tc := range []struct {
+		name     string
+		change   func(*testing.T, *config.Config)
+		sendSpam bool
+	}{
+		{"current list", func(*testing.T, *config.Config) {}, true},
+		{"shared mail services out of date", func(t *testing.T, cfg *config.Config) {
 			writeSharedSenders(t, cfg.StatePath, time.Now().Add(-30*24*time.Hour))
-		},
-		"spam class turned off": func(_ *testing.T, cfg *config.Config) {
+		}, false},
+		{"spam class turned off", func(_ *testing.T, cfg *config.Config) {
 			cfg.Reputation.Report.Classes = []string{"bruteforce"}
-		},
+		}, false},
 	} {
-		t.Run(name, func(t *testing.T) { sendsOnlyTheControl(t, change) })
+		t.Run(tc.name, func(t *testing.T) { checkQueuedReports(t, tc.change, tc.sendSpam) })
 	}
 }
 
-func sendsOnlyTheControl(t *testing.T, change func(*testing.T, *config.Config)) {
+func TestSpamSourceStartupReportsStaleQueuePolicy(t *testing.T) {
+	useSpamStore(t)
+	cfg := spamSourceConfig(t)
+	writeSharedSenders(t, cfg.StatePath, time.Now().Add(-30*24*time.Hour))
+	var out strings.Builder
+	prev := log.Writer()
+	log.SetOutput(&out)
+	defer log.SetOutput(prev)
+	d := New(cfg, nil, nil, "")
+	if d.newSpamSources(classSet(cfg.Reputation.Report.Classes)) == nil || !strings.Contains(out.String(), "queued spam reports are discarded") {
+		t.Fatal("expected the stale list warning to explain what happens to queued spam reports")
+	}
+}
+
+func checkQueuedReports(t *testing.T, change func(*testing.T, *config.Config), sendSpam bool) {
 	t.Helper()
+	const sender = "192.0.2.80"
 	useSpamStore(t)
 	cfg := spamSourceConfig(t)
 	t.Cleanup(checks.SetGlobalThreatDBForTest(t.TempDir()))
@@ -142,6 +165,7 @@ func sendsOnlyTheControl(t *testing.T, change func(*testing.T, *config.Config)) 
 	for _, r := range []reporting.Report{
 		{IP: gateIP, Class: reporting.ClassBruteforce, Count: 1},
 		{IP: "203.0.113.80", Class: reporting.ClassSpam, Count: 1},
+		{IP: sender, Class: reporting.ClassSpam, Count: 1},
 		{IP: gateControl, Class: reporting.ClassBruteforce, Count: 1},
 	} {
 		body, marshalErr := json.Marshal(r)
@@ -178,13 +202,19 @@ func sendsOnlyTheControl(t *testing.T, change func(*testing.T, *config.Config)) 
 	}
 	go loop()
 	defer d.stopAbuseReporting()
-	select {
-	case ip := <-sent:
-		if ip != gateControl {
-			t.Fatalf("sent %s first, want only %s", ip, gateControl)
+	want := []string{gateControl}
+	if sendSpam {
+		want = []string{sender, gateControl}
+	}
+	for _, expected := range want {
+		select {
+		case ip := <-sent:
+			if ip != expected {
+				t.Fatalf("sent %s, want %s", ip, expected)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("report for %s was not sent", expected)
 		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the control report was not sent")
 	}
 }
 
@@ -228,6 +258,66 @@ func TestCentralWebReadRunsInWorker(t *testing.T) {
 	got := owner.got()
 	if reads != 1 || !d.ipList.Contains(gateIP) || len(got) != 1 || got[0].root.Check() != f.Check {
 		t.Fatalf("reads = %d, responses = %+v, want one read and one local root", reads, got)
+	}
+}
+
+func TestCentralNginxVerificationRunsInWorker(t *testing.T) {
+	store := centralStoreWith(t, []reporting.ScoredEntry{
+		{IP: gateIP, Score: 95, Classes: []reporting.Class{reporting.ClassBruteforce}, LastSeen: time.Unix(1_700_000_000, 0).UTC()},
+	})
+	const edge = "192.0.2.10"
+	t.Cleanup(checks.SetCloudflarePrefixesForTest([]netip.Prefix{netip.MustParsePrefix(edge + "/32")}))
+	for _, tc := range []struct {
+		name   string
+		action reporting.Action
+		failAt int
+	}{
+		{"verified", reporting.ActionChallenge, 0},
+		{"verification failed", reporting.ActionChallenge, 1},
+		{"challenge admission failed", reporting.ActionChallenge, 2},
+		{"block admission failed", reporting.ActionBlockIfLocalCorroborated, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, blocker := applyWiringSetup(t)
+			owner := withRecordingAdmission(t)
+			d := New(cfg, nil, nil, "")
+			d.ipList = challenge.NewIPList(filepath.Join(t.TempDir(), "challenge_ips.txt"))
+			f := rewrittenWebFinding(t, "")
+			checks.SetHTTPRewrite(checks.HTTPRewrite{State: checks.RewriteActive, Server: platform.WSNginx,
+				RealIP: &checks.NginxRealIP{Headers: []string{"CF-Connecting-IP"}, From: []string{edge}}})
+			lookups := 0
+			t.Cleanup(netutil.SetHostAddressLookup(func() ([]net.IP, error) {
+				lookups++
+				if lookups == tc.failAt {
+					return nil, errors.New("interfaces unavailable")
+				}
+				return nil, nil
+			}))
+			a, ok := d.planCentralAction(store, tc.action, 80, func(string) bool { return false }, f)
+			if !ok || lookups != 0 {
+				t.Errorf("planned = %v, interface reads = %d, want queued without reading", ok, lookups)
+			}
+			if err := d.performCentralAction(a); err != nil {
+				t.Fatal(err)
+			}
+			got := owner.got()
+			fail := tc.failAt != 0
+			if lookups == 0 || lookups < tc.failAt || d.ipList.Contains(gateIP) == fail {
+				t.Fatalf("interface reads = %d, challenged = %v, want challenge = %v", lookups, d.ipList.Contains(gateIP), !fail)
+			}
+			if fail {
+				kind := admission.KindChallenge
+				if tc.action == reporting.ActionBlockIfLocalCorroborated {
+					kind = admission.KindBlockIP
+				}
+				want := derivedRefusal{kind, f.Check, admission.EntryCentral, admission.ReasonAttribution}
+				if len(blocker.calls) != 0 || len(got) != 0 || len(owner.refusals) != 1 || owner.refusals[0] != want {
+					t.Fatalf("blocks=%v responses=%v refusals=%v, want only %v", blocker.calls, got, owner.refusals, want)
+				}
+			} else if len(got) != 1 || got[0].root.Check() != f.Check {
+				t.Fatal("want one response with the local root")
+			}
+		})
 	}
 }
 

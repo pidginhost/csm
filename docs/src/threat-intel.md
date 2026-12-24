@@ -203,7 +203,7 @@ With `spam` in `reputation.report.classes`, a node raises `mail_spam_source` for
 
 #### Shared mail services
 
-Shared mail services are never reported: Google, Microsoft, Amazon SES, SendGrid, Mailgun, Brevo, Yahoo and iCloud. CSM reads their sending hosts from each provider's published SPF records and refreshes the list in the background. Spam reports wait while that list cannot be loaded.
+CSM excludes shared mail services such as Google, Microsoft, Amazon SES, SendGrid, Mailgun, Brevo, Yahoo and iCloud. It reads their sending hosts from each provider's published SPF records and refreshes the list in the background. While the list is unavailable or out of date, CSM pauses new spam reports and discards queued spam reports as they come up for delivery.
 
 When a refresh has failed and the list is not current, CSM raises a `shared_senders_stale` Warning. It stays in Findings until the list is current again. Alert email and the webhook send it once. History records a reminder at most once a day, including across daemon restarts.
 
