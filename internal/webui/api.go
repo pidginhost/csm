@@ -139,6 +139,9 @@ func (s *Server) apiStatus(w http.ResponseWriter, _ *http.Request) {
 	if len(snap.PHPShieldOff) != 0 {
 		resp["php_shield_off"] = snap.PHPShieldOff
 	}
+	if len(snap.IncompleteChecks) != 0 {
+		resp["incomplete_checks"] = snap.IncompleteChecks
+	}
 	writeJSON(w, resp)
 }
 

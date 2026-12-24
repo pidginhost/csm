@@ -80,6 +80,16 @@ type Snapshot struct {
 	// PHPShieldOff lists the per-directory PHP settings that still keep PHP
 	// Shield from loading, from their open findings.
 	PHPShieldOff []string `json:"php_shield_off,omitempty"`
+
+	// IncompleteChecks names the checks that the last scans in a row could not
+	// complete, with the number of those scans. Their earlier findings stay.
+	IncompleteChecks map[string]int `json:"incomplete_checks,omitempty"`
+}
+
+// IncompleteCheckProvider is implemented by daemons that count the scans a
+// check could not complete.
+type IncompleteCheckProvider interface {
+	IncompleteChecks() map[string]int
 }
 
 // ShieldCoverageProvider is implemented by daemons that track PHP Shield

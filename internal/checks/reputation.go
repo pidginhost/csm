@@ -666,7 +666,7 @@ func sharedSendersHealthFinding(ctx context.Context, out *[]alert.Finding, scanS
 	case SharedSendersUnknown:
 		// Before the detector's first refresh, keep a warning from before a
 		// restart, and its reminder, as they are.
-		markCheckIncomplete(ctx, logicalOwnerSharedSendersStale)
+		markCheckPartial(ctx, logicalOwnerSharedSendersStale)
 	default:
 		clearReputationHealthState(scanState, sharedSendersStateKey)
 	}
@@ -679,7 +679,7 @@ func appendReputationHealthFinding(ctx context.Context, out *[]alert.Finding, sc
 			fmt.Fprintf(os.Stderr, "reputation: persisting %s reminder: %v\n", finding.Check, err)
 		}
 		if !emit {
-			markCheckIncomplete(ctx, owner)
+			markCheckPartial(ctx, owner)
 			return
 		}
 	}

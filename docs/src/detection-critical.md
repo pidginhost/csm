@@ -18,6 +18,8 @@ A check that can raise a Critical finding does not take a failed read for a clea
 
 A log, file or program that the host does not have is not a failure.
 
+`csm doctor` names each check that three or more scans in a row could not complete. See [scheduled checks complete](cli.md#scheduled-checks-complete).
+
 ## Process & System
 
 | Check | Description |

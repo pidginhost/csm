@@ -72,7 +72,7 @@ func rollingContentPass(ctx context.Context, cfg *config.Config, scan *phpConten
 		// The accounts this cycle did not finish are not re-emitting their
 		// earlier findings, and completing the check would purge them
 		// (mirrors yara_deep).
-		markCheckIncomplete(ctx, "php_content")
+		markCheckPartial(ctx, "php_content")
 	}
 }
 

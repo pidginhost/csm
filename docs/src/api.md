@@ -234,6 +234,9 @@ GET  /api/v1/status              Full health snapshot: version, uptime, watchers
                                  `php_shield_off` (present while any exist) lists the
                                  `.htaccess` and `.user.ini` files whose setting still keeps
                                  PHP Shield from loading.
+                                 `incomplete_checks` (present while any exist) maps each check
+                                 that three or more scans in a row could not complete to the
+                                 number of those scans.
                                  `backends` names the backend each started live monitor
                                  selected (`af_alg`, `connection_tracker`, `exec_monitor`,
                                  `sensitive_files`, `placement`): `bpf`, `legacy` or `none`.

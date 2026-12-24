@@ -12,6 +12,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 ### Added
 
 - Each release page now links verified test counts, suite and gate results, tested platforms and kernels, and any waiver.
+- `csm doctor` and the status API name checks that several scans in a row could not complete.
 
 ### Security
 
