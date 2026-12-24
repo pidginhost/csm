@@ -89,6 +89,7 @@ The [capability matrix](capability-matrix.md) has an "Action record" column. Tha
 - Surgical file cleaning.
 - Process termination.
 - Removal of setuid and setgid bits that system packages do not ship (`respond.remove_privilege_bits`). An applied record carries the `chmod` command that restores the old mode.
+- Removal of new `/etc/ld.so.preload` entries that no package owns (`respond.remove_preload_entry`). An applied record carries the `install` command that restores the old file.
 - Mailbox suspension and the account-wide outgoing mail hold. A hold record carries the quoted `whmapi1 release_outgoing_email` command that lifts it.
 - An operator's release of a suspension or a hold (`operate.release_mailbox`), with one record per part undone.
 - Lifting Stalwart's ban of an address unblocked in CSM (`operate.clear_stalwart_ban`), with one record per ban.

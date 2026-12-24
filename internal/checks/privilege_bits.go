@@ -334,14 +334,28 @@ func launchPrivilegeBitsWorker(ctx context.Context, binary string, cfg *config.C
 	if err != nil {
 		return nil, err
 	}
-	args, err := rootWorkerArgs(cfg, PrivilegeBitsWorkerCommand)
+	out, err := runRootUnit(ctx, binary, cfg, lookPath, run, PrivilegeBitsWorkerCommand, "csm-privilege-bits-", privilegeBitsTimeout, body)
+	if err != nil {
+		return nil, err
+	}
+	var reply privilegeBitsReply
+	if err := jsonv2.Unmarshal(out, &reply, jsonv2.RejectUnknownMembers(true)); err != nil {
+		return nil, errors.New("invalid privilege bits worker reply")
+	}
+	return reply.Results, nil
+}
+
+// runRootUnit runs a csm worker command as a transient unit outside the
+// sandbox, with body on stdin, and returns its stdout.
+func runRootUnit(ctx context.Context, binary string, cfg *config.Config, lookPath systemdrun.LookPathFunc, run systemdrun.InputRunnerFunc, command, unitPrefix string, timeout time.Duration, body []byte) ([]byte, error) {
+	args, err := rootWorkerArgs(cfg, command)
 	if err != nil {
 		return nil, err
 	}
 	// CommandContext kills systemd-run, not the service started by PID 1.
 	// Stop only this invocation, even if a later scan is already running.
-	unit := "csm-privilege-bits-" + rand.Text() + ".service"
-	opt := systemdrun.Options{Unit: unit, RuntimeMax: privilegeBitsTimeout, Properties: []string{"PartOf=csm.service"}}
+	unit := unitPrefix + rand.Text() + ".service"
+	opt := systemdrun.Options{Unit: unit, RuntimeMax: timeout, Properties: []string{"PartOf=csm.service"}}
 	runUnit := func(ctx context.Context, input []byte, name string, args ...string) ([]byte, error) {
 		out, runErr := run(ctx, input, name, args...)
 		if ctx.Err() != nil && slices.Contains(args, "--unit="+unit) {
@@ -355,15 +369,7 @@ func launchPrivilegeBitsWorker(ctx context.Context, binary string, cfg *config.C
 		}
 		return out, runErr
 	}
-	out, err := systemdrun.RunInput(ctx, lookPath, runUnit, opt, body, binary, args...)
-	if err != nil {
-		return nil, err
-	}
-	var reply privilegeBitsReply
-	if err := jsonv2.Unmarshal(out, &reply, jsonv2.RejectUnknownMembers(true)); err != nil {
-		return nil, errors.New("invalid privilege bits worker reply")
-	}
-	return reply.Results, nil
+	return systemdrun.RunInput(ctx, lookPath, runUnit, opt, body, binary, args...)
 }
 
 // PrivilegeBitsEnabled is the permission policy shared by the scan and the

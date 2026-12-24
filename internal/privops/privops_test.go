@@ -104,6 +104,7 @@ func TestInventoryMatchesRuntimeContracts(t *testing.T) {
 		{"state.update_forge", "daemon/daemon.go: signatureUpdater separately tests YaraForge.Enabled", "signatures.yara_forge.enabled", "false", []Privilege{Root}, []string{"/opt/csm/rules"}},
 		{"respond.clean_file", "checks/autoresponse.go: AutoQuarantineFiles also cleans PHP", "auto_response.enabled", "false", []Privilege{Root}, []string{"/home", "/tmp", "/var/tmp", "/dev/shm", "/var/spool/cron", "/opt/csm/quarantine"}},
 		{"respond.remove_privilege_bits", "checks/privilege_bits.go: AutoRemovePrivilegeBits starts the privilege-bits-worker transient unit", "auto_response.enforce_permissions", "false", []Privilege{Root}, []string{"filesystem:mode bits of files from the checked system packages"}},
+		{"respond.remove_preload_entry", "checks/preload_response.go: RespondToPreload starts the preload-worker transient unit", "auto_response.quarantine_files", "false", []Privilege{CapLinuxImmutable, Root}, []string{"/etc/ld.so.preload", "/var/lib/csm-hardening-undo"}},
 		{"respond.reapply_hardening", "checks/hardening_drift.go: CheckHardeningAudit starts the hardening-apply-worker transient unit for a lost fix with an undo record", "auto_response.enabled", "false", []Privilege{Root}, []string{"/etc/ssh/sshd_config", "/etc/ssh/sshd_config.csm-bak", "/etc/sysctl.d", "kernel:sysctl values", "/etc/shadow", "cpanel:tweak settings", "/var/lib/csm-hardening-undo"}},
 		{"respond.af_alg_kill", "daemon/af_alg_react.go: separate CopyFailKillProcess gate", "auto_response.copy_fail_kill_process", "false", []Privilege{CapKill}, []string{"process:signal"}},
 		{"respond.af_alg_marker", "checks/af_alg_enforce.go: repairs marker inside daemon sandbox", "auto_response.disable_enforce_af_alg", "true", []Privilege{Root}, []string{"/etc/modprobe.d"}},
@@ -489,6 +490,7 @@ func TestAuditedOperationsArePinned(t *testing.T) {
 		"respond.kill_process",
 		"respond.quarantine_file",
 		"respond.reapply_hardening",
+		"respond.remove_preload_entry",
 		"respond.remove_privilege_bits",
 		"respond.suspend_mailbox",
 	}
@@ -563,6 +565,7 @@ func TestSafetyContractsArePinnedAndComplete(t *testing.T) {
 		"respond.block_ip",
 		"respond.clean_file",
 		"respond.quarantine_file",
+		"respond.remove_preload_entry",
 	}
 	sort.Strings(got)
 	if !reflect.DeepEqual(got, want) {
@@ -636,6 +639,7 @@ var reviewedRiskTiers = map[string]RiskTier{
 	"respond.block_ip":              RiskContain,
 	"respond.bpf_deny_egress":       RiskContain,
 	"respond.clean_file":            RiskDestructive,
+	"respond.remove_preload_entry":  RiskDestructive,
 	"respond.database_cleanup":      RiskDestructive,
 	"respond.enforce_permissions":   RiskContain,
 	"respond.fix_wp_cron":           RiskDestructive,
@@ -1047,6 +1051,12 @@ var reviewedSafetyContracts = map[string]SafetyContract{
 		Identity:  "automatic cleaning checks the captured file identity and version; loader cleanup also compares the exchanged file with the saved original",
 		Recovery:  "a durable backup saves the original and its attributes before replacement; sync can fail after installation, and concurrent loader edits may require recovery from the recorded staging directory; failed cleaning does not escalate to quarantine",
 		Limit:     "shared host and account limits and host-wide failure pause; refused loader cleanups release their reservation; dry_run does not preview cleaning",
+	},
+	"respond.remove_preload_entry": {
+		Authority: "requires auto_response.enabled, quarantine_files, dry_run off and non-observe mode, checked by the daemon and again by the worker; a suppression rule for the finding leaves the file alone",
+		Identity:  "only an entry added since CSM recorded the file, given as an absolute path to an existing regular file that a complete package query calls unowned; the worker compares the displaced file with the one it read and puts it back on a difference",
+		Recovery:  "a root-only copy is on disk before the change and the action log holds the command that restores it; the library itself is never touched",
+		Limit:     "one file and one worker at a time; an entry that comes back is removed again each time it is reported",
 	},
 	"respond.quarantine_file": {
 		Authority: "automatic quarantine requires auto_response.enabled, quarantine_files and non-observe mode; the batch path selects eligible Critical findings and realtime signatures pass the high-confidence validator; directories and special files are refused by the automatic gate",

@@ -273,7 +273,7 @@ var settingsSections = []SettingsSection{
 		Fields: []SettingsField{
 			{YAMLPath: "enabled", Type: "bool", Label: "Auto-response enabled"},
 			{YAMLPath: "kill_processes", Type: "bool", Label: "Kill malicious processes"},
-			{YAMLPath: "quarantine_files", Type: "bool", Label: "Quarantine malicious files"},
+			{YAMLPath: "quarantine_files", Type: "bool", Label: "Quarantine malicious files", Help: "Also removes a new entry from /etc/ld.so.preload when no package owns the library. Dry run covers only that part."},
 			{YAMLPath: "block_ips", Type: "bool", Label: "Block attacker IPs"},
 			{YAMLPath: "block_expiry", Type: "string", Label: "Block expiry", Placeholder: config.DefaultBlockExpiry, Help: fmt.Sprintf("Positive temporary-block duration. Default %s. Admission caps new automatic lifetimes at this duration. Retries keep their first expiry. Existing blocking keeps its own lifetimes.", config.DefaultBlockExpiry)},
 			{YAMLPath: "max_blocks_per_hour", Type: "int", Label: "Max IP blocks per hour", Min: int64p(0), Help: fmt.Sprintf("Admission applies this ceiling to scan, challenge, central and incident IP blocks. Legacy blocking limits only scan-driven blocks. 0 uses the defaults: %d for scan-driven blocks and %d for the admission ledger, which caps any value at %d.", config.DefaultMaxBlocksPerHour, config.DefaultAdmissionCeiling, admission.MaxCeiling)},

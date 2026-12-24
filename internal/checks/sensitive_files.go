@@ -503,6 +503,7 @@ func pollSensitiveFiles(store *state.Store, emit func(f alert.Finding, digest st
 	if store == nil {
 		return
 	}
+	RecordPreloadEntries(store)
 	started := time.Now()
 	var quiet []string
 	_, baselineComplete := store.GetRaw(sensitiveFileBaselineKey)

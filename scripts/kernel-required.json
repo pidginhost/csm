@@ -214,5 +214,9 @@
   {
     "Package": "github.com/pidginhost/csm/internal/firewall",
     "Name": "TestKernelGateSurvivesRulesetReload"
+  },
+  {
+    "Package": "github.com/pidginhost/csm/internal/checks",
+    "Name": "TestKernelLockedPreloadFileIsReplaced"
   }
 ]

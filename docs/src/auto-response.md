@@ -9,7 +9,7 @@ CSM can act on what it detects: block an attacking address, quarantine a malicio
 3. Leave `dry_run: true` at first and watch what CSM would block. See [Dry-run safety default](#dry-run-safety-default).
 4. Set `dry_run: false` and run `systemctl reload csm`.
 
-Dry run covers automatic IP blocks, automatic exposed-file virtual patches, mailbox suspensions, account mail holds, the removal of added setuid and setgid bits and applying lost hardening fixes again. File quarantine, cleaning and process termination act as soon as their switch is on, so leave those switches off while you evaluate the block policy. [Observe mode](observe-mode.md) disables automatic host remediation and integration updates.
+Dry run covers automatic IP blocks, automatic exposed-file virtual patches, mailbox suspensions, account mail holds, the removal of added setuid and setgid bits, the removal of new preload entries and applying lost hardening fixes again. File quarantine, cleaning and process termination act as soon as their switch is on, so leave those switches off while you evaluate the block policy. [Observe mode](observe-mode.md) disables automatic host remediation and integration updates.
 
 ## Actions
 
@@ -21,6 +21,7 @@ Dry run covers automatic IP blocks, automatic exposed-file virtual patches, mail
 | **Clean supported malware** | Removes injected code from PHP and `.htaccess` files, and backdoor loader lines from shell startup files and user crontabs, after saving a backup. Database cleanup has a separate opt-in. |
 | **Drop malicious DB objects** | With `clean_database` on, drops confirmed-malicious stored triggers, events, procedures and functions. A `SHOW CREATE` backup is saved first, so the drop can be reversed. Detection runs either way. |
 | **Fix file permissions** | With `enforce_permissions` on, sets world-writable and group-writable PHP files to 644, and removes setuid and setgid bits that system packages do not ship. See [Permission fixes](#permission-fixes). |
+| **Remove preload entries** | With `quarantine_files` on, removes a new entry from `/etc/ld.so.preload` when no package owns the library. See [Preload entries](#preload-entries). |
 | **PHP shield** | Blocks PHP execution from uploads and tmp directories. Inspects directly executed `wp-content` scripts for request-fed command sinks and packed eval loaders. |
 | **PAM blocking** | Blocks an address at once after too many failed SSH logins. See [PAM blocking](#pam-blocking). |
 | **Subnet blocking** | Blocks an IPv4 /24 or IPv6 /64 after several of its addresses were blocked. See [Subnet blocking](#subnet-blocking). |
@@ -104,6 +105,7 @@ Dry run is not a simulation mode for everything:
 | Mailbox suspensions and account mail holds | Process termination |
 | Removal of added setuid and setgid bits | |
 | Applying lost hardening fixes again | |
+| Removal of new `/etc/ld.so.preload` entries | |
 
 The actions in the right column follow their own `auto_response` switches. Manual firewall block commands bypass dry run. The firewall still checks their targets.
 
@@ -581,6 +583,24 @@ CSM leaves the file alone and keeps the finding when:
 If you set a bit on purpose, add a suppression rule for `rpm_integrity` or `dpkg_integrity` with the file's path before you turn dry run off. An entry in `dpkg-statoverride` does not keep the bit, since anyone who can add the bit can add the entry.
 
 The [action log](action-log.md) records permission fixes, dry runs and refusals as `respond.remove_privilege_bits`. An applied record holds the old mode and the `chmod` command that restores it. If shutdown or a timeout interrupts the worker, CSM reports how many results it could not confirm and keeps those findings.
+
+### Preload entries
+
+The dynamic loader puts every library listed in `/etc/ld.so.preload` into every program that starts. When an entry is added to that file, CSM reports the change and can remove the entry. This needs `auto_response.enabled: true`, `quarantine_files: true` and `dry_run: false`, and never happens in observe mode.
+
+CSM removes an entry only when all of these hold:
+
+- The entry was added after CSM first recorded the file. Entries from before are never removed.
+- It is an absolute path to an existing regular file.
+- `rpm` or `dpkg` answers completely, and no package owns the file under any of its names.
+
+Otherwise the entry stays, the finding stays open, and the [action log](action-log.md) gives the reason. An entry that was reported while this response was off or suppressed also counts as known from then on.
+
+CSM changes nothing else. Other entries and comments stay, and the library stays in place so that you can inspect it. A file with no entries left is removed. If the file was locked with `chattr +i`, CSM clears the lock first and says so in the finding. Programs that already run keep the library until they restart.
+
+Some monitoring agents install a preload library without a package. Before you install one, add a suppression rule for `sensitive_file_modified` with the path `/etc/ld.so.preload`. Without the rule CSM removes the entry again each time it returns.
+
+The action finding and the action log hold the command that restores the previous file, from a copy in `/var/lib/csm-hardening-undo`. Add the suppression rule before you run it.
 
 ### Lost hardening fixes
 

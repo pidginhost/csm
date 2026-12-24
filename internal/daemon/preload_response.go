@@ -1,0 +1,50 @@
+package daemon
+
+import (
+	"slices"
+
+	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/state"
+)
+
+var respondToPreload = checks.RespondToPreload
+
+// queuePreloadResponse hands a change of the preload file to its worker. It
+// takes repeated findings too, because an entry that comes back is the same
+// change again. The worker reads the file as it is by then, so one waiting
+// finding stands for all later ones.
+func (d *Daemon) queuePreloadResponse(cfg *config.Config, findings []alert.Finding, suppressions []state.SuppressionRule) {
+	i := slices.IndexFunc(findings, checks.IsPreloadChange)
+	if i < 0 {
+		return
+	}
+	if !checks.PreloadRemovalEnabled(cfg) || d.store.IsSuppressed(findings[i], suppressions) {
+		checks.AcceptPreloadEntries(d.store)
+		return
+	}
+	select {
+	case d.preloadChanges <- findings[i]:
+	default:
+	}
+}
+
+// preloadResponder starts the root worker outside the dispatcher, which must
+// not wait for it.
+func (d *Daemon) preloadResponder() {
+	defer d.wg.Done()
+	for {
+		select {
+		case <-d.stopCh:
+			return
+		case f := <-d.preloadChanges:
+			// A rule can have been added while the finding waited.
+			rules, err := d.store.LoadSuppressionsChecked()
+			if err != nil || d.store.IsSuppressed(f, rules) {
+				continue
+			}
+			d.enqueueScanAlerts(respondToPreload(d.scanContext(), d.currentCfg(), d.store, f), "preload response")
+		}
+	}
+}

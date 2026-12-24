@@ -223,17 +223,22 @@ func writeHardeningUndo(rec HardeningUndoRecord) error {
 	if err != nil {
 		return err
 	}
+	return writeUndoFile(rec.Name+".json", data)
+}
+
+// writeUndoFile stores data under name in the record directory, replacing an
+// older file once the new one is on disk.
+func writeUndoFile(file string, data []byte) error {
 	root, err := openHardeningUndoDir(true)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = root.Close() }()
-	file := rec.Name + ".json"
 	if err = undoRecordInfo(root, file); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	// Writers must never remove or publish another writer's staging file.
-	tmp := "." + rec.Name + "." + rand.Text() + ".tmp"
+	tmp := "." + file + "." + rand.Text() + ".tmp"
 	f, err := openUndoFile(root, tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err

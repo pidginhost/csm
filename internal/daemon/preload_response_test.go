@@ -1,0 +1,112 @@
+package daemon
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/state"
+)
+
+func preloadChange() alert.Finding {
+	return alert.Finding{Severity: alert.High, Check: "sensitive_file_modified", FilePath: "/etc/ld.so.preload", Message: "changed", Timestamp: time.Now()}
+}
+
+func preloadTestDaemon(t *testing.T) (*Daemon, chan alert.Finding) {
+	t.Helper()
+	d := newTestDaemon(t)
+	cfg := *d.currentCfg()
+	cfg.AutoResponse.Enabled, cfg.AutoResponse.QuarantineFiles = true, true
+	d.cfg = &cfg
+	d.preloadChanges = make(chan alert.Finding, 1)
+	seen := make(chan alert.Finding, 8)
+	old := respondToPreload
+	respondToPreload = func(_ context.Context, _ *config.Config, _ *state.Store, f alert.Finding) []alert.Finding {
+		seen <- f
+		return []alert.Finding{{Severity: alert.Warning, Check: "auto_response", Message: "AUTO-FIX: test", Timestamp: time.Now()}}
+	}
+	t.Cleanup(func() { respondToPreload = old })
+	return d, seen
+}
+
+// The worker runs outside the dispatcher, and its action comes back as a
+// finding. The same change reported again is answered again.
+func TestDispatchAnswersEveryPreloadChange(t *testing.T) {
+	d, seen := preloadTestDaemon(t)
+	d.wg.Add(1)
+	go d.preloadResponder()
+	t.Cleanup(func() { close(d.stopCh); d.wg.Wait() })
+	for round := range 2 {
+		d.dispatchBatch([]alert.Finding{preloadChange()})
+		select {
+		case <-seen:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("round %d: no response", round)
+		}
+		select {
+		case f := <-d.alertCh:
+			if f.Check != "auto_response" {
+				t.Errorf("round %d: %+v, want the action", round, f)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("round %d: the action was not reported", round)
+		}
+	}
+}
+
+func TestDispatchDoesNotWaitForThePreloadWorker(t *testing.T) {
+	d, _ := preloadTestDaemon(t)
+	// No worker runs, and one change already waits.
+	for range 3 {
+		d.dispatchBatch([]alert.Finding{preloadChange()})
+	}
+	if len(d.preloadChanges) != 1 {
+		t.Errorf("%d changes wait, want one that stands for all", len(d.preloadChanges))
+	}
+}
+
+func TestPreloadChangeLeftAlone(t *testing.T) {
+	for name, prepare := range map[string]func(*testing.T, *Daemon){
+		"suppressed": func(t *testing.T, d *Daemon) {
+			if err := d.store.SaveSuppressions([]state.SuppressionRule{{ID: "1", Check: "sensitive_file_modified", PathPattern: "/etc/ld.so.preload", Reason: "monitoring agent"}}); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"response off": func(_ *testing.T, d *Daemon) { d.cfg.AutoResponse.QuarantineFiles = false },
+		"other file":   nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, _ := preloadTestDaemon(t)
+			f := preloadChange()
+			if prepare == nil {
+				f.FilePath = "/etc/ld.so.conf"
+			} else {
+				prepare(t, d)
+			}
+			d.dispatchBatch([]alert.Finding{f})
+			if len(d.preloadChanges) != 0 {
+				t.Error("handed to the worker")
+			}
+		})
+	}
+}
+
+func TestPreloadSuppressedWhileWaiting(t *testing.T) {
+	d, seen := preloadTestDaemon(t)
+	d.dispatchBatch([]alert.Finding{preloadChange()})
+	if err := d.store.SaveSuppressions([]state.SuppressionRule{{ID: "1", Check: "sensitive_file_modified", PathPattern: "/etc/ld.so.preload", Reason: "monitoring agent"}}); err != nil {
+		t.Fatal(err)
+	}
+	d.wg.Add(1)
+	go d.preloadResponder()
+	for deadline := time.Now().Add(5 * time.Second); len(d.preloadChanges) != 0 && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
+	close(d.stopCh)
+	d.wg.Wait()
+	if len(seen) != 0 {
+		t.Error("a change suppressed while it waited was removed")
+	}
+}

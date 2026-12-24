@@ -115,6 +115,7 @@ See [observe mode](observe-mode.md).
 ## The matrix
 
 <!-- BEGIN GENERATED MATRIX -->
+
 | Operation | Needs | Trigger | Risk tier | Writes | Turn it off | Action record | Without the privilege |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `state.control_socket`<br>create the private control socket used by operator commands | root | automatic | 0 | /var/run/csm | not configurable | no | CLI commands cannot reach the daemon |
@@ -199,10 +200,12 @@ See [observe mode](observe-mode.md).
 | `respond.quarantine_file`<br>move a confirmed malicious file out of an account tree into CSM's quarantine, preserving owner, permissions and mtime | CAP_LEASE, root | automatic | 3 | /home, /tmp, /var/tmp, /dev/shm, /opt/csm/quarantine | `auto_response.quarantine_files: false` | yes | malware is reported and left in place |
 | `respond.quarantine_mail`<br>move an infected message out of the Exim spool after an antivirus match | root | automatic | 3 | /var/spool/exim/input, /var/spool/exim4/input, /opt/csm/quarantine | `email_av.quarantine_infected: false` | no | infected mail is reported and delivered |
 | `respond.reapply_hardening`<br>apply a hardening fix again when the daily audit finds that a setting an operator fixed through CSM was lost, in the same root worker, at most 3 times in 30 days | root | automatic | 4 | /etc/ssh/sshd_config, /etc/ssh/sshd_config.csm-bak, /etc/sysctl.d, kernel:sysctl values, /etc/shadow, /tmp, /var/tmp, /etc/cpupdate.conf, /usr/bin, cpanel:tweak settings, /opt/cpanel, /etc/php, /etc/php.d, /usr/local/lsws/admin/tmp, /var/mod_lsapi, /var/lib/csm-hardening-undo, service:sshd, PHP-FPM and Apache reload (outside the systemd sandbox) | `auto_response.enabled: false` | yes | the lost setting is reported only |
+| `respond.remove_preload_entry`<br>remove a new entry from /etc/ld.so.preload when no package owns the library, in a root worker started outside the sandbox | CAP_LINUX_IMMUTABLE, root | automatic | 4 | /etc/ld.so.preload, /var/lib/csm-hardening-undo (outside the systemd sandbox) | `auto_response.quarantine_files: false` | yes | the new entry is reported and every process keeps loading it |
 | `respond.remove_privilege_bits`<br>take a setuid or setgid bit away from a packaged file when its package does not ship the bit, in a root worker started outside the sandbox | root | automatic | 3 | filesystem:mode bits of files from the checked system packages (outside the systemd sandbox) | `auto_response.enforce_permissions: false` | yes | the added bit is reported and the program keeps it |
 | `respond.restart_mail_auth`<br>restart the panel's mail authentication service after a sustained outage | root | automatic | 4 | service:mail authentication | `auto_response.mail_auth_recovery.restart_enabled: false` | no | an authentication backend outage is alerted but not repaired |
 | `respond.suspend_mailbox`<br>suspend one mailbox's logins and outgoing mail through uapi, or its Stalwart sign-ins through the Stalwart API, after its credentials are abused | root | automatic | 2 | cpanel:mailbox login and outgoing suspension, stalwart:account sign-in permission (outside the systemd sandbox) | `auto_response.enabled: false` | yes | the credential abuse finding is reported but the mailbox keeps logging in and sending |
 | `respond.virtual_patch`<br>write a reversible deny rule into an account access file to close an exposed file | root | automatic | 3 | /home, /opt/csm/quarantine | `auto_response.virtual_patch_exposed_files: off` | no | exposed backups, dumps and configs stay reachable until the account owner fixes them |
+
 <!-- END GENERATED MATRIX -->
 
 Regenerate the table with `go run ./cmd/csm privileges --markdown`. A gate in `internal/ci` fails when the page and the inventory disagree.
@@ -211,7 +214,7 @@ Regenerate the table with `go run ./cmd/csm privileges --markdown`. A gate in `i
 
 `csm privileges --json` reports each operation's risk tier as a number from 0 to 4. The TIER column of `csm privileges` uses the same numbers. A row with no tier would report -1. The test suite refuses such an inventory, so a release never ships one.
 
-Nine operations carry a safety contract in the JSON inventory: `respond.block_ip`, `operate.manual_firewall`, `integrate.firewall_ruleset`, `integrate.challenge_port_gate`, `integrate.challenge_snippet`, `integrate.web_peer_log`, `integrate.antispam_ip_map`, `respond.quarantine_file` and `respond.clean_file`. Each states four things:
+Ten operations carry a safety contract in the JSON inventory: `respond.block_ip`, `operate.manual_firewall`, `integrate.firewall_ruleset`, `integrate.challenge_port_gate`, `integrate.challenge_snippet`, `integrate.web_peer_log`, `integrate.antispam_ip_map`, `respond.remove_preload_entry`, `respond.quarantine_file` and `respond.clean_file`. Each states four things:
 
 - The authority it needs.
 - How the target is checked again before the change.

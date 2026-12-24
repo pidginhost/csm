@@ -254,7 +254,7 @@ When CSM cannot verify the file or match an audit event, it reports the same fin
 
 ### Writes demoted to Warning
 
-No writer lowers a change of `/etc/ld.so.preload`. Any other write is demoted to Warning when it happens inside a package-manager window, or when the writing process has a package manager or the control panel's own maintenance tooling as an ancestor.
+No writer lowers a change of `/etc/ld.so.preload`. CSM can also [remove a new entry](auto-response.md#preload-entries) from it. Any other write is demoted to Warning when it happens inside a package-manager window, or when the writing process has a package manager or the control panel's own maintenance tooling as an ancestor.
 
 A new or replaced file is found by the next refresh, which cannot name the writer. A cron, systemd, boot or root shell file is demoted when a package transaction ran from two minutes before to 30 minutes after the file changed. For snap services and mounts, a snap refresh counts too. A live snap write also needs the snapd process name. Account, sudo, SSH and PAM files are not, because a transaction does not say which files it wrote.
 

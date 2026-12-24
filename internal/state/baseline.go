@@ -62,6 +62,7 @@ var baselineRules = []baselineRule{
 	{key: "_sensitive_file_hash:__baseline_complete", action: baselineRecord, reason: "marks a completed inventory of sensitive files"},
 	{key: "_sensitive_file_hash:", action: baselineRecord, listedBy: "_sensitive_file_hash:__baseline_complete", reason: "reference for sensitive files"},
 	{key: "_sensitive_file_schedule:", action: baselineRecord, listedBy: "_sensitive_file_hash:__baseline_complete", reason: "schedule that belongs to a recorded sensitive file"},
+	{key: "_ld_preload_entries", action: baselineRecord, reason: "preload entries that are not new; the baseline accepts the present ones"},
 	{key: "_kmod_baseline_set", action: baselineRecord, reason: "marks that every kernel module is recorded"},
 	{key: "_kmod:", action: baselineRecord, listedBy: "_kmod_baseline_set", reason: "reference for kernel modules"},
 	{key: "_nftables_rules_hash", action: baselineRecord, reason: "reference for the firewall rules"},

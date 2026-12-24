@@ -148,6 +148,7 @@ type Daemon struct {
 	lastEmailFailure time.Time
 	stopCh           chan struct{}
 	phpEscalations   chan alert.Finding
+	preloadChanges   chan alert.Finding
 	scanCtx          context.Context
 	scanCancel       context.CancelFunc // cancels in-flight periodic scans on shutdown
 	modsecReload     checks.ModSecReloadReconciler
@@ -376,6 +377,7 @@ func New(cfg *config.Config, store *state.Store, lock *state.LockFile, binaryPat
 		webPeer:      newWebPeerLog(),
 	}
 	d.phpEscalations = make(chan alert.Finding, cap(d.alertCh))
+	d.preloadChanges = make(chan alert.Finding, 1)
 	// Remediation records what it wrote here, so the sensitive-file detectors
 	// can tell CSM's own change from a third party's after a restart.
 	checks.SetSelfWriteStore(store)
@@ -1075,6 +1077,8 @@ func (d *Daemon) Run() error {
 	obs.Go("alert-dispatcher", d.alertDispatcher)
 	d.wg.Add(1)
 	obs.Go("php-escalation", d.phpEscalationWorker)
+	d.wg.Add(1)
+	obs.Go("preload-response", d.preloadResponder)
 
 	// Start inotify log watchers
 	d.startLogWatchers()
@@ -1862,6 +1866,7 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	}
 	d.noteFTPCustomers(findings)
 	remediableFindings := filterUnsuppressedFindings(d.store, findings, suppressions)
+	d.queuePreloadResponse(cfg, findings, suppressions)
 	d.revokeCompromisedStanding(remediableFindings)
 	// Suppressed checks do not promise a response, but an already evaluated
 	// response must survive suppression and deduplication of its finding.

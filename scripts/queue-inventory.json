@@ -651,6 +651,17 @@
       "rationale": "Hands unconfirmed realtime PHP findings to the one escalation worker. A full queue drops only the early scheduled analysis, which is logged and counted: the original alert stays, and the scheduled content scan still reads the file."
     },
     {
+      "id": "internal/daemon/daemon.go::New::d.preloadChanges::channel::1",
+      "path": "internal/daemon/daemon.go",
+      "owner": "New",
+      "target": "d.preloadChanges",
+      "kind": "channel",
+      "source": "make(chan alert.Finding, 1)",
+      "capacity": "1",
+      "class": "maintenance",
+      "rationale": "Wakes the one worker that checks /etc/ld.so.preload. The worker reads the current file, so a waiting change stands for every later one and a dropped duplicate loses nothing."
+    },
+    {
       "id": "internal/daemon/daemon.go::New::forwardGuardWake::channel::1",
       "path": "internal/daemon/daemon.go",
       "owner": "New",

@@ -516,6 +516,7 @@ func StartLiveFileBaseline(st *state.Store) {
 	if st == nil {
 		return
 	}
+	RecordPreloadEntries(st)
 	watchedFileMu.Lock()
 	defer watchedFileMu.Unlock()
 	st.DeleteRaw(reportedFilesKey)

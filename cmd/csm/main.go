@@ -110,6 +110,8 @@ func main() {
 		runHardeningUndoWorker()
 	case checks.PrivilegeBitsWorkerCommand:
 		runPrivilegeBitsWorker()
+	case checks.PreloadWorkerCommand:
+		runPreloadWorker()
 	case "antispam-worker":
 		runAntispamWorker()
 	case "yara-worker":
