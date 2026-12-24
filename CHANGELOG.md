@@ -15,7 +15,6 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 ### Added
 - CSM now reports changes to systemd units, PAM files, login scripts, `/etc/crontab`, `/etc/ld.so.preload` and root's shell startup files.
 - CSM reports changes to root startup files, scheduled jobs, login settings, system services and preloaded libraries, including changes made while monitoring was stopped.
-- CSM reports live writes to root startup and persistence files even when their contents are restored or the files are replaced during a refresh.
 
 ### Fixed
 
