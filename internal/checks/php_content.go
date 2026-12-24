@@ -2057,7 +2057,7 @@ type phpContentScan struct {
 	// prior stamps are authoritative-by-absence: a cached file the walk did
 	// not see again is gone. Everything else is simply unreached.
 	visited map[string]bool
-	// attempted records whether each attempted content read succeeded.
+	// attempted records whether rolling coverage can move past each path.
 	attempted map[string]bool
 }
 
@@ -2119,14 +2119,9 @@ func (s *phpContentScan) pruneMissing(roots []string, present []string) {
 	}
 }
 
-// accountDocRoots lists an account's document roots: public_html plus the
+// accountDocRootsComplete lists an account's document roots: public_html plus the
 // addon-domain directories beside it, skipping the mail, control and temp
 // directories that never serve web content.
-func accountDocRoots(homeDir string) []string {
-	roots, _ := accountDocRootsComplete(homeDir)
-	return roots
-}
-
 func accountDocRootsComplete(homeDir string) ([]string, bool) {
 	docRoots := []string{filepath.Join(homeDir, "public_html")}
 	subDirs, err := osFS.ReadDir(homeDir)
@@ -2304,7 +2299,7 @@ func (s *phpContentScan) scanDir(ctx context.Context, dir string, maxDepth int, 
 // overlay. Files that produce a finding are never cached, so they re-surface
 // each cycle for the alert pipeline. scanDir calls this for every non-directory
 // entry; the rolling driver calls it for each path in its bounded slice.
-func (s *phpContentScan) scanFile(ctx context.Context, fullPath string, overlay phpHandlerOverlay, findings *[]alert.Finding) (readOK bool) {
+func (s *phpContentScan) scanFile(ctx context.Context, fullPath string, overlay phpHandlerOverlay, findings *[]alert.Finding) (covered bool) {
 	// Once attempted, only a fresh clean result may retain a stamp. Rolling
 	// and interrupted directory walks cannot rely on directory completion to
 	// invalidate a finding, read failure, or an earlier read in the same run.
@@ -2312,7 +2307,7 @@ func (s *phpContentScan) scanFile(ctx context.Context, fullPath string, overlay 
 	previous, cached := s.prev[fullPath]
 	delete(s.next, fullPath)
 	defer func() {
-		s.attempted[fullPath] = readOK
+		s.attempted[fullPath] = covered
 		if _, clean := s.next[fullPath]; !clean {
 			delete(s.prev, fullPath)
 		}
@@ -2357,7 +2352,9 @@ func (s *phpContentScan) scanFile(ctx context.Context, fullPath string, overlay 
 	}
 	if err != nil {
 		markPHPContentReadError(ctx, fullPath, err)
-		return
+		// A vanished file or looping link is also absent from the rolling
+		// pass. Only an unread candidate must hold its cursor back.
+		return !tenantReadFailed(err)
 	}
 	defer func() { _ = f.Close() }()
 	opened, openStatErr := f.Stat()
@@ -2378,8 +2375,8 @@ func (s *phpContentScan) scanFile(ctx context.Context, fullPath string, overlay 
 	// them, and any skip is a place an attacker can hide a backdoor.
 	head, tail, offset, ok := readPHPContentWindows(f, size)
 	result := analyzePHPWindows(fullPath, head, tail, offset, ok)
-	readOK = result.readOK
-	if !readOK {
+	covered = result.readOK
+	if !covered {
 		if g := siteReadGapsFrom(ctx); g != nil {
 			g.add(fullPath)
 		} else if openStatErr == nil && opened.Mode().IsRegular() {
@@ -2415,7 +2412,7 @@ func (s *phpContentScan) scanFile(ctx context.Context, fullPath string, overlay 
 			s.next[fullPath] = stamp
 		}
 	}
-	return readOK
+	return covered
 }
 
 // phpContentFinding is the finding for one flagged PHP file. info may be nil

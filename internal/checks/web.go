@@ -265,7 +265,7 @@ func CheckWPCore(ctx context.Context, cfg *config.Config, _ *state.Store) (findi
 	// An install whose verification was lost keeps its findings. The others
 	// are answered for, so one broken site cannot hold back their cleanup.
 	done := make(map[string]bool, len(wpConfigs))
-	unverified := false
+	unverified, missingTool := false, false
 
 	batch := wpCoreBatches.begin(len(wpConfigs), wpChecksumWorkers)
 	defer batch.abandon(ctx)
@@ -296,38 +296,40 @@ func CheckWPCore(ctx context.Context, cfg *config.Config, _ *state.Store) (findi
 						return
 					}
 
+					result := store.WPVerificationResult{State: "verified"}
+					if err != nil {
+						result = wpVerificationFailure(err, out)
+					}
+					coverage.record(wpPath, result)
+					completed := wpCoreVerificationCompleted(err, out)
+					// Queue delivery and coverage differ. A refusal can be a
+					// finished task without establishing the state of any file.
 					mu.Lock()
-					done[wpCoreScope(wpPath)] = true
+					if err == nil || completed || result.State == "not_wordpress" {
+						done[wpCoreScope(wpPath)] = true
+					} else {
+						done[state.UnreadWPCoreScope(wpPath)] = true
+						unverified = unverified || !commandAbsent(err)
+						missingTool = missingTool || commandAbsent(err)
+					}
 					mu.Unlock()
 					if err == nil {
-						coverage.record(wpPath, store.WPVerificationResult{State: "verified"})
 						// Verification passed - cache all core files
 						cacheWPCoreFiles(cache, wpPath)
 						return
 					}
 
-					coverage.record(wpPath, wpVerificationFailure(err, out))
-					lost := func() {
-						work.fail()
-						mu.Lock()
-						defer mu.Unlock()
-						delete(done, wpCoreScope(wpPath))
-						// Without wp-cli this host never verifies core files,
-						// which the check reports on its own.
-						unverified = unverified || !commandAbsent(err)
-					}
 					// Partial integrity output cannot complete a command killed by a signal.
 					var commandExit *exec.ExitError
 					if errors.As(err, &commandExit) && commandExit.ExitCode() < 0 {
-						lost()
+						work.fail()
 					}
 					if out == nil {
-						lost()
+						work.fail()
 						return
 					}
 
 					outStr := string(out)
-					completed := wpCoreVerificationCompleted(err, out)
 					lineEndingOnly := make(map[string]bool)
 					onlyLineEndings := false
 					if completed {
@@ -347,12 +349,11 @@ func CheckWPCore(ctx context.Context, cfg *config.Config, _ *state.Store) (findi
 						if rel := wpChecksumModifiedCoreFile(line); rel != "" && !lineEndingOnly[rel] {
 							mu.Lock()
 							findings = append(findings, alert.Finding{
-								Severity: wpCoreModifiedSeverity(wpCoreFilePathWithin(wpPath, rel), rel),
-								Check:    "wp_core_integrity",
-								Message:  fmt.Sprintf("WordPress core file modified for %s", user),
-								Details:  fmt.Sprintf("Path: %s\nFile: %s\n%s", wpPath, rel, line),
-								FilePath: wpCoreFilePathWithin(wpPath, rel),
-
+								Severity:      wpCoreModifiedSeverity(wpCoreFilePathWithin(wpPath, rel), rel),
+								Check:         "wp_core_integrity",
+								Message:       fmt.Sprintf("WordPress core file modified for %s", user),
+								Details:       fmt.Sprintf("Path: %s\nFile: %s\n%s", wpPath, rel, line),
+								FilePath:      wpCoreFilePathWithin(wpPath, rel),
 								CoverageScope: wpCoreScope(wpPath),
 							})
 							mu.Unlock()
@@ -376,9 +377,9 @@ func CheckWPCore(ctx context.Context, cfg *config.Config, _ *state.Store) (findi
 						}
 						coverage.record(wpPath, store.WPVerificationResult{State: state})
 					}
-					// wp-cli that ran and refused this tree answered the check.
+					// A refusal still reached the worker and finished its job.
 					if !reported && !commandRefused(err) {
-						lost()
+						work.fail()
 					}
 				})
 				if stop {
@@ -399,6 +400,14 @@ func CheckWPCore(ctx context.Context, cfg *config.Config, _ *state.Store) (findi
 	batch.abandon(ctx)
 	if unverified {
 		markCheckIncomplete(ctx, "wp_core")
+	} else if missingTool {
+		// The verification report already names a missing wp-cli.
+		markCheckPartial(ctx, "wp_core")
+	}
+	if !listed || unverified || missingTool {
+		if listed {
+			done[state.WPCoreInventory] = true
+		}
 		recordCompletedCoverageScopes(ctx, "wp_core", done)
 	}
 
@@ -413,7 +422,7 @@ func CheckWPCore(ctx context.Context, cfg *config.Config, _ *state.Store) (findi
 const wpCoreExtraneousSampleLimit = 15
 
 // wpCoreScope names one WordPress install as a unit of the core check.
-func wpCoreScope(wpPath string) string { return "wp_core:" + wpPath }
+func wpCoreScope(wpPath string) string { return state.WPCoreScope(wpPath) }
 
 // wpCoreExtraneousFinding collapses every "should not exist" line wp-cli
 // reported for one install into a single finding. The lines describe one
@@ -435,12 +444,11 @@ func wpCoreExtraneousFinding(user, wpPath string, lines []string) alert.Finding 
 		fmt.Fprintf(&details, "... and %d more\n", extra)
 	}
 	return alert.Finding{
-		Severity: alert.High,
-		Check:    "wp_core_integrity",
-		Message:  fmt.Sprintf("WordPress core integrity failure for %s", user),
-		Details:  details.String(),
-		DedupKey: "extraneous:" + wpPath,
-
+		Severity:      alert.High,
+		Check:         "wp_core_integrity",
+		Message:       fmt.Sprintf("WordPress core integrity failure for %s", user),
+		Details:       details.String(),
+		DedupKey:      "extraneous:" + wpPath,
 		CoverageScope: wpCoreScope(wpPath),
 	}
 }

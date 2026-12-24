@@ -853,6 +853,7 @@ func CheckMailFilters(ctx context.Context, cfg *config.Config, st *state.Store) 
 	}
 	db := store.Global()
 	if db == nil {
+		markCheckIncomplete(ctx, "email_mail_filters")
 		if !shouldReportMailFilterStoreUnavailable(st, cfg) {
 			return nil
 		}

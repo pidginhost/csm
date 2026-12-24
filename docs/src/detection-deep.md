@@ -53,7 +53,7 @@ The same rules apply to the [critical checks](detection-critical.md#checks-that-
 
 A file or program that a host does not have is not a failed read. In the webshell, .htaccess, phishing and file index scans, neither is a looping link, socket or file that an account puts where a directory belongs.
 
-`wp_core` follows this rule for each WordPress install. An install whose verification times out keeps its own findings, and the findings of the other installs are updated.
+`wp_core` updates each WordPress install independently. A timeout, a failed checksum download or an interrupted verification leaves the install's earlier findings active. CSM clears findings for removed installs only after it finishes listing sites.
 
 ### .htaccess checks
 

@@ -284,6 +284,11 @@ func discoverFreshDomlogsExcluding(ctx context.Context, maxFiles int, maxAge tim
 		real, err := filepath.EvalSymlinks(dl)
 		if err != nil {
 			if onError != nil {
+				// EvalSymlinks reports a link loop without wrapping ELOOP.
+				// Ask the kernel whether the path has a readable target.
+				if _, statErr := osFS.Stat(dl); userDirFolderAbsent(statErr) {
+					err = statErr
+				}
 				onError(err)
 			}
 			observeDomlogDrop("evalsymlinks_error")

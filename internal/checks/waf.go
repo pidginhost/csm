@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -43,6 +44,8 @@ func (f readErrorFunc) report(err error) {
 	}
 }
 
+var errWHMRuleList = errors.New("WHM did not return the active rule list")
+
 var errNoCommandOutput = errors.New("command timed out or printed nothing")
 
 // runWHMAPI reports a call that failed or, because a timeout looks that way,
@@ -52,7 +55,13 @@ func runWHMAPI(onError readErrorFunc, args ...string) []byte {
 	if err == nil && len(out) == 0 {
 		err = errNoCommandOutput
 	}
-	onError.report(err)
+	if err == nil && !slices.Contains(args, "--output=json") && whmReportedFailure(out) {
+		err = errors.New("WHM API request failed")
+	}
+	if err != nil {
+		onError.report(err)
+		return nil
+	}
 	return out
 }
 
@@ -750,10 +759,13 @@ func cPanelActiveRules(onError readErrorFunc) (cPanelActiveRuleState, bool) {
 	if len(out) == 0 {
 		return cPanelActiveRuleState{}, false
 	}
-	var configsResponse cPanelModSecConfigsResponse
-	if unmarshalErr := json.Unmarshal(out, &configsResponse); unmarshalErr != nil || configsResponse.Metadata.Result != 1 {
-		onError.report(unmarshalErr)
+	invalid := func() (cPanelActiveRuleState, bool) {
+		onError.report(errWHMRuleList)
 		return cPanelActiveRuleState{}, false
+	}
+	var configsResponse cPanelModSecConfigsResponse
+	if json.Unmarshal(out, &configsResponse) != nil || configsResponse.Metadata.Result != 1 || configsResponse.Data.Configs == nil {
+		return invalid()
 	}
 
 	activeVendorIDs := make(map[string]struct{})
@@ -776,9 +788,8 @@ func cPanelActiveRules(onError readErrorFunc) (cPanelActiveRuleState, bool) {
 		return cPanelActiveRuleState{}, false
 	}
 	var vendorsResponse cPanelModSecVendorsResponse
-	if unmarshalErr := json.Unmarshal(out, &vendorsResponse); unmarshalErr != nil || vendorsResponse.Metadata.Result != 1 {
-		onError.report(unmarshalErr)
-		return cPanelActiveRuleState{}, false
+	if json.Unmarshal(out, &vendorsResponse) != nil || vendorsResponse.Metadata.Result != 1 || vendorsResponse.Data.Vendors == nil {
+		return invalid()
 	}
 
 	seen := make(map[string]struct{})
@@ -787,11 +798,11 @@ func cPanelActiveRules(onError readErrorFunc) (cPanelActiveRuleState, bool) {
 			continue
 		}
 		if vendor.Path == "" || !filepath.IsAbs(vendor.Path) {
-			return cPanelActiveRuleState{}, false
+			return invalid()
 		}
 		path := filepath.Clean(vendor.Path)
 		if path == string(filepath.Separator) {
-			return cPanelActiveRuleState{}, false
+			return invalid()
 		}
 		if _, exists := seen[path]; exists {
 			delete(activeVendorIDs, vendor.VendorID)
@@ -802,7 +813,7 @@ func cPanelActiveRules(onError readErrorFunc) (cPanelActiveRuleState, bool) {
 		activeRules.vendorDirs = append(activeRules.vendorDirs, path)
 	}
 	if len(activeVendorIDs) != 0 {
-		return cPanelActiveRuleState{}, false
+		return invalid()
 	}
 	return activeRules, true
 }

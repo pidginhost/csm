@@ -18,6 +18,10 @@ A check that can raise a Critical finding does not take a failed read for a clea
 
 A log, file or program that the host does not have is not a failure.
 
+The memory check updates swap usage and out-of-memory alerts independently. If the kernel log is unreadable, a normal swap reading still clears a high swap alert.
+
+If the mail queue cannot be read, CSM keeps the last buildup alert and shows only the latest read error.
+
 `csm doctor` names each check that three or more scans in a row could not complete. See [scheduled checks complete](cli.md#scheduled-checks-complete).
 
 ## Process & System

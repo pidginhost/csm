@@ -106,6 +106,7 @@ func parseMemInfo() (total, available, swapTotal, swapFree uint64, err error) {
 	}
 	defer func() { _ = f.Close() }()
 
+	var haveTotal, haveFree bool
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -124,12 +125,15 @@ func parseMemInfo() (total, available, swapTotal, swapFree uint64, err error) {
 		case "MemAvailable:":
 			available = val
 		case "SwapTotal:":
-			swapTotal = val
+			swapTotal, haveTotal = val, true
 		case "SwapFree:":
-			swapFree = val
+			swapFree, haveFree = val, true
 		}
 	}
 	err = scanner.Err()
+	if err == nil && (!haveTotal || !haveFree || swapFree > swapTotal) {
+		err = errors.New("invalid swap counters")
+	}
 	return
 }
 
@@ -451,7 +455,7 @@ func CheckSwapAndOOM(ctx context.Context, cfg *config.Config, _ *state.Store) []
 
 	// Check swap usage
 	_, _, swapTotal, swapFree, swapErr := parseMemInfo()
-	if swapTotal > 0 {
+	if swapErr == nil && swapTotal > 0 {
 		swapUsed := swapTotal - swapFree
 		usagePct := float64(swapUsed) / float64(swapTotal) * 100
 
@@ -471,12 +475,13 @@ func CheckSwapAndOOM(ctx context.Context, cfg *config.Config, _ *state.Store) []
 	}
 
 	if logErr != nil || swapErr != nil {
-		markCheckIncomplete(ctx, "perf_memory")
+		if swapErr == nil && commandAbsent(logErr) {
+			markCheckPartial(ctx, "perf_memory")
+		} else {
+			markCheckIncomplete(ctx, "perf_memory")
+		}
 		recordCompletedCoverageScopes(ctx, "perf_memory", map[string]bool{
 			memoryScopeKernelLog: logErr == nil, memoryScopeSwap: swapErr == nil,
-			// Findings stored before an upgrade name no scope. Where the log
-			// is never readable, nothing else would retire them.
-			"": swapErr == nil,
 		})
 	}
 	return findings
@@ -588,7 +593,8 @@ func CheckPHPHandler(ctx context.Context, cfg *config.Config, _ *state.Store) []
 	if err == nil && len(out) > 0 {
 		// Parse JSON: look for handler entries with type "cgi"
 		var result struct {
-			Data struct {
+			Metadata whmMetadata `json:"metadata"`
+			Data     struct {
 				Handlers []struct {
 					Version string `json:"version"`
 					Handler string `json:"handler"`
@@ -596,7 +602,7 @@ func CheckPHPHandler(ctx context.Context, cfg *config.Config, _ *state.Store) []
 				} `json:"handlers"`
 			} `json:"data"`
 		}
-		if jsonErr := json.Unmarshal(out, &result); jsonErr == nil {
+		if jsonErr := json.Unmarshal(out, &result); jsonErr == nil && result.Data.Handlers != nil && !result.Metadata.failed() {
 			for _, h := range result.Data.Handlers {
 				t := strings.ToLower(h.Handler + " " + h.Type)
 				if strings.Contains(t, "cgi") && !strings.Contains(t, "lsapi") && !strings.Contains(t, "fpm") {

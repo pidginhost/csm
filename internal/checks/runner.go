@@ -656,6 +656,7 @@ func withLogicalOwnerPurgeNames(toScan []namedCheck) []string {
 // An empty entry lets a stateful logical owner preserve its last finding
 // without inventing a per-run status finding.
 var perRunFindingNames = map[string][]string{
+	"mail_queue":                    {"mail_queue_unavailable"},
 	"email_weak_password":           {"email_password_audit_incomplete"},
 	"yara_deep":                     {"yara_scan_incomplete"},
 	"db_content":                    {"db_content_scan_incomplete"},
@@ -1097,6 +1098,7 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 						return
 					}
 					mu.Lock()
+					failedRuns = append(failedRuns, c.name)
 					// The stack trace carries goroutine ids and addresses that
 					// differ on every run; a check that panics each cycle is
 					// one ongoing condition.

@@ -2,9 +2,11 @@ package checks
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
+	"os/exec"
 	"strconv"
 	"strings"
 	"time"
@@ -107,8 +109,10 @@ func CheckFirewall(ctx context.Context, cfg *config.Config, store *state.Store) 
 	} else {
 		// The listing the engine baselines: counters are traffic, not structure.
 		out, err = cmdExec.RunContextStdout(ctx, "nft", "-s", "-t", "list", "table", "inet", "csm")
-		// nft fails when the table is gone. The missing components say so.
-		if commandRefused(err) {
+		// A missing table is an answer. Permission and netlink errors
+		// also exit nonzero and must not establish an empty baseline.
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() > 0 && strings.Contains(string(exit.Stderr), "No such file or directory") {
 			err = nil
 		}
 	}

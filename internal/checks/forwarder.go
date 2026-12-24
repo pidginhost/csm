@@ -261,6 +261,7 @@ func CheckForwarders(ctx context.Context, cfg *config.Config, st *state.Store) [
 	}
 	db := store.Global()
 	if db == nil {
+		markCheckIncomplete(ctx, "email_forwarder_audit")
 		return nil
 	}
 

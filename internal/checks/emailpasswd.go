@@ -241,9 +241,17 @@ func readShadowFile(sf shadowFile) ([]mailboxEntry, error) {
 		return nil, err
 	}
 	entries := []mailboxEntry{}
-	scanner := bufio.NewScanner(r)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
+	// A malformed line must not prevent auditing the next mailbox or
+	// hold up every other account. Keep actual read errors distinct.
+	reader := bufio.NewReader(r)
+	for err == nil {
+		var line string
+		var truncated bool
+		line, truncated, err = readBoundedLineLog(reader, bufio.MaxScanTokenSize)
+		if truncated || err != nil && !errors.Is(err, io.EOF) {
+			continue
+		}
+		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
@@ -261,8 +269,8 @@ func readShadowFile(sf shadowFile) ([]mailboxEntry, error) {
 			hash:    hash,
 		})
 	}
-	if err := scanner.Err(); err != nil {
-		return nil, err
+	if !errors.Is(err, io.EOF) {
+		return entries, err
 	}
 	return entries, nil
 }
@@ -297,6 +305,7 @@ func CheckEmailPasswords(ctx context.Context, cfg *config.Config, st *state.Stor
 	}
 	db := store.Global()
 	if db == nil {
+		markCheckIncomplete(ctx, "email_weak_password")
 		return nil
 	}
 
@@ -350,7 +359,7 @@ func CheckEmailPasswords(ctx context.Context, cfg *config.Config, st *state.Stor
 			unread = true
 			markCheckIncomplete(ctx, "email_weak_password")
 		}
-		if st.Baselining() && entries == nil {
+		if st.Baselining() && err != nil {
 			markCheckIncomplete(ctx, "email_weak_password")
 			return nil
 		}

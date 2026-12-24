@@ -127,7 +127,7 @@ func CheckFilesystem(ctx context.Context, cfg *config.Config, _ *state.Store) []
 				return findings
 			}
 			info, err := osFS.Stat(match)
-			markScanReadError(ctx, "filesystem", err)
+			markTenantReadError(ctx, "filesystem", err)
 			if err != nil || info.IsDir() {
 				continue
 			}
