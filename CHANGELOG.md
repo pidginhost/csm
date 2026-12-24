@@ -34,6 +34,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Fixed
 
+- Existing configurations with shared YAML settings keep their previous values and validation results.
 - After `csm baseline`, CSM no longer reports conditions as new that existed when you ran it.
 - PHP files cleaned after detection no longer use automatic response capacity when their permissions or timestamps change.
 - CSM no longer reports an unexpected setgid bit on the `wall` command on Debian 11 and 12 and Ubuntu 20.04 to 23.10.

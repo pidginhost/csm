@@ -17,6 +17,22 @@ func TestBuiltInDefaultsNameEachKeyOnce(t *testing.T) {
 	}
 }
 
+// A new presence-sensitive default needs its section in the shared decode.
+func TestBuiltInDefaultsTrackWrittenKeys(t *testing.T) {
+	for _, d := range builtInDefaults() {
+		if !d.unset.readsNode() {
+			continue
+		}
+		written, err := readWrittenKeys([]byte(nestedYAML(d.key, "null")))
+		if err != nil {
+			t.Fatalf("%s: %v", d.key, err)
+		}
+		if node := written.node(d.key); node == nil || !yamlNodeIsNull(node) {
+			t.Errorf("%s: explicit null missing from written keys", d.key)
+		}
+	}
+}
+
 // The live config is edited in place in a few spots, so a default list must
 // never be shared between two loaded configs.
 func TestLoadedConfigsDoNotShareDefaultLists(t *testing.T) {

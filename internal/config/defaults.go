@@ -333,7 +333,11 @@ func fillDefaults(cfg *Config, written writtenKeys) {
 		cfg.Firewall = &firewall.FirewallConfig{}
 	}
 	for _, d := range builtInDefaults() {
-		if field := configField(cfg, d.key); d.unset.takesDefault(cfg, field, written.node(d.key)) {
+		var node *yaml.Node
+		if d.unset.readsNode() {
+			node = written.node(d.key)
+		}
+		if field := configField(cfg, d.key); d.unset.takesDefault(cfg, field, node) {
 			field.Set(reflect.ValueOf(d.value))
 		}
 	}
@@ -361,56 +365,59 @@ next:
 // top level), its keys and their YAML nodes.
 type writtenKeys map[string]map[string]yaml.Node
 
+// Keep the sections in one decode. yaml.v3 counts alias expansion across a
+// decode, so opening each section separately changes which documents load.
+// Only sections that need the original nodes belong here. The table owns
+// the decision about whether each written value takes its default.
 func readWrittenKeys(data []byte) (writtenKeys, error) {
-	var root map[string]yaml.Node
-	if err := yaml.Unmarshal(data, &root); err != nil {
+	var raw struct {
+		Thresholds      map[string]yaml.Node `yaml:"thresholds"`
+		EmailProtection struct {
+			ForwardGuard map[string]yaml.Node `yaml:"forward_guard"`
+			PHPRelay     map[string]yaml.Node `yaml:"php_relay"`
+			Antispam     map[string]yaml.Node `yaml:"antispam"`
+		} `yaml:"email_protection"`
+		Alerts struct {
+			BlockDigest map[string]yaml.Node `yaml:"block_digest"`
+		} `yaml:"alerts"`
+		Retention     map[string]yaml.Node `yaml:"retention"`
+		Backup        map[string]yaml.Node `yaml:"backup"`
+		Integrity     map[string]yaml.Node `yaml:"integrity"`
+		Suppressions  map[string]yaml.Node `yaml:"suppressions"`
+		AutoResponse  map[string]yaml.Node `yaml:"auto_response"`
+		Firewall      map[string]yaml.Node `yaml:"firewall"`
+		BackdoorPorts yaml.Node            `yaml:"backdoor_ports"`
+		WebServer     map[string]yaml.Node `yaml:"web_server"`
+		Challenge     map[string]yaml.Node `yaml:"challenge"`
+	}
+	if err := yaml.Unmarshal(data, &raw); err != nil {
 		return nil, err
 	}
-	written := writtenKeys{"": root}
-	for _, section := range []string{"web_server", "challenge", "email_protection.php_relay", "email_protection.antispam"} {
-		if err := written.open(section); err != nil {
-			return nil, err
-		}
+	written := writtenKeys{
+		"thresholds":                     raw.Thresholds,
+		"email_protection.forward_guard": raw.EmailProtection.ForwardGuard,
+		"email_protection.php_relay":     raw.EmailProtection.PHPRelay,
+		"email_protection.antispam":      raw.EmailProtection.Antispam,
+		"alerts.block_digest":            raw.Alerts.BlockDigest,
+		"retention":                      raw.Retention,
+		"backup":                         raw.Backup,
+		"integrity":                      raw.Integrity,
+		"suppressions":                   raw.Suppressions,
+		"auto_response":                  raw.AutoResponse,
+		"firewall":                       raw.Firewall,
+		"web_server":                     raw.WebServer,
+		"challenge":                      raw.Challenge,
 	}
-	// Before the sections nested in these are opened, so the operator gets the
-	// message that names the key.
-	if err := checkWrittenTypes(written); err != nil {
+	if raw.BackdoorPorts.Kind != 0 {
+		written[""] = map[string]yaml.Node{"backdoor_ports": raw.BackdoorPorts}
+	}
+	if err := written.readEmailProtection(); err != nil {
 		return nil, err
-	}
-	for _, d := range builtInDefaults() {
-		if !d.unset.readsNode() {
-			continue
-		}
-		section, _ := splitKey(d.key)
-		if err := written.open(section); err != nil {
-			return nil, err
-		}
 	}
 	return written, nil
 }
 
-// open reads a section and the ones it is nested in. A section that is absent
-// or null has no keys.
-func (w writtenKeys) open(section string) error {
-	if _, ok := w[section]; ok {
-		return nil
-	}
-	parent, _ := splitKey(section)
-	if err := w.open(parent); err != nil {
-		return err
-	}
-	var keys map[string]yaml.Node
-	if node := w.node(section); node != nil {
-		if err := node.Decode(&keys); err != nil {
-			return err
-		}
-	}
-	w[section] = keys
-	return nil
-}
-
-// node returns what was written for key, nil when it was left out. It is also
-// nil while the key's section is not open.
+// node returns what was written for key, nil when it was left out.
 func (w writtenKeys) node(key string) *yaml.Node {
 	section, name := splitKey(key)
 	if node, ok := w[section][name]; ok {

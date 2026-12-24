@@ -58,20 +58,24 @@ var packagedDefaultDifferences = map[string]packagedDifference{
 // packagedSpelledOut lists keys that load as unset when omitted, and whose
 // packaged value only spells out the default their reader applies. The
 // function reads the value a key resolves to, which must be the same.
-var packagedSpelledOut = map[string]func(*testing.T, *Config) any{
-	"auto_response.dry_run":                                     func(_ *testing.T, c *Config) any { return c.AutoResponseDryRunEnabled() },
-	"auto_response.virtual_patch_exposed_files":                 func(_ *testing.T, c *Config) any { return c.VirtualPatchMode() },
-	"auto_response.suspend_mailboxes":                           func(_ *testing.T, c *Config) any { return c.SuspendMailboxesEnabled() },
-	"bpf_enforcement.dry_run":                                   bpfDryRunEffect,
-	"detection.direct_smtp_egress.dry_run":                      func(_ *testing.T, c *Config) any { return c.DirectSMTPEgressDryRunEnabled() },
-	"detection.vulnerable_plugin_scanning":                      func(_ *testing.T, c *Config) any { return c.VulnerablePluginScanningEnabled() },
-	"firewall.dos_exempt_known_mail_providers":                  func(_ *testing.T, c *Config) any { return c.Firewall.ExemptKnownMailProviders() },
-	"incidents.auto_close.enabled":                              func(_ *testing.T, c *Config) any { return c.IncidentsAutoCloseEnabled() },
-	"incidents.auto_close.by_kind":                              func(_ *testing.T, c *Config) any { return c.IncidentsAutoCloseThresholds() },
-	"reputation.bot_ranges.auto_update":                         func(_ *testing.T, c *Config) any { return c.BotRangesAutoUpdate() },
-	"reputation.bot_verify_enabled":                             func(_ *testing.T, c *Config) any { return c.BotVerifyEnabled() },
-	"updates.check_enabled":                                     func(_ *testing.T, c *Config) any { return c.UpdatesCheckEnabled() },
-	"auto_response.verdict_callback.require_response_signature": verdictSignatureEffect,
+// Pin both inputs too. A reader can silently fall back on a typo.
+var packagedSpelledOut = map[string]struct {
+	builtIn, packaged string
+	effect            func(*testing.T, *Config) any
+}{
+	"auto_response.dry_run":                                     {"null", "true", func(_ *testing.T, c *Config) any { return c.AutoResponseDryRunEnabled() }},
+	"auto_response.virtual_patch_exposed_files":                 {`""`, `"off"`, func(_ *testing.T, c *Config) any { return c.VirtualPatchMode() }},
+	"auto_response.suspend_mailboxes":                           {"null", "true", func(_ *testing.T, c *Config) any { return c.SuspendMailboxesEnabled() }},
+	"bpf_enforcement.dry_run":                                   {"null", "true", bpfDryRunEffect},
+	"detection.direct_smtp_egress.dry_run":                      {"null", "true", func(_ *testing.T, c *Config) any { return c.DirectSMTPEgressDryRunEnabled() }},
+	"detection.vulnerable_plugin_scanning":                      {"null", "true", func(_ *testing.T, c *Config) any { return c.VulnerablePluginScanningEnabled() }},
+	"firewall.dos_exempt_known_mail_providers":                  {"null", "true", func(_ *testing.T, c *Config) any { return c.Firewall.ExemptKnownMailProviders() }},
+	"incidents.auto_close.enabled":                              {"null", "true", func(_ *testing.T, c *Config) any { return c.IncidentsAutoCloseEnabled() }},
+	"incidents.auto_close.by_kind":                              {"{}", `{"credential_spray":"24h","mailbox_bruteforce":"24h","mailbox_takeover":"24h","web_account_compromise":"168h","web_attack":"24h"}`, func(_ *testing.T, c *Config) any { return c.IncidentsAutoCloseThresholds() }},
+	"reputation.bot_ranges.auto_update":                         {"null", "true", func(_ *testing.T, c *Config) any { return c.BotRangesAutoUpdate() }},
+	"reputation.bot_verify_enabled":                             {"null", "true", func(_ *testing.T, c *Config) any { return c.BotVerifyEnabled() }},
+	"updates.check_enabled":                                     {"null", "true", func(_ *testing.T, c *Config) any { return c.UpdatesCheckEnabled() }},
+	"auto_response.verdict_callback.require_response_signature": {"null", "true", verdictSignatureEffect},
 }
 
 // TestPackagedDefaultsMatchBuiltInDefaults compares every key of the packaged
@@ -93,12 +97,14 @@ func TestPackagedDefaultsMatchBuiltInDefaults(t *testing.T) {
 	found := map[string][2]string{}
 	diffConfigValues("", reflect.ValueOf(builtIn).Elem(), reflect.ValueOf(packaged).Elem(), found)
 
-	for key, effect := range packagedSpelledOut {
-		if _, ok := found[key]; !ok {
+	for key, want := range packagedSpelledOut {
+		if got, ok := found[key]; !ok {
 			t.Errorf("%s: no longer differs; remove it from the list", key)
+		} else if got != [2]string{want.builtIn, want.packaged} {
+			t.Errorf("%s: built-in %q, packaged %q; listed as %q and %q", key, got[0], got[1], want.builtIn, want.packaged)
 		}
 		delete(found, key)
-		if a, b := effect(t, builtIn), effect(t, packaged); !reflect.DeepEqual(a, b) {
+		if a, b := want.effect(t, builtIn), want.effect(t, packaged); !reflect.DeepEqual(a, b) {
 			t.Errorf("%s: resolves to %v when omitted, %v as packaged", key, a, b)
 		}
 	}

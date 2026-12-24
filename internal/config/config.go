@@ -1905,34 +1905,51 @@ func trustedProxyList(node *yaml.Node) ([]string, bool) {
 	return out, true
 }
 
-// checkWrittenTypes refuses values that yaml.v3 would quietly convert during
-// the typed decode.
-func checkWrittenTypes(written writtenKeys) error {
+// readEmailProtection records nested keys and rejects types that yaml.v3
+// would quietly convert during the typed decode.
+func (written writtenKeys) readEmailProtection() error {
 	// Fractions become ints, including zero sentinels.
-	for _, key := range []string{
-		"email_protection.php_relay.ip_recipient_spread",
-		"email_protection.php_relay.ip_recipient_window_hours",
-		"email_protection.antispam.reject_score",
-		"email_protection.antispam.tag_score",
-	} {
-		if node := written.value(key); node != nil && yamlResolvedTag(node) != "!!int" {
-			return fmt.Errorf("%s must be a whole number", key)
+	wholeNumbers := func(section string, names ...string) error {
+		for _, name := range names {
+			key := section + "." + name
+			if node := written.value(key); node != nil && yamlResolvedTag(node) != "!!int" {
+				return fmt.Errorf("%s must be a whole number", key)
+			}
 		}
+		return nil
+	}
+	if err := wholeNumbers("email_protection.php_relay", "ip_recipient_spread", "ip_recipient_window_hours"); err != nil {
+		return err
+	}
+	const signals = "email_protection.forward_guard.hold_signals"
+	if node := written.node(signals); node != nil {
+		var fields map[string]yaml.Node
+		if err := node.Decode(&fields); err != nil {
+			return err
+		}
+		written[signals] = fields
+	}
+	if err := wholeNumbers("email_protection.antispam", "reject_score", "tag_score"); err != nil {
+		return err
 	}
 	// Non-string scalars become strings. Reject them even when socket range
 	// checks are disabled.
 	if node := written.value("email_protection.antispam.rspamd_socket"); node != nil && yamlResolvedTag(node) != "!!str" {
 		return fmt.Errorf("email_protection.antispam.rspamd_socket must be a string")
 	}
-	if node := written.value("email_protection.antispam.feeds"); node != nil {
+	// Even a mapping tagged !!null decodes its contents into the feed struct.
+	if node := written.node("email_protection.antispam.feeds"); node != nil {
 		if err := validateAntispamFeedTypes(*node); err != nil {
 			return err
 		}
 	}
-	if node := written.value("email_protection.antispam.learning"); node != nil {
-		if err := validateAntispamLearningTypes(*node); err != nil {
+	const learning = "email_protection.antispam.learning"
+	if node := written.value(learning); node != nil {
+		fields, err := antispamLearningFields(*node)
+		if err != nil {
 			return err
 		}
+		written[learning] = fields
 	}
 	if node := written.value("email_protection.antispam.exempt"); node != nil {
 		return validateStringList(*node, "email_protection.antispam.exempt")
