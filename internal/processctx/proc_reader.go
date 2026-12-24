@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -259,12 +260,13 @@ func sanitizeCmdline(args []string) []string {
 	out := make([]string, 0, len(args))
 	redactNext := false
 	for _, arg := range args {
+		lower := strings.ToLower(arg)
 		if redactNext {
 			out = append(out, "<redacted>")
-			redactNext = false
+			// A secret flag here may have a value of its own.
+			redactNext = isSecretFlag(lower)
 			continue
 		}
-		lower := strings.ToLower(arg)
 		redacted := false
 		for _, key := range sensitiveCmdlineKeys {
 			if strings.Contains(lower, key+"=") {
@@ -273,19 +275,19 @@ func sanitizeCmdline(args []string) []string {
 				redacted = true
 				break
 			}
-			if lower == "--"+key || lower == "-"+key {
-				out = append(out, truncateCmdlineArg(arg))
-				redactNext = true
-				redacted = true
-				break
-			}
 		}
 		if redacted {
 			continue
 		}
+		redactNext = isSecretFlag(lower)
 		out = append(out, truncateCmdlineArg(arg))
 	}
 	return out
+}
+
+func isSecretFlag(lower string) bool {
+	name, dashed := strings.CutPrefix(lower, "-")
+	return dashed && slices.Contains(sensitiveCmdlineKeys, strings.TrimPrefix(name, "-"))
 }
 
 func truncateCmdlineArg(arg string) string {

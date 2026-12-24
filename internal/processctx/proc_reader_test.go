@@ -3,6 +3,7 @@ package processctx
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -169,6 +170,15 @@ func TestParseCmdlineHandlesEmbeddedNULs(t *testing.T) {
 	got := parseCmdline([]byte("a\x00b\x00c\x00"))
 	if len(got) != 3 || got[0] != "a" || got[2] != "c" {
 		t.Errorf("got %+v", got)
+	}
+}
+
+// A flag right after another one is that one's value or a flag of its own.
+func TestParseCmdlineRedactsAfterRepeatedFlags(t *testing.T) {
+	got := parseCmdline([]byte("cmd\x00--token\x00--password\x00example-value\x00--safe\x00"))
+	want := []string{"cmd", "--token", "<redacted>", "<redacted>", "--safe"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 }
 

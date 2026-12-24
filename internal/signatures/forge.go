@@ -296,7 +296,7 @@ func forgeLatestTag() (string, error) {
 	if release.TagName == "" {
 		return "", fmt.Errorf("empty tag_name in release")
 	}
-	return release.TagName, nil
+	return strings.TrimSpace(release.TagName), nil
 }
 
 func forgeDownload(url string) ([]byte, error) {

@@ -312,10 +312,7 @@ func (c *Client) Ask(ctx context.Context, req Request) (Response, error) {
 			return fail(ClassReplay, fmt.Errorf("verdict callback response missing nonce"))
 		}
 		if out.Timestamp != 0 {
-			drift := time.Since(time.Unix(out.Timestamp, 0))
-			if drift < 0 {
-				drift = -drift
-			}
+			drift := time.Since(time.Unix(out.Timestamp, 0)).Abs()
 			if drift > verdictMaxResponseSkew {
 				return fail(ClassReplay, fmt.Errorf("verdict callback response timestamp drift %s exceeds %s", drift, verdictMaxResponseSkew))
 			}

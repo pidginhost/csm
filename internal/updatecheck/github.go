@@ -43,9 +43,9 @@ func fetchGitHubLatest(ctx context.Context, hc *http.Client, url string) (string
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return "", err
 	}
-	tag := strings.TrimSpace(payload.TagName)
-	if tag == "" {
+	version := strings.TrimPrefix(strings.TrimSpace(payload.TagName), "v")
+	if version == "" {
 		return "", fmt.Errorf("github releases: empty tag_name")
 	}
-	return strings.TrimPrefix(tag, "v"), nil
+	return version, nil
 }
