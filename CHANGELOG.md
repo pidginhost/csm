@@ -27,7 +27,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 - CSM ModSecurity rules have new numbers that no longer clash with OWASP CRS. If your own configuration excludes one, `csm doctor` names the file to update.
 - CSM's ModSecurity rules now also refuse Meta's AI search crawler and the SE Ranking crawler on shop cart and wishlist action links.
-- CSM accepts existing PHP relay settings, skips queued relay reports and withholds new abuse reports when it cannot check protected addresses.
+- CSM still accepts the `php_relay` abuse report class but no longer sends reports for it, including ones already queued.
+- CSM holds back new abuse reports when it cannot read the lists of addresses to protect.
 
 ### Fixed
 

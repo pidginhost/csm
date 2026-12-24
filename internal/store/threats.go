@@ -478,9 +478,12 @@ func (db *DB) ReadWhitelist() ([]WhitelistEntry, error) {
 			var entry WhitelistEntry
 			if err := json.Unmarshal(v, &entry); err != nil {
 				decodeErr = err
-			} else if entry.IP == "" || entry.IP != string(k) {
-				decodeErr = fmt.Errorf("invalid whitelist entry")
-			} else {
+				return nil
+			}
+			if entry.IP != string(k) {
+				decodeErr = fmt.Errorf("whitelist entry does not match its key")
+			}
+			if entry.IP != "" {
 				entries = append(entries, entry)
 			}
 			return nil

@@ -22,6 +22,7 @@ import (
 	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/netutil"
 	"github.com/pidginhost/csm/internal/reporting"
+	"github.com/pidginhost/csm/internal/state"
 )
 
 const (
@@ -108,6 +109,9 @@ func TestAbuseReportNeedsASourceLocalAccountsCannotWrite(t *testing.T) {
 		{"email_php_relay_abuse", checks.ProducerPHPRelaySpool, false},
 		{"email_php_form_relay", checks.ProducerPHPRelaySpool, false},
 		{"email_php_form_relay", "", false},
+		{"mail_bruteforce", "", false},
+		{"smtp_bruteforce", "", false},
+		{"ftp_bruteforce", "", false},
 
 		{"mail_bruteforce", checks.ProducerMailJournal, true},
 		{"mail_bruteforce", checks.ProducerStalwartLog, true},
@@ -126,6 +130,35 @@ func TestAbuseReportNeedsASourceLocalAccountsCannotWrite(t *testing.T) {
 				t.Fatalf("reports = %+v, want reported %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// A line in a syslog file also names its own time. One that cannot be saved
+// must not cost the finding its source, or a restart would let it pass.
+func TestWritableSourceSurvivesRestart(t *testing.T) {
+	f := gateFinding("mail_bruteforce", checks.ProducerMailLog, gateIP)
+	f.Observation.ObservedAt = time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)
+	st, err := state.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	if err = st.AppendPendingFindings([]alert.Finding{f}); err != nil {
+		t.Fatal(err)
+	}
+	back, err := st.TakePendingFindings()
+	if err != nil || len(back) != 1 {
+		t.Fatalf("got %+v, error %v, want one finding", back, err)
+	}
+	if got := reportedBy(t, nil, back[0], gateFinding("pam_bruteforce", checks.ProducerPAMSocket, gateControl)); len(got) != 1 || got[0].IP != gateControl {
+		t.Errorf("reports = %+v, want only the control", got)
+	}
+	central := centralStoreWith(t, []reporting.ScoredEntry{
+		{IP: gateIP, Score: 95, Classes: []reporting.Class{reporting.ClassBruteforce}, LastSeen: time.Unix(1_700_000_000, 0).UTC()},
+	})
+	d := New(&config.Config{StatePath: t.TempDir()}, nil, nil, "")
+	if _, ok := d.planCentralAction(central, reporting.ActionBlockIfLocalCorroborated, 80, func(string) bool { return false }, back[0]); ok {
+		t.Error("central block planned from a source local accounts can write")
 	}
 }
 

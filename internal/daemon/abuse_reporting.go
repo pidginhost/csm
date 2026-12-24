@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/firewall"
@@ -58,6 +57,12 @@ func (d *Daemon) startAbuseReporting() func() {
 	}
 	if enabled[reporting.ClassPHPRelay] {
 		log.Printf("abuse-reporting: class php_relay is not reported at present: its address comes from a mail header a local account can forge")
+	}
+
+	if db := checks.GetThreatDB(); db != nil {
+		if _, known := db.WhitelistStatus(""); !known {
+			log.Printf("abuse-reporting: the threat whitelist could not be read in full; no new reports are queued until a restart reads it")
+		}
 	}
 
 	spoolPath := rc.SpoolPath
@@ -123,7 +128,7 @@ func (d *Daemon) startAbuseReporting() func() {
 // abuseReportFor returns the report gate allows for f. Other hosts act on a
 // report, so it never names an address someone other than the client chose.
 func abuseReportFor(gate reporting.Gate, f alert.Finding) (reporting.Report, bool) {
-	if checks.ProducerWritableLog(admission.ProducerID(f.Observation.Producer)) {
+	if checks.UnverifiedAddress(f.Check, f.Observation.Producer) {
 		return reporting.Report{}, false
 	}
 	return gate.Consider(f)

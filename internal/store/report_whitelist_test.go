@@ -1,6 +1,7 @@
 package store
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -8,22 +9,38 @@ import (
 )
 
 func TestReadWhitelistReturnsEntriesAndDecodeErrors(t *testing.T) {
-	db, err := Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = db.Close() }()
-	const ip = "192.0.2.1"
-	if err = db.AddWhitelistEntry(ip, time.Time{}, true); err != nil {
-		t.Fatal(err)
-	}
-	if err = db.bolt.Update(func(tx *bolt.Tx) error {
-		return tx.Bucket([]byte("threats:whitelist")).Put([]byte("192.0.2.2"), []byte("{"))
-	}); err != nil {
-		t.Fatal(err)
-	}
-	rows, err := db.ReadWhitelist()
-	if err == nil || len(rows) != 1 || rows[0].IP != ip {
-		t.Fatalf("read %d entries, error %v, want valid row and an error", len(rows), err)
+	const ip, key = "192.0.2.1", "192.0.2.2"
+	for _, tc := range []struct {
+		name, row string
+		want      []string
+	}{
+		{"corrupt", "{", []string{ip}},
+		{"no address", "{}", []string{ip}},
+		// The whitelist keeps an address it can read, whatever its key says.
+		{"address differs from its key", `{"ip":"192.0.2.3","permanent":true}`, []string{ip, "192.0.2.3"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, err := Open(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = db.Close() }()
+			if err = db.AddWhitelistEntry(ip, time.Time{}, true); err != nil {
+				t.Fatal(err)
+			}
+			if err = db.bolt.Update(func(tx *bolt.Tx) error {
+				return tx.Bucket([]byte("threats:whitelist")).Put([]byte(key), []byte(tc.row))
+			}); err != nil {
+				t.Fatal(err)
+			}
+			rows, err := db.ReadWhitelist()
+			var got []string
+			for _, r := range rows {
+				got = append(got, r.IP)
+			}
+			if err == nil || !slices.Equal(got, tc.want) {
+				t.Fatalf("read %v, error %v, want %v and an error", got, err, tc.want)
+			}
+		})
 	}
 }

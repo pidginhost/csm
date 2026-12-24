@@ -67,8 +67,12 @@ func toPendingRecords(findings []alert.Finding) []pendingFinding {
 		}
 		// A log can carry a time the JSON encoder refuses. Dropping that
 		// observation costs one finding its provenance, not the whole batch.
-		if _, err := f.Observation.ObservedAt.MarshalJSON(); err == nil && f.Observation != (alert.Observation{}) {
-			observation := f.Observation
+		// The producer stays: what a finding may not do depends on it.
+		observation := f.Observation
+		if _, err := observation.ObservedAt.MarshalJSON(); err != nil {
+			observation = alert.Observation{Producer: observation.Producer}
+		}
+		if observation != (alert.Observation{}) {
 			records[i].ResponseObservation = &observation
 		}
 	}
