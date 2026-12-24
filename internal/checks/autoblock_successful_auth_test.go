@@ -222,10 +222,10 @@ func TestPendingBlocksRecheckEligibility(t *testing.T) {
 				t.Fatal(err)
 			}
 			var state blockState
-			if err := json.Unmarshal(raw, &state); err != nil {
+			if err = json.Unmarshal(raw, &state); err != nil {
 				t.Fatal(err)
 			}
-			if err := writeBlockState(cfg.StatePath, &state); err != nil {
+			if err = writeBlockState(cfg.StatePath, &state); err != nil {
 				t.Fatal(err)
 			}
 			blocker := &recordingIPBlocker{}
