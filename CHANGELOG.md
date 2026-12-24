@@ -19,7 +19,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - If package removal stops, CSM explains what to fix and reports whether the service is running or its status is unknown.
 - CSM still reports successful cPanel logins from several addresses without blocking or challenging any of them.
 - CSM now stops a scan worker stuck at its memory limit within seconds and reports it as out of memory instead of timed out.
-- Every scheduled check now keeps its earlier alerts listed when it could not read what it needed, instead of clearing them.
+- Scheduled checks now keep their earlier alerts listed when they cannot read what they need, instead of clearing them.
 - A failed MySQL lookup no longer raises a false change alert or hides a newly listed superuser.
 - CSM reports new AutoSSL certificates even when more logs arrive before it can read an earlier one.
 - WordPress transient alerts stay listed when the local database server is overloaded.
