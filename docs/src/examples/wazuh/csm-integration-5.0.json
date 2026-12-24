@@ -16,7 +16,7 @@
       "author": "CSM",
       "description": "Maps CSM audit events, schema version 1, to the Wazuh Common Schema."
     },
-    "check": "starts_with($event.original, '{\"v\":1,') AND contains($event.original, '\"finding_id\":\"')",
+    "check": "starts_with($event.original, '{\"v\":1,') AND contains($event.original, '\"finding_id\":\"') AND contains($event.original, '\"severity\":\"') AND contains($event.original, '\"check\":\"')",
     "normalize": [
       {
         "map": [
@@ -54,9 +54,6 @@
             "file.path": "$_csm.file_path"
           },
           {
-            "source.ip": "$_csm.source_ip"
-          },
-          {
             "process.pid": "$_csm.process.pid"
           },
           {
@@ -64,6 +61,14 @@
           },
           {
             "observer.product": "CSM"
+          }
+        ]
+      },
+      {
+        "check": "is_ipv4($_csm.source_ip) OR is_ipv6($_csm.source_ip)",
+        "map": [
+          {
+            "source.ip": "$_csm.source_ip"
           }
         ]
       },

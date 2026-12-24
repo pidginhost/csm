@@ -84,7 +84,7 @@ The examples read the [file sink](#file-sink-jsonl). They keep `finding_id` in e
 | HIGH | 10 | high |
 | WARNING | 7 | medium |
 
-Both examples were tested with an agent or manager reading an audit log that CSM wrote, on Wazuh 4.14.12 and 5.0.0.
+The examples target Wazuh 4.14.12 and 5.0.0. Test with one line from the CSM file sink, preserving the original field order and spacing.
 
 #### Collect the file
 
@@ -116,21 +116,28 @@ Every key of the record is available under `data`, for example `data.finding_id`
 
 The integration, its decoder and three rules ship as [`csm-integration-5.0.json`](examples/wazuh/csm-integration-5.0.json). Wazuh 5.0 stores them in the indexer, so you load them through its API. You need `curl`, `jq`, the indexer's CA certificate, and a netrc file with an indexer administrator.
 
-Create the integration, the decoder and the rules in the draft space:
+Run these steps in a dedicated Bash session. Replace the example indexer name. An error stops the session. Create the integration, decoder and rules in the draft space.
 
 ```bash
+set -eo pipefail
 wz() { curl -sS --fail-with-body --netrc-file ~/.wazuh-netrc --cacert root-ca.pem \
   -H 'Content-Type: application/json' -X "$1" "https://indexer.example.com:9200/_plugins/$2" -d @-; }
 
+resource_id() { jq -er '.message | select(type == "string" and length > 0)'; }
 f=csm-integration-5.0.json
-integration=$(jq '{resource: .integration}' $f | wz POST _content_manager/integrations | jq -r .message)
-decoder=$(jq --arg i "$integration" '{integration: $i, resource: .decoder}' $f | wz POST _content_manager/decoders | jq -r .message)
-rules=$(for n in 0 1 2; do
-  jq --arg i "$integration" --argjson n $n '{integration: $i, resource: .rules[$n]}' $f | wz POST _content_manager/rules | jq .message
-done)
+integration=$(jq '{resource: .integration}' "$f" | wz POST _content_manager/integrations | resource_id)
+decoder=$(jq --arg i "$integration" '{integration: $i, resource: .decoder}' "$f" | wz POST _content_manager/decoders | resource_id)
+rules=()
+for n in 0 1 2; do
+  id=$(jq --arg i "$integration" --argjson n "$n" '{integration: $i, resource: .rules[$n]}' "$f" |
+    wz POST _content_manager/rules | resource_id)
+  rules+=("$id")
+done
 ```
 
-Custom content needs a root decoder. Run this only when you have no custom decoders yet. Otherwise your own root decoder stays in place and the CSM decoder attaches to it:
+Continue only if all three rules were created. Every decoder in a space shares one root. If you have a root, keep it and check that it accepts CSM records. The CSM decoder attaches to it automatically.
+
+Use this policy only for a new space dedicated to CSM. Its root accepts just CSM records. For multiple sources, follow the [Wazuh shared root setup](https://documentation.wazuh.com/current/user-manual/data-analysis/detection-workflow.html).
 
 ```bash
 jq -n --arg d "$decoder" '{resource: {root_decoder: $d, enabled: true,
@@ -139,13 +146,19 @@ jq -n --arg d "$decoder" '{resource: {root_decoder: $d, enabled: true,
   wz PUT _content_manager/policy/draft
 ```
 
-Promote the content to the test space. This also promotes anything else that waits in the draft space, so look at the changes first:
+Review every pending change in the draft space. Promotion includes changes from other integrations.
 
 ```bash
 changes() { echo '{}' | wz GET "_content_manager/promote?space=$1" | jq --arg s "$1" '{space: $s, changes}'; }
 
-changes draft
-changes draft | wz POST _content_manager/promote
+draft=$(changes draft)
+printf '%s\n' "$draft"
+```
+
+If the list is correct, promote it to the test space.
+
+```bash
+printf '%s\n' "$draft" | wz POST _content_manager/promote
 ```
 
 Check a record with logtest. The answer must show `event.id` with the finding id and one matching rule:
@@ -155,16 +168,22 @@ tail -n 1 audit.jsonl | jq -R --arg i "$integration" '{integration: $i, space: "
   location: "/var/log/csm/audit.jsonl", event: .}' | wz POST _content_manager/logtest | jq .
 ```
 
-Promote from the test space to the custom space, then create the detector that runs the rules:
+Review the changes in the test space.
 
 ```bash
-changes test
-changes test | wz POST _content_manager/promote
+tested=$(changes test)
+printf '%s\n' "$tested"
+```
 
-echo "$rules" | jq -s '{type: "detector", name: "csm", detector_type: "csm", enabled: true, triggers: [],
+If the list is correct, promote it to the custom space. After promotion succeeds, create the detector.
+
+```bash
+printf '%s\n' "$tested" | wz POST _content_manager/promote
+
+jq -n --args '{type: "detector", name: "csm", detector_type: "csm", enabled: true, triggers: [],
   schedule: {period: {interval: 1, unit: "MINUTES"}},
   inputs: [{detector_input: {description: "CSM audit log", indices: ["wazuh-events-v5-security"],
-    custom_rules: map({id: .}), pre_packaged_rules: []}}]}' | wz POST _security_analytics/detectors
+    custom_rules: ($ARGS.positional | map({id: .})), pre_packaged_rules: []}}]}' "${rules[@]}" | wz POST _security_analytics/detectors
 ```
 
 Findings appear in `wazuh-findings-v5-security`. The decoder fills these fields:
@@ -179,7 +198,7 @@ Findings appear in `wazuh-findings-v5-security`. The decoder fills these fields:
 | `host.name` | `hostname` |
 | `user.name` | `tenant_id` |
 | `file.path` | `file_path` |
-| `source.ip` | `source_ip` |
+| `source.ip` | `source_ip` when it holds a single IPv4 or IPv6 address |
 | `process.pid`, `process.executable` | `process.pid`, `process.exe` |
 | `threat.technique.id`, `threat.technique.subtechnique.id` | `attack_techniques` |
 
@@ -265,12 +284,12 @@ An optional `context` key carries background beside the details. An example is M
 
 #### `attack_techniques`
 
-An optional list of [MITRE ATT&CK](https://attack.mitre.org/) Enterprise technique identifiers for the check that raised the finding.
+This optional list gives the [MITRE ATT&CK](https://attack.mitre.org/) Enterprise techniques covered by the check. Look for `audit.fields.attack_techniques.v1` in `/api/v1/capabilities` to detect support.
 
-- The identifiers belong to the check, not to the single finding. A check that covers two techniques lists both, and one finding may show only one of them.
+- A check that covers two techniques lists both. A single finding may show only one. For example, package checks report both changes to binaries and added privileges.
 - The key is missing when no technique fits. That covers posture, health and audit events, matches whose meaning depends on the signature rule, and findings that several techniques could explain.
 - The identifiers follow ATT&CK Enterprise 20.2. A tool with an older catalog may not know the newest ones, such as `T1685`.
-- Rows from earlier versions lack the key. `csm export` adds it to older findings.
+- Earlier rows lack the key. `csm export` applies the current mappings to older findings. Technique identifiers do not change `finding_id` or delivery receipts.
 
 #### Incident inputs
 

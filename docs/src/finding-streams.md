@@ -93,7 +93,7 @@ Before writing, the tool scans its own output for:
 
 It refuses to write if it finds one. A name glued to underscores or file extensions is still found.
 
-The tool refuses unknown reader names, malformed technique identifiers, and source addresses outside the expected pseudonyms and loopback addresses. The raw-id scan includes reader names, check names and severity labels. These fields otherwise keep their original vocabulary. Structured finding ids must be ids this run emitted.
+The tool refuses unknown reader names, malformed technique identifiers, and source addresses outside the expected pseudonyms and loopback addresses. The raw-id scan includes technique identifiers, reader names, check names and severity labels. These fields otherwise keep their original vocabulary. Structured finding ids must be ids this run emitted.
 
 ### What the tool prints
 

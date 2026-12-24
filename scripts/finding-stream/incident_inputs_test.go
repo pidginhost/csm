@@ -155,3 +155,23 @@ func TestNumericLoginKeepsRecordedSubnet(t *testing.T) {
 		t.Fatal("numeric login changed the subnet or prevented publication")
 	}
 }
+
+func TestFindingStreamTechniques(t *testing.T) {
+	row, err := decodeFindingLine([]byte(`{"v":1,"ts":"2026-01-02T03:04:05Z","check":"webshell","attack_techniques":["T1505.003"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := NewAnonymizer(testSalt())
+	out := a.Event(row)
+	if !slices.Equal(out.AttackTechniques, []string{"T1505.003"}) || len(a.Verify([]alert.AuditEvent{out})) != 0 {
+		t.Fatal("valid technique did not survive anonymization")
+	}
+	a.learnRawID("T1505.003")
+	if len(a.Verify([]alert.AuditEvent{out})) == 0 {
+		t.Error("a recorded identifier passed through as a technique")
+	}
+	out.AttackTechniques[0] = "T1110"
+	if row.AttackTechniques[0] != "T1505.003" {
+		t.Error("output aliases the original technique list")
+	}
+}

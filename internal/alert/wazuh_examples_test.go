@@ -96,11 +96,15 @@ func TestWazuh5IntegrationMatchesAuditSchema(t *testing.T) {
 		Decoder struct {
 			Check     string `json:"check"`
 			Normalize []struct {
-				Map []map[string]string `json:"map"`
+				Check string              `json:"check"`
+				Map   []map[string]string `json:"map"`
 			} `json:"normalize"`
 		} `json:"decoder"`
 		Rules []struct {
-			Level     string `json:"level"`
+			Level string `json:"level"`
+			Mitre map[string]struct {
+				ID []string `json:"id"`
+			} `json:"mitre"`
 			Detection struct {
 				Selection map[string]string `json:"selection"`
 			} `json:"detection"`
@@ -114,9 +118,28 @@ func TestWazuh5IntegrationMatchesAuditSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	literals := regexp.MustCompile(`'([^']+)'`).FindAllStringSubmatch(example.Decoder.Check, -1)
-	if len(literals) != 2 || !strings.HasPrefix(string(row), literals[0][1]) || !strings.Contains(string(row), literals[1][1]) {
-		t.Errorf("decoder check %s does not accept an audit row: %s", example.Decoder.Check, row)
+	// The separate action log also starts with v=1 and can carry finding_id.
+	// The decoder runs on every source in the space, before the severity rules.
+	const action = `{"v":1,"ts":"2026-01-02T03:04:05Z","op":"block","finding_id":"0123456789abcdef"}`
+	conditions := strings.Split(example.Decoder.Check, " AND ")
+	predicate := regexp.MustCompile(`^(starts_with|contains)\(\$event[.]original, '([^']+)'\)$`)
+	matchesAction := true
+	for _, condition := range conditions {
+		m := predicate.FindStringSubmatch(condition)
+		if m == nil {
+			t.Fatalf("unexpected decoder condition %s", condition)
+		}
+		match := strings.Contains
+		if m[1] == "starts_with" {
+			match = strings.HasPrefix
+		}
+		if !match(string(row), m[2]) {
+			t.Errorf("%s rejects audit row %s", condition, row)
+		}
+		matchesAction = matchesAction && match(action, m[2])
+	}
+	if matchesAction {
+		t.Error("decoder also accepts an action record")
 	}
 
 	keys := map[string]bool{}
@@ -130,9 +153,21 @@ func TestWazuh5IntegrationMatchesAuditSchema(t *testing.T) {
 		}
 	}
 	read := map[string]bool{}
+	written := map[string]bool{}
 	for _, block := range example.Decoder.Normalize {
 		for _, entry := range block.Map {
-			for _, value := range entry {
+			for target, value := range entry {
+				written[target] = true
+				switch target {
+				case "source.ip":
+					if block.Check != "is_ipv4($_csm.source_ip) OR is_ipv6($_csm.source_ip)" {
+						t.Error("a subnet in an older row would reach the IP field")
+					}
+				case "threat.technique.id", "threat.technique.subtechnique.id":
+					if block.Check != "is_array($_csm.attack_techniques)" {
+						t.Errorf("%s must be conditional on the optional list", target)
+					}
+				}
 				for _, ref := range regexp.MustCompile(`\$_csm\.([a-z_.]+)`).FindAllStringSubmatch(value, -1) {
 					read[ref[1]] = true
 					if !keys[ref[1]] {
@@ -142,14 +177,30 @@ func TestWazuh5IntegrationMatchesAuditSchema(t *testing.T) {
 			}
 		}
 	}
-	for _, key := range []string{"finding_id", "severity", "attack_techniques"} {
+	for _, key := range []string{"finding_id", "severity", "source_ip", "attack_techniques"} {
 		if !read[key] {
 			t.Errorf("decoder drops %s", key)
 		}
 	}
 
 	levels := map[string]string{}
+	if len(example.Rules) != len(wazuhLevels("critical", "high", "medium")) {
+		t.Errorf("want one Wazuh rule per severity, got %d", len(example.Rules))
+	}
 	for _, rule := range example.Rules {
+		if rule.Detection.Selection["event.dataset"] != "csm.audit" {
+			t.Errorf("%s rule could match other datasets", rule.Level)
+		}
+		for kind, field := range map[string]string{
+			"technique": "threat.technique.id", "subtechnique": "threat.technique.subtechnique.id",
+		} {
+			if !written[field] {
+				t.Errorf("decoder never writes %s", field)
+			}
+			if ids := rule.Mitre[kind].ID; !reflect.DeepEqual(ids, []string{"{{ " + field + " }}"}) {
+				t.Errorf("%s rule: %s ids = %v, want %s", rule.Level, kind, ids, field)
+			}
+		}
 		levels[strings.ToUpper(rule.Detection.Selection["log.level"])] = rule.Level
 	}
 	if want := wazuhLevels("critical", "high", "medium"); !reflect.DeepEqual(levels, want) {

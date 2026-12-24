@@ -286,6 +286,7 @@ func (a *Anonymizer) learnEmail(addr string) {
 func (a *Anonymizer) Event(e alert.AuditEvent) alert.AuditEvent {
 	out := e
 	out.FindingID = a.ID(idFinding, e.FindingID)
+	out.AttackTechniques = slices.Clone(e.AttackTechniques)
 	out.Hostname = a.Host(e.Hostname)
 	out.TenantID = a.Account(e.TenantID)
 	out.Domain = a.Domain(e.Domain)
@@ -663,10 +664,12 @@ func (a *Anonymizer) Verify(events []alert.AuditEvent) []string {
 				found = append(found, "unrecognized producer")
 			}
 		}
-		// The shape alone, not this build's table: a recording can come from a
-		// release with other identifiers, and nothing private fits the shape.
+		// Other releases can use different techniques. Check the syntax
+		// and still refuse a raw id that happens to fit it.
 		if slices.ContainsFunc(e.AttackTechniques, func(id string) bool { return !techniqueRe.MatchString(id) }) {
 			found = append(found, "unrecognized technique")
+		} else if len(e.AttackTechniques) > 0 {
+			found = append(found, a.rawIDLeaks(strings.Join(e.AttackTechniques, "\n"))...)
 		}
 		if !a.validFindingSource(e.SourceIP) {
 			found = append(found, "unrecognized source address")
