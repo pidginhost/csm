@@ -15,66 +15,72 @@ import (
 	"github.com/pidginhost/csm/internal/verdict"
 )
 
-// packagedDifference is a key whose packaged value differs from the value a
+// packagedDifference is a key whose packaged policy differs from the value a
 // config that omits it gets. Both values are pinned, so a change to either
 // side is made on purpose.
 type packagedDifference struct {
 	builtIn, packaged string
 	why               string
-	// effect, when set, reads the value the key resolves to: the packaged
-	// key only spells out the built-in default, so both must resolve alike.
-	effect func(*testing.T, *Config) any
 }
 
 var packagedDefaultDifferences = map[string]packagedDifference{
 	// Values the operator replaces at install.
-	"hostname":             {`""`, `"SET_HOSTNAME_HERE"`, "placeholder", nil},
-	"alerts.email.enabled": {"false", "true", "installs alert by email to the address they set", nil},
-	"alerts.email.from":    {`""`, `"csm@SET_HOSTNAME_HERE"`, "placeholder", nil},
-	"alerts.email.smtp":    {`""`, `"localhost:25"`, "installs relay through the local MTA", nil},
-	"alerts.email.to":      {"[]", `["SET_EMAIL_HERE"]`, "placeholder", nil},
-	"alerts.webhook.type":  {`""`, `"slack"`, "sample for the disabled webhook", nil},
-	"webui.enabled":        {"false", "true", "installs serve the Web UI", nil},
-	"webui.ui_dir":         {`""`, `"/opt/csm/ui"`, "packages install the UI there", nil},
+	"hostname":             {`""`, `"SET_HOSTNAME_HERE"`, "placeholder"},
+	"alerts.email.enabled": {"false", "true", "installs alert by email to the address they set"},
+	"alerts.email.from":    {`""`, `"csm@SET_HOSTNAME_HERE"`, "placeholder"},
+	"alerts.email.smtp":    {`""`, `"localhost:25"`, "installs relay through the local MTA"},
+	"alerts.email.to":      {"[]", `["SET_EMAIL_HERE"]`, "placeholder"},
+	"alerts.webhook.type":  {`""`, `"slack"`, "sample for the disabled webhook"},
+	"webui.enabled":        {"false", "true", "installs serve the Web UI"},
+	"webui.ui_dir":         {`""`, `"/opt/csm/ui"`, "packages install the UI there"},
 
 	// Packaged policy: stricter or more cautious than the built-in fallback.
-	"alerts.max_per_hour":                              {"30", "10", "packaged alert limit", nil},
-	"firewall.ipv6":                                    {"false", "true", "IPv6 would bypass the firewall", nil},
-	"firewall.tcp_in":                                  {"[20,21,25,26,53,80,110,143,443,465,587,853,993,995,2077,2078,2079,2080,2082,2083,2091,2095,2096]", "[20,21,22,25,26,53,80,110,143,443,465,587,853,993,995,2077,2078,2079,2080,2082,2083,2091,2095,2096]", "new installs keep SSH; an omitted tcp_in never gains public SSH on upgrade", nil},
-	"thresholds.http_distributed_min_ips":              {"0", "10", "distributed HTTP detection is opt-in when omitted", nil},
-	"incidents.spray_suppression.dry_run":              {"false", "true", "credential-spray suppression runs as a dry run; omitted, it is off", nil},
-	"incidents.spray_suppression.distinct_mailboxes":   {"0", "10", "spray suppression is off when omitted; 10 is its fallback", nil},
-	"incidents.spray_suppression.max_tracked_ips":      {"0", "10000", "spray suppression is off when omitted; 10000 is its fallback", nil},
-	"incidents.spray_suppression.severity_escalate_at": {"0", "50", "spray suppression is off when omitted; 5x distinct_mailboxes is its fallback", nil},
-	"incidents.spray_suppression.per_check":            {"[]", `["email_auth_failure_realtime","pam_bruteforce","credential_stuffing"]`, "spray suppression is off when omitted", nil},
+	"alerts.max_per_hour":                              {"30", "10", "packaged alert limit"},
+	"firewall.ipv6":                                    {"false", "true", "IPv6 would bypass the firewall"},
+	"firewall.tcp_in":                                  {"[20,21,25,26,53,80,110,143,443,465,587,853,993,995,2077,2078,2079,2080,2082,2083,2091,2095,2096]", "[20,21,22,25,26,53,80,110,143,443,465,587,853,993,995,2077,2078,2079,2080,2082,2083,2091,2095,2096]", "new installs keep SSH; an omitted tcp_in never gains public SSH on upgrade"},
+	"thresholds.http_distributed_min_ips":              {"0", "10", "distributed HTTP detection is opt-in when omitted"},
+	"incidents.spray_suppression.dry_run":              {"false", "true", "credential-spray suppression runs as a dry run; omitted, it is off"},
+	"incidents.spray_suppression.distinct_mailboxes":   {"0", "10", "spray suppression is off when omitted; 10 is its fallback"},
+	"incidents.spray_suppression.max_tracked_ips":      {"0", "10000", "spray suppression is off when omitted; 10000 is its fallback"},
+	"incidents.spray_suppression.severity_escalate_at": {"0", "50", "spray suppression is off when omitted; 5x distinct_mailboxes is its fallback"},
+	"incidents.spray_suppression.per_check":            {"[]", `["email_auth_failure_realtime","pam_bruteforce","credential_stuffing"]`, "spray suppression is off when omitted"},
 
-	// The packaged key spells out the default the code applies.
-	"auto_response.dry_run":                                     {"null", "true", "", func(_ *testing.T, c *Config) any { return c.AutoResponseDryRunEnabled() }},
-	"auto_response.virtual_patch_exposed_files":                 {`""`, `"off"`, "", func(_ *testing.T, c *Config) any { return c.VirtualPatchMode() }},
-	"auto_response.suspend_mailboxes":                           {"null", "true", "", func(_ *testing.T, c *Config) any { return c.SuspendMailboxesEnabled() }},
-	"bpf_enforcement.dry_run":                                   {"null", "true", "", bpfDryRunEffect},
-	"detection.direct_smtp_egress.dry_run":                      {"null", "true", "", func(_ *testing.T, c *Config) any { return c.DirectSMTPEgressDryRunEnabled() }},
-	"detection.vulnerable_plugin_scanning":                      {"null", "true", "", func(_ *testing.T, c *Config) any { return c.VulnerablePluginScanningEnabled() }},
-	"firewall.dos_exempt_known_mail_providers":                  {"null", "true", "", func(_ *testing.T, c *Config) any { return c.Firewall.ExemptKnownMailProviders() }},
-	"incidents.auto_close.enabled":                              {"null", "true", "", func(_ *testing.T, c *Config) any { return c.IncidentsAutoCloseEnabled() }},
-	"incidents.auto_close.by_kind":                              {"{}", `{"credential_spray":"24h","mailbox_bruteforce":"24h","mailbox_takeover":"24h","web_account_compromise":"168h","web_attack":"24h"}`, "", func(_ *testing.T, c *Config) any { return c.IncidentsAutoCloseThresholds() }},
-	"reputation.bot_ranges.auto_update":                         {"null", "true", "", func(_ *testing.T, c *Config) any { return c.BotRangesAutoUpdate() }},
-	"reputation.bot_verify_enabled":                             {"null", "true", "", func(_ *testing.T, c *Config) any { return c.BotVerifyEnabled() }},
-	"updates.check_enabled":                                     {"null", "true", "", func(_ *testing.T, c *Config) any { return c.UpdatesCheckEnabled() }},
-	"auto_response.verdict_callback.require_response_signature": {"null", "true", "the verdict client requires signatures when omitted", verdictSignatureEffect},
-	"thresholds.multi_ip_login_threshold":                       {"0", "3", "the cPanel login check falls back to 3", nil},
-	"thresholds.multi_ip_login_window_min":                      {"0", "60", "the cPanel login check falls back to 60", nil},
+	"thresholds.multi_ip_login_threshold":  {"0", "3", "the cPanel login check falls back to 3"},
+	"thresholds.multi_ip_login_window_min": {"0", "60", "the cPanel login check falls back to 60"},
 
 	// The window lowers a Critical /etc/shadow change alert to Warning every
 	// night, so it applies only when the operator writes it; it also means
 	// nothing on a host without cPanel's nightly update.
-	"suppressions.upcp_window_start": {`""`, `"00:30"`, "omitted, password changes during the cPanel update stay Critical", nil},
-	"suppressions.upcp_window_end":   {`""`, `"02:00"`, "omitted, password changes during the cPanel update stay Critical", nil},
+	"suppressions.upcp_window_start": {`""`, `"00:30"`, "omitted, password changes during the cPanel update stay Critical"},
+	"suppressions.upcp_window_end":   {`""`, `"02:00"`, "omitted, password changes during the cPanel update stay Critical"},
+}
+
+// packagedSpelledOut lists keys that load as unset when omitted, and whose
+// packaged value only spells out the default their reader applies. The
+// function reads the value a key resolves to, which must be the same.
+// Pin both inputs too. A reader can silently fall back on a typo.
+var packagedSpelledOut = map[string]struct {
+	builtIn, packaged string
+	effect            func(*testing.T, *Config) any
+}{
+	"auto_response.dry_run":                                     {"null", "true", func(_ *testing.T, c *Config) any { return c.AutoResponseDryRunEnabled() }},
+	"auto_response.virtual_patch_exposed_files":                 {`""`, `"off"`, func(_ *testing.T, c *Config) any { return c.VirtualPatchMode() }},
+	"auto_response.suspend_mailboxes":                           {"null", "true", func(_ *testing.T, c *Config) any { return c.SuspendMailboxesEnabled() }},
+	"bpf_enforcement.dry_run":                                   {"null", "true", bpfDryRunEffect},
+	"detection.direct_smtp_egress.dry_run":                      {"null", "true", func(_ *testing.T, c *Config) any { return c.DirectSMTPEgressDryRunEnabled() }},
+	"detection.vulnerable_plugin_scanning":                      {"null", "true", func(_ *testing.T, c *Config) any { return c.VulnerablePluginScanningEnabled() }},
+	"firewall.dos_exempt_known_mail_providers":                  {"null", "true", func(_ *testing.T, c *Config) any { return c.Firewall.ExemptKnownMailProviders() }},
+	"incidents.auto_close.enabled":                              {"null", "true", func(_ *testing.T, c *Config) any { return c.IncidentsAutoCloseEnabled() }},
+	"incidents.auto_close.by_kind":                              {"{}", `{"credential_spray":"24h","mailbox_bruteforce":"24h","mailbox_takeover":"24h","web_account_compromise":"168h","web_attack":"24h"}`, func(_ *testing.T, c *Config) any { return c.IncidentsAutoCloseThresholds() }},
+	"reputation.bot_ranges.auto_update":                         {"null", "true", func(_ *testing.T, c *Config) any { return c.BotRangesAutoUpdate() }},
+	"reputation.bot_verify_enabled":                             {"null", "true", func(_ *testing.T, c *Config) any { return c.BotVerifyEnabled() }},
+	"updates.check_enabled":                                     {"null", "true", func(_ *testing.T, c *Config) any { return c.UpdatesCheckEnabled() }},
+	"auto_response.verdict_callback.require_response_signature": {"null", "true", verdictSignatureEffect},
 }
 
 // TestPackagedDefaultsMatchBuiltInDefaults compares every key of the packaged
-// config with the value a config that omits it gets. A difference not listed
-// above needs an explicit policy decision before either default is changed.
+// config with the value a config that omits it gets. A difference in policy not
+// listed above needs an explicit policy decision before either default is changed.
 func TestPackagedDefaultsMatchBuiltInDefaults(t *testing.T) {
 	data, err := os.ReadFile("../../build/packaging/csm.yaml.default")
 	if err != nil {
@@ -91,6 +97,17 @@ func TestPackagedDefaultsMatchBuiltInDefaults(t *testing.T) {
 	found := map[string][2]string{}
 	diffConfigValues("", reflect.ValueOf(builtIn).Elem(), reflect.ValueOf(packaged).Elem(), found)
 
+	for key, want := range packagedSpelledOut {
+		if got, ok := found[key]; !ok {
+			t.Errorf("%s: no longer differs; remove it from the list", key)
+		} else if got != [2]string{want.builtIn, want.packaged} {
+			t.Errorf("%s: built-in %q, packaged %q; listed as %q and %q", key, got[0], got[1], want.builtIn, want.packaged)
+		}
+		delete(found, key)
+		if a, b := want.effect(t, builtIn), want.effect(t, packaged); !reflect.DeepEqual(a, b) {
+			t.Errorf("%s: resolves to %v when omitted, %v as packaged", key, a, b)
+		}
+	}
 	for key, got := range found {
 		want, ok := packagedDefaultDifferences[key]
 		if !ok {
@@ -108,15 +125,9 @@ func TestPackagedDefaultsMatchBuiltInDefaults(t *testing.T) {
 	if packagedCeiling, source := packaged.AdmissionCeiling(); packagedCeiling != builtInCeiling || builtInCeiling != DefaultAdmissionCeiling {
 		t.Errorf("admission ceiling: %d (%s) as packaged, %d when omitted; want %d", packagedCeiling, source, builtInCeiling, DefaultAdmissionCeiling)
 	}
-	for key, want := range packagedDefaultDifferences {
+	for key := range packagedDefaultDifferences {
 		if _, ok := found[key]; !ok {
 			t.Errorf("%s: no longer differs; remove it from the list", key)
-		}
-		if want.effect != nil {
-			a, b := want.effect(t, builtIn), want.effect(t, packaged)
-			if !reflect.DeepEqual(a, b) {
-				t.Errorf("%s: resolves to %v when omitted, %v as packaged", key, a, b)
-			}
 		}
 	}
 }

@@ -201,8 +201,8 @@ func TestDiffConfigValuesYAMLPaths(t *testing.T) {
 
 func TestPackagedTriStateDifferencesHaveEffects(t *testing.T) {
 	for key, difference := range packagedDefaultDifferences {
-		if difference.builtIn == "null" && difference.effect == nil {
-			t.Errorf("%s: tri-state difference has no effective-value check", key)
+		if difference.builtIn == "null" {
+			t.Errorf("%s: a tri-state key needs an effective-value check in packagedSpelledOut", key)
 		}
 	}
 }
@@ -241,7 +241,7 @@ func TestPackagedBPFDryRunEffect(t *testing.T) {
 			cfg := &Config{}
 			cfg.BPFEnforcement.DryRun = tt.value
 			cfg.BPFEnforcement.DirectSMTPEgress = true
-			effect := packagedDefaultDifferences["bpf_enforcement.dry_run"].effect
+			effect := packagedSpelledOut["bpf_enforcement.dry_run"].effect
 			if got := effect(t, cfg); got != tt.want {
 				t.Errorf("BPF dry run = %v, want %v; other dry-run guards must not mask this setting", got, tt.want)
 			}

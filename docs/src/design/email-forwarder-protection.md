@@ -141,8 +141,10 @@ The Web UI work extends the existing `/email` page (`handleEmail`, `internal/web
 
 The settings extend `EmailProtection` in `internal/config/config.go`. Two rules apply:
 
-- Remember the three-places rule: `DefaultConfig`, the installer template and the packaging `csm.yaml.default`. A CI drift test enforces it.
-- Use presence checks (`yamlPathExists`) where a literal 0/false must be distinguishable from unset.
+- A default goes in the table in `internal/config/defaults.go`. A CI test lists every key whose value in the packaging `csm.yaml.default` differs on purpose.
+- The rule next to each default says whether zero, false or null counts as unset. Forward guard defaults to dry run when you omit `dry_run`. Both `false` and `null` turn dry run off.
+
+Use `readWrittenKeys` to read sections that distinguish omitted keys from explicit values. Decoding each section separately changes how the YAML parser counts aliases.
 
 ```yaml
 email_protection:
@@ -259,7 +261,7 @@ Each item is its own spec slice, plan, TDD cycle, review and MR.
 
 ### Phase 2: enforcement (opt-in)
 
-6. Config schema + settings-page toggles + validation/defaults (three-places).
+6. Config schema, settings-page toggles, validation and defaults.
 7. Connect `policy` to the Exim `adapter`. Apply and remove the router, transport and bad-IP lookup safely on repeated runs and across cPanel rebuilds.
 8. `mailfwd/quarantine` for held forwards + release/delete + per-forwarder held counts.
 9. Switching from dry run to enforcement, audit log, findings, capability flag.

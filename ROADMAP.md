@@ -108,4 +108,3 @@ Two gates are open:
 
 - Resource and performance budgets
 - Storage measurements and domain contracts
-- Configuration defaults from one source
