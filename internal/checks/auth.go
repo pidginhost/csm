@@ -22,6 +22,7 @@ func CheckShadowChanges(ctx context.Context, cfg *config.Config, store *state.St
 
 	info, err := osFS.Stat("/etc/shadow")
 	if err != nil {
+		markScanReadError(ctx, "shadow_changes", err)
 		return nil
 	}
 
@@ -30,8 +31,9 @@ func CheckShadowChanges(ctx context.Context, cfg *config.Config, store *state.St
 	hashKey := "_shadow_hash"
 
 	// Load current shadow entries (user:hash pairs, no sensitive data stored)
-	currentEntries := parseShadowUsers()
-	if currentEntries == nil {
+	currentEntries, err := parseShadowUsers()
+	if err != nil {
+		markScanReadError(ctx, "shadow_changes", err)
 		return nil
 	}
 	currentHash := hashBytes([]byte(fmt.Sprintf("%v", currentEntries)))
@@ -140,10 +142,10 @@ storeState:
 
 // parseShadowUsers reads /etc/shadow and returns a map of user -> password hash.
 // Only stores a hash of the hash, not the actual password hash.
-func parseShadowUsers() map[string]string {
+func parseShadowUsers() (map[string]string, error) {
 	data, err := osFS.ReadFile("/etc/shadow")
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	entries := make(map[string]string)
 	for _, line := range strings.Split(string(data), "\n") {
@@ -154,7 +156,7 @@ func parseShadowUsers() map[string]string {
 		// Store a hash of the password field, not the field itself
 		entries[parts[0]] = hashBytes([]byte(parts[1]))
 	}
-	return entries
+	return entries, nil
 }
 
 // diffShadowChanges compares current entries against stored per-user hashes.
@@ -203,6 +205,8 @@ func CheckUID0Accounts(ctx context.Context, _ *config.Config, _ *state.Store) []
 
 	data, err := osFS.ReadFile("/etc/passwd")
 	if err != nil {
+		// Every host has this file, so its absence is no answer either.
+		markCheckIncomplete(ctx, "uid0_accounts")
 		return nil
 	}
 
@@ -241,7 +245,9 @@ func CheckSSHKeys(ctx context.Context, cfg *config.Config, store *state.Store) [
 			})
 		}
 		store.SetRaw(key, hash)
-	} else if store.Baselining() && os.IsNotExist(err) {
+	} else if !os.IsNotExist(err) {
+		markCheckIncomplete(ctx, "ssh_keys")
+	} else if store.Baselining() {
 		store.SetRaw("_ssh_root_keys_hash", "absent")
 	}
 
@@ -249,6 +255,9 @@ func CheckSSHKeys(ctx context.Context, cfg *config.Config, store *state.Store) [
 	// recently-touched accounts are processed first when the check timeout
 	// cuts iteration short.
 	homes, complete := inventoryHomeGlob(ctx, store.Baselining(), ".ssh", "authorized_keys")
+	if !complete {
+		markCheckIncomplete(ctx, "ssh_keys")
+	}
 	_, listed := store.GetRaw("_ssh_user_keys_complete")
 	ranked := rankPathsByMtimeDesc(ctx, homes, accountScanMaxFiles(ctx, cfg))
 	for _, keyFile := range ranked {
@@ -258,6 +267,7 @@ func CheckSSHKeys(ctx context.Context, cfg *config.Config, store *state.Store) [
 		key := fmt.Sprintf("_ssh_user_keys:%s", keyFile)
 		hash, readErr := hashFileContent(keyFile)
 		if readErr != nil {
+			markTenantReadError(ctx, "ssh_keys", readErr)
 			store.KeepReference(key)
 			continue
 		}
@@ -285,7 +295,7 @@ func CheckAPITokens(ctx context.Context, cfg *config.Config, store *state.Store)
 	var findings []alert.Finding
 
 	// WHM root API tokens
-	if f, fire := checkWHMRootAPITokens(store); fire {
+	if f, fire := checkWHMRootAPITokens(ctx, store); fire {
 		findings = append(findings, f)
 	}
 
@@ -293,13 +303,15 @@ func CheckAPITokens(ctx context.Context, cfg *config.Config, store *state.Store)
 	// Token files are JSON at /home/<user>/.cpanel/api_tokens/<token_name>.
 	// Rank account dirs by mtime desc so recently touched accounts are processed
 	// first when the check timeout cuts iteration short.
-	tokenDirs, _ := accountHomeGlob("*/.cpanel/api_tokens")
+	tokenDirs, err := accountHomeGlob("*/.cpanel/api_tokens")
+	markScanReadError(ctx, "api_tokens", err)
 	for _, tokenDir := range rankPathsByMtimeDesc(ctx, tokenDirs, accountScanMaxFiles(ctx, cfg)) {
 		if ctx.Err() != nil {
 			break
 		}
 		user := filepath.Base(filepath.Dir(filepath.Dir(tokenDir)))
-		tokenFiles, _ := osFS.Glob(filepath.Join(tokenDir, "*"))
+		tokenFiles, err := osFS.Glob(filepath.Join(tokenDir, "*"))
+		markScanReadError(ctx, "api_tokens", err)
 		for _, tokenFile := range tokenFiles {
 			if ctx.Err() != nil {
 				return findings
@@ -307,6 +319,7 @@ func CheckAPITokens(ctx context.Context, cfg *config.Config, store *state.Store)
 			tokenName := filepath.Base(tokenFile)
 			data, err := osFS.ReadFile(tokenFile)
 			if err != nil {
+				markTenantReadError(ctx, "api_tokens", err)
 				continue
 			}
 			content := string(data)
@@ -348,36 +361,51 @@ const (
 	whmAPITokensHashKey  = "_whm_api_tokens_hash"  // #nosec G101 -- bbolt state-store key name, not a credential
 )
 
-func checkWHMRootAPITokens(store *state.Store) (alert.Finding, bool) {
+func checkWHMRootAPITokens(ctx context.Context, store *state.Store) (alert.Finding, bool) {
 	out, err := runCmd("whmapi1", "api_token_list", "--output=json")
 	if err == nil {
 		if cur, ok := parseWHMTokenSig(out); ok {
-			return checkStructuredWHMRootAPITokens(store, cur, nil)
+			return checkStructuredWHMRootAPITokens(ctx, store, cur, nil)
 		}
 	}
-	return checkWHMRootAPITokensLegacyHash(store)
+	return checkWHMRootAPITokensLegacyHash(ctx, store)
 }
 
-func checkWHMRootAPITokensLegacyHash(store *state.Store) (alert.Finding, bool) {
+// whmTokenListText lists the tokens as text. A host without WHM has none; any
+// other failure, a timeout included, leaves the tokens unknown.
+func whmTokenListText(ctx context.Context) ([]byte, bool) {
 	out, err := runCmd("whmapi1", "api_token_list")
-	if err != nil {
+	if commandAbsent(err) {
+		return nil, false
+	}
+	// A command that timed out has no output and no error.
+	if err != nil || len(out) == 0 {
+		markCheckIncomplete(ctx, "api_tokens")
+		return nil, false
+	}
+	return out, true
+}
+
+func checkWHMRootAPITokensLegacyHash(ctx context.Context, store *state.Store) (alert.Finding, bool) {
+	out, ok := whmTokenListText(ctx)
+	if !ok {
 		return alert.Finding{}, false
 	}
 	if cur, ok := parseWHMTokenSigYAML(out); ok {
-		return checkStructuredWHMRootAPITokens(store, cur, out)
+		return checkStructuredWHMRootAPITokens(ctx, store, cur, out)
 	}
 	return checkWHMRootAPITokensLegacyHashOutput(store, out)
 }
 
-func checkWHMRootAPITokensLegacyHashOnly(store *state.Store) (alert.Finding, bool) {
-	out, err := runCmd("whmapi1", "api_token_list")
-	if err != nil {
+func checkWHMRootAPITokensLegacyHashOnly(ctx context.Context, store *state.Store) (alert.Finding, bool) {
+	out, ok := whmTokenListText(ctx)
+	if !ok {
 		return alert.Finding{}, false
 	}
 	return checkWHMRootAPITokensLegacyHashOutput(store, out)
 }
 
-func checkStructuredWHMRootAPITokens(store *state.Store, cur tokenSig, legacyOut []byte) (alert.Finding, bool) {
+func checkStructuredWHMRootAPITokens(ctx context.Context, store *state.Store, cur tokenSig, legacyOut []byte) (alert.Finding, bool) {
 	_, hadStructuredState := store.GetRaw(whmAPITokensStateKey)
 	_, hadLegacyState := store.GetRaw(whmAPITokensHashKey)
 	finding, fire := diffWHMTokens(store, cur)
@@ -391,7 +419,7 @@ func checkStructuredWHMRootAPITokens(store *state.Store, cur tokenSig, legacyOut
 		if legacyOut != nil {
 			legacyFinding, legacyFire = checkWHMRootAPITokensLegacyHashOutput(store, legacyOut)
 		} else {
-			legacyFinding, legacyFire = checkWHMRootAPITokensLegacyHashOnly(store)
+			legacyFinding, legacyFire = checkWHMRootAPITokensLegacyHashOnly(ctx, store)
 		}
 		if legacyFire {
 			finding, fire = legacyFinding, true

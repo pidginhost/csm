@@ -2155,10 +2155,7 @@ func suspiciousPHPDirs(docRoot string) []string {
 func CheckPHPContent(ctx context.Context, cfg *config.Config, _ *state.Store) []alert.Finding {
 	var findings []alert.Finding
 
-	homeDirs, err := GetScanHomeDirs(ctx)
-	if err != nil {
-		return nil
-	}
+	homeDirs := scanHomeDirsWithCoverage(ctx, "php_content")
 
 	forcedFull := phpContentForceFull(ctx) || scanForceContent(ctx)
 	persistCache := AccountFromContext(ctx) == "" && !scanForceContent(ctx)
@@ -2179,7 +2176,10 @@ accounts:
 			continue
 		}
 		homeDir := scanHomeDirPath(homeEntry)
-		docRoots := accountDocRoots(homeDir)
+		docRoots, complete := accountDocRootsComplete(homeDir)
+		if !complete {
+			markCheckIncomplete(ctx, "php_content")
+		}
 
 		for _, docRoot := range docRoots {
 			for _, dir := range suspiciousPHPDirs(docRoot) {
@@ -2217,6 +2217,16 @@ func scanDirForObfuscatedPHP(ctx context.Context, dir string, maxDepth int, cfg 
 	newPHPContentScan(cfg, nil, true).scanDir(ctx, dir, maxDepth, phpHandlerOverlay{}, findings)
 }
 
+// markPHPContentReadError names the path in a scan of found sites, where the
+// report lists it, and marks the scheduled check incomplete anywhere else.
+func markPHPContentReadError(ctx context.Context, path string, err error) {
+	if g := siteReadGapsFrom(ctx); g != nil {
+		g.addError(path, err)
+		return
+	}
+	markTenantReadError(ctx, "php_content", err)
+}
+
 // scanDir recursively scans dir for PHP files with malicious content patterns.
 // A file that was clean last cycle and has an unchanged stable stamp skips the
 // read+parse, unless this is a forced full rescan. Files that produce a finding
@@ -2230,7 +2240,7 @@ func (s *phpContentScan) scanDir(ctx context.Context, dir string, maxDepth int, 
 	}
 	entries, err := readAccountDir(ctx, dir)
 	if err != nil {
-		siteReadGapsFrom(ctx).addError(dir, err)
+		markPHPContentReadError(ctx, dir, err)
 		// A directory that is gone has no files left to cache. One we cannot
 		// read may still hold them, so its stamps stay.
 		if os.IsNotExist(err) {
@@ -2346,7 +2356,7 @@ func (s *phpContentScan) scanFile(ctx context.Context, fullPath string, overlay 
 		f, err = osFS.Open(fullPath)
 	}
 	if err != nil {
-		siteReadGapsFrom(ctx).addError(fullPath, err)
+		markPHPContentReadError(ctx, fullPath, err)
 		return
 	}
 	defer func() { _ = f.Close() }()
@@ -2370,7 +2380,11 @@ func (s *phpContentScan) scanFile(ctx context.Context, fullPath string, overlay 
 	result := analyzePHPWindows(fullPath, head, tail, offset, ok)
 	readOK = result.readOK
 	if !readOK {
-		siteReadGapsFrom(ctx).add(fullPath)
+		if g := siteReadGapsFrom(ctx); g != nil {
+			g.add(fullPath)
+		} else if openStatErr == nil && opened.Mode().IsRegular() {
+			markCheckIncomplete(ctx, "php_content")
+		}
 	}
 	if result.severity >= 0 {
 		var digest string

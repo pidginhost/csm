@@ -346,7 +346,7 @@ func TestScanForMaliciousSymlinks_Smoke(t *testing.T) {
 	})
 
 	var findings []alert.Finding
-	scanForMaliciousSymlinks("/home/alice/public_html", "alice", "/home/alice", 3, &findings)
+	scanForMaliciousSymlinks(context.Background(), "/home/alice/public_html", "alice", "/home/alice", 3, &findings)
 }
 
 // isSymlinkSafe: each of the cPanel "safe" roots.

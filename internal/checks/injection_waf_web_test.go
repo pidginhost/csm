@@ -95,7 +95,7 @@ func TestCheckFirewallWithConfig(t *testing.T) {
 	// Mock nft to fail (table not found) so the function early-returns
 	// with the critical "table not found" finding without touching state.
 	withMockCmd(t, &mockCmd{
-		runAllowNonZero: func(name string, args ...string) ([]byte, error) {
+		run: func(name string, args ...string) ([]byte, error) {
 			return nil, fmt.Errorf("nft: table inet csm: No such file or directory")
 		},
 	})

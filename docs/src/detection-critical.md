@@ -9,6 +9,15 @@ The tables below name the finding identifiers CSM emits, grouped by area. Most a
 
 Checks that need cPanel are skipped on plain Linux hosts. See [Platform Support](#platform-support).
 
+### Checks that cannot finish
+
+A check that can raise a Critical finding does not take a failed read for a clean host. When a file, listing or command it needs fails or times out:
+
+- Its earlier findings stay active until a run can look again.
+- What the run did find is still reported.
+
+A log, file or program that the host does not have is not a failure.
+
 ## Process & System
 
 | Check | Description |

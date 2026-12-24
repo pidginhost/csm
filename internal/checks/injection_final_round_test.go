@@ -163,9 +163,7 @@ func TestCheckForwardersValiasAndVfilterDetection(t *testing.T) {
 func TestCheckPHPProcessesDetectsSuspiciousPath(t *testing.T) {
 	withMockPasswd(t, "alice:x:1001:1001::/home/alice:/bin/bash\n")
 	withMockOS(t, &mockOS{
-		glob: func(pattern string) ([]string, error) {
-			return []string{"/proc/4242/cmdline", "/proc/4243/cmdline"}, nil
-		},
+		readDir: procDir("4242", "4243"),
 		readFile: func(name string) ([]byte, error) {
 			switch {
 			case strings.HasSuffix(name, "/4242/cmdline"):
@@ -207,9 +205,7 @@ func TestCheckPHPProcessesDetectsSuspiciousPath(t *testing.T) {
 
 func TestCheckPHPProcessesSkipsBenignLsphp(t *testing.T) {
 	withMockOS(t, &mockOS{
-		glob: func(pattern string) ([]string, error) {
-			return []string{"/proc/5000/cmdline"}, nil
-		},
+		readDir: procDir("5000"),
 		readFile: func(name string) ([]byte, error) {
 			if strings.HasSuffix(name, "/cmdline") {
 				// lsphp running legitimate public_html script
@@ -227,9 +223,7 @@ func TestCheckPHPProcessesSkipsBenignLsphp(t *testing.T) {
 
 func TestCheckPHPProcessesDoesNotAttributeMissingUIDToRoot(t *testing.T) {
 	withMockOS(t, &mockOS{
-		glob: func(pattern string) ([]string, error) {
-			return []string{"/proc/4242/cmdline"}, nil
-		},
+		readDir: procDir("4242"),
 		readFile: func(name string) ([]byte, error) {
 			if strings.HasSuffix(name, "/4242/cmdline") {
 				return []byte("lsphp\x00/tmp/evil.php\x00"), nil

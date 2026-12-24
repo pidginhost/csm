@@ -155,7 +155,7 @@ func TestDiscoverShadowFilesUsesMtimeRankBeforeCap(t *testing.T) {
 		}),
 	})
 
-	got := discoverShadowFiles(context.Background(), 1)
+	got, _ := discoverShadowFiles(context.Background(), 1)
 	if len(got) != 1 {
 		t.Fatalf("len(got) = %d, want 1: %+v", len(got), got)
 	}

@@ -27,6 +27,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - PHP Shield keeps loading recognised plugins when settings share a line, and doctor warns when PHP versions disagree about protection.
 - PHP Shield no longer loads a different plugin when a site uses an expression for its filename.
 - PHP Shield no longer loads a plugin that a later site setting overrides.
+- Critical alerts now stay listed when a later scan could not read what it needed, instead of clearing as if the server were clean.
+- One account can no longer keep old web shell, phishing and `.htaccess` alerts of other accounts listed.
 
 ### Changed
 

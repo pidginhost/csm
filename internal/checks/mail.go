@@ -26,6 +26,7 @@ func CheckMailQueue(ctx context.Context, cfg *config.Config, _ *state.Store) []a
 		if errors.Is(err, errEximNotInstalled) {
 			return nil
 		}
+		markCheckIncomplete(ctx, "mail_queue")
 		// A queue depth CSM cannot read is a monitoring blind spot, not a
 		// clean bill of health. Reporting nothing here is what let a fully
 		// broken probe run unnoticed on a production host for months.

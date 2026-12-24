@@ -141,10 +141,9 @@ func parseResolvers() []string {
 	if loopback {
 		resolvers = append(resolvers, parseResolverFile(resolvedUpstreamsPath)...)
 		resolvers = append(resolvers, parseDNSMasqServerFile(dnsmasqConfigPath)...)
-		if paths, err := osFS.Glob(dnsmasqConfigGlob); err == nil {
-			for _, path := range paths {
-				resolvers = append(resolvers, parseDNSMasqServerFile(path)...)
-			}
+		paths, _ := osFS.Glob(dnsmasqConfigGlob)
+		for _, path := range paths {
+			resolvers = append(resolvers, parseDNSMasqServerFile(path)...)
 		}
 	}
 	seen := make(map[string]bool, len(resolvers))

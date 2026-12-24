@@ -122,14 +122,15 @@ func newTestStore(t *testing.T) *state.Store {
 }
 
 // grepStubReturning configures cmdExec so any call to `grep` returns the
-// supplied bytes with a nil error. RunAllowNonZero is what the production
-// code calls; it suppresses grep's exit-1 ("no match") return, so for tests
-// we always return a nil error — the bytes drive the behaviour.
+// supplied bytes, or exit 1 like the real one when there are none.
 func grepStubReturning(out []byte) *mockCmd {
 	return &mockCmd{
-		runAllowNonZero: func(name string, args ...string) ([]byte, error) {
+		run: func(name string, args ...string) ([]byte, error) {
 			if name != "grep" {
 				return nil, nil
+			}
+			if len(out) == 0 {
+				return nil, exitStatus(1)
 			}
 			return out, nil
 		},
@@ -202,8 +203,7 @@ type=SYSCALL msg=audit(2.0:2): a0=38 auid=1001 uid=1001 comm="y" exe="/y" key="c
 }
 
 func TestCheckAFAlgSocketUsage_NoMatchesIsBenign(t *testing.T) {
-	// grep with no match returns empty stdout and exit 1; RunAllowNonZero
-	// hands us empty bytes and a nil error.
+	// grep with no match returns empty stdout and exit 1.
 	withMockCmd(t, grepStubReturning(nil))
 	st := newTestStore(t)
 	got := CheckAFAlgSocketUsage(context.Background(), &config.Config{}, st)

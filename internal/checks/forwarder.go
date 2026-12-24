@@ -295,6 +295,9 @@ func CheckForwarders(ctx context.Context, cfg *config.Config, st *state.Store) [
 	}
 	maxFiles := accountScanMaxFiles(ctx, cfg)
 	valiasFiles, baselineComplete := inventoryGlob(st.Baselining(), "/etc/valiases/*")
+	if !baselineComplete {
+		markCheckIncomplete(ctx, "email_forwarder_audit")
+	}
 	baselineComplete = baselineComplete && scanCoversAllFiles(valiasFiles, maxFiles)
 	rankedValiasFiles := rankPathsByMtimeDesc(ctx, valiasFiles, maxFiles)
 	if ctx.Err() != nil {
@@ -317,6 +320,9 @@ func CheckForwarders(ctx context.Context, cfg *config.Config, st *state.Store) [
 		return findings
 	}
 	vfilterFiles, complete := inventoryGlob(st.Baselining(), "/etc/vfilters/*")
+	if !complete {
+		markCheckIncomplete(ctx, "email_forwarder_audit")
+	}
 	baselineComplete = baselineComplete && complete
 	baselineComplete = baselineComplete && scanCoversAllFiles(vfilterFiles, maxFiles)
 	rankedVfilterFiles := rankPathsByMtimeDesc(ctx, vfilterFiles, maxFiles)
@@ -373,6 +379,7 @@ func scanCoversAllFiles(paths []string, maxFiles int) bool {
 func auditValiasFileWithStatus(ctx context.Context, path, domain string, localDomains map[string]bool, cfg *config.Config) ([]alert.Finding, bool) {
 	f, err := osFS.Open(path)
 	if err != nil {
+		markTenantReadError(ctx, "email_forwarder_audit", err)
 		return nil, false
 	}
 	defer f.Close()
@@ -392,6 +399,7 @@ func auditValiasFileWithStatus(ctx context.Context, path, domain string, localDo
 	db := store.Global()
 	var findings []alert.Finding
 	complete := err == nil
+	markTenantReadError(ctx, "email_forwarder_audit", err)
 	if !complete && baselineBatch(ctx) != nil {
 		return nil, false
 	}
@@ -470,6 +478,7 @@ func auditVfilterFileWithStatus(ctx context.Context, path, domain string, localD
 		return []alert.Finding{finding}, baselineBatch(ctx) == nil
 	}
 	if err != nil {
+		markTenantReadError(ctx, "email_forwarder_audit", err)
 		return nil, false
 	}
 

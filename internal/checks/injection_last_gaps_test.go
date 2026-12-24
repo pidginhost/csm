@@ -21,7 +21,7 @@ import (
 
 func TestCheckFirewallEnabled_MissingNftCriticalFinding(t *testing.T) {
 	calls := 0
-	withMockCmd(t, &mockCmd{runAllowNonZero: func(name string, _ ...string) ([]byte, error) {
+	withMockCmd(t, &mockCmd{run: func(name string, _ ...string) ([]byte, error) {
 		calls++
 		if name != "nft" {
 			t.Fatalf("unexpected command %q", name)
@@ -435,7 +435,7 @@ func TestDiscoverShadowFiles_SkipsShortPaths(t *testing.T) {
 			return []string{"/home/shadow"}, nil
 		},
 	})
-	got := discoverShadowFiles(context.Background(), 0)
+	got, _ := discoverShadowFiles(context.Background(), 0)
 	if len(got) != 0 {
 		t.Errorf("malformed path should be skipped, got %v", got)
 	}
@@ -449,7 +449,7 @@ func TestReadShadowFile_OpenError(t *testing.T) {
 			return nil, os.ErrPermission
 		},
 	})
-	got := readShadowFile(shadowFile{path: "/tmp/whatever", account: "a", domain: "b"})
+	got, _ := readShadowFile(shadowFile{path: "/tmp/whatever", account: "a", domain: "b"})
 	if got != nil {
 		t.Errorf("open failure should return nil, got %v", got)
 	}

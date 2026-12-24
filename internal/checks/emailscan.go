@@ -79,7 +79,7 @@ func CheckOutboundEmailContent(ctx context.Context, cfg *config.Config, _ *state
 	var findings []alert.Finding
 
 	// Read recent outbound messages from the Exim main log
-	lines := tailFile(platform.EximMainLog, 200)
+	lines := tailCheckedLog(ctx, "email_content", platform.EximMainLog, 200)
 	if len(lines) == 0 {
 		return nil
 	}
@@ -102,7 +102,7 @@ func CheckOutboundEmailContent(ctx context.Context, cfg *config.Config, _ *state
 		scanned[msgID] = true
 
 		// Scan the message
-		result := scanEximMessage(msgID, sender)
+		result := scanEximMessage(ctx, msgID, sender)
 		if result != nil {
 			findings = append(findings, *result)
 		}
@@ -112,16 +112,18 @@ func CheckOutboundEmailContent(ctx context.Context, cfg *config.Config, _ *state
 }
 
 // scanEximMessage reads an Exim spool message and checks for suspicious content.
-func scanEximMessage(msgID, sender string) *alert.Finding {
+func scanEximMessage(ctx context.Context, msgID, sender string) *alert.Finding {
 	var headerPath, bodyPath string
 	for _, dir := range eximSpoolMessageDirs(msgID) {
 		h := filepath.Join(dir, msgID+"-H")
 		b := filepath.Join(dir, msgID+"-D")
-		if _, err := osFS.Stat(h); err == nil {
+		_, err := osFS.Stat(h)
+		if err == nil {
 			headerPath = h
 			bodyPath = b
 			break
 		}
+		markScanReadError(ctx, "email_content", err)
 	}
 
 	if headerPath == "" {
@@ -135,6 +137,8 @@ func scanEximMessage(msgID, sender string) *alert.Finding {
 	// lines within this buffer and retains headers preceding a malformed tail.
 	headerData, _, err := readRegularFileHead(headerPath, maxSpoolHeaderBytes)
 	if err != nil {
+		// Exim removes a message as soon as it is delivered.
+		markScanReadError(ctx, "email_content", err)
 		return nil
 	}
 	mimeHeaders := emime.ParseSpoolMIMEHeaders(headerData)
@@ -196,7 +200,8 @@ func scanEximMessage(msgID, sender string) *alert.Finding {
 
 	// Read and analyze a bounded body sample; the rest of the body is never
 	// read into memory.
-	bodyData, _, _ := readRegularFileHead(bodyPath, emailBodySampleSize)
+	bodyData, _, err := readRegularFileHead(bodyPath, emailBodySampleSize)
+	markScanReadError(ctx, "email_content", err)
 	if len(bodyData) > 0 {
 		bodyLower := strings.ToLower(string(bodyData))
 		indicators = append(indicators, bodyContentIndicators(bodyLower)...)

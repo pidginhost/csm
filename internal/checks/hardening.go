@@ -143,8 +143,7 @@ func hasOpenBasedir(user string) bool {
 func CheckSymlinkAttacks(ctx context.Context, _ *config.Config, _ *state.Store) []alert.Finding {
 	var findings []alert.Finding
 
-	homeDirs, _ := GetScanHomeDirs(ctx)
-	for _, homeEntry := range homeDirs {
+	for _, homeEntry := range scanHomeDirsWithCoverage(ctx, "symlink_attacks") {
 		if !homeEntry.IsDir() {
 			continue
 		}
@@ -152,21 +151,19 @@ func CheckSymlinkAttacks(ctx context.Context, _ *config.Config, _ *state.Store) 
 		homeDir := scanHomeDirPath(homeEntry)
 		docRoot := filepath.Join(homeDir, "public_html")
 
-		scanForMaliciousSymlinks(docRoot, user, homeDir, 4, &findings)
+		scanForMaliciousSymlinks(ctx, docRoot, user, homeDir, 4, &findings)
 	}
 
 	return findings
 }
 
-func scanForMaliciousSymlinks(dir, user, homeDir string, maxDepth int, findings *[]alert.Finding) {
+func scanForMaliciousSymlinks(ctx context.Context, dir, user, homeDir string, maxDepth int, findings *[]alert.Finding) {
 	if maxDepth <= 0 {
 		return
 	}
 
 	entries, err := osFS.ReadDir(dir)
-	if err != nil {
-		return
-	}
+	markTenantReadError(ctx, "symlink_attacks", err)
 
 	for _, entry := range entries {
 		fullPath := filepath.Join(dir, entry.Name())
@@ -174,7 +171,7 @@ func scanForMaliciousSymlinks(dir, user, homeDir string, maxDepth int, findings 
 		// Check if it's a symlink
 		if entry.Type()&os.ModeSymlink == 0 {
 			if entry.IsDir() {
-				scanForMaliciousSymlinks(fullPath, user, homeDir, maxDepth-1, findings)
+				scanForMaliciousSymlinks(ctx, fullPath, user, homeDir, maxDepth-1, findings)
 			}
 			continue
 		}
@@ -182,6 +179,7 @@ func scanForMaliciousSymlinks(dir, user, homeDir string, maxDepth int, findings 
 		// It's a symlink - read the target
 		target, err := osFS.Readlink(fullPath)
 		if err != nil {
+			markTenantReadError(ctx, "symlink_attacks", err)
 			continue
 		}
 

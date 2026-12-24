@@ -33,6 +33,29 @@ import (
 // this to keep the suite fast.
 var wafRulesAssembleRetryDelay = 30 * time.Second
 
+// readErrorFunc receives the errors a helper would otherwise drop, for the
+// caller that must know whether the answer is complete. Nil drops them.
+type readErrorFunc func(error)
+
+func (f readErrorFunc) report(err error) {
+	if f != nil && err != nil {
+		f(err)
+	}
+}
+
+var errNoCommandOutput = errors.New("command timed out or printed nothing")
+
+// runWHMAPI reports a call that failed or, because a timeout looks that way,
+// printed nothing.
+func runWHMAPI(onError readErrorFunc, args ...string) []byte {
+	out, err := runCmd("whmapi1", args...)
+	if err == nil && len(out) == 0 {
+		err = errNoCommandOutput
+	}
+	onError.report(err)
+	return out
+}
+
 // CheckWAFStatus verifies that ModSecurity is loaded, the engine is in
 // enforcement mode (not DetectionOnly), OWASP/Comodo rules are active,
 // and rules are up to date.
@@ -47,7 +70,10 @@ func CheckWAFStatus(ctx context.Context, cfg *config.Config, _ *state.Store) []a
 		return findings
 	}
 
-	modsecActive := modsecDetected(info)
+	// Everything read here belongs to root, so a file that is there and cannot
+	// be read is a failed look, never a tenant's doing.
+	onError := readErrorFunc(func(err error) { markScanReadError(ctx, "waf_status", err) })
+	modsecActive := modsecDetected(info, onError)
 
 	if !modsecActive {
 		findings = append(findings, alert.Finding{
@@ -60,7 +86,7 @@ func CheckWAFStatus(ctx context.Context, cfg *config.Config, _ *state.Store) []a
 	}
 
 	// --- Engine mode check ---
-	engineMode := checkEngineMode(info)
+	engineMode := checkEngineMode(info, onError)
 	if engineMode == "detectiononly" {
 		findings = append(findings, alert.Finding{
 			Severity: alert.High,
@@ -72,7 +98,7 @@ func CheckWAFStatus(ctx context.Context, cfg *config.Config, _ *state.Store) []a
 
 	// --- Rule vendor check ---
 	ruleDirs := modsecRuleDirs(info)
-	hasRules := probeWAFRules(info, ruleDirs)
+	hasRules := probeWAFRules(info, ruleDirs, onError)
 
 	// cPanel+LiteSpeed: cPanel's nightly modsec_assemble rewrites the
 	// vendor tree in place, so for ~6-10s both `whmapi1
@@ -87,7 +113,7 @@ func CheckWAFStatus(ctx context.Context, cfg *config.Config, _ *state.Store) []a
 		case <-ctx.Done():
 			return findings
 		}
-		hasRules = probeWAFRules(info, ruleDirs)
+		hasRules = probeWAFRules(info, ruleDirs, onError)
 	}
 
 	if !hasRules {
@@ -101,7 +127,7 @@ func CheckWAFStatus(ctx context.Context, cfg *config.Config, _ *state.Store) []a
 
 	// --- Rule age check + auto-update ---
 	if hasRules {
-		staleAge := checkRuleAge(info, ruleDirs)
+		staleAge := checkRuleAge(info, ruleDirs, onError)
 		if staleAge > 0 {
 			// Attempt auto-update before alerting
 			updated := false
@@ -110,7 +136,7 @@ func CheckWAFStatus(ctx context.Context, cfg *config.Config, _ *state.Store) []a
 			}
 			if updated {
 				// Re-check age after update
-				staleAge = checkRuleAge(info, ruleDirs)
+				staleAge = checkRuleAge(info, ruleDirs, onError)
 			}
 			if staleAge > 0 {
 				findings = append(findings, alert.Finding{
@@ -145,7 +171,7 @@ func CheckWAFStatus(ctx context.Context, cfg *config.Config, _ *state.Store) []a
 	// --- Disabled ModSecurity scopes ---
 	// whmapi1 reports disabled *rules*, never a disabled engine, so this
 	// reads the userdata and conf.d state that actually gates filtering.
-	findings = append(findings, modsecDisabledFindings(info)...)
+	findings = append(findings, modsecDisabledFindings(info, onError)...)
 
 	return findings
 }
@@ -154,9 +180,9 @@ func CheckWAFStatus(ctx context.Context, cfg *config.Config, _ *state.Store) []a
 // active-config list or the on-disk vendor/CRS directories -- currently
 // reports rules. Used by CheckWAFStatus directly and again on retry
 // for the cPanel+LiteSpeed modsec_assemble race.
-func probeWAFRules(info platform.Info, ruleDirs []string) bool {
+func probeWAFRules(info platform.Info, ruleDirs []string, onError readErrorFunc) bool {
 	if info.IsCPanel() {
-		if activeRules, ok := cPanelActiveRules(); ok {
+		if activeRules, ok := cPanelActiveRules(onError); ok {
 			if activeRules.present {
 				return true
 			}
@@ -167,9 +193,9 @@ func probeWAFRules(info platform.Info, ruleDirs []string) bool {
 			if info.WebServer != platform.WSLiteSpeed {
 				return false
 			}
-			return hasRuleArtifacts(ruleDirs)
+			return hasRuleArtifacts(ruleDirs, onError)
 		}
-		if out, _ := runCmd("whmapi1", "modsec_get_vendors"); out != nil {
+		if out := runWHMAPI(onError, "modsec_get_vendors"); out != nil {
 			outStr := string(out)
 			if strings.Contains(outStr, "comodo") || strings.Contains(outStr, "owasp") ||
 				strings.Contains(outStr, "OWASP") || strings.Contains(outStr, "Comodo") {
@@ -177,25 +203,26 @@ func probeWAFRules(info platform.Info, ruleDirs []string) bool {
 			}
 		}
 	}
-	return hasRuleArtifacts(ruleDirs)
+	return hasRuleArtifacts(ruleDirs, onError)
 }
 
 // modsecDetected returns true if a ModSecurity module is loaded for the
 // detected web server. It first consults the platform layer, then falls
 // back to scanning config files.
-func modsecDetected(info platform.Info) bool {
+func modsecDetected(info platform.Info, onError readErrorFunc) bool {
 	// cPanel fast path
 	if info.IsCPanel() {
-		if out, _ := runCmd("whmapi1", "modsec_is_installed"); out != nil &&
+		if out := runWHMAPI(onError, "modsec_is_installed"); out != nil &&
 			strings.Contains(string(out), "installed: 1") {
 			return true
 		}
 	}
 
 	// Generic file-based probes per web server
-	for _, conf := range expandPathGlobs(modsecActivationCandidates(info)) {
+	for _, conf := range expandPathGlobs(modsecActivationCandidates(info), onError) {
 		data, err := osFS.ReadFile(conf)
 		if err != nil {
+			onError.report(err)
 			continue
 		}
 		if modsecEnabledInConfig(info, string(data)) {
@@ -296,13 +323,15 @@ func modsecEnabledInConfig(info platform.Info, contents string) bool {
 	return false
 }
 
-func expandPathGlobs(paths []string) []string {
+func expandPathGlobs(paths []string, onError readErrorFunc) []string {
 	var expanded []string
 	seen := make(map[string]struct{})
 	for _, candidate := range paths {
 		matches := []string{candidate}
 		if strings.ContainsAny(candidate, "*?[") {
-			if globbed, err := osFS.Glob(candidate); err == nil && len(globbed) > 0 {
+			globbed, err := osFS.Glob(candidate)
+			onError.report(err)
+			if len(globbed) > 0 {
 				matches = globbed
 			}
 		}
@@ -378,9 +407,9 @@ func wafRulesStaleHint(info platform.Info) string {
 // distro package's file is never consulted on cPanel: an inactive file
 // reported as the host setting would manufacture a false unprotected
 // Critical. Returns "on", "detectiononly", "off", or "" if unknown.
-func checkEngineMode(info platform.Info) string {
+func checkEngineMode(info platform.Info, onError readErrorFunc) string {
 	if info.IsCPanel() {
-		return cPanelEngineMode(info)
+		return cPanelEngineMode(info, onError)
 	}
 
 	configPaths := modsecConfigCandidates(info)
@@ -391,7 +420,7 @@ func checkEngineMode(info platform.Info) string {
 	)
 
 	for _, path := range configPaths {
-		if mode := engineModeInFile(path); mode != "" {
+		if mode := engineModeInFile(path, onError); mode != "" {
 			return mode
 		}
 	}
@@ -425,7 +454,7 @@ func cPanelModsecEngineChain(configDir string) [][]string {
 // parser cannot interpret authoritatively, makes the effective mode
 // unknown: guessing from the files around it could hide a DetectionOnly
 // set through WHM or report a stale On.
-func cPanelEngineMode(info platform.Info) string {
+func cPanelEngineMode(info platform.Info, onError readErrorFunc) string {
 	configDir := filepath.Clean(info.ApacheCompatibleConfigDir())
 	if configDir == "." || configDir == string(filepath.Separator) {
 		return ""
@@ -438,6 +467,7 @@ func cPanelEngineMode(info platform.Info) string {
 				if errors.Is(err, os.ErrNotExist) {
 					continue
 				}
+				onError.report(err)
 				return ""
 			}
 			if !known {
@@ -455,8 +485,9 @@ func cPanelEngineMode(info platform.Info) string {
 
 // engineModeInFile is the distro-package form of engineDirectiveInFile: a
 // missing, unreadable or ambiguous file simply yields unknown.
-func engineModeInFile(path string) string {
+func engineModeInFile(path string, onError readErrorFunc) string {
 	mode, known, err := engineDirectiveInFile(path)
+	onError.report(err)
 	if err != nil || !known {
 		return ""
 	}
@@ -646,10 +677,10 @@ func activeModSecurityIfModule(label string) (active, known bool) {
 // decides the reported age. On other platforms, and when the API is
 // unavailable, retaining the former oldest-file behavior is conservative: a
 // fresh candidate tree that is not loaded must not hide stale rules in use.
-func checkRuleAge(info platform.Info, ruleDirs []string) int {
+func checkRuleAge(info platform.Info, ruleDirs []string, onError readErrorFunc) int {
 	artifactMtime := oldestRuleArtifact
 	if info.IsCPanel() {
-		activeRules, ok := cPanelActiveRules()
+		activeRules, ok := cPanelActiveRules(onError)
 		if ok {
 			if !activeRules.present || len(activeRules.vendorDirs) == 0 {
 				return 0
@@ -659,7 +690,7 @@ func checkRuleAge(info platform.Info, ruleDirs []string) int {
 		}
 	}
 
-	mtime, found := artifactMtime(ruleDirs)
+	mtime, found := artifactMtime(ruleDirs, onError)
 	if !found {
 		return 0
 	}
@@ -671,8 +702,8 @@ func checkRuleAge(info platform.Info, ruleDirs []string) int {
 	return 0
 }
 
-func hasRuleArtifacts(ruleDirs []string) bool {
-	_, found := newestRuleArtifact(ruleDirs)
+func hasRuleArtifacts(ruleDirs []string, onError readErrorFunc) bool {
+	_, found := newestRuleArtifact(ruleDirs, onError)
 	return found
 }
 
@@ -714,13 +745,14 @@ type cPanelActiveRuleState struct {
 // cPanel permits individual files to override it in either direction. The
 // boolean is false when WHM cannot provide an authoritative mapping, in which
 // case callers retain conservative filesystem behavior.
-func cPanelActiveRules() (cPanelActiveRuleState, bool) {
-	out, err := runCmd("whmapi1", "modsec_get_configs", "--output=json")
-	if err != nil || len(out) == 0 {
+func cPanelActiveRules(onError readErrorFunc) (cPanelActiveRuleState, bool) {
+	out := runWHMAPI(onError, "modsec_get_configs", "--output=json")
+	if len(out) == 0 {
 		return cPanelActiveRuleState{}, false
 	}
 	var configsResponse cPanelModSecConfigsResponse
 	if unmarshalErr := json.Unmarshal(out, &configsResponse); unmarshalErr != nil || configsResponse.Metadata.Result != 1 {
+		onError.report(unmarshalErr)
 		return cPanelActiveRuleState{}, false
 	}
 
@@ -739,12 +771,13 @@ func cPanelActiveRules() (cPanelActiveRuleState, bool) {
 		return activeRules, true
 	}
 
-	out, err = runCmd("whmapi1", "modsec_get_vendors", "--output=json")
-	if err != nil || len(out) == 0 {
+	out = runWHMAPI(onError, "modsec_get_vendors", "--output=json")
+	if len(out) == 0 {
 		return cPanelActiveRuleState{}, false
 	}
 	var vendorsResponse cPanelModSecVendorsResponse
 	if unmarshalErr := json.Unmarshal(out, &vendorsResponse); unmarshalErr != nil || vendorsResponse.Metadata.Result != 1 {
+		onError.report(unmarshalErr)
 		return cPanelActiveRuleState{}, false
 	}
 
@@ -778,11 +811,11 @@ func cPanelActiveRules() (cPanelActiveRuleState, bool) {
 // ruleset are not all rewritten by every update, so its newest artifact is the
 // useful refresh signal. Every loaded ruleset must stay current, making the
 // oldest of those per-directory refresh times the value to check.
-func oldestRulesetRefresh(ruleDirs []string) (time.Time, bool) {
+func oldestRulesetRefresh(ruleDirs []string, onError readErrorFunc) (time.Time, bool) {
 	var oldest time.Time
 	found := false
 	for _, dir := range ruleDirs {
-		newest, ok := newestRuleArtifact([]string{dir})
+		newest, ok := newestRuleArtifact([]string{dir}, onError)
 		if !ok {
 			continue
 		}
@@ -794,19 +827,19 @@ func oldestRulesetRefresh(ruleDirs []string) (time.Time, bool) {
 	return oldest, found
 }
 
-func newestRuleArtifact(ruleDirs []string) (time.Time, bool) {
-	return ruleArtifactMtime(ruleDirs, func(candidate, current time.Time) bool {
+func newestRuleArtifact(ruleDirs []string, onError readErrorFunc) (time.Time, bool) {
+	return ruleArtifactMtime(ruleDirs, onError, func(candidate, current time.Time) bool {
 		return candidate.After(current)
 	})
 }
 
-func oldestRuleArtifact(ruleDirs []string) (time.Time, bool) {
-	return ruleArtifactMtime(ruleDirs, func(candidate, current time.Time) bool {
+func oldestRuleArtifact(ruleDirs []string, onError readErrorFunc) (time.Time, bool) {
+	return ruleArtifactMtime(ruleDirs, onError, func(candidate, current time.Time) bool {
 		return candidate.Before(current)
 	})
 }
 
-func ruleArtifactMtime(ruleDirs []string, replace func(time.Time, time.Time) bool) (time.Time, bool) {
+func ruleArtifactMtime(ruleDirs []string, onError readErrorFunc, replace func(time.Time, time.Time) bool) (time.Time, bool) {
 	var selected time.Time
 	found := false
 	pending := append([]string(nil), ruleDirs...)
@@ -820,9 +853,7 @@ func ruleArtifactMtime(ruleDirs []string, replace func(time.Time, time.Time) boo
 		}
 		visited[dir] = struct{}{}
 		entries, err := osFS.ReadDir(dir)
-		if err != nil {
-			continue
-		}
+		onError.report(err)
 		for _, entry := range entries {
 			path := filepath.Join(dir, entry.Name())
 			if entry.IsDir() {
@@ -834,6 +865,7 @@ func ruleArtifactMtime(ruleDirs []string, replace func(time.Time, time.Time) boo
 			}
 			info, err := entry.Info()
 			if err != nil {
+				onError.report(err)
 				continue
 			}
 			if !found || replace(info.ModTime(), selected) {

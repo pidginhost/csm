@@ -44,7 +44,7 @@ func inventoryHomeGlob(ctx context.Context, baseline bool, parts ...string) ([]s
 	complete := err == nil
 	var files []string
 	for _, pattern := range patterns {
-		matches, ok := checkedWebRootGlob(pattern)
+		matches, ok := checkedAccountGlob(pattern)
 		files = append(files, matches...)
 		complete = complete && ok
 	}

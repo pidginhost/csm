@@ -209,7 +209,7 @@ func currentVPCoverage(findings []alert.Finding) vpCoverage {
 	if !info.IsCPanel() {
 		return vpCoverage{}
 	}
-	cov := vpCoverage{engineMode: checkEngineMode(info)}
+	cov := vpCoverage{engineMode: checkEngineMode(info, nil)}
 	if data, err := osFS.ReadFile(userdataDomainsPath); err == nil {
 		cov.aliases = vhostAliasSets(string(data))
 	}

@@ -30,7 +30,7 @@ const v6FirewallBase = `table inet csm {
 
 func TestCheckFirewallV6ElementChangeDoesNotFlipHash(t *testing.T) {
 	withMockCmd(t, &mockCmd{
-		runAllowNonZero: func(name string, args ...string) ([]byte, error) {
+		run: func(name string, args ...string) ([]byte, error) {
 			return []byte(v6FirewallBase), nil
 		},
 	})
@@ -47,7 +47,7 @@ func TestCheckFirewallV6ElementChangeDoesNotFlipHash(t *testing.T) {
 	// Only the dynamic IPv6 membership changes (an a-f-prefixed address added).
 	mutated := strings.Replace(v6FirewallBase, "fe80::1234 }", "fe80::1234,\n\t\t\t     abcd::9999 }", 1)
 	withMockCmd(t, &mockCmd{
-		runAllowNonZero: func(name string, args ...string) ([]byte, error) {
+		run: func(name string, args ...string) ([]byte, error) {
 			return []byte(mutated), nil
 		},
 	})
@@ -63,7 +63,7 @@ func TestCheckFirewallV6ElementChangeDoesNotFlipHash(t *testing.T) {
 // IPv6 element blocks are present, so the fix does not over-skip real edits.
 func TestCheckFirewallV6StructuralChangeStillDetected(t *testing.T) {
 	withMockCmd(t, &mockCmd{
-		runAllowNonZero: func(name string, args ...string) ([]byte, error) {
+		run: func(name string, args ...string) ([]byte, error) {
 			return []byte(v6FirewallBase), nil
 		},
 	})
@@ -79,7 +79,7 @@ func TestCheckFirewallV6StructuralChangeStillDetected(t *testing.T) {
 
 	mutated := strings.Replace(v6FirewallBase, "chain output { }", "chain output { }\n\tchain forward { }", 1)
 	withMockCmd(t, &mockCmd{
-		runAllowNonZero: func(name string, args ...string) ([]byte, error) {
+		run: func(name string, args ...string) ([]byte, error) {
 			return []byte(mutated), nil
 		},
 	})

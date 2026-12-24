@@ -3,6 +3,7 @@ package checks
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -23,6 +24,9 @@ const DetachedWebProcessCheck = "detached_web_process"
 // background, such as an image conversion, out of the report.
 const detachedWebProcessMinAge = 5 * time.Minute
 
+// detachedWebProcessOwner is the check's name in the runner.
+const detachedWebProcessOwner = "detached_processes"
+
 type webSocketHolder struct {
 	pid     int
 	exe     string
@@ -34,30 +38,43 @@ type webSocketHolder struct {
 // CheckDetachedWebProcesses reports non-root processes that hold a PHP
 // handler's listening socket without a web runtime in their ancestry.
 func CheckDetachedWebProcesses(ctx context.Context, _ *config.Config, _ *state.Store) []alert.Finding {
-	listeners := unixListeners()
+	listeners, err := unixListeners()
+	if err != nil {
+		markCheckIncomplete(ctx, detachedWebProcessOwner)
+	}
 	if len(listeners) == 0 || ctx.Err() != nil {
 		return nil
 	}
-	procs, _ := osFS.Glob("/proc/[0-9]*")
+	// Without the uptime no process can be shown to be old enough.
+	if _, ok := procUptime(); !ok {
+		markCheckIncomplete(ctx, detachedWebProcessOwner)
+	}
 	heldByPHP := make(map[string]bool)
 	var holders []webSocketHolder
 	now := time.Now()
-	for _, dir := range procs {
+	for _, id := range processIDs(ctx, detachedWebProcessOwner) {
 		if ctx.Err() != nil {
 			return nil
 		}
-		id := filepath.Base(dir)
 		pid, ok := parseProcessPID(id)
 		if !ok {
 			continue
 		}
 		start, ok := procStartTicks(id)
 		if !ok {
+			markLiveProcessUnread(ctx, detachedWebProcessOwner, id)
 			continue
 		}
-		exe := getProcessExe(id)
+		// A kernel thread has no executable link, which reads as absent.
+		exe, exeErr := osFS.Readlink(filepath.Join("/proc", id, "exe"))
+		if procReadFailed(exeErr) {
+			markCheckIncomplete(ctx, detachedWebProcessOwner)
+		}
 		php := isServerPHPExe(exe)
 		uid := getProcessUID(id)
+		if uid == "" {
+			markLiveProcessUnread(ctx, detachedWebProcessOwner, id)
+		}
 		// Descriptor tables can be large. Only PHP workers and eligible detached
 		// processes can contribute evidence, so reject other processes first.
 		if !php && (exe == "" || uid == "" || uid == "0" || isWebServerExe(exe) ||
@@ -105,7 +122,7 @@ func CheckDetachedWebProcesses(ctx context.Context, _ *config.Config, _ *state.S
 		if !ok {
 			continue
 		}
-		cmdline, _ := osFS.ReadFile(filepath.Join("/proc", id, "cmdline"))
+		cmdline, _ := readProcessFile(ctx, detachedWebProcessOwner, id, "cmdline")
 		// A scan spans many processes. Do not attach an old process's socket
 		// evidence to a replacement PID, executable or account.
 		if !h.current() {
@@ -138,6 +155,14 @@ func CheckDetachedWebProcesses(ctx context.Context, _ *config.Config, _ *state.S
 		findings = append(findings, f)
 	}
 	return dropCoveredDetachedProcesses(findings)
+}
+
+// markLiveProcessUnread is for a helper that says only that it could not judge
+// a process: one that is still listed was not read, one that is gone was.
+func markLiveProcessUnread(ctx context.Context, owner, pid string) {
+	if _, err := osFS.Stat(filepath.Join("/proc", pid)); !os.IsNotExist(err) {
+		markCheckIncomplete(ctx, owner)
+	}
 }
 
 // procfs resolves executable symlinks. argv[0] is only used for BusyBox,
@@ -238,10 +263,10 @@ func detachedWebParent(id string) (int, bool) {
 }
 
 // unixListeners maps the inode of each listening unix socket to its path.
-func unixListeners() map[string]string {
+func unixListeners() (map[string]string, error) {
 	data, err := osFS.ReadFile("/proc/net/unix")
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	out := make(map[string]string)
 	for _, line := range strings.Split(string(data), "\n") {
@@ -250,7 +275,7 @@ func unixListeners() map[string]string {
 			out[inode] = path
 		}
 	}
-	return out
+	return out, nil
 }
 
 func parseUnixListener(line string) (inode, path string, ok bool) {
@@ -279,15 +304,22 @@ func parseUnixListener(line string) (inode, path string, ok bool) {
 // heldListeners returns the inodes of listening sockets in listeners that the
 // process holds open.
 func heldListeners(ctx context.Context, pid string, listeners map[string]string) []string {
-	fds, _ := osFS.Glob(filepath.Join("/proc", pid, "fd", "*"))
+	dir := filepath.Join("/proc", pid, "fd")
+	fds, err := osFS.ReadDir(dir)
+	if procReadFailed(err) {
+		markCheckIncomplete(ctx, detachedWebProcessOwner)
+	}
 	var held []string
 	seen := make(map[string]bool)
 	for _, fd := range fds {
 		if ctx.Err() != nil {
 			return nil
 		}
-		target, err := osFS.Readlink(fd)
+		target, err := osFS.Readlink(filepath.Join(dir, fd.Name()))
 		if err != nil {
+			if procReadFailed(err) {
+				markCheckIncomplete(ctx, detachedWebProcessOwner)
+			}
 			continue
 		}
 		inode, ok := strings.CutPrefix(target, "socket:[")

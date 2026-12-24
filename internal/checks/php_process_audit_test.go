@@ -15,9 +15,7 @@ import (
 
 func TestPHPProcessAuditKeepsDistinctObservations(t *testing.T) {
 	withMockOS(t, &mockOS{
-		glob: func(string) ([]string, error) {
-			return []string{"/proc/4242/cmdline", "/proc/4243/cmdline"}, nil
-		},
+		readDir: procDir("4242", "4243"),
 		readFile: func(path string) ([]byte, error) {
 			switch path {
 			case "/proc/4242/cmdline":

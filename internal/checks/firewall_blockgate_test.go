@@ -59,7 +59,7 @@ func TestFirewallCheckRequiresBlockGate(t *testing.T) {
 				SetIPBlocker(&monitoredFirewall{current: live, applied: gateListing(tc.applied, tc.applied), blockGateRequired: tc.applied})
 			} else {
 				SetIPBlocker(nil)
-				withMockCmd(t, &mockCmd{runAllowNonZero: func(string, ...string) ([]byte, error) { return []byte(live), nil }})
+				withMockCmd(t, &mockCmd{run: func(string, ...string) ([]byte, error) { return []byte(live), nil }})
 			}
 			cfg := &config.Config{}
 			cfg.Firewall = &firewall.FirewallConfig{Enabled: true, IPv6: true, BlockForwarded: tc.key}
@@ -89,7 +89,7 @@ func TestFirewallCheckMatchesGateDeclarations(t *testing.T) {
 	SetIPBlocker(nil)
 	live := strings.NewReplacer("chain preblock {", "chain preblock_old {", "chain blockgate {", "chain blockgate_old {").Replace(gateListing(true, true))
 	live = strings.Replace(live, "policy accept;", "policy accept;\n\t\tcomment \"chain preblock { and chain blockgate {\"", 1)
-	withMockCmd(t, &mockCmd{runAllowNonZero: func(string, ...string) ([]byte, error) { return []byte(live), nil }})
+	withMockCmd(t, &mockCmd{run: func(string, ...string) ([]byte, error) { return []byte(live), nil }})
 	st, err := state.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

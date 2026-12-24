@@ -85,12 +85,14 @@ func CheckWPBruteForce(ctx context.Context, cfg *config.Config, store *state.Sto
 	}
 
 	stats := newDomlogStats()
-	stats.callers = loadWebshellCallers(store)
+	stats.callers = loadWebshellCallers(ctx, store)
 	hostInfo := platform.Detect()
 	var centralPath string
 	var centralRecords []syslogRecord
 	for _, p := range hostInfo.AccessLogPaths {
-		if records := tailFileRecords(p, window); len(records) > 0 {
+		records, err := tailFileRecordsChecked(p, window)
+		markScanReadError(ctx, "wp_bruteforce", err)
+		if len(records) > 0 {
 			centralPath, centralRecords = p, records
 			break
 		}
@@ -102,7 +104,9 @@ func CheckWPBruteForce(ctx context.Context, cfg *config.Config, store *state.Sto
 
 	// 1. Per-domain domlogs -- primary source on LiteSpeed.
 	// Glob both SSL and non-SSL logs: attackers may use HTTP.
-	scanned := scanDomlogsStats(ctx, cfg, stats, centralPath)
+	scanned := scanDomlogsStats(ctx, cfg, stats, centralPath, func(err error) {
+		markTenantReadError(ctx, "wp_bruteforce", err)
+	})
 
 	// 2. Central access log -- supplement for non-vhost traffic.
 	// On LiteSpeed this mostly has WHM/server-level requests.
@@ -164,12 +168,10 @@ func discoverFreshDomlogs(ctx context.Context, maxFiles int, maxAge time.Duratio
 
 // globDomlogs globs one access-log pattern. A pattern below an account root
 // also covers registered homes on further partitions (/home2), where those
-// accounts keep their logs.
+// accounts keep their logs. A directory that cannot be listed is an error
+// next to the logs found elsewhere, never a reason to leave those unread.
 func globDomlogs(pattern string) ([]string, error) {
-	matches, err := scanGlob(pattern)
-	if err != nil {
-		return matches, err
-	}
+	matches, firstErr := scanGlob(pattern)
 	roots := accountHomeRoots()
 	for _, root := range roots {
 		rel, ok := strings.CutPrefix(pattern, filepath.Clean(root)+"/")
@@ -179,9 +181,12 @@ func globDomlogs(pattern string) ([]string, error) {
 		accountPattern, suffix, _ := strings.Cut(rel, "/")
 		// Only extend patterns that stay inside the selected account.
 		if !filepath.IsLocal(suffix) {
-			return matches, nil
+			return matches, firstErr
 		}
-		homes, firstErr := registeredVolumes.get(roots, time.Now()).presentHomes()
+		homes, err := registeredVolumes.get(roots, time.Now()).presentHomes()
+		if firstErr == nil {
+			firstErr = err
+		}
 		for _, home := range homes {
 			match, err := filepath.Match(accountPattern, home.Name())
 			if err != nil {
@@ -191,14 +196,14 @@ func globDomlogs(pattern string) ([]string, error) {
 				continue
 			}
 			extra, err := scanGlob(home.Path() + "/" + suffix)
-			if err != nil {
-				return matches, err
+			if firstErr == nil {
+				firstErr = err
 			}
 			matches = append(matches, extra...)
 		}
 		return matches, firstErr
 	}
-	return matches, nil
+	return matches, firstErr
 }
 
 // Stateful consumers must preserve findings when discovery could not enumerate
@@ -399,7 +404,7 @@ func effectiveDomlogMaxAge(cfg *config.Config) time.Duration {
 // Single tail-and-aggregate loop shared by every domlog scanner so the
 // per-file ctx gate, the parse-or-skip behaviour, and the scanned
 // counter cannot drift between callers.
-func tailDomlogsInto(ctx context.Context, paths []string, cfg *config.Config, stats *domlogStats, classifier botClassifier, tailLines int) int {
+func tailDomlogsInto(ctx context.Context, paths []string, cfg *config.Config, stats *domlogStats, classifier botClassifier, tailLines int, onError func(error)) int {
 	scanned := 0
 	for _, p := range paths {
 		if ctx != nil {
@@ -409,10 +414,16 @@ func tailDomlogsInto(ctx context.Context, paths []string, cfg *config.Config, st
 		}
 		f, err := openTenantRegularFile(p)
 		if err != nil {
+			if onError != nil {
+				onError(err)
+			}
 			continue
 		}
-		records := tailOpenFileRecords(f, tailLines)
+		records, err := tailOpenFileRecords(f, tailLines)
 		_ = f.Close()
+		if err != nil && onError != nil {
+			onError(err)
+		}
 		domain := domainFromDomlogPath(p)
 		account := domainAccountOwner(domain)
 		logKind := commentSiteLog(p, domain)
@@ -505,13 +516,14 @@ func cleanDomlogDomain(domain string) string {
 
 // scanDomlogsStats discovers per-vhost logs honouring the operator's
 // thresholds and feeds each parsed record into stats. Returns the number
-// of files actually tailed.
-func scanDomlogsStats(ctx context.Context, cfg *config.Config, stats *domlogStats, centralPath string) int {
+// of files actually tailed. onError gets every log that could not be found or
+// read.
+func scanDomlogsStats(ctx context.Context, cfg *config.Config, stats *domlogStats, centralPath string, onError func(error)) int {
 	if cfg == nil {
 		cfg = &config.Config{}
 	}
-	paths := discoverFreshDomlogsExcluding(ctx, cfg.Thresholds.DomlogMaxFiles, effectiveDomlogMaxAge(cfg), nil, centralPath)
-	return tailDomlogsInto(ctx, paths, cfg, stats, currentBotClassifier(cfg), effectiveDomlogTailLines(cfg))
+	paths := discoverFreshDomlogsExcluding(ctx, cfg.Thresholds.DomlogMaxFiles, effectiveDomlogMaxAge(cfg), onError, centralPath)
+	return tailDomlogsInto(ctx, paths, cfg, stats, currentBotClassifier(cfg), effectiveDomlogTailLines(cfg), onError)
 }
 
 // scanDomlogs is the legacy infra-IPs-only entry kept for test fixtures
@@ -527,7 +539,7 @@ func scanDomlogs(ctx context.Context, infraIPs []string, maxFiles int, wpLogin, 
 	stats.xmlrpc = xmlrpc
 	stats.userEnum = userEnum
 	paths := discoverFreshDomlogs(ctx, maxFiles, 0)
-	return tailDomlogsInto(ctx, paths, cfg, stats, nopBotClassifier{}, domlogTailLines)
+	return tailDomlogsInto(ctx, paths, cfg, stats, nopBotClassifier{}, domlogTailLines, nil)
 }
 
 // countBruteForce parses Combined Log Format lines and increments per-IP
@@ -566,7 +578,7 @@ func CheckFTPLogins(ctx context.Context, cfg *config.Config, store *state.Store)
 		cfg = &config.Config{}
 	}
 	if store == nil {
-		return checkFTPLoginsLegacy(cfg)
+		return checkFTPLoginsLegacy(ctx, cfg)
 	}
 	ftpTrackerMu.Lock()
 	defer ftpTrackerMu.Unlock()
@@ -580,6 +592,7 @@ func CheckFTPLogins(ctx context.Context, cfg *config.Config, store *state.Store)
 
 	records, next, skipped, err := readNewSyslogRecords(ftpSyslogPath, tracker.Follow)
 	if err != nil {
+		markScanReadError(ctx, "ftp_logins", err)
 		return nil // leave stored state untouched
 	}
 	if skipped > 0 {
@@ -679,14 +692,14 @@ func CheckFTPLogins(ctx context.Context, cfg *config.Config, store *state.Store)
 // checkFTPLoginsLegacy is the pre-store tail-based detector, used only when no
 // state store is available (direct callers / tests). The daemon always supplies
 // a store and uses the forward-only store-backed path above.
-func checkFTPLoginsLegacy(cfg *config.Config) []alert.Finding {
+func checkFTPLoginsLegacy(ctx context.Context, cfg *config.Config) []alert.Finding {
 	var findings []alert.Finding
 
 	tailLines := syslogMessagesTailLinesDefault
 	if cfg != nil && cfg.Thresholds.SyslogMessagesTailLines > 0 {
 		tailLines = cfg.Thresholds.SyslogMessagesTailLines
 	}
-	lines := tailFile("/var/log/messages", tailLines)
+	lines := tailCheckedLog(ctx, "ftp_logins", "/var/log/messages", tailLines)
 	if len(lines) == 0 {
 		return nil
 	}

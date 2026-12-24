@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -466,5 +467,52 @@ func TestParseUsesInjectedFS(t *testing.T) {
 	}
 	if got := cfg.Value("permitrootlogin"); got != "no" {
 		t.Errorf("Value(permitrootlogin) = %q, want no", got)
+	}
+}
+
+// failingFS fails to open one file and to list one Include pattern.
+type failingFS struct {
+	OSFS
+	open, glob string
+}
+
+func (f failingFS) Open(name string) (*os.File, error) {
+	if name == f.open {
+		return nil, &os.PathError{Op: "open", Path: name, Err: syscall.EIO}
+	}
+	return f.OSFS.Open(name)
+}
+
+func (f failingFS) Glob(pattern string) ([]string, error) {
+	matches, err := f.OSFS.Glob(pattern)
+	if pattern == f.glob {
+		err = syscall.EIO
+	}
+	return matches, err
+}
+
+func TestReadErrorTellsAnUnreadFileFromAnAbsentOne(t *testing.T) {
+	dir := t.TempDir()
+	pattern := filepath.Join(dir, "conf.d", "*")
+	path := writeConfig(t, dir, "sshd_config", "Include "+pattern+"\nInclude "+dir+"/absent.conf\n")
+	dropIn := writeConfig(t, dir, "conf.d/a.conf", "Port 2222\n")
+	// An Include pattern can match a directory, which sshd ignores.
+	if err := os.Mkdir(filepath.Join(dir, "conf.d", "old"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		fsys   FS
+		path   string
+		failed bool
+	}{
+		"readable":           {OSFS{}, path, false},
+		"absent root":        {OSFS{}, filepath.Join(dir, "none"), false},
+		"root fails":         {failingFS{open: path}, path, true},
+		"drop-in fails":      {failingFS{open: dropIn}, path, true},
+		"include not listed": {failingFS{glob: pattern}, path, true},
+	} {
+		if err := Parse(tc.fsys, tc.path).ReadError(); (err != nil) != tc.failed {
+			t.Errorf("%s: ReadError() = %v, want an error: %v", name, err, tc.failed)
+		}
 	}
 }

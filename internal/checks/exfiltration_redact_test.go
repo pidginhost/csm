@@ -13,9 +13,7 @@ import (
 func TestCheckDatabaseDumpsRedactsPasswordArgument(t *testing.T) {
 	oldOS := osFS
 	osFS = &mockOS{
-		glob: func(pattern string) ([]string, error) {
-			return []string{"/proc/4242/cmdline"}, nil
-		},
+		readDir: procDir("4242"),
 		readFile: func(name string) ([]byte, error) {
 			switch name {
 			case "/proc/4242/cmdline":

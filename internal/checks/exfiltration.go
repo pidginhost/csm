@@ -30,12 +30,9 @@ func CheckDatabaseDumps(ctx context.Context, _ *config.Config, _ *state.Store) [
 
 	dumpTools := []string{"mysqldump", "pg_dump", "mongodump"}
 
-	procs, _ := osFS.Glob("/proc/[0-9]*/cmdline")
-	for _, cmdPath := range procs {
-		pid := filepath.Base(filepath.Dir(cmdPath))
-
+	for _, pid := range processIDs(ctx, "database_dumps") {
 		// Read UID
-		statusData, _ := osFS.ReadFile(filepath.Join("/proc", pid, "status"))
+		statusData, _ := readProcessFile(ctx, "database_dumps", pid, "status")
 		var uid string
 		for _, line := range strings.Split(string(statusData), "\n") {
 			if strings.HasPrefix(line, "Uid:\t") {
@@ -50,8 +47,8 @@ func CheckDatabaseDumps(ctx context.Context, _ *config.Config, _ *state.Store) [
 			continue
 		}
 
-		cmdline, err := osFS.ReadFile(cmdPath)
-		if err != nil {
+		cmdline, ok := readProcessFile(ctx, "database_dumps", pid, "cmdline")
+		if !ok {
 			continue
 		}
 		cmdStr := strings.ReplaceAll(string(cmdline), "\x00", " ")
@@ -86,10 +83,9 @@ func CheckOutboundPasteSites(ctx context.Context, cfg *config.Config, _ *state.S
 		"file.io", "0x0.st", "ix.io",
 	}
 
-	procs, _ := osFS.Glob("/proc/[0-9]*/cmdline")
-	for _, cmdPath := range procs {
-		pid := filepath.Base(filepath.Dir(cmdPath))
-
+	for _, pid := range processIDs(ctx, "exfiltration_paste") {
+		// Without a UID the process is still judged, so only the command
+		// line decides whether this check has looked at it.
 		statusData, _ := osFS.ReadFile(filepath.Join("/proc", pid, "status"))
 		var uid string
 		for _, line := range strings.Split(string(statusData), "\n") {
@@ -104,8 +100,8 @@ func CheckOutboundPasteSites(ctx context.Context, cfg *config.Config, _ *state.S
 			continue
 		}
 
-		cmdline, err := osFS.ReadFile(cmdPath)
-		if err != nil {
+		cmdline, ok := readProcessFile(ctx, "exfiltration_paste", pid, "cmdline")
+		if !ok {
 			continue
 		}
 		cmdStr := strings.ToLower(strings.ReplaceAll(string(cmdline), "\x00", " "))

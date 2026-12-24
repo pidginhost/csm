@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"context"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -54,7 +55,7 @@ type webshellHits struct {
 // loadWebshellCallers builds the collector for one domlog pass. It is nil,
 // and costs the pass nothing, when no file is flagged or the host has no
 // per-domain document root map.
-func loadWebshellCallers(store *state.Store) *webshellCallers {
+func loadWebshellCallers(ctx context.Context, store *state.Store) *webshellCallers {
 	if store == nil || !platform.Detect().IsCPanel() {
 		return nil
 	}
@@ -70,6 +71,9 @@ func loadWebshellCallers(store *state.Store) *webshellCallers {
 	}
 	data, err := osFS.ReadFile(userdataDomainsPath)
 	if err != nil {
+		if vhostMapFailureIsIncomplete(err) {
+			markCheckIncomplete(ctx, "wp_bruteforce")
+		}
 		return nil
 	}
 	vhosts, _ := parseUserdataDomainRootsChecked(string(data))
@@ -79,7 +83,7 @@ func loadWebshellCallers(store *state.Store) *webshellCallers {
 		docroots[vh.domain] = vh.docroot
 		roots = append(roots, vh.docroot)
 	}
-	flagged := webshellFlaggedFiles(latest, removed, roots)
+	flagged := webshellFlaggedFiles(ctx, latest, removed, roots)
 	if flagged == nil {
 		return nil
 	}
@@ -259,7 +263,7 @@ func (w *webshellCallers) emit() []alert.Finding {
 // CSM removed the file. A Critical content finding alone is not enough: it
 // also covers a site's own pages with injected code, and their visitors are
 // not callers. Nil when nothing is flagged.
-func webshellFlaggedFiles(latest []alert.Finding, removed []RemovedFile, docroots []string) map[string]bool {
+func webshellFlaggedFiles(ctx context.Context, latest []alert.Finding, removed []RemovedFile, docroots []string) map[string]bool {
 	roots := NewDocrootIndex(docroots)
 	var flagged map[string]bool
 	add := func(path string, removal bool) {
@@ -287,9 +291,11 @@ func webshellFlaggedFiles(latest []alert.Finding, removed []RemovedFile, docroot
 		if r.Action != "quarantine" {
 			continue
 		}
-		if _, err := osFS.Lstat(r.Path); os.IsNotExist(err) {
+		_, err := osFS.Lstat(r.Path)
+		if os.IsNotExist(err) {
 			add(r.Path, true)
 		}
+		markTenantReadError(ctx, "wp_bruteforce", err)
 	}
 	return flagged
 }

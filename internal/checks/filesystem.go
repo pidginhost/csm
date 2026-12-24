@@ -353,7 +353,7 @@ func scanForWebshells(ctx context.Context, dir string, maxDepth int, names map[s
 	}
 	entries, err := readAccountDir(ctx, dir)
 	if err != nil {
-		markPathReadError(ctx, "webshells", dir, err)
+		markAccountDirReadError(ctx, "webshells", dir, err)
 		return
 	}
 

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -233,7 +234,7 @@ func TestCheckLoadAverageHighThreshold(t *testing.T) {
 		},
 	})
 
-	cores := getCPUCores() // read actual cached core count
+	cores, _ := getCPUCores() // read actual cached core count
 	cfg := &config.Config{}
 	// Set critical impossibly high so we only trigger high
 	cfg.Performance.LoadCriticalMultiplier = 10000.0
@@ -267,18 +268,13 @@ func TestCheckLoadAverageDisabledByConfig(t *testing.T) {
 // ===========================================================================
 
 func TestCheckPHPProcessLoadCriticalTotal(t *testing.T) {
-	var paths []string
+	var pids []string
 	for i := 0; i < 20; i++ {
-		paths = append(paths, fmt.Sprintf("/proc/%d/cmdline", 2000+i))
+		pids = append(pids, strconv.Itoa(2000+i))
 	}
 
 	withMockOS(t, &mockOS{
-		glob: func(pattern string) ([]string, error) {
-			if strings.Contains(pattern, "cmdline") {
-				return paths, nil
-			}
-			return nil, nil
-		},
+		readDir: procDir(pids...),
 		readFile: func(name string) ([]byte, error) {
 			if strings.HasSuffix(name, "cmdline") {
 				return []byte("lsphp: worker\x00"), nil
@@ -1194,7 +1190,7 @@ func TestScanEximMessageReplyToMismatch(t *testing.T) {
 		},
 	})
 
-	result := scanEximMessage("ABC123", "alice@example.com")
+	result := scanEximMessage(context.Background(), "ABC123", "alice@example.com")
 	if result == nil {
 		t.Fatal("expected finding for Reply-To mismatch plus phishing URL")
 	}
@@ -1230,7 +1226,7 @@ func TestScanEximMessageSuspiciousMailer(t *testing.T) {
 		},
 	})
 
-	result := scanEximMessage("ABC123", "sender@example.com")
+	result := scanEximMessage(context.Background(), "ABC123", "sender@example.com")
 	if result == nil {
 		t.Fatal("expected finding for suspicious mailer")
 	}
@@ -1265,7 +1261,7 @@ func TestScanEximMessagePlainPHPMailerNotFlagged(t *testing.T) {
 		},
 	})
 
-	if result := scanEximMessage("ABC123", "sender@example.com"); result != nil {
+	if result := scanEximMessage(context.Background(), "ABC123", "sender@example.com"); result != nil {
 		t.Fatalf("plain PHPMailer must not be flagged, got: %s", result.Details)
 	}
 }
@@ -1298,7 +1294,7 @@ func TestScanEximMessageUserAgentFallback(t *testing.T) {
 		},
 	})
 
-	result := scanEximMessage("ABC123", "sender@example.com")
+	result := scanEximMessage(context.Background(), "ABC123", "sender@example.com")
 	if result == nil {
 		t.Fatal("expected finding for suspicious mailer via User-Agent fallback")
 	}
@@ -1333,7 +1329,7 @@ func TestScanEximMessageSpoofedBrand(t *testing.T) {
 
 	// Brand spoof (paypal, sender randomsite.com) plus a Reply-To mismatch =
 	// two independent indicators.
-	result := scanEximMessage("ABC123", "noreply@randomsite.com")
+	result := scanEximMessage(context.Background(), "ABC123", "noreply@randomsite.com")
 	if result == nil {
 		t.Fatal("expected finding for spoofed brand")
 	}
@@ -1368,7 +1364,7 @@ func TestScanEximMessagePhishingURLsAndLanguage(t *testing.T) {
 		},
 	})
 
-	result := scanEximMessage("ABC123", "sender@example.com")
+	result := scanEximMessage(context.Background(), "ABC123", "sender@example.com")
 	if result == nil {
 		t.Fatal("expected finding for phishing content")
 	}
@@ -1408,7 +1404,7 @@ func TestScanEximMessageBase64HTML(t *testing.T) {
 		},
 	})
 
-	if result := scanEximMessage("ABC123", "sender@example.com"); result != nil {
+	if result := scanEximMessage(context.Background(), "ABC123", "sender@example.com"); result != nil {
 		t.Fatalf("base64 encoding alone must not produce a finding, got: %s", result.Details)
 	}
 }
@@ -1439,7 +1435,7 @@ func TestScanEximMessageCriticalSeverity(t *testing.T) {
 		},
 	})
 
-	result := scanEximMessage("ABC123", "noreply@randomsite.com")
+	result := scanEximMessage(context.Background(), "ABC123", "noreply@randomsite.com")
 	if result == nil {
 		t.Fatal("expected finding with multiple indicators")
 	}
@@ -1455,7 +1451,7 @@ func TestScanEximMessageNoHeaders(t *testing.T) {
 		},
 	})
 
-	result := scanEximMessage("ABC123", "sender@example.com")
+	result := scanEximMessage(context.Background(), "ABC123", "sender@example.com")
 	if result != nil {
 		t.Error("expected nil for missing spool files")
 	}
@@ -1552,7 +1548,7 @@ func TestScanEximMessageFindsSplitSpool(t *testing.T) {
 		},
 	})
 
-	if scanEximMessage("1vOutA-000001-AB", "sender@example.com") == nil {
+	if scanEximMessage(context.Background(), "1vOutA-000001-AB", "sender@example.com") == nil {
 		t.Fatal("message in a split spool subdirectory was not scanned")
 	}
 }

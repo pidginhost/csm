@@ -27,7 +27,7 @@ func TestCheckEngineMode_On(t *testing.T) {
 		},
 	})
 	info := platform.Info{OS: platform.OSUbuntu, WebServer: platform.WSApache, ApacheConfigDir: "/etc/apache2"}
-	if mode := checkEngineMode(info); mode != "on" {
+	if mode := checkEngineMode(info, nil); mode != "on" {
 		t.Errorf("got %q, want on", mode)
 	}
 }
@@ -44,7 +44,7 @@ func TestCheckEngineMode_DetectionOnly(t *testing.T) {
 		},
 	})
 	info := platform.Info{OS: platform.OSUbuntu, WebServer: platform.WSApache, ApacheConfigDir: "/etc/apache2"}
-	if mode := checkEngineMode(info); mode != "detectiononly" {
+	if mode := checkEngineMode(info, nil); mode != "detectiononly" {
 		t.Errorf("got %q, want detectiononly", mode)
 	}
 }
@@ -52,7 +52,7 @@ func TestCheckEngineMode_DetectionOnly(t *testing.T) {
 func TestCheckEngineMode_NoConfig(t *testing.T) {
 	withMockOS(t, &mockOS{open: func(string) (*os.File, error) { return nil, os.ErrNotExist }})
 	info := platform.Info{OS: platform.OSUbuntu, WebServer: platform.WSApache, ApacheConfigDir: "/etc/apache2"}
-	if mode := checkEngineMode(info); mode != "" {
+	if mode := checkEngineMode(info, nil); mode != "" {
 		t.Errorf("got %q, want empty", mode)
 	}
 }
@@ -69,7 +69,7 @@ func TestCheckEngineMode_SkipsComments(t *testing.T) {
 		},
 	})
 	info := platform.Info{OS: platform.OSUbuntu, WebServer: platform.WSApache, ApacheConfigDir: "/etc/apache2"}
-	if mode := checkEngineMode(info); mode != "off" {
+	if mode := checkEngineMode(info, nil); mode != "off" {
 		t.Errorf("got %q, want off", mode)
 	}
 }
@@ -83,7 +83,7 @@ func TestCheckEngineMode_LastDirectiveInFileWins(t *testing.T) {
 		return os.Open(tmp)
 	}})
 	info := platform.Info{OS: platform.OSUbuntu, WebServer: platform.WSApache, ApacheConfigDir: "/etc/apache2"}
-	if mode := checkEngineMode(info); mode != "detectiononly" {
+	if mode := checkEngineMode(info, nil); mode != "detectiononly" {
 		t.Fatalf("mode = %q, want last directive detectiononly", mode)
 	}
 }
@@ -97,7 +97,7 @@ func TestCheckEngineMode_RejectsDirectiveNamePrefix(t *testing.T) {
 		return os.Open(tmp)
 	}})
 	info := platform.Info{OS: platform.OSUbuntu, WebServer: platform.WSApache, ApacheConfigDir: "/etc/apache2"}
-	if mode := checkEngineMode(info); mode != "" {
+	if mode := checkEngineMode(info, nil); mode != "" {
 		t.Fatalf("mode = %q from a different directive name, want unknown", mode)
 	}
 }
@@ -117,7 +117,7 @@ func TestCheckEngineMode_CPanelUsesGeneratedGlobalConfig(t *testing.T) {
 		return os.Open(tmp)
 	}})
 
-	if mode := checkEngineMode(cpanelInfo()); mode != "detectiononly" {
+	if mode := checkEngineMode(cpanelInfo(), nil); mode != "detectiononly" {
 		t.Fatalf("mode = %q, want detectiononly from cPanel global config", mode)
 	}
 }
@@ -138,7 +138,7 @@ func TestCheckEngineMode_CPanelAcceptsEitherIncludeSpelling(t *testing.T) {
 		return os.Open(tmp)
 	}})
 
-	if mode := checkEngineMode(cpanelInfo()); mode != "off" {
+	if mode := checkEngineMode(cpanelInfo(), nil); mode != "off" {
 		t.Fatalf("mode = %q, want off from the flat conf.d spelling", mode)
 	}
 }
@@ -157,7 +157,7 @@ func TestCheckEngineMode_CPanelGlobalConfigFailureStaysUnknown(t *testing.T) {
 		return nil, os.ErrPermission
 	}})
 
-	if mode := checkEngineMode(cpanelInfo()); mode != "" {
+	if mode := checkEngineMode(cpanelInfo(), nil); mode != "" {
 		t.Fatalf("mode = %q, want unknown when authoritative cPanel state is unavailable", mode)
 	}
 }
@@ -255,7 +255,7 @@ func TestDiscoverShadowFiles_Found(t *testing.T) {
 			return nil, nil
 		},
 	})
-	files := discoverShadowFiles(context.Background(), 0)
+	files, _ := discoverShadowFiles(context.Background(), 0)
 	if len(files) != 2 {
 		t.Fatalf("expected 2, got %d", len(files))
 	}
@@ -266,7 +266,7 @@ func TestDiscoverShadowFiles_Found(t *testing.T) {
 
 func TestDiscoverShadowFiles_Empty(t *testing.T) {
 	withMockOS(t, &mockOS{glob: func(string) ([]string, error) { return nil, nil }})
-	if files := discoverShadowFiles(context.Background(), 0); len(files) != 0 {
+	if files, _ := discoverShadowFiles(context.Background(), 0); len(files) != 0 {
 		t.Errorf("expected empty, got %d", len(files))
 	}
 }

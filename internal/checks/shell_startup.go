@@ -54,36 +54,41 @@ func shellLoaderDetails(hits []shellLoaderHit) string {
 // CheckShellStartupFiles reports account shell startup files that carry a
 // persistence loader.
 func CheckShellStartupFiles(ctx context.Context, _ *config.Config, _ *state.Store) []alert.Finding {
-	homes, err := GetScanHomeDirs(ctx)
-	if err != nil {
-		return nil
-	}
+	const owner = "shell_startup"
 	var findings []alert.Finding
-	for _, entry := range homes {
+	for _, entry := range scanHomeDirsWithCoverage(ctx, owner) {
 		if ctx.Err() != nil {
 			break
 		}
 		home := scanHomeDirPath(entry)
 		dir, err := openTenantDirectory(home)
 		if err != nil {
+			markTenantReadError(ctx, owner, err)
 			continue
 		}
 		for _, name := range shellStartupFiles {
+			path := filepath.Join(home, name)
 			file, err := dir.open(name)
 			if err != nil {
+				markTenantReadError(ctx, owner, err)
+				if !os.IsNotExist(err) {
+					recordCoverageGapPaths(ctx, owner, coveragePathAliases(path))
+				}
 				continue
 			}
 			content, ok, err := readHtaccessFileBounded(file)
 			info, statErr := file.Stat()
 			_ = file.Close()
 			if err != nil || !ok || statErr != nil {
+				markTenantReadError(ctx, owner, errors.Join(err, statErr))
+				// Padding a file past the limit does not clear its finding.
+				recordCoverageGapPaths(ctx, owner, coveragePathAliases(path))
 				continue
 			}
 			hits := loaderLines(content, startupInspection)
 			if len(hits) == 0 {
 				continue
 			}
-			path := filepath.Join(home, name)
 			message := "Backdoor loader in shell startup file: " + path
 			if !slices.ContainsFunc(hits, func(hit shellLoaderHit) bool { return !hit.Inspect }) {
 				message = "Possible backdoor loader in shell startup file: " + path

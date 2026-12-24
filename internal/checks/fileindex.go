@@ -637,9 +637,7 @@ func buildFileIndex(ctx context.Context, dirCache dirMtimeCache, prevByDir map[s
 			filepath.Join(homeDir, "public_html", "wp-content", "mu-plugins"),
 		}
 		subDirs, err := osFS.ReadDir(homeDir)
-		if err != nil && !os.IsNotExist(err) {
-			markCheckIncomplete(ctx, "file_index")
-		}
+		markTenantReadError(ctx, "file_index", err)
 		for _, sd := range subDirs {
 			if ctx.Err() != nil {
 				return entries
@@ -650,8 +648,8 @@ func buildFileIndex(ctx context.Context, dirCache dirMtimeCache, prevByDir map[s
 				uploadsPath := filepath.Join(homeDir, sd.Name(), "wp-content", "uploads")
 				if info, err := osFS.Stat(uploadsPath); err == nil && info.IsDir() {
 					uploadDirs = append(uploadDirs, uploadsPath)
-				} else if err != nil && !os.IsNotExist(err) {
-					markCheckIncomplete(ctx, "file_index")
+				} else {
+					markTenantReadError(ctx, "file_index", err)
 				}
 				// Also track sensitive dirs for addon domains
 				for _, subDir := range []string{"languages", "upgrade", "mu-plugins"} {
@@ -661,8 +659,8 @@ func buildFileIndex(ctx context.Context, dirCache dirMtimeCache, prevByDir map[s
 					sensitiveDir := filepath.Join(homeDir, sd.Name(), "wp-content", subDir)
 					if info, err := osFS.Stat(sensitiveDir); err == nil && info.IsDir() {
 						sensitiveWPDirs = append(sensitiveWPDirs, sensitiveDir)
-					} else if err != nil && !os.IsNotExist(err) {
-						markCheckIncomplete(ctx, "file_index")
+					} else {
+						markTenantReadError(ctx, "file_index", err)
 					}
 				}
 			}
@@ -737,9 +735,7 @@ func scanDirForPHPContextWithTracker(ctx context.Context, dir string, maxDepth i
 	}
 
 	overlay, htaccessErr := overlay.mergeDirHtaccess(dir)
-	if htaccessErr != nil {
-		markCheckIncomplete(ctx, "file_index")
-	}
+	markTenantReadError(ctx, "file_index", htaccessErr)
 	if ctx.Err() != nil {
 		return
 	}
@@ -768,9 +764,7 @@ func scanDirForPHPContextWithTracker(ctx context.Context, dir string, maxDepth i
 
 	dirEntries, err := osFS.ReadDir(dir)
 	if err != nil {
-		if !os.IsNotExist(err) {
-			markCheckIncomplete(ctx, "file_index")
-		}
+		markTenantReadError(ctx, "file_index", err)
 		return
 	}
 
@@ -834,9 +828,7 @@ func scanDirForExecutablesContextWithTracker(ctx context.Context, dir string, ma
 
 	dirEntries, err := osFS.ReadDir(dir)
 	if err != nil {
-		if !os.IsNotExist(err) {
-			markCheckIncomplete(ctx, "file_index")
-		}
+		markTenantReadError(ctx, "file_index", err)
 		return
 	}
 
@@ -897,9 +889,7 @@ func scanDirForSuspiciousExtContextWithTracker(ctx context.Context, dir string, 
 
 	dirEntries, err := osFS.ReadDir(dir)
 	if err != nil {
-		if !os.IsNotExist(err) {
-			markCheckIncomplete(ctx, "file_index")
-		}
+		markTenantReadError(ctx, "file_index", err)
 		return
 	}
 

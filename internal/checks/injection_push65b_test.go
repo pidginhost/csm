@@ -153,7 +153,7 @@ func TestScanForMaliciousSymlinksWithBadLink(t *testing.T) {
 	})
 
 	var findings []alert.Finding
-	scanForMaliciousSymlinks("/home/alice/public_html", "alice", "/home/alice", 3, &findings)
+	scanForMaliciousSymlinks(context.Background(), "/home/alice/public_html", "alice", "/home/alice", 3, &findings)
 	_ = findings
 }
 
@@ -161,12 +161,7 @@ func TestScanForMaliciousSymlinksWithBadLink(t *testing.T) {
 
 func TestCheckPHPProcessLoadHighMemory(t *testing.T) {
 	withMockOS(t, &mockOS{
-		glob: func(pattern string) ([]string, error) {
-			if strings.Contains(pattern, "cmdline") {
-				return []string{"/proc/1000/cmdline", "/proc/1001/cmdline", "/proc/1002/cmdline"}, nil
-			}
-			return nil, nil
-		},
+		readDir: procDir("1000", "1001", "1002"),
 		readFile: func(name string) ([]byte, error) {
 			if strings.HasSuffix(name, "cmdline") {
 				return []byte("php-fpm: pool www\x00"), nil

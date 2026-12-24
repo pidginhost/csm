@@ -223,7 +223,7 @@ func TestReadShadowFile(t *testing.T) {
 	}
 
 	sf := shadowFile{path: path, account: "cpuser", domain: "example.com"}
-	entries := readShadowFile(sf)
+	entries, _ := readShadowFile(sf)
 
 	want := []mailboxEntry{
 		{account: "cpuser", domain: "example.com", mailbox: "alice", hash: "{SHA512-CRYPT}$6$salt$hash"},
@@ -253,7 +253,7 @@ func TestReadShadowFileHashVerification(t *testing.T) {
 			if err := os.WriteFile(path, []byte("mailbox:"+stored+tc.aging+"\n"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			entries := readShadowFile(shadowFile{path: path, account: "cpuser", domain: "example.test"})
+			entries, _ := readShadowFile(shadowFile{path: path, account: "cpuser", domain: "example.test"})
 			if len(entries) != 1 {
 				t.Fatalf("got %d entries, want one active mailbox", len(entries))
 			}
@@ -276,7 +276,7 @@ func TestReadShadowFileHashVerification(t *testing.T) {
 
 func TestReadShadowFileMissing(t *testing.T) {
 	sf := shadowFile{path: filepath.Join(t.TempDir(), "nope"), account: "x", domain: "y"}
-	if got := readShadowFile(sf); got != nil {
+	if got, _ := readShadowFile(sf); got != nil {
 		t.Errorf("missing file should return nil, got %v", got)
 	}
 }

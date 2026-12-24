@@ -22,6 +22,7 @@ package redisinfo
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -253,6 +254,22 @@ func ConfigGet(ctx context.Context, name string) (string, error) {
 		return v, nil
 	}
 	return "", nil
+}
+
+// Refused reports that the server answered and does not let this client read
+// the value: it asks for a password, or an ACL or a rename took the command
+// away. No retry changes that.
+func Refused(err error) bool {
+	var reply redis.Error
+	if !errors.As(err, &reply) {
+		return false
+	}
+	for _, prefix := range []string{"NOAUTH", "WRONGPASS", "NOPERM", "ERR unknown command"} {
+		if strings.HasPrefix(reply.Error(), prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func parseKeyspaceInfo(raw string) int64 {

@@ -616,7 +616,7 @@ func TestReputationPeerSightingsShareReadDeadline(t *testing.T) {
 	webPeerClock = func() time.Time { return now }
 	var waited time.Duration
 	webPeerSleep = func(d time.Duration) { waited += d; now = now.Add(d) }
-	_, records, _ := collectRecentSightings(cfg, now)
+	_, records, _ := collectRecentSightings(context.Background(), cfg, now)
 	if len(records) != 3 || waited != webPeerSettle {
 		t.Fatalf("got %d records with wait %v, want 3 with wait %v", len(records), waited, webPeerSettle)
 	}

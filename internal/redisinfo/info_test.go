@@ -1,6 +1,9 @@
 package redisinfo
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/redis/go-redis/v9"
@@ -103,5 +106,30 @@ func TestExplicitPasswordOverridesRedisCLIAuthEnvironment(t *testing.T) {
 	c := client()
 	if got := c.Options().Password; got != "explicit-secret" {
 		t.Fatalf("password = %q, want explicit-secret", got)
+	}
+}
+
+type redisReply string
+
+func (r redisReply) Error() string { return string(r) }
+func (redisReply) RedisError()     {}
+
+func TestRefusedOnlyMatchesAnAnswerFromTheServer(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want bool
+	}{
+		{redisReply("NOAUTH Authentication required."), true},
+		{redisReply("NOPERM this user has no permissions"), true},
+		{redisReply("ERR unknown command 'CONFIG'"), true},
+		{fmt.Errorf("redisinfo: %w", redisReply("WRONGPASS invalid username-password pair")), true},
+		{redisReply("LOADING Redis is loading the dataset in memory"), false},
+		{errors.New("NOAUTH in a message that is no reply"), false},
+		{context.DeadlineExceeded, false},
+		{nil, false},
+	} {
+		if got := Refused(tc.err); got != tc.want {
+			t.Errorf("Refused(%v) = %v, want %v", tc.err, got, tc.want)
+		}
 	}
 }

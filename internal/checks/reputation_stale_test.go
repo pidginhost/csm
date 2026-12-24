@@ -35,7 +35,7 @@ func TestReputationStaleRecordNominatesNothing(t *testing.T) {
 				sightingLogs(t, map[string]string{logPathFor[kind]: sightingLines(ip, now.Add(-age))[kind] + "\n"})
 				cfg := &config.Config{}
 				cfg.MailLogs.File = "/var/log/maillog"
-				ips, records, rewritten := collectRecentSightings(cfg, now)
+				ips, records, rewritten := collectRecentSightings(context.Background(), cfg, now)
 				recent := age <= 24*time.Hour
 				_, nominated := ips[ip]
 				_, recorded := records[ip]

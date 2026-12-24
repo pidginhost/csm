@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
@@ -35,36 +36,39 @@ func perfEnabled(cfg *config.Config) bool {
 	return *cfg.Performance.Enabled
 }
 
-// cpuCoresOnce guards the cached CPU core count.
+// cpuCoresMu guards the cached CPU core count.
 var (
-	cpuCoresOnce  sync.Once
+	cpuCoresMu    sync.Mutex
 	cpuCoresCache int
 )
 
-// getCPUCores reads /proc/cpuinfo and counts "processor\t" lines.
-// The result is cached after the first call. Returns 1 on error.
-func getCPUCores() int {
-	cpuCoresOnce.Do(func() {
-		f, err := osFS.Open("/proc/cpuinfo")
-		if err != nil {
-			cpuCoresCache = 1
-			return
-		}
-		defer func() { _ = f.Close() }()
+// getCPUCores counts the "processor\t" lines of /proc/cpuinfo and caches the
+// answer. An error comes with a count of 1, which can only make a threshold
+// lower, and is not cached: one failed read must not decide until a restart.
+func getCPUCores() (int, error) {
+	cpuCoresMu.Lock()
+	defer cpuCoresMu.Unlock()
+	if cpuCoresCache > 0 {
+		return cpuCoresCache, nil
+	}
+	f, err := osFS.Open("/proc/cpuinfo")
+	if err != nil {
+		return 1, err
+	}
+	defer func() { _ = f.Close() }()
 
-		count := 0
-		scanner := bufio.NewScanner(f)
-		for scanner.Scan() {
-			if strings.HasPrefix(scanner.Text(), "processor\t") {
-				count++
-			}
+	count := 0
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		if strings.HasPrefix(scanner.Text(), "processor\t") {
+			count++
 		}
-		if count == 0 {
-			count = 1
-		}
-		cpuCoresCache = count
-	})
-	return cpuCoresCache
+	}
+	if err := scanner.Err(); err != nil {
+		return 1, err
+	}
+	cpuCoresCache = max(count, 1)
+	return cpuCoresCache, nil
 }
 
 // parseLoadAvg reads /proc/loadavg and returns the first three load average
@@ -95,7 +99,7 @@ func parseLoadAvg() ([3]float64, error) {
 
 // parseMemInfo reads /proc/meminfo and returns total memory, available memory,
 // swap total, and swap free - all in kilobytes.
-func parseMemInfo() (total, available, swapTotal, swapFree uint64) {
+func parseMemInfo() (total, available, swapTotal, swapFree uint64, err error) {
 	f, err := osFS.Open("/proc/meminfo")
 	if err != nil {
 		return
@@ -110,8 +114,8 @@ func parseMemInfo() (total, available, swapTotal, swapFree uint64) {
 			continue
 		}
 		key := fields[0]
-		val, err := strconv.ParseUint(fields[1], 10, 64)
-		if err != nil {
+		val, parseErr := strconv.ParseUint(fields[1], 10, 64)
+		if parseErr != nil {
 			continue
 		}
 		switch key {
@@ -125,6 +129,7 @@ func parseMemInfo() (total, available, swapTotal, swapFree uint64) {
 			swapFree = val
 		}
 	}
+	err = scanner.Err()
 	return
 }
 
@@ -195,10 +200,14 @@ func CheckLoadAverage(ctx context.Context, cfg *config.Config, _ *state.Store) [
 
 	loads, err := parseLoadAvg()
 	if err != nil {
+		markCheckIncomplete(ctx, "perf_load")
 		return nil
 	}
 
-	cores := getCPUCores()
+	cores, err := getCPUCores()
+	if err != nil {
+		markCheckIncomplete(ctx, "perf_load")
+	}
 	load1 := loads[0]
 
 	critThreshold := float64(cores) * cfg.Performance.LoadCriticalMultiplier
@@ -247,13 +256,16 @@ func CheckLoadAverage(ctx context.Context, cfg *config.Config, _ *state.Store) [
 // of that user's live PHP web-worker processes. Instantaneous snapshot; callers that
 // need a count use len(result[user]).
 func phpWorkersByUser() map[string][]string {
-	cmdlinePaths, _ := osFS.Glob("/proc/[0-9]*/cmdline")
-	userProcs := make(map[string][]string)
-	for _, cmdPath := range cmdlinePaths {
-		pid := filepath.Base(filepath.Dir(cmdPath))
+	return countPHPWorkers(context.Background(), "")
+}
 
-		data, err := osFS.ReadFile(cmdPath)
-		if err != nil {
+// countPHPWorkers marks owner incomplete when it could not see every process,
+// because a short count reads like a load that has gone.
+func countPHPWorkers(ctx context.Context, owner string) map[string][]string {
+	userProcs := make(map[string][]string)
+	for _, pid := range processIDs(ctx, owner) {
+		data, ok := readProcessFile(ctx, owner, pid, "cmdline")
+		if !ok {
 			continue
 		}
 		cmdStr := strings.ReplaceAll(string(data), "\x00", " ")
@@ -265,7 +277,7 @@ func phpWorkersByUser() map[string][]string {
 		}
 
 		// Read UID from status
-		statusData, _ := osFS.ReadFile(filepath.Join("/proc", pid, "status"))
+		statusData, _ := readProcessFile(ctx, owner, pid, "status")
 		var uid string
 		for _, line := range strings.Split(string(statusData), "\n") {
 			if strings.HasPrefix(line, "Uid:\t") {
@@ -321,9 +333,12 @@ func CheckPHPProcessLoad(ctx context.Context, cfg *config.Config, _ *state.Store
 		return nil
 	}
 
-	cores := getCPUCores()
+	cores, err := getCPUCores()
+	if err != nil {
+		markCheckIncomplete(ctx, "perf_php_processes")
+	}
 
-	userProcs := phpWorkersByUser()
+	userProcs := countPHPWorkers(ctx, "perf_php_processes")
 	total := 0
 	for _, procs := range userProcs {
 		total += len(procs)
@@ -368,6 +383,13 @@ func CheckPHPProcessLoad(ctx context.Context, cfg *config.Config, _ *state.Store
 	return findings
 }
 
+// The kernel log and the swap usage are read apart. A container is often denied
+// its kernel log for good, which must not keep an old swap finding.
+const (
+	memoryScopeKernelLog = "kernel_log"
+	memoryScopeSwap      = "swap"
+)
+
 // CheckSwapAndOOM checks for OOM killer events in dmesg and elevated swap
 // usage from /proc/meminfo. Host OOM is Critical, cgroup OOM Warning, and
 // swap usage above 50% High.
@@ -381,12 +403,12 @@ func CheckSwapAndOOM(ctx context.Context, cfg *config.Config, _ *state.Store) []
 	// Check dmesg for OOM events
 	// Prefer ISO timestamps so we can filter to the last hour.
 	// Fall back to -T (human-readable) on older kernels that don't support --time-format.
-	dmesgOut, isoErr := runCmd("dmesg", "--time-format", "iso", "--level=err")
-	useISO := isoErr == nil && dmesgOut != nil
+	dmesgOut, logErr := cmdExec.RunContextStdout(ctx, "dmesg", "--time-format", "iso", "--level=err")
+	useISO := logErr == nil
 	if !useISO {
-		dmesgOut, _ = runCmd("dmesg", "--level=err", "-T")
+		dmesgOut, logErr = cmdExec.RunContextStdout(ctx, "dmesg", "--level=err", "-T")
 	}
-	if dmesgOut != nil {
+	if logErr == nil {
 		cutoff := time.Now().Add(-1 * time.Hour)
 		seen := make(map[string]bool)
 		for _, line := range strings.Split(string(dmesgOut), "\n") {
@@ -420,14 +442,15 @@ func CheckSwapAndOOM(ctx context.Context, cfg *config.Config, _ *state.Store) []
 				// Every kill logs a fresh pid and byte counts; keying dedup on
 				// the victim process name keeps an ongoing OOM loop to one
 				// finding per state-expiry window instead of one per scan.
-				DedupKey:  key,
-				Timestamp: time.Now(),
+				DedupKey:      key,
+				CoverageScope: memoryScopeKernelLog,
+				Timestamp:     time.Now(),
 			})
 		}
 	}
 
 	// Check swap usage
-	_, _, swapTotal, swapFree := parseMemInfo()
+	_, _, swapTotal, swapFree, swapErr := parseMemInfo()
 	if swapTotal > 0 {
 		swapUsed := swapTotal - swapFree
 		usagePct := float64(swapUsed) / float64(swapTotal) * 100
@@ -440,12 +463,22 @@ func CheckSwapAndOOM(ctx context.Context, cfg *config.Config, _ *state.Store) []
 				Details:  fmt.Sprintf("Swap used: %s / %s (%.0f%%)", humanBytes(kibToDisplayBytes(swapUsed)), humanBytes(kibToDisplayBytes(swapTotal)), usagePct),
 				// The percentage moves every scan; without a pinned identity
 				// each drift re-alerts the same sustained condition.
-				DedupKey:  "swap_high",
-				Timestamp: time.Now(),
+				DedupKey:      "swap_high",
+				CoverageScope: memoryScopeSwap,
+				Timestamp:     time.Now(),
 			})
 		}
 	}
 
+	if logErr != nil || swapErr != nil {
+		markCheckIncomplete(ctx, "perf_memory")
+		recordCompletedCoverageScopes(ctx, "perf_memory", map[string]bool{
+			memoryScopeKernelLog: logErr == nil, memoryScopeSwap: swapErr == nil,
+			// Findings stored before an upgrade name no scope. Where the log
+			// is never readable, nothing else would retire them.
+			"": swapErr == nil,
+		})
+	}
 	return findings
 }
 
@@ -544,6 +577,7 @@ func CheckPHPHandler(ctx context.Context, cfg *config.Config, _ *state.Store) []
 
 	// Only relevant on LiteSpeed
 	if _, err := osFS.Stat("/usr/local/lsws/bin/litespeed"); err != nil {
+		markScanReadError(ctx, "perf_php_handler", err)
 		return nil
 	}
 
@@ -569,6 +603,8 @@ func CheckPHPHandler(ctx context.Context, cfg *config.Config, _ *state.Store) []
 					cgiVersions = append(cgiVersions, h.Version)
 				}
 			}
+		} else {
+			markCheckIncomplete(ctx, "perf_php_handler")
 		}
 	} else {
 		// Fallback: read /etc/cpanel/ea4/ea4.conf
@@ -590,6 +626,10 @@ func CheckPHPHandler(ctx context.Context, cfg *config.Config, _ *state.Store) []
 					cgiVersions = append(cgiVersions, versionPart)
 				}
 			}
+		} else if !commandAbsent(err) || !os.IsNotExist(readErr) {
+			// Neither WHM nor its settings file answered. A LiteSpeed host
+			// without cPanel has neither.
+			markCheckIncomplete(ctx, "perf_php_handler")
 		}
 	}
 
@@ -606,6 +646,13 @@ func CheckPHPHandler(ctx context.Context, cfg *config.Config, _ *state.Store) []
 	}}
 }
 
+// localServerAbsent reports that nothing listens where the local server would:
+// its socket is not there or refuses the connection. These checks describe a
+// running server, so that is an answer.
+func localServerAbsent(err error) bool {
+	return errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED)
+}
+
 // CheckMySQLConfig inspects MySQL global variables and runtime status for
 // performance-impacting misconfigurations. Each issue emits its own finding
 // with a stable message so deduplication works correctly.
@@ -619,6 +666,15 @@ func CheckMySQLConfig(ctx context.Context, cfg *config.Config, _ *state.Store) [
 	// --- Global variables ---
 	varRows, err := mysqlclient.RootQuery(ctx,
 		"SHOW GLOBAL VARIABLES WHERE Variable_name IN ('join_buffer_size','wait_timeout','interactive_timeout','max_user_connections','slow_query_log')")
+	if localServerAbsent(err) {
+		return nil
+	}
+	mysqlReadError := func(err error) {
+		if err != nil {
+			markCheckIncomplete(ctx, "perf_mysql_config")
+		}
+	}
+	mysqlReadError(err)
 	varOut := []byte(strings.Join(varRows, "\n"))
 	if err == nil && len(varOut) > 0 {
 		joinBufThresholdBytes := int64(cfg.Performance.MySQLJoinBufferMaxMB) * 1024 * 1024
@@ -693,6 +749,7 @@ func CheckMySQLConfig(ctx context.Context, cfg *config.Config, _ *state.Store) [
 	// --- InnoDB buffer pool hit ratio + temporary disk tables ---
 	statusRows, err := mysqlclient.RootQuery(ctx,
 		"SHOW GLOBAL STATUS WHERE Variable_name IN ('Innodb_buffer_pool_read_requests','Innodb_buffer_pool_reads','Created_tmp_disk_tables','Created_tmp_tables')")
+	mysqlReadError(err)
 	statusOut := []byte(strings.Join(statusRows, "\n"))
 	if err == nil && len(statusOut) > 0 {
 		var readRequests, reads, tmpDiskTables, tmpTables int64
@@ -744,6 +801,7 @@ func CheckMySQLConfig(ctx context.Context, cfg *config.Config, _ *state.Store) [
 
 	// --- Per-user connection counts ---
 	plRows, err := mysqlclient.RootQuery(ctx, "SHOW PROCESSLIST")
+	mysqlReadError(err)
 	if err == nil && len(plRows) > 0 {
 		userCounts := make(map[string]int)
 		for _, line := range plRows {
@@ -783,18 +841,25 @@ func CheckRedisConfig(ctx context.Context, cfg *config.Config, _ *state.Store) [
 		return nil
 	}
 
-	// Skip on hosts without a local redis: peek at the redisinfo
-	// client by trying a fast INFO server. Any error short-circuits
-	// the whole check (matches the historical behaviour where a
-	// missing redis-cli binary made every redis check a no-op).
-	if _, _, err := redisinfo.MemoryUsage(ctx); err != nil {
+	// A server that is not there, or that refuses to tell CSM its settings,
+	// has answered. Any other error leaves them unknown.
+	readFailed := func(err error) {
+		if err != nil && !localServerAbsent(err) && !redisinfo.Refused(err) {
+			markCheckIncomplete(ctx, "perf_redis_config")
+		}
+	}
+	usedBytes, maxBytes, err := redisinfo.MemoryUsage(ctx)
+	if err != nil {
+		readFailed(err)
 		return nil
 	}
 
 	var findings []alert.Finding
 
 	// --- maxmemory ---
-	if maxMem, err := redisinfo.ConfigGet(ctx, "maxmemory"); err == nil && maxMem == "0" {
+	maxMem, err := redisinfo.ConfigGet(ctx, "maxmemory")
+	readFailed(err)
+	if err == nil && maxMem == "0" {
 		findings = append(findings, alert.Finding{
 			Severity:  alert.Critical,
 			Check:     "perf_redis_config",
@@ -806,6 +871,7 @@ func CheckRedisConfig(ctx context.Context, cfg *config.Config, _ *state.Store) [
 
 	// --- maxmemory-policy ---
 	policy, policyErr := redisinfo.ConfigGet(ctx, "maxmemory-policy")
+	readFailed(policyErr)
 	policyLower := ""
 	if policyErr == nil {
 		policyLower = strings.ToLower(strings.TrimSpace(policy))
@@ -825,7 +891,9 @@ func CheckRedisConfig(ctx context.Context, cfg *config.Config, _ *state.Store) [
 	// (which evict keys carrying a TTL) or noeviction. Under allkeys-* Redis
 	// evicts any key, so non-expiring keys are reclaimable and the ratio is
 	// benign.
-	if stats, err := redisinfo.KeyspaceStats(ctx); err == nil && stats.TotalKeys > 0 && !strings.HasPrefix(policyLower, "allkeys-") {
+	stats, err := redisinfo.KeyspaceStats(ctx)
+	readFailed(err)
+	if err == nil && stats.TotalKeys > 0 && !strings.HasPrefix(policyLower, "allkeys-") {
 		nonExpiring := stats.TotalKeys - stats.TotalExpires
 		ratio := float64(nonExpiring) / float64(stats.TotalKeys) * 100
 		if ratio > 95.0 {
@@ -842,8 +910,8 @@ func CheckRedisConfig(ctx context.Context, cfg *config.Config, _ *state.Store) [
 	}
 
 	// --- bgsave interval vs dataset size ---
-	saveSpec, _ := redisinfo.ConfigGet(ctx, "save")
-	usedBytes, _, _ := redisinfo.MemoryUsage(ctx)
+	saveSpec, err := redisinfo.ConfigGet(ctx, "save")
+	readFailed(err)
 
 	largeDatasetBytes := redisLargeDatasetThresholdBytes(cfg.Performance.RedisLargeDatasetGB)
 	bgsaveMinInterval := cfg.Performance.RedisBgsaveMinInterval
@@ -883,7 +951,6 @@ func CheckRedisConfig(ctx context.Context, cfg *config.Config, _ *state.Store) [
 	// IS set, used/max ratio is the operator-meaningful signal: at 80%
 	// the eviction policy is about to start churning hot keys; at 90%
 	// noeviction-policy instances start returning OOM errors.
-	_, maxBytes, _ := redisinfo.MemoryUsage(ctx)
 	if maxBytes > 0 && usedBytes > 0 {
 		pct := float64(usedBytes) / float64(maxBytes) * 100
 		switch {

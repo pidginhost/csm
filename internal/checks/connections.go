@@ -357,6 +357,13 @@ func CheckSSHDConfig(ctx context.Context, _ *config.Config, store *state.Store) 
 	var findings []alert.Finding
 
 	parsed := parseSSHDConfig()
+	if err := parsed.ReadError(); err != nil {
+		// A part of the configuration must neither be compared nor become the
+		// reference: the file CSM could not read may set the values. A change
+		// is reported by the first scan that can read all of it.
+		markCheckIncomplete(ctx, "sshd_config")
+		return nil
+	}
 	if !parsed.Present() {
 		return nil
 	}

@@ -2,6 +2,7 @@ package checks
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/state"
@@ -161,6 +163,21 @@ func markScanReadError(ctx context.Context, owner string, err error) {
 	}
 }
 
+// tenantReadFailed reports a failed read of a path an account controls. The
+// account chooses what stands there: a link that loops, a FIFO, a directory or
+// an oversized file must not let it freeze the findings of the whole check.
+func tenantReadFailed(err error) bool {
+	return err != nil && !userDirFolderAbsent(err) &&
+		!errors.Is(err, errNonRegularFile) && !errors.Is(err, errAccountFileTooLarge) &&
+		!errors.Is(err, syscall.EISDIR) && !errors.Is(err, syscall.ENXIO)
+}
+
+func markTenantReadError(ctx context.Context, owner string, err error) {
+	if tenantReadFailed(err) {
+		markCheckIncomplete(ctx, owner)
+	}
+}
+
 // siteReadGaps are the paths that one check could not read in a found site. A
 // nil value, as in the walk of a home, records nothing.
 type siteReadGaps struct {
@@ -203,6 +220,16 @@ func markPathReadError(ctx context.Context, owner, path string, err error) {
 		return
 	}
 	markScanReadError(ctx, owner, err)
+}
+
+// markAccountDirReadError is markPathReadError for a listing. In a home the
+// account can put a file or a looping link where the directory belongs, which
+// leaves nothing to scan there.
+func markAccountDirReadError(ctx context.Context, owner, dir string, err error) {
+	if siteReadGapsFrom(ctx) == nil && userDirFolderAbsent(err) {
+		return
+	}
+	markPathReadError(ctx, owner, dir, err)
 }
 
 func markPathIncomplete(ctx context.Context, owner, path string) {

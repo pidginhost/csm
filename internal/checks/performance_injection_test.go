@@ -27,7 +27,7 @@ func TestParseMemInfoMocked(t *testing.T) {
 		},
 	})
 
-	total, avail, swapTotal, swapFree := parseMemInfo()
+	total, avail, swapTotal, swapFree, _ := parseMemInfo()
 	if total != 16384000 {
 		t.Errorf("total = %d, want 16384000", total)
 	}
@@ -205,9 +205,7 @@ func TestCheckRedisConfigWithData(t *testing.T) {
 
 func TestCheckPHPProcessLoadWithData(t *testing.T) {
 	withMockOS(t, &mockOS{
-		glob: func(pattern string) ([]string, error) {
-			return []string{"/proc/1234/cmdline"}, nil
-		},
+		readDir: procDir("1234"),
 		readFile: func(name string) ([]byte, error) {
 			if name == "/proc/1234/cmdline" {
 				return []byte("php-fpm: pool www\x00"), nil
@@ -247,13 +245,7 @@ func TestPHPWorkersByUser(t *testing.T) {
 	t.Cleanup(swapDefaultUIDCacheForTest(passwd))
 
 	withMockOS(t, &mockOS{
-		glob: func(pattern string) ([]string, error) {
-			return []string{
-				"/proc/100/cmdline",
-				"/proc/101/cmdline",
-				"/proc/102/cmdline",
-			}, nil
-		},
+		readDir: procDir("100", "101", "102"),
 		readFile: func(name string) ([]byte, error) {
 			switch name {
 			case "/proc/100/cmdline":

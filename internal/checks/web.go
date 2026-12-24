@@ -41,7 +41,7 @@ func CheckHtaccess(ctx context.Context, cfg *config.Config, _ *state.Store) []al
 
 		// Also check addon domains
 		subDirs, err := osFS.ReadDir(homeDir)
-		markScanReadError(ctx, "htaccess", err)
+		markTenantReadError(ctx, "htaccess", err)
 		for _, sd := range subDirs {
 			if sd.IsDir() && sd.Name() != "public_html" && sd.Name() != "mail" &&
 				!strings.HasPrefix(sd.Name(), ".") && sd.Name() != "etc" &&
@@ -70,7 +70,7 @@ func scanHtaccess(ctx context.Context, dir string, maxDepth int, suspicious, saf
 	}
 	entries, err := osFS.ReadDir(dir)
 	if err != nil {
-		markScanReadError(ctx, "htaccess", err)
+		markTenantReadError(ctx, "htaccess", err)
 		return
 	}
 
@@ -199,13 +199,13 @@ func directiveHandlerContextTargetsNonPHP(directive string, contexts []phpHandle
 func checkHtaccessFile(ctx context.Context, path string, suspicious, safe []string, findings *[]alert.Finding) bool {
 	f, err := openAccountConfig(path)
 	if err != nil {
-		markScanReadError(ctx, "htaccess", err)
+		markTenantReadError(ctx, "htaccess", err)
 		return false
 	}
 	defer func() { _ = f.Close() }()
 	data, ok, err := readHtaccessFileBounded(f)
 	if err != nil {
-		markScanReadError(ctx, "htaccess", err)
+		markTenantReadError(ctx, "htaccess", err)
 		*findings = append(*findings, alert.Finding{
 			Severity: alert.High,
 			Check:    "htaccess_injection",
@@ -245,9 +245,10 @@ func CheckWPCore(ctx context.Context, cfg *config.Config, _ *state.Store) (findi
 		ctx, _ = withIncompleteCheckCollector(ctx)
 	}
 	wpConfigs := wpCoreScanRoots(ctx)
+	listed := !checkMarkedIncomplete(ctx, "wp_core")
 	coverage := newWPVerificationBatch(ctx, store.Global(), "core", logicalOwnerWPCoreVerification, wpConfigs)
 	defer func() {
-		err := coverage.finish(ctx, !checkMarkedIncomplete(ctx, "wp_core"))
+		err := coverage.finish(ctx, listed)
 		if _, disabled := disabledLogicalOwners(cfg)[logicalOwnerWPCoreVerification]; !disabled {
 			findings = append(findings, wpVerificationFindings(ctx, coverage.db, "core", logicalOwnerWPCoreVerification, err)...)
 		}
@@ -261,6 +262,10 @@ func CheckWPCore(ctx context.Context, cfg *config.Config, _ *state.Store) (findi
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	var releases wpCoreReleaseChecksums
+	// An install whose verification was lost keeps its findings. The others
+	// are answered for, so one broken site cannot hold back their cleanup.
+	done := make(map[string]bool, len(wpConfigs))
+	unverified := false
 
 	batch := wpCoreBatches.begin(len(wpConfigs), wpChecksumWorkers)
 	defer batch.abandon(ctx)
@@ -291,6 +296,9 @@ func CheckWPCore(ctx context.Context, cfg *config.Config, _ *state.Store) (findi
 						return
 					}
 
+					mu.Lock()
+					done[wpCoreScope(wpPath)] = true
+					mu.Unlock()
 					if err == nil {
 						coverage.record(wpPath, store.WPVerificationResult{State: "verified"})
 						// Verification passed - cache all core files
@@ -299,13 +307,22 @@ func CheckWPCore(ctx context.Context, cfg *config.Config, _ *state.Store) (findi
 					}
 
 					coverage.record(wpPath, wpVerificationFailure(err, out))
+					lost := func() {
+						work.fail()
+						mu.Lock()
+						defer mu.Unlock()
+						delete(done, wpCoreScope(wpPath))
+						// Without wp-cli this host never verifies core files,
+						// which the check reports on its own.
+						unverified = unverified || !commandAbsent(err)
+					}
 					// Partial integrity output cannot complete a command killed by a signal.
 					var commandExit *exec.ExitError
 					if errors.As(err, &commandExit) && commandExit.ExitCode() < 0 {
-						work.fail()
+						lost()
 					}
 					if out == nil {
-						work.fail()
+						lost()
 						return
 					}
 
@@ -335,6 +352,8 @@ func CheckWPCore(ctx context.Context, cfg *config.Config, _ *state.Store) (findi
 								Message:  fmt.Sprintf("WordPress core file modified for %s", user),
 								Details:  fmt.Sprintf("Path: %s\nFile: %s\n%s", wpPath, rel, line),
 								FilePath: wpCoreFilePathWithin(wpPath, rel),
+
+								CoverageScope: wpCoreScope(wpPath),
 							})
 							mu.Unlock()
 						}
@@ -359,7 +378,7 @@ func CheckWPCore(ctx context.Context, cfg *config.Config, _ *state.Store) (findi
 					}
 					// wp-cli that ran and refused this tree answered the check.
 					if !reported && !commandRefused(err) {
-						work.fail()
+						lost()
 					}
 				})
 				if stop {
@@ -378,6 +397,10 @@ func CheckWPCore(ctx context.Context, cfg *config.Config, _ *state.Store) (findi
 	close(jobs)
 	wg.Wait()
 	batch.abandon(ctx)
+	if unverified {
+		markCheckIncomplete(ctx, "wp_core")
+		recordCompletedCoverageScopes(ctx, "wp_core", done)
+	}
 
 	fmt.Fprintf(os.Stderr, "CMS hash cache: %d verified core files cached\n", cache.Size())
 
@@ -388,6 +411,9 @@ func CheckWPCore(ctx context.Context, cfg *config.Config, _ *state.Store) (findi
 // extra-file finding quotes. Enough to recognise the shape of the damage
 // without turning one broken install into a wall of text.
 const wpCoreExtraneousSampleLimit = 15
+
+// wpCoreScope names one WordPress install as a unit of the core check.
+func wpCoreScope(wpPath string) string { return "wp_core:" + wpPath }
 
 // wpCoreExtraneousFinding collapses every "should not exist" line wp-cli
 // reported for one install into a single finding. The lines describe one
@@ -414,6 +440,8 @@ func wpCoreExtraneousFinding(user, wpPath string, lines []string) alert.Finding 
 		Message:  fmt.Sprintf("WordPress core integrity failure for %s", user),
 		Details:  details.String(),
 		DedupKey: "extraneous:" + wpPath,
+
+		CoverageScope: wpCoreScope(wpPath),
 	}
 }
 

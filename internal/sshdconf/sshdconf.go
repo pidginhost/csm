@@ -12,6 +12,7 @@ import (
 	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // DefaultPath is where sshd reads its configuration from.
@@ -76,6 +78,8 @@ type Config struct {
 
 	ports           []int
 	listenAddresses []listenAddress
+
+	readErr error
 }
 
 type listenAddress struct {
@@ -95,6 +99,19 @@ func Parse(fsys FS, path string) *Config {
 
 // Present reports whether the root config file was readable.
 func (c *Config) Present() bool { return c.present }
+
+// ReadError reports the first file that is there but could not be read, or the
+// first Include that could not be listed. The settings and the digest then
+// describe only a part of what sshd reads.
+func (c *Config) ReadError() error { return c.readErr }
+
+// noteReadError skips an absent file and a directory that an Include matched:
+// sshd reads nothing from either.
+func (c *Config) noteReadError(err error) {
+	if c.readErr == nil && err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.EISDIR) {
+		c.readErr = err
+	}
+}
 
 // Files lists every file the parse read, root first then Includes in the
 // order sshd would read them. Change detection has to cover all of them:
@@ -161,6 +178,7 @@ func (c *Config) parseFile(fsys FS, path, rootDir string, depth int, seen map[st
 
 	f, err := fsys.Open(path)
 	if err != nil {
+		c.noteReadError(err)
 		return false
 	}
 	defer func() { _ = f.Close() }()
@@ -173,7 +191,8 @@ func (c *Config) parseFile(fsys FS, path, rootDir string, depth int, seen map[st
 	inMatch := false
 	reader := bufio.NewReader(io.TeeReader(f, contentHash))
 	for {
-		rawLine, more := readLine(reader)
+		rawLine, more, err := readLine(reader)
+		c.noteReadError(err)
 		if !more {
 			break
 		}
@@ -203,9 +222,7 @@ func (c *Config) parseFile(fsys FS, path, rootDir string, depth int, seen map[st
 					pattern = filepath.Join(rootDir, pattern)
 				}
 				matches, globErr := fsys.Glob(pattern)
-				if globErr != nil {
-					continue
-				}
+				c.noteReadError(globErr)
 				for _, m := range matches {
 					c.parseFile(fsys, m, rootDir, depth+1, seen, collectOnly || inMatch)
 				}
@@ -235,13 +252,17 @@ func (c *Config) parseFile(fsys FS, path, rootDir string, depth int, seen map[st
 // readLine returns the next line without its terminator, keeping at most
 // maxLineBytes of it, and reports whether one was read. bufio.Reader.ReadLine
 // hands back the line in buffer-sized pieces, so the discarded tail of an
-// over-long line never accumulates.
-func readLine(r *bufio.Reader) (string, bool) {
+// over-long line never accumulates. The error is one other than the end of the
+// file.
+func readLine(r *bufio.Reader) (string, bool, error) {
 	var line strings.Builder
 	for {
 		chunk, isPrefix, err := r.ReadLine()
+		if errors.Is(err, io.EOF) {
+			return line.String(), line.Len() > 0, nil
+		}
 		if err != nil {
-			return line.String(), line.Len() > 0
+			return line.String(), line.Len() > 0, err
 		}
 		if remaining := maxLineBytes - line.Len(); remaining > 0 {
 			if len(chunk) > remaining {
@@ -250,7 +271,7 @@ func readLine(r *bufio.Reader) (string, bool) {
 			line.Write(chunk)
 		}
 		if !isPrefix {
-			return line.String(), true
+			return line.String(), true, nil
 		}
 	}
 }

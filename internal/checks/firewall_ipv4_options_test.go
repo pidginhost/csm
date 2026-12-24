@@ -52,7 +52,7 @@ func firewallCheckMessages(t *testing.T, st *state.Store, fc *firewall.FirewallC
 // the stored baseline. Drop counters are traffic, not structure: hashing them
 // would report CSM's own rules as an external edit on every run.
 func TestCheckFirewallStandaloneIgnoresDropCounters(t *testing.T) {
-	withMockCmd(t, &mockCmd{runAllowNonZero: fakeNftWithDropCounter(true)})
+	withMockCmd(t, &mockCmd{run: fakeNftWithDropCounter(true)})
 	st, err := state.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -74,7 +74,7 @@ func TestCheckFirewallRequiresIPv4OptionsChainWhenEnabled(t *testing.T) {
 		{on: true, present: false, missing: true},
 		{on: false, present: false},
 	} {
-		withMockCmd(t, &mockCmd{runAllowNonZero: fakeNftWithDropCounter(tc.present)})
+		withMockCmd(t, &mockCmd{run: fakeNftWithDropCounter(tc.present)})
 		st, err := state.Open(t.TempDir())
 		if err != nil {
 			t.Fatal(err)
@@ -112,7 +112,7 @@ func TestCheckFirewallStandaloneKeepsEngineBaseline(t *testing.T) {
 		t.Fatal("managed check did not persist the applied baseline")
 	}
 	SetIPBlocker(nil)
-	withMockCmd(t, &mockCmd{runAllowNonZero: func(name string, got ...string) ([]byte, error) {
+	withMockCmd(t, &mockCmd{run: func(name string, got ...string) ([]byte, error) {
 		if name != "nft" || !slices.Equal(got, args) {
 			t.Fatalf("standalone listing = %s %v, want nft %v", name, got, args)
 		}

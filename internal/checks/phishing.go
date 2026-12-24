@@ -298,7 +298,7 @@ func scanForPhishing(ctx context.Context, dir string, maxDepth int, user string,
 	}
 	entries, err := readAccountDir(ctx, dir)
 	if err != nil {
-		markPathReadError(ctx, "phishing", dir, err)
+		markAccountDirReadError(ctx, "phishing", dir, err)
 		return
 	}
 
@@ -925,7 +925,7 @@ func looksLikePersonName(name string) bool {
 func analyzeDirectoryStructure(ctx context.Context, dir string, user string, cfg *config.Config) *alert.Finding {
 	entries, err := readAccountDir(ctx, dir)
 	if err != nil {
-		markPathReadError(ctx, "phishing", dir, err)
+		markAccountDirReadError(ctx, "phishing", dir, err)
 		return nil
 	}
 

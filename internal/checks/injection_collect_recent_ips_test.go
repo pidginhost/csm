@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -176,7 +177,7 @@ func TestCollectRecentIPsClassifiesWHMAccessAsCPanelSource(t *testing.T) {
 	content := sightingLines("203.0.113.88", at)["cPanel access"] + "\n"
 	withMockOS(t, writeMockLog(t, reputationWHMAccessLog, content))
 
-	ips, records, _ := collectRecentSightings(&config.Config{}, time.Now())
+	ips, records, _ := collectRecentSightings(context.Background(), &config.Config{}, time.Now())
 	if got := records["203.0.113.88"].at; !got.Equal(at) {
 		t.Errorf("cPanel sighting at %v, want %v", got, at)
 	}
@@ -214,7 +215,7 @@ func TestCollectRecentIPsDedupesAcrossSources(t *testing.T) {
 		"/var/log/secure":      login,
 		reputationWHMAccessLog: sightingLines(ip, panelAt)["cPanel access"] + "\n",
 	}))
-	ips, records, _ := collectRecentSightings(&config.Config{}, now)
+	ips, records, _ := collectRecentSightings(context.Background(), &config.Config{}, now)
 	if got := records[ip].at; !got.Equal(panelAt) {
 		t.Errorf("winning sighting at %v, want cPanel access at %v", got, panelAt)
 	}

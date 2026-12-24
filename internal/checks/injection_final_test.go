@@ -72,7 +72,7 @@ func TestScanForMaliciousSymlinks(t *testing.T) {
 	})
 
 	var findings []alert.Finding
-	scanForMaliciousSymlinks("/home/alice/public_html", "alice", "/home/alice", 3, &findings)
+	scanForMaliciousSymlinks(context.Background(), "/home/alice/public_html", "alice", "/home/alice", 3, &findings)
 	if len(findings) != 0 {
 		t.Errorf("no dir should produce 0, got %d", len(findings))
 	}

@@ -73,6 +73,7 @@ func CheckFirewall(ctx context.Context, cfg *config.Config, store *state.Store) 
 	if !cfg.Firewall.IPv6 {
 		addrs, err := firewallHostIPv6Addrs()
 		if err != nil {
+			markCheckIncomplete(ctx, "firewall")
 			findings = append(findings, alert.Finding{
 				Severity:  alert.Warning,
 				Check:     "firewall_ipv6_unmanaged",
@@ -105,9 +106,14 @@ func CheckFirewall(ctx context.Context, cfg *config.Config, store *state.Store) 
 		blockForwarded = snapshot.BlockGateRequired
 	} else {
 		// The listing the engine baselines: counters are traffic, not structure.
-		out, err = cmdExec.RunAllowNonZero("nft", "-s", "-t", "list", "table", "inet", "csm")
+		out, err = cmdExec.RunContextStdout(ctx, "nft", "-s", "-t", "list", "table", "inet", "csm")
+		// nft fails when the table is gone. The missing components say so.
+		if commandRefused(err) {
+			err = nil
+		}
 	}
 	if err != nil {
+		markCheckIncomplete(ctx, "firewall")
 		findings = append(findings, alert.Finding{
 			Severity:  alert.Critical,
 			Check:     "firewall",

@@ -49,6 +49,12 @@ These problems leave the affected scan incomplete:
 
 The scan's earlier findings stay active until a complete scan can replace them. Detections from the incomplete attempt are still added. Both rules hold whether or not the realtime monitor is active.
 
+The same rules apply to the [critical checks](detection-critical.md#checks-that-cannot-finish).
+
+A file or program that a host does not have is not a failed read. In the webshell, .htaccess, phishing and file index scans, neither is a looping link, socket or file that an account puts where a directory belongs.
+
+`wp_core` follows this rule for each WordPress install. An install whose verification times out keeps its own findings, and the findings of the other installs are updated.
+
 ### .htaccess checks
 
 The `htaccess` check combines a generic scanner with ten per-pattern detectors. The generic scanner reports `htaccess_injection` and `htaccess_handler_abuse`. Each per-pattern detector reports under its own name:

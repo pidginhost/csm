@@ -59,7 +59,7 @@ func TestScanEximMessageWithMock(t *testing.T) {
 		},
 	})
 
-	result := scanEximMessage("ABC123-DEF456-GH", "alice@example.com")
+	result := scanEximMessage(context.Background(), "ABC123-DEF456-GH", "alice@example.com")
 	_ = result
 }
 

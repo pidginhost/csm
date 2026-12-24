@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -141,15 +142,39 @@ func EvaluateExec(uid uint32, pid uint32, comm, exe, parentComm string) []alert.
 	return out
 }
 
+// processIDs lists the process table. filepath.Glob would show a process table
+// it cannot read as a host without processes. The checks that use it look for
+// one process among all, so without the table they have not looked.
+func processIDs(ctx context.Context, owner string) []string {
+	entries, err := osFS.ReadDir("/proc")
+	if err != nil {
+		markCheckIncomplete(ctx, owner)
+	}
+	var pids []string
+	for _, entry := range entries {
+		if pid, atoiErr := strconv.Atoi(entry.Name()); atoiErr == nil && pid > 0 && entry.IsDir() {
+			pids = append(pids, entry.Name())
+		}
+	}
+	return pids
+}
+
+// readProcessFile reads /proc/<pid>/<name> for a check that needs it to judge
+// the process. A process that has exited is an answer, any other error is not.
+func readProcessFile(ctx context.Context, owner, pid, name string) ([]byte, bool) {
+	data, err := osFS.ReadFile(filepath.Join("/proc", pid, name))
+	if procReadFailed(err) {
+		markCheckIncomplete(ctx, owner)
+	}
+	return data, err == nil
+}
+
 func CheckFakeKernelThreads(ctx context.Context, _ *config.Config, _ *state.Store) []alert.Finding {
 	var findings []alert.Finding
 
-	procs, _ := osFS.Glob("/proc/[0-9]*/status")
-	for _, statusPath := range procs {
-		pid := filepath.Base(filepath.Dir(statusPath))
-
-		data, err := osFS.ReadFile(statusPath)
-		if err != nil {
+	for _, pid := range processIDs(ctx, "fake_kernel_threads") {
+		data, ok := readProcessFile(ctx, "fake_kernel_threads", pid, "status")
+		if !ok {
 			continue
 		}
 
@@ -173,7 +198,7 @@ func CheckFakeKernelThreads(ctx context.Context, _ *config.Config, _ *state.Stor
 		}
 
 		// Read cmdline - real kernel threads have empty cmdline
-		cmdline, _ := osFS.ReadFile(filepath.Join("/proc", pid, "cmdline"))
+		cmdline, _ := readProcessFile(ctx, "fake_kernel_threads", pid, "cmdline")
 		cmdStr := strings.TrimRight(strings.ReplaceAll(string(cmdline), "\x00", " "), " ")
 		safeCmdStr := redactProcCommandLine(cmdline)
 
@@ -256,7 +281,10 @@ func CheckSuspiciousProcesses(ctx context.Context, cfg *config.Config, _ *state.
 		if procReadFailed(statusErr) || procReadFailed(exeErr) {
 			tableRead = false
 		}
-		cmdline, _ := osFS.ReadFile(filepath.Join("/proc", pid, "cmdline"))
+		cmdline, cmdErr := osFS.ReadFile(filepath.Join("/proc", pid, "cmdline"))
+		if procReadFailed(cmdErr) {
+			tableRead = false
+		}
 		cmdStr := strings.TrimRight(strings.ReplaceAll(string(cmdline), "\x00", " "), " ")
 		safeCmdStr := redactProcCommandLine(cmdline)
 
@@ -344,6 +372,10 @@ func CheckSuspiciousProcesses(ctx context.Context, cfg *config.Config, _ *state.
 	return findings
 }
 
+// commandAbsent reports a tool that this host does not have, so the service it
+// asks is not there either.
+func commandAbsent(err error) bool { return errors.Is(err, exec.ErrNotFound) }
+
 // A process can exit between enumeration and inspection.
 func procReadFailed(err error) bool {
 	return err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ESRCH)
@@ -376,13 +408,11 @@ func CheckPHPProcesses(ctx context.Context, _ *config.Config, _ *state.Store) []
 		"/.config/",
 	}
 
-	procs, _ := osFS.Glob("/proc/[0-9]*/cmdline")
-	for _, cmdPath := range procs {
-		pid := filepath.Base(filepath.Dir(cmdPath))
+	for _, pid := range processIDs(ctx, "php_processes") {
 		pidInt, _ := strconv.Atoi(pid)
 
-		cmdline, err := osFS.ReadFile(cmdPath)
-		if err != nil {
+		cmdline, ok := readProcessFile(ctx, "php_processes", pid, "cmdline")
+		if !ok {
 			continue
 		}
 		cmdStr := strings.ReplaceAll(string(cmdline), "\x00", " ")
