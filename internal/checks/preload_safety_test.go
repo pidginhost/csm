@@ -260,6 +260,19 @@ func TestPreloadDotDotDoesNotBorrowAHardLinksOwner(t *testing.T) {
 	}
 }
 
+func TestPreloadDotDotShortenedPathIsNotADirectory(t *testing.T) {
+	h := newPreloadHost(t)
+	h.library(t, "lib/x")
+	target := h.library(t, "other/x/sub/z.so")
+	if err := os.Symlink("../other/x", h.dir+"/lib/link"); err != nil {
+		t.Fatal(err)
+	}
+	lib, ok := inspectPreloadLibrary(h.dir + "/lib/link/../x/sub/z.so")
+	if !ok || !slices.Equal(lib.names, []string{target}) {
+		t.Errorf("names %q, want only %q", lib.names, target)
+	}
+}
+
 func TestPreloadPackageListsVersionUnderLinkedDirectory(t *testing.T) {
 	h := newPreloadHost(t)
 	real := h.library(t, "versions/z.so.1")
@@ -282,6 +295,51 @@ func TestPreloadPackageListsVersionUnderLinkedDirectory(t *testing.T) {
 		if len(got.Removed) != 0 || h.content(t) != body || strings.Count(got.Error, "belongs to a package") != 2 {
 			t.Errorf("owner %q: result %+v, file %q", owner, got, h.content(t))
 		}
+	}
+}
+
+func TestPreloadIntermediateDirectoryNames(t *testing.T) {
+	h := newPreloadHost(t)
+	target := h.library(t, "real/z.so.1")
+	for from, to := range map[string]string{
+		"alias": "lib", "lib": "real", "real/z.so": "z.so.1",
+	} {
+		if err := os.Symlink(to, h.dir+"/"+from); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entry := h.dir + "/alias/z.so"
+	lib, ok := inspectPreloadLibrary(entry)
+	want := []string{entry, h.dir + "/lib/z.so", h.dir + "/real/z.so",
+		entry + ".1", h.dir + "/lib/z.so.1", target}
+	if !ok || !slices.Equal(lib.names, want) {
+		t.Errorf("names %q, want %q", lib.names, want)
+	}
+	for _, info := range []platform.Info{almaHost, debianHost} {
+		for _, owner := range []string{h.dir + "/lib/z.so", h.dir + "/lib/z.so.1"} {
+			h.owned = []string{owner}
+			putFile(t, h.file, entry+"\n")
+			got := RemoveNewPreloadEntries(t.Context(), info, PreloadRequest{}, false)
+			if len(got.Removed) != 0 || !strings.Contains(got.Error, "belongs to a package") || h.content(t) != entry+"\n" {
+				t.Errorf("%s owner %q: result %+v, file %q", info.OS, owner, got, h.content(t))
+			}
+		}
+	}
+}
+
+func TestPreloadIntermediateDirectoryWithLineBreak(t *testing.T) {
+	h := newPreloadHost(t)
+	h.library(t, "real/z.so")
+	for from, to := range map[string]string{"alias": "lib\n", "lib\n": "real"} {
+		if err := os.Symlink(to, h.dir+"/"+from); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entry := h.dir + "/alias/z.so"
+	putFile(t, h.file, entry+"\n")
+	got := RemoveNewPreloadEntries(t.Context(), almaHost, PreloadRequest{}, false)
+	if h.queries != 0 || len(got.Removed) != 0 || h.content(t) != entry+"\n" {
+		t.Errorf("%d queries, result %+v, file %q", h.queries, got, h.content(t))
 	}
 }
 
@@ -463,7 +521,7 @@ func TestPreloadMergedUsrNames(t *testing.T) {
 	h := newPreloadHost(t)
 	h.mergeUsr(t, "bin/sh", "sbin/tool")
 	h.owned = []string{"/bin/sh", "/usr/sbin/tool", "/usr/library/local.so"}
-	got, err := unpackagedFiles(t.Context(), debianHost, []string{"/usr/bin/sh", "/sbin/tool", "/library/local.so"})
+	got, err := new(preloadPlan).unpackagedFiles(t.Context(), debianHost, []string{"/usr/bin/sh", "/sbin/tool", "/library/local.so"})
 	if err != nil || len(got) != 1 || got[0] != "/library/local.so" {
 		t.Errorf("unowned = %q, err = %v", got, err)
 	}
@@ -480,8 +538,95 @@ func TestPreloadSeparateUsrNames(t *testing.T) {
 		return os.Stat(h.dir + path)
 	}})
 	paths := []string{"/lib/b.so", "/usr/lib/a.so"}
-	got, err := unpackagedFiles(t.Context(), debianHost, slices.Clone(paths))
+	got, err := new(preloadPlan).unpackagedFiles(t.Context(), debianHost, slices.Clone(paths))
 	if err != nil || !slices.Equal(got, paths) {
 		t.Errorf("unowned = %q, err = %v, want %q", got, err, paths)
+	}
+}
+
+func TestPreloadPartlyMergedUsr(t *testing.T) {
+	h := newPreloadHost(t)
+	h.mergeUsr(t, "lib/a.so", "lib64/b.so", "lib64/arch/c.so")
+	h.library(t, "lib64/b.so")
+	if err := os.Symlink("../usr/lib64/arch", h.dir+"/lib64/arch"); err != nil {
+		t.Fatal(err)
+	}
+	h.owned = []string{"/lib/a.so", "/lib64/b.so", "/lib64/arch/c.so"}
+	paths := []string{"/usr/lib/a.so", "/usr/lib64/b.so", "/usr/lib64/arch/c.so"}
+	got, err := new(preloadPlan).unpackagedFiles(t.Context(), debianHost, paths)
+	if err != nil || !slices.Equal(got, []string{"/usr/lib64/b.so"}) {
+		t.Errorf("unowned = %q, err = %v", got, err)
+	}
+}
+
+func TestPreloadUsrDifferentFilesInSameDirectory(t *testing.T) {
+	h := newPreloadHost(t)
+	h.library(t, "usr/lib/z.so")
+	other := h.library(t, "other.so")
+	// A file mount can cover one name in two mounts of the same directory.
+	withMockOS(t, &mockOS{stat: func(path string) (os.FileInfo, error) {
+		if path == "/lib/z.so" {
+			return os.Stat(other)
+		}
+		return os.Stat(h.dir + "/usr/" + strings.TrimPrefix(path, "/usr/"))
+	}})
+	if got := mergedUsrSpellings("/usr/lib/z.so"); !slices.Equal(got, []string{"/usr/lib/z.so"}) {
+		t.Errorf("queried another file: %q", got)
+	}
+}
+
+func TestPreloadUsrLayoutChangesDuringQuery(t *testing.T) {
+	h := newPreloadHost(t)
+	h.mergeUsr(t, "lib/z.so")
+	h.owned = []string{"/lib/z.so"}
+	h.onQuery = func() {
+		if err := os.Rename(h.dir+"/lib", h.dir+"/old"); err != nil {
+			t.Fatal(err)
+		}
+		h.library(t, "lib/z.so")
+	}
+	got, err := new(preloadPlan).unpackagedFiles(t.Context(), debianHost, []string{"/usr/lib/z.so"})
+	if h.queries != 1 || len(got) != 0 || err == nil {
+		t.Errorf("layout changed during query: %d queries, unowned = %q, err = %v", h.queries, got, err)
+	}
+}
+
+func TestPreloadUsrLayoutChangesDuringBackup(t *testing.T) {
+	h := newPreloadHost(t)
+	h.library(t, "usr/lib/z.so")
+	h.owned = []string{"/lib/z.so"}
+	withMockOS(t, &mockOS{
+		stat:  func(path string) (os.FileInfo, error) { return os.Stat(h.dir + path) },
+		lstat: func(path string) (os.FileInfo, error) { return os.Lstat(h.dir + path) },
+	})
+	body := "/usr/lib/z.so\n"
+	putFile(t, h.file, body)
+	old := hardeningUndoSync
+	t.Cleanup(func() { hardeningUndoSync = old })
+	hardeningUndoSync = func(f *os.File) error {
+		hardeningUndoSync = old
+		if err := os.Symlink("usr/lib", h.dir+"/lib"); err != nil {
+			t.Fatal(err)
+		}
+		return old(f)
+	}
+	got := RemoveNewPreloadEntries(t.Context(), debianHost, PreloadRequest{}, false)
+	if !strings.Contains(got.Error, "library changed") || len(got.Removed) != 0 || h.content(t) != body {
+		t.Errorf("result %+v, file %q", got, h.content(t))
+	}
+}
+
+func TestPreloadUsrLookupFailure(t *testing.T) {
+	h := newPreloadHost(t)
+	h.library(t, "usr/lib/z.so")
+	withMockOS(t, &mockOS{stat: func(path string) (os.FileInfo, error) {
+		if strings.HasPrefix(path, "/lib") {
+			return nil, os.ErrPermission
+		}
+		return os.Stat(h.dir + path)
+	}})
+	got, err := new(preloadPlan).unpackagedFiles(t.Context(), debianHost, []string{"/usr/lib/z.so"})
+	if len(got) != 0 || err == nil {
+		t.Errorf("unowned = %q, err = %v", got, err)
 	}
 }

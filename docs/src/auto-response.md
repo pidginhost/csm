@@ -596,7 +596,9 @@ CSM removes an entry only when all of these hold:
 
 Otherwise the entry stays, the finding stays open, and the [action log](action-log.md) gives the reason. CSM checks the entry again every ten minutes, in case its library appears later. A path diverted with `dpkg-divert` counts as unowned unless a package lists it. CSM treats entries observed with the response off, in dry run or under suppression as known. Turning on live response later leaves them in place.
 
-If the list or a library changes during the check, CSM leaves the changed entry for another check. When concurrent edits conflict, the action log gives the location of any copy retained for recovery.
+CSM checks names along the chain of directory and library links, including links to a specific version. On Debian and Ubuntu it checks both `/lib` and `/usr/lib` spellings when they refer to the same directory and file.
+
+If the list, a library or its names change during the check, CSM leaves the changed entry for another check. When concurrent edits conflict, the action log gives the location of any copy retained for recovery.
 
 Other entries and comments stay, and the library stays in place so that you can inspect it. CSM removes the file when only separators remain. If the file was locked with `chattr +i`, CSM clears the lock first and says so in the finding. Programs that already run keep the library until they restart.
 

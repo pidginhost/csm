@@ -206,11 +206,11 @@ func TestPreloadOwnerIsFoundUnderEitherSpelling(t *testing.T) {
 	h.mergeUsr(t, "lib/x86_64-linux-gnu/a.so", "lib/x86_64-linux-gnu/b.so", "lib/x86_64-linux-gnu/c.so")
 	h.owned = []string{"/lib/x86_64-linux-gnu/a.so", "/usr/lib/x86_64-linux-gnu/b.so"}
 	paths := []string{"/usr/lib/x86_64-linux-gnu/a.so", "/lib/x86_64-linux-gnu/b.so", "/usr/lib/x86_64-linux-gnu/c.so"}
-	unowned, err := unpackagedFiles(t.Context(), debianHost, paths)
+	unowned, err := new(preloadPlan).unpackagedFiles(t.Context(), debianHost, paths)
 	if err != nil || !slices.Equal(unowned, paths[2:]) {
 		t.Errorf("unowned = %v, %v; want only %v", unowned, err, paths[2:])
 	}
-	if _, err := unpackagedFiles(t.Context(), platform.Info{OS: platform.OSUnknown}, paths); err == nil {
+	if _, err := new(preloadPlan).unpackagedFiles(t.Context(), platform.Info{OS: platform.OSUnknown}, paths); err == nil {
 		t.Error("a host without a known package system says nothing about ownership")
 	}
 }
@@ -219,7 +219,7 @@ func TestPreloadOwnerIsFoundUnderEitherSpelling(t *testing.T) {
 func TestPreloadDivertedLibraryHasNoOwner(t *testing.T) {
 	h := newPreloadHost(t)
 	h.owned, h.diverted = []string{"/opt/x/shipped.so"}, []string{"/opt/x/shipped.so", "/opt/x/new.so"}
-	unowned, err := unpackagedFiles(t.Context(), debianHost, slices.Clone(h.diverted))
+	unowned, err := new(preloadPlan).unpackagedFiles(t.Context(), debianHost, slices.Clone(h.diverted))
 	if err != nil || !slices.Equal(unowned, []string{"/opt/x/new.so"}) {
 		t.Errorf("unowned = %v, %v; want only the file no package lists", unowned, err)
 	}
@@ -229,7 +229,7 @@ func TestPreloadPackagedPathWithPatternCharacters(t *testing.T) {
 	h := newPreloadHost(t)
 	h.owned = []string{"/opt/x/a[1]*.so"}
 	for _, info := range []platform.Info{almaHost, debianHost} {
-		if unowned, err := unpackagedFiles(t.Context(), info, slices.Clone(h.owned)); err != nil || len(unowned) != 0 {
+		if unowned, err := new(preloadPlan).unpackagedFiles(t.Context(), info, slices.Clone(h.owned)); err != nil || len(unowned) != 0 {
 			t.Errorf("%s: unowned = %v, %v; want none", info.OS, unowned, err)
 		}
 	}

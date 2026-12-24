@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -344,7 +345,7 @@ type preloadLibrary struct {
 
 func inspectPreloadLibrary(name string) (preloadLibrary, bool) {
 	var lib preloadLibrary
-	info, err := os.Stat(name)
+	info, err := osFS.Stat(name)
 	if err != nil || !info.Mode().IsRegular() {
 		return lib, false
 	}
@@ -352,29 +353,35 @@ func inspectPreloadLibrary(name string) (preloadLibrary, bool) {
 	// Linux follows at most 40 links before reaching the file.
 	for range 41 {
 		dir, base := filepath.Split(name)
-		parent, err := filepath.EvalSymlinks(dir)
-		if err != nil {
+		if strings.ContainsAny(name, "\r\n") {
+			return lib, false
+		}
+		parent, aliases, ok := preloadParents(dir)
+		if !ok {
 			return lib, false
 		}
 		path := filepath.Join(parent, base)
-		if strings.ContainsAny(name+path, "\r\n") {
-			return lib, false
-		}
-		// A package can list the file under a linked directory. With ".."
-		// after a link the shortened name can be in another directory, and
-		// then says nothing about this file.
-		if clean := filepath.Clean(name); clean != path && sameDirectory(filepath.Dir(clean), parent) {
-			lib.names = append(lib.names, clean)
+		for _, alias := range aliases {
+			if alias == parent {
+				continue
+			}
+			same, err := samePreloadName(alias, parent, base)
+			if err != nil {
+				return lib, false
+			}
+			if same {
+				lib.names = append(lib.names, filepath.Join(alias, base))
+			}
 		}
 		lib.names = append(lib.names, path)
-		fi, err := os.Lstat(path)
+		fi, err := osFS.Lstat(path)
 		if err != nil {
 			return lib, false
 		}
 		if fi.Mode()&os.ModeSymlink == 0 {
 			return lib, os.SameFile(info, fi)
 		}
-		name, err = os.Readlink(path)
+		name, err = osFS.Readlink(path)
 		if err != nil {
 			return lib, false
 		}
@@ -386,20 +393,91 @@ func inspectPreloadLibrary(name string) (preloadLibrary, bool) {
 	return lib, false
 }
 
-func sameDirectory(a, b string) bool {
-	infoA, errA := osFS.Stat(a)
-	infoB, errB := osFS.Stat(b)
-	return errA == nil && errB == nil && os.SameFile(infoA, infoB)
+// A package may list a library under any directory in a chain of links.
+// Keep each spelling for comparison, but walk the unshortened components
+// so that ".." takes effect only after the preceding link.
+func preloadParents(dir string) (string, []string, bool) {
+	parent := "/"
+	var aliases []string
+	for links := 0; dir != ""; {
+		part, rest, _ := strings.Cut(dir, "/")
+		dir = rest
+		if part == "" || part == "." {
+			continue
+		}
+		if part == ".." {
+			parent = filepath.Dir(parent)
+			continue
+		}
+		path := filepath.Join(parent, part)
+		fi, err := osFS.Lstat(path)
+		if err != nil {
+			return "", nil, false
+		}
+		if fi.IsDir() {
+			parent = path
+			continue
+		}
+		if fi.Mode()&os.ModeSymlink == 0 || links == 40 {
+			return "", nil, false
+		}
+		links++
+		target, err := osFS.Readlink(path)
+		if err != nil || strings.ContainsAny(target, "\r\n") {
+			return "", nil, false
+		}
+		if alias := filepath.Join(path, rest); !slices.Contains(aliases, alias) {
+			aliases = append(aliases, alias)
+		}
+		if filepath.IsAbs(target) {
+			parent = "/"
+		}
+		dir = target + "/" + rest
+	}
+	return parent, aliases, true
 }
 
-func (lib preloadLibrary) unchanged(name string) bool {
+// A hard-linked relative symlink can lead to different libraries in two
+// directories. Conversely, bind mounts can give one directory different
+// contents under its two names.
+func samePreloadName(a, b, base string) (bool, error) {
+	if same, err := samePreloadPath(a, b); err != nil || !same {
+		return false, err
+	}
+	return samePreloadPath(filepath.Join(a, base), filepath.Join(b, base))
+}
+
+func samePreloadPath(a, b string) (bool, error) {
+	infoA, errA := osFS.Stat(a)
+	infoB, errB := osFS.Stat(b)
+	for _, err := range []error{errA, errB} {
+		// A shortened path can run into a non-directory. It cannot
+		// name this library. A lookup failure leaves ownership unknown.
+		if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+			return false, err
+		}
+	}
+	return errA == nil && errB == nil && os.SameFile(infoA, infoB), nil
+}
+
+func (plan preloadPlan) unchanged(name string) bool {
+	lib := plan.libraries[name]
 	now, ok := inspectPreloadLibrary(name)
-	return ok && slices.Equal(lib.names, now.names) && fileResponseIdentity(lib.file) == fileResponseIdentity(now.file)
+	if !ok || !slices.Equal(lib.names, now.names) || fileResponseIdentity(lib.file) != fileResponseIdentity(now.file) {
+		return false
+	}
+	for _, path := range lib.names {
+		if queried, ok := plan.spellings[path]; ok && !slices.Equal(queried, mergedUsrSpellings(path)) {
+			return false
+		}
+	}
+	return true
 }
 
 type preloadPlan struct {
 	names     []string
 	libraries map[string]preloadLibrary
+	spellings map[string][]string
 }
 
 // foreignLibraries returns the names that lead to a file no package owns, and
@@ -428,7 +506,7 @@ func foreignLibraries(ctx context.Context, info platform.Info, names []string) (
 	if len(ask) == 0 {
 		return plan, left, nil
 	}
-	unowned, err := unpackagedFiles(ctx, info, ask)
+	unowned, err := plan.unpackagedFiles(ctx, info, ask)
 	if err != nil {
 		return preloadPlan{}, nil, err
 	}
@@ -442,7 +520,7 @@ func foreignLibraries(ctx context.Context, info platform.Info, names []string) (
 		case !ok:
 		case slices.ContainsFunc(lib.names, func(path string) bool { return !free[path] }):
 			left = append(left, name+" belongs to a package")
-		case !lib.unchanged(name):
+		case !plan.unchanged(name):
 			left = append(left, name+" changed during the package query")
 		default:
 			plan.names = append(plan.names, name)
@@ -453,11 +531,12 @@ func foreignLibraries(ctx context.Context, info platform.Info, names []string) (
 
 // unpackagedFiles returns the paths the package system says no package owns.
 // A path it does not answer for is left out.
-func unpackagedFiles(ctx context.Context, info platform.Info, paths []string) ([]string, error) {
+func (plan *preloadPlan) unpackagedFiles(ctx context.Context, info platform.Info, paths []string) ([]string, error) {
 	ask := unpackagedRPM
 	switch {
 	case info.IsDebianFamily():
-		ask = unpackagedDebian
+		plan.spellings = make(map[string][]string, len(paths))
+		ask = plan.unpackagedDebian
 	case !info.IsRHELFamily():
 		return nil, errors.New("the package system is not supported")
 	}
@@ -537,10 +616,15 @@ func unpackagedRPM(ctx context.Context, paths []string) ([]string, error) {
 
 var dpkgPattern = strings.NewReplacer(`\`, `\\`, "*", `\*`, "?", `\?`, "[", `\[`)
 
-func unpackagedDebian(ctx context.Context, paths []string) ([]string, error) {
+func (plan preloadPlan) unpackagedDebian(ctx context.Context, paths []string) ([]string, error) {
 	args := []string{"-S", packageQueryControl}
 	for _, path := range paths {
-		for _, spelling := range mergedUsrSpellings(path) {
+		spellings := mergedUsrSpellings(path)
+		if len(spellings) == 0 {
+			return nil, errors.New("cannot verify library directory aliases")
+		}
+		plan.spellings[path] = spellings
+		for _, spelling := range spellings {
 			args = append(args, dpkgPattern.Replace(spelling))
 		}
 	}
@@ -577,9 +661,17 @@ func unpackagedDebian(ctx context.Context, paths []string) ([]string, error) {
 			return nil, errPackageRecords
 		}
 	}
-	return slices.DeleteFunc(slices.Clone(paths), func(path string) bool {
-		return slices.ContainsFunc(mergedUsrSpellings(path), func(s string) bool { return listed[s] })
-	}), nil
+	var unowned []string
+	for _, path := range paths {
+		// A changed layout can add an unqueried name or hide an owner.
+		if !slices.Equal(plan.spellings[path], mergedUsrSpellings(path)) {
+			return nil, errors.New("library directory changed during the package query")
+		}
+		if !slices.ContainsFunc(plan.spellings[path], func(s string) bool { return listed[s] }) {
+			unowned = append(unowned, path)
+		}
+	}
+	return unowned, nil
 }
 
 // Packages on a merged-usr host may list either of the two names. Elsewhere
@@ -589,7 +681,12 @@ func mergedUsrSpellings(path string) []string {
 	dir, _, _ := strings.Cut(short, "/")
 	switch dir {
 	case "bin", "sbin", "lib", "lib32", "lib64", "libx32":
-		if sameDirectory("/"+dir, "/usr/"+dir) {
+		parent, base := filepath.Split(short)
+		same, err := samePreloadName("/"+parent, "/usr/"+parent, base)
+		if err != nil {
+			return nil
+		}
+		if same {
 			return []string{"/" + short, "/usr/" + short}
 		}
 	}
@@ -669,7 +766,7 @@ func (plan preloadPlan) replace(ctx context.Context, entry os.FileInfo, file *os
 		}
 	}()
 	for _, library := range plan.names {
-		if !plan.libraries[library].unchanged(library) {
+		if !plan.unchanged(library) {
 			return nil, errors.New("a library changed while saving the previous file")
 		}
 	}
