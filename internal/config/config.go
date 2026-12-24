@@ -768,7 +768,7 @@ type Config struct {
 		HTTPASNCrawlTempban string `yaml:"http_asn_crawl_tempban"`
 		EnforcePermissions  bool   `yaml:"enforce_permissions"` // auto-chmod 644 world/group-writable PHP files (default false)
 		FixWPCron           bool   `yaml:"fix_wp_cron"`         // auto-disable WP-Cron + install per-user system cron on perf_wp_cron findings (default false)
-		BlockCpanelLogins   bool   `yaml:"block_cpanel_logins"` // block IPs on cPanel/webmail login alerts (default false)
+		BlockCpanelLogins   bool   `yaml:"block_cpanel_logins"` // block IPs on failed webmail, FTP and API logins (default false)
 		// SuspendMailboxes lets automatic response suspend mailboxes. nil = true.
 		SuspendMailboxes *bool `yaml:"suspend_mailboxes"`
 		// HTTPScannerAction selects the response for http_scanner_profile

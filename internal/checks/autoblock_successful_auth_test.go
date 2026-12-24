@@ -1,8 +1,10 @@
 package checks
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -36,6 +38,7 @@ import (
 // worth correlating. It is not a verdict on its own.
 func TestSuccessfulAuthOperationsAreNeverBlockable(t *testing.T) {
 	successAfterAuth := []string{
+		"cpanel_multi_ip_login",
 		"cpanel_file_upload_realtime",
 		"ftp_login",
 		"webmail_login_realtime",
@@ -50,12 +53,45 @@ func TestSuccessfulAuthOperationsAreNeverBlockable(t *testing.T) {
 	}
 }
 
+// One of several addresses on an account is its owner's, and a new address of
+// the owner looks the same as an attacker's.
+func TestSeveralLoginAddressesNeverBlockOne(t *testing.T) {
+	var log strings.Builder
+	stamp := time.Now().Format("2006-01-02 15:04:05 -0700")
+	for _, ip := range []string{"192.0.2.20", "198.51.100.20", "203.0.113.20"} {
+		fmt.Fprintf(&log, "[%s] info [cpaneld] %s NEW alice:tok method=handle_form_login\n", stamp, ip)
+	}
+	withMockOS(t, &mockOS{open: openTempLog(t, log.String())})
+	oldBlocker, oldList := getIPBlocker(), GetChallengeIPList()
+	t.Cleanup(func() { SetIPBlocker(oldBlocker); SetChallengeIPList(oldList) })
+	for _, challenge := range []bool{false, true} {
+		cfg := pendingTestConfig(t)
+		cfg.AutoResponse.BlockCpanelLogins = true
+		cfg.Challenge.Enabled = challenge
+		SetIPBlocker(&recordingIPBlocker{})
+		SetChallengeIPList(&staticChallengeIPList{ips: make(map[string]bool)})
+		findings := CheckCpanelLogins(context.Background(), cfg, nil)
+		reported := false
+		for i := range findings {
+			if findings[i].Check == "cpanel_multi_ip_login" {
+				reported = true
+				findings[i].SourceIP = "203.0.113.20"
+			}
+		}
+		if !reported {
+			t.Fatalf("three addresses on one account are not reported: %+v", findings)
+		}
+		if challenged, blocked := ChallengeThenBlock(cfg, findings); len(challenged)+len(blocked) != 0 {
+			t.Errorf("challenge=%v: actions %+v %+v, want none", challenge, challenged, blocked)
+		}
+	}
+}
+
 // The switch still has to do its job: failure and threshold checks are real
 // evidence and must keep blocking when the operator turns it on. Removing
 // those would trade one outage for another.
 func TestFailureChecksStayBlockableWhenEnabled(t *testing.T) {
 	failureEvidence := []string{
-		"cpanel_multi_ip_login",
 		"api_auth_failure",
 		"api_auth_failure_realtime",
 		"webmail_bruteforce",
@@ -199,7 +235,7 @@ func TestPendingBlocksRecheckEligibility(t *testing.T) {
 func TestCpanelFailureResponsesHonorToggle(t *testing.T) {
 	oldBlocker, oldList := getIPBlocker(), GetChallengeIPList()
 	t.Cleanup(func() { SetIPBlocker(oldBlocker); SetChallengeIPList(oldList) })
-	for _, check := range []string{"cpanel_multi_ip_login", "api_auth_failure", "api_auth_failure_realtime", "webmail_bruteforce", "ftp_auth_failure_realtime"} {
+	for _, check := range []string{"api_auth_failure", "api_auth_failure_realtime", "webmail_bruteforce", "ftp_auth_failure_realtime"} {
 		for _, enabled := range []bool{false, true} {
 			for _, challengeEnabled := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s/block=%v/challenge=%v", check, enabled, challengeEnabled), func(t *testing.T) {

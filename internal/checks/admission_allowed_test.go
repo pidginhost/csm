@@ -34,8 +34,8 @@ func TestAutomaticResponseAllowedFollowsTheSwitches(t *testing.T) {
 		{"scan block", on(nil), block, admission.EntryScan, "ftp_bruteforce", true},
 		{"blocking off", on(func(c *config.Config) { c.AutoResponse.Enabled = false }), block, admission.EntryScan, "ftp_bruteforce", false},
 		{"address blocks off", on(func(c *config.Config) { c.AutoResponse.BlockIPs = false }), block, admission.EntryScan, "ftp_bruteforce", false},
-		{"cpanel login block off", on(nil), block, admission.EntryScan, "cpanel_multi_ip_login", false},
-		{"cpanel login block on", on(func(c *config.Config) { c.AutoResponse.BlockCpanelLogins = true }), block, admission.EntryScan, "cpanel_multi_ip_login", true},
+		{"cpanel login block off", on(nil), block, admission.EntryScan, "api_auth_failure", false},
+		{"cpanel login block on", on(func(c *config.Config) { c.AutoResponse.BlockCpanelLogins = true }), block, admission.EntryScan, "api_auth_failure", true},
 		{"check that never blocks", on(nil), block, admission.EntryScan, "no_such_check", false},
 		{"subnet scan entry", on(nil), admission.KindBlockSubnet, admission.EntryScan, "ftp_bruteforce", false},
 		{"challenge timeout", on(func(c *config.Config) { c.Challenge.Enabled = true }), block, admission.EntryChallengeTimeout, "ftp_bruteforce", true},
@@ -72,7 +72,7 @@ func TestAutomaticResponseAllowedFollowsTheSwitches(t *testing.T) {
 		{"queued block keeps pending-drain semantics", on(func(c *config.Config) {
 			c.Challenge.Enabled, c.AutoResponse.HTTPScannerAction = true, "challenge"
 		}), block, admission.EntryScan, "http_scanner_profile", true},
-		{"cpanel login challenge off", on(func(c *config.Config) { c.Challenge.Enabled = true }), challenge, admission.EntryScan, "cpanel_multi_ip_login", false},
+		{"cpanel login challenge off", on(func(c *config.Config) { c.Challenge.Enabled = true }), challenge, admission.EntryScan, "api_auth_failure", false},
 		{"central challenge", on(func(c *config.Config) { c.Challenge.Enabled, c.Reputation.Central.Enabled = true, true }), challenge, admission.EntryCentral, "ftp_bruteforce", true},
 		{"central off", on(func(c *config.Config) {
 			c.Challenge.Enabled, c.Reputation.Central.Enabled, c.Reputation.Central.Action = true, true, "off"

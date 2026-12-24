@@ -51,7 +51,7 @@ func TestCompareReassignsOverlappingDecisions(t *testing.T) {
 func TestCompareRejectsUnlistedRefusals(t *testing.T) {
 	fid := "fid-" + strings.Repeat("a", 32)
 	for _, tc := range []struct{ check, entry, reason string }{
-		{"cpanel_multi_ip_login", "scan", "policy"},
+		{"api_auth_failure", "scan", "policy"},
 		{"wp_login_bruteforce", "asn_crawl", "attribution"},
 	} {
 		t.Run(tc.check, func(t *testing.T) {

@@ -28,8 +28,8 @@ const (
 	// the engine; callers retain their severity, mode and action gates.
 	BlockAlways
 	// BlockWithCpanelLogins: blockable only when block_cpanel_logins is
-	// enabled (disabled by default). Every such check reports a FAILED or
-	// thresholded authentication attempt, which is real evidence.
+	// enabled (disabled by default). Every such check reports FAILED
+	// authentication, which is real evidence.
 	//
 	// Checks that report a SUCCESSFUL operation are deliberately never
 	// blockable, and must stay that way. cpanel_login and
@@ -77,7 +77,7 @@ type ResponsePolicy struct {
 	//     user is already inside cPanel and never makes a fresh connection
 	//     the gate could catch.
 	//   - cpanel_file_upload / cpanel_file_upload_realtime: same; post-auth.
-	//   - cpanel_multi_ip_login / whm_password_change: multi-vector audit.
+	//   - cpanel_multi_ip_login / whm_password_change: same; post-auth.
 	//   - ftp_login / ssh_login_unknown_ip: no browser at the other end of
 	//     FTP or SSH.
 	//   - webmail_login_realtime: same as cpanel_login_realtime; post-auth.

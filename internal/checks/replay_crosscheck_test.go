@@ -72,8 +72,8 @@ func TestExportedClassifiersMatchInternalPolicy(t *testing.T) {
 		{on, alert.Finding{Check: "ip_reputation", Severity: alert.Critical}, false, true, false},
 		{on, alert.Finding{Check: "http_scanner_profile", Severity: alert.High}, false, true, true},
 		{scannerBlock, alert.Finding{Check: "http_scanner_profile", Severity: alert.High}, false, true, false},
-		{on, alert.Finding{Check: "cpanel_multi_ip_login", Severity: alert.High}, false, false, false},
-		{on, alert.Finding{Check: "cpanel_multi_ip_login", Severity: alert.High}, true, true, false},
+		{on, alert.Finding{Check: "api_auth_failure", Severity: alert.High}, false, false, false},
+		{on, alert.Finding{Check: "api_auth_failure", Severity: alert.High}, true, true, false},
 		{on, alert.Finding{Check: "unregistered_check", Severity: alert.Critical}, false, false, false},
 	} {
 		tc.cfg.AutoResponse.BlockCpanelLogins = tc.cpanel

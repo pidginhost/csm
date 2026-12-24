@@ -154,7 +154,7 @@ func TestExecutionPolicyAllowsWhatTheConfigAllows(t *testing.T) {
 	}
 	publishTestConfig(t, "auto_response:\n  enabled: true\n  block_ips: true\n")
 	on := d.executionPolicy()
-	if on.Allows == nil || !on.Allows(block("ftp_bruteforce"), noRoots) || on.Allows(block("cpanel_multi_ip_login"), noRoots) {
+	if on.Allows == nil || !on.Allows(block("ftp_bruteforce"), noRoots) || on.Allows(block("api_auth_failure"), noRoots) {
 		t.Fatal("the policy does not follow the block switches")
 	}
 	publishTestConfig(t, "auto_response:\n  enabled: false\n  block_ips: true\n")

@@ -272,8 +272,8 @@ func TestReplayRoutingFlags(t *testing.T) {
 		{"challenge off blocks", event(fixtureT0, "wp_login_bruteforce", alert.High, "WordPress login brute force from 203.0.113.9", ""), []string{"--challenge-enabled=false"}, 1},
 		{"scanner default routes", event(fixtureT0, "http_scanner_profile", alert.High, "URL scanner profile from 203.0.113.9", ""), nil, 0},
 		{"scanner block", event(fixtureT0, "http_scanner_profile", alert.High, "URL scanner profile from 203.0.113.9", ""), []string{"--http-scanner-action=block"}, 1},
-		{"cpanel off", event(fixtureT0, "cpanel_multi_ip_login", alert.High, "cPanel login from 203.0.113.9", ""), nil, 0},
-		{"cpanel on", event(fixtureT0, "cpanel_multi_ip_login", alert.High, "cPanel login from 203.0.113.9", ""), []string{"--block-cpanel-logins"}, 1},
+		{"cpanel off", event(fixtureT0, "api_auth_failure", alert.High, "API authentication failures from 203.0.113.9", ""), nil, 0},
+		{"cpanel on", event(fixtureT0, "api_auth_failure", alert.High, "API authentication failures from 203.0.113.9", ""), []string{"--block-cpanel-logins"}, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			findings := writeStream(t, dir, strings.ReplaceAll(tc.name, " ", "-")+".jsonl.gz", tc.event)

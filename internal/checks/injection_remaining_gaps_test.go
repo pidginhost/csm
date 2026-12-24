@@ -561,12 +561,12 @@ func TestAutoBlockIPs_CpanelLoginBlockEnabled(t *testing.T) {
 	cfg.AutoResponse.BlockIPs = true
 	cfg.AutoResponse.BlockCpanelLogins = true
 	cfg.AutoResponse.BlockExpiry = "1h"
-	// cpanel_multi_ip_login is a thresholded brute signal so the block_cpanel_logins
-	// branch is the right gate; single-event cpanel_login is intentionally not blockable.
-	findings := []alert.Finding{{Check: "cpanel_multi_ip_login", Severity: alert.Critical, SourceIP: "203.0.113.50", Message: "Multi-IP cPanel brute-force from 203.0.113.50"}}
+	// api_auth_failure reports failed logins, so the block_cpanel_logins branch is
+	// the right gate; successful logins are intentionally not blockable.
+	findings := []alert.Finding{{Check: "api_auth_failure", Severity: alert.Critical, SourceIP: "203.0.113.50", Message: "API authentication failures from 203.0.113.50"}}
 	actions := AutoBlockIPs(cfg, findings)
 	if len(actions) == 0 {
-		t.Fatal("expected at least 1 auto-block action for cpanel_multi_ip_login")
+		t.Fatal("expected at least 1 auto-block action for api_auth_failure")
 	}
 	if !blocker.blocked["203.0.113.50"] {
 		t.Error("expected IP 203.0.113.50 to be blocked")

@@ -91,7 +91,9 @@ var checkRegistry = []CheckInfo{
 	{Name: "cpanel_file_upload_realtime", Category: CategoryAuth, Correlation: CorrelationSecurityEvent},
 	{Name: "cpanel_login", Category: CategoryAuth, Correlation: CorrelationIgnored, CorrelationReason: reasonInformational},
 	{Name: "cpanel_login_realtime", Category: CategoryAuth, Correlation: CorrelationIgnored, CorrelationReason: reasonInformational},
-	{Name: "cpanel_multi_ip_login", Category: CategoryAuth, Correlation: CorrelationSecurityEvent, Response: ResponsePolicy{Block: BlockWithCpanelLogins, Evidence: admission.FamilyPanel, Basis: admission.BasisLocal, Attribution: attributedByPeer}},
+	// No response: these logins succeeded and one of the addresses is the
+	// owner's, whose new address looks the same as an attacker's.
+	{Name: "cpanel_multi_ip_login", Category: CategoryAuth, Correlation: CorrelationSecurityEvent},
 	{Name: "cpanel_password_purge", Category: CategoryAuth, Correlation: CorrelationIgnored, CorrelationReason: reasonInformational},
 	{Name: "cpanel_password_purge_realtime", Category: CategoryAuth, Correlation: CorrelationIgnored, CorrelationReason: reasonInformational},
 	// FTP authentication cannot be gated by an HTTP challenge.

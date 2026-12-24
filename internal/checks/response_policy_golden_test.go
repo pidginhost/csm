@@ -25,7 +25,7 @@ var (
 		"wp_comment_flood", "wp_login_bruteforce", "xmlrpc_abuse",
 	)
 	goldenCpanelFailure = setOf(
-		"api_auth_failure", "api_auth_failure_realtime", "cpanel_multi_ip_login",
+		"api_auth_failure", "api_auth_failure_realtime",
 		"ftp_auth_failure_realtime", "webmail_bruteforce",
 	)
 	goldenChallengeable = setOf(

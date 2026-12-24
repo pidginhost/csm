@@ -168,7 +168,8 @@ With auto-response, `block_ips` and the firewall enabled, these findings can req
 ### What does not block
 
 - Successful cPanel, FTP, webmail and PAM login audit events and authenticated File Manager writes never block or challenge directly. An incident made only of these events cannot request a block, even if it kept a higher severity from an older version. Independent attack evidence can still justify a response.
-- `block_cpanel_logins` gates cPanel multi-IP logins, API authentication failures, webmail brute force and realtime FTP authentication failures. It also gates webmail challenge routing, because an unanswered challenge can become a block.
+- `cpanel_multi_ip_login` never blocks. Its logins succeeded, one of its addresses is the account owner's, and an owner on a new address looks the same as an attacker. Change the account password if the logins were not expected.
+- `block_cpanel_logins` gates API authentication failures, webmail brute force and realtime FTP authentication failures. It also gates webmail challenge routing, because an unanswered challenge can become a block.
 - `mail_account_spray` and `smtp_account_spray` report attacks on a mailbox without requesting an IP block. The corresponding subnet findings, `mail_subnet_spray` and `smtp_subnet_spray`, can request a block of the affected IPv4 /24.
 - A distributed HTTP flood rollup does not block. It describes one targeted vhost, not one source IP. The per-IP findings behind it still block normally.
 - `http_asn_crawl` is handled separately, because one finding can carry several CIDRs. Only Critical findings with confirmed PHP worker saturation can tempban those CIDRs, using `auto_response.http_asn_crawl_tempban`. Dry run and the subnet safety guards still apply. While admission runs, a CDN edge always protects its CIDR. A client behind a trusted proxy protects it only if no address in that CIDR connected directly. See [Subnet blocking](#subnet-blocking).

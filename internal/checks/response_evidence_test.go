@@ -48,7 +48,6 @@ var evidencePolicy = map[string]admission.Policy{
 	"xmlrpc_abuse":                {Family: admission.FamilyHTTP, Basis: admission.BasisLocal, Attribution: httpKinds},
 	"api_auth_failure":            {Family: admission.FamilyPanel, Basis: admission.BasisLocal, Attribution: peerKind},
 	"api_auth_failure_realtime":   {Family: admission.FamilyPanel, Basis: admission.BasisLocal, Attribution: peerKind},
-	"cpanel_multi_ip_login":       {Family: admission.FamilyPanel, Basis: admission.BasisLocal, Attribution: peerKind},
 	"webmail_bruteforce":          {Family: admission.FamilyPanel, Basis: admission.BasisLocal, Attribution: peerKind},
 	"email_cloud_relay_abuse":     {Family: admission.FamilyMail, Basis: admission.BasisLocal, Attribution: peerKind},
 	"email_compromised_account":   {Family: admission.FamilyMail, Basis: admission.BasisLocal, Attribution: peerKind},
@@ -122,7 +121,6 @@ var notAddressEvidence = map[string]string{
 // message text, so these cannot produce evidence until a producer carries
 // the address. The set is pinned so a change is reviewed.
 var respondingWithoutAddress = []string{
-	"cpanel_multi_ip_login",
 	"email_compromised_account",
 }
 
