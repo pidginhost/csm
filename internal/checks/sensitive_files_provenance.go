@@ -148,10 +148,14 @@ var cronDangerTokens = [][]byte{
 	[]byte("wget "),
 }
 
-// cronRandomDelay is the random wait Debian packages put between two commands
-// of a job. The code is fixed and the operators on both sides leave no room
-// for another perl argument or an environment setting.
-var cronRandomDelay = regexp.MustCompile(`&& perl -e 'sleep int\(rand\([0-9]+\)\)' &&`)
+// A fixed Perl expression alone says nothing about the shell, search path
+// or modules loaded before it runs. Match the complete renewal job and its
+// environment. Allow only plain comments and blank lines above them. This
+// check also scores run-parts scripts, where a shebang selects a program.
+var cronRenewalJob = regexp.MustCompile(`\A(?:#(?: [^\x00\r\n\\]*)?\n|\n)*` + regexp.QuoteMeta(`SHELL=/bin/sh
+PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
+
+0 */12 * * * root test -x /usr/bin/certbot -a \! -d /run/systemd/system && perl -e 'sleep int(rand(43200))' && certbot -q renew`) + `(?: --no-random-sleep-on-renew)?\n\z`)
 
 // cronHasDangerTokens also uses the crontab detector so known persistence,
 // including encoded payloads, cannot be downgraded by a smaller token list.
@@ -159,7 +163,10 @@ var cronRandomDelay = regexp.MustCompile(`&& perl -e 'sleep int\(rand\([0-9]+\)\
 // broad on purpose: a vendor cron that needs to fetch is rare enough that
 // flagging is the right default.
 func cronHasDangerTokens(content []byte) bool {
-	content = cronRandomDelay.ReplaceAllLiteral(content, []byte("&& &&"))
+	if cronRenewalJob.Match(content) {
+		// Leave any other literal or encoded hits visible to both scans.
+		content = bytes.Replace(content, []byte("perl -e"), []byte("true"), 1)
+	}
 	for _, tok := range cronDangerTokens {
 		if bytes.Contains(content, tok) {
 			return true

@@ -262,7 +262,9 @@ An administrator who edits a unit, a PAM file or root's shell startup files gets
 
 A known persistence loader in one of these files raises the finding to Critical, whoever wrote it. The files that a scheduled check reads for content are left to that check.
 
-The demotion is refused when a cron payload carries obvious persistence tokens. This veto applies to live writes and to added and modified cron files found by polling. It includes the shared crontab persistence patterns and their bounded base64 inspection, in addition to suspicious shell fragments. The random delay that Debian packages such as certbot add between two commands does not count as one; any other inline Perl does.
+The demotion is refused when a cron payload carries obvious persistence tokens. This veto applies to live writes and to added and modified cron files found by polling. It includes the shared crontab persistence patterns and their bounded base64 inspection, in addition to suspicious shell fragments.
+
+CSM accepts the inline Perl delay in the Debian and Ubuntu certbot renewal job only when the complete job and its environment match the packaged version. Extra commands, jobs or environment settings keep the alert High. The file name and package name grant no exception. User crontab checks still report inline Perl.
 
 ### Nightly cron reschedules
 
