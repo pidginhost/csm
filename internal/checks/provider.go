@@ -222,6 +222,14 @@ func openListedSiteSettings(path string, listed os.FileInfo) (*os.File, error) {
 	return file, nil
 }
 
+// openLinkedTenantFile is openTenantRegularFile for a file that may be a link.
+func openLinkedTenantFile(path string) (*os.File, error) {
+	if _, production := osFS.(realOS); production {
+		return openLinkedReadable(path)
+	}
+	return osFS.Open(path)
+}
+
 func openedFileHead(path string, limit int64, open func(realOS) (*os.File, error)) (data []byte, truncated bool, err error) {
 	if fs, production := osFS.(realOS); production {
 		var file *os.File

@@ -234,12 +234,14 @@ func markScanReadError(ctx context.Context, owner string, err error) {
 }
 
 // tenantReadFailed reports a failed read of a path an account controls. The
-// account chooses what stands there: a link that loops, a FIFO, a directory or
-// an oversized file must not let it freeze the findings of the whole check.
+// account chooses what stands there: a link that loops or leads to a kernel
+// file, a FIFO, a directory or an oversized file must not let it freeze the
+// findings of the whole check.
 func tenantReadFailed(err error) bool {
 	return err != nil && !userDirFolderAbsent(err) &&
 		!errors.Is(err, errNonRegularFile) && !errors.Is(err, errAccountFileTooLarge) &&
-		!errors.Is(err, syscall.EISDIR) && !errors.Is(err, syscall.ENXIO)
+		!errors.Is(err, syscall.EISDIR) && !errors.Is(err, syscall.ENXIO) &&
+		!onKernelFilesystem(err)
 }
 
 func markTenantReadError(ctx context.Context, owner string, err error) {

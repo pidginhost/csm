@@ -281,11 +281,10 @@ func CheckMySQLUsers(ctx context.Context, _ *config.Config, store *state.Store) 
 	unverified := false
 	if len(withoutLocal) != len(rows) {
 		stock, err := mysqlclient.RootQuery(ctx, stockMariaDBAccountQuery)
-		var sqlErr *mysql.MySQLError
 		switch {
 		case err == nil && len(stock) == 1 && stock[0] == "1":
 			rows = withoutLocal
-		case err != nil && !(errors.As(err, &sqlErr) && sqlErr.Number == mysqlNoSuchTable):
+		case err != nil && !withoutMariaDBAccounts(err):
 			unverified = true
 			markCheckIncomplete(ctx, "mysql_users")
 		}
@@ -347,7 +346,20 @@ func superuserSet(rows []string) (list, hash string) {
 // Match the authentication definition installed by mariadb-install-db:
 // only the mysql OS user can log in, and password authentication is disabled.
 // Extra alternatives or socket identity mappings must remain auditable.
-const mysqlNoSuchTable = 1146
+// withoutMariaDBAccounts reports that the server does not know the table or
+// the functions of the stock account lookup, so it is not MariaDB. Which of
+// them MySQL misses first depends on its version.
+func withoutMariaDBAccounts(err error) bool {
+	var sqlErr *mysql.MySQLError
+	if !errors.As(err, &sqlErr) {
+		return false
+	}
+	switch sqlErr.Number {
+	case 1046, 1054, 1064, 1146, 1305:
+		return true
+	}
+	return false
+}
 
 const stockMariaDBAccountQuery = `SELECT 1 FROM mysql.global_priv
 WHERE User='mysql' AND Host='localhost'

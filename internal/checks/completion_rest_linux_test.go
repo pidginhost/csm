@@ -15,6 +15,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/mysqlclient"
+	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/state"
 	"github.com/pidginhost/csm/internal/store"
 )
@@ -181,5 +182,61 @@ func TestReadFileHeadReportsAFailedRead(t *testing.T) {
 	h.failing = "read from /x"
 	if _, err := readFileHead("/x", 2); err == nil {
 		t.Error("a failed read is reported as an empty file")
+	}
+}
+
+// MySQL can refuse the MariaDB lookup before it looks for the table. The
+// answer is the same: this is not MariaDB's stock account.
+func TestServerWithoutMariaDBAccountLookupIsAnAnswer(t *testing.T) {
+	for code, incomplete := range map[uint16]bool{1046: false, 1054: false, 1064: false, 1146: false, 1305: false, 1040: true, 1205: true} {
+		mysqlclient.SetRootQueryForTest(func(_ context.Context, _, query string, _ ...any) ([]string, error) {
+			if query == stockMariaDBAccountQuery {
+				return nil, &mysql.MySQLError{Number: code}
+			}
+			return []string{"mysql\tlocalhost"}, nil
+		})
+		t.Cleanup(func() { mysqlclient.SetRootQueryForTest(nil) })
+		if found, got := runWithState(t, "mysql_users", openTestState(t)); got != incomplete || len(found) != 1 {
+			t.Errorf("error %d: incomplete = %v, findings %v, want incomplete = %v and the account reported", code, got, found, incomplete)
+		}
+	}
+}
+
+// The account names the directory. A name that is no valid glob pattern must
+// neither hide the plugin nor hold the check back.
+func TestNulledPluginInADirectoryNamedLikeAPattern(t *testing.T) {
+	for _, dir := range []string{"[x", "[ab]", `a\`, "a*b"} {
+		h := newFullInputHost(t)
+		h.write(t, "/home/alice/public_html/wp-content/plugins/"+dir+"/a.php", "<?php // nulled by x\n")
+		if found, incomplete := runWithState(t, "nulled_plugins", openTestState(t)); incomplete || len(found) != 1 {
+			t.Errorf("%q: incomplete = %v, findings %v", dir, incomplete, found)
+		}
+	}
+}
+
+// Reading some kernel files fails or never ends, and an account can link to
+// one from its own site.
+func TestLinkToAKernelFileIsNotAFailedRead(t *testing.T) {
+	link := filepath.Join(t.TempDir(), "a.php")
+	if err := os.Symlink("/proc/self/mem", link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(link); err == nil || tenantReadFailed(err) {
+		t.Errorf("a plain read of the link counts as a failure of the host: %v", err)
+	}
+	if _, err := readFileHead(link, 10); !errors.Is(err, errNonRegularFile) {
+		t.Errorf("readFileHead opens the kernel file: %v", err)
+	}
+	withInventoryPanel(t, platform.PanelCPanel)
+	if _, err := readWPPerformanceFile(link, nil); !errors.Is(err, errNonRegularFile) {
+		t.Errorf("readWPPerformanceFile opens the kernel file: %v", err)
+	}
+	ctx, collector := withIncompleteCheckCollector(context.Background())
+	markPanelReadError(ctx, "perf_wp_transients", &os.PathError{Op: "open", Path: "x", Err: syscall.EAGAIN})
+	if collector.contains("perf_wp_transients") {
+		t.Error("a lease on the account's own file keeps the check incomplete")
+	}
+	if !tenantReadFailed(&os.PathError{Op: "read", Path: t.TempDir(), Err: syscall.EIO}) {
+		t.Error("a disk error counts as the account's own doing")
 	}
 }

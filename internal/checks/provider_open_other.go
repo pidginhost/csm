@@ -9,3 +9,7 @@ func openReadable(name string) (*os.File, error) { return os.Open(name) } // #no
 func openSiteSettings(name string, lookupFlags int) (*os.File, error) {
 	return realOS{}.openRegularFile(name, lookupFlags)
 }
+
+func openLinkedReadable(name string) (*os.File, error) { return openReadable(name) }
+
+func onKernelFilesystem(error) bool { return false }

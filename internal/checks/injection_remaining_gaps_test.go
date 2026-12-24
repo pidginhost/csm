@@ -262,13 +262,10 @@ func TestCheckNulledPlugins_DetectsCrackSignature(t *testing.T) {
 			if name == "/home/alice/public_html/wp-content/plugins" {
 				return []os.DirEntry{testDirEntry{name: "nulled-plugin", isDir: true}}, nil
 			}
-			return nil, os.ErrNotExist
-		},
-		glob: func(pattern string) ([]string, error) {
-			if strings.Contains(pattern, "nulled-plugin") {
-				return []string{"/home/alice/public_html/wp-content/plugins/nulled-plugin/main.php"}, nil
+			if name == "/home/alice/public_html/wp-content/plugins/nulled-plugin" {
+				return []os.DirEntry{testDirEntry{name: "main.php"}}, nil
 			}
-			return nil, nil
+			return nil, os.ErrNotExist
 		},
 		open: func(name string) (*os.File, error) {
 			if strings.HasSuffix(name, "main.php") {

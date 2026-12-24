@@ -1418,7 +1418,15 @@ func parseMemoryLimit(s string) int {
 // because it only considers directly installed configurations.
 func readWPPerformanceFile(path string, listed os.FileInfo) ([]byte, error) {
 	if platform.Detect().Panel != platform.PanelNone {
-		return osFS.ReadFile(path)
+		if _, production := osFS.(realOS); !production {
+			return osFS.ReadFile(path)
+		}
+		f, err := openLinkedTenantFile(path)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = f.Close() }()
+		return readOwnedFile(f)
 	}
 	var data []byte
 	var truncated bool
@@ -1624,7 +1632,8 @@ func removedOnPanel(err error) bool {
 // a panel host. There a dead copy or anything an account put at the path counts
 // as read, and only a failure of the host leaves the check incomplete.
 func markPanelReadError(ctx context.Context, owner string, err error) {
-	if platform.Detect().Panel != platform.PanelNone {
+	// An open that does not wait gives EAGAIN while the account holds a lease.
+	if platform.Detect().Panel != platform.PanelNone && !errors.Is(err, syscall.EAGAIN) {
 		markTenantReadError(ctx, owner, err)
 	}
 }

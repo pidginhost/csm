@@ -209,6 +209,9 @@ func TestCheckNulledPluginsAccountScopeUsesScopedHome(t *testing.T) {
 			return nil, os.ErrNotExist
 		},
 		readDir: func(name string) ([]os.DirEntry, error) {
+			if name == "/home/alice/public_html/wp-content/plugins/paid-plugin" {
+				return []os.DirEntry{testDirEntry{name: "plugin.php"}}, nil
+			}
 			switch name {
 			case "/home":
 				return []os.DirEntry{
@@ -221,12 +224,6 @@ func TestCheckNulledPluginsAccountScopeUsesScopedHome(t *testing.T) {
 			default:
 				return nil, os.ErrNotExist
 			}
-		},
-		glob: func(pattern string) ([]string, error) {
-			if pattern == "/home/alice/public_html/wp-content/plugins/paid-plugin/*.php" {
-				return []string{"/home/alice/public_html/wp-content/plugins/paid-plugin/plugin.php"}, nil
-			}
-			return nil, nil
 		},
 		open: func(name string) (*os.File, error) {
 			if name == "/home/alice/public_html/wp-content/plugins/paid-plugin/plugin.php" {

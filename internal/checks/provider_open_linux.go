@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
@@ -27,19 +28,27 @@ func openReadable(name string) (*os.File, error) {
 // the kernel log. A refused read leaves the site incomplete, so the readable
 // open does not wait on a lease.
 func openSiteSettings(name string, lookupFlags int) (*os.File, error) {
-	return openPinned(name, lookupFlags, unix.O_NONBLOCK, func(fd int, kind uint32) error {
-		if kind != unix.S_IFREG {
-			return errNonRegularFile
-		}
-		var fs unix.Statfs_t
-		if err := unix.Fstatfs(fd, &fs); err != nil {
-			return err
-		}
-		if kernelFilesystem(int64(fs.Type)) {
-			return errNonRegularFile
-		}
-		return nil
-	})
+	return openPinned(name, lookupFlags, unix.O_NONBLOCK, judgeSiteFile)
+}
+
+// openLinkedReadable is openReadable for a file that may be a link an account
+// made. Like it, it waits out a lease.
+func openLinkedReadable(name string) (*os.File, error) {
+	return openPinned(name, 0, 0, judgeSiteFile)
+}
+
+func judgeSiteFile(fd int, kind uint32) error {
+	if kind != unix.S_IFREG {
+		return errNonRegularFile
+	}
+	var fs unix.Statfs_t
+	if err := unix.Fstatfs(fd, &fs); err != nil {
+		return err
+	}
+	if kernelFilesystem(int64(fs.Type)) {
+		return errNonRegularFile
+	}
+	return nil
 }
 
 // Magic numbers that x/sys/unix does not define.
@@ -64,6 +73,14 @@ func kernelFilesystem(magic int64) bool {
 		return true
 	}
 	return false
+}
+
+// onKernelFilesystem reports whether the path a read failed on leads into a
+// kernel filesystem, where a read can fail by design.
+func onKernelFilesystem(err error) bool {
+	var failed *os.PathError
+	var fs unix.Statfs_t
+	return errors.As(err, &failed) && unix.Statfs(failed.Path, &fs) == nil && kernelFilesystem(int64(fs.Type))
 }
 
 // openPinned opens name for reading once judge accepts the object an O_PATH

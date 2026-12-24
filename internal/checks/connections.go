@@ -499,10 +499,15 @@ func CheckNulledPlugins(ctx context.Context, _ *config.Config, _ *state.Store) [
 			}
 			pluginDir := filepath.Join(pluginsDir, plugin.Name())
 
-			// Check main plugin PHP file for crack signatures
-			mainFiles, err := osFS.Glob(filepath.Join(pluginDir, "*.php"))
+			// Check main plugin PHP file for crack signatures. The account
+			// names the directory, so the name is no part of a pattern.
+			files, err := osFS.ReadDir(pluginDir)
 			markTenantReadError(ctx, "nulled_plugins", err)
-			for _, mainFile := range mainFiles {
+			for _, file := range files {
+				if file.IsDir() || !strings.HasSuffix(file.Name(), ".php") {
+					continue
+				}
+				mainFile := filepath.Join(pluginDir, file.Name())
 				// Only read the first 10KB of each file
 				data, err := readFileHead(mainFile, 10*1024)
 				markTenantReadError(ctx, "nulled_plugins", err)
@@ -530,8 +535,9 @@ func CheckNulledPlugins(ctx context.Context, _ *config.Config, _ *state.Store) [
 }
 
 // readFileHead reads the first N bytes of a file.
+// readFileHead reads the start of a file an account controls.
 func readFileHead(path string, maxBytes int) ([]byte, error) {
-	f, err := osFS.Open(path)
+	f, err := openLinkedTenantFile(path)
 	if err != nil {
 		return nil, err
 	}
