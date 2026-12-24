@@ -43,7 +43,7 @@ When verification requires the [web peer log](detection-realtime.md#web-peer-log
 | Any other peer sent the address | No |
 | Nothing, or there is no peer log | No |
 
-The daemon logs the first report it withholds for lack of verification after startup. Reports from other services continue.
+An Apache or LiteSpeed server that replaces client addresses and has no peer log therefore sends no reports from web attacks. The daemon logs the first report it withholds for lack of verification after startup. Reports from other services continue.
 
 ### Addresses CSM does not report
 

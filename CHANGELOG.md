@@ -39,7 +39,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 ### Fixed
 
 - Installing the certbot package on Debian or Ubuntu no longer raises a High alert for its unchanged cron job.
-- Alert delivery continues while CSM verifies nginx client addresses for abuse reports and central responses.
+- Checking a web client address before acting on its central listing no longer delays alerts.
 - Queued findings now survive a restart even when a subnet spray includes an invalid timestamp.
 - An incomplete release reply no longer hides an available CSM update.
 - Escaped quotes in a mail filter no longer change which messages CSM thinks the filter matches.
