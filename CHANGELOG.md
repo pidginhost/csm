@@ -11,19 +11,25 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Added
 
-- Each release page now links verified test counts, suite and gate results, tested platforms and kernels, and any waiver.
-- CSM lists pending system security updates and keeps earlier warnings when a package query fails.
-- CSM warns when a newer installed kernel needs a reboot unless KernelCare covers it.
-- Audit logs and exports now list MITRE ATT&CK techniques supported by each check.
-- The audit log guide now shows how to read CSM findings in Wazuh 4.14 and 5.0.
+- CSM now lists system packages with pending security updates, with the highest severity where the repository rates them, and says when it cannot tell.
+- CSM now warns when a newer installed kernel waits for a reboot, unless KernelCare already covers it.
+- CSM runs the hardening audit daily and reports a setting that no longer passes, with its old and new value.
+- With automatic response on and dry run off, CSM applies a lost hardening fix again if you had applied it from the web UI.
 - `csm doctor` and the status API name checks that several scans in a row could not complete.
+- Audit log records and exports now carry the MITRE ATT&CK technique identifiers of checks that describe an attack.
+- The audit log guide now shows how to read CSM findings in Wazuh 4.14 and 5.0.
+- `csm selftest` now also measures the built-in PHP analysis, separately from the rule sets.
+- Each release page now links verified test counts, suite and gate results, tested platforms and kernels, and any waiver.
 
 ### Security
 
-- CSM reports repeated system changes even after a dismissal, an interrupted scan or a restart.
-- After a baseline, CSM reports new changes even when scans overlap or a check could not finish.
-- After you dismiss an alert about changed firewall rules, or accept it with a baseline, CSM reports the next change to the rules.
-- Scans and re-checks keep alerts for linked, misplaced or unverified WordPress files.
+- `csm baseline` no longer hides the next change to passwords, SSH keys, crontabs, root API tokens, kernel modules, firewall rules and other tracked settings.
+- After you dismiss an alert about changed firewall rules, CSM reports the next change to the rules.
+- Critical alerts now stay listed when a later scan could not read what it needed, instead of clearing as if the server were clean.
+- Scheduled scans now detect more PHP shells that hide the function they run, and quarantine them when automatic response allows it.
+- Some crafted PHP files no longer hold up scheduled content scans.
+- After a restart, CSM now reads the log lines written while it was down and reports what they show with the original time.
+- Dropped mail and YARA worker alerts no longer delay the next alert about the same problem.
 - With automatic permission fixes on and dry run off, CSM removes unexpected setuid and setgid bits from packaged files unless you suppress the finding.
 - Quarantine now removes confirmed malicious files more reliably, also while they are in use, and restores them with their latest permissions, owner and modification time.
 - Automatic file response now pauses less often because of a single account.
@@ -33,43 +39,29 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Doctor now warns when PHP versions disagree about whether PHP Shield is active.
 - PHP Shield no longer loads a different plugin when a site uses an expression for its filename.
 - PHP Shield no longer loads a plugin that a later site setting overrides.
-- Dropped mail and YARA worker alerts no longer delay the next alert about the same problem.
-- After a restart, CSM now reads the log lines written while it was down and reports what they show with the original time.
-- Old log entries no longer trigger automatic responses after a restart.
 - CSM now detects more unsafe settings in site PHP configuration files.
-- CSM keeps alerting on unverified HAProxy and Nginx destinations.
-- CSM keeps security plugins active when PHP Shield coverage is uncertain.
-
-### Added
-
-- CSM reports lost hardening settings daily and can retry fixes you applied from the web UI.
-- CSM reports unverified proxy destinations even during shutdown.
-- Scheduled scans catch more hidden PHP commands and avoid false alarms in plugins.
-- Some crafted PHP files no longer hold up scheduled content scans.
-- Critical alerts now stay listed when a later scan could not read what it needed, instead of clearing as if the server were clean.
-- One account can no longer keep old web shell, phishing and `.htaccess` alerts of other accounts listed.
 
 ### Changed
 
 - A change to system passwords, SSH server settings, system cron jobs or root's crontab now raises one alert instead of two or three.
+- The Findings page now shows several findings on the same file as one row; open it to act on each finding.
 - The setting for automatic permission fixes now appears in the web UI on servers without PHP too.
-- The Findings page groups findings on the same file in one expandable row.
-- `csm selftest` now also measures the built-in PHP analysis, separately from the rule sets.
 
 ### Fixed
 
-- Existing configurations with shared YAML settings keep their previous values and validation results.
-- Scans keep findings for sites they could not verify and clear resolved findings for sites they checked.
+- Scans and re-checks no longer report WordPress core and plugin files that are identical to the official release.
+- Outbound connection alerts no longer fire for HAProxy backends given by hostname, HAProxy health checks, or Nginx connecting to its configured backends.
+- One account can no longer keep old web shell, phishing and `.htaccess` alerts of other accounts listed.
 - After `csm baseline`, CSM no longer reports conditions as new that existed when you ran it.
-- Bulk actions on the Findings page respect account groups, filters and page changes during confirmation.
+- With the firewall turned off, `csm firewall status` and `csm doctor` now say when its old rules still enforce and how to remove them.
+- `csm doctor` no longer warns that a removed PHP version runs without PHP Shield.
+- A removed PHP version no longer stops CSM from restoring PHP Shield on sites that load a security plugin.
+- Removing the RPM or Debian package now also undoes the forward guard and antispam integration, and stops with the reason if that fails.
+- On Debian and Ubuntu, a failed upgrade or a package conflict no longer stops CSM or removes its web server rules while it stays installed.
+- Bulk actions on the Findings page now apply only to the findings you confirmed, also when the page or a filter changes meanwhile.
 - Refreshing Findings keeps open rows, keyboard focus and selections on unchanged findings.
 - PHP files cleaned after detection no longer use automatic response capacity when their permissions or timestamps change.
-- When the firewall is off, CSM reports leftover rules or says when it cannot check them.
 - CSM no longer reports an unexpected setgid bit on the `wall` command on Debian 11 and 12 and Ubuntu 20.04 to 23.10.
-- If CSM cannot undo its mail changes, package removal stops and CSM tries to resume monitoring.
-- On Debian and Ubuntu, CSM keeps its service settings and web server rules after a failed upgrade or package conflict.
-- Verified Nginx backends, HAProxy backend hostnames and HAProxy health checks now raise fewer outbound alerts.
-- Removed PHP versions no longer trigger false warnings or prevent PHP Shield from protecting sites.
 
 ## [4.22.0] - 2026-12-23
 
