@@ -60,19 +60,23 @@ var serverLocalPorts = map[uint16]bool{
 	52229: true, 52230: true, 52231: true, 52232: true,
 }
 
-// EvaluateConnection returns a populated alert.Finding and true when the
-// connection should be reported, or a zero finding and false when it should
-// be ignored. Host-interface lookups are cached. Used by the BPF live backend
-// (per-event) and the polling backend (per row of /proc/net/tcp[6]).
-func EvaluateConnection(
-	cfg *config.Config,
-	uid uint32,
-	dstIP net.IP,
-	dstPort uint16,
-	localPort uint16,
-	proto string,
-	user string,
-) (alert.Finding, bool) {
+// LiveConnections evaluates against cached proxy destinations so a refresh
+// cannot block the event consumer. Its finding for a system account can be a
+// proxy whose destinations are not verified yet, so the consumer asks
+// EvaluateConnection again outside the event loop before it reports one.
+type connectionMode bool
+
+const (
+	scanConnections connectionMode = false
+	LiveConnections connectionMode = true
+)
+
+func EvaluateConnection(cfg *config.Config, uid uint32, dstIP net.IP, dstPort, localPort uint16, proto, user string) (alert.Finding, bool) {
+	return scanConnections.EvaluateConnection(cfg, uid, dstIP, dstPort, localPort, proto, user)
+}
+
+// EvaluateConnection returns a finding when the connection should be reported.
+func (mode connectionMode) EvaluateConnection(cfg *config.Config, uid uint32, dstIP net.IP, dstPort, localPort uint16, proto, user string) (alert.Finding, bool) {
 	if uid == 0 {
 		return alert.Finding{}, false
 	}
@@ -102,7 +106,7 @@ func EvaluateConnection(
 	if uid < 1000 && safeUserPorts[user][dstPort] {
 		return alert.Finding{}, false
 	}
-	if localContainerAddress(dstIP) || haproxyBackend(uid, user, dstIP, dstPort) {
+	if localContainerAddress(dstIP) || mode.haproxyBackend(uid, user, dstIP, dstPort) || mode.nginxBackend(uid, dstIP, dstPort) {
 		return alert.Finding{}, false
 	}
 

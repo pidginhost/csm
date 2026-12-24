@@ -49,11 +49,17 @@ func nginxDirectivesDetailed(path string) ([]nginxDirective, []webConfigIssue) {
 
 // nginxDirectivesFrom is nginxDirectivesDetailed reading through in.
 func nginxDirectivesFrom(in webConfigInput, path string) ([]nginxDirective, []webConfigIssue) {
+	return readNginxDirectives(in, path, nil)
+}
+
+// A bounded read is all or nothing. Audit and discovery instead collect
+// every issue and continue with the readable siblings.
+func readNginxDirectives(in webConfigInput, path string, tokens *int) ([]nginxDirective, []webConfigIssue) {
 	prefix, _ := filepath.Split(path)
 	if prefix == "" {
 		prefix = "."
 	}
-	r := nginxReader{in: in, prefix: strings.TrimSuffix(prefix, string(filepath.Separator)), active: make(map[string]bool)}
+	r := nginxReader{in: in, tokens: tokens, prefix: strings.TrimSuffix(prefix, string(filepath.Separator)), active: make(map[string]bool)}
 	out := r.read(nil, path, 0, nil)
 	return out, r.issues
 }
@@ -64,6 +70,7 @@ type nginxReader struct {
 	active map[string]bool
 	issues []webConfigIssue
 	nextID int
+	tokens *int
 }
 
 // issue records a problem with target, blamed on the including directive
@@ -93,11 +100,14 @@ func (r *nginxReader) read(dst []nginxDirective, path string, depth int, inc *ng
 		r.issue(inc, path, webConfigFailure(err, "unreadable: "+err.Error()))
 		return dst
 	}
-	directives, ok := parseNginxBlocks(string(data), path, inc, &r.nextID)
+	directives, ok := parseNginxBlocks(string(data), path, inc, &r.nextID, r.tokens)
 	if !ok {
 		r.issue(nil, path, "malformed configuration")
 	}
 	for _, d := range directives {
+		if r.tokens != nil && len(r.issues) > 0 {
+			return dst
+		}
 		if d.Name != "include" {
 			dst = append(dst, d)
 			continue
@@ -129,6 +139,9 @@ func (r *nginxReader) read(dst []nginxDirective, path string, depth int, inc *ng
 		}
 		sort.Strings(matches)
 		for _, m := range matches {
+			if r.tokens != nil && len(r.issues) > 0 {
+				return dst
+			}
 			// nginx cannot read a directory as a configuration file.
 			info, err := r.in.Stat(m)
 			if err != nil {
@@ -153,12 +166,12 @@ func (r *nginxReader) read(dst []nginxDirective, path string, depth int, inc *ng
 // semicolon, text glued to a closing quote, or an empty directive name.
 func parseNginxDirectives(text, file string) ([]nginxDirective, bool) {
 	next := 0
-	return parseNginxBlocks(text, file, nil, &next)
+	return parseNginxBlocks(text, file, nil, &next, nil)
 }
 
 // Only the outermost scope inherits directly from the include. A malformed
 // inner block can also have an empty context, but must stay detached.
-func parseNginxBlocks(text, file string, inc *nginxDirective, next *int) ([]nginxDirective, bool) {
+func parseNginxBlocks(text, file string, inc *nginxDirective, next, tokens *int) ([]nginxDirective, bool) {
 	var out []nginxDirective
 	var words []string
 	type scope struct {
@@ -200,6 +213,9 @@ func parseNginxBlocks(text, file string, inc *nginxDirective, next *int) ([]ngin
 		words = nil
 	}
 	for i := 0; i < len(text); i++ {
+		if tokens != nil && !ok {
+			return nil, false
+		}
 		if i > 0 && text[i-1] == '\n' {
 			line++
 		}
@@ -281,6 +297,12 @@ func parseNginxBlocks(text, file string, inc *nginxDirective, next *int) ([]ngin
 			}
 			if len(words) == 0 {
 				first = tokLine
+			}
+			if tokens != nil {
+				if *tokens == 0 {
+					return nil, false
+				}
+				*tokens--
 			}
 			words = append(words, nginxUnescape(text[start:i]))
 			if c == ';' || c == '{' {

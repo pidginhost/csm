@@ -93,7 +93,7 @@ func evaluateConnectionEvent(cfg *config.Config, mta platform.MTAIdents, ev Conn
 	// Pre-existing user_outbound_connection detector. SMTP destinations
 	// are filtered out by checks.safeRemotePorts inside this evaluator,
 	// so it does not double-fire for a 25/465/587 connect.
-	if f, ok := checks.EvaluateConnection(cfg, ev.UID, ev.DstIP, ev.DstPort, 0, protoFromFamily(ev.Family), user); ok {
+	if f, ok := checks.LiveConnections.EvaluateConnection(cfg, ev.UID, ev.DstIP, ev.DstPort, 0, protoFromFamily(ev.Family), user); ok {
 		f.Timestamp = now
 		out = append(out, f)
 	}

@@ -125,7 +125,7 @@ Other new modules stay High, including `algif_aead` (Copy Fail). A firewall Warn
 | Check | Description |
 |-------|-------------|
 | `outbound_connections` | Root-level outbound to non-infra IPs (C2, backdoor ports) |
-| `user_outbound` | Per-user outbound connections (non-standard ports). See [Exempt system accounts](#exempt-system-accounts) and [Container networks](#container-networks). |
+| `user_outbound` | Per-user outbound connections (non-standard ports). See [Exempt system accounts](#exempt-system-accounts), [Load balancers](#load-balancers) and [Container networks](#container-networks). |
 | `bad_asn_outbound` | Outbound connection whose destination resolves (via GeoLite2-ASN) to a bad or unexpected autonomous system. Off by default. See [Bad ASN egress](#bad-asn-egress). |
 | `dns_connections` | DNS exfiltration and suspicious queries |
 | `firewall` | Firewall status and rule integrity |
@@ -139,7 +139,18 @@ Other new modules stay High, including `algif_aead` (Copy Fail). A firewall Warn
 
 Hosting accounts with those names are still reported.
 
-The `haproxy` system account is also exempt for backends configured in the running packaged service. A `server` or `server-template` line must give a literal IP address and a fixed port. CSM does not resolve backend names. If a configuration file is unreadable, the usual checks apply. An edit takes effect here once the service has reloaded.
+### Load balancers
+
+`user_outbound` leaves out connections that HAProxy or Nginx makes to the backends in its own running configuration. This applies to the packaged `haproxy.service` and `nginx.service`, and only to the system account the proxy runs as. The same connection from another account is reported, and so is a connection by the proxy to any other address or port.
+
+- **HAProxy:** the address on a `server` or `server-template` line, and the address its health check uses when `port` or `addr` is set, also through `default-server`. The port must be fixed.
+- **Nginx:** each `server` in an `upstream` block and each address in `proxy_pass`, in `http` and `stream` blocks. Includes are followed. The address and port must be written out, not taken from a variable.
+
+A backend can be an IP address or a hostname. CSM asks the host resolver about up to 128 names per proxy with a shared one-second deadline. A proxy keeps the address it looked up when it started, so CSM keeps up to 256 addresses per name for an hour after DNS last returned them, while the same workers and destinations remain configured. A name that never resolved exempts nothing.
+
+Only root-controlled files, links and directories count, including directories with no matching files. CSM reads `nginx.conf` in the detected Nginx directory or in [`web_server.config_dir`](configuration.md). If CSM cannot verify the running configuration or an Nginx configuration exceeds the read limits, the usual checks apply.
+
+The live tracker verifies destinations in the background, before it reports a connection. An edit takes effect after the service reloads and CSM refreshes its cache.
 
 ### Container networks
 

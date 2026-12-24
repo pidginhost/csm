@@ -31,6 +31,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - After a restart, CSM now reads the log lines written while it was down and reports what they show with the original time.
 - Old log entries no longer trigger automatic responses after a restart.
 - CSM now detects more unsafe settings in site PHP configuration files.
+- CSM keeps alerting on unverified HAProxy and Nginx destinations.
 
 ### Changed
 
@@ -47,6 +48,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM no longer reports an unexpected setgid bit on the `wall` command on Debian 11 and 12 and Ubuntu 20.04 to 23.10.
 - If CSM cannot undo its mail changes, package removal stops and CSM tries to resume monitoring.
 - On Debian and Ubuntu, CSM keeps its service settings and web server rules after a failed upgrade or package conflict.
+- Verified Nginx backends, HAProxy backend hostnames and HAProxy health checks now raise fewer outbound alerts.
 
 ## [4.22.0] - 2026-12-23
 
