@@ -15,7 +15,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pidginhost/csm/internal/atomicio"
 	"github.com/pidginhost/csm/internal/modsec"
+	"github.com/pidginhost/csm/internal/nginxconf"
 	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/systemdrun"
 )
@@ -71,11 +73,10 @@ func NewModSec(info platform.Info, rules []byte) (*ModSec, error) {
 
 // modSecState is what the web server itself reports about its configuration.
 type modSecState struct {
-	active bool // ModSecurity is loaded and, on Nginx, some site uses it
-	dump   string
+	active     bool // ModSecurity is loaded and, on Nginx, some site uses it
+	dump       string
+	directives []nginxconf.Directive
 }
-
-var nginxModSecOn = regexp.MustCompile(`(?m)^[^#\n]*\bmodsecurity\s+on\s*;`)
 
 // inspect runs the configuration test. ModSecurity opens its log files during
 // the test, which the daemon's read-only service sandbox refuses, so it runs
@@ -87,11 +88,25 @@ func (m *ModSec) inspect() (modSecState, error) {
 		return m.runner.Run(ctx, name, args...)
 	}, systemdrun.Options{Pipe: true, RuntimeMax: modSecTimeout}, m.dump[0], m.dump[1:]...)
 	if err != nil {
-		return modSecState{}, fmt.Errorf("web server configuration test failed: %w\n%s", err, tail(out, 2048))
+		// nginx -T can include the entire operator configuration.
+		return modSecState{}, fmt.Errorf("web server configuration test failed: %w", err)
 	}
 	s := modSecState{dump: string(out)}
 	if m.nginx {
-		s.active = nginxModSecOn.Match(out)
+		// Skip diagnostics before the first file header. The dump already
+		// contains the included files, so do not expand includes again.
+		text := s.dump
+		if i := strings.Index(text, "# configuration file "); i >= 0 {
+			text = text[i:]
+		}
+		next := 0
+		s.directives, _ = nginxconf.ParseBlocks(text, "", nil, &next, nil)
+		for _, d := range s.directives {
+			if d.Name == "modsecurity" && len(d.Args) == 1 && strings.EqualFold(d.Args[0], "on") {
+				s.active = true
+				break
+			}
+		}
 	} else {
 		s.active = bytes.Contains(out, []byte(" security2_module "))
 	}
@@ -111,11 +126,28 @@ func (m *ModSec) loaded(s modSecState, path string) bool {
 }
 
 // Reload makes a running web server read the installed rules again.
-func (m *ModSec) Reload() error { return m.reload() }
+func (m *ModSec) Reload() error {
+	lock, err := modsec.LockConfig(m.Paths.Include)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err = ValidateModSecFiles(m.Paths); err != nil {
+		return err
+	}
+	state, err := m.inspect()
+	if err != nil {
+		return err
+	}
+	if !state.active || !m.loaded(state, m.Paths.Include) {
+		return m.notRead()
+	}
+	return m.reload()
+}
 
 // Digest identifies the installed rule files.
 func (m *ModSec) Digest() (string, error) {
-	files, err := m.installed()
+	files, _, err := m.installed()
 	if err != nil {
 		return "", err
 	}
@@ -144,15 +176,17 @@ func (m *ModSec) reload() error {
 
 // render returns the files to install, in write order: the web server reads
 // the include, so it comes last.
-func (m *ModSec) render() []managedFile {
+func (m *ModSec) render(o modsec.Overrides) []managedFile {
+	overrides := managedFile{path: m.Paths.Overrides, data: o.Render(modsec.OverrideIDs(nil, o.Disabled)), exists: true, mode: 0640}
 	rules := string(withoutCPanelRules(m.Rules)) + "\n# Rules disabled in CSM\nInclude " + m.Paths.Overrides + "\n"
 	if m.nginx {
 		return []managedFile{
+			overrides,
 			{path: m.Paths.Rules, data: []byte(modSecHeader + rules), exists: true},
 			{path: m.Paths.Include, data: []byte(modSecHeader + "modsecurity_rules_file " + m.Paths.Rules + ";\n"), exists: true},
 		}
 	}
-	return []managedFile{{
+	return []managedFile{overrides, {
 		path:   m.Paths.Include,
 		data:   []byte(modSecHeader + "<IfModule security2_module>\n" + rules + "</IfModule>\n"),
 		exists: true,
@@ -180,44 +214,163 @@ type managedFile struct {
 	path   string
 	data   []byte
 	exists bool
+	mode   os.FileMode
 }
 
 func (f managedFile) put() error {
 	if f.exists {
-		return atomicWrite(f.path, f.data, 0o644)
+		if f.mode == 0 {
+			f.mode = 0644
+		}
+		return atomicio.AtomicWrite(f.path, f.mode, f.data)
 	}
-	if err := os.Remove(f.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := os.Remove(f.path); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
 		return err
+	}
+	return atomicio.SyncParentDir(filepath.Dir(f.path))
+}
+
+// Restore an absent include before removing its dependencies. Publish a
+// present include only after all dependencies have been written successfully.
+func putAll(files []managedFile) error {
+	for _, f := range slices.Backward(files) {
+		if !f.exists {
+			if err := f.put(); err != nil {
+				return err
+			}
+		}
+	}
+	for _, f := range files {
+		if f.exists {
+			if err := f.put(); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
 
-func putAll(files []managedFile) error {
-	var errs []error
-	for _, f := range files {
-		errs = append(errs, f.put())
+// ValidateModSecFiles also protects the Web UI, which can run before the
+// daemon has had a chance to check ownership.
+func ValidateModSecFiles(paths modsec.Paths) error {
+	m := &ModSec{Paths: paths, nginx: paths.Rules != paths.Include}
+	files, _, err := m.installed()
+	if err != nil {
+		return err
 	}
-	return errors.Join(errs...)
-}
-
-// installed returns the files on disk in render's order. A file without CSM's
-// header belongs to someone else and stops every change.
-func (m *ModSec) installed() ([]managedFile, error) {
-	files := m.render()
-	for i := range files {
-		data, err := os.ReadFile(files[i].path)
-		switch {
-		case errors.Is(err, os.ErrNotExist):
-			files[i].data, files[i].exists = nil, false
-		case err != nil:
-			return nil, err
-		case parseHeaderVersion(data) == 0:
-			return nil, fmt.Errorf("%w: %s", ErrManualEdits, files[i].path)
-		default:
-			files[i].data = data
+	for _, f := range files {
+		if !f.exists {
+			return fmt.Errorf("%s: %w", f.path, os.ErrNotExist)
 		}
 	}
-	return files, nil
+	return nil
+}
+
+// Keep dependencies first and the include last in both snapshots. This
+// gives rollback the same publication order as installation.
+func (m *ModSec) installed() ([]managedFile, modsec.Overrides, error) {
+	var o modsec.Overrides
+	files := []managedFile{{path: m.Paths.Overrides, mode: 0640}}
+	if m.nginx {
+		files = append(files, managedFile{path: m.Paths.Rules})
+	}
+	files = append(files, managedFile{path: m.Paths.Include})
+	for i := range files {
+		f := &files[i]
+		info, err := os.Lstat(f.path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, o, err
+		}
+		if !info.Mode().IsRegular() {
+			return nil, o, fmt.Errorf("%w: %s", ErrManualEdits, f.path)
+		}
+		// #nosec G304 -- managed file under the server's configuration directory.
+		data, err := os.ReadFile(f.path)
+		if err != nil {
+			return nil, o, err
+		}
+		if f.path == m.Paths.Overrides {
+			o, err = modsec.ParseOverrides(data)
+			if err != nil {
+				return nil, o, err
+			}
+			if !o.Managed() {
+				return nil, o, fmt.Errorf("%w: %s", ErrManualEdits, f.path)
+			}
+		} else if !bytes.HasPrefix(data, []byte(modSecHeader)) {
+			return nil, o, fmt.Errorf("%w: %s", ErrManualEdits, f.path)
+		}
+		f.data, f.exists, f.mode = data, true, info.Mode().Perm()
+	}
+	return files, o, nil
+}
+
+func (m *ModSec) unchanged(files []managedFile) error {
+	current, _, err := m.installed()
+	if err != nil {
+		return err
+	}
+	if !sameFiles(current, files) {
+		return fmt.Errorf("%w: ModSecurity files changed during configuration test", ErrManualEdits)
+	}
+	return nil
+}
+
+// If a dependency changed during a failed test or reload, take only our
+// own include out. Never restore a snapshot over the operator's edit.
+func (m *ModSec) verifyCandidate(next []managedFile) error {
+	err := m.unchanged(next)
+	if err == nil {
+		return nil
+	}
+	include := next[len(next)-1]
+	info, statErr := os.Lstat(include.path)
+	if statErr == nil && info.Mode().IsRegular() {
+		// #nosec G304 -- managed file under the server's configuration directory.
+		data, readErr := os.ReadFile(include.path)
+		if readErr == nil && bytes.Equal(data, include.data) {
+			return errors.Join(err, (managedFile{path: include.path}).put())
+		}
+	}
+	return err
+}
+
+// prepare isolates a failing include before deciding whether it is safe to
+// restore. Never restore one known to refer to a missing dependency.
+func (m *ModSec) prepare(prev []managedFile) (modSecState, bool, error) {
+	state, testErr := m.inspect()
+	if err := m.unchanged(prev); err != nil {
+		return state, false, err
+	}
+	include := &prev[len(prev)-1]
+	missing := slices.ContainsFunc(prev[:len(prev)-1], func(f managedFile) bool { return !f.exists })
+	if !include.exists || testErr == nil && !missing {
+		return state, false, testErr
+	}
+	saved := *include
+	absent := managedFile{path: saved.path}
+	if err := absent.put(); err != nil {
+		return state, false, errors.Join(testErr, err)
+	}
+	*include = absent
+	state, retryErr := m.inspect()
+	if err := m.unchanged(prev); err != nil {
+		return state, true, errors.Join(testErr, retryErr, err)
+	}
+	if retryErr != nil {
+		if !missing {
+			// The operator's configuration fails even without our include.
+			retryErr = errors.Join(retryErr, saved.put())
+		}
+		return state, true, errors.Join(testErr, retryErr)
+	}
+	return state, true, nil
 }
 
 func sameFiles(a, b []managedFile) bool {
@@ -250,36 +403,33 @@ const modSecUnused = "ModSecurity is not in use on this web server"
 // the new ones or does not read them.
 func (m *ModSec) Install() (Result, error) {
 	res := m.result("install")
-	prev, err := m.installed()
+	lock, err := modsec.LockConfig(m.Paths.Include)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			if state, testErr := m.inspect(); testErr == nil && !state.active {
+				res.Status, res.Message = "skipped", modSecUnused
+				return res, nil
+			}
+		}
+		return failed(res, err)
+	}
+	defer lock.Close()
+	prev, o, err := m.installed()
 	if err != nil {
 		return failed(res, err)
 	}
-	include := &prev[len(prev)-1]
-	state, err := m.inspect()
-	if err != nil && include.exists {
-		// Uninstalling the Nginx module leaves CSM's own directive as an
-		// error. Take the include out for good only if that repairs the test.
-		saved := *include
-		if putErr := (managedFile{path: include.path}).put(); putErr != nil {
-			return failed(res, errors.Join(err, putErr))
-		}
-		var retryErr error
-		if state, retryErr = m.inspect(); retryErr != nil {
-			return failed(res, errors.Join(err, saved.put()))
-		}
-		*include, err = managedFile{path: include.path}, nil
-	}
+	state, detached, err := m.prepare(prev)
 	if err != nil {
 		return failed(res, err)
 	}
 	if !state.active {
-		if _, err = m.takeOut(prev); err != nil {
+		if _, err = m.takeOut(prev[1:], detached); err != nil {
 			return failed(res, err)
 		}
 		res.Status, res.Message = "skipped", modSecUnused
 		return res, nil
 	}
-	next := m.render()
+	next := m.render(o)
 	if sameFiles(prev, next) {
 		if !m.loaded(state, m.Paths.Include) {
 			return failed(res, m.notRead())
@@ -287,21 +437,42 @@ func (m *ModSec) Install() (Result, error) {
 		res.Status, res.Message = "no-op", "rules already current"
 		return res, nil
 	}
-	if err = modsec.EnsureOverrides(m.Paths.Overrides); err != nil {
-		return failed(res, err)
+	var save, write []managedFile
+	for i, f := range next {
+		if !prev[i].exists || !bytes.Equal(prev[i].data, f.data) {
+			save, write = append(save, prev[i]), append(write, f)
+		}
 	}
-	if err = putAll(next); err != nil {
-		return failed(res, errors.Join(err, putAll(prev)))
+	restore := func() error {
+		if restoreErr := putAll(save); restoreErr != nil {
+			// Even a failed rollback must not leave a rejected configuration live.
+			return errors.Join(restoreErr, (managedFile{path: m.Paths.Include}).put())
+		}
+		return nil
+	}
+	if err = putAll(write); err != nil {
+		return failed(res, errors.Join(err, restore()))
 	}
 	state, err = m.inspect()
-	if err == nil && !m.loaded(state, m.Paths.Include) {
+	if checkErr := m.verifyCandidate(next); checkErr != nil {
+		return failed(res, errors.Join(err, checkErr))
+	}
+	if err == nil && (!state.active || !m.loaded(state, m.Paths.Include)) {
 		err = m.notRead()
 	}
 	if err != nil {
-		return failed(res, errors.Join(ErrModSecRefused, err, putAll(prev)))
-	}
-	if err := m.reloadOrRestore(prev); err != nil {
+		if restoreErr := restore(); restoreErr != nil {
+			return failed(res, errors.Join(err, restoreErr))
+		}
 		return failed(res, errors.Join(ErrModSecRefused, err))
+	}
+	if err := m.reloadOrRestore(func() error {
+		if err := m.verifyCandidate(next); err != nil {
+			return err
+		}
+		return restore()
+	}); err != nil {
+		return failed(res, err)
 	}
 	res.Status, res.Message = "ok", "rules installed"
 	return res, nil
@@ -313,12 +484,12 @@ func (m *ModSec) notRead() error {
 
 // reloadOrRestore reloads after a change that passed the configuration test.
 // On failure it puts prev back and reloads that.
-func (m *ModSec) reloadOrRestore(prev []managedFile) error {
+func (m *ModSec) reloadOrRestore(restore func() error) error {
 	err := m.reload()
 	if err == nil {
 		return nil
 	}
-	if restoreErr := putAll(prev); restoreErr != nil {
+	if restoreErr := restore(); restoreErr != nil {
 		return errors.Join(err, fmt.Errorf("restore: %w", restoreErr))
 	}
 	if _, testErr := m.inspect(); testErr != nil {
@@ -332,37 +503,57 @@ func (m *ModSec) reloadOrRestore(prev []managedFile) error {
 
 // takeOut removes the rule files prev lists, reloads without them and reports
 // whether there were any.
-func (m *ModSec) takeOut(prev []managedFile) (bool, error) {
-	if !slices.ContainsFunc(prev, func(f managedFile) bool { return f.exists }) {
+func (m *ModSec) takeOut(prev []managedFile, detached bool) (bool, error) {
+	if !detached && !slices.ContainsFunc(prev, func(f managedFile) bool { return f.exists }) {
 		return false, nil
 	}
 	// The include goes first, so the web server never misses the rules.
 	for _, f := range slices.Backward(prev) {
+		if !f.exists {
+			continue
+		}
 		if err := (managedFile{path: f.path}).put(); err != nil {
 			return true, errors.Join(err, putAll(prev))
 		}
 	}
-	if _, err := m.inspect(); err != nil {
-		return true, errors.Join(err, putAll(prev))
+	restore := func() error {
+		for _, f := range prev {
+			if _, err := os.Lstat(f.path); !errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("%w: cannot restore %s", ErrManualEdits, f.path)
+			}
+		}
+		return putAll(prev)
 	}
-	return true, m.reloadOrRestore(prev)
+	if _, err := m.inspect(); err != nil {
+		return true, errors.Join(err, restore())
+	}
+	return true, m.reloadOrRestore(restore)
 }
 
 // Remove deletes the files CSM created, disabled rules included.
 func (m *ModSec) Remove() (Result, error) {
 	res := m.result("remove")
-	prev, err := m.installed()
+	lock, err := modsec.LockConfig(m.Paths.Include)
+	if errors.Is(err, os.ErrNotExist) {
+		res.Status, res.Message = "no-op", "no rules installed"
+		return res, nil
+	}
 	if err != nil {
 		return failed(res, err)
 	}
-	removed, err := m.takeOut(prev)
+	defer lock.Close()
+	prev, _, err := m.installed()
 	if err != nil {
 		return failed(res, err)
 	}
-	switch err := os.Remove(m.Paths.Overrides); {
-	case err == nil:
-		removed = true
-	case !errors.Is(err, os.ErrNotExist):
+	var detached bool
+	if prev[len(prev)-1].exists {
+		if _, detached, err = m.prepare(prev); err != nil {
+			return failed(res, err)
+		}
+	}
+	removed, err := m.takeOut(prev, detached)
+	if err != nil {
 		return failed(res, err)
 	}
 	res.Status, res.Message = "no-op", "no rules installed"
@@ -376,7 +567,7 @@ func (m *ModSec) Remove() (Result, error) {
 // the current rules, without changing anything.
 func (m *ModSec) Status() (Result, error) {
 	res := m.result("status")
-	files, err := m.installed()
+	files, o, err := m.installed()
 	if errors.Is(err, ErrManualEdits) {
 		res.Status, res.Message = "manual", err.Error()
 		return res, nil
@@ -395,7 +586,7 @@ func (m *ModSec) Status() (Result, error) {
 		res.Status, res.Message = "missing", "ModSecurity runs without the CSM rules"
 	case !m.loaded(state, m.Paths.Include):
 		res.Status, res.Message = "fail", m.notRead().Error()
-	case !sameFiles(files, m.render()):
+	case !sameFiles(files, m.render(o)):
 		res.Status, res.Message = "stale", "the installed CSM rules are not the current ones"
 	default:
 		mode, err := m.engineMode(state)
@@ -416,9 +607,8 @@ func (m *ModSec) Status() (Result, error) {
 
 var (
 	apacheLoadedFile = regexp.MustCompile(`(?m)^ *\((?:\*|\d+)\) (/.+)$`)
-	nginxRulesFile   = regexp.MustCompile(`(?m)^[^#\n]*\bmodsecurity_rules_file\s+["']?([^"';\s]+)`)
 	secInclude       = regexp.MustCompile(`(?im)^\s*Include\s+["']?([^"'\s]+)`)
-	secRuleEngine    = regexp.MustCompile(`(?im)^[^#\n]*\bSecRuleEngine\s+["']?(On|Off|DetectionOnly)\b`)
+	secRuleEngine    = regexp.MustCompile(`(?im)^[ \t]*SecRuleEngine\s+["']?(On|Off|DetectionOnly)\b`)
 )
 
 // engineMode returns the strongest SecRuleEngine value in the files the web
@@ -432,9 +622,16 @@ func (m *ModSec) engineMode(s modSecState) (string, error) {
 	}
 	var files []string
 	if m.nginx {
-		note([]byte(s.dump)) // rules written inline
-		for _, match := range nginxRulesFile.FindAllStringSubmatch(s.dump, -1) {
-			files = append(files, underDir("/etc/nginx", match[1]))
+		for _, d := range s.directives {
+			if len(d.Args) != 1 {
+				continue
+			}
+			switch d.Name {
+			case "modsecurity_rules":
+				note([]byte(d.Args[0]))
+			case "modsecurity_rules_file":
+				files = append(files, underDir(filepath.Dir(filepath.Dir(m.Paths.Include)), d.Args[0]))
+			}
 		}
 	} else {
 		for _, match := range apacheLoadedFile.FindAllStringSubmatch(s.dump, -1) {

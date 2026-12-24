@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -239,6 +240,15 @@ func installedVPSectionDigest() (string, error) {
 		}
 		sum := sha256.Sum256(data[begin : begin+end])
 		sums = append(sums, sum[:]...)
+		overrides := filepath.Join(filepath.Dir(dest), "modsec2.csm-overrides.conf")
+		if _, _, included := markerLineBounds(data[begin+end:], vpOverridesIncludeMarker); included {
+			raw, err := osFS.ReadFile(overrides)
+			if err != nil {
+				return "", fmt.Errorf("read CSM ModSecurity overrides: %w", err)
+			}
+			sum = sha256.Sum256(raw)
+			sums = append(sums, sum[:]...)
+		}
 	}
 	if len(sums) == 0 {
 		return "", readErr

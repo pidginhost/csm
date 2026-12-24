@@ -1,6 +1,9 @@
 package modsec
 
-import "slices"
+import (
+	"slices"
+	"strings"
+)
 
 // CSM numbers its rules 9900000-9900999, a range no published rule set uses.
 // Up to 4.23 it used 900000-900999, which belongs to OWASP CRS, and a web
@@ -49,14 +52,14 @@ func RuleIDForms(id int) []int {
 // the next reload and after a rollback. An old number that OWASP CRS uses is
 // removed only when the CSM rule itself still has it.
 func OverrideIDs(rules []Rule, disabled []int) []int {
-	loaded := make(map[int]int, len(rules))
+	loaded := make(map[int]bool, len(rules))
 	for _, r := range rules {
-		loaded[r.ID] = r.LoadedID
+		loaded[r.LoadedID] = true
 	}
 	var ids []int
 	for _, id := range disabled {
 		for _, form := range RuleIDForms(id) {
-			if form != loaded[CanonicalRuleID(id)] && slices.Contains(crsSetupIDs, form) {
+			if !loaded[form] && slices.Contains(crsSetupIDs, form) {
 				continue
 			}
 			ids = append(ids, form)
@@ -64,4 +67,30 @@ func OverrideIDs(rules []Rule, disabled []int) []int {
 	}
 	slices.Sort(ids)
 	return slices.Compact(ids)
+}
+
+// IsLegacyRuleBlock recognizes complete CSM chains in joined configuration
+// lines. Without an end marker a trailing comment may belong to the operator.
+func IsLegacyRuleBlock(text string) bool {
+	var chained, ended bool
+	for line := range strings.Lines(text) {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "#") {
+			ended = false
+			continue
+		}
+		if _, ok := directiveArgs(line, "SecRule"); !ok {
+			return false
+		}
+		r, hasID := parseBlock(line)
+		if chained && hasID || !chained && !IsCSMRule(r.ID) {
+			return false
+		}
+		chained = hasChainAction(line)
+		ended = !chained
+	}
+	return ended
 }

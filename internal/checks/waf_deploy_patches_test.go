@@ -15,9 +15,11 @@ const (
 	vpTestBegin = "# BEGIN CSM Custom ModSecurity Rules (managed by CSM - do not edit inside this block)"
 	vpTestEnd   = "# END CSM Custom ModSecurity Rules"
 
-	vpTestSrcPath = "/opt/csm/configs/csm_modsec_custom.conf"
-	vpTestDestDir = "/etc/apache2/conf.d/modsec"
-	vpTestDest    = "/etc/apache2/conf.d/modsec/modsec2.user.conf"
+	vpTestSrcPath   = "/opt/csm/configs/csm_modsec_custom.conf"
+	vpTestDestDir   = "/etc/apache2/conf.d/modsec"
+	vpTestDest      = "/etc/apache2/conf.d/modsec/modsec2.user.conf"
+	vpTestOverrides = vpTestDestDir + "/modsec2.csm-overrides.conf"
+	vpTestInclude   = "\n# CSM overrides - managed by CSM rule management\nInclude " + vpTestOverrides + "\n"
 )
 
 // The real rules file starts with this header line; pre-delimiter CSM
@@ -45,7 +47,7 @@ type vpTestFS struct {
 
 func setupVPTestFS(t *testing.T, srcContent string, destContent *string) *vpTestFS {
 	t.Helper()
-	fs := &vpTestFS{files: map[string]string{vpTestSrcPath: srcContent}}
+	fs := &vpTestFS{files: map[string]string{vpTestSrcPath: srcContent, vpTestOverrides: "# CSM ModSecurity Rule Overrides\n# Managed by CSM - do not edit manually.\n"}}
 	if destContent != nil {
 		fs.files[vpTestDest] = *destContent
 	}
@@ -125,13 +127,13 @@ func TestDeployVirtualPatches_UpToDateSectionLeavesFileUntouched(t *testing.T) {
 	}
 }
 
-// A missing destination file gets exactly the delimited section.
+// Publish the section and its overrides include in one write.
 func TestDeployVirtualPatches_FreshFileGetsDelimitedSection(t *testing.T) {
 	fs := setupVPTestFS(t, vpTestSrcV2, nil)
 
 	deployVirtualPatches()
 
-	want := vpTestSection(vpTestSrcV2)
+	want := vpTestSection(vpTestSrcV2) + vpTestInclude
 	if got := fs.files[vpTestDest]; got != want {
 		t.Errorf("fresh file = %q, want %q", got, want)
 	}
@@ -148,7 +150,7 @@ func TestDeployVirtualPatches_AppendsToOperatorFilePreservingBytes(t *testing.T)
 
 	deployVirtualPatches()
 
-	want := vpTestOperator + "\n" + vpTestSection(vpTestSrcV2)
+	want := vpTestOperator + "\n" + vpTestSection(vpTestSrcV2) + vpTestInclude
 	if got := fs.files[vpTestDest]; got != want {
 		t.Errorf("appended file = %q, want %q", got, want)
 	}

@@ -51,7 +51,7 @@ func TestModSecFailedRollbackIsNotAuditedAsRestored(t *testing.T) {
 	}
 	s.cfg.ModSec.RulesFile, s.cfg.ModSec.OverridesFile = rules, overrides
 	// The failed reload leaves an unwritable rollback destination.
-	s.cfg.ModSec.ReloadCommand = "mkdir '" + strings.ReplaceAll(overrides+".tmp", "'", "'\\''") + "'; exit 1"
+	s.cfg.ModSec.ReloadCommand = "cd '" + strings.ReplaceAll(dir, "'", "'\\''") + "' && mv overrides.conf saved && mkdir overrides.conf; exit 1"
 	w := httptest.NewRecorder()
 	s.apiModSecRulesApply(w, jsonPost("/api/v1/modsec/rules/apply", `{"disabled":[9900007]}`))
 	var result struct {

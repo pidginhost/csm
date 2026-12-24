@@ -5,10 +5,13 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"time"
 
+	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/integration/webserver"
 	"github.com/pidginhost/csm/internal/modsec"
 	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/store"
@@ -92,7 +95,11 @@ func (s *Server) apiModSecRules(w http.ResponseWriter, _ *http.Request) {
 	}
 
 	// Read disabled IDs from overrides file
-	disabledIDs, _ := modsec.ReadOverrides(paths.Overrides)
+	disabledIDs, err := modsec.ReadOverrides(paths.Overrides)
+	if err != nil {
+		writeJSONError(w, "Failed to read disabled rules", http.StatusInternalServerError)
+		return
+	}
 	disabledSet := make(map[int]bool)
 	for _, id := range disabledIDs {
 		disabledSet[id] = true
@@ -171,7 +178,7 @@ func (s *Server) apiModSecRulesApply(w http.ResponseWriter, r *http.Request) {
 	s.modSecApplyMu.Lock()
 	defer s.modSecApplyMu.Unlock()
 
-	paths, _ := s.modSecPaths()
+	paths, installed := s.modSecPaths()
 	if paths.Rules == "" || paths.Overrides == "" || paths.Reload == "" {
 		writeJSONError(w, "ModSecurity not configured", http.StatusBadRequest)
 		return
@@ -185,6 +192,19 @@ func (s *Server) apiModSecRulesApply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	lock, err := modsec.LockConfig(paths.Rules)
+	if err != nil {
+		writeJSONError(w, "Failed to lock ModSecurity configuration", http.StatusInternalServerError)
+		return
+	}
+	defer lock.Close()
+	if installed && !platform.Detect().IsCPanel() {
+		if err = webserver.ValidateModSecFiles(paths); err != nil {
+			writeJSONError(w, "Cannot verify managed ModSecurity files", http.StatusConflict)
+			return
+		}
+	}
+
 	// Validate: only allow disabling known CSM rule IDs from the parsed rules file
 	allRules, err := modsec.ParseRulesFile(paths.Rules)
 	if err != nil {
@@ -195,17 +215,36 @@ func (s *Server) apiModSecRulesApply(w http.ResponseWriter, r *http.Request) {
 	for i, id := range req.Disabled {
 		req.Disabled[i] = modsec.CanonicalRuleID(id)
 	}
-	if err := validateModSecDisabledRules(allRules, req.Disabled); err != nil {
+	slices.Sort(req.Disabled)
+	req.Disabled = slices.Compact(req.Disabled)
+	if err = validateModSecDisabledRules(allRules, req.Disabled); err != nil {
 		writeJSONError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
-	// Save previous state for rollback
-	previousContent := modsec.ReadOverridesRaw(paths.Overrides)
-
-	// Write new overrides
-	if writeErr := modsec.WriteOverrides(paths.Overrides, modsec.OverrideIDs(allRules, req.Disabled)); writeErr != nil {
-		fmt.Fprintf(os.Stderr, "modsec: write overrides failed: %v\n", writeErr)
+	previous, err := modsec.ReadOverrideFile(paths.Overrides)
+	if err != nil {
+		writeJSONError(w, "Failed to read disabled rules", http.StatusInternalServerError)
+		return
+	}
+	// The UI only submits visible rules. Keep settings for rules absent
+	// from this installation so a rollback cannot silently enable them.
+	disabled := slices.Clone(req.Disabled)
+	for _, id := range previous.Disabled {
+		if !slices.ContainsFunc(allRules, func(r modsec.Rule) bool { return r.ID == id && !r.IsCounter }) {
+			disabled = append(disabled, id)
+		}
+	}
+	var undo func() error
+	if installed && platform.Detect().IsCPanel() {
+		undo, err = checks.ApplyUserConfOverrides(paths.Rules, previous, disabled)
+	} else {
+		next := previous.Render(modsec.OverrideIDs(allRules, disabled))
+		err = modsec.ReplaceOverrides(paths.Overrides, previous.Raw, next)
+		undo = func() error { return modsec.ReplaceOverrides(paths.Overrides, next, previous.Raw) }
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "modsec: write overrides failed: %v\n", err)
 		writeJSONError(w, "Failed to write overrides", http.StatusInternalServerError)
 		return
 	}
@@ -214,7 +253,7 @@ func (s *Server) apiModSecRulesApply(w http.ResponseWriter, r *http.Request) {
 	output, reloadErr := modsec.Reload(paths.Reload)
 	if reloadErr != nil {
 		// Rollback on failure
-		rollbackErr := modsec.RestoreOverrides(paths.Overrides, previousContent)
+		rollbackErr := undo()
 		outcome := "Web server reload failed, changes rolled back"
 		if rollbackErr != nil {
 			outcome = "Web server reload failed; rollback failed, check the overrides before reloading"

@@ -82,23 +82,30 @@ remove_peer_log_snippets() {
 # Remove CSM's ModSecurity files outside cPanel. The include goes first: the
 # web server refuses one whose rules are gone.
 remove_modsec_rules() {
-    local dir include header name failed=0
+    local dir path name header marker failed=0
     for dir in /etc/apache2/conf-enabled /etc/httpd/conf.d /etc/nginx/conf.d; do
-        include="$dir/csm-modsecurity.conf"
-        if [ -e "$include" ] || [ -L "$include" ]; then
-            if [ -f "$include" ] && [ ! -L "$include" ] && IFS= read -r header < "$include" && printf '%s\n' "$header" | grep -Eq '^# csm-managed-version: [1-9][0-9]*$'; then
-                if ! rm -f -- "$include" 2>/dev/null; then
-                    echo "WARNING: could not remove $include" >&2
-                    failed=1
-                    continue
-                fi
-            else
-                echo "WARNING: $include is not a managed regular file; leaving it in place" >&2
-                continue
+        for name in csm-modsecurity.conf csm-modsecurity.rules csm-modsecurity.overrides; do
+            path="$dir/$name"
+            [ -e "$path" ] || [ -L "$path" ] || continue
+            if [ ! -f "$path" ] || [ -L "$path" ] ||
+                ! { IFS= read -r header && IFS= read -r marker; } < "$path"; then
+                echo "WARNING: cannot verify $path; leaving it and its dependencies in place" >&2
+                break
             fi
-        fi
-        for name in csm-modsecurity.rules csm-modsecurity.overrides; do
-            rm -f -- "$dir/$name" 2>/dev/null || failed=1
+            case "$name:$header:$marker" in
+                'csm-modsecurity.overrides:# CSM ModSecurity Rule Overrides:# Managed by CSM - do not edit manually.') ;;
+                'csm-modsecurity.conf:# csm-managed-version: 1:# CSM ModSecurity rules. CSM rewrites this file; disable single rules on' | \
+                'csm-modsecurity.rules:# csm-managed-version: 1:# CSM ModSecurity rules. CSM rewrites this file; disable single rules on') ;;
+                *)
+                    echo "WARNING: $path is not managed by CSM; leaving it and its dependencies in place" >&2
+                    break
+                    ;;
+            esac
+            if ! rm -f -- "$path" 2>/dev/null; then
+                echo "WARNING: could not remove $path" >&2
+                failed=1
+                break
+            fi
         done
     done
     return "$failed"

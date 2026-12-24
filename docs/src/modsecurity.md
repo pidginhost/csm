@@ -61,11 +61,11 @@ On other Apache and Nginx servers, CSM installs files of its own. It never chang
 The daemon installs the rules at startup and checks them with every WAF check:
 
 - It installs them only when the web server reports ModSecurity in use: the module is loaded in Apache, or a site has `modsecurity on` in Nginx.
-- It tests the web server configuration, confirms that the web server reads the new file, and then reloads. If a step fails, it restores the previous files and raises a `waf_status` warning. It tries rules the web server refused again after a day, a restart or an update.
+- It tests the web server configuration, confirms that the web server reads the new file, and then reloads. If a step fails, CSM restores the previous working files and raises a `waf_status` warning. It leaves out a broken include when a dependency is missing or the server can start only without it. It tries rules the web server refused again after a day, a restart or an update.
 - When ModSecurity is no longer in use, it takes its rules out and keeps your list of disabled rules.
-- CSM rewrites changes made by hand to its own files. A file with the same name that CSM did not create stays, and CSM reports it.
+- CSM rewrites changes made by hand to its own files. A file with the same name that CSM did not create stays, and CSM reports it. This also applies to symbolic links and the list of disabled rules.
 
-The rules follow the engine mode you set. With `SecRuleEngine DetectionOnly` they log and block nothing. In Nginx, a site's own mode applies to the CSM rules on that site.
+The rules follow the engine mode you set. With `SecRuleEngine DetectionOnly` they log matches without blocking requests. In Nginx, a site's own mode applies to the CSM rules on that site.
 
 To keep CSM from installing rules, point `modsec.rules_file` at your own rules file or use [observe mode](configuration.md). To turn off single rules, use the ModSec Rules page.
 
@@ -84,7 +84,11 @@ The rules that limit XML-RPC, `wp-login.php` and REST batch requests per address
 
 CSM rules use the numbers 9900000-9900999. Earlier releases used 900000-900999, which OWASP CRS uses for its own setup rules. On upgrade, CSM carries over the rules you disabled and your escalation exclusions.
 
-On cPanel, your own configuration may exclude a CSM rule by its old number, for example with `SecRuleRemoveById 900112`. That rule keeps its old number, so the exclusion keeps working. `csm doctor` names the file. Add the new number there, and CSM renumbers the rule at its next WAF check.
+On cPanel, your own configuration may exclude a CSM rule by its old number, for example with `SecRuleRemoveById 900112`. That rule keeps its old number, so the exclusion keeps working. `csm doctor` names the file. Add the new number alongside the old one in the same site, condition and target. CSM checks again at the next WAF scan. If it cannot read the whole configuration tree, it keeps existing rule numbers.
+
+Some old CSM numbers now identify OWASP CRS setup rules. When you disable one of those CSM rules on cPanel, CSM keeps both numbers for rollback and applies only the active removals inside its rule section. Leave the CSM overrides file to CSM. Keep your own directives outside the managed section in the user configuration. CSM stops the update if a separate include would also load the rollback settings.
+
+The ModSec Rules page shows current numbers even while the server logs old ones. Counts and escalation settings cover both numbers. Applying changes keeps exclusions for rules missing from the current installation. If CSM cannot read your overrides, the page reports an error and leaves them alone.
 
 ## Rule activation
 

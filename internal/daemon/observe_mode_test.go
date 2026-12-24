@@ -204,7 +204,9 @@ func TestObserveModeSkipsHostIntegrationDeploy(t *testing.T) {
 	audit, deploy := withIntegrationHooks(t)
 
 	cfg := &config.Config{Mode: config.ModeObserve}
-	(&Daemon{cfg: cfg}).applyStartupIntegrations()
+	d := &Daemon{cfg: cfg}
+	d.applyStartupIntegrations()
+	d.wg.Wait()
 
 	if *audit != 0 {
 		t.Errorf("observe mode deployed auditd rules (%d calls)", *audit)
@@ -218,7 +220,9 @@ func TestEnforceModeDeploysHostIntegrations(t *testing.T) {
 	audit, deploy := withIntegrationHooks(t)
 
 	cfg := &config.Config{Mode: config.ModeEnforce}
-	(&Daemon{cfg: cfg}).applyStartupIntegrations()
+	d := &Daemon{cfg: cfg}
+	d.applyStartupIntegrations()
+	d.wg.Wait()
 
 	if *audit != 1 {
 		t.Errorf("auditd rules ensured %d times, want 1", *audit)
@@ -247,7 +251,9 @@ func TestStartupActivatesModSecRulesOnlyWhenManagingHost(t *testing.T) {
 
 	enforce := &config.Config{Mode: config.ModeEnforce}
 	enforce.ModSec.ReloadCommand = "systemctl reload lsws"
-	(&Daemon{cfg: enforce}).applyStartupIntegrations()
+	d := &Daemon{cfg: enforce}
+	d.applyStartupIntegrations()
+	d.wg.Wait()
 	if len(commands) != 1 || commands[0] != "systemctl reload lsws" {
 		t.Fatalf("startup reconcile commands = %q, want the configured command once", commands)
 	}

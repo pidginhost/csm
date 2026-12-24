@@ -1,184 +1,265 @@
 package modsec
 
 import (
-	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
-	"io"
-	"log"
 	"os"
+	"path/filepath"
+	"regexp"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/pidginhost/csm/internal/atomicio"
+	"golang.org/x/sys/unix"
 )
 
 const overridesHeader = "# CSM ModSecurity Rule Overrides\n# Managed by CSM - do not edit manually.\n"
 
-// WriteOverrides writes the overrides file with SecRuleRemoveById directives.
-// Atomic write (tmp + rename). Sorts IDs for deterministic output.
-func WriteOverrides(path string, disabledIDs []int) error {
-	sort.Ints(disabledIDs)
-
-	var sb strings.Builder
-	sb.WriteString(overridesHeader)
-	for _, id := range disabledIDs {
-		fmt.Fprintf(&sb, "SecRuleRemoveById %d\n", id)
-	}
-
-	tmpPath := path + ".tmp"
-	// #nosec G306 -- ModSec config files are read by the webserver process
-	// (Apache/nginx) which runs as a different user. 0640 lets root write
-	// and the webserver group read; world-read stays off.
-	if err := os.WriteFile(tmpPath, []byte(sb.String()), 0640); err != nil {
-		return fmt.Errorf("writing overrides tmp: %w", err)
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("renaming overrides: %w", err)
-	}
-	return nil
-}
-
-// ReadOverrides reads the overrides file and returns the disabled CSM rules by
-// their current numbers, sorted.
-// Returns empty list (not error) if the file does not exist.
-func ReadOverrides(path string) ([]int, error) {
-	// #nosec G304 -- path is operator-configured ModSec overrides file.
-	f, err := os.Open(path)
+// LockConfig serializes installation, removal and UI changes across processes.
+// File locks on the rules themselves would be lost on the first rename.
+func LockConfig(path string) (*os.File, error) {
+	// #nosec G304 -- parent of the configured ModSecurity file.
+	dir, err := os.Open(filepath.Dir(path))
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
 		return nil, err
 	}
-	defer f.Close()
-
-	var ids []int
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 0, 64*1024), maxModsecLineBytes)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if strings.HasPrefix(line, "SecRuleRemoveById ") {
-			idStr := strings.TrimPrefix(line, "SecRuleRemoveById ")
-			if id, err := strconv.Atoi(strings.TrimSpace(idStr)); err == nil && IsCSMRule(id) {
-				ids = append(ids, CanonicalRuleID(id))
-			}
-		}
+	// #nosec G115 -- open file descriptor.
+	if err := unix.Flock(int(dir.Fd()), unix.LOCK_EX); err != nil {
+		_ = dir.Close()
+		return nil, err
 	}
-	slices.Sort(ids)
-	return slices.Compact(ids), scanner.Err()
+	return dir, nil
 }
 
-// UpgradeOverrides rewrites the CSM lines of the overrides file for the rules
-// about to be installed, so a rule disabled under one number stays disabled
-// under the other. Every other line keeps its place after them. It runs before
-// the rules change and does nothing for a missing or current file.
-func UpgradeOverrides(path string, rules []Rule) error {
-	disabled, err := ReadOverrides(path)
-	if err != nil || len(disabled) == 0 {
-		return err
+// Overrides holds one snapshot for both editing and exact rollback.
+type Overrides struct {
+	Raw      []byte
+	Disabled []int
+	other    string
+}
+
+// Managed reports whether the file carries CSM's ownership header.
+func (o Overrides) Managed() bool { return bytes.HasPrefix(o.Raw, []byte(overridesHeader)) }
+
+// ReadOverrideFile distinguishes a missing file from an unreadable one.
+func ReadOverrideFile(path string) (Overrides, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return Overrides{}, nil
 	}
-	// #nosec G304 -- path is the CSM-owned overrides file.
-	old, err := os.ReadFile(path)
 	if err != nil {
-		return err
+		return Overrides{}, err
 	}
-	var sb strings.Builder
-	sb.WriteString(overridesHeader)
-	for _, id := range OverrideIDs(rules, disabled) {
-		fmt.Fprintf(&sb, "SecRuleRemoveById %d\n", id)
+	if !info.Mode().IsRegular() {
+		return Overrides{}, fmt.Errorf("%s is not a regular overrides file", path)
 	}
-	for line := range strings.Lines(strings.Replace(string(old), overridesHeader, "", 1)) {
-		idStr, found := strings.CutPrefix(strings.TrimSpace(line), "SecRuleRemoveById ")
-		if id, err := strconv.Atoi(strings.TrimSpace(idStr)); found && err == nil && IsCSMRule(id) {
-			continue
-		}
-		sb.WriteString(line)
-	}
-	if sb.String() == string(old) {
-		return nil
-	}
-	return RestoreOverrides(path, []byte(sb.String()))
-}
-
-// ReadOverridesRaw reads the overrides file content for rollback purposes.
-// Returns nil (not error) if the file does not exist.
-func ReadOverridesRaw(path string) []byte {
-	// #nosec G304 -- path is operator-configured ModSec overrides file.
+	// #nosec G304 -- operator-configured ModSecurity overrides.
 	data, err := os.ReadFile(path)
 	if err != nil {
+		return Overrides{}, err
+	}
+	return ParseOverrides(data)
+}
+
+// ParseOverrides separates the disabled CSM rules from unrelated directives.
+func ParseOverrides(data []byte) (Overrides, error) {
+	o := Overrides{Raw: data}
+	seen := make(map[int]bool)
+	var other strings.Builder
+	for line := range strings.Lines(strings.TrimPrefix(string(data), overridesHeader)) {
+		if len(line) > maxModsecLineBytes {
+			return Overrides{}, errors.New("ModSecurity override line too long")
+		}
+		ids, rest, err := splitOverride(line)
+		if err != nil {
+			return Overrides{}, err
+		}
+		for _, id := range ids {
+			seen[id] = true
+		}
+		other.WriteString(rest)
+	}
+	o.other = other.String()
+	for id := range seen {
+		o.Disabled = append(o.Disabled, id)
+	}
+	slices.Sort(o.Disabled)
+	return o, nil
+}
+
+var overrideRange = regexp.MustCompile(`^(\d+)(?:-(\d+))?$`)
+
+// Keep unrelated directives byte-for-byte. Never partially interpret a list
+// and then overwrite IDs the editor could not understand.
+func splitOverride(line string) ([]int, string, error) {
+	fields := strings.Fields(line)
+	if len(fields) == 0 || !strings.EqualFold(fields[0], "SecRuleRemoveById") {
+		return nil, line, nil
+	}
+	parts := strings.FieldsFunc(strings.TrimSpace(line)[len(fields[0]):], func(r rune) bool {
+		return strings.ContainsRune(" \t,\"'", r)
+	})
+	var ids []int
+	var other []string
+	for _, part := range parts {
+		m := overrideRange.FindStringSubmatch(part)
+		if m == nil {
+			return nil, "", errors.New("invalid SecRuleRemoveById list")
+		}
+		first, err := strconv.Atoi(m[1])
+		last := first
+		if err == nil && m[2] != "" {
+			last, err = strconv.Atoi(m[2])
+		}
+		if err != nil || first > last {
+			return nil, "", errors.New("invalid SecRuleRemoveById range")
+		}
+		if last < legacyRuleMin || first > legacyRuleMax && last < csmRuleMin || first > csmRuleMax {
+			other = append(other, part)
+			continue
+		}
+		if !IsCSMRule(first) || !IsCSMRule(last) || last-first > legacyRuleMax-legacyRuleMin {
+			return nil, "", errors.New("SecRuleRemoveById range spans multiple rule sets")
+		}
+		for id := first; id <= last; id++ {
+			ids = append(ids, CanonicalRuleID(id))
+		}
+	}
+	if len(ids) == 0 {
+		return nil, line, nil
+	}
+	rest := ""
+	if len(other) > 0 {
+		rest = "SecRuleRemoveById " + strings.Join(other, " ") + "\n"
+	}
+	return ids, rest, nil
+}
+
+// Render replaces CSM directives while retaining unrelated content.
+func (o Overrides) Render(ids []int) []byte {
+	var sb strings.Builder
+	sb.WriteString(overridesHeader)
+	ids = slices.Clone(ids)
+	slices.Sort(ids)
+	for _, id := range slices.Compact(ids) {
+		fmt.Fprintf(&sb, "SecRuleRemoveById %d\n", id)
+	}
+	sb.WriteString(o.other)
+	return []byte(sb.String())
+}
+
+// WriteOverrides creates an overrides file from a complete list of IDs.
+func WriteOverrides(path string, disabledIDs []int) error {
+	return RestoreOverrides(path, Overrides{}.Render(disabledIDs))
+}
+
+func ReadOverrides(path string) ([]int, error) {
+	o, err := ReadOverrideFile(path)
+	return o.Disabled, err
+}
+
+// UpgradeOverrides carries disabled rules over to the next numbering.
+func UpgradeOverrides(path string, rules []Rule) error {
+	o, err := ReadOverrideFile(path)
+	if err != nil || len(o.Disabled) == 0 {
+		return err
+	}
+	next := o.Render(OverrideIDs(rules, o.Disabled))
+	if bytes.Equal(o.Raw, next) {
 		return nil
 	}
+	return RestoreOverrides(path, next)
+}
+
+func ReadOverridesRaw(path string) []byte {
+	// #nosec G304 -- path is operator-configured ModSec overrides file.
+	data, _ := os.ReadFile(path)
 	return data
 }
 
-// RestoreOverrides writes raw content back to the overrides file (for rollback).
-// Uses atomic tmp+rename to prevent partial writes on crash.
+// ReplaceOverrides refuses to roll back over an edit made during a reload.
+func ReplaceOverrides(path string, original, next []byte) error {
+	current, err := ReadOverrideFile(path)
+	if err != nil {
+		return err
+	}
+	if (current.Raw == nil) != (original == nil) || !bytes.Equal(current.Raw, original) {
+		return fmt.Errorf("%s changed during update", path)
+	}
+	if next == nil {
+		return RestoreOverrides(path, nil)
+	}
+	return atomicio.ReplaceConfig(path, original, next, 0640)
+}
+
 func RestoreOverrides(path string, content []byte) error {
 	if content == nil {
-		// File didn't exist before - remove it
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("removing overrides during rollback: %w", err)
 		}
 		return nil
 	}
-	tmpPath := path + ".tmp"
-	// #nosec G306 -- see note in WriteOverrides: webserver-readable ModSec config.
-	if err := os.WriteFile(tmpPath, content, 0640); err != nil {
-		return fmt.Errorf("writing rollback tmp: %w", err)
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("renaming rollback: %w", err)
+	if err := atomicio.AtomicWrite(path, 0640, content); err != nil {
+		return fmt.Errorf("writing overrides tmp: %w", err)
 	}
 	return nil
 }
 
-// EnsureOverridesInclude appends an Include directive for the overrides file
-// to a ModSecurity config file if not already present, and creates an empty
-// overrides file if it doesn't exist. Idempotent: re-reads content under the
-// write-open to avoid appending duplicate Include directives.
-func EnsureOverridesInclude(rulesFile, overridesFile string) {
-	// Open for read+write to check-then-append atomically (same fd).
-	// #nosec G302 G304 -- webserver-readable ModSec rules file; 0640 means root
-	// can write and the webserver group can read. No world read.
-	f, err := os.OpenFile(rulesFile, os.O_RDWR|os.O_APPEND, 0640)
-	if err != nil {
-		return
-	}
-
-	data, err := io.ReadAll(f)
-	if err != nil {
-		_ = f.Close()
-		return
-	}
-	if !strings.Contains(string(data), overridesFile) {
-		if _, writeErr := fmt.Fprintf(f, "\n# CSM overrides - managed by CSM rule management\nInclude %s\n", overridesFile); writeErr != nil {
-			_ = f.Close()
-			return
+// HasOverridesInclude ignores comments and similarly named files.
+func HasOverridesInclude(data []byte, path string) bool {
+	for line := range bytes.Lines(data) {
+		fields := strings.Fields(string(line))
+		if len(fields) == 2 && (strings.EqualFold(fields[0], "Include") || strings.EqualFold(fields[0], "IncludeOptional")) && strings.Trim(fields[1], "\"'") == path {
+			return true
 		}
 	}
-	// Close error here drops the appended Include directive, leaving the
-	// override file unreferenced -- worth surfacing instead of swallowing.
-	if closeErr := f.Close(); closeErr != nil {
-		log.Printf("modsec: overrides include close failed for %s: %v", rulesFile, closeErr)
-	}
-
-	_ = EnsureOverrides(overridesFile)
+	return false
 }
 
-// EnsureOverrides creates an empty overrides file when there is none: the web
-// server refuses an Include of a missing file.
-func EnsureOverrides(path string) error {
-	// #nosec G302 G304 -- see note in WriteOverrides: webserver-readable.
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0640)
-	if os.IsExist(err) {
-		return nil
+func WithOverridesInclude(data []byte, path string) []byte {
+	if HasOverridesInclude(data, path) {
+		return data
 	}
-	if err != nil {
+	return fmt.Appendf(data, "\n# CSM overrides - managed by CSM rule management\nInclude %s\n", path)
+}
+
+func EnsureOverridesInclude(rulesFile, overridesFile string) {
+	// #nosec G304 -- operator-configured ModSecurity rules file.
+	data, err := os.ReadFile(rulesFile)
+	if err != nil || EnsureOverrides(overridesFile) != nil {
+		return
+	}
+	if next := WithOverridesInclude(data, overridesFile); len(next) != len(data) {
+		_ = atomicio.ReplaceConfig(rulesFile, data, next, 0640)
+	}
+}
+
+func EnsureOverrides(path string) error {
+	o, err := ReadOverrideFile(path)
+	if err != nil || o.Raw != nil {
 		return err
 	}
-	_, err = f.WriteString(overridesHeader)
-	return errors.Join(err, f.Close())
+	return WriteOverrides(path, nil)
+}
+
+// ActiveRemovals returns only removal directives. Never copy private comments
+// or arbitrary configuration from the overrides file into a public rule file.
+func (o Overrides) ActiveRemovals(ids []int) ([]byte, error) {
+	var out []byte
+	for _, id := range ids {
+		out = fmt.Appendf(out, "SecRuleRemoveById %d\n", id)
+	}
+	for line := range strings.Lines(o.other) {
+		fields := strings.Fields(line)
+		if len(fields) == 0 || strings.HasPrefix(fields[0], "#") {
+			continue
+		}
+		if !strings.EqualFold(fields[0], "SecRuleRemoveById") {
+			return nil, errors.New("move non-removal directives out of the CSM overrides file before renumbering")
+		}
+		out = append(out, line...)
+	}
+	return out, nil
 }

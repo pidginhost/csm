@@ -15,6 +15,7 @@ var _rulesLoading = false;
 // A block on the ModSecurity page links here with ?rule=; the first render
 // narrows the table to it.
 var _linkedRule = new URLSearchParams(window.location.search).get('rule') || '';
+if (/^900[0-9]{3}$/.test(_linkedRule)) _linkedRule = '9' + _linkedRule;
 
 function setRulesLoading(loading) {
     _rulesLoading = loading;

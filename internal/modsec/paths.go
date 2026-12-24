@@ -78,6 +78,8 @@ func Resolve(info platform.Info, rules, overrides, reload string) Paths {
 	}
 	if (rules == "" || rules == own.Rules) && (overrides == "" || overrides == own.Overrides) {
 		p.Rules, p.Overrides = own.Rules, own.Overrides
+	} else if rules == own.Rules {
+		p.Rules = "" // the managed rules never include a custom overrides file
 	}
 	if strings.TrimSpace(reload) == "" {
 		p.Reload = own.Reload

@@ -38,6 +38,15 @@ func (r *Registry) Action(ruleID int) (action string, known bool) {
 		return "", false
 	}
 	a, ok := r.actions[ruleID]
+	// LiteSpeed may still be serving the pre-reload numbering. An exact
+	// definition always wins, including a rule with no explicit action.
+	if _, defined := r.metadata[ruleID]; !ok && !defined && IsCSMRule(ruleID) {
+		for _, form := range RuleIDForms(ruleID) {
+			if a, ok = r.actions[form]; ok {
+				break
+			}
+		}
+	}
 	return a, ok
 }
 
@@ -214,6 +223,12 @@ func inheritedAction(defaults map[string]map[int]string, incomplete map[string]b
 // the configured tree. Track ancestors, not all visited directories: two
 // aliases of the same pack may inherit different defaults.
 func walkRuleFiles(dir string, visit func(string, error) error) error {
+	return WalkRuleFiles(dir, nil, visit)
+}
+
+// WalkRuleFiles follows linked configuration directories, reporting cycles
+// and unreadable entries. skipDir can exclude entire vendor packs.
+func WalkRuleFiles(dir string, skipDir func(string) bool, visit func(string, error) error) error {
 	var readErr error
 	visitFile := func(path string, err error) {
 		if visitErr := visit(path, err); visitErr != nil {
@@ -235,6 +250,9 @@ func walkRuleFiles(dir string, visit func(string, error) error) error {
 			if strings.HasSuffix(strings.ToLower(filepath.Base(path)), ".conf") {
 				visitFile(path, nil)
 			}
+			return
+		}
+		if skipDir != nil && skipDir(path) {
 			return
 		}
 		for _, ancestor := range ancestors {

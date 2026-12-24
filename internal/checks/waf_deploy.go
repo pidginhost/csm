@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -13,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pidginhost/csm/internal/atomicio"
 	"github.com/pidginhost/csm/internal/modsec"
 )
 
@@ -28,38 +28,201 @@ func DeployModSecUserConf(dests []string, src []byte) string {
 		if _, err := osFS.Stat(filepath.Dir(dest)); err != nil {
 			continue
 		}
-		existing, err := osFS.ReadFile(dest)
-		if err != nil && !os.IsNotExist(err) {
-			// Present but unreadable: rewriting blind could destroy operator
-			// rules, so leave this candidate alone.
-			continue
+		changed, err := deployUserConf(dest, src)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "ModSecurity deployment to %s failed: %v\n", dest, err)
+			return ""
 		}
-		rules := numberRulesForHost(dest, existing, src)
-		overrides := filepath.Join(filepath.Dir(dest), "modsec2.csm-overrides.conf")
-		merged, changed := MergeModSecUserConfSection(existing, rules)
 		if changed {
-			parsed, err := modsec.ParseCSMRules(bytes.NewReader(rules))
-			if err == nil {
-				err = modsec.UpgradeOverrides(overrides, parsed)
-			}
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "ModSecurity rules in %s left unchanged: disabled rules could not be carried over: %v\n", dest, err)
-				return ""
-			}
-			// #nosec G306 -- WAF rule file read by Apache/nginx as a different user.
-			if err := osFS.WriteFile(dest, merged, 0644); err != nil {
-				continue
-			}
 			fmt.Fprintf(os.Stderr, "[%s] Virtual patches deployed to %s\n",
 				time.Now().Format("2006-01-02 15:04:05"), dest)
-		}
-		modsec.EnsureOverridesInclude(dest, overrides)
-		if changed {
 			return dest
 		}
 		return ""
 	}
 	return ""
+}
+
+func deployUserConf(dest string, src []byte) (bool, error) {
+	_, onDisk := osFS.(realOS)
+	if onDisk {
+		lock, err := modsec.LockConfig(dest)
+		if err != nil {
+			return false, err
+		}
+		defer lock.Close()
+	}
+	existing, err := osFS.ReadFile(dest)
+	if err != nil && !os.IsNotExist(err) {
+		return false, err
+	}
+	if err = checkSectionBounds(existing); err != nil {
+		return false, err
+	}
+	rules := numberRulesForHost(dest, existing, src)
+	overrides := filepath.Join(filepath.Dir(dest), "modsec2.csm-overrides.conf")
+	var o modsec.Overrides
+	if onDisk {
+		o, err = modsec.ReadOverrideFile(overrides)
+	} else {
+		var data []byte
+		data, err = osFS.ReadFile(overrides)
+		if err == nil || os.IsNotExist(err) {
+			o, err = modsec.ParseOverrides(data)
+		}
+	}
+	if err != nil {
+		return false, err
+	}
+	changed, _, err := publishUserConf(dest, existing, rules, o, o.Disabled)
+	return changed, err
+}
+
+const vpActiveOverrides = "# CSM disabled rules for the current numbering"
+
+// ApplyUserConfOverrides changes only the settings for the installed section.
+// The caller holds the configuration lock through reload and possible undo.
+func ApplyUserConfOverrides(dest string, o modsec.Overrides, disabled []int) (func() error, error) {
+	existing, err := osFS.ReadFile(dest)
+	if err != nil {
+		return nil, err
+	}
+	if err = checkSectionBounds(existing); err != nil {
+		return nil, err
+	}
+	_, start, ok := markerLineBounds(existing, vpBeginMarker)
+	stop, _, closed := markerLineBounds(existing[start:], vpEndMarker)
+	if !ok || !closed {
+		return nil, errors.New("no complete CSM ModSecurity section")
+	}
+	rules := existing[start : start+stop]
+	if end, _, ok := markerLineBounds(rules, vpActiveOverrides); ok {
+		rules = rules[:end]
+	}
+	_, undo, err := publishUserConf(dest, existing, rules, o, disabled)
+	return undo, err
+}
+
+func publishUserConf(dest string, existing, rules []byte, o modsec.Overrides, disabled []int) (bool, func() error, error) {
+	overrides := filepath.Join(filepath.Dir(dest), "modsec2.csm-overrides.conf")
+	parsed, err := modsec.ParseCSMRules(bytes.NewReader(rules))
+	if err != nil {
+		return false, nil, err
+	}
+	active := modsec.OverrideIDs(parsed, disabled)
+	var saved []int
+	for _, id := range disabled {
+		saved = append(saved, modsec.RuleIDForms(id)...)
+	}
+	slices.Sort(saved)
+	saved = slices.Compact(saved)
+	// Older cPanel installers replace the section and include the original
+	// overrides file. When an old number belongs to CRS, keep that file for
+	// rollback and put only active removals inside the replaceable section.
+	inline := !slices.Equal(active, saved)
+	if inline {
+		removals, err := o.ActiveRemovals(active)
+		if err != nil {
+			return false, nil, err
+		}
+		rules = fmt.Appendf(slices.Clip(bytes.TrimSuffix(rules, []byte("\n"))), "\n%s\n%s", vpActiveOverrides, removals)
+	}
+	merged, changed := MergeModSecUserConfSection(existing, rules)
+	if !changed {
+		merged = existing
+	}
+	begin, _, _ := markerLineBounds(merged, vpBeginMarker)
+	if start, end, ok := markerLineBounds(merged, vpOverridesIncludeMarker); ok && (inline || start < begin) {
+		stop := nextLineEnd(merged, end)
+		if strings.TrimSpace(string(merged[end:stop])) == "Include "+overrides {
+			// WithOverridesInclude writes one blank line between the two markers.
+			if bytes.HasSuffix(merged[:start], []byte(vpEndMarker+"\n\n")) {
+				start--
+			}
+			merged = removeByteRange(merged, start, stop)
+		}
+	}
+	if inline {
+		if modsec.HasOverridesInclude(merged, overrides) {
+			return false, nil, errors.New("operator include still references the legacy CSM overrides")
+		}
+	} else {
+		begin, _, _ := markerLineBounds(merged, vpBeginMarker)
+		end := begin + vpSectionEnd(merged[begin:])
+		merged = append(merged[:end], modsec.WithOverridesInclude(merged[end:], overrides)...)
+	}
+	next := o.Render(saved)
+	transition := next
+	if inline && modsec.HasOverridesInclude(existing, overrides) {
+		before, err := modsec.ParseCSMRules(bytes.NewReader(existing))
+		if err != nil {
+			return false, nil, err
+		}
+		transition = o.Render(modsec.OverrideIDs(append(parsed, before...), disabled))
+	}
+	var writes []configChange
+	undo := func() error {
+		for _, change := range slices.Backward(writes) {
+			if err := replaceModSecFile(change.path, change.next, change.old, change.mode); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for _, change := range []configChange{
+		{overrides, o.Raw, transition, 0640},
+		{dest, existing, merged, 0644},
+		{overrides, transition, next, 0640},
+	} {
+		if bytes.Equal(change.old, change.next) {
+			continue
+		}
+		if err := replaceModSecFile(change.path, change.old, change.next, change.mode); err != nil {
+			return false, nil, errors.Join(err, undo())
+		}
+		writes = append(writes, change)
+	}
+	return !bytes.Equal(merged, existing), undo, nil
+}
+
+type configChange struct {
+	path      string
+	old, next []byte
+	mode      os.FileMode
+}
+
+func replaceModSecFile(path string, old, next []byte, mode os.FileMode) error {
+	if _, onDisk := osFS.(realOS); onDisk {
+		if next == nil {
+			return modsec.ReplaceOverrides(path, old, nil)
+		}
+		return atomicio.ReplaceConfig(path, old, next, mode)
+	}
+	return osFS.WriteFile(path, next, mode)
+}
+
+// A legacy or truncated section has no reliable end. Do not let migration
+// consume operator directives following the last managed rule.
+func checkSectionBounds(data []byte) error {
+	begin, start, ok := markerLineBounds(data, vpBeginMarker)
+	if ok {
+		if end := vpSectionEnd(data[begin:]); end >= 0 {
+			if _, _, nested := markerLineBounds(data[start:begin+end], vpBeginMarker); nested {
+				return errors.New("nested ModSecurity section markers")
+			}
+			return nil
+		}
+	} else {
+		begin, start, ok = markerLineBounds(data, vpLegacyMarker)
+		if !ok {
+			return nil
+		}
+	}
+	end := vpBlockEndBeforePreservedTail(data, begin)
+	if end < start || !modsec.IsLegacyRuleBlock(string(lineJoin.ReplaceAll(data[start:end], nil))) {
+		return errors.New("cannot identify the end of the ModSecurity section")
+	}
+	return nil
 }
 
 // The rules CSM shipped under its old numbers.
@@ -71,32 +234,34 @@ var (
 
 	// SecRuleRemoveById, SecRuleUpdateTargetById, SecRuleUpdateActionById and
 	// the ctl: forms, followed by numbers and ranges.
-	ruleExclusion  = regexp.MustCompile(`(?i)rule(?:remove|update)(?:target|action)?byid[\s="']+([\d\s"',-]+)`)
-	ruleIDOrRange  = regexp.MustCompile(`(\d+)(?:\s*-\s*(\d+))?`)
-	lineJoin       = regexp.MustCompile(`\\\r?\n`)
-	commentedLines = regexp.MustCompile(`(?m)^[ \t]*#.*$`)
+	ruleExclusion = regexp.MustCompile(`(?i)rule(?:remove|update)(?:target|action)?byid[\s="']+([+\d\s"',-]+)`)
+	ruleIDOrRange = regexp.MustCompile(`(\d+)(?:\s*-\s*(\d+))?`)
+	lineJoin      = regexp.MustCompile(`\\[ \t]*\r?\n`)
 )
 
-// numberRulesForHost gives a rule back its old number while an operator
-// exclusion on this host still names only that number. A host whose section
-// already has nothing but current numbers is not searched again.
+// Keep checking after migration: a new site can bring its old exclusions.
 func numberRulesForHost(dest string, existing, src []byte) []byte {
-	if begin, _, ok := markerLineBounds(existing, vpBeginMarker); ok {
-		if end := vpSectionEnd(existing[begin:]); end >= 0 && !oldRuleIDAction.Match(existing[begin:begin+end]) {
-			return src
-		}
-	}
 	root := filepath.Dir(dest)
 	if filepath.Base(root) == "modsec" {
 		root = filepath.Dir(root)
 	}
-	refs, err := OldRuleNumberExclusions(root)
+	refs, err := oldRuleNumberExclusions(root, filepath.Join(filepath.Dir(dest), "modsec2.csm-overrides.conf"))
 	keep := make(map[int]bool, len(refs))
 	for _, ref := range refs {
 		keep[modsec.CanonicalRuleID(ref.Rule)] = true
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "CSM ModSecurity rules keep their old numbers: cannot read every rule exclusion below %s: %v\n", root, err)
+		scanErr := err
+		if begin, _, ok := markerLineBounds(existing, vpBeginMarker); ok {
+			if end := vpSectionEnd(existing[begin:]); end >= 0 {
+				for _, action := range oldRuleIDAction.FindAll(existing[begin:begin+end], -1) {
+					id, _ := strconv.Atoi(string(action[3:]))
+					keep[modsec.CanonicalRuleID(id)] = true
+				}
+				err = nil
+			}
+		}
+		fmt.Fprintf(os.Stderr, "CSM ModSecurity rules keep their previous numbers: cannot read every rule exclusion below %s: %v\n", root, scanErr)
 	}
 	return newRuleIDAction.ReplaceAllFunc(src, func(action []byte) []byte {
 		id, _ := strconv.Atoi(string(action[len("id:"):]))
@@ -121,76 +286,125 @@ type RuleExclusion struct {
 // not name the current number as well. CSM's own section and overrides and the
 // vendor rule packs are left out.
 func OldRuleNumberExclusions(root string) ([]RuleExclusion, error) {
+	return oldRuleNumberExclusions(root, filepath.Join(root, "modsec", "modsec2.csm-overrides.conf"))
+}
+
+func oldRuleNumberExclusions(root, overrides string) ([]RuleExclusion, error) {
 	var found []RuleExclusion
-	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-		if errors.Is(err, os.ErrNotExist) && entry != nil && entry.IsDir() {
-			return nil // removed during the walk, or no such layout here
-		}
+	err := modsec.WalkRuleFiles(root, func(path string) bool {
+		return path == filepath.Join(root, "modsec_vendor_configs")
+	}, func(path string, err error) error {
 		if err != nil {
 			return err
 		}
-		if entry.IsDir() {
-			if strings.HasPrefix(entry.Name(), "modsec_vendor_configs") {
-				return filepath.SkipDir
-			}
+		if path == overrides {
 			return nil
 		}
-		if !strings.HasSuffix(path, ".conf") || entry.Name() == "modsec2.csm-overrides.conf" {
-			return nil
-		}
-		// #nosec G304 G122 -- root-owned web server configuration tree.
-		data, err := os.ReadFile(path)
+		data, err := (realOS{}).ReadRegularFile(path)
 		if err != nil {
 			return err
-		}
-		if !bytes.Contains(data, []byte("900")) {
-			return nil
 		}
 		for _, rule := range oldRuleNumbersExcluded(data) {
 			found = append(found, RuleExclusion{Path: path, Rule: rule})
 		}
 		return nil
 	})
-	if errors.Is(err, os.ErrNotExist) {
-		if _, statErr := os.Stat(root); errors.Is(statErr, os.ErrNotExist) {
-			return nil, nil
-		}
-	}
 	return found, err
 }
 
 func oldRuleNumbersExcluded(conf []byte) []int {
 	conf, _ = RemoveModSecUserConfSections(conf)
 	conf = lineJoin.ReplaceAll(conf, nil)
-	conf = commentedLines.ReplaceAll(conf, nil)
-	named := make(map[int]bool)
-	for _, directive := range ruleExclusion.FindAllSubmatch(conf, -1) {
-		for _, m := range ruleIDOrRange.FindAllSubmatch(directive[1], -1) {
-			first, err := strconv.Atoi(string(m[1]))
-			if err != nil {
-				continue
+	conf = bytes.ReplaceAll(conf, []byte(`\"`), []byte(`"`))
+	// A replacement in a different location, host condition or target
+	// cannot retire an exclusion. A full removal covers all targets in
+	// the same scope.
+	type scope struct {
+		parent *scope
+		named  map[string]map[int]bool
+	}
+	current := &scope{}
+	type exclusion struct {
+		scope *scope
+		key   string
+		id    int
+	}
+	var pending []exclusion
+	for line := range bytes.Lines(conf) {
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 || line[0] == '#' {
+			continue
+		}
+		if line[0] == '<' {
+			if bytes.HasPrefix(line, []byte("</")) && current.parent != nil {
+				current = current.parent
+			} else {
+				current = &scope{parent: current}
 			}
-			last := first
-			if len(m[2]) > 0 {
-				if last, err = strconv.Atoi(string(m[2])); err != nil {
-					continue
+			continue
+		}
+		matches := ruleExclusion.FindAllSubmatchIndex(line, -1)
+		if len(matches) == 0 {
+			continue
+		}
+		var context strings.Builder
+		offset := 0
+		for _, m := range matches {
+			context.Write(line[offset:m[2]])
+			offset = m[3]
+		}
+		context.Write(line[offset:])
+		fullRemoval := strings.HasPrefix(strings.ToLower(string(line)), "secruleremovebyid")
+		for _, match := range matches {
+			key := context.String()
+			if fullRemoval {
+				key = ""
+			} else if len(matches) > 1 {
+				// Group repeated controls only when they affect the same target.
+				rest, _, _ := strings.Cut(string(line[match[3]:]), ",")
+				key += "\x00" + strings.ToLower(string(line[match[0]:match[2]]))
+				if strings.HasPrefix(rest, ";") {
+					key += strings.TrimRight(rest, "\"'")
 				}
 			}
-			for old := firstOldRule; old <= lastOldRule; old++ {
-				for _, form := range modsec.RuleIDForms(old) {
-					if first <= form && form <= last {
-						named[form] = true
+			if current.named == nil {
+				current.named = make(map[string]map[int]bool)
+			}
+			if current.named[key] == nil {
+				current.named[key] = make(map[int]bool)
+			}
+			named := current.named[key]
+			for _, m := range ruleIDOrRange.FindAllSubmatch(line[match[2]:match[3]], -1) {
+				first, err := strconv.Atoi(string(m[1]))
+				if err != nil {
+					continue
+				}
+				last := first
+				if len(m[2]) > 0 {
+					if last, err = strconv.Atoi(string(m[2])); err != nil {
+						continue
+					}
+				}
+				for old := firstOldRule; old <= lastOldRule; old++ {
+					if first <= old && old <= last && !named[old] {
+						named[old] = true
+						pending = append(pending, exclusion{current, key, old})
+					}
+					id := modsec.CanonicalRuleID(old)
+					if first <= id && id <= last {
+						named[id] = true
 					}
 				}
 			}
 		}
 	}
 	var old []int
-	for id := range named {
-		if current := modsec.CanonicalRuleID(id); current != id && !named[current] {
-			old = append(old, id)
+	for _, ref := range pending {
+		id := modsec.CanonicalRuleID(ref.id)
+		if !ref.scope.named[ref.key][id] && !ref.scope.named[""][id] {
+			old = append(old, ref.id)
 		}
 	}
 	slices.Sort(old)
-	return old
+	return slices.Compact(old)
 }

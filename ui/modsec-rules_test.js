@@ -75,3 +75,10 @@ test('sorting the rules by Enabled or Escalate orders the rows', async () => {
     toggle.dispatchEvent(new page.window.Event('change'));
     assert.equal(toggle.closest('td').getAttribute('data-sort'), '1');
 });
+
+test('a saved link with a legacy number finds the current rule', async () => {
+    const page = rulesPage('/modsec/rules?rule=900112');
+    await answerRules(page);
+    assert.deepEqual(visibleRuleIDs(page), ['9900112']);
+    assert.equal(page.document.getElementById('rules-search').value, '9900112');
+});
