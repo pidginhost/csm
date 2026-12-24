@@ -108,9 +108,9 @@ func (v *phpNameValue) classify() {
 	v.known = true
 	v.kind = indirectNameKind(v.text)
 	if v.assembled {
-		v.hidden = v.kind
+		v.hidden |= v.kind
 	}
-	v.digits = phpDigitNameKind(v.text)
+	v.digits |= phpDigitNameKind(v.text)
 }
 
 // phpCallWindow gathers what one statement, or one line, does.
@@ -135,8 +135,15 @@ type phpNameWrite struct {
 }
 
 type phpFunctionScope struct {
-	outer map[string]*phpNameValue
-	depth int
+	outer       map[string]*phpNameValue
+	shared      []*phpNameArray
+	depth       int
+	arrow, body bool
+	brackets    int
+	parens      []phpCallFrame
+	targets     []phpNameWrite
+	stmt        phpCallWindow
+	carried     indirectFuncKind
 }
 
 type phpIndirectScan struct {
@@ -157,7 +164,8 @@ type phpIndirectScan struct {
 	scopes      []phpFunctionScope
 	depth       int
 	function    bool
-	captures    map[string]*phpNameValue
+	arrow       bool
+	captures    bool
 	global      bool
 	indirect    bool
 	sameLine    bool
@@ -216,6 +224,30 @@ func (p *phpIndirectScan) step(i int) int {
 	if len(p.codes) > 0 && c != ',' && !isPHPDecimalDigit(c) && !isPHPSpace(c) {
 		p.endCodes()
 	}
+	// An arrow body ends at its enclosing delimiter, without braces.
+	for len(p.scopes) > 0 && len(p.parens) == 0 {
+		scope := &p.scopes[len(p.scopes)-1]
+		if !scope.arrow || p.depth != scope.depth {
+			break
+		}
+		if !scope.body && strings.HasPrefix(p.code[i:], "=>") {
+			p.endStatement()
+			scope.body = true
+			return i + 2
+		}
+		if scope.brackets == 0 && strings.IndexByte(",;)]}", c) >= 0 {
+			p.endStatement()
+			p.leaveFunction()
+			continue
+		}
+		switch c {
+		case '[':
+			scope.brackets++
+		case ']':
+			scope.brackets--
+		}
+		break
+	}
 	if label, body, ok := phpHeredocOpen(p.code, i); ok {
 		p.fold(i)
 		end := phpHeredocEnd(p.code, body, label)
@@ -231,25 +263,34 @@ func (p *phpIndirectScan) step(i int) int {
 		p.endStatement()
 		if c == '{' {
 			p.depth++
-			if p.function {
-				p.scopes = append(p.scopes, phpFunctionScope{p.vars, p.depth})
-				p.vars = p.captures
-				if p.vars == nil {
-					p.vars = make(map[string]*phpNameValue)
-				}
-				p.captures = nil
-			}
 		} else if c == '}' && p.depth > 0 {
-			if n := len(p.scopes); n > 0 && p.scopes[n-1].depth == p.depth {
-				p.vars = p.scopes[n-1].outer
-				p.scopes = p.scopes[:n-1]
-			}
 			p.depth--
 		}
-		p.function = false
-		p.captures = nil
+		if n := len(p.scopes); n > 0 && p.scopes[n-1].depth > p.depth {
+			p.leaveFunction()
+		}
+		p.function, p.arrow = false, false
+		p.captures = false
 		p.global = false
 	case c == '(':
+		// Defaults belong to the function. Suspend the enclosing expression
+		// so use ($f) sees the value before $f = function ... completes.
+		if p.function {
+			p.endLine()
+			depth := p.depth + 1
+			if p.arrow {
+				depth = p.depth
+			}
+			p.scopes = append(p.scopes, phpFunctionScope{
+				outer: p.vars, depth: depth, arrow: p.arrow, parens: p.parens,
+				targets: p.targets, stmt: p.stmt, carried: p.carried,
+			})
+			p.vars = make(map[string]*phpNameValue)
+			p.parens, p.targets = nil, nil
+			p.stmt, p.carried = phpCallWindow{}, 0
+			p.binding = false
+			p.function, p.arrow = false, false
+		}
 		if !p.opensArguments(i) {
 			p.fold(i)
 		}
@@ -292,6 +333,20 @@ func (p *phpIndirectScan) step(i int) int {
 	return i + 1
 }
 
+func (p *phpIndirectScan) leaveFunction() {
+	n := len(p.scopes)
+	scope := p.scopes[n-1]
+	for _, a := range scope.shared {
+		a.release()
+	}
+	p.vars = scope.outer
+	p.parens, p.targets = scope.parens, scope.targets
+	p.stmt, p.carried = scope.stmt, scope.carried
+	p.scopes = p.scopes[:n-1]
+	p.function, p.arrow, p.global, p.captures = false, false, false, false
+	p.endLine()
+}
+
 func (p *phpIndirectScan) endStatement() {
 	p.endCodes()
 	marks := p.stmt.marks
@@ -306,7 +361,11 @@ func (p *phpIndirectScan) endStatement() {
 	}
 	for _, write := range p.targets {
 		v := write.value
-		v.marks |= marks
+		if v.array == nil {
+			v.marks |= marks
+		} else {
+			v.array.any.marks |= marks
+		}
 		v.digits |= p.carried
 		p.storeValue(write.base, write.key, v)
 	}
@@ -464,14 +523,17 @@ func (p *phpIndirectScan) fold(i int) {
 	if !ok && p.inCallback(i) && phpBuiltinOpen(p.code, i, "chr") >= 0 {
 		p.call(-1, 0, 0, true)
 	}
-	if !v.assembled {
+	kind := v.hidden | v.digits
+	if v.assembled {
+		kind |= indirectNameKind(v.text)
+	}
+	if !v.assembled && kind == 0 {
 		return
 	}
-	kind := indirectNameKind(v.text)
 	switch {
 	case end < len(p.code) && p.code[end] == '(':
 		p.call(end, 0, kind, false)
-	case ok && p.inCallback(i):
+	case p.inCallback(i) && (p.nextIs(end, ',') || p.nextIs(end, ')')):
 		p.call(-1, 0, kind, false)
 	case kind != 0 && len(p.targets) > 0 && !p.follows(i, ".") && (p.follows(i, "?:") || end < len(p.code) && p.code[end] == '?'):
 		// A dynamic alternative does not invalidate a complete constant arm.
@@ -544,20 +606,36 @@ func (p *phpIndirectScan) read(name string) {
 }
 
 func (p *phpIndirectScan) lookup(base, key string) phpNameValue {
+	global := base == "GLOBALS"
 	vars, base, key := p.bindings(base, key)
 	b := vars[base]
+	if global && b == nil {
+		return phpNameValue{}
+	}
+	// Arrow functions capture on read. Writes always use the local map.
+	for n := len(p.scopes); b == nil && n > 0 && len(p.scopes)-n < maxPHPNameParens; n-- {
+		scope := &p.scopes[n-1]
+		if !scope.arrow || !scope.body {
+			break
+		}
+		b = scope.outer[base]
+	}
 	if b == nil {
 		return phpNameValue{}
 	}
 	if key == base {
-		return *b
-	}
-	if b.array != nil {
-		if v, found := b.array.lookup(key); found {
-			return v
+		v := *b
+		if b.array != nil {
+			v.marks |= b.array.any.marks
 		}
+		return v
 	}
-	return phpNameValue{marks: b.marks}
+	var v phpNameValue
+	if b.array != nil {
+		v = b.array.lookup(key)
+	}
+	v.marks |= b.marks
+	return v
 }
 
 func (p *phpIndirectScan) readValue(base, key string) {
@@ -580,14 +658,19 @@ func (p *phpIndirectScan) variable(i int) int {
 	if !ok {
 		return i + 1
 	}
-	if p.captures != nil {
-		v := binding(p.vars, base)
+	if n := len(p.scopes); n > 0 && p.scopes[n-1].arrow && !p.scopes[n-1].body {
+		binding(p.vars, base)
+	}
+	if p.captures {
+		scope := &p.scopes[len(p.scopes)-1]
+		v := binding(scope.outer, base)
 		if !p.follows(i, "&") {
 			captured := *v
-			captured.array = v.array.clone()
+			captured.array = v.array.clone(scope)
 			v = &captured
 		}
-		p.captures[base] = v
+		p.vars[base] = v
+		return next
 	}
 	if p.global {
 		p.vars[base] = binding(p.scopes[0].outer, base)
@@ -643,8 +726,7 @@ func (p *phpIndirectScan) assign(base, key string, pos int, appended bool) phpNa
 		if !ok || !prev.known || len(prev.text)+len(set.text) > maxPHPNameText {
 			return phpNameValue{marks: prev.marks}
 		}
-		set.text, set.assembled = prev.text+set.text, true
-		set.marks = prev.marks
+		set = phpNameValue{text: prev.text + set.text, assembled: true, marks: prev.marks}
 	}
 	if ok {
 		set.classify()
@@ -655,7 +737,7 @@ func (p *phpIndirectScan) assign(base, key string, pos int, appended bool) phpNa
 		if end < len(p.code) && p.code[end] == '?' {
 			set.classify()
 			set.known = false
-		} else {
+		} else if set.hidden|set.digits == 0 || p.nextIs(end, '(') {
 			set = phpNameValue{}
 			if !appended {
 				set.array, _ = p.arrayText(pos, 0)
@@ -671,11 +753,12 @@ func (p *phpIndirectScan) identifier(i int) int {
 		end++
 	}
 	name := strings.ToLower(p.code[i:end])
-	if name == "function" && !p.member(i) {
+	if (name == "function" || name == "fn") && !p.member(i) {
 		p.function = true
+		p.arrow = name == "fn"
 	}
-	if name == "use" && p.function {
-		p.captures = make(map[string]*phpNameValue)
+	if name == "use" && len(p.scopes) > 0 && p.scopes[len(p.scopes)-1].depth > p.depth && p.nextIs(end, '(') {
+		p.captures = true
 	}
 	if name == "global" && len(p.scopes) > 0 && !p.member(i) {
 		p.global = true
@@ -695,7 +778,8 @@ func (p *phpIndirectScan) identifier(i int) int {
 	if start > 0 && p.code[start-1] == '\\' {
 		start--
 	}
-	if open >= len(p.code) || p.code[open] != '(' || !canStartPHPFunctionName(p.code, start) ||
+	canStart := canStartPHPFunctionName(p.code, start) || strings.HasSuffix(p.code[:start], "=>")
+	if open >= len(p.code) || p.code[open] != '(' || !canStart ||
 		p.member(start) || precededByFunctionKeyword(p.code, i) {
 		return end
 	}
@@ -764,19 +848,31 @@ func (p *phpIndirectScan) constant(pos, depth int) (phpNameValue, int, bool) {
 		// A call binds more tightly than concatenation. The final
 		// operand is the callee even after unrelated literal output.
 		pos = skipPHPWhitespace(p.code, next)
-		if ok && pos < len(p.code) && p.code[pos] == '(' {
+		if (ok || term.hidden|term.digits != 0) && pos < len(p.code) && p.code[pos] == '(' {
+			return term, pos, false
+		}
+		// A copy keeps earlier names even when the latest text is unknown.
+		// Concatenation makes a different name.
+		if !ok && terms == 0 && (pos == len(p.code) || strings.IndexByte(";,)]}:", p.code[pos]) >= 0) {
 			return term, pos, false
 		}
 		if !ok || len(out.text)+len(term.text) > maxPHPNameText {
 			return phpNameValue{}, next, false
 		}
-		out.text += term.text
-		out.assembled = terms > 0 || term.assembled
+		if terms == 0 {
+			out = term
+		} else {
+			out = phpNameValue{text: out.text + term.text, assembled: true, marks: out.marks | term.marks}
+		}
 		if pos >= len(p.code) {
 			return out, pos, true
 		}
 		if p.code[pos] != '.' {
-			return out, pos, strings.IndexByte(";,)]}:", p.code[pos]) >= 0
+			complete := strings.IndexByte(";,)]}:", p.code[pos]) >= 0
+			if !complete && p.code[pos] != '?' {
+				return phpNameValue{}, pos, false
+			}
+			return out, pos, complete
 		}
 		pos++
 	}
@@ -804,10 +900,10 @@ func (p *phpIndirectScan) operand(pos, depth int) (phpNameValue, int, bool) {
 		return phpNameValue{text: text, assembled: assembled}, end, ok
 	case c == '(' && depth < maxPHPNameParens:
 		v, end, ok := p.constant(pos+1, depth+1)
-		if !ok || end >= len(p.code) || p.code[end] != ')' {
+		if end >= len(p.code) || p.code[end] != ')' {
 			return phpNameValue{}, end, false
 		}
-		return v, end + 1, true
+		return v, end + 1, ok
 	case c == '$':
 		return p.variableText(pos)
 	case c == '\\' || c == 'c' || c == 'C':
@@ -825,18 +921,22 @@ func (p *phpIndirectScan) operand(pos, depth int) (phpNameValue, int, bool) {
 // character of it: $alphabet[4].
 func (p *phpIndirectScan) variableText(pos int) (phpNameValue, int, bool) {
 	base, key, next, ok := p.phpVariableAt(p.code, pos)
-	if !ok || key == "" {
+	if !ok {
 		return phpNameValue{}, pos + 1, false
 	}
-	if v := p.lookup(base, key); v.known {
-		return phpNameValue{text: v.text, assembled: v.assembled}, next, true
+	value := p.lookup(base, key)
+	value.array = nil
+	if value.known {
+		return value, next, true
 	}
-	if v := p.vars[base]; v != nil && v.known && len(key) > 2 && key != base {
-		if at, err := strconv.Atoi(key[1 : len(key)-1]); err == nil && at >= 0 && at < len(v.text) {
-			return phpNameValue{text: v.text[at : at+1], assembled: true}, next, true
+	if len(key) > 2 && key != base {
+		v := p.lookup(base, base)
+		if at, err := strconv.Atoi(key[1 : len(key)-1]); err == nil && v.known && at >= 0 && at < len(v.text) {
+			value.text, value.assembled, value.known = v.text[at:at+1], true, true
+			return value, next, true
 		}
 	}
-	return phpNameValue{}, next, false
+	return value, next, false
 }
 
 func (p *phpIndirectScan) chrText(pos int) (phpNameValue, int, bool) {
@@ -984,7 +1084,7 @@ func (p *phpIndirectScan) phpIndexAt(code string, open int) (index string, end i
 				return "", i + 1, true
 			}
 			if closing == ']' && strings.HasPrefix(index, "$") {
-				if v := p.vars[index[1:]]; v != nil && v.known {
+				if v := p.lookup(index[1:], index[1:]); v.known {
 					return v.text, i + 1, true
 				}
 			}

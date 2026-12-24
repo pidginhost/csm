@@ -11,13 +11,16 @@ import (
 // array starts a new generation: older elements lose their text, and keep
 // what they held, as scalars do.
 type phpNameArray struct {
-	elements   map[string]phpNameElement
-	order      []string // keys of this generation
-	generation int
-	any        phpNameValue // held by any element
-	dynamic    phpNameValue // held by elements whose key is not known
-	unknownKey bool
-	next       int
+	elements            map[string]phpNameElement
+	parent              *phpNameArray // frozen elements shared by a closure and its caller
+	layers              int
+	order               []string // keys of this generation
+	generation          int
+	any                 phpNameValue // held by any element
+	dynamic             phpNameValue // held by elements whose key is not known
+	kinds, dynamicKinds [4]int       // live decoders, evals, shell functions and chr values
+	unknownKey          bool
+	next                int
 }
 
 type phpNameElement struct {
@@ -25,86 +28,141 @@ type phpNameElement struct {
 	generation int
 }
 
+func (a *phpNameArray) element(key string) (phpNameElement, bool) {
+	for ; a != nil; a = a.parent {
+		if v, ok := a.elements[key]; ok {
+			return v, true
+		}
+	}
+	return phpNameElement{}, false
+}
+
+// Only the last plain name at each key counts for a runtime lookup.
+func (v *phpNameValue) updateKinds(counts *[4]int, old, next phpNameValue) {
+	v.keep(next)
+	for i, kind := range [...]indirectFuncKind{indirectDecoder, indirectEval, indirectShell} {
+		if old.kind&kind != 0 {
+			counts[i]--
+		}
+		if next.kind&kind != 0 {
+			counts[i]++
+		}
+		if counts[i] == 0 {
+			v.kind &^= kind
+		} else {
+			v.kind |= kind
+		}
+	}
+	if old.marks&markCharCodes != 0 {
+		counts[3]--
+	}
+	if next.marks&markCharCodes != 0 {
+		counts[3]++
+	}
+	if counts[3] == 0 {
+		v.marks &^= markCharCodes
+	} else {
+		v.marks |= markCharCodes
+	}
+}
+
 func (a *phpNameArray) put(index string, v phpNameValue) {
 	if index == "[]" {
 		index = "[" + strconv.Itoa(a.next) + "]"
 	}
-	a.any.keep(v)
-	a.any.marks |= v.marks
-	a.any.kind |= v.kind
+	old, exists := a.element(index)
+	if !exists || old.generation != a.generation {
+		if len(a.order) <= maxPHPNameText {
+			a.order = append(a.order, index)
+		}
+		old.kind = 0
+		old.marks &^= markCharCodes
+	}
+	v.keep(old.phpNameValue)
+	a.any.updateKinds(&a.kinds, old.phpNameValue, v)
 	if index == "" || index[0] == '$' {
 		a.unknownKey = true
-		a.dynamic.keep(v)
-		a.dynamic.marks |= v.marks
-		a.dynamic.kind |= v.kind
-		if index == "" {
-			return
-		}
+		a.dynamic.updateKinds(&a.dynamicKinds, old.phpNameValue, v)
 	} else if i, err := strconv.ParseUint(index[1:len(index)-1], 10, 31); err == nil && int(i) >= a.next {
 		a.next = int(i) + 1
 	}
 	if a.elements == nil {
 		a.elements = make(map[string]phpNameElement)
 	}
-	old, exists := a.elements[index]
-	if !exists || old.generation != a.generation {
-		a.order = append(a.order, index)
-	}
-	v.keep(old.phpNameValue)
 	a.elements[index] = phpNameElement{v, a.generation}
 }
 
-// replace assigns another array, or an unknown value when it is nil.
+// Only bounded array literals are replayed here.
 func (a *phpNameArray) replace(with *phpNameArray) {
 	a.generation++
 	a.order, a.next, a.unknownKey = a.order[:0], 0, false
 	a.any.kind, a.dynamic.kind = 0, 0
+	a.any.marks &^= markCharCodes
+	a.dynamic.marks &^= markCharCodes
+	a.kinds, a.dynamicKinds = [4]int{}, [4]int{}
 	if with == nil {
 		return
 	}
 	for _, key := range with.order {
 		a.put(key, with.elements[key].phpNameValue)
 	}
+	a.any.marks |= with.any.marks
 }
 
-func (a *phpNameArray) lookup(index string) (phpNameValue, bool) {
+func (a *phpNameArray) lookup(index string) phpNameValue {
 	if index == "" {
-		return a.any, true
+		return a.any
 	}
-	old, exists := a.elements[index]
+	old, exists := a.element(index)
 	v := old.phpNameValue
-	if old.generation != a.generation {
-		v.text, v.known, v.kind = "", false, 0
+	possible := a.dynamic
+	if index[0] == '$' {
+		// Even a repeated variable index may now select another element.
+		possible = a.any
 	}
-	switch {
-	case exists:
-		// The element may since have been written through an unknown key.
-		v.keep(a.dynamic)
-		return v, true
-	case index[0] == '$':
-		return a.any, true
-	case a.unknownKey:
-		return a.dynamic, true
+	v.keep(possible)
+	if !exists || old.generation != a.generation {
+		v.text, v.known, v.assembled = "", false, false
+		v.kind = possible.kind
+		v.marks = v.marks&^markCharCodes | possible.marks
 	}
-	v.keep(a.dynamic)
-	return v, v.hidden|v.digits != 0
+	return v
 }
 
-// clone copies a small array for a closure. Of a larger one it keeps only
-// what any element held, so capturing it repeatedly stays cheap.
-func (a *phpNameArray) clone() *phpNameArray {
+// Freeze large maps while a closure is scanned. Both sides can write,
+// including through $GLOBALS, without copying unrelated keys.
+func (a *phpNameArray) clone(scope *phpFunctionScope) *phpNameArray {
 	if a == nil {
 		return nil
 	}
 	c := *a
 	if len(a.elements) > maxPHPNameCodes {
-		c.order, c.elements = nil, nil
-		c.unknownKey, c.dynamic = true, a.any
-		return &c
+		if a.layers >= maxPHPNameParens {
+			c.order, c.elements, c.parent = nil, nil, nil
+			c.unknownKey, c.dynamic = true, a.any
+			c.dynamicKinds = c.kinds
+			return &c
+		}
+		a.parent = &phpNameArray{elements: a.elements, parent: a.parent}
+		a.elements = nil
+		a.layers++
+		scope.shared = append(scope.shared, a)
+		c = *a
+	} else {
+		c.elements = maps.Clone(a.elements)
 	}
-	c.order = slices.Clone(a.order)
-	c.elements = maps.Clone(a.elements)
+	if len(a.order) > maxPHPNameText {
+		c.order, c.unknownKey = nil, true
+	} else {
+		c.order = slices.Clone(a.order)
+	}
 	return &c
+}
+
+func (a *phpNameArray) release() {
+	maps.Copy(a.parent.elements, a.elements)
+	a.elements, a.parent = a.parent.elements, a.parent.parent
+	a.layers--
 }
 
 func phpBuiltinOpen(code string, pos int, name string) int {
@@ -170,7 +228,9 @@ func (p phpIndirectScan) arrayText(pos, depth int) (*phpNameArray, int) {
 		}
 		v, end, ok := p.constant(pos, depth+1)
 		if !ok {
-			v = phpNameValue{}
+			if end >= len(p.code) || p.code[end] != ',' && p.code[end] != close {
+				v = phpNameValue{}
+			}
 			if pos < len(p.code) && p.code[pos] == '$' {
 				base, index, _, _ := p.phpVariableAt(p.code, pos)
 				v.marks = p.lookup(base, index).marks
@@ -241,9 +301,7 @@ func (p phpIndirectScan) joinText(pos, depth int) (phpNameValue, int, bool) {
 	var a *phpNameArray
 	if at < len(p.code) && p.code[at] == '$' {
 		name, end, _ := readPHPVariableName(p.code, at)
-		if v := p.vars[name]; v != nil {
-			a = v.array
-		}
+		a = p.lookup(name, name).array
 		at = end
 	} else {
 		a, at = p.arrayText(at, depth+1)
@@ -254,7 +312,7 @@ func (p phpIndirectScan) joinText(pos, depth int) (phpNameValue, int, bool) {
 	}
 	var text strings.Builder
 	for i, k := range a.order {
-		v := a.elements[k]
+		v, _ := a.element(k)
 		if !v.known || text.Len()+len(v.text)+len(sep) > maxPHPNameText {
 			return phpNameValue{}, pos, false
 		}
