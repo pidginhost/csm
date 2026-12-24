@@ -277,6 +277,8 @@ The daemon can write those files because `csm.service` has `ProtectControlGroups
 
 Without cgroup v2 swap accounting, the watchdog also checks that swap stays off throughout the worker's lifetime.
 
+A worker can get stuck at its cap without the kernel killing it. The daemon kills it after about 3 seconds of proven stall and reports it as out of memory (`oom`), not as a timeout. If the kernel does not provide the counters for this check, a stuck worker runs until its call times out.
+
 ### Worker log output
 
 A worker's standard error reaches the daemon's log through a separate Unix socket.

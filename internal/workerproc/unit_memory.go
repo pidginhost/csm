@@ -162,6 +162,77 @@ func (c memoryCgroup) oomKills() (uint64, error) {
 	return 0, nil
 }
 
+// memoryPressure is one reading of the counters that tell a stall at the cap
+// from a cgroup that is only full of file cache.
+type memoryPressure struct {
+	// unreclaimable is anonymous and shared memory: without swap, the kernel
+	// can free it only by killing.
+	unreclaimable uint64
+	capHits       uint64
+	majorFaults   uint64
+}
+
+func (c memoryCgroup) pressure() (memoryPressure, error) {
+	anon := "rss"
+	if c.v2 {
+		anon = "anon"
+	}
+	stat, err := readCgroupFields(filepath.Join(c.dir, "memory.stat"), anon, "shmem", "pgmajfault")
+	if err != nil {
+		return memoryPressure{}, err
+	}
+	now := memoryPressure{unreclaimable: stat[0] + stat[1], majorFaults: stat[2]}
+	if c.v2 {
+		events, eventsErr := readCgroupFields(filepath.Join(c.dir, "memory.events"), "max")
+		if eventsErr != nil {
+			return memoryPressure{}, eventsErr
+		}
+		now.capHits = events[0]
+		return now, nil
+	}
+	if now.capHits, err = readCgroupUint(filepath.Join(c.dir, "memory.failcnt")); err != nil {
+		return memoryPressure{}, err
+	}
+	// With equal limits the kernel counts a hit on the RAM and swap limit only.
+	swapHits, err := readCgroupUint(filepath.Join(c.dir, "memory.memsw.failcnt"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return memoryPressure{}, err
+	}
+	now.capHits += swapHits
+	return now, nil
+}
+
+// A worker is stalled after this many samples in a row, about 3 s, with this
+// many eighths of its cap in use and held by unreclaimable memory. Go workers
+// aim to stay under 80% of the cap, so high memory alone proves nothing.
+const (
+	capStallSamples       = 6
+	capStallUsed          = 7
+	capStallUnreclaimable = 6
+)
+
+// capStall finds a worker stuck at its cap. The kernel declares no OOM while
+// reclaim still frees file pages, even if the worker faults the same pages
+// back in and gets nowhere.
+type capStall struct {
+	last memoryPressure
+	run  int
+}
+
+// sample adds a reading and reports whether the worker is stalled. Reading
+// many files also hits the cap, but with little unreclaimable memory and
+// without major faults.
+func (s *capStall) sample(limit, used uint64, now memoryPressure) bool {
+	if used >= limit/8*capStallUsed && now.unreclaimable >= limit/8*capStallUnreclaimable &&
+		now.capHits > s.last.capHits && now.majorFaults > s.last.majorFaults {
+		s.run++
+	} else {
+		s.run = 0
+	}
+	s.last = now
+	return s.run >= capStallSamples
+}
+
 // noSwap fails when any swap area is active.
 func noSwap(procRoot string) error {
 	data, err := os.ReadFile(filepath.Join(procRoot, "swaps")) // #nosec G304 -- procfs.
@@ -187,6 +258,28 @@ func readCgroupUint(path string) (uint64, error) {
 		return 0, err
 	}
 	return strconv.ParseUint(v, 10, 64)
+}
+
+// readCgroupFields reads the named counters of a "name value" file. A missing
+// one is an error.
+func readCgroupFields(path string, names ...string) ([]uint64, error) {
+	data, err := os.ReadFile(path) // #nosec G304 -- a file in the worker unit's own cgroup.
+	if err != nil {
+		return nil, err
+	}
+	fields := make(map[string]string)
+	for _, line := range strings.Split(string(data), "\n") {
+		if name, value, ok := strings.Cut(line, " "); ok {
+			fields[name] = value
+		}
+	}
+	values := make([]uint64, len(names))
+	for i, name := range names {
+		if values[i], err = strconv.ParseUint(fields[name], 10, 64); err != nil {
+			return nil, fmt.Errorf("%s: %s: %w", path, name, err)
+		}
+	}
+	return values, nil
 }
 
 // writeCgroupValue writes value without creating the file, then checks the

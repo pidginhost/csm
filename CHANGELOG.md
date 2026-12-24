@@ -14,6 +14,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Installing the CSM package in an unprivileged container now completes, with a warning when the container cannot protect the CSM binary.
 - If package removal stops, CSM explains what to fix and reports whether the service is running or its status is unknown.
 - CSM still reports successful cPanel logins from several addresses without blocking or challenging any of them.
+- CSM now stops a scan worker stuck at its memory limit within seconds and reports it as out of memory instead of timed out.
 
 ## [4.23.0] - 2026-12-24
 

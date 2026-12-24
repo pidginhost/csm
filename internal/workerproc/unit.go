@@ -352,6 +352,7 @@ func (p *unitProcess) start(ctx context.Context, cfg UnitConfig, h *unitHooks) e
 		}()
 	}
 	p.usage = func() (uint64, error) { return cg.usage(h.procRoot) }
+	p.pressure = cg.pressure
 	used, err := p.usage()
 	if err != nil {
 		return fmt.Errorf("cannot measure worker memory: %w", err)
@@ -411,8 +412,11 @@ func waitForUnitSlice(ctx context.Context, dir, unit string, interval time.Durat
 
 // watch kills the worker once its memory and swap pass the cap, in case the
 // kernel's own limit did not take effect. It fails closed: usage that cannot
-// be read while the worker is alive kills it too.
+// be read while the worker is alive kills it too. It also kills a worker
+// stalled at its cap, but only on proof: an unreadable pressure counter
+// never kills.
 func (p *unitProcess) watch(interval time.Duration) {
+	var stall capStall
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
@@ -427,13 +431,21 @@ func (p *unitProcess) watch(interval time.Duration) {
 			return
 		}
 		used, err := p.usage()
-		if err == nil && used <= p.limit {
-			continue
-		}
 		if err != nil && localExhaustion(err) {
 			// The daemon is out of descriptors, not the worker out of
 			// line; the kernel cap was verified at start.
+			stall.run = 0
 			continue
+		}
+		if err == nil && used <= p.limit {
+			now, pressureErr := p.pressure()
+			if pressureErr != nil {
+				stall.run = 0
+				continue
+			}
+			if !stall.sample(p.limit, used, now) {
+				continue
+			}
 		}
 		select {
 		case <-p.done:
@@ -441,10 +453,13 @@ func (p *unitProcess) watch(interval time.Duration) {
 		default:
 		}
 		if p.requestKill(err == nil) {
-			if err != nil {
+			switch {
+			case err != nil:
 				p.logf("unit %s: cannot read memory, killing: %v", p.unit, err)
-			} else {
+			case used > p.limit:
 				p.logf("unit %s: memory %d over cap %d, killing", p.unit, used, p.limit)
+			default:
+				p.logf("unit %s: stuck at its memory cap %d, killing", p.unit, p.limit)
 			}
 		}
 		return
@@ -468,6 +483,8 @@ type unitProcess struct {
 	usage    func() (uint64, error)
 	limit    uint64
 	lastUsed atomic.Uint64
+	// pressure reads what tells a stall at the cap from a full file cache.
+	pressure func() (memoryPressure, error)
 	// retireAt is three quarters into RuntimeMaxSec; zero means no cap.
 	retireAt time.Time
 	// cg is the unit's memory cgroup; memoryKill records the watchdog

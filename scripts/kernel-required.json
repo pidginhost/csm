@@ -72,6 +72,14 @@
     "Name": "TestKernelUnitLauncherMemoryCap"
   },
   {
+    "Package": "github.com/pidginhost/csm/internal/workerproc",
+    "Name": "TestKernelUnitLauncherStallAtMemoryCap"
+  },
+  {
+    "Package": "github.com/pidginhost/csm/internal/workerproc",
+    "Name": "TestKernelUnitLauncherCacheChurnSurvives"
+  },
+  {
     "Package": "github.com/pidginhost/csm/internal/daemon",
     "Name": "TestKernelPlacementReportsRenameLinkExchange"
   },

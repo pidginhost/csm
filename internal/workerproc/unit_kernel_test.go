@@ -3,6 +3,7 @@
 package workerproc
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,6 +26,8 @@ func init() {
 	unitHelperOps["alloc"] = allocOp
 	unitHelperOps["fsize"] = fsizeOp
 	unitHelperOps["read"] = readOp
+	unitHelperOps["stall"] = stallOp
+	unitHelperOps["churn"] = churnOp
 }
 
 // readOp reads the file named by the payload and reports the error, if any.
@@ -97,23 +100,100 @@ func allocOp(payload json.RawMessage) Frame {
 	if err := json.Unmarshal(payload, &mib); err != nil {
 		return Frame{Error: err.Error()}
 	}
+	if err := fillAnon(mib); err != nil {
+		return Frame{Error: err.Error()}
+	}
+	return Frame{Payload: json.RawMessage(`{}`)}
+}
+
+func fillAnon(mib int) error {
 	b, err := unix.Mmap(-1, 0, mib<<20, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANONYMOUS)
 	if err != nil {
-		return Frame{Error: err.Error()}
+		return err
 	}
 	zero, err := unix.Open("/dev/zero", unix.O_RDONLY|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return Frame{Error: err.Error()}
+		return err
 	}
 	defer func() { _ = unix.Close(zero) }()
 	const chunk = 1 << 20
 	for off := 0; off < len(b); off += chunk {
 		// #nosec G103 -- the kernel writes into our own anonymous mapping.
 		if _, _, errno := unix.Syscall(unix.SYS_READ, uintptr(zero), uintptr(unsafe.Pointer(&b[off])), chunk); errno != 0 {
-			return Frame{Error: errno.Error()}
+			return errno
 		}
 	}
 	runtime.KeepAlive(b)
+	return nil
+}
+
+type stallRequest struct {
+	AnonMiB int
+	File    string
+}
+
+// pageSink keeps the compiler from dropping the page reads.
+var pageSink byte
+
+// stallOp holds AnonMiB and then touches a mapped file without end. With less
+// room than the file needs, the kernel frees its pages as fast as they fault
+// back in, and never runs out of pages to free.
+func stallOp(payload json.RawMessage) Frame {
+	var req stallRequest
+	if err := json.Unmarshal(payload, &req); err != nil {
+		return Frame{Error: err.Error()}
+	}
+	if err := fillAnon(req.AnonMiB); err != nil {
+		return Frame{Error: err.Error()}
+	}
+	f, err := os.Open(req.File) // #nosec G304 -- test helper reading a test-made file.
+	if err != nil {
+		return Frame{Error: err.Error()}
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return Frame{Error: err.Error()}
+	}
+	pages, err := unix.Mmap(int(f.Fd()), 0, int(st.Size()), unix.PROT_READ, unix.MAP_SHARED)
+	if err != nil {
+		return Frame{Error: err.Error()}
+	}
+	for {
+		for off := 0; off < len(pages); off += os.Getpagesize() {
+			pageSink += pages[off]
+		}
+	}
+}
+
+type churnRequest struct {
+	File string
+	For  time.Duration
+}
+
+// churnOp reads a file over and over: file cache fills the cgroup, but
+// nothing keeps the kernel from freeing it.
+func churnOp(payload json.RawMessage) Frame {
+	var req churnRequest
+	if err := json.Unmarshal(payload, &req); err != nil {
+		return Frame{Error: err.Error()}
+	}
+	f, err := os.Open(req.File) // #nosec G304 -- test helper reading a test-made file.
+	if err != nil {
+		return Frame{Error: err.Error()}
+	}
+	defer f.Close()
+	buf := make([]byte, 1<<20)
+	for end := time.Now().Add(req.For); time.Now().Before(end); {
+		if _, err := f.Read(buf); errors.Is(err, io.EOF) {
+			_, err = f.Seek(0, io.SeekStart)
+			if err != nil {
+				return Frame{Error: err.Error()}
+			}
+		} else if err != nil {
+			return Frame{Error: err.Error()}
+		}
+	}
 	return Frame{Payload: json.RawMessage(`{}`)}
 }
 
@@ -200,6 +280,44 @@ func callInto(t *testing.T, s *Supervisor, op string, payload string, out any) e
 		return false, json.Unmarshal(reply.Payload, out)
 	})
 	return err
+}
+
+// uncachedFile writes a file beside the worker's binary and drops it from the
+// page cache: cached pages stay charged to the test, not to the worker.
+func uncachedFile(t *testing.T, cfg UnitConfig, size int) string {
+	t.Helper()
+	path := filepath.Join(filepath.Dir(cfg.Command), "data")
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	// Real bytes: reading a hole need not touch the disk.
+	block := bytes.Repeat([]byte("csm!"), 1<<18)
+	for written := 0; written < size; written += len(block) {
+		if _, err := f.Write(block); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Fadvise(int(f.Fd()), 0, 0, unix.FADV_DONTNEED); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// startedUnit serves one light request, so the supervisor has a worker, and
+// returns that worker.
+func startedUnit(t *testing.T, s *Supervisor) *unitProcess {
+	t.Helper()
+	if err := callInto(t, s, "sleep", `0`, nil); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.child.proc.(*unitProcess)
 }
 
 func TestKernelUnitLauncherLockdown(t *testing.T) {
@@ -375,5 +493,56 @@ func TestKernelUnitLauncherMemoryCap(t *testing.T) {
 			t.Fatalf("unit %s still active over its memory cap", units[0])
 		}
 		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func TestKernelUnitLauncherStallAtMemoryCap(t *testing.T) {
+	const limit = 128 << 20
+	cfg := kernelUnitConfig(t, limit, 1<<20)
+	file := uncachedFile(t, cfg, limit/2)
+	s := kernelSupervisor(t, cfg)
+	p := startedUnit(t, s)
+	idle, err := p.pressure()
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, _ := json.Marshal(stallRequest{AnonMiB: int((limit/16*15 - idle.unreclaimable) >> 20), File: file})
+	start := time.Now()
+	err = callInto(t, s, "stall", string(payload), nil)
+	took := time.Since(start)
+	if got := FailureReason(err); got != ReasonOOM {
+		t.Fatalf("worker stuck at its cap reported as %q after %s, want %q: %v", got, took, ReasonOOM, err)
+	}
+	if !p.memoryKill.Load() {
+		t.Fatal("the kernel killed the worker, so the stall was not exercised")
+	}
+	if took > 15*time.Second {
+		t.Fatalf("worker stuck at its cap ran for %s, close to its call timeout", took)
+	}
+}
+
+func TestKernelUnitLauncherCacheChurnSurvives(t *testing.T) {
+	const limit = 128 << 20
+	const churn = 6 * time.Second
+	cfg := kernelUnitConfig(t, limit, 1<<20)
+	file := uncachedFile(t, cfg, 2*limit)
+	s := kernelSupervisor(t, cfg)
+	p := startedUnit(t, s)
+	// Read during the request: a worker this full is retired after it.
+	reading := make(chan memoryPressure, 1)
+	timer := time.AfterFunc(churn-time.Second, func() {
+		now, err := p.pressure()
+		if err != nil {
+			t.Errorf("read pressure: %v", err)
+		}
+		reading <- now
+	})
+	defer timer.Stop()
+	payload, _ := json.Marshal(churnRequest{File: file, For: churn})
+	if err := callInto(t, s, "churn", string(payload), nil); err != nil {
+		t.Fatalf("healthy worker lost while reading files: %v", err)
+	}
+	if now := <-reading; now.capHits == 0 {
+		t.Fatalf("worker never reached its cap, so nothing was proven: %+v", now)
 	}
 }

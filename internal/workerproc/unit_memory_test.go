@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -303,5 +304,213 @@ func TestUnitRetireBeforeRuntimeMax(t *testing.T) {
 	time.Sleep(160 * time.Millisecond)
 	if !p.Retire() {
 		t.Fatal("unit past three quarters of its lifetime cap not retired")
+	}
+}
+
+func TestCapStallNeedsEveryCondition(t *testing.T) {
+	const limit = 512 << 20
+	const nearCap, held = uint64(448 << 20), uint64(384 << 20)
+	type step struct {
+		used, held   uint64
+		hits, faults int
+	}
+	stuck := step{used: nearCap, held: held, hits: 1, faults: 1}
+	repeat := func(s step, n int) []step {
+		out := make([]step, n)
+		for i := range out {
+			out[i] = s
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name  string
+		steps []step
+		// want is the sample that reports the stall, 0 for none.
+		want int
+	}{
+		{"sustained stall", repeat(stuck, 8), 6},
+		{"below the cap", repeat(step{nearCap - 1, held, 1, 1}, 20), 0},
+		{"mostly file cache", repeat(step{limit, held - 1, 1, 1}, 20), 0},
+		{"cap not hit", repeat(step{limit, held, 0, 1}, 20), 0},
+		{"no major faults", repeat(step{limit, held, 1, 0}, 20), 0},
+		{"quiet sample starts over", append(append(repeat(stuck, 5), step{limit, held, 0, 0}), repeat(stuck, 6)...), 12},
+		{"counters going back start over", append(append(repeat(stuck, 5), step{limit, held, -2, -2}), repeat(stuck, 6)...), 12},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stall capStall
+			hits, faults, got := 100, 100, 0
+			for i, s := range tc.steps {
+				hits += s.hits
+				faults += s.faults
+				if stall.sample(limit, s.used, memoryPressure{unreclaimable: s.held, capHits: uint64(hits), majorFaults: uint64(faults)}) {
+					got = i + 1
+					break
+				}
+			}
+			if got != tc.want {
+				t.Fatalf("stall reported at sample %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCgroupPressure(t *testing.T) {
+	const (
+		v2Stat = "anon 100\nfile 7\nshmem 20\nfile_mapped 3\npgfault 90\npgmajfault 5\n"
+		v1Stat = "cache 7\nrss 100\nrss_huge 50\nshmem 20\npgfault 90\npgmajfault 5\ntotal_rss 900\ntotal_shmem 900\ntotal_pgmajfault 900\n"
+		events = "low 0\nhigh 0\nmax 42\noom 0\noom_kill 0\n"
+	)
+	for _, tc := range []struct {
+		name  string
+		v2    bool
+		files map[string]string
+		hits  uint64 // 0 means the reading must fail
+	}{
+		{"v2", true, map[string]string{"memory.stat": v2Stat, "memory.events": events}, 42},
+		{"v2 without events", true, map[string]string{"memory.stat": v2Stat}, 0},
+		{"v2 without stat", true, map[string]string{"memory.events": events}, 0},
+		{"v2 without major faults", true, map[string]string{"memory.stat": "anon 100\nshmem 20\n", "memory.events": events}, 0},
+		{"v2 garbled", true, map[string]string{"memory.stat": v2Stat, "memory.events": "max many\n"}, 0},
+		{"v1 with swap accounting", false, map[string]string{"memory.stat": v1Stat, "memory.failcnt": "2\n", "memory.memsw.failcnt": "40\n"}, 42},
+		{"v1 without swap accounting", false, map[string]string{"memory.stat": v1Stat, "memory.failcnt": "42\n"}, 42},
+		{"v1 without failcnt", false, map[string]string{"memory.stat": v1Stat, "memory.memsw.failcnt": "40\n"}, 0},
+		{"v1 garbled swap failcnt", false, map[string]string{"memory.stat": v1Stat, "memory.failcnt": "2\n", "memory.memsw.failcnt": "many\n"}, 0},
+		{"v1 without stat", false, map[string]string{"memory.failcnt": "42\n"}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cg := memoryCgroup{dir: t.TempDir(), v2: tc.v2}
+			for name, body := range tc.files {
+				writeValue(t, filepath.Join(cg.dir, name), body)
+			}
+			got, err := cg.pressure()
+			if tc.hits == 0 {
+				if err == nil {
+					t.Fatalf("pressure = %+v, want an error", got)
+				}
+				return
+			}
+			if want := (memoryPressure{unreclaimable: 120, capHits: tc.hits, majorFaults: 5}); err != nil || got != want {
+				t.Fatalf("pressure = %+v, %v; want %+v", got, err, want)
+			}
+		})
+	}
+}
+
+func TestUnitLauncherReadsPressureOfItsOwnCgroup(t *testing.T) {
+	cfg, f := fakeUnitConfig(t, "1")
+	p := launchUnit(t, cfg)
+	writeValue(t, filepath.Join(f.cgroupDir(p.unit), "memory.stat"), "anon 1\nshmem 2\npgmajfault 3\n")
+	writeValue(t, filepath.Join(f.cgroupDir(p.unit), "memory.events"), "max 4\n")
+	if got, err := p.pressure(); err != nil || got != (memoryPressure{unreclaimable: 3, capHits: 4, majorFaults: 3}) {
+		t.Fatalf("pressure = %+v, %v", got, err)
+	}
+}
+
+// A worker stuck at its cap is never over it, and the kernel need not declare
+// an OOM while file pages can still be reclaimed.
+func TestUnitWatchdogKillsStallAtCap(t *testing.T) {
+	const limit = 1 << 20
+	conn, _ := socketPair(t)
+	killed, finished := make(chan struct{}, 2), make(chan struct{})
+	var c logCapture
+	reads := uint64(0)
+	p := &unitProcess{
+		unit: "u", conn: conn, done: make(chan struct{}), limit: limit, log: c.logf,
+		cg:    memoryCgroup{dir: t.TempDir(), v2: true},
+		usage: func() (uint64, error) { return limit, nil },
+		pressure: func() (memoryPressure, error) {
+			reads++
+			return memoryPressure{unreclaimable: limit, capHits: reads, majorFaults: reads}, nil
+		},
+		killUnit: func(context.Context, *unitProcess) error {
+			killed <- struct{}{}
+			return nil
+		},
+	}
+	defer close(p.done)
+	go func() {
+		defer close(finished)
+		p.watch(time.Millisecond)
+	}()
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("watchdog did not kill a worker stuck at its cap")
+	}
+	if reads != 6 {
+		t.Fatalf("killed after %d samples, want 6", reads)
+	}
+	select {
+	case <-killed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("watchdog did not ask systemd to kill the unit")
+	}
+	if err := p.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	if !p.OOMKilled() {
+		t.Fatal("stall kill not reported as a memory kill")
+	}
+	if lines := c.all(); len(lines) != 1 || !strings.Contains(lines[0], "stuck at its memory cap") {
+		t.Fatalf("log = %q, want one line about the cap", lines)
+	}
+}
+
+// Readings fail while the counters keep rising, so no six samples
+// in a row prove a stall.
+func TestUnitWatchdogUnreadablePressureNeverKills(t *testing.T) {
+	const limit = 1 << 20
+	never := func(uint64) bool { return false }
+	everySixth := func(read uint64) bool { return read%6 == 0 }
+	for _, tc := range []struct {
+		name                 string
+		unreadable, daemonFD func(read uint64) bool
+	}{
+		{"always", func(uint64) bool { return true }, never},
+		{"every sixth", everySixth, never},
+		{"daemon out of descriptors every sixth", never, everySixth},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, _ := socketPair(t)
+			finished, enough := make(chan struct{}), make(chan struct{})
+			reads := uint64(0)
+			p := &unitProcess{
+				unit: "u", conn: conn, done: make(chan struct{}), limit: limit,
+				cg: memoryCgroup{dir: t.TempDir(), v2: true},
+				usage: func() (uint64, error) {
+					reads++
+					if reads == 40 {
+						close(enough)
+					}
+					if tc.daemonFD(reads) {
+						return 0, syscall.EMFILE
+					}
+					return limit, nil
+				},
+				pressure: func() (memoryPressure, error) {
+					if tc.unreadable(reads) {
+						return memoryPressure{}, os.ErrNotExist
+					}
+					return memoryPressure{unreclaimable: limit, capHits: reads, majorFaults: reads}, nil
+				},
+				killUnit: func(context.Context, *unitProcess) error { return nil },
+			}
+			go func() {
+				defer close(finished)
+				p.watch(time.Millisecond)
+			}()
+			select {
+			case <-enough:
+			case <-finished:
+				t.Fatalf("watchdog stopped after %d readings", reads)
+			case <-time.After(5 * time.Second):
+				t.Fatal("watchdog stopped reading")
+			}
+			close(p.done)
+			<-finished
+			if p.killing.Load() || p.OOMKilled() {
+				t.Fatal("worker killed without a readable stall")
+			}
+		})
 	}
 }

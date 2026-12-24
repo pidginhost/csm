@@ -533,6 +533,8 @@ On cgroup v1:
 - OOM and removal notifications are counted together, even when they arrive in separate reads.
 - A single notification with the directory gone remains undecided until the watch closes after the client's exit.
 
+A worker stuck at its cap may never be OOM-killed: the kernel declares no OOM while it can still free file pages. The watchdog finds that stall itself and its kill also reports `oom`. See [Memory watchdog and retirement](#memory-watchdog-and-retirement).
+
 ### Hooks and counters
 
 `Config.OnFailure` receives each counted failure while the supervisor lock is held. The callback must return promptly and must not call back into the supervisor.
@@ -614,6 +616,21 @@ A missing cgroup, a cap that does not read back, unreadable counters, or usage a
 #### Memory watchdog and retirement
 
 A watchdog reads the cgroup counters every 500 ms. It kills a worker over its cap, or one whose usage cannot be read. It skips a tick when the daemon itself runs out of descriptors (EMFILE or ENFILE).
+
+It also kills a worker stalled at its cap. A stall is six samples in a row, about 3 seconds, where all of these hold:
+
+- Usage is at least 7/8 of the cap.
+- Anonymous and shared memory is at least 3/4 of the cap.
+- The count of cap hits rose since the previous sample.
+- The count of major page faults rose since the previous sample.
+
+Reading many files also hits the cap, but `read` causes no major faults. A worker that maps files instead, with over 3/4 of its cap in anonymous memory, would look stalled. A stall counter that cannot be read restarts the count and never kills.
+
+| Counter | cgroup v2 | cgroup v1 |
+| --- | --- | --- |
+| Anonymous and shared memory | `anon` and `shmem` in `memory.stat` | `rss` and `shmem` in `memory.stat` |
+| Cap hits | `max` in `memory.events` | `memory.failcnt` plus `memory.memsw.failcnt` |
+| Major faults | `pgmajfault` in `memory.stat` | `pgmajfault` in `memory.stat` |
 
 Memory kills are identified by the watchdog or by the unit's cgroup OOM counter. A missing or unreadable counter alone is not evidence of an OOM kill.
 
