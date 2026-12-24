@@ -262,7 +262,7 @@ Both the APT and DNF repositories retain the last 5 tagged releases at any time.
 ```bash
 # Debian/Ubuntu
 sudo apt-cache policy csm              # Show available versions
-sudo apt install csm=<version>-1
+sudo apt install csm=<version>
 
 # RHEL family
 sudo dnf --showduplicates list csm     # Show available versions
