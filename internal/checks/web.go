@@ -200,6 +200,10 @@ func checkHtaccessFile(ctx context.Context, path string, suspicious, safe []stri
 	f, err := openAccountConfig(path)
 	if err != nil {
 		markTenantReadError(ctx, "htaccess", err)
+		if !errors.Is(err, os.ErrNotExist) {
+			// A link put over a reported file does not show it was cleaned.
+			recordCoverageGapPaths(ctx, "htaccess", []string{coverageLexicalPath(path)})
+		}
 		return false
 	}
 	defer func() { _ = f.Close() }()
@@ -265,7 +269,7 @@ func CheckWPCore(ctx context.Context, cfg *config.Config, _ *state.Store) (findi
 	// An install whose verification was lost keeps its findings. The others
 	// are answered for, so one broken site cannot hold back their cleanup.
 	done := make(map[string]bool, len(wpConfigs))
-	unverified, missingTool := false, false
+	unverified, reportedOnly := false, false
 
 	batch := wpCoreBatches.begin(len(wpConfigs), wpChecksumWorkers)
 	defer batch.abandon(ctx)
@@ -309,8 +313,11 @@ func CheckWPCore(ctx context.Context, cfg *config.Config, _ *state.Store) (findi
 						done[wpCoreScope(wpPath)] = true
 					} else {
 						done[state.UnreadWPCoreScope(wpPath)] = true
-						unverified = unverified || !commandAbsent(err)
-						missingTool = missingTool || commandAbsent(err)
+						// The verification report names a site wp-cli refused
+						// and a missing wp-cli, so doctor need not repeat it.
+						named := commandAbsent(err) || commandRefused(err)
+						unverified = unverified || !named
+						reportedOnly = reportedOnly || named
 					}
 					mu.Unlock()
 					if err == nil {
@@ -400,11 +407,10 @@ func CheckWPCore(ctx context.Context, cfg *config.Config, _ *state.Store) (findi
 	batch.abandon(ctx)
 	if unverified {
 		markCheckIncomplete(ctx, "wp_core")
-	} else if missingTool {
-		// The verification report already names a missing wp-cli.
+	} else if reportedOnly {
 		markCheckPartial(ctx, "wp_core")
 	}
-	if !listed || unverified || missingTool {
+	if !listed || unverified || reportedOnly {
 		if listed {
 			done[state.WPCoreInventory] = true
 		}

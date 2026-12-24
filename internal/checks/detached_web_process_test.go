@@ -544,3 +544,34 @@ func TestAutoKillDeduplicatesDetachedAndIndependentFindings(t *testing.T) {
 		})
 	}
 }
+
+type longPathProcTable struct {
+	*webProcTable
+	long string
+}
+
+func (m longPathProcTable) Readlink(name string) (string, error) {
+	if name == m.long {
+		return "", &os.PathError{Op: "readlink", Path: name, Err: syscall.ENAMETOOLONG}
+	}
+	return m.webProcTable.Readlink(name)
+}
+
+// An account can start a program, or open a file, whose path is longer than
+// the kernel prints. That must neither hide the process nor hold the check.
+func TestDetachedWebProcessesReportsUnprintablePaths(t *testing.T) {
+	for _, long := range []string{"/proc/700/exe", "/proc/700/fd/0"} {
+		table := withWebProcTable(t, map[int]fakeProc{
+			600: {ppid: 1, uid: "1001", exe: lsphpPath},
+			700: {ppid: 1, uid: "1001", exe: bashPath},
+		}, map[int][]string{600: {socketFD(5001)}, 700: {"/dev/null", socketFD(5001)}})
+		withMockOS(t, longPathProcTable{table, long})
+		ctx, c := withIncompleteCheckCollector(context.Background())
+		if got := detachedPIDs(CheckDetachedWebProcesses(ctx, &config.Config{}, nil)); len(got) != 1 {
+			t.Errorf("%s: found %v, want process 700", long, got)
+		}
+		if c.hasFailed(detachedWebProcessOwner) {
+			t.Errorf("%s: one long path held back the check", long)
+		}
+	}
+}

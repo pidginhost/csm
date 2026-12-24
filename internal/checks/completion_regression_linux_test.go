@@ -424,3 +424,58 @@ func TestCompletionWPLegacyPaths(t *testing.T) {
 		t.Errorf("want only unverified install, retained %d", len(got))
 	}
 }
+
+// A site that wp-cli refuses is named by the verification report. It must not
+// also show the whole check as one that cannot complete.
+func TestCompletionWPRefusalIsNotAFailedCheck(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err    error
+		failed bool
+	}{
+		"refused":   {refusedCommand(t), false},
+		"timed out": {context.DeadlineExceeded, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			wpCoreQueueFixtures(t, 1)
+			withMockCmd(t, &mockCmd{runContext: func(context.Context, string, ...string) ([]byte, error) {
+				return []byte("PHP Fatal error: broken site\n"), tc.err
+			}})
+			ctx, c := withIncompleteCheckCollector(context.Background())
+			CheckWPCore(ctx, &config.Config{}, nil)
+			if got := c.hasFailed("wp_core"); got != tc.failed {
+				t.Errorf("failed = %v, want %v", got, tc.failed)
+			}
+		})
+	}
+}
+
+// A link in place of a reported .htaccess is not evidence that it was cleaned,
+// and it must not hold back the findings of other files.
+func TestCompletionHtaccessReplacedByLink(t *testing.T) {
+	root := t.TempDir()
+	linked, gone := filepath.Join(root, "a", ".htaccess"), filepath.Join(root, "b", ".htaccess")
+	for _, dir := range []string{"a", "b"} {
+		if err := os.Mkdir(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "a", "moved"), []byte("Options -Indexes\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("moved", linked); err != nil {
+		t.Fatal(err)
+	}
+	st := completionStore(t, alert.Finding{Check: "htaccess_injection", Message: "linked", FilePath: linked}, alert.Finding{Check: "htaccess_injection", Message: "gone", FilePath: gone})
+	got := scanAndMergeCompletion(t, st, namedCheck{"htaccess", func(ctx context.Context, _ *config.Config, _ *state.Store) []alert.Finding {
+		var findings []alert.Finding
+		checkHtaccessFile(ctx, linked, nil, nil, &findings)
+		checkHtaccessFile(ctx, gone, nil, nil, &findings)
+		if checkMarkedIncomplete(ctx, "htaccess") {
+			t.Error("one link held back the whole check")
+		}
+		return findings
+	}})
+	if len(got) != 1 || got[0].FilePath != linked {
+		t.Errorf("kept %v, want only the linked file", got)
+	}
+}

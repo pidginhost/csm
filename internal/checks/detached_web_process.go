@@ -2,11 +2,13 @@ package checks
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
@@ -66,7 +68,7 @@ func CheckDetachedWebProcesses(ctx context.Context, _ *config.Config, _ *state.S
 			continue
 		}
 		// A kernel thread has no executable link, which reads as absent.
-		exe, exeErr := osFS.Readlink(filepath.Join("/proc", id, "exe"))
+		exe, exeErr := detachedProcessExe(id)
 		if procReadFailed(exeErr) {
 			markCheckIncomplete(ctx, detachedWebProcessOwner)
 		}
@@ -226,9 +228,20 @@ func dropCoveredDetachedProcesses(findings []alert.Finding) []alert.Finding {
 	return out
 }
 
+// detachedProcessExe names a program whose path the kernel cannot print, so an
+// account cannot hide one, or hold back the check, with a deep directory.
+func detachedProcessExe(id string) (string, error) {
+	exe, err := osFS.Readlink(filepath.Join("/proc", id, "exe"))
+	if errors.Is(err, syscall.ENAMETOOLONG) {
+		return "(path too long to read)", nil
+	}
+	return exe, err
+}
+
 func (h webSocketHolder) current() bool {
 	id := strconv.Itoa(h.pid)
-	exe, uid := getProcessExe(id), getProcessUID(id)
+	exe, _ := detachedProcessExe(id)
+	uid := getProcessUID(id)
 	start, ok := procStartTicks(id)
 	return ok && start == h.start && exe == h.exe && uid == h.uid
 }
@@ -317,7 +330,8 @@ func heldListeners(ctx context.Context, pid string, listeners map[string]string)
 		}
 		target, err := osFS.Readlink(filepath.Join(dir, fd.Name()))
 		if err != nil {
-			if procReadFailed(err) {
+			// A socket name is short, so a path too long to print is no socket.
+			if procReadFailed(err) && !errors.Is(err, syscall.ENAMETOOLONG) {
 				markCheckIncomplete(ctx, detachedWebProcessOwner)
 			}
 			continue
