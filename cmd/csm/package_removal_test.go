@@ -400,8 +400,8 @@ func TestPreremoveRefusalAfterNonzeroServiceQuery(t *testing.T) {
 	for reply, want := range map[string]string{
 		"":               "systemctl could not determine the state of csm.service.",
 		"failed\n":       "CSM is not running.",
-		"activating\n":   "CSM is activating.",
-		"deactivating\n": "CSM is deactivating.",
+		"activating\n":   "CSM is not running yet; systemd is still trying to start it.",
+		"deactivating\n": "CSM is still stopping.",
 	} {
 		if err := os.WriteFile(root+"/query", []byte(reply), 0o600); err != nil {
 			t.Fatal(err)

@@ -51,7 +51,9 @@ refuse() {
     else
         case "$state" in
             inactive | failed) message="CSM is not running." ;;
-            activating | deactivating) message="CSM is $state." ;;
+            # Also between two automatic restarts, after a failed start.
+            activating) message="CSM is not running yet; systemd is still trying to start it." ;;
+            deactivating) message="CSM is still stopping." ;;
             *) message="systemctl could not determine the state of csm.service." ;;
         esac
     fi
