@@ -343,8 +343,8 @@ func TestOSUpdatesOnlyLinksEnabledMetadata(t *testing.T) {
 	inner := runner.runContextStdout
 	runner.runContextStdout = func(ctx context.Context, name string, args ...string) ([]byte, error) {
 		if name == "dnf" {
-			if slices.Contains(args, "--noplugins") || strings.Contains(strings.Join(args, " "), "skip_if_unavailable") {
-				t.Error("one repository can hide the updates of the others")
+			if slices.Contains(args, "--noplugins") {
+				t.Error("dnf can omit repositories a plugin provides")
 			}
 			for _, arg := range args {
 				dir, ok := strings.CutPrefix(arg, "--setopt=cachedir=")
@@ -362,6 +362,29 @@ func TestOSUpdatesOnlyLinksEnabledMetadata(t *testing.T) {
 	}
 	if p, u, incomplete := runOSUpdates(t, platform.OSAlma); p != nil || u != nil || incomplete {
 		t.Fatal("unrelated cache entries blocked the query")
+	}
+}
+
+// dnf leaves out a repository it cannot load where the configuration allows it.
+// That must neither hide the updates of the others nor clear a finding.
+func TestOSUpdatesOmittedRepository(t *testing.T) {
+	h := newDNFHost(t, loadOSUpdateCapture(t, "alma9"))
+	h.standardRepos()
+	runner := cmdExec.(*mockCmd)
+	inner := runner.runContextStdout
+	runner.runContextStdout = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		if slices.Contains(args, "--setopt=baseos.skip_if_unavailable=false") {
+			return nil, failedCommand(t, "1")
+		}
+		return inner(ctx, name, args...)
+	}
+	p, u, incomplete := runOSUpdates(t, platform.OSAlma)
+	if p == nil || u == nil || !incomplete || !strings.Contains(u.Details, "left out") {
+		t.Fatalf("pending %+v, unknown %+v, incomplete %v", p, u, incomplete)
+	}
+	h.capture["updateinfo"], h.capture["upgrades"] = "", ""
+	if p, u, incomplete := runOSUpdates(t, platform.OSAlma); p != nil || u == nil || !incomplete {
+		t.Fatal("an omitted repository cleared the earlier finding")
 	}
 }
 
