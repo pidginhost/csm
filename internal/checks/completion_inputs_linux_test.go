@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -18,6 +19,7 @@ import (
 	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/state"
 	"github.com/pidginhost/csm/internal/store"
+	"github.com/pidginhost/csm/internal/yara"
 )
 
 // inputHost is a host below a temporary directory that records every file,
@@ -115,6 +117,8 @@ func newInputHost(t *testing.T) *inputHost {
 			return matches, err
 		},
 	}
+	yara.SetActive(&deepYARATestBackend{})
+	t.Cleanup(func() { yara.SetActive(nil) })
 	withMockOS(t, h)
 	withMockCmd(t, &mockCmd{
 		lookPath: func(name string) (string, error) {
@@ -333,6 +337,15 @@ func newFullInputHost(t *testing.T) *inputHost {
 	h.write(t, "/home/alice/public_html/wp-content/plugins/p/a.php", "<?php echo 1;\n")
 	h.write(t, "/home/alice/public_html/timthumb.php", "<?php echo 1;\n")
 	h.write(t, "/home/alice/shop/wp-content/uploads/a.php", "<?php echo 1;\n")
+	h.write(t, "/home/alice/joomla/configuration.php", canonicalJConfigBody("jos_"))
+	h.write(t, "/home/alice/drupal/sites/default/settings.php", canonicalDrupalSettings())
+	h.write(t, "/home/alice/drupal/core/lib/Drupal.php", "<?php\n")
+	h.write(t, "/home/alice/magento/app/etc/env.php", canonicalM2EnvPHP())
+	h.write(t, "/home/alice/cart/config.php", canonicalOpenCartConfig())
+	h.write(t, "/home/alice/cart/admin/config.php", canonicalOpenCartConfig())
+	for name, content := range prestashopInstallFiles("/home/alice/presta", "ps_") {
+		h.write(t, name, content)
+	}
 	h.write(t, "/tmp/a.php", "<?php echo 1;\n")
 	h.write(t, "/var/lib/csm/"+supplyChainAdvisoryRelPath, `{"advisories":[{"id":"X","ecosystem":"composer","package":"a/b","ranges":[{"introduced":"0","fixed":"2.0.0"}]}]}`)
 
@@ -353,6 +366,8 @@ func newFullInputHost(t *testing.T) *inputHost {
 			{"whmapi1 modsec_get_vendors", `{"data":{"vendors":[{"enabled":1,"vendor_id":"OWASP","path":"/etc/apache2/conf.d/modsec_vendor_configs/OWASP"}]},"metadata":{"result":1}}`},
 			{"whmapi1 php_get_handlers", `{"data":{"handlers":[{"version":"ea-php81","handler":"cgi"}]}}`},
 			{"mysql -N -B -e SELECT user, host FROM mysql.user", "mysql\tlocalhost\n"},
+			{"mysql -N -B -e SELECT TABLE_SCHEMA", ""},
+			{"mysql -N -B -u a -h localhost a -e (SELECT 'site' AS kind", "site\tsiteurl\thttps://example.com\t\t19\tsite\n"},
 			{"mysql -N -B -u ", ""},
 			{"mysql ", "wait_timeout 100\n"},
 			{"auditctl -l", "-w /etc/shadow -p wa -k csm_shadow_change\n"},
@@ -401,10 +416,13 @@ const (
 	moreFindings = "an empty answer can only add findings"
 	ownCache     = "CSM's own cache; without it everything is read again"
 	hostedOwner  = "marks the hosted check whose findings need the document roots"
+	fileGap      = "leaves a gap on this file, which keeps its own findings"
+	siteGap      = "lists the site as one without a plugin inventory"
+	suspended    = "the account is then scanned like any other"
 )
 
 // inputCase says how deep the full host takes a check and which of its inputs
-// may fail. A trailing * matches the rest of the input.
+// may fail. A * matches any text.
 type inputCase struct {
 	check    string
 	reaches  []string
@@ -413,6 +431,7 @@ type inputCase struct {
 
 // inputCases names paths that depend on the platform of the full host.
 func inputCases() []inputCase {
+	const wpConfig = "/home/alice/public_html/wp-config.php"
 	return []inputCase{
 		{"fake_kernel_threads", []string{"read /proc/20/cmdline"}, []harmlessInput{{"readlink /proc/20/exe", onlyNaming}}},
 		{"suspicious_processes", []string{"readlink /proc/22/exe", "read /proc/22/cmdline"}, []harmlessInput{
@@ -507,6 +526,26 @@ func inputCases() []inputCase {
 		{"perf_wp_transients", []string{"read from /home/alice/public_html/wp-config.php"}, []harmlessInput{{"run mysql -N -B -u *", "one site cannot use its database although the server answers"}}},
 		{"ssl_certs", []string{"list /var/cpanel/logs/autossl"}, nil},
 		{"user_outbound", []string{"read /proc/net/tcp", "read /proc/net/tcp6"}, nil},
+		{"admin_overlap", []string{"read from " + wpConfig, "run mysql -N -B a -e SELECT DISTINCT LOWER(u.user_email) *"}, nil},
+		{"credential_reuse", []string{"read from " + wpConfig, "run mysql -N -B a -e SELECT DISTINCT u.user_pass *"}, nil},
+		{"db_objects", []string{"read from " + wpConfig, "run mysql -N -B a -e SELECT TRIGGER_NAME*", "run mysql -N -B a -e SELECT EVENT_NAME*", "run mysql -N -B a -e SELECT ROUTINE_NAME*"}, []harmlessInput{{"stat " + wpConfig, onlyOrder}}},
+		{"db_content", []string{"read from " + wpConfig, "run mysql * -e (SELECT 'site' AS kind*", "run mysql * -e (SELECT 'opt' AS kind*", "run mysql * -e SELECT u.user_login, u.user_email *"}, []harmlessInput{
+			{"stat /var/cpanel/suspended/alice", suspended},
+		}},
+		{"db_content_joomla", []string{"run mysql -N -B -u joomla_user *"}, []harmlessInput{{"stat /var/cpanel/suspended/alice", suspended}, {"stat /home/alice/joomla/configuration.php", onlyOrder}}},
+		{"db_content_drupal", []string{"run mysql -N -B -u drupal_user *"}, []harmlessInput{{"stat /var/cpanel/suspended/alice", suspended}, {"stat /home/alice/drupal/*", onlyOrder}}},
+		{"db_content_magento", []string{"run mysql -N -B -u m2user *"}, []harmlessInput{{"stat /var/cpanel/suspended/alice", suspended}, {"stat /home/alice/magento/*", onlyOrder}}},
+		{"db_content_opencart", []string{"run mysql -N -B -u oc_user *"}, []harmlessInput{{"stat /var/cpanel/suspended/alice", suspended}, {"stat /home/alice/cart/config.php", onlyOrder}}},
+		{"db_content_prestashop", []string{"run mysql -N -B -u shop_user *"}, []harmlessInput{{"stat /var/cpanel/suspended/alice", suspended}, {"stat /home/alice/presta/*", onlyOrder}}},
+		{"outdated_plugins", []string{"lstat " + wpConfig}, []harmlessInput{{"lstat /home", siteGap}}},
+		{"vulnerable_plugins", []string{"lstat " + wpConfig}, []harmlessInput{{"lstat /home", siteGap}}},
+		{"perf_error_logs", []string{"lstat /home/alice/public_html/wp-content/error_log"}, nil},
+		{"perf_wp_cron", []string{"read " + wpConfig}, nil},
+		{"perf_wp_loopback", []string{"read from ROOT/domlogs/example.com"}, []harmlessInput{{"stat /var/log/*", onlySeenLogs}, {"stat /usr/local/*", onlySeenLogs}}},
+		{"perf_wp_myisam", []string{"read from " + wpConfig, "run mysql -N -B -e SELECT TABLE_SCHEMA*"}, nil},
+		{"yara_deep", []string{"list /home/alice/public_html/wp-content/uploads", "read from /home/alice/public_html/wp-content/uploads/a.php"}, []harmlessInput{
+			{"open /home/alice/public_html/*", fileGap}, {"read from /home/alice/public_html/*", fileGap},
+		}},
 		{"vulnerable_timthumb", []string{"read from /home/alice/public_html/timthumb.php", "list /home/alice"}, nil},
 	}
 }
@@ -520,13 +559,74 @@ func modsecAuditInputs() []string {
 }
 
 func (c inputCase) isHarmless(input string) bool {
-	return slices.ContainsFunc(c.harmless, func(h harmlessInput) bool {
-		before, after, wild := strings.Cut(h.input, "*")
-		if !wild {
-			return input == h.input
+	return slices.ContainsFunc(c.harmless, func(h harmlessInput) bool { return matchesInput(h.input, input) })
+}
+
+// matchesInput compares an input with a pattern in which * stands for any text.
+func matchesInput(pattern, input string) bool {
+	parts := strings.Split(pattern, "*")
+	rest, found := strings.CutPrefix(input, parts[0])
+	if len(parts) == 1 || !found {
+		return input == pattern
+	}
+	last := len(parts) - 1
+	for _, part := range parts[1:last] {
+		if _, rest, found = strings.Cut(rest, part); !found {
+			return false
 		}
-		return len(input) >= len(before)+len(after) && strings.HasPrefix(input, before) && strings.HasSuffix(input, after)
-	})
+	}
+	return strings.HasSuffix(rest, parts[last])
+}
+
+// ownInputTests holds the checks whose inputs fail in a test of their own,
+// because they need another host than the full one.
+var ownInputTests = map[string][]string{
+	"kernel_reboot_pending": {"TestKernelRebootUnknownIsReported", "TestKernelRebootIncompleteKernelInventory", "TestKernelRebootUnreadableDebianBuild"},
+	"os_security_updates":   {"TestOSUpdatesFailedQueryIsUnknown", "TestOSUpdatesAPTUnknown"},
+	"rpm_integrity":         {"TestPackageIntegrityFailureIsIncomplete"},
+	"site_dropped":          {"TestDroppedSiteCheckWithoutTheSiteListIsIncomplete"},
+	"wp_plugin_inventory":   {"TestPluginInventoryWithoutItsHistoryIsIncomplete"},
+}
+
+// A check that says it reports a failed look has to prove it for its inputs.
+func TestEveryReportingCheckProvesItsInputs(t *testing.T) {
+	tests := map[string]bool{}
+	files, err := filepath.Glob("*_test.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	declared := regexp.MustCompile(`(?m)^func (Test\w+)\(t \*testing\.T\)`)
+	for _, name := range files {
+		source, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, match := range declared.FindAllSubmatch(source, -1) {
+			tests[string(match[1])] = true
+		}
+	}
+	proven := map[string]int{}
+	for _, tc := range inputCases() {
+		proven[tc.check]++
+	}
+	for name, own := range ownInputTests {
+		proven[name]++
+		for _, test := range own {
+			if !tests[test] {
+				t.Errorf("%s: there is no %s", name, test)
+			}
+		}
+	}
+	for name, class := range checkCompletionClass {
+		if reports := class == reportsItself; reports && proven[name] == 0 {
+			t.Errorf("%s has neither an input case nor a test of its own", name)
+		} else if !reports && proven[name] > 0 {
+			t.Errorf("%s has input cases, but its class says that it cannot fail", name)
+		}
+		if proven[name] > 1 {
+			t.Errorf("%s is listed %d times", name, proven[name])
+		}
+	}
 }
 
 // Each input of a check fails in turn. The check has to say that it did not
@@ -542,7 +642,8 @@ func TestCheckIsIncompleteWhenAnInputFails(t *testing.T) {
 			}
 			inputs := h.inputs
 			for _, want := range tc.reaches {
-				if want = strings.Replace(want, "ROOT", h.root, 1); !slices.Contains(inputs, want) {
+				want = strings.Replace(want, "ROOT", h.root, 1)
+				if !slices.ContainsFunc(inputs, func(input string) bool { return matchesInput(want, input) }) {
 					t.Errorf("the host never takes the check to %q", want)
 				}
 			}
@@ -614,9 +715,18 @@ func TestAccountCannotKeepACheckIncomplete(t *testing.T) {
 		"wp_core public_html": true, "wp_core public_html/wp-config.php": true,
 		"exposed_files public_html": true, "php_config_changes public_html": true,
 	}
+	// A site these cannot follow or log in to leaves the whole check incomplete.
+	// Their findings name a site or a database, for which there is no narrower
+	// gap yet, so they keep all findings instead.
+	wholeCheck := []string{
+		"admin_overlap", "credential_reuse", "db_content", "db_content_drupal", "db_content_joomla", "db_content_magento",
+		"db_content_opencart", "db_content_prestashop", "db_objects", "outdated_plugins", "vulnerable_plugins",
+		"perf_error_logs", "perf_wp_cron", "perf_wp_myisam",
+	}
 	h := newFullInputHost(t)
 	for _, tc := range inputCases() {
 		t.Run(tc.check, func(t *testing.T) {
+			listed, needed := slices.Contains(wholeCheck, tc.check), false
 			h.inputs = nil
 			check := scheduledCheck(t, tc.check)
 			h.scan(t, tc.check, check)
@@ -636,7 +746,9 @@ func TestAccountCannotKeepACheckIncomplete(t *testing.T) {
 					if err := put(path); err != nil {
 						t.Fatal(err)
 					}
-					if incomplete, _ := h.scan(t, tc.check, check); incomplete && !recorded[tc.check+" "+rest] {
+					incomplete, _ := h.scan(t, tc.check, check)
+					needed = needed || incomplete
+					if incomplete && !listed && !recorded[tc.check+" "+rest] {
 						t.Errorf("a %s at %s keeps the check incomplete", shape, rest)
 					}
 					if err := os.Remove(path); err != nil {
@@ -646,6 +758,9 @@ func TestAccountCannotKeepACheckIncomplete(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
+			}
+			if listed && !needed {
+				t.Error("no site keeps this check incomplete any more; take it off the list")
 			}
 		})
 	}
