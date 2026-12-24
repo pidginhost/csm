@@ -71,7 +71,7 @@ func TestCheckAcceptsLoopbackAddresses(t *testing.T) {
 }
 
 func TestCheckStillRejectsNeighboursOfAllowedRanges(t *testing.T) {
-	for _, ip := range []string{"128.0.0.1", "126.255.255.255", "192.0.3.1", "198.51.101.1", "203.0.114.1"} {
+	for _, ip := range []string{"0.0.0.1", "128.0.0.1", "126.255.255.255", "192.0.3.1", "198.51.101.1", "203.0.114.1"} {
 		root := fixtureRepo(t)
 		writeFixture(t, root, "internal/testdata/record", "peer "+ip+"\n")
 		var output bytes.Buffer
