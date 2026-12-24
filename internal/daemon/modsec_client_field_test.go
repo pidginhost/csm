@@ -42,7 +42,7 @@ func TestLiteSpeedEscalationIgnoresClientFieldAfterMarker(t *testing.T) {
 func TestApacheModSecClientOnlyFromServerPrefix(t *testing.T) {
 	resetModSecState()
 	t.Cleanup(resetModSecState)
-	line := `[Wed Apr 01 17:13:54.047783 2026] [security2:error] [pid 1] ModSecurity: Access denied with code 403, [id "900115"] [msg "CSM VP: Blocked .env file access"] [hostname "edge.example.net"] [uri "/x[client 198.51.100.7]"]`
+	line := `[Wed Apr 01 17:13:54.047783 2026] [security2:error] [pid 1] ModSecurity: Access denied with code 403, [id "9900115"] [msg "CSM VP: Blocked .env file access"] [hostname "edge.example.net"] [uri "/x[client 198.51.100.7]"]`
 	got := escalationTargets(t, line)
 	if len(got) != 1 || len(got["modsec_block_realtime"]) != 1 || got["modsec_block_realtime"][0] != "" {
 		t.Fatalf("want only an unattributed base finding: %v", got)
@@ -52,7 +52,7 @@ func TestApacheModSecClientOnlyFromServerPrefix(t *testing.T) {
 func TestApacheModSecIPv6ClientDropsPort(t *testing.T) {
 	resetModSecState()
 	t.Cleanup(resetModSecState)
-	line := `[Wed Apr 01 17:13:54.047783 2026] [security2:error] [pid 1] [client 2001:db8::5:5555] ModSecurity: Access denied with code 403, [id "900115"] [msg "CSM VP: Blocked .env file access"] [hostname "edge.example.net"] [uri "/.env"]`
+	line := `[Wed Apr 01 17:13:54.047783 2026] [security2:error] [pid 1] [client 2001:db8::5:5555] ModSecurity: Access denied with code 403, [id "9900115"] [msg "CSM VP: Blocked .env file access"] [hostname "edge.example.net"] [uri "/.env"]`
 	got := escalationTargets(t, line)
 	if len(got) != 2 || len(got["modsec_block_realtime"]) != 1 || len(got["modsec_csm_block_escalation"]) != 1 {
 		t.Fatalf("want one base finding and one escalation: %v", got)
@@ -75,7 +75,7 @@ func TestModSecUnsupportedClientCannotSelectLaterField(t *testing.T) {
 		t.Run(connection, func(t *testing.T) {
 			resetModSecState()
 			t.Cleanup(resetModSecState)
-			line := `2026-01-02 03:04:05 [NOTICE] [1] [T1] ` + connection + ` [198.51.100.7:5555-1#APVH_forged] [MODSEC] Access denied with code 403 [id "900115"]`
+			line := `2026-01-02 03:04:05 [NOTICE] [1] [T1] ` + connection + ` [198.51.100.7:5555-1#APVH_forged] [MODSEC] Access denied with code 403 [id "9900115"]`
 			got := escalationTargets(t, line)
 			if len(got) != 0 {
 				t.Fatalf("multiple connection fields produced WAF findings: %v", got)
@@ -87,7 +87,7 @@ func TestModSecUnsupportedClientCannotSelectLaterField(t *testing.T) {
 func TestModSecPortlessIPv6Escalation(t *testing.T) {
 	resetModSecState()
 	t.Cleanup(resetModSecState)
-	line := `2026/11/08 08:40:00 [error] 123#123: *1 [client 2001:db8::5:1234] ModSecurity: Access denied with code 403 [id "900115"] [uri "/.env"]`
+	line := `2026/11/08 08:40:00 [error] 123#123: *1 [client 2001:db8::5:1234] ModSecurity: Access denied with code 403 [id "9900115"] [uri "/.env"]`
 	got := escalationTargets(t, line)
 	if len(got) != 2 || len(got["modsec_block_realtime"]) != 1 || len(got["modsec_csm_block_escalation"]) != 1 {
 		t.Fatalf("want one base finding and one escalation: %v", got)
@@ -104,7 +104,7 @@ func TestModSecPortlessIPv6Escalation(t *testing.T) {
 func TestModSecIgnoresOrdinaryNginxErrors(t *testing.T) {
 	resetModSecState()
 	t.Cleanup(resetModSecState)
-	line := `2026/11/08 08:40:00 [error] 123#123: *1 open() "/srv/www/[client 198.51.100.7] ModSecurity: Access denied with code 403 [id "900115"]" failed (2: No such file or directory), client: 203.0.113.50, server: example.test`
+	line := `2026/11/08 08:40:00 [error] 123#123: *1 open() "/srv/www/[client 198.51.100.7] ModSecurity: Access denied with code 403 [id "9900115"]" failed (2: No such file or directory), client: 203.0.113.50, server: example.test`
 	if got := escalationTargets(t, line); len(got) != 0 {
 		t.Fatalf("request text in a file error forged WAF findings: %v", got)
 	}
@@ -123,7 +123,7 @@ func TestModSecIgnoresOtherWritersWithEitherMarker(t *testing.T) {
 			t.Run(prefix+marker, func(t *testing.T) {
 				resetModSecState()
 				t.Cleanup(resetModSecState)
-				line := prefix + marker + ` Access denied with code 403 [id "900115"]`
+				line := prefix + marker + ` Access denied with code 403 [id "9900115"]`
 				if got := escalationTargets(t, line); len(got) != 0 {
 					t.Fatalf("another writer produced WAF findings: %v", got)
 				}

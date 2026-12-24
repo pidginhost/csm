@@ -1641,8 +1641,8 @@ func TestParseModSecLogLineDeduped_CSMRuleEscalation(t *testing.T) {
 
 	cfg := &config.Config{}
 
-	// CSM rules are 900000-900999. Build a line with such a rule that triggers a block.
-	line := `[Wed Apr 02 10:00:00 2026] [error] [client 198.51.100.1] ModSecurity: Access denied with code 403 (phase 2). [id "900001"] [msg "CSM rule block"] [severity "CRITICAL"]`
+	// CSM rules are 9900000-9900999. Build a line with such a rule that triggers a block.
+	line := `[Wed Apr 02 10:00:00 2026] [error] [client 198.51.100.1] ModSecurity: Access denied with code 403 (phase 2). [id "9900001"] [msg "CSM rule block"] [severity "CRITICAL"]`
 
 	// Hit 3 times from same IP to trigger escalation (modsecEscalationHits=3).
 	var escalationFound bool

@@ -139,7 +139,7 @@ func readModSecDenials(ctx context.Context, path string, errorLog bool) (map[str
 			return nil, nil, true
 		}
 		for slot := range r.parser.recent {
-			if rule := r.parser.recent[slot].rule; rule > 0 && excluded[rule] {
+			if rule := r.parser.recent[slot].rule; rule > 0 && excluded[modsec.CanonicalRuleID(rule)] {
 				r.parser.forget(slot)
 			}
 		}

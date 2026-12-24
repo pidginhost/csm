@@ -140,6 +140,10 @@ On hosts without a panel, a `site_discovery_gap` finding does not change the exi
 
 For a token name beginning with a dash, place `--` before the name in the enroll or remove command. Put `--replace` before `--` when replacing the authenticator.
 
+### ModSecurity rules
+
+`csm webserver-integration modsec status` reports whether the CSM ModSecurity rules are installed on Apache or Nginx outside cPanel and whether they block. `csm webserver-integration modsec install` installs them at once instead of waiting for the daemon. See [Where CSM installs its rules](modsecurity.md#where-csm-installs-its-rules).
+
 ### Uninstall
 
 `csm uninstall` removes the executable and the CSM-owned service, audit, logrotate, webserver and ModSecurity integrations.

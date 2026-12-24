@@ -94,7 +94,6 @@ Two gates are open:
 - PHP Shield content checks stop at WordPress
 - PHP Shield installs only on cPanel, CloudLinux and LiteSpeed PHP
 - PHP Shield cannot see what a script does once it runs
-- CSM ModSecurity rules load only on cPanel
 - Load balancer and container host blind spots
 
 ## Priority 6 -- operability and validation

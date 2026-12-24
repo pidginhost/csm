@@ -601,8 +601,8 @@ func TestDispatchBatchEnrichesBlockDigestAfterHistoryAppend(t *testing.T) {
 		{
 			Severity:  alert.High,
 			Check:     "modsec_block_realtime",
-			Message:   "ModSecurity blocked request: rule 900116 from 203.0.113.80 on shop.example.ro uri=/checkout",
-			Details:   "Rule: 900116\nMessage: scanner\nHostname: shop.example.ro\nURI: /checkout\nRaw: x",
+			Message:   "ModSecurity blocked request: rule 9900116 from 203.0.113.80 on shop.example.ro uri=/checkout",
+			Details:   "Rule: 9900116\nMessage: scanner\nHostname: shop.example.ro\nURI: /checkout\nRaw: x",
 			SourceIP:  ip,
 			Domain:    "shop.example.ro",
 			Timestamp: now.Add(-time.Second),

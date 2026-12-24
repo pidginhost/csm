@@ -35,7 +35,7 @@ func daemonClaimsDeclared(t *testing.T, id admission.ProducerID, f alert.Finding
 func TestModSecEscalationClaimsTheRequestName(t *testing.T) {
 	resetModSecState()
 	t.Cleanup(resetModSecState)
-	line := `[Wed Apr 01 17:13:54.047783 2026] [error] [client 203.0.113.61] ModSecurity: Access denied with code 403, [Rule: 'REQUEST_URI' '/\.env'] [id "900115"] [msg "CSM VP: Blocked .env file access"] [hostname "edge.example.net"] [uri "/.env_sample"]`
+	line := `[Wed Apr 01 17:13:54.047783 2026] [error] [client 203.0.113.61] ModSecurity: Access denied with code 403, [Rule: 'REQUEST_URI' '/\.env'] [id "9900115"] [msg "CSM VP: Blocked .env file access"] [hostname "edge.example.net"] [uri "/.env_sample"]`
 	var escalation []alert.Finding
 	for i := 0; i < 3; i++ {
 		for _, f := range parseModSecLogLineDeduped(line, &config.Config{}) {

@@ -25,7 +25,6 @@ import (
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/integration/webserver"
 	"github.com/pidginhost/csm/internal/integrity"
-	"github.com/pidginhost/csm/internal/modsec"
 	"github.com/pidginhost/csm/internal/phpshield"
 	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/safepath"
@@ -86,6 +85,13 @@ var challengeMapDir = filepath.Dir(challenge.DefaultMapPath)
 // detected webserver. Hosts without a supported webserver have nothing to
 // remove.
 func removeWebserverIntegrationSnippet() error {
+	if m, err := webserver.NewModSec(platform.Detect(), nil); err == nil {
+		// Its files need none of the challenge maps, so a failure here must not
+		// keep those.
+		if _, err := m.Remove(); err != nil {
+			fmt.Printf("  Warning: CSM ModSecurity rules left in place: %v\n", err)
+		}
+	}
 	inst, err := newWebserverIntegration(nil)
 	if err != nil {
 		if errors.Is(err, webserver.ErrUnknownWebserver) {
@@ -1189,41 +1195,14 @@ var (
 	}
 )
 
-// DeployModSecRules installs CSM's ModSecurity virtual patches.
-//
-// modsec2.user.conf is shared with operator-maintained rules, so the
-// rules go through checks.MergeModSecUserConfSection: CSM only ever
-// creates or rewrites its marker-delimited section and every byte
-// outside it is preserved verbatim.
+// DeployModSecRules installs CSM's ModSecurity rules on cPanel. Elsewhere the
+// daemon installs them once it runs.
 func (inst *Installer) DeployModSecRules() {
 	srcData, err := os.ReadFile(modsecRulesSrcPath)
 	if err != nil {
 		return
 	}
-
-	for _, dest := range modsecUserConfDests {
-		if _, err := os.Stat(filepath.Dir(dest)); os.IsNotExist(err) {
-			continue
-		}
-		// #nosec G304 -- dest iterates the literal modsecUserConfDests list.
-		existing, err := os.ReadFile(dest)
-		if err != nil && !os.IsNotExist(err) {
-			// Present but unreadable: rewriting blind could destroy
-			// operator rules, so leave this candidate alone.
-			continue
-		}
-		if merged, changed := checks.MergeModSecUserConfSection(existing, srcData); changed {
-			// #nosec G306 G703 -- Apache reads ModSecurity configs; webserver
-			// runs as a different user. `dest` iterates a literal path slice.
-			if err := os.WriteFile(dest, merged, 0644); err != nil {
-				continue
-			}
-			fmt.Printf("  ModSecurity virtual patches deployed to %s\n", dest)
-		}
-		overridesFile := filepath.Join(filepath.Dir(dest), "modsec2.csm-overrides.conf")
-		modsec.EnsureOverridesInclude(dest, overridesFile)
-		return
-	}
+	checks.DeployModSecUserConf(modsecUserConfDests, srcData)
 }
 
 var (

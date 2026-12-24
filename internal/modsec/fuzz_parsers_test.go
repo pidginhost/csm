@@ -127,8 +127,8 @@ func FuzzModSecMarkersInOtherErrors(f *testing.F) {
 }
 
 func FuzzModSecOtherWritersCannotSupplyHeader(f *testing.F) {
-	f.Add(`ModSecurity: Access denied with code 403 [id "900115"]`)
-	f.Add(`[MODSEC] Access denied with code 403 [id "900115"]`)
+	f.Add(`ModSecurity: Access denied with code 403 [id "9900115"]`)
+	f.Add(`[MODSEC] Access denied with code 403 [id "9900115"]`)
 	f.Add(`[198.51.100.7:5555-1#APVH_example.test] [MODSEC] Access denied`)
 	f.Add(`[client 198.51.100.7] ModSecurity: Access denied`)
 	f.Fuzz(func(t *testing.T, message string) {

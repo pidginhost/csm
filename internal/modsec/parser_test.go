@@ -10,23 +10,23 @@ import (
 const testRulesConf = `# CSM Custom ModSecurity Rules
 
 SecRule REQUEST_URI "\.haxor$|\.cgix$" \
-    "id:900001,phase:1,deny,status:403,log,msg:'CSM: Blocked LEVIATHAN CGI extension access'"
+    "id:9900001,phase:1,deny,status:403,log,msg:'CSM: Blocked LEVIATHAN CGI extension access'"
 
 SecRule REQUEST_URI "/wp-content/uploads/.*\.php" \
-    "id:900003,phase:1,deny,status:403,log,msg:'CSM: Blocked PHP execution in uploads directory'"
+    "id:9900003,phase:1,deny,status:403,log,msg:'CSM: Blocked PHP execution in uploads directory'"
 
 # Rate limiter - counter rule (pass,nolog)
 SecRule REQUEST_URI "/xmlrpc\.php$" \
-    "id:900006,phase:1,pass,nolog,\
+    "id:9900006,phase:1,pass,nolog,\
     setvar:ip.xmlrpc_count=+1,\
     expirevar:ip.xmlrpc_count=600"
 SecRule IP:XMLRPC_COUNT "@gt 10" \
-    "id:900007,phase:1,deny,status:429,log,msg:'CSM: XML-RPC rate limit exceeded',\
+    "id:9900007,phase:1,deny,status:429,log,msg:'CSM: XML-RPC rate limit exceeded',\
     chain"
 SecRule REQUEST_URI "/xmlrpc\.php$"
 
 SecRule REQUEST_URI "/wp-json/wp/v2/users" \
-    "id:900112,phase:1,deny,status:403,log,msg:'CSM VP: WordPress user enumeration blocked',\
+    "id:9900112,phase:1,deny,status:403,log,msg:'CSM VP: WordPress user enumeration blocked',\
     chain"
 SecRule &REQUEST_HEADERS:Authorization "@eq 0"
 `
@@ -43,48 +43,48 @@ func TestParseRulesFile(t *testing.T) {
 		t.Fatalf("ParseRulesFile: %v", err)
 	}
 
-	// Should find 5 rules total (900001, 900003, 900006, 900007, 900112)
+	// Should find 5 rules total (9900001, 9900003, 9900006, 9900007, 9900112)
 	if len(rules) != 5 {
 		t.Fatalf("expected 5 rules, got %d", len(rules))
 	}
 
-	// Verify 900001 - simple deny
-	r1 := findRule(rules, 900001)
+	// Verify 9900001 - simple deny
+	r1 := findRule(rules, 9900001)
 	if r1 == nil {
-		t.Fatal("rule 900001 not found")
+		t.Fatal("rule 9900001 not found")
 	}
 	if r1.Action != "deny" || r1.StatusCode != 403 || r1.Phase != 1 {
-		t.Errorf("900001: action=%s status=%d phase=%d", r1.Action, r1.StatusCode, r1.Phase)
+		t.Errorf("9900001: action=%s status=%d phase=%d", r1.Action, r1.StatusCode, r1.Phase)
 	}
 	if r1.Description != "CSM: Blocked LEVIATHAN CGI extension access" {
-		t.Errorf("900001 description: %q", r1.Description)
+		t.Errorf("9900001 description: %q", r1.Description)
 	}
 	if r1.IsCounter {
-		t.Error("900001 should not be a counter rule")
+		t.Error("9900001 should not be a counter rule")
 	}
 
-	// Verify 900006 - counter rule (pass,nolog)
-	r6 := findRule(rules, 900006)
+	// Verify 9900006 - counter rule (pass,nolog)
+	r6 := findRule(rules, 9900006)
 	if r6 == nil {
-		t.Fatal("rule 900006 not found")
+		t.Fatal("rule 9900006 not found")
 	}
 	if !r6.IsCounter {
-		t.Error("900006 should be a counter rule (pass,nolog)")
+		t.Error("9900006 should be a counter rule (pass,nolog)")
 	}
 	if r6.Action != "pass" {
-		t.Errorf("900006: action=%s, want pass", r6.Action)
+		t.Errorf("9900006: action=%s, want pass", r6.Action)
 	}
 
-	// Verify 900112 - chained deny
-	r112 := findRule(rules, 900112)
+	// Verify 9900112 - chained deny
+	r112 := findRule(rules, 9900112)
 	if r112 == nil {
-		t.Fatal("rule 900112 not found")
+		t.Fatal("rule 9900112 not found")
 	}
 	if r112.Action != "deny" || r112.StatusCode != 403 {
-		t.Errorf("900112: action=%s status=%d", r112.Action, r112.StatusCode)
+		t.Errorf("9900112: action=%s status=%d", r112.Action, r112.StatusCode)
 	}
 	if r112.Description != "CSM VP: WordPress user enumeration blocked" {
-		t.Errorf("900112 description: %q", r112.Description)
+		t.Errorf("9900112 description: %q", r112.Description)
 	}
 }
 
@@ -117,7 +117,7 @@ func TestParseRealConfig(t *testing.T) {
 			visible++
 		}
 		// Every rule must have an ID in 900xxx range
-		if r.ID < 900000 || r.ID > 900999 {
+		if r.ID < 9900000 || r.ID > 9900999 {
 			t.Errorf("rule ID %d outside CSM range", r.ID)
 		}
 		// Non-counter rules must have a description
@@ -134,7 +134,7 @@ func TestParseRealConfig(t *testing.T) {
 	}
 
 	// Verify a few specific known rules exist
-	for _, expectedID := range []int{900001, 900005, 900100, 900112, 900116, 900135} {
+	for _, expectedID := range []int{9900001, 9900005, 9900100, 9900112, 9900116, 9900135} {
 		if findRule(rules, expectedID) == nil {
 			t.Errorf("expected rule %d not found", expectedID)
 		}

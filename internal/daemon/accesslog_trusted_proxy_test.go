@@ -114,7 +114,7 @@ func TestModSecEscalationSkipsTrustedProxyPeer(t *testing.T) {
 	t.Cleanup(resetModSecState)
 	cfg := &config.Config{}
 	cfg.WebServer.TrustedProxies = []string{"203.0.113.0/28"}
-	const format = `[Wed Apr 01 17:13:54.047783 2026] [error] [client %s] ModSecurity: Access denied with code 403, [Rule: 'REQUEST_URI' '/\.env'] [id "900115"] [msg "CSM VP: Blocked .env file access"] [hostname "edge.example.net"] [uri "/.env_sample"]`
+	const format = `[Wed Apr 01 17:13:54.047783 2026] [error] [client %s] ModSecurity: Access denied with code 403, [Rule: 'REQUEST_URI' '/\.env'] [id "9900115"] [msg "CSM VP: Blocked .env file access"] [hostname "edge.example.net"] [uri "/.env_sample"]`
 
 	escalations := func(peer string) (n, events int) {
 		for i := 0; i < 10; i++ {
@@ -231,11 +231,11 @@ func TestModSecTrustedProxyStateAndObservations(t *testing.T) {
 		severity   alert.Severity
 		escalation string
 	}{
-		{"CSM deny", 900115, "Access denied", "modsec_block_realtime", alert.High, "modsec_csm_block_escalation"},
-		{"single-hit deny", 900122, "Access denied", "modsec_block_realtime", alert.High, "modsec_csm_block_escalation"},
+		{"CSM deny", 9900115, "Access denied", "modsec_block_realtime", alert.High, "modsec_csm_block_escalation"},
+		{"single-hit deny", 9900122, "Access denied", "modsec_block_realtime", alert.High, "modsec_csm_block_escalation"},
 		{"unknown deny", 123456, "Access denied", "modsec_block_realtime", alert.Warning, "modsec_block_escalation"},
 		{"policy deny", 920420, "Access denied", "modsec_block_realtime", alert.Warning, "modsec_block_escalation"},
-		{"high-confidence warning", 900115, "Warning", "modsec_warning_realtime", alert.High, ""},
+		{"high-confidence warning", 9900115, "Warning", "modsec_warning_realtime", alert.High, ""},
 		{"unknown warning", 123456, "Warning", "modsec_warning_realtime", alert.Warning, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

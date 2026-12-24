@@ -10,7 +10,7 @@ import (
 func TestWriteOverridesFailsOnUnwritablePath(t *testing.T) {
 	// Directory that does not exist — os.WriteFile fails on the tmp path.
 	path := filepath.Join(t.TempDir(), "nonexistent", "overrides.conf")
-	err := WriteOverrides(path, []int{900001})
+	err := WriteOverrides(path, []int{9900001})
 	if err == nil {
 		t.Fatal("WriteOverrides to missing dir should error")
 	}
@@ -35,7 +35,7 @@ func TestReadOverridesIgnoresOutOfRangeIDs(t *testing.T) {
 	// 899999 is below the valid range, 901000 is above.
 	content := overridesHeader +
 		"SecRuleRemoveById 899999\n" +
-		"SecRuleRemoveById 900500\n" +
+		"SecRuleRemoveById 9900500\n" +
 		"SecRuleRemoveById 901000\n" +
 		"# comment line\n"
 	if err := os.WriteFile(path, []byte(content), 0640); err != nil {
@@ -45,8 +45,8 @@ func TestReadOverridesIgnoresOutOfRangeIDs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ids) != 1 || ids[0] != 900500 {
-		t.Errorf("ids = %v, want [900500]", ids)
+	if len(ids) != 1 || ids[0] != 9900500 {
+		t.Errorf("ids = %v, want [9900500]", ids)
 	}
 }
 
@@ -58,7 +58,7 @@ func TestReadOverridesRawMissingReturnsNil(t *testing.T) {
 
 func TestReadOverridesRawRoundTrip(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "overrides.conf")
-	raw := []byte(overridesHeader + "SecRuleRemoveById 900123\n")
+	raw := []byte(overridesHeader + "SecRuleRemoveById 9900123\n")
 	if err := os.WriteFile(path, raw, 0640); err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestRestoreOverridesReportsRemovalFailure(t *testing.T) {
 
 func TestRestoreOverridesWritesBytesAtomically(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "overrides.conf")
-	content := []byte(overridesHeader + "SecRuleRemoveById 900777\n")
+	content := []byte(overridesHeader + "SecRuleRemoveById 9900777\n")
 	if err := RestoreOverrides(path, content); err != nil {
 		t.Fatalf("RestoreOverrides: %v", err)
 	}
@@ -193,7 +193,7 @@ func TestEnsureOverridesIncludePreservesExistingOverridesFile(t *testing.T) {
 	if err := os.WriteFile(rulesFile, []byte("base\n"), 0640); err != nil {
 		t.Fatal(err)
 	}
-	custom := []byte("# hand-edited content\nSecRuleRemoveById 900123\n")
+	custom := []byte("# hand-edited content\nSecRuleRemoveById 9900123\n")
 	if err := os.WriteFile(overridesFile, custom, 0640); err != nil {
 		t.Fatal(err)
 	}

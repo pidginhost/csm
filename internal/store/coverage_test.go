@@ -550,7 +550,7 @@ func TestRemoveWhitelistEntry(t *testing.T) {
 
 func TestGetModSecNoEscalateRulesEmpty(t *testing.T) {
 	db := openTestDB(t)
-	// The default seed adds 900112 on first Open — clear it for a clean
+	// The default seed adds 9900112 on first Open — clear it for a clean
 	// empty-state test.
 	if err := db.SetModSecNoEscalateRules(map[int]bool{}); err != nil {
 		t.Fatal(err)
@@ -566,7 +566,7 @@ func TestGetModSecNoEscalateRulesEmpty(t *testing.T) {
 
 func TestGetModSecNoEscalateRulesAfterSet(t *testing.T) {
 	db := openTestDB(t)
-	want := map[int]bool{900001: true, 900002: true, 900003: true}
+	want := map[int]bool{9900001: true, 9900002: true, 9900003: true}
 	if err := db.SetModSecNoEscalateRules(want); err != nil {
 		t.Fatal(err)
 	}
@@ -586,45 +586,45 @@ func TestAddModSecNoEscalateRuleIdempotent(t *testing.T) {
 	if err := db.SetModSecNoEscalateRules(map[int]bool{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AddModSecNoEscalateRule(900500); err != nil {
+	if err := db.AddModSecNoEscalateRule(9900500); err != nil {
 		t.Fatal(err)
 	}
 	// Add again — no duplicate.
-	if err := db.AddModSecNoEscalateRule(900500); err != nil {
+	if err := db.AddModSecNoEscalateRule(9900500); err != nil {
 		t.Fatal(err)
 	}
 	got, err := db.GetModSecNoEscalateRules()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 1 || !got[900500] {
-		t.Errorf("got %v, want {900500:true}", got)
+	if len(got) != 1 || !got[9900500] {
+		t.Errorf("got %v, want {9900500:true}", got)
 	}
 }
 
 func TestRemoveModSecNoEscalateRule(t *testing.T) {
 	db := openTestDB(t)
-	if err := db.SetModSecNoEscalateRules(map[int]bool{900100: true, 900200: true}); err != nil {
+	if err := db.SetModSecNoEscalateRules(map[int]bool{9900100: true, 9900200: true}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.RemoveModSecNoEscalateRule(900100); err != nil {
+	if err := db.RemoveModSecNoEscalateRule(9900100); err != nil {
 		t.Fatal(err)
 	}
 	got, err := db.GetModSecNoEscalateRules()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got[900100] {
-		t.Error("900100 should be removed")
+	if got[9900100] {
+		t.Error("9900100 should be removed")
 	}
-	if !got[900200] {
-		t.Error("900200 should still be present")
+	if !got[9900200] {
+		t.Error("9900200 should still be present")
 	}
 }
 
 func TestRemoveModSecNoEscalateRuleMissingIsNoOp(t *testing.T) {
 	db := openTestDB(t)
-	if err := db.SetModSecNoEscalateRules(map[int]bool{900100: true}); err != nil {
+	if err := db.SetModSecNoEscalateRules(map[int]bool{9900100: true}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.RemoveModSecNoEscalateRule(999999); err != nil {
@@ -634,8 +634,8 @@ func TestRemoveModSecNoEscalateRuleMissingIsNoOp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !got[900100] {
-		t.Error("900100 should still be present")
+	if !got[9900100] {
+		t.Error("9900100 should still be present")
 	}
 }
 
@@ -644,16 +644,16 @@ func TestRemoveModSecNoEscalateRuleMissingIsNoOp(t *testing.T) {
 func TestIncrModSecRuleHitAndGet(t *testing.T) {
 	db := openTestDB(t)
 	now := time.Now()
-	db.IncrModSecRuleHit(900111, now)
-	db.IncrModSecRuleHit(900111, now)
-	db.IncrModSecRuleHit(900112, now.Add(-2*time.Hour))
+	db.IncrModSecRuleHit(9900111, now)
+	db.IncrModSecRuleHit(9900111, now)
+	db.IncrModSecRuleHit(9900112, now.Add(-2*time.Hour))
 
 	hits := db.GetModSecRuleHits()
-	if hits[900111].Hits != 2 {
-		t.Errorf("900111 Hits = %d, want 2", hits[900111].Hits)
+	if hits[9900111].Hits != 2 {
+		t.Errorf("9900111 Hits = %d, want 2", hits[9900111].Hits)
 	}
-	if hits[900112].Hits != 1 {
-		t.Errorf("900112 Hits = %d, want 1", hits[900112].Hits)
+	if hits[9900112].Hits != 1 {
+		t.Errorf("9900112 Hits = %d, want 1", hits[9900112].Hits)
 	}
 }
 
@@ -661,23 +661,23 @@ func TestIncrModSecRuleHitPrunesOldBuckets(t *testing.T) {
 	db := openTestDB(t)
 	now := time.Now()
 	// Inject a hit from 48h ago — should be pruned on the next GetModSecRuleHits.
-	db.IncrModSecRuleHit(900200, now.Add(-48*time.Hour))
-	db.IncrModSecRuleHit(900200, now) // fresh hit
+	db.IncrModSecRuleHit(9900200, now.Add(-48*time.Hour))
+	db.IncrModSecRuleHit(9900200, now) // fresh hit
 
 	hits := db.GetModSecRuleHits()
-	if hits[900200].Hits != 1 {
-		t.Errorf("only the fresh hit should be counted, got %d", hits[900200].Hits)
+	if hits[9900200].Hits != 1 {
+		t.Errorf("only the fresh hit should be counted, got %d", hits[9900200].Hits)
 	}
 }
 
 func TestGetModSecRuleHitsDeletesRuleWithOnlyExpiredBuckets(t *testing.T) {
 	db := openTestDB(t)
-	db.IncrModSecRuleHit(900201, time.Now().Add(-48*time.Hour))
+	db.IncrModSecRuleHit(9900201, time.Now().Add(-48*time.Hour))
 	if hits := db.GetModSecRuleHits(); len(hits) != 0 {
 		t.Fatalf("expired rule hits returned: %+v", hits)
 	}
 	_ = db.bolt.View(func(tx *bolt.Tx) error {
-		if got := tx.Bucket([]byte("meta")).Get([]byte(modsecHitKey(900201))); got != nil {
+		if got := tx.Bucket([]byte("meta")).Get([]byte(modsecHitKey(9900201))); got != nil {
 			t.Error("rule with only expired buckets remained in store")
 		}
 		return nil
@@ -686,7 +686,7 @@ func TestGetModSecRuleHitsDeletesRuleWithOnlyExpiredBuckets(t *testing.T) {
 
 func TestGetModSecRuleHitsCleanReadDoesNotWrite(t *testing.T) {
 	db := openTestDB(t)
-	db.IncrModSecRuleHit(900202, time.Now()) // fresh bucket only, nothing to prune
+	db.IncrModSecRuleHit(9900202, time.Now()) // fresh bucket only, nothing to prune
 
 	before := currentModSecTxID(t, db)
 	if hits := db.GetModSecRuleHits(); len(hits) != 1 {
@@ -701,7 +701,7 @@ func TestGetModSecRuleHitsCleanReadDoesNotWrite(t *testing.T) {
 func TestModSecPruneDoesNotOverwriteConcurrentHit(t *testing.T) {
 	db := openTestDB(t)
 	now := time.Now()
-	ruleID := 900203
+	ruleID := 9900203
 	db.IncrModSecRuleHit(ruleID, now.Add(-48*time.Hour))
 	db.IncrModSecRuleHit(ruleID, now)
 
@@ -746,7 +746,7 @@ func TestModSecPruneDoesNotOverwriteConcurrentHit(t *testing.T) {
 func TestModSecPruneDoesNotDeleteConcurrentHit(t *testing.T) {
 	db := openTestDB(t)
 	now := time.Now()
-	ruleID := 900204
+	ruleID := 9900204
 	db.IncrModSecRuleHit(ruleID, now.Add(-48*time.Hour))
 
 	key := []byte(modsecHitKey(ruleID))
@@ -807,7 +807,7 @@ func TestHourBucketFormat(t *testing.T) {
 }
 
 func TestModsecHitKeyFormat(t *testing.T) {
-	if got := modsecHitKey(900111); got != "modsec:hits:900111" {
+	if got := modsecHitKey(9900111); got != "modsec:hits:9900111" {
 		t.Errorf("got %q", got)
 	}
 }

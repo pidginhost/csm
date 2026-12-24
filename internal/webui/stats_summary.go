@@ -113,7 +113,7 @@ func summarizeHistory(findings []alert.Finding) *statsSummary {
 				bruteForceIPs[ip]++
 			}
 		case "modsec_block_escalation", "modsec_csm_block_escalation":
-			if strings.Contains(f.Message, "xmlrpc") || strings.Contains(f.Message, "900006") || strings.Contains(f.Message, "900007") {
+			if strings.Contains(f.Message, "xmlrpc") || strings.Contains(f.Message, "900006") || strings.Contains(f.Message, "900007") { // old and new numbers
 				bruteForceTypes["xmlrpc-modsec"]++
 			}
 		}

@@ -24,7 +24,7 @@ const testRegistryCRSConf = `SecRule TX:ANOMALY_SCORE "@ge %{tx.inbound_anomaly_
 `
 
 const testRegistryCSMConf = `SecRule REQUEST_URI "/wp-content/uploads/.*\.php" \
-    "id:900003,phase:1,deny,status:403,log,msg:'CSM: Blocked PHP execution in uploads directory'"
+    "id:9900003,phase:1,deny,status:403,log,msg:'CSM: Blocked PHP execution in uploads directory'"
 `
 
 func TestBuildRegistry_AggregatesAcrossDirs(t *testing.T) {
@@ -60,7 +60,7 @@ func TestBuildRegistry_AggregatesAcrossDirs(t *testing.T) {
 		{210710, "pass", false},
 		{214930, "pass", false},
 		{949110, "deny", true},
-		{900003, "deny", true},
+		{9900003, "deny", true},
 	}
 	for _, c := range cases {
 		action, known := reg.Action(c.id)

@@ -82,6 +82,23 @@ func CheckWAFStatus(ctx context.Context, cfg *config.Config, _ *state.Store) []a
 	// Everything read here belongs to root, so a file that is there and cannot
 	// be read is a failed look, never a tenant's doing.
 	onError := readErrorFunc(func(err error) { markScanReadError(ctx, "waf_status", err) })
+
+	// Before the detection below, so rules left behind by an uninstalled
+	// ModSecurity are gone when it looks. Only the daemon installs them.
+	if r, ok := ctx.Value(modsecReloadContextKey{}).(*ModSecReloadReconciler); ok && manageHost {
+		rulesFile := ""
+		if cfg != nil {
+			rulesFile = cfg.ModSec.RulesFile
+		}
+		if err := r.ReconcileManaged(info, rulesFile); err != nil {
+			findings = append(findings, alert.Finding{
+				Severity: alert.Warning,
+				Check:    "waf_status",
+				Message:  "CSM ModSecurity rules could not be installed",
+				Details:  err.Error(),
+			})
+		}
+	}
 	modsecActive := modsecDetected(info, onError)
 
 	if !modsecActive {
@@ -229,6 +246,9 @@ func modsecDetected(info platform.Info, onError readErrorFunc) bool {
 
 	// Generic file-based probes per web server
 	for _, conf := range expandPathGlobs(modsecActivationCandidates(info), onError) {
+		if filepath.Base(conf) == "csm-modsecurity.conf" {
+			continue // CSM's own include does not turn ModSecurity on
+		}
 		data, err := osFS.ReadFile(conf)
 		if err != nil {
 			onError.report(err)
@@ -918,49 +938,17 @@ const (
 // or rewrites its own marker-delimited section; every byte outside the
 // section is preserved verbatim.
 func deployVirtualPatches() {
-	srcPath := "/opt/csm/configs/csm_modsec_custom.conf"
-	srcData, err := osFS.ReadFile(srcPath)
+	srcData, err := osFS.ReadFile(modsecRulesPath)
 	if err != nil {
 		return // no custom rules to deploy
 	}
-	section := buildVPSection(srcData)
-
-	for _, dest := range vpDestPaths {
-		dir := filepath.Dir(dest)
-		if _, err := osFS.Stat(dir); os.IsNotExist(err) {
-			continue
-		}
-
-		existing, err := osFS.ReadFile(dest)
-		if err != nil && !os.IsNotExist(err) {
-			// Present but unreadable: rewriting blind could destroy
-			// operator rules, so leave this candidate alone.
-			continue
-		}
-
-		merged, upToDate := mergeVPSection(existing, section)
-		if upToDate {
-			return
-		}
-
-		// #nosec G306 -- WAF rule file read by Apache/nginx as a different user.
-		if err := osFS.WriteFile(dest, merged, 0644); err != nil {
-			continue
-		}
-
-		fmt.Fprintf(os.Stderr, "[%s] Virtual patches deployed to %s\n",
-			time.Now().Format("2006-01-02 15:04:05"), dest)
-		return
-	}
+	DeployModSecUserConf(vpDestPaths, srcData)
 }
 
 // MergeModSecUserConfSection merges CSM's ModSecurity rules payload into
 // the current contents of a modsec2.user.conf, confining CSM to its
 // marker-delimited section so operator-maintained rules outside the
-// section survive every deploy. It is exported because three call sites
-// write this file (the WAF check cycle here, `csm install`, and the
-// daemon startup config deploy); routing them all through one merge
-// guarantees no caller ever whole-file-overwrites operator rules.
+// section survive every deploy. DeployModSecUserConf is the only writer.
 //
 // existing is the current file contents (nil for a missing file). merged
 // is only meaningful when changed is true; changed=false means the file

@@ -1,15 +1,15 @@
 # ModSecurity Integration
 
-CSM detects ModSecurity (WAF) on Apache, Nginx, and LiteSpeed across cPanel and plain Linux hosts. Every platform gets status, staleness, and event detection. Custom rule deployment, override writes, and reload management are cPanel-only.
+CSM detects ModSecurity (WAF) on Apache, Nginx, and LiteSpeed across cPanel and plain Linux hosts. Every platform gets status, staleness, and event detection. CSM installs its own rules on Apache and Nginx everywhere, and on LiteSpeed under cPanel.
 
 ## Supported Web Servers
 
 | Web server | Config candidates | Status check | Custom rule deployment |
 |-----------|-------------------|--------------|------------------------|
 | Apache on cPanel EA4 | `/usr/local/apache/conf/*`, `/etc/apache2/conf.d/modsec*`, `whmapi1 modsec_is_installed` | Yes | Yes (via cPanel modsec user conf) |
-| Apache on Debian/Ubuntu | `/etc/apache2/mods-enabled/security2.conf`, `/etc/apache2/conf-enabled/*`, `/etc/apache2/conf.d/modsec2.conf` | Yes | No |
-| Apache on RHEL/Alma/Rocky | `/etc/httpd/conf.d/mod_security.conf`, `/etc/httpd/conf.modules.d/*` | Yes | No |
-| Nginx on any distro | `/etc/nginx/nginx.conf`, `/etc/nginx/modules-enabled/50-mod-http-modsecurity.conf`, `/etc/nginx/modsec/main.conf` | Yes | No |
+| Apache on Debian/Ubuntu | `/etc/apache2/mods-enabled/security2.conf`, `/etc/apache2/conf-enabled/*`, `/etc/apache2/conf.d/modsec2.conf` | Yes | Yes (`/etc/apache2/conf-enabled/`) |
+| Apache on RHEL/Alma/Rocky | `/etc/httpd/conf.d/mod_security.conf`, `/etc/httpd/conf.modules.d/*` | Yes | Yes (`/etc/httpd/conf.d/`) |
+| Nginx on any distro | `/etc/nginx/nginx.conf`, `/etc/nginx/modules-enabled/50-mod-http-modsecurity.conf`, `/etc/nginx/modsec/main.conf` | Yes | Yes (`/etc/nginx/conf.d/`) |
 | LiteSpeed | `/usr/local/lsws/conf/httpd_config.xml`, `/usr/local/lsws/conf/modsec2.conf` | Yes | cPanel only |
 
 ### When ModSecurity is not installed
@@ -37,18 +37,58 @@ Install: WHM > Security Center > ModSecurity
 
 | Feature | What it does |
 |---------|--------------|
-| Custom CSM rules | Ships rules with IDs 900000-900999 in `configs/csm_modsec_custom.conf`. cPanel only. See [CSM rules](#csm-rules). |
+| Custom CSM rules | Ships rules with IDs 9900000-9900999 in `configs/csm_modsec_custom.conf`. See [Where CSM installs its rules](#where-csm-installs-its-rules) and [CSM rules](#csm-rules). |
 | Rule override management | Writes `SecRuleRemoveById` directives to suppress false positives. |
 | Escalation control | Changes rule severity or action per rule. |
 | Live deny escalation | Turns repeated deny events from one IP into a finding that feeds auto-response blocking. See [Deny escalation](#deny-escalation). |
 | Disabled-scope detection | Reports domains and accounts with the engine switched off. See [Disabled-scope detection](#disabled-scope-detection). |
 | WAF event log parsing | Correlates events by IP, URI, and rule ID. |
-| Hot-reload | Applies changes without an Apache restart. cPanel only. |
+| Hot-reload | Applies changes without a web server restart. |
 | Rule activation | Reloads the web server when CSM's installed rules change. See [Rule activation](#rule-activation). |
+
+## Where CSM installs its rules
+
+On cPanel, CSM keeps its rules in a marked section of the shared `modsec2.user.conf`. Your own rules in that file stay as they are.
+
+On other Apache and Nginx servers, CSM installs files of its own. It never changes your files, your OWASP CRS files or the engine mode.
+
+| Server | Files |
+|--------|-------|
+| Apache on Debian/Ubuntu | `csm-modsecurity.conf` and `csm-modsecurity.overrides` in `/etc/apache2/conf-enabled/` |
+| Apache on RHEL/Alma/Rocky | The same two files in `/etc/httpd/conf.d/` |
+| Nginx | `csm-modsecurity.conf`, `csm-modsecurity.rules` and `csm-modsecurity.overrides` in `/etc/nginx/conf.d/` |
+
+The daemon installs the rules at startup and checks them with every WAF check:
+
+- It installs them only when the web server reports ModSecurity in use: the module is loaded in Apache, or a site has `modsecurity on` in Nginx.
+- It tests the web server configuration, confirms that the web server reads the new file, and then reloads. If a step fails, it restores the previous files and raises a `waf_status` warning. It tries rules the web server refused again after a day, a restart or an update.
+- When ModSecurity is no longer in use, it takes its rules out and keeps your list of disabled rules.
+- CSM rewrites changes made by hand to its own files. A file with the same name that CSM did not create stays, and CSM reports it.
+
+The rules follow the engine mode you set. With `SecRuleEngine DetectionOnly` they log and block nothing. In Nginx, a site's own mode applies to the CSM rules on that site.
+
+To keep CSM from installing rules, point `modsec.rules_file` at your own rules file or use [observe mode](configuration.md). To turn off single rules, use the ModSec Rules page.
+
+```bash
+csm webserver-integration modsec status    # what is installed and whether it blocks
+csm webserver-integration modsec install   # install or retry now
+```
+
+CSM does not install its rules on LiteSpeed without cPanel.
+
+### Rate limits outside cPanel
+
+The rules that limit XML-RPC, `wp-login.php` and REST batch requests per address are installed only on cPanel. They count connecting addresses, which visitors behind one proxy share, and some ModSecurity 3 releases never reset the count. Elsewhere, CSM detects login and XML-RPC floods from the access log. It has no REST batch limit there.
+
+### Rule numbers
+
+CSM rules use the numbers 9900000-9900999. Earlier releases used 900000-900999, which OWASP CRS uses for its own setup rules. On upgrade, CSM carries over the rules you disabled and your escalation exclusions.
+
+On cPanel, your own configuration may exclude a CSM rule by its old number, for example with `SecRuleRemoveById 900112`. That rule keeps its old number, so the exclusion keeps working. `csm doctor` names the file. Add the new number there, and CSM renumbers the rule at its next WAF check.
 
 ## Rule activation
 
-ModSecurity reads rules only when the web server starts or reloads. CSM reloads the web server for you when you set `modsec.reload_command`.
+ModSecurity reads rules only when the web server starts or reloads. Outside cPanel, CSM reloads the web server itself after it installs new rules. On cPanel, it does so when you set `modsec.reload_command`:
 
 - When CSM's installed rule sections change, for example after an upgrade or `csm install`, the daemon runs `modsec.reload_command` at startup or during its WAF check.
 - Each rule change reloads once.
@@ -136,7 +176,7 @@ The filter has these limits:
 - A route supplied only in a POST body, including with a REST method override, is outside its scope.
 - Sites that need to restrict the public users endpoint must enforce that policy in WordPress.
 
-Disabling rule `900112` disables this filter for both route forms. Its helper rules only set transaction-local flags and do not block requests.
+Disabling rule `9900112` disables this filter for both route forms. Its helper rules only set transaction-local flags and do not block requests.
 
 ### PHP session upload-progress filter
 
@@ -169,10 +209,10 @@ Only POST submissions are inspected, including forms submitted from another site
 
 | Submission | What happens |
 |------------|--------------|
-| `Origin` and `Sec-Fetch-Site` both absent | Denied by `900135`. Each denial counts toward the configured [deny escalation threshold](#deny-escalation) for the sender. |
-| Either header present | Denied by `900136`, whose escalation is off by default. |
+| `Origin` and `Sec-Fetch-Site` both absent | Denied by `9900135`. Each denial counts toward the configured [deny escalation threshold](#deny-escalation) for the sender. |
+| Either header present | Denied by `9900136`, whose escalation is off by default. |
 
-You can disable either comment rule independently. A page on another site can make a visitor's browser submit a comment, so keep the default exclusion for `900136` to avoid browser-steered bans. Repeated submissions from one address still count toward the comment flood check.
+You can disable either comment rule independently. A page on another site can make a visitor's browser submit a comment, so keep the default exclusion for `9900136` to avoid browser-steered bans. Repeated submissions from one address still count toward the comment flood check.
 
 The filter has these limits:
 
@@ -184,7 +224,7 @@ The filter has these limits:
 
 Shop links can add or remove a product, undo a removal or update a wishlist. Each such request builds an uncached page and writes a session. A crawler that follows them all can keep a hosting account at its CPU limit, even when `robots.txt` disallows the links.
 
-Rule `900137` answers 403 when both of these hold:
+Rule `9900137` answers 403 when both of these hold:
 
 - The client names itself as a crawler that collects pages in bulk for AI training or SEO tools: `meta-externalagent`, `GPTBot`, `OAI-SearchBot`, `ClaudeBot`, `anthropic-ai`, `PerplexityBot`, `Bytespider`, `Amazonbot`, `CCBot`, `PetalBot`, `AhrefsBot`, `SemrushBot`, `MJ12bot`, `DotBot`, `DataForSeoBot`, `BLEXBot`, `Barkrowler`, `ImagesiftBot` or `TikTokSpider`, in any letter case.
 - The raw query contains `add-to-cart=`, `remove_item=`, `undo_item=`, `add_to_wishlist=` or `remove_from_wishlist=` at the start or after `&`, in any letter case.
@@ -198,7 +238,7 @@ The same crawlers keep reading every other page, including product listings and 
 | Link-preview fetchers such as `facebookexternalhit` | Not matched. |
 | Ad landing-page checkers such as `AdsBot-Google` and `Storebot-Google` | Not matched. |
 | Fetchers acting for one person, such as `ChatGPT-User` | Not matched. |
-| A listed crawler | 403 from `900137`. |
+| A listed crawler | 403 from `9900137`. |
 
 By default, the live monitor excludes these denials from firewall escalation. A crawler's addresses also carry its link-preview fetches, and the name is whatever the client sends. Keep the default exclusion. See [Default escalation exclusions](#default-escalation-exclusions).
 
@@ -333,6 +373,6 @@ CSM checks the rule-action registry every five minutes and rebuilds it when rule
 
 ### Regression test for Apache ModSecurity v2
 
-For Apache ModSecurity v2 regression validation, run `python3 scripts/test-litespeed-modsec.py` in a disposable Debian Linux environment with `apache2`, `libapache2-mod-security2`, `libapache2-mod-php`, and `python3` installed.
+For Apache ModSecurity v2 regression validation, run `python3 scripts/test-litespeed-modsec.py` in a disposable Debian Linux environment with `apache2`, `libapache2-mod-security2`, `libapache2-mod-php`, and `python3` installed. For ModSecurity 3, add `--nginx` in an environment with `nginx`, its ModSecurity module, the PHP command line and `python3`. Use `--conf` to test the rules file CSM installed.
 
 The test loads the complete shipped configuration and exercises HTTP requests through the actual engine and PHP parser. It does not establish LiteSpeed runtime compatibility. Verify changed rules on the supported LiteSpeed engine before deployment.

@@ -41,7 +41,7 @@ func TestModSecFindingNamesTheSiteAccount(t *testing.T) {
 }
 
 func TestModSecRequestedSiteOnlyLabelsFindings(t *testing.T) {
-	installModSecRegistryForTest(t, map[int]string{900008: "deny"})
+	installModSecRegistryForTest(t, map[int]string{9900008: "deny"})
 	t.Cleanup(checks.SetAccountOwnerLookupForTest(func(domain string) (string, bool) {
 		if domain == "shop.example.com" {
 			return "shop", true
@@ -50,13 +50,13 @@ func TestModSecRequestedSiteOnlyLabelsFindings(t *testing.T) {
 	}))
 	cfg := &config.Config{}
 	for _, tc := range []struct{ rule, derived string }{
-		{"900008", "modsec_csm_block_escalation"},
+		{"9900008", "modsec_csm_block_escalation"},
 		{"949110", "modsec_low_confidence_burst"},
 		{"1001", "modsec_classifier_gap"},
 	} {
 		resetModSecState()
 		t.Cleanup(resetModSecState)
-		line := strings.Replace(apacheMatch(0, "192.0.2.10", "Access denied"), "900008", tc.rule, 1)
+		line := strings.Replace(apacheMatch(0, "192.0.2.10", "Access denied"), "9900008", tc.rule, 1)
 		line = strings.Replace(line, "example.com", "SHOP.Example.COM.:443", 1)
 		found := false
 		for range modsecDefaultEscalationHits {

@@ -52,8 +52,8 @@ func TestModSecFiltersBySeverityLevel(t *testing.T) {
 	s := newTestServerWithBbolt(t, "tok")
 	now := time.Now()
 	if err := store.Global().AppendHistory([]alert.Finding{
-		modsecBlockSev("203.0.113.20", "a.example.com", "900113", alert.Warning, now.Add(-10*time.Minute)),
-		modsecBlockSev("203.0.113.21", "b.example.com", "900116", alert.Critical, now.Add(-5*time.Minute)),
+		modsecBlockSev("203.0.113.20", "a.example.com", "9900113", alert.Warning, now.Add(-10*time.Minute)),
+		modsecBlockSev("203.0.113.21", "b.example.com", "9900116", alert.Critical, now.Add(-5*time.Minute)),
 	}); err != nil {
 		t.Fatal(err)
 	}

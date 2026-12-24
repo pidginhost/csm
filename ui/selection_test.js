@@ -21,8 +21,8 @@ function tick(page, el) {
 test('ModSecurity keeps icon spacing when selection rebuilds the disable label', async () => {
     const page = loadPage(templateBody('modsec'), SHARED.concat(['modsec.js']));
     page.respond('/api/v1/modsec/blocks', 200, items([
-        { ip: '192.0.2.1', rule_id: '900112', hits: 1 },
-        { ip: '192.0.2.2', rule_id: '900113', hits: 1 }
+        { ip: '192.0.2.1', rule_id: '9900112', hits: 1 },
+        { ip: '192.0.2.2', rule_id: '9900113', hits: 1 }
     ]));
     await settle();
     const btn = page.document.getElementById('modsec-bulk-disable');

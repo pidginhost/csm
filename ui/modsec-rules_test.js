@@ -4,8 +4,8 @@ const { test } = require('node:test');
 const { loadPage, templateBody, SHARED, settle } = require('./pagekit.js');
 
 const RULES = { configured: true, total: 2, active: 1, items: [
-    { id: 900112, description: 'enumeration', action: 'deny', status_code: 403, phase: 2, enabled: true, escalate: true },
-    { id: 900113, description: 'brute force', action: 'deny', status_code: 403, phase: 2, enabled: false, escalate: false }
+    { id: 9900112, description: 'enumeration', action: 'deny', status_code: 403, phase: 2, enabled: true, escalate: true },
+    { id: 9900113, description: 'brute force', action: 'deny', status_code: 403, phase: 2, enabled: false, escalate: false }
 ] };
 
 function rulesPage(url) {
@@ -16,7 +16,7 @@ function rulesPage(url) {
 }
 
 async function answerRules(page, body) {
-    page.respond('/api/v1/modsec/rules/escalation', 200, { items: [900113], total: 1 });
+    page.respond('/api/v1/modsec/rules/escalation', 200, { items: [9900113], total: 1 });
     page.respond('/api/v1/modsec/rules', 200, body || RULES);
     await settle();
 }
@@ -27,16 +27,16 @@ function visibleRuleIDs(page) {
 }
 
 test('the ?rule= link from a block narrows the rules table to that rule', async () => {
-    const page = rulesPage('/modsec/rules?rule=900112');
+    const page = rulesPage('/modsec/rules?rule=9900112');
     await answerRules(page);
-    assert.deepEqual(visibleRuleIDs(page), ['900112']);
-    assert.equal(page.document.getElementById('rules-search').value, '900112');
+    assert.deepEqual(visibleRuleIDs(page), ['9900112']);
+    assert.equal(page.document.getElementById('rules-search').value, '9900112');
     // A refresh rebuilds the table from saved state; it must keep the link.
     page.window.CSM.refresh.manual();
     await settle();
     await answerRules(page);
-    assert.deepEqual(visibleRuleIDs(page), ['900112'], 'refresh dropped the linked search');
-    assert.equal(page.document.getElementById('rules-search').value, '900112');
+    assert.deepEqual(visibleRuleIDs(page), ['9900112'], 'refresh dropped the linked search');
+    assert.equal(page.document.getElementById('rules-search').value, '9900112');
 });
 
 test('a failed rules load offers a retry and is visible after a refresh', async () => {
@@ -65,12 +65,12 @@ test('sorting the rules by Enabled or Escalate orders the rows', async () => {
     await answerRules(page);
     const headers = page.document.querySelectorAll('#modsec-rules-table thead th');
     headers[0].click();
-    assert.deepEqual(visibleRuleIDs(page), ['900113', '900112'], 'Enabled sort did nothing');
+    assert.deepEqual(visibleRuleIDs(page), ['9900113', '9900112'], 'Enabled sort did nothing');
     headers[6].click();
     headers[6].click();
-    assert.deepEqual(visibleRuleIDs(page), ['900112', '900113'], 'Escalate sort did nothing');
+    assert.deepEqual(visibleRuleIDs(page), ['9900112', '9900113'], 'Escalate sort did nothing');
     // A staged toggle sorts by its new state.
-    const toggle = page.document.querySelector('.enable-toggle[data-id="900113"]');
+    const toggle = page.document.querySelector('.enable-toggle[data-id="9900113"]');
     toggle.checked = true;
     toggle.dispatchEvent(new page.window.Event('change'));
     assert.equal(toggle.closest('td').getAttribute('data-sort'), '1');

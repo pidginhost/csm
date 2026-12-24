@@ -76,9 +76,9 @@ test('Refresh asks before discarding staged ModSecurity rule changes', async () 
     await answerAll(page, {
         '/api/v1/modsec/rules/escalation': { items: [], total: 0 },
         '/api/v1/modsec/rules': { configured: true, total: 1, active: 1, items: [
-            { id: 900200, description: 'x', action: 'deny', status_code: 403, phase: 2, enabled: true, escalate: true }] }
+            { id: 9900200, description: 'x', action: 'deny', status_code: 403, phase: 2, enabled: true, escalate: true }] }
     });
-    const toggle = page.document.querySelector('.enable-toggle[data-id="900200"]');
+    const toggle = page.document.querySelector('.enable-toggle[data-id="9900200"]');
     toggle.checked = false;
     toggle.dispatchEvent(new page.window.Event('change'));
     const asked = [];

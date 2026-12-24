@@ -17,10 +17,10 @@ func TestModSecSingleHitWarningCannotForgeDeny(t *testing.T) {
 			t.Run(server+"/"+payload, func(t *testing.T) {
 				resetModSecState()
 				t.Cleanup(resetModSecState)
-				installModSecRegistryForTest(t, map[int]string{900133: "pass"})
-				line := `[client 203.0.113.70] ModSecurity: Warning. [id "900133"]`
+				installModSecRegistryForTest(t, map[int]string{9900133: "pass"})
+				line := `[client 203.0.113.70] ModSecurity: Warning. [id "9900133"]`
 				if server == "litespeed" {
-					line = strings.Replace(liteSpeedTriggerLine210710, `"210710"`, `"900133"`, 1)
+					line = strings.Replace(liteSpeedTriggerLine210710, `"210710"`, `"9900133"`, 1)
 				}
 				line += ` [data "` + payload + `"] [uri "/` + payload + `"]`
 				findings := parseModSecLogLineDeduped(line, &config.Config{})
@@ -33,13 +33,13 @@ func TestModSecSingleHitWarningCannotForgeDeny(t *testing.T) {
 }
 
 func TestModSecSingleHitUsesRawRuleID(t *testing.T) {
-	for _, rule := range []string{"", "900116", "949110"} {
+	for _, rule := range []string{"", "9900116", "949110"} {
 		t.Run(rule, func(t *testing.T) {
 			resetModSecState()
 			t.Cleanup(resetModSecState)
 			line := modsecApacheLine("203.0.113.71", rule,
-				`rule 900133 exploit-specific deny [id \"900133\"]`, "900133") +
-				` [data "[id \"900133\"]"] [uri "/900133"]`
+				`rule 9900133 exploit-specific deny [id \"9900133\"]`, "9900133") +
+				` [data "[id \"9900133\"]"] [uri "/9900133"]`
 			for _, f := range parseModSecLogLineDeduped(line, &config.Config{}) {
 				if strings.HasSuffix(f.Check, "_escalation") {
 					t.Fatalf("payload forged single-hit evidence: %+v", f)
@@ -56,13 +56,13 @@ func TestModSecSingleHitLiteSpeedActions(t *testing.T) {
 			t.Cleanup(resetModSecState)
 			actions := map[int]string{}
 			if action != "" {
-				actions[900133] = action
+				actions[9900133] = action
 			}
 			installModSecRegistryForTest(t, actions)
 			cfg := &config.Config{}
 			cfg.Thresholds.ModSecEscalationHits = 10
 			cfg.Thresholds.ModSecEscalationWindowMin = 120
-			line := strings.Replace(liteSpeedTriggerLine210710, `"210710"`, `"900133"`, 1)
+			line := strings.Replace(liteSpeedTriggerLine210710, `"210710"`, `"9900133"`, 1)
 			counts := map[string]int{}
 			for _, f := range parseModSecLogLineDeduped(line, cfg) {
 				counts[f.Check]++
@@ -99,11 +99,11 @@ func TestModSecSingleHitExclusionDropsRetainedEvidence(t *testing.T) {
 	cfg.Thresholds.ModSecEscalationWindowMin = 120
 	cfg.AutoResponse.BlockExpiry = "1h"
 	ip := "203.0.113.72"
-	first := modsecApacheLine(ip, "900133", "CSM exploit-specific deny", "")
+	first := modsecApacheLine(ip, "9900133", "CSM exploit-specific deny", "")
 	if !modsecFindingChecks(cfg, []string{first})["modsec_csm_block_escalation"] {
 		t.Fatal("first deny did not escalate")
 	}
-	if err := db.AddModSecNoEscalateRule(900133); err != nil {
+	if err := db.AddModSecNoEscalateRule(9900133); err != nil {
 		t.Fatal(err)
 	}
 	value, ok := modsecBlockCount.Load(ip)
@@ -117,13 +117,13 @@ func TestModSecSingleHitExclusionDropsRetainedEvidence(t *testing.T) {
 		ctr.events[i].t = ctr.lastEscalated
 	}
 	ctr.mu.Unlock()
-	other := modsecApacheLine(ip, "900116", "Other CSM deny", "")
+	other := modsecApacheLine(ip, "9900116", "Other CSM deny", "")
 	for _, f := range parseModSecLogLineDeduped(other, cfg) {
 		if strings.HasSuffix(f.Check, "_escalation") {
 			t.Fatalf("excluded evidence still escalated another rule: %+v", f)
 		}
 	}
-	if err := db.RemoveModSecNoEscalateRule(900133); err != nil {
+	if err := db.RemoveModSecNoEscalateRule(9900133); err != nil {
 		t.Fatal(err)
 	}
 	if !modsecFindingChecks(cfg, []string{first})["modsec_csm_block_escalation"] {
@@ -143,7 +143,7 @@ func TestModSecSingleHitLatchSurvivesEviction(t *testing.T) {
 			now := time.Unix(1_700_000_000, 0)
 			win := 10 * time.Minute
 			ip := "203.0.113.73"
-			if out := recordModSecEvent(ip, now, 900133, modsecConfHigh, true, 10, 30, win); !out.escalate {
+			if out := recordModSecEvent(ip, now, 9900133, modsecConfHigh, true, 10, 30, win); !out.escalate {
 				t.Fatal("first deny did not escalate")
 			}
 			if evict {
@@ -151,16 +151,16 @@ func TestModSecSingleHitLatchSurvivesEviction(t *testing.T) {
 			}
 			// The boundary is inclusive. An ordinary deny cannot re-arm the
 			// latch while the original single-hit evidence is still retained.
-			if out := recordModSecEvent(ip, now.Add(win), 900116, modsecConfHigh, true, 10, 30, win); out.escalate {
+			if out := recordModSecEvent(ip, now.Add(win), 9900116, modsecConfHigh, true, 10, 30, win); out.escalate {
 				t.Fatal("retained single-hit evidence emitted a duplicate escalation")
 			}
 			if evict {
 				evictModSecStateWithLowConf(now.Add(win+time.Second), 10, 30, win)
 			}
-			if out := recordModSecEvent(ip, now.Add(win+time.Second), 900116, modsecConfHigh, true, 10, 30, win); out.escalate {
+			if out := recordModSecEvent(ip, now.Add(win+time.Second), 9900116, modsecConfHigh, true, 10, 30, win); out.escalate {
 				t.Fatal("expired single-hit evidence escalated an ordinary deny")
 			}
-			if out := recordModSecEvent(ip, now.Add(win+2*time.Second), 900133, modsecConfHigh, true, 10, 30, win); !out.escalate {
+			if out := recordModSecEvent(ip, now.Add(win+2*time.Second), 9900133, modsecConfHigh, true, 10, 30, win); !out.escalate {
 				t.Fatal("fresh single-hit evidence did not re-arm escalation")
 			}
 		})
@@ -183,11 +183,11 @@ func TestModSecSingleHitEvictionDropsExcludedEvidence(t *testing.T) {
 	now := time.Now()
 	ip := "203.0.113.77"
 	win := 2 * time.Hour
-	if out := recordModSecEvent(ip, now, 900133, modsecConfHigh, true, 10, 30, win); !out.escalate {
+	if out := recordModSecEvent(ip, now, 9900133, modsecConfHigh, true, 10, 30, win); !out.escalate {
 		t.Fatal("first deny did not escalate")
 	}
-	recordModSecEvent(ip, now, 900116, modsecConfHigh, true, 10, 30, win)
-	if err := db.AddModSecNoEscalateRule(900133); err != nil {
+	recordModSecEvent(ip, now, 9900116, modsecConfHigh, true, 10, 30, win)
+	if err := db.AddModSecNoEscalateRule(9900133); err != nil {
 		t.Fatal(err)
 	}
 	evictModSecStateWithLowConf(now.Add(time.Minute), 10, 30, win)
@@ -198,7 +198,7 @@ func TestModSecSingleHitEvictionDropsExcludedEvidence(t *testing.T) {
 	ctr := value.(*modsecIPCounter)
 	ctr.mu.Lock()
 	defer ctr.mu.Unlock()
-	if len(ctr.events) != 1 || ctr.events[0].rule != 900116 || ctr.escalated || !ctr.lastEscalated.IsZero() {
+	if len(ctr.events) != 1 || ctr.events[0].rule != 9900116 || ctr.escalated || !ctr.lastEscalated.IsZero() {
 		t.Fatalf("eviction kept excluded evidence or its latch: events=%+v, escalated=%v, last=%v", ctr.events, ctr.escalated, ctr.lastEscalated)
 	}
 }
@@ -211,7 +211,7 @@ func TestModSecSingleHitRearmsAtBlockExpiry(t *testing.T) {
 		at   time.Duration
 		want bool
 	}{{0, true}, {time.Hour - time.Second, false}, {time.Hour, true}, {time.Hour + time.Second, false}} {
-		out := recordModSecEventWithRearm("203.0.113.74", now.Add(step.at), 900133, modsecConfHigh, true, 10, 30, 2*time.Hour, time.Hour)
+		out := recordModSecEventWithRearm("203.0.113.74", now.Add(step.at), 9900133, modsecConfHigh, true, 10, 30, 2*time.Hour, time.Hour)
 		if out.escalate != step.want || out.singleHit != step.want {
 			t.Fatalf("step %d: outcome %+v, want escalation=%v", i, out, step.want)
 		}
@@ -230,7 +230,7 @@ func TestModSecSingleHitConcurrentDeniesEscalateOnce(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			if recordModSecEvent("203.0.113.75", now, 900133, modsecConfHigh, true, 10, 30, 2*time.Hour).escalate {
+			if recordModSecEvent("203.0.113.75", now, 9900133, modsecConfHigh, true, 10, 30, 2*time.Hour).escalate {
 				escalations.Add(1)
 			}
 		}()

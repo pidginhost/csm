@@ -506,14 +506,14 @@ func TestAPIModSecStatsWithBboltFindingsFinalCoverage(t *testing.T) {
 			Severity:  alert.Critical,
 			Check:     "modsec_block",
 			Message:   "Blocked from 203.0.113.5",
-			Details:   "Rule: 900100\nMessage: test\nHostname: example.com\nURI: /",
+			Details:   "Rule: 9900100\nMessage: test\nHostname: example.com\nURI: /",
 		},
 		{
 			Timestamp: now,
 			Severity:  alert.Critical,
 			Check:     "modsec_csm_block_escalation",
 			Message:   "Escalation from 203.0.113.5",
-			Details:   "Rule: 900113",
+			Details:   "Rule: 9900113",
 		},
 	})
 	if err != nil {
@@ -548,14 +548,14 @@ func TestAPIModSecRulesConfiguredWithRuleFinalCoverage(t *testing.T) {
 	rulesFile := filepath.Join(dir, "rules.conf")
 	overridesFile := filepath.Join(dir, "overrides.conf")
 
-	// Valid single rule in the 900000-900999 CSM range.
-	ruleContent := `SecRule REQUEST_URI "@contains foo" "id:900200,phase:2,deny,status:403,msg:'test rule 900200'"` + "\n"
+	// Valid single rule in the 9900000-9900999 CSM range.
+	ruleContent := `SecRule REQUEST_URI "@contains foo" "id:9900200,phase:2,deny,status:403,msg:'test rule 9900200'"` + "\n"
 	if err := os.WriteFile(rulesFile, []byte(ruleContent), 0644); err != nil {
 		t.Fatal(err)
 	}
-	// Seed the overrides file to disable 900200 so the response reflects the
+	// Seed the overrides file to disable 9900200 so the response reflects the
 	// "enabled=false" branch in the rule view builder.
-	if err := os.WriteFile(overridesFile, []byte("SecRuleRemoveById 900200\n"), 0644); err != nil {
+	if err := os.WriteFile(overridesFile, []byte("SecRuleRemoveById 9900200\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	s.cfg.ModSec.RulesFile = rulesFile
@@ -576,7 +576,7 @@ func TestAPIModSecRulesConfiguredWithRuleFinalCoverage(t *testing.T) {
 	}
 	rules, _ := resp["items"].([]interface{})
 	if len(rules) == 0 {
-		t.Errorf("rules array is empty; expected rule 900200 to be parsed")
+		t.Errorf("rules array is empty; expected rule 9900200 to be parsed")
 	}
 }
 

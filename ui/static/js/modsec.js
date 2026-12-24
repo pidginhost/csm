@@ -152,7 +152,7 @@
         if (!raw) return null;
         var id = Number.parseInt(raw, 10);
         if (!Number.isFinite(id) || String(id) !== raw) return null;
-        if (id < 900000 || id > 900999) return null;
+        if (id < 9900000 || id > 9900999) return null;
         return id;
     }
 

@@ -463,7 +463,7 @@ In both cases no request filtering applies and no modsec audit record is written
 - When CSM ships a virtual patch for that CVE (`virtual_patch` in the feed), the alert says that patch cannot run. Otherwise it claims only the filtering gap.
 - An inactive plugin is never marked unprotected and is not raised to Critical for this reason. Its files are why it is reported, but WordPress does not load the vulnerable code path, so a missing filter says nothing about reachability.
 - An addon domain is linked only to its exact cPanel-associated subdomain. Unrelated parked, main, and addon sites that happen to share a document root do not inherit one another's disabled flags.
-- Off cPanel, CSM deploys no virtual patches and no per-vhost ModSecurity state exists. Findings are left as the detector graded them.
+- Off cPanel, CSM does not read which sites have ModSecurity off. Findings are left as the detector graded them.
 
 ### TimThumb
 

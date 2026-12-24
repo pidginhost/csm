@@ -45,7 +45,7 @@ func TestModSecTimelineFindsLegacyClient(t *testing.T) {
 	s := newTestServerWithBbolt(t, "")
 	s.store.AppendHistory([]alert.Finding{{
 		Check: "modsec_warning_realtime", Message: "WAF warning", Timestamp: time.Now(),
-		Details: `[client 192.0.2.3] ModSecurity: Warning. [id "900008"] [uri "/x"]`,
+		Details: `[client 192.0.2.3] ModSecurity: Warning. [id "9900008"] [uri "/x"]`,
 	}})
 	w := httptest.NewRecorder()
 	s.apiIncident(w, httptest.NewRequest("GET", "/api/v1/incident?ip=192.0.2.3", nil))

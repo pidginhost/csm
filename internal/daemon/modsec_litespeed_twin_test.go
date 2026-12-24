@@ -11,17 +11,17 @@ import (
 )
 
 func nativeMatch(second int, connection string) string {
-	return fmt.Sprintf("2000-01-01 10:00:%02d.100000 [NOTICE] [1000] [T1] [%s#APVH_example.com] [MODSEC] mod_security rule [id \"900008\"] at [/rules.conf:10] triggered!", second, connection)
+	return fmt.Sprintf("2000-01-01 10:00:%02d.100000 [NOTICE] [1000] [T1] [%s#APVH_example.com] [MODSEC] mod_security rule [id \"9900008\"] at [/rules.conf:10] triggered!", second, connection)
 }
 
 func apacheMatch(second int, client, action string) string {
-	return fmt.Sprintf("[Sat Jan 01 10:00:%02d.100010 2000] [error] [client %s] ModSecurity: %s. [id \"900008\"] [msg \"Test match\"] [hostname \"example.com\"] [uri \"/x\"]", second, client, action)
+	return fmt.Sprintf("[Sat Jan 01 10:00:%02d.100010 2000] [error] [client %s] ModSecurity: %s. [id \"9900008\"] [msg \"Test match\"] [hostname \"example.com\"] [uri \"/x\"]", second, client, action)
 }
 
 func TestLiteSpeedNativeTwinCountsOnce(t *testing.T) {
 	resetModSecState()
 	t.Cleanup(resetModSecState)
-	installModSecRegistryForTest(t, map[int]string{900008: "deny"})
+	installModSecRegistryForTest(t, map[int]string{9900008: "deny"})
 	w, path, ch := observingWatcher(t, checks.ProducerModSecLog)
 	w.handler = parseModSecLogLineDeduped
 	const ip = "203.0.113.90"
@@ -56,7 +56,7 @@ func TestLiteSpeedNativeTwinCountsOnce(t *testing.T) {
 				got[0].Observation.Cursor != recordRef(t, path, w.offset-int64(len(apache)+1), apache).Cursor {
 				t.Fatalf("pair %d: want %s from Apache record, got %+v", i, want, got)
 			}
-			if hits := db.GetModSecRuleHits()[900008].Hits; hits != i+1 {
+			if hits := db.GetModSecRuleHits()[9900008].Hits; hits != i+1 {
 				t.Fatalf("after pair %d: rule hits = %d, want %d", i, hits, i+1)
 			}
 		}
@@ -66,7 +66,7 @@ func TestLiteSpeedNativeTwinCountsOnce(t *testing.T) {
 func TestLiteSpeedNativeLinesSurviveUnrelatedApacheRecords(t *testing.T) {
 	resetModSecState()
 	t.Cleanup(resetModSecState)
-	installModSecRegistryForTest(t, map[int]string{900008: "deny"})
+	installModSecRegistryForTest(t, map[int]string{9900008: "deny"})
 	w, path, ch := observingWatcher(t, checks.ProducerModSecLog)
 	w.handler = parseModSecLogLineDeduped
 	const ip = "203.0.113.91"
@@ -104,7 +104,7 @@ func TestLiteSpeedPairsConsumeOneMatchingNotice(t *testing.T) {
 		{"one_unpaired", native + "\n" + native + "\n" + apache, 2},
 		{"later_request", native + "\n" + apacheMatch(1, ip, "Warning"), 2},
 		{"delayed_twin", native + "\n" + strings.Replace(apache, ".100010 ", ".150000 ", 1), 1},
-		{"different_rule", native + "\n" + strings.Replace(apache, "900008", "900009", 1), 2},
+		{"different_rule", native + "\n" + strings.Replace(apache, "9900008", "9900009", 1), 2},
 		{"module_notice", native + "\n" + strings.Replace(apache, "Warning.", "Status.", 1), 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -117,7 +117,7 @@ func TestLiteSpeedPairsConsumeOneMatchingNotice(t *testing.T) {
 				w.readNewLines()
 				w.readNewLines()
 				stats := db.GetModSecRuleHits()
-				if hits := stats[900008].Hits + stats[900009].Hits; hits != tc.wantHits {
+				if hits := stats[9900008].Hits + stats[9900009].Hits; hits != tc.wantHits {
 					t.Fatalf("rule hits = %d, want %d", hits, tc.wantHits)
 				}
 			})
@@ -128,7 +128,7 @@ func TestLiteSpeedPairsConsumeOneMatchingNotice(t *testing.T) {
 func TestLiteSpeedShutdownFinishesPendingPair(t *testing.T) {
 	resetModSecState()
 	t.Cleanup(resetModSecState)
-	installModSecRegistryForTest(t, map[int]string{900008: "deny"})
+	installModSecRegistryForTest(t, map[int]string{9900008: "deny"})
 	w, path, ch := observingWatcher(t, checks.ProducerModSecLog)
 	w.handler = parseModSecLogLineDeduped
 	appendLog(t, path, nativeMatch(0, "203.0.113.90:51081-4")+"\n")
@@ -145,7 +145,7 @@ func TestLiteSpeedShutdownFinishesPendingPair(t *testing.T) {
 func TestLiteSpeedNativeLinesStandAloneWithoutApacheFormat(t *testing.T) {
 	resetModSecState()
 	t.Cleanup(resetModSecState)
-	installModSecRegistryForTest(t, map[int]string{900008: "deny"})
+	installModSecRegistryForTest(t, map[int]string{9900008: "deny"})
 	w, path, ch := observingWatcher(t, checks.ProducerModSecLog)
 	w.handler = parseModSecLogLineDeduped
 	const ip = "203.0.113.91"
@@ -157,7 +157,7 @@ func TestLiteSpeedNativeLinesStandAloneWithoutApacheFormat(t *testing.T) {
 		appendLog(t, path, strings.Repeat(native+"\n", count))
 		w.readNewLines()
 		w.readNewLines()
-		if hits := db.GetModSecRuleHits()[900008].Hits; hits != count {
+		if hits := db.GetModSecRuleHits()[9900008].Hits; hits != count {
 			t.Fatalf("native hits = %d, want %d", hits, count)
 		}
 		got := drainObservedFindings(ch)
@@ -189,7 +189,7 @@ func TestLiteSpeedNoticesDoNotPairAcrossRotation(t *testing.T) {
 		}
 		w.reopen()
 		w.readNewLines()
-		if hits := db.GetModSecRuleHits()[900008].Hits; hits != 2 {
+		if hits := db.GetModSecRuleHits()[9900008].Hits; hits != 2 {
 			t.Fatalf("hits across distinct log files = %d, want 2", hits)
 		}
 	})

@@ -103,7 +103,7 @@ func TestAPIModSecRulesEscalationPutRejected(t *testing.T) {
 // changes them with, including rules the parsed rules file does not show.
 func TestAPIModSecRulesEscalationListsExclusions(t *testing.T) {
 	s := newTestServerWithBbolt(t, "tok")
-	for _, id := range []int{900500, 900001} {
+	for _, id := range []int{9900500, 9900001} {
 		w := httptest.NewRecorder()
 		body := fmt.Sprintf(`{"rule_id":%d,"escalate":false}`, id)
 		s.apiModSecRulesEscalation(w, httptest.NewRequest("POST", "/", strings.NewReader(body)))
@@ -125,7 +125,7 @@ func TestAPIModSecRulesEscalationListsExclusions(t *testing.T) {
 	if !sort.IntsAreSorted(resp.Rules) {
 		t.Errorf("rules not sorted: %v", resp.Rules)
 	}
-	for _, id := range []int{900001, 900500} {
+	for _, id := range []int{9900001, 9900500} {
 		if !slices.Contains(resp.Rules, id) {
 			t.Errorf("rules %v missing %d", resp.Rules, id)
 		}

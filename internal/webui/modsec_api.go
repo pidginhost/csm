@@ -485,8 +485,14 @@ func extractModSecIP(f alert.Finding) string {
 	return modsec.ErrorLogClientIP(raw)
 }
 
+// extractModSecRule returns the rule number a finding names, a CSM rule under
+// its current number so findings from before and after renumbering group.
 func extractModSecRule(f alert.Finding) string {
-	return modsecDetailField(f, "Rule: ", func(r modsec.LogRule) string { return r.ID })
+	rule := modsecDetailField(f, "Rule: ", func(r modsec.LogRule) string { return r.ID })
+	if id, err := strconv.Atoi(rule); err == nil && modsec.IsCSMRule(id) {
+		return strconv.Itoa(modsec.CanonicalRuleID(id))
+	}
+	return rule
 }
 
 // modsecDetailField reads a field the realtime handler stored. Structured
@@ -510,37 +516,37 @@ func modsecDetailField(f alert.Finding, prefix string, field func(modsec.LogRule
 // description is often empty. This map ensures the UI always shows a
 // meaningful description for rules we define ourselves and common vendor rules.
 var csmRuleDescriptions = map[string]string{
-	"900001": "Blocked LEVIATHAN CGI extension access",
-	"900002": "Blocked LEVIATHAN directory access",
-	"900003": "Blocked PHP execution in uploads directory",
-	"900004": "Blocked PHP execution in languages directory",
-	"900005": "Blocked direct wp-config.php access",
-	"900007": "XML-RPC rate limit exceeded",
-	"900008": "Blocked known webshell filename access",
-	"900009": "Blocked GSocket User-Agent",
-	"900100": "WP-Automatic SQLi (CVE-2024-27956)",
-	"900101": "LayerSlider SQLi (CVE-2024-2879)",
-	"900102": "Really Simple Security auth bypass (CVE-2024-10924)",
-	"900103": "LiteSpeed Cache directory traversal (CVE-2024-4345)",
-	"900104": "Ultimate Member SQLi (CVE-2024-1071)",
-	"900105": "Backup Migration RCE (CVE-2023-6553)",
-	"900106": "GiveWP object injection (CVE-2024-5932)",
-	"900107": "WP File Manager arbitrary upload (CVE-2024-3400)",
-	"900110": "PHP object injection attempt",
-	"900111": "Blocked PHP in wp-content/upgrade",
-	"900112": "WordPress user enumeration blocked",
-	"900113": "wp-login brute force rate limit",
-	"900114": "wp-login brute force rate limit",
-	"900115": "Blocked .env file access",
-	"900116": "Blocked scanner probe",
-	"900120": "Blocked wp-coder preview endpoint",
-	"900121": "Blocked wp-coder attributes endpoint",
-	"900122": "Blocked wp2shell exploit tool User-Agent",
-	"900123": "REST batch request counter",
-	"900124": "REST batch endpoint rate limit",
-	"900125": "Blocked wp2shell tool fingerprint",
-	"900126": "Blocked wp2shell tool fingerprint (encoded)",
-	"900127": "Ultimate Member privilege escalation (CVE-2023-3460)",
+	"9900001": "Blocked LEVIATHAN CGI extension access",
+	"9900002": "Blocked LEVIATHAN directory access",
+	"9900003": "Blocked PHP execution in uploads directory",
+	"9900004": "Blocked PHP execution in languages directory",
+	"9900005": "Blocked direct wp-config.php access",
+	"9900007": "XML-RPC rate limit exceeded",
+	"9900008": "Blocked known webshell filename access",
+	"9900009": "Blocked GSocket User-Agent",
+	"9900100": "WP-Automatic SQLi (CVE-2024-27956)",
+	"9900101": "LayerSlider SQLi (CVE-2024-2879)",
+	"9900102": "Really Simple Security auth bypass (CVE-2024-10924)",
+	"9900103": "LiteSpeed Cache directory traversal (CVE-2024-4345)",
+	"9900104": "Ultimate Member SQLi (CVE-2024-1071)",
+	"9900105": "Backup Migration RCE (CVE-2023-6553)",
+	"9900106": "GiveWP object injection (CVE-2024-5932)",
+	"9900107": "WP File Manager arbitrary upload (CVE-2024-3400)",
+	"9900110": "PHP object injection attempt",
+	"9900111": "Blocked PHP in wp-content/upgrade",
+	"9900112": "WordPress user enumeration blocked",
+	"9900113": "wp-login brute force rate limit",
+	"9900114": "wp-login brute force rate limit",
+	"9900115": "Blocked .env file access",
+	"9900116": "Blocked scanner probe",
+	"9900120": "Blocked wp-coder preview endpoint",
+	"9900121": "Blocked wp-coder attributes endpoint",
+	"9900122": "Blocked wp2shell exploit tool User-Agent",
+	"9900123": "REST batch request counter",
+	"9900124": "REST batch endpoint rate limit",
+	"9900125": "Blocked wp2shell tool fingerprint",
+	"9900126": "Blocked wp2shell tool fingerprint (encoded)",
+	"9900127": "Ultimate Member privilege escalation (CVE-2023-3460)",
 	// Comodo WAF (CWAF) common rules. Rule IDs in the 21xxxx range are
 	// from the Comodo vendor ruleset (e.g. /etc/apache2/conf.d/
 	// modsec_vendor_configs/comodo_litespeed/), NOT from OWASP CRS.

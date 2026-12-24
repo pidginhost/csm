@@ -1291,14 +1291,14 @@ func TestAPIModSecBlocksWithFindings(t *testing.T) {
 			Check:     "modsec_block",
 			Severity:  alert.Warning,
 			Message:   "ModSecurity block from 203.0.113.50 on example.com",
-			Details:   "Rule: 900001\nMessage: Blocked CGI\nHostname: example.com\nURI: /cgi-bin/test",
+			Details:   "Rule: 9900001\nMessage: Blocked CGI\nHostname: example.com\nURI: /cgi-bin/test",
 			Timestamp: time.Now(),
 		},
 		{
 			Check:     "modsec_block",
 			Severity:  alert.Warning,
 			Message:   "ModSecurity block from 203.0.113.50 on example.com",
-			Details:   "Rule: 900002\nMessage: Blocked dir\nHostname: example.com\nURI: /uploads/",
+			Details:   "Rule: 9900002\nMessage: Blocked dir\nHostname: example.com\nURI: /uploads/",
 			Timestamp: time.Now(),
 		},
 		{
@@ -1332,14 +1332,14 @@ func TestAPIModSecEventsWithLimit(t *testing.T) {
 			Check:     "modsec_block",
 			Severity:  alert.Warning,
 			Message:   "ModSecurity block from 203.0.113.50 on example.com",
-			Details:   "Rule: 900001\nMessage: Blocked\nHostname: example.com\nURI: /test1",
+			Details:   "Rule: 9900001\nMessage: Blocked\nHostname: example.com\nURI: /test1",
 			Timestamp: time.Now().Add(-5 * time.Minute),
 		},
 		{
 			Check:     "modsec_block",
 			Severity:  alert.Warning,
 			Message:   "ModSecurity block from 203.0.113.51 on test.com",
-			Details:   "Rule: 900002\nMessage: Blocked\nHostname: test.com\nURI: /test2",
+			Details:   "Rule: 9900002\nMessage: Blocked\nHostname: test.com\nURI: /test2",
 			Timestamp: time.Now(),
 		},
 	}
@@ -1416,7 +1416,7 @@ func TestAPIModSecEscalationPostWithBbolt(t *testing.T) {
 
 	// Add a no-escalate rule
 	w := httptest.NewRecorder()
-	body := `{"rule_id":900001,"escalate":false}`
+	body := `{"rule_id":9900001,"escalate":false}`
 	req := httptest.NewRequest("POST", "/", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	s.apiModSecRulesEscalation(w, req)
@@ -1426,7 +1426,7 @@ func TestAPIModSecEscalationPostWithBbolt(t *testing.T) {
 
 	// Remove the no-escalate rule (re-enable escalation)
 	w2 := httptest.NewRecorder()
-	body2 := `{"rule_id":900001,"escalate":true}`
+	body2 := `{"rule_id":9900001,"escalate":true}`
 	req2 := httptest.NewRequest("POST", "/", strings.NewReader(body2))
 	req2.Header.Set("Content-Type", "application/json")
 	s.apiModSecRulesEscalation(w2, req2)
@@ -1441,7 +1441,7 @@ func TestAPIModSecEscalationPostNoStore(t *testing.T) {
 	store.SetGlobal(nil)
 
 	w := httptest.NewRecorder()
-	body := `{"rule_id":900001,"escalate":false}`
+	body := `{"rule_id":9900001,"escalate":false}`
 	req := httptest.NewRequest("POST", "/", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	s.apiModSecRulesEscalation(w, req)
@@ -1495,13 +1495,13 @@ func TestDeduplicateModSecFindingsMergesDuplicates(t *testing.T) {
 		{
 			Check:     "modsec_block",
 			Message:   "ModSecurity block from 203.0.113.50 on example.com",
-			Details:   `[id "900001"]`,
+			Details:   `[id "9900001"]`,
 			Timestamp: ts,
 		},
 		{
 			Check:     "modsec_block",
 			Message:   "ModSecurity block from 203.0.113.50 on example.com",
-			Details:   `[id "900001"] [hostname "example.com"] [uri "/test"]`,
+			Details:   `[id "9900001"] [hostname "example.com"] [uri "/test"]`,
 			Timestamp: ts,
 		},
 	}

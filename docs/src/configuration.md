@@ -1011,9 +1011,9 @@ geoip:
 # --- ModSecurity ---
 modsec_error_log: ""                    # path to Apache/LiteSpeed error log for ModSec parsing
 modsec:
-  rules_file: ""                        # path to modsec2.user.conf
-  overrides_file: ""                    # path to csm-overrides.conf
-  reload_command: ""                    # command to reload web server (e.g. "/usr/sbin/apachectl graceful"); also activates CSM rule updates
+  rules_file: ""                        # empty: where CSM installs its rules; outside cPanel, another path keeps CSM from installing any
+  overrides_file: ""                    # empty: the CSM file beside those rules
+  reload_command: ""                    # command to reload web server (e.g. "/usr/sbin/apachectl graceful"); on cPanel, set it so CSM also activates its rule updates
 
 # --- Performance ---
 performance:

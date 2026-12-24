@@ -229,7 +229,7 @@ func TestAPIStatsDeep(t *testing.T) {
 		{Severity: alert.Critical, Check: "auto_block", Message: "blocked 203.0.113.5", Timestamp: time.Now()},
 		{Severity: alert.Critical, Check: "auto_response", Message: "quarantined /home/alice/public_html/evil.php", Timestamp: time.Now()},
 		{Severity: alert.High, Check: "obfuscated_php", Message: "in /home/alice/public_html/dropper.php", Timestamp: time.Now()},
-		{Severity: alert.High, Check: "modsec_csm_block_escalation", Message: "xmlrpc 900007", Timestamp: time.Now()},
+		{Severity: alert.High, Check: "modsec_csm_block_escalation", Message: "xmlrpc 9900007", Timestamp: time.Now()},
 		{Severity: alert.Warning, Check: "waf_status", Message: "WAF not active", Timestamp: time.Now()},
 	}
 	s.store.AppendHistory(findings)

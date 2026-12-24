@@ -31,8 +31,8 @@ function openRow(page, ip) {
 
 test('the block detail links to the rule page only for CSM rules', async () => {
     const page = modsecPage();
-    await answerBlocks(page, [block('192.0.2.1', '900112'), block('192.0.2.2', '942100'), block('192.0.2.3', '', { hits: 0, escalated: true })]);
-    assert.match(openRow(page, '192.0.2.1').footerHTML, /href="\/modsec\/rules\?rule=900112"/);
+    await answerBlocks(page, [block('192.0.2.1', '9900112'), block('192.0.2.2', '942100'), block('192.0.2.3', '', { hits: 0, escalated: true })]);
+    assert.match(openRow(page, '192.0.2.1').footerHTML, /href="\/modsec\/rules\?rule=9900112"/);
     assert.doesNotMatch(openRow(page, '192.0.2.2').footerHTML, /modsec\/rules/);
     assert.doesNotMatch(openRow(page, '192.0.2.3').footerHTML, /modsec\/rules/);
 });
@@ -41,7 +41,7 @@ test('the header Refresh reloads the blocked IPs, not only the status strip', as
     const page = modsecPage();
     let reloads = 0;
     page.window.location.reload = () => { reloads++; };
-    await answerBlocks(page, [block('192.0.2.1', '900112')]);
+    await answerBlocks(page, [block('192.0.2.1', '9900112')]);
     const before = page.requests.filter(r => r.url.includes('/api/v1/modsec/blocks')).length;
     page.window.CSM.refresh.manual();
     await settle();
@@ -51,7 +51,7 @@ test('the header Refresh reloads the blocked IPs, not only the status strip', as
 
 test('the page refresh button reloads the blocks and the stats', async () => {
     const page = modsecPage();
-    await answerBlocks(page, [block('192.0.2.1', '900112')]);
+    await answerBlocks(page, [block('192.0.2.1', '9900112')]);
     const count = u => page.requests.filter(r => r.url.includes(u)).length;
     const blocks = count('/api/v1/modsec/blocks'), stats = count('/api/v1/modsec/stats');
     page.document.getElementById('modsec-refresh').click();
@@ -63,7 +63,7 @@ test('the page refresh button reloads the blocks and the stats', async () => {
 test('filtering the blocked IPs to nothing drops the old table footer and search', async () => {
     const page = modsecPage();
     const list = [];
-    for (let i = 1; i <= 30; i++) list.push(block('192.0.2.' + i, '900112'));
+    for (let i = 1; i <= 30; i++) list.push(block('192.0.2.' + i, '9900112'));
     await answerBlocks(page, list);
     assert.ok(page.document.getElementById('modsec-table-controls'), 'no footer to start with');
     const status = page.document.getElementById('modsec-status-filter');
@@ -82,7 +82,7 @@ test('filtering the events to nothing drops the old table footer', async () => {
     await answerBlocks(page, []);
     page.document.getElementById('modsec-tab-events').dispatchEvent(new page.window.Event('shown.bs.tab'));
     const list = [];
-    for (let i = 1; i <= 30; i++) list.push({ time: AT, ip: '192.0.2.' + i, country: i === 1 ? 'NL' : '', rule_id: '900112', hostname: 'a.example.com', uri: '/', severity: 'HIGH' });
+    for (let i = 1; i <= 30; i++) list.push({ time: AT, ip: '192.0.2.' + i, country: i === 1 ? 'NL' : '', rule_id: '9900112', hostname: 'a.example.com', uri: '/', severity: 'HIGH' });
     page.respond('/api/v1/modsec/events', 200, items(list));
     await settle();
     assert.ok(page.document.getElementById('events-table-controls'), 'no footer to start with');
@@ -95,20 +95,20 @@ test('filtering the events to nothing drops the old table footer', async () => {
 
 test('capped blocks and events say the list is incomplete', async () => {
     const page = modsecPage();
-    await answerBlocks(page, [block('192.0.2.1', '900112')], { truncated: true });
+    await answerBlocks(page, [block('192.0.2.1', '9900112')], { truncated: true });
     assert.ok(page.document.querySelector('#modsec-content .csm-truncation-note'), 'no note on capped blocks');
     page.document.getElementById('modsec-tab-events').dispatchEvent(new page.window.Event('shown.bs.tab'));
-    page.respond('/api/v1/modsec/events', 200, items([{ time: AT, ip: '192.0.2.1', rule_id: '900112', hostname: 'a.example.com', uri: '/', severity: 'HIGH' }], { truncated: true }));
+    page.respond('/api/v1/modsec/events', 200, items([{ time: AT, ip: '192.0.2.1', rule_id: '9900112', hostname: 'a.example.com', uri: '/', severity: 'HIGH' }], { truncated: true }));
     await settle();
     assert.ok(page.document.querySelector('#modsec-events .csm-truncation-note'), 'no note on capped events');
 });
 
 test('event severities use the shared badge with its tooltip', async () => {
     const page = modsecPage();
-    await answerBlocks(page, [block('192.0.2.1', '900112', { sample_events: [{ time: AT, rule_id: '900112', severity: 'HIGH' }] })]);
+    await answerBlocks(page, [block('192.0.2.1', '9900112', { sample_events: [{ time: AT, rule_id: '9900112', severity: 'HIGH' }] })]);
     assert.match(openRow(page, '192.0.2.1').bodyHTML, /<span class="badge badge-high" title="/);
     page.document.getElementById('modsec-tab-events').dispatchEvent(new page.window.Event('shown.bs.tab'));
-    page.respond('/api/v1/modsec/events', 200, items([{ time: AT, ip: '192.0.2.1', rule_id: '900112', hostname: 'a.example.com', uri: '/', severity: 'HIGH' }]));
+    page.respond('/api/v1/modsec/events', 200, items([{ time: AT, ip: '192.0.2.1', rule_id: '9900112', hostname: 'a.example.com', uri: '/', severity: 'HIGH' }]));
     await settle();
     const badge = page.document.querySelector('#events-table .badge-high');
     assert.ok(badge && badge.getAttribute('title'), 'event badge has no tooltip');
@@ -117,9 +117,9 @@ test('event severities use the shared badge with its tooltip', async () => {
 test('the status pills count addresses, not address and rule pairs', async () => {
     const page = modsecPage();
     await answerBlocks(page, [
-        block('192.0.2.1', '900112', { escalated: true }), block('192.0.2.1', '900113', { escalated: true }),
-        block('192.0.2.1', '900114', { escalated: true }), block('192.0.2.2', '900112'), block('192.0.2.2', '900113'),
-        block('192.0.2.3', '900123', { denied: false }), block('192.0.2.4', '900112', { escalated: true })
+        block('192.0.2.1', '9900112', { escalated: true }), block('192.0.2.1', '9900113', { escalated: true }),
+        block('192.0.2.1', '9900114', { escalated: true }), block('192.0.2.2', '9900112'), block('192.0.2.2', '9900113'),
+        block('192.0.2.3', '9900123', { denied: false }), block('192.0.2.4', '9900112', { escalated: true })
     ]);
     assert.equal(page.document.getElementById('modsec-escalated-pill').textContent, '2 IPs escalated');
     // 192.0.2.3 only matched a pass rule, so it is not a WAF deny.
@@ -128,7 +128,7 @@ test('the status pills count addresses, not address and rule pairs', async () =>
 
 test('a rule match that was not denied is not labelled a deny', async () => {
     const page = modsecPage();
-    await answerBlocks(page, [block('192.0.2.1', '900123', { denied: false }), block('192.0.2.2', '900112', { denied: true })]);
+    await answerBlocks(page, [block('192.0.2.1', '9900123', { denied: false }), block('192.0.2.2', '9900112', { denied: true })]);
     const status = ip => page.document.querySelector('tr[data-csm-modsec-ip="' + ip + '"] td[data-label="Status"]').textContent;
     assert.equal(status('192.0.2.1'), 'WAF match (not denied)');
     assert.equal(status('192.0.2.2'), 'WAF deny only');
@@ -146,7 +146,7 @@ test('earlier filter responses cannot replace current blocks, events or counts',
     const filter = page.document.getElementById('modsec-window-filter');
     filter.value = '1h';
     filter.dispatchEvent(new page.window.Event('change'));
-    page.respond('/blocks?window=1h', 200, items([block('192.0.2.1', '900112')]));
+    page.respond('/blocks?window=1h', 200, items([block('192.0.2.1', '9900112')]));
     page.respond('/events?window=1h', 200, items([{ time: AT, ip: '192.0.2.1', severity: 'HIGH' }]));
     page.respond('/stats?window=1h', 200, { total: 2 });
     await settle();

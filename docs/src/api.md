@@ -1781,7 +1781,9 @@ POST /api/v1/modsec/rules/escalation   Exclude one rule from escalation or turn 
 
 In the stats response, `total` counts request matches and denies. Escalations count separately under `escalated`. An address with only an escalation still counts toward `unique_ips`, and its blocks row has `denied: false`. When the history scan reaches its cap, `truncated: true` marks the summary as partial. The MCP stats tool returns the same fields.
 
-`POST /api/v1/modsec/rules/escalation` takes `{"rule_id": 900112, "escalate": false}`. The rule ID must be a CSM rule (900000-900999). `escalate: false` adds the exclusion and `escalate: true` removes it. Other excluded rules are left as they are.
+`POST /api/v1/modsec/rules/escalation` takes `{"rule_id": 9900112, "escalate": false}`. The rule ID must be a CSM rule (9900000-9900999). `escalate: false` adds the exclusion and `escalate: true` removes it. Other excluded rules are left as they are.
+
+The rules list answers `configured: false` when it has nothing to manage. `missing` names the settings to add, or `reason` says why the CSM rules are not installed.
 
 A failed rules reload reports `rolled_back: true` only when restoring the previous overrides succeeds. A rollback failure is reported in the response and in the audit log. Inspect the overrides before you try another reload.
 

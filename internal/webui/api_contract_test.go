@@ -284,7 +284,7 @@ func TestAPIModSecBlocksContract(t *testing.T) {
 	sdb := store.Global()
 	now := time.Now()
 	if err := sdb.AppendHistory([]alert.Finding{
-		modsecBlock("203.0.113.50", "example.com", "/wp-login.php", "900113", now),
+		modsecBlock("203.0.113.50", "example.com", "/wp-login.php", "9900113", now),
 	}); err != nil {
 		t.Fatal(err)
 	}

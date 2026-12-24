@@ -46,7 +46,7 @@ func FuzzParseModSecLogLine(f *testing.F) {
 		`[id "920420"]`,
 		`[client 999.999.999.999]`,
 		`[client ::1] ModSecurity: Access denied`,
-		`[client 2001:db8::1] ModSecurity: Access denied with code 403 [id "900001"]`,
+		`[client 2001:db8::1] ModSecurity: Access denied with code 403 [id "9900001"]`,
 		// Unicode, control chars, embedded newlines (shouldn't happen in
 		// practice but let's prove we survive)
 		"ModSecurity: \u0000\u0001\u0002 Access denied",
@@ -75,7 +75,7 @@ func FuzzParseModSecLogLineDeduped(f *testing.F) {
 	seeds := []string{
 		"",
 		`[Wed Apr 01 15:15:05 2026] [error] [client 1.2.3.4] ModSecurity: Access denied with code 403 [id "920420"] [msg "Test"]`,
-		`[Wed Apr 01 15:15:06 2026] [error] [client 1.2.3.4] ModSecurity: Access denied with code 403 [id "900001"] [msg "CSM custom rule"]`,
+		`[Wed Apr 01 15:15:06 2026] [error] [client 1.2.3.4] ModSecurity: Access denied with code 403 [id "9900001"] [msg "CSM custom rule"]`,
 	}
 	for _, s := range seeds {
 		f.Add(s)

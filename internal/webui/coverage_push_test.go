@@ -409,7 +409,7 @@ func TestAPIStatsAutoResponseQuarantineKill(t *testing.T) {
 		{Severity: alert.Warning, Check: "auto_response", Message: "quarantined /home/alice/evil.php", Timestamp: now},
 		{Severity: alert.Warning, Check: "auto_response", Message: "Killed process 1234 for alice", Timestamp: now},
 		{Severity: alert.High, Check: "xmlrpc_abuse", Message: "xmlrpc from 203.0.113.1", Timestamp: now},
-		{Severity: alert.High, Check: "modsec_csm_block_escalation", Message: "xmlrpc flood rule 900006", Timestamp: now},
+		{Severity: alert.High, Check: "modsec_csm_block_escalation", Message: "xmlrpc flood rule 9900006", Timestamp: now},
 		{Severity: alert.Critical, Check: "webshell", Message: "shell in /home/bob/public_html/b.php", Timestamp: now},
 		{Severity: alert.Critical, Check: "webshell", Message: "shell in /home/bob/public_html/c.php", Timestamp: now},
 	}

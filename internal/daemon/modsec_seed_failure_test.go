@@ -16,7 +16,7 @@ import (
 // unreadable operator exclusion list as permission to ban visitors.
 func TestParseModSec_UnreadableExclusionsDoNotBan(t *testing.T) {
 	for _, server := range []string{"apache", "litespeed"} {
-		for _, rule := range []int{900134, 900133, 942100} {
+		for _, rule := range []int{9900134, 9900133, 942100} {
 			t.Run(server+"/"+strconv.Itoa(rule), func(t *testing.T) {
 				resetModSecState()
 				t.Cleanup(resetModSecState)
@@ -30,7 +30,7 @@ func TestParseModSec_UnreadableExclusionsDoNotBan(t *testing.T) {
 					if createErr != nil {
 						return createErr
 					}
-					return meta.Put([]byte("modsec:no_escalate_rules"), []byte(`[900500,`))
+					return meta.Put([]byte("modsec:no_escalate_rules"), []byte(`[9900500,`))
 				})
 				closeErr := raw.Close()
 				if err != nil || closeErr != nil {
@@ -72,7 +72,7 @@ func TestParseModSec_UnreadableExclusionsDoNotBan(t *testing.T) {
 					t.Fatal(err)
 				}
 				wantHits := cfg.Thresholds.ModSecEscalationHits
-				if rule == 900133 {
+				if rule == 9900133 {
 					wantHits = 1
 				}
 				for hit := 1; hit <= wantHits; hit++ {

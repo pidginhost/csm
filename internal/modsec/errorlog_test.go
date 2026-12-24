@@ -127,7 +127,7 @@ func TestErrorLogAcceptsModSecurityModuleTags(t *testing.T) {
 }
 
 func TestErrorLogHeaderOwnership(t *testing.T) {
-	const message = `Access denied with code 403 [id "900115"]`
+	const message = `Access denied with code 403 [id "9900115"]`
 	for _, tt := range []struct {
 		name, prefix, marker, ip string
 		accept, liteSpeed        bool

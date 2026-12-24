@@ -3442,7 +3442,7 @@ func TestModSecBlocksBulkToggle(t *testing.T) {
 	jsText := string(js)
 	for _, fragment := range []string{
 		`function modsecRuleID(ruleID) {`,
-		`if (id < 900000 || id > 900999) return null;`,
+		`if (id < 9900000 || id > 9900999) return null;`,
 		`function selectedModSecRuleIDs(values) {`,
 		`if (!values && _modsecBulk) values = _modsecBulk.selectedValues();`,
 		`if (cb.offsetParent === null) return;`,

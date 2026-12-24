@@ -25,9 +25,9 @@ const (
 // migration path has to recognize.
 const (
 	vpTestSrcV1 = "# CSM Custom ModSecurity Rules\n" +
-		"SecRule REQUEST_URI \"/xmlrpc\\.php$\" \"id:900100,phase:1,deny\"\n"
+		"SecRule REQUEST_URI \"/xmlrpc\\.php$\" \"id:9900100,phase:1,deny\"\n"
 	vpTestSrcV2 = "# CSM Custom ModSecurity Rules\n" +
-		"SecRule REQUEST_URI \"/wp-json/wp/v2/users\" \"id:900200,phase:1,deny\"\n"
+		"SecRule REQUEST_URI \"/wp-json/wp/v2/users\" \"id:9900200,phase:1,deny\"\n"
 	vpTestOperator = "# Host-scoped CWAF exclusion, operator-maintained\n" +
 		"SecRule REQUEST_HEADERS:Host \"@streq shop.example.com\" " +
 		"\"id:100001,phase:1,pass,ctl:ruleRemoveById=214930\"\n"
@@ -92,10 +92,10 @@ func TestDeployVirtualPatches_MigratesLegacyBlockPreservingOperatorRules(t *test
 	if !strings.Contains(got, vpTestBegin) || !strings.Contains(got, vpTestEnd) {
 		t.Errorf("missing section delimiters; file now:\n%s", got)
 	}
-	if !strings.Contains(got, "id:900200") {
+	if !strings.Contains(got, "id:9900200") {
 		t.Errorf("new CSM rules not deployed; file now:\n%s", got)
 	}
-	if strings.Contains(got, "id:900100") {
+	if strings.Contains(got, "id:9900100") {
 		t.Errorf("legacy CSM rules not removed; file now:\n%s", got)
 	}
 	if fs.writes != 1 {
@@ -233,10 +233,10 @@ func TestMergeModSecUserConfSection_MigratesLegacyAppend(t *testing.T) {
 	if !strings.HasPrefix(string(merged), vpTestOperator) {
 		t.Errorf("operator rules wiped; merged:\n%s", merged)
 	}
-	if strings.Contains(string(merged), "id:900100") {
+	if strings.Contains(string(merged), "id:9900100") {
 		t.Errorf("legacy CSM rules not removed; merged:\n%s", merged)
 	}
-	if !strings.Contains(string(merged), "id:900200") {
+	if !strings.Contains(string(merged), "id:9900200") {
 		t.Errorf("new CSM rules missing; merged:\n%s", merged)
 	}
 }

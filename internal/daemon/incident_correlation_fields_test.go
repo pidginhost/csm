@@ -250,7 +250,7 @@ func TestSSHLoginRealtimePopulatesSourceIP(t *testing.T) {
 // over their public IP would otherwise share a Domain key and merge
 // into a single incident.
 func TestModSecRawIPVhostDoesNotPopulateDomain(t *testing.T) {
-	line := `[Wed Apr 01 15:15:05.234401 2026] [error] [client 198.51.100.10] ModSecurity: Access denied with code 403, [id "900115"] [msg "blocked"] [hostname "176.124.111.185"] [uri "/.env"]`
+	line := `[Wed Apr 01 15:15:05.234401 2026] [error] [client 198.51.100.10] ModSecurity: Access denied with code 403, [id "9900115"] [msg "blocked"] [hostname "176.124.111.185"] [uri "/.env"]`
 	cfg := &config.Config{}
 
 	findings := parseModSecLogLine(line, cfg)
@@ -266,7 +266,7 @@ func TestModSecRawIPVhostDoesNotPopulateDomain(t *testing.T) {
 	}
 	// IPv6-bracketed form must also be rejected, since some servers log
 	// the literal bracket form for raw v6 vhosts.
-	line6 := `[Wed Apr 01 15:15:05.234401 2026] [error] [client 198.51.100.10] ModSecurity: Access denied with code 403, [id "900115"] [msg "blocked"] [hostname "[2001:db8::1]"] [uri "/.env"]`
+	line6 := `[Wed Apr 01 15:15:05.234401 2026] [error] [client 198.51.100.10] ModSecurity: Access denied with code 403, [id "9900115"] [msg "blocked"] [hostname "[2001:db8::1]"] [uri "/.env"]`
 	f6 := parseModSecLogLine(line6, cfg)[0]
 	if f6.Domain != "" {
 		t.Errorf("Domain = %q, want empty for IPv6 bracketed vhost", f6.Domain)

@@ -34,7 +34,7 @@ func TestParseModSecLogLine_ApacheDeny(t *testing.T) {
 }
 
 func TestParseModSecLogLine_CSMCustomRule(t *testing.T) {
-	line := `[Wed Apr 01 17:13:54.047783 2026] [error] [client 203.0.113.61] ModSecurity: Access denied with code 403, [Rule: 'REQUEST_URI' '/\.env'] [id "900115"] [msg "CSM VP: Blocked .env file access"] [hostname "edge.example.net"] [uri "/.env_sample"]`
+	line := `[Wed Apr 01 17:13:54.047783 2026] [error] [client 203.0.113.61] ModSecurity: Access denied with code 403, [Rule: 'REQUEST_URI' '/\.env'] [id "9900115"] [msg "CSM VP: Blocked .env file access"] [hostname "edge.example.net"] [uri "/.env_sample"]`
 	cfg := &config.Config{}
 
 	findings := parseModSecLogLine(line, cfg)
@@ -49,8 +49,8 @@ func TestParseModSecLogLine_CSMCustomRule(t *testing.T) {
 	if f.Severity != alert.High {
 		t.Errorf("severity = %v, want High (CSM custom rule - block is informational)", f.Severity)
 	}
-	if !strings.Contains(f.Message, "900115") {
-		t.Errorf("message should contain rule ID 900115, got %q", f.Message)
+	if !strings.Contains(f.Message, "9900115") {
+		t.Errorf("message should contain rule ID 9900115, got %q", f.Message)
 	}
 }
 
@@ -121,7 +121,7 @@ func TestParseModSecLogLine_NonModSecLine(t *testing.T) {
 }
 
 func TestParseModSecLogLine_InfraIPSkipped(t *testing.T) {
-	line := `[Wed Apr 01 15:15:05 2026] [error] [client 203.0.113.234] ModSecurity: Access denied with code 403, [id "900001"] [msg "test"] [hostname "test.example"] [uri "/test"]`
+	line := `[Wed Apr 01 15:15:05 2026] [error] [client 203.0.113.234] ModSecurity: Access denied with code 403, [id "9900001"] [msg "test"] [hostname "test.example"] [uri "/test"]`
 	cfg := &config.Config{}
 	cfg.InfraIPs = []string{"203.0.113.234/32"}
 
@@ -165,7 +165,7 @@ func TestModSecCSMRuleEscalation(t *testing.T) {
 	resetModSecState()
 
 	// Same CSM rule line fired 3 times from the same IP.
-	line := `[Wed Apr 01 17:13:54.047783 2026] [error] [client 203.0.113.61] ModSecurity: Access denied with code 403, [Rule: 'REQUEST_URI' '/\.env'] [id "900115"] [msg "CSM VP: Blocked .env file access"] [hostname "edge.example.net"] [uri "/.env_sample"]`
+	line := `[Wed Apr 01 17:13:54.047783 2026] [error] [client 203.0.113.61] ModSecurity: Access denied with code 403, [Rule: 'REQUEST_URI' '/\.env'] [id "9900115"] [msg "CSM VP: Blocked .env file access"] [hostname "edge.example.net"] [uri "/.env_sample"]`
 	cfg := &config.Config{}
 
 	// Call 1 - base finding, no escalation yet.

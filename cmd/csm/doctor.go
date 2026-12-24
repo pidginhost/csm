@@ -114,6 +114,7 @@ func buildDoctorReport(loadConfig func() (*config.Config, error), readStatus fun
 		loginSourcesDoctorCheck(maillog.JournalUsable(), cfg, platform.DetectMTA(), platform.Detect().MailLogPath(), ftpMissing, ftpRestart))
 	report.Checks = append(report.Checks, accessLogDoctorChecks(doctorAccessLog())...)
 	report.Checks = append(report.Checks, haproxyDoctorChecks(doctorHAProxy())...)
+	report.Checks = append(report.Checks, doctorModSec(cfg)...)
 	report.Checks = append(report.Checks, smtpRelayDoctorCheck(cfg, doctorProbeSMTPRelay)...)
 
 	// 2. Daemon reachable

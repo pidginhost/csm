@@ -239,7 +239,7 @@ func TestParseModSec_SingleHitRuleEscalatesOnFirstDeny(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Thresholds.ModSecEscalationHits = 10
 	cfg.Thresholds.ModSecEscalationWindowMin = 120
-	line := modsecApacheLine("203.0.113.63", "900133",
+	line := modsecApacheLine("203.0.113.63", "9900133",
 		"CSM VP: PHP session upload progress field (PHP2Shell)", "")
 	var msg string
 	for _, f := range parseModSecLogLineDeduped(line, cfg) {
@@ -264,10 +264,10 @@ func TestParseModSec_WP2ShellEscalatesOnFirstDeny(t *testing.T) {
 		t.Run(server, func(t *testing.T) {
 			resetModSecState()
 			t.Cleanup(resetModSecState)
-			installModSecRegistryForTest(t, map[int]string{900122: "deny"})
-			line := modsecApacheLine("203.0.113.65", "900122", "CSM: Blocked wp2shell exploit tool User-Agent", "")
+			installModSecRegistryForTest(t, map[int]string{9900122: "deny"})
+			line := modsecApacheLine("203.0.113.65", "9900122", "CSM: Blocked wp2shell exploit tool User-Agent", "")
 			if server == "litespeed" {
-				line = strings.Replace(liteSpeedTriggerLine210710, `"210710"`, `"900122"`, 1)
+				line = strings.Replace(liteSpeedTriggerLine210710, `"210710"`, `"9900122"`, 1)
 			}
 			findings := parseModSecLogLineDeduped(line, cfg)
 			if len(findings) != 2 || findings[0].Check != "modsec_csm_block_escalation" || findings[1].Check != "modsec_block_realtime" {
@@ -283,7 +283,7 @@ func TestParseModSec_WP2ShellEscalatesOnFirstDeny(t *testing.T) {
 // The shipped URI-only rule also denies benign references and diagnostic
 // requests. Those denies must retain the normal escalation policy.
 func TestParseModSec_FileManagerRequiresRepeatedDenies(t *testing.T) {
-	match := regexp.MustCompile(`SecRule REQUEST_URI "([^"]+)" \\\n\s+"id:900107,`).FindStringSubmatch(string(embeddedModSec))
+	match := regexp.MustCompile(`SecRule REQUEST_URI "([^"]+)" \\\n\s+"id:9900107,`).FindStringSubmatch(string(embeddedModSec))
 	if len(match) != 2 {
 		t.Fatal("missing WP File Manager URI rule")
 	}
@@ -306,16 +306,16 @@ func TestParseModSec_FileManagerRequiresRepeatedDenies(t *testing.T) {
 				if !uriRE.MatchString(tc.uri) {
 					t.Fatalf("shipped URI rule does not match fixture %q", tc.uri)
 				}
-				installModSecRegistryForTest(t, map[int]string{900107: "deny"})
+				installModSecRegistryForTest(t, map[int]string{9900107: "deny"})
 				cfg := &config.Config{}
 				cfg.Thresholds.ModSecEscalationHits = 10
 				cfg.Thresholds.ModSecEscalationWindowMin = 120
-				line := modsecApacheLine("203.0.113.66", "900107", "CSM VP: WP File Manager arbitrary upload", "")
+				line := modsecApacheLine("203.0.113.66", "9900107", "CSM VP: WP File Manager arbitrary upload", "")
 				uri, _, _ := strings.Cut(tc.uri, "?")
 				line = strings.Replace(line, `[uri "/checkout"]`, `[uri "`+uri+`"]`, 1)
 				if server == "litespeed" {
 					// Native LiteSpeed logs no request data with a trigger.
-					line = strings.Replace(liteSpeedTriggerLine210710, `"210710"`, `"900107"`, 1)
+					line = strings.Replace(liteSpeedTriggerLine210710, `"210710"`, `"9900107"`, 1)
 				} else {
 					// Apache writes [data] after [msg], before [severity].
 					data := ` [data "` + tc.method + ` ` + tc.uri + `"]`
@@ -328,7 +328,7 @@ func TestParseModSec_FileManagerRequiresRepeatedDenies(t *testing.T) {
 						if len(findings) != 1 || findings[0].Check != "modsec_block_realtime" {
 							t.Fatalf("first endpoint deny findings = %+v", findings)
 						}
-						if !strings.HasPrefix(findings[0].Details, "Rule: 900107\n") {
+						if !strings.HasPrefix(findings[0].Details, "Rule: 9900107\n") {
 							t.Fatalf("endpoint deny lost its rule: %q", findings[0].Details)
 						}
 					case cfg.Thresholds.ModSecEscalationHits:
@@ -363,14 +363,14 @@ func TestParseModSec_BrowserUploadProgressDoesNotBanByDefault(t *testing.T) {
 				store.SetGlobal(prev)
 				_ = sdb.Close()
 			})
-			installModSecRegistryForTest(t, map[int]string{900134: "deny"})
+			installModSecRegistryForTest(t, map[int]string{9900134: "deny"})
 			cfg := &config.Config{}
 			cfg.Thresholds.ModSecEscalationHits = 3
 			cfg.Thresholds.ModSecEscalationWindowMin = 10
-			line := modsecApacheLine("203.0.113.67", "900134",
+			line := modsecApacheLine("203.0.113.67", "9900134",
 				"CSM VP: PHP session upload progress field from a browser (PHP2Shell)", "")
 			if server == "litespeed" {
-				line = strings.Replace(liteSpeedTriggerLine210710, `"210710"`, `"900134"`, 1)
+				line = strings.Replace(liteSpeedTriggerLine210710, `"210710"`, `"9900134"`, 1)
 			}
 			for hit := 1; hit <= 10; hit++ {
 				findings := parseModSecLogLineDeduped(line, cfg)
@@ -382,7 +382,7 @@ func TestParseModSec_BrowserUploadProgressDoesNotBanByDefault(t *testing.T) {
 					t.Fatalf("excluded deny %d emitted findings: %+v", hit, findings)
 				}
 			}
-			if err := sdb.RemoveModSecNoEscalateRule(900134); err != nil {
+			if err := sdb.RemoveModSecNoEscalateRule(9900134); err != nil {
 				t.Fatal(err)
 			}
 			for hit := 1; hit <= cfg.Thresholds.ModSecEscalationHits; hit++ {
@@ -401,7 +401,7 @@ func TestParseModSec_BrowserUploadProgressDoesNotBanByDefault(t *testing.T) {
 
 // The per-rule escalation exclusion still wins over the single-hit table.
 func TestParseModSec_StoreNoEscalateSuppressesSingleHit(t *testing.T) {
-	for _, rule := range []int{900122, 900133} {
+	for _, rule := range []int{9900122, 9900133} {
 		t.Run(fmt.Sprint(rule), func(t *testing.T) {
 			resetModSecState()
 			t.Cleanup(resetModSecState)

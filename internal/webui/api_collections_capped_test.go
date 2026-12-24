@@ -107,9 +107,9 @@ func TestCappedListsReportTruncation(t *testing.T) {
 		s := newTestServerWithBbolt(t, "tok")
 		now := time.Now()
 		if err := store.Global().AppendHistory([]alert.Finding{
-			modsecBlock("198.51.100.20", "site.test", "/a", "900113", now.Add(-3*time.Minute)),
-			modsecBlock("198.51.100.21", "site.test", "/b", "900113", now.Add(-2*time.Minute)),
-			modsecBlock("198.51.100.22", "site.test", "/c", "900113", now.Add(-1*time.Minute)),
+			modsecBlock("198.51.100.20", "site.test", "/a", "9900113", now.Add(-3*time.Minute)),
+			modsecBlock("198.51.100.21", "site.test", "/b", "9900113", now.Add(-2*time.Minute)),
+			modsecBlock("198.51.100.22", "site.test", "/c", "9900113", now.Add(-1*time.Minute)),
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -213,7 +213,7 @@ func TestCappedRoutesIncludePageMetadata(t *testing.T) {
 func TestModSecEventsReportScanCap(t *testing.T) {
 	s := newTestServerWithBbolt(t, "tok")
 	now := time.Now().Add(-time.Hour)
-	rows := []alert.Finding{modsecBlock("203.0.113.9", "site.test", "/older", "900113", now)}
+	rows := []alert.Finding{modsecBlock("203.0.113.9", "site.test", "/older", "9900113", now)}
 	for i := 1; i <= modsecFindingsScanCap; i++ {
 		rows = append(rows, alert.Finding{Check: "modsec_block_escalation", Message: "escalated from 203.0.113.9", Timestamp: now.Add(time.Duration(i) * time.Millisecond)})
 	}

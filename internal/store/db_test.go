@@ -89,7 +89,7 @@ func TestOpenSeedsBrowserUploadProgressNoEscalateOnce(t *testing.T) {
 		t.Fatalf("fresh install defaults = %v", got)
 	}
 	// An install seeded before the browser rule existed.
-	if setErr := db.SetModSecNoEscalateRules(map[int]bool{900500: true}); setErr != nil {
+	if setErr := db.SetModSecNoEscalateRules(map[int]bool{9900500: true}); setErr != nil {
 		t.Fatal(setErr)
 	}
 	if updateErr := db.bolt.Update(func(tx *bolt.Tx) error {
@@ -109,7 +109,7 @@ func TestOpenSeedsBrowserUploadProgressNoEscalateOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 2 || !got[900500] || !got[defaultModSecNoEscalateBrowserUploadID] {
+	if len(got) != 2 || !got[9900500] || !got[defaultModSecNoEscalateBrowserUploadID] {
 		t.Fatalf("upgrade must add only the browser rule: %v", got)
 	}
 	if rmErr := db.RemoveModSecNoEscalateRule(defaultModSecNoEscalateBrowserUploadID); rmErr != nil {
@@ -146,7 +146,7 @@ func TestOpenSeedsBrowserCommentPayloadNoEscalateOnce(t *testing.T) {
 		t.Fatalf("fresh install defaults = %v", got)
 	}
 	// An install seeded before the browser comment rule existed.
-	if setErr := db.SetModSecNoEscalateRules(map[int]bool{900500: true, defaultModSecNoEscalateBrowserUploadID: true}); setErr != nil {
+	if setErr := db.SetModSecNoEscalateRules(map[int]bool{9900500: true, defaultModSecNoEscalateBrowserUploadID: true}); setErr != nil {
 		t.Fatal(setErr)
 	}
 	if updateErr := db.bolt.Update(func(tx *bolt.Tx) error {
@@ -166,7 +166,7 @@ func TestOpenSeedsBrowserCommentPayloadNoEscalateOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 3 || !got[900500] || !got[defaultModSecNoEscalateBrowserUploadID] || !got[defaultModSecNoEscalateBrowserCommentID] {
+	if len(got) != 3 || !got[9900500] || !got[defaultModSecNoEscalateBrowserUploadID] || !got[defaultModSecNoEscalateBrowserCommentID] {
 		t.Fatalf("upgrade must add only the browser comment rule: %v", got)
 	}
 	if rmErr := db.RemoveModSecNoEscalateRule(defaultModSecNoEscalateBrowserCommentID); rmErr != nil {
@@ -200,7 +200,7 @@ func TestOpenSeedsCrawlerActionNoEscalateOnce(t *testing.T) {
 		t.Fatalf("fresh install defaults = %v", got)
 	}
 	// An install seeded before the crawler action-link rule existed.
-	if setErr := db.SetModSecNoEscalateRules(map[int]bool{900500: true, defaultModSecNoEscalateBrowserCommentID: true}); setErr != nil {
+	if setErr := db.SetModSecNoEscalateRules(map[int]bool{9900500: true, defaultModSecNoEscalateBrowserCommentID: true}); setErr != nil {
 		t.Fatal(setErr)
 	}
 	if updateErr := db.bolt.Update(func(tx *bolt.Tx) error {
@@ -220,7 +220,7 @@ func TestOpenSeedsCrawlerActionNoEscalateOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 3 || !got[900500] || !got[defaultModSecNoEscalateBrowserCommentID] || !got[defaultModSecNoEscalateCrawlerActionID] {
+	if len(got) != 3 || !got[9900500] || !got[defaultModSecNoEscalateBrowserCommentID] || !got[defaultModSecNoEscalateCrawlerActionID] {
 		t.Fatalf("upgrade must add only the crawler action-link rule: %v", got)
 	}
 	if rmErr := db.RemoveModSecNoEscalateRule(defaultModSecNoEscalateCrawlerActionID); rmErr != nil {
@@ -261,7 +261,7 @@ func testOpenKeepsUnreadableModSecSeedForRetry(t *testing.T, key string, id int)
 	if err != nil {
 		t.Fatal(err)
 	}
-	const corrupt = `[900500,`
+	const corrupt = `[9900500,`
 	if updateErr := db.bolt.Update(func(tx *bolt.Tx) error {
 		meta := tx.Bucket([]byte("meta"))
 		if deleteErr := meta.Delete([]byte(key)); deleteErr != nil {
@@ -293,7 +293,7 @@ func testOpenKeepsUnreadableModSecSeedForRetry(t *testing.T, key string, id int)
 	}); viewErr != nil {
 		t.Fatal(viewErr)
 	}
-	if setErr := db.SetModSecNoEscalateRules(map[int]bool{900500: true}); setErr != nil {
+	if setErr := db.SetModSecNoEscalateRules(map[int]bool{9900500: true}); setErr != nil {
 		t.Fatal(setErr)
 	}
 	if closeErr := db.Close(); closeErr != nil {
@@ -308,7 +308,7 @@ func testOpenKeepsUnreadableModSecSeedForRetry(t *testing.T, key string, id int)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 2 || !got[900500] || !got[id] {
+	if len(got) != 2 || !got[9900500] || !got[id] {
 		t.Fatalf("repaired upgrade defaults = %v", got)
 	}
 }
@@ -319,7 +319,7 @@ func TestOpenDoesNotClobberExistingModSecNoEscalateRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[int]bool{900500: true}
+	want := map[int]bool{9900500: true}
 	if setErr := db.SetModSecNoEscalateRules(want); setErr != nil {
 		t.Fatal(setErr)
 	}
@@ -341,7 +341,7 @@ func TestOpenDoesNotClobberExistingModSecNoEscalateRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != len(want) || !got[900500] {
+	if len(got) != len(want) || !got[9900500] {
 		t.Fatalf("existing ModSecurity no-escalate rules were clobbered: %v", got)
 	}
 }

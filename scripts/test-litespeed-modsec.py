@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Exercise the shipped rules with Apache ModSecurity v2 and PHP on Debian.
+"""Exercise the shipped rules with a real ModSecurity and PHP.
 
-Requires apache2, libapache2-mod-security2, libapache2-mod-php and python3.
-Run in a disposable Linux environment; no host Apache configuration is used.
+Apache with ModSecurity 2 (default, Debian) requires apache2,
+libapache2-mod-security2, libapache2-mod-php and python3. Nginx with
+ModSecurity 3 (--nginx) requires nginx, its ModSecurity module, php-cli and
+python3. Run in a disposable Linux environment; no host web server
+configuration is used. --conf also takes the rules file CSM installs.
 """
 
 import argparse
@@ -124,13 +127,13 @@ def crawler_action_cases():
     yield "no client name", "GET", actions[0], "", {}, False
 
 
-ENUM_HELPERS = ("900130", "900131", "900132")
+ENUM_HELPERS = ("9900130", "9900131", "9900132")
 GROUPS = (
-    ("role simulation", ("900128", "900129"), role_simulation_cases),
-    ("user enumeration", ("900112", *ENUM_HELPERS), user_enumeration_cases),
+    ("role simulation", ("9900128", "9900129"), role_simulation_cases),
+    ("user enumeration", ("9900112", *ENUM_HELPERS), user_enumeration_cases),
     ("user enumeration disabled", ENUM_HELPERS, user_enumeration_disabled_cases),
-    ("combined protections", ("900112", "900128", "900129", *ENUM_HELPERS), combined_cases),
-    ("crawler action links", ("900137",), crawler_action_cases),
+    ("combined protections", ("9900112", "9900128", "9900129", *ENUM_HELPERS), combined_cases),
+    ("crawler action links", ("9900137",), crawler_action_cases),
 )
 
 
@@ -172,7 +175,7 @@ def upload_progress_probes(port, error_log):
                     matched = field != "ordinary_field"
                     expected = None
                     if matched and method not in ("GET", "HEAD"):
-                        expected = "900134" if browser_headers else "900133"
+                        expected = "9900134" if browser_headers else "9900133"
                     offset = error_log.stat().st_size
                     status, _ = request(port, method, uri, "", headers, payload)
                     with error_log.open() as log:
@@ -251,7 +254,7 @@ ORDINARY_COMMENTS = (
 
 def comment_payload_probes(port, error_log, enabled):
     # Assert the deny ID as well as HTTP status, so a 403 from another rule
-    # cannot stand in for 900135 or 900136.
+    # cannot stand in for 9900135 or 9900136.
     form = {"Content-Type": "application/x-www-form-urlencoded"}
     boundary = "csm-comment-probe"
     multipart = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"comment\"\r\n\r\n{COMMENT_PAYLOADS[6]}\r\n"
@@ -261,19 +264,19 @@ def comment_payload_probes(port, error_log, enabled):
     def post(fields):
         return urlencode({"author": "Ann", "email": "ann@example.com", **fields}).encode()
 
-    cases = [(f"payload {i}", "POST", "/wp-comments-post.php", form, post({"comment": p}), "900135")
+    cases = [(f"payload {i}", "POST", "/wp-comments-post.php", form, post({"comment": p}), "9900135")
              for i, p in enumerate(COMMENT_PAYLOADS)]
-    cases += [(f"payload in {f}", "POST", "/wp-comments-post.php", form, post({"comment": "ok", f: COMMENT_PAYLOADS[7]}), "900135")
+    cases += [(f"payload in {f}", "POST", "/wp-comments-post.php", form, post({"comment": "ok", f: COMMENT_PAYLOADS[7]}), "9900135")
               for f in ("author", "url", "review_title")]
     cases += [
         ("ordinary candidate in earlier field", "POST", "/wp-comments-post.php", form,
-         post({"author": "<scripture>", "comment": COMMENT_PAYLOADS[0]}), "900135"),
+         post({"author": "<scripture>", "comment": COMMENT_PAYLOADS[0]}), "9900135"),
         ("markup and settings in separate fields", "POST", "/wp-comments-post.php", form,
          post({"author": "<scripture>", "comment": "mode=compact online=yes"}), None),
         ("multipart review", "POST", "/wp-comments-post.php",
-         {"Content-Type": f"multipart/form-data; boundary={boundary}"}, multipart, "900135"),
-        ("subdirectory install", "POST", "/blog/wp-comments-post.php", form, post({"comment": COMMENT_PAYLOADS[0]}), "900135"),
-        ("path info", "POST", "/wp-comments-post.php/x", form, post({"comment": COMMENT_PAYLOADS[0]}), "900135"),
+         {"Content-Type": f"multipart/form-data; boundary={boundary}"}, multipart, "9900135"),
+        ("subdirectory install", "POST", "/blog/wp-comments-post.php", form, post({"comment": COMMENT_PAYLOADS[0]}), "9900135"),
+        ("path info", "POST", "/wp-comments-post.php/x", form, post({"comment": COMMENT_PAYLOADS[0]}), "9900135"),
     ]
     cases += [(f"ordinary {i}", "POST", "/wp-comments-post.php", form, post({"comment": c}), None)
               for i, c in enumerate(ORDINARY_COMMENTS)]
@@ -281,13 +284,13 @@ def comment_payload_probes(port, error_log, enabled):
         ("GET with payload", "GET", "/wp-comments-post.php?comment=" + quote(COMMENT_PAYLOADS[0]), {}, None, None),
         ("GET with body", "GET", "/wp-comments-post.php", form, post({"comment": "<script></script>"}), None),
         ("POST with query field", "POST", "/wp-comments-post.php?" + urlencode({"sample": "<script></script>"}),
-         form, post({"comment": "ok"}), "900135"),
+         form, post({"comment": "ok"}), "9900135"),
         ("other script", "POST", "/index.php", form, post({"comment": COMMENT_PAYLOADS[0]}), None),
-        ("encoded endpoint", "POST", "/wp-comments%2Dpost.php", form, post({"comment": "<script></script>"}), "900135"),
+        ("encoded endpoint", "POST", "/wp-comments%2Dpost.php", form, post({"comment": "<script></script>"}), "9900135"),
         # The rule decodes the path once more, because LiteSpeed's decoding is
         # unproven. On Apache that also denies a double-encoded handler name
         # carrying a payload, which no genuine commenter sends.
-        ("double-encoded endpoint", "POST", "/wp-comments%252Dpost.php", form, post({"comment": "<script></script>"}), "900135"),
+        ("double-encoded endpoint", "POST", "/wp-comments%252Dpost.php", form, post({"comment": "<script></script>"}), "9900135"),
         ("lookalike name", "POST", "/my-wp-comments-post.php", form, post({"comment": COMMENT_PAYLOADS[0]}), None),
     ]
     # Padding must not exhaust the PCRE match limits, which skips the rule.
@@ -295,32 +298,32 @@ def comment_payload_probes(port, error_log, enabled):
     for pad_name, pad in (("tag", "<a "), ("autofocus", "autofocus "), ("handler", " onabc=1"), ("angle", "a<b ")):
         for size in (1500, 40000):
             cases.append((f"padded {pad_name} {size}", "POST", "/wp-comments-post.php", form,
-                          post({"comment": pad * (size // len(pad)) + ">" + breakout}), "900135"))
+                          post({"comment": pad * (size // len(pad)) + ">" + breakout}), "9900135"))
     for size in (1500, 40000):
         value = " onfocus=rating" + "/" * size
         cases.append((f"slash run {size}", "POST", "/wp-comments-post.php", form,
                       post({"comment": value}), None))
         cases.append((f"slash run before markup {size}", "POST", "/wp-comments-post.php", form,
-                      post({"comment": value + ">" + breakout}), "900135"))
+                      post({"comment": value + ">" + breakout}), "9900135"))
     for name, value in (("attribute list", 'x" ' + "title=x " * 5000),
                         ("tag whitespace", "<span" + " " * 40000)):
         cases.append((name, "POST", "/wp-comments-post.php", form,
                       post({"comment": value}), None))
         cases.append((name + " before markup", "POST", "/wp-comments-post.php", form,
-                      post({"comment": value + ">" + breakout}), "900135"))
+                      post({"comment": value + ">" + breakout}), "9900135"))
     cases.append(("padded script", "POST", "/wp-comments-post.php", form,
-                  post({"comment": "autofocus " * 500 + "<script>alert(1)</script>"}), "900135"))
+                  post({"comment": "autofocus " * 500 + "<script>alert(1)</script>"}), "9900135"))
     cases.append(("long ordinary comment", "POST", "/wp-comments-post.php", form,
                   post({"comment": " ".join(ORDINARY_COMMENTS) * 60}), None))
     # A browser submission, which a third-party page can steer, is denied by
-    # 900136, whose escalation is off by default.
+    # 9900136, whose escalation is off by default.
     for marker, headers in (("Origin", {"Origin": "https://example.com"}),
                             ("Sec-Fetch-Site", {"Sec-Fetch-Site": "cross-site"}),
                             ("empty Origin", {"Origin": ""}),
                             ("empty Sec-Fetch-Site", {"Sec-Fetch-Site": ""}),
                             ("both headers", {"Origin": "https://example.com", "Sec-Fetch-Site": "same-origin"})):
         cases.append((f"{marker} payload", "POST", "/wp-comments-post.php", {**form, **headers},
-                      post({"comment": COMMENT_PAYLOADS[0]}), "900136"))
+                      post({"comment": COMMENT_PAYLOADS[0]}), "9900136"))
         cases.append((f"{marker} ordinary", "POST", "/wp-comments-post.php", {**form, **headers},
                       post({"comment": ORDINARY_COMMENTS[0]}), None))
     failures = []
@@ -338,37 +341,11 @@ def comment_payload_probes(port, error_log, enabled):
             failures.append(f"{name}: PCRE match limits exceeded")
     return len(cases), failures
 
-def run_group(conf, enabled, cases, probe_fn=None):
-    # Parse the complete file before excluding unrelated denies, so a bad
-    # directive anywhere still fails the configuration-load gate.
-    other_ids = [i for i in re.findall(r"\bid:(\d+)", conf.read_text()) if i not in enabled]
+def apache_servers(base, port, conf, other_ids):
     modules = Path("/usr/lib/apache2/modules")
     php_module = next(modules.glob("libphp*.so"))
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-    with tempfile.TemporaryDirectory(prefix="csm-modsec-") as tmp:
-        base = Path(tmp)
-        base.chmod(0o755)
-        (base / "index.php").write_text('''<?php
-// Mirror the relevant PHP/WordPress coercions, without a database or WordPress
-// installation. The integration assertions below pin PHP's real cookie parser.
-// LiteSpeed Cache 6.3 router.cls.php::is_role_simulation compares with !=;
-// WordPress 6.6.1 WP_User::get_data_by requires is_numeric before casting IDs.
-$role = $_COOKIE['litespeed_role'] ?? '';
-$hash = $_COOKIE['litespeed_hash'] ?? '';
-header('Content-Type: application/json');
-echo json_encode([
-    'user' => is_numeric($role) ? (int) $role : 0,
-    'hash_matches' => $hash == 'Ab3Xz9' || $hash == '123456',
-    'method' => strtoupper($_GET['_method'] ?? $_SERVER['HTTP_X_HTTP_METHOD_OVERRIDE'] ?? $_SERVER['REQUEST_METHOD']),
-    'rest_route' => $_GET['rest_route'] ?? null,
-    // rest_api_loaded() trims both slash forms before REST dispatch.
-    'trimmed_route' => rtrim($_GET['rest_route'] ?? '', "/\\\\"),
-]);
-''')
-        apache_conf = base / "httpd.conf"
-        apache_conf.write_text(f'''
+    apache_conf = base / "httpd.conf"
+    apache_conf.write_text(f'''
 ServerRoot "{base}"
 ServerName localhost
 Listen 127.0.0.1:{port}
@@ -398,20 +375,92 @@ SecDataDir /tmp
 Include "{conf}"
 SecRuleRemoveById {' '.join(other_ids)}
 ''')
-        subprocess.run(["apache2", "-t", "-f", str(apache_conf)], check=True)
-        server = subprocess.Popen(["apache2", "-X", "-f", str(apache_conf)])
+    subprocess.run(["apache2", "-t", "-f", str(apache_conf)], check=True)
+    return [subprocess.Popen(["apache2", "-X", "-f", str(apache_conf)])]
+
+
+def nginx_servers(base, port, conf, other_ids):
+    """Start Nginx with ModSecurity 3 in front of PHP's own web server."""
+    module = next(p for d in ("/usr/lib/nginx/modules", "/usr/share/nginx/modules", "/usr/lib64/nginx/modules")
+                  for p in Path(d).glob("*modsecurity*.so"))
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        php_port = sock.getsockname()[1]
+    removed = "\n".join("SecRuleRemoveById " + i for i in other_ids)
+    (base / "modsec.conf").write_text(f"""SecRuleEngine On
+SecRequestBodyAccess On
+SecAuditEngine Off
+Include {conf}
+{removed}
+""")
+    temp = " ".join(f"{kind}_temp_path {base}/{kind};" for kind in ("client_body", "proxy", "fastcgi", "uwsgi", "scgi"))
+    nginx_conf = base / "nginx.conf"
+    nginx_conf.write_text(f"""load_module {module};
+worker_processes 1;
+daemon off;
+pid {base}/nginx.pid;
+error_log {base}/error.log info;
+events {{}}
+http {{
+    access_log off;
+    client_max_body_size 50m;
+    client_body_buffer_size 1m;
+    {temp}
+    server {{
+        listen 127.0.0.1:{port};
+        modsecurity on;
+        modsecurity_rules_file {base}/modsec.conf;
+        location / {{ proxy_pass http://127.0.0.1:{php_port}; }}
+    }}
+}}
+""")
+    subprocess.run(["nginx", "-t", "-q", "-c", str(nginx_conf)], check=True)
+    php = subprocess.Popen(["php", "-S", f"127.0.0.1:{php_port}", str(base / "index.php")],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return [subprocess.Popen(["nginx", "-c", str(nginx_conf)], stderr=subprocess.DEVNULL), php]
+
+
+def run_group(conf, enabled, cases, probe_fn=None, nginx=False):
+    # Parse the complete file before excluding unrelated denies, so a bad
+    # directive anywhere still fails the configuration-load gate.
+    other_ids = [i for i in re.findall(r"\bid:(\d+)", conf.read_text()) if i not in enabled]
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    with tempfile.TemporaryDirectory(prefix="csm-modsec-") as tmp:
+        base = Path(tmp)
+        base.chmod(0o755)
+        (base / "index.php").write_text('''<?php
+// Mirror the relevant PHP/WordPress coercions, without a database or WordPress
+// installation. The integration assertions below pin PHP's real cookie parser.
+// LiteSpeed Cache 6.3 router.cls.php::is_role_simulation compares with !=;
+// WordPress 6.6.1 WP_User::get_data_by requires is_numeric before casting IDs.
+$role = $_COOKIE['litespeed_role'] ?? '';
+$hash = $_COOKIE['litespeed_hash'] ?? '';
+header('Content-Type: application/json');
+echo json_encode([
+    'user' => is_numeric($role) ? (int) $role : 0,
+    'hash_matches' => $hash == 'Ab3Xz9' || $hash == '123456',
+    'method' => strtoupper($_GET['_method'] ?? $_SERVER['HTTP_X_HTTP_METHOD_OVERRIDE'] ?? $_SERVER['REQUEST_METHOD']),
+    'rest_route' => $_GET['rest_route'] ?? null,
+    // rest_api_loaded() trims both slash forms before REST dispatch.
+    'trimmed_route' => rtrim($_GET['rest_route'] ?? '', "/\\\\"),
+]);
+''')
+        servers = (nginx_servers if nginx else apache_servers)(base, port, conf, other_ids)
         failures = []
         try:
             for _ in range(100):
-                if server.poll() is not None:
+                if any(server.poll() is not None for server in servers):
                     raise RuntimeError((base / "error.log").read_text())
                 try:
-                    request(port, "GET", "/", "", {})
-                    break
+                    if request(port, "GET", "/", "", {})[0] == 200:
+                        break
                 except ConnectionRefusedError:
-                    time.sleep(0.05)
+                    pass
+                time.sleep(0.05)
             else:
-                raise RuntimeError("Apache did not start")
+                raise RuntimeError("the web server did not start")
             if probe_fn is not None:
                 return probe_fn(port, base / "error.log")
             # Verify PHP's real query/header parsing independently of cookies.
@@ -423,6 +472,8 @@ SecRuleRemoveById {' '.join(other_ids)}
             count = 0
             for name, method, uri, cookie, headers, blocked in cases():
                 count += 1
+                if nginx and any(not re.fullmatch(r"[A-Za-z0-9-]+", header) for header in headers):
+                    blocked = False  # Nginx drops the header before PHP sees it
                 status, body = request(port, method, uri, cookie, headers)
                 if status != (403 if blocked else 200):
                     failures.append(f"{name}: HTTP {status}, expected {'403' if blocked else '200'}")
@@ -450,29 +501,31 @@ SecRuleRemoveById {' '.join(other_ids)}
                 print((base / "error.log").read_text()[-5000:])
             return count, failures
         finally:
-            server.terminate()
-            server.wait(timeout=5)
+            for server in servers:
+                server.terminate()
+                server.wait(timeout=5)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--conf", type=Path, default=ROOT / "configs/csm_modsec_custom.conf")
+    parser.add_argument("--nginx", action="store_true", help="use Nginx and ModSecurity 3")
     args = parser.parse_args()
     conf = args.conf.resolve()
     failed = False
     for label, enabled, cases in GROUPS:
-        count, failures = run_group(conf, enabled, cases)
+        count, failures = run_group(conf, enabled, cases, nginx=args.nginx)
         for failure in failures:
             print(f"FAIL [{label}]:", failure)
         print(f"{label}: {count} ModSecurity request cases; {len(failures)} failures")
         failed = failed or bool(failures)
-    count, failures = run_group(conf, ("900133", "900134"), lambda: (), upload_progress_probes)
+    count, failures = run_group(conf, ("9900133", "9900134"), lambda: (), upload_progress_probes, args.nginx)
     for failure in failures:
         print("FAIL [upload progress]:", failure)
     print(f"upload progress: {count} ModSecurity request cases; {len(failures)} failures")
     failed = failed or bool(failures)
-    for enabled in (("900135", "900136"), ("900135",), ("900136",)):
-        count, failures = run_group(conf, enabled, lambda: (), partial(comment_payload_probes, enabled=enabled))
+    for enabled in (("9900135", "9900136"), ("9900135",), ("9900136",)):
+        count, failures = run_group(conf, enabled, lambda: (), partial(comment_payload_probes, enabled=enabled), args.nginx)
         for failure in failures:
             print(f"FAIL [comment payload {enabled}]:", failure)
         print(f"comment payload {enabled}: {count} ModSecurity request cases; {len(failures)} failures")

@@ -23,7 +23,7 @@ func seedModSecHistory(t *testing.T) (*store.DB, string) {
 			Check:     check,
 			SourceIP:  ip,
 			Domain:    domain,
-			Details:   "Rule: 900116\nMessage: scanner\nHostname: " + domain + "\nURI: " + uri + "\nRaw: x",
+			Details:   "Rule: 9900116\nMessage: scanner\nHostname: " + domain + "\nURI: " + uri + "\nRaw: x",
 			Timestamp: now.Add(-time.Duration(ageMin) * time.Minute),
 		}
 	}
@@ -117,7 +117,7 @@ func TestModSecEnricherUsesLiveEscalationWindow(t *testing.T) {
 		Check:     "modsec_block_realtime",
 		SourceIP:  ip,
 		Domain:    "old-window.example.ro",
-		Details:   "Rule: 900116\nMessage: scanner\nHostname: old-window.example.ro\nURI: /late-hit\nRaw: x",
+		Details:   "Rule: 9900116\nMessage: scanner\nHostname: old-window.example.ro\nURI: /late-hit\nRaw: x",
 		Timestamp: time.Now().Add(-30 * time.Minute),
 	}}); err != nil {
 		t.Fatal(err)

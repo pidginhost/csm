@@ -305,7 +305,7 @@ sudo dnf install -y nginx-mod-http-modsecurity
 sudo systemctl restart nginx
 ```
 
-After installing ModSecurity, run `csm check`. The `waf_status` finding should disappear.
+After installing ModSecurity, set `SecRuleEngine On` in its configuration; most packages start with `DetectionOnly`. In Nginx, also turn it on for your sites with `modsecurity on`. Then run `csm webserver-integration modsec install` to add the CSM rules at once, and `csm doctor` to check them. See [Where CSM installs its rules](modsecurity.md#where-csm-installs-its-rules).
 
 ## Filesystem layout
 

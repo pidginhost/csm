@@ -170,17 +170,8 @@ func reloadRunningApache(info platform.Info, r cmdRunner) (bool, error) {
 	h := newApacheHandler(info, r)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	out, err := r.Run(ctx, "systemctl", "is-active", h.unit)
-	if err != nil {
-		// Exit 4 means absent. Exit 3 also covers a unit in transition,
-		// whose workers may still have the old PHP settings.
-		state := strings.TrimSpace(string(out))
-		var exit interface{ ExitCode() int }
-		if errors.As(err, &exit) && (exit.ExitCode() == 4 ||
-			exit.ExitCode() == 3 && (state == "inactive" || state == "failed")) {
-			return false, nil
-		}
-		return false, fmt.Errorf("systemctl is-active %s: %w\n%s", h.unit, err, state)
+	if running, err := unitRunning(ctx, r, h.unit); err != nil || !running {
+		return false, err
 	}
 	if err := h.Validate(); err != nil {
 		return false, err
@@ -194,6 +185,23 @@ func reloadRunningApache(info platform.Info, r cmdRunner) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+// unitRunning reports whether systemd has the unit up. A unit in transition is
+// an error: its workers may still have the old settings.
+func unitRunning(ctx context.Context, r cmdRunner, unit string) (bool, error) {
+	out, err := r.Run(ctx, "systemctl", "is-active", unit)
+	if err == nil {
+		return true, nil
+	}
+	// Exit 4 means absent. Exit 3 also covers a unit in transition.
+	state := strings.TrimSpace(string(out))
+	var exit interface{ ExitCode() int }
+	if errors.As(err, &exit) && (exit.ExitCode() == 4 ||
+		exit.ExitCode() == 3 && (state == "inactive" || state == "failed")) {
+		return false, nil
+	}
+	return false, fmt.Errorf("systemctl is-active %s: %w\n%s", unit, err, state)
 }
 
 // cmdRunner is the injection seam tests use to mock exec. The real

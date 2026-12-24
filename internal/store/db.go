@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -217,10 +216,10 @@ const (
 	modsecNoEscalateBrowserSeededKey        = "modsec:no_escalate_seeded_900134"
 	modsecNoEscalateCommentBrowserSeededKey = "modsec:no_escalate_seeded_900136"
 	modsecNoEscalateCrawlerActionSeededKey  = "modsec:no_escalate_seeded_900137"
-	defaultModSecNoEscalateWPEnumerationID  = 900112
-	defaultModSecNoEscalateBrowserUploadID  = 900134
-	defaultModSecNoEscalateBrowserCommentID = 900136
-	defaultModSecNoEscalateCrawlerActionID  = 900137
+	defaultModSecNoEscalateWPEnumerationID  = 9900112
+	defaultModSecNoEscalateBrowserUploadID  = 9900134
+	defaultModSecNoEscalateBrowserCommentID = 9900136
+	defaultModSecNoEscalateCrawlerActionID  = 9900137
 )
 
 // denyOnlyRuleSeeds are rules whose denies must not ban the sender. A
@@ -255,11 +254,11 @@ func (db *DB) seedDefaultModSecNoEscalateRules() error {
 			}
 		} else if meta.Get([]byte(modsecNoEscalateSeededKey)) == nil {
 			// WordPress user enumeration is blocked at the HTTP layer only.
-			ids = append(ids, defaultModSecNoEscalateWPEnumerationID)
+			ids = appendRuleForms(ids, defaultModSecNoEscalateWPEnumerationID)
 		}
 		for _, seed := range denyOnlyRuleSeeds {
-			if meta.Get([]byte(seed.key)) == nil && !slices.Contains(ids, seed.id) {
-				ids = append(ids, seed.id)
+			if meta.Get([]byte(seed.key)) == nil {
+				ids = appendRuleForms(ids, seed.id)
 			}
 		}
 		val, err := json.Marshal(ids)

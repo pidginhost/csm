@@ -18,7 +18,7 @@ func TestEmbeddedModSecBlocksWP2ShellUserAgent(t *testing.T) {
 	if !strings.Contains(conf, `SecRule REQUEST_HEADERS:User-Agent "@contains wp2shell"`) {
 		t.Error("modsec ruleset does not block the wp2shell User-Agent")
 	}
-	if !strings.Contains(conf, "id:900122,phase:1,deny,status:403,log,t:none,t:lowercase") {
+	if !strings.Contains(conf, "id:9900122,phase:1,deny,status:403,log,t:none,t:lowercase") {
 		t.Error("wp2shell User-Agent rule is case-sensitive")
 	}
 }
@@ -29,23 +29,23 @@ func TestEmbeddedModSecBlocksWP2ShellUserAgent(t *testing.T) {
 // accepts a single-quoted field name that ModSecurity keeps verbatim.
 //
 // A third-party page or email can make a visitor's browser send the field, and
-// 900133 bans on the first deny. Only requests without browser request headers
-// reach 900133; browser-sent ones are still denied, by 900134.
+// 9900133 bans on the first deny. Only requests without browser request headers
+// reach 9900133; browser-sent ones are still denied, by 9900134.
 func TestEmbeddedModSecBlocksPHPUploadProgressField(t *testing.T) {
 	conf := string(embeddedModSec)
 	const field = `SecRule ARGS_NAMES "@contains php_session_upload_progress" "t:none,t:lowercase"`
 	const tool = `SecRule REQUEST_METHOD "!@rx ^(?:GET|HEAD)$" \` + "\n" +
-		`    "id:900133,phase:2,deny,status:403,log,t:none,\` + "\n" +
+		`    "id:9900133,phase:2,deny,status:403,log,t:none,\` + "\n" +
 		`    msg:'CSM VP: PHP session upload progress field (PHP2Shell)',chain"` + "\n" +
 		`SecRule &REQUEST_HEADERS:Origin "@eq 0" "t:none,chain"` + "\n" +
 		`SecRule &REQUEST_HEADERS:Sec-Fetch-Site "@eq 0" "t:none,chain"` + "\n" + field + "\n"
 	const browser = `SecRule REQUEST_METHOD "!@rx ^(?:GET|HEAD)$" \` + "\n" +
-		`    "id:900134,phase:2,deny,status:403,log,t:none,\` + "\n" +
+		`    "id:9900134,phase:2,deny,status:403,log,t:none,\` + "\n" +
 		`    msg:'CSM VP: PHP session upload progress field from a browser (PHP2Shell)',chain"` + "\n" + field + "\n"
 	if !strings.Contains(conf, tool+browser) {
-		t.Error("modsec ruleset must deny the upload progress field, tool requests via 900133 before browser requests via 900134")
+		t.Error("modsec ruleset must deny the upload progress field, tool requests via 9900133 before browser requests via 9900134")
 	}
-	for _, id := range []string{"id:900133,", "id:900134,"} {
+	for _, id := range []string{"id:9900133,", "id:9900134,"} {
 		if got := strings.Count(conf, id); got != 1 {
 			t.Errorf("found %d %s rules, want 1", got, id)
 		}
@@ -85,15 +85,15 @@ func TestEmbeddedModSecRateLimitsRESTBatchEndpoint(t *testing.T) {
 		t.Error("batch counter update is not guarded by the final POST chain rule")
 	}
 	const limitGuard = "SecRule IP:BATCH_COUNT \"@gt 20\" \\\n" +
-		"    \"id:900124,phase:1,deny,status:429,log,msg:'CSM: REST batch endpoint rate limit',\\\n" +
+		"    \"id:9900124,phase:1,deny,status:429,log,msg:'CSM: REST batch endpoint rate limit',\\\n" +
 		"    chain\""
 	if !strings.Contains(batchBlock, limitGuard) {
 		t.Error("batch deny rule does not enforce the expected counter threshold and action")
 	}
-	if got := strings.Count(batchBlock, "id:900123"); got != 1 {
+	if got := strings.Count(batchBlock, "id:9900123"); got != 1 {
 		t.Errorf("found %d batch counter rule IDs, want 1", got)
 	}
-	if got := strings.Count(batchBlock, "id:900124"); got != 1 {
+	if got := strings.Count(batchBlock, "id:9900124"); got != 1 {
 		t.Errorf("found %d batch deny rule IDs, want 1", got)
 	}
 	patterns := regexp.MustCompile(`SecRule REQUEST_URI "@rx ([^"]+)"`).FindAllStringSubmatch(batchBlock, -1)
@@ -168,14 +168,14 @@ func TestModSecSyncedCopyPreservesEmbeddedProtections(t *testing.T) {
 	conf := string(embeddedModSec)
 	for _, want := range []string{
 		"SecRule REQUEST_URI \"/xmlrpc\\.php$\" \\\n" +
-			"    \"id:900006,phase:1,pass,nolog,\\\n" +
+			"    \"id:9900006,phase:1,pass,nolog,\\\n" +
 			"    setvar:ip.xmlrpc_count=+1,\\\n" +
 			"    expirevar:ip.xmlrpc_count=600\"",
 		"SecRule IP:XMLRPC_COUNT \"@gt 10\" \\\n" +
-			"    \"id:900007,phase:1,deny,status:429,log,msg:'CSM: XML-RPC rate limit exceeded',\\\n" +
+			"    \"id:9900007,phase:1,deny,status:429,log,msg:'CSM: XML-RPC rate limit exceeded',\\\n" +
 			"    chain\"",
-		`id:900120,phase:1,deny,status:403,log,msg:'CSM: Blocked wp-coder preview endpoint'`,
-		`id:900121,phase:1,deny,status:403,log,msg:'CSM: Blocked wp-coder attributes endpoint'`,
+		`id:9900120,phase:1,deny,status:403,log,msg:'CSM: Blocked wp-coder preview endpoint'`,
+		`id:9900121,phase:1,deny,status:403,log,msg:'CSM: Blocked wp-coder attributes endpoint'`,
 	} {
 		if got := strings.Count(conf, want); got != 1 {
 			t.Errorf("found %d copies of synced protection %q, want 1", got, want)
@@ -198,7 +198,7 @@ func TestEmbeddedModSecRuleIDsAreUniqueAndAvoidOperatorRange(t *testing.T) {
 			t.Errorf("ModSecurity rule ID %d is duplicated", id)
 		}
 		seen[id] = true
-		if id >= 900200 && id <= 900205 {
+		if id >= 9900200 && id <= 9900205 {
 			t.Errorf("ModSecurity rule ID %d collides with the operator-managed range", id)
 		}
 	}
@@ -207,7 +207,7 @@ func TestEmbeddedModSecRuleIDsAreUniqueAndAvoidOperatorRange(t *testing.T) {
 func TestModSecBlocksWP2ShellFingerprintParameter(t *testing.T) {
 	conf := string(embeddedModSec)
 	const rule = "SecRule ARGS_GET_NAMES \"@streq _w2s\" \\\n" +
-		"    \"id:900125,phase:1,deny,status:403,log,t:none,t:urlDecodeUni,t:lowercase,msg:'CSM: Blocked wp2shell tool fingerprint'\""
+		"    \"id:9900125,phase:1,deny,status:403,log,t:none,t:urlDecodeUni,t:lowercase,msg:'CSM: Blocked wp2shell tool fingerprint'\""
 	if got := strings.Count(conf, rule); got != 1 {
 		t.Fatalf("found %d normalized wp2shell fingerprint rules, want 1", got)
 	}
@@ -221,7 +221,7 @@ func TestModSecBlocksEncodedWP2ShellFingerprint(t *testing.T) {
 	conf := string(embeddedModSec)
 	const pattern = `(?i)(?:^|&)(?:[+ ]|%(?:25)*20)*(?:_|[.]|%(?:25)*(?:5f|2e))(?:w|%(?:25)*77)(?:2|%(?:25)*32)(?:s|%(?:25)*73)=`
 	const rule = `SecRule QUERY_STRING "@rx ` + pattern + `" \` + "\n" +
-		`    "id:900126,phase:1,deny,status:403,log,t:none,msg:'CSM: Blocked wp2shell tool fingerprint (encoded)'"`
+		`    "id:9900126,phase:1,deny,status:403,log,t:none,msg:'CSM: Blocked wp2shell tool fingerprint (encoded)'"`
 	if got := strings.Count(conf, rule); got != 1 {
 		t.Fatalf("found %d encoded wp2shell fingerprint rules, want 1", got)
 	}
@@ -268,13 +268,13 @@ func TestModSecBlocksEncodedWP2ShellFingerprint(t *testing.T) {
 // protection was a hand-added rule on a single host.
 func TestModSecBlocksUltimateMemberPrivEsc(t *testing.T) {
 	conf := string(embeddedModSec)
-	if !strings.Contains(conf, "id:900127") {
+	if !strings.Contains(conf, "id:9900127") {
 		t.Fatal("CVE-2023-3460 virtual patch missing")
 	}
 	if !strings.Contains(conf, "CVE-2023-3460") {
 		t.Error("rule does not name the CVE it patches")
 	}
-	re := regexp.MustCompile(`SecRule ARGS_NAMES "@rx (\(\?i\)[^"]+)"[\s\S]{0,240}id:900127`)
+	re := regexp.MustCompile(`SecRule ARGS_NAMES "@rx (\(\?i\)[^"]+)"[\s\S]{0,240}id:9900127`)
 	m := re.FindStringSubmatch(conf)
 	if m == nil {
 		t.Fatal("CVE-2023-3460 rule does not match on ARGS_NAMES")
@@ -338,7 +338,7 @@ func TestModSecBlocksUltimateMemberPrivEsc(t *testing.T) {
 			t.Errorf("priv-esc rule misses encoded argument %q after transforms (%q)", encoded.arg, arg)
 		}
 	}
-	if !strings.Contains(conf, "id:900127,phase:2,deny,status:403,log,t:none,t:urlDecodeUni") {
+	if !strings.Contains(conf, "id:9900127,phase:2,deny,status:403,log,t:none,t:urlDecodeUni") {
 		t.Error("priv-esc rule does not URL-decode argument names before matching")
 	}
 	// wp-admin must be exempt so operators can still assign roles, but a
@@ -383,7 +383,7 @@ func TestModSecBlocksUltimateMemberPrivEsc(t *testing.T) {
 	if !strings.Contains(conf, `SecRule REQUEST_FILENAME "!@rx`) {
 		t.Error("exemption must read REQUEST_FILENAME; REQUEST_URI carries the query string")
 	}
-	if strings.Contains(conf, `id:900127`) && strings.Contains(conf, `SecRule REQUEST_URI "!@rx (?i)(?:^|/)wp-admin`) {
+	if strings.Contains(conf, `id:9900127`) && strings.Contains(conf, `SecRule REQUEST_URI "!@rx (?i)(?:^|/)wp-admin`) {
 		t.Error("exemption still reads REQUEST_URI, which a query value can satisfy")
 	}
 }
@@ -396,8 +396,8 @@ func TestModSecBlocksUltimateMemberPrivEsc(t *testing.T) {
 // is what this patch is for.
 func TestModSecBlocksLiteSpeedRoleSimulation(t *testing.T) {
 	conf := string(embeddedModSec)
-	if !strings.Contains(conf, "id:900128") {
-		t.Fatal("id:900128 missing: no virtual patch for CVE-2024-28000")
+	if !strings.Contains(conf, "id:9900128") {
+		t.Fatal("id:9900128 missing: no virtual patch for CVE-2024-28000")
 	}
 	if !strings.Contains(conf, "CVE-2024-28000") {
 		t.Fatal("rules do not name CVE-2024-28000")
@@ -450,7 +450,7 @@ func liteSpeedSimulationChains(t *testing.T) [][]string {
 			t.Errorf("link %d: chain must be the last action", i)
 		}
 		if i%3 == 0 {
-			for _, required := range []string{"id:" + strconv.Itoa(900128+i/3), "phase:1", "deny", "status:403", "log", "t:none"} {
+			for _, required := range []string{"id:" + strconv.Itoa(9900128+i/3), "phase:1", "deny", "status:403", "log", "t:none"} {
 				if !strings.Contains(link[4], required) {
 					t.Errorf("chain starter %d missing %s", i, required)
 				}
@@ -592,7 +592,7 @@ func TestModSecUserEnumerationChainSyntax(t *testing.T) {
 		want := []string{"t:none"}
 		switch i {
 		case 0, 1, 2:
-			want = append(want, "id:"+strconv.Itoa(900130+i), "phase:1", "pass", "nolog")
+			want = append(want, "id:"+strconv.Itoa(9900130+i), "phase:1", "pass", "nolog")
 			value := "1"
 			if i == 2 {
 				value = "0"
@@ -602,7 +602,7 @@ func TestModSecUserEnumerationChainSyntax(t *testing.T) {
 				want = append(want, "t:urlDecode", "t:normalizePath")
 			}
 		case 3:
-			want = append(want, "id:900112", "phase:1", "deny", "status:403", "log",
+			want = append(want, "id:9900112", "phase:1", "deny", "status:403", "log",
 				"msg:'CSMVP:WordPressuserenumerationblocked'", "chain")
 		}
 		if len(actions) != len(want) {

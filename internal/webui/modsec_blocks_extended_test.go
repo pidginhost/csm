@@ -33,10 +33,10 @@ func TestModSecBlocksExtendedFieldsPopulated(t *testing.T) {
 	older := now.Add(-30 * time.Minute)
 
 	if err := sdb.AppendHistory([]alert.Finding{
-		modsecBlock("203.0.113.50", "example.com", "/wp-login.php", "900113", older),
-		modsecBlock("203.0.113.50", "example.com", "/wp-login.php", "900113", now.Add(-15*time.Minute)),
-		modsecBlock("203.0.113.50", "shop.example.com", "/admin", "900116", now.Add(-5*time.Minute)),
-		modsecBlock("203.0.113.50", "example.com", "/wp-admin/index.php", "900113", now),
+		modsecBlock("203.0.113.50", "example.com", "/wp-login.php", "9900113", older),
+		modsecBlock("203.0.113.50", "example.com", "/wp-login.php", "9900113", now.Add(-15*time.Minute)),
+		modsecBlock("203.0.113.50", "shop.example.com", "/admin", "9900116", now.Add(-5*time.Minute)),
+		modsecBlock("203.0.113.50", "example.com", "/wp-admin/index.php", "9900113", now),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -55,13 +55,13 @@ func TestModSecBlocksExtendedFieldsPopulated(t *testing.T) {
 
 	var row modsecBlockView
 	for _, candidate := range resp {
-		if candidate.RuleID == "900113" {
+		if candidate.RuleID == "9900113" {
 			row = candidate
 			break
 		}
 	}
 	if row.RuleID == "" {
-		t.Fatalf("missing row for rule 900113: %+v", resp)
+		t.Fatalf("missing row for rule 9900113: %+v", resp)
 	}
 	if row.Hits != 3 {
 		t.Errorf("Hits = %d, want 3", row.Hits)
@@ -100,13 +100,13 @@ func TestModSecBlocksExtendedFieldsPopulated(t *testing.T) {
 
 	var second modsecBlockView
 	for _, candidate := range resp {
-		if candidate.RuleID == "900116" {
+		if candidate.RuleID == "9900116" {
 			second = candidate
 			break
 		}
 	}
 	if second.RuleID == "" {
-		t.Fatalf("missing row for rule 900116: %+v", resp)
+		t.Fatalf("missing row for rule 9900116: %+v", resp)
 	}
 	if second.Hits != 1 {
 		t.Errorf("second Hits = %d, want 1", second.Hits)
@@ -124,7 +124,7 @@ func TestModSecBlocksLegacyFieldsUnchanged(t *testing.T) {
 
 	now := time.Now()
 	if err := sdb.AppendHistory([]alert.Finding{
-		modsecBlock("198.51.100.7", "site.test", "/x", "900113", now),
+		modsecBlock("198.51.100.7", "site.test", "/x", "9900113", now),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -146,8 +146,8 @@ func TestModSecBlocksLegacyFieldsUnchanged(t *testing.T) {
 func TestDeduplicateModSecFindingsKeepsDifferentDatesSameClockSecond(t *testing.T) {
 	base := time.Date(2026, 5, 10, 15, 4, 5, 500, time.UTC)
 	findings := []alert.Finding{
-		modsecBlock("198.51.100.30", "site.test", "/today", "900113", base),
-		modsecBlock("198.51.100.30", "site.test", "/yesterday", "900113", base.Add(-23*time.Hour)),
+		modsecBlock("198.51.100.30", "site.test", "/today", "9900113", base),
+		modsecBlock("198.51.100.30", "site.test", "/yesterday", "9900113", base.Add(-23*time.Hour)),
 	}
 
 	got := deduplicateModSecFindings(findings)
@@ -162,9 +162,9 @@ func TestModSecEventsReturnsNewestFirst(t *testing.T) {
 
 	now := time.Now()
 	if err := sdb.AppendHistory([]alert.Finding{
-		modsecBlock("198.51.100.20", "site.test", "/old", "900113", now.Add(-20*time.Minute)),
-		modsecBlock("198.51.100.21", "site.test", "/newer", "900113", now.Add(-10*time.Minute)),
-		modsecBlock("198.51.100.22", "site.test", "/newest", "900113", now.Add(-1*time.Minute)),
+		modsecBlock("198.51.100.20", "site.test", "/old", "9900113", now.Add(-20*time.Minute)),
+		modsecBlock("198.51.100.21", "site.test", "/newer", "9900113", now.Add(-10*time.Minute)),
+		modsecBlock("198.51.100.22", "site.test", "/newest", "9900113", now.Add(-1*time.Minute)),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +191,7 @@ func TestModSecEventsExposeISOTimestamp(t *testing.T) {
 
 	ts := time.Now().Add(-5 * time.Minute)
 	if err := sdb.AppendHistory([]alert.Finding{
-		modsecBlock("198.51.100.30", "site.test", "/hit", "900113", ts),
+		modsecBlock("198.51.100.30", "site.test", "/hit", "9900113", ts),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +223,7 @@ func TestModSecBlocksReadScopeAccess(t *testing.T) {
 	sdb := store.Global()
 	now := time.Now()
 	if err := sdb.AppendHistory([]alert.Finding{
-		modsecBlock("198.51.100.10", "site.test", "/x", "900116", now),
+		modsecBlock("198.51.100.10", "site.test", "/x", "9900116", now),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +247,7 @@ func TestModSecBlocksReportsHistoryScanTruncation(t *testing.T) {
 	now := time.Now().Add(-time.Minute)
 	findings := make([]alert.Finding, 0, modsecFindingsScanCap+1)
 	for i := 0; i < modsecFindingsScanCap+1; i++ {
-		findings = append(findings, modsecBlock("198.51.100.99", "site.test", "/wp-login.php", "900113", now))
+		findings = append(findings, modsecBlock("198.51.100.99", "site.test", "/wp-login.php", "9900113", now))
 	}
 	if err := sdb.AppendHistory(findings); err != nil {
 		t.Fatal(err)
@@ -285,9 +285,9 @@ func TestModSecBlocksMarksEscalatedAddresses(t *testing.T) {
 			SourceIP: ip, Message: "Escalated block from " + ip, Details: "[client " + ip + "]", Timestamp: now}
 	}
 	if err := store.Global().AppendHistory([]alert.Finding{
-		modsecBlock("203.0.113.50", "example.com", "/a", "900001", now),
-		modsecBlock("203.0.113.50", "example.com", "/b", "900002", now),
-		modsecBlock("203.0.113.51", "example.com", "/c", "900001", now),
+		modsecBlock("203.0.113.50", "example.com", "/a", "9900001", now),
+		modsecBlock("203.0.113.50", "example.com", "/b", "9900002", now),
+		modsecBlock("203.0.113.51", "example.com", "/c", "9900001", now),
 		escalation("203.0.113.50"),
 		escalation("203.0.113.52"),
 	}); err != nil {

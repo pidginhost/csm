@@ -68,6 +68,8 @@ func TestParseWebserverIntegrationArgs(t *testing.T) {
 		{[]string{"peer-log", "remove"}, "remove", true, false, true},
 		{[]string{"peer-log", "upgrade"}, "", false, false, false},
 		{[]string{"peer-log"}, "", false, false, false},
+		{[]string{"modsec", "remove"}, "", false, false, false},
+		{[]string{"modsec"}, "", false, false, false},
 		{[]string{"bogus"}, "", false, false, false},
 		// The configuration flags every csm command reads stay accepted.
 		{[]string{"install", "--config", "/etc/csm/csm.yaml"}, "install", false, false, true},
@@ -86,9 +88,17 @@ func TestParseWebserverIntegrationArgs(t *testing.T) {
 		{[]string{"peer-log", "install", "remove"}, "", false, false, false},
 		{[]string{"remove", "peer-log"}, "", false, false, false},
 	} {
-		verb, peerLog, asJSON, ok := parseWebserverIntegrationArgs(tc.args)
-		if ok != tc.ok || ok && (verb != tc.verb || peerLog != tc.peerLog || asJSON != tc.json) {
-			t.Errorf("parse(%q) = %q %v %v %v, want %q %v %v %v", tc.args, verb, peerLog, asJSON, ok, tc.verb, tc.peerLog, tc.json, tc.ok)
+		verb, group, asJSON, ok := parseWebserverIntegrationArgs(tc.args)
+		if peerLog := group == "peer-log"; ok != tc.ok || ok && (verb != tc.verb || peerLog != tc.peerLog || asJSON != tc.json) {
+			t.Errorf("parse(%q) = %q %q %v %v, want %q %v %v %v", tc.args, verb, group, asJSON, ok, tc.verb, tc.peerLog, tc.json, tc.ok)
+		}
+	}
+}
+
+func TestParseWebserverIntegrationModSecArgs(t *testing.T) {
+	for _, want := range []string{"install", "status"} {
+		if verb, group, asJSON, ok := parseWebserverIntegrationArgs([]string{"modsec", want, "--json"}); !ok || verb != want || group != "modsec" || !asJSON {
+			t.Errorf("modsec %s = %q %q %v %v", want, verb, group, asJSON, ok)
 		}
 	}
 }

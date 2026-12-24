@@ -45,13 +45,13 @@ func ruleDirectives(raw string) string {
 	return strings.Join(kept, "\n")
 }
 
-func commentPayloadChain(t *testing.T) string { return commentPayloadChainByID(t, 900135) }
+func commentPayloadChain(t *testing.T) string { return commentPayloadChainByID(t, 9900135) }
 
-// browserMarkerChecks are the chained conditions that keep 900135 to
-// requests carrying neither browser header, as 900133 does.
+// browserMarkerChecks are the chained conditions that keep 9900135 to
+// requests carrying neither browser header, as 9900133 does.
 const browserMarkerChecks = "\nSecRule &REQUEST_HEADERS:Origin \"@eq 0\" \"t:none,chain\"\nSecRule &REQUEST_HEADERS:Sec-Fetch-Site \"@eq 0\" \"t:none,chain\"\n"
 
-// commentPayloadRule compiles both @rx operands of the 900135 chain with Go
+// commentPayloadRule compiles both @rx operands of the 9900135 chain with Go
 // regexp, which also proves they stay RE2-compatible.
 func commentPayloadRule(t *testing.T) (pathRE, argsRE *regexp.Regexp) {
 	t.Helper()
@@ -63,38 +63,38 @@ func commentPayloadRule(t *testing.T) (pathRE, argsRE *regexp.Regexp) {
 	rules := operand.FindAllStringSubmatch(chain, -1)
 	if len(rules) != 2 || rules[0][1] != "REQUEST_FILENAME" || rules[0][3] != "t:none,t:urlDecodeUni,t:normalizePath,chain" ||
 		rules[1][1] != "ARGS" || rules[1][3] != "t:none,t:lowercase" {
-		t.Fatal("900135 must check the decoded, normalized path then the lowercased fields")
+		t.Fatal("9900135 must check the decoded, normalized path then the lowercased fields")
 	}
 	return regexp.MustCompile(rules[0][2]), regexp.MustCompile(rules[1][2])
 }
 
 func TestCommentPayloadRuleShape(t *testing.T) {
 	conf := string(embeddedModSec)
-	if n := strings.Count(conf, "id:900135,"); n != 1 {
-		t.Fatalf("rule 900135 defined %d times, want 1", n)
+	if n := strings.Count(conf, "id:9900135,"); n != 1 {
+		t.Fatalf("rule 9900135 defined %d times, want 1", n)
 	}
 	head := commentPayloadChain(t)
 	if strings.Contains(strings.ToLower(head), "logdata:") {
-		t.Fatal("900135 must keep submitted fields out of logdata")
+		t.Fatal("9900135 must keep submitted fields out of logdata")
 	}
 	// LiteSpeed's engine is proven only with hex escapes and $; an escape it
 	// cannot parse silently disables the rule there.
 	for _, esc := range []string{`\z`, `\t`, `\n`, `\f`, `\r`, `\s`} {
 		if strings.Contains(head, esc) {
-			t.Fatalf("900135 uses %s; spell it as a hex escape or $", esc)
+			t.Fatalf("9900135 uses %s; spell it as a hex escape or $", esc)
 		}
 	}
 	if !strings.HasPrefix(head, `SecRule REQUEST_METHOD "@streq POST"`) {
-		t.Fatalf("900135 must start by matching POST only: %.80q", head)
+		t.Fatalf("9900135 must start by matching POST only: %.80q", head)
 	}
-	if !strings.Contains(head, "id:900135,phase:2,deny,status:403,log,t:none") {
-		t.Fatal("900135 must deny in phase 2 and log")
+	if !strings.Contains(head, "id:9900135,phase:2,deny,status:403,log,t:none") {
+		t.Fatal("9900135 must deny in phase 2 and log")
 	}
 	if !strings.Contains(head, "msg:'"+commentPayloadMsg+"'") {
-		t.Fatalf("900135 message must be %q", commentPayloadMsg)
+		t.Fatalf("9900135 message must be %q", commentPayloadMsg)
 	}
-	if modsecSingleHitRules[900135] {
-		t.Fatal("900135 must escalate on the normal hit count, not the first deny")
+	if modsecSingleHitRules[9900135] {
+		t.Fatal("9900135 must escalate on the normal hit count, not the first deny")
 	}
 	db, err := store.Open(t.TempDir())
 	if err != nil {
@@ -105,8 +105,8 @@ func TestCommentPayloadRuleShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if excluded[900135] {
-		t.Fatal("900135 must not be excluded from escalation by default")
+	if excluded[9900135] {
+		t.Fatal("9900135 must not be excluded from escalation by default")
 	}
 }
 
@@ -115,17 +115,17 @@ func TestCommentPayloadRuleShape(t *testing.T) {
 // patterns but excluded from firewall escalation by default.
 func TestCommentPayloadBrowserRuleSharesPatterns(t *testing.T) {
 	head := commentPayloadChain(t)
-	browser := commentPayloadChainByID(t, 900136)
-	if strings.Count(string(embeddedModSec), "id:900136,") != 1 {
-		t.Fatal("rule 900136 must be defined once")
+	browser := commentPayloadChainByID(t, 9900136)
+	if strings.Count(string(embeddedModSec), "id:9900136,") != 1 {
+		t.Fatal("rule 9900136 must be defined once")
 	}
 	if !strings.HasPrefix(browser, `SecRule REQUEST_METHOD "@streq POST"`) ||
-		!strings.Contains(browser, "id:900136,phase:2,deny,status:403,log,t:none") ||
+		!strings.Contains(browser, "id:9900136,phase:2,deny,status:403,log,t:none") ||
 		!strings.Contains(browser, "msg:'"+commentPayloadBrowserMsg+"'") {
-		t.Fatalf("900136 must deny POST in phase 2 with its own message: %.160q", browser)
+		t.Fatalf("9900136 must deny POST in phase 2 with its own message: %.160q", browser)
 	}
 	if !strings.Contains(browser, `SecRule REQUEST_HEADERS:Origin|REQUEST_HEADERS:Sec-Fetch-Site "@rx ^" "t:none,chain"`) || strings.Count(browser, "\nSecRule ") != 3 {
-		t.Fatal("900136 must require either browser header before checking the path and fields")
+		t.Fatal("9900136 must require either browser header before checking the path and fields")
 	}
 	tail := func(chain string) string {
 		_, after, found := strings.Cut(chain, "\nSecRule REQUEST_FILENAME ")
@@ -135,10 +135,10 @@ func TestCommentPayloadBrowserRuleSharesPatterns(t *testing.T) {
 		return after
 	}
 	if tail(head) != tail(browser) {
-		t.Fatal("900135 and 900136 must use the same path and field checks")
+		t.Fatal("9900135 and 9900136 must use the same path and field checks")
 	}
-	if modsecSingleHitRules[900136] {
-		t.Fatal("900136 must not ban on the first deny")
+	if modsecSingleHitRules[9900136] {
+		t.Fatal("9900136 must not ban on the first deny")
 	}
 	db, err := store.Open(t.TempDir())
 	if err != nil {
@@ -149,8 +149,8 @@ func TestCommentPayloadBrowserRuleSharesPatterns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !excluded[900136] {
-		t.Fatal("900136 must be excluded from escalation by default")
+	if !excluded[9900136] {
+		t.Fatal("9900136 must be excluded from escalation by default")
 	}
 }
 
@@ -171,13 +171,13 @@ func TestParseModSec_BrowserCommentPayloadDoesNotBanByDefault(t *testing.T) {
 				store.SetGlobal(prev)
 				_ = sdb.Close()
 			})
-			installModSecRegistryForTest(t, map[int]string{900136: "deny"})
+			installModSecRegistryForTest(t, map[int]string{9900136: "deny"})
 			cfg := &config.Config{}
 			cfg.Thresholds.ModSecEscalationHits = 3
 			cfg.Thresholds.ModSecEscalationWindowMin = 10
-			line := modsecApacheLine("203.0.113.73", "900136", commentPayloadBrowserMsg, "")
+			line := modsecApacheLine("203.0.113.73", "9900136", commentPayloadBrowserMsg, "")
 			if server == "litespeed" {
-				line = strings.Replace(liteSpeedTriggerLine210710, `"210710"`, `"900136"`, 1)
+				line = strings.Replace(liteSpeedTriggerLine210710, `"210710"`, `"9900136"`, 1)
 			}
 			for hit := 1; hit <= 10; hit++ {
 				findings := parseModSecLogLineDeduped(line, cfg)
@@ -189,7 +189,7 @@ func TestParseModSec_BrowserCommentPayloadDoesNotBanByDefault(t *testing.T) {
 					t.Fatalf("excluded deny %d emitted findings: %+v", hit, findings)
 				}
 			}
-			if err := sdb.RemoveModSecNoEscalateRule(900136); err != nil {
+			if err := sdb.RemoveModSecNoEscalateRule(9900136); err != nil {
 				t.Fatal(err)
 			}
 			for hit := 1; hit <= cfg.Thresholds.ModSecEscalationHits; hit++ {
@@ -343,13 +343,13 @@ func TestParseModSec_CommentPayloadEscalatesOnThirdDeny(t *testing.T) {
 				store.SetGlobal(prev)
 				_ = sdb.Close()
 			})
-			installModSecRegistryForTest(t, map[int]string{900135: "deny"})
+			installModSecRegistryForTest(t, map[int]string{9900135: "deny"})
 			cfg := &config.Config{}
 			cfg.Thresholds.ModSecEscalationHits = 3
 			cfg.Thresholds.ModSecEscalationWindowMin = 10
-			line := modsecApacheLine("203.0.113.71", "900135", commentPayloadMsg, "")
+			line := modsecApacheLine("203.0.113.71", "9900135", commentPayloadMsg, "")
 			if server == "litespeed" {
-				line = strings.Replace(liteSpeedTriggerLine210710, `"210710"`, `"900135"`, 1)
+				line = strings.Replace(liteSpeedTriggerLine210710, `"210710"`, `"9900135"`, 1)
 			}
 			for hit := 1; hit <= 3; hit++ {
 				findings := parseModSecLogLineDeduped(line, cfg)
@@ -391,14 +391,14 @@ func TestLiteSpeedCommentPayloadPairCountsOnce(t *testing.T) {
 		}
 		return "", false
 	}))
-	installModSecRegistryForTest(t, map[int]string{900135: "deny"})
+	installModSecRegistryForTest(t, map[int]string{9900135: "deny"})
 	w, path, ch := observingWatcher(t, checks.ProducerModSecLog)
 	w.handler = parseModSecLogLineDeduped
 	const ip = "203.0.113.72"
 	withGlobalStore(t, func(db *store.DB) {
 		for pair := 1; pair <= 3; pair++ {
-			native := strings.Replace(nativeMatch(pair, fmt.Sprintf("%s:5108%d", ip, pair)), `"900008"`, `"900135"`, 1)
-			apache := strings.Replace(apacheMatch(pair, ip, "Access denied with code 403"), `"900008"`, `"900135"`, 1)
+			native := strings.Replace(nativeMatch(pair, fmt.Sprintf("%s:5108%d", ip, pair)), `"9900008"`, `"9900135"`, 1)
+			apache := strings.Replace(apacheMatch(pair, ip, "Access denied with code 403"), `"9900008"`, `"9900135"`, 1)
 			appendLog(t, path, native+"\n")
 			w.readNewLines()
 			appendLog(t, path, apache+"\n")
@@ -416,7 +416,7 @@ func TestLiteSpeedCommentPayloadPairCountsOnce(t *testing.T) {
 			if pair == 1 && got[0].Severity != alert.High {
 				t.Fatalf("first deny severity = %v, want High", got[0].Severity)
 			}
-			if hits := db.GetModSecRuleHits()[900135].Hits; hits != pair {
+			if hits := db.GetModSecRuleHits()[9900135].Hits; hits != pair {
 				t.Fatalf("after pair %d: rule hits = %d, want %d", pair, hits, pair)
 			}
 		}

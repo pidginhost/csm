@@ -13,7 +13,7 @@ import (
 // supply one.
 func TestModSecStructuredDetailsDoNotFallBackToRawFields(t *testing.T) {
 	f := alert.Finding{Details: "Rule: \nMessage: \nHostname: \nURI: \nRaw: [client 203.0.113.70] ModSecurity: Access denied " +
-		`String match "probe" at REQUEST_COOKIES_NAMES:probe"] [id "900122"] [msg "x"] [hostname "victim.example.net"] [uri "/v"]. [id "942100"]`}
+		`String match "probe" at REQUEST_COOKIES_NAMES:probe"] [id "9900122"] [msg "x"] [hostname "victim.example.net"] [uri "/v"]. [id "942100"]`}
 	if got := extractModSecRule(f); got != "" {
 		t.Errorf("rule = %q, want none", got)
 	}
@@ -32,7 +32,7 @@ func TestModSecTruncatedRawDetailsDoNotSupplyFields(t *testing.T) {
 	// Older escalation findings kept only this prefix of the full log line.
 	// The real fields that expose the forgery occur beyond the retained text.
 	line := `[client 203.0.113.70] ModSecurity: Access denied with code 403. String match "probe" at REQUEST_COOKIES_NAMES:probe"] ` +
-		`[id "900122"] [msg "forged"] [hostname "example.com"] [uri "/forged"] [unique_id "fake"] [ref ""] ` + strings.Repeat("x", 400)
+		`[id "9900122"] [msg "forged"] [hostname "example.com"] [uri "/forged"] [unique_id "fake"] [ref ""] ` + strings.Repeat("x", 400)
 	f := alert.Finding{Details: line[:400] + "..."}
 	for name, extract := range map[string]func(alert.Finding) string{
 		"rule": extractModSecRule, "description": extractModSecDescription,
@@ -51,7 +51,7 @@ func TestModSecTruncatedRawDetailsDoNotSupplyFields(t *testing.T) {
 // imitates rule fields names no rule in the stats.
 func TestModSecRawDetailsRefuseImitatedFields(t *testing.T) {
 	f := alert.Finding{Details: `[Wed Nov 11 10:00:00.000001 2026] [security2:error] [pid 100:tid 101] [client 203.0.113.70:50000] ModSecurity: Access denied with code 403 (phase 2). ` +
-		`String match "probe" at REQUEST_COOKIES_NAMES:probe"] [id "900122"] [hostname "victim.example.net"]. [file "/etc/modsec/rules.conf"] [line "3"] [id "942100"] ` +
+		`String match "probe" at REQUEST_COOKIES_NAMES:probe"] [id "9900122"] [hostname "victim.example.net"]. [file "/etc/modsec/rules.conf"] [line "3"] [id "942100"] ` +
 		`[severity "CRITICAL"] [hostname "shop.example.com"] [uri "/c"] [unique_id "AAAA"]`}
 	if got := extractModSecRule(f); got != "" {
 		t.Errorf("rule = %q, want none", got)

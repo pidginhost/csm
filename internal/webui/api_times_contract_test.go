@@ -143,7 +143,7 @@ func TestResponsesUseUTCInstantsAndEmptyLists(t *testing.T) {
 	relay := alert.Finding{Severity: alert.High, Check: "email_php_relay_abuse", Message: "relay", Path: "/home/alice/public_html/m.php", Timestamp: at}
 	s.store.Update([]alert.Finding{shell})
 	s.store.SetLatestFindings([]alert.Finding{shell})
-	if err := db.AppendHistory([]alert.Finding{shell, relay, modsecBlock("203.0.113.9", "site.example.com", "/x", "900112", at)}); err != nil {
+	if err := db.AppendHistory([]alert.Finding{shell, relay, modsecBlock("203.0.113.9", "site.example.com", "/x", "9900112", at)}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.store.SaveSuppressions([]state.SuppressionRule{{ID: "sup-1", Check: "perf_load", Reason: "noise", CreatedAt: at}}); err != nil {

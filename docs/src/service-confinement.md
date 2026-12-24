@@ -12,9 +12,9 @@ The daemon can write these configuration directories when they exist:
 | --- | --- |
 | `/etc/modprobe.d` | Repair of an existing, opted-in AF_ALG mitigation marker |
 | `/etc/apache2/conf.d` | cPanel Apache/LiteSpeed challenge snippet, virtual patches, and default overrides |
-| `/etc/apache2/conf-enabled` | Debian Apache challenge snippet |
-| `/etc/httpd/conf.d` | RHEL Apache challenge snippet |
-| `/etc/nginx/conf.d` | Nginx challenge snippet |
+| `/etc/apache2/conf-enabled` | Debian Apache challenge snippet and CSM ModSecurity rules |
+| `/etc/httpd/conf.d` | RHEL Apache challenge snippet and CSM ModSecurity rules |
+| `/etc/nginx/conf.d` | Nginx challenge snippet and CSM ModSecurity rules |
 | `/usr/local/apache/conf` | Legacy Apache virtual patches and overrides |
 | `/usr/local/lsws/conf/templates` | Standalone LiteSpeed challenge template |
 

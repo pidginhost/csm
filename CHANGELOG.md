@@ -15,6 +15,16 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM reports changes to root startup files, scheduled jobs, login settings, system services and preloaded libraries, including changes made while monitoring was stopped.
 - With file quarantine on, CSM takes new libraries that no package owns off the system preload list and records how to undo it.
 
+### Added
+
+- CSM now installs its ModSecurity rules on Apache and Nginx servers without cPanel, where ModSecurity is in use.
+- `csm doctor` now warns when ModSecurity runs without the CSM rules, or when they only log.
+- The ModSec Rules page now works without any `modsec` settings.
+
+### Changed
+
+- CSM ModSecurity rules have new numbers that no longer clash with OWASP CRS. If your own configuration excludes one, `csm doctor` names the file to update.
+
 ### Fixed
 
 - Installing the CSM package in an unprivileged container now completes, with a warning when the container cannot protect the CSM binary.

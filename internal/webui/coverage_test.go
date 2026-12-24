@@ -1451,12 +1451,12 @@ func TestExtractModSecDescriptionCSMRuleFallback(t *testing.T) {
 	// LiteSpeed log format drops the [msg] field. CSM custom rules
 	// should fall back to the static description map.
 	tests := map[string]string{
-		"900009": "Blocked GSocket User-Agent",
-		"900122": "Blocked wp2shell exploit tool User-Agent",
-		"900123": "REST batch request counter",
-		"900124": "REST batch endpoint rate limit",
-		"900125": "Blocked wp2shell tool fingerprint",
-		"900126": "Blocked wp2shell tool fingerprint (encoded)",
+		"9900009": "Blocked GSocket User-Agent",
+		"9900122": "Blocked wp2shell exploit tool User-Agent",
+		"9900123": "REST batch request counter",
+		"9900124": "REST batch endpoint rate limit",
+		"9900125": "Blocked wp2shell tool fingerprint",
+		"9900126": "Blocked wp2shell tool fingerprint (encoded)",
 	}
 	for rule, want := range tests {
 		t.Run(rule, func(t *testing.T) {

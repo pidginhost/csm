@@ -125,8 +125,8 @@ func FuzzModSecJSONBody(f *testing.F) {
 // Request and message text cannot select an escalation exclusion. Only
 // the structured rule ID of an unambiguous match can do that.
 func FuzzModSecAuditExclusion(f *testing.F) {
-	f.Add(`[id "900137"]`)
-	f.Add(`{"details":{"ruleId":"900137"}}`)
+	f.Add(`[id "9900137"]`)
+	f.Add(`{"details":{"ruleId":"9900137"}}`)
 	f.Fuzz(func(t *testing.T, text string) {
 		encoded, err := json.Marshal(text)
 		if err != nil {

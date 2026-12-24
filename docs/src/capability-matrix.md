@@ -115,7 +115,6 @@ See [observe mode](observe-mode.md).
 ## The matrix
 
 <!-- BEGIN GENERATED MATRIX -->
-
 | Operation | Needs | Trigger | Risk tier | Writes | Turn it off | Action record | Without the privilege |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `state.control_socket`<br>create the private control socket used by operator commands | root | automatic | 0 | /var/run/csm | not configurable | no | CLI commands cannot reach the daemon |
@@ -162,6 +161,7 @@ See [observe mode](observe-mode.md).
 | `integrate.challenge_port_gate`<br>install the separate nftables port gate for the public challenge listener | CAP_NET_ADMIN, root | automatic | 2 | nftables:challenge port gate | `challenge.port_gate.enabled: false` | no | the listener remains reachable without the challenge port filter |
 | `integrate.challenge_snippet`<br>refresh the web server snippet and rewrite maps that route challenged visitors to CSM's proof-of-work listener, and reload the web server when the snippet changed | root | automatic | 4 | /etc/apache2/conf.d, /etc/apache2/conf-enabled, /etc/httpd/conf.d, /etc/nginx/conf.d, /usr/local/lsws/conf/templates, /var/cache/csm, service:web server reload | `mode: observe` | no | suspicious visitors are blocked outright instead of being offered a challenge |
 | `integrate.firewall_ruleset`<br>build and load CSM's nftables table, including the operator's port policy and rate limits | CAP_NET_ADMIN, root | automatic | 4 | nftables:csm table | `firewall.enabled: false` | yes | no firewall management; another tool owns the host's packet policy |
+| `integrate.modsec_include`<br>install CSM's ModSecurity rules as separate files on Apache and Nginx outside cPanel, and reload the web server when they change | root | automatic | 4 | /etc/apache2/conf-enabled, /etc/httpd/conf.d, /etc/nginx/conf.d, service:web server reload (outside the systemd sandbox) | `mode: observe` | no | CSM's virtual-patch WAF rules are not installed |
 | `integrate.modsec_section`<br>refresh the managed ModSecurity section at startup and during periodic WAF checks, preserving operator configuration | root | automatic | 4 | /etc/apache2/conf.d, /usr/local/apache/conf | `mode: observe` | no | CSM's virtual-patch WAF rules are not installed |
 | `integrate.panel_plugin`<br>deploy the WHM plugin CGI and its AppConfig entry, and register it with the panel | root | automatic | 4 | /usr/local/cpanel/whostmgr/docroot/cgi, /var/cpanel | `mode: observe` | no | no panel plugin; the web UI is still reachable on its own port |
 | `integrate.php_shield`<br>install the PHP runtime hook and register its shared event directory for an operator-scheduled CageFS remount | root | operator | 4 | /opt/csm, /var/log/csm-php-shield, /etc/cagefs, /etc/csm, /opt/cpanel, /opt/alt, /usr/local/lsws, /var/mod_lsapi, php:runtime configuration, service:PHP-FPM restart and web server reload (outside the systemd sandbox) | do not run the command | no | no PHP runtime blocking of uploads and temp-directory execution |
@@ -205,7 +205,6 @@ See [observe mode](observe-mode.md).
 | `respond.restart_mail_auth`<br>restart the panel's mail authentication service after a sustained outage | root | automatic | 4 | service:mail authentication | `auto_response.mail_auth_recovery.restart_enabled: false` | no | an authentication backend outage is alerted but not repaired |
 | `respond.suspend_mailbox`<br>suspend one mailbox's logins and outgoing mail through uapi, or its Stalwart sign-ins through the Stalwart API, after its credentials are abused | root | automatic | 2 | cpanel:mailbox login and outgoing suspension, stalwart:account sign-in permission (outside the systemd sandbox) | `auto_response.enabled: false` | yes | the credential abuse finding is reported but the mailbox keeps logging in and sending |
 | `respond.virtual_patch`<br>write a reversible deny rule into an account access file to close an exposed file | root | automatic | 3 | /home, /opt/csm/quarantine | `auto_response.virtual_patch_exposed_files: off` | no | exposed backups, dumps and configs stay reachable until the account owner fixes them |
-
 <!-- END GENERATED MATRIX -->
 
 Regenerate the table with `go run ./cmd/csm privileges --markdown`. A gate in `internal/ci` fails when the page and the inventory disagree.
@@ -214,7 +213,7 @@ Regenerate the table with `go run ./cmd/csm privileges --markdown`. A gate in `i
 
 `csm privileges --json` reports each operation's risk tier as a number from 0 to 4. The TIER column of `csm privileges` uses the same numbers. A row with no tier would report -1. The test suite refuses such an inventory, so a release never ships one.
 
-Ten operations carry a safety contract in the JSON inventory: `respond.block_ip`, `operate.manual_firewall`, `integrate.firewall_ruleset`, `integrate.challenge_port_gate`, `integrate.challenge_snippet`, `integrate.web_peer_log`, `integrate.antispam_ip_map`, `respond.remove_preload_entry`, `respond.quarantine_file` and `respond.clean_file`. Each states four things:
+Eleven operations carry a safety contract in the JSON inventory: `respond.block_ip`, `operate.manual_firewall`, `integrate.firewall_ruleset`, `integrate.challenge_port_gate`, `integrate.challenge_snippet`, `integrate.modsec_include`, `integrate.web_peer_log`, `integrate.antispam_ip_map`, `respond.remove_preload_entry`, `respond.quarantine_file` and `respond.clean_file`. Each states four things:
 
 - The authority it needs.
 - How the target is checked again before the change.

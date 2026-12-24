@@ -10,6 +10,7 @@ import (
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/firewall/rollback"
+	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/store"
 )
 
@@ -182,15 +183,16 @@ func TestObserveStartupRecoveryGate(t *testing.T) {
 
 func withIntegrationHooks(t *testing.T) (auditCalls, deployCalls *int) {
 	t.Helper()
-	origAudit, origDeploy, origReconcile := ensureAuditdRules, deployHostConfigs, reconcileModSecReload
+	origAudit, origDeploy, origReconcile, origManaged := ensureAuditdRules, deployHostConfigs, reconcileModSecReload, installManagedModSec
 	t.Cleanup(func() {
-		ensureAuditdRules, deployHostConfigs, reconcileModSecReload = origAudit, origDeploy, origReconcile
+		ensureAuditdRules, deployHostConfigs, reconcileModSecReload, installManagedModSec = origAudit, origDeploy, origReconcile, origManaged
 	})
 
 	audit, deploy := 0, 0
 	ensureAuditdRules = func() (bool, error) { audit++; return false, nil }
 	deployHostConfigs = func() { deploy++ }
 	reconcileModSecReload = func(*checks.ModSecReloadReconciler, string) error { return nil }
+	installManagedModSec = func(*checks.ModSecReloadReconciler, platform.Info, string) error { return nil }
 	return &audit, &deploy
 }
 
@@ -248,5 +250,26 @@ func TestStartupActivatesModSecRulesOnlyWhenManagingHost(t *testing.T) {
 	(&Daemon{cfg: enforce}).applyStartupIntegrations()
 	if len(commands) != 1 || commands[0] != "systemctl reload lsws" {
 		t.Fatalf("startup reconcile commands = %q, want the configured command once", commands)
+	}
+}
+
+// The first deep scan is an hour away, so startup installs the rules on hosts
+// without cPanel too.
+func TestStartupInstallsManagedModSecRulesOnlyWhenManagingHost(t *testing.T) {
+	withIntegrationHooks(t)
+	var rulesFiles []string
+	installManagedModSec = func(_ *checks.ModSecReloadReconciler, _ platform.Info, rulesFile string) error {
+		rulesFiles = append(rulesFiles, rulesFile)
+		return nil
+	}
+	for _, mode := range []string{config.ModeObserve, config.ModeEnforce} {
+		cfg := &config.Config{Mode: mode}
+		cfg.ModSec.RulesFile = mode
+		d := &Daemon{cfg: cfg}
+		d.applyStartupIntegrations()
+		d.wg.Wait()
+	}
+	if len(rulesFiles) != 1 || rulesFiles[0] != config.ModeEnforce {
+		t.Fatalf("installs = %q, want one in enforce mode with its modsec.rules_file", rulesFiles)
 	}
 }

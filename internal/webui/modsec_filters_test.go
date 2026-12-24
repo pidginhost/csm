@@ -65,8 +65,8 @@ func TestAPIModSecBlocksWindowFilter(t *testing.T) {
 	sdb := store.Global()
 	now := time.Now()
 	if err := sdb.AppendHistory([]alert.Finding{
-		modsecBlockSev("203.0.113.10", "a.example.com", "900113", alert.Warning, now.Add(-2*time.Hour)),
-		modsecBlockSev("203.0.113.11", "b.example.com", "900116", alert.Warning, now.Add(-30*time.Minute)),
+		modsecBlockSev("203.0.113.10", "a.example.com", "9900113", alert.Warning, now.Add(-2*time.Hour)),
+		modsecBlockSev("203.0.113.11", "b.example.com", "9900116", alert.Warning, now.Add(-30*time.Minute)),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -87,8 +87,8 @@ func TestAPIModSecBlocksSeverityFilter(t *testing.T) {
 	sdb := store.Global()
 	now := time.Now()
 	if err := sdb.AppendHistory([]alert.Finding{
-		modsecBlockSev("203.0.113.20", "a.example.com", "900113", alert.Warning, now.Add(-10*time.Minute)),
-		modsecBlockSev("203.0.113.21", "b.example.com", "900116", alert.Critical, now.Add(-5*time.Minute)),
+		modsecBlockSev("203.0.113.20", "a.example.com", "9900113", alert.Warning, now.Add(-10*time.Minute)),
+		modsecBlockSev("203.0.113.21", "b.example.com", "9900116", alert.Critical, now.Add(-5*time.Minute)),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -106,9 +106,9 @@ func TestAPIModSecStatsWindowAndSeverityFilters(t *testing.T) {
 	sdb := store.Global()
 	now := time.Now()
 	if err := sdb.AppendHistory([]alert.Finding{
-		modsecBlockSev("203.0.113.31", "a.example.com", "900113", alert.Warning, now.Add(-10*time.Minute)),
-		modsecBlockSev("203.0.113.32", "b.example.com", "900116", alert.Critical, now.Add(-5*time.Minute)),
-		modsecBlockSev("203.0.113.33", "c.example.com", "900117", alert.Critical, now.Add(-2*time.Hour)),
+		modsecBlockSev("203.0.113.31", "a.example.com", "9900113", alert.Warning, now.Add(-10*time.Minute)),
+		modsecBlockSev("203.0.113.32", "b.example.com", "9900116", alert.Critical, now.Add(-5*time.Minute)),
+		modsecBlockSev("203.0.113.33", "c.example.com", "9900117", alert.Critical, now.Add(-2*time.Hour)),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -125,8 +125,8 @@ func TestAPIModSecStatsWindowAndSeverityFilters(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
-	if resp.Total != 1 || resp.UniqueIPs != 1 || resp.TopRule != "900116" {
-		t.Fatalf("filtered stats = %+v, want one recent critical 900116 block", resp)
+	if resp.Total != 1 || resp.UniqueIPs != 1 || resp.TopRule != "9900116" {
+		t.Fatalf("filtered stats = %+v, want one recent critical 9900116 block", resp)
 	}
 }
 
@@ -134,7 +134,7 @@ func TestAPIModSecBlocksIncludesCountryField(t *testing.T) {
 	s := newTestServerWithBbolt(t, "tok")
 	sdb := store.Global()
 	if err := sdb.AppendHistory([]alert.Finding{
-		modsecBlockSev("203.0.113.30", "a.example.com", "900113", alert.Warning, time.Now()),
+		modsecBlockSev("203.0.113.30", "a.example.com", "9900113", alert.Warning, time.Now()),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -155,8 +155,8 @@ func TestAPIModSecEventsWindowAndSeverity(t *testing.T) {
 	sdb := store.Global()
 	now := time.Now()
 	if err := sdb.AppendHistory([]alert.Finding{
-		modsecBlockSev("203.0.113.40", "a.example.com", "900113", alert.Warning, now.Add(-2*time.Hour)),
-		modsecBlockSev("203.0.113.41", "b.example.com", "900116", alert.Critical, now.Add(-10*time.Minute)),
+		modsecBlockSev("203.0.113.40", "a.example.com", "9900113", alert.Warning, now.Add(-2*time.Hour)),
+		modsecBlockSev("203.0.113.41", "b.example.com", "9900116", alert.Critical, now.Add(-10*time.Minute)),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +182,7 @@ func TestModsecCountryOfNilDBReturnsEmpty(t *testing.T) {
 func TestModSecViewsCountOnlyRequestFindings(t *testing.T) {
 	s := newTestServerWithBbolt(t, "tok")
 	now := time.Now()
-	deny := modsecBlockSev("203.0.113.50", "a.example.com", "900112", alert.High, now.Add(-time.Minute))
+	deny := modsecBlockSev("203.0.113.50", "a.example.com", "9900112", alert.High, now.Add(-time.Minute))
 	deny.Check = "modsec_block_realtime"
 	burst, gap, vhost := deny, deny, deny
 	burst.Check = "modsec_low_confidence_burst"
@@ -230,11 +230,11 @@ func TestModSecStatsTotalLeavesOutEscalations(t *testing.T) {
 	now := time.Now()
 	var seed []alert.Finding
 	for i := 1; i <= 3; i++ {
-		f := modsecBlockSev("203.0.113.51", "a.example.com", "900112", alert.High, now.Add(-time.Duration(i)*time.Minute))
+		f := modsecBlockSev("203.0.113.51", "a.example.com", "9900112", alert.High, now.Add(-time.Duration(i)*time.Minute))
 		f.Check = "modsec_block_realtime"
 		seed = append(seed, f)
 	}
-	esc := modsecBlockSev("203.0.113.51", "a.example.com", "900112", alert.Critical, now)
+	esc := modsecBlockSev("203.0.113.51", "a.example.com", "9900112", alert.Critical, now)
 	esc.Check = "modsec_csm_block_escalation"
 	seed = append(seed, esc)
 	if err := store.Global().AppendHistory(seed); err != nil {
@@ -251,7 +251,7 @@ func TestModSecStatsTotalLeavesOutEscalations(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &stats); err != nil {
 		t.Fatal(err)
 	}
-	if stats.Total != 3 || stats.Escalated != 1 || stats.UniqueIPs != 1 || stats.TopRule != "900112" {
+	if stats.Total != 3 || stats.Escalated != 1 || stats.UniqueIPs != 1 || stats.TopRule != "9900112" {
 		t.Fatalf("stats = %+v, want total 3, escalated 1", stats)
 	}
 
@@ -272,11 +272,11 @@ func TestModSecStatsTotalLeavesOutEscalations(t *testing.T) {
 func TestModSecBlocksMarkWarningOnlyGroupsNotDenied(t *testing.T) {
 	s := newTestServerWithBbolt(t, "tok")
 	now := time.Now()
-	warn := modsecBlockSev("203.0.113.52", "a.example.com", "900123", alert.Warning, now.Add(-2*time.Minute))
+	warn := modsecBlockSev("203.0.113.52", "a.example.com", "9900123", alert.Warning, now.Add(-2*time.Minute))
 	warn.Check = "modsec_warning_realtime"
-	mixedWarn := modsecBlockSev("203.0.113.53", "a.example.com", "900112", alert.Warning, now.Add(-2*time.Minute))
+	mixedWarn := modsecBlockSev("203.0.113.53", "a.example.com", "9900112", alert.Warning, now.Add(-2*time.Minute))
 	mixedWarn.Check = "modsec_warning_realtime"
-	mixedDeny := modsecBlockSev("203.0.113.53", "a.example.com", "900112", alert.High, now.Add(-time.Minute))
+	mixedDeny := modsecBlockSev("203.0.113.53", "a.example.com", "9900112", alert.High, now.Add(-time.Minute))
 	mixedDeny.Check = "modsec_block_realtime"
 	if err := store.Global().AppendHistory([]alert.Finding{warn, mixedWarn, mixedDeny}); err != nil {
 		t.Fatal(err)
@@ -298,7 +298,7 @@ func TestModSecBlocksMarkWarningOnlyGroupsNotDenied(t *testing.T) {
 func TestModSecDuplicateWarningKeepsObservedDeny(t *testing.T) {
 	s := newTestServerWithBbolt(t, "")
 	now := time.Now().UTC().Truncate(time.Second)
-	deny := modsecBlockSev("192.0.2.10", "", "900112", alert.High, now)
+	deny := modsecBlockSev("192.0.2.10", "", "9900112", alert.High, now)
 	deny.Check = "modsec_block_realtime"
 	warning := deny
 	warning.Check = "modsec_warning_realtime"

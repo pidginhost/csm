@@ -18,7 +18,8 @@ const maxModsecLineBytes = 8 << 20 // 8 MiB
 
 // Rule represents a parsed ModSecurity rule from the CSM custom config.
 type Rule struct {
-	ID          int    // e.g. 900112
+	ID          int    // current CSM number, e.g. 9900112; the file's own number for other rules
+	LoadedID    int    // number in the file; differs from ID only for a CSM rule under its old number
 	Description string // from msg:'...' field
 	Action      string // disposition keyword: deny|drop|block|redirect|proxy|pause|allow|pass; "" if rule has only metadata (log, msg, ...) and inherits SecDefaultAction
 	StatusCode  int    // 403, 429, 0 (for pass)
@@ -60,16 +61,28 @@ var dispositionSet = func() map[string]struct{} {
 }()
 
 // ParseRulesFile reads a ModSecurity config file and extracts CSM-owned rules
-// (IDs in 900000-900999). Use ParseRulesFileAll for the rule-action registry,
+// under either numbering (see CanonicalRuleID). Use ParseRulesFileAll for the rule-action registry,
 // which needs every rule including vendor packs.
 func ParseRulesFile(path string) ([]Rule, error) {
-	all, err := ParseRulesFileAll(path)
+	// #nosec G304 -- path is operator-configured ModSec rules file.
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("opening rules file: %w", err)
+	}
+	defer f.Close()
+	return ParseCSMRules(f)
+}
+
+// ParseCSMRules extracts the CSM-owned rules from rule text.
+func ParseCSMRules(reader io.Reader) ([]Rule, error) {
+	all, _, err := parseRules(reader)
 	if err != nil {
 		return nil, err
 	}
 	var csm []Rule
 	for _, r := range all {
-		if r.ID >= 900000 && r.ID <= 900999 {
+		if IsCSMRule(r.ID) {
+			r.LoadedID, r.ID = r.ID, CanonicalRuleID(r.ID)
 			csm = append(csm, r)
 		}
 	}

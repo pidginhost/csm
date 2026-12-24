@@ -17,9 +17,9 @@ const (
 	installTestEnd   = "# END CSM Custom ModSecurity Rules"
 
 	installTestSrcV1 = "# CSM Custom ModSecurity Rules\n" +
-		"SecRule REQUEST_URI \"/xmlrpc\\.php$\" \"id:900100,phase:1,deny\"\n"
+		"SecRule REQUEST_URI \"/xmlrpc\\.php$\" \"id:9900100,phase:1,deny\"\n"
 	installTestSrcV2 = "# CSM Custom ModSecurity Rules\n" +
-		"SecRule REQUEST_URI \"/wp-json/wp/v2/users\" \"id:900200,phase:1,deny\"\n"
+		"SecRule REQUEST_URI \"/wp-json/wp/v2/users\" \"id:9900200,phase:1,deny\"\n"
 	installTestOperator = "# Host-scoped CWAF exclusion, operator-maintained\n" +
 		"SecRule REQUEST_HEADERS:Host \"@streq shop.example.com\" " +
 		"\"id:100001,phase:1,pass,ctl:ruleRemoveById=214930\"\n"
@@ -81,10 +81,10 @@ func TestDeployModSecRulesPreservesOperatorRules(t *testing.T) {
 	if !strings.Contains(got, installTestBegin) || !strings.Contains(got, installTestEnd) {
 		t.Errorf("missing section delimiters; file now:\n%s", got)
 	}
-	if !strings.Contains(got, "id:900200") {
+	if !strings.Contains(got, "id:9900200") {
 		t.Errorf("new CSM rules not deployed; file now:\n%s", got)
 	}
-	if strings.Contains(got, "id:900100") {
+	if strings.Contains(got, "id:9900100") {
 		t.Errorf("legacy CSM rules not removed; file now:\n%s", got)
 	}
 	if !strings.Contains(got, "modsec2.csm-overrides.conf") {
@@ -133,7 +133,7 @@ func TestRemoveInstalledModSecRulesPreservesOperatorRules(t *testing.T) {
 		"Include /tmp/modsec2.csm-overrides.conf\n"
 	dest := setupModSecDeploy(t, installTestSrcV2, &existing)
 	overrides := filepath.Join(filepath.Dir(dest), "modsec2.csm-overrides.conf")
-	if err := os.WriteFile(overrides, []byte("SecRuleRemoveById 900200\n"), 0o640); err != nil {
+	if err := os.WriteFile(overrides, []byte("SecRuleRemoveById 9900200\n"), 0o640); err != nil {
 		t.Fatal(err)
 	}
 
@@ -164,7 +164,7 @@ func TestRemoveInstalledModSecRulesKeepsIncludedFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	overrides := filepath.Join(filepath.Dir(dest), "modsec2.csm-overrides.conf")
-	if err := os.WriteFile(overrides, []byte("SecRuleRemoveById 900200\n"), 0o640); err != nil {
+	if err := os.WriteFile(overrides, []byte("SecRuleRemoveById 9900200\n"), 0o640); err != nil {
 		t.Fatal(err)
 	}
 

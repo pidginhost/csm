@@ -119,13 +119,13 @@ test('the mail queue age comes from seconds', async () => {
 test('ModSecurity events and blocks show their instants', async () => {
     const page = loadPage(templateBody('modsec'), SHARED.concat(['modsec.js']));
     await answerAll(page, {
-        '/api/v1/modsec/blocks': items([{ ip: '203.0.113.66', rule_id: '900112', description: 'd', domains: 'site.example.com', domain_count: 1, hits: 3,
+        '/api/v1/modsec/blocks': items([{ ip: '203.0.113.66', rule_id: '9900112', description: 'd', domains: 'site.example.com', domain_count: 1, hits: 3,
             first_seen: ago(3 * HOUR), last_seen: ago(2 * HOUR), top_uris: [], sample_events: [], escalated: false }], { truncated: false })
     });
     assert.match(page.document.getElementById('modsec-content').textContent, /\d{4}-\d{2}-\d{2} \d{2}:\d{2}/);
     page.document.getElementById('modsec-tab-events').dispatchEvent(new page.window.Event('shown.bs.tab'));
     await answerAll(page, {
-        '/api/v1/modsec/events': items([{ time: ago(5 * 60), ip: '203.0.113.67', rule_id: '900112', hostname: 'site.example.com', uri: '/x', severity: 'HIGH' }], { limit: 100, truncated: false })
+        '/api/v1/modsec/events': items([{ time: ago(5 * 60), ip: '203.0.113.67', rule_id: '9900112', hostname: 'site.example.com', uri: '/x', severity: 'HIGH' }], { limit: 100, truncated: false })
     });
     assert.match(page.document.getElementById('modsec-events').textContent, /\d{4}-\d{2}-\d{2} \d{2}:\d{2}/);
     assert.match(page.document.body.textContent, /5m ago/);

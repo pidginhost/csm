@@ -1579,7 +1579,7 @@ func TestPackagePostremovePreservesOperatorModSecurityRules(t *testing.T) {
 	fn := extractShellFunction(t, script, "remove_csm_modsec_sections")
 	const operator = "# operator before\nSecAction \"id:100001,phase:1,pass\"\n"
 	const managed = "# BEGIN CSM Custom ModSecurity Rules (managed by CSM - do not edit inside this block)\n" +
-		"SecRule REQUEST_URI \"/xmlrpc.php\" \"id:900100,phase:1,deny\"\n" +
+		"SecRule REQUEST_URI \"/xmlrpc.php\" \"id:9900100,phase:1,deny\"\n" +
 		"# END CSM Custom ModSecurity Rules\n" +
 		"\n# CSM overrides - managed by CSM rule management\n" +
 		"Include /etc/apache2/conf.d/modsec/modsec2.csm-overrides.conf\n"

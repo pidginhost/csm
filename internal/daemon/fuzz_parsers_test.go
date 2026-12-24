@@ -75,11 +75,11 @@ func FuzzRelayRecipientDomain(f *testing.F) {
 }
 
 func FuzzModSecWarningPayload(f *testing.F) {
-	for _, payload := range []string{"", "Access denied", "ModSecurity: Access denied", "[MODSEC] Access denied", `[id \"900133\"]`} {
+	for _, payload := range []string{"", "Access denied", "ModSecurity: Access denied", "[MODSEC] Access denied", `[id \"9900133\"]`} {
 		f.Add(payload)
 	}
 	f.Fuzz(func(t *testing.T, payload string) {
-		line := `[client 203.0.113.76] ModSecurity: Warning. [id "900133"] [data "` + payload + `"]`
+		line := `[client 203.0.113.76] ModSecurity: Warning. [id "9900133"] [data "` + payload + `"]`
 		findings := parseModSecLogLine(line, &config.Config{})
 		if len(findings) != 1 || findings[0].Check != "modsec_warning_realtime" || findings[0].SourceIP != "203.0.113.76" {
 			t.Fatalf("warning payload changed action or source: %+v", findings)
@@ -141,7 +141,7 @@ func FuzzModSecRuleFileConfidence(f *testing.F) {
 	f.Add(942190, "", "", liteSpeedTriggerLineCRSSQLi)
 	f.Add(942100, "SQL Injection Attack Detected", "attack-sqli", `[file "/rules/REQUEST-949-BLOCKING-EVALUATION.conf"]`)
 	f.Add(949110, "Inbound Anomaly Score Exceeded", "anomaly-evaluation", `[file "/rules/REQUEST-942-APPLICATION-ATTACK-SQLI.conf"]`)
-	f.Add(900100, "", "", `] at [unclosed`)
+	f.Add(9900100, "", "", `] at [unclosed`)
 	f.Fuzz(func(t *testing.T, rule int, msg, tags, line string) {
 		baseline := classifyModSecConfidence(rule, msg, tags, "")
 		logRule, _ := modsec.ErrorLogRule(line)

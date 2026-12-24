@@ -357,12 +357,13 @@ func parseModSecLogLineDeduped(line string, cfg *config.Config) []alert.Finding 
 	ip := modsec.ErrorLogClientIP(line)
 	rule, ruleKnown := modsec.ErrorLogRule(line)
 	ruleID := rule.ID
-	ruleNum, _ := strconv.Atoi(ruleID)
+	loggedNum, _ := strconv.Atoi(ruleID)
+	ruleNum := modsec.CanonicalRuleID(loggedNum)
 	isBlock := f.Check == "modsec_block_realtime"
-	isCSM := isBlock && ruleNum >= 900000 && ruleNum <= 900999
+	isCSM := isBlock && modsec.IsCSMRule(ruleNum)
 
 	// Record hit for per-rule stats (24h hourly buckets)
-	if ruleNum >= 900000 && ruleNum <= 900999 {
+	if modsec.IsCSMRule(ruleNum) {
 		if sdb := store.Global(); sdb != nil {
 			sdb.IncrModSecRuleHit(ruleNum, now)
 		}

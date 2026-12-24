@@ -7,7 +7,7 @@ import (
 )
 
 func TestModSecExclusionTogglePreservesUnreadableList(t *testing.T) {
-	for _, corrupt := range []string{`[900500,`, `[900500,"invalid",900501]`} {
+	for _, corrupt := range []string{`[9900500,`, `[9900500,"invalid",9900501]`} {
 		for _, operation := range []string{"add", "remove"} {
 			t.Run(corrupt+"/"+operation, func(t *testing.T) {
 				db := openTestDB(t)
@@ -21,9 +21,9 @@ func TestModSecExclusionTogglePreservesUnreadableList(t *testing.T) {
 				}
 				var err error
 				if operation == "remove" {
-					err = db.RemoveModSecNoEscalateRule(900500)
+					err = db.RemoveModSecNoEscalateRule(9900500)
 				} else {
-					err = db.AddModSecNoEscalateRule(900502)
+					err = db.AddModSecNoEscalateRule(9900502)
 				}
 				if err == nil {
 					t.Error("toggle accepted an unreadable exclusion list")

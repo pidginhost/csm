@@ -362,7 +362,7 @@ func TestAPIModSecRulesApplyValidationFails(t *testing.T) {
 
 	// Try to disable a rule ID that doesn't exist in the rules file
 	w := httptest.NewRecorder()
-	body := `{"disabled":[900999]}`
+	body := `{"disabled":[9900999]}`
 	req := httptest.NewRequest("POST", "/", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	s.apiModSecRulesApply(w, req)
@@ -376,7 +376,7 @@ func TestAPIModSecRulesApplyReloadFailsRollsBack(t *testing.T) {
 	dir := t.TempDir()
 	rulesFile := filepath.Join(dir, "rules.conf")
 	// Write a minimal file with one rule so disabling it is valid
-	ruleContent := `SecRule REQUEST_URI "@contains foo" "id:900100,phase:2,deny,status:403,msg:'test rule'"` + "\n"
+	ruleContent := `SecRule REQUEST_URI "@contains foo" "id:9900100,phase:2,deny,status:403,msg:'test rule'"` + "\n"
 	if err := os.WriteFile(rulesFile, []byte(ruleContent), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -387,7 +387,7 @@ func TestAPIModSecRulesApplyReloadFailsRollsBack(t *testing.T) {
 	s.cfg.ModSec.ReloadCommand = "/bin/false"
 
 	w := httptest.NewRecorder()
-	body := `{"disabled":[900100]}`
+	body := `{"disabled":[9900100]}`
 	req := httptest.NewRequest("POST", "/", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	s.apiModSecRulesApply(w, req)

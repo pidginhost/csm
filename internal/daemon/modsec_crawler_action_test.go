@@ -11,22 +11,22 @@ import (
 
 const crawlerActionMsg = "CSM: Crawler on a shop cart or wishlist action link"
 
-// crawlerActionRule compiles both @rx operands of the 900137 chain with Go
+// crawlerActionRule compiles both @rx operands of the 9900137 chain with Go
 // regexp, which also proves they stay RE2-compatible.
 func crawlerActionRule(t *testing.T) (agentRE, queryRE *regexp.Regexp) {
 	t.Helper()
-	chain := commentPayloadChainByID(t, 900137)
-	if n := strings.Count(string(embeddedModSec), "id:900137,"); n != 1 {
-		t.Fatalf("rule 900137 defined %d times, want 1", n)
+	chain := commentPayloadChainByID(t, 9900137)
+	if n := strings.Count(string(embeddedModSec), "id:9900137,"); n != 1 {
+		t.Fatalf("rule 9900137 defined %d times, want 1", n)
 	}
 	// The parser joins a rule's continuation lines with spaces.
 	shape := regexp.MustCompile(`^SecRule REQUEST_HEADERS:User-Agent "@rx ([^"]+)" +` +
-		`"id:900137,phase:1,deny,status:403,log,t:none, +` +
+		`"id:9900137,phase:1,deny,status:403,log,t:none, +` +
 		`msg:'` + regexp.QuoteMeta(crawlerActionMsg) + `',chain"\n` +
 		`SecRule QUERY_STRING "@rx ([^"]+)" "t:none"$`)
 	m := shape.FindStringSubmatch(chain)
 	if m == nil {
-		t.Fatalf("900137 must deny in phase 1 on the client name, then the raw query: %q", chain)
+		t.Fatalf("9900137 must deny in phase 1 on the client name, then the raw query: %q", chain)
 	}
 	return regexp.MustCompile(m[1]), regexp.MustCompile(m[2])
 }
@@ -124,13 +124,13 @@ func TestCrawlerActionRuleMatchesNamedCrawlersOnActionLinks(t *testing.T) {
 
 func TestCrawlerActionEscalationToggle(t *testing.T) {
 	for server, line := range map[string]string{
-		"apache":    modsecApacheLine("203.0.113.74", "900137", crawlerActionMsg, ""),
-		"litespeed": strings.Replace(liteSpeedTriggerLine210710, `"210710"`, `"900137"`, 1),
+		"apache":    modsecApacheLine("203.0.113.74", "9900137", crawlerActionMsg, ""),
+		"litespeed": strings.Replace(liteSpeedTriggerLine210710, `"210710"`, `"9900137"`, 1),
 	} {
 		t.Run(server, func(t *testing.T) {
 			resetModSecState()
 			t.Cleanup(resetModSecState)
-			installModSecRegistryForTest(t, map[int]string{900137: "deny"})
+			installModSecRegistryForTest(t, map[int]string{9900137: "deny"})
 			withGlobalStore(t, func(db *store.DB) {
 				cfg := &config.Config{}
 				cfg.Thresholds.ModSecEscalationHits = 3
@@ -144,7 +144,7 @@ func TestCrawlerActionEscalationToggle(t *testing.T) {
 						t.Fatalf("excluded hit %d emitted %+v", hit, got)
 					}
 				}
-				if err := db.RemoveModSecNoEscalateRule(900137); err != nil {
+				if err := db.RemoveModSecNoEscalateRule(9900137); err != nil {
 					t.Fatal(err)
 				}
 				for hit := 1; hit <= 3; hit++ {
@@ -165,8 +165,8 @@ func TestCrawlerActionEscalationToggle(t *testing.T) {
 // send a crawler's name. A deny here must never grow into a firewall block.
 func TestCrawlerActionRuleNeverFeedsAFirewallBlock(t *testing.T) {
 	crawlerActionRule(t)
-	if modsecSingleHitRules[900137] {
-		t.Fatal("900137 must not block on the first deny")
+	if modsecSingleHitRules[9900137] {
+		t.Fatal("9900137 must not block on the first deny")
 	}
 	db, err := store.Open(t.TempDir())
 	if err != nil {
@@ -177,7 +177,7 @@ func TestCrawlerActionRuleNeverFeedsAFirewallBlock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !excluded[900137] {
-		t.Fatal("900137 must be excluded from escalation by default")
+	if !excluded[9900137] {
+		t.Fatal("9900137 must be excluded from escalation by default")
 	}
 }

@@ -49,7 +49,6 @@ import (
 	"github.com/pidginhost/csm/internal/mailstats"
 	"github.com/pidginhost/csm/internal/mcp"
 	"github.com/pidginhost/csm/internal/metrics"
-	"github.com/pidginhost/csm/internal/modsec"
 	"github.com/pidginhost/csm/internal/obs"
 	"github.com/pidginhost/csm/internal/parseworker"
 	"github.com/pidginhost/csm/internal/phptaintworker"
@@ -4433,6 +4432,7 @@ var (
 	ensureAuditdRules     = func() (bool, error) { return auditd.EnsureDeployed(deployAuditRules) }
 	deployHostConfigs     = deployConfigs
 	reconcileModSecReload = (*checks.ModSecReloadReconciler).Reconcile
+	installManagedModSec  = (*checks.ModSecReloadReconciler).ReconcileManaged
 )
 
 // applyStartupIntegrations refreshes the host-side files CSM owns: the auditd
@@ -4459,6 +4459,15 @@ func (d *Daemon) applyStartupIntegrations() {
 	if err := reconcileModSecReload(&d.modsecReload, d.cfg.ModSec.ReloadCommand); err != nil {
 		csmlog.Warn("CSM ModSecurity rule activation could not be confirmed", "err", err)
 	}
+	// The web server's configuration test can take a minute, and systemd still
+	// waits for the daemon here.
+	d.wg.Add(1)
+	obs.Go("modsec-rules", func() {
+		defer d.wg.Done()
+		if err := installManagedModSec(&d.modsecReload, platform.Detect(), d.cfg.ModSec.RulesFile); err != nil {
+			csmlog.Warn("CSM ModSecurity rules could not be installed", "err", err)
+		}
+	})
 }
 
 // deployConfigs writes embedded config files to their system locations on startup.
@@ -4499,31 +4508,11 @@ func deployConfigs() {
 		}
 	}
 
-	// ModSecurity virtual patches. modsec2.user.conf is shared with
-	// operator-maintained rules, so the embedded rules go through
-	// checks.MergeModSecUserConfSection: this startup deploy only ever
-	// creates or rewrites CSM's marker-delimited section and every byte
-	// outside it is preserved verbatim.
-	for _, dst := range []string{
+	// The embedded rules, so a replaced binary brings its own.
+	checks.DeployModSecUserConf([]string{
 		"/etc/apache2/conf.d/modsec/modsec2.user.conf",
 		"/usr/local/apache/conf/modsec2.user.conf",
-	} {
-		if _, err := os.Stat(filepath.Dir(dst)); err == nil {
-			// #nosec G304 -- dst iterates the literal ModSecurity config paths above.
-			existing, readErr := os.ReadFile(dst)
-			if readErr != nil && !os.IsNotExist(readErr) {
-				// Present but unreadable: rewriting blind could destroy
-				// operator rules, so leave the file alone.
-			} else if merged, changed := checks.MergeModSecUserConfSection(existing, embeddedModSec); changed {
-				// #nosec G306 G703 -- dst iterates the literal ModSecurity config
-				// paths above; Apache reads this config from a different user.
-				_ = os.WriteFile(dst, merged, 0644)
-			}
-			overridesFile := filepath.Join(filepath.Dir(dst), "modsec2.csm-overrides.conf")
-			modsec.EnsureOverridesInclude(dst, overridesFile)
-			break
-		}
-	}
+	}, embeddedModSec)
 }
 
 // registerWHMPlugin runs cPanel's register_appconfig helper to add the CSM

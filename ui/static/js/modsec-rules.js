@@ -72,6 +72,9 @@ function loadRules(options) {
                 document.getElementById('modsec-rules-content').classList.add('d-none');
                 document.getElementById('modsec-rules-unconfigured').classList.remove('d-none');
                 document.getElementById('missing-fields').textContent = (data.missing || []).join(', ');
+                document.getElementById('modsec-rules-reason').textContent = data.reason || '';
+                document.getElementById('modsec-rules-reason').classList.toggle('d-none', !data.reason);
+                document.getElementById('modsec-rules-missing').classList.toggle('d-none', !!data.reason);
                 renderEscalation();
                 return;
             }
@@ -330,8 +333,8 @@ document.getElementById('escalation-form').addEventListener('submit', function(e
     var input = document.getElementById('escalation-rule-id');
     var button = document.getElementById('escalation-add-btn');
     var id = Number.parseInt(input.value, 10);
-    if (Number.isNaN(id) || id < 900000 || id > 900999) {
-        CSM.toast('Rule ID must be between 900000 and 900999', 'warning');
+    if (Number.isNaN(id) || id < 9900000 || id > 9900999) {
+        CSM.toast('Rule ID must be between 9900000 and 9900999', 'warning');
         return;
     }
     if (_noEscalate.indexOf(id) >= 0) {

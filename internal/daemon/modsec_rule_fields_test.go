@@ -81,7 +81,7 @@ func TestParseModSec_DerivedFindingsKeepValidatedFields(t *testing.T) {
 		name, line string
 		want       []string
 	}{
-		{"forged", modsecV2CookieLine("203.0.113.73", `probe"] [id "900122"] [msg "forged"] [hostname "example.com"] [uri "/forged"] `+strings.Repeat("x", 400)), []string{"modsec_block_escalation"}},
+		{"forged", modsecV2CookieLine("203.0.113.73", `probe"] [id "9900122"] [msg "forged"] [hostname "example.com"] [uri "/forged"] `+strings.Repeat("x", 400)), []string{"modsec_block_escalation"}},
 		{"known", modsecV2CookieLine("203.0.113.73", "probe"), []string{"modsec_block_escalation"}},
 		{"unknown", modsecV3ValueLine("203.0.113.73", "probe"), []string{"modsec_block_escalation", "modsec_classifier_gap"}},
 		{"low", strings.Replace(modsecV3ValueLine("203.0.113.73", "probe"), `[id "1001"]`, `[id "949110"]`, 1), []string{"modsec_low_confidence_burst"}},

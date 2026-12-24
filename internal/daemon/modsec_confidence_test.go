@@ -53,14 +53,14 @@ func TestClassifyModSecConfidence(t *testing.T) {
 			want:    modsecConfHigh,
 		},
 		{
-			name:    "csm custom 900115 is high",
-			ruleNum: 900115,
+			name:    "csm custom 9900115 is high",
+			ruleNum: 9900115,
 			msg:     "CSM custom probe rule",
 			want:    modsecConfHigh,
 		},
 		{
-			name:    "csm custom 900116 is high",
-			ruleNum: 900116,
+			name:    "csm custom 9900116 is high",
+			ruleNum: 9900116,
 			msg:     "CSM custom attack rule",
 			want:    modsecConfHigh,
 		},

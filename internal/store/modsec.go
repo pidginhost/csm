@@ -4,13 +4,18 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
+	"github.com/pidginhost/csm/internal/modsec"
 	bolt "go.etcd.io/bbolt"
 )
 
 const modsecNoEscalateKey = "modsec:no_escalate_rules"
+
+// The list is stored under both CSM rule numberings and read as the current
+// one (see modsec.RuleIDForms).
 
 // GetModSecNoEscalateRules returns the set of ModSecurity rule IDs that should
 // NOT escalate to nftables firewall blocks. Stored in the meta bucket.
@@ -28,7 +33,7 @@ func (db *DB) GetModSecNoEscalateRules() (map[int]bool, error) {
 			return err
 		}
 		for _, id := range ids {
-			rules[id] = true
+			rules[modsec.CanonicalRuleID(id)] = true
 		}
 		return nil
 	})
@@ -42,7 +47,7 @@ func (db *DB) GetModSecNoEscalateRules() (map[int]bool, error) {
 func (db *DB) SetModSecNoEscalateRules(rules map[int]bool) error {
 	var ids []int
 	for id := range rules {
-		ids = append(ids, id)
+		ids = appendRuleForms(ids, id)
 	}
 	return db.bolt.Update(func(tx *bolt.Tx) error {
 		val, err := json.Marshal(ids)
@@ -64,12 +69,7 @@ func (db *DB) AddModSecNoEscalateRule(ruleID int) error {
 				return fmt.Errorf("read ModSecurity escalation exclusions: %w", err)
 			}
 		}
-		for _, id := range ids {
-			if id == ruleID {
-				return nil // already present
-			}
-		}
-		ids = append(ids, ruleID)
+		ids = appendRuleForms(ids, ruleID)
 		val, err := json.Marshal(ids)
 		if err != nil {
 			return err
@@ -90,7 +90,7 @@ func (db *DB) RemoveModSecNoEscalateRule(ruleID int) error {
 		}
 		var filtered []int
 		for _, id := range ids {
-			if id != ruleID {
+			if modsec.CanonicalRuleID(id) != modsec.CanonicalRuleID(ruleID) {
 				filtered = append(filtered, id)
 			}
 		}
@@ -100,6 +100,16 @@ func (db *DB) RemoveModSecNoEscalateRule(ruleID int) error {
 		}
 		return b.Put([]byte(modsecNoEscalateKey), val)
 	})
+}
+
+// appendRuleForms adds every number of a rule that ids does not hold yet.
+func appendRuleForms(ids []int, ruleID int) []int {
+	for _, form := range modsec.RuleIDForms(ruleID) {
+		if !slices.Contains(ids, form) {
+			ids = append(ids, form)
+		}
+	}
+	return ids
 }
 
 // RuleHitStats holds hit count and last-hit time for a ModSecurity rule.
@@ -130,7 +140,7 @@ func hourBucket(t time.Time) string {
 
 // IncrModSecRuleHit increments the hit counter for a rule ID in the current hour bucket.
 func (db *DB) IncrModSecRuleHit(ruleID int, timestamp time.Time) {
-	key := modsecHitKey(ruleID)
+	key := modsecHitKey(modsec.CanonicalRuleID(ruleID))
 	bucket := hourBucket(timestamp)
 
 	_ = db.bolt.Update(func(tx *bolt.Tx) error {
@@ -206,10 +216,13 @@ func (db *DB) GetModSecRuleHits() map[int]RuleHitStats {
 			}
 
 			if total > 0 {
-				result[ruleID] = RuleHitStats{
-					Hits:    total,
-					LastHit: data.LastHit,
+				ruleID = modsec.CanonicalRuleID(ruleID)
+				stats := result[ruleID]
+				stats.Hits += total
+				if data.LastHit.After(stats.LastHit) {
+					stats.LastHit = data.LastHit
 				}
+				result[ruleID] = stats
 			}
 		}
 		return nil

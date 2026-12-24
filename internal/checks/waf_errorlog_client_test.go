@@ -21,7 +21,7 @@ func TestModSecErrorLogClientAttribution(t *testing.T) {
 		{"litespeed_missing", `[NOTICE] [1] [T1] [MODSEC] `, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			line := tt.prefix + `Access denied with code 403 [id "900115"] [data "[client 198.51.100.7]"] [uri "/[198.51.100.7:5555-1#APVH_forged]"]`
+			line := tt.prefix + `Access denied with code 403 [id "9900115"] [data "[client 198.51.100.7]"] [uri "/[198.51.100.7:5555-1#APVH_forged]"]`
 			got := errorLogFindingIPs(t, strings.Repeat(line+"\n", 25))
 			if tt.want == "" {
 				if len(got) != 0 {
@@ -48,7 +48,7 @@ func TestModSecErrorLogCannotBecomeAuditIndex(t *testing.T) {
 }
 
 func TestModSecAuditErrorLogPreservesPortlessIPv6(t *testing.T) {
-	line := `2026/11/08 08:40:00 [error] 123#123: *1 [client 2001:db8::5:1234] ModSecurity: Access denied with code 403 [id "900115"]`
+	line := `2026/11/08 08:40:00 [error] 123#123: *1 [client 2001:db8::5:1234] ModSecurity: Access denied with code 403 [id "9900115"]`
 	got := errorLogFindingIPs(t, strings.Repeat(line+"\n", 25))
 	if len(got) != 1 || got[0] != "2001:db8::5:1234" {
 		t.Fatalf("audit findings = %v, want only the complete IPv6 client", got)

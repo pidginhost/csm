@@ -43,11 +43,11 @@ func (c modsecConfidence) String() string {
 // which legitimate clients do not send. One deny is enough evidence, so they
 // escalate on the first hit whatever the operator's hit threshold. The per-rule
 // escalation exclusion still applies. Only exact CSM rule IDs.
-// Endpoint-only rules such as 900107 can also match legitimate requests and
+// Endpoint-only rules such as 9900107 can also match legitimate requests and
 // must stay on the normal hit-count path.
 var modsecSingleHitRules = map[int]bool{
-	900122: true, // wp2shell exploit tool User-Agent
-	900133: true, // PHP2Shell upload progress field, non-browser requests
+	9900122: true, // wp2shell exploit tool User-Agent
+	9900133: true, // PHP2Shell upload progress field, non-browser requests
 }
 
 // modsecKnownLowConfRules are vendor policy/anomaly/scoring rule IDs verified to
@@ -132,7 +132,7 @@ func classifyModSecConfidence(ruleNum int, msg, tags, ruleFile string) modsecCon
 	attackTags := strings.ToLower(tags + " " + ruleFile)
 
 	// CSM custom rules are purpose-built attack/probe detections.
-	if ruleNum >= 900000 && ruleNum <= 900999 {
+	if modsec.IsCSMRule(ruleNum) {
 		return modsecConfHigh
 	}
 

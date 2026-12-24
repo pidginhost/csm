@@ -79,6 +79,31 @@ remove_peer_log_snippets() {
     return "$failed"
 }
 
+# Remove CSM's ModSecurity files outside cPanel. The include goes first: the
+# web server refuses one whose rules are gone.
+remove_modsec_rules() {
+    local dir include header name failed=0
+    for dir in /etc/apache2/conf-enabled /etc/httpd/conf.d /etc/nginx/conf.d; do
+        include="$dir/csm-modsecurity.conf"
+        if [ -e "$include" ] || [ -L "$include" ]; then
+            if [ -f "$include" ] && [ ! -L "$include" ] && IFS= read -r header < "$include" && printf '%s\n' "$header" | grep -Eq '^# csm-managed-version: [1-9][0-9]*$'; then
+                if ! rm -f -- "$include" 2>/dev/null; then
+                    echo "WARNING: could not remove $include" >&2
+                    failed=1
+                    continue
+                fi
+            else
+                echo "WARNING: $include is not a managed regular file; leaving it in place" >&2
+                continue
+            fi
+        fi
+        for name in csm-modsecurity.rules csm-modsecurity.overrides; do
+            rm -f -- "$dir/$name" 2>/dev/null || failed=1
+        done
+    done
+    return "$failed"
+}
+
 # Remove the challenge snippets before the map files they reference. A
 # snippet left pointing at a deleted map fails the web server's configtest
 # host-wide, so the maps stay whenever a snippet has to stay.
@@ -216,6 +241,7 @@ done
 rm -f /etc/apache2/conf.d/modsec/csm_modsec_custom.conf 2>/dev/null || true
 remove_challenge_snippets || true
 remove_peer_log_snippets || true
+remove_modsec_rules || true
 
 # The package leaves the Shield script in place for workers still using it.
 rm -f -- \

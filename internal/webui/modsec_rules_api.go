@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/modsec"
+	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/store"
 )
 
@@ -38,19 +40,29 @@ func (s *Server) handleModSecRules(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// modSecPaths returns the operator's modsec settings, completed with where CSM
+// installs its rules on this host. installed reports whether the rules file is
+// that default.
+func (s *Server) modSecPaths() (paths modsec.Paths, installed bool) {
+	cfg, info := s.liveCfg().ModSec, platform.Detect()
+	own, ok := modsec.DefaultPaths(info)
+	paths = modsec.Resolve(info, cfg.RulesFile, cfg.OverridesFile, cfg.ReloadCommand)
+	return paths, ok && paths.Rules == own.Rules
+}
+
 // GET /api/v1/modsec/rules - list all CSM rules with status
 func (s *Server) apiModSecRules(w http.ResponseWriter, _ *http.Request) {
-	cfg := s.liveCfg().ModSec
+	paths, installed := s.modSecPaths()
 
-	// Check all three config fields
+	// Without a default for this host, the operator has to set all three.
 	var missing []string
-	if cfg.RulesFile == "" {
+	if paths.Rules == "" {
 		missing = append(missing, "rules_file")
 	}
-	if cfg.OverridesFile == "" {
+	if paths.Overrides == "" {
 		missing = append(missing, "overrides_file")
 	}
-	if cfg.ReloadCommand == "" {
+	if paths.Reload == "" {
 		missing = append(missing, "reload_command")
 	}
 	if len(missing) > 0 {
@@ -63,7 +75,16 @@ func (s *Server) apiModSecRules(w http.ResponseWriter, _ *http.Request) {
 	}
 
 	// Parse rules from config file
-	allRules, err := modsec.ParseRulesFile(cfg.RulesFile)
+	allRules, err := modsec.ParseRulesFile(paths.Rules)
+	if installed && errors.Is(err, os.ErrNotExist) {
+		writeItems(w, []struct{}{}, map[string]interface{}{
+			"total":      0,
+			"configured": false,
+			"missing":    []string{},
+			"reason":     "The CSM rules are not installed on this server. CSM installs them when ModSecurity is in use; csm doctor shows what it found.",
+		})
+		return
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "modsec: parse rules failed: %v\n", err)
 		writeJSONError(w, "Failed to parse rules file", http.StatusInternalServerError)
@@ -71,7 +92,7 @@ func (s *Server) apiModSecRules(w http.ResponseWriter, _ *http.Request) {
 	}
 
 	// Read disabled IDs from overrides file
-	disabledIDs, _ := modsec.ReadOverrides(cfg.OverridesFile)
+	disabledIDs, _ := modsec.ReadOverrides(paths.Overrides)
 	disabledSet := make(map[int]bool)
 	for _, id := range disabledIDs {
 		disabledSet[id] = true
@@ -150,8 +171,8 @@ func (s *Server) apiModSecRulesApply(w http.ResponseWriter, r *http.Request) {
 	s.modSecApplyMu.Lock()
 	defer s.modSecApplyMu.Unlock()
 
-	cfg := s.liveCfg().ModSec
-	if cfg.RulesFile == "" || cfg.OverridesFile == "" || cfg.ReloadCommand == "" {
+	paths, _ := s.modSecPaths()
+	if paths.Rules == "" || paths.Overrides == "" || paths.Reload == "" {
 		writeJSONError(w, "ModSecurity not configured", http.StatusBadRequest)
 		return
 	}
@@ -165,11 +186,14 @@ func (s *Server) apiModSecRulesApply(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Validate: only allow disabling known CSM rule IDs from the parsed rules file
-	allRules, err := modsec.ParseRulesFile(cfg.RulesFile)
+	allRules, err := modsec.ParseRulesFile(paths.Rules)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "modsec: parse rules failed: %v\n", err)
 		writeJSONError(w, "Failed to parse rules file", http.StatusInternalServerError)
 		return
+	}
+	for i, id := range req.Disabled {
+		req.Disabled[i] = modsec.CanonicalRuleID(id)
 	}
 	if err := validateModSecDisabledRules(allRules, req.Disabled); err != nil {
 		writeJSONError(w, err.Error(), http.StatusBadRequest)
@@ -177,20 +201,20 @@ func (s *Server) apiModSecRulesApply(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Save previous state for rollback
-	previousContent := modsec.ReadOverridesRaw(cfg.OverridesFile)
+	previousContent := modsec.ReadOverridesRaw(paths.Overrides)
 
 	// Write new overrides
-	if writeErr := modsec.WriteOverrides(cfg.OverridesFile, req.Disabled); writeErr != nil {
+	if writeErr := modsec.WriteOverrides(paths.Overrides, modsec.OverrideIDs(allRules, req.Disabled)); writeErr != nil {
 		fmt.Fprintf(os.Stderr, "modsec: write overrides failed: %v\n", writeErr)
 		writeJSONError(w, "Failed to write overrides", http.StatusInternalServerError)
 		return
 	}
 
 	// Reload web server
-	output, reloadErr := modsec.Reload(cfg.ReloadCommand)
+	output, reloadErr := modsec.Reload(paths.Reload)
 	if reloadErr != nil {
 		// Rollback on failure
-		rollbackErr := modsec.RestoreOverrides(cfg.OverridesFile, previousContent)
+		rollbackErr := modsec.RestoreOverrides(paths.Overrides, previousContent)
 		outcome := "Web server reload failed, changes rolled back"
 		if rollbackErr != nil {
 			outcome = "Web server reload failed; rollback failed, check the overrides before reloading"
@@ -252,12 +276,12 @@ func (s *Server) apiModSecRulesEscalation(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// Validate: only accept known CSM rule IDs (900000-900999)
-	if req.RuleID < 900000 || req.RuleID > 900999 {
-		writeJSONError(w, "Rule ID must be a CSM custom rule (900000-900999)", http.StatusBadRequest)
+	if !modsec.IsCSMRule(req.RuleID) {
+		writeJSONError(w, "Rule ID must be a CSM custom rule (9900000-9900999)", http.StatusBadRequest)
 		return
 	}
 
+	req.RuleID = modsec.CanonicalRuleID(req.RuleID)
 	var err error
 	if req.Escalate {
 		err = db.RemoveModSecNoEscalateRule(req.RuleID)

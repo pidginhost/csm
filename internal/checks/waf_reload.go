@@ -9,9 +9,12 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
+	"github.com/pidginhost/csm/internal/integration/webserver"
 	csmlog "github.com/pidginhost/csm/internal/log"
 	"github.com/pidginhost/csm/internal/modsec"
+	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/store"
 )
 
@@ -40,6 +43,95 @@ type ModSecReloadReconciler struct {
 	db      *store.DB
 	active  string
 	pending bool // a successful reload whose metadata write needs retrying
+
+	refused   error // why the web server turned down refusedRules
+	refusedAt time.Time
+	refusedOf [sha256.Size]byte
+}
+
+// modsecRetryAfter spaces attempts to install rules the web server refused:
+// each one tests its configuration and may reload it.
+const modsecRetryAfter = 24 * time.Hour
+
+var modsecRetryNow = time.Now
+
+// modsecRulesPath holds the rules the package ships.
+const modsecRulesPath = "/opt/csm/configs/csm_modsec_custom.conf"
+
+type managedModSec interface {
+	Install() (webserver.Result, error)
+	Reload() error
+	Digest() (string, error)
+}
+
+var newManagedModSec = func(info platform.Info, rules []byte) (managedModSec, error) {
+	return webserver.NewModSec(info, rules)
+}
+
+// ReconcileManaged keeps CSM's ModSecurity rules installed and active on
+// Apache and Nginx outside cPanel. rulesFile is modsec.rules_file: an operator
+// who points it elsewhere manages the rules, and CSM adds none beside them.
+func (r *ModSecReloadReconciler) ReconcileManaged(info platform.Info, rulesFile string) error {
+	own, ok := modsec.DefaultPaths(info)
+	if !ok || info.IsCPanel() || rulesFile != "" && rulesFile != own.Rules {
+		return nil
+	}
+	rules, err := osFS.ReadFile(modsecRulesPath)
+	if err != nil {
+		return fmt.Errorf("read the CSM ModSecurity rules: %w", err)
+	}
+	m, err := newManagedModSec(info, rules)
+	if err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	sum := sha256.Sum256(rules)
+	if r.refused != nil && r.refusedOf == sum && modsecRetryNow().Sub(r.refusedAt) < modsecRetryAfter {
+		return r.refused
+	}
+	r.refused = nil
+	res, err := m.Install()
+	if err != nil {
+		if errors.Is(err, webserver.ErrModSecRefused) {
+			r.refused, r.refusedAt, r.refusedOf = err, modsecRetryNow(), sum
+		}
+		return err
+	}
+	if res.Status == "skipped" {
+		return nil
+	}
+	if res.Status == "ok" {
+		csmlog.Info("CSM ModSecurity rules installed", "path", res.SnippetPath)
+	}
+	return r.activateManaged(m, res.Status == "ok")
+}
+
+// activateManaged reloads rules that are current on disk but were not the ones
+// last read, as after a crash between the write and the reload.
+func (r *ModSecReloadReconciler) activateManaged(m managedModSec, reloaded bool) error {
+	r.db = store.Global()
+	if r.db == nil {
+		return nil
+	}
+	digest, err := m.Digest()
+	if err != nil {
+		return err
+	}
+	if r.active == "" {
+		if r.active, err = r.db.ReadMetaString(modsecActiveSectionKey); err != nil {
+			return fmt.Errorf("read active CSM ModSecurity rules: %w", err)
+		}
+	}
+	if r.active != digest {
+		if !reloaded {
+			if err := m.Reload(); err != nil {
+				return fmt.Errorf("web server reload for CSM ModSecurity rules: %w", err)
+			}
+		}
+		r.active, r.pending = digest, true
+	}
+	return r.persistActive()
 }
 
 type modsecReloadContextKey struct{}

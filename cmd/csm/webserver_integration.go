@@ -28,18 +28,26 @@ func runWebserverIntegration() {
 		webserverIntegrationUsage(os.Stdout)
 		os.Exit(0)
 	}
-	verb, peerLog, asJSON, ok := parseWebserverIntegrationArgs(args)
+	verb, group, asJSON, ok := parseWebserverIntegrationArgs(args)
 	if !ok {
 		fmt.Fprintf(os.Stderr, "webserver-integration: unknown verb %q\n", strings.Join(args, " "))
 		webserverIntegrationUsage(os.Stderr)
 		os.Exit(2)
 	}
 	action := verb
-	if peerLog {
-		action = "peer-log " + verb
+	if group != "" {
+		action = group + " " + verb
 	}
 
 	info := platform.Detect()
+	if group == "modsec" {
+		res, err := runModSecIntegration(info, verb)
+		emitResult(asJSON, res)
+		if err != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	inst, err := webserver.New(info, nil)
 	if err != nil {
 		if errors.Is(err, webserver.ErrUnknownWebserver) {
@@ -60,7 +68,7 @@ func runWebserverIntegration() {
 		res webserver.Result
 		op  error
 	)
-	if peerLog {
+	if group == "peer-log" {
 		// The peer log needs no challenge settings or CSM configuration.
 		res, op = inst.RunPeerLog(verb)
 	} else {
@@ -73,10 +81,31 @@ func runWebserverIntegration() {
 	}
 }
 
-// parseWebserverIntegrationArgs reads a challenge verb, or "peer-log" and a
-// peer log verb, --json, and the --config and --config-dir flags every csm
+// runModSecIntegration installs CSM's ModSecurity rules or reports on them.
+func runModSecIntegration(info platform.Info, verb string) (webserver.Result, error) {
+	res := webserver.Result{Action: "modsec " + verb, Status: "fail"}
+	// #nosec G304 -- fixed path of the shipped rules.
+	rules, err := os.ReadFile(modsecRulesSrcPath)
+	if err != nil {
+		res.Message = err.Error()
+		return res, err
+	}
+	m, err := webserver.NewModSec(info, rules)
+	if errors.Is(err, webserver.ErrModSecUnsupported) {
+		res.Status, res.Message = "skipped", err.Error()
+		return res, nil
+	}
+	if err != nil {
+		res.Message = err.Error()
+		return res, err
+	}
+	return m.Run(verb)
+}
+
+// parseWebserverIntegrationArgs reads a challenge verb, or a group ("peer-log"
+// or "modsec") and one of its verbs, --json, and the --config and --config-dir flags every csm
 // command reads. Other flags and extra words are usage errors.
-func parseWebserverIntegrationArgs(args []string) (verb string, peerLog, asJSON, ok bool) {
+func parseWebserverIntegrationArgs(args []string) (verb, group string, asJSON, ok bool) {
 	var words []string
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -86,14 +115,14 @@ func parseWebserverIntegrationArgs(args []string) (verb string, peerLog, asJSON,
 		case a == "--config" || a == "--config-dir":
 			// Read again when the configuration loads; skip its value.
 			if i++; i >= len(args) || args[i] == "" || strings.HasPrefix(args[i], "-") {
-				return "", false, false, false
+				return "", "", false, false
 			}
 		case strings.HasPrefix(a, "--config=") || strings.HasPrefix(a, "--config-dir="):
 			if _, value, _ := strings.Cut(a, "="); value == "" {
-				return "", false, false, false
+				return "", "", false, false
 			}
 		case strings.HasPrefix(a, "-"):
-			return "", false, false, false
+			return "", "", false, false
 		default:
 			words = append(words, a)
 		}
@@ -102,12 +131,16 @@ func parseWebserverIntegrationArgs(args []string) (verb string, peerLog, asJSON,
 	case len(words) == 0:
 	case words[0] == "peer-log":
 		if len(words) == 2 && slices.Contains([]string{"install", "status", "remove"}, words[1]) {
-			return words[1], true, asJSON, true
+			return words[1], words[0], asJSON, true
+		}
+	case words[0] == "modsec":
+		if len(words) == 2 && slices.Contains([]string{"install", "status"}, words[1]) {
+			return words[1], words[0], asJSON, true
 		}
 	case len(words) == 1 && validWebserverIntegrationVerb(words[0]):
-		return words[0], false, asJSON, true
+		return words[0], "", asJSON, true
 	}
-	return "", false, false, false
+	return "", "", false, false
 }
 
 func validWebserverIntegrationVerb(verb string) bool {
@@ -176,6 +209,7 @@ func emitResult(asJSON bool, res webserver.Result) {
 func webserverIntegrationUsage(w *os.File) {
 	fmt.Fprintln(w, "Usage: csm webserver-integration <install|upgrade|status|validate|remove> [--json]")
 	fmt.Fprintln(w, "       csm webserver-integration peer-log <install|status|remove> [--json]")
+	fmt.Fprintln(w, "       csm webserver-integration modsec <install|status> [--json]")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "  install   Write the webserver snippet, validate via configtest, reload on success.")
 	fmt.Fprintln(w, "  upgrade   Same as install; idempotent re-apply that picks up shipped template bumps.")
@@ -185,6 +219,9 @@ func webserverIntegrationUsage(w *os.File) {
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "  peer-log  Manage the web peer log CSM uses to verify client addresses on")
 	fmt.Fprintln(w, "            Apache and cPanel LiteSpeed. upgrade refreshes an installed one.")
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "  modsec    Install or check the CSM ModSecurity rules on Apache and Nginx outside")
+	fmt.Fprintln(w, "            cPanel. The daemon keeps them installed; install applies them now.")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Exit codes: 0 success, 1 failure, 2 usage error.")
 }

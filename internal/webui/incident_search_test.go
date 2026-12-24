@@ -25,7 +25,7 @@ func TestAPIIncidentSearchSurfacesIncidentTimelineEvent(t *testing.T) {
 	now := time.Now().Add(-2 * time.Hour)
 	f := alert.Finding{
 		Check:     "modsec_csm_block_escalation",
-		Message:   "ModSecurity rule 900116 from " + ip,
+		Message:   "ModSecurity rule 9900116 from " + ip,
 		Severity:  alert.Critical,
 		SourceIP:  ip,
 		Timestamp: now,
