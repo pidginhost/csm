@@ -58,6 +58,10 @@ const rules = `## Continuous Security Monitor - auditd rules
 -a always,exit -F arch=b32 -S socket -F a0=38 -F uid>=1000 -k csm_af_alg_socket
 `
 
+// Rules returns the rules CSM deploys on a host that has every watched
+// directory.
+func Rules() string { return rules }
+
 // RuleKeys returns the key of every rule CSM deploys, once each.
 func RuleKeys() []string {
 	var keys []string

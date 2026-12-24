@@ -75,29 +75,11 @@ func CheckCrontabs(ctx context.Context, cfg *config.Config, store *state.Store) 
 		if ctx.Err() != nil {
 			return findings
 		}
-		hash, err := hashFileContent(path)
-		if err != nil {
-			if f, oversized := OversizedFileFinding("crontab_change", path, err); oversized {
-				recordCoverageGapPaths(ctx, "crontabs", coveragePathAliases(path))
-				findings = append(findings, f)
-			}
-			continue
+		changes, err := reportScheduledChange(ctx, cfg, store, path, judgeRootCrontab)
+		findings = append(findings, changes...)
+		if err != nil && len(changes) > 0 {
+			recordCoverageGapPaths(ctx, "crontabs", coveragePathAliases(path))
 		}
-		if ctx.Err() != nil {
-			return findings
-		}
-		key := "_crontab_root_hash"
-		prev, exists := store.GetRaw(key)
-		if exists && prev != hash {
-			findings = append(findings, alert.Finding{
-				Severity: alert.High,
-				Check:    "crontab_change",
-				FilePath: path,
-				Message:  "Root crontab modified",
-				Details:  "Review with: crontab -l",
-			})
-		}
-		store.SetRaw(key, hash)
 	}
 	rankedCrontabs := rankPathsByMtimeDesc(ctx, accountCrontabs, accountScanMaxFiles(ctx, cfg))
 	if ctx.Err() != nil {
@@ -150,75 +132,25 @@ func CheckCrontabs(ctx context.Context, cfg *config.Config, store *state.Store) 
 	if ctx.Err() != nil {
 		return findings
 	}
-	cronDFiles, cronDBaselineComplete := inventoryGlob(store.Baselining(), "/etc/cron.d/*")
+	cronDFiles, cronDBaselineComplete := inventoryGlob(store.Baselining(), cronDGlob)
 	rankedCronDFiles := rankPathsByMtimeDesc(ctx, cronDFiles, 0)
 	if ctx.Err() != nil {
 		return findings
 	}
-	// Before the first complete pass every file is install backlog and
-	// only gets baselined; afterwards a file with no stored hash appeared
-	// since the last run and is reported, not silently absorbed.
-	_, cronDBaselined := store.GetRaw(cronDBaselineKey)
 	for _, path := range rankedCronDFiles {
 		if ctx.Err() != nil {
 			return findings
 		}
-		name := filepath.Base(path)
-		// A basename cannot contain a slash. Keep a file named like the
-		// inventory marker in a separate slot.
-		if name == "_baseline_complete" {
-			name = "/" + name
-		}
-		key := fmt.Sprintf("_crond:%s", name)
-		scheduleKey := cronDScheduleKeyPrefix + name
-		data, err := osFS.ReadFile(path)
+		changes, err := reportScheduledChange(ctx, cfg, store, path, judgeCronD)
+		findings = append(findings, changes...)
 		if err != nil {
-			store.KeepReference(key)
-			store.KeepReference(scheduleKey)
-			if f, oversized := OversizedFileFinding("crond_change", path, err); oversized {
+			store.KeepReference(cronDKeyPrefix + cronDKeyName(path))
+			store.KeepReference(cronDScheduleKeyPrefix + cronDKeyName(path))
+			if len(changes) > 0 {
 				recordCoverageGapPaths(ctx, "crontabs", coveragePathAliases(path))
-				findings = append(findings, f)
 			} else {
 				cronDBaselineComplete = false
 			}
-			continue
-		}
-		if ctx.Err() != nil {
-			return findings
-		}
-		hash := hashBytes(data)
-		prev, exists := store.GetRaw(key)
-		// Bind the fingerprint to its hash: a partial baseline update must
-		// not make a changed command look like a time-of-day move.
-		schedule := cronScheduleSnapshotFingerprint(path, data)
-		prevSchedule, _ := store.GetRaw(scheduleKey)
-		// The same file reaches the realtime write detector, which rescores
-		// a vendor-driven change instead of paging. Scoring the scheduled
-		// diff on its own left an upgrade or a panel maintenance run
-		// reporting High through whichever detector saw it first.
-		switch {
-		case exists && prev != hash:
-			scheduleOnly := cronScheduleBaselineUnchanged(prev, prevSchedule, schedule)
-			findings = append(findings, rescoreSensitive(alert.Finding{
-				Severity: alert.High,
-				Check:    "crond_change",
-				FilePath: path,
-				Message:  fmt.Sprintf("Cron.d file modified: %s", path),
-			}, "cron", data, 0, scheduleOnly, time.Now()))
-		case !exists && cronDBaselined:
-			findings = append(findings, rescoreSensitive(alert.Finding{
-				Severity: alert.High,
-				Check:    "crond_change",
-				FilePath: path,
-				Message:  fmt.Sprintf("Cron.d file added: %s", path),
-				Details:  fmt.Sprintf("File: %s\nContent: %s", path, alert.RedactCommandLine(truncate(strings.TrimSpace(string(data)), cronDExcerptLen))),
-			}, "cron", data, 0, false, time.Now()))
-		}
-		store.SetRaw(key, hash)
-		if schedule != "" {
-			store.SetRaw(scheduleKey, hash+":"+schedule)
-		} else {
-			store.DeleteRaw(scheduleKey)
 		}
 	}
 	if cronDBaselineComplete && ctx.Err() == nil {
@@ -226,6 +158,115 @@ func CheckCrontabs(ctx context.Context, cfg *config.Config, store *state.Store) 
 	}
 
 	return findings
+}
+
+// judgeSpoolRootCrontab judges a path the watchers found. They cover both
+// spool layouts, but cron runs root's jobs only from the platform's own, and
+// a file in the other one must not be compared with it.
+func judgeSpoolRootCrontab(ctx context.Context, cfg *config.Config, store *state.Store, path string) (fileJudgement, error) {
+	if filepath.Dir(path) != cronSpoolDir() {
+		return fileJudgement{}, os.ErrNotExist
+	}
+	return judgeRootCrontab(ctx, cfg, store, path)
+}
+
+func judgeRootCrontab(ctx context.Context, _ *config.Config, store *state.Store, path string) (fileJudgement, error) {
+	hash, err := hashFileContent(path)
+	if err != nil {
+		return unreadCronFile("crontab_change", path, err)
+	}
+	if ctx.Err() != nil {
+		return fileJudgement{}, ctx.Err()
+	}
+	j := fileJudgement{digests: map[string]string{path: hash}, accept: func() { store.SetRaw("_crontab_root_hash", hash) }}
+	if prev, exists := store.GetRaw("_crontab_root_hash"); exists && prev != hash {
+		j.findings = []alert.Finding{{
+			Severity: alert.High,
+			Check:    "crontab_change",
+			FilePath: path,
+			Message:  "Root crontab modified",
+			Details:  "Review with: crontab -l",
+			DedupKey: cronFileIdentity(path, hash),
+		}}
+	}
+	return j, nil
+}
+
+func judgeCronD(ctx context.Context, _ *config.Config, store *state.Store, path string) (fileJudgement, error) {
+	data, err := osFS.ReadFile(path)
+	if err != nil {
+		return unreadCronFile("crond_change", path, err)
+	}
+	if ctx.Err() != nil {
+		return fileJudgement{}, ctx.Err()
+	}
+	name := cronDKeyName(path)
+	hash := hashBytes(data)
+	prev, exists := store.GetRaw(cronDKeyPrefix + name)
+	// Bind the fingerprint to its hash: a partial baseline update must
+	// not make a changed command look like a time-of-day move.
+	schedule := cronScheduleSnapshotFingerprint(path, data)
+	prevSchedule, _ := store.GetRaw(cronDScheduleKeyPrefix + name)
+	j := fileJudgement{digests: map[string]string{path: hash}, accept: func() {
+		store.SetRaw(cronDKeyPrefix+name, hash)
+		if schedule != "" {
+			store.SetRaw(cronDScheduleKeyPrefix+name, hash+":"+schedule)
+		} else {
+			store.DeleteRaw(cronDScheduleKeyPrefix + name)
+		}
+	}}
+	f := alert.Finding{
+		Severity: alert.High,
+		Check:    "crond_change",
+		FilePath: path,
+		DedupKey: cronFileIdentity(path, hash),
+	}
+	// Before the first complete pass every file is install backlog and
+	// only gets baselined; afterwards a file with no stored hash appeared
+	// since the last run and is reported, not silently absorbed.
+	_, cronDBaselined := store.GetRaw(cronDBaselineKey)
+	switch {
+	case exists && prev != hash:
+		f.Message = fmt.Sprintf("Cron.d file modified: %s", path)
+	case !exists && cronDBaselined:
+		f.Message = fmt.Sprintf("Cron.d file added: %s", path)
+		f.Details = fmt.Sprintf("File: %s\nContent: %s", path, alert.RedactCommandLine(truncate(strings.TrimSpace(string(data)), cronDExcerptLen)))
+	default:
+		return j, nil
+	}
+	// The realtime write detector rescores a vendor-driven change instead of
+	// paging. Scoring the scheduled diff on its own left an upgrade or a panel
+	// maintenance run reporting High through whichever detector saw it first.
+	scheduleOnly := exists && cronScheduleBaselineUnchanged(prev, prevSchedule, schedule)
+	j.findings = []alert.Finding{rescoreSensitive(f, "cron", data, 0, scheduleOnly, time.Now())}
+	return j, nil
+}
+
+// unreadCronFile reports a file padded past the read limit. Its last recorded
+// state stays the reference.
+func unreadCronFile(check, path string, err error) (fileJudgement, error) {
+	if f, oversized := OversizedFileFinding(check, path, err); oversized {
+		return fileJudgement{findings: []alert.Finding{f}}, err
+	}
+	return fileJudgement{}, err
+}
+
+// cronFileIdentity names one version of a cron file. A dismissal of one change
+// must not hide the next.
+func cronFileIdentity(path, hash string) string {
+	return fmt.Sprintf("path=%q content=%s", path, hash)
+}
+
+const cronDKeyPrefix = "_crond:"
+
+func cronDKeyName(path string) string {
+	name := filepath.Base(path)
+	// A basename cannot contain a slash. Keep a file named like the
+	// inventory marker in a separate slot.
+	if name == "_baseline_complete" {
+		name = "/" + name
+	}
+	return name
 }
 
 // cronDBaselineKey marks that /etc/cron.d was fully enumerated once; from

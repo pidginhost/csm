@@ -3,8 +3,10 @@ package checks
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -367,12 +369,15 @@ func parseHex6Addr(s string) (net.IP, int) {
 }
 
 // CheckSSHDConfig monitors sshd_config for dangerous changes.
-func CheckSSHDConfig(ctx context.Context, _ *config.Config, store *state.Store) []alert.Finding {
-	var findings []alert.Finding
+func CheckSSHDConfig(ctx context.Context, cfg *config.Config, store *state.Store) []alert.Finding {
+	findings, _ := reportScheduledChange(ctx, cfg, store, sshdConfigPath, judgeSSHDConfig)
+	return findings
+}
 
+func judgeSSHDConfig(_ context.Context, _ *config.Config, store *state.Store, _ string) (fileJudgement, error) {
 	parsed := parseSSHDConfig()
 	if !parsed.Present() {
-		return nil
+		return fileJudgement{}, os.ErrNotExist
 	}
 	// Hash every file sshd reads, not only the root: a drop-in under an
 	// Include can flip PermitRootLogin while the root file stays identical.
@@ -383,43 +388,71 @@ func CheckSSHDConfig(ctx context.Context, _ *config.Config, store *state.Store) 
 	hashKey := "_sshd_config_hash"
 	passKey := "_sshd_passwordauthentication"
 	rootKey := "_sshd_permitrootlogin"
+	filesKey := "_sshd_config_files"
 
+	digests := parsed.FileDigests()
+	files, _ := json.Marshal(digests)
+	j := fileJudgement{digests: digests, accept: func() {
+		store.SetRaw(filesKey, string(files))
+		store.SetRaw(hashKey, hash)
+		store.SetRaw(passKey, current.PasswordAuthentication)
+		store.SetRaw(rootKey, current.PermitRootLogin)
+	}}
 	prevHash, exists := store.GetRaw(hashKey)
-	prevPass, _ := store.GetRaw(passKey)
-	prevRoot, _ := store.GetRaw(rootKey)
-	if exists && prevHash != hash {
-		// Only alert when the effective setting changed into a dangerous value.
-		// This avoids false positives from commented defaults or Match blocks.
-		if current.PasswordAuthentication == "yes" && prevPass != "yes" {
-			findings = append(findings, alert.Finding{
-				Severity: alert.Critical,
-				Check:    "sshd_config_change",
-				Message:  "PasswordAuthentication changed to 'yes' in sshd_config",
-				Details:  "This allows password-based SSH login - high risk if passwords are compromised",
-			})
+	if !exists || prevHash == hash {
+		return j, nil
+	}
+	// The aggregate hash remains authoritative, including on upgrade. Only
+	// attribute a change to a specific file when the previous parse proves it.
+	var previous map[string]string
+	last, _ := store.GetRaw(filesKey)
+	changed := make(map[string]string)
+	if json.Unmarshal([]byte(last), &previous) == nil && previous != nil {
+		for path, digest := range digests {
+			if previous[path] != digest {
+				changed[path] = digest
+			}
+			delete(previous, path)
 		}
-		if current.PermitRootLogin == "yes" && prevRoot != "yes" {
-			findings = append(findings, alert.Finding{
-				Severity: alert.Critical,
-				Check:    "sshd_config_change",
-				Message:  "PermitRootLogin changed to 'yes' in sshd_config",
-			})
-		}
-
-		// Generic change alert if no specific dangerous setting found
-		if len(findings) == 0 {
-			findings = append(findings, alert.Finding{
-				Severity: alert.High,
-				Check:    "sshd_config_change",
-				Message:  "sshd_config modified",
-			})
+		for removed := range previous {
+			changed[removed] = ""
 		}
 	}
-	store.SetRaw(hashKey, hash)
-	store.SetRaw(passKey, current.PasswordAuthentication)
-	store.SetRaw(rootKey, current.PermitRootLogin)
-
-	return findings
+	j.digests = changed
+	prevPass, _ := store.GetRaw(passKey)
+	prevRoot, _ := store.GetRaw(rootKey)
+	// Without the content in its identity, a dismissal or a recent alert would
+	// hide the next change.
+	f := alert.Finding{
+		Severity: alert.High,
+		Check:    "sshd_config_change",
+		Message:  "sshd_config modified",
+		FilePath: sshdConfigPath,
+		DedupKey: "content=" + hash,
+	}
+	if len(changed) == 1 {
+		for path := range changed {
+			f.FilePath = path
+		}
+	}
+	// Only alert when the effective setting changed into a dangerous value.
+	// This avoids false positives from commented defaults or Match blocks.
+	const passwords = "This allows password-based SSH login - high risk if passwords are compromised"
+	passOn := current.PasswordAuthentication == "yes" && prevPass != "yes"
+	rootOn := current.PermitRootLogin == "yes" && prevRoot != "yes"
+	switch {
+	case passOn && rootOn:
+		f.Severity, f.Details = alert.Critical, passwords
+		f.Message = "PasswordAuthentication and PermitRootLogin changed to 'yes' in sshd_config"
+	case passOn:
+		f.Severity, f.Details = alert.Critical, passwords
+		f.Message = "PasswordAuthentication changed to 'yes' in sshd_config"
+	case rootOn:
+		f.Severity = alert.Critical
+		f.Message = "PermitRootLogin changed to 'yes' in sshd_config"
+	}
+	j.findings = []alert.Finding{f}
+	return j, nil
 }
 
 // CheckNulledPlugins scans WordPress plugin directories for signs of

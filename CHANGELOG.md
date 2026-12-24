@@ -19,6 +19,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Security
 
+- CSM reports repeated system changes even after a dismissal, an interrupted scan or a restart.
 - After a baseline, CSM reports new changes even when scans overlap or a check could not finish.
 - After you dismiss an alert about changed firewall rules, or accept it with a baseline, CSM reports the next change to the rules.
 - Scans and re-checks keep alerts for linked, misplaced or unverified WordPress files.
@@ -45,6 +46,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Changed
 
+- A change to system passwords, SSH server settings, system cron jobs or root's crontab now raises one alert instead of two or three.
 - The setting for automatic permission fixes now appears in the web UI on servers without PHP too.
 - The Findings page groups findings on the same file in one expandable row.
 

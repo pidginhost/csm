@@ -110,6 +110,15 @@ func (c *Config) Files() []string {
 	return append([]string(nil), c.files...)
 }
 
+// FileDigests maps every file the parse read to the SHA-256 of its content.
+func (c *Config) FileDigests() map[string]string {
+	digests := make(map[string]string, len(c.files))
+	for i, file := range c.files {
+		digests[file] = hex.EncodeToString(c.digests[i][:])
+	}
+	return digests
+}
+
 // Digest identifies the file paths and exact bytes consumed by Parse, in
 // read order. Hashing through the parser keeps the effective values and the
 // change-detection digest on one coherent filesystem snapshot.

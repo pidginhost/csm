@@ -2264,6 +2264,15 @@ func (d *Daemon) enqueueScanAlertsWithin(findings []alert.Finding, label string,
 		if err == nil {
 			continue
 		}
+		// Shared changes have already advanced both detectors' references.
+		// Nothing will rediscover them after a stopped or wedged queue.
+		var pending []alert.Finding
+		for _, unsent := range findings[i:] {
+			if checks.IsSharedFileFinding(unsent) {
+				pending = append(pending, unsent)
+			}
+		}
+		d.persistPendingFindingsOnShutdown(pending)
 		remaining := countAlertableScanFindings(findings[i+1:])
 		// EnqueueWithin already counted the rejected send, including shutdown.
 		alert.RecordQueueLoss(d.alertCh, uint64(remaining)) // #nosec G115 -- countAlertableScanFindings returns a nonnegative count bounded by the slice length.

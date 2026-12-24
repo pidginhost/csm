@@ -1016,6 +1016,10 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 	completedOwners := make([]string, 0)
 	completedThrottled := make([]string, 0)
 	recoveredPanicKeys := make([]string, 0)
+	// scanClaims holds what the watchers left to checks whose findings this
+	// scan returns, unless it is interrupted.
+	scanClaims := make([]*checkClaims, 0, len(enabledChecks))
+	var failedClaims []*checkClaims
 	// incompleteRan collects checks that returned within budget but marked
 	// themselves incomplete; their per-run status finding names still purge.
 	incompleteRan := make([]string, 0)
@@ -1086,6 +1090,7 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 			// Run with cancellable context so timed-out checks stop
 			budget := timeoutFor(c.name)
 			ctx, cancel := context.WithTimeout(withCheckDispatch(scanCtx, task), budget)
+			ctx, claims := withCheckClaims(ctx)
 			checkStore := store.BaselineCheck()
 			start := time.Now()
 			execution := executeCheckAsync(ctx, "check-exec", func() []alert.Finding {
@@ -1106,6 +1111,7 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 						return
 					}
 					mu.Lock()
+					failedClaims = append(failedClaims, claims)
 					// The stack trace carries goroutine ids and addresses that
 					// differ on every run; a check that panics each cycle is
 					// one ongoing condition.
@@ -1129,6 +1135,7 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 					}
 					observeCheckDuration(c.name, tier, time.Since(start))
 					if scanCtx.Err() != nil || store.Baselining() {
+						parkWithheld(store, claims)
 						return
 					}
 					mu.Lock()
@@ -1137,6 +1144,7 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 					// these findings merge into the latest set without
 					// authorizing a purge of anything the run never reached.
 					findings = append(findings, results...)
+					scanClaims = append(scanClaims, claims)
 					findings = append(findings, alert.Finding{
 						Severity:  alert.Warning,
 						Check:     "check_timeout",
@@ -1194,6 +1202,7 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 				if len(results) > 0 {
 					findings = append(findings, results...)
 				}
+				scanClaims = append(scanClaims, claims)
 				if throttleReserved && incompleteChecks.contains(c.name) {
 					store.ReleaseThrottle(c.name)
 				} else if throttleReserved {
@@ -1208,6 +1217,7 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 				// first. Wait a bounded moment for them instead of discarding
 				// detections the scan already paid for.
 				var drained []alert.Finding
+				returned := false
 				grace := time.NewTimer(checkTimeoutDrainGrace)
 				select {
 				case outcome := <-execution.done:
@@ -1215,6 +1225,7 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 					// operator needs to see either way.
 					if outcome.panicErr == "" {
 						drained = outcome.findings
+						returned = true
 					}
 				case <-grace.C:
 				case <-scanCtx.Done():
@@ -1232,9 +1243,15 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 				// quietly rather than flooding the scan with bogus check_timeout
 				// findings for work that was deliberately interrupted.
 				if scanCtx.Err() != nil || store.Baselining() {
+					parkWithheld(store, claims)
 					return
 				}
 				mu.Lock()
+				if returned {
+					scanClaims = append(scanClaims, claims)
+				} else {
+					failedClaims = append(failedClaims, claims)
+				}
 				// The check stays out of completedChecks, so these merge into
 				// the latest set without authorizing a purge of the range the
 				// run never reached.
@@ -1258,9 +1275,19 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 		for _, name := range completedThrottled {
 			store.ReleaseThrottle(name)
 		}
+		parkWithheld(store, append(scanClaims, failedClaims...)...)
 		// The scan did not complete, so keep the caller from replacing the
 		// last completed scan state with partial findings or an empty purge.
 		return nil, nil
+	}
+
+	// A check can fail before another check interrupts the whole scan.
+	// Keep its withheld findings available for replay until this point.
+	for _, claims := range failedClaims {
+		findings = append(findings, claims.settle(false)...)
+	}
+	for _, claims := range scanClaims {
+		claims.settle(true)
 	}
 
 	findings = append(findings, ftpObservation.complete(scanCtx, cfg, store)...)
