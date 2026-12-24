@@ -21,6 +21,14 @@ func StartSensitiveFileMonitor(alertCh chan<- alert.Finding, cfg *config.Config,
 	return backend
 }
 
+// sensitiveFileCfg returns the running configuration, which a reload replaces.
+func sensitiveFileCfg(startup *config.Config) *config.Config {
+	if cfg := config.Active(); cfg != nil {
+		return cfg
+	}
+	return startup
+}
+
 var tryStartSensitiveFileBPFFn = tryStartSensitiveFileBPF
 
 func tryStartSensitiveFileBPF(ctx context.Context, ch chan<- alert.Finding, cfg *config.Config) (bpf.Backend, error) {

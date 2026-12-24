@@ -178,7 +178,30 @@ CSM tracks a fixed set of system-configuration paths:
 - the system cron drop-in directories
 - per-user crontabs
 
-You cannot configure the set. If a path could be excluded, an attacker who knew about it could write there unnoticed. Findings are `sensitive_file_modified`.
+You cannot configure the set. If a path could be excluded, an attacker who knew about it could write there unnoticed. Findings are `sensitive_file_modified`, except for the files in the next section.
+
+### One finding per change
+
+A scheduled check also reads some of these files. The watcher and the check share one report, so a change raises one finding, under the name of the check:
+
+| File | Finding |
+|------|---------|
+| `/etc/shadow` | `root_password_change`, `bulk_password_change` or `shadow_change` |
+| SSH daemon config and drop-ins | `sshd_config_change` |
+| `/etc/cron.d` | `crond_change` |
+| root's crontab | `crontab_change` |
+
+The finding combines what both know, such as the changed accounts and the writing process.
+
+When the root password changes together with other passwords, the finding is `root_password_change` and its details list the other accounts.
+
+Muting one name does not hide the change. CSM uses `sensitive_file_modified` instead when you:
+
+- suppress the name in the table
+- list it in `alerts.email.disabled_checks`
+- turn off its check with `disabled_checks`
+
+To silence a file completely, suppress both names for its path. If you suppress only `sensitive_file_modified`, the names in the table still appear.
 
 ### Sensitive file backends
 
@@ -1822,7 +1845,7 @@ When the LSM hook has already delivered a finding for a write, the refresh does 
 
 #### A file written in many steps
 
-CSM evaluates the first write immediately and checks again every second while the process keeps writing. It reports changes in severity or evidence and checks the finished content after a pause, before a refresh and at shutdown. Even a single write gets a final check because the hook can run before the file changes.
+CSM evaluates the first write immediately and checks again every second while the process keeps writing. For a file that a scheduled check also reads, the first finding waits for the next of these checks, so it describes the written content. It reports changes in severity or evidence and checks the finished content after a pause, before a refresh and at shutdown. Even a single write gets a final check because the hook can run before the file changes.
 
 The final check can use the same writer's proven ancestry after it exits. CSM evaluates the current content and package activity again. A replacement file gets a separate check without attributing its content to the previous writer.
 

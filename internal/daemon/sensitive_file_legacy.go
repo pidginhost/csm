@@ -39,14 +39,20 @@ func (p *sensitiveFilePoller) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			for _, f := range checks.CheckSensitiveFiles(ctx, p.cfg, p.store) {
-				p.count.Add(1)
-				if !alert.TryEnqueue(p.alertCh, f) {
-					csmlog.Warn("sensitive_file legacy: alert channel full, dropping finding")
-				}
-			}
+			p.poll()
 		}
 	}
+}
+
+func (p *sensitiveFilePoller) poll() {
+	checks.PollSensitiveFiles(sensitiveFileCfg(p.cfg), p.store, func(f alert.Finding) bool {
+		p.count.Add(1)
+		if !alert.TryEnqueue(p.alertCh, f) {
+			csmlog.Warn("sensitive_file legacy: alert channel full, dropping finding")
+			return false
+		}
+		return true
+	})
 }
 
 func sensitiveFilePollerInterval(cfg *config.Config) time.Duration {

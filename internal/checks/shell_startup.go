@@ -16,12 +16,15 @@ import (
 	"github.com/pidginhost/csm/internal/state"
 )
 
-// shellStartupFiles are the per-account files a login or interactive shell
-// runs. A line planted here executes as the account on every shell start.
-var shellStartupFiles = []string{
-	".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".profile",
-	".zshrc", ".zshenv", ".zprofile", ".zlogin", ".zlogout",
-}
+// shellStartupFiles are the names, below an account home, of the files a login
+// or interactive shell runs.
+var shellStartupFiles = func() []string {
+	names := watchedPatterns(func(w watchedFile) bool { return w.kind == kindShellStartup })
+	for i := range names {
+		names[i] = strings.TrimPrefix(names[i], inAccountHome)
+	}
+	return names
+}()
 
 func shellLoaderRanges(hits []shellLoaderHit) []htaccessByteRange {
 	ranges := make([]htaccessByteRange, 0, len(hits))

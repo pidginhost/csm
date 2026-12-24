@@ -39,19 +39,15 @@ const (
 
 // auditRuleKeys maps each path CSM's audit rules watch to the rule key. A
 // trailing slash covers the directory's entries.
-var auditRuleKeys = map[string]string{ // #nosec G101 -- rule keys, not credentials
-	"/etc/shadow":          "csm_shadow_change",
-	"/etc/passwd":          "csm_passwd_change",
-	"/etc/group":           "csm_group_change",
-	"/etc/ssh/sshd_config": "csm_sshd_change",
-	rootAuthorizedKeys:     "csm_root_ssh_keys",
-	whmAPITokensDir:        "csm_whm_api_tokens",
-	"/var/spool/cron/":     "csm_crontab_change",
-	"/etc/cron.d/":         "csm_crond_change",
-	csmBinaryPath:          "csm_binary_tamper",
-	csmConfigPath:          "csm_config_tamper",
-	legacyConfigPath:       "csm_config_tamper",
-}
+var auditRuleKeys = func() map[string]string {
+	keys := make(map[string]string)
+	for _, w := range watchedFiles {
+		if w.audit != "" {
+			keys[strings.TrimSuffix(w.path, "*")] = w.audit
+		}
+	}
+	return keys
+}()
 
 func auditRuleKey(path string) string {
 	if key, ok := auditRuleKeys[path]; ok {
@@ -78,7 +74,7 @@ func auditedPath(f alert.Finding) string {
 		case csmBinaryPath, csmConfigPath, legacyConfigPath:
 			return f.FilePath
 		}
-	case "sensitive_file_modified", "ssh_keys", "crontab_change", "crond_change", "suspicious_crontab":
+	case "sensitive_file_modified", "sshd_config_change", "ssh_keys", "crontab_change", "crond_change", "suspicious_crontab":
 		if filepath.Clean(f.FilePath) == f.FilePath && auditRuleKey(f.FilePath) != "" {
 			return f.FilePath
 		}

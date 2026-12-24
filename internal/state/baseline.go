@@ -82,6 +82,7 @@ var baselineRules = []baselineRule{
 	{key: "_wpcron_scan_cursor", action: baselineKeep, reason: "position of a scan that takes several runs"},
 
 	{key: "_throttle:", action: baselineClear, reason: "the next scan runs every check, so a new change does not wait out an interval"},
+	{key: "_watched_files_reported", action: baselineClear, reason: "the baseline accepts the files as they are, so no report is outstanding"},
 	{key: baselineAtMetaKey, action: baselineKeep, reason: "time CSM first started on this host"},
 	{key: emailGateMetaKey, action: baselineKeep, reason: "marks the format of the alert state"},
 }

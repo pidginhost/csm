@@ -30,6 +30,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Changed
 
+- A change to system passwords, SSH server settings, system cron jobs or root's crontab now raises one alert instead of two or three.
 - The setting for automatic permission fixes now appears in the web UI on servers without PHP too.
 
 ### Fixed

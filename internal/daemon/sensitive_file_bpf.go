@@ -162,7 +162,9 @@ func (s *sensitiveFileBPF) refreshDigests(present []string, reportNew bool) map[
 		newFindings = initialSensitiveFindings(digests)
 	}
 	for _, f := range newFindings {
-		if !s.pendingChange(f.FilePath, digests[f.FilePath]) && s.emitFinding(f) {
+		digest := contentOnlyDigest(prevDigests[f.FilePath], digests[f.FilePath])
+		if !s.pendingChange(f.FilePath, digests[f.FilePath]) &&
+			checks.ReportWatchedChange(sensitiveFileCfg(s.cfg), s.store, f, digest, s.emitFinding) {
 			continue
 		}
 		// Do not absorb a finding that never reached the alert pipeline. Keeping
@@ -174,6 +176,16 @@ func (s *sensitiveFileBPF) refreshDigests(present []string, reportNew bool) map[
 		}
 	}
 	return digests
+}
+
+// contentOnlyDigest returns the content of cur when nothing else about the
+// file changed since prev. A scheduled check compares content alone, so its
+// report covers neither a new owner or mode nor a file it could not read.
+func contentOnlyDigest(prev, cur checks.SensitiveFileState) string {
+	if cur.OversizedVersion != "" || prev.PathIdentity != "" && prev.PathIdentity != cur.PathIdentity {
+		return ""
+	}
+	return cur.ContentDigest
 }
 
 // Startup baselines existing files silently, but an unread file cannot
@@ -268,7 +280,7 @@ func (s *sensitiveFileBPF) reportWrite(ev SensitiveFileEvent, last checks.Sensit
 			// shutdown prevents the next scheduled refresh.
 			s.reportReplacement(path)
 		}
-		if last.Check != "" {
+		if last.Check != "" && !last.Held {
 			return last
 		}
 		// The event belongs to an inode that is no longer at this path.
@@ -278,8 +290,16 @@ func (s *sensitiveFileBPF) reportWrite(ev SensitiveFileEvent, last checks.Sensit
 		contentKnown = false
 	}
 	write, emit := checks.EvaluateSensitiveFileRewrite(last, path, ev.UID, ev.PID, ev.Comm, content, contentKnown)
-	if !emit || sensitiveWriteRepeats(last.Finding, write.Finding, settled) {
+	if !emit || !last.Held && sensitiveWriteRepeats(last.Finding, write.Finding, settled) {
 		return last
+	}
+	if !settled && last.FilePath == "" && checks.JudgedByScheduledCheck(path) {
+		// The hook runs before the bytes land. Reporting now and again for the
+		// finished content would raise two findings for one change. The next
+		// flush reports, also while the writer goes on, with the ancestry
+		// proven here.
+		write.Held = true
+		return write
 	}
 	report := sensitiveReport{finding: write.Finding}
 	if stableEventPath {
@@ -322,10 +342,13 @@ type sensitiveReport struct {
 }
 
 func (s *sensitiveFileBPF) sendWrite(r sensitiveReport) bool {
-	if !alert.TryEnqueueRetained(s.alertCh, r.finding) {
+	path := r.finding.FilePath
+	digest := contentOnlyDigest(s.digests[path], r.snapshot)
+	if !checks.ReportWatchedChange(sensitiveFileCfg(s.cfg), s.store, r.finding, digest, func(f alert.Finding) bool {
+		return alert.TryEnqueueRetained(s.alertCh, f)
+	}) {
 		return false
 	}
-	path := r.finding.FilePath
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if r.replaceFrom != nil {

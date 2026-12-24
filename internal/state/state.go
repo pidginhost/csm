@@ -123,11 +123,14 @@ func (e *Entry) aliveAt() time.Time {
 var lapsingAcknowledgments = map[string]bool{
 	"alert_email_failed":             true,
 	"auto_block":                     true,
+	"crond_change":                   true,
+	"crontab_change":                 true,
 	"email_av_degraded":              true,
 	"java_spawned_shell":             true,
 	"self_deleting_dropper_realtime": true,
 	"sensitive_file_modified":        true,
 	"smtp_probe_abuse":               true,
+	"sshd_config_change":             true,
 }
 
 // permanent reports a baseline or dismissal that never lapses.

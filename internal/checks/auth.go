@@ -18,11 +18,18 @@ import (
 )
 
 func CheckShadowChanges(ctx context.Context, cfg *config.Config, store *state.Store) []alert.Finding {
-	var findings []alert.Finding
+	findings, _ := reportScheduledChange(ctx, cfg, store, shadowPath, judgeShadow)
+	return findings
+}
 
-	info, err := osFS.Stat("/etc/shadow")
+func judgeShadow(_ context.Context, cfg *config.Config, store *state.Store, _ string) (fileJudgement, error) {
+	info, err := osFS.Stat(shadowPath)
 	if err != nil {
-		return nil
+		return fileJudgement{}, err
+	}
+	data, err := osFS.ReadFile(shadowPath)
+	if err != nil {
+		return fileJudgement{}, err
 	}
 
 	mtime := info.ModTime()
@@ -30,121 +37,102 @@ func CheckShadowChanges(ctx context.Context, cfg *config.Config, store *state.St
 	hashKey := "_shadow_hash"
 
 	// Load current shadow entries (user:hash pairs, no sensitive data stored)
-	currentEntries := parseShadowUsers()
-	if currentEntries == nil {
-		return nil
-	}
+	currentEntries := parseShadowUsers(data)
 	currentHash := hashBytes([]byte(fmt.Sprintf("%v", currentEntries)))
+
+	j := fileJudgement{
+		digests: map[string]string{shadowPath: hashBytes(data)},
+		accept: func() {
+			mtimeData, _ := json.Marshal(mtime)
+			store.SetRaw(mtimeKey, string(mtimeData))
+			store.SetRaw(hashKey, currentHash)
+			// Store per-user hashes for diff next time
+			for user, hash := range currentEntries {
+				store.SetRaw("_shadow_user:"+user, hash)
+			}
+		},
+	}
 
 	prevMtimeRaw, mtimeExists := store.GetRaw(mtimeKey)
 	prevHash, hashExists := store.GetRaw(hashKey)
+	var lastMtime time.Time
+	dated := mtimeExists && json.Unmarshal([]byte(prevMtimeRaw), &lastMtime) == nil
+	if !dated || !mtime.After(lastMtime) && (!hashExists || prevHash == currentHash) {
+		return j, nil
+	}
 
-	if mtimeExists {
-		var lastMtime time.Time
-		if err := json.Unmarshal([]byte(prevMtimeRaw), &lastMtime); err == nil {
-			if mtime.After(lastMtime) || hashExists && prevHash != currentHash {
-				// Shadow file was modified - find what changed
-				var details string
-				if hashExists && prevHash != currentHash {
-					changed := diffShadowChanges(store, currentEntries)
-					if len(changed) > 0 {
-						details = fmt.Sprintf("Previous: %s\nCurrent: %s\nAccounts changed: %s",
-							lastMtime.Format("2006-01-02 15:04:05"),
-							mtime.Format("2006-01-02 15:04:05"),
-							strings.Join(changed, ", "))
-					}
-				}
-				if details == "" {
-					details = fmt.Sprintf("Previous: %s\nCurrent: %s",
-						lastMtime.Format("2006-01-02 15:04:05"),
-						mtime.Format("2006-01-02 15:04:05"))
-				}
+	// Shadow file was modified - find what changed
+	changed := diffShadowChanges(store, currentEntries)
+	details := fmt.Sprintf("Previous: %s\nCurrent: %s",
+		lastMtime.Format("2006-01-02 15:04:05"),
+		mtime.Format("2006-01-02 15:04:05"))
+	if hashExists && prevHash != currentHash && len(changed) > 0 {
+		details += "\nAccounts changed: " + strings.Join(changed, ", ")
+	}
 
-				// Check if within upcp window
-				sev := alert.Critical
-				if cfg.Suppressions.UPCPWindowStart != "" {
-					now := time.Now()
-					h, m := now.Hour(), now.Minute()
-					nowMin := h*60 + m
-					start := parseTimeMin(cfg.Suppressions.UPCPWindowStart)
-					end := parseTimeMin(cfg.Suppressions.UPCPWindowEnd)
-					if nowMin >= start && nowMin <= end {
-						sev = alert.Warning
-					}
-				}
-
-				// Suppress alerts for password changes made by infra IPs
-				// (admin-initiated password resets via WHM/xml-api), but only
-				// when the explaining log event is newer than the shadow file's
-				// last-seen mtime. A stale infra event from a prior change must
-				// not mask a fresh, unexplained /etc/shadow edit.
-				if isInfraShadowChange(cfg, lastMtime) {
-					// Still update state, but don't alert
-					goto storeState
-				}
-
-				// Separate root password change (higher severity)
-				changed := diffShadowChanges(store, currentEntries)
-				rootChanged := false
-				userCount := 0
-				for _, c := range changed {
-					if c == "root" {
-						rootChanged = true
-					} else {
-						userCount++
-					}
-				}
-
-				if rootChanged {
-					findings = append(findings, alert.Finding{
-						Severity: alert.Critical,
-						Check:    "root_password_change",
-						Message:  "Root password changed",
-						Details:  details,
-					})
-				}
-
-				// Bulk password changes (5+ accounts at once)
-				if userCount >= 5 {
-					findings = append(findings, alert.Finding{
-						Severity: alert.High,
-						Check:    "bulk_password_change",
-						Message:  fmt.Sprintf("Bulk password change: %d accounts modified", userCount),
-						Details:  details,
-					})
-				} else {
-					findings = append(findings, alert.Finding{
-						Severity: sev,
-						Check:    "shadow_change",
-						Message:  "/etc/shadow modified",
-						Details:  details,
-					})
-				}
-			}
+	// Check if within upcp window
+	sev := alert.Critical
+	if cfg.Suppressions.UPCPWindowStart != "" {
+		now := time.Now()
+		h, m := now.Hour(), now.Minute()
+		nowMin := h*60 + m
+		start := parseTimeMin(cfg.Suppressions.UPCPWindowStart)
+		end := parseTimeMin(cfg.Suppressions.UPCPWindowEnd)
+		if nowMin >= start && nowMin <= end {
+			sev = alert.Warning
 		}
 	}
 
-storeState:
-	// Store current state
-	mtimeData, _ := json.Marshal(mtime)
-	store.SetRaw(mtimeKey, string(mtimeData))
-	store.SetRaw(hashKey, currentHash)
-
-	// Store per-user hashes for diff next time
-	for user, hash := range currentEntries {
-		store.SetRaw("_shadow_user:"+user, hash)
+	// Suppress alerts for password changes made by infra IPs
+	// (admin-initiated password resets via WHM/xml-api), but only
+	// when the explaining log event is newer than the shadow file's
+	// last-seen mtime. A stale infra event from a prior change must
+	// not mask a fresh, unexplained /etc/shadow edit.
+	if isInfraShadowChange(cfg, lastMtime) {
+		return j, nil
 	}
 
-	return findings
+	userCount := 0
+	for _, c := range changed {
+		if c != "root" {
+			userCount++
+		}
+	}
+	// The root password outranks everything else that changed with it.
+	if userCount < len(changed) {
+		j.findings = append(j.findings, alert.Finding{
+			Severity: alert.Critical,
+			Check:    "root_password_change",
+			Message:  "Root password changed",
+			Details:  details,
+			FilePath: shadowPath,
+		})
+	}
+
+	// Bulk password changes (5+ accounts at once)
+	if userCount >= 5 {
+		j.findings = append(j.findings, alert.Finding{
+			Severity: alert.High,
+			Check:    "bulk_password_change",
+			Message:  fmt.Sprintf("Bulk password change: %d accounts modified", userCount),
+			Details:  details,
+			FilePath: shadowPath,
+		})
+	} else {
+		j.findings = append(j.findings, alert.Finding{
+			Severity: sev,
+			Check:    "shadow_change",
+			Message:  "/etc/shadow modified",
+			Details:  details,
+			FilePath: shadowPath,
+		})
+	}
+	return j, nil
 }
 
-// parseShadowUsers reads /etc/shadow and returns a map of user -> password hash.
+// parseShadowUsers returns a map of user -> password hash.
 // Only stores a hash of the hash, not the actual password hash.
-func parseShadowUsers() map[string]string {
-	data, err := osFS.ReadFile("/etc/shadow")
-	if err != nil {
-		return nil
-	}
+func parseShadowUsers(data []byte) map[string]string {
 	entries := make(map[string]string)
 	for _, line := range strings.Split(string(data), "\n") {
 		parts := strings.SplitN(line, ":", 3)

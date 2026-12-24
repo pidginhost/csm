@@ -18,30 +18,9 @@ import (
 	"github.com/pidginhost/csm/internal/state"
 )
 
-// sensitiveWatchset is the static set of system-configuration paths CSM
-// raises a finding on when any of them is opened for write. The set is
-// intentionally narrow and not operator-configurable: an attacker who
-// learns that a path is excluded gets a free landing pad.
-//
-// Glob entries expand at runtime; non-glob entries appear once.
-var sensitiveWatchset = []string{
-	"/etc/shadow",
-	"/etc/gshadow",
-	"/etc/passwd",
-	"/etc/group",
-	"/etc/sudoers",
-	"/etc/sudoers.d/*",
-	"/etc/ssh/sshd_config",
-	"/etc/ssh/sshd_config.d/*",
-	"/etc/cron.d/*",
-	"/etc/cron.hourly/*",
-	"/etc/cron.daily/*",
-	"/etc/cron.weekly/*",
-	"/etc/cron.monthly/*",
-	"/var/spool/cron/*",
-	// Debian cron keeps user crontabs one level deeper than cronie.
-	"/var/spool/cron/crontabs/*",
-}
+// sensitiveWatchset is the part of watchedFiles the live and the polling
+// watcher read. Glob entries expand at runtime; non-glob entries appear once.
+var sensitiveWatchset = watchedPatterns(func(w watchedFile) bool { return w.watch })
 
 const sensitiveFileBaselineKey = "_sensitive_file_hash:__baseline_complete"
 
@@ -74,30 +53,25 @@ func expandWatchset(root string, baseline bool) ([]string, bool) {
 	return out, complete
 }
 
-// classifySensitive returns a stable kind label for a watchset path so
-// findings can vary their severity and message.
+// classifySensitive returns the kind of a watchset path so findings can vary
+// their severity and message. It compares trailing names, because
+// ExpandWatchset can expand the set below another root.
 func classifySensitive(path string) string {
-	dir := filepath.Dir(path)
-	// Drop-in names are arbitrary; a cron file named after an auth file
-	// still needs cron-content scoring.
-	if strings.Contains(dir, "/cron") || strings.Contains(dir, "/spool/cron") {
-		return "cron"
+	kind := ""
+	for _, w := range watchedFiles {
+		switch {
+		case !w.watch:
+		case filepath.Base(w.path) == "*":
+			// Drop-in names are arbitrary; a cron file named after an auth
+			// file still needs cron-content scoring.
+			if filepath.Base(filepath.Dir(w.path)) == filepath.Base(filepath.Dir(path)) {
+				return w.kind
+			}
+		case filepath.Base(w.path) == filepath.Base(path):
+			kind = w.kind
+		}
 	}
-	switch filepath.Base(path) {
-	case "shadow", "gshadow", "passwd", "group":
-		return "auth"
-	case "sshd_config":
-		return "sshd"
-	case "sudoers":
-		return "sudo"
-	}
-	if strings.Contains(dir, "/sudoers.d") {
-		return "sudo"
-	}
-	if strings.Contains(dir, "/sshd_config.d") {
-		return "sshd"
-	}
-	return ""
+	return kind
 }
 
 // EvaluateSensitiveFileWrite returns a populated alert.Finding and true when
@@ -124,6 +98,8 @@ func EvaluateSensitiveFileWriteSnapshot(path string, uid, pid uint32, comm strin
 // reasons for a lower severity, such as a recent package transaction.
 type SensitiveWrite struct {
 	alert.Finding
+	// Held marks a finding that was evaluated but not sent.
+	Held           bool
 	pid            uint32
 	comm, ancestry string
 }
@@ -400,15 +376,28 @@ func sensitiveLiveReportMatches(reported, cur SensitiveFileState) bool {
 // path and emits a finding when a hash differs from the previous run. The
 // first run records baselines without emitting findings.
 //
-// CheckShadowChanges in auth.go does richer per-user diff and infra-IP
-// suppression for /etc/shadow specifically; this catch-all complements
-// that for sshd_config, sudoers, cron drop-ins, etc. Both run in parallel;
-// audit-log dedup handles the (rare) overlap.
+// It returns every change of a watched file. PollSensitiveFiles is what the
+// daemon delivers from.
 func CheckSensitiveFiles(_ context.Context, _ *config.Config, store *state.Store) []alert.Finding {
-	if store == nil {
-		return nil
-	}
 	var findings []alert.Finding
+	pollSensitiveFiles(store, func(f alert.Finding, _ string) { findings = append(findings, f) })
+	return findings
+}
+
+// PollSensitiveFiles runs CheckSensitiveFiles and delivers each change that no
+// scheduled check has reported.
+func PollSensitiveFiles(cfg *config.Config, store *state.Store, deliver func(alert.Finding) bool) {
+	pollSensitiveFiles(store, func(f alert.Finding, digest string) {
+		ReportWatchedChange(cfg, store, f, digest, deliver)
+	})
+}
+
+// pollSensitiveFiles hands emit each finding with the digest of the content it
+// describes, which is empty for a file that was too large to read.
+func pollSensitiveFiles(store *state.Store, emit func(f alert.Finding, digest string)) {
+	if store == nil {
+		return
+	}
 	_, baselineComplete := store.GetRaw(sensitiveFileBaselineKey)
 	paths, complete := expandWatchset("/", store.Baselining())
 	for _, path := range paths {
@@ -422,7 +411,7 @@ func CheckSensitiveFiles(_ context.Context, _ *config.Config, store *state.Store
 			}
 			if f, oversized := OversizedFileFinding("sensitive_file_modified", path, err); oversized {
 				f.Timestamp = time.Now()
-				findings = append(findings, f)
+				emit(f, "")
 			}
 			continue
 		}
@@ -440,8 +429,8 @@ func CheckSensitiveFiles(_ context.Context, _ *config.Config, store *state.Store
 		if !ok {
 			store.SetRaw(key, hashHex)
 			if baselineComplete {
-				if f, emit := EvaluateSensitiveFileAppearance(path); emit {
-					findings = append(findings, f)
+				if f, report := EvaluateSensitiveFileAppearance(path); report {
+					emit(f, hashHex)
 				}
 			}
 			continue
@@ -472,10 +461,9 @@ func CheckSensitiveFiles(_ context.Context, _ *config.Config, store *state.Store
 			Timestamp: time.Now(),
 		}
 		scheduleOnly := cronScheduleBaselineUnchanged(prev, prevSchedule, schedule)
-		findings = append(findings, rescoreSensitive(hashChange, kind, contentForScore, 0, scheduleOnly, time.Now()))
+		emit(rescoreSensitive(hashChange, kind, contentForScore, 0, scheduleOnly, time.Now()), hashHex)
 	}
 	if complete && !baselineComplete {
 		store.SetRaw(sensitiveFileBaselineKey, "1")
 	}
-	return findings
 }
