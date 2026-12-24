@@ -1,0 +1,102 @@
+== packages
+installed apt
+installed coreutils
+installed dpkg
+installed libc6:amd64
+installed nginx
+installed openssl
+installed passwd
+installed perl-base
+installed tar
+== sources
+Package files:
+ 100 /var/lib/dpkg/status
+     release a=now
+ 500 http://nginx.org/packages/mainline/debian trixie/nginx amd64 Packages
+     release v=13.0,o=nginx,a=stable,n=trixie,l=nginx,c=nginx,b=amd64
+     origin nginx.org
+ 500 http://deb.debian.org/debian-security trixie-security/main amd64 Packages
+     release v=13,o=Debian,a=stable-security,n=trixie-security,l=Debian-Security,c=main,b=amd64
+     origin deb.debian.org
+ 500 http://deb.debian.org/debian trixie-updates/main amd64 Packages
+     release v=13-updates,o=Debian,a=stable-updates,n=trixie-updates,l=Debian,c=main,b=amd64
+     origin deb.debian.org
+ 500 http://deb.debian.org/debian trixie/main amd64 Packages
+     release v=13.8,o=Debian,a=stable,n=trixie,l=Debian,c=main,b=amd64
+     origin deb.debian.org
+Pinned packages:
+== policy
+apt:
+  Installed: 3.0.4
+  Candidate: 3.0.4
+  Version table:
+ *** 3.0.4 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+        500 http://deb.debian.org/debian-security trixie-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+coreutils:
+  Installed: 9.7-3
+  Candidate: 9.7-3
+  Version table:
+ *** 9.7-3 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+        100 /var/lib/dpkg/status
+dpkg:
+  Installed: 1.22.22
+  Candidate: 1.22.22
+  Version table:
+ *** 1.22.22 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+        100 /var/lib/dpkg/status
+libc6:
+  Installed: 2.41-12+deb13u6
+  Candidate: 2.41-12+deb13u6
+  Version table:
+ *** 2.41-12+deb13u6 500
+        500 http://deb.debian.org/debian-security trixie-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     2.41-12+deb13u5 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+nginx:
+  Installed: 1.31.10-1~trixie
+  Candidate: 1.31.11-1~trixie
+  Version table:
+     1.31.11-1~trixie 500
+        500 http://nginx.org/packages/mainline/debian trixie/nginx amd64 Packages
+ *** 1.31.10-1~trixie 500
+        500 http://nginx.org/packages/mainline/debian trixie/nginx amd64 Packages
+        100 /var/lib/dpkg/status
+     1.31.9-1~trixie 500
+        500 http://nginx.org/packages/mainline/debian trixie/nginx amd64 Packages
+openssl:
+  Installed: 3.5.9-1~deb13u1
+  Candidate: 3.5.10-1~deb13u1
+  Version table:
+     3.5.10-1~deb13u1 500
+        500 http://deb.debian.org/debian-security trixie-security/main amd64 Packages
+ *** 3.5.9-1~deb13u1 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+        100 /var/lib/dpkg/status
+passwd:
+  Installed: 1:4.17.5-0+deb13u1
+  Candidate: 1:4.17.5-0+deb13u1
+  Version table:
+ *** 1:4.17.5-0+deb13u1 500
+        500 http://deb.debian.org/debian-security trixie-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     1:4.17.4-2 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+perl-base:
+  Installed: 5.40.1-6+deb13u1
+  Candidate: 5.40.1-6+deb13u1
+  Version table:
+ *** 5.40.1-6+deb13u1 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+        100 /var/lib/dpkg/status
+tar:
+  Installed: 1.35+dfsg-3.1
+  Candidate: 1.35+dfsg-3.1
+  Version table:
+ *** 1.35+dfsg-3.1 500
+        500 http://deb.debian.org/debian trixie/main amd64 Packages
+        100 /var/lib/dpkg/status

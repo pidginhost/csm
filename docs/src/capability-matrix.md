@@ -106,6 +106,7 @@ Archive worker memory limits are also written inside the daemon sandbox. Their `
 - It maintains CSM state.
 - It loads temporary BPF capability probes in BPF builds.
 - It invokes the KernelCare probe, which can update its own cache.
+- On RHEL family hosts, the security update check uses a private temporary directory for dnf.
 - It runs the archive worker startup cleanup.
 - It launches archive worker units on demand. These are transient systemd units; see the `detect.parse_worker_units` row in the matrix.
 
@@ -138,6 +139,7 @@ See [observe mode](observe-mode.md).
 | `detect.kernel_livepatch_probe`<br>run kcarectl --patch-info to see whether a KernelCare livepatch covers Copy Fail; kcarectl rewrites its own cache on every run | root | automatic | 2 | /var/cache/kcare | not configurable: the startup kernel probe and hardening audits also invoke kcarectl, including in observe mode | no | a patched kernel reads as vulnerable, so the AF_ALG finding cannot be cleared |
 | `detect.kernel_oom`<br>read the restricted kernel message buffer with dmesg to find recent OOM kills | CAP_SYSLOG, root | automatic | 0 | nothing (read-only) | not configurable | no | swap statistics remain available, but OOM kills are not reported |
 | `detect.mail_queue_probe`<br>query the Exim queue through a transient unit, because Exim opens its logs even to answer a read | root | automatic | 2 | /var/log/exim_mainlog, /var/log/exim_paniclog, /var/log/exim4 (outside the systemd sandbox) | `disabled_checks: [mail_queue]` | no | queue depth is unknown, so a queue-size spam outbreak may go undetected |
+| `detect.os_updates`<br>query dnf, offline, for pending security updates through a private directory that links to the downloaded metadata | root | automatic | 2 | /tmp | `disabled_checks: [os_security_updates]` | no | pending security updates are reported as unknown |
 | `detect.outbound_connections`<br>watch outbound connections through BPF cgroup hooks, or by polling /proc/net/tcp | CAP_BPF, CAP_NET_ADMIN, root | automatic | 2 | kernel:BPF programs and maps | `detection.connection_tracker_backend: none` | no | auto mode uses polling; an explicitly selected BPF backend stays unavailable |
 | `detect.pam_events`<br>receive authentication attempts from the pam_csm.so hook over a private socket | root | automatic | 0 | /var/run/csm | not configurable | no | no immediate brute-force or credential-stuffing block; log parsing lags by up to a minute |
 | `detect.parse_worker_memory`<br>cap the memory and swap of the archive and mail parse workers through kernel cgroup controls inside the daemon sandbox | root | automatic | 2 | cgroup:/sys/fs/cgroup/memory/system.slice/system-csm\x2dparse\x2dworker*.slice/csm-parse-worker-*.service, cgroup:/sys/fs/cgroup/system.slice/system-csm\x2dparse\x2dworker*.slice/csm-parse-worker-*.service | not configurable: disabled_checks only suppresses scheduled phishing checks and email_av.enabled: false stops the mail workers; requested account scans remain | no | a worker gets no request if its memory and swap cannot be capped: the phishing check reports itself incomplete and email attachments are handled as incomplete scans under email_av.fail_mode |
@@ -224,6 +226,7 @@ Every other operation that changes the host states the recovery this inventory d
 | --- | --- |
 | `detect.bpf_probe`, `detect.outbound_connections`, `detect.process_exec`, `detect.sensitive_file_writes`, `detect.file_placement_bpf`, `detect.af_alg_sockets`, `detect.af_alg_writes`, `detect.unexplained_root`, `respond.bpf_deny_egress` | This inventory does not yet specify verified detach, map restoration and crash recovery for these kernel hooks. |
 | `detect.kernel_livepatch_probe`, `detect.mail_queue_probe` | This inventory does not specify recovery of incidental external cache or log writes by probe commands. |
+| `detect.os_updates` | An interrupted query can leave links, logs and rebuilt indexes in a private temporary directory until the system cleans it up. |
 | `detect.parse_worker_memory`, `detect.phptaint_worker_memory`, `detect.yara_worker_memory` | Memory and swap limits end with the worker cgroup; this inventory specifies no separate cleanup contract. |
 | `detect.parse_worker_units`, `detect.phptaint_worker_units`, `detect.yara_worker_units` | Worker units and their cgroups end with the unit; empty slices and their runtime CPU weights remain until reboot. Startup attempts to kill leftover workers and logs failures. |
 | `respond.mail_delivery_gate`, `respond.hold_outgoing_mail`, `respond.suspend_mailbox`, `respond.freeze_mail`, `respond.quarantine_mail`, `operate.release_mailbox` | This inventory does not yet specify identity checks for releasing or restoring mail, or recovery after a restart. |

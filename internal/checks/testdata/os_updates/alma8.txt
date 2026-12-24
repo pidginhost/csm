@@ -1,0 +1,69 @@
+== updateinfo
+ALSA-2026:102194 Moderate/Sec.  curl-7.61.1-34.el8_10.21.x86_64
+ALSA-2026:113918 Important/Sec. dbus-1:1.12.8-29.el8_10.x86_64
+ALSA-2026:113918 Important/Sec. dbus-common-1:1.12.8-29.el8_10.noarch
+ALSA-2026:113918 Important/Sec. dbus-daemon-1:1.12.8-29.el8_10.x86_64
+ALSA-2026:113918 Important/Sec. dbus-libs-1:1.12.8-29.el8_10.x86_64
+ALSA-2026:113918 Important/Sec. dbus-tools-1:1.12.8-29.el8_10.x86_64
+ALSA-2026:100671 Important/Sec. expat-2.5.0-10.el8_10.x86_64
+ALSA-2026:114262 Important/Sec. expat-2.5.0-12.el8_10.x86_64
+ALSA-2026:109206 Moderate/Sec.  glib2-2.56.4-179.el8_10.x86_64
+ALSA-2026:116483 Important/Sec. glibc-2.28-251.el8_10.55.1.x86_64
+ALSA-2026:110773 Important/Sec. glibc-2.28-251.el8_10.55.x86_64
+ALSA-2026:116483 Important/Sec. glibc-common-2.28-251.el8_10.55.1.x86_64
+ALSA-2026:110773 Important/Sec. glibc-common-2.28-251.el8_10.55.x86_64
+ALSA-2026:116483 Important/Sec. glibc-minimal-langpack-2.28-251.el8_10.55.1.x86_64
+ALSA-2026:110773 Important/Sec. glibc-minimal-langpack-2.28-251.el8_10.55.x86_64
+ALSA-2026:104755 Important/Sec. krb5-libs-1.18.2-34.el8_10.1.x86_64
+ALSA-2026:102194 Moderate/Sec.  libcurl-minimal-7.61.1-34.el8_10.21.x86_64
+ALSA-2026:104763 Moderate/Sec.  libmodulemd-2.13.0-2.el8_10.x86_64
+ALSA-2026:117437 Important/Sec. libxml2-2.9.7-21.el8_10.11.x86_64
+ALSA-2026:103486 Moderate/Sec.  openssl-libs-1:1.1.1k-19.el8_10.x86_64
+ALSA-2026:106698 Important/Sec. platform-python-3.6.8-82.el8_10.alma.1.x86_64
+ALSA-2026:106698 Important/Sec. python3-libs-3.6.8-82.el8_10.alma.1.x86_64
+ALSA-2026:100637 Moderate/Sec.  python3-rpm-4.14.3-34.el8_10.x86_64
+ALSA-2026:113969 Moderate/Sec.  python3-rpm-4.14.3-36.el8_10.x86_64
+ALSA-2026:100637 Moderate/Sec.  rpm-4.14.3-34.el8_10.x86_64
+ALSA-2026:113969 Moderate/Sec.  rpm-4.14.3-36.el8_10.x86_64
+ALSA-2026:100637 Moderate/Sec.  rpm-build-libs-4.14.3-34.el8_10.x86_64
+ALSA-2026:113969 Moderate/Sec.  rpm-build-libs-4.14.3-36.el8_10.x86_64
+ALSA-2026:100637 Moderate/Sec.  rpm-libs-4.14.3-34.el8_10.x86_64
+ALSA-2026:113969 Moderate/Sec.  rpm-libs-4.14.3-36.el8_10.x86_64
+ALSA-2026:121604 Important/Sec. shadow-utils-2:4.6-24.el8_10.x86_64
+ALSA-2026:102648 Important/Sec. sqlite-libs-3.26.0-28.el8_10.x86_64
+ALSA-2026:120404 Important/Sec. sqlite-libs-3.26.0-29.el8_10.x86_64
+== upgrades
+csm baseos curl 7.61.1-34.el8_10.21 x86_64
+csm baseos dbus 1:1.12.8-29.el8_10 x86_64
+csm baseos dbus-common 1:1.12.8-29.el8_10 noarch
+csm baseos dbus-daemon 1:1.12.8-29.el8_10 x86_64
+csm baseos dbus-libs 1:1.12.8-29.el8_10 x86_64
+csm baseos dbus-tools 1:1.12.8-29.el8_10 x86_64
+csm baseos expat 2.5.0-12.el8_10 x86_64
+csm baseos glib2 2.56.4-179.el8_10 x86_64
+csm baseos glibc 2.28-251.el8_10.55.1 x86_64
+csm baseos glibc-common 2.28-251.el8_10.55.1 x86_64
+csm baseos glibc-minimal-langpack 2.28-251.el8_10.55.1 x86_64
+csm baseos krb5-libs 1.18.2-34.el8_10.1 x86_64
+csm baseos libcurl-minimal 7.61.1-34.el8_10.21 x86_64
+csm baseos libmodulemd 2.13.0-2.el8_10 x86_64
+csm baseos libxml2 2.9.7-21.el8_10.11 x86_64
+csm baseos openssl-libs 1:1.1.1k-19.el8_10 x86_64
+csm baseos platform-python 3.6.8-82.el8_10.alma.1 x86_64
+csm baseos python3-libs 3.6.8-82.el8_10.alma.1 x86_64
+csm baseos python3-rpm 4.14.3-36.el8_10 x86_64
+csm baseos rpm 4.14.3-36.el8_10 x86_64
+csm baseos rpm-build-libs 4.14.3-36.el8_10 x86_64
+csm baseos rpm-libs 4.14.3-36.el8_10 x86_64
+csm baseos shadow-utils 2:4.6-24.el8_10 x86_64
+csm baseos sqlite-libs 3.26.0-29.el8_10 x86_64
+csm baseos systemd 239-82.el8_10.21 x86_64
+csm baseos systemd-libs 239-82.el8_10.21 x86_64
+csm baseos systemd-pam 239-82.el8_10.21 x86_64
+csm nginx-mainline nginx 1:1.31.11-1.el8.ngx x86_64
+== repos
+repo id                             repo name
+appstream                           AlmaLinux 8 - AppStream
+baseos                              AlmaLinux 8 - BaseOS
+extras                              AlmaLinux 8 - Extras
+nginx-mainline                      nginx mainline repo

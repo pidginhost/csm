@@ -299,6 +299,12 @@ func TestJavaRuntimeExposureCapability(t *testing.T) {
 	}
 }
 
+func TestOSSecurityUpdatesCapability(t *testing.T) {
+	if !contains(Capabilities(), "detect.os_security_updates.v1") {
+		t.Fatal("missing OS security updates capability")
+	}
+}
+
 func TestJavaShellCapability(t *testing.T) {
 	if !contains(Capabilities(), "detect.java_spawned_shell.v1") {
 		t.Error("Java shell detection is missing from capabilities")

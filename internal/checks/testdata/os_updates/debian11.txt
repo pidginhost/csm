@@ -1,0 +1,93 @@
+== packages
+installed apt
+installed coreutils
+installed dpkg
+installed libc6:amd64
+installed openssl
+installed passwd
+installed perl-base
+installed tar
+== sources
+Package files:
+ 100 /var/lib/dpkg/status
+     release a=now
+ 500 http://nginx.org/packages/mainline/debian bullseye/nginx amd64 Packages
+     release v=11.0,o=nginx,a=stable,n=bullseye,l=nginx,c=nginx,b=amd64
+     origin nginx.org
+ 500 http://deb.debian.org/debian bullseye-updates/main amd64 Packages
+     release v=11-updates,o=Debian,a=oldoldstable-updates,n=bullseye-updates,l=Debian,c=main,b=amd64
+     origin deb.debian.org
+ 500 http://deb.debian.org/debian-security bullseye-security/main amd64 Packages
+     release v=11,o=Debian,a=oldoldstable-security,n=bullseye-security,l=Debian-Security,c=main,b=amd64
+     origin deb.debian.org
+ 500 http://deb.debian.org/debian bullseye/main amd64 Packages
+     release v=11.11,o=Debian,a=oldoldstable,n=bullseye,l=Debian,c=main,b=amd64
+     origin deb.debian.org
+Pinned packages:
+== policy
+apt:
+  Installed: 2.2.4
+  Candidate: 2.2.4
+  Version table:
+ *** 2.2.4 500
+        500 http://deb.debian.org/debian bullseye/main amd64 Packages
+        100 /var/lib/dpkg/status
+coreutils:
+  Installed: 8.32-4+b1
+  Candidate: 8.32-4+b1
+  Version table:
+ *** 8.32-4+b1 500
+        500 http://deb.debian.org/debian bullseye/main amd64 Packages
+        100 /var/lib/dpkg/status
+dpkg:
+  Installed: 1.20.14
+  Candidate: 1.20.14
+  Version table:
+ *** 1.20.14 500
+        500 http://deb.debian.org/debian-security bullseye-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     1.20.13 500
+        500 http://deb.debian.org/debian bullseye/main amd64 Packages
+libc6:
+  Installed: 2.31-13+deb11u14
+  Candidate: 2.31-13+deb11u14
+  Version table:
+ *** 2.31-13+deb11u14 500
+        500 http://deb.debian.org/debian-security bullseye-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     2.31-13+deb11u11 500
+        500 http://deb.debian.org/debian bullseye/main amd64 Packages
+openssl:
+  Installed: 1.1.1w-0+deb11u1
+  Candidate: 1.1.1w-0+deb11u8
+  Version table:
+     1.1.1w-0+deb11u8 500
+        500 http://deb.debian.org/debian-security bullseye-security/main amd64 Packages
+ *** 1.1.1w-0+deb11u1 500
+        500 http://deb.debian.org/debian bullseye/main amd64 Packages
+        100 /var/lib/dpkg/status
+passwd:
+  Installed: 1:4.8.1-1+deb11u1
+  Candidate: 1:4.8.1-1+deb11u1
+  Version table:
+ *** 1:4.8.1-1+deb11u1 500
+        500 http://deb.debian.org/debian-security bullseye-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     1:4.8.1-1 500
+        500 http://deb.debian.org/debian bullseye/main amd64 Packages
+perl-base:
+  Installed: 5.32.1-4+deb11u5
+  Candidate: 5.32.1-4+deb11u5
+  Version table:
+ *** 5.32.1-4+deb11u5 500
+        500 http://deb.debian.org/debian-security bullseye-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     5.32.1-4+deb11u3 500
+        500 http://deb.debian.org/debian bullseye/main amd64 Packages
+tar:
+  Installed: 1.34+dfsg-1+deb11u1
+  Candidate: 1.34+dfsg-1+deb11u1
+  Version table:
+ *** 1.34+dfsg-1+deb11u1 500
+        500 http://deb.debian.org/debian bullseye/main amd64 Packages
+        100 /var/lib/dpkg/status

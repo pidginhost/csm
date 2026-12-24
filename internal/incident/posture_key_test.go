@@ -10,7 +10,8 @@ import (
 // A known-vulnerable or outdated plugin is a standing weakness in installed
 // software, not evidence that anything happened.
 func TestCorrelatorIgnoresPostureFindings(t *testing.T) {
-	for _, check := range []string{"vulnerable_plugins", "outdated_plugins", "java_runtime_exposure", "hardening_regression"} {
+	for _, check := range []string{"vulnerable_plugins", "outdated_plugins", "java_runtime_exposure", "hardening_regression",
+		"os_security_updates", "os_security_updates_unknown", "kernel_reboot_pending"} {
 		t.Run(check, func(t *testing.T) {
 			blockCalls := 0
 			c := NewCorrelator(CorrelatorConfig{

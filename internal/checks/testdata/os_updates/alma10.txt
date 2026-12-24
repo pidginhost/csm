@@ -1,0 +1,73 @@
+== updateinfo
+ALSA-2026:100685 Important/Sec. curl-8.12.1-9.el10_3.x86_64
+ALSA-2026:113917 Important/Sec. dbus-1:1.14.10-6.el10_3.1.x86_64
+ALSA-2026:113917 Important/Sec. dbus-common-1:1.14.10-6.el10_3.1.noarch
+ALSA-2026:113917 Important/Sec. dbus-libs-1:1.14.10-6.el10_3.1.x86_64
+ALSA-2026:114365 Important/Sec. expat-2.7.3-2.el10_3.11.x86_64
+ALSA-2026:100681 Important/Sec. expat-2.7.3-2.el10_3.8.x86_64
+ALSA-2026:109207 Moderate/Sec.  glib2-2.80.4-22.el10_3.24.x86_64
+ALSA-2026:110775 Important/Sec. glibc-2.39-147.el10_3.2.alma.1.x86_64
+ALSA-2026:116484 Important/Sec. glibc-2.39-147.el10_3.3.alma.1.x86_64
+ALSA-2026:110775 Important/Sec. glibc-common-2.39-147.el10_3.2.alma.1.x86_64
+ALSA-2026:116484 Important/Sec. glibc-common-2.39-147.el10_3.3.alma.1.x86_64
+ALSA-2026:110775 Important/Sec. glibc-minimal-langpack-2.39-147.el10_3.2.alma.1.x86_64
+ALSA-2026:116484 Important/Sec. glibc-minimal-langpack-2.39-147.el10_3.3.alma.1.x86_64
+ALSA-2026:99624  Important/Sec. krb5-libs-1.21.3-11.el10_3.2.x86_64
+ALSA-2026:100685 Important/Sec. libcurl-minimal-8.12.1-9.el10_3.x86_64
+ALSA-2026:106119 Moderate/Sec.  libmodulemd-2.15.0-13.el10_3.x86_64
+ALSA-2026:117426 Important/Sec. libxml2-2.12.5-15.el10_3.3.x86_64
+ALSA-2026:109203 Important/Sec. libzstd-1.5.5-9.el10_3.1.x86_64
+ALSA-2026:111468 Important/Sec. openssl-libs-1:3.5.10-1.el10_3.alma.1.x86_64
+ALSA-2026:107640 Moderate/Sec.  python3-3.12.16-3.el10_3.x86_64
+ALSA-2026:107640 Moderate/Sec.  python3-libs-3.12.16-3.el10_3.x86_64
+ALSA-2026:112781 Moderate/Sec.  python3-rpm-4.19.1.1-31.el10_3.alma.2.x86_64
+ALSA-2026:112781 Moderate/Sec.  rpm-4.19.1.1-31.el10_3.alma.2.x86_64
+ALSA-2026:112781 Moderate/Sec.  rpm-build-libs-4.19.1.1-31.el10_3.alma.2.x86_64
+ALSA-2026:112781 Moderate/Sec.  rpm-libs-4.19.1.1-31.el10_3.alma.2.x86_64
+ALSA-2026:112781 Moderate/Sec.  rpm-plugin-syslog-4.19.1.1-31.el10_3.alma.2.x86_64
+ALSA-2026:112781 Moderate/Sec.  rpm-sign-libs-4.19.1.1-31.el10_3.alma.2.x86_64
+ALSA-2026:118837 Important/Sec. shadow-utils-2:4.15.0-13.el10_3.1.x86_64
+ALSA-2026:104829 Important/Sec. sqlite-libs-3.46.1-7.el10_3.x86_64
+ALSA-2026:120622 Important/Sec. sqlite-libs-3.46.1-8.el10_3.x86_64
+ALSA-2026:100486 Important/Sec. vim-data-2:9.1.083-26.el10_3.noarch
+ALSA-2026:100486 Important/Sec. vim-minimal-2:9.1.083-26.el10_3.x86_64
+== upgrades
+csm baseos curl 8.12.1-9.el10_3 x86_64
+csm baseos dbus 1:1.14.10-6.el10_3.1 x86_64
+csm baseos dbus-common 1:1.14.10-6.el10_3.1 noarch
+csm baseos dbus-libs 1:1.14.10-6.el10_3.1 x86_64
+csm baseos expat 2.7.3-2.el10_3.11 x86_64
+csm baseos glib2 2.80.4-22.el10_3.24 x86_64
+csm baseos glibc 2.39-147.el10_3.3.alma.1 x86_64
+csm baseos glibc-common 2.39-147.el10_3.3.alma.1 x86_64
+csm baseos glibc-minimal-langpack 2.39-147.el10_3.3.alma.1 x86_64
+csm baseos krb5-libs 1.21.3-11.el10_3.2 x86_64
+csm baseos libcurl-minimal 8.12.1-9.el10_3 x86_64
+csm baseos libmodulemd 2.15.0-13.el10_3 x86_64
+csm baseos libxml2 2.12.5-15.el10_3.3 x86_64
+csm baseos libzstd 1.5.5-9.el10_3.1 x86_64
+csm baseos openssl-fips-provider 1:3.5.10-1.el10_3.alma.1 x86_64
+csm baseos openssl-libs 1:3.5.10-1.el10_3.alma.1 x86_64
+csm baseos python3 3.12.16-3.el10_3 x86_64
+csm baseos python3-libs 3.12.16-3.el10_3 x86_64
+csm baseos python3-rpm 4.19.1.1-31.el10_3.alma.2 x86_64
+csm baseos rpm 4.19.1.1-31.el10_3.alma.2 x86_64
+csm baseos rpm-build-libs 4.19.1.1-31.el10_3.alma.2 x86_64
+csm baseos rpm-libs 4.19.1.1-31.el10_3.alma.2 x86_64
+csm baseos rpm-plugin-syslog 4.19.1.1-31.el10_3.alma.2 x86_64
+csm baseos rpm-sign-libs 4.19.1.1-31.el10_3.alma.2 x86_64
+csm baseos shadow-utils 2:4.15.0-13.el10_3.1 x86_64
+csm baseos sqlite-libs 3.46.1-8.el10_3 x86_64
+csm baseos systemd 257-33.el10_3.4.alma.1 x86_64
+csm baseos systemd-libs 257-33.el10_3.4.alma.1 x86_64
+csm baseos systemd-pam 257-33.el10_3.4.alma.1 x86_64
+csm baseos vim-data 2:9.1.083-26.el10_3 noarch
+csm baseos vim-minimal 2:9.1.083-26.el10_3 x86_64
+csm nginx-mainline nginx 2:1.31.11-1.el10.ngx x86_64
+== repos
+repo id                            repo name
+appstream                          AlmaLinux 10 - AppStream
+baseos                             AlmaLinux 10 - BaseOS
+crb                                AlmaLinux 10 - CRB
+extras                             AlmaLinux 10 - Extras
+nginx-mainline                     nginx mainline repo

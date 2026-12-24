@@ -266,6 +266,8 @@ var runnerFindingNames = map[string][]string{
 	"mysql_users":          {"mysql_superuser"},
 	"nulled_plugins":       {"nulled_plugin"},
 	"open_basedir":         {"open_basedir"},
+	osUpdatesCheck:         {osUpdatesCheck, "os_security_updates_unknown"},
+	kernelRebootCheck:      {kernelRebootCheck},
 	"outbound_connections": {"backdoor_port", "backdoor_port_outbound", "c2_connection"},
 	"outdated_plugins":     {"outdated_plugins"},
 	"vulnerable_plugins":   {"vulnerable_plugins"},
@@ -552,6 +554,8 @@ func deepChecks() []namedCheck {
 		{"phishing", CheckPhishing},
 		{"nulled_plugins", CheckNulledPlugins},
 		{"rpm_integrity", CheckRPMIntegrity},
+		{osUpdatesCheck, CheckOSUpdates},
+		{kernelRebootCheck, CheckKernelReboot},
 		{"group_writable_php", CheckGroupWritablePHP},
 		{"open_basedir", CheckOpenBasedir},
 		{"symlink_attacks", CheckSymlinkAttacks},
@@ -608,7 +612,10 @@ var checkThrottleMin = map[string]int{
 	// cycles, so this runs a few times a day rather than on each deep cycle.
 	"exposed_files": 360,
 	// Settings drift slowly, and each run probes services and package tools.
-	hardeningAuditCheck:  1440,
+	hardeningAuditCheck: 1440,
+	// Queries over the whole package index. Advisories
+	// arrive a few times a week and distributions refresh metadata daily.
+	osUpdatesCheck:       360,
 	"perf_php_handler":   60,
 	"perf_mysql_config":  60,
 	"perf_redis_config":  60,
@@ -722,7 +729,7 @@ func StoreLatestScanFindingsWithCoverage(st *state.Store, purgeChecks []string, 
 	for _, check := range purgeChecks {
 		switch check {
 		case "php_taint_scan_incomplete", "js_taint_scan_incomplete", "yara_scan_incomplete",
-			"email_password_audit_incomplete":
+			"email_password_audit_incomplete", "os_security_updates_unknown":
 			healthChecks = append(healthChecks, check)
 		case "db_content_scan_incomplete":
 			// Only the host summary is a per-run condition. A partial run

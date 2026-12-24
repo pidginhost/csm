@@ -1,0 +1,158 @@
+== packages
+installed apt
+installed coreutils
+installed dpkg
+installed libc6:amd64
+installed nginx
+installed openssl
+installed passwd
+installed perl-base
+installed tar
+== sources
+Package files:
+ 100 /var/lib/dpkg/status
+     release a=now
+ 500 http://security.ubuntu.com/ubuntu noble-security/multiverse amd64 Packages
+     release v=24.04,o=Ubuntu,a=noble-security,n=noble,l=Ubuntu,c=multiverse,b=amd64
+     origin security.ubuntu.com
+ 500 http://security.ubuntu.com/ubuntu noble-security/restricted amd64 Packages
+     release v=24.04,o=Ubuntu,a=noble-security,n=noble,l=Ubuntu,c=restricted,b=amd64
+     origin security.ubuntu.com
+ 500 http://security.ubuntu.com/ubuntu noble-security/universe amd64 Packages
+     release v=24.04,o=Ubuntu,a=noble-security,n=noble,l=Ubuntu,c=universe,b=amd64
+     origin security.ubuntu.com
+ 500 http://security.ubuntu.com/ubuntu noble-security/main amd64 Packages
+     release v=24.04,o=Ubuntu,a=noble-security,n=noble,l=Ubuntu,c=main,b=amd64
+     origin security.ubuntu.com
+ 100 http://archive.ubuntu.com/ubuntu noble-backports/multiverse amd64 Packages
+     release v=24.04,o=Ubuntu,a=noble-backports,n=noble,l=Ubuntu,c=multiverse,b=amd64
+     origin archive.ubuntu.com
+ 100 http://archive.ubuntu.com/ubuntu noble-backports/universe amd64 Packages
+     release v=24.04,o=Ubuntu,a=noble-backports,n=noble,l=Ubuntu,c=universe,b=amd64
+     origin archive.ubuntu.com
+ 100 http://archive.ubuntu.com/ubuntu noble-backports/main amd64 Packages
+     release v=24.04,o=Ubuntu,a=noble-backports,n=noble,l=Ubuntu,c=main,b=amd64
+     origin archive.ubuntu.com
+ 500 http://archive.ubuntu.com/ubuntu noble-updates/multiverse amd64 Packages
+     release v=24.04,o=Ubuntu,a=noble-updates,n=noble,l=Ubuntu,c=multiverse,b=amd64
+     origin archive.ubuntu.com
+ 500 http://archive.ubuntu.com/ubuntu noble-updates/restricted amd64 Packages
+     release v=24.04,o=Ubuntu,a=noble-updates,n=noble,l=Ubuntu,c=restricted,b=amd64
+     origin archive.ubuntu.com
+ 500 http://archive.ubuntu.com/ubuntu noble-updates/universe amd64 Packages
+     release v=24.04,o=Ubuntu,a=noble-updates,n=noble,l=Ubuntu,c=universe,b=amd64
+     origin archive.ubuntu.com
+ 500 http://archive.ubuntu.com/ubuntu noble-updates/main amd64 Packages
+     release v=24.04,o=Ubuntu,a=noble-updates,n=noble,l=Ubuntu,c=main,b=amd64
+     origin archive.ubuntu.com
+ 500 http://archive.ubuntu.com/ubuntu noble/multiverse amd64 Packages
+     release v=24.04,o=Ubuntu,a=noble,n=noble,l=Ubuntu,c=multiverse,b=amd64
+     origin archive.ubuntu.com
+ 500 http://archive.ubuntu.com/ubuntu noble/restricted amd64 Packages
+     release v=24.04,o=Ubuntu,a=noble,n=noble,l=Ubuntu,c=restricted,b=amd64
+     origin archive.ubuntu.com
+ 500 http://archive.ubuntu.com/ubuntu noble/universe amd64 Packages
+     release v=24.04,o=Ubuntu,a=noble,n=noble,l=Ubuntu,c=universe,b=amd64
+     origin archive.ubuntu.com
+ 500 http://archive.ubuntu.com/ubuntu noble/main amd64 Packages
+     release v=24.04,o=Ubuntu,a=noble,n=noble,l=Ubuntu,c=main,b=amd64
+     origin archive.ubuntu.com
+ 500 http://nginx.org/packages/mainline/ubuntu noble/nginx amd64 Packages
+     release o=nginx,a=stable,n=noble,l=nginx,c=nginx,b=amd64
+     origin nginx.org
+Pinned packages:
+== policy
+apt:
+  Installed: 2.8.4ubuntu0.1
+  Candidate: 2.8.4ubuntu0.1
+  Version table:
+ *** 2.8.4ubuntu0.1 500
+        500 http://archive.ubuntu.com/ubuntu noble-updates/main amd64 Packages
+        500 http://security.ubuntu.com/ubuntu noble-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     2.7.14build2 500
+        500 http://archive.ubuntu.com/ubuntu noble/main amd64 Packages
+coreutils:
+  Installed: 9.4-3ubuntu6.3
+  Candidate: 9.4-3ubuntu6.3
+  Version table:
+ *** 9.4-3ubuntu6.3 500
+        500 http://archive.ubuntu.com/ubuntu noble-updates/main amd64 Packages
+        500 http://security.ubuntu.com/ubuntu noble-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     9.4-3ubuntu6 500
+        500 http://archive.ubuntu.com/ubuntu noble/main amd64 Packages
+dpkg:
+  Installed: 1.22.6ubuntu6.6
+  Candidate: 1.22.6ubuntu6.7
+  Version table:
+     1.22.6ubuntu6.7 500
+        500 http://archive.ubuntu.com/ubuntu noble-updates/main amd64 Packages
+        500 http://security.ubuntu.com/ubuntu noble-security/main amd64 Packages
+ *** 1.22.6ubuntu6.6 100
+        100 /var/lib/dpkg/status
+     1.22.6ubuntu6 500
+        500 http://archive.ubuntu.com/ubuntu noble/main amd64 Packages
+libc6:
+  Installed: 2.39-0ubuntu8.13
+  Candidate: 2.39-0ubuntu8.13
+  Version table:
+ *** 2.39-0ubuntu8.13 500
+        500 http://archive.ubuntu.com/ubuntu noble-updates/main amd64 Packages
+        500 http://security.ubuntu.com/ubuntu noble-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     2.39-0ubuntu8 500
+        500 http://archive.ubuntu.com/ubuntu noble/main amd64 Packages
+nginx:
+  Installed: 1.31.10-1~noble
+  Candidate: 1.31.11-1~noble
+  Version table:
+     1.31.11-1~noble 500
+        500 http://nginx.org/packages/mainline/ubuntu noble/nginx amd64 Packages
+ *** 1.31.10-1~noble 500
+        500 http://nginx.org/packages/mainline/ubuntu noble/nginx amd64 Packages
+        100 /var/lib/dpkg/status
+     1.31.9-1~noble 500
+        500 http://nginx.org/packages/mainline/ubuntu noble/nginx amd64 Packages
+openssl:
+  Installed: 3.0.13-0ubuntu3
+  Candidate: 3.0.13-0ubuntu3.18
+  Version table:
+     3.0.13-0ubuntu3.18 500
+        500 http://archive.ubuntu.com/ubuntu noble-updates/main amd64 Packages
+        500 http://security.ubuntu.com/ubuntu noble-security/main amd64 Packages
+ *** 3.0.13-0ubuntu3 500
+        500 http://archive.ubuntu.com/ubuntu noble/main amd64 Packages
+        100 /var/lib/dpkg/status
+passwd:
+  Installed: 1:4.13+dfsg1-4ubuntu3.2
+  Candidate: 1:4.13+dfsg1-4ubuntu3.4
+  Version table:
+     1:4.13+dfsg1-4ubuntu3.4 500
+        500 http://archive.ubuntu.com/ubuntu noble-updates/main amd64 Packages
+        500 http://security.ubuntu.com/ubuntu noble-security/main amd64 Packages
+ *** 1:4.13+dfsg1-4ubuntu3.2 100
+        100 /var/lib/dpkg/status
+     1:4.13+dfsg1-4ubuntu3 500
+        500 http://archive.ubuntu.com/ubuntu noble/main amd64 Packages
+perl-base:
+  Installed: 5.38.2-3.2ubuntu0.7
+  Candidate: 5.38.2-3.2ubuntu0.9
+  Version table:
+     5.38.2-3.2ubuntu0.9 500
+        500 http://archive.ubuntu.com/ubuntu noble-updates/main amd64 Packages
+        500 http://security.ubuntu.com/ubuntu noble-security/main amd64 Packages
+ *** 5.38.2-3.2ubuntu0.7 100
+        100 /var/lib/dpkg/status
+     5.38.2-3.2build2 500
+        500 http://archive.ubuntu.com/ubuntu noble/main amd64 Packages
+tar:
+  Installed: 1.35+dfsg-3ubuntu0.5
+  Candidate: 1.35+dfsg-3ubuntu0.5
+  Version table:
+ *** 1.35+dfsg-3ubuntu0.5 500
+        500 http://archive.ubuntu.com/ubuntu noble-updates/main amd64 Packages
+        500 http://security.ubuntu.com/ubuntu noble-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     1.35+dfsg-3build1 500
+        500 http://archive.ubuntu.com/ubuntu noble/main amd64 Packages
