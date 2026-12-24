@@ -212,6 +212,40 @@ func mysqlServerRSSMB() *uint64 {
 	return nil
 }
 
+// countPHPWorkers counts the PHP request workers of each user below procRoot.
+func countPHPWorkers(procRoot string) map[string]int {
+	cmdlinePaths, _ := filepath.Glob(filepath.Join(procRoot, "[0-9]*", "cmdline"))
+	userCounts := make(map[string]int)
+	for _, cmdPath := range cmdlinePaths {
+		// #nosec G304 -- cmdPath from /proc/*/cmdline glob; kernel pseudo-FS.
+		data, err := os.ReadFile(cmdPath)
+		if err != nil {
+			continue
+		}
+		cmdStr := strings.ReplaceAll(string(data), "\x00", " ")
+		if !isPHPWorkerCmdline(cmdStr) {
+			continue
+		}
+		// #nosec G304 -- /proc/<pid>/status; kernel pseudo-FS, pid from /proc glob.
+		statusData, _ := os.ReadFile(filepath.Join(filepath.Dir(cmdPath), "status"))
+		uid := ""
+		for _, line := range strings.Split(string(statusData), "\n") {
+			if strings.HasPrefix(line, "Uid:\t") {
+				f := strings.Fields(strings.TrimPrefix(line, "Uid:\t"))
+				if len(f) > 0 {
+					uid = f[0]
+				}
+				break
+			}
+		}
+		if uid == "" {
+			uid = "unknown"
+		}
+		userCounts[cachedUID(uid)]++
+	}
+	return userCounts
+}
+
 // sampleMetrics gathers live system metrics and returns a populated perfMetrics.
 func sampleMetrics() *perfMetrics {
 	m := &perfMetrics{}
@@ -279,40 +313,10 @@ func sampleMetrics() *perfMetrics {
 
 	// PHP processes: scan /proc/*/cmdline for PHP request workers.
 	{
-		cmdlinePaths, _ := filepath.Glob("/proc/[0-9]*/cmdline")
-		userCounts := make(map[string]int)
-		total := 0
-		for _, cmdPath := range cmdlinePaths {
-			// #nosec G304 -- cmdPath from /proc/*/cmdline glob; kernel pseudo-FS.
-			data, err := os.ReadFile(cmdPath)
-			if err != nil {
-				continue
-			}
-			cmdStr := strings.ReplaceAll(string(data), "\x00", " ")
-			if !isPHPWorkerCmdline(cmdStr) {
-				continue
-			}
-			pid := filepath.Base(filepath.Dir(cmdPath))
-			// #nosec G304 -- /proc/<pid>/status; kernel pseudo-FS, pid from /proc glob.
-			statusData, _ := os.ReadFile(filepath.Join("/proc", pid, "status"))
-			uid := ""
-			for _, line := range strings.Split(string(statusData), "\n") {
-				if strings.HasPrefix(line, "Uid:\t") {
-					f := strings.Fields(strings.TrimPrefix(line, "Uid:\t"))
-					if len(f) > 0 {
-						uid = f[0]
-					}
-					break
-				}
-			}
-			if uid == "" {
-				uid = "unknown"
-			}
-			username := cachedUID(uid)
-			userCounts[username]++
-			total++
+		userCounts := countPHPWorkers("/proc")
+		for _, count := range userCounts {
+			m.PHPProcs += count
 		}
-		m.PHPProcs = total
 
 		// Build sorted top-10 list
 		type up struct {
