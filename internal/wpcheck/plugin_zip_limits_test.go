@@ -3,12 +3,16 @@ package wpcheck
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/pidginhost/csm/internal/zipdir"
 )
 
 func fetchTestPluginZip(t *testing.T, body []byte) error {
@@ -65,6 +69,60 @@ func TestFetchPluginChecksumsLimitsTheUnpackedTotal(t *testing.T) {
 	}
 	if err = fetchTestPluginZip(t, bomb.Bytes()); err == nil || !strings.Contains(err.Error(), "unpacked size") {
 		t.Errorf("err = %v, want the unpacked size refused", err)
+	}
+}
+
+// archive/zip counts records modulo 65536 and ignores the size the end record
+// gives, so the listing it loads can be larger than the archive says.
+func TestPluginZipListingMatchesItsEndRecord(t *testing.T) {
+	build := func(entries int, comment string) []byte {
+		var buf bytes.Buffer
+		zw := zip.NewWriter(&buf)
+		for i := range entries {
+			if _, err := zw.CreateRaw(&zip.FileHeader{Name: fmt.Sprintf("bomb/%d", i)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := zw.SetComment(comment); err != nil {
+			t.Fatal(err)
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	const small = 3
+	plain := build(small, "")
+	end := len(plain) - zipdir.EndLen
+	if _, err := pluginZipChecksums(plain, "bomb"); err != nil {
+		t.Fatalf("a sound archive: %v", err)
+	}
+
+	understated := bytes.Clone(plain)
+	size := binary.LittleEndian.Uint32(understated[end+12:])
+	binary.LittleEndian.PutUint32(understated[end+12:], size-1)
+
+	// More than 65535 records make a zip64 archive. Keep only its records and
+	// give them a plain end record with the count modulo 65536.
+	many := build(1<<16+small, "")
+	dir, err := zipdir.Read(bytes.NewReader(many), int64(len(many)), maxPluginZipDirectoryBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapped := bytes.Clone(many[:dir.Offset+dir.Size])
+	record := bytes.Clone(plain[end:])
+	binary.LittleEndian.PutUint32(record[12:], uint32(dir.Size))
+	binary.LittleEndian.PutUint32(record[16:], uint32(dir.Offset))
+	wrapped = append(wrapped, record...)
+
+	decoy := build(small, string(plain[end:])+"x")
+
+	for name, body := range map[string][]byte{"understated size": understated, "wrapped count": wrapped, "end record in the comment": decoy} {
+		t.Run(name, func(t *testing.T) {
+			if got, err := pluginZipChecksums(body, "bomb"); !errors.Is(err, zipdir.ErrFormat) {
+				t.Errorf("%d checksums, err = %v, want the listing refused", len(got), err)
+			}
+		})
 	}
 }
 

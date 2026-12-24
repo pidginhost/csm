@@ -267,7 +267,11 @@ func fetchPluginChecksumsFromURL(url, slug string) (map[string]string, error) {
 
 func pluginZipChecksums(body []byte, slug string) (map[string]string, error) {
 	archive := bytes.NewReader(body)
-	if _, err := zipdir.Read(archive, archive.Size(), maxPluginZipDirectoryBytes); err != nil {
+	dir, err := zipdir.Read(archive, archive.Size(), maxPluginZipDirectoryBytes)
+	if err == nil {
+		err = zipdir.Validate(archive, archive.Size(), dir, maxPluginZipDirectoryBytes/zipdir.HeaderLen)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("reading plugin zip directory: %w", err)
 	}
 	zr, err := zip.NewReader(archive, archive.Size())

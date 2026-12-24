@@ -224,6 +224,66 @@ func (e Entry) Mode() fs.FileMode {
 	return h.Mode()
 }
 
+// Validate checks that archive/zip will load exactly the listing Read found,
+// before it allocates File objects. archive/zip ignores the directory size and
+// compares only 16 bits of the record count, even for ZIP64 archives.
+func Validate(r io.ReaderAt, size int64, dir Directory, maxRecords uint64) error {
+	if dir.Records > maxRecords {
+		return ErrScanLimit
+	}
+	// archive/zip accepts a shorter comment than Read does. A second
+	// end record inside the comment must not select an unchecked directory.
+	tail := make([]byte, size-dir.EndOffset)
+	if _, err := r.ReadAt(tail, dir.EndOffset); err != nil {
+		return err
+	}
+	for i := len(tail) - EndLen; i > 0; i-- {
+		if binary.LittleEndian.Uint32(tail[i:]) == EndSignature {
+			return ErrFormat
+		}
+	}
+	// archive/zip may fall back to the declared offset when the computed
+	// base is positive. Do not let it read an unchecked earlier listing.
+	if dir.DeclaredOffset < dir.Offset {
+		var sig [4]byte
+		if _, err := r.ReadAt(sig[:], dir.DeclaredOffset); err != nil {
+			return err
+		}
+		if binary.LittleEndian.Uint32(sig[:]) == HeaderSignature {
+			return ErrFormat
+		}
+	}
+	var header [HeaderLen]byte
+	offset, remaining := dir.Offset, dir.Size
+	var records uint64
+	for remaining > 0 {
+		if records >= maxRecords {
+			return ErrScanLimit
+		}
+		if remaining < int64(len(header)) {
+			return ErrFormat
+		}
+		if _, err := r.ReadAt(header[:], offset); err != nil {
+			return err
+		}
+		if binary.LittleEndian.Uint32(header[:]) != HeaderSignature {
+			return ErrFormat
+		}
+		n := int64(len(header)) + int64(binary.LittleEndian.Uint16(header[28:30])) +
+			int64(binary.LittleEndian.Uint16(header[30:32])) + int64(binary.LittleEndian.Uint16(header[32:34]))
+		if n > remaining {
+			return ErrFormat
+		}
+		offset += n
+		remaining -= n
+		records++
+	}
+	if records != dir.Records {
+		return ErrFormat
+	}
+	return nil
+}
+
 // Walk streams the central directory record by record, holding one record at
 // a time, and calls visit for each. It checks ctx before every 256th record.
 // A visit error stops the walk and is returned as is. A directory that holds
