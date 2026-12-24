@@ -47,7 +47,7 @@ func TestProcessConnectionEventEmitsDirectSMTPEgressFinding(t *testing.T) {
 		Comm:    "ncat",
 	}
 
-	got := evaluateConnectionEvent(cfg, mta, ev, "alice")
+	got := evaluateConnectionEvent(t.Context(), cfg, mta, ev, "alice")
 
 	var sawEgress bool
 	for _, f := range got {
@@ -73,7 +73,7 @@ func TestProcessConnectionEventDoesNotDoubleEmitForSMTP(t *testing.T) {
 		DstIP: net.ParseIP("203.0.113.10").To4(), Comm: "ncat",
 	}
 
-	got := evaluateConnectionEvent(cfg, mta, ev, "alice")
+	got := evaluateConnectionEvent(t.Context(), cfg, mta, ev, "alice")
 
 	checkSet := map[string]int{}
 	for _, f := range got {
@@ -93,7 +93,7 @@ func TestProcessConnectionEventTimestampSet(t *testing.T) {
 		UID: 1001, PID: 4242, Family: 2, DstPort: 587,
 		DstIP: net.ParseIP("203.0.113.10").To4(), Comm: "ncat",
 	}
-	got := evaluateConnectionEvent(cfg, mta, ev, "alice")
+	got := evaluateConnectionEvent(t.Context(), cfg, mta, ev, "alice")
 	if len(got) == 0 {
 		t.Fatal("expected at least one finding")
 	}
@@ -125,7 +125,7 @@ func TestProcessConnectionEventDoesNotResolveRDNSBeforeSMTPMatch(t *testing.T) {
 		DstIP: net.ParseIP("203.0.113.10").To4(), Comm: "curl",
 	}
 
-	_ = evaluateConnectionEvent(cfg, mta, ev, "alice")
+	_ = evaluateConnectionEvent(t.Context(), cfg, mta, ev, "alice")
 
 	if calls.Load() != 0 {
 		t.Fatalf("rDNS lookup ran before cheap direct SMTP filters; calls=%d", calls.Load())
@@ -150,7 +150,7 @@ func TestProcessConnectionEventAddsRDNSOnlyToEmittedDirectSMTPFinding(t *testing
 		DstIP: net.ParseIP("203.0.113.10").To4(), Comm: "ncat",
 	}
 
-	got := evaluateConnectionEvent(cfg, mta, ev, "alice")
+	got := evaluateConnectionEvent(t.Context(), cfg, mta, ev, "alice")
 
 	if calls.Load() != 1 {
 		t.Fatalf("rDNS calls = %d, want 1", calls.Load())
@@ -177,7 +177,7 @@ func TestProcessConnectionEventHonorsDirectSMTPBackendNone(t *testing.T) {
 		DstIP: net.ParseIP("203.0.113.10").To4(), Comm: "ncat",
 	}
 
-	got := evaluateConnectionEvent(cfg, mta, ev, "alice")
+	got := evaluateConnectionEvent(t.Context(), cfg, mta, ev, "alice")
 	for _, f := range got {
 		if f.Check == "direct_smtp_egress" {
 			t.Fatalf("backend=none emitted direct_smtp_egress: %+v", got)
@@ -196,7 +196,7 @@ func TestProcessConnectionEventHonorsDirectSMTPBackendLegacy(t *testing.T) {
 		DstIP: net.ParseIP("203.0.113.10").To4(), Comm: "ncat",
 	}
 
-	got := evaluateConnectionEvent(cfg, mta, ev, "alice")
+	got := evaluateConnectionEvent(t.Context(), cfg, mta, ev, "alice")
 	for _, f := range got {
 		if f.Check == "direct_smtp_egress" {
 			t.Fatalf("BPF evaluator emitted while direct_smtp_egress.backend=legacy: %+v", got)
@@ -227,7 +227,7 @@ func TestEvaluateConnectionEventIgnoresVerdictCallbackInline(t *testing.T) {
 		UID: 1001, PID: 4242, Family: 2, DstPort: 587,
 		DstIP: net.ParseIP("203.0.113.10").To4(), Comm: "ncat",
 	}
-	got := evaluateConnectionEvent(cfg, mta, ev, "alice")
+	got := evaluateConnectionEvent(t.Context(), cfg, mta, ev, "alice")
 	if len(got) == 0 {
 		t.Errorf("evaluator must emit; verdict callback gating is post-emit")
 	}

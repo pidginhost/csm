@@ -35,7 +35,7 @@ func TestBadASNEventAccountsSurviveWithoutProcessContext(t *testing.T) {
 		owner string
 	}{{1001, "alice"}, {1002, "bob"}, {1001, "alice"}, {65534, ""}, {4242, ""}} {
 		ev := ConnectionEvent{UID: tc.uid, Family: 2, DstPort: 443, DstIP: net.ParseIP("203.0.113.9").To4()}
-		got := evaluateConnectionEvent(cfg, platform.MTAIdents{}, ev, checks.LookupUser(tc.uid))
+		got := evaluateConnectionEvent(t.Context(), cfg, platform.MTAIdents{}, ev, checks.LookupUser(tc.uid))
 		if len(got) != 1 || got[0].Check != "bad_asn_outbound" || got[0].TenantID != tc.owner {
 			t.Fatalf("uid %d findings %+v, want bad-ASN owner %q without process enrichment", tc.uid, got, tc.owner)
 		}

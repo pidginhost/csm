@@ -22,6 +22,7 @@ func (in *nginxBackendInput) Glob(pattern string, syntax pathGlobSyntax) ([]stri
 	if !complete {
 		return nil, errWebConfigUnlisted
 	}
+	in.paths.globs = append(in.paths.globs, pattern)
 	return matches, nil
 }
 

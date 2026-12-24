@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"net"
 	"strings"
 	"sync"
@@ -39,15 +40,13 @@ func rdnsCache() *checks.RDNSCache {
 }
 
 // evaluateConnectionEvent runs every per-event detector and returns the
-// findings that should be emitted. Pure-ish: no alertCh access, and the
-// only IO is a /proc read for a connection about to be reported. Caller
-// is responsible for attaching process context (which MAY do IO via the
-// enricher) and shipping to alertCh.
+// findings that should be emitted. The caller attaches process context
+// and sends findings to alertCh.
 //
 // The function exists in a non-build-tagged file so unit tests can
 // drive a synthetic ConnectionEvent through the same policy logic the
 // live BPF Run loop uses, without requiring the linux+bpf build tag.
-func evaluateConnectionEvent(cfg *config.Config, mta platform.MTAIdents, ev ConnectionEvent, user string) []alert.Finding {
+func evaluateConnectionEvent(ctx context.Context, cfg *config.Config, mta platform.MTAIdents, ev ConnectionEvent, user string) []alert.Finding {
 	switch ev.Decision {
 	case 0:
 		BumpBPFEnforcementDecision(BPFDecisionAllow)
@@ -81,8 +80,12 @@ func evaluateConnectionEvent(cfg *config.Config, mta platform.MTAIdents, ev Conn
 			DstPort: ev.DstPort,
 			MTA:     mta,
 		}); ok {
-			if domain := rdnsCache().Lookup(ev.DstIP); domain != "" {
-				f.Details += ", Domain: " + domain
+			// A full queue at shutdown could otherwise cost one DNS
+			// timeout per event just for an optional annotation.
+			if ctx.Err() == nil {
+				if domain := rdnsCache().Lookup(ev.DstIP); domain != "" {
+					f.Details += ", Domain: " + domain
+				}
 			}
 			f.Timestamp = now
 			out = append(out, f)

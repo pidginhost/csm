@@ -172,3 +172,100 @@ func TestHAProxyBackendChangedWorkerGeneration(t *testing.T) {
 		}
 	}
 }
+
+func TestProxyDNSFailedLookupReleasesExpiredTargets(t *testing.T) {
+	now := time.Unix(1000, 0)
+	stubHAProxyBackends(t, haproxyPortsRead, func() time.Time { return now })
+	stubProxyLookup(t, map[string][]string{"ip active.example": {"192.0.2.2"}})
+	old := netip.MustParseAddr("192.0.2.1")
+	var backends []config.ProxyBackend
+	for port := 1; port <= 65535; port++ {
+		backends = append(backends, config.ProxyBackend{Host: "gone.example", Port: port})
+	}
+	backends = append(backends, config.ProxyBackend{Host: "active.example", Port: 8080})
+	var b proxyBackends
+	b.names = map[proxyName]*proxyAnswer{
+		{host: "gone.example"}: {seen: map[netip.Addr]time.Time{
+			old: now.Add(-proxyNameKeep), netip.MustParseAddr("192.0.2.3"): now.Add(-proxyNameKeep),
+		}},
+	}
+	targets := b.resolve(backends)
+	if len(targets) != 1 || !targets.contains(netip.MustParseAddrPort("192.0.2.2:8080"), now) {
+		t.Errorf("expired addresses consumed the target budget, got %d targets", len(targets))
+	}
+}
+
+func TestLiveConnectionConfirmsOnlyProxyDestinations(t *testing.T) {
+	now := time.Unix(1000, 0)
+	stubHAProxyBackends(t, func() (proxyDials, bool) {
+		return proxyDials{backends: []config.ProxyBackend{{Host: "192.0.2.1", Port: 8080}}}, true
+	}, func() time.Time { return now })
+	haproxyProcs(t)
+	defer WaitForProxyRefreshes()
+	cfg := &config.Config{}
+	backend, unknown := net.ParseIP("192.0.2.1"), net.ParseIP("192.0.2.2")
+	if _, report := EvaluateConnection(cfg, 109, backend, 8080, 0, "tcp", "haproxy"); report {
+		t.Fatal("configured backend reported")
+	}
+	now = now.Add(2 * time.Minute)
+	for _, ip := range []net.IP{backend, unknown} {
+		if _, report := LiveConnections.EvaluateConnection(cfg, 109, ip, 8080, 0, "tcp", "haproxy"); !report {
+			t.Fatalf("unexpected live exemption for %v", ip)
+		}
+	}
+	// A route change after the event cannot explain the earlier connection.
+	prev := localContainerAddress
+	t.Cleanup(func() { localContainerAddress = prev })
+	localContainerAddress = func(ip net.IP) bool { return ip.Equal(unknown) }
+	for _, ip := range []net.IP{backend, unknown} {
+		report := !IsProxyBackend(109, "haproxy", ip, 8080)
+		if report != ip.Equal(unknown) {
+			t.Errorf("confirmation reported %v = %v", ip, report)
+		}
+	}
+}
+
+// Refreshing a still valid hit produces no finding for the confirmer to join.
+func TestLiveConnectionWaitsForBackgroundHitRefresh(t *testing.T) {
+	now := time.Unix(1000, 0)
+	started, release := make(chan struct{}), make(chan struct{})
+	reads := 0
+	stubHAProxyBackends(t, func() (proxyDials, bool) {
+		reads++
+		if reads == 2 {
+			close(started)
+			<-release
+		}
+		return proxyDials{backends: []config.ProxyBackend{{Host: "192.0.2.1", Port: 8080}}}, true
+	}, func() time.Time { return now })
+	ip := net.ParseIP("192.0.2.1")
+	if !haproxyBackend(109, "haproxy", ip, 8080) {
+		t.Fatal("configured destination reported")
+	}
+	now = now.Add(31 * time.Second)
+	if !LiveConnections.haproxyBackend(109, "haproxy", ip, 8080) {
+		t.Error("valid cached hit reported")
+	}
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		close(release)
+		WaitForProxyRefreshes()
+		t.Fatal("no refresh")
+	}
+	done := make(chan struct{})
+	go func() {
+		WaitForProxyRefreshes()
+		close(done)
+	}()
+	select {
+	case <-done:
+		t.Error("shutdown returned during refresh")
+	case <-time.After(25 * time.Millisecond):
+	}
+	close(release)
+	<-done
+	if reads != 2 {
+		t.Errorf("got %d reads, want 2", reads)
+	}
+}

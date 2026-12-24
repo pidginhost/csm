@@ -60,6 +60,13 @@ type proxyBackends struct {
 	names   map[proxyName]*proxyAnswer
 }
 
+var liveProxyRefreshes sync.WaitGroup
+
+// WaitForProxyRefreshes joins live refreshes once the sole event consumer
+// has stopped calling LiveConnections. Periodic scans run independently.
+// Even a cache hit can start one without producing a finding to confirm.
+func WaitForProxyRefreshes() { liveProxyRefreshes.Wait() }
+
 func (b *proxyBackends) cached(uid uint32, dst netip.AddrPort, live bool) (hit, fresh bool) {
 	b.Lock()
 	defer b.Unlock()
@@ -88,12 +95,12 @@ func (b *proxyBackends) has(uid uint32, ip net.IP, port uint16, read func() (pro
 	// DNS. Only a verified, unexpired snapshot can suppress its finding.
 	if live {
 		if b.refresh.TryLock() {
-			go func() {
+			liveProxyRefreshes.Go(func() {
 				defer b.refresh.Unlock()
 				if _, refreshed := b.cached(uid, dst, true); !refreshed {
 					b.reload(read)
 				}
-			}()
+			})
 		}
 		return hit
 	}
@@ -172,6 +179,11 @@ func (b *proxyBackends) resolve(backends []config.ProxyBackend) proxyTargets {
 	defer cancel()
 	var lookups sync.WaitGroup
 	for name, answer := range names {
+		// Expired answers must not consume the target budget, even if a
+		// lookup fails or the next retry is still pending.
+		maps.DeleteFunc(answer.seen, func(_ netip.Addr, at time.Time) bool {
+			return at.After(now) || now.Sub(at) >= proxyNameKeep
+		})
 		if !now.Before(answer.retry) {
 			lookups.Go(func() { answer.lookup(ctx, name, now) })
 		}
@@ -180,12 +192,12 @@ func (b *proxyBackends) resolve(backends []config.ProxyBackend) proxyTargets {
 
 	for name, answer := range names {
 		for addr, at := range answer.seen {
+			until := at.Add(proxyNameKeep)
 			for port := range ports[name] {
 				if len(set) >= proxyTargetsMax {
 					return set
 				}
 				dst := netip.AddrPortFrom(addr, port)
-				until := at.Add(proxyNameKeep)
 				if old, ok := set[dst]; !ok || !old.IsZero() && until.After(old) {
 					set[dst] = until
 				}
@@ -219,7 +231,7 @@ func (a *proxyAnswer) lookup(ctx context.Context, name proxyName, now time.Time)
 		if len(fresh) == proxyNameAddrsMax {
 			break
 		}
-		if _, ok := fresh[addr]; !ok && !now.Before(at) && now.Sub(at) < proxyNameKeep {
+		if _, ok := fresh[addr]; !ok {
 			fresh[addr] = at
 		}
 	}

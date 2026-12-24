@@ -163,3 +163,28 @@ func TestHAProxyBackendPartialAudit(t *testing.T) {
 		t.Fatalf("lost firewall warnings for recognized ports: %+v", got)
 	}
 }
+
+func TestNginxBackendCachedConfigLosesRootControl(t *testing.T) {
+	for _, path := range []string{"nginx.conf", "sites/app.conf", "sites", "empty"} {
+		t.Run(path, func(t *testing.T) {
+			d, now := nginxProxy(t, "http { include sites/*.conf; include empty/*.conf; }")
+			d.conf(t, "etc/nginx/sites/app.conf", "upstream app { server app.example:8080; }")
+			if err := os.Mkdir(d.p("etc/nginx/empty"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			d.age(t, -time.Hour)
+			dns := stubProxyLookup(t, map[string][]string{"ip app.example": {"192.0.2.1"}})
+			if nginxReported(33, "www-data", "192.0.2.1", 8080) {
+				t.Fatal("configured destination reported")
+			}
+			mustChmod(t, d.p("etc/nginx/"+path), 0775)
+			*now = now.Add(2 * time.Minute)
+			dns.set("ip app.example", "192.0.2.2")
+			for _, ip := range []string{"192.0.2.1", "192.0.2.2"} {
+				if !nginxReported(33, "www-data", ip, 8080) {
+					t.Errorf("writable configuration exempted %s", ip)
+				}
+			}
+		})
+	}
+}

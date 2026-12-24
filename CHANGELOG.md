@@ -41,6 +41,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 ### Added
 
 - CSM reports lost hardening settings daily and can retry fixes you applied from the web UI.
+- CSM reports unverified proxy destinations even during shutdown.
 
 ### Changed
 

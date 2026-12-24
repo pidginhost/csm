@@ -77,7 +77,7 @@ func TestDirectSMTPEgressEvaluatorFindingFeedsIncidentCorrelator(t *testing.T) {
 	}
 
 	var finding alert.Finding
-	for _, f := range evaluateConnectionEvent(cfg, mta, ev, "alice") {
+	for _, f := range evaluateConnectionEvent(t.Context(), cfg, mta, ev, "alice") {
 		if f.Check == "direct_smtp_egress" {
 			finding = f
 			break

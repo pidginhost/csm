@@ -46,6 +46,7 @@ type nginxConfigRead struct {
 	uids     map[uint32]bool
 	workers  map[int]time.Duration
 	backends []config.ProxyBackend
+	paths    nginxConfigPaths
 	err      error
 	retry    time.Time
 }
@@ -66,9 +67,13 @@ func (r *nginxConfigRead) dials() (proxyDials, bool) {
 		*r = nginxConfigRead{master: masters[0], uids: uids}
 	}
 	now := haproxyClock()
+	in := &nginxBackendInput{webConfigInput: siteConfigInput(), lookups: nginxConfigMaxLookups, bytes: nginxConfigMaxBytes}
 	if !maps.Equal(r.workers, workers) || r.err != nil && !now.Before(r.retry) {
-		r.backends, r.err = readNginxBackends(masters, workers)
+		r.backends, r.err = readNginxBackends(in, masters, workers)
+		r.paths = in.paths
 		r.workers, r.retry = workers, now.Add(time.Minute)
+	} else if (r.err == nil || errors.Is(r.err, errNginxPending)) && !r.paths.trusted(in) {
+		return proxyDials{}, true
 	}
 	return proxyDials{backends: r.backends, uids: uids, workers: workers, master: r.master}, !errors.Is(r.err, errNginxPending)
 }
@@ -118,7 +123,7 @@ func findNginx() (masters []string, workers map[int]time.Duration, uids map[uint
 // readNginxBackends reads the configuration the workers run. A file that is
 // missing, malformed or open to anyone but root leaves the whole answer
 // unknown: what it says could change what the rest means.
-func readNginxBackends(masters []string, workers map[int]time.Duration) ([]config.ProxyBackend, error) {
+func readNginxBackends(in *nginxBackendInput, masters []string, workers map[int]time.Duration) ([]config.ProxyBackend, error) {
 	var main platform.SiteConfigSource
 	for _, src := range siteRootsPlatform().SiteConfigSources() {
 		if src.Family == platform.WSNginx {
@@ -137,7 +142,6 @@ func readNginxBackends(masters []string, workers map[int]time.Duration) ([]confi
 	if boot.IsZero() {
 		return nil, errors.New("boot time unknown")
 	}
-	in := &nginxBackendInput{webConfigInput: siteConfigInput(), lookups: nginxConfigMaxLookups, bytes: nginxConfigMaxBytes}
 	tokens := nginxConfigMaxTokens
 	directives, issues := readNginxDirectives(in, main.MainFile, &tokens)
 	if len(issues) != 0 {
@@ -192,10 +196,38 @@ func nginxLoads(cmdline, main string) bool {
 	return true
 }
 
+// The same workers keep their parsed destinations, but permissions can
+// change without a reload. Repeat the trusted path walks, including empty
+// globs, before renewing exemptions or accepting new DNS answers.
+type nginxConfigPaths struct {
+	files, globs []string
+}
+
+func (p nginxConfigPaths) trusted(in *nginxBackendInput) bool {
+	for _, path := range p.files {
+		if info, err := in.Stat(path); err != nil || !info.Mode().IsRegular() {
+			return false
+		}
+	}
+	for _, pattern := range p.globs {
+		matches, err := in.Glob(pattern, nginxIncludeGlob)
+		if err != nil {
+			return false
+		}
+		for _, path := range matches {
+			if info, err := in.Stat(path); err != nil || !info.Mode().IsRegular() {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // nginxBackendInput bounds one configuration read and records when anything
 // it used last changed.
 type nginxBackendInput struct {
 	webConfigInput
+	paths   nginxConfigPaths
 	lookups int
 	bytes   int64
 	changed time.Time
@@ -232,6 +264,7 @@ func (in *nginxBackendInput) ReadFile(path string) ([]byte, error) {
 	if in.bytes < 0 || int64(len(data)) != info.Size() || !sameFileSnapshot(info, after) {
 		return nil, errors.New("nginx configuration changed during read")
 	}
+	in.paths.files = append(in.paths.files, path)
 	return data, nil
 }
 
