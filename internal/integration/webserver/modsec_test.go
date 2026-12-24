@@ -23,18 +23,19 @@ SecRule REQUEST_URI "/git" "id:9900116,phase:1,deny,status:403"
 // refuses the include when the module is gone or a rule is broken, and lists
 // what it loaded.
 type fakeModSecHost struct {
-	t          *testing.T
-	m          *ModSec
-	nginx      bool
-	active     bool // sites use ModSecurity
-	moduleGone bool
-	broken     bool // the operator's own configuration fails
-	unread     bool // the drop-in directory is not included
-	stopped    bool
-	engine     string // file with the operator's SecRuleEngine
-	reloadErrs []error
-	reloads    int
-	serving    string // rules text the running server has
+	t             *testing.T
+	m             *ModSec
+	nginx         bool
+	active        bool // sites use ModSecurity
+	moduleGone    bool
+	broken        bool // the operator's own configuration fails
+	unread        bool // the drop-in directory is not included
+	stopped       bool
+	dumpOnFailure bool   // print the configuration after the error
+	engine        string // file with the operator's SecRuleEngine
+	reloadErrs    []error
+	reloads       int
+	serving       string // rules text the running server has
 }
 
 func (f *fakeModSecHost) Run(_ context.Context, name string, args ...string) ([]byte, error) {
@@ -63,7 +64,11 @@ func (f *fakeModSecHost) Run(_ context.Context, name string, args ...string) ([]
 		return nil, nil
 	case strings.Contains(argv, "nginx -T"), strings.Contains(argv, "DUMP_MODULES"):
 		if f.broken || strings.Contains(string(rules), "BROKEN") && len(include) > 0 || f.nginx && f.moduleGone && len(include) > 0 {
-			return []byte("Syntax error"), errors.New("exit status 1")
+			out := "Syntax error"
+			if f.dumpOnFailure {
+				out += "\n# configuration file /etc/nginx/nginx.conf:\nproxy_set_header Authorization secret;\n"
+			}
+			return []byte(out), errors.New("exit status 1")
 		}
 		var out strings.Builder
 		if f.nginx {
@@ -368,6 +373,23 @@ func TestModSecStatus(t *testing.T) {
 		want("skipped")
 		if f.reloads != 1 {
 			t.Fatal("Status reloaded the web server")
+		}
+	})
+}
+
+// The admin has to see which line the web server refused, but never the
+// configuration nginx -T prints, which can hold secrets.
+func TestModSecFailureNamesTheCauseWithoutTheConfiguration(t *testing.T) {
+	eachModSecServer(t, func(t *testing.T, f *fakeModSecHost) {
+		f.m.Rules = []byte("BROKEN\n")
+		_, err := f.m.Install()
+		if err == nil || !strings.Contains(err.Error(), "Syntax error") {
+			t.Fatalf("cause missing from %v", err)
+		}
+		f.dumpOnFailure = true
+		_, err = f.m.Install()
+		if err == nil || !strings.Contains(err.Error(), "Syntax error") || strings.Contains(err.Error(), "secret") {
+			t.Fatalf("err = %v, want the cause without the dump", err)
 		}
 	})
 }

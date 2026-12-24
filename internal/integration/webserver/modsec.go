@@ -33,7 +33,9 @@ var ErrModSecRefused = errors.New("the web server refused the CSM ModSecurity ru
 
 const (
 	modSecTimeout = time.Minute
-	modSecHeader  = templateHeaderPrefix + "1\n" +
+	// Files are recognized by this exact text, here and in postremove.sh: a
+	// changed header must keep accepting this one.
+	modSecHeader = templateHeaderPrefix + "1\n" +
 		"# CSM ModSecurity rules. CSM rewrites this file; disable single rules on\n" +
 		"# the ModSec Rules page of the CSM Web UI.\n"
 )
@@ -88,8 +90,9 @@ func (m *ModSec) inspect() (modSecState, error) {
 		return m.runner.Run(ctx, name, args...)
 	}, systemdrun.Options{Pipe: true, RuntimeMax: modSecTimeout}, m.dump[0], m.dump[1:]...)
 	if err != nil {
-		// nginx -T can include the entire operator configuration.
-		return modSecState{}, fmt.Errorf("web server configuration test failed: %w", err)
+		// Name the cause, but nothing of a configuration nginx -T printed.
+		cause, _, _ := bytes.Cut(out, []byte("# configuration file "))
+		return modSecState{}, fmt.Errorf("web server configuration test failed: %w\n%s", err, tail(cause, 2048))
 	}
 	s := modSecState{dump: string(out)}
 	if m.nginx {

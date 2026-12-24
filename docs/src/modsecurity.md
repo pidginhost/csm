@@ -95,7 +95,7 @@ The ModSec Rules page shows current numbers even while the server logs old ones.
 ModSecurity reads rules only when the web server starts or reloads. Outside cPanel, CSM reloads the web server itself after it installs new rules. On cPanel, it does so when you set `modsec.reload_command`:
 
 - When CSM's installed rule sections change, for example after an upgrade or `csm install`, the daemon runs `modsec.reload_command` at startup or during its WAF check.
-- Each rule change reloads once.
+- Each rule change reloads once. After you apply changes on the ModSec Rules page, the next WAF check may reload once more.
 - Standalone `csm check` runs never reload.
 - A failed reload raises a `waf_status` warning and is retried.
 - Without a command, CSM only warns at startup and the rules wait for the next web server restart.
