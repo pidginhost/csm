@@ -425,3 +425,78 @@ func TestOwnUnitDropInIsNoFinding(t *testing.T) {
 		}
 	}
 }
+
+// A transaction log names no file, so it cannot vouch for one that opens
+// accounts, logins or every process.
+func TestPackageRunDoesNotVouchForLoginAndPreloadFiles(t *testing.T) {
+	disableSensitiveProvenanceForTest(t)
+	evidence := filepath.Join(t.TempDir(), "transaction")
+	putFile(t, evidence, "")
+	packageTransactionFiles = []string{evidence}
+	for path, want := range map[string]alert.Severity{
+		"etc/ld.so.preload":            alert.High,
+		"etc/sudoers.d/x":              alert.High,
+		"etc/passwd":                   alert.High,
+		"etc/pam.d/sshd":               alert.High,
+		"etc/systemd/system/x.service": alert.Warning,
+		"etc/profile.d/x.sh":           alert.Warning,
+	} {
+		file := filepath.Join(t.TempDir(), path)
+		putFile(t, file, "x\n")
+		if f, ok := EvaluateSensitiveFileAppearance(file); !ok || f.Severity != want {
+			t.Errorf("%s: %v %v, want %v", path, ok, f.Severity, want)
+		}
+	}
+}
+
+// Every process loads what the file names, so no writer lowers the finding.
+func TestPreloadChangeIsNeverDemoted(t *testing.T) {
+	disableSensitiveProvenanceForTest(t)
+	evidence := filepath.Join(t.TempDir(), "dpkg.log")
+	putFile(t, evidence, "")
+	pkgManagerLogs = []string{evidence}
+	AncestryProvenance = func(uint32) string { return "ancestor is package manager" }
+	const path = "/etc/ld.so.preload"
+	live, _ := EvaluateSensitiveFileWriteSnapshot(path, 0, 7, "dpkg", []byte("/usr/lib/x.so\n"), true)
+	later, _ := evaluateSensitiveWatchsetChange(path, "changed", []byte("/usr/lib/x.so\n"), true, false)
+	if live.Severity != alert.High || later.Severity != alert.High {
+		t.Errorf("live %v, refresh %v, want High", live.Severity, later.Severity)
+	}
+}
+
+// The kernel resolves ".." from where a directory link leads, so a link can
+// read like one to a watched unit and still load another file.
+func TestLinkThatOnlyLooksWatchedIsComparedByContent(t *testing.T) {
+	disableSensitiveProvenanceForTest(t)
+	root := t.TempDir()
+	watchBelow(t, root)
+	units := filepath.Join(root, "etc/systemd/system")
+	putFile(t, filepath.Join(units, "x.service"), "vendor\n")
+	other := filepath.Join(root, "srv/x.service")
+	putFile(t, other, "one\n")
+	if err := os.MkdirAll(filepath.Join(root, "srv/deep"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(units, "multi-user.target.wants/x.service")
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, target := range map[string]string{filepath.Join(units, "hop"): filepath.Join(root, "srv/deep"), link: "../hop/../x.service"} {
+		if err := os.Symlink(target, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st := newTestStore(t)
+	CheckSensitiveFiles(context.Background(), &config.Config{}, st)
+	seen, _ := snapshotOf(nil, "/")
+	putFile(t, other, "two\n")
+	cur, contents := snapshotOf(seen, "/")
+	for from, got := range map[string][]alert.Finding{
+		"refresh": DiffSensitiveWatchset(seen, cur, contents, nil),
+		"poll":    CheckSensitiveFiles(context.Background(), &config.Config{}, st),
+	} {
+		if len(got) != 1 || got[0].FilePath != link {
+			t.Errorf("%s: findings = %+v, want one for %s", from, got, link)
+		}
+	}
+}

@@ -66,11 +66,16 @@ var packageTransactionFiles = kmodPkgTransactionFiles
 // system's package manager.
 var snapTransactionFiles = []string{"/var/lib/snapd/state.json"}
 
+// packageRunVouches lists the classes that package scripts write without the
+// package owning the file. A transaction names no file, so it proves too
+// little for one that opens an account or a login.
+var packageRunVouches = []string{"cron", "systemd", "boot", kindRootShell}
+
 // writtenByPackageRun reports whether a package transaction ran when path last
 // changed.
 func writtenByPackageRun(path, class string) bool {
 	changed, ok := lastFileChange(path)
-	if !ok {
+	if !ok || !slices.Contains(packageRunVouches, class) {
 		return false
 	}
 	files := packageTransactionFiles
@@ -180,20 +185,21 @@ func isOwnSeccompDropIn(path string, content []byte) bool {
 	return filepath.Base(path) == SeccompDropInBaseName && string(content) == seccompDropInContent
 }
 
-// sensitiveContentVetoes reports content whose severity no writer's
-// provenance lowers.
+// sensitiveContentVetoes reports a change whose severity no writer's
+// provenance lowers. Every process loads what the preload file names.
 func sensitiveContentVetoes(class string, content []byte) bool {
-	return class == "cron" && len(content) > 0 && cronHasDangerTokens(content)
+	return class == "preload" || class == "cron" && len(content) > 0 && cronHasDangerTokens(content)
 }
 
 // rescoreSensitive returns f with severity adjusted per provenance signals:
 //   - package-manager activity inside pkgWindowDefault demotes High to Warning
 //   - for a change found without its writer, a package transaction around the
-//     time of the change demotes High to Warning
+//     time of the change demotes High to Warning, for packageRunVouches
 //   - AncestryProvenance(pid) naming a trusted component demotes High to Warning
 //   - scheduleOnly, a cron.d change that only moved the time of day of its
 //     daily jobs (cronScheduleFingerprint), demotes High to Warning
-//   - cron class with cronHasDangerTokens(content) vetoes any demote
+//   - cron class with cronHasDangerTokens(content) vetoes any demote, and so
+//     does the preload class
 //
 // content and pid are optional (nil / 0). class is "" for non-classified
 // findings. now is injected for deterministic testing.

@@ -307,7 +307,17 @@ func watchedLinks(paths []string) map[string]string {
 		if !filepath.IsAbs(target) {
 			target = filepath.Join(filepath.Dir(path), target)
 		}
-		if target = filepath.Clean(target); target != path && slices.Contains(paths, target) {
+		target = filepath.Clean(target)
+		if target == path || !slices.Contains(paths, target) {
+			continue
+		}
+		// The kernel resolves ".." from where a directory link leads, so the
+		// name alone does not say which file the link reaches.
+		reached, err := osFS.Stat(path)
+		if err != nil {
+			continue
+		}
+		if want, err := osFS.Stat(target); err == nil && os.SameFile(reached, want) {
 			links[path] = target
 		}
 	}
