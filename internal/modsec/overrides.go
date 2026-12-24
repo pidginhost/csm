@@ -5,33 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/pidginhost/csm/internal/atomicio"
-	"golang.org/x/sys/unix"
 )
 
 const overridesHeader = "# CSM ModSecurity Rule Overrides\n# Managed by CSM - do not edit manually.\n"
-
-// LockConfig serializes installation, removal and UI changes across processes.
-// File locks on the rules themselves would be lost on the first rename.
-func LockConfig(path string) (*os.File, error) {
-	// #nosec G304 -- parent of the configured ModSecurity file.
-	dir, err := os.Open(filepath.Dir(path))
-	if err != nil {
-		return nil, err
-	}
-	// #nosec G115 -- open file descriptor.
-	if err := unix.Flock(int(dir.Fd()), unix.LOCK_EX); err != nil {
-		_ = dir.Close()
-		return nil, err
-	}
-	return dir, nil
-}
 
 // Overrides holds one snapshot for both editing and exact rollback.
 type Overrides struct {

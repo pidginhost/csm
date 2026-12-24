@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/pidginhost/csm/internal/modsec"
 )
 
 // The crontab fixtures in this package are written for the cronie layout
@@ -31,7 +33,7 @@ func TestMain(m *testing.M) {
 	// A real lswsctrl on the host must never trigger a PHP restart.
 	hardeningLSWSCtrl = filepath.Join(undoRoot, "lswsctrl")
 	hardeningLSPHPRestartMarker = filepath.Join(undoRoot, ".lsphp_restart.txt")
-	code := m.Run()
+	code := modsec.RunTestsWithLockDir(m.Run)
 	_ = os.RemoveAll(undoRoot)
 	os.Exit(code)
 }
