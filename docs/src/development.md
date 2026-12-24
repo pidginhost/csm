@@ -187,12 +187,12 @@ Keep the target tight, and assert something that callers rely on for any input: 
 
 ### Parser inventory
 
-`scripts/parser-inventory.json` lists every function under `internal` and `cmd` that parses input. A function counts as a parser when its name says so and it takes text, or when it calls a decoder such as `json.Unmarshal`. The list has two parts:
+`scripts/parser-inventory.json` lists every function under `internal` and `cmd` that parses input. The inventory check looks for parser names and calls to known decoders, including methods, named function literals and functions that read input through a receiver. It cannot infer the origin of the input. Trace the callers and extend the check if a new parser would escape it.
 
-- `fuzzed` names a fuzz target for each parser. Input of a hosting account, a network peer, a downloaded feed or an unprivileged worker belongs here.
+- `fuzzed` names a fuzz target for each parser. Input from a hosting account, network peer, downloaded feed, site database or unprivileged worker belongs here. Follow the input through local tools and caches.
 - `exempt` gives the origin of the input for each parser without a target: `operator` for the command line and the Web UI administrator, `own` for data CSM wrote, `rootconfig` for files only root can change, `tool` for output of system tools, and `notparser` for a function that only looks like one.
 
-A new, renamed or removed parser fails the tests until the inventory matches:
+List each parser once. The check rejects duplicate entries and stale names. The reach check compares coverage with and without the seeds. A call during package initialization or target setup alone does not count.
 
 ```bash
 go run ./scripts/parsergate          # is every parser listed?

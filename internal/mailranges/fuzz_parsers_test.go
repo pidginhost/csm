@@ -72,3 +72,27 @@ func FuzzParseSPFRecord(f *testing.F) {
 		}
 	})
 }
+
+func FuzzRangeCache(f *testing.F) {
+	f.Add([]byte(`{"providers":{"mail":["192.0.2.1/24"]}}`))
+	f.Add([]byte(`{"providers":{"mail":["192.0.2.1/24","bad"]}}`))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		got, ts, err := parseCacheData(data)
+		if err != nil {
+			if got != nil || ts != 0 {
+				t.Fatal("partial cache on error")
+			}
+			return
+		}
+		if len(got) == 0 {
+			t.Fatal("no usable providers")
+		}
+		for _, ranges := range got {
+			for _, r := range ranges {
+				if !r.IP.Equal(r.IP.Mask(r.Mask)) {
+					t.Fatalf("unmasked range %v", r)
+				}
+			}
+		}
+	})
+}

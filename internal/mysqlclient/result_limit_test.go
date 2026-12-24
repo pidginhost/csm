@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -113,5 +114,30 @@ func TestQueryCancellationStopsDrain(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("canceled query kept reading")
+	}
+}
+
+func TestConcurrentConnectionReadsShareBudget(t *testing.T) {
+	client, server := net.Pipe()
+	defer func() { _ = server.Close() }()
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	conn := newQueryConn(ctx, client, 4, cancel)
+	defer func() { _ = conn.Close() }()
+	var wg sync.WaitGroup
+	var sizes [2]int
+	for i := range sizes {
+		wg.Go(func() {
+			n, err := conn.Read(make([]byte, 4))
+			if err != nil && !errors.Is(err, ErrResultTooLarge) {
+				t.Error(err)
+			}
+			sizes[i] = n
+		})
+	}
+	go func() { _, _ = server.Write([]byte("abcdefgh")) }()
+	wg.Wait()
+	if sizes[0]+sizes[1] != 4 || !errors.Is(context.Cause(ctx), ErrResultTooLarge) {
+		t.Fatalf("read sizes %v, cause %v", sizes, context.Cause(ctx))
 	}
 }

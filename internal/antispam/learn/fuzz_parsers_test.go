@@ -2,10 +2,12 @@ package learn
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"math"
 	"mime"
 	"mime/multipart"
+	"net/http"
 	"net/mail"
 	"strings"
 	"testing"
@@ -151,6 +153,23 @@ func FuzzTextOnlyMessage(f *testing.F) {
 		// growth; no content is copied twice.
 		if len(got) > len(msg)+256+64*MaxExplicitDigests {
 			t.Fatal("rebuilt message is larger than its source")
+		}
+	})
+}
+
+func FuzzMutationReply(f *testing.F) {
+	f.Add([]byte(`{"success":true}`))
+	f.Add([]byte(`{"success":false}`))
+	f.Add([]byte(`{"success":true,"error":"failed"}`))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		sock, _ := serveController(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(data) })
+		err := testClient(sock).Add(t.Context(), []byte("message"), 1)
+		var reply map[string]json.RawMessage
+		if err == nil && (json.Unmarshal(data, &reply) != nil || string(reply["success"]) != "true" || reply["error"] != nil) {
+			t.Fatal("unacknowledged mutation succeeded")
+		}
+		if string(data) == `{"success":true}` && err != nil {
+			t.Fatal(err)
 		}
 	})
 }

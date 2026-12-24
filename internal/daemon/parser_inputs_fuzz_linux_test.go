@@ -74,18 +74,30 @@ func FuzzKernelEventDecoders(f *testing.F) {
 func FuzzMountinfo(f *testing.F) {
 	const line = "36 35 98:0 /mnt1 /mnt2 rw,noatime master:1 - ext3 /dev/root rw\n"
 	f.Add(line, "/home/alice/a b")
+	f.Add(line, "/home/alice/a\u00a0b")
 	f.Add(line+"broken", "/home/alice/tab\there")
 	f.Add("1 2 x:y / /", `/home/alice/back\slash\040`)
 	f.Add("1 2 4294967296:0 / /", "\n")
 	f.Fuzz(func(t *testing.T, text, path string) {
 		mounts, err := parseMountinfo(strings.NewReader(text))
-		if lines := strings.Count(text, "\n") + 1; err == nil && len(mounts) > lines {
+		lines := strings.Count(text, "\n")
+		if text != "" && !strings.HasSuffix(text, "\n") {
+			lines++
+		}
+		if err == nil && len(mounts) != lines {
 			t.Fatalf("%d mounts from %d lines", len(mounts), lines)
 		}
 		// What the kernel escapes comes back unchanged.
 		escaped := strings.NewReplacer(" ", `\040`, "\t", `\011`, "\n", `\012`, `\`, `\134`).Replace(path)
 		if got := unescapeMountinfo(escaped); got != path {
 			t.Fatalf("unescape(%q) = %q, want %q", escaped, got, path)
+		}
+		if len(escaped) <= 4096 {
+			bind := "41 22 8:2 /user" + escaped + " /var/cage" + escaped + " rw - ext4 /dev/root rw\n"
+			got, err := parseMountinfo(strings.NewReader(bind))
+			if err != nil || len(got) != 1 || got[0].Root != "/user"+path || got[0].MountPoint != "/var/cage"+path {
+				t.Fatal("bind mount paths changed")
+			}
 		}
 	})
 }
@@ -174,19 +186,28 @@ func FuzzSessionLineForHijack(f *testing.F) {
 }
 
 func FuzzPAMEvents(f *testing.F) {
+	const logins = "OK ip=192.0.2.1 user=alice service=sshd\nOK ip=192.0.2.2 user=bob service=sshd\n"
+	f.Add([]byte(logins))
 	f.Add([]byte("FAIL ip=192.0.2.1 user=root service=sshd pid=1 ts=1\nOK ip=192.0.2.1 user=root service=sshd\n"))
 	f.Add([]byte("OK ip=::ffff:192.0.2.1 ip=- user=\n"))
 	f.Add([]byte("OK ip=fe80::1%eth0 user=a\n\x00\n"))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		found := make(chan alert.Finding, 1)
 		p := &PAMListener{cfg: &config.Config{}, failures: map[string]*pamFailureTracker{}, alertCh: found}
-		p.readEvents(bytes.NewReader(data))
-		select {
-		case finding := <-found:
-			if addr, err := netip.ParseAddr(finding.SourceIP); err != nil || addr.IsLoopback() {
-				t.Fatalf("finding for address %q", finding.SourceIP)
+		// A line can emit multiple findings. Drain while the parser runs.
+		go func() {
+			defer close(found)
+			p.readEvents(bytes.NewReader(data))
+		}()
+		count := 0
+		for finding := range found {
+			if addr, err := netip.ParseAddr(finding.SourceIP); err != nil || addr.IsLoopback() || addr.Is4In6() || addr.Zone() != "" {
+				t.Errorf("finding for address %q", finding.SourceIP)
 			}
-		default:
+			count++
+		}
+		if string(data) == logins && count != 2 {
+			t.Fatal("missing login findings")
 		}
 	})
 }
@@ -289,7 +310,7 @@ func FuzzEximHistoryScans(f *testing.F) {
 		eng := newEvaluator(nil, nil, newPerAccountWindow(5000), defaultPHPRelayCfg(), nil)
 		eng.SetEffectiveAccountLimit(2)
 		ScanEximHistoryForPHPRelayAccountVolume(t.Context(), path, eng, at, func(found alert.Finding) {
-			if found.CPUser != "exampleuser" && found.CPUser != "acct" {
+			if (found.CPUser != "exampleuser" && found.CPUser != "acct") || !strings.Contains(log, "U="+found.CPUser) {
 				t.Fatalf("finding for %q", found.CPUser)
 			}
 		})

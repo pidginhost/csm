@@ -170,3 +170,34 @@ func TestPluginRejectsPartialDownload(t *testing.T) {
 		t.Errorf("accepted a partial download with %d entries", len(sums))
 	}
 }
+
+// This archive stays well below both absolute limits.
+func TestPluginZipExpansionRatio(t *testing.T) {
+	const size = 1_000_000
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, err := zw.Create("kit/data")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write(make([]byte, size)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if buf.Len()*100 >= size {
+		t.Fatal("fixture no longer crosses the ratio limit")
+	}
+	if got, err := pluginZipChecksums(buf.Bytes(), "kit"); err == nil || !strings.Contains(err.Error(), "ratio") || got != nil {
+		t.Fatalf("got %d checksums and %v", len(got), err)
+	}
+	// A ZIP comment contributes to the total download size.
+	data := buf.Bytes()
+	padding := size/100 - len(data)
+	binary.LittleEndian.PutUint16(data[len(data)-2:], uint16(padding))
+	data = append(data, make([]byte, padding)...)
+	if got, err := pluginZipChecksums(data, "kit"); err != nil || len(got) != 1 || got["data"] == "" {
+		t.Fatalf("at the limit got %d checksums and %v", len(got), err)
+	}
+}

@@ -203,6 +203,7 @@ func withAccount(ctx context.Context, creds Creds, limit int, use func(context.C
 // Bound both on the single-use connection, including the handshake.
 type queryConn struct {
 	net.Conn
+	readMu    sync.Mutex
 	remaining int
 	abort     context.CancelCauseFunc
 }
@@ -213,6 +214,10 @@ func newQueryConn(ctx context.Context, raw net.Conn, limit int, abort context.Ca
 }
 
 func (c *queryConn) Read(p []byte) (int, error) {
+	// net.Conn permits concurrent reads. Reserve and charge each read
+	// together, without blocking cancellation or writes.
+	c.readMu.Lock()
+	defer c.readMu.Unlock()
 	if c.remaining == 0 {
 		c.abort(ErrResultTooLarge)
 		return 0, ErrResultTooLarge

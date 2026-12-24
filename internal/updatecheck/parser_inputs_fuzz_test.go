@@ -38,7 +38,14 @@ func FuzzGitHubRelease(f *testing.F) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, err := latest(release); err != nil || got != version {
+		got, err := latest(release)
+		if len(release) > maxReleaseBytes {
+			if err == nil || got != "" {
+				t.Fatal("accepted oversized release")
+			}
+			return
+		}
+		if err != nil || got != version {
 			t.Fatalf("version %q, want %q: %v", got, version, err)
 		}
 	})

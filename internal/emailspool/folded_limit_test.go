@@ -61,3 +61,23 @@ func TestSpoolWholeFileLimit(t *testing.T) {
 		}
 	}
 }
+
+func TestSpoolEnvelopeLineLimits(t *testing.T) {
+	for _, prefix := range []string{"", "id-H\n"} {
+		_, err := ParseHeadersReader(strings.NewReader(prefix + strings.Repeat("x", MaxSpoolHeaderBytes) + "\n"))
+		if !errors.Is(err, bufio.ErrTooLong) {
+			t.Errorf("prefix %q: lost line limit: %v", prefix, err)
+		}
+	}
+}
+
+func TestFoldedHeaderExactLimit(t *testing.T) {
+	line := " " + strings.Repeat("x", 1023) + "\n"
+	full := "010  Subject: " + strings.Repeat("x", 1024) + "\n" + strings.Repeat(line, 1023)
+	for _, extra := range []string{"", " y\n"} {
+		h, err := parseFolded(t, full+extra+"010  X-Mailer: last\n")
+		if err != nil || len(h.Subject) != 1<<20 || h.Incomplete != (extra != "") || h.XMailer != "last" {
+			t.Fatalf("extra %q: length %d, incomplete %v, mailer %q, err=%v", extra, len(h.Subject), h.Incomplete, h.XMailer, err)
+		}
+	}
+}

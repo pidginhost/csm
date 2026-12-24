@@ -68,6 +68,42 @@ func (inv inventory) check(source sources) []string {
 	return problems
 }
 
+// The inventory contains only objects with string leaves. Decoding it
+// directly into maps would silently overwrite duplicate classifications.
+func checkObject(d *json.Decoder, depth int) error {
+	if depth > 3 {
+		return errors.New("inventory nested too deeply")
+	}
+	seen := map[string]bool{}
+	for d.More() {
+		key, err := d.Token()
+		if err != nil {
+			return err
+		}
+		name, ok := key.(string)
+		if !ok || seen[name] {
+			return fmt.Errorf("invalid or duplicate key %q", key)
+		}
+		if depth == 1 && name != "exempt" && name != "fuzzed" {
+			return fmt.Errorf("unknown field %q", name)
+		}
+		seen[name] = true
+		v, err := d.Token()
+		if err != nil {
+			return err
+		}
+		if v == json.Delim('{') {
+			if err := checkObject(d, depth+1); err != nil {
+				return err
+			}
+		} else if _, ok := v.(string); !ok {
+			return fmt.Errorf("invalid entry for %q", name)
+		}
+	}
+	_, err := d.Token()
+	return err
+}
+
 func run(ctx context.Context, args []string, stdout io.Writer) error {
 	flags := flag.NewFlagSet("parsergate", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
@@ -87,8 +123,14 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 	}
 	var inv inventory
 	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err = decoder.Decode(&inv); err != nil {
+	first, err := decoder.Token()
+	if err != nil || first != json.Delim('{') {
+		return fmt.Errorf("%s: expected an inventory object", *name)
+	}
+	if err = checkObject(decoder, 1); err != nil {
+		return fmt.Errorf("%s: %w", *name, err)
+	}
+	if err = json.Unmarshal(data, &inv); err != nil {
 		return fmt.Errorf("%s: %w", *name, err)
 	}
 	source, err := scan(tree)

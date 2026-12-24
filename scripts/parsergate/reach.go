@@ -36,7 +36,7 @@ func reach(ctx context.Context, root string, source sources, fuzzed map[string]s
 	}
 	prefix := strings.TrimSpace(string(module)) + "/"
 
-	// One binary for each package, and one run for each target in it.
+	// Each package shares a test binary across its seed and baseline runs.
 	targets := map[string]map[string][]string{} // package, target, parsers
 	covered := map[string]bool{}
 	for parser, target := range fuzzed {
@@ -58,24 +58,46 @@ func reach(ctx context.Context, root string, source sources, fuzzed map[string]s
 		problems = append(problems, fmt.Sprintf(format, args...))
 	}
 	parallel(4, slices.Sorted(maps.Keys(targets)), func(pkg string) {
-		binary := filepath.Join(work, strings.ReplaceAll(pkg, "/", "_"))
-		if out, buildErr := goCommand(ctx, root, "test", "-c", "-covermode=set", "-coverpkg="+coverpkg, "-o", binary, "./"+pkg).CombinedOutput(); buildErr != nil {
+		dir, err := os.MkdirTemp(work, "pkg-")
+		if err != nil {
+			report("%s: %v", pkg, err)
+			return
+		}
+		binary := filepath.Join(dir, "parser.test")
+		if out, buildErr := goCommand(ctx, root, "test", "-c", "-covermode=atomic", "-coverpkg="+coverpkg, "-o", binary, "./"+pkg).CombinedOutput(); buildErr != nil {
 			report("%s: build: %v\n%s", pkg, buildErr, out)
 			return
 		}
 		parallel(max(1, runtime.GOMAXPROCS(0)/4), slices.Sorted(maps.Keys(targets[pkg])), func(name string) {
-			profile := binary + "." + name
-			// #nosec G204 -- a test binary built above from this repository.
-			cmd := exec.CommandContext(ctx, binary, "-test.run=^"+name+"$", "-test.timeout=2m", "-test.coverprofile="+profile)
-			cmd.Dir = filepath.Join(root, pkg)
-			if out, runErr := cmd.CombinedOutput(); runErr != nil {
-				report("%s.%s: %v\n%s", pkg, name, runErr, tail(out))
+			// A run with no matching seeds includes package initialization
+			// and target setup. Only count additional visits made by seeds.
+			run := func(pattern string) (lines, error) {
+				profile := binary + "." + name
+				// #nosec G204 -- a test binary built above from this repository.
+				cmd := exec.CommandContext(ctx, binary, "-test.run="+pattern, "-test.timeout=2m", "-test.coverprofile="+profile)
+				cmd.Dir = filepath.Join(root, pkg)
+				if out, err := cmd.CombinedOutput(); err != nil {
+					return nil, fmt.Errorf("%w\n%s", err, tail(out))
+				}
+				return executedLines(profile, prefix)
+			}
+			pattern := "^" + name + "$"
+			baseline, err := run(pattern + "/^$")
+			if err != nil {
+				report("%s.%s: %v", pkg, name, err)
 				return
 			}
-			ran, readErr := executedLines(profile, prefix)
-			if readErr != nil {
-				report("%s.%s: %v", pkg, name, readErr)
+			ran, err := run(pattern)
+			if err != nil {
+				report("%s.%s: %v", pkg, name, err)
 				return
+			}
+			for file, blocks := range baseline {
+				for pos, count := range blocks {
+					if ran[file][pos] <= count {
+						delete(ran[file], pos)
+					}
+				}
 			}
 			for _, parser := range targets[pkg][name] {
 				if !slices.ContainsFunc(source.parsers[parser], ran.within) {
@@ -95,9 +117,8 @@ func goCommand(ctx context.Context, root string, args ...string) *exec.Cmd {
 }
 
 func cutSymbol(symbol string) (pkg, name string) {
-	dir, base := filepath.Split(symbol)
-	first, rest, _ := strings.Cut(base, ".")
-	return dir + first, rest
+	i := strings.LastIndexByte(symbol, '.')
+	return symbol[:i], symbol[i+1:]
 }
 
 func packageOf(spans []span) string {
@@ -124,11 +145,17 @@ func tail(out []byte) []byte {
 	return bytes.TrimSpace(out[max(0, len(out)-limit):])
 }
 
-// lines holds the first line of every block that ran, for each file.
-type lines map[string][]int
+// Blocks on the same line can belong to different functions.
+type lines map[string]map[position]int
 
 func (l lines) within(at span) bool {
-	return slices.ContainsFunc(l[at.file], func(line int) bool { return at.start <= line && line <= at.end })
+	for pos := range l[at.file] {
+		if (pos.line > at.start.line || pos.line == at.start.line && pos.column >= at.start.column) &&
+			(pos.line < at.end.line || pos.line == at.end.line && pos.column < at.end.column) {
+			return true
+		}
+	}
+	return false
 }
 
 func executedLines(profile, prefix string) (lines, error) {
@@ -145,13 +172,25 @@ func executedLines(profile, prefix string) (lines, error) {
 		if !ok || strings.HasSuffix(block, " 0") {
 			continue
 		}
-		start, _, _ := strings.Cut(block, ".")
-		line, err := strconv.Atoi(start)
+		start, _, _ := strings.Cut(block, ",")
+		row, col, _ := strings.Cut(start, ".")
+		line, err := strconv.Atoi(row)
+		if err != nil {
+			return nil, fmt.Errorf("coverage profile: %w", err)
+		}
+		column, err := strconv.Atoi(col)
+		if err != nil {
+			return nil, fmt.Errorf("coverage profile: %w", err)
+		}
+		count, err := strconv.Atoi(block[strings.LastIndexByte(block, ' ')+1:])
 		if err != nil {
 			return nil, fmt.Errorf("coverage profile: %w", err)
 		}
 		name = strings.TrimPrefix(name, prefix) + ".go"
-		ran[name] = append(ran[name], line)
+		if ran[name] == nil {
+			ran[name] = map[position]int{}
+		}
+		ran[name][position{line, column}] = count
 	}
 	return ran, scanner.Err()
 }

@@ -232,6 +232,9 @@ const (
 	// maxPluginUnpackedBytes caps all entries together. Anyone can publish a
 	// plugin, and entries below the entry cap can still add up to a bomb.
 	maxPluginUnpackedBytes = 1 << 30
+	// Apply the ratio across the archive. One repetitive file in a normal
+	// release should not prevent verification of the whole plugin.
+	maxPluginExpansionRatio = 100
 	// maxPluginZipDirectoryBytes caps the listing, which zip.NewReader loads
 	// into memory before the first entry is read.
 	maxPluginZipDirectoryBytes = 16 << 20
@@ -312,6 +315,11 @@ func pluginZipChecksums(body []byte, slug string) (map[string]string, error) {
 			return nil, fmt.Errorf("plugin zip exceeds the unpacked size limit of %d bytes", maxPluginUnpackedBytes)
 		}
 		remaining -= cost
+	}
+	// Use the actual download length. Multiple entries may refer to
+	// the same compressed bytes, so their sizes cannot be summed here.
+	if maxPluginUnpackedBytes-remaining > uint64(len(body))*maxPluginExpansionRatio {
+		return nil, errors.New("plugin zip exceeds expansion ratio limit")
 	}
 	out := make(map[string]string, len(zr.File))
 	prefix := slug + "/"

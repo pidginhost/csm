@@ -52,7 +52,7 @@ A Critical `obfuscated_php_realtime`, `webshell_content_realtime` or `php_droppe
 
 ### What the watch covers
 
-CSM places a filesystem mark. It covers the whole filesystem, including all its bind mounts, which makes writes inside CloudLinux CageFS visible. Roots on that filesystem share one mark. The mark is not limited to the root's own path, even when the root is a mount point. A symlink or a bind mount can show only part of a filesystem, and the mark still covers all of it.
+CSM places a filesystem mark. It covers the whole filesystem, including all its bind mounts, which makes writes inside CloudLinux CageFS visible. Roots on that filesystem share one mark. CSM preserves spaces in mount names, including nonbreaking spaces. The mark is not limited to the root's own path, even when the root is a mount point. A symlink or a bind mount can show only part of a filesystem, and the mark still covers all of it.
 
 On kernels that fall back to mount scope, the mark covers the whole containing mount and misses writes through other bind mounts.
 
@@ -1770,6 +1770,8 @@ Realtime YARA scans hand the worker a sealed memory-backed copy of the captured 
 Re-check compares whole-file fingerprints, so an unchanged file can clear when YARA stops matching it. Content outside the read window remains subject to the scheduled scan limits.
 
 ### WordPress atomic saves
+
+CSM declines to cache checksums when a WordPress plugin ZIP would require processing more than 100 times its download size. Files without a verified checksum still go through normal detection.
 
 For WordPress atomic saves, the intended basename can select a core or plugin checksum entry. Only a match against the complete event-file content verifies the file. Missing checksums, partial content, and modifications proceed through normal detection. The finding retains the actual event path.
 

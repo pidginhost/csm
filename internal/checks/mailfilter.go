@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -142,14 +143,13 @@ func tokenizeExim(s string) []eximToken {
 	return toks
 }
 
-// renderCondition reconstructs a condition string from its tokens so the
-// match-all heuristic can run against text that matches the source form
-// (string tokens are re-quoted).
+var quoteCondition = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+
 func renderCondition(toks []eximToken) string {
 	var parts []string
 	for _, t := range toks {
 		if t.str {
-			parts = append(parts, `"`+t.text+`"`)
+			parts = append(parts, `"`+quoteCondition.Replace(t.text)+`"`)
 		} else {
 			parts = append(parts, t.text)
 		}
@@ -254,12 +254,12 @@ func parseEximFilter(content string) ([]filterRule, error) {
 				}
 				i++
 			}
-			cond := renderCondition(toks[condStart:i])
+			cond := toks[condStart:i]
 			if i < len(toks) {
 				i++ // consume "then"
 			}
 			r := &filterRuleNode{
-				rule:   filterRule{condition: cond, matchesAll: conditionMatchesAll(cond)},
+				rule:   filterRule{condition: renderCondition(cond), matchesAll: conditionMatchesAll(cond)},
 				parent: parent,
 			}
 			rules = append(rules, r)
@@ -365,12 +365,8 @@ func flattenRuleNode(node *filterRuleNode, budget *filterBudget) (filterRule, bo
 // conditionMatchesAll reports whether a filter condition fires on effectively
 // all mail: an unconditional rule, or one that only tests that an address or
 // header comparison is true for every normal email address.
-func conditionMatchesAll(cond string) bool {
-	c := strings.TrimSpace(cond)
-	if c == "" {
-		return true
-	}
-	return tokenExpressionMatchesAll(tokenizeExim(c))
+func conditionMatchesAll(cond []eximToken) bool {
+	return len(cond) == 0 || tokenExpressionMatchesAll(cond)
 }
 
 func tokenExpressionMatchesAll(toks []eximToken) bool {
@@ -412,27 +408,26 @@ func tokenTermMatchesAll(toks []eximToken) bool {
 		return tokenConjunctionMatchesAll(toks)
 	}
 
-	hasMatchAllComparison := false
-	for i := 0; i < len(toks); i++ {
-		if toks[i].str {
+	// Remember the operand so repeated comparisons never rescan the prefix.
+	hasAddressOperand, hasMatchAllComparison := false, false
+	for i, tok := range toks {
+		if tok.str {
 			continue
 		}
-		if strings.EqualFold(toks[i].text, "not") {
+		word := strings.ToLower(tok.text)
+		switch word {
+		case "not":
 			return false
+		case "and", "or", "then", "else", "(", ")":
+			hasAddressOperand = false
+		case "contains", "matches", "is":
+			if !hasAddressOperand || i+1 == len(toks) || !comparisonMatchesAllAddress(word, toks[i+1].text) {
+				return false
+			}
+			hasMatchAllComparison = true
+		default:
+			hasAddressOperand = hasAddressOperand || tokenLooksAddressOperand(word)
 		}
-	}
-	for i := 0; i+1 < len(toks); i++ {
-		if toks[i].str {
-			continue
-		}
-		op := strings.ToLower(toks[i].text)
-		if !isAddressComparisonOperator(op) {
-			continue
-		}
-		if !comparisonMatchesAllAddress(op, toks[i+1].text) || !comparisonHasAddressOperand(toks, i) {
-			return false
-		}
-		hasMatchAllComparison = true
 	}
 	return hasMatchAllComparison
 }
@@ -496,14 +491,6 @@ func outerParensEncloseAll(toks []eximToken) bool {
 	return depth == 0
 }
 
-func isAddressComparisonOperator(op string) bool {
-	switch op {
-	case "contains", "matches", "is":
-		return true
-	}
-	return false
-}
-
 func comparisonMatchesAllAddress(op, value string) bool {
 	v := strings.ToLower(strings.TrimSpace(value))
 	switch op {
@@ -516,27 +503,6 @@ func comparisonMatchesAllAddress(op, value string) bool {
 		}
 	case "is":
 		return v == "*@*"
-	}
-	return false
-}
-
-func comparisonHasAddressOperand(toks []eximToken, opIndex int) bool {
-	for i := opIndex - 1; i >= 0; i-- {
-		if toks[i].str {
-			continue
-		}
-		word := strings.ToLower(toks[i].text)
-		switch word {
-		case "and", "or", "then", "else":
-			return false
-		case "(", ")":
-			return false
-		case "not":
-			continue
-		}
-		if tokenLooksAddressOperand(word) {
-			return true
-		}
 	}
 	return false
 }
@@ -725,36 +691,30 @@ func pipeCommandEscape(s string) (byte, int) {
 // :copy redirects. Other stealth patterns remain non-suppressible.
 func scoreFilterRules(rules []filterRule, mb filterMailbox, localDomains map[string]bool, known []string) []filterFinding {
 	var out []filterFinding
-	seen := map[string]bool{}
+	seen := map[string]int{}
 	add := func(f filterFinding) {
 		key := f.kind + "|" + f.dest
-		if seen[key] {
-			// Multiple rules in one file can target the same destination. If
-			// any occurrence prevents local delivery, keep that stronger
-			// evidence instead of letting an earlier copy-forward hide it.
+		if i, ok := seen[key]; ok {
+			// A destructive delivery outranks an earlier copy to the same address.
 			if f.kind == "exfil" && !f.retainsLocalCopy {
-				for i := range out {
-					if out[i].kind == f.kind && out[i].dest == f.dest {
-						out[i] = f
-						break
-					}
-				}
+				out[i] = f
 			}
 			return
 		}
-		if f.kind == "forwarder" && seen["exfil|"+f.dest] {
-			return
-		}
-		if f.kind == "exfil" && seen["forwarder|"+f.dest] {
-			delete(seen, "forwarder|"+f.dest)
-			for i := range out {
-				if out[i].kind == "forwarder" && out[i].dest == f.dest {
-					out = append(out[:i], out[i+1:]...)
-					break
-				}
+		if f.kind == "forwarder" {
+			if _, ok := seen["exfil|"+f.dest]; ok {
+				return
 			}
 		}
-		seen[key] = true
+		if f.kind == "exfil" {
+			if i, ok := seen["forwarder|"+f.dest]; ok {
+				// Compact once at the end so other indices stay valid and
+				// findings retain the order of the surviving actions.
+				out[i] = filterFinding{}
+				delete(seen, "forwarder|"+f.dest)
+			}
+		}
+		seen[key] = len(out)
 		out = append(out, f)
 	}
 
@@ -850,7 +810,7 @@ func scoreFilterRules(rules []filterRule, mb filterMailbox, localDomains map[str
 		}
 	}
 
-	return out
+	return slices.DeleteFunc(out, func(f filterFinding) bool { return f.kind == "" })
 }
 
 func stealthReason(retainsLocalCopy, devNull, matchAll bool) string {

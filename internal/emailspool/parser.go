@@ -148,11 +148,17 @@ func ParseHeadersReader(r io.Reader) (Headers, error) {
 
 	// Line 1: msgID-H (we ignore the value; presence is enough)
 	if !sc.Scan() {
+		if err := sc.Err(); err != nil {
+			return Headers{}, fmt.Errorf("scan spool: %w", err)
+		}
 		return Headers{}, errors.New("empty spool file")
 	}
 
 	// Line 2: "<user> <uid> <gid>"
 	if !sc.Scan() {
+		if err := sc.Err(); err != nil {
+			return Headers{}, fmt.Errorf("scan spool: %w", err)
+		}
 		return Headers{}, errors.New("missing envelope user line")
 	}
 	fields := splitFields(sc.Text())

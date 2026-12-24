@@ -90,3 +90,21 @@ func FuzzResolveNeverInjects(f *testing.F) {
 		t.Fatalf("client %v does not appear in chain %q", got.Client, xff)
 	})
 }
+
+func FuzzTrustEntries(f *testing.F) {
+	f.Add("192.0.2.3/24")
+	f.Add("2001:db8::1")
+	f.Add("bad")
+	f.Fuzz(func(t *testing.T, entry string) {
+		got, err := Parse([]string{"192.0.2.1", entry})
+		if err != nil {
+			if got.Len() != 0 {
+				t.Fatal("partial trust list after error")
+			}
+			return
+		}
+		if got.Len() != 2 || !got.Covers(netip.MustParseAddr("192.0.2.1")) || got.prefixes[1].Bits() <= 0 || got.prefixes[1] != got.prefixes[1].Masked() {
+			t.Fatal("invalid trust list")
+		}
+	})
+}

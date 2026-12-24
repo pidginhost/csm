@@ -1,21 +1,27 @@
 package main
 
 import (
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"io/fs"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // span is where a parser stands in its file.
 type span struct {
 	file       string
-	start, end int
+	start, end position
 }
+
+type position struct{ line, column int }
 
 type sources struct {
 	// parsers can hold several spans for one name, one for each platform.
@@ -35,16 +41,22 @@ var decoders = map[string][]string{
 	"compress/flate":                     {"NewReader"},
 	"compress/gzip":                      {"NewReader"},
 	"compress/zlib":                      {"NewReader"},
+	"encoding/gob":                       {"NewDecoder"},
+	"encoding/binary":                    {"Read", "Decode"},
 	"encoding/csv":                       {"NewReader"},
 	"encoding/json":                      {"NewDecoder", "Unmarshal"},
 	"encoding/json/jsontext":             {"NewDecoder"},
 	"encoding/json/v2":                   {"Unmarshal", "UnmarshalDecode", "UnmarshalRead"},
 	"encoding/xml":                       {"NewDecoder", "Unmarshal"},
 	"golang.org/x/net/html":              {"NewTokenizer", "Parse", "ParseFragment"},
+	"go.yaml.in/yaml/v3":                 {"NewDecoder", "Unmarshal"},
+	"gopkg.in/yaml.v2":                   {"NewDecoder", "Unmarshal", "UnmarshalStrict"},
 	"gopkg.in/yaml.v3":                   {"NewDecoder", "Unmarshal"},
+	"mime":                               {"ParseMediaType"},
+	"net/http":                           {"ReadRequest", "ReadResponse"},
 	"mime/multipart":                     {"NewReader"},
-	"net/mail":                           {"ReadMessage"},
-	"net/url":                            {"ParseQuery"},
+	"net/mail":                           {"ReadMessage", "ParseAddress", "ParseAddressList"},
+	"net/url":                            {"ParseQuery", "ParseRequestURI", "QueryUnescape", "PathUnescape"},
 	"github.com/klauspost/compress/zstd": {"NewReader"},
 }
 
@@ -52,7 +64,7 @@ var decoders = map[string][]string{
 func scan(tree fs.FS) (sources, error) {
 	found := sources{parsers: map[string][]span{}, targets: map[string]bool{}}
 	for _, top := range []string{"internal", "cmd"} {
-		if _, err := fs.Stat(tree, top); err != nil {
+		if _, err := fs.Stat(tree, top); errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		err := fs.WalkDir(tree, top, func(name string, d fs.DirEntry, err error) error {
@@ -86,7 +98,7 @@ func (found sources) file(tree fs.FS, name string) error {
 	pkg := path.Dir(name) + "."
 	if strings.HasSuffix(name, "_test.go") {
 		for _, decl := range file.Decls {
-			if fn, ok := decl.(*ast.FuncDecl); ok && isFuzzTarget(fn) {
+			if fn, ok := decl.(*ast.FuncDecl); ok && isFuzzTarget(fn, file.Imports) {
 				found.targets[pkg+fn.Name.Name] = true
 			}
 		}
@@ -94,19 +106,37 @@ func (found sources) file(tree fs.FS, name string) error {
 	}
 	imports := decoderImports(file)
 	add := func(symbol string, node ast.Node) {
-		at := span{name, set.Position(node.Pos()).Line, set.Position(node.End()).Line}
+		start, end := set.Position(node.Pos()), set.Position(node.End())
+		at := span{name, position{start.Line, start.Column}, position{end.Line, end.Column}}
 		found.parsers[pkg+symbol] = append(found.parsers[pkg+symbol], at)
 	}
 	for _, decl := range file.Decls {
 		switch decl := decl.(type) {
 		case *ast.FuncDecl:
-			if decl.Body != nil && (parserName.MatchString(decl.Name.Name) && takesText(decl.Type) || decodes(decl.Body, imports)) {
-				add(receiver(decl)+decl.Name.Name, decl)
+			// Named types can wrap readers. A parser can also read a file
+			// directly or consume input stored on its receiver.
+			if decl.Body == nil {
+				continue
+			}
+			input := decl.Type.Params.NumFields() > 0 || len(decl.Body.List) > 0
+			if input && parserName.MatchString(decl.Name.Name) || decodes(decl.Body, imports) {
+				add(receiver(decl)+decl.Name.Name, decl.Body)
 			}
 		case *ast.GenDecl:
 			for _, spec := range decl.Specs {
-				if value, ok := spec.(*ast.ValueSpec); ok && decodes(value, imports) {
-					add(value.Names[0].Name, value)
+				value, ok := spec.(*ast.ValueSpec)
+				if !ok {
+					continue
+				}
+				if len(value.Values) > len(value.Names) {
+					return errors.New(name + ": more values than names")
+				}
+				for i, expr := range value.Values {
+					name := value.Names[i].Name
+					_, literal := ast.Unparen(expr).(*ast.FuncLit)
+					if literal && parserName.MatchString(name) || decodes(expr, imports) {
+						add(name, expr)
+					}
 				}
 			}
 		}
@@ -114,16 +144,39 @@ func (found sources) file(tree fs.FS, name string) error {
 	return nil
 }
 
-func isFuzzTarget(fn *ast.FuncDecl) bool {
+func isFuzzTarget(fn *ast.FuncDecl, imports []*ast.ImportSpec) bool {
 	if fn.Recv != nil || !strings.HasPrefix(fn.Name.Name, "Fuzz") || len(fn.Type.Params.List) != 1 {
+		return false
+	}
+	first, _ := utf8.DecodeRuneInString(strings.TrimPrefix(fn.Name.Name, "Fuzz"))
+	if unicode.IsLower(first) || fn.Type.Params.NumFields() != 1 || fn.Type.Results.NumFields() != 0 {
 		return false
 	}
 	ptr, ok := fn.Type.Params.List[0].Type.(*ast.StarExpr)
 	if !ok {
 		return false
 	}
-	selector, ok := ptr.X.(*ast.SelectorExpr)
-	return ok && selector.Sel.Name == "F"
+	for _, spec := range imports {
+		if full, err := strconv.Unquote(spec.Path.Value); err != nil || full != "testing" {
+			continue
+		}
+		name := "testing"
+		if spec.Name != nil {
+			name = spec.Name.Name
+		}
+		switch typ := ast.Unparen(ptr.X).(type) {
+		case *ast.SelectorExpr:
+			pkg, ok := typ.X.(*ast.Ident)
+			if ok && pkg.Name == name && typ.Sel.Name == "F" {
+				return true
+			}
+		case *ast.Ident:
+			if name == "." && typ.Name == "F" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func receiver(fn *ast.FuncDecl) string {
@@ -134,6 +187,8 @@ func receiver(fn *ast.FuncDecl) string {
 	for {
 		switch x := kind.(type) {
 		case *ast.StarExpr:
+			kind = x.X
+		case *ast.ParenExpr:
 			kind = x.X
 		case *ast.IndexExpr:
 			kind = x.X
@@ -158,7 +213,7 @@ func decoderImports(file *ast.File) map[string][]string {
 		}
 		local := path.Base(full)
 		switch full {
-		case "gopkg.in/yaml.v3":
+		case "gopkg.in/yaml.v3", "gopkg.in/yaml.v2", "go.yaml.in/yaml/v3":
 			local = "yaml"
 		case "encoding/json/v2":
 			local = "json"
@@ -166,7 +221,7 @@ func decoderImports(file *ast.File) map[string][]string {
 		if spec.Name != nil {
 			local = spec.Name.Name
 		}
-		names[local] = calls
+		names[local] = append(names[local], calls...)
 	}
 	return names
 }
@@ -174,37 +229,24 @@ func decoderImports(file *ast.File) map[string][]string {
 func decodes(node ast.Node, imports map[string][]string) bool {
 	found := false
 	ast.Inspect(node, func(n ast.Node) bool {
-		selector, ok := n.(*ast.SelectorExpr)
-		if !ok {
-			return !found
+		if found {
+			return false
 		}
-		if pkg, ok := selector.X.(*ast.Ident); ok {
-			for _, call := range imports[pkg.Name] {
-				found = found || call == selector.Sel.Name
+		switch x := n.(type) {
+		case *ast.SelectorExpr:
+			if pkg, ok := x.X.(*ast.Ident); ok && slices.Contains(imports[pkg.Name], x.Sel.Name) {
+				found = true
+			}
+		case *ast.CallExpr:
+			switch fn := ast.Unparen(x.Fun).(type) {
+			case *ast.Ident:
+				found = slices.Contains(imports["."], fn.Name)
+			case *ast.SelectorExpr:
+				// The decoder may be constructed by a caller in another file.
+				found = fn.Sel.Name == "Decode" || fn.Sel.Name == "Unmarshal" && len(x.Args) > 0
 			}
 		}
 		return !found
 	})
 	return found
-}
-
-// takesText reports a parameter that can carry unparsed input.
-func takesText(fn *ast.FuncType) bool {
-	for _, param := range fn.Params.List {
-		kind := param.Type
-		if list, ok := kind.(*ast.ArrayType); ok {
-			kind = list.Elt
-		}
-		switch x := kind.(type) {
-		case *ast.Ident:
-			if x.Name == "string" || x.Name == "byte" {
-				return true
-			}
-		case *ast.SelectorExpr:
-			if x.Sel.Name == "Reader" || x.Sel.Name == "ReaderAt" || x.Sel.Name == "RawMessage" {
-				return true
-			}
-		}
-	}
-	return false
 }

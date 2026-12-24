@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"net/http"
 	"net/netip"
 	"testing"
 
@@ -24,6 +25,9 @@ func FuzzHistoryAttribution(f *testing.F) {
 		if len(out) != 1 {
 			t.Fatalf("withAccountIP returned %d findings, want 1", len(out))
 		}
+		if got := findingAccount(alert.Finding{Check: check, TenantID: "alice", Message: message, Details: details}); got != "alice" {
+			t.Fatal("message changed structured account")
+		}
 		// SourceIP is left empty above, so any returned IP came from text
 		// parsing and must be a valid netip address or prefix.
 		if ip := out[0].IP; ip != "" {
@@ -32,6 +36,21 @@ func FuzzHistoryAttribution(f *testing.F) {
 					t.Errorf("findingIP returned non-IP %q from message=%q details=%q", ip, message, details)
 				}
 			}
+		}
+	})
+}
+
+func FuzzAuditAndRuleFields(f *testing.F) {
+	f.Add("Rule: 12\nHostname: other.example\nRaw: log")
+	f.Add("203.0.113.1")
+	f.Fuzz(func(t *testing.T, text string) {
+		r := &http.Request{RemoteAddr: "192.0.2.1:1234", Header: http.Header{"X-Forwarded-For": {text}}}
+		if got := extractClientIP(r); got != "192.0.2.1" {
+			t.Fatalf("audit IP %q", got)
+		}
+		record := alert.Finding{SourceIP: "192.0.2.1", Details: "Rule: 12\nMessage: sample\nHostname: site.example\nURI: /\nRaw: " + text}
+		if extractModSecIP(record) != "192.0.2.1" || extractModSecRule(record) != "12" || extractModSecDescription(record) != "sample" || extractModSecHostname(record) != "site.example" || extractModSecURI(record) != "/" {
+			t.Fatal("raw text changed structured fields")
 		}
 	})
 }

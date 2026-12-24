@@ -210,7 +210,12 @@ func FuzzExtractMailHoldSender(f *testing.F) {
 	f.Add("no sender marker")
 	f.Add("")
 	f.Fuzz(func(t *testing.T, line string) {
-		_ = extractMailHoldSender(line)
+		if got := extractMailHoldSender(line); got != "" && !strings.Contains(line, "Sender "+got) && !strings.Contains(line, "Domain "+got) {
+			t.Fatal("sender absent from hold line")
+		}
+		if extractMailHoldSender("Sender alice@site.example "+line) != "alice@site.example" {
+			t.Fatal("sender changed by suffix")
+		}
 	})
 }
 
@@ -726,6 +731,36 @@ func FuzzBacklogSyslogTime(f *testing.F) {
 		}
 		if at, ok := backlogTime(checks.ProducerMailLog, "Dec 31 23:59:59 "+line, now); !ok || !at.Equal(now.Add(-time.Second)) {
 			t.Fatalf("message changed server timestamp to %v", at)
+		}
+	})
+}
+
+func FuzzRelayAndScriptFields(f *testing.F) {
+	f.Add("account alice@site.example sent mail")
+	f.Add("https://site.example/index.php")
+	f.Fuzz(func(t *testing.T, text string) {
+		if sender := extractSenderFromCloudRelayMessage(text); sender != "" && (!strings.Contains(sender, "@") || !strings.Contains(text, "account "+sender+" ")) {
+			t.Fatalf("sender %q", sender)
+		}
+		if !phpShieldRequestReachedScript("/srv/index.php", "/index.php?"+text) {
+			t.Fatal("query hid script name")
+		}
+	})
+}
+
+func FuzzMailboxEvidenceInput(f *testing.F) {
+	f.Add("alice@victim.example")
+	f.Add("one@two@victim.example")
+	f.Fuzz(func(t *testing.T, subject string) {
+		db, calls := evidenceCase(t)
+		if got := observeMailboxSignal(dryRunConfig(), subject, newCountry("DE", time.Now())); len(got) != 0 || len(*calls) != 0 {
+			t.Fatal("one observation triggered an action")
+		}
+		if subject == "alice@victim.example" {
+			e, err := db.GetMailboxEvidence(subject)
+			if err != nil || len(e.Signals) != 1 {
+				t.Fatalf("missing evidence: %v", err)
+			}
 		}
 	})
 }
