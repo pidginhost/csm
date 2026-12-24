@@ -45,18 +45,16 @@ func (o unreadableDirOS) Glob(pattern string) ([]string, error) {
 }
 
 // A configured pattern that cannot be listed proves nothing removed: the
-// stateful web-root scans keep what they found there before. On a panel host
-// the WordPress checks replace their whole finding set on every pass.
+// stateful web-root scans keep what they found there before.
 func TestWebRootScansKeepFindingsUnderUnreadablePattern(t *testing.T) {
 	for _, panel := range []platform.Panel{platform.PanelNone, platform.PanelCPanel} {
 		for _, c := range []struct {
 			runner, finding string
 			fn              CheckFunc
-			clears          bool
 		}{
-			{"perf_wp_config", "perf_wp_config", CheckWPConfig, panel != platform.PanelNone},
-			{"perf_wp_transients", "perf_wp_transients", CheckWPTransientBloat, panel != platform.PanelNone},
-			{"suspicious_processes", "docroot_binary_exec", CheckSuspiciousProcesses, false},
+			{"perf_wp_config", "perf_wp_config", CheckWPConfig},
+			{"perf_wp_transients", "perf_wp_transients", CheckWPTransientBloat},
+			{"suspicious_processes", "docroot_binary_exec", CheckSuspiciousProcesses},
 		} {
 			t.Run(string(panel)+"/"+c.finding, func(t *testing.T) {
 				withInventoryPanel(t, panel)
@@ -75,8 +73,8 @@ func TestWebRootScansKeepFindingsUnderUnreadablePattern(t *testing.T) {
 				findings, purge := runParallelWithContext(ctx, cfg, nil, []namedCheck{{name: c.runner,
 					fn: func(ctx context.Context, cfg *config.Config, _ *state.Store) []alert.Finding { return fn(ctx, cfg, st) }}}, "test", true)
 				st.PurgeAndMergeFindingsDerivedWithCoverage(purge, findings, gaps.Snapshot(), nil, nil)
-				if containsFindingCheck(st.LatestFindings(), c.finding) == c.clears {
-					t.Fatalf("%s kept=%t under an unreadable root pattern: purge=%v", c.finding, c.clears, purge)
+				if !containsFindingCheck(st.LatestFindings(), c.finding) {
+					t.Fatalf("%s cleared under an unreadable root pattern: purge=%v", c.finding, purge)
 				}
 			})
 		}

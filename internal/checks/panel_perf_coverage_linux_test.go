@@ -33,7 +33,9 @@ func TestPanelDeadDatabaseCopyLetsFindingsClear(t *testing.T) {
 		}
 		return rows, nil
 	})
-	t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
+	// The server itself answers; without this the test asks the host's own.
+	mysqlclient.SetRootQueryForTest(func(context.Context, string, string, ...any) ([]string, error) { return []string{"1"}, nil })
+	t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil); mysqlclient.SetRootQueryForTest(nil) })
 	st := errorLogTestStore(t)
 	checks := []namedCheck{{"perf_wp_transients", CheckWPTransientBloat}}
 	h.cycle(t, st, checks)
@@ -46,9 +48,9 @@ func TestPanelDeadDatabaseCopyLetsFindingsClear(t *testing.T) {
 	}
 }
 
-// Panel hosts keep the completeness these checks always had: config and
-// transient passes are never partial, a path that vanished counts as read,
-// and only WP-Cron and error logs report an unreadable path.
+// On a panel host a path that vanished counts as read, and so does a site whose
+// own settings are unusable. A path the host fails to read does not: the pass
+// replaces the finding set of every site.
 func TestPanelPerfChecksKeepCompleteness(t *testing.T) {
 	all := map[string]CheckFunc{"perf_wp_config": CheckWPConfig, "perf_wp_transients": CheckWPTransientBloat, "perf_wp_cron": CheckWPCron, "perf_error_logs": CheckErrorLogBloat}
 	config, dir := "var/www/c/wp-config.php", "var/www/c/sub"
@@ -58,10 +60,10 @@ func TestPanelPerfChecksKeepCompleteness(t *testing.T) {
 		err        error
 		incomplete string
 	}{
-		{name: "unreadable config", path: config, err: syscall.EACCES, incomplete: "perf_wp_cron"},
+		{name: "unreadable config", path: config, err: syscall.EACCES, incomplete: "perf_wp_cron perf_wp_config perf_wp_transients"},
 		{name: "vanished config", path: config, err: os.ErrNotExist},
-		{name: "unreadable php settings", path: "var/www/c/.user.ini", err: syscall.EACCES},
-		{name: "unreadable directory", path: dir, err: syscall.EACCES, incomplete: "perf_wp_cron perf_error_logs"},
+		{name: "unreadable php settings", path: "var/www/c/.user.ini", err: syscall.EACCES, incomplete: "perf_wp_config"},
+		{name: "unreadable directory", path: dir, err: syscall.EACCES, incomplete: "perf_wp_cron perf_error_logs perf_wp_config perf_wp_transients"},
 		{name: "vanished directory", path: dir, err: os.ErrNotExist},
 		{name: "unsafe database name", db: "c`wp"},
 	} {

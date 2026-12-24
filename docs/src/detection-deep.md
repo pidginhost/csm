@@ -49,9 +49,9 @@ These problems leave the affected scan incomplete:
 
 The scan's earlier findings stay active until a complete scan can replace them. Detections from the incomplete attempt are still added. Both rules hold whether or not the realtime monitor is active.
 
-The same rules apply to the [critical checks](detection-critical.md#checks-that-cannot-finish). `csm doctor` names a check that several scans in a row could not complete.
+The same rules apply to every scheduled check, including the [critical checks](detection-critical.md#checks-that-cannot-finish). `csm doctor` names a check that several scans in a row could not complete.
 
-A file or program that a host does not have is not a failed read. In the webshell, .htaccess, phishing and file index scans, neither is a looping link, socket or file that an account puts where a directory belongs.
+A file or program that a host does not have is not a failed read. In the scans that walk account homes, neither is a looping link, socket or file that an account puts where a directory belongs. For the WordPress performance checks on a panel host, neither is a site that cannot reach its own database while the local server answers.
 
 `wp_core` updates each WordPress install independently. A timeout, a failed checksum download or an interrupted verification leaves the install's earlier findings active. CSM clears findings for removed installs only after it finishes listing sites.
 

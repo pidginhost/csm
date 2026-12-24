@@ -73,7 +73,7 @@ func TestParseResolversParsesNameserverLines(t *testing.T) {
 		},
 	})
 
-	got := parseResolvers()
+	got, _ := parseResolvers()
 	want := []string{"1.1.1.1", "8.8.8.8", "2001:4860:4860::8888"}
 	if len(got) != len(want) {
 		t.Fatalf("expected %d resolvers, got %d: %v", len(want), len(got), got)
@@ -87,7 +87,7 @@ func TestParseResolversParsesNameserverLines(t *testing.T) {
 
 func TestParseResolversMissingFileReturnsNil(t *testing.T) {
 	withMockOS(t, &mockOS{}) // Open defaults to ErrNotExist
-	if got := parseResolvers(); got != nil {
+	if got, _ := parseResolvers(); got != nil {
 		t.Errorf("missing /etc/resolv.conf should return nil, got %v", got)
 	}
 }
@@ -126,7 +126,7 @@ func TestParseResolversIncludesDNSMasqUpstreams(t *testing.T) {
 		},
 	})
 
-	got := parseResolvers()
+	got, _ := parseResolvers()
 	for _, want := range []string{"127.0.0.1", "1.1.1.1", "9.9.9.9", "2001:4860:4860::8888"} {
 		if !containsString(got, want) {
 			t.Errorf("parseResolvers = %v, missing dnsmasq upstream %s", got, want)

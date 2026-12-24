@@ -220,9 +220,13 @@ func isSSHDProgramToken(field string) bool {
 // log that is there but cannot be read marks owner incomplete. A host
 // without the service has no log, and that is an answer.
 func tailCheckedLog(ctx context.Context, owner, path string, maxLines int) []string {
+	return recordLines(tailCheckedRecords(ctx, owner, path, maxLines))
+}
+
+func tailCheckedRecords(ctx context.Context, owner, path string, maxLines int) []syslogRecord {
 	records, err := tailFileRecordsChecked(path, maxLines)
 	markScanReadError(ctx, owner, err)
-	return recordLines(records)
+	return records
 }
 
 // tailFile reads the last N lines of a file efficiently.

@@ -220,7 +220,7 @@ func TestGetCageFSModeEnabled(t *testing.T) {
 		},
 	})
 
-	mode := getCageFSMode()
+	mode, _ := getCageFSMode()
 	if mode != "enabled" {
 		t.Errorf("got %q, want enabled", mode)
 	}
@@ -229,7 +229,7 @@ func TestGetCageFSModeEnabled(t *testing.T) {
 func TestGetCageFSModeNotInstalled(t *testing.T) {
 	withMockOS(t, &mockOS{})
 
-	mode := getCageFSMode()
+	mode, _ := getCageFSMode()
 	if mode == "enabled" {
 		t.Error("missing file should not return enabled")
 	}

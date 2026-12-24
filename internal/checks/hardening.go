@@ -19,12 +19,21 @@ func CheckOpenBasedir(ctx context.Context, _ *config.Config, _ *state.Store) []a
 	var findings []alert.Finding
 
 	// Check global CageFS mode
-	cageFSMode := getCageFSMode()
+	cageFSMode, err := getCageFSMode()
+	if err != nil {
+		// Without the mode every account would look like it has no CageFS.
+		markCheckIncomplete(ctx, "open_basedir")
+		return nil
+	}
 
 	// Get list of disabled CageFS users (if mode is "Enable All", check exceptions)
-	disabledUsers := getCageFSDisabledUsers(cageFSMode)
+	disabledUsers, err := getCageFSDisabledUsers(ctx, cageFSMode)
+	if err != nil {
+		markCheckIncomplete(ctx, "open_basedir")
+	}
 
-	users := cPanelUsersForOpenBasedirScan(ctx)
+	users, err := cPanelUsersForOpenBasedirScan(ctx)
+	markScanReadError(ctx, "open_basedir", err)
 	if cageFSMode == "unknown" && len(disabledUsers) == 0 {
 		for _, user := range users {
 			disabledUsers[user] = true
@@ -52,40 +61,45 @@ func CheckOpenBasedir(ctx context.Context, _ *config.Config, _ *state.Store) []a
 	return findings
 }
 
-func cPanelUsersForOpenBasedirScan(ctx context.Context) []string {
+func cPanelUsersForOpenBasedirScan(ctx context.Context) ([]string, error) {
 	if account := AccountFromContext(ctx); account != "" {
 		if _, err := osFS.Stat(filepath.Join("/var/cpanel/users", account)); err != nil {
-			return nil
+			return nil, err
 		}
-		return []string{account}
+		return []string{account}, nil
 	}
 
-	userDirs, _ := osFS.ReadDir("/var/cpanel/users")
+	userDirs, err := osFS.ReadDir("/var/cpanel/users")
 	users := make([]string, 0, len(userDirs))
 	for _, userEntry := range userDirs {
 		users = append(users, userEntry.Name())
 	}
-	return users
+	return users, err
 }
 
-func getCageFSMode() string {
+func getCageFSMode() (string, error) {
 	// CageFS mode file
 	data, err := osFS.ReadFile("/etc/cagefs/cagefs.mp")
-	if err != nil {
-		return "unknown"
+	if err != nil && !os.IsNotExist(err) {
+		return "", err
 	}
 	content := strings.TrimSpace(string(data))
 	if content != "" {
-		return "enabled"
+		return "enabled", nil
 	}
-	return "unknown"
+	return "unknown", nil
 }
 
-func getCageFSDisabledUsers(mode string) map[string]bool {
+// getCageFSDisabledUsers returns an error when CageFS is on and its exceptions
+// are not known. Without CageFS every user counts as one.
+func getCageFSDisabledUsers(ctx context.Context, mode string) (map[string]bool, error) {
 	disabled := make(map[string]bool)
 
 	// Check cagefsctl --list-disabled
-	out, _ := runCmd("cagefsctl", "--list-disabled")
+	out, err := cmdExec.RunContextStdout(ctx, "cagefsctl", "--list-disabled")
+	if mode != "enabled" || commandAbsent(err) {
+		err = nil
+	}
 	if out != nil {
 		for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 			user := strings.TrimSpace(line)
@@ -103,7 +117,7 @@ func getCageFSDisabledUsers(mode string) map[string]bool {
 		}
 	}
 
-	return disabled
+	return disabled, err
 }
 
 func hasOpenBasedir(user string) bool {

@@ -14,6 +14,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/go-sql-driver/mysql"
+
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/firewall"
@@ -28,8 +30,11 @@ import (
 func CheckKernelModules(ctx context.Context, cfg *config.Config, store *state.Store) []alert.Finding {
 	var findings []alert.Finding
 
-	modules := loadModuleList()
-	if modules == nil {
+	modules, err := readModuleList()
+	if err != nil {
+		// A partial list would read as unloaded modules. A kernel without
+		// module support has no list.
+		markScanReadError(ctx, "kernel_modules", err)
 		return nil
 	}
 
@@ -263,27 +268,40 @@ func CheckMySQLUsers(ctx context.Context, _ *config.Config, store *state.Store) 
 	rows, err := mysqlclient.RootQuery(ctx,
 		"SELECT user, host FROM mysql.user WHERE Super_priv='Y' AND user NOT IN ('root','mysql.session','mysql.sys','mysql.infoschema','debian-sys-maint')")
 	if err != nil {
+		if !localServerAbsent(err) {
+			markCheckIncomplete(ctx, "mysql_users")
+		}
 		return nil
 	}
-	if slices.Contains(rows, "mysql\tlocalhost") {
-		// Only MariaDB's stock socket account is exempt. mysql.user hides
-		// alternative auth plugins, so inspect the full definition without
-		// fetching password hashes. MySQL lacks global_priv; on any lookup
-		// failure the account remains in the audit for operator review.
+	// Only MariaDB's stock socket account is exempt. mysql.user hides
+	// alternative auth plugins, so inspect the full definition without
+	// fetching password hashes. MySQL lacks global_priv; there, and on any
+	// lookup failure, the account remains in the audit for operator review.
+	withoutLocal := slices.DeleteFunc(slices.Clone(rows), func(row string) bool { return row == "mysql\tlocalhost" })
+	unverified := false
+	if len(withoutLocal) != len(rows) {
 		stock, err := mysqlclient.RootQuery(ctx, stockMariaDBAccountQuery)
-		if err == nil && len(stock) == 1 && stock[0] == "1" {
-			rows = slices.DeleteFunc(rows, func(row string) bool { return row == "mysql\tlocalhost" })
+		var sqlErr *mysql.MySQLError
+		switch {
+		case err == nil && len(stock) == 1 && stock[0] == "1":
+			rows = withoutLocal
+		case err != nil && !(errors.As(err, &sqlErr) && sqlErr.Number == mysqlNoSuchTable):
+			unverified = true
+			markCheckIncomplete(ctx, "mysql_users")
 		}
 	}
 
-	sort.Strings(rows)
-	output := strings.TrimSpace(strings.Join(rows, "\n"))
-	out := []byte(output)
+	output, hash := superuserSet(rows)
 
 	// Track known MySQL superusers
-	hash := hashBytes(out)
 	key := "_mysql_super_users"
 	prev, exists := store.GetRaw(key)
+	if unverified && exists {
+		// The lost lookup must not look like a change of the accounts.
+		if _, stockHash := superuserSet(withoutLocal); prev == hash || prev == stockHash {
+			return nil
+		}
+	}
 	switch {
 	case !exists:
 		if output == "" {
@@ -313,14 +331,24 @@ func CheckMySQLUsers(ctx context.Context, _ *config.Config, store *state.Store) 
 			Details:  details,
 		})
 	}
-	store.SetRaw(key, hash)
+	if !unverified {
+		store.SetRaw(key, hash)
+	}
 
 	return findings
+}
+
+func superuserSet(rows []string) (list, hash string) {
+	sort.Strings(rows)
+	list = strings.TrimSpace(strings.Join(rows, "\n"))
+	return list, hashBytes([]byte(list))
 }
 
 // Match the authentication definition installed by mariadb-install-db:
 // only the mysql OS user can log in, and password authentication is disabled.
 // Extra alternatives or socket identity mappings must remain auditable.
+const mysqlNoSuchTable = 1146
+
 const stockMariaDBAccountQuery = `SELECT 1 FROM mysql.global_priv
 WHERE User='mysql' AND Host='localhost'
 AND BINARY JSON_VALUE(Priv, '$.plugin') = 'mysql_native_password'
@@ -334,29 +362,32 @@ func CheckGroupWritablePHP(ctx context.Context, _ *config.Config, _ *state.Store
 	var findings []alert.Finding
 
 	// Get web server group GIDs
-	webGroupGIDs := getWebServerGIDs()
+	webGroupGIDs, err := getWebServerGIDs()
+	if err != nil {
+		markCheckIncomplete(ctx, "group_writable_php")
+	}
 	if len(webGroupGIDs) == 0 {
 		return nil
 	}
 
-	homeDirs, _ := GetScanHomeDirs(ctx)
-	for _, homeEntry := range homeDirs {
+	for _, homeEntry := range scanHomeDirsWithCoverage(ctx, "group_writable_php") {
 		if !homeEntry.IsDir() {
 			continue
 		}
 		docRoot := filepath.Join(scanHomeDirPath(homeEntry), "public_html")
-		scanGroupWritablePHP(docRoot, 4, webGroupGIDs, &findings)
+		scanGroupWritablePHP(ctx, docRoot, 4, webGroupGIDs, &findings)
 	}
 
 	return findings
 }
 
-func scanGroupWritablePHP(dir string, maxDepth int, webGIDs map[uint32]bool, findings *[]alert.Finding) {
+func scanGroupWritablePHP(ctx context.Context, dir string, maxDepth int, webGIDs map[uint32]bool, findings *[]alert.Finding) {
 	if maxDepth <= 0 {
 		return
 	}
 	entries, err := osFS.ReadDir(dir)
 	if err != nil {
+		markTenantReadError(ctx, "group_writable_php", err)
 		return
 	}
 
@@ -365,7 +396,7 @@ func scanGroupWritablePHP(dir string, maxDepth int, webGIDs map[uint32]bool, fin
 		fullPath := dir + "/" + name
 
 		if entry.IsDir() {
-			scanGroupWritablePHP(fullPath, maxDepth-1, webGIDs, findings)
+			scanGroupWritablePHP(ctx, fullPath, maxDepth-1, webGIDs, findings)
 			continue
 		}
 
@@ -375,6 +406,7 @@ func scanGroupWritablePHP(dir string, maxDepth int, webGIDs map[uint32]bool, fin
 
 		info, err := entry.Info()
 		if err != nil {
+			markTenantReadError(ctx, "group_writable_php", err)
 			continue
 		}
 		// Symlink mode bits describe the link, not whether PHP is writable.
@@ -410,11 +442,11 @@ var webServerGroupNames = map[string]bool{
 	"nobody": true, "www-data": true, "apache": true, "www": true, "nginx": true,
 }
 
-func getWebServerGIDs() map[uint32]bool {
+func getWebServerGIDs() (map[uint32]bool, error) {
 	gids := make(map[uint32]bool)
 	data, err := osFS.ReadFile("/etc/group")
 	if err != nil {
-		return gids
+		return gids, err
 	}
 	for _, line := range strings.Split(string(data), "\n") {
 		fields := strings.Split(line, ":")
@@ -430,5 +462,5 @@ func getWebServerGIDs() map[uint32]bool {
 			gids[uint32(gid)] = true
 		}
 	}
-	return gids
+	return gids, nil
 }

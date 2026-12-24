@@ -376,7 +376,7 @@ func TestGetCageFSDisabledUsersEnabled(t *testing.T) {
 		},
 	})
 
-	users := getCageFSDisabledUsers("enabled")
+	users, _ := getCageFSDisabledUsers(context.Background(), "enabled")
 	if len(users) != 2 {
 		t.Errorf("got %d users, want 2", len(users))
 	}

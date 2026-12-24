@@ -633,6 +633,9 @@ func webScanSitesFrom(ctx context.Context, cfg *config.Config) *webScanSites {
 func scanWebRoots(ctx context.Context, cfg *config.Config) ([]docrootScanRoot, bool) {
 	glob := checkedWebRootGlob
 	plain := platform.Detect().Panel == platform.PanelNone
+	if !plain {
+		glob = checkedAccountGlob
+	}
 	if plain && len(jailMountRoots()) > 0 {
 		// A lexical glob alone can descend into a jail through an alias.
 		glob = func(pattern string) ([]string, bool) {
@@ -841,6 +844,7 @@ func siteDirectoryMatches(rec SiteRoot, info os.FileInfo) bool {
 // default, into existing directories and the stat of each.
 func configuredWebRoots(cfg *config.Config, glob func(string) ([]string, bool)) ([]string, []os.FileInfo, bool) {
 	patterns, complete := webRootPatternsChecked(cfg)
+	panel := platform.Detect().Panel != platform.PanelNone
 
 	var roots []string
 	var infos []os.FileInfo
@@ -853,7 +857,8 @@ func configuredWebRoots(cfg *config.Config, glob func(string) ([]string, bool)) 
 		for _, m := range matches {
 			info, err := osFS.Stat(m)
 			if err != nil {
-				if !os.IsNotExist(err) {
+				// On a panel host the account owns what stands at the root.
+				if panel && tenantReadFailed(err) || !panel && !os.IsNotExist(err) {
 					complete = false
 				}
 				continue

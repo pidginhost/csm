@@ -59,7 +59,12 @@ func CheckHealth(ctx context.Context, cfg *config.Config, _ *state.Store) []aler
 	}
 
 	// Check auditd is running and has CSM rules
-	out, _ := runCmd("auditctl", "-l")
+	out, err := cmdExec.RunContextStdout(ctx, "auditctl", "-l")
+	// A kernel or container without audit refuses the command. That will not
+	// change, so it is an answer.
+	if err != nil && !commandAbsent(err) && !commandRefused(err) {
+		markCheckIncomplete(ctx, "health")
+	}
 	if out != nil {
 		rules := string(out)
 		if !strings.Contains(rules, "csm_shadow_change") {

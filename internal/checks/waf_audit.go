@@ -53,11 +53,19 @@ func modsecAuditIsErrorLog(path string, cfg *config.Config) bool {
 func readModSecDenials(ctx context.Context, path string, errorLog bool) (map[string]int, map[string]scanRecord, bool) {
 	f, err := osFS.Open(path)
 	if err != nil {
+		markScanReadError(ctx, "modsec_audit", err)
 		return nil, nil, false
 	}
 	defer func() { _ = f.Close() }()
+	unread := func() (map[string]int, map[string]scanRecord, bool) {
+		markCheckIncomplete(ctx, "modsec_audit")
+		return nil, nil, false
+	}
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+	if err != nil {
+		return unread()
+	}
+	if !info.Mode().IsRegular() || info.Size() == 0 {
 		return nil, nil, false
 	}
 
@@ -70,7 +78,7 @@ func readModSecDenials(ctx context.Context, path string, errorLog bool) (map[str
 		start, _, err = chooseStart(f, r.follow, info.Size())
 		if err != nil {
 			r.info = nil
-			return nil, nil, false
+			return unread()
 		}
 	}
 	if start == 0 {
@@ -80,7 +88,7 @@ func readModSecDenials(ctx context.Context, path string, errorLog bool) (map[str
 	r.info = nil
 	snapshot := followState{Offset: start}
 	if err = fillIdentity(f, &snapshot, info.Size()); err != nil {
-		return nil, nil, false
+		return unread()
 	}
 	src := io.NewSectionReader(f, start, info.Size()-start)
 	br := bufio.NewReaderSize(src, 64*1024)
@@ -100,11 +108,11 @@ func readModSecDenials(ctx context.Context, path string, errorLog bool) (map[str
 			break
 		}
 		if readErr != nil {
-			return nil, nil, false
+			return unread()
 		}
 		pos, seekErr := src.Seek(0, io.SeekCurrent)
 		if seekErr != nil {
-			return nil, nil, false
+			return unread()
 		}
 		consumed = start + pos - int64(br.Buffered())
 		if truncated {
@@ -115,11 +123,11 @@ func readModSecDenials(ctx context.Context, path string, errorLog bool) (map[str
 	// A copytruncate during the read must not attach old framing to new bytes.
 	head, err := fpAt(f, 0, int64(snapshot.HeadLen))
 	if err != nil || head != snapshot.HeadFP {
-		return nil, nil, false
+		return unread()
 	}
 	next := followState{Offset: consumed}
 	if err = fillIdentity(f, &next, info.Size()); err != nil {
-		return nil, nil, false
+		return unread()
 	}
 	r.path, r.info, r.follow = path, info, next
 	// Apply the same exclusions as live escalation, including to cached
@@ -127,6 +135,7 @@ func readModSecDenials(ctx context.Context, path string, errorLog bool) (map[str
 	if db := store.Global(); db != nil {
 		excluded, err := db.GetModSecNoEscalateRules()
 		if err != nil {
+			markCheckIncomplete(ctx, "modsec_audit")
 			return nil, nil, true
 		}
 		for slot := range r.parser.recent {

@@ -29,7 +29,7 @@ func TestScanGroupWritablePHPDoesNotUseSymlinkPermissions(t *testing.T) {
 				t.Fatal(err)
 			}
 			var findings []alert.Finding
-			scanGroupWritablePHP(root, 4, map[uint32]bool{fileGID(t, target): true}, &findings)
+			scanGroupWritablePHP(context.Background(), root, 4, map[uint32]bool{fileGID(t, target): true}, &findings)
 			if len(findings) != 0 {
 				t.Fatalf("read-only PHP target must not inherit symlink write bits: %+v", findings)
 			}
@@ -211,7 +211,7 @@ func TestDependencyScansDoNotFollowDirectorySymlinks(t *testing.T) {
 			}
 			findings = nil
 			php := filepath.Join(dir, "writable.php")
-			scanGroupWritablePHP(root, 4, map[uint32]bool{fileGID(t, php): true}, &findings)
+			scanGroupWritablePHP(context.Background(), root, 4, map[uint32]bool{fileGID(t, php): true}, &findings)
 			if len(findings) != 1 || findings[0].Check != "group_writable_php" || !strings.HasSuffix(findings[0].Message, ": "+php) {
 				t.Fatalf("permissions scan must report only the in-tree file: %+v", findings)
 			}
@@ -245,7 +245,7 @@ func TestDependencyScansRespectDepthBudget(t *testing.T) {
 	}
 	findings = nil
 	php := filepath.Join(inside, "writable.php")
-	scanGroupWritablePHP(root, 4, map[uint32]bool{fileGID(t, php): true}, &findings)
+	scanGroupWritablePHP(context.Background(), root, 4, map[uint32]bool{fileGID(t, php): true}, &findings)
 	if len(findings) != 1 || findings[0].Check != "group_writable_php" || !strings.HasSuffix(findings[0].Message, ": "+php) {
 		t.Fatalf("permissions scan crossed its depth budget: %+v", findings)
 	}

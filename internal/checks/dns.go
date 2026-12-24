@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"os"
 	"strings"
 
 	"github.com/pidginhost/csm/internal/alert"
@@ -40,7 +41,12 @@ func CheckDNSConnections(ctx context.Context, cfg *config.Config, _ *state.Store
 	var findings []alert.Finding
 
 	// Parse configured resolvers
-	resolvers := parseResolvers()
+	resolvers, err := parseResolvers()
+	if err != nil {
+		// Part of the list would report the resolvers left out of it.
+		markCheckIncomplete(ctx, "dns_connections")
+		return nil
+	}
 	if len(resolvers) == 0 {
 		return nil
 	}
@@ -61,6 +67,7 @@ func CheckDNSConnections(ctx context.Context, cfg *config.Config, _ *state.Store
 	// Parse /proc/net/tcp for connections to port 53
 	data, err := osFS.ReadFile("/proc/net/tcp")
 	if err != nil {
+		markCheckIncomplete(ctx, "dns_connections")
 		return nil
 	}
 
@@ -129,8 +136,13 @@ func resolveDNSServerUIDs() map[string]bool {
 // dnsmasq) the upstreams behind it are configured resolvers too: clients
 // never reach them directly, but the stub does, and nothing else on the
 // host is expected to.
-func parseResolvers() []string {
-	resolvers := parseResolverFile("/etc/resolv.conf")
+// The error is that of /etc/resolv.conf. Losing one of the others can only add
+// findings.
+func parseResolvers() ([]string, error) {
+	resolvers, err := parseResolverFile("/etc/resolv.conf")
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
 	loopback := false
 	for _, r := range resolvers {
 		if ip := net.ParseIP(r); ip != nil && ip.IsLoopback() {
@@ -139,7 +151,8 @@ func parseResolvers() []string {
 		}
 	}
 	if loopback {
-		resolvers = append(resolvers, parseResolverFile(resolvedUpstreamsPath)...)
+		upstreams, _ := parseResolverFile(resolvedUpstreamsPath)
+		resolvers = append(resolvers, upstreams...)
 		resolvers = append(resolvers, parseDNSMasqServerFile(dnsmasqConfigPath)...)
 		paths, _ := osFS.Glob(dnsmasqConfigGlob)
 		for _, path := range paths {
@@ -154,13 +167,13 @@ func parseResolvers() []string {
 			unique = append(unique, resolver)
 		}
 	}
-	return unique
+	return unique, nil
 }
 
-func parseResolverFile(path string) []string {
+func parseResolverFile(path string) ([]string, error) {
 	f, err := osFS.Open(path)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer func() { _ = f.Close() }()
 
@@ -175,7 +188,7 @@ func parseResolverFile(path string) []string {
 			}
 		}
 	}
-	return resolvers
+	return resolvers, scanner.Err()
 }
 
 func parseDNSMasqServerFile(path string) []string {

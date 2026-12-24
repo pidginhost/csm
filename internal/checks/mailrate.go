@@ -28,7 +28,7 @@ func CheckMailPerAccount(ctx context.Context, cfg *config.Config, _ *state.Store
 	if cfg != nil && cfg.Thresholds.MailLogTailLines > 0 {
 		tailLines = cfg.Thresholds.MailLogTailLines
 	}
-	lines := tailFile(platform.EximMainLog, tailLines)
+	lines := tailCheckedLog(ctx, "mail_per_account", platform.EximMainLog, tailLines)
 
 	// Keep the existing sender-domain volume calculation.
 	type volume struct {

@@ -287,7 +287,7 @@ func TestGetCageFSMode_EmptyFile(t *testing.T) {
 		},
 	})
 
-	if got := getCageFSMode(); got != "unknown" {
+	if got, _ := getCageFSMode(); got != "unknown" {
 		t.Errorf("empty file should return unknown, got %q", got)
 	}
 }
@@ -303,7 +303,7 @@ func TestGetCageFSMode_Enabled(t *testing.T) {
 		},
 	})
 
-	if got := getCageFSMode(); got != "enabled" {
+	if got, _ := getCageFSMode(); got != "enabled" {
 		t.Errorf("non-empty file should return enabled, got %q", got)
 	}
 }
@@ -319,7 +319,7 @@ func TestGetCageFSDisabledUsers_FromCtl(t *testing.T) {
 		},
 	})
 
-	got := getCageFSDisabledUsers("enabled")
+	got, _ := getCageFSDisabledUsers(context.Background(), "enabled")
 	if !got["bob"] || !got["carol"] {
 		t.Errorf("expected bob + carol in disabled set, got %v", got)
 	}

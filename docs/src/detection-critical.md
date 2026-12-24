@@ -11,7 +11,7 @@ Checks that need cPanel are skipped on plain Linux hosts. See [Platform Support]
 
 ### Checks that cannot finish
 
-A check that can raise a Critical finding does not take a failed read for a clean host. When a file, listing or command it needs fails or times out:
+No scheduled check takes a failed read for a clean host. When a file, listing or command it needs fails or times out:
 
 - Its earlier findings stay active until a run can look again.
 - What the run did find is still reported.

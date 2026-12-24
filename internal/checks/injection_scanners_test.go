@@ -170,6 +170,6 @@ func TestScanGroupWritablePHPWithFiles(t *testing.T) {
 
 	webGIDs := map[uint32]bool{33: true}
 	var findings []alert.Finding
-	scanGroupWritablePHP("/home/alice/public_html", 3, webGIDs, &findings)
+	scanGroupWritablePHP(context.Background(), "/home/alice/public_html", 3, webGIDs, &findings)
 	_ = findings
 }

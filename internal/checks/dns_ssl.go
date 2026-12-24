@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -38,11 +39,12 @@ import (
 // There is deliberately no bulk-suppression gate: a mass out-of-band NS rewrite
 // across every hosted domain is exactly the incident operators must see, and
 // the per-record/provenance model already keeps benign mass operations quiet.
-func CheckDNSZoneChanges(_ context.Context, _ *config.Config, store *state.Store) []alert.Finding {
+func CheckDNSZoneChanges(ctx context.Context, _ *config.Config, store *state.Store) []alert.Finding {
 	// cPanel stores zone files in /var/named/
 	zoneDir := "/var/named"
 	zones, err := osFS.ReadDir(zoneDir)
 	if err != nil {
+		markScanReadError(ctx, "dns_zones", err)
 		return nil
 	}
 
@@ -59,6 +61,7 @@ func CheckDNSZoneChanges(_ context.Context, _ *config.Config, store *state.Store
 		fullPath := filepath.Join(zoneDir, name)
 		data, err := osFS.ReadFile(fullPath)
 		if err != nil {
+			markScanReadError(ctx, "dns_zones", err)
 			continue
 		}
 
@@ -713,6 +716,7 @@ func CheckSSLCertIssuance(ctx context.Context, _ *config.Config, store *state.St
 	logPath := "/var/cpanel/logs/autossl"
 	entries, err := osFS.ReadDir(logPath)
 	if err != nil {
+		markScanReadError(ctx, "ssl_certs", err)
 		return nil
 	}
 
@@ -720,9 +724,8 @@ func CheckSSLCertIssuance(ctx context.Context, _ *config.Config, store *state.St
 	currentCount := len(entries)
 	key := "_ssl_autossl_count"
 	prev, exists := store.GetRaw(key)
-	store.SetRaw(key, fmt.Sprintf("%d", currentCount))
-
 	if !exists {
+		store.SetRaw(key, fmt.Sprintf("%d", currentCount))
 		return nil
 	}
 
@@ -739,6 +742,10 @@ func CheckSSLCertIssuance(ctx context.Context, _ *config.Config, store *state.St
 			}
 			info, err := entry.Info()
 			if err != nil {
+				if !os.IsNotExist(err) {
+					markCheckIncomplete(ctx, "ssl_certs")
+					return nil
+				}
 				continue
 			}
 			if info.ModTime().Unix() > latestTime {
@@ -749,7 +756,13 @@ func CheckSSLCertIssuance(ctx context.Context, _ *config.Config, store *state.St
 
 		if latestLog != "" {
 			// Read the tail of the latest log for certificate issuance
-			lines := tailFile(latestLog, 50)
+			records, err := tailFileRecordsChecked(latestLog, 50)
+			if err != nil && !os.IsNotExist(err) {
+				// The old count stays, so the next scan reads this log again.
+				markCheckIncomplete(ctx, "ssl_certs")
+				return nil
+			}
+			lines := recordLines(records)
 			for _, line := range lines {
 				lineLower := strings.ToLower(line)
 				if strings.Contains(lineLower, "installed") || strings.Contains(lineLower, "issued") {
@@ -763,6 +776,7 @@ func CheckSSLCertIssuance(ctx context.Context, _ *config.Config, store *state.St
 			}
 		}
 	}
+	store.SetRaw(key, fmt.Sprintf("%d", currentCount))
 
 	return findings
 }

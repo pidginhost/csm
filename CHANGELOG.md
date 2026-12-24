@@ -15,6 +15,9 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - If package removal stops, CSM explains what to fix and reports whether the service is running or its status is unknown.
 - CSM still reports successful cPanel logins from several addresses without blocking or challenging any of them.
 - CSM now stops a scan worker stuck at its memory limit within seconds and reports it as out of memory instead of timed out.
+- Every scheduled check now keeps its earlier alerts listed when it could not read what it needed, instead of clearing them.
+- A failed MySQL lookup no longer raises a false alert that the superuser accounts changed.
+- A new AutoSSL certificate is still reported when its log could not be read at first.
 
 ## [4.23.0] - 2026-12-24
 

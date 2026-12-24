@@ -48,7 +48,7 @@ func TestScanGroupWritablePHPRespectsMaxDepthZero(t *testing.T) {
 		t.Fatal(err)
 	}
 	var findings []alert.Finding
-	scanGroupWritablePHP(tmp, 0, map[uint32]bool{getCurrentGID(t): true}, &findings)
+	scanGroupWritablePHP(context.Background(), tmp, 0, map[uint32]bool{getCurrentGID(t): true}, &findings)
 	if len(findings) != 0 {
 		t.Errorf("maxDepth=0 should produce no findings, got %d", len(findings))
 	}
@@ -56,7 +56,7 @@ func TestScanGroupWritablePHPRespectsMaxDepthZero(t *testing.T) {
 
 func TestScanGroupWritablePHPMissingDirIsSilent(t *testing.T) {
 	var findings []alert.Finding
-	scanGroupWritablePHP("/nonexistent-dir-12345", 4, map[uint32]bool{1: true}, &findings)
+	scanGroupWritablePHP(context.Background(), "/nonexistent-dir-12345", 4, map[uint32]bool{1: true}, &findings)
 	if len(findings) != 0 {
 		t.Errorf("missing dir should produce no findings, got %d", len(findings))
 	}
@@ -71,7 +71,7 @@ func TestScanGroupWritablePHPSkipsNonPHP(t *testing.T) {
 		t.Fatal(err)
 	}
 	var findings []alert.Finding
-	scanGroupWritablePHP(tmp, 4, map[uint32]bool{getCurrentGID(t): true}, &findings)
+	scanGroupWritablePHP(context.Background(), tmp, 4, map[uint32]bool{getCurrentGID(t): true}, &findings)
 	if len(findings) != 0 {
 		t.Errorf("non-PHP files should not produce findings, got %+v", findings)
 	}
@@ -84,7 +84,7 @@ func TestScanGroupWritablePHPSkipsNonGroupWritable(t *testing.T) {
 		t.Fatal(err)
 	}
 	var findings []alert.Finding
-	scanGroupWritablePHP(tmp, 4, map[uint32]bool{getCurrentGID(t): true}, &findings)
+	scanGroupWritablePHP(context.Background(), tmp, 4, map[uint32]bool{getCurrentGID(t): true}, &findings)
 	if len(findings) != 0 {
 		t.Errorf("non-group-writable PHP should be ignored, got %+v", findings)
 	}
@@ -101,7 +101,7 @@ func TestScanGroupWritablePHPSkipsPHPWhenGroupNotInWebGIDs(t *testing.T) {
 		t.Fatal(err)
 	}
 	var findings []alert.Finding
-	scanGroupWritablePHP(tmp, 4, map[uint32]bool{differentGID(fileGID(t, php)): true}, &findings)
+	scanGroupWritablePHP(context.Background(), tmp, 4, map[uint32]bool{differentGID(fileGID(t, php)): true}, &findings)
 	if len(findings) != 0 {
 		t.Errorf("file's GID not in webGIDs → no finding, got %+v", findings)
 	}
@@ -118,7 +118,7 @@ func TestScanGroupWritablePHPFlagsWebOwnedFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	var findings []alert.Finding
-	scanGroupWritablePHP(tmp, 4, map[uint32]bool{fileGID(t, php): true}, &findings)
+	scanGroupWritablePHP(context.Background(), tmp, 4, map[uint32]bool{fileGID(t, php): true}, &findings)
 	if len(findings) != 1 {
 		t.Fatalf("expected 1 finding, got %d: %+v", len(findings), findings)
 	}
@@ -157,7 +157,7 @@ func TestScanGroupWritablePHPScansCacheAndVendorDirs(t *testing.T) {
 		gid = fileGID(t, php)
 	}
 	var findings []alert.Finding
-	scanGroupWritablePHP(tmp, 4, map[uint32]bool{gid: true}, &findings)
+	scanGroupWritablePHP(context.Background(), tmp, 4, map[uint32]bool{gid: true}, &findings)
 	got := map[string]bool{}
 	for _, f := range findings {
 		got[f.Message] = true
@@ -187,7 +187,7 @@ func TestScanGroupWritablePHPRecursesIntoSubdirs(t *testing.T) {
 		t.Fatal(err)
 	}
 	var findings []alert.Finding
-	scanGroupWritablePHP(tmp, 4, map[uint32]bool{fileGID(t, deep): true}, &findings)
+	scanGroupWritablePHP(context.Background(), tmp, 4, map[uint32]bool{fileGID(t, deep): true}, &findings)
 	if len(findings) != 1 {
 		t.Fatalf("expected 1 deep finding, got %d: %+v", len(findings), findings)
 	}
@@ -207,7 +207,7 @@ func TestGetWebServerGIDsParsesGroupFile(t *testing.T) {
 			return nil, os.ErrNotExist
 		},
 	})
-	gids := getWebServerGIDs()
+	gids, _ := getWebServerGIDs()
 	if !gids[99] || !gids[33] {
 		t.Errorf("expected GIDs 99 (nobody) and 33 (www-data) recognized, got %v", gids)
 	}
@@ -218,7 +218,7 @@ func TestGetWebServerGIDsParsesGroupFile(t *testing.T) {
 
 func TestGetWebServerGIDsMissingFileReturnsEmpty(t *testing.T) {
 	withMockOS(t, &mockOS{}) // ReadFile defaults to ErrNotExist
-	gids := getWebServerGIDs()
+	gids, _ := getWebServerGIDs()
 	if len(gids) != 0 {
 		t.Errorf("missing /etc/group should return empty map, got %v", gids)
 	}

@@ -250,8 +250,7 @@ func CheckVulnerableTimThumb(ctx context.Context, cfg *config.Config, _ *state.S
 		ctx = context.Background()
 	}
 	var findings []alert.Finding
-	homeDirs, _ := GetScanHomeDirs(ctx)
-	for _, homeEntry := range homeDirs {
+	for _, homeEntry := range scanHomeDirsWithCoverage(ctx, "vulnerable_timthumb") {
 		if ctx.Err() != nil {
 			return findings
 		}
@@ -260,7 +259,8 @@ func CheckVulnerableTimThumb(ctx context.Context, cfg *config.Config, _ *state.S
 		}
 		homeDir := scanHomeDirPath(homeEntry)
 		docRoots := []string{filepath.Join(homeDir, "public_html")}
-		subDirs, _ := osFS.ReadDir(homeDir)
+		subDirs, err := osFS.ReadDir(homeDir)
+		markTenantReadError(ctx, "vulnerable_timthumb", err)
 		for _, sd := range subDirs {
 			if sd.IsDir() && sd.Name() != "public_html" && sd.Name() != "mail" &&
 				!strings.HasPrefix(sd.Name(), ".") && sd.Name() != "etc" &&
@@ -286,6 +286,7 @@ func scanForTimThumb(ctx context.Context, dir string, maxDepth int, findings *[]
 	}
 	entries, err := osFS.ReadDir(dir)
 	if err != nil {
+		markTenantReadError(ctx, "vulnerable_timthumb", err)
 		return
 	}
 	for _, entry := range entries {
@@ -301,7 +302,8 @@ func scanForTimThumb(ctx context.Context, dir string, maxDepth int, findings *[]
 		if !timThumbCandidateName(strings.ToLower(name)) {
 			continue
 		}
-		head := readFileHead(fullPath, timThumbReadHead)
+		head, err := readFileHead(fullPath, timThumbReadHead)
+		markTenantReadError(ctx, "vulnerable_timthumb", err)
 		if head == nil || !looksLikeTimThumb(head) {
 			continue
 		}

@@ -57,14 +57,14 @@ func TestReadFileHead(t *testing.T) {
 	path := filepath.Join(dir, "test.txt")
 	_ = os.WriteFile(path, []byte("hello world, this is a longer string"), 0644)
 
-	got := readFileHead(path, 5)
+	got, _ := readFileHead(path, 5)
 	if string(got) != "hello" {
 		t.Errorf("got %q, want hello", got)
 	}
 }
 
 func TestReadFileHeadMissing(t *testing.T) {
-	got := readFileHead(filepath.Join(t.TempDir(), "nope"), 100)
+	got, _ := readFileHead(filepath.Join(t.TempDir(), "nope"), 100)
 	if got != nil {
 		t.Errorf("missing file should return nil, got %v", got)
 	}

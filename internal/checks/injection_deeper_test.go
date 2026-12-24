@@ -165,13 +165,13 @@ func TestScanGroupWritablePHPWithWritableFile(t *testing.T) {
 
 	// The file's group is not a web-server group: nothing to report.
 	var findings []alert.Finding
-	scanGroupWritablePHP(dir, 3, map[uint32]bool{}, &findings)
+	scanGroupWritablePHP(context.Background(), dir, 3, map[uint32]bool{}, &findings)
 	if len(findings) != 0 {
 		t.Fatalf("non-web group produced findings: %+v", findings)
 	}
 
 	// The same file under a web-server group is reported once.
-	scanGroupWritablePHP(dir, 3, map[uint32]bool{gid: true}, &findings)
+	scanGroupWritablePHP(context.Background(), dir, 3, map[uint32]bool{gid: true}, &findings)
 	if len(findings) != 1 || findings[0].Check != "group_writable_php" ||
 		findings[0].Message != "Web-server group-writable PHP: "+phpFile {
 		t.Fatalf("web group findings = %+v, want one group_writable_php for %s", findings, phpFile)

@@ -129,6 +129,10 @@ func newInputHost(t *testing.T) *inputHost {
 		runContext: func(_ context.Context, name string, args ...string) ([]byte, error) {
 			return h.command(context.DeadlineExceeded, name, args...)
 		},
+		// Only queries with the credentials of a site come this way.
+		runWithEnv: func(name string, args []string, _ ...string) ([]byte, error) {
+			return h.command(nil, name, args...)
+		},
 	})
 	return h
 }
@@ -280,6 +284,15 @@ func newFullInputHost(t *testing.T) *inputHost {
 	h.write(t, "/proc/net/tcp", "  sl  local_address rem_address   st\n")
 	h.write(t, "/proc/net/tcp6", "  sl  local_address rem_address   st\n")
 
+	h.write(t, "/proc/modules", "xfs 1 0 - Live 0x0\n")
+
+	h.write(t, "/etc/resolv.conf", "nameserver 192.0.2.53\n")
+	h.write(t, "/etc/group", "nobody:x:99:\n")
+	h.write(t, "/var/named/example.com.db", "@ IN NS ns1.example.com.\n")
+	h.write(t, "/etc/cagefs/cagefs.mp", "/usr\n")
+	h.write(t, "/var/cpanel/users/alice", "USER=alice\n")
+	h.write(t, "/var/cpanel/logs/autossl/a.log", "certificate installed\n")
+	h.write(t, platform.Detect().ModSecAuditLogPaths[0], "x\n")
 	h.write(t, "/etc/shadow", "root:a:1\nbob:b:1\n")
 	h.write(t, "/etc/passwd", "root:x:0:0::/root:/bin/bash\nx:x:0:0::/:/bin/bash\n")
 	h.write(t, "/etc/ssh/sshd_config", "Include /etc/ssh/sshd_config.d/*.conf\nPermitRootLogin yes\n")
@@ -318,6 +331,7 @@ func newFullInputHost(t *testing.T) *inputHost {
 	h.write(t, "/home/alice/public_html/wp-config.php", "<?php define('DB_NAME','a'); define('DB_USER','a'); define('DB_PASSWORD','b'); define('DB_HOST','localhost'); $table_prefix = 'wp_';\n")
 	h.write(t, "/home/alice/public_html/wp-content/uploads/a.php", "<?php echo 1;\n")
 	h.write(t, "/home/alice/public_html/wp-content/plugins/p/a.php", "<?php echo 1;\n")
+	h.write(t, "/home/alice/public_html/timthumb.php", "<?php echo 1;\n")
 	h.write(t, "/home/alice/shop/wp-content/uploads/a.php", "<?php echo 1;\n")
 	h.write(t, "/tmp/a.php", "<?php echo 1;\n")
 	h.write(t, "/var/lib/csm/"+supplyChainAdvisoryRelPath, `{"advisories":[{"id":"X","ecosystem":"composer","package":"a/b","ranges":[{"introduced":"0","fixed":"2.0.0"}]}]}`)
@@ -338,7 +352,11 @@ func newFullInputHost(t *testing.T) *inputHost {
 			{"whmapi1 modsec_get_configs", `{"data":{"configs":[{"active":1,"config":"modsec_vendor_configs/OWASP/a.conf","vendor_id":"OWASP"}]},"metadata":{"result":1}}`},
 			{"whmapi1 modsec_get_vendors", `{"data":{"vendors":[{"enabled":1,"vendor_id":"OWASP","path":"/etc/apache2/conf.d/modsec_vendor_configs/OWASP"}]},"metadata":{"result":1}}`},
 			{"whmapi1 php_get_handlers", `{"data":{"handlers":[{"version":"ea-php81","handler":"cgi"}]}}`},
+			{"mysql -N -B -e SELECT user, host FROM mysql.user", "mysql\tlocalhost\n"},
+			{"mysql -N -B -u ", ""},
 			{"mysql ", "wait_timeout 100\n"},
+			{"auditctl -l", "-w /etc/shadow -p wa -k csm_shadow_change\n"},
+			{"cagefsctl --list-disabled", "alice\n"},
 			{"/usr/bin/redis-cli info memory", "used_memory:10\nmaxmemory:100\n"},
 			{"/usr/bin/redis-cli info keyspace", "db0:keys=1,expires=0\n"},
 			{"/usr/bin/redis-cli config get", "x 0\n"},
@@ -471,7 +489,34 @@ func inputCases() []inputCase {
 		{"perf_php_handler", []string{"stat /usr/local/lsws/bin/litespeed"}, []harmlessInput{{"run whmapi1 php_get_handlers *", "the settings file answers instead"}}},
 		{"perf_mysql_config", []string{"run mysql -N -B -e SHOW PROCESSLIST"}, nil},
 		{"perf_redis_config", []string{"run /usr/bin/redis-cli info memory", "run /usr/bin/redis-cli info keyspace", "run /usr/bin/redis-cli config get save"}, nil},
+		{"api_auth_failures", []string{"read from /usr/local/cpanel/logs/access_log", "read from " + sessionLogPath}, []harmlessInput{{"open " + sessionLogPath, moreFindings}, {"read from " + sessionLogPath, moreFindings}}},
+		{"webmail_logins", []string{"read from /usr/local/cpanel/logs/access_log"}, nil},
+		{"dns_connections", []string{"read from /etc/resolv.conf", "read /proc/net/tcp"}, []harmlessInput{{"read /etc/passwd", moreFindings}}},
+		{"dns_zones", []string{"list /var/named", "read /var/named/example.com.db"}, nil},
+		{"group_writable_php", []string{"read /etc/group", "list /home/alice/public_html/wp-content/uploads"}, nil},
+		{"health", []string{"run auditctl -l"}, nil},
+		{"kernel_modules", []string{"read from /proc/modules"}, nil},
+		{"mail_per_account", []string{"read from " + platform.EximMainLog}, []harmlessInput{{"read /etc/userdomains", onlyNaming}}},
+		{"modsec_audit", modsecAuditInputs(), nil},
+		{"mysql_users", []string{"run mysql -N -B -e " + stockMariaDBAccountQuery}, nil},
+		{"nulled_plugins", []string{"read from /home/alice/public_html/wp-content/plugins/p/a.php"}, nil},
+		{"open_basedir", []string{"run cagefsctl --list-disabled", "read /home/alice/public_html/.htaccess"}, []harmlessInput{
+			{"read /home/alice/public_html/*", moreFindings}, {"glob /opt/cpanel/*", moreFindings}, {"stat /home/alice", "the default home is used"},
+		}},
+		{"perf_wp_config", []string{"read /home/alice/public_html/wp-config.php", "read /home/alice/public_html/.htaccess"}, nil},
+		{"perf_wp_transients", []string{"read from /home/alice/public_html/wp-config.php"}, []harmlessInput{{"run mysql -N -B -u *", "one site cannot use its database although the server answers"}}},
+		{"ssl_certs", []string{"list /var/cpanel/logs/autossl"}, nil},
+		{"user_outbound", []string{"read /proc/net/tcp", "read /proc/net/tcp6"}, nil},
+		{"vulnerable_timthumb", []string{"read from /home/alice/public_html/timthumb.php", "list /home/alice"}, nil},
 	}
+}
+
+// modsecAuditInputs is empty on a host without ModSecurity.
+func modsecAuditInputs() []string {
+	if paths := modsecAuditLogPaths(); len(paths) > 0 {
+		return []string{"read from " + paths[0]}
+	}
+	return nil
 }
 
 func (c inputCase) isHarmless(input string) bool {
@@ -535,9 +580,10 @@ func TestAbsentSourcesDoNotMakeAChecksIncomplete(t *testing.T) {
 	// Every Linux host has these, so their absence is a failure.
 	always := map[string]string{
 		"fake_kernel_threads": "/proc", "suspicious_processes": "/proc", "detached_processes": "/proc", "php_processes": "/proc",
-		"database_dumps": "/proc", "exfiltration_paste": "/proc", "java_runtime_exposure": "/proc", "outbound_connections": "/proc",
+		"database_dumps": "/proc", "exfiltration_paste": "/proc", "java_runtime_exposure": "/proc", "outbound_connections": "/proc", "user_outbound": "/proc",
 		"perf_load": "/proc", "perf_php_processes": "/proc", "perf_memory": "/proc", "uid0_accounts": "/etc/passwd",
-		"firewall": "nft, which an enabled firewall needs",
+		"group_writable_php": "/etc/group",
+		"firewall":           "nft, which an enabled firewall needs",
 	}
 	h := newInputHost(t)
 	platform.ResetForTest()

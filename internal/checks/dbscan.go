@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net/netip"
@@ -606,12 +607,17 @@ func parseWPConfig(path string) wpDBCreds {
 	return creds
 }
 
-// parseWPConfigChecked bounds account-controlled input so a special or very
-// large wp-config.php cannot strand the scheduled database scan.
 func parseWPConfigChecked(path string) (wpDBCreds, bool) {
+	creds, err := readWPConfigCreds(path)
+	return creds, err == nil
+}
+
+// readWPConfigCreds bounds account-controlled input so a special or very large
+// wp-config.php cannot strand the scheduled database scan.
+func readWPConfigCreds(path string) (wpDBCreds, error) {
 	f, err := openTenantRegularFile(path)
 	if err != nil {
-		return wpDBCreds{}, false
+		return wpDBCreds{}, err
 	}
 	defer func() { _ = f.Close() }()
 
@@ -653,7 +659,10 @@ func parseWPConfigChecked(path string) (wpDBCreds, bool) {
 		creds.dbHost = "localhost"
 	}
 
-	return creds, scanner.Err() == nil && limited.N > 0
+	if limited.N <= 0 || errors.Is(scanner.Err(), bufio.ErrTooLong) {
+		return creds, errAccountFileTooLarge
+	}
+	return creds, scanner.Err()
 }
 
 // extractDefine extracts the value from: define( 'KEY', 'value' );

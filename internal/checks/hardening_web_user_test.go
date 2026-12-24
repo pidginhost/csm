@@ -54,7 +54,7 @@ func TestGetWebServerGIDsIncludesPlatformUsers(t *testing.T) {
 			return nil, os.ErrNotExist
 		},
 	})
-	gids := getWebServerGIDs()
+	gids, _ := getWebServerGIDs()
 	if !gids[990] {
 		t.Fatalf("nginx gid 990 missing from web server GIDs: %v", gids)
 	}
@@ -74,7 +74,7 @@ func TestGetWebServerGIDsIgnoresMalformedGroupIDs(t *testing.T) {
 		},
 	})
 
-	if gids := getWebServerGIDs(); len(gids) != 0 {
+	if gids, _ := getWebServerGIDs(); len(gids) != 0 {
 		t.Fatalf("malformed web group IDs were accepted: %v", gids)
 	}
 }

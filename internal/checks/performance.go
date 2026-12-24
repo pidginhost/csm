@@ -19,6 +19,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/go-sql-driver/mysql"
+
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/mysqlclient"
@@ -1450,6 +1452,7 @@ func scanWPConfigs(ctx context.Context, scanRoot, dir, account string, cfg *conf
 
 	entries, err := readWebScanDir(ctx, dir)
 	if err != nil {
+		markPanelReadError(ctx, "perf_wp_config", err)
 		return false
 	}
 
@@ -1480,6 +1483,7 @@ func scanWPConfigs(ctx context.Context, scanRoot, dir, account string, cfg *conf
 		// --- WP_MEMORY_LIMIT ---
 		wpData, readErr := readWPPerformanceFile(fullPath, nil)
 		if readErr != nil {
+			markPanelReadError(ctx, "perf_wp_config", readErr)
 			complete = false
 		}
 		if readErr == nil {
@@ -1507,6 +1511,7 @@ func scanWPConfigs(ctx context.Context, scanRoot, dir, account string, cfg *conf
 			cfgPath := filepath.Join(wpDir, cfgFile)
 			data, readErr2 := readWPPerformanceFile(cfgPath, nil)
 			if readErr2 != nil {
+				markPanelReadError(ctx, "perf_wp_config", readErr2)
 				if !os.IsNotExist(readErr2) || slices.ContainsFunc(entries, func(e os.DirEntry) bool { return e.Name() == cfgFile }) {
 					complete = false
 				}
@@ -1578,6 +1583,7 @@ func CheckWPConfig(ctx context.Context, cfg *config.Config, _ *state.Store) []al
 
 	ctx = withWebScanSites(ctx, cfg)
 	roots, complete := scanWebRoots(ctx, cfg)
+	markPanelRootsUnread(ctx, "perf_wp_config", complete)
 	nested := webRootPathSet(roots)
 	done := make(map[string]bool, len(roots))
 	var findings []alert.Finding
@@ -1612,6 +1618,34 @@ func webRootCoverageScope(root string) string {
 // discovered site that vanishes proves nothing.
 func removedOnPanel(err error) bool {
 	return errors.Is(err, fs.ErrNotExist) && platform.Detect().Panel != platform.PanelNone
+}
+
+// markPanelReadError is for a pass whose sites are not published one by one on
+// a panel host. There a dead copy or anything an account put at the path counts
+// as read, and only a failure of the host leaves the check incomplete.
+func markPanelReadError(ctx context.Context, owner string, err error) {
+	if platform.Detect().Panel != platform.PanelNone {
+		markTenantReadError(ctx, owner, err)
+	}
+}
+
+func markPanelRootsUnread(ctx context.Context, owner string, complete bool) {
+	if !complete && platform.Detect().Panel != platform.PanelNone {
+		markCheckIncomplete(ctx, owner)
+	}
+}
+
+// markUnansweredServer tells a site whose own database access is broken from a
+// local server that does not answer. An account chooses its database host and
+// password, so on a panel host only the server itself decides.
+func markUnansweredServer(ctx context.Context, owner string, siteErr error) {
+	var answered *mysql.MySQLError
+	if platform.Detect().Panel == platform.PanelNone || errors.As(siteErr, &answered) || checkMarkedIncomplete(ctx, owner) {
+		return
+	}
+	if _, err := mysqlclient.RootQuery(ctx, "SELECT 1"); err != nil && !localServerAbsent(err) && !errors.As(err, &answered) {
+		markCheckIncomplete(ctx, owner)
+	}
 }
 
 // finishWebRootPass publishes what a pass over the sites proved, root by
@@ -1734,6 +1768,7 @@ func findWPTransients(ctx context.Context, scanRoot, dir string, warnBytes, crit
 
 	entries, err := readWebScanDir(ctx, dir)
 	if err != nil {
+		markPanelReadError(ctx, "perf_wp_transients", err)
 		return false
 	}
 
@@ -1759,8 +1794,9 @@ func findWPTransients(ctx context.Context, scanRoot, dir string, warnBytes, crit
 			continue
 		}
 
-		info, read := parseWPConfigChecked(fullPath)
-		if !read {
+		info, readErr := readWPConfigCreds(fullPath)
+		if readErr != nil {
+			markPanelReadError(ctx, "perf_wp_transients", readErr)
 			complete = false
 			continue
 		}
@@ -1789,6 +1825,7 @@ func findWPTransients(ctx context.Context, scanRoot, dir string, warnBytes, crit
 			DBName:   info.dbName,
 		}, query)
 		if runErr != nil {
+			markUnansweredServer(ctx, "perf_wp_transients", runErr)
 			complete = false
 			continue
 		}
@@ -1860,6 +1897,7 @@ func CheckWPTransientBloat(ctx context.Context, cfg *config.Config, _ *state.Sto
 
 	ctx = withWebScanSites(ctx, cfg)
 	roots, complete := scanWebRoots(ctx, cfg)
+	markPanelRootsUnread(ctx, "perf_wp_transients", complete)
 	nested := webRootPathSet(roots)
 	done := make(map[string]bool, len(roots))
 	var findings []alert.Finding

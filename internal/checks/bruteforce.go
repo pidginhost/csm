@@ -768,7 +768,7 @@ func CheckWebmailLogins(ctx context.Context, cfg *config.Config, _ *state.Store)
 
 	var findings []alert.Finding
 
-	records := tailFileRecords("/usr/local/cpanel/logs/access_log", 300)
+	records := tailCheckedRecords(ctx, "webmail_logins", "/usr/local/cpanel/logs/access_log", 300)
 
 	loginAttempts := make(map[string]int)
 	newest := make(map[string]scanRecord)
@@ -827,7 +827,7 @@ func CheckAPIAuthFailures(ctx context.Context, cfg *config.Config, _ *state.Stor
 
 	var findings []alert.Finding
 
-	records := tailFileRecords("/usr/local/cpanel/logs/access_log", 300)
+	records := tailCheckedRecords(ctx, "api_auth_failures", "/usr/local/cpanel/logs/access_log", 300)
 	evidence := StaleSessionEvidence{Denials: recentSessionTokenDenials()}
 	if len(evidence.Denials) > 0 {
 		for _, rec := range records {

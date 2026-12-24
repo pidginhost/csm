@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -145,10 +147,14 @@ func CheckOutboundUserConnections(ctx context.Context, cfg *config.Config, _ *st
 	} else {
 		// Preserve historical behaviour: if /proc/net/tcp is unreadable,
 		// return nil rather than continuing to tcp6.
+		markCheckIncomplete(ctx, "user_outbound")
 		return nil
 	}
 
-	if tcp6Data, err := osFS.ReadFile("/proc/net/tcp6"); err == nil {
+	// A host with IPv6 turned off has no tcp6 file.
+	tcp6Data, err := osFS.ReadFile("/proc/net/tcp6")
+	markScanReadError(ctx, "user_outbound", err)
+	if err == nil {
 		findings = append(findings, scanProcNetTCP(cfg, tcp6Data, true)...)
 	}
 
@@ -476,14 +482,14 @@ func CheckNulledPlugins(ctx context.Context, _ *config.Config, _ *state.Store) [
 		"@remove_license", "null_license",
 	}
 
-	homeDirs, _ := GetScanHomeDirs(ctx)
-	for _, homeEntry := range homeDirs {
+	for _, homeEntry := range scanHomeDirsWithCoverage(ctx, "nulled_plugins") {
 		if !homeEntry.IsDir() {
 			continue
 		}
 		pluginsDir := filepath.Join(scanHomeDirPath(homeEntry), "public_html", "wp-content", "plugins")
 		plugins, err := osFS.ReadDir(pluginsDir)
 		if err != nil {
+			markTenantReadError(ctx, "nulled_plugins", err)
 			continue
 		}
 
@@ -494,10 +500,12 @@ func CheckNulledPlugins(ctx context.Context, _ *config.Config, _ *state.Store) [
 			pluginDir := filepath.Join(pluginsDir, plugin.Name())
 
 			// Check main plugin PHP file for crack signatures
-			mainFiles, _ := osFS.Glob(filepath.Join(pluginDir, "*.php"))
+			mainFiles, err := osFS.Glob(filepath.Join(pluginDir, "*.php"))
+			markTenantReadError(ctx, "nulled_plugins", err)
 			for _, mainFile := range mainFiles {
 				// Only read the first 10KB of each file
-				data := readFileHead(mainFile, 10*1024)
+				data, err := readFileHead(mainFile, 10*1024)
+				markTenantReadError(ctx, "nulled_plugins", err)
 				if data == nil {
 					continue
 				}
@@ -522,17 +530,20 @@ func CheckNulledPlugins(ctx context.Context, _ *config.Config, _ *state.Store) [
 }
 
 // readFileHead reads the first N bytes of a file.
-func readFileHead(path string, maxBytes int) []byte {
+func readFileHead(path string, maxBytes int) ([]byte, error) {
 	f, err := osFS.Open(path)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer func() { _ = f.Close() }()
 
 	buf := make([]byte, maxBytes)
-	n, _ := f.Read(buf)
-	if n == 0 {
-		return nil
+	n, err := f.Read(buf)
+	if errors.Is(err, io.EOF) {
+		err = nil
 	}
-	return buf[:n]
+	if n == 0 {
+		return nil, err
+	}
+	return buf[:n], err
 }
