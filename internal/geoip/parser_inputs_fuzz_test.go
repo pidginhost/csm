@@ -1,0 +1,110 @@
+package geoip
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+	"unicode/utf8"
+)
+
+func FuzzRDAPReply(f *testing.F) {
+	f.Add([]byte(`{"name":"NET","country":"RO","entities":[{"roles":["abuse"],"vcardArray":["vcard",[["fn",{},"text","Example"]]]}]}`), "Example Org")
+	f.Add([]byte(`{"entities":[{"roles":["registrant"],"vcardArray":["vcard",[["fn"],[1,2,3,4],["fn",{},"text",7]]]}]}`), "\"\x00\u202e")
+	f.Add([]byte(`{"name":"NET"`), "")
+	f.Add([]byte{}, "x")
+	f.Fuzz(func(t *testing.T, reply []byte, org string) {
+		swapGeoipTransport(t, &rdapRoundTripper{status: http.StatusOK, body: reply})
+		info, err := fetchRDAP("192.0.2.1")
+		if err != nil && (info != Info{} || !errors.Is(err, errRDAPLookupIncomplete)) {
+			t.Fatalf("%+v with error %v", info, err)
+		}
+		if err == nil && !json.Valid(reply) {
+			t.Fatalf("%+v from a reply that is not JSON", info)
+		}
+		if !utf8.ValidString(org) {
+			return
+		}
+		body, err := json.Marshal(map[string]any{"name": org, "country": org, "entities": []any{
+			map[string]any{"roles": []string{"abuse"}, "vcardArray": []any{"vcard", []any{[]any{"fn", map[string]any{}, "text", org}}}},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if int64(len(body)) > rdapMaxResponseBytes {
+			return
+		}
+		swapGeoipTransport(t, &rdapRoundTripper{status: http.StatusOK, body: body})
+		if info, err = fetchRDAP("192.0.2.1"); err != nil || info != (Info{RDAPName: org, RDAPCountry: org, RDAPOrg: org}) {
+			t.Fatalf("%q came back as %+v, %v", org, info, err)
+		}
+	})
+}
+
+func FuzzMMDBArchive(f *testing.F) {
+	const edition = "GeoLite2-City"
+	pack := func(tb testing.TB, content []byte) []byte {
+		var buf bytes.Buffer
+		tw := tar.NewWriter(&buf)
+		for _, file := range []struct {
+			name string
+			body []byte
+		}{{"db/COPYRIGHT.txt", []byte("x")}, {"db/" + edition + ".mmdb", content}} {
+			if err := tw.WriteHeader(&tar.Header{Name: file.name, Size: int64(len(file.body)), Mode: 0o600}); err != nil {
+				tb.Fatal(err)
+			}
+			if _, err := tw.Write(file.body); err != nil {
+				tb.Fatal(err)
+			}
+		}
+		if err := tw.Close(); err != nil {
+			tb.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	valid := pack(f, []byte("not a real mmdb"))
+	f.Add(valid, []byte("content"), uint16(0xffff))
+	f.Add(valid[:700], bytes.Repeat([]byte("c"), 1500), uint16(2200))
+	f.Add([]byte("not a tar"), []byte{}, uint16(600))
+	f.Add([]byte{}, []byte("c"), uint16(0))
+	f.Fuzz(func(t *testing.T, archive, content []byte, cut uint16) {
+		dest := filepath.Join(t.TempDir(), "db.mmdb")
+		unpack := func(plain []byte) error {
+			var buf bytes.Buffer
+			zw := gzip.NewWriter(&buf)
+			if _, err := zw.Write(plain); err != nil {
+				t.Fatal(err)
+			}
+			if err := zw.Close(); err != nil {
+				t.Fatal(err)
+			}
+			return extractMMDB(&buf, dest, edition)
+		}
+		if err := extractMMDB(bytes.NewReader(archive), dest, edition); err == nil {
+			if _, statErr := os.Stat(dest); statErr != nil {
+				t.Fatal(statErr)
+			}
+		}
+		if err := unpack(archive); err == nil && !bytes.Contains(archive, []byte(edition+".mmdb")) {
+			t.Fatal("unpacked a database the archive does not name")
+		}
+		// A download that stops early never passes as a whole database.
+		whole := pack(t, content)
+		cutAt := min(int(cut), len(whole))
+		err := unpack(whole[:cutAt])
+		if err != nil {
+			if cutAt == len(whole) {
+				t.Fatal(err)
+			}
+			return
+		}
+		if got, readErr := os.ReadFile(dest); readErr != nil || !bytes.Equal(got, content) {
+			t.Fatalf("unpacked %d of %d bytes, error %v", len(got), len(content), readErr)
+		}
+	})
+}
