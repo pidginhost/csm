@@ -262,7 +262,7 @@ An administrator who edits a unit, a PAM file or root's shell startup files gets
 
 A known persistence loader in one of these files raises the finding to Critical, whoever wrote it. The files that a scheduled check reads for content are left to that check.
 
-The demotion is refused when a cron payload carries obvious persistence tokens. This veto applies to live writes and to added and modified cron files found by polling. It includes the shared crontab persistence patterns and their bounded base64 inspection, in addition to suspicious shell fragments.
+The demotion is refused when a cron payload carries obvious persistence tokens. This veto applies to live writes and to added and modified cron files found by polling. It includes the shared crontab persistence patterns and their bounded base64 inspection, in addition to suspicious shell fragments. The random delay that Debian packages such as certbot add between two commands does not count as one; any other inline Perl does.
 
 ### Nightly cron reschedules
 
