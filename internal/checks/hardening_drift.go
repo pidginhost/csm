@@ -25,7 +25,7 @@ const (
 	hardeningRegressionCheck = "hardening_regression"
 	// hardeningDriftStateKey is underscore-prefixed so state.Store.Update does
 	// not prune it as a stale non-finding key.
-	hardeningDriftStateKey = state.HardeningDriftKey
+	hardeningDriftStateKey = "_hardening_drift"
 
 	// A setting lost this often in the window is being changed by something
 	// CSM does not control, and applying it again only hides that.

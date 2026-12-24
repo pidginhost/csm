@@ -579,10 +579,6 @@ func (s *Store) MarkAlerted(findings []alert.Finding) {
 	s.dirty = true
 }
 
-// HardeningDriftKey holds the retry budget for automatic hardening. Only an
-// operator applying the fix can reset it, even when replacing the baseline.
-const HardeningDriftKey = "_hardening_drift"
-
 // SetBaseline accepts a batch without running a scan.
 func (s *Store) SetBaseline(findings []alert.Finding) {
 	if err := s.CommitBaseline(findings); err != nil {
