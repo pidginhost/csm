@@ -39,7 +39,9 @@ A web server can log an address it took from a request header instead of the add
 | Any other peer sent the address | No |
 | Nothing, or there is no peer log | No |
 
-The rule also applies to nginx real IP settings. It stays in effect for queued findings across a settings change. CSM checks the peer log in the background so alert delivery can continue.
+CSM has no peer log for nginx. There it reports the address only when the nginx settings [prove who set it](auto-response.md#verifying-an-address-with-the-web-peer-log), as for blocking.
+
+A finding that needed this check when it was raised still needs it after a settings change.
 
 A server that replaces client addresses and has no peer log therefore sends no reports from web attacks. The first time this happens after a start, the daemon log says so. Reports from other services are not affected. The same check decides whether a web finding confirms an entry of the [central list](threat-intel.md).
 
@@ -59,7 +61,7 @@ The protection checks exclude an address in any of these groups:
 
 CSM reads the allow list, whitelists and trusted proxies when it queues each report, and again just before it sends one, so a change applies without a restart. It discards a queued report whose address is protected by then. It refreshes the host's addresses every few minutes.
 
-CSM queues no new reports if it cannot read the firewall allow list, could not load the threat whitelist at startup or has never read the host's addresses. A missing list on a new host counts as empty. Reports already queued stay queued until the lists can be read. CSM also rechecks the shared mail service list before sending a spam report.
+CSM queues no new reports if it cannot read the firewall allow list, could not load the threat whitelist at startup or has never read the host's addresses. A missing list on a new host counts as empty. Reports already queued stay queued until the lists can be read. CSM checks a queued spam report against the shared mail service list again too. It discards the report if that list is out of date or the `spam` class is off.
 
 If the saved threat whitelist is damaged, CSM still uses readable addresses locally. A misplaced copy cannot change the expiry of a valid entry. Reporting resumes after a restart loads the full list.
 

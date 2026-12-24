@@ -110,7 +110,24 @@ func TestCentralCountsAnUnverifiedWebAddressOnce(t *testing.T) {
 }
 
 // An address the operator allowed while its report was queued is not sent.
+// Neither is a spam report nothing can check any more, and it must not hold
+// up the reports queued behind it.
 func TestQueuedAbuseReportChecksTheListsBeforeSending(t *testing.T) {
+	for name, change := range map[string]func(*testing.T, *config.Config){
+		"shared mail service": func(*testing.T, *config.Config) {},
+		"shared mail services out of date": func(t *testing.T, cfg *config.Config) {
+			writeSharedSenders(t, cfg.StatePath, time.Now().Add(-30*24*time.Hour))
+		},
+		"spam class turned off": func(_ *testing.T, cfg *config.Config) {
+			cfg.Reputation.Report.Classes = []string{"bruteforce"}
+		},
+	} {
+		t.Run(name, func(t *testing.T) { sendsOnlyTheControl(t, change) })
+	}
+}
+
+func sendsOnlyTheControl(t *testing.T, change func(*testing.T, *config.Config)) {
+	t.Helper()
 	useSpamStore(t)
 	cfg := spamSourceConfig(t)
 	t.Cleanup(checks.SetGlobalThreatDBForTest(t.TempDir()))
@@ -151,6 +168,7 @@ func TestQueuedAbuseReportChecksTheListsBeforeSending(t *testing.T) {
 	abuseReportDrainEvery = 10 * time.Millisecond
 	t.Cleanup(func() { abuseReportDrainEvery = prevEvery; alert.SetReportHook(prevHook) })
 	cfg.Reputation.Report.Classes = []string{"bruteforce", "spam"}
+	change(t, cfg)
 	cfg.Reputation.Report.Targets[0].URL = srv.URL
 	d := New(cfg, nil, nil, "")
 	d.spamSourceDNS = &spamDNS{}

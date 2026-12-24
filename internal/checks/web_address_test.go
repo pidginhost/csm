@@ -84,21 +84,34 @@ func TestUnverifiedWebAddress(t *testing.T) {
 	}
 }
 
-func TestWebAddressRequiresPeerForNginxRewrite(t *testing.T) {
-	withWebPeers(t, 10)
-	edge := "198.51.100.200"
-	t.Cleanup(SetCloudflarePrefixesForTest([]netip.Prefix{netip.MustParsePrefix(edge + "/32")}))
-	withHTTPRewrite(t, HTTPRewrite{State: RewriteActive, Server: platform.WSNginx,
-		RealIP: &NginxRealIP{Headers: []string{"CF-Connecting-IP"}, From: []string{edge}}})
-	at := time.Now().Add(-time.Minute)
-	f := alert.Finding{Check: "wp_login_bruteforce", SourceIP: "203.0.113.90", Timestamp: at,
-		Attribution: admission.AttributionHTTPPeer,
-		Observation: alert.Observation{Producer: string(ProducerAccessLog), Stream: "access", Cursor: "offset=9", ObservedAt: at}}
-	if _, _, err := AdmissionEvidence(f); err != nil {
-		t.Fatalf("admission: %v", err)
-	}
-	if err := UnverifiedWebAddress(f); admission.CauseOf(err) != admission.CauseRewrittenLog {
-		t.Fatalf("report: %v, want peer verification", err)
+// nginx has no peer log. Its settings alone can prove that only an edge which
+// sets the header itself named the client, and then blocking, reports and
+// central confirmation all accept the address.
+func TestWebAddressNginxFollowsAdmission(t *testing.T) {
+	const edge = "198.51.100.200"
+	for name, tc := range map[string]struct {
+		from []string
+		want admission.Cause
+	}{
+		"only the edge":    {[]string{edge}, 0},
+		"any other source": {[]string{edge, "192.0.2.0/24"}, admission.CauseRewrittenLog},
+	} {
+		t.Run(name, func(t *testing.T) {
+			withWebPeers(t, 10)
+			t.Cleanup(SetCloudflarePrefixesForTest([]netip.Prefix{netip.MustParsePrefix(edge + "/32")}))
+			withHTTPRewrite(t, HTTPRewrite{State: RewriteActive, Server: platform.WSNginx,
+				RealIP: &NginxRealIP{Headers: []string{"CF-Connecting-IP"}, From: tc.from}})
+			at := time.Now().Add(-time.Minute)
+			f := alert.Finding{Check: "wp_login_bruteforce", SourceIP: "203.0.113.90", Timestamp: at,
+				Attribution: admission.AttributionHTTPPeer,
+				Observation: alert.Observation{Producer: string(ProducerAccessLog), Stream: "access", Cursor: "offset=9", ObservedAt: at}}
+			if _, _, err := AdmissionEvidence(f); admission.CauseOf(err) != tc.want {
+				t.Errorf("admission: %v, want cause %v", err, tc.want)
+			}
+			if err := UnverifiedWebAddress(f); admission.CauseOf(err) != tc.want {
+				t.Errorf("report: %v, want cause %v", err, tc.want)
+			}
+		})
 	}
 }
 

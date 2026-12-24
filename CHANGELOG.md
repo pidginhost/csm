@@ -16,7 +16,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - With file quarantine on, CSM takes new libraries that no package owns off the system preload list and records how to undo it.
 - Abuse reports and responses to the central abuse list now use only addresses read from sources that local accounts cannot write.
 - Abuse reports now skip allowed and whitelisted addresses, trusted proxies and the server's own addresses, also for reports already queued.
-- CSM requires verified web clients for abuse reports and central responses, even when web server settings change.
+- CSM no longer reports a web client address, or acts on its central listing, unless it can verify the address.
 - CSM discards queued abuse reports that lack the details needed to verify their address.
 - CSM limits how much data it unpacks from a downloaded WordPress plugin or GeoIP archive.
 - CSM reports when site files, mail filters, mail headers, database results or service replies are too large to check in full.

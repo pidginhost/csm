@@ -32,14 +32,13 @@ func WebAddressFor(f alert.Finding) WebAddress {
 	return w
 }
 
-// NeedsPeerLog applies the reporting policy. Even a rewrite admission
-// accepts from nginx needs a verified peer before other hosts act on it.
+// NeedsPeerLog reports whether admission would ask the peer log about the
+// address. It would not for nginx whose settings prove who named the client.
 func (w WebAddress) NeedsPeerLog() bool {
 	if w.producer == ProducerHAProxyJournal || (w.kind != admission.AttributionHTTPPeer && w.kind != admission.AttributionTrustedHTTPChain) {
 		return false
 	}
-	r := httpRewrite.Load()
-	return w.required || r == nil || r.State != RewriteNone
+	return w.required || (*WebPeerBatch)(nil).needsWebPeerLog()
 }
 
 // WebPeerReads shares a settled read, including a timeout, across a single

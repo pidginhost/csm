@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"log"
 	"net"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"sync"
@@ -106,20 +105,10 @@ func (d *Daemon) startAbuseReporting() func() {
 		if firebreak(r.IP) {
 			return true, true
 		}
-		if r.Class == reporting.ClassSpam {
-			if spam == nil {
-				return false, false
-			}
-			addr, err := netip.ParseAddr(r.IP)
-			if err != nil {
-				return true, true
-			}
-			now := time.Now()
-			if spam.guard.Covers(addr, now) {
-				// Covers also holds all senders while the list is stale.
-				listed := spam.guard.ProviderPrefix(addr, now)
-				return listed, listed
-			}
+		// Without a current list of shared mail services the report is dropped,
+		// not held: that can last, and would hold up every report behind it.
+		if r.Class == reporting.ClassSpam && (spam == nil || spam.covers(net.ParseIP(r.IP))) {
+			return true, true
 		}
 		return d.reportProtection(r.IP)
 	}
