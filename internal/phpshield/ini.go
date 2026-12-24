@@ -3,13 +3,18 @@ package phpshield
 import (
 	"bytes"
 	"cmp"
+	"errors"
 	"io"
 	"iter"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
+
+	"github.com/pidginhost/csm/internal/platform"
 )
 
 // IniName is the scan-directory ini file that loads the Shield.
@@ -23,28 +28,154 @@ var IniDirGlobs = []string{
 }
 
 // IniCoverage records the Shield ini write time for each discovered PHP
-// directory. A missing or ineffective setting has a zero time and its
-// directory is also listed in the second result.
-func IniCoverage(globs []string, script string) (map[string]time.Time, []string) {
-	var out []string
-	all := map[string]time.Time{}
-	for _, pattern := range globs {
-		matches, _ := filepath.Glob(pattern)
-		for _, dir := range matches {
-			if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-				continue
+// directory. A missing or ineffective setting has a zero time, and its
+// directory is also listed in missing if PHP is still installed there.
+// A removed version stays in written because a PHP-FPM started before the
+// removal can outlive it. installed is false if only such versions are left.
+func IniCoverage(globs []string, script string) (written map[string]time.Time, missing []string, installed bool) {
+	written = map[string]time.Time{}
+	for _, dir := range iniDirectories(globs) {
+		installed = installed || dir.installed
+		var at time.Time
+		if dir.readable {
+			ini, err := os.Lstat(filepath.Join(dir.path, IniName))
+			if err == nil && ini.Mode().IsRegular() && iniDirLoadsShield(dir.path, script) {
+				at = ini.ModTime()
 			}
-			ini, err := os.Lstat(filepath.Join(dir, IniName))
-			if err != nil || !ini.Mode().IsRegular() || !iniDirLoadsShield(dir, script) {
-				all[dir] = time.Time{}
-				out = append(out, dir)
-				continue
-			}
-			all[dir] = ini.ModTime()
+		}
+		if dir.installed && at.IsZero() {
+			missing = append(missing, dir.path)
+		}
+		for _, alias := range dir.aliases {
+			written[alias] = at
 		}
 	}
-	slices.Sort(out)
-	return all, slices.Compact(out)
+	slices.Sort(missing)
+	return written, slices.Compact(missing), installed
+}
+
+// ActiveIniDirs limits the account override check to PHP versions that may
+// still serve sites. Installation and removal must manage every directory.
+func ActiveIniDirs(globs []string, procRoot string) []string {
+	var dirs []string
+	scan := sync.OnceValues(func() ([]FPMMaster, error) { return FPMMasters(procRoot) })
+	for _, dir := range iniDirectories(globs) {
+		if !dir.installed {
+			masters, scanErr := scan()
+			if scanErr == nil && !slices.ContainsFunc(masters, func(m FPMMaster) bool {
+				return slices.Contains(dir.aliases, m.IniDir)
+			}) {
+				continue
+			}
+		}
+		dirs = append(dirs, dir.path)
+	}
+	return dirs
+}
+
+type iniDirectory struct {
+	path      string
+	aliases   []string
+	installed bool
+	readable  bool
+}
+
+func iniDirectories(globs []string) []iniDirectory {
+	var out []iniDirectory
+	for _, pattern := range globs {
+		dirs, err := iniCandidates(pattern)
+		if err != nil {
+			out = append(out, iniDirectory{path: pattern, installed: true})
+			continue
+		}
+		for _, dir := range dirs {
+			aliases, err := iniDirAliases(dir)
+			present := err != nil && !isAbsent(err) || slices.ContainsFunc(aliases, func(alias string) bool {
+				return platform.MayHavePHP(filepath.Dir(filepath.Dir(alias)))
+			})
+			if present || err == nil {
+				out = append(out, iniDirectory{path: dir, aliases: aliases, installed: present, readable: err == nil})
+			}
+		}
+	}
+	return out
+}
+
+// Only the version component varies. filepath.Glob silently drops unreadable
+// installations, which would let the response switch off a plugin there.
+func iniCandidates(pattern string) ([]string, error) {
+	i := strings.IndexAny(pattern, "*?[")
+	if i < 0 {
+		return []string{pattern}, nil
+	}
+	root, _ := filepath.Split(pattern[:i])
+	version, rest, _ := strings.Cut(pattern[len(root):], "/")
+	entries, err := os.ReadDir(root)
+	if isAbsent(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var dirs []string
+	for _, entry := range entries {
+		match, err := filepath.Match(version, entry.Name())
+		if err != nil {
+			return nil, err
+		}
+		if match {
+			dirs = append(dirs, filepath.Join(root, entry.Name(), rest))
+		}
+	}
+	return dirs, nil
+}
+
+// An installation can link its etc or php.d to another installation which
+// links it on again. EvalSymlinks loses the intermediate program roots and
+// the paths a running PHP-FPM can use for its configuration.
+func iniDirAliases(dir string) ([]string, error) {
+	aliases := []string{dir}
+	prefix, rest := "", dir
+	if filepath.IsAbs(dir) {
+		prefix = "/"
+	}
+	for rest != "" {
+		part, tail, _ := strings.Cut(rest, "/")
+		if part == "" {
+			rest = tail
+			continue
+		}
+		path := filepath.Join(prefix, part)
+		info, err := os.Lstat(path)
+		if err != nil {
+			return aliases, err
+		}
+		if info.IsDir() {
+			prefix, rest = path, tail
+			continue
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			return aliases, syscall.ENOTDIR
+		}
+		// Linux follows at most 40 links during a single lookup.
+		if len(aliases) > 40 {
+			return aliases, syscall.ELOOP
+		}
+		target, err := os.Readlink(path)
+		if err != nil {
+			return aliases, err
+		}
+		if filepath.IsAbs(target) {
+			prefix = "/"
+		}
+		rest = target + "/" + tail
+		aliases = append(aliases, filepath.Join(prefix, rest))
+	}
+	return aliases, nil
+}
+
+func isAbsent(err error) bool {
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
 }
 
 func iniDirLoadsShield(dir, script string) bool {

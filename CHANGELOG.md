@@ -32,6 +32,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Old log entries no longer trigger automatic responses after a restart.
 - CSM now detects more unsafe settings in site PHP configuration files.
 - CSM keeps alerting on unverified HAProxy and Nginx destinations.
+- CSM keeps security plugins active when PHP Shield coverage is uncertain.
 
 ### Changed
 
@@ -49,6 +50,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - If CSM cannot undo its mail changes, package removal stops and CSM tries to resume monitoring.
 - On Debian and Ubuntu, CSM keeps its service settings and web server rules after a failed upgrade or package conflict.
 - Verified Nginx backends, HAProxy backend hostnames and HAProxy health checks now raise fewer outbound alerts.
+- Removed PHP versions no longer trigger false warnings or prevent PHP Shield from protecting sites.
 
 ## [4.22.0] - 2026-12-23
 

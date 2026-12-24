@@ -49,13 +49,13 @@ func TestPinDirsUsesTheFirstDirectoryAndItsTarget(t *testing.T) {
 }
 
 func TestIniCoverageAcceptsPinnedShield(t *testing.T) {
-	dir := t.TempDir()
+	dir := installedIniDir(t)
 	if err := os.WriteFile(filepath.Join(dir, IniName), []byte(IniContent("/s.php", []string{"/home"})), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	written, missing := IniCoverage([]string{dir}, "/s.php")
-	if len(written) != 1 || len(missing) != 0 {
-		t.Fatalf("written = %v, missing = %v", written, missing)
+	written, missing, installed := IniCoverage([]string{dir}, "/s.php")
+	if len(written) != 1 || len(missing) != 0 || !installed {
+		t.Fatalf("written = %v, missing = %v, installed = %v", written, missing, installed)
 	}
 }
 

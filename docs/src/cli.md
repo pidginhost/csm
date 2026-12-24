@@ -255,6 +255,8 @@ See [Sites served by Apache and Nginx](detection-deep.md#sites-served-by-apache-
 
 With PHP Shield enabled, doctor warns about each place PHP runs without it: an installed PHP version whose configuration does not load the Shield, a PHP-FPM service whose coverage CSM cannot verify, and each `.htaccess` or `.user.ini` whose prepend setting still switches it off. It also warns while the installed Shield is too old to load a security plugin's prelude.
 
+Doctor ignores leftover PHP settings only when it can confirm that PHP was removed. It still checks running PHP-FPM services, even when their configuration directories are gone.
+
 Only the exact name `auto_prepend_file` counts toward coverage. CSM checks how PHP 7 and PHP 8 read quoted values. If either reading disables the Shield, doctor warns. CSM ignores directives and restore markers that both versions read as quoted text. A heading that starts with `PATH` or `HOST` opens a conditional section, and a later ordinary heading does not end it.
 
 CSM counts CR, LF and CRLF as line endings. Settings on the same line share its line number. If a setting CSM switches off shares its line with a plugin, both are switched off. Give each setting its own line.
@@ -265,7 +267,7 @@ Use a literal plugin filename in `.user.ini`. CSM cannot register a plugin from 
 
 #### `php shield: account overrides`
 
-With PHP Shield and automatic `.htaccess` cleaning on, doctor warns about each home volume where sites can still replace the Shield. It also warns when site settings are still locked out after cleaning was turned off. In both cases run `csm enable --php-shield`. See [Locking the setting](detection-deep.md#locking-the-setting).
+With PHP Shield and automatic `.htaccess` cleaning on, doctor warns about each home volume where sites can still replace the Shield. It checks installed PHP versions and those still running under PHP-FPM. It also warns when site settings are still locked out after cleaning was turned off. In both cases run `csm enable --php-shield`. See [Locking the setting](detection-deep.md#locking-the-setting).
 
 #### PHP Shield on CloudLinux
 

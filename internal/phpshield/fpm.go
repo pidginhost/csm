@@ -26,8 +26,8 @@ type FPMMaster struct {
 }
 
 var (
-	reFPMMaster = regexp.MustCompile(`^php-fpm[0-9.]*: master process `)
-	reFPMExe    = regexp.MustCompile(`^php-fpm[0-9.]*$`)
+	reFPMMaster = regexp.MustCompile(`^php[0-9.]*-fpm[0-9.]*: master process `)
+	reFPMExe    = regexp.MustCompile(`^php[0-9.]*-fpm[0-9.]*$`)
 	reFPMUnit   = regexp.MustCompile(`^/system\.slice/((?:ea-|alt-)?php[0-9.]*(?:-php)?-fpm\.service)$`)
 )
 
@@ -153,12 +153,19 @@ func readFPMMaster(proc *os.Root, pid int, boot time.Time) (FPMMaster, error) {
 
 // UncoveredFPM compares only against the installer's scan directories.
 // Never probe a filesystem path supplied by a process title.
-func UncoveredFPM(masters []FPMMaster, written map[string]time.Time) []FPMMaster {
+func UncoveredFPM(masters []FPMMaster, written map[string]time.Time, globs []string) []FPMMaster {
 	var out []FPMMaster
 	for _, m := range masters {
-		// A directory IniCoverage did not discover is not the Shield's, like
-		// cPanel's own PHP for WHM.
 		ini, ok := written[m.IniDir]
+		// A running master can outlive the entire installation, including
+		// the scan directory. Exclude unrelated services such as WHM.
+		if !ok {
+			for _, pattern := range globs {
+				if ok, _ = filepath.Match(pattern, m.IniDir); ok {
+					break
+				}
+			}
+		}
 		if ok && (ini.IsZero() || !m.Started.After(ini)) {
 			out = append(out, m)
 		}
