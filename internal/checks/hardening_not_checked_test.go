@@ -263,10 +263,7 @@ func TestHardeningNotCheckedApache(t *testing.T) {
 		t.Fatalf("a directive that is not set = %+v", r)
 	}
 	writeApacheConf(t, main, "ServerTokens Prod\nInclude snippet.conf\n")
-	// A directory opens but cannot be read as a file, for root too.
-	if err := os.Mkdir(filepath.Join(root, "snippet.conf"), 0o000); err != nil {
-		t.Fatal(err)
-	}
+	writeApacheConf(t, filepath.Join(root, "snippet.conf"), "")
 	withMockOS(t, &mockOS{
 		glob: filepath.Glob, stat: os.Stat, lstat: os.Lstat, open: os.Open, readDir: os.ReadDir,
 		readFile: func(path string) ([]byte, error) {
