@@ -84,28 +84,6 @@ func webAddressRefusal(f alert.Finding, producer admission.ProducerID, batch *We
 	return nil
 }
 
-// UnverifiedWebAddress is why f's address must not be named to other hosts or
-// confirm what they reported: admission's own refusal, except that a client
-// the operator's trusted proxy forwarded is known even though no block can
-// reach it. It is nil for a finding that read no web request. It can wait for
-// the web server to flush its peer log, so keep it off the alert path.
-func UnverifiedWebAddress(f alert.Finding) error {
-	producer := admission.ProducerID(f.Observation.Producer)
-	// A scan that lost the request keeps no attribution. Nothing vouches
-	// for such an address where the web server can replace it.
-	if !f.Attribution.Valid() && ResponsePolicyFor(f.Check).Evidence == admission.FamilyHTTP {
-		f.Attribution = admission.AttributionTrustedHTTPChain
-	}
-	err := webAddressRefusal(f, producer, nil)
-	if admission.CauseOf(err) == admission.CauseUnreachable {
-		client, parseErr := netip.ParseAddr(strings.TrimSpace(f.SourceIP))
-		if parseErr == nil && webPeerVouched(client, f.Observation.ObservedAt, f.Timestamp) {
-			return nil
-		}
-	}
-	return err
-}
-
 func observationRef(o alert.Observation) admission.ObservationRef {
 	return admission.ObservationRef{Stream: o.Stream, Cursor: o.Cursor, Version: 1}
 }
@@ -132,15 +110,26 @@ func (b *WebPeerBatch) needsWebPeerLog() bool {
 func rewrittenPeerRefusal(f alert.Finding, producer admission.ProducerID, peers *WebPeerBatch) error {
 	if f.Attribution == admission.AttributionHTTPPeer && producer != "" {
 		if client, err := netip.ParseAddr(strings.TrimSpace(f.SourceIP)); err == nil {
-			switch peers.verdict(client, f.Observation.ObservedAt, f.Timestamp) {
-			case PeerDirect:
-				return nil
-			case PeerProxied:
-				return &admission.Error{Reason: admission.ReasonAttribution, Cause: admission.CauseUnreachable, Detail: "the peer log shows the address behind a trusted proxy"}
-			case PeerForged:
-				return &admission.Error{Reason: admission.ReasonAttribution, Cause: admission.CauseForgedClient, Detail: "the peer log shows another peer chose the address"}
+			// Only range admission treats mixed visits as inconclusive.
+			// Central actions answer a single address even with a shared read.
+			if peers != nil && ResponsePolicyFor(f.Check).Subnet != admission.EntryASNCrawl {
+				v, _ := peers.reportVerdict(client, f.Observation.ObservedAt, f.Timestamp)
+				return peerRefusal(v)
 			}
+			return peerRefusal(peers.verdict(client, f.Observation.ObservedAt, f.Timestamp))
 		}
+	}
+	return peerRefusal(PeerUnknown)
+}
+
+func peerRefusal(v PeerVerdict) error {
+	switch v {
+	case PeerDirect:
+		return nil
+	case PeerProxied:
+		return &admission.Error{Reason: admission.ReasonAttribution, Cause: admission.CauseUnreachable, Detail: "the peer log shows the address behind a trusted proxy"}
+	case PeerForged:
+		return &admission.Error{Reason: admission.ReasonAttribution, Cause: admission.CauseForgedClient, Detail: "the peer log shows another peer chose the address"}
 	}
 	return &admission.Error{Reason: admission.ReasonAttribution, Cause: admission.CauseRewrittenLog, Detail: "the web server may replace the client address it logs"}
 }

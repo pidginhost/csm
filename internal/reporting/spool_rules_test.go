@@ -31,7 +31,10 @@ func TestSpoolDropsReportsQueuedUnderOlderRules(t *testing.T) {
 				return putErr
 			}
 		}
-		return b.SetSequence(3)
+		if putErr := b.Put([]byte{0, 0, 0, 0, 0, 0, 0, 3}, []byte(`{"t":"a","b":"e30=","r":1}`)); putErr != nil {
+			return putErr
+		}
+		return b.SetSequence(4)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -83,18 +86,21 @@ func TestSpoolerChecksProtectionBeforeSending(t *testing.T) {
 	defer func() { _ = spool.Close() }()
 	sp := NewSpooler(spool, NewSender(srv.Client(), nil), []Target{{Name: "a", URL: srv.URL, Transport: TransportHMAC, NodeID: "n", KeyID: "k", HMACSecret: []byte("example-secret")}}, time.Minute)
 	sp.logf = func(string, ...any) {}
-	readable := false
-	sp.Protected = func(ip string) (bool, bool) { return readable && ip == "203.0.113.1", readable }
+	readable, listed := false, false
+	sp.Protected = func(r Report) (bool, bool) { return listed && r.IP == "203.0.113.1", readable }
 	for _, ip := range []string{"203.0.113.1", "203.0.113.2"} {
 		if err := sp.Enqueue(Report{IP: ip, Class: ClassBruteforce, Count: 1}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	sp.DrainOnce(context.Background())
-	if depth := spool.QueueStatuses(time.Now())["spool"].Depth; len(sent) != 0 || depth != 2 {
-		t.Fatalf("lists unreadable: sent %v, depth %d, want nothing sent and both kept", sent, depth)
+	for _, partial := range []bool{false, true} {
+		listed = partial
+		sp.DrainOnce(context.Background())
+		if depth := spool.QueueStatuses(time.Now())["spool"].Depth; len(sent) != 0 || depth != 2 {
+			t.Fatalf("lists unreadable: sent %v, depth %d, want nothing sent and both kept", sent, depth)
+		}
 	}
-	readable = true
+	listed, readable = true, true
 	sp.DrainOnce(context.Background())
 	got := spool.QueueStatuses(time.Now())["spool"]
 	if len(sent) != 1 || sent[0] != "203.0.113.2" || got.Depth != 0 || got.DroppedTotal != 0 {

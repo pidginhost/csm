@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"net"
 	"net/netip"
 	"testing"
 	"time"
@@ -8,6 +9,7 @@ import (
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/netutil"
 	"github.com/pidginhost/csm/internal/platform"
 )
 
@@ -37,6 +39,9 @@ func TestUnverifiedWebAddress(t *testing.T) {
 	}{
 		{"direct", rewriting, "wp_login_bruteforce", admission.AttributionHTTPPeer, ProducerAccessLog, []visit{{client, 0}}, 0},
 		{"proxied", rewriting, "wp_login_bruteforce", admission.AttributionHTTPPeer, ProducerAccessLog, []visit{{proxy, 0}}, 0},
+		{"gap between proxy visits", rewriting, "wp_login_bruteforce", admission.AttributionHTTPPeer, ProducerAccessLog, []visit{{proxy, -10 * time.Minute}, {proxy, 10 * time.Minute}}, admission.CauseUnreachable},
+		{"earlier proxy visit", rewriting, "wp_login_bruteforce", admission.AttributionHTTPPeer, ProducerAccessLog, []visit{{proxy, -10 * time.Minute}, {proxy, 0}}, 0},
+		{"restored peer kind", rewriting, "xmlrpc_abuse", admission.AttributionPeer, ProducerDomlogScan, nil, admission.CauseRewrittenLog},
 		{"proxied long before", rewriting, "wp_login_bruteforce", admission.AttributionHTTPPeer, ProducerAccessLog, []visit{{proxy, 30 * time.Minute}}, admission.CauseUnreachable},
 		{"known edge", rewriting, "wp_login_bruteforce", admission.AttributionHTTPPeer, ProducerAccessLog, []visit{{cdnEdge, 0}}, admission.CauseUnreachable},
 		{"proxied and known edge", rewriting, "wp_login_bruteforce", admission.AttributionHTTPPeer, ProducerAccessLog, []visit{{proxy, 0}, {cdnEdge, 5 * time.Minute}}, admission.CauseUnreachable},
@@ -74,6 +79,116 @@ func TestUnverifiedWebAddress(t *testing.T) {
 			err := UnverifiedWebAddress(f)
 			if (err == nil) != (tc.want == 0) || admission.CauseOf(err) != tc.want {
 				t.Fatalf("err = %v (cause %v), want cause %v", err, admission.CauseOf(err), tc.want)
+			}
+		})
+	}
+}
+
+func TestWebAddressRequiresPeerForNginxRewrite(t *testing.T) {
+	withWebPeers(t, 10)
+	edge := "198.51.100.200"
+	t.Cleanup(SetCloudflarePrefixesForTest([]netip.Prefix{netip.MustParsePrefix(edge + "/32")}))
+	withHTTPRewrite(t, HTTPRewrite{State: RewriteActive, Server: platform.WSNginx,
+		RealIP: &NginxRealIP{Headers: []string{"CF-Connecting-IP"}, From: []string{edge}}})
+	at := time.Now().Add(-time.Minute)
+	f := alert.Finding{Check: "wp_login_bruteforce", SourceIP: "203.0.113.90", Timestamp: at,
+		Attribution: admission.AttributionHTTPPeer,
+		Observation: alert.Observation{Producer: string(ProducerAccessLog), Stream: "access", Cursor: "offset=9", ObservedAt: at}}
+	if _, _, err := AdmissionEvidence(f); err != nil {
+		t.Fatalf("admission: %v", err)
+	}
+	if err := UnverifiedWebAddress(f); admission.CauseOf(err) != admission.CauseRewrittenLog {
+		t.Fatalf("report: %v, want peer verification", err)
+	}
+}
+
+func TestWebAddressProxyTrust(t *testing.T) {
+	withWebPeers(t, 10)
+	withHTTPRewrite(t, HTTPRewrite{State: RewriteActive})
+	client := netip.MustParseAddr("203.0.113.90")
+	proxy := netip.MustParseAddr("192.0.2.10")
+	cfg := &config.Config{}
+	cfg.Challenge.TrustedProxies = []string{proxy.String()}
+	t.Cleanup(netutil.SetHostAddressLookup(func() ([]net.IP, error) { return []net.IP{proxy.AsSlice()}, nil }))
+	at := time.Now().Add(-time.Minute)
+	if got := ObserveWebPeer(at, proxy, client, cfg); got != PeerProxied || WebPeerVerdict(client, at) != PeerProxied {
+		t.Fatalf("admission peer = %v, want proxied", got)
+	}
+	f := alert.Finding{Check: "xmlrpc_abuse", SourceIP: client.String(), Timestamp: at,
+		Attribution: admission.AttributionHTTPPeer,
+		Observation: alert.Observation{Producer: string(ProducerDomlogScan), ObservedAt: at}}
+	if err := UnverifiedWebAddress(f); admission.CauseOf(err) != admission.CauseUnreachable {
+		t.Fatalf("local proxy: %v, want unreachable", err)
+	}
+}
+
+func TestWebAddressMixedVisitsKeepAdmissionVerdict(t *testing.T) {
+	withWebPeers(t, 10)
+	withHTTPRewrite(t, HTTPRewrite{State: RewriteActive})
+	client := netip.MustParseAddr("203.0.113.90")
+	at := time.Now().Add(-time.Minute).Truncate(time.Second)
+	webPeers.observe(at.Add(-time.Minute), client, PeerDirect)
+	webPeers.observe(at, client, PeerProxied)
+	f := alert.Finding{Check: "wp_login_bruteforce", SourceIP: client.String(), Timestamp: at,
+		Attribution: admission.AttributionHTTPPeer,
+		Observation: alert.Observation{Producer: string(ProducerAccessLog), Stream: "access", Cursor: "offset=9", ObservedAt: at}}
+	batch, err := WebAddressFor(f).Verify(new(WebPeerReads))
+	if err != nil {
+		t.Fatalf("trusted proxy: %v", err)
+	}
+	for _, b := range []*WebPeerBatch{nil, batch} {
+		if _, _, err := AdmissionEvidence(f, b); admission.CauseOf(err) != admission.CauseUnreachable {
+			t.Fatalf("admission: %v, want unreachable", err)
+		}
+	}
+}
+
+func TestWebAddressEdgeHistory(t *testing.T) {
+	client := netip.MustParseAddr("203.0.113.90")
+	at := time.Now().Add(-4 * time.Hour).Truncate(time.Second)
+	for _, loss := range []string{"eviction", "pruning", "run replacement", "late edge", "reader replacement"} {
+		t.Run(loss, func(t *testing.T) {
+			withWebPeers(t, 1)
+			withHTTPRewrite(t, HTTPRewrite{State: RewriteActive})
+			f := alert.Finding{Check: "xmlrpc_abuse", SourceIP: client.String(), Timestamp: at,
+				Attribution: admission.AttributionHTTPPeer,
+				Observation: alert.Observation{Producer: string(ProducerDomlogScan), ObservedAt: at}}
+			webPeers.observe(at, client, PeerProxied)
+			if err := UnverifiedWebAddress(f); err != nil {
+				t.Fatalf("initial confirmation: %v", err)
+			}
+			edge := at.Add(-webPeerWindow)
+			next := at.Add(2 * webPeerSkew)
+			if loss != "late edge" && loss != "reader replacement" {
+				webPeers.observe(edge, client, peerEdge)
+			}
+			switch loss {
+			case "eviction":
+				webPeers.observe(at, netip.MustParseAddr("203.0.113.91"), PeerProxied)
+			case "pruning":
+				webPeers.observe(at.Add(webPeerRetention+time.Minute), client, PeerDirect)
+				webPeers.mu.Lock()
+				webPeers.pruneLocked()
+				webPeers.mu.Unlock()
+			case "run replacement":
+				webPeers.observe(next, client, peerEdge)
+			case "late edge":
+				webPeers.observe(next, client, peerEdge)
+				webPeers.observe(edge, client, peerEdge)
+			case "reader replacement":
+				SetWebPeerDrain(func(time.Duration) bool {
+					SetWebPeerDrain(nil)
+					return true
+				})
+			}
+			webPeers.observe(at, client, PeerProxied)
+			if err := UnverifiedWebAddress(f); err == nil {
+				t.Fatal("expected confirmation to be withheld")
+			}
+			if loss == "run replacement" || loss == "late edge" {
+				if got := WebPeerVerdict(client, at); got != PeerProxied {
+					t.Fatalf("admission peer = %v, want proxied", got)
+				}
 			}
 		})
 	}

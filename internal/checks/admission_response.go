@@ -418,7 +418,7 @@ func AdmissionRoot(f alert.Finding) admission.Evidence {
 
 // PrepareAdmissionRoot preserves a local finding's mint refusal so a
 // selected response can count it once with its original check and reason.
-func PrepareAdmissionRoot(f alert.Finding) (admission.Evidence, error) {
+func PrepareAdmissionRoot(f alert.Finding, peers ...*WebPeerBatch) (admission.Evidence, error) {
 	// Derived paths must retain this refusal even while no owner is wired.
 	if ProducerWritableLog(admission.ProducerID(f.Observation.Producer)) {
 		_, _, err := AdmissionEvidence(f)
@@ -428,7 +428,7 @@ func PrepareAdmissionRoot(f alert.Finding) (admission.Evidence, error) {
 	if a == nil {
 		return admission.Evidence{}, nil
 	}
-	return a.Mint(f)
+	return a.Mint(f, peers...)
 }
 
 // AnswerPreparedRoot counts a failed mint once, without replacing its

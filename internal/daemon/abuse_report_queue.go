@@ -6,16 +6,15 @@ import (
 	"sync"
 	"time"
 
-	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/queuehealth"
 	"github.com/pidginhost/csm/internal/reporting"
 )
 
-// queuedReport keeps the finding beside its report: whether the address can
-// be verified is decided by the worker, which may wait for a log.
+// Keep the address evidence in memory only. The worker may wait for a log.
 type queuedReport struct {
 	report  reporting.Report
-	finding alert.Finding
+	address checks.WebAddress
 }
 
 type abuseReportConsumer struct {

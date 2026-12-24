@@ -27,7 +27,7 @@ type spoolItem struct {
 
 // spoolRules rises when a report the previous rules allowed may name an
 // address the new ones refuse. NewSpool drops what was queued before.
-const spoolRules = 1
+const spoolRules = 2
 
 // Spool is a durable, bounded outbound queue for reports, backed by bbolt so a
 // down collector or a daemon restart does not drop confirmed-abuse reports.

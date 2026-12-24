@@ -27,7 +27,7 @@ type Spooler struct {
 	// Protected, when set before the first drain, is asked before each send.
 	// A report whose address became protected while it waited is dropped; one
 	// that cannot be checked yet stays queued.
-	Protected func(ip string) (protected, known bool)
+	Protected func(Report) (protected, known bool)
 }
 
 type targetRetry struct {
@@ -118,11 +118,11 @@ func (s *Spooler) DrainOnce(ctx context.Context) time.Duration {
 			return errRetryPending
 		}
 		if s.Protected != nil {
-			switch protected, known := s.Protected(queued.IP); {
-			case protected:
-				return nil
+			switch protected, known := s.Protected(queued); {
 			case !known:
 				return errProtectionUnknown
+			case protected:
+				return nil
 			}
 		}
 		err := s.sender.Send(ctx, t, body)

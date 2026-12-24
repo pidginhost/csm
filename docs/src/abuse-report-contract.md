@@ -34,10 +34,12 @@ A web server can log an address it took from a request header instead of the add
 | The peer log shows | Reported |
 |---|---|
 | The address connected itself | Yes |
-| A proxy from `web_server.trusted_proxies` or `challenge.trusted_proxies` forwarded that request | Yes |
+| A remote proxy from `web_server.trusted_proxies` or `challenge.trusted_proxies` forwarded that request | Yes |
 | Only a CDN edge you have not listed as a trusted proxy forwarded it | No |
 | Any other peer sent the address | No |
 | Nothing, or there is no peer log | No |
+
+The rule also applies to nginx real IP settings. It stays in effect for queued findings across a settings change. CSM checks the peer log in the background so alert delivery can continue.
 
 A server that replaces client addresses and has no peer log therefore sends no reports from web attacks. The first time this happens after a start, the daemon log says so. Reports from other services are not affected. The same check decides whether a web finding confirms an entry of the [central list](threat-intel.md).
 
@@ -57,7 +59,7 @@ The protection checks exclude an address in any of these groups:
 
 CSM reads the allow list, whitelists and trusted proxies when it queues each report, and again just before it sends one, so a change applies without a restart. It discards a queued report whose address is protected by then. It refreshes the host's addresses every few minutes.
 
-CSM queues no new reports if it cannot read the firewall allow list, could not load the threat whitelist at startup or has never read the host's addresses. A missing list on a new host counts as empty. Reports already queued stay queued until the lists can be read.
+CSM queues no new reports if it cannot read the firewall allow list, could not load the threat whitelist at startup or has never read the host's addresses. A missing list on a new host counts as empty. Reports already queued stay queued until the lists can be read. CSM also rechecks the shared mail service list before sending a spam report.
 
 If the saved threat whitelist is damaged, CSM still uses readable addresses locally. A misplaced copy cannot change the expiry of a valid entry. Reporting resumes after a restart loads the full list.
 
@@ -198,7 +200,7 @@ Repeated 429 answers can increase short waits. [Threat Intelligence](threat-inte
 
 Reports first enter a bounded memory queue, then CSM writes them to disk. Memory overflow, failed persistence or a crash before persistence can lose reports. Normal shutdown drains accepted memory work to disk.
 
-CSM discards queued PHP relay reports without sending them. It also discards reports queued by a version that did not check web addresses, because a queued report does not say where its address came from. Other persisted reports survive restarts and are sent to each target in queue order. When a target fails, its later reports wait for the next pass. Other targets can continue receiving theirs.
+CSM discards queued PHP relay reports without sending them. It also discards reports queued under older address verification rules. Other persisted reports survive restarts and are sent to each target in queue order. When a target fails, its later reports wait for the next pass. Other targets can continue receiving theirs.
 
 ### Capacity
 

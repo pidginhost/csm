@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/pidginhost/csm/internal/admission"
@@ -110,18 +111,27 @@ func TestCentralCountsAnUnverifiedWebAddressOnce(t *testing.T) {
 
 // An address the operator allowed while its report was queued is not sent.
 func TestQueuedAbuseReportChecksTheListsBeforeSending(t *testing.T) {
-	cfg := &config.Config{StatePath: t.TempDir()}
+	useSpamStore(t)
+	cfg := spamSourceConfig(t)
 	t.Cleanup(checks.SetGlobalThreatDBForTest(t.TempDir()))
 	reportEveryAddress(t)
 	checks.GetThreatDB().AddWhitelist(gateIP)
-	spool, err := reporting.NewSpool(filepath.Join(cfg.StatePath, abuseReportSpoolFile), "reports", 10)
+	spool, err := reporting.NewSpool(cfg.Reputation.Report.SpoolPath, "reports", 10)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// The allowed address is first in the queue, so the control's arrival
 	// proves its turn has passed.
-	for _, ip := range []string{gateIP, gateControl} {
-		if _, err = spool.Enqueue("priv", []byte(`{"ip":"`+ip+`","class":"bruteforce","count":1}`)); err != nil {
+	for _, r := range []reporting.Report{
+		{IP: gateIP, Class: reporting.ClassBruteforce, Count: 1},
+		{IP: "203.0.113.80", Class: reporting.ClassSpam, Count: 1},
+		{IP: gateControl, Class: reporting.ClassBruteforce, Count: 1},
+	} {
+		body, marshalErr := json.Marshal(r)
+		if marshalErr != nil {
+			t.Fatal(marshalErr)
+		}
+		if _, err = spool.Enqueue("priv", body); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -140,13 +150,10 @@ func TestQueuedAbuseReportChecksTheListsBeforeSending(t *testing.T) {
 	prevEvery, prevHook := abuseReportDrainEvery, alert.ReportHook
 	abuseReportDrainEvery = 10 * time.Millisecond
 	t.Cleanup(func() { abuseReportDrainEvery = prevEvery; alert.SetReportHook(prevHook) })
-	t.Setenv("CSM_REPORT_HMAC", "example-secret")
-	cfg.Reputation.Report.Enabled = true
-	cfg.Reputation.Report.Classes = []string{"bruteforce"}
-	cfg.Reputation.Report.Targets = []reportTargetConfig{{
-		Name: "priv", URL: srv.URL, Transport: "hmac", NodeID: "n1", KeyID: "k1", KeyEnv: "CSM_REPORT_HMAC",
-	}}
+	cfg.Reputation.Report.Classes = []string{"bruteforce", "spam"}
+	cfg.Reputation.Report.Targets[0].URL = srv.URL
 	d := New(cfg, nil, nil, "")
+	d.spamSourceDNS = &spamDNS{}
 	loop := d.startAbuseReporting()
 	if loop == nil {
 		t.Fatal("reporting did not start")
@@ -180,4 +187,65 @@ func TestReportProtectionTellsProtectedFromUnknown(t *testing.T) {
 	if protected, known := d.reportProtection(gateControl); protected || known {
 		t.Errorf("unreadable: protected=%v known=%v", protected, known)
 	}
+}
+
+func TestCentralWebReadRunsInWorker(t *testing.T) {
+	store := centralStoreWith(t, []reporting.ScoredEntry{
+		{IP: gateIP, Score: 95, Classes: []reporting.Class{reporting.ClassBruteforce}, LastSeen: time.Unix(1_700_000_000, 0).UTC()},
+	})
+	cfg, _ := applyWiringSetup(t)
+	owner := withRecordingAdmission(t)
+	d := New(cfg, nil, nil, "")
+	d.ipList = challenge.NewIPList(filepath.Join(t.TempDir(), "challenge_ips.txt"))
+	f := rewrittenWebFinding(t, gateIP)
+	reads := 0
+	checks.SetWebPeerDrain(func(time.Duration) bool { reads++; return true })
+	a, ok := d.planCentralAction(store, reporting.ActionChallenge, 80, func(string) bool { return false }, f)
+	if !ok || reads != 0 {
+		t.Fatalf("planned = %v, reads = %d, want queued without reading", ok, reads)
+	}
+	if err := d.performCentralAction(a); err != nil {
+		t.Fatal(err)
+	}
+	got := owner.got()
+	if reads != 1 || !d.ipList.Contains(gateIP) || len(got) != 1 || got[0].root.Check() != f.Check {
+		t.Fatalf("reads = %d, responses = %+v, want one read and one local root", reads, got)
+	}
+}
+
+func TestCentralWebVerificationAcrossReload(t *testing.T) {
+	store := centralStoreWith(t, []reporting.ScoredEntry{
+		{IP: gateIP, Score: 95, Classes: []reporting.Class{reporting.ClassBruteforce}, LastSeen: time.Unix(1_700_000_000, 0).UTC()},
+	})
+	cfg, _ := applyWiringSetup(t)
+	d := New(cfg, nil, nil, "")
+	d.ipList = challenge.NewIPList(filepath.Join(t.TempDir(), "challenge_ips.txt"))
+	f := rewrittenWebFinding(t, "")
+	a, ok := d.planCentralAction(store, reporting.ActionChallenge, 80, func(string) bool { return false }, f)
+	if !ok {
+		t.Fatal("expected queued challenge")
+	}
+	checks.SetHTTPRewrite(checks.HTTPRewrite{State: checks.RewriteNone})
+	if err := d.performCentralAction(a); err != nil || d.ipList.Contains(gateIP) {
+		t.Fatalf("challenge after reload = %v, error = %v", d.ipList.Contains(gateIP), err)
+	}
+}
+
+func TestAbuseReportBacklogSharesPeerTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started := time.Now()
+		var timeout time.Duration
+		f := rewrittenWebFinding(t, gateIP)
+		reads := 0
+		checks.SetWebPeerDrain(func(d time.Duration) bool { reads++; timeout = d; time.Sleep(d); return false })
+		findings := make([]alert.Finding, abuseReportQueueSize(10000))
+		for i := range findings {
+			findings[i] = f
+		}
+		findings[len(findings)-1] = gateFinding("pam_bruteforce", checks.ProducerPAMSocket, gateControl)
+		got := reportedBy(t, nil, findings...)
+		if reads != 1 || time.Since(started) != timeout || len(got) != 1 || got[0].IP != gateControl {
+			t.Fatalf("reads = %d, reports = %+v, want one timeout and the control", reads, got)
+		}
+	})
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"log"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"sync"
@@ -101,15 +102,31 @@ func (d *Daemon) startAbuseReporting() func() {
 	d.abuseReportStop = stopCh
 	d.abuseReportDone = doneCh
 	// The lists can change while a report waits for its collector.
-	spooler.Protected = func(ip string) (protected, known bool) {
-		if firebreak(ip) {
+	spooler.Protected = func(r reporting.Report) (protected, known bool) {
+		if firebreak(r.IP) {
 			return true, true
 		}
-		return d.reportProtection(ip)
+		if r.Class == reporting.ClassSpam {
+			if spam == nil {
+				return false, false
+			}
+			addr, err := netip.ParseAddr(r.IP)
+			if err != nil {
+				return true, true
+			}
+			now := time.Now()
+			if spam.guard.Covers(addr, now) {
+				// Covers also holds all senders while the list is stale.
+				listed := spam.guard.ProviderPrefix(addr, now)
+				return listed, listed
+			}
+		}
+		return d.reportProtection(r.IP)
 	}
 	var withheld sync.Once
+	var reads checks.WebPeerReads
 	persist := func(q queuedReport) error {
-		if err := checks.UnverifiedWebAddress(q.finding); err != nil {
+		if _, err := q.address.Verify(&reads); err != nil {
 			if admission.CauseOf(err) == admission.CauseRewrittenLog {
 				withheld.Do(func() {
 					log.Printf("abuse-reporting: a web finding was not reported: the web server may replace client addresses and the web peer log did not verify this one")
@@ -126,7 +143,7 @@ func (d *Daemon) startAbuseReporting() func() {
 	d.registerQueueSource("abuse_reporting", abuseReportQueues{ingress: consumer, spool: spool})
 	alert.SetReportHook(func(f alert.Finding) {
 		if r, ok := abuseReportFor(gate, f); ok {
-			consumer.enqueue(queuedReport{report: r, finding: f})
+			consumer.enqueue(queuedReport{report: r, address: checks.WebAddressFor(f)})
 		}
 	})
 	if spam != nil {
