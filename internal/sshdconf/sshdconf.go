@@ -88,10 +88,8 @@ type listenAddress struct {
 	port int
 }
 
-// Parse reads path and every file it includes. A missing or unreadable root
-// file yields a Config of pure compiled defaults with Present reporting false,
-// so callers can tell "sshd runs on defaults" from "there is no sshd config
-// here at all".
+// Parse reads path and every file it includes. Present reports whether the
+// root file was readable. Partial also accounts for incomplete Includes.
 func Parse(fsys FS, path string) *Config {
 	c := &Config{values: make(map[string]string)}
 	c.present = c.parseFile(fsys, path, filepath.Dir(path), 0, make(map[string]struct{}), false)
@@ -112,14 +110,9 @@ func (c *Config) Partial() bool { return c.partial || c.readErr != nil }
 // in the digest, so a change is still seen.
 func (c *Config) ReadError() error { return c.readErr }
 
-// noteReadError skips an absent file and a directory that an Include matched:
-// sshd reads nothing from either.
-func (c *Config) noteReadError(err error) {
-	switch {
-	case err == nil, errors.Is(err, os.ErrNotExist), errors.Is(err, syscall.EISDIR):
-	case errors.Is(err, bufio.ErrTooLong):
-		c.partial = true
-	case c.readErr == nil:
+// An Include can match a directory. The main config must be a file.
+func (c *Config) noteReadError(err error, included bool) {
+	if c.readErr == nil && err != nil && !errors.Is(err, os.ErrNotExist) && !(included && errors.Is(err, syscall.EISDIR)) {
 		c.readErr = err
 	}
 }
@@ -199,7 +192,7 @@ func (c *Config) parseFile(fsys FS, path, rootDir string, depth int, seen map[st
 
 	f, err := fsys.Open(path)
 	if err != nil {
-		c.noteReadError(err)
+		c.noteReadError(err, depth > 0)
 		return false
 	}
 	defer func() { _ = f.Close() }()
@@ -213,16 +206,26 @@ func (c *Config) parseFile(fsys FS, path, rootDir string, depth int, seen map[st
 	reader := bufio.NewReader(io.TeeReader(f, contentHash))
 	for {
 		rawLine, more, err := readLine(reader)
-		c.noteReadError(err)
+		truncated := errors.Is(err, bufio.ErrTooLong)
+		if truncated {
+			c.partial = true
+		} else if err != nil {
+			c.noteReadError(err, depth > 0)
+			return false
+		}
 		if !more {
 			break
 		}
 		line := strings.TrimSpace(rawLine)
+		if truncated {
+			// A trailing separator proves the last argument was complete.
+			line = strings.TrimLeft(rawLine, " \t")
+		}
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
 
-		keyword, args, ok := splitDirective(line)
+		keyword, args, ok := splitDirective(line, truncated)
 		if !ok {
 			continue
 		}
@@ -243,7 +246,7 @@ func (c *Config) parseFile(fsys FS, path, rootDir string, depth int, seen map[st
 					pattern = filepath.Join(rootDir, pattern)
 				}
 				matches, globErr := fsys.Glob(pattern)
-				c.noteReadError(globErr)
+				c.noteReadError(globErr, true)
 				for _, m := range matches {
 					c.parseFile(fsys, m, rootDir, depth+1, seen, collectOnly || inMatch)
 				}
@@ -271,29 +274,31 @@ func (c *Config) parseFile(fsys FS, path, rootDir string, depth int, seen map[st
 }
 
 // readLine returns the next line without its terminator, keeping at most
-// maxLineBytes of it, and reports whether one was read. A read failure
-// or truncation marks the configuration incomplete. bufio.Reader.ReadLine
-// hands back the line in buffer-sized pieces, so the discarded tail of an
-// over-long line never accumulates.
+// maxLineBytes of it. ReadLine hides a read error after a partial line.
+// ReadSlice preserves that error and bounds the discarded tail.
 func readLine(r *bufio.Reader) (string, bool, error) {
 	var line strings.Builder
-	var truncated error
 	for {
-		chunk, isPrefix, err := r.ReadLine()
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				err = truncated
-			}
-			return line.String(), line.Len() > 0, err
+		chunk, err := r.ReadSlice('\n')
+		if err == nil {
+			chunk = chunk[:len(chunk)-1]
+		} else if err != bufio.ErrBufferFull && err != io.EOF {
+			return "", false, err
 		}
-		if remaining := maxLineBytes - line.Len(); len(chunk) > remaining {
-			truncated = bufio.ErrTooLong
-			chunk = chunk[:remaining]
+		// Allow for a CR and one byte that proves the line was too long.
+		remaining := maxLineBytes + 2 - line.Len()
+		line.Write(chunk[:min(remaining, len(chunk))])
+		if err == bufio.ErrBufferFull {
+			continue
 		}
-		line.Write(chunk)
-		if !isPrefix {
-			return line.String(), true, truncated
+		raw := line.String()
+		if err == nil {
+			raw = strings.TrimSuffix(raw, "\r")
 		}
+		if len(raw) > maxLineBytes {
+			return raw[:maxLineBytes], true, bufio.ErrTooLong
+		}
+		return raw, err == nil || len(raw) > 0, nil
 	}
 }
 
@@ -315,7 +320,7 @@ func (c *Config) recordListenAddress(value string) {
 
 // splitDirective splits a keyword from its OpenSSH-style argument vector.
 // Quoting, basic escapes, and comments follow argv_split in OpenSSH.
-func splitDirective(line string) (keyword string, args []string, ok bool) {
+func splitDirective(line string, truncated bool) (keyword string, args []string, ok bool) {
 	sep := strings.IndexFunc(line, func(r rune) bool {
 		return r == ' ' || r == '\t' || r == '='
 	})
@@ -327,14 +332,14 @@ func splitDirective(line string) (keyword string, args []string, ok bool) {
 	if strings.HasPrefix(rest, "=") {
 		rest = strings.TrimLeft(rest[1:], " \t")
 	}
-	args, ok = splitArguments(rest)
+	args, ok = splitArguments(rest, truncated)
 	if !ok || len(args) == 0 {
 		return "", nil, false
 	}
 	return keyword, args, true
 }
 
-func splitArguments(s string) ([]string, bool) {
+func splitArguments(s string, truncated bool) ([]string, bool) {
 	var args []string
 	for i := 0; i < len(s); {
 		for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
@@ -366,6 +371,11 @@ func splitArguments(s string) ([]string, bool) {
 			i++
 		}
 
+		// An unfinished Include argument may name a different file or
+		// turn a valid pattern into a listing error. Keep complete words.
+		if truncated {
+			break
+		}
 	argumentDone:
 		if quote != 0 {
 			return nil, false

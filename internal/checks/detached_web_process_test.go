@@ -568,8 +568,21 @@ func TestDetachedWebProcessesReportsUnprintablePaths(t *testing.T) {
 		}, map[int][]string{600: {socketFD(5001)}, 700: {"/dev/null", socketFD(5001)}})
 		withMockOS(t, longPathProcTable{table, long})
 		ctx, c := withIncompleteCheckCollector(context.Background())
-		if got := detachedPIDs(CheckDetachedWebProcesses(ctx, &config.Config{}, nil)); len(got) != 1 {
-			t.Errorf("%s: found %v, want process 700", long, got)
+		findings := CheckDetachedWebProcesses(ctx, &config.Config{}, nil)
+		want := map[int][]int{700: nil}
+		if long == "/proc/700/fd/0" {
+			// A long file name leaves both executable paths known.
+			want[700] = []int{700, 690}
+		}
+		if got := detachedPIDs(findings); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: found %v, want %v", long, got, want)
+		}
+		if strings.HasSuffix(long, "/exe") {
+			killed := captureDetachedKills(t, nil)
+			AutoKillProcesses(ctx, detachedKillConfig(), findings)
+			if len(*killed) != 0 {
+				t.Errorf("%s: stopped %v despite an unknown executable", long, *killed)
+			}
 		}
 		if c.hasFailed(detachedWebProcessOwner) {
 			t.Errorf("%s: one long path held back the check", long)

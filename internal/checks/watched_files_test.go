@@ -228,7 +228,12 @@ func TestLostScanReturnsWithheldFindings(t *testing.T) {
 	})
 	t.Run("interrupted before the watcher looked", func(t *testing.T) {
 		h, _ := run(t, func(_ *trackedHost, cancel context.CancelFunc) { cancel() })
-		requireOne(t, h.poll(), generic)
+		parked, err := h.st.TakePendingFindings()
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireOne(t, parked, tc.finding)
+		silent(h)
 	})
 	t.Run("completed", func(t *testing.T) {
 		h, got := run(t, func(h *trackedHost, _ context.CancelFunc) { silent(h) })

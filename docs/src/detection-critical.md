@@ -18,6 +18,8 @@ A check that can raise a Critical finding does not take a failed read for a clea
 
 A log, file or program that the host does not have is not a failure.
 
+If a scan stops during shutdown, CSM saves pending changes to watched files for delivery on restart. The next poll skips changes already reported at the same or higher severity.
+
 The memory check updates swap usage and out-of-memory alerts independently. If the kernel log is unreadable, a normal swap reading still clears a high swap alert.
 
 If the mail queue cannot be read, CSM keeps the last buildup alert and shows only the latest read error.
@@ -61,6 +63,8 @@ Together these mean that a web request started the process and it outlived the r
 CSM stops the shell under the rules for loops that write back a removed file; see [Auto-Response](auto-response.md). It does not stop the shell when a terminal or an SSH, cron or cPanel session is in its ancestry.
 
 BusyBox is treated as a shell only when running a shell applet. Processes with incomplete ancestry, and listeners in other network namespaces, are not classified.
+
+If the kernel cannot print an executable path because it is too long, CSM still reports the process but leaves the chain running.
 
 ### Shells that come back
 
@@ -134,6 +138,8 @@ Other new modules stay High, including `algif_aead` (Copy Fail). A firewall Warn
 | `whm_access` | WHM/root login patterns, multi-IP access |
 | `cpanel_logins` | cPanel login anomalies, multi-IP correlation |
 | `cpanel_filemanager` | File Manager usage for unauthorized access |
+
+If CSM cannot read the SSH server configuration, it keeps the last readable version for comparison. An overlong line or deeply nested Include leaves the hardening audit incomplete. CSM still reports changes to the files it read.
 
 ## Network
 

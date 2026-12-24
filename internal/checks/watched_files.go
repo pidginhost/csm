@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -206,7 +207,9 @@ func withCheckClaims(ctx context.Context) (context.Context, *checkClaims) {
 }
 
 func (c *checkClaims) settle(delivered bool) []alert.Finding {
-	return c.finish(delivered, false)
+	watchedFileMu.Lock()
+	defer watchedFileMu.Unlock()
+	return c.finishLocked(delivered, nil)
 }
 
 // Only a poller with a different stored reference can catch up after a
@@ -220,9 +223,7 @@ func (claim *fileClaim) pollCanRecover() bool {
 	return ok && prev != claim.reported.Digest && !claim.watcherMuted
 }
 
-func (c *checkClaims) finish(delivered, shutdown bool) []alert.Finding {
-	watchedFileMu.Lock()
-	defer watchedFileMu.Unlock()
+func (c *checkClaims) finishLocked(delivered bool, parking map[string]reportedFile) []alert.Finding {
 	var withheld []alert.Finding
 	var reported map[string]reportedFile
 	for _, claim := range c.claims {
@@ -235,15 +236,16 @@ func (c *checkClaims) finish(delivered, shutdown bool) []alert.Finding {
 				withheld = append(withheld, *claim.withheld)
 				continue
 			}
-			if !shutdown && current && claim.pollCanRecover() {
+			if parking == nil && current && claim.pollCanRecover() {
 				continue
 			}
 			withheld = append(withheld, claim.scheduled)
-			if shutdown {
-				continue
-			}
 		}
 		if !current {
+			continue
+		}
+		if parking != nil {
+			parking[claim.path] = claim.reported
 			continue
 		}
 		if reported == nil {
@@ -261,9 +263,14 @@ func (c *checkClaims) finish(delivered, shutdown bool) []alert.Finding {
 // parkWithheld saves what the watchers withheld for an interrupted scan, for
 // the next start to deliver.
 func parkWithheld(st *state.Store, claims ...*checkClaims) {
+	// A poll must not slip between retiring a claim and recording its
+	// replacement. Only a successful park can cover the first poll on restart.
+	watchedFileMu.Lock()
+	defer watchedFileMu.Unlock()
+	parking := make(map[string]reportedFile)
 	var withheld []alert.Finding
 	for _, c := range claims {
-		withheld = append(withheld, c.finish(false, true)...)
+		withheld = append(withheld, c.finishLocked(false, parking)...)
 	}
 	if len(withheld) == 0 {
 		return
@@ -271,6 +278,12 @@ func parkWithheld(st *state.Store, claims ...*checkClaims) {
 	st.AppendHistory(withheld)
 	if err := st.AppendPendingFindings(withheld); err != nil {
 		csmlog.Warn("cannot park findings of an interrupted scan", "count", len(withheld), "err", err)
+		return
+	}
+	if len(parking) > 0 {
+		reported := reportedFiles(st)
+		maps.Copy(reported, parking)
+		saveReportedFiles(st, reported)
 	}
 }
 

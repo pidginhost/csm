@@ -185,6 +185,34 @@ func TestRunnerDropsStockFileFindings(t *testing.T) {
 	}
 }
 
+func TestHiddenCallableInStockPlugin(t *testing.T) {
+	home := t.TempDir()
+	body := hiddenCallableSource(`$a='ass'.'ert'; $a(REQ);`)
+	path := writeYARADeepFile(t, home, "wp-content/plugins/kit/kit.php", body)
+	scan := func(ctx context.Context, cfg *config.Config, _ *state.Store) []alert.Finding {
+		var findings []alert.Finding
+		scanDirForObfuscatedPHP(ctx, home, 4, cfg, &findings)
+		return findings
+	}
+	run := func() []alert.Finding {
+		found, _ := runParallelWithContext(context.Background(), &config.Config{}, nil, []namedCheck{{"php_content", scan}}, "test", true)
+		return found
+	}
+	initial := requireOne(t, run(), "obfuscated_php")
+	if initial.Severity != alert.Critical || !strings.Contains(initial.Details, indicatorHiddenName) {
+		t.Fatal("expected a critical hidden call before checksum verification")
+	}
+	stubStockVerdict(t, stockDigests(FileContentSHA256(path)))
+	if got := run(); len(got) != 0 {
+		t.Errorf("verified plugin reported: %s", checkPaths(got))
+	}
+	writeTestFile(t, path, []byte(body+"\n// changed"))
+	changed := requireOne(t, run(), "obfuscated_php")
+	if changed.FilePath != path || changed.ContentSHA256 != FileContentSHA256(path) || changed.ContentSHA256 == initial.ContentSHA256 {
+		t.Fatal("changed plugin lost its scanned identity")
+	}
+}
+
 // The runner quarantines on the findings it collected, so the stock file has to
 // leave them first.
 func TestRunnerDoesNotQuarantineStockFile(t *testing.T) {
