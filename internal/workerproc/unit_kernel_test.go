@@ -317,6 +317,9 @@ func startedUnit(t *testing.T, s *Supervisor) *unitProcess {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.child == nil {
+		t.Fatal("worker retired after the setup request")
+	}
 	return s.child.proc.(*unitProcess)
 }
 
@@ -506,15 +509,22 @@ func TestKernelUnitLauncherStallAtMemoryCap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	payload, _ := json.Marshal(stallRequest{AnonMiB: int((limit/16*15 - idle.unreclaimable) >> 20), File: file})
+	const target = limit / 16 * 15
+	if idle.unreclaimable > target-(1<<20) {
+		t.Fatalf("idle worker already holds %d bytes, no room for stall allocation", idle.unreclaimable)
+	}
+	payload, _ := json.Marshal(stallRequest{AnonMiB: int((target - idle.unreclaimable) >> 20), File: file})
 	start := time.Now()
 	err = callInto(t, s, "stall", string(payload), nil)
 	took := time.Since(start)
 	if got := FailureReason(err); got != ReasonOOM {
 		t.Fatalf("worker stuck at its cap reported as %q after %s, want %q: %v", got, took, ReasonOOM, err)
 	}
-	if !p.memoryKill.Load() {
-		t.Fatal("the kernel killed the worker, so the stall was not exercised")
+	p.stallMu.Lock()
+	run := p.stall.run
+	p.stallMu.Unlock()
+	if !p.memoryKill.Load() || run != 6 {
+		t.Fatalf("watchdog kill = %v after %d stall samples, want a stall kill after six", p.memoryKill.Load(), run)
 	}
 	if took > 15*time.Second {
 		t.Fatalf("worker stuck at its cap ran for %s, close to its call timeout", took)
@@ -528,21 +538,22 @@ func TestKernelUnitLauncherCacheChurnSurvives(t *testing.T) {
 	file := uncachedFile(t, cfg, 2*limit)
 	s := kernelSupervisor(t, cfg)
 	p := startedUnit(t, s)
-	// Read during the request: a worker this full is retired after it.
-	reading := make(chan memoryPressure, 1)
-	timer := time.AfterFunc(churn-time.Second, func() {
-		now, err := p.pressure()
-		if err != nil {
-			t.Errorf("read pressure: %v", err)
-		}
-		reading <- now
-	})
-	defer timer.Stop()
+	idle, err := p.pressure()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The reply check runs before retirement removes the cgroup.
+	var now memoryPressure
 	payload, _ := json.Marshal(churnRequest{File: file, For: churn})
-	if err := callInto(t, s, "churn", string(payload), nil); err != nil {
+	_, _, err = s.Call(context.Background(), Frame{Op: "churn", Payload: payload}, nil, func(Frame, []*os.File) (bool, error) {
+		var readErr error
+		now, readErr = p.pressure()
+		return false, readErr
+	})
+	if err != nil {
 		t.Fatalf("healthy worker lost while reading files: %v", err)
 	}
-	if now := <-reading; now.capHits == 0 {
-		t.Fatalf("worker never reached its cap, so nothing was proven: %+v", now)
+	if now.capHits <= idle.capHits {
+		t.Fatalf("worker never reached its cap during churn: before %+v, after %+v", idle, now)
 	}
 }

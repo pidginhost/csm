@@ -3,6 +3,7 @@ package workerproc
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -13,8 +14,9 @@ import (
 
 // memoryCgroup is a worker unit's own memory cgroup directory.
 type memoryCgroup struct {
-	dir string
-	v2  bool
+	dir   string
+	v2    bool
+	memsw bool // v1 combined accounting was verified at launch
 }
 
 // findMemoryCgroup reads the cgroup of pid from procRoot. A cgroup v1 memory
@@ -92,7 +94,7 @@ func isDir(path string) bool {
 // MemoryLimit caps RAM only: a worker over it swaps instead of dying, and a
 // host with plenty of swap never stops it. Each write is read back, because a
 // cap that silently did not take effect is no cap.
-func (c memoryCgroup) capSwap(limit uint64, procRoot string) error {
+func (c *memoryCgroup) capSwap(limit uint64, procRoot string) error {
 	if c.v2 {
 		swapMax := filepath.Join(c.dir, "memory.swap.max")
 		current, err := readCgroupValue(swapMax)
@@ -108,12 +110,14 @@ func (c memoryCgroup) capSwap(limit uint64, procRoot string) error {
 	}
 	memsw := filepath.Join(c.dir, "memory.memsw.limit_in_bytes")
 	if _, err := os.Stat(memsw); err == nil {
-		return writeCgroupValue(memsw, strconv.FormatUint(limit, 10), func(got string) bool {
+		err = writeCgroupValue(memsw, strconv.FormatUint(limit, 10), func(got string) bool {
 			// The kernel may round down to a page; anything above the cap,
 			// such as the unlimited default, means the write did not land.
 			n, parseErr := strconv.ParseUint(got, 10, 64)
 			return parseErr == nil && n > 0 && n <= limit
 		})
+		c.memsw = err == nil
+		return err
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -173,13 +177,18 @@ type memoryPressure struct {
 }
 
 func (c memoryCgroup) pressure() (memoryPressure, error) {
-	anon := "rss"
+	// Match the unit-wide usage and cap hits. On v1 the unprefixed
+	// fields exclude charges and faults in descendant cgroups.
+	anon, shared, faults := "total_rss", "total_shmem", "total_pgmajfault"
 	if c.v2 {
-		anon = "anon"
+		anon, shared, faults = "anon", "shmem", "pgmajfault"
 	}
-	stat, err := readCgroupFields(filepath.Join(c.dir, "memory.stat"), anon, "shmem", "pgmajfault")
+	stat, err := readCgroupFields(filepath.Join(c.dir, "memory.stat"), anon, shared, faults)
 	if err != nil {
 		return memoryPressure{}, err
+	}
+	if stat[0] > math.MaxUint64-stat[1] {
+		return memoryPressure{}, errors.New("anonymous and shared memory overflow")
 	}
 	now := memoryPressure{unreclaimable: stat[0] + stat[1], majorFaults: stat[2]}
 	if c.v2 {
@@ -195,41 +204,45 @@ func (c memoryCgroup) pressure() (memoryPressure, error) {
 	}
 	// With equal limits the kernel counts a hit on the RAM and swap limit only.
 	swapHits, err := readCgroupUint(filepath.Join(c.dir, "memory.memsw.failcnt"))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err != nil && (c.memsw || !errors.Is(err, os.ErrNotExist)) {
 		return memoryPressure{}, err
+	}
+	if now.capHits > math.MaxUint64-swapHits {
+		return memoryPressure{}, errors.New("memory failure count overflow")
 	}
 	now.capHits += swapHits
 	return now, nil
 }
 
-// A worker is stalled after this many samples in a row, about 3 s, with this
-// many eighths of its cap in use and held by unreclaimable memory. Go workers
-// aim to stay under 80% of the cap, so high memory alone proves nothing.
-const (
-	capStallSamples       = 6
-	capStallUsed          = 7
-	capStallUnreclaimable = 6
-)
+// Six consecutive intervals at the watchdog's polling rate take about 3 s.
+const capStallSamples = 6
 
 // capStall finds a worker stuck at its cap. The kernel declares no OOM while
 // reclaim still frees file pages, even if the worker faults the same pages
 // back in and gets nowhere.
 type capStall struct {
-	last memoryPressure
-	run  int
+	last     memoryPressure
+	haveLast bool
+	run      int
 }
 
 // sample adds a reading and reports whether the worker is stalled. Reading
 // many files also hits the cap, but with little unreclaimable memory and
 // without major faults.
 func (s *capStall) sample(limit, used uint64, now memoryPressure) bool {
-	if used >= limit/8*capStallUsed && now.unreclaimable >= limit/8*capStallUnreclaimable &&
+	if now.unreclaimable > limit {
+		*s = capStall{}
+		return false
+	}
+	// Subtract the allowed headroom so fractional thresholds round up.
+	if s.haveLast && used >= limit-limit/8 && now.unreclaimable >= limit-limit/4 &&
 		now.capHits > s.last.capHits && now.majorFaults > s.last.majorFaults {
 		s.run++
 	} else {
 		s.run = 0
 	}
 	s.last = now
+	s.haveLast = true
 	return s.run >= capStallSamples
 }
 
@@ -268,10 +281,15 @@ func readCgroupFields(path string, names ...string) ([]uint64, error) {
 		return nil, err
 	}
 	fields := make(map[string]string)
-	for _, line := range strings.Split(string(data), "\n") {
-		if name, value, ok := strings.Cut(line, " "); ok {
-			fields[name] = value
+	for line := range strings.Lines(string(data)) {
+		name, value, ok := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
+		if !ok {
+			return nil, fmt.Errorf("%s: malformed counter", path)
 		}
+		if _, duplicate := fields[name]; duplicate {
+			return nil, fmt.Errorf("%s: duplicate counter %s", path, name)
+		}
+		fields[name] = value
 	}
 	values := make([]uint64, len(names))
 	for i, name := range names {

@@ -617,22 +617,24 @@ A missing cgroup, a cap that does not read back, unreadable counters, or usage a
 
 A watchdog reads the cgroup counters every 500 ms. It kills a worker over its cap, or one whose usage cannot be read. It skips a tick when the daemon itself runs out of descriptors (EMFILE or ENFILE).
 
-It also kills a worker stalled at its cap. A stall is six samples in a row, about 3 seconds, where all of these hold:
+The first valid reading sets a baseline. The watchdog kills a worker stalled at its cap when all four conditions hold for six consecutive samples after that baseline, about 3 seconds.
 
 - Usage is at least 7/8 of the cap.
 - Anonymous and shared memory is at least 3/4 of the cap.
 - The count of cap hits rose since the previous sample.
 - The count of major page faults rose since the previous sample.
 
-Reading many files also hits the cap, but `read` causes no major faults. A worker that maps files instead, with over 3/4 of its cap in anonymous memory, would look stalled. A stall counter that cannot be read restarts the count and never kills.
+Reading many files can hit the cap without major faults. A worker that maps files with most of its cap in anonymous memory can still look stalled. A missing or malformed pressure reading, a skipped poll or a retirement check clears the baseline and the count.
+
+Both versions read pressure from the worker unit's own cgroup. On v1 the totals include its descendants. Without v1 swap accounting only the RAM failure count applies.
 
 | Counter | cgroup v2 | cgroup v1 |
 | --- | --- | --- |
-| Anonymous and shared memory | `anon` and `shmem` in `memory.stat` | `rss` and `shmem` in `memory.stat` |
+| Anonymous and shared memory | `anon` and `shmem` in `memory.stat` | `total_rss` and `total_shmem` in `memory.stat` |
 | Cap hits | `max` in `memory.events` | `memory.failcnt` plus `memory.memsw.failcnt` |
-| Major faults | `pgmajfault` in `memory.stat` | `pgmajfault` in `memory.stat` |
+| Major faults | `pgmajfault` in `memory.stat` | `total_pgmajfault` in `memory.stat` |
 
-Memory kills are identified by the watchdog or by the unit's cgroup OOM counter. A missing or unreadable counter alone is not evidence of an OOM kill.
+Memory kills are identified by the watchdog or by the unit's cgroup OOM counter. If the watchdog wins the kill as the call times out or the socket fails, the supervisor reports `oom`. A missing or unreadable counter alone is not evidence of an OOM kill.
 
 A worker over three quarters of its cap after a request is retired. Units also retire at three quarters of their lifetime cap. The supervisor checks retirement before reusing an idle worker, as well as after a request, so expired workers get no new input.
 

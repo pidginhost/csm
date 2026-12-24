@@ -307,6 +307,36 @@ func TestUnitRetireBeforeRuntimeMax(t *testing.T) {
 	}
 }
 
+func TestCapStallNeedsBaseline(t *testing.T) {
+	var stall capStall
+	for i := uint64(0); i <= 6; i++ {
+		now := memoryPressure{unreclaimable: 96, capHits: 80 + i, majorFaults: 50 + i}
+		if got := stall.sample(128, 112, now); got != (i == 6) {
+			t.Fatalf("stall after %d observed increases = %v", i, got)
+		}
+	}
+}
+
+func TestCapStallFractionalThresholds(t *testing.T) {
+	for _, tc := range []struct {
+		used, held uint64
+		want       bool
+	}{
+		{112, 97, false},
+		{113, 96, false},
+		{113, 97, true},
+	} {
+		var stall capStall
+		var got bool
+		for i := uint64(0); i <= 6; i++ {
+			got = stall.sample(129, tc.used, memoryPressure{unreclaimable: tc.held, capHits: i, majorFaults: i})
+		}
+		if got != tc.want {
+			t.Errorf("used %d, held %d: stall = %v, want %v", tc.used, tc.held, got, tc.want)
+		}
+	}
+}
+
 func TestCapStallNeedsEveryCondition(t *testing.T) {
 	const limit = 512 << 20
 	const nearCap, held = uint64(448 << 20), uint64(384 << 20)
@@ -330,6 +360,7 @@ func TestCapStallNeedsEveryCondition(t *testing.T) {
 	}{
 		{"sustained stall", repeat(stuck, 8), 6},
 		{"below the cap", repeat(step{nearCap - 1, held, 1, 1}, 20), 0},
+		{"impossible held memory", repeat(step{limit, limit + 1, 1, 1}, 20), 0},
 		{"mostly file cache", repeat(step{limit, held - 1, 1, 1}, 20), 0},
 		{"cap not hit", repeat(step{limit, held, 0, 1}, 20), 0},
 		{"no major faults", repeat(step{limit, held, 1, 0}, 20), 0},
@@ -339,6 +370,7 @@ func TestCapStallNeedsEveryCondition(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var stall capStall
 			hits, faults, got := 100, 100, 0
+			stall.sample(limit, 0, memoryPressure{capHits: 100, majorFaults: 100})
 			for i, s := range tc.steps {
 				hits += s.hits
 				faults += s.faults
@@ -357,7 +389,7 @@ func TestCapStallNeedsEveryCondition(t *testing.T) {
 func TestCgroupPressure(t *testing.T) {
 	const (
 		v2Stat = "anon 100\nfile 7\nshmem 20\nfile_mapped 3\npgfault 90\npgmajfault 5\n"
-		v1Stat = "cache 7\nrss 100\nrss_huge 50\nshmem 20\npgfault 90\npgmajfault 5\ntotal_rss 900\ntotal_shmem 900\ntotal_pgmajfault 900\n"
+		v1Stat = "cache 7\nrss 10\nrss_huge 0\nshmem 2\npgfault 90\npgmajfault 1\ntotal_rss 100\ntotal_shmem 20\ntotal_pgmajfault 5\n"
 		events = "low 0\nhigh 0\nmax 42\noom 0\noom_kill 0\n"
 	)
 	for _, tc := range []struct {
@@ -371,6 +403,13 @@ func TestCgroupPressure(t *testing.T) {
 		{"v2 without stat", true, map[string]string{"memory.events": events}, 0},
 		{"v2 without major faults", true, map[string]string{"memory.stat": "anon 100\nshmem 20\n", "memory.events": events}, 0},
 		{"v2 garbled", true, map[string]string{"memory.stat": v2Stat, "memory.events": "max many\n"}, 0},
+		{"duplicate max", true, map[string]string{"memory.stat": v2Stat, "memory.events": "max bad\nmax 42\n"}, 0},
+		{"missing value", true, map[string]string{"memory.stat": v2Stat, "memory.events": "max\nmax 42\n"}, 0},
+		{"duplicate anon", true, map[string]string{"memory.stat": "anon 0\n" + v2Stat, "memory.events": events}, 0},
+		{"overflow held", true, map[string]string{"memory.stat": "anon 18446744073709551615\nshmem 20\npgmajfault 1\n", "memory.events": events}, 0},
+		{"overflow hits", false, map[string]string{"memory.stat": v1Stat, "memory.failcnt": "18446744073709551615\n", "memory.memsw.failcnt": "40\n"}, 0},
+		{"v1 missing total", false, map[string]string{"memory.stat": strings.Replace(v1Stat, "total_shmem 20\n", "", 1), "memory.failcnt": "42\n"}, 0},
+		{"v1 garbled total", false, map[string]string{"memory.stat": strings.Replace(v1Stat, "total_pgmajfault 5", "total_pgmajfault ?", 1), "memory.failcnt": "42\n"}, 0},
 		{"v1 with swap accounting", false, map[string]string{"memory.stat": v1Stat, "memory.failcnt": "2\n", "memory.memsw.failcnt": "40\n"}, 42},
 		{"v1 without swap accounting", false, map[string]string{"memory.stat": v1Stat, "memory.failcnt": "42\n"}, 42},
 		{"v1 without failcnt", false, map[string]string{"memory.stat": v1Stat, "memory.memsw.failcnt": "40\n"}, 0},
@@ -393,6 +432,18 @@ func TestCgroupPressure(t *testing.T) {
 				t.Fatalf("pressure = %+v, %v; want %+v", got, err, want)
 			}
 		})
+	}
+}
+
+func TestUnitPressureRequiresConfiguredMemsw(t *testing.T) {
+	cfg, f := fakeUnitConfig(t, "1")
+	f.layout = "v1-memsw"
+	p := launchUnit(t, cfg)
+	dir := f.cgroupDir(p.unit)
+	writeValue(t, filepath.Join(dir, "memory.stat"), "rss 100\nshmem 20\npgmajfault 5\ntotal_rss 100\ntotal_shmem 20\ntotal_pgmajfault 5\n")
+	writeValue(t, filepath.Join(dir, "memory.failcnt"), "42\n")
+	if got, err := p.pressure(); err == nil {
+		t.Fatalf("pressure without the configured memsw counter = %+v, want error", got)
 	}
 }
 
@@ -437,8 +488,8 @@ func TestUnitWatchdogKillsStallAtCap(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("watchdog did not kill a worker stuck at its cap")
 	}
-	if reads != 6 {
-		t.Fatalf("killed after %d samples, want 6", reads)
+	if reads != 7 {
+		t.Fatalf("killed after %d readings, want a baseline and 6 increases", reads)
 	}
 	select {
 	case <-killed:
@@ -461,6 +512,7 @@ func TestUnitWatchdogKillsStallAtCap(t *testing.T) {
 func TestUnitWatchdogUnreadablePressureNeverKills(t *testing.T) {
 	const limit = 1 << 20
 	never := func(uint64) bool { return false }
+	afterGap := func(read uint64) bool { return read%7 == 2 }
 	everySixth := func(read uint64) bool { return read%6 == 0 }
 	for _, tc := range []struct {
 		name                 string
@@ -468,6 +520,8 @@ func TestUnitWatchdogUnreadablePressureNeverKills(t *testing.T) {
 	}{
 		{"always", func(uint64) bool { return true }, never},
 		{"every sixth", everySixth, never},
+		{"six readings between gaps", afterGap, never},
+		{"six readings between descriptor failures", never, afterGap},
 		{"daemon out of descriptors every sixth", never, everySixth},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -510,6 +564,101 @@ func TestUnitWatchdogUnreadablePressureNeverKills(t *testing.T) {
 			<-finished
 			if p.killing.Load() || p.OOMKilled() {
 				t.Fatal("worker killed without a readable stall")
+			}
+		})
+	}
+}
+
+// A reply can arrive while the watchdog is reading the last counter.
+// Retirement must win even before the supervisor calls Kill.
+func TestUnitWatchdogRetireDuringPressureRead(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		retire bool
+		stopAt uint64
+	}{
+		{"retired", true, 7},
+		// The read in flight at the reply cannot be the baseline for
+		// the next job, which has only five proven increases.
+		{"reused", false, 13},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, _ := socketPair(t)
+			used := uint64(128)
+			p := &unitProcess{
+				unit: "u", conn: conn, done: make(chan struct{}), limit: 128,
+				usage:    func() (uint64, error) { return used, nil },
+				killUnit: func(context.Context, *unitProcess) error { return nil },
+			}
+			var reads uint64
+			p.pressure = func() (memoryPressure, error) {
+				n := reads
+				reads++
+				if n == 6 {
+					if !tc.retire {
+						used = 32
+					}
+					if p.Retire() != tc.retire {
+						t.Fatalf("want retirement = %v", tc.retire)
+					}
+					used = 128
+				}
+				if n == tc.stopAt {
+					close(p.done)
+				}
+				return memoryPressure{unreclaimable: 96, capHits: n, majorFaults: n}, nil
+			}
+			p.watch(time.Millisecond)
+			if p.killing.Load() || reads != tc.stopAt+1 {
+				t.Fatalf("watchdog carried a sample across retirement after %d readings", reads)
+			}
+		})
+	}
+}
+
+// The socket can fail before the watchdog closes it. Let the watchdog win
+// just after the supervisor checks for kernel OOM evidence.
+type racingOOMProcess struct{ *unitProcess }
+
+func (p racingOOMProcess) OOMKilled() bool {
+	seen := p.unitProcess.OOMKilled()
+	p.requestKill(true)
+	return seen
+}
+
+func TestUnitWatchdogWinsCallFailure(t *testing.T) {
+	for _, mode := range []string{"timeout", "crash"} {
+		t.Run(mode, func(t *testing.T) {
+			var log failureLog
+			s := reasonSupervisor(t, helperLauncher(t, "echo"), 200*time.Millisecond, &log)
+			conn, _ := socketPair(t)
+			p := &unitProcess{
+				unit: "u", conn: conn, done: make(chan struct{}),
+				cg:       memoryCgroup{dir: t.TempDir(), v2: true},
+				killUnit: func(_ context.Context, p *unitProcess) error { close(p.done); return nil },
+			}
+			if mode == "timeout" {
+				_, release := installHeldReply(t, s)
+				defer release()
+				s.child.proc = p
+				s.child.conn.(*fakeTransport).onSend = func([]byte, []*os.File) error {
+					p.requestKill(true)
+					return nil
+				}
+			} else {
+				s.child = &child{proc: racingOOMProcess{p}, conn: &fakeTransport{
+					onSend: func([]byte, []*os.File) error { return syscall.EPIPE },
+				}}
+			}
+			_, _, err := s.Call(context.Background(), Frame{Op: "work"}, nil, okCheck)
+			if !p.memoryKill.Load() || FailureReason(err) != ReasonOOM || errors.Is(err, ErrTimeout) || !errors.Is(err, ErrWorkerFailed) {
+				t.Fatalf("watchdog won = %v, reason = %q, err = %v", p.memoryKill.Load(), FailureReason(err), err)
+			}
+			if got := log.got(); len(got) != 1 || got[0] != ReasonOOM {
+				t.Fatalf("failure hook got %q", got)
+			}
+			if got := s.Stats().Kills; len(got) != 1 || got[ReasonOOM] != 1 {
+				t.Fatalf("kill stats = %v", got)
 			}
 		})
 	}

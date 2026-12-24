@@ -416,7 +416,6 @@ func waitForUnitSlice(ctx context.Context, dir, unit string, interval time.Durat
 // stalled at its cap, but only on proof: an unreadable pressure counter
 // never kills.
 func (p *unitProcess) watch(interval time.Duration) {
-	var stall capStall
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
@@ -430,36 +429,41 @@ func (p *unitProcess) watch(interval time.Duration) {
 			// exits, and that gap is not a fault to report.
 			return
 		}
+		p.stallMu.Lock()
+		generation := p.stallGeneration
+		p.stallMu.Unlock()
 		used, err := p.usage()
 		if err != nil && localExhaustion(err) {
 			// The daemon is out of descriptors, not the worker out of
 			// line; the kernel cap was verified at start.
-			stall.run = 0
+			p.resetStall()
 			continue
 		}
 		if err == nil && used <= p.limit {
 			now, pressureErr := p.pressure()
 			if pressureErr != nil {
-				stall.run = 0
+				p.resetStall()
 				continue
 			}
-			if !stall.sample(p.limit, used, now) {
+			// A read spanning a reply cannot even serve as the next
+			// baseline. Serialize the decision with Retire, never the I/O.
+			p.stallMu.Lock()
+			stalled := generation == p.stallGeneration && p.stall.sample(p.limit, used, now)
+			killed := stalled && p.requestKill(true)
+			p.stallMu.Unlock()
+			if !stalled {
 				continue
 			}
-		}
-		select {
-		case <-p.done:
-			return // Gone already: its counters vanished with it.
-		default:
+			if killed {
+				p.logf("unit %s: stuck at its memory cap %d, killing", p.unit, p.limit)
+			}
+			return
 		}
 		if p.requestKill(err == nil) {
-			switch {
-			case err != nil:
+			if err != nil {
 				p.logf("unit %s: cannot read memory, killing: %v", p.unit, err)
-			case used > p.limit:
+			} else {
 				p.logf("unit %s: memory %d over cap %d, killing", p.unit, used, p.limit)
-			default:
-				p.logf("unit %s: stuck at its memory cap %d, killing", p.unit, p.limit)
 			}
 		}
 		return
@@ -484,7 +488,10 @@ type unitProcess struct {
 	limit    uint64
 	lastUsed atomic.Uint64
 	// pressure reads what tells a stall at the cap from a full file cache.
-	pressure func() (memoryPressure, error)
+	pressure        func() (memoryPressure, error)
+	stallMu         sync.Mutex
+	stallGeneration uint64
+	stall           capStall
 	// retireAt is three quarters into RuntimeMaxSec; zero means no cap.
 	retireAt time.Time
 	// cg is the unit's memory cgroup; memoryKill records the watchdog
@@ -508,8 +515,10 @@ func (p *unitProcess) PID() int              { return p.pid }
 // three quarters into its lifetime cap: systemd ending it mid-request would
 // charge that request's input with a worker failure.
 func (p *unitProcess) Retire() bool {
+	// No run of pressure samples may span completed requests or idle time.
+	p.resetStall()
 	p.lastUsed.Store(0)
-	if !p.retireAt.IsZero() && time.Now().After(p.retireAt) {
+	if p.killing.Load() || (!p.retireAt.IsZero() && time.Now().After(p.retireAt)) {
 		return true
 	}
 	if p.usage == nil {
@@ -520,6 +529,13 @@ func (p *unitProcess) Retire() bool {
 		p.lastUsed.Store(used)
 	}
 	return err != nil || used > p.limit/4*3
+}
+
+func (p *unitProcess) resetStall() {
+	p.stallMu.Lock()
+	p.stallGeneration++
+	p.stall = capStall{}
+	p.stallMu.Unlock()
 }
 
 // MemoryUsed is the memory and swap in use when Retire last read it, or 0.
@@ -537,11 +553,16 @@ func (p *unitProcess) Kill() error {
 // make the supervisor ask for an OOM verdict. A watchdog read racing with a
 // deliberate kill must neither relabel that kill nor log another one.
 func (p *unitProcess) requestKill(memory bool) bool {
+	select {
+	case <-p.done:
+		return false
+	default:
+	}
 	requested := false
 	p.kill.Do(func() {
 		requested = true
-		p.killing.Store(true)
 		p.memoryKill.Store(memory)
+		p.killing.Store(true)
 		// A failed watchdog check must prevent further requests even while
 		// systemctl is stalled or fails to reach the manager.
 		_ = p.conn.Close()

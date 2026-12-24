@@ -416,12 +416,10 @@ func (s *Supervisor) callLocked(ctx context.Context, req Frame, fds []*os.File, 
 	handedOff = true
 	reply, replyFDs, lost, reason, err := s.roundTripLocked(ctx, body, ownedFDs, check, work)
 	if err != nil {
-		if reason == ReasonCrash && !localExhaustion(err) {
-			// Asked before the kill below: the unit's cgroup, which holds
-			// the evidence, goes away with it.
-			if r, ok := s.child.proc.(oomReporter); ok && r.OOMKilled() {
-				reason = ReasonOOM
-			}
+		reporter, _ := s.child.proc.(oomReporter)
+		// Read kernel evidence before the kill removes the unit's counters.
+		if reason == ReasonCrash && !localExhaustion(err) && reporter != nil && reporter.OOMKilled() {
+			reason = ReasonOOM
 		}
 		// A transport or validator can return its own context error. Only
 		// the caller withdrawing exempts a failure from the breaker.
@@ -446,6 +444,14 @@ func (s *Supervisor) callLocked(ctx context.Context, req Frame, fds []*os.File, 
 			// one spawn per request while the breaker is nominally open.
 			s.rearmBreakerLocked()
 			return Frame{}, nil, err
+		}
+		// The watchdog can win after the first check, or close the socket
+		// just as the RPC timer fires. Kill has now settled the winner.
+		if (reason == ReasonCrash || reason == ReasonTimeout) && reporter != nil && reporter.OOMKilled() {
+			if reason == ReasonTimeout {
+				err = fmt.Errorf("%s: worker killed due to memory pressure", s.cfg.Name)
+			}
+			reason = ReasonOOM
 		}
 		f := failure{err: err, reason: reason}
 		s.recordFailureLocked(f)
