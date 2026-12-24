@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -65,6 +66,9 @@ func NewCaptchaProvider(name, secret string, timeout time.Duration) (CaptchaProv
 
 func (p *captchaProvider) Name() string { return p.name }
 
+// The providers answer with a few hundred bytes.
+const maxCaptchaReplyBytes = 64 << 10
+
 // Verify posts the operator's secret + the visitor's token to the
 // provider. The remoteIP is optional but recommended; both Turnstile
 // and hCaptcha accept it for binding the verification to a single
@@ -101,7 +105,14 @@ func (p *captchaProvider) Verify(ctx context.Context, token, remoteIP string) (b
 	var body struct {
 		Success bool `json:"success"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxCaptchaReplyBytes+1))
+	if err != nil {
+		return false, fmt.Errorf("reading siteverify response: %w", err)
+	}
+	if len(data) > maxCaptchaReplyBytes {
+		return false, errors.New("siteverify response too large")
+	}
+	if err := json.Unmarshal(data, &body); err != nil {
 		return false, fmt.Errorf("decoding siteverify response: %w", err)
 	}
 	return body.Success, nil

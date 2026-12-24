@@ -77,10 +77,17 @@ func IsSubdomainOrEqual(candidate, base string) bool {
 	return strings.HasSuffix(c, "."+b)
 }
 
-// MaxSpoolHeaderBytes bounds how much of an Exim -H file we read.
+// MaxSpoolFileBytes bounds both the live watcher and the scheduled scan.
+const MaxSpoolFileBytes = 16 << 20
+
+// MaxSpoolHeaderBytes bounds a single field in an Exim -H file.
 // 32 KiB covers rich messages with DKIM, ARC, and folded MIME headers
 // without unbounded memory.
 const MaxSpoolHeaderBytes = 32 * 1024
+
+// maxFoldedHeaderBytes bounds the folded lines of one header. Exim refuses a
+// message whose headers together are larger, unless header_maxsize is raised.
+const maxFoldedHeaderBytes = 1 << 20
 
 // Headers is the parsed envelope + interesting RFC 5322 fields from a
 // cPanel-Exim spool -H file. EnvelopeUser comes from the file's line 2
@@ -88,6 +95,8 @@ const MaxSpoolHeaderBytes = 32 * 1024
 // fields come from the message's mail headers section. Empty string means
 // "header absent" -- callers should not synthesise defaults from absence.
 type Headers struct {
+	// Incomplete means at least one folded value exceeded the field limit.
+	Incomplete   bool
 	EnvelopeUser string
 	EnvelopeUID  int
 	From         string
@@ -132,22 +141,24 @@ func ParseHeaders(path string) (Headers, error) {
 // per token; oversize input returns bufio.ErrTooLong.
 func ParseHeadersReader(r io.Reader) (Headers, error) {
 	var h Headers
-	// Per-line memory is bounded by the scanner's max buffer
-	// (MaxSpoolHeaderBytes); a token larger than that returns
-	// bufio.ErrTooLong. We deliberately do NOT wrap r in an io.LimitReader:
-	// when LimitReader returns EOF mid-token, bufio.Scanner emits the
-	// partial token without error and oversize spool files are silently
-	// truncated. That hides the failure from operators.
-	sc := bufio.NewScanner(r)
+	// Probe past the limit. A scanner treats EOF mid-line as a valid token.
+	limited := &io.LimitedReader{R: r, N: MaxSpoolFileBytes + 1}
+	sc := bufio.NewScanner(limited)
 	sc.Buffer(make([]byte, 0, 8192), MaxSpoolHeaderBytes)
 
 	// Line 1: msgID-H (we ignore the value; presence is enough)
 	if !sc.Scan() {
+		if err := sc.Err(); err != nil {
+			return Headers{}, fmt.Errorf("scan spool: %w", err)
+		}
 		return Headers{}, errors.New("empty spool file")
 	}
 
 	// Line 2: "<user> <uid> <gid>"
 	if !sc.Scan() {
+		if err := sc.Err(); err != nil {
+			return Headers{}, fmt.Errorf("scan spool: %w", err)
+		}
 		return Headers{}, errors.New("missing envelope user line")
 	}
 	fields := splitFields(sc.Text())
@@ -165,8 +176,8 @@ func ParseHeadersReader(r io.Reader) (Headers, error) {
 	// are preceded by a numeric count line.
 	inHeaders := false
 	var preamble []string
-	lastHeader := ""
-	skippingDeleted := false
+	var current *string
+	var valueBuf strings.Builder
 	for sc.Scan() {
 		line := sc.Text()
 		if !inHeaders {
@@ -183,24 +194,36 @@ func ParseHeadersReader(r io.Reader) (Headers, error) {
 		// (including folded continuation lines) and flag is a single Exim
 		// marker ('T', 'F', 'R', '*', space, etc.).
 		if isFoldedHeaderLine(line) {
-			if !skippingDeleted && lastHeader != "" {
-				appendEximHeaderContinuation(&h, lastHeader, line)
+			value := trimLeadingSpace(line)
+			if current == nil || value == "" {
+				continue
 			}
+			if valueBuf.Len() > 0 {
+				if valueBuf.Len()+1+len(value) > maxFoldedHeaderBytes {
+					h.Incomplete = true
+					current = nil
+					continue
+				}
+				valueBuf.WriteByte(' ')
+			}
+			valueBuf.WriteString(value)
+			*current = valueBuf.String()
 			continue
 		}
-		lastHeader = ""
-		skippingDeleted = false
+		current = nil
 		name, value, deleted, ok := parseEximHeaderLine(line)
-		if deleted {
-			skippingDeleted = true
+		if !ok || deleted {
 			continue
 		}
-		if !ok {
-			continue
+		current = eximHeaderField(&h, name)
+		if current != nil {
+			valueBuf.Reset()
+			valueBuf.WriteString(value)
+			*current = valueBuf.String()
 		}
-		if canonical, handled := setEximHeaderValue(&h, name, value); handled {
-			lastHeader = canonical
-		}
+	}
+	if limited.N == 0 {
+		return Headers{}, bufio.ErrTooLong
 	}
 	if err := sc.Err(); err != nil {
 		return Headers{}, fmt.Errorf("scan spool: %w", err)
@@ -327,62 +350,25 @@ func isEximHeaderFlag(b byte) bool {
 	return b == ' ' || b == '*' || isLetter(b)
 }
 
-func setEximHeaderValue(h *Headers, name, value string) (string, bool) {
+func eximHeaderField(h *Headers, name string) *string {
 	switch strings.ToLower(name) {
 	case "from":
-		h.From = value
-		return "from", true
+		return &h.From
 	case "reply-to":
-		h.ReplyTo = value
-		return "reply-to", true
+		return &h.ReplyTo
 	case "subject":
-		h.Subject = value
-		return "subject", true
+		return &h.Subject
 	case "x-php-script":
-		h.XPHPScript = value
-		return "x-php-script", true
+		return &h.XPHPScript
 	case "x-mailer":
-		h.XMailer = value
-		return "x-mailer", true
+		return &h.XMailer
 	case "user-agent":
-		h.UserAgent = value
-		return "user-agent", true
+		return &h.UserAgent
 	case "message-id":
-		h.MessageID = value
-		return "message-id", true
+		return &h.MessageID
 	default:
-		return "", false
+		return nil
 	}
-}
-
-func appendEximHeaderContinuation(h *Headers, name, line string) {
-	value := trimLeadingSpace(line)
-	switch name {
-	case "from":
-		h.From = appendFoldedHeaderValue(h.From, value)
-	case "reply-to":
-		h.ReplyTo = appendFoldedHeaderValue(h.ReplyTo, value)
-	case "subject":
-		h.Subject = appendFoldedHeaderValue(h.Subject, value)
-	case "x-php-script":
-		h.XPHPScript = appendFoldedHeaderValue(h.XPHPScript, value)
-	case "x-mailer":
-		h.XMailer = appendFoldedHeaderValue(h.XMailer, value)
-	case "user-agent":
-		h.UserAgent = appendFoldedHeaderValue(h.UserAgent, value)
-	case "message-id":
-		h.MessageID = appendFoldedHeaderValue(h.MessageID, value)
-	}
-}
-
-func appendFoldedHeaderValue(current, continuation string) string {
-	if current == "" {
-		return continuation
-	}
-	if continuation == "" {
-		return current
-	}
-	return current + " " + continuation
 }
 
 func isDigit(b byte) bool  { return b >= '0' && b <= '9' }

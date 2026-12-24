@@ -239,7 +239,7 @@ func forgeLatestTagFromMirror(downloadURL, tier string) (string, error) {
 		return "", fmt.Errorf("mirror latest pointer returned %d", resp.StatusCode)
 	}
 
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 128))
+	raw, err := readForgeReply(resp.Body, 128)
 	if err != nil {
 		return "", fmt.Errorf("reading mirror latest pointer: %w", err)
 	}
@@ -290,13 +290,29 @@ func forgeLatestTag() (string, error) {
 	var release struct {
 		TagName string `json:"tag_name"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1024*1024)).Decode(&release); err != nil {
+	data, err := readForgeReply(resp.Body, 1<<20)
+	if err != nil {
+		return "", fmt.Errorf("reading release JSON: %w", err)
+	}
+	if err := json.Unmarshal(data, &release); err != nil {
 		return "", fmt.Errorf("parsing release JSON: %w", err)
 	}
-	if release.TagName == "" {
+	tag := strings.TrimSpace(release.TagName)
+	if tag == "" {
 		return "", fmt.Errorf("empty tag_name in release")
 	}
-	return release.TagName, nil
+	return tag, nil
+}
+
+func readForgeReply(r io.Reader, limit int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, errors.New("forge reply exceeds size limit")
+	}
+	return data, nil
 }
 
 func forgeDownload(url string) ([]byte, error) {
@@ -311,7 +327,7 @@ func forgeDownload(url string) ([]byte, error) {
 		return nil, fmt.Errorf("download returned %d", resp.StatusCode)
 	}
 
-	data, err := io.ReadAll(io.LimitReader(resp.Body, forgeMaxZIPSize))
+	data, err := readForgeReply(resp.Body, forgeMaxZIPSize)
 	if err != nil {
 		return nil, fmt.Errorf("reading response: %w", err)
 	}

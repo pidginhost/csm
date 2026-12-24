@@ -41,7 +41,9 @@ func parseMountinfo(r io.Reader) ([]mountEntry, error) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for sc.Scan() {
-		fields := strings.Fields(sc.Text())
+		// Mountinfo uses ASCII spaces between fields. Unicode whitespace
+		// is literal path data, including in bind mount roots.
+		fields := strings.FieldsFunc(sc.Text(), func(r rune) bool { return r == ' ' })
 		if len(fields) < 5 {
 			return nil, fmt.Errorf("mountinfo line has %d fields", len(fields))
 		}

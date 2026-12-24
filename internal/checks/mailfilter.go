@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -142,14 +143,13 @@ func tokenizeExim(s string) []eximToken {
 	return toks
 }
 
-// renderCondition reconstructs a condition string from its tokens so the
-// match-all heuristic can run against text that matches the source form
-// (string tokens are re-quoted).
+var quoteCondition = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+
 func renderCondition(toks []eximToken) string {
 	var parts []string
 	for _, t := range toks {
 		if t.str {
-			parts = append(parts, `"`+t.text+`"`)
+			parts = append(parts, `"`+quoteCondition.Replace(t.text)+`"`)
 		} else {
 			parts = append(parts, t.text)
 		}
@@ -188,12 +188,38 @@ type filterRuleNode struct {
 	parent *filterRuleNode
 }
 
+// Both grammars tokenize the whole script before visiting the rules.
+const maxFilterScriptBytes = 2 << 20
+
+// Parent actions and conditions are processed again in each child. Count
+// both visits and repeated text before allocating or scoring the flat rules.
+const maxFilterSteps = 1 << 20
+
+type filterBudget struct {
+	steps int
+	text  int
+}
+
+func newFilterBudget() filterBudget {
+	return filterBudget{steps: maxFilterSteps, text: accountFileMaxBytes}
+}
+
+func (b *filterBudget) take(steps, text int) bool {
+	b.steps -= steps
+	b.text -= text
+	return b.steps >= 0 && b.text >= 0
+}
+
 // parseEximFilter parses Exim filter source into a flat list of rules, one per
 // if/elif/else branch plus one for any unconditional top-level actions. Nested
 // branches include ancestor actions so split deliver/save patterns still score
 // as one executed branch.
-func parseEximFilter(content string) []filterRule {
+func parseEximFilter(content string) ([]filterRule, error) {
+	if len(content) > maxFilterScriptBytes {
+		return nil, errAccountFileTooLarge
+	}
 	toks := tokenizeExim(content)
+	budget := newFilterBudget()
 
 	top := &filterRuleNode{rule: filterRule{matchesAll: true}}
 	stack := []*filterRuleNode{top}
@@ -215,16 +241,25 @@ func parseEximFilter(content string) []filterRule {
 			}
 			parent := stack[len(stack)-1]
 			i++
-			condStart := i
+			condStart, depth := i, 0
 			for i < len(toks) && !tokenIs(toks[i], "then") {
+				// Each enclosing expression scans its operands again.
+				if tokenIs(toks[i], "(") {
+					depth++
+				} else if tokenIs(toks[i], ")") && depth > 0 {
+					depth--
+				}
+				if !budget.take(1+depth, 0) {
+					return nil, errAccountFileTooLarge
+				}
 				i++
 			}
-			cond := renderCondition(toks[condStart:i])
+			cond := toks[condStart:i]
 			if i < len(toks) {
 				i++ // consume "then"
 			}
 			r := &filterRuleNode{
-				rule:   filterRule{condition: cond, matchesAll: conditionMatchesAll(cond)},
+				rule:   filterRule{condition: renderCondition(cond), matchesAll: conditionMatchesAll(cond)},
 				parent: parent,
 			}
 			rules = append(rules, r)
@@ -275,10 +310,14 @@ func parseEximFilter(content string) []filterRule {
 	out := make([]filterRule, 0, len(rules))
 	for _, r := range rules {
 		if len(r.rule.actions) > 0 {
-			out = append(out, flattenRuleNode(r))
+			rule, ok := flattenRuleNode(r, &budget)
+			if !ok {
+				return nil, errAccountFileTooLarge
+			}
+			out = append(out, rule)
 		}
 	}
-	return out
+	return out, nil
 }
 
 func tokenIs(t eximToken, word string) bool {
@@ -293,9 +332,17 @@ func isBareActionArg(t eximToken) bool {
 	return !controlWords[lower] && !actionVerbs[lower]
 }
 
-func flattenRuleNode(node *filterRuleNode) filterRule {
+func flattenRuleNode(node *filterRuleNode, budget *filterBudget) (filterRule, bool) {
 	var chain []*filterRuleNode
 	for n := node; n != nil; n = n.parent {
+		if !budget.take(1, len(n.rule.condition)) {
+			return filterRule{}, false
+		}
+		for _, action := range n.rule.actions {
+			if !budget.take(1, len(action.arg)) {
+				return filterRule{}, false
+			}
+		}
 		chain = append(chain, n)
 	}
 
@@ -312,18 +359,14 @@ func flattenRuleNode(node *filterRuleNode) filterRule {
 		out.actions = append(out.actions, r.actions...)
 	}
 	out.condition = strings.Join(conditions, " && ")
-	return out
+	return out, true
 }
 
 // conditionMatchesAll reports whether a filter condition fires on effectively
 // all mail: an unconditional rule, or one that only tests that an address or
 // header comparison is true for every normal email address.
-func conditionMatchesAll(cond string) bool {
-	c := strings.TrimSpace(cond)
-	if c == "" {
-		return true
-	}
-	return tokenExpressionMatchesAll(tokenizeExim(c))
+func conditionMatchesAll(cond []eximToken) bool {
+	return len(cond) == 0 || tokenExpressionMatchesAll(cond)
 }
 
 func tokenExpressionMatchesAll(toks []eximToken) bool {
@@ -365,27 +408,26 @@ func tokenTermMatchesAll(toks []eximToken) bool {
 		return tokenConjunctionMatchesAll(toks)
 	}
 
-	hasMatchAllComparison := false
-	for i := 0; i < len(toks); i++ {
-		if toks[i].str {
+	// Remember the operand so repeated comparisons never rescan the prefix.
+	hasAddressOperand, hasMatchAllComparison := false, false
+	for i, tok := range toks {
+		if tok.str {
 			continue
 		}
-		if strings.EqualFold(toks[i].text, "not") {
+		word := strings.ToLower(tok.text)
+		switch word {
+		case "not":
 			return false
+		case "and", "or", "then", "else", "(", ")":
+			hasAddressOperand = false
+		case "contains", "matches", "is":
+			if !hasAddressOperand || i+1 == len(toks) || !comparisonMatchesAllAddress(word, toks[i+1].text) {
+				return false
+			}
+			hasMatchAllComparison = true
+		default:
+			hasAddressOperand = hasAddressOperand || tokenLooksAddressOperand(word)
 		}
-	}
-	for i := 0; i+1 < len(toks); i++ {
-		if toks[i].str {
-			continue
-		}
-		op := strings.ToLower(toks[i].text)
-		if !isAddressComparisonOperator(op) {
-			continue
-		}
-		if !comparisonMatchesAllAddress(op, toks[i+1].text) || !comparisonHasAddressOperand(toks, i) {
-			return false
-		}
-		hasMatchAllComparison = true
 	}
 	return hasMatchAllComparison
 }
@@ -449,14 +491,6 @@ func outerParensEncloseAll(toks []eximToken) bool {
 	return depth == 0
 }
 
-func isAddressComparisonOperator(op string) bool {
-	switch op {
-	case "contains", "matches", "is":
-		return true
-	}
-	return false
-}
-
 func comparisonMatchesAllAddress(op, value string) bool {
 	v := strings.ToLower(strings.TrimSpace(value))
 	switch op {
@@ -469,27 +503,6 @@ func comparisonMatchesAllAddress(op, value string) bool {
 		}
 	case "is":
 		return v == "*@*"
-	}
-	return false
-}
-
-func comparisonHasAddressOperand(toks []eximToken, opIndex int) bool {
-	for i := opIndex - 1; i >= 0; i-- {
-		if toks[i].str {
-			continue
-		}
-		word := strings.ToLower(toks[i].text)
-		switch word {
-		case "and", "or", "then", "else":
-			return false
-		case "(", ")":
-			return false
-		case "not":
-			continue
-		}
-		if tokenLooksAddressOperand(word) {
-			return true
-		}
 	}
 	return false
 }
@@ -678,36 +691,30 @@ func pipeCommandEscape(s string) (byte, int) {
 // :copy redirects. Other stealth patterns remain non-suppressible.
 func scoreFilterRules(rules []filterRule, mb filterMailbox, localDomains map[string]bool, known []string) []filterFinding {
 	var out []filterFinding
-	seen := map[string]bool{}
+	seen := map[string]int{}
 	add := func(f filterFinding) {
 		key := f.kind + "|" + f.dest
-		if seen[key] {
-			// Multiple rules in one file can target the same destination. If
-			// any occurrence prevents local delivery, keep that stronger
-			// evidence instead of letting an earlier copy-forward hide it.
+		if i, ok := seen[key]; ok {
+			// A destructive delivery outranks an earlier copy to the same address.
 			if f.kind == "exfil" && !f.retainsLocalCopy {
-				for i := range out {
-					if out[i].kind == f.kind && out[i].dest == f.dest {
-						out[i] = f
-						break
-					}
-				}
+				out[i] = f
 			}
 			return
 		}
-		if f.kind == "forwarder" && seen["exfil|"+f.dest] {
-			return
-		}
-		if f.kind == "exfil" && seen["forwarder|"+f.dest] {
-			delete(seen, "forwarder|"+f.dest)
-			for i := range out {
-				if out[i].kind == "forwarder" && out[i].dest == f.dest {
-					out = append(out[:i], out[i+1:]...)
-					break
-				}
+		if f.kind == "forwarder" {
+			if _, ok := seen["exfil|"+f.dest]; ok {
+				return
 			}
 		}
-		seen[key] = true
+		if f.kind == "exfil" {
+			if i, ok := seen["forwarder|"+f.dest]; ok {
+				// Compact once at the end so other indices stay valid and
+				// findings retain the order of the surviving actions.
+				out[i] = filterFinding{}
+				delete(seen, "forwarder|"+f.dest)
+			}
+		}
+		seen[key] = len(out)
 		out = append(out, f)
 	}
 
@@ -803,7 +810,7 @@ func scoreFilterRules(rules []filterRule, mb filterMailbox, localDomains map[str
 		}
 	}
 
-	return out
+	return slices.DeleteFunc(out, func(f filterFinding) bool { return f.kind == "" })
 }
 
 func stealthReason(retainsLocalCopy, devNull, matchAll bool) string {
@@ -922,7 +929,11 @@ func CheckMailFilters(ctx context.Context, cfg *config.Config, st *state.Store) 
 			applyMailFilterCorroboration(collected)
 			return findingsFromPending(collected)
 		}
-		data, err := osFS.ReadFile(path)
+		data, err := readLinkedTenantFile(path)
+		var rules []filterRule
+		if err == nil {
+			rules, err = parseEximFilter(string(data))
+		}
 		if pending, oversized := oversizedMailFilter(ctx, path, mailboxFromFilterPath(path), mailFilterMechanismExim, err); oversized {
 			collected = append(collected, pending)
 			if st.Baselining() {
@@ -943,7 +954,6 @@ func CheckMailFilters(ctx context.Context, cfg *config.Config, st *state.Store) 
 		}
 
 		mb := mailboxFromFilterPath(path)
-		rules := parseEximFilter(string(data))
 		collected = append(collected, mailFilterPendings(path, mb, rules, localDomains, cfg.EmailProtection.KnownForwarders, isNew, mailFilterMechanismExim)...)
 	}
 
@@ -1133,7 +1143,11 @@ func scanSieveMailFilters(ctx context.Context, db *store.DB, cfg *config.Config,
 		if ctx.Err() != nil {
 			return out, false
 		}
-		data, err := osFS.ReadFile(path)
+		data, err := readLinkedTenantFile(path)
+		var rules []filterRule
+		if err == nil {
+			rules, err = parseSieveFilter(string(data))
+		}
 		if pending, oversized := oversizedMailFilter(ctx, path, mailboxFromSievePath(path), mailFilterMechanismSieve, err); oversized {
 			// A deduplicated active link may change before the store merge.
 			for _, pointer := range activePointers[path] {
@@ -1165,7 +1179,6 @@ func scanSieveMailFilters(ctx context.Context, db *store.DB, cfg *config.Config,
 		}
 		mb := mailboxFromSievePath(path)
 		contentKey := mb.String() + "\x00" + currentHash
-		rules := parseSieveFilter(string(data))
 		pending := mailFilterPendings(path, mb, rules, localDomains, cfg.EmailProtection.KnownForwarders, isNew, mailFilterMechanismSieve)
 		if len(pending) > 0 && !reportedContent[contentKey] {
 			reportedContent[contentKey] = true

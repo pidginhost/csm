@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -665,6 +666,21 @@ func TestClient_OptOutStillRejectsStaleTimestamp(t *testing.T) {
 	c := New(Config{URL: srv.URL, HMACSecret: "panel-secret", RequireResponseSignature: &optOut, Timeout: time.Second})
 	if _, err := c.Ask(context.Background(), Request{IP: "1.2.3.4"}); err == nil {
 		t.Fatal("expected rejection of stale timestamp even with signature opt-out")
+	}
+}
+
+// The distance to a time centuries ahead does not fit in a duration.
+func TestClient_RejectsFarFutureTimestamp(t *testing.T) {
+	for _, timestamp := range []int64{time.Now().Add(10 * time.Minute).Unix(), 20_000_000_000, math.MaxInt64, math.MinInt64} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_ = json.NewEncoder(w).Encode(Response{Verdict: "allow", Timestamp: timestamp})
+		}))
+		optOut := false
+		c := New(Config{URL: srv.URL, HMACSecret: "panel-secret", RequireResponseSignature: &optOut, Timeout: time.Second})
+		if _, err := c.Ask(context.Background(), Request{IP: "192.0.2.1"}); ClassOf(err) != ClassReplay {
+			t.Errorf("timestamp %d: err = %v, want a replay error", timestamp, err)
+		}
+		srv.Close()
 	}
 }
 

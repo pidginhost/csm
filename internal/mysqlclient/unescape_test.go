@@ -2,6 +2,15 @@ package mysqlclient
 
 import "testing"
 
+func mustBatchEscape(t *testing.T, s string) string {
+	t.Helper()
+	escaped, err := mysqlBatchEscape(s, maxResultBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return escaped
+}
+
 // TestBatchUnescape_RoundTripsBatchEscape proves BatchUnescape is the exact
 // inverse of mysqlBatchEscape: any value survives escape-then-unescape
 // byte-for-byte. This is the property the wp_options auto-clean relies on so
@@ -36,7 +45,7 @@ func TestBatchUnescape_RoundTripsBatchEscape(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			escaped := mysqlBatchEscape(tc.in)
+			escaped := mustBatchEscape(t, tc.in)
 			got := BatchUnescape(escaped)
 			if got != tc.in {
 				t.Fatalf("round-trip mismatch\n in:      %q\n escaped: %q\n got:     %q", tc.in, escaped, got)
@@ -52,7 +61,7 @@ func TestBatchUnescape_RoundTripsAllByteValues(t *testing.T) {
 	}
 
 	in := string(allBytes)
-	escaped := mysqlBatchEscape(in)
+	escaped := mustBatchEscape(t, in)
 	got := BatchUnescape(escaped)
 	if got != in {
 		t.Fatalf("all-byte round-trip mismatch\nescaped: %q\n got: %q\nwant: %q", escaped, got, in)
@@ -63,7 +72,7 @@ func TestBatchUnescape_RoundTripsAllByteValues(t *testing.T) {
 // corruption bug: the batch output for a real newline is the two-byte sequence
 // backslash-n, and BatchUnescape must turn it back into one 0x0A byte.
 func TestBatchUnescape_NewlineNotLeftLiteral(t *testing.T) {
-	escaped := mysqlBatchEscape("line1\nline2")
+	escaped := mustBatchEscape(t, "line1\nline2")
 	if escaped != `line1\nline2` {
 		t.Fatalf("precondition: batch escape of newline = %q, want literal backslash-n", escaped)
 	}

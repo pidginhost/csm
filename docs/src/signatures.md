@@ -277,7 +277,7 @@ When the URL has a standalone `{version}` path segment, CSM first reads a plain-
 | The pointer is not published | Falls back to the upstream GitHub release tag. |
 | A mirror network error or server error | Fails the update and does not fall back, because GitHub may name a release the mirror has not signed yet. |
 
-CSM accepts only short tag tokens from the pointer. The ZIP signature still gates installation.
+CSM accepts only short tag tokens from the pointer. The update fails if the pointer exceeds 128 bytes, the release information exceeds 1 MiB or the archive exceeds 20 MiB. The ZIP signature still gates installation.
 
 ### Tiers
 

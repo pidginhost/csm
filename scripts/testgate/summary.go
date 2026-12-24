@@ -53,6 +53,7 @@ var (
 	coverageLine = regexp.MustCompile(`^coverage: [0-9]+\.[0-9]+% of statements in \./internal/\.\.\.$`)
 	fixtureScan  = regexp.MustCompile(`^[1-9][0-9]* fixture file\(s\) checked; no disallowed IPv4 literals\.\n[1-9][0-9]* file\(s\) scanned for private terms; none found\.\n$`)
 	promtoolPass = regexp.MustCompile(`^Checking docs/src/examples/prometheus-scrape\.yml\n SUCCESS: docs/src/examples/prometheus-scrape\.yml is valid prometheus config file syntax\n\n$`)
+	parserReach  = regexp.MustCompile(`^Parser inventory: [1-9][0-9]* parsers, [1-9][0-9]* reached by their fuzz target\.\n$`)
 )
 
 var suites = []suite{
@@ -77,6 +78,7 @@ var gates = []suite{
 	{"Known vulnerabilities", sarifGate("gate-results/govulncheck.sarif", "govulncheck")},
 	{"Fixture privacy", textGate("gate-results/fixtures.txt", fixtureScan)},
 	{"Prometheus example", textGate("gate-results/promtool.txt", promtoolPass)},
+	{"Parser fuzz targets", textGate("gate-results/parsers.txt", parserReach)},
 }
 
 func readReport(dir, name string) ([]byte, error) {

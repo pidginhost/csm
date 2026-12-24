@@ -27,6 +27,7 @@ import (
 	"bufio"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -59,6 +60,10 @@ type Creds struct {
 // falls back to the Unix socket path the mysql CLI uses on cPanel
 // hosts; this matches the historical default when -h was omitted.
 func (c Creds) dsn() string {
+	return c.driverConfig().FormatDSN()
+}
+
+func (c Creds) driverConfig() *mysql.Config {
 	cfg := mysql.NewConfig()
 	cfg.User = c.User
 	cfg.Passwd = c.Password
@@ -70,7 +75,7 @@ func (c Creds) dsn() string {
 	cfg.Loc = time.Local
 
 	cfg.Net, cfg.Addr = c.networkAddr()
-	return cfg.FormatDSN()
+	return cfg
 }
 
 func (c Creds) networkAddr() (string, string) {
@@ -149,35 +154,92 @@ func PerAccountQuery(ctx context.Context, creds Creds, query string, args ...any
 	if fn := getPerAccountQueryMock(); fn != nil {
 		return fn(ctx, creds, query, args...)
 	}
-	db, err := sql.Open("mysql", creds.dsn())
+	var out []string
+	err := withAccount(ctx, creds, maxResultBytes, func(ctx context.Context, db *sql.DB) (err error) {
+		out, err = runQuery(ctx, db, query, args...)
+		return err
+	})
 	if err != nil {
-		return nil, fmt.Errorf("mysqlclient: open: %w", err)
+		return nil, err
 	}
+	return out, nil
+}
+
+// withAccount runs use on one short-lived connection that delivers at most
+// limit bytes.
+func withAccount(ctx context.Context, creds Creds, limit int, use func(context.Context, *sql.DB) error) error {
+	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
+	defer cancel()
+	ctx, abort := context.WithCancelCause(ctx)
+	defer abort(nil)
+	cfg := creds.driverConfig()
+	cfg.DialFunc = func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+		var d net.Dialer
+		raw, err := d.DialContext(dialCtx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		return newQueryConn(ctx, raw, limit, abort), nil
+	}
+	connector, err := mysql.NewConnector(cfg)
+	if err != nil {
+		return fmt.Errorf("mysqlclient: open: %w", err)
+	}
+	db := sql.OpenDB(connector)
 	defer func() { _ = db.Close() }()
-	// Single short-lived call: cap idle pool to avoid leaking
-	// connections on per-account scans across many tenants.
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(0)
-	db.SetConnMaxLifetime(queryTimeout)
 
-	return runQuery(ctx, db, query, args...)
+	err = use(ctx, db)
+	// The driver can translate a failed socket read into ErrInvalidConn.
+	if errors.Is(context.Cause(ctx), ErrResultTooLarge) {
+		return ErrResultTooLarge
+	}
+	return err
+}
+
+// The driver assembles packets before handing a row to database/sql. It
+// also drains unread rows on Close after detaching its cancellation handler.
+// Bound both on the single-use connection, including the handshake.
+type queryConn struct {
+	net.Conn
+	readMu    sync.Mutex
+	remaining int
+	abort     context.CancelCauseFunc
+}
+
+func newQueryConn(ctx context.Context, raw net.Conn, limit int, abort context.CancelCauseFunc) *queryConn {
+	context.AfterFunc(ctx, func() { _ = raw.Close() })
+	return &queryConn{Conn: raw, remaining: limit, abort: abort}
+}
+
+func (c *queryConn) Read(p []byte) (int, error) {
+	// net.Conn permits concurrent reads. Reserve and charge each read
+	// together, without blocking cancellation or writes.
+	c.readMu.Lock()
+	defer c.readMu.Unlock()
+	if c.remaining == 0 {
+		c.abort(ErrResultTooLarge)
+		return 0, ErrResultTooLarge
+	}
+	n, err := c.Conn.Read(p[:min(len(p), c.remaining)])
+	c.remaining -= n
+	return n, err
 }
 
 // PerAccountExec returns the number of rows changed using the same account
 // and schema as PerAccountQuery.
 func PerAccountExec(ctx context.Context, creds Creds, stmt string, args ...any) (int64, error) {
-	db, err := sql.Open("mysql", creds.dsn())
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = db.Close() }()
-	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
-	defer cancel()
-	res, err := db.ExecContext(ctx, stmt, args...)
-	if err != nil {
-		return 0, err
-	}
-	return res.RowsAffected()
+	var changed int64
+	err := withAccount(ctx, creds, maxResultBytes, func(ctx context.Context, db *sql.DB) error {
+		res, err := db.ExecContext(ctx, stmt, args...)
+		if err != nil {
+			return err
+		}
+		changed, err = res.RowsAffected()
+		return err
+	})
+	return changed, err
 }
 
 // PerAccountQueryFunc is the signature SetPerAccountQueryForTest accepts.
@@ -215,7 +277,19 @@ func runQuery(ctx context.Context, db *sql.DB, query string, args ...any) ([]str
 		return nil, fmt.Errorf("mysqlclient: query: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
+	return collectRows(rows, maxResultBytes)
+}
 
+// maxResultBytes bounds one result. An account chooses the server its site
+// uses, and that server can ignore every LIMIT.
+const maxResultBytes = 256 << 20
+
+// ErrResultTooLarge means the query could not be checked in full.
+var ErrResultTooLarge = errors.New("mysqlclient: result is too large")
+
+// collectRows formats rows as `mysql -N -B` prints them.
+func collectRows(rows *sql.Rows, limit int) ([]string, error) {
+	const rowOverhead = 64
 	cols, err := rows.Columns()
 	if err != nil {
 		return nil, fmt.Errorf("mysqlclient: columns: %w", err)
@@ -227,18 +301,28 @@ func runQuery(ctx context.Context, db *sql.DB, query string, args ...any) ([]str
 		scanArgs[i] = &raw[i]
 	}
 	for rows.Next() {
-		if err := rows.Scan(scanArgs...); err != nil {
+		if err = rows.Scan(scanArgs...); err != nil {
 			return nil, fmt.Errorf("mysqlclient: scan: %w", err)
+		}
+		// Reserve space for the row and its separators before escaping
+		// any fields. A single field can exceed the remaining budget.
+		limit -= rowOverhead + max(0, len(cols)-1)
+		if limit < 0 {
+			return nil, ErrResultTooLarge
 		}
 		parts := make([]string, len(cols))
 		for i, v := range raw {
 			if v.Valid {
-				parts[i] = mysqlBatchEscape(v.String)
+				parts[i], err = mysqlBatchEscape(v.String, limit)
+				if err != nil {
+					return nil, err
+				}
 			} else {
-				// `mysql -N -B` prints NULL for SQL NULL; preserve
-				// that so legacy parsers that key off the literal
-				// see the same bytes.
 				parts[i] = "NULL"
+			}
+			limit -= len(parts[i])
+			if limit < 0 {
+				return nil, ErrResultTooLarge
 			}
 		}
 		out = append(out, strings.Join(parts, "\t"))
@@ -249,25 +333,35 @@ func runQuery(ctx context.Context, db *sql.DB, query string, args ...any) ([]str
 	return out, nil
 }
 
-func mysqlBatchEscape(s string) string {
-	var b strings.Builder
+var batchEscapes = [256]byte{0: '0', '\n': 'n', '\r': 'r', '\t': 't', '\\': '\\'}
+
+func mysqlBatchEscape(s string, limit int) (string, error) {
+	size := len(s)
+	if size > limit {
+		return "", ErrResultTooLarge
+	}
 	for i := 0; i < len(s); i++ {
-		switch s[i] {
-		case 0:
-			b.WriteString(`\0`)
-		case '\n':
-			b.WriteString(`\n`)
-		case '\r':
-			b.WriteString(`\r`)
-		case '\t':
-			b.WriteString(`\t`)
-		case '\\':
-			b.WriteString(`\\`)
-		default:
+		if batchEscapes[s[i]] != 0 {
+			size++
+			if size > limit {
+				return "", ErrResultTooLarge
+			}
+		}
+	}
+	if size == len(s) {
+		return s, nil
+	}
+	var b strings.Builder
+	b.Grow(size)
+	for i := 0; i < len(s); i++ {
+		if escaped := batchEscapes[s[i]]; escaped != 0 {
+			b.WriteByte('\\')
+			b.WriteByte(escaped)
+		} else {
 			b.WriteByte(s[i])
 		}
 	}
-	return b.String()
+	return b.String(), nil
 }
 
 // BatchUnescape is the exact inverse of mysqlBatchEscape (and of `mysql -N -B`

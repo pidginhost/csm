@@ -152,6 +152,12 @@ func (o phpHandlerOverlay) mergeHtaccess(content []byte) phpHandlerOverlay {
 func parsePHPHandlerDirectives(content []byte) phpHandlerOverlay {
 	var overlay phpHandlerOverlay
 	var contexts []phpHandlerOverlay
+	// Merging is a union, so a context already merged is not walked again.
+	merged := 0
+	merge := func() {
+		mergeContext(&overlay, contexts[merged:])
+		merged = len(contexts)
+	}
 
 	for _, logical := range joinHtaccessContinuations(strings.Split(string(content), "\n")) {
 		line := strings.TrimSpace(logical.text)
@@ -165,6 +171,7 @@ func parsePHPHandlerDirectives(content []byte) phpHandlerOverlay {
 		if closesPHPHandlerContext(line) {
 			if len(contexts) > 0 {
 				contexts = contexts[:len(contexts)-1]
+				merged = min(merged, len(contexts))
 			}
 			continue
 		}
@@ -184,7 +191,7 @@ func parsePHPHandlerDirectives(content []byte) phpHandlerOverlay {
 			// Remaining fields are extensions.
 			addExtensions(&overlay, normalizedExts(fields[2:]))
 			if len(fields) == 2 {
-				mergeContext(&overlay, contexts)
+				merge()
 			}
 		case "sethandler", "forcetype":
 			if !handlerIsPHP(handler) {
@@ -195,10 +202,8 @@ func parsePHPHandlerDirectives(content []byte) phpHandlerOverlay {
 				addExtensions(&overlay, exts)
 				continue
 			}
-			if mergeContext(&overlay, contexts) {
-				continue
-			}
 			if len(contexts) > 0 {
+				merge()
 				continue
 			}
 			// No extension or file filter: the handler applies to every
@@ -345,14 +350,12 @@ func addExtensions(overlay *phpHandlerOverlay, exts []string) {
 	}
 }
 
-func mergeContext(overlay *phpHandlerOverlay, contexts []phpHandlerOverlay) bool {
-	merged := false
+func mergeContext(overlay *phpHandlerOverlay, contexts []phpHandlerOverlay) {
 	for _, ctx := range contexts {
 		if ctx.unrestricted {
 			// The container selects files by name: the handler can reach
 			// any file in the directory, so every file must be analysed.
 			overlay.scanAll = true
-			merged = true
 		}
 		if len(ctx.exts) > 0 {
 			if overlay.exts == nil {
@@ -360,7 +363,6 @@ func mergeContext(overlay *phpHandlerOverlay, contexts []phpHandlerOverlay) bool
 			}
 			for ext := range ctx.exts {
 				overlay.exts[ext] = struct{}{}
-				merged = true
 			}
 		}
 		if len(ctx.names) > 0 {
@@ -369,11 +371,9 @@ func mergeContext(overlay *phpHandlerOverlay, contexts []phpHandlerOverlay) bool
 			}
 			for name := range ctx.names {
 				overlay.names[name] = struct{}{}
-				merged = true
 			}
 		}
 	}
-	return merged
 }
 
 func openPHPHandlerContext(line string) (phpHandlerOverlay, bool) {

@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -45,7 +46,7 @@ func TestParseValiasLineKeepsSafeQuotedBuiltins(t *testing.T) {
 }
 
 func TestSplitValiasDestsDoesNotHideAfterUnterminatedQuote(t *testing.T) {
-	dests := splitValiasDests(`"local@example.com, attacker@external.test`)
+	dests := slices.Collect(splitValiasDests(`"local@example.com, attacker@external.test`))
 	if len(dests) != 2 {
 		t.Fatalf("dests = %#v, want two conservatively split destinations", dests)
 	}
@@ -55,7 +56,7 @@ func TestSplitValiasDestsDoesNotHideAfterUnterminatedQuote(t *testing.T) {
 }
 
 func TestSplitValiasDestsExposesPipeAfterUnterminatedQuote(t *testing.T) {
-	dests := splitValiasDests(`"|/home/bob/dropper, local@example.com`)
+	dests := slices.Collect(splitValiasDests(`"|/home/bob/dropper, local@example.com`))
 	if len(dests) != 2 || !IsPipeForwarder(dests[0]) {
 		t.Fatalf("unterminated quote hid pipe destination: %#v", dests)
 	}

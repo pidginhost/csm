@@ -16,6 +16,10 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - With file quarantine on, CSM takes new libraries that no package owns off the system preload list and records how to undo it.
 - Abuse reports and responses to the central abuse list now use only addresses read from sources that local accounts cannot write.
 - Abuse reports now skip allowed and whitelisted addresses, trusted proxies and the server's own addresses.
+- CSM limits how much data it unpacks from a downloaded WordPress plugin or GeoIP archive.
+- CSM reports when site files, mail filters, mail headers, database results or service replies are too large to check in full.
+- CSM checks the date on verdict callback replies more strictly.
+- CSM masks more passwords and tokens in the process command lines it records.
 
 ### Added
 
@@ -33,6 +37,10 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 ### Fixed
 
 - Queued findings now survive a restart even when a subnet spray includes an invalid timestamp.
+- An incomplete release reply no longer hides an available CSM update.
+- Escaped quotes in a mail filter no longer change which messages CSM thinks the filter matches.
+- Realtime monitoring now follows bind mounts whose names contain nonbreaking spaces.
+- A threat feed download that breaks off no longer replaces the complete list.
 - Installing the CSM package in an unprivileged container now completes, with a warning when the container cannot protect the CSM binary.
 - If package removal stops, CSM explains what to fix and reports whether the service is running or its status is unknown.
 - CSM still reports successful cPanel logins from several addresses without blocking or challenging any of them.

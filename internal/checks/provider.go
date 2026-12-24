@@ -244,6 +244,20 @@ func readLinkedTenantSettings(path string) ([]byte, error) {
 	return readAccountSettings(f)
 }
 
+// readLinkedTenantFile is readLinkedTenantSettings for a file an account could
+// want to keep from being read.
+func readLinkedTenantFile(path string) ([]byte, error) {
+	if _, production := osFS.(realOS); !production {
+		return osFS.ReadFile(path)
+	}
+	f, err := openLinkedReadable(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return readAccountSettings(f)
+}
+
 func openedFileHead(path string, limit int64, open func(realOS) (*os.File, error)) (data []byte, truncated bool, err error) {
 	if fs, production := osFS.(realOS); production {
 		var file *os.File

@@ -229,13 +229,11 @@ func (p *spoolPipeline) OnFile(path string) {
 // real age instead of being compressed into one instant.
 func (p *spoolPipeline) onFileAt(path string, at time.Time) {
 	h, err := emailspool.ParseHeaders(path)
-	if err != nil {
-		if p.eng != nil && p.eng.metrics != nil {
-			p.eng.metrics.SpoolReadErrors.Inc()
-		}
-		return
+	if (err != nil || h.Incomplete) && p.eng != nil && p.eng.metrics != nil {
+		p.eng.metrics.SpoolReadErrors.Inc()
 	}
-	if h.XPHPScript == "" {
+	// A folded field at the limit does not invalidate later headers.
+	if err != nil || h.XPHPScript == "" {
 		return
 	}
 	msgID := msgIDFromPath(path)

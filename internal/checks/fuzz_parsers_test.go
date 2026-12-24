@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -239,7 +240,11 @@ func FuzzExtractIPAfterKeyword(f *testing.F) {
 	f.Add("keyword at the end keyword=", "keyword=")
 	f.Add("ipv6 from 2001:db8::1 port 22", "from")
 	f.Fuzz(func(t *testing.T, line, keyword string) {
-		_ = extractIPAfterKeyword(line, keyword)
+		if ip := extractIPAfterKeyword(line, keyword); ip != "" {
+			if _, err := netip.ParseAddr(ip); err != nil || !strings.Contains(line, keyword) {
+				t.Fatalf("address %q without a matching field", ip)
+			}
+		}
 	})
 }
 
@@ -369,12 +374,12 @@ func FuzzSplitValiasDests(f *testing.F) {
 		f.Add(seed)
 	}
 	f.Fuzz(func(t *testing.T, input string) {
-		_ = splitValiasDests(input)
+		_ = slices.Collect(splitValiasDests(input))
 		// A quoted command can contain commas and escaped quotes without
 		// inventing destinations or absorbing the next forwarder.
 		command := "|/home/bob/" + input + "/relay"
 		escaped := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(command)
-		got := splitValiasDests(`"` + escaped + `", second@example.test`)
+		got := slices.Collect(splitValiasDests(`"` + escaped + `", second@example.test`))
 		if len(got) != 2 || got[0] != command || got[1] != "second@example.test" {
 			t.Fatalf("quoted pipe did not round-trip: input=%q destinations=%q", command, got)
 		}
@@ -446,7 +451,9 @@ func FuzzExtractPID(f *testing.F) {
 	f.Add("no pid here")
 	f.Add("PID: ")
 	f.Fuzz(func(t *testing.T, details string) {
-		_ = extractPID(details)
+		if pid := extractPID(details); pid != "" && (!strings.Contains(details, pid) || strings.ContainsAny(pid, " ,\t\n")) {
+			t.Fatalf("invalid PID field %q", pid)
+		}
 	})
 }
 
@@ -459,7 +466,9 @@ func FuzzExtractFilePath(f *testing.F) {
 	f.Add("/home/")
 	f.Add("/var/tmp/")
 	f.Fuzz(func(t *testing.T, message string) {
-		_ = extractFilePath(message)
+		if path := extractFilePath(message); path != "" && (!filepath.IsAbs(path) || !strings.Contains(message, path) || strings.ContainsAny(path, " ,\n")) {
+			t.Fatalf("invalid path %q", path)
+		}
 	})
 }
 
@@ -523,7 +532,12 @@ func FuzzExtractPHPDefine(f *testing.F) {
 	f.Add("define(")
 	f.Add("define(,,,,)")
 	f.Fuzz(func(t *testing.T, line string) {
-		_ = extractPHPDefine(line)
+		if value := extractPHPDefine(line); !strings.Contains(line, value) {
+			t.Fatal("value absent from input")
+		}
+		if got := extractPHPDefine("define('X', '" + line + "');"); got != line {
+			t.Fatal("quoted value changed")
+		}
 	})
 }
 
@@ -884,7 +898,10 @@ func FuzzParseDBFindingDetails(f *testing.F) {
 	f.Add("Option: only-option")
 	f.Add("")
 	f.Fuzz(func(t *testing.T, details string) {
-		_, _ = parseDBFindingDetails(details)
+		db, option := parseDBFindingDetails(details + "\nDatabase: shop\nOption: siteurl")
+		if db != "shop" || option != "siteurl" {
+			t.Fatalf("wrong database or option: %q %q", db, option)
+		}
 	})
 }
 
@@ -1122,7 +1139,14 @@ func FuzzParseEximFilter(f *testing.F) {
 	f.Add("")                        // empty
 	f.Add("# comment only\n")        // comment, no tokens
 	f.Fuzz(func(t *testing.T, content string) {
-		rules := parseEximFilter(content)
+		rules, err := parseEximFilter(content)
+		if err != nil && len(rules) != 0 {
+			t.Fatalf("%d rules with error %v", len(rules), err)
+		}
+		prefixed, err := parseEximFilter("save inbox\n" + content)
+		if err == nil && (len(prefixed) == 0 || len(prefixed[0].actions) == 0 || prefixed[0].actions[0].verb != "save" || prefixed[0].actions[0].arg != "inbox") {
+			t.Fatal("lost initial delivery")
+		}
 		mb := filterMailbox{localPart: "u", domain: "example.com"}
 		_ = scoreFilterRules(rules, mb, map[string]bool{"example.com": true}, nil)
 	})
@@ -1145,7 +1169,14 @@ func FuzzParseSieveFilter(f *testing.F) {
 	f.Add("")
 	f.Add("# comment only\n")
 	f.Fuzz(func(t *testing.T, content string) {
-		rules := parseSieveFilter(content)
+		rules, err := parseSieveFilter(content)
+		if err != nil && len(rules) != 0 {
+			t.Fatalf("%d rules with error %v", len(rules), err)
+		}
+		prefixed, err := parseSieveFilter("keep;\n" + content)
+		if err == nil && (len(prefixed) == 0 || len(prefixed[0].actions) == 0 || prefixed[0].actions[0].verb != "save" || prefixed[0].actions[0].arg != "$home/mail/INBOX") {
+			t.Fatal("lost initial delivery")
+		}
 		mb := filterMailbox{localPart: "u", domain: "example.com"}
 		_ = scoreFilterRules(rules, mb, map[string]bool{"example.com": true}, nil)
 		_ = sieveTestMatchesAll(tokenizeSieve(content))
@@ -1168,8 +1199,13 @@ func FuzzParseZoneSecurity(f *testing.F) {
 	f.Add("")
 	f.Add("\x00\x00 IN A 1.2.3.4")
 	f.Fuzz(func(t *testing.T, content string) {
-		_, _ = parseZoneSecurity([]byte(content), "example.com.")
-		_ = zoneUpdateTime([]byte(content))
+		sec, deleg := parseZoneSecurity([]byte(content), "example.com.")
+		if a, b := parseZoneSecurity([]byte("; comment\n"+content), "example.com."); a != sec || b != deleg {
+			t.Fatal("leading comment changed zone records")
+		}
+		if zoneUpdateTime([]byte("@ IN A 192.0.2.1\n"+content)) != 0 {
+			t.Fatal("accepted provenance after zone records")
+		}
 	})
 }
 
@@ -2087,6 +2123,74 @@ func FuzzPHPIndirectCallIndicators(f *testing.F) {
 		}
 		if again := phpIndirectCallIndicators("<?php " + src); strings.Join(again, "|") != strings.Join(got, "|") {
 			t.Fatalf("results differ between runs: %v and %v", got, again)
+		}
+	})
+}
+
+func FuzzFindingFields(f *testing.F) {
+	f.Add("connections from 192.0.2.0/24", "192.0.2.1:1234")
+	f.Add("Account: other\nName: changed", "")
+	f.Add("/home/bob/site.php", "")
+	f.Fuzz(func(t *testing.T, text, source string) {
+		finding := alert.Finding{Message: text, Details: text, SourceIP: source, TenantID: "alice"}
+		if path := extractWPConfigPath("File: /home/alice/wp-config.php - " + text); path != "/home/alice/wp-config.php" {
+			t.Fatalf("detail changed path %q", path)
+		}
+		if category := extractCategory("Category: sample\n" + text); category != "sample" {
+			t.Fatalf("category changed to %q", category)
+		}
+		if got := extractAccountFromFinding(finding); got != "alice" {
+			t.Fatalf("account %q", got)
+		}
+		unstructured := alert.Finding{Message: text}
+		if name := extractAccountFromFindingAt(unstructured, func() []string { return []string{"/home"} }); name != "" && !strings.Contains(text, "/home/"+name+"/") {
+			t.Fatal("attributed an account absent from the message")
+		}
+		if got := ExtractIPFromFinding(finding); got != "" {
+			if _, err := netip.ParseAddr(got); err != nil || source == "" {
+				t.Fatalf("address %q from %q", got, source)
+			}
+		}
+		if cidr := extractCIDRFromFinding(finding); cidr != "" {
+			if _, err := netip.ParsePrefix(cidr); err != nil {
+				t.Fatalf("network %q", cidr)
+			}
+		}
+		a, s, k, n := parseDBObjectFindingDetails("Account: alice\nSchema: shop\nKind: event\nBody:\n" + text)
+		if a != "alice" || s != "shop" || k != "event" || n != "" {
+			t.Fatalf("body changed object identity: %q %q %q %q", a, s, k, n)
+		}
+	})
+}
+
+func FuzzRequestComponents(f *testing.F) {
+	for _, path := range []string{"/wp-comments-post.php", "/a%2epng", "/___proxy_subdomain_mail/", "/../", "/%zz"} {
+		f.Add(path, "a=b")
+	}
+	f.Fuzz(func(t *testing.T, path, query string) {
+		path, _, _ = strings.Cut(path, "?")
+		uri := path + "?" + query
+		if isDisplayAssetProbe(path) != isDisplayAssetProbe(uri) || isCommentPost(path) != isCommentPost(uri) || IsProxiedPanelRequest(uri, true) != IsProxiedPanelRequest(path, true) || IsProxiedPanelRequest(uri, false) {
+			t.Fatal("query or non-central request changed path classification")
+		}
+		if !httpASNCrawlAmplified(uri+"&filter_size=1") || httpASNCrawlAmplified(path) {
+			t.Fatal("filter parameter misclassified")
+		}
+		if officialGoogleSignInURL("https://", "accounts.google.com/gsi/"+path) != officialGoogleSignInURL("https://", "accounts.google.com/gsi/"+uri) {
+			t.Fatal("query changed sign-in path")
+		}
+	})
+}
+
+func FuzzCredentialText(f *testing.F) {
+	f.Add([]byte("login"))
+	f.Add([]byte{0xff, 0xfe, 'a', 0})
+	f.Fuzz(func(t *testing.T, b []byte) {
+		if got := normalizeCredentialLogText(append([]byte{0xef, 0xbb, 0xbf}, b...)); string(got) != string(b) {
+			t.Fatal("UTF-8 body changed")
+		}
+		if got := normalizeCredentialLogText(append([]byte{0xff, 0xfe}, b...)); !utf8.Valid(got) || len(got) > 3*(len(b)/2) {
+			t.Fatal("invalid UTF-16 conversion")
 		}
 	})
 }

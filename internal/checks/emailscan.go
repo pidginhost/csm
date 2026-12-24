@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -24,7 +25,7 @@ const emailBodySampleSize = 65536 // Analyze the first 64KB of email body
 
 // maxSpoolHeaderBytes bounds the -H file read into memory. Exim's own header
 // size limit keeps real mail far below it.
-const maxSpoolHeaderBytes = 16 << 20
+const maxSpoolHeaderBytes = emailspool.MaxSpoolFileBytes
 
 // Suspicious mailer headers that indicate mass mailing scripts. PHPMailer is
 // deliberately absent: it is the default WordPress transport and appears on
@@ -135,7 +136,7 @@ func scanEximMessage(ctx context.Context, msgID, sender string) *alert.Finding {
 	// Keep checks within the bounded prefix, even when padding exceeds the
 	// field parser's per-line limit. The MIME parser already handles long
 	// lines within this buffer and retains headers preceding a malformed tail.
-	headerData, _, err := readRegularFileHead(headerPath, maxSpoolHeaderBytes)
+	headerData, truncated, err := readRegularFileHead(headerPath, maxSpoolHeaderBytes)
 	if err != nil {
 		// Exim removes a message as soon as it is delivered.
 		markScanReadError(ctx, "email_content", err)
@@ -143,6 +144,9 @@ func scanEximMessage(ctx context.Context, msgID, sender string) *alert.Finding {
 	}
 	mimeHeaders := emime.ParseSpoolMIMEHeaders(headerData)
 	parsed, err := emailspool.ParseHeadersReader(bytes.NewReader(headerData))
+	if truncated || parsed.Incomplete || errors.Is(err, bufio.ErrTooLong) {
+		markCheckIncomplete(ctx, "email_content")
+	}
 	if err != nil {
 		parsed = emailspool.Headers{
 			From:      mimeHeaders.Get("From"),

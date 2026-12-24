@@ -184,6 +184,8 @@ func containsIP(cidrFile string, ip net.IP) bool {
 	defer f.Close()
 
 	scanner := bufio.NewScanner(f)
+	// The download limits the file, not a line.
+	scanner.Buffer(nil, countryCIDRMaxBytes+1)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" || strings.HasPrefix(line, "#") {

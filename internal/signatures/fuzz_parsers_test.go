@@ -97,3 +97,24 @@ func FuzzSpamBase64Links(f *testing.F) {
 		}
 	})
 }
+
+func FuzzReloadRules(f *testing.F) {
+	f.Add(rulesYAML(1, 2))
+	f.Add([]byte("rules: ["))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		dir := t.TempDir()
+		installRules(t, dir, rulesYAML(1, 2))
+		scanner := NewScanner(dir)
+		installRules(t, dir, data)
+		err := scanner.Reload()
+		if scanner.RuleCount() == 0 {
+			t.Fatal("reload discarded every working rule")
+		}
+		if (err == nil) != (scanner.LoadError() == nil) {
+			t.Fatal("inconsistent rule load status")
+		}
+		if bytes.Equal(data, rulesYAML(1, 2)) && (err != nil || scanner.RuleCount() != 2 || scanner.Version() != 1) {
+			t.Fatal("lost installed rules")
+		}
+	})
+}

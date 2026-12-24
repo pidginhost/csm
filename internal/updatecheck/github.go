@@ -9,6 +9,7 @@ import (
 	"strings"
 )
 
+const maxReleaseBytes = 1 << 20
 const defaultGitHubReleasesURL = "https://api.github.com/repos/pidginhost/csm/releases/latest"
 
 // fetchGitHubLatest returns the newest tagged release version, with
@@ -32,9 +33,13 @@ func fetchGitHubLatest(ctx context.Context, hc *http.Client, url string) (string
 		return "", fmt.Errorf("github releases: status %d", resp.StatusCode)
 	}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxReleaseBytes+1))
 	if err != nil {
 		return "", err
+	}
+
+	if len(body) > maxReleaseBytes {
+		return "", fmt.Errorf("github releases: reply too large")
 	}
 
 	var payload struct {
@@ -43,9 +48,9 @@ func fetchGitHubLatest(ctx context.Context, hc *http.Client, url string) (string
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return "", err
 	}
-	tag := strings.TrimSpace(payload.TagName)
-	if tag == "" {
+	version := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(payload.TagName), "v"))
+	if version == "" {
 		return "", fmt.Errorf("github releases: empty tag_name")
 	}
-	return strings.TrimPrefix(tag, "v"), nil
+	return version, nil
 }

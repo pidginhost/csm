@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	neturl "net/url"
 	"os"
@@ -86,7 +85,7 @@ func fetchWPOrgPluginInfo(ctx context.Context, slug string) (store.PluginInfo, e
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readServiceReply(resp.Body)
 	if err != nil {
 		return store.PluginInfo{}, fmt.Errorf("wporg: reading response body: %w", err)
 	}
@@ -420,6 +419,7 @@ func refreshPluginCache(ctx context.Context, db *store.DB) {
 	var wg sync.WaitGroup
 	successCount := 0
 	var timeoutCount, execFailCount, parseFailCount, cleanupFailCount int
+	var inventoryLimited bool
 	slugsSeen := make(map[string]bool)
 	discoveredPaths := make(map[string]bool)
 
@@ -467,6 +467,9 @@ func refreshPluginCache(ctx context.Context, db *store.DB) {
 						coverage.record(wpPath, wpVerificationFailure(err, nil))
 						mu.Lock()
 						switch {
+						case commandOutputLimited(err):
+							inventoryLimited = true
+							execFailCount++
 						case errors.Is(err, context.DeadlineExceeded):
 							timeoutCount++
 						case errors.Is(err, errWPInventoryParse):
@@ -548,6 +551,9 @@ func refreshPluginCache(ctx context.Context, db *store.DB) {
 		}
 		info, err := fetchWPOrgPluginInfo(ctx, slug)
 		if err != nil {
+			if errors.Is(err, errServiceReplyTooLarge) {
+				inventoryLimited = true
+			}
 			// Not found on .org = premium/custom plugin, skip silently.
 			continue
 		}
@@ -565,6 +571,14 @@ func refreshPluginCache(ctx context.Context, db *store.DB) {
 				}
 			}
 		}
+	}
+
+	// Both consumers share the refresh stamp. Keep evaluating the sites
+	// that did answer, but never publish a limited refresh as complete.
+	if inventoryLimited {
+		markCheckIncomplete(ctx, "outdated_plugins")
+		markCheckIncomplete(ctx, "vulnerable_plugins")
+		return
 	}
 
 	// Only mark refresh as complete if the majority of sites refreshed

@@ -80,15 +80,17 @@ func CheckSupplyChain(ctx context.Context, cfg *config.Config, _ *state.Store) [
 		if ctx != nil && ctx.Err() != nil {
 			return findings
 		}
-		data, err := osFS.ReadFile(lock.path)
+		pkgs, err := lock.packages()
 		if err != nil {
+			if finding, oversized := OversizedFileFinding("supply_chain_vuln", lock.path, err); oversized {
+				findings = append(findings, finding)
+			}
 			markTenantReadError(ctx, "supply_chain", err)
 			if !os.IsNotExist(err) {
 				recordCoverageGapPaths(ctx, "supply_chain", coveragePathAliases(lock.path))
 			}
 			continue
 		}
-		pkgs := lock.parse(data)
 		for _, p := range pkgs {
 			for _, adv := range index[advisoryKey(p.Ecosystem, p.Name)] {
 				if versionVulnerable(p.Version, adv.Ranges) {
@@ -135,6 +137,14 @@ type lockfile struct {
 	path    string
 	account string
 	parse   func([]byte) []supplyChainPkg
+}
+
+func (l lockfile) packages() ([]supplyChainPkg, error) {
+	data, err := readLinkedTenantFile(l.path)
+	if err != nil {
+		return nil, err
+	}
+	return l.parse(data), nil
 }
 
 type packageLockDependency struct {

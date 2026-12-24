@@ -1040,7 +1040,7 @@ CSM checks each new AutoSSL log separately. If a read fails, CSM retries that lo
 - pipe to a command
 - blackhole all mail
 
-Sieve is what webmail-managed rules actually execute, so both are scanned.
+CSM scans both Exim and Sieve filters. In Exim conditions, quoted text stays literal even when it contains escaped quotes. If a filter exceeds the size or work limit, CSM reports the scan as incomplete.
 
 A forward that leaves the mailbox its own copy is what a webmail forward rule produces. Its severity depends on corroboration:
 

@@ -1771,6 +1771,8 @@ Re-check compares whole-file fingerprints, so an unchanged file can clear when Y
 
 ### WordPress atomic saves
 
+CSM declines to cache checksums when a WordPress plugin ZIP would require processing more than 100 times its download size. Files without a verified checksum still go through normal detection.
+
 For WordPress atomic saves, the intended basename can select a core or plugin checksum entry. Only a match against the complete event-file content verifies the file. Missing checksums, partial content, and modifications proceed through normal detection. The finding retains the actual event path.
 
 ### WordPress update staging

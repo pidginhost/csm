@@ -71,5 +71,7 @@ Version comparison is numeric per dotted segment. A leading `v` and any pre-rele
 
 ## Scope (current)
 
+CSM reports "File is too large to check" when a lockfile exceeds the account file limit.
+
 - Parsed: `composer.lock`, `package-lock.json` (npm lockfile v1, v2, v3).
 - Not yet parsed: `requirements.txt` / `Pipfile.lock` (Python), `Gemfile.lock` (Ruby), WordPress plugin manifests. These are follow-on ecosystems for the same matcher.

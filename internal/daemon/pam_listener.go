@@ -3,6 +3,7 @@ package daemon
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"os"
@@ -214,7 +215,11 @@ func (p *PAMListener) handleConnection(conn net.Conn) {
 	}
 	_ = conn.SetDeadline(time.Now().Add(1 * time.Second))
 
-	scanner := bufio.NewScanner(conn)
+	p.readEvents(conn)
+}
+
+func (p *PAMListener) readEvents(r io.Reader) {
+	scanner := bufio.NewScanner(r)
 	for scanner.Scan() {
 		line := scanner.Text()
 		p.processEvent(line)

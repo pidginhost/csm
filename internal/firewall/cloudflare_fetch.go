@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -49,6 +50,9 @@ func fetchCloudflareIPs(ctx context.Context, client *http.Client) (ipv4, ipv6 []
 }
 
 // fetchCIDRList fetches a URL and parses one CIDR per line.
+// The published lists hold a few dozen ranges.
+const maxCloudflareListBytes = 1 << 20
+
 func fetchCIDRList(ctx context.Context, client *http.Client, url string) ([]string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -64,10 +68,14 @@ func fetchCIDRList(ctx context.Context, client *http.Client, url string) ([]stri
 		return nil, fmt.Errorf("HTTP %d from %s", resp.StatusCode, url)
 	}
 
-	scanner := bufio.NewScanner(resp.Body)
+	limited := &io.LimitedReader{R: resp.Body, N: maxCloudflareListBytes + 1}
+	scanner := bufio.NewScanner(limited)
 	cidrs := parseCloudflareResponse(scanner)
 	if err := scanner.Err(); err != nil {
 		return nil, fmt.Errorf("reading %s: %w", url, err)
+	}
+	if limited.N <= 0 {
+		return nil, fmt.Errorf("list from %s is larger than %d bytes", url, maxCloudflareListBytes)
 	}
 	// A 200 with no ranges is an interstitial, a proxy page or a truncated
 	// body, never an empty Cloudflare list. Publishing it would flush every

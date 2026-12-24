@@ -3,6 +3,7 @@ package checks
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -121,6 +122,10 @@ type reputationCache struct {
 	// pruned from the in-memory view.
 	removed map[string]bool
 }
+
+// Keep the normal error score and backoff. Scans during backoff still
+// need to distinguish a limited reply from a complete lookup.
+const limitedReplyCategory = "error: oversized reputation reply"
 
 type reputationEntry struct {
 	Score     int       `json:"score"`
@@ -267,6 +272,9 @@ func CheckIPReputation(ctx context.Context, cfg *config.Config, scanState *state
 		if entry, ok := cache.Entries[ip]; ok {
 			age := time.Since(entry.CheckedAt)
 			if age >= 0 && age < cacheExpiry {
+				if entry.Score == -1 && entry.Category == limitedReplyCategory {
+					markCheckIncomplete(ctx, "ip_reputation")
+				}
 				if entry.Score >= abuseConfidenceThreshold {
 					appendReputationFinding(&findings, ip, source, "AbuseIPDB", entry.Score, entry.Category, entry.CheckedAt.Add(cacheExpiry))
 				} else {
@@ -392,9 +400,14 @@ func CheckIPReputation(ctx context.Context, cfg *config.Config, scanState *state
 				work.finish(true)
 				continue
 			}
+			category := fmt.Sprintf("error: %v", res.err)
+			if errors.Is(res.err, errServiceReplyTooLarge) {
+				category = limitedReplyCategory
+				markCheckIncomplete(ctx, "ip_reputation")
+			}
 			cache.set(q.ip, &reputationEntry{
 				Score:    -1,
-				Category: fmt.Sprintf("error: %v", res.err),
+				Category: category,
 				// CheckedAt is shifted into the past so time.Since returns
 				// ~(cacheExpiry-errorCacheExpiry) immediately; the Tier-3
 				// freshness check then flips false after a further
@@ -1217,7 +1230,11 @@ func queryAbuseIPDB(client *http.Client, ip, apiKey string, work *reputationQuer
 	}
 
 	var result abuseIPDBResponse
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	data, err := readServiceReply(resp.Body)
+	if err != nil {
+		return 0, "", err
+	}
+	if err := json.Unmarshal(data, &result); err != nil {
 		return 0, "", err
 	}
 

@@ -47,63 +47,13 @@ func validateZIPDirectoryEntry(file *zip.File) error {
 }
 
 // validateZIPDirectory checks the actual listing before archive/zip allocates
-// File objects. Its end record count is only a hint, even for ZIP64 archives.
+// File objects for it.
 func validateZIPDirectory(r io.ReaderAt, size int64, dir zipdir.Directory, walkCap int) error {
-	maxRecords := uint64(max(walkCap, 0)) // #nosec G115 -- clamped to nonnegative.
-	if dir.Records > maxRecords {
+	err := zipdir.Validate(r, size, dir, uint64(max(walkCap, 0))) // #nosec G115 -- clamped to nonnegative.
+	if errors.Is(err, zipdir.ErrScanLimit) {
 		return errArchiveWalk
 	}
-	// archive/zip accepts a shorter comment than zipdir.Read does. A second
-	// end record inside the comment must not select an unchecked directory.
-	tail := make([]byte, size-dir.EndOffset)
-	if _, err := r.ReadAt(tail, dir.EndOffset); err != nil {
-		return err
-	}
-	for i := len(tail) - zipdir.EndLen; i > 0; i-- {
-		if binary.LittleEndian.Uint32(tail[i:]) == zipdir.EndSignature {
-			return zipdir.ErrFormat
-		}
-	}
-	// archive/zip may fall back to the declared offset when the computed
-	// base is positive. Do not let it read an unchecked earlier listing.
-	if dir.DeclaredOffset < dir.Offset {
-		var sig [4]byte
-		if _, err := r.ReadAt(sig[:], dir.DeclaredOffset); err != nil {
-			return err
-		}
-		if binary.LittleEndian.Uint32(sig[:]) == zipdir.HeaderSignature {
-			return zipdir.ErrFormat
-		}
-	}
-	var header [zipdir.HeaderLen]byte
-	offset, remaining := dir.Offset, dir.Size
-	var records uint64
-	for remaining > 0 {
-		if records >= maxRecords {
-			return errArchiveWalk
-		}
-		if remaining < int64(len(header)) {
-			return zipdir.ErrFormat
-		}
-		if _, err := r.ReadAt(header[:], offset); err != nil {
-			return err
-		}
-		if binary.LittleEndian.Uint32(header[:]) != zipdir.HeaderSignature {
-			return zipdir.ErrFormat
-		}
-		n := int64(len(header)) + int64(binary.LittleEndian.Uint16(header[28:30])) +
-			int64(binary.LittleEndian.Uint16(header[30:32])) + int64(binary.LittleEndian.Uint16(header[32:34]))
-		if n > remaining {
-			return zipdir.ErrFormat
-		}
-		offset += n
-		remaining -= n
-		records++
-	}
-	if records != dir.Records {
-		return zipdir.ErrFormat
-	}
-	return nil
+	return err
 }
 
 const tarBlockSize = 512

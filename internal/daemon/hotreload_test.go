@@ -82,7 +82,10 @@ func TestPublishActiveConfigPurgesDryRunBlocksInLiveMode(t *testing.T) {
 	prevStore := store.Global()
 	prevActive := config.Active()
 	store.SetGlobal(db)
+	// An admission owner started by an earlier test leaves this set.
+	prevOwned := ownerKeepsDryRunExamples.Swap(false)
 	t.Cleanup(func() {
+		ownerKeepsDryRunExamples.Store(prevOwned)
 		config.SetActive(prevActive)
 		store.SetGlobal(prevStore)
 		_ = db.Close()

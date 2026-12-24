@@ -2,6 +2,7 @@ package txn
 
 import (
 	"bufio"
+	"context"
 	"io"
 	"net"
 	"net/netip"
@@ -9,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func FuzzListeners(f *testing.F) {
@@ -59,6 +61,32 @@ func FuzzSMTPReply(f *testing.F) {
 		err := readReply(bufio.NewReader(io.LimitReader(strings.NewReader(reply), maxGreeting)), code)
 		if (err == nil) != want {
 			t.Fatalf("reply accepted %v, want %v", err == nil, want)
+		}
+	})
+}
+
+func FuzzSMTPGreeting(f *testing.F) {
+	f.Add("ready", true)
+	f.Add("unavailable", false)
+	f.Fuzz(func(t *testing.T, text string, ok bool) {
+		text, _, _ = strings.Cut(text, "\n")
+		if len(text) > maxGreeting {
+			text = text[:maxGreeting]
+		}
+		code := "554"
+		if ok {
+			code = "220"
+		}
+		banner := code + " " + text + "\r\n"
+		addr, sent := fakeSMTP(t, banner)
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		err := smtpGreeting(ctx, addr)
+		if (err == nil) != (ok && len(banner+"221 bye\r\n") <= maxGreeting) {
+			t.Fatalf("unexpected greeting result: %v", err)
+		}
+		if err == nil && <-sent != "QUIT\r\n" {
+			t.Fatal("missing QUIT")
 		}
 	})
 }

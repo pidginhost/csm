@@ -3,6 +3,7 @@ package wpcheck
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -16,7 +17,10 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sync/semaphore"
 	"golang.org/x/sys/unix"
+
+	"github.com/pidginhost/csm/internal/zipdir"
 )
 
 // Plugin verification mirrors the core-file verification path: when an
@@ -224,6 +228,38 @@ func FetchPluginChecksums(slug, version string) (map[string]string, error) {
 
 const maxPluginZipBytes = 100 << 20 // 100 MB ceiling
 
+const (
+	// maxPluginUnpackedBytes caps all entries together. Anyone can publish a
+	// plugin, and entries below the entry cap can still add up to a bomb.
+	maxPluginUnpackedBytes = 1 << 30
+	// Apply the ratio across the archive. One repetitive file in a normal
+	// release should not prevent verification of the whole plugin.
+	maxPluginExpansionRatio = 100
+	// maxPluginZipDirectoryBytes caps the listing, which zip.NewReader loads
+	// into memory before the first entry is read.
+	maxPluginZipDirectoryBytes = 16 << 20
+)
+
+// maxPluginDownloads bounds the archives held in memory at once. The other
+// downloads wait for a slot; none is dropped.
+const maxPluginDownloads = 4
+
+var pluginDownloads = semaphore.NewWeighted(maxPluginDownloads)
+
+// Use the same shutdown signal for queued attempts and retry timers.
+type pluginDownloadContext struct {
+	context.Context
+	stop <-chan struct{}
+}
+
+func (c pluginDownloadContext) Done() <-chan struct{} { return c.stop }
+func (c pluginDownloadContext) Err() error {
+	if stopClosed(c.stop) {
+		return context.Canceled
+	}
+	return nil
+}
+
 // ErrPluginNotInWPOrg is returned when wordpress.org responds with HTTP 404
 // for a plugin slug+version. Plugins that are not in the wp.org repository
 // (paid forks, custom internal plugins, slugs that simply do not exist) need
@@ -247,13 +283,43 @@ func fetchPluginChecksumsFromURL(url, slug string) (map[string]string, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("plugin zip HTTP %d from %s", resp.StatusCode, url)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxPluginZipBytes))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxPluginZipBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("reading plugin zip: %w", err)
 	}
-	zr, err := zip.NewReader(bytes.NewReader(body), int64(len(body)))
+	if len(body) > maxPluginZipBytes {
+		return nil, errors.New("plugin zip exceeds download size limit")
+	}
+	return pluginZipChecksums(body, slug)
+}
+
+func pluginZipChecksums(body []byte, slug string) (map[string]string, error) {
+	archive := bytes.NewReader(body)
+	dir, err := zipdir.Read(archive, archive.Size(), maxPluginZipDirectoryBytes)
+	if err == nil {
+		err = zipdir.Validate(archive, archive.Size(), dir, maxPluginZipDirectoryBytes/zipdir.HeaderLen)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading plugin zip directory: %w", err)
+	}
+	zr, err := zip.NewReader(archive, archive.Size())
 	if err != nil {
 		return nil, fmt.Errorf("opening plugin zip: %w", err)
+	}
+	// The zip reader refuses an entry that is longer than it declares.
+	// Records can share one compressed stream, so its size counts as well.
+	remaining := uint64(maxPluginUnpackedBytes)
+	for _, zf := range zr.File {
+		cost := max(zf.CompressedSize64, zf.UncompressedSize64)
+		if cost > remaining {
+			return nil, fmt.Errorf("plugin zip exceeds the unpacked size limit of %d bytes", maxPluginUnpackedBytes)
+		}
+		remaining -= cost
+	}
+	// Use the actual download length. Multiple entries may refer to
+	// the same compressed bytes, so their sizes cannot be summed here.
+	if maxPluginUnpackedBytes-remaining > uint64(len(body))*maxPluginExpansionRatio {
+		return nil, errors.New("plugin zip exceeds expansion ratio limit")
 	}
 	out := make(map[string]string, len(zr.File))
 	prefix := slug + "/"
@@ -414,12 +480,13 @@ func (c *Cache) fetchPluginWithRetry(slug, version string, attempt int) {
 	backoffs := []time.Duration{1 * time.Minute, 5 * time.Minute, 15 * time.Minute, 1 * time.Hour}
 	key := pluginKey(slug, version)
 
-	if c.isStopped() {
+	ctx := pluginDownloadContext{context.Background(), c.currentStopCh()}
+	if err := pluginDownloads.Acquire(ctx, 1); err != nil {
 		c.clearFetching(key)
 		return
 	}
-
 	checksums, err := FetchPluginChecksums(slug, version)
+	pluginDownloads.Release(1)
 	if err == nil {
 		c.setPluginChecksums(slug, version, checksums)
 		c.clearFetching(key)
