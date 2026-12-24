@@ -249,7 +249,9 @@ func kernelCareCovers(installed, build string) bool {
 	}
 	target, flavour := splitKernelRelease(installed)
 	patched, other := splitKernelRelease(release)
-	if other != flavour && (other != "" || !rpmArch.MatchString(flavour)) {
+	// KernelCare can leave out the architecture, also after a variant (".lve.el8").
+	arch, same := strings.CutPrefix(flavour, other)
+	if !same || arch != "" && !rpmArch.MatchString(arch) {
 		return false
 	}
 	// A patch level from a different kernel series proves nothing about
