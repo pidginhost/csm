@@ -207,6 +207,8 @@ eval(build($h));`
 		{"declared twice", `if ($old) { class Input extends External {} } ` + read + ` class Input {}`, 1},
 		{"PHP 7 comment", "#[Example] class Input {}\n" + read, 1},
 		{"PHP 7 comment on a function", "#[Example] function f() {} class Input {}\n" + read, 1},
+		{"PHP 7 comment on a trait", "#[Example] trait T {} class Input {}\n" + read, 1},
+		{"PHP 7 comment on a closure", "$f = #[Example] function () {}; class Input {}\n" + read, 1},
 		{"group import", `use Other\{Reply as ReflectionFunction, function f}; ` + strings.Replace(read, "Input", "ReflectionFunction", 1), 1},
 		{"local import", `declare(strict_types=1); namespace N { class Reply {} } namespace M { use N\{Reply as Input}; ` + read + "}", 0},
 		{"later import", `namespace N; function make() { return new Input; } use Other\Input; namespace N; class Input {} ` + read, 0},

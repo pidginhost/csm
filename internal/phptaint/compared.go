@@ -149,32 +149,22 @@ func (p *filePaths) createsUnknownClass(v *sharedVisitor) bool {
 		return class != nil && len(class.parents) == 0 && len(class.methods) == 0
 	}
 	known := make(map[string]bool)
-	var declare func(stmts []ast.Vertex) bool
-	declare = func(stmts []ast.Vertex) bool {
+	var declare func(stmts []ast.Vertex)
+	declare = func(stmts []ast.Vertex) {
 		for _, stmt := range stmts {
 			switch s := stmt.(type) {
 			case *ast.StmtNamespace:
-				if !declare(s.Stmts) {
-					return false
-				}
-			case *ast.StmtFunction:
-				if len(s.AttrGroups) != 0 {
-					return false
-				}
+				declare(s.Stmts)
 			case *ast.StmtClass:
-				if len(s.AttrGroups) != 0 {
-					return false
-				}
 				name := index.classes[stmt].name
 				known[name] = plain(stmt) && len(index.classNames[name]) == 1
 			}
 		}
-		return true
 	}
-	// PHP 7 treats #[ through the end of the line as a comment, so what follows
-	// an attribute may not exist there.
-	if !declare(index.top) {
-		clear(known)
+	// PHP 7 treats #[ through the end of the line as a comment, so a class
+	// after an attribute may not exist there.
+	if !v.attribute {
+		declare(index.top)
 	}
 	for _, n := range v.created {
 		if plain(n.Class) {
@@ -201,7 +191,10 @@ type sharedVisitor struct {
 	nodes      []ast.Vertex
 	created    []*ast.ExprNew
 	fileObject bool
+	attribute  bool
 }
+
+func (v *sharedVisitor) AttributeGroup(*ast.AttributeGroup) { v.attribute = true }
 
 func (v *sharedVisitor) NameNamePart(n *ast.NamePart) {
 	switch foldName(string(n.Value)) {
