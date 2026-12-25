@@ -33,19 +33,20 @@ type stringDecoder struct {
 	params []string
 	// option is what the second parameter holds: base64_decode's strict
 	// flag, or the greatest length a decompressor may return.
-	run func(text []byte, option, limit int) ([]byte, error)
+	transform func(text []byte, option, limit int) ([]byte, error)
+	format    compressedFormat
 }
 
 var stringDecoders = map[string]stringDecoder{
-	"base64_decode": {[]string{"string", "strict"}, decodeBase64},
-	"str_rot13":     {[]string{"string"}, mapBytes(rot13)},
-	"strrev":        {[]string{"string"}, reverseBytes},
-	"hex2bin":       {[]string{"string"}, decodeHex},
-	"urldecode":     {[]string{"string"}, decodePercent(true)},
-	"rawurldecode":  {[]string{"string"}, decodePercent(false)},
-	"gzinflate":     {[]string{"data", "max_length"}, inflate(rawFormat)},
-	"gzuncompress":  {[]string{"data", "max_length"}, inflate(zlibFormat)},
-	"gzdecode":      {[]string{"data", "max_length"}, inflate(gzipFormat)},
+	"base64_decode": {[]string{"string", "strict"}, decodeBase64, nil},
+	"str_rot13":     {[]string{"string"}, mapBytes(rot13), nil},
+	"strrev":        {[]string{"string"}, reverseBytes, nil},
+	"hex2bin":       {[]string{"string"}, decodeHex, nil},
+	"urldecode":     {[]string{"string"}, decodePercent(true), nil},
+	"rawurldecode":  {[]string{"string"}, decodePercent(false), nil},
+	"gzinflate":     {[]string{"data", "max_length"}, nil, rawFormat},
+	"gzuncompress":  {[]string{"data", "max_length"}, nil, zlibFormat},
+	"gzdecode":      {[]string{"data", "max_length"}, nil, gzipFormat},
 }
 
 // decodeBase64 follows PHP: unless strict, bytes outside the alphabet and
@@ -186,34 +187,53 @@ func decodePercent(plus bool) func([]byte, int, int) ([]byte, error) {
 // follows the data. PHP ignores anything after that.
 type compressedFormat func(in []byte) (header int, check func(rest, out []byte) bool)
 
-// inflate reports errMaybeDecoded for truncated data that ends well only with
-// the zero byte below: PHP gives up if its buffer fills at the same time.
-func inflate(format compressedFormat) func([]byte, int, int) ([]byte, error) {
-	return func(in []byte, most, limit int) ([]byte, error) {
-		// PHP hands zlib the string with its terminating zero byte, so data
-		// that lacks a final zero still decodes.
-		in = append(slices.Clip(in), 0)
-		header, check := format(in)
-		if header < 0 || most < 0 {
-			return nil, errNotDecoded
-		}
-		rest := bytes.NewReader(in[header:])
-		r := flate.NewReader(rest)
-		defer func() { _ = r.Close() }()
-		php := inflateCapacity(len(in), most)
-		out, err := io.ReadAll(io.LimitReader(r, int64(min(php, limit))+1))
-		switch {
-		case err != nil || len(out) > php:
-			return nil, errNotDecoded
-		case len(out) > limit:
-			return nil, errDecodeOutput
-		case check != nil && !check(in[len(in)-rest.Len():], out):
-			return nil, errNotDecoded
-		case check == nil && rest.Len() == 0:
-			return out, errMaybeDecoded
-		}
-		return out, nil
+// A file can contain many small, distinct compressed inputs. Reuse the
+// DEFLATE window within one analysis, even for malformed streams.
+type inflateWork struct {
+	reader    io.ReadCloser
+	discarded int
+}
+
+func (d stringDecoder) run(in []byte, option, limit int) ([]byte, error) {
+	return d.apply(in, option, limit, &inflateWork{})
+}
+
+func (d stringDecoder) apply(in []byte, option, limit int, work *inflateWork) ([]byte, error) {
+	if d.format != nil {
+		return inflate(d.format, in, option, limit, work)
 	}
+	return d.transform(in, option, limit)
+}
+
+// inflate reports errMaybeDecoded for truncated data that ends well only with
+// the zero byte below. PHP gives up if its buffer fills at the same time.
+func inflate(format compressedFormat, in []byte, most, limit int, work *inflateWork) ([]byte, error) {
+	// PHP hands zlib the string with its terminating zero byte, so data
+	// that lacks a final zero still decodes.
+	in = append(slices.Clip(in), 0)
+	header, check := format(in)
+	if header < 0 || most < 0 {
+		return nil, errNotDecoded
+	}
+	rest := bytes.NewReader(in[header:])
+	if work.reader == nil {
+		work.reader = flate.NewReader(rest)
+	} else if err := work.reader.(flate.Resetter).Reset(rest, nil); err != nil {
+		return nil, err
+	}
+	defer func() { _ = work.reader.Close() }()
+	php := inflateCapacity(len(in), most)
+	out, err := io.ReadAll(io.LimitReader(work.reader, int64(min(php, limit))+1))
+	switch {
+	case len(out) > limit && limit < php:
+		return nil, errDecodeOutput
+	case err != nil || len(out) > php || check != nil && !check(in[len(in)-rest.Len():], out):
+		work.discarded += len(out)
+		return nil, errNotDecoded
+	case check == nil && rest.Len() == 0:
+		return out, errMaybeDecoded
+	}
+	return out, nil
 }
 
 // inflateCapacity is the longest result PHP returns for an input of n bytes.

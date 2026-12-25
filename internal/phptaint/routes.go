@@ -72,6 +72,7 @@ func (p *filePaths) resolveFetches(ctx context.Context, all *scopeFacts) (resolv
 	}
 	out := resolvedPaths{returned: fetchGrades{}, executed: fetchGrades{}}
 	var open []int32
+	var decodedBody bool
 	for i, call := range fetches {
 		span, ok := spanOf(call)
 		if !ok {
@@ -82,6 +83,7 @@ func (p *filePaths) resolveFetches(ctx context.Context, all *scopeFacts) (resolv
 			basis := BasisLiteral
 			if !r.relations.remote(r.plainOf(paths[i])) {
 				basis = BasisDecoded
+				decodedBody = decodedBody || r.fetchScopes[i] != nil
 			}
 			out.returned[span] = setOf(directGrade(ConfidenceHigh, basis))
 		case value.starts&startsRequest != 0:
@@ -91,8 +93,14 @@ func (p *filePaths) resolveFetches(ctx context.Context, all *scopeFacts) (resolv
 			r.items[span] = true
 		}
 	}
-	if err == nil && len(open) > 0 {
-		err = r.followCallers(all, open, out)
+	if err == nil && (len(open) > 0 || decodedBody) {
+		// Even a constant decoded address must only reach calls of its
+		// own declaration, including qualified and imported calls.
+		r.helpers = r.indexHelpers(all)
+		err = r.err
+		if err == nil && len(open) > 0 {
+			err = r.followCallers(open, out)
+		}
 		out.targets = r.helpers.targets
 		if err != nil && err != errLocalityState {
 			return resolvedPaths{}, err
@@ -119,8 +127,7 @@ type routeFinder struct {
 // followCallers resolves the fetches whose path depends on a parameter. It
 // adds one caller at a time and stops as soon as the path is remote or no
 // longer depends on a parameter, so each call is judged by its own arguments.
-func (r *routeFinder) followCallers(all *scopeFacts, open []int32, out resolvedPaths) error {
-	r.helpers = r.indexHelpers(all)
+func (r *routeFinder) followCallers(open []int32, out resolvedPaths) error {
 	var routes []route
 	for _, i := range open {
 		if !r.step() {

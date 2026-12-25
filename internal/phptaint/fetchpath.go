@@ -324,7 +324,7 @@ func (g *pathGraph) link(from int32, l pathLink) {
 	}
 	g.eachText(from, func(text int32) {
 		if g.step() {
-			g.passText(text, l)
+			g.passText(from, text, l)
 		}
 	})
 }
@@ -342,6 +342,9 @@ func (g *pathGraph) plainOf(node int32) int32 {
 func (g *pathGraph) joinPlain(node, relation, plain int32, s starts) {
 	if !g.step() {
 		return
+	}
+	if s&(startsCut|startsGrown) != 0 && g.texts.muted[node] {
+		s &^= startsCut | startsGrown
 	}
 	n := &g.nodes[node]
 	united, err := g.relations.union(n.relation, relation)
@@ -664,10 +667,13 @@ func (g *pathGraph) build(e ast.Vertex, scope *frame, node int32) {
 			g.text(node, text)
 		}
 	case *ast.ScalarEncapsed:
-		g.concat(node, g.emptyNode(), v.Parts, scope, '"', false)
+		g.concat(node, v.Parts, scope, '"', false)
 	case *ast.ScalarHeredoc:
+		if span, ok := spanOf(v); ok && !g.work(1+(span.end-span.start)/64) {
+			return
+		}
 		nowdoc := v.OpenHeredocTkn != nil && bytes.IndexByte(v.OpenHeredocTkn.Value, '\'') >= 0
-		g.concat(node, g.emptyNode(), heredocParts(v.Parts), scope, 0, nowdoc)
+		g.concat(node, heredocParts(v.Parts), scope, 0, nowdoc)
 	case *ast.ScalarEncapsedStringVar:
 		if !g.chargeName(v.Name) {
 			return
@@ -685,6 +691,9 @@ func (g *pathGraph) build(e ast.Vertex, scope *frame, node int32) {
 		g.pair(node, g.expr(v.Left, scope), g.expr(v.Right, scope))
 	case *ast.ExprAssignConcat:
 		g.pair(node, g.expr(v.Var, scope), g.expr(v.Expr, scope))
+		if g.setsFirst(v, scope) {
+			g.pair(node, g.unsetStart(), g.expr(v.Expr, scope))
+		}
 	case *ast.ExprTernary:
 		if v.IfTrue == nil {
 			from(v.Cond, v.IfFalse)
@@ -729,6 +738,9 @@ func (g *pathGraph) build(e ast.Vertex, scope *frame, node int32) {
 
 // quoted removes the delimiters of a string literal, and returns which.
 func quoted(text []byte) ([]byte, byte) {
+	if len(text) >= 3 && lowerASCII(text[0]) == 'b' && text[1] == '"' {
+		text = text[1:]
+	}
 	if n := len(text); n >= 2 && text[0] == text[n-1] && (text[0] == '\'' || text[0] == '"') {
 		return text[1 : n-1], text[0]
 	}
@@ -741,9 +753,9 @@ func (g *pathGraph) pair(node, first, second int32) {
 	g.link(second, pathLink{kind: linkRight, to: node, other: first})
 }
 
-// concat joins text and the parts of an interpolated string, or of a run of
-// appends.
-func (g *pathGraph) concat(node, text int32, parts []ast.Vertex, scope *frame, quote byte, raw bool) {
+// concat joins the parts of an interpolated string.
+func (g *pathGraph) concat(node int32, parts []ast.Vertex, scope *frame, quote byte, raw bool) {
+	text := g.emptyNode()
 	for _, part := range parts {
 		if g.err != nil {
 			return
@@ -772,7 +784,7 @@ func heredocParts(parts []ast.Vertex) []ast.Vertex {
 	if !ok {
 		return parts
 	}
-	cut := bytes.LastIndexByte(last.Value, '\n')
+	cut := bytes.LastIndexAny(last.Value, "\r\n")
 	indent := last.Value[cut+1:]
 	out := append([]ast.Vertex(nil), parts...)
 	for i, part := range parts {
@@ -785,13 +797,34 @@ func heredocParts(parts []ast.Vertex) []ast.Vertex {
 			text = text[:max(cut, 0)]
 			text = bytes.TrimSuffix(text, []byte("\r"))
 		}
-		if i == 0 {
-			text = bytes.TrimPrefix(text, indent)
-		}
-		if len(indent) > 0 && bytes.IndexByte(text, '\n') >= 0 {
-			text = bytes.ReplaceAll(text, append([]byte{'\n'}, indent...), []byte{'\n'})
+		if len(indent) > 0 {
+			text = stripHeredocIndent(text, indent, i == 0)
 		}
 		out[i] = &ast.ScalarEncapsedStringPart{Position: s.Position, Value: text}
+	}
+	return out
+}
+
+// Only the first part starts at a line boundary. PHP strips even a
+// shorter prefix on a blank line and keeps any extra whitespace.
+func stripHeredocIndent(text, indent []byte, first bool) []byte {
+	out := make([]byte, 0, len(text))
+	for len(text) > 0 {
+		if first {
+			for _, c := range indent {
+				if len(text) == 0 || text[0] != c {
+					break
+				}
+				text = text[1:]
+			}
+		}
+		end := bytes.IndexAny(text, "\r\n")
+		if end < 0 {
+			return append(out, text...)
+		}
+		out = append(out, text[:end+1]...)
+		text = text[end+1:]
+		first = true
 	}
 	return out
 }
@@ -871,11 +904,11 @@ func (g *pathGraph) define(d definition, scope *frame) {
 	}
 	switch d.kind {
 	case defineAssign:
-		put(d.target, value())
-		if parts := g.run(d.node, scope); len(parts) > 0 && g.texts.on {
-			text := g.node(relNone, 0)
-			g.concat(text, g.emptyNode(), parts, scope, 0, false)
-			put(d.target, text)
+		if parts := g.run(d.node, scope); g.texts.on && len(parts) > 0 {
+			put(d.target, g.withoutText(value()))
+			put(d.target, g.runText(scope, d.target, value(), parts[1:]))
+		} else {
+			put(d.target, value())
 		}
 	case defineArrayReferences:
 		put(d.target, value())
@@ -886,28 +919,24 @@ func (g *pathGraph) define(d definition, scope *frame) {
 		g.reverseReferences(d.target, site, scope, true)
 		put(d.expr, array)
 	case defineConcat:
-		text := g.node(relNone, 0)
-		// Statements in any order allow every selection of the lines of a
-		// run. It has one text as a whole, added where it starts.
-		first := g.index.appended[d.node]
-		parts := g.run(first, scope)
-		if len(parts) > 0 {
-			g.texts.muted[text] = true
+		if g.texts.on {
+			first := g.index.appended[d.node]
+			if parts := g.run(first, scope); len(parts) > 0 {
+				// A run starting with an assignment is handled above.
+				if first == d.node {
+					put(d.target, g.runText(scope, d.target, g.unsetStart(), parts))
+				}
+				return
+			}
 		}
+		text := g.node(relNone, 0)
 		g.pair(text, g.expr(d.target, scope), value())
 		put(d.target, text)
-		if !g.setsFirst(d.node, scope) {
-			return
+		if g.setsFirst(d.node, scope) {
+			whole := g.node(relNone, 0)
+			g.pair(whole, g.unsetStart(), value())
+			put(d.target, whole)
 		}
-		if first != d.node {
-			parts = []ast.Vertex{d.expr}
-		}
-		// An unset variable is empty. It could still come from an including
-		// file, so what the path starts with stays unknown.
-		start, whole := g.node(relIdentity, startsOther), g.node(relNone, 0)
-		g.addText(start, emptyText)
-		g.concat(whole, start, parts, scope, 0, false)
-		put(d.target, whole)
 	case defineReference:
 		put(d.expr, bind(value()))
 	case defineForeach, defineForeachReference:
@@ -919,6 +948,40 @@ func (g *pathGraph) define(d definition, scope *frame) {
 			put(d.target, element)
 		}
 	}
+}
+
+// An unset variable adds no text. It may still come from an including
+// file, so a request appended to it cannot prove the path starts there.
+func (g *pathGraph) unsetStart() int32 {
+	node := g.node(relIdentity, startsOther)
+	g.addText(node, emptyText)
+	return node
+}
+
+// runText passes the whole run to decoders. Keep the existing unordered
+// append relations separately so ordinary path proofs survive.
+func (g *pathGraph) runText(scope *frame, target ast.Vertex, prefix int32, parts []ast.Vertex) int32 {
+	base := g.expr(target, scope)
+	for _, part := range parts {
+		for _, read := range g.index.reads[part] {
+			if !g.grow() {
+				return 0
+			}
+			scope.exprs[read] = prefix
+		}
+		if g.err != nil {
+			return 0
+		}
+		value := g.expr(part, scope)
+		unordered := g.node(relNone, 0)
+		g.texts.muted[unordered] = true
+		g.pair(unordered, base, value)
+		g.assignTasks = append(g.assignTasks, assignTask{target, scope, unordered})
+		next := g.node(relNone, 0)
+		g.pair(next, prefix, value)
+		prefix = next
+	}
+	return prefix
 }
 
 // assign gives a target a value.

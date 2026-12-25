@@ -52,18 +52,20 @@ type textFacts struct {
 	joins    map[[2]int32]int32
 	seed     maphash.Seed
 
-	has   map[nodeText]bool
-	count map[int32]int
-	first map[int32]int32 // 1-based index into links, published texts only
-	links []textLink
-	queue []nodeText
-	muted map[int32]bool // values that only pass on their relation
-	work  int
+	has       map[nodeText]bool
+	count     map[int32]int
+	first     map[int32]int32 // 1-based index into links, published texts only
+	links     []textLink
+	queue     []nodeText
+	muted     map[int32]bool  // values that only pass on their relation
+	overrides map[int32]int32 // last write to a repeated list key, for implode
+	work      int
 
 	folds    []foldSite
 	results  map[foldKey]foldResult
 	implodes []implodeSite
 	decoded  int
+	inflater inflateWork
 
 	tooMany, tooLong, tooMuch bool // limits a decoder ran into
 	undecoded                 bool // a decoder read something it cannot decode
@@ -96,10 +98,13 @@ func newTextFacts(calls resolvedCallIndex) textFacts {
 	t := textFacts{
 		values: make([]textValue, 2), literals: map[uint64]int32{}, joins: map[[2]int32]int32{}, seed: maphash.MakeSeed(),
 		has: map[nodeText]bool{}, count: map[int32]int{}, first: map[int32]int32{}, muted: map[int32]bool{},
-		results: map[foldKey]foldResult{},
+		results: map[foldKey]foldResult{}, overrides: map[int32]int32{},
 	}
 	for _, call := range calls.sites {
-		if _, decoder := stringDecoders[call.name]; decoder || call.name == "str_replace" {
+		if _, function := call.node.(*ast.ExprFunctionCall); !function {
+			continue
+		}
+		if _, decoder := stringDecoders[call.name]; decoder || call.name == "str_replace" || call.name == "implode" || call.name == "join" {
 			t.on = true
 			break
 		}
@@ -192,26 +197,60 @@ func (t *textFacts) bytes(id int32) []byte {
 	return out
 }
 
-// builtOn reports whether one of the texts is made from a text node already
-// has: the value is appended to in a loop.
-func (g *pathGraph) builtOn(node int32, texts ...int32) bool {
-	t := &g.texts
-	seen := map[int32]bool{}
-	for len(texts) > 0 && len(seen) < 4096 && t.spend(1) {
-		id := texts[len(texts)-1]
-		texts = texts[:len(texts)-1]
-		if id == 0 || id == emptyText || seen[id] {
+// grows reports whether the value feeds back into itself through a join
+// or decoder. Equal bytes alone do not prove a loop, and decoding can
+// change every byte on each trip around one.
+func (g *pathGraph) grows(node int32) bool {
+	type visit struct {
+		node    int32
+		changed bool
+	}
+	work := []visit{{node, false}}
+	seen := map[visit]bool{}
+	for len(work) > 0 {
+		at := work[len(work)-1]
+		work = work[:len(work)-1]
+		if seen[at] {
 			continue
 		}
-		if t.has[nodeText{node, id}] {
-			return true
-		}
-		seen[id] = true
-		if v := t.values[id]; v.left != 0 {
-			texts = append(texts, v.left, v.right)
+		seen[at] = true
+		for i := g.nodes[at.node].firstLink; i != 0; i = g.links[i-1].next {
+			if !g.texts.spend(1) {
+				return false
+			}
+			l := g.links[i-1]
+			next := visit{l.to, at.changed}
+			switch l.kind {
+			case linkCopy, linkBuilt:
+			case linkLeft, linkRight:
+				next.changed = true
+			case linkFold:
+				next.node = g.texts.folds[l.to].out
+				next.changed = true
+			default:
+				continue
+			}
+			if g.texts.muted[next.node] {
+				continue
+			}
+			if next.node == node && next.changed {
+				return true
+			}
+			if !seen[next] {
+				work = append(work, next)
+			}
 		}
 	}
 	return false
+}
+
+// withoutText preserves existing path proofs while keeping an intermediate
+// value out of the exact inputs of a decoder.
+func (g *pathGraph) withoutText(from int32) int32 {
+	node := g.node(relNone, 0)
+	g.texts.muted[node] = true
+	g.link(from, pathLink{kind: linkCopy, to: node})
+	return node
 }
 
 // addText records that node can hold a text.
@@ -225,7 +264,7 @@ func (g *pathGraph) addText(node, text int32) {
 	case text == 0 || !t.spend(1):
 		g.join(node, relNone, startsCut)
 	case t.count[node] >= maxTexts:
-		g.dropTexts(node, t.values[text].left, t.values[text].right)
+		g.dropTexts(node)
 	default:
 		t.has[at] = true
 		t.count[node]++
@@ -234,12 +273,12 @@ func (g *pathGraph) addText(node, text int32) {
 }
 
 // dropTexts marks a value that can hold more than is recorded.
-func (g *pathGraph) dropTexts(node int32, from ...int32) {
+func (g *pathGraph) dropTexts(node int32) {
 	if g.nodes[node].starts&(startsCut|startsGrown) != 0 {
 		return
 	}
 	why := startsCut
-	if g.builtOn(node, from...) {
+	if g.grows(node) {
 		why = startsGrown
 	}
 	g.join(node, relNone, why)
@@ -250,7 +289,7 @@ func (g *pathGraph) publishText(at nodeText) {
 	t.links = append(t.links, textLink{text: at.text, next: t.first[at.node]})
 	t.first[at.node] = int32(len(t.links)) // #nosec G115 -- bounded by maxTextWork
 	for l := g.nodes[at.node].firstLink; l != 0 && g.step(); l = g.links[l-1].next {
-		g.passText(at.text, g.links[l-1])
+		g.passText(at.node, at.text, g.links[l-1])
 	}
 }
 
@@ -260,7 +299,14 @@ func (g *pathGraph) eachText(node int32, visit func(text int32)) {
 	}
 }
 
-func (g *pathGraph) passText(text int32, l pathLink) {
+func (g *pathGraph) passText(from, text int32, l pathLink) {
+	// Both sides of $x . $x must pick the same alternative.
+	if from == l.other && (l.kind == linkLeft || l.kind == linkRight) {
+		if l.kind == linkLeft {
+			g.joinTexts(l.to, text, text)
+		}
+		return
+	}
 	switch l.kind {
 	case linkCopy, linkBuilt:
 		g.addText(l.to, text)
@@ -288,7 +334,7 @@ func (g *pathGraph) joinTexts(to, first, second int32) {
 	if text := t.join(first, second); text != 0 {
 		g.addText(to, text)
 	} else {
-		g.dropTexts(to, first, second)
+		g.dropTexts(to)
 	}
 }
 
@@ -297,6 +343,9 @@ func (g *pathGraph) joinTexts(to, first, second int32) {
 func (g *pathGraph) literal(node int32, source []byte, quote byte, raw bool) {
 	text := source
 	if !raw {
+		if !g.work(1 + len(source)/64) {
+			return
+		}
 		var ok bool
 		if text, ok = unescape(source, quote); !ok {
 			g.join(node, relUnknown, startsOther)
@@ -345,77 +394,118 @@ func (g *pathGraph) emptyNode() int32 {
 	return node
 }
 
-// decoderCall links a call of a listed function to its arguments. It reports
-// false for any other function.
-func (g *pathGraph) decoderCall(node int32, name string, args []ast.Vertex, scope *frame) bool {
-	params, option := []string(nil), 0
-	decoder, single := stringDecoders[name]
-	switch {
-	case single:
-		params = decoder.params[:1]
-		if len(decoder.params) > 1 {
-			value, given := boundArg(args, 1, decoder.params[1])
-			if len(value) > 0 {
-				var constant bool
-				if option, constant = constantInt(value[0]); !given || !constant {
-					g.texts.undecoded = true
-					return true
-				}
+// A decoder needs an exact binding for every argument, including optional
+// ones. An unknown name or a duplicate makes the entire call invalid.
+func (g *pathGraph) bindTextArgs(args []ast.Vertex, params []string) (values [3]ast.Vertex, named, ok bool) {
+	if len(args) == 0 || len(args) > len(params) {
+		return values, false, false
+	}
+	for i, n := range args {
+		arg, isArg := n.(*ast.Argument)
+		if !isArg || arg.VariadicTkn != nil || arg.Expr == nil {
+			return values, false, false
+		}
+		if arg.Name != nil {
+			if !g.chargeName(arg.Name) {
+				return values, false, false
 			}
+			named = true
+			i = slices.Index(params, identifierText(arg.Name))
+		} else if named {
+			return values, false, false
 		}
-	case name == "str_replace":
+		if i < 0 || values[i] != nil {
+			return values, false, false
+		}
+		values[i] = arg.Expr
+	}
+	return values, named, values[0] != nil
+}
+
+func (g *pathGraph) decoderCall(node int32, name string, args []ast.Vertex, scope *frame) {
+	decoder, single := stringDecoders[name]
+	params := decoder.params
+	switch name {
+	case "str_replace":
 		params = []string{"search", "replace", "subject"}
-	case name == "chr":
-		value, given := boundArg(args, 0, "codepoint")
-		code, constant := 0, false
-		if given && len(args) == 1 {
-			code, constant = constantInt(value[0])
+	case "chr":
+		params = []string{"codepoint"}
+	case "implode", "join":
+		params = []string{"separator", "array"}
+	default:
+		if !single {
+			return
 		}
+	}
+	values, named, ok := g.bindTextArgs(args, params)
+	if !ok || name == "str_replace" && len(args) != 3 {
+		g.texts.undecoded = true
+		return
+	}
+	switch name {
+	case "chr":
+		code, constant := g.constantInt(values[0])
 		if !constant {
 			g.texts.undecoded = true
-			return true
+			return
 		}
 		text := []byte{byte(code)} // #nosec G115 -- PHP keeps the low byte
 		if relation, ok := g.literalRelation(text); ok {
 			g.addDecoded(node, foldResult{text: g.texts.literal(text), relation: relation})
 		}
-		return true
-	case name == "implode" || name == "join":
-		g.implodeCall(node, args, scope)
-		return true
-	default:
-		return false
-	}
-	if most := max(len(params), len(decoder.params)); len(args) > most {
-		g.texts.undecoded = true
-		return true
-	}
-	fold := foldSite{op: name, option: option, out: node}
-	for i, param := range params {
-		value, given := boundArg(args, i, param)
-		if !given {
-			g.texts.undecoded = true
-			return true
+		return
+	case "implode", "join":
+		first := g.expr(values[0], scope)
+		if values[1] == nil {
+			g.implodeInto(node, first, g.emptyNode())
+			return
 		}
-		fold.args = append(fold.args, g.expr(value[0], scope))
+		second := g.expr(values[1], scope)
+		g.implodeInto(node, second, first)
+		if !named {
+			// Older PHP versions allowed the array first, before named arguments.
+			g.implodeInto(node, first, second)
+		}
+		return
+	}
+	fold := foldSite{op: name, out: node}
+	if single && values[1] != nil {
+		option, constant := g.constantInt(values[1])
+		// A negative maximum throws instead of returning false.
+		if !constant || name != "base64_decode" && option < 0 {
+			g.texts.undecoded = true
+			return
+		}
+		fold.option = option
+	}
+	for _, value := range values {
+		fold.args = append(fold.args, g.expr(value, scope))
+		if single {
+			break
+		}
 	}
 	if !g.reserve(1 + len(fold.args)) {
-		return true
+		return
 	}
 	g.texts.folds = append(g.texts.folds, fold)
 	index := int32(len(g.texts.folds) - 1) // #nosec G115 -- bounded by maxState
 	for i, arg := range fold.args {
 		g.link(arg, pathLink{kind: linkFold, to: index, other: int32(i)}) // #nosec G115 -- at most three
 	}
-	return true
 }
 
 // constantInt is a literal integer or boolean.
-func constantInt(n ast.Vertex) (int, bool) {
+func (g *pathGraph) constantInt(n ast.Vertex) (int, bool) {
+	if !g.chargeName(n) {
+		return 0, false
+	}
 	negative := false
 	for {
 		switch v := n.(type) {
 		case *ast.ExprBrackets:
+			n = v.Expr
+			continue
+		case *ast.ExprUnaryPlus:
 			n = v.Expr
 			continue
 		case *ast.ExprUnaryMinus:
@@ -455,23 +545,33 @@ func (g *pathGraph) fold(index int32, arg int, text int32) {
 	site := g.texts.folds[index]
 	var in [3]int32
 	in[arg] = text
-	var others []int
-	for i := range site.args {
-		if i != arg {
-			others = append(others, i)
-		}
-	}
-	if len(others) == 0 {
+	if len(site.args) == 1 {
 		g.decode(site, in)
 		return
 	}
-	g.eachText(site.args[others[0]], func(a int32) {
-		in[others[0]] = a
-		g.eachText(site.args[others[1]], func(b int32) {
-			in[others[1]] = b
-			g.decode(site, in)
-		})
-	})
+	first, second := (arg+1)%3, (arg+2)%3
+	// Repeated reads of one variable in a call share a value.
+	withFirst := func(a int32) {
+		in[first] = a
+		switch site.args[second] {
+		case site.args[arg]:
+			in[second] = text
+		case site.args[first]:
+			in[second] = a
+		default:
+			g.eachText(site.args[second], func(b int32) {
+				in[second] = b
+				g.decode(site, in)
+			})
+			return
+		}
+		g.decode(site, in)
+	}
+	if site.args[first] == site.args[arg] {
+		withFirst(text)
+	} else {
+		g.eachText(site.args[first], withFirst)
+	}
 }
 
 func (g *pathGraph) decode(site foldSite, in [3]int32) {
@@ -528,7 +628,9 @@ func (t *textFacts) run(key foldKey, args int) ([]byte, error) {
 	if key.op == "str_replace" {
 		out, err = replaceText(t.bytes(key.args[0]), t.bytes(key.args[1]), t.bytes(key.args[2]), limit)
 	} else {
-		out, err = stringDecoders[key.op].run(t.bytes(key.args[0]), key.option, limit)
+		out, err = stringDecoders[key.op].apply(t.bytes(key.args[0]), key.option, limit, &t.inflater)
+		t.decoded += t.inflater.discarded
+		t.inflater.discarded = 0
 	}
 	if errors.Is(err, errDecodeOutput) {
 		t.decoded += limit
@@ -542,6 +644,9 @@ func (t *textFacts) run(key foldKey, args int) ([]byte, error) {
 
 func replaceText(search, replace, subject []byte, limit int) ([]byte, error) {
 	if len(search) == 0 {
+		if len(subject) > limit {
+			return nil, errDecodeOutput
+		}
 		return subject, nil
 	}
 	if len(subject)+bytes.Count(subject, search)*(len(replace)-len(search)) > limit {
@@ -558,28 +663,6 @@ func (g *pathGraph) addDecoded(node int32, result foldResult) {
 	}
 	g.joinPlain(node, result.relation, relUnknown, s)
 	g.addText(node, result.text)
-}
-
-// implodeCall accepts both argument orders: older PHP versions allow the
-// array first.
-func (g *pathGraph) implodeCall(node int32, args []ast.Vertex, scope *frame) {
-	first, ok := boundArg(args, 0, "separator")
-	if !ok || len(args) > 2 {
-		g.texts.undecoded = true
-		return
-	}
-	if len(args) == 1 {
-		g.implodeInto(node, g.expr(first[0], scope), g.emptyNode())
-		return
-	}
-	second, ok := boundArg(args, 1, "array")
-	if !ok {
-		g.texts.undecoded = true
-		return
-	}
-	a, b := g.expr(first[0], scope), g.expr(second[0], scope)
-	g.implodeInto(node, b, a)
-	g.implodeInto(node, a, b)
 }
 
 func (g *pathGraph) implodeInto(out, array, separator int32) {
@@ -601,6 +684,9 @@ func (g *pathGraph) implode(index, array int32) {
 	}
 	text := g.emptyNode()
 	for i, element := range site.numbers {
+		if final, ok := g.texts.overrides[element]; ok {
+			element = final
+		}
 		if g.err != nil {
 			return
 		}

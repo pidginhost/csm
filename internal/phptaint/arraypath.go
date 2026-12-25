@@ -157,6 +157,24 @@ func (g *pathGraph) spreadLiteral(expr ast.Vertex, scope *frame) *ast.ExprArray 
 func (g *pathGraph) array(node int32, items []ast.Vertex, scope *frame) int32 {
 	site := g.site(g.node(relNone, 0), g.node(relNone, 0))
 	g.member(node, site)
+	// Only an explicit key can overwrite a previous element. Keep the
+	// insertion position and use the final value for decoding.
+	var last map[string]ast.Vertex
+	if g.texts.on {
+		for _, n := range items {
+			if !g.step() {
+				return 0
+			}
+			if item, ok := n.(*ast.ExprArrayItem); ok && item.Key != nil {
+				if key := g.keyOf(item.Key); key.known {
+					if last == nil {
+						last = map[string]ast.Vertex{}
+					}
+					last[key.text] = item.Val
+				}
+			}
+		}
+	}
 	var cursor arrayCursor
 	// A projection alone loses which elements belong to each alternative
 	// of a spread. Keep the insertion order for argument unpacking.
@@ -196,7 +214,14 @@ func (g *pathGraph) array(node int32, items []ast.Vertex, scope *frame) int32 {
 		}
 		key := cursor.key(g, item)
 		numbers := len(g.sites[site].numbers)
-		g.store(site, key, value)
+		if final := last[key.text]; key.known && final != nil && final != item.Val {
+			// Preserve the original relation for ordinary path reads.
+			value = g.withoutText(value)
+			g.store(site, key, value)
+			g.texts.overrides[g.sites[site].keyed[key.text]] = g.expr(final, scope)
+		} else {
+			g.store(site, key, value)
+		}
 		if layout != nil {
 			switch {
 			case key.appended:

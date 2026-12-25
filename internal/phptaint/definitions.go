@@ -20,6 +20,7 @@ const (
 	defineForeachReference
 	defineArrayReferences
 	defineListReferences
+	defineBinding // establishes a variable with unknown contents
 )
 
 // definition is one place that gives a variable a value. scope is the
@@ -108,6 +109,7 @@ type definitionIndex struct {
 	top         []ast.Vertex
 	runs        map[ast.Vertex][]ast.Vertex // what $x = a; $x .= b; ... joins, by the first statement
 	appended    map[ast.Vertex]ast.Vertex   // the appends of the runs, to that first statement
+	reads       map[ast.Vertex][]ast.Vertex // reads of the target inside an append RHS
 	joiner      *nameJoiner
 	incomplete  bool // a declaration or import could not be indexed
 	definitions []definition
@@ -135,7 +137,9 @@ type definitionVisitor struct {
 	calls   resolvedCallIndex
 	defines []constantDefine
 	// declared holds the bare names of the file's functions and methods.
-	declared map[string]bool
+	declared   map[string]bool
+	appendRHS  ast.Vertex
+	appendName string
 }
 
 // constantDefine is a define() call waiting for its scope.
@@ -171,6 +175,7 @@ func indexDefinitions(root ast.Vertex, tree declTree, calls resolvedCallIndex) *
 		contexts:    map[ast.Vertex]*nameContext{},
 		runs:        map[ast.Vertex][]ast.Vertex{},
 		appended:    map[ast.Vertex]ast.Vertex{},
+		reads:       map[ast.Vertex][]ast.Vertex{},
 	}
 	if file, ok := root.(*ast.Root); ok {
 		index.top = file.Stmts
@@ -196,6 +201,7 @@ func indexDefinitions(root ast.Vertex, tree declTree, calls resolvedCallIndex) *
 		if d.kind == defineAssign {
 			if refs := referencedTargets(d.expr); len(refs) > 0 {
 				d.kind = defineArrayReferences
+				delete(index.runs, d.node)
 				names = append(names, refs...)
 			} else if len(referencedTargets(d.target)) > 0 {
 				d.kind = defineListReferences
@@ -333,6 +339,25 @@ func (v *definitionVisitor) ExprAssignCoalesce(n *ast.ExprAssignCoalesce) {
 
 func (v *definitionVisitor) ExprAssignConcat(n *ast.ExprAssignConcat) {
 	v.define(defineConcat, n, n.Var, n.Expr)
+	if target, ok := n.Var.(*ast.ExprVariable); ok && v.index.appended[n] != nil {
+		v.appendName = varName(target.Name)
+		v.appendRHS = n.Expr
+	}
+}
+
+// A read on the right of an append sees the prefix built so far.
+func (v *definitionVisitor) ExprVariable(n *ast.ExprVariable) {
+	rhs := v.appendRHS
+	if rhs == nil {
+		return
+	}
+	span, _ := spanOf(rhs)
+	read, _ := spanOf(n)
+	if read.start >= span.end {
+		v.appendRHS = nil
+	} else if read.start >= span.start && varName(n.Name) == v.appendName {
+		v.index.reads[rhs] = append(v.index.reads[rhs], n)
+	}
 }
 
 func (v *definitionVisitor) ExprAssignReference(n *ast.ExprAssignReference) {
@@ -346,6 +371,9 @@ func (v *definitionVisitor) StmtStaticVar(n *ast.StmtStaticVar) {
 }
 
 func (v *definitionVisitor) StmtForeach(n *ast.StmtForeach) {
+	if n.Key != nil {
+		v.define(defineBinding, n, n.Key, nil)
+	}
 	kind := defineForeach
 	if n.AmpersandTkn != nil {
 		kind = defineForeachReference
@@ -455,7 +483,47 @@ func (v *definitionVisitor) findRuns(stmts []ast.Vertex, body bool) {
 
 func (v *definitionVisitor) Root(n *ast.Root)                 { v.findRuns(n.Stmts, true) }
 func (v *definitionVisitor) StmtStmtList(n *ast.StmtStmtList) { v.findRuns(n.Stmts, false) }
-func (v *definitionVisitor) ExprClosure(n *ast.ExprClosure)   { v.findRuns(n.Stmts, true) }
+func (v *definitionVisitor) StmtCase(n *ast.StmtCase)         { v.findRuns(n.Stmts, false) }
+func (v *definitionVisitor) StmtDefault(n *ast.StmtDefault)   { v.findRuns(n.Stmts, false) }
+func (v *definitionVisitor) StmtTry(n *ast.StmtTry)           { v.findRuns(n.Stmts, false) }
+func (v *definitionVisitor) StmtFinally(n *ast.StmtFinally)   { v.findRuns(n.Stmts, false) }
+
+func (v *definitionVisitor) StmtCatch(n *ast.StmtCatch) {
+	if n.Var != nil {
+		v.define(defineBinding, n, n.Var, nil)
+	}
+	v.findRuns(n.Stmts, false)
+}
+
+func (v *definitionVisitor) StmtGlobal(n *ast.StmtGlobal) {
+	for _, variable := range n.Vars {
+		v.define(defineBinding, n, variable, nil)
+	}
+}
+
+func (v *definitionVisitor) ExprClosure(n *ast.ExprClosure) {
+	v.appendRHS = nil
+	for _, param := range n.Params {
+		if p, ok := param.(*ast.Parameter); ok {
+			v.define(defineBinding, p, p.Var, nil)
+		}
+	}
+	for _, use := range n.Uses {
+		if u, ok := use.(*ast.ExprClosureUse); ok {
+			v.define(defineBinding, u, u.Var, nil)
+		}
+	}
+	v.findRuns(n.Stmts, true)
+}
+
+func (v *definitionVisitor) ExprArrowFunction(n *ast.ExprArrowFunction) {
+	v.appendRHS = nil
+	for _, param := range n.Params {
+		if p, ok := param.(*ast.Parameter); ok {
+			v.define(defineBinding, p, p.Var, nil)
+		}
+	}
+}
 
 func (v *definitionVisitor) StmtClassMethod(n *ast.StmtClassMethod) {
 	v.findRuns(methodStmts(n.Stmt), true)
