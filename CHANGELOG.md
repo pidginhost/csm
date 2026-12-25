@@ -11,7 +11,6 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Security
 
-- CMS database scans skip a site if its configuration folder changes during a read.
 - CMS database scans no longer attribute findings to the wrong account when sites use linked folders.
 - One account can no longer delay PHP and WordPress checks for other sites.
 - CSM reports changes to root startup files, scheduled jobs, login settings, system services and preloaded libraries, including changes made while monitoring was stopped.
