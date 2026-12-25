@@ -154,13 +154,17 @@ func (g *pathGraph) spreadLiteral(expr ast.Vertex, scope *frame) *ast.ExprArray 
 	return literal
 }
 
-func (g *pathGraph) array(node int32, items []ast.Vertex, scope *frame) {
+func (g *pathGraph) array(node int32, items []ast.Vertex, scope *frame) int32 {
 	site := g.site(g.node(relNone, 0), g.node(relNone, 0))
 	g.member(node, site)
 	var cursor arrayCursor
+	// A projection alone loses which elements belong to each alternative
+	// of a spread. Keep the insertion order for argument unpacking.
+	var layout []unpackPart
+	var spread bool
 	for _, n := range items {
 		if !g.step() {
-			return
+			return 0
 		}
 		item, ok := n.(*ast.ExprArrayItem)
 		if !ok || item.Val == nil {
@@ -168,6 +172,19 @@ func (g *pathGraph) array(node int32, items []ast.Vertex, scope *frame) {
 		}
 		value := g.expr(item.Val, scope)
 		if item.EllipsisTkn != nil {
+			if !spread && !g.sites[site].unordered {
+				if !g.reserve(len(items)) {
+					return 0
+				}
+				layout = make([]unpackPart, 0, len(items))
+				for _, number := range g.sites[site].numbers {
+					layout = append(layout, unpackPart{value: number})
+				}
+			}
+			spread = true
+			if layout != nil {
+				layout = append(layout, unpackPart{value: value, spread: true})
+			}
 			offset := int32(-1)
 			if !cursor.unknown && cursor.next <= MaxSourceBytes {
 				offset = int32(cursor.next) // #nosec G115 -- nonnegative and bounded by MaxSourceBytes
@@ -177,8 +194,30 @@ func (g *pathGraph) array(node int32, items []ast.Vertex, scope *frame) {
 			g.advanceSpread(&cursor, item.Val, scope)
 			continue
 		}
-		g.store(site, cursor.key(g, item), value)
+		key := cursor.key(g, item)
+		numbers := len(g.sites[site].numbers)
+		g.store(site, key, value)
+		if layout != nil {
+			switch {
+			case key.appended:
+				layout = append(layout, unpackPart{value: value})
+			case !key.known:
+				layout = nil
+			case len(g.sites[site].numbers) > numbers:
+				// Explicit numeric keys before a spread are renumbered
+				// in insertion order. Later keys may overwrite it.
+				if item.Key != nil {
+					layout = nil
+				} else {
+					layout = append(layout, unpackPart{value: g.sites[site].numbers[numbers]})
+				}
+			}
+		}
 	}
+	if spread {
+		g.layouts[site] = layout
+	}
+	return site
 }
 
 // arrayKey is an exact PHP array key, an append, or a dynamic key.

@@ -90,6 +90,7 @@ type arraySite struct {
 	numbers      []int32 // numeric elements in literal insertion order
 	unordered    bool    // the numeric order depends on prior writes or spreads
 	projection   *spreadView
+	unpacked     int32 // solved call arguments held by a variadic parameter
 }
 
 // Unpacking preserves string keys and renumbers integer keys in insertion
@@ -138,12 +139,14 @@ type pathGraph struct {
 	sites              []arraySite
 	spreads            map[spreadView]int32
 	counts             map[*ast.ExprArray]int
+	layouts            map[int32][]unpackPart
 	server, serverSite int32
 
 	helpers      *helperIndex
 	frames       map[ast.Vertex]*frame // the unbound frame of each declaration
 	bound        map[frameKey]*frame   // the frames of calls
 	repeatSeed   maphash.Seed
+	repeatSites  map[siteDepth]uint64
 	parameters   map[ast.Vertex]map[string]parameter
 	loose        bool                 // some call passes arguments that could not be matched
 	exprs        map[ast.Vertex]int32 // expressions of unbound frames
@@ -178,13 +181,16 @@ func newPathGraph(ctx context.Context, index *definitionIndex, tree declTree, ca
 		ctx: ctx, index: index, tree: tree, calls: calls,
 		relations: newRelationTable(),
 		members:   map[nodeMember]bool{}, exprs: map[ast.Vertex]int32{},
-		frames: map[ast.Vertex]*frame{}, bound: map[frameKey]*frame{}, repeatSeed: maphash.MakeSeed(), parameters: map[ast.Vertex]map[string]parameter{}, writes: map[int32]int32{}, constants: map[string]int32{},
+		frames: map[ast.Vertex]*frame{}, bound: map[frameKey]*frame{},
+		repeatSeed: maphash.MakeSeed(), repeatSites: map[siteDepth]uint64{},
+		parameters: map[ast.Vertex]map[string]parameter{}, writes: map[int32]int32{}, constants: map[string]int32{},
 		classMembers: map[classMember]int32{},
 		nested:       map[siteKey]int32{}, defined: make([]bool, len(index.definitions)),
 		maxState: maxLocalityState, maxSteps: maxLocalitySteps,
 	}
 	g.relations.grow = g.grow
 	g.spreads = map[spreadView]int32{}
+	g.layouts = map[int32][]unpackPart{}
 	g.counts = map[*ast.ExprArray]int{}
 	g.unknown = g.node(relUnknown, startsOther)
 	g.request = g.node(relUnknown, startsRequest)
@@ -374,6 +380,21 @@ func (g *pathGraph) passFacts(from int32, l pathLink) {
 }
 
 func (g *pathGraph) passSite(site int32, l pathLink) {
+	// A variadic parameter keeps the original argument list. Only a
+	// positional read needs to interpret its unpacking order.
+	if args := g.sites[site].unpacked; args != 0 {
+		switch l.kind {
+		case linkElement:
+			if index, ok := arrayIndex(g.keys[l.other]); ok && index >= 0 && index < MaxSourceBytes {
+				g.readArgument(args, index, "", l.to)
+				return
+			}
+			fallthrough
+		case linkAnyElement, linkSpread:
+			g.link(args, l)
+			return
+		}
+	}
 	switch l.kind {
 	case linkCopy:
 		g.member(l.to, site)
@@ -1038,16 +1059,18 @@ func (g *pathGraph) eachClass(from ast.Vertex, visit func(*classDef) []string, r
 // callResult models the few calls whose result names the same target as their
 // input, or holds request values.
 func (g *pathGraph) callResult(node int32, read *ast.ExprFunctionCall, scope *frame) {
-	call := g.calls.resolve(read)
-	name := calleeName(call.Function)
-	if g.index.incomplete || g.index.shadowed(read, name) {
+	// Use the canonical spelling already indexed for this call. One short
+	// alias can expand to a long import in every invocation of a helper.
+	span, _ := spanOf(read)
+	name := g.calls.sites[span].name
+	if g.index.incomplete || !g.work(1+len(name)/64) || g.index.shadowed(read, name) {
 		return
 	}
 	switch {
 	case name == "getallheaders" || name == "apache_request_headers":
 		g.link(g.requestArray, pathLink{kind: linkCopy, to: node})
 	case pathTransforms[name] != "":
-		if path, certain := boundArg(call.Args, 0, pathTransforms[name]); certain {
+		if path, certain := boundArg(read.Args, 0, pathTransforms[name]); certain {
 			g.link(g.expr(path[0], scope), pathLink{kind: linkTransform, to: node})
 		}
 	}

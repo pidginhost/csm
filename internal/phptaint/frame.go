@@ -2,6 +2,7 @@ package phptaint
 
 import (
 	"hash/maphash"
+	"math/bits"
 	"slices"
 	"strconv"
 
@@ -19,14 +20,14 @@ type frame struct {
 
 	defined map[int32]bool // definitions a bound frame has scheduled
 	args    boundArgs      // scope is nil in an unbound frame
+	repeat  uint64
 }
 
 // boundArgs are the arguments of one call. PHP matches them to parameters as
 // it unpacks an array, so node is the array [first, ...$more, 'name' => $x].
 type boundArgs struct {
-	args  []ast.Vertex
-	scope *frame // where the arguments are evaluated
-	node  int32
+	scope      *frame // where the arguments are evaluated
+	node, site int32
 }
 
 type frameKey struct {
@@ -63,10 +64,10 @@ func (g *pathGraph) enter(call int32, outer *frame) *frame {
 	f := &frame{
 		decl: helper.callee, exprs: map[ast.Vertex]int32{}, variables: map[string]int32{},
 		owned: map[string]int32{}, defined: map[int32]bool{},
-		args: boundArgs{helper.args, outer, g.unknownNode()},
+		args: boundArgs{scope: outer, node: g.unknownNode()},
 	}
 	g.bound[key] = f
-	g.arguments(f.args)
+	g.arguments(&f.args, helper.args)
 	return f
 }
 
@@ -75,12 +76,18 @@ func (g *pathGraph) enter(call int32, outer *frame) *frame {
 const maxRepeatDepth = 4
 
 // repeatKey identifies the arguments of a call. A recursion can stop when it
-// gets the same arguments again. Compare them after propagation and together: joining each parameter on its
-// own would invent new combinations. Arrays compare by their contents, since a
-// helper that changes one makes a new array on every call.
+// gets the same arguments again. Compare them together after propagation.
+// Joining each parameter on its own would invent new combinations. A
+// modified array gets a fresh site on every call, so compare its contents.
 func (g *pathGraph) repeatKey(f *frame) uint64 {
-	k := repeatKeys{g: g, seed: g.repeatSeed, sites: map[siteDepth]uint64{}}
-	return k.value(f.args.node, maxRepeatDepth)
+	// enter solves the arguments and all their definitions before
+	// returning. Later writes in a callee get their own site, so both
+	// the frame and any unchanged arrays it passes on can reuse hashes.
+	if f.repeat == 0 {
+		k := repeatKeys{g: g, seed: g.repeatSeed, sites: g.repeatSites}
+		f.repeat = k.value(f.args.node, maxRepeatDepth)
+	}
+	return f.repeat
 }
 
 type siteDepth struct {
@@ -101,10 +108,13 @@ func (k *repeatKeys) value(node int32, depth int) uint64 {
 	}
 	v := g.nodes[node]
 	var arrays []uint64
-	for m := v.firstSite; m != 0 && g.step(); m = g.memberships[m-1].next {
+	for m := v.firstSite; m != 0 && g.grow(); m = g.memberships[m-1].next {
 		arrays = append(arrays, k.array(g.memberships[m-1].site, depth))
 	}
 	// Neither the order nor the number of equal arrays matters.
+	if !g.work(len(arrays) * bits.Len(uint(len(arrays)))) {
+		return 0
+	}
 	slices.Sort(arrays)
 	parts := append([]uint64{uint64(v.relation), uint64(v.starts)}, slices.Compact(arrays)...) // #nosec G115 -- nonnegative relation ID
 	return k.join(parts)
@@ -124,29 +134,57 @@ func (k *repeatKeys) array(id int32, depth int) uint64 {
 		g.loose = true
 		return 0
 	}
-	if !g.grow() {
+	if !g.reserve(1 + len(site.numbers) + len(site.keyed)) {
 		return 0
 	}
-	parts := []uint64{2, k.value(site.any, depth-1), k.value(site.unkeyed, depth-1), k.value(site.numeric, depth-1)}
+	if site.unpacked != 0 {
+		key := k.join([]uint64{5, k.value(site.unpacked, depth-1)})
+		k.sites[at] = key
+		return key
+	}
+	if view := site.projection; view != nil {
+		// passElement reads the source's numeric writes and ordering too.
+		offset := uint64(int64(view.offset) + 1) // #nosec G115 -- offset is -1 or more
+		key := k.join([]uint64{4, offset, k.array(view.site, depth)})
+		k.sites[at] = key
+		return key
+	}
+	parts := []uint64{2, uint64(len(site.numbers)), k.value(site.any, depth-1), k.value(site.unkeyed, depth-1), k.value(site.numeric, depth-1)}
 	if site.unordered {
 		parts[0] = 3
 	}
-	if view := site.projection; view != nil {
-		parts = append(parts, uint64(int64(view.offset)+1)) // #nosec G115 -- offset is -1 or more
-		site = g.sites[view.site]
+	layout := g.layouts[id]
+	if !g.reserve(len(layout)) || !g.work(len(site.keyed)*bits.Len(uint(len(site.keyed)))) {
+		return 0
 	}
+	parts = slices.Grow(parts, len(site.numbers)+len(site.keyed)+2*len(layout)+1)
 	for _, n := range site.numbers {
+		if g.err != nil {
+			return 0
+		}
 		parts = append(parts, k.value(n, depth-1))
 	}
-	var keyed []uint64
+	parts = append(parts, uint64(len(layout)))
+	for _, part := range layout {
+		if g.err != nil {
+			return 0
+		}
+		if part.spread {
+			parts = append(parts, 1)
+		} else {
+			parts = append(parts, 0)
+		}
+		parts = append(parts, k.value(part.value, depth-1))
+	}
+	start := len(parts)
 	for text, n := range site.keyed {
 		if !g.work(1 + len(text)/64) {
 			return 0
 		}
-		keyed = append(keyed, k.join([]uint64{maphash.String(k.seed, text), k.value(n, depth-1)}))
+		parts = append(parts, k.join([]uint64{maphash.String(k.seed, text), k.value(n, depth-1)}))
 	}
-	slices.Sort(keyed)
-	key := k.join(append(parts, keyed...))
+	slices.Sort(parts[start:])
+	key := k.join(parts)
 	k.sites[at] = key
 	return key
 }
@@ -186,12 +224,12 @@ func (g *pathGraph) scheduled(f *frame, definition int32) bool {
 	return seen
 }
 
-func (g *pathGraph) arguments(bound boundArgs) {
-	if !g.reserve(argumentState * len(bound.args)) {
+func (g *pathGraph) arguments(bound *boundArgs, args []ast.Vertex) {
+	if !g.reserve(argumentState * len(args)) {
 		return
 	}
-	items := make([]ast.Vertex, 0, len(bound.args))
-	for _, n := range bound.args {
+	items := make([]ast.Vertex, 0, len(args))
+	for _, n := range args {
 		arg, ok := n.(*ast.Argument)
 		if !ok {
 			continue
@@ -203,12 +241,15 @@ func (g *pathGraph) arguments(bound boundArgs) {
 		if name := identifierText(arg.Name); name != "" {
 			item.Key = &ast.ScalarString{Value: []byte("'" + name + "'")}
 		}
-		if arg.VariadicTkn != nil && g.spreadLiteral(arg.Expr, bound.scope) == nil {
-			g.loose = true
+		if arg.VariadicTkn != nil {
+			item.Val = g.spreadOperand(arg.Expr, bound.scope)
+			if g.spreadLiteral(item.Val, bound.scope) == nil {
+				g.loose = true
+			}
 		}
 		items = append(items, item)
 	}
-	g.array(bound.node, items, bound.scope)
+	bound.site = g.array(bound.node, items, bound.scope)
 	// Finish unpacking before testing defaults. Later calls may depend on
 	// an array supplied to an earlier frame.
 	if err := g.solve(); err != nil {
@@ -271,89 +312,33 @@ func (g *pathGraph) bindParameter(f *frame, name string, node int32) {
 	bound := f.args
 	if p.variadic {
 		// Only a parameter that takes everything keeps the positions.
-		if p.index == 0 {
-			g.link(bound.node, pathLink{kind: linkCopy, to: node})
-		} else {
+		switch {
+		case p.index != 0:
 			g.loose = true
+		case g.layouts[bound.site] != nil:
+			site := g.site(0, 0)
+			if g.err == nil {
+				g.sites[site].unpacked = bound.node
+				g.member(node, site)
+				g.join(node, relUnknown, g.nodes[bound.node].starts)
+			}
+		default:
+			g.link(bound.node, pathLink{kind: linkCopy, to: node})
 		}
 		return
 	}
-	g.linkKey(bound.node, arrayKey{text: strconv.Itoa(p.index), known: true}, node)
 	g.linkKey(bound.node, arrayKey{text: name, known: true}, node)
-	if p.value != nil && !g.supplied(bound, p.index, name) {
+	args := g.nodes[bound.node]
+	site := bound.site
+	supplied := args.starts&startsParam != 0
+	if g.layouts[site] != nil {
+		supplied = g.readArgument(bound.node, p.index, name, node) || supplied
+	} else {
+		g.linkKey(bound.node, arrayKey{text: strconv.Itoa(p.index), known: true}, node)
+		_, named := g.sites[site].keyed[name]
+		supplied = supplied || named || len(g.sites[site].numbers) > p.index
+	}
+	if p.value != nil && !supplied {
 		g.link(g.expr(p.value, g.unbound(f.decl)), pathLink{kind: linkCopy, to: node})
 	}
-}
-
-// A spread may still depend on the caller. Applying a default in that
-// case would let it override a value provided by an outer frame.
-func (g *pathGraph) supplied(bound boundArgs, index int, name string) bool {
-	n := g.nodes[bound.node]
-	if n.starts&startsParam != 0 {
-		return true
-	}
-	// Every spread can have several array values. A key from just one
-	// alternative does not rule out the default on the others.
-	for _, node := range bound.args {
-		if !g.step() {
-			return false
-		}
-		arg, ok := node.(*ast.Argument)
-		if !ok {
-			continue
-		}
-		switch {
-		case arg.Name != nil:
-			if g.chargeName(arg.Name) && identifierText(arg.Name) == name {
-				return true
-			}
-		case arg.VariadicTkn != nil:
-			value := g.nodes[g.expr(arg.Expr, bound.scope)]
-			count, named := g.spreadSupply(value, index, name)
-			if named {
-				return true
-			}
-			index -= count
-		default:
-			index--
-		}
-		if index < 0 {
-			return true
-		}
-	}
-	return false
-}
-
-// spreadSupply counts guaranteed positional arguments and tests the named
-// key. Projections are parts of a spread literal, not alternative literals.
-func (g *pathGraph) spreadSupply(value pathNode, index int, name string) (int, bool) {
-	count, named, arrays := index+1, true, 0
-	projected := 0
-	projectedName := false
-	for m := value.firstSite; m != 0; m = g.memberships[m-1].next {
-		if !g.work(1 + len(name)/64) {
-			return 0, false
-		}
-		site := g.sites[g.memberships[m-1].site]
-		if view := site.projection; view != nil {
-			source := g.sites[view.site]
-			if view.offset >= 0 {
-				projected = max(projected, int(view.offset)+len(source.numbers))
-			}
-			_, has := source.keyed[name]
-			projectedName = projectedName || has
-			continue
-		}
-		arrays++
-		_, has := site.keyed[name]
-		named = named && has
-		count = min(count, len(site.numbers))
-	}
-	if arrays == 0 {
-		return 0, false
-	}
-	if arrays == 1 {
-		return max(count, projected), named || projectedName
-	}
-	return count, named
 }

@@ -101,55 +101,120 @@ func (g *pathGraph) callees(call callSite, scope ast.Vertex, methods map[string]
 	if method == nil {
 		return nil, nil
 	}
-	for {
-		b, ok := receiver.(*ast.ExprBrackets)
-		if !ok {
-			break
-		}
-		receiver = b.Expr
-	}
-	switch obj := receiver.(type) {
-	case *ast.ExprVariable:
-		if !g.variableReceiver(scope, varName(obj.Name), method) {
-			return nil, nil
-		}
-	case *ast.ExprNew:
-		if !g.canRun(scope, obj, obj.Class, method) {
-			return nil, nil
-		}
+	if receiver != nil && !g.matchesReceiver(scope, receiver, method) {
+		return nil, nil
 	}
 	return []ast.Vertex{method}, args
 }
 
-// A unique method name is enough for an unknown object, but not when
-// the receiver is known to belong to an unrelated class.
-func (g *pathGraph) variableReceiver(scope ast.Vertex, name string, method ast.Vertex) bool {
-	if name == "this" {
-		return g.canRun(scope, nil, nil, method)
-	}
-	defs := g.index.variables[varKey{scope, name}]
-	p, param := g.parametersOf(scope)[name]
-	if param && len(defs) == 0 && !p.variadic && p.hint != nil {
-		if !g.chargeName(p.hint) {
-			return false
-		}
-		if _, form := nameOf(p.hint); form != nameNone {
-			switch calleeName(p.hint) {
-			case "object", "mixed":
+// A unique method name is enough for an unknown object. Follow local
+// assignments so a known, unrelated receiver cannot borrow that method.
+func (g *pathGraph) matchesReceiver(scope, receiver, method ast.Vertex) bool {
+	work := []ast.Vertex{receiver}
+	seen := map[string]bool{}
+	for len(work) > 0 && g.step() {
+		expr := work[len(work)-1]
+		work = work[:len(work)-1]
+		switch v := expr.(type) {
+		case *ast.ExprBrackets:
+			work = append(work, v.Expr)
+		case *ast.ExprAssign:
+			work = append(work, v.Expr)
+		case *ast.ExprTernary:
+			first := v.IfTrue
+			if first == nil {
+				first = v.Cond
+			}
+			work = append(work, first, v.IfFalse)
+		case *ast.ExprBinaryCoalesce:
+			work = append(work, v.Left, v.Right)
+		case *ast.ExprConstFetch:
+			if !g.chargeName(v.Const) {
+				return false
+			}
+			if calleeName(v.Const) != "null" {
 				return true
 			}
-			return g.canRun(scope, p.hint, p.hint, method)
+		case *ast.ExprNew:
+			if g.canRun(scope, v, v.Class, method) {
+				return true
+			}
+		case *ast.ExprVariable:
+			if !g.chargeName(v.Name) {
+				return false
+			}
+			name := varName(v.Name)
+			if seen[name] {
+				continue
+			}
+			if !g.grow() {
+				return false
+			}
+			seen[name] = true
+			if name == "this" {
+				if g.canRun(scope, nil, nil, method) {
+					return true
+				}
+				continue
+			}
+			defs := g.index.variables[varKey{scope, name}]
+			if p, param := g.parametersOf(scope)[name]; param {
+				if p.variadic || p.hint == nil || g.matchesHint(scope, p.hint, method) {
+					return true
+				}
+			} else if len(defs) == 0 {
+				return true
+			}
+			if !g.reserve(len(defs)) {
+				return false
+			}
+			for _, i := range defs {
+				if !g.step() {
+					return false
+				}
+				d := g.index.definitions[i]
+				if _, plain := d.target.(*ast.ExprVariable); !plain || d.kind != defineAssign {
+					return true
+				}
+				work = append(work, d.expr)
+			}
+		default:
+			return true
 		}
 	}
-	if !param && len(defs) == 1 {
-		d := g.index.definitions[defs[0]]
-		if _, plain := d.target.(*ast.ExprVariable); plain && d.kind == defineAssign {
-			if obj, ok := d.expr.(*ast.ExprNew); ok {
-				return g.canRun(scope, obj, obj.Class, method)
+	return false
+}
+
+// A nullable type admits the same objects as its inner type. The name
+// context belongs to the whole hint, including every arm of a union.
+func (g *pathGraph) matchesHint(scope, hint, method ast.Vertex) bool {
+	types := []ast.Vertex{hint}
+	switch h := hint.(type) {
+	case *ast.Nullable:
+		types = []ast.Vertex{h.Expr}
+	case *ast.Union:
+		types = h.Types
+	}
+	for _, typ := range types {
+		parts := []ast.Vertex{typ}
+		if intersection, ok := typ.(*ast.Intersection); ok {
+			parts = intersection.Types
+		}
+		matches := true
+		for _, part := range parts {
+			if !g.step() {
+				return false
+			}
+			if !g.canRun(scope, hint, part, method) {
+				matches = false
+				break
 			}
 		}
+		if matches {
+			return true
+		}
 	}
-	return true
+	return false
 }
 
 // A known receiver must actually have the method. Late binding also
@@ -161,7 +226,15 @@ func (g *pathGraph) canRun(scope, call, name, method ast.Vertex) bool {
 	owner := g.tree.parent[method]
 	var from []ast.Vertex
 	keyword := calleeName(name)
-	late := call == nil || keyword == "static" || call == name // $this, late static binding or a type hint
+	late := true // $this, late static binding or a type hint
+	switch call.(type) {
+	case *ast.ExprStaticCall, *ast.ExprNew:
+		late = keyword == "static"
+	default:
+		if keyword == "object" || keyword == "mixed" {
+			return true
+		}
+	}
 	switch {
 	case call == nil || keyword == "self" || keyword == "static" || keyword == "parent":
 		here := g.enclosingClass(scope)
@@ -194,6 +267,10 @@ func (g *pathGraph) canRun(scope, call, name, method ast.Vertex) bool {
 		if names := g.index.contexts[call]; names != nil {
 			if key := names.className(name); key != "" {
 				from = g.index.classNames[key]
+				// A subclass can be in this file even when its base is imported.
+				if late && len(from) == 0 {
+					from = g.index.subclasses[key]
+				}
 			}
 		}
 	}

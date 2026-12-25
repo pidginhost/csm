@@ -107,6 +107,7 @@ func (j *nameJoiner) exhausted() bool { return j.left < 0 }
 // definitionIndex is what one file defines, by the key a read looks it up
 // with.
 type definitionIndex struct {
+	top         []ast.Vertex
 	joiner      *nameJoiner
 	incomplete  bool // a declaration or import could not be indexed
 	definitions []definition
@@ -168,6 +169,9 @@ func indexDefinitions(root ast.Vertex, tree declTree, calls resolvedCallIndex) *
 		traitUsers:  map[string][]ast.Vertex{},
 		functions:   map[string][]ast.Vertex{},
 		contexts:    map[ast.Vertex]*nameContext{},
+	}
+	if file, ok := root.(*ast.Root); ok {
+		index.top = file.Stmts
 	}
 	v := &definitionVisitor{index: index, names: newNameContext(index.joiner, ""), calls: calls, declared: declared}
 	traverser.NewTraverser(v).Traverse(root)
