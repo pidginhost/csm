@@ -401,6 +401,11 @@ func CheckIPReputation(ctx context.Context, cfg *config.Config, scanState *state
 				work.finish(true)
 				continue
 			}
+			if errors.Is(res.err, remotedata.ErrNoReader) {
+				markCheckIncomplete(ctx, "ip_reputation")
+				work.finish(false)
+				continue
+			}
 			category := fmt.Sprintf("error: %v", res.err)
 			if errors.Is(res.err, errServiceReplyTooLarge) {
 				category = limitedReplyCategory
@@ -504,14 +509,14 @@ func supplementalResultThreatScore(ctx context.Context, cfg *config.Config, agg 
 	// cache writes and other local result handling.
 	var budget time.Duration
 	if cfg.Reputation.Rspamd.Enabled {
-		budget += 5*time.Second + time.Minute
+		budget += 5*time.Second + remotedata.ParseBudget
 	}
 	if cfg.Reputation.Upstream.Enabled {
 		timeout := cfg.Reputation.Upstream.TimeoutSec
 		if timeout == 0 {
 			timeout = 5
 		}
-		budget += time.Duration(timeout)*time.Second + time.Minute
+		budget += time.Duration(timeout)*time.Second + remotedata.ParseBudget
 	}
 	work.consuming(ctx, budget)
 	defer work.phase(true)
@@ -1189,6 +1194,11 @@ func loadAllBlockedIPs(statePath string) map[string]bool {
 	return blocked
 }
 
+var (
+	errAbuseRateLimited   = errors.New("429 rate limited")
+	errAbuseQuotaExceeded = errors.New("402 quota exceeded")
+)
+
 // queryAbuseIPDB returns (score, category, error).
 // Returns specific errors for rate limiting (429) and quota exhaustion (402).
 func queryAbuseIPDB(client *http.Client, ip, apiKey string, work *reputationQueryWork) (score int, category string, err error) {
@@ -1198,9 +1208,7 @@ func queryAbuseIPDB(client *http.Client, ip, apiKey string, work *reputationQuer
 	}
 	req.Header.Set("Key", apiKey)
 	req.Header.Set("Accept", "application/json")
-	remotedata.Plain(req)
-
-	resp, err := client.Do(req)
+	resp, err := remotedata.Do(client, req)
 	if err != nil {
 		return 0, "", err
 	}
@@ -1210,10 +1218,10 @@ func queryAbuseIPDB(client *http.Client, ip, apiKey string, work *reputationQuer
 	}()
 
 	if resp.StatusCode == 429 {
-		return 0, "", fmt.Errorf("429 rate limited")
+		return 0, "", errAbuseRateLimited
 	}
 	if resp.StatusCode == 402 {
-		return 0, "", fmt.Errorf("402 quota exceeded")
+		return 0, "", errAbuseQuotaExceeded
 	}
 	if resp.StatusCode != 200 {
 		return 0, "", fmt.Errorf("HTTP %d", resp.StatusCode)
@@ -1243,7 +1251,7 @@ func queryAbuseIPDB(client *http.Client, ip, apiKey string, work *reputationQuer
 }
 
 func abuseQuotaError(err error) bool {
-	return strings.Contains(err.Error(), "429") || strings.Contains(err.Error(), "402")
+	return errors.Is(err, errAbuseRateLimited) || errors.Is(err, errAbuseQuotaExceeded)
 }
 
 // cleanCache removes expired entries and caps at maxCacheEntries.

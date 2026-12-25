@@ -181,8 +181,7 @@ func FetchRange(ctx context.Context, client *http.Client, url string) ([]*net.IP
 	if err != nil {
 		return nil, err
 	}
-	remotedata.Plain(req)
-	resp, err := client.Do(req)
+	resp, err := remotedata.Do(client, req)
 	if err != nil {
 		return nil, err
 	}

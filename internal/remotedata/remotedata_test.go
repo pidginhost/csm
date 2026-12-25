@@ -201,3 +201,88 @@ func TestInProcessIsUsedByTestsOnly(t *testing.T) {
 		t.Errorf("only %d files checked", files)
 	}
 }
+
+func TestPaddedPrefixLengthsKeepHostBits(t *testing.T) {
+	use(t, InProcess{})
+	input := "192.0.2.7/024\n2001:DB8::7/0032\n::ffff:192.0.2.7/095\n192.0.2.7/0+1\n192.0.2.7/\n"
+	want := prefixes(t, "192.0.2.7/24", "2001:db8::7/32", "::ffff:192.0.2.7/95")
+	got, err := CloudflareRanges(t.Context(), strings.NewReader(input))
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("ranges %v, %v, want %v", got, err, want)
+	}
+}
+
+func TestRejectMalformedWorkerValues(t *testing.T) {
+	for kind, cases := range map[Kind][]string{
+		KindAbuseIPDB: {
+			`{}`, `{"score":null}`, `{"score":1,"total_reports":-1}`,
+			`{"score":1,"error":"failed"}`, `{"score":1,"isp":"bad\n","isp":"ok"}`,
+		},
+		KindUpstream: {`{"ip":"192.0.2.1"}`, `{"ip":"invalid","score":0}`},
+		KindRspamd:   {`null`, `{"score":-1,"score":0}`},
+		KindRDAP:     {`null`, `{"org":"\ud800"}`, "{\"org\":\"\xff\"}"},
+	} {
+		for _, data := range cases {
+			r := &fixedReader{reply: data}
+			use(t, r)
+			if err := replies[kind](nil); err == nil || r.accepted == nil {
+				t.Errorf("%s accepted %q", kind, data)
+			}
+		}
+	}
+}
+
+func TestUpstreamNeverRepairsAnAddress(t *testing.T) {
+	use(t, InProcess{})
+	for _, raw := range []string{
+		`{"ip":"192.0.2.\n1","score":75}`,
+		`{"ip":"192.0.2.1","score":null}`,
+		`{"ip":"192.0.2.1"}`,
+	} {
+		if got, err := Upstream(t.Context(), strings.NewReader(raw)); err == nil || got != (UpstreamReply{}) {
+			t.Errorf("got %+v, %v for %q", got, err, raw)
+		}
+	}
+}
+
+func TestAbuseIPDBRequiresExplicitScore(t *testing.T) {
+	use(t, InProcess{})
+	for _, raw := range []string{`null`, `{}`, `{"data":{}}`, `{"data":{"abuseConfidenceScore":null}}`} {
+		if got, err := AbuseIPDB(t.Context(), strings.NewReader(raw)); err == nil || got != (AbuseIPDBReply{}) {
+			t.Errorf("missing score accepted for %q: %+v, %v", raw, got, err)
+		}
+	}
+	if got, err := AbuseIPDB(t.Context(), strings.NewReader(`{"data":{"abuseConfidenceScore":0}}`)); err != nil || got.Score != 0 {
+		t.Errorf("zero score: %+v, %v", got, err)
+	}
+}
+
+func TestRemoteReplySizeTracksKind(t *testing.T) {
+	for kind, size := range map[Kind]int{KindRDAP: 8192, KindCloudflare: 3 << 20} {
+		r := &fixedReader{reply: strings.Repeat("x", size)}
+		use(t, r)
+		called := false
+		err := read(t.Context(), Request{Kind: kind}, nil, func([]byte) error {
+			called = true
+			return nil
+		})
+		if called || !errors.Is(err, ErrTooLarge) {
+			t.Errorf("%s reached decoder: %t, %v", kind, called, err)
+		}
+	}
+}
+
+type detachingReader struct{}
+
+func (detachingReader) Read(_ context.Context, _ Request, _ io.Reader, accept func([]byte) error) error {
+	SetReader(nil)
+	return accept([]byte("192.0.2.0/24\n"))
+}
+
+func TestDetachedReaderCannotSupplyLateReply(t *testing.T) {
+	use(t, detachingReader{})
+	got, err := CountryRanges(t.Context(), strings.NewReader(""))
+	if !errors.Is(err, ErrNoReader) || len(got) != 0 {
+		t.Errorf("stale reply: %v, %v", got, err)
+	}
+}

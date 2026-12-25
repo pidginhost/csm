@@ -59,8 +59,7 @@ func (s *RspamdSource) Score(ctx context.Context, ip string) (int, error) {
 	if tok := s.resolveToken(); tok != "" {
 		req.Header.Set("Password", tok)
 	}
-	remotedata.Plain(req)
-	resp, err := s.client.Do(req)
+	resp, err := remotedata.Do(s.client, req)
 	if err != nil {
 		return 0, fmt.Errorf("rspamd: %w", err)
 	}

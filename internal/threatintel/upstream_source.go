@@ -145,9 +145,7 @@ func (u *UpstreamSource) scoreWithExpiry(ctx context.Context, ip string) (int, t
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 	req.Header.Set("Accept", "application/json")
-	remotedata.Plain(req)
-
-	resp, err := u.client.Do(req)
+	resp, err := remotedata.Do(u.client, req)
 	if err != nil {
 		u.breakerObserve(false)
 		return 0, time.Time{}, fmt.Errorf("upstream request: %w", err)

@@ -59,6 +59,14 @@ func lyingRemoteHandler(mode string) workerproc.Handler {
 		ok := workerproc.Frame{Payload: json.RawMessage(`{}`)}
 		data := []byte("192.0.2.0/24\n")
 		switch mode {
+		case "tab":
+			return remoteResult("a\tb"), nil
+		case "long refusal":
+			return remoteResult(strings.Repeat("x", 257)), nil
+		case "long error":
+			return workerproc.Frame{Error: strings.Repeat("x", 1024)}, nil
+		case "null":
+			return workerproc.Frame{Payload: json.RawMessage("null")}, []*os.File{memfdWith(data)}
 		case "unsealed":
 			return ok, []*os.File{memfdWithSeals(data, 0)}
 		case "no descriptor":
@@ -163,12 +171,20 @@ func (r errReader) Read([]byte) (int, error) { return 0, r.err }
 func TestRemoteLyingWorkerIsRejected(t *testing.T) {
 	remotedata.SetReader(nil)
 	t.Cleanup(func() { remotedata.SetReader(nil) })
-	for _, mode := range []string{"unsealed", "no descriptor", "refused with data", "refused with newline", "unknown field", "too large", "crash", "bad record"} {
+	for _, mode := range []string{"tab", "long refusal", "null", "unsealed", "no descriptor", "refused with data", "refused with newline", "unknown field", "too large", "crash", "bad record"} {
 		r := remoteReader(t, "CSM_TEST_REMOTE_LIE="+mode)
 		remotedata.SetReader(r)
 		if nets, err := remotedata.CountryRanges(context.Background(), strings.NewReader("")); !errors.Is(err, workerproc.ErrWorkerFailed) || nets != nil {
 			t.Errorf("%s: %v, err = %v", mode, nets, err)
 		}
+	}
+}
+
+func TestRemoteProtocolErrorDoesNotForwardWorkerText(t *testing.T) {
+	r := remoteReader(t, "CSM_TEST_REMOTE_LIE=long error")
+	err := r.Read(t.Context(), remotedata.Request{Kind: remotedata.KindAbuseIPDB}, strings.NewReader("{}"), nil)
+	if !errors.Is(err, workerproc.ErrWorkerFailed) || workerproc.FailureReason(err) != workerproc.ReasonProtocol || len(err.Error()) > 256 {
+		t.Error("unbounded or misclassified worker error")
 	}
 }
 
@@ -246,8 +262,109 @@ func FuzzParseRemote(f *testing.F) {
 		if ok := reply.Error == "" && res.Refused == ""; ok != (len(fds) == 1) {
 			t.Fatalf("%d descriptors with %+v", len(fds), reply)
 		}
-		if res.Refused != "" && checkText(res.Refused, maxIncomplete) != nil {
+		if res.Refused != remotedata.CleanText(res.Refused) {
 			t.Fatalf("the daemon rejects the reason %q", res.Refused)
 		}
 	})
+}
+
+func TestRemoteWaitersHonorCancellationAndStop(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	r, err := NewRemoteReader(RemoteConfig{Launch: func(int) workerproc.Launcher {
+		return func(ctx context.Context) (workerproc.Process, error) {
+			close(entered)
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-release:
+				return nil, errors.New("test released launch")
+			}
+		}
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { close(release); _ = r.Stop() }()
+	read := func(ctx context.Context, done chan error) {
+		done <- r.Read(ctx, remotedata.Request{Kind: remotedata.KindAbuseIPDB}, strings.NewReader("{}"), func([]byte) error {
+			return errors.New("unexpected worker reply")
+		})
+	}
+	first, second := make(chan error, 1), make(chan error, 1)
+	go read(t.Context(), first)
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("worker launch did not start")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go read(ctx, second)
+	until := time.Now().Add(time.Second)
+	for r.QueueStatuses(time.Now())["requests"].Depth != 1 {
+		if time.Now().After(until) {
+			t.Fatal("second request did not queue")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	select {
+	case err := <-second:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("queued request: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Error("canceled request waited for the other launch")
+	}
+	stopped := make(chan error, 1)
+	go func() { stopped <- r.Stop() }()
+	select {
+	case err := <-stopped:
+		if err != nil || !errors.Is(<-first, context.Canceled) {
+			t.Errorf("stop did not cancel active request: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Error("stop waited for launch timeout")
+	}
+}
+
+func TestRemoteBodyIsSealed(t *testing.T) {
+	f, err := bodyFile(strings.NewReader("192.0.2.1\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	if err := checkSealed(f); err != nil {
+		t.Fatalf("worker could resize the daemon's input: %v", err)
+	}
+}
+
+func TestRemoteReadBudgetIncludesSlotWait(t *testing.T) {
+	var remaining time.Duration
+	r, err := NewRemoteReader(RemoteConfig{Launch: func(int) workerproc.Launcher {
+		return func(ctx context.Context) (workerproc.Process, error) {
+			deadline, _ := ctx.Deadline()
+			remaining = time.Until(deadline)
+			return nil, errors.New("test launch")
+		}
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Stop() }()
+	err = r.Read(t.Context(), remotedata.Request{Kind: remotedata.KindAbuseIPDB}, strings.NewReader("{}"), nil)
+	if !errors.Is(err, workerproc.ErrSpawn) || remaining < 40*time.Second || remaining > time.Minute {
+		t.Fatalf("worker budget %v, err %v", remaining, err)
+	}
+}
+
+func TestRemoteReadRefusesCanceledBodies(t *testing.T) {
+	r := remoteReader(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	body := strings.NewReader("192.0.2.1")
+	err := r.Read(ctx, remotedata.Request{Kind: remotedata.KindThreatFeed}, body, nil)
+	if !errors.Is(err, context.Canceled) || int64(body.Len()) != body.Size() {
+		t.Errorf("read canceled request: %d bytes left, %v", body.Len(), err)
+	}
 }

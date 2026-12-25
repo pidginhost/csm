@@ -37,6 +37,7 @@ func updateGeoIPDBWithClient(dbPath string, countryCodes []string, client *http.
 	}
 
 	updated := 0
+	attempted := false
 
 	for _, code := range countryCodes {
 		code = strings.ToLower(strings.TrimSpace(code))
@@ -44,6 +45,7 @@ func updateGeoIPDBWithClient(dbPath string, countryCodes []string, client *http.
 			continue
 		}
 
+		attempted = true
 		cc := strings.ToUpper(code)
 		if downloadCIDRFile(client, geoIPBaseURL+code+".cidr", filepath.Join(dbPath, cc+".cidr")) {
 			updated++
@@ -53,6 +55,9 @@ func updateGeoIPDBWithClient(dbPath string, countryCodes []string, client *http.
 		}
 	}
 
+	if attempted && updated == 0 {
+		return 0, fmt.Errorf("geoip: no country lists updated")
+	}
 	return updated, nil
 }
 
@@ -65,8 +70,7 @@ func downloadCIDRFile(client *http.Client, url, outPath string) bool {
 		fmt.Fprintf(os.Stderr, "geoip: error downloading %s: %v\n", url, err)
 		return false
 	}
-	remotedata.Plain(req)
-	resp, err := client.Do(req)
+	resp, err := remotedata.Do(client, req)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "geoip: error downloading %s: %v\n", url, err)
 		return false
@@ -88,8 +92,13 @@ func downloadCIDRFile(client *http.Client, url, outPath string) bool {
 		fmt.Fprintf(os.Stderr, "geoip: %s holds no CIDR entries, keeping previous file\n", url)
 		return false
 	}
+	ipv6 := strings.HasSuffix(outPath, ".cidr6")
 	var data bytes.Buffer
 	for _, r := range ranges {
+		if r.Addr().Is4In6() || r.Addr().Is6() != ipv6 {
+			fmt.Fprintf(os.Stderr, "geoip: wrong address family in %s, keeping previous file\n", url)
+			return false
+		}
 		data.WriteString(r.String())
 		data.WriteByte('\n')
 	}

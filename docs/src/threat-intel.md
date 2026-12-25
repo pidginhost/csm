@@ -61,6 +61,9 @@ CSM does not fetch Spamhaus EDROP, because Spamhaus merged it into DROP. An old 
 CSM never parses the feeds above, crawler, Cloudflare or country range lists, or the replies of AbuseIPDB, Rspamd, an upstream cache or RDAP in the root daemon. It passes each reply to an unprivileged [worker](service-confinement.md#what-a-worker-can-reach) without network access and checks the records that come back.
 
 - A malformed or oversized reply is refused. Lists keep their previous data.
+- CSM counts distinct feed entries. An IPv4 address and its IPv4-mapped IPv6 spelling count once. Prefix lengths can have leading zeros.
+- Cloudflare and country lists must match the requested address family. The country update command reports failure if it cannot refresh any requested list.
+- CSM removes control characters from RDAP and AbuseIPDB text and limits each field to 256 bytes. Only HTTP status codes 402 and 429 signal a quota or rate limit.
 - CSM asks for uncompressed replies and refuses one that arrives compressed anyway.
 - `csm update-bot-ranges` and `csm firewall update-geoip` start workers of their own, so they need root and systemd.
 

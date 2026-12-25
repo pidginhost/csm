@@ -31,6 +31,11 @@ func bodyFile(body io.Reader) (*os.File, error) {
 		_ = f.Close()
 		return nil, err
 	}
+	// A worker must not be able to grow or change daemon-owned input.
+	if err := sealFile(f); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
 	return f, nil
 }
 
@@ -53,7 +58,7 @@ func parseRemote(req workerproc.Frame, fds []*os.File) (workerproc.Frame, []*os.
 	}
 	reply, err := remotedata.Parse(args, io.NewSectionReader(fds[0], 0, st.Size()))
 	if err != nil {
-		reason := cleanText(err.Error(), maxIncomplete)
+		reason := remotedata.CleanText(err.Error())
 		if reason == "" {
 			reason = "unreadable"
 		}

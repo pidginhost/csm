@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -91,8 +92,8 @@ func TestReputationQueueAllowsForTheWorker(t *testing.T) {
 		}
 	}})
 	t.Cleanup(func() { remotedata.SetReader(remotedata.InProcess{}) })
-	if _, _, err := queryAbuseIPDB(plainOnly(t, `{"data":{}}`), "192.0.2.1", "test", work); err != nil {
-		t.Fatal(err)
+	if score, _, err := queryAbuseIPDB(plainOnly(t, `{"data":{"abuseConfidenceScore":75}}`), "192.0.2.1", "", work); err != nil || score != 75 {
+		t.Fatalf("score %d, err %v", score, err)
 	}
 }
 
@@ -125,4 +126,94 @@ func (sourceFunc) Name() string { return "test" }
 func (f sourceFunc) Score(context.Context, string) (int, error) {
 	f()
 	return 0, nil
+}
+
+func TestWorkerTextCannotDeclareQuotaExhaustion(t *testing.T) {
+	for _, raw := range []string{`{"errors":[{"detail":"record 402"}]}`, `{"data":{"abuseConfidenceScore":429}}`} {
+		_, _, err := queryAbuseIPDB(plainOnly(t, raw), "192.0.2.1", "", nil)
+		if err == nil || abuseQuotaError(err) {
+			t.Errorf("expected ordinary failure, got %v", err)
+		}
+	}
+}
+
+func TestFeedFloorCountsDistinctAddressesAndRanges(t *testing.T) {
+	setTestThreatFeeds(t)
+	old := feedMinEntries
+	feedMinEntries = map[string]int{"feed-a": 2}
+	t.Cleanup(func() { feedMinEntries = old })
+	handler := &fakeFeedHandler{body: map[string]string{"/a": "::ffff:192.0.2.1\n198.51.100.0/24\n"}}
+	withDefaultHTTPTransport(t, handler)
+	db := newTestThreatDB(t)
+	if err := db.UpdateFeeds(); err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{
+		"203.0.113.1\n::ffff:203.0.113.1\n",
+		"203.0.113.0/24\n203.0.113.1/24\n",
+	} {
+		rewindFeedUpdateWindow(db)
+		handler.body["/a"] = body
+		if err := db.UpdateFeeds(); err == nil {
+			t.Error("duplicated records replaced the feed")
+		}
+		if src, ok := db.Lookup("192.0.2.1"); !ok || src != "feed-a" {
+			t.Errorf("mapped address missing, got %q", src)
+		}
+	}
+}
+
+func TestFeedRefusesEncodedBody(t *testing.T) {
+	client := newHandlerHTTPClient(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Add("Content-Encoding", "identity")
+		w.Header().Add("Content-Encoding", "gzip")
+		_, _ = io.WriteString(w, "192.0.2.7\n")
+	}))
+	if ips, nets, err := downloadFeed(client, localHTTPTestURL); err == nil || ips != nil || nets != nil {
+		t.Errorf("accepted encoded feed: %v %v %v", ips, nets, err)
+	}
+}
+
+func TestNoReaderDoesNotCacheAbuseFailure(t *testing.T) {
+	cfg, db := reputationQueueFixture(t, 1)
+	withReputationQueueTransport(t, roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return reputationQueueResponse(r, 200, io.NopCloser(strings.NewReader(`{"data":{"abuseConfidenceScore":75}}`))), nil
+	}))
+	remotedata.SetReader(nil)
+	t.Cleanup(func() { remotedata.SetReader(remotedata.InProcess{}) })
+	CheckIPReputation(t.Context(), cfg, nil)
+	if got := db.AllReputation(); len(got) != 0 {
+		t.Fatalf("local reader outage cached as an API response: %v", got)
+	}
+}
+
+func TestReputationWorkerBudgetFollowsBodyRead(t *testing.T) {
+	q := newReputationQueue()
+	work := q.begin(&reputationQueryBatch{})
+	work.start(10 * time.Second)
+	httpDeadline := work.deadline
+	work.parsing()
+	if work.deadline.Before(httpDeadline.Add(time.Minute)) {
+		t.Errorf("parsing consumed the HTTP body budget: %v after %v", work.deadline, httpDeadline)
+	}
+}
+
+func TestFeedLookupUsesTheSameAddressFormAsTheReader(t *testing.T) {
+	setTestThreatFeeds(t)
+	withDefaultHTTPTransport(t, &fakeFeedHandler{body: map[string]string{
+		"/a": "::ffff:192.0.2.1\n2001:DB8::7\n",
+	}})
+	db := newTestThreatDB(t)
+	if err := db.UpdateFeeds(); err != nil {
+		t.Fatal(err)
+	}
+	for _, ip := range []string{"192.0.2.1", "::ffff:192.0.2.1", "2001:DB8::7", "2001:db8::7"} {
+		if src, ok := db.Lookup(ip); !ok || src != "feed-a" {
+			t.Errorf("%s missing, source %q", ip, src)
+		}
+	}
+	db.AddWhitelist("192.0.2.1")
+	if _, ok := db.Lookup("::ffff:192.0.2.1"); ok {
+		t.Error("mapped lookup missed whitelist")
+	}
 }

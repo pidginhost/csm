@@ -242,6 +242,9 @@ func (db *DB) LookupWithRDAP(ip string) Info {
 	// Fetch from RDAP. A failure is cached only briefly so an outage does
 	// not blank the registry data for a day.
 	rdapInfo, err := fetchRDAP(ip)
+	if errors.Is(err, remotedata.ErrNoReader) {
+		return info
+	}
 	info.RDAPOrg = rdapInfo.RDAPOrg
 	info.RDAPName = rdapInfo.RDAPName
 	info.RDAPCountry = rdapInfo.RDAPCountry
@@ -297,8 +300,7 @@ func fetchRDAP(ip string) (Info, error) {
 	if err != nil {
 		return info, fmt.Errorf("%w: %v", errRDAPLookupIncomplete, err)
 	}
-	remotedata.Plain(req)
-	resp, err := client.Do(req)
+	resp, err := remotedata.Do(client, req)
 	if err != nil {
 		return info, fmt.Errorf("%w: %v", errRDAPLookupIncomplete, err)
 	}

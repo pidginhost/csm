@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/queuehealth"
+	"github.com/pidginhost/csm/internal/remotedata"
 )
 
 var reputationQueries = newReputationQueue()
@@ -87,7 +88,8 @@ func (w *reputationQueryWork) parsing() {
 		return
 	}
 	w.queue.mu.Lock()
-	w.moveLocked(true, time.Minute)
+	// Only the headers have arrived. The body still uses the HTTP budget.
+	w.deadline = w.deadline.Add(remotedata.ParseBudget)
 	w.queue.mu.Unlock()
 }
 

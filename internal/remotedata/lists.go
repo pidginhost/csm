@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/netip"
 	"strings"
 )
@@ -55,17 +56,25 @@ func readList(ctx context.Context, kind Kind, body io.Reader) (addrs []netip.Add
 
 func checkList(reply []byte, withAddrs bool) (addrs []netip.Addr, nets []netip.Prefix, err error) {
 	for raw := range bytes.Lines(reply) {
+		// A full IPv6 address, slash, three mask digits and newline.
+		if len(raw) > len("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff/128\n") {
+			return nil, nil, errors.New("oversized address record")
+		}
 		line, whole := strings.CutSuffix(string(raw), "\n")
 		if !whole {
 			return nil, nil, errors.New("list ends inside a record")
 		}
-		if net, netErr := netip.ParsePrefix(line); netErr == nil && net.String() == line {
-			nets = append(nets, net)
+		if strings.Contains(line, "/") {
+			prefix, err := netip.ParsePrefix(line)
+			if err != nil || prefix.String() != line {
+				return nil, nil, errors.New("noncanonical range")
+			}
+			nets = append(nets, prefix)
 			continue
 		}
 		addr, addrErr := netip.ParseAddr(line)
 		if !withAddrs || addrErr != nil || addr.Zone() != "" || addr.String() != line {
-			return nil, nil, fmt.Errorf("record %q is not in canonical form", cleanText(line))
+			return nil, nil, fmt.Errorf("record %q is not in canonical form", CleanText(line))
 		}
 		addrs = append(addrs, addr)
 	}
@@ -74,10 +83,19 @@ func checkList(reply []byte, withAddrs bool) (addrs []netip.Addr, nets []netip.P
 
 // addRange adds a range to a reply, unless text is not one.
 func addRange(out *bytes.Buffer, text string) {
-	if net, err := netip.ParsePrefix(strings.TrimSpace(text)); err == nil {
-		out.WriteString(net.String())
-		out.WriteByte('\n')
+	// ParseCIDR accepts zero-padded lengths used in feeds. Keep the
+	// original address, including a mapped marker lost by masking.
+	ip, network, err := net.ParseCIDR(strings.TrimSpace(text))
+	if err != nil {
+		return
 	}
+	ones, bits := network.Mask.Size()
+	addr, _ := netip.AddrFromSlice(ip)
+	if bits == 32 {
+		addr = addr.Unmap()
+	}
+	out.WriteString(netip.PrefixFrom(addr, ones).String())
+	out.WriteByte('\n')
 }
 
 func parseBotRanges(_ Request, body io.Reader) ([]byte, error) {

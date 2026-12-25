@@ -26,3 +26,18 @@ func TestRDAPReplyIsRefusedWithoutAWorker(t *testing.T) {
 		t.Errorf("%+v, %v", info, err)
 	}
 }
+
+func TestRDAPMissingWorkerPreservesCache(t *testing.T) {
+	remotedata.SetReader(nil)
+	t.Cleanup(func() { remotedata.SetReader(remotedata.InProcess{}) })
+	swapGeoipTransport(t, rdapTransportFunc(func(req *http.Request) (*http.Response, error) {
+		return rdapResponse(req, http.StatusOK, `{"name":"new"}`), nil
+	}))
+	const ip = "192.0.2.1"
+	old := rdapCacheEntry{info: Info{RDAPName: "old"}}
+	db := &DB{rdapTTL: map[string]rdapCacheEntry{ip: old}}
+	db.LookupWithRDAP(ip)
+	if got := db.rdapTTL[ip]; got != old {
+		t.Errorf("RDAP cache overwritten: %+v", got)
+	}
+}

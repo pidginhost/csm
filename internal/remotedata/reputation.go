@@ -3,6 +3,7 @@ package remotedata
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -45,6 +46,9 @@ func AbuseIPDB(ctx context.Context, body io.Reader) (AbuseIPDBReply, error) {
 		if err := checkScore(r.Score); err != nil {
 			return err
 		}
+		if r.TotalReports < 0 || r.Error != "" && r != (AbuseIPDBReply{Error: r.Error}) {
+			return errors.New("invalid AbuseIPDB result")
+		}
 		return checkTexts(r.UsageType, r.ISP, r.Error)
 	})
 }
@@ -52,7 +56,7 @@ func AbuseIPDB(ctx context.Context, body io.Reader) (AbuseIPDBReply, error) {
 // Upstream reads the reply of a shared reputation cache. A score out of range
 // is the source's mistake, which the caller reports.
 func Upstream(ctx context.Context, body io.Reader) (UpstreamReply, error) {
-	return readValue(ctx, Request{Kind: KindUpstream}, body, func(r UpstreamReply) error { return checkTexts(r.IP) })
+	return readValue(ctx, Request{Kind: KindUpstream}, body, func(r UpstreamReply) error { return checkIP(r.IP) })
 }
 
 // RspamdScore reads an rspamd history and returns the 0..100 score of ip.
@@ -95,7 +99,7 @@ func parseAbuseIPDB(_ Request, body io.Reader) ([]byte, error) {
 	}
 	var api struct {
 		Data struct {
-			AbuseConfidenceScore int    `json:"abuseConfidenceScore"`
+			AbuseConfidenceScore *int   `json:"abuseConfidenceScore"`
 			UsageType            string `json:"usageType"`
 			ISP                  string `json:"isp"`
 			TotalReports         int    `json:"totalReports"`
@@ -109,31 +113,54 @@ func parseAbuseIPDB(_ Request, body io.Reader) ([]byte, error) {
 		return nil, err
 	}
 	if len(api.Errors) > 0 {
-		detail := cleanText(api.Errors[0].Detail)
+		detail := CleanText(api.Errors[0].Detail)
 		if detail == "" {
 			detail = "no detail given"
 		}
 		return json.Marshal(AbuseIPDBReply{Error: detail})
 	}
-	if err := checkScore(api.Data.AbuseConfidenceScore); err != nil {
+	if api.Data.AbuseConfidenceScore == nil {
+		return nil, errors.New("missing AbuseIPDB score")
+	}
+	if err := checkScore(*api.Data.AbuseConfidenceScore); err != nil {
 		return nil, err
 	}
+	if api.Data.TotalReports < 0 {
+		return nil, errors.New("negative AbuseIPDB report count")
+	}
 	return json.Marshal(AbuseIPDBReply{
-		Score:        api.Data.AbuseConfidenceScore,
-		UsageType:    cleanText(api.Data.UsageType),
-		ISP:          cleanText(api.Data.ISP),
+		Score:        *api.Data.AbuseConfidenceScore,
+		UsageType:    CleanText(api.Data.UsageType),
+		ISP:          CleanText(api.Data.ISP),
 		TotalReports: api.Data.TotalReports,
 	})
 }
 
+func checkIP(ip string) error {
+	if net.ParseIP(ip) == nil {
+		return errors.New("invalid upstream IP")
+	}
+	return nil
+}
+
 func parseUpstream(_ Request, body io.Reader) ([]byte, error) {
 	// The first value counts, whatever a panel prints after it.
-	var api UpstreamReply
+	var api struct {
+		IP     string `json:"ip"`
+		Score  *int   `json:"score"`
+		Source string `json:"source"`
+		TTLSec int64  `json:"ttl_sec"`
+	}
 	if err := json.NewDecoder(body).Decode(&api); err != nil {
 		return nil, err
 	}
-	api.IP = cleanText(api.IP)
-	return json.Marshal(api)
+	if err := checkIP(api.IP); err != nil {
+		return nil, err
+	}
+	if api.Score == nil {
+		return nil, errors.New("missing upstream score")
+	}
+	return json.Marshal(UpstreamReply{IP: api.IP, Score: *api.Score, TTLSec: api.TTLSec})
 }
 
 func parseRspamd(req Request, body io.Reader) ([]byte, error) {
@@ -161,7 +188,7 @@ func parseRDAP(_ Request, body io.Reader) ([]byte, error) {
 	if err := json.Unmarshal(data, &api); err != nil {
 		return nil, err
 	}
-	reply := RDAPReply{Name: cleanText(api.Name), Country: cleanText(api.Country)}
+	reply := RDAPReply{Name: CleanText(api.Name), Country: CleanText(api.Country)}
 	for _, entity := range api.Entities {
 		for _, role := range entity.Roles {
 			if role != "registrant" && role != "abuse" || len(entity.VCardArray) < 2 {
@@ -174,7 +201,7 @@ func parseRDAP(_ Request, body io.Reader) ([]byte, error) {
 					continue
 				}
 				if org, ok := field[3].(string); ok {
-					reply.Org = cleanText(org)
+					reply.Org = CleanText(org)
 				}
 			}
 		}

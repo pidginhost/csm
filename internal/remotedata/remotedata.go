@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"time"
 	"unicode"
 )
 
@@ -51,6 +52,18 @@ var parsers = map[Kind]struct {
 // MaxBody is the largest body accepted for kind.
 func MaxBody(kind Kind) int64 { return parsers[kind].maxBody }
 
+// MaxReply bounds a sealed reply before allocating space to read it.
+// Mapped addresses can expand to dotted decimal. JSON replies have at
+// most three text fields, each byte taking up to six bytes when escaped.
+func MaxReply(kind Kind) int64 {
+	switch kind {
+	case KindCloudflare, KindCountry, KindBotRanges, KindThreatFeed:
+		return min(2*MaxBody(kind), MaxReplyBytes)
+	default:
+		return 3*6*maxText + 256
+	}
+}
+
 // Kinds lists every kind in a fixed order.
 func Kinds() []Kind {
 	kinds := make([]Kind, 0, len(parsers))
@@ -62,6 +75,8 @@ func Kinds() []Kind {
 }
 
 const (
+	// ParseBudget includes waiting for the kind's worker, launch and the RPC.
+	ParseBudget = time.Minute
 	// MaxReplyBytes bounds what a worker returns. A canonical range can be
 	// slightly longer than the text it was read from.
 	MaxReplyBytes = 32 << 20
@@ -102,16 +117,52 @@ func SetReader(r Reader) {
 	installed.Store(&r)
 }
 
+// RemoveReader detaches a worker pool only if it still owns the slot.
+func RemoveReader[T interface {
+	Reader
+	comparable
+}](r T) {
+	if current := installed.Load(); current != nil && *current == Reader(r) {
+		installed.CompareAndSwap(current, nil)
+	}
+}
+
 // Plain asks the server for an uncompressed body. Without it net/http asks
 // for gzip and unpacks the reply in this process.
 func Plain(req *http.Request) { req.Header.Set("Accept-Encoding", "identity") }
+
+// Do also rejects an encoded OK response. Some servers ignore identity,
+// and a line parser could accept just the readable parts of an encoded list.
+func Do(client *http.Client, req *http.Request) (*http.Response, error) {
+	Plain(req)
+	resp, err := client.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		return resp, err
+	}
+	if resp.Uncompressed || slices.ContainsFunc(resp.Header.Values("Content-Encoding"), func(v string) bool {
+		return !strings.EqualFold(strings.TrimSpace(v), "identity")
+	}) {
+		_ = resp.Body.Close()
+		return nil, errors.New("encoded remote reply")
+	}
+	return resp, nil
+}
 
 func read(ctx context.Context, req Request, body io.Reader, accept func([]byte) error) error {
 	r := installed.Load()
 	if r == nil {
 		return ErrNoReader
 	}
-	return (*r).Read(ctx, req, &boundedReader{r: body, left: parsers[req.Kind].maxBody}, accept)
+	err := (*r).Read(ctx, req, &boundedReader{r: body, left: MaxBody(req.Kind)}, func(reply []byte) error {
+		if int64(len(reply)) > MaxReply(req.Kind) {
+			return ErrTooLarge
+		}
+		return accept(reply)
+	})
+	if installed.Load() != r {
+		return ErrNoReader
+	}
+	return err
 }
 
 // Parse is the worker's side: it turns a body into the reply that the typed
@@ -125,7 +176,7 @@ func Parse(req Request, body io.Reader) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(reply) > MaxReplyBytes {
+	if int64(len(reply)) > MaxReply(req.Kind) {
 		return nil, ErrTooLarge
 	}
 	return reply, nil
@@ -168,9 +219,9 @@ func (b *boundedReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// cleanText is s without control characters, which could forge log lines,
+// CleanText is s without control characters, which could forge log lines,
 // and at most maxText bytes long. Its result is unchanged by a second pass.
-func cleanText(s string) string {
+func CleanText(s string) string {
 	s = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
 			return -1
@@ -185,22 +236,23 @@ func cleanText(s string) string {
 
 func checkTexts(texts ...string) error {
 	for _, s := range texts {
-		if s != cleanText(s) {
+		if s != CleanText(s) {
 			return errors.New("reply text is too long or holds control characters")
 		}
 	}
 	return nil
 }
 
-// decodeReply decodes one JSON value with known fields and nothing after it.
+// Workers emit compact structs with json.Marshal. Compare the encoding
+// too: Unmarshal alone repairs invalid UTF-8, accepts null for integers
+// and silently discards earlier values of duplicate fields.
 func decodeReply(reply []byte, v any) error {
-	dec := json.NewDecoder(bytes.NewReader(reply))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(v); err != nil {
-		return err
+	if err := json.Unmarshal(reply, v); err != nil {
+		return errors.New("invalid remote reply")
 	}
-	if _, err := dec.Token(); err != io.EOF {
-		return errors.New("data after the reply")
+	canonical, err := json.Marshal(v)
+	if err != nil || !bytes.Equal(reply, canonical) {
+		return errors.New("noncanonical remote reply")
 	}
 	return nil
 }

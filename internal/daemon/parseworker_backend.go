@@ -157,6 +157,12 @@ func (d *Daemon) spoolExtractor() mailExtractor {
 }
 
 func (d *Daemon) stopParseWorkers() {
+	// Remote callers may themselves be tracked producers. Cancel their
+	// worker calls before waiting for them to drain.
+	if d.remoteReader != nil {
+		_ = d.remoteReader.Stop()
+		d.remoteReader = nil
+	}
 	// During shutdown a watcher may still be draining or finishing a
 	// restart, and must keep its pool until it returns. Before shutdown is
 	// signalled (a panic unwinding Run) nothing tells those goroutines to
@@ -168,11 +174,6 @@ func (d *Daemon) stopParseWorkers() {
 	default:
 	}
 	checks.SetZipLister(nil)
-	remotedata.SetReader(nil)
-	if d.remoteReader != nil {
-		_ = d.remoteReader.Stop()
-		d.remoteReader = nil
-	}
 	d.spoolWatcherMu.Lock()
 	extractor := d.mailExtractor
 	d.mailExtractor = nil

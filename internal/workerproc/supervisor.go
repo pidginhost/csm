@@ -8,9 +8,10 @@ import (
 	"maps"
 	"net"
 	"os"
-	"sync"
 	"syscall"
 	"time"
+
+	"golang.org/x/sync/semaphore"
 )
 
 // ConsecutiveFailureLimit is how many failed workers in a row are tolerated
@@ -159,6 +160,22 @@ type Stats struct {
 	Kills map[string]uint64
 }
 
+// A caller sharing a worker must be able to leave the queue while
+// another request still owns the worker.
+type supervisorLock struct{ *semaphore.Weighted }
+
+func (m supervisorLock) lockContext(ctx context.Context) error {
+	// Only subscribe to cancellation when there is a queue. CallGuarded
+	// checks ctx.Err under the lock before doing any work.
+	if m.TryAcquire(1) {
+		return nil
+	}
+	return m.Acquire(ctx, 1)
+}
+
+func (m supervisorLock) Lock()   { _ = m.Acquire(context.Background(), 1) }
+func (m supervisorLock) Unlock() { m.Release(1) }
+
 // Supervisor runs one worker process at a time and guarantees that a request
 // which does not return kills the process it was running in.
 //
@@ -174,7 +191,7 @@ type Supervisor struct {
 	cfg    Config
 	health *requestQueue
 
-	mu          sync.Mutex
+	mu          supervisorLock
 	child       *child
 	lastPID     int
 	spawns      int
@@ -225,7 +242,7 @@ func New(cfg Config) (*Supervisor, error) {
 	if cfg.Limits.MaxFrameBytes <= 0 {
 		return nil, errors.New("workerproc: frame cap must be positive")
 	}
-	return &Supervisor{cfg: cfg, now: time.Now, health: newRequestQueue()}, nil
+	return &Supervisor{mu: supervisorLock{semaphore.NewWeighted(1)}, cfg: cfg, now: time.Now, health: newRequestQueue()}, nil
 }
 
 // Stop shuts down the current worker and refuses later requests.
@@ -269,7 +286,10 @@ func (s *Supervisor) CallGuarded(ctx context.Context, req Frame, fds []*os.File,
 	work := s.health.begin()
 	completed := false
 	defer func() { work.finishCaller(completed) }()
-	s.mu.Lock()
+	if err := s.mu.lockContext(ctx); err != nil {
+		completed = true
+		return Frame{}, nil, err
+	}
 	defer s.mu.Unlock()
 	work.start()
 	if s.stopped {

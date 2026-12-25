@@ -203,9 +203,18 @@ func (db *ThreatDB) LookupMatch(ip string) (ThreatMatch, bool) {
 		}
 	}
 
-	// Check CIDR ranges (supports both IPv4 and IPv6)
 	parsed := net.ParseIP(ip)
 	if parsed != nil {
+		// Workers return canonical feed keys even for mapped IPv4 and
+		// alternate spellings of IPv6. Local entries keep their exact keys.
+		if canonical := parsed.String(); canonical != ip {
+			if db.whitelist[canonical] || db.configWhitelist[canonical] {
+				return ThreatMatch{}, false
+			}
+			if feed, ok := db.feedSourceLocked(canonical); ok {
+				return ThreatMatch{Source: feed}, true
+			}
+		}
 		for _, cidr := range db.badNets {
 			if cidr.Contains(parsed) {
 				return ThreatMatch{Source: "threat-feed-cidr"}, true
@@ -974,18 +983,27 @@ func (db *ThreatDB) UpdateFeeds() error {
 			continue // keep previous data for this feed
 		}
 
-		// Validate feed - reject partial downloads to avoid losing good data
-		minExpected := feedMinEntries[feed.name]
-		if minExpected > 0 && len(ips)+len(nets) < minExpected {
-			fmt.Fprintf(os.Stderr, "threatdb: WARNING %s returned only %d entries (expected >%d), keeping cached version\n",
-				feed.name, len(ips)+len(nets), minExpected)
-			continue // keep previous cached data for this feed
-		}
-
-		ipSet := make(map[string]struct{}, len(ips))
+		ipSet := make(map[string]struct{})
 		for _, ip := range ips {
 			ipSet[ip] = struct{}{}
 		}
+		// Count the distinct records the cache will hold. Mapped addresses
+		// and host bits can otherwise inflate the count.
+		seen := make(map[string]struct{})
+		nets = slices.DeleteFunc(nets, func(n *net.IPNet) bool {
+			key := n.String()
+			_, duplicate := seen[key]
+			seen[key] = struct{}{}
+			return duplicate
+		})
+		// Validate feed - reject partial downloads to avoid losing good data
+		minExpected := feedMinEntries[feed.name]
+		if minExpected > 0 && len(ipSet)+len(nets) < minExpected {
+			fmt.Fprintf(os.Stderr, "threatdb: WARNING %s returned only %d entries (expected at least %d), keeping cached version\n",
+				feed.name, len(ipSet)+len(nets), minExpected)
+			continue // keep previous cached data for this feed
+		}
+
 		fresh[feed.name] = feedResult{ips: ipSet, nets: nets}
 
 		// Cache to disk. IPs and CIDRs share one file: CIDR lines are
@@ -1246,8 +1264,7 @@ func downloadFeed(client *http.Client, url string) ([]string, []*net.IPNet, erro
 	if err != nil {
 		return nil, nil, err
 	}
-	remotedata.Plain(req)
-	resp, err := client.Do(req)
+	resp, err := remotedata.Do(client, req)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1263,7 +1280,7 @@ func downloadFeed(client *http.Client, url string) ([]string, []*net.IPNet, erro
 	}
 	ips := make([]string, len(addrs))
 	for i, addr := range addrs {
-		ips[i] = addr.String()
+		ips[i] = addr.Unmap().String()
 	}
 	nets := make([]*net.IPNet, len(ranges))
 	for i, r := range ranges {

@@ -3,11 +3,17 @@ package daemon
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/parseworker"
 	"github.com/pidginhost/csm/internal/remotedata"
+	"github.com/pidginhost/csm/internal/threatintel"
 	"github.com/pidginhost/csm/internal/workerproc"
 )
 
@@ -28,7 +34,7 @@ func TestParseWorkersInstallRemoteReader(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		stopParseWorkerUnits, parseWorkerLauncher = realStop, realLaunch
-		remotedata.SetReader(remotedata.InProcess{})
+		remotedata.SetReader(nil)
 	})
 	allowParseWorkerCommand(t)
 	remotedata.SetReader(nil)
@@ -54,5 +60,88 @@ func TestParseWorkersInstallRemoteReader(t *testing.T) {
 	d.stopParseWorkers()
 	if _, err := remotedata.CloudflareRanges(context.Background(), strings.NewReader("")); !errors.Is(err, remotedata.ErrNoReader) {
 		t.Errorf("after shutdown err = %v, want ErrNoReader", err)
+	}
+}
+
+func TestStopRemoteReaderBeforeProducerDrain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, err := parseworker.NewRemoteReader(parseworker.RemoteConfig{Launch: func(int) workerproc.Launcher {
+			return func(context.Context) (workerproc.Process, error) {
+				return nil, errors.New("unexpected launch")
+			}
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := &Daemon{remoteReader: r, stopCh: make(chan struct{})}
+		remotedata.SetReader(r)
+		defer remotedata.SetReader(nil)
+		d.wg.Add(1)
+		close(d.stopCh)
+		done := make(chan struct{})
+		go func() { d.stopParseWorkers(); close(done) }()
+		synctest.Wait()
+		if _, err := remotedata.CountryRanges(t.Context(), strings.NewReader("")); !errors.Is(err, remotedata.ErrNoReader) {
+			t.Errorf("reader available during shutdown: %v", err)
+		}
+		d.wg.Done()
+		<-done
+		remotedata.SetReader(remotedata.InProcess{})
+		d.stopParseWorkers()
+		if _, err := remotedata.CountryRanges(t.Context(), strings.NewReader("192.0.2.0/24")); err != nil {
+			t.Errorf("repeated cleanup detached the replacement: %v", err)
+		}
+	})
+}
+
+func TestBotRangeRefreshAllowsTimeForEachReader(t *testing.T) {
+	old := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = old })
+	var requests int
+	http.DefaultTransport = botBudgetTransport(func(req *http.Request) (*http.Response, error) {
+		requests++
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+	})
+	reader := &botBudgetReader{t: t}
+	remotedata.SetReader(reader)
+	defer remotedata.SetReader(nil)
+	d := &Daemon{stopCh: make(chan struct{})}
+	d.doBotRangesUpdate("")
+	if requests != len(threatintel.DefaultRangeSources()) || reader.calls != requests {
+		t.Errorf("got %d requests and %d reads", requests, reader.calls)
+	}
+}
+
+type botBudgetTransport func(*http.Request) (*http.Response, error)
+
+func (f botBudgetTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type botBudgetReader struct {
+	t     *testing.T
+	calls int
+}
+
+func (r *botBudgetReader) Read(ctx context.Context, _ remotedata.Request, _ io.Reader, _ func([]byte) error) error {
+	r.calls++
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < 70*time.Second {
+		r.t.Errorf("deadline does not cover the serial HTTP and worker calls: %v", time.Until(deadline))
+	}
+	return errors.New("no ranges")
+}
+
+func TestStoppingOldWorkersLeavesNewReaderInstalled(t *testing.T) {
+	r, err := parseworker.NewRemoteReader(parseworker.RemoteConfig{Launch: func(int) workerproc.Launcher {
+		return func(context.Context) (workerproc.Process, error) { return nil, errors.New("unexpected launch") }
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &Daemon{remoteReader: r}
+	remotedata.SetReader(r)
+	defer remotedata.SetReader(nil)
+	remotedata.SetReader(remotedata.InProcess{})
+	d.stopParseWorkers()
+	if got, err := remotedata.CountryRanges(t.Context(), strings.NewReader("192.0.2.0/24")); err != nil || len(got) != 1 {
+		t.Errorf("new reader detached: %v, %v", got, err)
 	}
 }

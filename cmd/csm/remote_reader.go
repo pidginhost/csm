@@ -30,7 +30,6 @@ func installRemoteReader(binary string) (stop func(), err error) {
 	}
 	remotedata.SetReader(reader)
 	return func() {
-		remotedata.SetReader(nil)
 		_ = reader.Stop()
 	}, nil
 }

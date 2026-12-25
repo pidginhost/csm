@@ -34,7 +34,7 @@ func FetchCloudflareIPs(ctx context.Context) (ipv4, ipv6 []string, err error) {
 }
 
 func fetchCloudflareIPs(ctx context.Context, client *http.Client) (ipv4, ipv6 []string, err error) {
-	ipv4, ipv4Err := fetchCIDRList(ctx, client, cfIPv4URL)
+	ipv4, ipv4Err := fetchCloudflareFamily(ctx, client, cfIPv4URL)
 	if ipv4Err != nil {
 		ipv4Err = fmt.Errorf("fetching CF IPv4: %w", ipv4Err)
 	}
@@ -42,11 +42,23 @@ func fetchCloudflareIPs(ctx context.Context, client *http.Client) (ipv4, ipv6 []
 		// Cancelled between the two fetches: do not start the second.
 		return ipv4, nil, errors.Join(ipv4Err, ctx.Err())
 	}
-	ipv6, ipv6Err := fetchCIDRList(ctx, client, cfIPv6URL)
+	ipv6, ipv6Err := fetchCloudflareFamily(ctx, client, cfIPv6URL)
 	if ipv6Err != nil {
 		ipv6Err = fmt.Errorf("fetching CF IPv6: %w", ipv6Err)
 	}
 	return ipv4, ipv6, errors.Join(ipv4Err, ipv6Err)
+}
+
+// A range in the other family would be skipped after the set is flushed.
+func fetchCloudflareFamily(ctx context.Context, client *http.Client, url string) ([]string, error) {
+	cidrs, err := fetchCIDRList(ctx, client, url)
+	wantIPv6 := url == cfIPv6URL
+	for _, cidr := range cidrs {
+		if strings.Contains(cidr, ":") != wantIPv6 {
+			return nil, fmt.Errorf("wrong address family in %s", url)
+		}
+	}
+	return cidrs, err
 }
 
 // fetchCIDRList fetches a list of one CIDR per line.
@@ -55,8 +67,7 @@ func fetchCIDRList(ctx context.Context, client *http.Client, url string) ([]stri
 	if err != nil {
 		return nil, err
 	}
-	remotedata.Plain(req)
-	resp, err := client.Do(req)
+	resp, err := remotedata.Do(client, req)
 	if err != nil {
 		return nil, err
 	}

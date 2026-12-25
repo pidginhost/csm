@@ -60,3 +60,33 @@ func TestCountryFileHoldsOnlyRanges(t *testing.T) {
 		t.Errorf("installed %q, %v", got, err)
 	}
 }
+
+func TestCloudflareRejectsPaddedWideRange(t *testing.T) {
+	for _, cidr := range []string{"192.0.2.1/008", "::ffff:192.0.2.1/095"} {
+		client := &http.Client{Transport: fixedBody("192.0.2.0/24\n" + cidr + "\n")}
+		if got, err := fetchCIDRList(t.Context(), client, cfIPv4URL); got != nil || err == nil {
+			t.Errorf("accepted partial list %v after dropping %q", got, cidr)
+		}
+	}
+}
+
+func TestRangeListsRejectWrongFamily(t *testing.T) {
+	client := &http.Client{Transport: fixedBody("192.0.2.0/24\n")}
+	v4, v6, err := fetchCloudflareIPs(t.Context(), client)
+	if err == nil || len(v4) != 1 || v6 != nil {
+		t.Errorf("Cloudflare lists %v, %v, %v", v4, v6, err)
+	}
+	path := filepath.Join(t.TempDir(), "US.cidr6")
+	if downloadCIDRFile(client, "https://example.test/us.cidr", path) {
+		t.Error("installed IPv4 ranges in the IPv6 list")
+	}
+}
+
+func TestCountryRefreshFailsIfNoReplyCanBeRead(t *testing.T) {
+	remotedata.SetReader(nil)
+	t.Cleanup(func() { remotedata.SetReader(remotedata.InProcess{}) })
+	client := &http.Client{Transport: fixedBody("192.0.2.0/24\n")}
+	if n, err := updateGeoIPDBWithClient(t.TempDir(), []string{"US"}, client); n != 0 || err == nil {
+		t.Errorf("refresh without a reader: %d files, %v", n, err)
+	}
+}
