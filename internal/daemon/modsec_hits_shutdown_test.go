@@ -40,10 +40,18 @@ func TestRunWritesModSecHitsAfterTheWatchersStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(source)
+	// A restart can arrive during the baseline scan, after systemd sees
+	// READY and the log watchers have already started counting.
+	watchers := strings.Index(text, "\td.startLogWatchers()")
+	notify := strings.Index(text, "syscall.SIGTERM")
+	if notify < 0 || notify > watchers {
+		t.Fatal("a restart can bypass shutdown while log watchers count")
+	}
 	if strings.Count(text, "\tflushModSecHits()\n") != 1 {
 		t.Fatal("shutdown must write the ModSecurity rule hits once")
 	}
-	if strings.Index(text, "\tflushModSecHits()\n") < strings.Index(text, "\td.stopParseWorkers()\n") {
+	drain := strings.Index(text, "\td.stopParseWorkers()\n")
+	if drain < 0 || strings.Index(text, "\tflushModSecHits()\n") < drain {
 		t.Fatal("rule hits are written while log watchers still count")
 	}
 }

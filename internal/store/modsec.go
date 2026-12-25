@@ -138,8 +138,7 @@ func hourBucket(t time.Time) string {
 	return fmt.Sprintf("%04d%02d%02d%02d", t.Year(), t.Month(), t.Day(), t.Hour())
 }
 
-// maxPendingModSecRules bounds the rules counted between two writes. It is the
-// size of CSM's own rule range, so it is reached only if a caller counts others.
+// maxPendingModSecRules is the size of CSM's own rule range.
 const maxPendingModSecRules = 1000
 
 // modSecHitWriteDelay is how long a hit may wait in memory; a crash loses at
@@ -152,24 +151,30 @@ var modSecHitWriteDelay = 30 * time.Second
 func (db *DB) IncrModSecRuleHit(ruleID int, timestamp time.Time) {
 	ruleID = modsec.CanonicalRuleID(ruleID)
 	hit := ruleHitData{Buckets: map[string]int{hourBucket(timestamp): 1}, LastHit: timestamp}
-	if !db.addModSecHits(ruleID, hit) {
-		// Full: make room. If that fails the hit is lost, like any failed write.
-		_ = db.FlushModSecRuleHits()
-		db.addModSecHits(ruleID, hit)
+	for {
+		added, flush := db.addModSecHits(ruleID, hit)
+		if !flush {
+			return
+		}
+		err := db.FlushModSecRuleHits()
+		if added || err != nil {
+			return
+		}
+		// Another caller filled the batch first. Try the new batch.
 	}
 }
 
 // addModSecHits adds counts to the pending ones and makes sure a write is due.
-// It reports false when the rule does not fit.
-func (db *DB) addModSecHits(ruleID int, hits ruleHitData) bool {
+// Only a new rule can trigger a flush, even when a failed write left a full batch.
+func (db *DB) addModSecHits(ruleID int, hits ruleHitData) (added, flush bool) {
 	db.modSecHitsMu.Lock()
 	defer db.modSecHitsMu.Unlock()
 	if db.modSecHitsClosed {
-		return true
+		return false, false
 	}
 	pending, held := db.modSecHits[ruleID]
 	if !held && len(db.modSecHits) >= maxPendingModSecRules {
-		return false
+		return false, true
 	}
 	if db.modSecHits == nil {
 		db.modSecHits = make(map[int]ruleHitData)
@@ -179,7 +184,7 @@ func (db *DB) addModSecHits(ruleID int, hits ruleHitData) bool {
 	if db.modSecHitsTimer == nil {
 		db.modSecHitsTimer = time.AfterFunc(modSecHitWriteDelay, func() { _ = db.FlushModSecRuleHits() })
 	}
-	return true
+	return true, !held && len(db.modSecHits) == maxPendingModSecRules
 }
 
 func (d *ruleHitData) add(more ruleHitData) {
@@ -197,10 +202,19 @@ func (d *ruleHitData) add(more ruleHitData) {
 // FlushModSecRuleHits writes the pending counts in one transaction. Counts it
 // cannot write stay pending for the next try.
 func (db *DB) FlushModSecRuleHits() error {
+	return db.flushModSecRuleHits(false)
+}
+
+func (db *DB) flushModSecRuleHits(closing bool) error {
 	db.modSecFlushMu.Lock()
 	defer db.modSecFlushMu.Unlock()
 
 	db.modSecHitsMu.Lock()
+	// Seal the final batch before releasing the counter lock. A prior
+	// failed flush has already put its hits back under modSecFlushMu.
+	if closing {
+		db.modSecHitsClosed = true
+	}
 	hits := db.modSecHits
 	db.modSecHits = nil
 	if db.modSecHitsTimer != nil {
@@ -231,7 +245,7 @@ func (db *DB) FlushModSecRuleHits() error {
 		}
 		return nil
 	})
-	if err != nil {
+	if err != nil && !closing {
 		for ruleID, pending := range hits {
 			db.addModSecHits(ruleID, pending)
 		}

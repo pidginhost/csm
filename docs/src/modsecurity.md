@@ -266,6 +266,8 @@ The page manages rules one by one:
 - Enable or disable individual rules. Changes are staged and applied with one reload.
 - Turn firewall escalation off for a rule. The rule still denies the request, but CSM does not block the IP in the firewall.
 
+The page counts hits immediately. CSM saves them every 30 seconds, when 1,000 distinct rules have pending hits, or on shutdown. A crash can lose up to 30 seconds of hits.
+
 Escalation exclusions are listed and edited here even when rule management (`modsec.rules_file`, `modsec.overrides_file`, `modsec.reload_command`) is not configured, since the daemon applies them either way.
 
 ## API Endpoints

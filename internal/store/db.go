@@ -292,13 +292,7 @@ func (db *DB) Close() error {
 	if db.bolt == nil {
 		return nil
 	}
-	flushErr := db.FlushModSecRuleHits()
-	db.modSecHitsMu.Lock()
-	db.modSecHitsClosed = true
-	if db.modSecHitsTimer != nil {
-		db.modSecHitsTimer.Stop()
-	}
-	db.modSecHitsMu.Unlock()
+	flushErr := db.flushModSecRuleHits(true)
 	return errors.Join(flushErr, db.bolt.Close())
 }
 

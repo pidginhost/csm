@@ -98,12 +98,74 @@ func TestModSecHitsSurviveClose(t *testing.T) {
 	}
 }
 
+func TestModSecHitsCloseSealsFinalBatch(t *testing.T) {
+	db := openTestDB(t)
+	db.IncrModSecRuleHit(9900111, time.Now())
+	// Hold the writer so Close has taken its batch but cannot commit it.
+	tx, err := db.bolt.Begin(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- db.Close() }()
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		if db.modSecHitsMu.TryLock() {
+			taken := db.modSecHitsTimer == nil
+			db.modSecHitsMu.Unlock()
+			if taken {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			_ = tx.Rollback()
+			<-done
+			t.Fatal("Close never took the final batch")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	db.IncrModSecRuleHit(9900111, time.Now())
+	if err := tx.Rollback(); err != nil {
+		t.Error(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if len(db.modSecHits) != 0 || db.modSecHitsTimer != nil {
+		t.Fatal("Close left a pending batch with no writer")
+	}
+	if got := storedModSecHits(t, db, 9900111); got != 1 {
+		t.Fatalf("final batch saved %d hits, want 1", got)
+	}
+}
+
+func TestModSecHitsCloseReportsFailedWrite(t *testing.T) {
+	db := openTestDB(t)
+	db.IncrModSecRuleHit(9900111, time.Now())
+	if err := db.bolt.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err == nil {
+		t.Fatal("Close reported success after losing the final batch")
+	}
+	if db.modSecHitsTimer != nil {
+		t.Fatal("Close scheduled a retry against a closed store")
+	}
+}
+
 func TestModSecHitsHoldABoundedNumberOfRules(t *testing.T) {
 	db := openTestDB(t)
 	before := db.WriteTxID()
-	for rule := range maxPendingModSecRules + 1 {
+	for rule := range maxPendingModSecRules - 1 {
 		db.IncrModSecRuleHit(1+rule, time.Now())
 	}
+	if got := db.WriteTxID() - before; got != 0 {
+		t.Errorf("%d transactions below the limit, want 0", got)
+	}
+	db.IncrModSecRuleHit(maxPendingModSecRules, time.Now())
+	if got := db.WriteTxID() - before; got != 1 {
+		t.Errorf("%d transactions on reaching the limit, want 1", got)
+	}
+	db.IncrModSecRuleHit(maxPendingModSecRules+1, time.Now())
 	if got := db.WriteTxID() - before; got != 1 {
 		t.Errorf("%d transactions at the limit, want 1", got)
 	}

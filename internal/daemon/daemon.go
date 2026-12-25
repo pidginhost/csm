@@ -1083,7 +1083,15 @@ func (d *Daemon) Run() error {
 	d.wg.Add(1)
 	obs.Go("preload-response", d.preloadResponder)
 
-	// Start inotify log watchers
+	// A restart can arrive while the baseline scan runs, after log
+	// watchers have counted hits. Cancel the scan and drain as usual.
+	shutdown, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stopSignals()
+	context.AfterFunc(shutdown, scanCancel)
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGHUP)
+	defer signal.Stop(sigCh)
+
 	d.startLogWatchers()
 
 	// Start PAM listener for real-time brute-force detection
@@ -1444,12 +1452,10 @@ func (d *Daemon) Run() error {
 
 	csmlog.Info("CSM daemon running")
 
-	// Wait for signals
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
-
-	for sig := range sigCh {
-		if sig == syscall.SIGHUP {
+	for shutdown.Err() == nil {
+		select {
+		case <-shutdown.Done():
+		case <-sigCh:
 			fmt.Fprintf(os.Stderr, "[%s] SIGHUP received - reloading config and rules\n", ts())
 			d.reloadConfig()
 			d.reloadSignatures()
@@ -1469,9 +1475,7 @@ func (d *Daemon) Run() error {
 					fmt.Fprintf(os.Stderr, "[%s] Firewall rules reloaded\n", ts())
 				}
 			}
-			continue
 		}
-		break // SIGTERM or SIGINT
 	}
 
 	csmlog.Info("shutting down")
