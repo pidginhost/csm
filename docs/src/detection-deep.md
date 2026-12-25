@@ -302,7 +302,7 @@ It follows the value through:
 
 CSM can ignore a read when every alternative in an `if` compares the same variable to quoted text and the branch only builds text in one assignment. For example, an XML-RPC wrapper may insert a type name only after checking it against known names.
 
-CSM keeps tracking the value when the text is a number compared with `==`, or when an object, a reference or a callback could change the value before the read. It also does so when the file creates an object of a class from elsewhere, because a file object can return different text on successive reads.
+CSM keeps tracking the value when the text is a number compared with `==`, or when an object, a reference or a callback could change the value before the read. A callback can create a reference to a local variable. A file object can return different text on successive reads, so CSM also keeps tracking when it cannot tell which class PHP creates. A later declaration can share a name with an already loaded class.
 
 When comparing the write and include paths, CSM resolves constants using the namespace and imports at each use. In the global namespace, `ABSPATH` and `\ABSPATH` match unless an import changes the meaning of `ABSPATH`. In a named namespace, a bare name means the namespace constant if the file defines it, and the global constant otherwise.
 

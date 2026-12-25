@@ -33,6 +33,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM ignores a database socket in a shared directory unless root or the database server owns it.
 - Database cleanup now refuses a database that the site's own login cannot change. Correct outdated logins in `wp-config.php` before cleaning.
 - PHP that runs downloaded code now raises a High alert when variables, constants, arrays, function calls, encoded text or the request supply the address.
+- PHP scans keep reporting downloaded code when a class name is ambiguous or a callback can change checked text.
 - Database checks now find injected script loaders that sit beside a trusted address or imitate one.
 - CSM now finds PHP handlers that `.htaccess` files set through wildcard or regex file names.
 - Spam redirects in `.htaccess` files are now found when the address contains quotes or variables.

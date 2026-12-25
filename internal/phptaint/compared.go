@@ -3,6 +3,7 @@ package phptaint
 import (
 	"bytes"
 	"regexp"
+	"strings"
 
 	"github.com/VKCOM/php-parser/pkg/ast"
 	"github.com/VKCOM/php-parser/pkg/visitor"
@@ -44,6 +45,11 @@ func (p *filePaths) checkComparisons(src []byte, all *scopeFacts) {
 		clear(reads)
 		return
 	}
+	for _, call := range all.callSites {
+		if mayExtractReferences(call) {
+			v.nodes = append(v.nodes, call.node)
+		}
+	}
 	var pending []ast.Vertex
 	// Keep source order: resolving a shadowed name spends the name budget.
 	for _, read := range all.varNodes {
@@ -53,11 +59,12 @@ func (p *filePaths) checkComparisons(src []byte, all *scopeFacts) {
 	}
 	scopes := p.tree.scopesOf(append(pending, v.nodes...))
 	shared := make(map[varKey]bool)
-	computed := make(map[ast.Vertex]bool)
+	uncertain := make(map[ast.Vertex]bool)
 	for i, node := range v.nodes {
 		scope := scopes[len(pending)+i]
-		if _, ok := node.(*ast.ExprNew); ok {
-			computed[scope] = true
+		switch node.(type) {
+		case *ast.ExprNew, *ast.ExprFunctionCall:
+			uncertain[scope] = true
 			continue
 		}
 		if capture, ok := node.(*ast.ExprClosureUse); ok {
@@ -71,7 +78,7 @@ func (p *filePaths) checkComparisons(src []byte, all *scopeFacts) {
 	for i, node := range pending {
 		read := node.(*ast.ExprVariable)
 		key := varKey{scopes[i], varName(read.Name)}
-		if computed[key.scope] {
+		if uncertain[key.scope] {
 			delete(reads, read)
 			continue
 		}
@@ -88,11 +95,27 @@ func (p *filePaths) checkComparisons(src []byte, all *scopeFacts) {
 	}
 }
 
-// createsUnknownClass reports whether the file creates an object of a class it
-// names but does not plainly declare. The name can be an alias of a file
-// object. PHP declares a plain top-level class before any code runs, so no
-// alias can take its name. ReflectionFunction only calls functions, and no
-// function returns a file object.
+// PHP can compile a callback into a direct call to extract in the caller's
+// scope, even when the callback name is a constant expression.
+func mayExtractReferences(call callSite) bool {
+	fn, ok := call.node.(*ast.ExprFunctionCall)
+	if !ok {
+		return false
+	}
+	name := strings.TrimPrefix(call.name, `namespace\`)
+	if precisionLossMarkers[name] != "dynamic-call" {
+		return name == "extract"
+	}
+	args, certain := boundArg(fn.Args, 0, "callback")
+	if !certain {
+		return true
+	}
+	text, exact := literalText(args[0])
+	return !exact || foldName(lastSegment(text)) == "extract"
+}
+
+// PHP can keep an already loaded class until it reaches a conflicting
+// declaration. Only trust plain classes declared before executable code.
 func (p *filePaths) createsUnknownClass(created []*ast.ExprNew) bool {
 	if len(created) == 0 {
 		return false
@@ -103,19 +126,36 @@ func (p *filePaths) createsUnknownClass(created []*ast.ExprNew) bool {
 		return class != nil && len(class.parents) == 0 && len(class.methods) == 0
 	}
 	known := map[string]bool{"reflectionfunction": true}
-	var declare func(stmts []ast.Vertex)
-	declare = func(stmts []ast.Vertex) {
+	var declare func(stmts []ast.Vertex) bool
+	declare = func(stmts []ast.Vertex) bool {
 		for _, stmt := range stmts {
-			if ns, ok := stmt.(*ast.StmtNamespace); ok {
-				declare(ns.Stmts)
-			} else if plain(stmt) {
+			switch s := stmt.(type) {
+			case *ast.StmtNamespace:
+				if !declare(s.Stmts) {
+					return false
+				}
+			case *ast.StmtNop, *ast.StmtUseList, *ast.StmtGroupUseList:
+			case *ast.StmtFunction:
+				// PHP 7 treats #[ through the end of the line as a comment.
+				if len(s.AttrGroups) != 0 {
+					return false
+				}
+			case *ast.StmtDeclare:
+				if _, ok := s.Stmt.(*ast.StmtNop); !ok {
+					return false
+				}
+			case *ast.StmtClass:
+				if len(s.AttrGroups) != 0 || !plain(stmt) {
+					return false
+				}
 				known[index.classes[stmt].name] = true
+			default:
+				return false
 			}
 		}
+		return true
 	}
-	if root, ok := p.root.(*ast.Root); ok {
-		declare(root.Stmts)
-	}
+	declare(index.top)
 	for _, n := range created {
 		names := index.contexts[n]
 		if !plain(n.Class) && (names == nil || !known[names.className(n.Class)]) {
