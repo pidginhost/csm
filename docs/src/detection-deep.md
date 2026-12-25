@@ -635,7 +635,8 @@ Those rows hold plugin state and never site content. So neither host reputation 
 - When the time runs out, CSM reports `posts_remaining` and the next scan continues where this one stopped. Until all posts are read, earlier findings stay open and a finding gives the number of posts seen in that scan as "at least".
 - Changes to posts already read are seen in the next search. Finished blogs wait while other blogs make progress. A failed or stalled search lets finished blogs start over.
 - A new database login starts from the first post. A blog also starts over after a failed query or when it returns to an active network after missing a scan.
-- If a post is unreadable or takes too long to search, CSM reads the posts after it but keeps earlier findings open. A re-check also leaves the finding open.
+- If the posts are too large to read together, CSM reads fewer at a time.
+- If a post is unreadable, too large or takes too long to search, CSM reads the posts after it but keeps earlier findings open. A re-check also leaves the finding open.
 - A re-check starts from the first post too. If it runs out of time before it finds spam, the finding stays open. An account scan can clear it.
 
 #### Publishing floods, spam terms and phantom authors
@@ -1623,6 +1624,7 @@ Query diagnostics include the detector stage, failure class and numeric MySQL er
 |-------|--------|
 | A known statement error, such as a missing table or column | The scan is incomplete, but independent detectors continue. |
 | A server regular-expression timeout | A statement-local failure. Independent checks continue. The failed check keeps coverage incomplete and preserves earlier findings. |
+| A result that is too large to read | The same as a statement error. The spam search first asks for fewer posts. If even the post ID cannot be read, CSM reports the failed query. |
 | A connection, authentication or unknown failure | Further queries for that database stop. |
 
 #### Hidden-link selection

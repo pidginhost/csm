@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-sql-driver/mysql"
 )
@@ -46,7 +47,9 @@ func TestSpamPostBehindHarmlessOnesOnServer(t *testing.T) {
 			KEY post_parent (post_parent), KEY post_author (post_author)) DEFAULT CHARSET=utf8mb4;
 		CREATE TABLE wp_users (ID bigint unsigned, user_login varchar(60), user_email varchar(100), user_registered datetime);
 		CREATE TABLE wp_usermeta (user_id bigint unsigned, meta_key varchar(255), meta_value longtext);
-		CREATE TABLE wp_options (option_id bigint unsigned, option_name varchar(191), option_value longtext, autoload varchar(20));`)
+		CREATE TABLE wp_options (option_id bigint unsigned, option_name varchar(191), option_value longtext, autoload varchar(20));
+		CREATE TABLE wp_terms (term_id bigint unsigned, name varchar(200), slug varchar(200));
+		CREATE TABLE wp_term_taxonomy (term_taxonomy_id bigint unsigned, term_id bigint unsigned, taxonomy varchar(32), description longtext, parent bigint unsigned, count bigint);`)
 	insert := func(id int, day int, content string) {
 		t.Helper()
 		if _, err = root.Exec("INSERT INTO ivan_wp.wp_posts (ID, post_date, post_title, post_content, post_content_filtered) VALUES (?, DATE_SUB('2026-01-01', INTERVAL ? DAY), '', ?, '')", id, day, content); err != nil {
@@ -95,5 +98,23 @@ func TestSpamPostBehindHarmlessOnesOnServer(t *testing.T) {
 	}
 	if message, _ := scan(); message != "" {
 		t.Errorf("clean site still reported: %q", message)
+	}
+
+	// More posts than one result may hold. Only a real connection shows that
+	// the next query works after a result was cut off.
+	// Searching 290 MB for every keyword would add nothing but time.
+	patterns := dbSpamPatterns
+	dbSpamPatterns = patterns[:1]
+	t.Cleanup(func() { dbSpamPatterns = patterns })
+	withSpamScanBudget(t, 5*time.Minute)
+	for id := 6000; id < 6020; id++ {
+		execCleanupSQL(t, root, fmt.Sprintf("INSERT INTO ivan_wp.wp_posts (ID, post_date, post_title, post_content, post_content_filtered) VALUES (%d, '2026-01-01', '', CONCAT('viagra ', REPEAT('text ', 2900000)), '')", id))
+	}
+	insert(7000, 0, cloakedSpamPost)
+	ctx, collector := withIncompleteCheckCollector(t.Context())
+	creds := wpDBCreds{dbHost: "localhost:" + socket, dbName: "ivan_wp", dbUser: "ivan_u", dbPass: password, queryCtx: ctx, queryState: new(dbQueryState)}
+	counts, whole := countWPSpamPosts("ivan", creds, "wp_")
+	if !whole || counts["viagra"] != 1 || creds.queryState.failed || collector.contains("db_content") {
+		t.Errorf("oversized posts: %v, whole=%t, failed=%t, incomplete=%t", counts, whole, creds.queryState.failed, collector.contains("db_content"))
 	}
 }

@@ -33,6 +33,8 @@ type spamPostsTable struct {
 	queries int
 	served  int
 	fail    func(query int) error
+	// maxBytes is the most one result may hold; 0 means any size.
+	maxBytes int
 }
 
 func (p *spamPostsTable) answer(query string, args ...any) ([]string, error) {
@@ -54,7 +56,14 @@ func (p *spamPostsTable) answer(query string, args ...any) ([]string, error) {
 	}
 	var rows []string
 	for i := after; i < len(p.posts) && len(rows) < limit; i++ {
+		if strings.HasPrefix(query, "SELECT ID FROM") {
+			rows = append(rows, strconv.Itoa(i+1))
+			continue
+		}
 		rows = append(rows, fmt.Sprintf("%d\t%s", i+1, p.posts[i]))
+	}
+	if p.maxBytes > 0 && len(strings.Join(rows, "")) > p.maxBytes {
+		return nil, mysqlclient.ErrResultTooLarge
 	}
 	p.served += len(rows)
 	return rows, nil
