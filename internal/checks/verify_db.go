@@ -219,14 +219,15 @@ func wpVerifyMultisitePrefixes(creds wpDBCreds, basePrefix string) ([]string, er
 		return nil, errors.New("multisite blog list exceeds the scan limit")
 	}
 	var prefixes []string
-	for _, row := range rows {
+	seen := make(map[string]bool, len(rows))
+	for _, blogID := range rows {
 		if err := creds.queryCtx.Err(); err != nil {
 			return nil, err
 		}
-		blogID := strings.TrimSpace(row)
-		if blogID == "" || blogID == "1" || !isAllDigits(blogID) {
+		if !validSecondaryBlogID(blogID) || seen[blogID] {
 			return nil, errors.New("invalid multisite blog ID")
 		}
+		seen[blogID] = true
 		prefixes = append(prefixes, fmt.Sprintf("%s%s_", basePrefix, blogID))
 	}
 	return prefixes, nil
@@ -469,25 +470,24 @@ func verifyDBSpamInjection(message, details string) VerifyResult {
 	}
 	matched := false
 	for _, site := range sites {
-		rows, err := runDBVerifyQueryAs(site,
-			fmt.Sprintf("SELECT ID, post_content FROM `%sposts` WHERE post_status='publish' AND post_type NOT IN (%s) AND post_content LIKE ? LIMIT %d",
-				site.tablePrefix, nonScannablePostTypesSQLList(), dbSpamSampleLimit), sp.likeFragment)
-		if err != nil || len(rows) > dbSpamSampleLimit {
-			return dbVerifyQueryError()
+		pager := spamPostPager{
+			table: "`" + site.tablePrefix + "posts`",
+			limit: dbVerifyPostSearchLimit,
+			query: func(sql string) ([]string, error) { return runDBVerifyQueryAs(site, sql) },
 		}
-		for _, row := range rows {
-			if ctx.Err() != nil {
+		found := false
+		for done := false; !done && !found; {
+			var err error
+			done, err = pager.next(func(content string) bool {
+				found = contentHasSpamContextUntil(ctx, content, sp)
+				return !found && ctx.Err() == nil
+			})
+			// Only a complete read may resolve the finding.
+			if err != nil || ctx.Err() != nil || (pager.skipped && !found) {
 				return dbVerifyQueryError()
 			}
-			_, content, ok := splitSpamCandidate(row)
-			if !ok {
-				return dbVerifyQueryError()
-			}
-			matched = matched || contentHasSpamContext(content, sp)
 		}
-	}
-	if ctx.Err() != nil {
-		return dbVerifyQueryError()
+		matched = matched || found
 	}
 	if !matched {
 		return VerifyResult{Checked: true, Resolved: true, Detail: fmt.Sprintf("no published post still contains cloaked spam keyword %q", keyword)}

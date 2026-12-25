@@ -3,7 +3,6 @@ package checks
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -12,27 +11,6 @@ import (
 
 	"github.com/pidginhost/csm/internal/mysqlclient"
 )
-
-func TestDBRecheckSpamLimit(t *testing.T) {
-	withWPVerifyDiscovery(t, "alice", "alice_wp", "wp_")
-	rows := make([]string, dbSpamSampleLimit+1)
-	for i := range rows {
-		rows[i] = fmt.Sprintf("%d\tordinary text", i+1)
-	}
-	for _, size := range []int{dbSpamSampleLimit, dbSpamSampleLimit + 1} {
-		withSiteQuery(t, func(_, query string, _ ...any) ([]string, error) {
-			if !strings.HasSuffix(query, fmt.Sprintf("LIMIT %d", dbSpamSampleLimit)) {
-				t.Fatal("missing spam sample limit")
-			}
-			return rows[:size], nil
-		})
-		res := verifyDBSpamInjection("cloaked spam keyword 'viagra' (account: alice)", "Database: alice_wp")
-		want := size == dbSpamSampleLimit
-		if res.Checked != want || res.Resolved != want {
-			t.Errorf("%d rows: %+v", size, res)
-		}
-	}
-}
 
 // A successful return can race the deadline while the last rows are read.
 func TestDBRecheckLateReply(t *testing.T) {

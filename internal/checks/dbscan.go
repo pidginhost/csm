@@ -201,12 +201,8 @@ func isCPanelHomeBase(name string) bool {
 
 const maxWPSecondaryBlogs = 100
 
-// dbSpamSampleLimit bounds the rows pulled back per spam pattern. When a
-// pattern fills it, the reported count is a floor rather than a total.
-const dbSpamSampleLimit = 200
-
-func spamCountLabel(n int, truncated bool) string {
-	if truncated {
+func spamCountLabel(n int, partial bool) string {
+	if partial {
 		return fmt.Sprintf("at least %d", n)
 	}
 	return strconv.Itoa(n)
@@ -318,11 +314,12 @@ func CheckDatabaseContent(ctx context.Context, _ *config.Config, st *state.Store
 	// database are affected installs too, but must not repeat its queries.
 	seenDatabases := make(map[string]string, len(wpConfigs))
 	completedScopes := make(map[string]bool)
+	spamGroups := make(map[string]*spamScanGroup)
 	// scopeRoots are the sites that lead to each database.
 	scopeRoots := make(map[string][]string)
 	for _, wpConfig := range wpConfigs {
 		if ctx.Err() != nil {
-			return findings
+			break
 		}
 		root := filepath.Dir(wpConfig)
 		user := wpConfigUser(root)
@@ -372,10 +369,18 @@ func CheckDatabaseContent(ctx context.Context, _ *config.Config, st *state.Store
 		// limits, which already emit a separate account-specific finding.
 		queryCtx, contentIncomplete := withIncompleteCheckCollector(ctx)
 		creds.queryCtx = queryCtx
-		creds.queryState = new(dbQueryState)
+		group := spamGroups[scope]
+		if group == nil {
+			group = loadSpamGroup(user, scope)
+			spamGroups[scope] = group
+		}
+		creds.queryState = &dbQueryState{configPath: wpConfig, spamGroup: group}
 		// Stamp each install's own slice before merging: the host-wide
 		// summary appended below must never inherit an owner.
 		installFindings := capPhantomAuthorFindings(wpInstallScanner(ctx, user, creds, prefix), maxPhantomAuthorsReported)
+		if ctx.Err() != nil {
+			group.interrupt()
+		}
 		multisiteLimited := false
 		for i := range installFindings {
 			installFindings[i].CoverageScope = scope
@@ -385,9 +390,12 @@ func CheckDatabaseContent(ctx context.Context, _ *config.Config, st *state.Store
 		}
 		findings = append(findings, stampTenantIDIfEmpty(installFindings, owners[wpConfig])...)
 		var reason string
-		if creds.queryState.failed {
+		switch {
+		case creds.queryState.failed:
 			reason = "query_failed"
-		} else if contentIncomplete.contains("db_content") {
+		case creds.queryState.postsRemaining:
+			reason = "posts_remaining"
+		case contentIncomplete.contains("db_content"):
 			reason = "incomplete_content"
 		}
 		scopeComplete := reason == "" && !multisiteLimited
@@ -403,6 +411,19 @@ func CheckDatabaseContent(ctx context.Context, _ *config.Config, st *state.Store
 		}
 	}
 
+	for scope, group := range spamGroups {
+		if !group.settle() && completedScopes[scope] {
+			completedScopes[scope] = false
+			for _, root := range scopeRoots[scope] {
+				markSiteUnread(ctx, "db_content", root)
+				coverage.record("incomplete_content", filepath.Join(root, "wp-config.php"))
+			}
+		}
+	}
+	if ctx.Err() != nil {
+		markCheckIncomplete(ctx, "db_content")
+		return findings
+	}
 	for i := range findings {
 		scope := findings[i].CoverageScope
 		findings[i].CoverageScope = state.UnitScope(scope, scopeRoots[scope]...)
@@ -527,21 +548,21 @@ func scanMultisiteSecondaryBlogs(ctx context.Context, user string, creds wpDBCre
 	if truncated {
 		rows = rows[:maxWPSecondaryBlogs]
 	}
-	for _, row := range rows {
+	seen := make(map[string]bool, len(rows))
+	for i, blogID := range rows {
 		if ctx.Err() != nil {
 			return findings
 		}
-		blogID := strings.TrimSpace(row)
-		if blogID == "" || blogID == "1" {
-			continue
-		}
-		// Guard against any garbage in the row -- only digits.
-		if !isAllDigits(blogID) {
+		if !validSecondaryBlogID(blogID) || seen[blogID] {
 			markCheckIncomplete(creds.queryCtx, "db_content")
 			markCheckIncomplete(ctx, "db_content")
 			continue
 		}
+		seen[blogID] = true
 		sitePrefix := fmt.Sprintf("%s%s_", prefix, blogID)
+		if creds.queryState != nil {
+			creds.queryState.blogsLeft = len(rows) - i
+		}
 		findings = append(findings, scanWPBlog(user, creds, sitePrefix, prefix)...)
 	}
 	if truncated {
@@ -557,6 +578,11 @@ func scanMultisiteSecondaryBlogs(ctx context.Context, user string, creds wpDBCre
 		})
 	}
 	return findings
+}
+
+func validSecondaryBlogID(id string) bool {
+	n, err := strconv.ParseUint(id, 10, 64)
+	return err == nil && n != 1 && strconv.FormatUint(n, 10) == id
 }
 
 func isAllDigits(s string) bool {
@@ -735,6 +761,10 @@ var runMySQLQuery = func(creds wpDBCreds, query string) []string {
 		creds.queryState.record(creds.queryStage, err)
 		markCheckIncomplete(creds.queryCtx, creds.queryCheck())
 		return nil
+	}
+	// Dropping a blank row can hide a blog or make a full page look like EOF.
+	if creds.queryStage == "spam_posts" || creds.queryStage == "multisite_discovery" {
+		return rows
 	}
 	out := make([]string, 0, len(rows))
 	for _, line := range rows {
@@ -1128,7 +1158,7 @@ func checkWPPosts(user string, creds wpDBCreds, prefix string) []alert.Finding {
 	// Spam keyword scan. Three-layer filter:
 	//
 	//   1. SQL LIKE as a fast server-side pre-filter (reduces rows).
-	//   2. Word-boundary regex in countCloakedSpamMatches (rejects
+	//   2. Word-boundary regex in contentHasSpamContext (rejects
 	//      substring false positives like "specialist" / "cialis").
 	//   3. SEO-context requirement in contentHasSpamContext: a keyword
 	//      hit only counts when accompanied by CSS cloaking, an
@@ -1141,42 +1171,19 @@ func checkWPPosts(user string, creds wpDBCreds, prefix string) []alert.Finding {
 	// off-screen div with external commercial link — while leaving
 	// legitimate content silent. See spam_context.go for the full
 	// signal catalog.
-	spamSelects := make([]string, 0, len(dbSpamPatterns))
-	for i, sp := range dbSpamPatterns {
-		spamSelects = append(spamSelects, fmt.Sprintf(
-			"(SELECT %d AS pattern_index, ID, post_content FROM %sposts WHERE post_status='publish' AND post_type NOT IN (%s) AND post_content LIKE '%s' LIMIT %d)",
-			i, prefix, postTypeExcl, mysqlEscapeForLike(sp.likeFragment), dbSpamSampleLimit))
-	}
-	spamRows := runMySQLQuery(creds, strings.Join(spamSelects, " UNION ALL "))
-	spamContents := make([][]string, len(dbSpamPatterns))
-	spamSampled := make([]int, len(dbSpamPatterns))
-	for _, row := range spamRows {
-		parts := strings.SplitN(row, "\t", 3)
-		patternIndex, err := strconv.Atoi(parts[0])
-		if err != nil || patternIndex < 0 || patternIndex >= len(dbSpamPatterns) {
-			markCheckIncomplete(creds.queryCtx, "db_content")
-			continue
-		}
-		spamSampled[patternIndex]++
-		if len(parts) != 3 {
-			markCheckIncomplete(creds.queryCtx, "db_content")
-			continue
-		}
-		spamContents[patternIndex] = append(spamContents[patternIndex], mysqlclient.BatchUnescape(parts[2]))
-	}
-	for i, sp := range dbSpamPatterns {
-		n := countCloakedSpamMatches(sp, spamContents[i])
+	spamPosts, whole := countWPSpamPosts(user, creds, prefix)
+	for _, sp := range dbSpamPatterns {
+		n := spamPosts[sp.keyword]
 		if n == 0 {
 			continue
 		}
 		findings = append(findings, alert.Finding{
 			Severity: alert.High,
 			Check:    "db_spam_injection",
-			// The per-pattern LIMIT bounds the sample, so a full sample means
-			// the real figure may be larger. Reporting it as exact understates the
-			// scale, and scale is what decides whether an operator looks.
+			// Reporting a partial count as exact understates the scale, and
+			// scale is what decides whether an operator looks.
 			Message: fmt.Sprintf("WordPress posts contain cloaked spam keyword '%s' (%s posts, account: %s)",
-				sp.keyword, spamCountLabel(n, spamSampled[i] >= dbSpamSampleLimit), user),
+				sp.keyword, spamCountLabel(n, !whole), user),
 			Details: dbContentFindingDetails(creds, prefix),
 			// The pattern is the identity; the count is not. Spam grows between
 			// scans, and that is the same finding, not a new one.

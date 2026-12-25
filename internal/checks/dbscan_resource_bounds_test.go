@@ -47,8 +47,8 @@ func TestCheckWPPostsBatchesPatternQueries(t *testing.T) {
 	if got := strings.Count(queries[0], "'_content_not_required'"); got != contentFree {
 		t.Errorf("malware query bounded projections = %d, want %d", got, contentFree)
 	}
-	if got := strings.Count(queries[1], " LIMIT 200)"); got != len(dbSpamPatterns) {
-		t.Errorf("spam query bounded selects = %d, want %d", got, len(dbSpamPatterns))
+	if got := strings.Count(queries[1], "post_content LIKE"); got != len(dbSpamPatterns) || !strings.HasSuffix(queries[1], " ORDER BY ID LIMIT 200") {
+		t.Errorf("spam query is not one bounded page for all %d keywords: %s", len(dbSpamPatterns), queries[1])
 	}
 }
 
@@ -61,7 +61,7 @@ func TestCheckWPPostsClassifiesBatchedRows(t *testing.T) {
 				"1\t19\t_content_not_required",
 			}
 		}
-		return []string{"0\t23\t<div style=\"display:none\"><a href=\"https://spam.top/buy/viagra\">viagra</a></div>"}
+		return []string{"23\t<div style=\"display:none\"><a href=\"https://spam.top/buy/viagra\">viagra</a></div>"}
 	}
 	t.Cleanup(func() { runMySQLQuery = previous })
 

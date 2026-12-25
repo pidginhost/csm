@@ -285,8 +285,18 @@ func TestContentHasSpamContext_StyleAttrRuleSplitInSeparateAttributes(t *testing
 }
 
 // -----------------------------------------------------------------------------
-// countCloakedSpamMatches — row aggregator used by checkWPPosts
+// contentHasSpamContext over several posts: each counts once or not at all
 // -----------------------------------------------------------------------------
+
+func countCloakedSpamMatches(pattern dbSpamPattern, contents []string) int {
+	n := 0
+	for _, c := range contents {
+		if contentHasSpamContext(c, pattern) {
+			n++
+		}
+	}
+	return n
+}
 
 func TestCountCloakedSpamMatches_OnlyRowsWithContextCount(t *testing.T) {
 	// Three rows: one cloaked attack, two legitimate prose. Only the

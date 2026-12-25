@@ -175,6 +175,10 @@ func TestWPRecheckEndsWithoutAnAnswer(t *testing.T) {
 	dbVerifyTimeout = 200 * time.Millisecond
 	t.Cleanup(func() { dbVerifyTimeout = timeout })
 	const db = "Account: alice\nDatabase: alice_wp\nPattern: base64_decode"
+	verifies := map[string]func() VerifyResult{
+		"injection": func() VerifyResult { return verifyDBPostInjection("", db) },
+		"spam":      func() VerifyResult { return verifyDBSpamInjection("cloaked spam keyword 'viagra'", db) },
+	}
 	next := 0
 	page := func(size int) []string {
 		rows := make([]string, size)
@@ -185,23 +189,25 @@ func TestWPRecheckEndsWithoutAnAnswer(t *testing.T) {
 		return rows
 	}
 	for name, size := range map[string]int{"endless pages": dbVerifyPostSearchLimit, "page over the limit": dbVerifyPostSearchLimit + 1} {
-		withWPVerifyDiscovery(t, "alice", "alice_wp", "wp_")
-		queries := 0
-		mysqlclient.SetPerAccountQueryForTest(func(ctx context.Context, _ mysqlclient.Creds, _ string, _ ...any) ([]string, error) {
-			queries++
-			if queries > 10000 {
-				return nil, nil
+		for kind, verify := range verifies {
+			withWPVerifyDiscovery(t, "alice", "alice_wp", "wp_")
+			queries := 0
+			mysqlclient.SetPerAccountQueryForTest(func(ctx context.Context, _ mysqlclient.Creds, _ string, _ ...any) ([]string, error) {
+				queries++
+				if queries > 10000 {
+					return nil, nil
+				}
+				time.Sleep(time.Millisecond)
+				return page(size), ctx.Err()
+			})
+			t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
+			start := time.Now()
+			if res := verify(); res.Checked || res.Resolved {
+				t.Errorf("%s %s: %+v", kind, name, res)
 			}
-			time.Sleep(time.Millisecond)
-			return page(size), ctx.Err()
-		})
-		t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
-		start := time.Now()
-		if res := verifyDBPostInjection("", db); res.Checked || res.Resolved {
-			t.Errorf("%s: %+v", name, res)
-		}
-		if took := time.Since(start); took > 5*time.Second || (size > dbVerifyPostSearchLimit && queries != 1) {
-			t.Errorf("%s: %d queries in %v", name, queries, took)
+			if took := time.Since(start); took > 5*time.Second || (size > dbVerifyPostSearchLimit && queries != 1) {
+				t.Errorf("%s %s: %d queries in %v", kind, name, queries, took)
+			}
 		}
 	}
 }

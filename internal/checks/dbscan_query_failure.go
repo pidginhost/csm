@@ -9,6 +9,7 @@ import (
 	"net"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/go-sql-driver/mysql"
 )
@@ -27,6 +28,12 @@ type dbQueryState struct {
 	halted        bool
 	regexTimeouts int
 	failures      map[string]int
+	configPath    string
+	// The blogs of a network share one site's time for the spam search.
+	spamGroup      *spamScanGroup
+	blogsLeft      int
+	spamTime       time.Duration
+	postsRemaining bool
 }
 
 func (c wpDBCreds) withQueryStage(stage string) wpDBCreds {
@@ -63,6 +70,32 @@ func (s *dbQueryState) regexTimeoutCount() int {
 		return 0
 	}
 	return s.regexTimeouts
+}
+
+// failureCount lets a caller tell a failed statement from an empty result.
+func (s *dbQueryState) failureCount() int {
+	if s == nil {
+		return 0
+	}
+	n := 0
+	for _, count := range s.failures {
+		n += count
+	}
+	return n
+}
+
+// spamShare is how long the next blog may search for spam posts.
+func (s *dbQueryState) spamShare(multisite bool) time.Duration {
+	left := dbSpamScanBudget - s.spamTime
+	if !multisite {
+		return left
+	}
+	// The main blog runs before discovery. Reserve half for the network,
+	// then divide unused time among the remaining active blogs.
+	if s.blogsLeft == 0 {
+		return left / 2
+	}
+	return left / time.Duration(s.blogsLeft)
 }
 
 func databaseQueryErrorClass(err error) (class string, code uint16, halt bool) {

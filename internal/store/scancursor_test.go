@@ -1,6 +1,7 @@
 package store
 
 import (
+	"reflect"
 	"testing"
 	"time"
 )
@@ -138,7 +139,31 @@ func TestScanCursorChangedProgressRoundTrip(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("cursor read: found=%v err=%v", found, err)
 	}
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("changed progress did not round-trip: got %+v, want %+v", got, want)
+	}
+}
+
+func TestScanCursorDelete(t *testing.T) {
+	db := openTestDB(t)
+	positions := map[string]SpamPosition{
+		"first":  {LastID: 0, Hits: map[string]int{"x": 2}},
+		"second": {LastID: ^uint64(0), Skipped: true},
+	}
+	for _, check := range []string{"spam", "content"} {
+		if err := db.PutScanCursor(ScanCursorRecord{Account: "alice", Check: check, Spam: positions}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 { // the second delete finds nothing
+		if err := db.DeleteScanCursor("alice", "spam"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, ok, err := db.GetScanCursor("alice", "spam"); ok || err != nil {
+		t.Errorf("deleted cursor: found=%t err=%v", ok, err)
+	}
+	if rec, ok, err := db.GetScanCursor("alice", "content"); !ok || err != nil || !reflect.DeepEqual(rec.Spam, positions) {
+		t.Errorf("other cursor: %+v found=%t err=%v", rec, ok, err)
 	}
 }
