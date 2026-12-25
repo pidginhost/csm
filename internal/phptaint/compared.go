@@ -11,9 +11,10 @@ import (
 
 // A conversion or handler can change the variable before PHP reads it.
 // Even a warning printed during interpolation can invoke an output handler.
+// On PHP 7 a file object turns into its next line each time.
 func runsUnseenCode(src []byte) bool {
 	src = bytes.ToLower(src)
-	for _, name := range []string{"__tostring", "set_error_handler", "ob_start", "register_tick_function", "pcntl_signal"} {
+	for _, name := range []string{"__tostring", "set_error_handler", "ob_start", "fileobject", "register_tick_function", "pcntl_signal"} {
 		if bytes.Contains(src, []byte(name)) {
 			return true
 		}

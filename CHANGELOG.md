@@ -11,7 +11,6 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Security
 
-- CSM keeps PHP alerts when a comparison still lets downloaded text reach code execution.
 - CSM keeps previous address lists when a replacement has too few distinct entries or contains ranges for the wrong address family.
 - Text in a reputation reply can no longer pause AbuseIPDB lookups.
 - CSM keeps earlier PHP alerts when a file shrinks while the scanner opens or reads it.

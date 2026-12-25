@@ -302,7 +302,7 @@ It follows the value through:
 
 CSM can ignore a read when every alternative in an `if` compares the same variable to quoted text and the branch only builds text in one assignment. For example, an XML-RPC wrapper may insert a type name only after checking it against known names.
 
-Loose equality (`==`) does not fix the spelling of numeric strings. It can also compare an object as text while a direct assignment copies the object. CSM keeps tracking these values and checks for references and callbacks that could change the variable before the read.
+CSM keeps tracking the value when the text is a number compared with `==`, or when an object, a reference or a callback could change the variable before the read.
 
 When comparing the write and include paths, CSM resolves constants using the namespace and imports at each use. In the global namespace, `ABSPATH` and `\ABSPATH` match unless an import changes the meaning of `ABSPATH`. In a named namespace, a bare name means the namespace constant if the file defines it, and the global constant otherwise.
 

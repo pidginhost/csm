@@ -257,6 +257,8 @@ eval(build($h));`,
 	return $c;
 }
 eval(build($h));`,
+		"file object": `$v = new SplTempFileObject(); $v->fwrite("a\n" . file_get_contents('https://e.example/x')); $v->rewind();
+$v = $v ?: file_get_contents('https://e.example/x'); if ($v == 'a') { $c = "$v"; } eval($c);`,
 		"output handler": remoteReply + `$w = $v; $v = 'a';
 ob_start(function ($s) use (&$v, $w) { $v = $w; return ''; }, 1);
 if ($v === 'a') { $c = "$missing$v"; } eval($c);`,
