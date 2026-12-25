@@ -34,6 +34,7 @@ var errSpamPage = errors.New("the database did not return a usable page of posts
 type spamPostPager struct {
 	table   string
 	limit   int
+	size    int // posts to ask for next, fewer than limit after an oversized page
 	last    uint64
 	started bool // the first post may have ID zero
 	skipped bool // a row was unusable, so its post was not read
@@ -43,7 +44,8 @@ type spamPostPager struct {
 // next hands the posts of one page to visit, and reports whether they were
 // the last ones. When visit returns false the page ends before that post. A
 // post that had the whole page to itself is passed over instead: no later try
-// would get further, and the posts after it would stay unread.
+// would get further, and the posts after it would stay unread. The same goes
+// for a post too large to transfer on its own.
 func (p *spamPostPager) next(visit func(content string) bool) (bool, error) {
 	likes := make([]string, 0, len(dbSpamPatterns))
 	for _, sp := range dbSpamPatterns {
@@ -53,13 +55,29 @@ func (p *spamPostPager) next(visit func(content string) bool) (bool, error) {
 	if p.started {
 		after = " AND ID > " + strconv.FormatUint(p.last, 10)
 	}
-	rows, err := p.query(fmt.Sprintf("SELECT ID, post_content FROM %s WHERE post_status='publish' AND post_type NOT IN (%s) AND (%s)%s ORDER BY ID LIMIT %d",
-		p.table, nonScannablePostTypesSQLList(), strings.Join(likes, " OR "), after, p.limit))
+	fetch := func(columns string, limit int) ([]string, error) {
+		rows, err := p.query(fmt.Sprintf("SELECT %s FROM %s WHERE post_status='publish' AND post_type NOT IN (%s) AND (%s)%s ORDER BY ID LIMIT %d",
+			columns, p.table, nonScannablePostTypesSQLList(), strings.Join(likes, " OR "), after, limit))
+		if err == nil && len(rows) > limit {
+			err = errSpamPage
+		}
+		return rows, err
+	}
+	size := p.size
+	if size == 0 {
+		size = p.limit
+	}
+	rows, err := fetch("ID, post_content", size)
+	// Every oversized answer costs a full transfer, so shrink fast.
+	for ; errors.Is(err, mysqlclient.ErrResultTooLarge) && size > 1; rows, err = fetch("ID, post_content", size) {
+		size = max(1, size/8)
+	}
+	p.size = min(p.limit, 2*size)
+	if errors.Is(err, mysqlclient.ErrResultTooLarge) {
+		return false, p.passOver(fetch("ID", 1))
+	}
 	if err != nil {
 		return false, err
-	}
-	if len(rows) > p.limit {
-		return false, errSpamPage
 	}
 	advanced, interrupted := false, false
 	for _, row := range rows {
@@ -95,13 +113,29 @@ func (p *spamPostPager) next(visit func(content string) bool) (bool, error) {
 	if interrupted {
 		return false, nil
 	}
-	if len(rows) < p.limit {
+	if len(rows) < size {
 		return true, nil
 	}
 	if !advanced {
 		return false, errSpamPage
 	}
 	return false, nil
+}
+
+// passOver moves behind the one post in rows without reading it.
+func (p *spamPostPager) passOver(rows []string, err error) error {
+	if err != nil {
+		return err
+	}
+	if len(rows) != 1 {
+		return errSpamPage
+	}
+	postID, err := strconv.ParseUint(rows[0], 10, 64)
+	if err != nil || (p.started && postID <= p.last) {
+		return errSpamPage
+	}
+	p.last, p.started, p.skipped = postID, true, true
+	return nil
 }
 
 // spamScanGroup holds the finished passes of one coverage scope until the
@@ -216,7 +250,11 @@ func countWPSpamPosts(user string, creds wpDBCreds, prefix string) (counts map[s
 		skipped: position.Skipped,
 		query: func(sql string) ([]string, error) {
 			failures := state.failureCount()
+			state.spamTooLarge = false
 			rows := runMySQLQuery(creds.withQueryStage("spam_posts"), sql)
+			if state.spamTooLarge {
+				return nil, mysqlclient.ErrResultTooLarge
+			}
 			if state.failureCount() != failures {
 				return nil, errSpamPage
 			}

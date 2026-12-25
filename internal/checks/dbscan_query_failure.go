@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/go-sql-driver/mysql"
+
+	"github.com/pidginhost/csm/internal/mysqlclient"
 )
 
 const maxDatabaseQueryDiagnostics = 16
@@ -33,6 +35,7 @@ type dbQueryState struct {
 	spamGroup      *spamScanGroup
 	blogsLeft      int
 	spamTime       time.Duration
+	spamTooLarge   bool // the last page of posts exceeded the result limit
 	postsRemaining bool
 }
 
@@ -123,8 +126,12 @@ func databaseQueryErrorClass(err error) (class string, code uint16, halt bool) {
 			return "resource", code, true
 		}
 	}
+	// The limit is per result, and the next query has a connection of its own.
+	if errors.Is(err, mysqlclient.ErrResultTooLarge) {
+		return "result_too_large", code, false
+	}
 	// Unknown failures keep the existing stop behavior. Continuing is safe
-	// only when the server identified a failure confined to this statement.
+	// only when the failure is known to be confined to this statement.
 	if errors.Is(err, context.DeadlineExceeded) {
 		return "timeout", code, true
 	}

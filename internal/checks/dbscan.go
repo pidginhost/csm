@@ -757,6 +757,11 @@ var runMySQLQuery = func(creds wpDBCreds, query string) []string {
 		Host:     creds.dbHost,
 		DBName:   creds.dbName,
 	}, query)
+	// The spam search asks again for fewer posts, and reports any it cannot read.
+	if creds.queryStage == "spam_posts" && errors.Is(err, mysqlclient.ErrResultTooLarge) {
+		creds.queryState.spamTooLarge = true
+		return nil
+	}
 	if err != nil {
 		creds.queryState.record(creds.queryStage, err)
 		markCheckIncomplete(creds.queryCtx, creds.queryCheck())
