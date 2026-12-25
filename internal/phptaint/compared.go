@@ -33,7 +33,7 @@ func (p *filePaths) checkComparisons(src []byte, all *scopeFacts) {
 	}
 	// Each of these can give a reference a name absent from the tree.
 	// calls[""] is a call through a computed name.
-	if all.precisionLoss["variable-variable"] || all.calls["extract"] || all.calls[""] || runsUnseenCode(src) {
+	if all.precisionLoss["variable-variable"] || all.calls[""] || runsUnseenCode(src) {
 		clear(reads)
 		return
 	}
@@ -41,7 +41,7 @@ func (p *filePaths) checkComparisons(src []byte, all *scopeFacts) {
 	traverser.NewTraverser(v).Traverse(p.root)
 	// On PHP 7 a file object can yield a different line on each conversion.
 	// Check actual names, including imports and quoted callbacks.
-	if v.fileObject || all.calls["openfile"] || all.calls["newinstance"] || all.calls["newinstanceargs"] || p.createsUnknownClass(v.created) {
+	if v.fileObject || all.calls["openfile"] || all.calls["newinstance"] || all.calls["newinstanceargs"] || p.createsUnknownClass(v) {
 		clear(reads)
 		return
 	}
@@ -78,12 +78,9 @@ func (p *filePaths) checkComparisons(src []byte, all *scopeFacts) {
 	for i, node := range pending {
 		read := node.(*ast.ExprVariable)
 		key := varKey{scopes[i], varName(read.Name)}
-		if uncertain[key.scope] {
+		// Any code can change a global.
+		if key.scope == nil || uncertain[key.scope] {
 			delete(reads, read)
-			continue
-		}
-		// With no declarations there is no local callback to follow a reference.
-		if p.tree.count == 0 && reads[read] {
 			continue
 		}
 		b, ok := known[key]
@@ -114,10 +111,13 @@ func mayExtractReferences(call callSite) bool {
 	return !exact || foldName(lastSegment(text)) == "extract"
 }
 
-// PHP can keep an already loaded class until it reaches a conflicting
-// declaration. Only trust plain classes declared before executable code.
-func (p *filePaths) createsUnknownClass(created []*ast.ExprNew) bool {
-	if len(created) == 0 {
+// createsUnknownClass reports whether the file creates an object of a class it
+// names but does not plainly declare. The name can be an alias of a file
+// object. PHP declares a plain top-level class before any code runs, so no
+// alias made by this file can take its name. ReflectionFunction leads to other
+// objects through its methods, so it counts against the scope that creates it.
+func (p *filePaths) createsUnknownClass(v *sharedVisitor) bool {
+	if len(v.created) == 0 {
 		return false
 	}
 	index := p.definitions()
@@ -125,7 +125,7 @@ func (p *filePaths) createsUnknownClass(created []*ast.ExprNew) bool {
 		class := index.classes[node]
 		return class != nil && len(class.parents) == 0 && len(class.methods) == 0
 	}
-	known := map[string]bool{"reflectionfunction": true}
+	known := make(map[string]bool)
 	var declare func(stmts []ast.Vertex) bool
 	declare = func(stmts []ast.Vertex) bool {
 		for _, stmt := range stmts {
@@ -134,31 +134,37 @@ func (p *filePaths) createsUnknownClass(created []*ast.ExprNew) bool {
 				if !declare(s.Stmts) {
 					return false
 				}
-			case *ast.StmtNop, *ast.StmtUseList, *ast.StmtGroupUseList:
 			case *ast.StmtFunction:
-				// PHP 7 treats #[ through the end of the line as a comment.
 				if len(s.AttrGroups) != 0 {
 					return false
 				}
-			case *ast.StmtDeclare:
-				if _, ok := s.Stmt.(*ast.StmtNop); !ok {
-					return false
-				}
 			case *ast.StmtClass:
-				if len(s.AttrGroups) != 0 || !plain(stmt) {
+				if len(s.AttrGroups) != 0 {
 					return false
 				}
-				known[index.classes[stmt].name] = true
-			default:
-				return false
+				name := index.classes[stmt].name
+				known[name] = plain(stmt) && len(index.classNames[name]) == 1
 			}
 		}
 		return true
 	}
-	declare(index.top)
-	for _, n := range created {
+	// PHP 7 treats #[ through the end of the line as a comment, so what follows
+	// an attribute may not exist there.
+	if !declare(index.top) {
+		clear(known)
+	}
+	for _, n := range v.created {
+		if plain(n.Class) {
+			continue
+		}
 		names := index.contexts[n]
-		if !plain(n.Class) && (names == nil || !known[names.className(n.Class)]) {
+		if names == nil {
+			return true
+		}
+		switch class := names.className(n.Class); {
+		case class == "reflectionfunction":
+			v.nodes = append(v.nodes, n)
+		case !known[class]:
 			return true
 		}
 	}
@@ -241,9 +247,6 @@ func (v *sharedVisitor) StmtStaticVar(n *ast.StmtStaticVar) {
 type comparisonBinding struct{ local, scalar bool }
 
 func (p *filePaths) comparisonBinding(key varKey) comparisonBinding {
-	if key.scope == nil && p.tree.count != 0 {
-		return comparisonBinding{}
-	}
 	index := p.definitions()
 	if index.incomplete {
 		return comparisonBinding{}
