@@ -482,8 +482,9 @@ func (g *pathGraph) passSite(site int32, l pathLink) {
 		g.passElement(site, g.keys[l.other], l.to)
 	case linkImplode:
 		g.implode(l.to, site)
-	case linkFold:
-		if !g.sites[site].plainOnly {
+	case linkFold, linkLeft, linkRight:
+		// PHP writes an array inside a text as the word Array.
+		if g.texts.on && !g.sites[site].plainOnly {
 			g.texts.undecoded = true
 		}
 	}

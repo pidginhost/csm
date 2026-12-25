@@ -100,3 +100,23 @@ func TestDecodedParameterSpread(t *testing.T) {
 		"overwritten": "function get($x){$u=[...$x,0=>'a']; return file_get_contents(strrev($u[0]));} eval(get(['REV']));",
 	})
 }
+
+// PHP writes the word Array for an array inside a text. CSM does not follow
+// that, so the lost address has to show up as a gap.
+func TestArrayInsideTextIsReported(t *testing.T) {
+	for name, src := range map[string]string{
+		"list element":  "$u=strrev(implode([['a'],'REV']));",
+		"later element": "$u=strrev(implode('',['REV',$c?['a']:'']));",
+		"concatenation": "$u=strrev(['a'].'REV');",
+		"append":        "$b=['a']; $b.='REV'; $u=strrev($b);",
+	} {
+		r := Analyze(context.Background(), []byte(hidden.Replace("<?php "+src+" eval(file_get_contents($u));")))
+		if r.Status != StatusAnalyzed || !slices.Contains(r.PrecisionLoss, "unresolved-static-decode") {
+			t.Errorf("%s: %+v", name, r)
+		}
+	}
+	r := Analyze(context.Background(), []byte("<?php $u=strrev(implode(['a','b'])); $a=['x']; eval(file_get_contents($u));"))
+	if slices.Contains(r.PrecisionLoss, "unresolved-static-decode") {
+		t.Errorf("unrelated array: %+v", r)
+	}
+}
