@@ -57,8 +57,11 @@ type textFacts struct {
 	first      map[int32]int32 // 1-based index into links, published texts only
 	links      []textLink
 	queue      []nodeText
-	withheld   []int32         // values awaiting complete texts
-	muted      map[int32]bool  // values that only pass on their relation
+	withheld   []int32             // values awaiting complete texts
+	muted      map[int32]bool      // values that only pass on their relation
+	inputs     map[int32]int32     // final input node of each literal array element
+	replaced   map[ast.Vertex]bool // surviving values of duplicate keys in a spread
+	forwarded  map[int32]argumentNames
 	plainSites map[int32]int32 // array views that only supply plain relations
 	work       int
 
@@ -99,6 +102,7 @@ func newTextFacts(calls resolvedCallIndex) textFacts {
 	t := textFacts{
 		values: make([]textValue, 2), literals: map[uint64]int32{}, joins: map[[2]int32]int32{}, seed: maphash.MakeSeed(),
 		has: map[nodeText]bool{}, count: map[int32]int{}, first: map[int32]int32{}, muted: map[int32]bool{},
+		inputs: map[int32]int32{}, replaced: map[ast.Vertex]bool{}, forwarded: map[int32]argumentNames{},
 		results: map[foldKey]foldResult{}, plainSites: map[int32]int32{},
 	}
 	for _, call := range calls.sites {
@@ -306,9 +310,16 @@ func (g *pathGraph) eachText(node int32, visit func(text int32)) {
 	}
 }
 
+func (g *pathGraph) textInput(node int32) int32 {
+	if input, ok := g.texts.inputs[node]; ok {
+		return input
+	}
+	return node
+}
+
 func (g *pathGraph) passText(from, text int32, l pathLink) {
 	// Both sides of $x . $x must pick the same alternative.
-	if from == l.other && (l.kind == linkLeft || l.kind == linkRight) {
+	if (l.kind == linkLeft || l.kind == linkRight) && g.textInput(from) == g.textInput(l.other) {
 		if l.kind == linkLeft {
 			g.joinTexts(l.to, text, text)
 		}
@@ -468,14 +479,14 @@ func (g *pathGraph) decoderCall(node int32, name string, args []ast.Vertex, scop
 	case "implode", "join":
 		first := g.expr(values[0], scope)
 		if values[1] == nil {
-			g.implodeInto(node, first, g.emptyNode())
+			g.implodeInto(node, first, -1)
 			return
 		}
 		second := g.expr(values[1], scope)
-		g.implodeInto(node, second, first)
+		g.implodeInto(node, second, separatorNode(values[0], first))
 		if !named {
 			// Older PHP versions allowed the array first, before named arguments.
-			g.implodeInto(node, first, second)
+			g.implodeInto(node, first, separatorNode(values[1], second))
 		}
 		return
 	}
@@ -677,6 +688,16 @@ func (g *pathGraph) addDecoded(node int32, result foldResult) {
 	g.addText(node, result.text)
 }
 
+// An empty separator leaves adjacent reads of the same value adjacent.
+func separatorNode(expr ast.Vertex, node int32) int32 {
+	if s, ok := expr.(*ast.ScalarString); ok {
+		if text, quote := quoted(s.Value); quote != 0 && len(text) == 0 {
+			return -1
+		}
+	}
+	return node
+}
+
 func (g *pathGraph) implodeInto(out, array, separator int32) {
 	if !g.grow() {
 		return
@@ -697,12 +718,19 @@ func (g *pathGraph) implode(index, array int32) {
 		g.texts.undecoded = true
 		return
 	}
-	text := g.emptyNode()
+	var text int32
+	if len(site.numbers) == 0 {
+		text = g.emptyNode()
+	}
 	for i, element := range site.numbers {
 		if g.err != nil {
 			return
 		}
-		if i > 0 {
+		if i == 0 {
+			text = element
+			continue
+		}
+		if at.separator >= 0 {
 			next := g.node(relNone, 0)
 			g.pair(next, text, at.separator)
 			text = next

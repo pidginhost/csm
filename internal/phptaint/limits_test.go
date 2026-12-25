@@ -259,6 +259,9 @@ func TestLongNamesInHelpersStayCheap(t *testing.T) {
 		"named":        "function f($" + long + ") { return file_get_contents($" + long + "); } function get($u) { return f(" + long + ": $u); }",
 		"spread names": "function f($a='/l') { return file_get_contents($a); } function get($u) { return f(...['" + long + "'=>$u]); }",
 		"text":         "function get($u) { return file_get_contents('" + long + "'.$u); }",
+		"escaped text": `function get($u) { return file_get_contents("\x61` + long + `".$u); }`,
+		"interpolated": `function get($u) { return file_get_contents("\x61` + long + `$u"); }`,
+		"heredoc":      "function get($u) { return file_get_contents(<<<TXT\n  " + long + "$u\n  TXT); }",
 		"constant":     "function get($u) { return file_get_contents(" + long + ".$u); }",
 		"class":        "function get($u) { return file_get_contents(C::" + long + ".$u); }",
 	} {

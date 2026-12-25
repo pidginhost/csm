@@ -138,7 +138,7 @@ func (k *repeatKeys) value(node int32, depth, levels uint8) uint64 {
 	}
 	v := g.nodes[node]
 	if levels > 0 {
-		levels = g.spreadLevel(v, levels)
+		levels = g.spreadLevel(v, levels, false)
 	}
 	var arrays []uint64
 	for m := v.firstSite; m != 0 && g.step(); m = g.memberships[m-1].next {
@@ -216,7 +216,7 @@ func (k *repeatKeys) contents(id int32, depth, levels uint8) uint64 {
 	if view := site.projection; view != nil {
 		// A projection exposes the source elements and offset, never
 		// its layout. The reader follows the original spread separately.
-		offset := uint64(int64(view.offset) + 1) // #nosec G115 -- offset is -1 or more
+		offset := uint64(view.offset) // #nosec G115 -- hash the bits of signed keys too
 		return k.join([]uint64{4, offset, k.array(view.site, depth, maxSpreadLevels)})
 	}
 	// store copies every write to any as well as one of keyed, unkeyed
@@ -344,27 +344,28 @@ func (g *pathGraph) arguments(f *frame, args []ast.Vertex) {
 		}
 		items = append(items, item)
 	}
-	if g.texts.on {
-		bound.invalidNames = !g.validArgumentNames(f, items)
-	}
-	bound.site = g.array(bound.node, items, bound.scope)
+	bound.site, _ = g.arrayValues(bound.node, items, bound.scope, false)
 	// Finish unpacking before testing defaults. Later calls may depend on
 	// an array supplied to an earlier frame.
 	if err := g.solve(); err != nil {
 		g.err = err
+	} else if g.texts.on {
+		bound.invalidNames = !g.validArgumentNames(f, items)
 	}
 }
 
+type argumentNames struct {
+	positional int
+	named      map[string]bool
+}
+
 // A named argument can collide with an earlier positional argument, even
-// across an unpack. Check before array construction merges duplicate names.
+// across an unpack. Check the original arguments, but use the solved
+// array for each spread so forwarding and overwrites are accounted for.
 func (g *pathGraph) validArgumentNames(f *frame, items []ast.Vertex) bool {
 	var named map[string]bool
 	positional := 0
 	accept := func(key string) bool {
-		if _, numeric := arrayIndex(key); numeric {
-			positional++
-			return named == nil
-		}
 		if named == nil {
 			named = map[string]bool{}
 		}
@@ -379,6 +380,9 @@ func (g *pathGraph) validArgumentNames(f *frame, items []ast.Vertex) bool {
 		return p.variadic || p.index >= positional
 	}
 	for _, n := range items {
+		if !g.step() {
+			return false
+		}
 		item := n.(*ast.ExprArrayItem)
 		if item.EllipsisTkn == nil {
 			if item.Key == nil {
@@ -391,32 +395,50 @@ func (g *pathGraph) validArgumentNames(f *frame, items []ast.Vertex) bool {
 			}
 			continue
 		}
-		list := g.spreadLiteral(item.Val, f.args.scope)
-		if list == nil {
+		node := g.expr(item.Val, f.args.scope)
+		site, count := g.actualArrays(node)
+		if count != 1 || site.unordered || site.projection != nil {
 			continue
 		}
-		if !g.reserve(len(list.Items)) {
+		if site.unpacked != 0 {
+			keys := g.texts.forwarded[site.unpacked]
+			if keys.positional > 0 && named != nil || !g.reserve(len(keys.named)) {
+				return false
+			}
+			positional += keys.positional
+			for key := range keys.named {
+				if !g.work(1+len(key)/64) || !accept(key) {
+					return false
+				}
+			}
+			continue
+		}
+		if len(site.numbers) > 0 && named != nil {
 			return false
 		}
-		var cursor arrayCursor
-		seen := map[string]bool{}
-		for _, entry := range list.Items {
-			if !g.step() {
-				return false
-			}
-			el, ok := entry.(*ast.ExprArrayItem)
-			if !ok || el.EllipsisTkn != nil {
-				break
-			}
-			key := cursor.key(g, el)
-			if !key.known {
-				break
-			}
-			if !seen[key.text] && !accept(key.text) {
-				return false
-			}
-			seen[key.text] = true
+		positional += len(site.numbers)
+		if len(site.numbers) == len(site.keyed) {
+			continue
 		}
+		if !g.reserve(len(site.keyed) - len(site.numbers)) {
+			return false
+		}
+		for key, element := range site.keyed {
+			if !g.work(1 + len(key)/64) {
+				return false
+			}
+			if _, numeric := arrayIndex(key); numeric {
+				continue
+			}
+			// Element nodes are allocated in insertion order. A named
+			// element before the last positional one invalidates the call.
+			if len(site.numbers) > 0 && element < site.numbers[len(site.numbers)-1] || !accept(key) {
+				return false
+			}
+		}
+	}
+	if acceptsExtraNames(f.decl) && g.layouts[f.args.site] != nil {
+		g.texts.forwarded[f.args.node] = argumentNames{positional, named}
 	}
 	return true
 }
@@ -517,7 +539,11 @@ func (g *pathGraph) bindParameter(f *frame, name string, node int32) {
 	site := bound.site
 	supplied := args.starts&startsParam != 0
 	if g.layouts[site] != nil {
-		supplied = g.readArgument(bound.node, p.index, name, node) || supplied
+		actual, plain := g.argumentSupply(bound.node, p.index, name, node)
+		if p.value != nil && !supplied && actual && !plain {
+			g.link(g.withoutText(g.expr(p.value, g.unbound(f.decl))), pathLink{kind: linkCopy, to: node})
+		}
+		supplied = actual || supplied
 	} else {
 		g.linkKey(bound.node, arrayKey{text: strconv.Itoa(p.index), known: true}, node)
 		_, named := g.sites[site].keyed[name]

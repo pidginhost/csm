@@ -50,6 +50,7 @@ func (g *pathGraph) reverseReferences(root ast.Vertex, base int32, scope *frame,
 		t := work[len(work)-1]
 		work = work[:len(work)-1]
 		var cursor arrayCursor
+		legacy := arrayCursor{indexed: true}
 		for i, n := range arrayItems(t.array) {
 			if !g.step() {
 				return
@@ -62,10 +63,17 @@ func (g *pathGraph) reverseReferences(root ast.Vertex, base int32, scope *frame,
 				cursor.next = i
 			}
 			if item.EllipsisTkn != nil {
-				g.advanceSpread(&cursor, item.Val, scope)
+				g.advanceSpread(&cursor, item.Val, scope, false)
+				if g.texts.on && !list {
+					g.advanceSpread(&legacy, item.Val, scope, true)
+				}
 				continue
 			}
 			key := cursor.key(g, item)
+			old := key
+			if g.texts.on && !list {
+				old = legacy.key(g, item)
+			}
 			ref := item.AmpersandTkn != nil
 			if !ref && arrayItems(item.Val) == nil {
 				continue
@@ -81,6 +89,11 @@ func (g *pathGraph) reverseReferences(root ast.Vertex, base int32, scope *frame,
 			} else {
 				element := g.unknownNode()
 				g.linkKey(t.base, key, element)
+				if old != key {
+					previous := g.unknownNode()
+					g.linkKey(t.base, old, previous)
+					g.link(g.withoutText(previous), pathLink{kind: linkCopy, to: element})
+				}
 				if ref {
 					g.assignTasks = append(g.assignTasks, assignTask{item.Val, scope, element})
 				} else {
@@ -91,9 +104,14 @@ func (g *pathGraph) reverseReferences(root ast.Vertex, base int32, scope *frame,
 	}
 }
 
+type spreadSizeKey struct {
+	literal *ast.ExprArray
+	legacy  bool
+}
+
 // Only a unique literal definition fixes how many numeric positions an
 // unpack occupies. Never infer a length from the sites seen so far.
-func (g *pathGraph) advanceSpread(c *arrayCursor, expr ast.Vertex, scope *frame) {
+func (g *pathGraph) advanceSpread(c *arrayCursor, expr ast.Vertex, scope *frame, legacy bool) {
 	if c.unknown {
 		return
 	}
@@ -102,9 +120,10 @@ func (g *pathGraph) advanceSpread(c *arrayCursor, expr ast.Vertex, scope *frame)
 		c.unknown = true
 		return
 	}
-	size, known := g.counts[literal]
+	lookup := spreadSizeKey{literal, legacy}
+	size, known := g.counts[lookup]
 	if !known {
-		var inner arrayCursor
+		inner := arrayCursor{indexed: legacy}
 		numbers := map[int]bool{}
 		for _, n := range literal.Items {
 			if !g.step() {
@@ -133,7 +152,7 @@ func (g *pathGraph) advanceSpread(c *arrayCursor, expr ast.Vertex, scope *frame)
 		if !g.grow() {
 			return
 		}
-		g.counts[literal] = size
+		g.counts[lookup] = size
 	}
 	if size < 0 || c.next > math.MaxInt-size {
 		c.unknown = true
@@ -158,14 +177,83 @@ func (g *pathGraph) spreadLiteral(expr ast.Vertex, scope *frame) *ast.ExprArray 
 	return literal
 }
 
-func (g *pathGraph) array(node int32, items []ast.Vertex, scope *frame) int32 {
-	site, shifted := g.arrayValues(node, items, scope, false)
-	if shifted && g.err == nil {
-		// PHP before 8.3 started implicit keys at zero even after a
-		// negative key. Keep those plain proofs for older installations.
+// A known spread can overwrite a string key, or be overwritten by a
+// later explicit key. Resolve duplicates before renumbering its integers.
+// The depth bound also stops self-referential variable definitions.
+func (g *pathGraph) flatItems(items []ast.Vertex, scope *frame, depth int) (flat []ast.Vertex, changed, ok bool) {
+	start := 0
+	for i, n := range items {
+		if !g.step() {
+			return nil, false, false
+		}
+		item, ok := n.(*ast.ExprArrayItem)
+		if !ok || item.EllipsisTkn == nil {
+			continue
+		}
+		operand := item.Val
+		for g.step() {
+			group, bracketed := operand.(*ast.ExprBrackets)
+			if !bracketed {
+				break
+			}
+			operand = group.Expr
+		}
+		list := g.spreadLiteral(operand, scope)
+		if list == nil || depth >= maxSpreadLevels {
+			return nil, false, false
+		}
+		inner, _, ok := g.flatItems(list.Items, scope, depth+1)
+		if !ok || !g.reserve(i-start+argumentState*len(inner)) {
+			return nil, false, false
+		}
+		flat = append(flat, items[start:i]...)
+		start = i + 1
+		var cursor arrayCursor
+		positions := map[string]int{}
+		for _, entry := range inner {
+			el, ok := entry.(*ast.ExprArrayItem)
+			if !ok || !g.step() {
+				return nil, false, false
+			}
+			key := cursor.key(g, el)
+			if !key.known {
+				return nil, false, false
+			}
+			var added ast.Vertex = el
+			if _, numeric := arrayIndex(key.text); numeric {
+				added = &ast.ExprArrayItem{Val: el.Val}
+			}
+			if pos, exists := positions[key.text]; exists {
+				g.texts.replaced[el.Val] = true
+				flat[pos] = added
+			} else {
+				positions[key.text] = len(flat)
+				flat = append(flat, added)
+			}
+		}
+	}
+	if start == 0 {
+		return items, false, true
+	}
+	if !g.reserve(len(items) - start) {
+		return nil, false, false
+	}
+	return append(flat, items[start:]...), true, true
+}
+
+func (g *pathGraph) array(node int32, items []ast.Vertex, scope *frame) {
+	actual, expanded := items, false
+	if g.texts.on {
+		if flat, changed, ok := g.flatItems(items, scope, 0); ok && changed {
+			actual, expanded = flat, true
+		}
+	}
+	_, shifted := g.arrayValues(node, actual, scope, false)
+	if (expanded || shifted) && g.err == nil {
+		// Keep plain proofs from projections and PHP before 8.3,
+		// where implicit keys started at zero after a negative key.
 		g.arrayValues(node, items, scope, true)
 	}
-	return site
 }
 
 func (g *pathGraph) arrayValues(node int32, items []ast.Vertex, scope *frame, legacy bool) (int32, bool) {
@@ -177,18 +265,20 @@ func (g *pathGraph) arrayValues(node int32, items []ast.Vertex, scope *frame, le
 	g.member(node, site)
 	// Only an explicit key can overwrite a previous element. Keep the
 	// insertion position and use the final value for decoding.
-	var last map[string]ast.Vertex
+	var last map[string]int
+	lastExplicit := -1
 	if g.texts.on && !legacy {
-		for _, n := range items {
+		for i, n := range items {
 			if !g.step() {
 				return 0, false
 			}
 			if item, ok := n.(*ast.ExprArrayItem); ok && item.Key != nil {
 				if key := g.keyOf(item.Key); key.known {
 					if last == nil {
-						last = map[string]ast.Vertex{}
+						last = map[string]int{}
 					}
-					last[key.text] = item.Val
+					last[key.text] = i
+					lastExplicit = i
 				}
 			}
 		}
@@ -198,8 +288,8 @@ func (g *pathGraph) arrayValues(node int32, items []ast.Vertex, scope *frame, le
 	// A projection alone loses which elements belong to each alternative
 	// of a spread. Keep the insertion order for argument unpacking.
 	var layout []unpackPart
-	var spread bool
-	for _, n := range items {
+	var spreads []spreadSpec
+	for i, n := range items {
 		if !g.step() {
 			return 0, false
 		}
@@ -215,7 +305,7 @@ func (g *pathGraph) arrayValues(node int32, items []ast.Vertex, scope *frame, le
 			shifted = true
 		}
 		if item.EllipsisTkn != nil {
-			if !spread && !g.sites[site].unordered {
+			if len(spreads) == 0 && !g.sites[site].unordered {
 				if !g.reserve(len(items)) {
 					return 0, false
 				}
@@ -224,30 +314,42 @@ func (g *pathGraph) arrayValues(node int32, items []ast.Vertex, scope *frame, le
 					layout = append(layout, unpackPart{value: number})
 				}
 			}
-			spread = true
 			if layout != nil {
 				layout = append(layout, unpackPart{value: value, spread: true})
 			}
-			offset := int32(-1)
-			if !cursor.unknown && cursor.next >= 0 && cursor.next <= MaxSourceBytes {
-				offset = int32(cursor.next) // #nosec G115 -- nonnegative and bounded by MaxSourceBytes
+			offset := unknownOffset
+			if !cursor.unknown && cursor.next <= MaxSourceBytes {
+				offset = cursor.next
 			}
-			g.link(value, pathLink{kind: linkSpread, to: node, other: offset})
+			spec := spreadSpec{from: value, offset: offset, at: i, site: site}
+			if i < lastExplicit {
+				spec.last = last
+			}
+			if !g.reserve(2) {
+				return 0, false
+			}
+			spreads = append(spreads, spec)
 			g.sites[site].unordered = true
-			g.advanceSpread(&cursor, item.Val, scope)
+			g.advanceSpread(&cursor, item.Val, scope, legacy)
 			continue
 		}
 		key := cursor.key(g, item)
 		numbers := len(g.sites[site].numbers)
-		final := last[key.text]
-		replaced := key.known && final != nil && final != item.Val
+		replaced := key.known && last[key.text] > i
 		if replaced {
 			// Preserve the original relation for ordinary path reads.
 			value = g.withoutText(value)
 		}
 		g.store(site, key, value)
-		if replaced {
-			g.texts.withheld = append(g.texts.withheld, g.sites[site].keyed[key.text])
+		if g.texts.on && !legacy && key.known {
+			element := g.sites[site].keyed[key.text]
+			if replaced || g.texts.replaced[item.Val] {
+				g.texts.withheld = append(g.texts.withheld, element)
+			}
+			// Different list positions can read the same variable.
+			if !replaced && g.grow() {
+				g.texts.inputs[element] = value
+			}
 		}
 		if layout != nil {
 			switch {
@@ -266,10 +368,62 @@ func (g *pathGraph) arrayValues(node int32, items []ast.Vertex, scope *frame, le
 			}
 		}
 	}
-	if spread {
+	if len(spreads) > 0 {
 		g.layouts[site] = layout
+		// Linking a solved argument can deliver its elements immediately.
+		// All later keys must already exist when that happens.
+		for _, spec := range spreads {
+			if g.err != nil {
+				return 0, false
+			}
+			g.spreadSpecs = append(g.spreadSpecs, spec)
+			g.link(spec.from, pathLink{kind: linkSpread, to: node, other: int32(len(g.spreadSpecs) - 1)}) // #nosec G115 -- one per link
+		}
 	}
 	return site, shifted
+}
+
+// A spread supplied by a caller may only become known during solve.
+// Keep its original positions for plain proofs, but hide any element
+// whose destination key was subsequently overwritten.
+type spreadSpec struct {
+	from, site int32
+	offset, at int
+	last       map[string]int
+}
+
+func (g *pathGraph) spreadSource(id int32, spec spreadSpec) int32 {
+	src := g.sites[id]
+	if spec.last == nil || src.plainOnly || src.unordered || src.projection != nil || len(src.keyed) == 0 {
+		return id
+	}
+	visible := func(key string, value int32) int32 {
+		if spec.last[key] <= spec.at {
+			return value
+		}
+		g.texts.withheld = append(g.texts.withheld, g.sites[spec.site].keyed[key])
+		return g.withoutText(value)
+	}
+	dst := g.site(g.node(relNone, 0), src.unkeyed)
+	for pos, value := range src.numbers {
+		if !g.step() {
+			return 0
+		}
+		if spec.offset != unknownOffset && spec.offset <= math.MaxInt-pos {
+			value = visible(strconv.Itoa(spec.offset+pos), value)
+		}
+		g.store(dst, arrayKey{text: strconv.Itoa(pos), known: true}, value)
+	}
+	for k, value := range src.keyed {
+		if !g.work(1 + len(k)/64) {
+			return 0
+		}
+		if _, numeric := arrayIndex(k); numeric {
+			continue
+		}
+		g.store(dst, arrayKey{text: k, known: true}, visible(k, value))
+	}
+	return dst
 }
 
 // arrayKey is an exact PHP array key, an append, or a dynamic key.
@@ -369,6 +523,23 @@ func arrayIndex(text string) (int, bool) {
 	}
 	n, err := strconv.Atoi(text)
 	return n, err == nil && strconv.Itoa(n) == text
+}
+
+// Actual arrays exclude plain views. Stop at two because only a
+// single array can determine the names of unpacked arguments.
+func (g *pathGraph) actualArrays(node int32) (site arraySite, count int) {
+	for m := g.nodes[node].firstSite; m != 0 && g.step(); m = g.memberships[m-1].next {
+		candidate := g.sites[g.memberships[m-1].site]
+		if candidate.plainOnly {
+			continue
+		}
+		site = candidate
+		count++
+		if count == 2 {
+			break
+		}
+	}
+	return site, count
 }
 
 // A copy of an overwritten array still contributes to plain path proofs.
