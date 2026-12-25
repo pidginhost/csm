@@ -361,17 +361,17 @@ func TestDatabaseActionsRefuseUndecidableConfig(t *testing.T) {
 	}})
 
 	write("public_html", realLogin)
-	if creds, _ := findCredsForAccount("alice"); creds.dbName != "real" {
+	if creds, _, _ := findCredsForAccount("alice"); creds.dbName != "real" {
 		t.Fatalf("main site: %+v", creds)
 	}
 	write("public_html", "site_boot();"+realLogin)
-	if creds, prefix := findCredsForAccount("alice"); creds != (wpDBCreds{}) || prefix != "" {
+	if creds, prefix, _ := findCredsForAccount("alice"); creds != (wpDBCreds{}) || prefix != "" {
 		t.Errorf("cleanup went to %q", creds.dbName)
 	}
 	if res := DBCleanOption("alice", "home", false); res.Success || !strings.Contains(res.Message, "No WordPress database found") {
 		t.Errorf("%+v", res)
 	}
-	if got := findAccountSchemas("alice"); len(got) != 1 || got[0] != "other" {
+	if got, _ := findAccountSchemas("alice"); len(got) != 1 || got[0] != "other" {
 		t.Errorf("databases: %v", got)
 	}
 	if res := DBDropObject("alice", "real", "trigger", "x", false); res.Success || !strings.Contains(res.Message, "not one of the databases") {
@@ -383,7 +383,7 @@ func TestDatabaseActionsRefuseUndecidableConfig(t *testing.T) {
 		"oversized":        realLogin + strings.Repeat(" ", maxCMSConfigBytes),
 	} {
 		write("public_html", body)
-		if creds, prefix := findCredsForAccount("alice"); creds != (wpDBCreds{}) || prefix != "" {
+		if creds, prefix, _ := findCredsForAccount("alice"); creds != (wpDBCreds{}) || prefix != "" {
 			t.Errorf("%s: cleanup went to %q", name, creds.dbName)
 		}
 	}

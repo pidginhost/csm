@@ -139,7 +139,7 @@ func TestFormatDBCleanResult_EmptyDetails(t *testing.T) {
 // --- findCredsForAccount ---
 
 func TestFindCredsForAccount_NonExistent(t *testing.T) {
-	creds, prefix := findCredsForAccount("nonexistent_account_xyz_999")
+	creds, prefix, _ := findCredsForAccount("nonexistent_account_xyz_999")
 	if creds.dbName != "" {
 		t.Errorf("expected empty dbName, got %q", creds.dbName)
 	}
@@ -236,7 +236,7 @@ $table_prefix = 'wp_; DROP TABLE wp_users; --';
 		},
 	}
 	withMockOS(t, m)
-	creds, prefix := findCredsForAccount("attacker")
+	creds, prefix, _ := findCredsForAccount("attacker")
 	if !opened {
 		t.Fatal("findCredsForAccount did not read the account's primary wp-config")
 	}

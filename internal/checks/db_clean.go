@@ -41,9 +41,9 @@ func DBCleanOption(account, optionName string, preview bool) DBCleanResult {
 		return result
 	}
 
-	creds, prefix := findCredsForAccount(account)
-	if creds.dbName == "" {
-		result.Message = fmt.Sprintf("No WordPress database found for account %q", account)
+	creds, prefix, err := findCredsForAccount(account, "INSERT", "UPDATE")
+	if err != nil {
+		result.Message = err.Error()
 		return result
 	}
 	result.Database = creds.dbName
@@ -77,9 +77,9 @@ func DBCleanOption(account, optionName string, preview bool) DBCleanResult {
 	result.Details = append(result.Details, fmt.Sprintf("Original length: %d, Cleaned length: %d", len(value), len(cleaned)))
 
 	if preview {
-		diff, err := renderChangeDiff(optionName, []byte(value), []byte(cleaned))
-		if err != nil {
-			result.Message = fmt.Sprintf("PREVIEW failed for %q: %v", optionName, err)
+		diff, diffErr := renderChangeDiff(optionName, []byte(value), []byte(cleaned))
+		if diffErr != nil {
+			result.Message = fmt.Sprintf("PREVIEW failed for %q: %v", optionName, diffErr)
 			return result
 		}
 		result.Diff = diff
@@ -113,9 +113,9 @@ func DBRevokeUser(account string, userID int, demote, preview bool) DBCleanResul
 		Action:  "revoke-user",
 	}
 
-	creds, prefix := findCredsForAccount(account)
-	if creds.dbName == "" {
-		result.Message = fmt.Sprintf("No WordPress database found for account %q", account)
+	creds, prefix, err := findCredsForAccount(account, "UPDATE")
+	if err != nil {
+		result.Message = err.Error()
 		return result
 	}
 	result.Database = creds.dbName
@@ -205,9 +205,9 @@ func DBDeleteSpam(account string, preview bool) DBCleanResult {
 		Action:  "delete-spam",
 	}
 
-	creds, prefix := findCredsForAccount(account)
-	if creds.dbName == "" {
-		result.Message = fmt.Sprintf("No WordPress database found for account %q", account)
+	creds, prefix, err := findCredsForAccount(account, "DELETE")
+	if err != nil {
+		result.Message = err.Error()
 		return result
 	}
 	result.Database = creds.dbName
@@ -392,13 +392,27 @@ func splitSpamCandidate(line string) (id, text string, ok bool) {
 	return id, mysqlclient.BatchUnescape(parts[1]), true
 }
 
-// findCredsForAccount finds WP database credentials for a cPanel account.
-// Returns root-authenticated credentials that use /root/.my.cnf instead of
-// wp-config.php passwords (which are often stale on cPanel servers).
-func findCredsForAccount(account string) (wpDBCreds, string) {
+// siteLoginCheck decides whether a site's own login may do what CSM is about
+// to do to a database as MySQL root. Tests without a server replace it.
+var siteLoginCheck = mysqlclient.CheckLoginPrivileges
+
+// checkDatabaseOwner refuses a database the site's own login could not change
+// itself. The account writes its configuration, so the name alone could send
+// CSM, as MySQL root, to the database of another account.
+func checkDatabaseOwner(creds wpDBCreds, privileges ...string) error {
+	if err := siteLoginCheck(context.Background(), creds.dbUser, creds.dbPass, creds.dbName, privileges...); err != nil {
+		return fmt.Errorf("cannot confirm that database %q belongs to this account: %w", creds.dbName, err)
+	}
+	return nil
+}
+
+// findCredsForAccount returns the database login of the account's main
+// WordPress site, after proving that the login holds privileges there.
+func findCredsForAccount(account string, privileges ...string) (wpDBCreds, string, error) {
+	notFound := fmt.Errorf("No WordPress database found for account %q", account) //nolint:staticcheck // shown to the operator as a sentence.
 	patterns := wpInstallConfigPaths(wpInstallsForAccount(context.Background(), "db_content", account))
 	if len(patterns) == 0 {
-		return wpDBCreds{}, ""
+		return wpDBCreds{}, "", notFound
 	}
 	sort.Strings(patterns)
 	primary := filepath.Join(accountHomeDir(account), "public_html", "wp-config.php")
@@ -413,20 +427,18 @@ func findCredsForAccount(account string) (wpDBCreds, string) {
 		}
 	}
 
-	// Select the site before reading it. A failure cannot authorize cleaning
-	// another database with the local root credentials.
+	// Select the site before reading it. A failure must not send cleanup to
+	// the database of another site.
 	creds, err := readWPConfigCreds(selected)
 	prefix, ok := resolveTablePrefix(creds)
 	if err != nil || creds.dbName == "" || !ok {
-		return wpDBCreds{}, ""
+		return wpDBCreds{}, "", notFound
+	}
+	if err := checkDatabaseOwner(creds, privileges...); err != nil {
+		return wpDBCreds{}, "", err
 	}
 	creds.tablePrefix = prefix
-	// CSM connects as root. The password in wp-config.php can be stale: a
-	// rotation in the panel does not always update the file.
-	creds.dbUser = ""
-	creds.dbPass = ""
-	creds.dbHost = "localhost"
-	return creds, prefix
+	return creds, prefix, nil
 }
 
 // resolveTablePrefix returns the safe `wp_options`-style prefix for the

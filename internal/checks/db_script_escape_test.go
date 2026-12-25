@@ -50,6 +50,7 @@ func TestEscapedPayloadBlocksPartialAutoClean(t *testing.T) {
 }
 
 func TestDBCleanOptionRefusesPartialNoticeCleanup(t *testing.T) {
+	withSiteLogin(t, nil)
 	withMockOS(t, wpConfigFixture(t, "alice", wpConfigBodyFor("alice_wp")))
 	value := `["<script src=http://203.0.113.9/loader.js></script>",` +
 		`{"cdn_setup_err":"<script src=https:\/\/loader.example.com\/speed.js><\/script>"}]`

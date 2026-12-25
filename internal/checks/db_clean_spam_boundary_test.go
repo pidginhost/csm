@@ -14,6 +14,7 @@ import (
 // given account so findCredsForAccount resolves a database and prefix.
 func wpConfigMockOS(t *testing.T, account, dbName string) *mockOS {
 	t.Helper()
+	withSiteLogin(t, nil)
 	body := "<?php\n" +
 		"define( 'DB_NAME', '" + dbName + "' );\n" +
 		"define( 'DB_USER', 'wpuser' );\n" +

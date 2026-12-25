@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -62,9 +63,9 @@ var errInvalidAccountName = errors.New("invalid account name (want [a-zA-Z][a-zA
 //
 //  1. Validating the kind ("trigger" | "event" | "procedure" | "function").
 //  2. Validating that <schema> is one of the databases this account
-//     hosts. The account is taken from /home/<account>/* wp-config.php
-//     files; an attacker who can pass an arbitrary <schema> here gets
-//     no further than DROP'ping their own database.
+//     hosts: a site of the account names it, and that site's own login
+//     could drop the object itself. The account writes the name, so the
+//     name alone would let it pick the database of another account.
 //  3. QuoteIdent on both <schema> and <name>, so identifier strings
 //     never participate in SQL string concatenation.
 //  4. SHOW CREATE the object and persist the result to the
@@ -102,10 +103,23 @@ func DBDropObject(account, schema, kind, name string, preview bool) DBCleanResul
 		return result
 	}
 
-	knownSchemas := findAccountSchemas(account)
+	knownSchemas, logins := findAccountSchemas(account)
 	if !containsString(knownSchemas, schema) {
 		result.Message = fmt.Sprintf("Schema %q is not one of the databases discovered for account %q (known: %v)",
 			schema, account, knownSchemas)
+		return result
+	}
+	privilege := "ALTER ROUTINE"
+	if kind == string(dbObjectTrigger) || kind == string(dbObjectEvent) {
+		privilege = strings.ToUpper(kind)
+	}
+	for _, login := range logins[schema] {
+		if err = checkDatabaseOwner(login, privilege); err == nil {
+			break
+		}
+	}
+	if err != nil {
+		result.Message = err.Error()
 		return result
 	}
 	result.Database = schema
@@ -180,15 +194,14 @@ func DBDropObject(account, schema, kind, name string, preview bool) DBCleanResul
 }
 
 // findAccountSchemas returns every distinct database name discovered
-// across the account's wp-config.php files. Multiple WordPress
-// installations under the same account commonly reuse one database
-// but can use several; the CLI relies on this list to validate
-// operator input before opening any connection.
-func findAccountSchemas(account string) []string {
+// across the account's wp-config.php files, with the logins the files give
+// for it. Several sites can share a database, and an old copy of a site can
+// hold a login that no longer works.
+func findAccountSchemas(account string) ([]string, map[string][]wpDBCreds) {
 	patterns := wpInstallConfigPaths(wpInstallsForAccount(context.Background(), "db_objects", account))
 
-	seen := map[string]struct{}{}
-	var out []string
+	logins := map[string][]wpDBCreds{}
+	var names []string
 	for _, path := range patterns {
 		// parseWPConfig handles missing files silently, so the bare
 		// non-glob first-entry path is harmless when the account has
@@ -197,13 +210,17 @@ func findAccountSchemas(account string) []string {
 		if creds.dbName == "" {
 			continue
 		}
-		if _, ok := seen[creds.dbName]; ok {
-			continue
+		known := logins[creds.dbName]
+		if known == nil {
+			names = append(names, creds.dbName)
 		}
-		seen[creds.dbName] = struct{}{}
-		out = append(out, creds.dbName)
+		if !slices.ContainsFunc(known, func(c wpDBCreds) bool {
+			return c.dbUser == creds.dbUser && c.dbPass == creds.dbPass
+		}) {
+			logins[creds.dbName] = append(known, creds)
+		}
 	}
-	return out
+	return names, logins
 }
 
 // containsString reports whether haystack contains needle. Local

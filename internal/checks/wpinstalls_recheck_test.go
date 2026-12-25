@@ -61,10 +61,11 @@ func TestFixPaths_LocateNestedInstall(t *testing.T) {
 	osFS = nestedInstallFS(t, wpConfig, nestedWPConfigBody)
 	t.Cleanup(func() { osFS = old })
 
-	if creds, _ := findCredsForAccount("alice"); creds.dbName != "alice_blog" {
+	withSiteLogin(t, nil)
+	if creds, _, _ := findCredsForAccount("alice"); creds.dbName != "alice_blog" {
 		t.Errorf("findCredsForAccount dbName = %q, want alice_blog", creds.dbName)
 	}
-	if got := findAccountSchemas("alice"); len(got) != 1 || got[0] != "alice_blog" {
+	if got, _ := findAccountSchemas("alice"); len(got) != 1 || got[0] != "alice_blog" {
 		t.Errorf("findAccountSchemas = %v, want [alice_blog]", got)
 	}
 }
@@ -157,7 +158,8 @@ func TestFindCredsForAccountPrefersPrimaryInstall(t *testing.T) {
 	}
 	t.Cleanup(func() { osFS = old })
 
-	creds, _ := findCredsForAccount("alice")
+	withSiteLogin(t, nil)
+	creds, _, _ := findCredsForAccount("alice")
 	if creds.dbName != "alice_main" {
 		t.Fatalf("selected database = %q, want primary install alice_main", creds.dbName)
 	}
@@ -232,7 +234,8 @@ func TestFindCredsForAccountPrefersCanonicalPrimaryInstall(t *testing.T) {
 	}
 	t.Cleanup(func() { osFS = old })
 
-	creds, _ := findCredsForAccount("alice")
+	withSiteLogin(t, nil)
+	creds, _, _ := findCredsForAccount("alice")
 	if creds.dbName != "alice_main" {
 		t.Fatalf("selected database = %q, want canonical primary install alice_main", creds.dbName)
 	}

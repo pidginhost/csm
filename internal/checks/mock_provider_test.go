@@ -267,6 +267,15 @@ func withMockPasswd(t *testing.T, content string) {
 	t.Cleanup(restore)
 }
 
+// withSiteLogin decides the ownership check of database cleanup. The real check
+// needs a server: see TestDatabaseCleanupStaysInsideTheAccount.
+func withSiteLogin(t *testing.T, refusal error) {
+	t.Helper()
+	old := siteLoginCheck
+	siteLoginCheck = func(context.Context, string, string, string, ...string) error { return refusal }
+	t.Cleanup(func() { siteLoginCheck = old })
+}
+
 func withMockCmd(t *testing.T, m CmdRunner) {
 	t.Helper()
 	old := cmdExec
@@ -280,6 +289,7 @@ func withMockCmd(t *testing.T, m CmdRunner) {
 	// the existing assertions keep working without touching every
 	// dbscan/db_clean test fixture.
 	if mc, ok := m.(*mockCmd); ok && (mc.runWithEnv != nil || mc.run != nil) {
+		withSiteLogin(t, nil)
 		withOptionExec(t, func(stmt string, _ []any) (int64, error) {
 			_, err := mc.RunWithEnv("mysql", []string{"-e", stmt})
 			return 1, err

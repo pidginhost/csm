@@ -638,6 +638,14 @@ CSM audits the host once a day. When a setting you fixed from the Server Hardeni
 | `csm disable --php-shield` | Disable PHP runtime protection |
 | `csm disable --php-shield-overrides` | Put back the website prepend settings PHP Shield switched off (daemon stopped) |
 
+### Database ownership
+
+A site's `wp-config.php` names the database to clean, and the site's owner can write any name there. `csm db-clean` therefore refuses, preview included, unless the login in that file could make the same change itself. Automatic database cleanup drops objects under the same rule.
+
+- CSM tries the login on the MySQL server it administers as root. The host in `wp-config.php` does not count.
+- The database user needs a password that the server checks, and a grant on that database for the change. Global grants do not count.
+- If the password in `wp-config.php` is out of date, correct it there and run the command again.
+
 ### Spam post deletion
 
 `csm db-clean --delete-spam` confirms each match on a Unicode-aware word boundary, so a post is never removed for containing a keyword inside a longer word. Keywords that also occur in ordinary writing are reported by scans but never deleted.
@@ -647,7 +655,7 @@ CSM audits the host once a day. When a setting you fixed from the Server Hardeni
 `csm db-clean --drop-object` captures the object's CREATE SQL into the `db_object_backups` bbolt bucket first.
 
 - `<type>` must be `trigger`, `event`, `procedure`, or `function`.
-- `<schema>` must match a database discovered for `<account>`.
+- `<schema>` must match a database discovered for `<account>`, and pass the [ownership check](#database-ownership).
 
 ### Virtual patch
 
