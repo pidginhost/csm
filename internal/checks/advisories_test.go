@@ -3,6 +3,7 @@ package checks
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -342,8 +343,8 @@ func TestAdvisoryVersionBoundaries(t *testing.T) {
 		p := supplyChainPkg{tc.eco, "test", tc.version}
 		r := advisory.Record{Ecosystem: tc.eco, Package: p.Name, ID: "CVE-1", Ranges: []advisory.Range{{To: tc.fix}}}
 		got := lockfileHits([]supplyChainPkg{p}, advisoryIndex{advisoryKey(tc.eco, p.Name): {r}}, nil)
-		if (len(got) > 0) != tc.affected {
-			t.Errorf("%+v: %d hits", tc, len(got))
+		if (got.total > 0) != tc.affected {
+			t.Errorf("%+v: %d hits", tc, got.total)
 		}
 	}
 }
@@ -392,7 +393,7 @@ func TestOperatorAndFeedUseSameNPMOrder(t *testing.T) {
 	a := supplyChainAdvisory{Ecosystem: p.Ecosystem, Package: p.Name, ID: "CVE-1", Ranges: []supplyChainAdvisoryRange{{Fixed: "1"}, {Introduced: "2.0.0-alpha", Fixed: "2.0.0-beta.0"}}}
 	r := advisory.Record{Ecosystem: p.Ecosystem, Package: p.Name, ID: a.ID, Ranges: []advisory.Range{{To: "3"}}}
 	key := advisoryKey(p.Ecosystem, p.Name)
-	if got := lockfileHits([]supplyChainPkg{p}, advisoryIndex{key: {r}}, map[string][]supplyChainAdvisory{key: {a}}); len(got) != 0 {
+	if got := lockfileHits([]supplyChainPkg{p}, advisoryIndex{key: {r}}, map[string][]supplyChainAdvisory{key: {a}}); got.total != 0 {
 		t.Errorf("repeated operator advisory: %+v", got)
 	}
 	if got := supplyChainFinding("alice", "package-lock.json", p, a); !strings.Contains(got.Details, "fixed in 2.0.0-beta.0") {
@@ -405,8 +406,66 @@ func TestAdvisoryLinesCountOmittedMatches(t *testing.T) {
 	for i := range hits {
 		hits[i] = installedHit{name: "pkg", version: "1", records: []advisory.Record{{ID: "CVE-1", Severity: "high"}}, bounds: []advisory.Range{{To: "2"}}}
 	}
-	got := hitLines(hits)
+	got := hitLines(hits, 0)
 	if strings.Count(got, "CVE-1") != maxAdvisoryLines/2 || !strings.HasSuffix(got, "60 more lines not shown") {
 		t.Errorf("wrong truncation: %s", got)
+	}
+}
+
+// A customer writes the lockfile, so it must not decide how much work or
+// memory the check takes, or put a page of text into a finding.
+func TestLockfileCannotMultiplyMatches(t *testing.T) {
+	var lock strings.Builder
+	lock.WriteString(`{"packages":[`)
+	for i := range 3000 {
+		fmt.Fprintf(&lock, `{"name":"a/many","version":"1.0.%d"},`, i)
+	}
+	for i := range 200 {
+		fmt.Fprintf(&lock, `{"name":"a/p%d","version":"1.0"},`, i)
+	}
+	lock.WriteString(`{"name":"a/worst","version":"1.0"}]}`)
+	withComposerLock(t, lock.String())
+	records := []advisory.Record{composerRecord("a/many", "CVE-2026-0001", "low", "2.0"), composerRecord("a/worst", "CVE-2026-0002", "critical", "2.0")}
+	for i := range 200 {
+		records = append(records, composerRecord(fmt.Sprintf("a/p%d", i), "CVE-2026-0003", "medium", "2.0"))
+	}
+	operator := `{"advisories":[{"ecosystem":"composer","package":"a/many","id":"OWN-1","severity":"low","ranges":[{"fixed":"2.0"}]}]}`
+	byCheck := map[string][]alert.Finding{}
+	for _, f := range CheckSupplyChain(context.Background(), advisoryState(t, operator, records...), nil) {
+		byCheck[f.Check] = append(byCheck[f.Check], f)
+	}
+	if n := len(byCheck["supply_chain_vuln"]); n != maxPackageVersions {
+		t.Errorf("%d operator findings, want %d", n, maxPackageVersions)
+	}
+	var grouped, capped bool
+	for _, f := range byCheck["dependency_advisories"] {
+		if strings.Contains(f.Message, fmt.Sprintf("%d vulnerable composer packages", maxPackageVersions+201)) {
+			grouped = f.Severity == alert.High && strings.Contains(f.Details, "a/worst 1.0")
+		}
+		capped = capped || strings.Contains(f.Message, "too many versions of a/many")
+	}
+	if !grouped || !capped || len(byCheck["dependency_advisories"]) != 2 {
+		t.Errorf("grouped = %v, capped = %v: %+v", grouped, capped, byCheck["dependency_advisories"])
+	}
+	hits := lockfileHits(parseComposerLock([]byte(lock.String())), func() advisoryIndex {
+		ix := advisoryIndex{}
+		for _, r := range records {
+			ix[advisoryKey(r.Ecosystem, r.Package)] = []advisory.Record{r}
+		}
+		return ix
+	}(), nil)
+	if len(hits.kept) != maxAdvisoryLines || hits.total != 3201 {
+		t.Errorf("kept %d of %d matches in memory", len(hits.kept), hits.total)
+	}
+}
+
+func TestLongVersionsMatchNothing(t *testing.T) {
+	long := "1" + strings.Repeat(".0", 200)
+	for name, order := range map[string]versionOrder{"composer": comparePackageVersions, "npm": compareNPMVersions} {
+		for _, v := range []string{long, "1.0.0-" + strings.Repeat("a", 200), "1.0.0-a\x1b[2J", "1.0.0-<b>"} {
+			if _, ok := order(v, v); ok {
+				t.Errorf("%s: %.20q was given a place in the version order", name, v)
+			}
+		}
 	}
 }

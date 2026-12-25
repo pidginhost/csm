@@ -27,8 +27,15 @@ const (
 	pluginAdvisoriesCheck     = "plugin_advisories"
 )
 
-// maxAdvisoryLines bounds the advisories one finding spells out.
-const maxAdvisoryLines = 50
+const (
+	// maxAdvisoryLines bounds the advisories one finding spells out.
+	maxAdvisoryLines = 50
+	// maxPackageVersions bounds the versions of one package read from a
+	// lockfile. Large real ones hold a few dozen.
+	maxPackageVersions = 100
+	// maxVersionLength is far above any published version.
+	maxVersionLength = 100
+)
 
 // advisoryIndex holds the advisories of the packages a check asked for.
 type advisoryIndex map[string][]advisory.Record
@@ -124,6 +131,9 @@ func packageOrder(ecosystem string) versionOrder {
 // npm orders pre-release identifiers separately. A number precedes a word,
 // and a shorter list precedes a longer list with the same prefix.
 func compareNPMVersions(a, b string) (int, bool) {
+	if len(a) > maxVersionLength || len(b) > maxVersionLength {
+		return 0, false
+	}
 	x, y := npmVersion.FindStringSubmatch(a), npmVersion.FindStringSubmatch(b)
 	if x == nil || y == nil {
 		return 0, false
@@ -183,6 +193,9 @@ func comparePackageVersions(a, b string) (int, bool) {
 }
 
 func splitPackageVersion(v string) (base string, rank int, number string, ok bool) {
+	if len(v) > maxVersionLength {
+		return "", 0, "", false
+	}
 	m := releaseVersion.FindStringSubmatch(v)
 	if m == nil {
 		return "", 0, "", false
@@ -253,9 +266,34 @@ func (h installedHit) lines(limit int) []string {
 		} else if bound.To != "" {
 			fix = "fixed in " + bound.To
 		}
-		out = append(out, strings.TrimSpace(fmt.Sprintf("  - %s [%s] %s; %s %s", r.Name(), cmp.Or(r.Severity, "unrated"), cmp.Or(r.Title, "no description"), fix, r.URL)))
+		out = append(out, strings.TrimRight(fmt.Sprintf("  - %s [%s] %s; %s %s", r.Name(), cmp.Or(r.Severity, "unrated"), cmp.Or(r.Title, "no description"), fix, r.URL), " "))
 	}
 	return out
+}
+
+// lockHits counts every match in a lockfile and keeps the worst ones.
+type lockHits struct {
+	kept    []installedHit
+	total   int
+	omitted int // lines of the matches not kept
+}
+
+func (l *lockHits) add(h installedHit) {
+	l.total++
+	if len(l.kept) < maxAdvisoryLines {
+		l.kept = append(l.kept, h)
+		return
+	}
+	least := 0
+	for i := range l.kept {
+		if advisorySeverityRank[l.kept[i].worst()] < advisorySeverityRank[l.kept[least].worst()] {
+			least = i
+		}
+	}
+	if advisorySeverityRank[h.worst()] > advisorySeverityRank[l.kept[least].worst()] {
+		h, l.kept[least] = l.kept[least], h
+	}
+	l.omitted += 1 + len(h.records)
 }
 
 func worstOf(hits []installedHit) string {
@@ -268,14 +306,15 @@ func worstOf(hits []installedHit) string {
 	return worst
 }
 
-// hitLines lists the hits, worst first, up to maxAdvisoryLines.
-func hitLines(hits []installedHit) string {
+// hitLines lists the hits, worst first, up to maxAdvisoryLines. The caller
+// may have left out more lines already.
+func hitLines(hits []installedHit, omitted int) string {
 	slices.SortFunc(hits, func(a, b installedHit) int {
 		return cmp.Or(cmp.Compare(advisorySeverityRank[b.worst()], advisorySeverityRank[a.worst()]),
 			cmp.Compare(a.name, b.name), cmp.Compare(a.version, b.version))
 	})
 	var lines []string
-	total := 0
+	total := omitted
 	for _, h := range hits {
 		total += 1 + len(h.records)
 		if len(lines) < maxAdvisoryLines {
@@ -290,8 +329,8 @@ func hitLines(hits []installedHit) string {
 
 // dependencyAdvisoriesFinding reports one lockfile. A lockfile lists what may
 // be installed, not what runs, so it never rates above High.
-func dependencyAdvisoriesFinding(lock lockfile, ecosystem string, hits []installedHit) alert.Finding {
-	worst := worstOf(hits)
+func dependencyAdvisoriesFinding(lock lockfile, ecosystem string, hits lockHits) alert.Finding {
+	worst := worstOf(hits.kept)
 	sev := alert.Warning
 	if worst == "critical" {
 		sev = alert.High
@@ -300,9 +339,22 @@ func dependencyAdvisoriesFinding(lock lockfile, ecosystem string, hits []install
 		Severity: sev,
 		Check:    dependencyAdvisoriesCheck,
 		Message: fmt.Sprintf("%d vulnerable %s package%s in a lockfile of account %s: worst rating %s",
-			len(hits), ecosystem, plural(len(hits)), lock.account, cmp.Or(worst, "unrated")),
-		Details:   fmt.Sprintf("Account: %s\nLockfile: %s\n%s", lock.account, lock.path, hitLines(hits)),
+			hits.total, ecosystem, plural(hits.total), lock.account, cmp.Or(worst, "unrated")),
+		Details:   fmt.Sprintf("Account: %s\nLockfile: %s\n%s", lock.account, lock.path, hitLines(hits.kept, hits.omitted)),
 		DedupKey:  lock.path + "|" + worst,
+		FilePath:  lock.path,
+		Timestamp: time.Now(),
+	}
+}
+
+func crowdedLockfileFinding(lock lockfile, pkg string) alert.Finding {
+	return alert.Finding{
+		Severity: alert.Warning,
+		Check:    dependencyAdvisoriesCheck,
+		Message:  fmt.Sprintf("Lockfile of account %s lists too many versions of %s to check: %s", lock.account, pkg, lock.path),
+		Details: fmt.Sprintf("Account: %s\nLockfile: %s\nOnly the first %d versions of each package were checked. A normal lockfile holds far fewer; review it.",
+			lock.account, lock.path, maxPackageVersions),
+		DedupKey:  lock.path + "|crowded",
 		FilePath:  lock.path,
 		Timestamp: time.Now(),
 	}
@@ -389,7 +441,7 @@ func criticalPluginFinding(wpPath string, site store.SitePlugins, hit installedH
 		Severity:      alert.Critical,
 		Check:         "vulnerable_plugins",
 		Message:       fmt.Sprintf("Known-vulnerable plugin %s %s (%s%s) on %s", hit.name, hit.version, names[0], extra, site.Domain),
-		Details:       fmt.Sprintf("%s\nRemediate: %s.\nPath: %s", hitLines([]installedHit{hit}), remedy, wpPath),
+		Details:       fmt.Sprintf("%s\nRemediate: %s.\nPath: %s", hitLines([]installedHit{hit}, 0), remedy, wpPath),
 		DedupKey:      strings.Join([]string{wpPath, hit.name, hit.version, names[0]}, "|"),
 		Domain:        site.Domain,
 		TenantID:      site.Account,
@@ -409,7 +461,7 @@ func pluginAdvisoriesFinding(wpPath string, site store.SitePlugins, hits []insta
 		Check:         pluginAdvisoriesCheck,
 		Message: fmt.Sprintf("%d plugin%s with known vulnerabilities on %s (%s): worst rating %s",
 			len(hits), plural(len(hits)), site.Domain, site.Account, cmp.Or(worst, "unrated")),
-		Details:   fmt.Sprintf("Path: %s\n%s", wpPath, hitLines(hits)),
+		Details:   fmt.Sprintf("Path: %s\n%s", wpPath, hitLines(hits, 0)),
 		DedupKey:  wpPath + "|" + worst,
 		Domain:    site.Domain,
 		TenantID:  site.Account,

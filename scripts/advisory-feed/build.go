@@ -94,7 +94,7 @@ func eachFile(r io.Reader, wanted func(string) bool, visit func(name string, dat
 		h, err := tr.Next()
 		if errors.Is(err, io.EOF) {
 			// tar stops at its end marker, before gzip verifies the trailer.
-			_, err = io.Copy(io.Discard, zr)
+			_, err = io.Copy(io.Discard, zr) // #nosec G110 -- nothing is kept.
 			return err
 		}
 		if err != nil {

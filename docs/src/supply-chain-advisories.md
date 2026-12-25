@@ -103,5 +103,7 @@ CSM compares versions number by number. For Composer and plugin advisories, pre-
 
 CSM reports "File is too large to check" when a lockfile exceeds the account file limit.
 
+CSM checks up to 100 versions of one package in a lockfile and reports a lockfile that lists more.
+
 - Parsed: `composer.lock`, `package-lock.json` (npm lockfile v1, v2, v3).
 - Not yet parsed: `requirements.txt` / `Pipfile.lock` (Python), `Gemfile.lock` (Ruby).

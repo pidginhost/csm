@@ -89,6 +89,10 @@ func CheckSupplyChain(ctx context.Context, cfg *config.Config, _ *state.Store) [
 			}
 			continue
 		}
+		pkgs, crowded := distinctPackages(pkgs, func(key string) bool { return len(index[key]) > 0 || len(records[key]) > 0 })
+		if crowded != "" {
+			findings = append(findings, crowdedLockfileFinding(lock, crowded))
+		}
 		for _, p := range pkgs {
 			for _, adv := range index[advisoryKey(p.Ecosystem, p.Name)] {
 				if p.affectedBy(adv) {
@@ -96,23 +100,39 @@ func CheckSupplyChain(ctx context.Context, cfg *config.Config, _ *state.Store) [
 				}
 			}
 		}
-		if hits := lockfileHits(pkgs, records, index); len(hits) > 0 {
+		if hits := lockfileHits(pkgs, records, index); hits.total > 0 {
 			findings = append(findings, dependencyAdvisoriesFinding(lock, pkgs[0].Ecosystem, hits))
 		}
 	}
 	return findings
 }
 
-// lockfileHits matches each package version once, leaving out advisories the
-// operator's file already reports.
-func lockfileHits(pkgs []supplyChainPkg, records advisoryIndex, operator map[string][]supplyChainAdvisory) []installedHit {
-	var hits []installedHit
+// distinctPackages drops repeats and packages without advisories. It also
+// names a package that has more versions than are checked.
+func distinctPackages(pkgs []supplyChainPkg, known func(key string) bool) (out []supplyChainPkg, crowded string) {
 	seen := map[supplyChainPkg]bool{}
+	versions := map[string]int{}
 	for _, p := range pkgs {
-		if seen[p] {
+		key := advisoryKey(p.Ecosystem, p.Name)
+		if seen[p] || !known(key) {
+			continue
+		}
+		if versions[key] == maxPackageVersions {
+			crowded = p.Name
 			continue
 		}
 		seen[p] = true
+		versions[key]++
+		out = append(out, p)
+	}
+	return out, crowded
+}
+
+// lockfileHits matches packages with the feed, leaving out advisories the
+// operator's file already reports.
+func lockfileHits(pkgs []supplyChainPkg, records advisoryIndex, operator map[string][]supplyChainAdvisory) lockHits {
+	var hits lockHits
+	for _, p := range pkgs {
 		own := operator[advisoryKey(p.Ecosystem, p.Name)]
 		hit, ok := matchAdvisories(p.Name, p.Version, records.of(p.Ecosystem, p.Name), packageOrder(p.Ecosystem), func(r advisory.Record) bool {
 			return slices.ContainsFunc(own, func(a supplyChainAdvisory) bool {
@@ -120,7 +140,7 @@ func lockfileHits(pkgs []supplyChainPkg, records advisoryIndex, operator map[str
 			})
 		})
 		if ok {
-			hits = append(hits, hit)
+			hits.add(hit)
 		}
 	}
 	return hits
