@@ -39,7 +39,7 @@ func UpdateCountryLists(ctx context.Context, dir string, codes []string, dbFile 
 // WriteCountryLists publishes the result of ReadCountryDatabase. The daemon checks
 // ownership of the destination again after the worker finishes.
 func WriteCountryLists(dir string, codes []string, got geoip.CountryRanges) (changed []string, built time.Time, err error) {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err = os.MkdirAll(dir, 0o700); err != nil {
 		return nil, time.Time{}, fmt.Errorf("creating the country list folder: %w", err)
 	}
 	// A manual update can race the daemon. Serialize the source check,
