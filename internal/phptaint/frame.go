@@ -2,6 +2,7 @@ package phptaint
 
 import (
 	"hash/maphash"
+	"math"
 	"math/bits"
 	"slices"
 	"strconv"
@@ -72,8 +73,13 @@ func (g *pathGraph) enter(call int32, outer *frame) *frame {
 }
 
 // maxRepeatDepth is how many levels of arrays, with the arguments as the first,
-// tell repeated calls apart. Deeper changes are recorded as not followed.
-const maxRepeatDepth = 4
+// a repeated call can pass. More is a limit: the arguments may never settle.
+const maxRepeatDepth = 16
+
+// maxSpreadLevels is how many arrays unpacked into one another keep the order
+// of their elements. A helper that adds to a list on every call would never
+// settle otherwise. Past it, any element can be at any position.
+const maxSpreadLevels = 8
 
 // repeatKey identifies the arguments of a call. A recursion can stop when it
 // gets the same arguments again. Compare them together after propagation.
@@ -84,21 +90,25 @@ func (g *pathGraph) repeatKey(f *frame) uint64 {
 	// returning. Later writes in a callee get their own site, so both
 	// the frame and any unchanged arrays it passes on can reuse hashes.
 	if f.repeat == 0 {
-		k := repeatKeys{g: g, seed: g.repeatSeed, sites: g.repeatSites}
+		k := repeatKeys{g: g, seed: g.repeatSeed, sites: g.repeatSites, outer: math.MaxInt}
 		f.repeat = k.value(f.args.node, maxRepeatDepth)
 	}
 	return f.repeat
 }
 
 type siteDepth struct {
-	site  int32
-	depth int
+	site          int32
+	depth, levels int
 }
 
 type repeatKeys struct {
 	g     *pathGraph
 	seed  maphash.Seed
 	sites map[siteDepth]uint64
+	open  []int32 // the arrays around the current one
+	outer int     // the outermost of them that something inside refers to
+	// levels counts the arrays unpacked into one another, as argumentReader does.
+	levels int
 }
 
 func (k *repeatKeys) value(node int32, depth int) uint64 {
@@ -121,48 +131,76 @@ func (k *repeatKeys) value(node int32, depth int) uint64 {
 }
 
 func (k *repeatKeys) array(id int32, depth int) uint64 {
-	g := k.g
-	at := siteDepth{id, depth}
+	at := siteDepth{id, depth, k.levels}
 	if key, ok := k.sites[at]; ok {
 		return key
 	}
+	around := k.outer
+	k.outer = math.MaxInt
+	key := k.contents(id, depth)
+	// A key that counts levels up to an array around this one only holds here.
+	if k.outer >= len(k.open) {
+		k.sites[at] = key
+		k.outer = math.MaxInt
+	}
+	k.outer = min(k.outer, around)
+	return key
+}
+
+func (k *repeatKeys) contents(id int32, depth int) uint64 {
+	g := k.g
 	site := g.sites[id]
 	if id == g.serverSite || site.any == g.request {
 		return k.join([]uint64{1, uint64(id)}) // #nosec G115 -- nonnegative index
 	}
+	if up := slices.Index(k.open, id); up >= 0 {
+		k.outer = min(k.outer, up)
+		return k.join([]uint64{6, uint64(len(k.open) - up)}) // #nosec G115 -- positive
+	}
 	if depth == 0 {
-		g.loose = true
+		g.err = errLocalityState
 		return 0
 	}
 	if !g.reserve(1 + len(site.numbers) + len(site.keyed)) {
 		return 0
 	}
+	k.open = append(k.open, id)
+	defer func() { k.open = k.open[:len(k.open)-1] }()
+	levels := k.levels
+	next := min(levels+1, maxSpreadLevels)
+	defer func() { k.levels = levels }()
 	if site.unpacked != 0 {
-		key := k.join([]uint64{5, k.value(site.unpacked, depth-1)})
-		k.sites[at] = key
-		return key
+		k.levels = next
+		return k.join([]uint64{5, k.value(site.unpacked, depth)})
 	}
 	if view := site.projection; view != nil {
 		// passElement reads the source's numeric writes and ordering too.
 		offset := uint64(int64(view.offset) + 1) // #nosec G115 -- offset is -1 or more
-		key := k.join([]uint64{4, offset, k.array(view.site, depth)})
-		k.sites[at] = key
-		return key
+		return k.join([]uint64{4, offset, k.array(view.site, depth)})
 	}
+	k.levels = 0
 	parts := []uint64{2, uint64(len(site.numbers)), k.value(site.any, depth-1), k.value(site.unkeyed, depth-1), k.value(site.numeric, depth-1)}
 	if site.unordered {
 		parts[0] = 3
 	}
-	layout := g.layouts[id]
+	layout, spread := g.layouts[id]
+	if levels == maxSpreadLevels {
+		layout = nil // argumentReader does not look at it either
+	}
 	if !g.reserve(len(layout)) || !g.work(len(site.keyed)*bits.Len(uint(len(site.keyed)))) {
 		return 0
 	}
-	parts = slices.Grow(parts, len(site.numbers)+len(site.keyed)+2*len(layout)+1)
+	parts = slices.Grow(parts, len(site.numbers)+len(site.keyed)+2*len(layout)+2)
 	for _, n := range site.numbers {
 		if g.err != nil {
 			return 0
 		}
 		parts = append(parts, k.value(n, depth-1))
+	}
+	if spread && layout == nil {
+		parts = append(parts, 1)
+	} else {
+		parts = append(parts, 0)
 	}
 	parts = append(parts, uint64(len(layout)))
 	for _, part := range layout {
@@ -170,11 +208,12 @@ func (k *repeatKeys) array(id int32, depth int) uint64 {
 			return 0
 		}
 		if part.spread {
-			parts = append(parts, 1)
+			k.levels = next
+			parts = append(parts, 1, k.value(part.value, depth))
+			k.levels = 0
 		} else {
-			parts = append(parts, 0)
+			parts = append(parts, 0, k.value(part.value, depth-1))
 		}
-		parts = append(parts, k.value(part.value, depth-1))
 	}
 	start := len(parts)
 	for text, n := range site.keyed {
@@ -184,9 +223,7 @@ func (k *repeatKeys) array(id int32, depth int) uint64 {
 		parts = append(parts, k.join([]uint64{maphash.String(k.seed, text), k.value(n, depth-1)}))
 	}
 	slices.Sort(parts[start:])
-	key := k.join(parts)
-	k.sites[at] = key
-	return key
+	return k.join(parts)
 }
 
 func (k *repeatKeys) join(parts []uint64) uint64 {

@@ -117,7 +117,7 @@ func (r *argumentReader) advance(c argumentCount, n int) argumentCount {
 // alone cannot distinguish two pieces of one literal from two alternatives.
 func (r *argumentReader) read(value pathNode, before argumentCount, depth int) argumentCount {
 	g := r.g
-	if depth >= maxAnalysisDepth {
+	if depth >= maxSpreadLevels {
 		r.uncertain = true
 		return before
 	}

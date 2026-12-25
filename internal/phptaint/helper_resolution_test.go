@@ -2,6 +2,7 @@ package phptaint
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -144,17 +145,72 @@ func TestHelperAlternativeArguments(t *testing.T) {
 // new contents are worth another look, or ordinary code runs into the limit.
 func TestHelperRecursionSettlesOnArrays(t *testing.T) {
 	requireHelperLow(t, map[string]string{
-		"element written": "function get($u,$a) { if ($x) { $a['k']='/l'; return get($u,$a); } return file_get_contents($u.$a['k']); } eval(get($y,[]));",
-		"appended":        "function get($u,$a) { if ($x) { $a[]=$u; return get($u,$a); } return file_get_contents($a[0]); } eval(get($y,[]));",
-		"list grows":      "function get($u,$a) { if ($x) return get($u,[...$a,'/l']); return file_get_contents($a[0]); } eval(get($y,[]));",
-		"nested deeper":   "function get($u,$a) { if ($x) return get($u,[$a,$u]); return file_get_contents($a[1]); } eval(get($y,[]));",
-		"executed":        "function run($u,$a) { if ($x) { $a['k'][]=$u; run($u,$a); } eval(file_get_contents($a['k'][0])); } run($y,[]);",
-		"request passed":  "function get($u,$a) { if ($x) { $a['k']=$_GET; return get($u,$a); } return file_get_contents($u); } eval(get($y,[]));",
+		"element written":     "function get($u,$a) { if ($x) { $a['k']='/l'; return get($u,$a); } return file_get_contents($u.$a['k']); } eval(get($y,[]));",
+		"appended":            "function get($u,$a) { if ($x) { $a[]=$u; return get($u,$a); } return file_get_contents($a[0]); } eval(get($y,[]));",
+		"list grows":          "function get($u,$a) { if ($x) return get($u,[...$a,'/l']); return file_get_contents($a[0]); } eval(get($y,[]));",
+		"executed":            "function run($u,$a) { if ($x) { $a['k'][]=$u; run($u,$a); } eval(file_get_contents($a['k'][0])); } run($y,[]);",
+		"forwarded":           "function get(...$a) { if ($x) return get(...$a); return file_get_contents($a[0]); } eval(get($y,'/l'));",
+		"forwarded, more":     "function get(...$a) { if ($x) return get(...$a,...['/l']); return file_get_contents($a[0]); } eval(get($y,'/l'));",
+		"forwarded in a list": "function get(...$a) { if ($x) return get(...[...$a]); return file_get_contents($a[0]); } eval(get($y,'/l'));",
+		"built in a loop":     "function get($u,$a) { $b=[]; while ($z) $b=[$b,$u]; if ($x) return get($u,$b); return file_get_contents($u); } eval(get($y,[]));",
+		"grows in front":      "function get($u,$a) { if ($x) return get($u,['/l',...$a]); return file_get_contents($a[0]); } eval(get($y,[]));",
+		"forwarded in front":  "function get(...$a) { if ($x) return get('/l',...$a); return file_get_contents($a[0]); } eval(get($y,'/l'));",
+		"list in a list":      "function get($u,$a) { if ($x) return get($u,['k'=>[...$a['k'],'/l']]); return file_get_contents($a['k'][0]); } eval(get($y,['k'=>[]]));",
+		"request passed":      "function get($u,$a) { if ($x) { $a['k']=$_GET; return get($u,$a); } return file_get_contents($u); } eval(get($y,[]));",
 	})
 	requireHelperFlow(t, ConfidenceHigh, map[string]string{
 		"found on the third call": "function get($a,$n) { if ($n) return get(['u'=>$a['v'],'v'=>$a['w'],'w'=>'/l'],$n-1); return file_get_contents($a['u']); } eval(@get(['u'=>'/a','v'=>'/b','w'=>'URL'],2));",
 		"keys rotate":             "function get($a,$n) { if ($n) return get(['u'=>$a['v'],'v'=>$a['w'],'w'=>$a['x'],'x'=>$a['u']],$n-1); return file_get_contents($a['u']); } eval(@get(['u'=>'/a','v'=>'/b','w'=>'/c','x'=>'URL'],3));",
+		"deep keys rotate":        "function get($a,$n) { if ($n) { $o=$a[0][0][0][0][0]; return get([[[[[['u'=>$o['v'],'v'=>$o['w'],'w'=>$o['x'],'x'=>$o['u']]]]]]],$n-1); } return file_get_contents($a[0][0][0][0][0]['u']); } eval(@get([[[[[['u'=>'/a','v'=>'/b','w'=>'/c','x'=>'URL']]]]]],3));",
+		"moved by forwarding":     "function get(...$a) { if ($x) return get('/x',...$a); return file_get_contents($a[3]); } eval(@get('URL',...['/x']));",
+		"moved by either list":    "function get(...$a) { if ($x) return get(...($y?['/x']:['/y']),...$a); return file_get_contents($a[3]); } eval(@get('URL',...['/x']));",
+		"moved by unpacking":      "function load($a,$b,$c,$d,$e,$f,$g,$h,$i,$j,$k) { return file_get_contents($k); } function get($a,$n) { if ($n) return get(['/x',...$a],$n-1); return load(...$a); } eval(@get(['URL'],10));",
 		"nested keys rotate":      "function get($a,$n) { if ($n) { $o=$a['o']; return get(['o'=>['u'=>$o['v'],'v'=>$o['w'],'w'=>$o['x'],'x'=>$o['u']]],$n-1); } return file_get_contents($a['o']['u']); } eval(@get(['o'=>['u'=>'/a','v'=>'/b','w'=>'/c','x'=>'URL']],3));",
 		"nested":                  "function get($a,$n) { if ($n) { $a['o']['u']=$a['o']['v']; return get($a,$n-1); } return file_get_contents($a['o']['u']); } eval(@get(['o'=>['u'=>'/a','v'=>'URL']],2));",
 	})
+}
+
+// Arrays that keep growing deeper give new arguments forever. Stopping must
+// show, because a later call could be the one with the address.
+func TestHelperRecursionDepthIsAVisibleGap(t *testing.T) {
+	for _, src := range []string{
+		"function get($u,$a) { if ($x) return get($u,[$a,$u]); return file_get_contents($u); } eval(get($y,[]));",
+		"function get($u,$a) { if ($x) { $a['k']=$a; return get($u,$a); } return file_get_contents($u); } eval(get($y,[]));",
+	} {
+		if r := Analyze(context.Background(), []byte("<?php "+src)); r.Status != StatusResourceLimit {
+			t.Errorf("%s\nstatus=%v results=%+v, want a gap", src, r.Status, r.Results)
+		}
+		r := Analyze(context.Background(), []byte("<?php "+src+" eval(curl_exec($c));"))
+		if !slices.ContainsFunc(r.Results, func(x Result) bool { return x.Confidence == ConfidenceHigh }) {
+			t.Errorf("%s\nthe proven flow is lost: %+v", src, r)
+		}
+	}
+}
+
+// Two unpacked lists can differ only in what was appended to them.
+func TestRepeatKeySeesAppendedValues(t *testing.T) {
+	root, _, _ := parseSource([]byte("<?php ;"))
+	all := collectScope(root)
+	tree, calls := all.declarationTree(), newResolvedCallIndex(all)
+	g := newPathGraph(context.Background(), indexDefinitions(root, tree, calls), tree, calls)
+	key := func(text string) uint64 {
+		_, site := g.newArray()
+		value, args := g.node(relNone, 0), g.node(relNone, 0)
+		g.text(value, []byte(text))
+		g.store(site, arrayKey{appended: true}, value)
+		// Only the list of appended values may tell the two apart.
+		g.sites[site].any, g.sites[site].unkeyed = 0, 0
+		g.spread(args, site, 0)
+		if err := g.solve(); err != nil {
+			t.Fatal(err)
+		}
+		return g.repeatKey(&frame{args: boundArgs{node: args}})
+	}
+	first, second, other := key("h"), key("h"), key("t")
+	if first == other {
+		t.Error("different appended values have the same key")
+	}
+	if first != second {
+		t.Error("equal appended values have different keys")
+	}
 }

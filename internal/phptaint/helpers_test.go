@@ -242,7 +242,6 @@ func TestLooseArgumentsAreReported(t *testing.T) {
 		"function get(&$a,&$b) { $b='/x'; return file_get_contents($a); } eval(get($u,$u));":                                   true,
 		getHelper + "eval(get(...['/x']));": false,
 		getHelper + "eval(get('/x'));":      false,
-		"function get($u,$a) { if ($x) return get($u,[$a,$u]); return file_get_contents($u); } eval(get($y,[]));":               true,
 		"function get($u,$a) { if ($x) { $a['k']=$_GET; return get($u,$a); } return file_get_contents($u); } eval(get($y,[]));": false,
 	} {
 		r := Analyze(context.Background(), []byte("<?php "+src))
