@@ -21,14 +21,6 @@ func runsUnseenCode(src []byte) bool {
 	return false
 }
 
-// namesOutOfSight can each use a variable, function or class whose name is
-// absent from the tree. The empty name is a call through a computed one.
-var namesOutOfSight = []string{
-	"", "extract", "class_alias", "call_user_func", "call_user_func_array",
-	"forward_static_call", "forward_static_call_array",
-	"array_map", "array_walk", "array_filter", "usort", "uasort", "uksort", "iterator_apply",
-}
-
 // A handler registered indirectly need not spell its name in the source.
 // Where the file defines callbacks, only trust ordinary local bindings.
 // A plain copy after == also needs a scalar source: a stringable object
@@ -38,21 +30,17 @@ func (p *filePaths) checkComparisons(src []byte, all *scopeFacts) {
 	if len(reads) == 0 {
 		return
 	}
-	if all.precisionLoss["variable-variable"] || runsUnseenCode(src) {
+	// Each of these can give a reference a name absent from the tree.
+	// calls[""] is a call through a computed name.
+	if all.precisionLoss["variable-variable"] || all.calls["extract"] || all.calls[""] || runsUnseenCode(src) {
 		clear(reads)
 		return
-	}
-	for _, name := range namesOutOfSight {
-		if all.calls[name] {
-			clear(reads)
-			return
-		}
 	}
 	v := &sharedVisitor{}
 	traverser.NewTraverser(v).Traverse(p.root)
 	// On PHP 7 a file object can yield a different line on each conversion.
 	// Check actual names, including imports and quoted callbacks.
-	if v.fileObject || all.calls["openfile"] || all.calls["newinstance"] || all.calls["newinstanceargs"] {
+	if v.fileObject || all.calls["openfile"] || all.calls["newinstance"] || all.calls["newinstanceargs"] || p.createsUnknownClass(v.created) {
 		clear(reads)
 		return
 	}
@@ -100,11 +88,49 @@ func (p *filePaths) checkComparisons(src []byte, all *scopeFacts) {
 	}
 }
 
+// createsUnknownClass reports whether the file creates an object of a class it
+// names but does not plainly declare. The name can be an alias of a file
+// object. PHP declares a plain top-level class before any code runs, so no
+// alias can take its name. ReflectionFunction only calls functions, and no
+// function returns a file object.
+func (p *filePaths) createsUnknownClass(created []*ast.ExprNew) bool {
+	if len(created) == 0 {
+		return false
+	}
+	index := p.definitions()
+	plain := func(node ast.Vertex) bool {
+		class := index.classes[node]
+		return class != nil && len(class.parents) == 0 && len(class.methods) == 0
+	}
+	known := map[string]bool{"reflectionfunction": true}
+	var declare func(stmts []ast.Vertex)
+	declare = func(stmts []ast.Vertex) {
+		for _, stmt := range stmts {
+			if ns, ok := stmt.(*ast.StmtNamespace); ok {
+				declare(ns.Stmts)
+			} else if plain(stmt) {
+				known[index.classes[stmt].name] = true
+			}
+		}
+	}
+	if root, ok := p.root.(*ast.Root); ok {
+		declare(root.Stmts)
+	}
+	for _, n := range created {
+		names := index.contexts[n]
+		if !plain(n.Class) && (names == nil || !known[names.className(n.Class)]) {
+			return true
+		}
+	}
+	return false
+}
+
 // A callee can accept a variable by reference without any indication at
 // the call site. A captured reference belongs to the enclosing scope.
 type sharedVisitor struct {
 	visitor.Null
 	nodes      []ast.Vertex
+	created    []*ast.ExprNew
 	fileObject bool
 }
 
@@ -148,12 +174,12 @@ func (v *sharedVisitor) share(expr ast.Vertex) {
 
 // An anonymous class has a visible body. A computed class can be a file object.
 func (v *sharedVisitor) ExprNew(n *ast.ExprNew) {
-	if _, anonymous := n.Class.(*ast.StmtClass); anonymous {
+	_, anonymous := n.Class.(*ast.StmtClass)
+	if _, form := nameOf(n.Class); form == nameNone && !anonymous {
+		v.nodes = append(v.nodes, n)
 		return
 	}
-	if _, form := nameOf(n.Class); form == nameNone {
-		v.nodes = append(v.nodes, n)
-	}
+	v.created = append(v.created, n)
 }
 
 func (v *sharedVisitor) Parameter(n *ast.Parameter) {
