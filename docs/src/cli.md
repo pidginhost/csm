@@ -638,6 +638,17 @@ CSM audits the host once a day. When a setting you fixed from the Server Hardeni
 | `csm disable --php-shield` | Disable PHP runtime protection |
 | `csm disable --php-shield-overrides` | Put back the website prepend settings PHP Shield switched off (daemon stopped) |
 
+### Database ownership
+
+A site's owner can name any database in `wp-config.php`. Before cleanup or preview, `csm db-clean` checks that the login in that file has the required grants on the named database. Automatic object cleanup makes the same check.
+
+- CSM checks the login on the MySQL server it administers and ignores `DB_HOST`. It cleans options, sessions and posts with the site's login.
+- Some objects defined by an administrator require administrator access to back up or drop. CSM runs both steps as administrator and stops if the configured server address changes after the login check.
+- The server must check the password. CSM requires direct grants on the database. It refuses overlapping grant patterns, active roles, proxy logins and user names containing a single quote, backslash or `@`.
+- Option cleanup needs SELECT, INSERT and UPDATE. Session revocation needs SELECT and UPDATE. Spam removal needs SELECT and DELETE.
+- Dropping a trigger needs TRIGGER, dropping an event needs EVENT and dropping a procedure or function needs ALTER ROUTINE.
+- If the password in `wp-config.php` is out of date, correct it there and run the command again.
+
 ### Spam post deletion
 
 `csm db-clean --delete-spam` confirms each match on a Unicode-aware word boundary, so a post is never removed for containing a keyword inside a longer word. Keywords that also occur in ordinary writing are reported by scans but never deleted.
@@ -647,7 +658,7 @@ CSM audits the host once a day. When a setting you fixed from the Server Hardeni
 `csm db-clean --drop-object` captures the object's CREATE SQL into the `db_object_backups` bbolt bucket first.
 
 - `<type>` must be `trigger`, `event`, `procedure`, or `function`.
-- `<schema>` must match a database discovered for `<account>`.
+- `<schema>` must match a database discovered for `<account>`, and pass the [ownership check](#database-ownership).
 
 ### Virtual patch
 

@@ -482,12 +482,7 @@ func readOptionValue(creds wpDBCreds, prefix, optionName string) string {
 	query := fmt.Sprintf(
 		"SELECT option_value FROM %soptions WHERE option_name='%s' LIMIT 1",
 		prefix, escapeSQLString(optionName))
-	lines, err := mysqlclient.PerAccountQuery(context.Background(), mysqlclient.Creds{
-		User:     creds.dbUser,
-		Password: creds.dbPass,
-		Host:     creds.dbHost,
-		DBName:   creds.dbName,
-	}, query)
+	lines, err := mysqlclient.PerAccountQuery(context.Background(), creds.siteLogin(), query)
 	if err != nil {
 		return ""
 	}
@@ -611,25 +606,29 @@ func cleanOptionValue(name, value string) (cleaned, refusal string) {
 	return cleaned, ""
 }
 
-var execOptionWrite = mysqlclient.PerAccountExec
+func (c wpDBCreds) siteLogin() mysqlclient.Creds {
+	return mysqlclient.Creds{User: c.dbUser, Password: c.dbPass, Host: c.dbHost, DBName: c.dbName}
+}
+
+var execSiteWrite = mysqlclient.PerAccountExec
 
 func writeCleanOption(creds wpDBCreds, prefix, name, before, after string) (string, error) {
 	ctx := creds.queryCtx
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	conn := mysqlclient.Creds{User: creds.dbUser, Password: creds.dbPass, Host: creds.dbHost, DBName: creds.dbName}
+	conn := creds.siteLogin()
 	const backupPrefix = "csm_backup_"
 	suffix := "_" + rand.Text()
 	backupName := backupPrefix + name[:min(len(name), 191-len(backupPrefix)-len(suffix))] + suffix
 	insert := "INSERT INTO " + prefix + "options (option_name, option_value, autoload) VALUES (?, ?, 'no')"
-	if _, err := execOptionWrite(ctx, conn, insert, backupName, before); err != nil {
+	if _, err := execSiteWrite(ctx, conn, insert, backupName, before); err != nil {
 		return "", errors.New("failed to back up option")
 	}
 	// A concurrent WordPress update wins, even if the option's collation
 	// considers its new value equal to the one we previewed.
 	update := "UPDATE " + prefix + "options SET option_value=? WHERE option_name=? AND BINARY option_value=?"
-	rows, err := execOptionWrite(ctx, conn, update, after, name, before)
+	rows, err := execSiteWrite(ctx, conn, update, after, name, before)
 	if err != nil {
 		return backupName, errors.New("failed to write cleaned option")
 	}

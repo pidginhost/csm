@@ -76,9 +76,9 @@ func TestBackupAndCleanOption_BackupStoresTrueOriginal(t *testing.T) {
 
 func withOptionExec(t *testing.T, fn func(string, []any) (int64, error)) {
 	t.Helper()
-	old := execOptionWrite
-	t.Cleanup(func() { execOptionWrite = old })
-	execOptionWrite = func(_ context.Context, _ mysqlclient.Creds, stmt string, args ...any) (int64, error) {
+	old := execSiteWrite
+	t.Cleanup(func() { execSiteWrite = old })
+	execSiteWrite = func(_ context.Context, _ mysqlclient.Creds, stmt string, args ...any) (int64, error) {
 		return fn(stmt, args)
 	}
 }

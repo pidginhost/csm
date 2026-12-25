@@ -713,15 +713,17 @@ $table_prefix = 'mywp_';
 		},
 	})
 
-	creds, prefix := findCredsForAccount("addonacct")
+	withSiteLogin(t, nil)
+	creds, prefix, _ := findCredsForAccount("addonacct")
 	if creds.dbName != "addondb" {
 		t.Errorf("dbName = %q, want addondb", creds.dbName)
 	}
 	if prefix != "mywp_" {
 		t.Errorf("prefix = %q, want mywp_", prefix)
 	}
-	if creds.dbUser != "" {
-		t.Errorf("dbUser should be empty for root auth, got %q", creds.dbUser)
+	// Option cleanup connects with this login. A blank one is refused.
+	if creds.dbUser != "addonuser" || creds.dbPass != "p" {
+		t.Errorf("login = %q, want the site's own", creds.dbUser)
 	}
 }
 
@@ -734,7 +736,8 @@ define( 'DB_HOST', 'localhost' );
 `
 	withMockOS(t, wpConfigFixture(t, "defuser", wpCfg))
 
-	creds, prefix := findCredsForAccount("defuser")
+	withSiteLogin(t, nil)
+	creds, prefix, _ := findCredsForAccount("defuser")
 	if creds.dbName != "defprefixdb" {
 		t.Errorf("dbName = %q, want defprefixdb", creds.dbName)
 	}
