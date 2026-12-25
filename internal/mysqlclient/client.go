@@ -159,44 +159,83 @@ func plantedSocket(path string) bool {
 	return unsafe
 }
 
-// socketDirectory checks the directory of the socket and of every link on the
-// way to it. A link in a safe directory can lead into a shared one.
+// Resolve one name at a time. Cleaning a path before expanding a directory
+// link can make .. select a different parent than connect will use.
 func socketDirectory(path string) (shared, unsafe bool) {
-	// The kernel follows at most 40 links.
-	for range 40 {
-		dir, err := filepath.EvalSymlinks(filepath.Dir(path))
-		if err != nil {
-			return shared, true
-		}
-		path = filepath.Join(dir, filepath.Base(path))
-		info, err := os.Stat(dir)
-		if err != nil {
-			return shared, true
-		}
-		entry, err := os.Lstat(path)
-		if info.Mode().Perm()&0o022 != 0 {
-			shared = true
-			if err != nil || (info.Mode().Perm()&0o002 != 0 && info.Mode()&os.ModeSticky == 0) {
-				return shared, true
-			}
-			if st, ok := entry.Sys().(*syscall.Stat_t); !ok || !databaseSocketOwner(st.Uid) {
-				return shared, true
-			}
-		}
-		// Nothing is there: connecting reports that better than this check.
-		if err != nil || entry.Mode()&os.ModeSymlink == 0 {
-			return shared, false
-		}
-		target, err := os.Readlink(path)
-		if err != nil {
-			return shared, true
-		}
-		if !filepath.IsAbs(target) {
-			target = dir + "/" + target
-		}
-		path = target
+	dir := "."
+	if filepath.IsAbs(path) {
+		dir = "/"
 	}
-	return shared, true
+	var parent os.FileInfo
+	links := 0
+	pending := strings.Split(path, "/")
+	for len(pending) > 0 {
+		name := pending[0]
+		pending = pending[1:]
+		if name == "" || name == "." {
+			continue
+		}
+		next := filepath.Join(dir, name)
+		if name == ".." {
+			dir, parent = next, nil
+			continue
+		}
+		if parent == nil {
+			info, err := os.Lstat(dir)
+			if err != nil || !info.IsDir() {
+				return shared, true
+			}
+			parent = info
+		}
+		entry, err := os.Lstat(next)
+		if mode := parent.Mode(); mode.Perm()&0o022 != 0 {
+			sticky := mode&os.ModeSticky != 0
+			if err != nil || (!sticky && mode.Perm()&0o002 != 0) {
+				return true, true
+			}
+			// A sticky directory protects an existing subdirectory against
+			// other writers. A socket or link can disappear on restart.
+			if !sticky || !entry.IsDir() || !trustedSocketDir(parent) || !trustedSocketDir(entry) {
+				st, ok := entry.Sys().(*syscall.Stat_t)
+				if !ok || !databaseSocketOwner(st.Uid) {
+					return true, true
+				}
+				shared = true
+			}
+		}
+		if err != nil {
+			// Let connect report a missing socket in a private directory.
+			return shared, len(pending) != 0 || !errors.Is(err, os.ErrNotExist)
+		}
+		if entry.Mode()&os.ModeSymlink == 0 {
+			if len(pending) != 0 && !entry.IsDir() {
+				return shared, true
+			}
+			dir, parent = next, entry
+			continue
+		}
+		links++
+		if links > 40 { // Linux counts directory and leaf links together.
+			return shared, true
+		}
+		target, err := os.Readlink(next)
+		if err != nil {
+			return shared, true
+		}
+		if filepath.IsAbs(target) {
+			dir, parent = "/", nil
+		}
+		pending = append(strings.Split(target, "/"), pending...)
+	}
+	return shared, false
+}
+
+func trustedSocketDir(entry os.FileInfo) bool {
+	st, ok := entry.Sys().(*syscall.Stat_t)
+	if !ok {
+		return false
+	}
+	return int64(st.Uid) == int64(os.Geteuid()) || databaseSocketOwner(st.Uid)
 }
 
 func databaseSocketOwner(uid uint32) bool {

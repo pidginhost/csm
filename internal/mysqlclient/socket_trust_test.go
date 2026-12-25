@@ -2,9 +2,11 @@ package mysqlclient
 
 import (
 	"context"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -50,6 +52,96 @@ func TestExplicitSocketInSharedDirectory(t *testing.T) {
 				t.Errorf("expected refusal before handshake, got %v", err)
 			}
 		})
+	}
+}
+
+func TestSocketDirectoryComponents(t *testing.T) {
+	base := t.TempDir()
+	t.Chdir(base)
+	for _, dir := range []string{"run/mysqld", "var", "shared/sub", "group/sub", "tmp/private"} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for dir, mode := range map[string]os.FileMode{"shared": 0o777, "group": 0o770, "tmp": os.ModeSticky | 0o777} {
+		if err := os.Chmod(dir, mode); err != nil { // #nosec G302 -- shared directories under test.
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"run/mysqld/s", "shared/s", "shared/sub/s", "group/sub/s", "tmp/private/s"} {
+		listener, err := net.Listen("unix", name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = listener.Close() })
+	}
+	for link, target := range map[string]string{
+		"var/run":        "../run",
+		"var/db":         "../run/mysqld",
+		"mysql.sock":     "var/db/../mysqld/s",
+		"tmp/mysql.sock": "../var/run/mysqld/s",
+		"tmp/db":         "../run/mysqld",
+		"shared/db":      "../run/mysqld",
+		"group/db":       filepath.Join(base, "run/mysqld"),
+		"via":            "shared/db/s",
+		"sub":            "shared/sub",
+		"relative":       "sub/../s",
+	} {
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Run as root to exercise trusted entries, or as an ordinary user
+	// to exercise the ownership refusals.
+	foreign := os.Geteuid() != 0
+	for _, tc := range []struct {
+		path           string
+		shared, unsafe bool
+	}{
+		{"var/run/mysqld/s", false, false},
+		{"mysql.sock", false, false},
+		{"tmp/private/s", false, false},
+		{"tmp/mysql.sock", true, foreign},
+		{"tmp/db/s", true, foreign},
+		{"shared/sub/s", true, true},
+		{"shared/db/s", true, true},
+		{"via", true, true},
+		{"sub/../s", true, true},
+		{"relative", true, true},
+		{"group/db/s", true, foreign},
+		{"group/sub/s", true, foreign},
+	} {
+		if _, err := os.Stat(tc.path); err != nil {
+			t.Fatal(err)
+		}
+		if shared, unsafe := socketDirectory(tc.path); shared != tc.shared || unsafe != tc.unsafe {
+			t.Errorf("%s: shared=%v unsafe=%v, want %v %v", tc.path, shared, unsafe, tc.shared, tc.unsafe)
+		}
+		conn, err := Creds{admin: true}.dial(t.Context(), "unix", tc.path)
+		if err == nil {
+			_ = conn.Close()
+		}
+		if tc.unsafe && !errors.Is(err, errUntrustedSocket) || !tc.unsafe && err != nil {
+			t.Errorf("%s: dial error %v, want unsafe=%v", tc.path, err, tc.unsafe)
+		}
+	}
+}
+
+func TestSocketLinkLimit(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile("0", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 40; i++ {
+		if err := os.Symlink(strconv.Itoa(i-1), strconv.Itoa(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(".", "dir"); err != nil {
+		t.Fatal(err)
+	}
+	if plantedSocket("40") || plantedSocket("dir/39") || !plantedSocket("dir/40") {
+		t.Error("socket lookup must allow exactly 40 links across the entire path")
 	}
 }
 
