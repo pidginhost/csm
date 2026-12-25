@@ -94,10 +94,19 @@ func runDBVerifyQueryAs(creds wpDBCreds, query string, args ...any) ([]string, e
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	// The bound also covers a caller without a deadline of its own.
-	ctx, cancel := context.WithTimeout(ctx, dbVerifyTimeout)
-	defer cancel()
-	return mysqlclient.PerAccountQuery(ctx, creds.siteLogin(), query, args...)
+	if _, bounded := ctx.Deadline(); !bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, dbVerifyTimeout)
+		defer cancel()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	rows, err := mysqlclient.PerAccountQuery(ctx, creds.siteLogin(), query, args...)
+	if err != nil {
+		return nil, err
+	}
+	return rows, ctx.Err()
 }
 
 // dbVerifyQueryError is the standard Checked:false result for a failed re-check
@@ -139,7 +148,10 @@ func wpVerifySites(ctx context.Context, account, dbName, targetPrefix string, in
 	var sites []wpDBCreds
 	seen := make(map[mysqlclient.Creds]map[string]bool)
 	for _, install := range inventory.installs {
-		creds, err := readWPConfigCreds(install.ConfigPath)
+		if ctx.Err() != nil {
+			return nil, false
+		}
+		creds, err := readWPConfigCredsContext(ctx, install.ConfigPath)
 		if err != nil || creds.dbName == "" {
 			return nil, false
 		}
@@ -208,6 +220,9 @@ func wpVerifyMultisitePrefixes(creds wpDBCreds, basePrefix string) ([]string, er
 	}
 	var prefixes []string
 	for _, row := range rows {
+		if err := creds.queryCtx.Err(); err != nil {
+			return nil, err
+		}
 		blogID := strings.TrimSpace(row)
 		if blogID == "" || blogID == "1" || !isAllDigits(blogID) {
 			return nil, errors.New("invalid multisite blog ID")
@@ -248,12 +263,18 @@ func verifyDBOptionsInjection(message, details string) VerifyResult {
 			return dbVerifyQueryError()
 		}
 		for _, row := range rows {
+			if ctx.Err() != nil {
+				return dbVerifyQueryError()
+			}
 			present = true
 			if optionValueStillMalicious(optName, row) {
 				matched = true
 				break
 			}
 		}
+	}
+	if ctx.Err() != nil {
+		return dbVerifyQueryError()
 	}
 	if !present {
 		return VerifyResult{Checked: true, Resolved: true, Detail: fmt.Sprintf("option %q is no longer present", optName)}
@@ -298,12 +319,18 @@ func verifyDBSiteurlHijack(message, details string) VerifyResult {
 			return dbVerifyQueryError()
 		}
 		for _, row := range rows {
+			if ctx.Err() != nil {
+				return dbVerifyQueryError()
+			}
 			present = true
 			if siteurlValueStillMalicious(row) {
 				matched = true
 				break
 			}
 		}
+	}
+	if ctx.Err() != nil {
+		return dbVerifyQueryError()
 	}
 	if !present {
 		return VerifyResult{Checked: true, Resolved: true, Detail: fmt.Sprintf("option %q is no longer present", optName)}
@@ -374,8 +401,11 @@ nextSite:
 				return dbVerifyQueryError()
 			}
 			for _, row := range rows {
+				if ctx.Err() != nil {
+					return dbVerifyQueryError()
+				}
 				parts := strings.SplitN(row, "\t", 3)
-				if len(parts) < 2 {
+				if len(parts) != 3 {
 					return VerifyResult{Checked: false, Detail: "database returned an unexpected post row; finding was not resolved"}
 				}
 				id, err := strconv.ParseUint(strings.TrimSpace(parts[0]), 10, 64)
@@ -394,6 +424,9 @@ nextSite:
 				break
 			}
 		}
+	}
+	if ctx.Err() != nil {
+		return dbVerifyQueryError()
 	}
 	if matched {
 		return VerifyResult{Checked: true, Resolved: false, Detail: "an affected post still contains the injected pattern"}
@@ -439,16 +472,22 @@ func verifyDBSpamInjection(message, details string) VerifyResult {
 		rows, err := runDBVerifyQueryAs(site,
 			fmt.Sprintf("SELECT ID, post_content FROM `%sposts` WHERE post_status='publish' AND post_type NOT IN (%s) AND post_content LIKE ? LIMIT %d",
 				site.tablePrefix, nonScannablePostTypesSQLList(), dbSpamSampleLimit), sp.likeFragment)
-		if err != nil {
+		if err != nil || len(rows) > dbSpamSampleLimit {
 			return dbVerifyQueryError()
 		}
 		for _, row := range rows {
+			if ctx.Err() != nil {
+				return dbVerifyQueryError()
+			}
 			_, content, ok := splitSpamCandidate(row)
 			if !ok {
 				return dbVerifyQueryError()
 			}
 			matched = matched || contentHasSpamContext(content, sp)
 		}
+	}
+	if ctx.Err() != nil {
+		return dbVerifyQueryError()
 	}
 	if !matched {
 		return VerifyResult{Checked: true, Resolved: true, Detail: fmt.Sprintf("no published post still contains cloaked spam keyword %q", keyword)}

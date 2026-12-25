@@ -584,8 +584,8 @@ type wpDBCreds struct {
 	// check needs every account, not just this one, so a more-specific domain
 	// delegated to another tenant wins over this account's parent domain.
 	panelDomains *panelDomainOwnership
-	// queryCtx ties scheduled database work to the runner's deadline. Command
-	// paths leave it nil and retain the per-query timeout below.
+	// queryCtx carries the deadline for a scan or a finding re-check.
+	// Without one the per-query timeout below still applies.
 	queryCtx context.Context
 	// queryOwner identifies the CMS check whose coverage depends on a query.
 	// WordPress callers use the default owner when this is empty.
@@ -645,6 +645,10 @@ func QueryWPSite(ctx context.Context, configPath, schema, tablePrefix, query str
 // does not settle all of them returns cmsconfig.ErrUndecidable: callers clean
 // and drop database objects, some of them as root.
 func readWPConfigCreds(path string) (wpDBCreds, error) {
+	return readWPConfigCredsContext(context.Background(), path)
+}
+
+func readWPConfigCredsContext(ctx context.Context, path string) (wpDBCreds, error) {
 	core, stop := cmsconfig.Path(""), "wp-settings.php"
 	// WordPress may live in a folder below its configuration.
 	var snapshot cmsSnapshot
@@ -655,7 +659,7 @@ func readWPConfigCreds(path string) (wpDBCreds, error) {
 	if dir != "" {
 		core, stop = cmsconfig.Path(dir+"/"), filepath.Join(dir, stop)
 	}
-	config, err := snapshot.eval(context.Background(), path, cmsconfig.Options{
+	config, err := snapshot.eval(ctx, path, cmsconfig.Options{
 		Consts: []string{
 			"DB_NAME", "DB_USER", "DB_PASSWORD", "DB_HOST",
 			"MULTISITE", "SUBDOMAIN_INSTALL", "VHOST", "SUNRISE",

@@ -16,16 +16,6 @@ import (
 // object is never mistaken for a fixed one. Only the catalog queries run as root.
 // Any failure returns Checked:false.
 
-// runDBVerifyQueryRootGlobal runs a root query with no pinned default schema,
-// for INFORMATION_SCHEMA lookups whose WHERE clause already scopes the schema.
-// If the account database was dropped entirely, the object is gone with it and
-// the query simply returns zero rows -- the correct "resolved" signal.
-func runDBVerifyQueryRootGlobal(query string, args ...any) ([]string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), dbVerifyTimeout)
-	defer cancel()
-	return mysqlclient.RootQuery(ctx, query, args...)
-}
-
 // verifyDBObject re-checks an unexpected/malicious trigger, event, procedure, or
 // function. For the unexpected tier any surviving object keeps the finding
 // active. For the malicious tier the finding clears when the object is gone or
@@ -37,8 +27,10 @@ func verifyDBObject(details string, malicious bool) VerifyResult {
 	if schema == "" || name == "" || !IsDBObjectKind(kind) {
 		return VerifyResult{Checked: false, Detail: "could not parse the database object from the finding"}
 	}
-	body, present, err := fetchDBObjectBody(schema, dbObjectKind(kind), name)
-	if err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), dbVerifyTimeout)
+	defer cancel()
+	body, present, err := fetchDBObjectBody(ctx, schema, dbObjectKind(kind), name)
+	if err != nil || ctx.Err() != nil {
 		return dbVerifyQueryError()
 	}
 	if !present {
@@ -47,7 +39,11 @@ func verifyDBObject(details string, malicious bool) VerifyResult {
 	if !malicious {
 		return VerifyResult{Checked: true, Resolved: false, Detail: fmt.Sprintf("%s %q is still present", kind, name)}
 	}
-	if bodyHasMalwarePattern(body) {
+	matched := bodyHasMalwarePattern(body)
+	if ctx.Err() != nil {
+		return dbVerifyQueryError()
+	}
+	if matched {
 		return VerifyResult{Checked: true, Resolved: false, Detail: fmt.Sprintf("%s %q still matches a malware pattern", kind, name)}
 	}
 	return VerifyResult{Checked: true, Resolved: true, Detail: fmt.Sprintf("%s %q no longer matches a malware pattern", kind, name)}
@@ -56,7 +52,7 @@ func verifyDBObject(details string, malicious bool) VerifyResult {
 // fetchDBObjectBody returns the current definition body of one database object
 // and whether it still exists. The object name and schema are passed as bound
 // parameters so a malformed finding cannot inject into the lookup.
-func fetchDBObjectBody(schema string, kind dbObjectKind, name string) (body string, present bool, err error) {
+func fetchDBObjectBody(ctx context.Context, schema string, kind dbObjectKind, name string) (body string, present bool, err error) {
 	var query string
 	var args []any
 	switch kind {
@@ -76,7 +72,7 @@ func fetchDBObjectBody(schema string, kind dbObjectKind, name string) (body stri
 	default:
 		return "", false, fmt.Errorf("unknown object kind")
 	}
-	rows, err := runDBVerifyQueryRootGlobal(query, args...)
+	rows, err := mysqlclient.RootQuery(ctx, query, args...)
 	if err != nil {
 		return "", false, err
 	}
@@ -120,10 +116,13 @@ func verifyDBMagicTokenUser(message, details string) VerifyResult {
 	// The scan found the user on the server CSM administers.
 	matched := false
 	for _, site := range sites {
-		rows, err := mysqlclient.AdminServerQuery(ctx, site.siteLogin(),
+		if ctx.Err() != nil {
+			return dbVerifyQueryError()
+		}
+		rows, err := mysqlclient.AdminServerQuery(site.queryCtx, site.siteLogin(),
 			fmt.Sprintf("SELECT ID FROM %s WHERE ID = ? AND display_name LIKE ?", table),
 			userID, "%"+token+"%")
-		if err != nil {
+		if err != nil || ctx.Err() != nil {
 			return dbVerifyQueryError()
 		}
 		matched = matched || len(rows) > 0

@@ -20,11 +20,11 @@ import (
 // the path is not that CMS; an error means the install cannot be inspected.
 type cmsInstallLoader func(ctx context.Context, path string) (creds wpDBCreds, isInstall bool, err error)
 
-// cmsVerifyInstalls returns every install of the account, one per database.
+// cmsVerifyInstalls returns every install of the account, one per login and table prefix.
 // ok is false when the account has none or any of them cannot be read: the
 // re-check then cannot vouch for the account and stays unchecked.
-func cmsVerifyInstalls(account, rel string, load cmsInstallLoader) ([]wpDBCreds, bool) {
-	if !validAccountName.MatchString(account) {
+func cmsVerifyInstalls(ctx context.Context, account, rel string, load cmsInstallLoader) ([]wpDBCreds, bool) {
+	if ctx.Err() != nil || !validAccountName.MatchString(account) {
 		return nil, false
 	}
 	home := accountHomeDir(account)
@@ -39,6 +39,9 @@ func cmsVerifyInstalls(account, rel string, load cmsInstallLoader) ([]wpDBCreds,
 	}
 	var paths []string
 	for _, entry := range entries {
+		if ctx.Err() != nil {
+			return nil, false
+		}
 		root := filepath.Join(home, entry.Name())
 		isDir := entry.IsDir()
 		if entry.Type()&os.ModeSymlink != 0 {
@@ -66,9 +69,16 @@ func cmsVerifyInstalls(account, rel string, load cmsInstallLoader) ([]wpDBCreds,
 		paths = append(paths, path)
 	}
 	var installs []wpDBCreds
-	seen := map[string]bool{}
+	type installKey struct {
+		login  mysqlclient.Creds
+		prefix string
+	}
+	seen := map[installKey]bool{}
 	for _, path := range paths {
-		creds, isInstall, err := load(context.Background(), path)
+		if ctx.Err() != nil {
+			return nil, false
+		}
+		creds, isInstall, err := load(ctx, path)
 		if err != nil {
 			return nil, false
 		}
@@ -78,34 +88,40 @@ func cmsVerifyInstalls(account, rel string, load cmsInstallLoader) ([]wpDBCreds,
 		if creds.dbName == "" || creds.dbUser == "" || (creds.tablePrefix != "" && !validTablePrefix.MatchString(creds.tablePrefix)) {
 			return nil, false
 		}
-		// A linked folder (www -> public_html) names the same database twice.
-		identity := creds.dbHost + "\x00" + creds.dbName + "\x00" + creds.tablePrefix
+		// Linked folders can repeat a login. Distinct logins for the same
+		// tables can have different permissions and must all work.
+		identity := installKey{creds.siteLogin(), creds.tablePrefix}
 		if !seen[identity] {
 			seen[identity] = true
+			creds.queryCtx = ctx
 			installs = append(installs, creds)
 		}
 	}
-	return installs, len(installs) > 0
+	return installs, len(installs) > 0 && ctx.Err() == nil
 }
 
-// cmsVerifyRecordedInstall returns the install whose database the finding
-// recorded. Administrator findings and every PrestaShop finding carry that
-// block, so they are re-checked there and nowhere else.
-func cmsVerifyRecordedInstall(installs []wpDBCreds, details string) (wpDBCreds, bool) {
+// Administrator and PrestaShop findings identify the tables, but not the login.
+func cmsVerifyRecordedInstalls(ctx context.Context, discover func(context.Context, string) ([]wpDBCreds, bool), message, details string) ([]wpDBCreds, bool) {
+	installs, ok := discover(ctx, dbFindingAccount(message, details))
+	if !ok {
+		return nil, false
+	}
+	db, hasDB := detailFieldPresent(details, "Database")
+	prefix, hasPrefix := detailFieldPresent(details, "Table prefix")
+	host, hasHost := detailFieldPresent(details, "Database host")
+	if !hasDB || !hasPrefix || !hasHost {
+		return nil, false
+	}
+	var matches []wpDBCreds
 	for _, creds := range installs {
-		matches := true
-		for key, want := range map[string]string{
-			"Database": creds.dbName, "Table prefix": creds.tablePrefix, "Database host": creds.dbHost,
-		} {
-			if got, present := detailFieldPresent(details, key); !present || got != want {
-				matches = false
-			}
+		if ctx.Err() != nil {
+			return nil, false
 		}
-		if matches {
-			return creds, true
+		if creds.dbName == db && creds.tablePrefix == prefix && creds.dbHost == host {
+			matches = append(matches, creds)
 		}
 	}
-	return wpDBCreds{}, false
+	return matches, len(matches) > 0
 }
 
 // cmsVerifyEveryInstall re-reads the flagged row in each install and resolves
@@ -114,11 +130,19 @@ func cmsVerifyRecordedInstall(installs []wpDBCreds, details string) (wpDBCreds, 
 // site must not clear a finding an addon site may have raised. query builds
 // the statement for one install's table prefix.
 func cmsVerifyEveryInstall(installs []wpDBCreds, inPostContext bool, query func(prefix string) (string, error), args ...any) VerifyResult {
-	ctx, cancel := context.WithTimeout(context.Background(), dbVerifyTimeout)
-	defer cancel()
+	// Discovery gives every login the same context. Direct callers supplying
+	// logins without discovery still get one deadline for the whole set.
+	var direct context.Context
 	injected := false
 	for _, creds := range installs {
-		creds.queryCtx = ctx
+		if creds.queryCtx == nil {
+			if direct == nil {
+				var cancel context.CancelFunc
+				direct, cancel = context.WithTimeout(context.Background(), dbVerifyTimeout)
+				defer cancel()
+			}
+			creds.queryCtx = direct
+		}
 		q, err := query(creds.tablePrefix)
 		if err != nil {
 			return VerifyResult{Checked: false, Detail: "could not validate the tables from the finding"}
@@ -128,10 +152,16 @@ func cmsVerifyEveryInstall(installs []wpDBCreds, inPostContext bool, query func(
 			return dbVerifyQueryError()
 		}
 		for _, row := range rows {
+			if creds.queryCtx.Err() != nil {
+				return dbVerifyQueryError()
+			}
 			if _, _, ok := classifyMalwareRow(mysqlclient.BatchUnescape(row), inPostContext); ok {
 				injected = true
 				break
 			}
+		}
+		if creds.queryCtx.Err() != nil {
+			return dbVerifyQueryError()
 		}
 	}
 	if injected {
@@ -208,22 +238,22 @@ func prestashopVerifyInstall(ctx context.Context, marker string) (wpDBCreds, boo
 	return creds.asWPDBCreds(), true, nil
 }
 
-func drupalVerifyInstalls(account string) ([]wpDBCreds, bool) {
-	return cmsVerifyInstalls(account, filepath.Join("sites", "default", "settings.php"), drupalVerifyInstall)
+func drupalVerifyInstalls(ctx context.Context, account string) ([]wpDBCreds, bool) {
+	return cmsVerifyInstalls(ctx, account, filepath.Join("sites", "default", "settings.php"), drupalVerifyInstall)
 }
 
-func joomlaVerifyInstalls(account string) ([]wpDBCreds, bool) {
-	return cmsVerifyInstalls(account, "configuration.php", joomlaVerifyInstall)
+func joomlaVerifyInstalls(ctx context.Context, account string) ([]wpDBCreds, bool) {
+	return cmsVerifyInstalls(ctx, account, "configuration.php", joomlaVerifyInstall)
 }
 
-func magentoVerifyInstalls(account string) ([]wpDBCreds, bool) {
-	return cmsVerifyInstalls(account, filepath.Join("app", "etc"), magentoVerifyInstall)
+func magentoVerifyInstalls(ctx context.Context, account string) ([]wpDBCreds, bool) {
+	return cmsVerifyInstalls(ctx, account, filepath.Join("app", "etc"), magentoVerifyInstall)
 }
 
-func openCartVerifyInstalls(account string) ([]wpDBCreds, bool) {
-	return cmsVerifyInstalls(account, "config.php", openCartVerifyInstall)
+func openCartVerifyInstalls(ctx context.Context, account string) ([]wpDBCreds, bool) {
+	return cmsVerifyInstalls(ctx, account, "config.php", openCartVerifyInstall)
 }
 
-func prestashopVerifyInstalls(account string) ([]wpDBCreds, bool) {
-	return cmsVerifyInstalls(account, filepath.Join("config", "defines.inc.php"), prestashopVerifyInstall)
+func prestashopVerifyInstalls(ctx context.Context, account string) ([]wpDBCreds, bool) {
+	return cmsVerifyInstalls(ctx, account, filepath.Join("config", "defines.inc.php"), prestashopVerifyInstall)
 }

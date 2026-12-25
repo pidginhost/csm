@@ -100,9 +100,19 @@ func TestAdministratorReachesServerOfAnyUser(t *testing.T) {
 		t.Skip("needs root to run a server as another user")
 	}
 	const serverUID = 54321
-	for mode, reachable := range map[os.FileMode]bool{0o755: true, 0o777 | os.ModeSticky: false} {
+	for _, tc := range []struct {
+		mode      os.FileMode
+		owner     int
+		reachable bool
+	}{
+		{0o755, serverUID, true},
+		{0o777 | os.ModeSticky, serverUID, false},
+		// The path passes the ownership check. Only the peer identifies
+		// the listener in this case.
+		{0o777 | os.ModeSticky, 0, false},
+	} {
 		dir := t.TempDir()
-		if err := errors.Join(os.Chown(dir, serverUID, serverUID), os.Chmod(dir, mode)); err != nil { // #nosec G302 -- the directories under test.
+		if err := errors.Join(os.Chown(dir, serverUID, serverUID), os.Chmod(dir, tc.mode)); err != nil { // #nosec G302 -- the directories under test.
 			t.Fatal(err)
 		}
 		socket := filepath.Join(dir, "s")
@@ -114,7 +124,7 @@ func TestAdministratorReachesServerOfAnyUser(t *testing.T) {
 		if err = unix.Bind(fd, &unix.SockaddrUnix{Name: socket}); err != nil {
 			t.Fatal(err)
 		}
-		if err = os.Chown(socket, serverUID, serverUID); err != nil {
+		if err = os.Chown(socket, tc.owner, tc.owner); err != nil {
 			t.Fatal(err)
 		}
 		// The kernel records the user of the thread that listens.
@@ -131,8 +141,8 @@ func TestAdministratorReachesServerOfAnyUser(t *testing.T) {
 			t.Fatal(err)
 		}
 		conn, err := Creds{User: "root", admin: true}.dial(t.Context(), "unix", socket)
-		if (err == nil) != reachable {
-			t.Errorf("directory mode %v: %v, want reachable=%v", mode, err, reachable)
+		if (err == nil) != tc.reachable || (err != nil && !errors.Is(err, errUntrustedSocket)) {
+			t.Errorf("directory mode %v, socket owner %d: %v, want reachable=%v", tc.mode, tc.owner, err, tc.reachable)
 		}
 		if err == nil {
 			_ = conn.Close()
