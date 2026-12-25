@@ -1,12 +1,14 @@
 package firewall
 
 import (
-	"bufio"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pidginhost/csm/internal/remotedata"
 )
 
 func TestParseCloudflareResponse(t *testing.T) {
@@ -54,14 +56,16 @@ func TestParseCloudflareResponse(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			scanner := bufio.NewScanner(strings.NewReader(tt.input))
-			got := parseCloudflareResponse(scanner)
+			got, err := remotedata.CloudflareRanges(context.Background(), strings.NewReader(tt.input))
+			if err != nil {
+				t.Fatal(err)
+			}
 
 			if len(got) != len(tt.want) {
 				t.Fatalf("got %d CIDRs, want %d: %v", len(got), len(tt.want), got)
 			}
 			for i := range got {
-				if got[i] != tt.want[i] {
+				if got[i].String() != tt.want[i] {
 					t.Errorf("index %d: got %q, want %q", i, got[i], tt.want[i])
 				}
 			}

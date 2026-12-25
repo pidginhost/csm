@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/pidginhost/csm/internal/config"
 	emime "github.com/pidginhost/csm/internal/mime"
 	"github.com/pidginhost/csm/internal/parseworker"
+	"github.com/pidginhost/csm/internal/remotedata"
 	"github.com/pidginhost/csm/internal/workerproc"
 )
 
@@ -417,6 +419,9 @@ func TestInitParseWorkersUsesConfiguredMemoryLimit(t *testing.T) {
 		"csm-parse-worker-zip0":  parseworker.DefaultMemoryLimit,
 		"csm-parse-worker-mail0": 256 << 20,
 		"csm-parse-worker-mail1": 256 << 20,
+	}
+	for slot := range remotedata.Kinds() {
+		want[fmt.Sprintf("csm-parse-worker-remote%d", slot)] = parseworker.DefaultMemoryLimit
 	}
 	if len(limits) != len(want) {
 		t.Fatalf("units configured = %v, want %v", limits, want)

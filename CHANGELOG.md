@@ -37,6 +37,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - A crafted folder name can no longer make a later upload look like a known file.
 - A long mail header no longer hides a message from the PHP mail abuse checks.
 - CSM now rejects a downloaded Cloudflare list that contains an implausibly wide range, and keeps the last good one.
+- CSM reads downloaded address lists and reputation replies in a locked-down process instead of as root, and keeps the previous data when it cannot.
 
 ### Added
 

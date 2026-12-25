@@ -6,6 +6,7 @@ package netutil
 
 import (
 	"net"
+	"net/netip"
 	"strings"
 )
 
@@ -76,6 +77,12 @@ func ParseCIDROrIP(s string) *net.IPNet {
 		return &net.IPNet{IP: ip, Mask: net.CIDRMask(128, 128)}
 	}
 	return nil
+}
+
+// IPNet is p as the net package holds a parsed range.
+func IPNet(p netip.Prefix) *net.IPNet {
+	p = p.Masked()
+	return &net.IPNet{IP: p.Addr().AsSlice(), Mask: net.CIDRMask(p.Bits(), p.Addr().BitLen())}
 }
 
 // NormalizeIPNet returns n with its IP masked to the network address and IPv4

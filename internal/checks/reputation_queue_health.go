@@ -80,6 +80,17 @@ func (w *reputationQueryWork) cleanup(err error) {
 	w.queue.mu.Unlock()
 }
 
+// parsing allows for the worker that reads the reply, which the HTTP timeout
+// given to start does not cover.
+func (w *reputationQueryWork) parsing() {
+	if w == nil {
+		return
+	}
+	w.queue.mu.Lock()
+	w.moveLocked(true, time.Minute)
+	w.queue.mu.Unlock()
+}
+
 func (w *reputationQueryWork) returned(completed bool) {
 	q := w.queue
 	q.mu.Lock()

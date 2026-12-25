@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/remotedata"
 	"github.com/pidginhost/csm/internal/store"
 )
 
@@ -207,12 +208,12 @@ func TestQueryAbuseIPDBSuccess(t *testing.T) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	var result abuseIPDBResponse
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	result, err := remotedata.AbuseIPDB(t.Context(), resp.Body)
+	if err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if result.Data.AbuseConfidenceScore != 85 {
-		t.Errorf("score = %d, want 85", result.Data.AbuseConfidenceScore)
+	if result.Score != 85 {
+		t.Errorf("score = %d, want 85", result.Score)
 	}
 }
 

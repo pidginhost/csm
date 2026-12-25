@@ -2,8 +2,8 @@ package checks
 
 import (
 	"bufio"
+	"context"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"os"
@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/atomicio"
+	"github.com/pidginhost/csm/internal/netutil"
+	"github.com/pidginhost/csm/internal/remotedata"
 	"github.com/pidginhost/csm/internal/store"
 )
 
@@ -1239,10 +1241,13 @@ func (db *ThreatDB) rebuildFeedLookup(feedNames map[string]bool) (int, int) {
 	return totalIPs, len(nets)
 }
 
-const maxFeedBytes = 10 << 20
-
 func downloadFeed(client *http.Client, url string) ([]string, []*net.IPNet, error) {
-	resp, err := client.Get(url)
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	remotedata.Plain(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1252,43 +1257,18 @@ func downloadFeed(client *http.Client, url string) ([]string, []*net.IPNet, erro
 		return nil, nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 
-	limited := &io.LimitedReader{R: resp.Body, N: maxFeedBytes + 1}
-	scanner := bufio.NewScanner(limited)
-
-	var ips []string
-	var nets []*net.IPNet
-
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
-			continue
-		}
-
-		if idx := strings.IndexAny(line, ";#"); idx > 0 {
-			line = strings.TrimSpace(line[:idx])
-		}
-
-		if strings.Contains(line, "/") {
-			_, cidr, err := net.ParseCIDR(line)
-			if err == nil {
-				nets = append(nets, cidr)
-			}
-			continue
-		}
-
-		ip := strings.Fields(line)[0]
-		if net.ParseIP(ip) != nil {
-			ips = append(ips, ip)
-		}
-	}
-	// A part of the feed must not replace the complete list held.
-	if err := scanner.Err(); err != nil {
+	addrs, ranges, err := remotedata.ThreatFeed(context.Background(), resp.Body)
+	if err != nil {
 		return nil, nil, err
 	}
-	if limited.N <= 0 {
-		return nil, nil, fmt.Errorf("feed is larger than %d bytes", maxFeedBytes)
+	ips := make([]string, len(addrs))
+	for i, addr := range addrs {
+		ips[i] = addr.String()
 	}
-
+	nets := make([]*net.IPNet, len(ranges))
+	for i, r := range ranges {
+		nets[i] = netutil.IPNet(r)
+	}
 	return ips, nets, nil
 }
 

@@ -9,12 +9,12 @@ import (
 	"net/http"
 	"os"
 	"sort"
-	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/pidginhost/csm/internal/atomicio"
 	"github.com/pidginhost/csm/internal/netutil"
+	"github.com/pidginhost/csm/internal/remotedata"
 )
 
 // fetchedRanges is the runtime-updatable overlay of vendor-published IP ranges,
@@ -141,39 +141,27 @@ func DefaultRangeSources() []RangeSource {
 	}
 }
 
-const (
-	maxRangeBytes      = 4 << 20 // 4 MiB; vendor feeds are well under this
-	maxPrefixesPerFeed = 100000  // sanity cap against a runaway feed
-)
+const maxPrefixesPerFeed = 100000 // sanity cap against a runaway feed
 
-// ParseRangeJSON parses a vendor range feed and returns valid, public,
+// readRangeFeed reads a vendor range feed and returns valid, public,
 // suitably-narrow CIDRs. Unparseable, over-broad, or non-public entries are
 // dropped (not errors) so one bad row cannot poison the feed, and the same
 // guards as operator-configured ranges stop a compromised or mistaken feed from
 // allowlisting the whole internet.
-func ParseRangeJSON(data []byte) ([]*net.IPNet, error) {
-	var f embedFile
-	if err := json.Unmarshal(data, &f); err != nil {
+func readRangeFeed(ctx context.Context, body io.Reader) ([]*net.IPNet, error) {
+	ranges, err := remotedata.BotRanges(ctx, body)
+	if err != nil {
 		return nil, fmt.Errorf("bot range feed: %w", err)
 	}
 	var out []*net.IPNet
-	for _, p := range f.Prefixes {
-		for _, cidr := range []string{p.IPv4, p.IPv6} {
-			if cidr == "" {
-				continue
-			}
-			_, n, err := net.ParseCIDR(strings.TrimSpace(cidr))
-			if err != nil {
-				continue
-			}
-			n = netutil.NormalizeIPNet(n)
-			if n == nil || !operatorBotIPRangeAllowed(n) {
-				continue
-			}
-			out = append(out, n)
-			if len(out) >= maxPrefixesPerFeed {
-				return out, nil
-			}
+	for _, r := range ranges {
+		n := netutil.NormalizeIPNet(netutil.IPNet(r))
+		if n == nil || !operatorBotIPRangeAllowed(n) {
+			continue
+		}
+		out = append(out, n)
+		if len(out) >= maxPrefixesPerFeed {
+			break
 		}
 	}
 	return out, nil
@@ -193,6 +181,7 @@ func FetchRange(ctx context.Context, client *http.Client, url string) ([]*net.IP
 	if err != nil {
 		return nil, err
 	}
+	remotedata.Plain(req)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -201,14 +190,7 @@ func FetchRange(ctx context.Context, client *http.Client, url string) ([]*net.IP
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("bot range feed %s: HTTP %d", url, resp.StatusCode)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxRangeBytes+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > maxRangeBytes {
-		return nil, fmt.Errorf("bot range feed %s: exceeds %d bytes", url, maxRangeBytes)
-	}
-	nets, err := ParseRangeJSON(data)
+	nets, err := readRangeFeed(ctx, resp.Body)
 	if err != nil {
 		return nil, err
 	}

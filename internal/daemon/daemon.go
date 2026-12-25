@@ -276,6 +276,10 @@ type Daemon struct {
 	// parse worker unit, started on first use.
 	zipLister *parseworker.Lister
 
+	// remoteReader parses replies of remote services in parse worker units, one
+	// per kind of reply.
+	remoteReader *parseworker.RemoteReader
+
 	// mailExtractor unpacks email attachments for the spool watcher in
 	// locked-down parse worker units, one per scan goroutine. Nil when email
 	// AV is off or the workers could not be set up.

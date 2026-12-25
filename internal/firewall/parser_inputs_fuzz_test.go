@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -22,7 +24,12 @@ func FuzzDownloadedCIDRs(f *testing.F) {
 			t.Fatalf("%d ranges with error %v", len(cidrs), err)
 		}
 		for _, cidr := range cidrs {
-			if _, _, parseErr := net.ParseCIDR(cidr); parseErr != nil || !strings.Contains(a, cidr) {
+			want := netip.MustParsePrefix(cidr)
+			listed := slices.ContainsFunc(strings.Split(a, "\n"), func(line string) bool {
+				got, parseErr := netip.ParsePrefix(strings.TrimSpace(line))
+				return parseErr == nil && got == want
+			})
+			if !listed {
 				t.Fatalf("range %q from %q", cidr, a)
 			}
 		}

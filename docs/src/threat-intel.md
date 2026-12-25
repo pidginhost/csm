@@ -56,6 +56,14 @@ CSM loads cached Spamhaus DROP, blocklist.de and CINS Army data at startup and r
 
 CSM does not fetch Spamhaus EDROP, because Spamhaus merged it into DROP. An old `<state_path>/threat_db/spamhaus-edrop.txt` cache is ignored and you can delete it. Existing firewall blocks, whitelists and findings are unchanged.
 
+### How replies are read
+
+CSM never parses the feeds above, crawler, Cloudflare or country range lists, or the replies of AbuseIPDB, Rspamd, an upstream cache or RDAP in the root daemon. It passes each reply to an unprivileged [worker](service-confinement.md#what-a-worker-can-reach) without network access and checks the records that come back.
+
+- A malformed or oversized reply is refused. Lists keep their previous data.
+- CSM asks for uncompressed replies and refuses one that arrives compressed anyway.
+- `csm update-bot-ranges` and `csm firewall update-geoip` start workers of their own, so they need root and systemd.
+
 ### Pluggable sources
 
 Each threat-intel source answers a lookup by IP with a score and a reason. CSM queries every enabled source in parallel, applies a weight per source, and produces the unified verdict above.

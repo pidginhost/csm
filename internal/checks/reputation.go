@@ -27,6 +27,7 @@ import (
 	"github.com/pidginhost/csm/internal/metrics"
 	"github.com/pidginhost/csm/internal/netutil"
 	"github.com/pidginhost/csm/internal/platform"
+	"github.com/pidginhost/csm/internal/remotedata"
 	"github.com/pidginhost/csm/internal/state"
 	"github.com/pidginhost/csm/internal/store"
 	"github.com/pidginhost/csm/internal/threatintel"
@@ -499,17 +500,18 @@ func supplementalResultThreatScore(ctx context.Context, cfg *config.Config, agg 
 		return reputationScore{}
 	}
 	// The aggregator runs its sources serially. Keep their configured HTTP
-	// budget separate from cache writes and other local result handling.
+	// budget, and a minute for the worker that reads each reply, separate from
+	// cache writes and other local result handling.
 	var budget time.Duration
 	if cfg.Reputation.Rspamd.Enabled {
-		budget += 5 * time.Second
+		budget += 5*time.Second + time.Minute
 	}
 	if cfg.Reputation.Upstream.Enabled {
 		timeout := cfg.Reputation.Upstream.TimeoutSec
 		if timeout == 0 {
 			timeout = 5
 		}
-		budget += time.Duration(timeout) * time.Second
+		budget += time.Duration(timeout)*time.Second + time.Minute
 	}
 	work.consuming(ctx, budget)
 	defer work.phase(true)
@@ -1187,19 +1189,6 @@ func loadAllBlockedIPs(statePath string) map[string]bool {
 	return blocked
 }
 
-type abuseIPDBResponse struct {
-	Data struct {
-		AbuseConfidenceScore int    `json:"abuseConfidenceScore"`
-		UsageType            string `json:"usageType"`
-		ISP                  string `json:"isp"`
-		TotalReports         int    `json:"totalReports"`
-	} `json:"data"`
-	Errors []struct {
-		Detail string `json:"detail"`
-		Status int    `json:"status"`
-	} `json:"errors"`
-}
-
 // queryAbuseIPDB returns (score, category, error).
 // Returns specific errors for rate limiting (429) and quota exhaustion (402).
 func queryAbuseIPDB(client *http.Client, ip, apiKey string, work *reputationQueryWork) (score int, category string, err error) {
@@ -1209,6 +1198,7 @@ func queryAbuseIPDB(client *http.Client, ip, apiKey string, work *reputationQuer
 	}
 	req.Header.Set("Key", apiKey)
 	req.Header.Set("Accept", "application/json")
+	remotedata.Plain(req)
 
 	resp, err := client.Do(req)
 	if err != nil {
@@ -1229,28 +1219,27 @@ func queryAbuseIPDB(client *http.Client, ip, apiKey string, work *reputationQuer
 		return 0, "", fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 
-	var result abuseIPDBResponse
-	data, err := readServiceReply(resp.Body)
+	work.parsing()
+	result, err := remotedata.AbuseIPDB(context.Background(), resp.Body)
+	if errors.Is(err, remotedata.ErrTooLarge) {
+		return 0, "", errServiceReplyTooLarge
+	}
 	if err != nil {
 		return 0, "", err
 	}
-	if err := json.Unmarshal(data, &result); err != nil {
-		return 0, "", err
+	if result.Error != "" {
+		return 0, "", fmt.Errorf("API error: %s", result.Error)
 	}
 
-	if len(result.Errors) > 0 {
-		return 0, "", fmt.Errorf("API error: %s", result.Errors[0].Detail)
+	category = result.UsageType
+	if result.ISP != "" {
+		category += " (" + result.ISP + ")"
+	}
+	if result.TotalReports > 0 {
+		category += fmt.Sprintf(", %d reports", result.TotalReports)
 	}
 
-	category = result.Data.UsageType
-	if result.Data.ISP != "" {
-		category += " (" + result.Data.ISP + ")"
-	}
-	if result.Data.TotalReports > 0 {
-		category += fmt.Sprintf(", %d reports", result.Data.TotalReports)
-	}
-
-	return result.Data.AbuseConfidenceScore, category, nil
+	return result.Score, category, nil
 }
 
 func abuseQuotaError(err error) bool {

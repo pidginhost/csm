@@ -22,6 +22,8 @@ Restart the daemon after editing its environment file. An export in another shel
 
 The `ip` query parameter is an IPv4 dotted-quad (e.g. `192.0.2.1`) or an IPv6 address in any RFC 5952 form. The server SHOULD normalize before lookup.
 
+CSM sends `Accept-Encoding: identity`. Do not compress the response.
+
 ## Response
 
 ### 200 OK

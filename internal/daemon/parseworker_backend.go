@@ -14,6 +14,7 @@ import (
 	"github.com/pidginhost/csm/internal/crashsample"
 	emime "github.com/pidginhost/csm/internal/mime"
 	"github.com/pidginhost/csm/internal/parseworker"
+	"github.com/pidginhost/csm/internal/remotedata"
 	"github.com/pidginhost/csm/internal/workerproc"
 )
 
@@ -65,19 +66,22 @@ func (d *Daemon) initParseWorkers() error {
 	unitConfig := func(name string, memoryLimit, fileSizeLimit uint64) workerproc.UnitConfig {
 		return d.parseWorkerUnit(name, memoryLimit, fileSizeLimit, hidden)
 	}
-	launchZip := countParseWorkerStarts("zip", parseWorkerLauncher(unitConfig(parseWorkerUnitPrefix+"zip0", parseworker.DefaultMemoryLimit, 64<<20)))
-	lister, err := parseworker.NewLister(parseworker.ListerConfig{
-		Launch: func(ctx context.Context) (workerproc.Process, error) {
-			proc, err := launchZip(ctx)
+	launcher := func(pool, slot string) workerproc.Launcher {
+		launch := countParseWorkerStarts(pool, parseWorkerLauncher(unitConfig(parseWorkerUnitPrefix+slot, parseworker.DefaultMemoryLimit, 64<<20)))
+		return func(ctx context.Context) (workerproc.Process, error) {
+			proc, err := launch(ctx)
 			// Descriptor exhaustion bypasses the failure hook and breaker,
-			// but still leaves archives without an isolated parser.
+			// but still leaves the input without an isolated parser.
 			if err != nil && ctx.Err() == nil {
 				d.reportIsolationUnavailable(err)
 			}
 			return proc, err
-		},
-		Log:   logf,
-		OnJob: func(outcome string, memory uint64) { recordParseJob("zip", outcome, memory) },
+		}
+	}
+	lister, err := parseworker.NewLister(parseworker.ListerConfig{
+		Launch: launcher("zip", "zip0"),
+		Log:    logf,
+		OnJob:  func(outcome string, memory uint64) { recordParseJob("zip", outcome, memory) },
 	})
 	if err != nil {
 		return err
@@ -85,6 +89,17 @@ func (d *Daemon) initParseWorkers() error {
 	d.zipLister = lister
 	d.registerQueueSource("archive_list", lister)
 	checks.SetZipLister(lister)
+	remote, err := parseworker.NewRemoteReader(parseworker.RemoteConfig{
+		Launch: func(slot int) workerproc.Launcher { return launcher("remote", fmt.Sprintf("remote%d", slot)) },
+		Log:    logf,
+		OnJob:  func(outcome string, memory uint64) { recordParseJob("remote", outcome, memory) },
+	})
+	if err != nil {
+		return err
+	}
+	d.remoteReader = remote
+	d.registerQueueSource("remote_parse", remote)
+	remotedata.SetReader(remote)
 	if d.cfg == nil || !d.cfg.EmailAV.Enabled {
 		return nil
 	}
@@ -119,7 +134,7 @@ func mailWorkerMemoryLimit(cfg *config.Config) uint64 {
 // workers that cannot run. It shares the spool watcher's hourly allowance.
 func (d *Daemon) reportIsolationUnavailable(err error) {
 	d.parseFindings.emit(d.alertCh, "email_av_isolation_unavailable", alert.Critical, isolationAlertInterval,
-		fmt.Sprintf("Parse worker units cannot run: %q. Email attachments are handled as incomplete scans under email_av.fail_mode, and phishing-kit zips are reported as not checked.", err))
+		fmt.Sprintf("Parse worker units cannot run: %q. Email attachments are handled as incomplete scans under email_av.fail_mode, phishing-kit zips are reported as not checked, and downloaded address lists and reputation replies are refused.", err))
 }
 
 // mailExtractor is what the spool watcher needs from the mail parse workers;
@@ -153,6 +168,11 @@ func (d *Daemon) stopParseWorkers() {
 	default:
 	}
 	checks.SetZipLister(nil)
+	remotedata.SetReader(nil)
+	if d.remoteReader != nil {
+		_ = d.remoteReader.Stop()
+		d.remoteReader = nil
+	}
 	d.spoolWatcherMu.Lock()
 	extractor := d.mailExtractor
 	d.mailExtractor = nil

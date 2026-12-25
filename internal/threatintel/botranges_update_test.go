@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pidginhost/csm/internal/remotedata"
 )
 
 type rangeTestResponse struct {
@@ -110,7 +112,7 @@ func TestFetchRangeRejectsEmptyValidPrefixSet(t *testing.T) {
 func TestFetchRangeRejectsOversizedFeed(t *testing.T) {
 	url := "https://ranges.test/oversized.json"
 	client := rangeTestClient(map[string]rangeTestResponse{
-		url: {body: strings.Repeat(" ", maxRangeBytes+1)},
+		url: {body: strings.Repeat(" ", int(remotedata.MaxBody(remotedata.KindBotRanges))+1)},
 	})
 	if _, err := FetchRange(context.Background(), client, url); err == nil {
 		t.Fatal("FetchRange accepted an oversized feed")

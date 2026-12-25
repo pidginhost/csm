@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/pidginhost/csm/internal/remotedata"
 )
 
 type rdapTransportFunc func(*http.Request) (*http.Response, error)
@@ -53,7 +55,7 @@ func TestLookupWithRDAPRetriesAfterFailure(t *testing.T) {
 
 func TestFetchRDAPRejectsResponsePastLimit(t *testing.T) {
 	body := "{\"name\":\"EXAMPLE-NET\",\"country\":\"RO\"}" +
-		strings.Repeat(" ", int(rdapMaxResponseBytes))
+		strings.Repeat(" ", int(remotedata.MaxBody(remotedata.KindRDAP)))
 	swapGeoipTransport(t, &rdapRoundTripper{status: http.StatusOK, body: []byte(body)})
 
 	info, err := fetchRDAP("203.0.113.11")
