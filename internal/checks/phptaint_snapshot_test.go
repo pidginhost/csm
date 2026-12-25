@@ -128,6 +128,26 @@ func TestPHPJudgmentKeepsGapInResumedWindow(t *testing.T) {
 	}
 }
 
+func TestPHPSnapshotLost(t *testing.T) {
+	const size = 20
+	for _, tc := range []struct {
+		name string
+		data string
+		want bool
+	}{
+		{"unchanged", "<?php echo 1; // abc", false},
+		{"growing log", "PHP Warning: x in y on line 1", false},
+		{"growing PHP", "<?php echo 1; // abcdef", true},
+		{"shrunk PHP", "<?php echo 1;", true},
+		{"shrunk to nothing", "", true},
+		{"grown over the limit", strings.Repeat("a", 65), true},
+	} {
+		if got := phpSnapshotLost([]byte(tc.data), size, 64); got != tc.want {
+			t.Errorf("%s: got %v", tc.name, got)
+		}
+	}
+}
+
 func TestPHPJudgmentCompanionRespectsScheduledLimit(t *testing.T) {
 	dir := kitDir(t)
 	anchor := writeKitFile(t, dir, "shell.php", []byte("<?php"))

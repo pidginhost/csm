@@ -753,7 +753,7 @@ func (w *yaraDeepWalk) readSnapshot(path string, fw *deepFileWants) ([]byte, boo
 		w.recordYARAPathGap(path, "read_error")
 		fw.yara = false
 	}
-	if fw.php && int64(len(data)) != openedInfo.Size() {
+	if fw.php && phpSnapshotLost(data, openedInfo.Size(), w.phpMaxBytes) {
 		w.phpGaps.record(path, "changed_during_read")
 		fw.php = false
 	}
@@ -762,6 +762,14 @@ func (w *yaraDeepWalk) readSnapshot(path string, fw *deepFileWants) ([]byte, boo
 		fw.js = false
 	}
 	return data, true
+}
+
+// phpSnapshotLost reports whether the bytes read no longer stand for the file
+// that was opened. One that lost bytes cannot show what it held. One that grew
+// is a loss only if it could be PHP: logs grow all the time.
+func phpSnapshotLost(data []byte, size, maxBytes int64) bool {
+	n := int64(len(data))
+	return n > maxBytes || n < size || (n > size && phptaint.MayBePHPSource(data))
 }
 
 // saveCursors persists each dispatching consumer's progress. A completed

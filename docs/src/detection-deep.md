@@ -378,7 +378,7 @@ Template compilers and cache layers read a file and run it, so an unresolved pat
 
 YARA cannot judge a file when no rules are loaded, `yara_deep` is disabled, the scan fails or is canceled, or the file is an archive or over the scan size limit. A rule that declares no severity does not count as a match here.
 
-CSM also keeps the Warning if the file or rules change during the check or the walk's YARA backend is replaced. A later file can use reloaded rules once its scan completes under those rules.
+CSM also keeps the Warning when the file or the rules change during the check. Files checked after a rule reload are judged by the new rules.
 
 Files with a proven remote source never depend on YARA. Keep YARA rules loaded: a loader whose address the analyzer cannot read is otherwise reported only as a Warning.
 
