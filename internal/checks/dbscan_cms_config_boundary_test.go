@@ -166,6 +166,9 @@ func TestReadCMSConfigKeepsOpenedFileAfterReplacement(t *testing.T) {
 		t.Fatal(err)
 	}
 	withMockOS(t, &mockOS{open: func(name string) (*os.File, error) {
+		if name != path {
+			return os.Open(name) // the folder
+		}
 		file, err := (realOS{}).openRegularFile(name, unix.O_NOFOLLOW)
 		if err != nil {
 			return nil, err

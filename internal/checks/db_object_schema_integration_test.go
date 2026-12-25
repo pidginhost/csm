@@ -40,7 +40,7 @@ func TestDBObjectSchemaIdentity(t *testing.T) {
 	execCleanupSQL(t, root, "CREATE TRIGGER scope_wp.tr BEFORE INSERT ON scope_wp.t FOR EACH ROW SET NEW.id=1")
 	execCleanupSQL(t, root, "CREATE EVENT scope_wp.ev ON SCHEDULE EVERY 1 DAY DISABLE DO SELECT 1")
 	execCleanupSQL(t, root, "CREATE PROCEDURE scope_wp.pr() SELECT 1")
-	for schema, want := range map[string]bool{"scope_wp": true, "Scope_WP": mode != 0, "scope_wp ": false} {
+	for schema, want := range map[string]bool{"scope_wp": true, "Scope_WP": mode != 0, "scope_wp" + " ": false} {
 		for kind, name := range map[dbObjectKind]string{dbObjectTrigger: "tr", dbObjectEvent: "ev", dbObjectProcedure: "pr"} {
 			_, present, _, err := fetchDBObjectBody(t.Context(), schema, kind, name)
 			if err != nil || present != want {

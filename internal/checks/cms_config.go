@@ -13,7 +13,18 @@ const maxCMSConfigBytes = 1 << 20
 var errCMSConfigTooLarge = errors.New("CMS configuration exceeds the read limit")
 
 func readCMSConfig(ctx context.Context, path string) ([]byte, error) {
-	return readCMSConfigIf(ctx, path, func(os.FileInfo) error { return nil })
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	dir, err := cmsConfigFolder(path)
+	if err != nil {
+		return nil, err
+	}
+	check := func(os.FileInfo) error { return nil }
+	if dir == "" {
+		return readCMSConfigIf(ctx, path, check)
+	}
+	return readCMSConfigIn(ctx, dir, path, check)
 }
 
 // readCMSConfigIf reads a file whose opened object passes check.

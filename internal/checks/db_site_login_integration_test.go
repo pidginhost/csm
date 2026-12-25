@@ -178,17 +178,17 @@ func TestDatabaseScansReadEachSiteWithItsLogin(t *testing.T) {
 	}
 	// Servers can ignore case, or a space at the end, when they compare names.
 	var mode int
-	if err := root.QueryRow("SELECT @@lower_case_table_names").Scan(&mode); err != nil {
+	if err = root.QueryRow("SELECT @@lower_case_table_names").Scan(&mode); err != nil {
 		t.Fatal(err)
 	}
 	if mode == 0 {
 		execCleanupSQL(t, root, "CREATE DATABASE Frank_WP")
 		t.Cleanup(func() { execCleanupSQL(t, root, "DROP DATABASE Frank_WP") })
 	}
-	for name, want := range map[string]bool{"Frank_WP": mode != 0, "frank_wp ": false} {
-		hits, err := scanDBObjects("grace", wpDBCreds{dbName: name})
-		if (len(hits) != 0) != want || want && (err != nil || len(hits) != 1 || hits[0].Name != "activate") {
-			t.Errorf("%q found %d objects, want trigger present=%t: %v", name, len(hits), want, err)
+	for name, want := range map[string]bool{"Frank_WP": mode != 0, "frank_wp" + " ": false} {
+		hits, scanErr := scanDBObjects("grace", wpDBCreds{dbName: name})
+		if (len(hits) != 0) != want || want && (scanErr != nil || len(hits) != 1 || hits[0].Name != "activate") {
+			t.Errorf("%q found %d objects, want trigger present=%t: %v", name, len(hits), want, scanErr)
 		}
 		if _, present, _, fetchErr := fetchDBObjectBody(t.Context(), name, dbObjectTrigger, "activate"); present != want || fetchErr != nil {
 			t.Errorf("re-check in %q: present=%t want=%t err=%v", name, present, want, fetchErr)

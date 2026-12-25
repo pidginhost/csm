@@ -71,11 +71,13 @@ func TestWPConfigFolderAppearsAfterBootstrapLookup(t *testing.T) {
 
 func TestCMSConfigAccountBoundary(t *testing.T) {
 	root := writeConfigTree(t, map[string]string{
-		"first/alice/wp-config.php":       databaseCoverageConfig("alice_wp"),
-		"second/alice/site/wp-config.php": databaseCoverageConfig("other_wp"),
-		"second/alice/site/config.php":    "<?php define('DB_DATABASE','other_wp');",
-		"second/bob/site/wp-config.php":   databaseCoverageConfig("bob_wp"),
-		"plain/site/wp-config.php":        databaseCoverageConfig("plain_wp"),
+		"first/alice/wp-config.php":                   databaseCoverageConfig("alice_wp"),
+		"second/alice/site/wp-config.php":             databaseCoverageConfig("other_wp"),
+		"second/alice/site/config.php":                "<?php define('DB_DATABASE','other_wp');",
+		"second/alice/site/config/defines.inc.php":    "<?php define('_PS_ROOT_DIR_', '/');",
+		"second/alice/site/app/config/parameters.php": "<?php return array('parameters' => array('database_name' => 'other_ps', 'database_user' => 'u', 'database_prefix' => 'ps_'));",
+		"second/bob/site/wp-config.php":               databaseCoverageConfig("bob_wp"),
+		"plain/site/wp-config.php":                    databaseCoverageConfig("plain_wp"),
 	})
 	withAccountHomeRoots(t, filepath.Join(root, "first"), filepath.Join(root, "second"))
 	t.Chdir(root)
@@ -102,6 +104,9 @@ func TestCMSConfigAccountBoundary(t *testing.T) {
 			}
 		}
 	}
+	if presta, _, err := readPrestaShopCreds(t.Context(), "second/alice/site"); err != nil || presta.dbName != "other_ps" {
+		t.Errorf("PrestaShop in its own home: database %q, error %v", presta.dbName, err)
+	}
 	for _, site := range []string{"first/alice/other", filepath.Join(root, "first/alice/other")} {
 		got, err := readWPConfigCreds(filepath.Join(site, "wp-config.php"))
 		if err == nil || got != (wpDBCreds{}) || tenantReadFailed(err) {
@@ -110,6 +115,9 @@ func TestCMSConfigAccountBoundary(t *testing.T) {
 		shop, err := parseOpenCartConfig(t.Context(), filepath.Join(site, "config.php"))
 		if err == nil || shop.dbName != "" {
 			t.Errorf("%s: accepted an OpenCart configuration from another home", site)
+		}
+		if presta, _, err := readPrestaShopCreds(t.Context(), site); err == nil || presta.dbName != "" {
+			t.Errorf("%s: accepted a PrestaShop configuration from another home", site)
 		}
 	}
 }
