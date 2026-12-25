@@ -23,6 +23,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM checks the date on verdict callback replies more strictly.
 - CSM masks more passwords and tokens in the process command lines it records.
 - Database checks and cleanup now read CMS settings the way the site does, and skip a site when its settings cannot be determined.
+- PHP that runs downloaded code now raises a High alert also when its variables, constants or arrays hold the address, or the request supplies it.
 
 ### Added
 
@@ -65,6 +66,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM checks Magento 1 and Magento 2 sites separately when they share an account.
 - WP-Cron alerts stay listed when CSM cannot read a site's WordPress configuration.
 - A broken website link in one account no longer makes every scan list the WordPress plugins of the whole server again.
+- CSM now recognizes PHP that runs downloaded code when its function calls name their arguments.
+- CSM now recognizes PHP that saves a download and runs it under another name of the same path constant.
 
 ## [4.23.0] - 2026-12-24
 

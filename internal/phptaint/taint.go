@@ -3,6 +3,7 @@ package phptaint
 import (
 	"context"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/VKCOM/php-parser/pkg/ast"
@@ -10,11 +11,13 @@ import (
 
 // decoders preserve taint and raise confidence: fetching plaintext and
 // executing it has a small benign population, but fetching, decoding, then
-// executing has effectively none.
-var decoders = map[string]bool{
-	"base64_decode": true, "gzinflate": true, "gzuncompress": true,
-	"gzdecode": true, "str_rot13": true, "hex2bin": true,
-	"convert_uudecode": true, "unserialize": true, "pack": true,
+// executing has effectively none. Each maps to the name of the parameter that
+// carries the data, which is argument zero; pack is the exception, see
+// decoderInputs.
+var decoders = map[string]string{
+	"base64_decode": "string", "gzinflate": "data", "gzuncompress": "data",
+	"gzdecode": "data", "str_rot13": "string", "hex2bin": "string",
+	"convert_uudecode": "string", "unserialize": "data", "pack": "values",
 }
 
 // There is no passthrough allowlist: taint propagation is structural, not
@@ -186,7 +189,7 @@ func compileAssignments(f *scopeFacts, summaries summaryTables) (compiledAssignm
 		})
 	}
 	for _, call := range f.callNodes {
-		if g, source := sourceGrade(call); source {
+		if g, source := f.sourceGrade(call); source {
 			span, ok := spanOf(call)
 			if !ok {
 				return compiledAssignments{}, false
@@ -231,9 +234,6 @@ func compileAssignments(f *scopeFacts, summaries summaryTables) (compiledAssignm
 
 	decoderSpans := make([]nodeSpan, 0)
 	for _, call := range f.callNodes {
-		if !decoders[calleeName(call.Function)] {
-			continue
-		}
 		for _, input := range decoderInputs(call) {
 			if span, ok := spanOf(input); ok {
 				decoderSpans = append(decoderSpans, span)
@@ -443,20 +443,20 @@ func taintedLocalsFallback(f *scopeFacts, summaries summaryTables) taintState {
 	for round := 0; round < maxRounds; round++ {
 		changed := false
 		for _, assignment := range f.assigns {
-			if g, tainted := exprTaint(assignment.Expr, st, summaries); tainted {
+			if g, tainted := f.exprTaint(assignment.Expr, st, summaries); tainted {
 				changed = st.raise(assignedTargetKey(assignment.Var), g) || changed
 			}
 		}
 		for _, assignment := range f.references {
-			if g, tainted := exprTaint(assignment.Expr, st, summaries); tainted {
+			if g, tainted := f.exprTaint(assignment.Expr, st, summaries); tainted {
 				changed = st.raise(assignedTargetKey(assignment.Var), g) || changed
 			}
-			if g, tainted := exprTaint(assignment.Var, st, summaries); tainted {
+			if g, tainted := f.exprTaint(assignment.Var, st, summaries); tainted {
 				changed = st.raise(assignedTargetKey(assignment.Expr), g) || changed
 			}
 		}
 		for _, assignment := range f.concats {
-			if g, tainted := exprTaint(assignment.Expr, st, summaries); tainted {
+			if g, tainted := f.exprTaint(assignment.Expr, st, summaries); tainted {
 				changed = st.raise(assignedTargetKey(assignment.Var), g) || changed
 			}
 		}
@@ -583,12 +583,15 @@ func assignedTargetKey(target ast.Vertex) string {
 
 // exprTaint reports whether an expression carries remote content, and with
 // which proofs. It collects the subtree once and correlates decoder inputs by
-// source positions, without recursing over the parsed structure.
-func exprTaint(e ast.Vertex, st taintState, summaries summaryTables) (gradeSet, bool) {
+// source positions, without recursing over the parsed structure. f is the
+// scope e belongs to.
+func (f *scopeFacts) exprTaint(e ast.Vertex, st taintState, summaries summaryTables) (gradeSet, bool) {
 	if e == nil {
 		return gradeSet{}, false
 	}
-	return exprTaintFacts(collectScope(e), st, summaries)
+	sub := collectScope(e)
+	sub.fetches = f.fetches
+	return exprTaintFacts(sub, st, summaries)
 }
 
 func exprTaintFacts(sub *scopeFacts, st taintState, summaries summaryTables) (gradeSet, bool) {
@@ -601,9 +604,6 @@ func exprTaintFacts(sub *scopeFacts, st taintState, summaries summaryTables) (gr
 	// how its content was acquired.
 	decoderSpans := make([]nodeSpan, 0)
 	for _, call := range sub.callNodes {
-		if !decoders[calleeName(call.Function)] {
-			continue
-		}
 		for _, input := range decoderInputs(call) {
 			if span, ok := spanOf(input); ok {
 				decoderSpans = append(decoderSpans, span)
@@ -613,24 +613,22 @@ func exprTaintFacts(sub *scopeFacts, st taintState, summaries summaryTables) (gr
 	return activeTaint(sub, st, summaries, newSpanIndex(decoderSpans))
 }
 
-// decoderInputs returns only arguments that carry data through the decoder.
-// Most decoder APIs consume their payload in argument zero. pack is the
-// exception: argument zero is a format string and the values begin at one.
+// decoderInputs returns only arguments that carry data through the decoder,
+// and nothing for a call that is not a decoder. pack takes a format first and
+// any number of values after it, so every other argument is data.
 func decoderInputs(call *ast.ExprFunctionCall) []ast.Vertex {
-	start := 0
-	if calleeName(call.Function) == "pack" {
-		start = 1
-	}
-	if start >= len(call.Args) {
+	name := calleeName(call.Function)
+	param, ok := decoders[name]
+	if !ok {
 		return nil
 	}
-	inputs := make([]ast.Vertex, 0, len(call.Args)-start)
-	end := start + 1
-	if start == 1 {
-		end = len(call.Args)
+	if name != "pack" {
+		inputs, _ := boundArg(call.Args, 0, param)
+		return inputs
 	}
-	for _, argNode := range call.Args[start:end] {
-		if arg, ok := argNode.(*ast.Argument); ok {
+	inputs := make([]ast.Vertex, 0, len(call.Args))
+	for i, node := range call.Args {
+		if arg, isArg := node.(*ast.Argument); isArg && (i > 0 || arg.VariadicTkn != nil) {
 			inputs = append(inputs, arg.Expr)
 		}
 	}
@@ -1035,7 +1033,7 @@ func hasUnresolvableTaintedTarget(
 			}
 			span, positioned := spanOf(call)
 			if positioned && index.contains(span) {
-				if _, source := sourceGrade(call); source {
+				if _, source := f.sourceGrade(call); source {
 					return true, nil
 				}
 			}
@@ -1085,7 +1083,7 @@ func hasUnresolvableTaintedTarget(
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
-		if _, tainted := exprTaint(expr, st, summaries); tainted {
+		if _, tainted := f.exprTaint(expr, st, summaries); tainted {
 			return true, nil
 		}
 	}
@@ -1100,13 +1098,13 @@ func hasUnresolvableTaintedTarget(
 // filtered THROUGH it, because they are graded against this scope's taint
 // state and a nested declaration's own parameter or local was never part of
 // it. Same split, and same reason, as the return expressions in summaries.go.
-// wholeCalls is the resolved-call index built from the unfiltered whole-file
+// paths.calls is the resolved-call index built from the unfiltered whole-file
 // facts: the enclosing f correctly excludes nested declarations, so an index
 // rebuilt from f cannot resolve namespace-level aliases on the calls
 // deliberately kept from those declarations.
-func findFlows(
+func (paths *filePaths) findFlows(
 	ctx context.Context, f *scopeFacts, summaries summaryTables,
-	wholeCalls resolvedCallIndex, exclude *spanIndex,
+	exclude *spanIndex,
 ) ([]flowResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -1118,19 +1116,28 @@ func findFlows(
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	written := taintedWritePaths(f, st, summaries, wholeCalls, exclude)
+	// A path too deep to compare is reported beside the flows found without it.
+	written, deep := paths.taintedWritePaths(f, st, summaries, exclude)
 	out := make([]flowResult, 0, len(f.sinks))
 	for _, s := range f.sinks {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		sub := wholeCalls.apply(collectScope(s.expr)).withoutNestedDeclarationVars(exclude)
+		sub := paths.calls.apply(collectScope(s.expr)).withoutNestedDeclarationVars(exclude)
 		set, tainted := exprTaintFacts(sub, st, summaries)
 		if !tainted {
 			// A file this scope wrote from remote content and now includes
 			// by the same path expression executes that content just as a
 			// tainted variable would: the file is the carrier.
-			if ev, ok := written[pathExprKey(s.expr)]; ok && includeSink(s.kind) {
+			if len(written) == 0 || !includeSink(s.kind) {
+				continue
+			}
+			key, err := paths.pathExprKey(s.expr)
+			if err != nil {
+				deep = err
+				continue
+			}
+			if ev, ok := written[key]; ok {
 				identifiers, identifiersTruncated := identifiersFor(sub)
 				out = append(out, flowResult{
 					Result: Result{
@@ -1161,7 +1168,7 @@ func findFlows(
 			evidenceTruncated: sourceTruncated || identifiersTruncated,
 		})
 	}
-	return out, nil
+	return out, deep
 }
 
 // sourceLabel names the acquiring construct for evidence. It prefers a
@@ -1171,9 +1178,17 @@ func findFlows(
 // is matched via the same call-syntax-scoped lookup taintedLocals uses,
 // instead of guessing across the function/method namespaces.
 func sourceLabel(sub *scopeFacts, st taintState, summaries summaryTables) (string, bool) {
+	// A path previously classified as local may now have proof. Prefer
+	// existing evidence labels so the stronger proof keeps its identity.
+	var raised *ast.ExprFunctionCall
 	for _, call := range sub.callNodes {
 		if _, ok := sourceGrade(call); ok {
 			return sanitize(calleeName(call.Function), maxSegmentBytes)
+		}
+		if span, ok := spanOf(call); ok && raised == nil {
+			if _, found := sub.fetches[span]; found {
+				raised = call
+			}
 		}
 	}
 	names := make([]string, 0, len(sub.callSites))
@@ -1209,6 +1224,9 @@ func sourceLabel(sub *scopeFacts, st taintState, summaries summaryTables) (strin
 	sort.Strings(vars)
 	if len(vars) > 0 {
 		return sanitize("$"+vars[0], maxSegmentBytes)
+	}
+	if raised != nil {
+		return sanitize(calleeName(raised.Function), maxSegmentBytes)
 	}
 	return "unknown", false
 }
@@ -1333,7 +1351,7 @@ func activeTaint(sub *scopeFacts, st taintState, summaries summaryTables, decode
 		found = true
 	}
 	for _, call := range sub.callNodes {
-		if c, ok := sourceGrade(call); ok {
+		if c, ok := sub.sourceGrade(call); ok {
 			join(setOf(c), call)
 		}
 	}
@@ -1359,26 +1377,45 @@ type writtenEvidence struct {
 }
 
 // taintedWritePaths maps the path key of every file_put_contents whose data
-// argument is tainted in this scope to the evidence of that taint.
-func taintedWritePaths(
+// argument is tainted in this scope to the evidence of that taint. deep is set
+// when some path was too deep to render.
+func (paths *filePaths) taintedWritePaths(
 	f *scopeFacts, st taintState, summaries summaryTables,
-	wholeCalls resolvedCallIndex, exclude *spanIndex,
-) map[string]writtenEvidence {
+	exclude *spanIndex,
+) (out map[string]writtenEvidence, deep error) {
 	if len(f.fileWrites) == 0 {
-		return nil
+		return nil, nil
 	}
-	out := make(map[string]writtenEvidence, len(f.fileWrites))
+	out = make(map[string]writtenEvidence, len(f.fileWrites))
 	for _, w := range f.fileWrites {
-		key := pathExprKey(w.path)
+		// Every spread is a candidate for data. Select the evidence before
+		// rendering and hashing the shared path, which can itself be large.
+		var sub *scopeFacts
+		var c grade
+		for _, data := range w.data {
+			candidate := paths.calls.apply(collectScope(data)).withoutNestedDeclarationVars(exclude)
+			set, tainted := exprTaintFacts(candidate, st, summaries)
+			if !tainted {
+				continue
+			}
+			next := set.strongest()
+			if sub == nil || next.conf > c.conf {
+				sub, c = candidate, next
+			} else if next.stronger(c) {
+				c = next
+			}
+		}
+		if sub == nil {
+			continue
+		}
+		key, err := paths.pathExprKey(w.path)
+		if err != nil {
+			deep = err
+			continue
+		}
 		if key == "" {
 			continue
 		}
-		sub := wholeCalls.apply(collectScope(w.data)).withoutNestedDeclarationVars(exclude)
-		set, tainted := exprTaintFacts(sub, st, summaries)
-		if !tainted {
-			continue
-		}
-		c := set.strongest()
 		if prev, ok := out[key]; ok {
 			if !c.stronger(prev.value) {
 				continue
@@ -1394,7 +1431,7 @@ func taintedWritePaths(
 		source, truncated := sourceLabel(sub, st, summaries)
 		out[key] = writtenEvidence{source: source, value: c, truncated: truncated}
 	}
-	return out
+	return out, deep
 }
 
 func includeSink(kind string) bool {
@@ -1409,53 +1446,73 @@ func includeSink(kind string) bool {
 // and an include of the same path match syntactically: literals, magic
 // constants, constants, variables, concatenations and argument-less or
 // keyable calls. Anything else (a property, an array element, an unresolved
-// call) yields "" and never matches, so no guess can produce a flow.
-func pathExprKey(n ast.Vertex) string { return pathExprKeyAt(n, 0) }
-
-func pathExprKeyAt(n ast.Vertex, depth int) string {
-	if depth >= maxAnalysisDepth {
-		return ""
+// call) yields "" and never matches, so no guess can produce a flow. A path
+// nested too deeply to render is an error: whoever wrote the file chose the
+// depth, so it must not read as two different paths.
+func (paths *filePaths) pathExprKey(n ast.Vertex) (string, error) {
+	type part struct {
+		node  ast.Vertex
+		depth int
 	}
-	switch v := n.(type) {
-	case *ast.ScalarString:
-		return "s:" + string(v.Value)
-	case *ast.ScalarMagicConstant:
-		return "m:" + strings.ToLower(string(v.Value))
-	case *ast.ExprConstFetch:
-		return "c:" + strings.ToLower(calleeName(v.Const))
-	case *ast.ExprVariable:
-		name := varName(v.Name)
-		if name == "" {
-			return ""
-		}
-		return "v:" + name
-	case *ast.ExprBrackets:
-		return pathExprKeyAt(v.Expr, depth+1)
-	case *ast.ExprBinaryConcat:
-		left := pathExprKeyAt(v.Left, depth+1)
-		right := pathExprKeyAt(v.Right, depth+1)
-		if left == "" || right == "" {
-			return ""
-		}
-		return "(" + left + "." + right + ")"
-	case *ast.ExprFunctionCall:
-		name := calleeName(v.Function)
-		if name == "" {
-			return ""
-		}
-		parts := make([]string, 0, len(v.Args))
-		for _, a := range v.Args {
-			arg, ok := a.(*ast.Argument)
-			if !ok {
-				return ""
-			}
-			key := pathExprKeyAt(arg.Expr, depth+1)
-			if key == "" {
-				return ""
-			}
-			parts = append(parts, key)
-		}
-		return "f:" + strings.ToLower(name) + "(" + strings.Join(parts, ",") + ")"
+	var key strings.Builder
+	// Lengths keep punctuation inside strings distinct from syntax. Prefix
+	// order and call arity make the encoding unambiguous in one pass.
+	field := func(kind byte, text string) {
+		key.WriteByte(kind)
+		key.WriteString(strconv.Itoa(len(text)))
+		key.WriteByte(':')
+		key.WriteString(text)
 	}
-	return ""
+	work := []part{{n, 0}}
+	for len(work) > 0 {
+		p := work[len(work)-1]
+		work = work[:len(work)-1]
+		if p.depth >= maxAnalysisDepth {
+			return "", errLocalityDepth
+		}
+		switch v := p.node.(type) {
+		case *ast.ScalarString:
+			field('s', string(v.Value))
+		case *ast.ScalarMagicConstant:
+			field('m', foldName(string(v.Value)))
+		case *ast.ExprConstFetch:
+			keys := paths.definitions().constantKeys(v)
+			if len(keys) == 0 {
+				return "", nil
+			}
+			// A bare name this file does not define in its namespace is
+			// nearly always the global one, such as ABSPATH in a plugin.
+			field('c', keys[len(keys)-1])
+		case *ast.ExprVariable:
+			name := varName(v.Name)
+			if name == "" {
+				return "", nil
+			}
+			field('v', name)
+		case *ast.ExprBrackets:
+			work = append(work, part{v.Expr, p.depth + 1})
+		case *ast.ExprBinaryConcat:
+			key.WriteByte('.')
+			work = append(work, part{v.Right, p.depth + 1}, part{v.Left, p.depth + 1})
+		case *ast.ExprFunctionCall:
+			name := calleeName(v.Function)
+			if name == "" {
+				return "", nil
+			}
+			field('f', name)
+			field('n', strconv.Itoa(len(v.Args)))
+			for i := len(v.Args) - 1; i >= 0; i-- {
+				work = append(work, part{v.Args[i], p.depth})
+			}
+		case *ast.Argument:
+			if v.VariadicTkn != nil {
+				key.WriteByte('*')
+			}
+			field('a', identifierText(v.Name))
+			work = append(work, part{v.Expr, p.depth + 1})
+		default:
+			return "", nil
+		}
+	}
+	return key.String(), nil
 }

@@ -24,7 +24,8 @@ func TestFindFlowsDiscardsPartialResultsOnCancellation(t *testing.T) {
 	ctx := newCancelOnErrCheck(4)
 	t.Cleanup(ctx.cancel)
 
-	results, err := findFlows(ctx, facts, summaryTables{}, newResolvedCallIndex(facts), nil)
+	paths := filePaths{calls: newResolvedCallIndex(facts)}
+	results, err := paths.findFlows(ctx, facts, summaryTables{}, nil)
 	if err != context.Canceled {
 		t.Fatalf("error = %v, want context.Canceled", err)
 	}
@@ -526,7 +527,7 @@ func TestExprTaintHandlesDeepDecoderChain(t *testing.T) {
 	if len(f.assigns) != 2 {
 		t.Fatalf("assignments = %d, want 2", len(f.assigns))
 	}
-	confidence, tainted := exprTaint(f.assigns[1].Expr, taintState{"a": setOf(directGrade(ConfidenceHigh, BasisLiteral))}, summaryTables{})
+	confidence, tainted := f.exprTaint(f.assigns[1].Expr, taintState{"a": setOf(directGrade(ConfidenceHigh, BasisLiteral))}, summaryTables{})
 	if !tainted || confidence.strongest().conf != ConfidenceCertain {
 		t.Errorf("tainted=%t confidence=%v, want true/Certain", tainted, confidence)
 	}

@@ -64,9 +64,10 @@ var (
 		"realpath":               true,
 		"sys_get_temp_dir":       true,
 	}
-	pathTransforms = map[string]bool{
-		"dirname":         true,
-		"plugin_dir_path": true,
+	// pathTransforms map to the name of the parameter that holds the path.
+	pathTransforms = map[string]string{
+		"dirname":         "path",
+		"plugin_dir_path": "file",
 	}
 )
 
@@ -78,8 +79,22 @@ const (
 	localityRemote
 )
 
+// sourceGrade grades a call of this scope, using what is known about its path
+// from the rest of the file. Resolution only raises: a call it says nothing
+// about keeps the grade its own argument gives it.
+func (f *scopeFacts) sourceGrade(call *ast.ExprFunctionCall) (grade, bool) {
+	if len(f.fetches) > 0 {
+		if span, ok := spanOf(call); ok {
+			if g, raised := f.fetches[span]; raised {
+				return g, true
+			}
+		}
+	}
+	return sourceGrade(call)
+}
+
 // sourceGrade reports whether a call acquires remote content, how firmly
-// that was shown, and on what basis.
+// that was shown, and on what basis, judging by the call alone.
 func sourceGrade(call *ast.ExprFunctionCall) (grade, bool) {
 	name := calleeName(call.Function)
 	if alwaysRemote[name] {
@@ -89,14 +104,11 @@ func sourceGrade(call *ast.ExprFunctionCall) (grade, bool) {
 		return grade{}, false
 	}
 	unresolved := directGrade(ConfidenceLow, BasisUnresolved)
-	if len(call.Args) == 0 {
+	path, certain := boundArg(call.Args, 0, "filename")
+	if !certain {
 		return unresolved, true
 	}
-	arg, ok := call.Args[0].(*ast.Argument)
-	if !ok {
-		return unresolved, true
-	}
-	switch argLocality(arg.Expr) {
+	switch argLocality(path[0]) {
 	case localityLocal:
 		return grade{}, false
 	case localityRemote:
@@ -179,14 +191,15 @@ func staticTextAt(n ast.Vertex, depth int) (string, bool) {
 		if localPathResults[name] {
 			return name, true
 		}
-		if !pathTransforms[name] || len(v.Args) == 0 {
-			return "", false
-		}
-		arg, ok := v.Args[0].(*ast.Argument)
+		param, ok := pathTransforms[name]
 		if !ok {
 			return "", false
 		}
-		return staticTextAt(arg.Expr, depth+1)
+		path, certain := boundArg(v.Args, 0, param)
+		if !certain {
+			return "", false
+		}
+		return staticTextAt(path[0], depth+1)
 	case *ast.ScalarMagicConstant:
 		return strings.ToLower(string(v.Value)), true
 	}

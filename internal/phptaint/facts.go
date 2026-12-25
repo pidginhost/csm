@@ -11,10 +11,13 @@ import (
 )
 
 // callSinks are code-execution sinks that appear as ordinary function calls,
-// mapped to the index of the argument that gets executed. assert() evaluates
-// its first argument on PHP 7, which hosts still run; create_function()
-// evaluates the code in its second argument.
-var callSinks = map[string]int{"assert": 0, "create_function": 1}
+// mapped to the parameter that gets executed. assert() evaluates its first
+// argument on PHP 7, which hosts still run; create_function() evaluates the
+// code in its second argument.
+var callSinks = map[string]struct {
+	index int
+	param string
+}{"assert": {0, "assertion"}, "create_function": {1, "code"}}
 
 // alwaysBoolPredicates are PHP builtins whose return type is bool for every
 // input. A call to one cannot hand assert() a string to execute.
@@ -124,6 +127,9 @@ type scopeFacts struct {
 	// of a different one or of the bare base object.
 	propNodes []ast.Vertex
 	writes    []ast.Vertex
+	// fetches is the whole file's set of fetch calls whose path was resolved,
+	// shared by every scope; see sourceGrade.
+	fetches fetchGrades
 	// fileWrites holds every file_put_contents(path, data) call in this
 	// scope. It is the bridge the fetch-write-include dropper relies on:
 	// remote content lands in a local file that an include then executes
@@ -171,6 +177,7 @@ type factVisitor struct {
 	visitor.Null
 	f               *scopeFacts
 	functionAliases map[string]string
+	joinedNames     *nameJoiner
 	// exclude, when set, marks the position spans of nested declarations
 	// this scope must not absorb facts from. The library traverser recurses
 	// unconditionally through control-flow wrappers (if/while/switch/try/
@@ -210,13 +217,13 @@ func (v *factVisitor) StmtUse(n *ast.StmtUseList) {
 	for _, useNode := range n.Uses {
 		use, ok := useNode.(*ast.StmtUse)
 		if ok {
-			v.addFunctionAlias(n.Type, nil, use)
+			v.addFunctionAlias(n.Type, "", use)
 		}
 	}
 }
 
 func (v *factVisitor) StmtGroupUse(n *ast.StmtGroupUseList) {
-	prefix, _ := n.Prefix.(*ast.Name)
+	prefix := foldName(identifierText(n.Prefix))
 	for _, useNode := range n.Uses {
 		use, ok := useNode.(*ast.StmtUse)
 		if ok {
@@ -225,7 +232,7 @@ func (v *factVisitor) StmtGroupUse(n *ast.StmtGroupUseList) {
 	}
 }
 
-func (v *factVisitor) addFunctionAlias(listType ast.Vertex, prefix *ast.Name, use *ast.StmtUse) {
+func (v *factVisitor) addFunctionAlias(listType ast.Vertex, prefix string, use *ast.StmtUse) {
 	useType := listType
 	if use.Type != nil {
 		useType = use.Type
@@ -238,19 +245,20 @@ func (v *factVisitor) addFunctionAlias(listType ast.Vertex, prefix *ast.Name, us
 	if !ok || len(name.Parts) == 0 {
 		return
 	}
-	parts := make([]ast.Vertex, 0, len(name.Parts)+4)
-	if prefix != nil {
-		parts = append(parts, prefix.Parts...)
+	if v.joinedNames == nil {
+		v.joinedNames = &nameJoiner{left: maxJoinedNameBytes}
 	}
-	parts = append(parts, name.Parts...)
-	target := joinNameParts(parts)
+	target := v.joinedNames.join(prefix, joinNameParts(name.Parts))
+	if v.joinedNames.exhausted() {
+		v.f.precisionLoss[errLocalityState.Error()] = true
+	}
 	alias := ""
 	if use.Alias != nil {
 		alias = calleeName(use.Alias)
 	} else if last, ok := name.Parts[len(name.Parts)-1].(*ast.NamePart); ok {
-		alias = strings.ToLower(string(last.Value))
+		alias = foldName(string(last.Value))
 	}
-	if alias == "" || target == "" {
+	if alias == "" {
 		return
 	}
 	if v.functionAliases == nil {
@@ -312,50 +320,53 @@ func (v *factVisitor) ExprFunctionCall(n *ast.ExprFunctionCall) {
 	// assertArgumentCouldBeString for why a boolean-shaped argument (a
 	// comparison, a logical operator, instanceof, ...) is not a
 	// code-execution sink on any PHP version this analyzer targets.
-	if sink, ok := callSinkSite(name, n); ok {
-		v.f.sinks = append(v.f.sinks, sink)
-	}
-	if w, ok := callFileWriteSite(name, n); ok {
-		v.f.fileWrites = append(v.f.fileWrites, w)
-	}
+	v.f.sinks = append(v.f.sinks, callSinkSites(name, n)...)
+	v.f.fileWrites = append(v.f.fileWrites, callFileWriteSites(name, n)...)
 }
 
 // fileWriteSite is one file_put_contents(path, data) call.
 type fileWriteSite struct {
 	path ast.Vertex
-	data ast.Vertex
+	data []ast.Vertex
 }
 
 // fileWriteCalls write their second argument to the path in their first.
 var fileWriteCalls = map[string]bool{"file_put_contents": true}
 
-func callFileWriteSite(name string, node ast.Vertex) (fileWriteSite, bool) {
+func callFileWriteSites(name string, node ast.Vertex) []fileWriteSite {
 	call, ok := node.(*ast.ExprFunctionCall)
-	if !ok || !fileWriteCalls[name] || len(call.Args) < 2 {
-		return fileWriteSite{}, false
+	if !ok || !fileWriteCalls[name] {
+		return nil
 	}
-	pathArg, okPath := call.Args[0].(*ast.Argument)
-	dataArg, okData := call.Args[1].(*ast.Argument)
-	if !okPath || !okData {
-		return fileWriteSite{}, false
+	path, certain := boundArg(call.Args, 0, "filename")
+	if !certain {
+		return nil
 	}
-	return fileWriteSite{path: pathArg.Expr, data: dataArg.Expr}, true
+	data, _ := boundArg(call.Args, 1, "data")
+	if len(data) == 0 {
+		return nil
+	}
+	return []fileWriteSite{{path: path[0], data: data}}
 }
 
-func callSinkSite(name string, node ast.Vertex) (sinkSite, bool) {
+func callSinkSites(name string, node ast.Vertex) []sinkSite {
 	call, ok := node.(*ast.ExprFunctionCall)
 	if !ok {
-		return sinkSite{}, false
+		return nil
 	}
-	idx, ok := callSinks[name]
-	if !ok || len(call.Args) <= idx {
-		return sinkSite{}, false
+	executed, ok := callSinks[name]
+	if !ok {
+		return nil
 	}
-	arg, ok := call.Args[idx].(*ast.Argument)
-	if !ok || (name == "assert" && !assertArgumentCouldBeString(arg.Expr)) {
-		return sinkSite{}, false
+	var sites []sinkSite
+	exprs, certain := boundArg(call.Args, executed.index, executed.param)
+	for _, expr := range exprs {
+		if certain && name == "assert" && !assertArgumentCouldBeString(expr) {
+			continue
+		}
+		sites = append(sites, sinkSite{kind: name, expr: expr})
 	}
-	return sinkSite{kind: name, expr: arg.Expr}, true
+	return sites
 }
 
 // resolveFunctionAlias resolves a call target through this scope's
@@ -378,13 +389,14 @@ func (v *factVisitor) resolveFunctionAlias(call *ast.ExprFunctionCall) (string, 
 	if !ok {
 		return name, call
 	}
-	parts := strings.Split(target, "\\")
-	canonical := make([]ast.Vertex, 0, len(parts))
-	for _, part := range parts {
-		canonical = append(canonical, &ast.NamePart{Value: []byte(part)})
+	// A long import can be used at every call. Once the name budget is
+	// spent, keep its alias from falling back to an unrelated builtin.
+	if len(target) > len(name) && !v.joinedNames.charge(len(target)) {
+		v.f.precisionLoss[errLocalityState.Error()] = true
+		target = ""
 	}
 	resolved := *call
-	resolved.Function = &ast.NameFullyQualified{Parts: canonical}
+	resolved.Function = &ast.NameFullyQualified{Parts: []ast.Vertex{&ast.NamePart{Value: []byte(target)}}}
 	return target, &resolved
 }
 
@@ -687,12 +699,24 @@ type namedNodeSpan struct {
 type resolvedCallIndex struct {
 	functions map[nodeSpan]*ast.ExprFunctionCall
 	sites     map[nodeSpan]callSite
+	fetches   fetchGrades
+}
+
+// resolve returns the call under its canonical name.
+func (index resolvedCallIndex) resolve(call *ast.ExprFunctionCall) *ast.ExprFunctionCall {
+	if span, ok := spanOf(call); ok {
+		if resolved, found := index.functions[span]; found {
+			return resolved
+		}
+	}
+	return call
 }
 
 func newResolvedCallIndex(f *scopeFacts) resolvedCallIndex {
 	index := resolvedCallIndex{
 		functions: make(map[nodeSpan]*ast.ExprFunctionCall, len(f.callNodes)),
 		sites:     make(map[nodeSpan]callSite, len(f.callSites)),
+		fetches:   f.fetches,
 	}
 	for _, call := range f.callNodes {
 		if span, ok := spanOf(call); ok {
@@ -709,13 +733,10 @@ func newResolvedCallIndex(f *scopeFacts) resolvedCallIndex {
 
 func (index resolvedCallIndex) apply(f *scopeFacts) *scopeFacts {
 	out := *f
+	out.fetches = index.fetches
 	out.callNodes = append([]*ast.ExprFunctionCall(nil), f.callNodes...)
 	for i, call := range out.callNodes {
-		if span, ok := spanOf(call); ok {
-			if resolved, found := index.functions[span]; found {
-				out.callNodes[i] = resolved
-			}
-		}
+		out.callNodes[i] = index.resolve(call)
 	}
 	out.callSites = append([]callSite(nil), f.callSites...)
 	for i, call := range out.callSites {
@@ -729,6 +750,7 @@ func (index resolvedCallIndex) apply(f *scopeFacts) *scopeFacts {
 	for _, call := range out.callSites {
 		out.calls[call.name] = true
 	}
+	out.fileWrites = nil
 	out.sinks = make([]sinkSite, 0, len(f.sinks))
 	for _, sink := range f.sinks {
 		if _, callSink := callSinks[sink.kind]; !callSink {
@@ -736,9 +758,8 @@ func (index resolvedCallIndex) apply(f *scopeFacts) *scopeFacts {
 		}
 	}
 	for _, call := range out.callSites {
-		if sink, ok := callSinkSite(call.name, call.node); ok {
-			out.sinks = append(out.sinks, sink)
-		}
+		out.sinks = append(out.sinks, callSinkSites(call.name, call.node)...)
+		out.fileWrites = append(out.fileWrites, callFileWriteSites(call.name, call.node)...)
 	}
 	return &out
 }
@@ -1048,7 +1069,7 @@ func calleeName(n ast.Vertex) string {
 	case *ast.NameFullyQualified:
 		return joinNameParts(v.Parts)
 	case *ast.Identifier:
-		return strings.ToLower(string(v.Value))
+		return foldName(string(v.Value))
 	}
 	return ""
 }
@@ -1060,7 +1081,7 @@ func joinNameParts(parts []ast.Vertex) string {
 			out = append(out, string(np.Value))
 		}
 	}
-	return strings.ToLower(strings.Join(out, "\\"))
+	return foldName(strings.Join(out, "\\"))
 }
 
 // varName renders a variable's name. The parser's T_VARIABLE token includes

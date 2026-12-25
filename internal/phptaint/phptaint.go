@@ -15,6 +15,7 @@ package phptaint
 
 import (
 	"context"
+	"slices"
 	"sort"
 
 	"github.com/VKCOM/php-parser/pkg/ast"
@@ -117,7 +118,8 @@ type Basis string
 const (
 	// BasisAlwaysRemote: the acquiring call can only read over the network.
 	BasisAlwaysRemote Basis = "always-remote"
-	// BasisLiteral: the path argument's exact text carries a remote scheme.
+	// BasisLiteral: text in the file gives the path a remote scheme, in the
+	// call itself or in a value the path can hold.
 	BasisLiteral Basis = "literal"
 	// BasisDecoded: the scheme appears only after PHP escape or builtin decoding.
 	BasisDecoded Basis = "decoded"
@@ -270,6 +272,33 @@ func Analyze(ctx context.Context, src []byte) Report {
 	return recovered(func() Report { return analyze(ctx, src) })
 }
 
+// incomplete reports an analysis that stopped early: at one of the analyzer's
+// own limits, or because the caller withdrew.
+func incomplete(err error) Report {
+	switch err {
+	case errSummaryLimit, errLocalityState, errLocalityDepth:
+		return Report{Status: StatusResourceLimit, Reason: err.Error()}
+	}
+	return Report{Status: StatusCanceled, Reason: err.Error()}
+}
+
+// filePaths shares whole-file name resolution across scopes. Build the
+// definition index only for an undecided fetch or a constant in a path
+// that needs comparing. Both uses spend the same name budget.
+type filePaths struct {
+	root  ast.Vertex
+	tree  declTree
+	calls resolvedCallIndex
+	index *definitionIndex
+}
+
+func (p *filePaths) definitions() *definitionIndex {
+	if p.index == nil {
+		p.index = indexDefinitions(p.root, p.tree, p.calls)
+	}
+	return p.index
+}
+
 func analyze(ctx context.Context, src []byte) Report {
 	if len(src) > MaxSourceBytes {
 		return Report{Status: StatusOversize, Reason: "source exceeds maximum analyzed size"}
@@ -320,14 +349,25 @@ func analyze(ctx context.Context, src []byte) Report {
 	if err := ctx.Err(); err != nil {
 		return Report{Status: StatusCanceled, Reason: err.Error()}
 	}
-	callIndex := newResolvedCallIndex(all)
+	paths := filePaths{root: root, tree: tree, calls: newResolvedCallIndex(all)}
+	// gap is a limit reached while following paths. The rest of the analysis
+	// does not need them, so it goes on and may still prove a flow.
+	var gap error
+	var depthGap bool
+	fetches, err := paths.resolveFetches(ctx, all)
+	if err == errLocalityState {
+		gap = err
+	} else if err != nil {
+		return incomplete(err)
+	}
+	all.fetches, paths.calls.fetches = fetches, fetches
+	if len(all.fileWrites) == 0 {
+		paths.index = nil
+	}
 
 	summaries, loss, err := functionSummaries(ctx, all)
 	if err != nil {
-		if err == errSummaryLimit {
-			return Report{Status: StatusResourceLimit, Reason: err.Error()}
-		}
-		return Report{Status: StatusCanceled, Reason: err.Error()}
+		return incomplete(err)
 	}
 
 	// Each scope below excludes every declaration nested inside it except,
@@ -336,15 +376,17 @@ func analyze(ctx context.Context, src []byte) Report {
 	// itself. exclusionFor derives this from tree by lookup rather than by
 	// rescanning the file's declarations for every scope.
 	topExclude := tree.exclusionFor(nil)
-	top := callIndex.apply(collectTopLevel(root, &topExclude))
+	top := paths.calls.apply(collectTopLevel(root, &topExclude))
 	// factsByScope keeps the facts each loop below already builds, keyed by the
 	// declaration they belong to (nil for the top level). Nothing here
 	// re-collects: this only retains what would otherwise be discarded, so a
 	// closure can later ask what its enclosing scope held.
 	factsByScope := map[ast.Vertex]*scopeFacts{nil: top}
-	flows, err := findFlows(ctx, top, summaries, callIndex, &topExclude)
-	if err != nil {
-		return Report{Status: StatusCanceled, Reason: err.Error()}
+	flows, err := paths.findFlows(ctx, top, summaries, &topExclude)
+	if err == errLocalityDepth {
+		depthGap = true
+	} else if err != nil {
+		return incomplete(err)
 	}
 	// droppedTaint tracks whether ANY scope assigns tainted content to a
 	// target this package cannot key (see hasUnresolvableTaintedTarget):
@@ -360,7 +402,7 @@ func analyze(ctx context.Context, src []byte) Report {
 	// them to the exact RHS being checked.
 	droppedTaint, err := hasUnresolvableTaintedTarget(ctx, top, summaries)
 	if err != nil {
-		return Report{Status: StatusCanceled, Reason: err.Error()}
+		return incomplete(err)
 	}
 
 	// Sinks inside function bodies count too, each against its own state.
@@ -374,10 +416,12 @@ func analyze(ctx context.Context, src []byte) Report {
 			return err
 		}
 		exclude := tree.exclusionFor(scope)
-		body := callIndex.apply(collectOwnStmts(stmts, &exclude))
+		body := paths.calls.apply(collectOwnStmts(stmts, &exclude))
 		factsByScope[scope] = body
-		bodyFlows, err := findFlows(ctx, body, summaries, callIndex, &exclude)
-		if err != nil {
+		bodyFlows, err := paths.findFlows(ctx, body, summaries, &exclude)
+		if err == errLocalityDepth {
+			depthGap, err = true, nil
+		} else if err != nil {
 			return err
 		}
 		flows = append(flows, bodyFlows...)
@@ -388,13 +432,13 @@ func analyze(ctx context.Context, src []byte) Report {
 	}
 	for _, fn := range all.funcs {
 		if err := analyzeScope(fn, fn.Stmts); err != nil {
-			return Report{Status: StatusCanceled, Reason: err.Error()}
+			return incomplete(err)
 		}
 	}
 	for _, m := range all.methods {
 		// StmtClassMethod carries ONE Stmt vertex, not a Stmts slice.
 		if err := analyzeScope(m, methodStmts(m.Stmt)); err != nil {
-			return Report{Status: StatusCanceled, Reason: err.Error()}
+			return incomplete(err)
 		}
 	}
 	// Closures are the most common nested scope in real PHP (WordPress hooks,
@@ -406,7 +450,7 @@ func analyze(ctx context.Context, src []byte) Report {
 	// closure's own sinks entirely -- see the closures field doc in facts.go.
 	for _, cl := range all.closures {
 		if err := analyzeScope(cl, cl.Stmts); err != nil {
-			return Report{Status: StatusCanceled, Reason: err.Error()}
+			return incomplete(err)
 		}
 	}
 	// An arrow function's body is a single implicit-return expression rather
@@ -414,11 +458,11 @@ func analyze(ctx context.Context, src []byte) Report {
 	// of nested scope as a closure and needs the same two-sided treatment.
 	for _, af := range all.arrowFuncs {
 		if err := analyzeScope(af, arrowFunctionBody(af)); err != nil {
-			return Report{Status: StatusCanceled, Reason: err.Error()}
+			return incomplete(err)
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return Report{Status: StatusCanceled, Reason: err.Error()}
+		return incomplete(err)
 	}
 
 	capturedTaint, captureErr := hasDroppedCapture(ctx, all, tree, factsByScope, summaries)
@@ -431,7 +475,28 @@ func analyze(ctx context.Context, src []byte) Report {
 	if capturedTaint {
 		loss = append(loss, "closure-capture")
 	}
-	if droppedTaint || capturedTaint {
+	if depthGap {
+		loss = append(loss, errLocalityDepth.Error())
+	}
+	if paths.index != nil && paths.index.joiner.exhausted() {
+		gap = errLocalityState
+	}
+	if all.precisionLoss[errLocalityState.Error()] {
+		gap = errLocalityState
+	} else if gap != nil {
+		loss = append(loss, gap.Error())
+	}
+	if depthGap || gap != nil {
+		// Without a proven flow the file was not fully examined: whatever the
+		// limit cut off could be one.
+		if !slices.ContainsFunc(flows, func(f flowResult) bool { return f.Confidence >= ConfidenceHigh }) {
+			if gap != nil {
+				return incomplete(gap)
+			}
+			return incomplete(errLocalityDepth)
+		}
+	}
+	if droppedTaint || capturedTaint || depthGap || gap != nil {
 		// loss is already sorted (functionSummaries sorts it); re-sort once
 		// after appending rather than inserting in place, so this stays a
 		// single obviously-correct call regardless of where the appended

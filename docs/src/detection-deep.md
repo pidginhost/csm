@@ -300,14 +300,33 @@ It follows the value through:
 - function and method boundaries
 - a `file_put_contents` write into an `include` of the same path expression
 
+When comparing the write and include paths, CSM resolves constants using the namespace and imports at each use. In the global namespace, `ABSPATH` and `\ABSPATH` match unless an import changes the meaning of `ABSPATH`. In a named namespace, a bare name means the namespace constant if the file defines it, and the global constant otherwise.
+
 ### Remote sources
 
 | Call | When it is a remote source |
 |------|----------------------------|
 | `curl_exec`, `curl_multi_getcontent`, `wp_remote_get`, `wp_remote_retrieve_body`, `fsockopen` | Always, whatever the argument. |
-| `file_get_contents`, `fopen` | Only when the argument carries an HTTP, HTTPS, FTP, FTPS, `php://input`, or `data://` scheme. |
+| `file_get_contents`, `fopen` | When the path can carry an HTTP, HTTPS, FTP, FTPS, `php://input`, or `data://` scheme, or starts with a value the requester sends. |
 
-`file_get_contents` and `fopen` are dual-use. Only these two calls have their argument inspected. A call whose argument is clearly local is a local read. A call whose argument cannot be resolved either way is reported as a Warning (see [Severity](#severity)).
+`file_get_contents` and `fopen` are dual-use. Only these two calls have their path inspected. A path written in the call that is clearly local is a local read. A path that cannot be resolved either way is reported as a Warning (see [Severity](#severity)).
+
+#### How the path is followed
+
+The path does not have to be written in the call. The analyzer follows it through:
+
+- variables, references, constants and class constants in the same file
+- array elements, `foreach` and list assignments
+- conditional expressions, `??` and `match`
+- joined and interpolated text, including an address split into pieces
+
+If any value the path can have is remote, the fetch counts as remote. The analyzer considers assignments in the same scope in any order, including assignments inside conditions.
+
+Constant and class names follow the namespace and imports in effect at the read. An array lookup uses the specified key when known. A dynamic key can select any element. Unpacking preserves string keys and renumbers numeric keys. When the position is uncertain, several numeric elements can be candidates.
+
+A request value counts when the path begins with it: a query, form or cookie value, or a request header. Behind a fixed directory it does not, because the requester then cannot choose another server.
+
+The analyzer does not follow a path through object properties, function parameters or decoding functions. Such a path stays unresolved, and so does one held in a variable that is in fact local.
 
 Not every `php://` stream counts as remote:
 
@@ -324,8 +343,8 @@ A finding's severity follows how firmly the source was shown to be remote.
 | Evidence | Severity |
 |----------|----------|
 | A decoder-confirmed remote fetch reaches execution | Critical |
-| The fetch carries a remote URL | High |
-| A dual-use call whose argument could not be resolved either way | Warning, for review |
+| The fetch reads a remote URL, or a path the requester chooses | High |
+| A dual-use call whose path could not be resolved either way | Warning, for review |
 
 When one file contains several flows, its strongest flow sets the severity. Legitimate template compilers and cache layers land in the Warning group, so it stays visible without paging anyone.
 
@@ -338,11 +357,11 @@ The basis says how the source was identified:
 | Basis | Meaning |
 |-------|---------|
 | `always-remote` | The call can only read over the network. |
-| `literal` | The argument text carries a remote scheme. |
+| `literal` | Text in the file gives the path a remote scheme. |
 | `decoded` | The scheme appears only after escape or builtin decoding. |
 | `request` | A requester can supply the start of the path. |
 | `call-argument` | A call site in the same file passes the remote argument. |
-| `unresolved` | The analyzer could not decide whether the argument is local or remote. |
+| `unresolved` | The analyzer could not decide whether the path is local or remote. |
 
 The basis describes the strongest proof that reaches the sink. That proof can come from a different source call than the one the flow names. Some basis values appear only in later versions.
 
@@ -364,6 +383,8 @@ Only two outcomes mean a file was actually examined:
 | **not candidate** | A fast pre-check proved the file cannot contain a reportable flow, without needing to parse it. |
 
 Every other outcome is a coverage gap, not a clean result: oversize, a parse failure, a parser recovery that produced only a partial tree, an internal resource limit, cancellation, or an internal error. Never read a gap as "nothing to see here."
+
+A file too complex to follow every path in it is a coverage gap too, unless another flow in it is already proven High or Critical. Then the finding is reported, and its details list the limits reached under "reduced precision".
 
 Coverage the scan could not reach is reported as `php_taint_scan_incomplete`. It names how many files were affected and why:
 
