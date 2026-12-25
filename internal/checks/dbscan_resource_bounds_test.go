@@ -122,7 +122,7 @@ func TestCheckDatabaseContentRejectsOversizedWPConfig(t *testing.T) {
 func TestParseWPConfigRejectsNonRegularFilesWithoutBlocking(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "target.php")
-	if err := os.WriteFile(target, []byte("define('DB_NAME', 'victim');\n"), 0o600); err != nil {
+	if err := os.WriteFile(target, []byte("<?php\ndefine('DB_NAME', 'victim');\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	symlink := filepath.Join(dir, "symlink.php")

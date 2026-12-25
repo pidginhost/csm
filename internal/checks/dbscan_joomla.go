@@ -4,10 +4,10 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/cmsconfig"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/mysqlclient"
 	"github.com/pidginhost/csm/internal/state"
@@ -18,14 +18,11 @@ import (
 // Discovery: glob /home/*/public_html/configuration.php and
 // verify the file contains `class JConfig` -- the canonical marker
 // for a Joomla site, distinguishing it from PHP files that happen
-// to share the configuration.php filename. Credentials are read
-// via regex over public-property assignments (`public $host = ...;`)
-// rather than PHP eval; the parser ignores anything outside the
-// JConfig class body.
+// to share the configuration.php filename. CSM reads the public
+// properties of JConfig without running the file.
 //
-// Scanned tables (all prefixed; the prefix is operator-controlled
-// via configuration.php's $dbprefix and defaults to `jos_` /
-// `<random>_` on fresh installs):
+// Scanned tables use jos_ when dbprefix is absent and no prefix
+// when it is explicitly empty.
 //
 //   <prefix>extensions    params blob -- live_site, sitename,
 //                         offline_message are common hijack targets
@@ -43,12 +40,6 @@ import (
 //                                              an article body
 //   joomla_admin_injection       (Critical) -- rogue Super User
 //                                              account
-
-// jConfigCredsPattern parses a `public $foo = 'value';` line
-// (single OR double quotes). Anchored to the start of the line so
-// arbitrary text inside string literals further along can't be
-// misread as a credential.
-var jConfigCredsPattern = regexp.MustCompile(`^\s*public\s+\$(\w+)\s*=\s*['"]([^'"]*)['"]\s*;`)
 
 // joomlaSuperUserGroupID is the canonical group id for "Super Users"
 // in vanilla Joomla 3+. Operators on hardened installs may have
@@ -120,9 +111,6 @@ func scanJoomlaInstall(ctx context.Context, path string, store *state.Store) []a
 	creds.ctx = ctx
 	creds.queryState = new(dbQueryState)
 	prefix := creds.dbPrefix
-	if prefix == "" {
-		prefix = "jos_"
-	}
 
 	var findings []alert.Finding
 	findings = append(findings, scanJoomlaExtensions(account, creds, prefix)...)
@@ -144,38 +132,26 @@ func looksLikeJoomlaConfig(ctx context.Context, path string) (bool, error) {
 	return strings.Contains(strings.ToLower(string(data)), "class jconfig"), nil
 }
 
-// parseJConfig reads configuration.php and pulls credentials out of
-// the public-property assignments. Lines outside the class body
-// (PHP comments, namespaced statements, etc.) are tolerated
-// silently because the regex is line-anchored to "public $foo = ...".
+// parseJConfig returns the login in the public properties of JConfig.
 func parseJConfig(ctx context.Context, path string) (jConfigCreds, error) {
 	creds := jConfigCreds{path: path}
-	data, err := readCMSConfig(ctx, path)
+	config, err := evalCMSConfig(ctx, path, cmsconfig.Options{Class: "JConfig"})
 	if err != nil {
 		return creds, err
 	}
-	for _, line := range strings.Split(string(data), "\n") {
-		m := jConfigCredsPattern.FindStringSubmatch(line)
-		if m == nil {
-			continue
-		}
-		switch strings.ToLower(m[1]) {
-		case "host":
-			creds.dbHost = m[2]
-		case "user":
-			creds.dbUser = m[2]
-		case "password":
-			creds.dbPass = m[2]
-		case "db":
-			creds.dbName = m[2]
-		case "dbprefix":
-			creds.dbPrefix = m[2]
-		}
+	var text configText
+	found := jConfigCreds{
+		path:     path,
+		dbHost:   text.host(config.Property("host"), cmsconfig.Value{}),
+		dbUser:   text.get(config.Property("user"), ""),
+		dbPass:   text.get(config.Property("password"), ""),
+		dbName:   text.get(config.Property("db"), ""),
+		dbPrefix: text.prefix(config.Property("dbprefix"), "jos_"),
 	}
-	if creds.dbHost == "" {
-		creds.dbHost = "localhost"
+	if text.err != nil {
+		return creds, text.err
 	}
-	return creds, nil
+	return found, nil
 }
 
 // scanJoomlaExtensions queries the extensions table for params

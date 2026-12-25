@@ -685,18 +685,6 @@ func FuzzPHPCodeOnly(f *testing.F) {
 	})
 }
 
-func FuzzExtractPHPString(f *testing.F) {
-	f.Add(" 'hello');")
-	f.Add(` "world");`)
-	f.Add(`'first' "second"`)
-	f.Add(`'unclosed "fallback";`)
-	f.Add("no quotes here")
-	f.Add("")
-	f.Fuzz(func(t *testing.T, s string) {
-		_ = extractPHPString(s)
-	})
-}
-
 func FuzzCanonicalSuperglobalAliases(f *testing.F) {
 	for _, code := range []string{
 		`${'_POST'}['x']`,

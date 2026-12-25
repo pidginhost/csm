@@ -22,6 +22,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM reports when site files, mail filters, mail headers, database results or service replies are too large to check in full.
 - CSM checks the date on verdict callback replies more strictly.
 - CSM masks more passwords and tokens in the process command lines it records.
+- Database checks and cleanup now read CMS settings the way the site does, and skip a site when its settings cannot be determined.
 
 ### Added
 

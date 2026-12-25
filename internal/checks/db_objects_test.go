@@ -347,7 +347,7 @@ func TestCheckDatabaseObjectsRanksWPConfigsByMtime(t *testing.T) {
 			t.Fatal(err)
 		}
 		schema := extractUser(filepath.Dir(path)) + "_wp"
-		body := "define('DB_NAME','" + schema + "');\ndefine('DB_USER','" + schema + "');\n"
+		body := "<?php\ndefine('DB_NAME','" + schema + "');\ndefine('DB_USER','" + schema + "');\n"
 		if err := os.WriteFile(realPath, []byte(body), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -418,7 +418,7 @@ func TestCheckDatabaseObjectsUsesAccountScanMaxFilesAfterMtimeRank(t *testing.T)
 			t.Fatal(err)
 		}
 		schema := extractUser(filepath.Dir(path)) + "_wp"
-		body := "define('DB_NAME','" + schema + "');\ndefine('DB_USER','" + schema + "');\n"
+		body := "<?php\ndefine('DB_NAME','" + schema + "');\ndefine('DB_USER','" + schema + "');\n"
 		if err := os.WriteFile(realPath, []byte(body), 0o644); err != nil {
 			t.Fatal(err)
 		}

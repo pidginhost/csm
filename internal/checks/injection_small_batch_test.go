@@ -9,50 +9,6 @@ import (
 	"testing"
 )
 
-// extractPHPString — pure string parser that pulls the FIRST quoted value.
-// Callers (parseKeyString) strip the key prefix first, so these inputs
-// mimic the "value half" of a `define('KEY', 'value')` line.
-
-func TestExtractPHPStringSingleQuoted(t *testing.T) {
-	if got := extractPHPString(" 'hello');"); got != "hello" {
-		t.Errorf("single-quoted = %q, want %q", got, "hello")
-	}
-}
-
-func TestExtractPHPStringDoubleQuoted(t *testing.T) {
-	if got := extractPHPString(` "world");`); got != "world" {
-		t.Errorf("double-quoted = %q, want %q", got, "world")
-	}
-}
-
-func TestExtractPHPStringFirstQuoteTypeWins(t *testing.T) {
-	// Single quote appears first — returns single-quoted content even
-	// when a double-quoted string follows.
-	if got := extractPHPString(`'first' "second"`); got != "first" {
-		t.Errorf("first-quote type wins = %q, want %q", got, "first")
-	}
-}
-
-func TestExtractPHPStringFallsBackToDoubleWhenSingleClosureMissing(t *testing.T) {
-	// Opening single quote but no closing single quote → function
-	// continues to the double-quote iteration.
-	if got := extractPHPString(`'unclosed "fallback";`); got != "fallback" {
-		t.Errorf("unclosed-single + double = %q, want %q", got, "fallback")
-	}
-}
-
-func TestExtractPHPStringNoQuotesReturnsEmpty(t *testing.T) {
-	if got := extractPHPString("no quotes here"); got != "" {
-		t.Errorf("plain string = %q, want empty", got)
-	}
-}
-
-func TestExtractPHPStringEmptyInputReturnsEmpty(t *testing.T) {
-	if got := extractPHPString(""); got != "" {
-		t.Errorf("empty input = %q, want empty", got)
-	}
-}
-
 // fileContentHash — osFS.ReadFile + sha256.
 
 func TestFileContentHashSuccess(t *testing.T) {

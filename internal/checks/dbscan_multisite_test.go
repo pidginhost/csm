@@ -84,36 +84,6 @@ func TestParseWPConfigMultisiteFalseLiteralIsFalse(t *testing.T) {
 	}
 }
 
-// --- extractDefineBool ---------------------------------------------------
-
-func TestExtractDefineBoolHappyPaths(t *testing.T) {
-	cases := []struct {
-		name string
-		line string
-		want bool
-	}{
-		{"canonical", `define( 'MULTISITE', true );`, true},
-		{"no-spaces", `define('MULTISITE',true);`, true},
-		{"upper-bool", `define( 'MULTISITE', TRUE );`, true},
-		{"trailing-comment", `define( 'MULTISITE', true ); // network`, true},
-		{"false-literal", `define( 'MULTISITE', false );`, false},
-		{"missing-key", `define( 'OTHER', true );`, false},
-		{"comment-line", `// define( 'MULTISITE', true );`, false},
-		{"hash-comment", `# define( 'MULTISITE', true );`, false},
-		{"block-comment", `/* define( 'MULTISITE', true ); */`, false},
-		{"non-bool-int", `define( 'MULTISITE', 1 );`, false},
-		{"missing-comma", `define( 'MULTISITE' true );`, false},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			got := extractDefineBool(c.line, "MULTISITE")
-			if got != c.want {
-				t.Errorf("got %v, want %v on %q", got, c.want, c.line)
-			}
-		})
-	}
-}
-
 // --- isAllDigits ---------------------------------------------------------
 
 func TestIsAllDigits(t *testing.T) {
@@ -332,7 +302,7 @@ func TestCheckDatabaseContentMultisiteScansMainAndSecondary(t *testing.T) {
 	}
 }
 
-// Regression: extractDefineBool used to match the key as a bare
+// Regression: the reader used to match the key as a bare
 // substring, so `WP_ALLOW_MULTISITE` (the admin-network-creator flag,
 // commonly true on single-site installs) was misread as `MULTISITE`.
 // This test fails the original buggy implementation and passes the
@@ -356,29 +326,5 @@ func TestParseWPConfigWPAllowMultisiteAloneIsNotMultisite(t *testing.T) {
 	creds := parseWPConfig(path)
 	if creds.multisite {
 		t.Error("WP_ALLOW_MULTISITE alone should NOT mark the install as multisite")
-	}
-}
-
-func TestExtractDefineBoolRejectsKeySubstring(t *testing.T) {
-	// Direct unit test for the boundary: keys are matched only
-	// when wrapped in their enclosing quotes.
-	cases := []struct {
-		line string
-		key  string
-		want bool
-	}{
-		{`define( 'MULTISITE', true );`, "MULTISITE", true},
-		{`define( 'WP_ALLOW_MULTISITE', true );`, "MULTISITE", false},
-		{`define( "MULTISITE", true );`, "MULTISITE", true},
-		{`define( "WP_ALLOW_MULTISITE", true );`, "MULTISITE", false},
-		// Mixed quotes still work for either canonical form.
-		{`define('MULTISITE',true);`, "MULTISITE", true},
-		{`define("MULTISITE",true);`, "MULTISITE", true},
-	}
-	for _, c := range cases {
-		got := extractDefineBool(c.line, c.key)
-		if got != c.want {
-			t.Errorf("extractDefineBool(%q, %q) = %v, want %v", c.line, c.key, got, c.want)
-		}
 	}
 }

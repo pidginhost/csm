@@ -1,13 +1,11 @@
 package checks
 
 import (
-	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"io"
 	"net/netip"
 	"net/url"
 	"path/filepath"
@@ -18,6 +16,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/cmsconfig"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/mysqlclient"
 	"github.com/pidginhost/csm/internal/state"
@@ -327,9 +326,9 @@ func CheckDatabaseContent(ctx context.Context, _ *config.Config, st *state.Store
 		}
 		root := filepath.Dir(wpConfig)
 		user := wpConfigUser(root)
-		creds, complete := parseWPConfigChecked(wpConfig)
-		if !complete {
-			coverage.record("unreadable_config", wpConfig)
+		creds, err := readWPConfigCreds(wpConfig)
+		if err != nil {
+			coverage.record(configReadReason(err), wpConfig)
 			markSiteUnread(ctx, "db_content", root)
 			continue
 		}
@@ -619,155 +618,75 @@ func parseWPConfigChecked(path string) (wpDBCreds, bool) {
 	return creds, err == nil
 }
 
-// readWPConfigCreds bounds account-controlled input so a special or very large
-// wp-config.php cannot strand the scheduled database scan.
+// WPConfigDatabase returns the database and table prefix WordPress uses. The
+// error is cmsconfig.ErrUndecidable when the file does not settle them.
+func WPConfigDatabase(path string) (schema, prefix string, err error) {
+	creds, err := readWPConfigCreds(path)
+	return creds.dbName, creds.tablePrefix, err
+}
+
+// readWPConfigCreds returns the login and tables WordPress uses. A file that
+// does not settle all of them returns cmsconfig.ErrUndecidable: callers clean
+// and drop database objects, some of them as root.
 func readWPConfigCreds(path string) (wpDBCreds, error) {
-	f, err := openTenantRegularFile(path)
+	core, stop := cmsconfig.Path(""), "wp-settings.php"
+	// WordPress may live in a folder below its configuration.
+	var snapshot cmsSnapshot
+	dir, err := snapshot.wordPressBeside(path)
 	if err != nil {
 		return wpDBCreds{}, err
 	}
-	defer func() { _ = f.Close() }()
-
-	var creds wpDBCreds
-	limited := &io.LimitedReader{R: f, N: maxCMSConfigBytes + 1}
-	scanner := bufio.NewScanner(limited)
-	scanner.Buffer(make([]byte, 64*1024), maxCMSConfigBytes+1)
-	for scanner.Scan() {
-		line := scanner.Text()
-
-		// Match: define( 'DB_NAME', 'value' );
-		if val := extractDefine(line, "DB_NAME"); val != "" {
-			creds.dbName = val
-		}
-		if val := extractDefine(line, "DB_USER"); val != "" {
-			creds.dbUser = val
-		}
-		if val := extractDefine(line, "DB_PASSWORD"); val != "" {
-			creds.dbPass = val
-		}
-		if val := extractDefine(line, "DB_HOST"); val != "" {
-			creds.dbHost = val
-		}
-
-		// Match: $table_prefix = 'wp_';
-		if strings.Contains(line, "$table_prefix") {
-			if val := extractPHPString(line); val != "" {
-				creds.tablePrefix = val
-			}
-		}
-
-		// Match: define( 'MULTISITE', true );
-		if extractDefineBool(line, "MULTISITE") {
-			creds.multisite = true
-		}
+	if dir != "" {
+		core, stop = cmsconfig.Path(dir+"/"), filepath.Join(dir, stop)
 	}
-
+	config, err := snapshot.eval(context.Background(), path, cmsconfig.Options{
+		Consts: []string{
+			"DB_NAME", "DB_USER", "DB_PASSWORD", "DB_HOST",
+			"MULTISITE", "SUBDOMAIN_INSTALL", "VHOST", "SUNRISE",
+		},
+		Preset: map[string]cmsconfig.Value{"ABSPATH": core},
+		Vars:   map[string]cmsconfig.Value{"table_prefix": {}},
+		Stop:   stop,
+	})
+	if errors.Is(err, errCMSConfigTooLarge) {
+		return wpDBCreds{}, errAccountFileTooLarge
+	}
+	if err != nil {
+		return wpDBCreds{}, err
+	}
+	var text configText
+	creds := wpDBCreds{
+		dbName:      text.get(config.Const("DB_NAME"), ""),
+		dbUser:      text.get(config.Const("DB_USER"), ""),
+		dbPass:      text.get(config.Const("DB_PASSWORD"), ""),
+		dbHost:      text.get(config.Const("DB_HOST"), "localhost"),
+		tablePrefix: text.get(config.Var("table_prefix"), ""),
+	}
 	if creds.dbHost == "" {
 		creds.dbHost = "localhost"
 	}
-
-	if limited.N <= 0 || errors.Is(scanner.Err(), bufio.ErrTooLong) {
-		return creds, errAccountFileTooLarge
+	if creds.tablePrefix == "" && config.Var("table_prefix").Defined() {
+		// Callers read an empty prefix as the default one.
+		text.err = cmsconfig.ErrUndecidable
 	}
-	return creds, scanner.Err()
-}
-
-// extractDefine extracts the value from: define( 'KEY', 'value' );
-func extractDefine(line, key string) string {
-	if !strings.Contains(line, key) {
-		return ""
-	}
-	// Skip comments
-	trimmed := strings.TrimSpace(line)
-	if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "/*") {
-		return ""
-	}
-
-	// After the literal key, step past the first comma so
-	// extractPHPString picks up the VALUE's opening quote rather than
-	// the KEY's trailing closing quote. Without this, on input
-	//     define( 'DB_NAME', 'wordpress_db' );
-	// extractPHPString would see `', 'wordpress_db' );` and return
-	// `, ` — the substring between the closing quote of 'DB_NAME' and
-	// the opening quote of 'wordpress_db'. Every real WordPress
-	// install's wp-config.php triggered this, which silently broke
-	// the entire WP database scan check.
-	rest := line[strings.Index(line, key)+len(key):]
-	if commaIdx := strings.Index(rest, ","); commaIdx >= 0 {
-		rest = rest[commaIdx+1:]
-	}
-	return extractPHPString(rest)
-}
-
-// extractDefineBool returns true when line is a non-comment
-// define('<key>', true) -- i.e., a bare boolean value rather than a
-// quoted string. Used for `MULTISITE` and any future bool defines
-// CSM cares about. Whitespace is permissive, case-insensitive on
-// the literal `true`, trailing PHP/inline comments tolerated.
-//
-// The key must appear inside its enclosing PHP quotes (single or
-// double). This avoids a substring-match collision: a WordPress
-// wp-config.php commonly carries `define('WP_ALLOW_MULTISITE',
-// true)` to enable the admin network creator on single-site
-// installs; matching MULTISITE as a bare substring would falsely
-// detect those as multisite hosts.
-//
-// Operators using anything other than the canonical `true` literal
-// (e.g., `!false`, `1`, `defined('FOO')`) won't get multisite
-// scanning. That's preferable to running an arbitrary PHP expression
-// evaluator over wp-config.php.
-func extractDefineBool(line, key string) bool {
-	trimmed := strings.TrimSpace(line)
-	if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "/*") {
-		return false
-	}
-	if !strings.Contains(trimmed, "define") {
-		return false
-	}
-
-	// Find the key's quoted form and seek past the closing quote.
-	// Two acceptable openings: 'KEY' and "KEY". The key never
-	// appears unquoted inside a define() literal in valid PHP.
-	var keyEnd int
-	switch {
-	case strings.Contains(trimmed, "'"+key+"'"):
-		keyEnd = strings.Index(trimmed, "'"+key+"'") + len(key) + 2
-	case strings.Contains(trimmed, `"`+key+`"`):
-		keyEnd = strings.Index(trimmed, `"`+key+`"`) + len(key) + 2
-	default:
-		return false
-	}
-
-	rest := trimmed[keyEnd:]
-	commaIdx := strings.Index(rest, ",")
-	if commaIdx < 0 {
-		return false
-	}
-	value := rest[commaIdx+1:]
-	// The value runs until the closing paren; everything after it
-	// is the statement terminator and any trailing comment.
-	if closeIdx := strings.Index(value, ")"); closeIdx >= 0 {
-		value = value[:closeIdx]
-	}
-	return strings.EqualFold(strings.TrimSpace(value), "true")
-}
-
-// extractPHPString extracts the first quoted string value from a line.
-func extractPHPString(s string) string {
-	// Find opening quote
-	for _, quote := range []byte{'\'', '"'} {
-		start := strings.IndexByte(s, quote)
-		if start < 0 {
-			continue
+	// As in is_multisite(): MULTISITE decides, then any of the others.
+	if network := config.Const("MULTISITE"); network.Defined() {
+		if creds.multisite, err = network.Bool(); err != nil {
+			text.err = err
 		}
-		rest := s[start+1:]
-		end := strings.IndexByte(rest, quote)
-		if end < 0 {
-			continue
+	} else {
+		for _, name := range []string{"SUBDOMAIN_INSTALL", "VHOST", "SUNRISE"} {
+			v := config.Const(name)
+			if _, err := v.Bool(); err != nil {
+				text.err = err
+			}
+			creds.multisite = creds.multisite || v.Defined()
 		}
-		return rest[:end]
 	}
-	return ""
+	if text.err != nil {
+		return wpDBCreds{}, text.err
+	}
+	return creds, nil
 }
 
 // runMySQLQuery executes a MySQL query via the in-process database/sql

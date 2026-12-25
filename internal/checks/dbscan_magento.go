@@ -5,10 +5,10 @@ import (
 	"encoding/xml"
 	"fmt"
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/cmsconfig"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/mysqlclient"
 	"github.com/pidginhost/csm/internal/state"
@@ -23,10 +23,8 @@ import (
 // app/etc/local.xml as XML, M2 stores them in app/etc/env.php as
 // PHP arrays.
 //
-// Discovery is mutually exclusive: a host either has app/etc/env.php
-// (M2) or app/etc/local.xml (M1), never both. We probe in that order
-// because M2 is the actively maintained version and we want fresh
-// installs to be picked up first.
+// A Magento 2 install may still have the older local.xml. Only use
+// that file when the install has no env.php.
 //
 // Scanned tables (identical between M1 and M2):
 //
@@ -97,19 +95,6 @@ type magentoM1XMLResources struct {
 	TablePrefix string `xml:"table_prefix"`
 }
 
-// M2 env.php is a PHP file returning an array; we extract by regex
-// rather than wiring a PHP parser. The patterns match the canonical
-// nested-array layout that vendor/magento installers produce; hand-
-// rolled env.php files with reordered keys still parse because
-// each pattern matches independently.
-var (
-	magentoM2HostRe   = regexp.MustCompile(`['"]host['"]\s*=>\s*['"]([^'"]+)['"]`)
-	magentoM2UserRe   = regexp.MustCompile(`['"]username['"]\s*=>\s*['"]([^'"]+)['"]`)
-	magentoM2PassRe   = regexp.MustCompile(`['"]password['"]\s*=>\s*['"]([^'"]+)['"]`)
-	magentoM2DBRe     = regexp.MustCompile(`['"]dbname['"]\s*=>\s*['"]([^'"]+)['"]`)
-	magentoM2PrefixRe = regexp.MustCompile(`['"]table_prefix['"]\s*=>\s*['"]([^'"]*)['"]`)
-)
-
 // scanMagentoInstall scans one discovered install (either configuration
 // layout) and stamps its findings with the owner resolved from the
 // configuration path. The display label stays as before; an install
@@ -138,6 +123,10 @@ func CheckMagentoContent(ctx context.Context, cfg *config.Config, store *state.S
 	// iteration short.
 	const env, local = "*/public_html/app/etc/env.php", "*/public_html/app/etc/local.xml"
 	m2Files := cmsDropSuspended(cmsDiscover(ctx, "db_content_magento", env, "*/*/app/etc/env.php"))
+	// Even a file outside the scan budget rules out the older database.
+	for _, path := range m2Files {
+		seenRoots[cmsSiteRoot(path, env)] = true
+	}
 	for _, path := range rankCMSConfigs(ctx, "db_content_magento", m2Files, accountScanMaxFiles(ctx, cfg)) {
 		if ctx.Err() != nil {
 			return findings
@@ -149,13 +138,12 @@ func CheckMagentoContent(ctx context.Context, cfg *config.Config, store *state.S
 			markSiteUnread(ctx, "db_content_magento", root)
 			continue
 		}
-		seenRoots[root] = true
 		findings = append(findings, scanSite(ctx, root, func(ctx context.Context) []alert.Finding {
 			return scanMagentoInstall(ctx, path, account, creds, store)
 		})...)
 	}
 
-	// M1 fallback for hosts where env.php is absent or unparseable.
+	// M1 fallback for hosts where env.php is absent.
 	m1Files := cmsDropSuspended(cmsDiscover(ctx, "db_content_magento", local, "*/*/app/etc/local.xml"))
 	for _, path := range rankCMSConfigs(ctx, "db_content_magento", m1Files, accountScanMaxFiles(ctx, cfg)) {
 		if ctx.Err() != nil {
@@ -213,38 +201,33 @@ func parseMagentoM1(ctx context.Context, path string) (magentoCreds, error) {
 	return creds, nil
 }
 
-// parseMagentoM2 reads env.php and pulls credentials out via the
-// field-level regexes. Unlike Drupal we have a stable nested-array
-// layout to match against (the one Magento Setup writes), but to
-// stay robust against operator-edited env.php files we match each
-// key independently.
+// parseMagentoM2 returns the default connection of the array env.php returns.
 func parseMagentoM2(ctx context.Context, path string) (magentoCreds, error) {
 	creds := magentoCreds{path: path, version: "M2"}
-	data, err := readCMSConfig(ctx, path)
+	config, err := evalCMSConfig(ctx, path, cmsconfig.Options{})
 	if err != nil {
 		return creds, err
 	}
-	body := string(data)
-
-	if m := magentoM2HostRe.FindStringSubmatch(body); m != nil {
-		creds.dbHost = m[1]
+	field := func(name string) cmsconfig.Value { return config.Returned("db", "connection", "default", name) }
+	var text configText
+	found := magentoCreds{
+		path:     path,
+		version:  "M2",
+		dbHost:   text.host(field("host"), cmsconfig.Value{}),
+		dbUser:   text.get(field("username"), ""),
+		dbPass:   text.get(field("password"), ""),
+		dbName:   text.get(field("dbname"), ""),
+		dbPrefix: text.prefix(config.Returned("db", "table_prefix"), ""),
 	}
-	if m := magentoM2UserRe.FindStringSubmatch(body); m != nil {
-		creds.dbUser = m[1]
+	for _, resource := range []string{"default_setup", "default"} {
+		if text.get(config.Returned("resource", resource, "connection"), "default") != "default" {
+			text.err = cmsconfig.ErrUndecidable
+		}
 	}
-	if m := magentoM2PassRe.FindStringSubmatch(body); m != nil {
-		creds.dbPass = m[1]
+	if text.err != nil {
+		return creds, text.err
 	}
-	if m := magentoM2DBRe.FindStringSubmatch(body); m != nil {
-		creds.dbName = m[1]
-	}
-	if m := magentoM2PrefixRe.FindStringSubmatch(body); m != nil {
-		creds.dbPrefix = m[1]
-	}
-	if creds.dbHost == "" {
-		creds.dbHost = "localhost"
-	}
-	return creds, nil
+	return found, nil
 }
 
 // scanMagentoAll runs the four scan paths against one Magento

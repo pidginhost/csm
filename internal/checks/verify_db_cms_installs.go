@@ -159,11 +159,7 @@ func joomlaVerifyInstall(ctx context.Context, path string) (wpDBCreds, bool, err
 	if err != nil {
 		return wpDBCreds{}, true, err
 	}
-	w := creds.asWPDBCreds()
-	if w.tablePrefix == "" {
-		w.tablePrefix = "jos_"
-	}
-	return w, true, nil
+	return creds.asWPDBCreds(), true, nil
 }
 
 // magentoVerifyInstall reads one app/etc folder: env.php (Magento 2) first,
@@ -192,11 +188,7 @@ func openCartVerifyInstall(ctx context.Context, path string) (wpDBCreds, bool, e
 	if err != nil {
 		return wpDBCreds{}, true, err
 	}
-	w := creds.asWPDBCreds()
-	if w.tablePrefix == "" {
-		w.tablePrefix = "oc_"
-	}
-	return w, true, nil
+	return creds.asWPDBCreds(), true, nil
 }
 
 // prestashopVerifyInstall reads one config/defines.inc.php marker. Staging and

@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/cmsconfig"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/mysqlclient"
 	"github.com/pidginhost/csm/internal/state"
@@ -483,36 +484,25 @@ func parsePHPScalarLiteral(s string) (value string, quoted bool, rest string, ok
 	return "", false, "", false
 }
 
-// parsePrestaShopSettingsInc reads the 1.6 settings.inc.php defines. An empty
-// prefix cannot be told apart from a missing one here, so it becomes ps_.
+// parsePrestaShopSettingsInc reads the 1.6 settings.inc.php defines.
 func parsePrestaShopSettingsInc(ctx context.Context, path string) (prestashopCreds, error) {
-	creds := prestashopCreds{path: path}
-	data, err := readCMSConfig(ctx, path)
+	config, err := evalCMSConfig(ctx, path, cmsconfig.Options{
+		Consts: []string{"_DB_SERVER_", "_DB_NAME_", "_DB_USER_", "_DB_PASSWD_", "_DB_PREFIX_"},
+	})
 	if err != nil {
 		return prestashopCreds{}, err
 	}
-	for _, line := range strings.Split(string(data), "\n") {
-		if v := extractDefine(line, "_DB_SERVER_"); v != "" {
-			creds.dbHost = v
-		}
-		if v := extractDefine(line, "_DB_NAME_"); v != "" {
-			creds.dbName = v
-		}
-		if v := extractDefine(line, "_DB_USER_"); v != "" {
-			creds.dbUser = v
-		}
-		if v := extractDefine(line, "_DB_PASSWD_"); v != "" {
-			creds.dbPass = v
-		}
-		if v := extractDefine(line, "_DB_PREFIX_"); v != "" {
-			creds.dbPrefix = v
-		}
+	var text configText
+	creds := prestashopCreds{
+		path:     path,
+		dbHost:   text.host(config.Const("_DB_SERVER_"), cmsconfig.Value{}),
+		dbName:   text.get(config.Const("_DB_NAME_"), ""),
+		dbUser:   text.get(config.Const("_DB_USER_"), ""),
+		dbPass:   text.get(config.Const("_DB_PASSWD_"), ""),
+		dbPrefix: text.get(config.Const("_DB_PREFIX_"), "ps_"),
 	}
-	if creds.dbHost == "" {
-		creds.dbHost = "localhost"
-	}
-	if creds.dbPrefix == "" {
-		creds.dbPrefix = "ps_"
+	if text.err != nil {
+		return prestashopCreds{}, text.err
 	}
 	return creds, nil
 }

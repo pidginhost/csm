@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/cmsconfig"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/mysqlclient"
 	"github.com/pidginhost/csm/internal/state"
@@ -24,13 +25,10 @@ import (
 //
 // Credentials use PHP define() constants with OC-specific names:
 //
-//   DB_HOSTNAME  DB_USERNAME  DB_PASSWORD  DB_DATABASE  DB_PREFIX
+//   DB_HOSTNAME  DB_USERNAME  DB_PASSWORD  DB_DATABASE  DB_PORT  DB_PREFIX
 //
-// Reuses the existing extractDefine helper from dbscan.go (the WP
-// scanner already understands this shape). DB_PREFIX defaults to
-// "oc_" on vanilla installs.
-//
-// Scanned tables (all prefixed):
+// Scanned tables use oc_ when DB_PREFIX is absent and no prefix
+// when it is explicitly empty.
 //
 //   <prefix>setting                  k/v pairs; values are JSON
 //                                    blobs. config_url / config_ssl
@@ -96,11 +94,6 @@ func scanOpenCartInstall(ctx context.Context, path string, store *state.Store) [
 	}
 	creds.ctx = ctx
 	creds.queryState = new(dbQueryState)
-	prefix := creds.dbPrefix
-	if prefix == "" {
-		prefix = "oc_"
-	}
-	creds.dbPrefix = prefix
 
 	var findings []alert.Finding
 	findings = append(findings, scanOpenCartSettings(account, creds)...)
@@ -143,36 +136,25 @@ func configContainsDBDriver(ctx context.Context, path string) (bool, error) {
 	return strings.Contains(string(data), "DB_DRIVER"), nil
 }
 
-// parseOpenCartConfig extracts the DB_* defines from a config.php.
-// Reuses the WP scanner's extractDefine helper -- the OC defines
-// have the same `define('KEY', 'value')` shape WP uses, and the
-// helper already strips comments and walks past the key's closing
-// quote correctly.
+// parseOpenCartConfig returns the login config.php defines.
 func parseOpenCartConfig(ctx context.Context, path string) (opencartCreds, error) {
-	creds := opencartCreds{path: path}
-	data, err := readCMSConfig(ctx, path)
+	config, err := evalCMSConfig(ctx, path, cmsconfig.Options{
+		Consts: []string{"DB_HOSTNAME", "DB_USERNAME", "DB_PASSWORD", "DB_DATABASE", "DB_PORT", "DB_PREFIX"},
+	})
 	if err != nil {
-		return creds, err
+		return opencartCreds{path: path}, err
 	}
-	for _, line := range strings.Split(string(data), "\n") {
-		if v := extractDefine(line, "DB_HOSTNAME"); v != "" {
-			creds.dbHost = v
-		}
-		if v := extractDefine(line, "DB_USERNAME"); v != "" {
-			creds.dbUser = v
-		}
-		if v := extractDefine(line, "DB_PASSWORD"); v != "" {
-			creds.dbPass = v
-		}
-		if v := extractDefine(line, "DB_DATABASE"); v != "" {
-			creds.dbName = v
-		}
-		if v := extractDefine(line, "DB_PREFIX"); v != "" {
-			creds.dbPrefix = v
-		}
+	var text configText
+	creds := opencartCreds{
+		path:     path,
+		dbHost:   text.host(config.Const("DB_HOSTNAME"), config.Const("DB_PORT")),
+		dbUser:   text.get(config.Const("DB_USERNAME"), ""),
+		dbPass:   text.get(config.Const("DB_PASSWORD"), ""),
+		dbName:   text.get(config.Const("DB_DATABASE"), ""),
+		dbPrefix: text.prefix(config.Const("DB_PREFIX"), "oc_"),
 	}
-	if creds.dbHost == "" {
-		creds.dbHost = "localhost"
+	if text.err != nil {
+		return opencartCreds{path: path}, text.err
 	}
 	return creds, nil
 }

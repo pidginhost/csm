@@ -405,32 +405,28 @@ func findCredsForAccount(account string) (wpDBCreds, string) {
 	if canonical, err := canonicalWPInstallPath(primary); err == nil {
 		primary = canonical
 	}
-	for i, path := range patterns {
+	selected := patterns[0]
+	for _, path := range patterns {
 		if path == primary {
-			patterns[0], patterns[i] = patterns[i], patterns[0]
+			selected = path
 			break
 		}
 	}
 
-	for _, path := range patterns {
-		creds := parseWPConfig(path)
-		if creds.dbName == "" {
-			continue
-		}
-		prefix, ok := resolveTablePrefix(creds)
-		if !ok {
-			continue
-		}
-		creds.tablePrefix = prefix
-		// Use root auth — CSM runs as root with /root/.my.cnf.
-		// wp-config.php passwords are unreliable (cPanel password
-		// rotations don't always update the file).
-		creds.dbUser = ""
-		creds.dbPass = ""
-		creds.dbHost = "localhost"
-		return creds, prefix
+	// Select the site before reading it. A failure cannot authorize cleaning
+	// another database with the local root credentials.
+	creds, err := readWPConfigCreds(selected)
+	prefix, ok := resolveTablePrefix(creds)
+	if err != nil || creds.dbName == "" || !ok {
+		return wpDBCreds{}, ""
 	}
-	return wpDBCreds{}, ""
+	creds.tablePrefix = prefix
+	// CSM connects as root. The password in wp-config.php can be stale: a
+	// rotation in the panel does not always update the file.
+	creds.dbUser = ""
+	creds.dbPass = ""
+	creds.dbHost = "localhost"
+	return creds, prefix
 }
 
 // resolveTablePrefix returns the safe `wp_options`-style prefix for the
