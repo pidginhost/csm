@@ -244,6 +244,7 @@ func TestScriptSourcesInStoredFragments(t *testing.T) {
 		"cross-scheme with one slash":  `<script src="https:/loader.example.tk/a.js"></script>`,
 		"mixed slashes":                `<script src="https:\/loader.example.tk/a.js"></script>`,
 		"punctuation in user":          `<script src="https://www.google.com'@loader.example.tk/a.js"></script>`,
+		"space in user":                `<script src="https:// @loader.example.tk/a.js"></script>`,
 		"leading control":              `<script src="&#1;https://loader.example.tk/a.js"></script>`,
 		"after unrelated markup":       `<textarea><script data-x=">" src="https&#58;//loader.example.tk/a.js"></script>`,
 		"adjacent fragment":            `<script data-src=//www.google.com/<script/src=//loader.example.tk/a.js></script>`,
@@ -315,11 +316,73 @@ func TestApacheVersionedPHPFiles(t *testing.T) {
 			t.Errorf("missing %s", file)
 		}
 	}
-	if overlay.executes("a.png") {
+	if overlay.executes("a.php99") || overlay.executes("a.php.jpg") || overlay.executes("a.png") {
 		t.Error("versioned PHP pattern matched unrelated files")
 	}
 	if findings, _ := auditHtaccessLegacyContent("/home/alice/public_html/.htaccess", body, nil, nil); len(findings) != 0 {
 		t.Errorf("standard PHP handler flagged: %v", findings)
+	}
+}
+
+func TestApachePHPPatternRequiresAnActiveSuffix(t *testing.T) {
+	for _, tc := range []struct{ pattern, file string }{
+		{`[\.php[57]$`, "logo7"},
+		{`\.[\.php[57]$`, "a.p"},
+		{`[[:digit:](]|\.php[57]$`, "logo7"},
+		{`[](]|\.php[57]$`, "logo]"},
+		{`\Q(\E|\.php[57]$`, "logo("},
+		{`(?x)^logo#\.php$`, "logo"},
+		{`^logo(*ACCEPT)\.php[57]$`, "logo"},
+		{`\.php[--9]$`, "a.php-"},
+		{`\.php\D$`, "a.phps"},
+	} {
+		body := []byte(`<FilesMatch "` + tc.pattern + "\">\nSetHandler application/x-httpd-php\n</FilesMatch>\n")
+		if !parsePHPHandlerDirectives(body).executes(tc.file) {
+			t.Errorf("%s: missed %q", tc.pattern, tc.file)
+		}
+		findings, spans := auditHtaccessLegacyContent("/home/alice/public_html/.htaccess", body, nil, nil)
+		if len(findings) != 1 || !strings.Contains(findings[0].Message, "handler remap") || len(spans) != 1 {
+			t.Errorf("%s: expected one handler remap and removal span, got %v, %v", tc.pattern, findings, spans)
+		}
+	}
+}
+
+func TestApacheVersionedPHPWithOtherExtensions(t *testing.T) {
+	for _, tc := range []struct {
+		version, ext string
+		remaps       int
+	}{
+		{`php[0-9]?`, "pht", 0},
+		{`php[0-9]?`, "jpg", 1},
+		{`php[39]?`, "pht", 0},
+		{`PHP\d?`, "pht", 0},
+	} {
+		body := []byte(`<FilesMatch "\.(` + tc.version + "|" + tc.ext + `)$">
+SetHandler application/x-httpd-php
+</FilesMatch>`)
+		overlay := phpHandlerOverlay{}.mergeHtaccess(body)
+		if !overlay.executes("a.php9") || !overlay.executes("a."+tc.ext) || overlay.executes("a.png") || overlay.executes("a.php99") {
+			t.Errorf("%s: expected only single-digit PHP and the named extensions", body)
+		}
+		findings, spans := auditHtaccessLegacyContent("/home/alice/public_html/.htaccess", body, nil, nil)
+		if len(findings) != tc.remaps || len(spans) != tc.remaps {
+			t.Errorf("%s: unexpected findings %v, spans %v", body, findings, spans)
+		}
+	}
+}
+
+func TestPHPNameScopeInheritance(t *testing.T) {
+	merge := func(parent phpHandlerOverlay, pattern string) phpHandlerOverlay {
+		return parent.mergeHtaccess([]byte(`<Files ~ "` + pattern + "\">\nForceType application/x-httpd-php\n</Files>\n"))
+	}
+	parent := merge(phpHandlerOverlay{}, `\.php[09]?$`)
+	child := merge(parent, `\.php\d*$`)
+	loose := merge(child, `\.phtml`)
+	if !parent.executes("a.php9") || parent.executes("a.php90") || !child.executes("a.php90") || child.executes("a.phtml.jpg") {
+		t.Error("versioned PHP patterns leaked across directory scopes")
+	}
+	if !loose.executes("a.phtml.jpg") || !merge(loose, `\.php[09]?$`).executes("a.phtml.jpg") {
+		t.Error("a narrower mapping discarded the inherited unanchored pattern")
 	}
 }
 
@@ -329,7 +392,7 @@ func TestPatternsThatNameOnlyPHPAreNotRemaps(t *testing.T) {
 	for _, pattern := range []string{
 		`\.php[345]?$`, `\.php[0-9]*$`, `\.php\d*$`, `\.php(5|7)?$`, `\.php74$`, `\.(php|php[3-8]|phtml)$`,
 		`(\.php|\.phtml)$`, `(?i:\.php)$`, `\.(?i:php|phtml)$`, `^index\.php[57]$`, `\.php[57]$|\.phtml$`,
-		`\.php`, `\.(php|phtml)`,
+		`\.php`, `\.(php|phtml)`, `(?i)^index\.PHP[345]?$`, `^[[:alpha:]|]+\.php[57]$`,
 	} {
 		body := []byte(`<FilesMatch "` + pattern + "\">\nSetHandler application/x-httpd-php\n</FilesMatch>\n")
 		if findings, _ := auditHtaccessLegacyContent("/home/alice/public_html/.htaccess", body, nil, nil); len(findings) != 0 {

@@ -305,7 +305,7 @@ var (
 	scriptSrcRe   = regexp.MustCompile(`(?i)src\s*=\s*["']?((?:https?:)?//[^"'\s<>]+)`)
 	scriptStartRe = regexp.MustCompile(`(?i)<script[\s/]`)
 	// A change of scheme can start an authority even without both slashes.
-	browserURLRe = regexp.MustCompile(`(?i)^(?:(https?:)/*|//+)([^/\s].*)`)
+	browserURLRe = regexp.MustCompile(`(?i)^(?:(https?:)/*|//+)([^/].*)`)
 
 	// A browser drops tabs and line breaks from an address and reads a
 	// backslash as a slash.
@@ -363,9 +363,15 @@ func scriptSrcURLs(content string) []string {
 			}
 			address := strings.TrimFunc(browserURLReplacer.Replace(string(value)), func(r rune) bool { return r <= ' ' })
 			if match := browserURLRe.FindStringSubmatch(address); match != nil {
+				// Spaces can occur before the @ in user info. Check the
+				// host itself before treating this as an external loader.
+				host := authorityHost(match[2])
+				if strings.ContainsAny(host, " \f") {
+					continue
+				}
 				// Without the page scheme these can also be relative paths.
 				// Only infer a missing separator for an apparent hostname.
-				if !strings.HasPrefix(address[len(match[1]):], "//") && !strings.Contains(authorityHost(match[2]), ".") {
+				if !strings.HasPrefix(address[len(match[1]):], "//") && !strings.Contains(host, ".") {
 					continue
 				}
 				urls = append(urls, match[1]+"//"+match[2])
