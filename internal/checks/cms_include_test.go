@@ -131,3 +131,47 @@ func TestWPConfigExplicitBootstrapBelowConfig(t *testing.T) {
 		t.Fatalf("unknown WordPress directory returned prefix %q, %v", got.tablePrefix, err)
 	}
 }
+
+// ownedByOther reports another owner for one path and keeps the rest.
+type ownedByOther struct {
+	realOS
+	path string
+}
+
+type otherOwnerInfo struct{ os.FileInfo }
+
+func (i otherOwnerInfo) Sys() any {
+	st := *i.FileInfo.Sys().(*syscall.Stat_t)
+	st.Uid ^= 1
+	return &st
+}
+
+func (o ownedByOther) Lstat(path string) (os.FileInfo, error) {
+	info, err := os.Lstat(path)
+	if err == nil && path == o.path {
+		return otherOwnerInfo{info}, nil
+	}
+	return info, err
+}
+
+// An administrator may own the configuration, the folder or WordPress itself.
+func TestWPConfigMixedOwners(t *testing.T) {
+	for _, other := range []string{"wp-config.php", "wp-settings.php", "."} {
+		for mode, want := range map[os.FileMode]string{0o644: "real_", 0o640: ""} {
+			t.Run(other+" "+mode.String(), func(t *testing.T) {
+				root := writeConfigTree(t, map[string]string{
+					"wp-config.php":   "<?php " + realLogin + "if (!defined('ABSPATH')) define('ABSPATH', __DIR__.'/'); require_once ABSPATH.'wp-settings.php'; $table_prefix='late_';",
+					"wp-settings.php": "<?php",
+				})
+				if err := os.Chmod(filepath.Join(root, "wp-settings.php"), mode); err != nil {
+					t.Fatal(err)
+				}
+				withMockOS(t, ownedByOther{path: filepath.Join(root, other)})
+				got, err := readWPConfigCreds(filepath.Join(root, "wp-config.php"))
+				if got.tablePrefix != want || (err == nil) != (want != "") {
+					t.Fatalf("prefix %q, %v", got.tablePrefix, err)
+				}
+			})
+		}
+	}
+}

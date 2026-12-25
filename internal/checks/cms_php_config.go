@@ -278,7 +278,8 @@ type siteReaders struct {
 	shared bool
 }
 
-func (s *cmsSnapshot) newSiteReaders(config string) (siteReaders, error) {
+// readers returns who PHP may run as, without the account's folder.
+func (s *cmsSnapshot) readers(config string) (siteReaders, error) {
 	info, err := s.stat(config)
 	if err != nil {
 		return siteReaders{}, errFileChanged
@@ -287,7 +288,14 @@ func (s *cmsSnapshot) newSiteReaders(config string) (siteReaders, error) {
 	if !ok || !info.Mode().IsRegular() {
 		return siteReaders{}, cmsconfig.ErrUndecidable
 	}
-	r := siteReaders{snapshot: s, uid: st.Uid, shared: info.Mode().Perm()&0o044 != 0}
+	return siteReaders{snapshot: s, uid: st.Uid, shared: info.Mode().Perm()&0o044 != 0}, nil
+}
+
+func (s *cmsSnapshot) newSiteReaders(config string) (siteReaders, error) {
+	r, err := s.readers(config)
+	if err != nil {
+		return siteReaders{}, err
+	}
 	dir := filepath.Dir(config)
 	if real, err := filepath.EvalSymlinks(dir); err != nil || !filepath.IsAbs(dir) || real != dir {
 		return siteReaders{}, cmsconfig.ErrUndecidable
@@ -317,11 +325,16 @@ func (s *cmsSnapshot) newSiteReaders(config string) (siteReaders, error) {
 	return r, nil
 }
 
-// canOpen reports whether every such user has the permission bit: 4 to read a
-// file, 1 to enter a folder.
+// canOpen reports whether the entry belongs to the account or root and every
+// such user has the permission bit: 4 to read a file, 1 to enter a folder.
 func (r siteReaders) canOpen(path string, info os.FileInfo, bit os.FileMode) bool {
 	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || st.Uid != r.uid && st.Uid != 0 {
+	return ok && (st.Uid == r.uid || st.Uid == 0) && r.permitted(path, info, bit)
+}
+
+func (r siteReaders) permitted(path string, info os.FileInfo, bit os.FileMode) bool {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
 		return false
 	}
 	need := bit << 6
@@ -350,11 +363,13 @@ func (s *cmsSnapshot) wordPressBeside(path string) (string, error) {
 	if err != nil {
 		return "", errFileChanged
 	}
-	site, err := s.newSiteReaders(filepath.Join(dir, filepath.Base(path)))
+	// Only whether PHP loads the file matters here, not whose it is: an
+	// administrator may own the configuration, the folder or WordPress.
+	site, err := s.readers(filepath.Join(dir, filepath.Base(path)))
 	if err != nil {
 		return "", err
 	}
-	if !info.Mode().IsRegular() || !site.canOpen(bootstrap, info, 4) {
+	if !info.Mode().IsRegular() || !site.permitted(bootstrap, info, 4) {
 		if err := s.verify(); err != nil {
 			return "", err
 		}
