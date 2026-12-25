@@ -49,7 +49,7 @@ type phpHandlerOverlay struct {
 	// for the whole directory with no extension filter. Every file in the
 	// subtree then executes as PHP and must be content-analysed.
 	scanAll bool
-	// unrestricted marks a <FilesMatch> context whose pattern selects files
+	// unrestricted marks a <Files> or <FilesMatch> context whose pattern selects files
 	// by name rather than by extension ("logo", "^(config|data)$", or any
 	// alternative without a "\." marker). A PHP handler inside it executes
 	// files no extension list describes, so it is treated like a
@@ -383,6 +383,11 @@ func openPHPHandlerContext(line string) (phpHandlerOverlay, bool) {
 		pattern := apacheContainerArgument(line)
 		return overlayForFilesMatch(pattern), true
 	case strings.HasPrefix(lower, "<files"):
+		// <Files ~ "regex"> is another spelling of FilesMatch. An unclosed
+		// quote leaves the pattern out, which then selects every name.
+		if fields, _ := parseApacheDirectiveFields(apacheContainerText(line)); len(fields) > 0 && fields[0] == "~" {
+			return overlayForFilesMatch(strings.Join(fields[1:], " ")), true
+		}
 		name := apacheContainerArgument(line)
 		name = strings.ToLower(strings.TrimSpace(name))
 		if name == "" || strings.Contains(name, "/") {
@@ -390,7 +395,13 @@ func openPHPHandlerContext(line string) (phpHandlerOverlay, bool) {
 		}
 		if strings.ContainsAny(name, "*?[") {
 			overlay := phpHandlerOverlay{}
-			addExtensions(&overlay, []string{filepath.Ext(name)})
+			ext := normalizeExt(filepath.Ext(name))
+			if ext == "" {
+				// "evil.*" and "logo*" match files of any extension.
+				overlay.unrestricted = true
+				return overlay, true
+			}
+			addExtensions(&overlay, []string{ext})
 			return overlay, true
 		}
 		overlay := phpHandlerOverlay{names: map[string]struct{}{name: {}}}
@@ -405,13 +416,17 @@ func closesPHPHandlerContext(line string) bool {
 	return strings.HasPrefix(lower, "</filesmatch") || strings.HasPrefix(lower, "</files")
 }
 
-func apacheContainerArgument(line string) string {
+func apacheContainerText(line string) string {
 	start := strings.IndexAny(line, " \t")
 	end := strings.LastIndexByte(line, '>')
 	if start < 0 || end <= start {
 		return ""
 	}
-	arg := strings.TrimSpace(line[start:end])
+	return strings.TrimSpace(line[start:end])
+}
+
+func apacheContainerArgument(line string) string {
+	arg := apacheContainerText(line)
 	if len(arg) >= 2 {
 		quote := arg[0]
 		if (quote == '"' || quote == '\'') && arg[len(arg)-1] == quote {

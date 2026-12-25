@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -9,6 +10,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"golang.org/x/net/html"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
@@ -294,10 +297,63 @@ func sessionIPsNotice(ips []string, siteContext string, cause alert.Cause) alert
 
 // --- URL analysis ---
 
-// scriptSrcRe matches <script src="..."> or <script src=...> patterns.
+// scriptSrcRe matches one src="..." or src=... address inside a script tag.
 // Accepts https://, http://, and protocol-relative // URLs, since real
 // attackers use all three forms to load external payloads.
-var scriptSrcRe = regexp.MustCompile(`(?i)<script[^>]+src\s*=\s*["']?((?:https?:)?//[^"'\s>]+)`)
+var (
+	scriptTagRe  = regexp.MustCompile(`(?i)<script[^>]+`)
+	scriptSrcRe  = regexp.MustCompile(`(?i)src\s*=\s*["']?((?:https?:)?//[^"'\s>]+)`)
+	browserURLRe = regexp.MustCompile(`(?i)^(https?:)?//+([^"'\s>]+)`)
+
+	// A browser drops tabs and line breaks from an address and reads a
+	// backslash as a slash.
+	browserURLReplacer = strings.NewReplacer("\t", "", "\n", "", "\r", "", `\`, "/")
+)
+
+// scriptSrcURLs returns the external address of every src and *-src attribute
+// of the script tags in content. A lazy loader runs data-src, and a harmless
+// one must not hide the src beside it, so each address counts.
+//
+// The text is read twice. The page around a stored value decides where its
+// tags start, so the first pass takes any "<script" up to the next bracket.
+// The second reads it as a browser does, for a bracket inside a quoted value
+// and an address written with entities, spaces, line breaks or backslashes.
+func scriptSrcURLs(content string) []string {
+	content = unescapeStoredSlashes(content)
+	tags := scriptTagRe.FindAllString(content, -1)
+	if len(tags) == 0 {
+		return nil
+	}
+	var urls []string
+	for _, tag := range tags {
+		for _, match := range scriptSrcRe.FindAllStringSubmatch(tag, -1) {
+			urls = append(urls, match[1])
+		}
+	}
+	z := html.NewTokenizer(strings.NewReader(content))
+	for {
+		switch z.Next() {
+		case html.ErrorToken:
+			return urls
+		case html.StartTagToken, html.SelfClosingTagToken:
+			name, more := z.TagName()
+			if string(name) != "script" {
+				continue
+			}
+			for more {
+				var key, value []byte
+				key, value, more = z.TagAttr()
+				if !bytes.HasSuffix(key, []byte("src")) {
+					continue
+				}
+				address := strings.TrimSpace(browserURLReplacer.Replace(string(value)))
+				if match := browserURLRe.FindStringSubmatch(address); match != nil {
+					urls = append(urls, match[1]+"//"+match[2])
+				}
+			}
+		}
+	}
+}
 
 // escapedSlashRe matches a forward slash behind one or more backslashes, the
 // form every JSON-encoded and re-serialised option value takes.
@@ -374,16 +430,9 @@ var knownSafeDomains = []string{
 // knownSafeDomains is retained as a fast-path optimisation and operator-
 // pre-approved list — see isAttackerScriptURL for the composition order.
 func extractMaliciousScriptURL(content string) string {
-	// WordPress stores json_encode output verbatim, so a stored loader reads
-	// "https:\/\/host\/payload.js" and the src grammar never matches it.
-	matches := scriptSrcRe.FindAllStringSubmatch(unescapeStoredSlashes(content), -1)
-	for _, match := range matches {
-		if len(match) < 2 {
-			continue
-		}
-		url := match[1]
-		if isAttackerScriptURL(url) {
-			return url
+	for _, address := range scriptSrcURLs(content) {
+		if isAttackerScriptURL(address) {
+			return address
 		}
 	}
 	return ""
@@ -392,18 +441,9 @@ func extractMaliciousScriptURL(content string) string {
 // isSafeScriptDomain checks if a script URL is from a known safe domain.
 // Handles https://host, http://host, //host (protocol-relative), and
 // host-with-port forms.
-func isSafeScriptDomain(url string) bool {
-	urlLower := strings.ToLower(url)
-	urlLower = strings.TrimPrefix(urlLower, "https://")
-	urlLower = strings.TrimPrefix(urlLower, "http://")
-	urlLower = strings.TrimPrefix(urlLower, "//")
-	host := urlLower
-	if idx := strings.IndexByte(host, '/'); idx >= 0 {
-		host = host[:idx]
-	}
-	if idx := strings.IndexByte(host, ':'); idx >= 0 {
-		host = host[:idx]
-	}
+func isSafeScriptDomain(rawURL string) bool {
+	_, rest, _ := strings.Cut(rawURL, "//")
+	host := authorityHost(rest)
 
 	for _, safe := range knownSafeDomains {
 		if host == safe || strings.HasSuffix(host, "."+safe) {
@@ -680,8 +720,7 @@ func removeMaliciousScripts(content string) string {
 	// not remove a legitimate embed just because it appears next to a real
 	// attacker script in the same option.
 	content = maliciousScriptRe.ReplaceAllStringFunc(content, func(match string) string {
-		urls := scriptSrcRe.FindStringSubmatch(match)
-		if len(urls) >= 2 && isAttackerScriptURL(urls[1]) {
+		if extractMaliciousScriptURL(match) != "" {
 			return ""
 		}
 		return match
@@ -690,8 +729,7 @@ func removeMaliciousScripts(content string) string {
 	// Second pass: remove standalone script tags only when the URL
 	// shows attacker indicators.
 	content = simpleScriptRe.ReplaceAllStringFunc(content, func(match string) string {
-		urls := scriptSrcRe.FindStringSubmatch(match)
-		if len(urls) >= 2 && isAttackerScriptURL(urls[1]) {
+		if extractMaliciousScriptURL(match) != "" {
 			return ""
 		}
 		return match

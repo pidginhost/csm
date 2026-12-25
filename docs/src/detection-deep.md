@@ -1149,7 +1149,7 @@ Unresolved document-root aliases retain prior findings and cached plugin invento
 |--------|--------------|
 | `filesystem`, `webshells` | fanotify and file-tree scans over `/home`, `/tmp`, `/dev/shm`. |
 | `rpm_integrity` | It dispatches to `rpm -V` on RHEL family or `debsums` / `dpkg --verify` on Debian family. |
-| `waf_status` | It detects ModSecurity on Apache, Nginx, and LiteSpeed across all supported distros. |
+| `waf_status` | It detects ModSecurity on Apache, Nginx, and LiteSpeed across all supported distros. On Apache a `LoadModule` or `SecRuleEngine` line counts; an `<IfModule>`, an include or a log path does not. |
 | `perf_mysql_config`, `perf_redis_config` | They rely on standard service locations. |
 | `perf_error_logs`, `perf_wp_config`, `perf_wp_transients`, `perf_wp_cron` | They walk the web roots. On cPanel the error-log and WP-Cron checks also use the domain map for addon and subdomain roots. On a host without a panel they walk the [served sites](#sites-served-by-apache-and-nginx). |
 | `yara_deep` | The scheduled YARA sweep and its JavaScript and PHP passes walk the same web roots. |

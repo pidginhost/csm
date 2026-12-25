@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/alert"
@@ -277,6 +278,8 @@ func modsecActivationCandidates(info platform.Info) []string {
 				filepath.Join(info.ApacheConfigDir, "conf-enabled", "security2.conf"),
 				filepath.Join(info.ApacheConfigDir, "conf.d", "mod_security.conf"),
 				filepath.Join(info.ApacheConfigDir, "conf.modules.d", "10-mod_security.conf"),
+				filepath.Join(info.ApacheConfigDir, "conf.modules.d", "*.conf"),
+				filepath.Join(info.ApacheConfigDir, "mods-enabled", "*.load"),
 				filepath.Join(info.ApacheConfigDir, "conf.d", "*.conf"),
 				filepath.Join(info.ApacheConfigDir, "mods-enabled", "*.conf"),
 				filepath.Join(info.ApacheConfigDir, "conf-enabled", "*.conf"),
@@ -316,40 +319,63 @@ func modsecConfigCandidates(info platform.Info) []string {
 	return paths
 }
 
+// modsecEnabledInConfig reports whether a directive in contents loads or runs
+// ModSecurity. A path, an include or an <IfModule> that only names the module
+// says nothing about whether the server has it.
 func modsecEnabledInConfig(info platform.Info, contents string) bool {
-	scanner := bufio.NewScanner(strings.NewReader(contents))
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
+	physical := strings.Split(contents, "\n")
+	if info.WebServer != platform.WSNginx && info.WebServer != platform.WSLiteSpeed {
+		for _, logical := range joinHtaccessContinuations(physical) {
+			if apacheLineEnablesModsec(logical.text) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, line := range physical {
+		line = strings.ToLower(strings.TrimSpace(line))
+		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		lineLower := strings.ToLower(line)
-		switch info.WebServer {
-		case platform.WSNginx:
-			if strings.HasPrefix(lineLower, "#") {
-				continue
-			}
-			if strings.HasPrefix(lineLower, "modsecurity on") ||
-				strings.HasPrefix(lineLower, "modsecurity_rules ") ||
-				strings.HasPrefix(lineLower, "modsecurity_rules_file ") {
+		if info.WebServer == platform.WSLiteSpeed {
+			if slices.ContainsFunc(strings.FieldsFunc(line, litespeedSeparator), litespeedNamesModsec) {
 				return true
 			}
-		case platform.WSLiteSpeed:
-			if strings.Contains(lineLower, "mod_security") || strings.Contains(lineLower, "modsecurity") {
-				return true
-			}
-		default:
-			if strings.HasPrefix(lineLower, "#") {
-				continue
-			}
-			if strings.Contains(lineLower, "security2_module") ||
-				strings.HasPrefix(lineLower, "secruleengine ") ||
-				strings.Contains(lineLower, "mod_security2") {
-				return true
-			}
+			continue
+		}
+		if strings.HasPrefix(line, "modsecurity on") ||
+			strings.HasPrefix(line, "modsecurity_rules ") ||
+			strings.HasPrefix(line, "modsecurity_rules_file ") {
+			return true
 		}
 	}
 	return false
+}
+
+func apacheLineEnablesModsec(line string) bool {
+	if strings.HasPrefix(strings.TrimSpace(line), "#") {
+		return false
+	}
+	fields, _ := parseApacheDirectiveFields(line)
+	if len(fields) < 2 {
+		return false
+	}
+	switch strings.ToLower(fields[0]) {
+	case "secruleengine":
+		return true
+	case "loadmodule":
+		return strings.EqualFold(fields[1], "security2_module")
+	}
+	return false
+}
+
+func litespeedSeparator(r rune) bool {
+	return unicode.IsSpace(r) || strings.ContainsRune(`<>"'=`, r)
+}
+
+func litespeedNamesModsec(field string) bool {
+	return !strings.ContainsAny(field, "/.") &&
+		(strings.Contains(field, "mod_security") || strings.Contains(field, "modsecurity"))
 }
 
 func expandPathGlobs(paths []string, onError readErrorFunc) []string {

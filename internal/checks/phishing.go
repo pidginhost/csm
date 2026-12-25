@@ -689,11 +689,19 @@ func extractTitle(contentLower string) string {
 		if openEnd < 0 {
 			return ""
 		}
-		closeOffset := strings.Index(contentLower[openEnd+1:], "</title>")
-		if closeOffset < 0 {
-			return ""
+		title := contentLower[openEnd+1:]
+		for from := 0; ; {
+			end := strings.Index(title[from:], "</title")
+			if end < 0 {
+				return ""
+			}
+			end += from
+			from = end + len("</title")
+			// An end tag may hold spaces, a slash or attributes.
+			if from < len(title) && isTagBoundary(title[from]) {
+				return strings.TrimSpace(title[:end])
+			}
 		}
-		return strings.TrimSpace(contentLower[openEnd+1 : openEnd+1+closeOffset])
 	}
 	return ""
 }

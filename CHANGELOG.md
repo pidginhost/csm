@@ -24,6 +24,11 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM masks more passwords and tokens in the process command lines it records.
 - Database checks and cleanup now read CMS settings the way the site does, and skip a site when its settings cannot be determined.
 - PHP that runs downloaded code now raises a High alert also when its variables, constants or arrays hold the address, or the request supplies it.
+- Database checks now find injected script loaders that sit beside a trusted address or imitate one.
+- CSM now finds PHP handlers that `.htaccess` files set through wildcard or regex file names.
+- Spam redirects in `.htaccess` files are now found when the address contains quotes or variables.
+- Phishing checks now read page titles whose closing tag contains spaces.
+- A crafted folder name can no longer make a later upload look like a known file.
 
 ### Added
 
@@ -68,6 +73,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - A broken website link in one account no longer makes every scan list the WordPress plugins of the whole server again.
 - CSM now recognizes PHP that runs downloaded code when its function calls name their arguments.
 - CSM now recognizes PHP that saves a download and runs it under another name of the same path constant.
+- CSM no longer reports ModSecurity as active when the web server configuration only mentions it in a path or condition.
 
 ## [4.23.0] - 2026-12-24
 

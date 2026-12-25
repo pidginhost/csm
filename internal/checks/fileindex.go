@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync/atomic"
 
@@ -975,6 +976,11 @@ func writeIndex(path string, entries []string) error {
 
 	w := bufio.NewWriter(f)
 	for _, e := range entries {
+		// A line break in a name would store its tail as another known file.
+		// Paths start with a slash, so a leading quote marks an escaped one.
+		if strings.ContainsAny(e, "\r\n") {
+			e = strconv.Quote(e)
+		}
 		if _, err := w.WriteString(e + "\n"); err != nil {
 			return err
 		}
@@ -1003,6 +1009,11 @@ func loadIndex(path string) ([]string, error) {
 	scanner.Buffer(make([]byte, 0, 1024*1024), 1024*1024)
 	for scanner.Scan() {
 		line := scanner.Text()
+		if strings.HasPrefix(line, `"`) {
+			if entry, err := strconv.Unquote(line); err == nil {
+				line = entry
+			}
+		}
 		if line != "" {
 			entries = append(entries, line)
 		}
