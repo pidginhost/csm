@@ -1557,6 +1557,7 @@ func (d *Daemon) Run() error {
 	if adb := attackdb.Global(); adb != nil {
 		adb.Stop()
 	}
+	flushModSecHits()
 	if err := d.store.Close(); err != nil {
 		fmt.Fprintf(os.Stderr, "[%s] error closing state store: %v\n", ts(), err)
 	}

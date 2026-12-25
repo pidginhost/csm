@@ -15,6 +15,7 @@ import (
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
+	csmlog "github.com/pidginhost/csm/internal/log"
 	"github.com/pidginhost/csm/internal/modsec"
 	"github.com/pidginhost/csm/internal/obs"
 	"github.com/pidginhost/csm/internal/platform"
@@ -331,6 +332,16 @@ func modsecRuleFileBase(path string) string {
 		return ""
 	}
 	return filepath.Base(path)
+}
+
+// flushModSecHits writes the rule hits still held in memory. Shutdown calls it
+// after the log watchers stopped; the daemon never closes the store itself.
+func flushModSecHits() {
+	if db := store.Global(); db != nil {
+		if err := db.FlushModSecRuleHits(); err != nil {
+			csmlog.Warn("ModSecurity rule hits not saved", "err", err)
+		}
+	}
 }
 
 // parseModSecLogLineDeduped wraps parseModSecLogLine with dedup and block

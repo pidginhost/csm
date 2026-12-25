@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -79,6 +80,12 @@ type DB struct {
 	bolt          *bolt.DB
 	path          string
 	legacyGeoKeys map[string][]string // immutable after Open
+
+	modSecFlushMu    sync.Mutex // one write of the pending hits at a time; taken first
+	modSecHitsMu     sync.Mutex // guards the fields below
+	modSecHits       map[int]ruleHitData
+	modSecHitsTimer  *time.Timer
+	modSecHitsClosed bool
 }
 
 var (
@@ -285,7 +292,14 @@ func (db *DB) Close() error {
 	if db.bolt == nil {
 		return nil
 	}
-	return db.bolt.Close()
+	flushErr := db.FlushModSecRuleHits()
+	db.modSecHitsMu.Lock()
+	db.modSecHitsClosed = true
+	if db.modSecHitsTimer != nil {
+		db.modSecHitsTimer.Stop()
+	}
+	db.modSecHitsMu.Unlock()
+	return errors.Join(flushErr, db.bolt.Close())
 }
 
 // Path returns the on-disk path of the bbolt database file.

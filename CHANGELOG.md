@@ -88,6 +88,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM now recognizes PHP that saves a download and runs it under another name of the same path constant.
 - CSM no longer reports ModSecurity as active when the web server configuration only mentions it in a path or condition.
 - Large Rspamd histories now count toward IP reputation instead of being ignored.
+- A flood of requests that trigger ModSecurity rules no longer makes CSM write to disk for every hit.
 - ModSecurity status now recognizes more Apache and cPanel layouts.
 - Alerts for PHP that runs downloaded code no longer turn Critical when only another value in the file was decoded.
 

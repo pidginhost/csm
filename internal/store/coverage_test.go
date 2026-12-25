@@ -672,7 +672,7 @@ func TestIncrModSecRuleHitPrunesOldBuckets(t *testing.T) {
 
 func TestGetModSecRuleHitsDeletesRuleWithOnlyExpiredBuckets(t *testing.T) {
 	db := openTestDB(t)
-	db.IncrModSecRuleHit(9900201, time.Now().Add(-48*time.Hour))
+	writeModSecHit(t, db, 9900201, time.Now().Add(-48*time.Hour))
 	if hits := db.GetModSecRuleHits(); len(hits) != 0 {
 		t.Fatalf("expired rule hits returned: %+v", hits)
 	}
@@ -686,7 +686,7 @@ func TestGetModSecRuleHitsDeletesRuleWithOnlyExpiredBuckets(t *testing.T) {
 
 func TestGetModSecRuleHitsCleanReadDoesNotWrite(t *testing.T) {
 	db := openTestDB(t)
-	db.IncrModSecRuleHit(9900202, time.Now()) // fresh bucket only, nothing to prune
+	writeModSecHit(t, db, 9900202, time.Now()) // fresh bucket only, nothing to prune
 
 	before := currentModSecTxID(t, db)
 	if hits := db.GetModSecRuleHits(); len(hits) != 1 {
@@ -702,8 +702,8 @@ func TestModSecPruneDoesNotOverwriteConcurrentHit(t *testing.T) {
 	db := openTestDB(t)
 	now := time.Now()
 	ruleID := 9900203
-	db.IncrModSecRuleHit(ruleID, now.Add(-48*time.Hour))
-	db.IncrModSecRuleHit(ruleID, now)
+	writeModSecHit(t, db, ruleID, now.Add(-48*time.Hour))
+	writeModSecHit(t, db, ruleID, now)
 
 	key := []byte(modsecHitKey(ruleID))
 	var snapshot modSecPruneItem
@@ -718,7 +718,7 @@ func TestModSecPruneDoesNotOverwriteConcurrentHit(t *testing.T) {
 
 	// This write represents IncrModSecRuleHit winning the write lock between
 	// GetModSecRuleHits' read snapshot and its conditional prune transaction.
-	db.IncrModSecRuleHit(ruleID, now)
+	writeModSecHit(t, db, ruleID, now)
 	if err := db.bolt.Update(func(tx *bolt.Tx) error {
 		return pruneModSecRuleHits(
 			tx.Bucket([]byte("meta")),
@@ -747,7 +747,7 @@ func TestModSecPruneDoesNotDeleteConcurrentHit(t *testing.T) {
 	db := openTestDB(t)
 	now := time.Now()
 	ruleID := 9900204
-	db.IncrModSecRuleHit(ruleID, now.Add(-48*time.Hour))
+	writeModSecHit(t, db, ruleID, now.Add(-48*time.Hour))
 
 	key := []byte(modsecHitKey(ruleID))
 	var snapshot modSecPruneItem
@@ -763,7 +763,7 @@ func TestModSecPruneDoesNotDeleteConcurrentHit(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	db.IncrModSecRuleHit(ruleID, now)
+	writeModSecHit(t, db, ruleID, now)
 	if err := db.bolt.Update(func(tx *bolt.Tx) error {
 		return pruneModSecRuleHits(
 			tx.Bucket([]byte("meta")),
@@ -782,6 +782,15 @@ func TestModSecPruneDoesNotDeleteConcurrentHit(t *testing.T) {
 	}
 	if got := stored.Buckets[hourBucket(now)]; got != 1 {
 		t.Fatalf("fresh bucket count = %d, want concurrent count 1", got)
+	}
+}
+
+// writeModSecHit counts a hit and puts it on disk, where pruning works.
+func writeModSecHit(t *testing.T, db *DB, ruleID int, at time.Time) {
+	t.Helper()
+	db.IncrModSecRuleHit(ruleID, at)
+	if err := db.FlushModSecRuleHits(); err != nil {
+		t.Fatal(err)
 	}
 }
 
