@@ -120,6 +120,9 @@ type scopeFacts struct {
 	calls      map[string]bool
 	vars       map[string]bool
 	varNodes   []*ast.ExprVariable
+	// compared holds the reads StmtIf proved equal to a quoted string.
+	// Shared by every scope, like fetches; see runsUnseenCode.
+	compared map[*ast.ExprVariable]bool
 	// propNodes holds every property-fetch node (both "->" and "?->") found
 	// in this scope, whether it appears as a read or as an assignment
 	// target. readVarNodes keys each one to the specific property it fetches
@@ -703,6 +706,7 @@ type resolvedCallIndex struct {
 	sites         map[nodeSpan]callSite
 	fetches       fetchGrades
 	helperTargets map[ast.Vertex]ast.Vertex
+	compared      map[*ast.ExprVariable]bool
 }
 
 // resolve returns the call under its canonical name.
@@ -721,6 +725,7 @@ func newResolvedCallIndex(f *scopeFacts) resolvedCallIndex {
 		sites:         make(map[nodeSpan]callSite, len(f.callSites)),
 		fetches:       f.fetches,
 		helperTargets: f.helperTargets,
+		compared:      f.compared,
 	}
 	for _, call := range f.callNodes {
 		if span, ok := spanOf(call); ok {
@@ -738,6 +743,7 @@ func newResolvedCallIndex(f *scopeFacts) resolvedCallIndex {
 func (index resolvedCallIndex) apply(f *scopeFacts) *scopeFacts {
 	out := *f
 	out.fetches = index.fetches
+	out.compared = index.compared
 	out.callNodes = append([]*ast.ExprFunctionCall(nil), f.callNodes...)
 	for i, call := range out.callNodes {
 		out.callNodes[i] = index.resolve(call)
@@ -998,7 +1004,7 @@ func (f *scopeFacts) readVarNodes() []namedNodeSpan {
 	var reads []namedNodeSpan
 	for _, n := range f.varNodes {
 		name := varName(n.Name)
-		if name == "" {
+		if name == "" || f.compared[n] {
 			continue
 		}
 		if span, ok := spanOf(n); ok {

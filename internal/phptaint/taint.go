@@ -665,6 +665,7 @@ func (f *scopeFacts) exprTaint(e ast.Vertex, st taintState, summaries summaryTab
 	}
 	sub := collectScope(e)
 	sub.fetches = f.fetches
+	sub.compared = f.compared
 	return exprTaintFacts(sub, st, summaries)
 }
 

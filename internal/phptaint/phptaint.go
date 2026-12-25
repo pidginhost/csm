@@ -325,6 +325,9 @@ func analyze(ctx context.Context, src []byte) Report {
 	// code -- names like $data and $content are ubiquitous in real PHP.
 	// Function and method bodies get their own state below.
 	all := collectScope(root)
+	if runsUnseenCode(src) {
+		all.compared = nil
+	}
 	if all.budgetExceeded {
 		return Report{Status: StatusResourceLimit, Reason: "collection budget exceeded"}
 	}

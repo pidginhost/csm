@@ -92,6 +92,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Large Rspamd histories now count toward IP reputation instead of being ignored.
 - ModSecurity status now recognizes more Apache and cPanel layouts.
 - Alerts for PHP that runs downloaded code no longer turn Critical when only another value in the file was decoded.
+- CSM no longer reports the XML-RPC library that some WordPress plugins bundle as running downloaded code.
 
 ## [4.23.0] - 2026-12-24
 
