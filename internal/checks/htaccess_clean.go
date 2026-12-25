@@ -221,11 +221,11 @@ var (
 	// directive in .htaccess.
 	reAutoPrepend     = regexp.MustCompile(`(?im)^[\t ]*php(?:_admin)?_value[\t ]+(auto_(?:prepend|append)_file)` + htaccessPreludeSeparatorPattern + htaccessPreludeTargetPattern)
 	reUACloakCond     = regexp.MustCompile(`(?im)^\s*RewriteCond\s+%\{HTTP_USER_AGENT\}\s+([^\n]+)`)
-	reSpamRedirect    = regexp.MustCompile(`(?im)^\s*RewriteRule\s+\S+\s+["']?(https?://[^\s\["']+)`)
+	reSpamRedirect    = regexp.MustCompile(`(?im)^[\t ]*RewriteRule[\t ]+(?:"[^"\r\n]*"|'[^'\r\n]*'|\S+)[\t ]+["']?(https?://[^\s\[]+)`)
 	reFilesMatchOpen  = regexp.MustCompile(`(?im)^\s*<FilesMatch\s+["']?[^"'>]*\\\.(php|phtml|ph[2-7])[^"'>]*["']?\s*>`)
 	reFilesMatchClose = regexp.MustCompile(`(?im)^\s*</FilesMatch>`)
 	reHeaderSetAdd    = regexp.MustCompile(`(?im)^\s*Header\s+(set|add)\s+([A-Za-z0-9_-]+)`)
-	reErrorDocument   = regexp.MustCompile(`(?im)^\s*ErrorDocument\s+\d+\s+["']?(https?://[^\s"']+)`)
+	reErrorDocument   = regexp.MustCompile(`(?im)^[\t ]*ErrorDocument[\t ]+\d+[\t ]+["']?(https?://\S+)`)
 
 	// crawlerUARegex matches the UA strings frequently used in cloak
 	// conditions: search-engine bots and social-share scrapers. Used
@@ -1550,6 +1550,8 @@ func redirectHosts(target string) []string {
 	if !ok {
 		return nil
 	}
+	// A quote can be part of the user information before the host.
+	rest = strings.TrimRight(rest, `"'`)
 	// mod_rewrite drops a backslash and keeps the character after it.
 	rest = strings.ReplaceAll(rest, `\`, "")
 	beforeVariable := rest

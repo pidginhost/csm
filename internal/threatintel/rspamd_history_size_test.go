@@ -56,3 +56,26 @@ func TestRspamdHistoryStaysBounded(t *testing.T) {
 		t.Errorf("past the row limit: %d rows, err = %v", len(got), err)
 	}
 }
+
+func TestRspamdHistoryValidatesWholeResponse(t *testing.T) {
+	const list = `[{"ip":"192.0.2.7"}]`
+	for _, tail := range []io.Reader{
+		strings.NewReader(" {}"), strings.NewReader("!"), endless{},
+	} {
+		got, err := decodeRspamdHistory(io.MultiReader(strings.NewReader(list), tail))
+		if err == nil || got != nil {
+			t.Errorf("accepted a prefix of the reply: %v, %v", got, err)
+		}
+	}
+	padded := io.MultiReader(strings.NewReader(list), io.LimitReader(endless{}, rspamdMaxHistoryBytes-int64(len(list))))
+	if got, err := decodeRspamdHistory(padded); err != nil || len(got) != 1 {
+		t.Errorf("at the byte limit: %v, %v", got, err)
+	}
+}
+
+func TestRspamdHistoryDoesNotDoubleCountRepeatedFields(t *testing.T) {
+	const body = `{"rows":[{"action":"reject"}],"ROWS":[{"action":"no action"}],"data":[{}],"data":null}`
+	if got, err := decodeRspamdHistory(strings.NewReader(body)); err != nil || len(got) != 1 || got[0].Action != "no action" {
+		t.Errorf("want only the final value of each field, got %v, %v", got, err)
+	}
+}

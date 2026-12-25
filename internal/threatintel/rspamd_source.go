@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -148,7 +149,17 @@ func (s *RspamdSource) historyEndpoint() (string, error) {
 // symbol of a message and the default 200 rows can take many megabytes.
 func decodeRspamdHistory(r io.Reader) ([]rspamdHistoryRow, error) {
 	limited := &io.LimitedReader{R: r, N: rspamdMaxHistoryBytes + 1}
-	rows, err := decodeRspamdRows(json.NewDecoder(limited))
+	dec := json.NewDecoder(limited)
+	rows, err := decodeRspamdRows(dec)
+	if err == nil {
+		// Check through EOF even if the decoder stopped at a valid prefix.
+		if _, tailErr := dec.Token(); tailErr != io.EOF {
+			if tailErr == nil {
+				return nil, fmt.Errorf("multiple history values")
+			}
+			err = tailErr
+		}
+	}
 	if limited.N <= 0 {
 		return nil, fmt.Errorf("history is larger than %d bytes", rspamdMaxHistoryBytes)
 	}
@@ -170,14 +181,20 @@ func decodeRspamdRows(dec *json.Decoder) ([]rspamdHistoryRow, error) {
 	default:
 		return nil, fmt.Errorf("history is neither a list nor an object")
 	}
+	// Keep the last value of each field, as decoding into a struct
+	// would. The shared slice charges even superseded rows to the limit.
 	var rows []rspamdHistoryRow
+	var groups [3][]rspamdHistoryRow
 	for dec.More() {
 		key, keyErr := dec.Token()
 		if keyErr != nil {
 			return nil, keyErr
 		}
 		name, _ := key.(string)
-		if !strings.EqualFold(name, "rows") && !strings.EqualFold(name, "history") && !strings.EqualFold(name, "data") {
+		field := slices.IndexFunc([]string{"rows", "history", "data"}, func(s string) bool {
+			return strings.EqualFold(name, s)
+		})
+		if field < 0 {
 			var skipped json.RawMessage
 			if err = dec.Decode(&skipped); err != nil {
 				return nil, err
@@ -189,17 +206,27 @@ func decodeRspamdRows(dec *json.Decoder) ([]rspamdHistoryRow, error) {
 			return nil, listErr
 		}
 		if list == nil {
+			groups[field] = nil
 			continue
 		}
 		if list != json.Delim('[') {
 			return nil, fmt.Errorf("history field %q is not a list", name)
 		}
+		startRow := len(rows)
 		if rows, err = appendRspamdRows(rows, dec); err != nil {
 			return nil, err
 		}
+		groups[field] = rows[startRow:]
 	}
-	_, err = dec.Token()
-	return rows, err
+	if _, err = dec.Token(); err != nil {
+		return nil, err
+	}
+	for _, group := range groups {
+		if len(group) == len(rows) {
+			return group, nil
+		}
+	}
+	return slices.Concat(groups[:]...), nil
 }
 
 // appendRspamdRows reads the rest of a list whose opening bracket is consumed.

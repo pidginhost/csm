@@ -95,7 +95,7 @@ func fetchCIDRList(ctx context.Context, client *http.Client, url string) ([]stri
 // has published, a /12 and a /29. A listed range reaches the web ports past the
 // block list, so a wider one would open them to everybody in it.
 func cloudflareRangeTooWide(cidr string) bool {
-	_, network, err := net.ParseCIDR(cidr)
+	ip, network, err := net.ParseCIDR(cidr)
 	if err != nil {
 		return true
 	}
@@ -103,7 +103,8 @@ func cloudflareRangeTooWide(cidr string) bool {
 	if bits == 32 {
 		return ones < 10
 	}
-	return ones < 24 || network.IP.To4() != nil
+	// Masking a prefix shorter than /96 can erase the mapped IPv4 marker.
+	return ones < 24 || ip.To4() != nil
 }
 
 // parseCloudflareResponse parses lines from a scanner, returning valid CIDRs.

@@ -55,6 +55,9 @@ type phpHandlerOverlay struct {
 	// files no extension list describes, so it is treated like a
 	// directory-wide handler.
 	unrestricted bool
+	// cPanel's optional version digit is conventional for the handler
+	// audit, but covers more extensions than a stock PHP installation.
+	versionedPHP bool
 }
 
 func (o phpHandlerOverlay) active() bool {
@@ -352,6 +355,11 @@ func addExtensions(overlay *phpHandlerOverlay, exts []string) {
 
 func mergeContext(overlay *phpHandlerOverlay, contexts []phpHandlerOverlay) {
 	for _, ctx := range contexts {
+		if ctx.versionedPHP {
+			for digit := '0'; digit <= '9'; digit++ {
+				addExtensions(overlay, []string{".php" + string(digit)})
+			}
+		}
 		if ctx.unrestricted {
 			// The container selects files by name: the handler can reach
 			// any file in the directory, so every file must be analysed.
@@ -379,17 +387,26 @@ func mergeContext(overlay *phpHandlerOverlay, contexts []phpHandlerOverlay) {
 func openPHPHandlerContext(line string) (phpHandlerOverlay, bool) {
 	lower := strings.ToLower(line)
 	switch {
-	case strings.HasPrefix(lower, "<filesmatch"):
-		pattern := apacheContainerArgument(line)
-		return overlayForFilesMatch(pattern), true
 	case strings.HasPrefix(lower, "<files"):
-		// <Files ~ "regex"> is another spelling of FilesMatch. An unclosed
-		// quote leaves the pattern out, which then selects every name.
-		if fields, _ := parseApacheDirectiveFields(apacheContainerText(line)); len(fields) > 0 && fields[0] == "~" {
+		arg := apacheContainerText(line)
+		fields, complete := parseApacheDirectiveFields(arg)
+		// In a Files container httpd takes an unterminated quoted
+		// argument up to the closing bracket.
+		if !complete {
+			for _, quote := range []string{`"`, "'"} {
+				if parts, ok := parseApacheDirectiveFields(arg + quote); ok {
+					fields = parts
+					break
+				}
+			}
+		}
+		if strings.HasPrefix(lower, "<filesmatch") {
+			return overlayForFilesMatch(strings.Join(fields, " ")), true
+		}
+		if len(fields) > 0 && fields[0] == "~" {
 			return overlayForFilesMatch(strings.Join(fields[1:], " ")), true
 		}
-		name := apacheContainerArgument(line)
-		name = strings.ToLower(strings.TrimSpace(name))
+		name := strings.ToLower(strings.Join(fields, " "))
 		if name == "" || strings.Contains(name, "/") {
 			return phpHandlerOverlay{}, true
 		}
@@ -438,8 +455,11 @@ func apacheContainerArgument(line string) string {
 
 func overlayForFilesMatch(pattern string) phpHandlerOverlay {
 	overlay := phpHandlerOverlay{}
-	addExtensions(&overlay, extensionsFromFilesMatchPattern(pattern))
-	overlay.unrestricted = filesMatchSelectsByName(pattern)
+	for _, branch := range topLevelAlternatives(pattern) {
+		if !overlay.addFilesMatchExtensions(branch) || filesMatchSelectsByName(branch) {
+			return phpHandlerOverlay{unrestricted: true}
+		}
+	}
 	return overlay
 }
 
@@ -654,52 +674,37 @@ func topLevelAlternatives(pattern string) []string {
 	return append(out, pattern[start:])
 }
 
-func extensionsFromFilesMatchPattern(pattern string) []string {
-	pattern = strings.ToLower(pattern)
-	seen := make(map[string]struct{})
-	var exts []string
-
-	add := func(ext string) {
-		ext = normalizeExt(ext)
-		if ext == "" {
-			return
-		}
-		if _, ok := seen[ext]; ok {
-			return
-		}
-		seen[ext] = struct{}{}
-		exts = append(exts, ext)
+// A literal prefix of a regex extension is not a suffix of the filename.
+// Narrow the scan only when the entire anchored suffix is understood.
+func (o *phpHandlerOverlay) addFilesMatchExtensions(pattern string) bool {
+	switch {
+	case strings.HasSuffix(pattern, `\z`):
+		pattern = strings.TrimSuffix(pattern, `\z`)
+	case strings.HasSuffix(pattern, "$"):
+		pattern = strings.TrimSuffix(pattern, "$")
+	default:
+		return false
 	}
-
-	for i := 0; i+1 < len(pattern); i++ {
-		if pattern[i] != '\\' || pattern[i+1] != '.' {
+	dot := lastRegexLiteralDot(pattern)
+	if dot < 0 {
+		return false
+	}
+	suffix := strings.ToLower(pattern[dot+2:])
+	if strings.HasPrefix(suffix, "(") && strings.HasSuffix(suffix, ")") {
+		suffix = strings.TrimPrefix(suffix[1:len(suffix)-1], "?:")
+	}
+	for part := range strings.SplitSeq(suffix, "|") {
+		if part == "php[0-9]?" {
+			o.versionedPHP = true
 			continue
 		}
-		j := i + 2
-		if j < len(pattern) && pattern[j] == '(' {
-			end := strings.IndexByte(pattern[j+1:], ')')
-			if end >= 0 {
-				group := pattern[j+1 : j+1+end]
-				group = strings.TrimPrefix(group, "?:")
-				for _, part := range strings.Split(group, "|") {
-					add(part)
-				}
-			}
-			continue
+		ext := normalizeExt(part)
+		if ext == "" || ext != "."+part {
+			return false
 		}
-		start := j
-		for j < len(pattern) {
-			c := pattern[j]
-			alnum := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
-			if !alnum && c != '_' && c != '-' {
-				break
-			}
-			j++
-		}
-		add(pattern[start:j])
-		i = j
+		addExtensions(o, []string{ext})
 	}
-	return exts
+	return true
 }
 
 func phpPathExecutes(path, nameLower string) bool {

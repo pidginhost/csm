@@ -556,6 +556,8 @@ An external script loader on an ordinary HTTPS host that carries no attacker mar
 
 A value WordPress stored as JSON has every slash escaped. CSM therefore normalizes script URLs before it extracts a host, in options, in posts, and in page-builder content.
 
+CSM checks script sources in each stored fragment, including lazy loaders. It reads quoted attributes and HTML character references. Cleanup removes complete, empty script elements with suspicious sources and leaves slash-escaped markup for manual review.
+
 #### Plugin notice options
 
 WordPress renders some plugin status options as dashboard notices. CSM reads two of them by name: LiteSpeed Cache's CDN setup summary and its stored message list. When one carries markup that executes, CSM reports it Critical as `db_options_plugin_notice_injection`.
@@ -858,6 +860,8 @@ An archive that causes two worker failures within 24 hours is skipped on later s
 
 #### Brand evidence in titles
 
+Only a complete HTML closing tag ends the title. Spaces and attributes are allowed in the closing tag.
+
 Phishing title analysis ignores a brand that appears only inside an email address, even when the page also carries a login form. A blog author archive named after its author is one example.
 
 Elsewhere in the title, password capture or a login title lets a brand glued to other words still count. Malformed address-like text does not hide brand evidence.
@@ -882,7 +886,7 @@ A "Continue with Google" button can load Google's sign-in library or open its OA
 
 - Scanning covers any authenticated SMTP client, including logins Exim records without a mailbox, and local processes.
 - Messages are found in both flat and split Exim spool layouts.
-- Oversized headers are checked from a bounded prefix. Long padding lines do not discard readable evidence or stop body checks.
+- Oversized headers are checked from a bounded prefix, even if the entire value is on one line. Long padding lines do not discard readable evidence or stop body checks.
 - Quarantine and re-check act only on the message ID the finding names. The envelope sender is shown in the finding details and mailbox field.
 
 ## Files Planted Alongside Malware
@@ -1149,7 +1153,7 @@ Unresolved document-root aliases retain prior findings and cached plugin invento
 |--------|--------------|
 | `filesystem`, `webshells` | fanotify and file-tree scans over `/home`, `/tmp`, `/dev/shm`. |
 | `rpm_integrity` | It dispatches to `rpm -V` on RHEL family or `debsums` / `dpkg --verify` on Debian family. |
-| `waf_status` | It detects ModSecurity on Apache, Nginx, and LiteSpeed across all supported distros. On Apache a `LoadModule` or `SecRuleEngine` line counts; an `<IfModule>`, an include or a log path does not. |
+| `waf_status` | It detects ModSecurity on Apache, Nginx, and LiteSpeed across all supported distros. CSM checks the Apache main configuration and module files, including the Apache tree used by cPanel LiteSpeed. A `LoadModule` for ModSecurity or a `SecRuleEngine` directive counts. Conditions, includes and log paths alone do not. |
 | `perf_mysql_config`, `perf_redis_config` | They rely on standard service locations. |
 | `perf_error_logs`, `perf_wp_config`, `perf_wp_transients`, `perf_wp_cron` | They walk the web roots. On cPanel the error-log and WP-Cron checks also use the domain map for addon and subdomain roots. On a host without a panel they walk the [served sites](#sites-served-by-apache-and-nginx). |
 | `yara_deep` | The scheduled YARA sweep and its JavaScript and PHP passes walk the same web roots. |
@@ -1380,6 +1384,7 @@ The sections below are reference material for edge cases. You do not need them t
 
 The file index:
 
+- File names containing line breaks occupy one entry. CSM still reads older baselines.
 - Failed content reads preserve prior findings for that file.
 - After a large deletion, scans walk the directories again until the smaller baseline is adopted. CSM adopts a much smaller baseline only after several scans in a row find it. Cached entries therefore cannot bring removed paths back or break that run of scans.
 
@@ -1407,8 +1412,11 @@ Prepend and append targets:
 - Apache quoting and flag separators are not part of the target.
 - Harmless prepend settings and defensive rewrite patterns are not reported.
 
+Redirect checks read quoted rewrite patterns and distinguish punctuation in user information from the destination host.
+
 Handler mappings:
 
+- CSM checks both `<Files ~ ...>` and `<FilesMatch>`. When the pattern cannot be narrowed to a fixed set of extensions, the content scan checks every file in scope.
 - A handler-abuse finding requires a complete extension argument in an active handler directive. There is one finding per directive.
 - Disabling CGI suppresses CGI handler mappings only when the active options keep CGI disabled. PHP mappings remain reportable.
 

@@ -193,34 +193,42 @@ func ParseHeadersReader(r io.Reader) (Headers, error) {
 		// variable-width decimal byte count for the full stored header
 		// (including folded continuation lines) and flag is a single Exim
 		// marker ('T', 'F', 'R', '*', space, etc.).
+		var value string
 		if isFoldedHeaderLine(line) {
-			value := trimLeadingSpace(line)
+			value = trimLeadingSpace(line)
 			if current == nil || value == "" {
 				continue
 			}
-			if valueBuf.Len() > 0 {
-				if valueBuf.Len()+1+len(value) > maxFoldedHeaderBytes {
-					h.Incomplete = true
-					current = nil
-					continue
-				}
-				valueBuf.WriteByte(' ')
+		} else {
+			current = nil
+			name, first, deleted, ok := parseEximHeaderLine(line)
+			if !ok || deleted {
+				continue
 			}
-			valueBuf.WriteString(value)
-			*current = valueBuf.String()
-			continue
-		}
-		current = nil
-		name, value, deleted, ok := parseEximHeaderLine(line)
-		if !ok || deleted {
-			continue
-		}
-		current = eximHeaderField(&h, name)
-		if current != nil {
+			current = eximHeaderField(&h, name)
+			if current == nil {
+				continue
+			}
 			valueBuf.Reset()
-			valueBuf.WriteString(value)
-			*current = valueBuf.String()
+			value = first
 		}
+		// The scanner allows room for Exim's prefix. Only the field
+		// budget applies to the value, including its first line.
+		if valueBuf.Len() > 0 {
+			if valueBuf.Len()+1+len(value) > maxFoldedHeaderBytes {
+				h.Incomplete = true
+				current = nil
+				continue
+			}
+			valueBuf.WriteByte(' ')
+		} else if len(value) > maxFoldedHeaderBytes {
+			*current = value[:maxFoldedHeaderBytes]
+			h.Incomplete = true
+			current = nil
+			continue
+		}
+		valueBuf.WriteString(value)
+		*current = valueBuf.String()
 	}
 	if limited.N == 0 {
 		return Headers{}, bufio.ErrTooLong

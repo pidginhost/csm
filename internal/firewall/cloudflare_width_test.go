@@ -28,3 +28,12 @@ func TestCloudflareListWithATooWideRangeIsRefused(t *testing.T) {
 		t.Errorf("published ranges: %v, err = %v", got, err)
 	}
 }
+
+func TestCloudflareRejectsMappedAddressesBeforeMasking(t *testing.T) {
+	for _, cidr := range []string{"::ffff:192.0.2.1/95", "::ffff:192.0.2.1/96", "::ffff:192.0.2.1/120"} {
+		client := &http.Client{Transport: fixedBody("192.0.2.0/24\n" + cidr + "\n")}
+		if got, err := fetchCIDRList(t.Context(), client, cfIPv4URL); got != nil || err == nil {
+			t.Errorf("accepted %q: %v, %v", cidr, got, err)
+		}
+	}
+}

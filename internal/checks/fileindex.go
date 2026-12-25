@@ -1010,7 +1010,9 @@ func loadIndex(path string) ([]string, error) {
 	for scanner.Scan() {
 		line := scanner.Text()
 		if strings.HasPrefix(line, `"`) {
-			if entry, err := strconv.Unquote(line); err == nil {
+			// A quoted tail in a legacy index must not become a new
+			// absolute path. Decode only entries the writer escapes.
+			if entry, err := strconv.Unquote(line); err == nil && filepath.IsAbs(entry) && strings.ContainsAny(entry, "\r\n") {
 				line = entry
 			}
 		}

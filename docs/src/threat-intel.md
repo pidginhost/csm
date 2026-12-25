@@ -77,7 +77,7 @@ The `reputation.rspamd.*` keys read per-IP rolling-history signals from the loca
 - Delivered ham dilutes the score.
 - Temporary deferrals are neutral.
 - Definitive spam actions count against the sender.
-- A history over 32 MiB or 100,000 rows is not used.
+- CSM rejects histories over 32 MiB or 100,000 rows and replies with trailing data. If a list field repeats, only its last value counts.
 
 CSM reads the token named by `token_env` from the process environment at query time. Changing the external environment requires a daemon restart; see [credential rotation](credential-rotation.md).
 

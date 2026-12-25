@@ -698,7 +698,10 @@ func extractTitle(contentLower string) string {
 			end += from
 			from = end + len("</title")
 			// An end tag may hold spaces, a slash or attributes.
-			if from < len(title) && isTagBoundary(title[from]) {
+			if from < len(title) && strings.IndexByte(">/ \t\n\r\f", title[from]) >= 0 {
+				if findTagEnd(title, from) < 0 {
+					return ""
+				}
 				return strings.TrimSpace(title[:end])
 			}
 		}
