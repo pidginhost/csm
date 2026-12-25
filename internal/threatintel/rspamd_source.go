@@ -15,7 +15,12 @@ import (
 	"github.com/pidginhost/csm/internal/spamscore"
 )
 
-const rspamdMaxHistoryBytes = 2 << 20
+// rspamd keeps 200 rows by default. The row limit bounds the memory a history
+// of tiny rows would take.
+const (
+	rspamdMaxHistoryBytes = 32 << 20
+	rspamdMaxHistoryRows  = 100_000
+)
 
 // RspamdSource queries rspamd's rolling history and returns a score
 // 0..100 derived only from rows matching the requested IP.
@@ -49,20 +54,6 @@ func (s *RspamdSource) resolveToken() string {
 		}
 	}
 	return s.token
-}
-
-type rspamdHistoryResp struct {
-	Rows    []rspamdHistoryRow `json:"rows"`
-	History []rspamdHistoryRow `json:"history"`
-	Data    []rspamdHistoryRow `json:"data"`
-}
-
-func (r rspamdHistoryResp) entries() []rspamdHistoryRow {
-	out := make([]rspamdHistoryRow, 0, len(r.Rows)+len(r.History)+len(r.Data))
-	out = append(out, r.Rows...)
-	out = append(out, r.History...)
-	out = append(out, r.Data...)
-	return out
 }
 
 type rspamdHistoryRow struct {
@@ -153,24 +144,78 @@ func (s *RspamdSource) historyEndpoint() (string, error) {
 	return u.String(), nil
 }
 
+// decodeRspamdHistory reads the rows one at a time, because a row lists every
+// symbol of a message and the default 200 rows can take many megabytes.
 func decodeRspamdHistory(r io.Reader) ([]rspamdHistoryRow, error) {
-	var raw json.RawMessage
-	if err := json.NewDecoder(io.LimitReader(r, rspamdMaxHistoryBytes)).Decode(&raw); err != nil {
+	limited := &io.LimitedReader{R: r, N: rspamdMaxHistoryBytes + 1}
+	rows, err := decodeRspamdRows(json.NewDecoder(limited))
+	if limited.N <= 0 {
+		return nil, fmt.Errorf("history is larger than %d bytes", rspamdMaxHistoryBytes)
+	}
+	if err != nil {
 		return nil, err
 	}
-	trimmed := strings.TrimSpace(string(raw))
-	if strings.HasPrefix(trimmed, "[") {
-		var rows []rspamdHistoryRow
-		if err := json.Unmarshal(raw, &rows); err != nil {
+	return rows, nil
+}
+
+func decodeRspamdRows(dec *json.Decoder) ([]rspamdHistoryRow, error) {
+	start, err := dec.Token()
+	if err != nil || start == nil {
+		return nil, err
+	}
+	switch start {
+	case json.Delim('['):
+		return appendRspamdRows(nil, dec)
+	case json.Delim('{'):
+	default:
+		return nil, fmt.Errorf("history is neither a list nor an object")
+	}
+	var rows []rspamdHistoryRow
+	for dec.More() {
+		key, keyErr := dec.Token()
+		if keyErr != nil {
+			return nil, keyErr
+		}
+		name, _ := key.(string)
+		if !strings.EqualFold(name, "rows") && !strings.EqualFold(name, "history") && !strings.EqualFold(name, "data") {
+			var skipped json.RawMessage
+			if err = dec.Decode(&skipped); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		list, listErr := dec.Token()
+		if listErr != nil {
+			return nil, listErr
+		}
+		if list == nil {
+			continue
+		}
+		if list != json.Delim('[') {
+			return nil, fmt.Errorf("history field %q is not a list", name)
+		}
+		if rows, err = appendRspamdRows(rows, dec); err != nil {
 			return nil, err
 		}
-		return rows, nil
 	}
-	var history rspamdHistoryResp
-	if err := json.Unmarshal(raw, &history); err != nil {
-		return nil, err
+	_, err = dec.Token()
+	return rows, err
+}
+
+// appendRspamdRows reads the rest of a list whose opening bracket is consumed.
+func appendRspamdRows(rows []rspamdHistoryRow, dec *json.Decoder) ([]rspamdHistoryRow, error) {
+	for dec.More() {
+		var row rspamdHistoryRow
+		if err := dec.Decode(&row); err != nil {
+			return nil, err
+		}
+		if len(rows) == rspamdMaxHistoryRows {
+			return nil, fmt.Errorf("history has more than %d rows", rspamdMaxHistoryRows)
+		}
+		rows = append(rows, row)
 	}
-	return history.entries(), nil
+	_, err := dec.Token()
+	return rows, err
 }
 
 // scoreRspamdHistory converts an IP's history rows into a 0..100

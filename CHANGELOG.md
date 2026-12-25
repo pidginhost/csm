@@ -29,6 +29,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Spam redirects in `.htaccess` files are now found when the address contains quotes or variables.
 - Phishing checks now read page titles whose closing tag contains spaces.
 - A crafted folder name can no longer make a later upload look like a known file.
+- A long mail header no longer hides a message from the PHP mail abuse checks.
+- CSM now rejects a downloaded Cloudflare list that contains an implausibly wide range, and keeps the last good one.
 
 ### Added
 
@@ -74,6 +76,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM now recognizes PHP that runs downloaded code when its function calls name their arguments.
 - CSM now recognizes PHP that saves a download and runs it under another name of the same path constant.
 - CSM no longer reports ModSecurity as active when the web server configuration only mentions it in a path or condition.
+- Large Rspamd histories now count toward IP reputation instead of being ignored.
 
 ## [4.23.0] - 2026-12-24
 

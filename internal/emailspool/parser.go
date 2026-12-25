@@ -80,10 +80,10 @@ func IsSubdomainOrEqual(candidate, base string) bool {
 // MaxSpoolFileBytes bounds both the live watcher and the scheduled scan.
 const MaxSpoolFileBytes = 16 << 20
 
-// MaxSpoolHeaderBytes bounds a single field in an Exim -H file.
-// 32 KiB covers rich messages with DKIM, ARC, and folded MIME headers
-// without unbounded memory.
-const MaxSpoolHeaderBytes = 32 * 1024
+// MaxSpoolHeaderBytes bounds a single line in an Exim -H file. Exim puts no
+// limit of its own on a line, so one may fill the whole header allowance; the
+// extra bytes are for the length and flag Exim writes before it.
+const MaxSpoolHeaderBytes = maxFoldedHeaderBytes + 64
 
 // maxFoldedHeaderBytes bounds the folded lines of one header. Exim refuses a
 // message whose headers together are larger, unless header_maxsize is raised.
