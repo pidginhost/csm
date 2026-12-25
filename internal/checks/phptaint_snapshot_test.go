@@ -128,6 +128,44 @@ func TestPHPJudgmentKeepsGapInResumedWindow(t *testing.T) {
 	}
 }
 
+func TestPHPSnapshotShrinksBeforeOpen(t *testing.T) {
+	useRollingStore(t)
+	enablePHPTaintConsumer(t)
+	root := t.TempDir()
+	path := writeYARADeepFile(t, root, "mixed.js", jsKeyloggerFixture+"<?php")
+	st := openRollingRetireState(t)
+	prior := phpTaintTestFinding(path, "old", phpFlow(phptaint.ConfidenceHigh, phptaint.BasisLiteral))
+	st.SetLatestFindings([]alert.Finding{prior})
+	fs := &faultingYARADeepOS{OS: realOS{}}
+	fs.open = func(name string) (*os.File, error) {
+		if name == path {
+			if err := os.Truncate(path, int64(len(jsKeyloggerFixture))); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return fs.OS.Open(name)
+	}
+	withMockOS(t, fs)
+	b := &recordingYARABackend{}
+	useCompanionYARA(t, b)
+	cfg := &config.Config{AccountRoots: []string{root}}
+	runDeepTierCycle(t, st, cfg)
+	got := st.LatestFindings()
+	php := findingsByCheck(got, "php_remote_taint")
+	if len(php) != 1 || php[0].Key() != prior.Key() || countByCheck(got, "php_taint_scan_incomplete") != 1 {
+		t.Errorf("truncated file lost its PHP finding or gap: %+v", got)
+	}
+	if len(b.scanned) != 1 || b.scanned[0] != jsKeyloggerFixture || countByCheck(got, "js_keylogger_dataflow") != 1 {
+		t.Errorf("wrong shared snapshot: scans=%q findings=%+v", b.scanned, got)
+	}
+	fs.open = nil
+	runDeepTierCycle(t, st, cfg)
+	got = st.LatestFindings()
+	if countByCheck(got, "php_remote_taint") != 0 || countByCheck(got, "php_taint_scan_incomplete") != 0 {
+		t.Errorf("stable read retained PHP findings: %+v", got)
+	}
+}
+
 func TestPHPSnapshotLost(t *testing.T) {
 	const size = 20
 	for _, tc := range []struct {

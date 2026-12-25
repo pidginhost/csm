@@ -716,12 +716,15 @@ func (w *yaraDeepWalk) readSnapshot(path string, fw *deepFileWants) ([]byte, boo
 		}
 		return nil, false
 	}
+	// A truncation between Lstat and Open can leave a clean-looking prefix
+	// whose length agrees with the opened file.
+	walkedSize := w.observedInfo.Size()
 	w.observePathIdentity(path, openedInfo)
 	if fw.yara && openedInfo.Size() > w.yara.maxBytes {
 		w.recordYARAPathGap(path, "changed_during_read")
 		fw.yara = false
 	}
-	if fw.php && openedInfo.Size() > w.phpMaxBytes {
+	if fw.php && (openedInfo.Size() < walkedSize || openedInfo.Size() > w.phpMaxBytes) {
 		w.phpGaps.record(path, "changed_during_read")
 		fw.php = false
 	}

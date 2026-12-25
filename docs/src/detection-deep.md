@@ -378,7 +378,7 @@ Template compilers and cache layers read a file and run it, so an unresolved pat
 
 YARA cannot judge a file when no rules are loaded, `yara_deep` is disabled, the scan fails or is canceled, or the file is an archive or over the scan size limit. A rule that declares no severity does not count as a match here.
 
-CSM also keeps the Warning when the file or the rules change during the check. Files checked after a rule reload are judged by the new rules.
+CSM also keeps the Warning when the file or the rules change during the check. Later files can use reloaded rules. If the YARA backend itself is replaced, the current scan can no longer judge unresolved sources.
 
 Files with a proven remote source never depend on YARA. Keep YARA rules loaded: a loader whose address the analyzer cannot read is otherwise reported only as a Warning.
 
@@ -431,6 +431,8 @@ Only two outcomes mean a file was actually examined:
 | **not candidate** | A fast pre-check proved the file cannot contain a reportable flow, without needing to parse it. |
 
 Every other outcome is a coverage gap, not a clean result: oversize, a parse failure, a parser recovery that produced only a partial tree, an internal resource limit, cancellation, or an internal error. Never read a gap as "nothing to see here."
+
+The scheduled scan keeps earlier PHP findings if a file shrinks between the first size check and the end of the read. Growth within the size limit counts as a gap only if the bytes read contain a PHP opening tag.
 
 A file too complex to follow every path in it, or with too much text to decode, is a coverage gap too, unless another flow in it is already proven High or Critical. Then the finding is reported, and its details list the limits reached under "reduced precision".
 
