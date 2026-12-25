@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"context"
 	"fmt"
 	"strings"
 )
@@ -18,8 +19,8 @@ import (
 // findWPAdminVerifySites returns the logins and base table prefixes of the
 // WordPress installs whose database matches dbName. The users/usermeta tables
 // are network-wide in multisite, so secondary blog prefixes are left out.
-func findWPAdminVerifySites(account, dbName, details string) ([]wpDBCreds, bool) {
-	return wpVerifySites(account, dbName, detailField(details, "Table prefix"), false)
+func findWPAdminVerifySites(ctx context.Context, account, dbName, details string) ([]wpDBCreds, bool) {
+	return wpVerifySites(ctx, account, dbName, detailField(details, "Table prefix"), false)
 }
 
 // wpAdminQueryTables backtick-quotes the users and usermeta table names for the
@@ -47,7 +48,9 @@ func verifyDBRogueAdmin(message, details string) VerifyResult {
 	if userID == "" || !isAllDigits(userID) {
 		return VerifyResult{Checked: false, Detail: "could not parse the user ID from the finding"}
 	}
-	sites, ok := findWPAdminVerifySites(dbFindingAccount(message, details), dbName, details)
+	ctx, cancel := context.WithTimeout(context.Background(), dbVerifyTimeout)
+	defer cancel()
+	sites, ok := findWPAdminVerifySites(ctx, dbFindingAccount(message, details), dbName, details)
 	if !ok {
 		return dbVerifyNotLocatable("WordPress site")
 	}
@@ -79,7 +82,9 @@ func verifyDBSuspiciousAdminEmail(message, details string) VerifyResult {
 	if email == "" {
 		return VerifyResult{Checked: false, Detail: "could not parse the admin email from the finding"}
 	}
-	sites, ok := findWPAdminVerifySites(dbFindingAccount(message, details), dbName, details)
+	ctx, cancel := context.WithTimeout(context.Background(), dbVerifyTimeout)
+	defer cancel()
+	sites, ok := findWPAdminVerifySites(ctx, dbFindingAccount(message, details), dbName, details)
 	if !ok {
 		return dbVerifyNotLocatable("WordPress site")
 	}

@@ -107,7 +107,9 @@ func verifyDBMagicTokenUser(message, details string) VerifyResult {
 	if !ok {
 		return VerifyResult{Checked: false, Detail: "could not parse the WordPress table prefix from the finding"}
 	}
-	sites, ok := wpVerifySites(dbFindingAccount(message, details), schema, prefix, false)
+	ctx, cancel := context.WithTimeout(context.Background(), dbVerifyTimeout)
+	defer cancel()
+	sites, ok := wpVerifySites(ctx, dbFindingAccount(message, details), schema, prefix, false)
 	if !ok {
 		return dbVerifyNotLocatable("WordPress site")
 	}
@@ -116,8 +118,6 @@ func verifyDBMagicTokenUser(message, details string) VerifyResult {
 		return VerifyResult{Checked: false, Detail: "could not validate the WordPress users table from the finding"}
 	}
 	// The scan found the user on the server CSM administers.
-	ctx, cancel := context.WithTimeout(context.Background(), dbVerifyTimeout)
-	defer cancel()
 	matched := false
 	for _, site := range sites {
 		rows, err := mysqlclient.AdminServerQuery(ctx, site.siteLogin(),

@@ -190,7 +190,8 @@ var errUntrustedSocket = errors.New("untrusted database socket")
 
 // Check each dial, including reconnects in the administrator pool. A socket
 // can change hands after discovery, even in a sticky directory when the
-// server removes it on shutdown.
+// server removes it on shutdown. Elsewhere the directory decides: a server in
+// a container runs as a user this host does not know.
 func (c Creds) dial(ctx context.Context, network, addr string) (net.Conn, error) {
 	if network != "unix" {
 		return new(net.Dialer).DialContext(ctx, network, addr)
@@ -209,7 +210,7 @@ func (c Creds) dial(ctx context.Context, network, addr string) (net.Conn, error)
 	if err != nil {
 		return nil, err
 	}
-	if (shared || c.admin) && !trustedSocketPeer(conn) {
+	if shared && !trustedSocketPeer(conn) {
 		_ = conn.Close()
 		return nil, errUntrustedSocket
 	}

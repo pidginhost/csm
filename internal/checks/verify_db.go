@@ -29,7 +29,9 @@ import (
 // database can also live on another server, where root's same-named schema is
 // not the shop's. A failed login only leaves the finding unchecked.
 
-// dbVerifyTimeout bounds a single synchronous database re-check.
+// dbVerifyTimeout bounds a single synchronous database re-check. All its
+// queries share it: the site chooses the server, which can answer slowly or
+// promise more rows forever.
 var dbVerifyTimeout = 30 * time.Second
 
 // validAccountName guards an account name parsed out of finding text before it
@@ -88,7 +90,12 @@ func validFindingAccount(account string) string {
 // zero rows" (the row is gone, safe to resolve) from "query failed" (it must
 // not resolve).
 func runDBVerifyQueryAs(creds wpDBCreds, query string, args ...any) ([]string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), dbVerifyTimeout)
+	ctx := creds.queryCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// The bound also covers a caller without a deadline of its own.
+	ctx, cancel := context.WithTimeout(ctx, dbVerifyTimeout)
 	defer cancel()
 	return mysqlclient.PerAccountQuery(ctx, creds.siteLogin(), query, args...)
 }
@@ -113,18 +120,18 @@ func dbVerifyNotLocatable(kind string) VerifyResult {
 // that WordPress install, including active multisite secondary blogs. Installs
 // can name one database on different servers, so each of them is returned.
 // ok=false means the caller refuses to guess.
-func findWPVerifySites(account, dbName, details string) ([]wpDBCreds, bool) {
-	return wpVerifySites(account, dbName, detailField(details, "Table prefix"), true)
+func findWPVerifySites(ctx context.Context, account, dbName, details string) ([]wpDBCreds, bool) {
+	return wpVerifySites(ctx, account, dbName, detailField(details, "Table prefix"), true)
 }
 
 // A finding does not identify a server. If discovery missed a site or its
 // login cannot be read, a clean namesake cannot clear the finding.
-func wpVerifySites(account, dbName, targetPrefix string, includeBlogs bool) ([]wpDBCreds, bool) {
+func wpVerifySites(ctx context.Context, account, dbName, targetPrefix string, includeBlogs bool) ([]wpDBCreds, bool) {
 	if !validAccountName.MatchString(account) || dbName == "" ||
 		(targetPrefix != "" && !validTablePrefix.MatchString(targetPrefix)) {
 		return nil, false
 	}
-	inventory := lookupWPInstalls(context.Background(), account)
+	inventory := lookupWPInstalls(ctx, account)
 	if inventory.incomplete || len(inventory.unread) != 0 {
 		return nil, false
 	}
@@ -150,6 +157,7 @@ func wpVerifySites(account, dbName, targetPrefix string, includeBlogs bool) ([]w
 		if creds.dbUser == "" {
 			return nil, false
 		}
+		creds.queryCtx = ctx
 		login := creds.siteLogin()
 		if seen[login] == nil {
 			seen[login] = make(map[string]bool)
@@ -225,7 +233,9 @@ func verifyDBOptionsInjection(message, details string) VerifyResult {
 	if optName == "" {
 		return VerifyResult{Checked: false, Detail: "could not parse the option name from the finding"}
 	}
-	sites, ok := findWPVerifySites(dbFindingAccount(message, details), dbName, details)
+	ctx, cancel := context.WithTimeout(context.Background(), dbVerifyTimeout)
+	defer cancel()
+	sites, ok := findWPVerifySites(ctx, dbFindingAccount(message, details), dbName, details)
 	if !ok {
 		return dbVerifyNotLocatable("WordPress site")
 	}
@@ -273,7 +283,9 @@ func verifyDBSiteurlHijack(message, details string) VerifyResult {
 	if optName == "" {
 		return VerifyResult{Checked: false, Detail: "could not parse the option name from the finding"}
 	}
-	sites, ok := findWPVerifySites(dbFindingAccount(message, details), dbName, details)
+	ctx, cancel := context.WithTimeout(context.Background(), dbVerifyTimeout)
+	defer cancel()
+	sites, ok := findWPVerifySites(ctx, dbFindingAccount(message, details), dbName, details)
 	if !ok {
 		return dbVerifyNotLocatable("WordPress site")
 	}
@@ -342,7 +354,9 @@ func verifyDBPostInjection(message, details string) VerifyResult {
 	if !ok {
 		return VerifyResult{Checked: false, Detail: "finding pattern is not auto-verifiable"}
 	}
-	sites, ok := findWPVerifySites(dbFindingAccount(message, details), dbName, details)
+	ctx, cancel := context.WithTimeout(context.Background(), dbVerifyTimeout)
+	defer cancel()
+	sites, ok := findWPVerifySites(ctx, dbFindingAccount(message, details), dbName, details)
 	if !ok {
 		return dbVerifyNotLocatable("WordPress site")
 	}
@@ -356,7 +370,7 @@ nextSite:
 				fmt.Sprintf("SELECT ID, post_content, post_content_filtered FROM `%sposts` WHERE ID > ? AND post_status='publish' AND post_type NOT IN (%s) AND (%s OR %s) ORDER BY ID LIMIT %d",
 					site.tablePrefix, nonScannablePostTypesSQLList(), mp.likePredicate("post_content", "?"), mp.likePredicate("post_content_filtered", "?"), dbVerifyPostSearchLimit),
 				afterID, like, like)
-			if err != nil {
+			if err != nil || len(rows) > dbVerifyPostSearchLimit {
 				return dbVerifyQueryError()
 			}
 			for _, row := range rows {
@@ -414,7 +428,9 @@ func verifyDBSpamInjection(message, details string) VerifyResult {
 	if !ok {
 		return VerifyResult{Checked: false, Detail: "spam keyword is not auto-verifiable"}
 	}
-	sites, ok := findWPVerifySites(dbFindingAccount(message, details), dbName, details)
+	ctx, cancel := context.WithTimeout(context.Background(), dbVerifyTimeout)
+	defer cancel()
+	sites, ok := findWPVerifySites(ctx, dbFindingAccount(message, details), dbName, details)
 	if !ok {
 		return dbVerifyNotLocatable("WordPress site")
 	}

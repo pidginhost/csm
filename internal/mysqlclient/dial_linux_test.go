@@ -2,9 +2,11 @@ package mysqlclient
 
 import (
 	"context"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -89,4 +91,51 @@ func loadRootCredsFrom(t *testing.T, body string) (Creds, error) {
 	SetRootCnfPath(path)
 	t.Cleanup(func() { SetRootCnfPath("/root/.my.cnf") })
 	return loadRootCreds()
+}
+
+// A database in a container runs as a user this host does not know. Its
+// socket is safe where only that user can create one.
+func TestAdministratorReachesServerOfAnyUser(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root to run a server as another user")
+	}
+	const serverUID = 54321
+	for mode, reachable := range map[os.FileMode]bool{0o755: true, 0o777 | os.ModeSticky: false} {
+		dir := t.TempDir()
+		if err := errors.Join(os.Chown(dir, serverUID, serverUID), os.Chmod(dir, mode)); err != nil { // #nosec G302 -- the directories under test.
+			t.Fatal(err)
+		}
+		socket := filepath.Join(dir, "s")
+		fd, err := unix.Socket(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = unix.Close(fd) })
+		if err = unix.Bind(fd, &unix.SockaddrUnix{Name: socket}); err != nil {
+			t.Fatal(err)
+		}
+		if err = os.Chown(socket, serverUID, serverUID); err != nil {
+			t.Fatal(err)
+		}
+		// The kernel records the user of the thread that listens.
+		listening := make(chan error, 1)
+		go func() {
+			runtime.LockOSThread()
+			if _, _, errno := unix.RawSyscall(unix.SYS_SETRESUID, ^uintptr(0), serverUID, ^uintptr(0)); errno != 0 {
+				listening <- errno
+				return
+			}
+			listening <- unix.Listen(fd, 1)
+		}()
+		if err = <-listening; err != nil {
+			t.Fatal(err)
+		}
+		conn, err := Creds{User: "root", admin: true}.dial(t.Context(), "unix", socket)
+		if (err == nil) != reachable {
+			t.Errorf("directory mode %v: %v, want reachable=%v", mode, err, reachable)
+		}
+		if err == nil {
+			_ = conn.Close()
+		}
+	}
 }

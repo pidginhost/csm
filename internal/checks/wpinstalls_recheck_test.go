@@ -54,7 +54,7 @@ func TestFindWPVerifySites_LocatesNestedInstall(t *testing.T) {
 	osFS = nestedInstallFS(t, wpConfig, nestedWPConfigBody)
 	t.Cleanup(func() { osFS = old })
 
-	sites, ok := findWPVerifySites("alice", "alice_blog", "")
+	sites, ok := findWPVerifySites(t.Context(), "alice", "alice_blog", "")
 	if !ok || len(sites) == 0 {
 		t.Fatalf("nested install not locatable: %d sites, ok=%v", len(sites), ok)
 	}
@@ -98,7 +98,7 @@ func TestFindWPAdminVerifySites_LocatesNestedInstall(t *testing.T) {
 	osFS = nestedInstallFS(t, wpConfig, nestedWPConfigBody)
 	t.Cleanup(func() { osFS = old })
 
-	sites, ok := findWPAdminVerifySites("alice", "alice_blog", "")
+	sites, ok := findWPAdminVerifySites(t.Context(), "alice", "alice_blog", "")
 	if !ok || len(sites) == 0 {
 		t.Fatalf("nested install not locatable: %d sites, ok=%v", len(sites), ok)
 	}

@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pidginhost/csm/internal/mysqlclient"
 )
@@ -165,5 +166,84 @@ func TestWPRecheckRejectsMalformedBlogList(t *testing.T) {
 	res := verifyDBOptionsInjection("", "Account: alice\nDatabase: alice_wp\nOption: blogname")
 	if res.Checked || res.Resolved {
 		t.Errorf("incomplete multisite result: %+v", res)
+	}
+}
+
+// The site chooses the server that answers, so it can always promise more.
+func TestWPRecheckEndsWithoutAnAnswer(t *testing.T) {
+	timeout := dbVerifyTimeout
+	dbVerifyTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { dbVerifyTimeout = timeout })
+	const db = "Account: alice\nDatabase: alice_wp\nPattern: base64_decode"
+	next := 0
+	page := func(size int) []string {
+		rows := make([]string, size)
+		for i := range rows {
+			next++
+			rows[i] = fmt.Sprintf("%d\tclean\t", next)
+		}
+		return rows
+	}
+	for name, size := range map[string]int{"endless pages": dbVerifyPostSearchLimit, "page over the limit": dbVerifyPostSearchLimit + 1} {
+		withWPVerifyDiscovery(t, "alice", "alice_wp", "wp_")
+		queries := 0
+		mysqlclient.SetPerAccountQueryForTest(func(ctx context.Context, _ mysqlclient.Creds, _ string, _ ...any) ([]string, error) {
+			queries++
+			if queries > 10000 {
+				return nil, nil
+			}
+			time.Sleep(time.Millisecond)
+			return page(size), ctx.Err()
+		})
+		t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
+		start := time.Now()
+		if res := verifyDBPostInjection("", db); res.Checked || res.Resolved {
+			t.Errorf("%s: %+v", name, res)
+		}
+		if took := time.Since(start); took > 5*time.Second || (size > dbVerifyPostSearchLimit && queries != 1) {
+			t.Errorf("%s: %d queries in %v", name, queries, took)
+		}
+	}
+}
+
+// Discovery and every blog share the time of one re-check.
+func TestRecheckSharesOneDeadline(t *testing.T) {
+	const db = "Account: alice\nDatabase: alice_wp\n"
+	for name, tc := range map[string]struct {
+		verify func(string, string) VerifyResult
+		detail string
+	}{
+		"option":        {verifyDBOptionsInjection, "Option: blogname"},
+		"site address":  {verifyDBSiteurlHijack, "siteurl = x"},
+		"post":          {verifyDBPostInjection, "Pattern: base64_decode"},
+		"spam":          {verifyDBSpamInjection, ""},
+		"administrator": {verifyDBRogueAdmin, "User ID: 5"},
+		"email":         {verifyDBSuspiciousAdminEmail, "Email: alice@example.org"},
+	} {
+		withDatabaseCoverageInstalls(t, map[string]string{
+			"/home/alice/public_html/wp-config.php": databaseCoverageConfig("alice_wp") + "define('MULTISITE', true);",
+			"/home/alice/shop/wp-config.php":        strings.Replace(databaseCoverageConfig("alice_wp"), "fixture", "second", 1),
+		}, nil)
+		var deadlines []time.Time
+		mysqlclient.SetPerAccountQueryForTest(func(ctx context.Context, _ mysqlclient.Creds, query string, _ ...any) ([]string, error) {
+			end, _ := ctx.Deadline()
+			deadlines = append(deadlines, end)
+			time.Sleep(time.Millisecond)
+			if strings.Contains(query, "blogs") {
+				return []string{"2"}, nil
+			}
+			return nil, nil
+		})
+		t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
+		tc.verify("cloaked spam keyword 'viagra'", db+tc.detail)
+		if len(deadlines) < 2 {
+			t.Errorf("%s: only %d queries", name, len(deadlines))
+		}
+		for _, end := range deadlines {
+			if end.IsZero() || !end.Equal(deadlines[0]) {
+				t.Errorf("%s: a query has its own deadline", name)
+				break
+			}
+		}
 	}
 }

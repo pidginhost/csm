@@ -114,8 +114,11 @@ func cmsVerifyRecordedInstall(installs []wpDBCreds, details string) (wpDBCreds, 
 // site must not clear a finding an addon site may have raised. query builds
 // the statement for one install's table prefix.
 func cmsVerifyEveryInstall(installs []wpDBCreds, inPostContext bool, query func(prefix string) (string, error), args ...any) VerifyResult {
+	ctx, cancel := context.WithTimeout(context.Background(), dbVerifyTimeout)
+	defer cancel()
 	injected := false
 	for _, creds := range installs {
+		creds.queryCtx = ctx
 		q, err := query(creds.tablePrefix)
 		if err != nil {
 			return VerifyResult{Checked: false, Detail: "could not validate the tables from the finding"}
