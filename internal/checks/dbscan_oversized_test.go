@@ -79,6 +79,79 @@ func TestSpamScanMovesPastAnOversizedPost(t *testing.T) {
 	}
 }
 
+// Each query sees a new snapshot. Once the single-post transfer fails, the
+// next matching ID may already belong to a different, readable post.
+func TestSpamScanOversizedPostDisappears(t *testing.T) {
+	withSpamScanSite(t)
+	withFreshStore(t)
+	removed := false
+	withSiteQuery(t, func(_, q string, _ ...any) ([]string, error) {
+		if !isSpamPostQuery(q) {
+			return databaseCoverageHealthyRows(q), nil
+		}
+		if strings.HasPrefix(q, "SELECT ID FROM") {
+			if removed {
+				return []string{"1"}, nil
+			}
+			return []string{"0"}, nil
+		}
+		if removed {
+			if strings.Contains(q, "ID > 1") {
+				return nil, nil
+			}
+			return []string{"1\t" + cloakedSpamPost}, nil
+		}
+		removed = strings.HasSuffix(q, " LIMIT 1")
+		if removed && !strings.Contains(q, " AND ID = 0 ") {
+			t.Error("single-post retry did not select the original post")
+		}
+		return nil, mysqlclient.ErrResultTooLarge
+	})
+	got := scanSpamSite(t)
+	if !removed || got.complete || !strings.Contains(got.warning, "incomplete_content=1") || !strings.Contains(got.spam, "at least 1 posts") {
+		t.Errorf("scan after the large post disappeared: %+v", got)
+	}
+}
+
+func TestSpamScanOversizedIDQuery(t *testing.T) {
+	withSpamScanSite(t)
+	withFreshStore(t)
+	table := &spamPostsTable{fail: func(query int) error {
+		if query > 5 {
+			t.Fatal("continued retrying after the ID query failed")
+		}
+		return mysqlclient.ErrResultTooLarge
+	}}
+	table.serve(t)
+	got := scanSpamSite(t)
+	if got.complete || !strings.Contains(got.warning, "query_failed=1") ||
+		!strings.Contains(got.warning, "stage=spam_posts class=result_too_large code=0 queries=1") {
+		t.Errorf("unrecoverable result after %d queries: %+v", table.queries, got)
+	}
+}
+
+func TestDBRecheckSpamOversizedPostNeedsMatchingID(t *testing.T) {
+	withWPVerifyDiscovery(t, "alice", "alice_wp", "wp_")
+	for _, ids := range [][]string{nil, {"7"}, {"7", "8"}, {"invalid"}} {
+		withSiteQuery(t, func(_, q string, _ ...any) ([]string, error) {
+			switch {
+			case strings.HasPrefix(q, "SELECT ID FROM"):
+				return ids, nil
+			case strings.Contains(q, "ID > "):
+				return nil, nil
+			case strings.HasSuffix(q, " LIMIT 1"):
+				return []string{"8\t" + harmlessSpamPost}, nil
+			default:
+				return nil, mysqlclient.ErrResultTooLarge
+			}
+		})
+		res := verifyDBSpamInjection("cloaked spam keyword 'viagra' (account: alice)", "Database: alice_wp")
+		if res.Checked || res.Resolved {
+			t.Errorf("re-check accepted ID response %v: %+v", ids, res)
+		}
+	}
+}
+
 // Every post can be oversized. Each scan must still move on, and must not go
 // on for longer than its share.
 func TestSpamScanOfOversizedPostsStaysBounded(t *testing.T) {

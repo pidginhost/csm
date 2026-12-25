@@ -67,14 +67,38 @@ func (p *spamPostPager) next(visit func(content string) bool) (bool, error) {
 	if size == 0 {
 		size = p.limit
 	}
-	rows, err := fetch("ID, post_content", size)
+	var rows []string
+	var singleID uint64
+	var err error
 	// Every oversized answer costs a full transfer, so shrink fast.
-	for ; errors.Is(err, mysqlclient.ErrResultTooLarge) && size > 1; rows, err = fetch("ID, post_content", size) {
+	for size > 1 {
+		rows, err = fetch("ID, post_content", size)
+		if !errors.Is(err, mysqlclient.ErrResultTooLarge) {
+			break
+		}
 		size = max(1, size/8)
 	}
 	p.size = min(p.limit, 2*size)
-	if errors.Is(err, mysqlclient.ErrResultTooLarge) {
-		return false, p.passOver(fetch("ID", 1))
+	if size == 1 {
+		// Pin the ID before the transfer. Looking it up after a failure
+		// could skip the next post if the large one went away meanwhile.
+		rows, err = fetch("ID", 1)
+		if err != nil {
+			return false, err
+		}
+		if len(rows) != 1 {
+			return false, errSpamPage
+		}
+		singleID, err = strconv.ParseUint(rows[0], 10, 64)
+		if err != nil || (p.started && singleID <= p.last) {
+			return false, errSpamPage
+		}
+		after += " AND ID = " + strconv.FormatUint(singleID, 10)
+		rows, err = fetch("ID, post_content", 1)
+		if errors.Is(err, mysqlclient.ErrResultTooLarge) || (err == nil && len(rows) == 0) {
+			p.last, p.started, p.skipped = singleID, true, true
+			return false, nil
+		}
 	}
 	if err != nil {
 		return false, err
@@ -85,7 +109,7 @@ func (p *spamPostPager) next(visit func(content string) bool) (bool, error) {
 		postID, err := strconv.ParseUint(id, 10, 64)
 		// Batch output escapes tabs inside fields. A LIKE match cannot
 		// have an empty or NULL body.
-		if !ok || err != nil || (p.started && postID <= p.last) ||
+		if !ok || err != nil || (p.started && postID <= p.last) || (size == 1 && postID != singleID) ||
 			field == "NULL" || strings.ContainsRune(field, '\t') {
 			p.skipped = true
 			continue
@@ -120,22 +144,6 @@ func (p *spamPostPager) next(visit func(content string) bool) (bool, error) {
 		return false, errSpamPage
 	}
 	return false, nil
-}
-
-// passOver moves behind the one post in rows without reading it.
-func (p *spamPostPager) passOver(rows []string, err error) error {
-	if err != nil {
-		return err
-	}
-	if len(rows) != 1 {
-		return errSpamPage
-	}
-	postID, err := strconv.ParseUint(rows[0], 10, 64)
-	if err != nil || (p.started && postID <= p.last) {
-		return errSpamPage
-	}
-	p.last, p.started, p.skipped = postID, true, true
-	return nil
 }
 
 // spamScanGroup holds the finished passes of one coverage scope until the
@@ -302,6 +310,9 @@ func countWPSpamPosts(user string, creds wpDBCreds, prefix string) (counts map[s
 		if err != nil {
 			// Start over next time. Waiting at a page that keeps failing
 			// would leave the posts before it unread.
+			if errors.Is(err, mysqlclient.ErrResultTooLarge) {
+				state.record("spam_posts", err)
+			}
 			markCheckIncomplete(parent, "db_content")
 			group.failed = true
 			return counts, false
