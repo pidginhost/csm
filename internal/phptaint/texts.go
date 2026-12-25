@@ -83,7 +83,12 @@ type foldKey struct {
 	args   [3]int32
 }
 
-type foldResult struct{ text, relation int32 }
+// foldResult is what a decoder returns. An input PHP rejects gives false,
+// which is the empty text wherever a text is needed.
+type foldResult struct {
+	text, relation int32
+	rejected       bool // PHP returns false, or may do so
+}
 
 type implodeSite struct{ separator, out int32 }
 
@@ -372,7 +377,7 @@ func (g *pathGraph) decoderCall(node int32, name string, args []ast.Vertex, scop
 		}
 		text := []byte{byte(code)} // #nosec G115 -- PHP keeps the low byte
 		if relation, ok := g.literalRelation(text); ok {
-			g.addDecoded(node, foldResult{g.texts.literal(text), relation})
+			g.addDecoded(node, foldResult{text: g.texts.literal(text), relation: relation})
 		}
 		return true
 	case name == "implode" || name == "join":
@@ -485,26 +490,25 @@ func (g *pathGraph) decode(site foldSite, in [3]int32) {
 		case errors.Is(err, errDecodeOutput):
 			t.tooLong = true
 			return
-		case err == nil:
-			relation, ok := relIdentity, true
-			if len(text) > 0 {
-				relation, ok = g.literalRelation(text)
-			}
-			if !ok {
-				return
-			}
-			result = foldResult{t.literal(text), relation}
 		}
+		relation, ok := relIdentity, true
+		if len(text) > 0 {
+			relation, ok = g.literalRelation(text)
+		}
+		if !ok {
+			return
+		}
+		result = foldResult{t.literal(text), relation, err != nil}
 		if !g.grow() {
 			return
 		}
 		t.results[key] = result
 	}
-	if result.text == 0 {
-		t.undecoded = true
-		return
-	}
 	g.addDecoded(site.out, result)
+	if result.rejected {
+		t.undecoded = true
+		g.addDecoded(site.out, foldResult{text: emptyText, relation: relIdentity})
+	}
 }
 
 // run computes one decoding step within the work left for the file.

@@ -172,6 +172,19 @@ func TestUndecodableStaysLow(t *testing.T) {
 	requireUndecoded(t, cases)
 }
 
+// PHP returns false for input it rejects, which adds nothing to a text.
+func TestRejectedInputIsEmpty(t *testing.T) {
+	const get = " eval(file_get_contents($u));"
+	requireDecoded(t, map[string]string{
+		"odd hex":        "$u='ht'.hex2bin('zz').'tp://e';" + get,
+		"strict base64":  "$u='ht'.base64_decode('!',true).'tp://e';" + get,
+		"not compressed": "$u='ht'.gzuncompress('x').'tp://e';" + get,
+		"list element":   "$u=implode('',['ht',gzdecode('x'),'tp://e']);" + get,
+		"replacement":    "$u=str_replace('#',hex2bin('z'),'h#ttp://e');" + get,
+		"nested":         "$u='ht'.strrev(hex2bin('z')).'tp://e';" + get,
+	})
+}
+
 func TestUndecodedIsReported(t *testing.T) {
 	for src, marked := range map[string]bool{
 		"$u=hex2bin('zz');":                       true,

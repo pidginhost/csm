@@ -22,6 +22,8 @@ const maxDecodedBytes = 64 << 10
 var (
 	// errNotDecoded means PHP itself returns no text for this input.
 	errNotDecoded = errors.New("not decoded")
+	// errMaybeDecoded comes with a text that PHP may or may not return.
+	errMaybeDecoded = errors.New("maybe not decoded")
 	// errDecodeOutput is an analyzer limit: the result was not computed.
 	errDecodeOutput = errors.New("decode-output-limit")
 )
@@ -184,8 +186,8 @@ func decodePercent(plus bool) func([]byte, int, int) ([]byte, error) {
 // follows the data. PHP ignores anything after that.
 type compressedFormat func(in []byte) (header int, check func(rest, out []byte) bool)
 
-// inflate accepts some truncated data PHP gives up on, when its buffer fills
-// just as the input ends. Accepting too much here cannot hide an address.
+// inflate reports errMaybeDecoded for truncated data that ends well only with
+// the zero byte below: PHP gives up if its buffer fills at the same time.
 func inflate(format compressedFormat) func([]byte, int, int) ([]byte, error) {
 	return func(in []byte, most, limit int) ([]byte, error) {
 		// PHP hands zlib the string with its terminating zero byte, so data
@@ -207,6 +209,8 @@ func inflate(format compressedFormat) func([]byte, int, int) ([]byte, error) {
 			return nil, errDecodeOutput
 		case check != nil && !check(in[len(in)-rest.Len():], out):
 			return nil, errNotDecoded
+		case check == nil && rest.Len() == 0:
+			return out, errMaybeDecoded
 		}
 		return out, nil
 	}

@@ -70,6 +70,13 @@ func TestDecodingMatchesPHP(t *testing.T) {
 	count := eachDecodeCase(t, "testdata/php-decode.jsonl", func(c phpDecodeCase) {
 		ops[c.Op] = true
 		got, err := c.run()
+		if errors.Is(err, errMaybeDecoded) {
+			if c.Out == nil {
+				got = nil
+			} else {
+				err = nil
+			}
+		}
 		if (err != nil) != (c.Out == nil) || err == nil && !bytes.Equal(got, *c.Out) {
 			if failed++; failed <= 20 {
 				t.Errorf("%s(%.120q, %v) = %.120q, %v; PHP: %.120q", c.Op, c.In, c.Opt, got, err, c.Out)
@@ -124,10 +131,10 @@ func FuzzStringDecoders(f *testing.F) {
 		}
 		before := bytes.Clone(in)
 		out, err := stringDecoders[name].run(in, option, limit)
-		if len(out) > limit || err != nil && out != nil {
+		if len(out) > limit || out != nil && err != nil && !errors.Is(err, errMaybeDecoded) {
 			t.Errorf("%s: %d bytes, %v", name, len(out), err)
 		}
-		if err != nil && !errors.Is(err, errNotDecoded) && !errors.Is(err, errDecodeOutput) {
+		if err != nil && !errors.Is(err, errNotDecoded) && !errors.Is(err, errDecodeOutput) && !errors.Is(err, errMaybeDecoded) {
 			t.Errorf("%s: unexpected error %v", name, err)
 		}
 		if !bytes.Equal(before, in) {
