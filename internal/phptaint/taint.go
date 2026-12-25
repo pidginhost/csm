@@ -619,10 +619,8 @@ func decoderInputs(call *ast.ExprFunctionCall) []ast.Vertex {
 		return nil
 	}
 	if name != "pack" {
-		if input, _ := boundArg(call.Args, 0, param); input != nil {
-			return []ast.Vertex{input}
-		}
-		return nil
+		inputs, _ := boundArg(call.Args, 0, param)
+		return inputs
 	}
 	inputs := make([]ast.Vertex, 0, len(call.Args))
 	for i, node := range call.Args {

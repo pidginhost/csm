@@ -93,7 +93,7 @@ func sourceGrade(call *ast.ExprFunctionCall) (grade, bool) {
 	if !certain {
 		return unresolved, true
 	}
-	switch argLocality(path) {
+	switch argLocality(path[0]) {
 	case localityLocal:
 		return grade{}, false
 	case localityRemote:

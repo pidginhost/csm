@@ -315,12 +315,8 @@ func (v *factVisitor) ExprFunctionCall(n *ast.ExprFunctionCall) {
 	// assertArgumentCouldBeString for why a boolean-shaped argument (a
 	// comparison, a logical operator, instanceof, ...) is not a
 	// code-execution sink on any PHP version this analyzer targets.
-	if sink, ok := callSinkSite(name, n); ok {
-		v.f.sinks = append(v.f.sinks, sink)
-	}
-	if w, ok := callFileWriteSite(name, n); ok {
-		v.f.fileWrites = append(v.f.fileWrites, w)
-	}
+	v.f.sinks = append(v.f.sinks, callSinkSites(name, n)...)
+	v.f.fileWrites = append(v.f.fileWrites, callFileWriteSites(name, n)...)
 }
 
 // fileWriteSite is one file_put_contents(path, data) call.
@@ -332,33 +328,41 @@ type fileWriteSite struct {
 // fileWriteCalls write their second argument to the path in their first.
 var fileWriteCalls = map[string]bool{"file_put_contents": true}
 
-func callFileWriteSite(name string, node ast.Vertex) (fileWriteSite, bool) {
+func callFileWriteSites(name string, node ast.Vertex) []fileWriteSite {
 	call, ok := node.(*ast.ExprFunctionCall)
 	if !ok || !fileWriteCalls[name] {
-		return fileWriteSite{}, false
+		return nil
 	}
 	path, certain := boundArg(call.Args, 0, "filename")
-	data, _ := boundArg(call.Args, 1, "data")
-	if !certain || data == nil {
-		return fileWriteSite{}, false
+	if !certain {
+		return nil
 	}
-	return fileWriteSite{path: path, data: data}, true
+	var sites []fileWriteSite
+	data, _ := boundArg(call.Args, 1, "data")
+	for _, expr := range data {
+		sites = append(sites, fileWriteSite{path: path[0], data: expr})
+	}
+	return sites
 }
 
-func callSinkSite(name string, node ast.Vertex) (sinkSite, bool) {
+func callSinkSites(name string, node ast.Vertex) []sinkSite {
 	call, ok := node.(*ast.ExprFunctionCall)
 	if !ok {
-		return sinkSite{}, false
+		return nil
 	}
 	executed, ok := callSinks[name]
 	if !ok {
-		return sinkSite{}, false
+		return nil
 	}
-	expr, _ := boundArg(call.Args, executed.index, executed.param)
-	if expr == nil || (name == "assert" && !assertArgumentCouldBeString(expr)) {
-		return sinkSite{}, false
+	var sites []sinkSite
+	exprs, certain := boundArg(call.Args, executed.index, executed.param)
+	for _, expr := range exprs {
+		if certain && name == "assert" && !assertArgumentCouldBeString(expr) {
+			continue
+		}
+		sites = append(sites, sinkSite{kind: name, expr: expr})
 	}
-	return sinkSite{kind: name, expr: expr}, true
+	return sites
 }
 
 // resolveFunctionAlias resolves a call target through this scope's
@@ -739,9 +743,7 @@ func (index resolvedCallIndex) apply(f *scopeFacts) *scopeFacts {
 		}
 	}
 	for _, call := range out.callSites {
-		if sink, ok := callSinkSite(call.name, call.node); ok {
-			out.sinks = append(out.sinks, sink)
-		}
+		out.sinks = append(out.sinks, callSinkSites(call.name, call.node)...)
 	}
 	return &out
 }

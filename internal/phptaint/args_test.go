@@ -23,14 +23,15 @@ func TestBoundArg(t *testing.T) {
 		{"named argument in the position of another", "f(second: 'b')", 0, "first", "", false},
 		{"missing", "f('a')", 1, "second", "", false},
 		{"spread before", "f(...'s')", 1, "second", "'s'", false},
+		{"several spreads", "f('a', ...'s', ...'t')", 1, "second", "'s''t'", false},
 		{"spread after", "f('a', ...'s')", 0, "first", "'a'", true},
 		{"named after spread", "f(...'s', second: 'b')", 1, "second", "'b'", true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			expr, certain := boundArg(firstCall(t, "<?php "+test.call+";").Args, test.index, test.param)
+			exprs, certain := boundArg(firstCall(t, "<?php "+test.call+";").Args, test.index, test.param)
 			got := ""
-			if s, ok := expr.(*ast.ScalarString); ok {
-				got = string(s.Value)
+			for _, expr := range exprs {
+				got += string(expr.(*ast.ScalarString).Value)
 			}
 			if got != test.want || certain != test.certain {
 				t.Errorf("got %q certain=%t, want %q certain=%t", got, certain, test.want, test.certain)
@@ -65,6 +66,16 @@ func TestNamedArgumentsReachModeledCalls(t *testing.T) {
 		if got := analyzedFlow(t, test.src); got.Confidence != test.conf {
 			t.Errorf("%s: confidence = %v, want %v", test.src, got.Confidence, test.conf)
 		}
+	}
+	// Any spread can supply the argument, so none may be passed over.
+	for _, src := range []string{
+		"<?php create_function(...[''], ...[curl_exec($c)]);",
+		"<?php create_function(...['', curl_exec($c)]);",
+		"<?php assert(...[], ...[curl_exec($c)]);",
+		"<?php file_put_contents($f, ...[], ...[curl_exec($c)]); include $f;",
+		"<?php eval(base64_decode(...[], ...[curl_exec($c)]));",
+	} {
+		analyzedFlow(t, src)
 	}
 	report := Analyze(context.Background(), []byte("<?php assert(description: curl_exec($c), assertion: $ok);"))
 	if report.Status != StatusAnalyzed || len(report.Results) != 0 {
