@@ -1447,15 +1447,16 @@ What counts as an attempt:
 Plugin coverage:
 
 - Partial refreshes keep the existing refresh policy.
-- A document root that CSM cannot follow does not repeat the refresh of the other sites. Scans that reuse the cached lists still report it as unread until a later refresh can read it.
+- If CSM cannot follow one document root, it keeps the last plugin list and refreshes the other sites on schedule. Cached scans report the root as unread until a later host refresh can read it or confirm its removal.
+- An account scan cannot replace the host's list of unread directories. A failed domain map or home directory listing leaves the host refresh due.
 - Plugin coverage performs no refresh when both inventory consumers are disabled.
 
 Discovery:
 
 - Cancellation and incomplete discovery retain earlier evidence.
-- Complete discovery removes installations that are not present any more, scoped to the account scanned. Installations in or below a directory that the plugin inventory could not read stay.
+- A completed scan removes missing installations and aliases within its scope. An unread directory still keeps earlier plugin results, including those from an overlapping scan that finishes later.
 - A domain the panel still lists after its directory was deleted holds no installation. It does not make discovery incomplete when the original mapped config path is also confirmed absent.
-- Ambiguous symlink resolution, account boundary violations, and inspection errors keep discovery incomplete and retain earlier evidence.
+- Ambiguous links, account boundary violations and inspection errors retain earlier evidence. When CSM cannot resolve a link, it also protects possible earlier targets in the same account.
 
 ### WordPress database scan coverage
 

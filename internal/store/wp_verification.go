@@ -42,6 +42,9 @@ type wpVerificationState struct {
 	// Completed discovery watermarks prevent a late scan from resurrecting
 	// installations removed by a newer full or account-scoped discovery.
 	Discovery map[string]time.Time `json:"discovery"`
+	// An unread subtree keeps its last reliable discovery time. The scope's
+	// newer timestamp cannot establish that a pending installation was absent.
+	Prior map[string]map[string]time.Time `json:"prior,omitempty"`
 	// Unread are the directories that the last completed host discovery could
 	// not look into, byte-for-byte.
 	Unread [][]byte `json:"unread,omitempty"`
@@ -66,20 +69,43 @@ func readWPVerification(b *bolt.Bucket, key []byte) (wpVerificationState, error)
 	if s.Rows == nil {
 		s.Rows = make(map[string]WPVerificationRecord)
 	}
-	for path, row := range s.Rows {
-		if strings.HasPrefix(path, `"`) {
-			raw, err := strconv.Unquote(path)
-			if err != nil {
-				return s, fmt.Errorf("decode WordPress verification path: %w", err)
-			}
-			delete(s.Rows, path)
-			s.Rows[raw] = row
+	if err := decodeWPPaths(s.Rows); err != nil {
+		return s, err
+	}
+	for _, dirs := range s.Prior {
+		if err := decodeWPPaths(dirs); err != nil {
+			return s, err
 		}
 	}
 	if s.Discovery == nil {
 		s.Discovery = make(map[string]time.Time)
 	}
 	return s, nil
+}
+
+// JSON replaces invalid bytes in map keys. A quoted path cannot collide
+// with an ordinary installation path, which starts with /.
+func encodeWPPaths[T any](paths map[string]T) {
+	for path, value := range paths {
+		if !utf8.ValidString(path) {
+			delete(paths, path)
+			paths[strconv.Quote(path)] = value
+		}
+	}
+}
+
+func decodeWPPaths[T any](paths map[string]T) error {
+	for path, value := range paths {
+		if strings.HasPrefix(path, `"`) {
+			raw, err := strconv.Unquote(path)
+			if err != nil {
+				return fmt.Errorf("decode WordPress verification path: %w", err)
+			}
+			delete(paths, path)
+			paths[raw] = value
+		}
+	}
+	return nil
 }
 
 // UpdateWPVerification atomically merges one scan's actual attempts. Discovery
@@ -107,10 +133,7 @@ func (db *DB) UpdateWPVerification(kind string, at time.Time, scope string, disc
 			}
 			row, exists := s.Rows[path]
 			if !exists {
-				row.AbsentAt = s.Discovery[""]
-				if s.Discovery[account].After(row.AbsentAt) {
-					row.AbsentAt = s.Discovery[account]
-				}
+				row.AbsentAt = s.lastDiscovery(account, path)
 			}
 			if row.AbsentAt.After(at) || (row.Account != account && row.ObservedAt.After(at)) {
 				continue
@@ -126,35 +149,11 @@ func (db *DB) UpdateWPVerification(kind string, at time.Time, scope string, disc
 			s.Rows[path] = row
 		}
 		if complete && !s.Discovery[""].After(at) && !s.Discovery[scope].After(at) {
-			unreadDirs := make(map[string]bool, len(unread))
-			for _, dir := range unread {
-				unreadDirs[filepath.Clean(dir)] = true
-			}
-			for path, row := range s.Rows {
-				if _, found := discovered[path]; !found && (scope == "" || row.Account == scope) && !row.ObservedAt.After(at) && !inOrBelow(unreadDirs, path) {
-					delete(s.Rows, path)
-				}
-			}
-			if scope == "" {
-				for account, prior := range s.Discovery {
-					if !prior.After(at) {
-						delete(s.Discovery, account)
-					}
-				}
-				s.Unread = nil
-				for dir := range unreadDirs {
-					s.Unread = append(s.Unread, []byte(dir))
-				}
-			}
-			s.Discovery[scope] = at
+			s.completeDiscovery(at, scope, discovered, unread)
 		}
-		// JSON replaces invalid bytes in map keys. A quoted path cannot
-		// collide with an ordinary installation path, which starts with /.
-		for path, row := range s.Rows {
-			if !utf8.ValidString(path) {
-				delete(s.Rows, path)
-				s.Rows[strconv.Quote(path)] = row
-			}
+		encodeWPPaths(s.Rows)
+		for _, dirs := range s.Prior {
+			encodeWPPaths(dirs)
 		}
 		data, err := json.Marshal(s)
 		if err != nil {
@@ -164,17 +163,100 @@ func (db *DB) UpdateWPVerification(kind string, at time.Time, scope string, disc
 	})
 }
 
-// inOrBelow walks up from path, as accounts decide how many dirs there are.
-func inOrBelow(dirs map[string]bool, path string) bool {
+// Walk up from the installation to the most specific directory. The number
+// of unread siblings is under account control.
+func discoveryIn(dirs map[string]time.Time, path string) (time.Time, bool) {
 	if len(dirs) == 0 {
-		return false
+		return time.Time{}, false
 	}
-	for dir := filepath.Clean(path); !dirs[dir]; dir = filepath.Dir(dir) {
+	for dir := filepath.Clean(path); ; dir = filepath.Dir(dir) {
+		if at, ok := dirs[dir]; ok {
+			return at, true
+		}
 		if dir == filepath.Dir(dir) {
-			return false
+			return time.Time{}, false
 		}
 	}
-	return true
+}
+
+func (s *wpVerificationState) coveredAt(scope, path string) time.Time {
+	if prior, ok := discoveryIn(s.Prior[scope], path); ok {
+		return prior
+	}
+	return s.Discovery[scope]
+}
+
+func (s *wpVerificationState) lastDiscovery(account, path string) time.Time {
+	host := s.coveredAt("", path)
+	if scoped := s.coveredAt(account, path); scoped.After(host) {
+		return scoped
+	}
+	return host
+}
+
+func (s *wpVerificationState) completeDiscovery(at time.Time, scope string, discovered map[string]string, unread []string) {
+	dirs := make(map[string]time.Time, len(unread))
+	for _, dir := range unread {
+		dir = filepath.Clean(dir)
+		dirs[dir] = s.coveredAt(scope, dir)
+	}
+	for path, row := range s.Rows {
+		if _, found := discovered[path]; found || (scope != "" && row.Account != scope) {
+			continue
+		}
+		if row.ObservedAt.After(at) || s.Discovery[row.Account].After(at) {
+			continue
+		}
+		if _, held := discoveryIn(dirs, path); !held {
+			delete(s.Rows, path)
+		}
+	}
+	if scope == "" {
+		s.Unread = nil
+		for dir := range dirs {
+			s.Unread = append(s.Unread, []byte(dir))
+		}
+	}
+
+	// Report every current name, but keep only the outermost gaps for
+	// ordering. Otherwise changing child names grow the history forever.
+	for dir := range dirs {
+		parent := filepath.Dir(dir)
+		if _, covered := discoveryIn(dirs, parent); parent != dir && covered {
+			delete(dirs, dir)
+		}
+	}
+	// A gap can widen from a single site to its entire account. Keep the
+	// earlier boundary for any child that was already unread.
+	for dir, prior := range s.Prior[scope] {
+		if _, held := discoveryIn(dirs, dir); held {
+			dirs[dir] = prior
+		}
+	}
+	if len(dirs) == 0 {
+		delete(s.Prior, scope)
+	} else {
+		if s.Prior == nil {
+			s.Prior = make(map[string]map[string]time.Time)
+		}
+		s.Prior[scope] = dirs
+	}
+	if scope == "" {
+		// Only discard account watermarks superseded everywhere on the host.
+		oldest := at
+		for _, prior := range dirs {
+			if prior.Before(oldest) {
+				oldest = prior
+			}
+		}
+		for account, prior := range s.Discovery {
+			if account != "" && !prior.After(oldest) {
+				delete(s.Discovery, account)
+				delete(s.Prior, account)
+			}
+		}
+	}
+	s.Discovery[scope] = at
 }
 
 func (row *WPVerificationRecord) recordAttempt(at time.Time, result WPVerificationResult) error {
@@ -262,7 +344,11 @@ func (db *DB) UnreadPluginSites() (map[string]bool, error) {
 			if row.State != "verified" {
 				unread[path] = true
 				for _, alias := range row.Aliases {
-					unread[string(alias)] = true
+					// The site may still be unread after a later discovery
+					// retired a former name outside that directory.
+					if !s.lastDiscovery(row.Account, string(alias)).After(row.AttemptAt) {
+						unread[string(alias)] = true
+					}
 				}
 			}
 		}
