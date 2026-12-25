@@ -17,8 +17,7 @@ func evalFlows(t *testing.T, src string) int {
 	return r.TotalResults
 }
 
-// A value that was just compared equal to a quoted string is that string. The
-// phpxmlrpc library builds its wrappers this way from a server's reply.
+// The phpxmlrpc library builds its wrappers from a server's reply.
 func TestComparedValueCarriesNothingRemote(t *testing.T) {
 	for name, src := range map[string]string{
 		"concat":     `$c = 'x'; if ($v == 'base64') { $c .= "f('$v');"; } eval($c);`,
@@ -42,6 +41,62 @@ func TestComparedValueCarriesNothingRemote(t *testing.T) {
 				t.Errorf("no flow without the comparison:\n%s", bare)
 			}
 		})
+	}
+}
+
+func TestComparedXMLRPCType(t *testing.T) {
+	const wrapper = `function parseHeaders(&$data) { return trim($data); }
+function build($h, $decode, $prefix) {
+	$msig = $decode(curl_exec($h));
+	$innercode = '';
+	for ($i = 1; $i < count($msig); $i++) {
+		if (is_array($msig)) {
+			$ptype = $msig[$i];
+		} else {
+			$ptype = $msig->arraymem($i);
+			$ptype = $ptype->scalarval();
+		}
+		if ($ptype == 'dateTime.iso8601' || $ptype == 'base64') {
+			$innercode .= "\$p$i = new {$prefix}val(\$p$i, '$ptype');\n";
+		}
+	}
+	return $innercode;
+}
+eval(build($h, $decode, 'xmlrpc'));`
+	if n := evalFlows(t, wrapper); n != 0 {
+		t.Errorf("%d flows through a checked XML-RPC type", n)
+	}
+	if n := evalFlows(t, strings.Replace(wrapper, "$ptype == 'base64'", "$i", 1)); n != 1 {
+		t.Errorf("%d flows through an unchecked XML-RPC type, want 1", n)
+	}
+}
+
+func TestComparedNumericText(t *testing.T) {
+	// PHP compares strings like "01" and "1" numerically under ==.
+	for _, literal := range []string{`'1'`, `'0e5'`, `" \t-.5e+2 "`, `"\x31"`, `"\061"`, `'1e-400'`} {
+		for _, op := range []string{"==", "==="} {
+			src := remoteReply + `if ($v == 'a' || ` + literal + op + `$v) { $c = "[$v]"; } eval($c);`
+			want := 1
+			if op == "===" {
+				want = 0
+			}
+			if n := evalFlows(t, src); n != want {
+				t.Errorf("%d flows, want %d for %s", n, want, src)
+			}
+		}
+	}
+}
+
+func TestComparedComputedTarget(t *testing.T) {
+	// PHP evaluates the target name before reading the right side. The
+	// analyzer cannot key the write, so it must report the dropped input.
+	for _, op := range []string{"=", ".="} {
+		src := `<?php ` + remoteReply + `$w = $v; $v = 'a'; $c = '';
+function target() { $GLOBALS['v'] = $GLOBALS['w']; return 'c'; }
+if ($v === 'a') { ${target()} ` + op + ` "$v"; } eval($c);`
+		if !hasDroppedTaint(t, src) {
+			t.Errorf("missing dropped-taint marker for %s", src)
+		}
 	}
 }
 
@@ -113,10 +168,98 @@ $v = new A(file_get_contents('https://e.example/x')); `
 	for name, src := range map[string]string{
 		"object":           object + `if ($v == 'a') { $c = "$v"; } eval($c);`,
 		"object lowercase": strings.Replace(object, "__toString", "__TOSTRING", 1) + `if ($v == 'a') { $c = "$v"; } eval($c);`,
-		"object from a trait": strings.Replace(object, "function __toString", "use T { text as __toString; } function text", 1) +
-			`if ($v == 'a') { $c = "$v"; } eval($c);`,
+		"object from a trait": `trait T { function text(): string { return $this->n++ ? $this->r : 'a'; } }
+class A { use T { text as __toString; } public $n = 0; function __construct(public $r) {} }
+$v = new A(file_get_contents('https://e.example/x')); if ($v == 'a') { $c = "$v"; } eval($c);`,
 		"object read first": remoteReply + `class A { public $r; function __toString() { $GLOBALS['v'] = $this->r; return ''; } }
 $o = new A; $o->r = $v; $v = 'a'; if ($v == 'a') { $c = "$o$v"; } eval($c);`,
+		"object copied intact": `class Item extends SplFileInfo {
+	function __construct(public $data) { parent::__construct('a'); }
+}
+function build($h) {
+	$v = new Item(curl_exec($h));
+	if ($v == 'a') { $c = ($v); }
+	return $c->data;
+}
+eval(build($h));`,
+		"indirect handler": remoteReply + `$w = $v; $v = 'a'; $register = 'set_' . 'error_handler';
+$register(function () use (&$v, $w) { $v = $w; return true; });
+if ($v === 'a') { $c = "$missing$v"; } eval($c);`,
+		"indirect named handler": remoteReply + `$w = $v; $v = 'a';
+function handle() { global $w, $v; $v = $w; return true; }
+call_user_func('set_' . 'error_handler', 'handle');
+if ($v === 'a') { $c = "$missing$v"; } eval($c);`,
+		"captured local": `function build($h) {
+	$v = curl_exec($h);
+	$w = $v;
+	$reset = function () use (&$v) { $v = 'a'; };
+	$reset();
+	$register = 'set_' . 'error_handler';
+	$register(function () use (&$v, $w) { $v = $w; return true; });
+	if ($v === 'a') { $c = "$missing$v"; }
+	return $c;
+}
+eval(build($h));`,
+		"reference parameter": `function build(&$v, $h) {
+	$v = curl_exec($h);
+	$register = 'set_' . 'error_handler';
+	$register(function () { $GLOBALS['v'] = $GLOBALS['w']; return true; });
+	if ($v === 'a') { $c = "$missing$v"; }
+	return $c;
+}
+$w = curl_exec($other);
+eval(build($v, $h));`,
+		"passed by reference": `function share(&$r) { $GLOBALS['alias'] =& $r; }
+function build($h) {
+	$v = curl_exec($h);
+	$w = $v;
+	share($v);
+	$v = 'a';
+	$register = 'set_' . 'error_handler';
+	$register(function () use ($w) { $GLOBALS['alias'] = $w; return true; });
+	if ($v === 'a') { $c = "$missing$v"; }
+	return $c;
+}
+eval(build($h));`,
+		"reference in array argument": `function share($a) { $GLOBALS['alias'] = $a; }
+function build($h) {
+	$v = curl_exec($h);
+	$w = $v;
+	share([&$v]);
+	$v = 'a';
+	$register = 'set_' . 'error_handler';
+	$register(function () use ($w) { $GLOBALS['alias'][0] = $w; return true; });
+	if ($v === 'a') { $c = "$missing$v"; }
+	return $c;
+}
+eval(build($h));`,
+		"dynamic global": `function build($h) {
+	$name = 'v';
+	global $$name;
+	$v = curl_exec($h);
+	$w = $v;
+	$v = 'a';
+	$register = 'set_' . 'error_handler';
+	$register(function () use ($w) { $GLOBALS['v'] = $w; return true; });
+	if ($v === 'a') { $c = "$missing$v"; }
+	return $c;
+}
+eval(build($h));`,
+		"extracted reference": `function build($h) {
+	$values = ['v' => ''];
+	extract($values, EXTR_REFS);
+	$v = curl_exec($h);
+	$w = $v;
+	$v = 'a';
+	$register = 'set_' . 'error_handler';
+	$register(function () use ($w, $values) { $values['v'] = $w; return true; });
+	if ($v === 'a') { $c = "$missing$v"; }
+	return $c;
+}
+eval(build($h));`,
+		"output handler": remoteReply + `$w = $v; $v = 'a';
+ob_start(function ($s) use (&$v, $w) { $v = $w; return ''; }, 1);
+if ($v === 'a') { $c = "$missing$v"; } eval($c);`,
 		"error handler": remoteReply + `$w = $v; $v = 'a'; set_error_handler(function () { $GLOBALS['v'] = $GLOBALS['w']; return true; });
 if ($v == 'a') { $c = "$missing$v"; } eval($c);`,
 		"tick": remoteReply + `$w = $v; $v = 'a'; register_tick_function(function () { $GLOBALS['v'] = $GLOBALS['w']; });

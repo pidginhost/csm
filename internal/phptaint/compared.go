@@ -2,16 +2,18 @@ package phptaint
 
 import (
 	"bytes"
+	"regexp"
 
 	"github.com/VKCOM/php-parser/pkg/ast"
+	"github.com/VKCOM/php-parser/pkg/visitor"
+	"github.com/VKCOM/php-parser/pkg/visitor/traverser"
 )
 
-// runsUnseenCode reports whether src names something PHP calls on its own: an
-// object turning into text, or an error, tick or signal handler. Each can
-// change a variable between a comparison and the read it guards.
+// A conversion or handler can change the variable before PHP reads it.
+// Even a warning printed during interpolation can invoke an output handler.
 func runsUnseenCode(src []byte) bool {
 	src = bytes.ToLower(src)
-	for _, name := range []string{"__tostring", "set_error_handler", "register_tick_function", "pcntl_signal"} {
+	for _, name := range []string{"__tostring", "set_error_handler", "ob_start", "register_tick_function", "pcntl_signal"} {
 		if bytes.Contains(src, []byte(name)) {
 			return true
 		}
@@ -19,23 +21,153 @@ func runsUnseenCode(src []byte) bool {
 	return false
 }
 
+// A handler registered indirectly need not spell its name in the source.
+// Where the file defines callbacks, only trust ordinary local bindings.
+// A plain copy after == also needs a scalar source: a stringable object
+// compares as text but the copy retains its properties.
+func (p *filePaths) checkComparisons(src []byte, all *scopeFacts) {
+	reads := p.calls.compared
+	if len(reads) == 0 {
+		return
+	}
+	// Either construct can give a reference a name absent from the tree.
+	if all.precisionLoss["variable-variable"] || all.calls["extract"] || runsUnseenCode(src) {
+		clear(reads)
+		return
+	}
+	var pending []ast.Vertex
+	// Keep source order: resolving a shadowed name spends the name budget.
+	for _, read := range all.varNodes {
+		if text, candidate := reads[read]; candidate && (!text || p.tree.count != 0) {
+			pending = append(pending, read)
+		}
+	}
+	if len(pending) == 0 {
+		return
+	}
+	v := &sharedVisitor{}
+	traverser.NewTraverser(v).Traverse(p.root)
+	scopes := p.tree.scopesOf(append(pending, v.nodes...))
+	shared := make(map[varKey]bool)
+	for i, node := range v.nodes {
+		scope := scopes[len(pending)+i]
+		if capture, ok := node.(*ast.ExprClosureUse); ok {
+			scope, node = p.tree.parent[scope], capture.Var
+		}
+		shared[varKey{scope, assignedVarName(node)}] = true
+	}
+
+	// Many reads can share the same definitions. Check each binding once.
+	known := make(map[varKey]comparisonBinding)
+	for i, node := range pending {
+		read := node.(*ast.ExprVariable)
+		key := varKey{scopes[i], varName(read.Name)}
+		b, ok := known[key]
+		if !ok {
+			b = p.comparisonBinding(key)
+			known[key] = b
+		}
+		reads[read] = !shared[key] && b.local && (reads[read] || b.scalar)
+	}
+}
+
+// A callee can accept a variable by reference without any indication at
+// the call site. A captured reference belongs to the enclosing scope.
+type sharedVisitor struct {
+	visitor.Null
+	nodes []ast.Vertex
+}
+
+func (v *sharedVisitor) Argument(n *ast.Argument) {
+	v.share(n.Expr)
+}
+
+func (v *sharedVisitor) ExprArrayItem(n *ast.ExprArrayItem) {
+	if n.AmpersandTkn != nil {
+		v.share(n.Val)
+	}
+}
+
+func (v *sharedVisitor) share(expr ast.Vertex) {
+	for {
+		brackets, ok := expr.(*ast.ExprBrackets)
+		if !ok {
+			break
+		}
+		expr = brackets.Expr
+	}
+	if _, ok := expr.(*ast.ExprVariable); ok {
+		v.nodes = append(v.nodes, expr)
+	}
+}
+
+func (v *sharedVisitor) Parameter(n *ast.Parameter) {
+	if n.AmpersandTkn != nil {
+		v.nodes = append(v.nodes, n.Var)
+	}
+}
+
+func (v *sharedVisitor) ExprClosureUse(n *ast.ExprClosureUse) {
+	if n.AmpersandTkn != nil {
+		v.nodes = append(v.nodes, n)
+	}
+}
+
+func (v *sharedVisitor) StmtStaticVar(n *ast.StmtStaticVar) {
+	v.nodes = append(v.nodes, n.Var)
+}
+
+type comparisonBinding struct{ local, scalar bool }
+
+func (p *filePaths) comparisonBinding(key varKey) comparisonBinding {
+	if key.scope == nil && p.tree.count != 0 {
+		return comparisonBinding{}
+	}
+	index := p.definitions()
+	if index.incomplete {
+		return comparisonBinding{}
+	}
+	defs := index.variables[key]
+	for _, id := range defs {
+		def := index.definitions[id]
+		_, assign := def.node.(*ast.ExprAssign)
+		_, plain := def.target.(*ast.ExprVariable)
+		if !assign || !plain || def.kind != defineAssign {
+			return comparisonBinding{}
+		}
+	}
+	return comparisonBinding{
+		local:  true,
+		scalar: len(defs) == 1 && p.scalarFetch(index.definitions[defs[0]].expr),
+	}
+}
+
+func (p *filePaths) scalarFetch(expr ast.Vertex) bool {
+	call, ok := expr.(*ast.ExprFunctionCall)
+	if !ok {
+		return false
+	}
+	name := calleeName(p.calls.resolve(call).Function)
+	return (name == "curl_exec" || name == "file_get_contents") && !p.index.shadowed(call, name)
+}
+
 // StmtIf marks reads whose value the condition just fixed:
 //
 //	if ($type == 'date' || $type == 'base64') { $code .= "f('$type');"; }
 //
-// $type is one of those strings there, wherever it came from. The branch may
-// hold only one assignment built from strings and variables: its right side is
-// read before anything in the branch could change the variable.
+// Only one assignment built from strings and variables may follow the test.
+// A false entry is a loose copy pending the whole-file check above.
 func (v *factVisitor) StmtIf(n *ast.StmtIf) {
-	if !v.f.count() {
+	if !v.f.count() || v.excluded(n) {
 		return
 	}
-	value := soleAssignedText(n.Stmt)
+	value, appendText := soleAssignedText(n.Stmt)
 	if value == nil {
 		return
 	}
-	name, ok := comparedVariable(n.Cond)
-	if !ok {
+	name, strict := comparedVariable(n.Cond)
+	switch name {
+	case "", "GLOBALS", "_GET", "_POST", "_COOKIE", "_REQUEST", "_FILES", "_SERVER", "_ENV", "_SESSION":
 		return
 	}
 	var reads []*ast.ExprVariable
@@ -46,12 +178,14 @@ func (v *factVisitor) StmtIf(n *ast.StmtIf) {
 		switch e := node.(type) {
 		case *ast.ScalarString, *ast.ScalarLnumber, *ast.ScalarEncapsedStringPart:
 		case *ast.ScalarEncapsed:
+			appendText = true
 			todo = append(todo, e.Parts...)
 		case *ast.ScalarEncapsedStringBrackets:
 			todo = append(todo, e.Var)
 		case *ast.ExprBrackets:
 			todo = append(todo, e.Expr)
 		case *ast.ExprBinaryConcat:
+			appendText = true
 			todo = append(todo, e.Left, e.Right)
 		case *ast.ExprVariable:
 			switch varName(e.Name) {
@@ -68,22 +202,22 @@ func (v *factVisitor) StmtIf(n *ast.StmtIf) {
 		if v.f.compared == nil {
 			v.f.compared = map[*ast.ExprVariable]bool{}
 		}
-		v.f.compared[read] = true
+		v.f.compared[read] = strict || appendText
 	}
 }
 
 // soleAssignedText returns the right side of a branch that is one assignment
-// to a plain variable, or nil.
-func soleAssignedText(branch ast.Vertex) ast.Vertex {
+// to a plain variable, or nil. The boolean distinguishes .= from =.
+func soleAssignedText(branch ast.Vertex) (ast.Vertex, bool) {
 	if list, ok := branch.(*ast.StmtStmtList); ok {
 		if len(list.Stmts) != 1 {
-			return nil
+			return nil, false
 		}
 		branch = list.Stmts[0]
 	}
 	stmt, ok := branch.(*ast.StmtExpression)
 	if !ok {
-		return nil
+		return nil, false
 	}
 	var target, value ast.Vertex
 	switch a := stmt.Expr.(type) {
@@ -92,17 +226,22 @@ func soleAssignedText(branch ast.Vertex) ast.Vertex {
 	case *ast.ExprAssignConcat:
 		target, value = a.Var, a.Expr
 	}
-	if _, ok := target.(*ast.ExprVariable); !ok {
-		return nil
+	// PHP can evaluate a computed target name before reading the RHS.
+	if variable, ok := target.(*ast.ExprVariable); !ok || varName(variable.Name) == "" {
+		return nil, false
 	}
-	return value
+	_, concat := stmt.Expr.(*ast.ExprAssignConcat)
+	return value, concat
 }
 
+// PHP compares two numeric strings by value, even if the spelling differs.
+var numericText = regexp.MustCompile(`^[\t-\r ]*[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?[\t-\r ]*$`)
+
 // comparedVariable names the one variable that every way of passing cond
-// compares equal to a quoted string. A number, a constant or true proves
-// nothing: older PHP finds 0 == 'any text' true.
+// compares equal to quoted text, and whether every comparison is strict.
 func comparedVariable(cond ast.Vertex) (string, bool) {
 	name := ""
+	strict := true
 	todo := []ast.Vertex{cond}
 	for len(todo) > 0 {
 		node := todo[len(todo)-1]
@@ -119,6 +258,7 @@ func comparedVariable(cond ast.Vertex) (string, bool) {
 			todo = append(todo, e.Left, e.Right)
 			continue
 		case *ast.ExprBinaryEqual:
+			strict = false
 			left, right = e.Left, e.Right
 		case *ast.ExprBinaryIdentical:
 			left, right = e.Left, e.Right
@@ -132,11 +272,16 @@ func comparedVariable(cond ast.Vertex) (string, bool) {
 		if _, quoted := right.(*ast.ScalarString); !ok || !quoted {
 			return "", false
 		}
+		if _, loose := node.(*ast.ExprBinaryEqual); loose {
+			if text, exact := literalText(right); !exact || numericText.MatchString(text) {
+				return "", false
+			}
+		}
 		read := varName(variable.Name)
 		if read == "" || (name != "" && read != name) {
 			return "", false
 		}
 		name = read
 	}
-	return name, name != ""
+	return name, strict
 }
