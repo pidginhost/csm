@@ -1,27 +1,54 @@
-# Supply-chain Advisory Database
+# Vulnerability Advisories
 
-CSM's supply-chain check (`supply_chain_vuln`) parses customer dependency lockfiles, `composer.lock` and `package-lock.json`. It matches the resolved versions against a local advisory database.
+CSM compares installed WordPress plugins, `composer.lock` and `package-lock.json` with published security advisories. The daemon downloads them each day as one signed file. You can add your own file on top.
 
-The scanner ships in the binary; the advisory data does not. With no advisory file present the check is a silent no-op. You supply the file and keep it current.
+## The downloaded feed
 
-CSM carries the matching machinery, and an operator or a sync job delivers the data out of band. Shipping a stale CVE snapshot inside the binary would give false confidence and rot between releases.
+The project builds the feed daily from these sources:
 
-## Location
+| Source | Covers | Licence |
+|--------|--------|---------|
+| [GitHub Advisory Database](https://github.com/github/advisory-database), reviewed entries | npm, Composer | CC-BY-4.0 |
+| [FriendsOfPHP security advisories](https://github.com/FriendsOfPHP/security-advisories) | Composer | Unlicense |
+| [Wordfence Intelligence](https://www.wordfence.com/threat-intel/) | WordPress plugins | Wordfence terms, with the notices of Defiant and MITRE |
+
+Every feed file names its sources with their licences and copyright notices.
+
+The first download starts 1 to 11 minutes after the daemon starts, then once a day. A failed download is tried again after an hour. CSM keeps the feed it has when:
+
+- the mirror cannot be reached
+- the signature does not match the key
+- the file is damaged or too large
+- the file is older than the installed one. CSM also raises `signature_update_rollback`.
+
+A process without root, network or access to accounts reads the file after its signature is checked.
+
+Settings are under `advisories` in the [configuration](configuration.md). A host without outbound access can set `advisories.enabled: false`. It then uses the plugin list built into CSM and your own file. `csm doctor` warns when the feed is missing, damaged or older than `advisories.max_age`.
+
+To run your own mirror, set `advisories.url` and `advisories.signing_key`. Beside the version directories, the mirror needs a file named `latest` that holds the newest version. Each version needs `advisories.json.gz` and `advisories.json.gz.sig`. Version names are the UTC build time, such as `20261225T040000Z`.
+
+## Findings
+
+| Check | Reports | Severity | Alert email |
+|-------|---------|----------|-------------|
+| `vulnerable_plugins` | One active plugin with a critical advisory, or a plugin on the built-in list | Critical, or High from the built-in list | Yes |
+| `plugin_advisories` | Other plugins with an advisory, one finding per site | High when one is rated high or critical, otherwise Warning | No |
+| `dependency_advisories` | Packages with an advisory, one finding per lockfile | High when one is rated critical, otherwise Warning | No |
+| `supply_chain_vuln` | A package that matches your own file, one finding per advisory | From the file | Yes |
+
+A lockfile lists what may be installed. It does not prove that a site runs the package.
+
+`detection.vulnerable_plugin_allow` silences one plugin version in both plugin checks.
+
+A version that is a branch, such as `dev-master`, or a link matches no advisory.
+
+## Your own file
 
 ```
 <state_path>/advisories/supply-chain.json
 ```
 
-`state_path` is the daemon's configured state directory. CSM reads the file on each scan, so updating it requires no daemon restart and no recompile.
-
-## Populating it
-
-Generate the file from a public feed and write it to the path above on a schedule. Two common sources:
-
-- OSV (`https://osv.dev`) covers the npm/Packagist ecosystems. Export the relevant ecosystem ranges into the subset format described in [Format](#format).
-- WPScan / wpvulndb style feeds cover WordPress plugin advisories. This is a future ecosystem; the current lockfile scanner does not parse it.
-
-A signed mirror job analogous to the YARA-forge mirror is the intended long-term delivery mechanism. Until then an operator cron that fetches and transforms a feed is sufficient.
+`state_path` is the daemon's configured state directory. CSM reads the file on each scan, so a change needs no restart. When your file and the feed hold the same advisory for a package, CSM reports only yours.
 
 ## Format
 
@@ -52,16 +79,17 @@ The file is OSV-subset JSON:
 
 CSM flags a dependency version when it falls inside any range: `version >= introduced AND (fixed == "" OR version < fixed)`. `introduced: "0"` means "from the first release".
 
-Version comparison is numeric per dotted segment. A leading `v` and any pre-release/build suffix (`-rc1`, `+build`) are ignored.
+CSM compares versions number by number. Pre-releases come before their release (`dev`, `alpha`, `beta`, `rc`), and patch levels such as `-p2` come after it. A leading `v` and build data (`+build`) are ignored.
 
-`ecosystem` takes one of two values:
+`ecosystem` takes one of these values:
 
 | `ecosystem` | Package name |
 |-------------|--------------|
 | `composer` | Packagist `vendor/name`. |
 | `npm` | Package name as it appears under `node_modules/`. |
+| `wordpress-plugin` | The plugin's directory name. |
 
-`severity` sets the severity of the finding:
+`severity` sets the severity of a `supply_chain_vuln` finding:
 
 | `severity` | Finding |
 |------------|---------|
@@ -74,4 +102,4 @@ Version comparison is numeric per dotted segment. A leading `v` and any pre-rele
 CSM reports "File is too large to check" when a lockfile exceeds the account file limit.
 
 - Parsed: `composer.lock`, `package-lock.json` (npm lockfile v1, v2, v3).
-- Not yet parsed: `requirements.txt` / `Pipfile.lock` (Python), `Gemfile.lock` (Ruby), WordPress plugin manifests. These are follow-on ecosystems for the same matcher.
+- Not yet parsed: `requirements.txt` / `Pipfile.lock` (Python), `Gemfile.lock` (Ruby).

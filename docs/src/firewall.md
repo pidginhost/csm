@@ -487,6 +487,7 @@ CSM checks the port of every enabled outbound endpoint in the config against `tc
 - `reputation.central.set_url`
 - `signatures.update_url`
 - `signatures.yara_forge.download_url`
+- `advisories.url`
 - `sentry.dsn`
 - `updates.github_api_url`
 

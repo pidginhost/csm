@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/pidginhost/csm/internal/advisory"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/state"
@@ -20,17 +22,13 @@ import (
 //
 // This is the scanner half of the supply-chain check: it parses
 // composer.lock / package-lock.json dependency trees under customer
-// document roots and matches the resolved versions against a local
-// advisory database. The advisory database itself is operational data,
-// not shipped in the binary -- an operator or a sync job writes
-// <state>/advisories/supply-chain.json (format documented in
-// docs/src/supply-chain-advisories.md). With no advisory file present the
-// check is dormant: it parses nothing it cannot match and emits nothing.
-// This mirrors the YARA-forge mirror posture (machinery in CSM, signed
-// data delivered out of band).
+// document roots and matches the resolved versions against the advisory
+// feed the daemon downloads and against the operator's own file, if there
+// is one (both are documented in docs/src/supply-chain-advisories.md).
+// Without either the check is dormant.
 
-// supplyChainAdvisoryRelPath is where CSM looks for the advisory DB,
-// relative to the configured state directory.
+// supplyChainAdvisoryRelPath is the operator's own advisory file, relative
+// to the configured state directory. Its matches keep their own finding each.
 const supplyChainAdvisoryRelPath = "advisories/supply-chain.json"
 
 // supplyChainPkg is one resolved dependency from a lockfile.
@@ -62,23 +60,29 @@ type supplyChainAdvisoryFile struct {
 }
 
 // CheckSupplyChain scans customer dependency lockfiles for versions with
-// known advisories. Dormant unless an advisory database is present at
-// <state>/advisories/supply-chain.json.
+// known advisories. Dormant without advisory data.
 func CheckSupplyChain(ctx context.Context, cfg *config.Config, _ *state.Store) []alert.Finding {
 	if cfg == nil {
 		return nil
 	}
 	advisories, err := loadSupplyChainAdvisories(cfg.StatePath)
 	markScanReadError(ctx, "supply_chain", err)
-	if len(advisories) == 0 {
+	feed := openAdvisoryFeed(ctx, "supply_chain", cfg)
+	if len(advisories) == 0 && feed == nil {
 		return nil // no data -> nothing to match against
 	}
 	index := indexAdvisories(advisories)
 
 	var findings []alert.Finding
+	type scannedLock struct {
+		lockfile
+		pkgs []supplyChainPkg
+	}
+	var locks []scannedLock
+	wanted := map[string]bool{}
 	for _, lock := range discoverLockfiles(ctx) {
 		if ctx != nil && ctx.Err() != nil {
-			return findings
+			break
 		}
 		pkgs, err := lock.packages()
 		if err != nil {
@@ -92,14 +96,46 @@ func CheckSupplyChain(ctx context.Context, cfg *config.Config, _ *state.Store) [
 			continue
 		}
 		for _, p := range pkgs {
+			wanted[advisoryKey(p.Ecosystem, p.Name)] = true
 			for _, adv := range index[advisoryKey(p.Ecosystem, p.Name)] {
 				if versionVulnerable(p.Version, adv.Ranges) {
 					findings = append(findings, supplyChainFinding(lock.account, lock.path, p, adv))
 				}
 			}
 		}
+		locks = append(locks, scannedLock{lock, pkgs})
+	}
+
+	records := readAdvisoryFeed(ctx, "supply_chain", feed, wanted)
+	for _, lock := range locks {
+		if hits := lockfileHits(lock.pkgs, records, index); len(hits) > 0 {
+			findings = append(findings, dependencyAdvisoriesFinding(lock.lockfile, lock.pkgs[0].Ecosystem, hits))
+		}
 	}
 	return findings
+}
+
+// lockfileHits matches each package version once, leaving out advisories the
+// operator's file already reports.
+func lockfileHits(pkgs []supplyChainPkg, records advisoryIndex, operator map[string][]supplyChainAdvisory) []installedHit {
+	var hits []installedHit
+	seen := map[supplyChainPkg]bool{}
+	for _, p := range pkgs {
+		if seen[p] {
+			continue
+		}
+		seen[p] = true
+		own := operator[advisoryKey(p.Ecosystem, p.Name)]
+		hit, ok := matchAdvisories(p.Name, p.Version, records.of(p.Ecosystem, p.Name), comparePackageVersions, func(r advisory.Record) bool {
+			return slices.ContainsFunc(own, func(a supplyChainAdvisory) bool {
+				return (a.ID == r.ID || a.ID != "" && a.ID == r.CVE) && versionVulnerable(p.Version, a.Ranges)
+			})
+		})
+		if ok {
+			hits = append(hits, hit)
+		}
+	}
+	return hits
 }
 
 func loadSupplyChainAdvisories(statePath string) ([]supplyChainAdvisory, error) {
@@ -293,14 +329,18 @@ func npmNameFromPackagesKey(key string) string {
 // range: version >= introduced AND (fixed == "" OR version < fixed).
 // An empty/"0" introduced means "from the beginning".
 func versionVulnerable(version string, ranges []supplyChainAdvisoryRange) bool {
+	return advisoryAffects(version, feedRanges(ranges), comparePackageVersions)
+}
+
+func feedRanges(ranges []supplyChainAdvisoryRange) []advisory.Range {
+	out := make([]advisory.Range, 0, len(ranges))
 	for _, r := range ranges {
-		introOK := r.Introduced == "" || r.Introduced == "0" || semverCompare(version, r.Introduced) >= 0
-		fixedOK := r.Fixed == "" || semverCompare(version, r.Fixed) < 0
-		if introOK && fixedOK {
-			return true
+		if r.Introduced == "0" {
+			r.Introduced = ""
 		}
+		out = append(out, advisory.Range{From: r.Introduced, To: r.Fixed})
 	}
-	return false
+	return out
 }
 
 // semverCompare compares two dotted versions numerically segment by

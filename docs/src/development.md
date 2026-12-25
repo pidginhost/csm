@@ -676,6 +676,12 @@ The daemon treats every reply byte as hostile:
 
 A worker can still leave names out: validating the reply does not verify the archive. Name classification stays in `internal/checks`.
 
+#### Advisory feed
+
+`parseworker.AdvisoryReader` (op `read_advisories`) reads the downloaded advisory feed. The daemon checks the signature first and passes the open file. The worker returns the installed form in a sealed memfd, and the daemon checks every record again before it replaces the old feed.
+
+The worker is started for each download and stopped after it. Its unit is `csm-parse-worker-advisories0-<generation>`.
+
 #### Mail extraction
 
 `workerproc.Pool` holds a fixed number of supervisors, one per slot, and `Call` names the slot. The mail extractor (`parseworker.Extractor`, op `extract_message`) sizes its pool from `email_av.scan_concurrency` and names units `csm-parse-worker-mail<slot>-<generation>`.

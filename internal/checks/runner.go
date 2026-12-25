@@ -220,7 +220,7 @@ func buildFindingNameToRunnerNames() map[string][]string {
 var runnerFindingNames = map[string][]string{
 	"admin_overlap":         {"admin_cross_account_overlap"},
 	"credential_reuse":      {"credential_reuse"},
-	"supply_chain":          {"supply_chain_vuln"},
+	"supply_chain":          {"supply_chain_vuln", dependencyAdvisoriesCheck},
 	"af_alg_enforcement":    {"af_alg_enforcement_corrected"},
 	"af_alg_socket_use":     {"af_alg_socket_use"},
 	"api_auth_failures":     {"api_auth_failure"},
@@ -271,7 +271,7 @@ var runnerFindingNames = map[string][]string{
 	kernelRebootCheck:      {kernelRebootCheck},
 	"outbound_connections": {"backdoor_port", "backdoor_port_outbound", "c2_connection"},
 	"outdated_plugins":     {"outdated_plugins"},
-	"vulnerable_plugins":   {"vulnerable_plugins"},
+	"vulnerable_plugins":   {"vulnerable_plugins", pluginAdvisoriesCheck},
 	"vulnerable_timthumb":  {"vulnerable_timthumb"},
 	"perf_error_logs":      {"perf_error_logs"},
 	"perf_load":            {"perf_load"},

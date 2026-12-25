@@ -1,0 +1,298 @@
+package checks
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/pidginhost/csm/internal/advisory"
+	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/store"
+)
+
+func TestComparePackageVersions(t *testing.T) {
+	ordered := [][]string{
+		{"1.0.0-dev", "1.0.0-alpha.1", "1.0.0-alpha.2", "1.0.0-alpha.10", "1.0.0-beta1", "1.0.0-beta.2", "1.0.0-RC1", "1.0.0", "1.0.0-p1", "1.0.0-p2", "1.0.0-p10", "1.0.1"},
+		{"9.0.0RC1", "9.0.0", "9.0.10RC1", "9.0.10"},
+		{"4.0.0-canary.0", "4.0.0"},
+		{"2.4.5-p13", "2.4.6-alpha1", "2.4.6-p8", "2.4.6-p9", "2.4.7-beta1"},
+	}
+	for _, versions := range ordered {
+		for i, a := range versions {
+			for j, b := range versions {
+				want := 0
+				if i < j {
+					want = -1
+				} else if i > j {
+					want = 1
+				}
+				if got, ok := comparePackageVersions(a, b); !ok || got != want {
+					t.Errorf("comparePackageVersions(%q, %q) = %d, %v, want %d", a, b, got, ok, want)
+				}
+			}
+		}
+	}
+	for _, same := range [][2]string{{"v1.2", "1.2.0"}, {"1.2.3+build5", "1.2.3"}, {"1.2.3-stable", "1.2.3"}, {"1.0.0-beta1", "1.0.0-beta.1"}, {"1.0.0-pl1", "1.0.0-p1"}} {
+		if got, ok := comparePackageVersions(same[0], same[1]); !ok || got != 0 {
+			t.Errorf("%q and %q compare %d, %v", same[0], same[1], got, ok)
+		}
+	}
+	// A branch or a link has no place in the order, so it can match nothing.
+	for _, v := range []string{"", "dev-master", "1.0.x-dev", "2.x-dev", "file:../lib", "git+ssh://git@example.test/a.git#1.0.0", "https://example.test/a-1.0.0.tgz", "latest"} {
+		if _, ok := comparePackageVersions(v, "1.0.0"); ok {
+			t.Errorf("%q was given a place in the version order", v)
+		}
+	}
+}
+
+func TestAdvisoryAffects(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		version string
+		r       advisory.Range
+		want    bool
+	}{
+		{"below fix", "1.2.3", advisory.Range{To: "1.2.4"}, true},
+		{"at fix", "1.2.4", advisory.Range{To: "1.2.4"}, false},
+		{"last affected", "1.2.4", advisory.Range{To: "1.2.4", ToInclusive: true}, true},
+		{"above last affected", "1.2.5", advisory.Range{To: "1.2.4", ToInclusive: true}, false},
+		{"at start", "1.0", advisory.Range{From: "1.0", To: "2.0"}, true},
+		{"at excluded start", "1.0", advisory.Range{From: "1.0", FromExclusive: true, To: "2.0"}, false},
+		{"before start", "0.9", advisory.Range{From: "1.0", To: "2.0"}, false},
+		{"no fix known", "99.0", advisory.Range{}, true},
+		{"unreadable version, no bounds", "dev-master", advisory.Range{}, false},
+		{"unreadable bound", "1.0", advisory.Range{To: "dev-master"}, false},
+	} {
+		if got := advisoryAffects(tc.version, []advisory.Range{tc.r}, comparePackageVersions); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// advisoryState installs records as the downloaded feed of a new state
+// directory, and operator as the operator's own file.
+func advisoryState(t *testing.T, operator string, records ...advisory.Record) *config.Config {
+	t.Helper()
+	cfg := &config.Config{StatePath: t.TempDir()}
+	if err := os.MkdirAll(filepath.Dir(advisory.Path(cfg.StatePath)), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if len(records) > 0 {
+		var b bytes.Buffer
+		if err := advisory.WriteInstalled(&b, advisory.Feed{Generated: time.Now(), Sources: []advisory.Source{{Name: "a", License: "b"}}, Records: records}); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(advisory.Path(cfg.StatePath), b.Bytes(), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if operator != "" {
+		if err := os.WriteFile(filepath.Join(cfg.StatePath, supplyChainAdvisoryRelPath), []byte(operator), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return cfg
+}
+
+const composerLockPath = "/home/alice/public_html/composer.lock"
+
+// withComposerLock gives the host one account with the given lockfile; the
+// state directory stays real.
+func withComposerLock(t *testing.T, content string) {
+	t.Helper()
+	lock := filepath.Join(t.TempDir(), "composer.lock")
+	if err := os.WriteFile(lock, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	real := func(name string) string {
+		if name == composerLockPath {
+			return lock
+		}
+		return name
+	}
+	withMockOS(t, &mockOS{
+		glob: func(pattern string) ([]string, error) {
+			if pattern == "/home/*/public_html/composer.lock" {
+				return []string{composerLockPath}, nil
+			}
+			return nil, nil
+		},
+		readFile: func(name string) ([]byte, error) { return os.ReadFile(real(name)) },
+		open:     func(name string) (*os.File, error) { return os.Open(real(name)) },
+		stat:     func(name string) (os.FileInfo, error) { return os.Stat(real(name)) },
+		lstat:    func(name string) (os.FileInfo, error) { return os.Lstat(real(name)) },
+	})
+}
+
+func composerRecord(pkg, cve, severity, fixed string) advisory.Record {
+	return advisory.Record{Ecosystem: advisory.Composer, Package: pkg, ID: "GHSA-" + cve, CVE: cve, Severity: severity,
+		Title: "Problem in " + pkg, Ranges: []advisory.Range{{To: fixed}}}
+}
+
+func TestSupplyChainGroupsFeedMatchesPerLockfile(t *testing.T) {
+	withComposerLock(t, `{"packages":[{"name":"a/one","version":"1.0.0"},{"name":"a/two","version":"v2.0.0"},{"name":"a/safe","version":"9.0.0"}]}`)
+	cfg := advisoryState(t, "",
+		composerRecord("a/one", "CVE-2026-0001", "critical", "1.0.1"),
+		composerRecord("a/one", "CVE-2026-0002", "low", "1.5.0"),
+		composerRecord("a/two", "CVE-2026-0003", "medium", "2.0.1"),
+		composerRecord("a/safe", "CVE-2026-0004", "critical", "8.0.0"))
+	got := CheckSupplyChain(context.Background(), cfg, nil)
+	if len(got) != 1 {
+		t.Fatalf("findings = %+v, want one for the lockfile", got)
+	}
+	f := got[0]
+	if f.Check != "dependency_advisories" || f.FilePath != composerLockPath {
+		t.Errorf("finding = %+v", f)
+	}
+	// A lockfile lists what may be installed; it does not prove the code runs.
+	if f.Severity != alert.High {
+		t.Errorf("severity = %v, want High for a critical advisory", f.Severity)
+	}
+	for _, want := range []string{"2 vulnerable composer packages", "alice"} {
+		if !strings.Contains(f.Message, want) {
+			t.Errorf("message %q lacks %q", f.Message, want)
+		}
+	}
+	for _, want := range []string{"a/one 1.0.0", "CVE-2026-0001", "CVE-2026-0002", "a/two v2.0.0", "CVE-2026-0003", "1.5.0", composerLockPath} {
+		if !strings.Contains(f.Details, want) {
+			t.Errorf("details lack %q:\n%s", want, f.Details)
+		}
+	}
+	if strings.Contains(f.Details, "a/safe") {
+		t.Error("a fixed package was reported")
+	}
+}
+
+func TestSupplyChainMergesOperatorFile(t *testing.T) {
+	withComposerLock(t, `{"packages":[{"name":"a/one","version":"1.0.0"}]}`)
+	operator := `{"advisories":[{"ecosystem":"composer","package":"a/one","id":"CVE-2026-0001","severity":"critical","ranges":[{"introduced":"0","fixed":"1.0.1"}]}]}`
+	cfg := advisoryState(t, operator,
+		composerRecord("a/one", "CVE-2026-0001", "critical", "1.0.1"),
+		composerRecord("a/one", "CVE-2026-0002", "low", "1.5.0"))
+	byCheck := map[string]alert.Finding{}
+	for _, f := range CheckSupplyChain(context.Background(), cfg, nil) {
+		byCheck[f.Check] = f
+	}
+	if f := byCheck["supply_chain_vuln"]; f.Severity != alert.Critical || !strings.Contains(f.Message, "CVE-2026-0001") {
+		t.Errorf("operator finding = %+v", f)
+	}
+	if f := byCheck["dependency_advisories"]; !strings.Contains(f.Details, "CVE-2026-0002") || strings.Contains(f.Details, "CVE-2026-0001") {
+		t.Errorf("feed finding repeats or loses an advisory: %+v", f)
+	}
+
+	off := false
+	cfg.Advisories.Enabled = &off
+	got := CheckSupplyChain(context.Background(), cfg, nil)
+	if len(got) != 1 || got[0].Check != "supply_chain_vuln" {
+		t.Errorf("with the feed off: %+v", got)
+	}
+}
+
+func TestDamagedFeedMarksChecksIncomplete(t *testing.T) {
+	withComposerLock(t, `{"packages":[{"name":"a/one","version":"1.0.0"}]}`)
+	cfg := advisoryState(t, "")
+	if err := os.WriteFile(advisory.Path(cfg.StatePath), []byte("junk"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, c := withIncompleteCheckCollector(context.Background())
+	if got := CheckSupplyChain(ctx, cfg, nil); len(got) != 0 {
+		t.Errorf("findings = %+v", got)
+	}
+	if !c.contains("supply_chain") {
+		t.Error("supply_chain counted as complete without its data")
+	}
+}
+
+func pluginRecord(slug, cve, severity, fixed string) advisory.Record {
+	return advisory.Record{Ecosystem: advisory.WordPressPlugin, Package: slug, ID: "id-" + cve, CVE: cve, Severity: severity,
+		Title: "Problem in " + slug, URL: "https://example.test/" + cve, Ranges: []advisory.Range{{To: fixed}}}
+}
+
+func feedPluginFindings(t *testing.T, cfg *config.Config, plugins ...store.SitePluginEntry) map[string][]alert.Finding {
+	t.Helper()
+	db := setupPluginStore(t)
+	if err := db.SetSitePlugins("/home/alice/public_html", store.SitePlugins{Account: "alice", Domain: "alice.example", Plugins: plugins}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetPluginRefreshTime(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Thresholds.PluginCheckIntervalMin = 1440
+	out := map[string][]alert.Finding{}
+	for _, f := range CheckVulnerablePlugins(context.Background(), cfg, nil) {
+		out[f.Check] = append(out[f.Check], f)
+	}
+	return out
+}
+
+func TestVulnerablePluginsUsesFeed(t *testing.T) {
+	cfg := advisoryState(t, "",
+		pluginRecord("shop", "CVE-2026-0001", "critical", "2.0.0"),
+		pluginRecord("shop", "CVE-2026-0002", "medium", "3.0.0"),
+		pluginRecord("gallery", "CVE-2026-0003", "critical", "2.0.0"),
+		pluginRecord("forms", "CVE-2026-0004", "medium", "2.0.0"),
+		pluginRecord("fixed", "CVE-2026-0005", "critical", "1.0.0"),
+		advisory.Record{Ecosystem: advisory.WordPressPlugin, Package: "closed", ID: "x", Severity: "high", Ranges: []advisory.Range{{}}})
+	got := feedPluginFindings(t, cfg,
+		store.SitePluginEntry{Slug: "Shop", InstalledVersion: "1.5.0", Status: "active"},
+		store.SitePluginEntry{Slug: "gallery", InstalledVersion: "1.0.0", Status: "inactive"},
+		store.SitePluginEntry{Slug: "forms", InstalledVersion: "1.0.0", Status: "active"},
+		store.SitePluginEntry{Slug: "fixed", InstalledVersion: "1.0.0", Status: "active"},
+		store.SitePluginEntry{Slug: "closed", InstalledVersion: "9.0.0", Status: "active"})
+
+	// Critical and loaded by WordPress: its own finding, which is emailed.
+	urgent := got["vulnerable_plugins"]
+	if len(urgent) != 1 || urgent[0].Severity != alert.Critical || urgent[0].Domain != "alice.example" || urgent[0].TenantID != "alice" {
+		t.Fatalf("vulnerable_plugins = %+v", urgent)
+	}
+	for _, want := range []string{"CVE-2026-0001", "CVE-2026-0002", "update to 3.0.0"} {
+		if !strings.Contains(urgent[0].Details, want) {
+			t.Errorf("details lack %q:\n%s", want, urgent[0].Details)
+		}
+	}
+	// Everything else: one finding for the site.
+	rest := got["plugin_advisories"]
+	if len(rest) != 1 || rest[0].Severity != alert.High || !strings.Contains(rest[0].Message, "3 plugins") {
+		t.Fatalf("plugin_advisories = %+v", rest)
+	}
+	for _, want := range []string{"gallery 1.0.0 (inactive)", "forms 1.0.0", "closed 9.0.0", "no fixed version"} {
+		if !strings.Contains(rest[0].Details, want) {
+			t.Errorf("details lack %q:\n%s", want, rest[0].Details)
+		}
+	}
+	for _, name := range []string{"Shop 1.5.0", "fixed 1.0.0"} {
+		if strings.Contains(rest[0].Details, name) {
+			t.Errorf("details name %s:\n%s", name, rest[0].Details)
+		}
+	}
+}
+
+// The list built into CSM knows which CVEs are exploited and which ones CSM
+// filters, so its entry replaces the feed's.
+func TestBuiltInPluginEntryReplacesFeedEntry(t *testing.T) {
+	cfg := advisoryState(t, "", pluginRecord("ultimate-member", "CVE-2023-3460", "critical", "2.6.7"))
+	got := feedPluginFindings(t, cfg, store.SitePluginEntry{Slug: "ultimate-member", InstalledVersion: "2.4.1", Status: "active"})
+	if len(got["vulnerable_plugins"]) != 1 || len(got["plugin_advisories"]) != 0 {
+		t.Fatalf("findings = %+v", got)
+	}
+	if !strings.Contains(got["vulnerable_plugins"][0].Details, "CISA-KEV") {
+		t.Errorf("the built-in entry was lost: %+v", got["vulnerable_plugins"][0])
+	}
+}
+
+func TestPluginAllowlistAndOperatorFileApplyToFeed(t *testing.T) {
+	operator := `{"advisories":[{"ecosystem":"wordpress-plugin","package":"inhouse","id":"OWN-1","severity":"critical","ranges":[{"introduced":"0","fixed":"2.0"}]}]}`
+	cfg := advisoryState(t, operator, pluginRecord("shop", "CVE-2026-0001", "critical", "2.0.0"))
+	cfg.Detection.VulnerablePluginAllow = []string{"shop@1.0"}
+	got := feedPluginFindings(t, cfg,
+		store.SitePluginEntry{Slug: "shop", InstalledVersion: "1.0", Status: "active"},
+		store.SitePluginEntry{Slug: "inhouse", InstalledVersion: "1.0", Status: "active"})
+	if len(got["plugin_advisories"]) != 0 || len(got["vulnerable_plugins"]) != 1 || !strings.Contains(got["vulnerable_plugins"][0].Details, "OWN-1") {
+		t.Fatalf("findings = %+v", got)
+	}
+}

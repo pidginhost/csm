@@ -34,13 +34,21 @@ var parseWorkerLauncher = workerproc.UnitLauncher
 // ProtectHome does not hide from workers.
 var parseWorkerHiddenPaths = checks.AccountHomeVolumes
 
+func logParseWorker(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, "[%s] parse-worker: "+format+"\n", append([]any{ts()}, args...)...)
+}
+
+func (d *Daemon) parseWorkerUnit(name string, memoryLimit, fileSizeLimit uint64, hidden []string) workerproc.UnitConfig {
+	cfg := parseworker.UnitConfig(d.binaryPath, name, memoryLimit, fileSizeLimit, logParseWorker)
+	cfg.InaccessiblePaths = hidden
+	return cfg
+}
+
 func (d *Daemon) initParseWorkers() error {
 	if d.binaryPath == "" {
 		return errors.New("parse worker: daemon binary unknown")
 	}
-	logf := func(format string, args ...any) {
-		fmt.Fprintf(os.Stderr, "[%s] parse-worker: "+format+"\n", append([]any{ts()}, args...)...)
-	}
+	logf := logParseWorker
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	if err := stopParseWorkerUnits(ctx, parseWorkerUnitPrefix); err != nil {
 		logf("stop leftover units: %v", err)
@@ -55,9 +63,7 @@ func (d *Daemon) initParseWorkers() error {
 	registerParseWorkerMetrics()
 	hidden := parseWorkerHiddenPaths()
 	unitConfig := func(name string, memoryLimit, fileSizeLimit uint64) workerproc.UnitConfig {
-		cfg := parseworker.UnitConfig(d.binaryPath, name, memoryLimit, fileSizeLimit, logf)
-		cfg.InaccessiblePaths = hidden
-		return cfg
+		return d.parseWorkerUnit(name, memoryLimit, fileSizeLimit, hidden)
 	}
 	launchZip := countParseWorkerStarts("zip", parseWorkerLauncher(unitConfig(parseWorkerUnitPrefix+"zip0", parseworker.DefaultMemoryLimit, 64<<20)))
 	lister, err := parseworker.NewLister(parseworker.ListerConfig{

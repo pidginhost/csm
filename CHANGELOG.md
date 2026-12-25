@@ -25,6 +25,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Added
 
+- CSM now reports WordPress plugins and Composer and npm packages with published vulnerabilities, from a signed list it downloads daily.
+- `csm doctor` now warns when vulnerability data is missing or out of date.
 - CSM now installs its ModSecurity rules on Apache and Nginx servers without cPanel, where ModSecurity is in use.
 - `csm doctor` now warns when ModSecurity runs without the CSM rules, or when they only log.
 - The ModSec Rules page now works without any `modsec` settings.

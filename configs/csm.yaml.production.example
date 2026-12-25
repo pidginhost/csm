@@ -442,6 +442,10 @@ retention:
   compact_min_size_mb: 128
   compact_fill_ratio: 0.5
 
+advisories:
+  enabled: true
+  max_age: "168h"
+
 updates:
   check_enabled: true
   interval: "24h"

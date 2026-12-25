@@ -1361,6 +1361,23 @@ type Config struct {
 	// in the Web UI top banner. The daemon never downloads or applies
 	// updates -- it only tells the operator that a newer version
 	// exists. Disable wholesale on air-gapped hosts.
+	// Advisories controls the vulnerability data that installed plugins and
+	// dependency lockfiles are matched against.
+	Advisories struct {
+		// Enabled is a tri-state: nil means default-on, false stops the
+		// download and leaves the installed feed unused.
+		Enabled *bool `yaml:"enabled"`
+
+		// URL is the signed mirror; it must hold a {version} directory.
+		URL string `yaml:"url"`
+
+		// SigningKey is the hex Ed25519 public key the feed is signed with.
+		SigningKey string `yaml:"signing_key"`
+
+		// MaxAge is how old the feed may be before csm doctor warns.
+		MaxAge string `yaml:"max_age"`
+	} `yaml:"advisories" hotreload:"restart"`
+
 	Updates struct {
 		// CheckEnabled is a tri-state. nil means default-on; explicit
 		// false disables the poll entirely (no outbound HTTP, no
@@ -1443,6 +1460,28 @@ type Config struct {
 			Kinds           []string `yaml:"kinds"`
 		} `yaml:"auto_block"`
 	} `yaml:"incidents" hotreload:"restart"`
+}
+
+// DefaultAdvisoryURL is the PidginHost mirror of the advisory feed.
+const DefaultAdvisoryURL = "https://mirrors.pidginhost.com/csm/advisories/{version}/advisories.json.gz"
+
+// DefaultAdvisorySigningKey verifies the feed on DefaultAdvisoryURL. It is
+// not the release key: the daily job that signs the feed never holds that.
+const DefaultAdvisorySigningKey = ""
+
+const defaultAdvisoryMaxAge = 168 * time.Hour
+
+// AdvisoriesEnabled reports whether the advisory feed is downloaded and used.
+func (c *Config) AdvisoriesEnabled() bool {
+	return c.Advisories.Enabled == nil || *c.Advisories.Enabled
+}
+
+// AdvisoriesMaxAge is how old the feed may be before it counts as outdated.
+func (c *Config) AdvisoriesMaxAge() time.Duration {
+	if d, err := time.ParseDuration(c.Advisories.MaxAge); err == nil && d > 0 {
+		return d
+	}
+	return defaultAdvisoryMaxAge
 }
 
 // UpdatesCheckEnabled reports the YAML-level state for the upstream

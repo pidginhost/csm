@@ -1372,6 +1372,11 @@ func (d *Daemon) Run() error {
 	d.wg.Add(1)
 	obs.Go("signature-updater", d.signatureUpdater)
 
+	if d.cfg.AdvisoriesEnabled() {
+		d.wg.Add(1)
+		obs.Go("advisory-updater", d.advisoryUpdater)
+	}
+
 	// Start signature watcher: queues a rescan when any rule file's
 	// content changes. Disabled wholesale via
 	// detection.rescan_on_signature_update: false.
@@ -1797,6 +1802,10 @@ func isOperatorAlertableCheck(check string) bool {
 		return false // Fully automated and visible on the ModSecurity page.
 	case "outdated_plugins":
 		return false // Routine update posture remains on the findings page.
+	case "plugin_advisories", "dependency_advisories":
+		// The feed covers most outdated software on a host. What needs action
+		// now is raised as vulnerable_plugins.
+		return false
 	case "os_security_updates_unknown":
 		// A vendor repository without security data raises this at each of its
 		// updates, and the operator cannot change what the vendor publishes.

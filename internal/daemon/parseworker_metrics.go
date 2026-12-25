@@ -8,7 +8,7 @@ import (
 	"github.com/pidginhost/csm/internal/workerproc"
 )
 
-// Parse worker metrics, per pool ("mail" or "zip"). Nil until
+// Parse worker metrics, per pool ("mail", "zip" or "advisories"). Nil until
 // registerParseWorkerMetrics runs; callers nil-check.
 var (
 	parseWorkerMetricsOnce sync.Once

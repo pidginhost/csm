@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pidginhost/csm/internal/advisory"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/platform"
@@ -375,6 +377,11 @@ func newFullInputHost(t *testing.T) *inputHost {
 	}
 	h.write(t, "/tmp/a.php", "<?php echo 1;\n")
 	h.write(t, "/var/lib/csm/"+supplyChainAdvisoryRelPath, `{"advisories":[{"id":"X","ecosystem":"composer","package":"a/b","ranges":[{"introduced":"0","fixed":"2.0.0"}]}]}`)
+	var feed bytes.Buffer
+	if err := advisory.WriteInstalled(&feed, advisory.Feed{Generated: time.Now(), Sources: []advisory.Source{{Name: "a", License: "b"}}, Records: []advisory.Record{composerRecord("a/b", "CVE-2026-0001", "low", "2.0.0")}}); err != nil {
+		t.Fatal(err)
+	}
+	h.write(t, "/var/lib/csm/advisories/feed.bin", feed.String())
 
 	h.write(t, "/usr/local/lsws/bin/litespeed", "")
 	h.write(t, "/etc/cpanel/ea4/ea4.conf", "ea-php74.handler = cgi\n")
@@ -404,7 +411,7 @@ func newFullInputHost(t *testing.T) *inputHost {
 			{"/usr/bin/redis-cli config get", "x 0\n"},
 			{"dmesg", "x\n"},
 			{pluginSiteURL, "https://example.com"},
-			{pluginList, "[]"},
+			{pluginList, `[{"name":"p","status":"active","version":"1.0","update_version":""}]`},
 			{"wp core verify-checksums", "Success: WordPress installation verifies against checksums.\n"},
 		}
 		for _, a := range answers {
@@ -525,7 +532,7 @@ func inputCases() []inputCase {
 		}, []harmlessInput{{"read /opt/csm/configs/csm_modsec_custom.conf", "rules CSM installs, not a look at the host"}}},
 		{"java_runtime_exposure", nil, []harmlessInput{{"read /proc/cpuinfo", moreFindings}, {"stat /", onlyNaming}}},
 		{"email_content", []string{"read /var/spool/exim/input/1abcde-000001-AB-H", "read /var/spool/exim/input/1abcde-000001-AB-D"}, nil},
-		{"supply_chain", []string{"read /var/lib/csm/" + supplyChainAdvisoryRelPath, "read /home/alice/public_html/composer.lock"}, nil},
+		{"supply_chain", []string{"open /var/lib/csm/advisories/feed.bin", "read from /var/lib/csm/advisories/feed.bin", "read /var/lib/csm/" + supplyChainAdvisoryRelPath, "read /home/alice/public_html/composer.lock"}, nil},
 		{"email_weak_password", []string{"read from /home/alice/etc/example.com/shadow"}, []harmlessInput{
 			{"stat *", onlyOrder}, {"open /opt/csm/configs/weak_passwords.txt", "extra words shipped with CSM; not a look at the host"},
 		}},
@@ -570,7 +577,7 @@ func inputCases() []inputCase {
 		{"db_content_opencart", []string{"run mysql -N -B -u oc_user *"}, []harmlessInput{{"stat /var/cpanel/suspended/alice", suspended}, {"stat /home/alice/cart/config.php", onlyOrder}}},
 		{"db_content_prestashop", []string{"run mysql -N -B -u shop_user *"}, []harmlessInput{{"stat /var/cpanel/suspended/alice", suspended}, {"stat /home/alice/presta/config/defines.inc.php", onlyOrder}}},
 		{"outdated_plugins", pluginInputs, pluginNaming},
-		{"vulnerable_plugins", pluginInputs, pluginNaming},
+		{"vulnerable_plugins", append([]string{"open /var/lib/csm/advisories/feed.bin", "read from /var/lib/csm/advisories/feed.bin", "read /var/lib/csm/" + supplyChainAdvisoryRelPath}, pluginInputs...), pluginNaming},
 		{"perf_error_logs", []string{"lstat /home/alice/public_html/wp-content/error_log"}, nil},
 		{"perf_wp_cron", []string{"read " + wpConfig}, nil},
 		{"perf_wp_loopback", []string{"read from ROOT/domlogs/example.com"}, []harmlessInput{{"stat /var/log/*", onlySeenLogs}, {"stat /usr/local/*", onlySeenLogs}}},

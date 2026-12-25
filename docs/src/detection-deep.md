@@ -398,7 +398,7 @@ This family covers WordPress and the database scans for the other supported CMSe
 | `wp_plugin_inventory` | Reports persistent plugin inventory failures as `wp_plugin_inventory_unverified`. Shares the existing refresh and interval with the outdated and vulnerable plugin checks. |
 | `nulled_plugins` | Cracked/nulled plugin detection |
 | `outdated_plugins` | Plugins behind the latest release, graded by version gap |
-| `vulnerable_plugins` | Installed plugins whose version matches a curated known-vulnerable feed (CISA-KEV + confirmed in-the-wild CVEs). Alert-only. See [Vulnerable plugins](#vulnerable-plugins). |
+| `vulnerable_plugins` | Installed plugins whose version is on the built-in list of exploited flaws or in the downloaded advisories. Also reports `plugin_advisories`. Alert-only. See [Vulnerable plugins](#vulnerable-plugins). |
 | `vulnerable_timthumb` | Bundled TimThumb (`timthumb.php` / `thumb.php`) image-resizer scripts. Alert-only. See [TimThumb](#timthumb). |
 | `db_content` | Database injection, siteurl hijacking, rogue admins, spam and other injected content in WordPress databases. See [WordPress database content](#wordpress-database-content). |
 | `db_content_joomla` | Joomla database content scanning. See [Other CMS database scans](#other-cms-database-scans). |
@@ -409,7 +409,7 @@ This family covers WordPress and the database scans for the other supported CMSe
 | `db_objects` | MySQL persistence mechanisms: triggers, events, stored procedures, stored functions. See [Database objects](#database-objects). |
 | `admin_overlap` | WordPress administrator email overlap across cPanel accounts. Reports when the same admin email appears on the configured number of accounts, with reviewed emails and domains suppressible in `detection`. |
 | `credential_reuse` | WordPress administrator password-hash reuse across cPanel accounts. Groups identical hashes with an in-memory fingerprint and reports only the affected accounts and count. |
-| `supply_chain` | Composer and npm lockfile advisory matching against the local advisory database. Silent when no advisory file is present. |
+| `supply_chain` | Composer and npm lockfiles matched against the downloaded advisories (`dependency_advisories`) and your own file (`supply_chain_vuln`). See [Vulnerability advisories](supply-chain-advisories.md). |
 
 ### Core integrity and plugin inventory
 
@@ -450,7 +450,9 @@ Plugin coverage uses `thresholds.plugin_check_interval_min`. `disabled_checks` c
 
 ### Vulnerable plugins
 
-`vulnerable_plugins` reports installed plugins whose version matches a curated known-vulnerable feed (CISA-KEV + confirmed in-the-wild CVEs). It is alert-only: it never disables a plugin.
+`vulnerable_plugins` reports installed plugins with a known flaw. It uses a built-in list (CISA-KEV and CVEs confirmed as exploited) and the [downloaded advisories](supply-chain-advisories.md). It is alert-only: it never disables a plugin.
+
+From the downloaded advisories, only an active plugin with a critical one is reported here. The others are grouped into one `plugin_advisories` finding per site, which is not emailed. The severity rule below applies to the built-in list.
 
 - It fires only from a fresh shared inventory, when a parseable version is inside the affected range. Patched, stale, and unparseable versions stay silent.
 - Matched versions are High or Critical regardless of version gap. That includes inactive plugins, because their files remain reachable.

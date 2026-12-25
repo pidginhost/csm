@@ -298,6 +298,10 @@ func builtInDefaults() []keyDefault {
 		{"stalwart.api_url", "http://127.0.0.1:8080", zeroIsUnset},
 		{"stalwart.api_key_file", "/etc/csm/stalwart-api.key", zeroIsUnset},
 
+		{"advisories.url", DefaultAdvisoryURL, zeroIsUnset},
+		{"advisories.signing_key", DefaultAdvisorySigningKey, zeroIsUnset},
+		{"advisories.max_age", "168h", zeroIsUnset},
+
 		{"updates.interval", "24h", zeroIsUnset},
 		{"updates.package_name", "csm", zeroIsUnset},
 

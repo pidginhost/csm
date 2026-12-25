@@ -115,6 +115,7 @@ func buildDoctorReport(loadConfig func() (*config.Config, error), readStatus fun
 	report.Checks = append(report.Checks, accessLogDoctorChecks(doctorAccessLog())...)
 	report.Checks = append(report.Checks, haproxyDoctorChecks(doctorHAProxy())...)
 	report.Checks = append(report.Checks, doctorModSec(cfg)...)
+	report.Checks = append(report.Checks, advisoryDoctorCheck(cfg, time.Now()))
 	report.Checks = append(report.Checks, smtpRelayDoctorCheck(cfg, doctorProbeSMTPRelay)...)
 
 	// 2. Daemon reachable

@@ -309,6 +309,10 @@ func FuzzLockFiles(f *testing.F) {
 				if p.Ecosystem != ecosystem || p.Name == "" || p.Version == "" {
 					t.Errorf("package %+v", p)
 				}
+				ab, ok := comparePackageVersions(p.Version, "1.2.0-beta3")
+				if ba, okBack := comparePackageVersions("1.2.0-beta3", p.Version); ok != okBack || ab != -ba {
+					t.Errorf("version %q compares %d, %v and %d, %v", p.Version, ab, ok, ba, okBack)
+				}
 			}
 		}
 		state := t.TempDir()

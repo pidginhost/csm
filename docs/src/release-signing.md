@@ -15,6 +15,7 @@ Do not reuse keys between these paths. The package repositories use GPG because 
 | RPM packages and repository metadata | GPG | `CSM_GPG_SIGNING_KEY` | Published by `repo:publish`; operators use `gpgcheck=1` and `repo_gpgcheck=1`. |
 | Raw binaries, tarballs, `.deb`, `.rpm` siblings | Ed25519 | `CSM_SIGNING_KEY` | Detached `.sig` files for direct downloads and standalone scripts. |
 | YARA Forge rule ZIPs | Ed25519 | `CSM_SIGNING_KEY` | Signed by the `yara-forge-mirror` job; clients verify via `signatures.signing_key`. |
+| Vulnerability advisory feed | Ed25519 | `CSM_ADVISORY_SIGNING_KEY` | Signed by the `advisory-feed:publish` job with a key of its own; its public half is built into CSM. |
 
 The preferred operator path is the signed APT/DNF repository documented in [Installation](installation.md).
 
@@ -59,6 +60,19 @@ https://mirrors.pidginhost.com/csm/csm-signing.gpg
 ```
 
 APT verifies signed repository metadata through the `signed-by=` keyring. DNF verifies both RPM package signatures and repository metadata via `gpgcheck=1` and `repo_gpgcheck=1`.
+
+## Advisory feed
+
+A daily schedule with `ADVISORY_FEED=1` runs two jobs. `advisory-feed:build` downloads the [sources](supply-chain-advisories.md#the-downloaded-feed) and converts them. It never sees the signing key. `advisory-feed:publish` signs the result and keeps the last 7 versions on the mirror.
+
+Required protected and masked CI variables:
+
+| Variable | Purpose |
+|----------|---------|
+| `CSM_ADVISORY_SIGNING_KEY` | Ed25519 private key (PEM) that signs the feed. |
+| `WORDFENCE_API_KEY` | Reads the Wordfence Intelligence feed. |
+
+The build fails when a source is missing or much smaller than expected. Hosts then keep the feed they have, and `csm doctor` warns once it is too old.
 
 ## Detached artifact signatures
 

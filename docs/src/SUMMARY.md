@@ -53,7 +53,7 @@
 - [Action Log](action-log.md)
 - [PAM Hook](operator-pam-install.md)
 - [Pre-start Hooks](operator-systemd-dropins.md)
-- [Supply-chain Advisories](supply-chain-advisories.md)
+- [Vulnerability Advisories](supply-chain-advisories.md)
 - [Upstream Threat-Intel Contract](upstream-threat-intel-contract.md)
 - [Verdict Callback Contract](verdict-callback-contract.md)
 - [Fleet Correlation Contract](fleet-correlation-contract.md)

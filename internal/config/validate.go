@@ -1,6 +1,8 @@
 package config
 
 import (
+	"crypto/ed25519"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -450,6 +452,8 @@ func Validate(cfg *Config) []ValidationResult {
 			results = append(results, ValidationResult{"error", "signatures.update_url", err.Error()})
 		}
 	}
+
+	results = append(results, validateAdvisories(cfg)...)
 
 	if err := validateDirectSMTPEgress(cfg); err != nil {
 		results = append(results, ValidationResult{"error", "detection.direct_smtp_egress", err.Error()})
@@ -2119,6 +2123,32 @@ func validateSignatureURL(raw string, allowTemplates bool) error {
 		return fmt.Errorf("missing host in %q", raw)
 	}
 	return validateSignaturesHost(host)
+}
+
+func validateAdvisories(cfg *Config) []ValidationResult {
+	var results []ValidationResult
+	fail := func(field, message string) {
+		results = append(results, ValidationResult{"error", "advisories." + field, message})
+	}
+	a := cfg.Advisories
+	if a.URL != "" {
+		if err := validateSignatureURL(a.URL, true); err != nil {
+			fail("url", err.Error())
+		} else if !strings.Contains(a.URL, "/{version}/") {
+			fail("url", "must hold a {version} directory, with a file named latest beside the versions")
+		}
+	}
+	if a.SigningKey != "" {
+		if key, err := hex.DecodeString(a.SigningKey); err != nil || len(key) != ed25519.PublicKeySize {
+			fail("signing_key", "must be a 64-character hex Ed25519 public key")
+		}
+	}
+	if a.MaxAge != "" {
+		if d, err := time.ParseDuration(a.MaxAge); err != nil || d <= 0 {
+			fail("max_age", fmt.Sprintf("not a positive duration: %s", a.MaxAge))
+		}
+	}
+	return results
 }
 
 func sampleSignatureURLTemplate(raw string) string {

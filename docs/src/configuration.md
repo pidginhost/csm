@@ -1045,6 +1045,13 @@ cloudflare:
 c2_blocklist: []                        # known C2 server IPs; connections with them are blocked
 backdoor_ports: [4444,5555,55553,55555,31337]  # ports indicating backdoor activity
 
+# --- Vulnerability data ---
+advisories:
+  enabled: true                         # download signed advisories daily; restart required
+  url: "https://mirrors.pidginhost.com/csm/advisories/{version}/advisories.json.gz"  # needs a {version} directory with a file named latest beside it
+  # signing_key:                        # hex Ed25519 public key; set it only for your own mirror
+  max_age: "168h"                       # csm doctor warns when the data is older
+
 # --- Update check ---
 updates:
   check_enabled: true                   # notify only; CSM never downloads or applies updates

@@ -1259,6 +1259,17 @@ stalwart.api_url
   omitted, "", null, *null -> "http://127.0.0.1:8080"
 stalwart.api_key_file
   omitted, "", null, *null -> "/etc/csm/stalwart-api.key"
+advisories
+  omitted, {}, null, *null -> defaults
+advisories.enabled
+  omitted, null, *null -> null
+  false -> false
+advisories.url
+  omitted, "", null, *null -> "https://mirrors.pidginhost.com/csm/advisories/{version}/advisories.json.gz"
+advisories.signing_key
+  omitted, "", null, *null -> ""
+advisories.max_age
+  omitted, "", null, *null -> "168h"
 updates
   omitted, {}, null, *null -> defaults
 updates.check_enabled

@@ -626,6 +626,12 @@ backdoor_ports:
   - 55555
   - 31337
 
+# Signed daily data on vulnerable WordPress plugins and npm and Composer
+# packages. Set enabled: false on hosts that must not download it.
+advisories:
+  enabled: true
+  max_age: "168h"
+
 updates:
   check_enabled: true
   interval: "24h"

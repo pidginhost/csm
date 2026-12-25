@@ -34,7 +34,7 @@ CSM is one Go daemon.
 | Inbound spam and mail malware | Filters spam with rspamd, which learns from users' spam folders and can use feeds such as Spamhaus DQS. Scans attachments with ClamAV and YARA-X. Shows statistics on the Email page. |
 | WordPress and admin login attacks | Detects login floods, XML-RPC abuse and credential stuffing. Ships ModSecurity rules for exploited CVEs. |
 | Webshells, phishing and injected code | Finds them with YAML and YARA-X signatures and with PHP and JavaScript data-flow analysis. PHP Shield blocks them at run time, and quarantine removes them. |
-| Exposed files and vulnerable software | Confirms exposed dumps, backups and repositories with a probe. Lists known-vulnerable plugins. Applies reversible virtual patches. |
+| Exposed files and vulnerable software | Confirms exposed dumps, backups and repositories with a probe. Lists plugins and dependencies with published vulnerabilities. Applies reversible virtual patches. |
 | Scanners and crawlers | Profiles probes per source, verifies claimed bots, detects crawls by ASN, and answers with a challenge page or a firewall block. |
 | Compromised CMS databases | Finds stored code, hidden links, spam, doorways and rogue admins in WordPress, Joomla, Drupal, Magento, OpenCart and PrestaShop. Cleanup of supported rows and objects is reversible. |
 | WAF and firewall | Correlates ModSecurity events and reports domains without WAF coverage. Manages nftables with GeoIP, subnet escalation, and changes that roll back unless confirmed. |

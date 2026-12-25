@@ -17,7 +17,7 @@ func TestSettingsSectionsAreStable(t *testing.T) {
 	want := []string{
 		"alerts", "thresholds", "mail_logs", "stalwart", "suppressions", "auto_response",
 		"reputation", "email_protection", "challenge", "php_shield",
-		"detection", "signatures", "email_av", "modsec", "performance", "cloudflare",
+		"detection", "signatures", "advisories", "email_av", "modsec", "performance", "cloudflare",
 		"geoip", "infra_ips", "disabled_checks", "sentry", "firewall",
 	}
 	if !reflect.DeepEqual(got, want) {

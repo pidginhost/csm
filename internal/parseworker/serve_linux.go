@@ -29,6 +29,8 @@ func handle(ctx context.Context, req workerproc.Frame, fds []*os.File) (workerpr
 		return listZip(ctx, req, fds)
 	case OpExtractMessage:
 		return extractMessage(req, fds)
+	case OpReadAdvisories:
+		return readAdvisories(fds)
 	default:
 		return workerproc.Frame{Error: fmt.Sprintf("unknown op %q", req.Op)}, nil
 	}

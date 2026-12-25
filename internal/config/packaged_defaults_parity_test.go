@@ -74,6 +74,7 @@ var packagedSpelledOut = map[string]struct {
 	"incidents.auto_close.by_kind":                              {"{}", `{"credential_spray":"24h","mailbox_bruteforce":"24h","mailbox_takeover":"24h","web_account_compromise":"168h","web_attack":"24h"}`, func(_ *testing.T, c *Config) any { return c.IncidentsAutoCloseThresholds() }},
 	"reputation.bot_ranges.auto_update":                         {"null", "true", func(_ *testing.T, c *Config) any { return c.BotRangesAutoUpdate() }},
 	"reputation.bot_verify_enabled":                             {"null", "true", func(_ *testing.T, c *Config) any { return c.BotVerifyEnabled() }},
+	"advisories.enabled":                                        {"null", "true", func(_ *testing.T, c *Config) any { return c.AdvisoriesEnabled() }},
 	"updates.check_enabled":                                     {"null", "true", func(_ *testing.T, c *Config) any { return c.UpdatesCheckEnabled() }},
 	"auto_response.verdict_callback.require_response_signature": {"null", "true", verdictSignatureEffect},
 }

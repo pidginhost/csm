@@ -412,6 +412,19 @@ var settingsSections = []SettingsSection{
 		},
 	},
 	{
+		ID:       "advisories",
+		Title:    "Vulnerability data",
+		YAMLPath: "advisories",
+		Icon:     "bug",
+		Group:    SectionGroupDetection,
+		Restart:  true,
+		Fields: []SettingsField{
+			{YAMLPath: "enabled", Type: "bool", Label: "Download vulnerability data", Help: "Signed daily data on vulnerable WordPress plugins and on npm and Composer packages. Off leaves only the list built into CSM and your own file."},
+			{YAMLPath: "url", Type: "string", Label: "Mirror URL", Help: "Must hold a {version} directory."},
+			{YAMLPath: "max_age", Type: "string", Label: "Warn when older than", Placeholder: "168h"},
+		},
+	},
+	{
 		ID:       "email_av",
 		Title:    "Email AV",
 		YAMLPath: "email_av",

@@ -149,7 +149,7 @@ Two classes of finding never open an incident:
 - Findings that record an action CSM took, or how well it can see. CSM excludes them so its own output cannot re-enter its decision path.
 - Findings that report a standing weakness in installed software, such as a known-vulnerable or outdated plugin. CSM excludes them because nothing has happened yet and there is nothing to contain.
 
-Known-vulnerable plugin findings remain alertable. Routine outdated-plugin notices remain informational. Both classes appear in the findings list.
+Known-vulnerable plugin findings remain alertable. Routine outdated-plugin notices and the grouped advisory findings (`plugin_advisories`, `dependency_advisories`) remain informational. All of them appear in the findings list.
 
 ## Auto-close
 
@@ -719,6 +719,7 @@ Attribution gaps:
 | `db_unexpected_function` | ignored | informational |  |
 | `db_unexpected_procedure` | ignored | informational |  |
 | `db_unexpected_trigger` | ignored | informational |  |
+| `dependency_advisories` | ignored | posture |  |
 | `detached_web_process` | security event |  |  |
 | `detached_web_process_respawn` | security event |  |  |
 | `direct_smtp_egress` | security event |  |  |
@@ -930,6 +931,7 @@ Attribution gaps:
 | `php_taint_scan_incomplete` | ignored | self-health |  |
 | `placed_dir_incomplete_realtime` | ignored | self-health |  |
 | `placement_unresolved_realtime` | ignored | self-health |  |
+| `plugin_advisories` | ignored | posture |  |
 | `prestashop_admin_injection` | security event |  |  |
 | `prestashop_content_injection` | security event |  |  |
 | `prestashop_settings_injection` | security event |  |  |

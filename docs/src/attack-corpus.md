@@ -369,7 +369,7 @@ What the corpus does not measure yet:
 
 - No driver replays program execution, so YARA scans of programs started from a document root (`docroot_binary_exec`) are not measured.
 - No driver replays the critical tier, so the crontab check is not measured on the scheduled path.
-- `supply_chain` cannot fire, because a fresh install has no advisory file.
+- `supply_chain` cannot fire, because a fresh install has no advisory data.
 - `group_writable_php` cannot fire, because planted files belong to the test user's group, not a web server group.
 - Realtime does not admit `.js` or `.phar` files, so those controls are not exercised on that path.
 - The throttled performance file checks run once per sample, in the second tier run only. A tier run that skips any check fails the sample.

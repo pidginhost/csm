@@ -300,6 +300,7 @@ func TestHotReloadManifestMatchesConfiguredPolicy(t *testing.T) {
 		"mail_logs",
 		"stalwart",
 		"updates",
+		"advisories",
 		"incidents",
 		"kernel_mitigations",
 	}

@@ -258,6 +258,8 @@ var checkRegistry = []CheckInfo{
 	{Name: "open_basedir", Category: CategoryWeb, Correlation: CorrelationIgnored, CorrelationReason: reasonPosture},
 	{Name: "outdated_plugins", Category: CategoryWeb, Correlation: CorrelationIgnored, CorrelationReason: reasonPosture},
 	{Name: "vulnerable_plugins", Category: CategoryWeb, Correlation: CorrelationIgnored, CorrelationReason: reasonPosture},
+	{Name: pluginAdvisoriesCheck, Category: CategoryWeb, Correlation: CorrelationIgnored, CorrelationReason: reasonPosture},
+	{Name: dependencyAdvisoriesCheck, Category: CategoryWeb, Correlation: CorrelationIgnored, CorrelationReason: reasonPosture},
 	{Name: "vulnerable_timthumb", Category: CategoryWeb, Correlation: CorrelationIgnored, CorrelationReason: reasonPosture},
 	{Name: "php_config_change", Category: CategoryWeb, Correlation: CorrelationIgnored, CorrelationReason: reasonPosture},
 	{Name: "php_config_scan_incomplete", Category: CategoryWeb, Correlation: CorrelationIgnored, CorrelationReason: reasonSelfHealth},
