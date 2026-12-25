@@ -64,6 +64,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM checks Magento 1 and Magento 2 sites separately when they share an account.
 - WP-Cron alerts stay listed when CSM cannot read a site's WordPress configuration.
 - A broken website link in one account no longer makes every scan list the WordPress plugins of the whole server again.
+- CSM now recognizes PHP that runs downloaded code when its function calls name their arguments.
 
 ## [4.23.0] - 2026-12-24
 

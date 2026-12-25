@@ -10,11 +10,13 @@ import (
 
 // decoders preserve taint and raise confidence: fetching plaintext and
 // executing it has a small benign population, but fetching, decoding, then
-// executing has effectively none.
-var decoders = map[string]bool{
-	"base64_decode": true, "gzinflate": true, "gzuncompress": true,
-	"gzdecode": true, "str_rot13": true, "hex2bin": true,
-	"convert_uudecode": true, "unserialize": true, "pack": true,
+// executing has effectively none. Each maps to the name of the parameter that
+// carries the data, which is argument zero; pack is the exception, see
+// decoderInputs.
+var decoders = map[string]string{
+	"base64_decode": "string", "gzinflate": "data", "gzuncompress": "data",
+	"gzdecode": "data", "str_rot13": "string", "hex2bin": "string",
+	"convert_uudecode": "string", "unserialize": "data", "pack": "values",
 }
 
 // There is no passthrough allowlist: taint propagation is structural, not
@@ -231,9 +233,6 @@ func compileAssignments(f *scopeFacts, summaries summaryTables) (compiledAssignm
 
 	decoderSpans := make([]nodeSpan, 0)
 	for _, call := range f.callNodes {
-		if !decoders[calleeName(call.Function)] {
-			continue
-		}
 		for _, input := range decoderInputs(call) {
 			if span, ok := spanOf(input); ok {
 				decoderSpans = append(decoderSpans, span)
@@ -601,9 +600,6 @@ func exprTaintFacts(sub *scopeFacts, st taintState, summaries summaryTables) (gr
 	// how its content was acquired.
 	decoderSpans := make([]nodeSpan, 0)
 	for _, call := range sub.callNodes {
-		if !decoders[calleeName(call.Function)] {
-			continue
-		}
 		for _, input := range decoderInputs(call) {
 			if span, ok := spanOf(input); ok {
 				decoderSpans = append(decoderSpans, span)
@@ -613,24 +609,24 @@ func exprTaintFacts(sub *scopeFacts, st taintState, summaries summaryTables) (gr
 	return activeTaint(sub, st, summaries, newSpanIndex(decoderSpans))
 }
 
-// decoderInputs returns only arguments that carry data through the decoder.
-// Most decoder APIs consume their payload in argument zero. pack is the
-// exception: argument zero is a format string and the values begin at one.
+// decoderInputs returns only arguments that carry data through the decoder,
+// and nothing for a call that is not a decoder. pack takes a format first and
+// any number of values after it, so every other argument is data.
 func decoderInputs(call *ast.ExprFunctionCall) []ast.Vertex {
-	start := 0
-	if calleeName(call.Function) == "pack" {
-		start = 1
-	}
-	if start >= len(call.Args) {
+	name := calleeName(call.Function)
+	param, ok := decoders[name]
+	if !ok {
 		return nil
 	}
-	inputs := make([]ast.Vertex, 0, len(call.Args)-start)
-	end := start + 1
-	if start == 1 {
-		end = len(call.Args)
+	if name != "pack" {
+		if input, _ := boundArg(call.Args, 0, param); input != nil {
+			return []ast.Vertex{input}
+		}
+		return nil
 	}
-	for _, argNode := range call.Args[start:end] {
-		if arg, ok := argNode.(*ast.Argument); ok {
+	inputs := make([]ast.Vertex, 0, len(call.Args))
+	for i, node := range call.Args {
+		if arg, isArg := node.(*ast.Argument); isArg && (i > 0 || arg.VariadicTkn != nil) {
 			inputs = append(inputs, arg.Expr)
 		}
 	}

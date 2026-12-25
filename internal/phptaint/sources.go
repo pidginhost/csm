@@ -89,14 +89,11 @@ func sourceGrade(call *ast.ExprFunctionCall) (grade, bool) {
 		return grade{}, false
 	}
 	unresolved := directGrade(ConfidenceLow, BasisUnresolved)
-	if len(call.Args) == 0 {
+	path, certain := boundArg(call.Args, 0, "filename")
+	if !certain {
 		return unresolved, true
 	}
-	arg, ok := call.Args[0].(*ast.Argument)
-	if !ok {
-		return unresolved, true
-	}
-	switch argLocality(arg.Expr) {
+	switch argLocality(path) {
 	case localityLocal:
 		return grade{}, false
 	case localityRemote:

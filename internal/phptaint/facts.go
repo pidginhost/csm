@@ -11,10 +11,13 @@ import (
 )
 
 // callSinks are code-execution sinks that appear as ordinary function calls,
-// mapped to the index of the argument that gets executed. assert() evaluates
-// its first argument on PHP 7, which hosts still run; create_function()
-// evaluates the code in its second argument.
-var callSinks = map[string]int{"assert": 0, "create_function": 1}
+// mapped to the parameter that gets executed. assert() evaluates its first
+// argument on PHP 7, which hosts still run; create_function() evaluates the
+// code in its second argument.
+var callSinks = map[string]struct {
+	index int
+	param string
+}{"assert": {0, "assertion"}, "create_function": {1, "code"}}
 
 // alwaysBoolPredicates are PHP builtins whose return type is bool for every
 // input. A call to one cannot hand assert() a string to execute.
@@ -331,15 +334,15 @@ var fileWriteCalls = map[string]bool{"file_put_contents": true}
 
 func callFileWriteSite(name string, node ast.Vertex) (fileWriteSite, bool) {
 	call, ok := node.(*ast.ExprFunctionCall)
-	if !ok || !fileWriteCalls[name] || len(call.Args) < 2 {
+	if !ok || !fileWriteCalls[name] {
 		return fileWriteSite{}, false
 	}
-	pathArg, okPath := call.Args[0].(*ast.Argument)
-	dataArg, okData := call.Args[1].(*ast.Argument)
-	if !okPath || !okData {
+	path, certain := boundArg(call.Args, 0, "filename")
+	data, _ := boundArg(call.Args, 1, "data")
+	if !certain || data == nil {
 		return fileWriteSite{}, false
 	}
-	return fileWriteSite{path: pathArg.Expr, data: dataArg.Expr}, true
+	return fileWriteSite{path: path, data: data}, true
 }
 
 func callSinkSite(name string, node ast.Vertex) (sinkSite, bool) {
@@ -347,15 +350,15 @@ func callSinkSite(name string, node ast.Vertex) (sinkSite, bool) {
 	if !ok {
 		return sinkSite{}, false
 	}
-	idx, ok := callSinks[name]
-	if !ok || len(call.Args) <= idx {
+	executed, ok := callSinks[name]
+	if !ok {
 		return sinkSite{}, false
 	}
-	arg, ok := call.Args[idx].(*ast.Argument)
-	if !ok || (name == "assert" && !assertArgumentCouldBeString(arg.Expr)) {
+	expr, _ := boundArg(call.Args, executed.index, executed.param)
+	if expr == nil || (name == "assert" && !assertArgumentCouldBeString(expr)) {
 		return sinkSite{}, false
 	}
-	return sinkSite{kind: name, expr: arg.Expr}, true
+	return sinkSite{kind: name, expr: expr}, true
 }
 
 // resolveFunctionAlias resolves a call target through this scope's
