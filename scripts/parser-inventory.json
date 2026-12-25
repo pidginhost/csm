@@ -937,6 +937,7 @@
       "internal/store.decodeLoginStanding": "CSM's own bbolt record: login standing row",
       "internal/store.decodeNetblock": "CSM's own bbolt record: admission netblock row",
       "internal/store.decodeUndoEntry": "CSM's own bbolt record: web UI undo entry",
+      "internal/store.decodeWPPaths": "CSM's own bbolt record: checksum verification history",
       "internal/store.incrStatsDaily": "CSM's own bbolt record: daily severity counts",
       "internal/store.migrateAttackTimeKeys": "CSM's own bbolt record: attack events",
       "internal/store.migrateHistoryTimeKeys": "CSM's own bbolt record: finding history",

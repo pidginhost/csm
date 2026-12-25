@@ -208,8 +208,8 @@ func pluginCacheFresh(db *store.DB, cfg *config.Config) bool {
 }
 
 // cachedPluginRefresh stands for the refresh that filled a fresh cache. The
-// sites that it could not read keep their last list, so a scan that reuses
-// the cache has not read them either.
+// sites and document roots that it could not read keep their last list, so a
+// scan that reuses the cache has not read them either.
 func cachedPluginRefresh(db *store.DB) pluginRefreshResult {
 	unread, err := db.UnreadPluginSites()
 	return pluginRefreshResult{finished: err == nil, fresh: err == nil, historyFailed: err != nil, unread: unread}
@@ -435,7 +435,7 @@ func refreshPluginCache(ctx context.Context, db *store.DB) {
 	coverage := newWPVerificationBatch(ctx, db, "plugins", "wp_plugin_inventory", wpConfigs)
 	publish := false
 	defer func() {
-		if err := coverage.finish(ctx, !discoveryIncomplete && len(unread) == 0); err != nil {
+		if err := coverage.finish(ctx, !discoveryIncomplete, unread...); err != nil {
 			fmt.Fprintln(os.Stderr, "plugincheck: could not save verification history")
 			return
 		}
@@ -630,9 +630,10 @@ func refreshPluginCache(ctx context.Context, db *store.DB) {
 	}
 
 	// Only mark refresh as complete if at least half the sites refreshed
-	// successfully. One broken site must not make every scan run WP-CLI for
-	// the whole server; cachedPluginRefresh still reports it as unread. But if
-	// most sites failed (e.g. transient PHP issue), allow retry next cycle.
+	// successfully. One broken site or document root must not make every scan
+	// run WP-CLI for the whole server; cachedPluginRefresh still reports it as
+	// unread. But if most sites failed (e.g. transient PHP issue), allow retry
+	// next cycle.
 	mu.Lock()
 	sc := successCount
 	to, exf, pf, cf := timeoutCount, execFailCount, parseFailCount, cleanupFailCount
@@ -654,7 +655,7 @@ func refreshPluginCache(ctx context.Context, db *store.DB) {
 			ts, cf)
 		return
 	}
-	if discoveryIncomplete || len(unread) > 0 {
+	if discoveryIncomplete {
 		fmt.Fprintf(os.Stderr, "[%s] plugincheck: discovery incomplete, not updating timestamp\n", ts)
 		return
 	}
