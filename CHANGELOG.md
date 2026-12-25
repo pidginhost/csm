@@ -11,7 +11,6 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Security
 
-- Database scans and cleanup skip ambiguous CMS settings instead of using an older database or another site on the account.
 - One account can no longer delay PHP and WordPress checks for other sites.
 - CSM reports changes to root startup files, scheduled jobs, login settings, system services and preloaded libraries, including changes made while monitoring was stopped.
 - With file quarantine on, CSM takes new libraries that no package owns off the system preload list and records how to undo it.
@@ -23,7 +22,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM reports when site files, mail filters, mail headers, database results or service replies are too large to check in full.
 - CSM checks the date on verdict callback replies more strictly.
 - CSM masks more passwords and tokens in the process command lines it records.
-- Database checks and cleanup now read CMS settings the way the site does, and report the site as incomplete when they cannot be determined.
+- Database checks and cleanup now read CMS settings the way the site does, and skip a site when its settings cannot be determined.
 
 ### Added
 

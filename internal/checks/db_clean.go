@@ -421,6 +421,8 @@ func findCredsForAccount(account string) (wpDBCreds, string) {
 		return wpDBCreds{}, ""
 	}
 	creds.tablePrefix = prefix
+	// CSM connects as root. The password in wp-config.php can be stale: a
+	// rotation in the panel does not always update the file.
 	creds.dbUser = ""
 	creds.dbPass = ""
 	creds.dbHost = "localhost"
