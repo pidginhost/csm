@@ -47,16 +47,39 @@ func readCMSConfigIn(ctx context.Context, folder, path string, check func(os.Fil
 		return nil, err
 	}
 	dir, err := openTenantDirectory(folder)
+	if errors.Is(err, os.ErrNotExist) {
+		// The folder existed when we resolved it.
+		return nil, errFileChanged
+	}
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = dir.Close() }()
+	if err = ctx.Err(); err != nil {
+		return nil, err
+	}
 	file, err := dir.open(filepath.Base(path))
-	if err != nil {
+	var data []byte
+	if err == nil {
+		defer file.Close()
+		data, err = readOpenedCMSConfig(ctx, file, check)
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, cmsConfigPathError(path, err)
 	}
-	defer file.Close()
-	data, err := readOpenedCMSConfig(ctx, file, check)
+	// A release link can switch while the old directory stays open.
+	// Even a missing file matters when it selects a legacy configuration.
+	opened, statErr := dir.Stat()
+	if statErr != nil {
+		return nil, statErr
+	}
+	current, statErr := osFS.Stat(filepath.Dir(path))
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
+	if statErr != nil || !os.SameFile(opened, current) {
+		return nil, errFileChanged
+	}
 	return data, cmsConfigPathError(path, err)
 }
 

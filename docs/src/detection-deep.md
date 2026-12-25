@@ -1619,13 +1619,14 @@ Configuration reads:
 - They accept regular files up to 1 MiB.
 - Configuration symlinks and special files are rejected, including during Joomla, OpenCart, and PrestaShop marker probes. Drupal's version marker must also be a regular file.
 - Reads use the opened file throughout, reject changes observed during the read, and stop when the scan is canceled.
-- Read failures and missing required credentials mark that CMS scan incomplete.
+- CSM skips a site if the folder of a configuration file it reads points outside the account home or switches targets during the read. It does not try an older configuration in that case.
+- Read failures and missing required credentials leave that site unread. Other sites can still clear resolved findings.
 - A manual re-check keeps the finding unresolved when its configuration cannot be inspected.
 
 Incomplete scans:
 
-- Database errors, discovery errors, and configuration or query limits keep the affected CMS check incomplete.
-- Earlier findings remain until that CMS completes a scan. Another CMS can still complete and clear its own resolved findings.
+- Database errors and query limits keep earlier findings for the affected site.
+- Incomplete discovery or a limit on the number of sites keeps earlier findings for the whole CMS check.
 
 Queries:
 

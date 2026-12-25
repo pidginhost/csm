@@ -128,7 +128,7 @@ func TestDrupalMarkerRequiresRegularFile(t *testing.T) {
 }
 
 func TestReadCMSConfigCancellation(t *testing.T) {
-	for _, cancelAt := range []string{"before-open", "after-open"} {
+	for _, cancelAt := range []string{"before-open", "after-folder", "after-open", "verify-folder"} {
 		t.Run(cancelAt, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
@@ -136,21 +136,34 @@ func TestReadCMSConfigCancellation(t *testing.T) {
 			if err := os.WriteFile(path, []byte("fixture"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			opened := false
-			withMockOS(t, &mockOS{open: func(name string) (*os.File, error) {
-				opened = true
-				cancel()
-				return os.Open(name)
-			}})
-			if cancelAt == "before-open" {
-				cancel()
+			last := ""
+			step := func(stage string) {
+				last = stage
+				if stage == cancelAt {
+					cancel()
+				}
 			}
+			withMockOS(t, &mockOS{
+				open: func(name string) (*os.File, error) {
+					if name == path {
+						step("after-open")
+					} else {
+						step("after-folder")
+					}
+					return os.Open(name)
+				},
+				stat: func(name string) (os.FileInfo, error) {
+					step("verify-folder")
+					return os.Stat(name)
+				},
+			})
+			step("before-open")
 			data, err := readCMSConfig(ctx, path)
 			if !errors.Is(err, context.Canceled) || data != nil {
 				t.Fatalf("canceled read returned %q, %v", data, err)
 			}
-			if opened != (cancelAt == "after-open") {
-				t.Fatalf("open called = %t for %s", opened, cancelAt)
+			if last != cancelAt {
+				t.Fatalf("last operation = %s, want %s", last, cancelAt)
 			}
 		})
 	}
@@ -165,7 +178,7 @@ func TestReadCMSConfigKeepsOpenedFileAfterReplacement(t *testing.T) {
 	if err := os.WriteFile(outside, []byte("foreign"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	withMockOS(t, &mockOS{open: func(name string) (*os.File, error) {
+	withMockOS(t, &mockOS{stat: os.Stat, open: func(name string) (*os.File, error) {
 		if name != path {
 			return os.Open(name) // the folder
 		}
