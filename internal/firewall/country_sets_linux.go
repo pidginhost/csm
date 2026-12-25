@@ -125,7 +125,8 @@ func (e *Engine) loadCountrySetsLocked(replace bool) error {
 	// Count intervals, not boundaries. A final interval through the last
 	// address has no end and must not leave odd room for the next family.
 	room := countryBatchRanges
-	for _, f := range fills {
+	var loaded [2]int
+	for i, f := range fills {
 		if replace {
 			conn.FlushSet(f.set)
 		}
@@ -134,7 +135,9 @@ func (e *Engine) loadCountrySetsLocked(replace bool) error {
 			if err := addElementsChunked(conn, f.set, elements); err != nil {
 				return err
 			}
-			room -= (len(elements) + 1) / 2
+			ranges := (len(elements) + 1) / 2
+			loaded[i] += ranges
+			room -= ranges
 			if room == 0 {
 				if err := conn.Flush(); err != nil {
 					return fmt.Errorf("loading %s: %w", f.set.Name, err)
@@ -143,7 +146,11 @@ func (e *Engine) loadCountrySetsLocked(replace bool) error {
 			}
 		}
 	}
-	return errors.Join(readErr, conn.Flush())
+	if err := conn.Flush(); err != nil {
+		return errors.Join(readErr, err)
+	}
+	fmt.Fprintf(os.Stderr, "firewall: loaded %d IPv4 and %d IPv6 country block ranges for %v\n", loaded[0], loaded[1], e.cfg.CountryBlock)
+	return readErr
 }
 
 // RefreshCountrySets loads the country lists again into the running firewall.

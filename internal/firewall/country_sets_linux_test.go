@@ -42,6 +42,28 @@ func TestCountryFailureCannotRejectRuleset(t *testing.T) {
 	}
 }
 
+// The count is how an operator sees that country blocking is in force.
+func TestCountryLoadIsLogged(t *testing.T) {
+	f := countryFixture(t, "192.0.2.0/24\n198.51.100.0/24\n", "2001:db8::/32\n")
+	apply := func() string {
+		return captureStderr(t, func() {
+			if err := f.e.Apply(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	const want = "loaded 2 IPv4 and 1 IPv6 country block ranges for [RO]"
+	if log := apply(); !strings.Contains(log, want) {
+		t.Errorf("log = %q, want %q", log, want)
+	}
+	f.onFlush = func() {
+		f.reply = func([]netlink.Message) ([]netlink.Message, error) { return nil, syscall.ENOBUFS }
+	}
+	if log := apply(); strings.Contains(log, "loaded") {
+		t.Errorf("a failed load reads as done: %q", log)
+	}
+}
+
 func TestCountryRefreshDiscardsUnsentBatch(t *testing.T) {
 	f := countryFixture(t, "192.0.2.0/24\n", "2001:db8::/32\n")
 	if err := f.e.Apply(); err != nil {
