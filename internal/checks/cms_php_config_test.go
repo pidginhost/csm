@@ -9,6 +9,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/pidginhost/csm/internal/cmsconfig"
 )
@@ -613,12 +614,16 @@ func TestConfigIncludeOnceThroughLink(t *testing.T) {
 func TestCMSConfigReadSurvivesUnrelatedFiles(t *testing.T) {
 	for _, missing := range []bool{false, true} {
 		root := writeConfigTree(t, map[string]string{
-			"site/wp-config.php": "<?php\n@include __DIR__ . '/conf/local.php';\n" + strings.TrimPrefix(databaseCoverageConfig("site_wp"), "<?php"), "site/wp-settings.php": "<?php",
-			"site/conf/local.php": "<?php", "site/old.log": "x",
+			"site/wp-config.php":   "<?php\n@include __DIR__ . '/conf/local.php';\n" + strings.TrimPrefix(databaseCoverageConfig("site_wp"), "<?php"),
+			"site/wp-settings.php": "<?php",
+			"site/conf/local.php":  "<?php define('DB_NAME','local_wp');",
+			"site/old.log":         "x",
 		})
 		site := filepath.Join(root, "site")
 		target := filepath.Join(site, "conf/local.php")
+		want := "local_wp"
 		if missing {
+			want = "site_wp"
 			if err := os.Remove(target); err != nil {
 				t.Fatal(err)
 			}
@@ -642,18 +647,69 @@ func TestCMSConfigReadSurvivesUnrelatedFiles(t *testing.T) {
 		if !busy {
 			t.Fatal("no file changed during the read")
 		}
-		if err != nil || got.dbName != "site_wp" {
-			t.Errorf("include missing=%t: database %q, %v", missing, got.dbName, err)
+		if err != nil || got.dbName != want {
+			t.Errorf("include missing=%t: database %q, %v, want %q", missing, got.dbName, err, want)
 		}
 	}
 }
 
 type ownedInfo struct {
 	os.FileInfo
-	stat syscall.Stat_t
+	stat     syscall.Stat_t
+	modified time.Time
 }
 
-func (i ownedInfo) Sys() any { return &i.stat }
+func (i ownedInfo) Sys() any           { return &i.stat }
+func (i ownedInfo) Size() int64        { return i.stat.Size }
+func (i ownedInfo) ModTime() time.Time { return i.modified }
+
+func TestCMSIncludeFolderInodeReused(t *testing.T) {
+	for _, name := range []string{"existing.php", "missing.php"} {
+		t.Run(name, func(t *testing.T) {
+			root := writeConfigTree(t, map[string]string{
+				"config.php":        "<?php",
+				"conf/existing.php": "<?php return 1;",
+				"next/" + name:      "<?php return 2;",
+			})
+			dir := filepath.Join(root, "conf")
+			var snapshot cmsSnapshot
+			data, err := snapshot.readInclude(t.Context(), filepath.Join(root, "config.php"), filepath.Join(dir, name))
+			if name == "existing.php" {
+				if err != nil || string(data) != "<?php return 1;" {
+					t.Fatalf("initial include: %q, %v", data, err)
+				}
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("initial lookup: %v", err)
+			}
+			if err = os.Rename(dir, dir+".old"); err != nil {
+				t.Fatal(err)
+			}
+			if err = os.Rename(filepath.Join(root, "next"), dir); err != nil {
+				t.Fatal(err)
+			}
+			// Simulate inode reuse without depending on the filesystem's allocator.
+			info, err := os.Lstat(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := snapshot.seen[dir]
+			now := ownedInfo{info, *info.Sys().(*syscall.Stat_t), info.ModTime()}
+			now.stat.Ino = before.Sys().(*syscall.Stat_t).Ino
+			if !sameCMSEntry(before, now) {
+				t.Fatal("folder comparison must not account for the changed include")
+			}
+			withMockOS(t, &mockOS{lstat: func(path string) (os.FileInfo, error) {
+				if path == dir {
+					return now, nil
+				}
+				return os.Lstat(path)
+			}})
+			if err := snapshot.verify(); !errors.Is(err, errFileChanged) {
+				t.Fatalf("missed changed include under reused folder inode: %v", err)
+			}
+		})
+	}
+}
 
 // Who may enter a folder decides which files PHP reads.
 func TestCMSFolderChangesThatMatter(t *testing.T) {
@@ -667,15 +723,19 @@ func TestCMSFolderChangesThatMatter(t *testing.T) {
 		return got
 	}
 	before := info("dir")
-	owned := func(change func(*syscall.Stat_t)) os.FileInfo {
-		i := ownedInfo{before, *before.Sys().(*syscall.Stat_t)}
-		change(&i.stat)
-		return i
-	}
-	if !sameCMSEntry(before, owned(func(s *syscall.Stat_t) { s.Ctim.Sec++; s.Mtim.Sec++; s.Size += 4096; s.Nlink++ })) {
+	original := ownedInfo{before, *before.Sys().(*syscall.Stat_t), before.ModTime()}
+	busy := original
+	busy.modified = busy.modified.Add(time.Second)
+	setStatChangeTime(&busy.stat, busy.modified)
+	busy.stat.Size += 4096
+	busy.stat.Nlink++
+	if !sameCMSEntry(before, busy) {
 		t.Error("new entries in a folder count as another folder")
 	}
-	if sameCMSEntry(before, owned(func(s *syscall.Stat_t) { s.Uid++ })) || sameCMSEntry(before, owned(func(s *syscall.Stat_t) { s.Gid++ })) {
+	owner, group := original, original
+	owner.stat.Uid++
+	group.stat.Gid++
+	if sameCMSEntry(before, owner) || sameCMSEntry(before, group) {
 		t.Error("missed a new owner")
 	}
 	if sameCMSEntry(before, info("other")) || sameCMSEntry(before, info("dir/file")) {

@@ -33,6 +33,8 @@ func evalCMSConfig(ctx context.Context, path string, opts cmsconfig.Options) (*c
 type cmsSnapshot struct {
 	paths []string
 	seen  map[string]os.FileInfo // nil for a missing name
+	// Only these folders relied on the group and other bits for traversal.
+	checkACL map[string]bool
 	// A release switch can change __DIR__ without changing either file.
 	configDir string
 }
@@ -52,7 +54,7 @@ func (s *cmsSnapshot) record(path string, info os.FileInfo) error {
 	return nil
 }
 
-// sameCMSEntry reports whether nothing changed that decides what PHP reads.
+// sameCMSEntry compares the stat fields that decide what PHP reads.
 // Any file created in a folder changes its size and times, and sites do that
 // all the time. The names that matter in it are recorded on their own.
 func sameCMSEntry(a, b os.FileInfo) bool {
@@ -82,6 +84,9 @@ func (s *cmsSnapshot) verify() error {
 	for _, path := range slices.Backward(s.paths) {
 		now, err := osFS.Lstat(path)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) || !sameCMSEntry(s.seen[path], now) {
+			return errFileChanged
+		}
+		if s.checkACL[path] && !cmsModeSufficient(path) {
 			return errFileChanged
 		}
 	}
@@ -411,6 +416,14 @@ func (r siteReaders) permitted(path string, info os.FileInfo, bit os.FileMode) b
 		// Group bits are only a mask when an extended ACL is present.
 		if !cmsModeSufficient(path) {
 			return false
+		}
+		// File ctime catches a new ACL. Folder ctime also changes on
+		// unrelated writes, so recheck the access decision directly.
+		if info.IsDir() {
+			if r.snapshot.checkACL == nil {
+				r.snapshot.checkACL = make(map[string]bool)
+			}
+			r.snapshot.checkACL[path] = true
 		}
 		need |= bit<<3 | bit
 	}
