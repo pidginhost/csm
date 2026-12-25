@@ -71,3 +71,42 @@ func TestDatabaseSocketRejectsGroupWritableDirectory(t *testing.T) {
 		t.Error("trusted a replaceable socket")
 	}
 }
+
+// Links lead from a safe directory into a shared one, directly or on the way.
+func TestSocketLinkThroughSharedDirectory(t *testing.T) {
+	shared, safe := t.TempDir(), t.TempDir()
+	if err := os.Chmod(shared, 0o777); err != nil { // #nosec G302 -- simulate a directory anyone can write to.
+		t.Fatal(err)
+	}
+	if err := os.Chmod(safe, 0o755); err != nil { // #nosec G302 -- the usual mode of a socket directory.
+		t.Fatal(err)
+	}
+	for _, path := range []string{filepath.Join(shared, "s"), filepath.Join(safe, "s")} {
+		listener, err := net.Listen("unix", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = listener.Close() })
+	}
+	for link, target := range map[string]string{
+		filepath.Join(safe, "direct"):  filepath.Join(shared, "s"),
+		filepath.Join(shared, "hop"):   filepath.Join(safe, "s"),
+		filepath.Join(safe, "through"): filepath.Join(shared, "hop"),
+		filepath.Join(safe, "inside"):  "s",
+		filepath.Join(safe, "loop"):    "loop",
+	} {
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, trusted := range map[string]bool{"s": true, "inside": true, "direct": false, "through": false, "loop": false} {
+		path := filepath.Join(safe, name)
+		conn, err := Creds{User: "root", admin: true}.dial(t.Context(), "unix", path)
+		if err == nil {
+			_ = conn.Close()
+		}
+		if (err == nil) != trusted || plantedSocket(path) == trusted {
+			t.Errorf("%s: dial error %v, planted=%v, want trusted=%v", name, err, plantedSocket(path), trusted)
+		}
+	}
+}

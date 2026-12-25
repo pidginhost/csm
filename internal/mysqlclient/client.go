@@ -159,23 +159,44 @@ func plantedSocket(path string) bool {
 	return unsafe
 }
 
+// socketDirectory checks the directory of the socket and of every link on the
+// way to it. A link in a safe directory can lead into a shared one.
 func socketDirectory(path string) (shared, unsafe bool) {
-	dir, err := os.Stat(filepath.Dir(path))
-	if err != nil {
-		return false, true
+	// The kernel follows at most 40 links.
+	for range 40 {
+		dir, err := filepath.EvalSymlinks(filepath.Dir(path))
+		if err != nil {
+			return shared, true
+		}
+		path = filepath.Join(dir, filepath.Base(path))
+		info, err := os.Stat(dir)
+		if err != nil {
+			return shared, true
+		}
+		entry, err := os.Lstat(path)
+		if info.Mode().Perm()&0o022 != 0 {
+			shared = true
+			if err != nil || (info.Mode().Perm()&0o002 != 0 && info.Mode()&os.ModeSticky == 0) {
+				return shared, true
+			}
+			if st, ok := entry.Sys().(*syscall.Stat_t); !ok || !databaseSocketOwner(st.Uid) {
+				return shared, true
+			}
+		}
+		// Nothing is there: connecting reports that better than this check.
+		if err != nil || entry.Mode()&os.ModeSymlink == 0 {
+			return shared, false
+		}
+		target, err := os.Readlink(path)
+		if err != nil {
+			return shared, true
+		}
+		if !filepath.IsAbs(target) {
+			target = dir + "/" + target
+		}
+		path = target
 	}
-	if dir.Mode().Perm()&0o022 == 0 {
-		return false, false
-	}
-	if dir.Mode().Perm()&0o002 != 0 && dir.Mode()&os.ModeSticky == 0 {
-		return true, true
-	}
-	entry, err := os.Lstat(path)
-	if err != nil {
-		return true, true
-	}
-	st, ok := entry.Sys().(*syscall.Stat_t)
-	return true, !ok || !databaseSocketOwner(st.Uid)
+	return shared, true
 }
 
 func databaseSocketOwner(uid uint32) bool {
