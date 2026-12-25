@@ -291,6 +291,10 @@ func compileOrigins(f *scopeFacts, values originValues) ([]taintAssignment, bool
 		}
 	}
 
+	decoders, ok := f.decoderSpans()
+	if !ok {
+		return nil, false
+	}
 	forwardCount := len(assignments)
 	positioned, ok := f.inputs(values)
 	if !ok {
@@ -308,10 +312,6 @@ func compileOrigins(f *scopeFacts, values originValues) ([]taintAssignment, bool
 		})
 	}
 
-	decoders, ok := f.decoderSpans()
-	if !ok {
-		return nil, false
-	}
 	distributeOrigins(assignments, positioned, decoders)
 
 	// PHP references alias both names. A later write through either side

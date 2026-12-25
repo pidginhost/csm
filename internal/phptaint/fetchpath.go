@@ -664,10 +664,10 @@ func (g *pathGraph) build(e ast.Vertex, scope *frame, node int32) {
 			g.text(node, text)
 		}
 	case *ast.ScalarEncapsed:
-		g.concat(node, v.Parts, scope, '"', false)
+		g.concat(node, g.emptyNode(), v.Parts, scope, '"', false)
 	case *ast.ScalarHeredoc:
 		nowdoc := v.OpenHeredocTkn != nil && bytes.IndexByte(v.OpenHeredocTkn.Value, '\'') >= 0
-		g.concat(node, heredocParts(v.Parts), scope, 0, nowdoc)
+		g.concat(node, g.emptyNode(), heredocParts(v.Parts), scope, 0, nowdoc)
 	case *ast.ScalarEncapsedStringVar:
 		if !g.chargeName(v.Name) {
 			return
@@ -741,9 +741,9 @@ func (g *pathGraph) pair(node, first, second int32) {
 	g.link(second, pathLink{kind: linkRight, to: node, other: first})
 }
 
-// concat joins the parts of an interpolated string, or of a run of appends.
-func (g *pathGraph) concat(node int32, parts []ast.Vertex, scope *frame, quote byte, raw bool) {
-	text := g.emptyNode()
+// concat joins text and the parts of an interpolated string, or of a run of
+// appends.
+func (g *pathGraph) concat(node, text int32, parts []ast.Vertex, scope *frame, quote byte, raw bool) {
 	for _, part := range parts {
 		if g.err != nil {
 			return
@@ -872,9 +872,9 @@ func (g *pathGraph) define(d definition, scope *frame) {
 	switch d.kind {
 	case defineAssign:
 		put(d.target, value())
-		if parts := g.index.runs[d.node]; len(parts) > 0 && g.texts.on {
+		if parts := g.run(d.node, scope); len(parts) > 0 && g.texts.on {
 			text := g.node(relNone, 0)
-			g.concat(text, parts, scope, 0, false)
+			g.concat(text, g.emptyNode(), parts, scope, 0, false)
 			put(d.target, text)
 		}
 	case defineArrayReferences:
@@ -887,13 +887,27 @@ func (g *pathGraph) define(d definition, scope *frame) {
 		put(d.expr, array)
 	case defineConcat:
 		text := g.node(relNone, 0)
-		if g.index.appended[d.node] {
-			// Statements in any order allow every selection of the lines.
-			// The run as a whole has one text, added where it starts.
+		// Statements in any order allow every selection of the lines of a
+		// run. It has one text as a whole, added where it starts.
+		first := g.index.appended[d.node]
+		parts := g.run(first, scope)
+		if len(parts) > 0 {
 			g.texts.muted[text] = true
 		}
 		g.pair(text, g.expr(d.target, scope), value())
 		put(d.target, text)
+		if !g.setsFirst(d.node, scope) {
+			return
+		}
+		if first != d.node {
+			parts = []ast.Vertex{d.expr}
+		}
+		// An unset variable is empty. It could still come from an including
+		// file, so what the path starts with stays unknown.
+		start, whole := g.node(relIdentity, startsOther), g.node(relNone, 0)
+		g.addText(start, emptyText)
+		g.concat(whole, start, parts, scope, 0, false)
+		put(d.target, whole)
 	case defineReference:
 		put(d.expr, bind(value()))
 	case defineForeach, defineForeachReference:

@@ -107,7 +107,7 @@ func (j *nameJoiner) exhausted() bool { return j.left < 0 }
 type definitionIndex struct {
 	top         []ast.Vertex
 	runs        map[ast.Vertex][]ast.Vertex // what $x = a; $x .= b; ... joins, by the first statement
-	appended    map[ast.Vertex]bool         // the other statements of the runs
+	appended    map[ast.Vertex]ast.Vertex   // the appends of the runs, to that first statement
 	joiner      *nameJoiner
 	incomplete  bool // a declaration or import could not be indexed
 	definitions []definition
@@ -170,7 +170,7 @@ func indexDefinitions(root ast.Vertex, tree declTree, calls resolvedCallIndex) *
 		functions:   map[string][]ast.Vertex{},
 		contexts:    map[ast.Vertex]*nameContext{},
 		runs:        map[ast.Vertex][]ast.Vertex{},
-		appended:    map[ast.Vertex]bool{},
+		appended:    map[ast.Vertex]ast.Vertex{},
 	}
 	if file, ok := root.(*ast.Root); ok {
 		index.top = file.Stmts
@@ -369,7 +369,7 @@ func foldName(s string) string {
 }
 
 func (v *definitionVisitor) StmtNamespace(n *ast.StmtNamespace) {
-	v.findRuns(n.Stmts)
+	v.findRuns(n.Stmts, true)
 	name, _ := nameOf(n.Name)
 	v.names = newNameContext(v.index.joiner, foldName(name))
 }
@@ -419,8 +419,9 @@ func (v *definitionVisitor) StmtConstList(n *ast.StmtConstList) {
 }
 
 // findRuns finds statements that directly follow each other and build one
-// text: $x = 'a'; $x .= 'b'; $x .= 'c';
-func (v *definitionVisitor) findRuns(stmts []ast.Vertex) {
+// text: $x = 'a'; $x .= 'b'; $x .= 'c'; The first one can be an append as well
+// where statements run only once, in a body.
+func (v *definitionVisitor) findRuns(stmts []ast.Vertex, body bool) {
 	var first ast.Vertex
 	var name string
 	var parts []ast.Vertex
@@ -437,10 +438,14 @@ func (v *definitionVisitor) findRuns(stmts []ast.Vertex) {
 			}
 			continue
 		case *ast.ExprAssignConcat:
-			if target, ok := e.Var.(*ast.ExprVariable); ok && name != "" && varName(target.Name) == name {
+			target, ok := e.Var.(*ast.ExprVariable)
+			if ok && body && (name == "" || varName(target.Name) != name) {
+				first, name, parts = e, varName(target.Name), nil
+			}
+			if ok && name != "" && varName(target.Name) == name {
 				parts = append(parts, e.Expr)
 				v.index.runs[first] = parts
-				v.index.appended[e] = true
+				v.index.appended[e] = first
 				continue
 			}
 		}
@@ -448,12 +453,42 @@ func (v *definitionVisitor) findRuns(stmts []ast.Vertex) {
 	}
 }
 
-func (v *definitionVisitor) Root(n *ast.Root)                 { v.findRuns(n.Stmts) }
-func (v *definitionVisitor) StmtStmtList(n *ast.StmtStmtList) { v.findRuns(n.Stmts) }
-func (v *definitionVisitor) ExprClosure(n *ast.ExprClosure)   { v.findRuns(n.Stmts) }
+func (v *definitionVisitor) Root(n *ast.Root)                 { v.findRuns(n.Stmts, true) }
+func (v *definitionVisitor) StmtStmtList(n *ast.StmtStmtList) { v.findRuns(n.Stmts, false) }
+func (v *definitionVisitor) ExprClosure(n *ast.ExprClosure)   { v.findRuns(n.Stmts, true) }
+
+func (v *definitionVisitor) StmtClassMethod(n *ast.StmtClassMethod) {
+	v.findRuns(methodStmts(n.Stmt), true)
+}
+
+// run returns the parts of the run a statement starts. Appends only do so if
+// nothing else can have set the variable before.
+func (g *pathGraph) run(first ast.Vertex, scope *frame) []ast.Vertex {
+	parts := g.index.runs[first]
+	if _, ok := first.(*ast.ExprAssignConcat); ok && !g.setsFirst(first, scope) {
+		return nil
+	}
+	return parts
+}
+
+// setsFirst reports whether nothing before an append sets its variable.
+func (g *pathGraph) setsFirst(node ast.Vertex, scope *frame) bool {
+	concat, ok := node.(*ast.ExprAssignConcat)
+	if !ok {
+		return false
+	}
+	target, ok := concat.Var.(*ast.ExprVariable)
+	if !ok || !g.chargeName(target.Name) {
+		return false
+	}
+	name := varName(target.Name)
+	defs := g.index.variables[varKey{scope.decl, name}]
+	_, param := g.parametersOf(scope.decl)[name]
+	return !param && len(defs) > 0 && g.index.definitions[defs[0]].node == node
+}
 
 func (v *definitionVisitor) StmtFunction(n *ast.StmtFunction) {
-	v.findRuns(n.Stmts)
+	v.findRuns(n.Stmts, true)
 	name := v.names.qualify(foldName(identifierText(n.Name)))
 	v.index.functions[name] = append(v.index.functions[name], n)
 }

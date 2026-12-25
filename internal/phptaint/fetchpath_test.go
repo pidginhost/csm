@@ -43,6 +43,8 @@ func TestFetchPathResolvesToHigh(t *testing.T) {
 		{"static variable", "function f() { static $u = 'URL'; eval(file_get_contents($u)); }", BasisLiteral},
 		{"reference", "$r = &$u; $r = 'URL'; eval(file_get_contents($u));", BasisLiteral},
 		{"reference from the source side", "$r = &$u; $u = 'URL'; eval(file_get_contents($r));", BasisLiteral},
+		{"appended to a variable never set", "$a .= 'tp://e'; eval(file_get_contents('ht' . $a));", BasisLiteral},
+		{"appended in pieces to a variable never set", "if ($c) { $a .= 'tp:'; $a .= '//e'; } eval(file_get_contents('ht' . $a));", BasisLiteral},
 		{"in a function", "function f() { $u = 'URL'; eval(file_get_contents($u)); }", BasisLiteral},
 		{"in a method", "class C { function f() { $u = 'URL'; eval(file_get_contents($u)); } }", BasisLiteral},
 		{"in a closure", "$f = function () { $u = 'URL'; eval(file_get_contents($u)); };", BasisLiteral},

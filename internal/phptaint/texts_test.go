@@ -195,6 +195,8 @@ func TestUndecodedIsReported(t *testing.T) {
 		"$u=base64_decode($x);":                   false,
 		"$u='/l'; $v=hex2bin('zz');":              false,
 		"$b='YQ'; for(;;) $b.=$b; $u=strrev($b);": true,
+		"for(;;) { $b.='YQ'; } $u=strrev($b);":    true,
+		"$b.='YQ'; $b.='YQ'; $u=strrev($b);":      false,
 	} {
 		r := Analyze(context.Background(), []byte("<?php "+src+" eval(file_get_contents($u));"))
 		if r.Status != StatusAnalyzed || slices.Contains(r.PrecisionLoss, "unresolved-static-decode") != marked {
@@ -210,24 +212,32 @@ func TestDecodedAppends(t *testing.T) {
 	}
 	const get = " eval(file_get_contents(base64_decode($b)));"
 	requireDecoded(t, map[string]string{
-		"line by line":    lines.String() + get,
-		"in a function":   "function f() { " + lines.String() + get + " }",
-		"in a method":     "class C { function f() { " + lines.String() + get + " } }",
-		"in a closure":    "$f=function() { " + lines.String() + get + " };",
-		"in a block":      "if ($x) { " + lines.String() + "}" + get,
-		"namespaced":      "namespace A { " + lines.String() + get + " }",
-		"used in between": "$b='" + base64.StdEncoding.EncodeToString([]byte(addr64)) + "'; $b.=base64_decode($b); $b.='x'; eval(file_get_contents(base64_decode(base64_decode($b))));",
-		"decoded append":  "$u='ht'; $u.=base64_decode('" + base64.StdEncoding.EncodeToString([]byte("tp://e")) + "'); eval(file_get_contents($u));",
+		"line by line":           lines.String() + get,
+		"in a function":          "function f() { " + lines.String() + get + " }",
+		"in a method":            "class C { function f() { " + lines.String() + get + " } }",
+		"in a closure":           "$f=function() { " + lines.String() + get + " };",
+		"in a block":             "if ($x) { " + lines.String() + "}" + get,
+		"namespaced":             "namespace A { " + lines.String() + get + " }",
+		"never set":              strings.Replace(lines.String(), "$b=", "$b.=", 1) + get,
+		"never set once":         "$b.='B64';" + get,
+		"never set in a method":  "class C { function f() { " + strings.Replace(lines.String(), "$b=", "$b.=", 1) + get + " } }",
+		"never set in a closure": "$f=function() { $b.='B64';" + get + " };",
+		"used in between":        "$b='" + base64.StdEncoding.EncodeToString([]byte(addr64)) + "'; $b.=base64_decode($b); $b.='x'; eval(file_get_contents(base64_decode(base64_decode($b))));",
+		"decoded append":         "$u='ht'; $u.=base64_decode('" + base64.StdEncoding.EncodeToString([]byte("tp://e")) + "'); eval(file_get_contents($u));",
 	})
 	requireHelperLow(t, map[string]string{
 		"other order": "$b='" + addr64[4:] + "'; $b.='" + addr64[:4] + "';" + get,
 	})
 	// Kept as a Warning: a buffer that grows in a loop must not become a gap.
 	requireHelperLow(t, map[string]string{
-		"grows in a loop": "$b=''; foreach($x as $y) { $b.='" + addr64[:4] + "'; $b.='" + addr64[5:9] + "'; $b.='" + addr64[8:12] + "'; }" + get,
-		"grows by itself": "$b='YQ'; while ($x) $b=$b.'YWJj';" + get,
-		"recursion grows": "function get($u) { if ($x) return get($u.'YWJj'); return file_get_contents(base64_decode($u)); } eval(get('YWJj'));",
-		"walks a tree":    "function get($p) { foreach ($x as $y) $s.=get($p.'/'.$y); $s.=file_get_contents($p); return $s; } eval(get('/l')); $z=base64_decode('YQ');",
+		"never set, request":       "$u.=$_GET['x']; eval(file_get_contents($u));",
+		"never set, parameter":     "function f($a) { $a.='tp://e'; eval(file_get_contents('ht'.$a)); }",
+		"set before":               "$a='q'; $a.='tp://e'; eval(file_get_contents('ht'.$a));",
+		"never set, start unknown": "$u.=$_GET['x']; $u.='/x'; eval(file_get_contents($u));",
+		"grows in a loop":          "$b=''; foreach($x as $y) { $b.='" + addr64[:4] + "'; $b.='" + addr64[5:9] + "'; $b.='" + addr64[8:12] + "'; }" + get,
+		"grows by itself":          "$b='YQ'; while ($x) $b=$b.'YWJj';" + get,
+		"recursion grows":          "function get($u) { if ($x) return get($u.'YWJj'); return file_get_contents(base64_decode($u)); } eval(get('YWJj'));",
+		"walks a tree":             "function get($p) { foreach ($x as $y) $s.=get($p.'/'.$y); $s.=file_get_contents($p); return $s; } eval(get('/l')); $z=base64_decode('YQ');",
 	})
 }
 

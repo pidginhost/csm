@@ -18,7 +18,7 @@ import (
 const (
 	maxTexts      = 32       // of one value
 	maxTextBytes  = 64 << 10 // of one text
-	maxTextWork   = 1 << 20  // passing texts between values, per file
+	maxTextWork   = 1 << 18  // passing texts between values, per file
 	maxDecodeWork = 16 << 20 // bytes read and written by decoders, per file
 	// maxTextRepeats is how many calls of a helper to itself may differ only
 	// in the texts they pass. A path that grows on every call never repeats.
@@ -499,7 +499,7 @@ func (g *pathGraph) decode(site foldSite, in [3]int32) {
 			return
 		}
 		result = foldResult{t.literal(text), relation, err != nil}
-		if !g.grow() {
+		if !g.reserve(4) {
 			return
 		}
 		t.results[key] = result
