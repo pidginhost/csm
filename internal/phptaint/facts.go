@@ -127,8 +127,9 @@ type scopeFacts struct {
 	// of a different one or of the bare base object.
 	propNodes []ast.Vertex
 	writes    []ast.Vertex
-	// fetches is the whole file's set of fetch calls whose path was resolved,
-	// shared by every scope; see sourceGrade.
+	// fetches grades the whole file's calls whose fetch path was resolved: the
+	// fetch itself, or the call to a helper that returns the content. Shared
+	// by every scope; see sourceGrade and callGrades.
 	fetches fetchGrades
 	// fileWrites holds every file_put_contents(path, data) call in this
 	// scope. It is the bridge the fetch-write-include dropper relies on:
@@ -991,7 +992,7 @@ func (f *scopeFacts) readVarNodes() []namedNodeSpan {
 	sort.Slice(writes, func(i, j int) bool { return writes[i].start < writes[j].start })
 
 	vars := make([]namedNodeSpan, 0, len(f.varNodes)+len(f.propNodes))
-	reads := make([]namedNodeSpan, 0, len(f.varNodes)+len(f.propNodes))
+	var reads []namedNodeSpan
 	for _, n := range f.varNodes {
 		name := varName(n.Name)
 		if name == "" {
@@ -1027,6 +1028,7 @@ func (f *scopeFacts) readVarNodes() []namedNodeSpan {
 
 	writeIndex := 0
 	maxWriteEnd := -1
+	kept := vars[:0]
 	for _, variable := range vars {
 		for writeIndex < len(writes) && writes[writeIndex].start <= variable.start {
 			if writes[writeIndex].end > maxWriteEnd {
@@ -1037,9 +1039,9 @@ func (f *scopeFacts) readVarNodes() []namedNodeSpan {
 		if maxWriteEnd >= variable.end {
 			continue
 		}
-		reads = append(reads, variable)
+		kept = append(kept, variable)
 	}
-	return reads
+	return append(kept, reads...)
 }
 
 func spanOf(n ast.Vertex) (nodeSpan, bool) {

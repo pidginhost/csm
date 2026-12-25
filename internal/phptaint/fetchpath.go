@@ -19,8 +19,8 @@ const (
 	maxLocalitySteps = 20_000_000
 )
 
-// fetchGrades holds the fetch calls whose path was resolved to a remote or
-// request-supplied address, by source span.
+// fetchGrades holds the calls that return content from a path resolved to a
+// remote or request-supplied address, by source span.
 type fetchGrades map[nodeSpan]grade
 
 // undecidedFetches lists the fetches whose own argument neither proves a
@@ -44,49 +44,6 @@ func undecidedFetches(all *scopeFacts) []*ast.ExprFunctionCall {
 		out = append(out, call)
 	}
 	return out
-}
-
-// resolveFetches follows the path argument of every undecided fetch through
-// the file and grades the ones that can hold a remote or request-supplied
-// address. It only ever raises a grade. A path that is provably local still
-// names a file this very script may have downloaded, so a fetch is never
-// dropped here.
-func (p *filePaths) resolveFetches(ctx context.Context, all *scopeFacts) (fetchGrades, error) {
-	fetches := undecidedFetches(all)
-	if len(fetches) == 0 {
-		return nil, nil
-	}
-	g := newPathGraph(ctx, p.definitions(), p.tree, p.calls)
-	nodes := make([]ast.Vertex, len(fetches))
-	for i, call := range fetches {
-		nodes[i] = call
-	}
-	scopes := p.tree.scopesOf(nodes)
-	paths := make([]int32, len(fetches))
-	for i, call := range fetches {
-		path, _ := boundArg(call.Args, 0, "filename")
-		paths[i] = g.expr(path[0], scopes[i])
-	}
-	// Facts only grow. Keep proofs already established if unrelated work
-	// exhausts the graph, but never use a partially qualified name.
-	err := g.solve()
-	if err != nil && err != errLocalityState {
-		return nil, err
-	}
-	grades := fetchGrades{}
-	for i, call := range fetches {
-		span, ok := spanOf(call)
-		if !ok {
-			continue
-		}
-		switch value := g.nodes[paths[i]]; {
-		case g.relations.remote(value.relation):
-			grades[span] = directGrade(ConfidenceHigh, BasisLiteral)
-		case value.starts&startsRequest != 0:
-			grades[span] = directGrade(ConfidenceHigh, BasisRequest)
-		}
-	}
-	return grades, err
 }
 
 // pathNode is one value: an expression, a variable of one scope, a constant or
@@ -141,8 +98,9 @@ type spreadView struct {
 }
 
 type exprTask struct {
-	expr, scope ast.Vertex
-	node        int32
+	expr  ast.Vertex
+	scope *frame
+	node  int32
 }
 
 type siteKey struct {
@@ -151,8 +109,14 @@ type siteKey struct {
 }
 
 type assignTask struct {
-	target, scope ast.Vertex
-	value         int32
+	target ast.Vertex
+	scope  *frame
+	value  int32
+}
+
+type defineTask struct {
+	index int32
+	scope *frame
 }
 
 // pathGraph resolves fetch paths. Values are created on demand, starting from
@@ -175,15 +139,18 @@ type pathGraph struct {
 	counts             map[*ast.ExprArray]int
 	server, serverSite int32
 
-	exprs        map[ast.Vertex]int32
-	variables    map[varKey]int32
-	writes       map[int32]int32 // explicit writes to references that can select multiple elements
+	helpers      *helperIndex
+	frames       map[ast.Vertex]*frame // the unbound frame of each declaration
+	bound        map[frameKey]*frame   // the frames of calls
+	parameters   map[ast.Vertex]map[string]parameter
+	loose        bool                 // some call passes arguments that could not be matched
+	exprs        map[ast.Vertex]int32 // expressions of unbound frames
+	writes       map[int32]int32      // explicit writes to references that can select multiple elements
 	constants    map[string]int32
 	classMembers map[classMember]int32
-	owned        map[varKey]int32  // the array a variable's element writes go to
 	nested       map[siteKey]int32 // the same for writes below an element
-	defined      []bool            // definitions already scheduled
-	definitions  []int32
+	defined      []bool            // definitions unbound frames have scheduled
+	definitions  []defineTask
 	exprTasks    []exprTask
 	assignTasks  []assignTask
 	changed      []int32
@@ -209,9 +176,9 @@ func newPathGraph(ctx context.Context, index *definitionIndex, tree declTree, ca
 		ctx: ctx, index: index, tree: tree, calls: calls,
 		relations: newRelationTable(),
 		members:   map[nodeMember]bool{}, exprs: map[ast.Vertex]int32{},
-		variables: map[varKey]int32{}, writes: map[int32]int32{}, constants: map[string]int32{},
-		classMembers: map[classMember]int32{}, owned: map[varKey]int32{},
-		nested: map[siteKey]int32{}, defined: make([]bool, len(index.definitions)),
+		frames: map[ast.Vertex]*frame{}, bound: map[frameKey]*frame{}, parameters: map[ast.Vertex]map[string]parameter{}, writes: map[int32]int32{}, constants: map[string]int32{},
+		classMembers: map[classMember]int32{},
+		nested:       map[siteKey]int32{}, defined: make([]bool, len(index.definitions)),
 		maxState: maxLocalityState, maxSteps: maxLocalitySteps,
 	}
 	g.relations.grow = g.grow
@@ -381,7 +348,7 @@ func (g *pathGraph) passFacts(from int32, l pathLink) {
 		if g.relations.remote(n.relation) {
 			relation = relRemote
 		}
-		g.join(l.to, relation, startsOther|n.starts&startsRequest)
+		g.join(l.to, relation, startsOther|n.starts&(startsRequest|startsParam))
 	case linkLeft, linkRight:
 		first, second := n, g.nodes[l.other]
 		if l.kind == linkRight {
@@ -396,6 +363,11 @@ func (g *pathGraph) passFacts(from int32, l pathLink) {
 			return
 		}
 		g.join(l.to, relation, first.starts.then(second.starts))
+	default:
+		// A parameter can be an array only the caller knows.
+		if n.starts&startsParam != 0 {
+			g.join(l.to, relUnknown, startsOther|startsParam)
+		}
 	}
 }
 
@@ -491,9 +463,9 @@ func (g *pathGraph) solve() error {
 	for g.err == nil {
 		switch {
 		case len(g.definitions) > 0:
-			i := g.definitions[len(g.definitions)-1]
+			t := g.definitions[len(g.definitions)-1]
 			g.definitions = g.definitions[:len(g.definitions)-1]
-			g.define(g.index.definitions[i])
+			g.define(g.index.definitions[t.index], t.scope)
 		case len(g.assignTasks) > 0:
 			t := g.assignTasks[len(g.assignTasks)-1]
 			g.assignTasks = g.assignTasks[:len(g.assignTasks)-1]
@@ -534,11 +506,11 @@ func (g *pathGraph) solve() error {
 }
 
 // expr returns the node of an expression, scheduling its parts.
-func (g *pathGraph) expr(e, scope ast.Vertex) int32 {
+func (g *pathGraph) expr(e ast.Vertex, scope *frame) int32 {
 	var wrappers []ast.Vertex
 	node := int32(-1)
 	for node < 0 {
-		if known, ok := g.exprs[e]; ok {
+		if known, ok := scope.exprs[e]; ok {
 			node = known
 			break
 		}
@@ -568,7 +540,7 @@ func (g *pathGraph) expr(e, scope ast.Vertex) int32 {
 			node = g.unknownNode()
 			g.exprTasks = append(g.exprTasks, exprTask{e, scope, node})
 		default:
-			return g.finish(wrappers, g.unknown)
+			return scope.finish(wrappers, g.unknown)
 		}
 		wrappers = append(wrappers, e)
 		if inner != nil {
@@ -578,20 +550,20 @@ func (g *pathGraph) expr(e, scope ast.Vertex) int32 {
 			e = inner
 		}
 	}
-	return g.finish(wrappers, node)
+	return scope.finish(wrappers, node)
 }
 
 // finish remembers the node of every expression that stands for it, so a
 // chain of nested assignments is walked once and not once per assignment.
-func (g *pathGraph) finish(wrappers []ast.Vertex, node int32) int32 {
+func (f *frame) finish(wrappers []ast.Vertex, node int32) int32 {
 	for _, e := range wrappers {
-		g.exprs[e] = node
+		f.exprs[e] = node
 	}
 	return node
 }
 
 // build links a scheduled expression to its parts.
-func (g *pathGraph) build(e, scope ast.Vertex, node int32) {
+func (g *pathGraph) build(e ast.Vertex, scope *frame, node int32) {
 	from := func(parts ...ast.Vertex) {
 		for _, part := range parts {
 			g.link(g.expr(part, scope), pathLink{kind: linkCopy, to: node})
@@ -681,7 +653,7 @@ func (g *pathGraph) pair(node, first, second int32) {
 	g.link(second, pathLink{kind: linkRight, to: node, other: first})
 }
 
-func (g *pathGraph) concat(node int32, parts []ast.Vertex, scope ast.Vertex) {
+func (g *pathGraph) concat(node int32, parts []ast.Vertex, scope *frame) {
 	text := g.node(relIdentity, startsEmpty)
 	for _, part := range parts {
 		if g.err != nil {
@@ -730,33 +702,33 @@ func heredocParts(parts []ast.Vertex) []ast.Vertex {
 var requestGlobals = map[string]bool{"_GET": true, "_POST": true, "_REQUEST": true, "_COOKIE": true}
 
 // variable returns the node of a variable in one scope and schedules every
-// definition the scope has for it. Parameters, captures and names nothing
-// here defines stay unknown.
-func (g *pathGraph) variable(scope ast.Vertex, name string) int32 {
+// definition the scope has for it. Captures and names nothing here defines
+// stay unknown, and so does a parameter in an unbound frame.
+func (g *pathGraph) variable(scope *frame, name string) int32 {
 	if name == "_SERVER" {
 		return g.server
 	}
 	if requestGlobals[name] {
 		return g.requestArray
 	}
-	key := varKey{scope, name}
-	if node, ok := g.variables[key]; ok {
+	if node, ok := scope.variables[name]; ok {
 		return node
 	}
 	node := g.unknownNode()
-	g.variables[key] = node
+	scope.variables[name] = node
+	key := varKey{scope.decl, name}
 	if g.index.elementRefs[key] {
 		writes := g.unknownNode()
 		g.writes[node] = writes
 		g.link(writes, pathLink{kind: linkCopy, to: node})
 	}
+	g.bindParameter(scope, name, node)
 	for _, i := range g.index.variables[key] {
 		if !g.step() {
 			break
 		}
-		if !g.defined[i] {
-			g.defined[i] = true
-			g.definitions = append(g.definitions, i)
+		if !g.scheduled(scope, i) {
+			g.definitions = append(g.definitions, defineTask{i, scope})
 		}
 	}
 	return node
@@ -775,7 +747,7 @@ func (d definition) elementReference() string {
 	return ""
 }
 
-func (g *pathGraph) destination(scope ast.Vertex, name string) int32 {
+func (g *pathGraph) destination(scope *frame, name string) int32 {
 	node := g.variable(scope, name)
 	if writes, ok := g.writes[node]; ok {
 		return writes
@@ -783,15 +755,15 @@ func (g *pathGraph) destination(scope ast.Vertex, name string) int32 {
 	return node
 }
 
-func (g *pathGraph) define(d definition) {
-	value := func() int32 { return g.expr(d.expr, d.scope) }
+func (g *pathGraph) define(d definition, scope *frame) {
+	value := func() int32 { return g.expr(d.expr, scope) }
 	put := func(target ast.Vertex, value int32) {
-		g.assignTasks = append(g.assignTasks, assignTask{target, d.scope, value})
+		g.assignTasks = append(g.assignTasks, assignTask{target, scope, value})
 	}
 	// Reading through a reference does not write the value back. In
 	// particular, foreach must not copy each element over every sibling.
 	bind := func(from int32) int32 {
-		target := g.expr(d.target, d.scope)
+		target := g.expr(d.target, scope)
 		if d.elementReference() != "" {
 			g.link(from, pathLink{kind: linkCopy, to: target})
 			return g.writes[target]
@@ -804,15 +776,15 @@ func (g *pathGraph) define(d definition) {
 		put(d.target, value())
 	case defineArrayReferences:
 		put(d.target, value())
-		g.reverseReferences(d.expr, g.expr(d.target, d.scope), d.scope, false)
+		g.reverseReferences(d.expr, g.expr(d.target, scope), scope, false)
 	case defineListReferences:
 		put(d.target, value())
 		array, site := g.newArray()
-		g.reverseReferences(d.target, site, d.scope, true)
+		g.reverseReferences(d.target, site, scope, true)
 		put(d.expr, array)
 	case defineConcat:
 		text := g.node(relNone, 0)
-		g.pair(text, g.expr(d.target, d.scope), value())
+		g.pair(text, g.expr(d.target, scope), value())
 		put(d.target, text)
 	case defineReference:
 		put(d.expr, bind(value()))
@@ -820,7 +792,7 @@ func (g *pathGraph) define(d definition) {
 		element := g.node(relUnknown, startsOther)
 		g.link(value(), pathLink{kind: linkAnyElement, to: element})
 		if d.kind == defineForeachReference {
-			g.writeElement(d.expr, d.scope, arrayKey{}, bind(element))
+			g.writeElement(d.expr, scope, arrayKey{}, bind(element))
 		} else {
 			put(d.target, element)
 		}
@@ -828,7 +800,7 @@ func (g *pathGraph) define(d definition) {
 }
 
 // assign gives a target a value.
-func (g *pathGraph) assign(target, scope ast.Vertex, value int32) {
+func (g *pathGraph) assign(target ast.Vertex, scope *frame, value int32) {
 	switch v := target.(type) {
 	case *ast.ExprVariable:
 		if name := varName(v.Name); name != "" && !requestGlobals[name] && name != "_SERVER" {
@@ -846,7 +818,7 @@ func (g *pathGraph) assign(target, scope ast.Vertex, value int32) {
 // writeElement stores value under key in base, a variable or an element of
 // one. All such writes to a variable share one array of its own, so a copy
 // made earlier or later keeps its own elements.
-func (g *pathGraph) writeElement(base, scope ast.Vertex, key arrayKey, value int32) {
+func (g *pathGraph) writeElement(base ast.Vertex, scope *frame, key arrayKey, value int32) {
 	keys := []arrayKey{key}
 	for g.step() {
 		dim, ok := base.(*ast.ExprArrayDimFetch)
@@ -860,14 +832,14 @@ func (g *pathGraph) writeElement(base, scope ast.Vertex, key arrayKey, value int
 	if !ok || varName(v.Name) == "" || requestGlobals[varName(v.Name)] || varName(v.Name) == "_SERVER" {
 		return
 	}
-	owner := varKey{scope, varName(v.Name)}
-	site, ok := g.owned[owner]
+	owner := varName(v.Name)
+	site, ok := scope.owned[owner]
 	if !ok {
 		var array int32
 		array, site = g.newArray()
 		g.sites[site].unordered = true
-		g.owned[owner] = site
-		g.link(array, pathLink{kind: linkCopy, to: g.destination(scope, owner.name)})
+		scope.owned[owner] = site
+		g.link(array, pathLink{kind: linkCopy, to: g.destination(scope, owner)})
 	}
 	for i := len(keys) - 1; i > 0 && g.step(); i-- {
 		at := siteKey{site, keys[i]}
@@ -884,7 +856,7 @@ func (g *pathGraph) writeElement(base, scope ast.Vertex, key arrayKey, value int
 	g.store(site, key, value)
 }
 
-func (g *pathGraph) destructure(items []ast.Vertex, scope ast.Vertex, value int32) {
+func (g *pathGraph) destructure(items []ast.Vertex, scope *frame, value int32) {
 	for i, n := range items {
 		if !g.step() {
 			return
@@ -934,11 +906,11 @@ func (g *pathGraph) constantValues(node int32, defs []constantDef) {
 		if !g.step() {
 			return
 		}
-		g.link(g.expr(def.expr, def.scope), pathLink{kind: linkCopy, to: node})
+		g.link(g.expr(def.expr, g.unbound(def.scope)), pathLink{kind: linkCopy, to: node})
 	}
 }
 
-func (g *pathGraph) classConstant(node int32, read *ast.ExprClassConstFetch, scope ast.Vertex) {
+func (g *pathGraph) classConstant(node int32, read *ast.ExprClassConstFetch, scope *frame) {
 	member, form := nameOf(read.Const)
 	names := g.index.contexts[read]
 	if g.index.incomplete || form == nameNone || names == nil {
@@ -948,18 +920,13 @@ func (g *pathGraph) classConstant(node int32, read *ast.ExprClassConstFetch, sco
 	override := false
 	switch keyword := calleeName(read.Class); keyword {
 	case "self", "static", "parent":
-		for scope != nil && g.index.classes[scope] == nil && g.step() {
-			if _, function := scope.(*ast.StmtFunction); function {
-				return
-			}
-			scope = g.tree.parent[scope]
-		}
-		class := g.index.classes[scope]
+		owner := g.enclosingClass(scope.decl)
+		class := g.index.classes[owner]
 		if class == nil {
 			return
 		}
 		override = keyword == "static"
-		classes = []ast.Vertex{scope}
+		classes = []ast.Vertex{owner}
 		if keyword == "parent" {
 			if !g.work(1 + len(class.parent)/64) {
 				return
@@ -975,6 +942,18 @@ func (g *pathGraph) classConstant(node int32, read *ast.ExprClassConstFetch, sco
 		}
 		g.link(g.classMember(classMember{class, member, override}), pathLink{kind: linkCopy, to: node})
 	}
+}
+
+// enclosingClass is the class-like declaration whose self:: a declaration sees,
+// or nil.
+func (g *pathGraph) enclosingClass(decl ast.Vertex) ast.Vertex {
+	for decl != nil && g.index.classes[decl] == nil && g.step() {
+		if _, function := decl.(*ast.StmtFunction); function {
+			return nil
+		}
+		decl = g.tree.parent[decl]
+	}
+	return decl
 }
 
 // classMember returns the value of a class constant: the nearest definition
@@ -1037,7 +1016,7 @@ func (g *pathGraph) eachClass(from ast.Vertex, visit func(*classDef) []string, r
 
 // callResult models the few calls whose result names the same target as their
 // input, or holds request values.
-func (g *pathGraph) callResult(node int32, read *ast.ExprFunctionCall, scope ast.Vertex) {
+func (g *pathGraph) callResult(node int32, read *ast.ExprFunctionCall, scope *frame) {
 	call := g.calls.resolve(read)
 	name := calleeName(call.Function)
 	if g.index.incomplete || g.index.shadowed(read, name) {

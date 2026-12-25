@@ -116,8 +116,9 @@ type definitionIndex struct {
 	classNames  map[string][]ast.Vertex
 	// subclasses maps a class name to the classes that extend it.
 	subclasses map[string][]ast.Vertex
-	functions  map[string]bool
-	// contexts holds the name context of constant reads and modeled calls.
+	functions  map[string][]ast.Vertex
+	// contexts holds the name context of constant reads, modeled calls and
+	// calls that can reach a function or method of this file.
 	contexts map[ast.Vertex]*nameContext
 }
 
@@ -130,6 +131,8 @@ type definitionVisitor struct {
 	names   *nameContext
 	calls   resolvedCallIndex
 	defines []constantDefine
+	// declared holds the bare names of the file's functions and methods.
+	declared map[string]bool
 }
 
 // constantDefine is a define() call waiting for its scope.
@@ -143,6 +146,15 @@ func newNameContext(joiner *nameJoiner, namespace string) *nameContext {
 }
 
 func indexDefinitions(root ast.Vertex, tree declTree, calls resolvedCallIndex) *definitionIndex {
+	declared := map[string]bool{}
+	for _, d := range tree.ordered {
+		switch n := d.node.(type) {
+		case *ast.StmtFunction:
+			declared[calleeName(n.Name)] = true
+		case *ast.StmtClassMethod:
+			declared[calleeName(n.Name)] = true
+		}
+	}
 	index := &definitionIndex{
 		joiner:      &nameJoiner{left: maxJoinedNameBytes},
 		variables:   map[varKey][]int32{},
@@ -151,10 +163,10 @@ func indexDefinitions(root ast.Vertex, tree declTree, calls resolvedCallIndex) *
 		classes:     map[ast.Vertex]*classDef{},
 		classNames:  map[string][]ast.Vertex{},
 		subclasses:  map[string][]ast.Vertex{},
-		functions:   map[string]bool{},
+		functions:   map[string][]ast.Vertex{},
 		contexts:    map[ast.Vertex]*nameContext{},
 	}
-	v := &definitionVisitor{index: index, names: newNameContext(index.joiner, ""), calls: calls}
+	v := &definitionVisitor{index: index, names: newNameContext(index.joiner, ""), calls: calls, declared: declared}
 	traverser.NewTraverser(v).Traverse(root)
 
 	nodes := make([]ast.Vertex, 0, len(index.definitions)+len(v.defines))
@@ -397,7 +409,8 @@ func (v *definitionVisitor) StmtConstList(n *ast.StmtConstList) {
 }
 
 func (v *definitionVisitor) StmtFunction(n *ast.StmtFunction) {
-	v.index.functions[v.names.qualify(foldName(identifierText(n.Name)))] = true
+	name := v.names.qualify(foldName(identifierText(n.Name)))
+	v.index.functions[name] = append(v.index.functions[name], n)
 }
 
 // Only an unqualified call looks in its own namespace before trying the
@@ -405,14 +418,25 @@ func (v *definitionVisitor) StmtFunction(n *ast.StmtFunction) {
 func (index *definitionIndex) shadowed(n ast.Vertex, name string) bool {
 	if names := index.contexts[n]; names != nil {
 		key := names.qualify(name)
-		return key == "" || index.functions[key]
+		return key == "" || len(index.functions[key]) > 0
 	}
-	return index.functions[name]
+	return len(index.functions[name]) > 0
+}
+
+func lastSegment(name string) string { return name[strings.LastIndex(name, `\`)+1:] }
+
+func (v *definitionVisitor) ExprStaticCall(n *ast.ExprStaticCall) {
+	if v.declared[calleeName(n.Call)] {
+		v.index.contexts[n] = v.names
+	}
 }
 
 func (v *definitionVisitor) ExprFunctionCall(n *ast.ExprFunctionCall) {
 	call := v.calls.resolve(n)
 	name := calleeName(call.Function)
+	if written, form := nameOf(call.Function); form != nameFull && v.declared[foldName(lastSegment(written))] {
+		v.index.contexts[n] = v.names
+	}
 	if name != "define" && name != "getallheaders" && name != "apache_request_headers" && pathTransforms[name] == "" {
 		return
 	}
@@ -586,6 +610,32 @@ func (index *definitionIndex) constantKeys(read *ast.ExprConstFetch) []string {
 		return nil
 	}
 	return []string{constantKey(name)}
+}
+
+// functionKey resolves the function a call names to its key in functions.
+// call is the node contexts knows and target the function under its imported
+// name, if it has one.
+func (index *definitionIndex) functionKey(call, target ast.Vertex) string {
+	name, form := nameOf(target)
+	if form == nameFull {
+		return foldName(name)
+	}
+	c := index.contexts[call]
+	if c == nil {
+		return ""
+	}
+	switch form {
+	case nameUnqualified:
+		if local := foldName(c.qualify(name)); local == "" || len(index.functions[local]) > 0 {
+			return local
+		}
+		return foldName(name)
+	case nameQualified:
+		return foldName(c.expand(call, name))
+	case nameRelative:
+		return foldName(c.qualify(name))
+	}
+	return ""
 }
 
 // className resolves a class name to the lowercase key classNames uses.

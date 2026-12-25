@@ -319,6 +319,9 @@ The path does not have to be written in the call. The analyzer follows it throug
 - array elements, `foreach` and list assignments
 - conditional expressions, `??` and `match`
 - joined and interpolated text, including an address split into pieces
+- calls to functions and methods defined in the same file, including named arguments, defaults and wrappers
+
+Each call of a helper is judged by its own arguments. If one call passes a remote address, another call of the same helper with a local path stays unresolved. When two classes define a method with the same name, calls to that method are not followed.
 
 If any value the path can have is remote, the fetch counts as remote. The analyzer considers assignments in the same scope in any order, including assignments inside conditions.
 
@@ -326,7 +329,7 @@ Constant and class names follow the namespace and imports in effect at the read.
 
 A request value counts when the path begins with it: a query, form or cookie value, or a request header. Behind a fixed directory it does not, because the requester then cannot choose another server.
 
-The analyzer does not follow a path through object properties, function parameters or decoding functions. Such a path stays unresolved, and so does one held in a variable that is in fact local.
+The analyzer does not follow a path through object properties, closure parameters, values returned by helpers or decoding functions. Such a path stays unresolved, and so does one held in a variable that is in fact local.
 
 Not every `php://` stream counts as remote:
 
@@ -1467,6 +1470,8 @@ Separately from the outcome, an analyzed file can still report reduced precision
 - variable variables
 - a call dispatched through a value
 - an assignment target the analyzer cannot name
+- a call to a function in the same file with unpacked arguments that cannot be matched, or with arguments passed by reference
+- functions in the same file that call each other in a circle
 - a value a closure or arrow function captures from its enclosing scope
 
 CSM records each one alongside the result. A recorded loss means tracking stopped at that point and the file may hold a flow that was not followed. It is never left implicit.

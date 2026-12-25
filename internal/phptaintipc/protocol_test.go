@@ -297,6 +297,23 @@ func TestAnalyzeResultRejectsOffsetBelowMinusOne(t *testing.T) {
 	}
 }
 
+// Only a flow proven by a call names one, and it always does.
+func TestResolutionOffsetGoesWithItsBasis(t *testing.T) {
+	for _, basis := range []phptaint.Basis{
+		phptaint.BasisAlwaysRemote, phptaint.BasisLiteral, phptaint.BasisDecoded,
+		phptaint.BasisRequest, phptaint.BasisCallArgument, phptaint.BasisUnresolved,
+	} {
+		for _, offset := range []int{-1, 0, 5} {
+			r := validResult()
+			r.Basis, r.ResolutionOffset = basis, offset
+			want := (basis == phptaint.BasisCallArgument) == (offset >= 0)
+			if err := ValidateReportForSource(analyzedWith(r), 10); (err == nil) != want {
+				t.Errorf("%s at %d: err = %v, want ok=%v", basis, offset, err, want)
+			}
+		}
+	}
+}
+
 func TestValidateReportForSourceBoundsOffset(t *testing.T) {
 	r := validResult()
 	r.Basis = phptaint.BasisCallArgument
@@ -304,7 +321,7 @@ func TestValidateReportForSourceBoundsOffset(t *testing.T) {
 		offset, n int
 		ok        bool
 	}{
-		{-1, 10, true}, {0, 10, true}, {9, 10, true}, {10, 10, false}, {0, 0, false},
+		{0, 10, true}, {9, 10, true}, {10, 10, false}, {0, 0, false},
 	} {
 		r.ResolutionOffset = tc.offset
 		err := ValidateReportForSource(analyzedWith(r), tc.n)

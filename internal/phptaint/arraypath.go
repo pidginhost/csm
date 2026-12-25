@@ -37,7 +37,7 @@ func (c *arrayCursor) key(item *ast.ExprArrayItem) arrayKey {
 
 // An array literal reads its references back from the assigned variable.
 // A list writes its references back into the corresponding source elements.
-func (g *pathGraph) reverseReferences(root ast.Vertex, base int32, scope ast.Vertex, list bool) {
+func (g *pathGraph) reverseReferences(root ast.Vertex, base int32, scope *frame, list bool) {
 	type task struct {
 		array ast.Vertex
 		base  int32
@@ -90,13 +90,13 @@ func (g *pathGraph) reverseReferences(root ast.Vertex, base int32, scope ast.Ver
 
 // Only a unique literal definition fixes how many numeric positions an
 // unpack occupies. Never infer a length from the sites seen so far.
-func (g *pathGraph) advanceSpread(c *arrayCursor, expr, scope ast.Vertex) {
+func (g *pathGraph) advanceSpread(c *arrayCursor, expr ast.Vertex, scope *frame) {
 	if c.unknown {
 		return
 	}
 	if v, ok := expr.(*ast.ExprVariable); ok {
-		defs := g.index.variables[varKey{scope, varName(v.Name)}]
-		if len(defs) == 1 {
+		defs := g.index.variables[varKey{scope.decl, varName(v.Name)}]
+		if _, param := g.parametersOf(scope.decl)[varName(v.Name)]; len(defs) == 1 && !param {
 			d := g.index.definitions[defs[0]]
 			if _, plain := d.target.(*ast.ExprVariable); plain && d.kind == defineAssign {
 				expr = d.expr
@@ -148,7 +148,7 @@ func (g *pathGraph) advanceSpread(c *arrayCursor, expr, scope ast.Vertex) {
 	c.next += size
 }
 
-func (g *pathGraph) array(node int32, items []ast.Vertex, scope ast.Vertex) {
+func (g *pathGraph) array(node int32, items []ast.Vertex, scope *frame) {
 	site := g.site(g.node(relNone, 0), g.node(relNone, 0))
 	g.member(node, site)
 	var cursor arrayCursor

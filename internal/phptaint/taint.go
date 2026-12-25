@@ -59,6 +59,23 @@ func (s summaryTables) lookup(call callSite) (gradeSet, bool) {
 	return gradeSet{}, false
 }
 
+// callGrades is what a call to a function or method of this file returns: its
+// summary, and for a method what the arguments of this very call prove. The
+// same proof about a function call comes from sourceGrade.
+func (f *scopeFacts) callGrades(call callSite, summaries summaryTables) (gradeSet, bool) {
+	set, ok := summaries.lookup(call)
+	if _, function := call.node.(*ast.ExprFunctionCall); function || len(f.fetches) == 0 {
+		return set, ok
+	}
+	if span, positioned := spanOf(call.node); positioned {
+		if g, raised := f.fetches[span]; raised {
+			set.add(setOf(g))
+			ok = true
+		}
+	}
+	return set, ok
+}
+
 // raise joins g into name's proofs and reports whether they grew.
 func (s taintState) raise(name string, g gradeSet) bool {
 	if name == "" || g.isEmpty() {
@@ -144,20 +161,101 @@ func taintedLocals(f *scopeFacts, summaries summaryTables) taintState {
 	return solveAssignments(compiled)
 }
 
+// originValues decides which calls are fixed origins and numbers what each
+// stands for, from 1. Zero means the call is not an origin.
+type originValues interface {
+	source(*ast.ExprFunctionCall) int32
+	summary(callSite) int32
+}
+
+// gradeOrigins numbers the grades of source calls and summarized calls.
+type gradeOrigins struct {
+	f         *scopeFacts
+	summaries summaryTables
+	fixed     fixedValues
+}
+
+func (o *gradeOrigins) source(call *ast.ExprFunctionCall) int32 {
+	if g, ok := o.f.sourceGrade(call); ok {
+		return o.fixed.ref(setOf(g))
+	}
+	return 0
+}
+
+func (o *gradeOrigins) summary(call callSite) int32 {
+	if set, ok := o.f.callGrades(call, o.summaries); ok {
+		return o.fixed.ref(set)
+	}
+	return 0
+}
+
 func compileAssignments(f *scopeFacts, summaries summaryTables) (compiledAssignments, bool) {
+	values := &gradeOrigins{f: f, summaries: summaries}
+	assignments, ok := compileOrigins(f, values)
+	return compiledAssignments{assignments: assignments, fixed: values.fixed.values}, ok
+}
+
+// inputs lists what this scope reads: variables, and the calls values knows.
+func (f *scopeFacts) inputs(values originValues) ([]positionedOrigin, bool) {
+	out := make([]positionedOrigin, 0, len(f.varNodes)+len(f.callSites))
+	add := func(node ast.Vertex, origin taintOrigin) bool {
+		span, ok := spanOf(node)
+		origin.assignment = -1
+		out = append(out, positionedOrigin{nodeSpan: span, origin: origin, self: -1})
+		return ok
+	}
+	for _, variable := range f.readVarNodes() {
+		if !add(variable.node, taintOrigin{variable: variable.name}) {
+			return nil, false
+		}
+	}
+	for _, call := range f.callNodes {
+		if ref := values.source(call); ref != 0 && !add(call, taintOrigin{fixed: ref}) {
+			return nil, false
+		}
+	}
+	for _, call := range f.callSites {
+		if ref := values.summary(call); ref != 0 && !add(call.node, taintOrigin{fixed: ref}) {
+			return nil, false
+		}
+	}
+	return out, true
+}
+
+// markDecoded flags the origins that pass through a decoder of this scope.
+func (f *scopeFacts) markDecoded(origins []positionedOrigin) bool {
+	spans := make([]nodeSpan, 0)
+	for _, call := range f.callNodes {
+		for _, input := range decoderInputs(call) {
+			span, ok := spanOf(input)
+			if !ok {
+				return false
+			}
+			spans = append(spans, span)
+		}
+	}
+	decoders := newSpanIndex(spans)
+	for i := range origins {
+		origins[i].origin.decoded = decoders.contains(origins[i].nodeSpan)
+	}
+	return true
+}
+
+// compileOrigins links every assignment of a scope to what flows into it.
+func compileOrigins(f *scopeFacts, values originValues) ([]taintAssignment, bool) {
 	assignments := make([]taintAssignment, 0, len(f.assigns)+len(f.references)*2+len(f.concats))
 	for _, a := range f.assigns {
 		var ok bool
 		assignments, _, ok = appendAssignment(assignments, a, a.Var, a.Expr)
 		if !ok {
-			return compiledAssignments{}, false
+			return nil, false
 		}
 	}
 	for _, a := range f.references {
 		var ok bool
 		assignments, _, ok = appendAssignment(assignments, a, a.Var, a.Expr)
 		if !ok {
-			return compiledAssignments{}, false
+			return nil, false
 		}
 	}
 	for _, a := range f.concats {
@@ -165,7 +263,7 @@ func compileAssignments(f *scopeFacts, summaries summaryTables) (compiledAssignm
 		var ok bool
 		assignments, index, ok = appendAssignment(assignments, a, a.Var, a.Expr)
 		if !ok {
-			return compiledAssignments{}, false
+			return nil, false
 		}
 		if index >= 0 {
 			assignments[index].origins = append(assignments[index].origins, taintOrigin{
@@ -175,55 +273,14 @@ func compileAssignments(f *scopeFacts, summaries summaryTables) (compiledAssignm
 	}
 
 	forwardCount := len(assignments)
-	var fixed fixedValues
-	positioned := make([]positionedOrigin, 0, len(f.varNodes)+len(f.callSites)+forwardCount)
-	for _, variable := range f.readVarNodes() {
-		span, ok := spanOf(variable.node)
-		if !ok {
-			return compiledAssignments{}, false
-		}
-		positioned = append(positioned, positionedOrigin{
-			nodeSpan: span,
-			origin:   taintOrigin{variable: variable.name, assignment: -1},
-			self:     -1,
-		})
-	}
-	for _, call := range f.callNodes {
-		if g, source := f.sourceGrade(call); source {
-			span, ok := spanOf(call)
-			if !ok {
-				return compiledAssignments{}, false
-			}
-			positioned = append(positioned, positionedOrigin{
-				nodeSpan: span,
-				origin: taintOrigin{
-					assignment: -1, fixed: fixed.ref(setOf(g)),
-				},
-				self: -1,
-			})
-		}
-	}
-	for _, call := range f.callSites {
-		set, summarized := summaries.lookup(call)
-		if !summarized {
-			continue
-		}
-		span, ok := spanOf(call.node)
-		if !ok {
-			return compiledAssignments{}, false
-		}
-		positioned = append(positioned, positionedOrigin{
-			nodeSpan: span,
-			origin: taintOrigin{
-				assignment: -1, fixed: fixed.ref(set),
-			},
-			self: -1,
-		})
+	positioned, ok := f.inputs(values)
+	if !ok {
+		return nil, false
 	}
 	for i := 0; i < forwardCount; i++ {
 		span, ok := spanOf(assignments[i].node)
 		if !ok {
-			return compiledAssignments{}, false
+			return nil, false
 		}
 		positioned = append(positioned, positionedOrigin{
 			nodeSpan: span,
@@ -232,19 +289,8 @@ func compileAssignments(f *scopeFacts, summaries summaryTables) (compiledAssignm
 		})
 	}
 
-	decoderSpans := make([]nodeSpan, 0)
-	for _, call := range f.callNodes {
-		for _, input := range decoderInputs(call) {
-			if span, ok := spanOf(input); ok {
-				decoderSpans = append(decoderSpans, span)
-			} else {
-				return compiledAssignments{}, false
-			}
-		}
-	}
-	decoders := newSpanIndex(decoderSpans)
-	for i := range positioned {
-		positioned[i].origin.decoded = decoders.contains(positioned[i].nodeSpan)
+	if !f.markDecoded(positioned) {
+		return nil, false
 	}
 	distributeOrigins(assignments, positioned)
 
@@ -264,7 +310,7 @@ func compileAssignments(f *scopeFacts, summaries summaryTables) (compiledAssignm
 			}},
 		})
 	}
-	return compiledAssignments{assignments: assignments, fixed: fixed.values}, true
+	return assignments, true
 }
 
 func appendAssignment(assignments []taintAssignment, node, target, expr ast.Vertex) ([]taintAssignment, int, bool) {
@@ -1044,7 +1090,7 @@ func hasUnresolvableTaintedTarget(
 			}
 			span, positioned := spanOf(call.node)
 			if positioned && index.contains(span) {
-				if _, summarized := summaries.lookup(call); summarized {
+				if _, summarized := f.callGrades(call, summaries); summarized {
 					return true, nil
 				}
 			}
@@ -1125,36 +1171,30 @@ func (paths *filePaths) findFlows(
 		}
 		sub := paths.calls.apply(collectScope(s.expr)).withoutNestedDeclarationVars(exclude)
 		set, tainted := exprTaintFacts(sub, st, summaries)
-		if !tainted {
-			// A file this scope wrote from remote content and now includes
-			// by the same path expression executes that content just as a
-			// tainted variable would: the file is the carrier.
-			if len(written) == 0 || !includeSink(s.kind) {
-				continue
-			}
+		c := set.strongest()
+		// A file this scope wrote from remote content and now includes by the
+		// same path expression executes that content just as a tainted variable
+		// would: the file is the carrier.
+		var file writtenEvidence
+		carried := false
+		if len(written) > 0 && includeSink(s.kind) {
 			key, err := paths.pathExprKey(s.expr)
 			if err != nil {
 				deep = err
-				continue
+			} else {
+				file, carried = written[key]
 			}
-			if ev, ok := written[key]; ok {
-				identifiers, identifiersTruncated := identifiersFor(sub)
-				out = append(out, flowResult{
-					Result: Result{
-						Source:           ev.source,
-						Identifiers:      identifiers,
-						Sink:             s.kind,
-						Confidence:       ev.value.conf,
-						Basis:            ev.value.basis,
-						ResolutionOffset: ev.value.offset,
-					},
-					evidenceTruncated: ev.truncated || identifiersTruncated,
-				})
-			}
+		}
+		if !tainted && !carried {
 			continue
 		}
-		c := set.strongest()
-		source, sourceTruncated := sourceLabel(sub, st, summaries)
+		var source string
+		var sourceTruncated bool
+		if carried && (!tainted || file.value.conf > c.conf) {
+			source, sourceTruncated, c = file.source, file.truncated, file.value
+		} else {
+			source, sourceTruncated = sourceLabel(sub, st, summaries)
+		}
 		identifiers, identifiersTruncated := identifiersFor(sub)
 		out = append(out, flowResult{
 			Result: Result{
@@ -1356,7 +1396,7 @@ func activeTaint(sub *scopeFacts, st taintState, summaries summaryTables, decode
 		}
 	}
 	for _, call := range sub.callSites {
-		if c, ok := summaries.lookup(call); ok {
+		if c, ok := sub.callGrades(call, summaries); ok {
 			join(c, call.node)
 		}
 	}

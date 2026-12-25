@@ -246,11 +246,11 @@ func TestBothSolversUseResolvedFetches(t *testing.T) {
 	}
 	all := collectScope(root)
 	paths := filePaths{root: root, tree: all.declarationTree(), calls: newResolvedCallIndex(all)}
-	fetches, err := paths.resolveFetches(context.Background(), all)
+	resolved, err := paths.resolveFetches(context.Background(), all)
 	if err != nil {
 		t.Fatal(err)
 	}
-	all.fetches = fetches
+	all.fetches = resolved.returned
 	compiled, fallback := taintedLocals(all, summaryTables{}), taintedLocalsFallback(all, summaryTables{})
 	for _, name := range []string{"c", "d"} {
 		if got := compiled[name].strongest(); got != directGrade(ConfidenceHigh, BasisLiteral) || compiled[name] != fallback[name] {

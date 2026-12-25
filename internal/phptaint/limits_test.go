@@ -25,7 +25,7 @@ func resolveWithin(ctx context.Context, t *testing.T, src string, maxState, maxS
 	g.maxState, g.maxSteps = maxState, maxSteps
 	for _, call := range undecidedFetches(all) {
 		path, _ := boundArg(call.Args, 0, "filename")
-		g.expr(path[0], nil)
+		g.expr(path[0], g.unbound(nil))
 	}
 	err = g.solve()
 	return g.state, g.steps, err
