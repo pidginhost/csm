@@ -255,3 +255,20 @@ func TestPHPJudgmentCountsFilesBeforeStockFilter(t *testing.T) {
 		t.Fatalf("companion results = %+v after %d scans, log %q", findings, b.scans, log)
 	}
 }
+
+func TestPHPJudgmentCompanionRejectsChangedFile(t *testing.T) {
+	dir := kitDir(t)
+	anchor := writeKitFile(t, dir, "shell.php", []byte("anchor"))
+	path := writeKitFile(t, dir, "other.php", []byte("<?php"))
+	useCompanionYARA(t, &fakeRules{count: 1, onScan: func() {
+		if err := os.WriteFile(path, []byte("<?php // changed"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}})
+	enablePHPTaintConsumer(t)
+	withPHPTaintAnalyzer(t, unresolvedPHPFlow)
+	got := findingsByCheck(sweepCompanions(t.Context(), &config.Config{}, anchorAt(t, anchor, time.Now())), "php_remote_taint")
+	if len(got) != 1 || got[0].Severity != alert.Warning || !strings.Contains(got[0].Details, "changed") {
+		t.Fatalf("a superseded scan judged the file: %+v", got)
+	}
+}
