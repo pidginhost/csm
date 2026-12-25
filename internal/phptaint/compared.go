@@ -14,7 +14,7 @@ import (
 // On PHP 7 a file object turns into its next line each time.
 func runsUnseenCode(src []byte) bool {
 	src = bytes.ToLower(src)
-	for _, name := range []string{"__tostring", "set_error_handler", "ob_start", "fileobject", "register_tick_function", "pcntl_signal"} {
+	for _, name := range []string{"__tostring", "set_error_handler", "ob_start", "fileobject", "openfile", "register_tick_function", "pcntl_signal"} {
 		if bytes.Contains(src, []byte(name)) {
 			return true
 		}
