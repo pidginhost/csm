@@ -59,6 +59,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Fixed
 
+- `csm firewall update-geoip` now reports failure when it could not refresh any requested country list.
 - `csm db-clean --option` can read and clean site options again.
 - Checks against your own advisory file now handle prereleases and npm aliases, and name the fix for the installed version.
 - Installing the certbot package on Debian or Ubuntu no longer raises a High alert for its unchanged cron job.
