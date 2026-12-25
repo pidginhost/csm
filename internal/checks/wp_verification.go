@@ -47,11 +47,11 @@ func (b *wpVerificationBatch) record(path string, result store.WPVerificationRes
 
 // finish runs after workers join, including on partial discovery or shutdown.
 // Attempted sites advance; unattempted sites retain their previous evidence.
-func (b *wpVerificationBatch) finish(ctx context.Context, complete bool) error {
+func (b *wpVerificationBatch) finish(ctx context.Context, complete bool, unread ...string) error {
 	if b.db == nil {
 		return nil
 	}
-	err := b.db.UpdateWPVerification(b.kind, b.at, AccountFromContext(ctx), b.paths, b.results, complete && ctx.Err() == nil)
+	err := b.db.UpdateWPVerification(b.kind, b.at, AccountFromContext(ctx), b.paths, b.results, complete && ctx.Err() == nil, unread...)
 	if err != nil {
 		markCheckIncomplete(ctx, b.owner)
 	}

@@ -3,6 +3,7 @@ package store
 import (
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -41,6 +42,9 @@ type wpVerificationState struct {
 	// Completed discovery watermarks prevent a late scan from resurrecting
 	// installations removed by a newer full or account-scoped discovery.
 	Discovery map[string]time.Time `json:"discovery"`
+	// Unread are the directories that the last completed host discovery could
+	// not look into, byte-for-byte.
+	Unread [][]byte `json:"unread,omitempty"`
 }
 
 const verificationPrefix = "wp_verification:"
@@ -80,8 +84,10 @@ func readWPVerification(b *bolt.Bucket, key []byte) (wpVerificationState, error)
 
 // UpdateWPVerification atomically merges one scan's actual attempts. Discovery
 // alone never increments failures. Repeated consumers of the same scan share
-// at, so they cannot turn one failed attempt into a persistent failure.
-func (db *DB) UpdateWPVerification(kind string, at time.Time, scope string, discovered map[string]string, results map[string]WPVerificationResult, complete bool) error {
+// at, so they cannot turn one failed attempt into a persistent failure. A
+// complete discovery names the directories it could not look into as unread;
+// the installations in and below them stay.
+func (db *DB) UpdateWPVerification(kind string, at time.Time, scope string, discovered map[string]string, results map[string]WPVerificationResult, complete bool, unread ...string) error {
 	key, err := wpVerificationKey(kind)
 	if err != nil {
 		return err
@@ -120,8 +126,12 @@ func (db *DB) UpdateWPVerification(kind string, at time.Time, scope string, disc
 			s.Rows[path] = row
 		}
 		if complete && !s.Discovery[""].After(at) && !s.Discovery[scope].After(at) {
+			unreadDirs := make(map[string]bool, len(unread))
+			for _, dir := range unread {
+				unreadDirs[filepath.Clean(dir)] = true
+			}
 			for path, row := range s.Rows {
-				if _, found := discovered[path]; !found && (scope == "" || row.Account == scope) && !row.ObservedAt.After(at) {
+				if _, found := discovered[path]; !found && (scope == "" || row.Account == scope) && !row.ObservedAt.After(at) && !inOrBelow(unreadDirs, path) {
 					delete(s.Rows, path)
 				}
 			}
@@ -130,6 +140,10 @@ func (db *DB) UpdateWPVerification(kind string, at time.Time, scope string, disc
 					if !prior.After(at) {
 						delete(s.Discovery, account)
 					}
+				}
+				s.Unread = nil
+				for dir := range unreadDirs {
+					s.Unread = append(s.Unread, []byte(dir))
 				}
 			}
 			s.Discovery[scope] = at
@@ -148,6 +162,19 @@ func (db *DB) UpdateWPVerification(kind string, at time.Time, scope string, disc
 		}
 		return b.Put(key, data)
 	})
+}
+
+// inOrBelow walks up from path, as accounts decide how many dirs there are.
+func inOrBelow(dirs map[string]bool, path string) bool {
+	if len(dirs) == 0 {
+		return false
+	}
+	for dir := filepath.Clean(path); !dirs[dir]; dir = filepath.Dir(dir) {
+		if dir == filepath.Dir(dir) {
+			return false
+		}
+	}
+	return true
 }
 
 func (row *WPVerificationRecord) recordAttempt(at time.Time, result WPVerificationResult) error {
@@ -218,14 +245,18 @@ func (db *DB) PluginDiscoverySince(at time.Time) (bool, error) {
 	return found, err
 }
 
-// UnreadPluginSites includes inventories left without verification evidence
-// by a scoped discovery. Read both sets in one snapshot without decoding lists.
+// UnreadPluginSites includes the directories that the last host discovery could
+// not look into, and inventories left without verification evidence by a scoped
+// one. Read all sets in one snapshot without decoding lists.
 func (db *DB) UnreadPluginSites() (map[string]bool, error) {
 	unread := make(map[string]bool)
 	err := db.bolt.View(func(tx *bolt.Tx) error {
 		s, err := readWPVerification(tx.Bucket([]byte("meta")), []byte(verificationPrefix+"plugins"))
 		if err != nil {
 			return err
+		}
+		for _, dir := range s.Unread {
+			unread[string(dir)] = true
 		}
 		for path, row := range s.Rows {
 			if row.State != "verified" {

@@ -1447,12 +1447,13 @@ What counts as an attempt:
 Plugin coverage:
 
 - Partial refreshes keep the existing refresh policy.
+- A document root that CSM cannot follow does not repeat the refresh of the other sites. Scans that reuse the cached lists still report it as unread until a later refresh can read it.
 - Plugin coverage performs no refresh when both inventory consumers are disabled.
 
 Discovery:
 
 - Cancellation and incomplete discovery retain earlier evidence.
-- Complete discovery removes installations that are not present any more, scoped to the account scanned.
+- Complete discovery removes installations that are not present any more, scoped to the account scanned. Installations in or below a directory that the plugin inventory could not read stay.
 - A domain the panel still lists after its directory was deleted holds no installation. It does not make discovery incomplete when the original mapped config path is also confirmed absent.
 - Ambiguous symlink resolution, account boundary violations, and inspection errors keep discovery incomplete and retain earlier evidence.
 

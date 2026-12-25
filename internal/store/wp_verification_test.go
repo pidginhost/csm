@@ -1,6 +1,8 @@
 package store
 
 import (
+	"maps"
+	"slices"
 	"testing"
 	"time"
 )
@@ -88,5 +90,51 @@ func TestWPVerificationClosedStoreReportsErrors(t *testing.T) {
 	}
 	if updateErr := db.UpdateWPVerification("core", time.Now(), "", nil, nil, true); updateErr == nil {
 		t.Fatal("lost coverage update reported successful")
+	}
+}
+
+func TestWPVerificationKeepsOnlyRowsOfUnreadDirectories(t *testing.T) {
+	db, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	const link, below, beside, gone, odd = "/home/alice/shop", "/home/alice/shop/blog", "/home/alice/shop-old", "/home/bob/site", "/home/bob/\xff"
+	at := time.Now()
+	paths := map[string]string{link: "alice", below: "alice", beside: "alice", gone: "bob"}
+	results := make(map[string]WPVerificationResult)
+	for path := range paths {
+		results[path] = WPVerificationResult{State: "verified"}
+	}
+	results[gone] = WPVerificationResult{State: "unverified"}
+	for i, step := range []struct {
+		scope      string
+		after      time.Duration
+		discovered map[string]string
+		unread     []string
+		rows       []string
+		reported   []string
+	}{
+		{discovered: paths, rows: []string{link, beside, below, gone}, reported: []string{gone}},
+		{after: 2 * time.Hour, unread: []string{link + "/", odd}, rows: []string{link, below}, reported: []string{link, odd}},
+		// Neither one account nor an older scan replaces what the host scan saw.
+		{after: 3 * time.Hour, scope: "bob", rows: []string{link, below}, reported: []string{link, odd}},
+		{after: time.Hour, rows: []string{link, below}, reported: []string{link, odd}},
+		{after: 4 * time.Hour},
+	} {
+		if updateErr := db.UpdateWPVerification("plugins", at.Add(step.after), step.scope, step.discovered, results, true, step.unread...); updateErr != nil {
+			t.Fatal(updateErr)
+		}
+		rows, readErr := db.WPVerification("plugins")
+		unread, unreadErr := db.UnreadPluginSites()
+		if readErr != nil || unreadErr != nil {
+			t.Fatal(readErr, unreadErr)
+		}
+		if got := slices.Sorted(maps.Keys(rows)); !slices.Equal(got, slices.Sorted(slices.Values(step.rows))) {
+			t.Errorf("step %d: rows of %q, want %q", i, got, step.rows)
+		}
+		if got := slices.Sorted(maps.Keys(unread)); !slices.Equal(got, step.reported) {
+			t.Errorf("step %d: unread %q, want %q", i, got, step.reported)
+		}
 	}
 }
