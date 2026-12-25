@@ -11,7 +11,8 @@ import (
 const day = 24 * time.Hour
 
 // previewFlipCases name the flip of every block shape a live host
-// previews, on both sides of the lease.
+// previews, on both sides of the lease. The week step of an incident
+// ladder moved to execution, so no lease previews it.
 var previewFlipCases = []struct {
 	entry           admission.Entry
 	lifetime, lease time.Duration
@@ -19,8 +20,10 @@ var previewFlipCases = []struct {
 }{
 	{admission.EntryIncident, day, day, ""},
 	{admission.EntryIncident, day, time.Hour, ""},
-	{admission.EntryIncident, 7 * day, day, admission.FlipIncident7d},
+	{admission.EntryIncident, 7 * day, day, ""},
+	{admission.EntryIncident, 7 * day, time.Hour, ""},
 	{admission.EntryIncident, 7 * day, 7 * day, ""},
+	{admission.EntryIncident, 7*day + time.Nanosecond, day, ""},
 	{admission.EntryIncident, admission.LongLifetime, day, admission.FlipLong},
 	{admission.EntryIncident, admission.LongLifetime, 7 * day, admission.FlipLong},
 	{admission.EntryIncident, admission.LongLifetime, admission.LongLifetime, ""},
@@ -32,7 +35,7 @@ var previewFlipCases = []struct {
 	{admission.EntryIncident, 7 * day, -time.Hour, ""},
 	{admission.EntryIncidentSpray, day, day, ""},
 	{admission.EntryIncidentSpray, 7*day - time.Nanosecond, day, ""},
-	{admission.EntryIncidentSpray, 7 * day, day, admission.FlipIncident7d},
+	{admission.EntryIncidentSpray, 7 * day, day, ""},
 	{admission.EntryIncidentSpray, admission.LongLifetime, day, admission.FlipLong},
 	{admission.EntryIncidentSpray, admission.LongLifetime, admission.LongLifetime, ""},
 	{admission.EntryCentral, day, 12 * time.Hour, admission.FlipCentralDay},
@@ -77,7 +80,9 @@ func TestExecutesBlockAgreesWithPreviewFlip(t *testing.T) {
 		p.BlockExpiry = tc.lease
 		o, _, _ := policyOwner(t, f, newFakeBlocks(), p)
 		turn(t, o)
-		want := slices.Contains(p.ExecutableEntries, tc.entry) && (tc.lifetime == 0 || tc.lifetime <= tc.lease)
+		incident := tc.entry == admission.EntryIncident || tc.entry == admission.EntryIncidentSpray
+		within := tc.lifetime == 0 || tc.lifetime <= tc.lease || (incident && tc.lifetime == 7*day)
+		want := slices.Contains(p.ExecutableEntries, tc.entry) && within
 		if tc.flip != "" && tc.entry != admission.EntryScan && want {
 			t.Fatalf("case %v %v %v names a derived flip but executes", tc.entry, tc.lifetime, tc.lease)
 		}
@@ -95,6 +100,33 @@ func TestExceedsLeasePreservesLifetimeBounds(t *testing.T) {
 			if got := exceedsLease(lifetime, lease); got != want {
 				t.Errorf("exceedsLease(%v, %v) = %v, want %v", lifetime, lease, got, want)
 			}
+		}
+	}
+}
+
+// The week step of both incident ladders runs under any lease. Every other
+// shape longer than the lease is still previewed, named or not.
+func TestOnlyTheWeekStepOutrunsTheLease(t *testing.T) {
+	f := newOwnerFixture(t)
+	o, _, _ := policyOwner(t, f, newFakeBlocks(), validPolicy(1))
+	turn(t, o)
+	defer o.Stop()
+	for _, tc := range []struct {
+		entry    admission.Entry
+		lifetime time.Duration
+		executes bool
+	}{
+		{admission.EntryIncident, 7 * day, true},
+		{admission.EntryIncidentSpray, 7 * day, true},
+		{admission.EntryIncident, 7*day - time.Nanosecond, false},
+		{admission.EntryIncident, 7*day + time.Nanosecond, false},
+		{admission.EntryIncident, admission.LongLifetime, false},
+		{admission.EntryIncidentSpray, admission.LongLifetime, false},
+		{admission.EntryChallengeTimeout, 7 * day, false},
+		{admission.EntryCentral, 7 * day, false},
+	} {
+		if live, executes := o.ExecutesBlock(tc.entry, tc.lifetime); !live || executes != tc.executes {
+			t.Errorf("ExecutesBlock(%v, %v) = %v, %v; want true, %v", tc.entry, tc.lifetime, live, executes, tc.executes)
 		}
 	}
 }

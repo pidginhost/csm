@@ -176,7 +176,7 @@ An hourly summary is a row that sets `count`. It names no target and keeps these
 - count,
 - `epoch`.
 
-The `preview` field identifies which block was previewed. Incident and incident spray entries can carry `incident_7d` or `long`. A scan entry can carry `mail_login_spray`, and a central entry can carry `central_day`. When requests merge, each count keeps the label of the request it represents. Older readers reject rows containing this field.
+The `preview` field identifies which block was previewed. Incident and incident spray entries can carry `incident_7d` or `long`. Only rows written before admission took over the 7-day block carry `incident_7d`. A scan entry can carry `mail_login_spray`, and a central entry can carry `central_day`. When requests merge, each count keeps the label of the request it represents. Older readers reject rows containing this field.
 
 Merged requests share one queued response. Each distinct finding and preview label keeps its own lifetime. The live comparison waits through holds and retries for a final decision.
 
@@ -312,6 +312,8 @@ A preview flip is a block shape that a live owner previews while the legacy path
 | `long` | Incident and incident spray blocks that asked for 30 days. |
 | `mail_login_spray` | Scan blocks of `smtp_bruteforce`, `mail_bruteforce` or `mail_account_compromised`. A live owner executes every other scan block, so legacy applies these only as a spray. |
 | `central_day` | Central blocks that asked for a day. |
+
+`incident_7d` has moved to execution. A live owner applies those blocks itself, the status no longer lists the flip, and compare judges them with the `incident` and `incident_spray` entries. A status from an earlier build still lists it and is judged as before.
 
 Compare counts applied blocks, dry-run blocks and verified outcomes in the action log. Repeated delivery of a verified block counts once. Compare rejects conflicting block identities or preview labels on copies of the same decision. Copies of a withheld step must also agree on its timestamp and action version.
 

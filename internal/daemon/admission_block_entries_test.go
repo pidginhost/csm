@@ -60,9 +60,10 @@ func TestExecutionPolicyExecutesSwitchedOffEntries(t *testing.T) {
 }
 
 // The preview flips are the block shapes the live config lets reach admission
-// that the block lease leaves to legacy: incident rungs longer than the
-// lease, a day-long central block under a shorter lease, and every
-// enforce mode mail spray block.
+// that the block lease leaves to legacy: the 30-day incident step under a
+// shorter lease, a day-long central block under a shorter lease, and every
+// enforce mode mail spray block. Admission runs the week-long incident
+// step under any lease, so no config lists it.
 func TestAdmissionPreviewFlipsFollowTheConfig(t *testing.T) {
 	const on = "auto_response:\n  enabled: true\n  block_ips: true\n"
 	const incidentBlock = "  auto_block:\n    enabled: true\n    block_at_severity: high\n"
@@ -77,18 +78,18 @@ func TestAdmissionPreviewFlipsFollowTheConfig(t *testing.T) {
 		want       []string
 	}{
 		{"auto response off", "auto_response:\n  enabled: false\n  block_ips: true\n" + all, nil},
-		{"default lease", on + all, []string{"incident_7d", "long", "mail_login_spray"}},
-		{"12h lease", on + lease("12h") + all, []string{"central_day", "incident_7d", "long", "mail_login_spray"}},
-		{"24h lease", on + lease("24h") + all, []string{"incident_7d", "long", "mail_login_spray"}},
+		{"default lease", on + all, []string{"long", "mail_login_spray"}},
+		{"12h lease", on + lease("12h") + all, []string{"central_day", "long", "mail_login_spray"}},
+		{"24h lease", on + lease("24h") + all, []string{"long", "mail_login_spray"}},
 		{"7d lease", on + lease("168h") + all, []string{"long", "mail_login_spray"}},
 		{"30d lease", on + lease("720h") + all, []string{"mail_login_spray"}},
 		{"incident switch off", on + lease("12h") + central + mailSpray, []string{"central_day", "mail_login_spray"}},
-		{"incident spray ladder", on + spraySuppression, []string{"incident_7d", "long"}},
-		{"both incident ladders", on + spraySuppression + incidentBlock, []string{"incident_7d", "long"}},
+		{"incident spray ladder", on + spraySuppression, []string{"long"}},
+		{"both incident ladders", on + spraySuppression + incidentBlock, []string{"long"}},
 		{"mail spray shorter than lease", on + mailSpray + "  mail_spray_block_expiry: 1h\n", []string{"mail_login_spray"}},
-		{"central off", on + lease("12h") + incidents, []string{"incident_7d", "long"}},
-		{"mail spray observe", on + lease("12h") + incidents + central, []string{"central_day", "incident_7d", "long"}},
-		{"mail spray off", on + incidents + "thresholds:\n  mail_spray_mode: off\n", []string{"incident_7d", "long"}},
+		{"central off", on + lease("12h") + incidents, []string{"long"}},
+		{"mail spray observe", on + lease("12h") + incidents + central, []string{"central_day", "long"}},
+		{"mail spray off", on + incidents + "thresholds:\n  mail_spray_mode: off\n", []string{"long"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, err := config.LoadBytes([]byte(tc.yaml))

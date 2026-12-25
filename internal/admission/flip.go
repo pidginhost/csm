@@ -17,16 +17,19 @@ const (
 const IncidentSecondLifetime = 7 * 24 * time.Hour
 
 // A zero lifetime matches any positive lifetime for the scan spray.
+// executes marks a shape whose flip moved to execution: a live owner runs
+// it under any lease, and its name labels only previews stamped earlier.
 var previewShapes = [...]struct {
 	name     string
 	entry    Entry
 	lifetime time.Duration
+	executes bool
 }{
 	{},
-	{FlipIncident7d, EntryIncident, IncidentSecondLifetime},
-	{FlipLong, EntryIncident, LongLifetime},
-	{FlipMailLoginSpray, EntryScan, 0},
-	{FlipCentralDay, EntryCentral, 24 * time.Hour},
+	{FlipIncident7d, EntryIncident, IncidentSecondLifetime, true},
+	{FlipLong, EntryIncident, LongLifetime, false},
+	{FlipMailLoginSpray, EntryScan, 0, false},
+	{FlipCentralDay, EntryCentral, 24 * time.Hour, false},
 }
 
 // Incident and incident spray share both preview lifetimes.
@@ -47,6 +50,12 @@ func previewIndex(entry Entry, lifetime time.Duration) int {
 		}
 	}
 	return 0
+}
+
+// Executes reports that the flip of this block shape moved to execution,
+// so a lease shorter than the lifetime no longer leaves it to legacy.
+func Executes(entry Entry, lifetime time.Duration) bool {
+	return previewShapes[previewIndex(entry, lifetime)].executes
 }
 
 // StampedPreviewFlip classifies work already selected for preview. A

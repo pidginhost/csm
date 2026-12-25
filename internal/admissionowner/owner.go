@@ -1454,11 +1454,12 @@ func stepRecord(c admission.Candidate, action admission.ActionID, lane admission
 // configured response's, from now, at most the long lifetime or the block
 // expiry when that is longer. A nonpositive lease never comes from a valid
 // live policy and keeps its earlier meaning: nothing is cut. The preview
-// stamp keeps execution to lifetimes within the lease the funnel read: only
-// previews, forecasts and unstamped picks from before the upgrade see a
-// longer lifetime. A reload that lowers the lease does not cut a pick
-// already stamped executable; it stays bounded by the earlier lease, and an
-// unknown outcome drains once the current lease has passed.
+// stamp keeps execution to lifetimes within the lease the funnel read, or
+// to a shape whose flip moved to execution: only those, previews, forecasts
+// and unstamped picks from before the upgrade see a longer lifetime. A
+// reload that lowers the lease does not cut a pick already stamped
+// executable; it stays bounded by the earlier lease, and an unknown outcome
+// drains once the current lease has passed.
 func (o *Owner) expiryOf(c admission.Candidate, now time.Time) time.Time {
 	if c.Attempts > 0 {
 		return c.ExpiresAt
@@ -1590,7 +1591,7 @@ func (o *Owner) ExecutesBlock(entry admission.Entry, lifetime time.Duration) (li
 	if o.stopping.Load() || !o.scopeIsLive(s) {
 		return false, false
 	}
-	return true, slices.Contains(s.entries, entry) && !exceedsLease(lifetime, s.lease)
+	return true, slices.Contains(s.entries, entry) && !previewsLifetime(entry, lifetime, s.lease)
 }
 
 func (o *Owner) scopeIsLive(s *blockScope) bool {
@@ -1598,16 +1599,22 @@ func (o *Owner) scopeIsLive(s *blockScope) bool {
 }
 
 // exceedsLease reports that a block of lifetime outlasts lease, so a live
-// owner previews it. Zero lifetime is the entry's own and a lease of zero
-// or less is no bound.
+// owner previews it unless its flip moved to execution. Zero lifetime is the
+// entry's own and a lease of zero or less is no bound.
 func exceedsLease(lifetime, lease time.Duration) bool {
 	return lifetime > 0 && lease > 0 && lifetime > lease
+}
+
+// previewsLifetime reports that a live owner previews a block of lifetime
+// through entry: it outlasts lease and its flip has not moved to execution.
+func previewsLifetime(entry admission.Entry, lifetime, lease time.Duration) bool {
+	return exceedsLease(lifetime, lease) && !admission.Executes(entry, lifetime)
 }
 
 // PreviewFlip classifies the requested lifetime of a live block preview.
 // The scan funnel forces mail sprays to preview at any positive lifetime.
 func PreviewFlip(entry admission.Entry, lifetime, lease time.Duration) string {
-	if entry != admission.EntryScan && !exceedsLease(lifetime, lease) {
+	if entry != admission.EntryScan && !previewsLifetime(entry, lifetime, lease) {
 		return ""
 	}
 	return admission.StampedPreviewFlip(entry, lifetime)

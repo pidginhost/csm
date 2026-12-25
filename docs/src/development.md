@@ -2711,7 +2711,7 @@ When admission takes a derived block, the request ends before it reaches the fir
 
 #### Blocks that stay legacy
 
-Mail spray blocks stay legacy, whatever their lifetime, so they keep their own hourly budget. So do derived blocks asked to last longer than `auto_response.block_expiry`. While admission executes, the funnel hands both to it as previews with their roots and lifetimes, and legacy still applies them.
+Mail spray blocks stay legacy, whatever their lifetime, so they keep their own hourly budget. So do derived blocks asked to last longer than `auto_response.block_expiry`. While admission executes, the funnel hands both to it as previews with their roots and lifetimes, and legacy still applies them. A preview flip that moved to execution is the exception: the owner runs that block shape under any lease. Only the week-long second step of the incident ladders has moved, and its name `incident_7d` still labels previews stamped before the move.
 
 The owner uses its installed block lease at handoff. An empty or unparsable expiry defaults to 24 hours. A nonpositive expiry holds execution and leaves new blocks to legacy. A shorter lease on reload advances the recovery check for an unknown block. A queued executable request keeps its handoff decision. When admission is live, a derived block that falls back to legacy still has to pass its entry's current switches, including for a permanent block. With a switch off, neither path blocks and the block is not previewed.
 
