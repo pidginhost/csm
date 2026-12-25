@@ -361,7 +361,7 @@ A finding's severity follows how firmly the source was shown to be remote.
 |----------|----------|
 | A decoder-confirmed remote fetch reaches execution | Critical |
 | The fetch reads a remote URL, or a path the requester chooses | High |
-| Only calls whose path could not be resolved, and a YARA rule matches the file | High |
+| Only calls whose path could not be resolved, and a High or Critical YARA rule matches the file | High |
 | Only calls whose path could not be resolved, and YARA could not check the file | Warning, for review |
 
 When one file contains several flows, its strongest flow sets the severity.
@@ -376,23 +376,25 @@ Template compilers and cache layers read a file and run it, so an unresolved pat
 | The scan completes without such a match | Reports nothing and counts the file in the daemon log. |
 | YARA cannot judge the file | Reports a Warning that gives the reason. |
 
-YARA cannot judge a file when no rules are loaded, `yara_deep` is disabled, the scan fails, the rules change during it, or the file is an archive or over the scan size limit. A rule that declares no severity does not count as a match here.
+YARA cannot judge a file when no rules are loaded, `yara_deep` is disabled, the scan fails or is canceled, or the file is an archive or over the scan size limit. A rule that declares no severity does not count as a match here.
+
+CSM also keeps the Warning if the file or rules change during the check or the walk's YARA backend is replaced. A later file can use reloaded rules once its scan completes under those rules.
 
 Files with a proven remote source never depend on YARA. Keep YARA rules loaded: a loader whose address the analyzer cannot read is otherwise reported only as a Warning.
 
-Each scheduled scan writes one line to the daemon log:
+Each scheduled PHP scan counts files once, before filtering out official releases, and writes one line to the daemon log.
 
 ```
 php taint: unresolved=3 unchecked=0 scan=complete
 ```
 
-- `unresolved` counts files that were not reported, because YARA found nothing in them.
-- `unchecked` counts files reported as a Warning, because YARA could not judge them.
+- `unresolved` counts files where YARA completed without a High or Critical match.
+- `unchecked` counts files that earned a Warning because YARA could not judge them.
 - `scan` is `complete`, `partial` when the scan covered only part of the files, or `canceled`.
 
 A scan of files planted next to a detected one writes `php taint companion sweep:` with the same two counts, when either is above zero.
 
-An older Warning is cleared when the unchanged file is checked again and YARA finds nothing.
+A re-check clears an older Warning for an unresolved source when YARA completes on the unchanged file without a High or Critical match. A short read leaves the earlier finding in place.
 
 ### Reading a flow
 
@@ -977,7 +979,7 @@ A file caught as it is written may be the first of its kit to land. Its sweep wa
 A first pass reads metadata only. Then two groups get a full content scan, regardless of scan caches: the files in the window, and the directory's `.htaccess` whatever its age. The content scan uses YARA, the PHP content heuristics, PHP taint analysis and the `.htaccess` audit.
 
 - A match is an ordinary finding and follows the normal response policy.
-- Account scans retain their requested file-size limit.
+- PHP taint analysis uses its own size limit even when the file is too large for YARA. An explicit account scan limit still applies to every check.
 - Failed PHP analysis is reported as incomplete, not as a clean result.
 - A huge directory costs one metadata read per entry. Only files written in the window and `.htaccess` are opened.
 

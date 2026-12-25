@@ -84,3 +84,18 @@ func TestSetActiveNilClearsOverride(t *testing.T) {
 		t.Logf("backend still present after clear: %T (Global fallback)", b)
 	}
 }
+
+func TestTrackBackendRejectsTemporaryOverride(t *testing.T) {
+	SetActive(nil)
+	current := TrackBackend()
+	InvalidateCaches()
+	if !current() {
+		t.Fatal("a rules reload replaced the backend")
+	}
+	SetActive(&mockBackend{})
+	selected := Active()
+	SetActive(nil)
+	if selected == Active() || current() {
+		t.Fatal("a backend selected during a temporary override still looks active")
+	}
+}

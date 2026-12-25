@@ -102,6 +102,14 @@ func InvalidateCaches() { cacheGeneration.Add(1) }
 
 type backendHolder struct{ b Backend }
 
+// TrackBackend returns a check for replacement of the active backend.
+// Capture it before calling Active. Unlike CacheGeneration it stays valid
+// when the same backend reloads its rules between files.
+func TrackBackend() func() bool {
+	holder := activeBackend.Load()
+	return func() bool { return activeBackend.Load() == holder }
+}
+
 // Active returns the configured scanning backend. When SetActive has
 // not been called, it falls back to the in-process singleton Global().
 // Returns a nil interface if neither is available (e.g. a !yara build
@@ -121,10 +129,8 @@ func Active() Backend {
 // time; reads in-flight see the prior backend finish and the next read
 // sees the new one.
 func SetActive(b Backend) {
-	defer InvalidateCaches()
-	if b == nil {
-		activeBackend.Store(nil)
-		return
-	}
+	// Even a return to the fallback gets a new identity. A reader may
+	// have selected an override between two observations of the fallback.
 	activeBackend.Store(&backendHolder{b: b})
+	InvalidateCaches()
 }

@@ -203,9 +203,8 @@ func CheckYARADeep(ctx context.Context, cfg *config.Config, st *state.Store) []a
 		}
 	}
 
-	w.backend = activeYARABackend()
-	yaraReady := w.backend != nil && w.backend.RuleCount() > 0
-	w.yaraOff = yaraOff
+	w.yara = captureYARA(activeYARABackend, yaraOff, FullScanMaxFileBytes(cfg))
+	yaraReady := w.yara.backend != nil && w.yara.backend.RuleCount() > 0
 	w.yaraConsumer.dispatch = !yaraOff && yaraReady
 	if !yaraOff && !yaraReady {
 		// A missing backend is a YARA coverage gap, never a JS one: mark only
@@ -229,7 +228,6 @@ func CheckYARADeep(ctx context.Context, cfg *config.Config, st *state.Store) []a
 		resetDisabledCursors()
 		return w.findings
 	}
-	w.maxBytes = int64(FullScanMaxFileBytes(cfg))
 	w.jsMaxBytes = int64(jstaint.MaxSourceBytes)
 	w.phpMaxBytes = int64(phptaint.MaxSourceBytes)
 
@@ -348,11 +346,10 @@ func CheckYARADeep(ctx context.Context, cfg *config.Config, st *state.Store) []a
 // share. The fields below "shared walk state" describe that one traversal.
 type yaraDeepWalk struct {
 	ctx                                   context.Context
-	backend                               yara.Backend
-	yaraOff                               bool
+	yara                                  yaraSnapshot
 	yaraConsumer, jsConsumer, phpConsumer *deepScanConsumer
 	consumers                             []*deepScanConsumer
-	maxBytes, jsMaxBytes, phpMaxBytes     int64
+	jsMaxBytes, phpMaxBytes               int64
 	yaraGaps                              *yaraGapCollector
 	jsGaps                                *jsTaintGapCollector
 	phpGaps                               *phpTaintGapCollector
@@ -593,7 +590,7 @@ func (w *yaraDeepWalk) scanFile(path string, info os.FileInfo, lstatErr error) {
 		return
 	}
 	w.observePathIdentity(path, info)
-	if fw.yara && info.Size() > w.maxBytes {
+	if fw.yara && info.Size() > w.yara.maxBytes {
 		// Oversize files are intentionally not opened, but they still
 		// count as covered progress for this rolling cycle. The gap
 		// advances only its own consumer: a soft-deadline stop right
@@ -664,7 +661,8 @@ func (w *yaraDeepWalk) scanFile(path string, info os.FileInfo, lstatErr error) {
 	if fw.js {
 		w.findings = append(w.findings, analyzeJSTaintSnapshot(w.ctx, path, contentSHA256, data, w.jsGaps)...)
 	}
-	scan := &yaraSnapshot{backend: w.backend, disabled: w.yaraOff, path: path, data: data, maxBytes: w.maxBytes}
+	scan := w.yara
+	scan.path, scan.data, scan.info = path, data, w.observedInfo
 	if fw.php {
 		// The judgment is no YARA coverage: it emits no YARA finding or gap
 		// and leaves the YARA cursor alone.
@@ -719,7 +717,7 @@ func (w *yaraDeepWalk) readSnapshot(path string, fw *deepFileWants) ([]byte, boo
 		return nil, false
 	}
 	w.observePathIdentity(path, openedInfo)
-	if fw.yara && openedInfo.Size() > w.maxBytes {
+	if fw.yara && openedInfo.Size() > w.yara.maxBytes {
 		w.recordYARAPathGap(path, "changed_during_read")
 		fw.yara = false
 	}
@@ -737,7 +735,7 @@ func (w *yaraDeepWalk) readSnapshot(path string, fw *deepFileWants) ([]byte, boo
 	}
 	readCap := int64(0)
 	if fw.yara {
-		readCap = w.maxBytes
+		readCap = w.yara.maxBytes
 	}
 	if fw.js && w.jsMaxBytes > readCap {
 		readCap = w.jsMaxBytes
@@ -751,11 +749,11 @@ func (w *yaraDeepWalk) readSnapshot(path string, fw *deepFileWants) ([]byte, boo
 		w.recordPathGap(*fw, path, "read_error", "read_error")
 		return nil, false
 	}
-	if fw.yara && int64(len(data)) > w.maxBytes {
+	if fw.yara && int64(len(data)) > w.yara.maxBytes {
 		w.recordYARAPathGap(path, "read_error")
 		fw.yara = false
 	}
-	if fw.php && int64(len(data)) > w.phpMaxBytes {
+	if fw.php && int64(len(data)) != openedInfo.Size() {
 		w.phpGaps.record(path, "changed_during_read")
 		fw.php = false
 	}

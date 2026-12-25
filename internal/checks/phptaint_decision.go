@@ -2,6 +2,7 @@ package checks
 
 import (
 	"context"
+	"os"
 	"slices"
 	"strings"
 
@@ -69,15 +70,22 @@ func (c *phpTaintCounts) count(report phptaint.Report, d phpTaintDecision) {
 // consumer asks first. A failed scan is kept too, never retried.
 type yaraSnapshot struct {
 	backend  yara.Backend
+	current  func() bool
+	info     os.FileInfo
 	disabled bool
 	path     string
 	data     []byte
 	maxBytes int64
 
-	scanned    bool
 	generation uint64
+	scanned    bool
 	matches    []yara.Match
 	err        error
+}
+
+func captureYARA(active func() yara.Backend, disabled bool, maxBytes int64) yaraSnapshot {
+	current := yara.TrackBackend()
+	return yaraSnapshot{backend: active(), current: current, disabled: disabled, maxBytes: maxBytes}
 }
 
 func (s *yaraSnapshot) scan() ([]yara.Match, error) {
@@ -95,7 +103,7 @@ func (s *yaraSnapshot) judge(ctx context.Context) phpTaintJudgment {
 	if s.disabled {
 		return phpTaintJudgment{unjudged: "YARA scanning is disabled"}
 	}
-	if s.backend == nil || s.backend.RuleCount() == 0 {
+	if s.backend == nil || s.backend.RuleCount() <= 0 {
 		return phpTaintJudgment{unjudged: "no YARA rules are loaded"}
 	}
 	if _, checked := s.backend.(yara.CheckedScanner); !checked {
@@ -110,14 +118,13 @@ func (s *yaraSnapshot) judge(ctx context.Context) phpTaintJudgment {
 	if ctx.Err() != nil {
 		return phpTaintJudgment{unjudged: "the scan was canceled"}
 	}
+	const changed = "the YARA backend or rules changed during the scan"
+	if s.current != nil && !s.current() {
+		return phpTaintJudgment{unjudged: changed}
+	}
 	matches, err := s.scan()
-	switch {
-	case ctx.Err() != nil:
-		return phpTaintJudgment{unjudged: "the scan was canceled"}
-	case err != nil:
+	if err != nil {
 		return phpTaintJudgment{unjudged: "the YARA scan failed"}
-	case s.backend.RuleCount() == 0 || s.generation != yara.CacheGeneration():
-		return phpTaintJudgment{unjudged: "the YARA rules changed during the scan"}
 	}
 	var rules []string
 	for _, m := range matches {
@@ -129,5 +136,17 @@ func (s *yaraSnapshot) judge(ctx context.Context) phpTaintJudgment {
 		}
 	}
 	slices.Sort(rules)
+	if s.info != nil {
+		now, err := osFS.Lstat(s.path)
+		if err != nil || !SameFileVersion(s.info, now) {
+			return phpTaintJudgment{unjudged: "the file changed during the scan"}
+		}
+	}
+	if s.backend.RuleCount() <= 0 || s.generation != yara.CacheGeneration() || (s.current != nil && !s.current()) {
+		return phpTaintJudgment{unjudged: changed}
+	}
+	if ctx.Err() != nil {
+		return phpTaintJudgment{unjudged: "the scan was canceled"}
+	}
 	return phpTaintJudgment{rules: slices.Compact(rules)}
 }

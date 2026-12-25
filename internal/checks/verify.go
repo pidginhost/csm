@@ -244,6 +244,12 @@ func reverifyContentFinding(in VerifyInput) VerifyResult {
 		return VerifyResult{Checked: false, Detail: err.Error()}
 	}
 	if !matched && in.ContentSHA256 != "" && currentHash == in.ContentSHA256 {
+		if in.Check == "php_remote_taint" {
+			now, err := osFS.Lstat(clean)
+			if err != nil || !SameFileVersion(info, now) || pin.stillAt(clean, info) != nil {
+				return VerifyResult{Detail: "file changed during verification"}
+			}
+		}
 		return VerifyResult{Checked: true, Resolved: true, Detail: fmt.Sprintf(
 			"identical content (sha256 unchanged) is no longer flagged by current detection logic (%s) -- superseded-heuristic false positive",
 			ContentDetectionVersion())}
@@ -429,10 +435,13 @@ func contentStillMatches(ctx context.Context, check, path string, info os.FileIn
 		rctx, cancel := context.WithTimeout(ctx, phpTaintDeepPerFileTimeout)
 		defer cancel()
 		report := runPHPTaintAnalysis(rctx, snap.data)
-		cfg := config.Active()
-		scan := &yaraSnapshot{backend: contentYARAScanner(), disabled: yaraDeepConsumerDisabled(cfg),
-			path: path, data: snap.data, maxBytes: FullScanMaxFileBytes(cfg)}
-		switch d := decidePHPTaint(report, func() phpTaintJudgment { return scan.judge(rctx) }); {
+		d := decidePHPTaint(report, func() phpTaintJudgment {
+			cfg := config.Active()
+			scan := captureYARA(contentYARAScanner, yaraDeepConsumerDisabled(cfg), FullScanMaxFileBytes(cfg))
+			scan.path, scan.data = path, snap.data
+			return scan.judge(rctx)
+		})
+		switch {
 		case d.gap:
 			// The isolated worker is mandatory here too. Any incomplete status
 			// leaves the finding unresolved instead of falling through to the

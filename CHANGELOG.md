@@ -11,6 +11,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Security
 
+- CSM keeps PHP warnings when a scan reads only part of a file or its YARA result becomes stale.
 - One account can no longer delay PHP and WordPress checks for other sites.
 - CSM reports changes to root startup files, scheduled jobs, login settings, system services and preloaded libraries, including changes made while monitoring was stopped.
 - With file quarantine on, CSM takes new libraries that no package owns off the system preload list and records how to undo it.
@@ -51,7 +52,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM's ModSecurity rules now also refuse Meta's AI search crawler and the SE Ranking crawler on shop cart and wishlist action links.
 - CSM still accepts the `php_relay` abuse report class but no longer sends reports for it, including ones already queued.
 - CSM holds back new abuse reports when it cannot read the lists of addresses to protect.
-- CSM no longer warns about library code that reads and runs its own files, unless a YARA rule also matches or YARA cannot check the file.
+- CSM no longer warns about unresolved PHP sources when YARA finishes checking the same content without a High or Critical match.
 
 ### Fixed
 
