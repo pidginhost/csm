@@ -30,8 +30,9 @@ func (p *filePaths) checkComparisons(src []byte, all *scopeFacts) {
 	if len(reads) == 0 {
 		return
 	}
-	// Either construct can give a reference a name absent from the tree.
-	if all.precisionLoss["variable-variable"] || all.calls["extract"] || runsUnseenCode(src) {
+	// Each of these can use a variable, function or class under a name that
+	// is absent from the tree. calls[""] is a call through a computed name.
+	if all.precisionLoss["variable-variable"] || all.calls["extract"] || all.calls[""] || all.calls["class_alias"] || runsUnseenCode(src) {
 		clear(reads)
 		return
 	}
