@@ -107,6 +107,15 @@ if ( ! defined( 'ABSPATH' ) ) {
 	{name: "dirname levels require PHP 7", src: "<?php if (dirname(__FILE__,1)) define('DB_NAME','other'); define('DB_NAME','real');", want: db(undecided)},
 	{name: "constant defined while storing", src: "<?php $a=['x'=>'real']; $a[DB_USER]=define('DB_USER','x'); define('DB_NAME',isset($a['DB_USER'])?'real':'other');", want: db(undecided)},
 	{name: "a log can create an include", src: "<?php $p=__DIR__.'/generated.php'; error_log('text',3,$p); define('DB_NAME',file_exists($p)?'real':'other');", want: db(undecided)},
+	{name: "warning creates a file", src: `<?php
+$p=__DIR__.'/warning.log';
+ini_set('error_log',$p);
+ini_set('log_errors','1');
+error_reporting(-1);
+$x=$undefined;
+define('DB_NAME',file_exists($p)?'real':'other');`, want: db(undecided)},
+	{name: "warning can overwrite php_errormsg", src: "<?php $php_errormsg='first'; error_reporting(-1); $x=$missing; define('DB_NAME',$php_errormsg==='first'?'one':'two');", want: db(undecided)},
+	{name: "logging with fixed settings", src: "<?php ini_set('error_log',__DIR__.'/warning.log'); define('DB_NAME','real');", want: db("real")},
 
 	// Branches.
 	{name: "false branch", src: "<?php if (false) { define('DB_NAME','decoy'); } define('DB_NAME','real');", want: db("real")},

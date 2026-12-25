@@ -1,0 +1,133 @@
+package checks
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"syscall"
+	"testing"
+
+	"github.com/pidginhost/csm/internal/cmsconfig"
+)
+
+func TestCMSIncludeAccountBoundary(t *testing.T) {
+	root := writeConfigTree(t, map[string]string{"site/config.php": "<?php"})
+	dir := filepath.Join(root, "site")
+	config := filepath.Join(dir, "config.php")
+	for _, change := range []string{"parent disappeared", "foreign folder", "folder changed on miss"} {
+		t.Run(change, func(t *testing.T) {
+			target := filepath.Join(dir, "local.php")
+			withMockOS(t, &mockOS{lstat: func(path string) (os.FileInfo, error) {
+				info, err := os.Lstat(path)
+				switch change {
+				case "parent disappeared":
+					if path == root {
+						return nil, fs.ErrNotExist
+					}
+					if path == dir || path == config {
+						return mockOwnerInfo{info, 1}, nil
+					}
+				case "foreign folder":
+					if path == dir {
+						return mockOwnerInfo{info, info.Sys().(*syscall.Stat_t).Uid ^ 1}, nil
+					}
+				case "folder changed on miss":
+					if path == root {
+						return mockOwnerInfo{info, info.Sys().(*syscall.Stat_t).Uid ^ 1}, nil
+					}
+					if path == target {
+						if changeErr := os.Chmod(dir, 0o700); changeErr != nil {
+							t.Fatal(changeErr)
+						}
+					}
+				}
+				return info, err
+			}})
+			data, err := readCMSInclude(context.Background(), config, target)
+			if data != nil || err == nil || errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("unverified account returned %d bytes, %v", len(data), err)
+			}
+		})
+	}
+}
+
+func TestWPConfigDependsOnOneFileVersion(t *testing.T) {
+	for _, change := range []string{"remove bootstrap", "create bootstrap", "rewrite previous include"} {
+		t.Run(change, func(t *testing.T) {
+			root := writeConfigTree(t, map[string]string{
+				"wp-config.php":   "<?php include __DIR__.'/first.php'; include __DIR__.'/last.php'; require ABSPATH.'wp-settings.php';",
+				"first.php":       "<?php " + realLogin,
+				"last.php":        "<?php",
+				"wp-settings.php": "<?php",
+			})
+			bootstrap := filepath.Join(root, "wp-settings.php")
+			o := &changingConfigOS{target: bootstrap}
+			switch change {
+			case "remove bootstrap":
+				o.change = func() {
+					if err := os.Remove(bootstrap); err != nil {
+						t.Fatal(err)
+					}
+				}
+			case "create bootstrap":
+				if err := os.Remove(bootstrap); err != nil {
+					t.Fatal(err)
+				}
+				o.change = func() {
+					if err := os.WriteFile(bootstrap, []byte("<?php"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			case "rewrite previous include":
+				o.target = filepath.Join(root, "last.php")
+				o.change = func() {
+					if err := os.Truncate(filepath.Join(root, "first.php"), 0); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			withMockOS(t, o)
+			got, err := readWPConfigCreds(filepath.Join(root, "wp-config.php"))
+			if o.change != nil || got != (wpDBCreds{}) || !errors.Is(err, errFileChanged) {
+				t.Fatalf("changed site returned database %q, %v", got.dbName, err)
+			}
+		})
+	}
+}
+
+func TestWPConfigAmbiguousBootstrap(t *testing.T) {
+	root := writeConfigTree(t, map[string]string{
+		"wp-config.php":   "<?php $table_prefix='early_'; @include ABSPATH.'wp-settings.php';" + realLogin,
+		"wp-settings.php": "<?php",
+	})
+	if err := os.Chmod(filepath.Join(root, "wp-settings.php"), 0o200); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := readWPConfigCreds(filepath.Join(root, "wp-config.php")); !errors.Is(err, cmsconfig.ErrUndecidable) {
+		t.Fatalf("unreadable bootstrap returned prefix %q, %v", got.tablePrefix, err)
+	}
+}
+
+func TestCMSIncludeMagentoConnection(t *testing.T) {
+	root := writeConfigTree(t, map[string]string{
+		"app/etc/env.php":      "<?php return ['db'=>['connection'=>['default'=>require __DIR__.'/local/db.php']]];",
+		"app/etc/local/db.php": "<?php return ['dbname'=>'shop'];",
+	})
+	got, err := parseMagentoM2(context.Background(), filepath.Join(root, "app/etc/env.php"))
+	if err != nil || got.dbName != "shop" {
+		t.Fatalf("database %q, %v", got.dbName, err)
+	}
+}
+
+func TestWPConfigExplicitBootstrapBelowConfig(t *testing.T) {
+	root := writeConfigTree(t, map[string]string{
+		"wp-config.php":      "<?php " + realLogin + "require __DIR__.'/wp/wp-settings.php'; $table_prefix='late_';",
+		"wp/wp-settings.php": "<?php",
+	})
+	got, err := readWPConfigCreds(filepath.Join(root, "wp-config.php"))
+	if !errors.Is(err, cmsconfig.ErrUndecidable) {
+		t.Fatalf("unknown WordPress directory returned prefix %q, %v", got.tablePrefix, err)
+	}
+}

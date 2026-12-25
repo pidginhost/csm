@@ -551,9 +551,11 @@ func (e *evaluator) define(name string, v Value, st *state) {
 	}
 }
 
-func superglobal(name string) bool {
+// PHP can populate superglobals and, before PHP 8, overwrite a local
+// $php_errormsg on any warning when track_errors is enabled.
+func implicitVariable(name string) bool {
 	switch name {
-	case "_SERVER", "_GET", "_POST", "_COOKIE", "_FILES", "_ENV", "_REQUEST", "_SESSION":
+	case "_SERVER", "_GET", "_POST", "_COOKIE", "_FILES", "_ENV", "_REQUEST", "_SESSION", "php_errormsg":
 		return true
 	}
 	return false
@@ -566,7 +568,7 @@ func (e *evaluator) expr(x expr, st **state) Value {
 	case Value:
 		return x
 	case varExpr:
-		if v, ok := (*st).vars[x.name]; ok && !superglobal(x.name) {
+		if v, ok := (*st).vars[x.name]; ok && !implicitVariable(x.name) {
 			return v
 		}
 		return unknownValue
@@ -888,7 +890,7 @@ func (e *evaluator) store(target expr, v Value, st **state) {
 		target = i.base
 	}
 	name := target.(varExpr).name
-	if superglobal(name) {
+	if implicitVariable(name) {
 		return
 	}
 	if v.kind == unset {
@@ -973,6 +975,10 @@ func (e *evaluator) include(x includeExpr, st **state) Value {
 	case errors.Is(err, fs.ErrNotExist):
 		return boolValue(false)
 	case err != nil:
+		return e.lost(st)
+	case stop != "" && path.Base(clean) == stop:
+		// With only a filename for Stop, this could be either the
+		// bootstrap or an unrelated file. Only a proven miss is safe.
 		return e.lost(st)
 	}
 	e.charge(len(src) / bytesPerStep)

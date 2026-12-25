@@ -25,6 +25,10 @@ func readCMSConfigIf(ctx context.Context, path string, check func(os.FileInfo) e
 		return nil, err
 	}
 	defer file.Close()
+	return readOpenedCMSConfig(ctx, file, check)
+}
+
+func readOpenedCMSConfig(ctx context.Context, file *os.File, check func(os.FileInfo) error) ([]byte, error) {
 	before, err := file.Stat()
 	if err != nil {
 		return nil, err
@@ -49,7 +53,7 @@ func readCMSConfigIf(ctx context.Context, path string, check func(os.FileInfo) e
 	if err != nil {
 		return nil, err
 	}
-	if !sameFileSnapshot(before, after) || int64(len(data)) != before.Size() {
+	if !sameCMSEntry(before, after) || int64(len(data)) != before.Size() {
 		return nil, errFileChanged
 	}
 	return data, nil

@@ -33,8 +33,8 @@ var fileFunctions = set("file_exists file_get_contents filemtime filesize is_dir
 // settings lists the PHP settings a file may change without an effect on
 // which files it can include or which database server it reaches.
 var settings = set(`
-	default_charset default_socket_timeout display_errors display_startup_errors error_log error_reporting html_errors
-	log_errors max_execution_time max_input_time max_input_vars memory_limit output_buffering post_max_size
+	default_charset default_socket_timeout display_errors display_startup_errors error_reporting html_errors
+	max_execution_time max_input_time max_input_vars memory_limit output_buffering post_max_size
 	upload_max_filesize user_agent zlib.output_compression arg_separator.output url_rewriter.tags
 `)
 
@@ -86,8 +86,15 @@ func (e *evaluator) call(x callExpr, st **state) Value {
 	case "file_exists", "is_file", "is_readable":
 		return e.fileExists(args)
 	case "ini_set":
-		if len(args) == 2 && args[0].kind == text && harmlessSetting(args[0].s) {
-			return unknownValue
+		if len(args) == 2 && args[0].kind == text {
+			switch name := args[0].s; {
+			case name == "error_log" || name == "log_errors":
+				// A warning can create or change a file PHP checks later.
+				e.opts.Read = nil
+				return unknownValue
+			case harmlessSetting(name):
+				return unknownValue
+			}
 		}
 		return e.lost(st)
 	case "session_start", "ob_start":

@@ -631,14 +631,15 @@ func WPConfigDatabase(path string) (schema, prefix string, err error) {
 func readWPConfigCreds(path string) (wpDBCreds, error) {
 	core, stop := cmsconfig.Path(""), "wp-settings.php"
 	// WordPress may live in a folder below its configuration.
-	dir, err := wordPressBeside(path)
+	var snapshot cmsSnapshot
+	dir, err := snapshot.wordPressBeside(path)
 	if err != nil {
 		return wpDBCreds{}, err
 	}
 	if dir != "" {
 		core, stop = cmsconfig.Path(dir+"/"), filepath.Join(dir, stop)
 	}
-	config, err := evalCMSConfig(context.Background(), path, cmsconfig.Options{
+	config, err := snapshot.eval(context.Background(), path, cmsconfig.Options{
 		Consts: []string{
 			"DB_NAME", "DB_USER", "DB_PASSWORD", "DB_HOST",
 			"MULTISITE", "SUBDOMAIN_INSTALL", "VHOST", "SUNRISE",
