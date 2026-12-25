@@ -70,6 +70,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - A broken website link in one account no longer makes every scan list the WordPress plugins of the whole server again.
 - CSM now recognizes PHP that runs downloaded code when its function calls name their arguments.
 - CSM now recognizes PHP that saves a download and runs it under another name of the same path constant.
+- Alerts for PHP that runs downloaded code no longer turn Critical when only another value in the file was decoded.
 
 ## [4.23.0] - 2026-12-24
 

@@ -150,10 +150,14 @@ type positionedOrigin struct {
 	self   int
 }
 
+// assignmentInterval is the right side of an assignment, or an input of a
+// decoder when assignment is insideDecoder.
 type assignmentInterval struct {
 	nodeSpan
 	assignment int
 }
+
+const insideDecoder = -2 // -1 is an origin that is no assignment
 
 // taintedLocals computes the tainted variables of one scope to a fixpoint. It
 // is flow-insensitive: assignment order within the scope is not modelled. A
@@ -228,17 +232,26 @@ func (f *scopeFacts) inputs(values originValues) ([]positionedOrigin, bool) {
 	return out, true
 }
 
-// markDecoded flags the origins that pass through a decoder of this scope.
-func (f *scopeFacts) markDecoded(origins []positionedOrigin) bool {
+// decoderSpans lists the inputs of the decoders of this scope.
+func (f *scopeFacts) decoderSpans() ([]nodeSpan, bool) {
 	spans := make([]nodeSpan, 0)
 	for _, call := range f.callNodes {
 		for _, input := range decoderInputs(call) {
 			span, ok := spanOf(input)
 			if !ok {
-				return false
+				return nil, false
 			}
 			spans = append(spans, span)
 		}
+	}
+	return spans, true
+}
+
+// markDecoded flags the origins that pass through a decoder of this scope.
+func (f *scopeFacts) markDecoded(origins []positionedOrigin) bool {
+	spans, ok := f.decoderSpans()
+	if !ok {
+		return false
 	}
 	decoders := newSpanIndex(spans)
 	for i := range origins {
@@ -295,10 +308,11 @@ func compileOrigins(f *scopeFacts, values originValues) ([]taintAssignment, bool
 		})
 	}
 
-	if !f.markDecoded(positioned) {
+	decoders, ok := f.decoderSpans()
+	if !ok {
 		return nil, false
 	}
-	distributeOrigins(assignments, positioned)
+	distributeOrigins(assignments, positioned, decoders)
 
 	// PHP references alias both names. A later write through either side
 	// changes the other, so add the persistent reverse dependency after the
@@ -332,8 +346,14 @@ func appendAssignment(assignments []taintAssignment, node, target, expr ast.Vert
 	return assignments, len(assignments) - 1, true
 }
 
-func distributeOrigins(assignments []taintAssignment, origins []positionedOrigin) {
-	intervals := make([]assignmentInterval, 0, len(assignments))
+// distributeOrigins gives each origin to the innermost assignment around it. It
+// is decoded when a decoder stands between the two: in $x = base64_decode($b =
+// $a) that is so for $x but not for $b.
+func distributeOrigins(assignments []taintAssignment, origins []positionedOrigin, decoders []nodeSpan) {
+	intervals := make([]assignmentInterval, 0, len(assignments)+len(decoders))
+	for _, span := range decoders {
+		intervals = append(intervals, assignmentInterval{nodeSpan: span, assignment: insideDecoder})
+	}
 	for i := range assignments {
 		if assignments[i].node != nil {
 			intervals = append(intervals, assignmentInterval{nodeSpan: assignments[i].rhs, assignment: i})
@@ -360,8 +380,11 @@ func distributeOrigins(assignments []taintAssignment, origins []positionedOrigin
 			for len(stack) > 0 && stack[len(stack)-1].end < interval.start {
 				stack = stack[:len(stack)-1]
 			}
-			stack = append(stack, interval)
 			next++
+			if interval.assignment == insideDecoder && len(stack) > 0 && stack[len(stack)-1].assignment == insideDecoder {
+				continue // one decoder says as much as many, and keeps the walk below short
+			}
+			stack = append(stack, interval)
 		}
 		for len(stack) > 0 && stack[len(stack)-1].end < origin.end {
 			stack = stack[:len(stack)-1]
@@ -369,6 +392,10 @@ func distributeOrigins(assignments []taintAssignment, origins []positionedOrigin
 		for i := len(stack) - 1; i >= 0; i-- {
 			interval := stack[i]
 			if interval.assignment == origin.self || interval.start > origin.start || interval.end < origin.end {
+				continue
+			}
+			if interval.assignment == insideDecoder {
+				origin.origin.decoded = true
 				continue
 			}
 			assignments[interval.assignment].origins = append(assignments[interval.assignment].origins, origin.origin)
@@ -482,17 +509,13 @@ func solveAssignments(compiled compiledAssignments) taintState {
 }
 
 // taintedLocalsFallback is the oracle path: no compiled solver, just direct
-// fixpoint iteration over the raw facts. Its round cap must terminate AND
-// stay complete. A fixed cap (the original defect) is neither: a reverse-
-// ordered assignment chain propagates taint exactly one hop per round, so a
-// chain longer than the cap evades detection entirely. Capping at the number
-// of assignment facts plus one is always enough, because no dependency chain
-// in this scope can have more hops than this scope has assignments, and it
-// still terminates because it is a fixed bound.
+// fixpoint iteration over the raw facts, until a round changes nothing. A set
+// of grades only grows and has finitely many values, so this terminates. A
+// limit on the rounds would have to allow for a grade that a decoder raises
+// passing around a cycle a second time.
 func taintedLocalsFallback(f *scopeFacts, summaries summaryTables) taintState {
 	st := taintState{}
-	maxRounds := len(f.assigns) + len(f.references) + len(f.concats) + 1
-	for round := 0; round < maxRounds; round++ {
+	for {
 		changed := false
 		for _, assignment := range f.assigns {
 			if g, tainted := f.exprTaint(assignment.Expr, st, summaries); tainted {
@@ -516,7 +539,6 @@ func taintedLocalsFallback(f *scopeFacts, summaries summaryTables) taintState {
 			return st
 		}
 	}
-	return st
 }
 
 // assignedVarName returns the root local variable written by an assignment,
