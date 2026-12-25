@@ -769,6 +769,10 @@ func (e *Engine) applyRulesetLocked(marker string) (resultErr error) {
 	if err := e.queueInitialBlockStateLocked(initial); err != nil {
 		return fmt.Errorf("queueing initial firewall state: %w", err)
 	}
+	countryRest, err := e.queueCountryElements(e.readCountryLists())
+	if err != nil {
+		return fmt.Errorf("queueing country ranges: %w", err)
+	}
 
 	if marker != "" {
 		e.conn.AddChain(&nftables.Chain{Name: marker, Table: e.table})
@@ -786,6 +790,10 @@ func (e *Engine) applyRulesetLocked(marker string) (resultErr error) {
 	use.record(e.statePath, before)
 	if flushErr != nil {
 		return fmt.Errorf("applying ruleset: %w", flushErr)
+	}
+	// The rules are in force; ranges that do not load must not undo them.
+	if err := e.addCountryElements(countryRest); err != nil {
+		fmt.Fprintf(os.Stderr, "firewall: country blocking is incomplete: %v\n", err)
 	}
 	e.lockedLocalPorts = configuredLockPorts(e.cfg)
 	e.lockedLocalUIDs = e.pendingLocalUIDs
@@ -923,18 +931,9 @@ func (e *Engine) createSets() error {
 			KeyType:  nftables.TypeIPAddr,
 			Interval: true,
 		}
-
-		var countryElements []nftables.SetElement
-		for _, code := range e.cfg.CountryBlock {
-			countryElements = append(countryElements, loadCountryCIDRs(e.countryDBDir(), code)...)
-		}
-
-		if err := e.conn.AddSet(e.setCountry, normalizeIntervalElements(countryElements)); err != nil {
+		if err := e.conn.AddSet(e.setCountry, nil); err != nil {
 			fmt.Fprintf(os.Stderr, "firewall: warning creating country set: %v\n", err)
 			e.setCountry = nil
-		} else if len(countryElements) > 0 {
-			fmt.Fprintf(os.Stderr, "firewall: loaded %d country block ranges for %v\n",
-				len(countryElements)/2, e.cfg.CountryBlock)
 		}
 	}
 
@@ -980,16 +979,9 @@ func (e *Engine) createSets() error {
 				Table: e.table, Name: "country_blocked6",
 				KeyType: nftables.TypeIP6Addr, Interval: true,
 			}
-			var country6Elements []nftables.SetElement
-			for _, code := range e.cfg.CountryBlock {
-				country6Elements = append(country6Elements, loadCountryCIDRs6(e.countryDBDir(), code)...)
-			}
-			if err := e.conn.AddSet(e.setCountry6, normalizeIntervalElements(country6Elements)); err != nil {
+			if err := e.conn.AddSet(e.setCountry6, nil); err != nil {
 				fmt.Fprintf(os.Stderr, "firewall: warning creating IPv6 country set: %v\n", err)
 				e.setCountry6 = nil
-			} else if len(country6Elements) > 0 {
-				fmt.Fprintf(os.Stderr, "firewall: loaded %d IPv6 country block ranges for %v\n",
-					len(country6Elements)/2, e.cfg.CountryBlock)
 			}
 		}
 	}

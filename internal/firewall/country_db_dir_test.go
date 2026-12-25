@@ -1,6 +1,11 @@
 package firewall
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+)
 
 // The engine built the country sets only when country_db_path was set,
 // while `csm firewall update-geoip` and `csm firewall lookup` fell back to
@@ -28,5 +33,20 @@ func TestCountryBlockingActiveDoesNotRequireExplicitPath(t *testing.T) {
 	}
 	if countryBlockingActive(&FirewallConfig{CountryDBPath: "/srv/geo"}) {
 		t.Fatal("a path without any country codes must not arm the sets")
+	}
+}
+
+func TestMissingCountryLists(t *testing.T) {
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"RO.cidr": "# list\n192.0.2.0/24\n", "CN.cidr": "", "DE.cidr": "<html>\n", "US.cidr6": "2001:db8::/32\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := &FirewallConfig{CountryBlock: []string{"ro", "CN", "DE", "US", "FR"}}
+	if got := MissingCountryLists(cfg, dir); !slices.Equal(got, []string{"CN", "DE", "US", "FR"}) {
+		t.Errorf("missing = %v", got)
 	}
 }

@@ -12,6 +12,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 ### Security
 
 - Country blocking now works with the default list folder. Before upgrading, check that `firewall.country_block` names only countries you want blocked.
+- Blocking a country with very many address ranges no longer keeps the firewall from loading.
+- The firewall log now names blocked countries that have no address list.
 - CSM keeps previous address lists when a replacement has too few distinct entries or contains ranges for the wrong address family.
 - Text in a reputation reply can no longer pause AbuseIPDB lookups.
 - CSM keeps earlier PHP alerts when a file shrinks while the scanner opens or reads it.
