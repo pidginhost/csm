@@ -682,6 +682,9 @@ func readWPConfigCredsContext(ctx context.Context, path string) (wpDBCreds, erro
 	if err != nil {
 		return wpDBCreds{}, err
 	}
+	if !insideAccountHome(path, snapshot.configDir) {
+		return wpDBCreds{}, errFileChanged
+	}
 	if dir != "" {
 		core, stop = cmsconfig.Path(dir+"/"), filepath.Join(dir, stop)
 	}
@@ -733,6 +736,20 @@ func readWPConfigCredsContext(ctx context.Context, path string) (wpDBCreds, erro
 		return wpDBCreds{}, text.err
 	}
 	return creds, nil
+}
+
+// insideAccountHome reports whether the real folder of a configuration still
+// lies in the home of the account that its path names. Discovery accepts no
+// link out of a home, but the account can create one afterwards and present
+// the login of another account as its own.
+func insideAccountHome(path, folder string) bool {
+	home := wpInstallAccountRoot(path)
+	if home == "" || folder == "" {
+		return true
+	}
+	// The home itself can be a link, which only root can create.
+	realHome, err := filepath.EvalSymlinks(home)
+	return err == nil && strings.HasPrefix(folder, realHome+"/")
 }
 
 // runMySQLQuery executes a MySQL query via the in-process database/sql

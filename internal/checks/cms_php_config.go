@@ -84,21 +84,28 @@ func (s *cmsSnapshot) eval(ctx context.Context, path string, opts cmsconfig.Opti
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	var main os.FileInfo
-	data, err := readCMSConfigIf(ctx, path, func(info os.FileInfo) error {
-		main = info
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	var changed bool
-	opts.Path = path
 	// PHP names a file by its real folder, so paths built from it need one too.
 	dir, resolveErr := filepath.EvalSymlinks(filepath.Dir(path))
 	if s.configDir != "" && (resolveErr != nil || dir != s.configDir) {
 		return nil, errFileChanged
 	}
+	var main os.FileInfo
+	check := func(info os.FileInfo) error {
+		main = info
+		return nil
+	}
+	var data []byte
+	var err error
+	if resolveErr == nil {
+		data, err = readCMSConfigIn(ctx, dir, filepath.Base(path), check)
+	} else {
+		data, err = readCMSConfigIf(ctx, path, check)
+	}
+	if err != nil {
+		return nil, err
+	}
+	var changed bool
+	opts.Path = path
 	if resolveErr == nil {
 		opts.Path = filepath.Join(dir, filepath.Base(path))
 		if err := s.record(path, main); err != nil {

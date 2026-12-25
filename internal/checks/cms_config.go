@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 )
 
 const maxCMSConfigBytes = 1 << 20
@@ -28,10 +29,37 @@ func readCMSConfigIf(ctx context.Context, path string, check func(os.FileInfo) e
 	return readOpenedCMSConfig(ctx, file, check)
 }
 
+// readCMSConfigIn reads a file from its real folder. A link swapped in for any
+// part of that folder is refused.
+func readCMSConfigIn(ctx context.Context, folder, name string, check func(os.FileInfo) error) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	dir, err := openTenantDirectory(folder)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = dir.Close() }()
+	file, err := dir.open(name)
+	if err != nil {
+		// Callers tell a file lease of the account by the operation and path.
+		var pathErr *os.PathError
+		if errors.As(err, &pathErr) {
+			err = &os.PathError{Op: "open", Path: filepath.Join(folder, name), Err: pathErr.Err}
+		}
+		return nil, err
+	}
+	defer file.Close()
+	return readOpenedCMSConfig(ctx, file, check)
+}
+
 func readOpenedCMSConfig(ctx context.Context, file *os.File, check func(os.FileInfo) error) ([]byte, error) {
 	before, err := file.Stat()
 	if err != nil {
 		return nil, err
+	}
+	if !before.Mode().IsRegular() {
+		return nil, errNonRegularFile
 	}
 	if err = check(before); err != nil {
 		return nil, err
