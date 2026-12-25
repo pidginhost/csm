@@ -60,15 +60,38 @@ func (p *filePaths) checkComparisons(src []byte, all *scopeFacts) {
 	scopes := p.tree.scopesOf(append(pending, v.nodes...))
 	shared := make(map[varKey]bool)
 	uncertain := make(map[ast.Vertex]bool)
+	// Anonymous class spans include constructor arguments, which PHP evaluates
+	// in the caller. Resolve outer classes first so nested arguments share it.
+	callers := make(map[ast.Vertex]ast.Vertex)
+	for _, decl := range p.tree.ordered {
+		if class, ok := decl.node.(*ast.StmtClass); ok && len(class.Args) != 0 {
+			scope := p.tree.parent[class]
+			if outer, nested := callers[scope]; nested {
+				scope = outer
+			}
+			callers[class] = scope
+		}
+	}
+	if len(callers) != 0 {
+		// The caller's definition list omits writes inside those arguments.
+		for key := range p.definitions().variables {
+			if scope, ok := callers[key.scope]; ok {
+				shared[varKey{scope, key.name}] = true
+			}
+		}
+	}
 	for i, node := range v.nodes {
 		scope := scopes[len(pending)+i]
+		if capture, ok := node.(*ast.ExprClosureUse); ok {
+			scope, node = p.tree.parent[scope], capture.Var
+		}
+		if caller, ok := callers[scope]; ok {
+			scope = caller
+		}
 		switch node.(type) {
 		case *ast.ExprNew, *ast.ExprFunctionCall:
 			uncertain[scope] = true
 			continue
-		}
-		if capture, ok := node.(*ast.ExprClosureUse); ok {
-			scope, node = p.tree.parent[scope], capture.Var
 		}
 		shared[varKey{scope, assignedVarName(node)}] = true
 	}

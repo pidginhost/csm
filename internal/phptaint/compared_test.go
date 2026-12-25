@@ -171,6 +171,10 @@ function k($h) { $v = curl_exec($h); $c = $v; include $c; }`
 	if n := evalFlows(t, strings.Replace(checked, "$v =", "$o = new class {}; $v =", 1)); n != 0 {
 		t.Errorf("%d flows beside an anonymous class, want none", n)
 	}
+	independent := strings.Replace(checked, "$v =", `$a = ['v' => 1]; new class($a['v']) { function __construct(&$slot) { $slot = 2; } }; $v =`, 1)
+	if n := evalFlows(t, independent); n != 0 {
+		t.Errorf("%d flows beside an independent array element, want none", n)
+	}
 	own := "class Reply { public $text; function pack() { $this->text =& new Reply(); $all[] =& $this->send(); } }\nfunction about($f) { return new ReflectionFunction($f); }\n" + strings.Replace(checked, "$v =", "$o = new Reply(); $v =", 1)
 	if n := evalFlows(t, own); n != 0 {
 		t.Errorf("%d flows beside a class of the file, want none", n)
@@ -361,6 +365,9 @@ eval(build($h));`,
 		"computed literal extraction":            strings.Replace(extracted, "LOAD", `('ext' . 'ract')($values, EXTR_REFS)`, 1),
 		"extracted reference, indirect handler":  strings.Replace(extracted, "LOAD", `extract($values, EXTR_REFS)`, 1),
 		"namespace relative extraction":          strings.Replace(extracted, "LOAD", `namespace\extract($values, EXTR_REFS)`, 1),
+		"anonymous constructor extraction":       strings.Replace(extracted, "LOAD", `new class(extract($values, EXTR_REFS)) {}`, 1),
+		"anonymous constructor reference":        strings.Replace(extracted, "LOAD", `new class($v, $values) { function __construct(&$slot, &$items) { $items['v'] =& $slot; } }`, 1),
+		"nested constructor assignment":          strings.Replace(extracted, "LOAD", `new class(new class($v =& $values['v']) {}) {}`, 1),
 		"callback extraction":                    strings.Replace(extracted, "LOAD", `call_user_func_array('extract', [&$values, EXTR_REFS])`, 1),
 		"spread callback extraction":             strings.Replace(extracted, "LOAD", `call_user_func_array(...['extract', [&$values, EXTR_REFS]])`, 1),
 		"folded callback extraction":             strings.Replace(extracted, "LOAD", `call_user_func_array('ext' . 'ract', [&$values, EXTR_REFS])`, 1),
