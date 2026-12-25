@@ -281,3 +281,77 @@ func TestRepositoryManifestValidates(t *testing.T) {
 		}
 	}
 }
+
+func librarySource(id string) Source { return validSource(id, "") }
+
+func TestLibraryManifestValidate(t *testing.T) {
+	valid := func() LibraryManifest {
+		return LibraryManifest{Version: LibraryManifestVersion, Sources: []Source{librarySource("smarty"), librarySource("dompdf")}}
+	}
+	if err := valid().Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		mutate func(*LibraryManifest)
+		want   []string
+	}{
+		{"unknown version", func(m *LibraryManifest) { m.Version = 2 }, []string{"version 2", "version 1"}},
+		{"no version", func(m *LibraryManifest) { m.Version = 0 }, []string{"version 0"}},
+		{"no source", func(m *LibraryManifest) { m.Sources = nil }, []string{"no source"}},
+		{"named cms", func(m *LibraryManifest) { m.Sources[1].CMS = "wordpress" }, []string{"dompdf", "cms"}},
+		{"unsupported cms", func(m *LibraryManifest) { m.Sources[1].CMS = "shopware" }, []string{"dompdf", "cms"}},
+		{"duplicate id", func(m *LibraryManifest) { m.Sources[1].ID = "smarty" }, []string{"smarty", "twice"}},
+		{"short digest", func(m *LibraryManifest) { m.Sources[0].SHA256 = "abcd" }, []string{"smarty", "sha256"}},
+		{"plain http", func(m *LibraryManifest) { m.Sources[0].URL = "http://example.com/x.zip" }, []string{"smarty", "url"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := valid()
+			tc.mutate(&m)
+			err := m.Validate()
+			if err == nil {
+				t.Fatal("accepted")
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("error %q does not mention %q", err, w)
+				}
+			}
+		})
+	}
+}
+
+func TestPrepareLibraries(t *testing.T) {
+	m, data := cacheFixture(t)
+	installCorpusTransport(t, func(*http.Request) (*http.Response, error) { return archiveResponse(data), nil })
+	libraries := LibraryManifest{Version: LibraryManifestVersion, Sources: m.Sources}
+	cache, dest := filepath.Join(t.TempDir(), "cache"), filepath.Join(t.TempDir(), "libraries")
+	// The fixture still names a CMS, so nothing may be created for it.
+	if _, err := PrepareLibraries(context.Background(), libraries, cache, dest); err == nil {
+		t.Fatal("source with a cms accepted")
+	}
+	for _, dir := range []string{cache, dest} {
+		if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+			t.Fatalf("refused manifest created %s: %v", dir, err)
+		}
+	}
+	libraries.Sources[0].CMS = ""
+	rows, err := PrepareLibraries(context.Background(), libraries, cache, dest)
+	if err != nil || len(rows) != libraries.Sources[0].Files {
+		t.Fatalf("rows=%d err=%v", len(rows), err)
+	}
+}
+
+func TestRepositoryLibraryManifestValidates(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(repoManifestPath(t)), "libraries.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m LibraryManifest
+	if err := json.Unmarshal(data, &m); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}

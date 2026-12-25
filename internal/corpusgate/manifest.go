@@ -32,19 +32,14 @@ func (m Manifest) Validate() error {
 	if m.Version != ManifestVersion {
 		return fmt.Errorf("corpus manifest version %d is not supported; version %d with a cms field on every source is required", m.Version, ManifestVersion)
 	}
-	if len(m.Sources) == 0 {
-		return fmt.Errorf("corpus manifest has no source")
+	if err := validateSources(m.Sources); err != nil {
+		return err
 	}
 	sourced := make(map[cms.Kind]bool)
-	seenID := make(map[string]bool, len(m.Sources))
 	for _, s := range m.Sources {
-		if err := s.validate(); err != nil {
-			return err
+		if s.CMS == "" {
+			return fmt.Errorf("source %q: cms field is required in manifest version %d", s.ID, ManifestVersion)
 		}
-		if seenID[s.ID] {
-			return fmt.Errorf("source %q: id declared twice", s.ID)
-		}
-		seenID[s.ID] = true
 		kind, ok := cms.Parse(s.CMS)
 		if !ok {
 			return fmt.Errorf("source %q: cms %q is not a supported kind", s.ID, s.CMS)
@@ -76,6 +71,49 @@ func (m Manifest) Validate() error {
 	return nil
 }
 
+// LibraryManifestVersion is the only accepted library manifest version.
+const LibraryManifestVersion = 1
+
+// LibraryManifest pins public releases that measure how the PHP taint
+// analyzer grades third-party libraries. They prove nothing about a CMS, so
+// a source here must not name one.
+type LibraryManifest struct {
+	Version int      `json:"version"`
+	Sources []Source `json:"sources"`
+}
+
+func (m LibraryManifest) Validate() error {
+	if m.Version != LibraryManifestVersion {
+		return fmt.Errorf("library manifest version %d is not supported; version %d is required", m.Version, LibraryManifestVersion)
+	}
+	if err := validateSources(m.Sources); err != nil {
+		return err
+	}
+	for _, s := range m.Sources {
+		if s.CMS != "" {
+			return fmt.Errorf("source %q: a library must not name a cms", s.ID)
+		}
+	}
+	return nil
+}
+
+func validateSources(sources []Source) error {
+	if len(sources) == 0 {
+		return fmt.Errorf("corpus manifest has no source")
+	}
+	seen := make(map[string]bool, len(sources))
+	for _, s := range sources {
+		if err := s.validate(); err != nil {
+			return err
+		}
+		if seen[s.ID] {
+			return fmt.Errorf("source %q: id declared twice", s.ID)
+		}
+		seen[s.ID] = true
+	}
+	return nil
+}
+
 func (s Source) validate() error {
 	if s.ID == "" || strings.ContainsAny(s.ID, "/\\\x00") || s.ID == "." || s.ID == ".." {
 		return fmt.Errorf("source %q: id must be a non-empty path-safe name", s.ID)
@@ -99,9 +137,6 @@ func (s Source) validate() error {
 	}
 	if s.Files < 1 || s.Files > maxSourceFiles {
 		return fmt.Errorf("source %q: files must be between 1 and %d", s.ID, maxSourceFiles)
-	}
-	if s.CMS == "" {
-		return fmt.Errorf("source %q: cms field is required in manifest version %d", s.ID, ManifestVersion)
 	}
 	return nil
 }

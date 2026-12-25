@@ -25,8 +25,8 @@ type Manifest struct {
 type Source struct {
 	ID string `json:"id"`
 	// CMS names the supported kind this archive belongs to; a plugin or
-	// theme names the CMS it runs on.
-	CMS         string `json:"cms"`
+	// theme names the CMS it runs on. Libraries leave it out.
+	CMS         string `json:"cms,omitempty"`
 	Version     string `json:"version"`
 	URL         string `json:"url"`
 	SHA256      string `json:"sha256"`
@@ -52,6 +52,19 @@ func Prepare(ctx context.Context, manifest Manifest, cache, destination string) 
 	if err := manifest.Validate(); err != nil {
 		return nil, err
 	}
+	return prepareSources(ctx, manifest.Sources, cache, destination)
+}
+
+// PrepareLibraries does the same for a library manifest. Give it a cache of
+// its own: preparing one manifest prunes archives that only another one pins.
+func PrepareLibraries(ctx context.Context, manifest LibraryManifest, cache, destination string) ([]File, error) {
+	if err := manifest.Validate(); err != nil {
+		return nil, err
+	}
+	return prepareSources(ctx, manifest.Sources, cache, destination)
+}
+
+func prepareSources(ctx context.Context, sources []Source, cache, destination string) ([]File, error) {
 	if err := os.Mkdir(destination, 0700); err != nil {
 		return nil, fmt.Errorf("new corpus directory: %w", err)
 	}
@@ -69,8 +82,8 @@ func Prepare(ctx context.Context, manifest Manifest, cache, destination string) 
 	}
 	defer func() { _ = managed.Close() }()
 	defer func() { _ = lock.Close() }()
-	pinned := make(map[string]bool, len(manifest.Sources))
-	for _, s := range manifest.Sources {
+	pinned := make(map[string]bool, len(sources))
+	for _, s := range sources {
 		pinned[strings.ToLower(s.SHA256)+".zip"] = true
 	}
 	// Prune before downloads so failed runs cannot accumulate retired pins.
@@ -78,7 +91,7 @@ func Prepare(ctx context.Context, manifest Manifest, cache, destination string) 
 		return nil, err
 	}
 	var inventory []File
-	for _, s := range manifest.Sources {
+	for _, s := range sources {
 		f, n, err := cachedArchive(ctx, cacheRoot, managed, s)
 		if err != nil {
 			return nil, fmt.Errorf("archive %s: %w", s.ID, err)
