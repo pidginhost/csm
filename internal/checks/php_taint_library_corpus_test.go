@@ -6,6 +6,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -68,6 +71,24 @@ type libraryReport struct {
 	Libraries  map[string]*libraryResult `json:"libraries"`
 }
 
+// Compare successful reads per release. Missing files need not have any
+// flows or gaps, so checking those two lists alone cannot detect them.
+func (r libraryReport) checkInventory(sources []corpusgate.Source) error {
+	for _, source := range sources {
+		result := r.Libraries[source.ID]
+		if result == nil {
+			return fmt.Errorf("missing library %s", source.ID)
+		}
+		if result.Files != source.Files {
+			return fmt.Errorf("%s: read %d files, want %d", source.ID, result.Files, source.Files)
+		}
+	}
+	if len(r.Libraries) != len(sources) {
+		return fmt.Errorf("found %d releases, want %d", len(r.Libraries), len(sources))
+	}
+	return nil
+}
+
 func shippedRules(t *testing.T) (*yara.Scanner, string) {
 	t.Helper()
 	dir := filepath.Join("..", "..", "configs")
@@ -97,13 +118,32 @@ func TestPHPTaintLibraryCorpus(t *testing.T) {
 	if root == "" {
 		t.Skip("PHPTAINT_LIBRARIES not set")
 	}
+	data, err := os.ReadFile(filepath.Join("..", "..", "scripts", "clean-corpus", "libraries.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest corpusgate.LibraryManifest
+	if err = json.Unmarshal(data, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if err = manifest.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	tree, err := os.OpenRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tree.Close() }()
 	scanner, digest := shippedRules(t)
 	report := libraryReport{Rules: scanner.RuleCount(), RuleDigest: digest, Libraries: map[string]*libraryResult{}}
-	releases, err := os.ReadDir(root)
+	releases, err := fs.ReadDir(tree.FS(), ".")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, r := range releases {
+		if !r.IsDir() {
+			t.Fatalf("%s: expected a release directory", r.Name())
+		}
 		report.Libraries[r.Name()] = &libraryResult{Statuses: map[string]int{}, PrecisionLoss: map[string]int{}, Low: map[string][]string{}, Gaps: map[string]string{}}
 	}
 
@@ -113,22 +153,22 @@ func TestPHPTaintLibraryCorpus(t *testing.T) {
 	var workers sync.WaitGroup
 	for range min(runtime.GOMAXPROCS(0), 4) {
 		workers.Go(func() {
-			for path := range paths {
-				rel, err := filepath.Rel(root, path)
+			for rel := range paths {
+				id, _, _ := strings.Cut(rel, "/")
+				library := report.Libraries[id]
+				if library == nil {
+					t.Errorf("%s: release appeared during scan", rel)
+					continue
+				}
+				data, taint, err := analyzeLibraryFile(tree, rel)
 				if err != nil {
 					t.Error(err)
 					continue
 				}
-				data, taint, err := analyzeLibraryFile(path)
-				if err != nil {
-					t.Error(err)
-					continue
-				}
-				judge := func() phpTaintJudgment { return judgePHPTaintWithYARA(scanner, path, data, 16<<20) }
+				judge := func() phpTaintJudgment { return judgePHPTaintWithYARA(scanner, rel, data, 16<<20) }
 				withRules, without := decidePHPTaint(taint, judge), decidePHPTaint(taint, noYARA)
 
 				mu.Lock()
-				library := report.Libraries[strings.Split(filepath.ToSlash(rel), "/")[0]]
 				library.Files++
 				library.Statuses[taint.Status.String()]++
 				for _, loss := range taint.PrecisionLoss {
@@ -150,17 +190,24 @@ func TestPHPTaintLibraryCorpus(t *testing.T) {
 					t.Errorf("%s: reported with the shipped rules: %+v", rel, withRules)
 				}
 				if without.reported {
+					if without.severity != alert.Warning || without.unjudged == "" {
+						t.Errorf("%s: expected an unjudged Warning without YARA, got %+v", rel, without)
+					}
 					warned = append(warned, rel)
 				}
 				mu.Unlock()
 			}
 		})
 	}
-	walkErr := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-		if err == nil && entry.Type().IsRegular() {
-			paths <- path
+	walkErr := fs.WalkDir(tree.FS(), ".", func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
 		}
-		return err
+		if !entry.Type().IsRegular() {
+			return fmt.Errorf("%s: unexpected non-regular file", path)
+		}
+		paths <- path
+		return nil
 	})
 	close(paths)
 	workers.Wait()
@@ -174,6 +221,9 @@ func TestPHPTaintLibraryCorpus(t *testing.T) {
 	}
 	if walkErr != nil {
 		t.Fatal(walkErr)
+	}
+	if err := report.checkInventory(manifest.Sources); err != nil {
+		t.Error(err)
 	}
 	slices.Sort(low)
 	slices.Sort(warned)
@@ -194,16 +244,14 @@ func TestPHPTaintLibraryCorpus(t *testing.T) {
 	}
 }
 
-// analyzeLibraryFile does not read a file the analyzer would refuse for its size.
-func analyzeLibraryFile(path string) ([]byte, phptaint.Report, error) {
-	info, err := os.Lstat(path)
+// Read one byte past the limit so even oversize gaps require a readable file.
+func analyzeLibraryFile(tree *os.Root, path string) ([]byte, phptaint.Report, error) {
+	f, err := tree.Open(path)
 	if err != nil {
 		return nil, phptaint.Report{}, err
 	}
-	if info.Size() > phptaint.MaxSourceBytes {
-		return nil, phptaint.Report{Status: phptaint.StatusOversize}, nil
-	}
-	data, err := os.ReadFile(path)
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, phptaint.MaxSourceBytes+1))
 	if err != nil {
 		return nil, phptaint.Report{}, err
 	}
@@ -219,12 +267,42 @@ func TestPHPTaintUnresolvedShapesWithShippedRules(t *testing.T) {
 	for _, flow := range taintFlows {
 		for _, s := range unresolvedShapes {
 			src := shapeSource(flow.source, s)
-			got := decidePHPTaint(phptaint.Analyze(context.Background(), src), func() phpTaintJudgment {
+			taint := phptaint.Analyze(context.Background(), src)
+			judged := false
+			got := decidePHPTaint(taint, func() phpTaintJudgment {
+				judged = true
 				return judgePHPTaintWithYARA(scanner, "a.php", src, 16<<20)
 			})
-			if want := flow.name == "inside eval"; got.reported != want || got.unjudged != "" {
-				t.Errorf("%s, %s: got %+v, want reported=%t", s.name, flow.name, got, want)
+			want := flow.name == "inside eval"
+			if !judged || got.gap || got.unjudged != "" || got.reported != want ||
+				(len(got.rules) > 0) != want || (want && got.severity != alert.High) {
+				t.Errorf("%s, %s: status=%s judged=%t got %+v, want reported=%t", s.name, flow.name, taint.Status, judged, got, want)
 			}
+		}
+	}
+}
+
+func TestPHPTaintLibraryInventory(t *testing.T) {
+	sources := []corpusgate.Source{{ID: "one", Files: 2}, {ID: "two", Files: 3}}
+	for _, tc := range []struct {
+		name    string
+		files   map[string]int
+		wantErr bool
+	}{
+		{"complete", map[string]int{"one": 2, "two": 3}, false},
+		{"missing release", map[string]int{"one": 2}, true},
+		{"empty release", map[string]int{"one": 2, "two": 0}, true},
+		{"missing input", map[string]int{"one": 2, "two": 2}, true},
+		{"wrong release", map[string]int{"one": 2, "other": 3}, true},
+		{"extra release", map[string]int{"one": 2, "two": 3, "other": 1}, true},
+		{"same total", map[string]int{"one": 3, "two": 2}, true},
+	} {
+		report := libraryReport{Libraries: map[string]*libraryResult{}}
+		for id, files := range tc.files {
+			report.Libraries[id] = &libraryResult{Files: files}
+		}
+		if err := report.checkInventory(sources); (err != nil) != tc.wantErr {
+			t.Errorf("%s: checkInventory error = %v, want error %t", tc.name, err, tc.wantErr)
 		}
 	}
 }

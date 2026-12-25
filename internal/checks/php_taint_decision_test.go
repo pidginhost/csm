@@ -55,6 +55,7 @@ func decidePHPTaint(report phptaint.Report, judge func() phpTaintJudgment) phpTa
 // judgePHPTaintWithYARA scans the bytes the analyzer read. Anything short of
 // one completed scan under unchanged rules is no judgment at all.
 func judgePHPTaintWithYARA(b yara.Backend, path string, data []byte, maxBytes int) phpTaintJudgment {
+	generation := yara.CacheGeneration()
 	if b == nil || b.RuleCount() == 0 {
 		return phpTaintJudgment{unjudged: "no rules loaded"}
 	}
@@ -67,12 +68,11 @@ func judgePHPTaintWithYARA(b yara.Backend, path string, data []byte, maxBytes in
 	if contenttype.IsArchiveFile(path, data) {
 		return phpTaintJudgment{unjudged: "archive"}
 	}
-	generation := yara.CacheGeneration()
 	matches, err := yara.ScanBytesChecked(b, path, data)
 	if err != nil {
 		return phpTaintJudgment{unjudged: "scan failed"}
 	}
-	if generation != yara.CacheGeneration() || b.RuleCount() == 0 {
+	if b.RuleCount() == 0 || generation != yara.CacheGeneration() {
 		return phpTaintJudgment{unjudged: "rules changed"}
 	}
 	var rules []string
@@ -89,14 +89,20 @@ func judgePHPTaintWithYARA(b yara.Backend, path string, data []byte, maxBytes in
 }
 
 type fakeRules struct {
-	count   int
-	matches []yara.Match
-	err     error
-	reload  bool
-	scans   int
+	count         int
+	matches       []yara.Match
+	err           error
+	reload        bool
+	reloadOnCount bool
+	scans         int
 }
 
-func (f *fakeRules) RuleCount() int                { return f.count }
+func (f *fakeRules) RuleCount() int {
+	if f.reloadOnCount && f.scans > 0 {
+		yara.InvalidateCaches()
+	}
+	return f.count
+}
 func (f *fakeRules) Reload() error                 { return nil }
 func (f *fakeRules) ScanBytes([]byte) []yara.Match { return f.matches }
 func (f *fakeRules) ScanBytesChecked([]byte) ([]yara.Match, error) {
@@ -140,13 +146,18 @@ func TestDecidePHPTaint(t *testing.T) {
 		{"low without a match", flows(low), &miss, phpTaintDecision{}},
 		{"low not judged", flows(low), &unjudged, phpTaintDecision{reported: true, severity: alert.Warning, unjudged: "x"}},
 	} {
+		asked := 0
 		got := decidePHPTaint(tc.report, func() phpTaintJudgment {
+			asked++
 			if tc.judge == nil {
 				t.Errorf("%s: YARA asked", tc.name)
 				return phpTaintJudgment{}
 			}
 			return *tc.judge
 		})
+		if tc.judge != nil && asked != 1 {
+			t.Errorf("%s: YARA asked %d times, want once", tc.name, asked)
+		}
 		if got.gap != tc.want.gap || got.reported != tc.want.reported || got.severity != tc.want.severity ||
 			got.unjudged != tc.want.unjudged || !slices.Equal(got.rules, tc.want.rules) {
 			t.Errorf("%s: got %+v, want %+v", tc.name, got, tc.want)
@@ -171,6 +182,7 @@ func TestJudgePHPTaintWithYARA(t *testing.T) {
 		{"unchecked backend", "a.php", nil, uncheckedRules{}, nil, false},
 		{"scan error with a hit", "a.php", nil, &fakeRules{count: 1, matches: []yara.Match{match("a", "high")}, err: errors.New("x")}, nil, false},
 		{"rules reloaded", "a.php", nil, &fakeRules{count: 1, matches: []yara.Match{match("a", "high")}, reload: true}, nil, false},
+		{"reload during final count", "a.php", nil, &fakeRules{count: 1, reloadOnCount: true}, nil, false},
 		{"too large", "a.php", make([]byte, 65), &fakeRules{count: 1}, nil, false},
 		{"archive by name and bytes", "a.zip", zip, &fakeRules{count: 1}, nil, false},
 		{"archive bytes only", "a.php", zip, &fakeRules{count: 1}, nil, true},
@@ -180,6 +192,9 @@ func TestJudgePHPTaintWithYARA(t *testing.T) {
 		{"sorted once each", "a.php", nil, &fakeRules{count: 1, matches: []yara.Match{match("b", "HIGH"), match("a", "Critical"), match("b", "high")}}, []string{"a", "b"}, true},
 	} {
 		got := judgePHPTaintWithYARA(tc.backend, tc.path, tc.data, 64)
+		if b, ok := tc.backend.(*fakeRules); ok && tc.judged && b.scans != 1 {
+			t.Errorf("%s: %d checked scans, want one", tc.name, b.scans)
+		}
 		if (got.unjudged == "") != tc.judged || !slices.Equal(got.rules, tc.rules) {
 			t.Errorf("%s: got %+v", tc.name, got)
 		}

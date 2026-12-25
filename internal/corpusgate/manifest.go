@@ -77,8 +77,10 @@ const LibraryManifestVersion = 1
 // LibraryManifest pins public releases that measure how the PHP taint
 // analyzer grades third-party libraries. They prove nothing about a CMS, so
 // a source here must not name one.
+// The old version 1 CMS manifest also had no cms fields. Give library
+// versions their own key so those archives cannot pass as libraries.
 type LibraryManifest struct {
-	Version int      `json:"version"`
+	Version int      `json:"library_version"`
 	Sources []Source `json:"sources"`
 }
 

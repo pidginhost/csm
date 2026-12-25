@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"flag"
@@ -50,9 +51,23 @@ func run(manifestPath, cache, destination, output string, stdout io.Writer) erro
 }
 
 func runLibraries(manifestPath, cache, destination, output string, stdout io.Writer) error {
-	var manifest corpusgate.LibraryManifest
-	if err := readManifest(manifestPath, destination, output, &manifest); err != nil {
+	// A string would lose the distinction between absent, empty and null.
+	var input struct {
+		Version int `json:"library_version"`
+		Sources []struct {
+			corpusgate.Source
+			CMS json.RawMessage `json:"cms"`
+		} `json:"sources"`
+	}
+	if err := readManifest(manifestPath, destination, output, &input); err != nil {
 		return err
+	}
+	manifest := corpusgate.LibraryManifest{Version: input.Version}
+	for _, s := range input.Sources {
+		if s.CMS != nil {
+			return fmt.Errorf("source %q: a library must not declare a cms", s.ID)
+		}
+		manifest.Sources = append(manifest.Sources, s.Source)
 	}
 	rows, err := corpusgate.PrepareLibraries(context.Background(), manifest, cache, destination)
 	if err != nil {
@@ -75,7 +90,15 @@ func readManifest(path, destination, output string, manifest any) error {
 	if err != nil {
 		return err
 	}
-	return json.Unmarshal(data, manifest)
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(manifest); err != nil {
+		return err
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		return fmt.Errorf("unexpected data after corpus manifest")
+	}
+	return nil
 }
 
 func writeEvidence(output, name string, value any) error {

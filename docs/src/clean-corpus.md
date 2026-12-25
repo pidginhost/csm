@@ -6,7 +6,7 @@ No downloaded PHP or JavaScript is executed.
 
 ## Running the gate locally
 
-Run the same gate locally with the Go toolchain from `go.mod` and the matching YARA-X C library installed:
+Run the same gate locally with `jq`, the Go toolchain from `go.mod` and the matching YARA-X C library installed:
 
 ```bash
 bash scripts/clean-corpus-test.sh
@@ -14,7 +14,7 @@ bash scripts/clean-corpus-test.sh
 
 The script compares the installed C library version with both the Go binding pin and the production builder pin. It then runs six gates: YARA, YAML signatures, PHP taint, JavaScript taint, PHP content analysis and the library releases.
 
-Ordinary unit tests can run without the downloaded corpus. The required job sets `CSM_CORPUS_REQUIRED=1`, so a missing corpus is fatal there.
+Ordinary unit tests can run without the downloaded corpus. The required job sets `CSM_CORPUS_REQUIRED=1`, so a missing corpus is fatal there. The script requires a pass from each selected test and a fresh report from each engine.
 
 ## What the corpus contains
 
@@ -48,26 +48,26 @@ Both taint gates also need their corpus inventory checks to pass. [How many file
 
 ## Library releases
 
-`scripts/clean-corpus/libraries.json` pins 16 more releases: template engines, SDKs, plugins and applications that load and run their own files. Only the PHP taint analyzer reads them. They show how often it cannot tell whether a fetched path is local.
+`scripts/clean-corpus/libraries.json` pins 16 more releases: template engines, SDKs, plugins and applications that load and run their own files. They show how often PHP taint analysis cannot tell whether a fetched path is local. YARA checks the unresolved flows.
 
-The gate reads all 29,226 files and compares three results exactly, in both directions:
+The gate checks that every release is present and reads the exact file count pinned for each one, 29,226 files in total. For oversized files it reads one byte past the analysis limit. It requires all of the following.
 
-- the 8 files with a flow whose source stays unresolved. No other file may have a flow,
-- the 13 files the analyzer cannot finish, with the reason,
-- at least one completed analysis in every release.
+- Exactly 8 known files have unresolved flows. No other file may have a flow.
+- Exactly 13 known files have unfinished analyses, each with its expected reason.
+- Every release has at least one completed analysis.
 
-It also measures a proposed change to reporting. Under that proposal an unresolved flow alone would be reported only when a YARA rule of high or critical severity matches the same file, or when YARA cannot judge the file. None of the 8 files matches a shipped rule. The proposal is not active: these flows are still reported as Warnings.
+It also measures a proposed change to reporting. Under that proposal an unresolved flow alone would be reported only when a YARA rule of high or critical severity matches the same file, or when YARA cannot judge the file. None of the 8 files matches a high or critical shipped rule. The proposal is not active: these flows are still reported as Warnings.
 
 Two sets of small test files go with it. Downloaders with an address the analyzer can read must grade High without YARA. Downloaders with an address it cannot read record what the proposal would no longer report.
 
-A library belongs to no CMS, so its manifest entry has no `cms` field, and it is no evidence of CMS coverage. Its archives have their own folder inside the archive cache.
+Library manifests use `library_version` instead of the CMS manifest field `version`. They cannot declare `cms` or `pending` and give no evidence of CMS coverage.
 
 ## Results the job keeps
 
 `corpus-results/` is retained for one year, including on failures:
 
 - `manifest.json` identifies the authenticated archives and licenses.
-- `inventory.json` lists every extracted file, its size and SHA-256.
+- `inventory.json` lists every extracted CMS file, its size and SHA-256.
 - `engines.txt` records the commit, toolchain, YARA-X and parser versions.
 - `phptaint-libraries.json` lists the counts, unresolved files, matching rules and unfinished files per library release, and `libraries.json` identifies those archives.
 - Engine JSON reports include counts, per-rule hits including zeroes, thresholds, and taint status counts.
@@ -117,11 +117,11 @@ Each archive is verified before it is extracted into a new private directory. Th
 
 Archives are cached under their checksum, so editing metadata or adding a source downloads only the new pins. A corrupt cache entry is replaced with a verified download. Unverified downloads never enter the reusable cache.
 
-`CSM_CORPUS_ARCHIVE_CACHE` selects the cache directory. The tool reserves its `.csm-corpus-v1` subdirectory for checksum-named archives, temporary downloads and a persistent lock. Do not put other files in that subdirectory.
+`CSM_CORPUS_ARCHIVE_CACHE` selects the cache directory. The tool reserves `.csm-corpus-v1` for CMS releases and `.csm-libraries-v1` for libraries. Each has its own checksum-named archives, temporary downloads and lock. Do not put other files in these subdirectories.
 
-Cleanup only touches generated archive and temporary names in that subdirectory. It never touches ZIPs elsewhere in the configured directory, and never symlink targets. A symlinked managed directory is refused.
+Cleanup only touches generated archive and temporary names in the selected subdirectory. It never touches ZIPs elsewhere in the configured directory, and never symlink targets. A symlinked managed directory is refused.
 
-Concurrent preparations that share a cache fail with a busy error. Retry after the active run finishes.
+Concurrent preparations that share a cache and mode fail with a busy error. Retry after the active run finishes.
 
 Before fetching, the tool prunes interrupted downloads and managed archives whose pin is gone from the manifest. It does so even if preparation later fails. GitLab saves verified downloads and cleanup on failed jobs too, so retries retain progress without accumulating retired pins.
 

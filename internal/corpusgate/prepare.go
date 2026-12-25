@@ -52,19 +52,19 @@ func Prepare(ctx context.Context, manifest Manifest, cache, destination string) 
 	if err := manifest.Validate(); err != nil {
 		return nil, err
 	}
-	return prepareSources(ctx, manifest.Sources, cache, destination)
+	return prepareSources(ctx, manifest.Sources, cache, archiveCacheDir, destination)
 }
 
-// PrepareLibraries does the same for a library manifest. Give it a cache of
-// its own: preparing one manifest prunes archives that only another one pins.
+// PrepareLibraries does the same for a library manifest. Its cache namespace
+// keeps pruning independent even when both modes use the same cache root.
 func PrepareLibraries(ctx context.Context, manifest LibraryManifest, cache, destination string) ([]File, error) {
 	if err := manifest.Validate(); err != nil {
 		return nil, err
 	}
-	return prepareSources(ctx, manifest.Sources, cache, destination)
+	return prepareSources(ctx, manifest.Sources, cache, libraryCacheDir, destination)
 }
 
-func prepareSources(ctx context.Context, sources []Source, cache, destination string) ([]File, error) {
+func prepareSources(ctx context.Context, sources []Source, cache, namespace, destination string) ([]File, error) {
 	if err := os.Mkdir(destination, 0700); err != nil {
 		return nil, fmt.Errorf("new corpus directory: %w", err)
 	}
@@ -76,7 +76,7 @@ func prepareSources(ctx context.Context, sources []Source, cache, destination st
 		return nil, err
 	}
 	defer func() { _ = cacheRoot.Close() }()
-	managed, lock, err := openArchiveCache(cacheRoot)
+	managed, lock, err := openArchiveCache(cacheRoot, namespace)
 	if err != nil {
 		return nil, err
 	}
