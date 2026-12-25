@@ -299,7 +299,7 @@ func TestApacheFilePatternsWithVariableExtensions(t *testing.T) {
 			t.Errorf("%s on %s: got %t", tc.open, tc.file, got)
 		}
 		findings, _ := auditHtaccessLegacyContent("/home/alice/public_html/.htaccess", body, nil, nil)
-		if want := !strings.Contains(tc.open, `\.php$`); (len(findings) != 0) != want {
+		if want := !strings.Contains(tc.open, `\.php`); (len(findings) != 0) != want {
 			t.Errorf("%s: findings %v", tc.open, findings)
 		}
 	}
@@ -315,11 +315,59 @@ func TestApacheVersionedPHPFiles(t *testing.T) {
 			t.Errorf("missing %s", file)
 		}
 	}
-	if overlay.executes("a.php99") || overlay.executes("a.png") {
+	if overlay.executes("a.png") {
 		t.Error("versioned PHP pattern matched unrelated files")
 	}
 	if findings, _ := auditHtaccessLegacyContent("/home/alice/public_html/.htaccess", body, nil, nil); len(findings) != 0 {
 		t.Errorf("standard PHP handler flagged: %v", findings)
+	}
+}
+
+// Sites select their PHP version with many spellings of the same pattern.
+// None of them is a remap, but a loose one also reaches "a.php.jpg".
+func TestPatternsThatNameOnlyPHPAreNotRemaps(t *testing.T) {
+	for _, pattern := range []string{
+		`\.php[345]?$`, `\.php[0-9]*$`, `\.php\d*$`, `\.php(5|7)?$`, `\.php74$`, `\.(php|php[3-8]|phtml)$`,
+		`(\.php|\.phtml)$`, `(?i:\.php)$`, `\.(?i:php|phtml)$`, `^index\.php[57]$`, `\.php[57]$|\.phtml$`,
+		`\.php`, `\.(php|phtml)`,
+	} {
+		body := []byte(`<FilesMatch "` + pattern + "\">\nSetHandler application/x-httpd-php\n</FilesMatch>\n")
+		if findings, _ := auditHtaccessLegacyContent("/home/alice/public_html/.htaccess", body, nil, nil); len(findings) != 0 {
+			t.Errorf("%s: %v", pattern, findings)
+		}
+		overlay := phpHandlerOverlay{}.mergeHtaccess(body)
+		if overlay.executes("a.png") {
+			t.Errorf("%s: every file counts as PHP", pattern)
+		}
+		if strings.HasSuffix(pattern, ")") || strings.HasSuffix(pattern, "p") {
+			if !overlay.executes("a.php.jpg") {
+				t.Errorf("%s: a.php.jpg runs as PHP but is not scanned", pattern)
+			}
+		} else if strings.Contains(pattern, `\d*`) && !overlay.executes("a.php74") {
+			t.Errorf("%s: a.php74 runs as PHP but is not scanned", pattern)
+		}
+	}
+	for _, pattern := range []string{`\.php\.jpg$`, `\.(php|jpg)$`, `\.php[a-z]$`, `\.php|logo`, `\.(php[57]|inc)$`, `\.php[57]$|\.jpg$`} {
+		body := []byte(`<FilesMatch "` + pattern + "\">\nSetHandler application/x-httpd-php\n</FilesMatch>\n")
+		if findings, _ := auditHtaccessLegacyContent("/home/alice/public_html/.htaccess", body, nil, nil); len(findings) == 0 {
+			t.Errorf("%s: the remap is not reported", pattern)
+		}
+	}
+}
+
+func TestAddressWithoutAHostIsNoLoader(t *testing.T) {
+	if got := extractMaliciousScriptURL(`<script src="https:// /a.js"></script>`); got != "" {
+		t.Errorf("found %q", got)
+	}
+}
+
+func TestLoaderThatCannotBeRemovedStaysReported(t *testing.T) {
+	value := `<script src="` + loader + `" data-src="https://www.google.com/a.js">window.x = 1</script>`
+	if cleaned, refusal := cleanOptionValue("widget_text", value); refusal == "" {
+		t.Errorf("cleaned to %q", cleaned)
+	}
+	if !optionInjectionRemains("widget_text", value) {
+		t.Error("the loader is no longer reported")
 	}
 }
 

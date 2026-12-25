@@ -31,13 +31,6 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - A crafted folder name can no longer make a later upload look like a known file.
 - A long mail header no longer hides a message from the PHP mail abuse checks.
 - CSM now rejects a downloaded Cloudflare list that contains an implausibly wide range, and keeps the last good one.
-- Database checks find script loaders in separate markup fragments and preserve escaped content during automatic cleanup.
-- CSM checks files that Apache runs as PHP even when the file extension varies or more text follows it.
-- Spam redirects with quoted patterns or apostrophes in the address are now reported.
-- Phishing checks no longer cut page titles short at text that resembles a closing tag.
-- File checks keep quoted text in older baselines separate from new uploads.
-- Long mail fields now retain a bounded prefix and report incomplete coverage even on a single line.
-- CSM rejects Cloudflare lists containing IPv4 addresses written in IPv6 form.
 
 ### Added
 
@@ -84,8 +77,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM now recognizes PHP that saves a download and runs it under another name of the same path constant.
 - CSM no longer reports ModSecurity as active when the web server configuration only mentions it in a path or condition.
 - Large Rspamd histories now count toward IP reputation instead of being ignored.
-- ModSecurity status now recognizes more Apache and cPanel layouts and ignores commented LiteSpeed settings.
-- Rspamd history no longer counts repeated fields twice or accepts partial replies with trailing data.
+- ModSecurity status now recognizes more Apache and cPanel layouts.
 
 ## [4.23.0] - 2026-12-24
 

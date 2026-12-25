@@ -305,7 +305,7 @@ var (
 	scriptSrcRe   = regexp.MustCompile(`(?i)src\s*=\s*["']?((?:https?:)?//[^"'\s<>]+)`)
 	scriptStartRe = regexp.MustCompile(`(?i)<script[\s/]`)
 	// A change of scheme can start an authority even without both slashes.
-	browserURLRe = regexp.MustCompile(`(?i)^(?:(https?:)/*|//+)([^/].*)`)
+	browserURLRe = regexp.MustCompile(`(?i)^(?:(https?:)/*|//+)([^/\s].*)`)
 
 	// A browser drops tabs and line breaks from an address and reads a
 	// backslash as a slash.
