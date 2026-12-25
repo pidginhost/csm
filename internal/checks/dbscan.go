@@ -314,6 +314,12 @@ func CheckDatabaseContent(ctx context.Context, _ *config.Config, st *state.Store
 	// database are affected installs too, but must not repeat its queries.
 	seenDatabases := make(map[string]string, len(wpConfigs))
 	completedScopes := make(map[string]bool)
+	spamGroups := make(map[string]*spamScanGroup)
+	defer func() {
+		for _, group := range spamGroups {
+			group.finish(ctx)
+		}
+	}()
 	// scopeRoots are the sites that lead to each database.
 	scopeRoots := make(map[string][]string)
 	for _, wpConfig := range wpConfigs {
@@ -368,7 +374,12 @@ func CheckDatabaseContent(ctx context.Context, _ *config.Config, st *state.Store
 		// limits, which already emit a separate account-specific finding.
 		queryCtx, contentIncomplete := withIncompleteCheckCollector(ctx)
 		creds.queryCtx = queryCtx
-		creds.queryState = new(dbQueryState)
+		group := spamGroups[scope]
+		if group == nil {
+			group = &spamScanGroup{db: store.Global()}
+			spamGroups[scope] = group
+		}
+		creds.queryState = &dbQueryState{configPath: wpConfig, spamGroup: group}
 		// Stamp each install's own slice before merging: the host-wide
 		// summary appended below must never inherit an owner.
 		installFindings := capPhantomAuthorFindings(wpInstallScanner(ctx, user, creds, prefix), maxPhantomAuthorsReported)
@@ -380,6 +391,7 @@ func CheckDatabaseContent(ctx context.Context, _ *config.Config, st *state.Store
 			}
 		}
 		findings = append(findings, stampTenantIDIfEmpty(installFindings, owners[wpConfig])...)
+		group.pending = group.pending || creds.queryState.postsRemaining
 		var reason string
 		switch {
 		case creds.queryState.failed:
@@ -526,7 +538,7 @@ func scanMultisiteSecondaryBlogs(ctx context.Context, user string, creds wpDBCre
 	if truncated {
 		rows = rows[:maxWPSecondaryBlogs]
 	}
-	for _, row := range rows {
+	for i, row := range rows {
 		if ctx.Err() != nil {
 			return findings
 		}
@@ -541,6 +553,9 @@ func scanMultisiteSecondaryBlogs(ctx context.Context, user string, creds wpDBCre
 			continue
 		}
 		sitePrefix := fmt.Sprintf("%s%s_", prefix, blogID)
+		if creds.queryState != nil {
+			creds.queryState.blogsLeft = len(rows) - i
+		}
 		findings = append(findings, scanWPBlog(user, creds, sitePrefix, prefix)...)
 	}
 	if truncated {
@@ -730,10 +745,18 @@ var runMySQLQuery = func(creds wpDBCreds, query string) []string {
 		Host:     creds.dbHost,
 		DBName:   creds.dbName,
 	}, query)
+	// Expiring the spam search must not halt independent detectors.
+	if context.Cause(parent) == errSpamBudget {
+		return nil
+	}
 	if err != nil {
 		creds.queryState.record(creds.queryStage, err)
 		markCheckIncomplete(creds.queryCtx, creds.queryCheck())
 		return nil
+	}
+	// Removing even one empty row turns a full page into apparent EOF.
+	if creds.queryStage == "spam_posts" {
+		return rows
 	}
 	out := make([]string, 0, len(rows))
 	for _, line := range rows {
@@ -1143,9 +1166,7 @@ func checkWPPosts(user string, creds wpDBCreds, prefix string) []alert.Finding {
 	spam := countWPSpamPosts(user, creds, prefix, postTypeExcl)
 	for _, sp := range dbSpamPatterns {
 		n := spam.total[sp.keyword]
-		// Until the pass ends, earlier findings are kept. Repeating one here
-		// could bring back a finding that was resolved in the meantime.
-		if n == 0 || (!spam.whole && !spam.fresh[sp.keyword]) {
+		if n == 0 {
 			continue
 		}
 		findings = append(findings, alert.Finding{

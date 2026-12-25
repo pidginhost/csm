@@ -57,6 +57,9 @@ func TestSpamScale_FullCountIsExact(t *testing.T) {
 		if !isSpamPostQuery(query) {
 			return nil
 		}
+		if strings.Contains(query, "ID > 1002") {
+			return nil
+		}
 		return []string{"1001\t" + cloaked, "1002\t" + cloaked}
 	}
 	t.Cleanup(func() { runMySQLQuery = prev })
@@ -121,6 +124,9 @@ func TestSpamScale_EachKeywordKeepsItsOwnIdentity(t *testing.T) {
 	}
 	runMySQLQuery = func(_ wpDBCreds, query string) []string {
 		if !isSpamPostQuery(query) {
+			return nil
+		}
+		if strings.Contains(query, fmt.Sprintf("ID > %d", 999+len(dbSpamPatterns))) {
 			return nil
 		}
 		var rows []string

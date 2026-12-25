@@ -598,9 +598,11 @@ Those rows hold plugin state and never site content. So neither host reputation 
 
 `db_spam_injection` reports published posts that hide a spam keyword from readers or link it to another site. CSM reads every published post that mentions one of the keywords, however many there are.
 
-- Each site has 30 seconds for this search in one scan. A larger site is reported as `posts_remaining` and the next scan continues where this one stopped. Edits to a post already read are seen in the next pass over the site.
-- Until all posts are read, the finding gives the number of posts as "at least" and earlier findings stay open.
-- A re-check reads all matching posts too. If it runs out of time before it finds spam, the finding stays open. An account scan can clear it.
+- Each site has 30 seconds per scan for this search. Blogs in a multisite network share that time. Each blog and login has its own saved position. If one finishes first, CSM checks its earlier work again while the others catch up.
+- If time runs out, CSM reports `posts_remaining` and resumes after the last fully checked post. When scans overlap, only one updates the position. A partial count covers only posts seen in that scan.
+- On the first resume, CSM fixes the last post ID for the pass so new posts cannot keep it running forever.
+- Before accepting a search that took several pages, CSM compares the matching post IDs and content hashes with the database in one query. If the results differ or a page is invalid, findings stay open and the next scan starts over.
+- A re-check starts from the beginning. It leaves the finding open if it finds spam or cannot confirm a complete search.
 
 #### Publishing floods, spam terms and phantom authors
 
@@ -686,7 +688,7 @@ The WordPress database scan reports what it could not fully inspect as `db_conte
 - `missing_credentials`
 - `unresolved_table_prefix`
 - `query_failed`
-- `posts_remaining`: the search for spam posts needs more time than one scan has. The next scan continues from there.
+- `posts_remaining` means the spam search ran out of time or another scan was already searching those posts.
 - `incomplete_content`
 
 [WordPress database scan coverage](#wordpress-database-scan-coverage) has the counting rules and explains which findings an incomplete scan keeps.
@@ -1568,7 +1570,7 @@ These rules apply to `db_content_scan_incomplete` and to the findings an incompl
 | An installation fails or is not discovered | It retains its findings. |
 | An older finding has no database scope | It stays until reobserved or until the whole scanner completes. CSM does not guess its database from message text. |
 | A multisite scan is partial | Findings are kept for its entire network. |
-| A site needs several scans to search its posts for spam | Its findings are kept until the scan that reads the last posts. |
+| A site needs several scans to search its posts for spam | Its findings stay open until the scan confirms the complete set of matching posts. |
 | Credential aliases share a database scope | All must complete before that scope can retire findings, regardless of scan order. |
 
 The alias rule includes an alias whose database and table prefix are known but whose login credentials are missing.

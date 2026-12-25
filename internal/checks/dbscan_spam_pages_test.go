@@ -2,12 +2,14 @@ package checks
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
@@ -23,6 +25,7 @@ const (
 
 var (
 	spamCursorRe = regexp.MustCompile(`\bID > (\d+)`)
+	spamEndRe    = regexp.MustCompile(`ID <= (\d+)`)
 	spamLimitRe  = regexp.MustCompile(`LIMIT (\d+)\)?$`)
 )
 
@@ -36,6 +39,16 @@ type spamPostsTable struct {
 }
 
 func (p *spamPostsTable) answer(query string, args ...any) ([]string, error) {
+	if strings.Contains(query, "SELECT MAX(ID)") {
+		return []string{strconv.Itoa(len(p.posts))}, nil
+	}
+	if strings.Contains(query, "SHA2(") {
+		rows := make([]string, len(p.posts))
+		for i, post := range p.posts {
+			rows[i] = fmt.Sprintf("%d\t%x", i+1, sha256.Sum256([]byte(post)))
+		}
+		return rows, nil
+	}
 	p.queries++
 	if p.fail != nil {
 		if err := p.fail(p.queries); err != nil {
@@ -52,8 +65,13 @@ func (p *spamPostsTable) answer(query string, args ...any) ([]string, error) {
 	if m := spamLimitRe.FindStringSubmatch(query); m != nil {
 		limit, _ = strconv.Atoi(m[1])
 	}
+	end := len(p.posts)
+	if m := spamEndRe.FindStringSubmatch(query); m != nil {
+		id, _ := strconv.Atoi(m[1])
+		end = min(end, id)
+	}
 	var rows []string
-	for i := after; i < len(p.posts) && len(rows) < limit; i++ {
+	for i := after; i < end && len(rows) < limit; i++ {
 		rows = append(rows, fmt.Sprintf("%d\t%s", i+1, p.posts[i]))
 	}
 	p.served += len(rows)
@@ -69,7 +87,7 @@ func isSpamPostQuery(query string) bool {
 func (p *spamPostsTable) serve(t *testing.T) {
 	t.Helper()
 	mysqlclient.SetPerAccountQueryForTest(func(ctx context.Context, _ mysqlclient.Creds, query string, args ...any) ([]string, error) {
-		if isSpamPostQuery(query) {
+		if isSpamPostQuery(query) || strings.Contains(query, "SELECT MAX(ID)") {
 			return p.answer(query, args...)
 		}
 		return databaseCoverageHealthyRows(query), ctx.Err()
@@ -155,8 +173,8 @@ func TestSpamScanChecksEveryKeywordInOnePass(t *testing.T) {
 			found++
 		}
 	}
-	if found != len(dbSpamPatterns) || table.queries != 1 {
-		t.Errorf("%d keywords reported from %d queries, want %d from 1", found, table.queries, len(dbSpamPatterns))
+	if found != len(dbSpamPatterns) || table.served != 1 || table.queries != 2 {
+		t.Errorf("%d keywords from %d posts and %d queries, want %d from one post and an empty tail", found, table.served, table.queries, len(dbSpamPatterns))
 	}
 }
 
@@ -330,35 +348,46 @@ func TestSpamScanEndsOnAnEndlessServer(t *testing.T) {
 
 // Blogs of a network share the time of their site, and each still moves on.
 func TestSpamScanBudgetIsPerSite(t *testing.T) {
-	withDatabaseCoverageInstalls(t, map[string]string{
-		"/home/alice/public_html/wp-config.php": databaseCoverageConfig("alice_wp") + "define('MULTISITE', true);",
-	}, nil)
-	withFreshStore(t)
-	const budget = 100 * time.Millisecond
-	withSpamScanBudget(t, budget)
-	queries := map[string]int{}
-	mysqlclient.SetPerAccountQueryForTest(func(_ context.Context, _ mysqlclient.Creds, query string, _ ...any) ([]string, error) {
-		if strings.Contains(query, "FROM wp_blogs") {
-			return []string{"2", "3"}, nil
+	synctest.Test(t, func(t *testing.T) {
+		withDatabaseCoverageInstalls(t, map[string]string{
+			"/home/alice/public_html/wp-config.php": databaseCoverageConfig("alice_wp") + "define('MULTISITE', true);",
+		}, nil)
+		withFreshStore(t)
+		const budget = 72 * time.Millisecond
+		withSpamScanBudget(t, budget)
+		queries := map[string]int{}
+		mysqlclient.SetPerAccountQueryForTest(func(ctx context.Context, _ mysqlclient.Creds, query string, _ ...any) ([]string, error) {
+			if strings.Contains(query, "FROM wp_blogs") {
+				return []string{"2", "3"}, nil
+			}
+			if !isSpamPostQuery(query) {
+				return databaseCoverageHealthyRows(query), nil
+			}
+			table := regexp.MustCompile(`FROM (\S+posts)`).FindStringSubmatch(query)[1]
+			queries[table]++
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(10 * time.Millisecond):
+			}
+			after := 0
+			if m := spamCursorRe.FindStringSubmatch(query); m != nil {
+				after, _ = strconv.Atoi(m[1])
+			}
+			rows := make([]string, dbSpamPageSize)
+			for i := range rows {
+				rows[i] = fmt.Sprintf("%d\t%s", after+i+1, harmlessSpamPost)
+			}
+			return rows, nil
+		})
+		t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
+		// Each blog spends its last fraction of a page waiting for the deadline.
+		start := time.Now()
+		got := scanSpamSite(t)
+		if got.complete || got.warning == "" || time.Since(start) > budget || queries["wp_posts"] != 4 || queries["wp_2_posts"] != 2 || queries["wp_3_posts"] != 2 {
+			t.Errorf("pages for each blog: %v in %s, coverage: %+v", queries, time.Since(start), got)
 		}
-		if !isSpamPostQuery(query) {
-			return databaseCoverageHealthyRows(query), nil
-		}
-		table := regexp.MustCompile(`FROM (\S+posts)`).FindStringSubmatch(query)[1]
-		queries[table]++
-		time.Sleep(10 * time.Millisecond)
-		after, _ := strconv.Atoi(spamCursorRe.FindStringSubmatch(query)[1])
-		rows := make([]string, dbSpamPageSize)
-		for i := range rows {
-			rows[i] = fmt.Sprintf("%d\t%s", after+i+1, harmlessSpamPost)
-		}
-		return rows, nil
 	})
-	t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
-	scanSpamSite(t)
-	if queries["wp_posts"] < 2 || queries["wp_2_posts"] != 1 || queries["wp_3_posts"] != 1 {
-		t.Errorf("pages for each blog: %v, want the budget on the first and one page for the others", queries)
-	}
 }
 
 func TestDBRecheckSpamReadsEveryPost(t *testing.T) {

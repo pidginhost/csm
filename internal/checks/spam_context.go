@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"context"
 	"regexp"
 	"strings"
 )
@@ -87,11 +88,29 @@ var externalSchemeRe = regexp.MustCompile(`^(?i)(https?:)?//`)
 // every keyword hit is a bare mention without cloaking context — the
 // caller should suppress the finding in that case.
 func contentHasSpamContext(content string, pattern dbSpamPattern) bool {
-	matches := spamKeywordMatchIndexes(pattern, content)
-	for _, m := range matches {
-		if hitHasSpamContext(content, m[0], m[1], pattern.keyword) {
+	return contentHasSpamContextUntil(context.Background(), content, pattern)
+}
+
+// Limit each regex search and check cancellation between hits. Even one
+// post can contain millions of ordinary mentions. Keep enough overlap for
+// a keyword crossing a chunk boundary, including UTF-8 case folds.
+func contentHasSpamContextUntil(ctx context.Context, content string, pattern dbSpamPattern) bool {
+	const chunk = 64 << 10
+	for start := 0; start < len(content) && ctx.Err() == nil; {
+		end := min(len(content), start+chunk+4*len(pattern.keyword))
+		hit := pattern.regex.FindStringIndex(content[start:end])
+		if hit == nil {
+			if end == len(content) {
+				break
+			}
+			start += chunk
+			continue
+		}
+		left, right := start+hit[0], start+hit[1]
+		if hasSpamWordBoundaries(content, left, right) && hitHasSpamContext(content, left, right, pattern.keyword) {
 			return true
 		}
+		start = right
 	}
 	return false
 }

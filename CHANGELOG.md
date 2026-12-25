@@ -26,6 +26,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - WordPress database checks now use each site's own login. `csm doctor` names a site whose login keeps failing.
 - A site whose configuration names the MySQL administrator no longer gets administrator access through CSM.
 - A spam post in a WordPress database can no longer hide behind many harmless posts about the same subject.
+- WordPress spam findings stay open when posts change during a search or the database returns incomplete results.
 - CSM ignores a database socket in a shared directory unless root or the database server owns it.
 - Database cleanup now refuses a database that the site's own login cannot change. Correct outdated logins in `wp-config.php` before cleaning.
 - PHP that runs downloaded code now raises a High alert when variables, constants, arrays, function calls, encoded text or the request supply the address.

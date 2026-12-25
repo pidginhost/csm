@@ -29,6 +29,9 @@ type dbQueryState struct {
 	regexTimeouts int
 	failures      map[string]int
 	// The blogs of a network share one site's time for the spam search.
+	configPath     string
+	spamGroup      *spamScanGroup
+	blogsLeft      int
 	spamTime       time.Duration
 	postsRemaining bool
 }
@@ -81,25 +84,17 @@ func (s *dbQueryState) failureCount() int {
 	return n
 }
 
-func (s *dbQueryState) isHalted() bool { return s != nil && s.halted }
-
-func (s *dbQueryState) spamTimeSpent() time.Duration {
-	if s == nil {
-		return 0
+func (s *dbQueryState) spamBudget(multisite bool) time.Duration {
+	left := dbSpamScanBudget - s.spamTime
+	if !multisite {
+		return left
 	}
-	return s.spamTime
-}
-
-func (s *dbQueryState) addSpamTime(d time.Duration) {
-	if s != nil {
-		s.spamTime += d
+	// The main blog runs before discovery. Reserve half for the network,
+	// then divide unused time among the remaining active blogs.
+	if s.blogsLeft == 0 {
+		return left / 2
 	}
-}
-
-func (s *dbQueryState) leavePostsRemaining() {
-	if s != nil {
-		s.postsRemaining = true
-	}
+	return left / time.Duration(s.blogsLeft)
 }
 
 func databaseQueryErrorClass(err error) (class string, code uint16, halt bool) {

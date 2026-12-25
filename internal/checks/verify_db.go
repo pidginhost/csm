@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/mysqlclient"
+	"github.com/pidginhost/csm/internal/store"
 )
 
 // Per-finding Re-check for the database-content family.
@@ -388,51 +389,33 @@ func verifyDBPostInjection(message, details string) VerifyResult {
 		return dbVerifyNotLocatable("WordPress site")
 	}
 	like := likeContains(mp.candidateToken())
-	where := fmt.Sprintf("(%s OR %s)", mp.likePredicate("post_content", "?"), mp.likePredicate("post_content_filtered", "?"))
-	matched, failed := anyPublishedPost(ctx, sites, []string{"post_content", "post_content_filtered"}, where, []any{like, like},
-		func(content string) bool { return postContentMatchesPattern(mp, content) })
-	if failed != nil {
-		return *failed
-	}
-	if matched {
-		return VerifyResult{Checked: true, Resolved: false, Detail: "an affected post still contains the injected pattern"}
-	}
-	return VerifyResult{Checked: true, Resolved: true, Detail: "no affected post still contains the injected pattern"}
-}
-
-// anyPublishedPost reports whether a column of any published post that
-// satisfies where also satisfies matches. It reads every such post of every
-// site, in pages. Anything that leaves a post unread is a failure, because the
-// caller resolves its finding when nothing matched.
-func anyPublishedPost(ctx context.Context, sites []wpDBCreds, columns []string, where string, args []any, matches func(string) bool) (bool, *VerifyResult) {
-	queryFailed := dbVerifyQueryError()
 	matched := false
 nextSite:
 	for _, site := range sites {
 		var afterID uint64
 		for {
 			rows, err := runDBVerifyQueryAs(site,
-				fmt.Sprintf("SELECT ID, %s FROM `%sposts` WHERE ID > ? AND post_status='publish' AND post_type NOT IN (%s) AND %s ORDER BY ID LIMIT %d",
-					strings.Join(columns, ", "), site.tablePrefix, nonScannablePostTypesSQLList(), where, dbVerifyPostSearchLimit),
-				append([]any{afterID}, args...)...)
+				fmt.Sprintf("SELECT ID, post_content, post_content_filtered FROM `%sposts` WHERE ID > ? AND post_status='publish' AND post_type NOT IN (%s) AND (%s OR %s) ORDER BY ID LIMIT %d",
+					site.tablePrefix, nonScannablePostTypesSQLList(), mp.likePredicate("post_content", "?"), mp.likePredicate("post_content_filtered", "?"), dbVerifyPostSearchLimit),
+				afterID, like, like)
 			if err != nil || len(rows) > dbVerifyPostSearchLimit {
-				return false, &queryFailed
+				return dbVerifyQueryError()
 			}
 			for _, row := range rows {
 				if ctx.Err() != nil {
-					return false, &queryFailed
+					return dbVerifyQueryError()
 				}
-				parts := strings.SplitN(row, "\t", len(columns)+1)
-				if len(parts) != len(columns)+1 {
-					return false, &VerifyResult{Checked: false, Detail: "database returned an unexpected post row; finding was not resolved"}
+				parts := strings.SplitN(row, "\t", 3)
+				if len(parts) != 3 {
+					return VerifyResult{Checked: false, Detail: "database returned an unexpected post row; finding was not resolved"}
 				}
 				id, err := strconv.ParseUint(strings.TrimSpace(parts[0]), 10, 64)
 				if err != nil || id <= afterID {
-					return false, &VerifyResult{Checked: false, Detail: "database returned an invalid post ID; finding was not resolved"}
+					return VerifyResult{Checked: false, Detail: "database returned an invalid post ID; finding was not resolved"}
 				}
 				afterID = id
 				for _, field := range parts[1:] {
-					if matches(mysqlclient.BatchUnescape(field)) {
+					if postContentMatchesPattern(mp, mysqlclient.BatchUnescape(field)) {
 						matched = true
 						continue nextSite
 					}
@@ -444,9 +427,12 @@ nextSite:
 		}
 	}
 	if ctx.Err() != nil {
-		return false, &queryFailed
+		return dbVerifyQueryError()
 	}
-	return matched, nil
+	if matched {
+		return VerifyResult{Checked: true, Resolved: false, Detail: "an affected post still contains the injected pattern"}
+	}
+	return VerifyResult{Checked: true, Resolved: true, Detail: "no affected post still contains the injected pattern"}
 }
 
 func postContentMatchesPattern(mp dbMalwarePattern, content string) bool {
@@ -482,10 +468,20 @@ func verifyDBSpamInjection(message, details string) VerifyResult {
 	if !ok {
 		return dbVerifyNotLocatable("WordPress site")
 	}
-	matched, failed := anyPublishedPost(ctx, sites, []string{"post_content"}, "post_content LIKE ?", []any{sp.likeFragment},
-		func(content string) bool { return contentHasSpamContext(content, sp) })
-	if failed != nil {
-		return *failed
+	matched := false
+	for _, site := range sites {
+		reader := spamPostReader{
+			table: "`" + site.tablePrefix + "posts`",
+			limit: dbVerifyPostSearchLimit,
+			query: func(sql string) ([]string, error) { return runDBVerifyQueryAs(site, sql) },
+		}
+		found, err := reader.read(ctx, new(store.ScanCursorRecord), nonScannablePostTypesSQLList(), func(content string) (bool, error) {
+			return contentHasSpamContextUntil(ctx, content, sp), ctx.Err()
+		})
+		if err != nil || spamReadError(ctx) != nil {
+			return dbVerifyQueryError()
+		}
+		matched = matched || found
 	}
 	if !matched {
 		return VerifyResult{Checked: true, Resolved: true, Detail: fmt.Sprintf("no published post still contains cloaked spam keyword %q", keyword)}

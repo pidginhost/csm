@@ -48,6 +48,11 @@ type ScanCursorRecord struct {
 	// Hits counts what the pass has found so far, by name (database spam
 	// cursor only, where LastPath is the last post ID).
 	Hits map[string]int `json:"hits,omitempty"`
+	// Bound a growing table and verify that the posts behind LastPath
+	// still have the same IDs and content before retiring findings.
+	SpamEnd    uint64 `json:"spam_end,omitempty"`
+	SpamRows   int    `json:"spam_rows,omitempty"`
+	SpamDigest string `json:"spam_digest,omitempty"`
 }
 
 // scanCursorKey builds the bucket key for a (account, check) pair.
