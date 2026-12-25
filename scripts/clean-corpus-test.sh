@@ -47,7 +47,7 @@ required=(
     jstaint.TestCorpusGate
     checks.TestPHPContentAgainstCleanCorpus
     checks.TestDecidePHPTaint
-    checks.TestJudgePHPTaintWithYARA
+    checks.TestYARASnapshotJudge
     checks.TestPHPTaintDropperShapesWithoutYARA
     checks.TestPHPTaintProductionShapesWithoutYARA
     checks.TestPHPTaintLibraryInventory

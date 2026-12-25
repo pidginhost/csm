@@ -65,7 +65,7 @@ func shapeSource(flow string, s taintShape) []byte {
 	return []byte("<?php " + strings.ReplaceAll(src, "URL", shapeURL))
 }
 
-func noYARA() phpTaintJudgment { return judgePHPTaintWithYARA(nil, "", nil, 0) }
+func noYARA() phpTaintJudgment { return (&yaraSnapshot{}).judge(context.Background()) }
 
 // A dropper with a readable address must not depend on YARA. An address
 // the analyzer cannot read stays a Warning while YARA cannot judge it.

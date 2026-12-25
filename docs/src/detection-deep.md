@@ -309,7 +309,7 @@ When comparing the write and include paths, CSM resolves constants using the nam
 | `curl_exec`, `curl_multi_getcontent`, `wp_remote_get`, `wp_remote_retrieve_body`, `fsockopen` | Always, whatever the argument. |
 | `file_get_contents`, `fopen` | When the path can carry an HTTP, HTTPS, FTP, FTPS, `php://input`, or `data://` scheme, or starts with a value the requester sends. |
 
-`file_get_contents` and `fopen` are dual-use. Only these two calls have their path inspected. A path written in the call that is clearly local is a local read. A path that cannot be resolved either way is reported as a Warning (see [Severity](#severity)).
+`file_get_contents` and `fopen` are dual-use. Only these two calls have their path inspected. A path written in the call that is clearly local is a local read. A path that cannot be resolved either way needs a second opinion from YARA (see [Severity](#severity)).
 
 #### How the path is followed
 
@@ -343,7 +343,7 @@ Constant and class names follow the namespace and imports in effect at the read.
 
 A request value counts when the path begins with it: a query, form or cookie value, or a request header. Behind a fixed directory it does not, because the requester then cannot choose another server.
 
-The analyzer does not follow a path through object properties, closure parameters, values returned by helpers or text functions other than those listed. Such a path stays unresolved, and so does one held in a variable that is in fact local.
+The analyzer does not follow a path through object properties, closure parameters, values returned by helpers or text functions other than those listed. Such a path stays unresolved, and so does one held in a variable that is in fact local. [Unresolved sources](#unresolved-sources) says what happens then.
 
 Not every `php://` stream counts as remote:
 
@@ -361,9 +361,38 @@ A finding's severity follows how firmly the source was shown to be remote.
 |----------|----------|
 | A decoder-confirmed remote fetch reaches execution | Critical |
 | The fetch reads a remote URL, or a path the requester chooses | High |
-| A dual-use call whose path could not be resolved either way | Warning, for review |
+| Only calls whose path could not be resolved, and a YARA rule matches the file | High |
+| Only calls whose path could not be resolved, and YARA could not check the file | Warning, for review |
 
-When one file contains several flows, its strongest flow sets the severity. Legitimate template compilers and cache layers land in the Warning group, so it stays visible without paging anyone.
+When one file contains several flows, its strongest flow sets the severity.
+
+### Unresolved sources
+
+Template compilers and cache layers read a file and run it, so an unresolved path alone does not make a file suspicious. When a file has no stronger flow, CSM runs the YARA rules on the same content:
+
+| YARA result | What CSM does |
+|-------------|---------------|
+| A rule with `high` or `critical` severity matches | Reports the file as High and names the rules. |
+| The scan completes without such a match | Reports nothing and counts the file in the daemon log. |
+| YARA cannot judge the file | Reports a Warning that gives the reason. |
+
+YARA cannot judge a file when no rules are loaded, `yara_deep` is disabled, the scan fails, the rules change during it, or the file is an archive or over the scan size limit. A rule that declares no severity does not count as a match here.
+
+Files with a proven remote source never depend on YARA. Keep YARA rules loaded: a loader whose address the analyzer cannot read is otherwise reported only as a Warning.
+
+Each scheduled scan writes one line to the daemon log:
+
+```
+php taint: unresolved=3 unchecked=0 scan=complete
+```
+
+- `unresolved` counts files that were not reported, because YARA found nothing in them.
+- `unchecked` counts files reported as a Warning, because YARA could not judge them.
+- `scan` is `complete`, `partial` when the scan covered only part of the files, or `canceled`.
+
+A scan of files planted next to a detected one writes `php taint companion sweep:` with the same two counts, when either is above zero.
+
+An older Warning is cleared when the unchanged file is checked again and YARA finds nothing.
 
 ### Reading a flow
 

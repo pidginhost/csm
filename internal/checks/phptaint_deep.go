@@ -52,6 +52,7 @@ const (
 // counted as a clean file.
 type phpTaintGapCollector struct {
 	gapPathSet
+	phpTaintCounts
 	recordCoverage func([]string)
 	defeatInputs   [][sha256.Size]byte
 	defeatOverflow hash.Hash
@@ -175,34 +176,42 @@ func carryForwardPHPTaintFindings(prior []alert.Finding, gaps *phpTaintGapCollec
 // analyzePHPTaintSnapshot runs the PHP consumer on one complete in-memory
 // snapshot and converts the result into at most one finding. Only StatusAnalyzed
 // and StatusNotCandidate mean the file was examined; every other status is
-// recorded as a known-path coverage gap.
-func analyzePHPTaintSnapshot(ctx context.Context, path, contentSHA256 string, data []byte, gaps *phpTaintGapCollector) []alert.Finding {
+// recorded as a known-path coverage gap. judge is asked only about a file
+// whose flows all stayed unresolved.
+func analyzePHPTaintSnapshot(ctx context.Context, path, contentSHA256 string, data []byte, gaps *phpTaintGapCollector, judge func() phpTaintJudgment) []alert.Finding {
 	fileCtx, cancel := context.WithTimeout(ctx, phpTaintDeepPerFileTimeout)
 	report := runPHPTaintAnalysis(fileCtx, data)
 	cancel()
-	switch report.Status {
-	case phptaint.StatusAnalyzed:
-		if len(report.Results) == 0 {
-			return nil
-		}
-		return []alert.Finding{phpTaintDeepFinding(path, contentSHA256, report)}
-	case phptaint.StatusNotCandidate:
-		return nil
-	default:
+	d := decidePHPTaint(report, judge)
+	gaps.count(report, d)
+	if d.gap {
 		gaps.recordSnapshot(path, report.Status.String(), contentSHA256)
+	}
+	if !d.reported {
 		return nil
 	}
+	return []alert.Finding{phpTaintDeepFinding(path, contentSHA256, report, d)}
 }
 
 // phpTaintDeepFinding renders the single finding for one analyzed file. Every
 // display field is sanitized and bounded; FilePath keeps the exact live path
 // for remediation while only its display copy is sanitized.
-func phpTaintDeepFinding(path, contentSHA256 string, report phptaint.Report) alert.Finding {
+func phpTaintDeepFinding(path, contentSHA256 string, report phptaint.Report, d phpTaintDecision) alert.Finding {
 	flows := make([]string, 0, len(report.Results))
 	for _, res := range report.Results {
 		flows = append(flows, fmt.Sprintf("%s -> %s (%s, %s)", res.Source, res.Sink, phpTaintConfidence(res.Confidence), res.Basis))
 	}
-	details := "Remotely fetched content reaches a code-execution construct. Evidence: " + strings.Join(flows, "; ")
+	message, lead := "PHP remote-source code execution data flow: ", "Remotely fetched content reaches a code-execution construct."
+	const unresolved = "The analyzer could not tell where the executed content comes from."
+	switch {
+	case d.unjudged != "":
+		message = "PHP code execution from an unresolved source, not checked by YARA: "
+		lead = "YARA could not check this file: " + d.unjudged + ". " + unresolved
+	case len(d.rules) > 0:
+		message = "PHP code execution from an unresolved source, with a YARA match: "
+		lead = "YARA rules that match this file: " + strings.Join(d.rules, ", ") + ". " + unresolved
+	}
+	details := lead + " Evidence: " + strings.Join(flows, "; ")
 	if extra := report.TotalResults - len(report.Results); extra > 0 {
 		details += fmt.Sprintf("; %d additional flow(s) beyond returned evidence", extra)
 	}
@@ -212,13 +221,12 @@ func phpTaintDeepFinding(path, contentSHA256 string, report phptaint.Report) ale
 	if len(report.PrecisionLoss) > 0 {
 		details += "; reduced precision: " + strings.Join(report.PrecisionLoss, ", ")
 	}
-	severity := phpTaintSeverity(report.Results)
 	return alert.Finding{
-		Severity:      severity,
+		Severity:      d.severity,
 		Check:         "php_remote_taint",
-		Message:       "PHP remote-source code execution data flow: " + sanitizeJSTaintDisplay(path, phpTaintMessageMaxBytes),
+		Message:       sanitizeJSTaintDisplay(message+path, phpTaintMessageMaxBytes),
 		Details:       sanitizeJSTaintDisplay(details, phpTaintDetailsMaxBytes),
-		DedupKey:      phpTaintDedupKey(path, severity, report.Results),
+		DedupKey:      phpTaintDedupKey(path, d.severity, report.Results),
 		FilePath:      path,
 		ContentSHA256: contentSHA256,
 		DetectLogic:   ContentDetectionVersion(),
@@ -265,7 +273,7 @@ func phpTaintDedupKey(path string, severity alert.Severity, results []phptaint.R
 	return fmt.Sprintf("php-taint:%x", digest[:12])
 }
 
-// phpTaintSeverity grades a finding by the strongest flow it contains.
+// phpTaintSeverity grades a report by the strongest flow it contains.
 //
 // Confidence is what separates a fetch this analyzer PROVED was remote from
 // one it merely could not rule out, and on real hosts that distinction is the
@@ -276,9 +284,7 @@ func phpTaintDedupKey(path string, severity alert.Severity, results []phptaint.R
 // Certain. Reporting all of them at one severity would bury a genuine remote
 // code-execution flow among library noise on its first scan.
 //
-// Low is downgraded, not dropped: a real cross-function flow whose URL sits at
-// the caller grades Low too, because the acquiring call cannot see it. The
-// finding stays for review; it just does not page anyone.
+// Low alone does not decide a finding: decidePHPTaint asks YARA first.
 func phpTaintSeverity(results []phptaint.Result) alert.Severity {
 	strongest := phptaint.ConfidenceLow
 	for _, res := range results {

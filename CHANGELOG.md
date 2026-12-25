@@ -51,6 +51,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM's ModSecurity rules now also refuse Meta's AI search crawler and the SE Ranking crawler on shop cart and wishlist action links.
 - CSM still accepts the `php_relay` abuse report class but no longer sends reports for it, including ones already queued.
 - CSM holds back new abuse reports when it cannot read the lists of addresses to protect.
+- CSM no longer warns about library code that reads and runs its own files, unless a YARA rule also matches or YARA cannot check the file.
 
 ### Fixed
 

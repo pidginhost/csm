@@ -205,6 +205,7 @@ func CheckYARADeep(ctx context.Context, cfg *config.Config, st *state.Store) []a
 
 	w.backend = activeYARABackend()
 	yaraReady := w.backend != nil && w.backend.RuleCount() > 0
+	w.yaraOff = yaraOff
 	w.yaraConsumer.dispatch = !yaraOff && yaraReady
 	if !yaraOff && !yaraReady {
 		// A missing backend is a YARA coverage gap, never a JS one: mark only
@@ -280,6 +281,13 @@ func CheckYARADeep(ctx context.Context, cfg *config.Config, st *state.Store) []a
 	w.phpGaps.recordCoverage = func(paths []string) {
 		recordCoverageGapPaths(ctx, logicalOwnerPHPTaintDeep, paths)
 	}
+	w.phpScan = "canceled"
+	if w.phpConsumer.dispatch {
+		// Flows only the log mentions would otherwise leave no trace.
+		defer func() {
+			fmt.Fprintf(os.Stderr, "php taint: unresolved=%d unchecked=%d scan=%s\n", w.phpGaps.unresolved, w.phpGaps.unchecked, w.phpScan)
+		}()
+	}
 	w.ctx = withWebScanSites(ctx, cfg)
 	roots, rootsComplete := deepScanRoots(w.ctx, cfg)
 
@@ -341,12 +349,14 @@ func CheckYARADeep(ctx context.Context, cfg *config.Config, st *state.Store) []a
 type yaraDeepWalk struct {
 	ctx                                   context.Context
 	backend                               yara.Backend
+	yaraOff                               bool
 	yaraConsumer, jsConsumer, phpConsumer *deepScanConsumer
 	consumers                             []*deepScanConsumer
 	maxBytes, jsMaxBytes, phpMaxBytes     int64
 	yaraGaps                              *yaraGapCollector
 	jsGaps                                *jsTaintGapCollector
 	phpGaps                               *phpTaintGapCollector
+	phpScan                               string // how the PHP window ended, for the log
 	findings                              []alert.Finding
 
 	// Shared walk state. walkResume is the earliest dispatching resume point.
@@ -654,14 +664,18 @@ func (w *yaraDeepWalk) scanFile(path string, info os.FileInfo, lstatErr error) {
 	if fw.js {
 		w.findings = append(w.findings, analyzeJSTaintSnapshot(w.ctx, path, contentSHA256, data, w.jsGaps)...)
 	}
+	scan := &yaraSnapshot{backend: w.backend, disabled: w.yaraOff, path: path, data: data, maxBytes: w.maxBytes}
 	if fw.php {
-		w.findings = append(w.findings, analyzePHPTaintSnapshot(w.ctx, path, contentSHA256, data, w.phpGaps)...)
+		// The judgment is no YARA coverage: it emits no YARA finding or gap
+		// and leaves the YARA cursor alone.
+		w.findings = append(w.findings, analyzePHPTaintSnapshot(w.ctx, path, contentSHA256, data, w.phpGaps,
+			func() phpTaintJudgment { return scan.judge(w.ctx) })...)
 		w.phpConsumer.advance(path)
 	}
 	if !fw.yara {
 		return
 	}
-	matches, scanErr := yara.ScanBytesChecked(w.backend, path, data)
+	matches, scanErr := scan.scan()
 	if scanErr != nil {
 		w.recordYARAScanGap(path, scanErr)
 		return
@@ -911,7 +925,9 @@ func (w *yaraDeepWalk) reportCoverage(st *state.Store) {
 
 	if w.phpConsumer.dispatch {
 		phpPartial := w.stoppedEarly || !w.rootsComplete || w.phpConsumer.resume != "" || w.phpGaps.pathsIncomplete()
+		w.phpScan = "complete"
 		if phpPartial {
+			w.phpScan = "partial"
 			// Only a partial or unknown-range window suppresses the normal
 			// purge; a known-path gap is handled by the carry-forward below.
 			w.markUnfinished(logicalOwnerPHPTaintDeep, &w.phpGaps.gapPathSet)
