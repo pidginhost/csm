@@ -118,6 +118,8 @@ func TestComparisonThatProvesNothingKeepsTheFlow(t *testing.T) {
 		"true":                  `if ($v == true) { $c = "$v"; } eval($c);`,
 		"constant":              `if ($v == LIMIT) { $c = "$v"; } eval($c);`,
 		"variable":              `if ($v == $i) { $c = "$v"; } eval($c);`,
+		"identical variable":    `if ($v === $i) { $c = "$v"; } eval($c);`,
+		"identical constant":    `if ($v === LIMIT) { $c = "$v"; } eval($c);`,
 		"itself":                `if ($v == $v) { $c = "$v"; } eval($c);`,
 		"interpolated":          `if ($v == "$v") { $c = "$v"; } eval($c);`,
 		"assigned in condition": `if (($v = file_get_contents('https://e.example/y')) == 'a') { $c = "$v"; } eval($c);`,
@@ -182,6 +184,27 @@ function build($h) {
 	return $c->data;
 }
 eval(build($h));`,
+		"object after a fetch": `class Item extends SplFileInfo {
+	function __construct(public $data) { parent::__construct('a'); }
+}
+function build($h) {
+	$v = curl_exec($h);
+	$v = new Item(curl_exec($h));
+	if ($v == 'a') { $c = $v; }
+	return $c->data;
+}
+eval(build($h));`,
+		"object from a redefined fetch": `namespace N;
+class Item extends \SplFileInfo {
+	function __construct(public $data) { parent::__construct('a'); }
+}
+function curl_exec($h) { return new Item(\curl_exec($h)); }
+function build($h) {
+	$v = curl_exec($h);
+	if ($v == 'a') { $c = $v; }
+	return $c->data;
+}
+eval(build($h));`,
 		"indirect handler": remoteReply + `$w = $v; $v = 'a'; $register = 'set_' . 'error_handler';
 $register(function () use (&$v, $w) { $v = $w; return true; });
 if ($v === 'a') { $c = "$missing$v"; } eval($c);`,
@@ -229,6 +252,17 @@ function build($h) {
 	$v = 'a';
 	$register = 'set_' . 'error_handler';
 	$register(function () use ($w) { $GLOBALS['alias'][0] = $w; return true; });
+	if ($v === 'a') { $c = "$missing$v"; }
+	return $c;
+}
+eval(build($h));`,
+		"global": `function build($h) {
+	global $v;
+	$v = curl_exec($h);
+	$w = $v;
+	$v = 'a';
+	$register = 'set_' . 'error_handler';
+	$register(function () use ($w) { $GLOBALS['v'] = $w; return true; });
 	if ($v === 'a') { $c = "$missing$v"; }
 	return $c;
 }
