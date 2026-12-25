@@ -256,7 +256,7 @@ func (m *mockOSWPConfig) Open(name string) (*os.File, error) {
 	if name != "/home/alice/public_html/wp-config.php" {
 		return nil, os.ErrNotExist
 	}
-	body := "define('DB_NAME','" + m.schema + "');\ndefine('DB_USER','alice_wp');\ndefine('DB_PASSWORD','x');\n"
+	body := "<?php\ndefine('DB_NAME','" + m.schema + "');\ndefine('DB_USER','alice_wp');\ndefine('DB_PASSWORD','x');\n"
 	tmp, err := os.CreateTemp("", "wpconfig*.php")
 	if err != nil {
 		return nil, err

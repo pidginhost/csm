@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/checks"
+	"github.com/pidginhost/csm/internal/cmsconfig"
 	"github.com/pidginhost/csm/internal/forensic"
 	"github.com/pidginhost/csm/internal/mysqlclient"
 )
@@ -168,7 +169,14 @@ func discoverForensicTargetsInRootWithAudit(accountRoot string) ([]forensic.Sche
 	var out []forensic.SchemaTarget
 	seen := map[string]bool{}
 	for _, p := range matches {
-		schema, prefix := parseWPConfigForensic(p)
+		schema, prefix, err := checks.WPConfigDatabase(p)
+		if errors.Is(err, cmsconfig.ErrUndecidable) {
+			audit.SkippedPaths = append(audit.SkippedPaths, forensic.SkippedPath{
+				Path:   p,
+				Reason: "undecidable-config",
+			})
+			continue
+		}
 		if schema == "" {
 			audit.SkippedPaths = append(audit.SkippedPaths, forensic.SkippedPath{
 				Path:   p,
@@ -212,26 +220,6 @@ func forensicPathDepth(root, path string) int {
 		return strings.Count(filepath.ToSlash(path), "/")
 	}
 	return strings.Count(filepath.ToSlash(rel), "/")
-}
-
-var (
-	wpDBNameRe      = regexp.MustCompile(`define\s*\(\s*['"]DB_NAME['"]\s*,\s*['"]([^'"]+)['"]`)
-	wpTablePrefixRe = regexp.MustCompile(`\$table_prefix\s*=\s*['"]([^'"]+)['"]`)
-)
-
-func parseWPConfigForensic(path string) (string, string) {
-	data, err := checks.ReadAccountFile(path)
-	if err != nil {
-		return "", ""
-	}
-	var schema, prefix string
-	if m := wpDBNameRe.FindStringSubmatch(string(data)); m != nil {
-		schema = m[1]
-	}
-	if m := wpTablePrefixRe.FindStringSubmatch(string(data)); m != nil {
-		prefix = m[1]
-	}
-	return schema, prefix
 }
 
 // mysqldumpSchema runs `mysqldump --no-data --routines --triggers

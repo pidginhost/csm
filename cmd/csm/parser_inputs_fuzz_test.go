@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/stalwartlog"
 )
 
@@ -57,14 +58,13 @@ func FuzzForensicWPConfig(f *testing.F) {
 	f.Add("<?php define('DB_NAME', '")
 	f.Add("")
 	f.Fuzz(func(t *testing.T, config string) {
-		schema, prefix := parseWPConfigForensic(writeFuzzFile(t, "wp-config.php", config))
-		for _, value := range []string{schema, prefix} {
-			if strings.ContainsAny(value, `'"`) || !strings.Contains(config, value) {
-				t.Fatalf("value %q from %q", value, config)
-			}
+		schema, prefix, err := checks.WPConfigDatabase(writeFuzzFile(t, "wp-config.php", config))
+		if err != nil && schema+prefix != "" {
+			t.Fatalf("read %q and %q with %v from %q", schema, prefix, err, config)
 		}
-		config = "<?php define('DB_NAME', 'alice_wp'); $table_prefix = 'kit_';\n" + config
-		if schema, prefix = parseWPConfigForensic(writeFuzzFile(t, "wp-config.php", config)); schema != "alice_wp" || prefix != "kit_" {
+		// PHP keeps the first name; the prefix may change until WordPress loads.
+		config = "<?php define('DB_NAME', 'alice_wp'); $table_prefix = 'kit_'; require ABSPATH . 'wp-settings.php'; ?>" + config
+		if schema, prefix, err = checks.WPConfigDatabase(writeFuzzFile(t, "wp-config.php", config)); err == nil && (schema != "alice_wp" || prefix != "kit_") {
 			t.Fatalf("read %q and %q from %q", schema, prefix, config)
 		}
 	})

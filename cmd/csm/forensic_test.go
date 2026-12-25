@@ -36,7 +36,7 @@ func TestListRecentMtimesSkipsPrivateMailAndCageFSDirs(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			t.Fatalf("mkdir %s: %v", rel, err)
 		}
-		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		if err := os.WriteFile(path, []byte("<?php\n"+body), 0o600); err != nil {
 			t.Fatalf("write %s: %v", rel, err)
 		}
 		if err := os.Chtimes(path, now, now); err != nil {
@@ -96,7 +96,7 @@ func TestDiscoverForensicTargetsFindsNestedWordPressRoots(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			t.Fatalf("mkdir %s: %v", rel, err)
 		}
-		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		if err := os.WriteFile(path, []byte("<?php\n"+body), 0o600); err != nil {
 			t.Fatalf("write %s: %v", rel, err)
 		}
 	}
@@ -155,14 +155,15 @@ func TestDiscoverForensicTargetsAuditsInvalidConfigs(t *testing.T) {
 		"missing-db/wp-config.php":     "define('AUTH_KEY', 'x');\n$table_prefix = 'wp_';\n",
 		"bad-schema/wp-config.php":     "define('DB_NAME', '../escape');\n$table_prefix = 'wp_';\n",
 		"bad-prefix/wp-config.php":     "define('DB_NAME', 'alice_prefix');\n$table_prefix = 'bad@prefix_';\n",
-		"default-prefix/wp-config.php": "define('DB_NAME', 'alice_default');\n",
+		"default-prefix/wp-config.php": "define('DB_NAME', 'alice_default');\n// define('DB_NAME', 'decoy');\ndefine('DB_NAME', 'decoy');\n",
+		"undecidable/wp-config.php":    "define('DB_NAME', getenv('DB'));\n",
 	}
 	for rel, body := range configs {
 		path := filepath.Join(root, rel)
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			t.Fatalf("mkdir %s: %v", rel, err)
 		}
-		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		if err := os.WriteFile(path, []byte("<?php\n"+body), 0o600); err != nil {
 			t.Fatalf("write %s: %v", rel, err)
 		}
 	}
@@ -182,9 +183,10 @@ func TestDiscoverForensicTargetsAuditsInvalidConfigs(t *testing.T) {
 		reasons[filepath.Base(filepath.Dir(skipped.Path))] = skipped.Reason
 	}
 	for dir, want := range map[string]string{
-		"missing-db": "missing-db-name",
-		"bad-schema": "invalid-schema",
-		"bad-prefix": "invalid-table-prefix",
+		"missing-db":  "missing-db-name",
+		"bad-schema":  "invalid-schema",
+		"bad-prefix":  "invalid-table-prefix",
+		"undecidable": "undecidable-config",
 	} {
 		if reasons[dir] != want {
 			t.Fatalf("skip reason for %s = %q, want %q; audit=%+v", dir, reasons[dir], want, audit.SkippedPaths)

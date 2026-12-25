@@ -222,7 +222,10 @@ func TestParsePrestaShopParametersHostAlreadyHasPort(t *testing.T) {
 
 func TestParsePrestaShopSettingsInc(t *testing.T) {
 	path := psTestRoot + "/config/settings.inc.php"
-	body := prestashopSettingsIncPHP("old_db", "") + "define('_DB_PASSWD_', 'a%%b');\n"
+	// Without the define the tables have the default prefix; an empty one
+	// means tables without a prefix.
+	noPrefix := prestashopSettingsIncPHP("old_db", "")
+	body := strings.NewReplacer("define('_DB_PREFIX_', '');\n", "", "fixture-old-pass", "a%%b").Replace(noPrefix)
 	withCMSConfigOS(t, &twoOwnerCMSOS{files: map[string]string{path: body}})
 	creds, err := parsePrestaShopSettingsInc(context.Background(), path)
 	if err != nil {
@@ -233,6 +236,10 @@ func TestParsePrestaShopSettingsInc(t *testing.T) {
 	}
 	if creds.dbPass != "a%%b" {
 		t.Errorf("settings.inc.php password = %q, want a%%%%b unchanged", creds.dbPass)
+	}
+	withCMSConfigOS(t, &twoOwnerCMSOS{files: map[string]string{path: noPrefix}})
+	if creds, err = parsePrestaShopSettingsInc(context.Background(), path); err != nil || creds.dbPrefix != "" {
+		t.Errorf("empty prefix read as %q, %v", creds.dbPrefix, err)
 	}
 }
 

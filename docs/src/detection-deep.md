@@ -624,12 +624,24 @@ Hidden-link findings are tracked per account, database host, database, and table
 The WordPress database scan reports what it could not fully inspect as `db_content_scan_incomplete`. The finding counts affected installs against the number discovered. It names one bounded example config path per reason:
 
 - `unreadable_config`
+- `undecidable_config`
 - `missing_credentials`
 - `unresolved_table_prefix`
 - `query_failed`
 - `incomplete_content`
 
 [WordPress database scan coverage](#wordpress-database-scan-coverage) has the counting rules and explains which findings an incomplete scan keeps.
+
+#### How the configuration is read
+
+CSM reads the login and the table prefix from the PHP configuration file without running it. It follows the same rules as PHP: the first definition of a constant counts, the last value of a variable counts, and comments and code that never runs do not. The other CMS scans, the database cleanup commands and the forensic snapshot use the same reader.
+
+- Files that the configuration includes by a fixed path are followed up to four levels deep. They must belong to the same account, and PHP must be able to read them whichever user it runs as.
+- A setting that depends on the environment, the request or a function CSM does not know cannot be determined. The install is then reported as `undecidable_config` and its earlier findings stay open.
+- Database cleanup and object removal refuse an install whose settings cannot be determined. They do not fall back to another site of the account.
+- Settings from outside the configuration file are not seen, such as a file loaded by `auto_prepend_file` or a `db.php` drop-in that connects elsewhere.
+
+To have such an install scanned, put the database name, user, password, host and table prefix in the configuration file as plain values.
 
 ### Other CMS database scans
 
@@ -645,10 +657,10 @@ These rules apply to all five:
 
 | CMS | Install marker | Credentials |
 |-----|----------------|-------------|
-| Joomla | `configuration.php` containing `class JConfig` | Parsed from `public $...;` assignments. |
-| Drupal 8+ | `sites/default/settings.php` plus the `core/lib/Drupal.php` marker | Parsed from the `$databases` array. |
-| Magento 1.x and 2.x | `app/etc/env.php` (M2, preferred within each site) or `app/etc/local.xml` (M1) | Parsed via `encoding/xml` for M1 (CDATA-aware) or field-level regex for M2. |
-| OpenCart | The `config.php` + `admin/config.php` pair, both containing `define('DB_DRIVER'` | Parsed from `DB_HOSTNAME` / `DB_USERNAME` / `DB_PASSWORD` / `DB_DATABASE` / `DB_PREFIX` defines. |
+| Joomla | `configuration.php` containing `class JConfig` | The public properties of the `JConfig` class. |
+| Drupal 8+ | `sites/default/settings.php` plus the `core/lib/Drupal.php` marker | The `default` connection in `$databases`. Connections with a table prefix or a list of servers are reported as incomplete. |
+| Magento 1.x and 2.x | `app/etc/env.php` (M2, preferred within each site) or `app/etc/local.xml` (M1) | Parsed via `encoding/xml` for M1 (CDATA-aware) or from the array the file returns for M2. |
+| OpenCart | The `config.php` + `admin/config.php` pair, both containing `define('DB_DRIVER'` | The `DB_HOSTNAME` / `DB_USERNAME` / `DB_PASSWORD` / `DB_DATABASE` / `DB_PORT` / `DB_PREFIX` constants. |
 | PrestaShop | `config/defines.inc.php` containing `_PS_ROOT_DIR_` | See [PrestaShop](#prestashop). |
 
 #### What is scanned

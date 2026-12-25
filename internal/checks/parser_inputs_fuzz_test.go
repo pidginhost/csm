@@ -80,23 +80,18 @@ func FuzzCMSConfigFiles(f *testing.F) {
 	f.Fuzz(func(t *testing.T, data []byte) {
 		ctx := context.Background()
 		path := fuzzFile(t, "config.php", data)
-		fromFile := func(kind string, values ...string) {
+		login := func(kind, host, name, user, pass string, err error) {
 			t.Helper()
-			for _, value := range values {
-				if value != "localhost" && value != "ps_" && !strings.Contains(string(data), value) {
-					t.Errorf("%s: %q is not in the file", kind, value)
-				}
+			if err != nil && name+user+pass != "" || err == nil && host == "" {
+				t.Errorf("%s: login %q on %q, err = %v", kind, name, host, err)
 			}
 		}
-		if c, err := parseJConfig(ctx, path); err == nil {
-			fromFile("joomla", c.dbHost, c.dbName, c.dbUser, c.dbPass, c.dbPrefix)
-		}
-		if c, err := parseDrupalSettings(ctx, path); err == nil {
-			fromFile("drupal", c.dbHost, c.dbName, c.dbUser, c.dbPass)
-		}
-		if c, err := parseMagentoM2(ctx, path); err == nil {
-			fromFile("magento 2", c.dbHost, c.dbName, c.dbUser, c.dbPass, c.dbPrefix)
-		}
+		joomla, err := parseJConfig(ctx, path)
+		login("joomla", joomla.dbHost, joomla.dbName, joomla.dbUser, joomla.dbPass, err)
+		drupal, err := parseDrupalSettings(ctx, path)
+		login("drupal", drupal.dbHost, drupal.dbName, drupal.dbUser, drupal.dbPass, err)
+		magento, err := parseMagentoM2(ctx, path)
+		login("magento 2", magento.dbHost, magento.dbName, magento.dbUser, magento.dbPass, err)
 		if c, err := parseMagentoM1(ctx, path); err == nil && (c.dbHost == "" || c.dbName != strings.TrimSpace(c.dbName)) {
 			t.Errorf("magento 1: %q on %q", c.dbName, c.dbHost)
 		}
@@ -104,18 +99,18 @@ func FuzzCMSConfigFiles(f *testing.F) {
 			t.Errorf("prestashop: %+v, err = %v", c, err)
 		}
 
-		// PHP keeps the last file it includes; these readers keep the last line.
-		last := append(slices.Clone(data), "\ndefine('DB_NAME', 'last_db');\ndefine('DB_DATABASE', 'last_db');\ndefine('_DB_NAME_', 'last_db');\ndefine('MULTISITE', true);\n"...)
-		path = fuzzFile(t, "config.php", last)
+		// PHP keeps the first definition, whatever the rest of the file says.
+		first := append([]byte("<?php define('DB_NAME', 'first_db');\ndefine('DB_DATABASE', 'first_db');\ndefine('_DB_NAME_', 'first_db');\ndefine('MULTISITE', true); ?>"), data...)
+		path = fuzzFile(t, "config.php", first)
 		wp, complete := parseWPConfigChecked(path)
-		if !complete || wp.dbName != "last_db" || !wp.multisite || wp.dbHost == "" || parseWPConfig(path) != wp {
+		if complete && (wp.dbName != "first_db" || !wp.multisite || wp.dbHost == "") || !complete && wp != (wpDBCreds{}) || parseWPConfig(path) != wp {
 			t.Errorf("wordpress: %+v, complete = %v", wp, complete)
 		}
-		if c, err := parseOpenCartConfig(ctx, path); err != nil || c.dbName != "last_db" || c.dbHost == "" {
-			t.Errorf("opencart: %+v, err = %v", c, err)
+		if c, err := parseOpenCartConfig(ctx, path); err == nil && (c.dbName != "first_db" || c.dbHost == "") {
+			t.Errorf("opencart: %+v", c)
 		}
-		if c, err := parsePrestaShopSettingsInc(ctx, path); err != nil || c.dbName != "last_db" || c.dbPrefix == "" {
-			t.Errorf("prestashop settings: %+v, err = %v", c, err)
+		if c, err := parsePrestaShopSettingsInc(ctx, path); err == nil && c.dbName != "first_db" {
+			t.Errorf("prestashop settings: %+v", c)
 		}
 	})
 }

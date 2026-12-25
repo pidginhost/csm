@@ -192,8 +192,12 @@ func TestMagentoRecheckSelectsVersionPerFolder(t *testing.T) {
 }
 
 func TestCMSAdminDefaultPrefixRoundTrip(t *testing.T) {
-	for _, cms := range []string{"joomla", "opencart"} {
-		t.Run(cms, func(t *testing.T) {
+	for _, tc := range []struct {
+		cms   string
+		empty bool
+	}{{cms: "joomla"}, {cms: "opencart"}, {"joomla", true}, {"opencart", true}} {
+		cms := tc.cms
+		t.Run(cms+"/empty="+strconv.FormatBool(tc.empty), func(t *testing.T) {
 			files, prefix := joomlaFiles(), "jos_"
 			verify := verifyJoomlaAdminInjection
 			scan := func() []alert.Finding {
@@ -206,8 +210,18 @@ func TestCMSAdminDefaultPrefixRoundTrip(t *testing.T) {
 					return scanOpenCartInstall(context.Background(), "/home/bob/public_html/config.php", nil)
 				}
 			}
+			// An empty prefix names tables without one. Only a file that sets
+			// none leaves the default.
 			for path, body := range files {
-				files[path] = strings.ReplaceAll(body, "'"+prefix+"'", "''")
+				if tc.empty {
+					body = strings.ReplaceAll(body, "'"+prefix+"'", "''")
+				} else {
+					body = strings.NewReplacer("public $dbprefix = 'jos_';", "", "define('DB_PREFIX', 'oc_');", "").Replace(body)
+				}
+				files[path] = body
+			}
+			if tc.empty {
+				prefix = ""
 			}
 			withCMSVerifyOS(t, files, nil)
 			withCapturedQueries(t, func(query string) []string {

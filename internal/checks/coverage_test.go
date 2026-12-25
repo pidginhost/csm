@@ -505,43 +505,6 @@ func TestIsHexDigit(t *testing.T) {
 	}
 }
 
-// --- extractDefine / extractPHPString (dbscan.go) ---------------------
-
-func TestExtractDefineSkipsComments(t *testing.T) {
-	if got := extractDefine(`// define('DB_NAME', 'commented')`, "DB_NAME"); got != "" {
-		t.Errorf("comment should be skipped, got %q", got)
-	}
-	if got := extractDefine(`# define('DB_NAME', 'commented')`, "DB_NAME"); got != "" {
-		t.Errorf("hash comment should be skipped, got %q", got)
-	}
-	if got := extractDefine(`/* define('DB_NAME', 'commented') */`, "DB_NAME"); got != "" {
-		t.Errorf("block comment should be skipped, got %q", got)
-	}
-}
-
-func TestExtractDefineKeyNotPresent(t *testing.T) {
-	if got := extractDefine(`define('OTHER', 'x')`, "DB_NAME"); got != "" {
-		t.Errorf("got %q, want empty", got)
-	}
-}
-
-func TestExtractDefineStandardFormat(t *testing.T) {
-	cases := []struct {
-		line string
-		want string
-	}{
-		{`define( 'DB_NAME', 'wordpress_db' );`, "wordpress_db"},
-		{`define('DB_NAME', 'single_quoted');`, "single_quoted"},
-		{`define("DB_NAME", "double_quoted");`, "double_quoted"},
-		{`define( 'DB_NAME' ,   'spacey'   );`, "spacey"},
-	}
-	for _, c := range cases {
-		if got := extractDefine(c.line, "DB_NAME"); got != c.want {
-			t.Errorf("extractDefine(%q) = %q, want %q", c.line, got, c.want)
-		}
-	}
-}
-
 // --- parseWPConfig (dbscan.go) ----------------------------------------
 
 func TestParseWPConfigMissingFile(t *testing.T) {

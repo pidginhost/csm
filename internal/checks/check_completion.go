@@ -14,6 +14,7 @@ import (
 	"syscall"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/cmsconfig"
 	"github.com/pidginhost/csm/internal/state"
 )
 
@@ -456,7 +457,7 @@ func markScanReadError(ctx context.Context, owner string, err error) {
 func tenantReadFailed(err error) bool {
 	return err != nil && !userDirFolderAbsent(err) &&
 		!errors.Is(err, errNonRegularFile) && !errors.Is(err, errAccountFileTooLarge) &&
-		!errors.Is(err, syscall.EISDIR) && !errors.Is(err, syscall.ENXIO) &&
+		!errors.Is(err, cmsconfig.ErrUndecidable) && !errors.Is(err, syscall.EISDIR) && !errors.Is(err, syscall.ENXIO) &&
 		tenantLeasePath(err) == "" && !onKernelFilesystem(err)
 }
 

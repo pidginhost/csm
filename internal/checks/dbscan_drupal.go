@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/cmsconfig"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/mysqlclient"
 	"github.com/pidginhost/csm/internal/state"
@@ -58,17 +58,6 @@ import (
 // site administrators in vanilla D8+. Operators on hardened
 // installs may have renumbered or renamed; v1 narrows to this.
 const drupalAdminRoleID = "administrator"
-
-// drupalSettingsRe pulls credentials out of the $databases array
-// literal. Each field is matched independently rather than
-// trying to parse the array structure -- attackers occasionally
-// reorder keys, and a key-only regex ignores layout differences.
-var (
-	drupalDBNameRe = regexp.MustCompile(`'database'\s*=>\s*['"]([^'"]+)['"]`)
-	drupalDBUserRe = regexp.MustCompile(`'username'\s*=>\s*['"]([^'"]+)['"]`)
-	drupalDBPassRe = regexp.MustCompile(`'password'\s*=>\s*['"]([^'"]+)['"]`)
-	drupalDBHostRe = regexp.MustCompile(`'host'\s*=>\s*['"]([^'"]+)['"]`)
-)
 
 // drupalCreds carries the parsed connection details. Mirrors the
 // jConfigCreds shape so existing helpers (runMySQLQuery,
@@ -157,35 +146,44 @@ func looksLikeDrupal8Plus(publicHTML string) (bool, error) {
 	return true, nil
 }
 
-// parseDrupalSettings reads settings.php and returns the database
-// credentials from the $databases['default']['default'] entry. If
-// settings.php uses split-DB or per-environment overrides, only
-// the first 'default' connection is reported -- the rest are
-// followed by the same regex on subsequent calls.
+// parseDrupalSettings returns the default connection of settings.php. Drupal
+// includes the file with the folder variables set and $databases empty.
 func parseDrupalSettings(ctx context.Context, path string) (drupalCreds, error) {
 	creds := drupalCreds{path: path}
-	data, err := readCMSConfig(ctx, path)
+	siteDir := filepath.Dir(path)
+	root := filepath.Dir(filepath.Dir(siteDir))
+	if resolved, err := filepath.EvalSymlinks(root); err == nil {
+		root = resolved
+	}
+	config, err := evalCMSConfig(ctx, path, cmsconfig.Options{
+		Preset: map[string]cmsconfig.Value{"DRUPAL_ROOT": cmsconfig.Path(root)},
+		Vars: map[string]cmsconfig.Value{
+			"app_root":  cmsconfig.Path(root),
+			"site_path": cmsconfig.String("sites/" + filepath.Base(siteDir)),
+			"databases": {},
+		},
+	})
 	if err != nil {
 		return creds, err
 	}
-	body := string(data)
-
-	if m := drupalDBNameRe.FindStringSubmatch(body); m != nil {
-		creds.dbName = m[1]
+	field := func(name string) cmsconfig.Value { return config.Var("databases", "default", "default", name) }
+	var text configText
+	found := drupalCreds{
+		path:   path,
+		dbName: text.get(field("database"), ""),
+		dbUser: text.get(field("username"), ""),
+		dbPass: text.get(field("password"), ""),
+		dbHost: text.host(field("host"), field("port")),
 	}
-	if m := drupalDBUserRe.FindStringSubmatch(body); m != nil {
-		creds.dbUser = m[1]
+	// The queries here use plain table names, and Drupal picks a random one
+	// when the connection is a list.
+	if field("prefix").Set() && text.get(field("prefix"), "") != "" || field("0").Set() {
+		text.err = cmsconfig.ErrUndecidable
 	}
-	if m := drupalDBPassRe.FindStringSubmatch(body); m != nil {
-		creds.dbPass = m[1]
+	if text.err != nil {
+		return creds, text.err
 	}
-	if m := drupalDBHostRe.FindStringSubmatch(body); m != nil {
-		creds.dbHost = m[1]
-	}
-	if creds.dbHost == "" {
-		creds.dbHost = "localhost"
-	}
-	return creds, nil
+	return found, nil
 }
 
 // scanDrupalConfig pulls rows from the config table whose data

@@ -2,12 +2,14 @@ package checks
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 
+	"github.com/pidginhost/csm/internal/cmsconfig"
 	"github.com/pidginhost/csm/internal/mysqlclient"
 )
 
@@ -413,8 +415,12 @@ func findCredsForAccount(account string) (wpDBCreds, string) {
 	}
 
 	for _, path := range patterns {
-		creds := parseWPConfig(path)
-		if creds.dbName == "" {
+		creds, err := readWPConfigCreds(path)
+		if errors.Is(err, cmsconfig.ErrUndecidable) {
+			// The next site's database is not the one the operator means.
+			return wpDBCreds{}, ""
+		}
+		if err != nil || creds.dbName == "" {
 			continue
 		}
 		prefix, ok := resolveTablePrefix(creds)

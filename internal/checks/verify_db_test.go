@@ -41,7 +41,7 @@ func (m *wpVerifyOS) Open(name string) (*os.File, error) {
 		prefix = "wp_"
 	}
 	body := fmt.Sprintf(
-		"define('DB_NAME','%s');\ndefine('DB_USER','u');\ndefine('DB_PASSWORD','p');\n$table_prefix = '%s';\n",
+		"<?php\ndefine('DB_NAME','%s');\ndefine('DB_USER','u');\ndefine('DB_PASSWORD','p');\n$table_prefix = '%s';\n",
 		m.dbName, prefix)
 	if m.multisite {
 		body += "define('MULTISITE', true);\n"
@@ -103,7 +103,7 @@ func (m *multiWPVerifyOS) Open(name string) (*os.File, error) {
 			prefix = "wp_"
 		}
 		body := fmt.Sprintf(
-			"define('DB_NAME','%s');\ndefine('DB_USER','u');\ndefine('DB_PASSWORD','p');\n$table_prefix = '%s';\n",
+			"<?php\ndefine('DB_NAME','%s');\ndefine('DB_USER','u');\ndefine('DB_PASSWORD','p');\n$table_prefix = '%s';\n",
 			site.dbName, prefix)
 		if site.multisite {
 			body += "define('MULTISITE', true);\n"
