@@ -96,24 +96,6 @@ func contentHasSpamContext(content string, pattern dbSpamPattern) bool {
 	return false
 }
 
-// countCloakedSpamMatches returns the number of rows in contents whose
-// text contains the spam keyword AND shows an accompanying SEO-spam
-// context signal. It is the aggregator used by checkWPPosts to decide
-// whether to emit a db_spam_injection finding: bare prose mentions of
-// a keyword do not count; only cloaked/SEO-style injections do.
-//
-// Each qualifying row is counted exactly once regardless of how many
-// keyword hits it contains — the finding is per-post, not per-hit.
-func countCloakedSpamMatches(pattern dbSpamPattern, contents []string) int {
-	n := 0
-	for _, c := range contents {
-		if contentHasSpamContext(c, pattern) {
-			n++
-		}
-	}
-	return n
-}
-
 // hitHasSpamContext examines the ±spamContextWindow byte region around
 // a single keyword hit for cloaking, injection-fingerprint, or
 // external-spam-link signals. Extracted as a helper so tests can target

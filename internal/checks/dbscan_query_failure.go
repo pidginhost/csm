@@ -9,6 +9,7 @@ import (
 	"net"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/go-sql-driver/mysql"
 )
@@ -27,6 +28,9 @@ type dbQueryState struct {
 	halted        bool
 	regexTimeouts int
 	failures      map[string]int
+	// The blogs of a network share one site's time for the spam search.
+	spamTime       time.Duration
+	postsRemaining bool
 }
 
 func (c wpDBCreds) withQueryStage(stage string) wpDBCreds {
@@ -63,6 +67,39 @@ func (s *dbQueryState) regexTimeoutCount() int {
 		return 0
 	}
 	return s.regexTimeouts
+}
+
+// failureCount lets a caller tell a failed statement from an empty result.
+func (s *dbQueryState) failureCount() int {
+	if s == nil {
+		return 0
+	}
+	n := 0
+	for _, count := range s.failures {
+		n += count
+	}
+	return n
+}
+
+func (s *dbQueryState) isHalted() bool { return s != nil && s.halted }
+
+func (s *dbQueryState) spamTimeSpent() time.Duration {
+	if s == nil {
+		return 0
+	}
+	return s.spamTime
+}
+
+func (s *dbQueryState) addSpamTime(d time.Duration) {
+	if s != nil {
+		s.spamTime += d
+	}
+}
+
+func (s *dbQueryState) leavePostsRemaining() {
+	if s != nil {
+		s.postsRemaining = true
+	}
 }
 
 func databaseQueryErrorClass(err error) (class string, code uint16, halt bool) {

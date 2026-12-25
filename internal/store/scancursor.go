@@ -44,6 +44,10 @@ type ScanCursorRecord struct {
 	ChangedClock  time.Time `json:"changed_clock,omitempty"`
 	ChangedUptime float64   `json:"changed_uptime,omitempty"`
 	ChangedBootID string    `json:"changed_boot_id,omitempty"`
+
+	// Hits counts what the pass has found so far, by name (database spam
+	// cursor only, where LastPath is the last post ID).
+	Hits map[string]int `json:"hits,omitempty"`
 }
 
 // scanCursorKey builds the bucket key for a (account, check) pair.
@@ -87,5 +91,16 @@ func (db *DB) PutScanCursor(rec ScanCursorRecord) error {
 			return fmt.Errorf("bucket %q missing", scanCursorBucket)
 		}
 		return b.Put(scanCursorKey(rec.Account, rec.Check), val)
+	})
+}
+
+// DeleteScanCursor removes the cursor for (account, check), if there is one.
+func (db *DB) DeleteScanCursor(account, check string) error {
+	return db.bolt.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte(scanCursorBucket))
+		if b == nil {
+			return fmt.Errorf("bucket %q missing", scanCursorBucket)
+		}
+		return b.Delete(scanCursorKey(account, check))
 	})
 }

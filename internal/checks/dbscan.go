@@ -201,12 +201,8 @@ func isCPanelHomeBase(name string) bool {
 
 const maxWPSecondaryBlogs = 100
 
-// dbSpamSampleLimit bounds the rows pulled back per spam pattern. When a
-// pattern fills it, the reported count is a floor rather than a total.
-const dbSpamSampleLimit = 200
-
-func spamCountLabel(n int, truncated bool) string {
-	if truncated {
+func spamCountLabel(n int, partial bool) string {
+	if partial {
 		return fmt.Sprintf("at least %d", n)
 	}
 	return strconv.Itoa(n)
@@ -385,9 +381,12 @@ func CheckDatabaseContent(ctx context.Context, _ *config.Config, st *state.Store
 		}
 		findings = append(findings, stampTenantIDIfEmpty(installFindings, owners[wpConfig])...)
 		var reason string
-		if creds.queryState.failed {
+		switch {
+		case creds.queryState.failed:
 			reason = "query_failed"
-		} else if contentIncomplete.contains("db_content") {
+		case creds.queryState.postsRemaining:
+			reason = "posts_remaining"
+		case contentIncomplete.contains("db_content"):
 			reason = "incomplete_content"
 		}
 		scopeComplete := reason == "" && !multisiteLimited
@@ -1128,7 +1127,7 @@ func checkWPPosts(user string, creds wpDBCreds, prefix string) []alert.Finding {
 	// Spam keyword scan. Three-layer filter:
 	//
 	//   1. SQL LIKE as a fast server-side pre-filter (reduces rows).
-	//   2. Word-boundary regex in countCloakedSpamMatches (rejects
+	//   2. Word-boundary regex in contentHasSpamContext (rejects
 	//      substring false positives like "specialist" / "cialis").
 	//   3. SEO-context requirement in contentHasSpamContext: a keyword
 	//      hit only counts when accompanied by CSS cloaking, an
@@ -1141,42 +1140,21 @@ func checkWPPosts(user string, creds wpDBCreds, prefix string) []alert.Finding {
 	// off-screen div with external commercial link — while leaving
 	// legitimate content silent. See spam_context.go for the full
 	// signal catalog.
-	spamSelects := make([]string, 0, len(dbSpamPatterns))
-	for i, sp := range dbSpamPatterns {
-		spamSelects = append(spamSelects, fmt.Sprintf(
-			"(SELECT %d AS pattern_index, ID, post_content FROM %sposts WHERE post_status='publish' AND post_type NOT IN (%s) AND post_content LIKE '%s' LIMIT %d)",
-			i, prefix, postTypeExcl, mysqlEscapeForLike(sp.likeFragment), dbSpamSampleLimit))
-	}
-	spamRows := runMySQLQuery(creds, strings.Join(spamSelects, " UNION ALL "))
-	spamContents := make([][]string, len(dbSpamPatterns))
-	spamSampled := make([]int, len(dbSpamPatterns))
-	for _, row := range spamRows {
-		parts := strings.SplitN(row, "\t", 3)
-		patternIndex, err := strconv.Atoi(parts[0])
-		if err != nil || patternIndex < 0 || patternIndex >= len(dbSpamPatterns) {
-			markCheckIncomplete(creds.queryCtx, "db_content")
-			continue
-		}
-		spamSampled[patternIndex]++
-		if len(parts) != 3 {
-			markCheckIncomplete(creds.queryCtx, "db_content")
-			continue
-		}
-		spamContents[patternIndex] = append(spamContents[patternIndex], mysqlclient.BatchUnescape(parts[2]))
-	}
-	for i, sp := range dbSpamPatterns {
-		n := countCloakedSpamMatches(sp, spamContents[i])
-		if n == 0 {
+	spam := countWPSpamPosts(user, creds, prefix, postTypeExcl)
+	for _, sp := range dbSpamPatterns {
+		n := spam.total[sp.keyword]
+		// Until the pass ends, earlier findings are kept. Repeating one here
+		// could bring back a finding that was resolved in the meantime.
+		if n == 0 || (!spam.whole && !spam.fresh[sp.keyword]) {
 			continue
 		}
 		findings = append(findings, alert.Finding{
 			Severity: alert.High,
 			Check:    "db_spam_injection",
-			// The per-pattern LIMIT bounds the sample, so a full sample means
-			// the real figure may be larger. Reporting it as exact understates the
-			// scale, and scale is what decides whether an operator looks.
+			// Reporting a partial count as exact understates the scale, and
+			// scale is what decides whether an operator looks.
 			Message: fmt.Sprintf("WordPress posts contain cloaked spam keyword '%s' (%s posts, account: %s)",
-				sp.keyword, spamCountLabel(n, spamSampled[i] >= dbSpamSampleLimit), user),
+				sp.keyword, spamCountLabel(n, !spam.whole), user),
 			Details: dbContentFindingDetails(creds, prefix),
 			// The pattern is the identity; the count is not. Spam grows between
 			// scans, and that is the same finding, not a new one.

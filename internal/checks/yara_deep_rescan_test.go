@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -233,7 +234,7 @@ func TestYARADeepSignatureRescanWaitsForBackend(t *testing.T) {
 	if queuedSignatureRescan(t, db) != gen || signatureRescansCompleted(t) != before {
 		t.Fatal("a completed sibling scan acknowledged the unavailable YARA consumer")
 	}
-	if cur, ok, err := db.GetScanCursor("", yaraDeepCursorCheck); err != nil || !ok || cur != prior {
+	if cur, ok, err := db.GetScanCursor("", yaraDeepCursorCheck); err != nil || !ok || !reflect.DeepEqual(cur, prior) {
 		t.Fatalf("backend outage changed YARA progress: got %+v, want %+v, err=%v", cur, prior, err)
 	}
 	restore()

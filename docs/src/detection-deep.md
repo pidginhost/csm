@@ -594,6 +594,14 @@ Those rows hold plugin state and never site content. So neither host reputation 
 - Notice findings are alert-only. This check does not rewrite stored JSON and serialized data.
 - If another finding triggers option cleanup, cleanup refuses to write while any executable notice markup remains, even when its host has no reputation marker.
 
+#### Spam posts
+
+`db_spam_injection` reports published posts that hide a spam keyword from readers or link it to another site. CSM reads every published post that mentions one of the keywords, however many there are.
+
+- Each site has 30 seconds for this search in one scan. A larger site is reported as `posts_remaining` and the next scan continues where this one stopped. Edits to a post already read are seen in the next pass over the site.
+- Until all posts are read, the finding gives the number of posts as "at least" and earlier findings stay open.
+- A re-check reads all matching posts too. If it runs out of time before it finds spam, the finding stays open. An account scan can clear it.
+
 #### Publishing floods, spam terms and phantom authors
 
 `db_post_volume_burst` fires when the oldest published post is at least 400 days old. The site must have published at least 50 posts in the past year and at least five times as many as in its entire earlier history. A genuine content migration looks the same, so the finding is alert-only.
@@ -678,6 +686,7 @@ The WordPress database scan reports what it could not fully inspect as `db_conte
 - `missing_credentials`
 - `unresolved_table_prefix`
 - `query_failed`
+- `posts_remaining`: the search for spam posts needs more time than one scan has. The next scan continues from there.
 - `incomplete_content`
 
 [WordPress database scan coverage](#wordpress-database-scan-coverage) has the counting rules and explains which findings an incomplete scan keeps.
@@ -1559,6 +1568,7 @@ These rules apply to `db_content_scan_incomplete` and to the findings an incompl
 | An installation fails or is not discovered | It retains its findings. |
 | An older finding has no database scope | It stays until reobserved or until the whole scanner completes. CSM does not guess its database from message text. |
 | A multisite scan is partial | Findings are kept for its entire network. |
+| A site needs several scans to search its posts for spam | Its findings are kept until the scan that reads the last posts. |
 | Credential aliases share a database scope | All must complete before that scope can retire findings, regardless of scan order. |
 
 The alias rule includes an alias whose database and table prefix are known but whose login credentials are missing.
