@@ -214,7 +214,9 @@ type queryConn struct {
 	packetLeft int
 	// awaitsReply is set from a command until its column count or error.
 	awaitsReply atomic.Bool
-	abort       context.CancelCauseFunc
+	// preparing marks a command whose reply keeps its count elsewhere.
+	preparing atomic.Bool
+	abort     context.CancelCauseFunc
 }
 
 func newQueryConn(ctx context.Context, raw net.Conn, limit int, abort context.CancelCauseFunc) *queryConn {
@@ -262,6 +264,7 @@ func (c *queryConn) Read(p []byte) (int, error) {
 const (
 	packetHeaderSize = 4
 	maxPacketBody    = 1<<24 - 1
+	comStmtPrepare   = 0x16
 )
 
 func (c *queryConn) startPacket() error {
@@ -276,7 +279,7 @@ func (c *queryConn) startPacket() error {
 		if err != nil {
 			return err
 		}
-		columns, final := replyColumns(start[packetHeaderSize:])
+		columns, final := replyColumns(start[packetHeaderSize:], c.preparing.Load())
 		// The next packet would continue one of the largest size.
 		if columns > maxColumns || size == maxPacketBody {
 			c.abort(ErrResultTooLarge)
@@ -292,7 +295,15 @@ func (c *queryConn) startPacket() error {
 
 // replyColumns reads the column count at the start of a reply. Without any
 // columns, as after an OK, another reply can follow.
-func replyColumns(body []byte) (columns uint64, final bool) {
+func replyColumns(body []byte, preparing bool) (columns uint64, final bool) {
+	if preparing && body[0] == 0 {
+		// The count follows the statement number. The driver refuses a
+		// reply without it.
+		if len(body) < 7 {
+			return 0, true
+		}
+		return uint64(binary.LittleEndian.Uint16(body[5:])), true
+	}
 	width := 0
 	switch body[0] {
 	case 0xfb: // a request for a local file, which is refused
@@ -317,7 +328,8 @@ func replyColumns(body []byte) (columns uint64, final bool) {
 // Write notes the start of a command, whose first packet has number zero. The
 // login continues the numbers of the server.
 func (c *queryConn) Write(p []byte) (int, error) {
-	if len(p) >= packetHeaderSize && p[3] == 0 {
+	if len(p) > packetHeaderSize && p[3] == 0 {
+		c.preparing.Store(p[packetHeaderSize] == comStmtPrepare)
 		c.awaitsReply.Store(true)
 	}
 	return c.Conn.Write(p)

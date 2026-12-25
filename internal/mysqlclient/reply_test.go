@@ -56,6 +56,51 @@ func prepareOK(columns uint16) string {
 	return packet(1, string(body)+"\x01\x00\x00\x00\x00")
 }
 
+// With MariaDB metadata caching the driver reserves columns during Prepare,
+// before the statement is executed.
+func TestPrepareColumnLimit(t *testing.T) {
+	for _, count := range []uint16{maxColumns, maxColumns + 1} {
+		var stream strings.Builder
+		stream.WriteString(greeting("mysql_native_password", true, true) + packet(2, okPacket))
+		stream.WriteString(prepareOK(count) + packet(2, column("?")))
+		for i := range count {
+			stream.WriteString(packet(byte(i+3), column("v")))
+		}
+		ctx, db := replyDB(t, stream.String())
+		stmt, err := db.PrepareContext(ctx, "SELECT ?")
+		if stmt != nil {
+			_ = stmt.Close()
+		}
+		if count == maxColumns {
+			if err != nil || context.Cause(ctx) != nil {
+				t.Errorf("prepare at limit: %v, cause %v", err, context.Cause(ctx))
+			}
+		} else if err == nil || !errors.Is(context.Cause(ctx), ErrResultTooLarge) {
+			t.Errorf("prepare above limit: %v, cause %v", err, context.Cause(ctx))
+		}
+	}
+}
+
+func TestCachedExecuteColumnLimit(t *testing.T) {
+	login := greeting("mysql_native_password", true, true) + packet(2, okPacket)
+	prepared := prepareOK(1) + packet(2, column("?")) + packet(3, column("v"))
+	count := binary.LittleEndian.AppendUint16([]byte{0xfc}, maxColumns+1)
+	for _, op := range []string{"query", "exec"} {
+		t.Run(op, func(t *testing.T) {
+			ctx, db := replyDB(t, login+prepared+packet(1, string(count)+"\x01"))
+			var err error
+			if op == "exec" {
+				_, err = db.ExecContext(ctx, "SELECT ?", 1)
+			} else {
+				_, err = runQuery(ctx, db, "SELECT ?", 1)
+			}
+			if err == nil || !errors.Is(context.Cause(ctx), ErrResultTooLarge) {
+				t.Errorf("execute above limit: %v, cause %v", err, context.Cause(ctx))
+			}
+		})
+	}
+}
+
 // The driver skips the results after the first one without making room for
 // their columns, so their count is not checked. These would panic otherwise.
 func TestLaterResultsTakeNoMemory(t *testing.T) {
