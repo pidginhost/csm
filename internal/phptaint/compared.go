@@ -14,7 +14,7 @@ import (
 // On PHP 7 a file object turns into its next line each time.
 func runsUnseenCode(src []byte) bool {
 	src = bytes.ToLower(src)
-	for _, name := range []string{"__tostring", "set_error_handler", "ob_start", "fileobject", "openfile", "register_tick_function", "pcntl_signal"} {
+	for _, name := range []string{"__tostring", "set_error_handler", "ob_start", "fileobject", "openfile", "newinstance", "register_tick_function", "pcntl_signal"} {
 		if bytes.Contains(src, []byte(name)) {
 			return true
 		}
@@ -39,19 +39,21 @@ func (p *filePaths) checkComparisons(src []byte, all *scopeFacts) {
 	var pending []ast.Vertex
 	// Keep source order: resolving a shadowed name spends the name budget.
 	for _, read := range all.varNodes {
-		if text, candidate := reads[read]; candidate && (!text || p.tree.count != 0) {
+		if _, candidate := reads[read]; candidate {
 			pending = append(pending, read)
 		}
-	}
-	if len(pending) == 0 {
-		return
 	}
 	v := &sharedVisitor{}
 	traverser.NewTraverser(v).Traverse(p.root)
 	scopes := p.tree.scopesOf(append(pending, v.nodes...))
 	shared := make(map[varKey]bool)
+	computed := make(map[ast.Vertex]bool)
 	for i, node := range v.nodes {
 		scope := scopes[len(pending)+i]
+		if _, ok := node.(*ast.ExprNew); ok {
+			computed[scope] = true
+			continue
+		}
 		if capture, ok := node.(*ast.ExprClosureUse); ok {
 			scope, node = p.tree.parent[scope], capture.Var
 		}
@@ -68,7 +70,7 @@ func (p *filePaths) checkComparisons(src []byte, all *scopeFacts) {
 			b = p.comparisonBinding(key)
 			known[key] = b
 		}
-		reads[read] = !shared[key] && b.local && (reads[read] || b.scalar)
+		reads[read] = !computed[key.scope] && !shared[key] && b.local && (reads[read] || b.scalar)
 	}
 }
 
@@ -99,6 +101,13 @@ func (v *sharedVisitor) share(expr ast.Vertex) {
 	}
 	if _, ok := expr.(*ast.ExprVariable); ok {
 		v.nodes = append(v.nodes, expr)
+	}
+}
+
+// An object of a class the file does not name can read differently each time.
+func (v *sharedVisitor) ExprNew(n *ast.ExprNew) {
+	if _, form := nameOf(n.Class); form == nameNone {
+		v.nodes = append(v.nodes, n)
 	}
 }
 

