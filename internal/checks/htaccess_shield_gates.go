@@ -12,16 +12,20 @@ func unwrapOuterGroup(pattern string) (string, bool) {
 	if len(pattern) < 2 || pattern[0] != '(' || pattern[len(pattern)-1] != ')' {
 		return pattern, false
 	}
+	p := filesMatchRegexParser{pattern: pattern}
 	depth := 0
-	for i := 0; i < len(pattern); i++ {
-		switch pattern[i] {
-		case '\\':
-			i++
+	for p.pos < len(pattern) {
+		c, valid := p.nextToken()
+		if !valid {
+			// Keep the opener so topLevelAlternatives can reject the group.
+			return pattern, false
+		}
+		switch c {
 		case '(':
 			depth++
 		case ')':
 			depth--
-			if depth == 0 && i != len(pattern)-1 {
+			if depth == 0 && p.pos != len(pattern) {
 				// The first group closes before the end: not one outer group.
 				return pattern, false
 			}
@@ -37,19 +41,13 @@ func unwrapOuterGroup(pattern string) (string, bool) {
 // carries a literal name character. Escaped sequences (`\w`, `\.`) and
 // character classes are skipped: they describe shapes, not names.
 func regexAlternativeNamesSomething(alt string) bool {
-	inClass := false
-	for i := 0; i < len(alt); i++ {
-		c := alt[i]
-		switch {
-		case c == '\\':
-			i++
-		case inClass:
-			if c == ']' {
-				inClass = false
-			}
-		case c == '[':
-			inClass = true
-		case (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-':
+	p := filesMatchRegexParser{pattern: alt}
+	for p.pos < len(alt) {
+		c, valid := p.nextToken()
+		if !valid {
+			return false
+		}
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
 			return true
 		}
 	}

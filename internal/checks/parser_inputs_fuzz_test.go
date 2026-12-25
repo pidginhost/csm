@@ -229,8 +229,10 @@ func FuzzHtaccessPieces(f *testing.F) {
 		if _, ok := overlay.exts[".evil"]; !ok {
 			t.Error("the added handler is hidden")
 		}
-		if host := extractHost(text); host != strings.ToLower(host) || strings.Contains(host, "/") {
-			t.Errorf("host %q", host)
+		for _, host := range redirectHosts(text) {
+			if host == "" || host != strings.ToLower(host) || strings.Contains(host, "/") {
+				t.Errorf("host %q", host)
+			}
 		}
 		rest := text
 		for _, token := range splitAlnumTokens(text) {

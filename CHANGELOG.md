@@ -25,6 +25,13 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Database checks and cleanup now read CMS settings the way the site does, and skip a site when its settings cannot be determined.
 - Database cleanup now refuses a database that the site's own login cannot change. Correct outdated logins in `wp-config.php` before cleaning.
 - PHP that runs downloaded code now raises a High alert also when variables, constants, arrays or calls to its own functions supply the address, or the request does.
+- Database checks now find injected script loaders that sit beside a trusted address or imitate one.
+- CSM now finds PHP handlers that `.htaccess` files set through wildcard or regex file names.
+- Spam redirects in `.htaccess` files are now found when the address contains quotes or variables.
+- Phishing checks now read page titles whose closing tag contains spaces.
+- A crafted folder name can no longer make a later upload look like a known file.
+- A long mail header no longer hides a message from the PHP mail abuse checks.
+- CSM now rejects a downloaded Cloudflare list that contains an implausibly wide range, and keeps the last good one.
 
 ### Added
 
@@ -70,6 +77,9 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - A broken website link in one account no longer makes every scan list the WordPress plugins of the whole server again.
 - CSM now recognizes PHP that runs downloaded code when its function calls name their arguments.
 - CSM now recognizes PHP that saves a download and runs it under another name of the same path constant.
+- CSM no longer reports ModSecurity as active when the web server configuration only mentions it in a path or condition.
+- Large Rspamd histories now count toward IP reputation instead of being ignored.
+- ModSecurity status now recognizes more Apache and cPanel layouts.
 
 ## [4.23.0] - 2026-12-24
 

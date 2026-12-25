@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -244,7 +245,18 @@ func modsecDetected(info platform.Info, onError readErrorFunc) bool {
 		}
 	}
 
-	// Generic file-based probes per web server
+	if modsecInConfigFiles(info, onError) {
+		return true
+	}
+	// cPanel LiteSpeed also consumes the EA4 Apache configuration.
+	if info.WebServer == platform.WSLiteSpeed && info.IsCPanel() {
+		info.WebServer = platform.WSApache
+		return modsecInConfigFiles(info, onError)
+	}
+	return false
+}
+
+func modsecInConfigFiles(info platform.Info, onError readErrorFunc) bool {
 	for _, conf := range expandPathGlobs(modsecActivationCandidates(info), onError) {
 		if filepath.Base(conf) == "csm-modsecurity.conf" {
 			continue // CSM's own include does not turn ModSecurity on
@@ -267,21 +279,35 @@ func modsecActivationCandidates(info platform.Info) []string {
 	var paths []string
 	switch info.WebServer {
 	case platform.WSApache:
-		if info.ApacheConfigDir != "" {
-			paths = append(paths,
-				filepath.Join(info.ApacheConfigDir, "httpd.conf"),
-				filepath.Join(info.ApacheConfigDir, "apache2.conf"),
-				filepath.Join(info.ApacheConfigDir, "modsec2.conf"),
-				filepath.Join(info.ApacheConfigDir, "conf.d", "modsec2.conf"),
-				filepath.Join(info.ApacheConfigDir, "mods-enabled", "security2.conf"),
-				filepath.Join(info.ApacheConfigDir, "conf-enabled", "security2.conf"),
-				filepath.Join(info.ApacheConfigDir, "conf.d", "mod_security.conf"),
-				filepath.Join(info.ApacheConfigDir, "conf.modules.d", "10-mod_security.conf"),
-				filepath.Join(info.ApacheConfigDir, "conf.d", "*.conf"),
-				filepath.Join(info.ApacheConfigDir, "mods-enabled", "*.conf"),
-				filepath.Join(info.ApacheConfigDir, "conf-enabled", "*.conf"),
-			)
+		root := info.ApacheCompatibleConfigDir()
+		if root == "" {
+			return nil
 		}
+		paths = append(paths, findWebServerConfigPath(info),
+			filepath.Join(root, "httpd.conf"),
+			filepath.Join(root, "apache2.conf"),
+			filepath.Join(root, "modsec2.conf"),
+		)
+		// The cPanel compatibility path can be a symlink to EA4's
+		// conf directory. Module snippets are siblings of its target.
+		if info.IsCPanel() && filepath.Base(filepath.Clean(root)) == "conf" {
+			if real, err := filepath.EvalSymlinks(root); err == nil {
+				paths = append(paths, filepath.Join(filepath.Dir(real), "conf.modules.d", "*.conf"),
+					filepath.Join(filepath.Dir(real), "conf.d", "*.conf"))
+			}
+		}
+		paths = append(paths,
+			filepath.Join(root, "conf.d", "modsec2.conf"),
+			filepath.Join(root, "mods-enabled", "security2.conf"),
+			filepath.Join(root, "conf-enabled", "security2.conf"),
+			filepath.Join(root, "conf.d", "mod_security.conf"),
+			filepath.Join(root, "conf.modules.d", "10-mod_security.conf"),
+			filepath.Join(root, "conf.modules.d", "*.conf"),
+			filepath.Join(root, "mods-enabled", "*.load"),
+			filepath.Join(root, "conf.d", "*.conf"),
+			filepath.Join(root, "mods-enabled", "*.conf"),
+			filepath.Join(root, "conf-enabled", "*.conf"),
+		)
 	case platform.WSNginx:
 		if info.NginxConfigDir != "" {
 			paths = append(paths,
@@ -291,9 +317,7 @@ func modsecActivationCandidates(info platform.Info) []string {
 			)
 		}
 	case platform.WSLiteSpeed:
-		paths = append(paths,
-			"/usr/local/lsws/conf/httpd_config.xml",
-		)
+		paths = append(paths, platform.LiteSpeedConfigPath)
 	}
 	return paths
 }
@@ -316,41 +340,63 @@ func modsecConfigCandidates(info platform.Info) []string {
 	return paths
 }
 
+// modsecEnabledInConfig reports whether a directive in contents loads or runs
+// ModSecurity. A path, an include or an <IfModule> that only names the module
+// says nothing about whether the server has it.
 func modsecEnabledInConfig(info platform.Info, contents string) bool {
-	scanner := bufio.NewScanner(strings.NewReader(contents))
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
+	if info.WebServer == platform.WSLiteSpeed {
+		contents = liteSpeedComments.ReplaceAllString(contents, "")
+	}
+	physical := strings.Split(contents, "\n")
+	if info.WebServer != platform.WSNginx && info.WebServer != platform.WSLiteSpeed {
+		for _, logical := range joinHtaccessContinuations(physical) {
+			if apacheLineEnablesModsec(logical.text) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, line := range physical {
+		line = strings.ToLower(strings.TrimSpace(line))
+		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		lineLower := strings.ToLower(line)
-		switch info.WebServer {
-		case platform.WSNginx:
-			if strings.HasPrefix(lineLower, "#") {
-				continue
-			}
-			if strings.HasPrefix(lineLower, "modsecurity on") ||
-				strings.HasPrefix(lineLower, "modsecurity_rules ") ||
-				strings.HasPrefix(lineLower, "modsecurity_rules_file ") {
+		if info.WebServer == platform.WSLiteSpeed {
+			if liteSpeedModsec.MatchString(line) {
 				return true
 			}
-		case platform.WSLiteSpeed:
-			if strings.Contains(lineLower, "mod_security") || strings.Contains(lineLower, "modsecurity") {
-				return true
-			}
-		default:
-			if strings.HasPrefix(lineLower, "#") {
-				continue
-			}
-			if strings.Contains(lineLower, "security2_module") ||
-				strings.HasPrefix(lineLower, "secruleengine ") ||
-				strings.Contains(lineLower, "mod_security2") {
-				return true
-			}
+			continue
+		}
+		if strings.HasPrefix(line, "modsecurity on") ||
+			strings.HasPrefix(line, "modsecurity_rules ") ||
+			strings.HasPrefix(line, "modsecurity_rules_file ") {
+			return true
 		}
 	}
 	return false
 }
+
+func apacheLineEnablesModsec(line string) bool {
+	if strings.HasPrefix(strings.TrimSpace(line), "#") {
+		return false
+	}
+	fields, _ := parseApacheDirectiveFields(line)
+	if len(fields) < 2 {
+		return false
+	}
+	switch strings.ToLower(fields[0]) {
+	case "secruleengine":
+		return true
+	case "loadmodule":
+		return strings.EqualFold(fields[1], "security2_module")
+	}
+	return false
+}
+
+var (
+	liteSpeedComments = regexp.MustCompile(`(?s)<!--.*?(?:-->|$)`)
+	liteSpeedModsec   = regexp.MustCompile(`(?:^(?:module\s+)?mod_?security(?:\s|$)|<(?:enable)?mod_?security(?:\s|>)|<name>\s*mod_?security\s*</name>)`)
+)
 
 func expandPathGlobs(paths []string, onError readErrorFunc) []string {
 	var expanded []string
