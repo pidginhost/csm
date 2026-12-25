@@ -51,19 +51,17 @@ func undecidedFetches(all *scopeFacts) []*ast.ExprFunctionCall {
 // address. It only ever raises a grade. A path that is provably local still
 // names a file this very script may have downloaded, so a fetch is never
 // dropped here.
-func resolveFetches(
-	ctx context.Context, root ast.Vertex, all *scopeFacts, tree declTree, calls resolvedCallIndex,
-) (fetchGrades, error) {
+func (p *filePaths) resolveFetches(ctx context.Context, all *scopeFacts) (fetchGrades, error) {
 	fetches := undecidedFetches(all)
 	if len(fetches) == 0 {
 		return nil, nil
 	}
-	g := newPathGraph(ctx, indexDefinitions(root, tree, calls), tree, calls)
+	g := newPathGraph(ctx, p.definitions(), p.tree, p.calls)
 	nodes := make([]ast.Vertex, len(fetches))
 	for i, call := range fetches {
 		nodes[i] = call
 	}
-	scopes := tree.scopesOf(nodes)
+	scopes := p.tree.scopesOf(nodes)
 	paths := make([]int32, len(fetches))
 	for i, call := range fetches {
 		path, _ := boundArg(call.Args, 0, "filename")
@@ -72,7 +70,7 @@ func resolveFetches(
 	// Facts only grow. Keep proofs already established if unrelated work
 	// exhausts the graph, but never use a partially qualified name.
 	err := g.solve()
-	if err != nil && (err != errLocalityState || g.index.joiner.exhausted()) {
+	if err != nil && err != errLocalityState {
 		return nil, err
 	}
 	grades := fetchGrades{}
@@ -492,8 +490,6 @@ func (g *pathGraph) passElement(site int32, key string, to int32) {
 func (g *pathGraph) solve() error {
 	for g.err == nil {
 		switch {
-		case g.index.joiner.exhausted():
-			g.err = errLocalityState
 		case len(g.definitions) > 0:
 			i := g.definitions[len(g.definitions)-1]
 			g.definitions = g.definitions[:len(g.definitions)-1]
@@ -523,6 +519,10 @@ func (g *pathGraph) solve() error {
 			for l := g.nodes[m.node].firstLink; l != 0 && g.step(); l = g.links[l-1].next {
 				g.passSite(m.site, g.links[l-1])
 			}
+		case g.index.joiner.exhausted():
+			// A failed lookup cannot invalidate unrelated proofs.
+			// Finish propagating them before reporting the gap.
+			g.err = errLocalityState
 		default:
 			return g.ctx.Err()
 		}
@@ -645,13 +645,12 @@ func (g *pathGraph) build(e, scope ast.Vertex, node int32) {
 	case *ast.ExprArray:
 		g.array(node, v.Items, scope)
 	case *ast.ExprConstFetch:
-		if names := g.index.contexts[e]; names != nil {
-			for _, key := range names.constantKeys(v.Const) {
-				if len(g.index.constants[key]) > 0 {
-					g.link(g.constant(key), pathLink{kind: linkCopy, to: node})
-					return
-				}
-			}
+		if g.index.incomplete {
+			return
+		}
+		keys := g.index.constantKeys(v)
+		if len(keys) == 1 && len(g.index.constants[keys[0]]) > 0 {
+			g.link(g.constant(keys[0]), pathLink{kind: linkCopy, to: node})
 		}
 	case *ast.ExprClassConstFetch:
 		g.classConstant(node, v, scope)
@@ -942,7 +941,7 @@ func (g *pathGraph) constantValues(node int32, defs []constantDef) {
 func (g *pathGraph) classConstant(node int32, read *ast.ExprClassConstFetch, scope ast.Vertex) {
 	member, form := nameOf(read.Const)
 	names := g.index.contexts[read]
-	if form == nameNone || names == nil {
+	if g.index.incomplete || form == nameNone || names == nil {
 		return
 	}
 	var classes []ast.Vertex
@@ -1041,7 +1040,7 @@ func (g *pathGraph) eachClass(from ast.Vertex, visit func(*classDef) []string, r
 func (g *pathGraph) callResult(node int32, read *ast.ExprFunctionCall, scope ast.Vertex) {
 	call := g.calls.resolve(read)
 	name := calleeName(call.Function)
-	if g.index.shadowed(read, name) {
+	if g.index.incomplete || g.index.shadowed(read, name) {
 		return
 	}
 	switch {

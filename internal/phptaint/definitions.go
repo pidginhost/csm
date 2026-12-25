@@ -107,6 +107,7 @@ func (j *nameJoiner) exhausted() bool { return j.left < 0 }
 // with.
 type definitionIndex struct {
 	joiner      *nameJoiner
+	incomplete  bool // a declaration or import could not be indexed
 	definitions []definition
 	variables   map[varKey][]int32
 	elementRefs map[varKey]bool
@@ -121,8 +122,8 @@ type definitionIndex struct {
 }
 
 // definitionVisitor fills a definitionIndex in one pass over the whole file.
-// It is separate from factVisitor because only a file with an undecided fetch
-// path needs it.
+// Keep it separate from factVisitor so files without an undecided fetch
+// or a constant in a write or include path can skip the pass.
 type definitionVisitor struct {
 	visitor.Null
 	index   *definitionIndex
@@ -194,6 +195,7 @@ func indexDefinitions(root ast.Vertex, tree declTree, calls resolvedCallIndex) *
 		d.def.scope = scopes[len(index.definitions)+i]
 		index.constants[d.name] = append(index.constants[d.name], d.def)
 	}
+	index.incomplete = index.joiner.exhausted()
 	return index
 }
 
@@ -402,7 +404,8 @@ func (v *definitionVisitor) StmtFunction(n *ast.StmtFunction) {
 // global builtin. Imported and fully qualified calls already name a target.
 func (index *definitionIndex) shadowed(n ast.Vertex, name string) bool {
 	if names := index.contexts[n]; names != nil {
-		return index.functions[names.qualify(name)]
+		key := names.qualify(name)
+		return key == "" || index.functions[key]
 	}
 	return index.functions[name]
 }
@@ -538,27 +541,51 @@ func (c *nameContext) expand(n ast.Vertex, name string) string {
 	return c.qualify(name)
 }
 
-// constantKeys lists where a constant read is looked up, in order.
-func (c *nameContext) constantKeys(n ast.Vertex) []string {
+// constantKeys returns a single binding, or both candidates when a bare
+// name in a namespace has no definition here. A failed expansion must
+// never select the global fallback or match another failed expansion.
+func (index *definitionIndex) constantKeys(read *ast.ExprConstFetch) []string {
+	c := index.contexts[read]
+	n := read.Const
 	name, form := nameOf(n)
+	if form == nameFull {
+		return []string{constantKey(name)}
+	}
+	if index.incomplete {
+		return nil
+	}
 	switch form {
 	case nameUnqualified:
 		if alias := c.consts[name]; alias.visible(n) {
-			c.joiner.charge(len(alias.full))
+			if !c.joiner.charge(len(alias.full)) {
+				return nil
+			}
 			return []string{alias.full}
 		}
 		if c.namespace == "" {
 			return []string{name}
 		}
-		return []string{c.qualify(name), name}
+		local := c.qualify(name)
+		switch {
+		case local == "":
+			return nil
+		case len(index.constants[local]) != 0:
+			return []string{local}
+		case len(index.constants[name]) != 0:
+			return []string{name}
+		}
+		return []string{local, name}
 	case nameQualified:
-		return []string{constantKey(c.expand(n, name))}
-	case nameFull:
-		return []string{constantKey(name)}
+		name = c.expand(n, name)
 	case nameRelative:
-		return []string{constantKey(c.qualify(name))}
+		name = c.qualify(name)
+	default:
+		return nil
 	}
-	return nil
+	if name == "" {
+		return nil
+	}
+	return []string{constantKey(name)}
 }
 
 // className resolves a class name to the lowercase key classNames uses.
@@ -567,7 +594,9 @@ func (c *nameContext) className(n ast.Vertex) string {
 	switch form {
 	case nameUnqualified:
 		if alias := c.names[foldName(name)]; alias.visible(n) {
-			c.joiner.charge(len(alias.full))
+			if !c.joiner.charge(len(alias.full)) {
+				return ""
+			}
 			return alias.full
 		}
 		return foldName(c.qualify(name))

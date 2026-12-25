@@ -1098,13 +1098,13 @@ func hasUnresolvableTaintedTarget(
 // filtered THROUGH it, because they are graded against this scope's taint
 // state and a nested declaration's own parameter or local was never part of
 // it. Same split, and same reason, as the return expressions in summaries.go.
-// wholeCalls is the resolved-call index built from the unfiltered whole-file
+// paths.calls is the resolved-call index built from the unfiltered whole-file
 // facts: the enclosing f correctly excludes nested declarations, so an index
 // rebuilt from f cannot resolve namespace-level aliases on the calls
 // deliberately kept from those declarations.
-func findFlows(
+func (paths *filePaths) findFlows(
 	ctx context.Context, f *scopeFacts, summaries summaryTables,
-	wholeCalls resolvedCallIndex, exclude *spanIndex,
+	exclude *spanIndex,
 ) ([]flowResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -1117,13 +1117,13 @@ func findFlows(
 		return nil, err
 	}
 	// A path too deep to compare is reported beside the flows found without it.
-	written, deep := taintedWritePaths(f, st, summaries, wholeCalls, exclude)
+	written, deep := paths.taintedWritePaths(f, st, summaries, exclude)
 	out := make([]flowResult, 0, len(f.sinks))
 	for _, s := range f.sinks {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		sub := wholeCalls.apply(collectScope(s.expr)).withoutNestedDeclarationVars(exclude)
+		sub := paths.calls.apply(collectScope(s.expr)).withoutNestedDeclarationVars(exclude)
 		set, tainted := exprTaintFacts(sub, st, summaries)
 		if !tainted {
 			// A file this scope wrote from remote content and now includes
@@ -1132,7 +1132,7 @@ func findFlows(
 			if len(written) == 0 || !includeSink(s.kind) {
 				continue
 			}
-			key, err := pathExprKey(s.expr)
+			key, err := paths.pathExprKey(s.expr)
 			if err != nil {
 				deep = err
 				continue
@@ -1379,9 +1379,9 @@ type writtenEvidence struct {
 // taintedWritePaths maps the path key of every file_put_contents whose data
 // argument is tainted in this scope to the evidence of that taint. deep is set
 // when some path was too deep to render.
-func taintedWritePaths(
+func (paths *filePaths) taintedWritePaths(
 	f *scopeFacts, st taintState, summaries summaryTables,
-	wholeCalls resolvedCallIndex, exclude *spanIndex,
+	exclude *spanIndex,
 ) (out map[string]writtenEvidence, deep error) {
 	if len(f.fileWrites) == 0 {
 		return nil, nil
@@ -1393,7 +1393,7 @@ func taintedWritePaths(
 		var sub *scopeFacts
 		var c grade
 		for _, data := range w.data {
-			candidate := wholeCalls.apply(collectScope(data)).withoutNestedDeclarationVars(exclude)
+			candidate := paths.calls.apply(collectScope(data)).withoutNestedDeclarationVars(exclude)
 			set, tainted := exprTaintFacts(candidate, st, summaries)
 			if !tainted {
 				continue
@@ -1408,7 +1408,7 @@ func taintedWritePaths(
 		if sub == nil {
 			continue
 		}
-		key, err := pathExprKey(w.path)
+		key, err := paths.pathExprKey(w.path)
 		if err != nil {
 			deep = err
 			continue
@@ -1449,7 +1449,7 @@ func includeSink(kind string) bool {
 // call) yields "" and never matches, so no guess can produce a flow. A path
 // nested too deeply to render is an error: whoever wrote the file chose the
 // depth, so it must not read as two different paths.
-func pathExprKey(n ast.Vertex) (string, error) {
+func (paths *filePaths) pathExprKey(n ast.Vertex) (string, error) {
 	type part struct {
 		node  ast.Vertex
 		depth int
@@ -1476,15 +1476,17 @@ func pathExprKey(n ast.Vertex) (string, error) {
 		case *ast.ScalarMagicConstant:
 			field('m', foldName(string(v.Value)))
 		case *ast.ExprConstFetch:
-			name, form := nameOf(v.Const)
-			if form == nameNone {
+			keys := paths.definitions().constantKeys(v)
+			switch len(keys) {
+			case 0:
 				return "", nil
+			case 1:
+				field('c', keys[0])
+			default:
+				// The qualified candidate identifies the namespace and
+				// the bare name. Neither binding alone is a proven match.
+				field('u', keys[0])
 			}
-			kind := byte('c')
-			if form == nameRelative {
-				kind = 'r' // namespace\X, never the global X
-			}
-			field(kind, constantKey(name))
 		case *ast.ExprVariable:
 			name := varName(v.Name)
 			if name == "" {

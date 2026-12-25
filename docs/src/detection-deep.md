@@ -300,6 +300,8 @@ It follows the value through:
 - function and method boundaries
 - a `file_put_contents` write into an `include` of the same path expression
 
+When comparing the write and include paths, CSM resolves constants using the namespace and imports at each use. In the global namespace, `ABSPATH` and `\ABSPATH` match unless an import changes the meaning of `ABSPATH`. In a named namespace, a bare name can refer to a namespace constant or a global constant. If neither is defined in the file, CSM matches only another read with the same two possible meanings.
+
 ### Remote sources
 
 | Call | When it is a remote source |

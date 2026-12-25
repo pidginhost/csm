@@ -282,6 +282,23 @@ func incomplete(err error) Report {
 	return Report{Status: StatusCanceled, Reason: err.Error()}
 }
 
+// filePaths shares whole-file name resolution across scopes. Build the
+// definition index only for an undecided fetch or a constant in a path
+// that needs comparing. Both uses spend the same name budget.
+type filePaths struct {
+	root  ast.Vertex
+	tree  declTree
+	calls resolvedCallIndex
+	index *definitionIndex
+}
+
+func (p *filePaths) definitions() *definitionIndex {
+	if p.index == nil {
+		p.index = indexDefinitions(p.root, p.tree, p.calls)
+	}
+	return p.index
+}
+
 func analyze(ctx context.Context, src []byte) Report {
 	if len(src) > MaxSourceBytes {
 		return Report{Status: StatusOversize, Reason: "source exceeds maximum analyzed size"}
@@ -332,18 +349,21 @@ func analyze(ctx context.Context, src []byte) Report {
 	if err := ctx.Err(); err != nil {
 		return Report{Status: StatusCanceled, Reason: err.Error()}
 	}
-	callIndex := newResolvedCallIndex(all)
+	paths := filePaths{root: root, tree: tree, calls: newResolvedCallIndex(all)}
 	// gap is a limit reached while following paths. The rest of the analysis
 	// does not need them, so it goes on and may still prove a flow.
 	var gap error
 	var depthGap bool
-	fetches, err := resolveFetches(ctx, root, all, tree, callIndex)
+	fetches, err := paths.resolveFetches(ctx, all)
 	if err == errLocalityState {
 		gap = err
 	} else if err != nil {
 		return incomplete(err)
 	}
-	all.fetches, callIndex.fetches = fetches, fetches
+	all.fetches, paths.calls.fetches = fetches, fetches
+	if len(all.fileWrites) == 0 {
+		paths.index = nil
+	}
 
 	summaries, loss, err := functionSummaries(ctx, all)
 	if err != nil {
@@ -356,13 +376,13 @@ func analyze(ctx context.Context, src []byte) Report {
 	// itself. exclusionFor derives this from tree by lookup rather than by
 	// rescanning the file's declarations for every scope.
 	topExclude := tree.exclusionFor(nil)
-	top := callIndex.apply(collectTopLevel(root, &topExclude))
+	top := paths.calls.apply(collectTopLevel(root, &topExclude))
 	// factsByScope keeps the facts each loop below already builds, keyed by the
 	// declaration they belong to (nil for the top level). Nothing here
 	// re-collects: this only retains what would otherwise be discarded, so a
 	// closure can later ask what its enclosing scope held.
 	factsByScope := map[ast.Vertex]*scopeFacts{nil: top}
-	flows, err := findFlows(ctx, top, summaries, callIndex, &topExclude)
+	flows, err := paths.findFlows(ctx, top, summaries, &topExclude)
 	if err == errLocalityDepth {
 		depthGap = true
 	} else if err != nil {
@@ -396,9 +416,9 @@ func analyze(ctx context.Context, src []byte) Report {
 			return err
 		}
 		exclude := tree.exclusionFor(scope)
-		body := callIndex.apply(collectOwnStmts(stmts, &exclude))
+		body := paths.calls.apply(collectOwnStmts(stmts, &exclude))
 		factsByScope[scope] = body
-		bodyFlows, err := findFlows(ctx, body, summaries, callIndex, &exclude)
+		bodyFlows, err := paths.findFlows(ctx, body, summaries, &exclude)
 		if err == errLocalityDepth {
 			depthGap, err = true, nil
 		} else if err != nil {
@@ -457,6 +477,9 @@ func analyze(ctx context.Context, src []byte) Report {
 	}
 	if depthGap {
 		loss = append(loss, errLocalityDepth.Error())
+	}
+	if paths.index != nil && paths.index.joiner.exhausted() {
+		gap = errLocalityState
 	}
 	if all.precisionLoss[errLocalityState.Error()] {
 		gap = errLocalityState

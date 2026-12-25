@@ -245,7 +245,8 @@ func TestBothSolversUseResolvedFetches(t *testing.T) {
 		t.Fatal(reason)
 	}
 	all := collectScope(root)
-	fetches, err := resolveFetches(context.Background(), root, all, all.declarationTree(), newResolvedCallIndex(all))
+	paths := filePaths{root: root, tree: all.declarationTree(), calls: newResolvedCallIndex(all)}
+	fetches, err := paths.resolveFetches(context.Background(), all)
 	if err != nil {
 		t.Fatal(err)
 	}

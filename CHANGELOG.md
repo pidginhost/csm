@@ -11,6 +11,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Security
 
+- PHP alerts distinguish addresses held in separate array elements and namespaces and retain confirmed downloads when analysis reaches a limit.
+- CSM recognizes when PHP saves and runs a download using different names for the same constant without confusing unrelated files.
 - One account can no longer delay PHP and WordPress checks for other sites.
 - CSM reports changes to root startup files, scheduled jobs, login settings, system services and preloaded libraries, including changes made while monitoring was stopped.
 - With file quarantine on, CSM takes new libraries that no package owns off the system preload list and records how to undo it.
