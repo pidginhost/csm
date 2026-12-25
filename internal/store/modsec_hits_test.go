@@ -98,6 +98,45 @@ func TestModSecHitsSurviveClose(t *testing.T) {
 	}
 }
 
+// batchTaken waits until a write has picked up the pending hits.
+func batchTaken(db *DB) bool {
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		db.modSecHitsMu.Lock()
+		taken := db.modSecHitsTimer == nil
+		db.modSecHitsMu.Unlock()
+		if taken {
+			return true
+		}
+	}
+	return false
+}
+
+// While a batch is being written it is neither pending nor on disk. The page
+// must wait for it instead of showing a lower count.
+func TestModSecHitsReadDuringAWrite(t *testing.T) {
+	db := openTestDB(t)
+	db.IncrModSecRuleHit(9900111, time.Now())
+	tx, err := db.bolt.Begin(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	written := make(chan error, 1)
+	go func() { written <- db.FlushModSecRuleHits() }()
+	taken := batchTaken(db)
+	read := make(chan int, 1)
+	go func() { read <- db.GetModSecRuleHits()[9900111].Hits }()
+	time.Sleep(50 * time.Millisecond) // long enough for a read that does not wait
+	if err := tx.Rollback(); err != nil {
+		t.Error(err)
+	}
+	if err := <-written; err != nil || !taken {
+		t.Fatalf("write: %v, batch taken: %v", err, taken)
+	}
+	if got := <-read; got != 1 {
+		t.Errorf("the page showed %d hits, want 1", got)
+	}
+}
+
 func TestModSecHitsCloseSealsFinalBatch(t *testing.T) {
 	db := openTestDB(t)
 	db.IncrModSecRuleHit(9900111, time.Now())
@@ -108,20 +147,10 @@ func TestModSecHitsCloseSealsFinalBatch(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() { done <- db.Close() }()
-	for deadline := time.Now().Add(5 * time.Second); ; {
-		if db.modSecHitsMu.TryLock() {
-			taken := db.modSecHitsTimer == nil
-			db.modSecHitsMu.Unlock()
-			if taken {
-				break
-			}
-		}
-		if time.Now().After(deadline) {
-			_ = tx.Rollback()
-			<-done
-			t.Fatal("Close never took the final batch")
-		}
-		time.Sleep(time.Millisecond)
+	if !batchTaken(db) {
+		_ = tx.Rollback()
+		<-done
+		t.Fatal("Close never took the final batch")
 	}
 	db.IncrModSecRuleHit(9900111, time.Now())
 	if err := tx.Rollback(); err != nil {
@@ -198,6 +227,10 @@ func TestModSecHitsSurviveAFailedWrite(t *testing.T) {
 		t.Errorf("%d rules held while writes fail, want %d", got, maxPendingModSecRules)
 	}
 	db.bolt = open
+	db.IncrModSecRuleHit(5000, now) // still full, but writes work again
+	if got := db.GetModSecRuleHits()[5000].Hits; got != 1 {
+		t.Errorf("rule counted after recovery has %d hits, want 1", got)
+	}
 	if flushErr := db.FlushModSecRuleHits(); flushErr != nil {
 		t.Fatal(flushErr)
 	}

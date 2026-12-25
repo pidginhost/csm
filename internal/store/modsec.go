@@ -245,7 +245,7 @@ func (db *DB) flushModSecRuleHits(closing bool) error {
 		}
 		return nil
 	})
-	if err != nil && !closing {
+	if err != nil { // does nothing once closed
 		for ruleID, pending := range hits {
 			db.addModSecHits(ruleID, pending)
 		}
