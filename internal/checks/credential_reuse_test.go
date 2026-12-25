@@ -120,6 +120,7 @@ func TestCheckCredentialReuseScansHostAndDoesNotLeakHash(t *testing.T) {
 		dbName := account + "_wp"
 		if err := os.WriteFile(tmp, []byte("<?php\n"+
 			"define('DB_NAME', '"+dbName+"');\n"+
+			"define('DB_USER', 'site');\n"+
 			"$table_prefix = 'wp_';\n"), 0600); err != nil {
 			t.Fatalf("write wp-config fixture: %v", err)
 		}
@@ -192,6 +193,7 @@ func TestCheckCredentialReuseRejectsUnsafeTablePrefix(t *testing.T) {
 	tmp := t.TempDir() + "/wp-config.php"
 	if err := os.WriteFile(tmp, []byte("<?php\n"+
 		"define('DB_NAME', 'alice_wp');\n"+
+		"define('DB_USER', 'site');\n"+
 		"$table_prefix = 'wp_`bad';\n"), 0600); err != nil {
 		t.Fatalf("write wp-config fixture: %v", err)
 	}

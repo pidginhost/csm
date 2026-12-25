@@ -158,10 +158,12 @@ func scanInstallObjects(ctx context.Context, wpConfig string, allowlist map[stri
 	// The root query examines the entire local schema, independent of
 	// the login and table prefix in any particular install.
 	unit := dbContentDedupKey(account, wpDBCreds{dbName: creds.dbName}, "")
-	if creds.dbUser == "" {
+	prefix, validPrefix := resolveTablePrefix(creds)
+	if creds.dbUser == "" || !validPrefix {
+		// Still inventory the schema even when the token search cannot run.
 		markCheckIncomplete(ctx, "db_objects")
-		return unit, nil
 	}
+	creds.tablePrefix = prefix
 	var installFindings []alert.Finding
 	hits, err := dbObjectScanner(account, creds)
 	if err != nil {
@@ -178,7 +180,7 @@ func scanInstallObjects(ctx context.Context, wpConfig string, allowlist map[stri
 	// still carries the token. Zero matches is itself useful for
 	// the incident report ("no evidence the backdoor fired").
 	for _, h := range hits {
-		if h.Kind != dbObjectTrigger {
+		if h.Kind != dbObjectTrigger || creds.dbUser == "" || !validPrefix {
 			continue
 		}
 		tokens := magicTokensOf(h.Body)
@@ -208,30 +210,19 @@ var (
 	magicTokensOf     = extractMagicTokens
 )
 
-// scanDBObjects runs the three INFORMATION_SCHEMA queries and
-// classifies every row. Pure function over the cmdExec injector --
-// tests provide canned MySQL CLI output and assert on the structured
-// findings without touching a real database.
-//
-// INFORMATION_SCHEMA runs none of the account's SQL, so these queries use
-// root credentials via /root/.my.cnf. WP-config
-// passwords are unreliable on cPanel hosts (password rotations
-// don't update the file), so a WP-creds path here would silently
-// miss persistence objects on the very platform we care most about.
-// The existing db-clean code (db_clean.go: findCredsForAccount)
-// hits the same constraint and reaches the same conclusion.
+// INFORMATION_SCHEMA runs none of the account's SQL, so an outdated login
+// need not hide persistence objects. Bind the account's database name since
+// the server's SQL mode determines how string literals are escaped.
 func scanDBObjects(account string, creds wpDBCreds) ([]dbObjectFinding, error) {
 	if creds.dbName == "" {
 		return nil, nil
 	}
 	schema := creds.dbName
-	schemaLit := mysqlSchemaLiteral(schema)
 	var hits []dbObjectFinding
 
 	// TRIGGERS
-	rows, err := runMySQLQueryRootWithError(schema, fmt.Sprintf(
-		`SELECT TRIGGER_NAME, ACTION_STATEMENT FROM INFORMATION_SCHEMA.TRIGGERS WHERE TRIGGER_SCHEMA = %s`,
-		schemaLit))
+	rows, err := runMySQLQueryRootWithError(schema,
+		`SELECT TRIGGER_NAME, ACTION_STATEMENT FROM INFORMATION_SCHEMA.TRIGGERS WHERE TRIGGER_SCHEMA = ?`, schema)
 	if err != nil {
 		return hits, err
 	}
@@ -244,9 +235,8 @@ func scanDBObjects(account string, creds wpDBCreds) ([]dbObjectFinding, error) {
 	}
 
 	// EVENTS
-	rows, err = runMySQLQueryRootWithError(schema, fmt.Sprintf(
-		`SELECT EVENT_NAME, EVENT_DEFINITION FROM INFORMATION_SCHEMA.EVENTS WHERE EVENT_SCHEMA = %s`,
-		schemaLit))
+	rows, err = runMySQLQueryRootWithError(schema,
+		`SELECT EVENT_NAME, EVENT_DEFINITION FROM INFORMATION_SCHEMA.EVENTS WHERE EVENT_SCHEMA = ?`, schema)
 	if err != nil {
 		return hits, err
 	}
@@ -259,9 +249,8 @@ func scanDBObjects(account string, creds wpDBCreds) ([]dbObjectFinding, error) {
 	}
 
 	// ROUTINES (procedures + functions)
-	rows, err = runMySQLQueryRootWithError(schema, fmt.Sprintf(
-		`SELECT ROUTINE_NAME, ROUTINE_TYPE, ROUTINE_DEFINITION FROM INFORMATION_SCHEMA.ROUTINES WHERE ROUTINE_SCHEMA = %s`,
-		schemaLit))
+	rows, err = runMySQLQueryRootWithError(schema,
+		`SELECT ROUTINE_NAME, ROUTINE_TYPE, ROUTINE_DEFINITION FROM INFORMATION_SCHEMA.ROUTINES WHERE ROUTINE_SCHEMA = ?`, schema)
 	if err != nil {
 		return hits, err
 	}
@@ -395,17 +384,6 @@ func splitTabRow3(row string) (string, string, string) {
 		return "", "", ""
 	}
 	return parts[0], parts[1], parts[2]
-}
-
-// mysqlSchemaLiteral wraps the schema name as a single-quoted
-// string literal with backslash escaping. The DB name comes from
-// wp-config.php (operator-controlled) so the risk is low, but the
-// string-literal route is consistent with how the existing dbscan
-// queries handle string args.
-func mysqlSchemaLiteral(name string) string {
-	escaped := strings.ReplaceAll(name, `\`, `\\`)
-	escaped = strings.ReplaceAll(escaped, `'`, `\'`)
-	return "'" + escaped + "'"
 }
 
 // dbObjectScanningEnabled resolves the tri-state cfg flag: nil and

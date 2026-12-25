@@ -42,6 +42,7 @@ func nestedInstallFS(t *testing.T, wpConfig, body string) *mockOS {
 
 const nestedWPConfigBody = "<?php\n" +
 	"define('DB_NAME', 'alice_blog');\n" +
+	"define('DB_USER', 'alice');\n" +
 	"$table_prefix = 'wp_';\n"
 
 // CHKWEB-04: a finding raised on an install nested under public_html could

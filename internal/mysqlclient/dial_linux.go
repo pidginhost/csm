@@ -56,3 +56,18 @@ func connectAsNobody(fd int, path string) error {
 	}
 	return err
 }
+
+// Check the listener itself before the driver can send login data. Checking
+// the path alone misses replaced sockets and the targets of symlinks.
+func trustedSocketPeer(conn net.Conn) bool {
+	raw, err := conn.(*net.UnixConn).SyscallConn()
+	if err != nil {
+		return false
+	}
+	var peer *unix.Ucred
+	var peerErr error
+	err = raw.Control(func(fd uintptr) {
+		peer, peerErr = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED)
+	})
+	return err == nil && peerErr == nil && (int64(peer.Uid) == int64(os.Geteuid()) || databaseSocketOwner(peer.Uid))
+}

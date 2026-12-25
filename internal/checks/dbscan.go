@@ -628,14 +628,15 @@ func WPConfigDatabase(path string) (schema, prefix string, err error) {
 // QueryWPSite reads a WordPress site's tables with the site's own login, on
 // the server CSM administers. Its tables can be views that run SQL of the
 // account with the rights of the reader, so root must not read them. The
-// configuration must still name the expected database.
-func QueryWPSite(ctx context.Context, configPath, schema, query string) ([]string, error) {
+// configuration must still name the expected database and tables.
+func QueryWPSite(ctx context.Context, configPath, schema, tablePrefix, query string) ([]string, error) {
 	creds, err := readWPConfigCreds(configPath)
 	if err != nil {
 		return nil, err
 	}
-	if creds.dbName != schema {
-		return nil, errors.New("the site's configuration names another database now")
+	prefix, ok := resolveTablePrefix(creds)
+	if !ok || prefix != tablePrefix || creds.dbName != schema {
+		return nil, errors.New("the site's database or table prefix changed during capture")
 	}
 	return mysqlclient.AdminServerQuery(ctx, creds.siteLogin(), query)
 }

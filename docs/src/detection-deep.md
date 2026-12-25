@@ -546,7 +546,9 @@ The `db_objects`, `admin_overlap`, `credential_reuse`, `wp_core` and plugin chec
 
 `db_objects`, `admin_overlap` and `credential_reuse` read WordPress tables with the login from `wp-config.php`, on the MySQL server CSM administers. They ignore `DB_HOST`. A site whose login fails there counts as not read. Re-checks of `db_content` findings use the login and the host of the site.
 
-CSM opens a site's database socket as an unprivileged user. A login that works only because CSM runs as root is refused.
+When several WordPress installs match a finding, CSM checks each login. Incomplete discovery or a failed login leaves the finding unchecked. For older findings without a table prefix, the same limit on secondary blogs applies as during a scan.
+
+CSM opens a site's database socket as an unprivileged user. A login that works only because CSM runs as root is refused. On Linux, CSM checks the listener before sending administrator credentials or using a socket in a shared directory. The daemon accepts only listeners owned by `mysql` or `root` for these connections.
 
 #### Multisite
 

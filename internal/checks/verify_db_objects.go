@@ -13,8 +13,8 @@ import (
 // finding. The object re-checks re-read the object's CURRENT body from
 // INFORMATION_SCHEMA (not the truncated copy stored in the finding details) and
 // re-run the same malware classifier the detector used, so a partially-cleaned
-// object is never mistaken for a fixed one. All queries run as root and any
-// failure returns Checked:false.
+// object is never mistaken for a fixed one. Only the catalog queries run as root.
+// Any failure returns Checked:false.
 
 // runDBVerifyQueryRootGlobal runs a root query with no pinned default schema,
 // for INFORMATION_SCHEMA lookups whose WHERE clause already scopes the schema.
@@ -107,7 +107,7 @@ func verifyDBMagicTokenUser(message, details string) VerifyResult {
 	if !ok {
 		return VerifyResult{Checked: false, Detail: "could not parse the WordPress table prefix from the finding"}
 	}
-	sites, ok := findWPVerifySites(dbFindingAccount(message, details), schema, "Table prefix: "+prefix)
+	sites, ok := wpVerifySites(dbFindingAccount(message, details), schema, prefix, false)
 	if !ok {
 		return dbVerifyNotLocatable("WordPress site")
 	}
@@ -116,16 +116,20 @@ func verifyDBMagicTokenUser(message, details string) VerifyResult {
 		return VerifyResult{Checked: false, Detail: "could not validate the WordPress users table from the finding"}
 	}
 	// The scan found the user on the server CSM administers.
+	ctx, cancel := context.WithTimeout(context.Background(), dbVerifyTimeout)
+	defer cancel()
+	matched := false
 	for _, site := range sites {
-		rows, err := mysqlclient.AdminServerQuery(context.Background(), site.siteLogin(),
+		rows, err := mysqlclient.AdminServerQuery(ctx, site.siteLogin(),
 			fmt.Sprintf("SELECT ID FROM %s WHERE ID = ? AND display_name LIKE ?", table),
 			userID, "%"+token+"%")
 		if err != nil {
 			return dbVerifyQueryError()
 		}
-		if len(rows) > 0 {
-			return VerifyResult{Checked: true, Resolved: false, Detail: "the flagged user still carries the backdoor activation token"}
-		}
+		matched = matched || len(rows) > 0
+	}
+	if matched {
+		return VerifyResult{Checked: true, Resolved: false, Detail: "the flagged user still carries the backdoor activation token"}
 	}
 	return VerifyResult{Checked: true, Resolved: true, Detail: "the flagged user no longer carries the backdoor activation token"}
 }

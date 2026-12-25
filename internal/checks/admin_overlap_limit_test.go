@@ -16,7 +16,7 @@ func TestAdminOverlapBoundsTheAddressesOfOneSite(t *testing.T) {
 	withFreshStore(t)
 	const config = "/home/alice/public_html/wp-config.php"
 	file := filepath.Join(t.TempDir(), "wp-config.php")
-	if err := os.WriteFile(file, []byte("<?php\ndefine('DB_NAME', 'alice_wp');\n$table_prefix = 'wp_';\n"), 0o600); err != nil {
+	if err := os.WriteFile(file, []byte("<?php\ndefine('DB_NAME', 'alice_wp'); define('DB_USER', 'alice');\n$table_prefix = 'wp_';\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	withMockOS(t, &mockOS{

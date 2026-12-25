@@ -1,7 +1,6 @@
 package checks
 
 import (
-	"context"
 	"fmt"
 	"strings"
 )
@@ -20,31 +19,7 @@ import (
 // WordPress installs whose database matches dbName. The users/usermeta tables
 // are network-wide in multisite, so secondary blog prefixes are left out.
 func findWPAdminVerifySites(account, dbName, details string) ([]wpDBCreds, bool) {
-	if !validAccountName.MatchString(account) || dbName == "" {
-		return nil, false
-	}
-	targetPrefix := detailField(details, "Table prefix")
-	if targetPrefix != "" && !validTablePrefix.MatchString(targetPrefix) {
-		return nil, false
-	}
-	var sites []wpDBCreds
-	// Shared discovery (wpinstalls.go): an administrator finding raised on a
-	// nested or panel-mapped install must be re-checkable there too.
-	patterns := wpInstallConfigPaths(wpInstallsForAccount(context.Background(), "db_content", account))
-	for _, path := range patterns {
-		creds := parseWPConfig(path)
-		if creds.dbName != dbName {
-			continue
-		}
-		prefix, ok := resolveTablePrefix(creds)
-		if !ok {
-			return nil, false
-		}
-		if targetPrefix == "" || targetPrefix == prefix {
-			sites = addVerifySite(sites, creds, prefix)
-		}
-	}
-	return sites, len(sites) > 0
+	return wpVerifySites(account, dbName, detailField(details, "Table prefix"), false)
 }
 
 // wpAdminQueryTables backtick-quotes the users and usermeta table names for the
@@ -76,6 +51,7 @@ func verifyDBRogueAdmin(message, details string) VerifyResult {
 	if !ok {
 		return dbVerifyNotLocatable("WordPress site")
 	}
+	matched := false
 	for _, site := range sites {
 		users, usermeta, ok := wpAdminQueryTables(site.tablePrefix)
 		if !ok {
@@ -87,9 +63,10 @@ func verifyDBRogueAdmin(message, details string) VerifyResult {
 		if err != nil {
 			return dbVerifyQueryError()
 		}
-		if len(rows) > 0 {
-			return VerifyResult{Checked: true, Resolved: false, Detail: "the flagged account is still a WordPress administrator"}
-		}
+		matched = matched || len(rows) > 0
+	}
+	if matched {
+		return VerifyResult{Checked: true, Resolved: false, Detail: "the flagged account is still a WordPress administrator"}
 	}
 	return VerifyResult{Checked: true, Resolved: true, Detail: "the flagged account is no longer a WordPress administrator"}
 }
@@ -106,6 +83,7 @@ func verifyDBSuspiciousAdminEmail(message, details string) VerifyResult {
 	if !ok {
 		return dbVerifyNotLocatable("WordPress site")
 	}
+	matched := false
 	for _, site := range sites {
 		users, usermeta, ok := wpAdminQueryTables(site.tablePrefix)
 		if !ok {
@@ -117,9 +95,10 @@ func verifyDBSuspiciousAdminEmail(message, details string) VerifyResult {
 		if err != nil {
 			return dbVerifyQueryError()
 		}
-		if len(rows) > 0 {
-			return VerifyResult{Checked: true, Resolved: false, Detail: "an administrator still uses the flagged email address"}
-		}
+		matched = matched || len(rows) > 0
+	}
+	if matched {
+		return VerifyResult{Checked: true, Resolved: false, Detail: "an administrator still uses the flagged email address"}
 	}
 	return VerifyResult{Checked: true, Resolved: true, Detail: "no administrator still uses the flagged email address"}
 }

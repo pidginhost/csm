@@ -162,19 +162,20 @@ func TestSplitTabRow3TooFewFields(t *testing.T) {
 	}
 }
 
-// --- mysqlSchemaLiteral ---------------------------------------------------
-
-func TestMysqlSchemaLiteralEscapesQuotesAndBackslashes(t *testing.T) {
-	cases := map[string]string{
-		"alice_wp":     "'alice_wp'",
-		`bob's_db`:     `'bob\'s_db'`,
-		`weird\schema`: `'weird\\schema'`,
-		`bob's\schema`: `'bob\'s\\schema'`,
-	}
-	for in, want := range cases {
-		got := mysqlSchemaLiteral(in)
-		if got != want {
-			t.Errorf("mysqlSchemaLiteral(%q) = %q, want %q", in, got, want)
+// SQL modes differ on whether a backslash quotes the next character.
+func TestScanDBObjectsBindsSchema(t *testing.T) {
+	for _, name := range []string{"alice_wp", "bob's_db", "weird\\schema", "bob's\\schema"} {
+		var queries int
+		withRootQuery(t, func(schema, query string, args ...any) ([]string, error) {
+			queries++
+			if schema != name || !strings.HasSuffix(query, " = ?") || len(args) != 1 || args[0] != name {
+				t.Errorf("schema %q not bound separately in %q", name, query)
+			}
+			return nil, nil
+		})
+		requireDBObjects(t, "alice", wpDBCreds{dbName: name})
+		if queries != 3 {
+			t.Errorf("ran %d catalog queries, want 3", queries)
 		}
 	}
 }
@@ -264,7 +265,7 @@ func requireDBObjects(t *testing.T, account string, creds wpDBCreds) []dbObjectF
 
 func requireMagicTokenUsers(t *testing.T, account, schema, prefix string, tokens []string) []alert.Finding {
 	t.Helper()
-	findings, err := scanMagicTokenUsers(t.Context(), account, wpDBCreds{dbName: schema, tablePrefix: prefix}, tokens)
+	findings, err := scanMagicTokenUsers(t.Context(), account, wpDBCreds{dbName: schema, dbUser: "alice", tablePrefix: prefix}, tokens)
 	if err != nil {
 		t.Fatal(err)
 	}

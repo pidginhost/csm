@@ -82,6 +82,7 @@ func (c Creds) driverConfig() *mysql.Config {
 	cfg.Loc = time.Local
 
 	cfg.Net, cfg.Addr = c.networkAddr()
+	cfg.DialFunc = c.dial
 	return cfg
 }
 
@@ -154,26 +155,65 @@ func defaultUnixSocket() string {
 // plantedSocket reports whether any local user could have put the socket, or
 // a link to one, at path. Whoever answers there receives the root password.
 func plantedSocket(path string) bool {
+	_, unsafe := socketDirectory(path)
+	return unsafe
+}
+
+func socketDirectory(path string) (shared, unsafe bool) {
 	dir, err := os.Stat(filepath.Dir(path))
 	if err != nil {
-		return true
+		return false, true
 	}
-	if dir.Mode().Perm()&0o002 == 0 {
-		return false
+	if dir.Mode().Perm()&0o022 == 0 {
+		return false, false
+	}
+	if dir.Mode().Perm()&0o002 != 0 && dir.Mode()&os.ModeSticky == 0 {
+		return true, true
 	}
 	entry, err := os.Lstat(path)
 	if err != nil {
-		return true
+		return true, true
 	}
 	st, ok := entry.Sys().(*syscall.Stat_t)
-	if !ok || dir.Mode()&os.ModeSticky == 0 {
+	return true, !ok || !databaseSocketOwner(st.Uid)
+}
+
+func databaseSocketOwner(uid uint32) bool {
+	if uid == 0 {
 		return true
 	}
-	if st.Uid == 0 {
-		return false
-	}
 	server, err := user.Lookup("mysql")
-	return err != nil || server.Uid != strconv.FormatUint(uint64(st.Uid), 10)
+	return err == nil && server.Uid == strconv.FormatUint(uint64(uid), 10)
+}
+
+var errUntrustedSocket = errors.New("untrusted database socket")
+
+// Check each dial, including reconnects in the administrator pool. A socket
+// can change hands after discovery, even in a sticky directory when the
+// server removes it on shutdown.
+func (c Creds) dial(ctx context.Context, network, addr string) (net.Conn, error) {
+	if network != "unix" {
+		return new(net.Dialer).DialContext(ctx, network, addr)
+	}
+	shared, unsafe := socketDirectory(addr)
+	if unsafe {
+		return nil, errUntrustedSocket
+	}
+	var conn net.Conn
+	var err error
+	if c.admin {
+		conn, err = new(net.Dialer).DialContext(ctx, network, addr)
+	} else {
+		conn, err = dialSocketAsSite(ctx, addr)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if (shared || c.admin) && !trustedSocketPeer(conn) {
+		_ = conn.Close()
+		return nil, errUntrustedSocket
+	}
+	return conn, nil
 }
 
 // PerAccountQuery opens a short-lived connection with the supplied
@@ -200,6 +240,9 @@ func PerAccountQuery(ctx context.Context, creds Creds, query string, args ...any
 // AdminServerQuery is PerAccountQuery on the server that CSM administers,
 // whatever host the login names.
 func AdminServerQuery(ctx context.Context, creds Creds, query string, args ...any) ([]string, error) {
+	if creds.User == "" {
+		return nil, errors.New("the site's configuration has no database user")
+	}
 	creds.Host, creds.Socket, creds.Port = "", "", 0
 	// Tests that stub the query have no server to look up.
 	if getPerAccountQueryMock() == nil {
@@ -233,13 +276,7 @@ func withAccount(ctx context.Context, creds Creds, limit int, use func(context.C
 	defer abort(nil)
 	cfg := creds.driverConfig()
 	cfg.DialFunc = func(dialCtx context.Context, network, addr string) (net.Conn, error) {
-		var raw net.Conn
-		var err error
-		if network == "unix" && !creds.admin {
-			raw, err = dialSocketAsSite(dialCtx, addr)
-		} else {
-			raw, err = new(net.Dialer).DialContext(dialCtx, network, addr)
-		}
+		raw, err := creds.dial(dialCtx, network, addr)
 		if err != nil {
 			return nil, err
 		}
@@ -651,10 +688,11 @@ func (s RootSchema) Exec(ctx context.Context, stmt string, args ...any) (int64, 
 	if err != nil {
 		return 0, err
 	}
-	db, err := sql.Open("mysql", creds.dsn())
+	connector, err := mysql.NewConnector(creds.driverConfig())
 	if err != nil {
 		return 0, fmt.Errorf("mysqlclient: open %s: %w", s.Name, err)
 	}
+	db := sql.OpenDB(connector)
 	defer func() { _ = db.Close() }()
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(0)
@@ -752,10 +790,11 @@ func rootSingleton() (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("mysql", creds.dsn())
+	connector, err := mysql.NewConnector(creds.driverConfig())
 	if err != nil {
 		return nil, fmt.Errorf("mysqlclient: root open: %w", err)
 	}
+	db := sql.OpenDB(connector)
 	// Conservative pool: root scans run at most a few queries per
 	// minute, sharing one idle connection is plenty.
 	db.SetMaxOpenConns(2)

@@ -266,7 +266,7 @@ func listForensicSessions(target forensic.SchemaTarget) ([]byte, error) {
 func runForensicMySQL(target forensic.SchemaTarget, query string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	rows, err := checks.QueryWPSite(ctx, target.ConfigPath, target.Schema, query)
+	rows, err := checks.QueryWPSite(ctx, target.ConfigPath, target.Schema, target.TablePrefix, query)
 	if err != nil {
 		return nil, err
 	}

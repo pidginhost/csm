@@ -480,8 +480,8 @@ func resolveTablePrefix(creds wpDBCreds) (string, bool) {
 
 // runMySQLQueryRootWithError queries as administrator. It must never read an
 // account's table or view, which can run SQL of the account.
-func runMySQLQueryRootWithError(dbName, query string) ([]string, error) {
-	rows, err := mysqlclient.RootQuerySchema(context.Background(), dbName, query)
+func runMySQLQueryRootWithError(dbName, query string, args ...any) ([]string, error) {
+	rows, err := mysqlclient.RootQuerySchema(context.Background(), dbName, query, args...)
 	if err != nil {
 		return nil, err
 	}
