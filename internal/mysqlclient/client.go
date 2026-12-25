@@ -25,11 +25,13 @@ package mysqlclient
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/user"
@@ -82,7 +84,7 @@ func (c Creds) driverConfig() *mysql.Config {
 	cfg.Loc = time.Local
 
 	cfg.Net, cfg.Addr = c.networkAddr()
-	cfg.DialFunc = c.dial
+	cfg.DialFunc = c.dialPooled
 	return cfg
 }
 
@@ -360,47 +362,34 @@ func withAccount(ctx context.Context, creds Creds, limit int, use func(context.C
 	return err
 }
 
-// The driver assembles packets before handing a row to database/sql. It
-// also drains unread rows on Close after detaching its cancellation handler.
-// Bound both on the single-use connection, including the handshake.
-//
-// The driver also makes room for every column that a reply claims to have, so
-// the claim is checked first. Each read ends with its packet: the server
-// cannot send a reply ahead of the command and have it taken for something else.
+// The driver grows its buffer on seeing a packet header and reserves all
+// columns on seeing a result header. Check both before exposing either.
+// Never let the driver read ahead into the next command's reply.
 type queryConn struct {
 	net.Conn
-	readMu     sync.Mutex
-	buffered   *bufio.Reader
-	packetLeft int
-	// awaitsReply is set from a command until its column count or error.
-	awaitsReply atomic.Bool
-	// preparing marks a command whose reply keeps its count elsewhere.
-	preparing atomic.Bool
-	abort     context.CancelCauseFunc
+	readMu       sync.Mutex
+	budget       int64
+	source       *io.LimitedReader
+	buffered     *bufio.Reader
+	packetLeft   int
+	large        net.Buffers
+	continuation bool
+	command      atomic.Uint32
+	reply        uint32
+	abort        context.CancelCauseFunc
 }
 
 func newQueryConn(ctx context.Context, raw net.Conn, limit int, abort context.CancelCauseFunc) *queryConn {
-	context.AfterFunc(ctx, func() { _ = raw.Close() })
-	reader := &resultReader{raw: raw, remaining: limit, abort: abort}
-	return &queryConn{Conn: raw, buffered: bufio.NewReader(reader), abort: abort}
-}
-
-// Charge reads below the buffer so even a Peek across a packet boundary
-// stops at the limit and reports the cause to withAccount.
-type resultReader struct {
-	raw       net.Conn
-	remaining int
-	abort     context.CancelCauseFunc
-}
-
-func (r *resultReader) Read(p []byte) (int, error) {
-	if r.remaining == 0 {
-		r.abort(ErrResultTooLarge)
-		return 0, ErrResultTooLarge
+	// Close even if the driver has detached its cancellation handler to
+	// drain unread rows. Pooled connections outlive their dial context.
+	if abort != nil {
+		context.AfterFunc(ctx, func() { _ = raw.Close() })
 	}
-	n, err := r.raw.Read(p[:min(len(p), r.remaining)])
-	r.remaining -= n
-	return n, err
+	source := &io.LimitedReader{R: raw, N: int64(limit)}
+	return &queryConn{
+		Conn: raw, budget: source.N, source: source,
+		buffered: bufio.NewReader(source), abort: abort,
+	}
 }
 
 func (c *queryConn) Read(p []byte) (int, error) {
@@ -413,10 +402,19 @@ func (c *queryConn) Read(p []byte) (int, error) {
 	}
 	if c.packetLeft == 0 {
 		if err := c.startPacket(); err != nil {
+			if err == ErrResultTooLarge && c.abort != nil {
+				c.abort(err)
+			}
 			return 0, err
 		}
 	}
-	n, err := c.buffered.Read(p[:min(len(p), c.packetLeft)])
+	p = p[:min(len(p), c.packetLeft)]
+	if len(c.large) != 0 {
+		n, _ := c.large.Read(p) // EOF here ends the packet, not the connection.
+		c.packetLeft -= n
+		return n, nil
+	}
+	n, err := c.buffered.Read(p)
 	c.packetLeft -= n
 	return n, err
 }
@@ -427,29 +425,80 @@ const (
 	comStmtPrepare   = 0x16
 )
 
+const (
+	resultReply = iota + 1
+	prepareReply
+)
+
 func (c *queryConn) startPacket() error {
+	if command := c.command.Swap(0); command != 0 {
+		c.reply = command
+		if c.abort == nil {
+			// A pooled connection gets a fresh budget per command. Charge
+			// any bytes the server sent before the command as well.
+			c.source.N = c.budget - int64(c.buffered.Buffered())
+		}
+	}
 	header, err := c.buffered.Peek(packetHeaderSize)
 	if err != nil {
+		if c.source.N == 0 {
+			return ErrResultTooLarge
+		}
+		if err == io.EOF && len(header) > 0 {
+			return io.ErrUnexpectedEOF
+		}
 		return err
 	}
 	size := int(header[0]) | int(header[1])<<8 | int(header[2])<<16
-	if c.awaitsReply.Load() && size > 0 {
+	total := packetHeaderSize + size
+	if int64(total) > c.source.N+int64(c.buffered.Buffered()) {
+		return ErrResultTooLarge
+	}
+	if !c.continuation && c.reply != 0 && size > 0 {
 		// A count takes up to nine bytes.
 		start, err := c.buffered.Peek(packetHeaderSize + min(size, 9))
+		if err == io.EOF {
+			return io.ErrUnexpectedEOF
+		}
 		if err != nil {
 			return err
 		}
-		columns, final := replyColumns(start[packetHeaderSize:], c.preparing.Load())
-		// The next packet would continue one of the largest size.
-		if columns > maxColumns || size == maxPacketBody {
-			c.abort(ErrResultTooLarge)
+		columns, final := replyColumns(start[packetHeaderSize:], c.reply == prepareReply)
+		if columns > maxColumns {
 			return ErrResultTooLarge
 		}
 		if final {
-			c.awaitsReply.Store(false)
+			c.reply = 0
 		}
 	}
-	c.packetLeft = packetHeaderSize + size
+	if err := c.bufferPacket(total); err != nil {
+		return err
+	}
+	c.continuation = size == maxPacketBody
+	c.packetLeft = total
+	return nil
+}
+
+// Keep small packets in the read-ahead buffer. For larger ones, grow only
+// as data arrives, one chunk at a time, never by the advertised length.
+func (c *queryConn) bufferPacket(total int) error {
+	var chunks net.Buffers
+	for total > 0 {
+		chunk, err := c.buffered.Peek(min(total, c.buffered.Size()))
+		if err == io.EOF {
+			return io.ErrUnexpectedEOF
+		}
+		if err != nil {
+			return err
+		}
+		if len(chunks) == 0 && len(chunk) == total {
+			return nil
+		}
+		chunks = append(chunks, bytes.Clone(chunk))
+		_, _ = c.buffered.Discard(len(chunk))
+		total -= len(chunk)
+	}
+	c.large = chunks
 	return nil
 }
 
@@ -489,8 +538,11 @@ func replyColumns(body []byte, preparing bool) (columns uint64, final bool) {
 // login continues the numbers of the server.
 func (c *queryConn) Write(p []byte) (int, error) {
 	if len(p) > packetHeaderSize && p[3] == 0 {
-		c.preparing.Store(p[packetHeaderSize] == comStmtPrepare)
-		c.awaitsReply.Store(true)
+		if p[packetHeaderSize] == comStmtPrepare {
+			c.command.Store(prepareReply)
+		} else {
+			c.command.Store(resultReply)
+		}
 	}
 	return c.Conn.Write(p)
 }
@@ -544,8 +596,12 @@ func runQuery(ctx context.Context, db *sql.DB, query string, args ...any) ([]str
 	if err != nil {
 		return nil, fmt.Errorf("mysqlclient: query: %w", err)
 	}
-	defer func() { _ = rows.Close() }()
-	return collectRows(rows, maxResultBytes)
+	out, err := collectRows(rows, maxResultBytes)
+	// Close drains any later results and can be the first read to fail.
+	if closeErr := rows.Close(); err == nil && closeErr != nil {
+		return nil, fmt.Errorf("mysqlclient: drain: %w", closeErr)
+	}
+	return out, err
 }
 
 // maxResultBytes bounds one result. An account chooses the server its site
@@ -749,24 +805,11 @@ func (s RootSchema) Exec(ctx context.Context, stmt string, args ...any) (int64, 
 	if err != nil {
 		return 0, err
 	}
-	connector, err := mysql.NewConnector(creds.driverConfig())
-	if err != nil {
-		return 0, fmt.Errorf("mysqlclient: open %s: %w", s.Name, err)
-	}
-	db := sql.OpenDB(connector)
-	defer func() { _ = db.Close() }()
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(0)
-	db.SetConnMaxLifetime(queryTimeout)
-
-	cctx, cancel := context.WithTimeout(ctx, queryTimeout)
-	defer cancel()
-	res, err := db.ExecContext(cctx, stmt, args...)
+	changed, err := PerAccountExec(ctx, creds, stmt, args...)
 	if err != nil {
 		return 0, fmt.Errorf("mysqlclient: exec %s: %w", s.Name, err)
 	}
-	rows, _ := res.RowsAffected()
-	return rows, nil
+	return changed, nil
 }
 
 // RootQueryFunc is the signature SetRootQueryForTest accepts. schema is
@@ -837,6 +880,27 @@ func (s RootSchema) Query(ctx context.Context, query string, args ...any) ([]str
 		return nil, err
 	}
 	return PerAccountQuery(ctx, creds, query, args...)
+}
+
+// Preserve the driver's idle socket check. Unexpected data may already
+// have reached our read-ahead buffer instead of waiting in the socket.
+type pooledQueryConn struct{ *queryConn }
+
+func (c Creds) dialPooled(ctx context.Context, network, addr string) (net.Conn, error) {
+	raw, err := c.dial(ctx, network, addr)
+	if err != nil {
+		return nil, err
+	}
+	return pooledQueryConn{newQueryConn(ctx, raw, maxResultBytes, nil)}, nil
+}
+
+func (c pooledQueryConn) SyscallConn() (syscall.RawConn, error) {
+	c.readMu.Lock()
+	defer c.readMu.Unlock()
+	if c.packetLeft != 0 || c.buffered.Buffered() != 0 {
+		return nil, errors.New("mysqlclient: unexpected data on idle connection")
+	}
+	return c.Conn.(syscall.Conn).SyscallConn()
 }
 
 func rootSingleton() (*sql.DB, error) {

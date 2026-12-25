@@ -602,6 +602,8 @@ Discovery and all queries share a 30-second limit. A timeout, incomplete discove
 
 CSM opens a site's database socket as an unprivileged user. A login that works only because CSM runs as root is refused. In a directory that other users can write to, CSM accepts only a database server that runs as `mysql` or `root`.
 
+CSM rejects incomplete MySQL replies and results with more than 4096 columns. A row can span several packets within the 256 MiB query budget.
+
 #### Multisite
 
 The scan is multisite-aware. When `wp-config.php` declares `define('MULTISITE', true)`, CSM scans up to 100 active secondary blogs alongside the unprefixed main-site tables. The blog tables are `wp_<N>_options` / `wp_<N>_posts`, for blog IDs from `wp_blogs`.

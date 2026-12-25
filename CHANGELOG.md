@@ -11,6 +11,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Security
 
+- Malformed MySQL replies can no longer make CSM reserve large amounts of memory for missing data.
 - CSM keeps previous address lists when a replacement has too few distinct entries or contains ranges for the wrong address family.
 - Text in a reputation reply can no longer pause AbuseIPDB lookups.
 - CSM keeps earlier PHP alerts when a file shrinks while the scanner opens or reads it.

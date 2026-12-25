@@ -62,6 +62,7 @@ func FuzzServerReply(f *testing.F) {
 	f.Add([]byte(packet(1, "\xfc\x00\x00")+packet(2, hugeCount)), uint8(9))
 	f.Add([]byte(packet(1, "")+packet(2, "\xfb/etc/passwd")+packet(3, "\xffno")), uint8(3))
 	f.Add([]byte("\xff\xff\xff\x01\x00"), uint8(3))
+	f.Add([]byte(packet(1, "\x01")+packet(2, column("v"))+"\xfe\xff\xff\x03short"), uint8(1))
 	f.Fuzz(func(t *testing.T, stream []byte, step uint8) {
 		conn := newQueryConn(t.Context(), streamConn{stream: bytes.NewReader(stream)}, 1<<20, func(error) {})
 		if _, err := conn.Write([]byte(packet(0, "\x03SELECT 1"))); err != nil {
@@ -77,11 +78,18 @@ func FuzzServerReply(f *testing.F) {
 		if !bytes.HasPrefix(stream, got) {
 			t.Fatalf("%q arrived as %q", stream, got)
 		}
-		for rest := got; len(rest) > 4; {
+		awaiting := true
+		for rest := got; len(rest) > 0; {
+			if len(rest) < 4 {
+				t.Fatal("partial packet header reached the driver")
+			}
 			size := int(rest[0]) | int(rest[1])<<8 | int(rest[2])<<16
-			body := rest[4:min(len(rest), 4+size)]
-			rest = rest[4+len(body):]
-			if len(body) == 0 || body[0] == 0xfb {
+			if size > len(rest)-4 {
+				t.Fatalf("driver saw a length of %d with only %d bytes left", size, len(rest)-4)
+			}
+			body := rest[4 : 4+size]
+			rest = rest[4+size:]
+			if !awaiting || len(body) == 0 || body[0] == 0xfb {
 				continue
 			}
 			var count uint64
@@ -99,9 +107,7 @@ func FuzzServerReply(f *testing.F) {
 			if count > maxColumns {
 				t.Fatalf("a claim of %d columns got through", count)
 			}
-			if count > 0 || body[0] == 0xff {
-				break
-			}
+			awaiting = count == 0 && body[0] != 0xff
 		}
 	})
 }

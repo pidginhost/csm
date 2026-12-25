@@ -85,12 +85,13 @@ func TestQueryConnectionReadBudget(t *testing.T) {
 	defer func() { _ = server.Close() }()
 	ctx, cancel := context.WithCancelCause(t.Context())
 	defer cancel(nil)
-	conn := newQueryConn(ctx, client, 4, cancel)
+	first := packet(1, "abcd")
+	conn := newQueryConn(ctx, client, len(first), cancel)
 	defer func() { _ = conn.Close() }()
-	go func() { _, _ = server.Write([]byte("abcdx")) }()
-	buf := make([]byte, 8)
+	go func() { _, _ = server.Write([]byte(first + "x")) }()
+	buf := make([]byte, len(first)+4)
 	n, err := conn.Read(buf)
-	if err != nil || n != 4 || string(buf[:n]) != "abcd" {
+	if err != nil || n != len(first) || string(buf[:n]) != first {
 		t.Fatalf("read %d bytes, err = %v", n, err)
 	}
 	if n, err = conn.Read(buf); n != 0 || !errors.Is(err, ErrResultTooLarge) {
@@ -155,22 +156,23 @@ func TestConcurrentConnectionReadsShareBudget(t *testing.T) {
 	defer func() { _ = server.Close() }()
 	ctx, cancel := context.WithCancelCause(t.Context())
 	defer cancel(nil)
-	conn := newQueryConn(ctx, client, 4, cancel)
+	first := packet(1, "abcd")
+	conn := newQueryConn(ctx, client, len(first), cancel)
 	defer func() { _ = conn.Close() }()
 	var wg sync.WaitGroup
 	var sizes [2]int
 	for i := range sizes {
 		wg.Go(func() {
-			n, err := conn.Read(make([]byte, 4))
+			n, err := conn.Read(make([]byte, len(first)))
 			if err != nil && !errors.Is(err, ErrResultTooLarge) {
 				t.Error(err)
 			}
 			sizes[i] = n
 		})
 	}
-	go func() { _, _ = server.Write([]byte("abcdefgh")) }()
+	go func() { _, _ = server.Write([]byte(first + packet(2, "efgh"))) }()
 	wg.Wait()
-	if sizes[0]+sizes[1] != 4 || !errors.Is(context.Cause(ctx), ErrResultTooLarge) {
+	if sizes[0]+sizes[1] != len(first) || !errors.Is(context.Cause(ctx), ErrResultTooLarge) {
 		t.Fatalf("read sizes %v, cause %v", sizes, context.Cause(ctx))
 	}
 }
