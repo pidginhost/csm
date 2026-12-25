@@ -156,7 +156,7 @@ func (k *repeatKeys) value(node int32, depth, levels uint8) uint64 {
 		return 0
 	}
 	slices.Sort(arrays)
-	parts := append([]uint64{uint64(v.relation), uint64(g.plainOf(node)), uint64(v.starts)}, slices.Compact(arrays)...) // #nosec G115 -- nonnegative relation IDs
+	parts := append([]uint64{uint64(v.relation), uint64(v.starts)}, slices.Compact(arrays)...) // #nosec G115 -- nonnegative relation ID
 	if k.texts {
 		parts = append(parts, g.textKey(node)...)
 	}

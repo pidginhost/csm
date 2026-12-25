@@ -126,9 +126,6 @@ func FuzzStringDecoders(f *testing.F) {
 	f.Fuzz(func(t *testing.T, op uint8, option int, in []byte) {
 		const limit = 512
 		name := names[int(op)%len(names)]
-		if option < 0 {
-			option = 0 // the caller refuses these
-		}
 		before := bytes.Clone(in)
 		out, err := stringDecoders[name].run(in, option, limit)
 		if len(out) > limit || out != nil && err != nil && !errors.Is(err, errMaybeDecoded) {

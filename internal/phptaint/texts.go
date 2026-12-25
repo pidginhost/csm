@@ -357,7 +357,7 @@ func (g *pathGraph) decoderCall(node int32, name string, args []ast.Vertex, scop
 			value, given := boundArg(args, 1, decoder.params[1])
 			if len(value) > 0 {
 				var constant bool
-				if option, constant = constantInt(value[0]); !given || !constant || option < 0 {
+				if option, constant = constantInt(value[0]); !given || !constant {
 					g.texts.undecoded = true
 					return true
 				}

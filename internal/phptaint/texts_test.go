@@ -119,6 +119,10 @@ func TestDecodedAddressIsHigh(t *testing.T) {
 		"implode of chr":       "$u=implode('',[chr(104),'ttp://e']);" + get,
 		"implode decoded":      "$u=base64_decode(implode('',['" + addr64[:4] + "','" + addr64[4:] + "']));" + get,
 		"str_replace":          "$u=str_replace('#','t','h##p://e');" + get,
+		"str_replace nothing":  "$u=str_replace('','q',base64_decode('B64'));" + get,
+		"heredoc lines":        "$u=str_replace(\"\\n\",'',<<<X\n  ht\n  tp://e\n  X);" + get,
+		"derived":              "$u=dirname(base64_decode('B64')).'/x';" + get,
+		"derived escape":       "$u=dirname(\"\\x68ttp://e/a\").'/x';" + get,
 		"str_replace named":    "$u=str_replace(subject:'h##p://e',search:'#',replace:'t');" + get,
 		"str_replace input":    "$u=base64_decode(str_replace('*','','" + addr64[:3] + "*" + addr64[3:] + "'));" + get,
 		"written and included": "$u=base64_decode('B64'); file_put_contents('/tmp/a',file_get_contents($u)); include '/tmp/a';",
@@ -130,7 +134,7 @@ func TestDecodedAddressIsHigh(t *testing.T) {
 		"wrapper":               "function get($u) { return file_get_contents(base64_decode($u)); } function w($a) { return get($a); } eval(@w('" + addr64 + "'));",
 		"two parameters":        "function get($s,$u) { return file_get_contents(str_replace($s,'',$u)); } eval(@get('#','h#ttp://e'));",
 		"recursion decodes":     "function get($u,$n) { if ($n) return get(base64_decode($u),$n-1); return file_get_contents($u); } eval(@get('" + base64.StdEncoding.EncodeToString([]byte(addr64)) + "',2));",
-		"recursion found late":  "function get($a,$b,$c,$n) { if ($n) return get($b,$c,$a,$n-1); return file_get_contents(base64_decode($a)); } eval(@get('YQ','Yg','" + addr64 + "',2));",
+		"recursion found late":  "function get($a,$b,$c,$d,$n) { if ($n) return get($b,$c,$d,$a,$n-1); return file_get_contents(base64_decode($a)); } eval(@get('YQ','Yg','Yw','" + addr64 + "',3));",
 		"recursion in an array": "function get($a,$n) { if ($n) return get(['x'=>$a['y'],'y'=>$a['z']],$n-1); return file_get_contents(base64_decode($a['x'])); } eval(@get(['x'=>'YQ','y'=>'Yg','z'=>'" + addr64 + "'],2));",
 	})
 }
@@ -196,6 +200,7 @@ func TestUndecodedIsReported(t *testing.T) {
 		"$u='/l'; $v=hex2bin('zz');":              false,
 		"$b='YQ'; for(;;) $b.=$b; $u=strrev($b);": true,
 		"for(;;) { $b.='YQ'; } $u=strrev($b);":    true,
+		"$u=implode('',['a'=>'x','b'=>'y']);":     true,
 		"$b.='YQ'; $b.='YQ'; $u=strrev($b);":      false,
 	} {
 		r := Analyze(context.Background(), []byte("<?php "+src+" eval(file_get_contents($u));"))
@@ -259,6 +264,7 @@ func TestDecodeLimitsAreVisible(t *testing.T) {
 		"alternatives": {"$b=" + choice(maxTexts, quote) + "; $u=base64_decode($b);", "locality-text-limit"},
 		"input length": {"$b='" + long + "YWFh'; $u=base64_decode($b);", "locality-text-limit"},
 		"joined":       {"$b='" + long + "'.'YWFh'; $u=base64_decode($b);", "locality-text-limit"},
+		"part":         {"$b='" + long + "YWFh'; $u=base64_decode('YWFh'.$b);", "locality-text-limit"},
 		"expansion":    {"$u=gzinflate(base64_decode('" + bomb + "'));", "decode-output-limit"},
 		"work":         {"$b=" + choice(31, func(i int) string { return quote(i) + ".$a" }) + "; $a='" + strings.Repeat("a", 60<<10) + "'; $u=" + strings.Repeat("strrev('a'.", 10) + "$b" + strings.Repeat(")", 10) + ";", "decode-work-limit"},
 	} {
@@ -281,6 +287,7 @@ func TestDecodeLimitsAreVisible(t *testing.T) {
 	// At the limits.
 	requireDecoded(t, map[string]string{
 		"alternatives": "$b=" + choice(maxTexts-2, quote) + "; if ($c) $b='B64'; $u=base64_decode($b);" + get,
+		"joined":       "$u=base64_decode('B64'.'" + strings.Repeat("=", maxTextBytes-len(addr64)) + "');" + get,
 		"length":       "$u=base64_decode('B64" + strings.Repeat("=", maxTextBytes-len(addr64)) + "');" + get,
 	})
 }
