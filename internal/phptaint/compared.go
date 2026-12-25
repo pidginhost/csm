@@ -21,6 +21,14 @@ func runsUnseenCode(src []byte) bool {
 	return false
 }
 
+// namesOutOfSight can each use a variable, function or class whose name is
+// absent from the tree. The empty name is a call through a computed one.
+var namesOutOfSight = []string{
+	"", "extract", "class_alias", "call_user_func", "call_user_func_array",
+	"forward_static_call", "forward_static_call_array",
+	"array_map", "array_walk", "array_filter", "usort", "uasort", "uksort", "iterator_apply",
+}
+
 // A handler registered indirectly need not spell its name in the source.
 // Where the file defines callbacks, only trust ordinary local bindings.
 // A plain copy after == also needs a scalar source: a stringable object
@@ -30,11 +38,15 @@ func (p *filePaths) checkComparisons(src []byte, all *scopeFacts) {
 	if len(reads) == 0 {
 		return
 	}
-	// Each of these can use a variable, function or class under a name that
-	// is absent from the tree. calls[""] is a call through a computed name.
-	if all.precisionLoss["variable-variable"] || all.calls["extract"] || all.calls[""] || all.calls["class_alias"] || runsUnseenCode(src) {
+	if all.precisionLoss["variable-variable"] || runsUnseenCode(src) {
 		clear(reads)
 		return
+	}
+	for _, name := range namesOutOfSight {
+		if all.calls[name] {
+			clear(reads)
+			return
+		}
 	}
 	v := &sharedVisitor{}
 	traverser.NewTraverser(v).Traverse(p.root)

