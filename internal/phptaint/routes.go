@@ -106,6 +106,7 @@ type routeFinder struct {
 	fetchScopes []ast.Vertex
 	items       map[nodeSpan]bool // the fetches whose path depends on a parameter
 	slices      map[ast.Vertex]*contentSlice
+	repeatGap   bool
 }
 
 // followCallers resolves the fetches whose path depends on a parameter. It
@@ -164,6 +165,9 @@ func (r *routeFinder) followCallers(all *scopeFacts, open []int32, out resolvedP
 			}
 		}
 		routes = next
+	}
+	if r.err == nil && r.repeatGap {
+		return errLocalityState
 	}
 	return r.err
 }
@@ -266,19 +270,26 @@ func (r *routeFinder) add(routes []route, at route) []route {
 }
 
 // Visit calls to self until no call receives a new tuple of arguments.
-func (g *pathGraph) recur(frames []*frame, repeats []int32) []*frame {
+func (r *routeFinder) recur(frames []*frame, repeats []int32) []*frame {
 	seen := map[uint64]bool{}
 	for j := 0; j < len(frames); j++ {
 		for _, repeat := range repeats {
-			if !g.step() {
+			if !r.step() {
 				return frames
 			}
-			f := g.enter(repeat, frames[j])
-			if g.err != nil {
+			f := r.enter(repeat, frames[j])
+			if r.err != nil {
 				return frames
 			}
-			key := g.repeatKey(f)
-			if g.err != nil {
+			key := r.repeatKey(f)
+			if r.err == errLocalityDepth {
+				// Only comparison ran out of depth. Finish solving the
+				// frames already reached and any independent routes.
+				r.repeatGap = true
+				r.err = nil
+				continue
+			}
+			if r.err != nil {
 				return frames
 			}
 			if !seen[key] {

@@ -91,35 +91,58 @@ func (g *pathGraph) repeatKey(f *frame) uint64 {
 	// the frame and any unchanged arrays it passes on can reuse hashes.
 	if f.repeat == 0 {
 		k := repeatKeys{g: g, seed: g.repeatSeed, sites: g.repeatSites, outer: math.MaxInt}
-		f.repeat = k.value(f.args.node, maxRepeatDepth)
+		key := k.value(f.args.node, maxRepeatDepth, 0)
+		if g.err == nil {
+			f.repeat = key
+		}
 	}
 	return f.repeat
 }
 
 type siteDepth struct {
 	site          int32
-	depth, levels int
+	depth, levels uint8
+}
+
+// Revisiting a projected array through an element can reveal its layout.
+// Only a visit with the same view of the array closes a cycle.
+type openArray struct {
+	site   int32
+	levels uint8
 }
 
 type repeatKeys struct {
 	g     *pathGraph
 	seed  maphash.Seed
 	sites map[siteDepth]uint64
-	open  []int32 // the arrays around the current one
-	outer int     // the outermost of them that something inside refers to
-	// levels counts the arrays unpacked into one another, as argumentReader does.
-	levels int
+	open  []openArray // the arrays around the current one
+	outer int         // the outermost of them that something inside refers to
 }
 
-func (k *repeatKeys) value(node int32, depth int) uint64 {
+func (k *repeatKeys) value(node int32, depth, levels uint8) uint64 {
 	g := k.g
 	if !g.step() {
 		return 0
 	}
 	v := g.nodes[node]
+	if levels > 0 {
+		levels = g.spreadLevel(v, levels)
+	}
 	var arrays []uint64
-	for m := v.firstSite; m != 0 && g.grow(); m = g.memberships[m-1].next {
-		arrays = append(arrays, k.array(g.memberships[m-1].site, depth))
+	for m := v.firstSite; m != 0 && g.step(); m = g.memberships[m-1].next {
+		site := g.memberships[m-1].site
+		if view := g.sites[site].projection; view != nil && levels > 0 {
+			// Ordered unpacking follows the layout. With no order left,
+			// the reader sees the projected elements at any offset.
+			if levels < maxSpreadLevels {
+				continue
+			}
+			site = view.site
+		}
+		if !g.grow() {
+			return 0
+		}
+		arrays = append(arrays, k.array(site, depth, levels))
 	}
 	// Neither the order nor the number of equal arrays matters.
 	if !g.work(len(arrays) * bits.Len(uint(len(arrays)))) {
@@ -130,16 +153,20 @@ func (k *repeatKeys) value(node int32, depth int) uint64 {
 	return k.join(parts)
 }
 
-func (k *repeatKeys) array(id int32, depth int) uint64 {
-	at := siteDepth{id, depth, k.levels}
+func (k *repeatKeys) array(id int32, depth, levels uint8) uint64 {
+	if up := slices.Index(k.open, openArray{id, levels}); up >= 0 {
+		k.outer = min(k.outer, up)
+		return k.join([]uint64{6, uint64(len(k.open) - up)}) // #nosec G115 -- positive
+	}
+	at := siteDepth{id, depth, levels}
 	if key, ok := k.sites[at]; ok {
 		return key
 	}
 	around := k.outer
 	k.outer = math.MaxInt
-	key := k.contents(id, depth)
+	key := k.contents(id, depth, levels)
 	// A key that counts levels up to an array around this one only holds here.
-	if k.outer >= len(k.open) {
+	if k.outer >= len(k.open) && k.g.err == nil {
 		k.sites[at] = key
 		k.outer = math.MaxInt
 	}
@@ -147,39 +174,44 @@ func (k *repeatKeys) array(id int32, depth int) uint64 {
 	return key
 }
 
-func (k *repeatKeys) contents(id int32, depth int) uint64 {
+func (k *repeatKeys) contents(id int32, depth, levels uint8) uint64 {
 	g := k.g
 	site := g.sites[id]
 	if id == g.serverSite || site.any == g.request {
 		return k.join([]uint64{1, uint64(id)}) // #nosec G115 -- nonnegative index
 	}
-	if up := slices.Index(k.open, id); up >= 0 {
-		k.outer = min(k.outer, up)
-		return k.join([]uint64{6, uint64(len(k.open) - up)}) // #nosec G115 -- positive
-	}
 	if depth == 0 {
-		g.err = errLocalityState
+		g.err = errLocalityDepth
 		return 0
 	}
 	if !g.reserve(1 + len(site.numbers) + len(site.keyed)) {
 		return 0
 	}
-	k.open = append(k.open, id)
+	k.open = append(k.open, openArray{id, levels})
 	defer func() { k.open = k.open[:len(k.open)-1] }()
-	levels := k.levels
 	next := min(levels+1, maxSpreadLevels)
-	defer func() { k.levels = levels }()
 	if site.unpacked != 0 {
-		k.levels = next
-		return k.join([]uint64{5, k.value(site.unpacked, depth)})
+		// A direct element read starts readArgument at zero. Only forwarding
+		// through a spread continues the enclosing reader's traversal.
+		if levels != 0 {
+			levels = next
+		}
+		return k.join([]uint64{5, k.value(site.unpacked, depth, levels)})
 	}
 	if view := site.projection; view != nil {
-		// passElement reads the source's numeric writes and ordering too.
+		// A projection exposes the source elements and offset, never
+		// its layout. The reader follows the original spread separately.
 		offset := uint64(int64(view.offset) + 1) // #nosec G115 -- offset is -1 or more
-		return k.join([]uint64{4, offset, k.array(view.site, depth)})
+		return k.join([]uint64{4, offset, k.array(view.site, depth, maxSpreadLevels)})
 	}
-	k.levels = 0
-	parts := []uint64{2, uint64(len(site.numbers)), k.value(site.any, depth-1), k.value(site.unkeyed, depth-1), k.value(site.numeric, depth-1)}
+	// store copies every write to any as well as one of keyed, unkeyed
+	// or numeric. Walking that union again multiplies work on cycles.
+	// Node zero is an unknown value, so its hash cannot stand for absence.
+	parts := []uint64{2, uint64(len(site.numbers)), k.value(site.unkeyed, depth-1, 0), 0}
+	if site.numeric != 0 {
+		parts[3] = 1
+		parts = append(parts, k.value(site.numeric, depth-1, 0))
+	}
 	if site.unordered {
 		parts[0] = 3
 	}
@@ -191,11 +223,12 @@ func (k *repeatKeys) contents(id int32, depth int) uint64 {
 		return 0
 	}
 	parts = slices.Grow(parts, len(site.numbers)+len(site.keyed)+2*len(layout)+2)
+	numbers := len(parts)
 	for _, n := range site.numbers {
 		if g.err != nil {
 			return 0
 		}
-		parts = append(parts, k.value(n, depth-1))
+		parts = append(parts, k.value(n, depth-1, 0))
 	}
 	if spread && layout == nil {
 		parts = append(parts, 1)
@@ -208,11 +241,9 @@ func (k *repeatKeys) contents(id int32, depth int) uint64 {
 			return 0
 		}
 		if part.spread {
-			k.levels = next
-			parts = append(parts, 1, k.value(part.value, depth))
-			k.levels = 0
+			parts = append(parts, 1, k.value(part.value, depth, next))
 		} else {
-			parts = append(parts, 0, k.value(part.value, depth-1))
+			parts = append(parts, 0, k.value(part.value, depth-1, 0))
 		}
 	}
 	start := len(parts)
@@ -220,7 +251,15 @@ func (k *repeatKeys) contents(id int32, depth int) uint64 {
 		if !g.work(1 + len(text)/64) {
 			return 0
 		}
-		parts = append(parts, k.join([]uint64{maphash.String(k.seed, text), k.value(n, depth-1)}))
+		// store allocates numeric nodes in insertion order. Their
+		// values above already account for references to open arrays.
+		var value uint64
+		if i, ok := slices.BinarySearch(site.numbers, n); ok {
+			value = parts[numbers+i]
+		} else {
+			value = k.value(n, depth-1, 0)
+		}
+		parts = append(parts, k.join([]uint64{maphash.String(k.seed, text), value}))
 	}
 	slices.Sort(parts[start:])
 	return k.join(parts)

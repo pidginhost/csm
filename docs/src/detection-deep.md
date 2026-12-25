@@ -323,6 +323,8 @@ The path does not have to be written in the call. The analyzer follows it throug
 
 Each call of a helper is judged by its own arguments. If one call passes a remote address, another call of the same helper with a local path stays unresolved. When two classes define a method with the same name, calls to that method are not followed.
 
+When a helper calls itself, CSM follows changes to its arguments. After repeated unpacking, several values may fit the same position. If the arguments nest too deeply to compare, CSM keeps any proven High or Critical finding and reports reduced precision. Without such a finding it reports a coverage gap.
+
 If any value the path can have is remote, the fetch counts as remote. The analyzer considers assignments in the same scope in any order, including assignments inside conditions.
 
 Constant and class names follow the namespace and imports in effect at the read. An array lookup uses the specified key when known. A dynamic key can select any element. Unpacking preserves string keys and renumbers numeric keys. When the position is uncertain, several numeric elements can be candidates.

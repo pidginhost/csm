@@ -3,7 +3,6 @@ package phptaint
 import (
 	"math/bits"
 	"sort"
-	"strconv"
 
 	"github.com/VKCOM/php-parser/pkg/ast"
 )
@@ -78,11 +77,6 @@ func (g *pathGraph) spreadOperand(expr ast.Vertex, scope *frame) ast.Vertex {
 func (g *pathGraph) readArgument(args int32, index int, name string, to int32) bool {
 	reader := argumentReader{g: g, index: index, name: name, to: to}
 	count := reader.read(g.nodes[args], argumentCount{}, 0)
-	if reader.uncertain {
-		g.loose = true
-		g.linkKey(args, arrayKey{text: strconv.Itoa(index), known: true}, to)
-		return true
-	}
 	return count.required > index
 }
 
@@ -101,11 +95,10 @@ type argumentCount struct {
 }
 
 type argumentReader struct {
-	g         *pathGraph
-	index     int
-	name      string
-	to        int32
-	uncertain bool
+	g     *pathGraph
+	index int
+	name  string
+	to    int32
 }
 
 func (r *argumentReader) advance(c argumentCount, n int) argumentCount {
@@ -113,23 +106,48 @@ func (r *argumentReader) advance(c argumentCount, n int) argumentCount {
 	return argumentCount{min(end, c.minimum+n), min(end, c.maximum+n), min(end, c.required+n)}
 }
 
+// spreadLevel decides whether to follow layouts or read the flattened
+// numeric elements. Check all alternatives first so a missing layout
+// cannot discard a shorter alternative or make the result order dependent.
+func (g *pathGraph) spreadLevel(value pathNode, depth uint8) uint8 {
+	if depth >= maxSpreadLevels {
+		return maxSpreadLevels
+	}
+	for m := value.firstSite; m != 0 && g.step(); m = g.memberships[m-1].next {
+		if layout, spread := g.layouts[g.memberships[m-1].site]; spread && layout == nil {
+			return maxSpreadLevels
+		}
+	}
+	return depth
+}
+
 // read follows the original spreads after propagation. Their projections
 // alone cannot distinguish two pieces of one literal from two alternatives.
-func (r *argumentReader) read(value pathNode, before argumentCount, depth int) argumentCount {
+func (r *argumentReader) read(value pathNode, before argumentCount, depth uint8) argumentCount {
 	g := r.g
-	if depth >= maxSpreadLevels {
-		r.uncertain = true
-		return before
+	depth = g.spreadLevel(value, depth)
+	unordered := depth == maxSpreadLevels
+	if unordered {
+		g.loose = true
 	}
 	var result argumentCount
 	found := false
 	for m := value.firstSite; m != 0; m = g.memberships[m-1].next {
-		if !g.work(1+len(r.name)/64) || r.uncertain {
+		if !g.work(1 + len(r.name)/64) {
 			return before
 		}
 		id := g.memberships[m-1].site
+		if view := g.sites[id].projection; view != nil {
+			if !unordered {
+				continue
+			}
+			id = view.site
+		}
 		site := g.sites[id]
-		if site.projection != nil {
+		layout, spread := g.layouts[id]
+		// At the limit the flattened projections carry the spread's
+		// elements. A wrapper with no writes adds no empty alternative.
+		if unordered && spread && len(site.keyed) == 0 && site.numeric == 0 && g.nodes[site.unkeyed].relation == relNone {
 			continue
 		}
 		if site.unkeyed != 0 && before.minimum <= r.index {
@@ -139,16 +157,12 @@ func (r *argumentReader) read(value pathNode, before argumentCount, depth int) a
 		if _, named := site.keyed[r.name]; named {
 			count.required = r.index + 1
 		}
-		layout, spread := g.layouts[id]
 		switch {
 		case site.unpacked != 0:
 			count = r.read(g.nodes[site.unpacked], count, depth+1)
-		case spread && layout == nil:
-			r.uncertain = true
-			return before
-		case spread:
+		case !unordered && spread:
 			for _, part := range layout {
-				if !g.step() || r.uncertain {
+				if !g.step() {
 					return before
 				}
 				if part.spread {
@@ -160,7 +174,7 @@ func (r *argumentReader) read(value pathNode, before argumentCount, depth int) a
 					count = r.advance(count, 1)
 				}
 			}
-		case site.unordered:
+		case unordered || site.unordered:
 			// Writes outside a straight sequence may be conditional.
 			// Preserve the original array as another alternative.
 			if before.minimum <= r.index {
@@ -179,7 +193,9 @@ func (r *argumentReader) read(value pathNode, before argumentCount, depth int) a
 				n++
 			}
 			count = r.advance(count, n)
-			count.maximum = r.index + 1
+			if site.unordered || n > 0 {
+				count.maximum = r.index + 1
+			}
 		default:
 			for i := max(0, r.index-before.maximum); i < len(site.numbers) && i <= r.index-before.minimum && g.step(); i++ {
 				g.link(site.numbers[i], pathLink{kind: linkCopy, to: r.to})
