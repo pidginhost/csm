@@ -461,7 +461,7 @@ When configured with the firewall engine, the owner reports the block paths allo
 
 `preview_flips` names the paths admission would preview while legacy handles the block during live execution. It is present only while admission executes, not in a dry run.
 
-- `long`: the 30-day third and subsequent blocks of the same incidents, when they are longer than `auto_response.block_expiry`.
+- `long`: the 30-day third and subsequent blocks of an incident or credential spray incident, when they are longer than `auto_response.block_expiry`.
 - `central_day`: a locally corroborated central block, which lasts a day, when `auto_response.block_expiry` is shorter.
 - `mail_login_spray`: an enforce mode mail login spray block, at any length.
 

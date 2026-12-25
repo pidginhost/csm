@@ -17,7 +17,7 @@ import (
 // block expiry nothing is cut.
 func TestOwnerLeaseCapsFirstAttempts(t *testing.T) {
 	now := time.Date(2026, 11, 3, 12, 0, 0, 0, time.UTC)
-	day, week := 24*time.Hour, 7*24*time.Hour
+	const week = 7 * day
 	long := admission.LongLifetime
 	fixed := func(d time.Duration) func() time.Duration { return func() time.Duration { return d } }
 	preview := func(entry time.Duration, lease func() time.Duration) *Owner {

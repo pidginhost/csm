@@ -2659,7 +2659,7 @@ A storage failure shows as `admission.owner.turn_error` and the doctor row `admi
 
 #### How long a first attempt lasts
 
-A first attempt uses the selected lifetime or the configured response lifetime, capped at the longer of 30 days and `auto_response.block_expiry`. The funnel previews new requests for lifetimes above the lease.
+A first attempt uses the selected lifetime or the configured response lifetime, capped at the longer of 30 days and `auto_response.block_expiry`. The funnel previews new requests above the lease except for the 7-day second block of either incident ladder.
 
 - An executable owner reads that limit from the policy of the epoch.
 - An owner without an engine reads it from the current configuration.

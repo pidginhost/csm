@@ -145,7 +145,7 @@ When CSM goes live it purges the stored dry-run examples in the background. Stat
 
 ## IP blocks
 
-CSM has two ways to apply an automatic block. Admission is the current one: it decides whether a block goes ahead by checking where the address came from, the hourly ceiling and the free room in the temporary block set. In dry run it records a forecast and applies nothing. An older blocking path still applies 30-day repeat-offender blocks, mail login spray blocks, derived blocks that last longer than `auto_response.block_expiry`, and a few fallbacks. Admission previews temporary spray and longer derived blocks while the older path applies them. Repeat-offender lengthening counts as a refusal in the admission comparison. [How admission decides a block](#how-admission-decides-a-block) has the full rules.
+Admission checks where the address came from, the hourly ceiling and the free room in the temporary block set before applying an automatic block. In dry run it records a forecast and applies nothing. Live admission handles the 7-day second block of an incident or credential spray even when `auto_response.block_expiry` is shorter. It previews other derived blocks above the configured expiry and mail login spray blocks of any length. The older path applies those blocks and handles 30-day repeat-offender blocks and a few fallbacks. Repeat-offender lengthening counts as a refusal in the admission comparison. [How admission decides a block](#how-admission-decides-a-block) has the full rules.
 
 ### Findings that always trigger IP block
 
