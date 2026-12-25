@@ -49,7 +49,7 @@ func TestSpamPostBehindHarmlessOnesOnServer(t *testing.T) {
 		CREATE TABLE wp_options (option_id bigint unsigned, option_name varchar(191), option_value longtext, autoload varchar(20));`)
 	insert := func(id int, day int, content string) {
 		t.Helper()
-		if _, err := root.Exec("INSERT INTO ivan_wp.wp_posts (ID, post_date, post_title, post_content, post_content_filtered) VALUES (?, DATE_SUB('2026-01-01', INTERVAL ? DAY), '', ?, '')", id, day, content); err != nil {
+		if _, err = root.Exec("INSERT INTO ivan_wp.wp_posts (ID, post_date, post_title, post_content, post_content_filtered) VALUES (?, DATE_SUB('2026-01-01', INTERVAL ? DAY), '', ?, '')", id, day, content); err != nil {
 			t.Fatal(err)
 		}
 	}
