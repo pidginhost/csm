@@ -168,7 +168,7 @@ func TestScanDBObjectsBindsSchema(t *testing.T) {
 		var queries int
 		withRootQuery(t, func(schema, query string, args ...any) ([]string, error) {
 			queries++
-			if schema != name || strings.Contains(query, name) || strings.Count(query, "?") != 2 || len(args) != 2 || args[0] != name || args[1] != name {
+			if schema != name || strings.Contains(query, name) || strings.Count(query, "?") != 3 || len(args) != 3 || args[0] != name || args[1] != name || args[2] != name {
 				t.Errorf("schema %q not bound separately in %q", name, query)
 			}
 			return nil, nil

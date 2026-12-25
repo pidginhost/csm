@@ -3,6 +3,7 @@ package checks
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -97,6 +98,7 @@ var dbObjectAllKinds = []dbObjectKind{
 // to an alert.Finding -- carrying the structured fields the CLI
 // drop-object subcommand needs to look up the same row.
 type dbObjectFinding struct {
+	Server  string // managed address that supplied the definition
 	Account string // empty when the owner of the schema is not proven
 	Schema  string
 	Kind    dbObjectKind
@@ -120,54 +122,51 @@ func CheckDatabaseObjects(ctx context.Context, cfg *config.Config, _ *state.Stor
 	}
 
 	var findings []alert.Finding
-	wpConfigs := dbObjectWPConfigs(ctx)
+	wpConfigs, accounts := dbObjectWPConfigs(ctx)
 	if len(wpConfigs) == 0 {
 		return nil
 	}
 
 	allowlist := dbObjectAllowlistMap(cfg)
-	roots := make(map[string][]string)
+	var coverage dbObjectCoverage
 
 	// Rank by mtime desc so recently touched WP installs are processed
 	// first when the check timeout cuts iteration short.
 	for _, wpConfig := range rankCMSConfigs(ctx, "db_objects", wpConfigs, accountScanMaxFiles(ctx, cfg)) {
 		if ctx.Err() != nil {
-			return dropOwnedElsewhere(findings)
+			break
 		}
 		root := filepath.Dir(wpConfig)
-		unit, hits := scanInstallObjects(withScannedSite(ctx, root), wpConfig, allowlist)
-		if unit != "" {
-			roots[unit] = append(roots[unit], root)
-		}
-		for i := range hits {
-			hits[i].CoverageScope = state.UnitScope(unit, root)
-		}
+		hits := scanInstallObjects(withScannedSite(ctx, root), wpConfig, accounts[wpConfig], allowlist, &coverage)
 		findings = append(findings, hits...)
 	}
-	recordUnreadUnits(ctx, "db_objects", roots)
+	coverage.finish(ctx)
 	return shareScopes(dropOwnedElsewhere(findings))
 }
 
-func scanInstallObjects(ctx context.Context, wpConfig string, allowlist map[string]bool) (string, []alert.Finding) {
-	account := wpConfigUser(filepath.Dir(wpConfig))
+func scanInstallObjects(ctx context.Context, wpConfig, account string, allowlist map[string]bool, coverage *dbObjectCoverage) []alert.Finding {
+	root := filepath.Dir(wpConfig)
 	creds, complete := parseWPConfigChecked(wpConfig)
 	if !complete || creds.dbName == "" {
 		markCheckIncomplete(ctx, "db_objects")
-		return "", nil
+		return nil
 	}
-	// The root query examines the entire local schema, independent of
-	// the login and table prefix in any particular install.
-	unit := dbContentDedupKey(account, wpDBCreds{dbName: creds.dbName}, "")
 	prefix, validPrefix := resolveTablePrefix(creds)
 	if creds.dbUser == "" || !validPrefix {
-		// Still inventory the schema even when the token search cannot run.
-		markCheckIncomplete(ctx, "db_objects")
+		coverage.tokenGaps = append(coverage.tokenGaps, root)
 	}
 	creds.tablePrefix = prefix
+	creds.queryCtx = ctx
 	var installFindings []alert.Finding
 	hits, err := dbObjectScanner(account, creds)
 	if err != nil {
 		markCheckIncomplete(ctx, "db_objects")
+	}
+	catalogScope, tokenScope := coverage.record(account, creds.dbName, root, err == nil)
+	if len(hits) > 0 {
+		// All catalog queries in a scan use one pinned server. Ignore the
+		// site's DB_HOST for both proof and the subsequent user lookup.
+		creds.dbHost = hits[0].Server
 	}
 	owned := make(map[string]bool)
 	for i := range hits {
@@ -175,20 +174,20 @@ func scanInstallObjects(ctx context.Context, wpConfig string, allowlist map[stri
 		if _, tested := owned[privilege]; !tested {
 			owned[privilege] = ownsDBObjects(ctx, account, creds, hits[i].Kind)
 		}
-		if !owned[privilege] {
+		if !owned[privilege] || ctx.Err() != nil {
 			hits[i].Account = ""
 		}
 	}
 	if ctx.Err() != nil {
-		// An interrupted proof is no reason to report an unknown owner.
 		markCheckIncomplete(ctx, "db_objects")
-		return unit, nil
 	}
 	for _, h := range hits {
 		if !h.IsMalw && allowsDBObject(allowlist, h) {
 			continue
 		}
-		installFindings = append(installFindings, h.toFinding())
+		finding := h.toFinding()
+		finding.CoverageScope = catalogScope
+		installFindings = append(installFindings, finding)
 	}
 	// Retro-scan: when a trigger gates a privileged action on a
 	// secret token in display_name, find users whose display_name
@@ -202,24 +201,21 @@ func scanInstallObjects(ctx context.Context, wpConfig string, allowlist map[stri
 		if len(tokens) == 0 {
 			continue
 		}
-		if h.Account == "" {
+		if h.Account == "" || ctx.Err() != nil {
 			// The token is part of the trigger's code.
-			markCheckIncomplete(ctx, "db_objects")
+			coverage.tokenGaps = append(coverage.tokenGaps, root)
 			continue
 		}
 		tokenFindings, err := magicTokenScanner(ctx, account, creds, tokens)
 		if err != nil {
-			markCheckIncomplete(ctx, "db_objects")
+			coverage.tokenGaps = append(coverage.tokenGaps, root)
+		}
+		for i := range tokenFindings {
+			tokenFindings[i].CoverageScope = tokenScope
 		}
 		installFindings = append(installFindings, tokenFindings...)
 	}
-	// The display label may be a lookup sentinel; only a resolved
-	// account root owner is stamped, per install, before merging.
-	owner, ok := installOwner(wpConfig)
-	if ok {
-		installFindings = stampTenantIDIfEmpty(installFindings, owner)
-	}
-	return unit, installFindings
+	return stampTenantIDIfEmpty(installFindings, account)
 }
 
 // Per-install scan boundaries. Tests replace them with inert scanners to
@@ -238,11 +234,24 @@ func scanDBObjects(account string, creds wpDBCreds) ([]dbObjectFinding, error) {
 		return nil, nil
 	}
 	schema := creds.dbName
+	server, err := mysqlclient.CatalogServer()
+	if err != nil {
+		return nil, err
+	}
+	admin := mysqlclient.RootSchema{Name: schema, CheckedServer: server}
+	ctx := creds.queryCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	var hits []dbObjectFinding
-
+	add := func(kind dbObjectKind, name, body string) {
+		h := classifyDBObject(account, schema, kind, mysqlclient.BatchUnescape(name), body)
+		h.Server = server
+		hits = append(hits, h)
+	}
 	// TRIGGERS
-	rows, err := runMySQLQueryRootWithError(schema,
-		`SELECT TRIGGER_NAME, ACTION_STATEMENT FROM INFORMATION_SCHEMA.TRIGGERS WHERE `+exactSchema("TRIGGER_SCHEMA"), schema, schema)
+	rows, err := admin.Query(ctx,
+		`SELECT TRIGGER_NAME, ACTION_STATEMENT FROM INFORMATION_SCHEMA.TRIGGERS WHERE `+exactSchema("TRIGGER_SCHEMA"), schema, schema, schema)
 	if err != nil {
 		return hits, err
 	}
@@ -251,12 +260,12 @@ func scanDBObjects(account string, creds wpDBCreds) ([]dbObjectFinding, error) {
 		if name == "" {
 			continue
 		}
-		hits = append(hits, classifyDBObject(account, schema, dbObjectTrigger, name, body))
+		add(dbObjectTrigger, name, body)
 	}
 
 	// EVENTS
-	rows, err = runMySQLQueryRootWithError(schema,
-		`SELECT EVENT_NAME, EVENT_DEFINITION FROM INFORMATION_SCHEMA.EVENTS WHERE `+exactSchema("EVENT_SCHEMA"), schema, schema)
+	rows, err = admin.Query(ctx,
+		`SELECT EVENT_NAME, EVENT_DEFINITION FROM INFORMATION_SCHEMA.EVENTS WHERE `+exactSchema("EVENT_SCHEMA"), schema, schema, schema)
 	if err != nil {
 		return hits, err
 	}
@@ -265,12 +274,12 @@ func scanDBObjects(account string, creds wpDBCreds) ([]dbObjectFinding, error) {
 		if name == "" {
 			continue
 		}
-		hits = append(hits, classifyDBObject(account, schema, dbObjectEvent, name, body))
+		add(dbObjectEvent, name, body)
 	}
 
 	// ROUTINES (procedures + functions)
-	rows, err = runMySQLQueryRootWithError(schema,
-		`SELECT ROUTINE_NAME, ROUTINE_TYPE, ROUTINE_DEFINITION FROM INFORMATION_SCHEMA.ROUTINES WHERE `+exactSchema("ROUTINE_SCHEMA"), schema, schema)
+	rows, err = admin.Query(ctx,
+		`SELECT ROUTINE_NAME, ROUTINE_TYPE, ROUTINE_DEFINITION FROM INFORMATION_SCHEMA.ROUTINES WHERE `+exactSchema("ROUTINE_SCHEMA"), schema, schema, schema)
 	if err != nil {
 		return hits, err
 	}
@@ -283,17 +292,17 @@ func scanDBObjects(account string, creds wpDBCreds) ([]dbObjectFinding, error) {
 		if strings.EqualFold(rtype, "FUNCTION") {
 			kind = dbObjectFunction
 		}
-		hits = append(hits, classifyDBObject(account, schema, kind, name, body))
+		add(kind, name, body)
 	}
 
 	return hits, nil
 }
 
-// exactSchema matches a schema column with one name, bound twice. The first
+// exactSchema matches a schema column with one name, bound three times. The first
 // comparison lets the server look up the schema. By itself it can ignore case
 // or a trailing space, and so match the database of another account.
 func exactSchema(column string) string {
-	return column + " = ? AND (BINARY " + column + " = BINARY ? OR @@lower_case_table_names <> 0)"
+	return column + " = ? AND (BINARY " + column + " = BINARY ? OR (@@lower_case_table_names <> 0 AND BINARY LOWER(" + column + ") = BINARY LOWER(CONVERT(? USING utf8mb4))))"
 }
 
 // classifyDBObject decides whether a row matches the malware
@@ -361,6 +370,14 @@ func (h dbObjectFinding) toFinding() alert.Finding {
 		severity = alert.Critical
 		intro = "Malicious"
 	}
+	// Both names appear in line-oriented metadata and in text searched
+	// for account names and home directories. Keep unusual identifiers
+	// reversible without letting them supply either.
+	encoding := ""
+	if url.QueryEscape(h.Schema) != h.Schema || url.QueryEscape(h.Name) != h.Name {
+		h.Schema, h.Name = url.QueryEscape(h.Schema), url.QueryEscape(h.Name)
+		encoding = "Identifiers: URL-encoded\n"
+	}
 	excerpt := h.Body
 	if len(excerpt) > 240 {
 		excerpt = excerpt[:240] + "..."
@@ -370,7 +387,7 @@ func (h dbObjectFinding) toFinding() alert.Finding {
 			Severity: severity,
 			Check:    check,
 			Message:  fmt.Sprintf("%s %s %s in database %s, owner not confirmed", intro, h.Kind, h.Name, h.Schema),
-			Details: fmt.Sprintf("Schema: %s\nKind: %s\nName: %s\nA WordPress configuration names this database, but CSM could not confirm that it belongs to the same account. The code is not shown.",
+			Details: encoding + fmt.Sprintf("Schema: %s\nKind: %s\nName: %s\nA WordPress configuration names this database, but CSM could not confirm that it belongs to the same account. The code is not shown.",
 				h.Schema, h.Kind, h.Name),
 			Timestamp: time.Now(),
 		}
@@ -379,7 +396,7 @@ func (h dbObjectFinding) toFinding() alert.Finding {
 		Severity:  severity,
 		Check:     check,
 		Message:   fmt.Sprintf("%s %s %s in %s.%s", intro, h.Kind, h.Name, h.Account, h.Schema),
-		Details:   fmt.Sprintf("Account: %s\nSchema: %s\nKind: %s\nName: %s\nBody: %s", h.Account, h.Schema, h.Kind, h.Name, excerpt),
+		Details:   fmt.Sprintf("Account: %s\n%sSchema: %s\nKind: %s\nName: %s\nBody: %s", h.Account, encoding, h.Schema, h.Kind, h.Name, excerpt),
 		Timestamp: time.Now(),
 	}
 }
@@ -397,8 +414,9 @@ func allowsDBObject(allowlist map[string]bool, h dbObjectFinding) bool {
 	if h.Account != "" {
 		return allowlist[allowlistKey(h)]
 	}
+	key := strings.TrimPrefix(allowlistKey(h), ":")
 	for entry := range allowlist {
-		if strings.HasSuffix(entry, allowlistKey(h)) {
+		if account, object, ok := strings.Cut(entry, ":"); ok && validAccountName.MatchString(account) && object == key {
 			return true
 		}
 	}
@@ -545,7 +563,7 @@ func scanMagicTokenUsers(ctx context.Context, account string, creds wpDBCreds, t
 			"SELECT ID, user_login, user_email, display_name FROM `%susers` WHERE display_name LIKE '%%%s%%'",
 			tablePrefix, tok,
 		)
-		rows, err := mysqlclient.AdminServerQuery(ctx, creds.siteLogin(), query)
+		rows, err := mysqlclient.PerAccountQuery(ctx, creds.siteLogin(), query)
 		if err != nil {
 			return findings, err
 		}
@@ -570,11 +588,12 @@ func scanMagicTokenUsers(ctx context.Context, account string, creds wpDBCreds, t
 // dbObjectWPConfigs lists the WordPress installs this check scans. Discovery is
 // shared (wpinstalls.go): a subdomain or nested install carries the same
 // injected objects as a primary one.
-func dbObjectWPConfigs(ctx context.Context) []string {
+func dbObjectWPConfigs(ctx context.Context) ([]string, map[string]string) {
 	installs := wpInstalls(ctx, "db_objects")
-	out := make([]string, 0, len(installs))
-	for _, in := range installs {
-		out = append(out, in.ConfigPath)
+	wpConfigs := wpInstallConfigPaths(installs)
+	accounts := make(map[string]string, len(installs))
+	for _, install := range installs {
+		accounts[install.ConfigPath] = install.Account
 	}
-	return out
+	return wpConfigs, accounts
 }

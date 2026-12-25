@@ -462,7 +462,7 @@ func stampTenantIDIfEmpty(findings []alert.Finding, account string) []alert.Find
 		return findings
 	}
 	for i := range findings {
-		if findings[i].TenantID == "" && !dbObjectOwnerUnknown(findings[i]) {
+		if findings[i].TenantID == "" && !DBObjectOwnerUnknown(findings[i]) {
 			findings[i].TenantID = account
 		}
 	}

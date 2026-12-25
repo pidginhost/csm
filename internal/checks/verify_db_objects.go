@@ -22,15 +22,13 @@ import (
 // its current body no longer matches a malware pattern. A finding stays with an
 // account only while the database provably belongs to it.
 func verifyDBObject(details string, malicious bool) VerifyResult {
-	schema := detailField(details, "Schema")
-	kind := detailField(details, "Kind")
-	name := detailField(details, "Name")
+	account, schema, kind, name := parseDBObjectFindingDetails(details)
 	if schema == "" || name == "" || !IsDBObjectKind(kind) {
 		return VerifyResult{Checked: false, Detail: "could not parse the database object from the finding"}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), dbVerifyTimeout)
 	defer cancel()
-	body, present, err := fetchDBObjectBody(ctx, schema, dbObjectKind(kind), name)
+	body, present, server, err := fetchDBObjectBody(ctx, schema, dbObjectKind(kind), name)
 	if err != nil || ctx.Err() != nil {
 		return dbVerifyQueryError()
 	}
@@ -38,8 +36,8 @@ func verifyDBObject(details string, malicious bool) VerifyResult {
 		return VerifyResult{Checked: true, Resolved: true, Detail: fmt.Sprintf("%s %q no longer exists", kind, name)}
 	}
 	matched := malicious && bodyHasMalwarePattern(body)
-	if account, _, _, _ := parseDBObjectFindingDetails(details); account != "" && (matched || !malicious) {
-		if !findingOwnsDBObject(ctx, account, schema, dbObjectKind(kind)) {
+	if account != "" && (matched || !malicious) {
+		if !findingOwnsDBObject(ctx, account, schema, server, dbObjectKind(kind)) {
 			return VerifyResult{Checked: false, Detail: "could not confirm that the database belongs to this account (run an account scan)"}
 		}
 	}
@@ -58,34 +56,39 @@ func verifyDBObject(details string, malicious bool) VerifyResult {
 // fetchDBObjectBody returns the current definition body of one database object
 // and whether it still exists. The object name and schema are passed as bound
 // parameters so a malformed finding cannot inject into the lookup.
-func fetchDBObjectBody(ctx context.Context, schema string, kind dbObjectKind, name string) (body string, present bool, err error) {
+func fetchDBObjectBody(ctx context.Context, schema string, kind dbObjectKind, name string) (body string, present bool, server string, err error) {
 	var query string
 	var args []any
 	switch kind {
 	case dbObjectTrigger:
 		query = "SELECT ACTION_STATEMENT FROM INFORMATION_SCHEMA.TRIGGERS WHERE " + exactSchema("TRIGGER_SCHEMA") + " AND TRIGGER_NAME = ?"
-		args = []any{schema, schema, name}
+		args = []any{schema, schema, schema, name}
 	case dbObjectEvent:
 		query = "SELECT EVENT_DEFINITION FROM INFORMATION_SCHEMA.EVENTS WHERE " + exactSchema("EVENT_SCHEMA") + " AND EVENT_NAME = ?"
-		args = []any{schema, schema, name}
+		args = []any{schema, schema, schema, name}
 	case dbObjectProcedure, dbObjectFunction:
 		routineType := "PROCEDURE"
 		if kind == dbObjectFunction {
 			routineType = "FUNCTION"
 		}
 		query = "SELECT ROUTINE_DEFINITION FROM INFORMATION_SCHEMA.ROUTINES WHERE " + exactSchema("ROUTINE_SCHEMA") + " AND ROUTINE_NAME = ? AND ROUTINE_TYPE = ?"
-		args = []any{schema, schema, name, routineType}
+		args = []any{schema, schema, schema, name, routineType}
 	default:
-		return "", false, fmt.Errorf("unknown object kind")
+		return "", false, "", fmt.Errorf("unknown object kind")
 	}
-	rows, err := mysqlclient.RootQuery(ctx, query, args...)
+	server, err = mysqlclient.CatalogServer()
 	if err != nil {
-		return "", false, err
+		return "", false, "", err
+	}
+	admin := mysqlclient.RootSchema{CheckedServer: server}
+	rows, err := admin.Query(ctx, query, args...)
+	if err != nil {
+		return "", false, "", err
 	}
 	if len(rows) == 0 {
-		return "", false, nil
+		return "", false, "", nil
 	}
-	return rows[0], true, nil
+	return rows[0], true, server, nil
 }
 
 // verifyDBMagicTokenUser re-queries the WordPress users table for any account
@@ -111,7 +114,8 @@ func verifyDBMagicTokenUser(message, details string) VerifyResult {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), dbVerifyTimeout)
 	defer cancel()
-	sites, ok := wpVerifySites(ctx, dbFindingAccount(message, details), schema, prefix, false)
+	account := dbFindingAccount(message, details)
+	sites, ok := wpVerifySites(ctx, account, schema, prefix, false)
 	if !ok {
 		return dbVerifyNotLocatable("WordPress site")
 	}
@@ -119,13 +123,19 @@ func verifyDBMagicTokenUser(message, details string) VerifyResult {
 	if err != nil {
 		return VerifyResult{Checked: false, Detail: "could not validate the WordPress users table from the finding"}
 	}
-	// The scan found the user on the server CSM administers.
+	// A stored token is part of the trigger definition. Repeat the
+	// scanner's proof before sending it to any site's users table.
+	server, err := mysqlclient.CatalogServer()
+	if err != nil {
+		return dbVerifyQueryError()
+	}
 	matched := false
 	for _, site := range sites {
-		if ctx.Err() != nil {
+		site.dbHost = server
+		if ctx.Err() != nil || !ownsDBObjects(ctx, account, site, dbObjectTrigger) {
 			return dbVerifyQueryError()
 		}
-		rows, err := mysqlclient.AdminServerQuery(site.queryCtx, site.siteLogin(),
+		rows, err := mysqlclient.PerAccountQuery(site.queryCtx, site.siteLogin(),
 			fmt.Sprintf("SELECT ID FROM %s WHERE ID = ? AND display_name LIKE ?", table),
 			userID, "%"+token+"%")
 		if err != nil || ctx.Err() != nil {

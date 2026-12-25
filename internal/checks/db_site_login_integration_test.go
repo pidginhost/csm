@@ -177,14 +177,21 @@ func TestDatabaseScansReadEachSiteWithItsLogin(t *testing.T) {
 		t.Errorf("re-check for the wrong account: %+v", res)
 	}
 	// Servers can ignore case, or a space at the end, when they compare names.
-	execCleanupSQL(t, root, "CREATE DATABASE Frank_WP")
-	t.Cleanup(func() { execCleanupSQL(t, root, "DROP DATABASE Frank_WP") })
-	for _, name := range []string{"Frank_WP", "frank_wp "} {
-		if hits, _ := scanDBObjects("grace", wpDBCreds{dbName: name}); len(hits) != 0 {
-			t.Errorf("%q shows the objects of frank_wp: %+v", name, hits)
+	var mode int
+	if err := root.QueryRow("SELECT @@lower_case_table_names").Scan(&mode); err != nil {
+		t.Fatal(err)
+	}
+	if mode == 0 {
+		execCleanupSQL(t, root, "CREATE DATABASE Frank_WP")
+		t.Cleanup(func() { execCleanupSQL(t, root, "DROP DATABASE Frank_WP") })
+	}
+	for name, want := range map[string]bool{"Frank_WP": mode != 0, "frank_wp ": false} {
+		hits, err := scanDBObjects("grace", wpDBCreds{dbName: name})
+		if (len(hits) != 0) != want || want && (err != nil || len(hits) != 1 || hits[0].Name != "activate") {
+			t.Errorf("%q found %d objects, want trigger present=%t: %v", name, len(hits), want, err)
 		}
-		if _, present, fetchErr := fetchDBObjectBody(t.Context(), name, dbObjectTrigger, "activate"); present || fetchErr != nil {
-			t.Errorf("re-check finds the trigger of frank_wp in %q: %v", name, fetchErr)
+		if _, present, _, fetchErr := fetchDBObjectBody(t.Context(), name, dbObjectTrigger, "activate"); present != want || fetchErr != nil {
+			t.Errorf("re-check in %q: present=%t want=%t err=%v", name, present, want, fetchErr)
 		}
 	}
 

@@ -2,11 +2,12 @@ package checks
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"path/filepath"
 	"strings"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/state"
 )
 
 // A site's configuration names its database, and the account writes that file.
@@ -25,11 +26,18 @@ func dbObjectPrivilege(kind dbObjectKind) string {
 // ownsDBObjects reports whether the site's database belongs to the account,
 // by the panel's list or by what the site's login may do there.
 func ownsDBObjects(ctx context.Context, account string, creds wpDBCreds, kind dbObjectKind) bool {
-	if panelListsDatabase(account, creds.dbName) {
+	if !validAccountName.MatchString(account) || creds.dbHost == "" {
+		return false
+	}
+	if localCatalog(creds.dbHost) && panelListsDatabase(account, creds.dbName) {
 		return true
 	}
-	_, err := siteLoginCheck(ctx, creds.dbUser, creds.dbPass, creds.dbName, dbObjectPrivilege(kind))
-	return err == nil
+	server, err := siteLoginCheck(ctx, creds.dbUser, creds.dbPass, creds.dbName, dbObjectPrivilege(kind))
+	return err == nil && server == creds.dbHost
+}
+
+func localCatalog(server string) bool {
+	return server == "localhost" || filepath.IsAbs(server)
 }
 
 // panelListsDatabase looks in the list that cPanel keeps for each account.
@@ -43,25 +51,40 @@ func panelListsDatabase(account, schema string) bool {
 		return false
 	}
 	var list struct {
+		Version    int `json:"version"`
+		PostgreSQL struct {
+			DBs map[string]string `json:"dbs"`
+		} `json:"PGSQL"`
 		MySQL struct {
-			Owner string                     `json:"owner"`
-			DBs   map[string]json.RawMessage `json:"dbs"`
+			Owner    string            `json:"owner"`
+			Server   string            `json:"server"`
+			DBs      map[string]string `json:"dbs"`
+			Users    map[string]any    `json:"dbusers"`
+			NoPrefix map[string]any    `json:"noprefix"`
 		} `json:"MYSQL"`
 	}
-	if json.Unmarshal(data, &list) != nil || list.MySQL.Owner != account {
+	// The catalog query runs on the managed server. A namesake on a
+	// different server, or an unfamiliar inventory format, proves nothing.
+	if json.Unmarshal(data, &list, json.RejectUnknownMembers(true)) != nil || list.Version != 1 || list.PostgreSQL.DBs == nil {
 		return false
 	}
-	_, listed := list.MySQL.DBs[schema]
-	return listed
+	db := list.MySQL
+	for _, host := range db.DBs {
+		if host != "localhost" {
+			return false
+		}
+	}
+	return db.Owner == account && db.Server == "localhost" && db.DBs[schema] == "localhost" && db.Users != nil && db.NoPrefix != nil
 }
 
 // findingOwnsDBObject repeats the proof for the account that a finding names.
-func findingOwnsDBObject(ctx context.Context, account, schema string, kind dbObjectKind) bool {
-	if panelListsDatabase(account, schema) {
+func findingOwnsDBObject(ctx context.Context, account, schema, server string, kind dbObjectKind) bool {
+	if localCatalog(server) && panelListsDatabase(account, schema) {
 		return true
 	}
 	sites, _ := wpVerifySites(ctx, account, schema, "", false)
 	for _, site := range sites {
+		site.dbHost = server
 		if ownsDBObjects(ctx, account, site, kind) {
 			return true
 		}
@@ -69,9 +92,9 @@ func findingOwnsDBObject(ctx context.Context, account, schema string, kind dbObj
 	return false
 }
 
-// dbObjectOwnerUnknown tells a finding about a database object whose owner is
+// DBObjectOwnerUnknown tells a finding about a database object whose owner is
 // not proven. No later step may give it the account that was being scanned.
-func dbObjectOwnerUnknown(f alert.Finding) bool {
+func DBObjectOwnerUnknown(f alert.Finding) bool {
 	kind, ok := strings.CutPrefix(f.Check, "db_malicious_")
 	if !ok {
 		kind, ok = strings.CutPrefix(f.Check, "db_unexpected_")
@@ -79,26 +102,41 @@ func dbObjectOwnerUnknown(f alert.Finding) bool {
 	if !ok || !IsDBObjectKind(kind) {
 		return false
 	}
-	account, _, _, _ := parseDBObjectFindingDetails(f.Details)
-	return account == ""
+	return !strings.HasPrefix(f.Details, "Account: ")
 }
 
 // dropOwnedElsewhere removes a finding without an owner when the scan also
 // reports the object for its proven owner.
 func dropOwnedElsewhere(findings []alert.Finding) []alert.Finding {
-	type object struct{ schema, kind, name string }
+	type object struct{ schema, check, name string }
 	owned := make(map[object]bool)
-	for _, f := range findings {
-		if account, schema, kind, name := parseDBObjectFindingDetails(f.Details); account != "" && kind != "" {
-			owned[object{schema, kind, name}] = true
+	scopes := make(map[object][]string)
+	keys := make([]object, len(findings))
+	for i, f := range findings {
+		account, schema, kind, name := parseDBObjectFindingDetails(f.Details)
+		if kind == "" {
+			continue
+		}
+		key := object{schema, f.Check, name}
+		keys[i] = key
+		if account != "" {
+			owned[key] = true
+		} else {
+			scopes[key] = append(scopes[key], f.CoverageScope)
 		}
 	}
 	kept := findings[:0]
-	for _, f := range findings {
-		_, schema, kind, name := parseDBObjectFindingDetails(f.Details)
-		if !dbObjectOwnerUnknown(f) || !owned[object{schema, kind, name}] {
-			kept = append(kept, f)
+	for i, f := range findings {
+		key := keys[i]
+		if owned[key] && len(scopes[key]) > 0 {
+			if DBObjectOwnerUnknown(f) {
+				continue
+			}
+			// The other sites can be the only remaining references to this
+			// database on a later scan. Carry their private scopes forward.
+			f.CoverageScope = state.JoinScopes(f.CoverageScope, state.JoinScopes(scopes[key]...))
 		}
+		kept = append(kept, f)
 	}
 	return kept
 }

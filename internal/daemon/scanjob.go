@@ -614,7 +614,7 @@ func (m *ScanJobManager) runAllAccounts(req scanJobRequest, rec store.ScanJobRec
 	record := func(account string, findings []alert.Finding) {
 		now := time.Now().UTC()
 		for i := range findings {
-			if findings[i].TenantID == "" {
+			if findings[i].TenantID == "" && !checks.DBObjectOwnerUnknown(findings[i]) {
 				findings[i].TenantID = account
 			}
 			if findings[i].Timestamp.IsZero() {

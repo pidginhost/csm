@@ -848,14 +848,14 @@ Re-checks inspect every relevant database even after finding an injection, so a 
 
 CSM lists the objects as MySQL administrator. An account writes the database name in its own configuration, so CSM first confirms that the database belongs to the account. One of these is enough:
 
-- cPanel lists the database for that account.
-- The site's login works and may manage objects of that kind in the database.
+- The local cPanel inventory lists the database for that account on the same local server. CSM ignores unfamiliar inventory formats.
+- The site's login works on the server that supplied the object and may manage objects of that kind in the database.
 
-Without this proof CSM still reports the object and its severity. The finding names the database, the kind and the object, but no account and no code. Automatic cleanup skips it. If another site in the same scan proves that it owns the database, only the finding for that site remains.
+Without this proof CSM still reports the object and its severity. The finding names the database, the kind and the object. It omits the account, site path and code. CSM URL-encodes unusual identifiers. Automatic cleanup skips it. If another site in the same scan proves that it owns the database, only the finding for that site remains.
 
-A re-check that cannot confirm the owner leaves the finding unchecked while the object exists.
+A re-check of an account finding leaves it unchecked if the object still matches and CSM cannot confirm ownership. A fresh database scan replaces earlier object findings even if CSM cannot read the site's users.
 
-When a trigger waits for a secret token in a display name, CSM searches the site's users for that token with the site's own login. It skips the search when the owner is not confirmed, and the site counts as not read.
+When a trigger waits for a secret token in a display name, CSM searches the site's users for that token with the site's own login. CSM repeats the ownership check before each token re-check. If CSM cannot confirm ownership or read the users, the site counts as unread and existing token user findings stay open.
 
 ## CMS Scanner Support Policy
 

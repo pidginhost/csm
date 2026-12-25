@@ -14,6 +14,8 @@ import (
 
 // A successful return can race the deadline while the last rows are read.
 func TestDBRecheckLateReply(t *testing.T) {
+	withSiteLogin(t, nil)
+
 	synctest.Test(t, func(t *testing.T) {
 		withWPVerifyDiscovery(t, "alice", "alice_wp", "wp_")
 		calls := 0

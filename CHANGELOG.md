@@ -25,7 +25,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Database checks and cleanup now read CMS settings the way the site does, and skip a site when its settings cannot be determined.
 - WordPress database checks now use each site's own login. `csm doctor` names a site whose login keeps failing.
 - A site whose configuration names the MySQL administrator no longer gets administrator access through CSM.
-- Findings about database triggers, events and routines no longer show one account the code of another account's database.
+- Findings for database triggers, events and routines now hide account names, site paths and code when CSM cannot confirm ownership.
 - A spam post in a WordPress database can no longer hide behind many harmless posts about the same subject.
 - WordPress spam findings stay open until CSM has read every post that could contain the spam.
 - CSM ignores a database socket in a shared directory unless root or the database server owns it.

@@ -92,6 +92,8 @@ func TestVerifyDBObjectRejectsBadKind(t *testing.T) {
 }
 
 func TestVerifyDBMagicTokenUser(t *testing.T) {
+	withSiteLogin(t, nil)
+
 	details := "Account: alice\nSchema: alice_wp\nTable prefix: wp_\nToken: Ab1cdefghij\nUser ID: 5\nUser login: x"
 	msg := "User x (ID 5) carries backdoor activation token in alice.wp_users"
 

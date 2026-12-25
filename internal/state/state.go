@@ -1056,7 +1056,7 @@ func (s *Store) SetLatestFindings(findings []alert.Finding) {
 // keepSite lets a report that does not know the site of its file keep the one
 // an earlier report of the same file named.
 func keepSite(f *alert.Finding, earlier alert.Finding) {
-	if f.Site == nil && f.FilePath == earlier.FilePath {
+	if f.Site == nil && f.FilePath == earlier.FilePath && !strings.Contains(f.CoverageScope, scopeSeparator+privateSitePrefix) {
 		f.Site = earlier.Site
 	}
 }
@@ -1212,6 +1212,11 @@ func purgeAndMergeLatestWithCoverage(current []alert.Finding, purgeChecks []stri
 		completed := coverage.completed(f)
 		purge := shouldPurgeLatestFinding(f, remove)
 		retire := purge && !unread || retireScopes && completed
+		// Completing a shared catalog replaces its old evidence. A fresh
+		// report of the same object still belongs to unread sites.
+		if completed && unread && strings.Contains(unreadScope, scopeSeparator+privateSitePrefix) {
+			unreadScopes[key] = unreadScope
+		}
 		if preserved || isAutomaticallyDemotedFinding(f) || !retire {
 			if purge && unread && !coverage.IncompleteChecks[f.Check] {
 				f.CoverageScope = unreadScope
@@ -1245,7 +1250,7 @@ func purgeAndMergeLatestWithCoverage(current []alert.Finding, purgeChecks []stri
 			continue
 		}
 		if scope, held := unreadScopes[key]; held && isSiteScope(f.CoverageScope) {
-			f.CoverageScope = JoinScopes(f.CoverageScope, scope)
+			f.CoverageScope = joinUnreadScope(f.CoverageScope, scope)
 		}
 		f.ScanCarryForward = false
 		f.FirstSeen = earliestObservation(alert.Finding{FirstSeen: observations[key]}, f)

@@ -922,7 +922,11 @@ func recordUnreadUnits(ctx context.Context, owner string, rootsByUnit map[string
 			}
 		}
 		if len(unread) > 0 {
-			units[unit] = state.UnitScope(unit, unread...)
+			if owner == dbCatalogCoverage {
+				units[unit] = state.PrivateUnitScope(unit, unread...)
+			} else {
+				units[unit] = state.UnitScope(unit, unread...)
+			}
 		}
 	}
 	if collector.unitsByOwner == nil {

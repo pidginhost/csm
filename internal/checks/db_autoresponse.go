@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -127,12 +128,15 @@ func maliciousDBObjectKind(check string) string {
 // attacker-controlled and may contain lines that look like metadata, so parsing
 // stops at Body and keeps the first value for each header key.
 func parseDBObjectFindingDetails(details string) (account, schema, kind, name string) {
+	encoded := false
 	for _, line := range strings.Split(details, "\n") {
 		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "Body:") {
 			break
 		}
 		switch {
+		case line == "Identifiers: URL-encoded":
+			encoded = true
 		case strings.HasPrefix(line, "Account: "):
 			if account == "" {
 				account = strings.TrimSpace(strings.TrimPrefix(line, "Account: "))
@@ -151,6 +155,15 @@ func parseDBObjectFindingDetails(details string) (account, schema, kind, name st
 			}
 		}
 	}
+	if encoded {
+		var schemaErr, nameErr error
+		schema, schemaErr = url.QueryUnescape(schema)
+		name, nameErr = url.QueryUnescape(name)
+		if schemaErr != nil || nameErr != nil {
+			return "", "", "", ""
+		}
+	}
+
 	return
 }
 
