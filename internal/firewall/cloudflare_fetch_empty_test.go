@@ -9,6 +9,41 @@ import (
 	"testing"
 )
 
+type httpRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f httpRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func httpTestClient(status int, body io.ReadCloser) *http.Client {
+	return &http.Client{Transport: httpRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: status,
+			Body:       body,
+			Request:    req,
+		}, nil
+	})}
+}
+
+type httpTestResponse struct {
+	status int
+	body   string
+}
+
+func httpTestClientForURLs(responses map[string]httpTestResponse) *http.Client {
+	return &http.Client{Transport: httpRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		response, ok := responses[req.URL.String()]
+		if !ok {
+			return nil, errors.New("unexpected URL: " + req.URL.String())
+		}
+		return &http.Response{
+			StatusCode: response.status,
+			Body:       io.NopCloser(strings.NewReader(response.body)),
+			Request:    req,
+		}, nil
+	})}
+}
+
 // A 200 response that carries no CIDR (a captive portal, a proxy error page,
 // an upstream HTML interstitial) is not an empty Cloudflare list: publishing
 // it would flush every Cloudflare guard and turn the next brute-force finding
@@ -20,7 +55,7 @@ func TestFetchCIDRListRejectsBodiesWithoutCIDRs(t *testing.T) {
 		"comments only":     "# temporarily unavailable\n",
 	} {
 		t.Run(name, func(t *testing.T) {
-			client := geoIPTestClient(http.StatusOK, io.NopCloser(strings.NewReader(body)))
+			client := httpTestClient(http.StatusOK, io.NopCloser(strings.NewReader(body)))
 			cidrs, err := fetchCIDRList(context.Background(), client, "https://example.test/ips")
 			if err == nil {
 				t.Fatalf("body without CIDRs accepted as list %v", cidrs)
@@ -33,7 +68,7 @@ func TestFetchCIDRListRejectsBodiesWithoutCIDRs(t *testing.T) {
 // the fetch must surface instead of returning the partial list as complete.
 func TestFetchCIDRListSurfacesScannerErrors(t *testing.T) {
 	body := "173.245.48.0/20\n" + strings.Repeat("x", 70000) + "\n"
-	client := geoIPTestClient(http.StatusOK, io.NopCloser(strings.NewReader(body)))
+	client := httpTestClient(http.StatusOK, io.NopCloser(strings.NewReader(body)))
 	if _, err := fetchCIDRList(context.Background(), client, "https://example.test/ips"); err == nil {
 		t.Fatal("oversized line accepted; partial list returned as complete")
 	}
@@ -41,7 +76,7 @@ func TestFetchCIDRListSurfacesScannerErrors(t *testing.T) {
 
 func TestFetchCIDRListAcceptsRealList(t *testing.T) {
 	body := "173.245.48.0/20\n103.21.244.0/22\n# trailing comment\n"
-	client := geoIPTestClient(http.StatusOK, io.NopCloser(strings.NewReader(body)))
+	client := httpTestClient(http.StatusOK, io.NopCloser(strings.NewReader(body)))
 	cidrs, err := fetchCIDRList(context.Background(), client, "https://example.test/ips")
 	if err != nil || len(cidrs) != 2 {
 		t.Fatalf("cidrs = %v, err = %v; want the two ranges", cidrs, err)
@@ -49,7 +84,7 @@ func TestFetchCIDRListAcceptsRealList(t *testing.T) {
 }
 
 func TestFetchCloudflareIPsReturnsFreshFamilyWhenOtherFails(t *testing.T) {
-	client := geoIPTestClientForURLs(map[string]geoIPTestResponse{
+	client := httpTestClientForURLs(map[string]httpTestResponse{
 		cfIPv4URL: {status: http.StatusServiceUnavailable, body: "unavailable"},
 		cfIPv6URL: {status: http.StatusOK, body: "2400:cb00::/32\n"},
 	})
@@ -64,7 +99,7 @@ func TestFetchCloudflareIPsReturnsFreshFamilyWhenOtherFails(t *testing.T) {
 
 func TestFetchCIDRListPropagatesCancellationToRequest(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	client := &http.Client{Transport: geoIPRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+	client := &http.Client{Transport: httpRoundTripFunc(func(req *http.Request) (*http.Response, error) {
 		cancel()
 		<-req.Context().Done()
 		return nil, req.Context().Err()
@@ -78,7 +113,7 @@ func TestFetchCIDRListPropagatesCancellationToRequest(t *testing.T) {
 func TestFetchCloudflareIPsDoesNotStartSecondRequestAfterCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	requests := 0
-	client := &http.Client{Transport: geoIPRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+	client := &http.Client{Transport: httpRoundTripFunc(func(req *http.Request) (*http.Response, error) {
 		requests++
 		if req.URL.String() != cfIPv4URL {
 			t.Fatalf("unexpected request after cancellation: %s", req.URL)

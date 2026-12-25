@@ -25,7 +25,6 @@ type Kind string
 const (
 	KindBotRanges  Kind = "bot_ranges"
 	KindCloudflare Kind = "cloudflare"
-	KindCountry    Kind = "country"
 	KindThreatFeed Kind = "threat_feed"
 	KindAbuseIPDB  Kind = "abuseipdb"
 	KindUpstream   Kind = "upstream"
@@ -41,7 +40,6 @@ var parsers = map[Kind]struct {
 }{
 	KindBotRanges:  {4 << 20, parseBotRanges},
 	KindCloudflare: {1 << 20, parseCloudflare},
-	KindCountry:    {16 << 20, parseCountry},
 	KindThreatFeed: {10 << 20, parseThreatFeed},
 	KindAbuseIPDB:  {4 << 20, parseAbuseIPDB},
 	KindUpstream:   {1 << 20, parseUpstream},
@@ -57,7 +55,7 @@ func MaxBody(kind Kind) int64 { return parsers[kind].maxBody }
 // most three text fields, each byte taking up to six bytes when escaped.
 func MaxReply(kind Kind) int64 {
 	switch kind {
-	case KindCloudflare, KindCountry, KindBotRanges, KindThreatFeed:
+	case KindCloudflare, KindBotRanges, KindThreatFeed:
 		return min(2*MaxBody(kind), MaxReplyBytes)
 	default:
 		return 3*6*maxText + 256

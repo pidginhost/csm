@@ -117,7 +117,7 @@ func TestRemoteBodyIsParsedInWorker(t *testing.T) {
 // next source's reply.
 func TestRemoteSourcesDoNotShareAWorker(t *testing.T) {
 	r := remoteReader(t)
-	for _, kind := range []remotedata.Kind{remotedata.KindCountry, remotedata.KindCloudflare, remotedata.KindCountry} {
+	for _, kind := range []remotedata.Kind{remotedata.KindThreatFeed, remotedata.KindCloudflare, remotedata.KindThreatFeed} {
 		if err := r.Read(context.Background(), remotedata.Request{Kind: kind}, strings.NewReader("192.0.2.0/24\n"), func([]byte) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
@@ -153,7 +153,7 @@ func TestRemoteBrokenBodyStartsNoWorker(t *testing.T) {
 	r := remoteReader(t)
 	broken := errors.New("connection reset")
 	body := io.MultiReader(strings.NewReader("192.0.2.0/24\n"), errReader{broken})
-	if err := r.Read(context.Background(), remotedata.Request{Kind: remotedata.KindCountry}, body, func([]byte) error { return nil }); !errors.Is(err, broken) {
+	if err := r.Read(context.Background(), remotedata.Request{Kind: remotedata.KindCloudflare}, body, func([]byte) error { return nil }); !errors.Is(err, broken) {
 		t.Errorf("err = %v", err)
 	}
 	if slices.ContainsFunc(r.pool.Stats(), func(s workerproc.Stats) bool { return s.Spawns > 0 }) {
@@ -174,7 +174,7 @@ func TestRemoteLyingWorkerIsRejected(t *testing.T) {
 	for _, mode := range []string{"tab", "long refusal", "null", "unsealed", "no descriptor", "refused with data", "refused with newline", "unknown field", "too large", "crash", "bad record"} {
 		r := remoteReader(t, "CSM_TEST_REMOTE_LIE="+mode)
 		remotedata.SetReader(r)
-		if nets, err := remotedata.CountryRanges(context.Background(), strings.NewReader("")); !errors.Is(err, workerproc.ErrWorkerFailed) || nets != nil {
+		if nets, err := remotedata.CloudflareRanges(context.Background(), strings.NewReader("")); !errors.Is(err, workerproc.ErrWorkerFailed) || nets != nil {
 			t.Errorf("%s: %v, err = %v", mode, nets, err)
 		}
 	}
@@ -228,7 +228,7 @@ func FuzzRemoteReply(f *testing.F) {
 		defer func() { _ = r.Stop() }()
 		var got []byte
 		accepted := false
-		err = r.Read(context.Background(), remotedata.Request{Kind: remotedata.KindCountry}, strings.NewReader(""), func(reply []byte) error {
+		err = r.Read(context.Background(), remotedata.Request{Kind: remotedata.KindCloudflare}, strings.NewReader(""), func(reply []byte) error {
 			got, accepted = bytes.Clone(reply), true
 			return nil
 		})
@@ -240,7 +240,7 @@ func FuzzRemoteReply(f *testing.F) {
 
 // The worker answers every request, whatever its arguments are.
 func FuzzParseRemote(f *testing.F) {
-	f.Add([]byte(`{"kind":"country"}`), []byte("192.0.2.0/24\n"))
+	f.Add([]byte(`{"kind":"cloudflare"}`), []byte("192.0.2.0/24\n"))
 	f.Add([]byte(`{"kind":"rspamd","ip":"192.0.2.1"}`), []byte(`[{"ip":"192.0.2.1","action":"reject"}]`))
 	f.Add([]byte(`{"kind":"other"}`), []byte("x"))
 	f.Add([]byte(`{"path":"/etc"}`), []byte("x"))

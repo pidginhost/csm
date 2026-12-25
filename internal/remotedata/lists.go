@@ -27,11 +27,6 @@ func CloudflareRanges(ctx context.Context, body io.Reader) ([]netip.Prefix, erro
 	return readRanges(ctx, KindCloudflare, body)
 }
 
-// CountryRanges reads one country's range list.
-func CountryRanges(ctx context.Context, body io.Reader) ([]netip.Prefix, error) {
-	return readRanges(ctx, KindCountry, body)
-}
-
 // ThreatFeed reads a threat feed of addresses and ranges.
 func ThreatFeed(ctx context.Context, body io.Reader) ([]netip.Addr, []netip.Prefix, error) {
 	return readList(ctx, KindThreatFeed, body)
@@ -121,17 +116,8 @@ func parseBotRanges(_ Request, body io.Reader) ([]byte, error) {
 }
 
 func parseCloudflare(_ Request, body io.Reader) ([]byte, error) {
-	return parseRangeLines(body, bufio.MaxScanTokenSize)
-}
-
-// A country list is long, and one odd line in it is only skipped.
-func parseCountry(_ Request, body io.Reader) ([]byte, error) {
-	return parseRangeLines(body, MaxReplyBytes)
-}
-
-func parseRangeLines(body io.Reader, maxLine int) ([]byte, error) {
 	var out bytes.Buffer
-	err := eachLine(body, maxLine, func(line string) { addRange(&out, line) })
+	err := eachLine(body, bufio.MaxScanTokenSize, func(line string) { addRange(&out, line) })
 	return out.Bytes(), err
 }
 

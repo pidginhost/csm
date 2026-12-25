@@ -81,14 +81,14 @@ func TestStopRemoteReaderBeforeProducerDrain(t *testing.T) {
 		done := make(chan struct{})
 		go func() { d.stopParseWorkers(); close(done) }()
 		synctest.Wait()
-		if _, err := remotedata.CountryRanges(t.Context(), strings.NewReader("")); !errors.Is(err, remotedata.ErrNoReader) {
+		if _, err := remotedata.CloudflareRanges(t.Context(), strings.NewReader("")); !errors.Is(err, remotedata.ErrNoReader) {
 			t.Errorf("reader available during shutdown: %v", err)
 		}
 		d.wg.Done()
 		<-done
 		remotedata.SetReader(remotedata.InProcess{})
 		d.stopParseWorkers()
-		if _, err := remotedata.CountryRanges(t.Context(), strings.NewReader("192.0.2.0/24")); err != nil {
+		if _, err := remotedata.CloudflareRanges(t.Context(), strings.NewReader("192.0.2.0/24")); err != nil {
 			t.Errorf("repeated cleanup detached the replacement: %v", err)
 		}
 	})
@@ -141,7 +141,7 @@ func TestStoppingOldWorkersLeavesNewReaderInstalled(t *testing.T) {
 	defer remotedata.SetReader(nil)
 	remotedata.SetReader(remotedata.InProcess{})
 	d.stopParseWorkers()
-	if got, err := remotedata.CountryRanges(t.Context(), strings.NewReader("192.0.2.0/24")); err != nil || len(got) != 1 {
+	if got, err := remotedata.CloudflareRanges(t.Context(), strings.NewReader("192.0.2.0/24")); err != nil || len(got) != 1 {
 		t.Errorf("new reader detached: %v, %v", got, err)
 	}
 }

@@ -204,6 +204,11 @@ func Validate(cfg *Config) []ValidationResult {
 		results = append(results, ValidationResult{"warn", "suppressions.trusted_countries", "configured but no GeoLite2-City database is installed, so country lookups return nothing and no address is ever treated as trusted. " + remedy})
 	}
 
+	// --- Country blocking ---
+	if problem, fix := CountryBlockProblem(cfg); problem != "" {
+		results = append(results, ValidationResult{"warn", "firewall.country_block", problem + ". To fix it, " + fix})
+	}
+
 	// --- Block digest ---
 	switch cfg.Alerts.BlockDigest.SendOn {
 	case "", "any", "customer":

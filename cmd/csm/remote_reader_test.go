@@ -20,7 +20,7 @@ func TestInstallRemoteReaderNeedsARunnableBinary(t *testing.T) {
 	if stop, err := installRemoteReader(filepath.Join(t.TempDir(), "missing")); err == nil || stop != nil {
 		t.Fatalf("installed without a binary, err = %v", err)
 	}
-	if _, err := remotedata.CountryRanges(context.Background(), strings.NewReader("")); !errors.Is(err, remotedata.ErrNoReader) {
+	if _, err := remotedata.CloudflareRanges(context.Background(), strings.NewReader("")); !errors.Is(err, remotedata.ErrNoReader) {
 		t.Errorf("err = %v, want ErrNoReader", err)
 	}
 }

@@ -72,7 +72,6 @@ func FuzzParsedReplies(f *testing.F) {
 var replies = map[Kind]func(io.Reader) error{
 	KindBotRanges:  func(r io.Reader) error { _, err := BotRanges(context.Background(), r); return err },
 	KindCloudflare: func(r io.Reader) error { _, err := CloudflareRanges(context.Background(), r); return err },
-	KindCountry:    func(r io.Reader) error { _, err := CountryRanges(context.Background(), r); return err },
 	KindThreatFeed: func(r io.Reader) error { _, _, err := ThreatFeed(context.Background(), r); return err },
 	KindAbuseIPDB:  func(r io.Reader) error { _, err := AbuseIPDB(context.Background(), r); return err },
 	KindUpstream:   func(r io.Reader) error { _, err := Upstream(context.Background(), r); return err },

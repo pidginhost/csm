@@ -13,7 +13,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 - Country blocking now works with the default list folder. Before upgrading, check that `firewall.country_block` names only countries you want blocked.
 - Blocking a country with very many address ranges no longer keeps the firewall from loading.
-- The firewall log now names blocked countries that have no address list.
+- Country blocking now takes its addresses from MaxMind GeoLite2, because the previous source is gone. It needs a free MaxMind account in `geoip`.
+- The firewall log, `csm validate` and `csm doctor` now name blocked countries that have no address list.
 - CSM keeps previous address lists when a replacement has too few distinct entries or contains ranges for the wrong address family.
 - Text in a reputation reply can no longer pause AbuseIPDB lookups.
 - CSM keeps earlier PHP alerts when a file shrinks while the scanner opens or reads it.

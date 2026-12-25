@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,8 @@ import (
 	"github.com/pidginhost/csm/internal/control"
 	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/geoip"
+	"github.com/pidginhost/csm/internal/parseworker"
+	"github.com/pidginhost/csm/internal/workerproc"
 )
 
 func runFirewall() {
@@ -550,29 +553,76 @@ func fwUpdateGeoIP() {
 		os.Exit(1)
 	}
 
-	// Same resolution as the engine, so the files land where the country
-	// sets are read from.
-	dbPath := firewall.CountryDBDir(fwCfg, cfg.StatePath)
-
-	fmt.Fprintf(os.Stderr, "Downloading GeoIP data for %d countries...\n", len(codes))
-	var updated int
-	var err error
-	withRemoteReader(func() { updated, err = firewall.UpdateGeoIPDB(dbPath, codes) })
-	if err != nil {
+	if err := updateCountryLists(cfg, geoip.Update, readCountryRanges); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
-	fmt.Printf("Updated %d country CIDR files in %s\n", updated, dbPath)
-	if updated > 0 {
-		fmt.Println("Run 'csm firewall restart' to apply country blocking rules.")
+}
+
+type geoIPDownload func(dbDir, accountID, licenseKey string, editions []string) []geoip.EditionResult
+
+// updateCountryLists downloads the GeoLite2 database when there are
+// credentials for it, writes the lists of the blocked countries from it, and
+// has the running firewall load them.
+func updateCountryLists(cfg *config.Config, download geoIPDownload, read geoip.CountryReader) error {
+	dbDir := filepath.Join(cfg.StatePath, "geoip")
+	editions := geoip.WithCountryEdition(cfg.GeoIP.Editions)
+	credentials := cfg.GeoIP.AccountID != "" && cfg.GeoIP.LicenseKey != ""
+	var problems []error
+	newDatabase := false
+	if credentials {
+		fmt.Fprintf(os.Stderr, "Checking MaxMind for updates...\n")
+		for _, r := range download(dbDir, cfg.GeoIP.AccountID, cfg.GeoIP.LicenseKey, editions) {
+			if r.Status == "error" {
+				problems = append(problems, fmt.Errorf("%s was not updated: %w", r.Edition, r.Err))
+				continue
+			}
+			newDatabase = newDatabase || r.Status == "updated"
+			fmt.Fprintf(os.Stderr, "  %s: %s\n", r.Edition, strings.ReplaceAll(r.Status, "_", " "))
+		}
 	}
+	db := geoip.CountryDatabase(dbDir, editions)
+	if db == "" {
+		problems = append(problems, fmt.Errorf("country lists are made from a GeoLite2 database, and there is none in %s", dbDir))
+		if !credentials {
+			problems = append(problems, errors.New("set geoip.account_id and geoip.license_key from a free MaxMind account, or copy GeoLite2-Country.mmdb there, then run this command again"))
+		}
+		return errors.Join(problems...)
+	}
+	dir := firewall.CountryDBDir(cfg.Firewall, cfg.StatePath)
+	changed, built, err := firewall.UpdateCountryLists(context.Background(), dir, cfg.Firewall.CountryBlock, db, read)
+	if err != nil {
+		problems = append(problems, err)
+	}
+	if !built.IsZero() {
+		fmt.Printf("Updated %d country list files in %s from %s built %s\n", len(changed), dir, filepath.Base(db), built.Format("2006-01-02"))
+		fmt.Println("If you changed firewall.country_block, run 'csm firewall restart' to apply it.")
+	}
+	// Also without changed lists: an earlier run may not have reached the daemon.
+	if newDatabase || !built.IsZero() {
+		tryReloadDaemon(control.CmdGeoIPReload)
+	}
+	return errors.Join(problems...)
+}
+
+// readCountryRanges reads the database in a parse worker.
+func readCountryRanges(ctx context.Context, db *os.File, codes []string) (geoip.CountryRanges, error) {
+	binary, err := ownBinary()
+	if err != nil {
+		return geoip.CountryRanges{}, err
+	}
+	unit, err := cliParseWorkerUnit(binary)
+	if err != nil {
+		return geoip.CountryRanges{}, err
+	}
+	return parseworker.ReadCountryRanges(ctx, parseworker.ListerConfig{Launch: workerproc.UnitLauncher(unit), Log: unit.Log}, db, codes)
 }
 
 // geoIPLookupDirs lists the database directories `csm firewall lookup` should
 // consult, most specific first.
 //
 // Two separate stores exist. The country-block feature keeps its own copy,
-// filled by `csm firewall update-geoip`; the daemon uses the GeoLite2
+// filled by `csm firewall update-geoip` and the daemon; lookups use the GeoLite2
 // databases that the top-level `csm update-geoip` downloads under the state
 // path. Reading only the first meant the CLI reported no GeoIP data on hosts
 // where the daemon had both databases loaded and resolving.

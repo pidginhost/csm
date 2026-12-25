@@ -1,0 +1,145 @@
+package geoip
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/oschwald/maxminddb-golang/v2"
+)
+
+// MaxCountryRangesBytes bounds the ranges of all requested countries.
+const MaxCountryRangesBytes = 64 << 20
+
+// countryEditions carry a country for each network, the more accurate first.
+var countryEditions = []string{"GeoIP2-Country", "GeoIP2-City", "GeoIP2-Enterprise", "GeoLite2-Country", "GeoLite2-City"}
+
+// WithCountryEdition returns the editions to download so that one of them
+// tells the country of an address.
+func WithCountryEdition(editions []string) []string {
+	if slices.ContainsFunc(editions, func(e string) bool { return slices.Contains(countryEditions, e) }) {
+		return editions
+	}
+	return append(slices.Clone(editions), "GeoLite2-Country")
+}
+
+// CountryDatabase returns the database in dbDir to read country ranges from,
+// or "" when there is none. A database of a configured edition comes first:
+// one that is no longer configured is no longer updated.
+func CountryDatabase(dbDir string, editions []string) string {
+	for _, configured := range []bool{true, false} {
+		for _, edition := range countryEditions {
+			if slices.Contains(editions, edition) != configured {
+				continue
+			}
+			path := filepath.Join(dbDir, edition+".mmdb")
+			if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
+				return path
+			}
+		}
+	}
+	return ""
+}
+
+// CountryRanges is what a database says about the requested countries.
+type CountryRanges struct {
+	Built  time.Time
+	Ranges map[string][]netip.Prefix // by upper-case code: IPv4 before IPv6, ascending, disjoint
+}
+
+// CountryReader reads the ranges of codes from an open database.
+type CountryReader func(ctx context.Context, db *os.File, codes []string) (CountryRanges, error)
+
+// WriteCountryRanges writes the ranges of codes in the database db, one
+// "CC range" line each. It returns when the database was built.
+func WriteCountryRanges(w io.Writer, db []byte, codes []string) (time.Time, error) {
+	r, err := maxminddb.OpenBytes(db)
+	if err != nil {
+		return time.Time{}, err
+	}
+	wanted := make(map[string][]netip.Prefix, len(codes))
+	for _, code := range codes {
+		wanted[strings.ToUpper(code)] = nil
+	}
+	countries := map[uintptr]string{} // Networks share their records.
+	for res := range r.Networks() {
+		if err := res.Err(); err != nil {
+			return time.Time{}, err
+		}
+		code, known := countries[res.Offset()]
+		if !known {
+			if err := res.DecodePath(&code, "country", "iso_code"); err != nil {
+				return time.Time{}, err
+			}
+			countries[res.Offset()] = code
+		}
+		if ranges, ok := wanted[code]; ok {
+			wanted[code] = appendRange(ranges, res.Prefix())
+		}
+	}
+	out := bufio.NewWriter(w)
+	for _, code := range slices.Sorted(maps.Keys(wanted)) {
+		for _, p := range wanted[code] {
+			if _, err := fmt.Fprintf(out, "%s %s\n", code, p); err != nil {
+				return time.Time{}, err
+			}
+		}
+	}
+	return time.Unix(int64(r.Metadata.BuildEpoch), 0).UTC(), out.Flush()
+}
+
+// appendRange adds p, which follows every range before it, and joins ranges
+// that together are one larger range.
+func appendRange(ranges []netip.Prefix, p netip.Prefix) []netip.Prefix {
+	for len(ranges) > 0 && p.Bits() > 0 {
+		last := ranges[len(ranges)-1]
+		joined := netip.PrefixFrom(p.Addr(), p.Bits()-1).Masked()
+		if last.Bits() != p.Bits() || last.Addr() != joined.Addr() {
+			break
+		}
+		ranges, p = ranges[:len(ranges)-1], joined
+	}
+	return append(ranges, p)
+}
+
+// ParseCountryRanges checks and reads what WriteCountryRanges wrote. It
+// accepts nothing else: the text comes from a process that read a database
+// from the network.
+func ParseCountryRanges(data []byte, codes []string) (map[string][]netip.Prefix, error) {
+	wanted := make(map[string]bool, len(codes))
+	for _, code := range codes {
+		wanted[strings.ToUpper(code)] = true
+	}
+	ranges := map[string][]netip.Prefix{}
+	for raw := range bytes.Lines(data) {
+		if len(raw) > len("CC ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff/128\n") {
+			return nil, errors.New("oversized country range")
+		}
+		line, whole := strings.CutSuffix(string(raw), "\n")
+		code, text, ok := strings.Cut(line, " ")
+		if !whole || !ok || !wanted[code] {
+			return nil, errors.New("invalid country range record")
+		}
+		p, err := netip.ParsePrefix(text)
+		if err != nil || p.String() != text || p != p.Masked() || p.Bits() == 0 || p.Addr().Is4In6() {
+			return nil, errors.New("invalid country range")
+		}
+		if have := ranges[code]; len(have) > 0 {
+			if last := have[len(have)-1]; last.Overlaps(p) || !last.Addr().Less(p.Addr()) {
+				return nil, errors.New("country ranges out of order")
+			}
+		}
+		ranges[code] = append(ranges[code], p)
+	}
+	return ranges, nil
+}
