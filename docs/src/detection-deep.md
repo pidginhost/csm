@@ -732,6 +732,7 @@ The WordPress database scan reports what it could not fully inspect as `db_conte
 
 CSM reads the login and the table prefix from the PHP configuration file without running it. It follows the same rules as PHP: the first definition of a constant counts, the last value of a variable counts, and comments and code that never runs do not. The other CMS scans, the database cleanup commands and the forensic snapshot use the same reader.
 
+- A site in an account home can use a linked home or a link to another folder within that home. CSM skips the site if its PHP configuration folder points outside the home.
 - Files that the configuration includes by a fixed path are followed up to four levels deep. They must lie in the account's own folder, not behind a link, and belong to its owner or to root. PHP must be able to read them whichever user it runs as. An access control list can make that uncertain even when the file looks readable.
 - CSM rechecks the configuration, included files and missing names before using the settings. A change during the read stops the scan for that site. If the configuration changes PHP error logging, later file checks may depend on warnings that PHP writes.
 - An administrator can own the WordPress folder, configuration or core files. If `wp-settings.php` sits beside the configuration, PHP must be able to read it. CSM skips the site if the configuration folder changes or a link to it switches targets during the read.
@@ -877,10 +878,19 @@ Re-checks inspect every relevant database even after finding an injection, so a 
 | An object exists at all (vanilla CMSes ship none) | Warning |
 
 - `detection.db_object_scanning` turns the check on or off.
-- `detection.db_object_allowlist` suppresses Warnings.
+- `detection.db_object_allowlist` suppresses Warnings. When the owner is not confirmed, an entry for the same database, kind and name applies whatever account it names.
 - `csm db-clean --drop-object` drops an object manually.
 
-CSM lists the objects as MySQL administrator. When a trigger waits for a secret token in a display name, CSM searches the site's users for that token with the site's own login.
+CSM lists the objects as MySQL administrator. An account writes the database name in its own configuration, so CSM first confirms that the database belongs to the account. One of these is enough:
+
+- The cPanel MySQL inventory names the account as owner and lists the database on the local server. Incomplete database user records or users on another server rule out this proof. The account need not have PostgreSQL databases.
+- The site's login works on the server that supplied the object and may manage objects of that kind in the database.
+
+Without this proof CSM still reports the object and its severity. The finding names the database, the kind and the object. It omits the account, site path and code. CSM URL-encodes unusual identifiers. Automatic cleanup skips it. If another site in the same scan proves that it owns the database, only the finding for that site remains.
+
+A re-check of an account finding leaves it unchecked if the object still matches and CSM cannot confirm ownership. A fresh database scan replaces earlier object findings even if CSM cannot read the site's users.
+
+When a trigger waits for a secret token in a display name, CSM searches the site's users for that token with the site's own login. CSM repeats the ownership check before each token re-check. If CSM cannot confirm ownership or read the users, the site counts as unread and existing token user findings stay open.
 
 ## CMS Scanner Support Policy
 
@@ -1644,13 +1654,14 @@ Configuration reads:
 - They accept regular files up to 1 MiB.
 - Configuration symlinks and special files are rejected, including during Joomla, OpenCart, and PrestaShop marker probes. Drupal's version marker must also be a regular file.
 - Reads use the opened file throughout, reject changes observed during the read, and stop when the scan is canceled.
-- Read failures and missing required credentials mark that CMS scan incomplete.
+- CSM skips a site if the folder of a configuration file it reads points outside the account home or switches targets during the read. It does not try an older configuration in that case.
+- Read failures and missing required credentials leave that site unread. Other sites can still clear resolved findings.
 - A manual re-check keeps the finding unresolved when its configuration cannot be inspected.
 
 Incomplete scans:
 
-- Database errors, discovery errors, and configuration or query limits keep the affected CMS check incomplete.
-- Earlier findings remain until that CMS completes a scan. Another CMS can still complete and clear its own resolved findings.
+- Database errors and query limits keep earlier findings for the affected site.
+- Incomplete discovery or a limit on the number of sites keeps earlier findings for the whole CMS check.
 
 Queries:
 

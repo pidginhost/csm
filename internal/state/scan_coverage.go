@@ -1,6 +1,8 @@
 package state
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -31,7 +33,8 @@ type ScanCoverage struct {
 // between stores or replace its unread sites before the next merge.
 type mergeCoverage struct {
 	*ScanCoverage
-	aboveUnread map[string]map[string]bool
+	aboveUnread   map[string]map[string]bool
+	privateUnread map[string]map[string]bool
 }
 
 // above returns the directories that hold an unread site of check. Accounts
@@ -83,6 +86,75 @@ func UnitScope(unit string, roots ...string) string {
 	return unit + scopeSeparator + SiteScopes(roots...)
 }
 
+const privateSitePrefix = "private_site:"
+
+func siteDigest(path string) string {
+	sum := sha256.Sum256([]byte(path))
+	return hex.EncodeToString(sum[:16])
+}
+
+// PrivateUnitScope tracks a site without publishing its path in a finding.
+// Keep each site's ancestors together so an unread parent preserves the
+// site, and the next scan can still match a more specific gap.
+func PrivateUnitScope(unit string, roots ...string) string {
+	parts := []string{unit}
+	for _, root := range roots {
+		parts = append(parts, privateSiteScope(root))
+	}
+	return strings.Join(parts, scopeSeparator)
+}
+
+func privateSiteScope(root string) string {
+	var ancestors []string
+	for dir := filepath.Clean(root); ; dir = filepath.Dir(dir) {
+		ancestors = append(ancestors, siteDigest(dir))
+		if dir == filepath.Dir(dir) {
+			break
+		}
+	}
+	return privateSitePrefix + strings.Join(ancestors, ":")
+}
+
+func (c *mergeCoverage) privateSiteUnread(check, ancestors string) bool {
+	if c.privateUnread == nil {
+		c.privateUnread = make(map[string]map[string]bool)
+	}
+	gaps, ok := c.privateUnread[check]
+	if !ok {
+		gaps = make(map[string]bool)
+		for root := range c.UnreadSites[check] {
+			gaps[siteDigest(root)] = true
+		}
+		c.privateUnread[check] = gaps
+	}
+	for digest := range strings.SplitSeq(ancestors, ":") {
+		if gaps[digest] {
+			return true
+		}
+	}
+	return false
+}
+
+// A fresh private scope can inherit unread sites recorded by an older
+// scan. Keep the coverage without publishing those earlier paths.
+func joinUnreadScope(fresh, held string) string {
+	if !strings.Contains(fresh, scopeSeparator+privateSitePrefix) {
+		return JoinScopes(fresh, held)
+	}
+	parts := []string{fresh}
+	for part := range strings.SplitSeq(held, scopeSeparator) {
+		if path, ok := strings.CutPrefix(part, "web_root:"); ok {
+			if strings.HasPrefix(path, `"`) {
+				path, _ = strconv.Unquote(path)
+			}
+			parts = append(parts, privateSiteScope(path))
+		} else if strings.HasPrefix(part, privateSitePrefix) {
+			parts = append(parts, part)
+		}
+	}
+	return JoinScopes(parts...)
+}
+
 // JoinScopes gives a finding to the sites of both scopes. The unit stays that
 // of the first.
 func JoinScopes(scopes ...string) string {
@@ -119,7 +191,7 @@ const accountScopePrefix = "account_home:"
 
 func isSiteScope(scope string) bool {
 	return strings.HasPrefix(scope, "web_root:") || strings.HasPrefix(scope, accountScopePrefix) ||
-		strings.Contains(scope, scopeSeparator+"web_root:") || strings.HasPrefix(scope, "error_log:")
+		strings.Contains(scope, scopeSeparator+"web_root:") || strings.Contains(scope, scopeSeparator+privateSitePrefix) || strings.HasPrefix(scope, "error_log:")
 }
 
 // AccountScopes is the scope of a finding about whole accounts, by home. It
@@ -147,6 +219,14 @@ func (c *mergeCoverage) unreadScope(f alert.Finding) (string, bool) {
 	var retained []string
 	named, matched := false, false
 	for part := range strings.SplitSeq(f.CoverageScope, scopeSeparator) {
+		if ancestors, ok := strings.CutPrefix(part, privateSitePrefix); ok {
+			named = true
+			if c.privateSiteUnread(f.Check, ancestors) {
+				matched = true
+				retained = append(retained, part)
+			}
+			continue
+		}
 		prefix, path, _ := strings.Cut(part, ":")
 		if strings.HasPrefix(path, `"`) {
 			path, _ = strconv.Unquote(path)

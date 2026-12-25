@@ -15,7 +15,7 @@ func TestReadOnlyDetectors_SeeNestedAndAddonInstalls(t *testing.T) {
 		name    string
 		configs func(ctx context.Context) []string
 	}{
-		{"db_objects", dbObjectWPConfigs},
+		{"db_objects", func(ctx context.Context) []string { paths, _ := dbObjectWPConfigs(ctx); return paths }},
 		{"admin_overlap", adminOverlapWPConfigs},
 		{"credential_reuse", credentialReuseWPConfigs},
 	} {

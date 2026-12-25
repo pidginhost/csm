@@ -44,6 +44,11 @@ func TestWPRecheckIncompleteInventory(t *testing.T) {
 }
 
 func TestWPRecheckLaterLoginFailure(t *testing.T) {
+	withSiteLogin(t, nil)
+	withRootQuery(t, func(string, string, ...any) ([]string, error) {
+		t.Fatal("unexpected administrator query")
+		return nil, nil
+	})
 	const db = "Account: alice\nDatabase: alice_wp\nTable prefix: wp_\n"
 	withDatabaseCoverageInstalls(t, map[string]string{
 		"/home/alice/public_html/wp-config.php": databaseCoverageConfig("alice_wp"),

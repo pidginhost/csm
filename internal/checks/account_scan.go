@@ -455,13 +455,14 @@ func isHomeAccountByte(b byte) bool {
 // Account-scope detectors otherwise leave TenantID empty and the
 // correlator falls back to weaker identities (UID, PID, file hash),
 // fragmenting one account's incidents across multiple keys. Findings
-// the detector did stamp keep their value; an empty account is a no-op.
+// the detector did stamp keep their value; an empty account is a no-op. An
+// object in a database of unknown owner stays without one.
 func stampTenantIDIfEmpty(findings []alert.Finding, account string) []alert.Finding {
 	if account == "" {
 		return findings
 	}
 	for i := range findings {
-		if findings[i].TenantID == "" {
+		if findings[i].TenantID == "" && !DBObjectOwnerUnknown(findings[i]) {
 			findings[i].TenantID = account
 		}
 	}

@@ -157,11 +157,12 @@ func TestWordPressProducerInventoryMatchesRunner(t *testing.T) {
 func TestDBObjectProducersStampOwner(t *testing.T) {
 	withAccountHomeRoots(t, "/home")
 	withCMSConfigOS(t, twoInstallWPOS(t))
+	withSiteLogin(t, nil)
 	prevObjects, prevTokens := dbObjectScanner, magicTokenScanner
 	dbObjectScanner = func(account string, creds wpDBCreds) ([]dbObjectFinding, error) {
 		var out []dbObjectFinding
 		for _, kind := range []dbObjectKind{dbObjectTrigger, dbObjectFunction, dbObjectProcedure, dbObjectEvent} {
-			out = append(out, dbObjectFinding{Account: account, Schema: creds.dbName, Kind: kind, Name: "fixture_" + string(kind), Body: "fixture", IsMalw: true})
+			out = append(out, dbObjectFinding{Server: "localhost", Account: account, Schema: creds.dbName, Kind: kind, Name: "fixture_" + string(kind), Body: "fixture", IsMalw: true})
 		}
 		return out, nil
 	}

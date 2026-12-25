@@ -1194,7 +1194,20 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 				}
 				unreadSites[c.name] = sites
 				units := coveragePaths.unreadUnits(c.name)
+				var catalogScopes, catalogSites map[string]bool
+				var catalogUnits map[string]string
+				if c.name == "db_objects" {
+					catalogScopes = coveragePaths.completedScopes(dbCatalogCoverage)
+					catalogSites = coveragePaths.unreadSites(dbCatalogCoverage)
+					catalogUnits = coveragePaths.unreadUnits(dbCatalogCoverage)
+				}
 				for _, name := range append([]string{c.name}, runnerFindingNames[c.name]...) {
+					if catalogScopes != nil && name != "db_magic_token_user" {
+						completedScopeNames[name] = catalogScopes
+						unreadSiteNames[name] = catalogSites
+						unreadUnits[name] = catalogUnits
+						continue
+					}
 					unreadSiteNames[name] = sites
 					if len(units) > 0 {
 						unreadUnits[name] = units

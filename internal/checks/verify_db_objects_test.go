@@ -7,6 +7,8 @@ import (
 )
 
 func TestVerifyDBObjectUnexpected(t *testing.T) {
+	withDatabaseCoverageInstalls(t, map[string]string{bobConfig: ownerTestConfig("bob_db", "bob_u")}, nil)
+	withSiteLogin(t, nil)
 	details := "Account: bob\nSchema: bob_db\nKind: trigger\nName: evil_trg\nBody: BEGIN ... END"
 
 	t.Run("resolved when object gone", func(t *testing.T) {
@@ -44,6 +46,8 @@ func TestVerifyDBObjectUnexpected(t *testing.T) {
 }
 
 func TestVerifyDBObjectMalicious(t *testing.T) {
+	withDatabaseCoverageInstalls(t, map[string]string{bobConfig: ownerTestConfig("bob_db", "bob_u")}, nil)
+	withSiteLogin(t, nil)
 	details := "Account: bob\nSchema: bob_db\nKind: function\nName: x_fn\nBody: ..."
 
 	t.Run("resolved when gone", func(t *testing.T) {
@@ -88,6 +92,8 @@ func TestVerifyDBObjectRejectsBadKind(t *testing.T) {
 }
 
 func TestVerifyDBMagicTokenUser(t *testing.T) {
+	withSiteLogin(t, nil)
+
 	details := "Account: alice\nSchema: alice_wp\nTable prefix: wp_\nToken: Ab1cdefghij\nUser ID: 5\nUser login: x"
 	msg := "User x (ID 5) carries backdoor activation token in alice.wp_users"
 

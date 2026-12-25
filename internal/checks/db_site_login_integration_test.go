@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -145,7 +146,17 @@ func TestDatabaseScansReadEachSiteWithItsLogin(t *testing.T) {
 	ctx, _ := withIncompleteCheckCollector(t.Context())
 	ctx, paths := withCoveragePathCollector(ctx)
 	var tokens []string
+	owners := make(map[string]string)
 	for _, f := range CheckDatabaseObjects(ctx, &config.Config{}, nil) {
+		if f.Check == "db_malicious_trigger" {
+			owners[detailField(f.Details, "Schema")] = f.TenantID
+			if shown := strings.Contains(f.Details, "Xk29"); shown != (f.TenantID != "") {
+				t.Errorf("owner %q, code shown: %t", f.TenantID, shown)
+			}
+			if res := verifyDBObject(f.Details, true); !res.Checked || res.Resolved {
+				t.Errorf("trigger re-check: %+v", res)
+			}
+		}
 		if f.Check == "db_magic_token_user" {
 			tokens = append(tokens, dbFindingAccount(f.Message, f.Details))
 			if res := verifyDBMagicTokenUser(f.Message, f.Details); !res.Checked || res.Resolved {
@@ -156,6 +167,32 @@ func TestDatabaseScansReadEachSiteWithItsLogin(t *testing.T) {
 	slices.Sort(tokens)
 	if !slices.Equal(tokens, []string{"frank", "grace"}) || !paths.unreadSites("db_objects")[filepath.Join(home, "heidi", "public_html")] {
 		t.Errorf("tokens found for %v, unread sites %v", tokens, paths.unreadSites("db_objects"))
+	}
+
+	// An outdated login hides no trigger, but it proves no owner either.
+	if want := map[string]string{"frank_wp": "frank", "grace_wp": "grace", "heidi_wp": ""}; !maps.Equal(owners, want) {
+		t.Errorf("trigger owners: %v, want %v", owners, want)
+	}
+	if res := verifyDBObject("Account: grace\nSchema: frank_wp\nKind: trigger\nName: activate", true); res.Checked {
+		t.Errorf("re-check for the wrong account: %+v", res)
+	}
+	// Servers can ignore case, or a space at the end, when they compare names.
+	var mode int
+	if err = root.QueryRow("SELECT @@lower_case_table_names").Scan(&mode); err != nil {
+		t.Fatal(err)
+	}
+	if mode == 0 {
+		execCleanupSQL(t, root, "CREATE DATABASE Frank_WP")
+		t.Cleanup(func() { execCleanupSQL(t, root, "DROP DATABASE Frank_WP") })
+	}
+	for name, want := range map[string]bool{"Frank_WP": mode != 0, "frank_wp" + " ": false} {
+		hits, scanErr := scanDBObjects("grace", wpDBCreds{dbName: name})
+		if (len(hits) != 0) != want || want && (scanErr != nil || len(hits) != 1 || hits[0].Name != "activate") {
+			t.Errorf("%q found %d objects, want trigger present=%t: %v", name, len(hits), want, scanErr)
+		}
+		if _, present, _, fetchErr := fetchDBObjectBody(t.Context(), name, dbObjectTrigger, "activate"); present != want || fetchErr != nil {
+			t.Errorf("re-check in %q: present=%t want=%t err=%v", name, present, want, fetchErr)
+		}
 	}
 
 	for account, checked := range map[string]bool{"frank": true, "heidi": false} {
@@ -201,6 +238,11 @@ func TestDatabaseScansReadEachSiteWithItsLogin(t *testing.T) {
 	}
 	if rows != 1 || changed != 0 {
 		t.Errorf("a site signed in as MySQL root and cleaned the database of another account: %d rows, %d changed", rows, changed)
+	}
+	for _, f := range CheckDatabaseObjects(t.Context(), &config.Config{}, nil) {
+		if detailField(f.Details, "Schema") == "heidi_wp" && (f.TenantID != "" || strings.Contains(f.Message+f.Details, "mallory") || strings.Contains(f.Details, "Xk29")) {
+			t.Errorf("a site got the trigger of another account: %+v", f)
+		}
 	}
 	creds := parseWPConfig(rename)
 	if got := runMySQLQuery(creds, "SELECT user_login FROM wp_users"); len(got) != 0 {
