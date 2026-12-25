@@ -2,9 +2,7 @@ package phptaint
 
 import (
 	"sort"
-	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/VKCOM/php-parser/pkg/ast"
 	"github.com/VKCOM/php-parser/pkg/visitor"
@@ -108,6 +106,8 @@ func (j *nameJoiner) exhausted() bool { return j.left < 0 }
 // with.
 type definitionIndex struct {
 	top         []ast.Vertex
+	runs        map[ast.Vertex][]ast.Vertex // what $x = a; $x .= b; ... joins, by the first statement
+	appended    map[ast.Vertex]bool         // the other statements of the runs
 	joiner      *nameJoiner
 	incomplete  bool // a declaration or import could not be indexed
 	definitions []definition
@@ -169,6 +169,8 @@ func indexDefinitions(root ast.Vertex, tree declTree, calls resolvedCallIndex) *
 		traitUsers:  map[string][]ast.Vertex{},
 		functions:   map[string][]ast.Vertex{},
 		contexts:    map[ast.Vertex]*nameContext{},
+		runs:        map[ast.Vertex][]ast.Vertex{},
+		appended:    map[ast.Vertex]bool{},
 	}
 	if file, ok := root.(*ast.Root); ok {
 		index.top = file.Stmts
@@ -367,6 +369,7 @@ func foldName(s string) string {
 }
 
 func (v *definitionVisitor) StmtNamespace(n *ast.StmtNamespace) {
+	v.findRuns(n.Stmts)
 	name, _ := nameOf(n.Name)
 	v.names = newNameContext(v.index.joiner, foldName(name))
 }
@@ -415,7 +418,42 @@ func (v *definitionVisitor) StmtConstList(n *ast.StmtConstList) {
 	}
 }
 
+// findRuns finds statements that directly follow each other and build one
+// text: $x = 'a'; $x .= 'b'; $x .= 'c';
+func (v *definitionVisitor) findRuns(stmts []ast.Vertex) {
+	var first ast.Vertex
+	var name string
+	var parts []ast.Vertex
+	for _, n := range stmts {
+		var expr ast.Vertex
+		if stmt, ok := n.(*ast.StmtExpression); ok {
+			expr = stmt.Expr
+		}
+		switch e := expr.(type) {
+		case *ast.ExprAssign:
+			first, name, parts = nil, "", nil
+			if target, ok := e.Var.(*ast.ExprVariable); ok {
+				first, name, parts = e, varName(target.Name), []ast.Vertex{e.Expr}
+			}
+			continue
+		case *ast.ExprAssignConcat:
+			if target, ok := e.Var.(*ast.ExprVariable); ok && name != "" && varName(target.Name) == name {
+				parts = append(parts, e.Expr)
+				v.index.runs[first] = parts
+				v.index.appended[e] = true
+				continue
+			}
+		}
+		first, name, parts = nil, "", nil
+	}
+}
+
+func (v *definitionVisitor) Root(n *ast.Root)                 { v.findRuns(n.Stmts) }
+func (v *definitionVisitor) StmtStmtList(n *ast.StmtStmtList) { v.findRuns(n.Stmts) }
+func (v *definitionVisitor) ExprClosure(n *ast.ExprClosure)   { v.findRuns(n.Stmts) }
+
 func (v *definitionVisitor) StmtFunction(n *ast.StmtFunction) {
+	v.findRuns(n.Stmts)
 	name := v.names.qualify(foldName(identifierText(n.Name)))
 	v.index.functions[name] = append(v.index.functions[name], n)
 }
@@ -703,76 +741,10 @@ func literalText(n ast.Vertex) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	text, exact := staticText(s)
-	if !exact && len(s.Value) >= 2 && s.Value[0] == '"' && s.Value[len(s.Value)-1] == '"' {
-		return doubleQuotedText(text)
+	text, quote := quoted(s.Value)
+	if quote == 0 {
+		return string(text), false
 	}
-	if exact && strings.Contains(text, `\`) {
-		// Single quotes escape only themselves and the backslash.
-		text = strings.NewReplacer(`\\`, `\`, `\'`, `'`).Replace(text)
-	}
-	return text, exact
-}
-
-// Exact bytes matter for array keys and names passed to define(). PHP
-// preserves the backslash in an unrecognized double-quoted escape.
-func doubleQuotedText(text string) (string, bool) {
-	var out strings.Builder
-	for len(text) > 0 {
-		before, rest, found := strings.Cut(text, "\\")
-		out.WriteString(before)
-		if !found {
-			break
-		}
-		if rest == "" {
-			return "", false
-		}
-		c := rest[0]
-		text = rest[1:]
-		switch c {
-		case '\\', '"', '$':
-			out.WriteByte(c)
-		case 'n', 'r', 't', 'v', 'e', 'f':
-			out.WriteByte("\n\r\t\v\x1b\f"[strings.IndexByte("nrtvef", c)])
-		case 'u':
-			if !strings.HasPrefix(text, "{") {
-				out.WriteString("\\u")
-				continue
-			}
-			digits, tail, ok := strings.Cut(text[1:], "}")
-			r, err := strconv.ParseUint(digits, 16, 21)
-			if !ok || err != nil || !utf8.ValidRune(rune(r)) {
-				return "", false
-			}
-			out.WriteRune(rune(r))
-			text = tail
-		case 'x', 'X', '0', '1', '2', '3', '4', '5', '6', '7':
-			base, limit := 16, 2
-			if c != 'x' && c != 'X' {
-				text = rest
-				base, limit = 8, 3
-			}
-			var b byte
-			count := 0
-			for count < limit && count < len(text) {
-				digit, err := strconv.ParseUint(text[count:count+1], base, 8)
-				if err != nil {
-					break
-				}
-				b = b*byte(base) + byte(digit)
-				count++
-			}
-			if count == 0 {
-				out.WriteByte('\\')
-				out.WriteByte(c)
-				continue
-			}
-			out.WriteByte(b)
-			text = text[count:]
-		default:
-			out.WriteByte('\\')
-			out.WriteByte(c)
-		}
-	}
-	return out.String(), true
+	text, exact := unescape(text, quote)
+	return string(text), exact
 }

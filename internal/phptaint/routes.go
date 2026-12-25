@@ -12,7 +12,7 @@ import (
 // the body returns to another caller.
 type resolvedPaths struct {
 	returned, executed fetchGrades
-	loose              bool
+	loose, undecoded   bool
 	targets            map[ast.Vertex]ast.Vertex
 }
 
@@ -79,7 +79,11 @@ func (p *filePaths) resolveFetches(ctx context.Context, all *scopeFacts) (resolv
 		}
 		switch value := r.nodes[paths[i]]; {
 		case r.relations.remote(value.relation):
-			out.returned[span] = setOf(directGrade(ConfidenceHigh, BasisLiteral))
+			basis := BasisLiteral
+			if !r.relations.remote(r.plainOf(paths[i])) {
+				basis = BasisDecoded
+			}
+			out.returned[span] = setOf(directGrade(ConfidenceHigh, basis))
 		case value.starts&startsRequest != 0:
 			out.returned[span] = setOf(directGrade(ConfidenceHigh, BasisRequest))
 		case value.starts&startsParam != 0:
@@ -94,7 +98,10 @@ func (p *filePaths) resolveFetches(ctx context.Context, all *scopeFacts) (resolv
 			return resolvedPaths{}, err
 		}
 	}
-	out.loose = r.loose
+	out.loose, out.undecoded = r.loose, r.texts.undecoded
+	if err == nil {
+		err = r.texts.limit()
+	}
 	return out, err
 }
 
@@ -271,7 +278,7 @@ func (r *routeFinder) add(routes []route, at route) []route {
 
 // Visit calls to self until no call receives a new tuple of arguments.
 func (r *routeFinder) recur(frames []*frame, repeats []int32) []*frame {
-	seen := map[uint64]bool{}
+	seen, texts := map[uint64]bool{}, map[uint64]int{}
 	for j := 0; j < len(frames); j++ {
 		for _, repeat := range repeats {
 			if !r.step() {
@@ -291,6 +298,14 @@ func (r *routeFinder) recur(frames []*frame, repeats []int32) []*frame {
 			}
 			if r.err != nil {
 				return frames
+			}
+			if r.texts.on && !seen[key] {
+				// A path that grows on every call is a new text each time.
+				same := r.shapeKey(f)
+				if texts[same]++; texts[same] > maxTextRepeats {
+					r.texts.undecoded = true
+					continue
+				}
 			}
 			if !seen[key] {
 				seen[key] = true

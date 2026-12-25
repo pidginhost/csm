@@ -276,7 +276,7 @@ func Analyze(ctx context.Context, src []byte) Report {
 // own limits, or because the caller withdrew.
 func incomplete(err error) Report {
 	switch err {
-	case errSummaryLimit, errLocalityState, errLocalityDepth:
+	case errSummaryLimit, errLocalityState, errLocalityDepth, errTextLimit, errDecodeOutput, errDecodeWork:
 		return Report{Status: StatusResourceLimit, Reason: err.Error()}
 	}
 	return Report{Status: StatusCanceled, Reason: err.Error()}
@@ -355,7 +355,7 @@ func analyze(ctx context.Context, src []byte) Report {
 	var gap error
 	var depthGap bool
 	resolved, err := paths.resolveFetches(ctx, all)
-	if err == errLocalityState {
+	if isPathLimit(err) {
 		gap = err
 	} else if err != nil {
 		return incomplete(err)
@@ -372,8 +372,11 @@ func analyze(ctx context.Context, src []byte) Report {
 	}
 	if resolved.loose {
 		loss = append(loss, "unresolved-call-args")
-		sort.Strings(loss)
 	}
+	if resolved.undecoded {
+		loss = append(loss, "unresolved-static-decode")
+	}
+	sort.Strings(loss)
 	// Summaries are done, so grades that only hold for a body's own sinks can
 	// no longer reach what it returns.
 	for span, g := range resolved.returned {

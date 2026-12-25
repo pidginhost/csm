@@ -239,6 +239,12 @@ const (
 	// startsParam is no way to begin but travels with the others: the value
 	// depends on a parameter, so a caller can make it something else.
 	startsParam
+	// Neither are these: some exact text of the value is not recorded, because
+	// of a limit or because the text grows in a loop.
+	startsCut
+	startsGrown
+
+	startsKept = startsParam | startsCut | startsGrown
 )
 
 // then is how the text s followed by the text next can begin.
@@ -246,7 +252,7 @@ func (s starts) then(next starts) starts {
 	if s == 0 || next == 0 {
 		return 0
 	}
-	out := s&^startsEmpty | next&startsParam
+	out := s&^startsEmpty | next&startsKept
 	if s&startsEmpty != 0 {
 		out |= next
 	}

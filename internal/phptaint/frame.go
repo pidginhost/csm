@@ -19,9 +19,9 @@ type frame struct {
 	variables map[string]int32
 	owned     map[string]int32 // the array a variable's element writes go to
 
-	defined map[int32]bool // definitions a bound frame has scheduled
-	args    boundArgs      // scope is nil in an unbound frame
-	repeat  uint64
+	defined       map[int32]bool // definitions a bound frame has scheduled
+	args          boundArgs      // scope is nil in an unbound frame
+	repeat, shape uint64         // see repeatKey and shapeKey
 }
 
 // boundArgs are the arguments of one call. PHP matches them to parameters as
@@ -85,23 +85,29 @@ const maxSpreadLevels = 8
 // gets the same arguments again. Compare them together after propagation.
 // Joining each parameter on its own would invent new combinations. A
 // modified array gets a fresh site on every call, so compare its contents.
-func (g *pathGraph) repeatKey(f *frame) uint64 {
+func (g *pathGraph) repeatKey(f *frame) uint64 { return g.argumentsKey(f, &f.repeat, g.texts.on) }
+
+// shapeKey is the same without the exact texts the arguments can hold.
+func (g *pathGraph) shapeKey(f *frame) uint64 { return g.argumentsKey(f, &f.shape, false) }
+
+func (g *pathGraph) argumentsKey(f *frame, known *uint64, texts bool) uint64 {
 	// enter solves the arguments and all their definitions before
 	// returning. Later writes in a callee get their own site, so both
 	// the frame and any unchanged arrays it passes on can reuse hashes.
-	if f.repeat == 0 {
-		k := repeatKeys{g: g, seed: g.repeatSeed, sites: g.repeatSites, outer: math.MaxInt}
+	if *known == 0 {
+		k := repeatKeys{g: g, texts: texts, seed: g.repeatSeed, sites: g.repeatSites, outer: math.MaxInt}
 		key := k.value(f.args.node, maxRepeatDepth, 0)
 		if g.err == nil {
-			f.repeat = key
+			*known = key
 		}
 	}
-	return f.repeat
+	return *known
 }
 
 type siteDepth struct {
 	site          int32
 	depth, levels uint8
+	texts         bool
 }
 
 // Revisiting a projected array through an element can reveal its layout.
@@ -113,6 +119,7 @@ type openArray struct {
 
 type repeatKeys struct {
 	g     *pathGraph
+	texts bool // compare exact texts as well
 	seed  maphash.Seed
 	sites map[siteDepth]uint64
 	open  []openArray // the arrays around the current one
@@ -149,7 +156,10 @@ func (k *repeatKeys) value(node int32, depth, levels uint8) uint64 {
 		return 0
 	}
 	slices.Sort(arrays)
-	parts := append([]uint64{uint64(v.relation), uint64(v.starts)}, slices.Compact(arrays)...) // #nosec G115 -- nonnegative relation ID
+	parts := append([]uint64{uint64(v.relation), uint64(g.plainOf(node)), uint64(v.starts)}, slices.Compact(arrays)...) // #nosec G115 -- nonnegative relation IDs
+	if k.texts {
+		parts = append(parts, g.textKey(node)...)
+	}
 	return k.join(parts)
 }
 
@@ -158,7 +168,7 @@ func (k *repeatKeys) array(id int32, depth, levels uint8) uint64 {
 		k.outer = min(k.outer, up)
 		return k.join([]uint64{6, uint64(len(k.open) - up)}) // #nosec G115 -- positive
 	}
-	at := siteDepth{id, depth, levels}
+	at := siteDepth{id, depth, levels, k.texts}
 	if key, ok := k.sites[at]; ok {
 		return key
 	}
