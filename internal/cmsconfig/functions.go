@@ -112,13 +112,10 @@ func (e *evaluator) defineCall(args []Value, st **state) Value {
 		return e.lost(st)
 	}
 	if len(args) > 2 {
-		// Before PHP 8 this constant could answer to every spelling.
-		for owned := range e.owned {
-			if owned != name && strings.EqualFold(owned, name) {
-				if _, ok := (*st).consts[owned]; !ok {
-					(*st).consts[owned] = constant{unknownValue, true}
-				}
-			}
+		// Before PHP 8 a case-insensitive definition could be hidden
+		// by a later exact-case definition, even with the same spelling.
+		if fold, err := args[2].Bool(); len(args) != 3 || err != nil || fold {
+			return e.lost(st)
 		}
 	}
 	e.define(name, args[1], *st)
@@ -137,6 +134,11 @@ func dirname(args []Value) Value {
 		}
 	}
 	p := args[0].s
+	// path.Dir cleans every remaining component, while PHP leaves
+	// intermediate parent references for the filesystem to resolve.
+	if strings.Contains(p, "/../") {
+		return unknownValue
+	}
 	for range levels {
 		// PHP cuts the last name off without resolving ".." in it.
 		p = strings.TrimRight(p, "/")

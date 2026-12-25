@@ -126,6 +126,11 @@ func parse(src []byte, path, className string) (*file, error) {
 			name = tokens[i+2]
 		}
 		if name.kind == identifier {
+			// On older PHP versions even a class constant lookup can
+			// invoke this user-defined function.
+			if name.word("__autoload") {
+				return nil, errUnsupported
+			}
 			f.functions[strings.ToLower(name.s)] = true
 		}
 	}
@@ -379,7 +384,8 @@ func (p *parser) statement() (stmt, error) {
 			return nil, errUnsupported
 		}
 		p.pos++
-		return returnStmt{}, nil
+		// The lexer stopped here. An include still falls through with 1.
+		return blockStmt{}, nil
 	}
 	return p.simple(func() stmt { return exprStmt{p.list()} })
 }
@@ -720,6 +726,8 @@ func (p *parser) prefix() expr {
 	switch t.kind {
 	case literal:
 		return p.postfix(t.v)
+	case cast:
+		return unaryExpr{t.s, p.expression(unary)}
 	case variable:
 		if t.s == "GLOBALS" || t.s == "this" {
 			panic(notFollowed{})
@@ -736,15 +744,11 @@ func (p *parser) prefix() expr {
 		case "[":
 			return p.postfix(arrayExpr{p.items("]")})
 		case "(":
-			if name := p.peek(); name.kind == identifier && casts[strings.ToLower(name.s)] && p.at(1).is(")") {
-				p.pos += 2
-				return unaryExpr{"(" + strings.ToLower(name.s) + ")", p.expression(unary)}
-			}
 			x := p.expression(lowest)
 			p.want(")")
 			return p.postfix(x)
 		case "++", "--":
-			if x := p.prefix(); assignable(x) {
+			if x := p.expression(unary); assignable(x) {
 				return assignExpr{op: t.s, target: x}
 			}
 		}
@@ -764,6 +768,14 @@ func (p *parser) postfix(x expr) expr {
 			var key expr
 			if !p.peek().is("]") {
 				key = p.expression(lowest)
+				// Reads can short-circuit in isset(), unset() discards the
+				// key and compound writes revisit it. Only follow keys
+				// whose evaluation cannot itself change the configuration.
+				switch key.(type) {
+				case Value, varExpr, constExpr, hereExpr:
+				default:
+					panic(notFollowed{})
+				}
 			}
 			p.want("]")
 			x = indexExpr{x, key}
@@ -837,6 +849,13 @@ func (p *parser) args(end string) []expr {
 func (p *parser) word(t token) expr {
 	name := strings.ToLower(strings.TrimPrefix(t.s, `\`))
 	call := p.peek().is("(")
+	if strings.HasPrefix(t.s, `\`) && !p.peek().is("::") {
+		if !call {
+			return p.postfix(constExpr{t.s[1:]})
+		}
+		p.pos++
+		return p.postfix(callExpr{name, p.args(")")})
+	}
 	switch name {
 	case "true", "false":
 		if !call {
@@ -850,7 +869,7 @@ func (p *parser) word(t token) expr {
 		return hereExpr{file: name == "__file__"}
 	case "include", "include_once", "require", "require_once":
 		return includeExpr{
-			arg:  p.expression(assignment),
+			arg:  p.expression(lowest),
 			once: strings.HasSuffix(name, "_once"), require: strings.HasPrefix(name, "require"),
 		}
 	case "print":
@@ -864,7 +883,13 @@ func (p *parser) word(t token) expr {
 		return exitExpr{x}
 	case "isset":
 		p.want("(")
-		return issetExpr{p.args(")")}
+		args := p.args(")")
+		for _, x := range args {
+			if !assignable(x) {
+				panic(notFollowed{})
+			}
+		}
+		return issetExpr{args}
 	case "empty":
 		p.want("(")
 		x := p.expression(lowest)

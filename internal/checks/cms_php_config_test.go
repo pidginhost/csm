@@ -3,6 +3,7 @@ package checks
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -371,5 +372,107 @@ func TestDatabaseActionsRefuseUndecidableConfig(t *testing.T) {
 	}
 	if res := DBDropObject("alice", "real", "trigger", "x", false); res.Success || !strings.Contains(res.Message, "not one of the databases") {
 		t.Errorf("%+v", res)
+	}
+}
+
+type changingConfigOS struct {
+	realOS
+	target string
+	change func()
+}
+
+func (o *changingConfigOS) Lstat(name string) (os.FileInfo, error) {
+	info, err := o.realOS.Lstat(name)
+	if name == o.target && o.change != nil {
+		o.change()
+		o.change = nil
+	}
+	return info, err
+}
+
+func TestCMSIncludePathChanges(t *testing.T) {
+	for _, change := range []string{"remove", "replace", "remove parent", "replace parent", "create after miss"} {
+		t.Run(change, func(t *testing.T) {
+			root := writeConfigTree(t, map[string]string{
+				"config.php": "<?php", "conf/local.php": "<?php return 1;", "other.php": "<?php return 2;",
+			})
+			file := filepath.Join(root, "conf/local.php")
+			parent := filepath.Dir(file)
+			must := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			o := &changingConfigOS{target: file}
+			switch change {
+			case "remove":
+				o.change = func() { must(os.Remove(file)) }
+			case "replace":
+				o.change = func() { must(os.Rename(filepath.Join(root, "other.php"), file)) }
+			case "remove parent", "replace parent":
+				o.target = parent
+				o.change = func() {
+					must(os.Rename(parent, parent+".old"))
+					if change == "replace parent" {
+						must(os.Mkdir(parent, 0o700))
+					}
+				}
+			case "create after miss":
+				must(os.Remove(file))
+				o.change = func() { must(os.Rename(filepath.Join(root, "other.php"), file)) }
+			}
+			withMockOS(t, o)
+			data, err := readCMSInclude(context.Background(), filepath.Join(root, "config.php"), file)
+			if o.change != nil || data != nil || err == nil || errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("changed include returned %d bytes, %v", len(data), err)
+			}
+		})
+	}
+}
+
+func TestCMSIncludeUnresolvedParent(t *testing.T) {
+	root := writeConfigTree(t, map[string]string{"config.php": "<?php", "local.php": "<?php return 1;"})
+	config := filepath.Join(root, "config.php")
+	for _, path := range []string{"/absent/../local.php", "/config.php/../local.php"} {
+		_, err := readCMSInclude(context.Background(), config, root+path)
+		if err == nil || errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s: PHP can normalize the path before inclusion, got %v", path, err)
+		}
+	}
+}
+
+func TestCMSConfigExplicitNull(t *testing.T) {
+	root := writeConfigTree(t, map[string]string{
+		"wp-config.php": "<?php " + realLogin + "$table_prefix=null;",
+		"network.php":   "<?php " + realLogin + "define('MULTISITE',null); define('SUNRISE',true);",
+		"legacy.php":    "<?php " + realLogin + "define('VHOST',null);",
+		"config.php":    "<?php define('DB_PREFIX',null);",
+	})
+	if _, err := readWPConfigCreds(filepath.Join(root, "wp-config.php")); !errors.Is(err, cmsconfig.ErrUndecidable) {
+		t.Errorf("null WordPress prefix: %v", err)
+	}
+	for name, want := range map[string]bool{"network.php": false, "legacy.php": true} {
+		got, err := readWPConfigCreds(filepath.Join(root, name))
+		if err != nil || got.multisite != want {
+			t.Errorf("%s: multisite = %v, %v", name, got.multisite, err)
+		}
+	}
+	c, err := parseOpenCartConfig(context.Background(), filepath.Join(root, "config.php"))
+	if err != nil || c.dbPrefix != "" {
+		t.Errorf("null prefix = %q, %v", c.dbPrefix, err)
+	}
+}
+
+func TestDrupalStartsWithEmptyDatabases(t *testing.T) {
+	root := writeConfigTree(t, map[string]string{"settings.php": `<?php
+if (isset($databases)) {
+	$databases['default']['default'] = ['database'=>'first'];
+} else {
+	$databases['default']['default'] = ['database'=>'second'];
+}`})
+	c, err := parseDrupalSettings(context.Background(), filepath.Join(root, "settings.php"))
+	if err != nil || c.dbName != "first" {
+		t.Errorf("database = %q, %v", c.dbName, err)
 	}
 }

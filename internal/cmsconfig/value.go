@@ -69,6 +69,12 @@ func boolValue(b bool) Value {
 	return Value{kind: boolean}
 }
 
+// EmptyArray returns an array without elements.
+func EmptyArray() Value { return Value{kind: array, a: &table{items: map[string]Value{}}} }
+
+// Defined reports whether the value exists, null included, or may exist.
+func (v Value) Defined() bool { return v.kind != unset }
+
 // Set reports whether PHP's isset() holds, or may hold.
 func (v Value) Set() bool { return v.kind != unset && v.kind != null }
 

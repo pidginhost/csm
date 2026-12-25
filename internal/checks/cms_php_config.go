@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -38,11 +39,11 @@ func evalCMSConfig(ctx context.Context, path string, opts cmsconfig.Options) (*c
 	return cmsconfig.Eval(data, opts), ctx.Err()
 }
 
-// configText turns values into strings. An unset value becomes its default.
+// configText turns values into strings. A value never set becomes its default.
 type configText struct{ err error }
 
 func (c *configText) get(v cmsconfig.Value, unset string) string {
-	if !v.Set() {
+	if !v.Defined() {
 		return unset
 	}
 	s, err := v.Text()
@@ -79,13 +80,51 @@ func readCMSInclude(ctx context.Context, config, name string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	file, before, err := site.find(config, name)
+	missing := errors.Is(err, fs.ErrNotExist)
+	if err != nil && !missing {
+		return nil, err
+	}
+	var data []byte
+	if !missing {
+		data, err = readCMSConfigIf(ctx, file, func(info os.FileInfo) error {
+			if !os.SameFile(info, before[len(before)-1]) {
+				return errFileChanged
+			}
+			if !site.canOpen(info, 4) {
+				return cmsconfig.ErrUndecidable
+			}
+			return nil
+		})
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, errFileChanged
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	// The account may have moved a folder in the meantime.
+	_, after, again := site.find(config, name)
+	if errors.Is(again, fs.ErrNotExist) != missing || !missing && again != nil || !slices.EqualFunc(before, after, os.SameFile) {
+		return nil, errFileChanged
+	}
+	return data, err
+}
+
+// find follows name from the root folder. It returns the real path and every
+// file or folder on the way, up to the first that is missing.
+func (r siteReaders) find(config, name string) (string, []os.FileInfo, error) {
+	var trail []os.FileInfo
 	dir := "/"
 	parts := strings.Split(name, "/")
+	// Depending on the function, PHP resolves ".." before it looks at the disk
+	// or while it does. That matters after a link or a missing folder.
+	up := slices.Contains(parts, "..")
 	for i, part := range parts {
 		last := i == len(parts)-1
 		if part == "" || part == "." || part == ".." {
 			if last {
-				return nil, cmsconfig.ErrUndecidable
+				return "", nil, cmsconfig.ErrUndecidable
 			}
 			if part == ".." {
 				dir = filepath.Dir(dir)
@@ -95,39 +134,36 @@ func readCMSInclude(ctx context.Context, config, name string) ([]byte, error) {
 		next := filepath.Join(dir, part)
 		info, err := osFS.Lstat(next)
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-			return nil, fs.ErrNotExist
+			if up && !last {
+				return "", nil, cmsconfig.ErrUndecidable
+			}
+			return "", trail, fs.ErrNotExist
 		}
 		if err != nil {
-			return nil, err
+			return "", nil, err
 		}
-		if last {
-			break
-		}
-		if info.Mode()&os.ModeSymlink != 0 && ownedByRoot(info) {
+		if !last && info.Mode()&os.ModeSymlink != 0 && ownedByRoot(info) && !up {
 			// Hosts link /home and the like.
 			if next, err = filepath.EvalSymlinks(next); err != nil {
-				return nil, err
+				return "", nil, err
 			}
 			if info, err = osFS.Lstat(next); err != nil {
-				return nil, err
+				return "", nil, err
 			}
 		}
+		trail = append(trail, info)
 		dir = next
 		switch {
-		case info.Mode().IsRegular():
-			return nil, fs.ErrNotExist
+		case last:
+		case info.Mode().IsRegular() && !up:
+			return "", trail, fs.ErrNotExist
 		case !info.IsDir():
-			return nil, cmsconfig.ErrUndecidable
-		case !strings.HasPrefix(config, dir+"/") && !site.canOpen(info, 1):
-			return nil, cmsconfig.ErrUndecidable
+			return "", nil, cmsconfig.ErrUndecidable
+		case !strings.HasPrefix(config, dir+"/") && !r.canOpen(info, 1):
+			return "", nil, cmsconfig.ErrUndecidable
 		}
 	}
-	return readCMSConfigIf(ctx, filepath.Join(dir, parts[len(parts)-1]), func(info os.FileInfo) error {
-		if !site.canOpen(info, 4) {
-			return cmsconfig.ErrUndecidable
-		}
-		return nil
-	})
+	return dir, trail, nil
 }
 
 // siteReaders tells which users PHP may run as, from who can read the

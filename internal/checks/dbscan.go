@@ -667,12 +667,12 @@ func readWPConfigCreds(path string) (wpDBCreds, error) {
 	if creds.dbHost == "" {
 		creds.dbHost = "localhost"
 	}
-	if creds.tablePrefix == "" && config.Var("table_prefix").Set() {
+	if creds.tablePrefix == "" && config.Var("table_prefix").Defined() {
 		// Callers read an empty prefix as the default one.
 		text.err = cmsconfig.ErrUndecidable
 	}
 	// As in is_multisite(): MULTISITE decides, then any of the others.
-	if network := config.Const("MULTISITE"); network.Set() {
+	if network := config.Const("MULTISITE"); network.Defined() {
 		if creds.multisite, err = network.Bool(); err != nil {
 			text.err = err
 		}
@@ -682,7 +682,7 @@ func readWPConfigCreds(path string) (wpDBCreds, error) {
 			if _, err := v.Bool(); err != nil {
 				text.err = err
 			}
-			creds.multisite = creds.multisite || v.Set()
+			creds.multisite = creds.multisite || v.Defined()
 		}
 	}
 	if text.err != nil {

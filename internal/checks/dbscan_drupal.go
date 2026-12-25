@@ -160,7 +160,7 @@ func parseDrupalSettings(ctx context.Context, path string) (drupalCreds, error) 
 		Vars: map[string]cmsconfig.Value{
 			"app_root":  cmsconfig.Path(root),
 			"site_path": cmsconfig.String("sites/" + filepath.Base(siteDir)),
-			"databases": {},
+			"databases": cmsconfig.EmptyArray(),
 		},
 	})
 	if err != nil {
@@ -177,7 +177,7 @@ func parseDrupalSettings(ctx context.Context, path string) (drupalCreds, error) 
 	}
 	// The queries here use plain table names, and Drupal picks a random one
 	// when the connection is a list.
-	if field("prefix").Set() && text.get(field("prefix"), "") != "" || field("0").Set() {
+	if text.get(field("prefix"), "") != "" || field("0").Defined() {
 		text.err = cmsconfig.ErrUndecidable
 	}
 	if text.err != nil {

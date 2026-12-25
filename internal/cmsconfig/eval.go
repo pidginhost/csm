@@ -135,6 +135,7 @@ type evaluator struct {
 	file      *file
 	depth     int
 	steps     int
+	writes    int // variable changes while evaluating an expression
 	// ends are the ways in which the CMS gets its settings, exits those that
 	// stop PHP before.
 	ends, exits *ending
@@ -229,7 +230,7 @@ func (e *evaluator) merge(a, b *state) *state {
 	case b == nil || a == b:
 		return a
 	}
-	e.charge(1)
+	e.charge(1 + len(a.vars) + len(b.vars) + len(a.consts) + len(b.consts))
 	m := &state{consts: map[string]constant{}, vars: map[string]Value{}, class: a.class}
 	for name, x := range a.consts {
 		if y, ok := b.consts[name]; ok {
@@ -269,6 +270,7 @@ func (e *evaluator) mergeValues(a, b Value) Value {
 	if a.kind != array || b.kind != array {
 		return unknownValue
 	}
+	e.charge(len(a.a.items) + len(b.a.items))
 	m := &table{items: map[string]Value{}, next: a.a.next, open: a.a.open || b.a.open}
 	m.noNext = a.a.noNext || b.a.noNext || a.a.next != b.a.next
 	for key, x := range a.a.items {
@@ -419,6 +421,7 @@ func (e *evaluator) stmt(s stmt, st *state) flow {
 			e.define(name, v, st)
 		}
 	case unsetStmt:
+		e.writes++
 		for _, x := range s.list {
 			if v, ok := x.(varExpr); ok {
 				st.vars[v.name] = Value{}
@@ -606,15 +609,16 @@ func (e *evaluator) expr(x expr, st **state) Value {
 	case assignExpr:
 		return e.assign(x, st)
 	case issetExpr:
-		all := true
 		for _, arg := range x.args {
 			v := e.expr(arg, st)
 			if *st == nil || v.kind == unknown {
 				return unknownValue
 			}
-			all = all && v.Set()
+			if !v.Set() {
+				return boolValue(false)
+			}
 		}
-		return boolValue(all)
+		return boolValue(true)
 	case emptyExpr:
 		return not(e.expr(x.x, st))
 	case exitExpr:
@@ -695,11 +699,12 @@ func (e *evaluator) array(x arrayExpr, st **state) Value {
 			}
 			key = &k
 		}
+		before := e.writes
 		v := e.expr(item.value, st)
 		if *st == nil {
 			return unknownValue
 		}
-		settled = settled && t.put(key, v)
+		settled = settled && (key == nil || before == e.writes) && t.put(key, v)
 	}
 	if !settled {
 		return unknownValue
@@ -780,8 +785,11 @@ func (e *evaluator) binary(x binaryExpr, st **state) Value {
 		other := e.clone(*st)
 		return e.either(st, l, &other, func() Value { return e.expr(x.r, &other) })
 	}
+	// PHP can defer fetching a variable on the left until the right
+	// operand has run. The two orders need not give the same value.
+	before := e.writes
 	r := e.expr(x.r, st)
-	if *st == nil {
+	if *st == nil || before != e.writes {
 		return unknownValue
 	}
 	result := func(b, settled bool) Value {
@@ -806,8 +814,13 @@ func (e *evaluator) binary(x binaryExpr, st **state) Value {
 }
 
 func (e *evaluator) assign(x assignExpr, st **state) Value {
+	before := e.writes
 	if x.op == "??=" {
-		return e.binaryStore(x, st)
+		v := e.binary(binaryExpr{"??", x.target, x.value}, st)
+		if *st == nil {
+			return unknownValue
+		}
+		return e.storeResult(x.target, v, before, st)
 	}
 	var old Value
 	if x.op != "=" {
@@ -824,24 +837,34 @@ func (e *evaluator) assign(x assignExpr, st **state) Value {
 	switch x.op {
 	case "=":
 	case ".=":
-		v = join(old, v)
+		if before == e.writes {
+			v = join(old, v)
+		} else {
+			v = unknownValue
+		}
 	default:
 		v = unknownValue
 	}
-	e.store(x.target, v, st)
-	return v
+	return e.storeResult(x.target, v, before, st)
 }
 
-func (e *evaluator) binaryStore(x assignExpr, st **state) Value {
-	v := e.binary(binaryExpr{"??", x.target, x.value}, st)
-	if *st != nil {
-		e.store(x.target, v, st)
+func (e *evaluator) storeResult(target expr, v Value, before int, st **state) Value {
+	_, indexed := target.(indexExpr)
+	if indexed && before != e.writes {
+		// The right side could have changed the base or an index.
+		return e.lost(st)
+	}
+	e.store(target, v, st)
+	if indexed {
+		// An offset assignment to a string returns only the first byte.
+		return unknownValue
 	}
 	return v
 }
 
 // store assigns v to a variable or an element of one.
 func (e *evaluator) store(target expr, v Value, st **state) {
+	e.writes++
 	var keys []*Value
 	for {
 		i, ok := target.(indexExpr)

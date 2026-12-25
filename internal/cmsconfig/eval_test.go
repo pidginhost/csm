@@ -80,6 +80,25 @@ if ( ! defined( 'ABSPATH' ) ) {
 	{name: "prefix unset", src: "<?php $table_prefix='decoy_'; unset($table_prefix);" + wpTail, want: prefix(absent)},
 	{name: "ignored assignment to a superglobal", src: "<?php $_SERVER['HTTPS']='on'; define('DB_NAME','real');", want: db("real")},
 
+	{name: "upper case hex escape", src: `<?php define("DB\X5fNAME","re\X61l"); define('DB_NAME','other');`, want: db("real")},
+	{name: "cast with horizontal space", src: "<?php define('DB_NAME',( String\t) -2);", want: db("-2")},
+	{name: "legacy close tag in line comment", src: "<?php // %>\ndefine('DB_NAME','one'); ?><?php define('DB_NAME','two');", want: db(undecided)},
+	{name: "markup in line comment", src: "<?php // <b>x</b> </script>\ndefine('DB_NAME','real');", want: db("real")},
+	{name: "cast separated by a comment", src: "<?php define('string',1); define('DB_NAME',(string /* comment */) -2);", want: db(undecided)},
+	{name: "cast separated by newline", src: "<?php define('string',1); define('DB_NAME',(string\n) -2);", want: db(undecided)},
+	{name: "qualified magic name", src: `<?php define('__DIR__',''); if (\__DIR__) define('DB_NAME','other'); define('DB_NAME','real');`, want: db(undecided)},
+	{name: "case insensitive redefinition", src: "<?php define('DB_NAME','one',true); define('DB_NAME','two');", want: db(undecided)},
+	{name: "extra define arguments", src: "<?php define('DB_NAME','one',false,1); define('DB_NAME','two');", want: db(undecided)},
+	{name: "unset evaluates its key", src: "<?php $a=[]; unset($a[define('DB_NAME','real')]); define('DB_NAME','other');", want: db(undecided)},
+	{name: "isset skips later keys", src: "<?php $a=[]; $b=null; isset($b,$a[define('DB_NAME','other')]); define('DB_NAME','real');", want: db(undecided)},
+	{name: "isset unknown first argument", src: "<?php $a=[]; isset($wp_did_header,$a[define('DB_NAME','real')]); define('DB_NAME','other');", want: db(undecided)},
+	{name: "index computed before right side", src: "<?php $a=[]; $i=0; $a[$i=1]=($i=2); define('DB_NAME',$i);", want: db(undecided)},
+	{name: "deferred operand", src: "<?php $x='one'; define('DB_NAME',$x.($x='two'));", want: db(undecided)},
+	{name: "deferred array key", src: "<?php $i=1; $a=[$i=>($i=2)]; define('DB_NAME',$a[1] ?? 'none');", want: db(undecided)},
+	{name: "compound write", src: "<?php $x='one'; $x.=($x='two'); define('DB_NAME',$x);", want: db(undecided)},
+	{name: "string offset assignment result", src: "<?php $x='start'; define('DB_NAME',$x[0]='abc');", want: db(undecided)},
+	{name: "autoload class constant", src: "<?php function __autoload($class) { define('DB_NAME','real'); } $x=Example::VALUE; define('DB_NAME','other');", want: db(undecided)},
+
 	// Branches.
 	{name: "false branch", src: "<?php if (false) { define('DB_NAME','decoy'); } define('DB_NAME','real');", want: db("real")},
 	{name: "zero branch", src: "<?php if (0): define('DB_NAME','decoy'); elseif (''): define('DB_NAME','decoy2'); else: define('DB_NAME','real'); endif; define('DB_NAME','decoy3');", want: db("real")},
@@ -166,6 +185,12 @@ if ( ! defined( 'ABSPATH' ) ) {
 	{name: "include in a condition", src: "<?php if ((include __DIR__.'/c.php') === 'yes') { define('DB_NAME','real'); } define('DB_NAME','decoy');",
 		files: map[string]string{"c.php": "<?php return 'yes';"}, want: db("real")},
 	{name: "missing require", src: "<?php $table_prefix='real_'; if ($_SERVER['X'] ?? '') { require __DIR__.'/none.php'; }" + wpTail, want: prefix("real_")},
+
+	{name: "halt in an include", src: "<?php $x=include __DIR__.'/c.php'; define('DB_NAME',$x === 1 ? 'real' : 'other');",
+		files: map[string]string{"c.php": "<?php __halt_compiler(); data"}, want: db("real")},
+	{name: "include binds below or", src: "<?php include __DIR__.'/c.php' or die; define('DB_NAME','real');",
+		files: map[string]string{"c.php": "<?php define('DB_NAME','other');"}, want: db(undecided)},
+	{name: "dirname with parent component", src: "<?php include dirname(__DIR__.'/folder/../sub/c.php').'/d.php'; define('DB_NAME','other');", want: db(undecided)},
 
 	// Files PHP refuses, or reads differently from one version to the next.
 	{name: "namespace", src: "<?php namespace a; const DB_NAME='decoy'; \\define('DB_NAME','real');", want: db(undecided)},
@@ -374,7 +399,8 @@ func TestLimits(t *testing.T) {
 	grow := "while ($_GET) { $a[] = [$a, $a]; }"
 	work := strings.Repeat("$a[]=1;", maxSteps)
 	for name, src := range map[string]string{
-		"nesting": "$x=" + deep + ";", "blocks": blocks, "work": work, "nested values": nested, "chain": "$x=1" + strings.Repeat(".1", maxChain+10) + ";",
+		"prefix chain": strings.Repeat("++", maxNesting+1) + "$a;",
+		"nesting":      "$x=" + deep + ";", "blocks": blocks, "work": work, "nested values": nested, "chain": "$x=1" + strings.Repeat(".1", maxChain+10) + ";",
 	} {
 		r := Eval([]byte("<?php define('DB_USER','u'); "+src+" define('DB_NAME','decoy');"), wpOptions(nil))
 		if got := lookup(r, "DB_NAME"); got != undecided {

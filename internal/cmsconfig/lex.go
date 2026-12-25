@@ -18,6 +18,7 @@ const (
 	variable
 	literal
 	operator
+	cast
 	shell
 )
 
@@ -62,7 +63,13 @@ type lexer struct {
 	out  []token
 }
 
-func (l *lexer) add(t token) { l.out = append(l.out, t) }
+func (l *lexer) add(t token) {
+	// Bound the token slice before the evaluator starts charging for work.
+	if len(l.out) >= maxSteps {
+		panic(errLimit)
+	}
+	l.out = append(l.out, t)
+}
 
 func tokenize(src string) ([]token, error) {
 	l := &lexer{rest: src}
@@ -117,8 +124,7 @@ func (l *lexer) next() error {
 		// An attribute from PHP 8 on, a comment before.
 		return errUnsupported
 	case c == '#', strings.HasPrefix(s, "//"):
-		l.lineComment()
-		return nil
+		return l.lineComment()
 	case strings.HasPrefix(s, "/*"):
 		if i := strings.Index(s[2:], "*/"); i >= 0 {
 			l.rest = s[i+4:]
@@ -131,6 +137,18 @@ func (l *lexer) next() error {
 			l.add(token{kind: variable, s: s[1 : n+1]})
 			l.rest = s[n+1:]
 			return nil
+		}
+	case c == '(':
+		// PHP recognizes a cast as one token. A comment or newline
+		// around the name makes it a parenthesized constant instead.
+		rest := strings.TrimLeft(s[1:], " \t")
+		n := nameLength(rest)
+		if name := strings.ToLower(rest[:n]); casts[name] {
+			if after, ok := strings.CutPrefix(strings.TrimLeft(rest[n:], " \t"), ")"); ok {
+				l.add(token{kind: cast, s: "(" + name + ")"})
+				l.rest = after
+				return nil
+			}
 		}
 	case isNameStart(c), c == '\\' && nameLength(s[1:]) > 0:
 		l.name()
@@ -174,12 +192,17 @@ func (l *lexer) next() error {
 	return nil
 }
 
-func (l *lexer) lineComment() {
+func (l *lexer) lineComment() error {
 	i := 0
 	for i < len(l.rest) && l.rest[i] != '\n' && l.rest[i] != '\r' && !strings.HasPrefix(l.rest[i:], "?>") {
+		// Before PHP 7 asp_tags decides whether this closes the code.
+		if strings.HasPrefix(l.rest[i:], "%>") {
+			return errUnsupported
+		}
 		i++
 	}
 	l.rest = l.rest[i:]
+	return nil
 }
 
 func (l *lexer) name() {
@@ -361,7 +384,7 @@ func decodeDouble(s string) (Value, error) {
 			}
 			b.WriteByte(byte(code & 0xff)) // #nosec G115 -- PHP wraps an octal escape to one byte.
 			i += n - 1
-		case c == 'x' && i+1 < len(s) && isHex(s[i+1]):
+		case (c == 'x' || c == 'X') && i+1 < len(s) && isHex(s[i+1]):
 			n := 1
 			if i+2 < len(s) && isHex(s[i+2]) {
 				n = 2
