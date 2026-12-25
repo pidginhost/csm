@@ -11,6 +11,7 @@ import (
 	"syscall"
 
 	"github.com/pidginhost/csm/internal/cmsconfig"
+	"golang.org/x/sys/unix"
 )
 
 // configReadReason names why a configuration gave no database login.
@@ -26,7 +27,11 @@ func evalCMSConfig(ctx context.Context, path string, opts cmsconfig.Options) (*c
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	data, err := readCMSConfig(ctx, path)
+	var main os.FileInfo
+	data, err := readCMSConfigIf(ctx, path, func(info os.FileInfo) error {
+		main = info
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -34,7 +39,14 @@ func evalCMSConfig(ctx context.Context, path string, opts cmsconfig.Options) (*c
 	// PHP names a file by its real folder, so paths built from it need one too.
 	if dir, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil {
 		opts.Path = filepath.Join(dir, filepath.Base(path))
-		opts.Read = func(name string) ([]byte, error) { return readCMSInclude(ctx, opts.Path, name) }
+		opts.Read = func(name string) ([]byte, error) {
+			included, readErr := readCMSInclude(ctx, opts.Path, name)
+			info, statErr := osFS.Lstat(opts.Path)
+			if statErr != nil || !SameFileVersion(main, info) {
+				return nil, errFileChanged
+			}
+			return included, readErr
+		}
 	}
 	return cmsconfig.Eval(data, opts), ctx.Err()
 }
@@ -51,6 +63,16 @@ func (c *configText) get(v cmsconfig.Value, unset string) string {
 		c.err = err
 	}
 	return s
+}
+
+// These prefixes become part of SQL identifiers. An explicit empty
+// prefix selects plain table names.
+func (c *configText) prefix(v cmsconfig.Value, unset string) string {
+	prefix := c.get(v, unset)
+	if prefix != "" && !validTablePrefix.MatchString(prefix) {
+		c.err = cmsconfig.ErrUndecidable
+	}
+	return prefix
 }
 
 // host joins a separately configured port. PHP reaches localhost through its
@@ -76,6 +98,12 @@ func (c *configText) host(host, port cmsconfig.Value) string {
 // reads as root, so a file or folder PHP may be refused is undecidable, and so
 // is anything the account can point elsewhere.
 func readCMSInclude(ctx context.Context, config, name string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if !filepath.IsAbs(name) || len(name) >= unix.PathMax {
+		return nil, cmsconfig.ErrUndecidable
+	}
 	site, err := newSiteReaders(config)
 	if err != nil {
 		return nil, err
@@ -88,7 +116,7 @@ func readCMSInclude(ctx context.Context, config, name string) ([]byte, error) {
 	var data []byte
 	if !missing {
 		data, err = readCMSConfigIf(ctx, file, func(info os.FileInfo) error {
-			if !os.SameFile(info, before[len(before)-1]) {
+			if !SameFileVersion(info, before[len(before)-1]) {
 				return errFileChanged
 			}
 			if !site.canOpen(info, 4) {
@@ -105,10 +133,23 @@ func readCMSInclude(ctx context.Context, config, name string) ([]byte, error) {
 	}
 	// The account may have moved a folder in the meantime.
 	_, after, again := site.find(config, name)
-	if errors.Is(again, fs.ErrNotExist) != missing || !missing && again != nil || !slices.EqualFunc(before, after, os.SameFile) {
+	current, statErr := osFS.Lstat(config)
+	if statErr != nil || !SameFileVersion(site.config, current) {
+		return nil, errFileChanged
+	}
+	if errors.Is(again, fs.ErrNotExist) != missing || !missing && again != nil || !slices.EqualFunc(before, after, sameIncludeEntry) {
 		return nil, errFileChanged
 	}
 	return data, err
+}
+
+// A directory shared across accounts can change with unrelated activity.
+// For site entries, also detect rewrites and moves that preserve the inode.
+func sameIncludeEntry(a, b os.FileInfo) bool {
+	if a.IsDir() && ownedByRoot(a) {
+		return os.SameFile(a, b) && a.Mode() == b.Mode() && ownedByRoot(b)
+	}
+	return SameFileVersion(a, b)
 }
 
 // find follows name from the root folder. It returns the real path and every
@@ -133,7 +174,11 @@ func (r siteReaders) find(config, name string) (string, []os.FileInfo, error) {
 		}
 		next := filepath.Join(dir, part)
 		info, err := osFS.Lstat(next)
-		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		if errors.Is(err, syscall.ENOTDIR) {
+			// We just checked that every ancestor was a directory.
+			return "", nil, errFileChanged
+		}
+		if errors.Is(err, fs.ErrNotExist) {
 			if up && !last {
 				return "", nil, cmsconfig.ErrUndecidable
 			}
@@ -144,11 +189,12 @@ func (r siteReaders) find(config, name string) (string, []os.FileInfo, error) {
 		}
 		if !last && info.Mode()&os.ModeSymlink != 0 && ownedByRoot(info) && !up {
 			// Hosts link /home and the like.
-			if next, err = filepath.EvalSymlinks(next); err != nil {
-				return "", nil, err
+			trail = append(trail, info)
+			if next, err = filepath.EvalSymlinks(next); err != nil || !strings.HasPrefix(config, next+"/") {
+				return "", nil, cmsconfig.ErrUndecidable
 			}
 			if info, err = osFS.Lstat(next); err != nil {
-				return "", nil, err
+				return "", nil, errFileChanged
 			}
 		}
 		trail = append(trail, info)
@@ -169,6 +215,7 @@ func (r siteReaders) find(config, name string) (string, []os.FileInfo, error) {
 // siteReaders tells which users PHP may run as, from who can read the
 // configuration: the owner alone, or also a shared web server user.
 type siteReaders struct {
+	config os.FileInfo
 	uid    uint32
 	shared bool
 }
@@ -179,10 +226,10 @@ func newSiteReaders(config string) (siteReaders, error) {
 		return siteReaders{}, errFileChanged
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok {
+	if !ok || !info.Mode().IsRegular() {
 		return siteReaders{}, cmsconfig.ErrUndecidable
 	}
-	return siteReaders{uid: st.Uid, shared: info.Mode().Perm()&0o044 != 0}, nil
+	return siteReaders{config: info, uid: st.Uid, shared: info.Mode().Perm()&0o044 != 0}, nil
 }
 
 // canOpen reports whether every such user has the permission bit: 4 to read a

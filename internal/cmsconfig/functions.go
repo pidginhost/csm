@@ -3,7 +3,6 @@ package cmsconfig
 import (
 	"errors"
 	"io/fs"
-	"path"
 	"strings"
 )
 
@@ -13,7 +12,7 @@ var harmless = set(`
 	array_flip array_key_exists array_key_first array_key_last array_keys array_merge array_reverse array_search
 	array_slice array_sum array_unique array_values base64_decode base64_encode basename bin2hex boolval checkdate chr constant
 	count crc32 ctype_alnum ctype_alpha ctype_digit ctype_xdigit date date_default_timezone_get date_default_timezone_set
-	error_log error_reporting explode extension_loaded file_get_contents filemtime filesize floatval function_exists gc_enable
+	error_reporting explode extension_loaded file_get_contents filemtime filesize floatval function_exists gc_enable
 	get_cfg_var getcwd getenv gethostname getmypid gmdate hash header header_remove hex2bin htmlspecialchars http_build_query
 	http_response_code ignore_user_abort implode in_array ini_get intval is_array is_bool is_dir is_float is_int is_link is_null
 	is_numeric is_string is_writable json_decode json_encode lcfirst ltrim max mb_internal_encoding mb_strtolower md5
@@ -114,7 +113,7 @@ func (e *evaluator) defineCall(args []Value, st **state) Value {
 	if len(args) > 2 {
 		// Before PHP 8 a case-insensitive definition could be hidden
 		// by a later exact-case definition, even with the same spelling.
-		if fold, err := args[2].Bool(); len(args) != 3 || err != nil || fold {
+		if fold, err := args[2].Bool(); len(args) != 3 || args[2].kind == array || err != nil || fold {
 			return e.lost(st)
 		}
 	}
@@ -123,33 +122,24 @@ func (e *evaluator) defineCall(args []Value, st **state) Value {
 }
 
 func dirname(args []Value) Value {
-	if len(args) == 0 || len(args) > 2 || args[0].kind != location || args[0].base {
+	// The second argument is only supported from PHP 7 onwards.
+	if len(args) != 1 || args[0].kind != location || args[0].base {
 		return unknownValue
 	}
-	levels := int64(1)
-	if len(args) == 2 {
-		levels = args[1].n
-		if args[1].kind != integer || levels < 1 || levels > maxNesting {
-			return unknownValue
-		}
-	}
-	p := args[0].s
-	// path.Dir cleans every remaining component, while PHP leaves
-	// intermediate parent references for the filesystem to resolve.
-	if strings.Contains(p, "/../") {
+	p := strings.TrimRight(args[0].s, "/")
+	// PHP cuts off the last name without resolving parent components.
+	if strings.Contains(p, "/../") || strings.HasSuffix(p, "/..") || strings.HasSuffix(p, "/.") {
 		return unknownValue
 	}
-	for range levels {
-		// PHP cuts the last name off without resolving ".." in it.
-		p = strings.TrimRight(p, "/")
-		if strings.HasSuffix(p, "/..") || strings.HasSuffix(p, "/.") {
-			return unknownValue
-		}
-		if p = path.Dir(p); p == "." {
-			return unknownValue
-		}
+	// A later suffix can turn a remaining "." into part of a filename.
+	last := strings.LastIndexByte(p, '/')
+	if last < 0 {
+		return unknownValue
 	}
-	return Path(p)
+	if dir := strings.TrimRight(p[:last], "/"); dir != "" {
+		return Path(dir)
+	}
+	return Path("/")
 }
 
 func (e *evaluator) fileExists(args []Value) Value {

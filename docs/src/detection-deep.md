@@ -636,9 +636,11 @@ The WordPress database scan reports what it could not fully inspect as `db_conte
 
 CSM reads the login and the table prefix from the PHP configuration file without running it. It follows the same rules as PHP: the first definition of a constant counts, the last value of a variable counts, and comments and code that never runs do not. The other CMS scans, the database cleanup commands and the forensic snapshot use the same reader.
 
-- Files that the configuration includes by a fixed path are followed up to four levels deep. They must belong to the same account, and PHP must be able to read them whichever user it runs as.
-- A setting that depends on the environment, the request or a function CSM does not know cannot be determined. The install is then reported as `undecidable_config` and its earlier findings stay open.
-- Database cleanup and object removal refuse an install whose settings cannot be determined. They do not fall back to another site of the account.
+- Files that the configuration includes by a fixed path are followed up to four levels deep. PHP must be able to read them whichever user it runs as. CSM treats a change during the read as an error.
+- A setting can depend on the PHP version, the environment, the request or a function CSM cannot follow. WordPress scans report unresolved settings as `undecidable_config` and keep earlier findings open.
+- WordPress cleanup stops if it cannot read the selected configuration or determine a usable database name and table prefix. It never switches to another site after a read failure.
+- Joomla, OpenCart and PrestaShop can use an empty prefix for plain table names. WordPress scans skip an explicitly empty prefix. Nonempty prefixes must contain only ASCII letters, digits and underscores.
+- Magento scans use the older XML configuration only when the Magento 2 configuration is absent.
 - Settings from outside the configuration file are not seen, such as a file loaded by `auto_prepend_file` or a `db.php` drop-in that connects elsewhere.
 
 To have such an install scanned, put the database name, user, password, host and table prefix in the configuration file as plain values.

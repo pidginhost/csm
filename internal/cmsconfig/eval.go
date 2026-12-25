@@ -15,6 +15,8 @@ import (
 	"maps"
 	"path"
 	"strings"
+
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -46,8 +48,8 @@ type Options struct {
 	Vars map[string]Value
 	// Class is the class whose properties are to be reported.
 	Class string
-	// Stop is the file, next to Path or below an unknown folder, that uses the
-	// settings. Nothing after it matters.
+	// Stop is the absolute path that consumes the settings, or its filename
+	// when the CMS provides a folder whose location is unknown.
 	Stop string
 	// Read returns an included file, or fs.ErrNotExist only when PHP would not
 	// find it either. Without Read no include is followed.
@@ -135,7 +137,7 @@ type evaluator struct {
 	file      *file
 	depth     int
 	steps     int
-	writes    int // variable changes while evaluating an expression
+	writes    int // changes to variables or constants during an expression
 	// ends are the ways in which the CMS gets its settings, exits those that
 	// stop PHP before.
 	ends, exits *ending
@@ -536,6 +538,7 @@ func (e *evaluator) define(name string, v Value, st *state) {
 	if !e.owned[name] {
 		return
 	}
+	e.writes++
 	if v.kind == unset {
 		v.kind = null
 	}
@@ -712,9 +715,10 @@ func (e *evaluator) array(x arrayExpr, st **state) Value {
 	return Value{kind: array, a: t}
 }
 
-func join(a, b Value) Value {
+func (e *evaluator) concat(a, b Value) Value {
 	if a.kind == location {
 		if s, err := b.Text(); err == nil && len(a.s)+len(s) <= maxString {
+			e.charge((len(a.s) + len(s)) / bytesPerStep)
 			a.s += s
 			return a
 		}
@@ -725,6 +729,7 @@ func join(a, b Value) Value {
 	if errA != nil || errB != nil || len(x)+len(y) > maxString {
 		return unknownValue
 	}
+	e.charge((len(x) + len(y)) / bytesPerStep)
 	return String(x + y)
 }
 
@@ -746,7 +751,7 @@ func (e *evaluator) unary(x unaryExpr, st **state) Value {
 		if v.kind == location {
 			return v
 		}
-		return join(v, String(""))
+		return e.concat(v, String(""))
 	case "(bool)", "(boolean)":
 		return not(not(v))
 	case "(int)", "(integer)":
@@ -800,7 +805,7 @@ func (e *evaluator) binary(x binaryExpr, st **state) Value {
 	}
 	switch x.op {
 	case ".":
-		return join(l, r)
+		return e.concat(l, r)
 	case "===":
 		return result(equalStrict(l, r))
 	case "!==":
@@ -838,7 +843,7 @@ func (e *evaluator) assign(x assignExpr, st **state) Value {
 	case "=":
 	case ".=":
 		if before == e.writes {
-			v = join(old, v)
+			v = e.concat(old, v)
 		} else {
 			v = unknownValue
 		}
@@ -937,8 +942,18 @@ func (e *evaluator) include(x includeExpr, st **state) Value {
 		return unknownValue
 	}
 	name, ok := filePath(arg)
-	if e.opts.Stop != "" && (arg.kind == location && arg.base && strings.TrimPrefix(arg.s, "/") == e.opts.Stop ||
-		ok && !strings.Contains(name, "..") && path.Clean(name) == path.Join(path.Dir(e.opts.Path), e.opts.Stop)) {
+	clean := path.Clean(name)
+	// Cleaning a path drops a trailing slash or "/.", both of which
+	// require a directory and cannot load a regular bootstrap file.
+	stop := e.opts.Stop
+	atStop := arg.kind == location && arg.base && strings.TrimPrefix(arg.s, "/") == stop
+	if ok && stop != "" && clean == stop {
+		if strings.Contains(name, "/../") {
+			return e.lost(st)
+		}
+		atStop = strings.HasSuffix(name, "/"+path.Base(stop))
+	}
+	if stop != "" && atStop {
 		e.end(ending{state: *st})
 		*st = nil
 		return unknownValue
@@ -946,7 +961,6 @@ func (e *evaluator) include(x includeExpr, st **state) Value {
 	if !ok || e.opts.Read == nil || e.depth == maxIncludes {
 		return e.lost(st)
 	}
-	clean := path.Clean(name)
 	if x.once && e.included[clean] {
 		// PHP may skip the file or not, by the path taken here.
 		return e.lost(st)
@@ -963,7 +977,9 @@ func (e *evaluator) include(x includeExpr, st **state) Value {
 	}
 	e.charge(len(src) / bytesPerStep)
 	e.included[clean] = true
-	f, err := parse(src, name, e.opts.Class)
+	// The reader needs the original path, but PHP sets __FILE__ to the
+	// resolved name after opening the file.
+	f, err := parse(src, clean, e.opts.Class)
 	if err != nil {
 		return e.lost(st)
 	}
@@ -986,7 +1002,7 @@ func (e *evaluator) include(x includeExpr, st **state) Value {
 // filePath returns the absolute path a value names. PHP looks for any other
 // path in places that depend on the request and its settings.
 func filePath(v Value) (string, bool) {
-	if (v.kind == location && !v.base || v.kind == text) && strings.HasPrefix(v.s, "/") {
+	if (v.kind == location && !v.base || v.kind == text) && strings.HasPrefix(v.s, "/") && len(v.s) < unix.PathMax {
 		return v.s, true
 	}
 	return "", false

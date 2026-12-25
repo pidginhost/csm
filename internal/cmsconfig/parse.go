@@ -131,7 +131,7 @@ func parse(src []byte, path, className string) (*file, error) {
 			if name.word("__autoload") {
 				return nil, errUnsupported
 			}
-			f.functions[strings.ToLower(name.s)] = true
+			f.functions[lowerName(name.s)] = true
 		}
 	}
 	p := &parser{tokens: tokens, className: className}
@@ -283,7 +283,7 @@ func (p *parser) statement() (stmt, error) {
 		p.pos += 2
 		return blockStmt{}, nil
 	}
-	switch strings.ToLower(t.s) {
+	switch lowerName(t.s) {
 	case "echo", "print":
 		if t.word("print") {
 			break
@@ -410,7 +410,7 @@ func (p *parser) block(ends ...string) (stmt, error) {
 		case ends[0] == "}" && t.is("}"):
 			p.pos++
 			return b, nil
-		case t.kind == identifier && slices.Contains(ends, strings.ToLower(t.s)):
+		case t.kind == identifier && slices.Contains(ends, lowerName(t.s)):
 			return b, nil
 		}
 		s, err := p.statement()
@@ -469,7 +469,7 @@ func (p *parser) ifStatement() (stmt, error) {
 }
 
 func (p *parser) loop() (stmt, error) {
-	word := strings.ToLower(p.peek().s)
+	word := lowerName(p.peek().s)
 	p.pos++
 	s := loopStmt{conditionEnd: word == "do", each: word == "foreach"}
 	header := func() error {
@@ -687,7 +687,7 @@ func (p *parser) expression(min int) expr {
 		t := p.peek()
 		op := t.s
 		if t.kind == identifier {
-			op = strings.ToLower(op)
+			op = lowerName(op)
 		} else if t.kind != operator {
 			return left
 		}
@@ -847,7 +847,7 @@ func (p *parser) args(end string) []expr {
 }
 
 func (p *parser) word(t token) expr {
-	name := strings.ToLower(strings.TrimPrefix(t.s, `\`))
+	name := lowerName(strings.TrimPrefix(t.s, `\`))
 	call := p.peek().is("(")
 	if strings.HasPrefix(t.s, `\`) && !p.peek().is("::") {
 		if !call {

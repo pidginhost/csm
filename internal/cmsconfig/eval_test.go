@@ -75,6 +75,8 @@ if ( ! defined( 'ABSPATH' ) ) {
 	{name: "last prefix wins", src: "<?php $table_prefix='decoy_'; $table_prefix = 'real_';" + wpTail, want: prefix("real_")},
 	{name: "prefix after WordPress loaded", src: "<?php $table_prefix='real_';" + wpTail + "$table_prefix='decoy_';", want: prefix("real_")},
 	{name: "prefix after a relative path to WordPress", src: "<?php $table_prefix='real_'; require_once(dirname(__FILE__) . '/wp-settings.php'); $table_prefix='decoy_';", want: prefix("real_")},
+	{name: "bootstrap with trailing slash", src: "<?php $table_prefix='early_'; @include __DIR__.'/wp-settings.php/'; $table_prefix='real_';" + wpTail, want: prefix("real_")},
+	{name: "bootstrap with trailing dot", src: "<?php $table_prefix='early_'; @include __DIR__.'/wp-settings.php/.'; $table_prefix='real_';" + wpTail, want: prefix("real_")},
 	{name: "prefix text elsewhere", src: "<?php $table_prefix='real_'; $x = '$table_prefix'; $y['table_prefix']='decoy_';" + wpTail, want: prefix("real_")},
 	{name: "prefix built in steps", src: "<?php $a = 're'; $table_prefix = $a . 'al'; $table_prefix .= '_';" + wpTail, want: prefix("real_")},
 	{name: "prefix unset", src: "<?php $table_prefix='decoy_'; unset($table_prefix);" + wpTail, want: prefix(absent)},
@@ -98,6 +100,13 @@ if ( ! defined( 'ABSPATH' ) ) {
 	{name: "compound write", src: "<?php $x='one'; $x.=($x='two'); define('DB_NAME',$x);", want: db(undecided)},
 	{name: "string offset assignment result", src: "<?php $x='start'; define('DB_NAME',$x[0]='abc');", want: db(undecided)},
 	{name: "autoload class constant", src: "<?php function __autoload($class) { define('DB_NAME','real'); } $x=Example::VALUE; define('DB_NAME','other');", want: db(undecided)},
+
+	{name: "non ASCII constant is not a cast", src: "<?php define('str\u0130ng',1); define('DB_NAME',(str\u0130ng) -2);", want: db(undecided)},
+	{name: "non ASCII magic name", src: "<?php define('__D\u0130R__',false); if (__D\u0130R__) define('DB_NAME','other'); define('DB_NAME','real');", want: db(undecided)},
+	{name: "invalid third argument on older PHP", src: "<?php define('DB_NAME','other',[]); define('DB_NAME','real');", want: db(undecided)},
+	{name: "dirname levels require PHP 7", src: "<?php if (dirname(__FILE__,1)) define('DB_NAME','other'); define('DB_NAME','real');", want: db(undecided)},
+	{name: "constant defined while storing", src: "<?php $a=['x'=>'real']; $a[DB_USER]=define('DB_USER','x'); define('DB_NAME',isset($a['DB_USER'])?'real':'other');", want: db(undecided)},
+	{name: "a log can create an include", src: "<?php $p=__DIR__.'/generated.php'; error_log('text',3,$p); define('DB_NAME',file_exists($p)?'real':'other');", want: db(undecided)},
 
 	// Branches.
 	{name: "false branch", src: "<?php if (false) { define('DB_NAME','decoy'); } define('DB_NAME','real');", want: db("real")},
@@ -190,6 +199,12 @@ if ( ! defined( 'ABSPATH' ) ) {
 		files: map[string]string{"c.php": "<?php __halt_compiler(); data"}, want: db("real")},
 	{name: "include binds below or", src: "<?php include __DIR__.'/c.php' or die; define('DB_NAME','real');",
 		files: map[string]string{"c.php": "<?php define('DB_NAME','other');"}, want: db(undecided)},
+	{name: "included file has a canonical name", src: "<?php include __DIR__.'/./c.php'; define('DB_NAME','real');",
+		files: map[string]string{"c.php": "<?php include dirname(__FILE__).'local.php';", ".local.php": "<?php define('DB_NAME','other');"}, want: db("real")},
+	{name: "dirname retains dot before suffix", src: "<?php include dirname(__DIR__.'/./unused').'local.php'; define('DB_NAME','other');",
+		files: map[string]string{".local.php": "<?php define('DB_NAME','real');"}, want: db("real")},
+	{name: "oversized bootstrap path", src: "<?php $table_prefix='early_'; @include __DIR__.'" + strings.Repeat("/", 4096) + "wp-settings.php'; $table_prefix='real_';" + wpTail, want: prefix(undecided)},
+	{name: "bootstrap through uncertain parent", src: "<?php $table_prefix='early_'; @include __DIR__.'/absent/../wp-settings.php'; $table_prefix='late_';" + wpTail, want: prefix(undecided)},
 	{name: "dirname with parent component", src: "<?php include dirname(__DIR__.'/folder/../sub/c.php').'/d.php'; define('DB_NAME','other');", want: db(undecided)},
 
 	// Files PHP refuses, or reads differently from one version to the next.
@@ -221,7 +236,7 @@ func wpOptions(files map[string]string) Options {
 		Consts: wpNames,
 		Preset: map[string]Value{"ABSPATH": Path(siteDir + "/")},
 		Vars:   map[string]Value{"table_prefix": {}},
-		Stop:   "wp-settings.php",
+		Stop:   siteDir + "/wp-settings.php",
 		Read:   readFrom(files),
 	}
 }
@@ -262,6 +277,7 @@ func TestWordPressConfig(t *testing.T) {
 func TestUnknownWordPressFolder(t *testing.T) {
 	opts := wpOptions(map[string]string{"c.php": "<?php define('DB_NAME','decoy');"})
 	opts.Preset = map[string]Value{"ABSPATH": Path("")}
+	opts.Stop = "wp-settings.php"
 	r := Eval([]byte("<?php if (!defined('ABSPATH')) define('DB_NAME','decoy'); define('DB_NAME','real'); $table_prefix='real_';"+wpTail+"$table_prefix='decoy_';"), opts)
 	if lookup(r, "DB_NAME") != "real" || lookup(r, "$table_prefix") != "real_" {
 		t.Errorf("name %q, prefix %q", lookup(r, "DB_NAME"), lookup(r, "$table_prefix"))
@@ -269,6 +285,10 @@ func TestUnknownWordPressFolder(t *testing.T) {
 	r = Eval([]byte("<?php include ABSPATH.'c.php'; define('DB_NAME','decoy');"), opts)
 	if got := lookup(r, "DB_NAME"); got != undecided {
 		t.Errorf("include below an unknown folder gave %q", got)
+	}
+	r = Eval([]byte("<?php $table_prefix='early_'; @include __DIR__.'/wp-settings.php'; $table_prefix='real_';"+wpTail), opts)
+	if got := lookup(r, "$table_prefix"); got != "real_" {
+		t.Errorf("missing file beside config stopped evaluation with prefix %q", got)
 	}
 }
 
@@ -399,8 +419,9 @@ func TestLimits(t *testing.T) {
 	grow := "while ($_GET) { $a[] = [$a, $a]; }"
 	work := strings.Repeat("$a[]=1;", maxSteps)
 	for name, src := range map[string]string{
-		"prefix chain": strings.Repeat("++", maxNesting+1) + "$a;",
-		"nesting":      "$x=" + deep + ";", "blocks": blocks, "work": work, "nested values": nested, "chain": "$x=1" + strings.Repeat(".1", maxChain+10) + ";",
+		"joined strings": "$a='" + strings.Repeat("x", maxString-1) + "';" + strings.Repeat("$b[]=$a.'x';", 250),
+		"prefix chain":   strings.Repeat("++", maxNesting+1) + "$a;",
+		"nesting":        "$x=" + deep + ";", "blocks": blocks, "work": work, "nested values": nested, "chain": "$x=1" + strings.Repeat(".1", maxChain+10) + ";",
 	} {
 		r := Eval([]byte("<?php define('DB_USER','u'); "+src+" define('DB_NAME','decoy');"), wpOptions(nil))
 		if got := lookup(r, "DB_NAME"); got != undecided {

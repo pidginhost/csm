@@ -75,7 +75,9 @@ func TestMatchesPHP(t *testing.T) {
 			if err := json.NewDecoder(strings.NewReader(report)).Decode(&values); err != nil {
 				t.Fatal(err)
 			}
-			for name, got := range tc.want {
+			result := Eval([]byte(tc.src), wpOptions(tc.files))
+			for name := range tc.want {
+				got := lookup(result, name)
 				php := absent
 				if values[name] != nil {
 					php = *values[name]

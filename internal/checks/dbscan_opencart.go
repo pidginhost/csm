@@ -25,13 +25,10 @@ import (
 //
 // Credentials use PHP define() constants with OC-specific names:
 //
-//   DB_HOSTNAME  DB_USERNAME  DB_PASSWORD  DB_DATABASE  DB_PREFIX
+//   DB_HOSTNAME  DB_USERNAME  DB_PASSWORD  DB_DATABASE  DB_PORT  DB_PREFIX
 //
-// Reuses the existing extractDefine helper from dbscan.go (the WP
-// scanner already understands this shape). DB_PREFIX defaults to
-// "oc_" on vanilla installs.
-//
-// Scanned tables (all prefixed):
+// Scanned tables use oc_ when DB_PREFIX is absent and no prefix
+// when it is explicitly empty.
 //
 //   <prefix>setting                  k/v pairs; values are JSON
 //                                    blobs. config_url / config_ssl
@@ -154,7 +151,7 @@ func parseOpenCartConfig(ctx context.Context, path string) (opencartCreds, error
 		dbUser:   text.get(config.Const("DB_USERNAME"), ""),
 		dbPass:   text.get(config.Const("DB_PASSWORD"), ""),
 		dbName:   text.get(config.Const("DB_DATABASE"), ""),
-		dbPrefix: text.get(config.Const("DB_PREFIX"), "oc_"),
+		dbPrefix: text.prefix(config.Const("DB_PREFIX"), "oc_"),
 	}
 	if text.err != nil {
 		return opencartCreds{path: path}, text.err

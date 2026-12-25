@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/pidginhost/csm/internal/cmsconfig"
@@ -254,6 +255,9 @@ func TestOtherCMSConfigsIgnoreDecoys(t *testing.T) {
 		undecidable    bool
 	}{
 		{"opencart", "plain", oc, false},
+		{"opencart", "invalid prefix", strings.Replace(oc, "real_", "bad prefix", 1), true},
+		{"joomla", "invalid prefix", "class JConfig { " + strings.Replace(jm, "real_", "bad prefix", 1) + " }", true},
+		{"magento", "invalid prefix", "return ['db'=>['connection'=>['default'=>[" + mg + "]],'table_prefix'=>'bad prefix']];", true},
 		{"opencart", "comment", oc + "\n/*\n" + decoy.Replace(oc) + "\n*/", false},
 		{"opencart", "defined again", oc + "\n" + decoy.Replace(oc), false},
 		{"opencart", "environment", "define('DB_DATABASE',getenv('X'));" + oc, true},
@@ -373,6 +377,16 @@ func TestDatabaseActionsRefuseUndecidableConfig(t *testing.T) {
 	if res := DBDropObject("alice", "real", "trigger", "x", false); res.Success || !strings.Contains(res.Message, "not one of the databases") {
 		t.Errorf("%+v", res)
 	}
+	for name, body := range map[string]string{
+		"missing database": "$table_prefix='wp_';",
+		"invalid prefix":   realLogin + "$table_prefix='bad prefix';",
+		"oversized":        realLogin + strings.Repeat(" ", maxCMSConfigBytes),
+	} {
+		write("public_html", body)
+		if creds, prefix := findCredsForAccount("alice"); creds != (wpDBCreds{}) || prefix != "" {
+			t.Errorf("%s: cleanup went to %q", name, creds.dbName)
+		}
+	}
 }
 
 type changingConfigOS struct {
@@ -391,7 +405,7 @@ func (o *changingConfigOS) Lstat(name string) (os.FileInfo, error) {
 }
 
 func TestCMSIncludePathChanges(t *testing.T) {
-	for _, change := range []string{"remove", "replace", "remove parent", "replace parent", "create after miss"} {
+	for _, change := range []string{"remove", "replace", "rewrite", "replace config", "remove parent", "replace parent", "create after miss", "config removed on miss"} {
 		t.Run(change, func(t *testing.T) {
 			root := writeConfigTree(t, map[string]string{
 				"config.php": "<?php", "conf/local.php": "<?php return 1;", "other.php": "<?php return 2;",
@@ -410,6 +424,13 @@ func TestCMSIncludePathChanges(t *testing.T) {
 				o.change = func() { must(os.Remove(file)) }
 			case "replace":
 				o.change = func() { must(os.Rename(filepath.Join(root, "other.php"), file)) }
+			case "rewrite":
+				o.change = func() { must(os.WriteFile(file, []byte("<?php return 222;"), 0o600)) }
+			case "replace config":
+				o.change = func() { must(os.Rename(filepath.Join(root, "other.php"), filepath.Join(root, "config.php"))) }
+			case "config removed on miss":
+				must(os.Remove(file))
+				o.change = func() { must(os.Remove(filepath.Join(root, "config.php"))) }
 			case "remove parent", "replace parent":
 				o.target = parent
 				o.change = func() {
@@ -474,5 +495,61 @@ if (isset($databases)) {
 	c, err := parseDrupalSettings(context.Background(), filepath.Join(root, "settings.php"))
 	if err != nil || c.dbName != "first" {
 		t.Errorf("database = %q, %v", c.dbName, err)
+	}
+}
+
+func TestMagentoUndecidableConfigDoesNotSelectLegacyDatabase(t *testing.T) {
+	withCMSConfigOS(t, &fakeMagentoOS{
+		m1Body: canonicalM1XML(),
+		m2Body: strings.Replace(canonicalM2EnvPHP(), "'magento2_db'", "getenv('DATABASE')", 1),
+	})
+	withMockCmd(t, &mockCmd{runWithEnv: func(string, []string, ...string) ([]byte, error) {
+		t.Error("queried a database despite the undecidable Magento 2 configuration")
+		return nil, nil
+	}})
+	CheckMagentoContent(context.Background(), nil, nil)
+}
+
+func TestWPConfigOptionalSiblingAboveWordPress(t *testing.T) {
+	root := writeConfigTree(t, map[string]string{
+		"wp-config.php":      "<?php $table_prefix='early_'; @include __DIR__.'/wp-settings.php'; " + realLogin + "require ABSPATH.'wp-settings.php';",
+		"wp/wp-settings.php": "<?php",
+	})
+	creds, err := readWPConfigCreds(filepath.Join(root, "wp-config.php"))
+	if err != nil || creds.dbName != "real" || creds.tablePrefix != "real_" {
+		t.Errorf("optional include stopped the config before WordPress loaded: %v", err)
+	}
+}
+
+type changedParentOS struct {
+	realOS
+	target string
+}
+
+func (o changedParentOS) Lstat(name string) (os.FileInfo, error) {
+	if name == o.target {
+		// Its parent was a directory in the immediately preceding lookup.
+		return nil, syscall.ENOTDIR
+	}
+	return o.realOS.Lstat(name)
+}
+
+func TestCMSIncludeParentNoLongerDirectory(t *testing.T) {
+	root := writeConfigTree(t, map[string]string{"config.php": "<?php"})
+	file := filepath.Join(root, "local.php")
+	withMockOS(t, changedParentOS{target: file})
+	_, err := readCMSInclude(context.Background(), filepath.Join(root, "config.php"), file)
+	if !errors.Is(err, errFileChanged) {
+		t.Errorf("inconsistent path lookup: %v", err)
+	}
+}
+
+func TestCMSIncludeOverlongPath(t *testing.T) {
+	root := writeConfigTree(t, map[string]string{"config.php": "<?php", "local.php": "<?php"})
+	for _, leaf := range []string{"local.php", "absent.php"} {
+		data, err := readCMSInclude(context.Background(), filepath.Join(root, "config.php"), root+strings.Repeat("/", 4096)+leaf)
+		if data != nil || err == nil || errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("overlong path to %s returned %d bytes, %v", leaf, len(data), err)
+		}
 	}
 }

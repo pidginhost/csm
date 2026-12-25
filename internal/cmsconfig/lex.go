@@ -31,7 +31,20 @@ type token struct {
 func (t token) is(op string) bool { return t.kind == operator && t.s == op }
 
 // word reports whether t is the keyword, in any case.
-func (t token) word(name string) bool { return t.kind == identifier && strings.EqualFold(t.s, name) }
+func (t token) word(name string) bool {
+	return t.kind == identifier && len(t.s) == len(name) && strings.EqualFold(t.s, name)
+}
+
+// PHP keywords and builtins fold ASCII only. Unicode folding can turn a
+// user constant into a cast or a magic constant.
+func lowerName(name string) string {
+	for i := 0; i < len(name); i++ {
+		if name[i] >= 0x80 {
+			return name
+		}
+	}
+	return strings.ToLower(name)
+}
 
 // operators is ordered so that the longest one is found first.
 var operators = []string{
@@ -143,7 +156,7 @@ func (l *lexer) next() error {
 		// around the name makes it a parenthesized constant instead.
 		rest := strings.TrimLeft(s[1:], " \t")
 		n := nameLength(rest)
-		if name := strings.ToLower(rest[:n]); casts[name] {
+		if name := lowerName(rest[:n]); casts[name] {
 			if after, ok := strings.CutPrefix(strings.TrimLeft(rest[n:], " \t"), ")"); ok {
 				l.add(token{kind: cast, s: "(" + name + ")"})
 				l.rest = after
@@ -219,8 +232,9 @@ func (l *lexer) name() {
 	}
 	name := l.rest[:n]
 	l.rest = l.rest[n:]
-	l.add(token{kind: identifier, s: name})
-	if strings.EqualFold(name, "__halt_compiler") {
+	t := token{kind: identifier, s: name}
+	l.add(t)
+	if t.word("__halt_compiler") {
 		// Nothing after this is PHP.
 		l.rest = ""
 	}

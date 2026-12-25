@@ -18,14 +18,11 @@ import (
 // Discovery: glob /home/*/public_html/configuration.php and
 // verify the file contains `class JConfig` -- the canonical marker
 // for a Joomla site, distinguishing it from PHP files that happen
-// to share the configuration.php filename. Credentials are read
-// via regex over public-property assignments (`public $host = ...;`)
-// rather than PHP eval; the parser ignores anything outside the
-// JConfig class body.
+// to share the configuration.php filename. CSM reads the public
+// properties of JConfig without running the file.
 //
-// Scanned tables (all prefixed; the prefix is operator-controlled
-// via configuration.php's $dbprefix and defaults to `jos_` /
-// `<random>_` on fresh installs):
+// Scanned tables use jos_ when dbprefix is absent and no prefix
+// when it is explicitly empty.
 //
 //   <prefix>extensions    params blob -- live_site, sitename,
 //                         offline_message are common hijack targets
@@ -149,7 +146,7 @@ func parseJConfig(ctx context.Context, path string) (jConfigCreds, error) {
 		dbUser:   text.get(config.Property("user"), ""),
 		dbPass:   text.get(config.Property("password"), ""),
 		dbName:   text.get(config.Property("db"), ""),
-		dbPrefix: text.get(config.Property("dbprefix"), "jos_"),
+		dbPrefix: text.prefix(config.Property("dbprefix"), "jos_"),
 	}
 	if text.err != nil {
 		return creds, text.err

@@ -633,10 +633,12 @@ func readWPConfigCreds(path string) (wpDBCreds, error) {
 	dir := filepath.Dir(path)
 	// WordPress may live in a folder below its configuration.
 	core := cmsconfig.Path("")
+	stop := "wp-settings.php"
 	switch _, err := osFS.Lstat(filepath.Join(dir, "wp-settings.php")); {
 	case err == nil:
 		if dir, err = filepath.EvalSymlinks(dir); err == nil {
 			core = cmsconfig.Path(dir + "/")
+			stop = filepath.Join(dir, stop)
 		}
 	case !errors.Is(err, os.ErrNotExist):
 		return wpDBCreds{}, err
@@ -648,7 +650,7 @@ func readWPConfigCreds(path string) (wpDBCreds, error) {
 		},
 		Preset: map[string]cmsconfig.Value{"ABSPATH": core},
 		Vars:   map[string]cmsconfig.Value{"table_prefix": {}},
-		Stop:   "wp-settings.php",
+		Stop:   stop,
 	})
 	if errors.Is(err, errCMSConfigTooLarge) {
 		return wpDBCreds{}, errAccountFileTooLarge

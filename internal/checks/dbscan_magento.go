@@ -23,10 +23,8 @@ import (
 // app/etc/local.xml as XML, M2 stores them in app/etc/env.php as
 // PHP arrays.
 //
-// Discovery is mutually exclusive: a host either has app/etc/env.php
-// (M2) or app/etc/local.xml (M1), never both. We probe in that order
-// because M2 is the actively maintained version and we want fresh
-// installs to be picked up first.
+// A Magento 2 install may still have the older local.xml. Only use
+// that file when the install has no env.php.
 //
 // Scanned tables (identical between M1 and M2):
 //
@@ -125,6 +123,10 @@ func CheckMagentoContent(ctx context.Context, cfg *config.Config, store *state.S
 	// iteration short.
 	const env, local = "*/public_html/app/etc/env.php", "*/public_html/app/etc/local.xml"
 	m2Files := cmsDropSuspended(cmsDiscover(ctx, "db_content_magento", env, "*/*/app/etc/env.php"))
+	// Even a file outside the scan budget rules out the older database.
+	for _, path := range m2Files {
+		seenRoots[cmsSiteRoot(path, env)] = true
+	}
 	for _, path := range rankCMSConfigs(ctx, "db_content_magento", m2Files, accountScanMaxFiles(ctx, cfg)) {
 		if ctx.Err() != nil {
 			return findings
@@ -136,13 +138,12 @@ func CheckMagentoContent(ctx context.Context, cfg *config.Config, store *state.S
 			markSiteUnread(ctx, "db_content_magento", root)
 			continue
 		}
-		seenRoots[root] = true
 		findings = append(findings, scanSite(ctx, root, func(ctx context.Context) []alert.Finding {
 			return scanMagentoInstall(ctx, path, account, creds, store)
 		})...)
 	}
 
-	// M1 fallback for hosts where env.php is absent or unparseable.
+	// M1 fallback for hosts where env.php is absent.
 	m1Files := cmsDropSuspended(cmsDiscover(ctx, "db_content_magento", local, "*/*/app/etc/local.xml"))
 	for _, path := range rankCMSConfigs(ctx, "db_content_magento", m1Files, accountScanMaxFiles(ctx, cfg)) {
 		if ctx.Err() != nil {
@@ -216,7 +217,7 @@ func parseMagentoM2(ctx context.Context, path string) (magentoCreds, error) {
 		dbUser:   text.get(field("username"), ""),
 		dbPass:   text.get(field("password"), ""),
 		dbName:   text.get(field("dbname"), ""),
-		dbPrefix: text.get(config.Returned("db", "table_prefix"), ""),
+		dbPrefix: text.prefix(config.Returned("db", "table_prefix"), ""),
 	}
 	for _, resource := range []string{"default_setup", "default"} {
 		if text.get(config.Returned("resource", resource, "connection"), "default") != "default" {
