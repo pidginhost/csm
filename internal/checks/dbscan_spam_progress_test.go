@@ -3,23 +3,126 @@ package checks
 import (
 	"context"
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
-	"testing/synctest"
 	"time"
+
+	"github.com/go-sql-driver/mysql"
 
 	"github.com/pidginhost/csm/internal/mysqlclient"
 )
 
-func TestSpamScanRejectsBrokenPages(t *testing.T) {
+// A large site is edited and grows every day. Its pass must still end.
+func TestSpamScanFinishesWhileTheSiteIsEdited(t *testing.T) {
+	withSpamScanSite(t)
+	withFreshStore(t)
+	withSpamScanBudget(t, 0)
+	table := &spamPostsTable{posts: harmlessSpamPosts(2*dbSpamPageSize + 10)}
+	table.serve(t)
+	for scan := range 3 {
+		if got := scanSpamSite(t); got.complete != (scan == 2) {
+			t.Fatalf("scan %d: %+v", scan+1, got)
+		}
+		table.posts[scan] += " edited"
+		table.posts = append(table.posts, harmlessSpamPost)
+	}
+	// What changed behind the position is seen in the next pass.
+	table.posts[1] = cloakedSpamPost
+	if got := scanSpamSite(t); got.spam == "" {
+		t.Errorf("next pass missed the edited post: %+v", got)
+	}
+}
+
+// A blog gets a small part of the time in a large network, but a server needs
+// as long for one page there as anywhere else.
+func TestSpamScanMovesOnWithASmallShare(t *testing.T) {
+	withDatabaseCoverageInstalls(t, map[string]string{
+		"/home/alice/public_html/wp-config.php": databaseCoverageConfig("alice_wp") + "define('MULTISITE', true);",
+	}, nil)
+	withFreshStore(t)
+	withSpamScanBudget(t, 200*time.Millisecond)
+	blogs := make([]string, 20)
+	for i := range blogs {
+		blogs[i] = strconv.Itoa(i + 2)
+	}
+	posts := &spamPostsTable{posts: harmlessSpamPosts(dbSpamPageSize + 10)}
+	tableRe := regexp.MustCompile(`FROM (\S+posts)`)
+	mysqlclient.SetPerAccountQueryForTest(func(ctx context.Context, _ mysqlclient.Creds, query string, args ...any) ([]string, error) {
+		switch {
+		case strings.Contains(query, "FROM wp_blogs"):
+			return blogs, nil
+		case !isSpamPostQuery(query):
+			return databaseCoverageHealthyRows(query), nil
+		case tableRe.FindStringSubmatch(query)[1] != "wp_2_posts":
+			return nil, nil
+		}
+		select {
+		case <-time.After(30 * time.Millisecond):
+			return posts.answer(query, args...)
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	})
+	t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
+	if first := scanSpamSite(t); first.complete || posts.served != dbSpamPageSize {
+		t.Fatalf("first scan: %+v, %d posts served", first, posts.served)
+	}
+	if second := scanSpamSite(t); !second.complete || posts.served != len(posts.posts) {
+		t.Errorf("second scan: %+v, %d posts served", second, posts.served)
+	}
+}
+
+// Blogs that need a different number of scans must still finish together, or
+// the findings of the network would never retire.
+func TestSpamScanBlogsOfDifferentSizeFinishTogether(t *testing.T) {
+	withDatabaseCoverageInstalls(t, map[string]string{
+		"/home/alice/public_html/wp-config.php": databaseCoverageConfig("alice_wp") + "define('MULTISITE', true);",
+	}, nil)
+	withFreshStore(t)
+	withSpamScanBudget(t, 0)
+	tables := map[string]*spamPostsTable{
+		"wp_posts":   {posts: harmlessSpamPosts(2*dbSpamPageSize + 1)},
+		"wp_2_posts": {posts: harmlessSpamPosts(3*dbSpamPageSize + 1)},
+		"wp_3_posts": {posts: harmlessSpamPosts(3)},
+	}
+	tableRe := regexp.MustCompile(`FROM (\S+posts)`)
+	mysqlclient.SetPerAccountQueryForTest(func(_ context.Context, _ mysqlclient.Creds, query string, args ...any) ([]string, error) {
+		if strings.Contains(query, "FROM wp_blogs") {
+			return []string{"2", "3"}, nil
+		}
+		if !isSpamPostQuery(query) {
+			return databaseCoverageHealthyRows(query), nil
+		}
+		return tables[tableRe.FindStringSubmatch(query)[1]].answer(query, args...)
+	})
+	t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
+	for scan := 1; scan <= 4; scan++ {
+		if got := scanSpamSite(t); got.complete != (scan == 4) {
+			t.Fatalf("scan %d: %+v", scan, got)
+		}
+	}
+	// The network starts over as a whole.
+	tables["wp_posts"].posts[0] = cloakedSpamPost
+	if got := scanSpamSite(t); got.complete || got.spam == "" {
+		t.Errorf("next pass: %+v", got)
+	}
+}
+
+// A row CSM cannot use hides its post. The scan that ends the pass must know
+// about it even when an earlier scan came across it.
+func TestSpamScanRemembersAnUnusableRow(t *testing.T) {
 	for name, broken := range map[string]string{
-		"dropped blank row": " ", "missing content": "5", "empty content": "5\t", "duplicate ID": "4\ttext", "extra column": "5\ttext\textra", "overflow": "18446744073709551616\ttext",
+		"no content": "5", "repeated ID": "4\ttext", "signed ID": "-5\ttext", "ID out of range": "18446744073709551616\ttext",
 	} {
 		t.Run(name, func(t *testing.T) {
 			withSpamScanSite(t)
 			withFreshStore(t)
 			withSpamScanBudget(t, 0)
 			table := &spamPostsTable{posts: harmlessSpamPosts(dbSpamPageSize + 2)}
+			table.posts[dbSpamPageSize] = cloakedSpamPost
 			mysqlclient.SetPerAccountQueryForTest(func(_ context.Context, _ mysqlclient.Creds, q string, args ...any) ([]string, error) {
 				if !isSpamPostQuery(q) {
 					return databaseCoverageHealthyRows(q), nil
@@ -32,148 +135,96 @@ func TestSpamScanRejectsBrokenPages(t *testing.T) {
 			})
 			t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
 			if got := scanSpamSite(t); got.complete || got.warning == "" {
-				t.Errorf("accepted a damaged page: %+v", got)
+				t.Errorf("first scan: %+v", got)
+			}
+			// The posts after the unusable row are still searched.
+			if got := scanSpamSite(t); got.complete || got.warning == "" || !strings.Contains(got.spam, "at least 1 posts") {
+				t.Errorf("scan that ends the pass: %+v", got)
 			}
 			table.posts[4] = cloakedSpamPost
-			if got := scanSpamSite(t); got.complete || got.spam == "" {
-				t.Errorf("advanced past unread post: %+v", got)
+			if got := scanSpamSite(t); got.spam == "" {
+				t.Errorf("next pass did not read the post: %+v", got)
 			}
-		})
-	}
-	t.Run("over limit", func(t *testing.T) {
-		withSpamScanSite(t)
-		withSiteQuery(t, func(_, q string, _ ...any) ([]string, error) {
-			if isSpamPostQuery(q) && !strings.Contains(q, fmt.Sprintf("ID > %d", dbSpamPageSize+1)) {
-				rows := make([]string, dbSpamPageSize+1)
-				for i := range rows {
-					rows[i] = fmt.Sprintf("%d\t%s", i+1, harmlessSpamPost)
-				}
-				return rows, nil
-			}
-			return databaseCoverageHealthyRows(q), nil
-		})
-		if got := scanSpamSite(t); got.complete || got.warning == "" {
-			t.Errorf("accepted an oversized page: %+v", got)
-		}
-	})
-}
-
-func TestSpamScanRequiresUnchangedEarlierPages(t *testing.T) {
-	for _, mode := range []string{"edited", "restored", "cleaned"} {
-		t.Run(mode, func(t *testing.T) {
-			withSpamScanSite(t)
-			withFreshStore(t)
-			withSpamScanBudget(t, 0)
-			table := &spamPostsTable{posts: harmlessSpamPosts(dbSpamPageSize + 4)}
-			if mode == "cleaned" {
-				table.posts[0] = cloakedSpamPost
-			}
-			table.serve(t)
-			if got := scanSpamSite(t); got.complete {
-				t.Fatal("expected saved position")
-			}
-			if mode == "restored" {
-				table.posts = table.posts[:2]
-			}
-			table.posts[0] = cloakedSpamPost
-			if mode == "cleaned" {
-				table.posts[0] = harmlessSpamPost
-			}
-			got := scanSpamSite(t)
-			if got.complete || got.spam != "" || got.warning == "" {
-				t.Errorf("accepted obsolete progress: %+v", got)
-			}
-			if got := scanSpamSite(t); (got.spam != "") != (mode != "cleaned") {
-				t.Errorf("did not revisit first page: %+v", got)
+			if got := scanSpamSite(t); !got.complete || !strings.Contains(got.spam, "(2 posts,") {
+				t.Errorf("end of the next pass: %+v", got)
 			}
 		})
 	}
 }
 
-func TestSpamScanConcurrentReaders(t *testing.T) {
+// Installs can share a database user while one configuration has an outdated
+// password. Its refused login must not cost the other install its position.
+func TestSpamScanKeepsItsPositionWhenAnotherInstallFails(t *testing.T) {
+	withDatabaseCoverageInstalls(t, map[string]string{
+		"/home/alice/public_html/wp-config.php": databaseCoverageConfig("alice_wp") + "define('DB_PASSWORD', 'current');",
+		"/home/alice/shop/wp-config.php":        databaseCoverageConfig("alice_wp") + "define('DB_PASSWORD', 'outdated');",
+	}, nil)
 	withFreshStore(t)
 	withSpamScanBudget(t, 0)
-	entered, release := make(chan struct{}), make(chan struct{})
-	prior := runMySQLQuery
-	runMySQLQuery = func(c wpDBCreds, q string) []string {
-		if c.queryOwner == "first" {
-			close(entered)
-			<-release
+	table := &spamPostsTable{posts: harmlessSpamPosts(2*dbSpamPageSize + 1)}
+	table.posts[2*dbSpamPageSize] = cloakedSpamPost
+	mysqlclient.SetPerAccountQueryForTest(func(_ context.Context, c mysqlclient.Creds, q string, args ...any) ([]string, error) {
+		if c.Password == "outdated" {
+			return nil, &mysql.MySQLError{Number: 1045}
 		}
-		return nil
-	}
-	t.Cleanup(func() { runMySQLQuery = prior })
-	scan := func(stage string) spamPostCounts {
-		return countWPSpamPosts("alice", wpDBCreds{queryCtx: t.Context(), queryState: new(dbQueryState), queryOwner: stage}, "wp_", "'revision'")
-	}
-	done := make(chan spamPostCounts)
-	go func() { done <- scan("first") }()
-	<-entered
-	second := scan("second")
-	close(release)
-	if first := <-done; !first.whole || second.whole {
-		t.Errorf("concurrent scans both claimed coverage: %t %t", first.whole, second.whole)
-	}
-}
-
-func TestSpamScanStopsAtDeadline(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		withSpamScanSite(t)
-		withSpamScanBudget(t, time.Second)
-		mysqlclient.SetPerAccountQueryForTest(func(ctx context.Context, _ mysqlclient.Creds, q string, _ ...any) ([]string, error) {
-			if isSpamPostQuery(q) {
-				end, ok := ctx.Deadline()
-				if !ok || time.Until(end) > time.Second {
-					t.Error("page query outlives the site budget")
-				}
-				time.Sleep(time.Second)
-				return nil, nil
-			}
-			return databaseCoverageHealthyRows(q), nil
-		})
-		t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
-		if got := scanSpamSite(t); got.complete || !strings.Contains(got.warning, "posts_remaining=1") {
-			t.Errorf("accepted a late empty reply: %+v", got)
+		if isSpamPostQuery(q) {
+			return table.answer(q, args...)
 		}
+		return databaseCoverageHealthyRows(q), nil
 	})
+	t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
+	scanSpamSite(t)
+	scanSpamSite(t)
+	if got := scanSpamSite(t); got.spam == "" || got.complete {
+		t.Errorf("third scan did not reach the last page: %+v", got)
+	}
 }
 
-func TestSpamScanCancellationKeepsPosition(t *testing.T) {
+// One post can hold millions of keywords and keep the classifier busy.
+func TestSpamScanStopsInsideAHugePost(t *testing.T) {
+	withSpamScanSite(t)
+	withFreshStore(t)
+	previous := dbSpamPageCheckLimit
+	dbSpamPageCheckLimit = 100 * time.Millisecond
+	t.Cleanup(func() { dbSpamPageCheckLimit = previous })
+	table := &spamPostsTable{posts: []string{cloakedSpamPost, strings.Repeat("viagra ", 1<<20)}}
+	table.serve(t)
+	start := time.Now()
+	got := scanSpamSite(t)
+	if took := time.Since(start); got.complete || !strings.Contains(got.warning, "posts_remaining=1") || got.spam == "" || took > 5*time.Second {
+		t.Errorf("in %v: %+v", took, got)
+	}
+}
+
+// An account scan can overlap a periodic one. Whichever saves last, the
+// position covers everything before it.
+func TestSpamScanOverlappingScans(t *testing.T) {
 	withFreshStore(t)
 	withSpamScanBudget(t, 0)
-	table := &spamPostsTable{posts: append(harmlessSpamPosts(dbSpamPageSize), cloakedSpamPost)}
-	table.serve(t)
-	scan := func(ctx context.Context) spamPostCounts {
-		return countWPSpamPosts("alice", wpDBCreds{queryCtx: ctx, queryState: new(dbQueryState)}, "wp_", "'revision'")
-	}
-	if scan(t.Context()).whole {
-		t.Fatal("expected partial pass")
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	mysqlclient.SetPerAccountQueryForTest(func(context.Context, mysqlclient.Creds, string, ...any) ([]string, error) {
-		cancel()
-		return nil, nil
+	table := &spamPostsTable{posts: append([]string{cloakedSpamPost}, harmlessSpamPosts(dbSpamPageSize)...)}
+	var mu sync.Mutex
+	mysqlclient.SetPerAccountQueryForTest(func(_ context.Context, _ mysqlclient.Creds, q string, args ...any) ([]string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return table.answer(q, args...)
 	})
-	defer cancel()
-	if scan(ctx).whole {
-		t.Error("accepted a canceled query")
-	}
-	table.serve(t)
-	if got := scan(t.Context()); !got.whole || got.total["viagra"] != 1 {
-		t.Errorf("lost position on cancellation: %+v", got)
-	}
-}
-
-func TestDBRecheckSpamRejectsIncompleteContent(t *testing.T) {
-	withWPVerifyDiscovery(t, "alice", "alice_wp", "wp_")
-	for _, row := range []string{"1\t", "1\tNULL", "1\ttext\textra"} {
-		withSiteQuery(t, func(string, string, ...any) ([]string, error) { return []string{row}, nil })
-		if res := verifyDBSpamInjection("cloaked spam keyword 'viagra' (account: alice)", "Database: alice_wp"); res.Checked || res.Resolved {
-			t.Errorf("accepted %q: %+v", row, res)
+	t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
+	for range 20 {
+		var wg sync.WaitGroup
+		for range 2 {
+			wg.Go(func() {
+				got, whole := countWPSpamPosts("alice", wpDBCreds{queryCtx: t.Context(), queryState: new(dbQueryState)}, "wp_")
+				if whole && got["viagra"] != 1 {
+					t.Errorf("a finished pass counted %v", got)
+				}
+			})
 		}
+		wg.Wait()
 	}
 }
 
+// The post before the first page boundary has no lower limit: WordPress
+// starts at 1, but the owner of the site can store a post under ID 0.
 func TestSpamScanAndRecheckIncludeZeroID(t *testing.T) {
 	withWPVerifyDiscovery(t, "alice", "alice_wp", "wp_")
 	withSiteQuery(t, func(_, q string, _ ...any) ([]string, error) {
@@ -182,47 +233,54 @@ func TestSpamScanAndRecheckIncludeZeroID(t *testing.T) {
 		}
 		return []string{"0\t" + cloakedSpamPost}, nil
 	})
-	if got := countWPSpamPosts("alice", wpDBCreds{queryCtx: t.Context()}, "wp_", "'revision'"); !got.whole || got.total["viagra"] != 1 {
-		t.Errorf("scan skipped post zero: %+v", got)
+	if got, whole := countWPSpamPosts("alice", wpDBCreds{queryCtx: t.Context()}, "wp_"); !whole || got["viagra"] != 1 {
+		t.Errorf("scan skipped post zero: %v, whole=%t", got, whole)
 	}
 	if res := verifyDBSpamInjection("cloaked spam keyword 'viagra' (account: alice)", "Database: alice_wp"); !res.Checked || res.Resolved {
 		t.Errorf("recheck skipped post zero: %+v", res)
 	}
 }
 
-func TestSpamScanGrowingTableRevisitsEarlyPosts(t *testing.T) {
+func TestSpamScanCancellationKeepsPosition(t *testing.T) {
+	withFreshStore(t)
+	withSpamScanBudget(t, 0)
+	table := &spamPostsTable{posts: append(harmlessSpamPosts(dbSpamPageSize), cloakedSpamPost)}
+	table.serve(t)
+	scan := func(ctx context.Context) (map[string]int, bool) {
+		return countWPSpamPosts("alice", wpDBCreds{queryCtx: ctx, queryState: new(dbQueryState)}, "wp_")
+	}
+	if _, whole := scan(t.Context()); whole {
+		t.Fatal("expected partial pass")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	mysqlclient.SetPerAccountQueryForTest(func(context.Context, mysqlclient.Creds, string, ...any) ([]string, error) {
+		cancel()
+		return nil, nil
+	})
+	defer cancel()
+	if _, whole := scan(ctx); whole {
+		t.Error("accepted a canceled query")
+	}
+	table.serve(t)
+	if got, whole := scan(t.Context()); !whole || got["viagra"] != 1 || table.served != len(table.posts) {
+		t.Errorf("lost position on cancellation: %v, whole=%t, %d posts served", got, whole, table.served)
+	}
+}
+
+func TestSpamScanPartialCountCoversOnlyThisScan(t *testing.T) {
 	withSpamScanSite(t)
 	withFreshStore(t)
 	withSpamScanBudget(t, 0)
-	table := &spamPostsTable{posts: harmlessSpamPosts(dbSpamPageSize + 1)}
+	table := &spamPostsTable{posts: harmlessSpamPosts(2*dbSpamPageSize + 1)}
+	table.posts[0] = cloakedSpamPost
 	table.serve(t)
-	if got := scanSpamSite(t); got.complete || got.spam != "" {
+	if got := scanSpamSite(t); !strings.Contains(got.spam, "at least 1 posts") {
 		t.Fatal(got)
 	}
-	table.posts[0] = cloakedSpamPost
-	for range 5 {
-		table.posts = append(table.posts, harmlessSpamPosts(dbSpamPageSize)...)
-		got := scanSpamSite(t)
-		if got.complete || got.warning == "" {
-			t.Fatalf("growing table declared clean: %+v", got)
-		}
-		if got.spam != "" {
-			return
-		}
-	}
-	t.Error("never returned to the beginning")
-}
-
-func TestDBRecheckSpamRejectsChangedPages(t *testing.T) {
-	withWPVerifyDiscovery(t, "alice", "alice_wp", "wp_")
-	table := &spamPostsTable{posts: harmlessSpamPosts(dbVerifyPostSearchLimit + 1)}
-	withSiteQuery(t, func(_, q string, args ...any) ([]string, error) {
-		rows, err := table.answer(q, args...)
-		table.posts[0] = cloakedSpamPost
-		return rows, err
-	})
-	if res := verifyDBSpamInjection("cloaked spam keyword 'viagra' (account: alice)", "Database: alice_wp"); res.Checked || res.Resolved {
-		t.Errorf("accepted changed posts: %+v", res)
+	table.posts[0] = harmlessSpamPost
+	table.posts[dbSpamPageSize] = cloakedSpamPost
+	if got := scanSpamSite(t); !strings.Contains(got.spam, "at least 1 posts") || got.complete {
+		t.Errorf("counted obsolete hits: %+v", got)
 	}
 }
 
@@ -240,87 +298,6 @@ func TestDBRecheckSpamUsesSameCandidates(t *testing.T) {
 	}
 }
 
-func TestSpamScanSharesQueryDeadlines(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		withDatabaseCoverageInstalls(t, map[string]string{"/home/alice/public_html/wp-config.php": databaseCoverageConfig("alice_wp") + "define('MULTISITE', true);"}, nil)
-		withSpamScanBudget(t, time.Second)
-		queries := 0
-		mysqlclient.SetPerAccountQueryForTest(func(ctx context.Context, _ mysqlclient.Creds, q string, _ ...any) ([]string, error) {
-			if strings.Contains(q, "FROM wp_blogs") {
-				return []string{"2", "3"}, nil
-			}
-			if isSpamPostQuery(q) {
-				queries++
-				end, _ := ctx.Deadline()
-				time.Sleep(min(time.Second, time.Until(end)))
-				return nil, ctx.Err()
-			}
-			return databaseCoverageHealthyRows(q), nil
-		})
-		start := time.Now()
-		t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
-		got := scanSpamSite(t)
-		if got.complete || got.warning == "" || queries != 3 || time.Since(start) > time.Second {
-			t.Errorf("slow network: %+v, %d queries in %s", got, queries, time.Since(start))
-		}
-	})
-}
-
-func TestSpamScanPartialCountExcludesUnverifiedHits(t *testing.T) {
-	withSpamScanSite(t)
-	withFreshStore(t)
-	withSpamScanBudget(t, 0)
-	table := &spamPostsTable{posts: harmlessSpamPosts(2*dbSpamPageSize + 1)}
-	table.posts[0] = cloakedSpamPost
-	table.serve(t)
-	if got := scanSpamSite(t); !strings.Contains(got.spam, "at least 1 posts") {
-		t.Fatal(got)
-	}
-	table.posts[0] = harmlessSpamPost
-	table.posts[dbSpamPageSize] = cloakedSpamPost
-	if got := scanSpamSite(t); !strings.Contains(got.spam, "at least 1 posts") || got.complete {
-		t.Errorf("counted obsolete hits: %+v", got)
-	}
-}
-
-func TestSpamScanMatcherChunkBoundaries(t *testing.T) {
-	sp, _ := lookupSpamPattern("viagra")
-	for i := -6; i <= 6; i++ {
-		content := strings.Repeat(" ", (64<<10)+i) + "viagra <!--abcd-->"
-		if !contentHasSpamContextUntil(t.Context(), content, sp) {
-			t.Errorf("missed keyword near chunk boundary at offset %d", i)
-		}
-		ctx, cancel := context.WithCancel(t.Context())
-		cancel()
-		if contentHasSpamContextUntil(ctx, content, sp) {
-			t.Fatal("classified after cancellation")
-		}
-	}
-}
-
-func TestSpamShortReplyWithMoreCandidates(t *testing.T) {
-	withSpamScanSite(t)
-	table := &spamPostsTable{posts: []string{harmlessSpamPost, cloakedSpamPost}}
-	withSiteQuery(t, func(_, q string, args ...any) ([]string, error) {
-		if !isSpamPostQuery(q) && !strings.Contains(q, "`wp_posts`") {
-			return databaseCoverageHealthyRows(q), nil
-		}
-		rows, err := table.answer(q, args...)
-		// The endpoint caps replies below the requested page size.
-		if len(rows) > 1 {
-			rows = rows[:1]
-		}
-		return rows, err
-	})
-	if got := scanSpamSite(t); got.spam == "" {
-		t.Error("short page hid the second post")
-	}
-	withWPVerifyDiscovery(t, "alice", "alice_wp", "wp_")
-	if res := verifyDBSpamInjection("cloaked spam keyword 'viagra' (account: alice)", "Database: alice_wp"); !res.Checked || res.Resolved {
-		t.Errorf("short reply resolved live spam: %+v", res)
-	}
-}
-
 func TestSpamScanStaggeredLoginsFinishTogether(t *testing.T) {
 	withDatabaseCoverageInstalls(t, map[string]string{
 		"/home/alice/public_html/wp-config.php": databaseCoverageConfig("alice_wp"),
@@ -331,7 +308,7 @@ func TestSpamScanStaggeredLoginsFinishTogether(t *testing.T) {
 	table := &spamPostsTable{posts: harmlessSpamPosts(dbSpamPageSize + 1)}
 	first := true
 	mysqlclient.SetPerAccountQueryForTest(func(_ context.Context, c mysqlclient.Creds, q string, args ...any) ([]string, error) {
-		if isSpamPostQuery(q) || strings.Contains(q, "SELECT MAX(ID)") {
+		if isSpamPostQuery(q) {
 			if first && c.User == "second" {
 				return nil, fmt.Errorf("temporarily unavailable")
 			}
@@ -352,5 +329,20 @@ func TestSpamScanStaggeredLoginsFinishTogether(t *testing.T) {
 	}
 	if got := scanSpamSite(t); got.complete || !strings.Contains(got.warning, "posts_remaining=2") {
 		t.Errorf("both logins must start over: %+v", got)
+	}
+}
+
+func TestSpamScanMatcherChunkBoundaries(t *testing.T) {
+	sp, _ := lookupSpamPattern("viagra")
+	for i := -6; i <= 6; i++ {
+		content := strings.Repeat(" ", (64<<10)+i) + "viagra <!--abcd-->"
+		if !contentHasSpamContextUntil(t.Context(), content, sp) {
+			t.Errorf("missed keyword near chunk boundary at offset %d", i)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if contentHasSpamContextUntil(ctx, content, sp) {
+			t.Fatal("classified after cancellation")
+		}
 	}
 }

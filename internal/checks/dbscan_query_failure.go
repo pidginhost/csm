@@ -28,8 +28,8 @@ type dbQueryState struct {
 	halted        bool
 	regexTimeouts int
 	failures      map[string]int
+	configPath    string
 	// The blogs of a network share one site's time for the spam search.
-	configPath     string
 	spamGroup      *spamScanGroup
 	blogsLeft      int
 	spamTime       time.Duration
@@ -84,7 +84,8 @@ func (s *dbQueryState) failureCount() int {
 	return n
 }
 
-func (s *dbQueryState) spamBudget(multisite bool) time.Duration {
+// spamShare is how long the next blog may search for spam posts.
+func (s *dbQueryState) spamShare(multisite bool) time.Duration {
 	left := dbSpamScanBudget - s.spamTime
 	if !multisite {
 		return left

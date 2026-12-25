@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/mysqlclient"
-	"github.com/pidginhost/csm/internal/store"
 )
 
 // Per-finding Re-check for the database-content family.
@@ -470,16 +469,22 @@ func verifyDBSpamInjection(message, details string) VerifyResult {
 	}
 	matched := false
 	for _, site := range sites {
-		reader := spamPostReader{
+		pager := spamPostPager{
 			table: "`" + site.tablePrefix + "posts`",
 			limit: dbVerifyPostSearchLimit,
 			query: func(sql string) ([]string, error) { return runDBVerifyQueryAs(site, sql) },
 		}
-		found, err := reader.read(ctx, new(store.ScanCursorRecord), nonScannablePostTypesSQLList(), func(content string) (bool, error) {
-			return contentHasSpamContextUntil(ctx, content, sp), ctx.Err()
-		})
-		if err != nil || spamReadError(ctx) != nil {
-			return dbVerifyQueryError()
+		found := false
+		for done := false; !done && !found; {
+			var err error
+			done, err = pager.next(func(content string) bool {
+				found = contentHasSpamContextUntil(ctx, content, sp)
+				return !found && ctx.Err() == nil
+			})
+			// Only a complete read may resolve the finding.
+			if err != nil || ctx.Err() != nil || (pager.skipped && !found) {
+				return dbVerifyQueryError()
+			}
 		}
 		matched = matched || found
 	}

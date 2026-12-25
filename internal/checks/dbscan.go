@@ -317,7 +317,7 @@ func CheckDatabaseContent(ctx context.Context, _ *config.Config, st *state.Store
 	spamGroups := make(map[string]*spamScanGroup)
 	defer func() {
 		for _, group := range spamGroups {
-			group.finish(ctx)
+			group.settle(ctx)
 		}
 	}()
 	// scopeRoots are the sites that lead to each database.
@@ -376,7 +376,7 @@ func CheckDatabaseContent(ctx context.Context, _ *config.Config, st *state.Store
 		creds.queryCtx = queryCtx
 		group := spamGroups[scope]
 		if group == nil {
-			group = &spamScanGroup{db: store.Global()}
+			group = new(spamScanGroup)
 			spamGroups[scope] = group
 		}
 		creds.queryState = &dbQueryState{configPath: wpConfig, spamGroup: group}
@@ -745,18 +745,10 @@ var runMySQLQuery = func(creds wpDBCreds, query string) []string {
 		Host:     creds.dbHost,
 		DBName:   creds.dbName,
 	}, query)
-	// Expiring the spam search must not halt independent detectors.
-	if context.Cause(parent) == errSpamBudget {
-		return nil
-	}
 	if err != nil {
 		creds.queryState.record(creds.queryStage, err)
 		markCheckIncomplete(creds.queryCtx, creds.queryCheck())
 		return nil
-	}
-	// Removing even one empty row turns a full page into apparent EOF.
-	if creds.queryStage == "spam_posts" {
-		return rows
 	}
 	out := make([]string, 0, len(rows))
 	for _, line := range rows {
@@ -1163,9 +1155,9 @@ func checkWPPosts(user string, creds wpDBCreds, prefix string) []alert.Finding {
 	// off-screen div with external commercial link — while leaving
 	// legitimate content silent. See spam_context.go for the full
 	// signal catalog.
-	spam := countWPSpamPosts(user, creds, prefix, postTypeExcl)
+	spamPosts, whole := countWPSpamPosts(user, creds, prefix)
 	for _, sp := range dbSpamPatterns {
-		n := spam.total[sp.keyword]
+		n := spamPosts[sp.keyword]
 		if n == 0 {
 			continue
 		}
@@ -1175,7 +1167,7 @@ func checkWPPosts(user string, creds wpDBCreds, prefix string) []alert.Finding {
 			// Reporting a partial count as exact understates the scale, and
 			// scale is what decides whether an operator looks.
 			Message: fmt.Sprintf("WordPress posts contain cloaked spam keyword '%s' (%s posts, account: %s)",
-				sp.keyword, spamCountLabel(n, !spam.whole), user),
+				sp.keyword, spamCountLabel(n, !whole), user),
 			Details: dbContentFindingDetails(creds, prefix),
 			// The pattern is the identity; the count is not. Spam grows between
 			// scans, and that is the same finding, not a new one.
