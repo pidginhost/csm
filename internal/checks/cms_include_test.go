@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -239,6 +240,43 @@ func TestWPConfigBootstrapDirectoryChanges(t *testing.T) {
 			got, err := readWPConfigCreds(config)
 			if o.change != nil || got != (wpDBCreds{}) || !errors.Is(err, errFileChanged) {
 				t.Fatalf("changed WordPress folder returned prefix %q, %v", got.tablePrefix, err)
+			}
+		})
+	}
+}
+
+// Injected code often opens a configuration with an include of a hidden file,
+// its absolute path written in escapes. The site still uses its own settings
+// when that file is gone. When it exists, it can define others first.
+func TestWPConfigInjectedInclude(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body *string
+		want string
+		err  error
+	}{
+		"removed":        {want: "real_"},
+		"harmless":       {body: new("GIF89a"), want: "real_"},
+		"runs code":      {body: new("<?php eval($_POST['x']);"), err: cmsconfig.ErrUndecidable},
+		"other database": {body: new("<?php define('DB_NAME','first');"), want: "real_"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := writeConfigTree(t, map[string]string{"wp-settings.php": "<?php"})
+			hidden := filepath.Join(root, ".e6a1f3c2.ico")
+			body := "<?php\n@include \"" + strings.ReplaceAll(hidden, "/", `\057`) + "\";\n" + realLogin + "require_once ABSPATH.'wp-settings.php';"
+			for file, data := range map[string]*string{filepath.Join(root, "wp-config.php"): &body, hidden: tc.body} {
+				if data == nil {
+					continue
+				}
+				if err := os.WriteFile(file, []byte(*data), 0o644); err != nil { // #nosec G306 -- a site file PHP can read.
+					t.Fatal(err)
+				}
+			}
+			got, err := readWPConfigCreds(filepath.Join(root, "wp-config.php"))
+			if got.tablePrefix != tc.want || !errors.Is(err, tc.err) {
+				t.Fatalf("prefix %q, %v", got.tablePrefix, err)
+			}
+			if name == "other database" && got.dbName != "first" {
+				t.Fatalf("database %q, PHP uses first", got.dbName)
 			}
 		})
 	}
