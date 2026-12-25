@@ -1,6 +1,7 @@
 package parseworker
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -94,4 +95,71 @@ func TestReadCountryRangesRefusesALyingWorker(t *testing.T) {
 			}
 		})
 	}
+}
+
+func FuzzCountryRangesReply(f *testing.F) {
+	f.Add([]byte(`{"built":1790000000}`), []byte("RO 192.0.2.0/24\nRO 2001:db8::/32\n"))
+	f.Add([]byte(`{}`), []byte("RO 0.0.0.0/0\n"))
+	f.Add([]byte(`{"refused":"not a database"}`), []byte{})
+	f.Add([]byte(`{"refused":"a\u001b[2Jb"}`), []byte{})
+	f.Add([]byte(`{"path":"/etc"}`), []byte("x"))
+	f.Add([]byte(`null`), []byte{})
+	f.Fuzz(func(t *testing.T, payload, reply []byte) {
+		if !json.Valid(payload) {
+			return // No frame can carry it.
+		}
+		got, err := ReadCountryRanges(context.Background(), ListerConfig{Launch: func(context.Context) (workerproc.Process, error) {
+			w := &fuzzWorker{done: make(chan struct{})}
+			w.conn, w.peer = connPair(t)
+			go func() {
+				defer close(w.done)
+				_ = workerproc.Serve(context.Background(), w.peer, Limits, func(context.Context, workerproc.Frame, []*os.File) (workerproc.Frame, []*os.File) {
+					var fds []*os.File
+					if !bytes.Contains(payload, []byte("refused")) {
+						fds = append(fds, memfdWith(reply))
+					}
+					return workerproc.Frame{Payload: payload}, fds
+				})
+			}()
+			return w, nil
+		}}, fuzzFile(t, "db", nil), []string{"RO"})
+		if err != nil {
+			if got.Ranges != nil {
+				t.Fatalf("ranges of a refused reply: %v", err)
+			}
+			return
+		}
+		if want, err := geoip.ParseCountryRanges(reply, []string{"RO"}); err != nil || len(want["RO"]) != len(got.Ranges["RO"]) || len(got.Ranges) > 1 {
+			t.Fatalf("accepted %v from %q: %v", got.Ranges, reply, err)
+		}
+	})
+}
+
+func FuzzCountryRangesRequest(f *testing.F) {
+	db := geoiptest.Database(f, map[string][]string{"RO": {"192.0.2.0/24", "2001:db8:1::/48"}})
+	f.Add([]byte(`{"codes":["RO"]}`), db)
+	f.Add([]byte(`{"codes":["RO"]}`), db[:len(db)/2])
+	f.Add([]byte(`{"codes":null}`), []byte{})
+	f.Add([]byte(`{"path":"/etc"}`), db)
+	f.Fuzz(func(t *testing.T, payload, data []byte) {
+		if !json.Valid(payload) {
+			return
+		}
+		reply, fds := countryRanges(workerproc.Frame{Op: OpCountryRanges, Payload: payload}, []*os.File{fuzzFile(t, "db", data)})
+		defer func() {
+			for _, fd := range fds {
+				_ = fd.Close()
+			}
+		}()
+		var res CountryRangesResult
+		if reply.Error == "" && json.Unmarshal(reply.Payload, &res) != nil {
+			t.Fatalf("reply %+v", reply)
+		}
+		if ok := reply.Error == "" && res.Refused == ""; ok != (len(fds) == 1) {
+			t.Fatalf("%d descriptors with %+v", len(fds), reply)
+		}
+		if err := checkText(res.Refused, maxIncomplete); err != nil {
+			t.Fatalf("the daemon rejects the reason %q: %v", res.Refused, err)
+		}
+	})
 }

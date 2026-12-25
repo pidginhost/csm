@@ -60,8 +60,8 @@ func ReadCountryRanges(ctx context.Context, cfg ListerConfig, db *os.File, codes
 			res = CountryRangesResult{}
 			dec := json.NewDecoder(bytes.NewReader(reply.Payload))
 			dec.DisallowUnknownFields()
-			if err := dec.Decode(&res); err != nil {
-				return false, fmt.Errorf("country_ranges reply: %w", err)
+			if decodeErr := dec.Decode(&res); decodeErr != nil {
+				return false, fmt.Errorf("country_ranges reply: %w", decodeErr)
 			}
 			if res.Refused != "" {
 				if len(fds) != 0 {
@@ -69,13 +69,13 @@ func ReadCountryRanges(ctx context.Context, cfg ListerConfig, db *os.File, codes
 				}
 				return false, checkText(res.Refused, maxIncomplete)
 			}
-			data, err := readSealed(fds, geoip.MaxCountryRangesBytes)
-			if err != nil {
-				return false, err
+			data, readErr := readSealed(fds, geoip.MaxCountryRangesBytes)
+			if readErr != nil {
+				return false, readErr
 			}
 			out.Built = time.Unix(res.Built, 0).UTC()
-			out.Ranges, err = geoip.ParseCountryRanges(data, codes)
-			return false, err
+			out.Ranges, readErr = geoip.ParseCountryRanges(data, codes)
+			return false, readErr
 		})
 	if err != nil {
 		return geoip.CountryRanges{}, err

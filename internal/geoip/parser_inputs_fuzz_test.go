@@ -144,7 +144,7 @@ func FuzzCountryRanges(f *testing.F) {
 		if _, err := WriteCountryRanges(&out, db, []string{"RO"}); err != nil {
 			return
 		}
-		if _, err := ParseCountryRanges(out.Bytes(), []string{"RO"}); err != nil && !bytes.Contains(out.Bytes(), []byte("/0\n")) {
+		if _, err := ParseCountryRanges(out.Bytes(), []string{"RO"}); err != nil {
 			t.Fatalf("%v in %q", err, out.Bytes())
 		}
 	})

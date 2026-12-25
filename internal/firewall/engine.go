@@ -769,9 +769,9 @@ func (e *Engine) applyRulesetLocked(marker string) (resultErr error) {
 	if err := e.queueInitialBlockStateLocked(initial); err != nil {
 		return fmt.Errorf("queueing initial firewall state: %w", err)
 	}
-	countryRest, err := e.queueCountryElements(e.readCountryLists())
-	if err != nil {
-		return fmt.Errorf("queueing country ranges: %w", err)
+	countryRest, countryErr := e.queueCountryElements(e.readCountryLists())
+	if countryErr != nil {
+		return fmt.Errorf("queueing country ranges: %w", countryErr)
 	}
 
 	if marker != "" {

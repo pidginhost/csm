@@ -60,6 +60,24 @@ type CountryRanges struct {
 // CountryReader reads the ranges of codes from an open database.
 type CountryReader func(ctx context.Context, db *os.File, codes []string) (CountryRanges, error)
 
+var (
+	publicIPv6   = netip.MustParsePrefix("2000::/3")
+	reservedIPv4 = []netip.Prefix{
+		netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"),
+		netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("169.254.0.0/16"), netip.MustParsePrefix("172.16.0.0/12"),
+		netip.MustParsePrefix("192.168.0.0/16"), netip.MustParsePrefix("224.0.0.0/3"),
+	}
+)
+
+// isPublic reports whether p can belong to a country. Some databases name one
+// for reserved space too, and blocking that would cut off local networks.
+func isPublic(p netip.Prefix) bool {
+	if p.Addr().Is4() {
+		return !slices.ContainsFunc(reservedIPv4, p.Overlaps)
+	}
+	return p.Bits() >= publicIPv6.Bits() && publicIPv6.Contains(p.Addr())
+}
+
 // WriteCountryRanges writes the ranges of codes in the database db, one
 // "CC range" line each. It returns when the database was built.
 func WriteCountryRanges(w io.Writer, db []byte, codes []string) (time.Time, error) {
@@ -83,7 +101,7 @@ func WriteCountryRanges(w io.Writer, db []byte, codes []string) (time.Time, erro
 			}
 			countries[res.Offset()] = code
 		}
-		if ranges, ok := wanted[code]; ok {
+		if ranges, ok := wanted[code]; ok && isPublic(res.Prefix()) {
 			wanted[code] = appendRange(ranges, res.Prefix())
 		}
 	}
@@ -95,7 +113,7 @@ func WriteCountryRanges(w io.Writer, db []byte, codes []string) (time.Time, erro
 			}
 		}
 	}
-	return time.Unix(int64(r.Metadata.BuildEpoch), 0).UTC(), out.Flush()
+	return time.Unix(int64(r.Metadata.BuildEpoch), 0).UTC(), out.Flush() // #nosec G115 -- the date is only shown.
 }
 
 // appendRange adds p, which follows every range before it, and joins ranges
@@ -131,7 +149,7 @@ func ParseCountryRanges(data []byte, codes []string) (map[string][]netip.Prefix,
 			return nil, errors.New("invalid country range record")
 		}
 		p, err := netip.ParsePrefix(text)
-		if err != nil || p.String() != text || p != p.Masked() || p.Bits() == 0 || p.Addr().Is4In6() {
+		if err != nil || p.String() != text || p != p.Masked() || p.Addr().Is4In6() || !isPublic(p) {
 			return nil, errors.New("invalid country range")
 		}
 		if have := ranges[code]; len(have) > 0 {

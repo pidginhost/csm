@@ -53,6 +53,10 @@ func UpdateCountryLists(ctx context.Context, dir string, codes []string, dbFile 
 			problems = append(problems, fmt.Errorf("%s: the database has no addresses for this country code", code))
 			continue
 		}
+		if !plausibleShare(ranges) {
+			problems = append(problems, fmt.Errorf("%s: the database gives this country more addresses than any country has; its previous list, if any, stays in use", code))
+			continue
+		}
 		v6 := slices.IndexFunc(ranges, func(p netip.Prefix) bool { return p.Addr().Is6() })
 		if v6 < 0 {
 			v6 = len(ranges)
@@ -100,6 +104,20 @@ func writeCountryList(path string, ranges []netip.Prefix) (bool, error) {
 		return false, nil
 	}
 	return true, atomicio.AtomicWrite(path, 0o600, data.Bytes())
+}
+
+// plausibleShare refuses more than half of IPv4 or a sixteenth of public IPv6
+// for one country. Such a list would lock everybody out.
+func plausibleShare(ranges []netip.Prefix) bool {
+	var v4, v6 float64
+	for _, p := range ranges {
+		if p.Addr().Is4() {
+			v4 += addresses(p)
+		} else {
+			v6 += addresses(p)
+		}
+	}
+	return v4 <= math.Ldexp(1, 32-1) && v6 <= math.Ldexp(1, 128-3-4)
 }
 
 func addresses(p netip.Prefix) float64 { return math.Ldexp(1, p.Addr().BitLen()-p.Bits()) }

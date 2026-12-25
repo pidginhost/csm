@@ -161,6 +161,27 @@ func TestUpdateCountryListsKeepsPreviousList(t *testing.T) {
 	assertList(t, filepath.Join(dir, "RO.cidr"), "192.0.2.0/24\n")
 }
 
+// No country has half of IPv4. That list would lock everybody out, and it must
+// not hold back the other countries either.
+func TestUpdateCountryListsRefusesImpossibleShare(t *testing.T) {
+	dir := t.TempDir()
+	db, read := countryDatabase(t, map[string][]string{
+		"DE": {"16.0.0.0/4", "32.0.0.0/3", "64.0.0.0/3", "128.0.0.0/3", "160.0.0.0/3", "2001:db8::/32"},
+		"FR": {"198.51.100.0/24", "3000::/4"},
+		"RO": {"192.0.2.0/24"},
+		"US": {"16.0.0.0/4", "32.0.0.0/3", "64.0.0.0/3"},
+	})
+	_, _, err := UpdateCountryLists(t.Context(), dir, []string{"DE", "FR", "RO", "US"}, db, read)
+	if err == nil || !strings.Contains(err.Error(), "DE:") || !strings.Contains(err.Error(), "FR:") || strings.Contains(err.Error(), "US:") {
+		t.Errorf("err = %v, want DE and FR named", err)
+	}
+	for _, name := range []string{"DE.cidr", "DE.cidr6", "FR.cidr", "FR.cidr6"} {
+		assertList(t, filepath.Join(dir, name), "")
+	}
+	assertList(t, filepath.Join(dir, "RO.cidr"), "192.0.2.0/24\n")
+	assertList(t, filepath.Join(dir, "US.cidr"), "16.0.0.0/4\n32.0.0.0/3\n64.0.0.0/3\n")
+}
+
 func TestUpdateCountryListsFailures(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "RO.cidr"), []byte("192.0.2.0/24\n"), 0o600); err != nil {

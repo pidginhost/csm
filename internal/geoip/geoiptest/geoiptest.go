@@ -62,13 +62,13 @@ func Database(t testing.TB, countries map[string][]string) []byte {
 			case child < 0:
 				child = len(nodes) + 16 - child - 1
 			}
-			out = append(out, byte(child>>16), byte(child>>8), byte(child))
+			out = append(out, byte(child>>16), byte(child>>8), byte(child)) // #nosec G115 -- a 24-bit record.
 		}
 	}
 	out = append(append(out, make([]byte, 16)...), data...)
 	out = append(out, "\xab\xcd\xefMaxMind.com"...)
 	out = append(out, 0xe7)
-	out = append(out, field("node_count", binary.BigEndian.AppendUint32([]byte{0xc4}, uint32(len(nodes))))...)
+	out = append(out, field("node_count", binary.BigEndian.AppendUint32([]byte{0xc4}, uint32(len(nodes))))...) // #nosec G115 -- a small test tree.
 	out = append(out, small("record_size", 0xa1, 24)...)
 	out = append(out, small("ip_version", 0xa1, 6)...)
 	out = append(out, small("binary_format_major_version", 0xa1, 2)...)
@@ -78,7 +78,9 @@ func Database(t testing.TB, countries map[string][]string) []byte {
 }
 
 // str encodes strings of up to 28 bytes, which is all there are here.
-func str(s string) []byte { return append([]byte{0x40 | byte(len(s))}, s...) }
+func str(s string) []byte {
+	return append([]byte{0x40 | byte(len(s))}, s...) // #nosec G115 -- see above.
+}
 
 func field(name string, value []byte) []byte { return append(str(name), value...) }
 

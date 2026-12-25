@@ -36,6 +36,25 @@ func TestCountryRangesFromDatabase(t *testing.T) {
 	}
 }
 
+// Some databases give reserved space a country. Blocking that country would
+// cut off loopback, private networks and IPv6 neighbour discovery.
+func TestCountryRangesLeaveOutReservedSpace(t *testing.T) {
+	reserved := []string{"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/3", "4000::/2", "8000::/1"}
+	db := geoiptest.Database(t, map[string][]string{"RO": append([]string{"192.0.2.0/24", "2001:db8::/32"}, reserved...)})
+	var out bytes.Buffer
+	if _, err := WriteCountryRanges(&out, db, []string{"RO"}); err != nil {
+		t.Fatal(err)
+	}
+	if want := "RO 192.0.2.0/24\nRO 2001:db8::/32\n"; out.String() != want {
+		t.Errorf("got:\n%s\nwant:\n%s", out.String(), want)
+	}
+	for _, r := range append(reserved, "10.1.0.0/16", "fe80::/10", "::1/128", "8.0.0.0/5", "2000::/2") {
+		if got, err := ParseCountryRanges([]byte("RO "+r+"\n"), []string{"RO"}); err == nil {
+			t.Errorf("%s: accepted as %v", r, got)
+		}
+	}
+}
+
 func TestCountryRangesDamagedDatabase(t *testing.T) {
 	db := geoiptest.Database(t, map[string][]string{"RO": {"192.0.2.0/24"}})
 	for name, data := range map[string][]byte{"empty": nil, "cut": db[:len(db)/2], "not one": []byte("<html>")} {

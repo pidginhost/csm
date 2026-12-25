@@ -132,6 +132,7 @@ The addresses come from the MaxMind GeoLite2 database, so country blocking needs
 - After you change `country_block`, run `csm firewall update-geoip` and then `csm firewall restart`.
 - With MaxMind credentials and `geoip.auto_update` on, the daemon refreshes the lists at every GeoIP update and loads changed ones. The first update runs 5 minutes after the daemon starts.
 - `country_db_path` names another folder for the lists, for example for lists of your own: `XX.cidr` for IPv4 and `XX.cidr6` for IPv6, one range per line. The daemon does not write there. `csm firewall update-geoip` does, and replaces lists of the same name.
+- Only public addresses go into a list. Private and reserved ranges stay open, whatever country the database gives for them.
 - A new list with less than half of the addresses of the previous one is refused, and the previous one stays. The command reports it and exits with an error. To accept the new list, delete the old file and run the command again.
 - A country without a list is not blocked. The firewall log, `csm validate` and `csm doctor` name such countries.
 
