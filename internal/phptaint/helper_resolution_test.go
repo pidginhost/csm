@@ -139,3 +139,22 @@ func TestHelperAlternativeArguments(t *testing.T) {
 		"through two imported wrappers": "namespace B { function outer(){ return \\A\\w(); } eval(outer()); } namespace A { " + getHelper + "function w(){return @get('URL');} }",
 	})
 }
+
+// A helper that passes an array on to itself makes a new one each time. Only
+// new contents are worth another look, or ordinary code runs into the limit.
+func TestHelperRecursionSettlesOnArrays(t *testing.T) {
+	requireHelperLow(t, map[string]string{
+		"element written": "function get($u,$a) { if ($x) { $a['k']='/l'; return get($u,$a); } return file_get_contents($u.$a['k']); } eval(get($y,[]));",
+		"appended":        "function get($u,$a) { if ($x) { $a[]=$u; return get($u,$a); } return file_get_contents($a[0]); } eval(get($y,[]));",
+		"list grows":      "function get($u,$a) { if ($x) return get($u,[...$a,'/l']); return file_get_contents($a[0]); } eval(get($y,[]));",
+		"nested deeper":   "function get($u,$a) { if ($x) return get($u,[$a,$u]); return file_get_contents($a[1]); } eval(get($y,[]));",
+		"executed":        "function run($u,$a) { if ($x) { $a['k'][]=$u; run($u,$a); } eval(file_get_contents($a['k'][0])); } run($y,[]);",
+		"request passed":  "function get($u,$a) { if ($x) { $a['k']=$_GET; return get($u,$a); } return file_get_contents($u); } eval(get($y,[]));",
+	})
+	requireHelperFlow(t, ConfidenceHigh, map[string]string{
+		"found on the third call": "function get($a,$n) { if ($n) return get(['u'=>$a['v'],'v'=>$a['w'],'w'=>'/l'],$n-1); return file_get_contents($a['u']); } eval(@get(['u'=>'/a','v'=>'/b','w'=>'URL'],2));",
+		"keys rotate":             "function get($a,$n) { if ($n) return get(['u'=>$a['v'],'v'=>$a['w'],'w'=>$a['x'],'x'=>$a['u']],$n-1); return file_get_contents($a['u']); } eval(@get(['u'=>'/a','v'=>'/b','w'=>'/c','x'=>'URL'],3));",
+		"nested keys rotate":      "function get($a,$n) { if ($n) { $o=$a['o']; return get(['o'=>['u'=>$o['v'],'v'=>$o['w'],'w'=>$o['x'],'x'=>$o['u']]],$n-1); } return file_get_contents($a['o']['u']); } eval(@get(['o'=>['u'=>'/a','v'=>'/b','w'=>'/c','x'=>'URL']],3));",
+		"nested":                  "function get($a,$n) { if ($n) { $a['o']['u']=$a['o']['v']; return get($a,$n-1); } return file_get_contents($a['o']['u']); } eval(@get(['o'=>['u'=>'/a','v'=>'URL']],2));",
+	})
+}

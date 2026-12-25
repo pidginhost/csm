@@ -3,6 +3,7 @@ package phptaint
 import (
 	"bytes"
 	"context"
+	"hash/maphash"
 	"strconv"
 	"strings"
 
@@ -142,6 +143,7 @@ type pathGraph struct {
 	helpers      *helperIndex
 	frames       map[ast.Vertex]*frame // the unbound frame of each declaration
 	bound        map[frameKey]*frame   // the frames of calls
+	repeatSeed   maphash.Seed
 	parameters   map[ast.Vertex]map[string]parameter
 	loose        bool                 // some call passes arguments that could not be matched
 	exprs        map[ast.Vertex]int32 // expressions of unbound frames
@@ -176,7 +178,7 @@ func newPathGraph(ctx context.Context, index *definitionIndex, tree declTree, ca
 		ctx: ctx, index: index, tree: tree, calls: calls,
 		relations: newRelationTable(),
 		members:   map[nodeMember]bool{}, exprs: map[ast.Vertex]int32{},
-		frames: map[ast.Vertex]*frame{}, bound: map[frameKey]*frame{}, parameters: map[ast.Vertex]map[string]parameter{}, writes: map[int32]int32{}, constants: map[string]int32{},
+		frames: map[ast.Vertex]*frame{}, bound: map[frameKey]*frame{}, repeatSeed: maphash.MakeSeed(), parameters: map[ast.Vertex]map[string]parameter{}, writes: map[int32]int32{}, constants: map[string]int32{},
 		classMembers: map[classMember]int32{},
 		nested:       map[siteKey]int32{}, defined: make([]bool, len(index.definitions)),
 		maxState: maxLocalityState, maxSteps: maxLocalitySteps,

@@ -267,7 +267,7 @@ func (r *routeFinder) add(routes []route, at route) []route {
 
 // Visit calls to self until no call receives a new tuple of arguments.
 func (g *pathGraph) recur(frames []*frame, repeats []int32) []*frame {
-	seen := map[string]bool{}
+	seen := map[uint64]bool{}
 	for j := 0; j < len(frames); j++ {
 		for _, repeat := range repeats {
 			if !g.step() {
@@ -277,7 +277,7 @@ func (g *pathGraph) recur(frames []*frame, repeats []int32) []*frame {
 			if g.err != nil {
 				return frames
 			}
-			key := g.repeatKey(repeat, f)
+			key := g.repeatKey(f)
 			if g.err != nil {
 				return frames
 			}

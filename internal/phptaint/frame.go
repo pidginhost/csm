@@ -1,7 +1,8 @@
 package phptaint
 
 import (
-	"encoding/binary"
+	"hash/maphash"
+	"slices"
 	"strconv"
 
 	"github.com/VKCOM/php-parser/pkg/ast"
@@ -69,47 +70,94 @@ func (g *pathGraph) enter(call int32, outer *frame) *frame {
 	return f
 }
 
-// A recursive call can stop when the same site sees the same tuple of
-// argument values again. Compare after propagation, including array sites.
-// Joining each parameter independently would invent new combinations.
-func (g *pathGraph) repeatKey(call int32, f *frame) string {
-	buf := binary.LittleEndian.AppendUint32(nil, uint32(call)) // #nosec G115 -- index in helpers.calls
-	// A literal creates a fresh array site every time. Its keys and
-	// order are fixed by the call syntax, so compare its values instead.
-	var values []ast.Vertex
-	for _, n := range f.args.args {
-		if !g.step() {
-			return ""
-		}
-		if a, ok := n.(*ast.Argument); ok {
-			values = append(values, a.Expr)
-		}
+// maxRepeatDepth is how many levels of arrays, with the arguments as the first,
+// tell repeated calls apart. Deeper changes are recorded as not followed.
+const maxRepeatDepth = 4
+
+// repeatKey identifies the arguments of a call. A recursion can stop when it
+// gets the same arguments again. Compare them after propagation and together: joining each parameter on its
+// own would invent new combinations. Arrays compare by their contents, since a
+// helper that changes one makes a new array on every call.
+func (g *pathGraph) repeatKey(f *frame) uint64 {
+	k := repeatKeys{g: g, seed: g.repeatSeed, sites: map[siteDepth]uint64{}}
+	return k.value(f.args.node, maxRepeatDepth)
+}
+
+type siteDepth struct {
+	site  int32
+	depth int
+}
+
+type repeatKeys struct {
+	g     *pathGraph
+	seed  maphash.Seed
+	sites map[siteDepth]uint64
+}
+
+func (k *repeatKeys) value(node int32, depth int) uint64 {
+	g := k.g
+	if !g.step() {
+		return 0
 	}
-	for len(values) > 0 {
-		if !g.grow() {
-			return ""
-		}
-		expr := values[len(values)-1]
-		values = values[:len(values)-1]
-		if array, ok := expr.(*ast.ExprArray); ok {
-			if !g.work(1 + len(array.Items)) {
-				return ""
-			}
-			values = append(values, itemValues(array.Items)...)
-			continue
-		}
-		v := g.nodes[g.expr(expr, f.args.scope)]
-		buf = binary.LittleEndian.AppendUint32(buf, uint32(v.relation)) // #nosec G115 -- nonnegative relation ID
-		buf = append(buf, byte(v.starts))
-		for m := v.firstSite; m != 0; m = g.memberships[m-1].next {
-			if !g.grow() {
-				return ""
-			}
-			buf = binary.LittleEndian.AppendUint32(buf, uint32(g.memberships[m-1].site)+1) // #nosec G115 -- bounded by maxState
-		}
-		buf = binary.LittleEndian.AppendUint32(buf, 0)
+	v := g.nodes[node]
+	var arrays []uint64
+	for m := v.firstSite; m != 0 && g.step(); m = g.memberships[m-1].next {
+		arrays = append(arrays, k.array(g.memberships[m-1].site, depth))
 	}
-	return string(buf)
+	// Neither the order nor the number of equal arrays matters.
+	slices.Sort(arrays)
+	parts := append([]uint64{uint64(v.relation), uint64(v.starts)}, slices.Compact(arrays)...) // #nosec G115 -- nonnegative relation ID
+	return k.join(parts)
+}
+
+func (k *repeatKeys) array(id int32, depth int) uint64 {
+	g := k.g
+	at := siteDepth{id, depth}
+	if key, ok := k.sites[at]; ok {
+		return key
+	}
+	site := g.sites[id]
+	if id == g.serverSite || site.any == g.request {
+		return k.join([]uint64{1, uint64(id)}) // #nosec G115 -- nonnegative index
+	}
+	if depth == 0 {
+		g.loose = true
+		return 0
+	}
+	if !g.grow() {
+		return 0
+	}
+	parts := []uint64{2, k.value(site.any, depth-1), k.value(site.unkeyed, depth-1), k.value(site.numeric, depth-1)}
+	if site.unordered {
+		parts[0] = 3
+	}
+	if view := site.projection; view != nil {
+		parts = append(parts, uint64(int64(view.offset)+1)) // #nosec G115 -- offset is -1 or more
+		site = g.sites[view.site]
+	}
+	for _, n := range site.numbers {
+		parts = append(parts, k.value(n, depth-1))
+	}
+	var keyed []uint64
+	for text, n := range site.keyed {
+		if !g.work(1 + len(text)/64) {
+			return 0
+		}
+		keyed = append(keyed, k.join([]uint64{maphash.String(k.seed, text), k.value(n, depth-1)}))
+	}
+	slices.Sort(keyed)
+	key := k.join(append(parts, keyed...))
+	k.sites[at] = key
+	return key
+}
+
+func (k *repeatKeys) join(parts []uint64) uint64 {
+	var h maphash.Hash
+	h.SetSeed(k.seed)
+	for _, part := range parts {
+		maphash.WriteComparable(&h, part)
+	}
+	return h.Sum64()
 }
 
 func (g *pathGraph) reserve(units int) bool {
