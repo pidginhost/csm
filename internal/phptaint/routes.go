@@ -79,14 +79,19 @@ func (p *filePaths) resolveFetches(ctx context.Context, all *scopeFacts) (resolv
 			continue
 		}
 		switch value := r.nodes[paths[i]]; {
-		case r.relations.remote(value.relation):
+		case r.relations.remote(value.relation) || r.relations.remote(r.plainOf(paths[i])):
 			basis := BasisLiteral
 			if !r.relations.remote(r.plainOf(paths[i])) {
 				basis = BasisDecoded
 				decodedBody = decodedBody || r.fetchScopes[i] != nil
 			}
 			out.returned[span] = setOf(directGrade(ConfidenceHigh, basis))
-		case value.starts&startsRequest != 0:
+			// A decoded proof is scoped to a declaration. Keep the independent
+			// request proof for callers that only have a bare-name summary.
+			if basis == BasisDecoded && (value.starts|value.plainStarts)&startsRequest != 0 {
+				out.returned.raise(span, setOf(directGrade(ConfidenceHigh, BasisRequest)))
+			}
+		case (value.starts|value.plainStarts)&startsRequest != 0:
 			out.returned[span] = setOf(directGrade(ConfidenceHigh, BasisRequest))
 		case value.starts&startsParam != 0:
 			open = append(open, int32(i)) // #nosec G115 -- bounded by maxCollectedNodes
@@ -161,7 +166,7 @@ func (r *routeFinder) followCallers(open []int32, out resolvedPaths) error {
 		next := routes[:0]
 		for _, at := range routes {
 			value := r.nodes[at.path]
-			if !r.relations.remote(value.relation) && value.starts&startsRequest == 0 {
+			if !r.relations.remote(value.relation) && !r.relations.remote(r.plainOf(at.path)) && (value.starts|value.plainStarts)&startsRequest == 0 {
 				if value.starts&startsParam != 0 {
 					next = append(next, at)
 				}

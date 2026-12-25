@@ -331,7 +331,7 @@ The path does not have to be written in the call. The analyzer follows it throug
 | `implode`, `join` | With a list whose order is known. |
 | `str_replace` | With one text each to search, to insert and to search in. |
 
-CSM computes the same result as PHP and runs no code from the file. A function of the same name defined in the file is followed as an ordinary function instead. Text built with several `.=` lines is followed when the lines directly follow each other.
+CSM computes the same result as PHP and runs no code from the file. A function of the same name defined in the file is followed as an ordinary function instead. Consecutive `.=` statements build one text. Each statement reads the text built so far. When a list repeats a key, decoding uses its last value at its original position.
 
 Each call of a helper is judged by its own arguments. If one call passes a remote address, another call of the same helper with a local path stays unresolved. When two classes define a method with the same name, calls to that method are not followed.
 

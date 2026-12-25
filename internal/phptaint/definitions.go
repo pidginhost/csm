@@ -107,9 +107,10 @@ func (j *nameJoiner) exhausted() bool { return j.left < 0 }
 // with.
 type definitionIndex struct {
 	top         []ast.Vertex
-	runs        map[ast.Vertex][]ast.Vertex // what $x = a; $x .= b; ... joins, by the first statement
-	appended    map[ast.Vertex]ast.Vertex   // the appends of the runs, to that first statement
-	reads       map[ast.Vertex][]ast.Vertex // reads of the target inside an append RHS
+	runs        map[ast.Vertex][]ast.Vertex          // what $x = a; $x .= b; ... joins, by the first statement
+	appended    map[ast.Vertex]ast.Vertex            // the appends of the runs, to that first statement
+	reads       map[ast.Vertex]*ast.ExprAssignConcat // read to its enclosing append
+	selfRead    map[ast.Vertex]bool                  // append right sides that read the target
 	joiner      *nameJoiner
 	incomplete  bool // a declaration or import could not be indexed
 	definitions []definition
@@ -137,9 +138,15 @@ type definitionVisitor struct {
 	calls   resolvedCallIndex
 	defines []constantDefine
 	// declared holds the bare names of the file's functions and methods.
-	declared   map[string]bool
-	appendRHS  ast.Vertex
-	appendName string
+	declared map[string]bool
+	appends  []appendScope
+}
+
+// A nested declaration hides an outer append only until that declaration ends.
+type appendScope struct {
+	nodeSpan
+	append *ast.ExprAssignConcat
+	name   string
 }
 
 // constantDefine is a define() call waiting for its scope.
@@ -175,7 +182,8 @@ func indexDefinitions(root ast.Vertex, tree declTree, calls resolvedCallIndex) *
 		contexts:    map[ast.Vertex]*nameContext{},
 		runs:        map[ast.Vertex][]ast.Vertex{},
 		appended:    map[ast.Vertex]ast.Vertex{},
-		reads:       map[ast.Vertex][]ast.Vertex{},
+		reads:       map[ast.Vertex]*ast.ExprAssignConcat{},
+		selfRead:    map[ast.Vertex]bool{},
 	}
 	if file, ok := root.(*ast.Root); ok {
 		index.top = file.Stmts
@@ -340,24 +348,50 @@ func (v *definitionVisitor) ExprAssignCoalesce(n *ast.ExprAssignCoalesce) {
 func (v *definitionVisitor) ExprAssignConcat(n *ast.ExprAssignConcat) {
 	v.define(defineConcat, n, n.Var, n.Expr)
 	if target, ok := n.Var.(*ast.ExprVariable); ok && v.index.appended[n] != nil {
-		v.appendName = varName(target.Name)
-		v.appendRHS = n.Expr
+		if span, ok := spanOf(n.Expr); ok {
+			v.trimAppends(span.start)
+			v.appends = append(v.appends, appendScope{span, n, varName(target.Name)})
+		}
 	}
 }
 
-// A read on the right of an append sees the prefix built so far.
-func (v *definitionVisitor) ExprVariable(n *ast.ExprVariable) {
-	rhs := v.appendRHS
-	if rhs == nil {
+func (v *definitionVisitor) trimAppends(start int) {
+	for len(v.appends) > 0 && start >= v.appends[len(v.appends)-1].end {
+		v.appends = v.appends[:len(v.appends)-1]
+	}
+}
+
+func (v *definitionVisitor) hideAppend(n ast.Vertex) {
+	if span, ok := spanOf(n); ok {
+		v.trimAppends(span.start)
+		if len(v.appends) > 0 {
+			v.appends = append(v.appends, appendScope{nodeSpan: span})
+		}
+	}
+}
+
+func (v *definitionVisitor) appendRead(n, name ast.Vertex) {
+	if len(v.appends) == 0 {
 		return
 	}
-	span, _ := spanOf(rhs)
-	read, _ := spanOf(n)
-	if read.start >= span.end {
-		v.appendRHS = nil
-	} else if read.start >= span.start && varName(n.Name) == v.appendName {
-		v.index.reads[rhs] = append(v.index.reads[rhs], n)
+	read, ok := spanOf(n)
+	if !ok {
+		return
 	}
+	v.trimAppends(read.start)
+	if len(v.appends) == 0 {
+		return
+	}
+	current := v.appends[len(v.appends)-1]
+	if current.append != nil && read.start >= current.start && read.end <= current.end && varName(name) == current.name {
+		v.index.reads[n] = current.append
+		v.index.selfRead[current.append.Expr] = true
+	}
+}
+
+func (v *definitionVisitor) ExprVariable(n *ast.ExprVariable) { v.appendRead(n, n.Name) }
+func (v *definitionVisitor) ScalarEncapsedStringVar(n *ast.ScalarEncapsedStringVar) {
+	v.appendRead(n, n.Name)
 }
 
 func (v *definitionVisitor) ExprAssignReference(n *ast.ExprAssignReference) {
@@ -502,7 +536,7 @@ func (v *definitionVisitor) StmtGlobal(n *ast.StmtGlobal) {
 }
 
 func (v *definitionVisitor) ExprClosure(n *ast.ExprClosure) {
-	v.appendRHS = nil
+	v.hideAppend(n)
 	for _, param := range n.Params {
 		if p, ok := param.(*ast.Parameter); ok {
 			v.define(defineBinding, p, p.Var, nil)
@@ -517,7 +551,7 @@ func (v *definitionVisitor) ExprClosure(n *ast.ExprClosure) {
 }
 
 func (v *definitionVisitor) ExprArrowFunction(n *ast.ExprArrowFunction) {
-	v.appendRHS = nil
+	v.hideAppend(n)
 	for _, param := range n.Params {
 		if p, ok := param.(*ast.Parameter); ok {
 			v.define(defineBinding, p, p.Var, nil)
@@ -621,6 +655,7 @@ func (v *definitionVisitor) ExprClassConstFetch(n *ast.ExprClassConstFetch) {
 }
 
 func (v *definitionVisitor) StmtClass(n *ast.StmtClass) {
+	v.hideAppend(n)
 	v.class(n, n.Name, append([]ast.Vertex{n.Extends}, n.Implements...), n.Stmts)
 	class := v.index.classes[n]
 	class.parent = v.names.className(n.Extends)

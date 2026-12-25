@@ -53,11 +53,12 @@ func undecidedFetches(all *scopeFacts) []*ast.ExprFunctionCall {
 // pathNode is one value: an expression, a variable of one scope, a constant or
 // the elements of an array. Its facts only grow.
 type pathNode struct {
-	relation  int32
-	firstLink int32 // 1-based index into links
-	firstSite int32 // 1-based index into memberships
-	starts    starts
-	queued    bool
+	relation    int32
+	firstLink   int32 // 1-based index into links
+	firstSite   int32 // 1-based index into memberships
+	starts      starts
+	plainStarts starts // path beginnings without decoder results
+	queued      bool
 }
 
 type linkKind uint8
@@ -94,6 +95,7 @@ type arraySite struct {
 	keyed        map[string]int32
 	numeric      int32   // writes to an unknown nonnegative index, e.g. $a[]
 	numbers      []int32 // numeric elements in literal insertion order
+	plainOnly    bool    // reached through an intermediate or overwritten value
 	unordered    bool    // the numeric order depends on prior writes or spreads
 	projection   *spreadView
 	unpacked     int32 // solved call arguments held by a variadic parameter
@@ -254,7 +256,7 @@ func (g *pathGraph) node(relation int32, s starts) int32 {
 	if !g.grow() {
 		return 0
 	}
-	g.nodes = append(g.nodes, pathNode{relation: relation, starts: s})
+	g.nodes = append(g.nodes, pathNode{relation: relation, starts: s, plainStarts: s})
 	return int32(len(g.nodes) - 1) // #nosec G115 -- bounded by maxState
 }
 
@@ -330,7 +332,7 @@ func (g *pathGraph) link(from int32, l pathLink) {
 }
 
 // join adds facts to a node.
-func (g *pathGraph) join(node, relation int32, s starts) { g.joinPlain(node, relation, relation, s) }
+func (g *pathGraph) join(node, relation int32, s starts) { g.joinPlain(node, relation, relation, s, s) }
 
 func (g *pathGraph) plainOf(node int32) int32 {
 	if plain, ok := g.plain[node]; ok {
@@ -339,13 +341,15 @@ func (g *pathGraph) plainOf(node int32) int32 {
 	return g.nodes[node].relation
 }
 
-func (g *pathGraph) joinPlain(node, relation, plain int32, s starts) {
+func (g *pathGraph) joinPlain(node, relation, plain int32, s, plainStarts starts) {
 	if !g.step() {
 		return
 	}
-	if s&(startsCut|startsGrown) != 0 && g.texts.muted[node] {
-		s &^= startsCut | startsGrown
+	if g.texts.muted[node] {
+		relation = relUnknown
+		s = startsOther | s&startsParam
 	}
+	plainStarts &^= startsCut | startsGrown
 	n := &g.nodes[node]
 	united, err := g.relations.union(n.relation, relation)
 	old := g.plainOf(node)
@@ -357,10 +361,11 @@ func (g *pathGraph) joinPlain(node, relation, plain int32, s starts) {
 		g.err = err
 		return
 	}
-	if united == n.relation && merged == old && n.starts|s == n.starts {
+	if united == n.relation && merged == old && n.starts|s == n.starts && n.plainStarts|plainStarts == n.plainStarts {
 		return
 	}
 	n.relation, n.starts = united, n.starts|s
+	n.plainStarts |= plainStarts
 	if merged != united {
 		g.plain[node] = merged
 	} else {
@@ -388,9 +393,10 @@ func (g *pathGraph) passFacts(from int32, l pathLink) {
 	}
 	switch l.kind {
 	case linkCopy:
-		g.joinPlain(l.to, n.relation, g.plainOf(from), n.starts)
+		g.joinPlain(l.to, n.relation, g.plainOf(from), n.starts, n.plainStarts)
 	case linkBuilt:
-		g.joinPlain(l.to, n.relation, relUnknown, n.starts)
+		g.foldInput(l.to, n.starts)
+		g.joinPlain(l.to, n.relation, relUnknown, n.starts, startsOther)
 	case linkFold:
 		g.foldInput(g.texts.folds[l.to].out, n.starts)
 	case linkImplode:
@@ -405,7 +411,7 @@ func (g *pathGraph) passFacts(from int32, l pathLink) {
 			}
 			return relUnknown
 		}
-		g.joinPlain(l.to, derived(n.relation), derived(g.plainOf(from)), startsOther|n.starts&(startsRequest|startsParam))
+		g.joinPlain(l.to, derived(n.relation), derived(g.plainOf(from)), startsOther|n.starts&(startsRequest|startsParam), startsOther|n.plainStarts&(startsRequest|startsParam))
 	case linkLeft, linkRight:
 		first, second := n, g.nodes[l.other]
 		plain, other := g.plainOf(from), g.plainOf(l.other)
@@ -426,7 +432,7 @@ func (g *pathGraph) passFacts(from int32, l pathLink) {
 			g.err = err
 			return
 		}
-		g.joinPlain(l.to, relation, plain, first.starts.then(second.starts))
+		g.joinPlain(l.to, relation, plain, first.starts.then(second.starts), first.plainStarts.then(second.plainStarts))
 	default:
 		// A parameter can be an array only the caller knows.
 		if n.starts&startsParam != 0 {
@@ -457,7 +463,7 @@ func (g *pathGraph) passSite(site int32, l pathLink) {
 	case linkSpread:
 		g.spread(l.to, site, l.other)
 	case linkAnyElement:
-		if site != g.serverSite {
+		if !g.isServerSite(site) {
 			g.link(g.sites[site].any, pathLink{kind: linkCopy, to: l.to})
 		}
 	case linkElement:
@@ -469,8 +475,12 @@ func (g *pathGraph) passSite(site int32, l pathLink) {
 	}
 }
 
+func (g *pathGraph) isServerSite(site int32) bool {
+	return site == g.serverSite || g.sites[site].plainOnly && site == g.texts.plainSites[g.serverSite]
+}
+
 func (g *pathGraph) spread(to, site, offset int32) {
-	if site == g.serverSite {
+	if g.isServerSite(site) {
 		g.member(to, site)
 		return
 	}
@@ -499,9 +509,13 @@ func (g *pathGraph) passElement(site int32, key string, to int32) {
 	if !g.work(1 + len(key)/64) {
 		return
 	}
-	if site == g.serverSite {
+	if g.isServerSite(site) {
 		if requestServerKeys[key] || strings.HasPrefix(key, "HTTP_") && len(key) > 5 {
-			g.join(to, relUnknown, startsRequest)
+			if g.sites[site].plainOnly {
+				g.joinPlain(to, relUnknown, relUnknown, startsOther, startsRequest)
+			} else {
+				g.join(to, relUnknown, startsRequest)
+			}
 		}
 		return
 	}
@@ -569,6 +583,12 @@ func (g *pathGraph) solve() error {
 			// earlier sees it here, and a later link sees it in link().
 			m := g.joined[len(g.joined)-1]
 			g.joined = g.joined[:len(g.joined)-1]
+			if g.texts.muted[m.node] {
+				m.site = g.plainSite(m.site)
+				if g.err != nil {
+					return g.err
+				}
+			}
 			g.memberships = append(g.memberships, membership{site: m.site, next: g.nodes[m.node].firstSite})
 			g.nodes[m.node].firstSite = int32(len(g.memberships)) // #nosec G115 -- bounded by maxState
 			for l := g.nodes[m.node].firstLink; l != 0 && g.step(); l = g.links[l-1].next {
@@ -578,6 +598,18 @@ func (g *pathGraph) solve() error {
 			at := g.texts.queue[0]
 			g.texts.queue = g.texts.queue[1:]
 			g.publishText(at)
+		case len(g.texts.withheld) > 0:
+			// Wait for replacements and complete runs to settle. If no text
+			// survived, signal the loss only to downstream decoders.
+			for _, whole := range g.texts.withheld {
+				if !g.step() {
+					break
+				}
+				if g.texts.count[whole] == 0 && g.nodes[whole].starts&(startsCut|startsParam) == 0 {
+					g.join(whole, relNone, startsGrown)
+				}
+			}
+			g.texts.withheld = nil
 		case g.index.joiner.exhausted():
 			// A failed lookup cannot invalidate unrelated proofs.
 			// Finish propagating them before reporting the gap.
@@ -620,7 +652,7 @@ func (g *pathGraph) expr(e ast.Vertex, scope *frame) int32 {
 			if !g.chargeName(v.Name) || scope.args.scope != nil && !g.grow() {
 				return 0
 			}
-			node = g.variable(scope, varName(v.Name))
+			node = g.readVariable(scope, v, varName(v.Name))
 		case *ast.ScalarString, *ast.ScalarEncapsed, *ast.ScalarHeredoc,
 			*ast.ScalarEncapsedStringVar, *ast.ExprCastString, *ast.ExprBinaryConcat, *ast.ExprAssignConcat,
 			*ast.ExprTernary, *ast.ExprBinaryCoalesce, *ast.ExprAssignCoalesce, *ast.ExprMatch:
@@ -678,7 +710,7 @@ func (g *pathGraph) build(e ast.Vertex, scope *frame, node int32) {
 		if !g.chargeName(v.Name) {
 			return
 		}
-		name := g.variable(scope, varName(v.Name))
+		name := g.readVariable(scope, v, varName(v.Name))
 		if v.Dim == nil {
 			g.link(name, pathLink{kind: linkCopy, to: node})
 			return
@@ -738,7 +770,7 @@ func (g *pathGraph) build(e ast.Vertex, scope *frame, node int32) {
 
 // quoted removes the delimiters of a string literal, and returns which.
 func quoted(text []byte) ([]byte, byte) {
-	if len(text) >= 3 && lowerASCII(text[0]) == 'b' && text[1] == '"' {
+	if len(text) >= 3 && lowerASCII(text[0]) == 'b' && (text[1] == '"' || text[1] == '\'') {
 		text = text[1:]
 	}
 	if n := len(text); n >= 2 && text[0] == text[n-1] && (text[0] == '\'' || text[0] == '"') {
@@ -958,19 +990,48 @@ func (g *pathGraph) unsetStart() int32 {
 	return node
 }
 
+// A fetch or nested assignment can schedule a read before the run itself.
+// Give that read a stable node and connect it when the prefix is ready.
+func (g *pathGraph) readVariable(scope *frame, read ast.Vertex, name string) int32 {
+	base := g.variable(scope, name)
+	if !g.texts.on {
+		return base
+	}
+	appendExpr := g.index.reads[read]
+	if appendExpr == nil || len(g.run(g.index.appended[appendExpr], scope)) == 0 {
+		return base
+	}
+	return g.prefixRead(scope, appendExpr.Expr, base)
+}
+
+// All reads in one append must pick the same prefix alternative.
+func (g *pathGraph) prefixRead(scope *frame, part ast.Vertex, base int32) int32 {
+	if node, ok := scope.prefixes[part]; ok {
+		return node
+	}
+	if !g.grow() {
+		return 0
+	}
+	if scope.prefixes == nil {
+		scope.prefixes = map[ast.Vertex]int32{}
+	}
+	node := g.node(relNone, 0)
+	scope.prefixes[part] = node
+	g.link(g.withoutText(base), pathLink{kind: linkCopy, to: node})
+	g.texts.withheld = append(g.texts.withheld, node)
+	return node
+}
+
 // runText passes the whole run to decoders. Keep the existing unordered
 // append relations separately so ordinary path proofs survive.
 func (g *pathGraph) runText(scope *frame, target ast.Vertex, prefix int32, parts []ast.Vertex) int32 {
 	base := g.expr(target, scope)
 	for _, part := range parts {
-		for _, read := range g.index.reads[part] {
-			if !g.grow() {
-				return 0
-			}
-			scope.exprs[read] = prefix
-		}
 		if g.err != nil {
 			return 0
+		}
+		if g.index.selfRead[part] {
+			g.link(prefix, pathLink{kind: linkCopy, to: g.prefixRead(scope, part, base)})
 		}
 		value := g.expr(part, scope)
 		unordered := g.node(relNone, 0)
@@ -981,6 +1042,7 @@ func (g *pathGraph) runText(scope *frame, target ast.Vertex, prefix int32, parts
 		g.pair(next, prefix, value)
 		prefix = next
 	}
+	g.texts.withheld = append(g.texts.withheld, prefix)
 	return prefix
 }
 

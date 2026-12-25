@@ -52,14 +52,15 @@ type textFacts struct {
 	joins    map[[2]int32]int32
 	seed     maphash.Seed
 
-	has       map[nodeText]bool
-	count     map[int32]int
-	first     map[int32]int32 // 1-based index into links, published texts only
-	links     []textLink
-	queue     []nodeText
-	muted     map[int32]bool  // values that only pass on their relation
-	overrides map[int32]int32 // last write to a repeated list key, for implode
-	work      int
+	has        map[nodeText]bool
+	count      map[int32]int
+	first      map[int32]int32 // 1-based index into links, published texts only
+	links      []textLink
+	queue      []nodeText
+	withheld   []int32         // values awaiting complete texts
+	muted      map[int32]bool  // values that only pass on their relation
+	plainSites map[int32]int32 // array views that only supply plain relations
+	work       int
 
 	folds    []foldSite
 	results  map[foldKey]foldResult
@@ -98,13 +99,13 @@ func newTextFacts(calls resolvedCallIndex) textFacts {
 	t := textFacts{
 		values: make([]textValue, 2), literals: map[uint64]int32{}, joins: map[[2]int32]int32{}, seed: maphash.MakeSeed(),
 		has: map[nodeText]bool{}, count: map[int32]int{}, first: map[int32]int32{}, muted: map[int32]bool{},
-		results: map[foldKey]foldResult{}, overrides: map[int32]int32{},
+		results: map[foldKey]foldResult{}, plainSites: map[int32]int32{},
 	}
 	for _, call := range calls.sites {
 		if _, function := call.node.(*ast.ExprFunctionCall); !function {
 			continue
 		}
-		if _, decoder := stringDecoders[call.name]; decoder || call.name == "str_replace" || call.name == "implode" || call.name == "join" {
+		if _, decoder := stringDecoders[call.name]; decoder || call.name == "chr" || call.name == "str_replace" || call.name == "implode" || call.name == "join" {
 			t.on = true
 			break
 		}
@@ -197,10 +198,9 @@ func (t *textFacts) bytes(id int32) []byte {
 	return out
 }
 
-// grows reports whether the value feeds back into itself through a join
-// or decoder. Equal bytes alone do not prove a loop, and decoding can
-// change every byte on each trip around one.
-func (g *pathGraph) grows(node int32) bool {
+// Only a cycle through the input that overflowed can explain the loss.
+// An unrelated append to the same variable must not hide a real limit.
+func (g *pathGraph) grows(node, input int32) bool {
 	type visit struct {
 		node    int32
 		changed bool
@@ -233,7 +233,7 @@ func (g *pathGraph) grows(node int32) bool {
 			if g.texts.muted[next.node] {
 				continue
 			}
-			if next.node == node && next.changed {
+			if next.node == input && next.changed {
 				return true
 			}
 			if !seen[next] {
@@ -255,6 +255,10 @@ func (g *pathGraph) withoutText(from int32) int32 {
 
 // addText records that node can hold a text.
 func (g *pathGraph) addText(node, text int32) {
+	g.offerText(node, text, node)
+}
+
+func (g *pathGraph) offerText(node, text, input int32) {
 	t := &g.texts
 	at := nodeText{node, text}
 	if !t.on || t.muted[node] || t.has[at] || g.err != nil {
@@ -264,7 +268,7 @@ func (g *pathGraph) addText(node, text int32) {
 	case text == 0 || !t.spend(1):
 		g.join(node, relNone, startsCut)
 	case t.count[node] >= maxTexts:
-		g.dropTexts(node)
+		g.dropTexts(node, input)
 	default:
 		t.has[at] = true
 		t.count[node]++
@@ -273,12 +277,15 @@ func (g *pathGraph) addText(node, text int32) {
 }
 
 // dropTexts marks a value that can hold more than is recorded.
-func (g *pathGraph) dropTexts(node int32) {
-	if g.nodes[node].starts&(startsCut|startsGrown) != 0 {
+func (g *pathGraph) dropTexts(node, input int32) {
+	// A growing cycle can fill the node before independent alternatives
+	// arrive. Those later losses still count as a limit.
+	s := g.nodes[node].starts
+	if s&startsCut != 0 || input == node && s&startsGrown != 0 {
 		return
 	}
 	why := startsCut
-	if g.grows(node) {
+	if g.grows(node, input) {
 		why = startsGrown
 	}
 	g.join(node, relNone, why)
@@ -309,7 +316,7 @@ func (g *pathGraph) passText(from, text int32, l pathLink) {
 	}
 	switch l.kind {
 	case linkCopy, linkBuilt:
-		g.addText(l.to, text)
+		g.offerText(l.to, text, from)
 	case linkLeft:
 		g.eachText(l.other, func(next int32) { g.joinTexts(l.to, text, next) })
 	case linkRight:
@@ -334,7 +341,7 @@ func (g *pathGraph) joinTexts(to, first, second int32) {
 	if text := t.join(first, second); text != 0 {
 		g.addText(to, text)
 	} else {
-		g.dropTexts(to)
+		g.dropTexts(to, to)
 	}
 }
 
@@ -342,12 +349,16 @@ func (g *pathGraph) joinTexts(to, first, second int32) {
 // in a heredoc; raw text has no escapes.
 func (g *pathGraph) literal(node int32, source []byte, quote byte, raw bool) {
 	text := source
+	var visible []byte
 	if !raw {
 		if !g.work(1 + len(source)/64) {
 			return
 		}
+		if quote != '\'' && bytes.IndexByte(source, '\\') >= 0 {
+			visible = bytes.Clone(source)
+		}
 		var ok bool
-		if text, ok = unescape(source, quote); !ok {
+		if text, ok = unescapeLiteral(source, quote, visible); !ok {
 			g.join(node, relUnknown, startsOther)
 			return
 		}
@@ -362,12 +373,12 @@ func (g *pathGraph) literal(node int32, source []byte, quote byte, raw bool) {
 		return
 	}
 	plain := relation
-	if len(text) != len(source) {
-		if plain, ok = g.literalRelation(source); !ok {
+	if visible != nil && len(text) != len(source) {
+		if plain, ok = g.literalRelation(visible); !ok {
 			return
 		}
 	}
-	g.joinPlain(node, relation, plain, startsOther)
+	g.joinPlain(node, relation, plain, startsOther, startsOther)
 	if g.texts.on {
 		g.addText(node, g.texts.literal(text))
 	}
@@ -634,11 +645,12 @@ func (t *textFacts) run(key foldKey, args int) ([]byte, error) {
 	}
 	if errors.Is(err, errDecodeOutput) {
 		t.decoded += limit
-		if limit < maxDecodedBytes {
-			return nil, errDecodeWork
-		}
 	}
 	t.decoded += len(out)
+	if t.decoded > maxDecodeWork || err == errDecodeOutput && limit < maxDecodedBytes {
+		t.decoded = maxDecodeWork
+		return nil, errDecodeWork
+	}
 	return out, err
 }
 
@@ -661,7 +673,7 @@ func (g *pathGraph) addDecoded(node int32, result foldResult) {
 	if result.text == emptyText {
 		s = startsEmpty
 	}
-	g.joinPlain(node, result.relation, relUnknown, s)
+	g.joinPlain(node, result.relation, relUnknown, s, startsOther)
 	g.addText(node, result.text)
 }
 
@@ -677,6 +689,9 @@ func (g *pathGraph) implodeInto(out, array, separator int32) {
 // concatenation, so unknown elements keep the known ones around them.
 func (g *pathGraph) implode(index, array int32) {
 	at, site := g.texts.implodes[index], g.sites[array]
+	if site.plainOnly {
+		return
+	}
 	_, spread := g.layouts[array]
 	if site.unordered || spread || site.unpacked != 0 || site.projection != nil || len(site.numbers) != len(site.keyed) || array == g.serverSite || site.any == g.request {
 		g.texts.undecoded = true
@@ -684,9 +699,6 @@ func (g *pathGraph) implode(index, array int32) {
 	}
 	text := g.emptyNode()
 	for i, element := range site.numbers {
-		if final, ok := g.texts.overrides[element]; ok {
-			element = final
-		}
 		if g.err != nil {
 			return
 		}

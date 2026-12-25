@@ -191,6 +191,7 @@ type compressedFormat func(in []byte) (header int, check func(rest, out []byte) 
 // DEFLATE window within one analysis, even for malformed streams.
 type inflateWork struct {
 	reader    io.ReadCloser
+	window    []byte
 	discarded int
 }
 
@@ -218,16 +219,33 @@ func inflate(format compressedFormat, in []byte, most, limit int, work *inflateW
 	rest := bytes.NewReader(in[header:])
 	if work.reader == nil {
 		work.reader = flate.NewReader(rest)
+		work.window = make([]byte, 32<<10)
 	} else if err := work.reader.(flate.Resetter).Reset(rest, nil); err != nil {
 		return nil, err
 	}
 	defer func() { _ = work.reader.Close() }()
 	php := inflateCapacity(len(in), most)
-	out, err := io.ReadAll(io.LimitReader(work.reader, int64(min(php, limit))+1))
+	// flate fills its window before it returns even a one-byte read.
+	// Count all bytes it produced, including a rejected final block.
+	var out []byte
+	for {
+		n, err := work.reader.Read(work.window)
+		total := len(out) + n
+		if total > limit && limit < php {
+			work.discarded += total - limit
+			return nil, errDecodeOutput
+		}
+		if total > php || err != nil && err != io.EOF {
+			work.discarded += total
+			return nil, errNotDecoded
+		}
+		out = append(out, work.window[:n]...)
+		if err == io.EOF {
+			break
+		}
+	}
 	switch {
-	case len(out) > limit && limit < php:
-		return nil, errDecodeOutput
-	case err != nil || len(out) > php || check != nil && !check(in[len(in)-rest.Len():], out):
+	case check != nil && !check(in[len(in)-rest.Len():], out):
 		work.discarded += len(out)
 		return nil, errNotDecoded
 	case check == nil && rest.Len() == 0:
@@ -307,6 +325,12 @@ func gzipFormat(in []byte) (int, func(rest, out []byte) bool) {
 // delimiter, or 0 in a heredoc. It reports false for a literal PHP cannot
 // parse. Text without a backslash is returned as it is.
 func unescape(text []byte, quote byte) ([]byte, bool) {
+	return unescapeLiteral(text, quote, nil)
+}
+
+// When supplied, plain is a copy of the literal with escapes masked out.
+// The last digit of a hex escape, for example, cannot start a scheme.
+func unescapeLiteral(text []byte, quote byte, plain []byte) ([]byte, bool) {
 	at := bytes.IndexByte(text, '\\')
 	if at < 0 {
 		return text, true
@@ -318,6 +342,7 @@ func unescape(text []byte, quote byte) ([]byte, bool) {
 			out = append(out, c)
 			continue
 		}
+		start := i
 		i++
 		c = text[i]
 		if quote == '\'' {
@@ -327,11 +352,9 @@ func unescape(text []byte, quote byte) ([]byte, bool) {
 			out = append(out, c)
 			continue
 		}
-		if plain := simpleEscapes[c]; plain != 0 && (c != '"' || quote == '"') {
-			out = append(out, plain)
-			continue
-		}
-		switch {
+		switch b := simpleEscapes[c]; {
+		case b != 0 && (c != '"' || quote == '"'):
+			out = append(out, b)
 		case '0' <= c && c <= '7':
 			value := 0
 			end := min(i+3, len(text))
@@ -362,6 +385,10 @@ func unescape(text []byte, quote byte) ([]byte, bool) {
 			out = appendCodePoint(out, value)
 		default:
 			out = append(out, '\\', c)
+			continue
+		}
+		if plain != nil {
+			clear(plain[start : i+1])
 		}
 	}
 	return out, true

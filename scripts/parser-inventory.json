@@ -508,6 +508,7 @@
     "internal/phptaint.inflate": "internal/phptaint.FuzzStringDecoders",
     "internal/phptaint.parseSource": "internal/phptaint.FuzzAnalyze",
     "internal/phptaint.unescape": "internal/phptaint.FuzzUnescape",
+    "internal/phptaint.unescapeLiteral": "internal/phptaint.FuzzUnescape",
     "internal/phptaintipc.DecodePayload": "internal/phptaintipc.FuzzWorkerPayload",
     "internal/phptaintipc.lookupJSONField": "internal/phptaintipc.FuzzWorkerPayload",
     "internal/phptaintipc.requireResultEvidenceKeys": "internal/phptaintipc.FuzzWorkerPayload",
