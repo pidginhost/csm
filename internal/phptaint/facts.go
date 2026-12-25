@@ -177,6 +177,7 @@ type factVisitor struct {
 	visitor.Null
 	f               *scopeFacts
 	functionAliases map[string]string
+	joinedNames     *nameJoiner
 	// exclude, when set, marks the position spans of nested declarations
 	// this scope must not absorb facts from. The library traverser recurses
 	// unconditionally through control-flow wrappers (if/while/switch/try/
@@ -216,13 +217,13 @@ func (v *factVisitor) StmtUse(n *ast.StmtUseList) {
 	for _, useNode := range n.Uses {
 		use, ok := useNode.(*ast.StmtUse)
 		if ok {
-			v.addFunctionAlias(n.Type, nil, use)
+			v.addFunctionAlias(n.Type, "", use)
 		}
 	}
 }
 
 func (v *factVisitor) StmtGroupUse(n *ast.StmtGroupUseList) {
-	prefix, _ := n.Prefix.(*ast.Name)
+	prefix := foldName(identifierText(n.Prefix))
 	for _, useNode := range n.Uses {
 		use, ok := useNode.(*ast.StmtUse)
 		if ok {
@@ -231,7 +232,7 @@ func (v *factVisitor) StmtGroupUse(n *ast.StmtGroupUseList) {
 	}
 }
 
-func (v *factVisitor) addFunctionAlias(listType ast.Vertex, prefix *ast.Name, use *ast.StmtUse) {
+func (v *factVisitor) addFunctionAlias(listType ast.Vertex, prefix string, use *ast.StmtUse) {
 	useType := listType
 	if use.Type != nil {
 		useType = use.Type
@@ -244,19 +245,20 @@ func (v *factVisitor) addFunctionAlias(listType ast.Vertex, prefix *ast.Name, us
 	if !ok || len(name.Parts) == 0 {
 		return
 	}
-	parts := make([]ast.Vertex, 0, len(name.Parts)+4)
-	if prefix != nil {
-		parts = append(parts, prefix.Parts...)
+	if v.joinedNames == nil {
+		v.joinedNames = &nameJoiner{left: maxJoinedNameBytes}
 	}
-	parts = append(parts, name.Parts...)
-	target := joinNameParts(parts)
+	target := v.joinedNames.join(prefix, joinNameParts(name.Parts))
+	if v.joinedNames.exhausted() {
+		v.f.precisionLoss[errLocalityState.Error()] = true
+	}
 	alias := ""
 	if use.Alias != nil {
 		alias = calleeName(use.Alias)
 	} else if last, ok := name.Parts[len(name.Parts)-1].(*ast.NamePart); ok {
-		alias = strings.ToLower(string(last.Value))
+		alias = foldName(string(last.Value))
 	}
-	if alias == "" || target == "" {
+	if alias == "" {
 		return
 	}
 	if v.functionAliases == nil {
@@ -325,7 +327,7 @@ func (v *factVisitor) ExprFunctionCall(n *ast.ExprFunctionCall) {
 // fileWriteSite is one file_put_contents(path, data) call.
 type fileWriteSite struct {
 	path ast.Vertex
-	data ast.Vertex
+	data []ast.Vertex
 }
 
 // fileWriteCalls write their second argument to the path in their first.
@@ -340,12 +342,11 @@ func callFileWriteSites(name string, node ast.Vertex) []fileWriteSite {
 	if !certain {
 		return nil
 	}
-	var sites []fileWriteSite
 	data, _ := boundArg(call.Args, 1, "data")
-	for _, expr := range data {
-		sites = append(sites, fileWriteSite{path: path[0], data: expr})
+	if len(data) == 0 {
+		return nil
 	}
-	return sites
+	return []fileWriteSite{{path: path[0], data: data}}
 }
 
 func callSinkSites(name string, node ast.Vertex) []sinkSite {
@@ -388,13 +389,14 @@ func (v *factVisitor) resolveFunctionAlias(call *ast.ExprFunctionCall) (string, 
 	if !ok {
 		return name, call
 	}
-	parts := strings.Split(target, "\\")
-	canonical := make([]ast.Vertex, 0, len(parts))
-	for _, part := range parts {
-		canonical = append(canonical, &ast.NamePart{Value: []byte(part)})
+	// A long import can be used at every call. Once the name budget is
+	// spent, keep its alias from falling back to an unrelated builtin.
+	if len(target) > len(name) && !v.joinedNames.charge(len(target)) {
+		v.f.precisionLoss[errLocalityState.Error()] = true
+		target = ""
 	}
 	resolved := *call
-	resolved.Function = &ast.NameFullyQualified{Parts: canonical}
+	resolved.Function = &ast.NameFullyQualified{Parts: []ast.Vertex{&ast.NamePart{Value: []byte(target)}}}
 	return target, &resolved
 }
 
@@ -748,6 +750,7 @@ func (index resolvedCallIndex) apply(f *scopeFacts) *scopeFacts {
 	for _, call := range out.callSites {
 		out.calls[call.name] = true
 	}
+	out.fileWrites = nil
 	out.sinks = make([]sinkSite, 0, len(f.sinks))
 	for _, sink := range f.sinks {
 		if _, callSink := callSinks[sink.kind]; !callSink {
@@ -756,6 +759,7 @@ func (index resolvedCallIndex) apply(f *scopeFacts) *scopeFacts {
 	}
 	for _, call := range out.callSites {
 		out.sinks = append(out.sinks, callSinkSites(call.name, call.node)...)
+		out.fileWrites = append(out.fileWrites, callFileWriteSites(call.name, call.node)...)
 	}
 	return &out
 }
@@ -1065,7 +1069,7 @@ func calleeName(n ast.Vertex) string {
 	case *ast.NameFullyQualified:
 		return joinNameParts(v.Parts)
 	case *ast.Identifier:
-		return strings.ToLower(string(v.Value))
+		return foldName(string(v.Value))
 	}
 	return ""
 }
@@ -1077,7 +1081,7 @@ func joinNameParts(parts []ast.Vertex) string {
 			out = append(out, string(np.Value))
 		}
 	}
-	return strings.ToLower(strings.Join(out, "\\"))
+	return foldName(strings.Join(out, "\\"))
 }
 
 // varName renders a variable's name. The parser's T_VARIABLE token includes

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"strconv"
+	"strings"
 
 	"github.com/VKCOM/php-parser/pkg/ast"
 )
@@ -58,9 +59,6 @@ func resolveFetches(
 		return nil, nil
 	}
 	g := newPathGraph(ctx, indexDefinitions(root, tree, calls), tree, calls)
-	for _, fn := range all.funcs {
-		g.declared[calleeName(fn.Name)] = true
-	}
 	nodes := make([]ast.Vertex, len(fetches))
 	for i, call := range fetches {
 		nodes[i] = call
@@ -71,7 +69,10 @@ func resolveFetches(
 		path, _ := boundArg(call.Args, 0, "filename")
 		paths[i] = g.expr(path[0], scopes[i])
 	}
-	if err := g.solve(); err != nil {
+	// Facts only grow. Keep proofs already established if unrelated work
+	// exhausts the graph, but never use a partially qualified name.
+	err := g.solve()
+	if err != nil && (err != errLocalityState || g.index.joiner.exhausted()) {
 		return nil, err
 	}
 	grades := fetchGrades{}
@@ -87,7 +88,7 @@ func resolveFetches(
 			grades[span] = directGrade(ConfidenceHigh, BasisRequest)
 		}
 	}
-	return grades, nil
+	return grades, err
 }
 
 // pathNode is one value: an expression, a variable of one scope, a constant or
@@ -109,6 +110,7 @@ const (
 	linkTransform                  // to is a path derived from from
 	linkElement                    // to is from[key]
 	linkAnyElement                 // to is some element of from
+	linkSpread                     // to includes the elements of from, with numeric keys renumbered
 )
 
 // pathLink passes facts from the node that owns it.
@@ -128,6 +130,16 @@ type nodeMember struct{ node, site int32 }
 type arraySite struct {
 	any, unkeyed int32
 	keyed        map[string]int32
+	numeric      int32   // writes to an unknown nonnegative index, e.g. $a[]
+	numbers      []int32 // numeric elements in literal insertion order
+	unordered    bool    // the numeric order depends on prior writes or spreads
+	projection   *spreadView
+}
+
+// Unpacking preserves string keys and renumbers integer keys in insertion
+// order. Views share the original storage, including any late joins.
+type spreadView struct {
+	site, offset int32
 }
 
 type exprTask struct {
@@ -154,18 +166,20 @@ type pathGraph struct {
 	tree      declTree
 	calls     resolvedCallIndex
 	relations *relationTable
-	// declared names the file's own functions, which can hide a builtin.
-	declared map[string]bool
 
-	nodes       []pathNode
-	links       []pathLink
-	keys        []string // element keys, referenced by pathLink.other
-	memberships []membership
-	members     map[nodeMember]bool
-	sites       []arraySite
+	nodes              []pathNode
+	links              []pathLink
+	keys               []string // element keys, referenced by pathLink.other
+	memberships        []membership
+	members            map[nodeMember]bool
+	sites              []arraySite
+	spreads            map[spreadView]int32
+	counts             map[*ast.ExprArray]int
+	server, serverSite int32
 
 	exprs        map[ast.Vertex]int32
 	variables    map[varKey]int32
+	writes       map[int32]int32 // explicit writes to references that can select multiple elements
 	constants    map[string]int32
 	classMembers map[classMember]int32
 	owned        map[varKey]int32  // the array a variable's element writes go to
@@ -195,13 +209,16 @@ type classMember struct {
 func newPathGraph(ctx context.Context, index *definitionIndex, tree declTree, calls resolvedCallIndex) *pathGraph {
 	g := &pathGraph{
 		ctx: ctx, index: index, tree: tree, calls: calls,
-		relations: newRelationTable(), declared: map[string]bool{},
-		members: map[nodeMember]bool{}, exprs: map[ast.Vertex]int32{},
-		variables: map[varKey]int32{}, constants: map[string]int32{},
+		relations: newRelationTable(),
+		members:   map[nodeMember]bool{}, exprs: map[ast.Vertex]int32{},
+		variables: map[varKey]int32{}, writes: map[int32]int32{}, constants: map[string]int32{},
 		classMembers: map[classMember]int32{}, owned: map[varKey]int32{},
 		nested: map[siteKey]int32{}, defined: make([]bool, len(index.definitions)),
 		maxState: maxLocalityState, maxSteps: maxLocalitySteps,
 	}
+	g.relations.grow = g.grow
+	g.spreads = map[spreadView]int32{}
+	g.counts = map[*ast.ExprArray]int{}
 	g.unknown = g.node(relUnknown, startsOther)
 	g.request = g.node(relUnknown, startsRequest)
 	g.requestArray = g.node(relUnknown, startsOther)
@@ -209,21 +226,28 @@ func newPathGraph(ctx context.Context, index *definitionIndex, tree declTree, ca
 	site := g.site(g.request, g.request)
 	g.member(g.request, site)
 	g.member(g.requestArray, site)
+	g.server = g.unknownNode()
+	g.serverSite = g.site(0, 0)
+	g.member(g.server, g.serverSite)
 	return g
 }
 
 // step charges one unit of work. After a failure every operation is a no-op
 // and solve reports the error.
-func (g *pathGraph) step() bool {
+func (g *pathGraph) step() bool { return g.work(1) }
+
+// Shared names and keys can be hashed once per candidate class or array.
+// Charge those bytes in blocks as well as charging the traversal itself.
+func (g *pathGraph) work(units int) bool {
 	if g.err != nil {
 		return false
 	}
-	g.steps++
+	g.steps += units
 	if g.steps > g.maxSteps {
 		g.err = errLocalityState
 		return false
 	}
-	if g.steps%4096 == 0 {
+	if g.steps%4096 < units {
 		g.err = g.ctx.Err()
 	}
 	return g.err == nil
@@ -252,8 +276,11 @@ func (g *pathGraph) node(relation int32, s starts) int32 {
 func (g *pathGraph) unknownNode() int32 { return g.node(relUnknown, startsOther) }
 
 func (g *pathGraph) site(anyElement, unkeyed int32) int32 {
+	if !g.grow() {
+		return 0
+	}
 	g.sites = append(g.sites, arraySite{any: anyElement, unkeyed: unkeyed})
-	return int32(len(g.sites) - 1) // #nosec G115 -- one per node at most
+	return int32(len(g.sites) - 1) // #nosec G115 -- bounded by maxState
 }
 
 // newArray makes a value that is an array with its own elements.
@@ -269,7 +296,19 @@ func (g *pathGraph) store(site int32, key arrayKey, value int32) {
 	g.link(value, pathLink{kind: linkCopy, to: g.sites[site].any})
 	to := g.sites[site].unkeyed
 	if key.known {
+		_, exists := g.sites[site].keyed[key.text]
 		to = g.element(site, key.text)
+		if _, numeric := arrayIndex(key.text); numeric && !exists {
+			g.sites[site].numbers = append(g.sites[site].numbers, to)
+		}
+	} else {
+		g.sites[site].unordered = true
+		if key.appended {
+			if g.sites[site].numeric == 0 {
+				g.sites[site].numeric = g.node(relNone, 0)
+			}
+			to = g.sites[site].numeric
+		}
 	}
 	g.link(value, pathLink{kind: linkCopy, to: to})
 }
@@ -295,7 +334,7 @@ func (g *pathGraph) link(from int32, l pathLink) {
 	g.links = append(g.links, l)
 	g.nodes[from].firstLink = int32(len(g.links)) // #nosec G115 -- bounded by maxState
 	g.passFacts(from, l)
-	for m := g.nodes[from].firstSite; m != 0 && g.err == nil; m = g.memberships[m-1].next {
+	for m := g.nodes[from].firstSite; m != 0 && g.step(); m = g.memberships[m-1].next {
 		g.passSite(g.memberships[m-1].site, l)
 	}
 }
@@ -327,8 +366,6 @@ func (g *pathGraph) member(node, site int32) {
 		return
 	}
 	g.members[nodeMember{node, site}] = true
-	g.memberships = append(g.memberships, membership{site: site, next: g.nodes[node].firstSite})
-	g.nodes[node].firstSite = int32(len(g.memberships)) // #nosec G115 -- bounded by maxState
 	g.joined = append(g.joined, nodeMember{node, site})
 }
 
@@ -368,11 +405,85 @@ func (g *pathGraph) passSite(site int32, l pathLink) {
 	switch l.kind {
 	case linkCopy:
 		g.member(l.to, site)
+	case linkSpread:
+		g.spread(l.to, site, l.other)
 	case linkAnyElement:
-		g.link(g.sites[site].any, pathLink{kind: linkCopy, to: l.to})
+		if site != g.serverSite {
+			g.link(g.sites[site].any, pathLink{kind: linkCopy, to: l.to})
+		}
 	case linkElement:
-		g.link(g.sites[site].unkeyed, pathLink{kind: linkCopy, to: l.to})
-		g.link(g.element(site, g.keys[l.other]), pathLink{kind: linkCopy, to: l.to})
+		g.passElement(site, g.keys[l.other], l.to)
+	}
+}
+
+func (g *pathGraph) spread(to, site, offset int32) {
+	if site == g.serverSite {
+		g.member(to, site)
+		return
+	}
+	if view := g.sites[site].projection; view != nil {
+		site = view.site
+		// A spread that began at zero keeps its numeric positions. A
+		// preceding set of numeric keys may itself be renumbered.
+		if view.offset != 0 {
+			offset = -1
+		}
+	}
+	key := spreadView{site, offset}
+	id, ok := g.spreads[key]
+	if !ok {
+		id = g.site(g.sites[site].any, g.sites[site].unkeyed)
+		if g.err != nil {
+			return
+		}
+		g.sites[id].projection = &key
+		g.spreads[key] = id
+	}
+	g.member(to, id)
+}
+
+func (g *pathGraph) passElement(site int32, key string, to int32) {
+	if !g.work(1 + len(key)/64) {
+		return
+	}
+	if site == g.serverSite {
+		if requestServerKeys[key] || strings.HasPrefix(key, "HTTP_") && len(key) > 5 {
+			g.join(to, relUnknown, startsRequest)
+		}
+		return
+	}
+	copyTo := func(from int32) { g.link(from, pathLink{kind: linkCopy, to: to}) }
+	view := g.sites[site].projection
+	if view != nil {
+		site = view.site
+	}
+	a := g.sites[site]
+	index, numeric := arrayIndex(key)
+	if numeric && view != nil && index < int(view.offset) {
+		return
+	}
+	copyTo(a.unkeyed)
+	if numeric && index >= 0 && a.numeric != 0 {
+		copyTo(a.numeric)
+	}
+	if numeric && view != nil {
+		if index < 0 {
+			return
+		}
+		if view.offset < 0 || a.unordered {
+			for _, n := range a.numbers {
+				if g.err != nil {
+					return
+				}
+				copyTo(n)
+			}
+		} else if pos := index - int(view.offset); pos < len(a.numbers) {
+			copyTo(a.numbers[pos])
+		}
+		return
+	}
+	if n, ok := a.keyed[key]; ok {
+		copyTo(n)
 	}
 }
 
@@ -395,12 +506,6 @@ func (g *pathGraph) solve() error {
 			t := g.exprTasks[len(g.exprTasks)-1]
 			g.exprTasks = g.exprTasks[:len(g.exprTasks)-1]
 			g.build(t.expr, t.scope, t.node)
-		case len(g.joined) > 0:
-			m := g.joined[len(g.joined)-1]
-			g.joined = g.joined[:len(g.joined)-1]
-			for l := g.nodes[m.node].firstLink; l != 0 && g.step(); l = g.links[l-1].next {
-				g.passSite(m.site, g.links[l-1])
-			}
 		case len(g.changed) > 0:
 			node := g.changed[0]
 			g.changed = g.changed[1:]
@@ -408,9 +513,22 @@ func (g *pathGraph) solve() error {
 			for l := g.nodes[node].firstLink; l != 0 && g.step(); l = g.links[l-1].next {
 				g.passFacts(node, g.links[l-1])
 			}
+		case len(g.joined) > 0:
+			// Publish a membership only when we propagate it. A link added
+			// earlier sees it here, and a later link sees it in link().
+			m := g.joined[len(g.joined)-1]
+			g.joined = g.joined[:len(g.joined)-1]
+			g.memberships = append(g.memberships, membership{site: m.site, next: g.nodes[m.node].firstSite})
+			g.nodes[m.node].firstSite = int32(len(g.memberships)) // #nosec G115 -- bounded by maxState
+			for l := g.nodes[m.node].firstLink; l != 0 && g.step(); l = g.links[l-1].next {
+				g.passSite(m.site, g.links[l-1])
+			}
 		default:
 			return g.ctx.Err()
 		}
+	}
+	if err := g.ctx.Err(); err != nil {
+		return err
 	}
 	return g.err
 }
@@ -442,7 +560,7 @@ func (g *pathGraph) expr(e, scope ast.Vertex) int32 {
 		case *ast.ExprVariable:
 			node = g.variable(scope, varName(v.Name))
 		case *ast.ScalarString, *ast.ScalarEncapsedStringPart, *ast.ScalarEncapsed, *ast.ScalarHeredoc,
-			*ast.ScalarEncapsedStringVar, *ast.ExprBinaryConcat, *ast.ExprAssignConcat,
+			*ast.ScalarEncapsedStringVar, *ast.ExprCastString, *ast.ExprBinaryConcat, *ast.ExprAssignConcat,
 			*ast.ExprTernary, *ast.ExprBinaryCoalesce, *ast.ExprAssignCoalesce, *ast.ExprMatch:
 			node = g.node(relNone, 0)
 			g.exprTasks = append(g.exprTasks, exprTask{e, scope, node})
@@ -454,6 +572,9 @@ func (g *pathGraph) expr(e, scope ast.Vertex) int32 {
 		}
 		wrappers = append(wrappers, e)
 		if inner != nil {
+			if !g.grow() {
+				return 0
+			}
 			e = inner
 		}
 	}
@@ -496,7 +617,9 @@ func (g *pathGraph) build(e, scope ast.Vertex, node int32) {
 			return
 		}
 		g.join(node, relUnknown, startsOther)
-		g.readElement(node, varName(v.Name), name, v.Dim)
+		g.linkKey(name, keyOf(v.Dim), node)
+	case *ast.ExprCastString:
+		g.pair(node, g.node(relIdentity, startsEmpty), g.expr(v.Expr, scope))
 	case *ast.ExprBinaryConcat:
 		g.pair(node, g.expr(v.Left, scope), g.expr(v.Right, scope))
 	case *ast.ExprAssignConcat:
@@ -518,11 +641,7 @@ func (g *pathGraph) build(e, scope ast.Vertex, node int32) {
 			}
 		}
 	case *ast.ExprArrayDimFetch:
-		name := ""
-		if base, ok := v.Var.(*ast.ExprVariable); ok {
-			name = varName(base.Name)
-		}
-		g.readElement(node, name, g.expr(v.Var, scope), v.Dim)
+		g.linkKey(g.expr(v.Var, scope), keyOf(v.Dim), node)
 	case *ast.ExprArray:
 		g.array(node, v.Items, scope)
 	case *ast.ExprConstFetch:
@@ -546,6 +665,9 @@ func (g *pathGraph) text(node int32, text []byte) {
 		g.join(node, relIdentity, startsEmpty)
 		return
 	}
+	if !g.work(1 + len(text)/64) {
+		return
+	}
 	relation, err := g.relations.literal(text)
 	if err != nil {
 		g.err = err
@@ -563,6 +685,9 @@ func (g *pathGraph) pair(node, first, second int32) {
 func (g *pathGraph) concat(node int32, parts []ast.Vertex, scope ast.Vertex) {
 	text := g.node(relIdentity, startsEmpty)
 	for _, part := range parts {
+		if g.err != nil {
+			return
+		}
 		next := g.node(relNone, 0)
 		g.pair(next, text, g.expr(part, scope))
 		text = next
@@ -609,6 +734,9 @@ var requestGlobals = map[string]bool{"_GET": true, "_POST": true, "_REQUEST": tr
 // definition the scope has for it. Parameters, captures and names nothing
 // here defines stay unknown.
 func (g *pathGraph) variable(scope ast.Vertex, name string) int32 {
+	if name == "_SERVER" {
+		return g.server
+	}
 	if requestGlobals[name] {
 		return g.requestArray
 	}
@@ -618,11 +746,40 @@ func (g *pathGraph) variable(scope ast.Vertex, name string) int32 {
 	}
 	node := g.unknownNode()
 	g.variables[key] = node
+	if g.index.elementRefs[key] {
+		writes := g.unknownNode()
+		g.writes[node] = writes
+		g.link(writes, pathLink{kind: linkCopy, to: node})
+	}
 	for _, i := range g.index.variables[key] {
+		if !g.step() {
+			break
+		}
 		if !g.defined[i] {
 			g.defined[i] = true
 			g.definitions = append(g.definitions, i)
 		}
+	}
+	return node
+}
+
+func (d definition) elementReference() string {
+	_, element := d.expr.(*ast.ExprArrayDimFetch)
+	if d.kind != defineForeachReference && (d.kind != defineReference || !element) {
+		return ""
+	}
+	if v, ok := d.target.(*ast.ExprVariable); ok {
+		if name := varName(v.Name); name != "_SERVER" && !requestGlobals[name] {
+			return name
+		}
+	}
+	return ""
+}
+
+func (g *pathGraph) destination(scope ast.Vertex, name string) int32 {
+	node := g.variable(scope, name)
+	if writes, ok := g.writes[node]; ok {
+		return writes
 	}
 	return node
 }
@@ -632,22 +789,41 @@ func (g *pathGraph) define(d definition) {
 	put := func(target ast.Vertex, value int32) {
 		g.assignTasks = append(g.assignTasks, assignTask{target, d.scope, value})
 	}
+	// Reading through a reference does not write the value back. In
+	// particular, foreach must not copy each element over every sibling.
+	bind := func(from int32) int32 {
+		target := g.expr(d.target, d.scope)
+		if d.elementReference() != "" {
+			g.link(from, pathLink{kind: linkCopy, to: target})
+			return g.writes[target]
+		}
+		put(d.target, from)
+		return target
+	}
 	switch d.kind {
 	case defineAssign:
 		put(d.target, value())
+	case defineArrayReferences:
+		put(d.target, value())
+		g.reverseReferences(d.expr, g.expr(d.target, d.scope), d.scope, false)
+	case defineListReferences:
+		put(d.target, value())
+		array, site := g.newArray()
+		g.reverseReferences(d.target, site, d.scope, true)
+		put(d.expr, array)
 	case defineConcat:
 		text := g.node(relNone, 0)
 		g.pair(text, g.expr(d.target, d.scope), value())
 		put(d.target, text)
 	case defineReference:
-		put(d.target, value())
-		put(d.expr, g.expr(d.target, d.scope))
+		put(d.expr, bind(value()))
 	case defineForeach, defineForeachReference:
 		element := g.node(relUnknown, startsOther)
 		g.link(value(), pathLink{kind: linkAnyElement, to: element})
-		put(d.target, element)
 		if d.kind == defineForeachReference {
-			g.writeElement(d.expr, d.scope, arrayKey{}, g.expr(d.target, d.scope))
+			g.writeElement(d.expr, d.scope, arrayKey{}, bind(element))
+		} else {
+			put(d.target, element)
 		}
 	}
 }
@@ -656,8 +832,8 @@ func (g *pathGraph) define(d definition) {
 func (g *pathGraph) assign(target, scope ast.Vertex, value int32) {
 	switch v := target.(type) {
 	case *ast.ExprVariable:
-		if name := varName(v.Name); name != "" && !requestGlobals[name] {
-			g.link(value, pathLink{kind: linkCopy, to: g.variable(scope, name)})
+		if name := varName(v.Name); name != "" && !requestGlobals[name] && name != "_SERVER" {
+			g.link(value, pathLink{kind: linkCopy, to: g.destination(scope, name)})
 		}
 	case *ast.ExprArrayDimFetch:
 		g.writeElement(v.Var, scope, keyOf(v.Dim), value)
@@ -682,7 +858,7 @@ func (g *pathGraph) writeElement(base, scope ast.Vertex, key arrayKey, value int
 		base = dim.Var
 	}
 	v, ok := base.(*ast.ExprVariable)
-	if !ok || varName(v.Name) == "" || requestGlobals[varName(v.Name)] {
+	if !ok || varName(v.Name) == "" || requestGlobals[varName(v.Name)] || varName(v.Name) == "_SERVER" {
 		return
 	}
 	owner := varKey{scope, varName(v.Name)}
@@ -690,8 +866,9 @@ func (g *pathGraph) writeElement(base, scope ast.Vertex, key arrayKey, value int
 	if !ok {
 		var array int32
 		array, site = g.newArray()
+		g.sites[site].unordered = true
 		g.owned[owner] = site
-		g.link(array, pathLink{kind: linkCopy, to: g.variable(scope, owner.name)})
+		g.link(array, pathLink{kind: linkCopy, to: g.destination(scope, owner.name)})
 	}
 	for i := len(keys) - 1; i > 0 && g.step(); i-- {
 		at := siteKey{site, keys[i]}
@@ -699,6 +876,7 @@ func (g *pathGraph) writeElement(base, scope ast.Vertex, key arrayKey, value int
 		if !known {
 			var array int32
 			array, nested = g.newArray()
+			g.sites[nested].unordered = true
 			g.nested[at] = nested
 			g.store(site, keys[i], array)
 		}
@@ -709,6 +887,9 @@ func (g *pathGraph) writeElement(base, scope ast.Vertex, key arrayKey, value int
 
 func (g *pathGraph) destructure(items []ast.Vertex, scope ast.Vertex, value int32) {
 	for i, n := range items {
+		if !g.step() {
+			return
+		}
 		item, ok := n.(*ast.ExprArrayItem)
 		if !ok || item.Val == nil {
 			continue
@@ -732,85 +913,11 @@ func (g *pathGraph) linkKey(array int32, key arrayKey, to int32) {
 	g.link(array, pathLink{kind: linkElement, to: to, other: int32(len(g.keys) - 1)}) // #nosec G115 -- one per link
 }
 
-func (g *pathGraph) array(node int32, items []ast.Vertex, scope ast.Vertex) {
-	site := g.site(g.node(relNone, 0), g.node(relNone, 0))
-	g.member(node, site)
-	next, counted := 0, true // the position the next item without a key gets
-	for _, n := range items {
-		item, ok := n.(*ast.ExprArrayItem)
-		if !ok || item.Val == nil {
-			continue
-		}
-		value := g.expr(item.Val, scope)
-		if item.EllipsisTkn != nil {
-			element := g.node(relNone, 0)
-			g.link(value, pathLink{kind: linkAnyElement, to: element})
-			g.store(site, arrayKey{}, element)
-			counted = false
-			continue
-		}
-		if item.Key == nil {
-			g.store(site, arrayKey{text: strconv.Itoa(next), known: counted}, value)
-			next++
-			continue
-		}
-		key := keyOf(item.Key)
-		g.store(site, key, value)
-		if !key.known {
-			counted = false
-		} else if at, isNumber := arrayIndex(key.text); isNumber && at >= next {
-			next = at + 1
-		}
-	}
-}
-
-// arrayKey is an array key, if it is known. PHP stores a decimal integer and
-// its text under one key.
-type arrayKey struct {
-	text  string
-	known bool
-}
-
-func keyOf(n ast.Vertex) arrayKey {
-	switch v := n.(type) {
-	case *ast.ScalarString:
-		if len(v.Value) > 0 && v.Value[0] != '\'' && v.Value[0] != '"' {
-			return arrayKey{string(v.Value), true} // "$a[key]"
-		}
-		text, exact := literalText(v)
-		return arrayKey{text, exact}
-	case *ast.ScalarLnumber:
-		if _, plain := arrayIndex(string(v.Value)); plain {
-			return arrayKey{string(v.Value), true}
-		}
-	}
-	return arrayKey{}
-}
-
-// arrayIndex parses a nonnegative decimal integer in its shortest form.
-func arrayIndex(text string) (int, bool) {
-	n, err := strconv.Atoi(text)
-	return n, err == nil && n >= 0 && n < 1<<53 && strconv.Itoa(n) == text
-}
-
 // requestServerKeys are the server variables a requester controls from their
 // first byte. Keys that start with HTTP_ are request headers.
 var requestServerKeys = map[string]bool{
 	"QUERY_STRING": true, "REQUEST_URI": true,
 	"PHP_AUTH_USER": true, "PHP_AUTH_PW": true, "PHP_AUTH_DIGEST": true,
-}
-
-// readElement makes node an element of array, the value of variable name when
-// the array is read directly from one.
-func (g *pathGraph) readElement(node int32, name string, array int32, dim ast.Vertex) {
-	key := keyOf(dim)
-	if name == "_SERVER" {
-		if key.known && (requestServerKeys[key.text] || len(key.text) > 5 && key.text[:5] == "HTTP_") {
-			g.join(node, relUnknown, startsRequest)
-		}
-		return
-	}
-	g.linkKey(array, key, node)
 }
 
 func (g *pathGraph) constant(key string) int32 {
@@ -843,6 +950,9 @@ func (g *pathGraph) classConstant(node int32, read *ast.ExprClassConstFetch, sco
 	switch keyword := calleeName(read.Class); keyword {
 	case "self", "static", "parent":
 		for scope != nil && g.index.classes[scope] == nil && g.step() {
+			if _, function := scope.(*ast.StmtFunction); function {
+				return
+			}
 			scope = g.tree.parent[scope]
 		}
 		class := g.index.classes[scope]
@@ -852,13 +962,16 @@ func (g *pathGraph) classConstant(node int32, read *ast.ExprClassConstFetch, sco
 		override = keyword == "static"
 		classes = []ast.Vertex{scope}
 		if keyword == "parent" {
+			if !g.work(1 + len(class.parent)/64) {
+				return
+			}
 			classes = g.index.classNames[class.parent]
 		}
 	default:
 		classes = g.index.classNames[names.className(read.Class)]
 	}
 	for _, class := range classes {
-		if g.err != nil {
+		if !g.work(1 + len(member)/64) {
 			return
 		}
 		g.link(g.classMember(classMember{class, member, override}), pathLink{kind: linkCopy, to: node})
@@ -874,6 +987,9 @@ func (g *pathGraph) classMember(key classMember) int32 {
 	node := g.unknownNode()
 	g.classMembers[key] = node
 	g.eachClass(key.class, func(class *classDef) (names []string) {
+		if !g.work(1 + len(key.name)/64) {
+			return nil
+		}
 		defs := class.consts[key.name]
 		g.constantValues(node, defs)
 		if len(defs) > 0 {
@@ -883,6 +999,9 @@ func (g *pathGraph) classMember(key classMember) int32 {
 	}, g.index.classNames)
 	if key.override {
 		g.eachClass(key.class, func(class *classDef) []string {
+			if !g.work(1 + len(key.name)/64) {
+				return nil
+			}
 			g.constantValues(node, class.consts[key.name])
 			if class.name == "" {
 				return nil
@@ -903,11 +1022,14 @@ func (g *pathGraph) eachClass(from ast.Vertex, visit func(*classDef) []string, r
 		class := g.index.classes[work[len(work)-1]]
 		work = work[:len(work)-1]
 		for _, name := range visit(class) {
-			if !g.step() {
+			if !g.work(1 + len(name)/64) {
 				return
 			}
 			if !followed[name] {
 				followed[name] = true
+				if !g.work(1 + len(reached[name])) {
+					return
+				}
 				work = append(work, reached[name]...)
 			}
 		}
@@ -919,7 +1041,7 @@ func (g *pathGraph) eachClass(from ast.Vertex, visit func(*classDef) []string, r
 func (g *pathGraph) callResult(node int32, read *ast.ExprFunctionCall, scope ast.Vertex) {
 	call := g.calls.resolve(read)
 	name := calleeName(call.Function)
-	if g.declared[name] {
+	if g.index.shadowed(read, name) {
 		return
 	}
 	switch {

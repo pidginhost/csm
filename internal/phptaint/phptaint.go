@@ -336,6 +336,7 @@ func analyze(ctx context.Context, src []byte) Report {
 	// gap is a limit reached while following paths. The rest of the analysis
 	// does not need them, so it goes on and may still prove a flow.
 	var gap error
+	var depthGap bool
 	fetches, err := resolveFetches(ctx, root, all, tree, callIndex)
 	if err == errLocalityState {
 		gap = err
@@ -363,7 +364,7 @@ func analyze(ctx context.Context, src []byte) Report {
 	factsByScope := map[ast.Vertex]*scopeFacts{nil: top}
 	flows, err := findFlows(ctx, top, summaries, callIndex, &topExclude)
 	if err == errLocalityDepth {
-		gap = err
+		depthGap = true
 	} else if err != nil {
 		return incomplete(err)
 	}
@@ -399,7 +400,7 @@ func analyze(ctx context.Context, src []byte) Report {
 		factsByScope[scope] = body
 		bodyFlows, err := findFlows(ctx, body, summaries, callIndex, &exclude)
 		if err == errLocalityDepth {
-			gap, err = err, nil
+			depthGap, err = true, nil
 		} else if err != nil {
 			return err
 		}
@@ -454,15 +455,25 @@ func analyze(ctx context.Context, src []byte) Report {
 	if capturedTaint {
 		loss = append(loss, "closure-capture")
 	}
-	if gap != nil {
+	if depthGap {
+		loss = append(loss, errLocalityDepth.Error())
+	}
+	if all.precisionLoss[errLocalityState.Error()] {
+		gap = errLocalityState
+	} else if gap != nil {
+		loss = append(loss, gap.Error())
+	}
+	if depthGap || gap != nil {
 		// Without a proven flow the file was not fully examined: whatever the
 		// limit cut off could be one.
 		if !slices.ContainsFunc(flows, func(f flowResult) bool { return f.Confidence >= ConfidenceHigh }) {
-			return incomplete(gap)
+			if gap != nil {
+				return incomplete(gap)
+			}
+			return incomplete(errLocalityDepth)
 		}
-		loss = append(loss, gap.Error())
 	}
-	if droppedTaint || capturedTaint || gap != nil {
+	if droppedTaint || capturedTaint || depthGap || gap != nil {
 		// loss is already sorted (functionSummaries sorts it); re-sort once
 		// after appending rather than inserting in place, so this stays a
 		// single obviously-correct call regardless of where the appended

@@ -2,7 +2,9 @@ package phptaint
 
 import (
 	"sort"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/VKCOM/php-parser/pkg/ast"
 	"github.com/VKCOM/php-parser/pkg/visitor"
@@ -18,6 +20,8 @@ const (
 	defineReference
 	defineForeach
 	defineForeachReference
+	defineArrayReferences
+	defineListReferences
 )
 
 // definition is one place that gives a variable a value. scope is the
@@ -54,8 +58,19 @@ type classDef struct {
 type nameContext struct {
 	joiner    *nameJoiner
 	namespace string
-	consts    map[string]string // alias to full name, both as constantKey writes them
-	names     map[string]string // class or namespace alias to full name, lowercase
+	consts    map[string]importName // alias to full name, both as constantKey writes them
+	names     map[string]importName // class or namespace alias to full name, lowercase
+}
+
+// Imports take effect at the use statement. A deferred read must see only
+// imports already in effect when PHP compiled it.
+type importName struct {
+	full  string
+	start int
+}
+
+func (i importName) visible(n ast.Vertex) bool {
+	return i.full != "" && n.GetPosition().StartPos >= i.start
 }
 
 // maxJoinedNameBytes bounds the text of all names built from a namespace or an
@@ -66,16 +81,23 @@ const maxJoinedNameBytes = 16 << 20
 // nameJoiner builds qualified names until that budget is spent.
 type nameJoiner struct{ left int }
 
+func (j *nameJoiner) charge(size int) bool {
+	if j.left < size {
+		j.left = -1
+		return false
+	}
+	j.left -= size
+	return true
+}
+
 func (j *nameJoiner) join(prefix, name string) string {
 	if prefix == "" {
 		return name
 	}
 	size := len(prefix) + 1 + len(name)
-	if j.left < size {
-		j.left = -1
+	if !j.charge(size) {
 		return ""
 	}
-	j.left -= size
 	return prefix + `\` + name
 }
 
@@ -87,12 +109,14 @@ type definitionIndex struct {
 	joiner      *nameJoiner
 	definitions []definition
 	variables   map[varKey][]int32
+	elementRefs map[varKey]bool
 	constants   map[string][]constantDef
 	classes     map[ast.Vertex]*classDef
 	classNames  map[string][]ast.Vertex
 	// subclasses maps a class name to the classes that extend it.
 	subclasses map[string][]ast.Vertex
-	// contexts holds the name context of every constant read.
+	functions  map[string]bool
+	// contexts holds the name context of constant reads and modeled calls.
 	contexts map[ast.Vertex]*nameContext
 }
 
@@ -114,18 +138,20 @@ type constantDefine struct {
 }
 
 func newNameContext(joiner *nameJoiner, namespace string) *nameContext {
-	return &nameContext{joiner: joiner, namespace: namespace, consts: map[string]string{}, names: map[string]string{}}
+	return &nameContext{joiner: joiner, namespace: namespace, consts: map[string]importName{}, names: map[string]importName{}}
 }
 
 func indexDefinitions(root ast.Vertex, tree declTree, calls resolvedCallIndex) *definitionIndex {
 	index := &definitionIndex{
-		joiner:     &nameJoiner{left: maxJoinedNameBytes},
-		variables:  map[varKey][]int32{},
-		constants:  map[string][]constantDef{},
-		classes:    map[ast.Vertex]*classDef{},
-		classNames: map[string][]ast.Vertex{},
-		subclasses: map[string][]ast.Vertex{},
-		contexts:   map[ast.Vertex]*nameContext{},
+		joiner:      &nameJoiner{left: maxJoinedNameBytes},
+		variables:   map[varKey][]int32{},
+		elementRefs: map[varKey]bool{},
+		constants:   map[string][]constantDef{},
+		classes:     map[ast.Vertex]*classDef{},
+		classNames:  map[string][]ast.Vertex{},
+		subclasses:  map[string][]ast.Vertex{},
+		functions:   map[string]bool{},
+		contexts:    map[ast.Vertex]*nameContext{},
 	}
 	v := &definitionVisitor{index: index, names: newNameContext(index.joiner, ""), calls: calls}
 	traverser.NewTraverser(v).Traverse(root)
@@ -142,7 +168,18 @@ func indexDefinitions(root ast.Vertex, tree declTree, calls resolvedCallIndex) *
 		d := &index.definitions[i]
 		d.scope = scopes[i]
 		names := targetNames(d.target)
-		if d.kind == defineReference || d.kind == defineForeachReference {
+		if name := d.elementReference(); name != "" {
+			index.elementRefs[varKey{d.scope, name}] = true
+		}
+		if d.kind == defineAssign {
+			if refs := referencedTargets(d.expr); len(refs) > 0 {
+				d.kind = defineArrayReferences
+				names = append(names, refs...)
+			} else if len(referencedTargets(d.target)) > 0 {
+				d.kind = defineListReferences
+			}
+		}
+		if d.kind == defineReference || d.kind == defineForeachReference || d.kind == defineListReferences {
 			names = append(names, targetNames(d.expr)...)
 		}
 		for _, name := range names {
@@ -151,6 +188,9 @@ func indexDefinitions(root ast.Vertex, tree declTree, calls resolvedCallIndex) *
 		}
 	}
 	for i, d := range v.defines {
+		if index.shadowed(d.def.node, "define") {
+			continue
+		}
 		d.def.scope = scopes[len(index.definitions)+i]
 		index.constants[d.name] = append(index.constants[d.name], d.def)
 	}
@@ -186,6 +226,42 @@ func (t declTree) scopesOf(nodes []ast.Vertex) []ast.Vertex {
 		}
 	}
 	return out
+}
+
+func arrayItems(n ast.Vertex) []ast.Vertex {
+	switch v := n.(type) {
+	case *ast.ExprArray:
+		return v.Items
+	case *ast.ExprList:
+		return v.Items
+	}
+	return nil
+}
+
+// An explicit reference inside an array also writes in the reverse
+// direction. Index the other endpoint so a read there schedules the write.
+func referencedTargets(root ast.Vertex) []string {
+	if arrayItems(root) == nil {
+		return nil
+	}
+	var names []string
+	work := []ast.Vertex{root}
+	for len(work) > 0 {
+		items := arrayItems(work[len(work)-1])
+		work = work[:len(work)-1]
+		for _, n := range items {
+			item, ok := n.(*ast.ExprArrayItem)
+			if !ok {
+				continue
+			}
+			if item.AmpersandTkn != nil {
+				names = append(names, targetNames(item.Val)...)
+			} else if arrayItems(item.Val) != nil {
+				work = append(work, item.Val)
+			}
+		}
+	}
+	return names
 }
 
 // targetNames lists the variables an assignment target writes to or into.
@@ -254,9 +330,24 @@ func (v *definitionVisitor) StmtForeach(n *ast.StmtForeach) {
 	v.define(kind, n, n.Var, n.Expr)
 }
 
+// PHP folds ASCII letters only. Unicode case conversion also merges
+// distinct identifiers containing invalid UTF-8 bytes.
+func foldName(s string) string {
+	for i := 0; i < len(s); i++ {
+		if lowerASCII(s[i]) != s[i] {
+			b := []byte(s)
+			for j := i; j < len(b); j++ {
+				b[j] = lowerASCII(b[j])
+			}
+			return string(b)
+		}
+	}
+	return s
+}
+
 func (v *definitionVisitor) StmtNamespace(n *ast.StmtNamespace) {
 	name, _ := nameOf(n.Name)
-	v.names = newNameContext(v.index.joiner, strings.ToLower(name))
+	v.names = newNameContext(v.index.joiner, foldName(name))
 }
 
 func (v *definitionVisitor) StmtUse(n *ast.StmtUseList) { v.imports(n.Type, nil, n.Uses) }
@@ -287,9 +378,9 @@ func (v *definitionVisitor) imports(listType, prefix ast.Vertex, uses []ast.Vert
 		}
 		switch calleeName(kind) {
 		case "":
-			v.names.names[strings.ToLower(alias)] = strings.ToLower(name)
+			v.names.names[foldName(alias)] = importName{foldName(name), use.GetPosition().StartPos}
 		case "const":
-			v.names.consts[alias] = constantKey(name)
+			v.names.consts[alias] = importName{constantKey(name), use.GetPosition().StartPos}
 		}
 	}
 }
@@ -303,14 +394,34 @@ func (v *definitionVisitor) StmtConstList(n *ast.StmtConstList) {
 	}
 }
 
+func (v *definitionVisitor) StmtFunction(n *ast.StmtFunction) {
+	v.index.functions[v.names.qualify(foldName(identifierText(n.Name)))] = true
+}
+
+// Only an unqualified call looks in its own namespace before trying the
+// global builtin. Imported and fully qualified calls already name a target.
+func (index *definitionIndex) shadowed(n ast.Vertex, name string) bool {
+	if names := index.contexts[n]; names != nil {
+		return index.functions[names.qualify(name)]
+	}
+	return index.functions[name]
+}
+
 func (v *definitionVisitor) ExprFunctionCall(n *ast.ExprFunctionCall) {
 	call := v.calls.resolve(n)
-	if calleeName(call.Function) != "define" {
+	name := calleeName(call.Function)
+	if name != "define" && name != "getallheaders" && name != "apache_request_headers" && pathTransforms[name] == "" {
+		return
+	}
+	if _, plain := call.Function.(*ast.Name); plain {
+		v.index.contexts[n] = v.names
+	}
+	if name != "define" {
 		return
 	}
 	names, certain := boundArg(call.Args, 0, "constant_name")
-	values, _ := boundArg(call.Args, 1, "value")
-	if !certain || len(values) == 0 {
+	values, bound := boundArg(call.Args, 1, "value")
+	if !certain || !bound {
 		return
 	}
 	if name, ok := literalText(names[0]); ok {
@@ -359,7 +470,7 @@ func (v *definitionVisitor) class(node, name ast.Vertex, parents, stmts []ast.Ve
 	}
 	v.index.classes[node] = class
 	if text := identifierText(name); text != "" {
-		key := strings.ToLower(v.names.qualify(text))
+		key := foldName(v.names.qualify(text))
 		class.name = key
 		v.index.classNames[key] = append(v.index.classNames[key], node)
 	}
@@ -415,14 +526,14 @@ func (c *nameContext) qualify(name string) string { return c.joiner.join(c.names
 // case, and keeps the constant's own name, which it does not.
 func constantKey(name string) string {
 	cut := strings.LastIndex(name, `\`) + 1
-	return strings.ToLower(name[:cut]) + name[cut:]
+	return foldName(name[:cut]) + name[cut:]
 }
 
 // expand resolves a qualified name through its first part's import.
-func (c *nameContext) expand(name string) string {
+func (c *nameContext) expand(n ast.Vertex, name string) string {
 	first, rest, _ := strings.Cut(name, `\`)
-	if full, ok := c.names[strings.ToLower(first)]; ok {
-		return c.joiner.join(full, rest)
+	if alias := c.names[foldName(first)]; alias.visible(n) {
+		return c.joiner.join(alias.full, rest)
 	}
 	return c.qualify(name)
 }
@@ -432,15 +543,16 @@ func (c *nameContext) constantKeys(n ast.Vertex) []string {
 	name, form := nameOf(n)
 	switch form {
 	case nameUnqualified:
-		if full, ok := c.consts[name]; ok {
-			return []string{full}
+		if alias := c.consts[name]; alias.visible(n) {
+			c.joiner.charge(len(alias.full))
+			return []string{alias.full}
 		}
 		if c.namespace == "" {
 			return []string{name}
 		}
 		return []string{c.qualify(name), name}
 	case nameQualified:
-		return []string{constantKey(c.expand(name))}
+		return []string{constantKey(c.expand(n, name))}
 	case nameFull:
 		return []string{constantKey(name)}
 	case nameRelative:
@@ -454,16 +566,17 @@ func (c *nameContext) className(n ast.Vertex) string {
 	name, form := nameOf(n)
 	switch form {
 	case nameUnqualified:
-		if full, ok := c.names[strings.ToLower(name)]; ok {
-			return full
+		if alias := c.names[foldName(name)]; alias.visible(n) {
+			c.joiner.charge(len(alias.full))
+			return alias.full
 		}
-		return strings.ToLower(c.qualify(name))
+		return foldName(c.qualify(name))
 	case nameQualified:
-		return strings.ToLower(c.expand(name))
+		return foldName(c.expand(n, name))
 	case nameFull:
-		return strings.ToLower(name)
+		return foldName(name)
 	case nameRelative:
-		return strings.ToLower(c.qualify(name))
+		return foldName(c.qualify(name))
 	}
 	return ""
 }
@@ -482,9 +595,75 @@ func literalText(n ast.Vertex) (string, bool) {
 		return "", false
 	}
 	text, exact := staticText(s)
+	if !exact && len(s.Value) >= 2 && s.Value[0] == '"' && s.Value[len(s.Value)-1] == '"' {
+		return doubleQuotedText(text)
+	}
 	if exact && strings.Contains(text, `\`) {
 		// Single quotes escape only themselves and the backslash.
 		text = strings.NewReplacer(`\\`, `\`, `\'`, `'`).Replace(text)
 	}
 	return text, exact
+}
+
+// Exact bytes matter for array keys and names passed to define(). PHP
+// preserves the backslash in an unrecognized double-quoted escape.
+func doubleQuotedText(text string) (string, bool) {
+	var out strings.Builder
+	for len(text) > 0 {
+		before, rest, found := strings.Cut(text, "\\")
+		out.WriteString(before)
+		if !found {
+			break
+		}
+		if rest == "" {
+			return "", false
+		}
+		c := rest[0]
+		text = rest[1:]
+		switch c {
+		case '\\', '"', '$':
+			out.WriteByte(c)
+		case 'n', 'r', 't', 'v', 'e', 'f':
+			out.WriteByte("\n\r\t\v\x1b\f"[strings.IndexByte("nrtvef", c)])
+		case 'u':
+			if !strings.HasPrefix(text, "{") {
+				out.WriteString("\\u")
+				continue
+			}
+			digits, tail, ok := strings.Cut(text[1:], "}")
+			r, err := strconv.ParseUint(digits, 16, 21)
+			if !ok || err != nil || !utf8.ValidRune(rune(r)) {
+				return "", false
+			}
+			out.WriteRune(rune(r))
+			text = tail
+		case 'x', 'X', '0', '1', '2', '3', '4', '5', '6', '7':
+			base, limit := 16, 2
+			if c != 'x' && c != 'X' {
+				text = rest
+				base, limit = 8, 3
+			}
+			var b byte
+			count := 0
+			for count < limit && count < len(text) {
+				digit, err := strconv.ParseUint(text[count:count+1], base, 8)
+				if err != nil {
+					break
+				}
+				b = b*byte(base) + byte(digit)
+				count++
+			}
+			if count == 0 {
+				out.WriteByte('\\')
+				out.WriteByte(c)
+				continue
+			}
+			out.WriteByte(b)
+			text = text[count:]
+		default:
+			out.WriteByte('\\')
+			out.WriteByte(c)
+		}
+	}
+	return out.String(), true
 }

@@ -95,6 +95,7 @@ type relationTable struct {
 	composed  map[[2]int32]int32
 	united    map[[2]int32]int32
 	limit     int
+	grow      func() bool
 }
 
 func newRelationTable() *relationTable {
@@ -127,7 +128,7 @@ func (t *relationTable) intern(r relation) (int32, error) {
 	if id, ok := t.index[r]; ok {
 		return id, nil
 	}
-	if len(t.relations) >= t.limit {
+	if len(t.relations) >= t.limit || t.grow != nil && !t.grow() {
 		return relNone, errLocalityState
 	}
 	id := int32(len(t.relations)) // #nosec G115 -- bounded by limit
@@ -193,7 +194,7 @@ func (t *relationTable) compose(a, b int32) (int32, error) {
 		}
 	}
 	id, err := t.intern(r)
-	if err == nil {
+	if err == nil && (t.grow == nil || t.grow()) {
 		t.composed[key] = id
 	}
 	return id, err
@@ -218,7 +219,7 @@ func (t *relationTable) union(a, b int32) (int32, error) {
 		r[state] |= ends
 	}
 	id, err := t.intern(r)
-	if err == nil {
+	if err == nil && (t.grow == nil || t.grow()) {
 		t.united[key] = id
 	}
 	return id, err

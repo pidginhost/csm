@@ -3,6 +3,7 @@ package phptaint
 import (
 	"context"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/VKCOM/php-parser/pkg/ast"
@@ -1177,9 +1178,17 @@ func findFlows(
 // is matched via the same call-syntax-scoped lookup taintedLocals uses,
 // instead of guessing across the function/method namespaces.
 func sourceLabel(sub *scopeFacts, st taintState, summaries summaryTables) (string, bool) {
+	// A path previously classified as local may now have proof. Prefer
+	// existing evidence labels so the stronger proof keeps its identity.
+	var raised *ast.ExprFunctionCall
 	for _, call := range sub.callNodes {
-		if _, ok := sub.sourceGrade(call); ok {
+		if _, ok := sourceGrade(call); ok {
 			return sanitize(calleeName(call.Function), maxSegmentBytes)
+		}
+		if span, ok := spanOf(call); ok && raised == nil {
+			if _, found := sub.fetches[span]; found {
+				raised = call
+			}
 		}
 	}
 	names := make([]string, 0, len(sub.callSites))
@@ -1215,6 +1224,9 @@ func sourceLabel(sub *scopeFacts, st taintState, summaries summaryTables) (strin
 	sort.Strings(vars)
 	if len(vars) > 0 {
 		return sanitize("$"+vars[0], maxSegmentBytes)
+	}
+	if raised != nil {
+		return sanitize(calleeName(raised.Function), maxSegmentBytes)
 	}
 	return "unknown", false
 }
@@ -1376,9 +1388,24 @@ func taintedWritePaths(
 	}
 	out = make(map[string]writtenEvidence, len(f.fileWrites))
 	for _, w := range f.fileWrites {
-		sub := wholeCalls.apply(collectScope(w.data)).withoutNestedDeclarationVars(exclude)
-		set, tainted := exprTaintFacts(sub, st, summaries)
-		if !tainted {
+		// Every spread is a candidate for data. Select the evidence before
+		// rendering and hashing the shared path, which can itself be large.
+		var sub *scopeFacts
+		var c grade
+		for _, data := range w.data {
+			candidate := wholeCalls.apply(collectScope(data)).withoutNestedDeclarationVars(exclude)
+			set, tainted := exprTaintFacts(candidate, st, summaries)
+			if !tainted {
+				continue
+			}
+			next := set.strongest()
+			if sub == nil || next.conf > c.conf {
+				sub, c = candidate, next
+			} else if next.stronger(c) {
+				c = next
+			}
+		}
+		if sub == nil {
 			continue
 		}
 		key, err := pathExprKey(w.path)
@@ -1389,7 +1416,6 @@ func taintedWritePaths(
 		if key == "" {
 			continue
 		}
-		c := set.strongest()
 		if prev, ok := out[key]; ok {
 			if !c.stronger(prev.value) {
 				continue
@@ -1424,59 +1450,68 @@ func includeSink(kind string) bool {
 // nested too deeply to render is an error: whoever wrote the file chose the
 // depth, so it must not read as two different paths.
 func pathExprKey(n ast.Vertex) (string, error) {
-	deep := false
-	key := pathExprKeyAt(n, 0, &deep)
-	if deep {
-		return "", errLocalityDepth
+	type part struct {
+		node  ast.Vertex
+		depth int
 	}
-	return key, nil
-}
-
-func pathExprKeyAt(n ast.Vertex, depth int, deep *bool) string {
-	if depth >= maxAnalysisDepth {
-		*deep = true
-		return ""
+	var key strings.Builder
+	// Lengths keep punctuation inside strings distinct from syntax. Prefix
+	// order and call arity make the encoding unambiguous in one pass.
+	field := func(kind byte, text string) {
+		key.WriteByte(kind)
+		key.WriteString(strconv.Itoa(len(text)))
+		key.WriteByte(':')
+		key.WriteString(text)
 	}
-	switch v := n.(type) {
-	case *ast.ScalarString:
-		return "s:" + string(v.Value)
-	case *ast.ScalarMagicConstant:
-		return "m:" + strings.ToLower(string(v.Value))
-	case *ast.ExprConstFetch:
-		return "c:" + strings.ToLower(calleeName(v.Const))
-	case *ast.ExprVariable:
-		name := varName(v.Name)
-		if name == "" {
-			return ""
+	work := []part{{n, 0}}
+	for len(work) > 0 {
+		p := work[len(work)-1]
+		work = work[:len(work)-1]
+		if p.depth >= maxAnalysisDepth {
+			return "", errLocalityDepth
 		}
-		return "v:" + name
-	case *ast.ExprBrackets:
-		return pathExprKeyAt(v.Expr, depth+1, deep)
-	case *ast.ExprBinaryConcat:
-		left := pathExprKeyAt(v.Left, depth+1, deep)
-		right := pathExprKeyAt(v.Right, depth+1, deep)
-		if left == "" || right == "" {
-			return ""
-		}
-		return "(" + left + "." + right + ")"
-	case *ast.ExprFunctionCall:
-		name := calleeName(v.Function)
-		if name == "" {
-			return ""
-		}
-		parts := make([]string, 0, len(v.Args))
-		for _, a := range v.Args {
-			arg, ok := a.(*ast.Argument)
-			if !ok {
-				return ""
+		switch v := p.node.(type) {
+		case *ast.ScalarString:
+			field('s', string(v.Value))
+		case *ast.ScalarMagicConstant:
+			field('m', foldName(string(v.Value)))
+		case *ast.ExprConstFetch:
+			name, form := nameOf(v.Const)
+			if form == nameNone {
+				return "", nil
 			}
-			key := pathExprKeyAt(arg.Expr, depth+1, deep)
-			if key == "" {
-				return ""
+			key.WriteByte(byte(form))
+			field('c', constantKey(name))
+		case *ast.ExprVariable:
+			name := varName(v.Name)
+			if name == "" {
+				return "", nil
 			}
-			parts = append(parts, key)
+			field('v', name)
+		case *ast.ExprBrackets:
+			work = append(work, part{v.Expr, p.depth + 1})
+		case *ast.ExprBinaryConcat:
+			key.WriteByte('.')
+			work = append(work, part{v.Right, p.depth + 1}, part{v.Left, p.depth + 1})
+		case *ast.ExprFunctionCall:
+			name := calleeName(v.Function)
+			if name == "" {
+				return "", nil
+			}
+			field('f', name)
+			field('n', strconv.Itoa(len(v.Args)))
+			for i := len(v.Args) - 1; i >= 0; i-- {
+				work = append(work, part{v.Args[i], p.depth})
+			}
+		case *ast.Argument:
+			if v.VariadicTkn != nil {
+				key.WriteByte('*')
+			}
+			field('a', identifierText(v.Name))
+			work = append(work, part{v.Expr, p.depth + 1})
+		default:
+			return "", nil
 		}
-		return "f:" + strings.ToLower(name) + "(" + strings.Join(parts, ",") + ")"
 	}
-	return ""
+	return key.String(), nil
 }

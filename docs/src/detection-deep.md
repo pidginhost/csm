@@ -318,7 +318,9 @@ The path does not have to be written in the call. The analyzer follows it throug
 - conditional expressions, `??` and `match`
 - joined and interpolated text, including an address split into pieces
 
-If any value the path can have is remote, the fetch counts as remote.
+If any value the path can have is remote, the fetch counts as remote. The analyzer considers assignments in the same scope in any order, including assignments inside conditions.
+
+Constant and class names follow the namespace and imports in effect at the read. An array lookup uses the specified key when known. A dynamic key can select any element. Unpacking preserves string keys and renumbers numeric keys. When the position is uncertain, several numeric elements can be candidates.
 
 A request value counts when the path begins with it: a query, form or cookie value, or a request header. Behind a fixed directory it does not, because the requester then cannot choose another server.
 
@@ -380,7 +382,7 @@ Only two outcomes mean a file was actually examined:
 
 Every other outcome is a coverage gap, not a clean result: oversize, a parse failure, a parser recovery that produced only a partial tree, an internal resource limit, cancellation, or an internal error. Never read a gap as "nothing to see here."
 
-A file too complex to follow every path in it is a coverage gap too, unless another flow in it is already proven High or Critical. Then the finding is reported, and its details name the limit under "reduced precision".
+A file too complex to follow every path in it is a coverage gap too, unless another flow in it is already proven High or Critical. Then the finding is reported, and its details list the limits reached under "reduced precision".
 
 Coverage the scan could not reach is reported as `php_taint_scan_incomplete`. It names how many files were affected and why:
 
