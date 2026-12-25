@@ -607,9 +607,8 @@ func (p *filesMatchRegexParser) atom() (bool, bool) {
 		}
 		escaped := p.pattern[p.pos]
 		p.pos++
-		// Quoting and control escapes can consume regex punctuation
-		// beyond the first escaped character.
-		if escaped == 'Q' || escaped == 'c' {
+		// Quoting and control escapes change which punctuation is active.
+		if strings.ContainsRune("QEc", rune(escaped)) {
 			return false, false
 		}
 		return escaped == '.', true
@@ -698,7 +697,9 @@ func (p *filesMatchRegexParser) characterClass() (bool, bool) {
 			p.pos += 2
 		}
 		if c == '\\' {
-			if p.pos >= len(p.pattern) || p.pattern[p.pos] == 'Q' || p.pattern[p.pos] == 'c' {
+			// PCRE ignores a stray \E, so a following ] may still be
+			// the first member rather than the end of the class.
+			if p.pos >= len(p.pattern) || strings.ContainsRune("QEc", rune(p.pattern[p.pos])) {
 				return false, false
 			}
 			p.pos++
@@ -730,30 +731,39 @@ func regexRepeatMinimum(pattern string, start int) (int, int, bool) {
 	return minimum, end + 1, true
 }
 
-// hiddenRegexText matches PCRE syntax that makes other text a comment, a
-// literal or unreachable: (?x), (?#, (*ACCEPT), \Q, \E and \c. A bracket or
-// a bar in such text separates nothing.
-var hiddenRegexText = regexp.MustCompile(`\(\*|\(\?(?:#|[A-Za-z^]*x)|\\[QEc]`)
+// Only an active group opener can introduce a comment, extended mode or
+// a verb such as (*ACCEPT). The same bytes inside a class are literal.
+var hiddenRegexText = regexp.MustCompile(`^\((?:\*|\?(?:#|[A-Za-z^]*x))`)
+
+// nextToken returns the first byte of a token, consuming escapes and classes
+// whole so grouping, splitting and filename checks see the same boundaries.
+func (p *filesMatchRegexParser) nextToken() (byte, bool) {
+	c := p.pattern[p.pos]
+	if c == '\\' || c == '[' {
+		_, valid := p.atom()
+		return c, valid
+	}
+	if c == '(' && hiddenRegexText.MatchString(p.pattern[p.pos:]) {
+		return c, false
+	}
+	p.pos++
+	return c, true
+}
 
 // topLevelAlternatives splits a regex on "|" at nesting depth zero only,
 // ignoring "|" inside groups, character classes and after a backslash.
+// A nil result means the boundaries cannot be determined.
 func topLevelAlternatives(pattern string) []string {
-	if hiddenRegexText.MatchString(pattern) {
-		return nil
-	}
+	p := filesMatchRegexParser{pattern: pattern}
 	var out []string
 	depth := 0
 	start := 0
-	for i := 0; i < len(pattern); i++ {
-		switch c := pattern[i]; {
-		case c == '\\':
-			i++
-		case c == '[':
-			p := filesMatchRegexParser{pattern: pattern, pos: i + 1}
-			if _, valid := p.characterClass(); !valid {
-				return nil
-			}
-			i = p.pos - 1
+	for p.pos < len(pattern) {
+		c, valid := p.nextToken()
+		if !valid {
+			return nil
+		}
+		switch {
 		case c == '(':
 			depth++
 		case c == ')':
@@ -761,8 +771,8 @@ func topLevelAlternatives(pattern string) []string {
 				depth--
 			}
 		case c == '|' && depth == 0:
-			out = append(out, pattern[start:i])
-			start = i + 1
+			out = append(out, pattern[start:p.pos-1])
+			start = p.pos
 		}
 	}
 	return append(out, pattern[start:])

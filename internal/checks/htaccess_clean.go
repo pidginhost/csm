@@ -1593,11 +1593,6 @@ func hostOnSpamTLD(host string) bool {
 	return false
 }
 
-// reFilesMatchPattern captures the regex pattern inside the FilesMatch
-// quotes. The capture group is everything between the optional quote
-// characters, which is the Apache-side regex applied to filenames.
-var reFilesMatchPattern = regexp.MustCompile(`(?im)^\s*<FilesMatch\s+["']?([^"'>]+?)["']?\s*>`)
-
 // reFilesMatchExtensionTail strips the canonical PHP extension suffix
 // from a FilesMatch pattern so the remaining literal can be examined.
 // Anchors and end-of-string markers are left to the caller.
@@ -1722,8 +1717,6 @@ func detectFilesMatchShieldContext(ctx context.Context, content []byte, path str
 	if len(openIdxs) == 0 || len(closeIdxs) == 0 {
 		return nil
 	}
-	patternIdxs := reFilesMatchPattern.FindAllSubmatchIndex(content, -1)
-
 	var out []htaccessMatch
 	siblingCount := -1
 	for _, open := range openIdxs {
@@ -1745,19 +1738,10 @@ func detectFilesMatchShieldContext(ctx context.Context, content []byte, path str
 			continue
 		}
 
-		// Look up the FilesMatch pattern that opened at this position
-		// so we can apply the targeted-vs-wildcard discriminator.
-		var openPattern string
-		for _, pIdx := range patternIdxs {
-			if len(pIdx) < 4 {
-				continue
-			}
-			if pIdx[0] == open[0] {
-				openPattern = string(content[pIdx[2]:pIdx[3]])
-				break
-			}
-		}
-		if openPattern != "" && filesMatchPatternIsTargeted(openPattern) {
+		// Apache decodes doubled backslashes before PCRE sees the pattern.
+		line := strings.TrimSpace(string(content[open[0]:open[1]]))
+		fields, complete := parseApacheDirectiveFields(apacheContainerText(line))
+		if complete && len(fields) == 1 && filesMatchPatternIsTargeted(fields[0]) {
 			continue
 		}
 		// Bare wildcard: check sibling PHP count. A directory with

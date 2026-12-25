@@ -393,6 +393,7 @@ func TestPatternsThatNameOnlyPHPAreNotRemaps(t *testing.T) {
 		`\.php[345]?$`, `\.php[0-9]*$`, `\.php\d*$`, `\.php(5|7)?$`, `\.php74$`, `\.(php|php[3-8]|phtml)$`,
 		`(\.php|\.phtml)$`, `(?i:\.php)$`, `\.(?i:php|phtml)$`, `^index\.php[57]$`, `\.php[57]$|\.phtml$`,
 		`\.php`, `\.(php|phtml)`, `(?i)^index\.PHP[345]?$`, `^[[:alpha:]|]+\.php[57]$`,
+		`^[(?x]+\.php[57]$`, `^[(*]+\.php[57]$`, `^\(*index\.php[57]$`, `^\\\\Example\.php[57]$`,
 	} {
 		body := []byte(`<FilesMatch "` + pattern + "\">\nSetHandler application/x-httpd-php\n</FilesMatch>\n")
 		if findings, _ := auditHtaccessLegacyContent("/home/alice/public_html/.htaccess", body, nil, nil); len(findings) != 0 {
@@ -439,20 +440,47 @@ func TestPatternsThatNameOnlyPHPAreNotRemaps(t *testing.T) {
 	}
 }
 
-// The last branch matches every PHP file, so naming a file in the first one
-// does not make the pattern targeted.
+// Hidden text and unreadable classes cannot establish a filename restriction.
 func TestUnreadablePatternIsNotTargeted(t *testing.T) {
 	for _, pattern := range []string{
 		`^(a|.*)\.php$`, `^(a[\Qb\E]|.*)\.php$`, `^(a[\cA]|.*)\.php$`, `^(a[\E][]|.*|x])\.php$`,
 		`^(a\Q(\E|.*)\.php$`, `^(a(?#()|.*)\.php$`, `^(a\c(|.*)\.php$`, `^(a[b|.*)\.php$`,
+		`^(?x:.*)\.php$`, `^(?ix:.*)\.php$`, `(?#comment)\.php$`, `^(*ACCEPT)\.php$`,
+		`^(a[)]|.*)\.php$`, `^[]a]*.*\.php$`, `^[[:alpha:]b]*.*\.php$`,
 	} {
 		if filesMatchPatternIsTargeted(pattern) {
 			t.Errorf("%s counts as targeted", pattern)
 		}
 	}
-	for _, pattern := range []string{`^(index|admin)\.php$`, `^wp-[a-z]+\.php$`} {
+	for _, pattern := range []string{`^(index|admin)\.php$`, `^wp-[a-z]+\.php$`, `^(wp-[(?x]|admin)\.php$`} {
 		if !filesMatchPatternIsTargeted(pattern) {
 			t.Errorf("%s does not count as targeted", pattern)
+		}
+	}
+}
+
+func TestFilesMatchShieldUsesApacheEscapes(t *testing.T) {
+	for _, tc := range []struct {
+		pattern string
+		want    int
+	}{
+		{`^(?x:.*)\.php$`, 1},
+		{`^(a\\Q(\\E|.*)\.php$`, 1},
+		{`^(a\\(|.*)\.php$`, 1},
+		{`^(a\\(|admin)\.php$`, 0},
+	} {
+		body := []byte(`  <FilesMatch "` + tc.pattern + "\">\nRequire all granted\n</FilesMatch>\n")
+		if got := detectFilesMatchShield(body, ""); len(got) != tc.want {
+			t.Errorf("%s: expected %d shield findings, got %v", tc.pattern, tc.want, got)
+		}
+	}
+}
+
+func TestUnreadableFilesMatchScansAll(t *testing.T) {
+	for _, pattern := range []string{`\.php$|[broken`, `^a[\E]\.php$`, `^(?x:.*)\.php$`, `^a\Qb\E\.php$`} {
+		body := []byte(`<FilesMatch "` + pattern + "\">\nSetHandler application/x-httpd-php\n</FilesMatch>\n")
+		if !parsePHPHandlerDirectives(body).scanAll {
+			t.Errorf("%s: expected every file to be scanned", pattern)
 		}
 	}
 }
