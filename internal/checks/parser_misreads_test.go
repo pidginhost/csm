@@ -410,6 +410,26 @@ func TestPatternsThatNameOnlyPHPAreNotRemaps(t *testing.T) {
 			t.Errorf("%s: a.php74 runs as PHP but is not scanned", pattern)
 		}
 	}
+	for _, pattern := range []string{`^(?!wp-).*\.php$`, `^(index|admin)\.php[57]$`, `(?i)\.php[57]$`} {
+		body := []byte(`<FilesMatch "` + pattern + "\">\nSetHandler application/x-httpd-php\n</FilesMatch>\n")
+		if findings, _ := auditHtaccessLegacyContent("/home/alice/public_html/.htaccess", body, nil, nil); len(findings) != 0 {
+			t.Errorf("%s: %v", pattern, findings)
+		}
+	}
+	// Each of these runs a.jpg as PHP: what follows .jpg is a comment or is
+	// never reached.
+	for _, pattern := range []string{
+		`(?x)\.jpg$#\.php`, `(?x)\.jpg$#\.php$`, `(?x)\.jpg$#\.php[57]$`, `(?x)\.jpg$#\.inc$`, `(?ix)\.jpg$#\.php$`,
+		`\.jpg(?#\.(php)`, `\.jpg(?#\.(php)$`, `\.jpg(*ACCEPT)\.php$`, `(?x)\.jpg$#|\.php$`, `\.jpg$|\c\.php$`,
+	} {
+		body := []byte(`<FilesMatch "` + pattern + "\">\nSetHandler application/x-httpd-php\n</FilesMatch>\n")
+		if findings, _ := auditHtaccessLegacyContent("/home/alice/public_html/.htaccess", body, nil, nil); len(findings) == 0 {
+			t.Errorf("%s: the remap is not reported", pattern)
+		}
+		if !(phpHandlerOverlay{}).mergeHtaccess(body).executes("a.jpg") {
+			t.Errorf("%s: a.jpg runs as PHP but is not scanned", pattern)
+		}
+	}
 	for _, pattern := range []string{`\.php\.jpg$`, `\.(php|jpg)$`, `\.php[a-z]$`, `\.php|logo`, `\.(php[57]|inc)$`, `\.php[57]$|\.jpg$`} {
 		body := []byte(`<FilesMatch "` + pattern + "\">\nSetHandler application/x-httpd-php\n</FilesMatch>\n")
 		if findings, _ := auditHtaccessLegacyContent("/home/alice/public_html/.htaccess", body, nil, nil); len(findings) == 0 {
@@ -419,8 +439,16 @@ func TestPatternsThatNameOnlyPHPAreNotRemaps(t *testing.T) {
 }
 
 func TestAddressWithoutAHostIsNoLoader(t *testing.T) {
-	if got := extractMaliciousScriptURL(`<script src="https:// /a.js"></script>`); got != "" {
-		t.Errorf("found %q", got)
+	for _, address := range []string{"https:// /a.js", "// /a.js"} {
+		if got := extractMaliciousScriptURL(`<script src="` + address + `"></script>`); got != "" {
+			t.Errorf("%s: found %q", address, got)
+		}
+	}
+	// A browser accepts a space in the user part and loads from the host.
+	for _, address := range []string{"https:// @loader.example.tk/a.js", "// @loader.example.tk/a.js", "https&#58;// @loader.example.tk/a.js", "https://a b@loader.example.tk/a.js"} {
+		if tag := `<script src="` + address + `"></script>`; extractMaliciousScriptURL(tag) == "" || !hasMaliciousExternalScriptInPost(tag) {
+			t.Errorf("%s: missed", address)
+		}
 	}
 }
 
