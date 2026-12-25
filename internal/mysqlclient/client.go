@@ -554,20 +554,44 @@ func RootQuery(ctx context.Context, query string, args ...any) ([]string, error)
 	return runQuery(ctx, db, query, args...)
 }
 
-// RootExecSchema runs a non-SELECT statement against an explicit schema
-// using root creds. Mirrors `mysql <schema> -e <stmt>`.
-func RootExecSchema(ctx context.Context, schema, stmt string, args ...any) (int64, error) {
-	if fn := getRootExecMock(); fn != nil {
-		return fn(ctx, schema, stmt, args...)
-	}
+// RootSchema runs administrator statements on one database. When access
+// depends on a site login, CheckedServer holds the address returned by
+// CheckLoginPrivileges.
+type RootSchema struct {
+	Name          string
+	CheckedServer string
+}
+
+func (s RootSchema) credentials() (Creds, error) {
 	creds, err := loadRootCreds()
+	if err != nil {
+		return Creds{}, err
+	}
+	if s.CheckedServer != "" {
+		_, addr := creds.networkAddr()
+		if addr != s.CheckedServer {
+			return Creds{}, errors.New("database server changed since the ownership check")
+		}
+		// Pin even an automatically selected socket. The default socket
+		// lookup depends on which files exist at the moment of the call.
+		creds.Host, creds.Socket, creds.Port = addr, "", 0
+	}
+	creds.DBName = s.Name
+	return creds, nil
+}
+
+// Exec runs a non-SELECT statement as administrator.
+func (s RootSchema) Exec(ctx context.Context, stmt string, args ...any) (int64, error) {
+	if fn := getRootExecMock(); fn != nil {
+		return fn(ctx, s.Name, stmt, args...)
+	}
+	creds, err := s.credentials()
 	if err != nil {
 		return 0, err
 	}
-	creds.DBName = schema
 	db, err := sql.Open("mysql", creds.dsn())
 	if err != nil {
-		return 0, fmt.Errorf("mysqlclient: open %s: %w", schema, err)
+		return 0, fmt.Errorf("mysqlclient: open %s: %w", s.Name, err)
 	}
 	defer func() { _ = db.Close() }()
 	db.SetMaxOpenConns(1)
@@ -578,7 +602,7 @@ func RootExecSchema(ctx context.Context, schema, stmt string, args ...any) (int6
 	defer cancel()
 	res, err := db.ExecContext(cctx, stmt, args...)
 	if err != nil {
-		return 0, fmt.Errorf("mysqlclient: exec %s: %w", schema, err)
+		return 0, fmt.Errorf("mysqlclient: exec %s: %w", s.Name, err)
 	}
 	rows, _ := res.RowsAffected()
 	return rows, nil
@@ -588,8 +612,7 @@ func RootExecSchema(ctx context.Context, schema, stmt string, args ...any) (int6
 // empty for RootQuery, non-empty for RootQuerySchema.
 type RootQueryFunc func(ctx context.Context, schema, query string, args ...any) ([]string, error)
 
-// RootExecFunc is the signature SetRootExecForTest accepts. schema is the
-// one RootExecSchema was called with.
+// RootExecFunc is the signature SetRootExecForTest accepts.
 type RootExecFunc func(ctx context.Context, schema, stmt string, args ...any) (int64, error)
 
 var (
@@ -608,7 +631,7 @@ func SetRootQueryForTest(fn RootQueryFunc) {
 	rootQueryMock = fn
 }
 
-// SetRootExecForTest installs an interceptor for RootExecSchema. Pass nil
+// SetRootExecForTest installs an interceptor for RootSchema.Exec. Pass nil
 // to clear and restore the real database/sql path. Production code paths
 // must NOT call this.
 func SetRootExecForTest(fn RootExecFunc) {
@@ -640,14 +663,18 @@ func RootDB() (*sql.DB, error) {
 // RootQuerySchema runs a query against an explicit schema using root
 // creds. Mirrors `mysql <schema> -e <query>`.
 func RootQuerySchema(ctx context.Context, schema, query string, args ...any) ([]string, error) {
+	return RootSchema{Name: schema}.Query(ctx, query, args...)
+}
+
+// Query reads rows as administrator.
+func (s RootSchema) Query(ctx context.Context, query string, args ...any) ([]string, error) {
 	if fn := getRootQueryMock(); fn != nil {
-		return fn(ctx, schema, query, args...)
+		return fn(ctx, s.Name, query, args...)
 	}
-	creds, err := loadRootCreds()
+	creds, err := s.credentials()
 	if err != nil {
 		return nil, err
 	}
-	creds.DBName = schema
 	return PerAccountQuery(ctx, creds, query, args...)
 }
 

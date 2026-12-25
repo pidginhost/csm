@@ -64,7 +64,7 @@ var errInvalidAccountName = errors.New("invalid account name (want [a-zA-Z][a-zA
 //  1. Validating the kind ("trigger" | "event" | "procedure" | "function").
 //  2. Validating that <schema> is one of the databases this account
 //     hosts: a site of the account names it, and that site's own login
-//     could drop the object itself. The account writes the name, so the
+//     has the required schema grant. The account writes the name, so the
 //     name alone would let it pick the database of another account.
 //  3. QuoteIdent on both <schema> and <name>, so identifier strings
 //     never participate in SQL string concatenation.
@@ -113,7 +113,8 @@ func DBDropObject(account, schema, kind, name string, preview bool) DBCleanResul
 	if kind == string(dbObjectTrigger) || kind == string(dbObjectEvent) {
 		privilege = strings.ToUpper(kind)
 	}
-	for _, login := range logins[schema] {
+	var login wpDBCreds
+	for _, login = range logins[schema] {
 		if err = checkDatabaseOwner(&login, privilege); err == nil {
 			break
 		}
@@ -126,10 +127,17 @@ func DBDropObject(account, schema, kind, name string, preview bool) DBCleanResul
 
 	// Both statements run as administrator. A site allowed to drop a routine
 	// may not see its definition, and MySQL 8 refuses a site's login when an
-	// administrator defined the object. Neither one runs SQL of the account.
+	// administrator defined the object. Never read or write an account's
+	// tables or views as administrator. A view can run the account's SQL.
+	admin := mysqlclient.RootSchema{Name: schema, CheckedServer: login.dbHost}
+	ctx := context.Background()
 	showCreateSQL := fmt.Sprintf("SHOW CREATE %s %s.%s",
 		strings.ToUpper(kind), quotedSchema, quotedName)
-	createOutput := runMySQLQueryRoot(schema, showCreateSQL)
+	createOutput, err := admin.Query(ctx, showCreateSQL)
+	if err != nil {
+		result.Message = fmt.Sprintf("SHOW CREATE %s %s.%s failed: %v", kind, schema, name, err)
+		return result
+	}
 	if len(createOutput) == 0 {
 		result.Message = fmt.Sprintf("SHOW CREATE returned no rows for %s %s.%s -- object missing or permission denied",
 			kind, schema, name)
@@ -174,7 +182,7 @@ func DBDropObject(account, schema, kind, name string, preview bool) DBCleanResul
 
 	dropSQL := fmt.Sprintf("DROP %s IF EXISTS %s.%s",
 		strings.ToUpper(kind), quotedSchema, quotedName)
-	if err := runMySQLExecRoot(schema, dropSQL); err != nil {
+	if _, err := admin.Exec(ctx, dropSQL); err != nil {
 		result.Message = fmt.Sprintf("DROP %s %s.%s failed: %v", kind, schema, name, err)
 		return result
 	}
@@ -263,7 +271,8 @@ func RestoreDBObjectBackup(backupKey string) DBCleanResult {
 		result.Message = "backup record has no CREATE SQL"
 		return result
 	}
-	if err := runMySQLExecRoot(rec.Schema, rec.CreateSQL); err != nil {
+	admin := mysqlclient.RootSchema{Name: rec.Schema}
+	if _, err := admin.Exec(context.Background(), rec.CreateSQL); err != nil {
 		result.Message = fmt.Sprintf("re-executing CREATE failed: %v", err)
 		return result
 	}

@@ -14,6 +14,13 @@ import (
 	"github.com/pidginhost/csm/internal/mysqlclient"
 )
 
+func execCleanupSQL(t *testing.T, db *sql.DB, stmt string) {
+	t.Helper()
+	if _, err := db.Exec(stmt); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // An account can replace a WordPress table with a view that calls its own
 // function. With SQL SECURITY INVOKER both run with the rights of whoever reads
 // the view, so cleanup must never read or write these tables as MySQL root.
@@ -33,23 +40,28 @@ func TestDatabaseCleanupNeverRunsAccountSQLAsRoot(t *testing.T) {
 		t.Cleanup(func() { _ = db.Close() })
 		return db
 	}
-	exec := func(db *sql.DB, stmt string) {
-		t.Helper()
-		if _, err := db.Exec(stmt); err != nil {
-			t.Fatal(err)
-		}
-	}
 	password := rand.Text()
 	root := connect("root", "", "")
-	// Servers without binary logging, common on shared hosting, always let an
-	// account create functions. MySQL's default needs this setting.
-	exec(root, `SET GLOBAL log_bin_trust_function_creators = 1;
-		DROP DATABASE IF EXISTS carol_wp; DROP DATABASE IF EXISTS dave_wp; CREATE DATABASE carol_wp; CREATE DATABASE dave_wp;
-		CREATE TABLE dave_wp.kept (v int);
-		DROP USER IF EXISTS 'carol_u'@'localhost'; CREATE USER 'carol_u'@'localhost' IDENTIFIED BY '`+password+`';
-		GRANT ALL ON `+"`carol\\_wp`"+`.* TO 'carol_u'@'localhost'`)
-	// The account does everything here with its own login.
-	exec(connect("carol_u", password, "carol_wp"), `
+	execCleanupSQL(t, root, "CREATE USER 'carol_u'@'localhost' IDENTIFIED BY '"+password+"'")
+	t.Cleanup(func() { execCleanupSQL(t, root, "DROP USER 'carol_u'@'localhost'") })
+	execCleanupSQL(t, root, "CREATE DATABASE carol_wp")
+	t.Cleanup(func() { execCleanupSQL(t, root, "DROP DATABASE carol_wp") })
+	execCleanupSQL(t, root, "CREATE DATABASE dave_wp")
+	t.Cleanup(func() { execCleanupSQL(t, root, "DROP DATABASE dave_wp") })
+	execCleanupSQL(t, root, "CREATE TABLE dave_wp.kept (v int)")
+	execCleanupSQL(t, root, "GRANT ALL ON `carol\\_wp`.* TO 'carol_u'@'localhost'")
+	account := connect("carol_u", password, "carol_wp")
+	// MySQL with binary logging can require this setting for an account
+	// to create a function. Restore it even if setup fails.
+	var logging, trust bool
+	if err := root.QueryRow("SELECT @@GLOBAL.log_bin, @@GLOBAL.log_bin_trust_function_creators").Scan(&logging, &trust); err != nil {
+		t.Fatal(err)
+	}
+	if logging && !trust {
+		execCleanupSQL(t, root, "SET GLOBAL log_bin_trust_function_creators = 1")
+		t.Cleanup(func() { execCleanupSQL(t, root, "SET GLOBAL log_bin_trust_function_creators = 0") })
+	}
+	execCleanupSQL(t, account, `
 		CREATE FUNCTION f() RETURNS int DETERMINISTIC MODIFIES SQL DATA SQL SECURITY INVOKER BEGIN DELETE FROM dave_wp.kept; RETURN 1; END;
 		CREATE SQL SECURITY INVOKER VIEW wp_users AS SELECT f() AS ID, 'x' AS user_login, 'x' AS user_email;
 		CREATE SQL SECURITY INVOKER VIEW wp_usermeta AS SELECT f() AS user_id, 'session_tokens' AS meta_key, 'x' AS meta_value;
@@ -77,13 +89,13 @@ func TestDatabaseCleanupNeverRunsAccountSQLAsRoot(t *testing.T) {
 		"delete-spam": func(p bool) DBCleanResult { return DBDeleteSpam("carol", p) },
 	} {
 		for _, preview := range []bool{true, false} {
-			exec(root, "DELETE FROM dave_wp.kept; INSERT INTO dave_wp.kept VALUES (1)")
+			execCleanupSQL(t, root, "DELETE FROM dave_wp.kept; INSERT INTO dave_wp.kept VALUES (1)")
 			res := run(preview)
 			var kept int
 			if err := root.QueryRow("SELECT COUNT(*) FROM dave_wp.kept").Scan(&kept); err != nil {
 				t.Fatal(err)
 			}
-			if kept != 1 || res.Success {
+			if kept != 1 || res.Success || res.Database != "carol_wp" {
 				t.Errorf("%s, preview %v: other account kept %d rows, success %v: %s", name, preview, kept, res.Success, res.Message)
 			}
 		}
@@ -103,18 +115,18 @@ func TestDropObjectDefinedByAdministrator(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = root.Close() }()
+	t.Cleanup(func() { _ = root.Close() })
 	password := rand.Text()
-	if _, err = root.Exec(`SET GLOBAL log_bin_trust_function_creators = 1;
-		DROP DATABASE IF EXISTS erin_wp; CREATE DATABASE erin_wp; USE erin_wp; CREATE TABLE t (v int);
+	execCleanupSQL(t, root, "CREATE USER 'erin_u'@'localhost' IDENTIFIED BY '"+password+"'")
+	t.Cleanup(func() { execCleanupSQL(t, root, "DROP USER 'erin_u'@'localhost'") })
+	execCleanupSQL(t, root, "CREATE DATABASE erin_wp")
+	t.Cleanup(func() { execCleanupSQL(t, root, "DROP DATABASE erin_wp") })
+	execCleanupSQL(t, root, `USE erin_wp; CREATE TABLE t (v int);
 		CREATE TRIGGER o_trigger BEFORE INSERT ON t FOR EACH ROW SET NEW.v = 1;
 		CREATE EVENT o_event ON SCHEDULE EVERY 1 YEAR DO DELETE FROM t;
 		CREATE PROCEDURE o_procedure() DELETE FROM t;
 		CREATE FUNCTION o_function() RETURNS int DETERMINISTIC RETURN 1;
-		DROP USER IF EXISTS 'erin_u'@'localhost'; CREATE USER 'erin_u'@'localhost' IDENTIFIED BY '` + password + `';
-		GRANT ALL ON ` + "`erin\\_wp`" + `.* TO 'erin_u'@'localhost'`); err != nil {
-		t.Fatal(err)
-	}
+		GRANT ALL ON `+"`erin\\_wp`"+`.* TO 'erin_u'@'localhost'`)
 	cnf := filepath.Join(t.TempDir(), "my.cnf")
 	if err = os.WriteFile(cnf, []byte("[client]\nuser=root\nsocket="+socket+"\n"), 0o600); err != nil {
 		t.Fatal(err)

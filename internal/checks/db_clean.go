@@ -414,8 +414,8 @@ func splitSpamCandidate(line string) (id, text string, ok bool) {
 	return id, mysqlclient.BatchUnescape(parts[1]), true
 }
 
-// The server still enforces the site's permissions on each write, even if a
-// grant changes after this check. Tests without a server replace it.
+// The server enforces the site's permissions again on table writes.
+// Stored object drops rely on this check for authorization.
 var siteLoginCheck = mysqlclient.CheckLoginPrivileges
 
 // Keep the verified server address for every subsequent site query.
@@ -476,13 +476,6 @@ func resolveTablePrefix(creds wpDBCreds) (string, bool) {
 		return "", false
 	}
 	return prefix, true
-}
-
-// runMySQLExecRoot drops and restores stored objects. It must never name a
-// table or view of an account: reading one can run the account's SQL.
-func runMySQLExecRoot(dbName, stmt string) error {
-	_, err := mysqlclient.RootExecSchema(context.Background(), dbName, stmt)
-	return err
 }
 
 // runMySQLQueryRoot runs a MySQL query using root credentials from
