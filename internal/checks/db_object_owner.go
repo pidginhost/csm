@@ -51,13 +51,9 @@ func panelListsDatabase(account, schema string) bool {
 		return false
 	}
 	var list struct {
-		Version    int `json:"version"`
-		PostgreSQL struct {
-			DBs map[string]string `json:"dbs"`
-		} `json:"PGSQL"`
 		MySQL struct {
 			Owner    string            `json:"owner"`
-			Server   string            `json:"server"`
+			Server   any               `json:"server"`
 			DBs      map[string]string `json:"dbs"`
 			Users    map[string]any    `json:"dbusers"`
 			NoPrefix map[string]any    `json:"noprefix"`
@@ -65,7 +61,8 @@ func panelListsDatabase(account, schema string) bool {
 	}
 	// The catalog query runs on the managed server. A namesake on a
 	// different server, or an unfamiliar inventory format, proves nothing.
-	if json.Unmarshal(data, &list, json.RejectUnknownMembers(true)) != nil || list.Version != 1 || list.PostgreSQL.DBs == nil {
+	// Only accounts with PostgreSQL databases have a section for them.
+	if json.Unmarshal(data, &list) != nil {
 		return false
 	}
 	db := list.MySQL

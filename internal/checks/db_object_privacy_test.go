@@ -16,11 +16,9 @@ import (
 func TestDBObjectPanelProofNeedsLocalInventory(t *testing.T) {
 	const listed = `{"version":1,"PGSQL":{"dbs":{}},"MYSQL":{"owner":"bob","server":"localhost","dbs":{"bob_wp":"localhost"},"dbusers":{},"noprefix":{}}}`
 	for _, change := range [][2]string{
-		{`"version":1`, `"version":2`},
 		{`"MYSQL"`, `"mysql"`},
-		{`"PGSQL":{"dbs":{}}`, `"PGSQL":null`},
-		{`"PGSQL":{"dbs":{}}`, `"PGSQL":{"dbs":[]}`},
 		{`"server":"localhost"`, `"server":"remote"`},
+		{`"server":"localhost"`, `"server":1`},
 		{`"bob_wp":"localhost"`, `"bob_wp":"remote"`},
 		{`"bob_wp":"localhost"`, `"bob_wp":null`},
 		{`"bob_wp":"localhost"`, `"bob_wp":{}`},

@@ -133,11 +133,14 @@ func TestDBObjectsReportedOnceForTheProvenOwner(t *testing.T) {
 // cPanel lists the databases of each account in a file that only root can
 // write. With it, a site keeps its findings when its password is outdated.
 func TestDBObjectsOwnerFromPanelList(t *testing.T) {
-	const listed = `{"version":1,"PGSQL":{"dbs":{"other":"localhost"}},"MYSQL":{"owner":"bob","server":"localhost","dbs":{"bob_wp":"localhost"},"dbusers":{},"noprefix":{}}}`
+	const mysqlList = `"MYSQL":{"owner":"bob","server":"localhost","noprefix":{},"dbs":{"bob_wp":"localhost"},"dbusers":{"bob_u":{"server":"localhost","dbs":{"bob_wp":"localhost"}}}}`
+	const pgsqlList = `"PGSQL":{"owner":"bob","server":"localhost","noprefix":{},"dbs":{"other":"localhost"},"dbusers":{}}`
+	const listed = `{"version":1,` + pgsqlList + `,` + mysqlList + `}`
 	for name, tc := range map[string]struct {
 		config, list, owner string
 	}{
 		"listed":           {bobConfig, listed, "bob"},
+		"no PGSQL":         {bobConfig, `{` + mysqlList + `,"version":1}`, "bob"},
 		"not listed":       {bobConfig, strings.ReplaceAll(listed, "bob_wp", "bob_shop"), ""},
 		"other owner":      {bobConfig, strings.ReplaceAll(listed, `"owner":"bob"`, `"owner":"carol"`), ""},
 		"postgres only":    {bobConfig, strings.ReplaceAll(strings.ReplaceAll(listed, "bob_wp", "x"), `"other"`, `"bob_wp"`), ""},
