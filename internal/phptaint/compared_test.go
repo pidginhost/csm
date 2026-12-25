@@ -28,6 +28,9 @@ func TestComparedValueCarriesNothingRemote(t *testing.T) {
 		"alt syntax": `$c = 'x'; if ($v == 'a'): $c .= $v; endif; eval($c);`,
 		"else clean": `$c = 'x'; if ($v == 'a') { $c .= $v; } else { $c .= 'y'; } eval($c);`,
 		"loop":       `$c = 'x'; foreach (array(1, 2) as $i) { if ($v == 'a') { $c .= $v; } } eval($c);`,
+		"normalized": `$v = trim($v); if ($v == 'a') { $c = "$v"; } eval($c);`,
+		"comment":    `/* SplFileObject */ if ($v == 'a') { $c = "$v"; } eval($c);`,
+		"variables":  `$openFiles = []; $newInstance = false; if ($v == 'a') { $c = "$v"; } eval($c);`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			if n := evalFlows(t, remoteReply+src); n != 0 {
@@ -46,6 +49,7 @@ func TestComparedValueCarriesNothingRemote(t *testing.T) {
 
 func TestComparedXMLRPCType(t *testing.T) {
 	const wrapper = `function parseHeaders(&$data) { return trim($data); }
+function makeClient($class) { return new $class(); }
 function build($h, $decode, $prefix) {
 	$msig = $decode(curl_exec($h));
 	$innercode = '';
@@ -153,10 +157,15 @@ func TestComparisonThatProvesNothingKeepsTheFlow(t *testing.T) {
 
 // The comparison holds in its own scope only.
 func TestComparedValueStaysInItsScope(t *testing.T) {
-	src := `function g($h) { $v = curl_exec($h); $c = 'x'; if ($v == 'a') { $c = $v; } eval($c); }
-function k($h) { $v = curl_exec($h); $c = $v; eval($c); }`
+	const checked = `function g($h) { $v = curl_exec($h); $c = 'x'; if ($v == 'a') { $c = $v; } eval($c); }`
+	// Distinct sinks keep the two results from being deduplicated.
+	src := checked + `
+function k($h) { $v = curl_exec($h); $c = $v; include $c; }`
 	if n := evalFlows(t, src); n != 1 {
 		t.Errorf("%d flows, want the one in k", n)
+	}
+	if n := evalFlows(t, strings.Replace(checked, "$v =", "$o = new class {}; $v =", 1)); n != 0 {
+		t.Errorf("%d flows beside an anonymous class, want none", n)
 	}
 }
 
@@ -299,6 +308,12 @@ $v = $v ?: file_get_contents('https://e.example/x'); if ($v == 'a') { $c = "$v";
 if ($v == 'a') { $c = "$v"; } eval($c);`,
 		"computed class through reflection": `$name = 'SplFile' . 'Object'; $r = new ReflectionClass($name);
 $v = $r->newInstance('data:,a%0A' . file_get_contents('https://e.example/x')); if ($v == 'a') { $c = "$v"; } eval($c);`,
+		"reflection with arguments": `$r = new ReflectionClass($name);
+$v = $r->newInstanceArgs([curl_exec($h)]); if ($v == 'a') { $c = "$v"; } eval($c);`,
+		"quoted factory": `$make = 'newInstance'; $r = new ReflectionClass($name);
+$v = $r->$make(curl_exec($h)); if ($v == 'a') { $c = "$v"; } eval($c);`,
+		"imported file object": `use SplFileObject as Input;
+$v = new Input(curl_exec($h)); if ($v == 'a') { $c = "$v"; } eval($c);`,
 		"computed class held elsewhere": `function build($h) {
 	$name = 'SplFile' . 'Object';
 	$o = (new $name('data:,a%0A' . curl_exec($h)));

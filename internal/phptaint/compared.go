@@ -11,10 +11,9 @@ import (
 
 // A conversion or handler can change the variable before PHP reads it.
 // Even a warning printed during interpolation can invoke an output handler.
-// On PHP 7 a file object turns into its next line each time.
 func runsUnseenCode(src []byte) bool {
 	src = bytes.ToLower(src)
-	for _, name := range []string{"__tostring", "set_error_handler", "ob_start", "fileobject", "openfile", "newinstance", "register_tick_function", "pcntl_signal"} {
+	for _, name := range []string{"__tostring", "set_error_handler", "ob_start", "register_tick_function", "pcntl_signal"} {
 		if bytes.Contains(src, []byte(name)) {
 			return true
 		}
@@ -36,6 +35,14 @@ func (p *filePaths) checkComparisons(src []byte, all *scopeFacts) {
 		clear(reads)
 		return
 	}
+	v := &sharedVisitor{}
+	traverser.NewTraverser(v).Traverse(p.root)
+	// On PHP 7 a file object can yield a different line on each conversion.
+	// Check actual names, including imports and quoted callbacks.
+	if v.fileObject || all.calls["openfile"] || all.calls["newinstance"] || all.calls["newinstanceargs"] {
+		clear(reads)
+		return
+	}
 	var pending []ast.Vertex
 	// Keep source order: resolving a shadowed name spends the name budget.
 	for _, read := range all.varNodes {
@@ -43,8 +50,6 @@ func (p *filePaths) checkComparisons(src []byte, all *scopeFacts) {
 			pending = append(pending, read)
 		}
 	}
-	v := &sharedVisitor{}
-	traverser.NewTraverser(v).Traverse(p.root)
 	scopes := p.tree.scopesOf(append(pending, v.nodes...))
 	shared := make(map[varKey]bool)
 	computed := make(map[ast.Vertex]bool)
@@ -65,12 +70,20 @@ func (p *filePaths) checkComparisons(src []byte, all *scopeFacts) {
 	for i, node := range pending {
 		read := node.(*ast.ExprVariable)
 		key := varKey{scopes[i], varName(read.Name)}
+		if computed[key.scope] {
+			delete(reads, read)
+			continue
+		}
+		// With no declarations there is no local callback to follow a reference.
+		if p.tree.count == 0 && reads[read] {
+			continue
+		}
 		b, ok := known[key]
 		if !ok {
 			b = p.comparisonBinding(key)
 			known[key] = b
 		}
-		reads[read] = !computed[key.scope] && !shared[key] && b.local && (reads[read] || b.scalar)
+		reads[read] = !shared[key] && b.local && (reads[read] || b.scalar)
 	}
 }
 
@@ -78,7 +91,23 @@ func (p *filePaths) checkComparisons(src []byte, all *scopeFacts) {
 // the call site. A captured reference belongs to the enclosing scope.
 type sharedVisitor struct {
 	visitor.Null
-	nodes []ast.Vertex
+	nodes      []ast.Vertex
+	fileObject bool
+}
+
+func (v *sharedVisitor) NameNamePart(n *ast.NamePart) {
+	switch foldName(string(n.Value)) {
+	case "splfileobject", "spltempfileobject":
+		v.fileObject = true
+	}
+}
+
+func (v *sharedVisitor) ScalarString(n *ast.ScalarString) {
+	text, _ := literalText(n)
+	switch foldName(lastSegment(text)) {
+	case "splfileobject", "spltempfileobject", "openfile", "newinstance", "newinstanceargs":
+		v.fileObject = true
+	}
 }
 
 func (v *sharedVisitor) Argument(n *ast.Argument) {
@@ -104,8 +133,11 @@ func (v *sharedVisitor) share(expr ast.Vertex) {
 	}
 }
 
-// An object of a class the file does not name can read differently each time.
+// An anonymous class has a visible body. A computed class can be a file object.
 func (v *sharedVisitor) ExprNew(n *ast.ExprNew) {
+	if _, anonymous := n.Class.(*ast.StmtClass); anonymous {
+		return
+	}
 	if _, form := nameOf(n.Class); form == nameNone {
 		v.nodes = append(v.nodes, n)
 	}
