@@ -272,7 +272,7 @@ func withMockPasswd(t *testing.T, content string) {
 func withSiteLogin(t *testing.T, refusal error) {
 	t.Helper()
 	old := siteLoginCheck
-	siteLoginCheck = func(context.Context, string, string, string, ...string) error { return refusal }
+	siteLoginCheck = func(context.Context, string, string, string, ...string) (string, error) { return "localhost", refusal }
 	t.Cleanup(func() { siteLoginCheck = old })
 }
 

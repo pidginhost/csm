@@ -104,7 +104,7 @@ func DBDropObject(account, schema, kind, name string, preview bool) DBCleanResul
 	}
 
 	knownSchemas, logins := findAccountSchemas(account)
-	if !containsString(knownSchemas, schema) {
+	if len(logins[schema]) == 0 {
 		result.Message = fmt.Sprintf("Schema %q is not one of the databases discovered for account %q (known: %v)",
 			schema, account, knownSchemas)
 		return result
@@ -113,8 +113,9 @@ func DBDropObject(account, schema, kind, name string, preview bool) DBCleanResul
 	if kind == string(dbObjectTrigger) || kind == string(dbObjectEvent) {
 		privilege = strings.ToUpper(kind)
 	}
-	for _, login := range logins[schema] {
-		if err = checkDatabaseOwner(login, privilege); err == nil {
+	var login wpDBCreds
+	for _, login = range logins[schema] {
+		if err = checkDatabaseOwner(&login, privilege); err == nil {
 			break
 		}
 	}
@@ -124,10 +125,8 @@ func DBDropObject(account, schema, kind, name string, preview bool) DBCleanResul
 	}
 	result.Database = schema
 
-	// SHOW CREATE captures the backup. Different MySQL grammars per
-	// kind: TRIGGER and EVENT use the schema-qualified name in
-	// `<schema>.<name>` form; PROCEDURE and FUNCTION accept the same
-	// shape under modern MySQL. Use the unified form for consistency.
+	// A site allowed to drop a routine may not see its definition.
+	// Read the backup as administrator, then drop as the site.
 	showCreateSQL := fmt.Sprintf("SHOW CREATE %s %s.%s",
 		strings.ToUpper(kind), quotedSchema, quotedName)
 	createOutput := runMySQLQueryRoot(schema, showCreateSQL)
@@ -175,11 +174,7 @@ func DBDropObject(account, schema, kind, name string, preview bool) DBCleanResul
 
 	dropSQL := fmt.Sprintf("DROP %s IF EXISTS %s.%s",
 		strings.ToUpper(kind), quotedSchema, quotedName)
-	// runMySQLExecRoot reports the mysql client's exec error
-	// directly. The previous use of runMySQLQueryRoot misread a
-	// zero-exit + empty-stdout (the success signature for DROP) as
-	// failure.
-	if err := runMySQLExecRoot(schema, dropSQL); err != nil {
+	if _, err := execSiteWrite(context.Background(), login.siteLogin(), dropSQL); err != nil {
 		result.Message = fmt.Sprintf("DROP %s %s.%s failed: %v", kind, schema, name, err)
 		return result
 	}

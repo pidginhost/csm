@@ -11,7 +11,7 @@ import (
 	"github.com/pidginhost/csm/internal/mysqlclient"
 )
 
-// spamPostIDRe guards the ID list interpolated into root DELETE statements.
+// spamPostIDRe guards the ID list interpolated into DELETE statements.
 var spamPostIDRe = regexp.MustCompile(`^[0-9]+$`)
 
 // DBCleanResult describes the outcome of a database cleanup operation.
@@ -41,7 +41,7 @@ func DBCleanOption(account, optionName string, preview bool) DBCleanResult {
 		return result
 	}
 
-	creds, prefix, err := findCredsForAccount(account, "INSERT", "UPDATE")
+	creds, prefix, err := findCredsForAccount(account, "SELECT", "INSERT", "UPDATE")
 	if err != nil {
 		result.Message = err.Error()
 		return result
@@ -113,18 +113,25 @@ func DBRevokeUser(account string, userID int, demote, preview bool) DBCleanResul
 		Action:  "revoke-user",
 	}
 
-	creds, prefix, err := findCredsForAccount(account, "UPDATE")
+	creds, prefix, err := findCredsForAccount(account, "SELECT", "UPDATE")
 	if err != nil {
 		result.Message = err.Error()
 		return result
 	}
 	result.Database = creds.dbName
 
+	ctx := context.Background()
+	conn := creds.siteLogin()
+
 	// Verify user exists.
 	query := fmt.Sprintf(
 		"SELECT user_login, user_email FROM %susers WHERE ID=%d LIMIT 1",
 		prefix, userID)
-	lines := runMySQLQueryRoot(creds.dbName, query)
+	lines, err := mysqlclient.PerAccountQuery(ctx, conn, query)
+	if err != nil {
+		result.Message = fmt.Sprintf("Failed to read user: %v", err)
+		return result
+	}
 	if len(lines) == 0 {
 		result.Message = fmt.Sprintf("User ID %d not found in %s", userID, creds.dbName)
 		return result
@@ -142,7 +149,11 @@ func DBRevokeUser(account string, userID int, demote, preview bool) DBCleanResul
 	sessQuery := fmt.Sprintf(
 		"SELECT LEFT(meta_value, 200) FROM %susermeta WHERE user_id=%d AND meta_key='session_tokens'",
 		prefix, userID)
-	sessLines := runMySQLQueryRoot(creds.dbName, sessQuery)
+	sessLines, err := mysqlclient.PerAccountQuery(ctx, conn, sessQuery)
+	if err != nil {
+		result.Message = fmt.Sprintf("Failed to read sessions: %v", err)
+		return result
+	}
 	sessionCount := 0
 	if len(sessLines) > 0 && sessLines[0] != "" {
 		sessionCount = strings.Count(sessLines[0], `"expiration"`)
@@ -163,7 +174,10 @@ func DBRevokeUser(account string, userID int, demote, preview bool) DBCleanResul
 	revokeQuery := fmt.Sprintf(
 		"UPDATE %susermeta SET meta_value='' WHERE user_id=%d AND meta_key='session_tokens'",
 		prefix, userID)
-	runMySQLQueryRoot(creds.dbName, revokeQuery)
+	if _, err := execSiteWrite(ctx, conn, revokeQuery); err != nil {
+		result.Message = fmt.Sprintf("Failed to revoke sessions: %v", err)
+		return result
+	}
 	result.Details = append(result.Details, "Sessions revoked")
 
 	// Demote to subscriber.
@@ -172,13 +186,20 @@ func DBRevokeUser(account string, userID int, demote, preview bool) DBCleanResul
 		capQuery := fmt.Sprintf(
 			"SELECT meta_key FROM %susermeta WHERE user_id=%d AND meta_key LIKE '%%capabilities'",
 			prefix, userID)
-		capLines := runMySQLQueryRoot(creds.dbName, capQuery)
+		capLines, err := mysqlclient.PerAccountQuery(ctx, conn, capQuery)
+		if err != nil {
+			result.Message = fmt.Sprintf("Failed to read capabilities: %v", err)
+			return result
+		}
 		if len(capLines) > 0 {
-			capKey := capLines[0]
+			capKey := mysqlclient.BatchUnescape(capLines[0])
 			demoteQuery := fmt.Sprintf(
-				"UPDATE %susermeta SET meta_value='a:1:{s:10:\"subscriber\";b:1;}' WHERE user_id=%d AND meta_key='%s'",
-				prefix, userID, escapeSQLString(capKey))
-			runMySQLQueryRoot(creds.dbName, demoteQuery)
+				"UPDATE %susermeta SET meta_value='a:1:{s:10:\"subscriber\";b:1;}' WHERE user_id=%d AND meta_key=?",
+				prefix, userID)
+			if _, err := execSiteWrite(ctx, conn, demoteQuery, capKey); err != nil {
+				result.Message = fmt.Sprintf("Failed to demote user: %v", err)
+				return result
+			}
 			result.Details = append(result.Details, "Demoted to subscriber role")
 		}
 	}
@@ -205,7 +226,7 @@ func DBDeleteSpam(account string, preview bool) DBCleanResult {
 		Action:  "delete-spam",
 	}
 
-	creds, prefix, err := findCredsForAccount(account, "DELETE")
+	creds, prefix, err := findCredsForAccount(account, "SELECT", "DELETE")
 	if err != nil {
 		result.Message = err.Error()
 		return result
@@ -217,6 +238,7 @@ func DBDeleteSpam(account string, preview bool) DBCleanResult {
 	// conference name, so a substring-only hit must never reach a DELETE.
 	// dbSpamPatterns is shared with the scanner so detection and deletion
 	// can never drift apart again.
+	conn := creds.siteLogin()
 	spamIDs := make(map[string]struct{})
 	var order []string
 	var keywordCounts []string
@@ -228,7 +250,7 @@ func DBDeleteSpam(account string, preview bool) DBCleanResult {
 			"posts WHERE post_type='post' AND post_status='publish' AND (post_content LIKE '" +
 			sp.likeFragment + "' OR post_title LIKE '" + sp.likeFragment + "')"
 		matched := 0
-		rows, err := runMySQLQueryRootWithError(creds.dbName, query)
+		rows, err := mysqlclient.PerAccountQuery(context.Background(), conn, query)
 		if err != nil {
 			result.Message = fmt.Sprintf("Failed to query spam posts for %q: %v", sp.keyword, err)
 			return result
@@ -275,7 +297,7 @@ func DBDeleteSpam(account string, preview bool) DBCleanResult {
 		}
 		idList := strings.Join(order[i:end], ",")
 
-		affected, err := deleteSpamBatch(creds.dbName, prefix, idList)
+		affected, err := deleteSpamBatch(conn, prefix, idList)
 		if err != nil {
 			result.Message = fmt.Sprintf("Spam cleanup failed after deleting %s: %v",
 				formatSpamPostCount(deleted), err)
@@ -300,7 +322,7 @@ func DBDeleteSpam(account string, preview bool) DBCleanResult {
 	return result
 }
 
-func deleteSpamBatch(dbName, prefix, idList string) (int, error) {
+func deleteSpamBatch(conn mysqlclient.Creds, prefix, idList string) (int, error) {
 	statements := []struct {
 		action string
 		query  string
@@ -317,12 +339,12 @@ func deleteSpamBatch(dbName, prefix, idList string) (int, error) {
 		},
 	}
 	for _, statement := range statements {
-		if _, err := runMySQLExecRootAffected(dbName, statement.query); err != nil {
+		if _, err := execSiteWrite(context.Background(), conn, statement.query); err != nil {
 			return 0, fmt.Errorf("%s: %w", statement.action, err)
 		}
 	}
 
-	affected, err := runMySQLExecRootAffected(dbName, fmt.Sprintf(
+	affected, err := execSiteWrite(context.Background(), conn, fmt.Sprintf(
 		"DELETE FROM %sposts WHERE ID IN (%s) AND post_type='post' AND post_status='publish'",
 		prefix, idList))
 	if err != nil {
@@ -392,17 +414,17 @@ func splitSpamCandidate(line string) (id, text string, ok bool) {
 	return id, mysqlclient.BatchUnescape(parts[1]), true
 }
 
-// siteLoginCheck decides whether a site's own login may do what CSM is about
-// to do to a database as MySQL root. Tests without a server replace it.
+// The server still enforces the site's permissions on each write, even if a
+// grant changes after this check. Tests without a server replace it.
 var siteLoginCheck = mysqlclient.CheckLoginPrivileges
 
-// checkDatabaseOwner refuses a database the site's own login could not change
-// itself. The account writes its configuration, so the name alone could send
-// CSM, as MySQL root, to the database of another account.
-func checkDatabaseOwner(creds wpDBCreds, privileges ...string) error {
-	if err := siteLoginCheck(context.Background(), creds.dbUser, creds.dbPass, creds.dbName, privileges...); err != nil {
+// Keep the verified server address for every subsequent site query.
+func checkDatabaseOwner(creds *wpDBCreds, privileges ...string) error {
+	addr, err := siteLoginCheck(context.Background(), creds.dbUser, creds.dbPass, creds.dbName, privileges...)
+	if err != nil {
 		return fmt.Errorf("cannot confirm that database %q belongs to this account: %w", creds.dbName, err)
 	}
+	creds.dbHost = addr
 	return nil
 }
 
@@ -434,7 +456,7 @@ func findCredsForAccount(account string, privileges ...string) (wpDBCreds, strin
 	if err != nil || creds.dbName == "" || !ok {
 		return wpDBCreds{}, "", notFound
 	}
-	if err := checkDatabaseOwner(creds, privileges...); err != nil {
+	if err := checkDatabaseOwner(&creds, privileges...); err != nil {
 		return wpDBCreds{}, "", err
 	}
 	creds.tablePrefix = prefix
@@ -456,18 +478,10 @@ func resolveTablePrefix(creds wpDBCreds) (string, bool) {
 	return prefix, true
 }
 
-// runMySQLExecRoot runs a non-SELECT MySQL statement under root
-// credentials and returns the underlying exec error verbatim. Used
-// by the persistence-mechanism cleaner where success is signalled by
-// a zero exit + empty stdout, which runMySQLQueryRoot misclassifies
-// as "no output, treat as failure".
+// Restoring a recorded SHOW CREATE statement requires administrator rights.
 func runMySQLExecRoot(dbName, stmt string) error {
-	_, err := runMySQLExecRootAffected(dbName, stmt)
+	_, err := mysqlclient.RootExecSchema(context.Background(), dbName, stmt)
 	return err
-}
-
-func runMySQLExecRootAffected(dbName, stmt string) (int64, error) {
-	return mysqlclient.RootExecSchema(context.Background(), dbName, stmt)
 }
 
 // runMySQLQueryRoot runs a MySQL query using root credentials from

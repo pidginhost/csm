@@ -3,6 +3,7 @@
 package checks
 
 import (
+	"crypto/rand"
 	"database/sql"
 	"os"
 	"path/filepath"
@@ -32,7 +33,7 @@ func TestDatabaseCleanupStaysInsideTheAccount(t *testing.T) {
 	exec := func(stmt string) {
 		t.Helper()
 		if _, err := db.Exec(stmt); err != nil {
-			t.Fatalf("%s: %v", stmt, err)
+			t.Fatal(err)
 		}
 	}
 	const script = `<script src="https://evil.top/x.js"></script>`
@@ -52,10 +53,11 @@ func TestDatabaseCleanupStaysInsideTheAccount(t *testing.T) {
 				CREATE TRIGGER trg BEFORE INSERT ON wp_users FOR EACH ROW SET NEW.ID = NEW.ID;`)
 		}
 	}
+	owner, reader := rand.Text(), rand.Text()
 	exec(`DROP USER IF EXISTS 'alice_u'@'localhost', 'alice_read'@'localhost', 'alice_open'@'localhost';
-		CREATE USER 'alice_u'@'localhost' IDENTIFIED BY 'site-login-1';
+		CREATE USER 'alice_u'@'localhost' IDENTIFIED BY '` + owner + `';
 		GRANT ALL ON ` + "`alice\\_%`" + `.* TO 'alice_u'@'localhost';
-		CREATE USER 'alice_read'@'localhost' IDENTIFIED BY 'site-login-2';
+		CREATE USER 'alice_read'@'localhost' IDENTIFIED BY '` + reader + `';
 		GRANT SELECT ON bob_wp.* TO 'alice_read'@'localhost';
 		CREATE USER 'alice_open'@'localhost' IDENTIFIED BY '';
 		GRANT ALL ON bob_wp.* TO 'alice_open'@'localhost'`)
@@ -75,14 +77,42 @@ func TestDatabaseCleanupStaysInsideTheAccount(t *testing.T) {
 	}
 	withAccountHomeRoots(t, home)
 
-	every := []string{"INSERT", "UPDATE", "DELETE", "TRIGGER", "EVENT", "ALTER ROUTINE"}
-	if err := mysqlclient.CheckLoginPrivileges(t.Context(), "alice_u", "site-login-1", "alice_wp", every...); err != nil {
+	reset()
+	every := []string{"SELECT", "INSERT", "UPDATE", "DELETE", "TRIGGER", "EVENT", "ALTER ROUTINE"}
+	if _, err := mysqlclient.CheckLoginPrivileges(t.Context(), "alice_u", owner, "alice_wp", every...); err != nil {
 		t.Errorf("owner refused: %v", err)
 	}
-	// Names that differ only in case are different databases here.
-	if err := mysqlclient.CheckLoginPrivileges(t.Context(), "alice_u", "site-login-1", "ALICE_wp", "DELETE"); err == nil {
-		t.Error("a grant on alice_% covered ALICE_wp")
+	// Keep SELECT on an existing schema so each refusal tests the grant
+	// lookup, not just the ability to select a database at login.
+	exec("GRANT DELETE ON `bo\\_\\_wp`.* TO 'alice_read'@'localhost'")
+	if _, err := mysqlclient.CheckLoginPrivileges(t.Context(), "alice_read", reader, "bob_wp", "DELETE"); err == nil || !strings.Contains(err.Error(), "no DELETE") {
+		t.Errorf("escaped underscore: %v", err)
 	}
+	exec("GRANT DELETE ON `BOB\\_wp`.* TO 'alice_read'@'localhost'")
+	if _, err := mysqlclient.CheckLoginPrivileges(t.Context(), "alice_read", reader, "bob_wp", "DELETE"); err == nil || !strings.Contains(err.Error(), "no DELETE") {
+		t.Errorf("case-sensitive grant: %v", err)
+	}
+	exec("GRANT DELETE ON `bob\\_%`.* TO 'alice_read'@'localhost'")
+	if _, err := mysqlclient.CheckLoginPrivileges(t.Context(), "alice_read", reader, "bob_wp", "SELECT", "DELETE"); err == nil || !strings.Contains(err.Error(), "overlapping") {
+		t.Errorf("overlapping grants: %v", err)
+	}
+	exec("REVOKE DELETE ON `bob\\_%`.* FROM 'alice_read'@'localhost'")
+
+	// MySQL and MariaDB use different syntax for a default role.
+	var version string
+	if err := db.QueryRow("SELECT VERSION()").Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	exec("DROP ROLE IF EXISTS csm_cleanup_role; CREATE ROLE csm_cleanup_role; GRANT DELETE ON bob_wp.* TO csm_cleanup_role; GRANT csm_cleanup_role TO 'alice_read'@'localhost'")
+	if strings.Contains(version, "MariaDB") {
+		exec("SET DEFAULT ROLE csm_cleanup_role FOR 'alice_read'@'localhost'")
+	} else {
+		exec("SET DEFAULT ROLE csm_cleanup_role TO 'alice_read'@'localhost'")
+	}
+	if _, err := mysqlclient.CheckLoginPrivileges(t.Context(), "alice_read", reader, "bob_wp", "DELETE"); err == nil || !strings.Contains(err.Error(), "no DELETE") {
+		t.Errorf("role grant: %v", err)
+	}
+	exec("DROP ROLE csm_cleanup_role")
 
 	// changed names what an action altered in a database.
 	changed := func(name string) string {
@@ -114,11 +144,11 @@ func TestDatabaseCleanupStaysInsideTheAccount(t *testing.T) {
 		name, schema, user, password string
 		allowed                      bool
 	}{
-		{"own database", "alice_wp", "alice_u", "site-login-1", true},
-		{"database of another account", "bob_wp", "alice_u", "site-login-1", false},
+		{"own database", "alice_wp", "alice_u", owner, true},
+		{"database of another account", "bob_wp", "alice_u", owner, false},
 		{"root over the socket", "bob_wp", "root", "", false},
 		{"root with an invented password", "bob_wp", "root", "x", false},
-		{"read-only login", "bob_wp", "alice_read", "site-login-2", false},
+		{"read-only login", "bob_wp", "alice_read", reader, false},
 		{"login without a password", "bob_wp", "alice_open", "", false},
 		{"wrong password", "alice_wp", "alice_u", "old", false},
 		{"no login", "alice_wp", "", "", false},
@@ -127,7 +157,7 @@ func TestDatabaseCleanupStaysInsideTheAccount(t *testing.T) {
 			t.Run(tc.name+"/"+what, func(t *testing.T) {
 				reset()
 				body := "<?php\ndefine('DB_NAME','" + tc.schema + "');\ndefine('DB_USER','" + tc.user +
-					"');\ndefine('DB_PASSWORD','" + tc.password + "');\ndefine('DB_HOST','localhost:" + socket + "');\n$table_prefix='wp_';\n"
+					"');\ndefine('DB_PASSWORD','" + tc.password + "');\ndefine('DB_HOST','localhost:/missing/test.sock');\n$table_prefix='wp_';\n"
 				if err := os.WriteFile(filepath.Join(site, "wp-config.php"), []byte(body), 0o644); err != nil { // #nosec G306 -- a site file PHP can read.
 					t.Fatal(err)
 				}

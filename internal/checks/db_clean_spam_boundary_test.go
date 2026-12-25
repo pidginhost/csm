@@ -48,11 +48,11 @@ func wpConfigMockOS(t *testing.T, account, dbName string) *mockOS {
 	}
 }
 
-// stubRootQuery installs a root-query interceptor returning rows for any
+// stubSpamQuery installs a site query interceptor returning rows for any
 // query whose text contains one of the given fragments.
-func stubRootQuery(t *testing.T, rowsFor map[string][]string) {
+func stubSpamQuery(t *testing.T, rowsFor map[string][]string) {
 	t.Helper()
-	mysqlclient.SetRootQueryForTest(func(_ context.Context, _ string, query string, _ ...any) ([]string, error) {
+	mysqlclient.SetPerAccountQueryForTest(func(_ context.Context, _ mysqlclient.Creds, query string, _ ...any) ([]string, error) {
 		for fragment, rows := range rowsFor {
 			if strings.Contains(query, fragment) {
 				return rows, nil
@@ -60,7 +60,7 @@ func stubRootQuery(t *testing.T, rowsFor map[string][]string) {
 		}
 		return nil, nil
 	})
-	t.Cleanup(func() { mysqlclient.SetRootQueryForTest(nil) })
+	t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
 }
 
 // A post containing "cialis" only inside the word "specialist" is NOT
@@ -70,7 +70,7 @@ func stubRootQuery(t *testing.T, rowsFor map[string][]string) {
 // posts, "medic specialist oftalmolog", zero real pharma spam.
 func TestDBDeleteSpam_SkipsSubstringOnlyMatches(t *testing.T) {
 	withMockOS(t, wpConfigMockOS(t, "newssite", "news_wp"))
-	stubRootQuery(t, map[string][]string{
+	stubSpamQuery(t, map[string][]string{
 		"%cialis%": {
 			"101\tmedic specialist oftalmolog explains the procedure",
 			"102\tKPMG promoveaza mai multi specialisti in functiile de Partener",
@@ -94,7 +94,7 @@ func TestDBDeleteSpam_SkipsSubstringOnlyMatches(t *testing.T) {
 // The word-boundary fix must not blind the cleaner to real spam.
 func TestDBDeleteSpam_StillDetectsRealSpam(t *testing.T) {
 	withMockOS(t, wpConfigMockOS(t, "hacked", "hacked_wp"))
-	stubRootQuery(t, map[string][]string{
+	stubSpamQuery(t, map[string][]string{
 		"%cialis%": {
 			"201\tbuy cialis online no prescription cheap",
 			"202\tmedic specialist oftalmolog",
@@ -123,7 +123,7 @@ func TestDBDeleteSpam_StillDetectsRealSpam(t *testing.T) {
 // destructive path is restricted.
 func TestDBDeleteSpam_WeakKeywordsDoNotAuthoriseDeletion(t *testing.T) {
 	withMockOS(t, wpConfigMockOS(t, "business", "biz_wp"))
-	stubRootQuery(t, map[string][]string{
+	stubSpamQuery(t, map[string][]string{
 		"%pharma%":  {"401\tUrmeaza conferinta ZF Health and Pharma Summit"},
 		"%betting%": {"402\tSacha Dragic on the betting industry going global"},
 	})
@@ -177,7 +177,7 @@ func TestDBSpamPatterns_DeletionPolicy(t *testing.T) {
 // preview count and misleading the operator about deletion scope.
 func TestDBDeleteSpam_CountsEachPostOnce(t *testing.T) {
 	withMockOS(t, wpConfigMockOS(t, "dupes", "dupes_wp"))
-	stubRootQuery(t, map[string][]string{
+	stubSpamQuery(t, map[string][]string{
 		"%cialis%": {"301\tbuy cialis and viagra together"},
 		"%viagra%": {"301\tbuy cialis and viagra together"},
 	})
@@ -202,7 +202,7 @@ func TestDBDeleteSpam_CountsEachPostOnce(t *testing.T) {
 
 func TestDBDeleteSpam_UsesUnicodeWordBoundaries(t *testing.T) {
 	withMockOS(t, wpConfigMockOS(t, "unicode", "unicode_wp"))
-	stubRootQuery(t, map[string][]string{
+	stubSpamQuery(t, map[string][]string{
 		"%cialis%": {
 			"501\tșcialisă is one longer Unicode word",
 			"502\t药cialis店 is one longer Unicode word",
@@ -222,7 +222,7 @@ func TestDBDeleteSpam_UsesUnicodeWordBoundaries(t *testing.T) {
 
 func TestDBDeleteSpam_RequiresRightBoundaryForWordEndingPatterns(t *testing.T) {
 	withMockOS(t, wpConfigMockOS(t, "suffixes", "suffixes_wp"))
-	stubRootQuery(t, map[string][]string{
+	stubSpamQuery(t, map[string][]string{
 		"%free-download%": {"511\ta free-downloadable guide"},
 		"%crack-serial%":  {"512\tcrack-serialization format notes"},
 	})
@@ -240,13 +240,13 @@ func TestDBDeleteSpam_RequiresRightBoundaryForWordEndingPatterns(t *testing.T) {
 
 func TestDBDeleteSpam_QueryFailureDoesNotReportNoSpam(t *testing.T) {
 	withMockOS(t, wpConfigMockOS(t, "queryfail", "queryfail_wp"))
-	mysqlclient.SetRootQueryForTest(func(_ context.Context, _ string, query string, _ ...any) ([]string, error) {
+	mysqlclient.SetPerAccountQueryForTest(func(_ context.Context, _ mysqlclient.Creds, query string, _ ...any) ([]string, error) {
 		if strings.Contains(query, "%cialis%") {
 			return nil, errors.New("connection lost")
 		}
 		return nil, nil
 	})
-	t.Cleanup(func() { mysqlclient.SetRootQueryForTest(nil) })
+	t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
 
 	res := DBDeleteSpam("queryfail", true)
 
@@ -260,19 +260,18 @@ func TestDBDeleteSpam_QueryFailureDoesNotReportNoSpam(t *testing.T) {
 
 func TestDBDeleteSpam_DeleteFailureDoesNotReportSuccess(t *testing.T) {
 	withMockOS(t, wpConfigMockOS(t, "deletefail", "deletefail_wp"))
-	stubRootQuery(t, map[string][]string{
+	stubSpamQuery(t, map[string][]string{
 		"%cialis%": {"521\tbuy cialis online"},
 	})
 
 	var statements []string
-	mysqlclient.SetRootExecForTest(func(_ context.Context, _ string, stmt string, _ ...any) (int64, error) {
+	withOptionExec(t, func(stmt string, _ []any) (int64, error) {
 		statements = append(statements, stmt)
 		if strings.Contains(stmt, "WHERE ID IN") {
 			return 0, errors.New("server rejected delete")
 		}
 		return 1, nil
 	})
-	t.Cleanup(func() { mysqlclient.SetRootExecForTest(nil) })
 
 	res := DBDeleteSpam("deletefail", false)
 
@@ -301,19 +300,18 @@ func TestDBDeleteSpam_StopsAtFirstFailedDeleteStatement(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			withMockOS(t, wpConfigMockOS(t, "stopfail", "stopfail_wp"))
-			stubRootQuery(t, map[string][]string{
+			stubSpamQuery(t, map[string][]string{
 				"%cialis%": {"523\tbuy cialis online"},
 			})
 
 			calls := 0
-			mysqlclient.SetRootExecForTest(func(_ context.Context, _ string, _ string, _ ...any) (int64, error) {
+			withOptionExec(t, func(_ string, _ []any) (int64, error) {
 				calls++
 				if calls == tc.failureCall {
 					return 0, errors.New("write failed")
 				}
 				return 1, nil
 			})
-			t.Cleanup(func() { mysqlclient.SetRootExecForTest(nil) })
 
 			res := DBDeleteSpam("stopfail", false)
 
@@ -332,20 +330,19 @@ func TestDBDeleteSpam_StopsAtFirstFailedDeleteStatement(t *testing.T) {
 
 func TestDBDeleteSpam_ReportsRowsActuallyDeleted(t *testing.T) {
 	withMockOS(t, wpConfigMockOS(t, "affected", "affected_wp"))
-	stubRootQuery(t, map[string][]string{
+	stubSpamQuery(t, map[string][]string{
 		"%cialis%": {
 			"525\tbuy cialis online",
 			"526\tcheap cialis here",
 		},
 	})
 
-	mysqlclient.SetRootExecForTest(func(_ context.Context, _ string, stmt string, _ ...any) (int64, error) {
+	withOptionExec(t, func(stmt string, _ []any) (int64, error) {
 		if strings.Contains(stmt, "WHERE ID IN") {
 			return 1, nil
 		}
 		return 2, nil
 	})
-	t.Cleanup(func() { mysqlclient.SetRootExecForTest(nil) })
 
 	res := DBDeleteSpam("affected", false)
 
@@ -361,7 +358,7 @@ func TestDBDeleteSpam_ReportsRowsActuallyDeleted(t *testing.T) {
 
 func TestDBDeleteSpam_DecodesControlsWithoutDesynchronisingRows(t *testing.T) {
 	withMockOS(t, wpConfigMockOS(t, "controls", "controls_wp"))
-	stubRootQuery(t, map[string][]string{
+	stubSpamQuery(t, map[string][]string{
 		"%cialis%": {"531\tfirst line\\ncialis online\\tfirst post"},
 		"%viagra%": {"532\tsecond line\\tviagra online"},
 	})
@@ -376,14 +373,14 @@ func TestDBDeleteSpam_DecodesControlsWithoutDesynchronisingRows(t *testing.T) {
 func TestDBDeleteSpam_NullTitleStillLeavesMatchableContent(t *testing.T) {
 	withMockOS(t, wpConfigMockOS(t, "nulltitle", "nulltitle_wp"))
 	usedConcatWS := false
-	mysqlclient.SetRootQueryForTest(func(_ context.Context, _ string, query string, _ ...any) ([]string, error) {
+	mysqlclient.SetPerAccountQueryForTest(func(_ context.Context, _ mysqlclient.Creds, query string, _ ...any) ([]string, error) {
 		if strings.Contains(query, "%cialis%") {
 			usedConcatWS = strings.Contains(query, "CONCAT_WS(' ', post_title, post_content)")
 			return []string{"541\tbuy cialis online"}, nil
 		}
 		return nil, nil
 	})
-	t.Cleanup(func() { mysqlclient.SetRootQueryForTest(nil) })
+	t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
 
 	res := DBDeleteSpam("nulltitle", true)
 
@@ -397,7 +394,7 @@ func TestDBDeleteSpam_NullTitleStillLeavesMatchableContent(t *testing.T) {
 
 func TestDBDeleteSpam_DoesNotReconstructKeywordsAcrossHTMLTags(t *testing.T) {
 	withMockOS(t, wpConfigMockOS(t, "splittag", "splittag_wp"))
-	stubRootQuery(t, map[string][]string{
+	stubSpamQuery(t, map[string][]string{
 		"%cialis%": {"551\tbuy c<i>ialis</i> online"},
 	})
 

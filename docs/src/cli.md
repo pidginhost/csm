@@ -642,8 +642,10 @@ CSM audits the host once a day. When a setting you fixed from the Server Hardeni
 
 A site's `wp-config.php` names the database to clean, and the site's owner can write any name there. `csm db-clean` therefore refuses, preview included, unless the login in that file could make the same change itself. Automatic database cleanup drops objects under the same rule.
 
-- CSM tries the login on the MySQL server it administers as root. The host in `wp-config.php` does not count.
-- The database user needs a password that the server checks, and a grant on that database for the change. Global grants do not count.
+- CSM checks the login and runs the cleanup on the MySQL server it administers. It ignores `DB_HOST`. Only the object backup needs administrator access.
+- The server must check the password. CSM requires direct grants on the database. It refuses overlapping grant patterns, active roles, proxy logins and user names containing a single quote, backslash or `@`.
+- Option cleanup needs SELECT, INSERT and UPDATE. Session revocation needs SELECT and UPDATE. Spam removal needs SELECT and DELETE.
+- Dropping a trigger needs TRIGGER, dropping an event needs EVENT and dropping a procedure or function needs ALTER ROUTINE.
 - If the password in `wp-config.php` is out of date, correct it there and run the command again.
 
 ### Spam post deletion

@@ -23,7 +23,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM checks the date on verdict callback replies more strictly.
 - CSM masks more passwords and tokens in the process command lines it records.
 - Database checks and cleanup now read CMS settings the way the site does, and skip a site when its settings cannot be determined.
-- Database cleanup now refuses a database that the site's own login cannot change. Correct outdated logins in `wp-config.php` before cleaning.
+- Database cleanup now uses the site's own login for every change and refuses overlapping grants, active roles and proxy logins.
 - PHP that runs downloaded code now raises a High alert also when its variables, constants or arrays hold the address, or the request supplies it.
 
 ### Added
