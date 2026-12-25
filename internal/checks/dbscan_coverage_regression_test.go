@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"sort"
 	"strings"
@@ -95,8 +96,9 @@ func TestDatabaseCoverageMixedReadFailures(t *testing.T) {
 	ctx, incomplete := withIncompleteCheckCollector(context.Background())
 	ctx, paths := withCoveragePathCollector(ctx)
 	f := databaseCoverageSummary(t, CheckDatabaseContent(ctx, nil, nil))
-	if !incomplete.contains("db_content") || len(paths.gapPaths("db_content")) != 0 {
-		t.Fatal("database gaps must retain pathless findings through whole-check preservation")
+	unread := map[string]bool{"/home/alice/public_html": true, "/home/alice/shop": true, "/home/bob/public_html": true, "/home/carol/public_html": true}
+	if incomplete.contains("db_content") || !maps.Equal(paths.unreadSites("db_content"), unread) {
+		t.Fatalf("unread sites = %v, want all but the healthy one", paths.unreadSites("db_content"))
 	}
 	if failedQueries != 1 {
 		t.Errorf("failed database queried %d times, want once across both installs", failedQueries)

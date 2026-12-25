@@ -250,13 +250,14 @@ func buildVulnPluginFinding(wpPath string, site store.SitePlugins, p store.SiteP
 	}
 	details += "\nPath: " + wpPath
 	return alert.Finding{
-		Severity:  vulnPluginSeverity(v),
-		Check:     "vulnerable_plugins",
-		Message:   fmt.Sprintf("Known-vulnerable plugin %s %s (%s) on %s", p.Slug, p.InstalledVersion, v.CVE, site.Domain),
-		Details:   details,
-		Domain:    site.Domain,
-		TenantID:  site.Account,
-		Timestamp: time.Now(),
+		CoverageScope: state.SiteScopes(wpPath),
+		Severity:      vulnPluginSeverity(v),
+		Check:         "vulnerable_plugins",
+		Message:       fmt.Sprintf("Known-vulnerable plugin %s %s (%s) on %s", p.Slug, p.InstalledVersion, v.CVE, site.Domain),
+		Details:       details,
+		Domain:        site.Domain,
+		TenantID:      site.Account,
+		Timestamp:     time.Now(),
 	}
 }
 
@@ -285,22 +286,19 @@ func CheckVulnerablePlugins(ctx context.Context, cfg *config.Config, _ *state.St
 	}
 	db := store.Global()
 	if db == nil {
+		markCheckIncomplete(ctx, "vulnerable_plugins")
 		return nil
 	}
-	fresh := ensurePluginCacheFresh(ctx, cfg, db)
+	// Whatever the refresh could not read keeps its last known plugin list.
+	ensurePluginCacheFresh(ctx, cfg, db)
 	if ctx.Err() != nil {
-		return nil
-	}
-	// Discovery gaps retain the last usable inventory; evaluating it keeps a
-	// broken account map from hiding known vulnerabilities until discovery recovers.
-	if !fresh && !checkMarkedIncomplete(ctx, "vulnerable_plugins") {
 		return nil
 	}
 	feed, err := loadPluginVulnFeed(pluginVulnFeedData)
 	if err != nil || len(feed) == 0 {
 		return nil
 	}
-	matches := evaluatePluginVulns(db.AllSitePlugins(), feed, vulnPluginAllowSet(cfg))
+	matches := evaluatePluginVulns(pluginSitesForCheck(ctx, db, "vulnerable_plugins"), feed, vulnPluginAllowSet(cfg))
 	if len(matches) == 0 {
 		return nil
 	}

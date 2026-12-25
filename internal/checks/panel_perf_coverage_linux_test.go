@@ -87,12 +87,37 @@ func TestPanelPerfChecksKeepCompleteness(t *testing.T) {
 				ctx, inc := withIncompleteCheckCollector(context.Background())
 				ctx, coverage := withCoveragePathCollector(ctx)
 				fn(ctx, h.cfg, nil)
-				if want := strings.Contains(tc.incomplete, name); inc.contains(name) != want {
+				gap := inc.contains(name)
+				if name == "perf_wp_cron" || name == "perf_error_logs" {
+					if gap {
+						t.Errorf("one site leaves the whole of %s incomplete", name)
+					}
+					gap = coverage.unreadSites(name)[h.p("var/www/c")]
+				}
+				if want := strings.Contains(tc.incomplete, name); gap != want {
 					t.Errorf("%s incomplete=%t, want %t", name, !want, want)
 				}
 				if name != "perf_error_logs" && len(coverage.completedScopes(name)) != 0 {
 					t.Errorf("%s retires findings per root on a panel host: %v", name, coverage.completedScopes(name))
 				}
+			}
+		})
+	}
+}
+
+func TestUnreadPanelCronConfig(t *testing.T) {
+	for _, err := range []error{errAccountFileTooLarge, syscall.EAGAIN} {
+		t.Run(err.Error(), func(t *testing.T) {
+			h := newPlainSiteHost(t)
+			withInventoryPanel(t, platform.PanelCPanel)
+			root := h.p("var/www/c")
+			h.cfg.AccountRoots = []string{root}
+			h.wordpress(t, "var/www/c", "c_wp", "")
+			withMockOS(t, failingPathOS{OS: osFS, path: filepath.Join(root, "wp-config.php"), err: err})
+			ctx, gaps := withCoveragePathCollector(t.Context())
+			CheckWPCron(ctx, h.cfg, nil)
+			if !gaps.unreadSites("perf_wp_cron")[root] {
+				t.Fatal("an unread config counted as a clean scan")
 			}
 		})
 	}

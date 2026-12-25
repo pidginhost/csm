@@ -233,7 +233,7 @@ func TestFindAllWPInstalls_DeduplicatesAndSkips(t *testing.T) {
 			return mockPathInfo(name, paths)
 		},
 	})
-	results := findAllWPInstalls(context.Background())
+	results, _ := findAllWPInstalls(context.Background())
 	for _, r := range results {
 		if strings.Contains(strings.ToLower(r), "staging") {
 			t.Errorf("should have skipped staging: %s", r)

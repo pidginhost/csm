@@ -231,7 +231,7 @@ func testPluginQueueWithdrawal(t *testing.T, deadline bool) {
 	}
 }
 
-func TestPluginQueueStoreAndCleanupFailureCountOnce(t *testing.T) {
+func TestPluginQueueStoreFailureCountsOnce(t *testing.T) {
 	previous := pluginInventoryBatches
 	pluginInventoryBatches = newScanBatchMonitor()
 	defer func() { pluginInventoryBatches = previous }()
@@ -247,8 +247,8 @@ func TestPluginQueueStoreAndCleanupFailureCountOnce(t *testing.T) {
 		return []byte("https://example.test"), nil
 	}})
 	log := captureStderr(t, func() { refreshPluginCache(context.Background(), db) })
-	if strings.Count(log, "plugincheck: store failed") != 3 || strings.Count(log, "plugincheck: stale cache cleanup failed") != 3 {
-		t.Fatalf("real write and cleanup failures not exercised: %s", log)
+	if strings.Count(log, "plugincheck: store failed") != 3 {
+		t.Fatalf("real write failures not exercised: %s", log)
 	}
 	if q := pluginQueue(t, time.Now()); q.Depth != 0 || q.InFlight != 0 || q.DroppedTotal != 3 || q.RecentDrops != 3 || q.Reason != "dropped_work" {
 		t.Fatalf("store failures counted more than once per inventory: %+v", q)

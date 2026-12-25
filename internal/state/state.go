@@ -1190,6 +1190,10 @@ func purgeAndMergeLatestWithCoverage(current []alert.Finding, purgeChecks []stri
 	}
 	protectedKeys := make(map[string]struct{})
 	scopeProtectedKeys := make(map[string]struct{})
+	// A site that was not read keeps its part in a finding that another
+	// site reports again.
+	unreadScopes := make(map[string]string)
+	scopes := mergeCoverage{ScanCoverage: coverage}
 	for _, f := range current {
 		key := f.Key()
 		observations[key] = earliestObservation(alert.Finding{}, f)
@@ -1204,10 +1208,19 @@ func purgeAndMergeLatestWithCoverage(current []alert.Finding, purgeChecks []stri
 		// replaces it below; a protected snapshot stays authoritative against a
 		// colliding finding from another path.
 		preserved := holdChecks[f.Check] || pathMatchesPreservedAliases(f.FilePath, preserveAliases[f.Check])
-		retire := shouldPurgeLatestFinding(f, remove) || (retireScopes && coverage.completed(f))
+		unreadScope, unread := scopes.unreadScope(f)
+		completed := coverage.completed(f)
+		purge := shouldPurgeLatestFinding(f, remove)
+		retire := purge && !unread || retireScopes && completed
 		if preserved || isAutomaticallyDemotedFinding(f) || !retire {
+			if purge && unread && !coverage.IncompleteChecks[f.Check] {
+				f.CoverageScope = unreadScope
+			}
 			existing[key] = f
-			if coverage.unexamined(f) {
+			if unread || coverage.IncompleteChecks[f.Check] {
+				unreadScopes[key] = f.CoverageScope
+			}
+			if unread || (coverage.IncompleteChecks[f.Check] || coverage.CompletedScopes[f.Check] != nil) && !completed {
 				scopeProtectedKeys[key] = struct{}{}
 			}
 			if preserved {
@@ -1230,6 +1243,9 @@ func purgeAndMergeLatestWithCoverage(current []alert.Finding, purgeChecks []stri
 		if _, currentIsAuthoritative := protectedKeys[key]; currentIsAuthoritative &&
 			!pathMatchesPreservedAliases(f.FilePath, preserveAliases[f.Check]) {
 			continue
+		}
+		if scope, held := unreadScopes[key]; held && isSiteScope(f.CoverageScope) {
+			f.CoverageScope = JoinScopes(f.CoverageScope, scope)
 		}
 		f.ScanCarryForward = false
 		f.FirstSeen = earliestObservation(alert.Finding{FirstSeen: observations[key]}, f)

@@ -2,7 +2,9 @@ package state
 
 import (
 	"path/filepath"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/pidginhost/csm/internal/alert"
 )
@@ -17,10 +19,177 @@ type ScanCoverage struct {
 	// IncompleteChecks preserves unexamined findings at the active-set cap,
 	// including when the scanner could not complete any database scope.
 	IncompleteChecks map[string]bool
+	// UnreadSites holds, by check, the directories a scan could not read as
+	// sites. Findings of the sites in and below them stay, others are replaced.
+	UnreadSites map[string]map[string]bool
+	// UnreadUnits maps a known database to its current unread sites. A
+	// document root can move without changing the database it uses.
+	UnreadUnits map[string]map[string]string
+}
+
+// Each merge builds its own index. Callers may share a coverage snapshot
+// between stores or replace its unread sites before the next merge.
+type mergeCoverage struct {
+	*ScanCoverage
+	aboveUnread map[string]map[string]bool
+}
+
+// above returns the directories that hold an unread site of check. Accounts
+// decide how many sites and findings there are, so the merge cannot compare
+// each with each.
+func (c *mergeCoverage) above(check string) map[string]bool {
+	if dirs, ok := c.aboveUnread[check]; ok {
+		return dirs
+	}
+	dirs := make(map[string]bool)
+	for site := range c.UnreadSites[check] {
+		// Match a literal path plus a separator, including for old scopes
+		// whose spelling differs from the cleaned path.
+		for {
+			i := strings.LastIndexByte(site, filepath.Separator)
+			if i <= 0 || dirs[site[:i]] {
+				break
+			}
+			site = site[:i]
+			dirs[site] = true
+		}
+	}
+	if c.aboveUnread == nil {
+		c.aboveUnread = make(map[string]map[string]bool)
+	}
+	c.aboveUnread[check] = dirs
+	return dirs
+}
+
+// scopeSeparator cannot be part of a path, so no directory name can hide a
+// site from the list.
+const scopeSeparator = "\x00"
+
+// SiteScopes is the coverage scope of a finding about one or more sites.
+func SiteScopes(roots ...string) string {
+	scopes := make([]string, len(roots))
+	for i, root := range roots {
+		scopes[i] = WebRootScope(root)
+	}
+	return strings.Join(scopes, scopeSeparator)
+}
+
+// UnitScope is the scope of a finding about a unit, such as a database, that
+// the given sites use. The unit alone decides whether a scan completed it.
+func UnitScope(unit string, roots ...string) string {
+	if len(roots) == 0 {
+		return unit
+	}
+	return unit + scopeSeparator + SiteScopes(roots...)
+}
+
+// JoinScopes gives a finding to the sites of both scopes. The unit stays that
+// of the first.
+func JoinScopes(scopes ...string) string {
+	if len(scopes) == 1 {
+		return scopes[0]
+	}
+	seen := make(map[string]bool)
+	var parts []string
+	for _, scope := range scopes {
+		if scope == "" {
+			return ""
+		}
+		for part := range strings.SplitSeq(scope, scopeSeparator) {
+			if !seen[part] {
+				parts = append(parts, part)
+				seen[part] = true
+			}
+		}
+	}
+	return strings.Join(parts, scopeSeparator)
+}
+
+// JSON replaces invalid UTF-8 bytes. Preserve the exact filesystem name
+// across a restart, without changing ordinary scope keys.
+func pathScope(prefix, path string) string {
+	path = filepath.Clean(path)
+	if !utf8.ValidString(path) || strings.Contains(path, scopeSeparator) {
+		path = strconv.Quote(path)
+	}
+	return prefix + path
+}
+
+const accountScopePrefix = "account_home:"
+
+func isSiteScope(scope string) bool {
+	return strings.HasPrefix(scope, "web_root:") || strings.HasPrefix(scope, accountScopePrefix) ||
+		strings.Contains(scope, scopeSeparator+"web_root:") || strings.HasPrefix(scope, "error_log:")
+}
+
+// AccountScopes is the scope of a finding about whole accounts, by home. It
+// belongs to every site in them. Without a known home it can be anyone's.
+func AccountScopes(homes ...string) string {
+	scopes := make([]string, len(homes))
+	for i, home := range homes {
+		if !filepath.IsAbs(home) {
+			return ""
+		}
+		scopes[i] = pathScope(accountScopePrefix, home)
+	}
+	return strings.Join(scopes, scopeSeparator)
+}
+
+// unreadScope returns only the owners still unexamined. Otherwise an
+// alternating failure can keep a shared finding forever, even after each
+// owner has been read clean. A finding about an account group is indivisible.
+func (c *mergeCoverage) unreadScope(f alert.Finding) (string, bool) {
+	if len(c.UnreadSites[f.Check]) == 0 {
+		return "", false
+	}
+	unread := c.UnreadSites[f.Check]
+	unit, _, _ := strings.Cut(f.CoverageScope, scopeSeparator)
+	var retained []string
+	named, matched := false, false
+	for part := range strings.SplitSeq(f.CoverageScope, scopeSeparator) {
+		prefix, path, _ := strings.Cut(part, ":")
+		if strings.HasPrefix(path, `"`) {
+			path, _ = strconv.Unquote(path)
+		}
+		if !filepath.IsAbs(path) {
+			retained = append(retained, part)
+			continue
+		}
+		named = true
+		if prefix+":" == accountScopePrefix || f.Check == "perf_wp_cron" {
+			// A nested vhost may have belonged to a parent root last time.
+			if c.above(f.Check)[path] {
+				return f.CoverageScope, true
+			}
+		}
+		for dir := filepath.Clean(path); ; dir = filepath.Dir(dir) {
+			if unread[dir] {
+				if prefix+":" == accountScopePrefix {
+					return f.CoverageScope, true
+				}
+				matched = true
+				retained = append(retained, part)
+				break
+			}
+			if dir == filepath.Dir(dir) {
+				break
+			}
+		}
+	}
+	if !named {
+		return f.CoverageScope, true
+	}
+	if moved := c.UnreadUnits[f.Check][unit]; moved != "" {
+		return JoinScopes(strings.Join(retained, scopeSeparator), moved), true
+	}
+	if !matched {
+		return "", false
+	}
+	return strings.Join(retained, scopeSeparator), true
 }
 
 func (c *ScanCoverage) completed(f alert.Finding) bool {
-	if c == nil {
+	if c == nil || f.CoverageScope == "" && len(c.UnreadSites[f.Check]) > 0 {
 		return false
 	}
 	scopes := c.CompletedScopes[f.Check]
@@ -46,7 +215,8 @@ func (c *ScanCoverage) completed(f alert.Finding) bool {
 			return completedRootHolds(scopes, f.FilePath, WebRootScope, false)
 		}
 	}
-	return scopes[f.CoverageScope]
+	unit, _, _ := strings.Cut(f.CoverageScope, scopeSeparator)
+	return scopes[unit]
 }
 
 // WPCoreInventory marks a complete list of installs. Only then can a
@@ -73,9 +243,14 @@ func completedWPCore(scopes map[string]bool, f alert.Finding) bool {
 		(scopes[WPCoreScope(root)] || scopes[WPCoreInventory])
 }
 
+// ErrorLogScope identifies one log, even when its site has several.
+func ErrorLogScope(path string) string {
+	return pathScope("error_log:", path)
+}
+
 // WebRootScope names one scanned site directory as a unit.
 func WebRootScope(root string) string {
-	return "web_root:" + filepath.Clean(root)
+	return pathScope("web_root:", root)
 }
 
 // UnreadWebRootScope marks a site directory the scan could not accept. No
@@ -102,10 +277,4 @@ func completedRootHolds(scopes map[string]bool, path string, scope func(string) 
 			return listed
 		}
 	}
-}
-
-// unexamined identifies retained state that must not be evicted to make room
-// for new findings from a completed scope in the same scanner.
-func (c *ScanCoverage) unexamined(f alert.Finding) bool {
-	return c != nil && (c.IncompleteChecks[f.Check] || c.CompletedScopes[f.Check] != nil) && !c.completed(f)
 }

@@ -66,8 +66,13 @@ func Build(p Provider, version string, capabilities []string) Snapshot {
 	if ip, ok := p.(IncompleteCheckProvider); ok {
 		incomplete = maps.Clone(ip.IncompleteChecks())
 	}
+	var unread map[string][]string
+	if up, ok := p.(UnreadSiteProvider); ok {
+		unread = maps.Clone(up.UnreadSites())
+	}
 	return Snapshot{
 		IncompleteChecks:       incomplete,
+		UnreadSites:            unread,
 		PHPShieldOff:           shieldOff,
 		WordPressVerification:  wordpress,
 		Queues:                 maps.Clone(p.QueueStatuses()),

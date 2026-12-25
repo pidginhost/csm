@@ -51,6 +51,10 @@ The scan's earlier findings stay active until a complete scan can replace them. 
 
 The same rules apply to every scheduled check, including the [critical checks](detection-critical.md#checks-that-cannot-finish). `csm doctor` names a check that several scans in a row could not complete.
 
+When a database, plugin, WP-Cron or error log check cannot read one site, it keeps the earlier findings of that site. Fixed findings on other sites clear. A shared finding can clear after each site checks clean, even across separate scans. Older findings without a known site stay until the check completes.
+
+`csm doctor` and the status API name sites that several scans in a row could not read. See [sites readable](cli.md#sites-readable).
+
 A missing file or program counts as absent. So does a looping link, socket or file that an account puts where a directory belongs. The nulled plugin, TimThumb, PHP isolation and panel WordPress settings checks skip files under a write lease and continue with other accounts. Earlier nulled plugin and TimThumb alerts for the leased script stay active.
 
 On a panel host, a site with stale database credentials does not hold up the WordPress transient check. If the local database server times out or runs out of connections during the follow-up query, earlier alerts stay active.
@@ -422,7 +426,9 @@ Root can link a standard home volume, an account home or a Plesk subscription to
 
 #### When verification keeps failing
 
-Core verification and plugin inventory report persistent failures separately from malware or integrity findings. The findings are `wp_core_unverified` and `wp_plugin_inventory_unverified`.
+Core verification and plugin inventory report persistent failures separately from malware or integrity findings. The findings are `wp_core_unverified` and `wp_plugin_inventory_unverified`. CSM keeps the site's last known plugin list and its findings if WP-CLI fails, returns an invalid list or the inventory cannot be saved. This includes findings under an earlier name for the site.
+
+If at least half the sites return valid lists, CSM retries the others at the next scheduled inventory. If fewer sites answer, discovery is incomplete or CSM cannot save the results, it retries at the next deep scan.
 
 1. A failed attempt first appears in status.
 2. Repeated failed attempts in distinct scan cycles raise a Warning. It names the installation, the last attempt and a bounded reason category.
@@ -641,7 +647,7 @@ These rules apply to all five:
 |-----|----------------|-------------|
 | Joomla | `configuration.php` containing `class JConfig` | Parsed from `public $...;` assignments. |
 | Drupal 8+ | `sites/default/settings.php` plus the `core/lib/Drupal.php` marker | Parsed from the `$databases` array. |
-| Magento 1.x and 2.x | `app/etc/env.php` (M2, preferred) or `app/etc/local.xml` (M1) | Parsed via `encoding/xml` for M1 (CDATA-aware) or field-level regex for M2. |
+| Magento 1.x and 2.x | `app/etc/env.php` (M2, preferred within each site) or `app/etc/local.xml` (M1) | Parsed via `encoding/xml` for M1 (CDATA-aware) or field-level regex for M2. |
 | OpenCart | The `config.php` + `admin/config.php` pair, both containing `define('DB_DRIVER'` | Parsed from `DB_HOSTNAME` / `DB_USERNAME` / `DB_PASSWORD` / `DB_DATABASE` / `DB_PREFIX` defines. |
 | PrestaShop | `config/defines.inc.php` containing `_PS_ROOT_DIR_` | See [PrestaShop](#prestashop). |
 

@@ -277,7 +277,7 @@ func TestRefreshPluginCacheIncompleteDiscoveryKeepsStaleInventory(t *testing.T) 
 	}
 }
 
-func TestRefreshPluginCacheFailedInventoryDropsStaleSite(t *testing.T) {
+func TestRefreshPluginCacheFailedInventoryKeepsLastList(t *testing.T) {
 	db := setupPluginStore(t)
 	wpPath := "/home/alice/public_html"
 	if err := db.SetSitePlugins(wpPath, store.SitePlugins{
@@ -303,8 +303,8 @@ func TestRefreshPluginCacheFailedInventoryDropsStaleSite(t *testing.T) {
 
 	refreshPluginCache(context.Background(), db)
 
-	if _, found := db.GetSitePlugins(wpPath); found {
-		t.Fatal("failed inventory left stale plugin versions available to vulnerability checks")
+	if site, found := db.GetSitePlugins(wpPath); !found || len(site.Plugins) != 1 {
+		t.Fatalf("failed inventory dropped the last known plugin list: %+v", site)
 	}
 	if !db.GetPluginRefreshTime().IsZero() {
 		t.Fatal("failed inventory marked the cache fresh")
@@ -494,7 +494,7 @@ func TestFindAllWPInstalls_UsesPanelMappedRoots(t *testing.T) {
 	osFS = fs
 	t.Cleanup(func() { osFS = old })
 
-	got := findAllWPInstalls(context.Background())
+	got, _ := findAllWPInstalls(context.Background())
 	if len(got) != 1 || got[0] != "/home/alice/sites/live/wp-config.php" {
 		t.Errorf("installs = %v, want the panel-mapped root", got)
 	}

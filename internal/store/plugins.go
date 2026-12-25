@@ -109,18 +109,27 @@ func (db *DB) DeleteSitePlugins(wpPath string) error {
 
 // AllSitePlugins returns all site plugin inventories keyed by WordPress path.
 func (db *DB) AllSitePlugins() map[string]SitePlugins {
+	sites, _, _ := db.ReadSitePlugins()
+	return sites
+}
+
+// ReadSitePlugins distinguishes unread records from an empty inventory so a
+// failed read cannot retire earlier findings.
+func (db *DB) ReadSitePlugins() (map[string]SitePlugins, []string, error) {
 	entries := make(map[string]SitePlugins)
-	_ = db.bolt.View(func(tx *bolt.Tx) error {
+	var unread []string
+	err := db.bolt.View(func(tx *bolt.Tx) error {
 		return tx.Bucket([]byte("plugins:sites")).ForEach(func(k, v []byte) error {
-			var s SitePlugins
-			if json.Unmarshal(v, &s) != nil {
-				return nil //nolint:nilerr // skip corrupt entry
+			var site *SitePlugins
+			if json.Unmarshal(v, &site) != nil || site == nil {
+				unread = append(unread, string(k))
+			} else {
+				entries[string(k)] = *site
 			}
-			entries[string(k)] = s
 			return nil
 		})
 	})
-	return entries
+	return entries, unread, err
 }
 
 // GetPluginRefreshTime reads the last plugin refresh timestamp from the meta bucket.

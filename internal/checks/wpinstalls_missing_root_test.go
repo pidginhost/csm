@@ -241,7 +241,7 @@ func TestWPInstalls_MappedRootAbsence(t *testing.T) {
 					return nil
 				},
 			}}, "test", true)
-			StoreLatestScanFindingsWithGaps(st, purge, findings, coverage.Paths())
+			StoreLatestScanFindingsWithCoverage(st, purge, findings, coverage.Snapshot())
 			if got := st.LatestFindings(); tc.incomplete {
 				if !reflect.DeepEqual(got, prior) {
 					t.Errorf("incomplete discovery changed prior findings: %+v", got)

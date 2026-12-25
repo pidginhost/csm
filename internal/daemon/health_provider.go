@@ -131,6 +131,9 @@ func (d *Daemon) StoreSizeMB() float64 {
 // complete.
 func (d *Daemon) IncompleteChecks() map[string]int { return checks.ChecksStayingIncomplete() }
 
+// UnreadSites lists the sites that the last scheduled scans could not read.
+func (d *Daemon) UnreadSites() map[string][]string { return checks.SitesStayingUnread() }
+
 // PHPShieldOff lists the files whose open php_shield_override finding still
 // keeps the Shield from loading.
 func (d *Daemon) PHPShieldOff() []string {

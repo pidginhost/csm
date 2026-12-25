@@ -114,7 +114,7 @@ func TestPlainHostScanRootsAddDiscoveredSites(t *testing.T) {
 	if got := ResolveFixWebRoots(h.cfg); len(got) != 0 {
 		t.Fatalf("fix roots %q, want none: discovered sites carry no fix authority", h.rel(got))
 	}
-	roots, complete := validatedDocrootSet(context.Background(), h.cfg)
+	roots, _, complete := validatedDocrootSet(context.Background(), h.cfg)
 	if rows, want := docrootRows(h, roots), []string{"@/var/www/a account=", "@/var/www/a/b account=alice", "@/var/www/c account=bob"}; !complete || !slices.Equal(rows, want) {
 		t.Fatalf("docroot set %q complete=%t, want %q", rows, complete, want)
 	}
@@ -147,7 +147,7 @@ func TestPlainHostScanRootsJoinConfiguredRoots(t *testing.T) {
 	if got := ResolveFixWebRoots(h.cfg); !slices.Equal(got, configured) {
 		t.Fatalf("fix roots %q, want the configured %q", h.rel(got), h.rel(configured))
 	}
-	roots, _ := validatedDocrootSet(context.Background(), h.cfg)
+	roots, _, _ := validatedDocrootSet(context.Background(), h.cfg)
 	wantRows := []string{"@/srv/alice-link account=", "@/srv/c-link account=bob", "@/srv/extra account=", "@/var/www/a account=", "@/var/www/a/b account=alice"}
 	if rows := docrootRows(h, roots); !slices.Equal(rows, wantRows) {
 		t.Fatalf("docroot set %q, want %q", rows, wantRows)
@@ -168,7 +168,7 @@ func TestPlainHostDocrootSetIgnoresPanelMap(t *testing.T) {
 	t.Cleanup(SetUserdataDomainsPathForTest(mapPath))
 	h.cfg.AccountRoots = []string{main}
 
-	roots, complete := validatedDocrootSet(context.Background(), h.cfg)
+	roots, _, complete := validatedDocrootSet(context.Background(), h.cfg)
 	if !complete || slices.Contains(webRootPaths(roots), addon) {
 		t.Fatalf("plain docroot set %q complete=%t took a root from the panel map", docrootRows(h, roots), complete)
 	}
@@ -178,7 +178,7 @@ func TestPlainHostDocrootSetIgnoresPanelMap(t *testing.T) {
 
 	withInventoryPanel(t, platform.PanelCPanel)
 	h.takeReads()
-	roots, _ = validatedDocrootSet(context.Background(), h.cfg)
+	roots, _, _ = validatedDocrootSet(context.Background(), h.cfg)
 	if got := h.rel(webRootPaths(roots)); !slices.Equal(got, []string{"@/home/alice/public_html", "@/home/alice/shop.example.test"}) {
 		t.Fatalf("cPanel docroot set %q, want the configured root and its addon", got)
 	}
@@ -766,7 +766,7 @@ func TestPlainHostScanRootsCountConfiguredPatternGaps(t *testing.T) {
 	if _, complete := scanWebRoots(run, h.cfg); complete {
 		t.Fatal("scan roots complete across an account_roots gap")
 	}
-	if _, complete := validatedDocrootSet(run, h.cfg); complete {
+	if _, _, complete := validatedDocrootSet(run, h.cfg); complete {
 		t.Fatal("docroot set complete across an account_roots gap")
 	}
 }

@@ -10,12 +10,36 @@ import (
 
 type wpInventoryCycle struct {
 	mu    sync.Mutex
-	calls map[*store.DB]*wpInventoryCycleCall
+	calls map[pluginInventoryKey]*pluginCacheRefreshCall
 }
 
-type wpInventoryCycleCall struct {
-	done  chan struct{}
-	fresh bool
+type pluginInventoryKey struct {
+	db    *store.DB
+	scope string
+}
+
+// A refresh can have waiters in another scan with independent coverage
+// collectors. Publish the outcome before waking any of them.
+type pluginRefreshResult struct {
+	finished, fresh, historyFailed bool
+	unread                         map[string]bool
+}
+
+func (r pluginRefreshResult) apply(ctx context.Context) bool {
+	if !r.finished || ctx.Err() != nil {
+		markWholeCheckIncomplete(ctx, "outdated_plugins")
+		markWholeCheckIncomplete(ctx, "vulnerable_plugins")
+	}
+	scope := AccountFromContext(ctx)
+	for path := range r.unread {
+		if scope == "" || wpConfigUser(path) == scope {
+			markPluginSiteUnread(ctx, path)
+		}
+	}
+	if r.historyFailed {
+		markWholeCheckIncomplete(ctx, "wp_plugin_inventory")
+	}
+	return r.fresh
 }
 
 // ensurePluginCacheFresh reuses one refresh result for all consumers in a
@@ -23,26 +47,27 @@ type wpInventoryCycleCall struct {
 func ensurePluginCacheFresh(ctx context.Context, cfg *config.Config, db *store.DB) bool {
 	cycle := wpInstallCacheFrom(ctx)
 	if cycle == nil {
-		return ensurePluginCacheFreshShared(ctx, cfg, db)
+		return ensurePluginCacheFreshShared(ctx, cfg, db).apply(ctx)
 	}
 	inventory := &cycle.inventory
+	key := pluginInventoryKey{db, AccountFromContext(ctx)}
 	inventory.mu.Lock()
-	if call := inventory.calls[db]; call != nil {
+	if call := inventory.calls[key]; call != nil {
 		inventory.mu.Unlock()
 		select {
 		case <-call.done:
-			return call.fresh
+			return call.result.apply(ctx)
 		case <-ctx.Done():
-			return false
+			return pluginRefreshResult{}.apply(ctx)
 		}
 	}
-	call := &wpInventoryCycleCall{done: make(chan struct{})}
+	call := &pluginCacheRefreshCall{done: make(chan struct{})}
 	if inventory.calls == nil {
-		inventory.calls = make(map[*store.DB]*wpInventoryCycleCall)
+		inventory.calls = make(map[pluginInventoryKey]*pluginCacheRefreshCall)
 	}
-	inventory.calls[db] = call
+	inventory.calls[key] = call
 	inventory.mu.Unlock()
 	defer close(call.done)
-	call.fresh = ensurePluginCacheFreshShared(ctx, cfg, db)
-	return call.fresh
+	call.result = ensurePluginCacheFreshShared(ctx, cfg, db)
+	return call.result.apply(ctx)
 }

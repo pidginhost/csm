@@ -21,3 +21,28 @@ func TestDoctorNamesChecksThatStayIncomplete(t *testing.T) {
 		t.Fatalf("stuck checks: %+v", check)
 	}
 }
+
+func TestDoctorNamesUnreadSites(t *testing.T) {
+	report := func(sites map[string][]string) DoctorCheck {
+		snap := &health.Snapshot{StartedAt: time.Now(), StoreHealthy: true, Watchers: map[string]bool{"fanotify": true}, UnreadSites: sites}
+		check, ok := doctorCheckNamed(doctorReportForSnapshot(t, snap), "sites readable")
+		if !ok {
+			t.Fatal("no line about sites")
+		}
+		return check
+	}
+	if check := report(nil); check.Status != "ok" {
+		t.Errorf("healthy host: %+v", check)
+	}
+	check := report(map[string][]string{"/home/alice/a\n\x1b[31m": {"db_content", "db_objects"}})
+	if check.Status != "warn" || check.Fix == "" || !strings.Contains(check.Message, `"/home/alice/a\n\x1b[31m" (db_content, db_objects)`) {
+		t.Errorf("one site: %+v", check)
+	}
+	many := map[string][]string{}
+	for _, name := range strings.Split("abcdefg", "") {
+		many["/home/"+name+"/public_html"] = []string{"db_content"}
+	}
+	if check := report(many); strings.Count(check.Message, "/home/") != maxDoctorUnreadSites || !strings.HasSuffix(check.Message, "; 2 more") {
+		t.Errorf("many sites: %+v", check)
+	}
+}

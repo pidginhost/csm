@@ -72,7 +72,6 @@ Two gates are open:
 - Remote content parsed outside the root process
 - WebAuthn for browser administrators
 - Web UI module split
-- Parser and input hardening
 - External security review
 
 ## Priority 4 -- correlation

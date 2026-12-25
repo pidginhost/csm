@@ -31,7 +31,7 @@ func TestPlainSiteFixesIgnoreStalePanelMap(t *testing.T) {
 	h.cfg.AccountRoots = []string{main}
 	h.conf(t, "etc/nginx/c.conf", "server {\n root @/home/alice/shop.example.test;\n}\n")
 	withMockOS(t, wpCronUserdataOverlay{OS: osFS, content: "shop.example.test: alice==root==addon==example.test==" + addon + "==192.0.2.10:80==192.0.2.10:443====0==ea-php82"})
-	if roots, _ := validatedDocrootSet(context.Background(), h.cfg); !slices.Contains(webRootPaths(roots), addon) {
+	if roots, _, _ := validatedDocrootSet(context.Background(), h.cfg); !slices.Contains(webRootPaths(roots), addon) {
 		t.Fatal("expected the server to declare the addon")
 	}
 	if got := ResolveValidatedDocroots(h.cfg); !slices.Equal(got, []string{main}) {

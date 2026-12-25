@@ -271,7 +271,7 @@ func TestFindAllWPInstalls_SkipsCacheBackupTrash(t *testing.T) {
 		},
 	})
 
-	results := findAllWPInstalls(context.Background())
+	results, _ := findAllWPInstalls(context.Background())
 
 	for _, r := range results {
 		low := strings.ToLower(r)

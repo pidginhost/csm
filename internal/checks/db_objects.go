@@ -125,61 +125,78 @@ func CheckDatabaseObjects(ctx context.Context, cfg *config.Config, _ *state.Stor
 	}
 
 	allowlist := dbObjectAllowlistMap(cfg)
+	roots := make(map[string][]string)
 
 	// Rank by mtime desc so recently touched WP installs are processed
 	// first when the check timeout cuts iteration short.
-	for _, wpConfig := range rankPathsByMtimeDesc(ctx, wpConfigs, accountScanMaxFiles(ctx, cfg)) {
+	for _, wpConfig := range rankCMSConfigs(ctx, "db_objects", wpConfigs, accountScanMaxFiles(ctx, cfg)) {
 		if ctx.Err() != nil {
 			return findings
 		}
-		account := wpConfigUser(filepath.Dir(wpConfig))
-		creds, complete := parseWPConfigChecked(wpConfig)
-		if !complete {
-			markCheckIncomplete(ctx, "db_objects")
+		root := filepath.Dir(wpConfig)
+		unit, hits := scanInstallObjects(withScannedSite(ctx, root), wpConfig, allowlist)
+		if unit != "" {
+			roots[unit] = append(roots[unit], root)
+		}
+		for i := range hits {
+			hits[i].CoverageScope = state.UnitScope(unit, root)
+		}
+		findings = append(findings, hits...)
+	}
+	recordUnreadUnits(ctx, "db_objects", roots)
+	return shareScopes(findings)
+}
+
+func scanInstallObjects(ctx context.Context, wpConfig string, allowlist map[string]bool) (string, []alert.Finding) {
+	account := wpConfigUser(filepath.Dir(wpConfig))
+	creds, complete := parseWPConfigChecked(wpConfig)
+	if !complete || creds.dbName == "" {
+		markCheckIncomplete(ctx, "db_objects")
+		return "", nil
+	}
+	// The root query examines the entire local schema, independent of
+	// the login and table prefix in any particular install.
+	unit := dbContentDedupKey(account, wpDBCreds{dbName: creds.dbName}, "")
+	if creds.dbUser == "" {
+		markCheckIncomplete(ctx, "db_objects")
+		return unit, nil
+	}
+	var installFindings []alert.Finding
+	hits, err := dbObjectScanner(account, creds)
+	if err != nil {
+		markCheckIncomplete(ctx, "db_objects")
+	}
+	for _, h := range hits {
+		if !h.IsMalw && allowlist[allowlistKey(h)] {
 			continue
 		}
-		if creds.dbName == "" || creds.dbUser == "" {
-			markCheckIncomplete(ctx, "db_objects")
+		installFindings = append(installFindings, h.toFinding())
+	}
+	// Retro-scan: when a trigger gates a privileged action on a
+	// secret token in display_name, find users whose display_name
+	// still carries the token. Zero matches is itself useful for
+	// the incident report ("no evidence the backdoor fired").
+	for _, h := range hits {
+		if h.Kind != dbObjectTrigger {
 			continue
 		}
-		var installFindings []alert.Finding
-		hits, err := dbObjectScanner(account, creds)
+		tokens := magicTokensOf(h.Body)
+		if len(tokens) == 0 {
+			continue
+		}
+		tokenFindings, err := magicTokenScanner(account, creds.dbName, creds.tablePrefix, tokens)
 		if err != nil {
 			markCheckIncomplete(ctx, "db_objects")
 		}
-		for _, h := range hits {
-			if !h.IsMalw && allowlist[allowlistKey(h)] {
-				continue
-			}
-			installFindings = append(installFindings, h.toFinding())
-		}
-		// Retro-scan: when a trigger gates a privileged action on a
-		// secret token in display_name, find users whose display_name
-		// still carries the token. Zero matches is itself useful for
-		// the incident report ("no evidence the backdoor fired").
-		for _, h := range hits {
-			if h.Kind != dbObjectTrigger {
-				continue
-			}
-			tokens := magicTokensOf(h.Body)
-			if len(tokens) == 0 {
-				continue
-			}
-			tokenFindings, err := magicTokenScanner(account, creds.dbName, creds.tablePrefix, tokens)
-			if err != nil {
-				markCheckIncomplete(ctx, "db_objects")
-			}
-			installFindings = append(installFindings, tokenFindings...)
-		}
-		// The display label may be a lookup sentinel; only a resolved
-		// account root owner is stamped, per install, before merging.
-		owner, ok := installOwner(wpConfig)
-		if ok {
-			installFindings = stampTenantIDIfEmpty(installFindings, owner)
-		}
-		findings = append(findings, installFindings...)
+		installFindings = append(installFindings, tokenFindings...)
 	}
-	return findings
+	// The display label may be a lookup sentinel; only a resolved
+	// account root owner is stamped, per install, before merging.
+	owner, ok := installOwner(wpConfig)
+	if ok {
+		installFindings = stampTenantIDIfEmpty(installFindings, owner)
+	}
+	return unit, installFindings
 }
 
 // Per-install scan boundaries. Tests replace them with inert scanners to

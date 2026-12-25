@@ -1219,7 +1219,8 @@ func CheckErrorLogBloat(ctx context.Context, cfg *config.Config, scanState *stat
 	critBytes := int64(cfg.Performance.ErrorLogCriticalSizeMB) * 1024 * 1024
 
 	ctx = withWebScanSites(ctx, cfg)
-	roots, complete := validatedDocrootSet(ctx, cfg)
+	roots, unread, complete := validatedDocrootSet(ctx, cfg)
+	onPanel := platform.Detect().Panel != platform.PanelNone
 	rootSet := make(map[string]struct{}, len(roots))
 	for _, root := range roots {
 		rootSet[root.path] = struct{}{}
@@ -1235,7 +1236,11 @@ func CheckErrorLogBloat(ctx context.Context, cfg *config.Config, scanState *stat
 	for _, root := range roots {
 		site := errorLogScan{tracked: scan.tracked}
 		if !scanErrorLogs(ctx, root.path, warnBytes, 3, rootSet, &site) {
-			complete = false
+			if onPanel {
+				unread = append(unread, root.path)
+			} else {
+				complete = false
+			}
 		}
 		if !webScanSiteUnchanged(ctx, root.path) {
 			complete = false
@@ -1246,6 +1251,9 @@ func CheckErrorLogBloat(ctx context.Context, cfg *config.Config, scanState *stat
 	}
 	if !complete {
 		markCheckIncomplete(ctx, "perf_error_logs")
+	}
+	for _, dir := range unread {
+		markSiteUnread(ctx, "perf_error_logs", dir)
 	}
 	if ctx.Err() != nil {
 		markCheckIncomplete(ctx, "perf_error_logs")
@@ -1259,6 +1267,7 @@ func CheckErrorLogBloat(ctx context.Context, cfg *config.Config, scanState *stat
 		return scan.logs[i].path < scan.logs[j].path
 	})
 	now := errorLogNow()
+	unreadDirs := newDirSet(unread)
 	current := make(map[string]errorLogObservation, len(scan.logs))
 	var findings []alert.Finding
 	for i, log := range scan.logs {
@@ -1274,7 +1283,7 @@ func CheckErrorLogBloat(ctx context.Context, cfg *config.Config, scanState *stat
 		}
 		// Without the map, a nested root may be hidden behind an ancestor's
 		// depth or directory exclusions. Only direct observations retire it.
-		if complete || scan.covered[path] {
+		if scan.covered[path] || complete && !unreadDirs.holds(path) {
 			scan.observe(path, nil, warnBytes)
 		} else {
 			current[path] = obs
@@ -1337,7 +1346,7 @@ func newErrorLogFinding(log bloatedErrorLog, details string, critBytes int64, no
 }
 
 func errorLogCoverageScope(path string) string {
-	return "error_log:" + path
+	return state.ErrorLogScope(path)
 }
 
 func loadErrorLogSizes(scanState *state.Store) map[string]errorLogObservation {
@@ -2010,10 +2019,12 @@ func scanWPCronCandidates(
 
 		data, readErr := readWPPerformanceFile(fullPath, info)
 		if readErr != nil {
-			// Only panels replace findings host-wide. A plain host must
-			// keep the unread site open whichever read limit fired first.
-			skippable := errors.Is(readErr, fs.ErrNotExist) || errors.Is(readErr, errAccountFileTooLarge) || tenantLeasePath(readErr) != ""
-			if !skippable || platform.Detect().Panel == platform.PanelNone {
+			// A tenant-controlled read limit leaves the panel walk
+			// complete, but cannot clear this site's earlier findings.
+			limited := errors.Is(readErr, errAccountFileTooLarge) || tenantLeasePath(readErr) != ""
+			if limited && platform.Detect().Panel != platform.PanelNone {
+				markSiteUnread(ctx, "perf_wp_cron", scanRoot)
+			} else if !removedOnPanel(readErr) {
 				complete = false
 			}
 			continue
@@ -2124,9 +2135,12 @@ func CheckWPCron(ctx context.Context, cfg *config.Config, scanState *state.Store
 	}
 
 	ctx = withWebScanSites(ctx, cfg)
-	roots, rootsComplete := validatedDocrootSet(ctx, cfg)
+	roots, unread, rootsComplete := validatedDocrootSet(ctx, cfg)
 	if !rootsComplete {
 		markCheckIncomplete(ctx, "perf_wp_cron")
+	}
+	for _, dir := range unread {
+		markSiteUnread(ctx, "perf_wp_cron", dir)
 	}
 	if len(roots) == 0 {
 		clearWPCronCursor(scanState)
@@ -2151,7 +2165,11 @@ func CheckWPCron(ctx context.Context, cfg *config.Config, scanState *state.Store
 		candidates := make(map[string]wpCronCandidate)
 		walked := scanWPCronCandidates(ctx, root.path, root.path, root.account, 2, allRoots, candidates)
 		if !walked {
-			markCheckIncomplete(ctx, "perf_wp_cron")
+			if platform.Detect().Panel != platform.PanelNone {
+				markSiteUnread(ctx, "perf_wp_cron", root.path)
+			} else {
+				markCheckIncomplete(ctx, "perf_wp_cron")
+			}
 		}
 		sorted := sortedWPCronCandidates(candidates)
 		lastPath := ""

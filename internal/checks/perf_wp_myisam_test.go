@@ -3,6 +3,7 @@ package checks
 import (
 	"context"
 	"errors"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -466,6 +467,12 @@ func TestCheckWPMyISAM_UnresolvedSiblingDoesNotReassignTables(t *testing.T) {
 			}
 			if !incomplete.contains("perf_wp_myisam") {
 				t.Fatal("ambiguous ownership must preserve findings")
+			}
+			ctx, paths := withCoveragePathCollector(context.Background())
+			CheckWPMyISAM(ctx, &config.Config{}, nil)
+			want := map[string]bool{"/home/alice/public_html": true, "/home/alice/shop.example": true}
+			if got := paths.unreadSites("perf_wp_myisam"); !maps.Equal(got, want) {
+				t.Fatalf("unread sites = %v, want both", got)
 			}
 		})
 	}
