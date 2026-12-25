@@ -1480,8 +1480,11 @@ func pathExprKey(n ast.Vertex) (string, error) {
 			if form == nameNone {
 				return "", nil
 			}
-			key.WriteByte(byte(form))
-			field('c', constantKey(name))
+			kind := byte('c')
+			if form == nameRelative {
+				kind = 'r' // namespace\X, never the global X
+			}
+			field(kind, constantKey(name))
 		case *ast.ExprVariable:
 			name := varName(v.Name)
 			if name == "" {

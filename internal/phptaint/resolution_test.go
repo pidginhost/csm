@@ -185,6 +185,18 @@ func TestWritePathKeys(t *testing.T) {
 	}
 }
 
+// A leading separator does not make a global constant another file.
+func TestWritePathConstantSpellings(t *testing.T) {
+	for _, src := range []string{
+		"file_put_contents(\\ABSPATH.'x.php',curl_exec($c));include ABSPATH.'x.php';",
+		"file_put_contents(ABSPATH.'x.php',curl_exec($c));include \\ABSPATH.'x.php';",
+	} {
+		if got := analyzedFlow(t, "<?php "+src); got.Sink != "include" || got.Confidence != ConfidenceHigh {
+			t.Errorf("%s: %+v", src, got)
+		}
+	}
+}
+
 func TestLargeGroupFunctionNames(t *testing.T) {
 	long := strings.Repeat("x", 100_000)
 	for _, src := range []string{
