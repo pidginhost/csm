@@ -488,7 +488,11 @@ func apacheContainerArgument(line string) string {
 
 func overlayForFilesMatch(pattern string) phpHandlerOverlay {
 	overlay := phpHandlerOverlay{}
-	for _, branch := range topLevelAlternatives(pattern) {
+	branches := topLevelAlternatives(pattern)
+	if branches == nil {
+		return phpHandlerOverlay{unrestricted: true}
+	}
+	for _, branch := range branches {
 		if overlay.addFilesMatchExtensions(branch) {
 			continue
 		}
@@ -726,9 +730,17 @@ func regexRepeatMinimum(pattern string, start int) (int, int, bool) {
 	return minimum, end + 1, true
 }
 
+// hiddenRegexText matches PCRE syntax that makes other text a comment, a
+// literal or unreachable: (?x), (?#, (*ACCEPT), \Q, \E and \c. A bracket or
+// a bar in such text separates nothing.
+var hiddenRegexText = regexp.MustCompile(`\(\*|\(\?(?:#|[A-Za-z^]*x)|\\[QEc]`)
+
 // topLevelAlternatives splits a regex on "|" at nesting depth zero only,
 // ignoring "|" inside groups, character classes and after a backslash.
 func topLevelAlternatives(pattern string) []string {
+	if hiddenRegexText.MatchString(pattern) {
+		return nil
+	}
 	var out []string
 	depth := 0
 	start := 0
@@ -739,7 +751,7 @@ func topLevelAlternatives(pattern string) []string {
 		case c == '[':
 			p := filesMatchRegexParser{pattern: pattern, pos: i + 1}
 			if _, valid := p.characterClass(); !valid {
-				return append(out, pattern[start:])
+				return nil
 			}
 			i = p.pos - 1
 		case c == '(':

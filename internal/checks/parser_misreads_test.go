@@ -420,7 +420,8 @@ func TestPatternsThatNameOnlyPHPAreNotRemaps(t *testing.T) {
 	// never reached.
 	for _, pattern := range []string{
 		`(?x)\.jpg$#\.php`, `(?x)\.jpg$#\.php$`, `(?x)\.jpg$#\.php[57]$`, `(?x)\.jpg$#\.inc$`, `(?ix)\.jpg$#\.php$`,
-		`\.jpg(?#\.(php)`, `\.jpg(?#\.(php)$`, `\.jpg(*ACCEPT)\.php$`, `(?x)\.jpg$#|\.php$`, `\.jpg$|\c\.php$`,
+		`\.jpg(?#\.(php)`, `\.jpg(?#\.(php)$`, `\.jpg(*ACCEPT)\.php$`, `(?x)\.jpg$#|\.php$`,
+		`[\E][]|\.jpg$|x]\.php$`, `[^\E][]|\.jpg$|x]\.php$`, `\.jpg$|\c\.php$`,
 	} {
 		body := []byte(`<FilesMatch "` + pattern + "\">\nSetHandler application/x-httpd-php\n</FilesMatch>\n")
 		if findings, _ := auditHtaccessLegacyContent("/home/alice/public_html/.htaccess", body, nil, nil); len(findings) == 0 {
@@ -434,6 +435,24 @@ func TestPatternsThatNameOnlyPHPAreNotRemaps(t *testing.T) {
 		body := []byte(`<FilesMatch "` + pattern + "\">\nSetHandler application/x-httpd-php\n</FilesMatch>\n")
 		if findings, _ := auditHtaccessLegacyContent("/home/alice/public_html/.htaccess", body, nil, nil); len(findings) == 0 {
 			t.Errorf("%s: the remap is not reported", pattern)
+		}
+	}
+}
+
+// The last branch matches every PHP file, so naming a file in the first one
+// does not make the pattern targeted.
+func TestUnreadablePatternIsNotTargeted(t *testing.T) {
+	for _, pattern := range []string{
+		`^(a|.*)\.php$`, `^(a[\Qb\E]|.*)\.php$`, `^(a[\cA]|.*)\.php$`, `^(a[\E][]|.*|x])\.php$`,
+		`^(a\Q(\E|.*)\.php$`, `^(a(?#()|.*)\.php$`, `^(a\c(|.*)\.php$`, `^(a[b|.*)\.php$`,
+	} {
+		if filesMatchPatternIsTargeted(pattern) {
+			t.Errorf("%s counts as targeted", pattern)
+		}
+	}
+	for _, pattern := range []string{`^(index|admin)\.php$`, `^wp-[a-z]+\.php$`} {
+		if !filesMatchPatternIsTargeted(pattern) {
+			t.Errorf("%s does not count as targeted", pattern)
 		}
 	}
 }
