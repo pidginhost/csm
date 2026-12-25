@@ -378,6 +378,9 @@ func CheckDatabaseContent(ctx context.Context, _ *config.Config, st *state.Store
 		// Stamp each install's own slice before merging: the host-wide
 		// summary appended below must never inherit an owner.
 		installFindings := capPhantomAuthorFindings(wpInstallScanner(ctx, user, creds, prefix), maxPhantomAuthorsReported)
+		if ctx.Err() != nil {
+			group.interrupt()
+		}
 		multisiteLimited := false
 		for i := range installFindings {
 			installFindings[i].CoverageScope = scope
@@ -409,7 +412,7 @@ func CheckDatabaseContent(ctx context.Context, _ *config.Config, st *state.Store
 	}
 
 	for scope, group := range spamGroups {
-		if !group.settle(ctx) && completedScopes[scope] {
+		if !group.settle() && completedScopes[scope] {
 			completedScopes[scope] = false
 			for _, root := range scopeRoots[scope] {
 				markSiteUnread(ctx, "db_content", root)
@@ -545,20 +548,17 @@ func scanMultisiteSecondaryBlogs(ctx context.Context, user string, creds wpDBCre
 	if truncated {
 		rows = rows[:maxWPSecondaryBlogs]
 	}
-	for i, row := range rows {
+	seen := make(map[string]bool, len(rows))
+	for i, blogID := range rows {
 		if ctx.Err() != nil {
 			return findings
 		}
-		blogID := strings.TrimSpace(row)
-		if blogID == "" || blogID == "1" {
-			continue
-		}
-		// Guard against any garbage in the row -- only digits.
-		if !isAllDigits(blogID) {
+		if !validSecondaryBlogID(blogID) || seen[blogID] {
 			markCheckIncomplete(creds.queryCtx, "db_content")
 			markCheckIncomplete(ctx, "db_content")
 			continue
 		}
+		seen[blogID] = true
 		sitePrefix := fmt.Sprintf("%s%s_", prefix, blogID)
 		if creds.queryState != nil {
 			creds.queryState.blogsLeft = len(rows) - i
@@ -578,6 +578,11 @@ func scanMultisiteSecondaryBlogs(ctx context.Context, user string, creds wpDBCre
 		})
 	}
 	return findings
+}
+
+func validSecondaryBlogID(id string) bool {
+	n, err := strconv.ParseUint(id, 10, 64)
+	return err == nil && n != 1 && strconv.FormatUint(n, 10) == id
 }
 
 func isAllDigits(s string) bool {
@@ -757,8 +762,8 @@ var runMySQLQuery = func(creds wpDBCreds, query string) []string {
 		markCheckIncomplete(creds.queryCtx, creds.queryCheck())
 		return nil
 	}
-	// Dropping even one blank row can make a full page look like EOF.
-	if creds.queryStage == "spam_posts" {
+	// Dropping a blank row can hide a blog or make a full page look like EOF.
+	if creds.queryStage == "spam_posts" || creds.queryStage == "multisite_discovery" {
 		return rows
 	}
 	out := make([]string, 0, len(rows))

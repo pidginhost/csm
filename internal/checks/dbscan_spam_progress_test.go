@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
@@ -75,6 +76,53 @@ func TestSpamScanMovesOnWithASmallShare(t *testing.T) {
 	}
 }
 
+func TestSpamScanSlowQueryLeavesTimeForTheFirstPost(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		withSiteQuery(t, func(_, _ string, _ ...any) ([]string, error) {
+			time.Sleep(dbSpamPageCheckLimit + time.Second)
+			return []string{"1\t" + cloakedSpamPost}, nil
+		})
+		got, whole := countWPSpamPosts("alice", wpDBCreds{queryCtx: t.Context()}, "wp_")
+		if !whole || got["viagra"] != 1 {
+			t.Errorf("slow query skipped a readable post: %v, whole=%t", got, whole)
+		}
+	})
+}
+
+func TestSpamScanInterruptedPageCannotHideAnEarlierID(t *testing.T) {
+	pager := spamPostPager{limit: 3, query: func(string) ([]string, error) {
+		return []string{"2\tfirst", "3\tinterrupted", "1\t" + cloakedSpamPost}, nil
+	}}
+	done, err := pager.next(func(content string) bool { return content == "first" })
+	if err != nil || done || pager.last != 2 || !pager.skipped {
+		t.Errorf("a retry after ID %d would miss post 1: done=%t, skipped=%t, err=%v", pager.last, done, pager.skipped, err)
+	}
+}
+
+func TestSpamScanRejectsInvalidBlogLists(t *testing.T) {
+	for _, invalid := range []string{"", "1", "2", "3\t", "18446744073709551616"} {
+		t.Run(strconv.Quote(invalid), func(t *testing.T) {
+			withDatabaseCoverageInstalls(t, map[string]string{
+				"/home/alice/public_html/wp-config.php": databaseCoverageConfig("alice_wp") + "define('MULTISITE', true);",
+			}, nil)
+			withSiteQuery(t, func(_, q string, _ ...any) ([]string, error) {
+				if strings.Contains(q, "wp_blogs") {
+					return []string{"2", invalid}, nil
+				}
+				return databaseCoverageHealthyRows(q), nil
+			})
+			if got := scanSpamSite(t); got.complete || got.warning == "" {
+				t.Errorf("scan accepted an incomplete network: %+v", got)
+			}
+			withWPVerifyMultisiteDiscovery(t, "alice", "alice_wp", "wp_")
+			res := verifyDBSpamInjection("cloaked spam keyword 'viagra' (account: alice)", "Database: alice_wp")
+			if res.Checked || res.Resolved {
+				t.Errorf("re-check accepted an incomplete network: %+v", res)
+			}
+		})
+	}
+}
+
 // Blogs that need a different number of scans must still finish together, or
 // the findings of the network would never retire.
 func TestSpamScanBlogsOfDifferentSizeFinishTogether(t *testing.T) {
@@ -116,7 +164,7 @@ func TestSpamScanBlogsOfDifferentSizeFinishTogether(t *testing.T) {
 func TestSpamScanRemembersAnUnusableRow(t *testing.T) {
 	for name, broken := range map[string]string{
 		"no content": "5", "repeated ID": "4\ttext", "signed ID": "-5\ttext", "ID out of range": "18446744073709551616\ttext",
-		"blank row": "\t", "empty field": "5\t ", "null field": "5\tNULL", "extra column": "5\ttext\textra",
+		"blank row": "\t", "empty field": "5\t ", "escaped whitespace": "5\t\\n\\t", "null field": "5\tNULL", "extra column": "5\ttext\textra",
 	} {
 		t.Run(name, func(t *testing.T) {
 			withSpamScanSite(t)
@@ -283,10 +331,16 @@ func TestSpamScanMovesPastAHugePost(t *testing.T) {
 			t.Fatalf("scan %d: %+v", scan, got)
 		}
 	}
-	// Spam found before the time ran out is reported.
-	table.posts = []string{cloakedSpamPost + huge}
+	// A partial hit counts only on the attempt that moves past the post.
+	table.posts = []string{harmlessSpamPost, cloakedSpamPost + strings.Repeat("cialis ", 1<<20)}
+	if got := scanSpamSite(t); got.complete || got.spam != "" || got.warning == "" {
+		t.Errorf("counted an interrupted post before retrying it: %+v", got)
+	}
 	if got := scanSpamSite(t); got.complete || !strings.Contains(got.spam, "at least 1 posts") {
 		t.Errorf("huge post with spam at its start: %+v", got)
+	}
+	if got := scanSpamSite(t); got.complete || got.spam != "" || got.warning == "" {
+		t.Errorf("finished a pass with a skipped post: %+v", got)
 	}
 	if took := time.Since(start); took > 10*time.Second {
 		t.Errorf("took %v", took)
@@ -391,6 +445,44 @@ func TestSpamScanKeepsProgressBeforeAnotherSiteCancels(t *testing.T) {
 	withSpamScanSite(t)
 	if got := scanSpamSite(t); !got.complete || got.spam == "" || table.served != len(table.posts) {
 		t.Errorf("lost progress from the earlier site: %+v", got)
+	}
+}
+
+func TestSpamScanReleasesFinishedSiteBeforeAnotherCancels(t *testing.T) {
+	withDatabaseCoverageInstalls(t, map[string]string{
+		"/home/alice/public_html/wp-config.php": databaseCoverageConfig("alice_wp"),
+		"/home/bob/public_html/wp-config.php":   databaseCoverageConfig("bob_wp"),
+	}, nil)
+	withFreshStore(t)
+	withSpamScanBudget(t, 0)
+	table := &spamPostsTable{posts: harmlessSpamPosts(dbSpamPageSize + 1)}
+	cancelAt := func(site string, wantServed int) {
+		t.Helper()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		withSiteQuery(t, func(db, q string, args ...any) ([]string, error) {
+			if db == site {
+				cancel()
+				return nil, ctx.Err()
+			}
+			if isSpamPostQuery(q) {
+				return table.answer(q, args...)
+			}
+			return databaseCoverageHealthyRows(q), nil
+		})
+		CheckDatabaseContent(ctx, nil, nil)
+		if ctx.Err() == nil || table.served != wantServed {
+			t.Fatalf("canceling at %s: served %d posts, want %d", site, table.served, wantServed)
+		}
+	}
+	cancelAt("bob_wp", dbSpamPageSize)
+	cancelAt("alice_wp", dbSpamPageSize)
+	cancelAt("bob_wp", len(table.posts))
+	withSpamScanSite(t)
+	table.serve(t)
+	table.posts[0] = cloakedSpamPost
+	if got := scanSpamSite(t); got.complete || got.spam == "" || got.warning == "" {
+		t.Errorf("completed site kept its old position: %+v", got)
 	}
 }
 

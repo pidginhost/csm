@@ -61,26 +61,39 @@ func (p *spamPostPager) next(visit func(content string) bool) (bool, error) {
 	if len(rows) > p.limit {
 		return false, errSpamPage
 	}
-	advanced := false
+	advanced, interrupted := false, false
 	for _, row := range rows {
 		id, field, ok := strings.Cut(row, "\t")
 		postID, err := strconv.ParseUint(id, 10, 64)
 		// Batch output escapes tabs inside fields. A LIKE match cannot
 		// have an empty or NULL body.
 		if !ok || err != nil || (p.started && postID <= p.last) ||
-			field == "NULL" || strings.TrimSpace(field) == "" || strings.ContainsRune(field, '\t') {
+			field == "NULL" || strings.ContainsRune(field, '\t') {
 			p.skipped = true
 			continue
 		}
-		read := visit(mysqlclient.BatchUnescape(field))
+		// Even after a timeout, check for rows the next ID range would omit.
+		if interrupted {
+			continue
+		}
+		content := mysqlclient.BatchUnescape(field)
+		if strings.TrimSpace(content) == "" {
+			p.skipped = true
+			continue
+		}
+		read := visit(content)
 		if !read && advanced {
-			return false, nil
+			interrupted = true
+			continue
 		}
 		p.last, p.started, advanced = postID, true, true
 		if !read {
 			p.skipped = true
 			return false, nil
 		}
+	}
+	if interrupted {
+		return false, nil
 	}
 	if len(rows) < p.limit {
 		return true, nil
@@ -96,11 +109,12 @@ func (p *spamPostPager) next(visit func(content string) bool) (bool, error) {
 // in the same scan. If each started over on its own, passes of different
 // length would hardly ever end together.
 type spamScanGroup struct {
-	db       *store.DB
-	record   store.ScanCursorRecord
-	pending  map[string]store.SpamPosition
-	finished map[string]store.SpamPosition
-	failed   bool
+	db         *store.DB
+	record     store.ScanCursorRecord // Spam holds only positions not yet visited
+	pending    map[string]store.SpamPosition
+	finished   map[string]store.SpamPosition
+	failed     bool
+	needsClear bool
 }
 
 func loadSpamGroup(user, scope string) *spamScanGroup {
@@ -112,6 +126,8 @@ func loadSpamGroup(user, scope string) *spamScanGroup {
 	}
 	if g.db != nil {
 		record, found, err := g.db.GetScanCursor(user, g.record.Check)
+		// A read error leaves it unknown whether an old position survives.
+		g.needsClear = found || err != nil
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "db_content: reading spam scan positions for %s: %v\n", user, err)
 		} else if found {
@@ -121,28 +137,27 @@ func loadSpamGroup(user, scope string) *spamScanGroup {
 	return g
 }
 
+// Only the interrupted network can still have unvisited blogs. A later
+// cancellation must not preserve old positions in an earlier network.
+func (g *spamScanGroup) interrupt() {
+	maps.Copy(g.pending, g.record.Spam)
+	g.failed = true
+}
+
 // Replace the whole scope so an absent blog cannot keep a position from
 // an earlier pass. Only wait for siblings making progress toward a clean read.
-func (g *spamScanGroup) settle(ctx context.Context) bool {
+func (g *spamScanGroup) settle() bool {
 	if g.db == nil {
 		return true
 	}
 	var err error
 	if len(g.pending) != 0 {
-		if ctx.Err() != nil {
-			// Keep progress made before cancellation, leaving positions
-			// for blogs we never reached intact.
-			for key, prior := range g.record.Spam {
-				if _, advanced := g.pending[key]; !advanced {
-					g.pending[key] = prior
-				}
-			}
-		} else if !g.failed {
+		if !g.failed {
 			maps.Copy(g.pending, g.finished)
 		}
 		g.record.Spam = g.pending
 		err = g.db.PutScanCursor(g.record)
-	} else if ctx.Err() == nil && len(g.record.Spam) != 0 {
+	} else if g.needsClear {
 		err = g.db.DeleteScanCursor(g.record.Account, g.record.Check)
 	}
 	if err != nil {
@@ -167,6 +182,10 @@ func countWPSpamPosts(user string, creds wpDBCreds, prefix string) (counts map[s
 	if parent == nil {
 		parent = context.Background()
 	}
+	if parent.Err() != nil {
+		markCheckIncomplete(parent, "db_content")
+		return counts, false
+	}
 	started := time.Now()
 	share := state.spamShare(creds.multisite)
 	defer func() { state.spamTime += time.Since(started) }()
@@ -175,19 +194,20 @@ func countWPSpamPosts(user string, creds wpDBCreds, prefix string) (counts map[s
 	if group == nil {
 		group = loadSpamGroup(user, dbContentDedupKey(user, creds, prefix))
 		defer func() {
-			if !group.settle(parent) {
+			if !group.settle() {
 				markCheckIncomplete(parent, "db_content")
 				whole = false
 			}
 		}()
 	}
+	// A new login can see different posts even at the same config path.
+	key := dbContentDedupKey(user, creds, prefix, state.configPath, creds.dbUser)
+	position, resumed := group.record.Spam[key]
+	delete(group.record.Spam, key)
 	if state.halted {
 		group.failed = true
 		return counts, false
 	}
-	// A new login can see different posts even at the same config path.
-	key := dbContentDedupKey(user, creds, prefix, state.configPath, creds.dbUser)
-	position, resumed := group.record.Spam[key]
 	pager := spamPostPager{
 		table:   prefix + "posts",
 		limit:   dbSpamPageSize,
@@ -204,10 +224,16 @@ func countWPSpamPosts(user string, creds wpDBCreds, prefix string) (counts map[s
 		},
 	}
 	for done := false; !done; {
-		ctx, cancel := context.WithTimeout(parent, dbSpamPageCheckLimit)
+		var ctx context.Context
+		var cancel context.CancelFunc
 		var err error
-		first := true
 		done, err = pager.next(func(content string) bool {
+			// A slow query still counts against the site's share, but it
+			// must not spend the first post's entire classification time.
+			first := ctx == nil
+			if first {
+				ctx, cancel = context.WithTimeout(parent, dbSpamPageCheckLimit)
+			}
 			var hits []string
 			for _, sp := range dbSpamPatterns {
 				if contentHasSpamContextUntil(ctx, content, sp) {
@@ -221,13 +247,17 @@ func countWPSpamPosts(user string, creds wpDBCreds, prefix string) (counts map[s
 					counts[keyword]++
 				}
 			}
-			first = false
 			return read
 		})
-		stopped := ctx.Err() != nil
-		cancel()
+		stopped := ctx != nil && ctx.Err() != nil
+		if cancel != nil {
+			cancel()
+		}
 		if parent.Err() != nil {
 			// A canceled scan says nothing about the site.
+			if resumed {
+				group.pending[key] = position
+			}
 			markCheckIncomplete(parent, "db_content")
 			return counts, false
 		}

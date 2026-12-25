@@ -219,14 +219,15 @@ func wpVerifyMultisitePrefixes(creds wpDBCreds, basePrefix string) ([]string, er
 		return nil, errors.New("multisite blog list exceeds the scan limit")
 	}
 	var prefixes []string
-	for _, row := range rows {
+	seen := make(map[string]bool, len(rows))
+	for _, blogID := range rows {
 		if err := creds.queryCtx.Err(); err != nil {
 			return nil, err
 		}
-		blogID := strings.TrimSpace(row)
-		if blogID == "" || blogID == "1" || !isAllDigits(blogID) {
+		if !validSecondaryBlogID(blogID) || seen[blogID] {
 			return nil, errors.New("invalid multisite blog ID")
 		}
+		seen[blogID] = true
 		prefixes = append(prefixes, fmt.Sprintf("%s%s_", basePrefix, blogID))
 	}
 	return prefixes, nil

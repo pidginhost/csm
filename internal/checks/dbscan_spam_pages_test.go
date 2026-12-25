@@ -264,6 +264,12 @@ func TestSpamScanCannotRetireWithAStalePosition(t *testing.T) {
 	if got := scanSpamSite(t); got.complete || got.warning == "" || table.served != len(table.posts) {
 		t.Errorf("could not clear the saved position: %+v", got)
 	}
+	// A fresh pass can finish in one scan, but the inaccessible store
+	// still holds the old position for a later scan.
+	withSpamScanBudget(t, time.Minute)
+	if got := scanSpamSite(t); got.complete || got.warning == "" || table.served != 2*len(table.posts) {
+		t.Errorf("could not read or clear the saved position: %+v", got)
+	}
 }
 
 // A position kept after a failed query would leave the posts before it unread

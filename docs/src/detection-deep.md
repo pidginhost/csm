@@ -598,11 +598,11 @@ Those rows hold plugin state and never site content. So neither host reputation 
 
 `db_spam_injection` reports published posts that hide a spam keyword from readers or link it to another site. CSM reads every published post that mentions one of the keywords, however many there are.
 
-- Each site has about 30 seconds for this search in one scan. The blogs of a multisite network share that time, and each blog reads at least one page of posts.
+- Each site has about 30 seconds for this search in one scan. The blogs of a multisite network share that time, and each blog reads at least one page of posts. A slow query still leaves time to search the posts it returns.
 - When the time runs out, CSM reports `posts_remaining` and the next scan continues where this one stopped. Until all posts are read, earlier findings stay open and a finding gives the number of posts seen in that scan as "at least".
-- Changes to posts already read are seen in the next search. Finished blogs wait while other blogs make progress. A failed or stalled search lets finished blogs start over.
+- Changes to posts already read are seen in the next search. Finished blogs wait while other blogs make progress. A failed or stalled search lets finished blogs start over. Canceling a later site does not delay a finished network's next search.
 - A new database login starts from the first post. A blog also starts over after a failed query or when it returns to an active network after missing a scan.
-- If a post is unreadable or takes too long to search, CSM reads the posts after it but keeps earlier findings open. A re-check also leaves the finding open.
+- If a post is unreadable or takes too long to search, CSM reads the posts after it but keeps earlier findings open. A re-check also leaves the finding open. CSM counts a post it retries only once.
 - A re-check starts from the first post too. If it runs out of time before it finds spam, the finding stays open. An account scan can clear it.
 
 #### Publishing floods, spam terms and phantom authors
@@ -1570,8 +1570,8 @@ These rules apply to `db_content_scan_incomplete` and to the findings an incompl
 | One installation completes while another fails | The complete installation scan retires its resolved findings. |
 | An installation fails or is not discovered | It retains its findings. |
 | An older finding has no database scope | It stays until reobserved or until the whole scanner completes. CSM does not guess its database from message text. |
-| A multisite scan is partial | Findings are kept for its entire network. |
-| A site needs several scans to search its posts for spam | Its findings are kept until the scan that reads the last posts. |
+| A multisite scan is partial or the list of blogs is invalid | Findings are kept for the entire network. |
+| A site needs several scans to search its posts for spam | Its findings stay open until CSM reads every matching post and clears the saved position. |
 | Credential aliases share a database scope | All must complete before that scope can retire findings, regardless of scan order. |
 
 The alias rule includes an alias whose database and table prefix are known but whose login credentials are missing.
