@@ -80,13 +80,57 @@ func (s *cmsSnapshot) verify() error {
 	return nil
 }
 
+// cmsConfigFolder resolves the folder PHP uses for __DIR__ before opening
+// anything in it. A folder discovered under one home may now point elsewhere.
+func cmsConfigFolder(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	dir, err := filepath.EvalSymlinks(filepath.Dir(abs))
+	if err != nil {
+		// Injected filesystems can supply files with no directory on disk.
+		if _, real := osFS.(realOS); !real && errors.Is(err, fs.ErrNotExist) {
+			return "", nil
+		}
+		if _, ok := err.(*os.PathError); ok {
+			return "", err
+		}
+		// EvalSymlinks reports a loop without an errno. Keep the kernel's
+		// error so a tenant link cannot make the whole check incomplete.
+		if _, statErr := osFS.Stat(filepath.Dir(abs)); statErr != nil {
+			return "", statErr
+		}
+		return "", err
+	}
+	if !insideAccountHome(abs, dir) {
+		return "", cmsconfig.ErrUndecidable
+	}
+	return dir, nil
+}
+
+func insideAccountHome(path, folder string) bool {
+	home := wpInstallAccountRoot(path)
+	if home == "" {
+		return true
+	}
+	// The home itself can be a link set up by the administrator.
+	realHome, err := filepath.EvalSymlinks(home)
+	return err == nil && isPathWithinOrEqual(folder, realHome)
+}
+
 func (s *cmsSnapshot) eval(ctx context.Context, path string, opts cmsconfig.Options) (*cmsconfig.Result, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	// PHP names a file by its real folder, so paths built from it need one too.
-	dir, resolveErr := filepath.EvalSymlinks(filepath.Dir(path))
-	if s.configDir != "" && (resolveErr != nil || dir != s.configDir) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	dir, err := cmsConfigFolder(path)
+	if err != nil {
+		return nil, err
+	}
+	if s.configDir != "" && dir != s.configDir {
 		return nil, errFileChanged
 	}
 	var main os.FileInfo
@@ -95,9 +139,8 @@ func (s *cmsSnapshot) eval(ctx context.Context, path string, opts cmsconfig.Opti
 		return nil
 	}
 	var data []byte
-	var err error
-	if resolveErr == nil {
-		data, err = readCMSConfigIn(ctx, dir, filepath.Base(path), check)
+	if dir != "" {
+		data, err = readCMSConfigIn(ctx, dir, path, check)
 	} else {
 		data, err = readCMSConfigIf(ctx, path, check)
 	}
@@ -106,7 +149,7 @@ func (s *cmsSnapshot) eval(ctx context.Context, path string, opts cmsconfig.Opti
 	}
 	var changed bool
 	opts.Path = path
-	if resolveErr == nil {
+	if dir != "" {
 		opts.Path = filepath.Join(dir, filepath.Base(path))
 		if err := s.record(path, main); err != nil {
 			return nil, err
@@ -127,8 +170,8 @@ func (s *cmsSnapshot) eval(ctx context.Context, path string, opts cmsconfig.Opti
 	if err := s.verify(); err != nil {
 		return nil, err
 	}
-	if s.configDir != "" {
-		if now, err := filepath.EvalSymlinks(filepath.Dir(path)); err != nil || now != s.configDir {
+	if dir != "" {
+		if now, err := cmsConfigFolder(path); err != nil || now != dir {
 			return nil, errFileChanged
 		}
 	}
@@ -369,10 +412,13 @@ func (r siteReaders) permitted(path string, info os.FileInfo, bit os.FileMode) b
 // A missing sibling allows WordPress to live below its configuration.
 // An existing but uncertain bootstrap must not end evaluation early.
 func (s *cmsSnapshot) wordPressBeside(path string) (string, error) {
-	dir, resolveErr := filepath.EvalSymlinks(filepath.Dir(path))
-	if resolveErr == nil {
-		folder, err := s.stat(dir)
-		if err != nil || !folder.IsDir() {
+	dir, err := cmsConfigFolder(path)
+	if err != nil {
+		return "", err
+	}
+	if dir != "" {
+		folder, statErr := s.stat(dir)
+		if statErr != nil || !folder.IsDir() {
 			return "", errFileChanged
 		}
 		s.configDir = dir
@@ -387,7 +433,7 @@ func (s *cmsSnapshot) wordPressBeside(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if resolveErr != nil {
+	if s.configDir == "" {
 		return "", errFileChanged
 	}
 	// Only whether PHP loads the file matters here, not whose it is: an

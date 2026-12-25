@@ -698,6 +698,7 @@ The WordPress database scan reports what it could not fully inspect as `db_conte
 
 CSM reads the login and the table prefix from the PHP configuration file without running it. It follows the same rules as PHP: the first definition of a constant counts, the last value of a variable counts, and comments and code that never runs do not. The other CMS scans, the database cleanup commands and the forensic snapshot use the same reader.
 
+- A site in an account home can use a linked home or a link to another folder within that home. CSM skips the site if its PHP configuration folder points outside the home.
 - Files that the configuration includes by a fixed path are followed up to four levels deep. They must lie in the account's own folder, not behind a link, and belong to its owner or to root. PHP must be able to read them whichever user it runs as. An access control list can make that uncertain even when the file looks readable.
 - CSM rechecks the configuration, included files and missing names before using the settings. A change during the read stops the scan for that site. If the configuration changes PHP error logging, later file checks may depend on warnings that PHP writes.
 - An administrator can own the WordPress folder, configuration or core files. If `wp-settings.php` sits beside the configuration, PHP must be able to read it. CSM skips the site if the configuration folder changes or a link to it switches targets during the read.
@@ -848,7 +849,7 @@ Re-checks inspect every relevant database even after finding an injection, so a 
 
 CSM lists the objects as MySQL administrator. An account writes the database name in its own configuration, so CSM first confirms that the database belongs to the account. One of these is enough:
 
-- The local cPanel inventory lists the database for that account on the same local server. CSM ignores unfamiliar inventory formats.
+- The cPanel MySQL inventory names the account as owner and lists the database on the local server. Incomplete database user records or users on another server rule out this proof. The account need not have PostgreSQL databases.
 - The site's login works on the server that supplied the object and may manage objects of that kind in the database.
 
 Without this proof CSM still reports the object and its severity. The finding names the database, the kind and the object. It omits the account, site path and code. CSM URL-encodes unusual identifiers. Automatic cleanup skips it. If another site in the same scan proves that it owns the database, only the finding for that site remains.

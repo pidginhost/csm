@@ -31,7 +31,7 @@ func readCMSConfigIf(ctx context.Context, path string, check func(os.FileInfo) e
 
 // readCMSConfigIn reads a file from its real folder. A link swapped in for any
 // part of that folder is refused.
-func readCMSConfigIn(ctx context.Context, folder, name string, check func(os.FileInfo) error) ([]byte, error) {
+func readCMSConfigIn(ctx context.Context, folder, path string, check func(os.FileInfo) error) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -40,17 +40,26 @@ func readCMSConfigIn(ctx context.Context, folder, name string, check func(os.Fil
 		return nil, err
 	}
 	defer func() { _ = dir.Close() }()
-	file, err := dir.open(name)
+	file, err := dir.open(filepath.Base(path))
 	if err != nil {
-		// Callers tell a file lease of the account by the operation and path.
-		var pathErr *os.PathError
-		if errors.As(err, &pathErr) {
-			err = &os.PathError{Op: "open", Path: filepath.Join(folder, name), Err: pathErr.Err}
-		}
-		return nil, err
+		return nil, cmsConfigPathError(path, err)
 	}
 	defer file.Close()
-	return readOpenedCMSConfig(ctx, file, check)
+	data, err := readOpenedCMSConfig(ctx, file, check)
+	return data, cmsConfigPathError(path, err)
+}
+
+// Descriptor-relative operations name only the basename. Coverage follows the
+// original site path, and only an open can report a file lease.
+func cmsConfigPathError(path string, err error) error {
+	if pe, ok := err.(*os.PathError); ok {
+		op := pe.Op
+		if op == "openat" {
+			op = "open"
+		}
+		return &os.PathError{Op: op, Path: path, Err: pe.Err}
+	}
+	return err
 }
 
 func readOpenedCMSConfig(ctx context.Context, file *os.File, check func(os.FileInfo) error) ([]byte, error) {

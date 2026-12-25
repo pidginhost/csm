@@ -50,13 +50,17 @@ func panelListsDatabase(account, schema string) bool {
 	if err != nil {
 		return false
 	}
+	type databaseUser struct {
+		Server string         `json:"server"`
+		DBs    map[string]any `json:"dbs"`
+	}
 	var list struct {
 		MySQL struct {
-			Owner    string            `json:"owner"`
-			Server   any               `json:"server"`
-			DBs      map[string]string `json:"dbs"`
-			Users    map[string]any    `json:"dbusers"`
-			NoPrefix map[string]any    `json:"noprefix"`
+			Owner    string                  `json:"owner"`
+			Server   string                  `json:"server"`
+			DBs      map[string]string       `json:"dbs"`
+			Users    map[string]databaseUser `json:"dbusers"`
+			NoPrefix map[string]any          `json:"noprefix"`
 		} `json:"MYSQL"`
 	}
 	// The catalog query runs on the managed server. A namesake on a
@@ -66,6 +70,11 @@ func panelListsDatabase(account, schema string) bool {
 		return false
 	}
 	db := list.MySQL
+	for _, user := range db.Users {
+		if user.Server != "localhost" || user.DBs == nil {
+			return false
+		}
+	}
 	for _, host := range db.DBs {
 		if host != "localhost" {
 			return false
