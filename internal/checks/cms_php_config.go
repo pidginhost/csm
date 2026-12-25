@@ -33,6 +33,8 @@ func evalCMSConfig(ctx context.Context, path string, opts cmsconfig.Options) (*c
 type cmsSnapshot struct {
 	paths []string
 	seen  map[string]os.FileInfo // nil for a missing name
+	// A release switch can change __DIR__ without changing either file.
+	configDir string
 }
 
 func (s *cmsSnapshot) record(path string, info os.FileInfo) error {
@@ -93,7 +95,11 @@ func (s *cmsSnapshot) eval(ctx context.Context, path string, opts cmsconfig.Opti
 	var changed bool
 	opts.Path = path
 	// PHP names a file by its real folder, so paths built from it need one too.
-	if dir, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil {
+	dir, resolveErr := filepath.EvalSymlinks(filepath.Dir(path))
+	if s.configDir != "" && (resolveErr != nil || dir != s.configDir) {
+		return nil, errFileChanged
+	}
+	if resolveErr == nil {
 		opts.Path = filepath.Join(dir, filepath.Base(path))
 		if err := s.record(path, main); err != nil {
 			return nil, err
@@ -113,6 +119,11 @@ func (s *cmsSnapshot) eval(ctx context.Context, path string, opts cmsconfig.Opti
 	}
 	if err := s.verify(); err != nil {
 		return nil, err
+	}
+	if s.configDir != "" {
+		if now, err := filepath.EvalSymlinks(filepath.Dir(path)); err != nil || now != s.configDir {
+			return nil, errFileChanged
+		}
 	}
 	return result, ctx.Err()
 }
@@ -351,7 +362,17 @@ func (r siteReaders) permitted(path string, info os.FileInfo, bit os.FileMode) b
 // A missing sibling allows WordPress to live below its configuration.
 // An existing but uncertain bootstrap must not end evaluation early.
 func (s *cmsSnapshot) wordPressBeside(path string) (string, error) {
-	bootstrap := filepath.Join(filepath.Dir(path), "wp-settings.php")
+	dir, resolveErr := filepath.EvalSymlinks(filepath.Dir(path))
+	if resolveErr == nil {
+		folder, err := s.stat(dir)
+		if err != nil || !folder.IsDir() {
+			return "", errFileChanged
+		}
+		s.configDir = dir
+	} else {
+		dir = filepath.Dir(path)
+	}
+	bootstrap := filepath.Join(dir, "wp-settings.php")
 	info, err := s.stat(bootstrap)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", nil
@@ -359,8 +380,7 @@ func (s *cmsSnapshot) wordPressBeside(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	dir, err := filepath.EvalSymlinks(filepath.Dir(path))
-	if err != nil {
+	if resolveErr != nil {
 		return "", errFileChanged
 	}
 	// Only whether PHP loads the file matters here, not whose it is: an

@@ -175,3 +175,71 @@ func TestWPConfigMixedOwners(t *testing.T) {
 		}
 	}
 }
+
+type changeOnConfigOpen struct {
+	realOS
+	change func()
+}
+
+func (o *changeOnConfigOpen) Open(name string) (*os.File, error) {
+	if o.change != nil {
+		o.change()
+		o.change = nil
+	}
+	return o.realOS.Open(name)
+}
+
+func TestWPConfigBootstrapDirectoryChanges(t *testing.T) {
+	for _, change := range []string{"permissions", "link target"} {
+		t.Run(change, func(t *testing.T) {
+			root := writeConfigTree(t, map[string]string{
+				"site/wp-config.php":   "<?php " + realLogin + "require_once ABSPATH.'wp-settings.php';",
+				"site/wp-settings.php": "<?php",
+			})
+			site := filepath.Join(root, "site")
+			config := filepath.Join(site, "wp-config.php")
+			o := &changeOnConfigOpen{}
+			switch change {
+			case "permissions":
+				o.change = func() {
+					if err := os.Chmod(site, 0o700); err != nil {
+						t.Fatal(err)
+					}
+				}
+			case "link target":
+				// A release switch can preserve both file identities while
+				// changing the folder PHP uses for ABSPATH and __DIR__.
+				next := filepath.Join(root, "next")
+				if err := os.Mkdir(next, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				for _, name := range []string{"wp-config.php", "wp-settings.php"} {
+					if err := os.Link(filepath.Join(site, name), filepath.Join(next, name)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				link := filepath.Join(root, "current")
+				if err := os.Symlink(site, link); err != nil {
+					t.Fatal(err)
+				}
+				config = filepath.Join(link, "wp-config.php")
+				if got, err := readWPConfigCreds(config); err != nil || got.tablePrefix != "real_" {
+					t.Fatalf("stable link returned prefix %q, %v", got.tablePrefix, err)
+				}
+				o.change = func() {
+					if err := os.Remove(link); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Symlink(next, link); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			withMockOS(t, o)
+			got, err := readWPConfigCreds(config)
+			if o.change != nil || got != (wpDBCreds{}) || !errors.Is(err, errFileChanged) {
+				t.Fatalf("changed WordPress folder returned prefix %q, %v", got.tablePrefix, err)
+			}
+		})
+	}
+}
