@@ -127,6 +127,9 @@ type scopeFacts struct {
 	// of a different one or of the bare base object.
 	propNodes []ast.Vertex
 	writes    []ast.Vertex
+	// fetches is the whole file's set of fetch calls whose path was resolved,
+	// shared by every scope; see sourceGrade.
+	fetches fetchGrades
 	// fileWrites holds every file_put_contents(path, data) call in this
 	// scope. It is the bridge the fetch-write-include dropper relies on:
 	// remote content lands in a local file that an include then executes
@@ -694,12 +697,24 @@ type namedNodeSpan struct {
 type resolvedCallIndex struct {
 	functions map[nodeSpan]*ast.ExprFunctionCall
 	sites     map[nodeSpan]callSite
+	fetches   fetchGrades
+}
+
+// resolve returns the call under its canonical name.
+func (index resolvedCallIndex) resolve(call *ast.ExprFunctionCall) *ast.ExprFunctionCall {
+	if span, ok := spanOf(call); ok {
+		if resolved, found := index.functions[span]; found {
+			return resolved
+		}
+	}
+	return call
 }
 
 func newResolvedCallIndex(f *scopeFacts) resolvedCallIndex {
 	index := resolvedCallIndex{
 		functions: make(map[nodeSpan]*ast.ExprFunctionCall, len(f.callNodes)),
 		sites:     make(map[nodeSpan]callSite, len(f.callSites)),
+		fetches:   f.fetches,
 	}
 	for _, call := range f.callNodes {
 		if span, ok := spanOf(call); ok {
@@ -716,13 +731,10 @@ func newResolvedCallIndex(f *scopeFacts) resolvedCallIndex {
 
 func (index resolvedCallIndex) apply(f *scopeFacts) *scopeFacts {
 	out := *f
+	out.fetches = index.fetches
 	out.callNodes = append([]*ast.ExprFunctionCall(nil), f.callNodes...)
 	for i, call := range out.callNodes {
-		if span, ok := spanOf(call); ok {
-			if resolved, found := index.functions[span]; found {
-				out.callNodes[i] = resolved
-			}
-		}
+		out.callNodes[i] = index.resolve(call)
 	}
 	out.callSites = append([]callSite(nil), f.callSites...)
 	for i, call := range out.callSites {

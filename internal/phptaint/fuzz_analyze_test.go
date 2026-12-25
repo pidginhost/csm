@@ -33,6 +33,11 @@ var hostileSeeds = []string{
 	base64.StdEncoding.EncodeToString([]byte("<?php require(wp_remote_get(")),
 	// assert with stream_get_contents: assert(stream_get_contents(
 	base64.StdEncoding.EncodeToString([]byte("<?php assert(stream_get_contents(")),
+	// Every construct path resolution follows, with self references
+	base64.StdEncoding.EncodeToString([]byte("<?php namespace A; use const B\\C as D; const U = D . V; define('V', U); " +
+		"class K extends L { const X = self::Y . static::X; function f(&$a = 1) { static $s = 'ht'; [$a, 'k' => [$b]] = $a; " +
+		"foreach ($a as $k => &$v) { $v .= \"{$a['k'][$v]}${s}$b[1]\"; } $a[][$k] = [...$a, 'x' => $v, 5 => $s]; $r = &$a[0]; " +
+		"$u = $r ?? $a ?: match ($k) { 1 => dirname(K::X), default => <<<Z\n  tp$b\n  Z }; eval(file_get_contents(filename: $u . $_SERVER['HTTP_X'] . U)); } }")),
 	// Non-candidate seeds (pre-filter rejection path): keep coverage
 	base64.StdEncoding.EncodeToString([]byte("")),
 	base64.StdEncoding.EncodeToString([]byte("<?php")),

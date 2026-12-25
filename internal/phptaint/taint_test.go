@@ -526,7 +526,7 @@ func TestExprTaintHandlesDeepDecoderChain(t *testing.T) {
 	if len(f.assigns) != 2 {
 		t.Fatalf("assignments = %d, want 2", len(f.assigns))
 	}
-	confidence, tainted := exprTaint(f.assigns[1].Expr, taintState{"a": setOf(directGrade(ConfidenceHigh, BasisLiteral))}, summaryTables{})
+	confidence, tainted := f.exprTaint(f.assigns[1].Expr, taintState{"a": setOf(directGrade(ConfidenceHigh, BasisLiteral))}, summaryTables{})
 	if !tainted || confidence.strongest().conf != ConfidenceCertain {
 		t.Errorf("tainted=%t confidence=%v, want true/Certain", tainted, confidence)
 	}

@@ -117,7 +117,8 @@ type Basis string
 const (
 	// BasisAlwaysRemote: the acquiring call can only read over the network.
 	BasisAlwaysRemote Basis = "always-remote"
-	// BasisLiteral: the path argument's exact text carries a remote scheme.
+	// BasisLiteral: text in the file gives the path a remote scheme, in the
+	// call itself or in a value the path can hold.
 	BasisLiteral Basis = "literal"
 	// BasisDecoded: the scheme appears only after PHP escape or builtin decoding.
 	BasisDecoded Basis = "decoded"
@@ -270,6 +271,16 @@ func Analyze(ctx context.Context, src []byte) Report {
 	return recovered(func() Report { return analyze(ctx, src) })
 }
 
+// incomplete reports an analysis that stopped early: at one of the analyzer's
+// own limits, or because the caller withdrew.
+func incomplete(err error) Report {
+	switch err {
+	case errSummaryLimit, errLocalityState, errLocalityDepth:
+		return Report{Status: StatusResourceLimit, Reason: err.Error()}
+	}
+	return Report{Status: StatusCanceled, Reason: err.Error()}
+}
+
 func analyze(ctx context.Context, src []byte) Report {
 	if len(src) > MaxSourceBytes {
 		return Report{Status: StatusOversize, Reason: "source exceeds maximum analyzed size"}
@@ -321,13 +332,15 @@ func analyze(ctx context.Context, src []byte) Report {
 		return Report{Status: StatusCanceled, Reason: err.Error()}
 	}
 	callIndex := newResolvedCallIndex(all)
+	fetches, err := resolveFetches(ctx, root, all, tree, callIndex)
+	if err != nil {
+		return incomplete(err)
+	}
+	all.fetches, callIndex.fetches = fetches, fetches
 
 	summaries, loss, err := functionSummaries(ctx, all)
 	if err != nil {
-		if err == errSummaryLimit {
-			return Report{Status: StatusResourceLimit, Reason: err.Error()}
-		}
-		return Report{Status: StatusCanceled, Reason: err.Error()}
+		return incomplete(err)
 	}
 
 	// Each scope below excludes every declaration nested inside it except,
@@ -344,7 +357,7 @@ func analyze(ctx context.Context, src []byte) Report {
 	factsByScope := map[ast.Vertex]*scopeFacts{nil: top}
 	flows, err := findFlows(ctx, top, summaries, callIndex, &topExclude)
 	if err != nil {
-		return Report{Status: StatusCanceled, Reason: err.Error()}
+		return incomplete(err)
 	}
 	// droppedTaint tracks whether ANY scope assigns tainted content to a
 	// target this package cannot key (see hasUnresolvableTaintedTarget):
@@ -360,7 +373,7 @@ func analyze(ctx context.Context, src []byte) Report {
 	// them to the exact RHS being checked.
 	droppedTaint, err := hasUnresolvableTaintedTarget(ctx, top, summaries)
 	if err != nil {
-		return Report{Status: StatusCanceled, Reason: err.Error()}
+		return incomplete(err)
 	}
 
 	// Sinks inside function bodies count too, each against its own state.
@@ -388,13 +401,13 @@ func analyze(ctx context.Context, src []byte) Report {
 	}
 	for _, fn := range all.funcs {
 		if err := analyzeScope(fn, fn.Stmts); err != nil {
-			return Report{Status: StatusCanceled, Reason: err.Error()}
+			return incomplete(err)
 		}
 	}
 	for _, m := range all.methods {
 		// StmtClassMethod carries ONE Stmt vertex, not a Stmts slice.
 		if err := analyzeScope(m, methodStmts(m.Stmt)); err != nil {
-			return Report{Status: StatusCanceled, Reason: err.Error()}
+			return incomplete(err)
 		}
 	}
 	// Closures are the most common nested scope in real PHP (WordPress hooks,
@@ -406,7 +419,7 @@ func analyze(ctx context.Context, src []byte) Report {
 	// closure's own sinks entirely -- see the closures field doc in facts.go.
 	for _, cl := range all.closures {
 		if err := analyzeScope(cl, cl.Stmts); err != nil {
-			return Report{Status: StatusCanceled, Reason: err.Error()}
+			return incomplete(err)
 		}
 	}
 	// An arrow function's body is a single implicit-return expression rather
@@ -414,11 +427,11 @@ func analyze(ctx context.Context, src []byte) Report {
 	// of nested scope as a closure and needs the same two-sided treatment.
 	for _, af := range all.arrowFuncs {
 		if err := analyzeScope(af, arrowFunctionBody(af)); err != nil {
-			return Report{Status: StatusCanceled, Reason: err.Error()}
+			return incomplete(err)
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return Report{Status: StatusCanceled, Reason: err.Error()}
+		return incomplete(err)
 	}
 
 	capturedTaint, captureErr := hasDroppedCapture(ctx, all, tree, factsByScope, summaries)

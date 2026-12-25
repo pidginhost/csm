@@ -21,7 +21,7 @@ func boundArg(args []ast.Vertex, index int, name string) (exprs []ast.Vertex, ce
 			}
 		case arg.VariadicTkn != nil:
 			spreads = append(spreads, arg.Expr)
-		case i == index && len(spreads) == 0:
+		case i == index:
 			return []ast.Vertex{arg.Expr}, true
 		}
 	}

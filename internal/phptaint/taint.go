@@ -188,7 +188,7 @@ func compileAssignments(f *scopeFacts, summaries summaryTables) (compiledAssignm
 		})
 	}
 	for _, call := range f.callNodes {
-		if g, source := sourceGrade(call); source {
+		if g, source := f.sourceGrade(call); source {
 			span, ok := spanOf(call)
 			if !ok {
 				return compiledAssignments{}, false
@@ -442,20 +442,20 @@ func taintedLocalsFallback(f *scopeFacts, summaries summaryTables) taintState {
 	for round := 0; round < maxRounds; round++ {
 		changed := false
 		for _, assignment := range f.assigns {
-			if g, tainted := exprTaint(assignment.Expr, st, summaries); tainted {
+			if g, tainted := f.exprTaint(assignment.Expr, st, summaries); tainted {
 				changed = st.raise(assignedTargetKey(assignment.Var), g) || changed
 			}
 		}
 		for _, assignment := range f.references {
-			if g, tainted := exprTaint(assignment.Expr, st, summaries); tainted {
+			if g, tainted := f.exprTaint(assignment.Expr, st, summaries); tainted {
 				changed = st.raise(assignedTargetKey(assignment.Var), g) || changed
 			}
-			if g, tainted := exprTaint(assignment.Var, st, summaries); tainted {
+			if g, tainted := f.exprTaint(assignment.Var, st, summaries); tainted {
 				changed = st.raise(assignedTargetKey(assignment.Expr), g) || changed
 			}
 		}
 		for _, assignment := range f.concats {
-			if g, tainted := exprTaint(assignment.Expr, st, summaries); tainted {
+			if g, tainted := f.exprTaint(assignment.Expr, st, summaries); tainted {
 				changed = st.raise(assignedTargetKey(assignment.Var), g) || changed
 			}
 		}
@@ -582,12 +582,15 @@ func assignedTargetKey(target ast.Vertex) string {
 
 // exprTaint reports whether an expression carries remote content, and with
 // which proofs. It collects the subtree once and correlates decoder inputs by
-// source positions, without recursing over the parsed structure.
-func exprTaint(e ast.Vertex, st taintState, summaries summaryTables) (gradeSet, bool) {
+// source positions, without recursing over the parsed structure. f is the
+// scope e belongs to.
+func (f *scopeFacts) exprTaint(e ast.Vertex, st taintState, summaries summaryTables) (gradeSet, bool) {
 	if e == nil {
 		return gradeSet{}, false
 	}
-	return exprTaintFacts(collectScope(e), st, summaries)
+	sub := collectScope(e)
+	sub.fetches = f.fetches
+	return exprTaintFacts(sub, st, summaries)
 }
 
 func exprTaintFacts(sub *scopeFacts, st taintState, summaries summaryTables) (gradeSet, bool) {
@@ -1029,7 +1032,7 @@ func hasUnresolvableTaintedTarget(
 			}
 			span, positioned := spanOf(call)
 			if positioned && index.contains(span) {
-				if _, source := sourceGrade(call); source {
+				if _, source := f.sourceGrade(call); source {
 					return true, nil
 				}
 			}
@@ -1079,7 +1082,7 @@ func hasUnresolvableTaintedTarget(
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
-		if _, tainted := exprTaint(expr, st, summaries); tainted {
+		if _, tainted := f.exprTaint(expr, st, summaries); tainted {
 			return true, nil
 		}
 	}
@@ -1112,7 +1115,10 @@ func findFlows(
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	written := taintedWritePaths(f, st, summaries, wholeCalls, exclude)
+	written, err := taintedWritePaths(f, st, summaries, wholeCalls, exclude)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]flowResult, 0, len(f.sinks))
 	for _, s := range f.sinks {
 		if err := ctx.Err(); err != nil {
@@ -1124,7 +1130,14 @@ func findFlows(
 			// A file this scope wrote from remote content and now includes
 			// by the same path expression executes that content just as a
 			// tainted variable would: the file is the carrier.
-			if ev, ok := written[pathExprKey(s.expr)]; ok && includeSink(s.kind) {
+			if len(written) == 0 || !includeSink(s.kind) {
+				continue
+			}
+			key, err := pathExprKey(s.expr)
+			if err != nil {
+				return nil, err
+			}
+			if ev, ok := written[key]; ok {
 				identifiers, identifiersTruncated := identifiersFor(sub)
 				out = append(out, flowResult{
 					Result: Result{
@@ -1166,7 +1179,7 @@ func findFlows(
 // instead of guessing across the function/method namespaces.
 func sourceLabel(sub *scopeFacts, st taintState, summaries summaryTables) (string, bool) {
 	for _, call := range sub.callNodes {
-		if _, ok := sourceGrade(call); ok {
+		if _, ok := sub.sourceGrade(call); ok {
 			return sanitize(calleeName(call.Function), maxSegmentBytes)
 		}
 	}
@@ -1327,7 +1340,7 @@ func activeTaint(sub *scopeFacts, st taintState, summaries summaryTables, decode
 		found = true
 	}
 	for _, call := range sub.callNodes {
-		if c, ok := sourceGrade(call); ok {
+		if c, ok := sub.sourceGrade(call); ok {
 			join(setOf(c), call)
 		}
 	}
@@ -1357,19 +1370,22 @@ type writtenEvidence struct {
 func taintedWritePaths(
 	f *scopeFacts, st taintState, summaries summaryTables,
 	wholeCalls resolvedCallIndex, exclude *spanIndex,
-) map[string]writtenEvidence {
+) (map[string]writtenEvidence, error) {
 	if len(f.fileWrites) == 0 {
-		return nil
+		return nil, nil
 	}
 	out := make(map[string]writtenEvidence, len(f.fileWrites))
 	for _, w := range f.fileWrites {
-		key := pathExprKey(w.path)
-		if key == "" {
-			continue
-		}
 		sub := wholeCalls.apply(collectScope(w.data)).withoutNestedDeclarationVars(exclude)
 		set, tainted := exprTaintFacts(sub, st, summaries)
 		if !tainted {
+			continue
+		}
+		key, err := pathExprKey(w.path)
+		if err != nil {
+			return nil, err
+		}
+		if key == "" {
 			continue
 		}
 		c := set.strongest()
@@ -1388,7 +1404,7 @@ func taintedWritePaths(
 		source, truncated := sourceLabel(sub, st, summaries)
 		out[key] = writtenEvidence{source: source, value: c, truncated: truncated}
 	}
-	return out
+	return out, nil
 }
 
 func includeSink(kind string) bool {
@@ -1403,11 +1419,21 @@ func includeSink(kind string) bool {
 // and an include of the same path match syntactically: literals, magic
 // constants, constants, variables, concatenations and argument-less or
 // keyable calls. Anything else (a property, an array element, an unresolved
-// call) yields "" and never matches, so no guess can produce a flow.
-func pathExprKey(n ast.Vertex) string { return pathExprKeyAt(n, 0) }
+// call) yields "" and never matches, so no guess can produce a flow. A path
+// nested too deeply to render is an error: whoever wrote the file chose the
+// depth, so it must not read as two different paths.
+func pathExprKey(n ast.Vertex) (string, error) {
+	deep := false
+	key := pathExprKeyAt(n, 0, &deep)
+	if deep {
+		return "", errLocalityDepth
+	}
+	return key, nil
+}
 
-func pathExprKeyAt(n ast.Vertex, depth int) string {
+func pathExprKeyAt(n ast.Vertex, depth int, deep *bool) string {
 	if depth >= maxAnalysisDepth {
+		*deep = true
 		return ""
 	}
 	switch v := n.(type) {
@@ -1424,10 +1450,10 @@ func pathExprKeyAt(n ast.Vertex, depth int) string {
 		}
 		return "v:" + name
 	case *ast.ExprBrackets:
-		return pathExprKeyAt(v.Expr, depth+1)
+		return pathExprKeyAt(v.Expr, depth+1, deep)
 	case *ast.ExprBinaryConcat:
-		left := pathExprKeyAt(v.Left, depth+1)
-		right := pathExprKeyAt(v.Right, depth+1)
+		left := pathExprKeyAt(v.Left, depth+1, deep)
+		right := pathExprKeyAt(v.Right, depth+1, deep)
 		if left == "" || right == "" {
 			return ""
 		}
@@ -1443,7 +1469,7 @@ func pathExprKeyAt(n ast.Vertex, depth int) string {
 			if !ok {
 				return ""
 			}
-			key := pathExprKeyAt(arg.Expr, depth+1)
+			key := pathExprKeyAt(arg.Expr, depth+1, deep)
 			if key == "" {
 				return ""
 			}
