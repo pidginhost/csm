@@ -77,7 +77,7 @@ func readCMSConfigIn(ctx context.Context, folder, path string, check func(os.Fil
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, ctxErr
 	}
-	if statErr != nil || !os.SameFile(opened, current) {
+	if statErr != nil || !sameFileIdentity(opened, current) {
 		return nil, errFileChanged
 	}
 	return data, cmsConfigPathError(path, err)
