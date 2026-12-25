@@ -45,12 +45,15 @@ type ScanCursorRecord struct {
 	ChangedUptime float64   `json:"changed_uptime,omitempty"`
 	ChangedBootID string    `json:"changed_boot_id,omitempty"`
 
-	// Hits counts what the pass has found so far, by name (database spam
-	// cursor only, where LastPath is the last post ID).
-	Hits map[string]int `json:"hits,omitempty"`
-	// Skipped means the pass could not read a post it came across, so its
-	// end does not cover the whole site (same cursor only).
-	Skipped bool `json:"skipped,omitempty"`
+	// All blogs and logins in a database scope finish one pass together.
+	Spam map[string]SpamPosition `json:"spam,omitempty"`
+}
+
+// SpamPosition covers one blog and login through LastID, including ID zero.
+type SpamPosition struct {
+	LastID  uint64         `json:"last_id"`
+	Hits    map[string]int `json:"hits,omitempty"`
+	Skipped bool           `json:"skipped,omitempty"` // an unreadable post prevents complete coverage
 }
 
 // scanCursorKey builds the bucket key for a (account, check) pair.

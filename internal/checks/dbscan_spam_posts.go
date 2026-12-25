@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/pidginhost/csm/internal/mysqlclient"
 	"github.com/pidginhost/csm/internal/store"
 )
 
@@ -32,8 +34,9 @@ var errSpamPage = errors.New("the database did not return a usable page of posts
 type spamPostPager struct {
 	table   string
 	limit   int
-	last    string // ID of the last post read; empty before the first, whose ID can be 0
-	skipped bool   // a row was unusable, so its post was not read
+	last    uint64
+	started bool // the first post may have ID zero
+	skipped bool // a row was unusable, so its post was not read
 	query   func(string) ([]string, error)
 }
 
@@ -45,8 +48,8 @@ func (p *spamPostPager) next(visit func(content string) bool) (bool, error) {
 		likes = append(likes, "post_content LIKE '"+mysqlEscapeForLike(sp.likeFragment)+"'")
 	}
 	after := ""
-	if p.last != "" {
-		after = " AND ID > " + p.last
+	if p.started {
+		after = " AND ID > " + strconv.FormatUint(p.last, 10)
 	}
 	rows, err := p.query(fmt.Sprintf("SELECT ID, post_content FROM %s WHERE post_status='publish' AND post_type NOT IN (%s) AND (%s)%s ORDER BY ID LIMIT %d",
 		p.table, nonScannablePostTypesSQLList(), strings.Join(likes, " OR "), after, p.limit))
@@ -56,24 +59,26 @@ func (p *spamPostPager) next(visit func(content string) bool) (bool, error) {
 	if len(rows) > p.limit {
 		return false, errSpamPage
 	}
-	start := p.last
+	advanced := false
 	for _, row := range rows {
-		id, content, ok := splitSpamCandidate(row)
+		id, field, ok := strings.Cut(row, "\t")
 		postID, err := strconv.ParseUint(id, 10, 64)
-		last, _ := strconv.ParseUint(p.last, 10, 64)
-		if !ok || err != nil || (p.last != "" && postID <= last) {
+		// Batch output escapes tabs inside fields. A LIKE match cannot
+		// have an empty or NULL body.
+		if !ok || err != nil || (p.started && postID <= p.last) ||
+			field == "NULL" || strings.TrimSpace(field) == "" || strings.ContainsRune(field, '\t') {
 			p.skipped = true
 			continue
 		}
-		if !visit(content) {
+		if !visit(mysqlclient.BatchUnescape(field)) {
 			return false, nil
 		}
-		p.last = strconv.FormatUint(postID, 10)
+		p.last, p.started, advanced = postID, true, true
 	}
 	if len(rows) < p.limit {
 		return true, nil
 	}
-	if p.last == start {
+	if !advanced {
 		return false, errSpamPage
 	}
 	return false, nil
@@ -84,21 +89,59 @@ func (p *spamPostPager) next(visit func(content string) bool) (bool, error) {
 // in the same scan. If each started over on its own, passes of different
 // length would hardly ever end together.
 type spamScanGroup struct {
-	pending  bool
-	finished []store.ScanCursorRecord
+	db       *store.DB
+	record   store.ScanCursorRecord
+	pending  map[string]store.SpamPosition
+	finished map[string]store.SpamPosition
+	failed   bool
 }
 
-func (g *spamScanGroup) settle(ctx context.Context) {
-	if ctx.Err() != nil {
-		return
+func loadSpamGroup(user, scope string) *spamScanGroup {
+	g := &spamScanGroup{
+		db:       store.Global(),
+		record:   store.ScanCursorRecord{Account: user, Check: "db_spam_injection:" + scope},
+		pending:  make(map[string]store.SpamPosition),
+		finished: make(map[string]store.SpamPosition),
 	}
-	for _, position := range g.finished {
-		if g.pending {
-			saveSpamPosition(position)
-		} else {
-			clearSpamPosition(position)
+	if g.db != nil {
+		record, found, err := g.db.GetScanCursor(user, g.record.Check)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "db_content: reading spam scan positions for %s: %v\n", user, err)
+		} else if found {
+			g.record.Spam = record.Spam
 		}
 	}
+	return g
+}
+
+// Replace the whole scope so an absent blog cannot keep a position from
+// an earlier pass. Only wait for siblings making progress toward a clean read.
+func (g *spamScanGroup) settle(ctx context.Context) bool {
+	if g.db == nil {
+		return true
+	}
+	var err error
+	if len(g.pending) != 0 {
+		if ctx.Err() != nil {
+			// Keep progress made before cancellation, leaving positions
+			// for blogs we never reached intact.
+			for key, prior := range g.record.Spam {
+				if _, advanced := g.pending[key]; !advanced {
+					g.pending[key] = prior
+				}
+			}
+		} else if !g.failed {
+			maps.Copy(g.pending, g.finished)
+		}
+		g.record.Spam = g.pending
+		err = g.db.PutScanCursor(g.record)
+	} else if ctx.Err() == nil && len(g.record.Spam) != 0 {
+		err = g.db.DeleteScanCursor(g.record.Account, g.record.Check)
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "db_content: updating spam scan positions for %s: %v\n", g.record.Account, err)
+	}
+	return err == nil
 }
 
 // countWPSpamPosts counts the cloaked spam posts of one blog for each keyword.
@@ -113,9 +156,6 @@ func countWPSpamPosts(user string, creds wpDBCreds, prefix string) (counts map[s
 		creds.queryState = state
 	}
 	counts = make(map[string]int)
-	if state.halted {
-		return counts, false
-	}
 	parent := creds.queryCtx
 	if parent == nil {
 		parent = context.Background()
@@ -124,18 +164,32 @@ func countWPSpamPosts(user string, creds wpDBCreds, prefix string) (counts map[s
 	share := state.spamShare(creds.multisite)
 	defer func() { state.spamTime += time.Since(started) }()
 
-	// Installs can share a database. If one continued or cleared the pass of
-	// another, neither would read every post in a pass of its own.
-	position := loadSpamPosition(user, dbContentDedupKey(user, creds, prefix, "config="+state.configPath))
-	resumed := position.LastPath != ""
+	group := state.spamGroup
+	if group == nil {
+		group = loadSpamGroup(user, dbContentDedupKey(user, creds, prefix))
+		defer func() {
+			if !group.settle(parent) {
+				markCheckIncomplete(parent, "db_content")
+				whole = false
+			}
+		}()
+	}
+	if state.halted {
+		group.failed = true
+		return counts, false
+	}
+	// A new login can see different posts even at the same config path.
+	key := dbContentDedupKey(user, creds, prefix, state.configPath, creds.dbUser)
+	position, resumed := group.record.Spam[key]
 	pager := spamPostPager{
 		table:   prefix + "posts",
 		limit:   dbSpamPageSize,
-		last:    position.LastPath,
+		last:    position.LastID,
+		started: resumed,
 		skipped: position.Skipped,
 		query: func(sql string) ([]string, error) {
 			failures := state.failureCount()
-			rows := runMySQLQuery(creds, sql)
+			rows := runMySQLQuery(creds.withQueryStage("spam_posts"), sql)
 			if state.failureCount() != failures {
 				return nil, errSpamPage
 			}
@@ -172,9 +226,7 @@ func countWPSpamPosts(user string, creds wpDBCreds, prefix string) (counts map[s
 			// Start over next time. Waiting at a page that keeps failing
 			// would leave the posts before it unread.
 			markCheckIncomplete(parent, "db_content")
-			if resumed {
-				clearSpamPosition(position)
-			}
+			group.failed = true
 			return counts, false
 		}
 		if done {
@@ -183,67 +235,34 @@ func countWPSpamPosts(user string, creds wpDBCreds, prefix string) (counts map[s
 		if stopped || time.Since(started) >= share {
 			markCheckIncomplete(parent, "db_content")
 			state.postsRemaining = true
-			saveSpamPosition(advanceSpamPosition(position, pager, counts))
+			// Retry an interrupted post without holding finished siblings
+			// indefinitely if this blog cannot get past it.
+			if pager.skipped || !pager.started || (resumed && pager.last == position.LastID) {
+				group.failed = true
+			}
+			if pager.started {
+				group.pending[key] = advanceSpamPosition(position, pager, counts)
+			}
 			return counts, false
 		}
 	}
-	position = advanceSpamPosition(position, pager, counts)
-	if resumed {
-		if state.spamGroup != nil {
-			state.spamGroup.finished = append(state.spamGroup.finished, position)
-		} else {
-			clearSpamPosition(position)
-		}
-	}
-	if position.Skipped {
+	if pager.skipped {
 		markCheckIncomplete(parent, "db_content")
+		group.failed = true
 		return counts, false
 	}
+	if !resumed {
+		return counts, true
+	}
+	position = advanceSpamPosition(position, pager, counts)
+	group.finished[key] = position
 	return position.Hits, true
 }
 
-func advanceSpamPosition(position store.ScanCursorRecord, pager spamPostPager, counts map[string]int) store.ScanCursorRecord {
-	hits := make(map[string]int, len(counts))
-	for _, seen := range []map[string]int{position.Hits, counts} {
-		for keyword, n := range seen {
-			hits[keyword] += n
-		}
+func advanceSpamPosition(position store.SpamPosition, pager spamPostPager, counts map[string]int) store.SpamPosition {
+	hits := maps.Clone(counts)
+	for keyword, n := range position.Hits {
+		hits[keyword] += n
 	}
-	position.LastPath, position.Skipped, position.Hits = pager.last, pager.skipped, hits
-	return position
-}
-
-// loadSpamPosition returns where the last scan of these posts stopped, or the
-// start of a new pass.
-func loadSpamPosition(user, scope string) store.ScanCursorRecord {
-	check := "db_spam_injection:" + scope
-	if db := store.Global(); db != nil {
-		position, found, err := db.GetScanCursor(user, check)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "db_content: reading the spam scan position for %s: %v\n", user, err)
-		} else if _, err = strconv.ParseUint(position.LastPath, 10, 64); found && err == nil {
-			return position
-		}
-	}
-	return store.ScanCursorRecord{Account: user, Check: check}
-}
-
-func saveSpamPosition(position store.ScanCursorRecord) {
-	db := store.Global()
-	if db == nil || position.LastPath == "" {
-		return
-	}
-	if err := db.PutScanCursor(position); err != nil {
-		fmt.Fprintf(os.Stderr, "db_content: saving the spam scan position for %s: %v\n", position.Account, err)
-	}
-}
-
-func clearSpamPosition(position store.ScanCursorRecord) {
-	db := store.Global()
-	if db == nil {
-		return
-	}
-	if err := db.DeleteScanCursor(position.Account, position.Check); err != nil {
-		fmt.Fprintf(os.Stderr, "db_content: clearing the spam scan position for %s: %v\n", position.Account, err)
-	}
+	return store.SpamPosition{LastID: pager.last, Skipped: pager.skipped, Hits: hits}
 }

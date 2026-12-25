@@ -116,6 +116,7 @@ func TestSpamScanBlogsOfDifferentSizeFinishTogether(t *testing.T) {
 func TestSpamScanRemembersAnUnusableRow(t *testing.T) {
 	for name, broken := range map[string]string{
 		"no content": "5", "repeated ID": "4\ttext", "signed ID": "-5\ttext", "ID out of range": "18446744073709551616\ttext",
+		"blank row": "\t", "empty field": "5\t ", "null field": "5\tNULL", "extra column": "5\ttext\textra",
 	} {
 		t.Run(name, func(t *testing.T) {
 			withSpamScanSite(t)
@@ -147,6 +148,87 @@ func TestSpamScanRemembersAnUnusableRow(t *testing.T) {
 			}
 			if got := scanSpamSite(t); !got.complete || !strings.Contains(got.spam, "(2 posts,") {
 				t.Errorf("end of the next pass: %+v", got)
+			}
+		})
+	}
+}
+
+func TestSpamScanRestartsWhenTheLoginChanges(t *testing.T) {
+	const path = "/home/alice/public_html/wp-config.php"
+	configs := map[string]string{path: databaseCoverageConfig("alice_wp")}
+	withDatabaseCoverageInstalls(t, configs, nil)
+	withFreshStore(t)
+	withSpamScanBudget(t, 0)
+	first := &spamPostsTable{posts: harmlessSpamPosts(dbSpamPageSize + 1)}
+	second := &spamPostsTable{posts: []string{cloakedSpamPost}}
+	mysqlclient.SetPerAccountQueryForTest(func(_ context.Context, c mysqlclient.Creds, q string, args ...any) ([]string, error) {
+		if !isSpamPostQuery(q) {
+			return databaseCoverageHealthyRows(q), nil
+		}
+		if c.User == "second" {
+			return second.answer(q, args...)
+		}
+		return first.answer(q, args...)
+	})
+	t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
+	if got := scanSpamSite(t); got.complete || first.served != dbSpamPageSize {
+		t.Fatal(got)
+	}
+	configs[path] = strings.Replace(configs[path], "fixture", "second", 1)
+	if got := scanSpamSite(t); !got.complete || got.spam == "" || second.served != 1 {
+		t.Errorf("new login inherited the old position: %+v", got)
+	}
+}
+
+func TestSpamScanReleasesFinishedBlogs(t *testing.T) {
+	for _, mode := range []string{"inactive blog", "stalled sibling", "failed sibling"} {
+		t.Run(mode, func(t *testing.T) {
+			withDatabaseCoverageInstalls(t, map[string]string{
+				"/home/alice/public_html/wp-config.php": databaseCoverageConfig("alice_wp") + "define('MULTISITE', true);",
+			}, nil)
+			withFreshStore(t)
+			withSpamScanBudget(t, 0)
+			previous := dbSpamPageCheckLimit
+			t.Cleanup(func() { dbSpamPageCheckLimit = previous })
+			main := &spamPostsTable{posts: harmlessSpamPosts(2*dbSpamPageSize + 1)}
+			blog := &spamPostsTable{posts: harmlessSpamPosts(dbSpamPageSize + 1)}
+			round := 0
+			withSiteQuery(t, func(_, q string, args ...any) ([]string, error) {
+				if strings.Contains(q, "FROM wp_blogs") {
+					if round == 3 && mode == "inactive blog" {
+						return nil, nil
+					}
+					return []string{"2"}, nil
+				}
+				if strings.Contains(q, "FROM wp_2_posts") {
+					dbSpamPageCheckLimit = previous
+					if isSpamPostQuery(q) {
+						return blog.answer(q, args...)
+					}
+				}
+				if isSpamPostQuery(q) {
+					if round == 3 && mode == "failed sibling" {
+						return nil, &mysql.MySQLError{Number: 1146}
+					}
+					return main.answer(q, args...)
+				}
+				return databaseCoverageHealthyRows(q), nil
+			})
+			for round = 1; round <= 3; round++ {
+				if round == 3 && mode == "stalled sibling" {
+					dbSpamPageCheckLimit = 0
+				}
+				wantComplete := round == 3 && mode == "inactive blog"
+				if got := scanSpamSite(t); got.complete != wantComplete {
+					t.Fatalf("scan %d: %+v", round, got)
+				}
+			}
+			blog.posts[0] = cloakedSpamPost
+			if got := scanSpamSite(t); got.spam == "" || got.complete {
+				t.Errorf("next scan did not restart the finished blog: %+v", got)
+			}
+			if mode == "stalled sibling" && main.served != len(main.posts)+1 {
+				t.Errorf("expected only the interrupted post to be retried, served %d posts", main.served)
 			}
 		})
 	}
@@ -264,6 +346,36 @@ func TestSpamScanCancellationKeepsPosition(t *testing.T) {
 	table.serve(t)
 	if got, whole := scan(t.Context()); !whole || got["viagra"] != 1 || table.served != len(table.posts) {
 		t.Errorf("lost position on cancellation: %v, whole=%t, %d posts served", got, whole, table.served)
+	}
+}
+
+func TestSpamScanKeepsProgressBeforeAnotherSiteCancels(t *testing.T) {
+	withDatabaseCoverageInstalls(t, map[string]string{
+		"/home/alice/public_html/wp-config.php": databaseCoverageConfig("alice_wp"),
+		"/home/bob/public_html/wp-config.php":   databaseCoverageConfig("bob_wp"),
+	}, nil)
+	withFreshStore(t)
+	withSpamScanBudget(t, 0)
+	table := &spamPostsTable{posts: append(harmlessSpamPosts(dbSpamPageSize), cloakedSpamPost)}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	withSiteQuery(t, func(db, q string, args ...any) ([]string, error) {
+		if !isSpamPostQuery(q) {
+			return databaseCoverageHealthyRows(q), nil
+		}
+		if db == "bob_wp" {
+			cancel()
+			return nil, ctx.Err()
+		}
+		return table.answer(q, args...)
+	})
+	CheckDatabaseContent(ctx, nil, nil)
+	if ctx.Err() == nil || table.served != dbSpamPageSize {
+		t.Fatal("expected cancellation after the first page")
+	}
+	withSpamScanSite(t)
+	if got := scanSpamSite(t); !got.complete || got.spam == "" || table.served != len(table.posts) {
+		t.Errorf("lost progress from the earlier site: %+v", got)
 	}
 }
 

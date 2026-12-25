@@ -315,16 +315,11 @@ func CheckDatabaseContent(ctx context.Context, _ *config.Config, st *state.Store
 	seenDatabases := make(map[string]string, len(wpConfigs))
 	completedScopes := make(map[string]bool)
 	spamGroups := make(map[string]*spamScanGroup)
-	defer func() {
-		for _, group := range spamGroups {
-			group.settle(ctx)
-		}
-	}()
 	// scopeRoots are the sites that lead to each database.
 	scopeRoots := make(map[string][]string)
 	for _, wpConfig := range wpConfigs {
 		if ctx.Err() != nil {
-			return findings
+			break
 		}
 		root := filepath.Dir(wpConfig)
 		user := wpConfigUser(root)
@@ -376,7 +371,7 @@ func CheckDatabaseContent(ctx context.Context, _ *config.Config, st *state.Store
 		creds.queryCtx = queryCtx
 		group := spamGroups[scope]
 		if group == nil {
-			group = new(spamScanGroup)
+			group = loadSpamGroup(user, scope)
 			spamGroups[scope] = group
 		}
 		creds.queryState = &dbQueryState{configPath: wpConfig, spamGroup: group}
@@ -391,7 +386,6 @@ func CheckDatabaseContent(ctx context.Context, _ *config.Config, st *state.Store
 			}
 		}
 		findings = append(findings, stampTenantIDIfEmpty(installFindings, owners[wpConfig])...)
-		group.pending = group.pending || creds.queryState.postsRemaining
 		var reason string
 		switch {
 		case creds.queryState.failed:
@@ -414,6 +408,19 @@ func CheckDatabaseContent(ctx context.Context, _ *config.Config, st *state.Store
 		}
 	}
 
+	for scope, group := range spamGroups {
+		if !group.settle(ctx) && completedScopes[scope] {
+			completedScopes[scope] = false
+			for _, root := range scopeRoots[scope] {
+				markSiteUnread(ctx, "db_content", root)
+				coverage.record("incomplete_content", filepath.Join(root, "wp-config.php"))
+			}
+		}
+	}
+	if ctx.Err() != nil {
+		markCheckIncomplete(ctx, "db_content")
+		return findings
+	}
 	for i := range findings {
 		scope := findings[i].CoverageScope
 		findings[i].CoverageScope = state.UnitScope(scope, scopeRoots[scope]...)
@@ -749,6 +756,10 @@ var runMySQLQuery = func(creds wpDBCreds, query string) []string {
 		creds.queryState.record(creds.queryStage, err)
 		markCheckIncomplete(creds.queryCtx, creds.queryCheck())
 		return nil
+	}
+	// Dropping even one blank row can make a full page look like EOF.
+	if creds.queryStage == "spam_posts" {
+		return rows
 	}
 	out := make([]string, 0, len(rows))
 	for _, line := range rows {

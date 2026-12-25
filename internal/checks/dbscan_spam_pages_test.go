@@ -244,6 +244,28 @@ func TestSpamScanWithoutStoreStaysIncomplete(t *testing.T) {
 	}
 }
 
+func TestSpamScanCannotRetireWithAStalePosition(t *testing.T) {
+	withSpamScanSite(t)
+	withFreshStore(t)
+	withSpamScanBudget(t, 0)
+	table := &spamPostsTable{posts: harmlessSpamPosts(dbSpamPageSize + 1)}
+	table.fail = func(query int) error {
+		if query == 2 {
+			if err := store.Global().Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return nil
+	}
+	table.serve(t)
+	if got := scanSpamSite(t); got.complete || table.served != dbSpamPageSize {
+		t.Fatal(got)
+	}
+	if got := scanSpamSite(t); got.complete || got.warning == "" || table.served != len(table.posts) {
+		t.Errorf("could not clear the saved position: %+v", got)
+	}
+}
+
 // A position kept after a failed query would leave the posts before it unread
 // for as long as the query keeps failing.
 func TestSpamScanStartsOverAfterAFailedQuery(t *testing.T) {
@@ -400,6 +422,9 @@ func TestDBRecheckSpamNeverResolvesAPartialRead(t *testing.T) {
 		"page over the limit": {func(i int) string { return fmt.Sprintf("%d\ttext", i+1) }, dbVerifyPostSearchLimit + 1},
 		"repeated post":       {func(int) string { return "4\ttext" }, 2},
 		"no content":          {func(i int) string { return strconv.Itoa(i + 1) }, 1},
+		"empty field":         {func(int) string { return "1\t " }, 1},
+		"null field":          {func(int) string { return "1\tNULL" }, 1},
+		"extra column":        {func(int) string { return "1\ttext\textra" }, 1},
 		"no post ID":          {func(int) string { return "x\ttext" }, 1},
 	} {
 		withWPVerifyDiscovery(t, "alice", "alice_wp", "wp_")
