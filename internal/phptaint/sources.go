@@ -1,6 +1,7 @@
 package phptaint
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/VKCOM/php-parser/pkg/ast"
@@ -121,11 +122,8 @@ func sourceGrade(call *ast.ExprFunctionCall) (grade, bool) {
 // concatenations of literals are decidable; anything else is unknown.
 func argLocality(arg ast.Vertex) locality {
 	text, decidable := staticText(arg)
-	lower := strings.ToLower(text)
-	for _, scheme := range remoteSchemes {
-		if strings.Contains(lower, scheme) {
-			return localityRemote
-		}
+	if hasRemoteScheme(text) {
+		return localityRemote
 	}
 	if !decidable {
 		return localityUnknown
@@ -138,6 +136,11 @@ func argLocality(arg ast.Vertex) locality {
 		return localityLocal
 	}
 	return localityUnknown
+}
+
+func hasRemoteScheme(text string) bool {
+	lower := strings.ToLower(text)
+	return slices.ContainsFunc(remoteSchemes, func(scheme string) bool { return strings.Contains(lower, scheme) })
 }
 
 // staticText folds an expression to text when every part is statically known.

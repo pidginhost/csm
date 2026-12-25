@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -349,6 +350,10 @@ func TestCompiledTaintMatchesReferenceEvaluation(t *testing.T) {
 			"fetch": setOf(directGrade(ConfidenceLow, BasisUnresolved)),
 			"load":  setOf(directGrade(ConfidenceHigh, BasisAlwaysRemote)),
 		}}},
+		{"<?php $a = curl_exec($c); $x = base64_decode($b = $a);", summaryTables{}},
+		{"<?php $x = base64_decode($b = file_get_contents($u)) . ($a = $x); $y = $a;", summaryTables{}},
+		{"<?php $x = strrev($b .= $a); $a = curl_exec($c); $d = $b;", summaryTables{}},
+		{"<?php $x = base64_decode($b = &$a); $b = curl_exec($c);", summaryTables{}},
 		{"<?php $a = $obj->fetch(); $b = Client::load();", summaryTables{methods: map[string]gradeSet{
 			"fetch": setOf(directGrade(ConfidenceHigh, BasisLiteral)),
 			"load":  setOf(directGrade(ConfidenceLow, BasisUnresolved)),
@@ -369,10 +374,9 @@ func TestCompiledTaintMatchesReferenceEvaluation(t *testing.T) {
 }
 
 // TestTaintedLocalsFallbackHandlesLongReverseChain proves the fallback's
-// round cap (len(assignments)+1, not a fixed constant) neither evades
-// detection nor fails to terminate on a chain far longer than the fixed cap
-// of 16 that a reverse-ordered chain could previously walk past undetected:
-// such a chain needs exactly one fixpoint round per hop.
+// iteration follows a chain far longer than the fixed cap of 16 rounds that a
+// reverse-ordered chain could once walk past undetected: such a chain needs
+// exactly one round per hop.
 //
 // taintedLocals never reaches taintedLocalsFallback through real parser
 // output: every real ExprAssign/ExprVariable/ExprFunctionCall node this
@@ -401,6 +405,40 @@ func TestTaintedLocalsFallbackHandlesLongReverseChain(t *testing.T) {
 	}
 	if _, ok := fallback["v0"]; !ok {
 		t.Errorf("fallback state = %v, want $v0 tainted through a %d-hop reverse chain", fallback, hops)
+	}
+}
+
+// Every variable of a cycle has to reach the grade the decoder in it gives, no
+// matter in which order the assignments are written.
+func TestSolversAgreeOnLongDecoderCycle(t *testing.T) {
+	const hops = 60
+	for _, reversed := range []bool{false, true} {
+		var lines []string
+		for i := range hops {
+			value := fmt.Sprintf("$v%d", (i+1)%hops)
+			if i == hops/2 {
+				value = "base64_decode(" + value + ")"
+			}
+			lines = append(lines, fmt.Sprintf("$v%d = %s;", i, value))
+		}
+		if reversed {
+			slices.Reverse(lines)
+		}
+		src := "<?php " + strings.Join(lines, " ") + " $v7 = file_get_contents('https://example.invalid/p');"
+		root, status, reason := parseSource([]byte(src))
+		if status != StatusAnalyzed {
+			t.Fatalf("parse status %v: %s", status, reason)
+		}
+		facts := collectScope(root)
+		compiled, fallback := taintedLocals(facts, summaryTables{}), taintedLocalsFallback(facts, summaryTables{})
+		if !reflect.DeepEqual(compiled, fallback) {
+			t.Errorf("reversed=%t: compiled=%v fallback=%v", reversed, compiled, fallback)
+		}
+		for i := range hops {
+			if got := compiled[fmt.Sprintf("v%d", i)].strongest().conf; got != ConfidenceCertain {
+				t.Errorf("reversed=%t: $v%d = %v, want Certain", reversed, i, got)
+			}
+		}
 	}
 }
 

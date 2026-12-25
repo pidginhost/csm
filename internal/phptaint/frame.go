@@ -17,18 +17,20 @@ type frame struct {
 	decl      ast.Vertex
 	exprs     map[ast.Vertex]int32
 	variables map[string]int32
-	owned     map[string]int32 // the array a variable's element writes go to
+	prefixes  map[ast.Vertex]int32 // value before each append RHS
+	owned     map[string]int32     // the array a variable's element writes go to
 
-	defined map[int32]bool // definitions a bound frame has scheduled
-	args    boundArgs      // scope is nil in an unbound frame
-	repeat  uint64
+	defined       map[int32]bool // definitions a bound frame has scheduled
+	args          boundArgs      // scope is nil in an unbound frame
+	repeat, shape uint64         // see repeatKey and shapeKey
 }
 
 // boundArgs are the arguments of one call. PHP matches them to parameters as
 // it unpacks an array, so node is the array [first, ...$more, 'name' => $x].
 type boundArgs struct {
-	scope      *frame // where the arguments are evaluated
-	node, site int32
+	scope        *frame // where the arguments are evaluated
+	node, site   int32
+	invalidNames bool // named arguments cannot bind to this declaration
 }
 
 type frameKey struct {
@@ -68,7 +70,7 @@ func (g *pathGraph) enter(call int32, outer *frame) *frame {
 		args: boundArgs{scope: outer, node: g.unknownNode()},
 	}
 	g.bound[key] = f
-	g.arguments(&f.args, helper.args)
+	g.arguments(f, helper.args)
 	return f
 }
 
@@ -85,23 +87,32 @@ const maxSpreadLevels = 8
 // gets the same arguments again. Compare them together after propagation.
 // Joining each parameter on its own would invent new combinations. A
 // modified array gets a fresh site on every call, so compare its contents.
-func (g *pathGraph) repeatKey(f *frame) uint64 {
+func (g *pathGraph) repeatKey(f *frame) uint64 { return g.argumentsKey(f, &f.repeat, g.texts.on) }
+
+// shapeKey is the same without the exact texts the arguments can hold.
+func (g *pathGraph) shapeKey(f *frame) uint64 { return g.argumentsKey(f, &f.shape, false) }
+
+func (g *pathGraph) argumentsKey(f *frame, known *uint64, texts bool) uint64 {
 	// enter solves the arguments and all their definitions before
 	// returning. Later writes in a callee get their own site, so both
 	// the frame and any unchanged arrays it passes on can reuse hashes.
-	if f.repeat == 0 {
-		k := repeatKeys{g: g, seed: g.repeatSeed, sites: g.repeatSites, outer: math.MaxInt}
+	if *known == 0 {
+		k := repeatKeys{g: g, texts: texts, seed: g.repeatSeed, sites: g.repeatSites, outer: math.MaxInt}
 		key := k.value(f.args.node, maxRepeatDepth, 0)
+		if f.args.invalidNames {
+			key = k.join([]uint64{7, key})
+		}
 		if g.err == nil {
-			f.repeat = key
+			*known = key
 		}
 	}
-	return f.repeat
+	return *known
 }
 
 type siteDepth struct {
 	site          int32
 	depth, levels uint8
+	texts         bool
 }
 
 // Revisiting a projected array through an element can reveal its layout.
@@ -113,6 +124,7 @@ type openArray struct {
 
 type repeatKeys struct {
 	g     *pathGraph
+	texts bool // compare exact texts as well
 	seed  maphash.Seed
 	sites map[siteDepth]uint64
 	open  []openArray // the arrays around the current one
@@ -126,7 +138,7 @@ func (k *repeatKeys) value(node int32, depth, levels uint8) uint64 {
 	}
 	v := g.nodes[node]
 	if levels > 0 {
-		levels = g.spreadLevel(v, levels)
+		levels = g.spreadLevel(v, levels, false)
 	}
 	var arrays []uint64
 	for m := v.firstSite; m != 0 && g.step(); m = g.memberships[m-1].next {
@@ -149,7 +161,10 @@ func (k *repeatKeys) value(node int32, depth, levels uint8) uint64 {
 		return 0
 	}
 	slices.Sort(arrays)
-	parts := append([]uint64{uint64(v.relation), uint64(v.starts)}, slices.Compact(arrays)...) // #nosec G115 -- nonnegative relation ID
+	parts := append([]uint64{uint64(v.relation), uint64(g.plainOf(node)), uint64(v.starts), uint64(v.plainStarts)}, slices.Compact(arrays)...) // #nosec G115 -- nonnegative relation ID
+	if k.texts {
+		parts = append(parts, g.textKey(node)...)
+	}
 	return k.join(parts)
 }
 
@@ -158,7 +173,7 @@ func (k *repeatKeys) array(id int32, depth, levels uint8) uint64 {
 		k.outer = min(k.outer, up)
 		return k.join([]uint64{6, uint64(len(k.open) - up)}) // #nosec G115 -- positive
 	}
-	at := siteDepth{id, depth, levels}
+	at := siteDepth{id, depth, levels, k.texts}
 	if key, ok := k.sites[at]; ok {
 		return key
 	}
@@ -177,7 +192,7 @@ func (k *repeatKeys) array(id int32, depth, levels uint8) uint64 {
 func (k *repeatKeys) contents(id int32, depth, levels uint8) uint64 {
 	g := k.g
 	site := g.sites[id]
-	if id == g.serverSite || site.any == g.request {
+	if g.isServerSite(id) || site.any == g.request {
 		return k.join([]uint64{1, uint64(id)}) // #nosec G115 -- nonnegative index
 	}
 	if depth == 0 {
@@ -201,7 +216,7 @@ func (k *repeatKeys) contents(id int32, depth, levels uint8) uint64 {
 	if view := site.projection; view != nil {
 		// A projection exposes the source elements and offset, never
 		// its layout. The reader follows the original spread separately.
-		offset := uint64(int64(view.offset) + 1) // #nosec G115 -- offset is -1 or more
+		offset := uint64(view.offset) // #nosec G115 -- hash the bits of signed keys too
 		return k.join([]uint64{4, offset, k.array(view.site, depth, maxSpreadLevels)})
 	}
 	// store copies every write to any as well as one of keyed, unkeyed
@@ -214,6 +229,9 @@ func (k *repeatKeys) contents(id int32, depth, levels uint8) uint64 {
 	}
 	if site.unordered {
 		parts[0] = 3
+	}
+	if site.plainOnly {
+		parts[0] += 8
 	}
 	layout, spread := g.layouts[id]
 	if levels == maxSpreadLevels {
@@ -300,7 +318,8 @@ func (g *pathGraph) scheduled(f *frame, definition int32) bool {
 	return seen
 }
 
-func (g *pathGraph) arguments(bound *boundArgs, args []ast.Vertex) {
+func (g *pathGraph) arguments(f *frame, args []ast.Vertex) {
+	bound := &f.args
 	if !g.reserve(argumentState * len(args)) {
 		return
 	}
@@ -325,12 +344,103 @@ func (g *pathGraph) arguments(bound *boundArgs, args []ast.Vertex) {
 		}
 		items = append(items, item)
 	}
-	bound.site = g.array(bound.node, items, bound.scope)
+	bound.site, _ = g.arrayValues(bound.node, items, bound.scope, false)
 	// Finish unpacking before testing defaults. Later calls may depend on
 	// an array supplied to an earlier frame.
 	if err := g.solve(); err != nil {
 		g.err = err
+	} else if g.texts.on {
+		bound.invalidNames = !g.validArgumentNames(f, items)
 	}
+}
+
+type argumentNames struct {
+	positional int
+	named      map[string]bool
+}
+
+// A named argument can collide with an earlier positional argument, even
+// across an unpack. Check the original arguments, but use the solved
+// array for each spread so forwarding and overwrites are accounted for.
+func (g *pathGraph) validArgumentNames(f *frame, items []ast.Vertex) bool {
+	var named map[string]bool
+	positional := 0
+	accept := func(key string) bool {
+		if named == nil {
+			named = map[string]bool{}
+		}
+		if named[key] {
+			return false
+		}
+		named[key] = true
+		p, ok := g.parametersOf(f.decl)[key]
+		if !ok {
+			return acceptsExtraNames(f.decl)
+		}
+		return p.variadic || p.index >= positional
+	}
+	for _, n := range items {
+		if !g.step() {
+			return false
+		}
+		item := n.(*ast.ExprArrayItem)
+		if item.EllipsisTkn == nil {
+			if item.Key == nil {
+				if named != nil {
+					return false
+				}
+				positional++
+			} else if !accept(g.keyOf(item.Key).text) {
+				return false
+			}
+			continue
+		}
+		node := g.expr(item.Val, f.args.scope)
+		site, count := g.actualArrays(node)
+		if count != 1 || site.unordered || site.projection != nil {
+			continue
+		}
+		if site.unpacked != 0 {
+			keys := g.texts.forwarded[site.unpacked]
+			if keys.positional > 0 && named != nil || !g.reserve(len(keys.named)) {
+				return false
+			}
+			positional += keys.positional
+			for key := range keys.named {
+				if !g.work(1+len(key)/64) || !accept(key) {
+					return false
+				}
+			}
+			continue
+		}
+		if len(site.numbers) > 0 && named != nil {
+			return false
+		}
+		positional += len(site.numbers)
+		if len(site.numbers) == len(site.keyed) {
+			continue
+		}
+		if !g.reserve(len(site.keyed) - len(site.numbers)) {
+			return false
+		}
+		for key, element := range site.keyed {
+			if !g.work(1 + len(key)/64) {
+				return false
+			}
+			if _, numeric := arrayIndex(key); numeric {
+				continue
+			}
+			// Element nodes are allocated in insertion order. A named
+			// element before the last positional one invalidates the call.
+			if len(site.numbers) > 0 && element < site.numbers[len(site.numbers)-1] || !accept(key) {
+				return false
+			}
+		}
+	}
+	if acceptsExtraNames(f.decl) && g.layouts[f.args.site] != nil {
+		g.texts.forwarded[f.args.node] = argumentNames{positional, named}
+	}
+	return true
 }
 
 type parameter struct {
@@ -341,16 +451,30 @@ type parameter struct {
 	value     ast.Vertex // the default, nil if there is none
 }
 
+func declaredParams(decl ast.Vertex) []ast.Vertex {
+	switch d := decl.(type) {
+	case *ast.StmtFunction:
+		return d.Params
+	case *ast.StmtClassMethod:
+		return d.Params
+	}
+	return nil
+}
+
+func acceptsExtraNames(decl ast.Vertex) bool {
+	params := declaredParams(decl)
+	if len(params) == 0 {
+		return false
+	}
+	last, ok := params[len(params)-1].(*ast.Parameter)
+	return ok && last.VariadicTkn != nil
+}
+
 // parametersOf returns the parameters of a function or method by name. Other
 // declarations have none a call in this file is matched to.
 func (g *pathGraph) parametersOf(decl ast.Vertex) map[string]parameter {
-	var params []ast.Vertex
-	switch d := decl.(type) {
-	case *ast.StmtFunction:
-		params = d.Params
-	case *ast.StmtClassMethod:
-		params = d.Params
-	default:
+	params := declaredParams(decl)
+	if params == nil {
 		return nil
 	}
 	known, ok := g.parameters[decl]
@@ -386,6 +510,13 @@ func (g *pathGraph) bindParameter(f *frame, name string, node int32) {
 	// The value is read, but writes through the reference are not followed.
 	g.loose = g.loose || p.reference
 	bound := f.args
+	if bound.invalidNames {
+		// Retain legacy relation proofs without inventing exact arguments.
+		g.loose = true
+		input := g.node(relNone, 0)
+		g.link(g.withoutText(input), pathLink{kind: linkCopy, to: node})
+		node = input
+	}
 	if p.variadic {
 		// Only a parameter that takes everything keeps the positions.
 		switch {
@@ -408,7 +539,11 @@ func (g *pathGraph) bindParameter(f *frame, name string, node int32) {
 	site := bound.site
 	supplied := args.starts&startsParam != 0
 	if g.layouts[site] != nil {
-		supplied = g.readArgument(bound.node, p.index, name, node) || supplied
+		actual, plain := g.argumentSupply(bound.node, p.index, name, node)
+		if p.value != nil && !supplied && actual && !plain {
+			g.link(g.withoutText(g.expr(p.value, g.unbound(f.decl))), pathLink{kind: linkCopy, to: node})
+		}
+		supplied = actual || supplied
 	} else {
 		g.linkKey(bound.node, arrayKey{text: strconv.Itoa(p.index), known: true}, node)
 		_, named := g.sites[site].keyed[name]

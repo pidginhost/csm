@@ -75,9 +75,24 @@ func (g *pathGraph) spreadOperand(expr ast.Vertex, scope *frame) ast.Vertex {
 }
 
 func (g *pathGraph) readArgument(args int32, index int, name string, to int32) bool {
+	supplied, _ := g.argumentSupply(args, index, name, to)
+	return supplied
+}
+
+// An older array layout may have a different length or order. Its
+// positions and defaults contribute only to the plain path proof.
+func (g *pathGraph) argumentSupply(args int32, index int, name string, to int32) (current, plain bool) {
 	reader := argumentReader{g: g, index: index, name: name, to: to}
-	count := reader.read(g.nodes[args], argumentCount{}, 0)
-	return count.required > index
+	current = reader.read(g.nodes[args], argumentCount{}, 0).required > index
+	if !reader.skipped || g.err != nil {
+		return current, current
+	}
+	reader.plain = true
+	reader.to = g.node(relNone, 0)
+	g.texts.muted[reader.to] = true
+	g.link(reader.to, pathLink{kind: linkCopy, to: to})
+	plain = reader.read(g.nodes[args], argumentCount{}, 0).required > index
+	return current, plain
 }
 
 // unpackPart is a positional value or a spread in an array literal.
@@ -95,10 +110,11 @@ type argumentCount struct {
 }
 
 type argumentReader struct {
-	g     *pathGraph
-	index int
-	name  string
-	to    int32
+	g              *pathGraph
+	index          int
+	name           string
+	to             int32
+	plain, skipped bool
 }
 
 func (r *argumentReader) advance(c argumentCount, n int) argumentCount {
@@ -109,12 +125,13 @@ func (r *argumentReader) advance(c argumentCount, n int) argumentCount {
 // spreadLevel decides whether to follow layouts or read the flattened
 // numeric elements. Check all alternatives first so a missing layout
 // cannot discard a shorter alternative or make the result order dependent.
-func (g *pathGraph) spreadLevel(value pathNode, depth uint8) uint8 {
+func (g *pathGraph) spreadLevel(value pathNode, depth uint8, plain bool) uint8 {
 	if depth >= maxSpreadLevels {
 		return maxSpreadLevels
 	}
 	for m := value.firstSite; m != 0 && g.step(); m = g.memberships[m-1].next {
-		if layout, spread := g.layouts[g.memberships[m-1].site]; spread && layout == nil {
+		id := g.memberships[m-1].site
+		if layout, spread := g.layouts[id]; spread && layout == nil && (plain || !g.sites[id].plainOnly) {
 			return maxSpreadLevels
 		}
 	}
@@ -125,7 +142,7 @@ func (g *pathGraph) spreadLevel(value pathNode, depth uint8) uint8 {
 // alone cannot distinguish two pieces of one literal from two alternatives.
 func (r *argumentReader) read(value pathNode, before argumentCount, depth uint8) argumentCount {
 	g := r.g
-	depth = g.spreadLevel(value, depth)
+	depth = g.spreadLevel(value, depth, r.plain)
 	unordered := depth == maxSpreadLevels
 	if unordered {
 		g.loose = true
@@ -137,6 +154,10 @@ func (r *argumentReader) read(value pathNode, before argumentCount, depth uint8)
 			return before
 		}
 		id := g.memberships[m-1].site
+		if !r.plain && g.sites[id].plainOnly {
+			r.skipped = true
+			continue
+		}
 		if view := g.sites[id].projection; view != nil {
 			if !unordered {
 				continue

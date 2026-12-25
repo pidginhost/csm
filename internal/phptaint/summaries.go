@@ -31,7 +31,7 @@ const (
 )
 
 // A summary depends on the bare function or method name for existing
-// grades, and on the resolved declaration for call argument proofs.
+// grades, and on the resolved declaration for decoded paths and call arguments.
 type summaryKey struct {
 	helper ast.Vertex
 	kind   bodyKind
@@ -332,6 +332,7 @@ func solveSummaries(ctx context.Context, bodies []funcBody) (summaryTables, erro
 	}
 
 	arg, unresolved := basisRank(BasisCallArgument), basisRank(BasisUnresolved)
+	decoded := basisRank(BasisDecoded)
 	for head := 0; head < len(queue); head++ {
 		if err := ctx.Err(); err != nil {
 			return summaryTables{}, err
@@ -354,6 +355,7 @@ func solveSummaries(ctx context.Context, bodies []funcBody) (summaryTables, erro
 		if id := tables.targets[b.decl]; id != nil {
 			var exact gradeSet
 			exact.entries[arg] = best.entries[arg]
+			exact.entries[decoded] = best.entries[decoded]
 			// A qualified or imported call may have no bare-name summary.
 			exact.entries[unresolved] = best.entries[unresolved]
 			cur := tables.helpers[id]
@@ -363,6 +365,7 @@ func solveSummaries(ctx context.Context, bodies []funcBody) (summaryTables, erro
 			}
 		}
 		best.entries[arg] = [confidenceLevels]gradeEntry{}
+		best.entries[decoded] = [confidenceLevels]gradeEntry{}
 		if best.isEmpty() {
 			continue
 		}

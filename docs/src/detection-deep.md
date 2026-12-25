@@ -320,6 +320,18 @@ The path does not have to be written in the call. The analyzer follows it throug
 - conditional expressions, `??` and `match`
 - joined and interpolated text, including an address split into pieces
 - calls to functions and methods defined in the same file, including named arguments, defaults and wrappers
+- escape sequences in quoted text and heredocs
+- PHP functions that decode, unpack or put text together, listed below, also inside each other
+
+| Functions | When they are followed |
+|-----------|------------------------|
+| `base64_decode`, `str_rot13`, `strrev`, `hex2bin`, `urldecode`, `rawurldecode` | When the file contains the whole input. |
+| `gzinflate`, `gzuncompress`, `gzdecode` | When the file contains the whole input. A length argument must be a number. |
+| `chr` | With a number. |
+| `implode`, `join` | With a list whose order is known. |
+| `str_replace` | With one text each to search, to insert and to search in. |
+
+CSM computes the same result as PHP and runs no code from the file. A function of the same name defined in the file is followed as an ordinary function instead. Consecutive `.=` statements build one text. Each statement reads the text built so far. When a list repeats a key, decoding uses its last value at its original position.
 
 Each call of a helper is judged by its own arguments. If one call passes a remote address, another call of the same helper with a local path stays unresolved. When two classes define a method with the same name, calls to that method are not followed.
 
@@ -331,7 +343,7 @@ Constant and class names follow the namespace and imports in effect at the read.
 
 A request value counts when the path begins with it: a query, form or cookie value, or a request header. Behind a fixed directory it does not, because the requester then cannot choose another server.
 
-The analyzer does not follow a path through object properties, closure parameters, values returned by helpers or decoding functions. Such a path stays unresolved, and so does one held in a variable that is in fact local.
+The analyzer does not follow a path through object properties, closure parameters, values returned by helpers or text functions other than those listed. Such a path stays unresolved, and so does one held in a variable that is in fact local.
 
 Not every `php://` stream counts as remote:
 
@@ -368,7 +380,7 @@ The basis says how the source was identified:
 | `call-argument` | A call site in the same file passes the remote argument. |
 | `unresolved` | The analyzer could not decide whether the path is local or remote. |
 
-The basis describes the strongest proof that reaches the sink. That proof can come from a different source call than the one the flow names. Some basis values appear only in later versions.
+The basis describes the strongest proof that reaches the sink. That proof can come from a different source call than the one the flow names.
 
 ### Finding identity
 
@@ -389,7 +401,7 @@ Only two outcomes mean a file was actually examined:
 
 Every other outcome is a coverage gap, not a clean result: oversize, a parse failure, a parser recovery that produced only a partial tree, an internal resource limit, cancellation, or an internal error. Never read a gap as "nothing to see here."
 
-A file too complex to follow every path in it is a coverage gap too, unless another flow in it is already proven High or Critical. Then the finding is reported, and its details list the limits reached under "reduced precision".
+A file too complex to follow every path in it, or with too much text to decode, is a coverage gap too, unless another flow in it is already proven High or Critical. Then the finding is reported, and its details list the limits reached under "reduced precision".
 
 Coverage the scan could not reach is reported as `php_taint_scan_incomplete`. It names how many files were affected and why:
 
@@ -1494,6 +1506,7 @@ Separately from the outcome, an analyzed file can still report reduced precision
 - a call to a function in the same file with unpacked arguments that cannot be matched, or with arguments passed by reference
 - functions in the same file that call each other in a circle
 - a value a closure or arrow function captures from its enclosing scope
+- text a listed decoding function cannot decode, or that a loop builds, when a source call uses it
 
 CSM records each one alongside the result. A recorded loss means tracking stopped at that point and the file may hold a flow that was not followed. It is never left implicit.
 

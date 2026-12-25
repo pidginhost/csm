@@ -12,7 +12,7 @@ import (
 // the body returns to another caller.
 type resolvedPaths struct {
 	returned, executed fetchGrades
-	loose              bool
+	loose, undecoded   bool
 	targets            map[ast.Vertex]ast.Vertex
 }
 
@@ -72,29 +72,49 @@ func (p *filePaths) resolveFetches(ctx context.Context, all *scopeFacts) (resolv
 	}
 	out := resolvedPaths{returned: fetchGrades{}, executed: fetchGrades{}}
 	var open []int32
+	var decodedBody bool
 	for i, call := range fetches {
 		span, ok := spanOf(call)
 		if !ok {
 			continue
 		}
 		switch value := r.nodes[paths[i]]; {
-		case r.relations.remote(value.relation):
-			out.returned[span] = setOf(directGrade(ConfidenceHigh, BasisLiteral))
-		case value.starts&startsRequest != 0:
+		case r.relations.remote(value.relation) || r.relations.remote(r.plainOf(paths[i])):
+			basis := BasisLiteral
+			if !r.relations.remote(r.plainOf(paths[i])) {
+				basis = BasisDecoded
+				decodedBody = decodedBody || r.fetchScopes[i] != nil
+			}
+			out.returned[span] = setOf(directGrade(ConfidenceHigh, basis))
+			// A decoded proof is scoped to a declaration. Keep the independent
+			// request proof for callers that only have a bare-name summary.
+			if basis == BasisDecoded && (value.starts|value.plainStarts)&startsRequest != 0 {
+				out.returned.raise(span, setOf(directGrade(ConfidenceHigh, BasisRequest)))
+			}
+		case (value.starts|value.plainStarts)&startsRequest != 0:
 			out.returned[span] = setOf(directGrade(ConfidenceHigh, BasisRequest))
 		case value.starts&startsParam != 0:
 			open = append(open, int32(i)) // #nosec G115 -- bounded by maxCollectedNodes
 			r.items[span] = true
 		}
 	}
-	if err == nil && len(open) > 0 {
-		err = r.followCallers(all, open, out)
+	if err == nil && (len(open) > 0 || decodedBody) {
+		// Even a constant decoded address must only reach calls of its
+		// own declaration, including qualified and imported calls.
+		r.helpers = r.indexHelpers(all)
+		err = r.err
+		if err == nil && len(open) > 0 {
+			err = r.followCallers(open, out)
+		}
 		out.targets = r.helpers.targets
 		if err != nil && err != errLocalityState {
 			return resolvedPaths{}, err
 		}
 	}
-	out.loose = r.loose
+	out.loose, out.undecoded = r.loose, r.texts.undecoded
+	if err == nil {
+		err = r.texts.limit()
+	}
 	return out, err
 }
 
@@ -112,8 +132,7 @@ type routeFinder struct {
 // followCallers resolves the fetches whose path depends on a parameter. It
 // adds one caller at a time and stops as soon as the path is remote or no
 // longer depends on a parameter, so each call is judged by its own arguments.
-func (r *routeFinder) followCallers(all *scopeFacts, open []int32, out resolvedPaths) error {
-	r.helpers = r.indexHelpers(all)
+func (r *routeFinder) followCallers(open []int32, out resolvedPaths) error {
 	var routes []route
 	for _, i := range open {
 		if !r.step() {
@@ -147,7 +166,7 @@ func (r *routeFinder) followCallers(all *scopeFacts, open []int32, out resolvedP
 		next := routes[:0]
 		for _, at := range routes {
 			value := r.nodes[at.path]
-			if !r.relations.remote(value.relation) && value.starts&startsRequest == 0 {
+			if !r.relations.remote(value.relation) && !r.relations.remote(r.plainOf(at.path)) && (value.starts|value.plainStarts)&startsRequest == 0 {
 				if value.starts&startsParam != 0 {
 					next = append(next, at)
 				}
@@ -271,7 +290,7 @@ func (r *routeFinder) add(routes []route, at route) []route {
 
 // Visit calls to self until no call receives a new tuple of arguments.
 func (r *routeFinder) recur(frames []*frame, repeats []int32) []*frame {
-	seen := map[uint64]bool{}
+	seen, texts := map[uint64]bool{}, map[uint64]int{}
 	for j := 0; j < len(frames); j++ {
 		for _, repeat := range repeats {
 			if !r.step() {
@@ -291,6 +310,14 @@ func (r *routeFinder) recur(frames []*frame, repeats []int32) []*frame {
 			}
 			if r.err != nil {
 				return frames
+			}
+			if r.texts.on && !seen[key] {
+				// A path that grows on every call is a new text each time.
+				same := r.shapeKey(f)
+				if texts[same]++; texts[same] > maxTextRepeats {
+					r.texts.undecoded = true
+					continue
+				}
 			}
 			if !seen[key] {
 				seen[key] = true

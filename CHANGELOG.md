@@ -27,7 +27,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - A site whose configuration names the MySQL administrator no longer gets administrator access through CSM.
 - CSM ignores a database socket in a shared directory unless root or the database server owns it.
 - Database cleanup now refuses a database that the site's own login cannot change. Correct outdated logins in `wp-config.php` before cleaning.
-- PHP that runs downloaded code now raises a High alert also when variables, constants, arrays or calls to its own functions supply the address, or the request does.
+- PHP that runs downloaded code now raises a High alert when variables, constants, arrays, function calls, encoded text or the request supply the address.
 - Database checks now find injected script loaders that sit beside a trusted address or imitate one.
 - CSM now finds PHP handlers that `.htaccess` files set through wildcard or regex file names.
 - Spam redirects in `.htaccess` files are now found when the address contains quotes or variables.
@@ -83,6 +83,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM no longer reports ModSecurity as active when the web server configuration only mentions it in a path or condition.
 - Large Rspamd histories now count toward IP reputation instead of being ignored.
 - ModSecurity status now recognizes more Apache and cPanel layouts.
+- Alerts for PHP that runs downloaded code no longer turn Critical when only another value in the file was decoded.
 
 ## [4.23.0] - 2026-12-24
 

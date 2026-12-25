@@ -2,9 +2,7 @@ package phptaint
 
 import (
 	"sort"
-	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/VKCOM/php-parser/pkg/ast"
 	"github.com/VKCOM/php-parser/pkg/visitor"
@@ -22,6 +20,7 @@ const (
 	defineForeachReference
 	defineArrayReferences
 	defineListReferences
+	defineBinding // establishes a variable with unknown contents
 )
 
 // definition is one place that gives a variable a value. scope is the
@@ -108,6 +107,10 @@ func (j *nameJoiner) exhausted() bool { return j.left < 0 }
 // with.
 type definitionIndex struct {
 	top         []ast.Vertex
+	runs        map[ast.Vertex][]ast.Vertex          // what $x = a; $x .= b; ... joins, by the first statement
+	appended    map[ast.Vertex]ast.Vertex            // the appends of the runs, to that first statement
+	reads       map[ast.Vertex]*ast.ExprAssignConcat // read to its enclosing append
+	selfRead    map[ast.Vertex]bool                  // append right sides that read the target
 	joiner      *nameJoiner
 	incomplete  bool // a declaration or import could not be indexed
 	definitions []definition
@@ -136,6 +139,14 @@ type definitionVisitor struct {
 	defines []constantDefine
 	// declared holds the bare names of the file's functions and methods.
 	declared map[string]bool
+	appends  []appendScope
+}
+
+// A nested declaration hides an outer append only until that declaration ends.
+type appendScope struct {
+	nodeSpan
+	append *ast.ExprAssignConcat
+	name   string
 }
 
 // constantDefine is a define() call waiting for its scope.
@@ -169,6 +180,10 @@ func indexDefinitions(root ast.Vertex, tree declTree, calls resolvedCallIndex) *
 		traitUsers:  map[string][]ast.Vertex{},
 		functions:   map[string][]ast.Vertex{},
 		contexts:    map[ast.Vertex]*nameContext{},
+		runs:        map[ast.Vertex][]ast.Vertex{},
+		appended:    map[ast.Vertex]ast.Vertex{},
+		reads:       map[ast.Vertex]*ast.ExprAssignConcat{},
+		selfRead:    map[ast.Vertex]bool{},
 	}
 	if file, ok := root.(*ast.Root); ok {
 		index.top = file.Stmts
@@ -194,6 +209,7 @@ func indexDefinitions(root ast.Vertex, tree declTree, calls resolvedCallIndex) *
 		if d.kind == defineAssign {
 			if refs := referencedTargets(d.expr); len(refs) > 0 {
 				d.kind = defineArrayReferences
+				delete(index.runs, d.node)
 				names = append(names, refs...)
 			} else if len(referencedTargets(d.target)) > 0 {
 				d.kind = defineListReferences
@@ -331,6 +347,51 @@ func (v *definitionVisitor) ExprAssignCoalesce(n *ast.ExprAssignCoalesce) {
 
 func (v *definitionVisitor) ExprAssignConcat(n *ast.ExprAssignConcat) {
 	v.define(defineConcat, n, n.Var, n.Expr)
+	if target, ok := n.Var.(*ast.ExprVariable); ok && v.index.appended[n] != nil {
+		if span, ok := spanOf(n.Expr); ok {
+			v.trimAppends(span.start)
+			v.appends = append(v.appends, appendScope{span, n, varName(target.Name)})
+		}
+	}
+}
+
+func (v *definitionVisitor) trimAppends(start int) {
+	for len(v.appends) > 0 && start >= v.appends[len(v.appends)-1].end {
+		v.appends = v.appends[:len(v.appends)-1]
+	}
+}
+
+func (v *definitionVisitor) hideAppend(n ast.Vertex) {
+	if span, ok := spanOf(n); ok {
+		v.trimAppends(span.start)
+		if len(v.appends) > 0 {
+			v.appends = append(v.appends, appendScope{nodeSpan: span})
+		}
+	}
+}
+
+func (v *definitionVisitor) appendRead(n, name ast.Vertex) {
+	if len(v.appends) == 0 {
+		return
+	}
+	read, ok := spanOf(n)
+	if !ok {
+		return
+	}
+	v.trimAppends(read.start)
+	if len(v.appends) == 0 {
+		return
+	}
+	current := v.appends[len(v.appends)-1]
+	if current.append != nil && read.start >= current.start && read.end <= current.end && varName(name) == current.name {
+		v.index.reads[n] = current.append
+		v.index.selfRead[current.append.Expr] = true
+	}
+}
+
+func (v *definitionVisitor) ExprVariable(n *ast.ExprVariable) { v.appendRead(n, n.Name) }
+func (v *definitionVisitor) ScalarEncapsedStringVar(n *ast.ScalarEncapsedStringVar) {
+	v.appendRead(n, n.Name)
 }
 
 func (v *definitionVisitor) ExprAssignReference(n *ast.ExprAssignReference) {
@@ -344,6 +405,9 @@ func (v *definitionVisitor) StmtStaticVar(n *ast.StmtStaticVar) {
 }
 
 func (v *definitionVisitor) StmtForeach(n *ast.StmtForeach) {
+	if n.Key != nil {
+		v.define(defineBinding, n, n.Key, nil)
+	}
 	kind := defineForeach
 	if n.AmpersandTkn != nil {
 		kind = defineForeachReference
@@ -367,6 +431,7 @@ func foldName(s string) string {
 }
 
 func (v *definitionVisitor) StmtNamespace(n *ast.StmtNamespace) {
+	v.findRuns(n.Stmts, true)
 	name, _ := nameOf(n.Name)
 	v.names = newNameContext(v.index.joiner, foldName(name))
 }
@@ -415,7 +480,117 @@ func (v *definitionVisitor) StmtConstList(n *ast.StmtConstList) {
 	}
 }
 
+// findRuns finds statements that directly follow each other and build one
+// text: $x = 'a'; $x .= 'b'; $x .= 'c'; The first one can be an append as well
+// where statements run only once, in a body.
+func (v *definitionVisitor) findRuns(stmts []ast.Vertex, body bool) {
+	var first ast.Vertex
+	var name string
+	var parts []ast.Vertex
+	for _, n := range stmts {
+		var expr ast.Vertex
+		if stmt, ok := n.(*ast.StmtExpression); ok {
+			expr = stmt.Expr
+		}
+		switch e := expr.(type) {
+		case *ast.ExprAssign:
+			first, name, parts = nil, "", nil
+			if target, ok := e.Var.(*ast.ExprVariable); ok {
+				first, name, parts = e, varName(target.Name), []ast.Vertex{e.Expr}
+			}
+			continue
+		case *ast.ExprAssignConcat:
+			target, ok := e.Var.(*ast.ExprVariable)
+			if ok && body && (name == "" || varName(target.Name) != name) {
+				first, name, parts = e, varName(target.Name), nil
+			}
+			if ok && name != "" && varName(target.Name) == name {
+				parts = append(parts, e.Expr)
+				v.index.runs[first] = parts
+				v.index.appended[e] = first
+				continue
+			}
+		}
+		first, name, parts = nil, "", nil
+	}
+}
+
+func (v *definitionVisitor) Root(n *ast.Root)                 { v.findRuns(n.Stmts, true) }
+func (v *definitionVisitor) StmtStmtList(n *ast.StmtStmtList) { v.findRuns(n.Stmts, false) }
+func (v *definitionVisitor) StmtCase(n *ast.StmtCase)         { v.findRuns(n.Stmts, false) }
+func (v *definitionVisitor) StmtDefault(n *ast.StmtDefault)   { v.findRuns(n.Stmts, false) }
+func (v *definitionVisitor) StmtTry(n *ast.StmtTry)           { v.findRuns(n.Stmts, false) }
+func (v *definitionVisitor) StmtFinally(n *ast.StmtFinally)   { v.findRuns(n.Stmts, false) }
+
+func (v *definitionVisitor) StmtCatch(n *ast.StmtCatch) {
+	if n.Var != nil {
+		v.define(defineBinding, n, n.Var, nil)
+	}
+	v.findRuns(n.Stmts, false)
+}
+
+func (v *definitionVisitor) StmtGlobal(n *ast.StmtGlobal) {
+	for _, variable := range n.Vars {
+		v.define(defineBinding, n, variable, nil)
+	}
+}
+
+func (v *definitionVisitor) ExprClosure(n *ast.ExprClosure) {
+	v.hideAppend(n)
+	for _, param := range n.Params {
+		if p, ok := param.(*ast.Parameter); ok {
+			v.define(defineBinding, p, p.Var, nil)
+		}
+	}
+	for _, use := range n.Uses {
+		if u, ok := use.(*ast.ExprClosureUse); ok {
+			v.define(defineBinding, u, u.Var, nil)
+		}
+	}
+	v.findRuns(n.Stmts, true)
+}
+
+func (v *definitionVisitor) ExprArrowFunction(n *ast.ExprArrowFunction) {
+	v.hideAppend(n)
+	for _, param := range n.Params {
+		if p, ok := param.(*ast.Parameter); ok {
+			v.define(defineBinding, p, p.Var, nil)
+		}
+	}
+}
+
+func (v *definitionVisitor) StmtClassMethod(n *ast.StmtClassMethod) {
+	v.findRuns(methodStmts(n.Stmt), true)
+}
+
+// run returns the parts of the run a statement starts. Appends only do so if
+// nothing else can have set the variable before.
+func (g *pathGraph) run(first ast.Vertex, scope *frame) []ast.Vertex {
+	parts := g.index.runs[first]
+	if _, ok := first.(*ast.ExprAssignConcat); ok && !g.setsFirst(first, scope) {
+		return nil
+	}
+	return parts
+}
+
+// setsFirst reports whether nothing before an append sets its variable.
+func (g *pathGraph) setsFirst(node ast.Vertex, scope *frame) bool {
+	concat, ok := node.(*ast.ExprAssignConcat)
+	if !ok {
+		return false
+	}
+	target, ok := concat.Var.(*ast.ExprVariable)
+	if !ok || !g.chargeName(target.Name) {
+		return false
+	}
+	name := varName(target.Name)
+	defs := g.index.variables[varKey{scope.decl, name}]
+	_, param := g.parametersOf(scope.decl)[name]
+	return !param && len(defs) > 0 && g.index.definitions[defs[0]].node == node
+}
+
 func (v *definitionVisitor) StmtFunction(n *ast.StmtFunction) {
+	v.findRuns(n.Stmts, true)
 	name := v.names.qualify(foldName(identifierText(n.Name)))
 	v.index.functions[name] = append(v.index.functions[name], n)
 }
@@ -480,6 +655,7 @@ func (v *definitionVisitor) ExprClassConstFetch(n *ast.ExprClassConstFetch) {
 }
 
 func (v *definitionVisitor) StmtClass(n *ast.StmtClass) {
+	v.hideAppend(n)
 	v.class(n, n.Name, append([]ast.Vertex{n.Extends}, n.Implements...), n.Stmts)
 	class := v.index.classes[n]
 	class.parent = v.names.className(n.Extends)
@@ -703,76 +879,10 @@ func literalText(n ast.Vertex) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	text, exact := staticText(s)
-	if !exact && len(s.Value) >= 2 && s.Value[0] == '"' && s.Value[len(s.Value)-1] == '"' {
-		return doubleQuotedText(text)
+	text, quote := quoted(s.Value)
+	if quote == 0 {
+		return string(text), false
 	}
-	if exact && strings.Contains(text, `\`) {
-		// Single quotes escape only themselves and the backslash.
-		text = strings.NewReplacer(`\\`, `\`, `\'`, `'`).Replace(text)
-	}
-	return text, exact
-}
-
-// Exact bytes matter for array keys and names passed to define(). PHP
-// preserves the backslash in an unrecognized double-quoted escape.
-func doubleQuotedText(text string) (string, bool) {
-	var out strings.Builder
-	for len(text) > 0 {
-		before, rest, found := strings.Cut(text, "\\")
-		out.WriteString(before)
-		if !found {
-			break
-		}
-		if rest == "" {
-			return "", false
-		}
-		c := rest[0]
-		text = rest[1:]
-		switch c {
-		case '\\', '"', '$':
-			out.WriteByte(c)
-		case 'n', 'r', 't', 'v', 'e', 'f':
-			out.WriteByte("\n\r\t\v\x1b\f"[strings.IndexByte("nrtvef", c)])
-		case 'u':
-			if !strings.HasPrefix(text, "{") {
-				out.WriteString("\\u")
-				continue
-			}
-			digits, tail, ok := strings.Cut(text[1:], "}")
-			r, err := strconv.ParseUint(digits, 16, 21)
-			if !ok || err != nil || !utf8.ValidRune(rune(r)) {
-				return "", false
-			}
-			out.WriteRune(rune(r))
-			text = tail
-		case 'x', 'X', '0', '1', '2', '3', '4', '5', '6', '7':
-			base, limit := 16, 2
-			if c != 'x' && c != 'X' {
-				text = rest
-				base, limit = 8, 3
-			}
-			var b byte
-			count := 0
-			for count < limit && count < len(text) {
-				digit, err := strconv.ParseUint(text[count:count+1], base, 8)
-				if err != nil {
-					break
-				}
-				b = b*byte(base) + byte(digit)
-				count++
-			}
-			if count == 0 {
-				out.WriteByte('\\')
-				out.WriteByte(c)
-				continue
-			}
-			out.WriteByte(b)
-			text = text[count:]
-		default:
-			out.WriteByte('\\')
-			out.WriteByte(c)
-		}
-	}
-	return out.String(), true
+	text, exact := unescape(text, quote)
+	return string(text), exact
 }
