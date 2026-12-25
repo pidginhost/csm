@@ -133,6 +133,8 @@ func TestCountryRangeRecordBoundaries(t *testing.T) {
 		"code with a path":              "../RO 192.0.2.0/24\n",
 		"two countries for one network": "DE 192.0.2.0/24\nRO 192.0.2.0/25\n",
 		"repeated country section":      "DE 192.0.2.0/25\nRO 198.51.100.0/24\nDE 203.0.113.0/24\n",
+		"unmerged IPv4 siblings":        "RO 192.0.2.0/25\nRO 192.0.2.128/25\n",
+		"unmerged IPv6 siblings":        "RO 2001:db8::/33\nRO 2001:db8:8000::/33\n",
 	} {
 		if got, err := ParseCountryRanges([]byte(data), []string{"../RO", "RO", "DE"}); err == nil {
 			t.Errorf("%s: accepted %v", name, got)

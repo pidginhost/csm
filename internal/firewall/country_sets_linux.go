@@ -23,23 +23,6 @@ type countryFill struct {
 	prefixes []netip.Prefix
 }
 
-func (f *countryFill) read(dir, code string, ipv6 bool) error {
-	file := code + ".cidr"
-	if ipv6 {
-		file += "6"
-	}
-	// #nosec G304 -- two-letter code under the operator's list directory.
-	data, err := os.ReadFile(filepath.Join(dir, file))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	f.prefixes = slices.AppendSeq(f.prefixes, countryPrefixes(data, ipv6))
-	return nil
-}
-
 // Keep the lists compact. Expanding every prefix to two netlink elements
 // before sorting would multiply the worker's maximum reply many times over.
 func (f *countryFill) take(limit int) []nftables.SetElement {
@@ -62,13 +45,14 @@ func (f *countryFill) take(limit int) []nftables.SetElement {
 	return elements
 }
 
-func (e *Engine) readCountryLists() ([]countryFill, error) {
+func (e *Engine) readCountryLists() ([]countryFill, map[string]bool, error) {
 	dir := e.countryDBDir()
 	fills := []countryFill{{set: e.setCountry}}
 	if e.setCountry6 != nil {
 		fills = append(fills, countryFill{set: e.setCountry6})
 	}
 	seen := make(map[string]bool)
+	files := make(map[string]bool)
 	var missing []string
 	var problems []error
 	for _, raw := range e.cfg.CountryBlock {
@@ -77,13 +61,29 @@ func (e *Engine) readCountryLists() ([]countryFill, error) {
 			continue
 		}
 		seen[code] = true
-		before := len(fills[0].prefixes)
 		for i := range fills {
-			if err := fills[i].read(dir, code, i == 1); err != nil {
+			name := code + ".cidr"
+			if i == 1 {
+				name += "6"
+			}
+			path := filepath.Join(dir, name)
+			data, err := readCountryList(path)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
 				problems = append(problems, err)
+				continue
+			}
+			f := &fills[i]
+			before := len(f.prefixes)
+			f.prefixes = slices.AppendSeq(f.prefixes, countryPrefixes(data, i == 1))
+			if len(f.prefixes) > before {
+				files[name] = true
+			} else if e.countryFiles[name] {
+				// A country may never have had IPv6. Only a list that
+				// contributed to the live sets must still be usable.
+				problems = append(problems, fmt.Errorf("no usable ranges remain in %s", path))
 			}
 		}
-		if len(fills[0].prefixes) == before {
+		if !files[code+".cidr"] {
 			missing = append(missing, code)
 		}
 	}
@@ -98,10 +98,11 @@ func (e *Engine) readCountryLists() ([]countryFill, error) {
 	for i := range fills {
 		slices.SortFunc(fills[i].prefixes, netip.Prefix.Compare)
 	}
-	return fills, errors.Join(problems...)
+	return fills, files, errors.Join(problems...)
 }
 
 func (e *Engine) loadInitialCountrySetsLocked() {
+	e.countryFiles = nil
 	if err := e.loadCountrySetsLocked(false); err != nil {
 		fmt.Fprintf(os.Stderr, "firewall: country blocking is incomplete: %v\n", err)
 	}
@@ -114,7 +115,7 @@ func (e *Engine) loadCountrySetsLocked(replace bool) error {
 	if e.setCountry == nil {
 		return nil
 	}
-	fills, readErr := e.readCountryLists()
+	fills, files, readErr := e.readCountryLists()
 	if replace && readErr != nil {
 		return readErr
 	}
@@ -140,8 +141,11 @@ func (e *Engine) loadCountrySetsLocked(replace bool) error {
 			room -= ranges
 			if room == 0 {
 				if err := conn.Flush(); err != nil {
-					return fmt.Errorf("loading %s: %w", f.set.Name, err)
+					return errors.Join(readErr, fmt.Errorf("loading %s: %w", f.set.Name, err))
 				}
+				// Even if a later batch fails, some of these sources
+				// already contribute to the live sets.
+				e.countryFiles = files
 				room = countryBatchRanges
 			}
 		}
@@ -149,6 +153,7 @@ func (e *Engine) loadCountrySetsLocked(replace bool) error {
 	if err := conn.Flush(); err != nil {
 		return errors.Join(readErr, err)
 	}
+	e.countryFiles = files
 	fmt.Fprintf(os.Stderr, "firewall: loaded %d IPv4 and %d IPv6 country block ranges for %v\n", loaded[0], loaded[1], e.cfg.CountryBlock)
 	return readErr
 }

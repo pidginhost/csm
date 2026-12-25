@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -262,4 +263,46 @@ func TestCountryListsKeepLegacyPrefixLengths(t *testing.T) {
 		t.Errorf("accepted a quarter of the installed list: %v, %v", changed, err)
 	}
 	assertList(t, path, old)
+}
+
+func TestCountryListsDiscardReplacedDatabase(t *testing.T) {
+	dir := t.TempDir()
+	db, read := countryDatabase(t, map[string][]string{"RO": {"192.0.2.0/24"}})
+	list := filepath.Join(dir, "RO.cidr")
+	const newer = "198.51.100.0/24\n"
+	replace := func(ctx context.Context, file *os.File, codes []string) (geoip.CountryRanges, error) {
+		if err := os.WriteFile(db+".tmp", []byte("y"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(db+".tmp", db); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(list, []byte(newer), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return read(ctx, file, codes)
+	}
+	changed, built, err := UpdateCountryLists(t.Context(), dir, []string{"RO"}, db, replace)
+	if err == nil || !built.IsZero() || len(changed) != 0 {
+		t.Errorf("stale worker reply: changed %v, built %v, error %v", changed, built, err)
+	}
+	assertList(t, list, newer)
+}
+
+func TestCountryListsConcurrentPublication(t *testing.T) {
+	dir := t.TempDir()
+	db, read := countryDatabase(t, map[string][]string{"RO": {"192.0.2.0/24"}})
+	other, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	if err = syscall.Flock(int(other.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	changed, built, err := UpdateCountryLists(t.Context(), dir, []string{"RO"}, db, read)
+	if !errors.Is(err, syscall.EWOULDBLOCK) || !built.IsZero() || len(changed) != 0 {
+		t.Fatalf("concurrent update: changed %v, built %v, error %v", changed, built, err)
+	}
+	assertList(t, filepath.Join(dir, "RO.cidr"), "")
 }

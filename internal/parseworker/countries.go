@@ -58,10 +58,14 @@ func ReadCountryRanges(ctx context.Context, cfg ListerConfig, db *os.File, codes
 	_, fds, err := proc.Call(ctx, workerproc.Frame{Op: OpCountryRanges, Payload: payload}, []*os.File{db},
 		func(reply workerproc.Frame, fds []*os.File) (bool, error) {
 			res = CountryRangesResult{}
-			dec := json.NewDecoder(bytes.NewReader(reply.Payload))
-			dec.DisallowUnknownFields()
-			if decodeErr := dec.Decode(&res); decodeErr != nil {
-				return false, fmt.Errorf("country_ranges reply: %w", decodeErr)
+			if json.Unmarshal(reply.Payload, &res) != nil {
+				return false, errors.New("invalid country_ranges reply")
+			}
+			// The worker marshals this struct. Unmarshal alone accepts
+			// duplicate keys, alternate casing and null scalar fields.
+			canonical, _ := json.Marshal(res)
+			if !bytes.Equal(reply.Payload, canonical) {
+				return false, errors.New("noncanonical country_ranges reply")
 			}
 			if res.Refused != "" {
 				if res.Built != 0 || len(fds) != 0 {
@@ -81,6 +85,9 @@ func ReadCountryRanges(ctx context.Context, cfg ListerConfig, db *os.File, codes
 			out.Ranges, readErr = geoip.ParseCountryRanges(data, codes)
 			return false, readErr
 		})
+	if workerproc.FailureReason(err) == workerproc.ReasonProtocol {
+		return geoip.CountryRanges{}, remoteProtocolError{err}
+	}
 	if err != nil {
 		return geoip.CountryRanges{}, err
 	}

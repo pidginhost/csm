@@ -111,6 +111,7 @@ type Engine struct {
 	setAllowed    *nftables.Set
 	setInfra      *nftables.Set
 	setCountry    *nftables.Set
+	countryFiles  map[string]bool
 
 	// Cloudflare IP whitelist sets (interval for CIDR matching)
 	setCFWhitelist  *nftables.Set // IPv4

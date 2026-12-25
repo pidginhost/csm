@@ -30,8 +30,8 @@ If CSM cannot read its saved blocks and allowances, `csm firewall status` shows 
 
 | Feature | What it does |
 |---------|--------------|
-| **Atomic ruleset** | Applies the ruleset in a single netlink transaction, so it is never partly applied. |
-| **Named IP sets** | Keeps blocked, allowed, infra and country addresses in named sets with per-element timeouts. |
+| **Atomic ruleset** | Applies the rules and saved blocks together. Country ranges load in separate batches. |
+| **Named IP sets** | Keeps blocked, allowed, infra and country addresses in named sets. Temporary IP blocks expire individually. |
 | **IPv4 options drop** | Drops inbound IPv4 TCP packets that carry IP options. See [IPv4 options drop](#ipv4-options-drop). |
 | **Rate limiting** | Meters SYN floods, UDP floods, connection rate and concurrent connections. See [Rate limits](#rate-limits). |
 | **Country blocking** | Drops new connections from the countries you list. See [Country blocking](#country-blocking). |
@@ -135,7 +135,9 @@ Downloads require a free MaxMind account. See [GeoIP](geoip.md). Without an acco
 - The firewall loads its rules first, then the country ranges in batches. If a batch fails, the other rules stay active but country blocking can be incomplete. The next automatic update retries the load.
 - CSM excludes private and reserved networks from generated lists. It rejects a country that covers more than half of IPv4 or a sixteenth of public IPv6. Other countries still update.
 - A new list with less than half of the addresses of the previous one is refused, and the previous one stays. The command reports it and exits with an error. To accept the new list, delete the old file and run the command again.
-- A country without a list is not blocked. The firewall log, `csm validate` and `csm doctor` name such countries.
+- At startup, a country without a list is not blocked. The firewall log, `csm validate` and `csm doctor` name countries without usable IPv4 lists.
+- A refresh keeps the live sets if a previously loaded list disappears or has no usable ranges. Restore the list and retry. To remove a country, change `country_block` and restart the firewall.
+- CSM refuses an update if another update is writing lists in the same folder or the database changed while the worker read it. Retry after the other update finishes.
 
 [Allow rules and infrastructure addresses](#allowlist-precedence) are checked before the country block.
 

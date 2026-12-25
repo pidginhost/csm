@@ -166,6 +166,68 @@ func TestCountryRefreshKeepsSetsOnReadFailure(t *testing.T) {
 	}
 }
 
+func TestCountryRefreshKeepsPreviouslyLoadedLists(t *testing.T) {
+	for _, file := range []string{"RO.cidr", "RO.cidr6"} {
+		t.Run(file, func(t *testing.T) {
+			f := countryFixture(t, "192.0.2.0/24\n", "2001:db8:1::/48\n")
+			e := f.e
+			e.cfg.CountryBlock = append(e.cfg.CountryBlock, "DE")
+			if err := e.Apply(); err != nil {
+				t.Fatal(err)
+			}
+			dir := e.cfg.CountryDBPath
+			if err := os.WriteFile(filepath.Join(dir, "DE.cidr"), []byte("198.51.100.0/24\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			// DE has never had IPv6. Its absence cannot hold back IPv4.
+			f.sends = 0
+			if err := e.RefreshCountrySets(); err != nil || f.sends != 1 {
+				t.Fatalf("adding DE: %d sends, %v", f.sends, err)
+			}
+			path := filepath.Join(dir, file)
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			for _, body := range []string{"", "# no usable prefixes\njunk\n"} {
+				if body != "" {
+					if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				f.sends = 0
+				if err := e.RefreshCountrySets(); err == nil || !strings.Contains(err.Error(), file) || f.sends != 0 {
+					t.Errorf("lost %s: %d sends, %v", file, f.sends, err)
+				}
+			}
+		})
+	}
+}
+
+func TestCountryListsRejectSpecialFiles(t *testing.T) {
+	f := countryFixture(t, "192.0.2.0/24\n", "")
+	e := f.e
+	if err := e.Apply(); err != nil {
+		t.Fatal(err)
+	}
+	dir := e.cfg.CountryDBPath
+	path := filepath.Join(dir, "RO.cidr")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(os.DevNull, path); err != nil {
+		t.Fatal(err)
+	}
+	f.sends = 0
+	if err := e.RefreshCountrySets(); err == nil || f.sends != 0 {
+		t.Errorf("device used as a list: %d sends, %v", f.sends, err)
+	}
+	db, read := countryDatabase(t, map[string][]string{"RO": {"198.51.100.0/24"}})
+	changed, _, err := UpdateCountryLists(t.Context(), dir, []string{"RO"}, db, read)
+	if err == nil || len(changed) != 0 {
+		t.Errorf("replaced device link: %v, %v", changed, err)
+	}
+}
+
 func TestCountryRefreshBothFamiliesTogether(t *testing.T) {
 	f := countryFixture(t, "192.0.2.0/24\n", "2001:db8::/32\n")
 	if err := f.e.Apply(); err != nil {
@@ -177,6 +239,29 @@ func TestCountryRefreshBothFamiliesTogether(t *testing.T) {
 	}
 	if f.sends != 1 || !sentNames(f.sent, newElemMsg, "country_blocked") || !sentNames(f.sent, newElemMsg, "country_blocked6") {
 		t.Fatalf("want both families in one transaction, got %d sends", f.sends)
+	}
+}
+
+func TestCountryRefreshAfterPartialLoad(t *testing.T) {
+	var v6 strings.Builder
+	for i := range countryBatchRanges + 1 {
+		fmt.Fprintf(&v6, "2001:db8:%x::/64\n", i)
+	}
+	f := countryFixture(t, "192.0.2.0/24\n", v6.String())
+	f.onFlush = func() {
+		if f.sends == 2 {
+			f.reply = func([]netlink.Message) ([]netlink.Message, error) { return nil, syscall.ENOBUFS }
+		}
+	}
+	if err := f.e.Apply(); err != nil || f.sends != 3 {
+		t.Fatalf("partial load: %d sends, %v", f.sends, err)
+	}
+	f.sends, f.reply, f.onFlush = 0, nil, nil
+	if err := os.Remove(filepath.Join(f.e.cfg.CountryDBPath, "RO.cidr6")); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.e.RefreshCountrySets(); err == nil || f.sends != 0 {
+		t.Fatalf("lost partially loaded list: %d sends, %v", f.sends, err)
 	}
 }
 
@@ -204,7 +289,7 @@ func countryFileElements(dir, code string, ipv6 bool) []nftables.SetElement {
 	if ipv6 {
 		e.setCountry6 = &nftables.Set{}
 	}
-	fills, err := e.readCountryLists()
+	fills, _, err := e.readCountryLists()
 	if err != nil {
 		panic(err)
 	}

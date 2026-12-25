@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/oschwald/maxminddb-golang/v2"
@@ -55,6 +56,22 @@ func CountryDatabase(dbDir string, editions []string) string {
 type CountryRanges struct {
 	Built  time.Time
 	Ranges map[string][]netip.Prefix // by upper-case code: IPv4 before IPv6, ascending, disjoint
+
+	source string
+	info   os.FileInfo
+}
+
+// CheckSource detects a database replaced during the worker pass or while
+// the daemon waited for a firewall restart. Only the parent sets its identity.
+func (r CountryRanges) CheckSource() error {
+	current, err := os.Stat(r.source)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(r.info, current) || r.info.Size() != current.Size() || !r.info.ModTime().Equal(current.ModTime()) {
+		return fmt.Errorf("%s changed while building country lists, retry the update", r.source)
+	}
+	return nil
 }
 
 // CountryReader reads the ranges of codes from an open database.
@@ -62,15 +79,23 @@ type CountryReader func(ctx context.Context, db *os.File, codes []string) (Count
 
 // ReadCountryDatabase hands an open database to the country worker.
 func ReadCountryDatabase(ctx context.Context, dbFile string, codes []string, read CountryReader) (CountryRanges, error) {
-	db, err := os.Open(dbFile) // #nosec G304 -- CSM's own database folder.
+	db, err := os.OpenFile(dbFile, os.O_RDONLY|syscall.O_NONBLOCK, 0) // #nosec G304 -- CSM's own database folder.
 	if err != nil {
 		return CountryRanges{}, err
 	}
 	defer func() { _ = db.Close() }()
+	info, err := db.Stat()
+	if err != nil {
+		return CountryRanges{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return CountryRanges{}, fmt.Errorf("%s is not a regular country database", dbFile)
+	}
 	got, err := read(ctx, db, codes)
 	if err != nil {
 		return CountryRanges{}, fmt.Errorf("reading %s: %w", dbFile, err)
 	}
+	got.source, got.info = dbFile, info
 	return got, nil
 }
 
@@ -147,13 +172,17 @@ func WriteCountryRanges(w io.Writer, db []byte, codes []string) (time.Time, erro
 func appendRange(ranges []netip.Prefix, p netip.Prefix) []netip.Prefix {
 	for len(ranges) > 0 && p.Bits() > 0 {
 		last := ranges[len(ranges)-1]
-		joined := netip.PrefixFrom(p.Addr(), p.Bits()-1).Masked()
-		if last.Bits() != p.Bits() || last.Addr() != joined.Addr() {
+		if !rangeSiblings(last, p) {
 			break
 		}
-		ranges, p = ranges[:len(ranges)-1], joined
+		ranges, p = ranges[:len(ranges)-1], netip.PrefixFrom(p.Addr(), p.Bits()-1).Masked()
 	}
 	return append(ranges, p)
+}
+
+// For disjoint prefixes in address order, only siblings share a parent.
+func rangeSiblings(a, b netip.Prefix) bool {
+	return a.Bits() == b.Bits() && netip.PrefixFrom(b.Addr(), b.Bits()-1).Contains(a.Addr())
 }
 
 // ParseCountryRanges checks and reads what WriteCountryRanges wrote. It
@@ -183,8 +212,12 @@ func ParseCountryRanges(data []byte, codes []string) (map[string][]netip.Prefix,
 			return nil, errors.New("invalid country range")
 		}
 		if have := ranges[code]; len(have) > 0 {
-			if last := have[len(have)-1]; last.Overlaps(p) || !last.Addr().Less(p.Addr()) {
+			last := have[len(have)-1]
+			if last.Overlaps(p) || !last.Addr().Less(p.Addr()) {
 				return nil, errors.New("country ranges out of order")
+			}
+			if rangeSiblings(last, p) {
+				return nil, errors.New("unmerged country ranges")
 			}
 		}
 		ranges[code] = append(ranges[code], p)

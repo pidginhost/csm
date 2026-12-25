@@ -70,6 +70,7 @@ func (e *Engine) RestoreRuleset(baseline string, restore func() error) (restoreE
 // is still installed here, so read the sets used by live mutations directly.
 func (e *Engine) resyncMutableSetsLocked() error {
 	e.setCountry = nil
+	e.countryFiles = nil
 	e.clearIPv6SetsLocked()
 	conn, err := newLifecycleConn(e)
 	if err != nil {

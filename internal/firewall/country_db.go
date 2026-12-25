@@ -2,11 +2,14 @@ package firewall
 
 import (
 	"bytes"
+	"fmt"
+	"io"
 	"iter"
 	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"syscall"
 
 	"github.com/pidginhost/csm/internal/geoip"
 )
@@ -41,8 +44,7 @@ func MissingCountryLists(cfg *FirewallConfig, dir string) []string {
 		if !ok {
 			continue // Config validation reports malformed codes separately.
 		}
-		// #nosec G304 -- filepath.Join under the operator-configured list folder.
-		data, _ := os.ReadFile(filepath.Join(dir, cc+".cidr"))
+		data, _ := readCountryList(filepath.Join(dir, cc+".cidr"))
 		usable := false
 		for range countryPrefixes(data, false) {
 			usable = true
@@ -53,6 +55,34 @@ func MissingCountryLists(cfg *FirewallConfig, dir string) []string {
 		}
 	}
 	return missing
+}
+
+// Validation runs before the firewall starts. A pipe must not hold up
+// startup, and a device must not be read as an unbounded list.
+func openCountryList(path string) (*os.File, error) {
+	// #nosec G304 -- operator's list directory. Check the opened file below.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err == nil && !info.Mode().IsRegular() {
+		err = fmt.Errorf("%s is not a regular country list", path)
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+func readCountryList(path string) ([]byte, error) {
+	f, err := openCountryList(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(f)
 }
 
 // Keep the file syntax the engine has always accepted, including prefix

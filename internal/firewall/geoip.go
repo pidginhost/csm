@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/pidginhost/csm/internal/atomicio"
@@ -35,11 +36,25 @@ func UpdateCountryLists(ctx context.Context, dir string, codes []string, dbFile 
 	return WriteCountryLists(dir, codes, got)
 }
 
-// WriteCountryLists publishes a checked worker reply. The daemon checks
+// WriteCountryLists publishes the result of ReadCountryDatabase. The daemon checks
 // ownership of the destination again after the worker finishes.
 func WriteCountryLists(dir string, codes []string, got geoip.CountryRanges) (changed []string, built time.Time, err error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, time.Time{}, fmt.Errorf("creating the country list folder: %w", err)
+	}
+	// A manual update can race the daemon. Serialize the source check,
+	// comparison with previous lists and publication across both processes.
+	folder, err := os.Open(dir) // #nosec G304 -- operator-configured country list directory.
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	defer folder.Close()
+	// #nosec G115 -- an open file descriptor fits in int.
+	if err := syscall.Flock(int(folder.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return nil, time.Time{}, fmt.Errorf("locking country lists for update: %w", err)
+	}
+	if err := got.CheckSource(); err != nil {
+		return nil, time.Time{}, err
 	}
 	var problems []error
 	done := map[string]bool{}
@@ -84,7 +99,7 @@ func WriteCountryLists(dir string, codes []string, got geoip.CountryRanges) (cha
 
 // writeCountryList replaces the list at path, and reports whether it changed.
 func writeCountryList(path string, ranges []netip.Prefix) (bool, error) {
-	old, err := os.ReadFile(path) // #nosec G304 -- operator-configured list folder.
+	old, err := readCountryList(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return false, err
 	}
@@ -179,8 +194,7 @@ func LookupIP(dbPath string, ip string) []string {
 }
 
 func containsIP(cidrFile string, ip net.IP) bool {
-	// #nosec G304 -- cidrFile is filepath.Join under operator-configured dbPath.
-	f, err := os.Open(cidrFile)
+	f, err := openCountryList(cidrFile)
 	if err != nil {
 		return false
 	}

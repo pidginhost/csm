@@ -49,6 +49,12 @@ func lyingCountryHandler(mode, lie string) workerproc.Handler {
 		}
 		ok := workerproc.Frame{Payload: json.RawMessage(`{"built":1790000000}`)}
 		switch mode {
+		case "duplicate timestamp":
+			return workerproc.Frame{Payload: json.RawMessage(`{"built":0,"built":1790000000}`)}, []*os.File{memfdWith([]byte(lie))}
+		case "null refusal":
+			return workerproc.Frame{Payload: json.RawMessage(`{"built":1790000000,"refused":null}`)}, []*os.File{memfdWith([]byte(lie))}
+		case "long error":
+			return workerproc.Frame{Error: strings.Repeat("x", 4096)}, nil
 		case "unsealed":
 			return ok, []*os.File{memfdWithSeals([]byte(lie), 0)}
 		case "no descriptor":
@@ -96,6 +102,7 @@ func TestReadCountryRangesInWorker(t *testing.T) {
 func TestReadCountryRangesRefusesALyingWorker(t *testing.T) {
 	const good = "RO 192.0.2.0/24\n"
 	for mode, lie := range map[string]string{
+		"duplicate timestamp": good, "null refusal": good, "long error": good,
 		"no timestamp": good, "zero time": good, "ambiguous": good, "null": good,
 		"unsealed": good, "no descriptor": good, "refused with data": good, "control text": good, "unknown field": good,
 		"other country": "DE 192.0.2.0/24\n", "everything": "RO 0.0.0.0/0\n", "cut": good[:len(good)-1],
@@ -104,6 +111,8 @@ func TestReadCountryRangesRefusesALyingWorker(t *testing.T) {
 			_, err := readCountries(t, feedFile(t, []byte("x")), []string{"RO"}, "CSM_TEST_COUNTRY_MODE="+mode, "CSM_TEST_COUNTRY_LIE="+lie)
 			if !errors.Is(err, workerproc.ErrWorkerFailed) {
 				t.Errorf("err = %v, want ErrWorkerFailed", err)
+			} else if len(err.Error()) > maxIncomplete {
+				t.Errorf("worker error reached the caller with %d bytes", len(err.Error()))
 			}
 		})
 	}
