@@ -303,7 +303,8 @@ func CheckVulnerablePlugins(ctx context.Context, cfg *config.Config, _ *state.St
 	sites := pluginSitesForCheck(ctx, db, "vulnerable_plugins")
 	allow := vulnPluginAllowSet(cfg)
 	matches := evaluatePluginVulns(sites, feed, allow)
-	urgent, grouped := evaluatePluginAdvisories(sites, pluginAdvisoryRecords(ctx, cfg, sites), feed, allow)
+	records, own := pluginAdvisoryRecords(ctx, cfg, sites)
+	urgent, grouped := evaluatePluginAdvisories(sites, records, own, feed, allow)
 	matches = append(matches, urgent...)
 	if len(matches)+len(grouped) == 0 {
 		return nil
@@ -326,7 +327,7 @@ func CheckVulnerablePlugins(ctx context.Context, cfg *config.Config, _ *state.St
 
 // pluginAdvisoryRecords collects the advisories for the installed plugins from
 // the downloaded feed and the operator's file.
-func pluginAdvisoryRecords(ctx context.Context, cfg *config.Config, sites map[string]store.SitePlugins) advisoryIndex {
+func pluginAdvisoryRecords(ctx context.Context, cfg *config.Config, sites map[string]store.SitePlugins) (advisoryIndex, advisoryIndex) {
 	wanted := map[string]bool{}
 	for _, site := range sites {
 		for _, p := range site.Plugins {
@@ -334,21 +335,19 @@ func pluginAdvisoryRecords(ctx context.Context, cfg *config.Config, sites map[st
 		}
 	}
 	if cfg == nil || len(wanted) == 0 {
-		return nil
+		return nil, nil
 	}
 	records := readAdvisoryFeed(ctx, "vulnerable_plugins", openAdvisoryFeed(ctx, "vulnerable_plugins", cfg), wanted)
-	if records == nil {
-		records = advisoryIndex{}
-	}
+	local := advisoryIndex{}
 	own, err := loadSupplyChainAdvisories(cfg.StatePath)
 	markScanReadError(ctx, "vulnerable_plugins", err)
 	for _, a := range own {
 		if key := advisoryKey(a.Ecosystem, a.Package); strings.EqualFold(a.Ecosystem, advisory.WordPressPlugin) && wanted[key] {
-			records[key] = append(records[key], advisory.Record{Ecosystem: advisory.WordPressPlugin, Package: a.Package,
+			local[key] = append(local[key], advisory.Record{Ecosystem: advisory.WordPressPlugin, Package: a.Package,
 				ID: cmp.Or(a.ID, "advisory"), Severity: strings.ToLower(a.Severity), Title: a.Summary, Ranges: feedRanges(a.Ranges)})
 		}
 	}
-	return records
+	return records, local
 }
 
 func vulnPluginAllowSet(cfg *config.Config) map[string]bool {

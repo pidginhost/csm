@@ -27,6 +27,9 @@ func advisoryDoctorCheck(cfg *config.Config, now time.Time) DoctorCheck {
 	case errors.Is(err, os.ErrNotExist):
 		check.Message = "vulnerability data has not been downloaded yet, so only a few known plugin problems are found"
 		check.Fix = "if csm.service has run for more than 15 minutes, " + logs
+		if cfg.Advisories.SigningKey == "" {
+			check.Fix = "configure advisories.signing_key for your mirror or set advisories.enabled: false"
+		}
 	case err != nil:
 		check.Message = "vulnerability data cannot be read: " + err.Error()
 		check.Fix = "restart csm.service to download it again"

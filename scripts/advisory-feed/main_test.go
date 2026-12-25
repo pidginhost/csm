@@ -172,3 +172,34 @@ func TestWriteFeedLayout(t *testing.T) {
 		t.Errorf("published feed = %+v, %v", got, err)
 	}
 }
+
+func TestRejectDamagedSources(t *testing.T) {
+	archive := tarball(t, map[string]string{reviewed + "a.json": `{"id":"GHSA-1","affected":[{"package":{"ecosystem":"npm","name":"dep"},"versions":["1.0.0"]}]}`})
+	if err := newBuilder().addGitHub(bytes.NewReader(archive)); err != nil {
+		t.Fatalf("intact archive: %v", err)
+	}
+	for _, data := range [][]byte{archive[:len(archive)-1], tarball(t, nil)} {
+		if err := newBuilder().addGitHub(bytes.NewReader(data)); err == nil {
+			t.Error("accepted short GitHub archive")
+		}
+	}
+	if err := newBuilder().addFriendsOfPHP(bytes.NewReader(tarball(t, nil))); err == nil {
+		t.Error("accepted empty FriendsOfPHP source")
+	}
+	for _, bad := range []string{wordfenceFeed + "{}", strings.Replace(wordfenceFeed, `"to_version":"1.5",`, "", 1), strings.Replace(wordfenceFeed, `"mitre":`, `"missing":`, 1)} {
+		if err := newBuilder().addWordfence(strings.NewReader(bad)); err == nil {
+			t.Error("accepted incomplete or trailing Wordfence data")
+		}
+	}
+}
+
+func TestGitHubRangeLimit(t *testing.T) {
+	body := `{"id":"GHSA-a","affected":[{"package":{"ecosystem":"npm","name":"dep"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"1"},{"limit":"2"}]}]}]}`
+	b := newBuilder()
+	if err := b.addGitHub(bytes.NewReader(tarball(t, map[string]string{reviewed + "a.json": body}))); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.records) != 1 || !reflect.DeepEqual(b.records[0].Ranges, []advisory.Range{{From: "1", To: "2"}}) {
+		t.Fatalf("limit lost: %+v", b.records)
+	}
+}

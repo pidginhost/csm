@@ -88,11 +88,14 @@ func eachFile(r io.Reader, wanted func(string) bool, visit func(name string, dat
 	if err != nil {
 		return err
 	}
+	defer func() { _ = zr.Close() }()
 	tr := tar.NewReader(zr)
 	for {
 		h, err := tr.Next()
 		if errors.Is(err, io.EOF) {
-			return nil
+			// tar stops at its end marker, before gzip verifies the trailer.
+			_, err = io.Copy(io.Discard, zr)
+			return err
 		}
 		if err != nil {
 			return err
@@ -131,6 +134,7 @@ type osvAdvisory struct {
 				Introduced   string `json:"introduced"`
 				Fixed        string `json:"fixed"`
 				LastAffected string `json:"last_affected"`
+				Limit        string `json:"limit"`
 			} `json:"events"`
 		} `json:"ranges"`
 		Versions []string `json:"versions"`
@@ -145,7 +149,8 @@ func (b *builder) addGitHub(r io.Reader) error {
 	reviewed := func(name string) bool {
 		return strings.Contains(name, "/advisories/github-reviewed/") && strings.HasSuffix(name, ".json")
 	}
-	return eachFile(r, reviewed, func(_ string, data []byte) error {
+	before := len(b.records)
+	err := eachFile(r, reviewed, func(_ string, data []byte) error {
 		var a osvAdvisory
 		if err := json.Unmarshal(data, &a); err != nil {
 			return err
@@ -176,18 +181,25 @@ func (b *builder) addGitHub(r io.Reader) error {
 			}
 			var spans []advisory.Range
 			for _, rg := range affected.Ranges {
+				start := len(spans)
 				for _, ev := range rg.Events {
 					switch last := len(spans) - 1; {
 					case ev.Introduced == "0":
 						spans = append(spans, advisory.Range{})
 					case ev.Introduced != "":
 						spans = append(spans, advisory.Range{From: ev.Introduced})
-					case last < 0:
+					case last < start:
 						return errors.New("version range has no start")
+					case ev.Limit == "*":
+						continue
+					case ev.Limit != "":
+						spans[last].To = ev.Limit
 					case ev.Fixed != "":
 						spans[last].To = ev.Fixed
 					case ev.LastAffected != "":
 						spans[last].To, spans[last].ToInclusive = ev.LastAffected, true
+					default:
+						return errors.New("unknown version event")
 					}
 				}
 			}
@@ -205,6 +217,10 @@ func (b *builder) addGitHub(r io.Reader) error {
 		}
 		return nil
 	})
+	if err == nil && len(b.records) == before {
+		return errors.New("no reviewed package advisories")
+	}
+	return err
 }
 
 type friendsAdvisory struct {
@@ -227,7 +243,8 @@ func (b *builder) addFriendsOfPHP(r io.Reader) error {
 			}
 		}
 	}
-	return eachFile(r, func(name string) bool { return strings.HasSuffix(name, ".yaml") }, func(name string, data []byte) error {
+	seen := false
+	err := eachFile(r, func(name string) bool { return strings.HasSuffix(name, ".yaml") }, func(name string, data []byte) error {
 		var a friendsAdvisory
 		if err := yaml.Unmarshal(data, &a); err != nil {
 			return err
@@ -236,6 +253,7 @@ func (b *builder) addFriendsOfPHP(r io.Reader) error {
 		if !ok {
 			return nil
 		}
+		seen = true
 		for _, id := range []string{a.GHSA, a.CVE} {
 			if id != "" && known[strings.ToLower(pkg+"|"+id)] {
 				return nil
@@ -253,6 +271,9 @@ func (b *builder) addFriendsOfPHP(r io.Reader) error {
 			}
 			if err := a.Branches.Content[i].Decode(&branch); err != nil {
 				return err
+			}
+			if len(branch.Versions) == 0 {
+				return errors.New("branch has no constraints")
 			}
 			var span advisory.Range
 			for _, c := range branch.Versions {
@@ -275,6 +296,10 @@ func (b *builder) addFriendsOfPHP(r io.Reader) error {
 		b.add(rec)
 		return nil
 	})
+	if err == nil && !seen {
+		return errors.New("no Composer advisories")
+	}
+	return err
 }
 
 type wordfenceAdvisory struct {
@@ -300,8 +325,12 @@ type wordfenceAdvisory struct {
 
 func (b *builder) addWordfence(r io.Reader) error {
 	var feed map[string]wordfenceAdvisory
-	if err := json.NewDecoder(r).Decode(&feed); err != nil {
+	dec := json.NewDecoder(r)
+	if err := dec.Decode(&feed); err != nil {
 		return err
+	}
+	if err := dec.Decode(new(json.RawMessage)); !errors.Is(err, io.EOF) {
+		return errors.New("trailing Wordfence data")
 	}
 	notices := map[string]advisory.Source{}
 	any := func(v string) string {
@@ -337,6 +366,9 @@ func (b *builder) addWordfence(r io.Reader) error {
 				URL: "https://www.wordfence.com/threat-intel/vulnerabilities/id/" + a.ID}
 			for _, span := range slices.Sorted(maps.Keys(s.Affected)) {
 				v := s.Affected[span]
+				if v.From == "" || v.To == "" {
+					return fmt.Errorf("missing version bound for %s", a.ID)
+				}
 				rg := advisory.Range{From: any(v.From), To: any(v.To)}
 				rg.FromExclusive = rg.From != "" && !v.FromInclusive
 				rg.ToInclusive = rg.To != "" && v.ToInclusive
@@ -345,13 +377,9 @@ func (b *builder) addWordfence(r io.Reader) error {
 			b.add(rec)
 		}
 	}
-	if notices["defiant"].Name == "" {
+	if notices["defiant"].Name == "" || notices["mitre"].Name == "" {
 		return errors.New("no copyright notice in the data, and every copy must carry it")
 	}
-	for _, holder := range []string{"defiant", "mitre"} {
-		if notices[holder].Name != "" {
-			b.sources = append(b.sources, notices[holder])
-		}
-	}
+	b.sources = append(b.sources, notices["defiant"], notices["mitre"])
 	return nil
 }

@@ -15,7 +15,7 @@ Do not reuse keys between these paths. The package repositories use GPG because 
 | RPM packages and repository metadata | GPG | `CSM_GPG_SIGNING_KEY` | Published by `repo:publish`; operators use `gpgcheck=1` and `repo_gpgcheck=1`. |
 | Raw binaries, tarballs, `.deb`, `.rpm` siblings | Ed25519 | `CSM_SIGNING_KEY` | Detached `.sig` files for direct downloads and standalone scripts. |
 | YARA Forge rule ZIPs | Ed25519 | `CSM_SIGNING_KEY` | Signed by the `yara-forge-mirror` job; clients verify via `signatures.signing_key`. |
-| Vulnerability advisory feed | Ed25519 | `CSM_ADVISORY_SIGNING_KEY` | Signed by the `advisory-feed:publish` job with a key of its own; its public half is built into CSM. |
+| Vulnerability advisory feed | Ed25519 | `CSM_ADVISORY_SIGNING_KEY` | Signed by `advisory-feed:publish` with a separate key. |
 
 The preferred operator path is the signed APT/DNF repository documented in [Installation](installation.md).
 
@@ -63,14 +63,14 @@ APT verifies signed repository metadata through the `signed-by=` keyring. DNF ve
 
 ## Advisory feed
 
-A daily schedule with `ADVISORY_FEED=1` runs two jobs. `advisory-feed:build` downloads the [sources](supply-chain-advisories.md#the-downloaded-feed) and converts them. It never sees the signing key. `advisory-feed:publish` signs the result and keeps the last 7 versions on the mirror.
+Schedule `ADVISORY_FEED=1` on the protected default branch. The build downloads and converts the [sources](supply-chain-advisories.md#the-downloaded-feed). The publish job signs the result and keeps the last seven versions.
 
-Required protected and masked CI variables:
+Use protected GitLab variables with these exact environment scopes. Remove any wildcard copies before enabling the schedule. A project-wide signing variable would expose the key to the build job.
 
-| Variable | Purpose |
-|----------|---------|
-| `CSM_ADVISORY_SIGNING_KEY` | Ed25519 private key (PEM) that signs the feed. |
-| `WORDFENCE_API_KEY` | Reads the Wordfence Intelligence feed. |
+| Variable | Environment scope | Type and purpose |
+|----------|-------------------|------------------|
+| `CSM_ADVISORY_SIGNING_KEY` | `advisory-publish` | File containing the Ed25519 private key in PEM format. |
+| `WORDFENCE_API_KEY` | `advisory-build` | Masked variable for Wordfence Intelligence. |
 
 The build fails when a source is missing or much smaller than expected. Hosts then keep the feed they have, and `csm doctor` warns once it is too old.
 

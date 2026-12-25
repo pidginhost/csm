@@ -11,6 +11,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Security
 
+- CSM rejects altered advisory data and keeps newer advisories when downloads overlap.
 - One account can no longer delay PHP and WordPress checks for other sites.
 - CSM reports changes to root startup files, scheduled jobs, login settings, system services and preloaded libraries, including changes made while monitoring was stopped.
 - With file quarantine on, CSM takes new libraries that no package owns off the system preload list and records how to undo it.
@@ -25,7 +26,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Added
 
-- CSM now reports WordPress plugins and Composer and npm packages with published vulnerabilities, from a signed list it downloads daily.
+- With a verification key configured, CSM checks WordPress plugins and Composer and npm packages against daily signed advisories.
 - `csm doctor` now warns when vulnerability data is missing or out of date.
 - CSM now installs its ModSecurity rules on Apache and Nginx servers without cPanel, where ModSecurity is in use.
 - `csm doctor` now warns when ModSecurity runs without the CSM rules, or when they only log.
@@ -41,6 +42,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Fixed
 
+- Advisory findings account for prereleases, npm aliases and local overrides, and report fixes for the affected release.
 - Installing the certbot package on Debian or Ubuntu no longer raises a High alert for its unchanged cron job.
 - Checking a web client address before acting on its central listing no longer delays alerts.
 - Queued findings now survive a restart even when a subnet spray includes an invalid timestamp.

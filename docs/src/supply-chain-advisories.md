@@ -1,6 +1,6 @@
 # Vulnerability Advisories
 
-CSM compares installed WordPress plugins, `composer.lock` and `package-lock.json` with published security advisories. The daemon downloads them each day as one signed file. You can add your own file on top.
+CSM compares installed WordPress plugins, `composer.lock` and `package-lock.json` with published security advisories. With a signing key configured, the daemon downloads them each day as one signed file. You can add your own file on top.
 
 ## The downloaded feed
 
@@ -14,6 +14,8 @@ The project builds the feed daily from these sources:
 
 Every feed file names its sources with their licences and copyright notices.
 
+This build has no default advisory verification key. Until you configure `advisories.signing_key`, CSM cannot download the feed. Upgrades can start with the previous configuration.
+
 The first download starts 1 to 11 minutes after the daemon starts, then once a day. A failed download is tried again after an hour. CSM keeps the feed it has when:
 
 - the mirror cannot be reached
@@ -21,11 +23,11 @@ The first download starts 1 to 11 minutes after the daemon starts, then once a d
 - the file is damaged or too large
 - the file is older than the installed one. CSM also raises `signature_update_rollback`.
 
-A process without root, network or access to accounts reads the file after its signature is checked.
+A process without root, network or access to accounts reads the file after its signature is checked. CSM validates each returned record and checks the result against the digest in the signed download. Each check reads one complete version even during an update.
 
 Settings are under `advisories` in the [configuration](configuration.md). A host without outbound access can set `advisories.enabled: false`. It then uses the plugin list built into CSM and your own file. `csm doctor` warns when the feed is missing, damaged or older than `advisories.max_age`.
 
-To run your own mirror, set `advisories.url` and `advisories.signing_key`. Beside the version directories, the mirror needs a file named `latest` that holds the newest version. Each version needs `advisories.json.gz` and `advisories.json.gz.sig`. Version names are the UTC build time, such as `20261225T040000Z`.
+To run your own mirror, set `advisories.url` and `advisories.signing_key`. Beside the version directories, the mirror needs a file named `latest` that holds the newest version. Each version needs `advisories.json.gz` and `advisories.json.gz.sig`. Generate the feed with `scripts/advisory-feed` and sign the resulting file without recompressing it. Format 2 stores the SHA-256 digest of the installed records in the gzip extra field. Version names are the UTC build time, such as `20261225T040000Z`.
 
 ## Findings
 
@@ -36,7 +38,7 @@ To run your own mirror, set `advisories.url` and `advisories.signing_key`. Besid
 | `dependency_advisories` | Packages with an advisory, one finding per lockfile | High when one is rated critical, otherwise Warning | No |
 | `supply_chain_vuln` | A package that matches your own file, one finding per advisory | From the file | Yes |
 
-A lockfile lists what may be installed. It does not prove that a site runs the package.
+CSM checks npm aliases under the resolved package name. A lockfile lists what may be installed. It does not prove that a site runs the package.
 
 `detection.vulnerable_plugin_allow` silences one plugin version in both plugin checks.
 
@@ -79,7 +81,7 @@ The file is OSV-subset JSON:
 
 CSM flags a dependency version when it falls inside any range: `version >= introduced AND (fixed == "" OR version < fixed)`. `introduced: "0"` means "from the first release".
 
-CSM compares versions number by number. Pre-releases come before their release (`dev`, `alpha`, `beta`, `rc`), and patch levels such as `-p2` come after it. A leading `v` and build data (`+build`) are ignored.
+CSM compares versions number by number. For Composer and plugin advisories, pre-releases come before their release (`dev`, `alpha`, `beta`, `rc`) and patch levels such as `-p2` come after it. npm uses SemVer ordering, so `-p2` precedes the release and `-beta` precedes `-beta.0`. A leading `v` and build data (`+build`) are ignored.
 
 `ecosystem` takes one of these values:
 

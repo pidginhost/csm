@@ -111,9 +111,9 @@ func TestParseFeedRefusesHostileInput(t *testing.T) {
 		"not gzip":        []byte("{}"),
 		"not json":        gz("nope"),
 		"truncated":       good[:len(good)-6],
-		"trailing json":   gz(`{"format":1}{"format":1}`),
-		"newer format":    gz(`{"format":2,"generated":"2026-12-25T04:00:00Z"}`),
-		"bad record":      gz(`{"format":1,"generated":"2026-12-25T04:00:00Z","sources":[{"name":"a","license":"b"}],"advisories":[{"ecosystem":"npm"}]}`),
+		"trailing json":   gz(`{"format":2}{"format":1}`),
+		"newer format":    gz(`{"format":3,"generated":"2026-12-25T04:00:00Z"}`),
+		"bad record":      gz(`{"format":2,"generated":"2026-12-25T04:00:00Z","sources":[{"name":"a","license":"b"}],"advisories":[{"ecosystem":"npm"}]}`),
 		"trailing member": append(append([]byte{}, good...), gz("x")...),
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -123,7 +123,7 @@ func TestParseFeedRefusesHostileInput(t *testing.T) {
 		})
 	}
 	t.Run("decompression bomb", func(t *testing.T) {
-		bomb := gz(`{"format":1,"generated":"` + strings.Repeat(" ", maxFeedBytes+1))
+		bomb := gz(`{"format":2,"generated":"` + strings.Repeat(" ", maxFeedBytes+1))
 		if _, err := ParseFeed(bytes.NewReader(bomb)); !errors.Is(err, errTooLarge) {
 			t.Errorf("err = %v, want errTooLarge", err)
 		}
@@ -230,5 +230,24 @@ func BenchmarkLoad(b *testing.B) {
 		if _, err := ReadInstalled(bytes.NewReader(buf.Bytes()), func(Record) {}); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+func TestInstalledDetectsPrintableDamage(t *testing.T) {
+	var b bytes.Buffer
+	if err := WriteInstalled(&b, sampleFeed()); err != nil {
+		t.Fatal(err)
+	}
+	data := bytes.Replace(b.Bytes(), []byte("vendor/pkg"), []byte("vendor/bug"), 1)
+	if _, err := ReadInstalled(bytes.NewReader(data), func(Record) {}); err == nil {
+		t.Fatal("valid-looking corruption accepted")
+	}
+}
+
+func TestParseFeedChecksInstalledDigest(t *testing.T) {
+	data := signedForm(t, sampleFeed())
+	data[16] ^= 1
+	if _, err := ParseFeed(bytes.NewReader(data)); err == nil {
+		t.Fatal("feed with wrong installed digest accepted")
 	}
 }

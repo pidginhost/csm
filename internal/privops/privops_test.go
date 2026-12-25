@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"sort"
@@ -13,6 +14,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/pidginhost/csm/internal/advisory"
 	"github.com/pidginhost/csm/internal/config"
 )
 
@@ -77,6 +79,10 @@ func TestAntispamInventoryMatchesDaemonReconcile(t *testing.T) {
 // These expectations come from the runtime paths named below, not from the
 // matrix renderer. They pin claims that internal-consistency checks cannot.
 func TestInventoryMatchesRuntimeContracts(t *testing.T) {
+	cfg, err := config.LoadBytes([]byte("hostname: test\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	byID := map[string]Op{}
 	for _, op := range Operations() {
 		byID[op.ID] = op
@@ -102,7 +108,7 @@ func TestInventoryMatchesRuntimeContracts(t *testing.T) {
 		{"detect.account_databases", "checks/dbscan.go: db_object_scanning does not stop content scans", "", "", []Privilege{Root}, nil},
 		{"state.update_signatures", "daemon/daemon.go: signatureUpdater tests UpdateURL", "signatures.update_url", "\"\"", []Privilege{Root}, []string{"/opt/csm/rules"}},
 		{"state.update_forge", "daemon/daemon.go: signatureUpdater separately tests YaraForge.Enabled", "signatures.yara_forge.enabled", "false", []Privilege{Root}, []string{"/opt/csm/rules"}},
-		{"state.update_advisories", "daemon/daemon.go: advisoryUpdater starts only when AdvisoriesEnabled", "advisories.enabled", "false", []Privilege{Root}, []string{"/var/lib/csm/advisories"}},
+		{"state.update_advisories", "daemon/daemon.go: advisoryUpdater starts only when AdvisoriesEnabled", "advisories.enabled", "false", []Privilege{Root}, []string{filepath.Dir(advisory.Path(cfg.StatePath))}},
 		{"respond.clean_file", "checks/autoresponse.go: AutoQuarantineFiles also cleans PHP", "auto_response.enabled", "false", []Privilege{Root}, []string{"/home", "/tmp", "/var/tmp", "/dev/shm", "/var/spool/cron", "/opt/csm/quarantine"}},
 		{"respond.remove_privilege_bits", "checks/privilege_bits.go: AutoRemovePrivilegeBits starts the privilege-bits-worker transient unit", "auto_response.enforce_permissions", "false", []Privilege{Root}, []string{"filesystem:mode bits of files from the checked system packages"}},
 		{"respond.remove_preload_entry", "checks/preload_response.go: RespondToPreload starts the preload-worker transient unit", "auto_response.quarantine_files", "false", []Privilege{CapLinuxImmutable, Root}, []string{"/etc/ld.so.preload", "/var/lib/csm-hardening-undo"}},

@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -74,12 +73,7 @@ func CheckSupplyChain(ctx context.Context, cfg *config.Config, _ *state.Store) [
 	index := indexAdvisories(advisories)
 
 	var findings []alert.Finding
-	type scannedLock struct {
-		lockfile
-		pkgs []supplyChainPkg
-	}
-	var locks []scannedLock
-	wanted := map[string]bool{}
+	records := readAdvisoryFeed(ctx, "supply_chain", feed, nil)
 	for _, lock := range discoverLockfiles(ctx) {
 		if ctx != nil && ctx.Err() != nil {
 			break
@@ -96,20 +90,14 @@ func CheckSupplyChain(ctx context.Context, cfg *config.Config, _ *state.Store) [
 			continue
 		}
 		for _, p := range pkgs {
-			wanted[advisoryKey(p.Ecosystem, p.Name)] = true
 			for _, adv := range index[advisoryKey(p.Ecosystem, p.Name)] {
-				if versionVulnerable(p.Version, adv.Ranges) {
+				if p.affectedBy(adv) {
 					findings = append(findings, supplyChainFinding(lock.account, lock.path, p, adv))
 				}
 			}
 		}
-		locks = append(locks, scannedLock{lock, pkgs})
-	}
-
-	records := readAdvisoryFeed(ctx, "supply_chain", feed, wanted)
-	for _, lock := range locks {
-		if hits := lockfileHits(lock.pkgs, records, index); len(hits) > 0 {
-			findings = append(findings, dependencyAdvisoriesFinding(lock.lockfile, lock.pkgs[0].Ecosystem, hits))
+		if hits := lockfileHits(pkgs, records, index); len(hits) > 0 {
+			findings = append(findings, dependencyAdvisoriesFinding(lock, pkgs[0].Ecosystem, hits))
 		}
 	}
 	return findings
@@ -126,9 +114,9 @@ func lockfileHits(pkgs []supplyChainPkg, records advisoryIndex, operator map[str
 		}
 		seen[p] = true
 		own := operator[advisoryKey(p.Ecosystem, p.Name)]
-		hit, ok := matchAdvisories(p.Name, p.Version, records.of(p.Ecosystem, p.Name), comparePackageVersions, func(r advisory.Record) bool {
+		hit, ok := matchAdvisories(p.Name, p.Version, records.of(p.Ecosystem, p.Name), packageOrder(p.Ecosystem), func(r advisory.Record) bool {
 			return slices.ContainsFunc(own, func(a supplyChainAdvisory) bool {
-				return (a.ID == r.ID || a.ID != "" && a.ID == r.CVE) && versionVulnerable(p.Version, a.Ranges)
+				return (a.ID == r.ID || a.ID != "" && a.ID == r.CVE) && p.affectedBy(a)
 			})
 		})
 		if ok {
@@ -245,6 +233,8 @@ func parseComposerLock(data []byte) []supplyChainPkg {
 func parsePackageLock(data []byte) []supplyChainPkg {
 	var doc struct {
 		Packages map[string]struct {
+			Name    string `json:"name"`
+			Link    bool   `json:"link"`
 			Version string `json:"version"`
 		} `json:"packages"`
 		Dependencies map[string]packageLockDependency `json:"dependencies"`
@@ -263,8 +253,11 @@ func parsePackageLock(data []byte) []supplyChainPkg {
 	for _, path := range paths {
 		v := doc.Packages[path]
 		name := npmNameFromPackagesKey(path)
-		if name == "" || v.Version == "" {
+		if name == "" || v.Version == "" || v.Link {
 			continue
+		}
+		if v.Name != "" {
+			name = v.Name
 		}
 		out = append(out, supplyChainPkg{Ecosystem: "npm", Name: name, Version: v.Version})
 	}
@@ -287,6 +280,11 @@ func appendPackageLockV1Dependencies(out []supplyChainPkg, deps map[string]packa
 		sort.Strings(names)
 		for _, name := range names {
 			dep := cur[name]
+			if alias, ok := strings.CutPrefix(dep.Version, "npm:"); ok {
+				if at := strings.LastIndexByte(alias, '@'); at > 0 {
+					name, dep.Version = alias[:at], alias[at+1:]
+				}
+			}
 			if name != "" && dep.Version != "" {
 				out = append(out, supplyChainPkg{Ecosystem: "npm", Name: name, Version: dep.Version})
 			}
@@ -325,6 +323,13 @@ func npmNameFromPackagesKey(key string) string {
 	return ""
 }
 
+func (p supplyChainPkg) affectedBy(a supplyChainAdvisory) bool {
+	if p.Ecosystem == advisory.NPM {
+		return advisoryAffects(p.Version, feedRanges(a.Ranges), compareNPMVersions)
+	}
+	return versionVulnerable(p.Version, a.Ranges)
+}
+
 // versionVulnerable reports whether version falls inside any advisory
 // range: version >= introduced AND (fixed == "" OR version < fixed).
 // An empty/"0" introduced means "from the beginning".
@@ -345,50 +350,26 @@ func feedRanges(ranges []supplyChainAdvisoryRange) []advisory.Range {
 
 // semverCompare compares two dotted versions numerically segment by
 // segment, tolerating a leading "v" and ignoring any pre-release/build
-// suffix after the first "-" or "+". Returns -1, 0, or 1. Non-numeric
-// segments compare as 0 so a malformed version never panics.
+// suffix after the first "-" or "+". Returns -1, 0, or 1. Callers validate the numeric
+// parts first. Compare digits directly to avoid integer overflow.
 func semverCompare(a, b string) int {
-	as := semverSegments(a)
-	bs := semverSegments(b)
-	n := len(as)
-	if len(bs) > n {
-		n = len(bs)
+	core := func(v string) string {
+		v = strings.TrimLeft(strings.TrimSpace(v), "vV")
+		if i := strings.IndexAny(v, "-+"); i >= 0 {
+			v = v[:i]
+		}
+		return v
 	}
-	for i := 0; i < n; i++ {
-		var av, bv int
-		if i < len(as) {
-			av = as[i]
+	a, b = core(a), core(b)
+	for a != "" || b != "" {
+		x, ar, _ := strings.Cut(a, ".")
+		y, br, _ := strings.Cut(b, ".")
+		if c := compareNumbers(strings.TrimLeft(x, "0"), strings.TrimLeft(y, "0")); c != 0 {
+			return c
 		}
-		if i < len(bs) {
-			bv = bs[i]
-		}
-		if av < bv {
-			return -1
-		}
-		if av > bv {
-			return 1
-		}
+		a, b = ar, br
 	}
 	return 0
-}
-
-func semverSegments(v string) []int {
-	v = strings.TrimSpace(v)
-	v = strings.TrimPrefix(v, "v")
-	v = strings.TrimPrefix(v, "V")
-	if i := strings.IndexAny(v, "-+"); i >= 0 {
-		v = v[:i]
-	}
-	parts := strings.Split(v, ".")
-	out := make([]int, 0, len(parts))
-	for _, p := range parts {
-		n, err := strconv.Atoi(strings.TrimSpace(p))
-		if err != nil {
-			n = 0
-		}
-		out = append(out, n)
-	}
-	return out
 }
 
 func supplyChainFinding(account, lockPath string, p supplyChainPkg, adv supplyChainAdvisory) alert.Finding {
@@ -404,11 +385,8 @@ func supplyChainFinding(account, lockPath string, p supplyChainPkg, adv supplyCh
 		id = "advisory"
 	}
 	fixed := "no fixed version published"
-	for _, r := range adv.Ranges {
-		if r.Fixed != "" {
-			fixed = "fixed in " + r.Fixed
-			break
-		}
+	if r, ok := affectedRange(p.Version, feedRanges(adv.Ranges), packageOrder(p.Ecosystem)); ok && r.To != "" {
+		fixed = "fixed in " + r.To
 	}
 	return alert.Finding{
 		Severity: sev,

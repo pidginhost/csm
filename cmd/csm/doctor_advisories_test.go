@@ -69,3 +69,15 @@ func writeFeedFile(t *testing.T, cfg *config.Config, data []byte) {
 		t.Fatal(err)
 	}
 }
+
+func TestAdvisoryDoctorMissingKey(t *testing.T) {
+	cfg, err := config.LoadBytes([]byte("hostname: test\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.StatePath = t.TempDir()
+	cfg.Advisories.SigningKey = ""
+	if got := advisoryDoctorCheck(cfg, time.Now()); got.Status != "warn" || !strings.Contains(got.Fix, "advisories.signing_key") {
+		t.Errorf("missing key advice: %+v", got)
+	}
+}

@@ -205,3 +205,155 @@ func TestAdvisoryUpdateRequiresKeyAndReader(t *testing.T) {
 		t.Errorf("contacted the mirror: %v", m.hits)
 	}
 }
+
+func TestAdvisoryUpdateRejectsSubstitution(t *testing.T) {
+	m := newAdvisoryMirror(t)
+	m.publish(t, AdvisoryVersion(feedDay), feedDay, "kept")
+	if _, _, err := AdvisoryUpdate(t.Context(), m.opts); err != nil {
+		t.Fatal(err)
+	}
+	next := feedDay.Add(time.Hour)
+	m.publish(t, AdvisoryVersion(next), next, "real")
+	m.opts.Read = func(_ context.Context, f *os.File) ([]byte, advisory.Header, error) {
+		feed, err := advisory.ParseFeed(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		feed.Records[0].Package = "fake"
+		var b bytes.Buffer
+		if err = advisory.WriteInstalled(&b, feed); err != nil {
+			t.Fatal(err)
+		}
+		head, err := advisory.ReadInstalled(bytes.NewReader(b.Bytes()), func(advisory.Record) {})
+		return b.Bytes(), head, err
+	}
+	if _, updated, err := AdvisoryUpdate(t.Context(), m.opts); err == nil || updated || m.installed(t) != "kept" {
+		t.Fatalf("accepted substituted worker reply: updated=%v, err=%v", updated, err)
+	}
+}
+
+func TestAdvisoryUpdateRechecksRollbackAtInstall(t *testing.T) {
+	m := newAdvisoryMirror(t)
+	newer := newAdvisoryMirror(t)
+	newer.opts.StatePath = m.opts.StatePath
+	next := feedDay.Add(time.Hour)
+	newer.publish(t, AdvisoryVersion(next), next, "new")
+	m.publish(t, AdvisoryVersion(feedDay), feedDay, "old")
+	read := m.opts.Read
+	m.opts.Read = func(ctx context.Context, f *os.File) ([]byte, advisory.Header, error) {
+		if _, updated, err := AdvisoryUpdate(ctx, newer.opts); err != nil || !updated {
+			t.Fatalf("concurrent update failed: %v", err)
+		}
+		return read(ctx, f)
+	}
+	if _, updated, err := AdvisoryUpdate(t.Context(), m.opts); !errors.Is(err, ErrUpdateRollback) || updated || m.installed(t) != "new" {
+		t.Fatalf("stale update: updated=%v, err=%v", updated, err)
+	}
+}
+
+func TestAdvisoryUpdateCancellation(t *testing.T) {
+	m := newAdvisoryMirror(t)
+	m.publish(t, AdvisoryVersion(feedDay), feedDay, "one")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, updated, err := AdvisoryUpdate(ctx, m.opts); !errors.Is(err, context.Canceled) || updated || len(m.hits) != 0 {
+		t.Fatalf("cancelled update: updated=%v, err=%v, hits=%v", updated, err, m.hits)
+	}
+}
+
+func TestAdvisoryUpdateRefusesUnreadableState(t *testing.T) {
+	m := newAdvisoryMirror(t)
+	m.publish(t, AdvisoryVersion(feedDay), feedDay, "one")
+	if err := os.MkdirAll(advisory.Path(m.opts.StatePath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := AdvisoryUpdate(t.Context(), m.opts); err == nil || len(m.hits) != 0 {
+		t.Fatalf("failed to distinguish I/O errors from damaged data: err=%v, hits=%v", err, m.hits)
+	}
+}
+
+func TestAdvisoryUpdateUsesAuthenticatedBuildTime(t *testing.T) {
+	m := newAdvisoryMirror(t)
+	m.publish(t, AdvisoryVersion(feedDay), feedDay, "latest")
+	if _, _, err := AdvisoryUpdate(t.Context(), m.opts); err != nil {
+		t.Fatal(err)
+	}
+	old := feedDay.Add(-time.Hour)
+	m.publish(t, AdvisoryVersion(old), old, "old")
+	read := m.opts.Read
+	m.opts.Read = func(ctx context.Context, f *os.File) ([]byte, advisory.Header, error) {
+		body, head, err := read(ctx, f)
+		head.Generated = feedDay.Add(time.Hour)
+		return body, head, err
+	}
+	if _, updated, err := AdvisoryUpdate(t.Context(), m.opts); !errors.Is(err, ErrUpdateRollback) || updated || m.installed(t) != "latest" {
+		t.Fatalf("used a separate build time: updated=%v, err=%v", updated, err)
+	}
+}
+
+func TestAdvisoryUpdateRestoresAfterDirectorySyncFailure(t *testing.T) {
+	m := newAdvisoryMirror(t)
+	m.publish(t, AdvisoryVersion(feedDay), feedDay, "kept")
+	if _, _, err := AdvisoryUpdate(t.Context(), m.opts); err != nil {
+		t.Fatal(err)
+	}
+	path := advisory.Path(m.opts.StatePath)
+	before, statErr := os.Stat(path)
+	if statErr != nil {
+		t.Fatal(statErr)
+	}
+	next := feedDay.Add(time.Hour)
+	m.publish(t, AdvisoryVersion(next), next, "new")
+	write := advisoryAtomicWrite
+	t.Cleanup(func() { advisoryAtomicWrite = write })
+	syncFailure := errors.New("directory sync failed")
+	advisoryAtomicWrite = func(path string, mode os.FileMode, body []byte) error {
+		if err := write(path, mode, body); err != nil {
+			return err
+		}
+		return syncFailure
+	}
+	head, changed, err := AdvisoryUpdate(t.Context(), m.opts)
+	if !errors.Is(err, syncFailure) || changed || !head.Generated.Equal(feedDay) || m.installed(t) != "kept" {
+		t.Fatalf("after rename: installed=%q changed=%v err=%v", m.installed(t), changed, err)
+	}
+	after, statErr := os.Stat(path)
+	if statErr != nil || !os.SameFile(before, after) {
+		t.Error("recovery requires rewriting the old feed on a failing disk")
+	}
+}
+
+func TestAdvisoryUpdateKeepsRecoveryCopyIfRestoreFails(t *testing.T) {
+	m := newAdvisoryMirror(t)
+	m.publish(t, AdvisoryVersion(feedDay), feedDay, "kept")
+	if _, _, err := AdvisoryUpdate(t.Context(), m.opts); err != nil {
+		t.Fatal(err)
+	}
+	path := advisory.Path(m.opts.StatePath)
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := feedDay.Add(time.Hour)
+	m.publish(t, AdvisoryVersion(next), next, "new")
+	write := advisoryAtomicWrite
+	t.Cleanup(func() { advisoryAtomicWrite = write })
+	advisoryAtomicWrite = func(path string, _ os.FileMode, _ []byte) error {
+		if removeErr := os.Remove(path); removeErr != nil {
+			t.Fatal(removeErr)
+		}
+		if mkdirErr := os.Mkdir(path, 0700); mkdirErr != nil {
+			t.Fatal(mkdirErr)
+		}
+		return errors.New("disk error")
+	}
+	_, changed, err := AdvisoryUpdate(t.Context(), m.opts)
+	copies, globErr := filepath.Glob(filepath.Join(filepath.Dir(path), ".previous.*", "feed.bin"))
+	if err == nil || changed || globErr != nil || len(copies) != 1 {
+		t.Fatalf("recovery copies=%v err=%v changed=%v", copies, err, changed)
+	}
+	kept, statErr := os.Stat(copies[0])
+	if statErr != nil || !os.SameFile(before, kept) {
+		t.Error("wrong recovery copy")
+	}
+}

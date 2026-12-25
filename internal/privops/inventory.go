@@ -64,7 +64,7 @@ var operations = []Op{
 		Risk:       RiskObserve,
 		Summary:    "download and verify vulnerability advisories, and have a parse worker read them",
 		Privileges: []Privilege{Root}, Trigger: Automatic,
-		Writes:     []string{"/var/lib/csm/advisories"},
+		Writes:     []string{"/var/lib/csm/state/advisories"},
 		DisableKey: "advisories.enabled", DisableValue: "false",
 		WithoutPrivilege: "only the plugin list built into CSM and the operator's own advisory file are used",
 	},

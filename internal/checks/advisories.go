@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"io"
 	"os"
 	"regexp"
 	"slices"
@@ -53,15 +52,17 @@ func openAdvisoryFeed(ctx context.Context, owner string, cfg *config.Config) *os
 }
 
 // readAdvisoryFeed reads the advisories of the wanted packages and closes f.
-// A damaged feed leaves the check incomplete, which keeps its last findings.
+// A nil selection indexes all dependencies, so scans can release each lockfile
+// before opening the next one. A damaged feed leaves the check incomplete
+// so it keeps its last findings.
 func readAdvisoryFeed(ctx context.Context, owner string, f *os.File, wanted map[string]bool) advisoryIndex {
 	if f == nil {
 		return nil
 	}
 	defer func() { _ = f.Close() }()
 	ix := advisoryIndex{}
-	_, err := advisory.ReadInstalled(io.LimitReader(f, advisory.MaxInstalledBytes), func(r advisory.Record) {
-		if key := advisoryKey(r.Ecosystem, r.Package); wanted[key] {
+	_, err := advisory.ReadInstalled(f, func(r advisory.Record) {
+		if key := advisoryKey(r.Ecosystem, r.Package); wanted[key] || wanted == nil && r.Ecosystem != advisory.WordPressPlugin {
 			ix[key] = append(ix[key], r)
 		}
 	})
@@ -105,41 +106,97 @@ func advisoryAffects(version string, ranges []advisory.Range, order versionOrder
 }
 
 var (
-	releaseVersion = regexp.MustCompile(`^[vV]?(\d+(?:\.\d+)*)(.*)$`)
-	versionSuffix  = regexp.MustCompile(`^[-._]?([a-z]*)[-._]?((?:\d+(?:\.\d+)*)?)(.*)$`)
-	// Composer's stability order, which npm's names sort into as well.
-	suffixRank = map[string]int{"dev": 0, "alpha": 1, "a": 1, "beta": 2, "b": 2, "rc": 3, "stable": 4, "patch": 5, "pl": 5, "p": 5}
+	releaseVersion = regexp.MustCompile(`^[vV]?(\d+(?:\.\d+)*)([-._]?[a-zA-Z]+(?:[-._]?\d+(?:\.\d+)*)?(?:-dev)?|[-_]\d+(?:\.\d+)*)?(?:\+[a-zA-Z0-9._-]+)?$`)
+	versionSuffix  = regexp.MustCompile(`^[-._]?([a-z]*)[-._]?(.*)$`)
+	suffixRank     = map[string]int{"dev": 0, "alpha": 1, "a": 1, "beta": 2, "b": 2, "rc": 3, "stable": 4, "patch": 5, "pl": 5, "p": 5}
+	npmVersion     = regexp.MustCompile(`^[vV]?(\d+(?:\.\d+){0,2})(?:-([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*))?(?:\+[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?$`)
 )
 
 const releaseRank = 4
 
-// comparePackageVersions orders Composer and npm versions, pre-releases and
-// patch levels included. Branches and links have no order.
-// shortcut: other suffixes, npm's canary for one, rank with alpha; give npm its own order if it lists two of them for one package
+func packageOrder(ecosystem string) versionOrder {
+	if ecosystem == advisory.NPM {
+		return compareNPMVersions
+	}
+	return comparePackageVersions
+}
+
+// npm orders pre-release identifiers separately. A number precedes a word,
+// and a shorter list precedes a longer list with the same prefix.
+func compareNPMVersions(a, b string) (int, bool) {
+	x, y := npmVersion.FindStringSubmatch(a), npmVersion.FindStringSubmatch(b)
+	if x == nil || y == nil {
+		return 0, false
+	}
+	if c := semverCompare(x[1], y[1]); c != 0 {
+		return c, true
+	}
+	left, right := x[2], y[2]
+	if left == "" || right == "" {
+		return strings.Compare(right, left), true
+	}
+	for left != "" && right != "" {
+		l, lrest, _ := strings.Cut(left, ".")
+		r, rrest, _ := strings.Cut(right, ".")
+		ln, lt := versionNumber(l)
+		rn, rt := versionNumber(r)
+		switch {
+		case lt == "" && rt == "":
+			if c := compareNumbers(ln, rn); c != 0 {
+				return c, true
+			}
+		case lt == "":
+			return -1, true
+		case rt == "":
+			return 1, true
+		case l != r:
+			return strings.Compare(l, r), true
+		}
+		left, right = lrest, rrest
+	}
+	return strings.Compare(left, right), true
+}
+
+// comparePackageVersions orders PHP releases, including patch levels.
+// Branches and links have no order.
 func comparePackageVersions(a, b string) (int, bool) {
 	baseA, rankA, numA, okA := splitPackageVersion(a)
 	baseB, rankB, numB, okB := splitPackageVersion(b)
 	if !okA || !okB {
 		return 0, false
 	}
-	return cmp.Or(semverCompare(baseA, baseB), cmp.Compare(rankA, rankB), semverCompare(numA, numB)), true
+	order := cmp.Or(semverCompare(baseA, baseB), cmp.Compare(rankA, rankB), semverCompare(numA, numB))
+	if order == 0 {
+		// A development snapshot of a beta or RC precedes that build.
+		dev := func(v string) bool {
+			v, _, _ = strings.Cut(v, "+")
+			return strings.HasSuffix(strings.ToLower(v), "-dev")
+		}
+		if dev(a) != dev(b) {
+			if dev(a) {
+				return -1, true
+			}
+			return 1, true
+		}
+	}
+	return order, true
 }
 
 func splitPackageVersion(v string) (base string, rank int, number string, ok bool) {
-	m := releaseVersion.FindStringSubmatch(strings.TrimSpace(v))
+	m := releaseVersion.FindStringSubmatch(v)
 	if m == nil {
 		return "", 0, "", false
 	}
-	suffix, _, _ := strings.Cut(strings.ToLower(m[2]), "+")
+	suffix := strings.ToLower(m[2])
 	if suffix == "" {
 		return m[1], releaseRank, "0", true
 	}
-	s := versionSuffix.FindStringSubmatch(suffix)
-	if s == nil || s[1] == "x" || s[1] == "" && s[2] == "" {
+	s := versionSuffix.FindStringSubmatch(strings.TrimSuffix(suffix, "-dev"))
+	if s[1] == "x" {
 		return "", 0, "", false
 	}
 	rank, known := suffixRank[s[1]]
-	if !known {
+	if !known && suffix != "-dev" {
 		rank = suffixRank["alpha"]
 	}
 	return m[1], rank, cmp.Or(s[2], "0"), true
@@ -150,7 +207,7 @@ func splitPackageVersion(v string) (base string, rank int, number string, ok boo
 type installedHit struct {
 	name, version, note string
 	records             []advisory.Record
-	fixes               []string // per record; empty when no fix is known
+	bounds              []advisory.Range // one matched range per record
 }
 
 func matchAdvisories(name, version string, records []advisory.Record, order versionOrder, skip func(advisory.Record) bool) (installedHit, bool) {
@@ -160,12 +217,8 @@ func matchAdvisories(name, version string, records []advisory.Record, order vers
 		if !ok || skip != nil && skip(r) {
 			continue
 		}
-		fix := covered.To
-		if fix != "" && covered.ToInclusive {
-			fix = "a version above " + fix
-		}
 		hit.records = append(hit.records, r)
-		hit.fixes = append(hit.fixes, fix)
+		hit.bounds = append(hit.bounds, covered)
 	}
 	return hit, len(hit.records) > 0
 }
@@ -183,7 +236,7 @@ func (h installedHit) worst() string {
 }
 
 // lines describes the hit, worst advisory first.
-func (h installedHit) lines() []string {
+func (h installedHit) lines(limit int) []string {
 	out := []string{fmt.Sprintf("%s %s%s", h.name, h.version, h.note)}
 	order := make([]int, len(h.records))
 	for i := range order {
@@ -192,11 +245,13 @@ func (h installedHit) lines() []string {
 	slices.SortStableFunc(order, func(a, b int) int {
 		return cmp.Compare(advisorySeverityRank[h.records[b].Severity], advisorySeverityRank[h.records[a].Severity])
 	})
-	for _, i := range order {
+	for _, i := range order[:min(len(order), limit-1)] {
 		r := h.records[i]
 		fix := "no fixed version is known"
-		if h.fixes[i] != "" {
-			fix = "fixed in " + h.fixes[i]
+		if bound := h.bounds[i]; bound.ToInclusive && bound.To != "" {
+			fix = "affected through " + bound.To
+		} else if bound.To != "" {
+			fix = "fixed in " + bound.To
 		}
 		out = append(out, strings.TrimSpace(fmt.Sprintf("  - %s [%s] %s; %s %s", r.Name(), cmp.Or(r.Severity, "unrated"), cmp.Or(r.Title, "no description"), fix, r.URL)))
 	}
@@ -220,11 +275,15 @@ func hitLines(hits []installedHit) string {
 			cmp.Compare(a.name, b.name), cmp.Compare(a.version, b.version))
 	})
 	var lines []string
+	total := 0
 	for _, h := range hits {
-		lines = append(lines, h.lines()...)
+		total += 1 + len(h.records)
+		if len(lines) < maxAdvisoryLines {
+			lines = append(lines, h.lines(maxAdvisoryLines-len(lines))...)
+		}
 	}
-	if len(lines) > maxAdvisoryLines {
-		lines = append(lines[:maxAdvisoryLines:maxAdvisoryLines], fmt.Sprintf("%d more lines not shown", len(lines)-maxAdvisoryLines))
+	if total > len(lines) {
+		lines = append(lines, fmt.Sprintf("%d more lines not shown", total-len(lines)))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -252,11 +311,12 @@ func dependencyAdvisoriesFinding(lock lockfile, ecosystem string, hits []install
 // evaluatePluginAdvisories matches the plugin inventory against the feed. The
 // first result holds plugins WordPress loads that a critical advisory covers,
 // the second one finding per site for the rest.
-func evaluatePluginAdvisories(sites map[string]store.SitePlugins, records advisoryIndex, builtIn []pluginVuln, allow map[string]bool) ([]vulnMatch, []alert.Finding) {
+func evaluatePluginAdvisories(sites map[string]store.SitePlugins, records, own advisoryIndex, builtIn []pluginVuln, allow map[string]bool) ([]vulnMatch, []alert.Finding) {
 	// The built-in list also knows what is exploited and what CSM filters.
-	covered := make(map[string]bool, len(builtIn))
+	covered := make(map[string][]pluginVuln, len(builtIn))
 	for _, v := range builtIn {
-		covered[advisoryKey(v.Slug, v.CVE)] = true
+		key := advisoryKey(v.Slug, v.CVE)
+		covered[key] = append(covered[key], v)
 	}
 	var urgent []vulnMatch
 	var rest []alert.Finding
@@ -266,9 +326,16 @@ func evaluatePluginAdvisories(sites map[string]store.SitePlugins, records adviso
 			if allow[vulnAllowKey(p.Slug, p.InstalledVersion)] {
 				continue
 			}
-			hit, ok := matchAdvisories(p.Slug, p.InstalledVersion, records.of(advisory.WordPressPlugin, p.Slug), comparePluginVersions,
-				func(r advisory.Record) bool { return r.CVE != "" && covered[advisoryKey(p.Slug, r.CVE)] })
-			if !ok {
+			skipBuiltIn := func(r advisory.Record) bool {
+				return slices.ContainsFunc(covered[advisoryKey(p.Slug, r.Name())], func(v pluginVuln) bool { return matchPluginVuln(p.InstalledVersion, v) })
+			}
+			local, _ := matchAdvisories(p.Slug, p.InstalledVersion, own.of(advisory.WordPressPlugin, p.Slug), comparePackageVersions, skipBuiltIn)
+			hit, _ := matchAdvisories(p.Slug, p.InstalledVersion, records.of(advisory.WordPressPlugin, p.Slug), comparePackageVersions, func(r advisory.Record) bool {
+				return skipBuiltIn(r) || slices.ContainsFunc(local.records, func(a advisory.Record) bool { return a.ID == r.ID || a.ID == r.CVE })
+			})
+			hit.records = append(hit.records, local.records...)
+			hit.bounds = append(hit.bounds, local.bounds...)
+			if len(hit.records) == 0 {
 				continue
 			}
 			active := vulnPluginActive(p.Status)
@@ -290,18 +357,28 @@ func evaluatePluginAdvisories(sites map[string]store.SitePlugins, records adviso
 
 func criticalPluginFinding(wpPath string, site store.SitePlugins, hit installedHit) alert.Finding {
 	var names []string
-	target := ""
+	var target advisory.Range
+	unfixed := false
 	for i, r := range hit.records {
 		if r.Severity == "critical" {
 			names = append(names, r.Name())
 		}
-		if c, ok := comparePluginVersions(hit.fixes[i], target); target == "" || ok && c > 0 {
-			target = hit.fixes[i]
+		bound := hit.bounds[i]
+		if bound.To == "" {
+			unfixed = true
+			continue
+		}
+		if c, _ := comparePackageVersions(bound.To, target.To); target.To == "" || c > 0 || c == 0 && bound.ToInclusive {
+			target = bound
 		}
 	}
 	remedy := "remove the plugin or replace it"
-	if target != "" && !slices.Contains(hit.fixes, "") {
-		remedy = "update to " + target + " or newer, or remove the plugin"
+	if !unfixed {
+		if target.ToInclusive {
+			remedy = "update to a version above " + target.To + " or remove the plugin"
+		} else {
+			remedy = "update to " + target.To + " or newer, or remove the plugin"
+		}
 	}
 	extra := ""
 	if len(names) > 1 {

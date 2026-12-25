@@ -296,3 +296,117 @@ func TestPluginAllowlistAndOperatorFileApplyToFeed(t *testing.T) {
 		t.Fatalf("findings = %+v", got)
 	}
 }
+
+func TestPluginAdvisoryPrecedencePerVersion(t *testing.T) {
+	const own = `{"advisories":[{"ecosystem":"wordpress-plugin","package":"shop","id":"CVE-1","summary":"local","severity":"medium","ranges":[{"fixed":"2"}]}]}`
+	cfg := advisoryState(t, own, pluginRecord("shop", "CVE-1", "critical", "3"),
+		pluginRecord("ultimate-member", "CVE-2023-3460", "critical", "3"))
+	got := feedPluginFindings(t, cfg,
+		store.SitePluginEntry{Slug: "shop", InstalledVersion: "1", Status: "active"},
+		store.SitePluginEntry{Slug: "ultimate-member", InstalledVersion: "2.9", Status: "active"})
+	if group := got["plugin_advisories"]; len(group) != 1 || !strings.Contains(group[0].Details, "local") || strings.Contains(group[0].Details, "Problem in shop") {
+		t.Errorf("missing operator override: %+v", got)
+	}
+	if urgent := got["vulnerable_plugins"]; len(urgent) != 1 || !strings.Contains(urgent[0].Message, "ultimate-member") {
+		t.Errorf("built-in suppressed another range: %+v", urgent)
+	}
+}
+
+func TestCriticalPluginInclusiveRemedy(t *testing.T) {
+	a := pluginRecord("shop", "CVE-1", "critical", "2")
+	b := pluginRecord("shop", "CVE-2", "critical", "3")
+	b.Ranges[0].ToInclusive = true
+	cfg := advisoryState(t, "", a, b)
+	got := feedPluginFindings(t, cfg, store.SitePluginEntry{Slug: "shop", InstalledVersion: "1", Status: "active"})["vulnerable_plugins"]
+	if len(got) != 1 || !strings.Contains(got[0].Details, "Remediate: update to a version above 3") {
+		t.Errorf("remedy leaves a vulnerable version: %+v", got)
+	}
+}
+
+func TestAdvisoryVersionBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		eco, version, fix string
+		affected          bool
+	}{
+		{"composer", "99999999999999999999.0", "2", false},
+		{"composer", "1.2.3-beta1-dev", "1.2.3-beta1", true},
+		{"composer", "1.2.3-rc1\nforged", "2", false},
+		{"npm", "2.0.0-beta", "2.0.0-beta.0", true},
+		{"npm", "2.0.0-beta.11", "2.0.0-beta.2", false},
+		{"npm", "2.0.0-rc.1", "2.0.0-rc.1.0", true},
+		{"npm", "2.0.0-0", "2.0.0-alpha", true},
+		{"npm", "2.0.0-p1", "2.0.0", true},
+		{"npm", "2.0.0-beta.1+build", "2.0.0-beta.1", false},
+		{"npm", "2.0.0-rc.1+build\nforged", "3", false},
+	} {
+		p := supplyChainPkg{tc.eco, "test", tc.version}
+		r := advisory.Record{Ecosystem: tc.eco, Package: p.Name, ID: "CVE-1", Ranges: []advisory.Range{{To: tc.fix}}}
+		got := lockfileHits([]supplyChainPkg{p}, advisoryIndex{advisoryKey(tc.eco, p.Name): {r}}, nil)
+		if (len(got) > 0) != tc.affected {
+			t.Errorf("%+v: %d hits", tc, len(got))
+		}
+	}
+}
+
+func TestFeedSnapshotSurvivesReplacement(t *testing.T) {
+	cfg := advisoryState(t, "", composerRecord("vendor/pkg", "old", "high", "2"))
+	f := openAdvisoryFeed(t.Context(), "supply_chain", cfg)
+	newer := advisoryState(t, "", composerRecord("vendor/pkg", "new", "high", "3"))
+	if err := os.Rename(advisory.Path(newer.StatePath), advisory.Path(cfg.StatePath)); err != nil {
+		t.Fatal(err)
+	}
+	key := advisoryKey("composer", "vendor/pkg")
+	for _, want := range []string{"old", "new"} {
+		if want == "new" {
+			f = openAdvisoryFeed(t.Context(), "supply_chain", cfg)
+		}
+		records := readAdvisoryFeed(t.Context(), "supply_chain", f, map[string]bool{key: true})[key]
+		if len(records) != 1 || records[0].CVE != want {
+			t.Fatalf("want %s, got %+v", want, records)
+		}
+	}
+}
+
+func TestPluginFeedPrerelease(t *testing.T) {
+	cfg := advisoryState(t, "", pluginRecord("shop", "CVE-1", "critical", "2.0"))
+	got := feedPluginFindings(t, cfg, store.SitePluginEntry{Slug: "shop", InstalledVersion: "2.0-RC1", Status: "active"})
+	if len(got["vulnerable_plugins"]) != 1 {
+		t.Errorf("release candidate missed: %+v", got)
+	}
+}
+
+func TestAdvisoryPackageAliasesAndLinks(t *testing.T) {
+	for _, lock := range []string{
+		`{"packages":{"node_modules/alias":{"name":"@scope/real","version":"1.0.0"},"node_modules/link":{"link":true,"version":"2.0.0"}}}`,
+		`{"dependencies":{"alias":{"version":"npm:@scope/real@1.0.0"}}}`,
+	} {
+		got := parsePackageLock([]byte(lock))
+		if len(got) != 1 || got[0].Name != "@scope/real" || got[0].Version != "1.0.0" {
+			t.Errorf("resolved packages: %+v", got)
+		}
+	}
+}
+
+func TestOperatorAndFeedUseSameNPMOrder(t *testing.T) {
+	p := supplyChainPkg{"npm", "pkg", "2.0.0-beta"}
+	a := supplyChainAdvisory{Ecosystem: p.Ecosystem, Package: p.Name, ID: "CVE-1", Ranges: []supplyChainAdvisoryRange{{Fixed: "1"}, {Introduced: "2.0.0-alpha", Fixed: "2.0.0-beta.0"}}}
+	r := advisory.Record{Ecosystem: p.Ecosystem, Package: p.Name, ID: a.ID, Ranges: []advisory.Range{{To: "3"}}}
+	key := advisoryKey(p.Ecosystem, p.Name)
+	if got := lockfileHits([]supplyChainPkg{p}, advisoryIndex{key: {r}}, map[string][]supplyChainAdvisory{key: {a}}); len(got) != 0 {
+		t.Errorf("repeated operator advisory: %+v", got)
+	}
+	if got := supplyChainFinding("alice", "package-lock.json", p, a); !strings.Contains(got.Details, "fixed in 2.0.0-beta.0") {
+		t.Errorf("wrong branch: %s", got.Details)
+	}
+}
+
+func TestAdvisoryLinesCountOmittedMatches(t *testing.T) {
+	hits := make([]installedHit, maxAdvisoryLines+5)
+	for i := range hits {
+		hits[i] = installedHit{name: "pkg", version: "1", records: []advisory.Record{{ID: "CVE-1", Severity: "high"}}, bounds: []advisory.Range{{To: "2"}}}
+	}
+	got := hitLines(hits)
+	if strings.Count(got, "CVE-1") != maxAdvisoryLines/2 || !strings.HasSuffix(got, "60 more lines not shown") {
+		t.Errorf("wrong truncation: %s", got)
+	}
+}

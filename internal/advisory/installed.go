@@ -2,6 +2,7 @@ package advisory
 
 import (
 	"bufio"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -12,7 +13,7 @@ import (
 
 // magic starts the installed form: length-prefixed fields, so that root reads
 // no JSON or compressed data that came from the network.
-const magic = "CSM advisories 1\n"
+const magic = "CSM advisories 2\n"
 
 // Header describes an installed feed.
 type Header struct {
@@ -23,11 +24,34 @@ type Header struct {
 
 // WriteInstalled writes f in the installed form.
 func WriteInstalled(w io.Writer, f Feed) error {
-	if err := f.validate(); err != nil {
+	sum, err := installedDigest(f)
+	if err != nil {
 		return err
 	}
+	if _, err = io.WriteString(w, magic); err != nil {
+		return err
+	}
+	if _, err = w.Write(sum); err != nil {
+		return err
+	}
+	return writeRecords(w, f)
+}
+
+// The signed download and the installed file carry the same digest. Hash in
+// a separate pass so the worker never buffers a second copy of the records.
+func installedDigest(f Feed) ([]byte, error) {
+	if err := f.validate(); err != nil {
+		return nil, err
+	}
+	h := sha256.New()
+	if err := writeRecords(h, f); err != nil {
+		return nil, err
+	}
+	return h.Sum(nil), nil
+}
+
+func writeRecords(w io.Writer, f Feed) error {
 	e := encoder{w: bufio.NewWriter(w)}
-	_, _ = e.w.WriteString(magic)
 	e.num(uint64(f.Generated.Unix())) // #nosec G115 -- validate requires a positive time.
 	e.num(uint64(len(f.Sources)))
 	for _, s := range f.Sources {
@@ -70,11 +94,16 @@ func (e *encoder) text(fields ...string) {
 // checked again. An error means the data is damaged, and records already
 // visited must be discarded.
 func ReadInstalled(r io.Reader, visit func(Record)) (Header, error) {
-	d := decoder{r: bufio.NewReader(r)}
-	head := make([]byte, len(magic))
-	if _, err := io.ReadFull(d.r, head); err != nil || string(head) != magic {
+	var prefix [len(magic) + sha256.Size]byte
+	if _, err := io.ReadFull(r, prefix[:]); err != nil {
+		return Header{}, fmt.Errorf("read advisory header: %w", err)
+	}
+	if string(prefix[:len(magic)]) != magic {
 		return Header{}, errors.New("not an installed advisory feed")
 	}
+	hsh := sha256.New()
+	body := &io.LimitedReader{R: r, N: MaxInstalledBytes + 1 - int64(len(prefix))}
+	d := decoder{r: bufio.NewReader(io.TeeReader(body, hsh))}
 	h := Header{Generated: time.Unix(int64(d.num(1<<40)), 0).UTC(), Counts: map[string]int{}} // #nosec G115 -- bounded by num.
 	// A one-record feed carries the header checks: time, sources and count.
 	for range d.num(maxSources) {
@@ -106,8 +135,16 @@ func ReadInstalled(r io.Reader, visit func(Record)) (Header, error) {
 	if n == 0 {
 		return Header{}, errors.New("advisory feed holds no advisories")
 	}
-	if _, err := d.r.ReadByte(); !errors.Is(err, io.EOF) {
+	if _, err := d.r.ReadByte(); err == nil {
 		return Header{}, errors.New("advisory feed has trailing data")
+	} else if !errors.Is(err, io.EOF) {
+		return Header{}, err
+	}
+	if body.N == 0 {
+		return Header{}, errTooLarge
+	}
+	if string(hsh.Sum(nil)) != string(prefix[len(magic):]) {
+		return Header{}, errors.New("advisory feed checksum mismatch")
 	}
 	return h, nil
 }
@@ -154,5 +191,5 @@ func Load(statePath string, visit func(Record)) (Header, error) {
 		return Header{}, err
 	}
 	defer func() { _ = f.Close() }()
-	return ReadInstalled(io.LimitReader(f, MaxInstalledBytes), visit)
+	return ReadInstalled(f, visit)
 }
