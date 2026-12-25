@@ -10,17 +10,16 @@ import (
 
 func TestWritePathDistinctConstants(t *testing.T) {
 	for name, src := range map[string]string{
-		"unknown namespace binding": `namespace A; file_put_contents(P,curl_exec($c)); include \P;`,
-		"unknown relative binding":  `namespace A; file_put_contents(P,curl_exec($c)); include namespace\P;`,
-		"namespace shadows global":  `namespace A; define('P','/a'); const P='/b'; file_put_contents(P,curl_exec($c)); include \P;`,
-		"global write":              `namespace A; define('A\P','/a'); file_put_contents(\P,curl_exec($c)); include P;`,
-		"qualified name":            `namespace A; file_put_contents(B\P,curl_exec($c)); include \B\P;`,
-		"constant import":           `use const Lib\P; file_put_contents(\P,curl_exec($c)); include P;`,
-		"namespace alias":           `use Lib as B; file_put_contents(B\P,curl_exec($c)); include \B\P;`,
-		"separate blocks":           `namespace A { const P='/a'; file_put_contents(P,curl_exec($c)); } namespace B { const P='/b'; include P; }`,
-		"before import":             `file_put_contents(P,curl_exec($c)); use const Lib\P; include P;`,
-		"relative name":             `namespace A {file_put_contents(namespace\P,curl_exec($c));} namespace B {include namespace\P;}`,
-		"constant case":             `namespace A; file_put_contents(\A\P,curl_exec($c)); include namespace\p;`,
+		"unknown relative binding": `namespace A; file_put_contents(P,curl_exec($c)); include namespace\P;`,
+		"namespace shadows global": `namespace A; define('P','/a'); const P='/b'; file_put_contents(P,curl_exec($c)); include \P;`,
+		"global write":             `namespace A; define('A\P','/a'); file_put_contents(\P,curl_exec($c)); include P;`,
+		"qualified name":           `namespace A; file_put_contents(B\P,curl_exec($c)); include \B\P;`,
+		"constant import":          `use const Lib\P; file_put_contents(\P,curl_exec($c)); include P;`,
+		"namespace alias":          `use Lib as B; file_put_contents(B\P,curl_exec($c)); include \B\P;`,
+		"separate blocks":          `namespace A { const P='/a'; file_put_contents(P,curl_exec($c)); } namespace B { const P='/b'; include P; }`,
+		"before import":            `file_put_contents(P,curl_exec($c)); use const Lib\P; include P;`,
+		"relative name":            `namespace A {file_put_contents(namespace\P,curl_exec($c));} namespace B {include namespace\P;}`,
+		"constant case":            `namespace A; file_put_contents(\A\P,curl_exec($c)); include namespace\p;`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got := Analyze(context.Background(), []byte("<?php "+src)); got.Status != StatusAnalyzed || len(got.Results) != 0 {
@@ -32,6 +31,8 @@ func TestWritePathDistinctConstants(t *testing.T) {
 
 func TestWritePathSameConstant(t *testing.T) {
 	for name, src := range map[string]string{
+		"undefined falls back":        `namespace A; file_put_contents(ABSPATH.'x.php',curl_exec($c)); include \ABSPATH.'x.php';`,
+		"undefined, two namespaces":   `namespace A {file_put_contents(P,curl_exec($c));} namespace B {include P;}`,
 		"same unresolved binding":     `namespace A; file_put_contents(P,curl_exec($c)); include P;`,
 		"global relative":             `file_put_contents(namespace\P,curl_exec($c)); include \P;`,
 		"global fallback":             `namespace A; define('P','/a'); file_put_contents(P,curl_exec($c)); include \P;`,

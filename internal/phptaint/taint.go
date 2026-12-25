@@ -1477,16 +1477,12 @@ func (paths *filePaths) pathExprKey(n ast.Vertex) (string, error) {
 			field('m', foldName(string(v.Value)))
 		case *ast.ExprConstFetch:
 			keys := paths.definitions().constantKeys(v)
-			switch len(keys) {
-			case 0:
+			if len(keys) == 0 {
 				return "", nil
-			case 1:
-				field('c', keys[0])
-			default:
-				// The qualified candidate identifies the namespace and
-				// the bare name. Neither binding alone is a proven match.
-				field('u', keys[0])
 			}
+			// A bare name this file does not define in its namespace is
+			// nearly always the global one, such as ABSPATH in a plugin.
+			field('c', keys[len(keys)-1])
 		case *ast.ExprVariable:
 			name := varName(v.Name)
 			if name == "" {
