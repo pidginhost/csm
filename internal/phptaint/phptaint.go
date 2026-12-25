@@ -361,6 +361,7 @@ func analyze(ctx context.Context, src []byte) Report {
 		return incomplete(err)
 	}
 	all.fetches = resolved.returned
+	all.helperTargets = resolved.targets
 	if len(all.fileWrites) == 0 {
 		paths.index = nil
 	}

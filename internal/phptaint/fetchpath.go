@@ -21,7 +21,7 @@ const (
 
 // fetchGrades holds the calls that return content from a path resolved to a
 // remote or request-supplied address, by source span.
-type fetchGrades map[nodeSpan]grade
+type fetchGrades map[nodeSpan]gradeSet
 
 // undecidedFetches lists the fetches whose own argument neither proves a
 // remote address nor is plain text, so following its parts can add something.
@@ -530,6 +530,9 @@ func (g *pathGraph) expr(e ast.Vertex, scope *frame) int32 {
 		case *ast.ScalarEncapsedStringBrackets:
 			inner = v.Var
 		case *ast.ExprVariable:
+			if !g.chargeName(v.Name) || scope.args.scope != nil && !g.grow() {
+				return 0
+			}
 			node = g.variable(scope, varName(v.Name))
 		case *ast.ScalarString, *ast.ScalarEncapsedStringPart, *ast.ScalarEncapsed, *ast.ScalarHeredoc,
 			*ast.ScalarEncapsedStringVar, *ast.ExprCastString, *ast.ExprBinaryConcat, *ast.ExprAssignConcat,
@@ -583,13 +586,16 @@ func (g *pathGraph) build(e ast.Vertex, scope *frame, node int32) {
 	case *ast.ScalarHeredoc:
 		g.concat(node, heredocParts(v.Parts), scope)
 	case *ast.ScalarEncapsedStringVar:
+		if !g.chargeName(v.Name) {
+			return
+		}
 		name := g.variable(scope, varName(v.Name))
 		if v.Dim == nil {
 			g.link(name, pathLink{kind: linkCopy, to: node})
 			return
 		}
 		g.join(node, relUnknown, startsOther)
-		g.linkKey(name, keyOf(v.Dim), node)
+		g.linkKey(name, g.keyOf(v.Dim), node)
 	case *ast.ExprCastString:
 		g.pair(node, g.node(relIdentity, startsEmpty), g.expr(v.Expr, scope))
 	case *ast.ExprBinaryConcat:
@@ -608,16 +614,19 @@ func (g *pathGraph) build(e ast.Vertex, scope *frame, node int32) {
 		from(v.Var, v.Expr)
 	case *ast.ExprMatch:
 		for _, n := range v.Arms {
+			if !g.step() {
+				return
+			}
 			if arm, ok := n.(*ast.MatchArm); ok {
 				from(arm.ReturnExpr)
 			}
 		}
 	case *ast.ExprArrayDimFetch:
-		g.linkKey(g.expr(v.Var, scope), keyOf(v.Dim), node)
+		g.linkKey(g.expr(v.Var, scope), g.keyOf(v.Dim), node)
 	case *ast.ExprArray:
 		g.array(node, v.Items, scope)
 	case *ast.ExprConstFetch:
-		if g.index.incomplete {
+		if g.index.incomplete || !g.chargeName(v.Const) {
 			return
 		}
 		keys := g.index.constantKeys(v)
@@ -625,9 +634,13 @@ func (g *pathGraph) build(e ast.Vertex, scope *frame, node int32) {
 			g.link(g.constant(keys[0]), pathLink{kind: linkCopy, to: node})
 		}
 	case *ast.ExprClassConstFetch:
-		g.classConstant(node, v, scope)
+		if g.chargeName(v.Class) && g.chargeName(v.Const) {
+			g.classConstant(node, v, scope)
+		}
 	case *ast.ExprFunctionCall:
-		g.callResult(node, v, scope)
+		if g.chargeName(v.Function) && g.work(len(v.Args)+1) {
+			g.callResult(node, v, scope)
+		}
 	}
 }
 
@@ -803,11 +816,14 @@ func (g *pathGraph) define(d definition, scope *frame) {
 func (g *pathGraph) assign(target ast.Vertex, scope *frame, value int32) {
 	switch v := target.(type) {
 	case *ast.ExprVariable:
+		if !g.chargeName(v.Name) {
+			return
+		}
 		if name := varName(v.Name); name != "" && !requestGlobals[name] && name != "_SERVER" {
 			g.link(value, pathLink{kind: linkCopy, to: g.destination(scope, name)})
 		}
 	case *ast.ExprArrayDimFetch:
-		g.writeElement(v.Var, scope, keyOf(v.Dim), value)
+		g.writeElement(v.Var, scope, g.keyOf(v.Dim), value)
 	case *ast.ExprList:
 		g.destructure(v.Items, scope, value)
 	case *ast.ExprArray:
@@ -825,14 +841,17 @@ func (g *pathGraph) writeElement(base ast.Vertex, scope *frame, key arrayKey, va
 		if !ok {
 			break
 		}
-		keys = append(keys, keyOf(dim.Dim))
+		keys = append(keys, g.keyOf(dim.Dim))
 		base = dim.Var
 	}
 	v, ok := base.(*ast.ExprVariable)
-	if !ok || varName(v.Name) == "" || requestGlobals[varName(v.Name)] || varName(v.Name) == "_SERVER" {
+	if !ok || !g.chargeName(v.Name) {
 		return
 	}
 	owner := varName(v.Name)
+	if owner == "" || requestGlobals[owner] || owner == "_SERVER" {
+		return
+	}
 	site, ok := scope.owned[owner]
 	if !ok {
 		var array int32
@@ -867,7 +886,7 @@ func (g *pathGraph) destructure(items []ast.Vertex, scope *frame, value int32) {
 		}
 		key := arrayKey{text: strconv.Itoa(i), known: true}
 		if item.Key != nil {
-			key = keyOf(item.Key)
+			key = g.keyOf(item.Key)
 		}
 		element := g.unknownNode()
 		g.linkKey(value, key, element)

@@ -51,6 +51,7 @@ type classDef struct {
 	name    string   // key in classNames, empty for an anonymous class
 	parent  string   // the class it extends
 	parents []string // that class and the interfaces, which also pass on constants
+	methods []string // parent class and traits that supply methods
 	consts  map[string][]constantDef
 }
 
@@ -116,6 +117,7 @@ type definitionIndex struct {
 	classNames  map[string][]ast.Vertex
 	// subclasses maps a class name to the classes that extend it.
 	subclasses map[string][]ast.Vertex
+	traitUsers map[string][]ast.Vertex
 	functions  map[string][]ast.Vertex
 	// contexts holds the name context of constant reads, modeled calls and
 	// calls that can reach a function or method of this file.
@@ -163,6 +165,7 @@ func indexDefinitions(root ast.Vertex, tree declTree, calls resolvedCallIndex) *
 		classes:     map[ast.Vertex]*classDef{},
 		classNames:  map[string][]ast.Vertex{},
 		subclasses:  map[string][]ast.Vertex{},
+		traitUsers:  map[string][]ast.Vertex{},
 		functions:   map[string][]ast.Vertex{},
 		contexts:    map[ast.Vertex]*nameContext{},
 	}
@@ -425,6 +428,16 @@ func (index *definitionIndex) shadowed(n ast.Vertex, name string) bool {
 
 func lastSegment(name string) string { return name[strings.LastIndex(name, `\`)+1:] }
 
+func (v *definitionVisitor) Parameter(n *ast.Parameter) {
+	if n.Type != nil {
+		v.index.contexts[n.Type] = v.names
+	}
+}
+
+func (v *definitionVisitor) ExprNew(n *ast.ExprNew) {
+	v.index.contexts[n] = v.names
+}
+
 func (v *definitionVisitor) ExprStaticCall(n *ast.ExprStaticCall) {
 	if v.declared[calleeName(n.Call)] {
 		v.index.contexts[n] = v.names
@@ -464,7 +477,11 @@ func (v *definitionVisitor) ExprClassConstFetch(n *ast.ExprClassConstFetch) {
 
 func (v *definitionVisitor) StmtClass(n *ast.StmtClass) {
 	v.class(n, n.Name, append([]ast.Vertex{n.Extends}, n.Implements...), n.Stmts)
-	v.index.classes[n].parent = v.names.className(n.Extends)
+	class := v.index.classes[n]
+	class.parent = v.names.className(n.Extends)
+	if class.parent != "" {
+		class.methods = append(class.methods, class.parent)
+	}
 }
 
 func (v *definitionVisitor) StmtInterface(n *ast.StmtInterface) {
@@ -484,6 +501,15 @@ func (v *definitionVisitor) class(node, name ast.Vertex, parents, stmts []ast.Ve
 		}
 	}
 	for _, stmt := range stmts {
+		if use, ok := stmt.(*ast.StmtTraitUse); ok {
+			for _, trait := range use.Traits {
+				if name := v.names.className(trait); name != "" {
+					class.methods = append(class.methods, name)
+					v.index.traitUsers[name] = append(v.index.traitUsers[name], node)
+				}
+			}
+			continue
+		}
 		list, ok := stmt.(*ast.StmtClassConstList)
 		if !ok {
 			continue

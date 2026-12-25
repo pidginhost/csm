@@ -13,11 +13,13 @@ import (
 type resolvedPaths struct {
 	returned, executed fetchGrades
 	loose              bool
+	targets            map[ast.Vertex]ast.Vertex
 }
 
-func (m fetchGrades) raise(span nodeSpan, g grade) {
-	if cur, ok := m[span]; !ok || g.stronger(cur) {
-		m[span] = g
+func (m fetchGrades) raise(span nodeSpan, g gradeSet) {
+	cur := m[span]
+	if cur.add(g) {
+		m[span] = cur
 	}
 }
 
@@ -25,13 +27,14 @@ func (m fetchGrades) raise(span nodeSpan, g grade) {
 // it, outermost first. target is the fetch or call whose content the body
 // sees. Once that body executes the content, more callers only add arguments.
 type route struct {
-	calls    []int32
-	fetch    int32
-	target   nodeSpan
-	executed bool
-	inner    int // how many of calls return the content to the body that executes it
-	decoded  bool
-	path     int32
+	calls        []int32
+	fetch        int32
+	target       nodeSpan
+	executed     bool
+	inner        int  // how many of calls return the content to the body that executes it
+	decoded      bool // before the result reaches target
+	decodeReturn bool // on the way from target to its caller
+	path         int32
 }
 
 // resolveFetches follows the path argument of every undecided fetch through
@@ -54,9 +57,11 @@ func (p *filePaths) resolveFetches(ctx context.Context, all *scopeFacts) (resolv
 	}
 	r.fetchScopes = p.tree.scopesOf(nodes)
 	r.fetches = fetches
+	r.arguments = make([]ast.Vertex, len(fetches))
 	paths := make([]int32, len(fetches))
 	for i, call := range fetches {
 		path, _ := boundArg(call.Args, 0, "filename")
+		r.arguments[i] = path[0]
 		paths[i] = r.expr(path[0], r.unbound(r.fetchScopes[i]))
 	}
 	// Facts only grow. Keep proofs already established if unrelated work
@@ -74,9 +79,9 @@ func (p *filePaths) resolveFetches(ctx context.Context, all *scopeFacts) (resolv
 		}
 		switch value := r.nodes[paths[i]]; {
 		case r.relations.remote(value.relation):
-			out.returned[span] = directGrade(ConfidenceHigh, BasisLiteral)
+			out.returned[span] = setOf(directGrade(ConfidenceHigh, BasisLiteral))
 		case value.starts&startsRequest != 0:
-			out.returned[span] = directGrade(ConfidenceHigh, BasisRequest)
+			out.returned[span] = setOf(directGrade(ConfidenceHigh, BasisRequest))
 		case value.starts&startsParam != 0:
 			open = append(open, int32(i)) // #nosec G115 -- bounded by maxCollectedNodes
 			r.items[span] = true
@@ -84,6 +89,7 @@ func (p *filePaths) resolveFetches(ctx context.Context, all *scopeFacts) (resolv
 	}
 	if err == nil && len(open) > 0 {
 		err = r.followCallers(all, open, out)
+		out.targets = r.helpers.targets
 		if err != nil && err != errLocalityState {
 			return resolvedPaths{}, err
 		}
@@ -96,6 +102,7 @@ type routeFinder struct {
 	*pathGraph
 	paths       *filePaths
 	fetches     []*ast.ExprFunctionCall
+	arguments   []ast.Vertex
 	fetchScopes []ast.Vertex
 	items       map[nodeSpan]bool // the fetches whose path depends on a parameter
 	slices      map[ast.Vertex]*contentSlice
@@ -108,18 +115,24 @@ func (r *routeFinder) followCallers(all *scopeFacts, open []int32, out resolvedP
 	r.helpers = r.indexHelpers(all)
 	var routes []route
 	for _, i := range open {
+		if !r.step() {
+			return r.err
+		}
 		scope := r.fetchScopes[i]
 		if len(r.helpers.callers[scope]) == 0 {
 			continue
 		}
 		span, _ := spanOf(r.fetches[i])
 		content := r.slice(scope)
+		if r.err != nil {
+			return r.err
+		}
 		start := route{fetch: i, target: span}
-		if content.executed[span] != 0 {
+		if content.executed[span] != 0 && r.reserve(4) {
 			start.executed = true
 			routes = append(routes, start)
 		}
-		if reach := content.returned[span]; reach != 0 {
+		if reach := content.returned[span]; reach != 0 && r.reserve(4) {
 			start.executed, start.decoded = false, reach&reachDecoded != 0
 			routes = append(routes, start)
 		}
@@ -145,9 +158,9 @@ func (r *routeFinder) followCallers(all *scopeFacts, open []int32, out resolvedP
 				g.conf = ConfidenceCertain
 			}
 			if at.target == first {
-				out.returned.raise(first, g)
+				out.returned.raise(first, setOf(g))
 			} else {
-				out.executed.raise(at.target, g)
+				out.executed.raise(at.target, setOf(g))
 			}
 		}
 		routes = next
@@ -181,6 +194,8 @@ func (r *routeFinder) extend(routes []route) []route {
 				continue
 			}
 			next.target, next.inner = call.span, len(next.calls)
+			next.decoded = at.decoded || at.decodeReturn
+			next.decodeReturn = false
 			content := r.slice(call.scope)
 			if content == nil {
 				// Inside a closure. It has no caller to follow, so all that
@@ -195,7 +210,7 @@ func (r *routeFinder) extend(routes []route) []route {
 			}
 			if reach := content.returned[call.span]; reach != 0 {
 				next.executed = false
-				next.decoded = at.decoded || reach&reachDecoded != 0
+				next.decodeReturn = reach&reachDecoded != 0
 				out = r.add(out, next)
 			}
 		}
@@ -213,16 +228,66 @@ func (r *routeFinder) calledFrom(calls []int32, scope ast.Vertex) bool {
 }
 
 func (r *routeFinder) add(routes []route, at route) []route {
-	scope := r.unbound(r.helpers.calls[at.calls[0]].scope)
+	frames := []*frame{r.unbound(r.helpers.calls[at.calls[0]].scope)}
 	for n, i := range at.calls {
+		for j, outer := range frames {
+			if !r.step() {
+				return routes
+			}
+			frames[j] = r.enter(i, outer)
+		}
+		decl := r.helpers.calls[i].callee
+		repeats := r.helpers.repeats[decl]
+		if at.executed && n < len(at.calls)-at.inner {
+			repeats = r.helpers.own[decl]
+		}
+		if len(repeats) > 0 {
+			frames = r.recur(frames, repeats)
+		}
 		if r.err != nil {
 			return routes
 		}
-		scope = r.enter(i, scope, at.executed && n < len(at.calls)-at.inner)
 	}
-	path, _ := boundArg(r.fetches[at.fetch].Args, 0, "filename")
-	at.path = r.expr(path[0], scope)
+	path := r.arguments[at.fetch]
+	at.path = r.expr(path, frames[0])
+	// Only complete paths can be joined across invocations.
+	if len(frames) > 1 {
+		joined := r.unknownNode()
+		r.link(at.path, pathLink{kind: linkCopy, to: joined})
+		for _, f := range frames[1:] {
+			if !r.step() {
+				return routes
+			}
+			r.link(r.expr(path, f), pathLink{kind: linkCopy, to: joined})
+		}
+		at.path = joined
+	}
 	return append(routes, at)
+}
+
+// Visit calls to self until no call receives a new tuple of arguments.
+func (g *pathGraph) recur(frames []*frame, repeats []int32) []*frame {
+	seen := map[string]bool{}
+	for j := 0; j < len(frames); j++ {
+		for _, repeat := range repeats {
+			if !g.step() {
+				return frames
+			}
+			f := g.enter(repeat, frames[j])
+			if g.err != nil {
+				return frames
+			}
+			key := g.repeatKey(repeat, f)
+			if g.err != nil {
+				return frames
+			}
+			if !seen[key] {
+				seen[key] = true
+				frames = append(frames, f)
+			}
+		}
+	}
+	return frames
 }
 
 // contentSlice names the fetches and helper calls of one body whose content
@@ -245,6 +310,15 @@ func (r *routeFinder) slice(scope ast.Vertex) *contentSlice {
 		return known
 	}
 	r.slices[scope] = nil
+	// Nested declarations and overlapping sinks can revisit the same
+	// subtree. Charge the walk even for nodes excluded from the facts.
+	root := scope
+	if root == nil {
+		root = r.paths.root
+	}
+	if span, ok := spanOf(root); ok && !r.work(1+(span.end-span.start)/4) {
+		return nil
+	}
 	exclude := r.tree.exclusionFor(scope)
 	var facts *scopeFacts
 	switch d := scope.(type) {
@@ -255,6 +329,9 @@ func (r *routeFinder) slice(scope ast.Vertex) *contentSlice {
 	case *ast.StmtClassMethod:
 		facts = collectOwnStmts(methodStmts(d.Stmt), &exclude)
 	default:
+		return nil
+	}
+	if !r.reserve(3 * facts.visited) {
 		return nil
 	}
 	facts = r.calls.apply(facts)
@@ -282,16 +359,25 @@ func (r *routeFinder) slice(scope ast.Vertex) *contentSlice {
 	walk := func(roots []ast.Vertex) map[nodeSpan]reach {
 		w := sliceWalk{assignments: assignments, writers: writers, items: items, found: map[nodeSpan]reach{}, seen: map[sliceStep]bool{}}
 		for _, root := range roots {
-			if root == nil || !r.step() {
+			if root == nil {
 				continue
 			}
-			sub := r.calls.apply(collectScope(root)).withoutNestedDeclarationVars(&exclude)
+			if span, ok := spanOf(root); ok && !r.work(1+(span.end-span.start)/4) {
+				break
+			}
+			sub := collectScope(root)
+			if !r.reserve(sub.visited) {
+				break
+			}
+			sub = r.calls.apply(sub).withoutNestedDeclarationVars(&exclude)
+			base := len(items.spans)
 			origins, positioned := sub.inputs(items)
 			if positioned && sub.markDecoded(origins) {
 				for _, o := range origins {
 					w.visit(o.origin, false)
 				}
 			}
+			items.spans = items.spans[:base]
 		}
 		w.run(r.pathGraph)
 		return w.found
@@ -326,7 +412,7 @@ func (o *routeItems) source(call *ast.ExprFunctionCall) int32 {
 }
 
 func (o *routeItems) summary(call callSite) int32 {
-	if span, ok := spanOf(call.node); ok && len(o.finder.helpers.at[span]) > 0 {
+	if span, ok := spanOf(call.node); ok && o.finder.helpers.targets[call.node] != nil {
 		return o.ref(span)
 	}
 	return 0
@@ -348,6 +434,9 @@ type sliceWalk struct {
 }
 
 func (w *sliceWalk) visit(o taintOrigin, decoded bool) {
+	if !w.items.finder.step() {
+		return
+	}
 	decoded = decoded || o.decoded
 	if o.fixed > 0 {
 		bit := reachPlain
@@ -358,7 +447,7 @@ func (w *sliceWalk) visit(o taintOrigin, decoded bool) {
 		return
 	}
 	step := sliceStep{variable: o.variable, assignment: int32(o.assignment), decoded: decoded} // #nosec G115 -- bounded by maxCollectedNodes
-	if !w.seen[step] {
+	if !w.seen[step] && w.items.finder.reserve(4) {
 		w.seen[step] = true
 		w.work = append(w.work, step)
 	}

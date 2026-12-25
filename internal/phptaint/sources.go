@@ -79,18 +79,18 @@ const (
 	localityRemote
 )
 
-// sourceGrade grades a call of this scope, using what is known about its path
+// sourceGrades grades a call of this scope, using what is known about its path
 // from the rest of the file. Resolution only raises: a call it says nothing
 // about keeps the grade its own argument gives it.
-func (f *scopeFacts) sourceGrade(call *ast.ExprFunctionCall) (grade, bool) {
-	if len(f.fetches) > 0 {
-		if span, ok := spanOf(call); ok {
-			if g, raised := f.fetches[span]; raised {
-				return g, true
-			}
-		}
+func (f *scopeFacts) sourceGrades(call *ast.ExprFunctionCall) (gradeSet, bool) {
+	var set gradeSet
+	if span, ok := spanOf(call); ok {
+		set = f.fetches[span]
 	}
-	return sourceGrade(call)
+	if direct, ok := sourceGrade(call); ok {
+		set.add(setOf(direct))
+	}
+	return set, !set.isEmpty()
 }
 
 // sourceGrade reports whether a call acquires remote content, how firmly

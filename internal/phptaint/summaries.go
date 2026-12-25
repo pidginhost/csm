@@ -30,25 +30,26 @@ const (
 	bodyMethod
 )
 
-// summaryKey names one entry in a summaryTables namespace: which of the two
-// tables it lives in, plus the bare name within that table.
+// A summary depends on the bare function or method name for existing
+// grades, and on the resolved declaration for call argument proofs.
 type summaryKey struct {
-	kind bodyKind
-	name string
+	helper ast.Vertex
+	kind   bodyKind
+	name   string
 }
 
-// callSiteSummaryKey reports the summaryKey a call site would resolve
-// against, mirroring the node-type switch summaryTables.lookup uses. A call
-// shape outside the three kinds facts.go records resolves to nothing, same
-// as lookup itself.
-func callSiteSummaryKey(call callSite) (summaryKey, bool) {
+// Keep dependency edges in step with both lookups in summaryTables.lookup.
+func (index resolvedCallIndex) appendSummaryKeys(keys []summaryKey, call callSite) []summaryKey {
+	if target := index.helperTargets[call.node]; target != nil {
+		keys = append(keys, summaryKey{helper: target})
+	}
 	switch call.node.(type) {
 	case *ast.ExprFunctionCall:
-		return summaryKey{kind: bodyFunction, name: call.name}, true
+		return append(keys, summaryKey{kind: bodyFunction, name: call.name})
 	case *ast.ExprMethodCall, *ast.ExprNullsafeMethodCall, *ast.ExprStaticCall:
-		return summaryKey{kind: bodyMethod, name: call.name}, true
+		return append(keys, summaryKey{kind: bodyMethod, name: call.name})
 	}
-	return summaryKey{}, false
+	return keys
 }
 
 // summaryBodyEvals counts how many times the interprocedural worklist below
@@ -66,6 +67,7 @@ var summaryBodyEvals atomic.Int64
 // up front: they do not change across fixpoint rounds, only the summary
 // tables consulted while interpreting them do.
 type funcBody struct {
+	decl  ast.Vertex
 	name  string
 	kind  bodyKind
 	facts *scopeFacts
@@ -102,9 +104,7 @@ type funcBody struct {
 func (b funcBody) dependencyKeys() []summaryKey {
 	keys := make([]summaryKey, 0, len(b.facts.callSites)+len(b.returnKeys))
 	for _, call := range b.facts.callSites {
-		if key, ok := callSiteSummaryKey(call); ok {
-			keys = append(keys, key)
-		}
+		keys = b.calls.appendSummaryKeys(keys, call)
 	}
 	return append(keys, b.returnKeys...)
 }
@@ -215,7 +215,7 @@ func summaryBodies(ctx context.Context, f *scopeFacts) ([]funcBody, map[string]b
 			return nil, nil, err
 		}
 		bodies = append(bodies, funcBody{
-			name: calleeName(fn.Name), kind: bodyFunction, facts: facts,
+			decl: fn, name: calleeName(fn.Name), kind: bodyFunction, facts: facts,
 			calls: callIndex, exclude: exclude, returnKeys: returnKeys,
 		})
 	}
@@ -237,7 +237,7 @@ func summaryBodies(ctx context.Context, f *scopeFacts) ([]funcBody, map[string]b
 			return nil, nil, err
 		}
 		bodies = append(bodies, funcBody{
-			name: name, kind: bodyMethod, facts: facts,
+			decl: m, name: name, kind: bodyMethod, facts: facts,
 			calls: callIndex, exclude: exclude, returnKeys: returnKeys,
 		})
 	}
@@ -283,12 +283,19 @@ func solveSummaries(ctx context.Context, bodies []funcBody) (summaryTables, erro
 	// name, each raised a bounded number of times - rather than from any
 	// iteration count, so it needs no cap sized to the input the way a
 	// round-robin sweep would.
+	tables := summaryTables{funcs: map[string]gradeSet{}, methods: map[string]gradeSet{}, helpers: map[ast.Vertex]gradeSet{}}
+	if len(bodies) > 0 {
+		tables.targets = bodies[0].calls.helperTargets
+	}
 	produced := make(map[summaryKey]bool, len(bodies))
 	for _, b := range bodies {
 		if b.name == "" {
 			continue
 		}
 		produced[summaryKey{kind: b.kind, name: b.name}] = true
+		if target := tables.targets[b.decl]; target != nil {
+			produced[summaryKey{helper: target}] = true
+		}
 	}
 
 	// dependents maps a produced key to the bodies whose own facts call it,
@@ -324,7 +331,7 @@ func solveSummaries(ctx context.Context, bodies []funcBody) (summaryTables, erro
 		}
 	}
 
-	tables := summaryTables{funcs: map[string]gradeSet{}, methods: map[string]gradeSet{}}
+	arg, unresolved := basisRank(BasisCallArgument), basisRank(BasisUnresolved)
 	for head := 0; head < len(queue); head++ {
 		if err := ctx.Err(); err != nil {
 			return summaryTables{}, err
@@ -341,6 +348,24 @@ func solveSummaries(ctx context.Context, bodies []funcBody) (summaryTables, erro
 			continue
 		}
 
+		// Do not export call-specific evidence under a bare name. Two
+		// namespaces can each declare it, and an imported call can spell
+		// the same function differently.
+		if id := tables.targets[b.decl]; id != nil {
+			var exact gradeSet
+			exact.entries[arg] = best.entries[arg]
+			// A qualified or imported call may have no bare-name summary.
+			exact.entries[unresolved] = best.entries[unresolved]
+			cur := tables.helpers[id]
+			if cur.add(exact) {
+				tables.helpers[id] = cur
+				enqueue(dependents[summaryKey{helper: id}])
+			}
+		}
+		best.entries[arg] = [confidenceLevels]gradeEntry{}
+		if best.isEmpty() {
+			continue
+		}
 		target := tables.funcs
 		if b.kind == bodyMethod {
 			target = tables.methods
@@ -409,9 +434,7 @@ func returnSummaryKeys(
 			continue
 		}
 		for _, call := range calls.apply(collectScope(ret.Expr)).callSites {
-			if key, ok := callSiteSummaryKey(call); ok {
-				keys = append(keys, key)
-			}
+			keys = calls.appendSummaryKeys(keys, call)
 		}
 	}
 	return keys, nil

@@ -42,26 +42,32 @@ type taintState map[string]gradeSet
 type summaryTables struct {
 	funcs   map[string]gradeSet
 	methods map[string]gradeSet
+	// Only a call that resolves to the same declaration can use a helper
+	// proof. The bare-name tables keep the pre-existing source grades.
+	targets map[ast.Vertex]ast.Vertex
+	helpers map[ast.Vertex]gradeSet
 }
 
 // lookup resolves a call site's summary in the namespace its call syntax
 // selects. A node shape outside the three call kinds facts.go records
 // (should not occur) resolves to nothing rather than guessing a namespace.
 func (s summaryTables) lookup(call callSite) (gradeSet, bool) {
+	var set gradeSet
 	switch call.node.(type) {
 	case *ast.ExprFunctionCall:
-		c, ok := s.funcs[call.name]
-		return c, ok
+		set = s.funcs[call.name]
 	case *ast.ExprMethodCall, *ast.ExprNullsafeMethodCall, *ast.ExprStaticCall:
-		c, ok := s.methods[call.name]
-		return c, ok
+		set = s.methods[call.name]
 	}
-	return gradeSet{}, false
+	if target := s.targets[call.node]; target != nil {
+		set.add(s.helpers[target])
+	}
+	return set, !set.isEmpty()
 }
 
 // callGrades is what a call to a function or method of this file returns: its
 // summary, and for a method what the arguments of this very call prove. The
-// same proof about a function call comes from sourceGrade.
+// same proof about a function call comes from sourceGrades.
 func (f *scopeFacts) callGrades(call callSite, summaries summaryTables) (gradeSet, bool) {
 	set, ok := summaries.lookup(call)
 	if _, function := call.node.(*ast.ExprFunctionCall); function || len(f.fetches) == 0 {
@@ -69,7 +75,7 @@ func (f *scopeFacts) callGrades(call callSite, summaries summaryTables) (gradeSe
 	}
 	if span, positioned := spanOf(call.node); positioned {
 		if g, raised := f.fetches[span]; raised {
-			set.add(setOf(g))
+			set.add(g)
 			ok = true
 		}
 	}
@@ -176,8 +182,8 @@ type gradeOrigins struct {
 }
 
 func (o *gradeOrigins) source(call *ast.ExprFunctionCall) int32 {
-	if g, ok := o.f.sourceGrade(call); ok {
-		return o.fixed.ref(setOf(g))
+	if g, ok := o.f.sourceGrades(call); ok {
+		return o.fixed.ref(g)
 	}
 	return 0
 }
@@ -1079,7 +1085,7 @@ func hasUnresolvableTaintedTarget(
 			}
 			span, positioned := spanOf(call)
 			if positioned && index.contains(span) {
-				if _, source := f.sourceGrade(call); source {
+				if _, source := f.sourceGrades(call); source {
 					return true, nil
 				}
 			}
@@ -1266,7 +1272,7 @@ func sourceLabel(sub *scopeFacts, st taintState, summaries summaryTables) (strin
 		return sanitize("$"+vars[0], maxSegmentBytes)
 	}
 	if raised != nil {
-		return sanitize(calleeName(raised.Function), maxSegmentBytes)
+		return sanitize(functionLabel(raised), maxSegmentBytes)
 	}
 	return "unknown", false
 }
@@ -1391,8 +1397,8 @@ func activeTaint(sub *scopeFacts, st taintState, summaries summaryTables, decode
 		found = true
 	}
 	for _, call := range sub.callNodes {
-		if c, ok := sub.sourceGrade(call); ok {
-			join(setOf(c), call)
+		if c, ok := sub.sourceGrades(call); ok {
+			join(c, call)
 		}
 	}
 	for _, call := range sub.callSites {

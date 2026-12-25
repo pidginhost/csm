@@ -1,0 +1,141 @@
+package phptaint
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/VKCOM/php-parser/pkg/ast"
+)
+
+func TestHelperCallIdentity(t *testing.T) {
+	const method = "class C { static function get($u) { return file_get_contents($u); } } "
+	const wrapper = "namespace A { " + getHelper + "function w() { return get('URL'); } } "
+	requireHelperLow(t, map[string]string{
+		"method callable":          "class C { function run($u='URL') { eval(file_get_contents($u)); } } $f=$c->run(...);",
+		"unrelated self":           method + "class D { function f(){ eval(self::get('URL')); } }",
+		"unrelated late static":    method + "class D { function f(){ eval(static::get('URL')); } }",
+		"unrelated parent":         method + "class P {} class D extends P { function f(){ eval(parent::get('URL')); } }",
+		"unrelated this":           method + "class D { function f(){ eval($this->get('URL')); } }",
+		"unrelated construction":   method + "class D {} eval((new D)->get('URL'));",
+		"trait not used":           "trait T { static function get($u) { return file_get_contents($u); } } class D {} eval(D::get('URL'));",
+		"unrelated wrapper":        wrapper + "namespace B { function w(){ return file_get_contents($x); } eval(w()); }",
+		"unrelated method wrapper": getHelper + "class C { static function w() { return get('URL'); } } class D {} eval(D::w());",
+	})
+	requireHelperFlow(t, ConfidenceHigh, map[string]string{
+		"imported wrapper":  "namespace A { " + getHelper + "function w(){return @get('URL');} } namespace B { use function A\\w; eval(w()); }",
+		"qualified wrapper": "namespace A { " + getHelper + "function w(){return @get('URL');} } namespace B { eval(\\A\\w()); }",
+		"late static":       "class C { function f(){ eval(@static::get('URL')); } } class D extends C { static function get($u){return file_get_contents($u);} }",
+		"this subclass":     "class C { function f(){ eval(@$this->get('URL')); } } class D extends C { function get($u){return file_get_contents($u);} }",
+		"nested traits":     "trait T { static function get($u){return file_get_contents($u);} } trait U { use T; } class C { use U; } eval(@C::get('URL'));",
+	})
+}
+
+func TestHelperRecursiveArgumentsStayTogether(t *testing.T) {
+	requireHelperFlow(t, ConfidenceCertain, map[string]string{
+		"recursive decode": "function load($a,$b){ if($x) return base64_decode(load($b,$a)); return file_get_contents($a); } eval(@load('/dir/','URL'));",
+	})
+
+	requireHelperLow(t, map[string]string{
+		"entry and repeat": "function load($a,$b){ if($x) return load('/dir/',$_GET['f']); return file_get_contents($a.$b); } eval(load('',$local));",
+		"two repeats":      "function load($a,$b){ if($x) return load('ht','x'); if($y) return load('/dir/','tp://e.test'); return file_get_contents($a.$b); } eval(load('/dir/','x'));",
+		"executed wrapper": "function run($a,$b){ eval(file_get_contents($a.$b)); } function w($a,$b){ if($x) w('/dir/',$_GET['f']); run($a,$b); } w('',$local);",
+	})
+}
+
+func TestHelperReturnAndExecutionGrades(t *testing.T) {
+	requireHelperFlow(t, ConfidenceHigh, map[string]string{
+		"decoder only on return": getHelper + "function w(){ $c=@get('URL'); eval($c); return base64_decode($c); } w();",
+		"reversed reference":     getHelper + "function w($u){ $x=&$y; $x=get($u); return $y; } eval(@w('URL'));",
+		"nested assignment":      getHelper + "function w($u){$x=($y=get($u)); return $x;} eval(@w('URL'));",
+	})
+	requireHelperLow(t, map[string]string{
+		"write only target":               getHelper + "function w($u,$v){$x=get($u); return ($x=get($v));} eval(w('URL','/local'));",
+		"named spread suppresses default": "function get($u='URL'){ return file_get_contents($u); } $args=['u'=>'/local']; eval(get(...$args));",
+	})
+}
+
+func TestHelperRepeatedKeyBudget(t *testing.T) {
+	key := strings.Repeat("x", 64<<10)
+	src := "<?php function get($a){return file_get_contents($a['" + key + "']);} eval(" + strings.Repeat("get($a).", 1500) + "'');"
+	r := Analyze(context.Background(), []byte(src))
+	if r.Status != StatusResourceLimit || r.Reason != "resource_limit: locality-state-limit" {
+		t.Fatalf("unaccounted repeated key: %+v", r)
+	}
+}
+
+func TestHelperSpreadThroughWrapper(t *testing.T) {
+	const def = "function get($u='URL'){ return file_get_contents($u); } "
+	const wrapped = def + "function w($args){return get(...$args);} "
+	requireHelperLow(t, map[string]string{
+		"named":               wrapped + "eval(w(['u'=>'/local']));",
+		"positional":          wrapped + "eval(w(['/local']));",
+		"variadic":            def + "function w(...$args){return get(...$args);} eval(w('/local'));",
+		"nested array":        def + "eval(get(...[...['/local']]));",
+		"parenthesized array": def + "eval(get(...(['/local'])));",
+	})
+	requireHelperFlow(t, ConfidenceHigh, map[string]string{
+		"empty":                         wrapped + "eval(@w([]));",
+		"other argument":                "function get($v,$u='URL'){return file_get_contents($u);} function w($args){return get(...$args);} eval(@w(['v'=>'/local']));",
+		"import with leading separator": "namespace A { " + getHelper + " } namespace B { use function \\A\\get as f; eval(@f('URL')); }",
+	})
+}
+
+func TestHelperRelativeEvidence(t *testing.T) {
+	r := analyzedFlow(t, "<?php namespace A; "+getHelper+"eval(namespace\\get('"+testURL+"'));")
+	if r.Source != `namespace\get` || r.Basis != BasisCallArgument {
+		t.Fatalf("missing source: %+v", r)
+	}
+}
+
+func TestHelperOffsetAfterDecoding(t *testing.T) {
+	requireHelperFlow(t, ConfidenceCertain, map[string]string{
+		"two callers": "function readBoth($a,$b){ return file_get_contents($a).base64_decode(file_get_contents($b)); } function run($a,$b){ eval(base64_decode(readBoth($a,$b))); } @run('URL','/local');run('/local','URL');",
+	})
+}
+
+func TestHelperReceiverClass(t *testing.T) {
+	const method = "class C { function get($u){return file_get_contents($u);} } class D {} "
+	requireHelperLow(t, map[string]string{
+		"assigned receiver": method + "$c=new D;eval($c->get('URL'));",
+		"typed receiver":    method + "function f(D $c){eval($c->get('URL'));}",
+	})
+}
+
+func TestHelperSliceChargesTraversal(t *testing.T) {
+	src := "<?php " + getHelper + "eval(" + strings.Repeat("get($a).", 500) + "'');"
+	root, status, reason := parseSource([]byte(src))
+	if status != StatusAnalyzed {
+		t.Fatalf("%v: %s", status, reason)
+	}
+	all := collectScope(root)
+	p := filePaths{root: root, tree: all.declarationTree(), calls: newResolvedCallIndex(all)}
+	r := routeFinder{pathGraph: newPathGraph(context.Background(), p.definitions(), p.tree, p.calls), paths: &p, slices: map[ast.Vertex]*contentSlice{}}
+	r.helpers = r.indexHelpers(all)
+	r.maxSteps = r.steps + 100
+	r.slice(nil)
+	if r.err != errLocalityState {
+		t.Errorf("slice did not charge call origins: %v", r.err)
+	}
+}
+
+func TestHelperRecursiveArray(t *testing.T) {
+	requireHelperFlow(t, ConfidenceHigh, map[string]string{
+		"repeated array": "function load($a){ if($x) return @load(['URL']); return file_get_contents($a[0]); } eval(load(['/local']));",
+	})
+}
+func TestHelperReturnedPathsStayLocal(t *testing.T) {
+	requireHelperLow(t, map[string]string{
+		"imported local":  "namespace A { " + getHelper + " } namespace B { use function A\\get as fetch; eval(fetch('/local')); }",
+		"qualified local": "namespace A { " + getHelper + " } namespace B { eval(\\A\\get('/local')); }",
+	})
+}
+
+func TestHelperAlternativeArguments(t *testing.T) {
+	const def = "function get($u='URL'){ return file_get_contents($u); } "
+	requireHelperFlow(t, ConfidenceHigh, map[string]string{
+		"one empty spread":              def + "eval(@get(...($flag?[]:['/local'])));",
+		"trait receiver":                "trait T { function f(){ eval(@$this->get('URL')); } } class C { use T; function get($u){return file_get_contents($u);} }",
+		"through two imported wrappers": "namespace B { function outer(){ return \\A\\w(); } eval(outer()); } namespace A { " + getHelper + "function w(){return @get('URL');} }",
+	})
+}

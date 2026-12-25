@@ -15,13 +15,13 @@ type arrayCursor struct {
 	unknown bool
 }
 
-func (c *arrayCursor) key(item *ast.ExprArrayItem) arrayKey {
+func (c *arrayCursor) key(g *pathGraph, item *ast.ExprArrayItem) arrayKey {
 	if item.Key == nil && c.unknown {
 		return arrayKey{appended: true}
 	}
 	key := arrayKey{text: strconv.Itoa(c.next), known: true}
 	if item.Key != nil {
-		key = keyOf(item.Key)
+		key = g.keyOf(item.Key)
 	}
 	if !key.known {
 		c.unknown = true
@@ -62,7 +62,7 @@ func (g *pathGraph) reverseReferences(root ast.Vertex, base int32, scope *frame,
 				g.advanceSpread(&cursor, item.Val, scope)
 				continue
 			}
-			key := cursor.key(item)
+			key := cursor.key(g, item)
 			ref := item.AmpersandTkn != nil
 			if !ref && arrayItems(item.Val) == nil {
 				continue
@@ -94,17 +94,8 @@ func (g *pathGraph) advanceSpread(c *arrayCursor, expr ast.Vertex, scope *frame)
 	if c.unknown {
 		return
 	}
-	if v, ok := expr.(*ast.ExprVariable); ok {
-		defs := g.index.variables[varKey{scope.decl, varName(v.Name)}]
-		if _, param := g.parametersOf(scope.decl)[varName(v.Name)]; len(defs) == 1 && !param {
-			d := g.index.definitions[defs[0]]
-			if _, plain := d.target.(*ast.ExprVariable); plain && d.kind == defineAssign {
-				expr = d.expr
-			}
-		}
-	}
-	literal, ok := expr.(*ast.ExprArray)
-	if !ok {
+	literal := g.spreadLiteral(expr, scope)
+	if literal == nil {
 		c.unknown = true
 		return
 	}
@@ -124,7 +115,7 @@ func (g *pathGraph) advanceSpread(c *arrayCursor, expr ast.Vertex, scope *frame)
 				inner.unknown = true
 				break
 			}
-			key := inner.key(item)
+			key := inner.key(g, item)
 			if inner.unknown {
 				break
 			}
@@ -146,6 +137,21 @@ func (g *pathGraph) advanceSpread(c *arrayCursor, expr ast.Vertex, scope *frame)
 		return
 	}
 	c.next += size
+}
+
+func (g *pathGraph) spreadLiteral(expr ast.Vertex, scope *frame) *ast.ExprArray {
+	if v, ok := expr.(*ast.ExprVariable); ok && g.chargeName(v.Name) {
+		name := varName(v.Name)
+		defs := g.index.variables[varKey{scope.decl, name}]
+		if _, param := g.parametersOf(scope.decl)[name]; len(defs) == 1 && !param {
+			d := g.index.definitions[defs[0]]
+			if _, plain := d.target.(*ast.ExprVariable); plain && d.kind == defineAssign {
+				expr = d.expr
+			}
+		}
+	}
+	literal, _ := expr.(*ast.ExprArray)
+	return literal
 }
 
 func (g *pathGraph) array(node int32, items []ast.Vertex, scope *frame) {
@@ -171,7 +177,7 @@ func (g *pathGraph) array(node int32, items []ast.Vertex, scope *frame) {
 			g.advanceSpread(&cursor, item.Val, scope)
 			continue
 		}
-		g.store(site, cursor.key(item), value)
+		g.store(site, cursor.key(g, item), value)
 	}
 }
 
@@ -181,7 +187,19 @@ type arrayKey struct {
 	known, appended bool
 }
 
-func keyOf(n ast.Vertex) arrayKey {
+// A frame can materialize the same identifier or literal key again for
+// every call. Account for the retained bytes before copying the text.
+func (g *pathGraph) chargeName(n ast.Vertex) bool {
+	if span, ok := spanOf(n); ok && span.end-span.start >= 32 {
+		return g.reserve((span.end - span.start) / 32)
+	}
+	return g.err == nil
+}
+
+func (g *pathGraph) keyOf(n ast.Vertex) arrayKey {
+	if !g.chargeName(n) {
+		return arrayKey{}
+	}
 	if n == nil {
 		return arrayKey{appended: true}
 	}
