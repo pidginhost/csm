@@ -157,6 +157,7 @@ func TestWordPressProducerInventoryMatchesRunner(t *testing.T) {
 func TestDBObjectProducersStampOwner(t *testing.T) {
 	withAccountHomeRoots(t, "/home")
 	withCMSConfigOS(t, twoInstallWPOS(t))
+	withSiteLogin(t, nil)
 	prevObjects, prevTokens := dbObjectScanner, magicTokenScanner
 	dbObjectScanner = func(account string, creds wpDBCreds) ([]dbObjectFinding, error) {
 		var out []dbObjectFinding

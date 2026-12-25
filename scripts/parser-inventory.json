@@ -992,6 +992,7 @@
       "internal/checks.judgeShadow": "/etc/shadow, plus mtime JSON from CSM's own state",
       "internal/checks.loadWeakPasswords": "packaged word list /opt/csm/configs/weak_passwords.txt",
       "internal/checks.lswsClientAddressRewrite": "LiteSpeed httpd_config.xml, written by root",
+      "internal/checks.panelListsDatabase": "/var/cpanel/databases/<account>.json, written by cPanel as root",
       "internal/checks.parseCpanelConfig": "/var/cpanel/cpanel.config",
       "internal/checks.parseDNSMasqServerFile": "dnsmasq configuration files under /etc",
       "internal/checks.parseEngineDirectives": "modsec2.conf and other root web server configuration",

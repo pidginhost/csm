@@ -19,7 +19,8 @@ import (
 // verifyDBObject re-checks an unexpected/malicious trigger, event, procedure, or
 // function. For the unexpected tier any surviving object keeps the finding
 // active. For the malicious tier the finding clears when the object is gone or
-// its current body no longer matches a malware pattern.
+// its current body no longer matches a malware pattern. A finding stays with an
+// account only while the database provably belongs to it.
 func verifyDBObject(details string, malicious bool) VerifyResult {
 	schema := detailField(details, "Schema")
 	kind := detailField(details, "Kind")
@@ -36,12 +37,17 @@ func verifyDBObject(details string, malicious bool) VerifyResult {
 	if !present {
 		return VerifyResult{Checked: true, Resolved: true, Detail: fmt.Sprintf("%s %q no longer exists", kind, name)}
 	}
-	if !malicious {
-		return VerifyResult{Checked: true, Resolved: false, Detail: fmt.Sprintf("%s %q is still present", kind, name)}
+	matched := malicious && bodyHasMalwarePattern(body)
+	if account, _, _, _ := parseDBObjectFindingDetails(details); account != "" && (matched || !malicious) {
+		if !findingOwnsDBObject(ctx, account, schema, dbObjectKind(kind)) {
+			return VerifyResult{Checked: false, Detail: "could not confirm that the database belongs to this account (run an account scan)"}
+		}
 	}
-	matched := bodyHasMalwarePattern(body)
 	if ctx.Err() != nil {
 		return dbVerifyQueryError()
+	}
+	if !malicious {
+		return VerifyResult{Checked: true, Resolved: false, Detail: fmt.Sprintf("%s %q is still present", kind, name)}
 	}
 	if matched {
 		return VerifyResult{Checked: true, Resolved: false, Detail: fmt.Sprintf("%s %q still matches a malware pattern", kind, name)}
@@ -57,18 +63,18 @@ func fetchDBObjectBody(ctx context.Context, schema string, kind dbObjectKind, na
 	var args []any
 	switch kind {
 	case dbObjectTrigger:
-		query = "SELECT ACTION_STATEMENT FROM INFORMATION_SCHEMA.TRIGGERS WHERE TRIGGER_SCHEMA = ? AND TRIGGER_NAME = ?"
-		args = []any{schema, name}
+		query = "SELECT ACTION_STATEMENT FROM INFORMATION_SCHEMA.TRIGGERS WHERE " + exactSchema("TRIGGER_SCHEMA") + " AND TRIGGER_NAME = ?"
+		args = []any{schema, schema, name}
 	case dbObjectEvent:
-		query = "SELECT EVENT_DEFINITION FROM INFORMATION_SCHEMA.EVENTS WHERE EVENT_SCHEMA = ? AND EVENT_NAME = ?"
-		args = []any{schema, name}
+		query = "SELECT EVENT_DEFINITION FROM INFORMATION_SCHEMA.EVENTS WHERE " + exactSchema("EVENT_SCHEMA") + " AND EVENT_NAME = ?"
+		args = []any{schema, schema, name}
 	case dbObjectProcedure, dbObjectFunction:
 		routineType := "PROCEDURE"
 		if kind == dbObjectFunction {
 			routineType = "FUNCTION"
 		}
-		query = "SELECT ROUTINE_DEFINITION FROM INFORMATION_SCHEMA.ROUTINES WHERE ROUTINE_SCHEMA = ? AND ROUTINE_NAME = ? AND ROUTINE_TYPE = ?"
-		args = []any{schema, name, routineType}
+		query = "SELECT ROUTINE_DEFINITION FROM INFORMATION_SCHEMA.ROUTINES WHERE " + exactSchema("ROUTINE_SCHEMA") + " AND ROUTINE_NAME = ? AND ROUTINE_TYPE = ?"
+		args = []any{schema, schema, name, routineType}
 	default:
 		return "", false, fmt.Errorf("unknown object kind")
 	}

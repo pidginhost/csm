@@ -843,10 +843,19 @@ Re-checks inspect every relevant database even after finding an injection, so a 
 | An object exists at all (vanilla CMSes ship none) | Warning |
 
 - `detection.db_object_scanning` turns the check on or off.
-- `detection.db_object_allowlist` suppresses Warnings.
+- `detection.db_object_allowlist` suppresses Warnings. When the owner is not confirmed, an entry for the same database, kind and name applies whatever account it names.
 - `csm db-clean --drop-object` drops an object manually.
 
-CSM lists the objects as MySQL administrator. When a trigger waits for a secret token in a display name, CSM searches the site's users for that token with the site's own login.
+CSM lists the objects as MySQL administrator. An account writes the database name in its own configuration, so CSM first confirms that the database belongs to the account. One of these is enough:
+
+- cPanel lists the database for that account.
+- The site's login works and may manage objects of that kind in the database.
+
+Without this proof CSM still reports the object and its severity. The finding names the database, the kind and the object, but no account and no code. Automatic cleanup skips it. If another site in the same scan proves that it owns the database, only the finding for that site remains.
+
+A re-check that cannot confirm the owner leaves the finding unchecked while the object exists.
+
+When a trigger waits for a secret token in a display name, CSM searches the site's users for that token with the site's own login. It skips the search when the owner is not confirmed, and the site counts as not read.
 
 ## CMS Scanner Support Policy
 

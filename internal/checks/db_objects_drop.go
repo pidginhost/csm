@@ -109,10 +109,7 @@ func DBDropObject(account, schema, kind, name string, preview bool) DBCleanResul
 			schema, account, knownSchemas)
 		return result
 	}
-	privilege := "ALTER ROUTINE"
-	if kind == string(dbObjectTrigger) || kind == string(dbObjectEvent) {
-		privilege = strings.ToUpper(kind)
-	}
+	privilege := dbObjectPrivilege(dbObjectKind(kind))
 	var login wpDBCreds
 	for _, login = range logins[schema] {
 		if err = checkDatabaseOwner(&login, privilege); err == nil {

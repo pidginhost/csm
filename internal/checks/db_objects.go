@@ -97,7 +97,7 @@ var dbObjectAllKinds = []dbObjectKind{
 // to an alert.Finding -- carrying the structured fields the CLI
 // drop-object subcommand needs to look up the same row.
 type dbObjectFinding struct {
-	Account string
+	Account string // empty when the owner of the schema is not proven
 	Schema  string
 	Kind    dbObjectKind
 	Name    string
@@ -132,7 +132,7 @@ func CheckDatabaseObjects(ctx context.Context, cfg *config.Config, _ *state.Stor
 	// first when the check timeout cuts iteration short.
 	for _, wpConfig := range rankCMSConfigs(ctx, "db_objects", wpConfigs, accountScanMaxFiles(ctx, cfg)) {
 		if ctx.Err() != nil {
-			return findings
+			return dropOwnedElsewhere(findings)
 		}
 		root := filepath.Dir(wpConfig)
 		unit, hits := scanInstallObjects(withScannedSite(ctx, root), wpConfig, allowlist)
@@ -145,7 +145,7 @@ func CheckDatabaseObjects(ctx context.Context, cfg *config.Config, _ *state.Stor
 		findings = append(findings, hits...)
 	}
 	recordUnreadUnits(ctx, "db_objects", roots)
-	return shareScopes(findings)
+	return shareScopes(dropOwnedElsewhere(findings))
 }
 
 func scanInstallObjects(ctx context.Context, wpConfig string, allowlist map[string]bool) (string, []alert.Finding) {
@@ -169,8 +169,23 @@ func scanInstallObjects(ctx context.Context, wpConfig string, allowlist map[stri
 	if err != nil {
 		markCheckIncomplete(ctx, "db_objects")
 	}
+	owned := make(map[string]bool)
+	for i := range hits {
+		privilege := dbObjectPrivilege(hits[i].Kind)
+		if _, tested := owned[privilege]; !tested {
+			owned[privilege] = ownsDBObjects(ctx, account, creds, hits[i].Kind)
+		}
+		if !owned[privilege] {
+			hits[i].Account = ""
+		}
+	}
+	if ctx.Err() != nil {
+		// An interrupted proof is no reason to report an unknown owner.
+		markCheckIncomplete(ctx, "db_objects")
+		return unit, nil
+	}
 	for _, h := range hits {
-		if !h.IsMalw && allowlist[allowlistKey(h)] {
+		if !h.IsMalw && allowsDBObject(allowlist, h) {
 			continue
 		}
 		installFindings = append(installFindings, h.toFinding())
@@ -185,6 +200,11 @@ func scanInstallObjects(ctx context.Context, wpConfig string, allowlist map[stri
 		}
 		tokens := magicTokensOf(h.Body)
 		if len(tokens) == 0 {
+			continue
+		}
+		if h.Account == "" {
+			// The token is part of the trigger's code.
+			markCheckIncomplete(ctx, "db_objects")
 			continue
 		}
 		tokenFindings, err := magicTokenScanner(ctx, account, creds, tokens)
@@ -222,7 +242,7 @@ func scanDBObjects(account string, creds wpDBCreds) ([]dbObjectFinding, error) {
 
 	// TRIGGERS
 	rows, err := runMySQLQueryRootWithError(schema,
-		`SELECT TRIGGER_NAME, ACTION_STATEMENT FROM INFORMATION_SCHEMA.TRIGGERS WHERE TRIGGER_SCHEMA = ?`, schema)
+		`SELECT TRIGGER_NAME, ACTION_STATEMENT FROM INFORMATION_SCHEMA.TRIGGERS WHERE `+exactSchema("TRIGGER_SCHEMA"), schema, schema)
 	if err != nil {
 		return hits, err
 	}
@@ -236,7 +256,7 @@ func scanDBObjects(account string, creds wpDBCreds) ([]dbObjectFinding, error) {
 
 	// EVENTS
 	rows, err = runMySQLQueryRootWithError(schema,
-		`SELECT EVENT_NAME, EVENT_DEFINITION FROM INFORMATION_SCHEMA.EVENTS WHERE EVENT_SCHEMA = ?`, schema)
+		`SELECT EVENT_NAME, EVENT_DEFINITION FROM INFORMATION_SCHEMA.EVENTS WHERE `+exactSchema("EVENT_SCHEMA"), schema, schema)
 	if err != nil {
 		return hits, err
 	}
@@ -250,7 +270,7 @@ func scanDBObjects(account string, creds wpDBCreds) ([]dbObjectFinding, error) {
 
 	// ROUTINES (procedures + functions)
 	rows, err = runMySQLQueryRootWithError(schema,
-		`SELECT ROUTINE_NAME, ROUTINE_TYPE, ROUTINE_DEFINITION FROM INFORMATION_SCHEMA.ROUTINES WHERE ROUTINE_SCHEMA = ?`, schema)
+		`SELECT ROUTINE_NAME, ROUTINE_TYPE, ROUTINE_DEFINITION FROM INFORMATION_SCHEMA.ROUTINES WHERE `+exactSchema("ROUTINE_SCHEMA"), schema, schema)
 	if err != nil {
 		return hits, err
 	}
@@ -267,6 +287,13 @@ func scanDBObjects(account string, creds wpDBCreds) ([]dbObjectFinding, error) {
 	}
 
 	return hits, nil
+}
+
+// exactSchema matches a schema column with one name, bound twice. The first
+// comparison lets the server look up the schema. By itself it can ignore case
+// or a trailing space, and so match the database of another account.
+func exactSchema(column string) string {
+	return column + " = ? AND (BINARY " + column + " = BINARY ? OR @@lower_case_table_names <> 0)"
 }
 
 // classifyDBObject decides whether a row matches the malware
@@ -338,6 +365,16 @@ func (h dbObjectFinding) toFinding() alert.Finding {
 	if len(excerpt) > 240 {
 		excerpt = excerpt[:240] + "..."
 	}
+	if h.Account == "" {
+		return alert.Finding{
+			Severity: severity,
+			Check:    check,
+			Message:  fmt.Sprintf("%s %s %s in database %s, owner not confirmed", intro, h.Kind, h.Name, h.Schema),
+			Details: fmt.Sprintf("Schema: %s\nKind: %s\nName: %s\nA WordPress configuration names this database, but CSM could not confirm that it belongs to the same account. The code is not shown.",
+				h.Schema, h.Kind, h.Name),
+			Timestamp: time.Now(),
+		}
+	}
 	return alert.Finding{
 		Severity:  severity,
 		Check:     check,
@@ -352,6 +389,20 @@ func (h dbObjectFinding) toFinding() alert.Finding {
 // only -- Critical malware-pattern hits always fire.
 func allowlistKey(h dbObjectFinding) string {
 	return fmt.Sprintf("%s:%s:%s:%s", h.Account, h.Schema, h.Kind, h.Name)
+}
+
+// allowsDBObject applies the operator's list. Without a proven owner, the
+// entry of any account for the same object counts.
+func allowsDBObject(allowlist map[string]bool, h dbObjectFinding) bool {
+	if h.Account != "" {
+		return allowlist[allowlistKey(h)]
+	}
+	for entry := range allowlist {
+		if strings.HasSuffix(entry, allowlistKey(h)) {
+			return true
+		}
+	}
+	return false
 }
 
 func dbObjectAllowlistMap(cfg *config.Config) map[string]bool {
