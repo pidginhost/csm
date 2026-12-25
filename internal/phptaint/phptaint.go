@@ -15,6 +15,7 @@ package phptaint
 
 import (
 	"context"
+	"slices"
 	"sort"
 
 	"github.com/VKCOM/php-parser/pkg/ast"
@@ -332,8 +333,13 @@ func analyze(ctx context.Context, src []byte) Report {
 		return Report{Status: StatusCanceled, Reason: err.Error()}
 	}
 	callIndex := newResolvedCallIndex(all)
+	// gap is a limit reached while following paths. The rest of the analysis
+	// does not need them, so it goes on and may still prove a flow.
+	var gap error
 	fetches, err := resolveFetches(ctx, root, all, tree, callIndex)
-	if err != nil {
+	if err == errLocalityState {
+		gap = err
+	} else if err != nil {
 		return incomplete(err)
 	}
 	all.fetches, callIndex.fetches = fetches, fetches
@@ -356,7 +362,9 @@ func analyze(ctx context.Context, src []byte) Report {
 	// closure can later ask what its enclosing scope held.
 	factsByScope := map[ast.Vertex]*scopeFacts{nil: top}
 	flows, err := findFlows(ctx, top, summaries, callIndex, &topExclude)
-	if err != nil {
+	if err == errLocalityDepth {
+		gap = err
+	} else if err != nil {
 		return incomplete(err)
 	}
 	// droppedTaint tracks whether ANY scope assigns tainted content to a
@@ -390,7 +398,9 @@ func analyze(ctx context.Context, src []byte) Report {
 		body := callIndex.apply(collectOwnStmts(stmts, &exclude))
 		factsByScope[scope] = body
 		bodyFlows, err := findFlows(ctx, body, summaries, callIndex, &exclude)
-		if err != nil {
+		if err == errLocalityDepth {
+			gap, err = err, nil
+		} else if err != nil {
 			return err
 		}
 		flows = append(flows, bodyFlows...)
@@ -444,7 +454,15 @@ func analyze(ctx context.Context, src []byte) Report {
 	if capturedTaint {
 		loss = append(loss, "closure-capture")
 	}
-	if droppedTaint || capturedTaint {
+	if gap != nil {
+		// Without a proven flow the file was not fully examined: whatever the
+		// limit cut off could be one.
+		if !slices.ContainsFunc(flows, func(f flowResult) bool { return f.Confidence >= ConfidenceHigh }) {
+			return incomplete(gap)
+		}
+		loss = append(loss, gap.Error())
+	}
+	if droppedTaint || capturedTaint || gap != nil {
 		// loss is already sorted (functionSummaries sorts it); re-sort once
 		// after appending rather than inserting in place, so this stays a
 		// single obviously-correct call regardless of where the appended

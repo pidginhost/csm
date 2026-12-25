@@ -381,6 +381,8 @@ func (g *pathGraph) passSite(site int32, l pathLink) {
 func (g *pathGraph) solve() error {
 	for g.err == nil {
 		switch {
+		case g.index.joiner.exhausted():
+			g.err = errLocalityState
 		case len(g.definitions) > 0:
 			i := g.definitions[len(g.definitions)-1]
 			g.definitions = g.definitions[:len(g.definitions)-1]
@@ -850,15 +852,15 @@ func (g *pathGraph) classConstant(node int32, read *ast.ExprClassConstFetch, sco
 		override = keyword == "static"
 		classes = []ast.Vertex{scope}
 		if keyword == "parent" {
-			classes = nil
-			for _, parent := range class.parents {
-				classes = append(classes, g.index.classNames[parent]...)
-			}
+			classes = g.index.classNames[class.parent]
 		}
 	default:
 		classes = g.index.classNames[names.className(read.Class)]
 	}
 	for _, class := range classes {
+		if g.err != nil {
+			return
+		}
 		g.link(g.classMember(classMember{class, member, override}), pathLink{kind: linkCopy, to: node})
 	}
 }
@@ -871,36 +873,45 @@ func (g *pathGraph) classMember(key classMember) int32 {
 	}
 	node := g.unknownNode()
 	g.classMembers[key] = node
-	seen := map[ast.Vertex]bool{}
-	walk := func(next func(ast.Vertex, bool) []ast.Vertex) {
-		work := []ast.Vertex{key.class}
-		for len(work) > 0 && g.step() {
-			class := work[len(work)-1]
-			work = work[:len(work)-1]
-			if seen[class] {
-				continue
-			}
-			seen[class] = true
-			defs := g.index.classes[class].consts[key.name]
-			g.constantValues(node, defs)
-			work = append(work, next(class, len(defs) > 0)...)
-		}
-	}
-	walk(func(class ast.Vertex, found bool) []ast.Vertex {
-		if found {
+	g.eachClass(key.class, func(class *classDef) (names []string) {
+		defs := class.consts[key.name]
+		g.constantValues(node, defs)
+		if len(defs) > 0 {
 			return nil
 		}
-		var up []ast.Vertex
-		for _, parent := range g.index.classes[class].parents {
-			up = append(up, g.index.classNames[parent]...)
-		}
-		return up
-	})
+		return class.parents
+	}, g.index.classNames)
 	if key.override {
-		seen = map[ast.Vertex]bool{}
-		walk(func(class ast.Vertex, _ bool) []ast.Vertex { return g.index.subclassesOf(class) })
+		g.eachClass(key.class, func(class *classDef) []string {
+			g.constantValues(node, class.consts[key.name])
+			if class.name == "" {
+				return nil
+			}
+			return []string{class.name}
+		}, g.index.subclasses)
 	}
 	return node
+}
+
+// eachClass visits a class and the classes reached from it. visit returns the
+// names to go on to, which reached turns into classes. A file can declare one
+// name many times and list it many times, so each name is followed once.
+func (g *pathGraph) eachClass(from ast.Vertex, visit func(*classDef) []string, reached map[string][]ast.Vertex) {
+	work := []ast.Vertex{from}
+	followed := map[string]bool{}
+	for len(work) > 0 && g.step() {
+		class := g.index.classes[work[len(work)-1]]
+		work = work[:len(work)-1]
+		for _, name := range visit(class) {
+			if !g.step() {
+				return
+			}
+			if !followed[name] {
+				followed[name] = true
+				work = append(work, reached[name]...)
+			}
+		}
+	}
 }
 
 // callResult models the few calls whose result names the same target as their

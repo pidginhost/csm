@@ -44,21 +44,47 @@ type constantDef struct {
 
 // classDef is what constant lookup needs from one class-like declaration.
 type classDef struct {
-	name    string // key in classNames, empty for an anonymous class
-	parents []string
+	name    string   // key in classNames, empty for an anonymous class
+	parent  string   // the class it extends
+	parents []string // that class and the interfaces, which also pass on constants
 	consts  map[string][]constantDef
 }
 
 // nameContext is the namespace and the imports a name is read under.
 type nameContext struct {
+	joiner    *nameJoiner
 	namespace string
 	consts    map[string]string // alias to full name, both as constantKey writes them
 	names     map[string]string // class or namespace alias to full name, lowercase
 }
 
+// maxJoinedNameBytes bounds the text of all names built from a namespace or an
+// import. One long prefix can be shared by every name in the file, which the
+// file's size does not bound.
+const maxJoinedNameBytes = 16 << 20
+
+// nameJoiner builds qualified names until that budget is spent.
+type nameJoiner struct{ left int }
+
+func (j *nameJoiner) join(prefix, name string) string {
+	if prefix == "" {
+		return name
+	}
+	size := len(prefix) + 1 + len(name)
+	if j.left < size {
+		j.left = -1
+		return ""
+	}
+	j.left -= size
+	return prefix + `\` + name
+}
+
+func (j *nameJoiner) exhausted() bool { return j.left < 0 }
+
 // definitionIndex is what one file defines, by the key a read looks it up
 // with.
 type definitionIndex struct {
+	joiner      *nameJoiner
 	definitions []definition
 	variables   map[varKey][]int32
 	constants   map[string][]constantDef
@@ -87,12 +113,13 @@ type constantDefine struct {
 	def  constantDef
 }
 
-func newNameContext(namespace string) *nameContext {
-	return &nameContext{namespace: namespace, consts: map[string]string{}, names: map[string]string{}}
+func newNameContext(joiner *nameJoiner, namespace string) *nameContext {
+	return &nameContext{joiner: joiner, namespace: namespace, consts: map[string]string{}, names: map[string]string{}}
 }
 
 func indexDefinitions(root ast.Vertex, tree declTree, calls resolvedCallIndex) *definitionIndex {
 	index := &definitionIndex{
+		joiner:     &nameJoiner{left: maxJoinedNameBytes},
 		variables:  map[varKey][]int32{},
 		constants:  map[string][]constantDef{},
 		classes:    map[ast.Vertex]*classDef{},
@@ -100,7 +127,7 @@ func indexDefinitions(root ast.Vertex, tree declTree, calls resolvedCallIndex) *
 		subclasses: map[string][]ast.Vertex{},
 		contexts:   map[ast.Vertex]*nameContext{},
 	}
-	v := &definitionVisitor{index: index, names: newNameContext(""), calls: calls}
+	v := &definitionVisitor{index: index, names: newNameContext(index.joiner, ""), calls: calls}
 	traverser.NewTraverser(v).Traverse(root)
 
 	nodes := make([]ast.Vertex, 0, len(index.definitions)+len(v.defines))
@@ -229,7 +256,7 @@ func (v *definitionVisitor) StmtForeach(n *ast.StmtForeach) {
 
 func (v *definitionVisitor) StmtNamespace(n *ast.StmtNamespace) {
 	name, _ := nameOf(n.Name)
-	v.names = newNameContext(strings.ToLower(name))
+	v.names = newNameContext(v.index.joiner, strings.ToLower(name))
 }
 
 func (v *definitionVisitor) StmtUse(n *ast.StmtUseList) { v.imports(n.Type, nil, n.Uses) }
@@ -249,9 +276,7 @@ func (v *definitionVisitor) imports(listType, prefix ast.Vertex, uses []ast.Vert
 		if name == "" {
 			continue
 		}
-		if base != "" {
-			name = base + `\` + name
-		}
+		name = v.index.joiner.join(base, name)
 		alias := name[strings.LastIndex(name, `\`)+1:]
 		if id, isID := use.Alias.(*ast.Identifier); isID {
 			alias = string(id.Value)
@@ -272,7 +297,7 @@ func (v *definitionVisitor) imports(listType, prefix ast.Vertex, uses []ast.Vert
 func (v *definitionVisitor) StmtConstList(n *ast.StmtConstList) {
 	for _, node := range n.Consts {
 		if c, ok := node.(*ast.StmtConstant); ok {
-			key := qualify(v.names.namespace, identifierText(c.Name))
+			key := v.names.qualify(identifierText(c.Name))
 			v.index.constants[key] = append(v.index.constants[key], constantDef{node: c, expr: c.Expr})
 		}
 	}
@@ -301,6 +326,7 @@ func (v *definitionVisitor) ExprClassConstFetch(n *ast.ExprClassConstFetch) {
 
 func (v *definitionVisitor) StmtClass(n *ast.StmtClass) {
 	v.class(n, n.Name, append([]ast.Vertex{n.Extends}, n.Implements...), n.Stmts)
+	v.index.classes[n].parent = v.names.className(n.Extends)
 }
 
 func (v *definitionVisitor) StmtInterface(n *ast.StmtInterface) {
@@ -333,17 +359,10 @@ func (v *definitionVisitor) class(node, name ast.Vertex, parents, stmts []ast.Ve
 	}
 	v.index.classes[node] = class
 	if text := identifierText(name); text != "" {
-		key := strings.ToLower(qualify(v.names.namespace, text))
+		key := strings.ToLower(v.names.qualify(text))
 		class.name = key
 		v.index.classNames[key] = append(v.index.classNames[key], node)
 	}
-}
-
-func (index *definitionIndex) subclassesOf(class ast.Vertex) []ast.Vertex {
-	if name := index.classes[class].name; name != "" {
-		return index.subclasses[name]
-	}
-	return nil
 }
 
 // nameForm says how a name was written, which decides where it is looked up.
@@ -390,12 +409,7 @@ func identifierText(n ast.Vertex) string {
 	return text
 }
 
-func qualify(namespace, name string) string {
-	if namespace == "" {
-		return name
-	}
-	return namespace + `\` + name
-}
+func (c *nameContext) qualify(name string) string { return c.joiner.join(c.namespace, name) }
 
 // constantKey folds the namespace of a constant, which PHP matches in any
 // case, and keeps the constant's own name, which it does not.
@@ -408,9 +422,9 @@ func constantKey(name string) string {
 func (c *nameContext) expand(name string) string {
 	first, rest, _ := strings.Cut(name, `\`)
 	if full, ok := c.names[strings.ToLower(first)]; ok {
-		return full + `\` + rest
+		return c.joiner.join(full, rest)
 	}
-	return qualify(c.namespace, name)
+	return c.qualify(name)
 }
 
 // constantKeys lists where a constant read is looked up, in order.
@@ -424,13 +438,13 @@ func (c *nameContext) constantKeys(n ast.Vertex) []string {
 		if c.namespace == "" {
 			return []string{name}
 		}
-		return []string{qualify(c.namespace, name), name}
+		return []string{c.qualify(name), name}
 	case nameQualified:
 		return []string{constantKey(c.expand(name))}
 	case nameFull:
 		return []string{constantKey(name)}
 	case nameRelative:
-		return []string{constantKey(qualify(c.namespace, name))}
+		return []string{constantKey(c.qualify(name))}
 	}
 	return nil
 }
@@ -443,13 +457,13 @@ func (c *nameContext) className(n ast.Vertex) string {
 		if full, ok := c.names[strings.ToLower(name)]; ok {
 			return full
 		}
-		return strings.ToLower(qualify(c.namespace, name))
+		return strings.ToLower(c.qualify(name))
 	case nameQualified:
 		return strings.ToLower(c.expand(name))
 	case nameFull:
 		return strings.ToLower(name)
 	case nameRelative:
-		return strings.ToLower(qualify(c.namespace, name))
+		return strings.ToLower(c.qualify(name))
 	}
 	return ""
 }

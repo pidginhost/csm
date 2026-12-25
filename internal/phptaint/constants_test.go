@@ -57,6 +57,7 @@ func TestFetchPathConstantsStayApart(t *testing.T) {
 		low("static ignores unrelated classes", "class C { const U = '/x'; function f() { eval(file_get_contents(static::U)); } } class D { const U = 'URL'; }"),
 		low("self ignores overrides", "class C { const U = '/x'; function f() { eval(file_get_contents(self::U)); } } class D extends C { const U = 'URL'; }"),
 		low("the nearest class constant wins", "class C { const U = 'URL'; } class D extends C { const U = '/x'; function f() { eval(file_get_contents(self::U)); } }"),
+		low("parent of a class without one", "class C { const U = 'URL'; function f() { eval(file_get_contents(parent::U)); } }"),
 		low("constant of an object", "class C { const U = 'URL'; } eval(file_get_contents($o::U));"),
 		low("constants that define each other", "const A = B; const B = A; eval(file_get_contents(A));"),
 		low("classes that extend each other", "class A extends B { function f() { eval(file_get_contents(self::U)); } } class B extends A {}"),

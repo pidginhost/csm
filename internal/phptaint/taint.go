@@ -1115,10 +1115,8 @@ func findFlows(
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	written, err := taintedWritePaths(f, st, summaries, wholeCalls, exclude)
-	if err != nil {
-		return nil, err
-	}
+	// A path too deep to compare is reported beside the flows found without it.
+	written, deep := taintedWritePaths(f, st, summaries, wholeCalls, exclude)
 	out := make([]flowResult, 0, len(f.sinks))
 	for _, s := range f.sinks {
 		if err := ctx.Err(); err != nil {
@@ -1135,7 +1133,8 @@ func findFlows(
 			}
 			key, err := pathExprKey(s.expr)
 			if err != nil {
-				return nil, err
+				deep = err
+				continue
 			}
 			if ev, ok := written[key]; ok {
 				identifiers, identifiersTruncated := identifiersFor(sub)
@@ -1168,7 +1167,7 @@ func findFlows(
 			evidenceTruncated: sourceTruncated || identifiersTruncated,
 		})
 	}
-	return out, nil
+	return out, deep
 }
 
 // sourceLabel names the acquiring construct for evidence. It prefers a
@@ -1366,15 +1365,16 @@ type writtenEvidence struct {
 }
 
 // taintedWritePaths maps the path key of every file_put_contents whose data
-// argument is tainted in this scope to the evidence of that taint.
+// argument is tainted in this scope to the evidence of that taint. deep is set
+// when some path was too deep to render.
 func taintedWritePaths(
 	f *scopeFacts, st taintState, summaries summaryTables,
 	wholeCalls resolvedCallIndex, exclude *spanIndex,
-) (map[string]writtenEvidence, error) {
+) (out map[string]writtenEvidence, deep error) {
 	if len(f.fileWrites) == 0 {
 		return nil, nil
 	}
-	out := make(map[string]writtenEvidence, len(f.fileWrites))
+	out = make(map[string]writtenEvidence, len(f.fileWrites))
 	for _, w := range f.fileWrites {
 		sub := wholeCalls.apply(collectScope(w.data)).withoutNestedDeclarationVars(exclude)
 		set, tainted := exprTaintFacts(sub, st, summaries)
@@ -1383,7 +1383,8 @@ func taintedWritePaths(
 		}
 		key, err := pathExprKey(w.path)
 		if err != nil {
-			return nil, err
+			deep = err
+			continue
 		}
 		if key == "" {
 			continue
@@ -1404,7 +1405,7 @@ func taintedWritePaths(
 		source, truncated := sourceLabel(sub, st, summaries)
 		out[key] = writtenEvidence{source: source, value: c, truncated: truncated}
 	}
-	return out, nil
+	return out, deep
 }
 
 func includeSink(kind string) bool {

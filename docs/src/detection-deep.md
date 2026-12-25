@@ -380,6 +380,8 @@ Only two outcomes mean a file was actually examined:
 
 Every other outcome is a coverage gap, not a clean result: oversize, a parse failure, a parser recovery that produced only a partial tree, an internal resource limit, cancellation, or an internal error. Never read a gap as "nothing to see here."
 
+A file too complex to follow every path in it is a coverage gap too, unless another flow in it is already proven High or Critical. Then the finding is reported, and its details name the limit under "reduced precision".
+
 Coverage the scan could not reach is reported as `php_taint_scan_incomplete`. It names how many files were affected and why:
 
 - A per-file status, such as a timeout or a worker failure.
