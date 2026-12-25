@@ -3,10 +3,8 @@ package threatintel
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"io"
 	"net/http"
-	"slices"
 	"testing"
 	"time"
 )
@@ -32,37 +30,6 @@ func FuzzRangeFeed(f *testing.F) {
 			}
 			if n.IP.IsPrivate() || !n.IP.IsGlobalUnicast() {
 				t.Fatalf("range %v is not public", n)
-			}
-		}
-	})
-}
-
-func FuzzRspamdHistory(f *testing.F) {
-	f.Add([]byte(`[{"ip":"192.0.2.1","action":"reject","score":15.5,"unix_time":1777409000.5},{"ip":"192.0.2.1","action":"no action"}]`))
-	f.Add([]byte(`{"rows":[{"sender_ip":"192.0.2.1","metric_action":"add header","score":"x"}],"history":[{"ip":7,"client_ip":"192.0.2.1"}]}`))
-	f.Add([]byte(`[{"ip":"192.0.2.1","action":"spam","unix_time":1e300},null]`))
-	f.Add([]byte(`[{"ip":"192.0.2.1"`))
-	f.Add([]byte(`[1]`))
-	f.Add([]byte{})
-	f.Fuzz(func(t *testing.T, data []byte) {
-		rows, err := decodeRspamdHistory(bytes.NewReader(data))
-		if err != nil {
-			if rows != nil {
-				t.Fatalf("rows %+v with error %v", rows, err)
-			}
-			return
-		}
-		if score := scoreRspamdHistory(rows, "192.0.2.1", time.Unix(1777409000, 0)); score < 0 || score > 100 {
-			t.Fatalf("score %d from %q", score, data)
-		}
-		// Every rspamd version names the list differently, or not at all.
-		if !json.Valid(data) || !bytes.HasPrefix(bytes.TrimSpace(data), []byte("[")) {
-			return
-		}
-		for _, name := range []string{"rows", "history", "data"} {
-			wrapped, err := decodeRspamdHistory(bytes.NewReader([]byte(`{"` + name + `":` + string(data) + `}`)))
-			if err != nil || !slices.Equal(wrapped, rows) {
-				t.Fatalf("%q under %s gave %+v, want %+v: %v", data, name, wrapped, rows, err)
 			}
 		}
 	})

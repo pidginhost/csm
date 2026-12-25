@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"time"
 
@@ -85,21 +84,7 @@ func (r *AdvisoryReader) Read(ctx context.Context, f *os.File) ([]byte, advisory
 }
 
 func readInstalled(fds []*os.File) ([]byte, advisory.Header, error) {
-	if len(fds) != 1 {
-		return nil, advisory.Header{}, fmt.Errorf("feed carries %d descriptors, want 1", len(fds))
-	}
-	// Seals first: the bytes must stay the ones checked here.
-	if err := checkSealed(fds[0]); err != nil {
-		return nil, advisory.Header{}, err
-	}
-	st, err := fds[0].Stat()
-	if err != nil {
-		return nil, advisory.Header{}, err
-	}
-	if !st.Mode().IsRegular() || st.Size() > advisory.MaxInstalledBytes {
-		return nil, advisory.Header{}, fmt.Errorf("feed of %d bytes is not acceptable", st.Size())
-	}
-	data, err := io.ReadAll(io.NewSectionReader(fds[0], 0, st.Size()))
+	data, err := readSealed(fds, advisory.MaxInstalledBytes)
 	if err != nil {
 		return nil, advisory.Header{}, err
 	}

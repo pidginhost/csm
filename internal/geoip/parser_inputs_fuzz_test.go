@@ -9,8 +9,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"unicode"
 	"unicode/utf8"
+
+	"github.com/pidginhost/csm/internal/remotedata"
 )
 
 func FuzzRDAPReply(f *testing.F) {
@@ -36,12 +40,29 @@ func FuzzRDAPReply(f *testing.F) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if int64(len(body)) > rdapMaxResponseBytes {
+		if int64(len(body)) > remotedata.MaxBody(remotedata.KindRDAP) {
 			return
 		}
 		swapGeoipTransport(t, &rdapRoundTripper{status: http.StatusOK, body: body})
-		if info, err = fetchRDAP("192.0.2.1"); err != nil || info != (Info{RDAPName: org, RDAPCountry: org, RDAPOrg: org}) {
+		if info, err = fetchRDAP("192.0.2.1"); err != nil || info.RDAPName != info.RDAPOrg || info.RDAPCountry != info.RDAPOrg {
 			t.Fatalf("%q came back as %+v, %v", org, info, err)
+		}
+		// Registry text comes back as sent, less what could forge a log line
+		// or fill the page.
+		want := strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) {
+				return -1
+			}
+			return r
+		}, org)
+		if len(want) > 256 {
+			if len(info.RDAPOrg) > 256 || len(info.RDAPOrg) < 253 || !strings.HasPrefix(want, info.RDAPOrg) {
+				t.Fatalf("%q was cut to %q", want, info.RDAPOrg)
+			}
+			return
+		}
+		if info.RDAPOrg != want {
+			t.Fatalf("%q came back as %q", org, info.RDAPOrg)
 		}
 	})
 }

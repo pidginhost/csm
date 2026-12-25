@@ -750,10 +750,7 @@ const scanCLIUnitPrefix = "csm-parse-worker-cli"
 // zips are never parsed in this process. On failure the scan runs without
 // it. Coverage records setup and listing failures for the final report.
 func installScanZipLister() (stop func(), coverage *scanZipCoverage) {
-	binary, err := os.Executable()
-	if err == nil {
-		binary, err = filepath.EvalSymlinks(binary)
-	}
+	binary, err := ownBinary()
 	var lister *parseworker.Lister
 	if err == nil {
 		lister, err = scanZipLister(binary)
@@ -767,6 +764,14 @@ func installScanZipLister() (stop func(), coverage *scanZipCoverage) {
 		checks.SetZipLister(nil)
 		_ = lister.Stop()
 	}, coverage
+}
+
+func ownBinary() (string, error) {
+	binary, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(binary)
 }
 
 type scanZipCoverage struct {
@@ -800,18 +805,28 @@ func (c *scanZipCoverage) Err() error {
 }
 
 func scanZipLister(binary string) (*parseworker.Lister, error) {
-	if err := workerproc.CheckUnitCommand(binary); err != nil {
+	unit, err := cliParseWorkerUnit(binary)
+	if err != nil {
 		return nil, err
+	}
+	return parseworker.NewLister(parseworker.ListerConfig{
+		Launch: workerproc.UnitLauncher(unit),
+		Log:    unit.Log,
+	})
+}
+
+// cliParseWorkerUnit is the parse worker unit of a command that runs without
+// the daemon.
+func cliParseWorkerUnit(binary string) (workerproc.UnitConfig, error) {
+	if err := workerproc.CheckUnitCommand(binary); err != nil {
+		return workerproc.UnitConfig{}, err
 	}
 	logf := func(format string, args ...any) {
 		fmt.Fprintf(os.Stderr, "parse-worker: "+format+"\n", args...)
 	}
-	// Concurrent CLI scans must not share the slice's cumulative OOM count.
+	// Concurrent commands must not share the slice's cumulative OOM count.
 	prefix := fmt.Sprintf("%s-%d", scanCLIUnitPrefix, os.Getpid())
 	unit := parseworker.UnitConfig(binary, prefix, parseworker.DefaultMemoryLimit, 64<<20, logf)
 	unit.InaccessiblePaths = checks.AccountHomeVolumes()
-	return parseworker.NewLister(parseworker.ListerConfig{
-		Launch: workerproc.UnitLauncher(unit),
-		Log:    logf,
-	})
+	return unit, nil
 }

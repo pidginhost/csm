@@ -158,7 +158,8 @@ func (d *Daemon) botRangesUpdater() {
 }
 
 func (d *Daemon) doBotRangesUpdate(cachePath string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	// Each serial fetch has its own HTTP timeout and worker budget.
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	// Cancel an in-flight fetch promptly on daemon shutdown.
 	go func() {

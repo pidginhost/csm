@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"os"
@@ -13,6 +12,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/atomicio"
+	"github.com/pidginhost/csm/internal/remotedata"
 )
 
 const (
@@ -34,7 +34,7 @@ func FetchCloudflareIPs(ctx context.Context) (ipv4, ipv6 []string, err error) {
 }
 
 func fetchCloudflareIPs(ctx context.Context, client *http.Client) (ipv4, ipv6 []string, err error) {
-	ipv4, ipv4Err := fetchCIDRList(ctx, client, cfIPv4URL)
+	ipv4, ipv4Err := fetchCloudflareFamily(ctx, client, cfIPv4URL)
 	if ipv4Err != nil {
 		ipv4Err = fmt.Errorf("fetching CF IPv4: %w", ipv4Err)
 	}
@@ -42,23 +42,32 @@ func fetchCloudflareIPs(ctx context.Context, client *http.Client) (ipv4, ipv6 []
 		// Cancelled between the two fetches: do not start the second.
 		return ipv4, nil, errors.Join(ipv4Err, ctx.Err())
 	}
-	ipv6, ipv6Err := fetchCIDRList(ctx, client, cfIPv6URL)
+	ipv6, ipv6Err := fetchCloudflareFamily(ctx, client, cfIPv6URL)
 	if ipv6Err != nil {
 		ipv6Err = fmt.Errorf("fetching CF IPv6: %w", ipv6Err)
 	}
 	return ipv4, ipv6, errors.Join(ipv4Err, ipv6Err)
 }
 
-// fetchCIDRList fetches a URL and parses one CIDR per line.
-// The published lists hold a few dozen ranges.
-const maxCloudflareListBytes = 1 << 20
+// A range in the other family would be skipped after the set is flushed.
+func fetchCloudflareFamily(ctx context.Context, client *http.Client, url string) ([]string, error) {
+	cidrs, err := fetchCIDRList(ctx, client, url)
+	wantIPv6 := url == cfIPv6URL
+	for _, cidr := range cidrs {
+		if strings.Contains(cidr, ":") != wantIPv6 {
+			return nil, fmt.Errorf("wrong address family in %s", url)
+		}
+	}
+	return cidrs, err
+}
 
+// fetchCIDRList fetches a list of one CIDR per line.
 func fetchCIDRList(ctx context.Context, client *http.Client, url string) ([]string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := client.Do(req)
+	resp, err := remotedata.Do(client, req)
 	if err != nil {
 		return nil, err
 	}
@@ -68,24 +77,21 @@ func fetchCIDRList(ctx context.Context, client *http.Client, url string) ([]stri
 		return nil, fmt.Errorf("HTTP %d from %s", resp.StatusCode, url)
 	}
 
-	limited := &io.LimitedReader{R: resp.Body, N: maxCloudflareListBytes + 1}
-	scanner := bufio.NewScanner(limited)
-	cidrs := parseCloudflareResponse(scanner)
-	if err := scanner.Err(); err != nil {
+	ranges, err := remotedata.CloudflareRanges(ctx, resp.Body)
+	if err != nil {
 		return nil, fmt.Errorf("reading %s: %w", url, err)
-	}
-	if limited.N <= 0 {
-		return nil, fmt.Errorf("list from %s is larger than %d bytes", url, maxCloudflareListBytes)
 	}
 	// A 200 with no ranges is an interstitial, a proxy page or a truncated
 	// body, never an empty Cloudflare list. Publishing it would flush every
 	// Cloudflare guard, so the previous list must stay in force.
-	if len(cidrs) == 0 {
+	if len(ranges) == 0 {
 		return nil, fmt.Errorf("no CIDR ranges in response from %s", url)
 	}
-	for _, cidr := range cidrs {
-		if cloudflareRangeTooWide(cidr) {
-			return nil, fmt.Errorf("list from %s holds the range %s, which is too wide to be Cloudflare's", url, cidr)
+	cidrs := make([]string, len(ranges))
+	for i, r := range ranges {
+		cidrs[i] = r.String()
+		if cloudflareRangeTooWide(cidrs[i]) {
+			return nil, fmt.Errorf("list from %s holds the range %s, which is too wide to be Cloudflare's", url, cidrs[i])
 		}
 	}
 	return cidrs, nil
@@ -105,24 +111,6 @@ func cloudflareRangeTooWide(cidr string) bool {
 	}
 	// Masking a prefix shorter than /96 can erase the mapped IPv4 marker.
 	return ones < 24 || ip.To4() != nil
-}
-
-// parseCloudflareResponse parses lines from a scanner, returning valid CIDRs.
-// Skips blank lines, comments, and invalid entries.
-func parseCloudflareResponse(scanner *bufio.Scanner) []string {
-	var cidrs []string
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		_, _, err := net.ParseCIDR(line)
-		if err != nil {
-			continue
-		}
-		cidrs = append(cidrs, line)
-	}
-	return cidrs
 }
 
 // SaveCFState persists the Cloudflare CIDRs for status and coverage checks.

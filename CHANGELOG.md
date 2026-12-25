@@ -11,6 +11,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Security
 
+- CSM keeps previous address lists when a replacement has too few distinct entries or contains ranges for the wrong address family.
+- Text in a reputation reply can no longer pause AbuseIPDB lookups.
 - One account can no longer delay PHP and WordPress checks for other sites.
 - CSM reports changes to root startup files, scheduled jobs, login settings, system services and preloaded libraries, including changes made while monitoring was stopped.
 - With file quarantine on, CSM takes new libraries that no package owns off the system preload list and records how to undo it.
@@ -37,6 +39,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - A crafted folder name can no longer make a later upload look like a known file.
 - A long mail header no longer hides a message from the PHP mail abuse checks.
 - CSM now rejects a downloaded Cloudflare list that contains an implausibly wide range, and keeps the last good one.
+- CSM reads downloaded address lists and reputation replies in a locked-down process instead of as root, and keeps the previous data when it cannot.
 
 ### Added
 
@@ -56,6 +59,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Fixed
 
+- `csm firewall update-geoip` now reports failure when it could not refresh any requested country list.
 - `csm db-clean --option` can read and clean site options again.
 - Checks against your own advisory file now handle prereleases and npm aliases, and name the fix for the installed version.
 - Installing the certbot package on Debian or Ubuntu no longer raises a High alert for its unchanged cron job.

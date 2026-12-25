@@ -2,8 +2,8 @@ package checks
 
 import (
 	"bufio"
+	"context"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"os"
@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/atomicio"
+	"github.com/pidginhost/csm/internal/netutil"
+	"github.com/pidginhost/csm/internal/remotedata"
 	"github.com/pidginhost/csm/internal/store"
 )
 
@@ -201,9 +203,18 @@ func (db *ThreatDB) LookupMatch(ip string) (ThreatMatch, bool) {
 		}
 	}
 
-	// Check CIDR ranges (supports both IPv4 and IPv6)
 	parsed := net.ParseIP(ip)
 	if parsed != nil {
+		// Workers return canonical feed keys even for mapped IPv4 and
+		// alternate spellings of IPv6. Local entries keep their exact keys.
+		if canonical := parsed.String(); canonical != ip {
+			if db.whitelist[canonical] || db.configWhitelist[canonical] {
+				return ThreatMatch{}, false
+			}
+			if feed, ok := db.feedSourceLocked(canonical); ok {
+				return ThreatMatch{Source: feed}, true
+			}
+		}
 		for _, cidr := range db.badNets {
 			if cidr.Contains(parsed) {
 				return ThreatMatch{Source: "threat-feed-cidr"}, true
@@ -972,18 +983,27 @@ func (db *ThreatDB) UpdateFeeds() error {
 			continue // keep previous data for this feed
 		}
 
-		// Validate feed - reject partial downloads to avoid losing good data
-		minExpected := feedMinEntries[feed.name]
-		if minExpected > 0 && len(ips)+len(nets) < minExpected {
-			fmt.Fprintf(os.Stderr, "threatdb: WARNING %s returned only %d entries (expected >%d), keeping cached version\n",
-				feed.name, len(ips)+len(nets), minExpected)
-			continue // keep previous cached data for this feed
-		}
-
-		ipSet := make(map[string]struct{}, len(ips))
+		ipSet := make(map[string]struct{})
 		for _, ip := range ips {
 			ipSet[ip] = struct{}{}
 		}
+		// Count the distinct records the cache will hold. Mapped addresses
+		// and host bits can otherwise inflate the count.
+		seen := make(map[string]struct{})
+		nets = slices.DeleteFunc(nets, func(n *net.IPNet) bool {
+			key := n.String()
+			_, duplicate := seen[key]
+			seen[key] = struct{}{}
+			return duplicate
+		})
+		// Validate feed - reject partial downloads to avoid losing good data
+		minExpected := feedMinEntries[feed.name]
+		if minExpected > 0 && len(ipSet)+len(nets) < minExpected {
+			fmt.Fprintf(os.Stderr, "threatdb: WARNING %s returned only %d entries (expected at least %d), keeping cached version\n",
+				feed.name, len(ipSet)+len(nets), minExpected)
+			continue // keep previous cached data for this feed
+		}
+
 		fresh[feed.name] = feedResult{ips: ipSet, nets: nets}
 
 		// Cache to disk. IPs and CIDRs share one file: CIDR lines are
@@ -1239,10 +1259,12 @@ func (db *ThreatDB) rebuildFeedLookup(feedNames map[string]bool) (int, int) {
 	return totalIPs, len(nets)
 }
 
-const maxFeedBytes = 10 << 20
-
 func downloadFeed(client *http.Client, url string) ([]string, []*net.IPNet, error) {
-	resp, err := client.Get(url)
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	resp, err := remotedata.Do(client, req)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1252,43 +1274,18 @@ func downloadFeed(client *http.Client, url string) ([]string, []*net.IPNet, erro
 		return nil, nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 
-	limited := &io.LimitedReader{R: resp.Body, N: maxFeedBytes + 1}
-	scanner := bufio.NewScanner(limited)
-
-	var ips []string
-	var nets []*net.IPNet
-
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
-			continue
-		}
-
-		if idx := strings.IndexAny(line, ";#"); idx > 0 {
-			line = strings.TrimSpace(line[:idx])
-		}
-
-		if strings.Contains(line, "/") {
-			_, cidr, err := net.ParseCIDR(line)
-			if err == nil {
-				nets = append(nets, cidr)
-			}
-			continue
-		}
-
-		ip := strings.Fields(line)[0]
-		if net.ParseIP(ip) != nil {
-			ips = append(ips, ip)
-		}
-	}
-	// A part of the feed must not replace the complete list held.
-	if err := scanner.Err(); err != nil {
+	addrs, ranges, err := remotedata.ThreatFeed(context.Background(), resp.Body)
+	if err != nil {
 		return nil, nil, err
 	}
-	if limited.N <= 0 {
-		return nil, nil, fmt.Errorf("feed is larger than %d bytes", maxFeedBytes)
+	ips := make([]string, len(addrs))
+	for i, addr := range addrs {
+		ips[i] = addr.Unmap().String()
 	}
-
+	nets := make([]*net.IPNet, len(ranges))
+	for i, r := range ranges {
+		nets[i] = netutil.IPNet(r)
+	}
 	return ips, nets, nil
 }
 

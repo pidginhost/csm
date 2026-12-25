@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -15,6 +17,7 @@ func FuzzDownloadedCIDRs(f *testing.F) {
 	f.Add("<html>192.0.2.0/24</html>\n", " 192.0.2.1/32 \r\n")
 	f.Add("192.0.2.0/33\n192.0.2.1\n/\n", "::ffff:192.0.2.0/120")
 	f.Add("#"+strings.Repeat("a", bufio.MaxScanTokenSize), "192.0.2.0/24\n")
+	f.Add("192.0.2.7/024", "2001:db8::7/032")
 	f.Add("", "")
 	f.Fuzz(func(t *testing.T, a, b string) {
 		cidrs, err := fetchCIDRList(t.Context(), geoIPTestClient(200, io.NopCloser(strings.NewReader(a))), "https://ranges.example/")
@@ -22,7 +25,16 @@ func FuzzDownloadedCIDRs(f *testing.F) {
 			t.Fatalf("%d ranges with error %v", len(cidrs), err)
 		}
 		for _, cidr := range cidrs {
-			if _, _, parseErr := net.ParseCIDR(cidr); parseErr != nil || !strings.Contains(a, cidr) {
+			want := netip.MustParsePrefix(cidr)
+			listed := slices.ContainsFunc(strings.Split(a, "\n"), func(line string) bool {
+				ip, network, parseErr := net.ParseCIDR(strings.TrimSpace(line))
+				if parseErr != nil {
+					return false
+				}
+				ones, bits := network.Mask.Size()
+				return ip.Equal(want.Addr().AsSlice()) && bits == want.Addr().BitLen() && ones == want.Bits()
+			})
+			if !listed {
 				t.Fatalf("range %q from %q", cidr, a)
 			}
 		}

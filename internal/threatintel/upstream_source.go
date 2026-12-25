@@ -2,9 +2,7 @@ package threatintel
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -12,11 +10,11 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/pidginhost/csm/internal/remotedata"
 )
 
 const (
-	upstreamMaxResponseBytes = 1 << 20
-
 	// defaultMaxCacheEntries caps the per-IP score cache so a sustained
 	// flood of unique attacker IPs cannot grow the map without bound.
 	// Once the cap is reached, expired entries are pruned first; if the
@@ -85,14 +83,6 @@ type upstreamEntry struct {
 	expires time.Time
 }
 
-// upstreamResponse mirrors the documented panel response shape.
-type upstreamResponse struct {
-	IP     string `json:"ip"`
-	Score  int    `json:"score"`
-	Source string `json:"source,omitempty"`
-	TTLSec int64  `json:"ttl_sec,omitempty"`
-}
-
 func NewUpstreamSource(cfg UpstreamConfig) *UpstreamSource {
 	if cfg.Timeout == 0 {
 		cfg.Timeout = 5 * time.Second
@@ -155,8 +145,7 @@ func (u *UpstreamSource) scoreWithExpiry(ctx context.Context, ip string) (int, t
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 	req.Header.Set("Accept", "application/json")
-
-	resp, err := u.client.Do(req)
+	resp, err := remotedata.Do(u.client, req)
 	if err != nil {
 		u.breakerObserve(false)
 		return 0, time.Time{}, fmt.Errorf("upstream request: %w", err)
@@ -167,12 +156,12 @@ func (u *UpstreamSource) scoreWithExpiry(ctx context.Context, ip string) (int, t
 		fmt.Fprintf(os.Stderr, "upstream threat-intel: HTTP %d for %s\n", resp.StatusCode, ip)
 		return 0, time.Time{}, fmt.Errorf("upstream HTTP %d", resp.StatusCode)
 	}
-	var body upstreamResponse
-	if err := json.NewDecoder(io.LimitReader(resp.Body, upstreamMaxResponseBytes)).Decode(&body); err != nil {
+	body, err := remotedata.Upstream(ctx, resp.Body)
+	if err != nil {
 		u.breakerObserve(false)
 		return 0, time.Time{}, fmt.Errorf("upstream decode: %w", err)
 	}
-	if normalizeIP(body.IP) != normalizeIP(ip) {
+	if remotedata.NormalizeIP(body.IP) != remotedata.NormalizeIP(ip) {
 		u.breakerObserve(false)
 		return 0, time.Time{}, fmt.Errorf("upstream response ip mismatch: got %q want %q", body.IP, ip)
 	}
@@ -282,7 +271,7 @@ func (u *UpstreamSource) lookupEndpoint(ip string) (string, error) {
 	endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/lookup"
 	endpoint.Fragment = ""
 	q := endpoint.Query()
-	q.Set("ip", normalizeIP(ip))
+	q.Set("ip", remotedata.NormalizeIP(ip))
 	endpoint.RawQuery = q.Encode()
 	return endpoint.String(), nil
 }

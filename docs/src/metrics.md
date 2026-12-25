@@ -209,9 +209,9 @@ curl -o goroutine.txt 'http://127.0.0.1:<port>/debug/pprof/goroutine?debug=2'
   - Overflow scans can use every scan slot.
   - `overflow` growth raises an `email_av_source_backlog` finding naming the sender, at most once a minute.
 - `csm_parse_worker_jobs_total{pool,outcome}` (counter): parse worker jobs.
-  - `pool` is `mail` (email attachments), `zip` (tenant zips checked for phishing kits) or `advisories` (the downloaded advisory feed).
+  - `pool` is `mail` (email attachments), `zip` (tenant zips checked for phishing kits), `advisories` (the downloaded advisory feed) or `remote` (downloaded address lists and reputation replies).
   - `outcome` is `ok`, `timeout`, `oom`, `crash`, `protocol` (reply rejected), `spawn` (the unit did not start), `refused` (the worker is failing repeatedly) or `skipped` (the message killed workers before, so it was not unpacked again).
-  - Anything but `ok` means a message or zip was not fully checked, or the new advisory feed was not installed.
+  - Anything but `ok` means a message or zip was not fully checked, or a download or reply was not used.
   - Canceled requests, stopped workers and local descriptor exhaustion do not increment this counter.
 - `csm_parse_worker_starts_total{pool}` (counter): worker units started.
   - A worker serves many jobs. A start rate close to the job rate means workers keep dying or being retired.

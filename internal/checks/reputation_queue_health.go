@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/queuehealth"
+	"github.com/pidginhost/csm/internal/remotedata"
 )
 
 var reputationQueries = newReputationQueue()
@@ -77,6 +78,18 @@ func (w *reputationQueryWork) cleanup(err error) {
 		w.failLocked()
 	}
 	w.moveLocked(true, time.Minute)
+	w.queue.mu.Unlock()
+}
+
+// parsing allows for the worker that reads the reply, which the HTTP timeout
+// given to start does not cover.
+func (w *reputationQueryWork) parsing() {
+	if w == nil {
+		return
+	}
+	w.queue.mu.Lock()
+	// Only the headers have arrived. The body still uses the HTTP budget.
+	w.deadline = w.deadline.Add(remotedata.ParseBudget)
 	w.queue.mu.Unlock()
 }
 

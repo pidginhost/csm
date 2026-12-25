@@ -1334,10 +1334,12 @@ func runUpdateBotRanges() {
 	cachePath := filepath.Join(cfg.StatePath, "botranges.json")
 	fmt.Fprintf(os.Stderr, "Refreshing AI-crawler IP ranges from vendor feeds...\n")
 
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	client := &http.Client{Timeout: 30 * time.Second}
-	n, err := refreshBotRanges(ctx, client, threatintel.DefaultRangeSources(), cachePath)
-	cancel()
+	var n int
+	var err error
+	withRemoteReader(func() {
+		n, err = refreshBotRanges(context.Background(), client, threatintel.DefaultRangeSources(), cachePath)
+	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Refresh failed: %v\n", err)
 		os.Exit(1)

@@ -555,7 +555,9 @@ func fwUpdateGeoIP() {
 	dbPath := firewall.CountryDBDir(fwCfg, cfg.StatePath)
 
 	fmt.Fprintf(os.Stderr, "Downloading GeoIP data for %d countries...\n", len(codes))
-	updated, err := firewall.UpdateGeoIPDB(dbPath, codes)
+	var updated int
+	var err error
+	withRemoteReader(func() { updated, err = firewall.UpdateGeoIPDB(dbPath, codes) })
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)

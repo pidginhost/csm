@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"net/netip"
 	"strings"
 	"testing"
 )
@@ -19,7 +20,7 @@ func (b fixedBody) RoundTrip(*http.Request) (*http.Response, error) {
 func TestCloudflareListWithATooWideRangeIsRefused(t *testing.T) {
 	for _, wide := range []string{"0.0.0.0/0", "0.0.0.0/1", "104.0.0.0/8", "::/0", "2000::/3", "2400::/16", "::ffff:0:0/96"} {
 		got, err := fetchCIDRList(context.Background(), &http.Client{Transport: fixedBody("173.245.48.0/20\n" + wide + "\n")}, cfIPv4URL)
-		if err == nil || got != nil || !strings.Contains(err.Error(), wide) {
+		if err == nil || got != nil || !strings.Contains(err.Error(), netip.MustParsePrefix(wide).String()) {
 			t.Errorf("%s: %v, err = %v", wide, got, err)
 		}
 	}

@@ -3,10 +3,9 @@
 package geoip
 
 import (
-	"encoding/json"
+	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/netip"
 	"os"
@@ -15,6 +14,8 @@ import (
 	"time"
 
 	"github.com/oschwald/maxminddb-golang/v2"
+
+	"github.com/pidginhost/csm/internal/remotedata"
 )
 
 // Info contains geolocation and network information for an IP.
@@ -57,7 +58,6 @@ var (
 	rdapBaseURL             = "https://rdap.org/ip/"
 	rdapNegativeTTL         = 10 * time.Minute
 	rdapPositiveTTL         = 24 * time.Hour
-	rdapMaxResponseBytes    = int64(1 << 20)
 	errRDAPLookupIncomplete = errors.New("rdap lookup did not complete")
 )
 
@@ -242,6 +242,9 @@ func (db *DB) LookupWithRDAP(ip string) Info {
 	// Fetch from RDAP. A failure is cached only briefly so an outage does
 	// not blank the registry data for a day.
 	rdapInfo, err := fetchRDAP(ip)
+	if errors.Is(err, remotedata.ErrNoReader) {
+		return info
+	}
 	info.RDAPOrg = rdapInfo.RDAPOrg
 	info.RDAPName = rdapInfo.RDAPName
 	info.RDAPCountry = rdapInfo.RDAPCountry
@@ -293,7 +296,11 @@ func fetchRDAP(ip string) (Info, error) {
 	url := rdapBaseURL + ip
 
 	client := &http.Client{Timeout: 5 * time.Second}
-	resp, err := client.Get(url)
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return info, fmt.Errorf("%w: %v", errRDAPLookupIncomplete, err)
+	}
+	resp, err := remotedata.Do(client, req)
 	if err != nil {
 		return info, fmt.Errorf("%w: %v", errRDAPLookupIncomplete, err)
 	}
@@ -303,52 +310,12 @@ func fetchRDAP(ip string) (Info, error) {
 		return info, fmt.Errorf("%w: HTTP %d", errRDAPLookupIncomplete, resp.StatusCode)
 	}
 
-	var rdap struct {
-		Name     string `json:"name"`
-		Country  string `json:"country"`
-		Handle   string `json:"handle"`
-		Entities []struct {
-			VCardArray []interface{} `json:"vcardArray"`
-			Roles      []string      `json:"roles"`
-		} `json:"entities"`
-	}
-
-	// Read one byte past the cap so a complete JSON prefix with an oversized
-	// trailing body cannot be accepted and cached as a positive answer.
-	data, err := io.ReadAll(io.LimitReader(resp.Body, rdapMaxResponseBytes+1))
+	rdap, err := remotedata.RDAP(context.Background(), resp.Body)
 	if err != nil {
-		return info, fmt.Errorf("%w: %v", errRDAPLookupIncomplete, err)
+		return info, fmt.Errorf("%w: %w", errRDAPLookupIncomplete, err)
 	}
-	if int64(len(data)) > rdapMaxResponseBytes {
-		return info, fmt.Errorf("%w: response exceeds %d bytes", errRDAPLookupIncomplete, rdapMaxResponseBytes)
-	}
-	if err := json.Unmarshal(data, &rdap); err != nil {
-		return info, fmt.Errorf("%w: %v", errRDAPLookupIncomplete, err)
-	}
-
 	info.RDAPName = rdap.Name
 	info.RDAPCountry = rdap.Country
-
-	// Extract org name from entities
-	for _, entity := range rdap.Entities {
-		for _, role := range entity.Roles {
-			if role == "registrant" || role == "abuse" {
-				if len(entity.VCardArray) >= 2 {
-					if props, ok := entity.VCardArray[1].([]interface{}); ok {
-						for _, prop := range props {
-							if arr, ok := prop.([]interface{}); ok && len(arr) >= 4 {
-								if name, ok := arr[0].(string); ok && name == "fn" {
-									if val, ok := arr[3].(string); ok {
-										info.RDAPOrg = val
-									}
-								}
-							}
-						}
-					}
-				}
-			}
-		}
-	}
-
+	info.RDAPOrg = rdap.Org
 	return info, nil
 }

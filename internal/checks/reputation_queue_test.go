@@ -344,7 +344,12 @@ func TestReputationQueueBufferedResultsRespectActiveConsumerBudget(t *testing.T)
 	if q := reputationQueue(t, time.Now().Add(61*time.Second)); q.Depth != 2 || q.InFlight != 1 || q.DroppedTotal != 0 || q.Status != "ok" {
 		t.Fatalf("busy result consumer caused false backlog: %+v", q)
 	}
-	if q := reputationQueue(t, time.Now().Add(66*time.Second)); q.Reason != "processing_lag" {
+	// 60 and 5 seconds of HTTP, and a minute for each source's worker.
+	const budget = 185 * time.Second
+	if q := reputationQueue(t, time.Now().Add(budget-5*time.Second)); q.Status != "ok" {
+		t.Fatalf("a source's worker was not allowed for: %+v", q)
+	}
+	if q := reputationQueue(t, time.Now().Add(budget+time.Second)); q.Reason != "processing_lag" {
 		t.Fatalf("supplemental consumer ignored its own bounded budget: %+v", q)
 	}
 	finish()

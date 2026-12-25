@@ -118,12 +118,13 @@ If CSM cannot prepare those files, it stops that launch before starting `systemd
 
 ## Parse worker units
 
-The daemon hands two parsing jobs to separate workers:
+The daemon hands these parsing jobs to separate workers:
 
 - One worker reads tenant zip listings for the phishing-kit check.
 - Mail workers unpack email attachments when email AV is on.
+- Remote reply workers read downloaded address lists and the replies of reputation and RDAP services. Each kind of reply has a worker of its own: a hostile threat feed cannot change what CSM reads from AbuseIPDB. Sources of the same kind, such as the public threat feeds, share a worker.
 
-Each worker starts on demand as a transient unit with `systemd-run`. There is one unit for zip listings, and one per `email_av.scan_concurrency` slot for mail.
+Each worker starts on demand as a transient unit with `systemd-run`. There is one unit for zip listings, one per `email_av.scan_concurrency` slot for mail, and one per kind of remote reply. A remote reply worker stops after a minute without work.
 
 ### Unit properties
 
@@ -143,7 +144,7 @@ Each unit gets these properties:
 Notes on single properties:
 
 - The personality deny stands in for `LockPersonality=yes`, which `systemd-run` on systemd 239 rejects.
-- `LimitFSIZE=` is 64 MiB for zip listings. For mail it is 1 MiB above `email_av.max_attachment_size`, and never below 64 MiB.
+- `LimitFSIZE=` is 64 MiB for zip listings and remote replies. For mail it is 1 MiB above `email_av.max_attachment_size`, and never below 64 MiB.
 - `OOMScoreAdjust=1000` makes parse workers preferred victims under host memory pressure.
 - `Slice=` is set to a slice of its own per unit name prefix, directly under `system.slice`. An example is `system-csm\x2dparse\x2dworker\x2dmail0.slice`.
 - `InaccessiblePaths=-` covers the account roots outside `/home` (for example `/var/www/vhosts` on Plesk) and the sibling volumes registered cPanel accounts live on, such as `/home2`. The list is read once when the daemon sets up its workers, or when `csm scan` starts one.
@@ -171,7 +172,7 @@ Package, CLI and script installs set this mode under any umask and make the inst
 | The worker's memory cannot be capped or measured | Sends the worker no request. See [Worker memory and swap caps](#worker-memory-and-swap-caps). |
 | A unit fails to start | Raises the same finding, at most once an hour. See [Limit on the start-failure finding](#limit-on-the-start-failure-finding). |
 
-In each case the phishing check reports itself incomplete, and mail is handled as an incomplete scan under `email_av.fail_mode`.
+In each case the phishing check reports itself incomplete, and mail is handled as an incomplete scan under `email_av.fail_mode`. Downloaded lists are refused and the previous ones stay in use. Reputation lookups count as failed.
 
 ### Turning the workers off
 

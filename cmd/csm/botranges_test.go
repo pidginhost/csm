@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -27,8 +29,8 @@ func TestRefreshBotRangesReturnsCacheWriteFailure(t *testing.T) {
 	n, err := refreshBotRanges(context.Background(), client, []threatintel.RangeSource{
 		{Bot: "perplexitybot", URL: "https://ranges.test/perplexitybot.json"},
 	}, cachePath)
-	if err == nil {
-		t.Fatal("refreshBotRanges should report a cache write failure")
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("err = %v, want the cache write failure", err)
 	}
 	// The refresh is atomic: when the cache cannot be persisted, nothing is
 	// published and the count is zero, so the caller never reports a refresh

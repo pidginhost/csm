@@ -4389,6 +4389,59 @@
       ]
     },
     {
+      "id": "remote_parse",
+      "rows": [
+        "remote_parse.requests"
+      ],
+      "bounds": "One parse RPC at a time per kind of reply; lock waiters have no fixed global cap. A body is bounded by its kind's limit and a reply by 32 MiB.",
+      "publication": [
+        {
+          "package": "github.com/pidginhost/csm/internal/parseworker",
+          "name": "TestRemoteQueuePublication",
+          "mode": "portable"
+        },
+        {
+          "package": "github.com/pidginhost/csm/internal/daemon",
+          "name": "TestParseWorkersInstallRemoteReader",
+          "mode": "portable"
+        }
+      ],
+      "lifecycle": [
+        {
+          "package": "github.com/pidginhost/csm/internal/workerproc",
+          "name": "TestPoolSlotFailureIsolated",
+          "mode": "portable"
+        },
+        {
+          "package": "github.com/pidginhost/csm/internal/parseworker",
+          "name": "TestRemoteLyingWorkerIsRejected",
+          "mode": "portable"
+        },
+        {
+          "package": "github.com/pidginhost/csm/internal/parseworker",
+          "name": "TestRemoteRefusedBodyIsNotAWorkerFailure",
+          "mode": "portable"
+        },
+        {
+          "package": "github.com/pidginhost/csm/internal/workerproc",
+          "name": "TestIdleWorkerIsStopped",
+          "mode": "portable"
+        },
+        {
+          "package": "github.com/pidginhost/csm/internal/workerproc",
+          "name": "TestCallRecyclesAfterMaxJobs",
+          "mode": "portable"
+        }
+      ],
+      "anchors": [
+        {
+          "path": "internal/parseworker/remote.go",
+          "symbol": "RemoteReader.pool",
+          "shape": "*workerproc.Pool"
+        }
+      ]
+    },
+    {
       "id": "php_taint",
       "rows": [
         "php_taint.requests"

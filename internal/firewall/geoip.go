@@ -2,14 +2,18 @@ package firewall
 
 import (
 	"bufio"
+	"bytes"
+	"context"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/pidginhost/csm/internal/atomicio"
+	"github.com/pidginhost/csm/internal/remotedata"
 )
 
 const (
@@ -33,6 +37,7 @@ func updateGeoIPDBWithClient(dbPath string, countryCodes []string, client *http.
 	}
 
 	updated := 0
+	attempted := false
 
 	for _, code := range countryCodes {
 		code = strings.ToLower(strings.TrimSpace(code))
@@ -40,6 +45,7 @@ func updateGeoIPDBWithClient(dbPath string, countryCodes []string, client *http.
 			continue
 		}
 
+		attempted = true
 		cc := strings.ToUpper(code)
 		if downloadCIDRFile(client, geoIPBaseURL+code+".cidr", filepath.Join(dbPath, cc+".cidr")) {
 			updated++
@@ -49,38 +55,22 @@ func updateGeoIPDBWithClient(dbPath string, countryCodes []string, client *http.
 		}
 	}
 
+	if attempted && updated == 0 {
+		return 0, fmt.Errorf("geoip: no country lists updated")
+	}
 	return updated, nil
-}
-
-// countryCIDRMaxBytes bounds one country CIDR download.
-const countryCIDRMaxBytes = 16 << 20
-
-// countCIDRLines returns how many lines of path parse as a CIDR, skipping
-// blanks and comments.
-func countCIDRLines(path string) int {
-	// #nosec G304 -- path is the download's own temp file under dbPath.
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return 0
-	}
-	count := 0
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		if _, _, err := net.ParseCIDR(line); err == nil {
-			count++
-		}
-	}
-	return count
 }
 
 // downloadCIDRFile fetches url into outPath atomically. Returns false (and
 // logs) on any HTTP, write, or invalid-payload condition so the caller can
 // treat each family independently.
 func downloadCIDRFile(client *http.Client, url, outPath string) bool {
-	resp, err := client.Get(url)
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "geoip: error downloading %s: %v\n", url, err)
+		return false
+	}
+	resp, err := remotedata.Do(client, req)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "geoip: error downloading %s: %v\n", url, err)
 		return false
@@ -90,48 +80,33 @@ func downloadCIDRFile(client *http.Client, url, outPath string) bool {
 		fmt.Fprintf(os.Stderr, "geoip: %s returned HTTP %d\n", url, resp.StatusCode)
 		return false
 	}
-
-	tmpPath := outPath + ".tmp"
-	// #nosec G304 -- filepath.Join under operator-configured dbPath; code from fixed list.
-	f, err := os.Create(tmpPath)
+	ranges, err := remotedata.CountryRanges(context.Background(), resp.Body)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "geoip: error creating %s: %v\n", tmpPath, err)
+		fmt.Fprintf(os.Stderr, "geoip: error reading %s, keeping previous file: %v\n", url, err)
 		return false
 	}
-	// Bounded: a country list is well under a megabyte; an upstream that
-	// streams more is not serving the list.
-	n, copyErr := io.Copy(f, io.LimitReader(resp.Body, countryCIDRMaxBytes+1))
-	closeErr := f.Close()
-	if copyErr != nil {
-		_ = os.Remove(tmpPath)
-		fmt.Fprintf(os.Stderr, "geoip: error writing %s: %v\n", tmpPath, copyErr)
+	// A 200 with no parseable CIDR (an HTML interstitial, a moved path) must
+	// not replace the last good file, or the next restart builds an empty
+	// country set while the update reported success.
+	if len(ranges) == 0 {
+		fmt.Fprintf(os.Stderr, "geoip: %s holds no CIDR entries, keeping previous file\n", url)
 		return false
 	}
-	if closeErr != nil {
-		_ = os.Remove(tmpPath)
-		fmt.Fprintf(os.Stderr, "geoip: error closing %s: %v\n", tmpPath, closeErr)
-		return false
+	ipv6 := strings.HasSuffix(outPath, ".cidr6")
+	var data bytes.Buffer
+	for _, r := range ranges {
+		if r.Addr().Is4In6() || r.Addr().Is6() != ipv6 {
+			fmt.Fprintf(os.Stderr, "geoip: wrong address family in %s, keeping previous file\n", url)
+			return false
+		}
+		data.WriteString(r.String())
+		data.WriteByte('\n')
 	}
-	if n > countryCIDRMaxBytes {
-		_ = os.Remove(tmpPath)
-		fmt.Fprintf(os.Stderr, "geoip: %s exceeds %d bytes, keeping previous file\n", url, countryCIDRMaxBytes)
-		return false
-	}
-	// Validate before install: a 200 with no parseable CIDR (an HTML
-	// interstitial, a moved path) must not replace the last good file, or
-	// the next restart builds an empty country set while the update
-	// reported success.
-	if cidrs := countCIDRLines(tmpPath); cidrs == 0 {
-		_ = os.Remove(tmpPath)
-		fmt.Fprintf(os.Stderr, "geoip: %s holds no CIDR entries (%d bytes), keeping previous file\n", url, n)
-		return false
-	}
-	if err := os.Rename(tmpPath, outPath); err != nil {
-		_ = os.Remove(tmpPath)
+	if err := atomicio.AtomicWrite(outPath, 0o600, data.Bytes()); err != nil {
 		fmt.Fprintf(os.Stderr, "geoip: error installing %s: %v\n", outPath, err)
 		return false
 	}
-	fmt.Fprintf(os.Stderr, "geoip: updated %s (%d bytes)\n", outPath, n)
+	fmt.Fprintf(os.Stderr, "geoip: updated %s (%d ranges)\n", outPath, len(ranges))
 	return true
 }
 
@@ -185,7 +160,7 @@ func containsIP(cidrFile string, ip net.IP) bool {
 
 	scanner := bufio.NewScanner(f)
 	// The download limits the file, not a line.
-	scanner.Buffer(nil, countryCIDRMaxBytes+1)
+	scanner.Buffer(nil, int(remotedata.MaxBody(remotedata.KindCountry))+1)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" || strings.HasPrefix(line, "#") {

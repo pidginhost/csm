@@ -682,6 +682,18 @@ A worker can still leave names out: validating the reply does not verify the arc
 
 The worker is started for each download and stopped after it. Its unit is `csm-parse-worker-advisories0-<generation>`.
 
+#### Remote replies
+
+`parseworker.RemoteReader` (op `parse_remote`) reads replies of remote services for `internal/remotedata`. Fetch the reply with `remotedata.Do` and pass the unread body to the function for its kind, such as `remotedata.ThreatFeed`. The caller must not decode the body itself.
+
+- The daemon copies the body to a memfd, up to the kind's limit, and seals it before passing the descriptor. The worker runs `remotedata.Parse` and returns the records in a sealed memfd.
+- After the HTTP exchange, allow one minute per reply for the queue, worker launch and request. Stopping a reader cancels pending calls and discards late results.
+- The daemon checks the worker's encoding, address syntax, text limits and the scores from AbuseIPDB and Rspamd. An invalid record kills the worker.
+- The caller checks the upstream score and address, range widths, address families and minimum feed sizes. A policy rejection leaves the worker running.
+- Without an installed reader every reply is refused. `remotedata.InProcess` is for tests only.
+
+Each kind has its own supervisor, in units `csm-parse-worker-remote<slot>-<generation>`. The pool publishes `remote_parse.requests`.
+
 #### Mail extraction
 
 `workerproc.Pool` holds a fixed number of supervisors, one per slot, and `Call` names the slot. The mail extractor (`parseworker.Extractor`, op `extract_message`) sizes its pool from `email_av.scan_concurrency` and names units `csm-parse-worker-mail<slot>-<generation>`.

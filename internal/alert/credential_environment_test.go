@@ -23,11 +23,15 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/remotedata"
 	"github.com/pidginhost/csm/internal/threatintel"
 	"github.com/pidginhost/csm/internal/verdict"
 )
 
 const credentialTestEnv = "CSM_TEST_ENV_CREDENTIAL"
+
+func init() { remotedata.SetReader(remotedata.InProcess{}) }
+
 const credentialTestURL = "CSM_TEST_ENV_CREDENTIAL_URL"
 
 // Editing a launch environment file leaves every client's credentials unchanged

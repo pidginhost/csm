@@ -1,4 +1,4 @@
-package threatintel
+package remotedata
 
 import (
 	"io"
