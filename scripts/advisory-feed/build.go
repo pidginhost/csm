@@ -93,8 +93,15 @@ func eachFile(r io.Reader, wanted func(string) bool, visit func(name string, dat
 	for {
 		h, err := tr.Next()
 		if errors.Is(err, io.EOF) {
-			// tar stops at its end marker, before gzip verifies the trailer.
-			_, err = io.Copy(io.Discard, zr) // #nosec G110 -- nothing is kept.
+			// Read past tar padding to verify the gzip trailer, but never
+			// decompress more than one entry's worth of padding.
+			_, err = io.CopyN(io.Discard, zr, maxEntryBytes+1)
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			if err == nil {
+				return errors.New("excessive padding after tar end marker")
+			}
 			return err
 		}
 		if err != nil {

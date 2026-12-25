@@ -91,6 +91,7 @@ func CheckSupplyChain(ctx context.Context, cfg *config.Config, _ *state.Store) [
 		}
 		pkgs, crowded := distinctPackages(pkgs, func(key string) bool { return len(index[key]) > 0 || len(records[key]) > 0 })
 		if crowded != "" {
+			recordCoverageGapPaths(ctx, "supply_chain", []string{coverageLexicalPath(lock.path)})
 			findings = append(findings, crowdedLockfileFinding(lock, crowded))
 		}
 		for _, p := range pkgs {
@@ -110,19 +111,31 @@ func CheckSupplyChain(ctx context.Context, cfg *config.Config, _ *state.Store) [
 // distinctPackages drops repeats and packages without advisories. It also
 // names a package that has more versions than are checked.
 func distinctPackages(pkgs []supplyChainPkg, known func(key string) bool) (out []supplyChainPkg, crowded string) {
-	seen := map[supplyChainPkg]bool{}
-	versions := map[string]int{}
+	versions := map[string]map[string]bool{}
 	for _, p := range pkgs {
 		key := advisoryKey(p.Ecosystem, p.Name)
-		if seen[p] || !known(key) {
+		if !known(key) {
 			continue
 		}
-		if versions[key] == maxPackageVersions {
+		// Build metadata and a leading v do not affect either version order.
+		version, _, _ := strings.Cut(p.Version, "+")
+		version = strings.TrimLeft(version, "vV")
+		seen := versions[key]
+		if seen[version] {
+			continue
+		}
+		if _, ok := packageOrder(p.Ecosystem)(p.Version, p.Version); !ok {
+			continue
+		}
+		if len(seen) == maxPackageVersions {
 			crowded = p.Name
 			continue
 		}
-		seen[p] = true
-		versions[key]++
+		if seen == nil {
+			seen = make(map[string]bool)
+			versions[key] = seen
+		}
+		seen[version] = true
 		out = append(out, p)
 	}
 	return out, crowded
@@ -133,13 +146,19 @@ func distinctPackages(pkgs []supplyChainPkg, known func(key string) bool) (out [
 func lockfileHits(pkgs []supplyChainPkg, records advisoryIndex, operator map[string][]supplyChainAdvisory) lockHits {
 	var hits lockHits
 	for _, p := range pkgs {
-		own := operator[advisoryKey(p.Ecosystem, p.Name)]
-		hit, ok := matchAdvisories(p.Name, p.Version, records.of(p.Ecosystem, p.Name), packageOrder(p.Ecosystem), func(r advisory.Record) bool {
-			return slices.ContainsFunc(own, func(a supplyChainAdvisory) bool {
+		key := advisoryKey(p.Ecosystem, p.Name)
+		order := packageOrder(p.Ecosystem)
+		hit := installedHit{name: p.Name, version: p.Version}
+		for _, r := range records[key] {
+			bound, ok := affectedRange(p.Version, r.Ranges, order)
+			if !ok || slices.ContainsFunc(operator[key], func(a supplyChainAdvisory) bool {
 				return (a.ID == r.ID || a.ID != "" && a.ID == r.CVE) && p.affectedBy(a)
-			})
-		})
-		if ok {
+			}) {
+				continue
+			}
+			hits.addRecord(&hit, r, bound)
+		}
+		if len(hit.records) > 0 {
 			hits.add(hit)
 		}
 	}

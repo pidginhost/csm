@@ -7,6 +7,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -223,20 +224,20 @@ type installedHit struct {
 	bounds              []advisory.Range // one matched range per record
 }
 
-func matchAdvisories(name, version string, records []advisory.Record, order versionOrder, skip func(advisory.Record) bool) (installedHit, bool) {
+func matchPluginAdvisories(name, version string, records []advisory.Record, skip func(advisory.Record) bool) installedHit {
 	hit := installedHit{name: name, version: version}
 	for _, r := range records {
-		covered, ok := affectedRange(version, r.Ranges, order)
-		if !ok || skip != nil && skip(r) {
+		covered, ok := affectedRange(version, r.Ranges, comparePackageVersions)
+		if !ok || skip(r) {
 			continue
 		}
 		hit.records = append(hit.records, r)
 		hit.bounds = append(hit.bounds, covered)
 	}
-	return hit, len(hit.records) > 0
+	return hit
 }
 
-var advisorySeverityRank = map[string]int{"critical": 3, "high": 2, "medium": 1}
+var advisorySeverityRank = map[string]int{"critical": 4, "high": 3, "medium": 2, "low": 1}
 
 func (h installedHit) worst() string {
 	worst := ""
@@ -278,22 +279,41 @@ type lockHits struct {
 	omitted int // lines of the matches not kept
 }
 
+// A package header takes one line. Keep only the advisories that could
+// follow it, in severity order and in feed order within a rating.
+func (l *lockHits) addRecord(h *installedHit, r advisory.Record, bound advisory.Range) {
+	i := sort.Search(len(h.records), func(i int) bool {
+		return advisorySeverityRank[h.records[i].Severity] < advisorySeverityRank[r.Severity]
+	})
+	if n := len(h.records); n == maxAdvisoryLines-1 {
+		l.omitted++
+		if i == n {
+			return
+		}
+		h.records = h.records[:n-1]
+		h.bounds = h.bounds[:n-1]
+	}
+	h.records = slices.Insert(h.records, i, r)
+	h.bounds = slices.Insert(h.bounds, i, bound)
+}
+
 func (l *lockHits) add(h installedHit) {
 	l.total++
-	if len(l.kept) < maxAdvisoryLines {
-		l.kept = append(l.kept, h)
-		return
-	}
-	least := 0
-	for i := range l.kept {
-		if advisorySeverityRank[l.kept[i].worst()] < advisorySeverityRank[l.kept[least].worst()] {
-			least = i
+	i, _ := slices.BinarySearchFunc(l.kept, h, compareHits)
+	if n := len(l.kept); n == maxAdvisoryLines {
+		if i == n {
+			l.omitted += 1 + len(h.records)
+			return
 		}
+		l.omitted += 1 + len(l.kept[n-1].records)
+		l.kept = l.kept[:n-1]
 	}
-	if advisorySeverityRank[h.worst()] > advisorySeverityRank[l.kept[least].worst()] {
-		h, l.kept[least] = l.kept[least], h
-	}
-	l.omitted += 1 + len(h.records)
+	l.kept = slices.Insert(l.kept, i, h)
+}
+
+func compareHits(a, b installedHit) int {
+	return cmp.Or(cmp.Compare(advisorySeverityRank[b.worst()], advisorySeverityRank[a.worst()]),
+		cmp.Compare(a.name, b.name), cmp.Compare(a.version, b.version))
 }
 
 func worstOf(hits []installedHit) string {
@@ -309,10 +329,7 @@ func worstOf(hits []installedHit) string {
 // hitLines lists the hits, worst first, up to maxAdvisoryLines. The caller
 // may have left out more lines already.
 func hitLines(hits []installedHit, omitted int) string {
-	slices.SortFunc(hits, func(a, b installedHit) int {
-		return cmp.Or(cmp.Compare(advisorySeverityRank[b.worst()], advisorySeverityRank[a.worst()]),
-			cmp.Compare(a.name, b.name), cmp.Compare(a.version, b.version))
-	})
+	slices.SortFunc(hits, compareHits)
 	var lines []string
 	total := omitted
 	for _, h := range hits {
@@ -381,8 +398,8 @@ func evaluatePluginAdvisories(sites map[string]store.SitePlugins, records, own a
 			skipBuiltIn := func(r advisory.Record) bool {
 				return slices.ContainsFunc(covered[advisoryKey(p.Slug, r.Name())], func(v pluginVuln) bool { return matchPluginVuln(p.InstalledVersion, v) })
 			}
-			local, _ := matchAdvisories(p.Slug, p.InstalledVersion, own.of(advisory.WordPressPlugin, p.Slug), comparePackageVersions, skipBuiltIn)
-			hit, _ := matchAdvisories(p.Slug, p.InstalledVersion, records.of(advisory.WordPressPlugin, p.Slug), comparePackageVersions, func(r advisory.Record) bool {
+			local := matchPluginAdvisories(p.Slug, p.InstalledVersion, own.of(advisory.WordPressPlugin, p.Slug), skipBuiltIn)
+			hit := matchPluginAdvisories(p.Slug, p.InstalledVersion, records.of(advisory.WordPressPlugin, p.Slug), func(r advisory.Record) bool {
 				return skipBuiltIn(r) || slices.ContainsFunc(local.records, func(a advisory.Record) bool { return a.ID == r.ID || a.ID == r.CVE })
 			})
 			hit.records = append(hit.records, local.records...)

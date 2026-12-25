@@ -203,3 +203,23 @@ func TestGitHubRangeLimit(t *testing.T) {
 		t.Fatalf("limit lost: %+v", b.records)
 	}
 }
+
+func TestRejectExcessiveArchivePadding(t *testing.T) {
+	var archive bytes.Buffer
+	zw := gzip.NewWriter(&archive)
+	if err := tar.NewWriter(zw).Close(); err != nil {
+		t.Fatal(err)
+	}
+	padding := make([]byte, 4096)
+	for i := 0; i <= maxEntryBytes; i += len(padding) {
+		if _, err := zw.Write(padding); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := eachFile(&archive, func(string) bool { return false }, nil); err == nil {
+		t.Error("accepted excessive padding after the tar end marker")
+	}
+}

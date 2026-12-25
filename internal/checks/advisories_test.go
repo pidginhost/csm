@@ -469,3 +469,91 @@ func TestLongVersionsMatchNothing(t *testing.T) {
 		}
 	}
 }
+
+func TestLockfileLimitCountsComparableReleases(t *testing.T) {
+	for _, ecosystem := range []string{advisory.Composer, advisory.NPM} {
+		var pkgs []supplyChainPkg
+		for i := range maxPackageVersions {
+			pkgs = append(pkgs,
+				supplyChainPkg{ecosystem, "vendor/pkg", fmt.Sprintf("dev-branch-%d", i)},
+				supplyChainPkg{ecosystem, "vendor/pkg", fmt.Sprintf("v2.0.0+build.%d", i)},
+				supplyChainPkg{ecosystem, "Vendor/Pkg", "2.0.0"})
+		}
+		pkgs = append(pkgs, supplyChainPkg{ecosystem, "vendor/pkg", "1.0.0"})
+		got, crowded := distinctPackages(pkgs, func(string) bool { return true })
+		if crowded != "" || len(got) != 2 || got[0].Version != "v2.0.0+build.0" || got[1].Version != "1.0.0" {
+			t.Errorf("%s: kept %d releases, crowded = %q", ecosystem, len(got), crowded)
+		}
+	}
+}
+
+func TestCrowdedLockfilePreservesPriorFindings(t *testing.T) {
+	var lock strings.Builder
+	lock.WriteString(`{"packages":[`)
+	for i := range maxPackageVersions {
+		fmt.Fprintf(&lock, `{"name":"a/pkg","version":"2.0.%d"},`, i)
+	}
+	lock.WriteString(`{"name":"a/pkg","version":"1.0.0"}]}`)
+	withComposerLock(t, lock.String())
+	ctx, coverage := withCoveragePathCollector(t.Context())
+	ctx, incomplete := withIncompleteCheckCollector(ctx)
+	cfg := advisoryState(t, "", composerRecord("a/pkg", "CVE-1", "critical", "2.0"))
+	got := CheckSupplyChain(ctx, cfg, nil)
+	if len(got) != 1 || !strings.Contains(got[0].Message, "too many versions of a/pkg") {
+		t.Fatalf("expected a partial scan warning, got %+v", got)
+	}
+	if gaps := coverage.gapPaths("supply_chain"); !gaps[composerLockPath] || len(gaps) != 1 || incomplete.contains("supply_chain") {
+		t.Errorf("only the crowded lockfile should retain previous findings, gaps = %v", gaps)
+	}
+}
+
+func TestLockfileLimitsRecordsWithinEachHit(t *testing.T) {
+	const pkg = "a/pkg"
+	key := advisoryKey(advisory.Composer, pkg)
+	var records []advisory.Record
+	for i := range 3 * maxAdvisoryLines {
+		records = append(records, composerRecord(pkg, fmt.Sprintf("LOW-%d", i), "low", "2"))
+	}
+	records = append(records, composerRecord(pkg, "LAST", "critical", "3"))
+	hits := lockfileHits([]supplyChainPkg{{advisory.Composer, pkg, "1"}}, advisoryIndex{key: records}, nil)
+	if hits.total != 1 || len(hits.kept) != 1 {
+		t.Fatalf("kept %d of %d hits", len(hits.kept), hits.total)
+	}
+	h := hits.kept[0]
+	if len(h.records) != maxAdvisoryLines-1 || len(h.bounds) != len(h.records) {
+		t.Errorf("retained %d records and %d bounds for %d output lines", len(h.records), len(h.bounds), maxAdvisoryLines)
+	}
+	got := dependencyAdvisoriesFinding(lockfile{}, advisory.Composer, hits)
+	if got.Severity != alert.High || !strings.Contains(got.Details, "LAST [critical] Problem in a/pkg; fixed in 3\n  - LOW-0 ") ||
+		!strings.HasSuffix(got.Details, fmt.Sprintf("%d more lines not shown", 1+len(records)-maxAdvisoryLines)) {
+		t.Errorf("wrong advisory order, bound or count: %s", got.Details)
+	}
+}
+
+func TestLockfileTruncationUsesReportOrder(t *testing.T) {
+	var pkgs []supplyChainPkg
+	ix := advisoryIndex{}
+	for i := maxAdvisoryLines; i >= 0; i-- {
+		name := fmt.Sprintf("a/p%03d", i)
+		pkgs = append(pkgs, supplyChainPkg{advisory.Composer, name, "1"})
+		ix[advisoryKey(advisory.Composer, name)] = []advisory.Record{composerRecord(name, "A", "medium", "2")}
+	}
+	hits := lockfileHits(pkgs, ix, nil)
+	if got := hitLines(hits.kept, hits.omitted); !strings.HasPrefix(got, "a/p000 1\n") || !strings.HasSuffix(got, fmt.Sprintf("%d more lines not shown", maxAdvisoryLines+2)) {
+		t.Errorf("equal ratings truncated in input order: %s", got)
+	}
+}
+
+func TestLockfileLowRatingOutranksUnrated(t *testing.T) {
+	key := advisoryKey(advisory.Composer, "a/pkg")
+	ix := advisoryIndex{}
+	for range maxAdvisoryLines {
+		ix[key] = append(ix[key], composerRecord("a/pkg", "UNRATED", "", "2"))
+	}
+	ix[key] = append(ix[key], composerRecord("a/pkg", "RATED", "low", "2"))
+	hits := lockfileHits([]supplyChainPkg{{advisory.Composer, "a/pkg", "1"}}, ix, nil)
+	got := dependencyAdvisoriesFinding(lockfile{}, advisory.Composer, hits)
+	if !strings.HasSuffix(got.Message, "worst rating low") || !strings.Contains(got.Details, "  - RATED [low]") {
+		t.Errorf("lost the only rated advisory: %s", got.Message)
+	}
+}
