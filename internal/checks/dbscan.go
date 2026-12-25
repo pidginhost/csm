@@ -625,6 +625,21 @@ func WPConfigDatabase(path string) (schema, prefix string, err error) {
 	return creds.dbName, creds.tablePrefix, err
 }
 
+// QueryWPSite reads a WordPress site's tables with the site's own login, on
+// the server CSM administers. Its tables can be views that run SQL of the
+// account with the rights of the reader, so root must not read them. The
+// configuration must still name the expected database.
+func QueryWPSite(ctx context.Context, configPath, schema, query string) ([]string, error) {
+	creds, err := readWPConfigCreds(configPath)
+	if err != nil {
+		return nil, err
+	}
+	if creds.dbName != schema {
+		return nil, errors.New("the site's configuration names another database now")
+	}
+	return mysqlclient.AdminServerQuery(ctx, creds.siteLogin(), query)
+}
+
 // readWPConfigCreds returns the login and tables WordPress uses. A file that
 // does not settle all of them returns cmsconfig.ErrUndecidable: callers clean
 // and drop database objects, some of them as root.

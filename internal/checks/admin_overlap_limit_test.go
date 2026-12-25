@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/pidginhost/csm/internal/mysqlclient"
 	"github.com/pidginhost/csm/internal/store"
 )
 
@@ -31,7 +30,7 @@ func TestAdminOverlapBoundsTheAddressesOfOneSite(t *testing.T) {
 		open:  func(string) (*os.File, error) { return os.Open(file) },
 	})
 	var blankFirst bool
-	mysqlclient.SetRootQueryForTest(func(context.Context, string, string, ...any) ([]string, error) {
+	withSiteQuery(t, func(string, string, ...any) ([]string, error) {
 		rows := make([]string, 5000)
 		for i := range rows {
 			rows[i] = fmt.Sprintf("a%d@site.example", i)
@@ -42,7 +41,6 @@ func TestAdminOverlapBoundsTheAddressesOfOneSite(t *testing.T) {
 		}
 		return rows, nil
 	})
-	t.Cleanup(func() { mysqlclient.SetRootQueryForTest(nil) })
 	ctx, collector := withIncompleteCheckCollector(context.Background())
 	CheckAdminEmailOverlap(ctx, nil, nil)
 	owners := func(i int) int {

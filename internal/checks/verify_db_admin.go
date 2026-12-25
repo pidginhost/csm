@@ -16,11 +16,10 @@ import (
 // legitimate site administrator -- keeps the finding active for operator review.
 // Any query failure or undiscoverable install returns Checked:false.
 
-// findWPAdminVerifyPrefixes re-derives the base table prefixes for WordPress
-// installs whose database matches dbName. The users/usermeta tables are
-// network-wide in multisite, so this returns only each install's base prefix,
-// never secondary blog prefixes.
-func findWPAdminVerifyPrefixes(account, dbName, details string) ([]string, bool) {
+// findWPAdminVerifySites returns the logins and base table prefixes of the
+// WordPress installs whose database matches dbName. The users/usermeta tables
+// are network-wide in multisite, so secondary blog prefixes are left out.
+func findWPAdminVerifySites(account, dbName, details string) ([]wpDBCreds, bool) {
 	if !validAccountName.MatchString(account) || dbName == "" {
 		return nil, false
 	}
@@ -28,8 +27,7 @@ func findWPAdminVerifyPrefixes(account, dbName, details string) ([]string, bool)
 	if targetPrefix != "" && !validTablePrefix.MatchString(targetPrefix) {
 		return nil, false
 	}
-	var prefixes []string
-	seen := map[string]bool{}
+	var sites []wpDBCreds
 	// Shared discovery (wpinstalls.go): an administrator finding raised on a
 	// nested or panel-mapped install must be re-checkable there too.
 	patterns := wpInstallConfigPaths(wpInstallsForAccount(context.Background(), "db_content", account))
@@ -42,18 +40,11 @@ func findWPAdminVerifyPrefixes(account, dbName, details string) ([]string, bool)
 		if !ok {
 			return nil, false
 		}
-		if targetPrefix != "" {
-			if targetPrefix == prefix {
-				return []string{prefix}, true
-			}
-			continue
+		if targetPrefix == "" || targetPrefix == prefix {
+			sites = addVerifySite(sites, creds, prefix)
 		}
-		addPrefix(&prefixes, seen, prefix)
 	}
-	if len(prefixes) == 0 {
-		return nil, false
-	}
-	return prefixes, true
+	return sites, len(sites) > 0
 }
 
 // wpAdminQueryTables backtick-quotes the users and usermeta table names for the
@@ -81,18 +72,18 @@ func verifyDBRogueAdmin(message, details string) VerifyResult {
 	if userID == "" || !isAllDigits(userID) {
 		return VerifyResult{Checked: false, Detail: "could not parse the user ID from the finding"}
 	}
-	prefixes, ok := findWPAdminVerifyPrefixes(dbFindingAccount(message, details), dbName, details)
+	sites, ok := findWPAdminVerifySites(dbFindingAccount(message, details), dbName, details)
 	if !ok {
 		return dbVerifyNotLocatable("WordPress site")
 	}
-	for _, prefix := range prefixes {
-		users, usermeta, ok := wpAdminQueryTables(prefix)
+	for _, site := range sites {
+		users, usermeta, ok := wpAdminQueryTables(site.tablePrefix)
 		if !ok {
 			return VerifyResult{Checked: false, Detail: "could not validate the WordPress tables from the finding"}
 		}
-		rows, err := runDBVerifyQueryRoot(dbName, fmt.Sprintf(
+		rows, err := runDBVerifyQueryAs(site, fmt.Sprintf(
 			"SELECT u.ID FROM %s u JOIN %s m ON u.ID = m.user_id WHERE m.meta_key = ? AND m.meta_value LIKE '%%administrator%%' AND u.ID = ?",
-			users, usermeta), prefix+"capabilities", userID)
+			users, usermeta), site.tablePrefix+"capabilities", userID)
 		if err != nil {
 			return dbVerifyQueryError()
 		}
@@ -111,18 +102,18 @@ func verifyDBSuspiciousAdminEmail(message, details string) VerifyResult {
 	if email == "" {
 		return VerifyResult{Checked: false, Detail: "could not parse the admin email from the finding"}
 	}
-	prefixes, ok := findWPAdminVerifyPrefixes(dbFindingAccount(message, details), dbName, details)
+	sites, ok := findWPAdminVerifySites(dbFindingAccount(message, details), dbName, details)
 	if !ok {
 		return dbVerifyNotLocatable("WordPress site")
 	}
-	for _, prefix := range prefixes {
-		users, usermeta, ok := wpAdminQueryTables(prefix)
+	for _, site := range sites {
+		users, usermeta, ok := wpAdminQueryTables(site.tablePrefix)
 		if !ok {
 			return VerifyResult{Checked: false, Detail: "could not validate the WordPress tables from the finding"}
 		}
-		rows, err := runDBVerifyQueryRoot(dbName, fmt.Sprintf(
+		rows, err := runDBVerifyQueryAs(site, fmt.Sprintf(
 			"SELECT u.ID FROM %s u JOIN %s m ON u.ID = m.user_id WHERE m.meta_key = ? AND m.meta_value LIKE '%%administrator%%' AND LOWER(u.user_email) = ?",
-			users, usermeta), prefix+"capabilities", email)
+			users, usermeta), site.tablePrefix+"capabilities", email)
 		if err != nil {
 			return dbVerifyQueryError()
 		}

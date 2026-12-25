@@ -165,8 +165,8 @@ func TestDBObjectProducersStampOwner(t *testing.T) {
 		}
 		return out, nil
 	}
-	magicTokenScanner = func(account, schema, tablePrefix string, tokens []string) ([]alert.Finding, error) {
-		return []alert.Finding{{Severity: alert.Critical, Check: "db_magic_token_user", Message: "token user in " + schema}}, nil
+	magicTokenScanner = func(_ context.Context, _ string, creds wpDBCreds, _ []string) ([]alert.Finding, error) {
+		return []alert.Finding{{Severity: alert.Critical, Check: "db_magic_token_user", Message: "token user in " + creds.dbName}}, nil
 	}
 	t.Cleanup(func() { dbObjectScanner, magicTokenScanner = prevObjects, prevTokens })
 	prevTokensOf := magicTokensOf

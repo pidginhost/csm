@@ -544,6 +544,10 @@ CSM does not cover account backup, cache, staging and metadata directories. Disc
 
 The `db_objects`, `admin_overlap`, `credential_reuse`, `wp_core` and plugin checks find installs the same way, and so do their fixers and re-checks. A finding raised here can therefore always be located again by the code that resolves it.
 
+`db_objects`, `admin_overlap` and `credential_reuse` read WordPress tables with the login from `wp-config.php`, on the MySQL server CSM administers. They ignore `DB_HOST`. A site whose login fails there counts as not read. Re-checks of `db_content` findings use the login and the host of the site.
+
+CSM opens a site's database socket as an unprivileged user. A login that works only because CSM runs as root is refused.
+
 #### Multisite
 
 The scan is multisite-aware. When `wp-config.php` declares `define('MULTISITE', true)`, CSM scans up to 100 active secondary blogs alongside the unprefixed main-site tables. The blog tables are `wp_<N>_options` / `wp_<N>_posts`, for blog IDs from `wp_blogs`.
@@ -805,6 +809,8 @@ Re-checks inspect every relevant database even after finding an injection, so a 
 - `detection.db_object_scanning` turns the check on or off.
 - `detection.db_object_allowlist` suppresses Warnings.
 - `csm db-clean --drop-object` drops an object manually.
+
+CSM lists the objects as MySQL administrator. When a trigger waits for a secret token in a display name, CSM searches the site's users for that token with the site's own login.
 
 ## CMS Scanner Support Policy
 

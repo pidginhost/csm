@@ -67,8 +67,8 @@ type SkippedPath struct {
 type Sources struct {
 	DiscoverTargets func(account string) []SchemaTarget
 	DumpSchema      func(schema string) ([]byte, error)
-	ListAdmins      func(schema, tablePrefix string) ([]byte, error)
-	ListSessions    func(schema, tablePrefix string) ([]byte, error)
+	ListAdmins      func(SchemaTarget) ([]byte, error)
+	ListSessions    func(SchemaTarget) ([]byte, error)
 	ListRecentFiles func(accountRoot string, since time.Time) ([]byte, error)
 }
 
@@ -179,7 +179,7 @@ func (s Snapshot) Write() (string, string, error) {
 
 		// Admin roster.
 		if s.Sources.ListAdmins != nil {
-			data, err := s.Sources.ListAdmins(tgt.Schema, tgt.TablePrefix)
+			data, err := s.Sources.ListAdmins(tgt)
 			name := "schema/" + tgt.Schema + "-admins.tsv"
 			if err != nil {
 				adminsErr++
@@ -195,7 +195,7 @@ func (s Snapshot) Write() (string, string, error) {
 
 		// Sessions.
 		if s.Sources.ListSessions != nil {
-			data, err := s.Sources.ListSessions(tgt.Schema, tgt.TablePrefix)
+			data, err := s.Sources.ListSessions(tgt)
 			name := "schema/" + tgt.Schema + "-sessions.tsv"
 			if err != nil {
 				sessionsErr++

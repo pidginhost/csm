@@ -264,7 +264,7 @@ func requireDBObjects(t *testing.T, account string, creds wpDBCreds) []dbObjectF
 
 func requireMagicTokenUsers(t *testing.T, account, schema, prefix string, tokens []string) []alert.Finding {
 	t.Helper()
-	findings, err := scanMagicTokenUsers(account, schema, prefix, tokens)
+	findings, err := scanMagicTokenUsers(t.Context(), account, wpDBCreds{dbName: schema, tablePrefix: prefix}, tokens)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -123,7 +123,7 @@ func adminEmailsForSite(ctx context.Context, creds wpDBCreds, prefix string) ([]
 			"WHERE um.meta_key = '%scapabilities' AND um.meta_value LIKE '%%administrator%%' LIMIT %d",
 		prefix, prefix, prefix, maxAdminEmailsPerSite+1,
 	)
-	return mysqlclient.RootQuerySchema(ctx, creds.dbName, query)
+	return mysqlclient.AdminServerQuery(ctx, creds.siteLogin(), query)
 }
 
 // buildAdminOverlapFindings collapses each overlap entry into a single Warning

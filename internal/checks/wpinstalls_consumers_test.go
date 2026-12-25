@@ -5,8 +5,6 @@ import (
 	"errors"
 	"os"
 	"testing"
-
-	"github.com/pidginhost/csm/internal/mysqlclient"
 )
 
 // These three checks globbed public_html only, so an addon-domain or nested
@@ -82,7 +80,7 @@ func TestDatabaseConsumersMarkUnreadableDiscoveredConfigIncomplete(t *testing.T)
 	}
 }
 
-func TestDatabaseConsumersMarkRootQueryFailureIncomplete(t *testing.T) {
+func TestDatabaseConsumersMarkQueryFailureIncomplete(t *testing.T) {
 	const wpConfig = "/home/alice/public_html/wp-config.php"
 	fixture := t.TempDir() + "/wp-config.php"
 	if err := os.WriteFile(fixture, []byte("<?php\n"+
@@ -118,10 +116,13 @@ func TestDatabaseConsumersMarkRootQueryFailureIncomplete(t *testing.T) {
 					return nil, os.ErrNotExist
 				},
 			})
-			mysqlclient.SetRootQueryForTest(func(context.Context, string, string, ...any) ([]string, error) {
+			unavailable := func(string, string, ...any) ([]string, error) {
 				return nil, errors.New("database unavailable")
-			})
-			t.Cleanup(func() { mysqlclient.SetRootQueryForTest(nil) })
+			}
+			withSiteQuery(t, unavailable)
+			if tc.name == "db_objects" {
+				withRootQuery(t, unavailable)
+			}
 			if tc.name == "admin_overlap" {
 				setupPluginStore(t)
 			}
@@ -129,7 +130,7 @@ func TestDatabaseConsumersMarkRootQueryFailureIncomplete(t *testing.T) {
 			ctx, incomplete := withIncompleteCheckCollector(context.Background())
 			tc.fn(ctx)
 			if !incomplete.contains(tc.name) {
-				t.Fatalf("root query failure did not mark %s incomplete", tc.name)
+				t.Fatalf("query failure did not mark %s incomplete", tc.name)
 			}
 		})
 	}

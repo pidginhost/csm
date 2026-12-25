@@ -157,6 +157,20 @@ func withRootQuery(t *testing.T, fn func(schema, query string, args ...any) ([]s
 	t.Cleanup(func() { mysqlclient.SetRootQueryForTest(nil) })
 }
 
+// withSiteQuery stubs the queries CSM runs with a site's own login. Reading a
+// site as administrator fails the test.
+func withSiteQuery(t *testing.T, fn func(schema, query string, args ...any) ([]string, error)) {
+	t.Helper()
+	mysqlclient.SetPerAccountQueryForTest(func(_ context.Context, c mysqlclient.Creds, query string, args ...any) ([]string, error) {
+		return fn(c.DBName, query, args...)
+	})
+	t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
+	withRootQuery(t, func(_, query string, _ ...any) ([]string, error) {
+		t.Errorf("read a site as administrator: %s", query)
+		return nil, nil
+	})
+}
+
 func TestDetailField(t *testing.T) {
 	details := "Database: alice_wp\nOption: siteurl\nContent preview: x"
 	if got := detailField(details, "Database"); got != "alice_wp" {
@@ -208,7 +222,7 @@ func TestVerifyDBSiteurlHijack(t *testing.T) {
 
 	t.Run("resolved when option cleaned", func(t *testing.T) {
 		withWPVerifyDiscovery(t, "alice", "alice_wp", "wp_")
-		withRootQuery(t, func(schema, query string, args ...any) ([]string, error) {
+		withSiteQuery(t, func(schema, query string, args ...any) ([]string, error) {
 			if schema != "alice_wp" {
 				t.Errorf("schema = %q, want alice_wp", schema)
 			}
@@ -222,7 +236,7 @@ func TestVerifyDBSiteurlHijack(t *testing.T) {
 
 	t.Run("resolved when option gone", func(t *testing.T) {
 		withWPVerifyDiscovery(t, "alice", "alice_wp", "wp_")
-		withRootQuery(t, func(_, _ string, _ ...any) ([]string, error) { return nil, nil })
+		withSiteQuery(t, func(_, _ string, _ ...any) ([]string, error) { return nil, nil })
 		res := verifyDBSiteurlHijack(msg, details)
 		if !res.Checked || !res.Resolved {
 			t.Errorf("want checked+resolved, got %+v", res)
@@ -231,7 +245,7 @@ func TestVerifyDBSiteurlHijack(t *testing.T) {
 
 	t.Run("unresolved when still malicious", func(t *testing.T) {
 		withWPVerifyDiscovery(t, "alice", "alice_wp", "wp_")
-		withRootQuery(t, func(_, _ string, _ ...any) ([]string, error) {
+		withSiteQuery(t, func(_, _ string, _ ...any) ([]string, error) {
 			return []string{"http://evil/<script>x</script>"}, nil
 		})
 		res := verifyDBSiteurlHijack(msg, details)
@@ -242,7 +256,7 @@ func TestVerifyDBSiteurlHijack(t *testing.T) {
 
 	t.Run("unresolved when any matching row is still malicious", func(t *testing.T) {
 		withWPVerifyDiscovery(t, "alice", "alice_wp", "wp_")
-		withRootQuery(t, func(_, _ string, _ ...any) ([]string, error) {
+		withSiteQuery(t, func(_, _ string, _ ...any) ([]string, error) {
 			return []string{"http://legit.example/", "http://evil/<script>x</script>"}, nil
 		})
 		res := verifyDBSiteurlHijack(msg, details)
@@ -253,7 +267,7 @@ func TestVerifyDBSiteurlHijack(t *testing.T) {
 
 	t.Run("not checked when query fails", func(t *testing.T) {
 		withWPVerifyDiscovery(t, "alice", "alice_wp", "wp_")
-		withRootQuery(t, func(_, _ string, _ ...any) ([]string, error) {
+		withSiteQuery(t, func(_, _ string, _ ...any) ([]string, error) {
 			return nil, fmt.Errorf("connection refused")
 		})
 		res := verifyDBSiteurlHijack(msg, details)
@@ -264,7 +278,7 @@ func TestVerifyDBSiteurlHijack(t *testing.T) {
 
 	t.Run("not checked when site not discoverable", func(t *testing.T) {
 		withWPVerifyDiscovery(t, "alice", "other_db", "wp_") // dbName mismatch
-		withRootQuery(t, func(_, _ string, _ ...any) ([]string, error) {
+		withSiteQuery(t, func(_, _ string, _ ...any) ([]string, error) {
 			t.Fatal("query must not run without discovery")
 			return nil, nil
 		})
@@ -278,7 +292,7 @@ func TestVerifyDBSiteurlHijack(t *testing.T) {
 func TestVerifyDBOptionsInjection(t *testing.T) {
 	t.Run("resolved when script url gone", func(t *testing.T) {
 		withWPVerifyDiscovery(t, "alice", "alice_wp", "wp_")
-		withRootQuery(t, func(_, _ string, _ ...any) ([]string, error) {
+		withSiteQuery(t, func(_, _ string, _ ...any) ([]string, error) {
 			return []string{"a:1:{s:4:\"safe\";}"}, nil
 		})
 		res := verifyDBOptionsInjection(
@@ -291,7 +305,7 @@ func TestVerifyDBOptionsInjection(t *testing.T) {
 
 	t.Run("unresolved when external script url remains", func(t *testing.T) {
 		withWPVerifyDiscovery(t, "alice", "alice_wp", "wp_")
-		withRootQuery(t, func(_, _ string, _ ...any) ([]string, error) {
+		withSiteQuery(t, func(_, _ string, _ ...any) ([]string, error) {
 			return []string{"<script src=http://evil.example/x.js></script>"}, nil
 		})
 		res := verifyDBOptionsInjection(
@@ -304,7 +318,7 @@ func TestVerifyDBOptionsInjection(t *testing.T) {
 
 	t.Run("unresolved when core option holds script", func(t *testing.T) {
 		withWPVerifyDiscovery(t, "alice", "alice_wp", "wp_")
-		withRootQuery(t, func(_, _ string, _ ...any) ([]string, error) {
+		withSiteQuery(t, func(_, _ string, _ ...any) ([]string, error) {
 			return []string{"My Blog <script>x</script>"}, nil
 		})
 		res := verifyDBOptionsInjection(
@@ -317,7 +331,7 @@ func TestVerifyDBOptionsInjection(t *testing.T) {
 
 	t.Run("unresolved when any matching row still has external script", func(t *testing.T) {
 		withWPVerifyDiscovery(t, "alice", "alice_wp", "wp_")
-		withRootQuery(t, func(_, _ string, _ ...any) ([]string, error) {
+		withSiteQuery(t, func(_, _ string, _ ...any) ([]string, error) {
 			return []string{"safe", `<script src="http://evil.top/x.js"></script>`}, nil
 		})
 		res := verifyDBOptionsInjection(
@@ -331,7 +345,7 @@ func TestVerifyDBOptionsInjection(t *testing.T) {
 	t.Run("uses table prefix detail", func(t *testing.T) {
 		withWPVerifyMultisiteDiscovery(t, "alice", "alice_wp", "wp_")
 		queriedExactPrefix := false
-		withRootQuery(t, func(_, query string, _ ...any) ([]string, error) {
+		withSiteQuery(t, func(_, query string, _ ...any) ([]string, error) {
 			if strings.Contains(query, "`wp_blogs`") {
 				t.Fatal("exact table prefix should not require multisite enumeration")
 			}
@@ -357,7 +371,7 @@ func TestVerifyDBOptionsInjection(t *testing.T) {
 
 	t.Run("rejects invalid account before filesystem and query", func(t *testing.T) {
 		withWPVerifyDiscovery(t, "..", "alice_wp", "wp_")
-		withRootQuery(t, func(_, _ string, _ ...any) ([]string, error) {
+		withSiteQuery(t, func(_, _ string, _ ...any) ([]string, error) {
 			t.Fatal("query must not run for invalid account")
 			return nil, nil
 		})
@@ -376,7 +390,7 @@ func TestVerifyDBPostInjection(t *testing.T) {
 
 	t.Run("resolved when posts cleaned", func(t *testing.T) {
 		withWPVerifyDiscovery(t, "alice", "alice_wp", "wp_")
-		withRootQuery(t, func(_, _ string, _ ...any) ([]string, error) {
+		withSiteQuery(t, func(_, _ string, _ ...any) ([]string, error) {
 			return []string{"12\tclean body\t", "34\talso clean\t"}, nil
 		})
 		res := verifyDBPostInjection(msg, details)
@@ -387,7 +401,7 @@ func TestVerifyDBPostInjection(t *testing.T) {
 
 	t.Run("unresolved when a post still injected", func(t *testing.T) {
 		withWPVerifyDiscovery(t, "alice", "alice_wp", "wp_")
-		withRootQuery(t, func(_, query string, _ ...any) ([]string, error) {
+		withSiteQuery(t, func(_, query string, _ ...any) ([]string, error) {
 			if !strings.Contains(query, "post_status='publish'") || !strings.Contains(query, "post_type NOT IN") {
 				t.Fatalf("post verifier query does not mirror detector filters: %s", query)
 			}
@@ -410,7 +424,7 @@ func TestVerifyDBPostInjection(t *testing.T) {
 	t.Run("fallback checks multisite secondary prefixes", func(t *testing.T) {
 		withWPVerifyMultisiteDiscovery(t, "alice", "alice_wp", "wp_")
 		queriedSecondary := false
-		withRootQuery(t, func(_, query string, _ ...any) ([]string, error) {
+		withSiteQuery(t, func(_, query string, _ ...any) ([]string, error) {
 			switch {
 			case strings.Contains(query, "`wp_blogs`"):
 				return []string{"2"}, nil
@@ -439,7 +453,7 @@ func TestVerifyDBSpamInjection(t *testing.T) {
 
 	t.Run("resolved when no spam remains", func(t *testing.T) {
 		withWPVerifyDiscovery(t, "alice", "alice_wp", "wp_")
-		withRootQuery(t, func(_, _ string, _ ...any) ([]string, error) { return nil, nil })
+		withSiteQuery(t, func(_, _ string, _ ...any) ([]string, error) { return nil, nil })
 		res := verifyDBSpamInjection(msg, details)
 		if !res.Checked || !res.Resolved {
 			t.Errorf("want checked+resolved, got %+v", res)
@@ -448,7 +462,7 @@ func TestVerifyDBSpamInjection(t *testing.T) {
 
 	t.Run("unresolved when spam still present", func(t *testing.T) {
 		withWPVerifyDiscovery(t, "alice", "alice_wp", "wp_")
-		withRootQuery(t, func(_, _ string, _ ...any) ([]string, error) {
+		withSiteQuery(t, func(_, _ string, _ ...any) ([]string, error) {
 			return []string{"5\t<div style=\"position:absolute;left:-9999px\"><a href=http://x/buy-viagra>viagra</a></div>"}, nil
 		})
 		res := verifyDBSpamInjection(msg, details)

@@ -4,8 +4,6 @@ import (
 	"context"
 	"strings"
 	"testing"
-
-	"github.com/pidginhost/csm/internal/mysqlclient"
 )
 
 func TestVerifyDBObjectUnexpected(t *testing.T) {
@@ -95,7 +93,7 @@ func TestVerifyDBMagicTokenUser(t *testing.T) {
 
 	t.Run("resolved when flagged user no longer carries token", func(t *testing.T) {
 		withWPVerifyDiscovery(t, "alice", "alice_wp", "wp_")
-		withRootQuery(t, func(schema, query string, args ...any) ([]string, error) {
+		withSiteQuery(t, func(schema, query string, args ...any) ([]string, error) {
 			requireMagicTokenUserQuery(t, schema, query, "`wp_users`", args...)
 			return nil, nil
 		})
@@ -107,7 +105,7 @@ func TestVerifyDBMagicTokenUser(t *testing.T) {
 
 	t.Run("unresolved when flagged user still carries token", func(t *testing.T) {
 		withWPVerifyDiscovery(t, "alice", "alice_wp", "wp_")
-		withRootQuery(t, func(schema, query string, args ...any) ([]string, error) {
+		withSiteQuery(t, func(schema, query string, args ...any) ([]string, error) {
 			requireMagicTokenUserQuery(t, schema, query, "`wp_users`", args...)
 			return []string{"5"}, nil
 		})
@@ -120,7 +118,7 @@ func TestVerifyDBMagicTokenUser(t *testing.T) {
 	t.Run("uses legacy message prefix when details lack it", func(t *testing.T) {
 		legacyDetails := "Account: alice\nSchema: alice_wp\nToken: Ab1cdefghij\nUser ID: 5\nUser login: x"
 		withWPVerifyDiscovery(t, "alice", "alice_wp", "wp_")
-		withRootQuery(t, func(schema, query string, args ...any) ([]string, error) {
+		withSiteQuery(t, func(schema, query string, args ...any) ([]string, error) {
 			requireMagicTokenUserQuery(t, schema, query, "`wp_users`", args...)
 			return nil, nil
 		})
@@ -132,11 +130,10 @@ func TestVerifyDBMagicTokenUser(t *testing.T) {
 
 	t.Run("does not query a different current prefix", func(t *testing.T) {
 		withWPVerifyDiscovery(t, "alice", "alice_wp", "wp_new_")
-		mysqlclient.SetRootQueryForTest(func(_ context.Context, _, _ string, _ ...any) ([]string, error) {
+		withSiteQuery(t, func(_, _ string, _ ...any) ([]string, error) {
 			t.Fatal("must not query a table other than the finding table")
 			return nil, nil
 		})
-		t.Cleanup(func() { mysqlclient.SetRootQueryForTest(nil) })
 		res := verifyDBMagicTokenUser(msg, details)
 		if res.Checked {
 			t.Errorf("changed prefix must not be checked, got %+v", res)
@@ -145,11 +142,10 @@ func TestVerifyDBMagicTokenUser(t *testing.T) {
 
 	t.Run("not checked for invalid user id", func(t *testing.T) {
 		withWPVerifyDiscovery(t, "alice", "alice_wp", "wp_")
-		mysqlclient.SetRootQueryForTest(func(_ context.Context, _, _ string, _ ...any) ([]string, error) {
+		withSiteQuery(t, func(_, _ string, _ ...any) ([]string, error) {
 			t.Fatal("must not query for invalid user id")
 			return nil, nil
 		})
-		t.Cleanup(func() { mysqlclient.SetRootQueryForTest(nil) })
 		res := verifyDBMagicTokenUser(msg, "Account: alice\nSchema: alice_wp\nTable prefix: wp_\nToken: Ab1cdefghij\nUser ID: 5 OR 1=1")
 		if res.Checked {
 			t.Errorf("invalid user id must not be checked, got %+v", res)
@@ -158,11 +154,10 @@ func TestVerifyDBMagicTokenUser(t *testing.T) {
 
 	t.Run("not checked for invalid token", func(t *testing.T) {
 		withWPVerifyDiscovery(t, "alice", "alice_wp", "wp_")
-		mysqlclient.SetRootQueryForTest(func(_ context.Context, _, _ string, _ ...any) ([]string, error) {
+		withSiteQuery(t, func(_, _ string, _ ...any) ([]string, error) {
 			t.Fatal("must not query for invalid token")
 			return nil, nil
 		})
-		t.Cleanup(func() { mysqlclient.SetRootQueryForTest(nil) })
 		res := verifyDBMagicTokenUser(msg, "Account: alice\nSchema: alice_wp\nTable prefix: wp_\nToken: short\nUser ID: 5")
 		if res.Checked {
 			t.Errorf("invalid token must not be checked, got %+v", res)

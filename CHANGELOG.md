@@ -23,6 +23,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM checks the date on verdict callback replies more strictly.
 - CSM masks more passwords and tokens in the process command lines it records.
 - Database checks and cleanup now read CMS settings the way the site does, and skip a site when its settings cannot be determined.
+- WordPress database checks now use each site's own login. `csm doctor` names a site whose login keeps failing.
 - A site whose configuration names the MySQL administrator no longer gets administrator access through CSM.
 - CSM ignores a database socket in a shared directory unless root or the database server owns it.
 - Database cleanup now refuses a database that the site's own login cannot change. Correct outdated logins in `wp-config.php` before cleaning.

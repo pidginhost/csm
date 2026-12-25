@@ -10,6 +10,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/mysqlclient"
 	"github.com/pidginhost/csm/internal/state"
 )
 
@@ -184,7 +185,7 @@ func scanInstallObjects(ctx context.Context, wpConfig string, allowlist map[stri
 		if len(tokens) == 0 {
 			continue
 		}
-		tokenFindings, err := magicTokenScanner(account, creds.dbName, creds.tablePrefix, tokens)
+		tokenFindings, err := magicTokenScanner(ctx, account, creds, tokens)
 		if err != nil {
 			markCheckIncomplete(ctx, "db_objects")
 		}
@@ -212,7 +213,8 @@ var (
 // tests provide canned MySQL CLI output and assert on the structured
 // findings without touching a real database.
 //
-// Connections use root credentials via /root/.my.cnf. WP-config
+// INFORMATION_SCHEMA runs none of the account's SQL, so these queries use
+// root credentials via /root/.my.cnf. WP-config
 // passwords are unreliable on cPanel hosts (password rotations
 // don't update the file), so a WP-creds path here would silently
 // miss persistence objects on the very platform we care most about.
@@ -497,7 +499,11 @@ func validMagicToken(tok string) bool {
 // [A-Za-z0-9_]+ before concatenation. Anything outside those character
 // classes causes the scan to skip the query entirely rather than emit a
 // half-built SQL statement against an untrusted prefix.
-func scanMagicTokenUsers(account, schema, tablePrefix string, tokens []string) ([]alert.Finding, error) {
+//
+// The site's own login reads the table. It can be a view, which would run
+// SQL of the account with the rights of the administrator.
+func scanMagicTokenUsers(ctx context.Context, account string, creds wpDBCreds, tokens []string) ([]alert.Finding, error) {
+	schema, tablePrefix := creds.dbName, creds.tablePrefix
 	if len(tokens) == 0 || tablePrefix == "" || !validTablePrefix.MatchString(tablePrefix) {
 		return nil, nil
 	}
@@ -510,7 +516,7 @@ func scanMagicTokenUsers(account, schema, tablePrefix string, tokens []string) (
 			"SELECT ID, user_login, user_email, display_name FROM `%susers` WHERE display_name LIKE '%%%s%%'",
 			tablePrefix, tok,
 		)
-		rows, err := runMySQLQueryRootWithError(schema, query)
+		rows, err := mysqlclient.AdminServerQuery(ctx, creds.siteLogin(), query)
 		if err != nil {
 			return findings, err
 		}

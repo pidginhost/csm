@@ -12,7 +12,7 @@ func TestVerifyDBRogueAdmin(t *testing.T) {
 
 	t.Run("resolved when account gone or demoted", func(t *testing.T) {
 		withWPVerifyDiscovery(t, "alice", "alice_wp", "wp_")
-		withRootQuery(t, func(schema, query string, args ...any) ([]string, error) {
+		withSiteQuery(t, func(schema, query string, args ...any) ([]string, error) {
 			if schema != "alice_wp" || !strings.Contains(query, "`wp_users`") {
 				t.Fatalf("schema=%q query=%s", schema, query)
 			}
@@ -26,7 +26,7 @@ func TestVerifyDBRogueAdmin(t *testing.T) {
 
 	t.Run("unresolved when still admin", func(t *testing.T) {
 		withWPVerifyDiscovery(t, "alice", "alice_wp", "wp_")
-		withRootQuery(t, func(_, _ string, _ ...any) ([]string, error) { return []string{"5"}, nil })
+		withSiteQuery(t, func(_, _ string, _ ...any) ([]string, error) { return []string{"5"}, nil })
 		res := verifyDBRogueAdmin(msg, details)
 		if !res.Checked || res.Resolved {
 			t.Errorf("want checked+unresolved, got %+v", res)
@@ -39,7 +39,7 @@ func TestVerifyDBRogueAdmin(t *testing.T) {
 			{account: "alice", path: "/home/alice/shop/wp-config.php", dbName: "alice_wp", prefix: "shop_"},
 		})
 		var queried []string
-		withRootQuery(t, func(_ string, _ string, args ...any) ([]string, error) {
+		withSiteQuery(t, func(_ string, _ string, args ...any) ([]string, error) {
 			queried = append(queried, args[0].(string))
 			if args[0] == "shop_capabilities" {
 				return []string{"5"}, nil
@@ -57,7 +57,7 @@ func TestVerifyDBRogueAdmin(t *testing.T) {
 
 	t.Run("not checked on query error", func(t *testing.T) {
 		withWPVerifyDiscovery(t, "alice", "alice_wp", "wp_")
-		withRootQuery(t, func(_, _ string, _ ...any) ([]string, error) { return nil, context.DeadlineExceeded })
+		withSiteQuery(t, func(_, _ string, _ ...any) ([]string, error) { return nil, context.DeadlineExceeded })
 		res := verifyDBRogueAdmin(msg, details)
 		if res.Checked {
 			t.Errorf("query error must not be checked, got %+v", res)
@@ -79,7 +79,7 @@ func TestVerifyDBSuspiciousAdminEmail(t *testing.T) {
 
 	t.Run("resolved when no admin uses the email", func(t *testing.T) {
 		withWPVerifyDiscovery(t, "alice", "alice_wp", "wp_")
-		withRootQuery(t, func(_, _ string, _ ...any) ([]string, error) { return nil, nil })
+		withSiteQuery(t, func(_, _ string, _ ...any) ([]string, error) { return nil, nil })
 		res := verifyDBSuspiciousAdminEmail(msg, details)
 		if !res.Checked || !res.Resolved {
 			t.Errorf("want checked+resolved, got %+v", res)
@@ -88,7 +88,7 @@ func TestVerifyDBSuspiciousAdminEmail(t *testing.T) {
 
 	t.Run("unresolved when an admin still uses the email", func(t *testing.T) {
 		withWPVerifyDiscovery(t, "alice", "alice_wp", "wp_")
-		withRootQuery(t, func(_, _ string, _ ...any) ([]string, error) { return []string{"5"}, nil })
+		withSiteQuery(t, func(_, _ string, _ ...any) ([]string, error) { return []string{"5"}, nil })
 		res := verifyDBSuspiciousAdminEmail(msg, details)
 		if !res.Checked || res.Resolved {
 			t.Errorf("want checked+unresolved, got %+v", res)
@@ -100,7 +100,7 @@ func TestVerifyDBSuspiciousAdminEmail(t *testing.T) {
 			{account: "alice", path: "/home/alice/public_html/wp-config.php", dbName: "alice_wp", prefix: "wp_"},
 			{account: "alice", path: "/home/alice/shop/wp-config.php", dbName: "alice_wp", prefix: "shop_"},
 		})
-		withRootQuery(t, func(_ string, _ string, args ...any) ([]string, error) {
+		withSiteQuery(t, func(_ string, _ string, args ...any) ([]string, error) {
 			if args[0] != "shop_capabilities" {
 				t.Fatalf("capability key = %v, want shop_capabilities", args[0])
 			}

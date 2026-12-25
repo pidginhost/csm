@@ -57,7 +57,7 @@ Check the manifest for these:
 
 - Private-path exclusions.
 - The schema count.
-- Capture errors.
+- Capture errors. CSM reads administrators and sessions with the login from `wp-config.php`, so an outdated login leaves an `.err` file in their place.
 - `recent_mtimes_status=ok`.
 
 ## 4. Map affected accounts

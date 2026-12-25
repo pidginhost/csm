@@ -73,22 +73,23 @@ func TestBuildCredentialReuseFindingsEmpty(t *testing.T) {
 	}
 }
 
-func TestAdminPasswordFingerprintsForSiteUsesRootQuery(t *testing.T) {
+func TestAdminPasswordFingerprintsForSiteUsesSiteLogin(t *testing.T) {
 	const raw = "$P$Bsharedwordpresshashxxxxxxxx"
-	var gotSchema, gotQuery string
-	mysqlclient.SetRootQueryForTest(func(_ context.Context, schema, query string, _ ...any) ([]string, error) {
-		gotSchema = schema
-		gotQuery = query
+	var got mysqlclient.Creds
+	var gotQuery string
+	mysqlclient.SetPerAccountQueryForTest(func(_ context.Context, c mysqlclient.Creds, query string, _ ...any) ([]string, error) {
+		got, gotQuery = c, query
 		return []string{" " + raw + " ", ""}, nil
 	})
-	t.Cleanup(func() { mysqlclient.SetRootQueryForTest(nil) })
+	t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
 
-	out, err := adminPasswordFingerprintsForSite(wpDBCreds{dbName: "alice_wp"}, "wp_")
+	out, err := adminPasswordFingerprintsForSite(t.Context(), wpDBCreds{dbName: "alice_wp", dbUser: "alice_u", dbPass: "p", dbHost: "192.0.2.9"}, "wp_")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if gotSchema != "alice_wp" {
-		t.Fatalf("schema = %q, want alice_wp", gotSchema)
+	// The site's DB_HOST does not choose the server.
+	if got != (mysqlclient.Creds{DBName: "alice_wp", User: "alice_u", Password: "p"}) {
+		t.Fatalf("queried %q as %q on %q", got.DBName, got.User, got.Host)
 	}
 	for _, want := range []string{
 		"SELECT DISTINCT u.user_pass",
@@ -154,7 +155,7 @@ func TestCheckCredentialReuseScansHostAndDoesNotLeakHash(t *testing.T) {
 	}
 	t.Cleanup(func() { osFS = oldOS })
 
-	mysqlclient.SetRootQueryForTest(func(_ context.Context, schema, _ string, _ ...any) ([]string, error) {
+	withSiteQuery(t, func(schema, _ string, _ ...any) ([]string, error) {
 		switch schema {
 		case "alice_wp", "bob_wp":
 			return []string{raw}, nil
@@ -165,7 +166,6 @@ func TestCheckCredentialReuseScansHostAndDoesNotLeakHash(t *testing.T) {
 		}
 		return nil, nil
 	})
-	t.Cleanup(func() { mysqlclient.SetRootQueryForTest(nil) })
 
 	findings := CheckCredentialReuse(context.Background(), nil, nil)
 	if len(findings) != 1 {
@@ -220,11 +220,10 @@ func TestCheckCredentialReuseRejectsUnsafeTablePrefix(t *testing.T) {
 	}
 	t.Cleanup(func() { osFS = oldOS })
 
-	mysqlclient.SetRootQueryForTest(func(_ context.Context, _, query string, _ ...any) ([]string, error) {
+	withSiteQuery(t, func(_, query string, _ ...any) ([]string, error) {
 		t.Fatalf("unsafe table prefix reached MySQL query: %s", query)
 		return nil, nil
 	})
-	t.Cleanup(func() { mysqlclient.SetRootQueryForTest(nil) })
 
 	if findings := CheckCredentialReuse(context.Background(), nil, nil); len(findings) != 0 {
 		t.Fatalf("unsafe prefix findings = %+v, want none", findings)

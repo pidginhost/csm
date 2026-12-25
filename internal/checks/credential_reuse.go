@@ -12,6 +12,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/mysqlclient"
 	"github.com/pidginhost/csm/internal/state"
 )
 
@@ -58,7 +59,7 @@ func CheckCredentialReuse(ctx context.Context, _ *config.Config, _ *state.Store)
 			continue
 		}
 		creds.tablePrefix = prefix
-		fingerprints, err := adminPasswordFingerprintsForSite(creds, prefix)
+		fingerprints, err := adminPasswordFingerprintsForSite(ctx, creds, prefix)
 		if err != nil {
 			markSiteUnread(ctx, "credential_reuse", filepath.Dir(wpConfig))
 			continue
@@ -78,17 +79,15 @@ func CheckCredentialReuse(ctx context.Context, _ *config.Config, _ *state.Store)
 }
 
 // adminPasswordFingerprintsForSite returns fingerprints for the admin
-// user_pass hashes currently stored on the WordPress site. Uses root MySQL
-// because wp-config passwords drift on cPanel hosts (same rationale as
-// adminEmailsForSite).
-func adminPasswordFingerprintsForSite(creds wpDBCreds, prefix string) ([]string, error) {
+// user_pass hashes currently stored on the WordPress site.
+func adminPasswordFingerprintsForSite(ctx context.Context, creds wpDBCreds, prefix string) ([]string, error) {
 	query := fmt.Sprintf(
 		"SELECT DISTINCT u.user_pass FROM `%susers` u "+
 			"JOIN `%susermeta` um ON u.ID = um.user_id "+
 			"WHERE um.meta_key = '%scapabilities' AND um.meta_value LIKE '%%administrator%%'",
 		prefix, prefix, prefix,
 	)
-	rows, err := runMySQLQueryRootWithError(creds.dbName, query)
+	rows, err := mysqlclient.AdminServerQuery(ctx, creds.siteLogin(), query)
 	if err != nil {
 		return nil, err
 	}

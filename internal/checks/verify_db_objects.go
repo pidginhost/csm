@@ -107,7 +107,7 @@ func verifyDBMagicTokenUser(message, details string) VerifyResult {
 	if !ok {
 		return VerifyResult{Checked: false, Detail: "could not parse the WordPress table prefix from the finding"}
 	}
-	prefix, ok = locateDBMagicTokenUserPrefix(dbFindingAccount(message, details), schema, prefix)
+	sites, ok := findWPVerifySites(dbFindingAccount(message, details), schema, "Table prefix: "+prefix)
 	if !ok {
 		return dbVerifyNotLocatable("WordPress site")
 	}
@@ -115,16 +115,19 @@ func verifyDBMagicTokenUser(message, details string) VerifyResult {
 	if err != nil {
 		return VerifyResult{Checked: false, Detail: "could not validate the WordPress users table from the finding"}
 	}
-	rows, err := runDBVerifyQueryRoot(schema,
-		fmt.Sprintf("SELECT ID FROM %s WHERE ID = ? AND display_name LIKE ?", table),
-		userID, "%"+token+"%")
-	if err != nil {
-		return dbVerifyQueryError()
+	// The scan found the user on the server CSM administers.
+	for _, site := range sites {
+		rows, err := mysqlclient.AdminServerQuery(context.Background(), site.siteLogin(),
+			fmt.Sprintf("SELECT ID FROM %s WHERE ID = ? AND display_name LIKE ?", table),
+			userID, "%"+token+"%")
+		if err != nil {
+			return dbVerifyQueryError()
+		}
+		if len(rows) > 0 {
+			return VerifyResult{Checked: true, Resolved: false, Detail: "the flagged user still carries the backdoor activation token"}
+		}
 	}
-	if len(rows) == 0 {
-		return VerifyResult{Checked: true, Resolved: true, Detail: "the flagged user no longer carries the backdoor activation token"}
-	}
-	return VerifyResult{Checked: true, Resolved: false, Detail: "the flagged user still carries the backdoor activation token"}
+	return VerifyResult{Checked: true, Resolved: true, Detail: "the flagged user no longer carries the backdoor activation token"}
 }
 
 func dbMagicTokenUserID(details string) (string, bool) {
@@ -161,12 +164,4 @@ func validDBMagicTokenTablePrefix(prefix string) (string, bool) {
 		return "", false
 	}
 	return prefix, true
-}
-
-func locateDBMagicTokenUserPrefix(account, schema, prefix string) (string, bool) {
-	prefixes, ok := findWPVerifyPrefixes(account, schema, "Table prefix: "+prefix)
-	if !ok || len(prefixes) != 1 {
-		return "", false
-	}
-	return prefixes[0], true
 }

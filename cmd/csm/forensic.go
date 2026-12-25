@@ -16,7 +16,6 @@ import (
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/cmsconfig"
 	"github.com/pidginhost/csm/internal/forensic"
-	"github.com/pidginhost/csm/internal/mysqlclient"
 )
 
 // runForensicSnapshot wires the production I/O dependencies into the
@@ -225,7 +224,8 @@ func forensicPathDepth(root, path string) int {
 // mysqldumpSchema runs `mysqldump --no-data --routines --triggers
 // --events <schema>` using /root/.my.cnf for credentials. The
 // command is invoked with a 60s timeout so a hung mysqld can't stall
-// the whole snapshot.
+// the whole snapshot. With --no-data it runs none of the account's views or
+// functions, so it is safe as MySQL root.
 func mysqldumpSchema(schema string) ([]byte, error) {
 	if !forensicSchemaValid(schema) {
 		return nil, fmt.Errorf("invalid schema name %q", schema)
@@ -237,8 +237,9 @@ func mysqldumpSchema(schema string) ([]byte, error) {
 	return cmd.Output()
 }
 
-func listForensicAdmins(schema, tablePrefix string) ([]byte, error) {
-	if !forensicSchemaValid(schema) || !forensicTablePrefixValid(tablePrefix) {
+func listForensicAdmins(target forensic.SchemaTarget) ([]byte, error) {
+	tablePrefix := target.TablePrefix
+	if !forensicSchemaValid(target.Schema) || !forensicTablePrefixValid(tablePrefix) {
 		return nil, errors.New("invalid identifier")
 	}
 	query := fmt.Sprintf(
@@ -248,27 +249,24 @@ func listForensicAdmins(schema, tablePrefix string) ([]byte, error) {
 			"ORDER BY u.user_registered",
 		tablePrefix, tablePrefix, tablePrefix,
 	)
-	return runForensicMySQL(schema, query)
+	return runForensicMySQL(target, query)
 }
 
-func listForensicSessions(schema, tablePrefix string) ([]byte, error) {
-	if !forensicSchemaValid(schema) || !forensicTablePrefixValid(tablePrefix) {
+func listForensicSessions(target forensic.SchemaTarget) ([]byte, error) {
+	if !forensicSchemaValid(target.Schema) || !forensicTablePrefixValid(target.TablePrefix) {
 		return nil, errors.New("invalid identifier")
 	}
 	query := fmt.Sprintf(
 		"SELECT user_id, meta_value FROM `%susermeta` WHERE meta_key = 'session_tokens'",
-		tablePrefix,
+		target.TablePrefix,
 	)
-	return runForensicMySQL(schema, query)
+	return runForensicMySQL(target, query)
 }
 
-func runForensicMySQL(schema, query string) ([]byte, error) {
-	if !forensicSchemaValid(schema) {
-		return nil, errors.New("invalid schema")
-	}
+func runForensicMySQL(target forensic.SchemaTarget, query string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	rows, err := mysqlclient.RootQuerySchema(ctx, schema, query)
+	rows, err := checks.QueryWPSite(ctx, target.ConfigPath, target.Schema, query)
 	if err != nil {
 		return nil, err
 	}

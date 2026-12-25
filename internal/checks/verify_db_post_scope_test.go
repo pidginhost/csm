@@ -14,7 +14,7 @@ func TestVerifyDBPostInjectionSearchesWholeTableNotSampledIDs(t *testing.T) {
 	details := "Database: alice_wp\nAffected post IDs: 12, 34\nPattern: base64_decode"
 	msg := "WordPress posts contain base64_decode in database content (account: alice, 2 posts)"
 	withWPVerifyDiscovery(t, "alice", "alice_wp", "wp_")
-	withRootQuery(t, func(_, query string, args ...any) ([]string, error) {
+	withSiteQuery(t, func(_, query string, args ...any) ([]string, error) {
 		if strings.Contains(query, "ID IN") {
 			// The sampled posts were cleaned; nothing else was.
 			return []string{"12\tclean body\t", "34\talso clean\t"}, nil
@@ -43,7 +43,7 @@ func TestVerifyDBPostInjectionPagesThroughAllCandidates(t *testing.T) {
 	msg := "WordPress posts contain injected scripts (account: alice, 1 post)"
 	withWPVerifyDiscovery(t, "alice", "alice_wp", "wp_")
 	queries := 0
-	withRootQuery(t, func(_, query string, args ...any) ([]string, error) {
+	withSiteQuery(t, func(_, query string, args ...any) ([]string, error) {
 		if !strings.Contains(query, "LIKE") {
 			return nil, nil
 		}
