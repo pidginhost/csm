@@ -1,10 +1,14 @@
 package firewall
 
 import (
+	"bytes"
+	"iter"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
-	"strings"
+
+	"github.com/pidginhost/csm/internal/geoip"
 )
 
 // CountryDBDir returns the directory holding the per-country CIDR files:
@@ -33,18 +37,39 @@ func MissingCountryLists(cfg *FirewallConfig, dir string) []string {
 	}
 	var missing []string
 	for _, code := range cfg.CountryBlock {
+		cc, ok := geoip.CountryCode(code)
+		if !ok {
+			continue // Config validation reports malformed codes separately.
+		}
 		// #nosec G304 -- filepath.Join under the operator-configured list folder.
-		data, _ := os.ReadFile(filepath.Join(dir, strings.ToUpper(code)+".cidr"))
+		data, _ := os.ReadFile(filepath.Join(dir, cc+".cidr"))
 		usable := false
-		for line := range strings.Lines(string(data)) {
-			p, err := netip.ParsePrefix(strings.TrimSpace(line))
-			if usable = err == nil && p.Addr().Is4(); usable {
-				break
-			}
+		for range countryPrefixes(data, false) {
+			usable = true
+			break
 		}
 		if !usable {
 			missing = append(missing, code)
 		}
 	}
 	return missing
+}
+
+// Keep the file syntax the engine has always accepted, including prefix
+// lengths with leading zeros and mapped IPv4 addresses in IPv4 lists.
+func countryPrefixes(data []byte, ipv6 bool) iter.Seq[netip.Prefix] {
+	return func(yield func(netip.Prefix) bool) {
+		for line := range bytes.Lines(data) {
+			_, network, err := net.ParseCIDR(string(bytes.TrimSpace(line)))
+			if err != nil {
+				continue
+			}
+			addr, _ := netip.AddrFromSlice(network.IP)
+			ones, bits := network.Mask.Size()
+			addr = addr.Unmap()
+			if addr.Is6() == ipv6 && !yield(netip.PrefixFrom(addr, addr.BitLen()-(bits-ones))) {
+				return
+			}
+		}
+	}
 }

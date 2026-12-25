@@ -60,6 +60,20 @@ type CountryRanges struct {
 // CountryReader reads the ranges of codes from an open database.
 type CountryReader func(ctx context.Context, db *os.File, codes []string) (CountryRanges, error)
 
+// ReadCountryDatabase hands an open database to the country worker.
+func ReadCountryDatabase(ctx context.Context, dbFile string, codes []string, read CountryReader) (CountryRanges, error) {
+	db, err := os.Open(dbFile) // #nosec G304 -- CSM's own database folder.
+	if err != nil {
+		return CountryRanges{}, err
+	}
+	defer func() { _ = db.Close() }()
+	got, err := read(ctx, db, codes)
+	if err != nil {
+		return CountryRanges{}, fmt.Errorf("reading %s: %w", dbFile, err)
+	}
+	return got, nil
+}
+
 var (
 	publicIPv6   = netip.MustParsePrefix("2000::/3")
 	reservedIPv4 = []netip.Prefix{
@@ -78,6 +92,16 @@ func isPublic(p netip.Prefix) bool {
 	return p.Bits() >= publicIPv6.Bits() && publicIPv6.Contains(p.Addr())
 }
 
+// CountryCode returns a safe two-letter identifier for records and file
+// names. Config validation handles whether the country exists.
+func CountryCode(code string) (string, bool) {
+	if len(code) != 2 {
+		return "", false
+	}
+	code = strings.ToUpper(code)
+	return code, len(code) == 2 && code[0] >= 'A' && code[0] <= 'Z' && code[1] >= 'A' && code[1] <= 'Z'
+}
+
 // WriteCountryRanges writes the ranges of codes in the database db, one
 // "CC range" line each. It returns when the database was built.
 func WriteCountryRanges(w io.Writer, db []byte, codes []string) (time.Time, error) {
@@ -87,7 +111,9 @@ func WriteCountryRanges(w io.Writer, db []byte, codes []string) (time.Time, erro
 	}
 	wanted := make(map[string][]netip.Prefix, len(codes))
 	for _, code := range codes {
-		wanted[strings.ToUpper(code)] = nil
+		if cc, ok := CountryCode(code); ok {
+			wanted[cc] = nil
+		}
 	}
 	countries := map[uintptr]string{} // Networks share their records.
 	for res := range r.Networks() {
@@ -136,16 +162,20 @@ func appendRange(ranges []netip.Prefix, p netip.Prefix) []netip.Prefix {
 func ParseCountryRanges(data []byte, codes []string) (map[string][]netip.Prefix, error) {
 	wanted := make(map[string]bool, len(codes))
 	for _, code := range codes {
-		wanted[strings.ToUpper(code)] = true
+		if cc, ok := CountryCode(code); ok {
+			wanted[cc] = true
+		}
 	}
 	ranges := map[string][]netip.Prefix{}
+	var previous string
+	count := 0
 	for raw := range bytes.Lines(data) {
 		if len(raw) > len("CC ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff/128\n") {
 			return nil, errors.New("oversized country range")
 		}
 		line, whole := strings.CutSuffix(string(raw), "\n")
 		code, text, ok := strings.Cut(line, " ")
-		if !whole || !ok || !wanted[code] {
+		if !whole || !ok || !wanted[code] || code < previous {
 			return nil, errors.New("invalid country range record")
 		}
 		p, err := netip.ParsePrefix(text)
@@ -158,6 +188,22 @@ func ParseCountryRanges(data []byte, codes []string) (map[string][]netip.Prefix,
 			}
 		}
 		ranges[code] = append(ranges[code], p)
+		previous = code
+		count++
+	}
+	// A database network can have only one country. Sorting a copy keeps
+	// each country's IPv4 and IPv6 records in their original order.
+	if len(ranges) > 1 {
+		all := make([]netip.Prefix, 0, count)
+		for _, list := range ranges {
+			all = append(all, list...)
+		}
+		slices.SortFunc(all, netip.Prefix.Compare)
+		for i := 1; i < len(all); i++ {
+			if all[i-1].Overlaps(all[i]) {
+				return nil, errors.New("overlapping country ranges")
+			}
+		}
 	}
 	return ranges, nil
 }

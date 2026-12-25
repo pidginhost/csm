@@ -63,12 +63,13 @@ func (e *Engine) RestoreRuleset(baseline string, restore func() error) (restoreE
 	default:
 		saveModuleEvidence(e.statePath, added)
 	}
-	return nil, errors.Join(err, e.resyncBlockGateLocked(), e.resyncIPv6SetsLocked())
+	return nil, errors.Join(err, e.resyncBlockGateLocked(), e.resyncMutableSetsLocked())
 }
 
 // A rollback replaces the table without Apply. The candidate configuration
 // is still installed here, so read the sets used by live mutations directly.
-func (e *Engine) resyncIPv6SetsLocked() error {
+func (e *Engine) resyncMutableSetsLocked() error {
+	e.setCountry = nil
 	e.clearIPv6SetsLocked()
 	conn, err := newLifecycleConn(e)
 	if err != nil {
@@ -82,6 +83,8 @@ func (e *Engine) resyncIPv6SetsLocked() error {
 	for _, set := range sets {
 		byName[set.Name] = set
 	}
+	e.setCountry = byName["country_blocked"]
+	e.setCountry6 = byName["country_blocked6"]
 	e.setBlocked6 = byName["blocked_ips6"]
 	e.setBlockedNet6 = byName["blocked_nets6"]
 	e.setAllowed6 = byName["allowed_ips6"]

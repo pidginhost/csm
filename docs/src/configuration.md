@@ -972,8 +972,8 @@ firewall:
   udp_flood_burst: 500                  # burst allowance
 
   # Country blocking
-  country_block: []                     # ISO country codes to block; needs a GeoLite2 database, see firewall.md#country-blocking
-  country_db_path: ""                   # folder of the country lists (default: <state_path>/geoip, kept current by the daemon); in another folder only `csm firewall update-geoip` writes
+  country_block: []                     # ISO country codes to block, see firewall.md#country-blocking
+  country_db_path: ""                   # leave empty for automatic updates in <state_path>/geoip or set a folder for your own lists
 
   # Silent drop (no logging)
   drop_nolog: [23,67,68,111,113,135,136,137,138,139,445,500,513,520]

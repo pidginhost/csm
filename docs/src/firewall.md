@@ -126,13 +126,14 @@ geoip:
   license_key: "YOUR_MAXMIND_LICENSE_KEY"
 ```
 
-The addresses come from the MaxMind GeoLite2 database, so country blocking needs a free MaxMind account. See [GeoIP](geoip.md). Without an account, you can copy `GeoLite2-Country.mmdb` or `GeoLite2-City.mmdb` to `<state_path>/geoip` yourself.
+Downloads require a free MaxMind account. See [GeoIP](geoip.md). Without an account, you can copy `GeoLite2-Country.mmdb` or `GeoLite2-City.mmdb` to `<state_path>/geoip` yourself or supply your own country lists.
 
 - `csm firewall update-geoip` updates the database, writes an IPv4 and an IPv6 list for each country, and has the running firewall load them. It needs root and systemd, because an unprivileged [worker](service-confinement.md#what-a-worker-can-reach) reads the database.
-- After you change `country_block`, run `csm firewall update-geoip` and then `csm firewall restart`.
-- With MaxMind credentials and `geoip.auto_update` on, the daemon refreshes the lists at every GeoIP update and loads changed ones. The first update runs 5 minutes after the daemon starts.
-- `country_db_path` names another folder for the lists, for example for lists of your own: `XX.cidr` for IPv4 and `XX.cidr6` for IPv6, one range per line. The daemon does not write there. `csm firewall update-geoip` does, and replaces lists of the same name.
-- Only public addresses go into a list. Private and reserved ranges stay open, whatever country the database gives for them.
+- After you change `country_block`, supply the new lists or run `csm firewall update-geoip`, then run `csm firewall restart`.
+- Leave `country_db_path` empty for automatic updates in `<state_path>/geoip`. With MaxMind credentials and `geoip.auto_update` on, the daemon refreshes the lists at every GeoIP update. The first update runs 5 minutes after the daemon starts.
+- To supply your own lists, set `country_db_path` and provide `XX.cidr` for IPv4 and `XX.cidr6` for IPv6, one range per line. The daemon leaves these lists alone even if you specify the default folder. Running `csm firewall update-geoip` replaces lists of the same name.
+- The firewall loads its rules first, then the country ranges in batches. If a batch fails, the other rules stay active but country blocking can be incomplete. The next automatic update retries the load.
+- CSM excludes private and reserved networks from generated lists. It rejects a country that covers more than half of IPv4 or a sixteenth of public IPv6. Other countries still update.
 - A new list with less than half of the addresses of the previous one is refused, and the previous one stays. The command reports it and exits with an error. To accept the new list, delete the old file and run the command again.
 - A country without a list is not blocked. The firewall log, `csm validate` and `csm doctor` name such countries.
 

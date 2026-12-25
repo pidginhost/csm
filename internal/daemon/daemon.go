@@ -4083,7 +4083,7 @@ func (d *Daemon) geoipUpdater() {
 }
 
 func (d *Daemon) doGeoIPUpdate() {
-	cfg := d.activeOrStartupCfg()
+	cfg := d.countryListConfig()
 	lists := managesCountryLists(cfg)
 	editions := d.cfg.GeoIP.Editions
 	if lists {
@@ -4116,7 +4116,7 @@ func (d *Daemon) doGeoIPUpdate() {
 		d.publishGeoIP()
 	}
 	if lists {
-		d.updateCountryLists(cfg, editions)
+		d.updateCountryLists(d.countryListConfig(), editions)
 	}
 }
 

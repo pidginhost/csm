@@ -127,3 +127,15 @@ func TestWithCountryEdition(t *testing.T) {
 		}
 	}
 }
+
+func TestCountryRangeRecordBoundaries(t *testing.T) {
+	for name, data := range map[string]string{
+		"code with a path":              "../RO 192.0.2.0/24\n",
+		"two countries for one network": "DE 192.0.2.0/24\nRO 192.0.2.0/25\n",
+		"repeated country section":      "DE 192.0.2.0/25\nRO 198.51.100.0/24\nDE 203.0.113.0/24\n",
+	} {
+		if got, err := ParseCountryRanges([]byte(data), []string{"../RO", "RO", "DE"}); err == nil {
+			t.Errorf("%s: accepted %v", name, got)
+		}
+	}
+}

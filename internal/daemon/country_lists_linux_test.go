@@ -78,7 +78,7 @@ func TestDaemonManagesOnlyItsOwnCountryLists(t *testing.T) {
 		"firewall off":   {&firewall.FirewallConfig{CountryBlock: []string{"RO"}}, false},
 		"no countries":   {&firewall.FirewallConfig{Enabled: true}, false},
 		"default folder": {&firewall.FirewallConfig{Enabled: true, CountryBlock: []string{"RO"}}, true},
-		"named default":  {&firewall.FirewallConfig{Enabled: true, CountryBlock: []string{"RO"}, CountryDBPath: state + "/geoip/"}, true},
+		"named default":  {&firewall.FirewallConfig{Enabled: true, CountryBlock: []string{"RO"}, CountryDBPath: state + "/geoip/"}, false},
 		"own folder":     {&firewall.FirewallConfig{Enabled: true, CountryBlock: []string{"RO"}, CountryDBPath: "/srv/lists"}, false},
 	} {
 		if got := managesCountryLists(&config.Config{StatePath: state, Firewall: tc.fw}); got != tc.want {
@@ -102,5 +102,95 @@ func TestGeoIPUpdateFetchesACountryDatabase(t *testing.T) {
 	d.doGeoIPUpdate()
 	if got := requests.Load(); got != 3 {
 		t.Errorf("without country blocking asked for %d databases, want 1", got-2)
+	}
+}
+
+func TestCountryListsAfterFirewallRestart(t *testing.T) {
+	d, cfg, _ := countryListDaemon(t)
+	cfg.GeoIP.AccountID, cfg.GeoIP.LicenseKey = "1", "x"
+	cfg.GeoIP.Editions = []string{"GeoLite2-ASN"}
+	requests := failUpdateRequests(t, "HEAD")
+	dir := filepath.Join(cfg.StatePath, "geoip")
+	db := geoiptest.Database(t, map[string][]string{"RO": {"192.0.2.0/24"}, "DE": {"198.51.100.0/24"}})
+	if err := os.WriteFile(filepath.Join(dir, "GeoLite2-Country.mmdb"), db, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	engine, err := firewall.NewEngine(&firewall.FirewallConfig{Enabled: true, CountryBlock: []string{"DE"}}, cfg.StatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.fwEngine = engine
+	d.doGeoIPUpdate()
+	if data, err := os.ReadFile(filepath.Join(dir, "DE.cidr")); err != nil || string(data) != "198.51.100.0/24\n" {
+		t.Errorf("list for running firewall = %q, %v", data, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "RO.cidr")); !os.IsNotExist(err) {
+		t.Errorf("wrote list from stale configuration: %v", err)
+	}
+	engine.SetConfig(&firewall.FirewallConfig{Enabled: true, CountryBlock: []string{"DE"}, CountryDBPath: t.TempDir()})
+	d.doGeoIPUpdate()
+	if got := requests.Load(); got != 3 {
+		t.Errorf("requested %d databases, want only ASN after switching to operator lists", got)
+	}
+}
+
+func TestCountryRefreshRespectsPendingConfirmation(t *testing.T) {
+	d, cfg, _ := countryListDaemon(t)
+	engine, err := firewall.NewEngine(cfg.Firewall, cfg.StatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.fwEngine = engine
+	file, _, _ := firewallRollbackFiles(cfg.StatePath)
+	if err := os.WriteFile(file, []byte("pending"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.refreshCountrySets(); err == nil || !strings.Contains(err.Error(), "confirmation") {
+		t.Errorf("refresh during pending rollback window: %v", err)
+	}
+}
+
+func TestCountryListsLeaveExplicitPathAlone(t *testing.T) {
+	d, cfg, launched := countryListDaemon(t)
+	cfg.GeoIP.AccountID, cfg.GeoIP.LicenseKey = "1", "x"
+	cfg.GeoIP.Editions = []string{"GeoLite2-Country"}
+	failUpdateRequests(t, "HEAD")
+	dir := filepath.Join(cfg.StatePath, "geoip")
+	cfg.Firewall.CountryDBPath = dir + "/"
+	db := geoiptest.Database(t, map[string][]string{"RO": {"192.0.2.0/24"}})
+	if err := os.WriteFile(filepath.Join(dir, "GeoLite2-Country.mmdb"), db, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	list := filepath.Join(dir, "RO.cidr")
+	const own = "198.51.100.0/24\n"
+	if err := os.WriteFile(list, []byte(own), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.doGeoIPUpdate()
+	if data, err := os.ReadFile(list); err != nil || string(data) != own || *launched != "" {
+		t.Errorf("operator list = %q, err = %v, worker = %q", data, err, *launched)
+	}
+}
+
+func TestCountryListsRestartDuringWorker(t *testing.T) {
+	d, cfg, _ := countryListDaemon(t)
+	dir := filepath.Join(cfg.StatePath, "geoip")
+	db := geoiptest.Database(t, map[string][]string{"RO": {"192.0.2.0/24"}})
+	if err := os.WriteFile(filepath.Join(dir, "GeoLite2-Country.mmdb"), db, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	engine, err := firewall.NewEngine(cfg.Firewall, cfg.StatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.fwEngine = engine
+	launch := parseWorkerLauncher
+	parseWorkerLauncher = func(unit workerproc.UnitConfig) workerproc.Launcher {
+		engine.SetConfig(&firewall.FirewallConfig{Enabled: true, CountryBlock: []string{"RO"}, CountryDBPath: dir})
+		return launch(unit)
+	}
+	d.updateCountryLists(d.countryListConfig(), []string{"GeoLite2-Country"})
+	if _, err := os.Stat(filepath.Join(dir, "RO.cidr")); !os.IsNotExist(err) {
+		t.Fatalf("wrote to operator folder after restart: %v", err)
 	}
 }

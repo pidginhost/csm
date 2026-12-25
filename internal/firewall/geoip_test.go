@@ -207,3 +207,59 @@ func TestUpdateCountryListsFailures(t *testing.T) {
 	}
 	assertList(t, filepath.Join(dir, "RO.cidr"), "198.51.100.0/24\n")
 }
+
+func TestCountryListsRejectUnsafeCode(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "geoip")
+	db, read := countryDatabase(t, map[string][]string{
+		"../RO": {"192.0.2.0/24"},
+		"DE":    {"198.51.100.0/24"},
+	})
+	changed, _, err := UpdateCountryLists(t.Context(), dir, []string{"../RO", "DE"}, db, read)
+	if err == nil || len(changed) != 1 {
+		t.Errorf("changed %v, error %v", changed, err)
+	}
+	assertList(t, filepath.Join(root, "RO.cidr"), "")
+	assertList(t, filepath.Join(dir, "DE.cidr"), "198.51.100.0/24\n")
+}
+
+func TestCountryListsCountDistinctAddressesExactly(t *testing.T) {
+	dir := t.TempDir()
+	const old6 = "2001:db8::/33\n2001:db8:8000::/128\n"
+	const old4 = "192.0.2.0/24\n192.0.2.0/25\n192.0.2.0/24\n"
+	for file, body := range map[string]string{"RO.cidr6": old6, "DE.cidr": old4} {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db, read := countryDatabase(t, map[string][]string{
+		"RO": {"2001:db8::/34"},
+		"DE": {"198.51.100.0/25"},
+	})
+	changed, _, err := UpdateCountryLists(t.Context(), dir, []string{"RO", "DE"}, db, read)
+	if err == nil || !strings.Contains(err.Error(), "RO.cidr6") || len(changed) != 1 {
+		t.Errorf("changed %v, error %v", changed, err)
+	}
+	assertList(t, filepath.Join(dir, "RO.cidr6"), old6)
+	assertList(t, filepath.Join(dir, "DE.cidr"), "198.51.100.0/25\n")
+
+	limit := netip.MustParsePrefix("2001:db8::/7").Masked()
+	extra := netip.PrefixFrom(limit.Addr().Prev(), 128)
+	if !plausibleShare([]netip.Prefix{limit}) || plausibleShare([]netip.Prefix{extra, limit}) {
+		t.Fatal("IPv6 share limit is not exact")
+	}
+}
+
+func TestCountryListsKeepLegacyPrefixLengths(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "RO.cidr")
+	const old = "192.0.2.0/024\n"
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	db, read := countryDatabase(t, map[string][]string{"RO": {"192.0.2.0/26"}})
+	if changed, _, err := UpdateCountryLists(t.Context(), dir, []string{"RO"}, db, read); err == nil || len(changed) != 0 {
+		t.Errorf("accepted a quarter of the installed list: %v, %v", changed, err)
+	}
+	assertList(t, path, old)
+}

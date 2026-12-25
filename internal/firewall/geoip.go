@@ -6,7 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
+	"math/big"
 	"net"
 	"net/netip"
 	"os"
@@ -28,22 +28,27 @@ const maxListLine = 16 << 20
 // A list that cannot be right leaves the previous file in place and is part of
 // the error; the other lists are still written.
 func UpdateCountryLists(ctx context.Context, dir string, codes []string, dbFile string, read geoip.CountryReader) (changed []string, built time.Time, err error) {
-	db, err := os.Open(dbFile) // #nosec G304 -- CSM's own database folder.
+	got, err := geoip.ReadCountryDatabase(ctx, dbFile, codes, read)
 	if err != nil {
 		return nil, time.Time{}, err
 	}
-	defer func() { _ = db.Close() }()
-	got, err := read(ctx, db, codes)
-	if err != nil {
-		return nil, time.Time{}, fmt.Errorf("reading %s: %w", dbFile, err)
-	}
+	return WriteCountryLists(dir, codes, got)
+}
+
+// WriteCountryLists publishes a checked worker reply. The daemon checks
+// ownership of the destination again after the worker finishes.
+func WriteCountryLists(dir string, codes []string, got geoip.CountryRanges) (changed []string, built time.Time, err error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, time.Time{}, fmt.Errorf("creating the country list folder: %w", err)
 	}
 	var problems []error
 	done := map[string]bool{}
-	for _, code := range codes {
-		code = strings.ToUpper(code)
+	for _, raw := range codes {
+		code, ok := geoip.CountryCode(raw)
+		if !ok {
+			problems = append(problems, fmt.Errorf("invalid country code %q", raw))
+			continue
+		}
 		if done[code] {
 			continue
 		}
@@ -83,22 +88,29 @@ func writeCountryList(path string, ranges []netip.Prefix) (bool, error) {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return false, err
 	}
-	var before, now float64
-	for line := range strings.Lines(string(old)) {
-		if p, err := netip.ParsePrefix(strings.TrimSpace(line)); err == nil {
-			before += addresses(p)
+	// Operator lists can overlap or repeat a range. Sort the broader
+	// prefix first at each address and count each address only once.
+	previous := slices.Collect(countryPrefixes(old, strings.HasSuffix(path, ".cidr6")))
+	slices.SortFunc(previous, netip.Prefix.Compare)
+	var before, now, size big.Int
+	var last netip.Prefix
+	for _, p := range previous {
+		if !last.Overlaps(p) {
+			addAddresses(&before, &size, p)
+			last = p
 		}
 	}
 	var data bytes.Buffer
 	for _, p := range ranges {
-		now += addresses(p)
+		addAddresses(&now, &size, p)
 		data.WriteString(p.String())
 		data.WriteByte('\n')
 	}
 	// A country does not lose half of its addresses between two updates. A
 	// damaged database would otherwise lift most of a block without a word.
-	if now < before/2 {
-		return false, fmt.Errorf("the new list covers %.0f%% of the addresses in the previous one, which stays in use; delete %s and run csm firewall update-geoip to accept the new list", 100*now/before, path)
+	if new(big.Int).Lsh(&now, 1).Cmp(&before) < 0 {
+		percent, _ := new(big.Rat).SetFrac(&now, &before).Float64()
+		return false, fmt.Errorf("the new list covers %.0f%% of the addresses in the previous one, which stays in use; delete %s and run csm firewall update-geoip to accept the new list", 100*percent, path)
 	}
 	if bytes.Equal(old, data.Bytes()) {
 		return false, nil
@@ -109,18 +121,22 @@ func writeCountryList(path string, ranges []netip.Prefix) (bool, error) {
 // plausibleShare refuses more than half of IPv4 or a sixteenth of public IPv6
 // for one country. Such a list would lock everybody out.
 func plausibleShare(ranges []netip.Prefix) bool {
-	var v4, v6 float64
+	var v4, v6, size big.Int
 	for _, p := range ranges {
 		if p.Addr().Is4() {
-			v4 += addresses(p)
+			addAddresses(&v4, &size, p)
 		} else {
-			v6 += addresses(p)
+			addAddresses(&v6, &size, p)
 		}
 	}
-	return v4 <= math.Ldexp(1, 32-1) && v6 <= math.Ldexp(1, 128-3-4)
+	return v4.Cmp(big.NewInt(1<<31)) <= 0 && v6.Cmp(new(big.Int).Lsh(big.NewInt(1), 128-3-4)) <= 0
 }
 
-func addresses(p netip.Prefix) float64 { return math.Ldexp(1, p.Addr().BitLen()-p.Bits()) }
+// Small IPv6 ranges must still count alongside a large allocation.
+func addAddresses(total, size *big.Int, p netip.Prefix) {
+	size.Lsh(size.SetInt64(1), uint(p.Addr().BitLen()-p.Bits()))
+	total.Add(total, size)
+}
 
 // LookupIP finds which country CIDR files contain the given IP.
 // Returns matching country codes.

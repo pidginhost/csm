@@ -57,6 +57,17 @@ func lyingCountryHandler(mode, lie string) workerproc.Handler {
 			return workerproc.Frame{Payload: json.RawMessage(`{"refused":"x"}`)}, []*os.File{memfdWithSeals([]byte(lie), unix.F_SEAL_WRITE|unix.F_SEAL_GROW|unix.F_SEAL_SHRINK)}
 		case "control text":
 			return workerproc.Frame{Payload: json.RawMessage(`{"refused":"\u001b[2J"}`)}, nil
+		case "no timestamp", "zero time", "ambiguous", "null":
+			payload := map[string]string{
+				"no timestamp": "{}",
+				"zero time":    `{"built":-62135596800}`,
+				"ambiguous":    `{"built":1790000000,"refused":"x"}`,
+				"null":         "null",
+			}[mode]
+			if mode == "ambiguous" {
+				return workerproc.Frame{Payload: json.RawMessage(payload)}, nil
+			}
+			return workerproc.Frame{Payload: json.RawMessage(payload)}, []*os.File{memfdWith([]byte(lie))}
 		case "unknown field":
 			return workerproc.Frame{Payload: json.RawMessage(`{"built":1,"more":1}`)}, []*os.File{memfdWith([]byte(lie))}
 		default:
@@ -85,6 +96,7 @@ func TestReadCountryRangesInWorker(t *testing.T) {
 func TestReadCountryRangesRefusesALyingWorker(t *testing.T) {
 	const good = "RO 192.0.2.0/24\n"
 	for mode, lie := range map[string]string{
+		"no timestamp": good, "zero time": good, "ambiguous": good, "null": good,
 		"unsealed": good, "no descriptor": good, "refused with data": good, "control text": good, "unknown field": good,
 		"other country": "DE 192.0.2.0/24\n", "everything": "RO 0.0.0.0/0\n", "cut": good[:len(good)-1],
 	} {

@@ -64,16 +64,20 @@ func ReadCountryRanges(ctx context.Context, cfg ListerConfig, db *os.File, codes
 				return false, fmt.Errorf("country_ranges reply: %w", decodeErr)
 			}
 			if res.Refused != "" {
-				if len(fds) != 0 {
-					return false, errors.New("refused database came with data")
+				if res.Built != 0 || len(fds) != 0 {
+					return false, errors.New("refused database came with a timestamp or data")
 				}
 				return false, checkText(res.Refused, maxIncomplete)
+			}
+			// A zero time signals failure to the CLI and suppresses reload.
+			out.Built = time.Unix(res.Built, 0).UTC()
+			if res.Built <= 0 || out.Built.Year() > 9999 {
+				return false, errors.New("invalid country database build time")
 			}
 			data, readErr := readSealed(fds, geoip.MaxCountryRangesBytes)
 			if readErr != nil {
 				return false, readErr
 			}
-			out.Built = time.Unix(res.Built, 0).UTC()
 			out.Ranges, readErr = geoip.ParseCountryRanges(data, codes)
 			return false, readErr
 		})

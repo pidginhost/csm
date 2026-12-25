@@ -681,11 +681,18 @@ func (e *Engine) Apply() (resultErr error) {
 		return err
 	}
 
-	if e.lifecycle != nil {
-		return e.applyDurableLocked()
+	if e.lifecycle == nil {
+		return e.applyRulesetLocked("")
 	}
-	return e.applyRulesetLocked("")
+	// Durable verification expects exactly one generation change. Only
+	// after it succeeds may country batches advance the generation again.
+	resultErr = e.applyDurableLocked()
+	if resultErr == nil || errors.Is(resultErr, ErrActionAuditPending) {
+		e.loadInitialCountrySetsLocked()
+	}
+	return resultErr
 }
+
 func (e *Engine) applyRulesetLocked(marker string) (resultErr error) {
 	// Compute the elements to seed each set from persisted state
 	// BEFORE touching nft. Pure computation; if state.json is
@@ -769,10 +776,6 @@ func (e *Engine) applyRulesetLocked(marker string) (resultErr error) {
 	if err := e.queueInitialBlockStateLocked(initial); err != nil {
 		return fmt.Errorf("queueing initial firewall state: %w", err)
 	}
-	countryRest, countryErr := e.queueCountryElements(e.readCountryLists())
-	if countryErr != nil {
-		return fmt.Errorf("queueing country ranges: %w", countryErr)
-	}
 
 	if marker != "" {
 		e.conn.AddChain(&nftables.Chain{Name: marker, Table: e.table})
@@ -791,9 +794,10 @@ func (e *Engine) applyRulesetLocked(marker string) (resultErr error) {
 	if flushErr != nil {
 		return fmt.Errorf("applying ruleset: %w", flushErr)
 	}
-	// The rules are in force; ranges that do not load must not undo them.
-	if err := e.addCountryElements(countryRest); err != nil {
-		fmt.Fprintf(os.Stderr, "firewall: country blocking is incomplete: %v\n", err)
+	// Without a durable action the table is now live, even when unreadable
+	// saved state requires us to report a startup error on return.
+	if marker == "" {
+		e.loadInitialCountrySetsLocked()
 	}
 	e.lockedLocalPorts = configuredLockPorts(e.cfg)
 	e.lockedLocalUIDs = e.pendingLocalUIDs
@@ -5570,65 +5574,3 @@ func (e *Engine) removeSubnetState(cidr string) error {
 }
 
 // IP helpers (nextIP, lastIPInRange, fileExistsFirewall) moved to ip_helpers.go (no build tag).
-
-// loadCountryCIDRs reads CIDR ranges from a country file.
-// Expected format: one CIDR per line in {dbPath}/{CODE}.cidr
-func loadCountryCIDRs(dbPath, countryCode string) []nftables.SetElement {
-	file := filepath.Join(dbPath, strings.ToUpper(countryCode)+".cidr")
-	// #nosec G304 -- filepath.Join under operator-configured GeoIP dbPath.
-	data, err := os.ReadFile(file)
-	if err != nil {
-		return nil
-	}
-
-	var elements []nftables.SetElement
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		_, network, err := net.ParseCIDR(line)
-		if err != nil {
-			continue
-		}
-		start := network.IP.To4()
-		end := lastIPInRange(network)
-		if start != nil && end != nil {
-			elements = appendIntervalSetElements(elements, start, end)
-		}
-	}
-	return elements
-}
-
-// loadCountryCIDRs6 reads IPv6 CIDR ranges from {dbPath}/{CODE}.cidr6 and
-// builds interval set elements. v4 CIDRs in the file (if any) are skipped so
-// only IPv6 ranges reach the IPv6 set.
-func loadCountryCIDRs6(dbPath, countryCode string) []nftables.SetElement {
-	file := filepath.Join(dbPath, strings.ToUpper(countryCode)+".cidr6")
-	// #nosec G304 -- filepath.Join under operator-configured GeoIP dbPath.
-	data, err := os.ReadFile(file)
-	if err != nil {
-		return nil
-	}
-
-	var elements []nftables.SetElement
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		_, network, err := net.ParseCIDR(line)
-		if err != nil {
-			continue
-		}
-		if network.IP.To4() != nil {
-			continue // not an IPv6 range
-		}
-		start := network.IP.To16()
-		end := lastIPInRange(network)
-		if start != nil && end != nil {
-			elements = appendIntervalSetElements(elements, start, end.To16())
-		}
-	}
-	return elements
-}
