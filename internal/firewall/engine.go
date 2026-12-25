@@ -383,6 +383,10 @@ func NewEngine(cfg *FirewallConfig, statePath string) (*Engine, error) {
 	return e, nil
 }
 
+// countryDBDir is where the country lists are read from. The engine roots its
+// own state one level below the state path that holds them.
+func (e *Engine) countryDBDir() string { return CountryDBDir(e.cfg, filepath.Dir(e.statePath)) }
+
 // SetDryRunRecorder installs a callback that is invoked by BlockIP whenever
 // auto_response.dry_run is active. The daemon calls this after construction
 // to wire in store.RecordDryRunBlock without creating an import cycle between
@@ -922,7 +926,7 @@ func (e *Engine) createSets() error {
 
 		var countryElements []nftables.SetElement
 		for _, code := range e.cfg.CountryBlock {
-			countryElements = append(countryElements, loadCountryCIDRs(CountryDBDir(e.cfg, e.statePath), code)...)
+			countryElements = append(countryElements, loadCountryCIDRs(e.countryDBDir(), code)...)
 		}
 
 		if err := e.conn.AddSet(e.setCountry, normalizeIntervalElements(countryElements)); err != nil {
@@ -978,7 +982,7 @@ func (e *Engine) createSets() error {
 			}
 			var country6Elements []nftables.SetElement
 			for _, code := range e.cfg.CountryBlock {
-				country6Elements = append(country6Elements, loadCountryCIDRs6(CountryDBDir(e.cfg, e.statePath), code)...)
+				country6Elements = append(country6Elements, loadCountryCIDRs6(e.countryDBDir(), code)...)
 			}
 			if err := e.conn.AddSet(e.setCountry6, normalizeIntervalElements(country6Elements)); err != nil {
 				fmt.Fprintf(os.Stderr, "firewall: warning creating IPv6 country set: %v\n", err)
