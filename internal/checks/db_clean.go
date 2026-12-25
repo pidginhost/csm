@@ -478,7 +478,8 @@ func resolveTablePrefix(creds wpDBCreds) (string, bool) {
 	return prefix, true
 }
 
-// Restoring a recorded SHOW CREATE statement requires administrator rights.
+// runMySQLExecRoot drops and restores stored objects. It must never name a
+// table or view of an account: reading one can run the account's SQL.
 func runMySQLExecRoot(dbName, stmt string) error {
 	_, err := mysqlclient.RootExecSchema(context.Background(), dbName, stmt)
 	return err

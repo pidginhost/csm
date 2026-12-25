@@ -113,8 +113,7 @@ func DBDropObject(account, schema, kind, name string, preview bool) DBCleanResul
 	if kind == string(dbObjectTrigger) || kind == string(dbObjectEvent) {
 		privilege = strings.ToUpper(kind)
 	}
-	var login wpDBCreds
-	for _, login = range logins[schema] {
+	for _, login := range logins[schema] {
 		if err = checkDatabaseOwner(&login, privilege); err == nil {
 			break
 		}
@@ -125,8 +124,9 @@ func DBDropObject(account, schema, kind, name string, preview bool) DBCleanResul
 	}
 	result.Database = schema
 
-	// A site allowed to drop a routine may not see its definition.
-	// Read the backup as administrator, then drop as the site.
+	// Both statements run as administrator. A site allowed to drop a routine
+	// may not see its definition, and MySQL 8 refuses a site's login when an
+	// administrator defined the object. Neither one runs SQL of the account.
 	showCreateSQL := fmt.Sprintf("SHOW CREATE %s %s.%s",
 		strings.ToUpper(kind), quotedSchema, quotedName)
 	createOutput := runMySQLQueryRoot(schema, showCreateSQL)
@@ -174,7 +174,7 @@ func DBDropObject(account, schema, kind, name string, preview bool) DBCleanResul
 
 	dropSQL := fmt.Sprintf("DROP %s IF EXISTS %s.%s",
 		strings.ToUpper(kind), quotedSchema, quotedName)
-	if _, err := execSiteWrite(context.Background(), login.siteLogin(), dropSQL); err != nil {
+	if err := runMySQLExecRoot(schema, dropSQL); err != nil {
 		result.Message = fmt.Sprintf("DROP %s %s.%s failed: %v", kind, schema, name, err)
 		return result
 	}

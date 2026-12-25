@@ -149,16 +149,12 @@ func TestCleanupWritesRequireSitePermissionAtExecution(t *testing.T) {
 	}{
 		{"sessions", "UPDATE wp_usermeta", func() DBCleanResult { return DBRevokeUser("alice", 1, false, false) }},
 		{"spam", "DELETE FROM wp_postmeta", func() DBCleanResult { return DBDeleteSpam("alice", false) }},
-		{"object", "DROP TRIGGER", func() DBCleanResult { return DBDropObject("alice", "alice_wp", "trigger", "trg", false) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			withDBObjectsTempStore(t)
 			withMockOS(t, &mockOSWPConfig{schema: "alice_wp"})
 			withMockCmd(t, &mockCmd{run: func(_ string, args ...string) ([]byte, error) {
 				query := args[len(args)-1]
 				switch {
-				case strings.HasPrefix(query, "SHOW CREATE"):
-					return []byte("trg\t\tCREATE TRIGGER trg BEFORE INSERT ON wp_users FOR EACH ROW SET NEW.ID=NEW.ID"), nil
 				case strings.HasPrefix(query, "SELECT") && !slices.Contains(args, "-u"):
 					t.Error("unexpected administrator read")
 					return nil, errors.New("read refused")
