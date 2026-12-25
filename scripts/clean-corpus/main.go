@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"flag"
@@ -19,39 +20,92 @@ func main() {
 	cache := flag.String("cache", ".cache/clean-corpus-archives", "verified archive cache")
 	destination := flag.String("destination", "", "new extraction directory")
 	output := flag.String("output", "", "inventory output directory")
+	libraries := flag.Bool("libraries", false, "read a library manifest, whose sources belong to no CMS")
 	flag.Parse()
-	if err := run(*manifestPath, *cache, *destination, *output, os.Stdout); err != nil {
+	prepare := run
+	if *libraries {
+		prepare = runLibraries
+	}
+	if err := prepare(*manifestPath, *cache, *destination, *output, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
 func run(manifestPath, cache, destination, output string, stdout io.Writer) error {
-	if destination == "" || output == "" {
-		return fmt.Errorf("destination and output are required")
-	}
-	data, err := os.ReadFile(manifestPath) // #nosec G304 -- operator-supplied manifest path
-	if err != nil {
-		return err
-	}
 	var manifest corpusgate.Manifest
-	if err = json.Unmarshal(data, &manifest); err != nil {
+	if err := readManifest(manifestPath, destination, output, &manifest); err != nil {
 		return err
 	}
 	rows, err := corpusgate.Prepare(context.Background(), manifest, cache, destination)
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(output, 0700); err != nil {
+	if err := writeEvidence(output, "manifest.json", manifest); err != nil {
 		return err
 	}
-	if err := corpusgate.WriteJSON(filepath.Join(output, "manifest.json"), manifest); err != nil {
-		return err
-	}
-	if err := corpusgate.WriteJSON(filepath.Join(output, "inventory.json"), rows); err != nil {
+	if err := writeEvidence(output, "inventory.json", rows); err != nil {
 		return err
 	}
 	return writeSummary(stdout, manifest, len(rows))
+}
+
+func runLibraries(manifestPath, cache, destination, output string, stdout io.Writer) error {
+	// A string would lose the distinction between absent, empty and null.
+	var input struct {
+		Version int `json:"library_version"`
+		Sources []struct {
+			corpusgate.Source
+			CMS json.RawMessage `json:"cms"`
+		} `json:"sources"`
+	}
+	if err := readManifest(manifestPath, destination, output, &input); err != nil {
+		return err
+	}
+	manifest := corpusgate.LibraryManifest{Version: input.Version}
+	for _, s := range input.Sources {
+		if s.CMS != nil {
+			return fmt.Errorf("source %q: a library must not declare a cms", s.ID)
+		}
+		manifest.Sources = append(manifest.Sources, s.Source)
+	}
+	rows, err := corpusgate.PrepareLibraries(context.Background(), manifest, cache, destination)
+	if err != nil {
+		return err
+	}
+	// The archive checksums already prove the contents, and an inventory of
+	// these releases would add megabytes to every pipeline's kept results.
+	if err = writeEvidence(output, "libraries.json", manifest); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(stdout, "Verified and extracted %d files from %d pinned libraries\n", len(rows), len(manifest.Sources))
+	return err
+}
+
+func readManifest(path, destination, output string, manifest any) error {
+	if destination == "" || output == "" {
+		return fmt.Errorf("destination and output are required")
+	}
+	data, err := os.ReadFile(path) // #nosec G304 -- operator-supplied manifest path
+	if err != nil {
+		return err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(manifest); err != nil {
+		return err
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		return fmt.Errorf("unexpected data after corpus manifest")
+	}
+	return nil
+}
+
+func writeEvidence(output, name string, value any) error {
+	if err := os.MkdirAll(output, 0700); err != nil {
+		return err
+	}
+	return corpusgate.WriteJSON(filepath.Join(output, name), value)
 }
 
 // writeSummary reports which supported CMSs the corpus covers and which

@@ -1,0 +1,149 @@
+{
+  "library_version": 1,
+  "sources": [
+    {
+      "id": "codeigniter",
+      "version": "3.1.13",
+      "url": "https://codeload.github.com/bcit-ci/CodeIgniter/zip/refs/tags/3.1.13",
+      "sha256": "2e55fa5e1fc4bb22f2ea12058294eaff5defd74347806ecaa4bd568094755778",
+      "license": "MIT",
+      "license_file": "CodeIgniter-3.1.13/license.txt",
+      "files": 256
+    },
+    {
+      "id": "dompdf",
+      "version": "3.0.0",
+      "url": "https://codeload.github.com/dompdf/dompdf/zip/refs/tags/v3.0.0",
+      "sha256": "2288ef6973b49ec3e6ff0162c3ef6991bf798f0a00499c2dfbaa589c3f6564f4",
+      "license": "LGPL-2.1-only",
+      "license_file": "dompdf-3.0.0/LICENSE.LGPL",
+      "files": 128
+    },
+    {
+      "id": "elfinder",
+      "version": "2.1.65",
+      "url": "https://codeload.github.com/Studio-42/elFinder/zip/refs/tags/2.1.65",
+      "sha256": "bd9332c2f0f22641d3e4f707bf8272f8eee6894f91d3d0a502ed1273a96bfd8e",
+      "license": "BSD-3-Clause",
+      "license_file": "elFinder-2.1.65/LICENSE.md",
+      "files": 168
+    },
+    {
+      "id": "fluentform",
+      "version": "5.2.0",
+      "url": "https://downloads.wordpress.org/plugin/fluentform.5.2.0.zip",
+      "sha256": "c14839df53d6ef1da68d46281bd62debde645258b57f754241867f225bae080f",
+      "license": "GPL-2.0-or-later",
+      "license_file": "fluentform/readme.txt",
+      "files": 851
+    },
+    {
+      "id": "gax-php",
+      "version": "1.34.1",
+      "url": "https://codeload.github.com/googleapis/gax-php/zip/refs/tags/v1.34.1",
+      "sha256": "51b89398c3319e4fc9451a0181f17264e8ea30271a5baf4ea24012a33109d393",
+      "license": "BSD-3-Clause",
+      "license_file": "gax-php-1.34.1/LICENSE",
+      "files": 98
+    },
+    {
+      "id": "opencart",
+      "version": "4.0.2.3",
+      "url": "https://codeload.github.com/opencart/opencart/zip/refs/tags/4.0.2.3",
+      "sha256": "8d18dc67e23d9937925e2efb470f6fabed98aeafd64550c43b6f413d174e5117",
+      "license": "GPL-3.0-or-later",
+      "license_file": "opencart-4.0.2.3/LICENSE.md",
+      "files": 4954
+    },
+    {
+      "id": "php-svg-lib",
+      "version": "1.0.0",
+      "url": "https://codeload.github.com/dompdf/php-svg-lib/zip/refs/tags/1.0.0",
+      "sha256": "e67832a7014261c7a66706eb1cfb2ad48b4c2c6866989dea9b420b979cbc0eb8",
+      "license": "LGPL-3.0-or-later",
+      "license_file": "php-svg-lib-1.0.0/LICENSE",
+      "files": 33
+    },
+    {
+      "id": "phpbb",
+      "version": "3.3.12",
+      "url": "https://codeload.github.com/phpbb/phpbb/zip/refs/tags/release-3.3.12",
+      "sha256": "a49508c607c3e5b75e5521bcc56d78ec05e7467e165744f65ff22b40212751f6",
+      "license": "GPL-2.0-only",
+      "license_file": "phpbb-release-3.3.12/LICENSE",
+      "files": 2724
+    },
+    {
+      "id": "phpxmlrpc2",
+      "version": "2.2.2",
+      "url": "https://codeload.github.com/gggeek/phpxmlrpc/zip/refs/tags/2.2.2",
+      "sha256": "5900d57b56040d6ed1550a25ea77b66f910a6bdd68a93ad053ca66a2cf472f23",
+      "license": "BSD-3-Clause",
+      "license_file": "phpxmlrpc-2.2.2/lib/xmlrpc.inc",
+      "files": 79
+    },
+    {
+      "id": "phpxmlrpc3",
+      "version": "3.0.1",
+      "url": "https://codeload.github.com/gggeek/phpxmlrpc/zip/refs/tags/3.0.1",
+      "sha256": "06aca59e7ca99b23aeda642a4f6f1b64bb201fec28e052bc9ff225b9f15f52d5",
+      "license": "BSD-3-Clause",
+      "license_file": "phpxmlrpc-3.0.1/composer.json",
+      "files": 80
+    },
+    {
+      "id": "prestashop",
+      "version": "8.1.7",
+      "url": "https://codeload.github.com/PrestaShop/PrestaShop/zip/refs/tags/8.1.7",
+      "sha256": "c7bddba1f31af4f87e59ce9bacef991f35431db45e461c135401ce9f4d3b07d1",
+      "license": "OSL-3.0 AND AFL-3.0",
+      "license_file": "PrestaShop-8.1.7/LICENSE.md",
+      "files": 13504
+    },
+    {
+      "id": "smarty",
+      "version": "4.5.4",
+      "url": "https://codeload.github.com/smarty-php/smarty/zip/refs/tags/v4.5.4",
+      "sha256": "2df9d9df5e33620f8640a4742c9a95c4ec261488d97cb61cdea2dc1315bb3269",
+      "license": "LGPL-3.0-only",
+      "license_file": "smarty-4.5.4/LICENSE",
+      "files": 459
+    },
+    {
+      "id": "symfony-cache",
+      "version": "6.4.12",
+      "url": "https://codeload.github.com/symfony/cache/zip/refs/tags/v6.4.12",
+      "sha256": "2db6e7be070ca81c965a2ef9d5a614128a4a58893f30d8801e4f4d8a4dd86e1a",
+      "license": "MIT",
+      "license_file": "cache-6.4.12/LICENSE",
+      "files": 68
+    },
+    {
+      "id": "updraftplus",
+      "version": "1.24.6",
+      "url": "https://downloads.wordpress.org/plugin/updraftplus.1.24.6.zip",
+      "sha256": "6af7ed8c4981090a7274fbbd9d9eb26c83daa5f04a8f197f82b9a2fcfc64ee4e",
+      "license": "GPL-3.0-or-later",
+      "license_file": "updraftplus/readme.txt",
+      "files": 1219
+    },
+    {
+      "id": "woocommerce",
+      "version": "9.3.3",
+      "url": "https://downloads.wordpress.org/plugin/woocommerce.9.3.3.zip",
+      "sha256": "a5f5ee58d239b9d170f6e6bfcbc29ae9c19d0298429ce73a8275f74e95524295",
+      "license": "GPL-3.0-or-later",
+      "license_file": "woocommerce/license.txt",
+      "files": 4343
+    },
+    {
+      "id": "wp-cli",
+      "version": "2.11.0",
+      "url": "https://codeload.github.com/wp-cli/wp-cli/zip/refs/tags/v2.11.0",
+      "sha256": "23bb33b716f062f7efa45f661d7ef09df4ff9afe03e420305798ab457008612d",
+      "license": "MIT",
+      "license_file": "wp-cli-2.11.0/LICENSE",
+      "files": 262
+    }
+  ]
+}

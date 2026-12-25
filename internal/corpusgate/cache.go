@@ -14,22 +14,23 @@ import (
 	"time"
 )
 
-// Only this reserved namespace is tool-owned. Flat caches from older versions
+// Only the reserved namespaces are tool-owned. Flat caches from older versions
 // may share an operator's directory, so they are read-only inputs.
 const archiveCacheDir = ".csm-corpus-v1"
+const libraryCacheDir = ".csm-libraries-v1"
 
-func openArchiveCache(parent *os.Root) (*os.Root, *os.File, error) {
-	if err := parent.Mkdir(archiveCacheDir, 0700); err != nil && !os.IsExist(err) {
+func openArchiveCache(parent *os.Root, namespace string) (*os.Root, *os.File, error) {
+	if err := parent.Mkdir(namespace, 0700); err != nil && !os.IsExist(err) {
 		return nil, nil, err
 	}
-	info, err := parent.Lstat(archiveCacheDir)
+	info, err := parent.Lstat(namespace)
 	if err != nil {
 		return nil, nil, err
 	}
 	if !info.IsDir() {
 		return nil, nil, fmt.Errorf("corpus archive namespace must be a directory, not a symlink")
 	}
-	root, err := parent.OpenRoot(archiveCacheDir)
+	root, err := parent.OpenRoot(namespace)
 	if err != nil {
 		return nil, nil, err
 	}

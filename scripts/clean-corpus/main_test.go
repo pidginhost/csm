@@ -142,6 +142,38 @@ func TestRunPrintsSourcedAndPendingSummary(t *testing.T) {
 	}
 }
 
+func TestRunLibraries(t *testing.T) {
+	ct := installCountingTransport(t)
+	cache, out := filepath.Join(t.TempDir(), "cache"), filepath.Join(t.TempDir(), "out")
+	library := corpusgate.LibraryManifest{Version: corpusgate.LibraryManifestVersion,
+		Sources: []corpusgate.Source{fixtureSource(t, cache, "smarty", ""), fixtureSource(t, cache, "dompdf", "")}}
+	path := filepath.Join(t.TempDir(), "libraries.json")
+	if err := corpusgate.WriteJSON(path, library); err != nil {
+		t.Fatal(err)
+	}
+	var stdout bytes.Buffer
+	if err := run(path, cache, filepath.Join(t.TempDir(), "corpus"), out, &stdout); err == nil {
+		t.Fatal("a library manifest passed as the CMS manifest")
+	}
+	if err := runLibraries(path, cache, filepath.Join(t.TempDir(), "corpus"), out, &stdout); err != nil {
+		t.Fatal(err)
+	}
+	if ct.n.Load() != 0 || stdout.String() != "Verified and extracted 4 files from 2 pinned libraries\n" {
+		t.Fatalf("downloads=%d summary=%q", ct.n.Load(), stdout.String())
+	}
+	data, err := os.ReadFile(filepath.Join(out, "libraries.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back corpusgate.LibraryManifest
+	if err := json.Unmarshal(data, &back); err != nil || !reflect.DeepEqual(back, library) {
+		t.Fatalf("archived manifest = %+v, %v", back, err)
+	}
+	if err := runLibraries(path, cache, "", out, &stdout); err == nil {
+		t.Fatal("missing destination accepted")
+	}
+}
+
 func TestRunInvalidManifestHasNoSideEffects(t *testing.T) {
 	ct := installCountingTransport(t)
 	fixtureCache := t.TempDir()
