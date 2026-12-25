@@ -1,92 +1,15 @@
 package checks
 
 import (
+	"context"
 	"errors"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/pidginhost/csm/internal/alert"
-	"github.com/pidginhost/csm/internal/contenttype"
 	"github.com/pidginhost/csm/internal/phptaint"
 	"github.com/pidginhost/csm/internal/yara"
 )
-
-// phpTaintDecision is what a scan would do with one PHP report once flows
-// the analyzer could not resolve need a second opinion. Nothing in production
-// uses it yet: the library corpus measures it first.
-type phpTaintDecision struct {
-	gap      bool
-	reported bool
-	severity alert.Severity
-	rules    []string
-	unjudged string // why YARA could not judge a Low-only file
-}
-
-type phpTaintJudgment struct {
-	rules    []string
-	unjudged string
-}
-
-// decidePHPTaint asks for a judgment only when every flow is Low.
-func decidePHPTaint(report phptaint.Report, judge func() phpTaintJudgment) phpTaintDecision {
-	switch report.Status {
-	case phptaint.StatusNotCandidate:
-		return phpTaintDecision{}
-	case phptaint.StatusAnalyzed:
-	default:
-		return phpTaintDecision{gap: true}
-	}
-	if len(report.Results) == 0 {
-		return phpTaintDecision{}
-	}
-	if severity := phpTaintSeverity(report.Results); severity > alert.Warning {
-		return phpTaintDecision{reported: true, severity: severity}
-	}
-	switch j := judge(); {
-	case j.unjudged != "":
-		return phpTaintDecision{reported: true, severity: alert.Warning, unjudged: j.unjudged}
-	case len(j.rules) > 0:
-		return phpTaintDecision{reported: true, severity: alert.High, rules: j.rules}
-	}
-	return phpTaintDecision{}
-}
-
-// judgePHPTaintWithYARA scans the bytes the analyzer read. Anything short of
-// one completed scan under unchanged rules is no judgment at all.
-func judgePHPTaintWithYARA(b yara.Backend, path string, data []byte, maxBytes int) phpTaintJudgment {
-	generation := yara.CacheGeneration()
-	if b == nil || b.RuleCount() == 0 {
-		return phpTaintJudgment{unjudged: "no rules loaded"}
-	}
-	if _, checked := b.(yara.CheckedScanner); !checked {
-		return phpTaintJudgment{unjudged: "scan errors are not reported"}
-	}
-	if len(data) > maxBytes {
-		return phpTaintJudgment{unjudged: "file too large"}
-	}
-	if contenttype.IsArchiveFile(path, data) {
-		return phpTaintJudgment{unjudged: "archive"}
-	}
-	matches, err := yara.ScanBytesChecked(b, path, data)
-	if err != nil {
-		return phpTaintJudgment{unjudged: "scan failed"}
-	}
-	if b.RuleCount() == 0 || generation != yara.CacheGeneration() {
-		return phpTaintJudgment{unjudged: "rules changed"}
-	}
-	var rules []string
-	for _, m := range matches {
-		// A rule without a severity counts as critical elsewhere. Here it
-		// says nothing about how sure the rule is.
-		switch strings.ToLower(m.Meta["severity"]) {
-		case "high", "critical":
-			rules = append(rules, m.RuleName)
-		}
-	}
-	slices.Sort(rules)
-	return phpTaintJudgment{rules: slices.Compact(rules)}
-}
 
 type fakeRules struct {
 	count         int
@@ -94,6 +17,8 @@ type fakeRules struct {
 	err           error
 	reload        bool
 	reloadOnCount bool
+	emptyAfter    bool // no rules left once a scan ran
+	onScan        func()
 	scans         int
 }
 
@@ -101,12 +26,18 @@ func (f *fakeRules) RuleCount() int {
 	if f.reloadOnCount && f.scans > 0 {
 		yara.InvalidateCaches()
 	}
+	if f.emptyAfter && f.scans > 0 {
+		return 0
+	}
 	return f.count
 }
 func (f *fakeRules) Reload() error                 { return nil }
 func (f *fakeRules) ScanBytes([]byte) []yara.Match { return f.matches }
 func (f *fakeRules) ScanBytesChecked([]byte) ([]yara.Match, error) {
 	f.scans++
+	if f.onScan != nil {
+		f.onScan()
+	}
 	if f.reload {
 		yara.InvalidateCaches()
 	}
@@ -165,7 +96,7 @@ func TestDecidePHPTaint(t *testing.T) {
 	}
 }
 
-func TestJudgePHPTaintWithYARA(t *testing.T) {
+func TestYARASnapshotJudge(t *testing.T) {
 	match := func(name, severity string) yara.Match {
 		return yara.Match{RuleName: name, Meta: map[string]string{"severity": severity}}
 	}
@@ -183,6 +114,7 @@ func TestJudgePHPTaintWithYARA(t *testing.T) {
 		{"scan error with a hit", "a.php", nil, &fakeRules{count: 1, matches: []yara.Match{match("a", "high")}, err: errors.New("x")}, nil, false},
 		{"rules reloaded", "a.php", nil, &fakeRules{count: 1, matches: []yara.Match{match("a", "high")}, reload: true}, nil, false},
 		{"reload during final count", "a.php", nil, &fakeRules{count: 1, reloadOnCount: true}, nil, false},
+		{"rules gone after the scan", "a.php", nil, &fakeRules{count: 1, emptyAfter: true}, nil, false},
 		{"too large", "a.php", make([]byte, 65), &fakeRules{count: 1}, nil, false},
 		{"archive by name and bytes", "a.zip", zip, &fakeRules{count: 1}, nil, false},
 		{"archive bytes only", "a.php", zip, &fakeRules{count: 1}, nil, true},
@@ -191,12 +123,37 @@ func TestJudgePHPTaintWithYARA(t *testing.T) {
 		{"weak or missing severity", "a.php", nil, &fakeRules{count: 1, matches: []yara.Match{match("a", "medium"), match("b", ""), {RuleName: "c"}}}, nil, true},
 		{"sorted once each", "a.php", nil, &fakeRules{count: 1, matches: []yara.Match{match("b", "HIGH"), match("a", "Critical"), match("b", "high")}}, []string{"a", "b"}, true},
 	} {
-		got := judgePHPTaintWithYARA(tc.backend, tc.path, tc.data, 64)
+		scan := &yaraSnapshot{backend: tc.backend, path: tc.path, data: tc.data, maxBytes: 64}
+		got := scan.judge(t.Context())
+		if again := scan.judge(t.Context()); (again.unjudged == "") != (got.unjudged == "") || !slices.Equal(again.rules, got.rules) {
+			t.Errorf("%s: second judgment %+v, first %+v", tc.name, again, got)
+		}
 		if b, ok := tc.backend.(*fakeRules); ok && tc.judged && b.scans != 1 {
 			t.Errorf("%s: %d checked scans, want one", tc.name, b.scans)
+		}
+		if b, ok := tc.backend.(*fakeRules); ok && (b.scans > 1 || b.count == 0 && b.scans > 0) {
+			t.Errorf("%s: scanned %d times", tc.name, b.scans)
 		}
 		if (got.unjudged == "") != tc.judged || !slices.Equal(got.rules, tc.rules) {
 			t.Errorf("%s: got %+v", tc.name, got)
 		}
+	}
+}
+
+// A scan nobody may use, or one that outlived its caller, is no opinion.
+func TestYARASnapshotJudgeStopsWithItsCaller(t *testing.T) {
+	hit := []yara.Match{{RuleName: "a", Meta: map[string]string{"severity": "high"}}}
+	off := &fakeRules{count: 1, matches: hit}
+	if got := (&yaraSnapshot{backend: off, disabled: true, path: "a.php", maxBytes: 64}).judge(t.Context()); got.unjudged == "" || off.scans != 0 {
+		t.Errorf("disabled: %+v after %d scans", got, off.scans)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	during := &fakeRules{count: 1, matches: hit, onScan: cancel}
+	if got := (&yaraSnapshot{backend: during, path: "a.php", maxBytes: 64}).judge(ctx); got.unjudged == "" || during.scans != 1 {
+		t.Errorf("canceled during the scan: %+v after %d scans", got, during.scans)
+	}
+	before := &fakeRules{count: 1, matches: hit}
+	if got := (&yaraSnapshot{backend: before, path: "a.php", maxBytes: 64}).judge(ctx); got.unjudged == "" || before.scans != 0 {
+		t.Errorf("canceled before the scan: %+v after %d scans", got, before.scans)
 	}
 }

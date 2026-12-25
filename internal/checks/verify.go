@@ -239,11 +239,17 @@ func reverifyContentFinding(in VerifyInput) VerifyResult {
 	if !info.Mode().IsRegular() {
 		return VerifyResult{Checked: false, Detail: "path is not a regular file; not auto-verifiable"}
 	}
-	matched, label, currentHash, err := contentStillMatches(in.Check, clean, info)
+	matched, label, currentHash, err := contentStillMatches(in.Context, in.Check, clean, info)
 	if err != nil {
 		return VerifyResult{Checked: false, Detail: err.Error()}
 	}
 	if !matched && in.ContentSHA256 != "" && currentHash == in.ContentSHA256 {
+		if in.Check == "php_remote_taint" {
+			now, err := osFS.Lstat(clean)
+			if err != nil || !SameFileVersion(info, now) || pin.stillAt(clean, info) != nil {
+				return VerifyResult{Detail: "file changed during verification"}
+			}
+		}
 		return VerifyResult{Checked: true, Resolved: true, Detail: fmt.Sprintf(
 			"identical content (sha256 unchanged) is no longer flagged by current detection logic (%s) -- superseded-heuristic false positive",
 			ContentDetectionVersion())}
@@ -343,7 +349,7 @@ func isInertPHPReplacement(content string) bool {
 // contentStillMatches re-runs the appropriate classifier for the check type.
 // For files small enough to fingerprint, the returned hash and classifier result
 // come from the same opened content snapshot.
-func contentStillMatches(check, path string, info os.FileInfo) (bool, string, string, error) {
+func contentStillMatches(ctx context.Context, check, path string, info os.FileInfo) (bool, string, string, error) {
 	switch check {
 	case "signature_match_realtime":
 		s := contentSignatureScanner()
@@ -423,20 +429,32 @@ func contentStillMatches(check, path string, info os.FileInfo) (bool, string, st
 			}
 			return false, "", "", fmt.Errorf("cannot read file: %v", err)
 		}
-		rctx, cancel := context.WithTimeout(context.Background(), phpTaintDeepPerFileTimeout)
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		rctx, cancel := context.WithTimeout(ctx, phpTaintDeepPerFileTimeout)
 		defer cancel()
 		report := runPHPTaintAnalysis(rctx, snap.data)
-		switch report.Status {
-		case phptaint.StatusAnalyzed, phptaint.StatusNotCandidate:
-			if len(report.Results) > 0 {
-				return true, fmt.Sprintf("%d remote-source code execution flow(s)", report.TotalResults), snap.sha256, nil
-			}
-			return false, "", snap.sha256, nil
-		default:
+		d := decidePHPTaint(report, func() phpTaintJudgment {
+			cfg := config.Active()
+			scan := captureYARA(contentYARAScanner, yaraDeepConsumerDisabled(cfg), FullScanMaxFileBytes(cfg))
+			scan.path, scan.data = path, snap.data
+			return scan.judge(rctx)
+		})
+		switch {
+		case d.gap:
 			// The isolated worker is mandatory here too. Any incomplete status
 			// leaves the finding unresolved instead of falling through to the
 			// unrelated PHP heuristic classifier and clearing it.
 			return false, "", "", fmt.Errorf("PHP taint analysis did not complete: %s", report.Status)
+		case d.unjudged != "":
+			return false, "", "", fmt.Errorf("PHP taint analysis found an unresolved source and YARA could not check the file: %s", d.unjudged)
+		case len(d.rules) > 0:
+			return true, fmt.Sprintf("%d code execution flow(s) from an unresolved source, YARA rules: %s", report.TotalResults, strings.Join(d.rules, ", ")), snap.sha256, nil
+		case d.reported:
+			return true, fmt.Sprintf("%d remote-source code execution flow(s)", report.TotalResults), snap.sha256, nil
+		default:
+			return false, "", snap.sha256, nil
 		}
 	default: // PHP heuristic content family
 		res, currentHash, err := analyzePHPContentForReverify(path, info)

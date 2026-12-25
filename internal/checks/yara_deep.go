@@ -203,8 +203,8 @@ func CheckYARADeep(ctx context.Context, cfg *config.Config, st *state.Store) []a
 		}
 	}
 
-	w.backend = activeYARABackend()
-	yaraReady := w.backend != nil && w.backend.RuleCount() > 0
+	w.yara = captureYARA(activeYARABackend, yaraOff, FullScanMaxFileBytes(cfg))
+	yaraReady := w.yara.backend != nil && w.yara.backend.RuleCount() > 0
 	w.yaraConsumer.dispatch = !yaraOff && yaraReady
 	if !yaraOff && !yaraReady {
 		// A missing backend is a YARA coverage gap, never a JS one: mark only
@@ -228,7 +228,6 @@ func CheckYARADeep(ctx context.Context, cfg *config.Config, st *state.Store) []a
 		resetDisabledCursors()
 		return w.findings
 	}
-	w.maxBytes = int64(FullScanMaxFileBytes(cfg))
 	w.jsMaxBytes = int64(jstaint.MaxSourceBytes)
 	w.phpMaxBytes = int64(phptaint.MaxSourceBytes)
 
@@ -279,6 +278,13 @@ func CheckYARADeep(ctx context.Context, cfg *config.Config, st *state.Store) []a
 	}
 	w.phpGaps.recordCoverage = func(paths []string) {
 		recordCoverageGapPaths(ctx, logicalOwnerPHPTaintDeep, paths)
+	}
+	w.phpScan = "canceled"
+	if w.phpConsumer.dispatch {
+		// Flows only the log mentions would otherwise leave no trace.
+		defer func() {
+			fmt.Fprintf(os.Stderr, "php taint: unresolved=%d unchecked=%d scan=%s\n", w.phpGaps.unresolved, w.phpGaps.unchecked, w.phpScan)
+		}()
 	}
 	w.ctx = withWebScanSites(ctx, cfg)
 	roots, rootsComplete := deepScanRoots(w.ctx, cfg)
@@ -340,13 +346,14 @@ func CheckYARADeep(ctx context.Context, cfg *config.Config, st *state.Store) []a
 // share. The fields below "shared walk state" describe that one traversal.
 type yaraDeepWalk struct {
 	ctx                                   context.Context
-	backend                               yara.Backend
+	yara                                  yaraSnapshot
 	yaraConsumer, jsConsumer, phpConsumer *deepScanConsumer
 	consumers                             []*deepScanConsumer
-	maxBytes, jsMaxBytes, phpMaxBytes     int64
+	jsMaxBytes, phpMaxBytes               int64
 	yaraGaps                              *yaraGapCollector
 	jsGaps                                *jsTaintGapCollector
 	phpGaps                               *phpTaintGapCollector
+	phpScan                               string // how the PHP window ended, for the log
 	findings                              []alert.Finding
 
 	// Shared walk state. walkResume is the earliest dispatching resume point.
@@ -583,7 +590,7 @@ func (w *yaraDeepWalk) scanFile(path string, info os.FileInfo, lstatErr error) {
 		return
 	}
 	w.observePathIdentity(path, info)
-	if fw.yara && info.Size() > w.maxBytes {
+	if fw.yara && info.Size() > w.yara.maxBytes {
 		// Oversize files are intentionally not opened, but they still
 		// count as covered progress for this rolling cycle. The gap
 		// advances only its own consumer: a soft-deadline stop right
@@ -654,14 +661,19 @@ func (w *yaraDeepWalk) scanFile(path string, info os.FileInfo, lstatErr error) {
 	if fw.js {
 		w.findings = append(w.findings, analyzeJSTaintSnapshot(w.ctx, path, contentSHA256, data, w.jsGaps)...)
 	}
+	scan := w.yara
+	scan.path, scan.data, scan.info = path, data, w.observedInfo
 	if fw.php {
-		w.findings = append(w.findings, analyzePHPTaintSnapshot(w.ctx, path, contentSHA256, data, w.phpGaps)...)
+		// The judgment is no YARA coverage: it emits no YARA finding or gap
+		// and leaves the YARA cursor alone.
+		w.findings = append(w.findings, analyzePHPTaintSnapshot(w.ctx, path, contentSHA256, data, w.phpGaps,
+			func() phpTaintJudgment { return scan.judge(w.ctx) })...)
 		w.phpConsumer.advance(path)
 	}
 	if !fw.yara {
 		return
 	}
-	matches, scanErr := yara.ScanBytesChecked(w.backend, path, data)
+	matches, scanErr := scan.scan()
 	if scanErr != nil {
 		w.recordYARAScanGap(path, scanErr)
 		return
@@ -704,12 +716,15 @@ func (w *yaraDeepWalk) readSnapshot(path string, fw *deepFileWants) ([]byte, boo
 		}
 		return nil, false
 	}
+	// A truncation between Lstat and Open can leave a clean-looking prefix
+	// whose length agrees with the opened file.
+	walkedSize := w.observedInfo.Size()
 	w.observePathIdentity(path, openedInfo)
-	if fw.yara && openedInfo.Size() > w.maxBytes {
+	if fw.yara && openedInfo.Size() > w.yara.maxBytes {
 		w.recordYARAPathGap(path, "changed_during_read")
 		fw.yara = false
 	}
-	if fw.php && openedInfo.Size() > w.phpMaxBytes {
+	if fw.php && (openedInfo.Size() < walkedSize || openedInfo.Size() > w.phpMaxBytes) {
 		w.phpGaps.record(path, "changed_during_read")
 		fw.php = false
 	}
@@ -723,7 +738,7 @@ func (w *yaraDeepWalk) readSnapshot(path string, fw *deepFileWants) ([]byte, boo
 	}
 	readCap := int64(0)
 	if fw.yara {
-		readCap = w.maxBytes
+		readCap = w.yara.maxBytes
 	}
 	if fw.js && w.jsMaxBytes > readCap {
 		readCap = w.jsMaxBytes
@@ -737,11 +752,11 @@ func (w *yaraDeepWalk) readSnapshot(path string, fw *deepFileWants) ([]byte, boo
 		w.recordPathGap(*fw, path, "read_error", "read_error")
 		return nil, false
 	}
-	if fw.yara && int64(len(data)) > w.maxBytes {
+	if fw.yara && int64(len(data)) > w.yara.maxBytes {
 		w.recordYARAPathGap(path, "read_error")
 		fw.yara = false
 	}
-	if fw.php && int64(len(data)) > w.phpMaxBytes {
+	if fw.php && phpSnapshotLost(data, openedInfo.Size(), w.phpMaxBytes) {
 		w.phpGaps.record(path, "changed_during_read")
 		fw.php = false
 	}
@@ -750,6 +765,14 @@ func (w *yaraDeepWalk) readSnapshot(path string, fw *deepFileWants) ([]byte, boo
 		fw.js = false
 	}
 	return data, true
+}
+
+// phpSnapshotLost reports whether the bytes read no longer stand for the file
+// that was opened. One that lost bytes cannot show what it held. One that grew
+// is a loss only if it could be PHP: logs grow all the time.
+func phpSnapshotLost(data []byte, size, maxBytes int64) bool {
+	n := int64(len(data))
+	return n > maxBytes || n < size || (n > size && phptaint.MayBePHPSource(data))
 }
 
 // saveCursors persists each dispatching consumer's progress. A completed
@@ -911,7 +934,9 @@ func (w *yaraDeepWalk) reportCoverage(st *state.Store) {
 
 	if w.phpConsumer.dispatch {
 		phpPartial := w.stoppedEarly || !w.rootsComplete || w.phpConsumer.resume != "" || w.phpGaps.pathsIncomplete()
+		w.phpScan = "complete"
 		if phpPartial {
+			w.phpScan = "partial"
 			// Only a partial or unknown-range window suppresses the normal
 			// purge; a known-path gap is handled by the carry-forward below.
 			w.markUnfinished(logicalOwnerPHPTaintDeep, &w.phpGaps.gapPathSet)

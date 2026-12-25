@@ -56,9 +56,9 @@ The gate checks that every release is present and reads the exact file count pin
 - Exactly 13 known files have unfinished analyses, each with its expected reason.
 - Every release has at least one completed analysis.
 
-It also measures a proposed change to reporting. Under that proposal an unresolved flow alone would be reported only when a YARA rule of high or critical severity matches the same file, or when YARA cannot judge the file. None of the 8 files matches a high or critical shipped rule. The proposal is not active: these flows are still reported as Warnings.
+It also runs the [reporting decision](detection-deep.md#unresolved-sources) for unresolved flows. None of the 8 files matches a high or critical shipped rule, so none may be reported. Without YARA exactly those 8 must be reported as Warnings.
 
-Two sets of small test files go with it. Downloaders with an address the analyzer can read must grade High without YARA. Downloaders with an address it cannot read record what the proposal would no longer report.
+Two sets of small test files go with it. Downloaders with an address the analyzer can read must grade High without YARA. Downloaders with an address it cannot read record which of them the shipped rules catch.
 
 Library manifests use `library_version` instead of the CMS manifest field `version`. They cannot declare `cms` or `pending` and give no evidence of CMS coverage.
 

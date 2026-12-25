@@ -22,7 +22,6 @@ import (
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/contenttype"
 	"github.com/pidginhost/csm/internal/phptaint"
-	"github.com/pidginhost/csm/internal/yara"
 )
 
 // companionPlantWindow is how far another file's change time may lie from the
@@ -379,6 +378,7 @@ type plantedFile struct {
 	size     int64
 	changed  time.Time
 	modified time.Time
+	taint    phpTaintCounts
 }
 
 // sweepCompanions examines the detected file's own directory, without
@@ -436,6 +436,12 @@ func sweepCompanionsTo(parent context.Context, cfg *config.Config, a companionAn
 	total := 0
 	failed := 0
 	failureExample := ""
+	var taint phpTaintCounts
+	defer func() {
+		if taint != (phpTaintCounts{}) {
+			fmt.Fprintf(os.Stderr, "php taint companion sweep: unresolved=%d unchecked=%d\n", taint.unresolved, taint.unchecked)
+		}
+	}()
 	flush := func() {
 		// Alert delivery can wait on a busy dispatcher. It must not retain a
 		// scan slot or all matches from a tenant's directory while waiting.
@@ -495,6 +501,8 @@ func sweepCompanionsTo(parent context.Context, cfg *config.Config, a companionAn
 			}
 			matches, file := scanCompanionFile(ctx, cfg, d, path, info, maxBytes)
 			findings = append(findings, matches...)
+			taint.unresolved += file.taint.unresolved
+			taint.unchecked += file.taint.unchecked
 			if file.note != "" {
 				failed++
 				if failureExample == "" {
@@ -537,7 +545,14 @@ func scanCompanionFile(ctx context.Context, cfg *config.Config, dir *tenantDirec
 	name := filepath.Base(path)
 	changed, _ := changeTimeOf(info)
 	file := plantedFile{name: name, size: info.Size(), changed: changed, modified: info.ModTime()}
-	data, note := readCompanionFileFrom(ctx, dir, path, info, maxBytes)
+	php := info.Size() <= phptaint.MaxSourceBytes && !phpTaintDeepConsumerDisabled(cfg) && phpTaintAnalyzerReady()
+	// PHP has its own ceiling on scheduled sweeps. An explicit account
+	// limit still bounds every consumer's read.
+	readLimit := maxBytes
+	if php && scanMaxFileBytes(ctx) == 0 {
+		readLimit = max(readLimit, phptaint.MaxSourceBytes)
+	}
+	data, note := readCompanionFileFrom(ctx, dir, path, info, readLimit)
 	file.kind = companionKind(name, info, data)
 	if note != "" {
 		file.note = note
@@ -547,11 +562,15 @@ func scanCompanionFile(ctx context.Context, cfg *config.Config, dir *tenantDirec
 	contentSHA256 := hex.EncodeToString(digest[:])
 
 	var findings []alert.Finding
-	if !yaraDeepConsumerDisabled(cfg) {
-		backend := activeYARABackend()
+	scan := captureYARA(activeYARABackend, yaraDeepConsumerDisabled(cfg), min(maxBytes, FullScanMaxFileBytes(cfg)))
+	scan.path, scan.data, scan.info = path, data, info
+	phpOnly := info.Size() > maxBytes
+	if phpOnly {
+		file.note = "larger than the scan limit, only PHP taint checked"
+	} else if !scan.disabled {
 		switch {
-		case backend != nil && backend.RuleCount() > 0:
-			matches, err := yara.ScanBytesChecked(backend, path, data)
+		case scan.backend != nil && scan.backend.RuleCount() > 0:
+			matches, err := scan.scan()
 			if err != nil {
 				file.note = "YARA could not scan it"
 			}
@@ -564,19 +583,21 @@ func scanCompanionFile(ctx context.Context, cfg *config.Config, dir *tenantDirec
 			file.note = "YARA could not scan it"
 		}
 	}
-	if contenttype.IsPHPSourceName(strings.ToLower(name)) && !runnerDisabled(cfg, "php_content") {
+	if !phpOnly && contenttype.IsPHPSourceName(strings.ToLower(name)) && !runnerDisabled(cfg, "php_content") {
 		if result := analyzePHPContentReaderAt(path, bytes.NewReader(data), int64(len(data))); result.severity >= 0 {
 			finding := phpContentFinding(path, result, info, contentSHA256)
 			finding.ScanFileIdentity = accountContentIdentity(ctx, info, contentSHA256)
 			findings = append(findings, finding)
 		}
 	}
-	if len(data) <= phptaint.MaxSourceBytes && !phpTaintDeepConsumerDisabled(cfg) && phpTaintAnalyzerReady() {
+	if php {
 		gaps := newPHPTaintGapCollector()
-		findings = append(findings, analyzePHPTaintSnapshot(ctx, path, contentSHA256, data, gaps)...)
+		findings = append(findings, analyzePHPTaintSnapshot(ctx, path, contentSHA256, data, gaps,
+			func() phpTaintJudgment { return scan.judge(ctx) })...)
 		findings = append(findings, gaps.findings()...)
+		file.taint = gaps.phpTaintCounts
 	}
-	if name == ".htaccess" && !runnerDisabled(cfg, "htaccess") {
+	if !phpOnly && name == ".htaccess" && !runnerDisabled(cfg, "htaccess") {
 		if len(data) > htaccessMaxFileBytes {
 			file.note = "too large to audit"
 		} else {

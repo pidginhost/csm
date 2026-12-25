@@ -234,7 +234,7 @@ func TestRollingDeepConsumersRetireTheirOwnWindows(t *testing.T) {
 				prior = append(prior,
 					scheduledYARAFinding(yara.Match{RuleName: "test"}, path, nil, "sha"),
 					jsTaintDeepFinding(path, "sha", jstaint.Report{}),
-					phpTaintDeepFinding(path, "sha", phptaint.Report{}))
+					phpTaintTestFinding(path, "sha", phptaint.Report{}))
 			}
 			st := openRollingRetireState(t)
 			st.SetLatestFindings(prior)
@@ -301,7 +301,7 @@ func TestRollingDeepCoveragePreservesGapsAndPriorState(t *testing.T) {
 					case logicalOwnerJSTaintDeep:
 						return jsTaintDeepFinding(path, "sha", jstaint.Report{})
 					case logicalOwnerPHPTaintDeep:
-						return phpTaintDeepFinding(path, "sha", phptaint.Report{})
+						return phpTaintTestFinding(path, "sha", phptaint.Report{})
 					default:
 						return scheduledYARAFinding(yara.Match{RuleName: "test"}, path, nil, "sha")
 					}

@@ -114,7 +114,7 @@ func TestPHPTaintAnalyzerDefeatIdentityIncludesSnapshot(t *testing.T) {
 	build := func(content string) alert.Finding {
 		g := newPHPTaintGapCollector()
 		digest := fmt.Sprintf("%x", sha256.Sum256([]byte(content)))
-		analyzePHPTaintSnapshot(context.Background(), "/home/exampleuser/public_html/app.php", digest, []byte(content), g)
+		analyzePHPTaintSnapshot(context.Background(), "/home/exampleuser/public_html/app.php", digest, []byte(content), g, noYARA)
 		return g.findings()[0]
 	}
 	first := build("<?php /* first input */")

@@ -108,7 +108,7 @@ func shippedRules(t *testing.T) (*yara.Scanner, string) {
 }
 
 // TestPHPTaintLibraryCorpus grades every file of the pinned library releases
-// and applies the proposed reporting to it, before any official-file filter.
+// and applies the reporting decision to it, before any official-file filter.
 // The expectations are exact in both directions.
 func TestPHPTaintLibraryCorpus(t *testing.T) {
 	root, err := corpusgate.Root("PHPTAINT_LIBRARIES")
@@ -165,8 +165,8 @@ func TestPHPTaintLibraryCorpus(t *testing.T) {
 					t.Error(err)
 					continue
 				}
-				judge := func() phpTaintJudgment { return judgePHPTaintWithYARA(scanner, rel, data, 16<<20) }
-				withRules, without := decidePHPTaint(taint, judge), decidePHPTaint(taint, noYARA)
+				scan := &yaraSnapshot{backend: scanner, path: rel, data: data, maxBytes: 16 << 20}
+				withRules, without := decidePHPTaint(taint, func() phpTaintJudgment { return scan.judge(context.Background()) }), decidePHPTaint(taint, noYARA)
 
 				mu.Lock()
 				library.Files++
@@ -258,7 +258,7 @@ func analyzeLibraryFile(tree *os.Root, path string) ([]byte, phptaint.Report, er
 	return data, phptaint.Analyze(context.Background(), data), nil
 }
 
-// The known cost of the proposed reporting: with the shipped rules loaded, a
+// The known cost of the reporting decision: with the shipped rules loaded, a
 // dropper whose address the analyzer cannot read is only reported when it
 // fetches directly inside eval. A change here changes what part of a real
 // attack goes unreported.
@@ -271,7 +271,7 @@ func TestPHPTaintUnresolvedShapesWithShippedRules(t *testing.T) {
 			judged := false
 			got := decidePHPTaint(taint, func() phpTaintJudgment {
 				judged = true
-				return judgePHPTaintWithYARA(scanner, "a.php", src, 16<<20)
+				return (&yaraSnapshot{backend: scanner, path: "a.php", data: src, maxBytes: 16 << 20}).judge(context.Background())
 			})
 			want := flow.name == "inside eval"
 			if !judged || got.gap || got.unjudged != "" || got.reported != want ||

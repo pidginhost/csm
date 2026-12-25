@@ -180,11 +180,13 @@ func (b *Backend) ReloadContext(ctx context.Context) error {
 	b.compileErr = ""
 	// The new rules get a new chance at content that failed the old ones.
 	b.strikes.Store(workerproc.NewStrikes())
+	// RuleCount and scan admission must never observe the new rules
+	// while a verdict from the old worker still looks current.
+	yara.InvalidateCaches()
 	b.mu.Unlock()
 	if old != nil {
 		_ = old.file.Close()
 	}
-	yara.InvalidateCaches()
 	if b.cfg.WarmAfterReload && count > 0 {
 		// A failed warm-up is reported through OnFailure like any request.
 		obs.Go("yara-worker-warm", func() { _ = b.Warm() })

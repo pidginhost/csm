@@ -42,7 +42,7 @@ func TestContentFindingsAttributeByPath(t *testing.T) {
 		}
 	})
 	taintPath := filepath.Join(docroot, "loader.php")
-	findings = append(findings, analyzePHPTaintSnapshot(context.Background(), taintPath, "sha", nil, newPHPTaintGapCollector())...)
+	findings = append(findings, analyzePHPTaintSnapshot(context.Background(), taintPath, "sha", nil, newPHPTaintGapCollector(), noYARA)...)
 
 	// JS taint runs in-process through the deep scan over the account root.
 	useRollingStore(t)

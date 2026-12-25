@@ -354,7 +354,7 @@ The same rolling walk also feeds two analyzers: the JavaScript keystroke taint a
 
 Each consumer keeps its own cursor and completion record, so none of them stalls the others:
 
-- A missing or failed YARA backend does not hold up either taint analyzer.
+- A missing or failed YARA backend does not hold up either taint analyzer. PHP flows that need its opinion are then [reported as Warnings](detection-deep.md#unresolved-sources).
 - An unavailable PHP analyzer does not affect YARA or JavaScript coverage.
 
 ### PHP file types

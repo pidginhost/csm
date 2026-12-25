@@ -5,9 +5,12 @@ package yaraworker
 import (
 	"context"
 	"errors"
+	"os"
 	"testing"
+	"time"
 
 	"github.com/pidginhost/csm/internal/workerproc"
+	"github.com/pidginhost/csm/internal/yara"
 )
 
 // The compile supervisor stops its child after accepting and copying the
@@ -76,5 +79,46 @@ func TestReloadCanceledAfterCompilePreservesScanState(t *testing.T) {
 				t.Fatalf("retry did not install the new detection: %v", got)
 			}
 		})
+	}
+}
+
+// Closing the previous descriptor can block. As soon as RuleCount can
+// see the new rules, verdicts from the previous rules must be stale.
+func TestReloadPublishesGenerationWithRules(t *testing.T) {
+	b := newBackend(t, &backendFixture{})
+	// A pollable descriptor lets us hold Close until the assertion.
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	old := &compiledRules{file: r, count: 1, gen: b.gen.Add(1)}
+	b.rules = old
+	raw, err := old.file.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	generation := yara.CacheGeneration()
+	done := make(chan error, 1)
+	err = raw.Control(func(uintptr) {
+		go func() { done <- b.Reload() }()
+		deadline := time.After(10 * time.Second)
+		for b.current() == old {
+			select {
+			case <-deadline:
+				t.Error("replacement rules were not published")
+				return
+			case <-time.After(time.Millisecond):
+			}
+		}
+		if yara.CacheGeneration() == generation {
+			t.Error("new rules visible with the old generation")
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }

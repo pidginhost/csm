@@ -53,7 +53,7 @@ func TestPHPTaintSnapshotReportsAFlow(t *testing.T) {
 		}
 	})
 	gaps := newPHPTaintGapCollector()
-	got := analyzePHPTaintSnapshot(context.Background(), "/home/u/public_html/x.php", "sha", nil, gaps)
+	got := analyzePHPTaintSnapshot(context.Background(), "/home/u/public_html/x.php", "sha", nil, gaps, noYARA)
 	if len(got) != 1 {
 		t.Fatalf("findings = %d, want 1", len(got))
 	}
@@ -73,7 +73,7 @@ func TestPHPTaintSnapshotStaysSilentWhenClean(t *testing.T) {
 			return phptaint.Report{Status: status}
 		})
 		gaps := newPHPTaintGapCollector()
-		if got := analyzePHPTaintSnapshot(context.Background(), "/x.php", "sha", nil, gaps); len(got) != 0 {
+		if got := analyzePHPTaintSnapshot(context.Background(), "/x.php", "sha", nil, gaps, noYARA); len(got) != 0 {
 			t.Fatalf("status %v produced findings %+v", status, got)
 		}
 		if !gaps.empty() {
@@ -95,7 +95,7 @@ func TestPHPTaintRecordsEveryNonCompletedStatusAsAGap(t *testing.T) {
 			return phptaint.Report{Status: status, Reason: "r"}
 		})
 		gaps := newPHPTaintGapCollector()
-		if got := analyzePHPTaintSnapshot(context.Background(), "/x.php", "sha", nil, gaps); len(got) != 0 {
+		if got := analyzePHPTaintSnapshot(context.Background(), "/x.php", "sha", nil, gaps, noYARA); len(got) != 0 {
 			t.Fatalf("status %v produced findings", status)
 		}
 		if gaps.empty() || !gaps.hasPath("/x.php") {
@@ -511,9 +511,8 @@ func TestPHPTaintUnknownRangeIsReported(t *testing.T) {
 // Certain. Emitting Critical regardless of confidence would have opened this
 // feature with 33 wrong Criticals on its first scheduled scan.
 //
-// Low is downgraded rather than dropped: a genuine cross-function flow whose
-// URL sits at the call site also grades Low, so suppressing it would lose real
-// detections along with the noise.
+// A Low-only file is a Warning only while YARA cannot judge it; decidePHPTaint
+// and its tests cover the other outcomes.
 func TestPHPTaintSeverityFollowsConfidence(t *testing.T) {
 	for _, tc := range []struct {
 		confidence phptaint.Confidence
@@ -528,7 +527,7 @@ func TestPHPTaintSeverityFollowsConfidence(t *testing.T) {
 			Status: phptaint.StatusAnalyzed, TotalResults: 1,
 			Results: []phptaint.Result{{Source: "curl_exec", Sink: "eval", Confidence: tc.confidence, Basis: tc.basis, ResolutionOffset: -1}},
 		}
-		got := phpTaintDeepFinding("/x.php", "sha", report)
+		got := phpTaintTestFinding("/x.php", "sha", report)
 		if got.Severity != tc.want {
 			t.Fatalf("confidence %v gave severity %v, want %v", tc.confidence, got.Severity, tc.want)
 		}
@@ -546,7 +545,7 @@ func TestPHPTaintSeverityUsesTheStrongestResult(t *testing.T) {
 			{Source: "curl_exec", Sink: "require", Confidence: phptaint.ConfidenceLow, Basis: phptaint.BasisUnresolved, ResolutionOffset: -1},
 		},
 	}
-	if got := phpTaintDeepFinding("/x.php", "sha", report); got.Severity != alert.Critical {
+	if got := phpTaintTestFinding("/x.php", "sha", report); got.Severity != alert.Critical {
 		t.Fatalf("severity = %v, want Critical from the strongest result", got.Severity)
 	}
 }
@@ -752,7 +751,7 @@ func TestPHPTaintDetailsNameTheBasis(t *testing.T) {
 		{Source: "curl_exec", Sink: "eval", Confidence: phptaint.ConfidenceHigh, Basis: phptaint.BasisAlwaysRemote, ResolutionOffset: -1},
 		{Source: "file_get_contents", Sink: "include", Confidence: phptaint.ConfidenceLow, Basis: phptaint.BasisUnresolved, ResolutionOffset: -1},
 	}}
-	got := phpTaintDeepFinding("/x.php", "sha", report).Details
+	got := phpTaintTestFinding("/x.php", "sha", report).Details
 	for _, want := range []string{"curl_exec -> eval (high, always-remote)", "file_get_contents -> include (low, unresolved)"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("details %q missing %q", got, want)

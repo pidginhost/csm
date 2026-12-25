@@ -21,7 +21,7 @@ func identityResult(source, sink string, c phptaint.Confidence, b phptaint.Basis
 // between releases; if they fed the key, every stored finding would re-key,
 // lose its dismissal and re-alert on each such change.
 func TestPHPTaintFindingIdentityIgnoresWording(t *testing.T) {
-	base := phpTaintDeepFinding("/home/u/public_html/x.php", "sha-a", identityReport(
+	base := phpTaintTestFinding("/home/u/public_html/x.php", "sha-a", identityReport(
 		identityResult("curl_exec", "eval", phptaint.ConfidenceHigh, phptaint.BasisAlwaysRemote),
 		identityResult("file_get_contents", "include", phptaint.ConfidenceLow, phptaint.BasisUnresolved),
 	))
@@ -46,7 +46,7 @@ func TestPHPTaintFindingIdentityIgnoresWording(t *testing.T) {
 
 	for name, f := range map[string]alert.Finding{
 		"reworded details":             reworded,
-		"basis, order, context, bytes": phpTaintDeepFinding("/home/u/public_html/x.php", "sha-b", otherBasis),
+		"basis, order, context, bytes": phpTaintTestFinding("/home/u/public_html/x.php", "sha-b", otherBasis),
 	} {
 		if f.Key() != base.Key() || f.Fingerprint() != base.Fingerprint() {
 			t.Errorf("%s: key %q / %q, want %q / %q", name, f.Key(), f.Fingerprint(), base.Key(), base.Fingerprint())
@@ -56,7 +56,7 @@ func TestPHPTaintFindingIdentityIgnoresWording(t *testing.T) {
 
 func TestPHPTaintFindingIdentityFollowsPathSeverityAndEndpoints(t *testing.T) {
 	flow := identityResult("curl_exec", "eval", phptaint.ConfidenceHigh, phptaint.BasisAlwaysRemote)
-	base := phpTaintDeepFinding("/home/u/x.php", "sha", identityReport(flow))
+	base := phpTaintTestFinding("/home/u/x.php", "sha", identityReport(flow))
 
 	certain := flow
 	certain.Confidence = phptaint.ConfidenceCertain
@@ -66,11 +66,11 @@ func TestPHPTaintFindingIdentityFollowsPathSeverityAndEndpoints(t *testing.T) {
 	otherSource.Source = "fsockopen"
 
 	for name, f := range map[string]alert.Finding{
-		"path":         phpTaintDeepFinding("/home/u/y.php", "sha", identityReport(flow)),
-		"severity":     phpTaintDeepFinding("/home/u/x.php", "sha", identityReport(certain)),
-		"added pair":   phpTaintDeepFinding("/home/u/x.php", "sha", identityReport(flow, otherSink)),
-		"other sink":   phpTaintDeepFinding("/home/u/x.php", "sha", identityReport(otherSink)),
-		"other source": phpTaintDeepFinding("/home/u/x.php", "sha", identityReport(otherSource)),
+		"path":         phpTaintTestFinding("/home/u/y.php", "sha", identityReport(flow)),
+		"severity":     phpTaintTestFinding("/home/u/x.php", "sha", identityReport(certain)),
+		"added pair":   phpTaintTestFinding("/home/u/x.php", "sha", identityReport(flow, otherSink)),
+		"other sink":   phpTaintTestFinding("/home/u/x.php", "sha", identityReport(otherSink)),
+		"other source": phpTaintTestFinding("/home/u/x.php", "sha", identityReport(otherSource)),
 	} {
 		if f.Key() == base.Key() {
 			t.Errorf("%s change kept key %q", name, f.Key())
@@ -81,8 +81,8 @@ func TestPHPTaintFindingIdentityFollowsPathSeverityAndEndpoints(t *testing.T) {
 // Endpoint fields are length-delimited, so moving text between the source
 // and the sink of a pair cannot produce the same identity.
 func TestPHPTaintFindingIdentityDelimitsEndpoints(t *testing.T) {
-	a := phpTaintDeepFinding("/x.php", "sha", identityReport(identityResult("$o->b", "eval", phptaint.ConfidenceHigh, phptaint.BasisLiteral)))
-	b := phpTaintDeepFinding("/x.php", "sha", identityReport(identityResult("$o", "b->eval", phptaint.ConfidenceHigh, phptaint.BasisLiteral)))
+	a := phpTaintTestFinding("/x.php", "sha", identityReport(identityResult("$o->b", "eval", phptaint.ConfidenceHigh, phptaint.BasisLiteral)))
+	b := phpTaintTestFinding("/x.php", "sha", identityReport(identityResult("$o", "b->eval", phptaint.ConfidenceHigh, phptaint.BasisLiteral)))
 	if a.Key() == b.Key() {
 		t.Fatalf("different endpoint pairs share key %q", a.Key())
 	}
@@ -93,7 +93,7 @@ func TestPHPTaintFindingIdentityDelimitsEndpoints(t *testing.T) {
 // persisted JSON form.
 func TestPHPTaintCarriedFindingKeepsItsKey(t *testing.T) {
 	const path = "/home/u/public_html/x.php"
-	fresh := phpTaintDeepFinding(path, "sha", identityReport(
+	fresh := phpTaintTestFinding(path, "sha", identityReport(
 		identityResult("curl_exec", "eval", phptaint.ConfidenceHigh, phptaint.BasisAlwaysRemote)))
 
 	raw, err := json.Marshal(fresh)
