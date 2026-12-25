@@ -32,9 +32,8 @@ WHERE BINARY DATABASE() = BINARY ?
 // only when the site's login has all the requested direct schema privileges.
 // The site's DB_HOST cannot select the server for either step.
 //
-// CSM runs as root, so over the socket a server can admit it as MySQL root
-// whatever the password is. A login proves nothing unless a wrong password is
-// refused first.
+// A server can admit a user without checking the password. A login proves
+// nothing unless a wrong password is refused first.
 func CheckLoginPrivileges(ctx context.Context, user, password, schema string, privileges ...string) (string, error) {
 	if user == "" || password == "" {
 		return "", errors.New("the site's configuration has no database user or password")
@@ -46,13 +45,9 @@ func CheckLoginPrivileges(ctx context.Context, user, password, schema string, pr
 	if schema == "" || strings.ContainsRune(schema, 0) {
 		return "", errors.New("invalid database name")
 	}
-	server, err := loadRootCreds()
+	addr, err := adminServerAddr()
 	if err != nil {
 		return "", err
-	}
-	network, addr := server.networkAddr()
-	if network == "unix" && !strings.HasPrefix(addr, "/") {
-		return "", errors.New("the database socket path must be absolute")
 	}
 	creds := Creds{Host: addr, User: user, Password: rand.Text()}
 	_, err = PerAccountQuery(ctx, creds, "SELECT 1")

@@ -32,10 +32,13 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/user"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
@@ -56,6 +59,8 @@ type Creds struct {
 	Port     int
 	Socket   string
 	DBName   string
+	// admin keeps CSM's own identity on the socket. Only the root login has it.
+	admin bool
 }
 
 // dsn returns a go-sql-driver/mysql connection string. Empty Host
@@ -135,15 +140,40 @@ func trimIPv6Brackets(host string) string {
 func defaultUnixSocket() string {
 	candidates := []string{
 		"/var/lib/mysql/mysql.sock",
-		"/tmp/mysql.sock",
 		"/var/run/mysqld/mysqld.sock",
+		"/tmp/mysql.sock",
 	}
 	for _, p := range candidates {
-		if _, err := os.Stat(p); err == nil {
+		if _, err := os.Stat(p); err == nil && !plantedSocket(p) {
 			return p
 		}
 	}
 	return "/var/lib/mysql/mysql.sock"
+}
+
+// plantedSocket reports whether any local user could have put the socket, or
+// a link to one, at path. Whoever answers there receives the root password.
+func plantedSocket(path string) bool {
+	dir, err := os.Stat(filepath.Dir(path))
+	if err != nil {
+		return true
+	}
+	if dir.Mode().Perm()&0o002 == 0 {
+		return false
+	}
+	entry, err := os.Lstat(path)
+	if err != nil {
+		return true
+	}
+	st, ok := entry.Sys().(*syscall.Stat_t)
+	if !ok || dir.Mode()&os.ModeSticky == 0 {
+		return true
+	}
+	if st.Uid == 0 {
+		return false
+	}
+	server, err := user.Lookup("mysql")
+	return err != nil || server.Uid != strconv.FormatUint(uint64(st.Uid), 10)
 }
 
 // PerAccountQuery opens a short-lived connection with the supplied
@@ -167,6 +197,33 @@ func PerAccountQuery(ctx context.Context, creds Creds, query string, args ...any
 	return out, nil
 }
 
+// AdminServerQuery is PerAccountQuery on the server that CSM administers,
+// whatever host the login names.
+func AdminServerQuery(ctx context.Context, creds Creds, query string, args ...any) ([]string, error) {
+	creds.Host, creds.Socket, creds.Port = "", "", 0
+	// Tests that stub the query have no server to look up.
+	if getPerAccountQueryMock() == nil {
+		var err error
+		if creds.Host, err = adminServerAddr(); err != nil {
+			return nil, err
+		}
+	}
+	return PerAccountQuery(ctx, creds, query, args...)
+}
+
+// adminServerAddr is a Creds.Host for the server CSM administers.
+func adminServerAddr() (string, error) {
+	server, err := loadRootCreds()
+	if err != nil {
+		return "", err
+	}
+	network, addr := server.networkAddr()
+	if network == "unix" && !strings.HasPrefix(addr, "/") {
+		return "", errors.New("the database socket path must be absolute")
+	}
+	return addr, nil
+}
+
 // withAccount runs use on one short-lived connection that delivers at most
 // limit bytes.
 func withAccount(ctx context.Context, creds Creds, limit int, use func(context.Context, *sql.DB) error) error {
@@ -176,8 +233,13 @@ func withAccount(ctx context.Context, creds Creds, limit int, use func(context.C
 	defer abort(nil)
 	cfg := creds.driverConfig()
 	cfg.DialFunc = func(dialCtx context.Context, network, addr string) (net.Conn, error) {
-		var d net.Dialer
-		raw, err := d.DialContext(dialCtx, network, addr)
+		var raw net.Conn
+		var err error
+		if network == "unix" && !creds.admin {
+			raw, err = dialSocketAsSite(dialCtx, addr)
+		} else {
+			raw, err = new(net.Dialer).DialContext(dialCtx, network, addr)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -724,7 +786,7 @@ func loadRootCreds() (Creds, error) {
 	path := rootPath
 	rootMu.Unlock()
 
-	creds := Creds{User: "root"}
+	creds := Creds{User: "root", admin: true}
 
 	// #nosec G304 -- path is operator-configured at init time, not
 	// attacker-controlled.
