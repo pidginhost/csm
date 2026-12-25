@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -274,6 +275,13 @@ const (
 func newFullInputHost(t *testing.T) *inputHost {
 	t.Helper()
 	h := newInputHost(t)
+	withDefaultHTTPTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("a check on the fake host asked %s", r.URL.Host)
+		w.WriteHeader(http.StatusTeapot)
+	}))
+	withHandlerHTTPClient(t, &wpOrgHTTPClient, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"version":"1.0"}`))
+	})
 	useRemovedFilesState(t)
 	rememberRemovedFile("/home/alice/public_html/wp-content/uploads/gone.php", strings.Repeat("a", 64), 1, "quarantine")
 	platform.ResetForTest()
