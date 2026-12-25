@@ -354,13 +354,14 @@ func analyze(ctx context.Context, src []byte) Report {
 	// does not need them, so it goes on and may still prove a flow.
 	var gap error
 	var depthGap bool
-	fetches, err := paths.resolveFetches(ctx, all)
+	resolved, err := paths.resolveFetches(ctx, all)
 	if err == errLocalityState {
 		gap = err
 	} else if err != nil {
 		return incomplete(err)
 	}
-	all.fetches, paths.calls.fetches = fetches, fetches
+	all.fetches = resolved.returned
+	all.helperTargets = resolved.targets
 	if len(all.fileWrites) == 0 {
 		paths.index = nil
 	}
@@ -369,6 +370,16 @@ func analyze(ctx context.Context, src []byte) Report {
 	if err != nil {
 		return incomplete(err)
 	}
+	if resolved.loose {
+		loss = append(loss, "unresolved-call-args")
+		sort.Strings(loss)
+	}
+	// Summaries are done, so grades that only hold for a body's own sinks can
+	// no longer reach what it returns.
+	for span, g := range resolved.returned {
+		resolved.executed.raise(span, g)
+	}
+	paths.calls.fetches = resolved.executed
 
 	// Each scope below excludes every declaration nested inside it except,
 	// when the scope IS a declaration's own body, that declaration's own

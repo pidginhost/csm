@@ -230,6 +230,10 @@ func validateReport(report phptaint.Report) error {
 			if result.ResolutionOffset < -1 {
 				return errors.New("phptaintipc: analyzed report has an invalid resolution offset")
 			}
+			// Only a flow proven by a call site names one, and it always does.
+			if (result.Basis == phptaint.BasisCallArgument) != (result.ResolutionOffset >= 0) {
+				return errors.New("phptaintipc: analyzed report's resolution offset does not match its basis")
+			}
 		}
 	default:
 		if hasEvidence {

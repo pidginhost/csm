@@ -15,13 +15,13 @@ type arrayCursor struct {
 	unknown bool
 }
 
-func (c *arrayCursor) key(item *ast.ExprArrayItem) arrayKey {
+func (c *arrayCursor) key(g *pathGraph, item *ast.ExprArrayItem) arrayKey {
 	if item.Key == nil && c.unknown {
 		return arrayKey{appended: true}
 	}
 	key := arrayKey{text: strconv.Itoa(c.next), known: true}
 	if item.Key != nil {
-		key = keyOf(item.Key)
+		key = g.keyOf(item.Key)
 	}
 	if !key.known {
 		c.unknown = true
@@ -37,7 +37,7 @@ func (c *arrayCursor) key(item *ast.ExprArrayItem) arrayKey {
 
 // An array literal reads its references back from the assigned variable.
 // A list writes its references back into the corresponding source elements.
-func (g *pathGraph) reverseReferences(root ast.Vertex, base int32, scope ast.Vertex, list bool) {
+func (g *pathGraph) reverseReferences(root ast.Vertex, base int32, scope *frame, list bool) {
 	type task struct {
 		array ast.Vertex
 		base  int32
@@ -62,7 +62,7 @@ func (g *pathGraph) reverseReferences(root ast.Vertex, base int32, scope ast.Ver
 				g.advanceSpread(&cursor, item.Val, scope)
 				continue
 			}
-			key := cursor.key(item)
+			key := cursor.key(g, item)
 			ref := item.AmpersandTkn != nil
 			if !ref && arrayItems(item.Val) == nil {
 				continue
@@ -90,21 +90,12 @@ func (g *pathGraph) reverseReferences(root ast.Vertex, base int32, scope ast.Ver
 
 // Only a unique literal definition fixes how many numeric positions an
 // unpack occupies. Never infer a length from the sites seen so far.
-func (g *pathGraph) advanceSpread(c *arrayCursor, expr, scope ast.Vertex) {
+func (g *pathGraph) advanceSpread(c *arrayCursor, expr ast.Vertex, scope *frame) {
 	if c.unknown {
 		return
 	}
-	if v, ok := expr.(*ast.ExprVariable); ok {
-		defs := g.index.variables[varKey{scope, varName(v.Name)}]
-		if len(defs) == 1 {
-			d := g.index.definitions[defs[0]]
-			if _, plain := d.target.(*ast.ExprVariable); plain && d.kind == defineAssign {
-				expr = d.expr
-			}
-		}
-	}
-	literal, ok := expr.(*ast.ExprArray)
-	if !ok {
+	literal := g.spreadLiteral(expr, scope)
+	if literal == nil {
 		c.unknown = true
 		return
 	}
@@ -124,7 +115,7 @@ func (g *pathGraph) advanceSpread(c *arrayCursor, expr, scope ast.Vertex) {
 				inner.unknown = true
 				break
 			}
-			key := inner.key(item)
+			key := inner.key(g, item)
 			if inner.unknown {
 				break
 			}
@@ -148,13 +139,32 @@ func (g *pathGraph) advanceSpread(c *arrayCursor, expr, scope ast.Vertex) {
 	c.next += size
 }
 
-func (g *pathGraph) array(node int32, items []ast.Vertex, scope ast.Vertex) {
+func (g *pathGraph) spreadLiteral(expr ast.Vertex, scope *frame) *ast.ExprArray {
+	if v, ok := expr.(*ast.ExprVariable); ok && g.chargeName(v.Name) {
+		name := varName(v.Name)
+		defs := g.index.variables[varKey{scope.decl, name}]
+		if _, param := g.parametersOf(scope.decl)[name]; len(defs) == 1 && !param {
+			d := g.index.definitions[defs[0]]
+			if _, plain := d.target.(*ast.ExprVariable); plain && d.kind == defineAssign {
+				expr = d.expr
+			}
+		}
+	}
+	literal, _ := expr.(*ast.ExprArray)
+	return literal
+}
+
+func (g *pathGraph) array(node int32, items []ast.Vertex, scope *frame) int32 {
 	site := g.site(g.node(relNone, 0), g.node(relNone, 0))
 	g.member(node, site)
 	var cursor arrayCursor
+	// A projection alone loses which elements belong to each alternative
+	// of a spread. Keep the insertion order for argument unpacking.
+	var layout []unpackPart
+	var spread bool
 	for _, n := range items {
 		if !g.step() {
-			return
+			return 0
 		}
 		item, ok := n.(*ast.ExprArrayItem)
 		if !ok || item.Val == nil {
@@ -162,6 +172,19 @@ func (g *pathGraph) array(node int32, items []ast.Vertex, scope ast.Vertex) {
 		}
 		value := g.expr(item.Val, scope)
 		if item.EllipsisTkn != nil {
+			if !spread && !g.sites[site].unordered {
+				if !g.reserve(len(items)) {
+					return 0
+				}
+				layout = make([]unpackPart, 0, len(items))
+				for _, number := range g.sites[site].numbers {
+					layout = append(layout, unpackPart{value: number})
+				}
+			}
+			spread = true
+			if layout != nil {
+				layout = append(layout, unpackPart{value: value, spread: true})
+			}
 			offset := int32(-1)
 			if !cursor.unknown && cursor.next <= MaxSourceBytes {
 				offset = int32(cursor.next) // #nosec G115 -- nonnegative and bounded by MaxSourceBytes
@@ -171,8 +194,30 @@ func (g *pathGraph) array(node int32, items []ast.Vertex, scope ast.Vertex) {
 			g.advanceSpread(&cursor, item.Val, scope)
 			continue
 		}
-		g.store(site, cursor.key(item), value)
+		key := cursor.key(g, item)
+		numbers := len(g.sites[site].numbers)
+		g.store(site, key, value)
+		if layout != nil {
+			switch {
+			case key.appended:
+				layout = append(layout, unpackPart{value: value})
+			case !key.known:
+				layout = nil
+			case len(g.sites[site].numbers) > numbers:
+				// Explicit numeric keys before a spread are renumbered
+				// in insertion order. Later keys may overwrite it.
+				if item.Key != nil {
+					layout = nil
+				} else {
+					layout = append(layout, unpackPart{value: g.sites[site].numbers[numbers]})
+				}
+			}
+		}
 	}
+	if spread {
+		g.layouts[site] = layout
+	}
+	return site
 }
 
 // arrayKey is an exact PHP array key, an append, or a dynamic key.
@@ -181,7 +226,19 @@ type arrayKey struct {
 	known, appended bool
 }
 
-func keyOf(n ast.Vertex) arrayKey {
+// A frame can materialize the same identifier or literal key again for
+// every call. Account for the retained bytes before copying the text.
+func (g *pathGraph) chargeName(n ast.Vertex) bool {
+	if span, ok := spanOf(n); ok && span.end-span.start >= 32 {
+		return g.reserve((span.end - span.start) / 32)
+	}
+	return g.err == nil
+}
+
+func (g *pathGraph) keyOf(n ast.Vertex) arrayKey {
+	if !g.chargeName(n) {
+		return arrayKey{}
+	}
 	if n == nil {
 		return arrayKey{appended: true}
 	}

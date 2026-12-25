@@ -136,6 +136,10 @@ func TestHelperWorkerProcess(t *testing.T) {
 // helperOffsetReport is a report the source-independent checks accept, so the
 // only thing that can reject it is the offset's bound against the source.
 func helperOffsetReport(offset int) phptaint.Report {
+	basis := phptaint.BasisCallArgument
+	if offset < 0 {
+		basis = phptaint.BasisAlwaysRemote
+	}
 	return phptaint.Report{
 		Status:       phptaint.StatusAnalyzed,
 		TotalResults: 1,
@@ -143,7 +147,7 @@ func helperOffsetReport(offset int) phptaint.Report {
 			Source:           "curl_exec",
 			Sink:             "eval",
 			Confidence:       phptaint.ConfidenceHigh,
-			Basis:            phptaint.BasisCallArgument,
+			Basis:            basis,
 			ResolutionOffset: offset,
 		}},
 	}

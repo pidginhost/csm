@@ -236,6 +236,9 @@ const (
 	startsEmpty starts = 1 << iota
 	startsRequest
 	startsOther
+	// startsParam is no way to begin but travels with the others: the value
+	// depends on a parameter, so a caller can make it something else.
+	startsParam
 )
 
 // then is how the text s followed by the text next can begin.
@@ -243,7 +246,7 @@ func (s starts) then(next starts) starts {
 	if s == 0 || next == 0 {
 		return 0
 	}
-	out := s &^ startsEmpty
+	out := s&^startsEmpty | next&startsParam
 	if s&startsEmpty != 0 {
 		out |= next
 	}

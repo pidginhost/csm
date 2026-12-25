@@ -25,7 +25,7 @@ func resolveWithin(ctx context.Context, t *testing.T, src string, maxState, maxS
 	g.maxState, g.maxSteps = maxState, maxSteps
 	for _, call := range undecidedFetches(all) {
 		path, _ := boundArg(call.Args, 0, "filename")
-		g.expr(path[0], nil)
+		g.expr(path[0], g.unbound(nil))
 	}
 	err = g.solve()
 	return g.state, g.steps, err
@@ -242,5 +242,42 @@ func TestDeepWritePathIsAVisibleGap(t *testing.T) {
 	report := Analyze(context.Background(), []byte("<?php file_put_contents("+deep+",'x'); include "+deep+"; echo curl_exec($h);"))
 	if report.Status != StatusAnalyzed || len(report.Results) != 0 {
 		t.Errorf("no download written: %+v, want analyzed without a flow", report)
+	}
+}
+
+// Every call of a helper runs its body again. Long names and keys in it must
+// not be copied each time, and must not hide what is proven without them.
+func TestLongNamesInHelpersStayCheap(t *testing.T) {
+	long := strings.Repeat("k", 300_000)
+	for name, decl := range map[string]string{
+		"key read":     "function get($o) { return file_get_contents($o['" + long + "']); }",
+		"key written":  "function get($u) { $a['" + long + "']=$u; return file_get_contents($a['" + long + "']); }",
+		"key in list":  "function get($u) { ['" + long + "'=>$v]=$u; return file_get_contents($v); }",
+		"variable":     "function get($u) { $" + long + "=$u; return file_get_contents($" + long + "); }",
+		"reference":    "function get($u) { $" + long + "=&$u[1]; return file_get_contents($" + long + "); }",
+		"parameter":    "function get($" + long + ") { return file_get_contents($" + long + "); }",
+		"named":        "function f($" + long + ") { return file_get_contents($" + long + "); } function get($u) { return f(" + long + ": $u); }",
+		"spread names": "function f($a='/l') { return file_get_contents($a); } function get($u) { return f(...['" + long + "'=>$u]); }",
+		"text":         "function get($u) { return file_get_contents('" + long + "'.$u); }",
+		"constant":     "function get($u) { return file_get_contents(" + long + ".$u); }",
+		"class":        "function get($u) { return file_get_contents(C::" + long + ".$u); }",
+	} {
+		t.Run(name, func(t *testing.T) {
+			src := "<?php " + decl + strings.Repeat("eval(get($x));", 3000) + "eval(curl_exec($c));"
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			start := time.Now()
+			report := Analyze(context.Background(), []byte(src))
+			elapsed := time.Since(start)
+			runtime.ReadMemStats(&after)
+			allocated := (after.TotalAlloc - before.TotalAlloc) >> 20
+			t.Logf("%v %v in %v, %d MiB allocated", report.Status, report.PrecisionLoss, elapsed, allocated)
+			if allocated > 200 {
+				t.Errorf("%d MiB allocated for a %d KiB file", allocated, len(src)>>10)
+			}
+			if !slices.ContainsFunc(report.Results, func(r Result) bool { return r.Source == "curl_exec" && r.Confidence == ConfidenceHigh }) {
+				t.Errorf("status=%v results=%+v, want the proven flow", report.Status, report.Results)
+			}
+		})
 	}
 }

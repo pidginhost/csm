@@ -127,9 +127,11 @@ type scopeFacts struct {
 	// of a different one or of the bare base object.
 	propNodes []ast.Vertex
 	writes    []ast.Vertex
-	// fetches is the whole file's set of fetch calls whose path was resolved,
-	// shared by every scope; see sourceGrade.
-	fetches fetchGrades
+	// fetches grades the whole file's calls whose fetch path was resolved: the
+	// fetch itself, or the call to a helper that returns the content. Shared
+	// by every scope; see sourceGrades and callGrades.
+	fetches       fetchGrades
+	helperTargets map[ast.Vertex]ast.Vertex
 	// fileWrites holds every file_put_contents(path, data) call in this
 	// scope. It is the bridge the fetch-write-include dropper relies on:
 	// remote content lands in a local file that an include then executes
@@ -380,7 +382,7 @@ func callSinkSites(name string, node ast.Vertex) []sinkSite {
 // progress. The copy shares Args and Position with the original node, so
 // argument inspection and source-span correlation are unaffected.
 func (v *factVisitor) resolveFunctionAlias(call *ast.ExprFunctionCall) (string, *ast.ExprFunctionCall) {
-	name := calleeName(call.Function)
+	name := functionLabel(call)
 	plain, ok := call.Function.(*ast.Name)
 	if !ok || len(plain.Parts) != 1 {
 		return name, call
@@ -697,9 +699,10 @@ type namedNodeSpan struct {
 // views without importing variables, assignments, or calls from another
 // scope.
 type resolvedCallIndex struct {
-	functions map[nodeSpan]*ast.ExprFunctionCall
-	sites     map[nodeSpan]callSite
-	fetches   fetchGrades
+	functions     map[nodeSpan]*ast.ExprFunctionCall
+	sites         map[nodeSpan]callSite
+	fetches       fetchGrades
+	helperTargets map[ast.Vertex]ast.Vertex
 }
 
 // resolve returns the call under its canonical name.
@@ -714,9 +717,10 @@ func (index resolvedCallIndex) resolve(call *ast.ExprFunctionCall) *ast.ExprFunc
 
 func newResolvedCallIndex(f *scopeFacts) resolvedCallIndex {
 	index := resolvedCallIndex{
-		functions: make(map[nodeSpan]*ast.ExprFunctionCall, len(f.callNodes)),
-		sites:     make(map[nodeSpan]callSite, len(f.callSites)),
-		fetches:   f.fetches,
+		functions:     make(map[nodeSpan]*ast.ExprFunctionCall, len(f.callNodes)),
+		sites:         make(map[nodeSpan]callSite, len(f.callSites)),
+		fetches:       f.fetches,
+		helperTargets: f.helperTargets,
 	}
 	for _, call := range f.callNodes {
 		if span, ok := spanOf(call); ok {
@@ -991,7 +995,7 @@ func (f *scopeFacts) readVarNodes() []namedNodeSpan {
 	sort.Slice(writes, func(i, j int) bool { return writes[i].start < writes[j].start })
 
 	vars := make([]namedNodeSpan, 0, len(f.varNodes)+len(f.propNodes))
-	reads := make([]namedNodeSpan, 0, len(f.varNodes)+len(f.propNodes))
+	var reads []namedNodeSpan
 	for _, n := range f.varNodes {
 		name := varName(n.Name)
 		if name == "" {
@@ -1027,6 +1031,7 @@ func (f *scopeFacts) readVarNodes() []namedNodeSpan {
 
 	writeIndex := 0
 	maxWriteEnd := -1
+	kept := vars[:0]
 	for _, variable := range vars {
 		for writeIndex < len(writes) && writes[writeIndex].start <= variable.start {
 			if writes[writeIndex].end > maxWriteEnd {
@@ -1037,9 +1042,9 @@ func (f *scopeFacts) readVarNodes() []namedNodeSpan {
 		if maxWriteEnd >= variable.end {
 			continue
 		}
-		reads = append(reads, variable)
+		kept = append(kept, variable)
 	}
-	return reads
+	return append(kept, reads...)
 }
 
 func spanOf(n ast.Vertex) (nodeSpan, bool) {
@@ -1051,6 +1056,15 @@ func spanOf(n ast.Vertex) (nodeSpan, bool) {
 		return nodeSpan{}, false
 	}
 	return nodeSpan{start: pos.StartPos, end: pos.EndPos}, true
+}
+
+// A namespace-relative call has a printable name even when it has no
+// global builtin or bare-name summary.
+func functionLabel(call *ast.ExprFunctionCall) string {
+	if relative, ok := call.Function.(*ast.NameRelative); ok {
+		return `namespace\` + joinNameParts(relative.Parts)
+	}
+	return calleeName(call.Function)
 }
 
 // calleeName renders a call target as a lowercase name. PHP function names
