@@ -232,7 +232,7 @@ func countWPSpamPosts(user string, creds wpDBCreds, prefix string) (counts map[s
 			// must not spend the first post's entire classification time.
 			first := ctx == nil
 			if first {
-				ctx, cancel = context.WithTimeout(parent, dbSpamPageCheckLimit)
+				ctx, cancel = context.WithTimeout(parent, dbSpamPageCheckLimit) // #nosec G118 -- canceled below, once the page is done.
 			}
 			var hits []string
 			for _, sp := range dbSpamPatterns {
