@@ -52,9 +52,17 @@ func (s *cmsSnapshot) record(path string, info os.FileInfo) error {
 	return nil
 }
 
+// sameCMSEntry reports whether nothing changed that decides what PHP reads.
+// Any file created in a folder changes its size and times, and sites do that
+// all the time. The names that matter in it are recorded on their own.
 func sameCMSEntry(a, b os.FileInfo) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
+	}
+	if a.IsDir() && b.IsDir() {
+		as, aok := a.Sys().(*syscall.Stat_t)
+		bs, bok := b.Sys().(*syscall.Stat_t)
+		return aok && bok && sameFileIdentity(a, b) && a.Mode() == b.Mode() && as.Uid == bs.Uid && as.Gid == bs.Gid
 	}
 	return SameFileVersion(a, b) && a.Mode() == b.Mode()
 }

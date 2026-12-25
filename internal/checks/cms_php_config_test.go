@@ -608,3 +608,83 @@ func TestConfigIncludeOnceThroughLink(t *testing.T) {
 		t.Errorf("prefix %q, %v", got.tablePrefix, err)
 	}
 }
+
+// Sites keep writing caches, logs and uploads beside their configuration.
+func TestCMSConfigReadSurvivesUnrelatedFiles(t *testing.T) {
+	for _, missing := range []bool{false, true} {
+		root := writeConfigTree(t, map[string]string{
+			"site/wp-config.php": "<?php\n@include __DIR__ . '/conf/local.php';\n" + strings.TrimPrefix(databaseCoverageConfig("site_wp"), "<?php"), "site/wp-settings.php": "<?php",
+			"site/conf/local.php": "<?php", "site/old.log": "x",
+		})
+		site := filepath.Join(root, "site")
+		target := filepath.Join(site, "conf/local.php")
+		if missing {
+			if err := os.Remove(target); err != nil {
+				t.Fatal(err)
+			}
+		}
+		busy := false
+		withMockOS(t, &changingConfigOS{target: target, change: func() {
+			busy = true
+			for _, dir := range []string{root, site, filepath.Join(site, "conf")} {
+				if err := os.MkdirAll(filepath.Join(dir, "cache"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "new.log"), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Remove(filepath.Join(site, "old.log")); err != nil {
+				t.Fatal(err)
+			}
+		}})
+		got, err := readWPConfigCreds(filepath.Join(site, "wp-config.php"))
+		if !busy {
+			t.Fatal("no file changed during the read")
+		}
+		if err != nil || got.dbName != "site_wp" {
+			t.Errorf("include missing=%t: database %q, %v", missing, got.dbName, err)
+		}
+	}
+}
+
+type ownedInfo struct {
+	os.FileInfo
+	stat syscall.Stat_t
+}
+
+func (i ownedInfo) Sys() any { return &i.stat }
+
+// Who may enter a folder decides which files PHP reads.
+func TestCMSFolderChangesThatMatter(t *testing.T) {
+	root := writeConfigTree(t, map[string]string{"dir/file": "x", "other/file": "x"})
+	info := func(name string) os.FileInfo {
+		t.Helper()
+		got, err := os.Lstat(filepath.Join(root, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	before := info("dir")
+	owned := func(change func(*syscall.Stat_t)) os.FileInfo {
+		i := ownedInfo{before, *before.Sys().(*syscall.Stat_t)}
+		change(&i.stat)
+		return i
+	}
+	if !sameCMSEntry(before, owned(func(s *syscall.Stat_t) { s.Ctim.Sec++; s.Mtim.Sec++; s.Size += 4096; s.Nlink++ })) {
+		t.Error("new entries in a folder count as another folder")
+	}
+	if sameCMSEntry(before, owned(func(s *syscall.Stat_t) { s.Uid++ })) || sameCMSEntry(before, owned(func(s *syscall.Stat_t) { s.Gid++ })) {
+		t.Error("missed a new owner")
+	}
+	if sameCMSEntry(before, info("other")) || sameCMSEntry(before, info("dir/file")) {
+		t.Error("missed a replaced folder")
+	}
+	if err := os.Chmod(filepath.Join(root, "dir"), 0o711); err != nil {
+		t.Fatal(err)
+	}
+	if sameCMSEntry(before, info("dir")) {
+		t.Error("missed a new mode")
+	}
+}
