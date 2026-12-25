@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
-	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -630,18 +629,14 @@ func WPConfigDatabase(path string) (schema, prefix string, err error) {
 // does not settle all of them returns cmsconfig.ErrUndecidable: callers clean
 // and drop database objects, some of them as root.
 func readWPConfigCreds(path string) (wpDBCreds, error) {
-	dir := filepath.Dir(path)
+	core, stop := cmsconfig.Path(""), "wp-settings.php"
 	// WordPress may live in a folder below its configuration.
-	core := cmsconfig.Path("")
-	stop := "wp-settings.php"
-	switch _, err := osFS.Lstat(filepath.Join(dir, "wp-settings.php")); {
-	case err == nil:
-		if dir, err = filepath.EvalSymlinks(dir); err == nil {
-			core = cmsconfig.Path(dir + "/")
-			stop = filepath.Join(dir, stop)
-		}
-	case !errors.Is(err, os.ErrNotExist):
+	dir, err := wordPressBeside(path)
+	if err != nil {
 		return wpDBCreds{}, err
+	}
+	if dir != "" {
+		core, stop = cmsconfig.Path(dir+"/"), filepath.Join(dir, stop)
 	}
 	config, err := evalCMSConfig(context.Background(), path, cmsconfig.Options{
 		Consts: []string{

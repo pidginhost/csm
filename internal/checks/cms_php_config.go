@@ -137,34 +137,31 @@ func readCMSInclude(ctx context.Context, config, name string) ([]byte, error) {
 	if statErr != nil || !SameFileVersion(site.config, current) {
 		return nil, errFileChanged
 	}
-	if errors.Is(again, fs.ErrNotExist) != missing || !missing && again != nil || !slices.EqualFunc(before, after, sameIncludeEntry) {
+	if errors.Is(again, fs.ErrNotExist) != missing || !missing && again != nil || !slices.EqualFunc(before, after, SameFileVersion) {
 		return nil, errFileChanged
 	}
 	return data, err
 }
 
-// A directory shared across accounts can change with unrelated activity.
-// For site entries, also detect rewrites and moves that preserve the inode.
-func sameIncludeEntry(a, b os.FileInfo) bool {
-	if a.IsDir() && ownedByRoot(a) {
-		return os.SameFile(a, b) && a.Mode() == b.Mode() && ownedByRoot(b)
-	}
-	return SameFileVersion(a, b)
-}
-
-// find follows name from the root folder. It returns the real path and every
-// file or folder on the way, up to the first that is missing.
+// find follows name inside the account's own folder. PHP can have its own /tmp
+// or run in a cage, so nothing outside that folder tells what PHP sees. It
+// returns the path and every file or folder on the way, up to the first that is
+// missing.
 func (r siteReaders) find(config, name string) (string, []os.FileInfo, error) {
+	inside, ok := strings.CutPrefix(name, r.folder+"/")
+	if !ok {
+		return "", nil, cmsconfig.ErrUndecidable
+	}
 	var trail []os.FileInfo
-	dir := "/"
-	parts := strings.Split(name, "/")
+	dir := r.folder
+	parts := strings.Split(inside, "/")
 	// Depending on the function, PHP resolves ".." before it looks at the disk
-	// or while it does. That matters after a link or a missing folder.
+	// or while it does. That matters after a missing folder.
 	up := slices.Contains(parts, "..")
 	for i, part := range parts {
 		last := i == len(parts)-1
 		if part == "" || part == "." || part == ".." {
-			if last {
+			if last || part == ".." && dir == r.folder {
 				return "", nil, cmsconfig.ErrUndecidable
 			}
 			if part == ".." {
@@ -172,8 +169,8 @@ func (r siteReaders) find(config, name string) (string, []os.FileInfo, error) {
 			}
 			continue
 		}
-		next := filepath.Join(dir, part)
-		info, err := osFS.Lstat(next)
+		dir = filepath.Join(dir, part)
+		info, err := osFS.Lstat(dir)
 		if errors.Is(err, syscall.ENOTDIR) {
 			// We just checked that every ancestor was a directory.
 			return "", nil, errFileChanged
@@ -187,23 +184,13 @@ func (r siteReaders) find(config, name string) (string, []os.FileInfo, error) {
 		if err != nil {
 			return "", nil, err
 		}
-		if !last && info.Mode()&os.ModeSymlink != 0 && ownedByRoot(info) && !up {
-			// Hosts link /home and the like.
-			trail = append(trail, info)
-			if next, err = filepath.EvalSymlinks(next); err != nil || !strings.HasPrefix(config, next+"/") {
-				return "", nil, cmsconfig.ErrUndecidable
-			}
-			if info, err = osFS.Lstat(next); err != nil {
-				return "", nil, errFileChanged
-			}
-		}
 		trail = append(trail, info)
-		dir = next
 		switch {
 		case last:
 		case info.Mode().IsRegular() && !up:
 			return "", trail, fs.ErrNotExist
 		case !info.IsDir():
+			// Behind a link one file has two names, and PHP loads it once.
 			return "", nil, cmsconfig.ErrUndecidable
 		case !strings.HasPrefix(config, dir+"/") && !r.canOpen(info, 1):
 			return "", nil, cmsconfig.ErrUndecidable
@@ -216,6 +203,8 @@ func (r siteReaders) find(config, name string) (string, []os.FileInfo, error) {
 // configuration: the owner alone, or also a shared web server user.
 type siteReaders struct {
 	config os.FileInfo
+	// folder is the topmost one above the configuration that its owner owns.
+	folder string
 	uid    uint32
 	shared bool
 }
@@ -229,7 +218,19 @@ func newSiteReaders(config string) (siteReaders, error) {
 	if !ok || !info.Mode().IsRegular() {
 		return siteReaders{}, cmsconfig.ErrUndecidable
 	}
-	return siteReaders{config: info, uid: st.Uid, shared: info.Mode().Perm()&0o044 != 0}, nil
+	r := siteReaders{config: info, folder: filepath.Dir(config), uid: st.Uid, shared: info.Mode().Perm()&0o044 != 0}
+	// Root owns the folders above every account.
+	for r.uid != 0 {
+		parent, err := osFS.Lstat(filepath.Dir(r.folder))
+		if err != nil {
+			return siteReaders{}, err
+		}
+		if st, ok := parent.Sys().(*syscall.Stat_t); !ok || st.Uid != r.uid || !parent.IsDir() {
+			break
+		}
+		r.folder = filepath.Dir(r.folder)
+	}
+	return r, nil
 }
 
 // canOpen reports whether every such user has the permission bit: 4 to read a
@@ -246,7 +247,26 @@ func (r siteReaders) canOpen(info os.FileInfo, bit os.FileMode) bool {
 	return info.Mode().Perm()&need == need
 }
 
-func ownedByRoot(info os.FileInfo) bool {
-	st, ok := info.Sys().(*syscall.Stat_t)
-	return ok && st.Uid == 0
+// wordPressBeside returns the folder of the configuration at path if WordPress
+// is there. It is empty when PHP could see no wp-settings.php to load.
+func wordPressBeside(path string) (string, error) {
+	info, err := osFS.Lstat(filepath.Join(filepath.Dir(path), "wp-settings.php"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	dir, err := filepath.EvalSymlinks(filepath.Dir(path))
+	if err != nil {
+		return "", nil //nolint:nilerr // The configuration is read next and reports it.
+	}
+	site, err := newSiteReaders(filepath.Join(dir, filepath.Base(path)))
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() || !site.canOpen(info, 4) {
+		return "", nil
+	}
+	return dir, nil
 }

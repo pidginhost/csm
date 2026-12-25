@@ -553,3 +553,58 @@ func TestCMSIncludeOverlongPath(t *testing.T) {
 		}
 	}
 }
+
+// WordPress does not load what is no readable file, so a name that only looks
+// like it must not end the configuration early.
+func TestWPConfigBesideSomethingLikeWordPress(t *testing.T) {
+	src := "<?php $table_prefix='decoy_'; @include __DIR__.'/wp-settings.php';\n" + realLogin + "require ABSPATH.'wp-settings.php';"
+	for name, place := range map[string]func(path string) error{
+		"dangling link": func(path string) error { return os.Symlink("absent.php", path) },
+		"link":          func(path string) error { return os.Symlink("wp/wp-settings.php", path) },
+		"folder":        func(path string) error { return os.Mkdir(path, 0o755) }, // #nosec G301 -- a site folder PHP can read.
+		"unreadable":    func(path string) error { return os.WriteFile(path, []byte("<?php"), 0o200) },
+	} {
+		root := writeConfigTree(t, map[string]string{"wp-config.php": src, "wp/wp-settings.php": "<?php"})
+		if err := place(filepath.Join(root, "wp-settings.php")); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := readWPConfigCreds(filepath.Join(root, "wp-config.php")); !errors.Is(err, cmsconfig.ErrUndecidable) {
+			t.Errorf("%s: prefix %q, %v", name, got.tablePrefix, err)
+		}
+	}
+}
+
+// PHP can have its own /tmp or run in a cage, so what CSM sees outside the
+// account's folder says nothing about what PHP sees.
+func TestConfigIncludesOutsideTheAccount(t *testing.T) {
+	outside := filepath.Dir(t.TempDir())
+	for name, test := range map[string]string{
+		"missing file":     "file_exists('/csm-absent/real.php')",
+		"present file":     "file_exists('/etc/passwd')",
+		"missing include":  "(@include '/csm-absent/real.php') === 1",
+		"above the folder": "file_exists(__DIR__.'/../../../../../../../../etc/passwd')",
+		"parent by name":   "file_exists('" + outside + "/../../../csm-absent/real.php')",
+	} {
+		root := writeConfigTree(t, map[string]string{"wp-config.php": "<?php if (" + test + ") { define('DB_NAME','one'); }" + realLogin})
+		if got, err := readWPConfigCreds(filepath.Join(root, "wp-config.php")); !errors.Is(err, cmsconfig.ErrUndecidable) {
+			t.Errorf("%s: database %q, %v", name, got.dbName, err)
+		}
+	}
+}
+
+// PHP loads a file once whatever name reaches it. Run as root, the link below
+// belongs to root like a linked /home.
+func TestConfigIncludeOnceThroughLink(t *testing.T) {
+	root := writeConfigTree(t, map[string]string{"site/c.php": "<?php $table_prefix .= 'x';"})
+	if err := os.Symlink("site", filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(root, "site/wp-config.php")
+	src := "<?php " + realLogin + "include_once __DIR__.'/c.php'; include_once '" + root + "/link/c.php';"
+	if err := os.WriteFile(config, []byte(src), 0o644); err != nil { // #nosec G306 -- a site file PHP can read.
+		t.Fatal(err)
+	}
+	if got, err := readWPConfigCreds(config); !errors.Is(err, cmsconfig.ErrUndecidable) {
+		t.Errorf("prefix %q, %v", got.tablePrefix, err)
+	}
+}
