@@ -488,6 +488,7 @@
     "internal/modsec.parseBlock": "internal/modsec.FuzzRulesFile",
     "internal/modsec.parseRules": "internal/modsec.FuzzRulesFile",
     "internal/modsec.tokenizeActionString": "internal/modsec.FuzzRulesFile",
+    "internal/mysqlclient.newQueryConn": "internal/mysqlclient.FuzzServerReply",
     "internal/mysqlclient.splitHostPort": "internal/mysqlclient.FuzzDatabaseHost",
     "internal/mysqlclient.splitHostSocket": "internal/mysqlclient.FuzzDatabaseHost",
     "internal/netutil.ParseIPToken": "internal/netutil.FuzzParseIPToken",

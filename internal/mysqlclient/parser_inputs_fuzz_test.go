@@ -1,6 +1,9 @@
 package mysqlclient
 
 import (
+	"bytes"
+	"encoding/binary"
+	"io"
 	"net"
 	"strconv"
 	"strings"
@@ -38,6 +41,67 @@ func FuzzDatabaseHost(f *testing.F) {
 		joined := net.JoinHostPort(host, strconv.Itoa(int(port)))
 		if name, got := splitHostPort(joined, fallback); name != host || got != int(port) {
 			t.Fatalf("%q split into %q and %d", joined, name, got)
+		}
+	})
+}
+
+// streamConn is a server that sends one fixed stream.
+type streamConn struct {
+	net.Conn
+	stream io.Reader
+}
+
+func (c streamConn) Read(p []byte) (int, error)  { return c.stream.Read(p) }
+func (c streamConn) Write(p []byte) (int, error) { return len(p), nil }
+func (c streamConn) Close() error                { return nil }
+
+func FuzzServerReply(f *testing.F) {
+	f.Add([]byte(resultSet(2)), uint8(7))
+	f.Add([]byte(packet(1, okMoreFollow)+packet(2, hugeCount)), uint8(1))
+	f.Add([]byte(packet(1, "\xfd\x01\x10\x00")), uint8(255))
+	f.Add([]byte(packet(1, "\xfc\x00\x00")+packet(2, hugeCount)), uint8(9))
+	f.Add([]byte(packet(1, "")+packet(2, "\xfb/etc/passwd")+packet(3, "\xffno")), uint8(3))
+	f.Add([]byte("\xff\xff\xff\x01\x00"), uint8(3))
+	f.Fuzz(func(t *testing.T, stream []byte, step uint8) {
+		conn := newQueryConn(t.Context(), streamConn{stream: bytes.NewReader(stream)}, 1<<20, func(error) {})
+		if _, err := conn.Write([]byte(packet(0, "\x03SELECT 1"))); err != nil {
+			t.Fatal(err)
+		}
+		var got []byte
+		var err error
+		for p := make([]byte, int(step)+1); err == nil; {
+			var n int
+			n, err = conn.Read(p)
+			got = append(got, p[:n]...)
+		}
+		if !bytes.HasPrefix(stream, got) {
+			t.Fatalf("%q arrived as %q", stream, got)
+		}
+		for rest := got; len(rest) > 4; {
+			size := int(rest[0]) | int(rest[1])<<8 | int(rest[2])<<16
+			body := rest[4:min(len(rest), 4+size)]
+			rest = rest[4+len(body):]
+			if len(body) == 0 || body[0] == 0xfb {
+				continue
+			}
+			var count uint64
+			switch wide := append(bytes.Clone(body), make([]byte, 9)...); body[0] {
+			case 0xff:
+			case 0xfc:
+				count = uint64(binary.LittleEndian.Uint16(wide[1:]))
+			case 0xfd:
+				count = uint64(binary.LittleEndian.Uint32(wide[1:])) & (1<<24 - 1)
+			case 0xfe:
+				count = binary.LittleEndian.Uint64(wide[1:])
+			default:
+				count = uint64(body[0])
+			}
+			if count > maxColumns {
+				t.Fatalf("a claim of %d columns got through", count)
+			}
+			if count > 0 || body[0] == 0xff {
+				break
+			}
 		}
 	})
 }
