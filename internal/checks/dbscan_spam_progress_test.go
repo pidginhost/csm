@@ -227,8 +227,8 @@ func TestSpamScanReleasesFinishedBlogs(t *testing.T) {
 			if got := scanSpamSite(t); got.spam == "" || got.complete {
 				t.Errorf("next scan did not restart the finished blog: %+v", got)
 			}
-			if mode == "stalled sibling" && main.served != len(main.posts)+1 {
-				t.Errorf("expected only the interrupted post to be retried, served %d posts", main.served)
+			if mode == "stalled sibling" && main.served != len(main.posts) {
+				t.Errorf("read the main blog again, served %d posts", main.served)
 			}
 		})
 	}
@@ -262,19 +262,34 @@ func TestSpamScanKeepsItsPositionWhenAnotherInstallFails(t *testing.T) {
 	}
 }
 
-// One post can hold millions of keywords and keep the classifier busy.
-func TestSpamScanStopsInsideAHugePost(t *testing.T) {
+// One post can hold millions of keywords and keep the classifier busy. It must
+// neither use up the scan nor hide the posts after it, and the site does not
+// count as read.
+func TestSpamScanMovesPastAHugePost(t *testing.T) {
 	withSpamScanSite(t)
 	withFreshStore(t)
 	previous := dbSpamPageCheckLimit
 	dbSpamPageCheckLimit = 100 * time.Millisecond
 	t.Cleanup(func() { dbSpamPageCheckLimit = previous })
-	table := &spamPostsTable{posts: []string{cloakedSpamPost, strings.Repeat("viagra ", 1<<20)}}
+	huge := strings.Repeat("viagra ", 1<<20)
+	table := &spamPostsTable{posts: []string{harmlessSpamPost, huge, cloakedSpamPost}}
 	table.serve(t)
 	start := time.Now()
-	got := scanSpamSite(t)
-	if took := time.Since(start); got.complete || !strings.Contains(got.warning, "posts_remaining=1") || got.spam == "" || took > 5*time.Second {
-		t.Errorf("in %v: %+v", took, got)
+	// The scan that reaches the post stops there; the next one gives it the
+	// whole time and moves on; the last one reads the rest.
+	for scan := 1; scan <= 3; scan++ {
+		got := scanSpamSite(t)
+		if got.complete || got.warning == "" || (got.spam != "") != (scan == 3) {
+			t.Fatalf("scan %d: %+v", scan, got)
+		}
+	}
+	// Spam found before the time ran out is reported.
+	table.posts = []string{cloakedSpamPost + huge}
+	if got := scanSpamSite(t); got.complete || !strings.Contains(got.spam, "at least 1 posts") {
+		t.Errorf("huge post with spam at its start: %+v", got)
+	}
+	if took := time.Since(start); took > 10*time.Second {
+		t.Errorf("took %v", took)
 	}
 }
 

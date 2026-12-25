@@ -602,7 +602,7 @@ Those rows hold plugin state and never site content. So neither host reputation 
 - When the time runs out, CSM reports `posts_remaining` and the next scan continues where this one stopped. Until all posts are read, earlier findings stay open and a finding gives the number of posts seen in that scan as "at least".
 - Changes to posts already read are seen in the next search. Finished blogs wait while other blogs make progress. A failed or stalled search lets finished blogs start over.
 - A new database login starts from the first post. A blog also starts over after a failed query or when it returns to an active network after missing a scan.
-- If a post is unreadable, CSM keeps earlier findings open even if it reads the rest of the posts. A re-check also leaves the finding open.
+- If a post is unreadable or takes too long to search, CSM reads the posts after it but keeps earlier findings open. A re-check also leaves the finding open.
 - A re-check starts from the first post too. If it runs out of time before it finds spam, the finding stays open. An account scan can clear it.
 
 #### Publishing floods, spam terms and phantom authors

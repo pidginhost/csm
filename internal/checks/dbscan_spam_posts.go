@@ -41,7 +41,9 @@ type spamPostPager struct {
 }
 
 // next hands the posts of one page to visit, and reports whether they were
-// the last ones. When visit returns false the page ends before that post.
+// the last ones. When visit returns false the page ends before that post. A
+// post that had the whole page to itself is passed over instead: no later try
+// would get further, and the posts after it would stay unread.
 func (p *spamPostPager) next(visit func(content string) bool) (bool, error) {
 	likes := make([]string, 0, len(dbSpamPatterns))
 	for _, sp := range dbSpamPatterns {
@@ -70,10 +72,15 @@ func (p *spamPostPager) next(visit func(content string) bool) (bool, error) {
 			p.skipped = true
 			continue
 		}
-		if !visit(mysqlclient.BatchUnescape(field)) {
+		read := visit(mysqlclient.BatchUnescape(field))
+		if !read && advanced {
 			return false, nil
 		}
 		p.last, p.started, advanced = postID, true, true
+		if !read {
+			p.skipped = true
+			return false, nil
+		}
 	}
 	if len(rows) < p.limit {
 		return true, nil
@@ -199,6 +206,7 @@ func countWPSpamPosts(user string, creds wpDBCreds, prefix string) (counts map[s
 	for done := false; !done; {
 		ctx, cancel := context.WithTimeout(parent, dbSpamPageCheckLimit)
 		var err error
+		first := true
 		done, err = pager.next(func(content string) bool {
 			var hits []string
 			for _, sp := range dbSpamPatterns {
@@ -206,14 +214,15 @@ func countWPSpamPosts(user string, creds wpDBCreds, prefix string) (counts map[s
 					hits = append(hits, sp.keyword)
 				}
 			}
-			// A post counts for all its keywords or is read again.
-			if ctx.Err() != nil {
-				return false
+			read := ctx.Err() == nil
+			// A post that will be read again must not count twice.
+			if read || first {
+				for _, keyword := range hits {
+					counts[keyword]++
+				}
 			}
-			for _, keyword := range hits {
-				counts[keyword]++
-			}
-			return true
+			first = false
+			return read
 		})
 		stopped := ctx.Err() != nil
 		cancel()
@@ -235,14 +244,10 @@ func countWPSpamPosts(user string, creds wpDBCreds, prefix string) (counts map[s
 		if stopped || time.Since(started) >= share {
 			markCheckIncomplete(parent, "db_content")
 			state.postsRemaining = true
-			// Retry an interrupted post without holding finished siblings
-			// indefinitely if this blog cannot get past it.
-			if pager.skipped || !pager.started || (resumed && pager.last == position.LastID) {
-				group.failed = true
-			}
-			if pager.started {
-				group.pending[key] = advanceSpamPosition(position, pager, counts)
-			}
+			// This pass can no longer cover the blog, so do not hold its
+			// finished siblings for it.
+			group.failed = group.failed || pager.skipped
+			group.pending[key] = advanceSpamPosition(position, pager, counts)
 			return counts, false
 		}
 	}
