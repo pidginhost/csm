@@ -135,6 +135,7 @@ func Plain(req *http.Request) { req.Header.Set("Accept-Encoding", "identity") }
 // and a line parser could accept just the readable parts of an encoded list.
 func Do(client *http.Client, req *http.Request) (*http.Response, error) {
 	Plain(req)
+	// #nosec G704 -- every caller takes the host from a constant or operator config.
 	resp, err := client.Do(req)
 	if err != nil || resp.StatusCode != http.StatusOK {
 		return resp, err
