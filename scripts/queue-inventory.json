@@ -2894,7 +2894,7 @@
         },
         {
           "package": "github.com/pidginhost/csm/internal/checks",
-          "name": "TestPluginQueueStoreAndCleanupFailureCountOnce",
+          "name": "TestPluginQueueStoreFailureCountsOnce",
           "mode": "portable"
         },
         {
