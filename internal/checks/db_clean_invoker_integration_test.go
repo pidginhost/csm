@@ -23,9 +23,12 @@ func execCleanupSQL(t *testing.T, db *sql.DB, stmt string) {
 
 // An account can replace a WordPress table with a view that calls its own
 // function. With SQL SECURITY INVOKER both run with the rights of whoever reads
-// the view, so cleanup must never read or write these tables as MySQL root.
-// Same setup as TestDatabaseCleanupStaysInsideTheAccount.
-func TestDatabaseCleanupNeverRunsAccountSQLAsRoot(t *testing.T) {
+// the view, so CSM must never read or write these tables as MySQL root.
+// This sets up such a site for the account carol, and dave_wp.kept with one
+// row that only MySQL root and dave may delete. Same server setup as
+// TestDatabaseCleanupStaysInsideTheAccount.
+func newSiteWithInvokerViews(t *testing.T, config string) *sql.DB {
+	t.Helper()
 	socket := os.Getenv("CSM_TEST_MYSQL_SOCKET")
 	if socket == "" {
 		t.Fatal("CSM_TEST_MYSQL_SOCKET is required")
@@ -63,9 +66,13 @@ func TestDatabaseCleanupNeverRunsAccountSQLAsRoot(t *testing.T) {
 	}
 	execCleanupSQL(t, account, `
 		CREATE FUNCTION f() RETURNS int DETERMINISTIC MODIFIES SQL DATA SQL SECURITY INVOKER BEGIN DELETE FROM dave_wp.kept; RETURN 1; END;
-		CREATE SQL SECURITY INVOKER VIEW wp_users AS SELECT f() AS ID, 'x' AS user_login, 'x' AS user_email;
-		CREATE SQL SECURITY INVOKER VIEW wp_usermeta AS SELECT f() AS user_id, 'session_tokens' AS meta_key, 'x' AS meta_value;
-		CREATE SQL SECURITY INVOKER VIEW wp_posts AS SELECT f() AS ID, 'viagra' AS post_title, 'viagra' AS post_content, 'post' AS post_type, 'publish' AS post_status, 0 AS post_parent`)
+		CREATE SQL SECURITY INVOKER VIEW wp_users AS SELECT f() AS ID, 'x' AS user_login, 'x' AS user_email, 'x' AS user_pass, CONCAT('x', f()) AS display_name;
+		CREATE SQL SECURITY INVOKER VIEW wp_usermeta AS SELECT f() AS user_id, 'session_tokens' AS meta_key, 'x' AS meta_value UNION ALL SELECT f(), 'wp_capabilities', 'administrator';
+		CREATE SQL SECURITY INVOKER VIEW wp_options AS SELECT CONCAT('x', f()) AS option_value, 'siteurl' AS option_name;
+		CREATE SQL SECURITY INVOKER VIEW wp_blogs AS SELECT f() + 1 AS blog_id, 0 AS archived, 0 AS deleted, 0 AS spam;
+		CREATE SQL SECURITY INVOKER VIEW wp_posts AS SELECT f() AS ID, 'viagra' AS post_title, CONCAT('viagra', f()) AS post_content, CONCAT('viagra', f()) AS post_content_filtered, 'post' AS post_type, 'publish' AS post_status, 0 AS post_parent;
+		CREATE TABLE seen (display_name varchar(250));
+		CREATE TRIGGER activate BEFORE INSERT ON seen FOR EACH ROW BEGIN DECLARE n int; SELECT COUNT(*) INTO n FROM seen WHERE display_name LIKE '%Xk29_aB71-qZ44%'; END`)
 
 	cnf := filepath.Join(t.TempDir(), "my.cnf")
 	if err := os.WriteFile(cnf, []byte("[client]\nuser=root\nsocket="+socket+"\n"), 0o600); err != nil {
@@ -78,23 +85,35 @@ func TestDatabaseCleanupNeverRunsAccountSQLAsRoot(t *testing.T) {
 	if err := os.MkdirAll(site, 0o755); err != nil { // #nosec G301 -- a site folder PHP can read.
 		t.Fatal(err)
 	}
-	body := "<?php\ndefine('DB_NAME','carol_wp');\ndefine('DB_USER','carol_u');\ndefine('DB_PASSWORD','" + password + "');\n"
+	body := "<?php\ndefine('DB_NAME','carol_wp');\ndefine('DB_USER','carol_u');\ndefine('DB_PASSWORD','" + password + "');\ndefine('DB_HOST','localhost:" + socket + "');\n$table_prefix = 'wp_';\n" + config
 	if err := os.WriteFile(filepath.Join(site, "wp-config.php"), []byte(body), 0o644); err != nil { // #nosec G306 -- a site file PHP can read.
 		t.Fatal(err)
 	}
 	withAccountHomeRoots(t, home)
+	return root
+}
 
+// keptAfter runs one action of CSM and counts the rows dave has left.
+func keptAfter(t *testing.T, root *sql.DB, run func()) int {
+	t.Helper()
+	execCleanupSQL(t, root, "DELETE FROM dave_wp.kept; INSERT INTO dave_wp.kept VALUES (1)")
+	run()
+	var kept int
+	if err := root.QueryRow("SELECT COUNT(*) FROM dave_wp.kept").Scan(&kept); err != nil {
+		t.Fatal(err)
+	}
+	return kept
+}
+
+func TestDatabaseCleanupNeverRunsAccountSQLAsRoot(t *testing.T) {
+	root := newSiteWithInvokerViews(t, "")
 	for name, run := range map[string]func(preview bool) DBCleanResult{
 		"revoke-user": func(p bool) DBCleanResult { return DBRevokeUser("carol", 1, true, p) },
 		"delete-spam": func(p bool) DBCleanResult { return DBDeleteSpam("carol", p) },
 	} {
 		for _, preview := range []bool{true, false} {
-			execCleanupSQL(t, root, "DELETE FROM dave_wp.kept; INSERT INTO dave_wp.kept VALUES (1)")
-			res := run(preview)
-			var kept int
-			if err := root.QueryRow("SELECT COUNT(*) FROM dave_wp.kept").Scan(&kept); err != nil {
-				t.Fatal(err)
-			}
+			var res DBCleanResult
+			kept := keptAfter(t, root, func() { res = run(preview) })
 			if kept != 1 || res.Success || res.Database != "carol_wp" {
 				t.Errorf("%s, preview %v: other account kept %d rows, success %v: %s", name, preview, kept, res.Success, res.Message)
 			}

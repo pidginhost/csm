@@ -1,9 +1,15 @@
 package checks
 
 import (
+	"context"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
+
+	"github.com/pidginhost/csm/internal/mysqlclient"
 )
 
 // nestedInstallFS serves one nested WordPress install: the glob shapes the
@@ -36,20 +42,21 @@ func nestedInstallFS(t *testing.T, wpConfig, body string) *mockOS {
 
 const nestedWPConfigBody = "<?php\n" +
 	"define('DB_NAME', 'alice_blog');\n" +
+	"define('DB_USER', 'alice');\n" +
 	"$table_prefix = 'wp_';\n"
 
 // CHKWEB-04: a finding raised on an install nested under public_html could
 // never be re-checked. The verifier could not re-locate the install, so the
 // finding stayed unresolved for the life of the site.
-func TestFindWPVerifyPrefixes_LocatesNestedInstall(t *testing.T) {
+func TestFindWPVerifySites_LocatesNestedInstall(t *testing.T) {
 	const wpConfig = "/home/alice/public_html/blog/wp-config.php"
 	old := osFS
 	osFS = nestedInstallFS(t, wpConfig, nestedWPConfigBody)
 	t.Cleanup(func() { osFS = old })
 
-	prefixes, ok := findWPVerifyPrefixes("alice", "alice_blog", "")
-	if !ok || len(prefixes) == 0 {
-		t.Fatalf("nested install not locatable: prefixes=%v ok=%v", prefixes, ok)
+	sites, ok := findWPVerifySites(t.Context(), "alice", "alice_blog", "")
+	if !ok || len(sites) == 0 {
+		t.Fatalf("nested install not locatable: %d sites, ok=%v", len(sites), ok)
 	}
 }
 
@@ -85,15 +92,15 @@ func TestFindCredsForDB_LocatesNestedInstall(t *testing.T) {
 
 // The rogue-admin re-check carried its own copy of the old discovery, so a
 // nested install's administrator finding could never be resolved either.
-func TestFindWPAdminVerifyPrefixes_LocatesNestedInstall(t *testing.T) {
+func TestFindWPAdminVerifySites_LocatesNestedInstall(t *testing.T) {
 	const wpConfig = "/home/alice/public_html/blog/wp-config.php"
 	old := osFS
 	osFS = nestedInstallFS(t, wpConfig, nestedWPConfigBody)
 	t.Cleanup(func() { osFS = old })
 
-	prefixes, ok := findWPAdminVerifyPrefixes("alice", "alice_blog", "")
-	if !ok || len(prefixes) == 0 {
-		t.Fatalf("nested install not locatable: prefixes=%v ok=%v", prefixes, ok)
+	sites, ok := findWPAdminVerifySites(t.Context(), "alice", "alice_blog", "")
+	if !ok || len(sites) == 0 {
+		t.Fatalf("nested install not locatable: %d sites, ok=%v", len(sites), ok)
 	}
 }
 
@@ -238,5 +245,55 @@ func TestFindCredsForAccountPrefersCanonicalPrimaryInstall(t *testing.T) {
 	creds, _, _ := findCredsForAccount("alice")
 	if creds.dbName != "alice_main" {
 		t.Fatalf("selected database = %q, want canonical primary install alice_main", creds.dbName)
+	}
+}
+
+// Two installs can name one database on different servers. Reading only the
+// first one resolved a finding that the other still has.
+func TestRecheckReadsEachInstallOfTheDatabase(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{}
+	for account, host := range map[string]string{"public_html": "192.0.2.10", "shop": "192.0.2.20"} {
+		fixture := filepath.Join(dir, account)
+		body := "<?php\ndefine('DB_NAME','alice_wp');\ndefine('DB_USER','u');\ndefine('DB_PASSWORD','p');\ndefine('DB_HOST','" + host + "');\n$table_prefix = 'wp_';\n"
+		if err := os.WriteFile(fixture, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		files["/home/alice/"+account+"/wp-config.php"] = fixture
+	}
+	paths := slices.Sorted(maps.Keys(files))
+	withMockOS(t, &mockOS{
+		glob: func(pattern string) ([]string, error) {
+			if strings.Contains(pattern, "/home/alice/") {
+				return paths, nil
+			}
+			return nil, nil
+		},
+		lstat: func(name string) (os.FileInfo, error) { return mockPathInfo(name, paths) },
+		open: func(name string) (*os.File, error) {
+			if fixture, ok := files[name]; ok {
+				return os.Open(fixture)
+			}
+			return nil, os.ErrNotExist
+		},
+	})
+	for _, infected := range []string{"192.0.2.10", "192.0.2.20"} {
+		mysqlclient.SetPerAccountQueryForTest(func(_ context.Context, c mysqlclient.Creds, query string, _ ...any) ([]string, error) {
+			if c.Host != infected {
+				return nil, nil
+			}
+			if strings.Contains(query, "option_value") {
+				return []string{`<script src="https://evil.top/x.js"></script>`}, nil
+			}
+			return []string{"5"}, nil
+		})
+		t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
+		const message, details = " (account: alice)", "Database: alice_wp\nTable prefix: wp_\n"
+		if res := verifyDBOptionsInjection(message, details+"Option: widget_text"); !res.Checked || res.Resolved {
+			t.Errorf("option on %s: %+v", infected, res)
+		}
+		if res := verifyDBRogueAdmin(message, details+"User ID: 5"); !res.Checked || res.Resolved {
+			t.Errorf("administrator on %s: %+v", infected, res)
+		}
 	}
 }

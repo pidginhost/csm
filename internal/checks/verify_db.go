@@ -2,6 +2,7 @@ package checks
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -22,15 +23,15 @@ import (
 // unparseable finding) returns Checked:false and leaves the finding in place
 // for a full account scan.
 //
-// WordPress re-checks query as root against the finding's schema
-// (mysqlclient.RootQuerySchema) rather than the per-account credentials in
-// wp-config.php, which drift on cPanel password rotations. The non-WordPress
-// CMS re-checks use each install's own login and endpoint instead
-// (runDBVerifyQueryAs): the scanner already depends on them, a shop's database
-// can live on another server or socket where root's same-named schema is not
-// the shop's, and a failed login only leaves the finding unchecked.
+// Re-checks use each install's own login and endpoint (runDBVerifyQueryAs),
+// as the scanner does. An account can turn its tables into views that run its
+// SQL with the rights of the reader, so root must never read them. A shop's
+// database can also live on another server, where root's same-named schema is
+// not the shop's. A failed login only leaves the finding unchecked.
 
-// dbVerifyTimeout bounds a single synchronous database re-check.
+// dbVerifyTimeout bounds a single synchronous database re-check. All its
+// queries share it: the site chooses the server, which can answer slowly or
+// promise more rows forever.
 var dbVerifyTimeout = 30 * time.Second
 
 // validAccountName guards an account name parsed out of finding text before it
@@ -85,27 +86,27 @@ func validFindingAccount(account string) string {
 }
 
 // runDBVerifyQueryAs runs a re-check query with an install's own database
-// login and endpoint, preserving the error like runDBVerifyQueryRoot.
+// login and endpoint. It keeps the error, so a re-check can tell "query ran,
+// zero rows" (the row is gone, safe to resolve) from "query failed" (it must
+// not resolve).
 func runDBVerifyQueryAs(creds wpDBCreds, query string, args ...any) ([]string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), dbVerifyTimeout)
-	defer cancel()
-	return mysqlclient.PerAccountQuery(ctx, mysqlclient.Creds{
-		Host: creds.dbHost, DBName: creds.dbName, User: creds.dbUser, Password: creds.dbPass,
-	}, query, args...)
-}
-
-// runDBVerifyQueryRoot runs a root-credential query against an explicit schema
-// and returns the rows plus the error. Unlike runMySQLQueryRoot (which collapses
-// any error into a nil slice), this preserves the error so a re-check can tell
-// "query ran, zero rows" (the row is gone/clean -> safe to resolve) apart from
-// "query failed" (DB down, connection refused -> must NOT resolve).
-func runDBVerifyQueryRoot(schema, query string, args ...any) ([]string, error) {
-	if strings.TrimSpace(schema) == "" {
-		return nil, fmt.Errorf("empty schema")
+	ctx := creds.queryCtx
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), dbVerifyTimeout)
-	defer cancel()
-	return mysqlclient.RootQuerySchema(ctx, schema, query, args...)
+	if _, bounded := ctx.Deadline(); !bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, dbVerifyTimeout)
+		defer cancel()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	rows, err := mysqlclient.PerAccountQuery(ctx, creds.siteLogin(), query, args...)
+	if err != nil {
+		return nil, err
+	}
+	return rows, ctx.Err()
 }
 
 // dbVerifyQueryError is the standard Checked:false result for a failed re-check
@@ -121,70 +122,84 @@ func dbVerifyNotLocatable(kind string) VerifyResult {
 	return VerifyResult{Checked: false, Detail: fmt.Sprintf("could not locate the %s to re-check (run an account scan)", kind)}
 }
 
-// findWPVerifyPrefixes re-discovers the WordPress install for account whose
-// database matches dbName, returning the table prefixes a verifier should query.
-// New findings carry an exact Table prefix detail. Older findings do not, so the
-// fallback enumerates every prefix in that WordPress install, including active
-// multisite secondary blogs. ok=false means the caller refuses to guess.
-func findWPVerifyPrefixes(account, dbName, details string) (prefixes []string, ok bool) {
-	if !validAccountName.MatchString(account) || dbName == "" {
+// findWPVerifySites re-discovers the WordPress installs for account whose
+// database matches dbName. Each entry is the login of one install with a table
+// prefix a verifier should query. New findings carry an exact Table prefix
+// detail. Older findings do not, so the fallback enumerates every prefix in
+// that WordPress install, including active multisite secondary blogs. Installs
+// can name one database on different servers, so each of them is returned.
+// ok=false means the caller refuses to guess.
+func findWPVerifySites(ctx context.Context, account, dbName, details string) ([]wpDBCreds, bool) {
+	return wpVerifySites(ctx, account, dbName, detailField(details, "Table prefix"), true)
+}
+
+// A finding does not identify a server. If discovery missed a site or its
+// login cannot be read, a clean namesake cannot clear the finding.
+func wpVerifySites(ctx context.Context, account, dbName, targetPrefix string, includeBlogs bool) ([]wpDBCreds, bool) {
+	if !validAccountName.MatchString(account) || dbName == "" ||
+		(targetPrefix != "" && !validTablePrefix.MatchString(targetPrefix)) {
 		return nil, false
 	}
-	// Shared discovery (wpinstalls.go): a re-check that cannot re-locate the
-	// install it flagged leaves the finding unresolvable for the life of the
-	// site, so it must see exactly what the detector saw.
-	patterns := wpInstallConfigPaths(wpInstallsForAccount(context.Background(), "db_content", account))
-
-	targetPrefix := detailField(details, "Table prefix")
-	if targetPrefix != "" && !validTablePrefix.MatchString(targetPrefix) {
+	inventory := lookupWPInstalls(ctx, account)
+	if inventory.incomplete || len(inventory.unread) != 0 {
 		return nil, false
 	}
 
-	seen := map[string]bool{}
-	for _, path := range patterns {
-		creds := parseWPConfig(path)
+	var sites []wpDBCreds
+	seen := make(map[mysqlclient.Creds]map[string]bool)
+	for _, install := range inventory.installs {
+		if ctx.Err() != nil {
+			return nil, false
+		}
+		creds, err := readWPConfigCredsContext(ctx, install.ConfigPath)
+		if err != nil || creds.dbName == "" {
+			return nil, false
+		}
 		if creds.dbName != dbName {
 			continue
 		}
-		p, ok := resolveTablePrefix(creds)
+		base, ok := resolveTablePrefix(creds)
 		if !ok {
 			return nil, false
 		}
-		if targetPrefix != "" {
-			if wpVerifyPrefixMatchesBase(targetPrefix, p) {
-				return []string{targetPrefix}, true
-			}
+		match := targetPrefix == base || (includeBlogs && creds.multisite && wpVerifyBlogPrefix(targetPrefix, base))
+		if targetPrefix != "" && !match {
 			continue
 		}
-		addPrefix(&prefixes, seen, p)
-		if creds.multisite {
-			multisitePrefixes, err := wpVerifyMultisitePrefixes(dbName, p)
+		if creds.dbUser == "" {
+			return nil, false
+		}
+		creds.queryCtx = ctx
+		login := creds.siteLogin()
+		if seen[login] == nil {
+			seen[login] = make(map[string]bool)
+		}
+		add := func(prefix string) {
+			if !seen[login][prefix] {
+				seen[login][prefix] = true
+				creds.tablePrefix = prefix
+				sites = append(sites, creds)
+			}
+		}
+		if targetPrefix != "" {
+			add(targetPrefix)
+			continue
+		}
+		add(base)
+		if includeBlogs && creds.multisite {
+			prefixes, err := wpVerifyMultisitePrefixes(creds, base)
 			if err != nil {
 				return nil, false
 			}
-			for _, prefix := range multisitePrefixes {
-				addPrefix(&prefixes, seen, prefix)
+			for _, prefix := range prefixes {
+				add(prefix)
 			}
 		}
 	}
-	if len(prefixes) == 0 {
-		return nil, false
-	}
-	return prefixes, true
+	return sites, len(sites) > 0
 }
 
-func addPrefix(prefixes *[]string, seen map[string]bool, prefix string) {
-	if seen[prefix] {
-		return
-	}
-	seen[prefix] = true
-	*prefixes = append(*prefixes, prefix)
-}
-
-func wpVerifyPrefixMatchesBase(prefix, base string) bool {
-	if prefix == base {
-		return true
-	}
+func wpVerifyBlogPrefix(prefix, base string) bool {
 	if !strings.HasPrefix(prefix, base) || !strings.HasSuffix(prefix, "_") {
 		return false
 	}
@@ -192,19 +207,25 @@ func wpVerifyPrefixMatchesBase(prefix, base string) bool {
 	return isAllDigits(blogID)
 }
 
-func wpVerifyMultisitePrefixes(dbName, basePrefix string) ([]string, error) {
-	rows, err := runDBVerifyQueryRoot(dbName, fmt.Sprintf(
-		"SELECT blog_id FROM `%sblogs` WHERE archived = 0 AND deleted = 0 AND spam = 0 AND blog_id != 1",
-		basePrefix,
+func wpVerifyMultisitePrefixes(creds wpDBCreds, basePrefix string) ([]string, error) {
+	rows, err := runDBVerifyQueryAs(creds, fmt.Sprintf(
+		"SELECT blog_id FROM `%sblogs` WHERE archived = 0 AND deleted = 0 AND spam = 0 AND blog_id != 1 ORDER BY blog_id LIMIT %d",
+		basePrefix, maxWPSecondaryBlogs+1,
 	))
 	if err != nil {
 		return nil, err
 	}
+	if len(rows) > maxWPSecondaryBlogs {
+		return nil, errors.New("multisite blog list exceeds the scan limit")
+	}
 	var prefixes []string
 	for _, row := range rows {
+		if err := creds.queryCtx.Err(); err != nil {
+			return nil, err
+		}
 		blogID := strings.TrimSpace(row)
 		if blogID == "" || blogID == "1" || !isAllDigits(blogID) {
-			continue
+			return nil, errors.New("invalid multisite blog ID")
 		}
 		prefixes = append(prefixes, fmt.Sprintf("%s%s_", basePrefix, blogID))
 	}
@@ -227,26 +248,39 @@ func verifyDBOptionsInjection(message, details string) VerifyResult {
 	if optName == "" {
 		return VerifyResult{Checked: false, Detail: "could not parse the option name from the finding"}
 	}
-	prefixes, ok := findWPVerifyPrefixes(dbFindingAccount(message, details), dbName, details)
+	ctx, cancel := context.WithTimeout(context.Background(), dbVerifyTimeout)
+	defer cancel()
+	sites, ok := findWPVerifySites(ctx, dbFindingAccount(message, details), dbName, details)
 	if !ok {
 		return dbVerifyNotLocatable("WordPress site")
 	}
 	present := false
-	for _, prefix := range prefixes {
-		rows, err := runDBVerifyQueryRoot(dbName,
-			fmt.Sprintf("SELECT option_value FROM `%soptions` WHERE option_name = ?", prefix), optName)
+	matched := false
+	for _, site := range sites {
+		rows, err := runDBVerifyQueryAs(site,
+			fmt.Sprintf("SELECT option_value FROM `%soptions` WHERE option_name = ?", site.tablePrefix), optName)
 		if err != nil {
 			return dbVerifyQueryError()
 		}
 		for _, row := range rows {
+			if ctx.Err() != nil {
+				return dbVerifyQueryError()
+			}
 			present = true
 			if optionValueStillMalicious(optName, row) {
-				return VerifyResult{Checked: true, Resolved: false, Detail: fmt.Sprintf("option %q still contains injected content", optName)}
+				matched = true
+				break
 			}
 		}
 	}
+	if ctx.Err() != nil {
+		return dbVerifyQueryError()
+	}
 	if !present {
 		return VerifyResult{Checked: true, Resolved: true, Detail: fmt.Sprintf("option %q is no longer present", optName)}
+	}
+	if matched {
+		return VerifyResult{Checked: true, Resolved: false, Detail: fmt.Sprintf("option %q still contains injected content", optName)}
 	}
 	return VerifyResult{Checked: true, Resolved: true, Detail: fmt.Sprintf("option %q no longer contains injected content", optName)}
 }
@@ -270,26 +304,39 @@ func verifyDBSiteurlHijack(message, details string) VerifyResult {
 	if optName == "" {
 		return VerifyResult{Checked: false, Detail: "could not parse the option name from the finding"}
 	}
-	prefixes, ok := findWPVerifyPrefixes(dbFindingAccount(message, details), dbName, details)
+	ctx, cancel := context.WithTimeout(context.Background(), dbVerifyTimeout)
+	defer cancel()
+	sites, ok := findWPVerifySites(ctx, dbFindingAccount(message, details), dbName, details)
 	if !ok {
 		return dbVerifyNotLocatable("WordPress site")
 	}
 	present := false
-	for _, prefix := range prefixes {
-		rows, err := runDBVerifyQueryRoot(dbName,
-			fmt.Sprintf("SELECT option_value FROM `%soptions` WHERE option_name = ?", prefix), optName)
+	matched := false
+	for _, site := range sites {
+		rows, err := runDBVerifyQueryAs(site,
+			fmt.Sprintf("SELECT option_value FROM `%soptions` WHERE option_name = ?", site.tablePrefix), optName)
 		if err != nil {
 			return dbVerifyQueryError()
 		}
 		for _, row := range rows {
+			if ctx.Err() != nil {
+				return dbVerifyQueryError()
+			}
 			present = true
 			if siteurlValueStillMalicious(row) {
-				return VerifyResult{Checked: true, Resolved: false, Detail: fmt.Sprintf("option %q is still a poisoned site address", optName)}
+				matched = true
+				break
 			}
 		}
 	}
+	if ctx.Err() != nil {
+		return dbVerifyQueryError()
+	}
 	if !present {
 		return VerifyResult{Checked: true, Resolved: true, Detail: fmt.Sprintf("option %q is no longer present", optName)}
+	}
+	if matched {
+		return VerifyResult{Checked: true, Resolved: false, Detail: fmt.Sprintf("option %q is still a poisoned site address", optName)}
 	}
 	return VerifyResult{Checked: true, Resolved: true, Detail: fmt.Sprintf("option %q is no longer a poisoned site address", optName)}
 }
@@ -334,24 +381,31 @@ func verifyDBPostInjection(message, details string) VerifyResult {
 	if !ok {
 		return VerifyResult{Checked: false, Detail: "finding pattern is not auto-verifiable"}
 	}
-	prefixes, ok := findWPVerifyPrefixes(dbFindingAccount(message, details), dbName, details)
+	ctx, cancel := context.WithTimeout(context.Background(), dbVerifyTimeout)
+	defer cancel()
+	sites, ok := findWPVerifySites(ctx, dbFindingAccount(message, details), dbName, details)
 	if !ok {
 		return dbVerifyNotLocatable("WordPress site")
 	}
 	like := likeContains(mp.candidateToken())
-	for _, prefix := range prefixes {
+	matched := false
+nextSite:
+	for _, site := range sites {
 		var afterID uint64
 		for {
-			rows, err := runDBVerifyQueryRoot(dbName,
+			rows, err := runDBVerifyQueryAs(site,
 				fmt.Sprintf("SELECT ID, post_content, post_content_filtered FROM `%sposts` WHERE ID > ? AND post_status='publish' AND post_type NOT IN (%s) AND (%s OR %s) ORDER BY ID LIMIT %d",
-					prefix, nonScannablePostTypesSQLList(), mp.likePredicate("post_content", "?"), mp.likePredicate("post_content_filtered", "?"), dbVerifyPostSearchLimit),
+					site.tablePrefix, nonScannablePostTypesSQLList(), mp.likePredicate("post_content", "?"), mp.likePredicate("post_content_filtered", "?"), dbVerifyPostSearchLimit),
 				afterID, like, like)
-			if err != nil {
+			if err != nil || len(rows) > dbVerifyPostSearchLimit {
 				return dbVerifyQueryError()
 			}
 			for _, row := range rows {
+				if ctx.Err() != nil {
+					return dbVerifyQueryError()
+				}
 				parts := strings.SplitN(row, "\t", 3)
-				if len(parts) < 2 {
+				if len(parts) != 3 {
 					return VerifyResult{Checked: false, Detail: "database returned an unexpected post row; finding was not resolved"}
 				}
 				id, err := strconv.ParseUint(strings.TrimSpace(parts[0]), 10, 64)
@@ -361,7 +415,8 @@ func verifyDBPostInjection(message, details string) VerifyResult {
 				afterID = id
 				for _, field := range parts[1:] {
 					if postContentMatchesPattern(mp, mysqlclient.BatchUnescape(field)) {
-						return VerifyResult{Checked: true, Resolved: false, Detail: "an affected post still contains the injected pattern"}
+						matched = true
+						continue nextSite
 					}
 				}
 			}
@@ -369,6 +424,12 @@ func verifyDBPostInjection(message, details string) VerifyResult {
 				break
 			}
 		}
+	}
+	if ctx.Err() != nil {
+		return dbVerifyQueryError()
+	}
+	if matched {
+		return VerifyResult{Checked: true, Resolved: false, Detail: "an affected post still contains the injected pattern"}
 	}
 	return VerifyResult{Checked: true, Resolved: true, Detail: "no affected post still contains the injected pattern"}
 }
@@ -400,26 +461,35 @@ func verifyDBSpamInjection(message, details string) VerifyResult {
 	if !ok {
 		return VerifyResult{Checked: false, Detail: "spam keyword is not auto-verifiable"}
 	}
-	prefixes, ok := findWPVerifyPrefixes(dbFindingAccount(message, details), dbName, details)
+	ctx, cancel := context.WithTimeout(context.Background(), dbVerifyTimeout)
+	defer cancel()
+	sites, ok := findWPVerifySites(ctx, dbFindingAccount(message, details), dbName, details)
 	if !ok {
 		return dbVerifyNotLocatable("WordPress site")
 	}
-	var contents []string
-	for _, prefix := range prefixes {
-		rows, err := runDBVerifyQueryRoot(dbName,
-			fmt.Sprintf("SELECT ID, post_content FROM `%sposts` WHERE post_status='publish' AND post_type NOT IN (%s) AND post_content LIKE ? LIMIT 200",
-				prefix, nonScannablePostTypesSQLList()), sp.likeFragment)
-		if err != nil {
+	matched := false
+	for _, site := range sites {
+		rows, err := runDBVerifyQueryAs(site,
+			fmt.Sprintf("SELECT ID, post_content FROM `%sposts` WHERE post_status='publish' AND post_type NOT IN (%s) AND post_content LIKE ? LIMIT %d",
+				site.tablePrefix, nonScannablePostTypesSQLList(), dbSpamSampleLimit), sp.likeFragment)
+		if err != nil || len(rows) > dbSpamSampleLimit {
 			return dbVerifyQueryError()
 		}
 		for _, row := range rows {
-			parts := strings.SplitN(row, "\t", 2)
-			if len(parts) >= 2 {
-				contents = append(contents, parts[1])
+			if ctx.Err() != nil {
+				return dbVerifyQueryError()
 			}
+			_, content, ok := splitSpamCandidate(row)
+			if !ok {
+				return dbVerifyQueryError()
+			}
+			matched = matched || contentHasSpamContext(content, sp)
 		}
 	}
-	if countCloakedSpamMatches(sp, contents) == 0 {
+	if ctx.Err() != nil {
+		return dbVerifyQueryError()
+	}
+	if !matched {
 		return VerifyResult{Checked: true, Resolved: true, Detail: fmt.Sprintf("no published post still contains cloaked spam keyword %q", keyword)}
 	}
 	return VerifyResult{Checked: true, Resolved: false, Detail: fmt.Sprintf("published posts still contain cloaked spam keyword %q", keyword)}

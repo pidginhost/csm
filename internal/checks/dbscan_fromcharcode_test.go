@@ -94,7 +94,7 @@ func TestVerifyDBPostInjectionResolvesSpelledOutAmpersand(t *testing.T) {
 	details := "Database: alice_wp\nAffected post IDs: 31\nPattern: String.fromCharCode"
 	msg := "WordPress posts contain JavaScript obfuscation (fromCharCode) (account: alice, 1 posts)"
 	withWPVerifyDiscovery(t, "alice", "alice_wp", "wp_")
-	withRootQuery(t, func(_, query string, _ ...any) ([]string, error) {
+	withSiteQuery(t, func(_, query string, _ ...any) ([]string, error) {
 		if strings.Contains(query, "LIKE") {
 			return []string{"31\t<script>u=a+String.fromCharCode(38)+b</script>\t"}, nil
 		}
@@ -194,7 +194,7 @@ func TestVerifyFromCharCodeBatchFields(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			withWPVerifyDiscovery(t, "alice", "alice_wp", "wp_")
-			withRootQuery(t, func(_, q string, args ...any) ([]string, error) {
+			withSiteQuery(t, func(_, q string, args ...any) ([]string, error) {
 				if !strings.Contains(q, "LIKE") {
 					return nil, nil
 				}

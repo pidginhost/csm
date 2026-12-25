@@ -10,6 +10,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/mysqlclient"
 	"github.com/pidginhost/csm/internal/state"
 )
 
@@ -157,10 +158,12 @@ func scanInstallObjects(ctx context.Context, wpConfig string, allowlist map[stri
 	// The root query examines the entire local schema, independent of
 	// the login and table prefix in any particular install.
 	unit := dbContentDedupKey(account, wpDBCreds{dbName: creds.dbName}, "")
-	if creds.dbUser == "" {
+	prefix, validPrefix := resolveTablePrefix(creds)
+	if creds.dbUser == "" || !validPrefix {
+		// Still inventory the schema even when the token search cannot run.
 		markCheckIncomplete(ctx, "db_objects")
-		return unit, nil
 	}
+	creds.tablePrefix = prefix
 	var installFindings []alert.Finding
 	hits, err := dbObjectScanner(account, creds)
 	if err != nil {
@@ -177,14 +180,14 @@ func scanInstallObjects(ctx context.Context, wpConfig string, allowlist map[stri
 	// still carries the token. Zero matches is itself useful for
 	// the incident report ("no evidence the backdoor fired").
 	for _, h := range hits {
-		if h.Kind != dbObjectTrigger {
+		if h.Kind != dbObjectTrigger || creds.dbUser == "" || !validPrefix {
 			continue
 		}
 		tokens := magicTokensOf(h.Body)
 		if len(tokens) == 0 {
 			continue
 		}
-		tokenFindings, err := magicTokenScanner(account, creds.dbName, creds.tablePrefix, tokens)
+		tokenFindings, err := magicTokenScanner(ctx, account, creds, tokens)
 		if err != nil {
 			markCheckIncomplete(ctx, "db_objects")
 		}
@@ -207,29 +210,19 @@ var (
 	magicTokensOf     = extractMagicTokens
 )
 
-// scanDBObjects runs the three INFORMATION_SCHEMA queries and
-// classifies every row. Pure function over the cmdExec injector --
-// tests provide canned MySQL CLI output and assert on the structured
-// findings without touching a real database.
-//
-// Connections use root credentials via /root/.my.cnf. WP-config
-// passwords are unreliable on cPanel hosts (password rotations
-// don't update the file), so a WP-creds path here would silently
-// miss persistence objects on the very platform we care most about.
-// The existing db-clean code (db_clean.go: findCredsForAccount)
-// hits the same constraint and reaches the same conclusion.
+// INFORMATION_SCHEMA runs none of the account's SQL, so an outdated login
+// need not hide persistence objects. Bind the account's database name since
+// the server's SQL mode determines how string literals are escaped.
 func scanDBObjects(account string, creds wpDBCreds) ([]dbObjectFinding, error) {
 	if creds.dbName == "" {
 		return nil, nil
 	}
 	schema := creds.dbName
-	schemaLit := mysqlSchemaLiteral(schema)
 	var hits []dbObjectFinding
 
 	// TRIGGERS
-	rows, err := runMySQLQueryRootWithError(schema, fmt.Sprintf(
-		`SELECT TRIGGER_NAME, ACTION_STATEMENT FROM INFORMATION_SCHEMA.TRIGGERS WHERE TRIGGER_SCHEMA = %s`,
-		schemaLit))
+	rows, err := runMySQLQueryRootWithError(schema,
+		`SELECT TRIGGER_NAME, ACTION_STATEMENT FROM INFORMATION_SCHEMA.TRIGGERS WHERE TRIGGER_SCHEMA = ?`, schema)
 	if err != nil {
 		return hits, err
 	}
@@ -242,9 +235,8 @@ func scanDBObjects(account string, creds wpDBCreds) ([]dbObjectFinding, error) {
 	}
 
 	// EVENTS
-	rows, err = runMySQLQueryRootWithError(schema, fmt.Sprintf(
-		`SELECT EVENT_NAME, EVENT_DEFINITION FROM INFORMATION_SCHEMA.EVENTS WHERE EVENT_SCHEMA = %s`,
-		schemaLit))
+	rows, err = runMySQLQueryRootWithError(schema,
+		`SELECT EVENT_NAME, EVENT_DEFINITION FROM INFORMATION_SCHEMA.EVENTS WHERE EVENT_SCHEMA = ?`, schema)
 	if err != nil {
 		return hits, err
 	}
@@ -257,9 +249,8 @@ func scanDBObjects(account string, creds wpDBCreds) ([]dbObjectFinding, error) {
 	}
 
 	// ROUTINES (procedures + functions)
-	rows, err = runMySQLQueryRootWithError(schema, fmt.Sprintf(
-		`SELECT ROUTINE_NAME, ROUTINE_TYPE, ROUTINE_DEFINITION FROM INFORMATION_SCHEMA.ROUTINES WHERE ROUTINE_SCHEMA = %s`,
-		schemaLit))
+	rows, err = runMySQLQueryRootWithError(schema,
+		`SELECT ROUTINE_NAME, ROUTINE_TYPE, ROUTINE_DEFINITION FROM INFORMATION_SCHEMA.ROUTINES WHERE ROUTINE_SCHEMA = ?`, schema)
 	if err != nil {
 		return hits, err
 	}
@@ -395,17 +386,6 @@ func splitTabRow3(row string) (string, string, string) {
 	return parts[0], parts[1], parts[2]
 }
 
-// mysqlSchemaLiteral wraps the schema name as a single-quoted
-// string literal with backslash escaping. The DB name comes from
-// wp-config.php (operator-controlled) so the risk is low, but the
-// string-literal route is consistent with how the existing dbscan
-// queries handle string args.
-func mysqlSchemaLiteral(name string) string {
-	escaped := strings.ReplaceAll(name, `\`, `\\`)
-	escaped = strings.ReplaceAll(escaped, `'`, `\'`)
-	return "'" + escaped + "'"
-}
-
 // dbObjectScanningEnabled resolves the tri-state cfg flag: nil and
 // missing-config both mean default-on; an explicit *false means off.
 func dbObjectScanningEnabled(cfg *config.Config) bool {
@@ -497,7 +477,11 @@ func validMagicToken(tok string) bool {
 // [A-Za-z0-9_]+ before concatenation. Anything outside those character
 // classes causes the scan to skip the query entirely rather than emit a
 // half-built SQL statement against an untrusted prefix.
-func scanMagicTokenUsers(account, schema, tablePrefix string, tokens []string) ([]alert.Finding, error) {
+//
+// The site's own login reads the table. It can be a view, which would run
+// SQL of the account with the rights of the administrator.
+func scanMagicTokenUsers(ctx context.Context, account string, creds wpDBCreds, tokens []string) ([]alert.Finding, error) {
+	schema, tablePrefix := creds.dbName, creds.tablePrefix
 	if len(tokens) == 0 || tablePrefix == "" || !validTablePrefix.MatchString(tablePrefix) {
 		return nil, nil
 	}
@@ -510,7 +494,7 @@ func scanMagicTokenUsers(account, schema, tablePrefix string, tokens []string) (
 			"SELECT ID, user_login, user_email, display_name FROM `%susers` WHERE display_name LIKE '%%%s%%'",
 			tablePrefix, tok,
 		)
-		rows, err := runMySQLQueryRootWithError(schema, query)
+		rows, err := mysqlclient.AdminServerQuery(ctx, creds.siteLogin(), query)
 		if err != nil {
 			return findings, err
 		}

@@ -260,7 +260,7 @@ $table_prefix = 'wp_';
 }
 
 // ---------------------------------------------------------------------------
-// db_clean.go — DBRevokeUser (uses runMySQLQueryRoot -> cmdExec.Run)
+// db_clean.go — DBRevokeUser
 // ---------------------------------------------------------------------------
 
 func TestDBRevokeUser_UserExistsPreview(t *testing.T) {
@@ -607,7 +607,7 @@ $table_prefix = 'wp_';
 }
 
 // ---------------------------------------------------------------------------
-// db_clean.go — runMySQLQueryRoot
+// db_clean.go — runMySQLQueryRootWithError
 // ---------------------------------------------------------------------------
 
 func TestRunMySQLQueryRoot_CmdError(t *testing.T) {
@@ -616,7 +616,7 @@ func TestRunMySQLQueryRoot_CmdError(t *testing.T) {
 			return nil, fmt.Errorf("connection refused")
 		},
 	})
-	lines := runMySQLQueryRoot("testdb", "SELECT 1")
+	lines, _ := runMySQLQueryRootWithError("testdb", "SELECT 1")
 	if lines != nil {
 		t.Errorf("expected nil on error, got %v", lines)
 	}
@@ -628,7 +628,7 @@ func TestRunMySQLQueryRoot_NilOutput(t *testing.T) {
 			return nil, nil
 		},
 	})
-	lines := runMySQLQueryRoot("testdb", "SELECT 1")
+	lines, _ := runMySQLQueryRootWithError("testdb", "SELECT 1")
 	if lines != nil {
 		t.Errorf("expected nil for nil output, got %v", lines)
 	}
@@ -640,7 +640,7 @@ func TestRunMySQLQueryRoot_MultiLine(t *testing.T) {
 			return []byte("row1\nrow2\n\nrow3\n"), nil
 		},
 	})
-	lines := runMySQLQueryRoot("testdb", "SELECT col FROM tbl")
+	lines, _ := runMySQLQueryRootWithError("testdb", "SELECT col FROM tbl")
 	if len(lines) != 3 {
 		t.Fatalf("expected 3 lines, got %d: %v", len(lines), lines)
 	}
@@ -659,7 +659,7 @@ func TestRunMySQLQueryRoot_PassesCorrectArgs(t *testing.T) {
 			return []byte("ok\n"), nil
 		},
 	})
-	runMySQLQueryRoot("mydb", "SELECT 1")
+	_, _ = runMySQLQueryRootWithError("mydb", "SELECT 1")
 	if gotName != "mysql" {
 		t.Errorf("expected mysql command, got %q", gotName)
 	}

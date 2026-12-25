@@ -39,7 +39,7 @@ func TestSiteurlValueStillMaliciousCoversPoisonedAddresses(t *testing.T) {
 
 func TestVerifyDBSiteurlHijackKeepsPoisonedAddressOpen(t *testing.T) {
 	withWPVerifyDiscovery(t, "alice", "alice_wp", "wp_")
-	withRootQuery(t, func(_, _ string, _ ...any) ([]string, error) {
+	withSiteQuery(t, func(_, _ string, _ ...any) ([]string, error) {
 		return []string{"https://slow.destinyfernandi.com/hos?/pret.js?l=1"}, nil
 	})
 

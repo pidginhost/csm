@@ -95,10 +95,10 @@ func TestSnapshot_Write_ProducesArchiveWithManifestAndDumps(t *testing.T) {
 			DumpSchema: func(schema string) ([]byte, error) {
 				return []byte("-- mysqldump for " + schema + "\nCREATE TRIGGER foo;"), nil
 			},
-			ListAdmins: func(schema, _ string) ([]byte, error) {
+			ListAdmins: func(SchemaTarget) ([]byte, error) {
 				return []byte("1\tadmin\tadmin@example.test\n"), nil
 			},
-			ListSessions: func(schema, _ string) ([]byte, error) {
+			ListSessions: func(SchemaTarget) ([]byte, error) {
 				return []byte("1\ta:1:{}"), nil
 			},
 			ListRecentFiles: func(_ string, _ time.Time) ([]byte, error) {
@@ -170,11 +170,11 @@ func TestSnapshot_Write_ManifestExcludesCredentials(t *testing.T) {
 			DumpSchema: func(string) ([]byte, error) {
 				return []byte("-- routines only\n"), nil
 			},
-			ListAdmins: func(string, string) ([]byte, error) {
+			ListAdmins: func(SchemaTarget) ([]byte, error) {
 				// Snapshot intentionally omits user_pass and password hash columns.
 				return []byte("1\tadmin\tadmin@example.test\n"), nil
 			},
-			ListSessions: func(string, string) ([]byte, error) { return []byte{}, nil },
+			ListSessions: func(SchemaTarget) ([]byte, error) { return []byte{}, nil },
 			ListRecentFiles: func(string, time.Time) ([]byte, error) {
 				return []byte("wp-config.php is intentionally not copied\n"), nil
 			},
@@ -209,8 +209,8 @@ func TestSnapshot_Write_ArchiveHashStableAcrossRunsForSameInputs(t *testing.T) {
 					return []SchemaTarget{{Schema: "alice_wp", TablePrefix: "wp_"}}
 				},
 				DumpSchema:      func(string) ([]byte, error) { return []byte("dump\n"), nil },
-				ListAdmins:      func(string, string) ([]byte, error) { return []byte("admin\n"), nil },
-				ListSessions:    func(string, string) ([]byte, error) { return []byte{}, nil },
+				ListAdmins:      func(SchemaTarget) ([]byte, error) { return []byte("admin\n"), nil },
+				ListSessions:    func(SchemaTarget) ([]byte, error) { return []byte{}, nil },
 				ListRecentFiles: func(string, time.Time) ([]byte, error) { return []byte{}, nil },
 			},
 		}
@@ -262,8 +262,8 @@ func TestSnapshot_Write_ContinuesWhenSchemaDumpFails(t *testing.T) {
 				}
 				return []byte("ok\n"), nil
 			},
-			ListAdmins:      func(string, string) ([]byte, error) { return []byte("admin\n"), nil },
-			ListSessions:    func(string, string) ([]byte, error) { return []byte{}, nil },
+			ListAdmins:      func(SchemaTarget) ([]byte, error) { return []byte("admin\n"), nil },
+			ListSessions:    func(SchemaTarget) ([]byte, error) { return []byte{}, nil },
 			ListRecentFiles: func(string, time.Time) ([]byte, error) { return []byte{}, nil },
 		},
 	}
@@ -308,13 +308,13 @@ func TestSnapshot_Write_ManifestIncludesSelfAudit(t *testing.T) {
 				}
 				return []byte("dump\n"), nil
 			},
-			ListAdmins: func(schema, _ string) ([]byte, error) {
-				if schema == "alice_wp2" {
+			ListAdmins: func(target SchemaTarget) ([]byte, error) {
+				if target.Schema == "alice_wp2" {
 					return nil, &errString{"admins query failed"}
 				}
 				return []byte("admin\n"), nil
 			},
-			ListSessions: func(string, string) ([]byte, error) { return []byte("sessions\n"), nil },
+			ListSessions: func(SchemaTarget) ([]byte, error) { return []byte("sessions\n"), nil },
 			ListRecentFiles: func(string, time.Time) ([]byte, error) {
 				return nil, &errString{"walk timed out"}
 			},
@@ -365,8 +365,8 @@ func TestSnapshot_Write_SchemaNameWithAtSignIsArchived(t *testing.T) {
 				}
 				return []byte("ok\n"), nil
 			},
-			ListAdmins:      func(string, string) ([]byte, error) { return []byte("admin\n"), nil },
-			ListSessions:    func(string, string) ([]byte, error) { return []byte{}, nil },
+			ListAdmins:      func(SchemaTarget) ([]byte, error) { return []byte("admin\n"), nil },
+			ListSessions:    func(SchemaTarget) ([]byte, error) { return []byte{}, nil },
 			ListRecentFiles: func(string, time.Time) ([]byte, error) { return []byte{}, nil },
 		},
 	}
@@ -395,8 +395,8 @@ func TestSnapshot_Write_InvalidSchemaTargetCannotCreateTraversalEntry(t *testing
 			DumpSchema: func(string) ([]byte, error) {
 				return []byte("must not be called\n"), nil
 			},
-			ListAdmins:   func(string, string) ([]byte, error) { return []byte("must not be called\n"), nil },
-			ListSessions: func(string, string) ([]byte, error) { return []byte("must not be called\n"), nil },
+			ListAdmins:   func(SchemaTarget) ([]byte, error) { return []byte("must not be called\n"), nil },
+			ListSessions: func(SchemaTarget) ([]byte, error) { return []byte("must not be called\n"), nil },
 		},
 	}
 	if _, _, err := s.Write(); err != nil {

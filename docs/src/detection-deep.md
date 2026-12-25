@@ -549,6 +549,14 @@ CSM does not cover account backup, cache, staging and metadata directories. Disc
 
 The `db_objects`, `admin_overlap`, `credential_reuse`, `wp_core` and plugin checks find installs the same way, and so do their fixers and re-checks. A finding raised here can therefore always be located again by the code that resolves it.
 
+`db_objects`, `admin_overlap` and `credential_reuse` read WordPress tables with the login from `wp-config.php`, on the MySQL server CSM administers. They ignore `DB_HOST`. A site whose login fails there counts as not read. Re-checks of `db_content` findings use the login and the host of the site.
+
+When several WordPress installs match a finding, CSM checks each login. For older findings without a table prefix, the same limit on secondary blogs applies as during a scan.
+
+Discovery and all queries share a 30-second limit. A timeout, incomplete discovery, a failed login or more rows than requested leaves the finding unchecked.
+
+CSM opens a site's database socket as an unprivileged user. A login that works only because CSM runs as root is refused. In a directory that other users can write to, CSM accepts only a database server that runs as `mysql` or `root`.
+
 #### Multisite
 
 The scan is multisite-aware. When `wp-config.php` declares `define('MULTISITE', true)`, CSM scans up to 100 active secondary blogs alongside the unprefixed main-site tables. The blog tables are `wp_<N>_options` / `wp_<N>_posts`, for blog IDs from `wp_blogs`.
@@ -777,7 +785,7 @@ A CMS re-check looks at every install of the account in the layouts the scanner 
 
 | Finding | Where it is re-checked |
 |---------|------------------------|
-| Administrator findings and every PrestaShop finding | They record their database host, database name and table prefix, and are re-checked only in that install. |
+| Administrator findings and every PrestaShop finding | CSM checks each login that matches the recorded database host, database name and table prefix. |
 | Joomla, Drupal, Magento, and OpenCart settings and content findings | They do not record an install, so the re-check looks at every install of that CMS on the account. |
 
 | Finding | When it resolves |
@@ -790,11 +798,12 @@ A CMS re-check looks at every install of the account in the layouts the scanner 
 A finding stays unchecked in these cases:
 
 - An install is unreadable, or the recorded database is one that no install uses.
-- The configuration cannot be read, or a query fails.
+- The configuration cannot be read, a login fails or a query fails.
+- The re-check exceeds 30 seconds, including discovery and all queries.
 - Listing the home directory or discovering installs fails.
 - The home folder holds a symlink loop, or a permission or I/O error occurs.
 
-Links in the home folder that point nowhere or to regular files are ignored. Linked folders naming the same database are checked once.
+CSM ignores links in the home folder that point nowhere or to regular files. It checks linked folders once when they use the same login and tables.
 
 Re-checks inspect every relevant database even after finding an injection, so a later query failure still leaves the finding unchecked.
 
@@ -812,6 +821,8 @@ Re-checks inspect every relevant database even after finding an injection, so a 
 - `detection.db_object_scanning` turns the check on or off.
 - `detection.db_object_allowlist` suppresses Warnings.
 - `csm db-clean --drop-object` drops an object manually.
+
+CSM lists the objects as MySQL administrator. When a trigger waits for a secret token in a display name, CSM searches the site's users for that token with the site's own login.
 
 ## CMS Scanner Support Policy
 

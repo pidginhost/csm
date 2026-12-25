@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"context"
 	"fmt"
 	"strings"
 )
@@ -20,7 +21,9 @@ func verifyDrupalSettingsInjection(message, details string) VerifyResult {
 	if name == "" {
 		return VerifyResult{Checked: false, Detail: "could not parse the config name from the finding"}
 	}
-	installs, ok := drupalVerifyInstalls(dbFindingAccount(message, details))
+	ctx, cancel := context.WithTimeout(context.Background(), dbVerifyTimeout)
+	defer cancel()
+	installs, ok := drupalVerifyInstalls(ctx, dbFindingAccount(message, details))
 	if !ok {
 		return dbVerifyNotLocatable("Drupal site")
 	}
@@ -34,7 +37,9 @@ func verifyDrupalContentInjection(message, details string) VerifyResult {
 	if entityID == "" || !isAllDigits(entityID) {
 		return VerifyResult{Checked: false, Detail: "could not parse the node id from the finding"}
 	}
-	installs, ok := drupalVerifyInstalls(dbFindingAccount(message, details))
+	ctx, cancel := context.WithTimeout(context.Background(), dbVerifyTimeout)
+	defer cancel()
+	installs, ok := drupalVerifyInstalls(ctx, dbFindingAccount(message, details))
 	if !ok {
 		return dbVerifyNotLocatable("Drupal site")
 	}
@@ -50,7 +55,9 @@ func verifyJoomlaExtensionsInjection(message, details string) VerifyResult {
 	if name == "" {
 		return VerifyResult{Checked: false, Detail: "could not parse the extension name from the finding"}
 	}
-	installs, ok := joomlaVerifyInstalls(dbFindingAccount(message, details))
+	ctx, cancel := context.WithTimeout(context.Background(), dbVerifyTimeout)
+	defer cancel()
+	installs, ok := joomlaVerifyInstalls(ctx, dbFindingAccount(message, details))
 	if !ok {
 		return dbVerifyNotLocatable("Joomla site")
 	}
@@ -65,7 +72,9 @@ func verifyJoomlaContentInjection(message, details string) VerifyResult {
 	if id == "" || !isAllDigits(id) {
 		return VerifyResult{Checked: false, Detail: "could not parse the article id from the finding"}
 	}
-	installs, ok := joomlaVerifyInstalls(dbFindingAccount(message, details))
+	ctx, cancel := context.WithTimeout(context.Background(), dbVerifyTimeout)
+	defer cancel()
+	installs, ok := joomlaVerifyInstalls(ctx, dbFindingAccount(message, details))
 	if !ok {
 		return dbVerifyNotLocatable("Joomla site")
 	}
@@ -82,7 +91,9 @@ func verifyMagentoSettingsInjection(message, details string) VerifyResult {
 	if cfgPath == "" {
 		return VerifyResult{Checked: false, Detail: "could not parse the config path from the finding"}
 	}
-	installs, ok := magentoVerifyInstalls(dbFindingAccount(message, details))
+	ctx, cancel := context.WithTimeout(context.Background(), dbVerifyTimeout)
+	defer cancel()
+	installs, ok := magentoVerifyInstalls(ctx, dbFindingAccount(message, details))
 	if !ok {
 		return dbVerifyNotLocatable("Magento site")
 	}
@@ -115,7 +126,9 @@ func verifyMagentoContentInjection(message, details string) VerifyResult {
 	if !ok || rowID == "" || !isAllDigits(rowID) {
 		return VerifyResult{Checked: false, Detail: "could not parse the affected row from the finding"}
 	}
-	installs, ok := magentoVerifyInstalls(dbFindingAccount(message, details))
+	ctx, cancel := context.WithTimeout(context.Background(), dbVerifyTimeout)
+	defer cancel()
+	installs, ok := magentoVerifyInstalls(ctx, dbFindingAccount(message, details))
 	if !ok {
 		return dbVerifyNotLocatable("Magento site")
 	}
@@ -132,7 +145,9 @@ func verifyOpenCartSettingsInjection(message, details string) VerifyResult {
 	if key == "" {
 		return VerifyResult{Checked: false, Detail: "could not parse the setting key from the finding"}
 	}
-	installs, ok := openCartVerifyInstalls(dbFindingAccount(message, details))
+	ctx, cancel := context.WithTimeout(context.Background(), dbVerifyTimeout)
+	defer cancel()
+	installs, ok := openCartVerifyInstalls(ctx, dbFindingAccount(message, details))
 	if !ok {
 		return dbVerifyNotLocatable("OpenCart site")
 	}
@@ -162,7 +177,9 @@ func verifyOpenCartContentInjection(message, details string) VerifyResult {
 	if !ok || rowID == "" || !isAllDigits(rowID) {
 		return VerifyResult{Checked: false, Detail: "could not parse the affected row from the finding"}
 	}
-	installs, ok := openCartVerifyInstalls(dbFindingAccount(message, details))
+	ctx, cancel := context.WithTimeout(context.Background(), dbVerifyTimeout)
+	defer cancel()
+	installs, ok := openCartVerifyInstalls(ctx, dbFindingAccount(message, details))
 	if !ok {
 		return dbVerifyNotLocatable("OpenCart site")
 	}
@@ -174,27 +191,18 @@ func verifyOpenCartContentInjection(message, details string) VerifyResult {
 
 // --- PrestaShop -------------------------------------------------------------
 
-// prestashopRecordedInstall finds the shop whose database the finding records.
-// An addon shop or a changed configuration can name a different database with
-// the same row ids; a finding is never cleared against another shop.
-func prestashopRecordedInstall(message, details string) (wpDBCreds, bool) {
-	installs, ok := prestashopVerifyInstalls(dbFindingAccount(message, details))
-	if !ok {
-		return wpDBCreds{}, false
-	}
-	return cmsVerifyRecordedInstall(installs, details)
-}
-
 func verifyPrestaShopSettingsInjection(message, details string) VerifyResult {
 	id := detailField(details, "Setting id")
 	if !isAllDigits(id) {
 		return VerifyResult{Checked: false, Detail: "could not parse the setting id from the finding"}
 	}
-	creds, ok := prestashopRecordedInstall(message, details)
+	ctx, cancel := context.WithTimeout(context.Background(), dbVerifyTimeout)
+	defer cancel()
+	installs, ok := cmsVerifyRecordedInstalls(ctx, prestashopVerifyInstalls, message, details)
 	if !ok {
 		return dbVerifyNotLocatable("PrestaShop site")
 	}
-	return cmsVerifyEveryInstall([]wpDBCreds{creds}, false, func(prefix string) (string, error) {
+	return cmsVerifyEveryInstall(installs, false, func(prefix string) (string, error) {
 		base, err := QuoteIdent(prefix + "configuration")
 		if err != nil {
 			return "", err
@@ -219,7 +227,9 @@ func verifyPrestaShopContentInjection(message, details string) VerifyResult {
 	if spec == nil || !isAllDigits(id) {
 		return VerifyResult{Checked: false, Detail: "could not parse the table and row id from the finding"}
 	}
-	creds, ok := prestashopRecordedInstall(message, details)
+	ctx, cancel := context.WithTimeout(context.Background(), dbVerifyTimeout)
+	defer cancel()
+	installs, ok := cmsVerifyRecordedInstalls(ctx, prestashopVerifyInstalls, message, details)
 	if !ok {
 		return dbVerifyNotLocatable("PrestaShop site")
 	}
@@ -227,7 +237,7 @@ func verifyPrestaShopContentInjection(message, details string) VerifyResult {
 	for range spec.cols {
 		args = append(args, id)
 	}
-	return cmsVerifyEveryInstall([]wpDBCreds{creds}, true, func(prefix string) (string, error) {
+	return cmsVerifyEveryInstall(installs, true, func(prefix string) (string, error) {
 		table, err := QuoteIdent(prefix + spec.table)
 		var selects []string
 		for _, col := range spec.cols {

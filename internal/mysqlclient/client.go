@@ -32,10 +32,13 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/user"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
@@ -56,6 +59,8 @@ type Creds struct {
 	Port     int
 	Socket   string
 	DBName   string
+	// admin keeps CSM's own identity on the socket. Only the root login has it.
+	admin bool
 }
 
 // dsn returns a go-sql-driver/mysql connection string. Empty Host
@@ -77,6 +82,7 @@ func (c Creds) driverConfig() *mysql.Config {
 	cfg.Loc = time.Local
 
 	cfg.Net, cfg.Addr = c.networkAddr()
+	cfg.DialFunc = c.dial
 	return cfg
 }
 
@@ -135,15 +141,140 @@ func trimIPv6Brackets(host string) string {
 func defaultUnixSocket() string {
 	candidates := []string{
 		"/var/lib/mysql/mysql.sock",
-		"/tmp/mysql.sock",
 		"/var/run/mysqld/mysqld.sock",
+		"/tmp/mysql.sock",
 	}
 	for _, p := range candidates {
-		if _, err := os.Stat(p); err == nil {
+		if _, err := os.Stat(p); err == nil && !plantedSocket(p) {
 			return p
 		}
 	}
 	return "/var/lib/mysql/mysql.sock"
+}
+
+// plantedSocket reports whether any local user could have put the socket, or
+// a link to one, at path. Whoever answers there receives the root password.
+func plantedSocket(path string) bool {
+	_, unsafe := socketDirectory(path)
+	return unsafe
+}
+
+// Resolve one name at a time. Cleaning a path before expanding a directory
+// link can make .. select a different parent than connect will use.
+func socketDirectory(path string) (shared, unsafe bool) {
+	dir := "."
+	if filepath.IsAbs(path) {
+		dir = "/"
+	}
+	var parent os.FileInfo
+	links := 0
+	pending := strings.Split(path, "/")
+	for len(pending) > 0 {
+		name := pending[0]
+		pending = pending[1:]
+		if name == "" || name == "." {
+			continue
+		}
+		next := filepath.Join(dir, name)
+		if name == ".." {
+			dir, parent = next, nil
+			continue
+		}
+		if parent == nil {
+			info, err := os.Lstat(dir)
+			if err != nil || !info.IsDir() {
+				return shared, true
+			}
+			parent = info
+		}
+		entry, err := os.Lstat(next)
+		if mode := parent.Mode(); mode.Perm()&0o022 != 0 {
+			sticky := mode&os.ModeSticky != 0
+			if err != nil || (!sticky && mode.Perm()&0o002 != 0) {
+				return true, true
+			}
+			// A sticky directory protects an existing subdirectory against
+			// other writers. A socket or link can disappear on restart.
+			if !sticky || !entry.IsDir() || !trustedSocketDir(parent) || !trustedSocketDir(entry) {
+				st, ok := entry.Sys().(*syscall.Stat_t)
+				if !ok || !databaseSocketOwner(st.Uid) {
+					return true, true
+				}
+				shared = true
+			}
+		}
+		if err != nil {
+			// Let connect report a missing socket in a private directory.
+			return shared, len(pending) != 0 || !errors.Is(err, os.ErrNotExist)
+		}
+		if entry.Mode()&os.ModeSymlink == 0 {
+			if len(pending) != 0 && !entry.IsDir() {
+				return shared, true
+			}
+			dir, parent = next, entry
+			continue
+		}
+		links++
+		if links > 40 { // Linux counts directory and leaf links together.
+			return shared, true
+		}
+		target, err := os.Readlink(next)
+		if err != nil {
+			return shared, true
+		}
+		if filepath.IsAbs(target) {
+			dir, parent = "/", nil
+		}
+		pending = append(strings.Split(target, "/"), pending...)
+	}
+	return shared, false
+}
+
+func trustedSocketDir(entry os.FileInfo) bool {
+	st, ok := entry.Sys().(*syscall.Stat_t)
+	if !ok {
+		return false
+	}
+	return int64(st.Uid) == int64(os.Geteuid()) || databaseSocketOwner(st.Uid)
+}
+
+func databaseSocketOwner(uid uint32) bool {
+	if uid == 0 {
+		return true
+	}
+	server, err := user.Lookup("mysql")
+	return err == nil && server.Uid == strconv.FormatUint(uint64(uid), 10)
+}
+
+var errUntrustedSocket = errors.New("untrusted database socket")
+
+// Check each dial, including reconnects in the administrator pool. A socket
+// can change hands after discovery, even in a sticky directory when the
+// server removes it on shutdown. Elsewhere the directory decides: a server in
+// a container runs as a user this host does not know.
+func (c Creds) dial(ctx context.Context, network, addr string) (net.Conn, error) {
+	if network != "unix" {
+		return new(net.Dialer).DialContext(ctx, network, addr)
+	}
+	shared, unsafe := socketDirectory(addr)
+	if unsafe {
+		return nil, errUntrustedSocket
+	}
+	var conn net.Conn
+	var err error
+	if c.admin {
+		conn, err = new(net.Dialer).DialContext(ctx, network, addr)
+	} else {
+		conn, err = dialSocketAsSite(ctx, addr)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if shared && !trustedSocketPeer(conn) {
+		_ = conn.Close()
+		return nil, errUntrustedSocket
+	}
+	return conn, nil
 }
 
 // PerAccountQuery opens a short-lived connection with the supplied
@@ -167,6 +298,36 @@ func PerAccountQuery(ctx context.Context, creds Creds, query string, args ...any
 	return out, nil
 }
 
+// AdminServerQuery is PerAccountQuery on the server that CSM administers,
+// whatever host the login names.
+func AdminServerQuery(ctx context.Context, creds Creds, query string, args ...any) ([]string, error) {
+	if creds.User == "" {
+		return nil, errors.New("the site's configuration has no database user")
+	}
+	creds.Host, creds.Socket, creds.Port = "", "", 0
+	// Tests that stub the query have no server to look up.
+	if getPerAccountQueryMock() == nil {
+		var err error
+		if creds.Host, err = adminServerAddr(); err != nil {
+			return nil, err
+		}
+	}
+	return PerAccountQuery(ctx, creds, query, args...)
+}
+
+// adminServerAddr is a Creds.Host for the server CSM administers.
+func adminServerAddr() (string, error) {
+	server, err := loadRootCreds()
+	if err != nil {
+		return "", err
+	}
+	network, addr := server.networkAddr()
+	if network == "unix" && !strings.HasPrefix(addr, "/") {
+		return "", errors.New("the database socket path must be absolute")
+	}
+	return addr, nil
+}
+
 // withAccount runs use on one short-lived connection that delivers at most
 // limit bytes.
 func withAccount(ctx context.Context, creds Creds, limit int, use func(context.Context, *sql.DB) error) error {
@@ -176,8 +337,7 @@ func withAccount(ctx context.Context, creds Creds, limit int, use func(context.C
 	defer abort(nil)
 	cfg := creds.driverConfig()
 	cfg.DialFunc = func(dialCtx context.Context, network, addr string) (net.Conn, error) {
-		var d net.Dialer
-		raw, err := d.DialContext(dialCtx, network, addr)
+		raw, err := creds.dial(dialCtx, network, addr)
 		if err != nil {
 			return nil, err
 		}
@@ -589,10 +749,11 @@ func (s RootSchema) Exec(ctx context.Context, stmt string, args ...any) (int64, 
 	if err != nil {
 		return 0, err
 	}
-	db, err := sql.Open("mysql", creds.dsn())
+	connector, err := mysql.NewConnector(creds.driverConfig())
 	if err != nil {
 		return 0, fmt.Errorf("mysqlclient: open %s: %w", s.Name, err)
 	}
+	db := sql.OpenDB(connector)
 	defer func() { _ = db.Close() }()
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(0)
@@ -690,10 +851,11 @@ func rootSingleton() (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("mysql", creds.dsn())
+	connector, err := mysql.NewConnector(creds.driverConfig())
 	if err != nil {
 		return nil, fmt.Errorf("mysqlclient: root open: %w", err)
 	}
+	db := sql.OpenDB(connector)
 	// Conservative pool: root scans run at most a few queries per
 	// minute, sharing one idle connection is plenty.
 	db.SetMaxOpenConns(2)
@@ -724,7 +886,7 @@ func loadRootCreds() (Creds, error) {
 	path := rootPath
 	rootMu.Unlock()
 
-	creds := Creds{User: "root"}
+	creds := Creds{User: "root", admin: true}
 
 	// #nosec G304 -- path is operator-configured at init time, not
 	// attacker-controlled.

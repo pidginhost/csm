@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -92,5 +94,59 @@ func TestLoginRequiresUnambiguousGrants(t *testing.T) {
 	t.Cleanup(func() { SetPerAccountQueryForTest(nil) })
 	if _, err := CheckLoginPrivileges(t.Context(), "site", pass, "site_db", "SELECT", "DELETE"); err == nil || !strings.Contains(err.Error(), "overlapping") {
 		t.Errorf("expected overlapping grant refusal, got %v", err)
+	}
+}
+
+// Any local user can create a socket in /tmp and would receive the root
+// password from whoever connects.
+func TestSocketFromAnotherUserIsNotTheDatabase(t *testing.T) {
+	uid := os.Getuid()
+	if uid == 0 {
+		uid = 12345
+	}
+	dir := t.TempDir()
+	socket := filepath.Join(dir, "mysql.sock")
+	for name, link := range map[string]bool{"socket": false, "link": true} {
+		_ = os.Remove(socket)
+		if link {
+			if err := os.Symlink("/", socket); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := os.WriteFile(socket, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if os.Getuid() == 0 {
+			if err := os.Lchown(socket, uid, uid); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for mode, planted := range map[os.FileMode]bool{0o755: false, 0o777: true, 0o777 | os.ModeSticky: true} {
+			if err := os.Chmod(dir, mode); err != nil { // #nosec G302 -- the shared directory under test.
+				t.Fatal(err)
+			}
+			if got := plantedSocket(socket); got != planted {
+				t.Errorf("%s of another user in a directory with mode %v: planted=%v, want %v", name, mode, got, planted)
+			}
+		}
+		if os.Getuid() == 0 {
+			if err := errors.Join(os.Lchown(socket, 0, 0), os.Chmod(dir, 0o777|os.ModeSticky)); err != nil { // #nosec G302 -- the shared directory under test.
+				t.Fatal(err)
+			}
+			if plantedSocket(socket) {
+				t.Errorf("%s of root in a sticky directory is refused", name)
+			}
+		}
+	}
+}
+
+// A relative path would become the name of a host on the network, which then
+// receives the login.
+func TestAdminServerQueryRefusesRelativeSocket(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "my.cnf")
+	writeRootCnf(t, path, "[client]\nsocket=mysql.sock\n")
+	SetRootCnfPath(path)
+	t.Cleanup(func() { SetRootCnfPath("/root/.my.cnf") })
+	if _, err := AdminServerQuery(t.Context(), Creds{User: "u", Password: "p", DBName: "d"}, "SELECT 1"); err == nil || !strings.Contains(err.Error(), "must be absolute") {
+		t.Errorf("err = %v", err)
 	}
 }

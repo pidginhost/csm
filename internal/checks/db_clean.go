@@ -478,15 +478,10 @@ func resolveTablePrefix(creds wpDBCreds) (string, bool) {
 	return prefix, true
 }
 
-// runMySQLQueryRoot runs a MySQL query using root credentials from
-// /root/.my.cnf (no explicit user/password args).
-func runMySQLQueryRoot(dbName, query string) []string {
-	rows, _ := runMySQLQueryRootWithError(dbName, query)
-	return rows
-}
-
-func runMySQLQueryRootWithError(dbName, query string) ([]string, error) {
-	rows, err := mysqlclient.RootQuerySchema(context.Background(), dbName, query)
+// runMySQLQueryRootWithError queries as administrator. It must never read an
+// account's table or view, which can run SQL of the account.
+func runMySQLQueryRootWithError(dbName, query string, args ...any) ([]string, error) {
+	rows, err := mysqlclient.RootQuerySchema(context.Background(), dbName, query, args...)
 	if err != nil {
 		return nil, err
 	}

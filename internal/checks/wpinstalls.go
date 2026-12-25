@@ -171,6 +171,10 @@ func lookupWPInstalls(ctx context.Context, account string) wpDiscovery {
 		return cached
 	}
 	d := discoverWPInstalls(ctx, account)
+	// A cancelled consumer must not leave a partial walk for the next check.
+	if ctx.Err() != nil {
+		return wpDiscovery{incomplete: true}
+	}
 	cache.byAccount[key] = d
 	return d
 }
@@ -180,13 +184,16 @@ func lookupWPInstalls(ctx context.Context, account string) wpDiscovery {
 // roots no walk can predict, and the walk reaches roots the panel has stopped
 // serving but whose database is still live.
 func discoverWPInstalls(ctx context.Context, account string) wpDiscovery {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	scope := account
 	if scope == "" {
 		scope = AccountFromContext(ctx)
 	}
 
 	var d wpDiscovery
-	if scope != "" && (!validAccountName.MatchString(scope) || accountHomeDir(scope) == "") {
+	if ctx.Err() != nil || (scope != "" && (!validAccountName.MatchString(scope) || accountHomeDir(scope) == "")) {
 		d.incomplete = true
 		return d
 	}
@@ -242,6 +249,9 @@ func discoverWPInstalls(ctx context.Context, account string) wpDiscovery {
 	// authoritative for served roots and reaches layouts the home walk below
 	// cannot see, so it is consulted first.
 	vhostData, vhostErr := osFS.ReadFile(userdataDomainsPath)
+	if ctx.Err() != nil {
+		return wpDiscovery{incomplete: true}
+	}
 	domainMapComplete := false
 	switch {
 	case vhostErr == nil:
@@ -254,6 +264,9 @@ func discoverWPInstalls(ctx context.Context, account string) wpDiscovery {
 		}
 		domainOwners := make(map[string]string, len(vhosts))
 		for _, vh := range vhosts {
+			if ctx.Err() != nil {
+				return wpDiscovery{incomplete: true}
+			}
 			root := filepath.Clean(vh.docroot)
 			if !docrootBelongsToCPanelUser(root, vh.user) {
 				d.incomplete = true
@@ -306,6 +319,9 @@ func discoverWPInstalls(ctx context.Context, account string) wpDiscovery {
 	case vhostMapFailureIsIncomplete(vhostErr):
 		d.incomplete = true
 	}
+	if ctx.Err() != nil {
+		return wpDiscovery{incomplete: true}
+	}
 	if domainMapComplete {
 		d.panelDomains = panelDomains
 	}
@@ -347,11 +363,17 @@ func discoverWPInstalls(ctx context.Context, account string) wpDiscovery {
 		filepath.Join(globScope, "public_html", "*", "wp-config.php"),
 		filepath.Join(globScope, "*", "wp-config.php"),
 	} {
+		if ctx.Err() != nil {
+			return wpDiscovery{incomplete: true}
+		}
 		matches, err := accountHomeGlob(pattern)
 		if err != nil {
 			d.incomplete = true
 		}
 		for _, match := range matches {
+			if ctx.Err() != nil {
+				return wpDiscovery{incomplete: true}
+			}
 			// A symlinked document root (cPanel's www -> public_html) resolves
 			// to its target first, so one install is not discovered twice and
 			// an alias is not mistaken for a directory that is never a root.
@@ -371,6 +393,9 @@ func discoverWPInstalls(ctx context.Context, account string) wpDiscovery {
 			}
 			add(path, "", state, true)
 		}
+	}
+	if ctx.Err() != nil {
+		return wpDiscovery{incomplete: true}
 	}
 	return d
 }

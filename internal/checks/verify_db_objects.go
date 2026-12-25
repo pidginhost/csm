@@ -13,18 +13,8 @@ import (
 // finding. The object re-checks re-read the object's CURRENT body from
 // INFORMATION_SCHEMA (not the truncated copy stored in the finding details) and
 // re-run the same malware classifier the detector used, so a partially-cleaned
-// object is never mistaken for a fixed one. All queries run as root and any
-// failure returns Checked:false.
-
-// runDBVerifyQueryRootGlobal runs a root query with no pinned default schema,
-// for INFORMATION_SCHEMA lookups whose WHERE clause already scopes the schema.
-// If the account database was dropped entirely, the object is gone with it and
-// the query simply returns zero rows -- the correct "resolved" signal.
-func runDBVerifyQueryRootGlobal(query string, args ...any) ([]string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), dbVerifyTimeout)
-	defer cancel()
-	return mysqlclient.RootQuery(ctx, query, args...)
-}
+// object is never mistaken for a fixed one. Only the catalog queries run as root.
+// Any failure returns Checked:false.
 
 // verifyDBObject re-checks an unexpected/malicious trigger, event, procedure, or
 // function. For the unexpected tier any surviving object keeps the finding
@@ -37,8 +27,10 @@ func verifyDBObject(details string, malicious bool) VerifyResult {
 	if schema == "" || name == "" || !IsDBObjectKind(kind) {
 		return VerifyResult{Checked: false, Detail: "could not parse the database object from the finding"}
 	}
-	body, present, err := fetchDBObjectBody(schema, dbObjectKind(kind), name)
-	if err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), dbVerifyTimeout)
+	defer cancel()
+	body, present, err := fetchDBObjectBody(ctx, schema, dbObjectKind(kind), name)
+	if err != nil || ctx.Err() != nil {
 		return dbVerifyQueryError()
 	}
 	if !present {
@@ -47,7 +39,11 @@ func verifyDBObject(details string, malicious bool) VerifyResult {
 	if !malicious {
 		return VerifyResult{Checked: true, Resolved: false, Detail: fmt.Sprintf("%s %q is still present", kind, name)}
 	}
-	if bodyHasMalwarePattern(body) {
+	matched := bodyHasMalwarePattern(body)
+	if ctx.Err() != nil {
+		return dbVerifyQueryError()
+	}
+	if matched {
 		return VerifyResult{Checked: true, Resolved: false, Detail: fmt.Sprintf("%s %q still matches a malware pattern", kind, name)}
 	}
 	return VerifyResult{Checked: true, Resolved: true, Detail: fmt.Sprintf("%s %q no longer matches a malware pattern", kind, name)}
@@ -56,7 +52,7 @@ func verifyDBObject(details string, malicious bool) VerifyResult {
 // fetchDBObjectBody returns the current definition body of one database object
 // and whether it still exists. The object name and schema are passed as bound
 // parameters so a malformed finding cannot inject into the lookup.
-func fetchDBObjectBody(schema string, kind dbObjectKind, name string) (body string, present bool, err error) {
+func fetchDBObjectBody(ctx context.Context, schema string, kind dbObjectKind, name string) (body string, present bool, err error) {
 	var query string
 	var args []any
 	switch kind {
@@ -76,7 +72,7 @@ func fetchDBObjectBody(schema string, kind dbObjectKind, name string) (body stri
 	default:
 		return "", false, fmt.Errorf("unknown object kind")
 	}
-	rows, err := runDBVerifyQueryRootGlobal(query, args...)
+	rows, err := mysqlclient.RootQuery(ctx, query, args...)
 	if err != nil {
 		return "", false, err
 	}
@@ -107,7 +103,9 @@ func verifyDBMagicTokenUser(message, details string) VerifyResult {
 	if !ok {
 		return VerifyResult{Checked: false, Detail: "could not parse the WordPress table prefix from the finding"}
 	}
-	prefix, ok = locateDBMagicTokenUserPrefix(dbFindingAccount(message, details), schema, prefix)
+	ctx, cancel := context.WithTimeout(context.Background(), dbVerifyTimeout)
+	defer cancel()
+	sites, ok := wpVerifySites(ctx, dbFindingAccount(message, details), schema, prefix, false)
 	if !ok {
 		return dbVerifyNotLocatable("WordPress site")
 	}
@@ -115,16 +113,24 @@ func verifyDBMagicTokenUser(message, details string) VerifyResult {
 	if err != nil {
 		return VerifyResult{Checked: false, Detail: "could not validate the WordPress users table from the finding"}
 	}
-	rows, err := runDBVerifyQueryRoot(schema,
-		fmt.Sprintf("SELECT ID FROM %s WHERE ID = ? AND display_name LIKE ?", table),
-		userID, "%"+token+"%")
-	if err != nil {
-		return dbVerifyQueryError()
+	// The scan found the user on the server CSM administers.
+	matched := false
+	for _, site := range sites {
+		if ctx.Err() != nil {
+			return dbVerifyQueryError()
+		}
+		rows, err := mysqlclient.AdminServerQuery(site.queryCtx, site.siteLogin(),
+			fmt.Sprintf("SELECT ID FROM %s WHERE ID = ? AND display_name LIKE ?", table),
+			userID, "%"+token+"%")
+		if err != nil || ctx.Err() != nil {
+			return dbVerifyQueryError()
+		}
+		matched = matched || len(rows) > 0
 	}
-	if len(rows) == 0 {
-		return VerifyResult{Checked: true, Resolved: true, Detail: "the flagged user no longer carries the backdoor activation token"}
+	if matched {
+		return VerifyResult{Checked: true, Resolved: false, Detail: "the flagged user still carries the backdoor activation token"}
 	}
-	return VerifyResult{Checked: true, Resolved: false, Detail: "the flagged user still carries the backdoor activation token"}
+	return VerifyResult{Checked: true, Resolved: true, Detail: "the flagged user no longer carries the backdoor activation token"}
 }
 
 func dbMagicTokenUserID(details string) (string, bool) {
@@ -161,12 +167,4 @@ func validDBMagicTokenTablePrefix(prefix string) (string, bool) {
 		return "", false
 	}
 	return prefix, true
-}
-
-func locateDBMagicTokenUserPrefix(account, schema, prefix string) (string, bool) {
-	prefixes, ok := findWPVerifyPrefixes(account, schema, "Table prefix: "+prefix)
-	if !ok || len(prefixes) != 1 {
-		return "", false
-	}
-	return prefixes[0], true
 }
