@@ -187,6 +187,18 @@ func TestHelperRecursionDepthIsAVisibleGap(t *testing.T) {
 	}
 }
 
+// Only the recursion that never settles is cut. Other calls are still followed.
+func TestHelperRecursionDepthKeepsOtherCalls(t *testing.T) {
+	const deep = " function more($u,$a) { if ($x) return more($u,[$a,$u]); return file_get_contents($u); } eval(more($y,[])); "
+	const plain = " function get($u) { return file_get_contents($u); } eval(get('" + testURL + "')); "
+	for _, src := range []string{deep + plain, plain + deep} {
+		r := Analyze(context.Background(), []byte("<?php"+src))
+		if !slices.ContainsFunc(r.Results, func(x Result) bool { return x.Basis == BasisCallArgument }) {
+			t.Errorf("%s\nthe other call is lost: %+v", src, r)
+		}
+	}
+}
+
 // Two unpacked lists can differ only in what was appended to them.
 func TestRepeatKeySeesAppendedValues(t *testing.T) {
 	root, _, _ := parseSource([]byte("<?php ;"))

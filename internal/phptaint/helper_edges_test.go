@@ -40,6 +40,7 @@ func TestHelperSpreadDefaults(t *testing.T) {
 	requireHelperFlow(t, ConfidenceHigh, map[string]string{
 		"conditional named write":   def + "$a=[];if($x) $a['u']='/local';eval(@get(...$a));",
 		"conditional append":        def + "$a=[];if($x) $a[]='/local';eval(@get(...$a));",
+		"empty, deeply nested":      def + "eval(@get(..." + strings.Repeat("[...", 12) + "[]" + strings.Repeat("]", 12) + "));",
 		"optional nested spread":    def + "eval(@get(...[...($flag?[]:['/a'])]));",
 		"default on shorter spread": two + "eval(@get(...[...($flag?[]:['/a']),'/b']));",
 	})
