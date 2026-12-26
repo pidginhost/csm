@@ -44,10 +44,19 @@ const (
 	// maxHiddenLinkSiteURLBytes prevents a poisoned site address from making
 	// the otherwise bounded candidate query return an attacker-sized value.
 	maxHiddenLinkSiteURLBytes = 4 * 1024
+	// A value above maxHiddenLinkValueBytes is read whole, one at a time.
+	// maxHiddenLinkFullBytes bounds one such value and maxHiddenLinkFullTotal
+	// all of them in one table, because each scan transfers them again.
+	maxHiddenLinkFullBytes = 8 << 20
+	maxHiddenLinkFullTotal = 2 * maxHiddenLinkFullBytes
+	maxHiddenLinkLargeRows = maxHiddenLinkFullTotal / maxHiddenLinkValueBytes
 	// maxHiddenLinkNodes bounds one row's parsed markup. The walk is iterative
 	// so nesting cannot exhaust the stack, but a hostile row must not be able
-	// to spend unbounded time either.
-	maxHiddenLinkNodes = 200000
+	// to spend unbounded time either. Dense ordinary markup of the largest
+	// value read stays below it. maxHiddenLinkDepth bounds the memory spent on
+	// elements left open.
+	maxHiddenLinkNodes = 1000000
+	maxHiddenLinkDepth = 200000
 	// maxHiddenLinkHostsShown bounds the hosts named in the finding.
 	maxHiddenLinkHostsShown = 12
 	// maxHiddenLinkRowsShown bounds the rows named in the finding.
@@ -174,6 +183,24 @@ type hiddenLinkHit struct {
 	multiDomain bool
 	// spammy records gambling or pharmacy vocabulary in the hidden anchors.
 	spammy bool
+	// truncated records markup past a parser limit, which was not examined.
+	truncated bool
+}
+
+// hiddenLinkLargeCondition selects values too large for the sampled windows
+// that could hold a hidden link anywhere. A link needs an href and hiding it
+// needs a style, and HTML cannot encode either attribute name.
+func hiddenLinkLargeCondition(column string) string {
+	return fmt.Sprintf("OCTET_LENGTH(%[1]s) > %[2]d AND "+
+		"LOCATE('href', CAST(LOWER(%[1]s) AS BINARY)) > 0 AND LOCATE('style', CAST(LOWER(%[1]s) AS BINARY)) > 0",
+		column, maxHiddenLinkValueBytes)
+}
+
+// hiddenLinkRowCondition selects the rows whose samples are worth parsing. A
+// large value without any link would only spend the budget for full reads.
+func hiddenLinkRowCondition(column string, commented bool) string {
+	return fmt.Sprintf("(OCTET_LENGTH(%s) <= %d OR (%s)) AND %s",
+		column, maxHiddenLinkValueBytes, hiddenLinkLargeCondition(column), hiddenLinkCandidateCondition(column, commented))
 }
 
 // hiddenOffsiteLinks reports the off-site hosts linked from inside a container
@@ -209,6 +236,9 @@ func hiddenOffsiteLinksForSites(markup string, siteHosts []string) hiddenLinkHit
 		offScreen        bool
 	}
 	var stack []openElement
+	// open counts the stacked names, so an end tag without a match does not
+	// search the whole stack.
+	open := make(map[string]int)
 	inherited := func() openElement {
 		if len(stack) == 0 {
 			return openElement{}
@@ -255,7 +285,11 @@ func hiddenOffsiteLinksForSites(markup string, siteHosts []string) hiddenLinkHit
 		anchorDepth = -1
 	}
 	popOpenElement := func(name string) {
+		if open[name] == 0 {
+			return
+		}
 		for i := len(stack) - 1; i >= 0; i-- {
+			open[stack[i].name]--
 			if stack[i].name != name {
 				continue
 			}
@@ -268,7 +302,7 @@ func hiddenOffsiteLinksForSites(markup string, siteHosts []string) hiddenLinkHit
 	}
 
 	z := html.NewTokenizer(strings.NewReader(markup))
-	for tokens := 0; tokens < maxHiddenLinkNodes; tokens++ {
+	for tokens := 0; tokens < maxHiddenLinkNodes && len(stack) < maxHiddenLinkDepth; tokens++ {
 		switch z.Next() {
 		case html.ErrorToken:
 			closeAnchor()
@@ -339,6 +373,7 @@ func hiddenOffsiteLinksForSites(markup string, siteHosts []string) hiddenLinkHit
 			if !voidHTMLElements[name] {
 				state.name = name
 				stack = append(stack, state)
+				open[name]++
 			}
 		case html.EndTagToken:
 			name, _, _ := tokenAttrs(z)
@@ -351,6 +386,7 @@ func hiddenOffsiteLinksForSites(markup string, siteHosts []string) hiddenLinkHit
 		}
 	}
 	closeAnchor()
+	hit.truncated = true
 	sort.Strings(hit.hosts)
 	sort.Strings(hit.domains)
 	return hit
@@ -627,15 +663,20 @@ func checkWPHiddenLinks(user string, creds wpDBCreds, prefix string) []alert.Fin
 	}
 
 	rows := make([]hiddenLinkRow, 0, len(optionRows))
-	for _, row := range optionRows {
-		if hit := hiddenOffsiteLinkSamples(row, siteHosts); len(hit.hosts) > 0 {
-			rows = append(rows, hiddenLinkRow{label: "option " + strconv.Quote(row.label), hit: hit})
+	inspect := func(kind string, row hiddenLinkSource) {
+		hit := hiddenOffsiteLinkSamples(row, siteHosts)
+		if hit.truncated {
+			markCheckIncomplete(creds.queryCtx, "db_content")
+		}
+		if len(hit.hosts) > 0 {
+			rows = append(rows, hiddenLinkRow{label: kind + " " + strconv.Quote(row.label), hit: hit})
 		}
 	}
+	for _, row := range optionRows {
+		inspect("option", row)
+	}
 	for _, row := range hiddenLinkPostRows(creds, prefix) {
-		if hit := hiddenOffsiteLinkSamples(row, siteHosts); len(hit.hosts) > 0 {
-			rows = append(rows, hiddenLinkRow{label: "post " + strconv.Quote(row.label), hit: hit})
-		}
+		inspect("post", row)
 	}
 	return buildHiddenLinkFindings(user, creds, prefix, rows)
 }
@@ -645,6 +686,48 @@ type hiddenLinkSource struct {
 	markup     string
 	tailMarkup string
 	valueBytes int
+}
+
+// hiddenLinkLargeRows replaces the samples of large values with the whole
+// value. A value it cannot read keeps its samples and leaves the scan
+// incomplete.
+type hiddenLinkLargeRows struct {
+	creds  wpDBCreds
+	table  string
+	column string
+	budget int
+	seen   map[string]bool
+}
+
+func newHiddenLinkLargeRows(creds wpDBCreds, table, column string) *hiddenLinkLargeRows {
+	return &hiddenLinkLargeRows{creds: creds, table: table, column: column, budget: maxHiddenLinkFullTotal, seen: make(map[string]bool)}
+}
+
+// read returns source with its whole value. where selects the row by its key.
+// A row the candidate query returned twice reports false the second time.
+func (l *hiddenLinkLargeRows) read(source hiddenLinkSource, where string) (hiddenLinkSource, bool) {
+	if l.seen[where] {
+		return source, false
+	}
+	l.seen[where] = true
+	if source.valueBytes <= maxHiddenLinkFullBytes && source.valueBytes <= l.budget {
+		l.budget -= source.valueBytes
+		rows := runMySQLQuery(l.creds, fmt.Sprintf(
+			"SELECT OCTET_LENGTH(%[1]s), CAST(%[1]s AS BINARY), 'full' FROM %[2]s WHERE %[3]s AND OCTET_LENGTH(%[1]s) <= %[4]d LIMIT 1",
+			l.column, l.table, where, source.valueBytes))
+		if len(rows) == 1 {
+			parts := strings.SplitN(rows[0], "\t", 3)
+			if len(parts) == 3 {
+				value := mysqlclient.BatchUnescape(parts[1])
+				if size, err := strconv.Atoi(parts[0]); err == nil && size == len(value) {
+					source.markup, source.tailMarkup, source.valueBytes = value, "", size
+					return source, true
+				}
+			}
+		}
+	}
+	markCheckIncomplete(l.creds.queryCtx, "db_content")
+	return source, true
 }
 
 func hiddenOffsiteLinkSamples(source hiddenLinkSource, siteHosts []string) hiddenLinkHit {
@@ -671,6 +754,7 @@ func mergeHiddenLinkHits(left, right hiddenLinkHit) hiddenLinkHit {
 		offScreen:   left.offScreen || right.offScreen,
 		multiDomain: left.multiDomain || right.multiDomain,
 		spammy:      left.spammy || right.spammy,
+		truncated:   left.truncated || right.truncated,
 	}
 	for _, values := range [][]string{left.hosts, right.hosts} {
 		for _, value := range values {
@@ -729,16 +813,20 @@ func hiddenLinkOptionRows(creds wpDBCreds, prefix string) ([]string, []hiddenLin
 				"WHERE option_name IN ('siteurl', 'home') LIMIT 4) UNION ALL "+
 				"(SELECT 'opt', option_name, LEFT(CAST(option_value AS BINARY), %d), "+
 				"RIGHT(CAST(option_value AS BINARY), %d), OCTET_LENGTH(option_value), 'opt' FROM %soptions "+
+				"WHERE %s LIMIT %d) UNION ALL "+
+				"(SELECT 'big', option_name, '', '', OCTET_LENGTH(option_value), 'big' FROM %soptions "+
 				"WHERE %s LIMIT %d)",
 			maxHiddenLinkSiteURLBytes, prefix, maxHiddenLinkSampleBytes, maxHiddenLinkSampleBytes, prefix,
-			hiddenLinkCandidateCondition("option_value", commented), maxHiddenLinkRows+1)
+			hiddenLinkRowCondition("option_value", commented), maxHiddenLinkRows+1,
+			prefix, hiddenLinkLargeCondition("option_value"), maxHiddenLinkLargeRows+1)
 	}
+	large := newHiddenLinkLargeRows(creds, prefix+"options", "option_value")
 
 	var siteHosts []string
 	seenSiteHosts := make(map[string]bool)
 	var out []hiddenLinkSource
 	rows := runHiddenLinkCandidateQuery(creds, query)
-	optionRowsSeen := 0
+	optionRowsSeen, largeRowsSeen := 0, 0
 	truncated := false
 	for _, line := range rows {
 		// Column separators are literal tabs while tabs and newlines inside a
@@ -751,7 +839,13 @@ func hiddenLinkOptionRows(creds wpDBCreds, prefix string) ([]string, []hiddenLin
 			continue
 		}
 		kind := strings.TrimSpace(parts[0])
-		if kind != "site" {
+		if kind == "big" {
+			largeRowsSeen++
+			if largeRowsSeen > maxHiddenLinkLargeRows {
+				markCheckIncomplete(creds.queryCtx, "db_content")
+				continue
+			}
+		} else if kind != "site" {
 			optionRowsSeen++
 			if optionRowsSeen > maxHiddenLinkRows {
 				if !truncated {
@@ -787,6 +881,14 @@ func hiddenLinkOptionRows(creds wpDBCreds, prefix string) ([]string, []hiddenLin
 			continue
 		}
 		tailMarkup := mysqlclient.BatchUnescape(parts[3])
+		source := hiddenLinkSource{label: name, markup: value, tailMarkup: tailMarkup, valueBytes: valueBytes}
+		where := fmt.Sprintf("option_name = _utf8mb4 X'%x'", mysqlclient.BatchUnescape(parts[1]))
+		if kind == "big" {
+			if whole, ok := large.read(source, where); ok {
+				out = append(out, whole)
+			}
+			continue
+		}
 		expectedSampleBytes := valueBytes
 		if expectedSampleBytes > maxHiddenLinkSampleBytes {
 			expectedSampleBytes = maxHiddenLinkSampleBytes
@@ -796,11 +898,9 @@ func hiddenLinkOptionRows(creds wpDBCreds, prefix string) ([]string, []hiddenLin
 			continue
 		}
 		if valueBytes > maxHiddenLinkValueBytes {
-			markCheckIncomplete(creds.queryCtx, "db_content")
+			source, _ = large.read(source, where)
 		}
-		out = append(out, hiddenLinkSource{
-			label: name, markup: value, tailMarkup: tailMarkup, valueBytes: valueBytes,
-		})
+		out = append(out, source)
 	}
 	return siteHosts, out
 }
@@ -808,23 +908,35 @@ func hiddenLinkOptionRows(creds wpDBCreds, prefix string) ([]string, []hiddenLin
 func hiddenLinkPostRows(creds wpDBCreds, prefix string) []hiddenLinkSource {
 	query := func(commented bool) string {
 		return fmt.Sprintf(
-			"SELECT ID, LEFT(CAST(post_content AS BINARY), %d), "+
+			"(SELECT ID, LEFT(CAST(post_content AS BINARY), %d), "+
 				"RIGHT(CAST(post_content AS BINARY), %d), OCTET_LENGTH(post_content), 'post' "+
 				"FROM %sposts WHERE post_status = 'publish' "+
-				"AND post_type NOT IN (%s) AND %s LIMIT %d",
+				"AND post_type NOT IN (%s) AND %s LIMIT %d) UNION ALL "+
+				"(SELECT ID, '', '', OCTET_LENGTH(post_content), 'big' "+
+				"FROM %sposts WHERE post_status = 'publish' "+
+				"AND post_type NOT IN (%s) AND %s LIMIT %d)",
 			maxHiddenLinkSampleBytes, maxHiddenLinkSampleBytes, prefix,
-			nonScannablePostTypesSQLList(), hiddenLinkCandidateCondition("post_content", commented), maxHiddenLinkRows+1)
+			nonScannablePostTypesSQLList(), hiddenLinkRowCondition("post_content", commented), maxHiddenLinkRows+1,
+			prefix, nonScannablePostTypesSQLList(), hiddenLinkLargeCondition("post_content"), maxHiddenLinkLargeRows+1)
 	}
 
 	rows := runHiddenLinkCandidateQuery(creds, query)
-	if len(rows) > maxHiddenLinkRows {
-		markCheckIncomplete(creds.queryCtx, "db_content")
-		rows = rows[:maxHiddenLinkRows]
-	}
+	large := newHiddenLinkLargeRows(creds, prefix+"posts", "post_content")
+	sampledRows, largeRows := 0, 0
 	out := make([]hiddenLinkSource, 0, len(rows))
 	for _, line := range rows {
 		parts := strings.SplitN(strings.TrimRight(line, "\r\n"), "\t", 5)
 		if len(parts) != 5 {
+			markCheckIncomplete(creds.queryCtx, "db_content")
+			continue
+		}
+		big := parts[4] == "big"
+		seen, limit := &sampledRows, maxHiddenLinkRows
+		if big {
+			seen, limit = &largeRows, maxHiddenLinkLargeRows
+		}
+		*seen++
+		if *seen > limit {
 			markCheckIncomplete(creds.queryCtx, "db_content")
 			continue
 		}
@@ -833,6 +945,25 @@ func hiddenLinkPostRows(creds wpDBCreds, prefix string) []hiddenLinkSource {
 		valueBytes, err := strconv.Atoi(strings.TrimSpace(parts[3]))
 		if err != nil || valueBytes < 0 {
 			markCheckIncomplete(creds.queryCtx, "db_content")
+			continue
+		}
+		source := hiddenLinkSource{
+			label:      strings.TrimSpace(mysqlclient.BatchUnescape(parts[0])),
+			markup:     markup,
+			tailMarkup: tailMarkup,
+			valueBytes: valueBytes,
+		}
+		if big || valueBytes > maxHiddenLinkValueBytes {
+			if _, err = strconv.ParseUint(source.label, 10, 64); err != nil {
+				markCheckIncomplete(creds.queryCtx, "db_content")
+				continue
+			}
+		}
+		where := "ID = " + source.label
+		if big {
+			if whole, ok := large.read(source, where); ok {
+				out = append(out, whole)
+			}
 			continue
 		}
 		expectedSampleBytes := valueBytes
@@ -844,14 +975,9 @@ func hiddenLinkPostRows(creds wpDBCreds, prefix string) []hiddenLinkSource {
 			continue
 		}
 		if valueBytes > maxHiddenLinkValueBytes {
-			markCheckIncomplete(creds.queryCtx, "db_content")
+			source, _ = large.read(source, where)
 		}
-		out = append(out, hiddenLinkSource{
-			label:      strings.TrimSpace(mysqlclient.BatchUnescape(parts[0])),
-			markup:     markup,
-			tailMarkup: tailMarkup,
-			valueBytes: valueBytes,
-		})
+		out = append(out, source)
 	}
 	return out
 }

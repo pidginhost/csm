@@ -687,6 +687,7 @@ A snippet that already matched a malware signature carries the cloak as a bounde
 - Corroboration counts registrable domains within one hidden container, not hostnames across a whole row. Multiple subdomains of one linked domain count as one target.
 - The scan is skipped when `siteurl`/`home` cannot be read, since every absolute link would then look external.
 - Markup is tokenized, not parsed into a tree. Nesting the injection past a tree parser's open-element limit does not hide it.
+- CSM reads large posts and options in full, one at a time and up to a limit per scan. When one does not fit, CSM checks its start and end and reports `incomplete_content`.
 
 #### Hostname-keyed options and doorway sitemap routes
 
