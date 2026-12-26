@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/pidginhost/csm/internal/alert"
@@ -55,8 +56,10 @@ func CheckDNSConnections(ctx context.Context, cfg *config.Config, _ *state.Store
 	allowed := make(map[string]bool)
 	allowed["127.0.0.1"] = true
 	allowed["0.0.0.0"] = true
+	allowed["::1"] = true
+	allowed["::"] = true
 	for _, r := range resolvers {
-		allowed[r] = true
+		allowed[canonicalIP(r)] = true
 	}
 
 	// Build a set of UIDs belonging to DNS server processes (named, unbound,
@@ -64,14 +67,20 @@ func CheckDNSConnections(ctx context.Context, cfg *config.Config, _ *state.Store
 	// on every loop iteration.
 	dnsServerUIDs := resolveDNSServerUIDs()
 
-	// Parse /proc/net/tcp for connections to port 53
+	// Parse /proc/net/tcp and tcp6 for connections to port 53
 	data, err := osFS.ReadFile("/proc/net/tcp")
 	if err != nil {
 		markCheckIncomplete(ctx, "dns_connections")
 		return nil
 	}
 
-	for _, line := range strings.Split(string(data), "\n") {
+	// A host with IPv6 turned off has no tcp6 file.
+	data6, err := osFS.ReadFile("/proc/net/tcp6")
+	markScanReadError(ctx, "dns_connections", err)
+
+	lines := strings.Split(string(data), "\n")
+	for i, line := range slices.Concat(lines, strings.Split(string(data6), "\n")) {
+		ipv6 := i >= len(lines)
 		fields := strings.Fields(line)
 		if len(fields) < 8 || fields[0] == "sl" {
 			continue
@@ -82,7 +91,7 @@ func CheckDNSConnections(ctx context.Context, cfg *config.Config, _ *state.Store
 			continue
 		}
 
-		remoteIP, remotePort := parseHexAddr(fields[2])
+		remoteIP, remotePort := procSocketAddr(fields[2], ipv6)
 		if remotePort != 53 {
 			continue
 		}
@@ -102,12 +111,12 @@ func CheckDNSConnections(ctx context.Context, cfg *config.Config, _ *state.Store
 			continue
 		}
 
-		_, localPort := parseHexAddr(fields[1])
+		_, localPort := procSocketAddr(fields[1], ipv6)
 		findings = append(findings, alert.Finding{
 			Severity: alert.High,
 			Check:    "dns_connection",
 			Message:  fmt.Sprintf("DNS connection to non-configured resolver: %s", remoteIP),
-			Details:  fmt.Sprintf("Local port: %d, Remote: %s:53\nConfigured resolvers: %s", localPort, remoteIP, strings.Join(resolvers, ", ")),
+			Details:  fmt.Sprintf("Local port: %d, Remote: %s\nConfigured resolvers: %s", localPort, net.JoinHostPort(remoteIP, "53"), strings.Join(resolvers, ", ")),
 		})
 	}
 

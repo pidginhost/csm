@@ -145,10 +145,10 @@ If CSM cannot read the SSH server configuration, it keeps the last readable vers
 
 | Check | Description |
 |-------|-------------|
-| `outbound_connections` | Root-level outbound to non-infra IPs (C2, backdoor ports) |
+| `outbound_connections` | IPv4 and IPv6 connections with listed C2 addresses or on backdoor ports |
 | `user_outbound` | Per-user outbound connections (non-standard ports). See [Exempt system accounts](#exempt-system-accounts), [Load balancers](#load-balancers) and [Container networks](#container-networks). |
 | `bad_asn_outbound` | Outbound connection whose destination resolves (via GeoLite2-ASN) to a bad or unexpected autonomous system. Off by default. See [Bad ASN egress](#bad-asn-egress). |
-| `dns_connections` | DNS exfiltration and suspicious queries |
+| `dns_connections` | IPv4 and IPv6 connections to DNS servers the host is not configured to use |
 | `firewall` | Firewall status and rule integrity |
 
 ### Exempt system accounts

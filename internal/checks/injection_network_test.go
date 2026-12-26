@@ -562,3 +562,91 @@ func TestIsInfraIPCloudflare(t *testing.T) {
 		t.Error("8.8.8.8 should not be infra")
 	}
 }
+
+// mappedAddr is an IPv4 address as a dual-stack socket lists it in tcp6.
+func mappedAddr(a, b, c, d byte, port int) string {
+	return "0000000000000000FFFF0000" + hexAddr(a, b, c, d, port)
+}
+
+// hexAddr6 is an address of 2001:db8::/32 ending in last, as tcp6 lists it.
+func hexAddr6(last byte, port int) string {
+	return "B80D0120" + "0000000000000000" + hexByte(last) + "000000:" + portToHex(port)
+}
+
+func withSocketTables(t *testing.T, tcp, tcp6 string) {
+	t.Helper()
+	files := map[string]string{"/proc/net/tcp": procTCPHeader + tcp, "/proc/net/tcp6": procTCPHeader + tcp6}
+	withMockOS(t, &mockOS{
+		readFile: func(name string) ([]byte, error) {
+			if data, ok := files[name]; ok {
+				return []byte(data), nil
+			}
+			return nil, os.ErrNotExist
+		},
+		open: func(name string) (*os.File, error) {
+			if name != "/etc/resolv.conf" {
+				return nil, os.ErrNotExist
+			}
+			path := t.TempDir() + "/resolv.conf"
+			if err := os.WriteFile(path, []byte("nameserver 192.0.2.53\nnameserver 2001:0DB8::35\n"), 0o600); err != nil {
+				return nil, err
+			}
+			return os.Open(path)
+		},
+	})
+}
+
+func TestCheckOutboundConnectionsReadsIPv6Sockets(t *testing.T) {
+	cfg := &config.Config{
+		C2Blocklist:   []string{"203.0.113.9", "2001:DB8:0::9", "::1", "::"},
+		BackdoorPorts: []int{4444, 31337},
+	}
+	local := hexAddr6(1, 40000)
+	for name, tc := range map[string]struct{ row, check, ip string }{
+		"mapped C2":           {tcpLine("0", mappedAddr(192, 0, 2, 1, 40000), mappedAddr(203, 0, 113, 9, 443), "01"), "c2_connection", "203.0.113.9"},
+		"IPv6 C2":             {tcpLine("0", local, hexAddr6(9, 443), "01"), "c2_connection", "2001:db8::9"},
+		"IPv6 backdoor":       {tcpLine("0", hexAddr6(1, 31337), hexAddr6(7, 50000), "01"), "backdoor_port", "2001:db8::7"},
+		"mapped reverse":      {tcpLine("0", mappedAddr(192, 0, 2, 1, 40000), mappedAddr(203, 0, 113, 7, 4444), "01"), "backdoor_port_outbound", "203.0.113.7"},
+		"other IPv6":          {tcpLine("0", local, hexAddr6(7, 443), "01"), "", ""},
+		"IPv6 loopback":       {tcpLine("0", "00000000000000000000000001000000:9C40", "00000000000000000000000001000000:115C", "01"), "", ""},
+		"mapped loopback":     {tcpLine("0", mappedAddr(127, 0, 0, 1, 40000), mappedAddr(127, 0, 0, 1, 4444), "01"), "", ""},
+		"IPv6 listener":       {tcpLine("0", hexAddr6(1, 31337), "00000000000000000000000000000000:0000", "0A"), "", ""},
+		"address of bad size": {tcpLine("0", "B80D0120:9C40", "B80D01200000:115C", "01"), "", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			withSocketTables(t, "", tc.row)
+			got := CheckOutboundConnections(context.Background(), cfg, nil)
+			if tc.check == "" {
+				if len(got) != 0 {
+					t.Fatalf("findings = %+v, want none", got)
+				}
+				return
+			}
+			if len(got) != 1 || got[0].Check != tc.check || got[0].SourceIP != tc.ip {
+				t.Fatalf("findings = %+v, want one %s for %s", got, tc.check, tc.ip)
+			}
+		})
+	}
+}
+
+func TestCheckDNSConnectionsReadsIPv6Sockets(t *testing.T) {
+	for name, tc := range map[string]struct {
+		remote string
+		want   int
+	}{
+		"other IPv6 resolver":        {hexAddr6(9, 53), 1},
+		"other resolver, mapped":     {mappedAddr(203, 0, 113, 9, 53), 1},
+		"configured IPv6 resolver":   {hexAddr6(0x35, 53), 0},
+		"configured resolver mapped": {mappedAddr(192, 0, 2, 53, 53), 0},
+		"IPv6 loopback":              {"00000000000000000000000001000000:0035", 0},
+		"other port":                 {hexAddr6(9, 443), 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			withSocketTables(t, "", tcpLine("0", hexAddr6(1, 40000), tc.remote, "01"))
+			got := CheckDNSConnections(context.Background(), &config.Config{}, nil)
+			if len(got) != tc.want {
+				t.Fatalf("findings = %+v, want %d", got, tc.want)
+			}
+		})
+	}
+}

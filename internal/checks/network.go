@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -36,7 +37,8 @@ func scanOutboundConnections(ctx context.Context, cfg *config.Config, store *sta
 
 	var findings []alert.Finding
 
-	// Parse /proc/net/tcp for established connections
+	// Parse /proc/net/tcp and tcp6 for established connections. A dual-stack
+	// socket lists its IPv4 connections in tcp6.
 	// Format: sl local_address rem_address st ...
 	// local_address = IP:port we are listening/connecting from
 	// rem_address = IP:port of the remote end
@@ -46,7 +48,11 @@ func scanOutboundConnections(ctx context.Context, cfg *config.Config, store *sta
 		return nil, nil
 	}
 	lines := strings.Split(string(data), "\n")
-	listeners := collectListenSockets(lines, false)
+	// A host with IPv6 turned off has no tcp6 file.
+	data6, err := osFS.ReadFile("/proc/net/tcp6")
+	markScanReadError(ctx, "outbound_connections", err)
+	lines6 := strings.Split(string(data6), "\n")
+	listeners4, listeners6 := collectListenSockets(lines, false), collectListenSockets(lines6, true)
 	// Separate boots; sampled inode reuse keeps its earlier sighting.
 	bootID, _ := osFS.ReadFile("/proc/sys/kernel/random/boot_id")
 	boot := strings.TrimSpace(string(bootID))
@@ -59,7 +65,16 @@ func scanOutboundConnections(ctx context.Context, cfg *config.Config, store *sta
 	seen := make(map[string]int64)
 	sockets := make(map[string][]int)
 
-	for _, line := range lines {
+	blocklist := make([]string, len(cfg.C2Blocklist))
+	for i, blocked := range cfg.C2Blocklist {
+		blocklist[i] = canonicalIP(blocked)
+	}
+
+	for i, line := range slices.Concat(lines, lines6) {
+		listeners, ipv6 := listeners4, i >= len(lines)
+		if ipv6 {
+			listeners = listeners6
+		}
 		fields := strings.Fields(line)
 		if len(fields) < 4 {
 			continue
@@ -87,12 +102,15 @@ func scanOutboundConnections(ctx context.Context, cfg *config.Config, store *sta
 		localAddr := fields[1]
 		remoteAddr := fields[2]
 
-		localIP, localPort := parseHexAddr(localAddr)
-		remoteIP, remotePort := parseHexAddr(remoteAddr)
+		localIP, localPort := procSocketAddr(localAddr, ipv6)
+		remoteIP, remotePort := procSocketAddr(remoteAddr, ipv6)
 
-		if remoteIP == "" || remoteIP == "127.0.0.1" || remoteIP == "0.0.0.0" {
+		switch remoteIP {
+		case "", "127.0.0.1", "0.0.0.0", "::1", "::":
 			continue
 		}
+		local := net.JoinHostPort(localIP, strconv.Itoa(localPort))
+		remote := net.JoinHostPort(remoteIP, strconv.Itoa(remotePort))
 		var inode string
 		if len(fields) >= 10 {
 			if n, err := strconv.ParseUint(fields[9], 10, 64); err == nil && n > 0 {
@@ -103,11 +121,11 @@ func scanOutboundConnections(ctx context.Context, cfg *config.Config, store *sta
 		// Check remote IP against C2 blocklist. A local port with a listener
 		// may be the accept side, or a process listening on its own source
 		// port to look like one: it still reports, but is no outbound evidence.
-		for _, blocked := range cfg.C2Blocklist {
+		for _, blocked := range blocklist {
 			if remoteIP == blocked {
 				outbound := !listeners.has(net.ParseIP(localIP), localPort)
-				details := fmt.Sprintf("Local socket: %s:%d", localIP, localPort)
-				identity := fmt.Sprintf("%s:%d>%s:%d", localIP, localPort, remoteIP, remotePort)
+				details := "Local socket: " + local
+				identity := local + ">" + remote
 				if inode != "" {
 					details += ", socket inode " + inode
 					identity += " inode " + inode
@@ -122,7 +140,7 @@ func scanOutboundConnections(ctx context.Context, cfg *config.Config, store *sta
 				f := alert.Finding{
 					Severity: alert.Critical,
 					Check:    "c2_connection",
-					Message:  fmt.Sprintf("Connection to known C2 IP: %s:%d", remoteIP, remotePort),
+					Message:  "Connection to known C2 IP: " + remote,
 					Details:  details,
 					SourceIP: remoteIP,
 					// Details carry process and listener text that can change
@@ -156,7 +174,7 @@ func scanOutboundConnections(ctx context.Context, cfg *config.Config, store *sta
 				findings = append(findings, alert.Finding{
 					Severity: alert.Critical,
 					Check:    "backdoor_port",
-					Message:  fmt.Sprintf("Listening on known backdoor port %d, connected from %s:%d", localPort, remoteIP, remotePort),
+					Message:  fmt.Sprintf("Listening on known backdoor port %d, connected from %s", localPort, remote),
 					SourceIP: remoteIP,
 				})
 			}
@@ -181,7 +199,7 @@ func scanOutboundConnections(ctx context.Context, cfg *config.Config, store *sta
 					findings = append(findings, alert.Finding{
 						Severity: alert.High,
 						Check:    "backdoor_port_outbound",
-						Message:  fmt.Sprintf("Outbound connection to backdoor port: %s:%d", remoteIP, remotePort),
+						Message:  "Outbound connection to backdoor port: " + remote,
 						Details:  fmt.Sprintf("Local port: %d", localPort),
 						SourceIP: remoteIP,
 					})
@@ -349,6 +367,28 @@ func isCloudflareIP(ip net.IP) bool {
 		}
 	}
 	return false
+}
+
+// procSocketAddr reads an address of /proc/net/tcp or tcp6. An IPv4 address
+// mapped into IPv6 reads like the plain one.
+func procSocketAddr(s string, ipv6 bool) (string, int) {
+	if !ipv6 {
+		return parseHexAddr(s)
+	}
+	ip, port := parseHex6Addr(s)
+	if ip == nil {
+		return "", 0
+	}
+	return normalizeListenIP(ip), port
+}
+
+// canonicalIP writes a configured address the way procSocketAddr does.
+func canonicalIP(s string) string {
+	addr, _, _ := strings.Cut(s, "%") // a resolver can name its interface
+	if ip := net.ParseIP(addr); ip != nil {
+		return ip.String()
+	}
+	return s
 }
 
 func parseHexAddr(hexAddr string) (string, int) {
