@@ -179,6 +179,13 @@ func parseSpool(header, body io.ReaderAt, bodyMarker string, limits Limits) (*Ex
 	// the marker bytes.
 	bodyData = stripSpoolBodyMarker(bodyData, bodyMarker)
 
+	var totalSize int64
+	extractMessage(hdrs, bytes.NewReader(bodyData), limits, result, &totalSize, 0)
+	return result, nil
+}
+
+// extractMessage extracts the attachments of one message.
+func extractMessage(hdrs textproto.MIMEHeader, body io.Reader, limits Limits, result *ExtractionResult, totalSize *int64, mimeDepth int) {
 	ct := hdrs.Get("Content-Type")
 	if ct == "" {
 		ct = "text/plain"
@@ -186,85 +193,87 @@ func parseSpool(header, body io.ReaderAt, bodyMarker string, limits Limits) (*Ex
 
 	mediaType, params := parseContentType(ct, result)
 	if mediaType == "" {
-		return result, nil
+		return
 	}
+	cte := strings.ToLower(hdrs.Get("Content-Transfer-Encoding"))
 
 	if strings.HasPrefix(mediaType, "multipart/") {
 		boundary := params["boundary"]
 		if boundary == "" {
 			markPartial(result, noBoundaryReason)
-			return result, nil
+			return
 		}
-		var totalSize int64
-		cte := strings.ToLower(hdrs.Get("Content-Transfer-Encoding"))
-		extractEncodedMultipart(bytes.NewReader(bodyData), cte, boundary, limits, result, &totalSize, 0, 0)
-	} else if !strings.HasPrefix(mediaType, "text/") {
-		// Single-part non-text message (e.g. application/octet-stream,
-		// application/pdf, image/*). These are attachment-like payloads
-		// that must be scanned even without a multipart wrapper.
-		cte := strings.ToLower(hdrs.Get("Content-Transfer-Encoding"))
-		readers, _ := transferReaders(cte, bytes.NewReader(bodyData), result)
-		var totalSize int64
-		for _, reader := range readers {
-			decoded, truncated, decodeErr := decodeSinglePart(reader, limits.MaxAttachmentSize+1)
+		extractEncodedMultipart(body, cte, boundary, limits, result, totalSize, 0, mimeDepth)
+		return
+	}
 
-			if decodeErr != nil {
-				// The decoded prefix is still scanned; see extractMultipartNested.
-				markPartial(result, fmt.Sprintf("could not decode single-part attachment: %v", decodeErr))
+	// Name the body the way a multipart attachment is named: Content-Type
+	// name, then the disposition's filename, so a disposition-named archive is
+	// unpacked.
+	rawFilename := params["name"]
+	if rawFilename == "" {
+		_, dparams := parseMediaHeader(hdrs.Get("Content-Disposition"), result)
+		rawFilename = dparams["filename"]
+	}
+	if rawFilename == "" {
+		if strings.HasPrefix(mediaType, "text/") {
+			return // the message text, not an attachment
+		}
+		rawFilename = "attachment"
+	}
+	filename := SanitizeAttachmentName(rawFilename)
+
+	// Single-part message (e.g. application/octet-stream, application/pdf,
+	// image/*). These are attachment-like payloads that must be scanned even
+	// without a multipart wrapper.
+	readers, readErr := transferReaders(cte, body, result)
+	if readErr != nil {
+		markPartial(result, fmt.Sprintf("could not decode single-part attachment: %v", readErr))
+	}
+	for _, reader := range readers {
+		decoded, truncated, decodeErr := decodeSinglePart(reader, limits.MaxAttachmentSize+1)
+
+		if decodeErr != nil {
+			// The decoded prefix is still scanned; see extractMultipartNested.
+			markPartial(result, fmt.Sprintf("could not decode single-part attachment: %v", decodeErr))
+		}
+
+		switch {
+		case len(decoded) == 0:
+			// Nothing decoded, nothing to scan.
+		case !truncated && int64(len(decoded)) <= limits.MaxAttachmentSize:
+			if int64(len(decoded)) > limits.MaxExtractionSize-*totalSize {
+				markPartial(result, "total extraction size exceeds limit")
+				break
 			}
-
-			switch {
-			case len(decoded) == 0:
-				// Nothing decoded, nothing to scan.
-			case !truncated && int64(len(decoded)) <= limits.MaxAttachmentSize:
-				if int64(len(decoded)) > limits.MaxExtractionSize-totalSize {
-					markPartial(result, "total extraction size exceeds limit")
-					break
-				}
-				if partsFull(limits, result) {
-					break
-				}
-				tmpFile, tempPath, tmpErr := limits.createPart("csm-emailav-single-*")
-				if tmpErr == nil {
-					n, writeErr := tmpFile.Write(decoded)
-					if writeErr != nil || n != len(decoded) {
-						discardPart(tmpFile, tempPath)
-						markPartial(result, "could not stage single-part attachment for scanning")
-					} else {
-						totalSize += int64(n)
-						// Name the body the way a multipart attachment is
-						// named: Content-Type name, then the disposition's
-						// filename, so a disposition-named archive is unpacked.
-						rawFilename := params["name"]
-						if rawFilename == "" {
-							_, dparams := parseMediaHeader(hdrs.Get("Content-Disposition"), result)
-							rawFilename = dparams["filename"]
-						}
-						if rawFilename == "" {
-							rawFilename = "attachment"
-						}
-						filename := SanitizeAttachmentName(rawFilename)
-						result.Parts = append(result.Parts, ExtractedPart{
-							Filename:    filename,
-							ContentType: mediaType,
-							Size:        int64(len(decoded)),
-							File:        tmpFile,
-							TempPath:    tempPath,
-						})
-						expandArchive(tmpFile, int64(n), rawFilename, filename, limits, result, &totalSize, 0)
-					}
-				} else {
+			if partsFull(limits, result) {
+				break
+			}
+			tmpFile, tempPath, tmpErr := limits.createPart("csm-emailav-single-*")
+			if tmpErr == nil {
+				n, writeErr := tmpFile.Write(decoded)
+				if writeErr != nil || n != len(decoded) {
+					discardPart(tmpFile, tempPath)
 					markPartial(result, "could not stage single-part attachment for scanning")
+				} else {
+					*totalSize += int64(n)
+					result.Parts = append(result.Parts, ExtractedPart{
+						Filename:    filename,
+						ContentType: mediaType,
+						Size:        int64(len(decoded)),
+						File:        tmpFile,
+						TempPath:    tempPath,
+					})
+					expandArchive(tmpFile, int64(n), rawFilename, filename, limits, result, totalSize, 0)
 				}
-			default:
-				result.Partial = true
-				result.PartialReason = "single-part attachment exceeds max size"
+			} else {
+				markPartial(result, "could not stage single-part attachment for scanning")
 			}
+		default:
+			result.Partial = true
+			result.PartialReason = "single-part attachment exceeds max size"
 		}
 	}
-	// text/* bodies are not attachments - skip
-
-	return result, nil
 }
 
 func bodyReadLimit(limits Limits) int64 {

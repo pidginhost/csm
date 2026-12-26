@@ -2,6 +2,7 @@ package mime
 
 import (
 	"encoding/base64"
+	"os"
 	"slices"
 	"testing"
 )
@@ -97,5 +98,36 @@ func TestConflictingAttachmentNamesAreIncompleteScan(t *testing.T) {
 	result := parseWithLimits(t, `multipart/mixed; boundary=B`, body, DefaultLimits())
 	if len(result.Parts) != 1 || !result.Partial {
 		t.Errorf("parts=%v partial=%v", partNames(result), result.Partial)
+	}
+}
+
+func TestSinglePartTextWithAttachmentNameIsScanned(t *testing.T) {
+	archive := base64.StdEncoding.EncodeToString(buildZipArchive(t, map[string][]byte{"run.exe": []byte("MZ-test")}))
+	for _, tc := range []struct{ ct, disp string }{
+		{`text/plain; name="x.zip"`, ""},
+		{`text/plain`, `attachment; filename="x.zip"`},
+		{`text/plain; name="x.zip"`, `attachment; filename="x.zip"`},
+	} {
+		h, d := buildEximSpool(t, tc.ct, archive)
+		f, err := os.OpenFile(h, os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		extra := eximHdr(' ', "Content-Transfer-Encoding: base64")
+		if tc.disp != "" {
+			extra += eximHdr(' ', "Content-Disposition: "+tc.disp)
+		}
+		if _, err = f.WriteString(extra); err != nil {
+			t.Fatal(err)
+		}
+		_ = f.Close()
+		result, err := ParseSpoolMessage(h, d, DefaultLimits())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(result.Close)
+		if got := partNames(result); !slices.Equal(got, []string{"x.zip", "run.exe"}) || result.Partial {
+			t.Errorf("%q %q: parts=%v partial=%v", tc.ct, tc.disp, got, result.Partial)
+		}
 	}
 }
