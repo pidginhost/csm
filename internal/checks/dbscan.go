@@ -951,7 +951,8 @@ func checkWPOptions(user string, creds wpDBCreds, prefix string) []alert.Finding
 	if len(svg) >= 20 {
 		markCheckIncomplete(creds.queryCtx, "db_content")
 	}
-	complete := len(svg) < 20 && (creds.queryState == nil || !creds.queryState.failed)
+	queryComplete := creds.queryState == nil || !creds.queryState.failed
+	complete := queryComplete && len(svg) < 20
 	lines = append(lines, svg...)
 	firstSeen := storeFirstSeen(site)
 	storedKnown := store.Global().StoredScriptsKnown(site)
@@ -1004,14 +1005,18 @@ func checkWPOptions(user string, creds wpDBCreds, prefix string) []alert.Finding
 				fmt.Sprintf("Content preview: %s", truncateDB(optValue, 200))),
 		})
 	}
-	if complete {
-		if batch != nil {
+	if batch != nil {
+		if complete {
 			_ = batch.FinishExternalScripts(site)
 			// A full page may omit hosts. Keep their earlier references.
 			if canRetire {
 				retireMissing()
 			}
-		} else if sdb := store.Global(); sdb != nil {
+		}
+	} else if queryComplete {
+		// A site can keep the SVG page full for good. That must not hold
+		// back reports of new hosts.
+		if sdb := store.Global(); sdb != nil {
 			_ = sdb.FinishExternalScriptBaseline(site, time.Now())
 		}
 	}

@@ -247,6 +247,27 @@ func TestFullSVGLookupIsIncomplete(t *testing.T) {
 	}
 }
 
+// A site can always store more SVG scripts than one scan reads. That must not
+// keep CSM from reporting new loaders.
+func TestFullSVGLookupDoesNotHideNewLoaders(t *testing.T) {
+	rows := []string{}
+	scan := optionScan(t, &rows)
+	for range 20 {
+		rows = append(rows, `<svg><script>x()</script><a href="/a">a</a></svg>`)
+	}
+	if got := scan(); len(got) != 0 {
+		t.Errorf("first scan: %q", got)
+	}
+	rows = append(rows, `<script src="https://new.example.com/a.js"></script>`)
+	if got := scan(); !slices.Equal(got, []string{"db_options_new_external_script new.example.com"}) {
+		t.Errorf("new loader: %q", got)
+	}
+	rows = append(rows, `{"html":"<script src=\"https:\/\/stored.example.com\/a.js\"><\/script>"}`)
+	if got := scan(); !slices.Equal(got, []string{"db_options_new_external_script stored.example.com"}) {
+		t.Errorf("new stored loader: %q", got)
+	}
+}
+
 // A site scanned by an earlier release has a complete inventory without the
 // scripts that release could not read. They are not new.
 func TestScriptsReadForTheFirstTimeAreNotNew(t *testing.T) {
@@ -415,7 +436,7 @@ func TestStoredWhitespaceBelongsToOneScriptTag(t *testing.T) {
 }
 
 func TestStoredScriptHostClassification(t *testing.T) {
-	for _, path := range []string{`\/3.5.1\/app.js`, `\/1.2\/app.js`, `\/0xassets\/a.js`, `\/0x100000000\/a.js`, `\/0x.js`} {
+	for _, path := range []string{`\/0xassets\/a.js`, `\/0x100000000\/a.js`, `\/0x.js`} {
 		if got := scriptSrcURLs(`<script src='` + path + `'></script>`); len(got) != 0 {
 			t.Errorf("local path %q reported as %q", path, got)
 		}
@@ -432,6 +453,24 @@ func TestStoredScriptHostClassification(t *testing.T) {
 	value := `{"html":"<script src=\"https:\/\/cdn.example%2ecom\/a.js\"><\/script>"}`
 	if got := externalScriptHosts(value); !slices.Equal(got, []string{"cdn.example.com"}) || extractMaliciousScriptURL(value) != "" {
 		t.Errorf("ordinary encoded host reported as %q, inventory %q", extractMaliciousScriptURL(value), got)
+	}
+}
+
+// Only a real end tag makes a browser run the script. JSON escapes it, and
+// then a short number is a version folder.
+func TestShortNumbersInScriptAddresses(t *testing.T) {
+	for value, want := range map[string]bool{
+		`{"html":"<script src='\/3.5.1\/app.js'><\/script>"}`:          false,
+		`{"html":"<script src=\"\/1.2\/app.js\"><\/script>"}`:          false,
+		`{"html":"<script src=\"https:\/\/45.9.3\/a.js\"><\/script>"}`: true,
+		`<script src='\/45.9.3\/a.js'></script>`:                       true,
+		`<script src='\/45.9.999\/a.js'></script>`:                     true,
+		`<script src='\/45.9.3\/a.js'>`:                                true,
+		`<script src='\/45.9.3\/a.js'><\/script></script>`:             true,
+	} {
+		if got := extractMaliciousScriptURL(value); (got != "") != want {
+			t.Errorf("%s: found %q", value, got)
+		}
 	}
 }
 
@@ -476,11 +515,13 @@ func TestIncompleteScriptInventoryKeepsPriorComparison(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				if db.StoredScriptsKnown(old) || db.ExternalScriptInventorySite(site, previous) != old {
-					t.Error("incomplete scan replaced the earlier inventory")
+				if db.StoredScriptsKnown(old) != (mode == "regular") || db.ExternalScriptInventorySite(site, previous) != old {
+					t.Error("wrong inventory after an incomplete scan")
 				}
 				rows = append(rows[:1], `<svg><script href="https://omitted.example.com/a.js"></script></svg>`)
-				var want []string
+				// A regular scan has finished the inventory, so a host it had
+				// no room for is new once it shows up.
+				want := []string{"db_options_new_external_script omitted.example.com"}
 				if mode != "regular" {
 					want = []string{"db_options_new_external_script plain.example.com"}
 				}

@@ -346,14 +346,21 @@ func plainScriptURLs(content string) []string {
 	return scriptURLs(content, false)
 }
 
+// storedForm says how to read the addresses of a text.
+type storedForm struct {
+	read   bool // include what earlier releases could not read
+	spaces bool // the tag has escaped white space
+	json   bool // every end tag is escaped, so no browser runs the text as it is
+}
+
 func hasStoredSpaces(tag string) bool {
 	return strings.Contains(tag, `\`) && !bareQuoteRe.MatchString(tag) && storedSpaceRe.MatchString(tag)
 }
 
-func appendScriptAddresses(urls []string, tag string, attr *regexp.Regexp, includeStored bool) []string {
-	storedSpaces := includeStored && hasStoredSpaces(tag)
+func appendScriptAddresses(urls []string, tag string, attr *regexp.Regexp, form storedForm) []string {
+	form.spaces = form.read && hasStoredSpaces(tag)
 	for _, match := range attr.FindAllStringSubmatch(tag, -1) {
-		urls = appendScriptURL(urls, match[1]+match[2], includeStored, storedSpaces)
+		urls = appendScriptURL(urls, match[1]+match[2], form)
 	}
 	return urls
 }
@@ -373,11 +380,12 @@ func scriptURLs(content string, includeStored bool) []string {
 	if len(tags) == 0 {
 		return nil
 	}
+	form := storedForm{read: includeStored, json: strings.Contains(content, `\/`) && scriptEndRe.MatchString(plain) && !scriptEndRe.MatchString(content)}
 	var urls []string
 	for _, tag := range tags {
-		urls = appendScriptAddresses(urls, tag, scriptSrcRe, includeStored)
+		urls = appendScriptAddresses(urls, tag, scriptSrcRe, form)
 		if includeStored {
-			urls = appendScriptAddresses(urls, tag, scriptHrefRe, true)
+			urls = appendScriptAddresses(urls, tag, scriptHrefRe, form)
 		}
 	}
 
@@ -385,14 +393,14 @@ func scriptURLs(content string, includeStored bool) []string {
 	// Keep the original reading too: a backslash followed by a slash
 	// can itself introduce a host.
 	if includeStored && plain != content {
-		urls = appendScriptTags(urls, plain, true)
+		urls = appendScriptTags(urls, plain, form)
 	}
-	return appendScriptTags(urls, content, includeStored)
+	return appendScriptTags(urls, content, form)
 }
 
 // Stored fragments need not form a single HTML document. Tokenize each
 // opening tag independently.
-func appendScriptTags(urls []string, content string, includeStored bool) []string {
+func appendScriptTags(urls []string, content string, form storedForm) []string {
 	starts := scriptStartRe.FindAllStringIndex(content, -1)
 	consumed := 0
 	for i, start := range starts {
@@ -412,22 +420,22 @@ func appendScriptTags(urls []string, content string, includeStored bool) []strin
 		if kind != html.StartTagToken && kind != html.SelfClosingTagToken {
 			continue
 		}
-		storedSpaces := includeStored && hasStoredSpaces(content[pos:pos+len(z.Raw())])
+		form.spaces = form.read && hasStoredSpaces(content[pos:pos+len(z.Raw())])
 		_, more := z.TagName()
 		for more {
 			var key, value []byte
 			key, value, more = z.TagAttr()
 			name := string(key)
-			if !strings.HasSuffix(name, "src") && (!includeStored || name != "href" && name != "xlink:href") {
+			if !strings.HasSuffix(name, "src") && (!form.read || name != "href" && name != "xlink:href") {
 				continue
 			}
-			urls = appendScriptURL(urls, string(value), includeStored, storedSpaces)
+			urls = appendScriptURL(urls, string(value), form)
 		}
 	}
 	return urls
 }
 
-func appendScriptURL(urls []string, value string, includeStored, storedSpaces bool) []string {
+func appendScriptURL(urls []string, value string, form storedForm) []string {
 	address := strings.TrimFunc(browserURLReplacer.Replace(value), func(r rune) bool { return r <= ' ' })
 	if escapedQuoteRe.MatchString(address) {
 		return urls
@@ -438,7 +446,7 @@ func appendScriptURL(urls []string, value string, includeStored, storedSpaces bo
 		return urls
 	}
 	// Keep the earlier inventory's spelling for the upgrade comparison.
-	if includeStored {
+	if form.read {
 		match[2] = normalizeScriptAuthority(match[2])
 	}
 	// Spaces can occur before the @ in user info. Check the host itself.
@@ -456,13 +464,13 @@ func appendScriptURL(urls []string, value string, includeStored, storedSpaces bo
 	// cut a host short. Keep the literal reading for real public hosts.
 	if strings.Contains(address, `\`) {
 		split := storedHostSpaceRe.MatchString(address)
-		if (split || ambiguousHostRe.MatchString(address)) && (!isPublicHost(host) || versionPathRe.MatchString(address)) {
+		if (split || ambiguousHostRe.MatchString(address)) && (!isPublicHost(host) || form.json && versionPathRe.MatchString(address)) {
 			return urls
 		}
 		// The decoded pass supplies the complete host. Do not inventory
 		// a second name cut short by an escape. Keep attacker markers
 		// and literal backslashes that introduce the host themselves.
-		if split && storedSpaces && !strings.HasPrefix(address, `\\`) && !isAttackerScriptURL(result) {
+		if split && form.spaces && !strings.HasPrefix(address, `\\`) && !isAttackerScriptURL(result) {
 			return urls
 		}
 	}
@@ -489,8 +497,9 @@ var (
 	// escapes every slash, so one bare slash rules out a stored path.
 	ambiguousHostRe   = regexp.MustCompile(`^(?:\\+/[^/\\](?:[^/\\]|\\+[^\\])*$|\\+[nrt])`)
 	storedHostSpaceRe = regexp.MustCompile(`^(?i:https?:)?[/\\]+[^/\\?#]*\\+[nrt]`)
-	// "\/3.5.1\/" is a version folder, although a browser accepts 3.5.1 as
-	// an address. The last part of a real one is nearly always larger.
+	scriptEndRe       = regexp.MustCompile(`(?i)</script`)
+	// In JSON "\/3.5.1\/" is a version folder, although a browser accepts
+	// 3.5.1 as an address.
 	versionPathRe  = regexp.MustCompile(`^\\+/\d{1,3}(?:\.\d{1,3}){1,2}(?:\\|$)`)
 	escapedQuoteRe = regexp.MustCompile(`^\\+["']`)
 	storedQuoteRe  = regexp.MustCompile(`\\+(["'])`)
