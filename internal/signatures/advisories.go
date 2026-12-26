@@ -30,12 +30,7 @@ func installedAdvisories(state string) (advisory.Header, error) {
 }
 
 func advisoryDownload(ctx context.Context, address string, limit int64) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
-	if err != nil {
-		return nil, err
-	}
-	client := &http.Client{Timeout: forgeHTTPTimeout}
-	resp, err := client.Do(req)
+	resp, err := get(ctx, address, forgeHTTPTimeout)
 	if err != nil {
 		return nil, err
 	}

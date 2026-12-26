@@ -319,7 +319,7 @@ var operations = []Op{
 		Trigger:          Automatic,
 		Writes:           []string{`cgroup:/sys/fs/cgroup/memory/system.slice/system-csm\x2dparse\x2dworker*.slice/csm-parse-worker-*.service`, `cgroup:/sys/fs/cgroup/system.slice/system-csm\x2dparse\x2dworker*.slice/csm-parse-worker-*.service`},
 		DisableReason:    "disabled_checks only suppresses scheduled phishing checks and email_av.enabled: false stops the mail workers, advisories.enabled: false the advisory worker; requested account scans remain",
-		WithoutPrivilege: "a worker gets no request if its memory and swap cannot be capped: the phishing check reports itself incomplete and email attachments are handled as incomplete scans under email_av.fail_mode; new vulnerability advisories are not installed; downloaded address lists and reputation replies are refused",
+		WithoutPrivilege: "a worker gets no request if its memory and swap cannot be capped: the phishing check reports itself incomplete and email attachments are handled as incomplete scans under email_av.fail_mode; new vulnerability advisories are not installed; downloaded address lists, central lists, rule updates and reputation replies are refused",
 	},
 	{
 		ID:               "detect.parse_worker_units",
@@ -332,7 +332,7 @@ var operations = []Op{
 		Writes:           []string{"systemd:transient units", "systemd:runtime slice CPU weights"},
 		DisableReason:    "disabled_checks only suppresses scheduled phishing checks and email_av.enabled: false stops the mail workers; requested account scans and startup cleanup remain",
 		Unsandboxed:      true,
-		WithoutPrivilege: "tenant zip archives are not checked for phishing kits, the phishing check reports itself incomplete, email attachments are handled as incomplete scans under email_av.fail_mode, and downloaded address lists and reputation replies are refused",
+		WithoutPrivilege: "tenant zip archives are not checked for phishing kits, the phishing check reports itself incomplete, email attachments are handled as incomplete scans under email_av.fail_mode, and downloaded address lists, central lists, rule updates and reputation replies are refused",
 	},
 	{
 		ID:               "detect.phptaint_worker_memory",

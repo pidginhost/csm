@@ -139,7 +139,7 @@ func (r *RemoteReader) Read(ctx context.Context, req remotedata.Request, body io
 		_ = fd.Close()
 	}
 	if res.Refused != "" {
-		return fmt.Errorf("remote reply refused: %s", res.Refused)
+		return fmt.Errorf("%w: %s", remotedata.ErrRefused, res.Refused)
 	}
 	return nil
 }

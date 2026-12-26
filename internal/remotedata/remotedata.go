@@ -30,6 +30,13 @@ const (
 	KindUpstream   Kind = "upstream"
 	KindRspamd     Kind = "rspamd"
 	KindRDAP       Kind = "rdap"
+
+	// The caller checks the signature of these first.
+	KindScoredList Kind = "scored_list"
+	KindRules      Kind = "rules"
+	KindForge      Kind = "yara_forge"
+	// KindRelease only names the archive to fetch next.
+	KindRelease Kind = "release"
 )
 
 // parsers holds the largest body of each kind, far above what its source
@@ -45,6 +52,10 @@ var parsers = map[Kind]struct {
 	KindUpstream:   {1 << 20, parseUpstream},
 	KindRspamd:     {rspamdMaxHistoryBytes, parseRspamd},
 	KindRDAP:       {1 << 20, parseRDAP},
+	KindScoredList: {64 << 20, parseScoredList},
+	KindRules:      {10 << 20, parseRules},
+	KindForge:      {20 << 20, parseForge},
+	KindRelease:    {1 << 20, parseRelease},
 }
 
 // MaxBody is the largest body accepted for kind.
@@ -57,6 +68,12 @@ func MaxReply(kind Kind) int64 {
 	switch kind {
 	case KindCloudflare, KindBotRanges, KindThreatFeed:
 		return min(2*MaxBody(kind), MaxReplyBytes)
+	case KindRules:
+		return MaxReplyBytes
+	case KindScoredList, KindForge:
+		// A record is shorter than the JSON it was read from, and an unpacked
+		// tier is a few MiB.
+		return maxLargeReply
 	default:
 		return 3*6*maxText + 256
 	}
@@ -75,9 +92,12 @@ func Kinds() []Kind {
 const (
 	// ParseBudget includes waiting for the kind's worker, launch and the RPC.
 	ParseBudget = time.Minute
-	// MaxReplyBytes bounds what a worker returns. A canonical range can be
-	// slightly longer than the text it was read from.
+	// MaxReplyBytes bounds what a worker returns, apart from the two kinds
+	// MaxReply gives more. A canonical range can be slightly longer than the
+	// text it was read from.
 	MaxReplyBytes = 32 << 20
+	// maxLargeReply is also the largest file a worker unit may write.
+	maxLargeReply = 64 << 20
 	// maxText bounds each piece of free text in a reply.
 	maxText = 256
 )
@@ -87,6 +107,8 @@ var (
 	ErrNoReader = errors.New("no isolated parser for remote replies")
 	// ErrTooLarge means the body is larger than its source ever sends.
 	ErrTooLarge = errors.New("remote reply is too large")
+	// ErrRefused means a worker read the body and found it malformed.
+	ErrRefused = errors.New("remote reply refused")
 )
 
 // Request tells the worker what the body is.
@@ -94,6 +116,10 @@ type Request struct {
 	Kind Kind `json:"kind"`
 	// IP is the address a KindRspamd history is scored for.
 	IP string `json:"ip,omitempty"`
+	// Asset is the file a KindForge archive is opened for, and Disabled the
+	// rules left out of it.
+	Asset    string   `json:"asset,omitempty"`
+	Disabled []string `json:"disabled,omitempty"`
 }
 
 // Reader has a body parsed in another process.
@@ -191,7 +217,7 @@ func (InProcess) Read(_ context.Context, req Request, body io.Reader, accept fun
 	}
 	reply, err := Parse(req, bytes.NewReader(data))
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrRefused, err)
 	}
 	return accept(reply)
 }

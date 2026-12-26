@@ -1,10 +1,12 @@
 package parseworker
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"slices"
@@ -110,6 +112,52 @@ func TestRemoteBodyIsParsedInWorker(t *testing.T) {
 		if err := r.Read(context.Background(), remotedata.Request{Kind: remotedata.KindRspamd, IP: ip}, strings.NewReader(history), accepting(&got)); err != nil || string(got) != want {
 			t.Errorf("rspamd %s = %s, %v, want %s", ip, got, err, want)
 		}
+	}
+}
+
+// Signed content goes through the same worker process, each kind in its own.
+func TestSignedContentIsParsedInWorker(t *testing.T) {
+	r := remoteReader(t)
+	remotedata.SetReader(r)
+	t.Cleanup(func() { remotedata.SetReader(nil) })
+	ctx := t.Context()
+
+	const entries = 20_000
+	var body strings.Builder
+	body.WriteString(`{"version":7,"entries":[`)
+	for i := range entries {
+		if i > 0 {
+			body.WriteByte(',')
+		}
+		fmt.Fprintf(&body, `{"ip":"2001:db8::%x","score":80,"classes":["bruteforce","spam"],"last_seen":"2026-01-02T03:04:05Z"}`, i)
+	}
+	body.WriteString(`]}`)
+	list, err := remotedata.ReadScoredList(ctx, strings.NewReader(body.String()))
+	if err != nil || list.Version != 7 || len(list.Entries) != entries || list.Entries[entries-1].IP != fmt.Sprintf("2001:db8::%x", entries-1) {
+		t.Errorf("list version %d with %d entries, %v", list.Version, len(list.Entries), err)
+	}
+	if rules, rulesErr := remotedata.Rules(ctx, strings.NewReader("version: 2\nrules: [{name: a, patterns: [\"<?php\"]}]\n")); rulesErr != nil || rules.Version != 2 || len(rules.Rules) != 1 || rules.Rules[0].Patterns[0] != "<?php" {
+		t.Errorf("rules = %+v, %v", rules, rulesErr)
+	}
+	var archive bytes.Buffer
+	zw := zip.NewWriter(&archive)
+	w, _ := zw.Create("rules.yar")
+	_, _ = w.Write([]byte("rule keep { condition: true }\nrule drop { condition: true }\n"))
+	if err = zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if text, count, err := remotedata.ForgeRules(ctx, "rules.yar", []string{"drop"}, &archive); err != nil || count != 1 || string(text) != "rule keep { condition: true }\n\n" {
+		t.Errorf("forge = %q, %d, %v", text, count, err)
+	}
+	if tag, err := remotedata.ReleaseTag(ctx, strings.NewReader(`{"tag_name":"v1"}`)); err != nil || tag != "v1" {
+		t.Errorf("tag = %q, %v", tag, err)
+	}
+	// The callers tell a bad download from a worker that cannot run.
+	if _, err := remotedata.Rules(ctx, strings.NewReader("rules: 7\n")); !errors.Is(err, remotedata.ErrRefused) || errors.Is(err, workerproc.ErrWorkerFailed) {
+		t.Errorf("malformed rules: %v", err)
+	}
+	if n := slices.IndexFunc(r.pool.Stats(), func(s workerproc.Stats) bool { return s.Spawns > 1 }); n >= 0 {
+		t.Errorf("slot %d started its worker again", n)
 	}
 }
 

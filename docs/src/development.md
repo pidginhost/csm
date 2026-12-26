@@ -692,6 +692,12 @@ The worker is started for each download and stopped after it. Its unit is `csm-p
 - The caller checks the upstream score and address, range widths, address families and minimum feed sizes. A policy rejection leaves the worker running.
 - Without an installed reader every reply is refused. `remotedata.InProcess` is for tests only.
 
+For signed content, verify the signature over the raw bytes before passing them on:
+
+- `remotedata.ReadScoredList` returns the records of the central list. `internal/reporting` encodes them again and compares the result with the signed bytes, so a worker cannot change an entry.
+- `remotedata.Rules` returns the rules of a YAML file. `signatures.Update` installs its own encoding of them, because the loader runs as root. Add a new rule field to `remotedata.Rule` too; a test compares the two.
+- `remotedata.ForgeRules` unpacks a YARA Forge archive, strips the disabled rules and counts the rest. The YARA compile worker checks the text before it is installed.
+
 Each kind has its own supervisor, in units `csm-parse-worker-remote<slot>-<generation>`. The pool publishes `remote_parse.requests`.
 
 #### Mail extraction

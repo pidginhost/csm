@@ -2,17 +2,20 @@ package signatures
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"time"
 
 	"gopkg.in/yaml.v3"
 
 	"github.com/pidginhost/csm/internal/atomicio"
+	"github.com/pidginhost/csm/internal/remotedata"
 )
 
 // ErrUpdateRollback marks a signed update refused by rollback protection.
@@ -37,8 +40,7 @@ func Update(rulesDir, url, signingKey string, options UpdateOptions) (int, error
 	}
 
 	// Download
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Get(url)
+	resp, err := get(context.Background(), url, 30*time.Second)
 	if err != nil {
 		return 0, fmt.Errorf("downloading rules from %s: %w", url, err)
 	}
@@ -57,17 +59,20 @@ func Update(rulesDir, url, signingKey string, options UpdateOptions) (int, error
 	if err != nil {
 		return 0, fmt.Errorf("signature verification required but failed: %w", err)
 	}
-	if err := VerifySignature(signingKey, data, sig); err != nil {
+	if err = VerifySignature(signingKey, data, sig); err != nil {
 		return 0, fmt.Errorf("rules signature invalid: %w", err)
 	}
 
-	// Validate: must parse as valid YAML rules
-	var rf RuleFile
-	if err := yaml.Unmarshal(data, &rf); err != nil {
+	// A worker parses the download. What gets installed is this process's own
+	// encoding of the rules it returned: the loader runs as root and must not
+	// read the downloaded text either.
+	rules, err := remotedata.Rules(context.Background(), bytes.NewReader(data))
+	if err != nil {
 		return 0, fmt.Errorf("invalid rules file: %w", err)
 	}
-	if len(rf.Rules) == 0 {
-		return 0, fmt.Errorf("rules file contains no rules")
+	data, rf, err := encodeRules(rules)
+	if err != nil {
+		return 0, fmt.Errorf("invalid rules file: %w", err)
 	}
 
 	// Validate each rule compiles
@@ -79,9 +84,10 @@ func Update(rulesDir, url, signingKey string, options UpdateOptions) (int, error
 
 	destPath := filepath.Join(rulesDir, "malware.yml")
 	// The daemon rescans every file on the host when a rules file changes on
-	// disk, so re-downloading the installed ruleset must not rewrite it.
+	// disk, so re-downloading the installed ruleset must not rewrite it, also
+	// when a package or an older version installed it in its published form.
 	// #nosec G304 -- destPath is under the operator-configured rules dir.
-	if installed, err := os.ReadFile(destPath); err == nil && bytes.Equal(installed, data) {
+	if installed, err := os.ReadFile(destPath); err == nil && sameRules(installed, data) {
 		return len(rf.Rules), nil
 	}
 	if err := refuseRollback(destPath, rf, options.AllowRuleCountDecrease); err != nil {
@@ -100,6 +106,59 @@ func Update(rulesDir, url, signingKey string, options UpdateOptions) (int, error
 	}
 
 	return len(rf.Rules), nil
+}
+
+// encodeRules returns the installed form of rules and what the loader reads
+// from it.
+func encodeRules(rules remotedata.RuleFile) ([]byte, RuleFile, error) {
+	data, err := rulesText(rules)
+	if err != nil {
+		return nil, RuleFile{}, err
+	}
+	var back remotedata.RuleFile
+	if err = yaml.Unmarshal(data, &back); err != nil {
+		return nil, RuleFile{}, err
+	}
+	if !reflect.DeepEqual(back, rules) {
+		return nil, RuleFile{}, errors.New("rules change when they are written")
+	}
+	var rf RuleFile
+	err = yaml.Unmarshal(data, &rf)
+	return data, rf, err
+}
+
+// rulesText writes rules as YAML in JSON style, in ASCII with YAML escapes: the
+// YAML library cannot read back all the text it writes itself.
+func rulesText(rules remotedata.RuleFile) ([]byte, error) {
+	var out, text bytes.Buffer
+	enc := json.NewEncoder(&text)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(rules); err != nil {
+		return nil, err
+	}
+	for _, r := range text.String() {
+		switch {
+		case r < 0x7f:
+			out.WriteRune(r)
+		case r <= 0xffff:
+			fmt.Fprintf(&out, `\u%04x`, r)
+		default:
+			fmt.Fprintf(&out, `\U%08x`, r)
+		}
+	}
+	return out.Bytes(), nil
+}
+
+// sameRules reports whether file holds the rules that encoded, a result of
+// encodeRules, holds.
+func sameRules(file, encoded []byte) bool {
+	var rules remotedata.RuleFile
+	if yaml.Unmarshal(file, &rules) != nil {
+		return false
+	}
+	again, err := rulesText(rules)
+	return err == nil && bytes.Equal(again, encoded)
 }
 
 // refuseRollback rejects a validly signed update that would move the

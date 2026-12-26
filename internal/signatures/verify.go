@@ -1,12 +1,15 @@
 package signatures
 
 import (
+	"context"
 	"crypto/ed25519"
 	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
 	"time"
+
+	"github.com/pidginhost/csm/internal/remotedata"
 )
 
 func requireSigningKey(signingKey string) error {
@@ -36,10 +39,19 @@ func VerifySignature(pubKeyHex string, data, signature []byte) error {
 	return nil
 }
 
+// get asks for url without letting net/http unpack the reply: nothing decodes a
+// download in this process before its signature was checked.
+func get(ctx context.Context, url string, timeout time.Duration) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	return remotedata.Do(&http.Client{Timeout: timeout}, req)
+}
+
 // fetchSignature downloads a detached signature from url + ".sig".
 func fetchSignature(sigURL string) ([]byte, error) {
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Get(sigURL)
+	resp, err := get(context.Background(), sigURL, 10*time.Second)
 	if err != nil {
 		return nil, fmt.Errorf("downloading signature from %s: %w", sigURL, err)
 	}

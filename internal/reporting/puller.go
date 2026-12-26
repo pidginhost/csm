@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/pidginhost/csm/internal/remotedata"
 )
 
 // maxScoredSetBytes caps a pulled scored-set payload so a hostile or broken
@@ -93,8 +95,7 @@ func (p *Puller) Refresh(ctx context.Context, current ScoredSnapshot) (ScoredSna
 	}
 	// The scored-set URL is operator-configured (reputation.central.set_url) and
 	// the response is Ed25519-verified before use; not attacker-controlled.
-	// #nosec G704 -- central set URL is operator config, signature-verified.
-	resp, err := client.Do(req)
+	resp, err := remotedata.Do(client, req)
 	if err != nil {
 		// url.Error quotes the request URL, query and any operator token included.
 		var ue *url.Error
@@ -126,7 +127,7 @@ func (p *Puller) Refresh(ctx context.Context, current ScoredSnapshot) (ScoredSna
 
 	switch resp.Header.Get("X-CSM-Kind") {
 	case "diff":
-		vd, err := OpenDiff(body, sig, p.pubHex)
+		vd, err := OpenDiff(ctx, body, sig, p.pubHex)
 		if err != nil {
 			return current, false, err
 		}
@@ -136,7 +137,7 @@ func (p *Puller) Refresh(ctx context.Context, current ScoredSnapshot) (ScoredSna
 		}
 		return next, true, nil
 	default: // "snapshot" or unset
-		snap, err := OpenSnapshot(body, sig, p.pubHex)
+		snap, err := OpenSnapshot(ctx, body, sig, p.pubHex)
 		if err != nil {
 			return current, false, err
 		}
