@@ -27,6 +27,9 @@ func (v *factVisitor) yield(n ast.Vertex, values ...ast.Vertex) {
 	f := v.f
 	if delegate, ok := n.(*ast.ExprYieldFrom); ok {
 		f.delegates = append(f.delegates, delegate)
+	} else {
+		// Its value is what a caller sends; see summaryTables.lookup.
+		f.callSites = append(f.callSites, callSite{name: "yield", node: n})
 	}
 	for _, value := range values {
 		if value != nil {

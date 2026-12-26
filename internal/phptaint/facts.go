@@ -98,6 +98,7 @@ type scopeFacts struct {
 	yields      []*ast.StmtReturn
 	yieldValues []ast.Vertex
 	delegates   []*ast.ExprYieldFrom
+	sends       []sentValue
 	funcs       []*ast.StmtFunction
 	methods     []*ast.StmtClassMethod
 	// closures and arrowFuncs hold every closure and arrow function found in
@@ -413,10 +414,12 @@ func (v *factVisitor) resolveFunctionAlias(call *ast.ExprFunctionCall) (string, 
 
 func (v *factVisitor) ExprMethodCall(n *ast.ExprMethodCall) {
 	v.call(calleeName(n.Method), n)
+	v.send(n, n.Method, n.Args)
 }
 
 func (v *factVisitor) ExprNullsafeMethodCall(n *ast.ExprNullsafeMethodCall) {
 	v.call(calleeName(n.Method), n)
+	v.send(n, n.Method, n.Args)
 }
 
 func (v *factVisitor) ExprStaticCall(n *ast.ExprStaticCall) {

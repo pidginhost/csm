@@ -44,6 +44,7 @@ type summaryTables struct {
 	terminal       *summaryTables
 	returnReads    map[ast.Vertex]gradeSet
 	delegatedReads map[ast.Vertex]gradeSet
+	sent           gradeSet // what any send() in the file passes to a generator
 	funcs          map[string]gradeSet
 	methods        map[string]gradeSet
 	// Only a call that resolves to the same declaration can use a helper
@@ -65,6 +66,8 @@ func (s summaryTables) lookup(call callSite) (gradeSet, bool) {
 		set = s.funcs[call.name]
 	case *ast.ExprMethodCall, *ast.ExprNullsafeMethodCall, *ast.ExprStaticCall:
 		set = s.methods[call.name]
+	case *ast.ExprYield:
+		set = s.sent
 	}
 	if target := s.targets[call.node]; target != nil {
 		set.add(s.helpers[target])
@@ -108,6 +111,7 @@ type taintAssignment struct {
 	rhs                        nodeSpan
 	origins                    []taintOrigin
 	dropped, yielded, computed bool
+	sent                       bool
 }
 
 // taintOrigin is one input of an assignment: a variable read, another
@@ -337,6 +341,14 @@ func compileOrigins(f *scopeFacts, values originValues) ([]taintAssignment, bool
 		}
 	}
 
+	for _, s := range f.sends {
+		rhs, ok := spanOf(s.value)
+		if !ok {
+			return nil, false
+		}
+		assignments = append(assignments, taintAssignment{node: s.call, rhs: rhs, sent: true})
+	}
+
 	decoders, ok := f.decoderSpans(nil)
 	if !ok {
 		return nil, false
@@ -500,6 +512,7 @@ type scopeSolution struct {
 	state   taintState
 	dropped bool
 	yielded gradeSet
+	sent    gradeSet
 }
 
 // A decoder changes confidence, never basis or offset. Propagate proofs in
@@ -578,6 +591,9 @@ func solveScope(compiled compiledAssignments) scopeSolution {
 			if a.yielded {
 				joinEntry(&result.yielded.entries[s.basis][conf], s.entry)
 			}
+			if a.sent {
+				joinEntry(&result.sent.entries[s.basis][conf], s.entry)
+			}
 			if a.target != "" {
 				set := result.state[a.target]
 				if joinEntry(&set.entries[s.basis][conf], s.entry) {
@@ -627,6 +643,10 @@ func fallbackScope(f *scopeFacts, summaries summaryTables) scopeSolution {
 		bound = append(bound, loopBinding(loop, len(assignments)))
 		add(nil, loop.Expr)
 	}
+	for _, s := range f.sends {
+		assignments = append(assignments, taintAssignment{sent: true})
+		exprs = append(exprs, s.value)
+	}
 	assignments = f.appendTargets(assignments, bound)
 	outputs := make([]gradeSet, len(assignments))
 	result := scopeSolution{state: taintState{}}
@@ -635,7 +655,7 @@ func fallbackScope(f *scopeFacts, summaries summaryTables) scopeSolution {
 		for i, a := range assignments {
 			var g gradeSet
 			if i < len(exprs) {
-				g, _ = f.exprTaintWithBindings(exprs[i], result.state, summaries, a.target == "")
+				g, _ = f.exprTaintWithBindings(exprs[i], result.state, summaries, a.target == "" && !a.sent)
 			}
 			for _, o := range a.origins {
 				g.add(outputs[o.assignment])
@@ -650,6 +670,9 @@ func fallbackScope(f *scopeFacts, summaries summaryTables) scopeSolution {
 			}
 			if a.yielded {
 				result.yielded.add(g)
+			}
+			if a.sent {
+				result.sent.add(g)
 			}
 		}
 		if !changed {
@@ -1571,6 +1594,11 @@ func activeTaint(sub *scopeFacts, st taintState, summaries summaryTables, reads,
 	}
 	for _, call := range sub.callSites {
 		if !reads.allows(call.node) {
+			continue
+		}
+		// The outermost yield emits its operand. What a caller sends
+		// back to it goes to the surrounding expression.
+		if kind == generatorOutput && call.node == sub.yields[0].Expr {
 			continue
 		}
 		if c, ok := sub.callGrades(call, summaries); ok {

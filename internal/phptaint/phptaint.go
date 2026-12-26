@@ -290,6 +290,8 @@ type filePaths struct {
 	tree  declTree
 	calls resolvedCallIndex
 	index *definitionIndex
+	// yields lists the outermost yields of the file.
+	yields []*ast.StmtReturn
 }
 
 func (p *filePaths) definitions() *definitionIndex {
@@ -352,6 +354,7 @@ func analyze(ctx context.Context, src []byte) Report {
 	paths := filePaths{root: root, tree: tree, calls: newResolvedCallIndex(all)}
 	all.iterators = paths.iterators(all)
 	paths.calls.iterators = all.iterators
+	paths.yields = all.yields
 	paths.checkComparisons(src, all)
 	// gap is a limit reached while following paths. The rest of the analysis
 	// does not need them, so it goes on and may still prove a flow.
@@ -369,7 +372,10 @@ func analyze(ctx context.Context, src []byte) Report {
 		paths.index = nil
 	}
 
-	summaries, loss, err := functionSummaries(ctx, all)
+	for span, g := range resolved.returned {
+		resolved.executed.raise(span, g)
+	}
+	summaries, loss, err := summariesWithSends(ctx, all, paths.senders(all, resolved.executed))
 	if err != nil {
 		return incomplete(err)
 	}
@@ -382,9 +388,6 @@ func analyze(ctx context.Context, src []byte) Report {
 	sort.Strings(loss)
 	// Summaries are done, so grades that only hold for a body's own sinks can
 	// no longer reach what it returns.
-	for span, g := range resolved.returned {
-		resolved.executed.raise(span, g)
-	}
 	paths.calls.fetches = resolved.executed
 
 	// Each scope below excludes every declaration nested inside it except,

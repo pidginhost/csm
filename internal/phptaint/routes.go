@@ -397,13 +397,13 @@ func (r *routeFinder) slice(scope ast.Vertex) *contentSlice {
 	for _, w := range facts.fileWrites {
 		executed = append(executed, w.data...)
 	}
+	// Without a generator in the file, send() is an ordinary method.
+	sends := len(r.paths.yields) > 0
 	walk := func(roots []ast.Vertex, returns bool) map[nodeSpan]reach {
 		w := sliceWalk{assignments: assignments, writers: writers, items: items, found: map[nodeSpan]reach{}, seen: map[sliceStep]bool{}}
-		if returns {
-			for i, a := range assignments {
-				if a.yielded {
-					w.visit(taintOrigin{assignment: i}, false)
-				}
+		for i, a := range assignments {
+			if returns && a.yielded || !returns && a.sent && sends {
+				w.visit(taintOrigin{assignment: i}, false)
 			}
 		}
 		for _, root := range roots {
