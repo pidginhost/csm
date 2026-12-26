@@ -89,8 +89,9 @@ func TestReconcileNeverWaitsOnFIFO(t *testing.T) {
 					}
 				}
 				t.Cleanup(release)
+				dir := openReconcileDir(t, filepath.Dir(path))
 				returnsWithoutWriter(t, path, func() {
-					if !fm.reconcileFile(path) {
+					if !fm.reconcileFile(dir, path) {
 						t.Error("recovery rejected the FIFO")
 					}
 				}, release)

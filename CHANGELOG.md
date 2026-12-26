@@ -17,6 +17,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM now finds hidden links anywhere in large WordPress posts and settings, not only near the start or end.
 - Process details in findings and the audit log no longer show passwords, authorization headers or URL credentials from command lines.
 - After a burst of file changes, CSM no longer follows links during recovery. Links to system programs no longer raise false critical alerts.
+- After a burst of file changes, CSM now re-checks only the original directories and counts files it could no longer reach as missed.
 
 ### Fixed
 

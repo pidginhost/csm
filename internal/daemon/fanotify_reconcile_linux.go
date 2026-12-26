@@ -7,6 +7,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/obs"
 	"github.com/pidginhost/csm/internal/queuehealth"
+	"github.com/pidginhost/csm/internal/safepath"
 )
 
 type reconcileDirectory struct {
@@ -239,16 +242,26 @@ func (fm *FileMonitor) deferReconcileDirs(dirs map[string]reconcileDirectory) {
 // Returns false only when the pass yields; read failures stay on the
 // obligation until completion so a later pass cannot conceal partial loss.
 func (fm *FileMonitor) reconcileDirectory(dir string, work *reconcileDirectory, deadline time.Time) bool {
-	entries, err := os.ReadDir(dir)
+	// Recorded paths are resolved, so a link anywhere in one was put there
+	// after the event and leads to files the event never named.
+	pinned, err := safepath.OpenDirNoFollow(dir)
 	if err != nil {
 		work.failed = work.failed || !errors.Is(err, fs.ErrNotExist)
 		return true
 	}
+	defer func() { _ = pinned.Close() }()
+	entries, err := pinned.ReadDir()
+	if err != nil {
+		// A directory removed after the open also reports not-exist.
+		work.failed = work.failed || !errors.Is(err, fs.ErrNotExist)
+		return true
+	}
+	slices.SortFunc(entries, func(a, b os.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
 	for _, entry := range entries {
 		if fm.reconcilePassDone(deadline) {
 			return false
 		}
-		// os.ReadDir sorts names, so continuation does not rescan the prefix.
+		// Names are sorted, so continuation does not rescan the prefix.
 		if entry.Name() <= work.after {
 			continue
 		}
@@ -260,7 +273,7 @@ func (fm *FileMonitor) reconcileDirectory(dir string, work *reconcileDirectory, 
 		if !work.placements && !fm.isInteresting(path) {
 			continue
 		}
-		info, err := entry.Info()
+		info, err := pinned.Lstat(entry.Name())
 		if err != nil {
 			if !errors.Is(err, fs.ErrNotExist) {
 				work.failed = true
@@ -270,7 +283,7 @@ func (fm *FileMonitor) reconcileDirectory(dir string, work *reconcileDirectory, 
 		if work.placements {
 			if info.Mode().IsRegular() {
 				st := info.Sys().(*syscall.Stat_t)
-				if !fm.reconcilePlacedFile(path, uint64(st.Dev), st.Ino) {
+				if !fm.reconcilePlacedFile(pinned, path, uint64(st.Dev), st.Ino) {
 					work.failed = true
 				}
 			}
@@ -279,20 +292,19 @@ func (fm *FileMonitor) reconcileDirectory(dir string, work *reconcileDirectory, 
 		if info.ModTime().Before(work.cutoff) {
 			continue
 		}
-		if !fm.reconcileFile(path) {
+		if !fm.reconcileFile(pinned, path) {
 			work.failed = true
 		}
 	}
 	return true
 }
 
-func (fm *FileMonitor) reconcileFile(path string) bool {
-	// The original event fd is gone. Never wait for a FIFO's writer: one FIFO
-	// would end recovery for the whole host. It is still analyzed, since its
-	// mode alone can be a finding. A symlink is not: no write event ever names
+func (fm *FileMonitor) reconcileFile(dir *safepath.Dir, path string) bool {
+	// The original event fd is gone. dir opens without waiting for a FIFO's
+	// writer: one FIFO would end recovery for the whole host. It is still
+	// analyzed, since its mode alone can be a finding. A symlink is not: no write event ever names
 	// one, and its target could be any file or device on the host.
-	// #nosec G304 -- path is a candidate in a directory recorded after a dropped event.
-	file, err := os.OpenFile(path, os.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW, 0)
+	file, err := dir.OpenFile(filepath.Base(path), os.O_RDONLY, 0)
 	if err != nil {
 		return errors.Is(err, fs.ErrNotExist) || errors.Is(err, unix.ELOOP)
 	}

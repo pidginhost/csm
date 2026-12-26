@@ -14,6 +14,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/queuehealth"
+	"github.com/pidginhost/csm/internal/safepath"
 )
 
 func reconcileQueueTestMonitor() *FileMonitor {
@@ -390,7 +391,17 @@ func TestReconcileQueueTreatsVanishedCandidatesAsRecovered(t *testing.T) {
 		t.Fatalf("a candidate removed before recovery was counted as lost work: scans=%d status=%+v", calls, got)
 	}
 	// The link above is refused, so prove the missing-file case on its own.
-	if !fm.reconcileFile(filepath.Join(dir, "absent")) {
+	if !fm.reconcileFile(openReconcileDir(t, dir), filepath.Join(dir, "absent")) {
 		t.Fatal("a candidate removed before it was opened was counted as unread")
 	}
+}
+
+func openReconcileDir(t *testing.T, path string) *safepath.Dir {
+	t.Helper()
+	dir, err := safepath.OpenDirNoFollow(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = dir.Close() })
+	return dir
 }
