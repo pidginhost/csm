@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -856,12 +857,16 @@ func fwLookup() {
 func parseFWDuration(s string) (time.Duration, error) {
 	if strings.HasSuffix(s, "d") {
 		days, err := strconv.Atoi(strings.TrimSuffix(s, "d"))
-		if err != nil || days <= 0 {
+		if err != nil || days <= 0 || days > int(math.MaxInt64/(24*time.Hour)) {
 			return 0, fmt.Errorf("invalid day count")
 		}
 		return time.Duration(days) * 24 * time.Hour, nil
 	}
-	return time.ParseDuration(s)
+	d, err := time.ParseDuration(s)
+	if err == nil && d <= 0 {
+		return 0, errors.New("must be longer than zero")
+	}
+	return d, err
 }
 
 func fwApplyConfirmed() {

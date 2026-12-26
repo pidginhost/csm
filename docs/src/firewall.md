@@ -205,6 +205,8 @@ csm firewall update-geoip                        # Update the lists of the block
 csm firewall cf-status                           # Show Cloudflare IP whitelist status
 ```
 
+`tempban` and `tempallow` take a duration such as `30m`, `4h` or `7d`. Zero, negative and out-of-range durations are refused. Use `deny` or `allow` for a permanent entry.
+
 Port-specific allow additions and removals (`allow-port`, `remove-port`) update saved state only. Run `csm firewall restart` to apply them to the kernel. The command acknowledgment states that a reload is required.
 
 `profile restore` replaces only the `firewall` section of `csm.yaml` and signs the file. It stops without a change if the result is not valid, a config rollback is pending, or `csm.yaml` or a drop-in changed since the last `csm rehash`. Run `csm firewall restart` to apply the restored settings.

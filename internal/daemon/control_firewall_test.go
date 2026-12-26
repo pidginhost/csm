@@ -89,6 +89,22 @@ func TestHandleFirewallTempBanParsesTimeout(t *testing.T) {
 	}
 }
 
+// The engine reads a zero expiry as permanent.
+func TestHandleFirewallTemporaryRefusesNonPositiveTimeout(t *testing.T) {
+	c := newListenerForTest(t)
+	for name, handle := range map[string]func(json.RawMessage) (any, error){
+		"tempban":   c.handleFirewallTempBan,
+		"tempallow": c.handleFirewallTempAllow,
+	} {
+		for _, timeout := range []string{"0s", "-1h"} {
+			argsJSON, _ := json.Marshal(control.FirewallIPArgs{IP: "192.0.2.1", Timeout: timeout})
+			if _, err := handle(argsJSON); err == nil || !strings.Contains(err.Error(), "longer than zero") {
+				t.Errorf("%s %s: want a duration error, got %v", name, timeout, err)
+			}
+		}
+	}
+}
+
 func TestHandleFirewallDenySubnetRejectsInvalidCIDR(t *testing.T) {
 	c := newListenerForTest(t)
 	argsJSON, _ := json.Marshal(control.FirewallSubnetArgs{CIDR: "not-a-cidr"})
