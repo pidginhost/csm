@@ -51,8 +51,8 @@ func TestRefusedDaemonStartRestoresOverdueFirewallRollback(t *testing.T) {
 			saveErr := db.SaveFirewallRollback(store.FirewallRollback{
 				PrevYAML: []byte(previous), AppliedAt: now.Add(-20 * time.Minute), ExpiresAt: now.Add(tc.expires),
 			})
-			if err := db.Close(); err != nil || saveErr != nil {
-				t.Fatal(saveErr, err)
+			if closeErr := db.Close(); closeErr != nil || saveErr != nil {
+				t.Fatal(saveErr, closeErr)
 			}
 
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -68,8 +68,8 @@ func TestRefusedDaemonStartRestoresOverdueFirewallRollback(t *testing.T) {
 			if tc.restored {
 				want = previous
 			}
-			if got, err := os.ReadFile(cfgPath); err != nil || string(got) != want {
-				t.Fatalf("csm.yaml = %q err=%v, want %q; output=%s", got, err, want, out)
+			if got, readErr := os.ReadFile(cfgPath); readErr != nil || string(got) != want {
+				t.Fatalf("csm.yaml = %q err=%v, want %q; output=%s", got, readErr, want, out)
 			}
 			db, err = store.Open(statePath)
 			if err != nil {

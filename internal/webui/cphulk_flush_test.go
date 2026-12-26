@@ -43,34 +43,34 @@ func TestCphulkFlushDoesNotHoldTheActionLock(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		want string
-		run  func(t *testing.T, s *Server) func() *http.Response
+		run  func(t *testing.T, s *Server) func() int
 	}{
-		{"unblock", "ip=" + a + " ", func(_ *testing.T, s *Server) func() *http.Response {
-			return func() *http.Response { return postJSON(s.apiUnblockIP, `{"ip":"`+a+`"}`).Result() }
+		{"unblock", "ip=" + a + " ", func(_ *testing.T, s *Server) func() int {
+			return func() int { return postJSON(s.apiUnblockIP, `{"ip":"`+a+`"}`).Code }
 		}},
-		{"bulk unblock", "ip=" + a + " ip-1=" + b + " ", func(_ *testing.T, s *Server) func() *http.Response {
-			return func() *http.Response { return postJSON(s.apiUnblockBulk, `{"ips":["`+a+`","`+b+`"]}`).Result() }
+		{"bulk unblock", "ip=" + a + " ip-1=" + b + " ", func(_ *testing.T, s *Server) func() int {
+			return func() int { return postJSON(s.apiUnblockBulk, `{"ips":["`+a+`","`+b+`"]}`).Code }
 		}},
-		{"clear", "ip=" + a + " ", func(_ *testing.T, s *Server) func() *http.Response {
-			return func() *http.Response { return postJSON(s.apiThreatClearIP, `{"ip":"`+a+`"}`).Result() }
+		{"clear", "ip=" + a + " ", func(_ *testing.T, s *Server) func() int {
+			return func() int { return postJSON(s.apiThreatClearIP, `{"ip":"`+a+`"}`).Code }
 		}},
-		{"whitelist", "ip=" + a + " ", func(_ *testing.T, s *Server) func() *http.Response {
-			return func() *http.Response { return postJSON(s.apiThreatWhitelistIP, `{"ip":"`+a+`"}`).Result() }
+		{"whitelist", "ip=" + a + " ", func(_ *testing.T, s *Server) func() int {
+			return func() int { return postJSON(s.apiThreatWhitelistIP, `{"ip":"`+a+`"}`).Code }
 		}},
-		{"temporary whitelist", "ip=" + a + " ", func(_ *testing.T, s *Server) func() *http.Response {
-			return func() *http.Response { return postJSON(s.apiThreatTempWhitelistIP, `{"ip":"`+a+`"}`).Result() }
+		{"temporary whitelist", "ip=" + a + " ", func(_ *testing.T, s *Server) func() int {
+			return func() int { return postJSON(s.apiThreatTempWhitelistIP, `{"ip":"`+a+`"}`).Code }
 		}},
-		{"bulk whitelist", "ip=" + a + " ip-1=" + b + " ", func(_ *testing.T, s *Server) func() *http.Response {
-			return func() *http.Response {
-				return postJSON(s.apiThreatBulkAction, `{"ips":["`+a+`","`+b+`"],"action":"whitelist"}`).Result()
+		{"bulk whitelist", "ip=" + a + " ip-1=" + b + " ", func(_ *testing.T, s *Server) func() int {
+			return func() int {
+				return postJSON(s.apiThreatBulkAction, `{"ips":["`+a+`","`+b+`"],"action":"whitelist"}`).Code
 			}
 		}},
-		{"undo of a block", "ip=" + a + " ip-1=" + b + " ", func(t *testing.T, s *Server) func() *http.Response {
+		{"undo of a block", "ip=" + a + " ip-1=" + b + " ", func(t *testing.T, s *Server) func() int {
 			token := block(t, s)
-			return func() *http.Response {
+			return func() int {
 				w := httptest.NewRecorder()
 				s.apiUndoRun(w, bearerRequest("POST", "/", []byte(`{"id":"`+token+`"}`)))
-				return w.Result()
+				return w.Code
 			}
 		}},
 	} {
@@ -80,7 +80,7 @@ func TestCphulkFlushDoesNotHoldTheActionLock(t *testing.T) {
 			action := tc.run(t, s)
 
 			done := make(chan int, 1)
-			go func() { done <- action().StatusCode }()
+			go func() { done <- action() }()
 			deadline := time.Now().Add(10 * time.Second)
 			for {
 				if data, _ := os.ReadFile(marker); len(data) > 0 && data[len(data)-1] == '\n' {
