@@ -620,11 +620,11 @@ An external script loader on an ordinary HTTPS host that carries no attacker mar
 
 WordPress can escape slashes, quotes, tabs and line breaks in JSON. CSM reads both the stored and decoded forms in options and posts, including page-builder content. In a quoted address, CSM ignores tabs and line breaks as a browser does.
 
-An escaped slash at the start of an address normally indicates a local path. CSM also checks it as an external address when an IP address or a name below a public suffix follows it. This includes subdomains of shared hosting services.
+An escaped slash at the start of an address normally indicates a local path, when every other slash is escaped too. CSM also checks it as an external address when an IP address or a name below a public suffix follows it. This includes subdomains of shared hosting services.
 
 CSM checks script sources in each stored fragment, including lazy loaders and the `href` or `xlink:href` of an SVG script. It reads quoted attributes and HTML character references. Cleanup removes complete, empty script elements with suspicious sources. It leaves markup with escaped quotes or slashes for manual review and keeps the finding.
 
-On a site with an existing inventory, CSM records ordinary hosts it could not read before without a warning. It still reports a new host in plain markup and any host with an attacker marker. Both script queries must succeed before CSM marks the inventory complete.
+On a site with an existing inventory, CSM records ordinary hosts it could not read before without a warning. It still reports a new host in plain markup and any host with an attacker marker. Both script queries must succeed before CSM marks the inventory complete. When a site stores more SVG scripts than one scan reads, the check counts as incomplete.
 
 #### Plugin notice options
 

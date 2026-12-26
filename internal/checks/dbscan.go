@@ -945,10 +945,13 @@ func checkWPOptions(user string, creds wpDBCreds, prefix string) []alert.Finding
 	// An SVG script loads href instead. Asked separately, so that a large
 	// result here cannot cost the rows above.
 	query = fmt.Sprintf(
-		"SELECT option_name, option_value FROM %soptions WHERE option_value LIKE '%%<svg%%<script%%href%%' AND option_value NOT LIKE '%%<script%%src%%' LIMIT 20",
+		"SELECT option_name, option_value FROM %soptions WHERE option_value LIKE '%%<svg%%<script%%href%%' AND option_value NOT LIKE '%%<script%%src%%' AND option_name NOT LIKE 'csm\\_backup\\_%%' LIMIT 20",
 		prefix)
 	svg := runMySQLQuery(creds, query)
-	complete = complete && len(svg) < 20
+	if len(svg) == 20 {
+		complete = false
+		markCheckIncomplete(creds.queryCtx, "db_content")
+	}
 	lines = append(lines, svg...)
 	firstSeen := storeFirstSeen(site)
 	storedKnown := store.Global().StoredScriptsKnown(site)

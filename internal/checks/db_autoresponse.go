@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"golang.org/x/net/html"
+	"golang.org/x/net/idna"
 	"golang.org/x/net/publicsuffix"
 
 	"github.com/pidginhost/csm/internal/alert"
@@ -463,15 +464,28 @@ func unescapeStoredSlashes(value string) string {
 }
 
 var (
-	// Only escapes in or next to the authority can affect the host.
-	ambiguousHostRe = regexp.MustCompile(`^(?:\\+/[^/\\]|\\+[nrt]|(?i:https?:)?[/\\]+[^/\\?#]*\\[nrt])`)
+	// Only escapes in or next to the authority can affect the host. JSON
+	// escapes every slash, so one bare slash rules out a stored path.
+	ambiguousHostRe = regexp.MustCompile(`^(?:\\+/[^/\\](?:[^/\\]|\\+[^\\])*$|\\+[nrt]|(?i:https?:)?[/\\]+[^/\\?#]*\\[nrt])`)
 	escapedQuoteRe  = regexp.MustCompile(`^\\+["']`)
-	storedEscapesRe = regexp.MustCompile(`\\+["'nrt]`)
+	storedQuoteRe   = regexp.MustCompile(`\\+(["'])`)
+	storedSpaceRe   = regexp.MustCompile(`\\+[nrt]`)
+	// A stretch without a bare double quote, as inside a JSON string.
+	storedStringRe  = regexp.MustCompile(`(?s)(?:[^"\\]|\\+.)+`)
+	storedOpenTagRe = regexp.MustCompile(`(?i)<script[^>"]*$`)
 )
 
 // isPublicHost rejects folder and file names, such as "dev" or "app.min.js".
+// It reads the name as a browser does. A decimal number stays a folder: sites
+// name folders after a year or a date.
 func isPublicHost(host string) bool {
-	if net.ParseIP(host) != nil {
+	if decoded, err := url.PathUnescape(host); err == nil {
+		host = decoded
+	}
+	if mapped, err := idna.Lookup.ToASCII(host); err == nil {
+		host = mapped
+	}
+	if net.ParseIP(host) != nil || strings.HasPrefix(host, "0x") {
 		return true
 	}
 	suffix, icann := publicsuffix.PublicSuffix(host)
@@ -482,22 +496,29 @@ func isPublicHost(host string) bool {
 
 // Leave slashes for scriptURLs, which checks both readings of a leading
 // escaped slash. Quotes and whitespace can be escaped at any JSON depth.
+//
+// White space is escaped only inside a string. A tag with a bare double quote
+// is not in one, and a browser reads the backslash as part of a name.
 func decodeStoredMarkup(value string) string {
 	if !strings.Contains(value, `\`) {
 		return value
 	}
-	return storedEscapesRe.ReplaceAllStringFunc(value, func(escape string) string {
-		switch last := escape[len(escape)-1:]; last {
-		case "n":
-			return "\n"
-		case "r":
-			return "\r"
-		case "t":
-			return "\t"
-		default:
-			return last
+	value = storedStringRe.ReplaceAllStringFunc(value, func(text string) string {
+		if storedOpenTagRe.MatchString(text) {
+			return text
 		}
+		return storedSpaceRe.ReplaceAllStringFunc(text, func(escape string) string {
+			switch escape[len(escape)-1] {
+			case 'n':
+				return "\n"
+			case 'r':
+				return "\r"
+			default:
+				return "\t"
+			}
+		})
 	})
+	return storedQuoteRe.ReplaceAllString(value, "$1")
 }
 
 // knownSafeDomains are legitimate services that embed scripts in wp_options.

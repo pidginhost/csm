@@ -15,6 +15,8 @@ import (
 // storedLoaders are script tags as page builders and block themes store them:
 // inside JSON, in JSON inside JSON, and as an SVG script, which loads href.
 var storedLoaders = map[string]string{
+	"tag that never ends":        `{"html":"<script\nsrc=\"https:\/\/loader.example.tk\/a.js\" async"}`,
+	"line break, single quotes":  `{"html":"<script\nsrc='https:\/\/loader.example.tk\/a.js'><\/script>"}`,
 	"escaped quotes and slashes": `{"html":"<script src=\"https:\/\/loader.example.tk\/a.js\"><\/script>"}`,
 	"escaped quotes only":        `{"html":"<script src=\"https://loader.example.tk/a.js\"></script>"}`,
 	"escaped single quotes":      `s='<script src=\'https://loader.example.tk/a.js\'></script>'`,
@@ -57,6 +59,13 @@ func TestEscapedSlashBeforeAHost(t *testing.T) {
 		`\/loader.example.tk/a.js`:    true,
 		`\/loader.example.tk\/a.js`:   true,
 		`\/\/loader.example.tk\/a.js`: true,
+		`\/3405803785/a.js`:           true,
+		`\/0xcb007109\/a.js`:          true,
+		`\/loader.example%2etk\/a`:    true,
+		`\/loader.example。tk\/a.js`:   true,
+		`\/2026\/a.js`:                false,
+		`\/20261226\/a.js`:            false,
+		`\/wp-content\/a.js?u=\/x`:    false,
 		`\/203.0.113.9\/a.js`:         true,
 		`\/[2001:db8::1]\/a.js`:       true,
 		`\/example.workers.dev\/a.js`: true,
@@ -79,6 +88,7 @@ func TestStoredMarkupThatLoadsNothing(t *testing.T) {
 		`{"html":"<script src=\"https:\/\/www.google.com\/a.js\"><\/script>"}`,
 		`{"html":"<script>var a = \"https:\/\/loader.example.tk\/a.js\";<\/script>"}`,
 		`<script data-href="` + loader + `">var x = 1</script>`,
+		`<script src\t="` + loader + `"></script>`,
 		`<script>var x = 1</script><a href="` + loader + `">link</a>`,
 		`{"html":"<script async>x()<\/script><link href=\"https:\/\/loader.example.tk\/a.css\">"}`,
 		`<svg><a href="` + loader + `"><path d="M0 0"/></a></svg>`,
@@ -206,6 +216,23 @@ func useEarlierScriptInventory(t *testing.T, site string) {
 	previous := store.Global()
 	store.SetGlobal(db)
 	t.Cleanup(func() { _ = db.Close(); store.SetGlobal(previous) })
+}
+
+// A full page can leave a loader out, which must not look like a clean scan.
+func TestFullSVGLookupIsIncomplete(t *testing.T) {
+	rows := []string{}
+	optionScan(t, &rows)
+	for range 20 {
+		rows = append(rows, `<svg><script>x()</script><a href="/a">a</a></svg>`)
+	}
+	for _, full := range []bool{true, false} {
+		ctx, collector := withIncompleteCheckCollector(t.Context())
+		checkWPOptions("alice", wpDBCreds{dbName: "alice_wp", queryCtx: ctx}, "wp_")
+		if collector.contains("db_content") != full {
+			t.Errorf("full page = %t, incomplete scan = %t", full, !full)
+		}
+		rows = rows[1:]
+	}
 }
 
 // A site scanned by an earlier release has a complete inventory without the
