@@ -153,6 +153,10 @@ stay out of diagnostics. The finding goes to the usual non-email channels and
 never triggers another email. A relay that accepts a message has taken delivery,
 even if it disconnects before acknowledging QUIT.
 
+When the relay refuses some of the addresses in `alerts.email.to`, the others
+still get the alert. The same finding then names the first refused address and
+its SMTP code. The alert is not sent again to that address.
+
 ## Full Reference
 
 ```yaml

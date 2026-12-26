@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"net/smtp"
 	"net/textproto"
+	"os"
 	"strings"
 	"sync"
 	"syscall"
@@ -35,7 +36,8 @@ var (
 	emailFailureHook   func(relay string, err error)
 )
 
-// SetEmailFailureHook installs or clears the receiver of SendEmail failures.
+// SetEmailFailureHook installs or clears the receiver of SendEmail failures and
+// of messages the relay took for only some of the recipients.
 // Every alert email goes through SendEmail, so one receiver sees failures of
 // dispatched findings and of the daily summary alike. It must not block.
 func SetEmailFailureHook(h func(relay string, err error)) {
@@ -46,15 +48,23 @@ func SetEmailFailureHook(h func(relay string, err error)) {
 
 func SendEmail(cfg *config.Config, subject, body string) (err error) {
 	addr := config.SMTPRelayAddress(cfg.Alerts.Email.SMTP)
+	var refused []error
 	defer func() {
-		if err == nil {
+		failure := err
+		if failure == nil && len(refused) > 0 {
+			// The others have the message, so sending it again is wrong. The
+			// refused address still has to be reported.
+			failure = fmt.Errorf("%d of %d recipients refused, first %w", len(refused), len(cfg.Alerts.Email.To), refused[0])
+			fmt.Fprintf(os.Stderr, "Alert email: %v\n", failure)
+		}
+		if failure == nil {
 			return
 		}
 		emailFailureHookMu.RLock()
 		h := emailFailureHook
 		emailFailureHookMu.RUnlock()
 		if h != nil {
-			h(cmp.Or(addr, "the configured relay"), reportableSMTPError(err))
+			h(cmp.Or(addr, "the configured relay"), reportableSMTPError(failure))
 		}
 	}()
 	to := cfg.Alerts.Email.To
@@ -81,8 +91,17 @@ func SendEmail(cfg *config.Config, subject, body string) (err error) {
 		if mailErr := c.Mail(from); mailErr != nil {
 			return smtpFailure("smtp mail from", mailErr)
 		}
+		refused = nil // the loopback retry asks again
 		for _, recipient := range to {
-			if rcptErr := c.Rcpt(recipient); rcptErr != nil {
+			rcptErr := c.Rcpt(recipient)
+			var reply *textproto.Error
+			switch {
+			case errors.As(rcptErr, &reply):
+				refused = append(refused, smtpFailure(recipient, rcptErr))
+			case rcptErr != nil:
+				return smtpFailure("smtp rcpt", rcptErr)
+			}
+			if len(refused) == len(to) {
 				return smtpFailure("smtp rcpt", rcptErr)
 			}
 		}

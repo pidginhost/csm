@@ -790,3 +790,45 @@ func TestAlertEmailWithOverlongDetailsIsAccepted(t *testing.T) {
 		}
 	}
 }
+
+func TestSendEmailDeliversPastARefusedRecipient(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		reject     map[string]string
+		delivered  bool
+		wantReport []string
+	}{
+		{"first refused", map[string]string{"ops@example.com": "550 fixture-marker"}, true, []string{"ops@example.com", "550"}},
+		{"last refused", map[string]string{"gone@example.com": "452 fixture-marker"}, true, []string{"gone@example.com", "452"}},
+		{"all refused", map[string]string{"ops@example.com": "550 no", "gone@example.com": "550 no"}, false, []string{"smtp rcpt", "550"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			relay := &tlsRelay{rejectRcpt: tc.reject}
+			relay.install(t)
+			var reports []string
+			SetEmailFailureHook(func(_ string, err error) { reports = append(reports, err.Error()) })
+			t.Cleanup(func() { SetEmailFailureHook(nil) })
+			cfg := relayConfig("localhost:25")
+			cfg.Alerts.Email.To = []string{"ops@example.com", "gone@example.com"}
+
+			err := SendEmail(cfg, "sub", "body")
+			if (err == nil) != tc.delivered {
+				t.Errorf("err = %v, want delivered=%v", err, tc.delivered)
+			}
+			if _, got, _ := relay.result(); got != tc.delivered {
+				t.Errorf("message accepted = %v, want %v", got, tc.delivered)
+			}
+			if len(reports) != 1 {
+				t.Fatalf("reports = %q, want one", reports)
+			}
+			for _, want := range tc.wantReport {
+				if !strings.Contains(reports[0], want) {
+					t.Errorf("report %q lacks %q", reports[0], want)
+				}
+			}
+			if strings.Contains(reports[0], "fixture-marker") {
+				t.Errorf("report %q carries relay text", reports[0])
+			}
+		})
+	}
+}
