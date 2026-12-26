@@ -971,6 +971,42 @@ func TestHtaccessCleanLeavesSwallowedText(t *testing.T) {
 	}
 }
 
+// Apache drops one carriage return before it looks for the backslash that
+// continues a line. With two of them the line ends there, and the next one is a
+// directive of its own.
+func TestHtaccessDoubleCarriageReturnEndsTheLine(t *testing.T) {
+	const path = "/home/alice/public_html/.htaccess"
+	const comment = "# note \\\r\r\n"
+	for check, directive := range map[string]string{
+		"htaccess_auto_prepend":         "php_value auto_prepend_file /tmp/x.php\n",
+		"htaccess_user_agent_cloak":     "RewriteCond %{HTTP_USER_AGENT} googlebot\n" + comment + "RewriteRule ^ https://evil.example/ [L]\n",
+		"htaccess_spam_redirect":        "RewriteRule ^ https://pharma.xyz/ [L]\n",
+		"htaccess_filesmatch_shield":    "<FilesMatch \"\\.php$\">\n" + comment + "Require all granted\n" + comment + "</FilesMatch>\n",
+		"htaccess_header_injection":     "Header set X-Track-Id 1\n",
+		"htaccess_errordocument_hijack": "ErrorDocument 404 https://evil.example/x\n",
+		"htaccess_cgi_handler_abuse":    "AddHandler cgi-script .jpg\n",
+		"htaccess_security_disabled":    "SecRuleEngine Off\n",
+		"htaccess_handler_abuse":        "AddHandler x-custom .haxor\n",
+		"htaccess_injection":            "AddHandler application/x-httpd-php .jpg\n",
+	} {
+		body := []byte(comment + directive)
+		findings, ranges := AuditHtaccessContent(path, body)
+		if countByCheck(findings, check) != 1 {
+			t.Errorf("%q: findings = %+v, want one %s", body, findings, check)
+		}
+		if cleaned := string(applyRangeRemoval(body, ranges)); !strings.HasPrefix(cleaned, comment) || strings.Contains(cleaned, directive) {
+			t.Errorf("%q: cleaned = %q, want the comment without the directive", body, cleaned)
+		}
+	}
+	upload := []byte(comment + "AddHandler application/x-httpd-php .jpg\n")
+	if got := detectPHPInUploads(upload, "/home/alice/public_html/uploads/.htaccess"); len(got) != 1 {
+		t.Errorf("uploads: matches = %+v, want one", got)
+	}
+	if !parsePHPHandlerDirectives(upload).executes("x.jpg") {
+		t.Error("the content scan does not see the handler mapping")
+	}
+}
+
 // Apache accepts quotes around a directive name and around any argument, and a
 // quoted argument needs no space after it. %{HTTP:User-Agent} reads the same
 // header as %{HTTP_USER_AGENT}.

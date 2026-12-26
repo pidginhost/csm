@@ -987,8 +987,10 @@ func htaccessRemovalRanges(content []byte, in []htaccessByteRange) []htaccessByt
 	return mergeRanges(out)
 }
 
+// endsInBackslash reports whether Apache joins line with the next one. It drops
+// a single carriage return before it looks for the backslash.
 func endsInBackslash(line []byte) bool {
-	return bytes.HasSuffix(bytes.TrimRight(line, "\r"), []byte(`\`))
+	return bytes.HasSuffix(bytes.TrimSuffix(line, []byte("\r")), []byte(`\`))
 }
 
 func lineEndAt(content []byte, pos int) int {

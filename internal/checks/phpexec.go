@@ -394,13 +394,10 @@ func unquoteDirectiveName(line string) string {
 }
 
 func htaccessContinuationBody(line string, hasNext bool) (string, bool) {
-	// On CRLF input (strings.Split keeps the trailing "\r") the continuation
-	// backslash sits before the carriage return, so strip it before the suffix
-	// test and from the joined text.
-	body := strings.TrimRight(line, "\r")
 	// A trailing backslash continues only when a next line exists; a backslash on
 	// the final line is left literal, matching Apache.
-	if !hasNext || !strings.HasSuffix(body, `\`) {
+	body := strings.TrimRight(line, "\r")
+	if !hasNext || !endsInBackslash([]byte(line)) {
 		return body, false
 	}
 	if htaccessContainerLineKeepsTrailingBackslash(body) {
