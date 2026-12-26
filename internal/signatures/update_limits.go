@@ -15,15 +15,17 @@ func validateUpdate(file RuleFile) error {
 	// 66 thousand for the largest expression.
 	remaining := int64(4 << 20)
 	shared := make(map[string]*compiledRegex)
+	// A rule can reference the same expression several times before
+	// compileShared populates the cache for the next rule.
+	charged := make(map[string]bool)
 	check := func(pattern string) error {
 		if len(pattern) > 16<<10 {
 			return remotedata.ErrTooLarge
 		}
-		src := "(?i)" + pattern
-		if shared[src] != nil {
+		if charged[pattern] {
 			return nil
 		}
-		re, err := syntax.Parse(src, syntax.Perl)
+		re, err := syntax.Parse("(?i)"+pattern, syntax.Perl)
 		if err != nil {
 			return fmt.Errorf("invalid regex: %w", err)
 		}
@@ -32,6 +34,7 @@ func validateUpdate(file RuleFile) error {
 		if cost > 1<<17 || remaining < 0 {
 			return remotedata.ErrTooLarge
 		}
+		charged[pattern] = true
 		return nil
 	}
 	for _, rule := range file.Rules {

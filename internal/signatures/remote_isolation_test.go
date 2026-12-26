@@ -301,3 +301,61 @@ func TestUpdateBoundsCompiledRules(t *testing.T) {
 		})
 	}
 }
+
+func TestUpdateChargesSharedExpressionsOnce(t *testing.T) {
+	pattern := "(?:" + strings.Repeat("a", 64) + "){1000}"
+	var rule Rule
+	for range 64 {
+		rule.RegexPairs = append(rule.RegexPairs, RegexPair{First: pattern, Second: "end"})
+	}
+	rule.Regexes = []string{pattern}
+	if err := validateUpdate(RuleFile{Rules: []Rule{rule}}); err != nil {
+		t.Fatalf("repeated references to one compiled expression were refused: %v", err)
+	}
+}
+
+func TestPublishedRulesWithEmptyListsKeepTheirFile(t *testing.T) {
+	const published = `# published form
+version: 7
+updated: 2026-01-02
+rules:
+  - name: example
+    description: "line\nbreak"
+    severity: high
+    category: test
+    file_types: [.php]
+    patterns: [yes, "01"]
+    regexes: [first]
+    regex_pairs: [{first: first, second: second, max_distance: 12}]
+    exclude_patterns: []
+    exclude_regexes: [excluded]
+    min_match: 2
+    require_regex: true
+    max_file_bytes: 4096
+    max_file_bytes_exempt_regexes: [exempt]
+`
+	dir := t.TempDir()
+	installRules(t, dir, []byte(published))
+	path := filepath.Join(dir, "malware.yml")
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	download := strings.Replace(published, "    exclude_patterns: []\n", "", 1)
+	n, err := Update(dir, "https://rules.example/rules.yml", serveSignedRules(t, []byte(download)), UpdateOptions{})
+	if err != nil || n != 1 {
+		t.Fatalf("update returned %d, %v", n, err)
+	}
+	after, err := os.Stat(path)
+	if err != nil || !os.SameFile(before, after) || string(installedRules(t, dir)) != published {
+		t.Fatalf("equivalent published rules replaced: %v", err)
+	}
+	var want RuleFile
+	if err := yaml.Unmarshal([]byte(download), &want); err != nil {
+		t.Fatal(err)
+	}
+	var got RuleFile
+	if err := yaml.Unmarshal(encodedRules(t, []byte(download)), &got); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("loader read %+v, want %+v, error %v", got, want, err)
+	}
+}

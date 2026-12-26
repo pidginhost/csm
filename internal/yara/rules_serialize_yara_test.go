@@ -68,6 +68,14 @@ func TestCompileSourcesNamesFailingFile(t *testing.T) {
 	}
 }
 
+func TestForgeCompileRefusesIncludes(t *testing.T) {
+	err := TestCompile(`include "other.yar"
+rule keep { condition: true }`)
+	if err == nil || !strings.Contains(err.Error(), "include statements not allowed") {
+		t.Fatalf("Forge compiler must reject includes before opening a file, got %v", err)
+	}
+}
+
 func TestLoadRulesRejectsGarbage(t *testing.T) {
 	if _, err := LoadRules(strings.NewReader("not rules")); err == nil {
 		t.Fatal("garbage must not load as rules")

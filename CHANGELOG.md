@@ -11,7 +11,13 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Security
 
-- CSM reads downloaded central lists and signature rules in a locked-down process instead of as root. `csm update-rules` now needs root and systemd.
+- CSM reads downloaded central lists and signature rules in a locked-down process, and `csm update-rules` now needs root and systemd.
+- CSM refuses Forge updates that still contain disabled rules or refer to other files.
+
+### Fixed
+
+- Large central list updates use less memory.
+- CSM accepts signature updates that reuse the same regular expression many times within a rule.
 
 ## [4.24.0] - 2026-12-26
 

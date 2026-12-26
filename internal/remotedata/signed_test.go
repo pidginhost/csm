@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -53,6 +54,9 @@ func TestScoredList(t *testing.T) {
 		`{"version":7,"entries":[{"ip":"192.0.2.1","score":1,"classes":[],"last_seen":"2026-01-02T03:04:05Z"}]}`,
 		`{"version":7,"entries":[{"score":1,"classes":["spam"],"last_seen":"2026-01-02T03:04:05Z"}]}`,
 		`{"from_version":7,"to_version":8,"removed":[""]}`,
+		`{"version":7,"entries":[],"entries":[]}`,
+		`{"version":7,"entries":[]}{}`,
+		`{"version":7,"entries":[{"ip":"192.0.2.1","score":1,"classes":["a","b","c","d","e","f"],"last_seen":"2026-01-02T03:04:05Z"}]}`,
 		`{"version":-1}`,
 		`{"version":7`,
 	} {
@@ -88,6 +92,21 @@ func TestRules(t *testing.T) {
 	}
 	if got, err = Rules(t.Context(), bytes.NewReader(shipped)); err != nil || len(got.Rules) < 50 {
 		t.Errorf("shipped rules = %d, %v", len(got.Rules), err)
+	}
+}
+
+// A dense diff can contain millions of addresses. Check each record as
+// it arrives, before allocating space for the rest of the array.
+func TestScoredListRejectsInvalidRecordBeforeReadingTail(t *testing.T) {
+	tail := errors.New("read past invalid record")
+	for _, prefix := range []string{
+		`{"from_version":1,"to_version":2,"added":[],"removed":["192.0.2.1","192.0.2.1",`,
+		`{"version":7,"entries":[` + scoredEntryJSON + "," + scoredEntryJSON + ",",
+	} {
+		body := io.MultiReader(strings.NewReader(prefix), iotest.ErrReader(tail))
+		if reply, err := Parse(Request{Kind: KindScoredList}, body); err == nil || errors.Is(err, tail) || reply != nil {
+			t.Fatalf("invalid record returned %d bytes, %v", len(reply), err)
+		}
 	}
 }
 
@@ -156,18 +175,27 @@ func TestBoundedSignedRecords(t *testing.T) {
 		kind  Kind
 		reply string
 	}{
-		"oversized field":      {KindScoredList, "7 0 0\n= 192.0.2.1 80 2026-01-02T03:04:05Z " + strings.Repeat(",", 1024) + "\n"},
-		"empty removal":        {KindScoredList, "0 1 2\n- \n"},
-		"many small rules":     {KindRules, `{"rules":[` + strings.Repeat("{},", 65536) + `{}]}`},
-		"many small patterns":  {KindRules, `{"rules":[{"patterns":[` + strings.Repeat(`"",`, 131072) + `""]}]}`},
-		"negative match count": {KindRules, `{"rules":[{"min_match":-1}]}`},
-		"forge empty":          {KindForge, "1\n"},
-		"forge zero":           {KindForge, "0\nrule a { condition: true }\n"},
-		"forge no rules":       {KindForge, "0\n"},
-		"forge wrong count":    {KindForge, "2\nrule a { condition: true }\n"},
-		"forge nul":            {KindForge, "1\nrule a { condition: true }\x00tail\n"},
-		"forge invalid text":   {KindForge, "1\nrule a { condition: true }\n// \xff\n"},
-		"tag space":            {KindRelease, `{"tag":" v2 "}`},
+		"oversized field":        {KindScoredList, "7 0 0\n= 192.0.2.1 80 2026-01-02T03:04:05Z " + strings.Repeat(",", 1024) + "\n"},
+		"empty removal":          {KindScoredList, "0 1 2\n- \n"},
+		"invalid removal":        {KindScoredList, "0 1 2\n- x\n"},
+		"repeated removal":       {KindScoredList, "0 1 2\n- 192.0.2.1\n- 192.0.2.1\n"},
+		"many classes":           {KindScoredList, "7 0 0\n= 192.0.2.1 80 2026-01-02T03:04:05Z a,b,c,d,e,f\n"},
+		"padded version":         {KindScoredList, "07 0 0\n"},
+		"padded score":           {KindScoredList, "7 0 0\n= 192.0.2.1 080 2026-01-02T03:04:05Z spam\n"},
+		"truncated fraction":     {KindScoredList, "7 0 0\n= 192.0.2.1 80 2026-01-02T03:04:05.0000000001Z spam\n"},
+		"many small rules":       {KindRules, `{"rules":[` + strings.Repeat("{},", 65536) + `{}]}`},
+		"many small patterns":    {KindRules, `{"rules":[{"patterns":[` + strings.Repeat(`"",`, 131072) + `""]}]}`},
+		"negative match count":   {KindRules, `{"rules":[{"min_match":-1}]}`},
+		"forge empty":            {KindForge, "1\n"},
+		"forge zero":             {KindForge, "0\nrule a { condition: true }\n"},
+		"forge no rules":         {KindForge, "0\n"},
+		"forge wrong count":      {KindForge, "2\nrule a { condition: true }\n"},
+		"forge nul":              {KindForge, "1\nrule a { condition: true }\x00tail\n"},
+		"forge invalid text":     {KindForge, "1\nrule a { condition: true }\n// \xff\n"},
+		"forge disabled":         {KindForge, "2\nrule keep { condition: true } private rule B { condition: true }"},
+		"forge include":          {KindForge, "1\ninclude \"other.yar\"\nrule keep { condition: true }"},
+		"forge trailing include": {KindForge, "1\nrule keep { condition: true } include /* comment */ \"other.yar\""},
+		"tag space":              {KindRelease, `{"tag":" v2 "}`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := &fixedReader{reply: tc.reply}
@@ -179,9 +207,19 @@ func TestBoundedSignedRecords(t *testing.T) {
 	}
 }
 
+func TestRuleReplyBoundsEscapedTextBeforeInstallation(t *testing.T) {
+	// Each character fits in two bytes on the wire and takes six in the
+	// installed file. Individually the two fields fit, together they do not.
+	field := strings.Repeat("\u00e9", int(MaxReply(KindRules))/12+1)
+	reply := []byte(`{"rules":[{"name":"` + field + `","description":"` + field + `"}]}`)
+	if int64(len(reply)) >= MaxReply(KindRules) || !errors.Is(boundRuleReply(reply), ErrTooLarge) {
+		t.Fatal("oversized escaped text passed the worker reply check")
+	}
+}
+
 func TestForgeCountsDeclarations(t *testing.T) {
 	use(t, InProcess{})
-	const source = "/*\nrule comment\n*/\nglobal rule a { condition: true } rule b { condition: true }"
+	const source = "/* include\nrule comment\n*/\nglobal rule a { meta: note = \"include\" condition: true } rule b { condition: true }"
 	text, count, err := ForgeRules(t.Context(), "rules.yar", nil, bytes.NewReader(forgeZip(t, "rules.yar", []byte(source))))
 	if err != nil || count != 2 || string(text) != source {
 		t.Fatalf("got %d rules, %q, %v", count, text, err)

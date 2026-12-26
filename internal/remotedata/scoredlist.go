@@ -3,10 +3,12 @@ package remotedata
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
@@ -38,6 +40,9 @@ const (
 	markAdded   = "+"
 	markChanged = "~"
 	markRemoved = "-"
+
+	// Each of the publisher's five classes can occur at most once.
+	maxScoredClasses = 5
 )
 
 // ReadScoredList reads a list whose signature the caller has checked. Only
@@ -76,28 +81,38 @@ func checkScoredList(reply []byte) (ScoredList, error) {
 			}
 			for i, v := range []*uint64{&list.Version, &list.FromVersion, &list.ToVersion} {
 				n, err := strconv.ParseUint(f[i], 10, 64)
-				if err != nil {
+				if err != nil || strconv.FormatUint(n, 10) != f[i] {
 					return list, errors.New("invalid scored list version")
 				}
 				*v = n
 			}
 			continue
 		}
-		if f[0] == markRemoved && len(f) == 2 && scoredWord(f[1]) {
+		if f[0] == markRemoved && len(f) == 2 && scoredAddress(f[1]) {
+			if n := len(list.Removed); n > 0 && list.Removed[n-1] >= f[1] {
+				return list, errors.New("unordered scored list removals")
+			}
 			list.Removed = append(list.Removed, f[1])
 			continue
 		}
 		to := map[string]*[]ScoredEntry{markEntry: &list.Entries, markAdded: &list.Added, markChanged: &list.Changed}[f[0]]
-		if to == nil || len(f) != 5 || !scoredWord(f[1]) {
+		if to == nil || len(f) != 5 || !scoredAddress(f[1]) {
 			return list, errors.New("invalid scored list record")
 		}
+		if n := len(*to); n > 0 && (*to)[n-1].IP >= f[1] {
+			return list, errors.New("unordered scored list entries")
+		}
 		score, err := strconv.Atoi(f[2])
-		if err != nil {
+		if err != nil || strconv.Itoa(score) != f[2] {
 			return list, errors.New("invalid score in scored list")
 		}
+		// time.Parse silently truncates extra fractional digits.
 		seen, err := time.Parse(time.RFC3339Nano, f[3])
-		if err != nil {
+		if err != nil || seen.Format(time.RFC3339Nano) != f[3] {
 			return list, errors.New("invalid time in scored list")
+		}
+		if strings.Count(f[4], ",") >= maxScoredClasses {
+			return list, errors.New("too many scored list classes")
 		}
 		classes := strings.Split(f[4], ",")
 		for _, c := range classes {
@@ -111,41 +126,87 @@ func checkScoredList(reply []byte) (ScoredList, error) {
 }
 
 func parseScoredList(_ Request, body io.Reader) ([]byte, error) {
-	data, err := io.ReadAll(body)
-	if err != nil {
-		return nil, err
+	// A full diff can contain millions of removals. Stream each array
+	// straight to the reply, which also counts against worker memory.
+	dec := jsontext.NewDecoder(body)
+	if start, err := dec.ReadToken(); err != nil || start.Kind() != '{' {
+		return nil, errors.New("expected a scored list object")
 	}
 	var list ScoredList
-	if err := json.Unmarshal(data, &list); err != nil {
-		return nil, err
-	}
+	versions := map[string]*uint64{"version": &list.Version, "from_version": &list.FromVersion, "to_version": &list.ToVersion}
+	marks := map[string]string{"entries": markEntry, "added": markAdded, "changed": markChanged, "removed": markRemoved}
 	var out bytes.Buffer
-	fmt.Fprintf(&out, "%d %d %d\n", list.Version, list.FromVersion, list.ToVersion)
-	for _, group := range []struct {
-		mark    string
-		entries []ScoredEntry
-	}{{markEntry, list.Entries}, {markAdded, list.Added}, {markChanged, list.Changed}} {
-		for _, e := range group.entries {
-			if !scoredWord(e.IP) || len(e.Classes) == 0 {
-				return nil, errors.New("scored list entry without an address or class")
+	for dec.PeekKind() != '}' {
+		field, err := dec.ReadToken()
+		if err != nil {
+			return nil, err
+		}
+		name := field.String()
+		if v := versions[name]; v != nil {
+			// The publisher always writes the versions before the arrays.
+			if out.Len() != 0 {
+				return nil, errors.New("late scored list version")
+			}
+			if err := json.UnmarshalDecode(dec, v); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		mark := marks[name]
+		if start, err := dec.ReadToken(); err != nil || mark == "" || start.Kind() != '[' {
+			return nil, errors.New("invalid scored list group")
+		}
+		if out.Len() == 0 {
+			fmt.Fprintf(&out, "%d %d %d\n", list.Version, list.FromVersion, list.ToVersion)
+		}
+		previous := ""
+		for dec.PeekKind() != ']' {
+			var e ScoredEntry
+			if mark == markRemoved {
+				ip, err := dec.ReadToken()
+				if err != nil || ip.Kind() != '"' {
+					return nil, errors.New("invalid removed address")
+				}
+				e.IP = ip.String()
+			} else if err := json.UnmarshalDecode(dec, &e, json.RejectUnknownMembers(true)); err != nil {
+				return nil, err
+			}
+			if !scoredAddress(e.IP) || previous >= e.IP {
+				return nil, errors.New("invalid or unordered scored list address")
+			}
+			previous = e.IP
+			if mark == markRemoved {
+				fmt.Fprintf(&out, "%s %s\n", mark, e.IP)
+				continue
+			}
+			if len(e.Classes) == 0 || len(e.Classes) > maxScoredClasses {
+				return nil, errors.New("invalid scored list class count")
 			}
 			for _, c := range e.Classes {
 				if !scoredWord(c) {
 					return nil, errors.New("invalid class in scored list")
 				}
 			}
-			if n, _ := fmt.Fprintf(&out, "%s %s %d %s %s\n", group.mark, e.IP, e.Score, e.LastSeen.Format(time.RFC3339Nano), strings.Join(e.Classes, ",")); n > maxText {
+			if n, _ := fmt.Fprintf(&out, "%s %s %d %s %s\n", mark, e.IP, e.Score, e.LastSeen.Format(time.RFC3339Nano), strings.Join(e.Classes, ",")); n > maxText {
 				return nil, ErrTooLarge
 			}
 		}
-	}
-	for _, ip := range list.Removed {
-		if !scoredWord(ip) || len(ip)+3 > maxText {
-			return nil, errors.New("invalid removed address in scored list")
+		if _, err := dec.ReadToken(); err != nil {
+			return nil, err
 		}
-		fmt.Fprintf(&out, "%s %s\n", markRemoved, ip)
+	}
+	if _, err := dec.ReadToken(); err != nil || out.Len() == 0 {
+		return nil, errors.New("missing scored list records")
+	}
+	if _, err := dec.ReadToken(); err != io.EOF {
+		return nil, errors.New("trailing data after scored list")
 	}
 	return out.Bytes(), nil
+}
+
+func scoredAddress(ip string) bool {
+	addr, err := netip.ParseAddr(ip)
+	return err == nil && addr.Zone() == ""
 }
 
 // scoredWord reports whether s fits between the separators of a record.

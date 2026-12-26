@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io"
@@ -75,10 +76,10 @@ func Rules(ctx context.Context, body io.Reader) (RuleFile, error) {
 // The byte limit alone admits millions of empty objects or strings. Count
 // tokens before allocating the Rule slices or building the loader's YAML tree.
 func boundRuleReply(reply []byte) error {
-	dec := json.NewDecoder(bytes.NewReader(reply))
-	dec.UseNumber()
+	dec := jsontext.NewDecoder(bytes.NewBuffer(reply))
+	remaining := MaxReplyBytes
 	for n := 0; ; n++ {
-		_, err := dec.Token()
+		token, err := dec.ReadToken()
 		if err == io.EOF {
 			return nil
 		}
@@ -87,6 +88,24 @@ func boundRuleReply(reply []byte) error {
 		}
 		if n >= 1<<16 {
 			return ErrTooLarge
+		}
+		// The loader's ASCII form uses YAML escapes for non-ASCII text.
+		// Refuse a reply whose strings alone exceed the installed size
+		// limit before allocating the expanded representation.
+		if token.Kind() == '"' {
+			for _, r := range token.String() {
+				switch {
+				case r < 0x7f:
+					remaining--
+				case r <= 0xffff:
+					remaining -= 6
+				default:
+					remaining -= 10
+				}
+			}
+			if remaining < 0 {
+				return ErrTooLarge
+			}
 		}
 	}
 }
@@ -155,7 +174,7 @@ func ForgeRules(ctx context.Context, asset string, disabled []string, body io.Re
 			return errors.New("invalid rule count")
 		}
 		n, convErr := strconv.Atoi(string(head))
-		if convErr != nil || n <= 0 || strconv.Itoa(n) != string(head) || n != countRules(rest) {
+		if convErr != nil || n <= 0 || strconv.Itoa(n) != string(head) || n != countRules(rest, disabled...) {
 			return errors.New("invalid rule count")
 		}
 		text, count = rest, n
@@ -177,7 +196,7 @@ func parseForge(req Request, body io.Reader) ([]byte, error) {
 		return nil, err
 	}
 	text = yara.StripRules(text, req.Disabled)
-	count := countRules(text)
+	count := countRules(text, req.Disabled...)
 	if count == 0 {
 		return nil, errors.New("no usable Forge rules")
 	}
@@ -209,12 +228,12 @@ func forgeExtract(archive []byte, asset string) ([]byte, error) {
 	return nil, fmt.Errorf("asset %s not found in ZIP", asset)
 }
 
-func countRules(text []byte) int {
+func countRules(text []byte, disabled ...string) int {
 	// YARA-X takes a C string. It would compile only the prefix before a NUL.
 	if !utf8.Valid(text) || bytes.IndexByte(text, 0) >= 0 {
 		return 0
 	}
-	return yara.RuleCount(text)
+	return yara.RuleCount(text, disabled...)
 }
 
 // ReleaseTag reads the tag from GitHub's description of a release.

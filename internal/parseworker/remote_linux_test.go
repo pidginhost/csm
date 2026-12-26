@@ -122,18 +122,19 @@ func TestSignedContentIsParsedInWorker(t *testing.T) {
 	t.Cleanup(func() { remotedata.SetReader(nil) })
 	ctx := t.Context()
 
-	const entries = 20_000
+	// Keep the hexadecimal suffixes in lexical order, as published.
+	const first, entries = 0x1000, 20_000
 	var body strings.Builder
 	body.WriteString(`{"version":7,"entries":[`)
 	for i := range entries {
 		if i > 0 {
 			body.WriteByte(',')
 		}
-		fmt.Fprintf(&body, `{"ip":"2001:db8::%x","score":80,"classes":["bruteforce","spam"],"last_seen":"2026-01-02T03:04:05Z"}`, i)
+		fmt.Fprintf(&body, `{"ip":"2001:db8::%x","score":80,"classes":["bruteforce","spam"],"last_seen":"2026-01-02T03:04:05Z"}`, first+i)
 	}
 	body.WriteString(`]}`)
 	list, err := remotedata.ReadScoredList(ctx, strings.NewReader(body.String()))
-	if err != nil || list.Version != 7 || len(list.Entries) != entries || list.Entries[entries-1].IP != fmt.Sprintf("2001:db8::%x", entries-1) {
+	if err != nil || list.Version != 7 || len(list.Entries) != entries || list.Entries[entries-1].IP != fmt.Sprintf("2001:db8::%x", first+entries-1) {
 		t.Errorf("list version %d with %d entries, %v", list.Version, len(list.Entries), err)
 	}
 	if rules, rulesErr := remotedata.Rules(ctx, strings.NewReader("version: 2\nrules: [{name: a, patterns: [\"<?php\"]}]\n")); rulesErr != nil || rules.Version != 2 || len(rules.Rules) != 1 || rules.Rules[0].Patterns[0] != "<?php" {
