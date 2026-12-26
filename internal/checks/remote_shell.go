@@ -252,26 +252,23 @@ func (r *remoteShells) sockets(pid string) map[string]string {
 		return peers
 	}
 	peers := make(map[string]string)
-	// A TCP listener says nothing about a UDP socket on the same port number.
-	for _, protocol := range []string{"tcp", "udp"} {
-		var rows []string
-		for _, name := range []string{protocol, protocol + "6"} {
+	// An accepted connection is in the same table as its listener. A user can
+	// share the port number of a root service in any of the others.
+	for _, name := range []string{"tcp", "tcp6", "udp", "udp6"} {
+		data, readErr := osFS.ReadFile(filepath.Join("/proc", pid, "net", name))
+		if readErr != nil {
 			// A host without IPv6 has no second table.
-			data, readErr := osFS.ReadFile(filepath.Join("/proc", pid, "net", name))
-			if readErr != nil {
-				if name != protocol && os.IsNotExist(readErr) {
-					continue
-				}
-				// A missing table might hide a root listener. Never cache
-				// a partial snapshot for the rest of the namespace.
-				if procReadFailed(readErr) {
-					markCheckIncomplete(r.ctx, "suspicious_processes")
-				}
-				return nil
+			if strings.HasSuffix(name, "6") && os.IsNotExist(readErr) {
+				continue
 			}
-			rows = append(rows, strings.Split(string(data), "\n")...)
+			// A missing table might hide a root listener. Never cache
+			// a partial snapshot for the rest of the namespace.
+			if procReadFailed(readErr) {
+				markCheckIncomplete(r.ctx, "suspicious_processes")
+			}
+			return nil
 		}
-		maps.Copy(peers, connectedPeers(rows))
+		maps.Copy(peers, connectedPeers(strings.Split(string(data), "\n")))
 	}
 	if err == nil {
 		if r.peers == nil {

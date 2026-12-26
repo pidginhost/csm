@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"cmp"
 	"context"
 	"os"
 	"slices"
@@ -22,6 +23,9 @@ type netProcTable struct {
 func (m *netProcTable) ReadFile(name string) ([]byte, error) {
 	if strings.HasSuffix(name, "/net/tcp") {
 		return []byte(m.tcp), nil
+	}
+	if strings.HasSuffix(name, "/net/tcp6") {
+		return []byte(remoteShellTCP6), nil
 	}
 	if strings.HasSuffix(name, "/net/udp") {
 		return []byte(m.udp), nil
@@ -64,6 +68,14 @@ const (
 `
 )
 
+// An IPv6 socket may use the port of a root service that listens on IPv4 only,
+// and the reverse. Port 0x0824 is a root service on IPv6 that also takes IPv4.
+const remoteShellTCP6 = `  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: B80D012000000000000000000A000000:0823 B80D0120000000000000000014000000:115C 01 00000000:00000000 00:00000000 00000000  1001        0 9007 1 0
+   1: 00000000000000000000000000000000:0824 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 9102 1 0
+   2: 0000000000000000FFFF00000A0200C0:0824 0000000000000000FFFF0000057100CB:D433 01 00000000:00000000 00:00000000 00000000  1001        0 9008 1 0
+`
+
 // A UDP socket may use the number of a TCP port root listens on.
 const remoteShellUDP = `   sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
    0: 0A0200C0:0823 057100CB:115C 01 00000000:00000000 00:00000000 00000000  1001        0 9006 1 0
@@ -81,6 +93,7 @@ type remoteShellCase struct {
 	sibling *fakeProc
 	sfds    []string
 	bridge  []string
+	peer    string
 }
 
 const remoteShellPID = 700
@@ -192,13 +205,14 @@ func TestRemoteShellIsCriticalAndStopped(t *testing.T) {
 		{name: "terminal with input and output on the connection", exe: bashPath, argv: []string{""}, tty: 34817, fds: []string{remote, remote, "/dev/pts/1"}},
 		{name: "terminal with input and errors on the connection", exe: bashPath, argv: []string{""}, tty: 34817, fds: []string{remote, "/dev/pts/1", remote}},
 		{name: "busybox", exe: "/usr/bin/busybox", argv: []string{"busybox", "sh", "-i"}, fds: []string{remote, remote}},
+		{name: "ipv6 beside a root ipv4 listener", exe: bashPath, argv: []string{"bash", "-i"}, fds: []string{socketFD(9007), socketFD(9007)}, peer: "[2001:db8::14]:"},
 		{name: "own listener", exe: bashPath, argv: []string{"bash"}, fds: []string{socketFD(9005), socketFD(9005)}},
 		{name: "web server account", exe: bashPath, argv: []string{"bash", "-i"}, fds: []string{remote, remote}, uid: "48"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.install(t)
 			findings := suspiciousProcessFindings(t)
-			if len(findings) != 1 || findings[0].Severity != alert.Critical || !strings.Contains(findings[0].Details, "203.0.113.5:") {
+			if len(findings) != 1 || findings[0].Severity != alert.Critical || !strings.Contains(findings[0].Details, cmp.Or(tc.peer, "203.0.113.5:")) {
 				t.Fatalf("findings = %+v, want one Critical naming the remote address", findings)
 			}
 			if got := autoKilled(t, findings); !slices.Equal(got, []int{remoteShellPID}) {
@@ -245,6 +259,7 @@ func TestCommandLineAloneNeverStopsAProcess(t *testing.T) {
 		{remoteShellCase{name: "shared terminal", exe: "/home/alice/bin/bash", argv: []string{"bash", "-i"}, fds: []string{"/dev/pts/1", "/dev/pts/1"}, tty: 34817,
 			sibling: &fakeProc{ppid: 1, uid: "1001", exe: "/usr/bin/ssh"}, sfds: []string{"/dev/pts/1", "/dev/pts/1", "/dev/pts/1", remote}}, true},
 		{remoteShellCase{name: "loopback peer", exe: "/home/alice/bin/bash", argv: []string{"bash", "-i"}, fds: []string{socketFD(9003), socketFD(9003)}}, true},
+		{remoteShellCase{name: "ipv4 client of a root ipv6 service", exe: "/home/alice/bin/bash", argv: []string{"bash", "-i"}, fds: []string{socketFD(9008), socketFD(9008)}}, true},
 		{remoteShellCase{name: "service run by root", exe: "/home/alice/bin/bash", argv: []string{"bash", "-i"}, fds: []string{socketFD(9004), socketFD(9004)}}, true},
 		{remoteShellCase{name: "script reading a connection", exe: "/home/alice/bin/bash", argv: []string{"bash", "handler.sh"}, fds: []string{remote, remote}}, false},
 		{remoteShellCase{name: "empty command line", exe: bashPath, fds: []string{remote, remote}}, false},
