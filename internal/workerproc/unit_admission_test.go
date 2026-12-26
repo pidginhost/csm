@@ -3,11 +3,13 @@ package workerproc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -123,6 +125,88 @@ func TestUnitLauncherRejectsCanceledAdmission(t *testing.T) {
 		t.Fatalf("launch = %v, want cancellation", err)
 	}
 	f.waitKills(t, 1)
+}
+
+// Ending a launch closes the worker's socket, so the worker and its cgroup can
+// be gone at whichever step comes next. Each step here fails on its own first,
+// then because the launch ended: only the second may read as the launch ending.
+func TestUnitLauncherReportsWhatEndedTheLaunch(t *testing.T) {
+	remove := func(name string) func(*testing.T, *unitFake, *unitProcess) (int, error) {
+		return func(t *testing.T, f *unitFake, p *unitProcess) (int, error) {
+			if err := os.RemoveAll(filepath.Join(f.cgroupDir(p.unit), name)); err != nil {
+				t.Error(err)
+			}
+			return p.cmd.Process.Pid, nil
+		}
+	}
+	for _, step := range []struct {
+		name, want string
+		// fail runs once the unit is up; nil fails the slice setup instead.
+		fail func(*testing.T, *unitFake, *unitProcess) (int, error)
+	}{
+		{"slice setup", "configure worker slice", nil},
+		{"main PID", "main PID", func(*testing.T, *unitFake, *unitProcess) (int, error) { return 0, syscall.EMFILE }},
+		{"no main process", "no main process", func(*testing.T, *unitFake, *unitProcess) (int, error) { return 0, nil }},
+		{"cgroup", "cannot cap worker memory", remove("")},
+		{"RAM cap", "cannot cap worker memory", remove("memory.max")},
+		{"swap cap", "cannot cap worker memory", remove("memory.swap.max")},
+		{"usage", "cannot measure worker memory", remove("memory.current")},
+	} {
+		for _, cause := range []error{nil, context.Canceled, context.DeadlineExceeded} {
+			t.Run(fmt.Sprintf("%s/%v", step.name, cause), func(t *testing.T) {
+				t.Parallel()
+				cfg, f := fakeUnitConfig(t, "1")
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				if cause == context.DeadlineExceeded {
+					cfg.StartTimeout = time.Second
+				}
+				end := func(ctx context.Context) {
+					if cause == context.Canceled {
+						cancel()
+					}
+					if cause != nil {
+						<-ctx.Done()
+					}
+				}
+				if step.fail == nil {
+					cfg.hooks.configureSlice = func(ctx context.Context, _ string) error {
+						end(ctx)
+						return syscall.EMFILE
+					}
+				}
+				mainPID := cfg.hooks.mainPID
+				cfg.hooks.mainPID = func(ctx context.Context, p *unitProcess) (int, error) {
+					if _, err := mainPID(ctx, p); err != nil {
+						return 0, err
+					}
+					end(ctx)
+					return step.fail(t, f, p)
+				}
+				p, err := UnitLauncher(cfg)(ctx)
+				if p != nil {
+					_ = p.Kill()
+					_ = p.Conn().Close()
+					<-p.Done()
+					t.Fatal("admitted a worker after a failed step")
+				}
+				if cause == nil {
+					if !strings.Contains(err.Error(), step.want) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+						t.Fatalf("launch = %v, want only %q", err, step.want)
+					}
+					return
+				}
+				if !errors.Is(err, cause) {
+					t.Fatalf("launch = %v, want %v", err, cause)
+				}
+				// The supervisor must still see that the daemon itself ran out
+				// of descriptors: that is not the worker's failure.
+				if step.fail == nil && !errors.Is(err, syscall.EMFILE) {
+					t.Fatalf("launch = %v, lost the failed step", err)
+				}
+			})
+		}
+	}
 }
 
 func TestUnitLauncherClientExitKillsUnit(t *testing.T) {

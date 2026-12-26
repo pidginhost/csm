@@ -216,7 +216,7 @@ func startUnit(ctx context.Context, cfg UnitConfig, h *unitHooks) (*unitProcess,
 	// CPU weights compare siblings. A weight on the only service in a
 	// default-weight slice would let it outweigh csm.service instead.
 	if err := h.configureSlice(startCtx, unitSlice(cfg.Prefix)); err != nil {
-		return nil, fmt.Errorf("configure worker slice: %w", err)
+		return nil, launchEnded(startCtx, fmt.Errorf("configure worker slice: %w", err))
 	}
 	conn, childFile, err := systemdrun.Socket()
 	if err != nil {
@@ -275,6 +275,8 @@ func startUnit(ctx context.Context, cfg UnitConfig, h *unitHooks) (*unitProcess,
 	}()
 
 	if err := p.start(startCtx, cfg, h); err != nil {
+		// Read before the kill and reap below, which can outlast startCtx.
+		err = launchEnded(startCtx, err)
 		_ = p.Kill()
 		_ = conn.Close()
 		select {
@@ -287,15 +289,22 @@ func startUnit(ctx context.Context, cfg UnitConfig, h *unitHooks) (*unitProcess,
 	return p, nil
 }
 
+// launchEnded leads with ctx's error when ctx ended before a step failed:
+// ending a launch stops the worker, so the step only met what was left. The
+// step's own error stays, for a fault that was there all along.
+func launchEnded(ctx context.Context, err error) error {
+	if ctxErr := ctx.Err(); ctxErr != nil && !errors.Is(err, ctxErr) {
+		return fmt.Errorf("%w: %w", ctxErr, err)
+	}
+	return err
+}
+
 // start finishes a launch: hello, then the main PID, which only systemd
 // reports, never the worker.
 func (p *unitProcess) start(ctx context.Context, cfg UnitConfig, h *unitHooks) error {
 	stop := context.AfterFunc(ctx, func() { _ = p.conn.Close() })
 	defer stop()
 	if err := Handshake(ctx, p.conn, cfg.Limits, cfg.Protocol); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
 		return err
 	}
 	pid, err := h.mainPID(ctx, p)
