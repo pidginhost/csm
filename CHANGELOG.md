@@ -19,6 +19,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM now reports site links that expose the whole server or all accounts through a parent directory.
 - Changes that a manual `csm check` shows, such as new kernel modules, SSH keys, logins or API tokens, are still alerted by the next scheduled scan.
 - Scheduled checks for command servers, backdoor ports and unknown DNS servers now also cover IPv6 connections.
+- Crontabs that pipe a download or decoded text into a shell are now reported, and encoded commands are found in more forms.
 
 ### Fixed
 

@@ -262,6 +262,8 @@ These exclusions affect caller attribution only. File scanning is unchanged.
 | `database_dumps` | Database exfiltration attempts |
 | `exfiltration_paste` | Connections to pastebin/code-sharing sites |
 
+`crontabs` raises `suspicious_crontab` (Critical) for known persistence markers, reverse shells, and commands that pipe a download or decoded base64 into a shell. It looks for the same text inside base64 values. A job that only downloads a file, or passes a download to a named script, raises nothing.
+
 `shell_startup` reads each account's bash and zsh startup files, such as `.bashrc`, `.profile` and `.zshrc`. It raises `shell_startup_backdoor` (Critical) for two things: the marker comment a known persistence installer leaves, and a line that decodes an embedded base64 command into a shell. The finding shows the decoded command for standalone loaders and asks for inspection when shell syntax makes the match uncertain. A startup file that is a symlink is not read. See [Shell startup files and crontabs](auto-response.md#shell-startup-files-and-crontabs) for the automatic response.
 
 The MySQL audit exempts `mysql@localhost` only when MariaDB confirms its stock socket authentication setup with password authentication disabled. These remain reportable:

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -315,14 +316,50 @@ var crontabSuspiciousPatterns = []string{
 	"perl -e",
 }
 
+// base64ShellPattern and downloadShellPattern name what the pipes below run.
+const (
+	base64ShellPattern   = "base64 -d | sh"
+	downloadShellPattern = "download | sh"
+)
+
+// pipedShell matches a pipe into a shell that runs its input. A shell given a
+// script or a -c command reads the pipe as data.
+const pipedShell = `[^\n]*\|&?[ \t]*` +
+	`(?:(?:[^ \t|]*/)?(?:sudo|env|exec|nohup|nice|timeout|busybox)(?:[ \t]+(?:-u[ \t]+[^ \t|]+|-[^ \t|]+|[0-9.]+[smhd]?|\w+=[^ \t|]*))*[ \t]+)*` +
+	`(?:[^ \t|]*/)?(?:ba|z|da|k|a)?sh(?:[ \t]+-(?:-[a-z-]+|[abd-rt-z]+)?)*` +
+	`(?:[ \t]+-[abd-z]*s\b|[ \t]+/dev/stdin\b|[ \t]*(?:$|[;&|<>(){}"'` + "`" + `]|[ \t]#|[ \t][0-9][<>]))`
+
+// Both run on one lowercase line.
+var (
+	base64ShellRE   = regexp.MustCompile(`\bbase64\b[^\n|]*[ \t]-(?:-d[a-z]*|[a-z]*d[a-z]*)\b` + pipedShell)
+	downloadShellRE = regexp.MustCompile(`\b(?:curl|wget)\b` + pipedShell)
+)
+
 // matchCrontabPatterns returns patterns from crontabSuspiciousPatterns that
-// appear as case-insensitive substrings of content, preserving list order.
+// appear as case-insensitive substrings of content, preserving list order,
+// then the pipes into a shell that no listed spelling covers.
 func matchCrontabPatterns(content string) []string {
 	lower := strings.ToLower(content)
 	var matched []string
 	for _, pattern := range crontabSuspiciousPatterns {
 		if strings.Contains(lower, strings.ToLower(pattern)) {
 			matched = append(matched, pattern)
+		}
+	}
+	base64Shell := slices.ContainsFunc(matched, func(m string) bool { return strings.HasPrefix(m, "base64 -") })
+	downloadShell := false
+	for line := range strings.Lines(lower) {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "#") || !strings.Contains(line, "|") {
+			continue
+		}
+		if !base64Shell && base64ShellRE.MatchString(line) {
+			base64Shell = true
+			matched = append(matched, base64ShellPattern)
+		}
+		if !downloadShell && downloadShellRE.MatchString(line) {
+			downloadShell = true
+			matched = append(matched, downloadShellPattern)
 		}
 	}
 	return matched
@@ -349,11 +386,6 @@ func effectiveCrontabBase64BlobMaxBytes(cfg *config.Config) int {
 	return cfg.Thresholds.CrontabBase64BlobMaxBytes
 }
 
-// crontabBase64BlobMaxCount caps the number of base64 candidates examined
-// per crontab. A realistic gsocket cron entry has one outer blob; we
-// allow enough headroom for a handful without doing unbounded work.
-const crontabBase64BlobMaxCount = 16
-
 // crontabBase64BlobRE matches contiguous standard-alphabet base64 of
 // length >= 40 (with optional padding). The 40-char floor avoids matching
 // short config IDs and noise like Wordfence cookie names.
@@ -373,13 +405,19 @@ func MatchCrontabPatternsDeep(content string, cfg *config.Config) []string {
 	for _, m := range matched {
 		seen[m] = true
 	}
-	candidates := crontabBase64BlobRE.FindAllString(content, crontabBase64BlobMaxCount)
-	for _, blob := range candidates {
+	// Every candidate counts: a limit on their number lets decoys hide the
+	// payload. They cannot overlap, so the work stays within the content size.
+	for _, blob := range crontabBase64BlobRE.FindAllString(content, -1) {
 		if len(blob) > maxBytes {
 			observeCrontabBase64Truncation()
 			blob = blob[:maxBytes]
 		}
-		decoded, err := base64.StdEncoding.DecodeString(blob)
+		// base64 -d prints what it decoded before it reports bad padding.
+		blob = strings.TrimRight(blob, "=")
+		if len(blob)%4 == 1 {
+			blob = blob[:len(blob)-1]
+		}
+		decoded, err := base64.RawStdEncoding.DecodeString(blob)
 		if err != nil {
 			continue
 		}
