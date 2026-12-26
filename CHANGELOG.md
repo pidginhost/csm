@@ -26,6 +26,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM's own MySQL checks keep working after the MySQL root password changes, without a daemon restart.
 - A shared threat-intel server now gets one lookup per address within the cache time, and CSM pauses lookups while that server is failing.
 - A damaged entry in the attack history no longer stops CSM from saving new attack events.
+- One damaged sending history no longer stops CSM from removing expired sending history and mailbox evidence for all other mailboxes.
 
 ## [4.24.0] - 2026-12-26
 

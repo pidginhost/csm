@@ -3,7 +3,6 @@ package store
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -147,7 +146,7 @@ func (db *DB) PruneMailboxEvidence(fn func(mailbox string, e *MailboxEvidence)) 
 			var e MailboxEvidence
 			if err := json.Unmarshal(v, &e); err != nil {
 				if damaged == nil {
-					damaged = fmt.Errorf("mailbox evidence for %q: %w", k, err)
+					damaged = fmt.Errorf("%w: mailbox evidence for %q: %w", ErrDamagedRow, k, err)
 				}
 				continue
 			}
@@ -183,5 +182,8 @@ func (db *DB) PruneMailboxEvidence(fn func(mailbox string, e *MailboxEvidence)) 
 		}
 		return nil
 	})
-	return errors.Join(err, damaged)
+	if err != nil {
+		return err
+	}
+	return damaged
 }

@@ -690,6 +690,7 @@ Daily counts, addresses and recipients cover the preceding 14 UTC days and the c
 - A restart always starts a fresh hourly window.
 - Save failures retain pending history for retry.
 - An unreadable baseline pauses profiling for that mailbox until the store can be read again.
+- A damaged history stays in place and is reported in the daemon log once a day. Other mailboxes still expire on time.
 
 ## Mailbox Compromise Evidence
 

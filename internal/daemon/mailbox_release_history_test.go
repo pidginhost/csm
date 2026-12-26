@@ -269,3 +269,52 @@ func TestReleaseUsesTheCurrentStore(t *testing.T) {
 		t.Fatalf("current store day = %+v (%v)", p.Days[day], err)
 	}
 }
+
+func TestPruneSenderHistoryPastDamagedProfile(t *testing.T) {
+	dir := t.TempDir()
+	db, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if _, err = db.UpdateMailboxEvidence("z@example.com", func(e *store.MailboxEvidence) {
+		old := now.Add(-2 * mailboxEvidenceTTL)
+		e.Signals = append(e.Signals, store.MailboxSignal{Kind: signalNewCountry, Key: "DE", First: old, Last: old, Count: 1})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := bolt.Open(db.Path(), 0600, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = raw.Update(func(tx *bolt.Tx) error {
+		return tx.Bucket([]byte("email:sender")).Put([]byte("a@example.com"), []byte("{"))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err = raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev := store.Global()
+	store.SetGlobal(db)
+	t.Cleanup(func() {
+		store.SetGlobal(prev)
+		_ = db.Close()
+	})
+
+	pruneSenderHistory(now)
+	e, err := db.GetMailboxEvidence("z@example.com")
+	if err != nil || len(e.Signals) != 0 {
+		t.Fatalf("mailbox evidence after the prune = %+v, %v; want it expired", e, err)
+	}
+	if senderHistoryPrune.db != db || senderHistoryPrune.day != senderDayKey(now) {
+		t.Fatalf("prune for %q is due again the same day, last ran %q", senderDayKey(now), senderHistoryPrune.day)
+	}
+}
