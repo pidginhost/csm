@@ -1,6 +1,10 @@
 package phptaint
 
-import "github.com/VKCOM/php-parser/pkg/ast"
+import (
+	"context"
+
+	"github.com/VKCOM/php-parser/pkg/ast"
+)
 
 // sentValue is an argument that a call to send() hands to a paused generator.
 type sentValue struct{ call, value ast.Vertex }
@@ -9,53 +13,48 @@ func (v *factVisitor) send(call, method ast.Vertex, args []ast.Vertex) {
 	if calleeName(method) != "send" || v.excluded(call) {
 		return
 	}
+	// Generator::send accepts one value. A call with multiple fixed
+	// arguments must be a different method. Spreads can be empty.
+	fixed := 0
 	for _, arg := range args {
+		if a, ok := arg.(*ast.Argument); ok && a.VariadicTkn == nil {
+			fixed++
+			if fixed > 1 {
+				return
+			}
+		}
+	}
+	values, _ := boundArg(args, 0, "value")
+	for _, value := range values {
 		if !v.f.count() {
 			return
 		}
-		if a, ok := arg.(*ast.Argument); ok && a.Expr != nil {
-			v.f.sends = append(v.f.sends, sentValue{call, a.Expr})
-		}
+		v.f.sends = append(v.f.sends, sentValue{call, value})
 	}
 }
 
 // senders collects the scopes that call send(). Which generator receives the
-// value is not tracked, so it reaches every yield in the file. executed holds
-// the fetch grades that are proven for the body a call is in.
-func (p *filePaths) senders(all *scopeFacts, executed fetchGrades) []*scopeFacts {
+// value is not tracked, so it reaches every yield in the file.
+func (p *filePaths) senders(ctx context.Context, all *scopeFacts) ([]*scopeFacts, error) {
 	if len(all.sends) == 0 || len(all.yields) == 0 {
-		return nil
+		return nil, nil
 	}
 	calls := make([]ast.Vertex, len(all.sends))
 	for i, s := range all.sends {
 		calls[i] = s.call
 	}
 	var out []*scopeFacts
-	seen := map[ast.Vertex]bool{}
+	seen := make(map[ast.Vertex]bool)
 	for _, scope := range p.tree.scopesOf(calls) {
-		if seen[scope] {
-			continue
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-		seen[scope] = true
-		exclude := p.tree.exclusionFor(scope)
-		var facts *scopeFacts
-		switch d := scope.(type) {
-		case nil:
-			facts = collectTopLevel(p.root, &exclude)
-		case *ast.StmtFunction:
-			facts = collectOwnStmts(d.Stmts, &exclude)
-		case *ast.StmtClassMethod:
-			facts = collectOwnStmts(methodStmts(d.Stmt), &exclude)
-		case *ast.ExprClosure:
-			facts = collectOwnStmts(d.Stmts, &exclude)
-		case *ast.ExprArrowFunction:
-			facts = collectOwnStmts(arrowFunctionBody(d), &exclude)
-		default:
-			continue
+		if !seen[scope] {
+			seen[scope] = true
+			if f := p.executionFacts(scope); f != nil {
+				out = append(out, f)
+			}
 		}
-		facts = p.calls.apply(facts)
-		facts.fetches = executed
-		out = append(out, facts)
 	}
-	return out
+	return out, nil
 }

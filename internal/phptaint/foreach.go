@@ -295,7 +295,7 @@ func (f *scopeFacts) bindingValues(g *loopGraph, bound []binding) []int {
 }
 
 func (f *scopeFacts) appendTargets(assignments []taintAssignment, bound []binding) []taintAssignment {
-	if len(bound) == 0 && len(f.yieldValues) == 0 {
+	if len(bound) == 0 && len(f.yieldValues) == 0 && len(f.sends) == 0 {
 		return assignments
 	}
 	g := loopGraph{assignments: assignments, properties: map[string]int{}}
@@ -339,6 +339,16 @@ func (f *scopeFacts) appendTargets(assignments []taintAssignment, bound []bindin
 		out := g.add(taintAssignment{yielded: true})
 		for _, v := range f.yieldValues {
 			walkIterable(v, generatorOutput, func(_ ast.Vertex, key string) {
+				g.link(out, g.propertyGroup(key))
+			})
+		}
+	}
+	// Sending an object or its array cast hands the receiver its properties.
+	// Keep them separate from the result of the send call itself.
+	if len(f.sends) > 0 {
+		out := g.add(taintAssignment{sent: true})
+		for _, s := range f.sends {
+			walkIterable(s.value, expressionValue, func(_ ast.Vertex, key string) {
 				g.link(out, g.propertyGroup(key))
 			})
 		}

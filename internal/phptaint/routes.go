@@ -73,6 +73,9 @@ func (p *filePaths) resolveFetches(ctx context.Context, all *scopeFacts) (resolv
 	out := resolvedPaths{returned: fetchGrades{}, executed: fetchGrades{}}
 	var open []int32
 	var decodedBody bool
+	// A decoded fetch sent from the top level can leave the file scope
+	// through a generator summary, which needs exact call targets too.
+	hasSends := len(all.sends) > 0 && len(all.yields) > 0
 	for i, call := range fetches {
 		span, ok := spanOf(call)
 		if !ok {
@@ -83,7 +86,7 @@ func (p *filePaths) resolveFetches(ctx context.Context, all *scopeFacts) (resolv
 			basis := BasisLiteral
 			if !r.relations.remote(r.plainOf(paths[i])) {
 				basis = BasisDecoded
-				decodedBody = decodedBody || r.fetchScopes[i] != nil
+				decodedBody = decodedBody || r.fetchScopes[i] != nil || hasSends
 			}
 			out.returned[span] = setOf(directGrade(ConfidenceHigh, basis))
 			// A decoded proof is scoped to a declaration. Keep the independent

@@ -291,7 +291,8 @@ type filePaths struct {
 	calls resolvedCallIndex
 	index *definitionIndex
 	// yields lists the outermost yields of the file.
-	yields []*ast.StmtReturn
+	yields       []*ast.StmtReturn
+	factsByScope map[ast.Vertex]*scopeFacts
 }
 
 func (p *filePaths) definitions() *definitionIndex {
@@ -299,6 +300,38 @@ func (p *filePaths) definitions() *definitionIndex {
 		p.index = indexDefinitions(p.root, p.tree, p.calls)
 	}
 	return p.index
+}
+
+// A send and a sink in the same scope see the same local variables and
+// caller-specific fetch grades. Collect those facts once, independently
+// of the facts used to summarize what the declaration returns.
+func (p *filePaths) executionFacts(scope ast.Vertex) *scopeFacts {
+	if f := p.factsByScope[scope]; f != nil {
+		return f
+	}
+	exclude := p.tree.exclusionFor(scope)
+	var f *scopeFacts
+	switch d := scope.(type) {
+	case nil:
+		f = collectTopLevel(p.root, &exclude)
+	case *ast.StmtFunction:
+		f = collectOwnStmts(d.Stmts, &exclude)
+	case *ast.StmtClassMethod:
+		f = collectOwnStmts(methodStmts(d.Stmt), &exclude)
+	case *ast.ExprClosure:
+		f = collectOwnStmts(d.Stmts, &exclude)
+	case *ast.ExprArrowFunction:
+		f = collectOwnStmts(arrowFunctionBody(d), &exclude)
+	default:
+		// Class bodies introduce no executable local scope.
+		return nil
+	}
+	f = p.calls.apply(f)
+	if p.factsByScope == nil {
+		p.factsByScope = make(map[ast.Vertex]*scopeFacts)
+	}
+	p.factsByScope[scope] = f
+	return f
 }
 
 func analyze(ctx context.Context, src []byte) Report {
@@ -375,7 +408,10 @@ func analyze(ctx context.Context, src []byte) Report {
 	for span, g := range resolved.returned {
 		resolved.executed.raise(span, g)
 	}
-	summaries, loss, err := summariesWithSends(ctx, all, paths.senders(all, resolved.executed))
+	// Sends and sinks use this index. summaryBodies builds its own
+	// from all.fetches, which still holds just the returned grades.
+	paths.calls.fetches = resolved.executed
+	summaries, loss, err := summariesWithSends(ctx, all, &paths)
 	if err != nil {
 		return incomplete(err)
 	}
@@ -386,23 +422,9 @@ func analyze(ctx context.Context, src []byte) Report {
 		loss = append(loss, "unresolved-static-decode")
 	}
 	sort.Strings(loss)
-	// Summaries are done, so grades that only hold for a body's own sinks can
-	// no longer reach what it returns.
-	paths.calls.fetches = resolved.executed
 
-	// Each scope below excludes every declaration nested inside it except,
-	// when the scope IS a declaration's own body, that declaration's own
-	// span -- otherwise a function would exclude its own statements from
-	// itself. exclusionFor derives this from tree by lookup rather than by
-	// rescanning the file's declarations for every scope.
-	topExclude := tree.exclusionFor(nil)
-	top := paths.calls.apply(collectTopLevel(root, &topExclude))
-	// factsByScope keeps the facts each loop below already builds, keyed by the
-	// declaration they belong to (nil for the top level). Nothing here
-	// re-collects: this only retains what would otherwise be discarded, so a
-	// closure can later ask what its enclosing scope held.
-	factsByScope := map[ast.Vertex]*scopeFacts{nil: top}
-	flows, err := paths.findFlows(ctx, top, summaries, &topExclude)
+	top := paths.executionFacts(nil)
+	flows, err := paths.findFlows(ctx, top, summaries, top.exclude)
 	if err == errLocalityDepth {
 		depthGap = true
 	} else if err != nil {
@@ -430,14 +452,12 @@ func analyze(ctx context.Context, src []byte) Report {
 	// collectTopLevel skips declarations at the file level: a nested
 	// declaration's locals must not taint an identically-named local in the
 	// enclosing body.
-	analyzeScope := func(scope ast.Vertex, stmts []ast.Vertex) error {
+	analyzeScope := func(scope ast.Vertex) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		exclude := tree.exclusionFor(scope)
-		body := paths.calls.apply(collectOwnStmts(stmts, &exclude))
-		factsByScope[scope] = body
-		bodyFlows, err := paths.findFlows(ctx, body, summaries, &exclude)
+		body := paths.executionFacts(scope)
+		bodyFlows, err := paths.findFlows(ctx, body, summaries, body.exclude)
 		if err == errLocalityDepth {
 			depthGap, err = true, nil
 		} else if err != nil {
@@ -450,13 +470,12 @@ func analyze(ctx context.Context, src []byte) Report {
 		return err
 	}
 	for _, fn := range all.funcs {
-		if err := analyzeScope(fn, fn.Stmts); err != nil {
+		if err := analyzeScope(fn); err != nil {
 			return incomplete(err)
 		}
 	}
 	for _, m := range all.methods {
-		// StmtClassMethod carries ONE Stmt vertex, not a Stmts slice.
-		if err := analyzeScope(m, methodStmts(m.Stmt)); err != nil {
+		if err := analyzeScope(m); err != nil {
 			return incomplete(err)
 		}
 	}
@@ -468,7 +487,7 @@ func analyze(ctx context.Context, src []byte) Report {
 	// local borrow an unrelated outer variable's taint or stop examining the
 	// closure's own sinks entirely -- see the closures field doc in facts.go.
 	for _, cl := range all.closures {
-		if err := analyzeScope(cl, cl.Stmts); err != nil {
+		if err := analyzeScope(cl); err != nil {
 			return incomplete(err)
 		}
 	}
@@ -476,7 +495,7 @@ func analyze(ctx context.Context, src []byte) Report {
 	// than a statement list (see arrowFunctionBody), but it is the same kind
 	// of nested scope as a closure and needs the same two-sided treatment.
 	for _, af := range all.arrowFuncs {
-		if err := analyzeScope(af, arrowFunctionBody(af)); err != nil {
+		if err := analyzeScope(af); err != nil {
 			return incomplete(err)
 		}
 	}
@@ -484,7 +503,7 @@ func analyze(ctx context.Context, src []byte) Report {
 		return incomplete(err)
 	}
 
-	capturedTaint, captureErr := hasDroppedCapture(ctx, all, tree, factsByScope, summaries)
+	capturedTaint, captureErr := hasDroppedCapture(ctx, all, tree, paths.factsByScope, summaries)
 	if captureErr != nil {
 		return Report{Status: StatusCanceled, Reason: captureErr.Error()}
 	}

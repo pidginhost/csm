@@ -130,13 +130,21 @@ func functionSummaries(ctx context.Context, f *scopeFacts) (summaryTables, []str
 	return summariesWithSends(ctx, f, nil)
 }
 
-// summariesWithSends also follows what the given scopes send to a generator.
+// summariesWithSends also follows what the file sends to a generator.
 // The sent values depend on the summaries, and the summaries on them. A value
 // that comes back round only gains a decoder, so this settles in a few rounds.
-func summariesWithSends(ctx context.Context, f *scopeFacts, senders []*scopeFacts) (summaryTables, []string, error) {
+func summariesWithSends(ctx context.Context, f *scopeFacts, paths *filePaths) (summaryTables, []string, error) {
 	bodies, loss, err := summaryBodies(ctx, f)
 	if err != nil {
 		return summaryTables{}, nil, err
+	}
+	// Check the summary limit before walking any sender bodies.
+	var senders []*scopeFacts
+	if paths != nil {
+		senders, err = paths.senders(ctx, f)
+		if err != nil {
+			return summaryTables{}, nil, err
+		}
 	}
 	var plain []funcBody
 	if len(f.yields) > 0 && (f.calls["getreturn"] || len(f.delegates) > 0) {

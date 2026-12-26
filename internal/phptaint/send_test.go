@@ -2,6 +2,7 @@ package phptaint
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -10,6 +11,19 @@ import (
 // send() gives a generator the value of the yield it is paused at.
 func TestGeneratorSentValue(t *testing.T) {
 	for name, tc := range map[string]struct{ src, source string }{
+		"anonymous arguments":        {`function g(){ $x=yield; eval($x); } $t=FETCH; new class(new class(g()->send($t)) {}) {};`, "$x"},
+		"anonymous assignment":       {`function g(){ $x=yield; eval($x); } new class($t=FETCH) {}; g()->send($t);`, "$x"},
+		"object":                     {`function g(){ $x=yield; eval($x->a); } $o=new stdClass; $o->a=FETCH; g()->send($o);`, "$x"},
+		"cast to array":              {`function g(){ ['a'=>$x]=yield; eval($x); } $o=new stdClass; $o->a=FETCH; g()->send((array)$o);`, "$x"},
+		"other property":             {`function g(){ $x=yield; eval($x); } $o=new stdClass; $o->a=FETCH; $o->b=''; g()->send($o->b);`, ""},
+		"method called yield":        {`class C { function yield(){ return file_get_contents(urldecode('data%3A%2F%2Ftext/plain,echo%207%3B')); } } function g(){ eval(yield); } g()->send('echo 8;');`, ""},
+		"decoded path yielded again": {`function g(){yield (yield);} $g=g(); $g->send(file_get_contents(urldecode('data%3A%2F%2Ftext/plain,echo%207%3B'))); eval($g->current());`, "$g"},
+		"other argument":             {`class M {function send($value,$tag) {echo $value;}} function g(){eval(yield);} g()->send(''); (new M)->send('msg',FETCH);`, ""},
+		"named value":                {`function g(){eval(yield);} g()->send(value:FETCH);`, "yield"},
+		"spread":                     {`function g(){eval(yield);} g()->send(...[FETCH]);`, "yield"},
+		"conditional":                {`function g(){eval(yield);} if (true) {function run($g){$g->send(FETCH);}} run(g());`, "yield"},
+		"arrow in method":            {`function g(){eval(yield);} class C { function f(){ return fn($g)=>$g->send(FETCH); } } ((new C)->f())(g());`, "yield"},
+
 		"assigned":               {`function g(){ $x=yield; eval($x); } $g=g(); $g->current(); $g->send(FETCH);`, "$x"},
 		"sink":                   {`function g(){ eval(yield); } $g=g(); $g->current(); $g->send(FETCH);`, "yield"},
 		"yields something":       {`function g(){ $x=yield 'n'; eval($x); } $g=g(); $g->current(); $g->send(FETCH);`, "$x"},
@@ -94,5 +108,118 @@ func TestNestedSendsStayLinear(t *testing.T) {
 	}
 	if origins > 4*n || solveLocals(f, summaryTables{}).sent.isEmpty() {
 		t.Errorf("%d origins for %d calls", origins, n)
+	}
+}
+
+func TestSenderSolversByScope(t *testing.T) {
+	for name, code := range map[string]string{
+		"imported": `use function file_get_contents as readText; function f(){g()->send(readText('data://text/plain,echo%207%3B'));} f();`,
+		"shadow":   `$t=FETCH; g()->send((fn($t)=>$t)(''));`,
+		"closure":  `$f=function(){g()->send(FETCH);}; $f();`,
+		"arrow":    `$f=fn()=>g()->send(FETCH); $f();`,
+		"method":   `class C {function f(){g()->send(FETCH);}} (new C)->f();`,
+		"iterator": `class C implements IteratorAggregate {function getIterator(): Traversable { yield FETCH; }} foreach(new C as $v) g()->send($v);`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			src := "<?php function g(){eval(yield);} " + strings.ReplaceAll(code, "FETCH", listFetch)
+			root, status, reason := parseSource([]byte(src))
+			if status != StatusAnalyzed {
+				t.Fatal(reason)
+			}
+			all := collectScope(root)
+			p := filePaths{root: root, tree: all.declarationTree(), calls: newResolvedCallIndex(all)}
+			all.iterators = p.iterators(all)
+			p.calls.iterators = all.iterators
+			tables, _, err := functionSummaries(context.Background(), all)
+			if err != nil {
+				t.Fatal(err)
+			}
+			scopes, err := p.senders(context.Background(), all)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(scopes) != 1 {
+				t.Fatalf("got %d senders", len(scopes))
+			}
+			f := scopes[0]
+			c, ok := compileAssignments(f, tables)
+			if !ok {
+				t.Fatal("failed to compile")
+			}
+			got, want := solveScope(c), fallbackScope(f, tables)
+			if !reflect.DeepEqual(got, want) || got.sent.isEmpty() != (name == "shadow") {
+				t.Errorf("compiled = %+v, fallback = %+v", got, want)
+			}
+		})
+	}
+}
+
+func TestSendPathScopes(t *testing.T) {
+	const code = `<?php function g(){eval(yield);} function run($p){$x=file_get_contents($p); new class(g()->send($x)) {}; return $x;} run('data://text/plain,echo%207%3B'); eval(run('/dev/null'));`
+	r := Analyze(context.Background(), []byte(code))
+	if r.Status != StatusAnalyzed || len(r.Results) != 2 {
+		t.Fatalf("got %+v", r)
+	}
+	local, remote := r.Results[0], r.Results[1]
+	if local.Source != "run" || local.Confidence != ConfidenceLow || remote.Source != "yield" || remote.Basis != BasisCallArgument || remote.ResolutionOffset != strings.Index(code, "run('data") {
+		t.Errorf("got %+v", r)
+	}
+}
+
+func TestSendSummaryRounds(t *testing.T) {
+	const n = 200
+	var code strings.Builder
+	code.WriteString("<?php function g(){eval(yield);} function relay(){g()->send(str_rot13(yield));}")
+	for i := range n {
+		fmt.Fprintf(&code, "function send%d($p){relay()->send(file_get_contents($p));} send%d('data://text/plain,rpub%%207%%3B');", i, i)
+	}
+	before := summaryBodyEvals.Load()
+	r := Analyze(context.Background(), []byte(code.String()))
+	if r.Status != StatusAnalyzed || len(r.Results) != 1 || r.Results[0].Confidence != ConfidenceCertain || r.Results[0].ResolutionOffset != strings.Index(code.String(), "send0('data") {
+		t.Fatalf("got %+v", r)
+	}
+	if evals := summaryBodyEvals.Load() - before; evals > 3*(n+2) {
+		t.Errorf("%d evaluations for %d senders", evals, n)
+	}
+}
+
+func TestSendDeclarationOrder(t *testing.T) {
+	decls := []string{
+		"function get($p){return file_get_contents($p);}",
+		"function run($p){g()->send(get($p));}",
+		"function g(){yield str_rot13(yield);}",
+		"function drive($p){$g=g();$g->send(get($p));eval($g->current());}",
+	}
+	var want string
+	for i, order := range permutations(decls) {
+		src := "<?php " + strings.Join(order, "") + "drive('data://text/plain,rpub%207%3B');run('/dev/null');"
+		r := Analyze(context.Background(), []byte(src))
+		if r.Status != StatusAnalyzed || len(r.Results) != 1 || r.Results[0].Confidence != ConfidenceCertain || r.Results[0].Basis != BasisCallArgument || r.Results[0].ResolutionOffset != strings.Index(src, "drive('data") {
+			t.Fatalf("order %d: %+v", i, r)
+		}
+		got := reportFingerprint(r)
+		if i == 0 {
+			want = got
+		} else if got != want {
+			t.Errorf("order %d: %s, want %s", i, got, want)
+		}
+	}
+}
+
+func TestSendersCheckCancellation(t *testing.T) {
+	root, status, reason := parseSource([]byte("<?php function g(){yield;} g()->send(''); function run(){g()->send('');}"))
+	if status != StatusAnalyzed {
+		t.Fatal(reason)
+	}
+	all := collectScope(root)
+	p := filePaths{root: root, tree: all.declarationTree(), calls: newResolvedCallIndex(all)}
+	ctx := newCancelOnErrCheck(2)
+	t.Cleanup(ctx.cancel)
+	if _, err := p.senders(ctx, all); err != context.Canceled {
+		t.Errorf("got %v, want cancellation between scopes", err)
+	}
+	top := p.executionFacts(nil)
+	if got, err := p.senders(context.Background(), all); err != nil || len(got) != 2 || got[0] != top {
+		t.Errorf("want both scopes including the cached top level, got %d: %v", len(got), err)
 	}
 }

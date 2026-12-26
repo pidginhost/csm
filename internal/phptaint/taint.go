@@ -639,7 +639,13 @@ func fallbackScope(f *scopeFacts, summaries summaryTables) scopeSolution {
 	for _, a := range f.concats {
 		add(a.Var, a.Expr)
 	}
+	// An implicit getIterator call belongs to the loop, outside the
+	// expression the fallback collects for the iterable.
+	implicit := make(map[int]gradeSet)
 	for _, loop := range f.loops {
+		if it, ok := f.iterators[loop]; ok {
+			implicit[len(assignments)], _ = f.callGrades(it.call, summaries)
+		}
 		bound = append(bound, loopBinding(loop, len(assignments)))
 		add(nil, loop.Expr)
 	}
@@ -648,6 +654,7 @@ func fallbackScope(f *scopeFacts, summaries summaryTables) scopeSolution {
 		exprs = append(exprs, s.value)
 	}
 	assignments = f.appendTargets(assignments, bound)
+	calls := newResolvedCallIndex(f)
 	outputs := make([]gradeSet, len(assignments))
 	result := scopeSolution{state: taintState{}}
 	for {
@@ -655,7 +662,8 @@ func fallbackScope(f *scopeFacts, summaries summaryTables) scopeSolution {
 		for i, a := range assignments {
 			var g gradeSet
 			if i < len(exprs) {
-				g, _ = f.exprTaintWithBindings(exprs[i], result.state, summaries, a.target == "" && !a.sent)
+				g, _ = f.exprTaintWithBindings(exprs[i], result.state, summaries, calls, a.target == "" && !a.sent)
+				g.add(implicit[i])
 			}
 			for _, o := range a.origins {
 				g.add(outputs[o.assignment])
@@ -795,14 +803,15 @@ func assignedTargetKey(target ast.Vertex) string {
 // source positions, without recursing over the parsed structure. f is the
 // scope e belongs to.
 func (f *scopeFacts) exprTaint(e ast.Vertex, st taintState, summaries summaryTables) (gradeSet, bool) {
-	return f.exprTaintWithBindings(e, st, summaries, false)
+	return f.exprTaintWithBindings(e, st, summaries, newResolvedCallIndex(f), false)
 }
 
-func (f *scopeFacts) exprTaintWithBindings(e ast.Vertex, st taintState, summaries summaryTables, bindingHead bool) (gradeSet, bool) {
+func (f *scopeFacts) exprTaintWithBindings(e ast.Vertex, st taintState, summaries summaryTables, calls resolvedCallIndex, bindingHead bool) (gradeSet, bool) {
 	if e == nil {
 		return gradeSet{}, false
 	}
-	sub := collectScope(e)
+	// Match the enclosing scope's declaration boundaries and imports.
+	sub := calls.apply(collectOwnStmts([]ast.Vertex{e}, f.exclude))
 	if bindingHead && len(sub.assigns) > 0 {
 		// Directly nested lists supply their properties through the
 		// binding graph. Their keys still come from ordinary reads.
@@ -818,9 +827,6 @@ func (f *scopeFacts) exprTaintWithBindings(e ast.Vertex, st taintState, summarie
 		}
 		sub.assigns = slices.DeleteFunc(sub.assigns, func(a *ast.ExprAssign) bool { return nested[a] })
 	}
-	sub.fetches = f.fetches
-	sub.properties = f.propertyKeys()
-	sub.compared = f.compared
 	return exprTaintFacts(sub, st, summaries, expressionValue)
 }
 
