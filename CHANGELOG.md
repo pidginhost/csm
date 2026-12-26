@@ -20,6 +20,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 - Account changes made by a control panel no longer raise false high alerts on the system user and group files. Alerts for replaced system files now name the process.
 - Reloading CSM now turns kernel blocking of direct SMTP on or off. Before, the change waited for a restart while status reported it as active.
+- Reloading CSM now turns the automatic kill for kernel crypto socket use on or off without a restart.
 
 ## [4.24.0] - 2026-12-26
 
