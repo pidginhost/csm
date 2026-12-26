@@ -177,3 +177,50 @@ func TestSensitiveRenameLateReversionAfterUnchangedVersion(t *testing.T) {
 	h.refresh("passwd")
 	h.expect("an earlier unchanged file cannot explain the reversion", "passwd CRITICAL other")
 }
+
+// Nobody looked at the restored file before it was undone. The bytes are the
+// ones the last refresh saw, but the restore was no longer in place.
+func TestSensitiveRenameUndoesAnUnseenRestore(t *testing.T) {
+	for name, tc := range map[string]struct {
+		uid, last uint32
+		want      []string
+	}{
+		"shell": {0, otherPID, []string{"passwd HIGH other"}},
+		"user":  {1001, otherPID, []string{"passwd CRITICAL other"}},
+		"CSM":   {0, ownPID, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newRenameFixture(t, "passwd")
+			restore := h.replace("passwd", "restored", 0, ownPID)
+			h.receive(restore, h.replace("passwd", "root:x:0:0\n", tc.uid, tc.last))
+			h.refresh("passwd")
+			h.expect("after the refresh", tc.want...)
+			h.refresh("passwd")
+			h.expect("already delivered")
+		})
+	}
+}
+
+// All events come late, and the first inode is back at the path by then.
+func TestSensitiveRenameLateReplacementAfterExchange(t *testing.T) {
+	h := newRenameFixture(t, "passwd")
+	path, other := h.path("passwd"), h.write("other", "updated")
+	old, next := h.id(path), h.id(other)
+	for _, pair := range [][2]string{{path, path + ".tmp"}, {other, path}, {path + ".tmp", other}} {
+		if err := os.Rename(pair[0], pair[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	third := h.replace("passwd", "intruder", 0, otherPID)
+	if err := os.Rename(other, path); err != nil {
+		t.Fatal(err)
+	}
+	h.receive(SensitiveFileEvent{PID: panelPID, Dev: old.Dev, Ino: next.Ino, Replaced: old.Ino},
+		SensitiveFileEvent{PID: panelPID, Dev: old.Dev, Ino: old.Ino, Replaced: next.Ino},
+		third, SensitiveFileEvent{PID: otherPID, Dev: old.Dev, Ino: old.Ino, Replaced: third.Ino})
+	h.refresh("passwd")
+	h.expect("after the refresh", "passwd HIGH other")
+	if len(h.s.paths) != 1 || h.s.paths[old] != path {
+		t.Fatalf("wrong watch: %v", h.s.paths)
+	}
+}

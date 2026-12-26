@@ -74,6 +74,8 @@ type sensitiveRename struct {
 	// lastSeen includes intervening restores and writes, even when the
 	// refresh baseline still holds an older version.
 	lastSeen checks.SensitiveFileState
+	// missed marks a restore by CSM that was replaced before anyone saw it.
+	missed bool
 	// altered marks a version other than the one the last refresh saw and not
 	// CSM's own. By the next refresh the file can be back to one of those.
 	altered bool
@@ -598,18 +600,21 @@ func (s *sensitiveFileBPF) recordRename(path string, id fileid, writer checks.Se
 	if writer.PID == 0 && writer.UID != 0 && r == nil {
 		return // Leave ordinary crontab changes to the refresh.
 	}
-	if r == nil {
+	switch {
+	case r == nil:
 		r = &sensitiveRename{}
 		if s.renames == nil {
 			s.renames = map[string]*sensitiveRename{}
 		}
 		s.renames[path] = r
-	} else if r.unconfirmed() {
+	case r.unconfirmed():
 		// Replaced again before anyone saw what it was. An older
 		// observation no longer proves the next rename changed nothing.
 		r.lastSeen = checks.SensitiveFileState{}
 		r.unseen = true
 		r.changed(path, nil, "", false)
+	case r.snapshot == (checks.SensitiveFileState{}):
+		r.lastSeen, r.missed = checks.SensitiveFileState{}, true
 	}
 	r.latest = writer
 	r.file, r.snapshot = id, checks.SensitiveFileState{}
@@ -649,6 +654,8 @@ func (s *sensitiveFileBPF) confirmRename(path string, r *sensitiveRename) {
 	if r.latest.PID == 0 {
 		return // A restore is a reference, never evidence against CSM.
 	}
+	missed := r.missed
+	r.missed = false
 	content, known := contents[path]
 	prev := s.digests[path]
 	if live, ok := s.liveReported[path]; ok {
@@ -662,14 +669,15 @@ func (s *sensitiveFileBPF) confirmRename(path string, r *sensitiveRename) {
 	}
 	// A scan of the baseline cannot account for an intervening change.
 	digest := contentOnlyDigest(prev, r.snapshot)
-	if !known {
+	switch {
+	case !known:
 		r.unseen, r.unread = true, true
-	} else if checks.SensitiveContentManaged(path, content, true) {
+	case checks.SensitiveContentManaged(path, content, true):
 		return
-	} else if r.snapshot == prev {
+	case r.snapshot == prev:
 		// Returning to the baseline can undo an intervening change.
 		// Keep the original evidence on a tie, including its digest.
-		if last == prev || last.PathIdentity == "" && !r.altered {
+		if last == prev || last.PathIdentity == "" && !r.altered && !missed {
 			return
 		}
 		if r.altered && !r.latest.Outranks(r.writer) {
@@ -838,7 +846,8 @@ func (s *sensitiveFileBPF) eventPath(ev SensitiveFileEvent) string {
 	if p, ok := s.replaced[path]; ok {
 		switch {
 		case p.reverse != nil:
-			if sensitivePathMatchesFileID(path, p.next) || known == p.next && !sensitivePathMatchesFileID(path, p.old) {
+			// A rename over the second inode proves that it was in place.
+			if sensitivePathMatchesFileID(path, p.next) || known == p.next && (ev.Replaced != 0 || !sensitivePathMatchesFileID(path, p.old)) {
 				s.landReplacement(path, p)
 			} else {
 				s.landBoth(path, p)
