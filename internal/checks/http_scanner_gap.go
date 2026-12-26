@@ -12,16 +12,16 @@ import (
 	"github.com/pidginhost/csm/internal/config"
 )
 
-// The scanner profile judges all traffic since the previous live scan: one
-// rate window at a time, each with the same gates, so a longer gap between
-// scans neither loosens the volume gate nor dilutes the error rate.
+// The scanner profile groups available log lines into rate windows counted
+// back from scan start. A longer gap between scans does not change the gates.
 
 // scannerMaxLookback bounds how far back a late scan goes.
 const scannerMaxLookback = 30 * time.Minute
 
 // scannerScan is what a live scan leaves for the next one.
 type scannerScan struct {
-	// at is when the scan began.
+	// at is the start of the last complete read, or the first live scan
+	// within budget if every read so far has been incomplete.
 	at time.Time
 	// reported holds the newest request behind each address's finding. The
 	// scan can read requests logged after it began.
@@ -39,9 +39,8 @@ func previousScannerScan() scannerScan {
 	return scannerScans.last
 }
 
-// earlierWindow returns the counters for a request of ip logged at at, before
-// the scan's own window and after the previous scan; nil when that scan has
-// already judged it.
+// earlierWindow returns counters for a request inside the look-back and
+// newer than the last report for this address, or nil if it does not qualify.
 func (s *domlogStats) earlierWindow(at time.Time, ip string, cfg *config.Config) *domlogStats {
 	if at.IsZero() || s.previous.at.IsZero() {
 		return nil
@@ -107,12 +106,10 @@ type scannerResult struct {
 	candidates []scannerCandidate
 }
 
-// scannerBatch holds the qualifying addresses of each window and their rollup
-// inputs, until complete has checked them against other live scans.
+// scannerBatch holds each window's candidates and rollup inputs until
+// finishScan can check them against other live scans.
 type scannerBatch struct {
-	at         time.Time
-	incomplete bool
-	windows    []scannerResult
+	windows []scannerResult
 }
 
 func (b *scannerBatch) prepare(s *domlogStats, cfg *config.Config, prior []alert.Finding) {
@@ -150,7 +147,7 @@ func (b *scannerBatch) results(cfg *config.Config, prior, reported map[string]ti
 		for _, c := range w.candidates {
 			ip := c.finding.SourceIP
 			// A competing live scan may have reported this burst while
-			// the tier was running. A flood is independent of that report.
+			// we were reading logs. A flood is independent of that report.
 			if c.span.first.After(prior[ip]) {
 				if reported != nil && c.span.last.After(reported[ip]) {
 					reported[ip] = c.span.last
@@ -176,42 +173,40 @@ func (b *scannerBatch) results(cfg *config.Config, prior, reported map[string]ti
 	return out
 }
 
-// complete returns what no other live scan has reported and makes this scan
-// the previous one. A scan that failed to read a log keeps the look-back open
-// for it, unless no scan has set one yet: a log that never reads must not
-// leave every later scan without a look-back.
-func (b *scannerBatch) complete(cfg *config.Config) []alert.Finding {
+// Diagnostic and timed-out scans can return findings without consuming
+// requests. The runner may have stopped waiting for a timed-out check.
+func (s *domlogStats) finishScan(ctx context.Context, cfg *config.Config) []alert.Finding {
+	if dry, _ := ctx.Value(scanDryRunKey{}).(bool); dry || ctx.Err() != nil {
+		return s.emit(cfg)
+	}
+	var b scannerBatch
+	out := s.emitScan(cfg, &b)
+	incomplete := checkMarkedIncomplete(ctx, "wp_bruteforce")
+
 	scannerScans.mu.Lock()
 	defer scannerScans.mu.Unlock()
 	last := scannerScans.last
 
-	// A scan can finish behind a newer one. Merge reports without rolling
-	// back the scan time or mutating a snapshot still in use by another scan.
-	if b.at.After(last.at) && (!b.incomplete || last.at.IsZero()) {
-		last.at = b.at
+	// Keep the look-back open for unread logs. Even a permanently unreadable
+	// log must let the first scan establish a starting point.
+	if s.scanTime.After(last.at) && (!incomplete || last.at.IsZero()) {
+		last.at = s.scanTime
 	}
-	cutoff := b.at.Add(-max(httpFloodWindow(cfg), scannerMaxLookback))
+	// Other scans may still be reading the old map.
+	cutoff := s.scanTime.Add(-max(httpFloodWindow(cfg), scannerMaxLookback))
 	reported := make(map[string]time.Time)
 	for ip, at := range last.reported {
 		if !at.Before(cutoff) {
 			reported[ip] = at
 		}
 	}
-	out := b.results(cfg, last.reported, reported)
-	setDomlogClaims(out)
-	scannerScans.last = scannerScan{at: last.at, reported: reported}
-	return out
-}
+	results := b.results(cfg, last.reported, reported)
+	setDomlogClaims(results)
+	out = append(out, results...)
 
-// finishScan emits the scan's findings. A diagnostic scan gets no response, and
-// the runner may already have dropped a scan that ran past its deadline, so
-// neither uses up the requests it read. The next scan can then find the same
-// burst again; alerts are keyed by address, so that does not alert twice.
-func (s *domlogStats) finishScan(ctx context.Context, cfg *config.Config) []alert.Finding {
-	if dry, _ := ctx.Value(scanDryRunKey{}).(bool); dry || ctx.Err() != nil {
-		return s.emit(cfg)
+	// Building findings or waiting for another scan can exhaust the budget.
+	if ctx.Err() == nil {
+		scannerScans.last = scannerScan{at: last.at, reported: reported}
 	}
-	b := &scannerBatch{at: s.scanTime, incomplete: checkMarkedIncomplete(ctx, "wp_bruteforce")}
-	out := s.emitScan(cfg, b)
-	return append(out, b.complete(cfg)...)
+	return out
 }

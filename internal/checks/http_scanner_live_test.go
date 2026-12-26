@@ -299,8 +299,13 @@ func retryScannerStats(cfg *config.Config, now time.Time, ages ...time.Duration)
 	return s
 }
 
-// A check can finish reading a log after the runner has given up on it.
+// The runner can give up while the check reads logs or builds findings.
 func TestScannerLivePastDrainGrace(t *testing.T) {
+	t.Run("reading", func(t *testing.T) { testScannerPastDrainGrace(t, false) })
+	t.Run("emitting", func(t *testing.T) { testScannerPastDrainGrace(t, true) })
+}
+
+func testScannerPastDrainGrace(t *testing.T, duringEmit bool) {
 	resetScannerScans(t)
 	cfg := scannerCfg(12, 100, 12, nil)
 	scannerScans.last.at = scannerTestNow.Add(-10 * time.Minute)
@@ -308,7 +313,14 @@ func TestScannerLivePastDrainGrace(t *testing.T) {
 		release := make(chan struct{})
 		checks := []namedCheck{{"wp_bruteforce", func(ctx context.Context, cfg *config.Config, _ *state.Store) []alert.Finding {
 			s := retryScannerStats(cfg, scannerTestNow, 7*time.Minute)
-			<-release
+			if duringEmit {
+				s.now = func() time.Time {
+					<-release
+					return scannerTestNow
+				}
+			} else {
+				<-release
+			}
 			return s.finishScan(ctx, cfg)
 		}}}
 		got, _ := runParallel(cfg, nil, checks, "test", false)
