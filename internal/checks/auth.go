@@ -815,7 +815,7 @@ func scanSessionLogShadow(cfg *config.Config, since time.Time) (foundAny, allInf
 		if ip == "internal" {
 			continue
 		}
-		if !isTrustedShadowSource(ip, cfg) {
+		if !isLocalOrInfraIP(ip, cfg) {
 			allInfra = false
 			return
 		}
@@ -854,7 +854,7 @@ func scanAPITokensLogShadow(cfg *config.Config, since time.Time) (foundAny, allI
 		if ip == "internal" {
 			continue
 		}
-		if !isTrustedShadowSource(ip, cfg) {
+		if !isLocalOrInfraIP(ip, cfg) {
 			allInfra = false
 			return
 		}
@@ -914,8 +914,8 @@ func extractAPITokensField(line, marker string) string {
 	return rest[:end]
 }
 
-// isTrustedShadowSource reports whether ip is this host or infrastructure.
-func isTrustedShadowSource(ip string, cfg *config.Config) bool {
+// isLocalOrInfraIP reports whether ip is this host or infrastructure.
+func isLocalOrInfraIP(ip string, cfg *config.Config) bool {
 	parsed := net.ParseIP(ip)
 	if parsed != nil && parsed.IsLoopback() {
 		return true

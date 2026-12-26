@@ -133,7 +133,7 @@ Other new modules stay High, including `algif_aead` (Copy Fail). A firewall Warn
 |-------|-------------|
 | `ssh_keys` | Unauthorized entries in /root/.ssh/authorized_keys |
 | `sshd_config` | SSH hardening (PermitRootLogin, PasswordAuthentication, etc.) |
-| `ssh_logins` | SSH access anomalies with geolocation |
+| `ssh_logins` | SSH access anomalies with geolocation. Logins from the host itself are not reported. |
 | `api_tokens` | cPanel/WHM API token usage |
 | `whm_access` | WHM/root login patterns, multi-IP access |
 | `cpanel_logins` | cPanel login anomalies, multi-IP correlation |

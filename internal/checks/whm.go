@@ -37,7 +37,7 @@ func CheckWHMAccess(ctx context.Context, cfg *config.Config, _ *state.Store) []a
 		}
 		ip := rec.IP
 
-		if !rec.Proxy && (isInfraIP(ip, cfg.InfraIPs) || ip == "127.0.0.1") {
+		if !rec.Proxy && isLocalOrInfraIP(ip, cfg) {
 			continue
 		}
 		source, dedup := "non-infra IP: "+ip, ""
@@ -128,7 +128,7 @@ func SSHJournal() (units, identifiers []string, rules []maillog.SenderRule) {
 }
 
 // SSHAcceptedLoginFinding parses an sshd "Accepted <method> for <user> from
-// <ip> port <n>" line and reports it unless the address is infrastructure.
+// <ip> port <n>" line and reports it unless the address is this host or infrastructure.
 // The daemon's realtime log watcher calls it so a login seen live and the same
 // line re-read by CheckSSHLogins carry one identity; without that the state
 // store sees two findings and the operator gets one login reported twice.
@@ -140,7 +140,7 @@ func SSHAcceptedLoginFinding(line string, cfg *config.Config) (alert.Finding, bo
 		return alert.Finding{}, false
 	}
 	user, ip, record, ok := sshAcceptedRecord(strings.Fields(line))
-	if !ok || isInfraIP(ip, cfg.InfraIPs) || ip == "127.0.0.1" {
+	if !ok || isLocalOrInfraIP(ip, cfg) {
 		return alert.Finding{}, false
 	}
 	// sshd authenticated the name, but only a hosting account is a tenant
