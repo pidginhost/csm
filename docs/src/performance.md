@@ -169,7 +169,7 @@ To let the daemon apply this fix automatically on every WP-Cron finding, set `au
 
 The MySQL panel runs `mysql -e "SHOW STATUS LIKE 'Threads_connected'"` from the csm process. The client needs to authenticate against the local server, and csm supports two setups out of the box:
 
-- A `~/.my.cnf` for the csm runtime user with credentials for a MySQL account that holds at least the `PROCESS` privilege. cPanel and CloudLinux ship `/root/.my.cnf` for the root user; csm running as root picks it up automatically.
+- A `~/.my.cnf` for the csm runtime user with credentials for a MySQL account that holds at least the `PROCESS` privilege. cPanel and CloudLinux ship `/root/.my.cnf` for the root user; csm running as root picks it up automatically. New connections use the current file, so a rotated password needs no restart.
 - A unix-socket grant for the csm OS user, e.g. on Debian/Ubuntu MariaDB:
 
   ```sql

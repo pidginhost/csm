@@ -23,6 +23,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Bulk-closing incidents now resets their block history, so a reopened incident starts again with the shortest block.
 - Adding, deleting or importing a suppression rule now fails with an error when the saved rules cannot be read, and leaves them untouched.
 - Restore, compaction and daemon starts that happen at the same moment can no longer change the state database together.
+- CSM's own MySQL checks keep working after the MySQL root password changes, without a daemon restart.
 
 ## [4.24.0] - 2026-12-26
 
