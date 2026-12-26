@@ -377,7 +377,7 @@ func CheckEmailPasswords(ctx context.Context, cfg *config.Config, st *state.Stor
 			return nil
 		}
 		retireMissing()
-		_ = st.BaselineBatch().Refresh(db, "email:pw_last_refresh")
+		_ = finishMailAudit(ctx, st, db, "email:pw_last_refresh")
 		return nil
 	}
 
@@ -484,7 +484,7 @@ mailboxes:
 		if unauditable == 0 {
 			retireMissing()
 		}
-		_ = st.BaselineBatch().Refresh(db, "email:pw_last_refresh")
+		_ = finishMailAudit(ctx, st, db, "email:pw_last_refresh")
 	}
 	return findings
 }

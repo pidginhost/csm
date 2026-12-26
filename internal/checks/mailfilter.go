@@ -861,7 +861,7 @@ func CheckMailFilters(ctx context.Context, cfg *config.Config, st *state.Store) 
 	db := store.Global()
 	if db == nil {
 		markCheckIncomplete(ctx, "email_mail_filters")
-		if !shouldReportMailFilterStoreUnavailable(st, cfg) {
+		if !previewScan(ctx, st) && !shouldReportMailFilterStoreUnavailable(st, cfg) {
 			return nil
 		}
 		// Without the store the whole check is inoperative (hashes and the

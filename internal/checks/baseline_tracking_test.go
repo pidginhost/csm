@@ -2,6 +2,7 @@ package checks
 
 import (
 	"context"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/mysqlclient"
 	"github.com/pidginhost/csm/internal/state"
+	"github.com/pidginhost/csm/internal/store"
 )
 
 // trackedHost is a host whose files live below a temporary directory, for
@@ -1050,5 +1052,39 @@ func TestManualCheckLeavesActiveSieveSwitchForTheLiveScan(t *testing.T) {
 	}
 	if got := h.scan(CheckMailFilters); len(got) != 0 {
 		t.Fatalf("reported rule repeated: %+v", got)
+	}
+}
+
+// Verifying mailbox passwords runs once per interval. A manual check must
+// leave that run to the scheduled scan, which sends the alert.
+func TestManualCheckLeavesPasswordAuditDue(t *testing.T) {
+	withTestStore(t)
+	withWeakPasswords(t, []string{"fixture-secret-123"})
+	withTestHIBP(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("0:0")) })
+	h := newTrackedHost(t)
+	h.cfg.EmailProtection.PasswordCheckIntervalMin = 1440
+	h.write("/home/alice/etc/example.test/shadow", "mailbox:{PLAIN}fixture-secret-123\n")
+	for _, ctx := range []context.Context{dryRunContext(), dryRunContext(), context.Background()} {
+		if got := CheckEmailPasswords(ctx, h.cfg, h.st); !reports(got, "email_weak_password") {
+			t.Fatalf("findings = %+v, want the weak password until the scheduled scan", got)
+		}
+	}
+	if got := h.scan(CheckEmailPasswords); len(got) != 0 {
+		t.Fatalf("audit ran again inside the interval: %+v", got)
+	}
+}
+
+func TestManualCheckLeavesMissingStoreWarningForTheLiveScan(t *testing.T) {
+	previous := store.Global()
+	store.SetGlobal(nil)
+	t.Cleanup(func() { store.SetGlobal(previous) })
+	h := newTrackedHost(t)
+	for _, ctx := range []context.Context{dryRunContext(), dryRunContext(), context.Background()} {
+		if got := CheckMailFilters(ctx, h.cfg, h.st); len(got) != 1 {
+			t.Fatalf("findings = %+v, want the warning until the scheduled scan", got)
+		}
+	}
+	if got := h.scan(CheckMailFilters); len(got) != 0 {
+		t.Fatalf("warning repeated: %+v", got)
 	}
 }

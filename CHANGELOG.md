@@ -31,6 +31,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Ordinary client connections that happen to use a listed backdoor port number no longer raise backdoor alerts.
 - Editors who repeatedly open posts by the same authors no longer raise WordPress user enumeration alerts.
 - Logins to one cPanel account from many addresses no longer raise a new alert on every scan.
+- A manual `csm check` no longer delays the next scheduled run of checks that run at intervals, such as the mail password audit.
 - Outbound mail from senders such as a purchase department is no longer reported as impersonating a bank.
 
 ## [4.24.0] - 2026-12-26

@@ -648,6 +648,16 @@ func (s *Store) ReserveThrottle(checkName string, intervalMin int) bool {
 	return true
 }
 
+// ReserveManualThrottle is ReserveThrottle for a run an operator started. It
+// waits for the interval of checkName like any run, but reserves and stamps
+// manualName, so the next scheduled run is never delayed.
+func (s *Store) ReserveManualThrottle(checkName, manualName string, intervalMin int) bool {
+	s.mu.RLock()
+	_, running := s.throttleReservations[throttleKey(checkName)]
+	s.mu.RUnlock()
+	return !running && s.ThrottleAllows(checkName, intervalMin) && s.ReserveThrottle(manualName, intervalMin)
+}
+
 // MarkThrottledRan stamps the throttle slot for checkName. Call only after
 // the throttled work actually completed, never at scheduling time.
 func (s *Store) MarkThrottledRan(checkName string) {

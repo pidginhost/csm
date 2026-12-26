@@ -1090,6 +1090,7 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 			}
 
 			throttleReserved := false
+			throttleSlot := c.name
 			if min, ok := checkThrottleMin[c.name]; ok && store != nil {
 				// Reserve atomically right before execution. The success
 				// stamp still happens only after the scan completes, so
@@ -1100,7 +1101,14 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 					// A baseline accepts only what its scan reports.
 					min = 0
 				}
-				if !store.ReserveThrottle(c.name, min) {
+				var reserved bool
+				if previewScan(scanCtx, store) {
+					throttleSlot = "manual:" + c.name
+					reserved = store.ReserveManualThrottle(c.name, throttleSlot, min)
+				} else {
+					reserved = store.ReserveThrottle(c.name, min)
+				}
+				if !reserved {
 					return
 				}
 				throttleReserved = true
@@ -1123,7 +1131,7 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 				if outcome.panicErr != "" {
 					cancel()
 					if throttleReserved {
-						store.ReleaseThrottle(c.name)
+						store.ReleaseThrottle(throttleSlot)
 					}
 					observeCheckDuration(c.name, tier, time.Since(start))
 					if store.Baselining() {
@@ -1151,7 +1159,7 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 					execution.withdraw(ctx.Err())
 					cancel()
 					if throttleReserved {
-						store.ReleaseThrottle(c.name)
+						store.ReleaseThrottle(throttleSlot)
 					}
 					observeCheckDuration(c.name, tier, time.Since(start))
 					if scanCtx.Err() != nil || store.Baselining() {
@@ -1182,7 +1190,7 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 				// or acknowledge recovery from an earlier failure.
 				if incompleteChecks.wasSkipped(c.name) || store.Baselining() && (incompleteChecks.contains(c.name) || len(coveragePaths.unreadSites(c.name)) > 0) {
 					if throttleReserved {
-						store.ReleaseThrottle(c.name)
+						store.ReleaseThrottle(throttleSlot)
 					}
 					return
 				}
@@ -1258,9 +1266,9 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 				}
 				scanClaims = append(scanClaims, claims)
 				if throttleReserved && incompleteChecks.contains(c.name) {
-					store.ReleaseThrottle(c.name)
+					store.ReleaseThrottle(throttleSlot)
 				} else if throttleReserved {
-					completedThrottled = append(completedThrottled, c.name)
+					completedThrottled = append(completedThrottled, throttleSlot)
 				}
 				mu.Unlock()
 			case <-ctx.Done():
@@ -1289,7 +1297,7 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 				grace.Stop()
 				cancel()
 				if throttleReserved {
-					store.ReleaseThrottle(c.name)
+					store.ReleaseThrottle(throttleSlot)
 				}
 				observeCheckDuration(c.name, tier, time.Since(start))
 				// Distinguish a real per-check timeout from a daemon shutdown.

@@ -40,7 +40,7 @@ func TestEmailPasswordIncompleteScanPreservesFindingsAndRetries(t *testing.T) {
 		if err := db.SetMetaString(key, oldFP); err != nil {
 			t.Fatal(err)
 		}
-		findings, purge := runParallel(cfg, s, []namedCheck{{"email_weak_password", CheckEmailPasswords}}, "deep", true)
+		findings, purge := runParallel(cfg, s, []namedCheck{{"email_weak_password", CheckEmailPasswords}}, "deep", false)
 		StoreLatestScanFindings(s, purge, findings)
 		got := s.LatestFindings()
 		counts := make(map[string]int)
@@ -62,7 +62,7 @@ func TestEmailPasswordIncompleteScanPreservesFindingsAndRetries(t *testing.T) {
 		}
 		for cycle := 0; cycle < 2; cycle++ {
 			ctx, gaps := WithCoverageGaps(context.Background())
-			findings, purge := runParallelWithContext(ctx, cfg, s, []namedCheck{{"email_weak_password", CheckEmailPasswords}}, "deep", true)
+			findings, purge := runParallelWithContext(ctx, cfg, s, []namedCheck{{"email_weak_password", CheckEmailPasswords}}, "deep", false)
 			if len(findings) != 0 || len(purge) != 0 {
 				t.Fatalf("skipped cycle returned findings=%+v purge=%v", findings, purge)
 			}
@@ -86,7 +86,7 @@ func TestEmailPasswordIncompleteScanPreservesFindingsAndRetries(t *testing.T) {
 	if err := db.SetMetaString(key, hashFingerprint(recovered)); err != nil {
 		t.Fatal(err)
 	}
-	findings, purge := runParallel(cfg, s, []namedCheck{{"email_weak_password", CheckEmailPasswords}}, "deep", true)
+	findings, purge := runParallel(cfg, s, []namedCheck{{"email_weak_password", CheckEmailPasswords}}, "deep", false)
 	StoreLatestScanFindings(s, purge, findings)
 	got := s.LatestFindings()
 	if len(got) != 1 || got[0].Check != "email_weak_password" || got[0].Mailbox != "mailbox@example.test" {

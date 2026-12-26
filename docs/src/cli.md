@@ -55,6 +55,8 @@ The daemon checks ModSecurity rule actions every five minutes using file content
 
 A change that `csm check`, `csm check-critical` or `csm check-deep` shows stays new for the scheduled scan, which sends the alert. This covers kernel modules, SSH keys, SSH logins, API tokens, DNS zones, certificates, MySQL superusers, CMS administrators, AF_ALG events, mail forwarders, mail filters and external scripts in WordPress options. On a new host the first manual check can still record the starting state.
 
+Some deep checks run at an interval, such as the exposed file probe, the performance checks and the mail password audit. A manual check runs them only when they are due, and does not delay the scheduled run. The exposed file probe, the update check and the performance checks also wait out the interval after a manual run before they run by hand again.
+
 ### How a scan finds the account home
 
 An account whose home is on an additional home partition is found through the cPanel account list and its passwd home.
