@@ -1808,6 +1808,7 @@ DELETE /api/v1/suppressions      Delete a suppression rule by id
 - A rule that covers every path of a check hides all its findings and stops their remediation. Such a rule needs `"all_paths": true` and no `path_pattern`. An empty pattern without it returns 400.
 - `check` must be a check name, not a pattern: letters, digits, `_`, `.`, `:` and `-`.
 - A name that is neither a known check nor the check of a current finding is saved. The response then carries a `warning` that says the rule matches nothing yet.
+- When CSM cannot read the saved rules, adding, deleting and importing rules return 500 and change nothing. Repair the rules file in the state directory first.
 
 ## Email
 

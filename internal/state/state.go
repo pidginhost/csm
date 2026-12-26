@@ -1932,11 +1932,15 @@ func (s *Store) SaveSuppressions(rules []SuppressionRule) error {
 }
 
 // UpdateSuppressions applies fn to the stored rules and saves what it returns
-// as one step. An error from fn leaves the stored rules unchanged.
+// as one step. Unreadable rules or an error from fn leave the file unchanged.
 func (s *Store) UpdateSuppressions(fn func([]SuppressionRule) ([]SuppressionRule, error)) error {
 	s.suppressMu.Lock()
 	defer s.suppressMu.Unlock()
-	rules, err := fn(s.LoadSuppressions())
+	stored, err := s.LoadSuppressionsChecked()
+	if err != nil {
+		return fmt.Errorf("reading stored rules in suppressions.json: %w", err)
+	}
+	rules, err := fn(stored)
 	if err != nil {
 		return err
 	}
