@@ -124,11 +124,16 @@ func resultFinding(op string, r antispam.Result, err error, now time.Time) (aler
 
 // The health findings. Down and scan errors keep one identity each while
 // they last; recovery is a one-time notice.
-func rspamdDownFinding(socket string, since time.Time) alert.Finding {
+func rspamdDownFinding(socket string, since time.Time, stack antispam.MailStack, milterAction string) alert.Finding {
+	effect := "Exim delivers mail without spam filtering until rspamd answers again"
+	if stack == antispam.StackPostfix {
+		// The probe asks the normal worker; Postfix talks to the proxy worker.
+		effect = "Postfix passes mail to rspamd over another socket, which may have failed too. If so: " + milterEffect(milterAction)
+	}
 	return alert.Finding{
 		Severity: alert.Warning, Check: CheckRspamdDown, DedupKey: "rspamd", Timestamp: since,
 		Message: "rspamd does not answer on the antispam scan socket",
-		Details: fmt.Sprintf("%d /ping probes in a row over %s failed. Exim delivers mail without spam filtering until rspamd answers again.", pingDown, clean(socket)),
+		Details: fmt.Sprintf("%d /ping probes in a row over %s failed. %s.", pingDown, clean(socket), effect),
 	}
 }
 

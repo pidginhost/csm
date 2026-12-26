@@ -29,6 +29,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Account changes made by a control panel no longer raise false high alerts on the system user and group files. Alerts for replaced system files now name the process.
 - On cPanel hosts, spam learning now forgets folders of deleted mailboxes and accounts after 90 days, which frees their share of the message limit.
 - On Postfix hosts, antispam changes now apply with a long `exempt` list. `csm validate` warns when the list is too long to apply.
+- On Postfix hosts, the rspamd outage alert now says whether mail may be delivered unfiltered, deferred, rejected or held.
 
 ## [4.24.0] - 2026-12-26
 

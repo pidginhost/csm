@@ -236,6 +236,40 @@ func TestHealthPostfixScanErrorText(t *testing.T) {
 	assertScanErrors(t, first, 1, at(0), at(0))
 }
 
+// Postfix mail goes through the proxy worker, which the probe does not
+// reach, so its outage text stays conditional.
+func TestHealthRspamdDownText(t *testing.T) {
+	const probes = "3 /ping probes in a row over " + testSocket + " failed. "
+	const postfix = probes + "Postfix passes mail to rspamd over another socket, which may have failed too. If so: "
+	for _, tc := range []struct {
+		name   string
+		stack  antispam.MailStack
+		action string
+		want   string
+	}{
+		{"exim", antispam.StackExim, "", probes + "Exim delivers mail without spam filtering until rspamd answers again."},
+		{"accept", antispam.StackPostfix, "accept", postfix + "Mail is delivered without spam filtering while scans fail."},
+		{"tempfail", antispam.StackPostfix, "tempfail", postfix + "Mail is deferred until rspamd answers."},
+		{"reject", antispam.StackPostfix, "reject", postfix + "Mail is rejected while scans fail."},
+		{"unknown", antispam.StackPostfix, "", postfix + "Postfix's milter_default_action is unknown, so what happens to that mail is unknown."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := enabledHealth()
+			h.SetStack(tc.stack, tc.action)
+			var got []alert.Finding
+			for i := range pingDown {
+				got = h.Ping(testSocket, errRefused, at(i))
+			}
+			for source, fs := range map[string][]alert.Finding{"ping": got, "active": h.Active()} {
+				assertHealthFinding(t, fs, CheckRspamdDown, "rspamd", at(2))
+				if fs[0].Details != tc.want {
+					t.Errorf("%s details %q, want %q", source, fs[0].Details, tc.want)
+				}
+			}
+		})
+	}
+}
+
 func TestHealthIgnoresForgedMarkers(t *testing.T) {
 	h := enabledHealth()
 	if got, _ := h.Line(forgedLine, at(0)); len(got) != 0 || len(h.Active()) != 0 {
