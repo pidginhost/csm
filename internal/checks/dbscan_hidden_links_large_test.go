@@ -192,3 +192,80 @@ func TestHiddenOffsiteLinks_UnmatchedEndTagsStayLinear(t *testing.T) {
 		t.Fatal("unmatched end tags made parsing quadratic")
 	}
 }
+
+func TestHiddenLinkRows_UnionOrder(t *testing.T) {
+	value := largeHiddenValue("") + largeHiddenBlock
+	for _, table := range []string{"posts", "options"} {
+		sample := hiddenLinkPostBatchRow("7", value)
+		key := fmt.Sprintf("7\t\t\t%d\tbig", len(value))
+		if table == "options" {
+			sample = hiddenLinkOptionBatchRow("promo", value)
+			key = fmt.Sprintf("big\tpromo\t\t\t%d\tbig", len(value))
+		}
+		for _, order := range []string{"sample first", "key first"} {
+			candidates := []string{sample, key}
+			if order == "key first" {
+				candidates = []string{key, sample}
+			}
+			for result, full := range map[string][]string{
+				"success":      fullHiddenRow(value),
+				"missing":      nil,
+				"shrunk":       fullHiddenRow("shorter"),
+				"changed":      fullHiddenRow(strings.Repeat("x", len(value))),
+				"wrong marker": {fmt.Sprintf("%d\t%s\tpost", len(value), value)},
+			} {
+				t.Run(table+"/"+order+"/"+result, func(t *testing.T) {
+					prev := runMySQLQuery
+					t.Cleanup(func() { runMySQLQuery = prev })
+					reads := 0
+					runMySQLQuery = func(_ wpDBCreds, query string) []string {
+						if strings.Contains(query, "'full'") {
+							reads++
+							return full
+						}
+						return candidates
+					}
+					ctx, incomplete := withIncompleteCheckCollector(context.Background())
+					creds := wpDBCreds{queryCtx: ctx}
+					var rows []hiddenLinkSource
+					if table == "options" {
+						_, rows = hiddenLinkOptionRows(creds, "wp_")
+					} else {
+						rows = hiddenLinkPostRows(creds, "wp_")
+					}
+					if len(rows) != 1 || reads != 1 || incomplete.contains("db_content") != (result != "success") {
+						t.Fatalf("rows=%d reads=%d incomplete=%v", len(rows), reads, incomplete.contains("db_content"))
+					}
+					head, tail := hiddenLinkBatchSamples(value)
+					if result == "success" {
+						head, tail = value, ""
+					}
+					if rows[0].markup != head || rows[0].tailMarkup != tail {
+						t.Error("did not keep the expected full value or both original samples")
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestCheckWPHiddenLinks_ParserLimitKeepsTail(t *testing.T) {
+	value := strings.Repeat("<b>", maxHiddenLinkDepth+1) + strings.Repeat(" ", maxHiddenLinkSampleBytes) + largeHiddenBlock
+	findings, incomplete, reads := scanLargeHiddenRow(t, "posts", value, fullHiddenRow)
+	if len(findings) != 1 || !incomplete || reads != 1 {
+		t.Fatalf("findings=%d incomplete=%v reads=%d", len(findings), incomplete, reads)
+	}
+}
+
+func TestHiddenOffsiteLinks_ExactParserLimit(t *testing.T) {
+	for name, markup := range map[string]string{
+		"tokens": strings.Repeat("<b></b>", maxHiddenLinkNodes/2),
+		"depth":  strings.Repeat("<b>", maxHiddenLinkDepth) + "</b>",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if hiddenOffsiteLinks(markup, "shop.example").truncated {
+				t.Error("markup within parser limits reported incomplete")
+			}
+		})
+	}
+}

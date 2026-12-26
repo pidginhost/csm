@@ -536,18 +536,28 @@ func TestHiddenLinkCandidateMySQLParserForms(t *testing.T) {
 // hiddenLinkMySQLDatabase switches conn to an empty database of its own.
 func hiddenLinkMySQLDatabase(t *testing.T, conn *sql.Conn, ctx context.Context) {
 	t.Helper()
-	for _, statement := range []string{"DROP DATABASE IF EXISTS csm_hidden_test", "CREATE DATABASE csm_hidden_test", "USE csm_hidden_test"} {
-		if _, err := conn.ExecContext(ctx, statement); err != nil {
-			t.Fatal(err)
-		}
+	var id uint64
+	if err := conn.QueryRowContext(ctx, "SELECT CONNECTION_ID()").Scan(&id); err != nil {
+		t.Fatal(err)
 	}
-	t.Cleanup(func() { _, _ = conn.ExecContext(context.Background(), "DROP DATABASE csm_hidden_test") })
+	name := fmt.Sprintf("csm_hidden_test_%d", id)
+	if _, err := conn.ExecContext(ctx, "CREATE DATABASE "+name); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := conn.ExecContext(context.Background(), "DROP DATABASE "+name); err != nil {
+			t.Error(err)
+		}
+	})
+	if _, err := conn.ExecContext(ctx, "USE "+name); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // The server must select a large value by what its middle can hold, and find
 // it again by its key, whatever the character set of the table.
 func TestHiddenLinkLargeValuesMySQL(t *testing.T) {
-	for _, charset := range []string{"utf8mb4 COLLATE utf8mb4_unicode_ci", "latin1"} {
+	for _, charset := range []string{"utf8mb4 COLLATE utf8mb4_unicode_ci", "utf8 COLLATE utf8_unicode_ci", "latin1"} {
 		t.Run(charset, func(t *testing.T) {
 			conn, ctx := hiddenLinkMySQLConn(t)
 			hiddenLinkMySQLDatabase(t, conn, ctx)
@@ -556,6 +566,12 @@ func TestHiddenLinkLargeValuesMySQL(t *testing.T) {
 			mysqlclient.SetPerAccountQueryForTest(func(ctx context.Context, creds mysqlclient.Creds, query string, args ...any) ([]string, error) {
 				if strings.Contains(query, "'full'") {
 					fullReads++
+					if strings.Contains(query, "option_name") {
+						plan, err := answer(ctx, creds, "EXPLAIN "+query)
+						if err != nil || len(plan) != 1 || !strings.Contains(plan[0], "\tconst\toption_name\toption_name\t") {
+							t.Errorf("expected unique option lookup, got %v, error %v", plan, err)
+						}
+					}
 				}
 				return answer(ctx, creds, query, args...)
 			})
@@ -633,5 +649,63 @@ func hiddenLinkMySQLQuery(conn *sql.Conn) func(context.Context, mysqlclient.Cred
 			out = append(out, strings.Join(fields, "\t"))
 		}
 		return out, rows.Err()
+	}
+}
+
+func TestHiddenLinkMySQLDatabaseIsolation(t *testing.T) {
+	first, ctx := hiddenLinkMySQLConn(t)
+	hiddenLinkMySQLDatabase(t, first, ctx)
+	second, otherCtx := hiddenLinkMySQLConn(t)
+	hiddenLinkMySQLDatabase(t, second, otherCtx)
+	var a, b string
+	if err := first.QueryRowContext(ctx, "SELECT DATABASE()").Scan(&a); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.QueryRowContext(otherCtx, "SELECT DATABASE()").Scan(&b); err != nil {
+		t.Fatal(err)
+	}
+	if a == b {
+		t.Fatal("parallel test connections share a database")
+	}
+}
+
+func TestHiddenLinkPostRowsMySQLRechecksPublication(t *testing.T) {
+	conn, ctx := hiddenLinkMySQLConn(t)
+	hiddenLinkMySQLDatabase(t, conn, ctx)
+	if _, err := conn.ExecContext(ctx, "CREATE TABLE wp_posts (ID bigint PRIMARY KEY, post_content longtext, post_status varchar(20), post_type varchar(20)) CHARACTER SET utf8mb4"); err != nil {
+		t.Fatal(err)
+	}
+	value := largeHiddenValue(largeHiddenBlock)
+	if _, err := conn.ExecContext(ctx, "INSERT INTO wp_posts VALUES (7, ?, 'publish', 'post'), (8, ?, 'publish', 'post')", value, value); err != nil {
+		t.Fatal(err)
+	}
+	answer := hiddenLinkMySQLQuery(conn)
+	reads := 0
+	mysqlclient.SetPerAccountQueryForTest(func(ctx context.Context, creds mysqlclient.Creds, query string, args ...any) ([]string, error) {
+		if strings.Contains(query, "'full'") {
+			reads++
+			if reads == 1 {
+				if _, err := conn.ExecContext(ctx, "UPDATE wp_posts SET post_status = 'draft' WHERE ID = 7"); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := conn.ExecContext(ctx, "UPDATE wp_posts SET post_type = 'revision' WHERE ID = 8"); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		return answer(ctx, creds, query, args...)
+	})
+	t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
+
+	scanCtx, incomplete := withIncompleteCheckCollector(ctx)
+	state := new(dbQueryState)
+	rows := hiddenLinkPostRows(wpDBCreds{queryCtx: scanCtx, queryState: state}, "wp_")
+	if reads != 2 || state.failed || !incomplete.contains("db_content") {
+		t.Fatalf("reads=%d failures=%v incomplete=%v", reads, state.failures, incomplete.contains("db_content"))
+	}
+	for _, row := range rows {
+		if row.markup != "" {
+			t.Error("read unpublished content")
+		}
 	}
 }
