@@ -8,8 +8,9 @@ import (
 
 // externalScriptsBucket remembers every external <script src> host seen in
 // a site's wp_options, keyed "<site>|<option>|<host>" -> RFC3339 first-seen
-// time, plus "<site>|" -> baseline completion time and "<site>#stored" -> time
-// of the first scan that also read escaped markup. The structural
+// time, plus "<site>|" -> baseline completion time, "<site>#stored" -> time
+// of the first scan that also read escaped markup and "<site>#pages" -> time
+// of the first scan that read every row. The structural
 // classifier only flags attacker markers, so a loader on an unremarkable
 // HTTPS host is invisible to it; remembering hosts lets the scan report a
 // host the first time it appears after the site's baseline, once.
@@ -27,17 +28,31 @@ func storedScriptsKey(site string) []byte {
 	return []byte(site + "#stored")
 }
 
+func scriptPagesKey(site string) []byte {
+	return []byte(site + "#pages")
+}
+
 // StoredScriptsKnown reports whether the site's inventory includes the hosts
 // in escaped markup and SVG scripts. Releases that could not read them left
 // an inventory without them.
 func (db *DB) StoredScriptsKnown(site string) bool {
+	return db.externalScriptMark(storedScriptsKey(site))
+}
+
+// ScriptPagesKnown reports whether the site's inventory includes the hosts
+// behind the first page of options, where earlier releases stopped.
+func (db *DB) ScriptPagesKnown(site string) bool {
+	return db.externalScriptMark(scriptPagesKey(site))
+}
+
+func (db *DB) externalScriptMark(key []byte) bool {
 	if db == nil || db.bolt == nil {
 		return false
 	}
 	known := false
 	_ = db.bolt.View(func(tx *bolt.Tx) error {
 		b := tx.Bucket([]byte(externalScriptsBucket))
-		known = b != nil && b.Get(storedScriptsKey(site)) != nil
+		known = b != nil && b.Get(key) != nil
 		return nil
 	})
 	return known
@@ -68,17 +83,22 @@ func (db *DB) MarkExternalScriptSeen(site, option, host string, now time.Time) (
 }
 
 // FinishExternalScriptBaseline marks the site's first scan as complete, so
-// hosts recorded from now on count as new.
-func (db *DB) FinishExternalScriptBaseline(site string, now time.Time) error {
+// hosts recorded from now on count as new. allRows says that the scan read
+// every row.
+func (db *DB) FinishExternalScriptBaseline(site string, allRows bool, now time.Time) error {
 	if db == nil || db.bolt == nil {
 		return nil
+	}
+	keys := [][]byte{externalScriptBaselineKey(site), storedScriptsKey(site)}
+	if allRows {
+		keys = append(keys, scriptPagesKey(site))
 	}
 	return db.bolt.Update(func(tx *bolt.Tx) error {
 		b, err := tx.CreateBucketIfNotExists([]byte(externalScriptsBucket))
 		if err != nil {
 			return err
 		}
-		for _, key := range [][]byte{externalScriptBaselineKey(site), storedScriptsKey(site)} {
+		for _, key := range keys {
 			if b.Get(key) != nil {
 				continue
 			}

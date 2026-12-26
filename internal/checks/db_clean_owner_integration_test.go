@@ -41,12 +41,12 @@ func TestDatabaseCleanupStaysInsideTheAccount(t *testing.T) {
 		t.Helper()
 		for _, name := range []string{"alice_wp", "bob_wp"} {
 			exec("DROP DATABASE IF EXISTS " + name + "; CREATE DATABASE " + name + "; USE " + name + `;
-				CREATE TABLE wp_options (option_name varchar(191), option_value longtext, autoload varchar(20));
+				CREATE TABLE wp_options (option_id bigint unsigned AUTO_INCREMENT PRIMARY KEY, option_name varchar(191), option_value longtext, autoload varchar(20));
 				CREATE TABLE wp_users (ID int, user_login varchar(60), user_email varchar(100));
 				CREATE TABLE wp_usermeta (user_id int, meta_key varchar(255), meta_value longtext);
 				CREATE TABLE wp_posts (ID int, post_title text, post_content text, post_type varchar(20), post_status varchar(20), post_parent int);
 				CREATE TABLE wp_postmeta (post_id int, meta_key varchar(255));
-				INSERT INTO wp_options VALUES ('widget_text', 'a ` + script + ` b', 'no');
+				INSERT INTO wp_options (option_name, option_value, autoload) VALUES ('widget_text', 'a ` + script + ` b', 'no');
 				INSERT INTO wp_users VALUES (1, 'admin', 'admin@example.com');
 				INSERT INTO wp_usermeta VALUES (1, 'session_tokens', 'live');
 				INSERT INTO wp_posts VALUES (7, 'buy viagra', 'buy viagra online', 'post', 'publish', 0);

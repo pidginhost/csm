@@ -620,6 +620,8 @@ For each blog, CSM scans its PHP-capable WPCode snippets and taxonomy, and check
 
 An external script loader on an ordinary HTTPS host that carries no attacker marker is reported once, as a Warning `db_options_new_external_script`. CSM reports it the first time that host appears in an option after the site's first scan.
 
+CSM reads every option and published post that contains a script, in ID order. One site gets 30 seconds per scan for this. If rows remain unread after that, or one blog's options hold more than 100 findings, the scan is reported as incomplete with the reason `incomplete_content`. After an upgrade, hosts in rows that earlier versions did not read are recorded without a warning.
+
 WordPress can escape slashes, quotes, tabs and line breaks in JSON. CSM reads both the stored and decoded forms in options and posts, including page-builder content. It checks each tag separately. A bare double quote in a tag keeps backslash sequences such as `\t` literal. In a quoted address, CSM ignores actual tabs and line breaks as a browser does.
 
 An escaped slash at the start of an address normally indicates a local path when every other slash is escaped too. CSM also checks it as an external address when an IP address or a name below a public suffix follows it. This includes subdomains of shared hosting services. CSM recognizes encoded host names and short or hexadecimal IPv4 addresses. A single decimal number behind one escaped slash, such as a year, stays a folder name.
@@ -1616,7 +1618,7 @@ These rules apply to `db_content_scan_incomplete` and to the findings an incompl
 #### How installs and reasons are counted
 
 - Each install counts once. Installs sharing a failed database count as affected without retrying its queries.
-- Content gaps include truncated or unusable query results.
+- Content gaps include truncated or unusable query results, and script rows left unread when the time for one site runs out.
 - Example paths use ASCII escapes for control characters, non-ASCII bytes, quotes and backslashes. The existing length limit is applied after escaping.
 - Incomplete discovery is reported separately in the details, because additional installs may be missing from the total.
 - With no attributed reasons, including when discovery stops before reaching any install, the generic three-cause sentence remains the fallback.

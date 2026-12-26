@@ -930,9 +930,6 @@ func checkWPOptions(user string, creds wpDBCreds, prefix string) []alert.Finding
 	}
 
 	// Path 1: External script URLs in any option — only flag non-safe domains.
-	query = fmt.Sprintf(
-		"SELECT option_name, option_value FROM %soptions WHERE option_value LIKE '%%<script%%src%%' LIMIT 20",
-		prefix)
 	batch := baselineBatch(creds.queryCtx)
 	// Database names can repeat across accounts and database servers.
 	// Keep the previous inventory until this installation is rebaselined.
@@ -943,88 +940,79 @@ func checkWPOptions(user string, creds wpDBCreds, prefix string) []alert.Finding
 		}
 	}
 	retireMissing := batch.ScriptInventory(site)
-	// All blogs in a network share query failures. A regular scan only
-	// needs this blog's src query to run and succeed.
-	state := creds.queryState
-	failed, failures := state.failed, state.failureCount()
-	lines = runMySQLQuery(creds, query)
-	canRetire := len(lines) < 20
-	srcComplete := !state.halted && state.failed == failed && state.failureCount() == failures
-	// An SVG script loads href instead. Asked separately, so that a large
-	// result here cannot cost the rows above.
-	query = fmt.Sprintf(
-		"SELECT option_name, option_value FROM %soptions WHERE option_value LIKE '%%<svg%%<script%%href%%' AND option_value NOT LIKE '%%<script%%src%%' AND option_name NOT LIKE 'csm\\_backup\\_%%' LIMIT 20",
-		prefix)
-	svg := runMySQLQuery(creds, query)
-	if len(svg) >= 20 {
-		markCheckIncomplete(creds.queryCtx, "db_content")
-	}
-	batchComplete := len(svg) < 20 && !state.failed
-	lines = append(lines, svg...)
-	firstSeen := storeFirstSeen(site)
 	storedKnown := store.Global().StoredScriptsKnown(site)
+	pagesKnown := store.Global().ScriptPagesKnown(site)
+	firstSeen := storeFirstSeen(site)
+	var staged [][2]string
 	if batch != nil {
 		firstSeen = func(option, host string) bool {
-			_ = batch.RecordExternalScript(site, option, host)
+			staged = append(staged, [2]string{option, host})
 			return false
 		}
 	}
-
-	for _, line := range lines {
-		parts := strings.SplitN(line, "\t", 2)
-		if len(parts) != 2 {
-			continue
-		}
-		optName := parts[0]
-		optValue := parts[1]
-
+	before := len(findings)
+	inspect := func(optName, optValue string, firstPage bool) bool {
 		// Skip CSM backup options — they preserve the original malicious
 		// content for recovery and should not be re-detected/re-cleaned.
 		if strings.HasPrefix(optName, "csm_backup_") {
-			continue
+			return true
 		}
 
 		maliciousURL := extractMaliciousScriptURL(mysqlclient.BatchUnescape(optValue))
 		if maliciousURL == "" {
-			// A partial batch must not silently acknowledge a new host
-			// against the last completed inventory.
-			if batch != nil && !batchComplete {
-				continue
-			}
 			// No attacker marker. A loader on an unremarkable HTTPS host is
 			// still reported once, the first time it appears after the
-			// site's baseline.
-			findings = append(findings, newExternalScriptFindings(user, creds, prefix, optName, optValue, storedKnown, firstSeen)...)
-			continue
+			// site's baseline. Record a host an earlier release never read
+			// without calling it new.
+			unseen := newExternalScriptFindings(user, creds, prefix, optName, optValue, storedKnown, firstSeen)
+			if firstPage || pagesKnown {
+				findings = append(findings, unseen...)
+			}
+		} else {
+			findings = append(findings, alert.Finding{
+				Severity: alert.Critical,
+				Check:    "db_options_injection",
+				Message:  fmt.Sprintf("Malicious script injection in wp_options '%s' (account: %s)", optName, user),
+				Details: dbContentFindingDetails(creds, prefix,
+					fmt.Sprintf("Option: %s", optName),
+					fmt.Sprintf("Malicious URL: %s", maliciousURL),
+					fmt.Sprintf("Content preview: %s", truncateDB(optValue, 200))),
+				DedupKey: dbContentDedupKey(user, creds, prefix,
+					fmt.Sprintf("Option: %s", optName),
+					fmt.Sprintf("Malicious URL: %s", maliciousURL),
+					fmt.Sprintf("Content preview: %s", truncateDB(optValue, 200))),
+			})
 		}
-
-		findings = append(findings, alert.Finding{
-			Severity: alert.Critical,
-			Check:    "db_options_injection",
-			Message:  fmt.Sprintf("Malicious script injection in wp_options '%s' (account: %s)", optName, user),
-			Details: dbContentFindingDetails(creds, prefix,
-				fmt.Sprintf("Option: %s", optName),
-				fmt.Sprintf("Malicious URL: %s", maliciousURL),
-				fmt.Sprintf("Content preview: %s", truncateDB(optValue, 200))),
-			DedupKey: dbContentDedupKey(user, creds, prefix,
-				fmt.Sprintf("Option: %s", optName),
-				fmt.Sprintf("Malicious URL: %s", maliciousURL),
-				fmt.Sprintf("Content preview: %s", truncateDB(optValue, 200))),
-		})
+		return len(findings)-before < maxOptionScriptFindings
 	}
+	// All blogs in a network share query failures. A regular scan only
+	// needs this blog's src query to run and succeed.
+	state := creds.queryState
+	failed, failures := state.failed, state.failureCount()
+	srcEnded := eachWPOption(creds, prefix, "option_value LIKE '%<script%src%'", inspect)
+	srcComplete := !state.halted && state.failed == failed && state.failureCount() == failures
+	// An SVG script loads href instead. Asked separately, so that a large
+	// result here cannot cost the rows above.
+	svgEnded := eachWPOption(creds, prefix,
+		`option_value LIKE '%<svg%<script%href%' AND option_value NOT LIKE '%<script%src%' AND option_name NOT LIKE 'csm\_backup\_%'`, inspect)
 	if batch != nil {
-		if batchComplete {
-			_ = batch.FinishExternalScripts(site)
-			// A full page may omit hosts. Keep their earlier references.
-			if canRetire {
+		// A partial batch must not silently acknowledge a new host
+		// against the last completed inventory.
+		if svgEnded && !state.failed {
+			for _, seen := range staged {
+				_ = batch.RecordExternalScript(site, seen[0], seen[1])
+			}
+			_ = batch.FinishExternalScripts(site, srcEnded)
+			// Unread rows may hold hosts. Keep their earlier references.
+			if srcEnded {
 				retireMissing()
 			}
 		}
 	} else if srcComplete {
-		// A site can keep the SVG page full, or too large to read, for
-		// good. That must not hold back reports of new hosts.
+		// A site can hold more SVG scripts than a scan reads, or too large
+		// ones, for good. That must not hold back reports of new hosts.
 		if sdb := store.Global(); sdb != nil {
-			_ = sdb.FinishExternalScriptBaseline(site, time.Now())
+			_ = sdb.FinishExternalScriptBaseline(site, srcEnded, time.Now())
 		}
 	}
 
@@ -1067,14 +1055,80 @@ func checkWPOptions(user string, creds wpDBCreds, prefix string) []alert.Finding
 
 const wpMalwarePageSize = 20
 
+// maxOptionScriptFindings bounds what one flooded options table reports in a
+// scan. The rest follow once these are cleaned.
+const maxOptionScriptFindings = 100
+
+// dbRowPageBudget bounds the time one site takes from the others to page
+// through rows that only Go can judge. A site chooses its server, which can
+// promise more rows forever.
+var dbRowPageBudget = 30 * time.Second
+
+// rowPager starts one paged search. The returned function reports whether
+// time is left for another page, and marks the scan incomplete when not.
+func (c wpDBCreds) rowPager() (more func() bool, stop func()) {
+	state, started := c.queryState, time.Now()
+	share := state.blogShare(dbRowPageBudget-state.rowTime, c.multisite)
+	return func() bool {
+		if time.Since(started) < share {
+			return true
+		}
+		markCheckIncomplete(c.queryCtx, "db_content")
+		return false
+	}, func() { state.rowTime += time.Since(started) }
+}
+
+// eachWPOption hands every option that matches where to visit, in ID order,
+// until visit returns false. It reports whether it read the last one.
+func eachWPOption(creds wpDBCreds, prefix, where string, visit func(name, value string, firstPage bool) bool) bool {
+	more, stop := creds.rowPager()
+	defer stop()
+	var last uint64
+	cursor := ""
+	for {
+		rows := runMySQLQuery(creds, fmt.Sprintf("SELECT option_name, option_value, option_id FROM %soptions WHERE %s%s ORDER BY option_id LIMIT %d",
+			prefix, where, cursor, wpMalwarePageSize))
+		largest := last
+		full := false
+		for _, row := range rows {
+			parts := strings.SplitN(row, "\t", 3)
+			if len(parts) < 2 {
+				continue
+			}
+			if len(parts) == 3 {
+				if id, err := strconv.ParseUint(parts[2], 10, 64); err == nil {
+					largest = max(largest, id)
+				}
+			}
+			full = !visit(parts[0], parts[1], cursor == "") || full
+		}
+		if len(rows) < wpMalwarePageSize && !full {
+			return true
+		}
+		if full || largest <= last {
+			markCheckIncomplete(creds.queryCtx, "db_content")
+			return false
+		}
+		if !more() {
+			return false
+		}
+		last = largest
+		cursor = fmt.Sprintf(" AND option_id > %d", last)
+	}
+}
+
+// filtered reports whether only Go can tell a candidate row from a harmless
+// one, so that a page of candidates proves nothing about the rows after it.
+func (p dbMalwarePattern) filtered() bool {
+	return p.requiresExternalScript || p.confirm != nil
+}
+
 func wpPostMalwareSelect(index int, prefix, postTypeExcl string, afterID uint64) string {
 	mp := dbMalwarePatterns[index]
 	projection := "'_content_not_required', NULL"
-	if mp.requiresExternalScript || mp.confirm != nil {
-		projection = "post_content, post_content_filtered"
-	}
 	var cursor, order string
-	if mp.pattern == fromCharCodePattern {
+	if mp.filtered() {
+		projection = "post_content, post_content_filtered"
 		order = " ORDER BY ID"
 		if afterID > 0 {
 			cursor = fmt.Sprintf(" AND ID > %d", afterID)
@@ -1087,21 +1141,19 @@ func wpPostMalwareSelect(index int, prefix, postTypeExcl string, afterID uint64)
 }
 
 func wpPostMalwareIDs(creds wpDBCreds, prefix, postTypeExcl string) [][]string {
-	// Keep each pattern's independent LIMIT, but send the bounded selects as
-	// one UNION. On a host with hundreds of installs this avoids one database
-	// connection and round trip per signature without letting a noisy pattern
-	// consume every candidate slot for the others.
-	malwareSelects := make([]string, 0, len(dbMalwarePatterns))
-	for i := range dbMalwarePatterns {
-		malwareSelects = append(malwareSelects, "("+wpPostMalwareSelect(i, prefix, postTypeExcl, 0)+")")
+	if creds.queryState == nil {
+		creds.queryState = new(dbQueryState)
 	}
-	malwareRows := runMySQLQuery(creds, strings.Join(malwareSelects, " UNION ALL "))
+	more, stop := creds.rowPager()
+	defer stop()
 	confirmedByPattern := make([][]string, len(dbMalwarePatterns))
-	var afterID uint64
-	for len(malwareRows) > 0 {
-		var pageSize, pagePattern int
-		var largestID uint64
-		for _, row := range malwareRows {
+	type page struct {
+		rows   int
+		lastID uint64
+	}
+	read := func(rows []string, afterID uint64) []page {
+		pages := make([]page, len(dbMalwarePatterns))
+		for _, row := range rows {
 			parts := strings.SplitN(row, "\t", 4)
 			if len(parts) < 3 {
 				markCheckIncomplete(creds.queryCtx, "db_content")
@@ -1114,15 +1166,14 @@ func wpPostMalwareIDs(creds wpDBCreds, prefix, postTypeExcl string) [][]string {
 			}
 			mp := dbMalwarePatterns[i]
 			postID := strings.TrimSpace(parts[1])
-			if mp.pattern == fromCharCodePattern {
+			if mp.filtered() {
 				id, err := strconv.ParseUint(postID, 10, 64)
 				if err != nil || id <= afterID {
 					markCheckIncomplete(creds.queryCtx, "db_content")
 					continue
 				}
-				largestID = max(largestID, id)
-				pagePattern = i
-				pageSize++
+				pages[i].lastID = max(pages[i].lastID, id)
+				pages[i].rows++
 			}
 			ids := confirmedByPattern[i]
 			if postID == "" || len(ids) == 5 || slices.Contains(ids, postID) {
@@ -1135,12 +1186,23 @@ func wpPostMalwareIDs(creds wpDBCreds, prefix, postTypeExcl string) [][]string {
 				}
 			}
 		}
-		// A page of punctuation-only calls cannot clear the remaining posts.
-		if pageSize < wpMalwarePageSize || len(confirmedByPattern[pagePattern]) == 5 {
-			break
+		return pages
+	}
+
+	// Keep each pattern's independent LIMIT, but send the bounded selects as
+	// one UNION. On a host with hundreds of installs this avoids one database
+	// connection and round trip per signature without letting a noisy pattern
+	// consume every candidate slot for the others.
+	malwareSelects := make([]string, 0, len(dbMalwarePatterns))
+	for i := range dbMalwarePatterns {
+		malwareSelects = append(malwareSelects, "("+wpPostMalwareSelect(i, prefix, postTypeExcl, 0)+")")
+	}
+	pages := read(runMySQLQuery(creds, strings.Join(malwareSelects, " UNION ALL ")), 0)
+	for i, page := range pages {
+		// A page of harmless candidates cannot clear the remaining posts.
+		for page.rows >= wpMalwarePageSize && len(confirmedByPattern[i]) < 5 && more() {
+			page = read(runMySQLQuery(creds, wpPostMalwareSelect(i, prefix, postTypeExcl, page.lastID)), page.lastID)[i]
 		}
-		afterID = largestID
-		malwareRows = runMySQLQuery(creds, wpPostMalwareSelect(pagePattern, prefix, postTypeExcl, afterID))
 	}
 	return confirmedByPattern
 }

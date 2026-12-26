@@ -117,10 +117,10 @@ func TestDatabaseScansReadEachSiteWithItsLogin(t *testing.T) {
 		execCleanupSQL(t, root, "GRANT ALL ON "+db+".* TO '"+user+"'@'localhost'; USE "+db+`;
 			CREATE TABLE wp_users (ID int, user_login text, user_email varchar(100), user_pass varchar(255), display_name varchar(250));
 			CREATE TABLE wp_usermeta (user_id int, meta_key varchar(255), meta_value longtext);
-			CREATE TABLE wp_options (option_name varchar(191), option_value longtext, autoload varchar(20));
+			CREATE TABLE wp_options (option_id bigint unsigned AUTO_INCREMENT PRIMARY KEY, option_name varchar(191), option_value longtext, autoload varchar(20));
 			INSERT INTO wp_users VALUES (1, 'admin', 'agency@site.example', 'same-hash', 'Xk29_aB71-qZ44');
 			INSERT INTO wp_usermeta VALUES (1, 'wp_capabilities', 'a:1:{s:13:"administrator";b:1;}');
-			INSERT INTO wp_options VALUES ('widget_text', 'a <script src="https://evil.top/x.js"></script> b', 'no');
+			INSERT INTO wp_options (option_name, option_value, autoload) VALUES ('widget_text', 'a <script src="https://evil.top/x.js"></script> b', 'no');
 			CREATE TABLE seen (display_name varchar(250));
 			CREATE TRIGGER activate BEFORE INSERT ON seen FOR EACH ROW BEGIN DECLARE n int; SELECT COUNT(*) INTO n FROM wp_users WHERE display_name LIKE '%Xk29_aB71-qZ44%'; END`)
 		if account == "heidi" {

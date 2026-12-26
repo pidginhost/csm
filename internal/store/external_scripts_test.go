@@ -26,7 +26,7 @@ func TestExternalScriptHostFirstSeenAfterBaseline(t *testing.T) {
 	if isNew {
 		t.Fatal("first scan of a site must record hosts silently, not report them")
 	}
-	if err = db.FinishExternalScriptBaseline(site, now); err != nil {
+	if err = db.FinishExternalScriptBaseline(site, true, now); err != nil {
 		t.Fatal(err)
 	}
 

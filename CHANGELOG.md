@@ -18,6 +18,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Email attachments behind malformed message headers are now scanned, and a message whose headers cannot be read is reported as incompletely scanned.
 - Email AV now scans a message that is itself one named attachment, also when it is labelled as plain text.
 - Email AV now unpacks and scans the attachments of messages that are themselves attached to a mail.
+- WordPress database checks now find an injected script behind any number of harmless ones, and one endless site can no longer hold up the others.
 
 ### Fixed
 
