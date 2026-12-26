@@ -500,25 +500,23 @@ func TestStoredScriptHostClassification(t *testing.T) {
 	}
 }
 
-// Short numbers can be version folders in stored markup or IP addresses
-// in literal HTML.
+// A browser reads a short number as an address. The page around a stored value
+// can end its tag, so an escaped end tag does not make it a version folder.
 func TestShortNumbersInScriptAddresses(t *testing.T) {
-	for value, want := range map[string]bool{
-		`{"html":"<script src='\/3.5.1\/app.js'><\/script>"}`:          false,
-		`{"html":"<script src=\"\/1.2\/app.js\"><\/script>"}`:          false,
-		`{"html":"<script src=\"https:\/\/45.9.3\/a.js\"><\/script>"}`: true,
-		`<script src='\/45.9.3\/a.js'></script>`:                       true,
-		`<script src='\/45.9.999\/a.js'></script>`:                     true,
-		`<script src='\/45.9.3\/a.js'>`:                                true,
-		`<script src='\/45.9.3\/a.js'><\/script></script>`:             true,
+	for _, value := range []string{
+		`<script src='\/45.9.3\/a.js'></script>`,
+		`<script src='\/45.9.999\/a.js'></script>`,
+		`<script src='\/45.9.3\/a.js'>`,
+		`<script src='\/45.9.3\/a.js'><\/script>`,
+		`["<script src='\/45.9.3\/a.js'><\/script>"]`,
 	} {
-		if got := extractMaliciousScriptURL(value); (got != "") != want {
-			t.Errorf("%s: found %q", value, got)
+		if extractMaliciousScriptURL(value) == "" || !hasMaliciousExternalScriptInPost(value) {
+			t.Errorf("missed %s", value)
 		}
 	}
 }
 
-func TestShortScriptAddressNeedsItsOwnEscapedEnd(t *testing.T) {
+func TestShortScriptAddressBesideOtherFragments(t *testing.T) {
 	const stored = `{"html":"<script>init()<\/script>"}`
 	const open = `<script src='\/192.0.521\/app.js'>`
 	for name, value := range map[string]string{
@@ -539,23 +537,6 @@ func TestShortScriptAddressNeedsItsOwnEscapedEnd(t *testing.T) {
 				t.Error("accepted a partial cleanup")
 			}
 		})
-	}
-}
-
-func TestStoredVersionFolders(t *testing.T) {
-	for _, value := range []string{
-		`{"html":"<script src='\/3.5.1\/app.js'><\/script>","note":"</scripts>"}`,
-		`{"html":"<script src='\/3.5.1\/app.js'><!-- version --><\/script>"}`,
-		`{"html":"<script src='\/3.5.1\n\/app.js'><\/script>"}`,
-		`{"html":"<script src='\/3.5.1\/app.js'><\/script>","note":"</script "}`,
-		`{"html":"<script src=\"\/3.5.1\/app.js\">\n<\/ScRiPt >"}`,
-		`{"a":"{\"html\":\"<script src='\\\/3.5.1\\\/app.js'><\\\/script>\"}"}`,
-	} {
-		for _, content := range []string{value, batchEscape(value)} {
-			if got := scriptSrcURLs(content); len(got) != 0 {
-				t.Errorf("version folder in %s reported as %q", content, got)
-			}
-		}
 	}
 }
 
