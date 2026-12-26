@@ -224,3 +224,128 @@ func TestSensitiveRenameLateReplacementAfterExchange(t *testing.T) {
 		t.Fatalf("wrong watch: %v", h.s.paths)
 	}
 }
+
+func TestSensitiveRenameLateExchangeFollowedByReplacement(t *testing.T) {
+	for name, pid := range map[string]uint32{"panel": panelPID, "CSM": ownPID} {
+		t.Run(name, func(t *testing.T) {
+			h := newRenameFixture(t, "passwd")
+			path, other := h.path("passwd"), h.write("other", "updated")
+			old, next := h.id(path), h.id(other)
+			for _, pair := range [][2]string{{path, path + ".tmp"}, {other, path}, {path + ".tmp", other}} {
+				if err := os.Rename(pair[0], pair[1]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			third := h.replace("passwd", "root:x:0:0\n", 1001, otherPID)
+			h.receive(SensitiveFileEvent{PID: pid, Dev: old.Dev, Ino: next.Ino, Replaced: old.Ino},
+				SensitiveFileEvent{PID: pid, Dev: old.Dev, Ino: old.Ino, Replaced: next.Ino}, third)
+			h.flush()
+			h.expect("before refresh")
+			h.refresh("passwd")
+			h.expect("last writer", "passwd CRITICAL other")
+			if len(h.s.paths) != 1 || h.s.paths[h.id(path)] != path {
+				t.Fatalf("wrong watch: %v", h.s.paths)
+			}
+			h.refresh("passwd")
+			h.expect("already delivered")
+		})
+	}
+}
+
+func TestSensitiveRenameRestoreAcrossRefresh(t *testing.T) {
+	for name, split := range map[string]bool{"between events": true, "before both events": false} {
+		t.Run(name, func(t *testing.T) {
+			h := newRenameFixture(t, "passwd")
+			path := h.path("passwd")
+			restore := h.replace("passwd", "restored", 0, ownPID)
+			content := "changed"
+			if split {
+				content = "root:x:0:0\n"
+			}
+			last := h.replace("passwd", content, 0, otherPID)
+			if split {
+				h.receive(restore)
+			}
+			next, present := h.s.watchTargets([]string{path}, true)
+			h.s.publishWatchset(next, h.s.refreshDigests(present, true))
+			if split {
+				h.expect("quiet refresh")
+			} else {
+				h.expect("refresh reported final state", "passwd HIGH unknown")
+				h.receive(restore)
+			}
+			h.receive(last)
+			h.refresh("passwd")
+			if split {
+				h.expect("undo after quiet refresh", "passwd HIGH other")
+			} else {
+				h.expect("already delivered")
+			}
+		})
+	}
+}
+
+func TestSensitiveRenameRescheduleAfterRestore(t *testing.T) {
+	const name = "cron.d/job"
+	for label, late := range map[string]bool{"seen": false, "unseen": true} {
+		t.Run(label, func(t *testing.T) {
+			h := newRenameFixture(t, name)
+			path := h.write(name, "30 4 * * * root /usr/bin/true\n")
+			h.s.digests, _ = checks.NextSensitiveDigests(nil, []string{path})
+			restore := h.replace(name, "30 4 * * * root /usr/bin/false\n", 0, ownPID)
+			if !late {
+				h.receive(restore)
+			}
+			last := h.replace(name, "45 5 * * * root /usr/bin/true\n", 0, otherPID)
+			if late {
+				h.receive(restore)
+			}
+			h.receive(last)
+			h.refresh(name)
+			h.expect("the restore changed the command", "job HIGH other")
+		})
+	}
+}
+
+func TestSensitiveRenameRestoreAfterReschedule(t *testing.T) {
+	const name = "cron.d/job"
+	const original = "30 4 * * * root /usr/bin/true\n"
+	h := newRenameFixture(t, name)
+	path := h.write(name, original)
+	h.s.digests, _ = checks.NextSensitiveDigests(nil, []string{path})
+	h.receive(h.replace(name, "45 5 * * * root /usr/bin/true\n", 0, otherPID))
+	h.receive(h.replace(name, "30 4 * * * root /usr/bin/false\n", 0, ownPID))
+	h.receive(h.replace(name, original, 0, otherPID))
+	h.refresh(name)
+	h.expect("undoing the restore changed the command", "job HIGH other")
+}
+
+func TestSensitiveRenameLateExchangeFollowedByReplacementOfWatchedPeer(t *testing.T) {
+	for name, reverse := range map[string]bool{"forward": false, "reverse": true} {
+		t.Run(name, func(t *testing.T) {
+			h := newRenameFixture(t, "passwd", "group")
+			path, other := h.path("passwd"), h.write("group", "updated")
+			h.s.digests, _ = checks.NextSensitiveDigests(nil, []string{path, other})
+			old, next := h.id(path), h.id(other)
+			for _, pair := range [][2]string{{path, path + ".tmp"}, {other, path}, {path + ".tmp", other}} {
+				if err := os.Rename(pair[0], pair[1]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			third := h.replace("passwd", "root:x:0:0\n", 1001, otherPID)
+			a := SensitiveFileEvent{PID: panelPID, Dev: old.Dev, Ino: next.Ino, Replaced: old.Ino}
+			b := SensitiveFileEvent{PID: panelPID, Dev: old.Dev, Ino: old.Ino, Replaced: next.Ino}
+			if reverse {
+				a, b = b, a
+			}
+			h.receive(a, b, third)
+			h.flush()
+			h.expect("before refresh")
+			h.refresh("passwd", "group")
+			h.expect("both paths", "passwd CRITICAL other", "group WARNING panel")
+			if len(h.s.paths) != 2 || h.s.paths[h.id(path)] != path || h.s.paths[old] != other {
+				t.Fatalf("wrong watches: %v", h.s.paths)
+			}
+		})
+	}
+}
