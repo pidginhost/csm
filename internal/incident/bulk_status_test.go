@@ -167,3 +167,27 @@ func TestBulkSetStatusRequiresAgeGuardAndPositiveLimit(t *testing.T) {
 		t.Fatal("expected missing limit error")
 	}
 }
+
+func TestBulkSetStatusEndsBlockLadder(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	c := newTestCorrelator()
+	c.now = func() time.Time { return now }
+	c.Restore([]Incident{{
+		ID: "inc_a", Kind: KindWebAttack, Status: StatusOpen, Severity: alert.High,
+		CorrelationKey: &Key{RemoteIP: "192.0.2.10"},
+		CreatedAt:      now.Add(-2 * time.Hour), UpdatedAt: now.Add(-2 * time.Hour),
+		AutoBlock: AutoBlockState{Count: 2, ExpiresAt: now.Add(time.Hour), LastAt: now.Add(-2 * time.Hour)},
+	}})
+	res, err := c.BulkSetStatus(BulkStatusFilter{
+		FromStatuses: []Status{StatusOpen}, To: StatusResolved, OlderThan: time.Hour, Limit: 10,
+	})
+	if err != nil || res.Updated != 1 {
+		t.Fatalf("BulkSetStatus updated %d, err %v", res.Updated, err)
+	}
+	if err := c.SetStatus("inc_a", StatusOpen, "reopen"); err != nil {
+		t.Fatal(err)
+	}
+	if inc, _ := c.Get("inc_a"); inc.AutoBlock != (AutoBlockState{}) {
+		t.Fatalf("reopened incident kept its block ladder: %+v", inc.AutoBlock)
+	}
+}

@@ -235,7 +235,7 @@ Once `spray_suppression.dry_run` is false, setting `block_at_severity` hands the
 
 To latch an incident is to record that its block request is settled. For a live block, later findings wait until the actual block expires.
 
-For both spray and generic incidents, a queued block counts once when it covers the requested duration and matches the evidence from a pending request. A delayed result can still count after a retry or restart. Closing the incident or recording an operator block clears pending requests.
+For both spray and generic incidents, a queued block counts once when it covers the requested duration and matches the evidence from a pending request. A delayed result can still count after a retry or restart. Closing the incident, alone or in bulk, or recording an operator block clears pending requests and resets the escalation history.
 
 | Case | What CSM does |
 |------|---------------|
