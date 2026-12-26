@@ -289,8 +289,10 @@ func TestShieldRestoreSwitchUsesConfiguredState(t *testing.T) {
 	})
 }
 
-func TestFirewallLookupReportsUnreadableState(t *testing.T) {
-	dir := t.TempDir()
+// writeFirewallState saves a firewall state under dir and returns the path of
+// a config that uses it.
+func writeFirewallState(t *testing.T, dir, state string) string {
+	t.Helper()
 	cfg := filepath.Join(dir, "csm.yaml")
 	if err := os.WriteFile(cfg, []byte("hostname: host.example\nstate_path: "+dir+"\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -298,11 +300,36 @@ func TestFirewallLookupReportsUnreadableState(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, "firewall"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "firewall", "state.json"), []byte(`{"blocked":[`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "firewall", "state.json"), []byte(state), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	return cfg
+}
+
+func TestFirewallLookupReportsUnreadableState(t *testing.T) {
+	dir := t.TempDir()
+	cfg := writeFirewallState(t, dir, `{"blocked":[`)
 	code, stdout, stderr := runCLIProcess(t, "firewall", "lookup", "192.0.2.1", "--config", cfg)
 	if code != 1 || stdout != "" || !strings.HasPrefix(stderr, "csm: cannot read the firewall state: ") || strings.Contains(stderr, "goroutine") {
 		t.Errorf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+}
+
+func TestFirewallLookupMatchesAnyAddressSpelling(t *testing.T) {
+	cfg := writeFirewallState(t, t.TempDir(), `{"blocked":[{"ip":"2001:db8::1","reason":"blocked entry"},{"ip":"192.0.2.1","reason":"blocked v4"}],`+
+		`"allowed":[{"ip":"2001:db8::2","reason":"allowed entry"}]}`)
+	for _, tc := range []struct{ ip, want string }{
+		{"2001:db8::1", "blocked entry"},
+		{"2001:DB8:0::1", "blocked entry"},
+		{"2001:0db8:0:0:0:0:0:2", "ALLOWED  allowed entry"},
+		{"::ffff:192.0.2.1", "blocked v4"},
+	} {
+		code, stdout, stderr := runCLIProcess(t, "firewall", "lookup", tc.ip, "--config", cfg)
+		if code != 0 || !strings.Contains(stdout, tc.want) {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q, want %q", tc.ip, code, stdout, stderr, tc.want)
+		}
+	}
+	if _, stdout, _ := runCLIProcess(t, "firewall", "lookup", "2001:db8::3", "--config", cfg); strings.Contains(stdout, "entry") {
+		t.Errorf("another address matched: %q", stdout)
 	}
 }

@@ -782,19 +782,19 @@ func fwLookup() {
 		os.Exit(1)
 	}
 	for _, b := range state.Blocked {
-		if b.IP == ip {
+		if parsedIP.Equal(net.ParseIP(b.IP)) {
 			ago := time.Since(b.BlockedAt).Truncate(time.Minute)
 			fmt.Printf("BLOCKED  since %s ago  %s\n", ago, b.Reason)
 		}
 	}
 	for _, s := range state.BlockedNet {
 		_, network, err := net.ParseCIDR(s.CIDR)
-		if err == nil && network.Contains(net.ParseIP(ip)) {
+		if err == nil && network.Contains(parsedIP) {
 			fmt.Printf("SUBNET   %s  %s\n", s.CIDR, s.Reason)
 		}
 	}
 	for _, a := range state.Allowed {
-		if a.IP == ip {
+		if parsedIP.Equal(net.ParseIP(a.IP)) {
 			fmt.Printf("ALLOWED  %s\n", a.Reason)
 		}
 	}
