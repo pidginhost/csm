@@ -472,3 +472,57 @@ func TestAPIFirewallTentativeApplyValidatesMergedConfig(t *testing.T) {
 		})
 	}
 }
+
+// A hand edit without a rehash leaves the stored hash behind the file. The
+// page reads the hash of the bytes, so the save must compare the same one.
+func TestConfigSavesMatchETagAgainstFileBytes(t *testing.T) {
+	for _, tc := range []struct{ name, get, post, body string }{
+		{"tentative apply", "/api/v1/settings/firewall", "/api/v1/settings/firewall/tentative-apply", `{"changes":{"conn_limit":500}}`},
+		{"verified bots", "/api/v1/verified-bots", "/api/v1/verified-bots/apply", `{"bots":[]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, cfgPath := newSettingsTestServer(t, "tok", firewallSettingsTestYAML())
+			installRollbackManager(t, s.cfg.StatePath, cfgPath)
+			s.restartDaemon = func() ([]byte, error) { return nil, nil }
+			etag := func() string {
+				w := httptest.NewRecorder()
+				if tc.get == "/api/v1/verified-bots" {
+					tag, _ := vbotsGet(t, s, "tok")
+					return tag
+				}
+				s.apiSettingsGet(w, settingsAuthedReq("GET", tc.get, "tok", ""))
+				return w.Header().Get("ETag")
+			}
+			post := func(tag string) *httptest.ResponseRecorder {
+				req := settingsAuthedReq("POST", tc.post, "tok", tc.body)
+				req.Header.Set("If-Match", tag)
+				w := httptest.NewRecorder()
+				if tc.get == "/api/v1/verified-bots" {
+					s.apiVerifiedBotsApply(w, req)
+				} else {
+					s.apiFirewallTentativeApply(w, req)
+				}
+				return w
+			}
+
+			stale := etag()
+			data, err := os.ReadFile(cfgPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			edited := strings.Replace(string(data), "log_rate: 5", "log_rate: 6", 1)
+			if edited == string(data) {
+				t.Fatal("hand edit did not apply")
+			}
+			if err := os.WriteFile(cfgPath, []byte(edited), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if w := post(stale); w.Code != http.StatusPreconditionFailed {
+				t.Fatalf("stale page: status=%d body=%s", w.Code, w.Body.String())
+			}
+			if w := post(etag()); w.Code != http.StatusOK {
+				t.Fatalf("reloaded page: status=%d body=%s", w.Code, w.Body.String())
+			}
+		})
+	}
+}

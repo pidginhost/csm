@@ -76,7 +76,7 @@ func (s *Server) apiFirewallTentativeApply(w http.ResponseWriter, r *http.Reques
 	}
 	disk.ConfigFile = s.cfg.ConfigFile
 	disk.ConfigDir = s.cfg.ConfigDir
-	if disk.Integrity.ConfigHash != ifMatch {
+	if integrity.HashConfigStableBytes(diskBytes) != ifMatch {
 		writeJSONError(w, "config changed on disk, reload", http.StatusPreconditionFailed)
 		return
 	}

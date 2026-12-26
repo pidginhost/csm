@@ -43,7 +43,7 @@ func (s *Server) apiVerifiedBots(w http.ResponseWriter, r *http.Request) {
 	bots := disk.Reputation.VerifiedBots
 	writeItems(w, bots, map[string]interface{}{
 		"total":      len(bots),
-		"etag":       disk.Integrity.ConfigHash,
+		"etag":       integrity.HashConfigStableBytes(diskBytes),
 		"bot_ranges": botRangesSummary(disk),
 	})
 }
@@ -112,7 +112,7 @@ func (s *Server) apiVerifiedBotsApply(w http.ResponseWriter, r *http.Request) {
 	}
 	disk.ConfigFile = s.cfg.ConfigFile
 	disk.ConfigDir = s.cfg.ConfigDir
-	if disk.Integrity.ConfigHash != ifMatch {
+	if integrity.HashConfigStableBytes(diskBytes) != ifMatch {
 		writeJSONError(w, "config changed on disk, reload", http.StatusPreconditionFailed)
 		return
 	}
