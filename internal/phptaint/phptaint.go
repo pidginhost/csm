@@ -350,6 +350,7 @@ func analyze(ctx context.Context, src []byte) Report {
 		return Report{Status: StatusCanceled, Reason: err.Error()}
 	}
 	paths := filePaths{root: root, tree: tree, calls: newResolvedCallIndex(all)}
+	paths.checkComparisons(src, all)
 	// gap is a limit reached while following paths. The rest of the analysis
 	// does not need them, so it goes on and may still prove a flow.
 	var gap error
