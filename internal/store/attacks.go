@@ -125,17 +125,7 @@ func (db *DB) RecordAttackEvent(event AttackEvent, counter int) error {
 			c := primary.Cursor()
 			k, v := c.First()
 			for ; k != nil && excess > 0; excess-- {
-				// Unmarshal to get the IP for secondary index cleanup.
-				var ev AttackEvent
-				if err := json.Unmarshal(v, &ev); err != nil {
-					return err
-				}
-				secKey := ev.IP + "/" + string(k)
-				if err := secondary.Delete([]byte(secKey)); err != nil {
-					return err
-				}
-
-				if err := c.Delete(); err != nil {
+				if err := deleteAttackEvent(c, secondary, k, v); err != nil {
 					return err
 				}
 				// Re-seek after delete (bbolt cursor behavior).
@@ -148,6 +138,19 @@ func (db *DB) RecordAttackEvent(event AttackEvent, counter int) error {
 
 		return nil
 	})
+}
+
+// deleteAttackEvent removes the event under the cursor and its index entry.
+// A damaged row names no address, so only the row goes: readers skip an index
+// entry without one, and an error would keep the row and block the caller.
+func deleteAttackEvent(c *bolt.Cursor, secondary *bolt.Bucket, k, v []byte) error {
+	var ev AttackEvent
+	if json.Unmarshal(v, &ev) == nil {
+		if err := secondary.Delete([]byte(ev.IP + "/" + string(k))); err != nil {
+			return err
+		}
+	}
+	return c.Delete()
 }
 
 // QueryAttackEvents returns up to limit attack events for the given IP,
