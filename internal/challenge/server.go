@@ -334,11 +334,9 @@ func (s *Server) handleGate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if s.bypassByAdminCookie(r, ip) || s.bypassByVerifiedCrawler(r.Context(), ip) || s.bypassByVerifyCookie(r, ip) {
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	if s.ipList == nil || !s.ipList.Contains(ip) {
+	// Every visitor of a gated site comes through here. Only a listed one may
+	// wait for the crawler check's DNS lookups, and only without a cookie.
+	if !s.challengePending(ip) || s.bypassByAdminCookie(r, ip) || s.bypassByVerifyCookie(r, ip) || s.bypassByVerifiedCrawler(r.Context(), ip) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}

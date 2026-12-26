@@ -517,6 +517,8 @@ Googlebot and Bingbot can be allow-passed by reverse-DNS forward-confirm:
 
 A spoofed `User-Agent: Googlebot` from a residential IP fails forward-confirm and falls through to PoW.
 
+CSM runs these lookups only for an address that has a challenge pending. A slow resolver does not delay other visitors.
+
 ```yaml
 challenge:
   verified_crawlers:

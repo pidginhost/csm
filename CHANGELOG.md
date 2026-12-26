@@ -25,6 +25,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - A slow or hung cPanel command no longer blocks other Web UI block, unblock, whitelist and undo actions.
 - The Web UI can now unblock, unban or remove private addresses that the firewall lists as blocked or allowed.
 - The incident timeline search no longer lists events of other addresses or accounts whose name starts the same way.
+- With verified crawlers enabled, a slow DNS resolver no longer delays or fails requests from visitors who have no challenge pending.
 
 ## [4.24.0] - 2026-12-26
 
