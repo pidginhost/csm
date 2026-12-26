@@ -493,6 +493,9 @@ func checkEngineMode(info platform.Info, onError readErrorFunc) string {
 	if info.IsCPanel() {
 		return cPanelEngineMode(info, onError)
 	}
+	if mode := includedEngineMode(info, onError); mode != "" {
+		return mode
+	}
 
 	configPaths := modsecConfigCandidates(info)
 	// Also include the top-level modsecurity.conf installed by distro packages.
@@ -507,6 +510,60 @@ func checkEngineMode(info platform.Info, onError readErrorFunc) string {
 		}
 	}
 	return ""
+}
+
+// includedEngineMode reads the configuration from the main file of the web
+// server and follows its includes, so that the last directive wins like it
+// does for the server. It returns "" when that does not settle the mode.
+func includedEngineMode(info platform.Info, onError readErrorFunc) string {
+	in := reportingWebConfigInput{auditWebConfigInput{}, onError}
+	var rules strings.Builder
+	add := func(line string) {
+		// Nothing else can decide the mode, and one unrelated line this parser
+		// cannot read must not make the mode unknown.
+		if strings.HasPrefix(strings.TrimSpace(line), "<") || strings.Contains(strings.ToLower(line), "secruleengine") {
+			rules.WriteString(strings.TrimRight(line, "\r\n") + "\n")
+		}
+	}
+	addTree := func(path string) {
+		for _, line := range assembleApacheConfigFrom(in, path).Lines {
+			add(line.Text)
+		}
+	}
+	switch info.WebServer {
+	case platform.WSApache:
+		if main := findWebServerConfigPath(info); main != "" {
+			addTree(main)
+		}
+	case platform.WSNginx:
+		if info.NginxConfigDir == "" {
+			return ""
+		}
+		directives, _ := nginxDirectivesFrom(in, filepath.Join(info.NginxConfigDir, "nginx.conf"))
+		for _, d := range directives {
+			// A server or location block decides for itself only.
+			if d.Context != "http" || len(d.Args) != 1 {
+				continue
+			}
+			switch d.Name {
+			case "modsecurity_rules_file":
+				path := d.Args[0]
+				if !filepath.IsAbs(path) {
+					path = filepath.Join(info.NginxConfigDir, path)
+				}
+				addTree(path)
+			case "modsecurity_rules":
+				for _, line := range strings.Split(d.Args[0], "\n") {
+					add(line)
+				}
+			}
+		}
+	}
+	mode, known, err := parseEngineDirectives(strings.NewReader(rules.String()))
+	if err != nil || !known {
+		return ""
+	}
+	return mode
 }
 
 // cPanelModsecEngineChain lists, in include order, the cPanel files that can

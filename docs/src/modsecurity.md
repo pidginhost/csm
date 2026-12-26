@@ -37,6 +37,8 @@ Install: WHM > Security Center > ModSecurity
 
 `waf_status` raises a Critical finding when the global configuration sets `SecRuleEngine Off`. Nothing is inspected or logged in that state. `waf_detection_only` raises a High finding for `SecRuleEngine DetectionOnly`, which logs attacks and blocks none.
 
+Without cPanel, CSM starts at the main Apache or Nginx configuration file and follows its includes. The last value set for the whole server counts. A value inside one site is ignored. When a condition hides the value, CSM falls back to the standard ModSecurity files of the distribution.
+
 ## Features
 
 | Feature | What it does |

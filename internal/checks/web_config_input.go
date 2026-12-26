@@ -34,6 +34,37 @@ func (auditWebConfigInput) Glob(pattern string, syntax pathGlobSyntax) ([]string
 	return matches, nil
 }
 
+// reportingWebConfigInput passes every failed read to onError, for a check that
+// must know whether it saw the whole configuration.
+type reportingWebConfigInput struct {
+	webConfigInput
+	onError readErrorFunc
+}
+
+func (in reportingWebConfigInput) ReadFile(path string) ([]byte, error) {
+	data, err := in.webConfigInput.ReadFile(path)
+	in.onError.report(err)
+	return data, err
+}
+
+func (in reportingWebConfigInput) ReadDir(path string) ([]os.DirEntry, error) {
+	entries, err := in.webConfigInput.ReadDir(path)
+	in.onError.report(err)
+	return entries, err
+}
+
+func (in reportingWebConfigInput) Stat(path string) (os.FileInfo, error) {
+	info, err := in.webConfigInput.Stat(path)
+	in.onError.report(err)
+	return info, err
+}
+
+func (in reportingWebConfigInput) Glob(pattern string, syntax pathGlobSyntax) ([]string, error) {
+	matches, err := in.webConfigInput.Glob(pattern, syntax)
+	in.onError.report(err)
+	return matches, err
+}
+
 // webConfigUntrusted is a discovery input refusal: the named path, or one
 // that controls it, could be changed by someone other than root.
 type webConfigUntrusted struct {
