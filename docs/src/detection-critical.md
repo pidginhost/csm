@@ -206,8 +206,8 @@ This finding is the third leg of the `host_takeover` incident chain.
 | `webshell_caller` | A client that requested a PHP file CSM flagged as a webshell. cPanel hosts only. Alert only: no automatic response. See [Webshell callers](#webshell-callers). |
 | `webshell_path_public` | A flagged PHP file requested by many distinct clients across all domains serving it. See [Webshell callers](#webshell-callers). |
 | `ftp_logins` | FTP access patterns and failed auth |
-| `webmail_logins` | Roundcube/Horde access anomalies |
-| `api_auth_failures` | API authentication failure patterns |
+| `webmail_logins` | Ten or more refused webmail logins from one address within an hour. Successful logins do not count. |
+| `api_auth_failures` | Ten or more cPanel API authentication failures from one address within an hour |
 
 ### ASN crawl
 

@@ -601,7 +601,7 @@ func TestCheckWebmailLoginsBruteForce(t *testing.T) {
 	var lines []string
 	for i := 0; i < 15; i++ {
 		lines = append(lines, fmt.Sprintf(
-			`203.0.113.5 - - [12/Apr/2026:10:%02d:00 +0000] "POST /login/?session=2096 HTTP/1.1" 200 1234 "-" "-" "-" "-" 2096`, i))
+			`203.0.113.5 - - [12/Apr/2026:10:%02d:00 +0000] "POST /login/?session=2096 HTTP/1.1" 401 1234 "-" "-" "-" "-" 2096`, i))
 	}
 	logContent := strings.Join(lines, "\n") + "\n"
 
@@ -630,10 +630,10 @@ func TestCheckWebmailLoginsBruteForce(t *testing.T) {
 func TestCheckWebmailLoginsSkipsInfraAndLocalhost(t *testing.T) {
 	var lines []string
 	for i := 0; i < 15; i++ {
-		lines = append(lines, `127.0.0.1 - - [12/Apr/2026:10:00:00 +0000] "POST /login/?session=2096 HTTP/1.1" 200 1234`)
+		lines = append(lines, `127.0.0.1 - - [12/Apr/2026:10:00:00 +0000] "POST /login/?session=2096 HTTP/1.1" 401 1234`)
 	}
 	for i := 0; i < 15; i++ {
-		lines = append(lines, `10.0.0.5 - - [12/Apr/2026:10:00:00 +0000] "POST /auth/?port=2095 HTTP/1.1" 200 1234`)
+		lines = append(lines, `10.0.0.5 - - [12/Apr/2026:10:00:00 +0000] "POST /auth/?port=2095 HTTP/1.1" 401 1234`)
 	}
 	logContent := strings.Join(lines, "\n") + "\n"
 
@@ -658,7 +658,7 @@ func TestCheckWebmailLoginsSubThreshold(t *testing.T) {
 	// 5 POST login on port 2096 — below webmailThreshold (10)
 	var lines []string
 	for i := 0; i < 5; i++ {
-		lines = append(lines, `203.0.113.5 - - [12/Apr/2026:10:00:00 +0000] "POST /login/?port=2096 HTTP/1.1" 200 1234`)
+		lines = append(lines, `203.0.113.5 - - [12/Apr/2026:10:00:00 +0000] "POST /login/?port=2096 HTTP/1.1" 401 1234`)
 	}
 	logContent := strings.Join(lines, "\n") + "\n"
 
@@ -680,7 +680,7 @@ func TestCheckWebmailLoginsSubThreshold(t *testing.T) {
 
 func TestCheckWebmailLoginsNoPortMatch(t *testing.T) {
 	// Lines that do not mention ports 2095/2096
-	logContent := `203.0.113.5 - - [12/Apr/2026:10:00:00 +0000] "POST /login HTTP/1.1" 200 1234` + "\n"
+	logContent := `203.0.113.5 - - [12/Apr/2026:10:00:00 +0000] "POST /login HTTP/1.1" 401 1234` + "\n"
 
 	withMockOS(t, &mockOS{
 		open: func(name string) (*os.File, error) {
@@ -700,7 +700,7 @@ func TestCheckWebmailLoginsGETNotCounted(t *testing.T) {
 	// GET requests should not count as login attempts
 	var lines []string
 	for i := 0; i < 15; i++ {
-		lines = append(lines, `203.0.113.5 - - [12/Apr/2026:10:00:00 +0000] "GET /login/?port=2096 HTTP/1.1" 200 1234`)
+		lines = append(lines, `203.0.113.5 - - [12/Apr/2026:10:00:00 +0000] "GET /login/?port=2096 HTTP/1.1" 401 1234`)
 	}
 	logContent := strings.Join(lines, "\n") + "\n"
 
@@ -1824,7 +1824,7 @@ func TestCheckWebmailLoginsAuthKeyword(t *testing.T) {
 	forceCPanelPlatform(t)
 	var lines []string
 	for i := 0; i < 12; i++ {
-		lines = append(lines, `203.0.113.77 - - [12/Apr/2026:10:00:00 +0000] "POST /auth/check?port=2095 HTTP/1.1" 200 1234 "-" "-" "-" "-" 2095`)
+		lines = append(lines, `203.0.113.77 - - [12/Apr/2026:10:00:00 +0000] "POST /auth/check?port=2095 HTTP/1.1" 401 1234 "-" "-" "-" "-" 2095`)
 	}
 	logContent := strings.Join(lines, "\n") + "\n"
 
