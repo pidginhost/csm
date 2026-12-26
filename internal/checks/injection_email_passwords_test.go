@@ -223,3 +223,73 @@ func TestCheckEmailPasswordsDoesNotRecordAuditWhenContextCanceledAfterRead(t *te
 		t.Errorf("canceled scan recorded refresh timestamp: %s", got)
 	}
 }
+
+func TestCheckEmailPasswordsRetriesUnreadableWordList(t *testing.T) {
+	db := withTestStore(t)
+	resetWeakPasswords(t)
+	dir := t.TempDir()
+	shadow, list := dir+"/shadow", dir+"/weak_passwords.txt"
+	if err := os.WriteFile(shadow, []byte("user:{PLAIN}fixture-listed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	withMockOS(t, &mockOS{
+		glob: func(string) ([]string, error) { return []string{"/home/alice/etc/example.com/shadow"}, nil },
+		open: func(name string) (*os.File, error) {
+			if strings.HasSuffix(name, "weak_passwords.txt") {
+				return os.Open(list)
+			}
+			return os.Open(shadow)
+		},
+	})
+	withTestHIBP(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = fmt.Fprintln(w, "0:0") })
+	cfg := &config.Config{}
+	cfg.EmailProtection.PasswordCheckIntervalMin = 60
+
+	for range 2 {
+		findings := CheckEmailPasswords(context.Background(), cfg, nil)
+		if len(findings) != 1 || findings[0].Check != "email_password_audit_incomplete" ||
+			!strings.Contains(findings[0].Details, "weak password list") {
+			t.Fatalf("audit without its word list: %+v", findings)
+		}
+		if err := db.SetEmailPWLastRefresh(time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := os.WriteFile(list, []byte("fixture-listed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	findings := CheckEmailPasswords(context.Background(), cfg, nil)
+	if len(findings) != 1 || findings[0].Check != "email_weak_password" {
+		t.Fatalf("audit after the word list came back: %+v", findings)
+	}
+}
+
+// A mailbox that passed the full audit is not verified again while the word
+// list cannot be read.
+func TestCheckEmailPasswordsKeepsFullAuditWithoutWordList(t *testing.T) {
+	db := withTestStore(t)
+	resetWeakPasswords(t)
+	const key, hash = "email:pwaudit:alice:user@example.com", "{PLAIN}example"
+	fp := "v2:" + hashFingerprint(hash)
+	if err := db.SetMetaString(key, fp); err != nil {
+		t.Fatal(err)
+	}
+	shadow := t.TempDir() + "/shadow"
+	if err := os.WriteFile(shadow, []byte("user:"+hash+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	withMockOS(t, &mockOS{
+		glob: func(string) ([]string, error) { return []string{"/home/alice/etc/example.com/shadow"}, nil },
+		open: func(name string) (*os.File, error) {
+			if strings.HasSuffix(name, "weak_passwords.txt") {
+				return nil, os.ErrNotExist
+			}
+			return os.Open(shadow)
+		},
+	})
+	CheckEmailPasswords(context.Background(), &config.Config{}, nil)
+	if got := db.GetMetaString(key); got != fp {
+		t.Errorf("stored fingerprint = %q, want the full audit kept", got)
+	}
+}
