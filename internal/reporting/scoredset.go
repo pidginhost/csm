@@ -59,6 +59,7 @@ type VerifiedScoredDiff struct {
 	verified bool
 }
 
+// maxScoredClasses in internal/remotedata counts these.
 func knownClass(c Class) bool {
 	switch c {
 	case ClassBruteforce, ClassPHPRelay, ClassCredentialStuffing, ClassBadASNEgress, ClassSpam:

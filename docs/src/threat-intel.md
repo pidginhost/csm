@@ -65,7 +65,7 @@ CSM never parses the feeds above, crawler or Cloudflare range lists, the central
 - Cloudflare lists must match the requested address family.
 - CSM removes control characters from RDAP and AbuseIPDB text and limits each field to 256 bytes. Only HTTP status codes 402 and 429 signal a quota or rate limit.
 - CSM asks for uncompressed replies and refuses one that arrives compressed anyway.
-- The central list reaches a worker only after its signature is verified. The worker reads one record at a time to limit memory use on large updates. The records that come back must match the signed bytes exactly, or CSM keeps the list it has.
+- The central list reaches a worker only after its signature is verified. The records that come back must match the signed bytes exactly, or CSM keeps the list it has.
 - `csm update-bot-ranges` starts workers of its own, so it needs root and systemd.
 
 ### Pluggable sources
