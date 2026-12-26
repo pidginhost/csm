@@ -426,7 +426,7 @@ suppressions:
   ignore_paths: []                      # glob patterns to skip in file scans; keep empty, an exempt directory is where an attacker hides
   suppress_webmail_alerts: true         # don't alert on webmail logins
   suppress_cpanel_login_alerts: false   # don't alert on cPanel direct logins
-  trusted_countries: ["RO"]             # requires a loaded GeoLite2-City database; download credentials alone do not supply country data
+  trusted_countries: ["RO"]             # requires a loaded GeoIP City or Country database; download credentials alone do not supply country data
 
 # --- Auto-Response ---
 auto_response:

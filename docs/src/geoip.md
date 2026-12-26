@@ -21,8 +21,10 @@ You can also enter the credentials on the Settings page. A save warns about data
 
 ## Features
 
-- CSM reads the country and city from the City database.
+- CSM reads the country and city from the City database. A Country database gives the country only.
 - The ASN database gives ISP, organization and autonomous system number.
+- With a paid account, `GeoIP2-Enterprise`, `GeoIP2-City` or `GeoIP2-Country` can replace the City database, and `GeoIP2-ISP` the ASN database. When several are configured, CSM reads the most detailed one.
+- CSM does not read `GeoIP2-Domain`, `GeoIP2-Connection-Type` or `GeoIP2-Anonymous-IP`. A configuration that names them stays valid.
 - CSM downloads the databases on first use.
 - CSM updates them every 24 hours. The interval is configurable.
 - An update downloads a database again when its file is missing or damaged.

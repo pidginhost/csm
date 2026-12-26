@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -619,6 +620,19 @@ func TestEnumArrayFieldsCarryOptionsSource(t *testing.T) {
 		if f.OptionsSource != c.source {
 			t.Errorf("field %s.%s options_source = %q, want %q", c.section, c.field, f.OptionsSource, c.source)
 		}
+	}
+}
+
+func TestUnreadGeoIPEditionIsNotOfferedButStaysValid(t *testing.T) {
+	const edition = "GeoIP2-Domain"
+	s, _ := LookupSettingsSection("geoip")
+	field := findSchemaField(s, "editions")
+	if !slices.Contains(resolvedOptionsForField(field), edition) {
+		t.Error("a saved edition can no longer be saved")
+	}
+	resolveFieldOptions(&s)
+	if options := findSchemaField(s, "editions").Options; slices.Contains(options, edition) || !slices.Contains(options, "GeoIP2-City") {
+		t.Errorf("offered editions = %v", options)
 	}
 }
 

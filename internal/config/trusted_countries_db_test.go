@@ -60,6 +60,16 @@ func TestValidateAcceptsProvisionedDatabaseWithoutCredentials(t *testing.T) {
 	if hasResult(Validate(cfg), "warn", "suppressions.trusted_countries") {
 		t.Error("warned despite a City database being present on disk")
 	}
+
+	cfg.StatePath = t.TempDir()
+	writeFakeGeoIPDB(t, cfg.StatePath, "GeoIP2-ISP")
+	if !hasResult(Validate(cfg), "warn", "suppressions.trusted_countries") {
+		t.Error("no warning with a database that holds no countries")
+	}
+	writeFakeGeoIPDB(t, cfg.StatePath, "GeoIP2-City")
+	if hasResult(Validate(cfg), "warn", "suppressions.trusted_countries") {
+		t.Error("warned despite a paid City database being present on disk")
+	}
 }
 
 // No trusted countries means nothing here depends on GeoIP at all.

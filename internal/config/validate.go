@@ -21,6 +21,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/admission"
 	"github.com/pidginhost/csm/internal/firewall"
+	"github.com/pidginhost/csm/internal/geoip"
 	"github.com/pidginhost/csm/internal/phpshield"
 	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/safepath"
@@ -196,12 +197,12 @@ func Validate(cfg *Config) []ValidationResult {
 	// database exists. Checking them instead of the database let a wrong key
 	// pass validation while no database was ever fetched, so the setting was
 	// inert and reported healthy. Check what the daemon actually reads.
-	if len(cfg.Suppressions.TrustedCountries) > 0 && !geoIPCityDatabasePresent(cfg.StatePath) {
+	if len(cfg.Suppressions.TrustedCountries) > 0 && (cfg.StatePath == "" || geoip.CountryDatabase(filepath.Join(cfg.StatePath, "geoip"), cfg.GeoIP.Editions) == "") {
 		remedy := "Provision that database, or set geoip.account_id and geoip.license_key and run csm update-geoip"
 		if cfg.GeoIP.AccountID != "" && cfg.GeoIP.LicenseKey != "" {
 			remedy = "Credentials are set but no database has been downloaded; run csm update-geoip and check it reports success"
 		}
-		results = append(results, ValidationResult{"warn", "suppressions.trusted_countries", "configured but no GeoLite2-City database is installed, so country lookups return nothing and no address is ever treated as trusted. " + remedy})
+		results = append(results, ValidationResult{"warn", "suppressions.trusted_countries", "configured but no GeoIP database with countries is installed, so country lookups return nothing and no address is ever treated as trusted. " + remedy})
 	}
 
 	// --- Country blocking ---
@@ -2262,15 +2263,4 @@ func validateFirewallConfig(cfg *Config) error {
 		return nil
 	}
 	return errors.New(strings.Join(errs, "; "))
-}
-
-// geoIPCityDatabasePresent reports whether the City database the daemon loads
-// exists. The daemon opens only the state-path copy, so that is the location
-// that decides whether a country lookup can resolve anything.
-func geoIPCityDatabasePresent(statePath string) bool {
-	if statePath == "" {
-		return false
-	}
-	info, err := os.Stat(filepath.Join(statePath, "geoip", "GeoLite2-City.mmdb"))
-	return err == nil && info.Mode().IsRegular() && info.Size() > 0
 }

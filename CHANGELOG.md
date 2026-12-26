@@ -35,6 +35,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Saving a setting no longer removes the comment beside it, or the comments on list entries you keep.
 - Settings can now clear a list written without indentation and edit a list that spans several lines.
 - GeoIP updates now download a database again when its file is missing or damaged, instead of reporting it up to date.
+- Address lookups, login alerts and trusted countries now use paid GeoIP databases, and databases CSM cannot read are no longer offered.
 
 ## [4.24.0] - 2026-12-26
 

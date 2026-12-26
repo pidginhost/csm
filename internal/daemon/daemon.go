@@ -4006,7 +4006,7 @@ func truncateStr(s string, max int) string {
 
 func (d *Daemon) initGeoIP() {
 	dbDir := filepath.Join(d.cfg.StatePath, "geoip")
-	db := geoip.Open(dbDir)
+	db := geoip.Open(dbDir, d.cfg.GeoIP.Editions...)
 	if db != nil {
 		d.geoipDB = db
 		setGeoIPDB(db) // make available to log watcher handlers for country filtering
@@ -4034,7 +4034,7 @@ func (d *Daemon) publishGeoIP() {
 
 	// First-time: no DB existed at startup, try to open freshly downloaded files
 	dbDir := filepath.Join(d.cfg.StatePath, "geoip")
-	db := geoip.OpenFresh(dbDir)
+	db := geoip.OpenFresh(dbDir, d.cfg.GeoIP.Editions...)
 	if db != nil {
 		d.geoipDB = db
 		setGeoIPDB(db)

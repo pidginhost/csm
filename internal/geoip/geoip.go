@@ -6,10 +6,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -34,12 +37,13 @@ type Info struct {
 
 // DB holds the MaxMind database readers.
 type DB struct {
-	mu      sync.RWMutex
-	cityDB  *maxminddb.Reader
-	asnDB   *maxminddb.Reader
-	dbDir   string
-	rdapMu  sync.Mutex
-	rdapTTL map[string]rdapCacheEntry
+	mu       sync.RWMutex
+	cityDB   *maxminddb.Reader
+	asnDB    *maxminddb.Reader
+	dbDir    string
+	editions []string
+	rdapMu   sync.Mutex
+	rdapTTL  map[string]rdapCacheEntry
 }
 
 type rdapCacheEntry struct {
@@ -77,29 +81,59 @@ type asnRecord struct {
 	Org string `maxminddb:"autonomous_system_organization"`
 }
 
-// Open loads MaxMind databases from the given directory.
-// Expects GeoLite2-City.mmdb and/or GeoLite2-ASN.mmdb.
+// Editions a lookup can read, the most detailed first. Country databases tell
+// the country but not the city.
+var (
+	placeEditions = []string{"GeoIP2-Enterprise", "GeoIP2-City", "GeoLite2-City", "GeoIP2-Country", "GeoLite2-Country"}
+	asnEditions   = []string{"GeoIP2-ISP", "GeoLite2-ASN"}
+)
+
+// openFirst opens the first usable database of candidates. A configured
+// edition comes first: one that is no longer configured is no longer updated.
+func openFirst(dbDir string, candidates, configured []string) (*maxminddb.Reader, string, error) {
+	var errs []error
+	for _, want := range []bool{true, false} {
+		for _, edition := range candidates {
+			if slices.Contains(configured, edition) != want {
+				continue
+			}
+			path := filepath.Join(dbDir, edition+".mmdb")
+			r, err := maxminddb.Open(path)
+			if err == nil {
+				return r, path, nil
+			}
+			if !errors.Is(err, fs.ErrNotExist) {
+				errs = append(errs, fmt.Errorf("%s: %w", path, err))
+			}
+		}
+	}
+	if len(errs) == 0 {
+		return nil, "", fmt.Errorf("none of %s found in %s", strings.Join(candidates, ", "), dbDir)
+	}
+	return nil, "", errors.Join(errs...)
+}
+
+// Open loads MaxMind databases from the given directory: one for the place of
+// an address and one for its network. editions are the configured ones.
 // Returns nil if no databases found (graceful degradation).
-func Open(dbDir string) *DB {
+func Open(dbDir string, editions ...string) *DB {
 	if dbDir == "" {
 		return nil
 	}
 
 	db := &DB{
-		dbDir:   dbDir,
-		rdapTTL: make(map[string]rdapCacheEntry),
+		dbDir:    dbDir,
+		editions: editions,
+		rdapTTL:  make(map[string]rdapCacheEntry),
 	}
 
-	cityPath := filepath.Join(dbDir, "GeoLite2-City.mmdb")
-	if r, err := maxminddb.Open(cityPath); err == nil {
+	if r, path, err := openFirst(dbDir, placeEditions, editions); err == nil {
 		db.cityDB = r
-		fmt.Fprintf(os.Stderr, "geoip: loaded %s\n", cityPath)
+		fmt.Fprintf(os.Stderr, "geoip: loaded %s\n", path)
 	}
-
-	asnPath := filepath.Join(dbDir, "GeoLite2-ASN.mmdb")
-	if r, err := maxminddb.Open(asnPath); err == nil {
+	if r, path, err := openFirst(dbDir, asnEditions, editions); err == nil {
 		db.asnDB = r
-		fmt.Fprintf(os.Stderr, "geoip: loaded %s\n", asnPath)
+		fmt.Fprintf(os.Stderr, "geoip: loaded %s\n", path)
 	}
 
 	if db.cityDB == nil && db.asnDB == nil {
@@ -133,12 +167,9 @@ func (db *DB) Reload() error {
 		return fmt.Errorf("geoip: cannot reload nil DB")
 	}
 
-	cityPath := filepath.Join(db.dbDir, "GeoLite2-City.mmdb")
-	asnPath := filepath.Join(db.dbDir, "GeoLite2-ASN.mmdb")
-
 	// Open replacements before taking lock
-	newCity, cityErr := maxminddb.Open(cityPath)
-	newASN, asnErr := maxminddb.Open(asnPath)
+	newCity, _, cityErr := openFirst(db.dbDir, placeEditions, db.editions)
+	newASN, _, asnErr := openFirst(db.dbDir, asnEditions, db.editions)
 
 	if cityErr != nil && asnErr != nil {
 		return fmt.Errorf("geoip: reload failed - city: %v, asn: %v", cityErr, asnErr)
@@ -172,8 +203,8 @@ func (db *DB) Reload() error {
 // OpenFresh creates a new DB from databases on disk.
 // Use when no DB existed at startup and databases have since been downloaded.
 // Returns nil if no databases found (same behavior as Open).
-func OpenFresh(dbDir string) *DB {
-	return Open(dbDir)
+func OpenFresh(dbDir string, editions ...string) *DB {
+	return Open(dbDir, editions...)
 }
 
 // Lookup returns geolocation info for an IP from local MaxMind databases.
