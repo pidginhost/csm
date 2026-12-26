@@ -12,6 +12,8 @@ CSM monitors server performance metrics and generates findings when thresholds a
 
 Host-wide OOM events are Critical. Memory-cgroup limit events are Warning. CSM reports both when they are present in the last hour. Each scope and victim process has its own deduplication identity.
 
+A load or PHP process warning stays one finding while the condition lasts, even as its numbers move. A load that crosses into another severity is a new finding.
+
 ## Deep Checks (default every 60 min, `thresholds.deep_scan_interval_min`)
 
 | Check | What it monitors |
