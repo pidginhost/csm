@@ -17,6 +17,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Country lists now refresh with every automatic GeoIP update, unless `firewall.country_db_path` names a folder of your own.
 - Country blocking now uses MaxMind GeoLite2, and automatic downloads require a free MaxMind account.
 - The firewall log, `csm validate` and `csm doctor` now name blocked countries that have no address list.
+- Malformed MySQL replies can no longer make CSM reserve large amounts of memory for missing data.
 - CSM keeps previous address lists when a replacement has too few distinct entries or contains ranges for the wrong address family.
 - Text in a reputation reply can no longer pause AbuseIPDB lookups.
 - CSM keeps earlier PHP alerts when a file shrinks while the scanner opens or reads it.
