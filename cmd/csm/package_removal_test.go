@@ -337,6 +337,27 @@ func TestPostremoveCleansOnlyAfterRemoval(t *testing.T) {
 	}
 }
 
+// The Debian package does not own the logrotate config CSM writes, so dpkg
+// cannot purge it.
+func TestPostremovePurgesLogrotateConfig(t *testing.T) {
+	for action, removed := range map[string]bool{"remove": false, "purge": true, "upgrade": false} {
+		root := packageRoot(t)
+		path := filepath.Join(root, "etc/logrotate.d/csm")
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if out, _, err := packageScript(t, root, "postremove.sh", action); err != nil {
+			t.Fatalf("%s: %v %s", action, err, out)
+		}
+		if _, err := os.Stat(path); os.IsNotExist(err) != removed {
+			t.Errorf("%s: stat = %v, want removed %v", action, err, removed)
+		}
+	}
+}
+
 func TestPreremoveRecoversRunningServiceOnFailure(t *testing.T) {
 	for _, action := range []string{"0", "remove"} {
 		root := packageRoot(t)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -1050,70 +1051,40 @@ func deploySystemdTimer() error {
 	return nil
 }
 
-// logrotateConfig is the /etc/logrotate.d/csm content.
-//
-// The audit log rotates with copytruncate on purpose: the daemon holds one
-// append-only fd on it for the life of the process, so a rename-and-create
-// rotation would leave every later event going to the rotated inode. maxsize
-// permits early rotation if the host runs logrotate more often than daily;
-// it does not cap growth between invocations.
-func logrotateConfig() string {
-	return `/var/log/csm/monitor.log {
-    weekly
-    rotate 4
-    compress
-    missingok
-    notifempty
-    create 0640 root root
-}
-
-/var/log/csm/audit.jsonl {
-    daily
-    rotate 14
-    compress
-    missingok
-    notifempty
-    copytruncate
-    maxsize 100M
-}
-
-# The action log rotates itself: the sink renames actions.jsonl to
-# actions.jsonl.1 at 10 MB under a lock the readers share. logrotate must not
-# touch the live file, but the rotated one is never written again, so archiving
-# it here is what gives the audit trail history beyond the sink's two files.
-/var/log/csm/actions.jsonl.1 {
-    daily
-    rotate 90
-    compress
-    missingok
-    notifempty
-    nocreate
-}
-
-/var/log/csm-php-shield/events.log {
-    daily
-    rotate 7
-    compress
-    missingok
-    notifempty
-    create 0600 root root
-    maxsize 5M
-}
-`
+// shippedLogrotateConfigs holds the SHA-256 of every logrotate config a CSM
+// release installed, the current one last. Any other content is the operator's.
+var shippedLogrotateConfigs = []string{
+	"9b6d13d3fa542b858014cb7a3819c40fab3f4b900b24d5dc2159a9fa7d4ace35",
+	"89110b464d3f4820d148e4b579f79a476fa910114eec198b4d2dfd242379e459",
+	"cdebef07261b890d9d02a36525ac8f29c302533997dd78e3840d0b5e501a4b13",
+	"55901d201cba672a210b4e92fe4431116381f57df4095654ac239a2da8ff2c98",
+	"1f2a5f1aaebf82eba03b6b18564f076aa3b77e9b8432f23c509096fae0dc69b5",
+	"3ca8687ed9b863d021cb4882bf7466ad96381528b9c21ce79c15eef3d38de915",
+	"0f9975b31f7a9975f4ce1eee1431c90535ef815d71171229faf7f83997e4cc51",
+	"ca2bc9f06416025b6adeb74384b3840f6a54f1830f16df506df105823ff5afb3",
+	"1a1f470932619c525a3d90085de1190e1204b2c1737e07b9993ef08930c27506",
+	"ac7a6ee5335bb0458f5a26a76d66fd0f0cbdda1c742916e99250111cde59e8a7",
 }
 
 func deployLogrotate() error {
 	return writeLogrotate("/etc/logrotate.d/csm")
 }
 
-// writeLogrotate also resets the mode of an existing file, which WriteFile
-// keeps: logrotate skips a config that group or others can write.
+// writeLogrotate installs the logrotate config unless the operator changed it.
+// It also resets the mode of an existing file: logrotate skips a config that
+// group or others can write.
 func writeLogrotate(path string) error {
-	// #nosec G306 -- /etc/logrotate.d/csm; logrotate requires 0644.
-	if err := os.WriteFile(path, []byte(logrotateConfig()), 0644); err != nil {
+	// #nosec G304 -- /etc/logrotate.d/csm.
+	existing, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	// #nosec G302 -- same file and mode as above.
+	if err == nil && !slices.Contains(shippedLogrotateConfigs, fmt.Sprintf("%x", sha256.Sum256(existing))) {
+		fmt.Fprintf(os.Stderr, "Warning: %s was changed on this host and is kept; to take CSM's version, delete it and run csm rehash\n", path)
+	} else if err := atomicio.WriteConfig(path, []byte(packaging.LogrotateConfig), 0644); err != nil {
+		return err
+	}
+	// #nosec G302 -- /etc/logrotate.d/csm; logrotate requires 0644.
 	return os.Chmod(path, 0644)
 }
 

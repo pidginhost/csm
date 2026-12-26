@@ -40,6 +40,8 @@ The 100 MB threshold permits early rotation when the host runs logrotate more of
 
 On busy hosts, run logrotate more often than daily so the size trigger can take effect.
 
+To keep the log longer, edit `/etc/logrotate.d/csm`. Upgrades and `csm rehash` keep an edited file and print a warning, because later changes to CSM's own version do not reach it. To take CSM's version again, delete the file and run `csm rehash`.
+
 Installation and upgrades refresh the fragment, including upgrades through `csm rehash`.
 
 If you move the audit log off the default path, add your own logrotate stanza for it. The packaged fragment names the default path only.

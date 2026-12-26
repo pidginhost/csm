@@ -262,6 +262,11 @@ rm -f /opt/csm/state/.pkg-installed 2>/dev/null || true
 rm -f /var/lib/csm/.pkg-installed /var/lib/csm/.pkg-removing 2>/dev/null || true
 rm -rf /var/run/csm 2>/dev/null || true
 
+# Only the rpm owns this file; on Debian CSM itself wrote it.
+if [ "${1:-}" = purge ]; then
+    rm -f -- /etc/logrotate.d/csm || exit 1
+fi
+
 PREFERRED_CONFIG="/etc/csm/csm.yaml"
 LEGACY_CONFIG="/opt/csm/csm.yaml"
 if [ "${1:-}" = purge ]; then
