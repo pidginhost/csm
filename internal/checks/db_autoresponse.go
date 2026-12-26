@@ -359,9 +359,8 @@ func hasStoredSpaces(tag string) bool {
 }
 
 func appendScriptAddresses(urls []string, tag string, attr *regexp.Regexp, includeStored bool) []string {
-	storedSpaces := includeStored && hasStoredSpaces(tag)
 	for _, match := range attr.FindAllStringSubmatch(tag, -1) {
-		urls = appendScriptURL(urls, match[1]+match[2], includeStored, storedSpaces)
+		urls = appendScriptURL(urls, match[1]+match[2], includeStored)
 	}
 	return urls
 }
@@ -420,7 +419,6 @@ func appendScriptTags(urls []string, content string, includeStored bool) []strin
 		if kind != html.StartTagToken && kind != html.SelfClosingTagToken {
 			continue
 		}
-		storedSpaces := includeStored && hasStoredSpaces(content[pos:pos+len(z.Raw())])
 		_, more := z.TagName()
 		for more {
 			var key, value []byte
@@ -429,13 +427,13 @@ func appendScriptTags(urls []string, content string, includeStored bool) []strin
 			if !strings.HasSuffix(name, "src") && (!includeStored || name != "href" && name != "xlink:href") {
 				continue
 			}
-			urls = appendScriptURL(urls, string(value), includeStored, storedSpaces)
+			urls = appendScriptURL(urls, string(value), includeStored)
 		}
 	}
 	return urls
 }
 
-func appendScriptURL(urls []string, value string, includeStored, storedSpaces bool) []string {
+func appendScriptURL(urls []string, value string, includeStored bool) []string {
 	address := strings.TrimFunc(browserURLReplacer.Replace(value), func(r rune) bool { return r <= ' ' })
 	if escapedQuoteRe.MatchString(address) {
 		return urls
@@ -462,26 +460,14 @@ func appendScriptURL(urls []string, value string, includeStored, storedSpaces bo
 	if !strings.HasPrefix(normalized[len(match[1]):], "//") && !strings.Contains(host, ".") && !numericHost {
 		return urls
 	}
-	result := match[1] + "//" + match[2]
 	// Stored paths and line breaks can look like a network address or
-	// cut a host short. Keep the literal reading for real public hosts.
-	if strings.Contains(address, `\`) {
-		split := storedHostSpaceRe.MatchString(address)
-		if (split || ambiguousHostRe.MatchString(address)) && !numericHost && !isPublicHost(host) {
-			return urls
-		}
-		// Prefer a complete decoded host over a fragment. A local
-		// path or a trusted host would leave the literal host out of
-		// the inventory, so check the same authority as the decoded pass.
-		if split && storedSpaces && !strings.HasPrefix(address, `\\`) && !isAttackerScriptURL(result) {
-			decoded := strings.ReplaceAll(storedSpaceRe.ReplaceAllString(address, ""), `\`, "/")
-			parts := browserURLRe.FindStringSubmatch(decoded)
-			if parts != nil && !isSafeScriptDomain("//"+normalizeScriptAuthority(parts[2])) {
-				return urls
-			}
-		}
+	// cut a host short. Keep the literal reading for real public hosts,
+	// even when the decoded text names another one: a browser that gets
+	// the text as it is loads this one.
+	if strings.Contains(address, `\`) && ambiguousHostRe.MatchString(address) && !numericHost && !isPublicHost(host) {
+		return urls
 	}
-	return append(urls, result)
+	return append(urls, match[1]+"//"+match[2])
 }
 
 // escapedSlashRe matches a forward slash behind one or more backslashes, the
@@ -502,8 +488,7 @@ func unescapeStoredSlashes(value string) string {
 var (
 	// Only escapes in or next to the authority can affect the host. JSON
 	// escapes every slash, so one bare slash rules out a stored path.
-	ambiguousHostRe     = regexp.MustCompile(`^(?:\\+/[^/\\](?:[^/\\]|\\+[^\\])*$|\\+[nrt])`)
-	storedHostSpaceRe   = regexp.MustCompile(`^(?i:https?:)?[/\\]+[^/\\?#]*\\+[nrt]`)
+	ambiguousHostRe     = regexp.MustCompile(`^(?:\\+/[^/\\](?:[^/\\]|\\+[^\\])*$|\\+[nrt]|(?i:https?:)?[/\\]+[^/\\?#]*\\+[nrt])`)
 	singleStoredSlashRe = regexp.MustCompile(`^\\+/[^/\\]`)
 	doubledSpaceRe      = regexp.MustCompile(`\\\\[nrt]`)
 	escapedQuoteRe      = regexp.MustCompile(`^\\+["']`)

@@ -306,12 +306,14 @@ func TestStoredScriptAddresses(t *testing.T) {
 	}
 }
 
+// A break inside a host name gives two hosts: a browser reads the first one in
+// plain HTML and the second one in decoded text.
 func TestStoredScriptWhitespaceIsNotAHost(t *testing.T) {
 	for value, want := range map[string][]string{
 		`{"html":"<script src='https://cdn\\n.example.com/a.js'></script>"}`:     {"cdn.example.com"},
 		`{"html":"<script src='https://www.google.\ncom/a.js'></script>"}`:       {"www.google"},
-		`{"html":"<script src='https://\ncdn.example.com/a.js'></script>"}`:      {"cdn.example.com"},
-		`{"html":"<script src='//cdn.example.co\nm/a.js'></script>"}`:            {"cdn.example.com"},
+		`{"html":"<script src='https://\ncdn.example.com/a.js'></script>"}`:      {"ncdn.example.com", "cdn.example.com"},
+		`{"html":"<script src='//cdn.example.co\nm/a.js'></script>"}`:            {"cdn.example.co", "cdn.example.com"},
 		`<script src='\\news.example.com\a.js'></script>`:                        {"news.example.com"},
 		`<script src="https://cdn.example.com\news.js"></script>`:                {"cdn.example.com"},
 		`{"html":"<script src=\\n\\\"\\\/wp-includes\\\/a.js\\\"><\\\/script>"}`: nil,
@@ -600,11 +602,12 @@ func TestNumberHostsBeforeAnEscape(t *testing.T) {
 }
 
 // A browser stops the host at the backslash. The decoded text names another
-// host, which must not hide the first one when it is a trusted one.
-func TestTrustedNameBehindAnEscapeHidesNothing(t *testing.T) {
+// host, which must not hide the first one.
+func TestDecodedHostDoesNotHideTheLiteralOne(t *testing.T) {
 	for value, want := range map[string]string{
 		`<script src='https://news.example.com\n.google.com/a.js'></script>`:                   "news.example.com",
 		`<script src='\/\/news.example.com\n.google.com\/a.js'></script>`:                      "news.example.com",
+		`<script src='https://news.example.com\n@known.example.org/a.js'></script>`:            "news.example.com",
 		`<script src='https://code.jquery.co\nm/a.js'></script>`:                               "code.jquery.co",
 		`<script src='https://news.example.com\n%2egoogle.com/a.js'></script>`:                 "news.example.com",
 		`<script src='///news.example.com\t.google.com/a.js'></script>`:                        "news.example.com",
@@ -612,7 +615,7 @@ func TestTrustedNameBehindAnEscapeHidesNothing(t *testing.T) {
 		`<script src='https:\\news.example.com\r.google.com/a.js'></script>`:                   "news.example.com",
 		`{"html":"<script src=\"https:\/\/news.example.com\\n.google.com\/a.js\"><\/script>"}`: "news.example.com",
 	} {
-		if got := externalScriptHosts(value); !slices.Equal(got, []string{want}) {
+		if got := externalScriptHosts(value); !slices.Contains(got, want) {
 			t.Errorf("hosts in %s: %q", value, got)
 		}
 	}
