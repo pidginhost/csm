@@ -175,10 +175,16 @@ func (w *rootWatch) quiet(t *testing.T, control, subject string) {
 	}
 }
 
-// rootEntries reads a tracking map by key. The production descriptor is
-// write-only, so the privileged test runner opens its own to inspect the
-// frozen map.
+const rootWalkTimeout = 10 * time.Second
+
 func rootEntries(t *testing.T, m *ebpf.Map) map[uint64]bpfprog.UnexplainedRootRootSlot {
+	t.Helper()
+	return rootEntriesUntil(t, m, time.Now().Add(rootWalkTimeout))
+}
+
+// The production descriptor is write-only, so the privileged test runner
+// opens its own to inspect the frozen map.
+func rootEntriesUntil(t *testing.T, m *ebpf.Map, deadline time.Time) map[uint64]bpfprog.UnexplainedRootRootSlot {
 	t.Helper()
 	info, err := m.Info()
 	must(t, err)
@@ -189,7 +195,6 @@ func rootEntries(t *testing.T, m *ebpf.Map) map[uint64]bpfprog.UnexplainedRootRo
 	reader, err := ebpf.NewMapFromID(id)
 	must(t, err)
 	defer func() { _ = reader.Close() }()
-	deadline := time.Now().Add(10 * time.Second)
 	for {
 		var key uint64
 		var slot bpfprog.UnexplainedRootRootSlot
@@ -221,9 +226,76 @@ func rootSlot(t *testing.T, m *ebpf.Map, tid uint32) (uint32, bool) {
 // rootTestTableSize is small enough for a test to fill.
 const rootTestTableSize = 64
 
+func TestKernelUnexplainedRootKeepOnly(t *testing.T) {
+	spec, err := bpfprog.LoadUnexplainedRoot()
+	must(t, err)
+	trackingMap := func(name string) *ebpf.Map {
+		t.Helper()
+		ms := spec.Maps[name]
+		ms.MaxEntries = rootTestTableSize
+		m, err := ebpf.NewMap(ms)
+		must(t, err)
+		t.Cleanup(func() { _ = m.Close() })
+		return m
+	}
+	ok := trackingMap(bpfprog.UnexplainedRootMapRootOk)
+	miss := trackingMap(bpfprog.UnexplainedRootMapRootMiss)
+	const self = 42
+	leader := bpfprog.UnexplainedRootRootSlot{PidTgid: self<<32 | self}
+	worker := bpfprog.UnexplainedRootRootSlot{PidTgid: self<<32 | 43}
+	must(t, ok.Put(uint64(1), leader))
+	must(t, ok.Put(uint64(2), bpfprog.UnexplainedRootRootSlot{PidTgid: 77<<32 | 77}))
+	must(t, miss.Put(uint64(3), worker))
+	must(t, miss.Put(uint64(4), bpfprog.UnexplainedRootRootSlot{PidTgid: 88<<32 | 88}))
+
+	keepOnly(t, ok, miss, self)
+	if got := rootEntries(t, ok); len(got) != 1 || got[1] != leader {
+		t.Fatalf("primary slots = %v, want only the leader", got)
+	}
+	if got := rootEntries(t, miss); len(got) != 1 || got[3] != worker {
+		t.Fatalf("misses = %v, want only the worker", got)
+	}
+}
+
+// loadSmallUnexplainedRoot keeps only this process's startup records.
+// The caller must handle unexplainedRootRole.
 func loadSmallUnexplainedRoot(t *testing.T, forced string) *rootWatch {
 	t.Helper()
-	return loadRootWatch(t, forced, rootTestTableSize, nil)
+	// Slots hold host process ids, which only a report can tell this process.
+	probe := rootTag()
+	observer := loadUnexplainedRoot(t, probe)
+	runRole(t, selfCommand(t, "exit", probe))
+	self := observer.expect(t, probe, rootHookExit).PPID
+	must(t, observer.h.Detach())
+	return loadRootWatch(t, forced, rootTestTableSize, func(c *ebpf.Collection) {
+		keepOnly(t, c.Maps[bpfprog.UnexplainedRootMapRootOk], c.Maps[bpfprog.UnexplainedRootMapRootMiss], self)
+	})
+}
+
+// A missed task can reclaim a primary slot or pass a grant to a child even
+// while armed. Prune misses first, before opening space in the primary map.
+func keepOnly(t *testing.T, ok, miss *ebpf.Map, tgid uint32) {
+	t.Helper()
+	deadline := time.Now().Add(rootWalkTimeout)
+	// A fork can insert behind the iterator. Recheck both maps after a
+	// clean walk, but bound the whole operation under sustained churn.
+	for clean := 0; clean < 2; {
+		if !time.Now().Before(deadline) {
+			t.Fatalf("could not isolate root tracking tables for process %d", tgid)
+		}
+		clean++
+		for _, table := range []*ebpf.Map{miss, ok} {
+			for key, slot := range rootEntriesUntil(t, table, deadline) {
+				if uint32(slot.PidTgid>>32) == tgid {
+					continue
+				}
+				clean = 0
+				if err := table.Delete(key); !errors.Is(err, ebpf.ErrKeyNotExist) {
+					must(t, err)
+				}
+			}
+		}
+	}
 }
 
 // fill starts root processes named tag until the table refuses inserts.
@@ -1055,6 +1127,9 @@ func TestKernelUnexplainedRootHelperFile(t *testing.T) {
 // With the table full, a legitimate root process whose insert failed is
 // reported, and the report says the table was full.
 func TestKernelUnexplainedRootTableFullStaysLoud(t *testing.T) {
+	if unexplainedRootRole(t) {
+		return
+	}
 	w := loadSmallUnexplainedRoot(t, "")
 	tag := rootTag()
 	w.fill(t, tag)()
@@ -1164,14 +1239,14 @@ func TestKernelUnexplainedRootStartupDrop(t *testing.T) {
 			cmd := selfCommand(t, "drop", tag, rootArgEnv+"="+rootTag())
 			stdin, stdout := startRole(t, cmd)
 			expectLine(t, stdout, "ready")
-			tid := observer.expect(t, tag, rootHookFork).tail.TID
+			subject := observer.expect(t, tag, rootHookFork)
 			loadRootWatch(t, "", 256, func(c *ebpf.Collection) {
 				ok, miss := c.Maps[bpfprog.UnexplainedRootMapRootOk], c.Maps[bpfprog.UnexplainedRootMapRootMiss]
 				ctl := c.Maps[bpfprog.UnexplainedRootMapRootCtl]
 				before := rootEntries(t, ok)
 				var key uint64
 				for k, slot := range before {
-					if uint32(slot.PidTgid) == tid {
+					if uint32(slot.PidTgid) == subject.tail.TID {
 						key = k
 						break
 					}
@@ -1179,12 +1254,14 @@ func TestKernelUnexplainedRootStartupDrop(t *testing.T) {
 				if key == 0 {
 					t.Fatal("startup scan missed the subject")
 				}
-				must(t, ctl.Update(rootCtlArmed, uint64(0), ebpf.UpdateAny))
 				var releaseOK, releaseMiss func()
 				if tc.full {
+					keepOnly(t, ok, miss, subject.PID)
 					must(t, ok.Delete(key))
 					releaseOK, releaseMiss = fillRootMap(t, ok), fillRootMap(t, miss)
 				}
+				// Disarmed, every new root process takes a slot if it finds one.
+				must(t, ctl.Update(rootCtlArmed, uint64(0), ebpf.UpdateAny))
 				_, err := io.WriteString(stdin, "\n")
 				must(t, err)
 				expectLine(t, stdout, "dropped")
