@@ -11,7 +11,7 @@ CSM scans email attachments in real time using ClamAV and YARA-X on the Exim mai
 ## How It Works
 
 1. fanotify watches the Exim spool directory for new messages.
-2. CSM extracts the attachments. A text part or text-only message with a file name counts as an attachment. ClamAV (socket) and YARA-X (if available) scan them.
+2. CSM extracts the attachments, including those of attached messages. A text part or text-only message with a file name counts as an attachment. ClamAV (socket) and YARA-X (if available) scan them.
 3. Zip and tar.gz attachments are unpacked within configured size and file limits.
 4. Infected messages raise a Critical finding. With `quarantine_infected: true`, CSM attempts to quarantine the queue files with their metadata. If the delivery hold expires first, a recipient may already have a copy.
 5. Sender, recipient, and message ID are logged.
@@ -141,6 +141,7 @@ The sections below are reference material for edge cases of attachment scanning 
 - At most 16 additional interpretations are scanned per message.
 - If decoding or multipart parsing reports an error, recovered content and later attachments are still scanned, and the message is reported as incompletely scanned.
 - A malformed parameter in a message header does not stop extraction. If the content type or the multipart boundary cannot be read, or names conflict, the message is reported as incompletely scanned.
+- An attached message whose headers cannot be read is scanned as one file, and the mail is reported as incompletely scanned.
 - Extraction size and MIME nesting limits still apply.
 
 ### Where release can put a message

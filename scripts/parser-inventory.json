@@ -475,6 +475,7 @@
     "internal/mime.ParseSpoolMIMEHeaders": "internal/mime.FuzzSpoolMessage",
     "internal/mime.ParseSpoolMessage": "internal/mime.FuzzSpoolMessage",
     "internal/mime.decodeSinglePart": "internal/mime.FuzzSpoolMessage",
+    "internal/mime.expandMessage": "internal/mime.FuzzSpoolMessage",
     "internal/mime.extractEncodedMultipart": "internal/mime.FuzzSpoolMessage",
     "internal/mime.extractMessage": "internal/mime.FuzzSpoolMessage",
     "internal/mime.extractMultipartNested": "internal/mime.FuzzSpoolMessage",

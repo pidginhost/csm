@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -129,5 +130,68 @@ func TestSinglePartTextWithAttachmentNameIsScanned(t *testing.T) {
 		if got := partNames(result); !slices.Equal(got, []string{"x.zip", "run.exe"}) || result.Partial {
 			t.Errorf("%q %q: parts=%v partial=%v", tc.ct, tc.disp, got, result.Partial)
 		}
+	}
+}
+
+// attachedMessage is a multipart body holding inner as a forwarded message.
+func attachedMessage(headers, inner string) string {
+	return "--A\r\nContent-Type: text/plain\r\n\r\nSee below.\r\n--A\r\n" + headers + "\r\n" + inner + "\r\n--A--\r\n"
+}
+
+func TestAttachedMessageAttachmentsAreScanned(t *testing.T) {
+	const outer = `multipart/mixed; boundary="A"`
+	want := []string{"unnamed_attachment", "x.zip", "run.exe"}
+	msg := "Subject: fwd\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=B\r\n\r\n" + zipPart(t)
+	single := "Subject: fwd\r\nContent-Type: application/zip; name=x.zip\r\nContent-Transfer-Encoding: base64\r\n\r\n" +
+		base64.StdEncoding.EncodeToString(buildZipArchive(t, map[string][]byte{"run.exe": []byte("MZ-test")}))
+	for name, body := range map[string]string{
+		"plain":       attachedMessage("Content-Type: message/rfc822\r\n", msg),
+		"base64":      attachedMessage("Content-Type: message/rfc822\r\nContent-Transfer-Encoding: base64\r\n", base64.StdEncoding.EncodeToString([]byte(msg))),
+		"utf8 type":   attachedMessage("Content-Type: message/global\r\n", msg),
+		"mbox line":   attachedMessage("Content-Type: message/rfc822\r\n", "From a@example.com Mon Jan  1 00:00:00 2026\r\n"+msg),
+		"single part": attachedMessage("Content-Type: message/rfc822\r\n", single),
+	} {
+		result := parseWithLimits(t, outer, body, DefaultLimits())
+		if got := partNames(result); !slices.Equal(got, want) || result.Partial {
+			t.Errorf("%s: parts=%v partial=%v (%s)", name, got, result.Partial, result.PartialReason)
+		}
+	}
+
+	twice := attachedMessage("Content-Type: message/rfc822\r\n", "Content-Type: message/rfc822\r\n\r\n"+msg)
+	result := parseWithLimits(t, outer, twice, DefaultLimits())
+	if got := partNames(result); !slices.Contains(got, "run.exe") || result.Partial {
+		t.Errorf("message in message: parts=%v partial=%v (%s)", got, result.Partial, result.PartialReason)
+	}
+	result = parseWithLimits(t, "message/rfc822", msg, DefaultLimits())
+	if got := partNames(result); !slices.Contains(got, "run.exe") || result.Partial {
+		t.Errorf("top level message: parts=%v partial=%v (%s)", got, result.Partial, result.PartialReason)
+	}
+}
+
+func TestAttachedMessageCompleteness(t *testing.T) {
+	const outer = `multipart/mixed; boundary="A"`
+	for name, tc := range map[string]struct {
+		inner   string
+		partial bool
+	}{
+		"bounce with headers only": {"Subject: undelivered\r\nFrom: a@example.com", false},
+		"bounce with empty body":   {"Subject: undelivered\r\nContent-Type: multipart/mixed; boundary=B\r\n\r\n", false},
+		"plain text message":       {"Subject: hi\r\n\r\nhello", false},
+		"broken header":            {"Subject: hi\r\nnot a header\r\nContent-Type: multipart/mixed; boundary=B\r\n\r\n" + zipPart(t), true},
+		"oversized header":         {"Subject: " + strings.Repeat("x", 1<<20) + "\r\n\r\nhello", true},
+	} {
+		result := parseWithLimits(t, outer, attachedMessage("Content-Type: message/rfc822\r\n", tc.inner), DefaultLimits())
+		if result.Partial != tc.partial || len(result.Parts) == 0 || result.Parts[0].Filename != "unnamed_attachment" {
+			t.Errorf("%s: parts=%v partial=%v (%s)", name, partNames(result), result.Partial, result.PartialReason)
+		}
+	}
+}
+
+func TestAttachedMessageNestingIsBounded(t *testing.T) {
+	msg := strings.Repeat("Content-Type: message/rfc822\r\n\r\n", 200) + "Subject: end\r\n\r\nx"
+	limits := DefaultLimits()
+	result := parseWithLimits(t, "message/rfc822", msg, limits)
+	if !result.Partial || len(result.Parts) > maxMIMENestingDepth+1 {
+		t.Errorf("parts=%d partial=%v", len(result.Parts), result.Partial)
 	}
 }

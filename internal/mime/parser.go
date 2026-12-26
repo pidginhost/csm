@@ -184,7 +184,8 @@ func parseSpool(header, body io.ReaderAt, bodyMarker string, limits Limits) (*Ex
 	return result, nil
 }
 
-// extractMessage extracts the attachments of one message.
+// extractMessage extracts the attachments of one message, the spooled one or
+// one attached to it.
 func extractMessage(hdrs textproto.MIMEHeader, body io.Reader, limits Limits, result *ExtractionResult, totalSize *int64, mimeDepth int) {
 	ct := hdrs.Get("Content-Type")
 	if ct == "" {
@@ -265,6 +266,7 @@ func extractMessage(hdrs textproto.MIMEHeader, body io.Reader, limits Limits, re
 						TempPath:    tempPath,
 					})
 					expandArchive(tmpFile, int64(n), rawFilename, filename, limits, result, totalSize, 0)
+					expandMessage(tmpFile, int64(n), mediaType, limits, result, totalSize, mimeDepth+1)
 				}
 			} else {
 				markPartial(result, "could not stage single-part attachment for scanning")
@@ -272,6 +274,59 @@ func extractMessage(hdrs textproto.MIMEHeader, body io.Reader, limits Limits, re
 		default:
 			result.Partial = true
 			result.PartialReason = "single-part attachment exceeds max size"
+		}
+	}
+}
+
+// maxAttachedHeaderBytes bounds the header block of an attached message. Exim
+// refuses larger ones on real mail.
+const maxAttachedHeaderBytes = 1 << 20
+
+// expandMessage extracts the attachments of a staged part that is itself a
+// message.
+func expandMessage(f *os.File, size int64, mediaType string, limits Limits, result *ExtractionResult, totalSize *int64, mimeDepth int) {
+	if mediaType != "message/rfc822" && mediaType != "message/global" {
+		return
+	}
+	if mimeDepth >= maxMIMENestingDepth {
+		markPartial(result, "MIME nesting exceeds depth limit")
+		return
+	}
+	head := make([]byte, min(size, maxAttachedHeaderBytes))
+	if _, err := io.ReadFull(io.NewSectionReader(f, 0, size), head); err != nil {
+		markPartial(result, "could not read attached message")
+		return
+	}
+	end := headerBlockEnd(head)
+	if size == int64(len(head)) && (end < 0 || len(bytes.TrimSpace(head[end:])) == 0) {
+		return // no body, as in a bounce that returns headers only
+	}
+	if end < 0 {
+		markPartial(result, "attached message header exceeds size limit")
+		return
+	}
+	block := head[:end]
+	if bytes.HasPrefix(block, []byte("From ")) || bytes.HasPrefix(block, []byte(">From ")) {
+		_, block, _ = bytes.Cut(block, []byte("\n")) // mailbox separator line
+	}
+	hdrs, err := textproto.NewReader(bufio.NewReader(bytes.NewReader(block))).ReadMIMEHeader()
+	if err != nil {
+		markPartial(result, "attached message headers cannot be read")
+	}
+	extractMessage(hdrs, io.NewSectionReader(f, int64(end), size-int64(end)), limits, result, totalSize, mimeDepth)
+}
+
+// headerBlockEnd returns the offset after the first blank line, or -1.
+func headerBlockEnd(data []byte) int {
+	for off := 0; ; {
+		nl := bytes.IndexByte(data[off:], '\n')
+		if nl < 0 {
+			return -1
+		}
+		line := data[off : off+nl]
+		off += nl + 1
+		if len(bytes.TrimRight(line, "\r")) == 0 {
+			return off
 		}
 	}
 }
@@ -716,6 +771,7 @@ func extractMultipartNested(r io.Reader, boundary string, limits Limits, result 
 			})
 
 			expandArchive(tmpFile, n, rawFilename, filename, limits, result, totalSize, depth)
+			expandMessage(tmpFile, n, mediaType, limits, result, totalSize, mimeDepth+1)
 		}
 	}
 }

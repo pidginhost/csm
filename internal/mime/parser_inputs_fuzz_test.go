@@ -14,6 +14,7 @@ func FuzzSpoolMessage(f *testing.F) {
 	f.Add([]byte(envelope+eximHdr('*', "Subject: gone")+"\tfold\n"+eximHdr(' ', "Subject: here")), []byte("id-D\n"))
 	f.Add([]byte(mixed), []byte("--b\r\n--b\r\n\r\n"))
 	f.Add([]byte(envelope+eximHdr(' ', "Content-Type: multipart/mixed; x; boundary=b; boundary=c")), []byte("--b\r\n\r\n--b--\r\n"))
+	f.Add([]byte(mixed), []byte("--b\r\nContent-Type: message/rfc822\r\n\r\nContent-Type: application/zip; name=a.zip\r\n\r\nPK\r\n--b--\r\n"))
 	f.Add([]byte("id-H\n"), []byte{})
 	f.Fuzz(func(t *testing.T, header, body []byte) {
 		dir := t.TempDir()
