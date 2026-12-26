@@ -294,14 +294,14 @@ func shellInvocation(args []string) (readsInput, interactive bool, script []stri
 // javaCommandShape finds a network tool that runs a program, in one simple
 // command's unquoted words after its command word.
 func javaCommandShape(name string, args []string) string {
-	switch {
-	case javaToolFamily[name] == "nc":
+	switch javaToolFamily[name] {
+	case "nc":
 		for _, a := range args {
 			if netcatRunsProgram(a) {
 				return "netcat runs a program"
 			}
 		}
-	case javaToolFamily[name] == "socat":
+	case "socat":
 		for _, a := range args {
 			// socat reads address types in any case.
 			if a = lowerASCII(a); strings.HasPrefix(a, "exec:") || strings.HasPrefix(a, "system:") {
@@ -631,7 +631,7 @@ func (e *javaScriptEvidence) judge(c javaCommand, depth int, parentRedirect bool
 		if javaToolFamily[name] != "" {
 			e.tool = cmp.Or(e.tool, name)
 			if reason := javaCommandShape(name, args); reason != "" {
-				if name == "socat" {
+				if javaToolFamily[name] == "socat" {
 					e.record(javaSocatExec, reason)
 				} else {
 					e.record(javaNetcatExec, reason)

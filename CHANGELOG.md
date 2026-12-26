@@ -17,6 +17,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM now finds hidden links anywhere in large WordPress posts and settings, not only near the start or end.
 - PHP Shield now blocks more kinds of small web shells under `wp-content`, including ones padded with filler.
 - With automatic process termination on, CSM now stops reverse shells that run through the system's own shell.
+- PHP Shield now blocks scripts that use a request to name a callback after trimming the name or choosing a default.
 
 ### Changed
 
@@ -25,6 +26,9 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 ### Fixed
 
 - Automatic process termination no longer stops a customer's program, such as a reverse proxy, because its command line looks suspicious.
+- CSM leaves local shells running when they only send output to a network client and spares PHP workers that have resumed normal work.
+- CSM reports an incomplete PHP process scan when it cannot identify a running program.
+- PHP Shield no longer blocks ordinary callback choices, method calls or boolean comparisons in assertions.
 
 ### Fixed
 

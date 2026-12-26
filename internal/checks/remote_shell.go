@@ -30,30 +30,41 @@ type remoteShells struct {
 // peer returns the remote address that controls pid, or "" when pid is not a
 // shell reading commands from a network connection. Three shapes count: the
 // connection is the shell's input, the shell's parent relays it, or an
-// interactive shell writes to a pipe whose reader holds one.
+// interactive shell exchanges data over pipes with a connected process.
 func (r *remoteShells) peer(pid, exe string, cmdline []byte) string {
-	if !isShellCommand(exe, cmdline) {
+	if !isShellCommand(exe, cmdline) || len(cmdline) == 0 || cmdline[0] == 0 || cmdline[len(cmdline)-1] != 0 {
 		return ""
 	}
 	readsInput, interactive, _ := shellInvocation(shellArguments(exe, cmdline))
 	if !readsInput {
 		return ""
 	}
-	if peer := r.descriptor(pid, "0"); peer != "" {
-		return peer
-	}
-	if peer := r.relayingParent(pid); peer != "" {
-		return peer
-	}
-	if !interactive {
+	stdin := filepath.Join("/proc", pid, "fd", "0")
+	input, err := osFS.Readlink(stdin)
+	if err != nil {
+		if procReadFailed(err) {
+			markCheckIncomplete(r.ctx, "suspicious_processes")
+		}
 		return ""
 	}
-	return r.pipeReader(pid)
+	peer := r.socketPeer(pid, input)
+	if peer == "" {
+		peer = r.relayingParent(pid, input)
+	}
+	if peer == "" && interactive {
+		peer = r.pipeReader(pid)
+	}
+	// Reading the network and process tables can take long enough for a
+	// shell to return to its terminal.
+	if peer != "" {
+		if current, err := osFS.Readlink(stdin); err == nil && current == input {
+			return peer
+		}
+	}
+	return ""
 }
 
-// descriptor returns the remote end of the connected socket pid has open as fd.
-func (r *remoteShells) descriptor(pid, fd string) string {
-	target, _ := osFS.Readlink(filepath.Join("/proc", pid, "fd", fd))
+func (r *remoteShells) socketPeer(pid, target string) string {
 	inode, ok := strings.CutPrefix(target, "socket:[")
 	if !ok {
 		return ""
@@ -65,7 +76,7 @@ func (r *remoteShells) descriptor(pid, fd string) string {
 // script that moved its own input and output to the connection before it
 // started the shell, or a network tool told to run one. A shell that reads a
 // file or another program instead is doing its own work.
-func (r *remoteShells) relayingParent(pid string) string {
+func (r *remoteShells) relayingParent(pid, input string) string {
 	ppid, _, ok := procParentAndTTY(pid)
 	if !ok || ppid <= 1 {
 		return ""
@@ -76,7 +87,6 @@ func (r *remoteShells) relayingParent(pid string) string {
 	if exe == "" || uid == "" || getProcessUID(parent) != uid || isControlPlaneExe(exe) {
 		return ""
 	}
-	input, _ := osFS.Readlink(filepath.Join("/proc", pid, "fd", "0"))
 	terminal := strings.HasPrefix(input, "/dev/pts/")
 	if isNetworkRelay(exe) {
 		if terminal || strings.HasPrefix(input, "pipe:[") || strings.HasPrefix(input, "socket:[") {
@@ -89,38 +99,83 @@ func (r *remoteShells) relayingParent(pid string) string {
 	if !terminal || in != out {
 		return ""
 	}
-	return r.descriptor(parent, "0")
+	return r.socketPeer(parent, in)
 }
 
-// pipeReader covers `sh -i <fifo | nc host port >fifo` and its mirror image:
-// the shell's output is the input of a process of the same account that holds
-// a network connection.
+// A one-way pipeline can just be a terminal sending output to a log
+// server. Require a return pipe to the shell, directly or through one
+// forwarding process (for example, cat reading a FIFO).
 func (r *remoteShells) pipeReader(pid string) string {
-	output := filepath.Join("/proc", pid, "fd", "1")
-	pipe, _ := osFS.Readlink(output)
-	uid := getProcessUID(pid)
-	if pipe == "" || uid == "" {
+	input, output := pipeFD(pid, "0"), pipeFD(pid, "1")
+	if input == nil || output == nil || os.SameFile(input, output) {
 		return ""
 	}
-	if !strings.HasPrefix(pipe, "pipe:[") {
-		// A named pipe shows its path. Two programs can share a terminal or
-		// /dev/null without passing anything on.
-		if info, err := osFS.Stat(output); err != nil || info.Mode()&os.ModeNamedPipe == 0 {
+	uid := getProcessUID(pid)
+	if uid == "" {
+		return ""
+	}
+	type reader struct {
+		id     string
+		output os.FileInfo
+	}
+	var readers []reader
+	returns := []os.FileInfo{input}
+	for _, id := range processIDs(r.ctx, "suspicious_processes") {
+		if r.ctx.Err() != nil {
 			return ""
 		}
-	}
-	for _, id := range processIDs(r.ctx, "suspicious_processes") {
 		if id == pid {
 			continue
 		}
-		if input, _ := osFS.Readlink(filepath.Join("/proc", id, "fd", "0")); input != pipe || getProcessUID(id) != uid {
+		out := pipeFD(id, "1")
+		if out == nil {
 			continue
 		}
-		if peer := r.anySocket(id); peer != "" {
-			return peer
+		in := pipeFD(id, "0")
+		readsOutput := in != nil && os.SameFile(in, output)
+		if (!readsOutput && !os.SameFile(out, input)) || getProcessUID(id) != uid {
+			continue
+		}
+		if readsOutput {
+			readers = append(readers, reader{id, out})
+			continue
+		}
+		// The forwarder may open the FIFO itself instead of inheriting
+		// it as standard input.
+		fds, err := osFS.ReadDir(filepath.Join("/proc", id, "fd"))
+		if procReadFailed(err) {
+			markCheckIncomplete(r.ctx, "suspicious_processes")
+		}
+		for _, fd := range fds {
+			if fd.Name() == "1" || fd.Name() == "2" {
+				continue
+			}
+			if pipe := pipeFD(id, fd.Name()); pipe != nil {
+				returns = append(returns, pipe)
+			}
+		}
+	}
+	for _, rd := range readers {
+		for _, path := range returns {
+			if os.SameFile(rd.output, path) {
+				if peer := r.anySocket(rd.id); peer != "" {
+					return peer
+				}
+				break
+			}
 		}
 	}
 	return ""
+}
+
+// A FIFO can be replaced while still open or share a pathname across
+// mount namespaces. Compare the open objects, not their displayed paths.
+func pipeFD(pid, fd string) os.FileInfo {
+	info, err := osFS.Stat(filepath.Join("/proc", pid, "fd", fd))
+	if err != nil || info.Mode()&os.ModeNamedPipe == 0 {
+		return nil
+	}
+	return info
 }
 
 func (r *remoteShells) anySocket(pid string) string {
@@ -142,7 +197,18 @@ func (r *remoteShells) sockets(pid string) map[string]string {
 		var rows []string
 		for _, name := range []string{protocol, protocol + "6"} {
 			// A host without IPv6 has no second table.
-			data, _ := osFS.ReadFile(filepath.Join("/proc", pid, "net", name))
+			data, readErr := osFS.ReadFile(filepath.Join("/proc", pid, "net", name))
+			if readErr != nil {
+				if name != protocol && os.IsNotExist(readErr) {
+					continue
+				}
+				// A missing table might hide a root listener. Never cache
+				// a partial snapshot for the rest of the namespace.
+				if procReadFailed(readErr) {
+					markCheckIncomplete(r.ctx, "suspicious_processes")
+				}
+				return nil
+			}
 			rows = append(rows, strings.Split(string(data), "\n")...)
 		}
 		maps.Copy(peers, connectedPeers(rows))
@@ -222,4 +288,4 @@ func isNetworkRelay(exe string) bool {
 
 // netcatExec matches netcat told to run a program. The name must stand alone:
 // "rsync -e ssh" ends in the same letters.
-var netcatExec = regexp.MustCompile(`(?i)(?:^|[^\w.-])(?:nc|ncat|netcat|nc\.traditional) (?:-\S+ )*-\w*e\b`)
+var netcatExec = regexp.MustCompile(`(?:^|[^\w.-])((?:nc|ncat|netcat|nc\.traditional)) ((?:-\S+ )*)-([a-zA-Z]*)e\b`)

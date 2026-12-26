@@ -145,7 +145,16 @@ func AutoKillProcesses(ctx context.Context, cfg *config.Config, findings []alert
 			if f.Check == "suspicious_process" && strings.HasPrefix(f.Message, remoteShellMessage) {
 				return controlledRemotely(ctx, pid, exe)
 			}
-			return !isSafeProcess(exe)
+			if isSafeProcess(exe) {
+				return false
+			}
+			if f.Check == "php_suspicious_execution" {
+				// A persistent worker can start another request between
+				// the scan and the response.
+				cmdline, err := osFS.ReadFile(filepath.Join("/proc", pid, "cmdline"))
+				return err == nil && isLSPHP(exe) && suspiciousPHPPath(cmdline) != ""
+			}
+			return true
 		}); ok {
 			killed[pidInt] = true
 			actions = append(actions, action)
@@ -172,6 +181,11 @@ func killFindingProcess(ctx context.Context, f alert.Finding, pidInt int, allowE
 	err := signalProcess(ctx, pidInt, syscall.SIGKILL, func() error {
 		uid, exe = getProcessUID(pid), getProcessExe(pid)
 		if uid == "0" || uid == "" || exe == "" || !processStartedBefore(pid, f.Timestamp) || !allowExe(exe) {
+			return errProcessNotEligible
+		}
+		// Checking the connection can span a process table walk. A pidfd
+		// pins the process but cannot prevent an exec or credential change.
+		if getProcessExe(pid) != exe || getProcessUID(pid) != uid {
 			return errProcessNotEligible
 		}
 		return nil
@@ -579,8 +593,8 @@ func getProcessExe(pid string) string {
 // controlledRemotely repeats the scan's evidence for a process about to be
 // stopped: it may have moved on to other work since.
 func controlledRemotely(ctx context.Context, pid, exe string) bool {
-	cmdline, _ := osFS.ReadFile(filepath.Join("/proc", pid, "cmdline"))
-	return (&remoteShells{ctx: ctx}).peer(pid, exe, cmdline) != ""
+	cmdline, err := osFS.ReadFile(filepath.Join("/proc", pid, "cmdline"))
+	return err == nil && (&remoteShells{ctx: ctx}).peer(pid, exe, cmdline) != ""
 }
 
 // isSafeProcess reports a program from a system or panel directory. Being

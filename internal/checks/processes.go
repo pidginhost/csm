@@ -73,7 +73,17 @@ func suspiciousCmdline(cmdline string) string {
 			return s
 		}
 	}
-	return strings.TrimLeft(netcatExec.FindString(cmdline), " \t/;|&(\"'")
+	// Never copy arbitrary option values from the unredacted command
+	// line into the finding title. Keep only simple flags.
+	match := netcatExec.FindStringSubmatch(cmdline)
+	if match == nil {
+		return ""
+	}
+	flags := match[2] + "-" + match[3]
+	if strings.Trim(flags, "- nvluzk46") != "" {
+		return match[1] + " -e"
+	}
+	return match[1] + " " + flags + "e"
 }
 
 // The executable link still identifies a running file after unlink. Only
@@ -294,8 +304,11 @@ func CheckSuspiciousProcesses(ctx context.Context, cfg *config.Config, _ *state.
 			tableRead = false
 		}
 		cmdline, cmdErr := osFS.ReadFile(filepath.Join("/proc", pid, "cmdline"))
-		if procReadFailed(cmdErr) {
-			tableRead = false
+		if cmdErr != nil {
+			cmdline = nil
+			if procReadFailed(cmdErr) {
+				tableRead = false
+			}
 		}
 		cmdStr := strings.TrimRight(strings.ReplaceAll(string(cmdline), "\x00", " "), " ")
 		safeCmdStr := redactProcCommandLine(cmdline)
@@ -412,17 +425,26 @@ func procParentComm(status []byte) string {
 	return ""
 }
 
+func suspiciousPHPPath(cmdline []byte) string {
+	title := string(cmdline)
+	if strings.Contains(title, "lsphp") {
+		for _, path := range []string{"/tmp/", "/dev/shm/", "/wp-content/uploads/", "/.config/"} {
+			if strings.Contains(title, path) {
+				return path
+			}
+		}
+	}
+	return ""
+}
+
+func isLSPHP(exe string) bool {
+	return strings.HasPrefix(filepath.Base(exe), "lsphp")
+}
+
 // CheckPHPProcesses inspects running lsphp processes to detect active
-// webshell execution. Only reads /proc cmdline - zero disk I/O.
+// webshell execution.
 func CheckPHPProcesses(ctx context.Context, _ *config.Config, _ *state.Store) []alert.Finding {
 	var findings []alert.Finding
-
-	suspiciousPHPPaths := []string{
-		"/tmp/",
-		"/dev/shm/",
-		"/wp-content/uploads/",
-		"/.config/",
-	}
 
 	for _, pid := range processIDs(ctx, "php_processes") {
 		pidInt, _ := strconv.Atoi(pid)
@@ -431,46 +453,44 @@ func CheckPHPProcesses(ctx context.Context, _ *config.Config, _ *state.Store) []
 		if !ok {
 			continue
 		}
-		cmdStr := strings.ReplaceAll(string(cmdline), "\x00", " ")
+		sus := suspiciousPHPPath(cmdline)
+		if sus == "" {
+			continue
+		}
+		// A process may already be gone. Keep its observation but
+		// require a live worker before acting on it.
+		exe, err := osFS.Readlink(procExePath(pidInt))
+		if procReadFailed(err) {
+			markCheckIncomplete(ctx, "php_processes")
+			continue
+		}
+		if exe != "" && !isLSPHP(exe) {
+			continue
+		}
 		safeCmdStr := redactProcCommandLine(cmdline)
-
-		// Only check lsphp processes. The process title carries the script, but
-		// any program can have the word in its arguments.
-		if !strings.Contains(cmdStr, "lsphp") {
-			continue
-		}
-		if exe := getProcessExe(pid); exe != "" && !strings.HasPrefix(filepath.Base(exe), "lsphp") {
-			continue
-		}
-
-		for _, sus := range suspiciousPHPPaths {
-			if strings.Contains(cmdStr, sus) {
-				statusData, _ := osFS.ReadFile(filepath.Join("/proc", pid, "status"))
-				uid, uidOK := processStatusUID(statusData)
-				uidText := ""
-				var proc *processctx.ProcessContext
-				if uidOK {
-					uidText = strconv.Itoa(uid)
-					userName, account := processIdentityForUID(uid)
-					proc = &processctx.ProcessContext{
-						PID:     pidInt,
-						UID:     uid,
-						User:    userName,
-						Account: account,
-					}
-				}
-
-				findings = append(findings, alert.Finding{
-					Severity: alert.Critical,
-					Check:    "php_suspicious_execution",
-					Message:  fmt.Sprintf("PHP executing from suspicious path: %s", sus),
-					Details:  fmt.Sprintf("PID: %s, UID: %s, cmdline: %s", pid, uidText, safeCmdStr),
-					PID:      pidInt,
-					Process:  proc,
-				})
-				break
+		statusData, _ := osFS.ReadFile(filepath.Join("/proc", pid, "status"))
+		uid, uidOK := processStatusUID(statusData)
+		uidText := ""
+		var proc *processctx.ProcessContext
+		if uidOK {
+			uidText = strconv.Itoa(uid)
+			userName, account := processIdentityForUID(uid)
+			proc = &processctx.ProcessContext{
+				PID:     pidInt,
+				UID:     uid,
+				User:    userName,
+				Account: account,
 			}
 		}
+
+		findings = append(findings, alert.Finding{
+			Severity: alert.Critical,
+			Check:    "php_suspicious_execution",
+			Message:  fmt.Sprintf("PHP executing from suspicious path: %s", sus),
+			Details:  fmt.Sprintf("PID: %s, UID: %s, cmdline: %s", pid, uidText, safeCmdStr),
+			PID:      pidInt,
+			Process:  proc,
+		})
 	}
 
 	return findings

@@ -428,7 +428,7 @@ For a script requested directly under `wp-content`, PHP Shield reads the whole f
 
 - Uses request data and also runs a system command, backticks, `eval` or `assert` on a string.
 - Runs `eval` on decoded or unpacked data.
-- Calls a function whose name comes from the request, directly, through a variable or as a callback. This includes a script that checks the name against a list first.
+- Calls a function whose name comes from the request, directly, through a variable or as a callback. This includes a script that checks the name against a list first. A request that only chooses between fixed callback names does not supply the name.
 
 This is a pattern check on one file, not a sandbox. PHP Shield does not block:
 
@@ -454,6 +454,8 @@ CSM never signals a bare PID number. It takes a kernel handle on the process, ve
 
 Automatic and manual malware termination refuse a process with root credentials, including effective and saved root IDs. The separate opt-in AF_ALG reaction requires the current credentials and executable to match its recorded event.
 
+If CSM cannot read a running program's executable, it marks the PHP process scan incomplete. Before stopping a worker for a suspicious PHP path, CSM verifies that it still runs `lsphp` with a suspicious path on its command line.
+
 ### Reverse shells
 
 CSM stops a shell when it takes its commands from a network connection. It checks this again right before it sends the signal. One of these must be true:
@@ -461,7 +463,7 @@ CSM stops a shell when it takes its commands from a network connection. It check
 - The connection is the shell's own input.
 - `nc` or `socat` started the shell and holds the connection.
 - A program that uses the connection as its own input and output started the shell on a terminal.
-- The shell is interactive, and its output is the standard input of a program of the same account that holds a connection.
+- An interactive shell sends output through a pipe to a connected program under the same account. That program pipes data back to the shell, directly or through one other process under that account.
 
 CSM ignores connections over a loopback address, such as `127.0.0.1`, and connections accepted by a service that root runs. SSH sessions do not count.
 
