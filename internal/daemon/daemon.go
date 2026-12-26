@@ -4266,34 +4266,40 @@ func (d *Daemon) signatureUpdater() {
 		}
 	}
 
-	tickInterval := yamlInterval
-	if forgeEnabled && forgeInterval < tickInterval {
-		tickInterval = forgeInterval
+	var jobs []periodicJob
+	if yamlEnabled {
+		jobs = append(jobs, periodicJob{yamlInterval, d.doSignatureUpdate})
 	}
-	if !yamlEnabled {
-		tickInterval = forgeInterval
+	if forgeEnabled {
+		jobs = append(jobs, periodicJob{forgeInterval, d.doForgeUpdate})
 	}
+	runPeriodic(d.stopCh, jobs)
+}
 
-	var lastYAML, lastForge time.Time
+type periodicJob struct {
+	every time.Duration
+	run   func()
+}
 
-	ticker := time.NewTicker(tickInterval)
-	defer ticker.Stop()
-
+// runPeriodic runs every job at once and then each on its own interval,
+// measured from its last start, until stop closes.
+func runPeriodic(stop <-chan struct{}, jobs []periodicJob) {
+	due := make([]time.Time, len(jobs))
 	for {
-		now := time.Now()
-		if yamlEnabled && now.Sub(lastYAML) >= yamlInterval {
-			d.doSignatureUpdate()
-			lastYAML = now
+		var next time.Time
+		for i, job := range jobs {
+			if now := time.Now(); !now.Before(due[i]) {
+				due[i] = now.Add(job.every)
+				job.run()
+			}
+			if next.IsZero() || due[i].Before(next) {
+				next = due[i]
+			}
 		}
-		if forgeEnabled && now.Sub(lastForge) >= forgeInterval {
-			d.doForgeUpdate()
-			lastForge = now
-		}
-
 		select {
-		case <-d.stopCh:
+		case <-stop:
 			return
-		case <-ticker.C:
+		case <-time.After(time.Until(next)):
 		}
 	}
 }
