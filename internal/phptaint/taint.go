@@ -2,6 +2,7 @@ package phptaint
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -102,11 +103,11 @@ func (s taintState) raise(name string, g gradeSet) bool {
 }
 
 type taintAssignment struct {
-	target           string
-	node             ast.Vertex
-	rhs              nodeSpan
-	origins          []taintOrigin
-	dropped, yielded bool
+	target                     string
+	node                       ast.Vertex
+	rhs                        nodeSpan
+	origins                    []taintOrigin
+	dropped, yielded, computed bool
 }
 
 // taintOrigin is one input of an assignment: a variable read, another
@@ -228,7 +229,7 @@ func compileAssignments(f *scopeFacts, summaries summaryTables) (compiledAssignm
 }
 
 // inputs lists what this scope reads: variables, and the calls values knows.
-func (f *scopeFacts) inputs(values originValues, reads regionIndex) ([]positionedOrigin, bool) {
+func (f *scopeFacts) inputs(values originValues, reads regionIndex, variables []namedNodeSpan) ([]positionedOrigin, bool) {
 	out := make([]positionedOrigin, 0, len(f.varNodes)+len(f.callSites))
 	add := func(node ast.Vertex, origin taintOrigin) bool {
 		span, ok := spanOf(node)
@@ -236,7 +237,7 @@ func (f *scopeFacts) inputs(values originValues, reads regionIndex) ([]positione
 		out = append(out, positionedOrigin{nodeSpan: span, origin: origin, self: -1})
 		return ok
 	}
-	for _, variable := range f.variableReads(reads) {
+	for _, variable := range variables {
 		if origin, ok := values.read(variable); ok && !add(variable.node, origin) {
 			return nil, false
 		}
@@ -352,7 +353,10 @@ func compileOrigins(f *scopeFacts, values originValues) ([]taintAssignment, bool
 		regions = append(regions, region{a.rhs, false})
 	}
 	reads := indexRegions(regions)
-	positioned, ok := f.inputs(values, reads)
+	// appendTargets links property groups to the list head itself.
+	// Attaching them to a nested assignment would taint the whole
+	// object in ['a'=>$v] = (array)($copy=$o).
+	positioned, ok := f.inputs(values, reads, f.localReads(reads, nil))
 	if !ok {
 		return nil, false
 	}
@@ -385,7 +389,7 @@ func compileOrigins(f *scopeFacts, values originValues) ([]taintAssignment, bool
 			continue
 		}
 		assignments = append(assignments, taintAssignment{
-			target: target,
+			target: target, computed: computedProperty(reference.Expr, target),
 			origins: []taintOrigin{{
 				variable: source, assignment: -1,
 			}},
@@ -403,7 +407,7 @@ func appendAssignment(assignments []taintAssignment, node, target, expr ast.Vert
 	if !ok {
 		return nil, -1, false
 	}
-	assignments = append(assignments, taintAssignment{target: name, node: node, rhs: rhs})
+	assignments = append(assignments, taintAssignment{target: name, computed: computedProperty(target, name), node: node, rhs: rhs})
 	return assignments, len(assignments) - 1, true
 }
 
@@ -601,7 +605,8 @@ func fallbackScope(f *scopeFacts, summaries summaryTables) scopeSolution {
 	var exprs []ast.Vertex
 	var assignments []taintAssignment
 	add := func(target, expr ast.Vertex) {
-		assignments = append(assignments, taintAssignment{target: assignedTargetKey(target)})
+		name := assignedTargetKey(target)
+		assignments = append(assignments, taintAssignment{target: name, computed: computedProperty(target, name)})
 		exprs = append(exprs, expr)
 	}
 	var bound []binding
@@ -630,7 +635,7 @@ func fallbackScope(f *scopeFacts, summaries summaryTables) scopeSolution {
 		for i, a := range assignments {
 			var g gradeSet
 			if i < len(exprs) {
-				g, _ = f.exprTaint(exprs[i], result.state, summaries)
+				g, _ = f.exprTaintWithBindings(exprs[i], result.state, summaries, a.target == "")
 			}
 			for _, o := range a.origins {
 				g.add(outputs[o.assignment])
@@ -767,10 +772,29 @@ func assignedTargetKey(target ast.Vertex) string {
 // source positions, without recursing over the parsed structure. f is the
 // scope e belongs to.
 func (f *scopeFacts) exprTaint(e ast.Vertex, st taintState, summaries summaryTables) (gradeSet, bool) {
+	return f.exprTaintWithBindings(e, st, summaries, false)
+}
+
+func (f *scopeFacts) exprTaintWithBindings(e ast.Vertex, st taintState, summaries summaryTables, bindingHead bool) (gradeSet, bool) {
 	if e == nil {
 		return gradeSet{}, false
 	}
 	sub := collectScope(e)
+	if bindingHead && len(sub.assigns) > 0 {
+		// Directly nested lists supply their properties through the
+		// binding graph. Their keys still come from ordinary reads.
+		nested := map[*ast.ExprAssign]bool{}
+		work := []ast.Vertex{e}
+		for len(work) > 0 {
+			n := work[len(work)-1]
+			work = work[:len(work)-1]
+			for _, a := range walkIterable(n, expressionValue, nil) {
+				nested[a] = true
+				work = append(work, a.Expr)
+			}
+		}
+		sub.assigns = slices.DeleteFunc(sub.assigns, func(a *ast.ExprAssign) bool { return nested[a] })
+	}
 	sub.fetches = f.fetches
 	sub.properties = f.propertyKeys()
 	sub.compared = f.compared
@@ -1393,7 +1417,7 @@ func sourceLabel(sub *scopeFacts, st taintState, summaries summaryTables) (strin
 	vars := make([]string, 0, len(sub.vars)+len(sub.propNodes))
 	for _, read := range sub.variableReads(reads) {
 		if _, ok := summaries.read(read, st); ok {
-			vars = append(vars, read.name)
+			vars = append(vars, strings.TrimSuffix(read.name, "->"))
 		}
 	}
 	sort.Strings(vars)

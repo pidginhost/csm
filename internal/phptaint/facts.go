@@ -1042,6 +1042,24 @@ func (f *scopeFacts) readVarNodes() []namedNodeSpan {
 }
 
 func (f *scopeFacts) variableReads(index regionIndex) []namedNodeSpan {
+	// A list expression returns its input array, including properties
+	// exposed by an array cast. Only read groups for nodes that survived
+	// declaration filtering. A trailing separator cannot name a property.
+	var groups map[ast.Vertex]string
+	for _, a := range f.assigns {
+		if isList(a) {
+			walkIterable(a.Expr, expressionValue, func(n ast.Vertex, key string) {
+				if groups == nil {
+					groups = map[ast.Vertex]string{}
+				}
+				groups[n] = key + "->"
+			})
+		}
+	}
+	return f.localReads(index, groups)
+}
+
+func (f *scopeFacts) localReads(index regionIndex, groups map[ast.Vertex]string) []namedNodeSpan {
 	reads := make([]namedNodeSpan, 0, len(f.varNodes)+len(f.propNodes))
 	add := func(n ast.Vertex, name string) {
 		if name == "" {
@@ -1057,12 +1075,14 @@ func (f *scopeFacts) variableReads(index regionIndex) []namedNodeSpan {
 		if !f.compared[n] {
 			add(n, varName(n.Name))
 		}
+		add(n, groups[n])
 	}
 	// The embedded base variable already carries the dependency for
 	// a property whose name is not statically known.
 	keys := f.propertyKeys()
 	for _, n := range f.propNodes {
 		add(n, keys[n])
+		add(n, groups[n])
 	}
 	return reads
 }
