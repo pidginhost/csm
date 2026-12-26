@@ -190,6 +190,25 @@ func TestPHPShieldSwitchAppliesInstaller(t *testing.T) {
 
 // TestFirewallIPCommandErrors runs each case in a child process because the
 // commands exit on bad input. Nothing reaches a daemon.
+// runCLIProcess runs a command in a child process, for commands that exit. The
+// child talks to the control socket of this process, so fakeDaemon answers it.
+func runCLIProcess(t *testing.T, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
+	raw, err := json.Marshal(append([]string{"csm"}, args...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestFirewallIPCommandErrors$")
+	cmd.Env = append(os.Environ(), "CSM_TEST_CLI_ARGS="+string(raw), "CSM_TEST_CONTROL_SOCKET="+controlSocketPath)
+	var out, errOut bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	var exitErr *exec.ExitError
+	if err := cmd.Run(); err != nil && !errors.As(err, &exitErr) {
+		t.Fatal(err)
+	}
+	return cmd.ProcessState.ExitCode(), out.String(), errOut.String()
+}
+
 func TestFirewallIPCommandErrors(t *testing.T) {
 	if raw := os.Getenv("CSM_TEST_CLI_ARGS"); raw != "" {
 		var args []string
@@ -197,6 +216,9 @@ func TestFirewallIPCommandErrors(t *testing.T) {
 			t.Fatal(err)
 		}
 		os.Args = args
+		if socket := os.Getenv("CSM_TEST_CONTROL_SOCKET"); socket != "" {
+			controlSocketPath = socket
+		}
 		switch args[1] {
 		case "enable", "disable":
 			runPHPShieldSwitch(args[1], func(*Installer) error { return errors.New("apply failed") })
@@ -242,21 +264,10 @@ func TestFirewallIPCommandErrors(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
-			raw, err := json.Marshal(append([]string{"csm"}, tc.args...))
-			if err != nil {
-				t.Fatal(err)
-			}
-			cmd := exec.Command(os.Args[0], "-test.run=^TestFirewallIPCommandErrors$")
-			cmd.Env = append(os.Environ(), "CSM_TEST_CLI_ARGS="+string(raw))
-			var stdout, stderr bytes.Buffer
-			cmd.Stdout, cmd.Stderr = &stdout, &stderr
-			var exitErr *exec.ExitError
-			if err := cmd.Run(); err != nil && !errors.As(err, &exitErr) {
-				t.Fatal(err)
-			}
-			if code := cmd.ProcessState.ExitCode(); code != tc.exit || stdout.String() != tc.stdout || stderr.String() != tc.stderr {
+			code, stdout, stderr := runCLIProcess(t, tc.args...)
+			if code != tc.exit || stdout != tc.stdout || stderr != tc.stderr {
 				t.Fatalf("exit %d, stdout %q, stderr %q; want exit %d, stdout %q, stderr %q",
-					code, stdout.String(), stderr.String(), tc.exit, tc.stdout, tc.stderr)
+					code, stdout, stderr, tc.exit, tc.stdout, tc.stderr)
 			}
 		})
 	}
@@ -276,4 +287,22 @@ func TestShieldRestoreSwitchUsesConfiguredState(t *testing.T) {
 			return nil
 		})
 	})
+}
+
+func TestFirewallLookupReportsUnreadableState(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "csm.yaml")
+	if err := os.WriteFile(cfg, []byte("hostname: host.example\nstate_path: "+dir+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "firewall"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "firewall", "state.json"), []byte(`{"blocked":[`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr := runCLIProcess(t, "firewall", "lookup", "192.0.2.1", "--config", cfg)
+	if code != 1 || stdout != "" || !strings.HasPrefix(stderr, "csm: cannot read the firewall state: ") || strings.Contains(stderr, "goroutine") {
+		t.Errorf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
 }

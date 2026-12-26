@@ -30,6 +30,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Upgrades and `csm rehash` now keep a log rotation config you edited, with a warning. Your own retention settings used to be overwritten.
 - The installer now says that CSM's log is in the systemd journal. It used to name a file that never appeared.
 - The GitLab deploy script now says when it cannot reach the server. It used to stop without a message.
+- Firewall lookup, restart and confirmed apply now report an unreadable saved state. They used to crash or give no answer.
 
 ## [4.24.0] - 2026-12-26
 

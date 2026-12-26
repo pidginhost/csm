@@ -205,6 +205,8 @@ csm firewall update-geoip                        # Update the lists of the block
 csm firewall cf-status                           # Show Cloudflare IP whitelist status
 ```
 
+`csm firewall lookup` stops with an error when it cannot read the saved firewall state. `restart` and `apply-confirmed` still report that the rules were applied, and say that the counts are unavailable.
+
 `tempban` and `tempallow` take a duration such as `30m`, `4h` or `7d`. Zero, negative and out-of-range durations are refused. Use `deny` or `allow` for a permanent entry.
 
 Port-specific allow additions and removals (`allow-port`, `remove-port`) update saved state only. Run `csm firewall restart` to apply them to the kernel. The command acknowledgment states that a reload is required.

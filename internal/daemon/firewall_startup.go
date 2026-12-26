@@ -147,11 +147,14 @@ func (d *Daemon) startFirewallUsing(ops firewallStartupOps) {
 	// outcomes AND spray blocks leave the standard evidence trail.
 	SetIncidentSprayBlocker(d.applyIncidentBlock)
 
-	fwState, _ := firewall.LoadState(d.cfg.StatePath)
-	csmlog.Info("firewall active",
-		"blocked_ips", len(fwState.Blocked),
-		"allowed_ips", len(fwState.Allowed),
-	)
+	if fwState, err := firewall.LoadState(d.cfg.StatePath); err != nil {
+		csmlog.Warn("firewall active, block and allow counts unavailable", "err", err)
+	} else {
+		csmlog.Info("firewall active",
+			"blocked_ips", len(fwState.Blocked),
+			"allowed_ips", len(fwState.Allowed),
+		)
+	}
 
 	// Start Dynamic DNS resolver if configured. The same resolver
 	// loop also services hostnames listed under infra_ips so they get

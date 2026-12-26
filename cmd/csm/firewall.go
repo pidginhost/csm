@@ -776,7 +776,11 @@ func fwLookup() {
 	fwCfg := config.EffectiveFirewallConfig(cfg)
 
 	// Check block status
-	state, _ := firewall.LoadState(cfg.StatePath)
+	state, err := firewall.LoadState(cfg.StatePath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "csm: cannot read the firewall state: %v\n", err)
+		os.Exit(1)
+	}
 	for _, b := range state.Blocked {
 		if b.IP == ip {
 			ago := time.Since(b.BlockedAt).Truncate(time.Minute)

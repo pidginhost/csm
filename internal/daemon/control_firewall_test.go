@@ -165,3 +165,29 @@ func TestHandleFirewallConfirmNoPending(t *testing.T) {
 		t.Errorf("expected 'No pending' message, got %q", r.Message)
 	}
 }
+
+// The rules are live by the time the counts are read, so a bad state file
+// must not cost the operator the answer.
+func TestSavedFirewallCounts(t *testing.T) {
+	dir := t.TempDir()
+	const format = "%d blocked, %d allowed."
+	if got := savedFirewallCounts(dir, format); got != "0 blocked, 0 allowed." {
+		t.Errorf("no saved state: %q", got)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "firewall"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "firewall", "state.json")
+	if err := os.WriteFile(path, []byte(`{"allowed":[{"ip":"192.0.2.1"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := savedFirewallCounts(dir, format); got != "0 blocked, 1 allowed." {
+		t.Errorf("saved state: %q", got)
+	}
+	if err := os.WriteFile(path, []byte(`{"blocked":[`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := savedFirewallCounts(dir, format); !strings.HasPrefix(got, "Block and allow counts are unavailable: ") {
+		t.Errorf("truncated state: %q", got)
+	}
+}
