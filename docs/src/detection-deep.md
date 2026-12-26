@@ -163,6 +163,8 @@ The PHP content analysis works out which function a script calls through a varia
 
 CSM checks which argument supplies a callback and tracks replacement values before the call. A hidden decoder name on its own is not reported, because some plugins split `base64_decode`. Automatic quarantine acts on the Critical finding. The realtime monitor does not run this analysis on every write; scheduled scans do.
 
+CSM limits the work it repeats for calls nested in each other. A file built to exceed that limit is judged more strictly: request input anywhere behind a nested call counts as its argument.
+
 ### JavaScript keylogger analysis
 
 `js_keylogger_dataflow` finds JavaScript that sends keystrokes away. It uses AST data-flow analysis: it follows a key-event value until it reaches a fetch, sendBeacon, XHR, WebSocket, or resource `.src` sink. That includes flows laundered through variables, which regex rules cannot express.

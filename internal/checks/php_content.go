@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -224,7 +225,14 @@ func hasBacktickSuperglobal(code string) bool {
 	return false
 }
 
+// phpNestedScanBudget bounds the bytes one detector reads again for calls
+// nested in each other. Ordinary code stays far below it. Past it a detector
+// judges the rest of the code as one argument list, which can only report
+// more.
+const phpNestedScanBudget = 32 << 20
+
 func hasCallbackExecName(code string) bool {
+	scanned, noRequestAhead := 0, false
 	for i := 0; i < len(code); i++ {
 		if isPHPQuote(code[i]) {
 			i = skipPHPString(code, i)
@@ -269,11 +277,16 @@ func hasCallbackExecName(code string) bool {
 		if _, dangerous := callbackExecNames[callbackName]; dangerous {
 			return true
 		}
-		if _, decoder := callbackDecoderNames[callbackName]; decoder {
-			closeParen := matchingParen(code, openParen)
+		if _, decoder := callbackDecoderNames[callbackName]; decoder && !noRequestAhead {
+			closeParen := len(code)
+			if scanned < phpNestedScanBudget {
+				closeParen = matchingParen(code, openParen)
+			}
 			if containsRequestSuperglobalExpression(code[openParen:closeParen]) {
 				return true
 			}
+			noRequestAhead = closeParen == len(code)
+			scanned += closeParen - openParen
 		}
 		i = nameEnd - 1
 	}
@@ -996,7 +1009,8 @@ func phpUseStatementImportsFunction(code string, from int) bool {
 // Walks the source skipping string literals so a documentation example in a
 // string does not trip, then inspects the literal first argument of each call.
 func hasPregReplaceEvalWithRequest(code string) bool {
-	searchFrom := 0
+	searchFrom, scanned := 0, 0
+	var anyVariable map[string]struct{}
 	for {
 		callStart, openParen, closeParen, ok := nextStandalonePHPCall(code, searchFrom, pregReplaceCallName)
 		if !ok {
@@ -1007,13 +1021,39 @@ func hasPregReplaceEvalWithRequest(code string) bool {
 			searchFrom = nextSearchOffset(closeParen, len(code))
 			continue
 		}
-		tainted := requestTaintedVariablesBefore(code, callStart)
+		var tainted map[string]struct{}
+		if scanned < phpNestedScanBudget {
+			tainted = requestTaintedVariablesBefore(code, callStart)
+			scanned += callStart
+		} else {
+			if anyVariable == nil {
+				anyVariable = variablesBesideRequestInput(code)
+			}
+			tainted = anyVariable
+		}
 		if pregReplacementReadsRequest(args[1], tainted) || phpExpressionReadsRequest(args[2], tainted) {
 			return true
 		}
 		searchFrom = nextSearchOffset(closeParen, len(code))
 	}
 	return false
+}
+
+// variablesBesideRequestInput returns every variable name in code that reads
+// request input at all: a superset of what can be tainted anywhere in it.
+func variablesBesideRequestInput(code string) map[string]struct{} {
+	names := map[string]struct{}{}
+	if !containsRequestSuperglobalExpression(code) {
+		return names
+	}
+	for i := 0; i < len(code); i++ {
+		if code[i] == '$' {
+			if name, _, ok := readPHPVariableName(code, i); ok {
+				names[name] = struct{}{}
+			}
+		}
+	}
+	return names
 }
 
 func pregPatternArgumentHasEvalModifier(expr string) bool {
@@ -1425,15 +1465,141 @@ func phpCodeRegions(src string) string {
 	return b.String()
 }
 
-// A block comment must end at its first terminator; letting it cross that
-// terminator can turn a concatenated variable name into a superglobal.
-const phpGapRe = `(?:[ \t\r\n\v\f]|/\*[^*]*\*+(?:[^/*][^*]*\*+)*/|(?://|#)[^\r\n]*(?:\r\n|[\r\n]))*`
+var reSuperglobalName = regexp.MustCompile(`^(?:'_(?:GET|POST|REQUEST|COOKIE|FILES|SERVER|ENV|SESSION)'|"_(?:GET|POST|REQUEST|COOKIE|FILES|SERVER|ENV|SESSION)")`)
 
-const superglobalNameRe = `('_(?:GET|POST|REQUEST|COOKIE|FILES|SERVER|ENV|SESSION)'|"_(?:GET|POST|REQUEST|COOKIE|FILES|SERVER|ENV|SESSION)")`
+// phpGaps finds where a run of whitespace and comments ends. It reads each
+// comment once, however many aliases could open before or inside it.
+type phpGaps struct {
+	code        string
+	after       map[int]int // end of the gap that goes on behind a comment
+	line, block gapSearch
+}
 
-var reSuperglobalAlias = regexp.MustCompile(
-	`^(?:\$\{` + phpGapRe + superglobalNameRe + phpGapRe + `\}` +
-		`|\$GLOBALS` + phpGapRe + `\[` + phpGapRe + superglobalNameRe + phpGapRe + `\])`)
+// gapSearch remembers that the first terminator behind from is at to.
+type gapSearch struct{ from, to int }
+
+func (s *gapSearch) find(code string, i int, terminators ...string) int {
+	if i < s.from || i > s.to {
+		s.from, s.to = i, len(code)
+		for _, t := range terminators {
+			if n := strings.Index(code[i:s.to], t); n >= 0 {
+				s.to = i + n
+			}
+		}
+	}
+	return s.to
+}
+
+func (g *phpGaps) end(i int) int {
+	var behind []int
+	for {
+		i = skipPHPWhitespace(g.code, i)
+		next := g.commentEnd(i)
+		if next < 0 {
+			break
+		}
+		if end, known := g.after[next]; known {
+			i = end
+			break
+		}
+		behind = append(behind, next)
+		i = next
+	}
+	for _, next := range behind {
+		g.after[next] = i
+	}
+	return i
+}
+
+// commentEnd returns the offset behind the comment at i, or -1. A block
+// comment must end at its first terminator; letting it cross that terminator
+// can turn a concatenated variable name into a superglobal.
+func (g *phpGaps) commentEnd(i int) int {
+	rest := g.code[i:]
+	switch {
+	case strings.HasPrefix(rest, "/*"):
+		if end := g.block.find(g.code, i+2, "*/"); end < len(g.code) {
+			return end + 2
+		}
+	case strings.HasPrefix(rest, "#"), strings.HasPrefix(rest, "//"):
+		if end := g.line.find(g.code, i, "\n", "\r"); end < len(g.code) {
+			return end + 1
+		}
+	}
+	return -1
+}
+
+// superglobalAliasAt reads ${'_GET'} or $GLOBALS['_GET'] at i, and returns the
+// bounds of its quoted name and its end.
+func superglobalAliasAt(g *phpGaps, i int) (nameStart, nameEnd, end int, ok bool) {
+	closer := byte('}')
+	nameStart = i + len("${")
+	if !strings.HasPrefix(g.code[i:], "${") {
+		closer = ']'
+		nameStart = g.end(i + len("$GLOBALS"))
+		if nameStart >= len(g.code) || g.code[nameStart] != '[' {
+			return 0, 0, 0, false
+		}
+		nameStart++
+	}
+	nameStart = g.end(nameStart)
+	name := reSuperglobalName.FindString(g.code[nameStart:])
+	if name == "" {
+		return 0, 0, 0, false
+	}
+	nameEnd = nameStart + len(name)
+	end = g.end(nameEnd)
+	if end >= len(g.code) || g.code[end] != closer {
+		return 0, 0, 0, false
+	}
+	return nameStart, nameEnd, end + 1, true
+}
+
+// phpHeredocEnds indexes the closing lines of every heredoc label in code. It
+// answers as phpHeredocEnd does, without reading the body again for heredocs
+// nested in each other.
+type phpHeredocEnds map[string][]int
+
+func indexPHPHeredocEnds(code string) phpHeredocEnds {
+	ends := phpHeredocEnds{}
+	for i := 0; ; i++ {
+		n := strings.Index(code[i:], "<<<")
+		if n < 0 {
+			break
+		}
+		i += n
+		if label, _, ok := phpHeredocOpen(code, i); ok {
+			ends[label] = nil
+		}
+	}
+	if len(ends) == 0 {
+		return ends
+	}
+	for i := 0; i < len(code); i++ {
+		for i < len(code) && (code[i] == ' ' || code[i] == '\t') {
+			i++
+		}
+		start := i
+		for i < len(code) && isPHPIdentifierPart(code[i]) {
+			i++
+		}
+		if closing, ok := ends[code[start:i]]; ok {
+			ends[code[start:i]] = append(closing, i)
+		}
+		for i < len(code) && code[i] != '\n' && code[i] != '\r' {
+			i++
+		}
+	}
+	return ends
+}
+
+func (e phpHeredocEnds) find(code string, bodyStart int, label string) int {
+	closing := e[label]
+	if n := sort.SearchInts(closing, bodyStart+1); n < len(closing) {
+		return closing[n]
+	}
+	return len(code)
+}
 
 // canonicalSuperglobalAliases exposes literal superglobal aliases to the
 // request-input heuristics. Literal data and comments stay unchanged, including
@@ -1449,6 +1615,8 @@ func canonicalSuperglobalAliases(code string) string {
 		end   int
 	}
 	modes := []mode{{}}
+	gaps := phpGaps{code: code, after: map[int]int{}}
+	heredocs := indexPHPHeredocEnds(code)
 	var out []byte
 	for i := 0; i < len(code); {
 		current := modes[len(modes)-1]
@@ -1476,7 +1644,7 @@ func canonicalSuperglobalAliases(code string) string {
 			}
 		} else {
 			if label, body, ok := phpHeredocOpen(code, i); ok {
-				end := phpHeredocEnd(code, body, label)
+				end := heredocs.find(code, body, label)
 				if strings.Contains(code[i:body], "'") {
 					i = end
 				} else {
@@ -1516,21 +1684,17 @@ func canonicalSuperglobalAliases(code string) string {
 			}
 		}
 		if code[i] == '$' && (strings.HasPrefix(code[i:], "${") || strings.HasPrefix(code[i:], "$GLOBALS")) {
-			if m := reSuperglobalAlias.FindStringSubmatchIndex(code[i:]); m != nil {
-				nameStart, nameEnd := m[2], m[3]
-				if nameStart < 0 {
-					nameStart, nameEnd = m[4], m[5]
-				}
-				name := "$" + code[i+nameStart+1:i+nameEnd-1]
+			if nameStart, nameEnd, aliasEnd, ok := superglobalAliasAt(&gaps, i); ok {
+				name := "$" + code[nameStart+1:nameEnd-1]
 				if out == nil {
 					out = []byte(code)
 				}
-				start, end := i, i+m[1]
+				start, end := i, aliasEnd
 				at := end - len(name)
 				if len(modes) > 1 {
 					// Retain interpolation delimiters so later string masking
 					// cannot mistake nested quotes for the outer closing quote.
-					start, end = i+nameStart, i+nameEnd
+					start, end = nameStart, nameEnd
 					at = start
 				} else {
 					for strings.ContainsAny(code[at:at+len(name)], "\r\n") {
@@ -1543,7 +1707,7 @@ func canonicalSuperglobalAliases(code string) string {
 					}
 				}
 				copy(out[at:], name)
-				i += m[1]
+				i = aliasEnd
 				continue
 			}
 			if inString {
@@ -2969,6 +3133,7 @@ type hexNameAssignment struct {
 	hexEscapes int
 	concatOps  int
 	pos        int
+	lastPos    int // highest pos up to this assignment
 }
 
 func hasCallUserFuncHexNameBuild(content string) bool {
@@ -2980,7 +3145,7 @@ func hasCallUserFuncHexNameBuild(content string) bool {
 		if !ok {
 			return false
 		}
-		arg, argOK := firstPHPCallArgument(code, openParen+1)
+		arg, argOK := firstPHPCallArgument(code[:nextSearchOffset(closeParen, len(code))], openParen+1)
 		if argOK && phpExprHasHexNameBuild(arg) {
 			return true
 		}
@@ -2993,47 +3158,91 @@ func hasCallUserFuncHexNameBuild(content string) bool {
 	}
 }
 
+// findHexNameAssignments lists the assignments to each variable in source
+// order. One pass serves nested assignments too: each one ends where the
+// bracket level it started in ends its expression.
 func findHexNameAssignments(code string) map[string][]hexNameAssignment {
-	assignments := map[string][]hexNameAssignment{}
+	type parsed struct {
+		hexNameAssignment
+		variable             string
+		directAssign, append bool
+	}
+	var found []parsed
+	open := [][]int{nil} // unfinished assignments of each bracket level
+	hexEscapes, concatOps := 0, 0
+	finish := func(end int) {
+		level := &open[len(open)-1]
+		for _, k := range *level {
+			found[k].hexEscapes = hexEscapes - found[k].hexEscapes
+			found[k].concatOps = concatOps - found[k].concatOps
+			found[k].pos = end
+		}
+		*level = (*level)[:0]
+	}
 	for i := 0; i < len(code); i++ {
 		if isPHPQuote(code[i]) {
-			i = skipPHPString(code, i)
+			end := skipPHPString(code, i)
+			if code[i] == '"' {
+				hexEscapes += countPHPStringHexEscapes(code[i : end+1])
+			}
+			i = end
 			continue
 		}
-		if code[i] != '$' {
-			continue
-		}
-		variable, next, ok := readPHPVariableName(code, i)
-		if !ok {
-			continue
-		}
-		j := skipPHPWhitespace(code, next)
-		opLen, directAssign, appendAssign, ok := phpAssignmentOperator(code, j)
-		if !ok {
+		switch code[i] {
+		case '.':
+			concatOps++
+		case '(', '[', '{':
+			open = append(open, nil)
+		case ')', ']', '}':
+			finish(i)
+			if len(open) > 1 {
+				open = open[:len(open)-1]
+			}
+		case ';', ',':
+			finish(i)
+		case '$':
+			variable, next, ok := readPHPVariableName(code, i)
+			if !ok {
+				continue
+			}
 			i = next - 1
-			continue
+			j := skipPHPWhitespace(code, next)
+			opLen, directAssign, appendAssign, ok := phpAssignmentOperator(code, j)
+			if !ok {
+				continue
+			}
+			i = skipPHPWhitespace(code, j+opLen) - 1
+			if appendAssign {
+				concatOps++ // the dot of ".=" counts for the assignment around it
+			}
+			level := &open[len(open)-1]
+			*level = append(*level, len(found))
+			found = append(found, parsed{
+				hexNameAssignment: hexNameAssignment{hexEscapes: hexEscapes, concatOps: concatOps},
+				variable:          variable,
+				directAssign:      directAssign,
+				append:            appendAssign,
+			})
 		}
+	}
+	for len(open) > 0 {
+		finish(len(code))
+		open = open[:len(open)-1]
+	}
 
-		exprStart := skipPHPWhitespace(code, j+opLen)
-		exprEnd := phpExpressionEnd(code, exprStart)
-		hexEscapes := 0
-		concatOps := 0
-		if directAssign || appendAssign {
-			hexEscapes = countPHPStringHexEscapes(code[exprStart:exprEnd])
-			concatOps = countPHPConcatOperators(code[exprStart:exprEnd])
+	assignments := map[string][]hexNameAssignment{}
+	for _, a := range found {
+		prev := lastHexNameAssignment(assignments[a.variable])
+		switch {
+		case a.append:
+			a.hexEscapes += prev.hexEscapes
+			a.concatOps += prev.concatOps + 1
+		case !a.directAssign:
+			a.hexEscapes, a.concatOps = 0, 0
 		}
-		if appendAssign {
-			prev := lastHexNameAssignment(assignments[variable])
-			hexEscapes += prev.hexEscapes
-			concatOps += prev.concatOps + 1
-		}
-		assignments[variable] = append(assignments[variable], hexNameAssignment{
-			obfuscated: phpExprCountsHaveHexNameBuild(hexEscapes, concatOps),
-			hexEscapes: hexEscapes,
-			concatOps:  concatOps,
-			pos:        exprEnd,
-		})
-		i = next - 1
+		a.obfuscated = phpExprCountsHaveHexNameBuild(a.hexEscapes, a.concatOps)
+		a.lastPos = max(a.pos, prev.lastPos)
+		assignments[a.variable] = append(assignments[a.variable], a.hexNameAssignment)
 	}
 	return assignments
 }
@@ -3068,16 +3277,8 @@ func lastHexNameAssignment(assignments []hexNameAssignment) hexNameAssignment {
 }
 
 func hexNameBuildAt(assignments []hexNameAssignment, callPos int) bool {
-	var last hexNameAssignment
-	found := false
-	for _, assignment := range assignments {
-		if assignment.pos > callPos {
-			break
-		}
-		last = assignment
-		found = true
-	}
-	return found && last.obfuscated
+	n := sort.Search(len(assignments), func(k int) bool { return assignments[k].lastPos > callPos })
+	return n > 0 && assignments[n-1].obfuscated
 }
 
 func singlePHPVariableExpr(expr string) (string, bool) {
@@ -3134,9 +3335,13 @@ func countPHPConcatOperators(expr string) int {
 	return count
 }
 
+// phpCallUserFuncTargetArgs returns the callable of each call_user_func call.
+// Once nested calls spend the scan budget, the whole line stands for the
+// callables in it.
 func phpCallUserFuncTargetArgs(line string) []string {
 	lower := strings.ToLower(line)
 	var args []string
+	scanned := 0
 	for _, name := range []string{"call_user_func_array", "call_user_func"} {
 		searchFrom := 0
 		for {
@@ -3154,8 +3359,15 @@ func phpCallUserFuncTargetArgs(line string) []string {
 			if i >= len(line) || line[i] != '(' {
 				continue
 			}
-			if arg, ok := firstPHPCallArgument(line, i+1); ok {
+			if scanned >= phpNestedScanBudget {
+				return append(args, line)
+			}
+			arg, ok := firstPHPCallArgument(line, i+1)
+			if ok {
 				args = append(args, arg)
+				scanned += len(arg)
+			} else {
+				scanned += len(line) - i
 			}
 		}
 	}

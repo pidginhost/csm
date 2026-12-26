@@ -19,6 +19,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Email AV now scans a message that is itself one named attachment, also when it is labelled as plain text.
 - Email AV now unpacks and scans the attachments of messages that are themselves attached to a mail.
 - WordPress database checks now find an injected script behind any number of harmless ones, and one endless site can no longer hold up the others.
+- A small crafted PHP file can no longer hold up scans for minutes, and is still checked in full.
 
 ### Fixed
 
