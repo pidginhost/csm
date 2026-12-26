@@ -37,6 +37,7 @@ var libraryLowPaths = []string{
 	"smarty/smarty-4.5.4/libs/sysplugins/smarty_internal_cacheresource_file.php",
 	"smarty/smarty-4.5.4/libs/sysplugins/smarty_template_compiled.php",
 	"woocommerce/woocommerce/src/Internal/ReceiptRendering/ReceiptRenderingEngine.php",
+	"wp-cli/wp-cli-2.11.0/php/WP_CLI/Runner.php",
 }
 
 // libraryGaps are the files the analyzer cannot finish, by status.

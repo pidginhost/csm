@@ -93,7 +93,8 @@ type scopeFacts struct {
 	assigns    []*ast.ExprAssign
 	references []*ast.ExprAssignReference
 	concats    []*ast.ExprAssignConcat
-	returns    []*ast.StmtReturn
+	loops      []*ast.StmtForeach
+	returns    []*ast.StmtReturn // and what a generator yields
 	funcs      []*ast.StmtFunction
 	methods    []*ast.StmtClassMethod
 	// closures and arrowFuncs hold every closure and arrow function found in

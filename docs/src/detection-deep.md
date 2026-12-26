@@ -1564,7 +1564,7 @@ Separately from the outcome, an analyzed file can still report reduced precision
 - `compact()`
 - variable variables
 - a call dispatched through a value
-- an assignment target the analyzer cannot name
+- an assignment or `foreach` target the analyzer cannot name
 - a call to a function in the same file with unpacked arguments that cannot be matched, or with arguments passed by reference
 - functions in the same file that call each other in a circle
 - a value a closure or arrow function captures from its enclosing scope

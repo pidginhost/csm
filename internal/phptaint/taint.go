@@ -296,6 +296,10 @@ func compileOrigins(f *scopeFacts, values originValues) ([]taintAssignment, bool
 		return nil, false
 	}
 	forwardCount := len(assignments)
+	assignments, heads, ok := f.appendLoopHeads(assignments)
+	if !ok {
+		return nil, false
+	}
 	positioned, ok := f.inputs(values)
 	if !ok {
 		return nil, false
@@ -330,7 +334,7 @@ func compileOrigins(f *scopeFacts, values originValues) ([]taintAssignment, bool
 			}},
 		})
 	}
-	return assignments, true
+	return appendLoopTargets(assignments, heads), true
 }
 
 func appendAssignment(assignments []taintAssignment, node, target, expr ast.Vertex) ([]taintAssignment, int, bool) {
@@ -534,6 +538,9 @@ func taintedLocalsFallback(f *scopeFacts, summaries summaryTables) taintState {
 			if g, tainted := f.exprTaint(assignment.Expr, st, summaries); tainted {
 				changed = st.raise(assignedTargetKey(assignment.Var), g) || changed
 			}
+		}
+		for _, loop := range f.loops {
+			changed = f.raiseLoop(loop, st, summaries) || changed
 		}
 		if !changed {
 			return st
@@ -1012,7 +1019,7 @@ func hasDroppedCapture(
 }
 
 // unresolvableAssignRHS returns the right-hand-side expression of every
-// assignment (=, =&, .=) in f whose target assignedTargetKey cannot resolve
+// assignment (=, =&, .=, foreach) in f whose target assignedTargetKey cannot resolve
 // to a taint-state key: a method-call result mid-chain (`$a->b()->c = X`),
 // a static property (`Foo::$cache = X`), a list()/[] destructuring target,
 // or a variable-variable base. This is a purely structural scan (no taint
@@ -1043,6 +1050,12 @@ func unresolvableAssignRHS(ctx context.Context, f *scopeFacts) ([]ast.Vertex, er
 		if assignedTargetKey(a.Var) == "" {
 			out = append(out, a.Expr)
 		}
+	}
+	for _, loop := range f.loops {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		out = append(out, unnamedLoopParts(loop)...)
 	}
 	return out, nil
 }
