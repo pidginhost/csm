@@ -14,7 +14,7 @@ const (
 	kernelID     = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	kernelLookup = "image ls --quiet --no-trunc --filter label=csm.kernel.job=42 " + kernelImage + "\n"
 	kernelRemove = "image rm --no-prune " + kernelID + "\n"
-	kernelPrune  = "builder prune --force --all --keep-storage 10gb\n"
+	kernelPrune  = "builder prune --force --all --max-used-space 10gb\n"
 )
 
 // A failed lookup can still produce output, which must never authorize removal.

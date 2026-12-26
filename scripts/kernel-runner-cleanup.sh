@@ -57,5 +57,5 @@ else
   note "could not verify the local image for this job"
 fi
 
-docker builder prune --force --all --keep-storage 10gb >/dev/null || note "could not limit the Docker build cache"
+docker builder prune --force --all --max-used-space 10gb >/dev/null || note "could not limit the Docker build cache"
 exit 0
