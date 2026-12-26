@@ -1890,7 +1890,7 @@ CSM processes queued writes before a refresh. If a live finding has been deliver
 - retries a refresh finding if the alert queue was full
 - always evaluates the bytes it read for its digest, not a later read
 
-When several replacements affect the same path, CSM reports the most severe change with the process that made it. A scheduled check covers only the content it read. Separate permission changes remain visible even when the bytes stay the same.
+When several replacements affect the same path, CSM reports the most severe change with the process that made it. For example, a non-root process that undoes a control panel account update raises a Critical alert. A scheduled check covers only the content it read. Separate permission changes remain visible even when the bytes stay the same.
 
 #### A file written in many steps
 
