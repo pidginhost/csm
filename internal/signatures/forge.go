@@ -64,8 +64,12 @@ func ForgeUpdateFromURL(rulesDir, tier, currentVersion, signingKey, downloadURL 
 		return "", 0, fmt.Errorf("checking YARA Forge release: %w", err)
 	}
 
+	outFile := filepath.Join(rulesDir, fmt.Sprintf("yara-forge-%s.yar", tier))
 	if latestTag == currentVersion {
-		return currentVersion, 0, nil
+		// The recorded version outlives the file it describes.
+		if info, err := os.Stat(outFile); err == nil && info.Mode().IsRegular() {
+			return currentVersion, 0, nil
+		}
 	}
 
 	zipURL := forgeDownloadURL(downloadURL, tier, latestTag)
@@ -88,7 +92,6 @@ func ForgeUpdateFromURL(rulesDir, tier, currentVersion, signingKey, downloadURL 
 		return "", 0, fmt.Errorf("extracting YARA Forge rules: %w", err)
 	}
 
-	outFile := filepath.Join(rulesDir, fmt.Sprintf("yara-forge-%s.yar", tier))
 	outFileExisted := false
 	if _, err := os.Stat(outFile); err == nil {
 		outFileExisted = true

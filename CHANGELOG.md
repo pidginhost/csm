@@ -27,6 +27,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Scan jobs started after a reload now use the new thresholds, ignore paths and retention without a daemon restart.
 - SPF and DMARC rejection findings now name the sender's domain instead of the recipient's or the forwarding mailbox's.
 - A YARA Forge update that does not load now leaves the host with its previous Forge rules instead of none.
+- Missing YARA Forge rules are downloaded again at the next update instead of staying absent until a newer release.
 
 ## [4.24.0] - 2026-12-26
 
