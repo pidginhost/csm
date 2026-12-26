@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -248,6 +249,9 @@ func (d *DynDNSResolver) resolveHost(ctx context.Context, host string) {
 	// Keep failed removals tracked so the next DNS refresh retries them.
 	for _, ip := range oldIPs {
 		if !newSet[ip] {
+			if d.heldByOtherHost(host, ip) {
+				continue
+			}
 			if err := d.engine.RemoveAllowIPBySource(ip, SourceDynDNS); err != nil {
 				successIPs = append(successIPs, ip)
 				fmt.Fprintf(os.Stderr, "dyndns: error removing %s (%s): %v\n", ip, host, err)
@@ -291,6 +295,19 @@ func (d *DynDNSResolver) resolveHost(ctx context.Context, host string) {
 
 	// Successful resolution: clear any guard state.
 	d.updateGuardSuccess(host)
+}
+
+// heldByOtherHost reports whether another host tracks ip. The allow is shared,
+// so it goes only when the last host moves away.
+func (d *DynDNSResolver) heldByOtherHost(host, ip string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for other, ips := range d.resolved {
+		if other != host && slices.Contains(ips, ip) {
+			return true
+		}
+	}
+	return false
 }
 
 // updateGuardSuccess marks a host as successfully resolved in the guard state.
