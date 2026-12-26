@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/pidginhost/csm/internal/mysqlclient"
@@ -13,6 +14,10 @@ import (
 
 // spamPostIDRe guards the ID list interpolated into DELETE statements.
 var spamPostIDRe = regexp.MustCompile(`^[0-9]+$`)
+
+// storedSessionsRe reads how many sessions a serialized session_tokens value
+// holds. The sessions themselves can run far past the part CSM reads.
+var storedSessionsRe = regexp.MustCompile(`^a:([0-9]{1,9}):\{`)
 
 // DBCleanResult describes the outcome of a database cleanup operation.
 type DBCleanResult struct {
@@ -155,8 +160,10 @@ func DBRevokeUser(account string, userID int, demote, preview bool) DBCleanResul
 		return result
 	}
 	sessionCount := 0
-	if len(sessLines) > 0 && sessLines[0] != "" {
-		sessionCount = strings.Count(sessLines[0], `"expiration"`)
+	if len(sessLines) > 0 {
+		if m := storedSessionsRe.FindStringSubmatch(sessLines[0]); m != nil {
+			sessionCount, _ = strconv.Atoi(m[1])
+		}
 	}
 	result.Details = append(result.Details, fmt.Sprintf("Active sessions: %d", sessionCount))
 

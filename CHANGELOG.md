@@ -25,6 +25,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Automatic database cleanup now acts on the site named in the finding when sites share a database, including secondary sites of a WordPress network.
 - CSM no longer reports WordPress sessions on a hijacked site as revoked when the database refused, and names the users who stay logged in.
 - After a crash or a full disk cuts an action log entry short, the next action stays readable in `csm actions`.
+- `csm db-clean --revoke-user` now counts every open session of the user, not only the first.
 
 ## [4.24.0] - 2026-12-26
 

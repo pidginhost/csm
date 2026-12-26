@@ -304,6 +304,37 @@ $table_prefix = 'wp_';
 	}
 }
 
+func TestDBRevokeUser_CountsEverySession(t *testing.T) {
+	withMockOS(t, wpConfigFixture(t, "alice",
+		"<?php define('DB_NAME','alice_wp'); define('DB_USER','site'); define('DB_PASSWORD','p'); $table_prefix='wp_';"))
+	withSiteLogin(t, nil)
+	session := `s:64:"` + strings.Repeat("a", 64) + `";a:4:{s:10:"expiration";i:1800000000;s:2:"ip";s:12:"198.51.100.9";s:2:"ua";s:60:"` +
+		strings.Repeat("u", 60) + `";s:5:"login";i:1700000000;}`
+	for stored, want := range map[string]int{
+		"a:3:{" + strings.Repeat(session, 3) + "}":   3,
+		"a:12:{" + strings.Repeat(session, 12) + "}": 12,
+		"a:0:{}": 0,
+		"":       0,
+		"junk":   0,
+	} {
+		mysqlclient.SetPerAccountQueryForTest(func(_ context.Context, _ mysqlclient.Creds, query string, _ ...any) ([]string, error) {
+			switch {
+			case strings.HasPrefix(query, "SELECT user_login"):
+				return []string{"editor\te@example.com"}, nil
+			case strings.HasPrefix(query, "SELECT LEFT(meta_value, 200)"):
+				return []string{stored[:min(len(stored), 200)]}, nil
+			}
+			return []string{stored}, nil
+		})
+		res := DBRevokeUser("alice", 1, false, true)
+		if !res.Success || !slices.Contains(res.Details, fmt.Sprintf("Active sessions: %d", want)) ||
+			!strings.Contains(res.Message, fmt.Sprintf("Would revoke %d sessions", want)) {
+			t.Errorf("%.8s: result %+v, want %d sessions", stored, res, want)
+		}
+	}
+	mysqlclient.SetPerAccountQueryForTest(nil)
+}
+
 func TestDBRevokeUser_UserNotFound(t *testing.T) {
 	wpCfg := `<?php
 define( 'DB_NAME', 'revokedb2' );
