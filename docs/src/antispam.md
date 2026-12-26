@@ -1227,6 +1227,8 @@ What the account already contributed stays until the cluster expires or an opera
 
 Folders absent for 90 days are forgotten with their pending reports. Unresolved accounts, unreadable homes, incomplete mailbox lists and unsafe or unreadable folders keep their state until they can be checked again.
 
+cPanel's own `system` record has no system user, so it does not count as an unresolved account.
+
 Links in an account's `etc` directory, such as cPanel's Roundcube database link, are not mail domains. CSM does not follow them and they do not hold back this cleanup.
 
 #### Reports that fail

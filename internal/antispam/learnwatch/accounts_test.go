@@ -76,6 +76,28 @@ func TestAccountsSkipsMissingPasswd(t *testing.T) {
 	}
 }
 
+// Only cPanel's own record may lack a system user. A line for it that cannot
+// be read could still name a UID in use.
+func TestAccountsSystemRecord(t *testing.T) {
+	for _, tc := range []struct {
+		name, line string
+		accounts   []Account
+		skips      []Skip
+	}{
+		{name: "no user"},
+		{name: "similar user", line: "systemd:x:900:900::/:/bin/false\nnosystem:x:901:901::/:/bin/false\n"},
+		{name: "unreadable user", line: "system:x:bad:1009::/home/system:/bin/bash\n", skips: []Skip{{Name: "system", Reason: SkipNoPasswd}}},
+		{name: "real user", line: "system:x:1009:1009::/home/system:/bin/bash\n", accounts: []Account{{Name: "system", UID: 1009, GID: 1009, Home: "/home/system"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, skips, err := Accounts(fakeSource{users: []string{"system"}, passwd: tc.line + passwd})
+			if err != nil || !slices.Equal(got, tc.accounts) || !slices.Equal(skips, tc.skips) {
+				t.Fatalf("accounts %+v, skips %+v, error %v", got, skips, err)
+			}
+		})
+	}
+}
+
 func TestAccountsSkipsRootAndRelativeHome(t *testing.T) {
 	got, skips := accountsOf(t, "tenant3", "tenant4", "tenant5", "tenant6")
 	if len(got) != 0 {
