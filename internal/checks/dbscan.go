@@ -942,6 +942,7 @@ func checkWPOptions(user string, creds wpDBCreds, prefix string) []alert.Finding
 	retireMissing := batch.ScriptInventory(site)
 	lines = runMySQLQuery(creds, query)
 	canRetire := len(lines) < 20
+	srcComplete := creds.queryState == nil || !creds.queryState.failed
 	// An SVG script loads href instead. Asked separately, so that a large
 	// result here cannot cost the rows above.
 	query = fmt.Sprintf(
@@ -951,8 +952,7 @@ func checkWPOptions(user string, creds wpDBCreds, prefix string) []alert.Finding
 	if len(svg) >= 20 {
 		markCheckIncomplete(creds.queryCtx, "db_content")
 	}
-	queryComplete := creds.queryState == nil || !creds.queryState.failed
-	complete := queryComplete && len(svg) < 20
+	complete := len(svg) < 20 && (creds.queryState == nil || !creds.queryState.failed)
 	lines = append(lines, svg...)
 	firstSeen := storeFirstSeen(site)
 	storedKnown := store.Global().StoredScriptsKnown(site)
@@ -1013,9 +1013,9 @@ func checkWPOptions(user string, creds wpDBCreds, prefix string) []alert.Finding
 				retireMissing()
 			}
 		}
-	} else if queryComplete {
-		// A site can keep the SVG page full for good. That must not hold
-		// back reports of new hosts.
+	} else if srcComplete {
+		// A site can keep the SVG page full, or too large to read, for
+		// good. That must not hold back reports of new hosts.
 		if sdb := store.Global(); sdb != nil {
 			_ = sdb.FinishExternalScriptBaseline(site, time.Now())
 		}

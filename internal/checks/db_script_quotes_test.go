@@ -309,7 +309,7 @@ func TestStoredScriptAddresses(t *testing.T) {
 func TestStoredScriptWhitespaceIsNotAHost(t *testing.T) {
 	for value, want := range map[string][]string{
 		`{"html":"<script src='https://cdn\\n.example.com/a.js'></script>"}`:     {"cdn.example.com"},
-		`{"html":"<script src='https://www.google.\ncom/a.js'></script>"}`:       nil,
+		`{"html":"<script src='https://www.google.\ncom/a.js'></script>"}`:       {"www.google"},
 		`{"html":"<script src='https://\ncdn.example.com/a.js'></script>"}`:      {"cdn.example.com"},
 		`{"html":"<script src='//cdn.example.co\nm/a.js'></script>"}`:            {"cdn.example.com"},
 		`<script src='\\news.example.com\a.js'></script>`:                        {"news.example.com"},
@@ -408,7 +408,7 @@ func TestStoredScriptInventoryAfterFailedSVGQuery(t *testing.T) {
 	}
 }
 
-func TestFailedScriptQueryLeavesInventoryUnfinished(t *testing.T) {
+func TestFailedScriptQueryInventory(t *testing.T) {
 	for _, mode := range []string{"regular", "batch"} {
 		for _, failed := range []string{"src", "svg"} {
 			t.Run(mode+"/"+failed, func(t *testing.T) {
@@ -440,10 +440,13 @@ func TestFailedScriptQueryLeavesInventoryUnfinished(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				if !creds.queryState.failed || db.StoredScriptsKnown(site) {
-					t.Fatalf("failed %s query did not leave inventory unfinished", failed)
+				// One oversized SVG option must not hold back reports of new
+				// hosts for good.
+				finished := mode == "regular" && failed == "svg"
+				if !creds.queryState.failed || db.StoredScriptsKnown(site) != finished {
+					t.Fatalf("failed %s query: inventory finished=%t, want %t", failed, !finished, finished)
 				}
-				if isNew, err := db.MarkExternalScriptSeen(site, "widget_text", "probe.example.com", time.Now()); err != nil || isNew {
+				if isNew, err := db.MarkExternalScriptSeen(site, "widget_text", "probe.example.com", time.Now()); err != nil || isNew != finished {
 					t.Fatalf("first host after failure: new=%t, err=%v", isNew, err)
 				}
 			})
@@ -512,6 +515,44 @@ func TestShortNumbersInScriptAddresses(t *testing.T) {
 	} {
 		if extractMaliciousScriptURL(value) == "" || !hasMaliciousExternalScriptInPost(value) {
 			t.Errorf("missed %s", value)
+		}
+	}
+}
+
+// A number is a folder only behind a single escaped slash.
+func TestNumberHostsBeforeAnEscape(t *testing.T) {
+	for _, value := range []string{
+		`<script src="https://3405803785\n/a.js"></script>`,
+		`<script src="https://user@3405803785:443\n/a.js"></script>`,
+		`<script src="//031300070411\t/a.js"></script>`,
+		`<script src="\/\/3405803785\n\/a.js"></script>`,
+		`<script src="https:\/3405803785\n\/a.js"></script>`,
+	} {
+		if extractMaliciousScriptURL(value) == "" || !hasMaliciousExternalScriptInPost(value) {
+			t.Errorf("missed %s", value)
+		}
+	}
+	for _, value := range []string{
+		`<script src="\/2024\n\/a.js"></script>`,
+		`{"html":"<script src=\"\/2024\/12\/a.js\"><\/script>"}`,
+		`{"html":"<script src='\/2024\n\/a.js'><\/script>"}`,
+	} {
+		if got := scriptSrcURLs(value); len(got) != 0 {
+			t.Errorf("folder in %s reported as %q", value, got)
+		}
+	}
+}
+
+// A browser stops the host at the backslash. The decoded text names another
+// host, which must not hide the first one when it is a trusted one.
+func TestTrustedNameBehindAnEscapeHidesNothing(t *testing.T) {
+	for value, want := range map[string]string{
+		`<script src='https://news.example.com\n.google.com/a.js'></script>`: "news.example.com",
+		`<script src='\/\/news.example.com\n.google.com\/a.js'></script>`:    "news.example.com",
+		`<script src='https://code.jquery.co\nm/a.js'></script>`:             "code.jquery.co",
+	} {
+		if got := externalScriptHosts(value); !slices.Equal(got, []string{want}) {
+			t.Errorf("hosts in %s: %q", value, got)
 		}
 	}
 }

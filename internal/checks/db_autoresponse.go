@@ -456,13 +456,17 @@ func appendScriptURL(urls []string, value string, includeStored, storedSpaces bo
 	// cut a host short. Keep the literal reading for real public hosts.
 	if strings.Contains(address, `\`) {
 		split := storedHostSpaceRe.MatchString(address)
-		if (split || ambiguousHostRe.MatchString(address)) && !isPublicHost(host) {
+		// Behind a scheme or two slashes a number is an address too.
+		number := strings.Trim(host, "0123456789") == "" && (match[1] != "" || networkPathRe.MatchString(address))
+		if (split || ambiguousHostRe.MatchString(address)) && !number && !isPublicHost(host) {
 			return urls
 		}
 		// The decoded pass supplies the complete host. Do not inventory
 		// a second name cut short by an escape. Keep attacker markers
-		// and literal backslashes that introduce the host themselves.
-		if split && storedSpaces && !strings.HasPrefix(address, `\\`) && !isAttackerScriptURL(result) {
+		// and literal backslashes that introduce the host themselves. A
+		// trusted decoded name must not hide the host a browser reads.
+		if split && storedSpaces && !strings.HasPrefix(address, `\\`) && !isAttackerScriptURL(result) &&
+			!isSafeScriptDomain(strings.ReplaceAll(storedSpaceRe.ReplaceAllString(address, ""), `\`, "/")) {
 			return urls
 		}
 	}
@@ -489,6 +493,7 @@ var (
 	// escapes every slash, so one bare slash rules out a stored path.
 	ambiguousHostRe   = regexp.MustCompile(`^(?:\\+/[^/\\](?:[^/\\]|\\+[^\\])*$|\\+[nrt])`)
 	storedHostSpaceRe = regexp.MustCompile(`^(?i:https?:)?[/\\]+[^/\\?#]*\\+[nrt]`)
+	networkPathRe     = regexp.MustCompile(`^(?:(?:\\*/){2}|\\\\\d)`)
 	escapedQuoteRe    = regexp.MustCompile(`^\\+["']`)
 	storedQuoteRe     = regexp.MustCompile(`\\+(["'])`)
 	storedSpaceRe     = regexp.MustCompile(`\\+[nrt]`)
