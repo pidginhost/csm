@@ -14,10 +14,10 @@ func (v *factVisitor) StmtForeach(n *ast.StmtForeach) {
 	v.f.loops = append(v.f.loops, n)
 }
 
-func (v *factVisitor) ExprYield(n *ast.ExprYield)         { v.yield(n, n.Val) }
+func (v *factVisitor) ExprYield(n *ast.ExprYield)         { v.yield(n, n.Key, n.Val) }
 func (v *factVisitor) ExprYieldFrom(n *ast.ExprYieldFrom) { v.yield(n, n.Expr) }
 
-func (v *factVisitor) yield(n, value ast.Vertex) {
+func (v *factVisitor) yield(n ast.Vertex, values ...ast.Vertex) {
 	if !v.f.count() || v.excluded(n) {
 		return
 	}
@@ -26,10 +26,12 @@ func (v *factVisitor) yield(n, value ast.Vertex) {
 	// would revisit the same calls once per level.
 	f := v.f
 	if _, ok := n.(*ast.ExprYieldFrom); ok {
-		f.delegates = append(f.delegates, value)
+		f.delegates = append(f.delegates, values...)
 	}
-	if value != nil {
-		f.yieldValues = append(f.yieldValues, value)
+	for _, value := range values {
+		if value != nil {
+			f.yieldValues = append(f.yieldValues, value)
+		}
 	}
 	if len(f.yields) > 0 {
 		prev, ok := spanOf(f.yields[len(f.yields)-1].Expr)

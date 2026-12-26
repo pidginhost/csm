@@ -1011,34 +1011,34 @@ func (f *scopeFacts) withoutNestedDeclarationVars(exclude *spanIndex) *scopeFact
 // inputs to the assignment expression, and must not borrow taint from an
 // earlier assignment.
 func (f *scopeFacts) readVarNodes() []namedNodeSpan {
-	writes := make([]nodeSpan, 0, len(f.writes))
+	// What a generator yields is read, even inside the index of a target.
+	type region struct {
+		nodeSpan
+		read bool
+	}
+	regions := make([]region, 0, len(f.writes)+len(f.yieldValues))
 	for _, n := range f.writes {
 		if span, ok := spanOf(n); ok {
-			writes = append(writes, span)
+			regions = append(regions, region{span, false})
 		}
 	}
-	sort.Slice(writes, func(i, j int) bool { return writes[i].start < writes[j].start })
+	for _, n := range f.yieldValues {
+		if span, ok := spanOf(n); ok {
+			regions = append(regions, region{span, true})
+		}
+	}
+	sort.Slice(regions, func(i, j int) bool {
+		if regions[i].start != regions[j].start {
+			return regions[i].start < regions[j].start
+		}
+		return regions[i].end > regions[j].end
+	})
 
 	vars := make([]namedNodeSpan, 0, len(f.varNodes)+len(f.propNodes))
 	var reads []namedNodeSpan
-	// $this cannot itself be reassigned. Its bare taint stands for
-	// property writes. A method call reads its result and arguments,
-	// not all those properties just because $this is the receiver.
-	var receivers map[ast.Vertex]bool
-	if f.vars["this"] {
-		receivers = make(map[ast.Vertex]bool)
-		for _, c := range f.callSites {
-			switch call := c.node.(type) {
-			case *ast.ExprMethodCall:
-				receivers[unparenthesized(call.Var)] = true
-			case *ast.ExprNullsafeMethodCall:
-				receivers[unparenthesized(call.Var)] = true
-			}
-		}
-	}
 	for _, n := range f.varNodes {
 		name := varName(n.Name)
-		if name == "" || f.compared[n] || name == "this" && receivers[n] {
+		if name == "" || f.compared[n] {
 			continue
 		}
 		if span, ok := spanOf(n); ok {
@@ -1070,20 +1070,30 @@ func (f *scopeFacts) readVarNodes() []namedNodeSpan {
 	}
 	sort.Slice(vars, func(i, j int) bool { return vars[i].start < vars[j].start })
 
-	writeIndex := 0
-	maxWriteEnd := -1
+	next := 0
+	var open []region
 	kept := vars[:0]
 	for _, variable := range vars {
-		for writeIndex < len(writes) && writes[writeIndex].start <= variable.start {
-			if writes[writeIndex].end > maxWriteEnd {
-				maxWriteEnd = writes[writeIndex].end
+		for next < len(regions) && regions[next].start <= variable.start {
+			for len(open) > 0 && open[len(open)-1].end <= regions[next].start {
+				open = open[:len(open)-1]
 			}
-			writeIndex++
+			open = append(open, regions[next])
+			next++
 		}
-		if maxWriteEnd >= variable.end {
-			continue
+		for len(open) > 0 && open[len(open)-1].end <= variable.start {
+			open = open[:len(open)-1]
 		}
-		kept = append(kept, variable)
+		read := true
+		for i := len(open) - 1; i >= 0; i-- {
+			if open[i].end >= variable.end {
+				read = open[i].read
+				break
+			}
+		}
+		if read {
+			kept = append(kept, variable)
+		}
 	}
 	return append(kept, reads...)
 }
