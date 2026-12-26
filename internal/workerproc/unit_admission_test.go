@@ -127,6 +127,25 @@ func TestUnitLauncherRejectsCanceledAdmission(t *testing.T) {
 	f.waitKills(t, 1)
 }
 
+// endedContext ends with err once done is closed, so a test can time out a
+// launch at an exact step instead of racing a clock.
+type endedContext struct {
+	context.Context
+	done chan struct{}
+	err  error
+}
+
+func (c *endedContext) Done() <-chan struct{} { return c.done }
+
+func (c *endedContext) Err() error {
+	select {
+	case <-c.done:
+		return c.err
+	default:
+		return nil
+	}
+}
+
 // Ending a launch closes the worker's socket, so the worker and its cgroup can
 // be gone at whichever step comes next. Each step here fails on its own first,
 // then because the launch ended: only the second may read as the launch ending.
@@ -166,16 +185,10 @@ func TestUnitLauncherReportsWhatEndedTheLaunch(t *testing.T) {
 				cfg.hooks.killUnit = func(_ context.Context, p *unitProcess) error {
 					return p.cmd.Process.Kill()
 				}
-				ctx, cancel := context.WithCancel(context.Background())
-				defer cancel()
-				if cause == context.DeadlineExceeded {
-					cfg.StartTimeout = time.Second
-				}
+				caller := &endedContext{Context: context.Background(), done: make(chan struct{}), err: cause}
 				end := func(ctx context.Context) {
-					if cause == context.Canceled {
-						cancel()
-					}
 					if cause != nil {
+						close(caller.done)
 						<-ctx.Done()
 					}
 				}
@@ -194,7 +207,7 @@ func TestUnitLauncherReportsWhatEndedTheLaunch(t *testing.T) {
 						return step.fail(t, f, p)
 					}
 				}
-				p, err := UnitLauncher(cfg)(ctx)
+				p, err := UnitLauncher(cfg)(caller)
 				if p != nil {
 					_ = p.Kill()
 					_ = p.Conn().Close()
