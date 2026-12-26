@@ -234,7 +234,8 @@ func (p *spoolPipeline) OnFile(path string) {
 // onFileAt parses, signals, updates state, and evaluates a single -H file,
 // attributing the message to event time `at`. Live callers pass time.Now(); the
 // startup walker passes the -H file's ModTime so already-queued mail keeps its
-// real age instead of being compressed into one instant.
+// real age instead of being compressed into one instant. Exim rewrites the file
+// of a message it cannot deliver yet; that must not make old mail new again.
 func (p *spoolPipeline) onFileAt(path string, at time.Time) {
 	h, err := emailspool.ParseHeaders(path)
 	if (err != nil || h.Incomplete) && p.eng != nil && p.eng.metrics != nil {
@@ -247,6 +248,14 @@ func (p *spoolPipeline) onFileAt(path string, at time.Time) {
 	msgID := msgIDFromPath(path)
 	if msgID == "" {
 		return
+	}
+	if p.rebuilding.Load() {
+		// A rewrite moves the file's ModTime but not the time Exim got the mail.
+		if !h.ReceivedAt.IsZero() && h.ReceivedAt.Before(at) {
+			at = h.ReceivedAt
+		}
+	} else if p.msgIndex != nil && !h.ReceivedAt.IsZero() && h.ReceivedAt.Before(at.Add(-msgIndexMemoryTTL)) {
+		return // rewrite of a message the index no longer remembers
 	}
 	if p.msgIndex != nil && p.msgIndex.Has(msgID) {
 		return // queue-runner re-write dedup

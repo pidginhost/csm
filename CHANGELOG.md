@@ -21,6 +21,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 ### Fixed
 
 - Account changes made by a control panel no longer raise false high alerts on the system user and group files. Alerts for replaced system files now name the process.
+- Delayed mail that stays queued for hours no longer raises a PHP relay alert or gets frozen when Exim updates its queue file.
 
 ## [4.24.0] - 2026-12-26
 

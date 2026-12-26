@@ -671,3 +671,62 @@ func TestSpoolReadersCoverUnsplitLayout(t *testing.T) {
 		t.Errorf("startup walk counted %d messages, want 2", got)
 	}
 }
+
+// Exim rewrites a queued header file for a delay warning, a partial delivery
+// or an unfreeze. That is not a new message.
+func TestRewrittenQueuedMailIsNotCountedAsNew(t *testing.T) {
+	const script = "example.com:/news.php"
+	now := time.Now()
+	write := func(t *testing.T, dir string, i int, received time.Time) string {
+		t.Helper()
+		f := filepath.Join(dir, fmt.Sprintf("1msg%02d-H", i))
+		body := fmt.Sprintf("id-H\nu 1 1\n<u@example.com>\n%d 1\n-local\n1\nr%d@example.net\n\n037T To: r@example.net\n132  X-PHP-Script: example.com/news.php\n", received.Unix(), i)
+		if err := os.WriteFile(f, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	for name, received := range map[string]time.Time{"hours": now.Add(-5 * time.Hour), "days": now.Add(-72 * time.Hour)} {
+		t.Run("live after "+name, func(t *testing.T) {
+			p, findings := fanoutPipeline(t, "example.com")
+			p.msgIndex = newMsgIDIndex(nil, 1000)
+			dir := t.TempDir()
+			for i := range 40 {
+				p.OnFile(write(t, dir, i, received))
+			}
+			if len(*findings) != 0 {
+				t.Errorf("rewritten queue raised %+v", *findings)
+			}
+		})
+	}
+	t.Run("new mail still counts", func(t *testing.T) {
+		p, findings := fanoutPipeline(t, "example.com")
+		p.msgIndex = newMsgIDIndex(nil, 1000)
+		dir := t.TempDir()
+		for i := range 40 {
+			p.OnFile(write(t, dir, i, now))
+		}
+		if len(*findings) != 1 || (*findings)[0].Path != "volume" {
+			t.Errorf("new mail findings = %+v, want one volume finding", *findings)
+		}
+	})
+	t.Run("startup walk", func(t *testing.T) {
+		p, findings := fanoutPipeline(t, "example.com")
+		p.msgIndex = newMsgIDIndex(nil, 1000)
+		root := t.TempDir()
+		dir := filepath.Join(root, "k")
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for i := range 40 {
+			write(t, dir, i, now.Add(-2*time.Hour))
+		}
+		runStartupSpoolWalker(root, p)
+		if len(*findings) != 0 {
+			t.Errorf("rewritten queue raised %+v", *findings)
+		}
+		if got := p.eng.scripts.getOrCreate(script).volumeCount(now.Add(-3 * time.Hour)); got != 40 {
+			t.Errorf("startup walk kept %d messages at their received time, want 40", got)
+		}
+	})
+}

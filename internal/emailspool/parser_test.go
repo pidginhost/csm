@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestExtractDomain_BareAddress(t *testing.T) {
@@ -298,5 +299,23 @@ func TestParseHeaders_TruncatedNoSeparatorReturnsError(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "missing header section separator") {
 		t.Errorf("err = %q, want path/missing header section separator wording", err.Error())
+	}
+}
+
+func TestParseHeadersReceivedAt(t *testing.T) {
+	for line, want := range map[string]time.Time{
+		"1777409086 0": time.Unix(1777409086, 0),
+		"1777409086 2": time.Unix(1777409086, 0),
+		"0 0":          {},
+		"-5 0":         {},
+		"later 0":      {},
+	} {
+		h, err := ParseHeadersReader(strings.NewReader("id-H\nu 1 1\n<u@example.com>\n" + line + "\n-local\n1\nr@example.net\n\n037  Subject: x\n"))
+		if err != nil || !h.ReceivedAt.Equal(want) {
+			t.Errorf("%q: received %v, err %v, want %v", line, h.ReceivedAt, err, want)
+		}
+	}
+	if h, err := ParseHeadersReader(strings.NewReader("id-H\nu 1 1\n\n037  Subject: x\n")); err != nil || !h.ReceivedAt.IsZero() {
+		t.Errorf("no envelope lines: received %v, err %v", h.ReceivedAt, err)
 	}
 }

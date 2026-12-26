@@ -1364,6 +1364,8 @@ An ignore on a lowercase `host:/path` ending at the PHP file also covers that fi
 
 The spool watcher, the startup walk and the recovery walk read the Exim queue with `split_spool_directory` on (the cPanel default) or off.
 
+Exim rewrites the queue file of a message it cannot deliver yet. CSM counts such a message once, at the time Exim received it.
+
 The detector starts a one-shot retrospective scan of `exim_mainlog` at daemon startup, so Path 2b can fire on history already on disk.
 
 `IN_Q_OVERFLOW` triggers a bounded recovery walk of the spool, capped at 1000 files. If more were skipped, an `email_php_relay_overflow_scan_truncated` Critical fires too. Path 2b backstops the missed messages.
