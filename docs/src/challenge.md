@@ -239,6 +239,8 @@ Challenge endpoints return HTTP 400 if no visitor can be identified. That is the
 
 On that error the endpoints do not issue a puzzle or cookie, accept a bypass, or clear a pending challenge for the proxy. This also applies to the gate and admin-token endpoints.
 
+Challenge requests are limited to 64 KiB. CSM refuses a larger form without reading it.
+
 #### Local addresses as proxies
 
 CSM rejects proxy trust for loopback, the unspecified addresses, and every address on the host's interfaces, link-local ones included. Any local account can connect from those and write X-Forwarded-For. This applies to both TCP and Unix socket listeners.

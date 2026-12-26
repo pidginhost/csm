@@ -80,6 +80,8 @@ const (
 	// verifyCookieTTL is the lifetime of the csm_verified bypass cookie: how
 	// long a visitor who passed once is waved through if listed again.
 	verifyCookieTTL = 4 * time.Hour
+	// maxChallengeBody fits the form posts, CAPTCHA token included.
+	maxChallengeBody = 64 << 10
 )
 
 // New creates a challenge server.
@@ -147,7 +149,7 @@ func New(cfg *config.Config, ipList *IPList) *Server {
 	}
 	s.srv = &http.Server{
 		Addr:              addr,
-		Handler:           mux,
+		Handler:           http.MaxBytesHandler(mux, maxChallengeBody),
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      10 * time.Second,
 		ReadHeaderTimeout: 5 * time.Second,
