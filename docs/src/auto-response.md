@@ -428,7 +428,7 @@ For a script requested directly under `wp-content`, PHP Shield reads the whole f
 
 - Uses request data and also runs a system command, backticks, `eval` or `assert` on a string.
 - Runs `eval` on decoded or unpacked data.
-- Calls a function whose name comes from the request, directly, through a variable or as a callback. This includes a script that checks the name against a list first. A request that only chooses between fixed callback names does not supply the name.
+- Calls a function whose name comes from the request, directly, through a variable or as a callback. This includes a script that checks the name against a list first. PHP Shield also recognizes a request value assigned inside the callback argument or joined there with an empty string. A request that only chooses between fixed callback names does not supply the name.
 
 This is a pattern check on one file, not a sandbox. PHP Shield does not block:
 
@@ -460,7 +460,7 @@ If CSM cannot read a running program's executable, it marks the PHP process scan
 
 CSM stops a shell when it takes its commands from a network connection. It checks this again right before it sends the signal. One of these must be true:
 
-- The connection is the shell's own input.
+- The connection is the shell's own input. If the shell has a controlling terminal, it must also send standard output or standard error over that connection. A terminal shell can temporarily read data from a socket.
 - `nc` or `socat` started the shell and holds the connection.
 - A program that uses the connection as its own input and output started the shell on a terminal.
 - An interactive shell sends output through a pipe to a connected program under the same account. That program pipes data back to the shell, directly or through one other process under that account.

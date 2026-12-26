@@ -32,8 +32,7 @@ type remoteShells struct {
 // connection is the shell's input, the shell's parent relays it, or an
 // interactive shell exchanges data over pipes with a connected process.
 func (r *remoteShells) peer(pid, exe string, cmdline []byte) string {
-	// A shell may be started with a blank name, so only a missing or cut off
-	// command line is no evidence.
+	// A single NUL is a complete argv with an empty program name.
 	if !isShellCommand(exe, cmdline) || len(cmdline) == 0 || cmdline[len(cmdline)-1] != 0 {
 		return ""
 	}
@@ -50,7 +49,25 @@ func (r *remoteShells) peer(pid, exe string, cmdline []byte) string {
 		return ""
 	}
 	peer := r.socketPeer(pid, input)
-	if peer == "" {
+	if peer != "" {
+		// A terminal shell can redirect stdin for the duration of a read
+		// builtin. Require a return channel before stopping that session.
+		_, tty, ok := procParentAndTTY(pid)
+		if !ok {
+			markCheckIncomplete(r.ctx, "suspicious_processes")
+			return ""
+		}
+		if tty != 0 {
+			out, outErr := osFS.Readlink(filepath.Join("/proc", pid, "fd", "1"))
+			diagnostics, diagErr := osFS.Readlink(filepath.Join("/proc", pid, "fd", "2"))
+			if out != input && diagnostics != input {
+				if procReadFailed(outErr) || procReadFailed(diagErr) {
+					markCheckIncomplete(r.ctx, "suspicious_processes")
+				}
+				return ""
+			}
+		}
+	} else {
 		peer = r.relayingParent(pid, input)
 	}
 	if peer == "" && interactive {

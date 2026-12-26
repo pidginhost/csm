@@ -106,9 +106,13 @@ func (tc remoteShellCase) install(t *testing.T) {
 		procs[900] = fakeProc{ppid: 1, uid: uid, exe: "/usr/bin/cat"}
 		fds[900] = tc.bridge
 	}
+	var cmdline string
+	if len(tc.argv) > 0 {
+		cmdline = strings.Join(tc.argv, "\x00") + "\x00"
+	}
 	table := &netProcTable{tcp: remoteShellTCP, udp: remoteShellUDP, webProcTable: &webProcTable{
 		procTable: &procTable{procs: procs, uptime: 100000}, fds: fds,
-		cmdlines: map[int]string{remoteShellPID: strings.Join(tc.argv, "\x00") + "\x00"},
+		cmdlines: map[int]string{remoteShellPID: cmdline},
 	}}
 	table.pipes = make(map[string]os.FileInfo)
 	for _, descriptors := range fds {
@@ -181,6 +185,8 @@ func TestRemoteShellIsCriticalAndStopped(t *testing.T) {
 		{name: "udp beside a root listener", exe: bashPath, argv: []string{"sh", "-i"}, fds: []string{socketFD(9006), socketFD(9006)}},
 		{name: "blank program name", exe: bashPath, argv: []string{"", "-i"}, fds: []string{remote, remote}},
 		{name: "blank program name alone", exe: bashPath, argv: []string{""}, fds: []string{remote, remote}},
+		{name: "terminal with input and output on the connection", exe: bashPath, argv: []string{""}, tty: 34817, fds: []string{remote, remote, "/dev/pts/1"}},
+		{name: "terminal with input and errors on the connection", exe: bashPath, argv: []string{""}, tty: 34817, fds: []string{remote, "/dev/pts/1", remote}},
 		{name: "busybox", exe: "/usr/bin/busybox", argv: []string{"busybox", "sh", "-i"}, fds: []string{remote, remote}},
 		{name: "own listener", exe: bashPath, argv: []string{"bash"}, fds: []string{socketFD(9005), socketFD(9005)}},
 		{name: "web server account", exe: bashPath, argv: []string{"bash", "-i"}, fds: []string{remote, remote}, uid: "48"},
@@ -231,6 +237,11 @@ func TestCommandLineAloneNeverStopsAProcess(t *testing.T) {
 		{remoteShellCase{name: "loopback peer", exe: "/home/alice/bin/bash", argv: []string{"bash", "-i"}, fds: []string{socketFD(9003), socketFD(9003)}}, true},
 		{remoteShellCase{name: "service run by root", exe: "/home/alice/bin/bash", argv: []string{"bash", "-i"}, fds: []string{socketFD(9004), socketFD(9004)}}, true},
 		{remoteShellCase{name: "script reading a connection", exe: "/home/alice/bin/bash", argv: []string{"bash", "handler.sh"}, fds: []string{remote, remote}}, false},
+		{remoteShellCase{name: "empty command line", exe: bashPath, fds: []string{remote, remote}}, false},
+		{remoteShellCase{name: "blank name with script", exe: bashPath, argv: []string{"", "handler.sh"}, fds: []string{remote, remote}}, false},
+		{remoteShellCase{name: "blank name with command", exe: bashPath, argv: []string{"", "-c", "read line"}, fds: []string{remote, remote}}, false},
+		{remoteShellCase{name: "terminal reads a network response", exe: bashPath, argv: []string{""}, tty: 34817, fds: []string{remote, "/dev/pts/1", "/dev/pts/1"}}, false},
+		{remoteShellCase{name: "interactive terminal reads a network response", exe: bashPath, argv: []string{"bash", "-i"}, tty: 34817, fds: []string{remote, "/dev/pts/1", "/dev/pts/1"}}, true},
 		{remoteShellCase{name: "generated script to a log host", exe: "/home/alice/bin/bash", argv: []string{"bash"}, fds: []string{"pipe:[11]", "pipe:[12]"},
 			sibling: &fakeProc{ppid: 1, uid: "1001", exe: "/usr/bin/ssh"}, sfds: []string{"pipe:[12]", "/dev/null", "/dev/null", remote}}, false},
 		{remoteShellCase{name: "local terminal sends output to netcat", exe: bashPath, argv: []string{"bash", "-i"}, fds: []string{"/dev/pts/1", "pipe:[12]"}, tty: 34817,
@@ -280,6 +291,21 @@ func TestRemoteShellIsRecheckedBeforeTheSignal(t *testing.T) {
 	}
 }
 
+func TestRemoteShellRechecksTerminalOutput(t *testing.T) {
+	remote := socketFD(9001)
+	tc := remoteShellCase{exe: bashPath, argv: []string{""}, tty: 34817, fds: []string{remote, remote}}
+	tc.install(t)
+	findings := suspiciousProcessFindings(t)
+	if len(findings) != 1 || findings[0].Severity != alert.Critical {
+		t.Fatalf("findings = %+v", findings)
+	}
+	tc.fds = []string{remote, "/dev/pts/1", "/dev/pts/1"}
+	tc.install(t)
+	if got := autoKilled(t, findings); len(got) != 0 {
+		t.Fatalf("signaled %v after output returned to the terminal", got)
+	}
+}
+
 func TestRemoteShellChangesDuringSocketRead(t *testing.T) {
 	for _, change := range []string{"input", "executable", "owner"} {
 		t.Run(change, func(t *testing.T) {
@@ -326,7 +352,7 @@ func (s shellReadError) ReadFile(name string) ([]byte, error) {
 }
 
 func TestRemoteShellIncompleteEvidence(t *testing.T) {
-	for _, path := range []string{"/proc/700/cmdline", "/proc/700/net/tcp6"} {
+	for _, path := range []string{"/proc/700/cmdline", "/proc/700/net/tcp6", "/proc/700/stat"} {
 		t.Run(path, func(t *testing.T) {
 			remoteShellCase{exe: bashPath, argv: []string{"bash"}, fds: []string{socketFD(9001)}}.install(t)
 			findings := suspiciousProcessFindings(t)

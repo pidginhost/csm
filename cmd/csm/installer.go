@@ -1434,13 +1434,16 @@ function csm_inspect_tokens($tokens, $count, &$facts) {
         if ($id === T_CONSTANT_ENCAPSED_STRING || $id === T_ENCAPSED_AND_WHITESPACE || $id === T_INLINE_HTML) {
             // A binary prefix is outside the quotes. A B inside is part of the name.
             $name = '';
+            $literal = '';
             if ($id === T_CONSTANT_ENCAPSED_STRING) {
                 $start = ($text[0] === 'b' || $text[0] === 'B') ? 2 : 1;
                 $name = strtolower(substr($text, $start, -1));
                 if ($name === 'php://input') $facts['request'] = true;
+                // Keep empty strings distinct from other literals in joined names.
+                if ($name === '') $literal = '""';
                 $name = ltrim($name, '\\');
             }
-            $text = isset($sinks[$name]) ? "'" . $name : '';
+            $text = isset($sinks[$name]) ? "'" . $name : $literal;
             if ($name !== '' && $name[0] === '_' && csm_is_request('$' . strtoupper($name))) {
                 $prev = $code ? $code[count($code) - 1][1] : '';
                 $var = count($code) > 1 ? $code[count($code) - 2][1] : '';
@@ -1619,11 +1622,13 @@ function csm_value_end($code, $i, $end, $pass) {
  * values on either side of a default or in each arm of a conditional.
  */
 function csm_callback($code, $start, $pass, $assertion, &$facts) {
-    $others = array('===', '!==', '==', '!=', '<>', '<', '>', '<=', '>=', '<=>', '&&', '||', 'and', 'or', 'xor', 'instanceof',
-        '->', '?->', '::', '(', '+', '-', '*', '/', '%', '**', '<<', '>>');
+    $tests = array('===', '!==', '==', '!=', '<>', '<', '>', '<=', '>=', '<=>', '&&', '||', 'and', 'or', 'xor', 'instanceof');
     $values = array();
     $depth = 0;
-    $groups = 0;
+    $groups = array();
+    // A comparison applies to one operand of a default. A ternary
+    // condition includes the whole default expression.
+    $arm = $operand = 0;
     for ($i = $start; isset($code[$i + 3]); $i++) {
         $text = $code[$i][1];
         // Look through grouping and text wrappers, but not inside a
@@ -1634,15 +1639,21 @@ function csm_callback($code, $start, $pass, $assertion, &$facts) {
                 continue;
             }
             if ($text === '(') {
-                $groups++;
+                $groups[] = array($arm, $operand);
+                $arm = $operand = count($values);
                 $start++;
+                continue;
+            }
+            if (!$assertion && $text === '""' && $code[$i + 1][1] === '.') {
+                $start += 2;
+                $i++;
                 continue;
             }
             $values[] = $i;
         }
         if ($text === '(' || $text === '[' || $text === '{') $depth++;
         if ($text === ')' && !$depth && $groups) {
-            $groups--;
+            list($arm, $operand) = array_pop($groups);
             continue;
         }
         if (($text === ')' || $text === ']' || $text === '}') && --$depth < 0) break;
@@ -1652,7 +1663,21 @@ function csm_callback($code, $start, $pass, $assertion, &$facts) {
             $i = csm_argument($code, $i + 1) - 1;
             continue;
         }
-        if ($text === '?' || $text === ':' || $text === '??') $start = $i + 1;
+        // A test consumes the whole expression on its left, including
+        // joined strings. In a shorthand conditional the test is also a result.
+        if ($text === '?' || $text === ':') {
+            if ($text === '?' && $code[$i + 1][1] !== ':') {
+                while (count($values) > $arm) array_pop($values);
+            }
+            $arm = $operand = count($values);
+            $start = $i + 1;
+        } elseif ($text === '??' || $text === '??=' || $text === '=') {
+            // An assignment returns its right side. A default can return either side.
+            $operand = count($values);
+            $start = $i + 1;
+        } elseif (in_array(strtolower($text), $tests, true)) {
+            while (count($values) > $operand) array_pop($values);
+        }
     }
     foreach ($values as $j) {
         if ($j >= $i) continue;
@@ -1664,13 +1689,18 @@ function csm_callback($code, $start, $pass, $assertion, &$facts) {
         }
         $after = csm_value_end($code, $j, $end, $pass);
         // A group around the whole conditional opens before its first arm.
-        while ($after < $i && $code[$after][1] === ')') $after++;
+        while ($after < $i) {
+            if ($code[$after][1] === ')') $after++;
+            elseif ($code[$after][1] === '.' && $code[$after + 1][1] === '""') $after += 2;
+            else break;
+        }
         if ($after < $i) {
-            // A test, property, call or number is not the name. Any other
-            // operator keeps the value in it.
-            $operator = strtolower($code[$after][1]);
-            if (in_array($operator, $others, true) || ($operator === '?' && $code[$after + 1][1] !== ':')) continue;
-            if ($operator === '.' && !$assertion && $arg[0] !== T_VARIABLE) continue;
+            $operator = $code[$after][1];
+            if ($operator === '.') {
+                // A fixed suffix builds a different name.
+                if (!$assertion && ($arg[0] !== T_VARIABLE || $code[$after + 1][0] === T_CONSTANT_ENCAPSED_STRING)) continue;
+            } elseif (!in_array($operator, array(':', '??', '??='), true) &&
+                !($operator === '?' && $code[$after + 1][1] === ':')) continue;
         }
         if ($assertion) {
             if ($arg[0] === T_VARIABLE || $arg[0] === T_CONSTANT_ENCAPSED_STRING || $arg[1] === '"') $facts['eval'] = true;
