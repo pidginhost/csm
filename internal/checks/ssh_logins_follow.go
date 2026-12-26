@@ -82,6 +82,8 @@ func checkSSHLoginsFollow(ctx context.Context, cfg *config.Config, store *state.
 			findings = append(findings, f)
 		}
 	}
-	saveSSHLoginFollow(store, next)
+	if len(findings) == 0 || !previewScan(ctx, store) {
+		saveSSHLoginFollow(store, next)
+	}
 	return findings
 }

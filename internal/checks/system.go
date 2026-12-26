@@ -59,7 +59,10 @@ func CheckKernelModules(ctx context.Context, cfg *config.Config, store *state.St
 	if ctx.Err() != nil {
 		return nil
 	}
-	store.SetRaw(kmodLastScanKey, now.UTC().Format(time.RFC3339Nano))
+	preview := previewScan(ctx, store)
+	if !preview {
+		store.SetRaw(kmodLastScanKey, now.UTC().Format(time.RFC3339Nano))
+	}
 
 	// Check for modules not seen at baseline
 	for _, mod := range modules {
@@ -85,7 +88,9 @@ func CheckKernelModules(ctx context.Context, cfg *config.Config, store *state.St
 				f.Details += " [demoted: loaded while CSM installed its own firewall rules]"
 			}
 			findings = append(findings, f)
-			store.SetRaw(key, status)
+			if !preview {
+				store.SetRaw(key, status)
+			}
 		}
 	}
 
@@ -340,7 +345,7 @@ func CheckMySQLUsers(ctx context.Context, _ *config.Config, store *state.Store) 
 			Details:  details,
 		})
 	}
-	if !unverified && ctx.Err() == nil {
+	if !unverified && ctx.Err() == nil && (len(findings) == 0 || !previewScan(ctx, store)) {
 		if !hasLocal {
 			hash = "absent:" + hash
 		}

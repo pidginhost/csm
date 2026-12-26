@@ -219,7 +219,7 @@ func CheckAFAlgSocketUsage(ctx context.Context, _ *config.Config, st *state.Stor
 		}
 	}
 
-	if highestSet {
+	if highestSet && (len(findings) == 0 || !previewScan(ctx, st)) {
 		st.SetRaw(afAlgCursorKey, encodeCursor(highest))
 	}
 	return findings

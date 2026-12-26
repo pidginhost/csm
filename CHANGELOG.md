@@ -17,6 +17,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM now finds hidden links anywhere in large WordPress posts and settings, not only near the start or end.
 - CSM now raises a critical alert when ModSecurity is switched off for the whole server.
 - CSM now reports site links that expose the whole server or all accounts through a parent directory.
+- Changes that a manual `csm check` shows, such as new kernel modules, SSH keys, logins or API tokens, are still alerted by the next scheduled scan.
 
 ### Fixed
 

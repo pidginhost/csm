@@ -51,6 +51,10 @@ The daemon checks ModSecurity rule actions every five minutes using file content
 | `csm scan --report <id> [--json]` | Print the stored report for a completed full-scan job. Exits with status 3 when that scan did not cover everything. |
 | `csm scan --cancel <id> [--json]` | Cancel a running full-scan job. |
 
+### Manual checks and later alerts
+
+A change that `csm check`, `csm check-critical` or `csm check-deep` shows stays new for the scheduled scan, which sends the alert. This covers kernel modules, SSH keys, SSH logins, API tokens, DNS zones, certificates, MySQL superusers, CMS administrators and AF_ALG events. On a new host the first manual check can still record the starting state.
+
 ### How a scan finds the account home
 
 An account whose home is on an additional home partition is found through the cPanel account list and its passwd home.

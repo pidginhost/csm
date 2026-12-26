@@ -945,6 +945,17 @@ var scansInFlight atomic.Int64
 
 type scanDryRunKey struct{}
 
+// previewScan reports that a scan only shows its findings to the operator who
+// asked. A change it reports must not become the reference, or no scan ever
+// alerts on it. A baseline also runs dry, but accepts what it finds.
+func previewScan(ctx context.Context, st *state.Store) bool {
+	if ctx == nil {
+		return false
+	}
+	dry, _ := ctx.Value(scanDryRunKey{}).(bool)
+	return dry && !st.Baselining()
+}
+
 // ScanInProgress reports whether any check run is in progress.
 func ScanInProgress() bool {
 	return scansInFlight.Load() > 0

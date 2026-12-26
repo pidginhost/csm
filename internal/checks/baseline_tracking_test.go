@@ -756,3 +756,126 @@ func TestBaselineDisabledReminder(t *testing.T) {
 		})
 	}
 }
+
+func dryRunContext() context.Context {
+	return context.WithValue(context.Background(), scanDryRunKey{}, true)
+}
+
+// An operator's manual check only shows what it finds. The next scheduled
+// scan is the one that alerts, so it must still find the same change.
+func TestManualCheckLeavesChangesForTheLiveScan(t *testing.T) {
+	for _, tc := range trackedCases() {
+		if tc.finding == "sensitive_file_modified" || strings.HasSuffix(tc.name, "back") {
+			continue // outside the scan tiers; the second change undoes the first
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			h := newTrackedHost(t)
+			tc.start(h)
+			h.scan(tc.check)
+			tc.before(h)
+			for range 2 {
+				if got := tc.check(dryRunContext(), h.cfg, h.st); !reports(got, tc.finding) {
+					t.Fatalf("manual check = %+v, want %s", got, tc.finding)
+				}
+			}
+			if got := h.scan(tc.check); !reports(got, tc.finding) {
+				t.Fatalf("scheduled scan after a manual check = %+v, want %s", got, tc.finding)
+			}
+		})
+		// On a new host the manual check can be the first scan to run.
+		t.Run(tc.name+"/first run", func(t *testing.T) {
+			h := newTrackedHost(t)
+			tc.start(h)
+			reported := reports(tc.check(dryRunContext(), h.cfg, h.st), tc.finding)
+			if reported {
+				if got := h.scan(tc.check); !reports(got, tc.finding) {
+					t.Fatalf("scheduled scan = %+v, want what the first manual check showed", got)
+				}
+			}
+			tc.before(h)
+			if got := h.scan(tc.check); !reports(got, tc.finding) {
+				t.Fatalf("scheduled scan = %+v, want the change since the first manual check", got)
+			}
+		})
+	}
+}
+
+// Package activity before a manual check must still explain the module that
+// arrived with it.
+func TestManualCheckKeepsModuleScanTime(t *testing.T) {
+	h := newTrackedHost(t)
+	h.write("/proc/modules", "ext4 1 1 - Live\n")
+	h.scan(CheckKernelModules)
+	before, _ := h.st.GetRaw(kmodLastScanKey)
+	time.Sleep(time.Millisecond)
+	CheckKernelModules(dryRunContext(), h.cfg, h.st)
+	if after, _ := h.st.GetRaw(kmodLastScanKey); after != before {
+		t.Errorf("module scan time moved from %s to %s", before, after)
+	}
+}
+
+func TestManualCheckLeavesLogEventsForTheLiveScan(t *testing.T) {
+	t.Run("AF_ALG", func(t *testing.T) {
+		withMockCmd(t, grepStubReturning([]byte(
+			`type=SYSCALL msg=audit(1.0:1): a0=38 auid=1001 uid=1001 comm="x" exe="/x" key="csm_af_alg_socket"`)))
+		st := newTestStore(t)
+		for _, ctx := range []context.Context{dryRunContext(), context.Background()} {
+			if got := CheckAFAlgSocketUsage(ctx, &config.Config{}, st); len(got) != 1 {
+				t.Fatalf("findings = %+v, want the event in both scans", got)
+			}
+		}
+		if got := CheckAFAlgSocketUsage(context.Background(), &config.Config{}, st); len(got) != 0 {
+			t.Fatalf("reported event repeated: %+v", got)
+		}
+	})
+	t.Run("SSH login", func(t *testing.T) {
+		path := useAuthLog(t)
+		appendLines(t, path, sshAcceptedLine(time.Now().Add(-time.Minute), "198.51.100.20"))
+		st := newTestStore(t)
+		for _, ctx := range []context.Context{dryRunContext(), context.Background()} {
+			if got := sshLoginFindings(CheckSSHLogins(ctx, &config.Config{}, st)); len(got) != 1 {
+				t.Fatalf("findings = %+v, want the login in both scans", got)
+			}
+		}
+		if got := sshLoginFindings(CheckSSHLogins(context.Background(), &config.Config{}, st)); len(got) != 0 {
+			t.Fatalf("reported login repeated: %+v", got)
+		}
+	})
+}
+
+func TestManualCheckLeavesCMSAdministratorsForTheLiveScan(t *testing.T) {
+	for _, adapter := range cmsAdminScanners() {
+		t.Run(adapter.name, func(t *testing.T) {
+			st := newCrontabTestStore(t)
+			rows := []string{"1\tadmin\tadmin@example.test"}
+			withCapturedQueries(t, func(string) []string { return rows })
+			live := wpDBCreds{dbHost: "localhost", dbName: "site", tablePrefix: "cms_", queryCtx: context.Background()}
+			manual := live
+			manual.queryCtx = dryRunContext()
+			adapter.scan(st, "alice", manual)
+			rows = append(rows, "2\tstaff\tstaff@example.test")
+			for _, creds := range []wpDBCreds{manual, live} {
+				if got := adapter.scan(st, "alice", creds); len(got) != 1 {
+					t.Fatalf("findings = %+v, want the new administrator in both scans", got)
+				}
+			}
+			if got := adapter.scan(st, "alice", live); len(got) != 0 {
+				t.Fatalf("reported administrator repeated: %+v", got)
+			}
+		})
+	}
+	t.Run("prestashop promotion", func(t *testing.T) {
+		h := newPSEmployeeHarness(t)
+		h.scan(psBaselineRows...)
+		promoted := []string{"1\t1\towner@example.test", "2\t1\tstaff@example.test"}
+		h.rows = promoted
+		creds := psScanCreds("ps_")
+		creds.ctx = dryRunContext()
+		if got := scanPrestaShopEmployees(h.store, "alice", creds); len(got) != 1 {
+			t.Fatalf("manual check = %+v, want the promotion", got)
+		}
+		if got := h.scan(promoted...); len(got) != 1 {
+			t.Fatalf("scheduled scan = %+v, want the promotion", got)
+		}
+	})
+}

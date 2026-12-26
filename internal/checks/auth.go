@@ -218,11 +218,14 @@ func CheckSSHKeys(ctx context.Context, cfg *config.Config, store *state.Store) [
 	}
 	var findings []alert.Finding
 
+	preview := previewScan(ctx, store)
+
 	// Check root authorized_keys
 	if hash, err := hashFileContent(rootAuthorizedKeys); err == nil {
 		key := "_ssh_root_keys_hash"
 		prev, exists := store.GetRaw(key)
-		if exists && prev != hash {
+		changed := exists && prev != hash
+		if changed {
 			findings = append(findings, alert.Finding{
 				Severity: alert.Critical,
 				Check:    "ssh_keys",
@@ -231,7 +234,9 @@ func CheckSSHKeys(ctx context.Context, cfg *config.Config, store *state.Store) [
 				FilePath: rootAuthorizedKeys,
 			})
 		}
-		store.SetRaw(key, hash)
+		if !changed || !preview {
+			store.SetRaw(key, hash)
+		}
 	} else if !os.IsNotExist(err) {
 		markCheckIncomplete(ctx, "ssh_keys")
 	} else if store.Baselining() {
@@ -259,14 +264,17 @@ func CheckSSHKeys(ctx context.Context, cfg *config.Config, store *state.Store) [
 			continue
 		}
 		prev, exists := store.GetRaw(key)
-		if (exists || listed) && prev != hash {
+		changed := (exists || listed) && prev != hash
+		if changed {
 			findings = append(findings, alert.Finding{
 				Severity: alert.High,
 				Check:    "ssh_keys",
 				Message:  fmt.Sprintf("User authorized_keys modified: %s", keyFile),
 			})
 		}
-		store.SetRaw(key, hash)
+		if !changed || !preview {
+			store.SetRaw(key, hash)
+		}
 	}
 	if store.Baselining() && complete && ctx.Err() == nil && len(ranked) == len(homes) {
 		store.SetRaw("_ssh_user_keys_complete", "1")
@@ -401,7 +409,7 @@ func checkWHMRootAPITokensLegacyHash(ctx context.Context, store *state.Store) (a
 	if cur, ok := parseWHMTokenSigYAML(out); ok {
 		return checkStructuredWHMRootAPITokens(ctx, store, cur, out)
 	}
-	return checkWHMRootAPITokensLegacyHashOutput(store, out)
+	return checkWHMRootAPITokensLegacyHashOutput(ctx, store, out)
 }
 
 func checkStructuredWHMRootAPITokens(ctx context.Context, store *state.Store, cur tokenSig, legacyOut []byte) (alert.Finding, bool) {
@@ -422,7 +430,7 @@ func checkStructuredWHMRootAPITokens(ctx context.Context, store *state.Store, cu
 				return alert.Finding{}, false
 			}
 		}
-		legacyFinding, legacyFire := checkWHMRootAPITokensLegacyHashOutput(store, legacyOut)
+		legacyFinding, legacyFire := checkWHMRootAPITokensLegacyHashOutput(ctx, store, legacyOut)
 		if legacyFire {
 			finding, fire = legacyFinding, true
 		}
@@ -433,6 +441,9 @@ func checkStructuredWHMRootAPITokens(ctx context.Context, store *state.Store, cu
 		// operator tokens for review.
 		finding, fire = baselineWHMTokens(cur)
 	}
+	if fire && previewScan(ctx, store) {
+		return finding, fire
+	}
 	store.SetRaw(whmAPITokensStateKey, marshalTokenSig(cur))
 	if legacyOut != nil {
 		store.SetRaw(whmAPITokensHashKey, hashBytes(legacyOut))
@@ -440,11 +451,14 @@ func checkStructuredWHMRootAPITokens(ctx context.Context, store *state.Store, cu
 	return finding, fire
 }
 
-func checkWHMRootAPITokensLegacyHashOutput(store *state.Store, out []byte) (alert.Finding, bool) {
+func checkWHMRootAPITokensLegacyHashOutput(ctx context.Context, store *state.Store, out []byte) (alert.Finding, bool) {
 	hash := hashBytes(out)
 	prev, exists := store.GetRaw(whmAPITokensHashKey)
-	store.SetRaw(whmAPITokensHashKey, hash)
-	if exists && prev != hash {
+	changed := exists && prev != hash
+	if !changed || !previewScan(ctx, store) {
+		store.SetRaw(whmAPITokensHashKey, hash)
+	}
+	if changed {
 		return alert.Finding{
 			Severity: alert.Critical,
 			Check:    "api_tokens",
