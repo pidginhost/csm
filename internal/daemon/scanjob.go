@@ -459,7 +459,7 @@ func (m *ScanJobManager) runJob(req scanJobRequest) {
 		return
 	}
 
-	cfg := m.cfg
+	cfg := liveConfigFn(m.cfg)()
 	if cfg == nil {
 		cfg = &config.Config{}
 	}

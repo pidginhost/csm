@@ -1389,6 +1389,8 @@ Config-management workflows (Ansible, Puppet, Chef) should work like this:
 
 The periodic scanners, the auto-response helpers (block, kill, quarantine, challenge, permission fix), alert dispatch and the heartbeat read the safe sections each time they run. They pick up a changed sub-key on the next tick.
 
+A scan job for one account or the whole server uses the settings that are live when it starts.
+
 A save from the Settings page runs the same apply steps as a SIGHUP. A changed threshold, reputation whitelist, verified-bot list, forward-guard setting or response ceiling reaches the live daemon at once.
 
 The Settings API derives its restart hints from the same manifest that drives `config.Diff`, the comparison a reload runs. UI hints and SIGHUP behavior therefore cannot drift apart silently.

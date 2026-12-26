@@ -1132,3 +1132,45 @@ func TestAllScopeScansUnownedSitesOnce(t *testing.T) {
 		})
 	}
 }
+
+// Thresholds, ignore paths and retention are safe to hot reload, so a job
+// started after a reload must use them.
+func TestScanJobUsesReloadedConfig(t *testing.T) {
+	st, _ := openTestScanJobStores(t)
+	previous := config.Active()
+	t.Cleanup(func() { config.SetActive(previous) })
+	startup := &config.Config{}
+	startup.Thresholds.ScanJobRetention = 5
+	config.SetActive(startup)
+	m, err := NewScanJobManager(st, startup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Stop()
+	var got *config.Config
+	m.runAccountScan = func(_ context.Context, cfg *config.Config, _ *state.Store, _ string, _ checks.AccountScanOptions) []alert.Finding {
+		got = cfg
+		return nil
+	}
+
+	reloaded := &config.Config{}
+	reloaded.Thresholds.ScanJobRetention = 1
+	reloaded.Suppressions.IgnorePaths = []string{"*/cache/*"}
+	config.SetActive(reloaded)
+	var ids []string
+	for range 2 {
+		id, err := m.Enqueue("account", "alice", checks.AccountScanOptions{}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitForState(t, m, id, "done", 5*time.Second)
+		ids = append(ids, id)
+	}
+	m.Stop()
+	if got != reloaded {
+		t.Errorf("scan ran with ignore paths %q, want the reloaded config", got.Suppressions.IgnorePaths)
+	}
+	if _, kept := m.Progress(ids[0]); kept {
+		t.Error("jobs were pruned with the old retention")
+	}
+}
