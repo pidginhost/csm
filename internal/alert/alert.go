@@ -1218,7 +1218,7 @@ func SendHeartbeat(cfg *config.Config) {
 	client := httpClient(10 * time.Second)
 	resp, err := client.Get(cfg.Alerts.Heartbeat.URL)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Heartbeat failed: %v\n", err)
+		fmt.Fprintf(os.Stderr, "Heartbeat failed: %v\n", withoutURL(err))
 		return
 	}
 	defer closeWebhookResponseBody(resp)

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"time"
 
@@ -74,8 +75,8 @@ func closeWebhookResponseBody(resp *http.Response) {
 }
 
 func SendWebhook(cfg *config.Config, subject, body string) error {
-	url := cfg.Alerts.Webhook.URL
-	if url == "" {
+	endpoint := cfg.Alerts.Webhook.URL
+	if endpoint == "" {
 		return fmt.Errorf("no webhook URL configured")
 	}
 
@@ -101,42 +102,44 @@ func SendWebhook(cfg *config.Config, subject, body string) error {
 		return fmt.Errorf("marshaling webhook payload: %w", err)
 	}
 
-	client := httpClient(10 * time.Second)
-	resp, err := client.Post(url, "application/json", bytes.NewReader(payload))
+	return postWebhook(endpoint, "application/json", payload)
+}
+
+func postWebhook(endpoint, contentType string, body []byte) error {
+	resp, err := httpClient(10*time.Second).Post(endpoint, contentType, bytes.NewReader(body))
 	if err != nil {
-		return fmt.Errorf("webhook POST: %w", err)
+		return fmt.Errorf("webhook POST: %w", withoutURL(err))
 	}
 	defer closeWebhookResponseBody(resp)
-
 	if resp.StatusCode >= 400 {
 		return fmt.Errorf("webhook returned %d", resp.StatusCode)
 	}
-
 	return nil
+}
+
+// withoutURL drops the request URL a client error quotes. Webhook and
+// heartbeat URLs carry their credential in the path or query.
+func withoutURL(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return ue.Err
+	}
+	return err
 }
 
 // SendWebhookJSON posts a pre-built JSON payload to the configured webhook
 // URL. Senders that need a structured body (not the slack/discord subject
 // envelope) use this. No-op when no URL is configured.
 func SendWebhookJSON(cfg *config.Config, payload any) error {
-	url := cfg.Alerts.Webhook.URL
-	if url == "" {
+	endpoint := cfg.Alerts.Webhook.URL
+	if endpoint == "" {
 		return nil
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("marshaling webhook payload: %w", err)
 	}
-	client := httpClient(10 * time.Second)
-	resp, err := client.Post(url, "application/json", bytes.NewReader(body))
-	if err != nil {
-		return fmt.Errorf("webhook POST: %w", err)
-	}
-	defer closeWebhookResponseBody(resp)
-	if resp.StatusCode >= 400 {
-		return fmt.Errorf("webhook returned %d", resp.StatusCode)
-	}
-	return nil
+	return postWebhook(endpoint, "application/json", body)
 }
 
 // SendPhpanelWebhookFinding posts a single finding to the configured phpanel
@@ -180,7 +183,7 @@ func sendQueuedPhpanelWebhookFinding(delivery phpanelDeliveryConfig, queued queu
 
 	req, err := http.NewRequest(http.MethodPost, cfg.Alerts.Webhook.URL, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return fmt.Errorf("phpanel webhook request: %w", withoutURL(err))
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-CSM-Signature", sig)
@@ -193,7 +196,7 @@ func sendQueuedPhpanelWebhookFinding(delivery phpanelDeliveryConfig, queued queu
 	client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("phpanel webhook POST: %w", err)
+		return fmt.Errorf("phpanel webhook POST: %w", withoutURL(err))
 	}
 	defer closeWebhookResponseBody(resp)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {

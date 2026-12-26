@@ -157,6 +157,9 @@ When the relay refuses some of the addresses in `alerts.email.to`, the others
 still get the alert. The same finding then names the first refused address and
 its SMTP code. The alert is not sent again to that address.
 
+Webhook and heartbeat URLs carry their credential in the path or query. When a
+request fails, CSM logs the reason without the URL.
+
 ## Full Reference
 
 ```yaml
