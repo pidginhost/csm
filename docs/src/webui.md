@@ -747,6 +747,10 @@ Which configuration the audit reads depends on the host:
 - On Apache or cPanel hosts, a configured Apache root takes precedence over default locations. A missing selected main configuration never falls back to another tree.
 - Other servers skip the Apache audit when that main file is absent.
 
+### Hardening audit of the host
+
+- MySQL Exposure passes only when every address MySQL listens on is private or loopback. Otherwise the result names an exposed address.
+
 ### Session storage
 
 - The local transactional store keeps session verifiers, never raw cookie secrets.

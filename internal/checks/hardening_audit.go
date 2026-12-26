@@ -830,6 +830,8 @@ func firewallListingFailed(nftErr, iptErr error, iptOut string) bool {
 // Use the same socket tables for the verdicts and the read errors.
 // A second read can fail after a successful first one.
 type listeningSockets struct {
+	// addrs maps a port to one address it listens on: an exposed one when
+	// there is any, so a loopback socket never hides a public one.
 	addrs  map[string]string
 	unread bool
 }
@@ -851,7 +853,10 @@ func readListeningSockets() listeningSockets {
 				continue
 			}
 			addr, port, ok := strings.Cut(fields[1], ":")
-			if ok && sockets.addrs[port] == "" {
+			if !ok {
+				continue
+			}
+			if known := sockets.addrs[port]; known == "" || isLocalBindAddress(procSocketIP(known)) {
 				sockets.addrs[port] = addr
 			}
 		}
@@ -880,6 +885,27 @@ func hexToIPv4(h string) string {
 	return fmt.Sprintf("%d.%d.%d.%d", b[3], b[2], b[1], b[0])
 }
 
+// procSocketIP converts a /proc/net/tcp or /proc/net/tcp6 address to its usual
+// notation, or "" when it is not one.
+func procSocketIP(hexAddr string) string {
+	if len(hexAddr) == 8 {
+		return hexToIPv4(hexAddr)
+	}
+	b, err := hex.DecodeString(hexAddr)
+	if err != nil {
+		return ""
+	}
+	ip := make(net.IP, len(b))
+	// Reverse each 4-byte group for /proc/net/tcp6 little-endian encoding
+	for i := 0; i+4 <= len(b); i += 4 {
+		ip[i] = b[i+3]
+		ip[i+1] = b[i+2]
+		ip[i+2] = b[i+1]
+		ip[i+3] = b[i]
+	}
+	return ip.String()
+}
+
 // isLocalBindAddress reports whether a service bound to ip is reachable only
 // from this host or a private network. An address that does not parse counts
 // as exposed.
@@ -897,24 +923,7 @@ func (s listeningSockets) checkMySQLExposed(hasNft bool, nftRules string, hasIpt
 		}}
 	}
 
-	// Convert hex addr to IP and check if private/loopback
-	var ip string
-	if len(hexAddr) == 8 {
-		ip = hexToIPv4(hexAddr)
-	} else {
-		// IPv6: 32 hex chars, little-endian 4-byte groups
-		if b, err := hex.DecodeString(hexAddr); err == nil {
-			ipBytes := make(net.IP, len(b))
-			// Reverse each 4-byte group for /proc/net/tcp6 little-endian encoding
-			for i := 0; i+4 <= len(b); i += 4 {
-				ipBytes[i] = b[i+3]
-				ipBytes[i+1] = b[i+2]
-				ipBytes[i+2] = b[i+1]
-				ipBytes[i+3] = b[i]
-			}
-			ip = ipBytes.String()
-		}
-	}
+	ip := procSocketIP(hexAddr)
 
 	// All zeros = wildcard bind
 	allZero := true
