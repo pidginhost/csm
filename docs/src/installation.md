@@ -339,6 +339,7 @@ On Debian and Ubuntu:
 
 - Finish an interrupted upgrade with `dpkg --configure csm` before you remove the package. `dpkg` skips the mail step for a version it has not configured, and the removal then prints a warning.
 - Removing the package keeps the main config.
+- Installing the package again after a removal reads that config and puts the WHM plugin and the other integrations back. The removal disabled the service, so run `systemctl enable --now csm.service` afterwards.
 - Purging the package removes the main config and its package-created compatibility link.
 - If the main config is a symlink, purge leaves its target in place.
 

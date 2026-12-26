@@ -25,6 +25,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - `csm firewall tempban` and `tempallow` now refuse zero, negative and out-of-range durations. They used to create permanent entries.
 - `csm db-clean` and `csm harden` now refuse words they do not know. A mistyped `--preview` or `--remove` used to run the opposite action.
 - `csm phprelay` now accepts its flags after the script key or mode, as documented, and refuses an ignore time that is zero, negative or too large.
+- Reinstalling the Debian package after removing it now restores the WHM plugin and tells you to enable the service.
 
 ## [4.24.0] - 2026-12-26
 

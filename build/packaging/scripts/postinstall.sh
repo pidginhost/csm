@@ -37,6 +37,14 @@ elif [ "${1:-}" = "configure" ] && { [ -n "${2:-}" ] || [ -f "$MARKER" ] || [ -f
     IS_UPGRADE=1                         # DEB upgrade
 fi
 
+# After "apt remove", dpkg still passes the last configured version. The
+# removal deleted the markers and the integrations and stopped the service.
+REINSTALL=0
+if [ "${1:-}" = "configure" ] && [ -n "${2:-}" ] && [ ! -f "$MARKER" ] && [ ! -f "$LEGACY_MARKER" ] &&
+    ! systemctl is-active --quiet csm.service 2>/dev/null; then
+    REINSTALL=1
+fi
+
 # Ensure FHS dirs exist before migrating the config. If setup fails before
 # install or rehash can restore binary protection, try to restore it here.
 trap 'if [ "$?" -ne 0 ]; then apply_immutability; fi' EXIT
@@ -207,11 +215,14 @@ done
 
 systemctl daemon-reload 2>/dev/null || true
 
-if [ "$IS_UPGRADE" = "0" ]; then
+if [ "$IS_UPGRADE" = "0" ] || [ "$REINSTALL" = "1" ]; then
     /opt/csm/csm install --package-mode
     if command -v augenrules >/dev/null 2>&1; then
         augenrules --load 2>/dev/null || true
     fi
+fi
+
+if [ "$IS_UPGRADE" = "0" ]; then
     /opt/csm/csm validate 2>/dev/null || echo "WARNING: Config has issues. Run: /opt/csm/csm validate"
     echo ""
     echo "=== CSM installed ==="
@@ -234,6 +245,8 @@ else
     if systemctl is-active --quiet csm.service 2>/dev/null; then
         systemctl restart csm.service
         echo "CSM upgraded and restarted (state will migrate on first run if needed)"
+    elif [ "$REINSTALL" = "1" ]; then
+        echo "CSM installed again with the existing config. Start it with: systemctl enable --now csm.service"
     else
         echo "CSM upgraded (daemon not running; start with: systemctl start csm.service)"
     fi
