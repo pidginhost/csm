@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -17,8 +18,10 @@ import (
 	"github.com/pidginhost/csm/internal/control"
 	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/geoip"
+	"github.com/pidginhost/csm/internal/integrity"
 	"github.com/pidginhost/csm/internal/parseworker"
 	"github.com/pidginhost/csm/internal/workerproc"
+	"gopkg.in/yaml.v3"
 )
 
 func runFirewall() {
@@ -528,18 +531,101 @@ func fwProfile() {
 			fmt.Fprintf(os.Stderr, "Profile not found: %s\n", name)
 			os.Exit(1)
 		}
-		dst := cfg.ConfigFile
-		if err := writeFileAtomic(dst, data, 0600); err != nil {
-			fmt.Fprintf(os.Stderr, "Error restoring config: %v\n", err)
+		if err := restoreFirewallProfile(cfg.ConfigFile, cfg.ConfigDir, data); err != nil {
+			fmt.Fprintf(os.Stderr, "Error restoring profile: %v\n", err)
 			os.Exit(1)
 		}
-		fmt.Printf("Config restored from profile: %s\n", name)
-		fmt.Println("Run 'csm firewall restart' to apply the restored config.")
+		fmt.Printf("Firewall settings restored from profile: %s\n", name)
+		fmt.Println("Run 'csm firewall restart' to apply them.")
 
 	default:
 		fmt.Fprintf(os.Stderr, "Unknown profile command: %s\n", args[0])
 		os.Exit(1)
 	}
+}
+
+// restoreFirewallProfile puts the firewall section of a saved profile into the
+// current config. A profile is a copy of the whole config, and its other
+// sections are as old as the profile.
+func restoreFirewallProfile(cfgPath, confDir string, profile []byte) error {
+	section, saved, err := firewallSection(profile)
+	if err != nil {
+		return fmt.Errorf("reading profile: %w", err)
+	}
+
+	raw, err := sendControl(control.CmdFirewallRollbackStatus, nil)
+	if err != nil && !errors.Is(err, errDaemonNotRunning) {
+		return fmt.Errorf("checking for a pending rollback: %w", err)
+	}
+	if err == nil {
+		var st control.FirewallRollbackStatus
+		if decodeErr := json.Unmarshal(raw, &st); decodeErr != nil {
+			return fmt.Errorf("checking for a pending rollback: %w", decodeErr)
+		}
+		if st.Pending {
+			return errors.New("a firewall rollback is pending; run 'csm firewall rollback confirm' or 'csm firewall rollback revert' first")
+		}
+	}
+
+	// #nosec G304 -- operator-configured config path.
+	data, err := os.ReadFile(cfgPath)
+	if err != nil {
+		return fmt.Errorf("reading config: %w", err)
+	}
+	disk, err := config.LoadBytes(data)
+	if err != nil {
+		return err
+	}
+	confdHash, err := integrity.HashConfDir(confDir, disk.ConfD.IntegrityExempt)
+	if err != nil {
+		return fmt.Errorf("hashing conf.d: %w", err)
+	}
+	// Saving signs the whole config, so it must not sign other edits unseen.
+	if integrity.HashConfigStableBytes(data) != disk.Integrity.ConfigHash || confdHash != disk.Integrity.ConfdHash {
+		return errors.New("the config or a drop-in changed since it was last signed; review it and run 'csm rehash' first")
+	}
+
+	edited, err := config.YAMLEdit(data, []config.YAMLChange{{Path: []string{"firewall"}, Value: section}})
+	if err != nil {
+		return err
+	}
+	if _, restored, sectionErr := firewallSection(edited); sectionErr != nil || !reflect.DeepEqual(restored, saved) {
+		return errors.New("the firewall section of the config could not be replaced; edit it by hand")
+	}
+	effective, err := config.LoadBytesWithDir(edited, confDir)
+	if err != nil {
+		return err
+	}
+	for _, r := range append(config.Validate(effective), config.ValidateDeepSection(effective, "firewall")...) {
+		if r.Level == "error" {
+			return errors.New(r.String())
+		}
+	}
+	clone, err := config.LoadBytes(edited)
+	if err != nil {
+		return err
+	}
+	clone.ConfigFile, clone.ConfigDir = cfgPath, confDir
+	return integrity.SignAndSavePreserving(cfgPath, confDir, edited, clone, disk.Integrity.BinaryHash)
+}
+
+// firewallSection returns the firewall section of a config, as written and
+// decoded.
+func firewallSection(data []byte) (*yaml.Node, map[string]any, error) {
+	var doc struct {
+		Firewall yaml.Node `yaml:"firewall"`
+	}
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return nil, nil, err
+	}
+	var decoded map[string]any
+	if err := doc.Firewall.Decode(&decoded); err != nil {
+		return nil, nil, err
+	}
+	if len(decoded) == 0 {
+		return nil, nil, errors.New("no firewall section")
+	}
+	return &doc.Firewall, decoded, nil
 }
 
 func fwUpdateGeoIP() {

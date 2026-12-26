@@ -404,7 +404,7 @@ func extractInlineComment(line []byte) string {
 // from inline to block rendering.
 func needsBlockFallback(value interface{}) bool {
 	switch value.(type) {
-	case []string, []interface{}, map[string]interface{}, map[interface{}]interface{}:
+	case []string, []interface{}, map[string]interface{}, map[interface{}]interface{}, *yaml.Node:
 		return true
 	}
 	return false
@@ -469,6 +469,9 @@ func buildInsertEdit(data []byte, li lineIndex, parentMap *yaml.Node, key string
 func valueNeedsBlockInsert(value interface{}) bool {
 	if value == nil {
 		return false
+	}
+	if node, ok := value.(*yaml.Node); ok {
+		return node.Kind != yaml.ScalarNode
 	}
 	v := reflect.ValueOf(value)
 	switch v.Kind() {

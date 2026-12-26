@@ -207,6 +207,8 @@ csm firewall cf-status                           # Show Cloudflare IP whitelist 
 
 Port-specific allow additions and removals (`allow-port`, `remove-port`) update saved state only. Run `csm firewall restart` to apply them to the kernel. The command acknowledgment states that a reload is required.
 
+`profile restore` replaces only the `firewall` section of `csm.yaml` and signs the file. It stops without a change if the result is not valid, a config rollback is pending, or `csm.yaml` or a drop-in changed since the last `csm rehash`. Run `csm firewall restart` to apply the restored settings.
+
 ## Applying changes with a rollback timer
 
 A wrong firewall setting can lock you out of the host. CSM has two rollback timers that undo a change unless you confirm it: one for config saved in the Web UI, and one for `csm firewall apply-confirmed`. They are separate and use different commands.
