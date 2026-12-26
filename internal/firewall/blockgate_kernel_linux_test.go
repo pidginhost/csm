@@ -4,12 +4,14 @@ package firewall
 
 import (
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -173,7 +175,36 @@ func gateTUN(t *testing.T, name, cidr4, addr6 string) int {
 	if _, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(sock6), unix.SIOCSIFADDR, uintptr(unsafe.Pointer(&in6))); errno != 0 {
 		t.Fatal(errno)
 	}
+	awaitIPv6Address(t, in6.addr)
 	return fd
+}
+
+// The kernel ends the duplicate check of a new address in a background task,
+// even on a device without neighbors. Until then a bind to it fails.
+func awaitIPv6Address(t *testing.T, addr [16]byte) {
+	t.Helper()
+	want := hex.EncodeToString(addr[:])
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		table, err := os.ReadFile("/proc/thread-self/net/if_inet6")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for line := range strings.Lines(string(table)) {
+			// Address, interface index, prefix length, scope, flags, name.
+			f := strings.Fields(line)
+			if len(f) != 6 || f[0] != want {
+				continue
+			}
+			flags, parseErr := strconv.ParseUint(f[4], 16, 32)
+			if parseErr != nil {
+				t.Fatal(parseErr)
+			}
+			if flags&unix.IFA_F_TENTATIVE == 0 {
+				return
+			}
+		}
+	}
+	t.Fatalf("address %s is still not ready", net.IP(addr[:]))
 }
 
 func (b *gateBed) sendTCP(t *testing.T, src, dst string, sport, dport uint16, flags byte) {
