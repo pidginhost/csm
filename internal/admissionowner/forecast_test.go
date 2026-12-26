@@ -735,6 +735,8 @@ func TestOwnerForecastAnswersDoNotCarryIntoLive(t *testing.T) {
 	if err := o.Reload(); err != nil {
 		t.Fatal(err)
 	}
+	// A turn asks nothing while the live stage retires, and only this test runs turns.
+	eventually(t, "the live stage to retire", func() bool { return !verdictState(t, o).StageRetiring })
 	id, _ := queuedAt(t, o, p, f.host, admission.SeverityHigh, "192.0.2.10")
 	turn(t, o)
 	readyAnswers(t, o, 1)
