@@ -1367,3 +1367,57 @@ func TestCorrelatorPruneClosedOlderThanPrunesAutoClosedSooner(t *testing.T) {
 		t.Error("operator-closed incident pruned before its retention")
 	}
 }
+
+func TestRestoreBindsNewestActiveIncidentForKey(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	key := &Key{RemoteIP: "192.0.2.10"}
+	older := Incident{
+		ID: "inc_older", Kind: KindWebAttack, Status: StatusOpen, Severity: alert.High,
+		CorrelationKey: key, CreatedAt: now.Add(-3 * time.Hour), UpdatedAt: now.Add(-2 * time.Hour),
+	}
+	newer := Incident{
+		ID: "inc_newer", Kind: KindWebAttack, Status: StatusOpen, Severity: alert.High,
+		CorrelationKey: key, CreatedAt: now.Add(-time.Hour), UpdatedAt: now.Add(-30 * time.Minute),
+		AutoBlock: AutoBlockState{Count: 2},
+	}
+	for name, list := range map[string][]Incident{
+		"newest first": {newer, older},
+		"oldest first": {older, newer},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newTestCorrelator()
+			c.now = func() time.Time { return now }
+			c.Restore(list)
+			id, created, err := c.OnFinding(alert.Finding{
+				Check: "wp_login_bruteforce", Severity: alert.High, SourceIP: "192.0.2.10", Timestamp: now,
+			})
+			if err != nil || created || id != "inc_newer" {
+				t.Fatalf("finding went to %q created=%v err=%v, want inc_newer", id, created, err)
+			}
+		})
+	}
+}
+
+func TestRestoreBindsNewestActiveSprayForAddress(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	key := &Key{RemoteIP: "192.0.2.10"}
+	older := Incident{
+		ID: "inc_older", Kind: KindCredentialSpray, Status: StatusOpen, CorrelationKey: key,
+		CreatedAt: now.Add(-3 * time.Hour), UpdatedAt: now.Add(-2 * time.Hour),
+	}
+	newer := older
+	newer.ID, newer.CreatedAt, newer.UpdatedAt = "inc_newer", now.Add(-time.Hour), now
+	for name, list := range map[string][]Incident{
+		"newest first": {newer, older},
+		"oldest first": {older, newer},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newTestCorrelator()
+			c.spray = newSprayDetector(SpraySuppressionConfig{Enabled: true, DistinctMailboxes: 3}, incidentMergeWindow, c.now, nil)
+			c.Restore(list)
+			if id := c.spray.IncidentForIP("192.0.2.10"); id != "inc_newer" {
+				t.Fatalf("spray bound to %q, want inc_newer", id)
+			}
+		})
+	}
+}
