@@ -151,6 +151,13 @@ func transferEncoding(hdrs textproto.MIMEHeader, result *ExtractionResult) strin
 	return strings.ToLower(firstHeader(hdrs, "Content-Transfer-Encoding", result))
 }
 
+// ParseContentType returns the media type and the multipart boundary of a
+// Content-Type header, read as leniently as attachment extraction reads it.
+func ParseContentType(v string) (mediaType, boundary string) {
+	h := parseContentType(v, &ExtractionResult{})
+	return h.mediaType, h.boundary
+}
+
 // parseContentType reads a Content-Type header. The type is empty, and the
 // message incompletely scanned, when no type can be read from it.
 func parseContentType(v string, result *ExtractionResult) mediaHeader {

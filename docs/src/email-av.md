@@ -80,7 +80,7 @@ POST /api/v1/email/quarantine/   Release or delete quarantined email
 | `mail_queue` | Alerts on queue buildup, a spam outbreak indicator. |
 | `mail_per_account` | Reports per-account sending volume spikes. |
 
-`email_content` decodes every base64 body and part, attachments included. It uses the same tolerance as attachment scanning, the live MIME headers and the declared multipart boundaries.
+`email_content` decodes every base64 body and part, attachments included. It decodes and reads the live MIME headers, malformed ones too, with the same tolerance as attachment scanning, and splits parts at the declared multipart boundaries.
 
 ## Email password audit
 

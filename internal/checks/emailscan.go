@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"mime"
 	"net/textproto"
 	"path/filepath"
 	"strings"
@@ -289,7 +288,7 @@ func decodeBase64Body(raw []byte, contentType, transferEncoding string) string {
 			return
 		}
 		encoding := strings.ToLower(strings.TrimSpace(withoutMIMEComments(cte)))
-		mediaType, params, _ := mime.ParseMediaType(withoutMIMEComments(ct))
+		mediaType, boundary := emime.ParseContentType(withoutMIMEComments(ct))
 		visit := func(part []byte) {
 			reader := bufio.NewReader(bytes.NewReader(part))
 			headers, err := textproto.NewReader(reader).ReadMIMEHeader()
@@ -305,7 +304,6 @@ func decodeBase64Body(raw []byte, contentType, transferEncoding string) string {
 			walk(data, partType, headers.Get("Content-Transfer-Encoding"), depth+1)
 		}
 		if strings.HasPrefix(mediaType, "multipart/") {
-			boundary := params["boundary"]
 			if boundary == "" {
 				return
 			}

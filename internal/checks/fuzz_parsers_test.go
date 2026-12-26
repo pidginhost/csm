@@ -1526,6 +1526,7 @@ func FuzzWordPressCoreChecksumLine(f *testing.F) {
 // back to the original text so phishing checks see it.
 func FuzzDecodeBase64Body(f *testing.F) {
 	f.Add([]byte("Content-Type: text/html\nContent-Transfer-Encoding: base64\n\nPGh0bWw+"), "message/rfc822")
+	f.Add([]byte("--b\nContent-Transfer-Encoding: base64\n\nPGh0bWw+\n--b--\n"), `multipart/digest; x; boundary="b`)
 	f.Add([]byte("1aBcDe-000001-11-D\n--b\nContent-Transfer-Encoding: base64\n\nPGh0bWw+\n--b--\n"), "please verify")
 	f.Add([]byte("--\n\n--\ncontent-transfer-encoding:base64\n"), "")
 	f.Add([]byte(""), "x")

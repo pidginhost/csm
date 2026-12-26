@@ -471,6 +471,7 @@
     "internal/mailstats.ParseReject": "internal/mailstats.FuzzParseReject",
     "internal/mailstats.unquotedIndex": "internal/mailstats.FuzzParsePostfixReject",
     "internal/mime.DecodeTransferVariants": "internal/checks.FuzzDecodeBase64Body",
+    "internal/mime.ParseContentType": "internal/checks.FuzzDecodeBase64Body",
     "internal/mime.ParseSpoolFiles": "internal/mime.FuzzParseSpoolFiles",
     "internal/mime.ParseSpoolMIMEHeaders": "internal/mime.FuzzSpoolMessage",
     "internal/mime.ParseSpoolMessage": "internal/mime.FuzzSpoolMessage",
