@@ -10,6 +10,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/queuehealth"
 )
@@ -19,6 +21,14 @@ func reconcileQueueTestMonitor() *FileMonitor {
 		fd: -1, pipeFds: [2]int{-1, -1},
 		cfg: &config.Config{}, stopCh: make(chan struct{}),
 		analyzerCh: make(chan fileEvent, 1),
+	}
+}
+
+// unreadableCandidate creates a socket, which nobody can open, root included.
+func unreadableCandidate(t *testing.T, path string) {
+	t.Helper()
+	if err := unix.Mknod(path, unix.S_IFSOCK|0o600, 0); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -177,9 +187,7 @@ func TestReconcileQueueCountsPartialDirectoryOnce(t *testing.T) {
 	fm := reconcileQueueTestMonitor()
 	dir := t.TempDir()
 	for _, name := range []string{"a-broken.php", "b-broken.php"} {
-		if err := os.Symlink(name, filepath.Join(dir, name)); err != nil {
-			t.Fatal(err)
-		}
+		unreadableCandidate(t, filepath.Join(dir, name))
 	}
 	path := filepath.Join(dir, "z-good.php")
 	if err := os.WriteFile(path, []byte("<?php return true;"), 0o600); err != nil {
@@ -380,5 +388,9 @@ func TestReconcileQueueTreatsVanishedCandidatesAsRecovered(t *testing.T) {
 	got := requireReconcileQueue(t, fm)
 	if calls != 1 || got.Depth != 0 || got.InFlight != 0 || got.DroppedTotal != 0 || got.Status != "ok" {
 		t.Fatalf("a candidate removed before recovery was counted as lost work: scans=%d status=%+v", calls, got)
+	}
+	// The link above is refused, so prove the missing-file case on its own.
+	if !fm.reconcileFile(filepath.Join(dir, "absent")) {
+		t.Fatal("a candidate removed before it was opened was counted as unread")
 	}
 }

@@ -5,11 +5,14 @@ package daemon
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // Drop recovery re-reads whole directories and scans them inline. Under a
@@ -282,13 +285,48 @@ func TestReconcileBudgetMergesNewDropBehindCursor(t *testing.T) {
 	})
 }
 
+// An ordinary write event never names a symlink, so recovery must not report
+// or read the target under the link's path. A FIFO's mode still counts.
+func TestReconcileRecoversFIFOsButNotSymlinks(t *testing.T) {
+	fm := reconcileQueueTestMonitor()
+	// The name decides interest, and /tmp paths are always interesting.
+	dir, err := os.MkdirTemp("/tmp", "csm-reconcile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	target := filepath.Join(t.TempDir(), "python3")
+	if err := os.WriteFile(target, []byte("\x7fELF"), 0o755); err != nil { // #nosec G306 -- the executable bit is under test.
+		t.Fatal(err)
+	}
+	for _, name := range []string{"python", "x.php"} {
+		if err := os.Symlink(target, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fifo := filepath.Join(dir, "pipe.php")
+	if err := unix.Mkfifo(fifo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	previous := fileAnalyzer
+	defer func() { fileAnalyzer = previous }()
+	var analyzed []string
+	fileAnalyzer = func(_ *FileMonitor, event fileEvent) { analyzed = append(analyzed, event.path) }
+	fm.recordDroppedDir(fifo)
+	fm.reconcileDrops()
+	if want := []string{fifo}; !slices.Equal(analyzed, want) {
+		t.Fatalf("analyzed %v, want %v", analyzed, want)
+	}
+	if got := requireReconcileQueue(t, fm); got.Depth != 0 || got.DroppedTotal != 0 {
+		t.Fatalf("a symlink counted as lost work: %+v", got)
+	}
+}
+
 func TestReconcileBudgetRetainsReadFailureAcrossPasses(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		fm := reconcileQueueTestMonitor()
 		dir := t.TempDir()
-		if err := os.Symlink("a.php", filepath.Join(dir, "a.php")); err != nil {
-			t.Fatal(err)
-		}
+		unreadableCandidate(t, filepath.Join(dir, "a.php"))
 		for _, name := range []string{"b.php", "c.php"} {
 			path := filepath.Join(dir, name)
 			if err := os.WriteFile(path, []byte("<?php return true;"), 0o600); err != nil {

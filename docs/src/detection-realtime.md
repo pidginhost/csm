@@ -1755,6 +1755,7 @@ Queue overflow schedules a directory rescan of files that remain on disk:
 
 - Recovery runs one pass at a time, under a time budget and with a minimum gap between passes.
 - Unfinished directories stay queued and retry even after new drops stop.
+- Recovery skips symbolic links. A write through a link is recovered in the directory of the real file.
 - Recovery resumes within a directory and retains its original scan window, so deferred files do not age out while waiting.
 
 Kernel notification loss still relies on the next deep scan.
