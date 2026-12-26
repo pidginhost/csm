@@ -21,14 +21,11 @@ const scannerMaxLookback = 30 * time.Minute
 
 // scannerScan is what a live scan leaves for the next one.
 type scannerScan struct {
-	// at is the start of the last scan that finished within its budget.
-	// Until the first complete read, retryFrom includes the first window.
-	at        time.Time
-	retryFrom time.Time
-	// A complete read covers everything through the newest reported request.
-	// A partial read can miss an older burst by the very same address.
+	// at is when the scan began.
+	at time.Time
+	// reported holds the newest request behind each address's finding. The
+	// scan can read requests logged after it began.
 	reported map[string]time.Time
-	partial  map[string][]scannerSpan
 }
 
 var scannerScans struct {
@@ -42,31 +39,11 @@ func previousScannerScan() scannerScan {
 	return scannerScans.last
 }
 
-func (s scannerScan) hasReport(ip string) bool {
-	return !s.reported[ip].IsZero() || len(s.partial[ip]) != 0
-}
-
-func (s scannerScan) covered(ip string, at time.Time) bool {
-	if !at.After(s.reported[ip]) {
-		return true
-	}
-	for _, span := range s.partial[ip] {
-		if !at.Before(span.first) && !at.After(span.last) {
-			return true
-		}
-	}
-	return false
-}
-
 // earlierWindow returns the counters for a request of ip logged at at, before
 // the scan's own window and after the previous scan; nil when that scan has
 // already judged it.
 func (s *domlogStats) earlierWindow(at time.Time, ip string, cfg *config.Config) *domlogStats {
-	since := s.previous.at
-	if retry := s.previous.retryFrom; since.IsZero() || !retry.IsZero() && retry.Before(since) {
-		since = retry
-	}
-	if at.IsZero() || since.IsZero() {
+	if at.IsZero() || s.previous.at.IsZero() {
 		return nil
 	}
 	if _, _, _, enabled := s.scannerThresholds(cfg); !enabled {
@@ -79,8 +56,8 @@ func (s *domlogStats) earlierWindow(at time.Time, ip string, cfg *config.Config)
 	age := s.scanTime.Sub(at)
 	window := httpFloodWindow(cfg)
 	// Logs keep whole seconds.
-	if age <= window || age > scannerMaxLookback || at.Before(since.Truncate(time.Second)) ||
-		s.previous.covered(ip, at) {
+	if age <= window || age > scannerMaxLookback || at.Before(s.previous.at.Truncate(time.Second)) ||
+		!at.After(s.previous.reported[ip]) {
 		return nil
 	}
 	return s.scannerWindow(int((age - 1) / window))
@@ -130,20 +107,15 @@ type scannerResult struct {
 	candidates []scannerCandidate
 }
 
-type scannerBatchKey struct{}
-
 // scannerBatch holds the qualifying addresses of each window and their rollup
 // inputs, until complete has checked them against other live scans.
 type scannerBatch struct {
 	at         time.Time
 	incomplete bool
-	timedOut   bool
-	filtered   map[string][]scannerSpan
 	windows    []scannerResult
 }
 
 func (b *scannerBatch) prepare(s *domlogStats, cfg *config.Config, prior []alert.Finding) {
-	b.filtered = s.previous.partial
 	current := scannerResult{sources: s.distributedSources(cfg, prior)}
 	current.collect(s, cfg)
 	if fresh := s.scannerWindows[0]; fresh != nil {
@@ -168,27 +140,9 @@ func (w *scannerResult) collect(s *domlogStats, cfg *config.Config) {
 	w.candidates = append(w.candidates, s.emitClaimedBotUnverified(cfg)...)
 }
 
-// Only reports added since the read began can overlap counted requests.
-// Older partial spans were already excluded from the counters.
-func (b *scannerBatch) overlaps(prior scannerScan, ip string, span scannerSpan) bool {
-	if !span.first.After(prior.reported[ip]) {
-		return true
-	}
-	for _, prev := range prior.partial[ip] {
-		if !span.last.Before(prev.first) && !span.first.After(prev.last) && !slices.Contains(b.filtered[ip], prev) {
-			return true
-		}
-	}
-	return false
-}
-
-func (b *scannerBatch) partialRead() bool {
-	return b.incomplete || b.timedOut
-}
-
 // Deduplicate the alerts only after counting each window's own sources.
 // A repeated address may be decisive for an earlier site's rollup.
-func (b *scannerBatch) results(cfg *config.Config, prior scannerScan, next *scannerScan) []alert.Finding {
+func (b *scannerBatch) results(cfg *config.Config, prior, reported map[string]time.Time) []alert.Finding {
 	seen := make(map[string]bool)
 	sites := make(map[string]bool)
 	var out []alert.Finding
@@ -197,16 +151,12 @@ func (b *scannerBatch) results(cfg *config.Config, prior scannerScan, next *scan
 			ip := c.finding.SourceIP
 			// A competing live scan may have reported this burst while
 			// the tier was running. A flood is independent of that report.
-			if b.overlaps(prior, ip, c.span) {
-				if !c.flood {
-					continue
+			if c.span.first.After(prior[ip]) {
+				if reported != nil && c.span.last.After(reported[ip]) {
+					reported[ip] = c.span.last
 				}
-			} else if next != nil {
-				if b.partialRead() {
-					next.partial[ip] = append(next.partial[ip], c.span)
-				} else if c.span.last.After(next.reported[ip]) {
-					next.reported[ip] = c.span.last
-				}
+			} else if !c.flood {
+				continue
 			}
 			if w.sources != nil {
 				w.sources.add(ip, c.domains)
@@ -226,77 +176,42 @@ func (b *scannerBatch) results(cfg *config.Config, prior scannerScan, next *scan
 	return out
 }
 
-// complete commits only batches whose findings the caller will deliver.
+// complete returns what no other live scan has reported and makes this scan
+// the previous one. A scan that failed to read a log keeps the look-back open
+// for it, unless no scan has set one yet: a log that never reads must not
+// leave every later scan without a look-back.
 func (b *scannerBatch) complete(cfg *config.Config) []alert.Finding {
-	if b == nil || b.at.IsZero() {
-		return nil
-	}
 	scannerScans.mu.Lock()
 	defer scannerScans.mu.Unlock()
 	last := scannerScans.last
-	next := scannerScan{
-		at:        last.at,
-		retryFrom: last.retryFrom,
-		reported:  make(map[string]time.Time),
-		partial:   make(map[string][]scannerSpan),
-	}
 
-	// Until a scan succeeds, retry even the part of the first window
-	// before startup. Later failures must never move the boundary forward.
-	window := httpFloodWindow(cfg)
-	if b.partialRead() {
-		if last.at.IsZero() || !last.retryFrom.IsZero() {
-			if start := b.at.Add(-window); next.retryFrom.IsZero() || start.Before(next.retryFrom) {
-				next.retryFrom = start
-			}
-			if !b.timedOut && next.at.IsZero() {
-				next.at = b.at
-			}
-		}
-	} else if b.at.After(last.at) || !last.retryFrom.IsZero() {
-		next.at = b.at
-		next.retryFrom = time.Time{}
+	// A scan can finish behind a newer one. Merge reports without rolling
+	// back the scan time or mutating a snapshot still in use by another scan.
+	if b.at.After(last.at) && (!b.incomplete || last.at.IsZero()) {
+		last.at = b.at
 	}
-
-	// A concurrent scan may still be reading either map and its slices.
-	cutoff := b.at.Add(-max(window, scannerMaxLookback))
+	cutoff := b.at.Add(-max(httpFloodWindow(cfg), scannerMaxLookback))
+	reported := make(map[string]time.Time)
 	for ip, at := range last.reported {
 		if !at.Before(cutoff) {
-			next.reported[ip] = at
+			reported[ip] = at
 		}
 	}
-	// A complete read can finish behind a newer partial read. Its coverage
-	// does not extend through the newer scan's last reported request.
-	for ip, spans := range last.partial {
-		for _, span := range spans {
-			if !span.last.Before(cutoff) && span.last.After(next.reported[ip]) {
-				next.partial[ip] = append(next.partial[ip], span)
-			}
-		}
-	}
-	out := b.results(cfg, last, &next)
+	out := b.results(cfg, last.reported, reported)
 	setDomlogClaims(out)
-	scannerScans.last = next
+	scannerScans.last = scannerScan{at: last.at, reported: reported}
 	return out
 }
 
+// finishScan emits the scan's findings. A diagnostic scan gets no response, and
+// the runner may already have dropped a scan that ran past its deadline, so
+// neither uses up the requests it read. The next scan can then find the same
+// burst again; alerts are keyed by address, so that does not alert twice.
 func (s *domlogStats) finishScan(ctx context.Context, cfg *config.Config) []alert.Finding {
-	if dry, _ := ctx.Value(scanDryRunKey{}).(bool); dry {
+	if dry, _ := ctx.Value(scanDryRunKey{}).(bool); dry || ctx.Err() != nil {
 		return s.emit(cfg)
 	}
-	// The check may outlive the runner's deadline drain. Only the runner
-	// knows whether it received the batch, including partial findings.
-	pending, _ := ctx.Value(scannerBatchKey{}).(*scannerBatch)
-	b := pending
-	if b == nil {
-		b = &scannerBatch{}
-	}
-	b.at = s.scanTime
-	b.incomplete = s.leasedLog || checkMarkedIncomplete(ctx, "wp_bruteforce")
+	b := &scannerBatch{at: s.scanTime, incomplete: checkMarkedIncomplete(ctx, "wp_bruteforce")}
 	out := s.emitScan(cfg, b)
-	if pending != nil {
-		return out
-	}
-	b.timedOut = ctx.Err() != nil
 	return append(out, b.complete(cfg)...)
 }

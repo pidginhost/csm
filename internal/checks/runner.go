@@ -1007,7 +1007,6 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 	scanCtx = WithSiteRoots(scanCtx, cfg)
 	var mu sync.Mutex
 	var findings []alert.Finding
-	var scanner *scannerBatch
 	var wg sync.WaitGroup
 
 	// completedChecks collects the checks whose function returned within
@@ -1100,11 +1099,6 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 			budget := timeoutFor(c.name)
 			ctx, cancel := context.WithTimeout(withCheckDispatch(scanCtx, task), budget)
 			ctx, claims := withCheckClaims(ctx)
-			var batch *scannerBatch
-			if !dryRun && c.name == "wp_bruteforce" {
-				batch = &scannerBatch{}
-				ctx = context.WithValue(ctx, scannerBatchKey{}, batch)
-			}
 			checkStore := store.BaselineCheck()
 			start := time.Now()
 			execution := executeCheckAsync(ctx, "check-exec", func() []alert.Finding {
@@ -1159,10 +1153,6 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 					// these findings merge into the latest set without
 					// authorizing a purge of anything the run never reached.
 					findings = append(findings, results...)
-					if batch != nil {
-						batch.timedOut = true
-						scanner = batch
-					}
 					scanClaims = append(scanClaims, claims)
 					findings = append(findings, alert.Finding{
 						Severity:  alert.Warning,
@@ -1189,9 +1179,6 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 					store.AcceptCheck(checkStore)
 				}
 				mu.Lock()
-				if batch != nil {
-					scanner = batch
-				}
 				recoveredPanicKeys = append(recoveredPanicKeys, (alert.Finding{Check: "check_panic", DedupKey: "check:" + c.name}).Key())
 				if scopes := coveragePaths.completedScopes(c.name); len(scopes) > 0 {
 					names := append([]string{c.name}, runnerFindingNames[c.name]...)
@@ -1303,16 +1290,6 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 					return
 				}
 				mu.Lock()
-				if batch != nil {
-					// After the grace period the worker still owns its batch.
-					// Keep the window open without reading any of its results.
-					if returned {
-						batch.timedOut = true
-						scanner = batch
-					} else {
-						scanner = &scannerBatch{at: start, timedOut: true}
-					}
-				}
 				if returned {
 					scanClaims = append(scanClaims, claims)
 				} else {
@@ -1357,7 +1334,6 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 		claims.settle(true)
 	}
 
-	findings = append(findings, scanner.complete(cfg)...)
 	findings = append(findings, ftpObservation.complete(scanCtx, cfg, store)...)
 
 	for _, name := range completedThrottled {

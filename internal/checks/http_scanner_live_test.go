@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
@@ -211,8 +212,8 @@ func TestScannerWindowDurationOverflow(t *testing.T) {
 	}
 }
 
-// The runner delivers what a check found before its deadline, and the next
-// scan does not repeat it.
+// The runner delivers what a check found before its deadline. The next scan
+// finds it again, which must not alert a second time.
 func TestScannerLiveDeadlineKeepsFindings(t *testing.T) {
 	resetScannerScans(t)
 	cfg := scannerCfg(12, 100, 12, nil)
@@ -244,10 +245,19 @@ func TestScannerLiveDeadlineKeepsFindings(t *testing.T) {
 	if !previousScannerScan().at.IsZero() {
 		t.Fatal("timed out check closed the gap")
 	}
+	st, err := state.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	if n := len(findScannerFindings(st.FilterNew(got))); n != 1 {
+		t.Fatalf("first scan alerts on %d scanner findings, want 1", n)
+	}
+	st.Update(got)
 	got, _ = runParallel(cfg, nil, checks, "test", false)
-	oneScanFinding(t, got, "http_claimed_bot_unverified")
-	if n := len(findScannerFindings(got)); n != 0 {
-		t.Fatalf("second scan repeated %d scanner findings", n)
+	oneScanFinding(t, got, "http_scanner_profile")
+	if n := len(findScannerFindings(st.FilterNew(got))); n != 0 {
+		t.Fatalf("second scan alerts again on %d scanner findings", n)
 	}
 }
 
@@ -276,6 +286,43 @@ func TestScannerLiveUnreadableLogKeepsLookback(t *testing.T) {
 	for i, want := range []int{1, 0} {
 		if n := len(findScannerFindings(CheckWPBruteForce(context.Background(), cfg, nil))); n != want {
 			t.Fatalf("scan %d: %d scanner findings, want %d", i, n, want)
+		}
+	}
+}
+
+func retryScannerStats(cfg *config.Config, now time.Time, ages ...time.Duration) *domlogStats {
+	s := newDomlogStatsAt(now)
+	s.previous = previousScannerScan()
+	for _, age := range ages {
+		scanProbes(s, cfg, nopBotClassifier{}, 12, age, "Mozilla/5.0")
+	}
+	return s
+}
+
+// A check can finish reading a log after the runner has given up on it.
+func TestScannerLivePastDrainGrace(t *testing.T) {
+	resetScannerScans(t)
+	cfg := scannerCfg(12, 100, 12, nil)
+	scannerScans.last.at = scannerTestNow.Add(-10 * time.Minute)
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		checks := []namedCheck{{"wp_bruteforce", func(ctx context.Context, cfg *config.Config, _ *state.Store) []alert.Finding {
+			s := retryScannerStats(cfg, scannerTestNow, 7*time.Minute)
+			<-release
+			return s.finishScan(ctx, cfg)
+		}}}
+		got, _ := runParallel(cfg, nil, checks, "test", false)
+		close(release)
+		synctest.Wait()
+		oneScanFinding(t, got, "check_timeout")
+		if len(findScannerFindings(got)) != 0 {
+			t.Fatal("runner delivered an abandoned check")
+		}
+	})
+	for i, want := range []int{1, 0} {
+		s := retryScannerStats(cfg, scannerTestNow, 7*time.Minute)
+		if got := findScannerFindings(s.finishScan(context.Background(), cfg)); len(got) != want {
+			t.Fatalf("retry %d found %d bursts, want %d", i, len(got), want)
 		}
 	}
 }
