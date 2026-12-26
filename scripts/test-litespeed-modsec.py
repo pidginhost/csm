@@ -173,6 +173,42 @@ def sql_patch_probes(port, error_log):
     return count, failures
 
 
+def path_cases():
+    paths = ("/shell.php", "/tools/c99.php", "/x.haxor", "/cgi/x.cgix", "/wp-content/languages/evil.php", "/wp-content/languages/evil..php",
+             "/wp-content/uploads/evil.php", "/wp-content/uploads/2026/12/evil.php", "/blog/wp-content/uploads/evil.php",
+             "/wp-content/upgrade/plugin/evil.php", "/wp-config.php", "/blog/wp-config.php", "/wp-config.php.bak", "/.env", "/app/.env.local")
+    for path in paths:
+        last = "%%%02x" % ord(path[-1])
+        for uri in (path, path + "?cmd=id", path + "/x", path + "/x?cmd=id", path[:-1] + last, path[:-1] + last + "?cmd=id"):
+            yield "path " + uri, "GET", uri, "", {}, True
+    for uri in ("/wp-content//uploads/evil.php", "/wp-content/./uploads/evil.php", "/wp-content/x/../uploads/evil.php", "/%77p-content/languages/evil.php",
+                "/wp-content/languages/evil.php/x.l10n.php", "/wp-content/languages/evil.php/wp-content/languages/ro_RO.l10n.php"):
+        yield "spelling " + uri, "GET", uri, "", {}, True
+    # Padding must not exhaust the PCRE match limits, which skips the rule.
+    for path in ("/wp-content/uploads/evil.php", "/wp-content/upgrade/x/evil.php", "/wp-content/languages/evil.php", "/wp-content/languages/" + "a." * 120 + "php"):
+        for tail in ("/" + "a" * 6000, "/" + "a." * 3000, "?x=" + "a" * 6000):
+            yield "padded " + (path + tail)[:60], "GET", path + tail, "", {}, True
+    # Scripts that read a file named in the query.
+    for query in ("file=../../../wp-config.php", "file=..%2F..%2Fwp-config.php", "a=1&file=/home/x/wp-config.php&b=2", "../../wp-config.php",
+                  "file=../.env", "file=../../wp-content/uploads/evil.php", "file=wp-content%2Fupgrade%2Fx%2Fevil.php"):
+        yield "file in query " + query, "GET", "/download.php?" + query, "", {}, True
+    for uri in ("/wp-content/languages/ro_RO.l10n.php", "/wp-content/languages/ro_RO.l10n.php?ver=1", "/example.com/wp-content/languages/ro_RO.l10n.php",
+                "/wp-content/languages/ro_RO.mo", "/wp-content/languages/plugins/shop-ro_RO.l10n.php", "/wp-content/uploads/2026/12/photo.jpg?ver=1",
+                "/wp-content/uploads/2026/12/photo.jpg?back=/index.php", "/wp-content/uploads/php-guide.pdf", "/wp-content/uploads/%C8%99coal%C4%83+1.jpg",
+                "/wp-login.php?redirect_to=https%3A%2F%2Fexample.com%2Fwp-content%2Fuploads%2Fdoc.pdf&ref=%2Findex.php",
+                "/wp-admin/upload.php?item=5&url=https%3A%2F%2Fexample.com%2Fwp-content%2Fuploads%2Fa.jpg", "/wp-admin/admin-ajax.php?action=heartbeat",
+                "/wp-admin/load-scripts.php?c=1&load%5B%5D=jquery-core", "/wp-content/plugins/shop/assets/shell.php.css?ver=2", "/product/shell-necklace/?color=red",
+                "/shop/cmd.phpx", "/?s=wp-config.php", "/?s=.env", "/environment/", "/wp-cron.php?doing_wp_cron=1", "/wp-json/wp/v2/media?per_page=10"):
+        yield "ordinary " + uri, "GET", uri, "", {}, False
+
+
+def rate_limit_probes(port, _, method, uri, limited):
+    # Each URI gets a fresh server, so only its own requests are counted.
+    statuses = [request(port, method, uri, "", {}, b"x=1" if method == "POST" else None)[0] for _ in range(13)]
+    expected = [200] * 10 + [429] * 3 if limited else [200] * 13
+    return len(statuses), [] if statuses == expected else [f"{method} {uri}: {statuses}, expected {expected}"]
+
+
 ENUM_HELPERS = ("9900130", "9900131", "9900132")
 GROUPS = (
     ("role simulation", ("9900128", "9900129"), role_simulation_cases),
@@ -180,6 +216,7 @@ GROUPS = (
     ("user enumeration disabled", ENUM_HELPERS, user_enumeration_disabled_cases),
     ("combined protections", ("9900112", "9900128", "9900129", *ENUM_HELPERS), combined_cases),
     ("crawler action links", ("9900137",), crawler_action_cases),
+    ("paths", ("9900001", "9900003", "9900004", "9900005", "9900008", "9900111", "9900115"), path_cases),
 )
 
 
@@ -417,7 +454,8 @@ RewriteRule ^ /index.php [END]
 SecRuleEngine On
 SecRequestBodyAccess On
 SecAuditEngine Off
-SecDataDir /tmp
+SecDataDir "{base}/data"
+SecAction "id:1,phase:1,pass,nolog,initcol:ip=%{{REMOTE_ADDR}}"
 Include "{conf}"
 SecRuleRemoveById {' '.join(other_ids)}
 ''')
@@ -436,6 +474,7 @@ def nginx_servers(base, port, conf, other_ids):
     (base / "modsec.conf").write_text(f"""SecRuleEngine On
 SecRequestBodyAccess On
 SecAuditEngine Off
+SecAction "id:1,phase:1,pass,nolog,initcol:ip=%{{REMOTE_ADDR}}"
 Include {conf}
 {removed}
 """)
@@ -476,6 +515,8 @@ def run_group(conf, enabled, cases, probe_fn=None, nginx=False):
     with tempfile.TemporaryDirectory(prefix="csm-modsec-") as tmp:
         base = Path(tmp)
         base.chmod(0o755)
+        (base / "data").mkdir()
+        (base / "data").chmod(0o777)
         (base / "index.php").write_text('''<?php
 // Mirror the relevant PHP/WordPress coercions, without a database or WordPress
 // installation. The integration assertions below pin PHP's real cookie parser.
@@ -575,6 +616,19 @@ def main():
         print("FAIL [SQL injection patches]:", failure)
     print(f"SQL injection patches: {count} ModSecurity request cases; {len(failures)} failures")
     failed = failed or bool(failures)
+    # Nothing shipped opens the collection the rate limits count in, so the test
+    # configuration does. The rules file itself is what CSM installs on cPanel.
+    for method, uri, limited in (
+            ("POST", "/xmlrpc.php", True), ("POST", "/xmlrpc.php?x=1", True), ("POST", "/xmlrpc.ph%70", True), ("POST", "/blog/xmlrpc.php/x", True),
+            ("POST", "/xmlrpc.php?for=jetpack&token=a&timestamp=1", False), ("POST", "/xmlrpc.php?a=for=jetpack", True),
+            ("POST", "/wp-login.php", True), ("POST", "/wp-login.php?x=1", True), ("POST", "/wp-login.ph%70", True), ("POST", "/wp-login.php/x", True),
+            ("GET", "/wp-login.php?action=lostpassword", False), ("POST", "/?next=/wp-login.php", False), ("POST", "/checkout/?x=1", False)):
+        count, failures = run_group(conf, ("9900006", "9900007", "9900113", "9900114"), lambda: (),
+                                    partial(rate_limit_probes, method=method, uri=uri, limited=limited), args.nginx)
+        for failure in failures:
+            print("FAIL [rate limit]:", failure)
+        print(f"rate limit {method} {uri}: {count} ModSecurity request cases; {len(failures)} failures")
+        failed = failed or bool(failures)
     for enabled in (("9900135", "9900136"), ("9900135",), ("9900136",)):
         count, failures = run_group(conf, enabled, lambda: (), partial(comment_payload_probes, enabled=enabled), args.nginx)
         for failure in failures:

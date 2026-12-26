@@ -167,9 +167,10 @@ func TestModSecEmbeddedAndInstallerCopiesAreIdentical(t *testing.T) {
 func TestModSecSyncedCopyPreservesEmbeddedProtections(t *testing.T) {
 	conf := string(embeddedModSec)
 	for _, want := range []string{
-		"SecRule REQUEST_URI \"/xmlrpc\\.php$\" \\\n" +
-			"    \"id:9900006,phase:1,pass,nolog,\\\n" +
-			"    setvar:ip.xmlrpc_count=+1,\\\n" +
+		"SecRule REQUEST_FILENAME \"/xmlrpc\\.php(?:/|$)\" \\\n" +
+			"    \"id:9900006,phase:1,pass,nolog,t:none,t:urlDecodeUni,chain\"\n" +
+			"SecRule REQUEST_URI \"!@rx [?&]for=jetpack(?:&|$)\" \\\n" +
+			"    \"t:none,setvar:ip.xmlrpc_count=+1,\\\n" +
 			"    expirevar:ip.xmlrpc_count=600\"",
 		"SecRule IP:XMLRPC_COUNT \"@gt 10\" \\\n" +
 			"    \"id:9900007,phase:1,deny,status:429,log,msg:'CSM: XML-RPC rate limit exceeded',\\\n" +
@@ -707,5 +708,58 @@ func TestModSecLowercasedRulesHaveLowercaseOperands(t *testing.T) {
 	}
 	if checked < 7 {
 		t.Fatalf("checked %d lowercased operands, want at least 7", checked)
+	}
+}
+
+// REQUEST_URI carries the query string and stays percent-encoded, so a rule
+// that anchors a file name there misses /shell.php?cmd=id and /shell.ph%70.
+// scripts/test-litespeed-modsec.py sends the same requests to a real engine.
+func TestModSecPathRulesSurviveQueryEncodingAndPathInfo(t *testing.T) {
+	directive := regexp.MustCompile(`(?m)^SecRule (REQUEST_FILENAME\S*) +"(!?)(?:@rx )?([^"]+)" +"([^"]*)"`)
+	blocks := func(id int, uri string) bool {
+		path, _, _ := strings.Cut(uri, "?")
+		path, err := url.PathUnescape(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		chain := strings.ReplaceAll(commentPayloadChainByID(t, id), "\\\n", " ")
+		rules := directive.FindAllStringSubmatch(chain, -1)
+		if len(rules) == 0 || len(rules) != strings.Count(chain, "SecRule ")-strings.Count(chain, "SecRule IP:")-strings.Count(chain, "SecRule REQUEST_METHOD") {
+			t.Fatalf("rule %d reads something other than the request path:\n%s", id, chain)
+		}
+		for _, rule := range rules {
+			if !strings.Contains(rule[4], "t:none,t:urlDecodeUni") {
+				t.Fatalf("rule %d does not decode the path", id)
+			}
+			if regexp.MustCompile(rule[3]).MatchString(path) == (rule[2] == "!") {
+				return false
+			}
+		}
+		return true
+	}
+	for _, tc := range []struct {
+		id   int
+		path string
+	}{
+		{9900001, "/x.haxor"}, {9900001, "/x.cgix"}, {9900003, "/wp-content/uploads/2026/evil.php"}, {9900004, "/wp-content/languages/evil.php"},
+		{9900005, "/wp-config.php"}, {9900007, "/xmlrpc.php"}, {9900008, "/shell.php"}, {9900111, "/wp-content/upgrade/x/evil.php"},
+		{9900113, "/wp-login.php"}, {9900114, "/wp-login.php"}, {9900115, "/.env"},
+	} {
+		end := len(tc.path) - 1
+		for _, uri := range []string{tc.path, tc.path + "?cmd=id", tc.path + "/x?cmd=id", tc.path[:end] + "%" + strconv.FormatInt(int64(tc.path[end]), 16)} {
+			if !blocks(tc.id, uri) {
+				t.Errorf("rule %d misses %s", tc.id, uri)
+			}
+		}
+	}
+	const translation = "/wp-content/languages/ro_RO.l10n.php"
+	if blocks(9900004, translation+"?ver=1") || blocks(9900004, "/example.com"+translation) {
+		t.Error("translation file refused")
+	}
+	if !blocks(9900004, "/wp-content/languages/evil.php"+translation) || !blocks(9900004, "/wp-content/languages/evil..php") {
+		t.Error("a further path or a double dot excuses a script in the languages folder")
+	}
+	if blocks(9900003, "/wp-content/uploads/photo.jpg?back=/index.php") {
+		t.Error("query text joins the path of an uploaded image")
 	}
 }

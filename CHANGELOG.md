@@ -19,6 +19,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Webhook and heartbeat addresses no longer appear in the log. If the log was shared, replace those addresses.
 - Syslog over UDP or a datagram socket now shortens an oversized audit event, marks the cut and keeps sending the rest.
 - The ModSecurity patches for the WP-Automatic, LayerSlider and Ultimate Member plugins now recognise more SQL injection attempts.
+- CSM's ModSecurity rules for webshells, uploads, configuration files and login limits now recognise more spellings of the same address.
 
 ### Fixed
 
