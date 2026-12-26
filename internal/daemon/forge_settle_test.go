@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/pidginhost/csm/internal/alert"
@@ -35,7 +37,7 @@ func TestSettleForgeInstallRollsBackWhenMergedReloadFails(t *testing.T) {
 	d := New(&config.Config{}, nil, nil, "")
 	backend := &forgeFakeBackend{reloadErr: errors.New("duplicate identifier forge_conflict"), count: 0}
 
-	if ok := d.settleForgeInstall(backend, forgeFile, 5000); ok {
+	if ok := d.settleForgeInstall(backend, forgeFile, 5000, nil); ok {
 		t.Fatal("failed merged reload reported as a settled install")
 	}
 	if _, err := os.Stat(forgeFile); !os.IsNotExist(err) {
@@ -63,7 +65,7 @@ func TestSettleForgeInstallRollsBackOnCountCollapse(t *testing.T) {
 	}
 	d := New(&config.Config{}, nil, nil, "")
 	backend := &forgeFakeBackend{count: 146}
-	if ok := d.settleForgeInstall(backend, forgeFile, 5227); ok {
+	if ok := d.settleForgeInstall(backend, forgeFile, 5227, nil); ok {
 		t.Fatal("count collapse reported as settled")
 	}
 	if _, err := os.Stat(forgeFile); !os.IsNotExist(err) {
@@ -83,7 +85,7 @@ func TestSettleForgeInstallKeepsTierOnWorkerFailure(t *testing.T) {
 	d := New(&config.Config{}, nil, nil, "")
 	backend := &forgeFakeBackend{reloadErr: fmt.Errorf("yara compile worker: %w: systemd-run failed", workerproc.ErrSpawn)}
 
-	if ok := d.settleForgeInstall(backend, forgeFile, 5000); ok {
+	if ok := d.settleForgeInstall(backend, forgeFile, 5000, nil); ok {
 		t.Fatal("a reload the compile worker never ran reported a settled install")
 	}
 	if _, err := os.Stat(forgeFile); err != nil {
@@ -96,5 +98,79 @@ func TestSettleForgeInstallKeepsTierOnWorkerFailure(t *testing.T) {
 		}
 	default:
 		t.Fatal("a compile worker failure after a Forge install raised no finding")
+	}
+}
+
+// dirBackend loads whatever the rules directory holds and refuses content
+// that carries the word conflict.
+type dirBackend struct {
+	dir    string
+	loaded map[string]string
+}
+
+func (b *dirBackend) Reload() error {
+	next := map[string]string{}
+	paths, _ := filepath.Glob(filepath.Join(b.dir, "*.yar"))
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if strings.Contains(string(data), "conflict") {
+			return errors.New("duplicate identifier")
+		}
+		next[filepath.Base(path)] = string(data)
+	}
+	b.loaded = next
+	return nil
+}
+func (b *dirBackend) RuleCount() int { return len(b.loaded) }
+
+// A release that cannot load must not cost the host the Forge rules it
+// already ran, whether it replaced them or came with a tier change.
+func TestForgeRollbackRestoresPreviousRules(t *testing.T) {
+	for _, tc := range []struct {
+		name, oldTier, oldRules string
+		want                    map[string]string
+	}{
+		{"same tier", "core", "rule good {}", map[string]string{"malware.yar": "rule own {}", "yara-forge-core.yar": "rule good {}"}},
+		{"tier change", "full", "rule good {}", map[string]string{"malware.yar": "rule own {}", "yara-forge-full.yar": "rule good {}"}},
+		{"previous no longer loads", "core", "rule old_conflict {}", map[string]string{"malware.yar": "rule own {}"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			write := func(name, rules string) string {
+				path := filepath.Join(dir, name)
+				if err := os.WriteFile(path, []byte(rules), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				return path
+			}
+			write("malware.yar", "rule own {}")
+			old := write("yara-forge-"+tc.oldTier+".yar", tc.oldRules)
+			previous, err := readForgeTiers(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(old); err != nil {
+				t.Fatal(err)
+			}
+			installed := write("yara-forge-core.yar", "rule new_conflict {}")
+
+			d := New(&config.Config{}, nil, nil, "")
+			backend := &dirBackend{dir: dir}
+			if d.settleForgeInstall(backend, installed, 1, previous) {
+				t.Fatal("a release that does not load was settled")
+			}
+			if !reflect.DeepEqual(backend.loaded, tc.want) {
+				t.Fatalf("loaded rules = %v, want %v", backend.loaded, tc.want)
+			}
+			if err := backend.Reload(); err != nil || !reflect.DeepEqual(backend.loaded, tc.want) {
+				t.Fatalf("the next start loads %v (%v), want %v", backend.loaded, err, tc.want)
+			}
+			if f := <-d.alertCh; f.Check != "yara_forge_rollback" {
+				t.Fatalf("finding = %s, want yara_forge_rollback", f.Check)
+			}
+		})
 	}
 }

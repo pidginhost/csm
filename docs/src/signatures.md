@@ -307,7 +307,7 @@ CSM accepts only short tag tokens from the pointer. The update fails if the poin
 4. A worker unpacks the ZIP and filters out any rules listed in `disabled_rules`. CSM rejects the result if a disabled rule remains.
 5. CSM compile-tests the rules with YARA-X before installing. With worker mode enabled, this happens in the compile unit.
 6. CSM atomically replaces the previous Forge rules file.
-7. CSM reloads the YARA scanner.
+7. CSM reloads the YARA scanner. If the new rules do not load with the rest, CSM puts the previous Forge rules back and raises a Critical `yara_forge_rollback` finding.
 
 Downloaded Forge rules cannot include other files, even with the YARA worker turned off. The Forge fetcher never overwrites custom rules in `malware.yar`.
 
