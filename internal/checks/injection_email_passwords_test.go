@@ -156,7 +156,7 @@ func TestCheckEmailPasswordsSkipsUnchangedHash(t *testing.T) {
 	db := withTestStore(t)
 	// Pre-record a fingerprint for the mailbox we'll discover.
 	hash := "{PLAIN}example"
-	fp := "v2:" + hashFingerprint(hash)
+	fp := "v3:" + hashFingerprint(hash)
 	_ = db.SetMetaString("email:pwaudit:alice:user@example.com", fp)
 
 	// Shadow file format puts just the local-part on the LHS;

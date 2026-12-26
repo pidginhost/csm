@@ -92,7 +92,7 @@ func TestEmailPasswordIncompleteScanPreservesFindingsAndRetries(t *testing.T) {
 	if len(got) != 1 || got[0].Check != "email_weak_password" || got[0].Mailbox != "mailbox@example.test" {
 		t.Fatalf("recovery did not replace old state with confirmed weakness: %+v", got)
 	}
-	if db.GetMetaString(key) != "v2:"+hashFingerprint(recovered) || db.GetEmailPWLastRefresh().IsZero() {
+	if !strings.HasPrefix(db.GetMetaString(key), "weak:v3:"+hashFingerprint(recovered)+"\n") || db.GetEmailPWLastRefresh().IsZero() {
 		t.Fatal("complete scan failed to record verification")
 	}
 }
@@ -117,5 +117,67 @@ func TestEmailPasswordUnsupportedHashDoesNotPreventOtherMailboxes(t *testing.T) 
 	}
 	if len(findings) != 2 || counts["email_weak_password"] != 1 || counts["email_password_audit_incomplete"] != 1 || !incomplete.contains("email_weak_password") {
 		t.Fatalf("partial audit returned %+v", findings)
+	}
+}
+
+// A weak password stays reported until it changes. The audit used to accept a
+// hash it had already found weak, so the next one retired the finding.
+func TestWeakEmailPasswordStaysReportedUntilChanged(t *testing.T) {
+	db := withTestStore(t)
+	withWeakPasswords(t, []string{"fixture-secret-123"})
+	lookups := 0
+	withTestHIBP(t, func(w http.ResponseWriter, _ *http.Request) {
+		if lookups++; lookups > 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte("0:0"))
+	})
+	h := newTrackedHost(t)
+	shadow := "/home/alice/etc/example.test/shadow"
+	const key = "email:pwaudit:alice:mailbox@example.test"
+	const weak = "{PLAIN}fixture-secret-123"
+	h.write(shadow, "mailbox:"+weak+"\n")
+	// An earlier version recorded the weak hash as audited.
+	if err := db.SetMetaString(key, "v2:"+hashFingerprint(weak)); err != nil {
+		t.Fatal(err)
+	}
+	s := newCrontabTestStore(t)
+	audit := func() []alert.Finding {
+		t.Helper()
+		if err := db.SetEmailPWLastRefresh(time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+		findings, purge := runParallel(&config.Config{}, s, []namedCheck{{"email_weak_password", CheckEmailPasswords}}, "deep", true)
+		StoreLatestScanFindings(s, purge, findings)
+		return s.LatestFindings()
+	}
+	first := audit()
+	if len(first) != 1 || first[0].Check != "email_weak_password" {
+		t.Fatalf("first audit = %+v, want the weak password", first)
+	}
+	for range 2 {
+		next := audit()
+		if len(next) != 1 || next[0].Key() != first[0].Key() || next[0].Severity != first[0].Severity ||
+			next[0].Mailbox != first[0].Mailbox || next[0].Domain != first[0].Domain {
+			t.Fatalf("repeated audit = %+v, want the same finding %+v", next, first)
+		}
+	}
+	if lookups != 1 {
+		t.Errorf("breach lookups = %d, want one for an unchanged password", lookups)
+	}
+	h.write(shadow, "mailbox:{PLAIN}hT7#vq-unlisted-Zp2\n")
+	if got := audit(); len(got) != 0 {
+		t.Fatalf("after the change = %+v, want none", got)
+	}
+	h.write(shadow, "mailbox:"+weak+"\n")
+	if got := audit(); len(got) != 1 {
+		t.Fatalf("weak again = %+v, want one finding", got)
+	}
+
+	// A baseline accepts the passwords of the moment, not the next ones.
+	h.baseline(CheckEmailPasswords)
+	if got := CheckEmailPasswords(context.Background(), &config.Config{}, nil); len(got) != 0 {
+		t.Fatalf("after a baseline = %+v, want none", got)
 	}
 }

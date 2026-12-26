@@ -408,9 +408,20 @@ mailboxes:
 				}
 				fullMailbox := entry.mailbox + "@" + entry.domain
 				storeKey := fmt.Sprintf("email:pwaudit:%s:%s", entry.account, fullMailbox)
-				// Older versions also cached failed verifications as clean.
-				fp := "v2:" + hashFingerprint(entry.hash)
-				if db.GetMetaString(storeKey) == fp {
+				// Older versions also cached failed verifications and weak
+				// passwords as clean.
+				fp := "v3:" + hashFingerprint(entry.hash)
+				weakFP := "weak:" + fp + "\n"
+				cached := db.GetMetaString(storeKey)
+				// A verified weak hash is reported again without the work, in
+				// the same words: a new breach count would be a new finding.
+				if details, weak := strings.CutPrefix(cached, weakFP); weak && !st.Baselining() {
+					mu.Lock()
+					findings = append(findings, weakEmailFinding(entry, details))
+					mu.Unlock()
+					return
+				}
+				if cached == fp {
 					if st.Baselining() {
 						_ = st.BaselineBatch().SetMetaString(db, storeKey, fp)
 					}
@@ -424,6 +435,7 @@ mailboxes:
 					!errors.Is(err, errEmailHashCost) && !errors.Is(err, errEmailCandidate) {
 					work.fail()
 				}
+				verdict := fp
 				mu.Lock()
 				if err != nil {
 					if emailHashPermanentlyUnauditable(err) {
@@ -432,9 +444,10 @@ mailboxes:
 						incomplete++
 					}
 				} else if finding != nil && !st.Baselining() {
-					// The cached fingerprint already accepts this password.
+					// A baseline accepts this password by its fingerprint.
 					// A dismissal by mailbox would hide the next weak one.
 					findings = append(findings, *finding)
+					verdict = weakFP + finding.Details
 				}
 				mu.Unlock()
 				if err != nil {
@@ -444,7 +457,7 @@ mailboxes:
 					work.withdraw(err)
 					return
 				}
-				if err := st.BaselineBatch().SetMetaString(db, storeKey, fp); err != nil {
+				if err := st.BaselineBatch().SetMetaString(db, storeKey, verdict); err != nil {
 					work.fail()
 				}
 			})
@@ -511,12 +524,18 @@ func auditEmailPassword(ctx context.Context, entry mailboxEntry) (*alert.Finding
 	if breachCount := checkHIBPWithContext(ctx, matched); breachCount > 0 {
 		details += fmt.Sprintf("\nHIBP: password found in %d data breaches", breachCount)
 	}
-	return &alert.Finding{
+	finding := weakEmailFinding(entry, details)
+	return &finding, nil
+}
+
+func weakEmailFinding(entry mailboxEntry, details string) alert.Finding {
+	fullMailbox := entry.mailbox + "@" + entry.domain
+	return alert.Finding{
 		Severity: alert.Critical,
 		Check:    "email_weak_password",
 		Message:  fmt.Sprintf("Weak email password for %s (account: %s)", fullMailbox, entry.account),
 		Details:  details,
 		Domain:   entry.domain,
 		Mailbox:  fullMailbox,
-	}, nil
+	}
 }
