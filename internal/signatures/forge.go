@@ -67,7 +67,7 @@ func ForgeUpdateFromURL(rulesDir, tier, currentVersion, signingKey, downloadURL 
 	outFile := filepath.Join(rulesDir, fmt.Sprintf("yara-forge-%s.yar", tier))
 	if latestTag == currentVersion {
 		// The recorded version outlives the file it describes.
-		if info, err := os.Stat(outFile); err == nil && info.Mode().IsRegular() {
+		if info, statErr := os.Stat(outFile); statErr == nil && info.Mode().IsRegular() {
 			return currentVersion, 0, nil
 		}
 	}
