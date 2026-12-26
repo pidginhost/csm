@@ -24,13 +24,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Fixed
 
-- PHP Shield no longer blocks pages that use request data to choose between fixed callbacks or check numeric flags.
-- CSM no longer stops a terminal shell just because it reads a network response.
 - Automatic process termination no longer stops a customer's program, such as a reverse proxy, because its command line looks suspicious.
 - Automatic process termination now spares a PHP worker that has moved on to normal work.
-
-### Fixed
-
 - Account changes made by a control panel no longer raise false high alerts on the system user and group files. Alerts for replaced system files now name the process.
 
 ## [4.24.0] - 2026-12-26
