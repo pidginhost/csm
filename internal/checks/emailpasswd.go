@@ -205,7 +205,7 @@ type mailboxEntry struct {
 	hash    string
 }
 
-// discoverShadowFiles finds all Dovecot shadow files under /home/*/etc/*/shadow.
+// discoverShadowFiles finds the Dovecot shadow files of every account home.
 // Results are ranked by mtime desc so recently touched mailbox password files
 // are inspected first when the check timeout cuts work short. maxFiles caps
 // iteration; 0 disables the cap.
@@ -219,12 +219,12 @@ func rankShadowFiles(ctx context.Context, matches []string, maxFiles int) []shad
 	results := make([]shadowFile, 0, len(ranked))
 	for _, m := range ranked {
 		parts := strings.Split(m, "/")
-		// /home/{account}/etc/{domain}/shadow
-		if len(parts) >= 5 {
+		// {home root}/{account}/etc/{domain}/shadow, with a root of any depth
+		if n := len(parts); n >= 5 {
 			results = append(results, shadowFile{
 				path:    m,
-				account: parts[2],
-				domain:  parts[4],
+				account: parts[n-4],
+				domain:  parts[n-2],
 			})
 		}
 	}

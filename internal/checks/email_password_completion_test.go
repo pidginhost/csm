@@ -181,3 +181,20 @@ func TestWeakEmailPasswordStaysReportedUntilChanged(t *testing.T) {
 		t.Fatalf("after a baseline = %+v, want none", got)
 	}
 }
+
+func TestWeakEmailPasswordNamesMailboxOnEveryHomeRoot(t *testing.T) {
+	for _, root := range []string{"/home", "/home2", "/srv/accounts/home", "/data"} {
+		t.Run(root, func(t *testing.T) {
+			withAccountHomeRoots(t, "/home", "/home2", "/srv/accounts/home", "/data")
+			withTestStore(t)
+			withWeakPasswords(t, []string{"fixture-secret-123"})
+			withTestHIBP(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("0:0")) })
+			h := newTrackedHost(t)
+			h.write(root+"/alice/etc/example.test/shadow", "mailbox:{PLAIN}fixture-secret-123\n")
+			got := h.scan(CheckEmailPasswords)
+			if len(got) != 1 || got[0].Message != "Weak email password for mailbox@example.test (account: alice)" || got[0].Domain != "example.test" {
+				t.Fatalf("findings = %+v, want mailbox@example.test of alice", got)
+			}
+		})
+	}
+}
