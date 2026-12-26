@@ -344,8 +344,28 @@ func scanForPhishing(ctx context.Context, dir string, maxDepth int, user string,
 		}
 		size := info.Size()
 
+		isHTML := strings.HasSuffix(nameLower, ".html") || strings.HasSuffix(nameLower, ".htm")
+
+		// --- Credential log files ---
+		if !strings.HasSuffix(nameLower, ".zip") && !isExecutablePHPName(nameLower) && isCredentialLogName(nameLower) {
+			if size > 0 && size < 10*1024*1024 {
+				if result := checkCredentialLog(ctx, fullPath); result != "" {
+					*findings = append(*findings, alert.Finding{
+						Severity: alert.Critical,
+						Check:    "phishing_credential_log",
+						Message:  fmt.Sprintf("Harvested credential log file detected: %s", fullPath),
+						Details:  fmt.Sprintf("Account: %s\n%s", user, result),
+						FilePath: fullPath,
+					})
+				}
+			}
+			if !isHTML {
+				continue
+			}
+		}
+
 		// --- HTML/HTM phishing pages ---
-		if strings.HasSuffix(nameLower, ".html") || strings.HasSuffix(nameLower, ".htm") {
+		if isHTML {
 			// Standard phishing page check (3KB-100KB)
 			if size >= 3000 && size <= 100000 {
 				result := analyzeHTMLForPhishing(ctx, fullPath)
@@ -404,21 +424,6 @@ func scanForPhishing(ctx context.Context, dir string, maxDepth int, user string,
 						FilePath: fullPath,
 					})
 				}
-			}
-			continue
-		}
-
-		// --- Credential log files ---
-		if !strings.HasSuffix(nameLower, ".zip") && isCredentialLogName(nameLower) &&
-			size > 0 && size < 10*1024*1024 {
-			if result := checkCredentialLog(ctx, fullPath); result != "" {
-				*findings = append(*findings, alert.Finding{
-					Severity: alert.Critical,
-					Check:    "phishing_credential_log",
-					Message:  fmt.Sprintf("Harvested credential log file detected: %s", fullPath),
-					Details:  fmt.Sprintf("Account: %s\n%s", user, result),
-					FilePath: fullPath,
-				})
 			}
 			continue
 		}
@@ -1748,8 +1753,10 @@ func analyzeCredentialLog(data []byte, path string) string {
 	// Source files (JavaScript modules, Drupal handlers) legitimately embed a
 	// handful of contributor/support addresses among mostly-code lines; those
 	// are not harvested lists, so require the addresses to be the majority of
-	// non-empty lines. .csv exports of a contact list are excluded outright.
-	if emailLines >= 10 && emailLines*2 >= nonEmpty && !strings.HasSuffix(strings.ToLower(path), ".csv") {
+	// non-empty lines. .csv exports of a contact list and HTML contact pages
+	// are excluded outright.
+	contactList := slices.Contains([]string{".csv", ".html", ".htm"}, strings.ToLower(filepath.Ext(path)))
+	if emailLines >= 10 && emailLines*2 >= nonEmpty && !contactList {
 		return fmt.Sprintf("File contains %d email addresses - possible harvested email list", emailLines)
 	}
 
