@@ -836,6 +836,18 @@ func (d *Daemon) registerFirewallMetrics() {
 	})
 }
 
+// restartForRollback restarts the daemon to load a restored config. During
+// shutdown it does nothing: the next start loads that config anyway, and a
+// restart request would override the operator's stop.
+func (d *Daemon) restartForRollback(ctx context.Context) error {
+	select {
+	case <-d.stopCh:
+		return nil
+	default:
+		return rollback.SystemctlRestart(ctx)
+	}
+}
+
 // Run starts the daemon and blocks until stopped.
 func (d *Daemon) Run() error {
 	d.alertQueue = queuehealth.New(cap(d.alertCh), time.Minute)
@@ -923,7 +935,7 @@ func (d *Daemon) Run() error {
 	// (and its integrity hash) to disk; verifying first would fail
 	// against the still-on-disk new config the operator never confirmed.
 	if sdb := store.Global(); sdb != nil {
-		mgr := rollback.NewManager(sdb, d.cfg.ConfigFile, rollback.SystemctlRestart, time.Now)
+		mgr := rollback.NewManager(sdb, d.cfg.ConfigFile, d.restartForRollback, time.Now)
 		rollback.SetGlobal(mgr)
 		recoveryCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		reverted, rerr := mgr.RecoverOnStartup(recoveryCtx)

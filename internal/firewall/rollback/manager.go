@@ -65,7 +65,8 @@ type Manager struct {
 	restart    Restarter
 	now        func() time.Time
 	timer      *time.Timer
-	retryDelay time.Duration // last wait after a failed revert
+	retryDelay time.Duration // last wait after a failed revert or restart
+	restartDue bool          // config restored, its restart failed
 }
 
 // Process-wide singleton. The daemon installs one Manager at startup; the
@@ -172,6 +173,7 @@ func (m *Manager) Apply(prevYAML, newYAML []byte, timeout time.Duration, applyBy
 		return Status{}, fmt.Errorf("persist rollback: %w", err)
 	}
 	m.retryDelay = 0
+	m.restartDue = false
 	m.armTimerLocked(timeout)
 
 	return statusFromRecord(rb, m.now()), nil
@@ -354,6 +356,43 @@ func (m *Manager) armRetryLocked() {
 	m.armTimerLocked(m.retryDelay)
 }
 
+func (m *Manager) armRestartRetryLocked() {
+	m.restartDue = true
+	m.retryDelay = RetryDelay(m.retryDelay)
+	if m.timer != nil {
+		m.timer.Stop()
+	}
+	m.timer = time.AfterFunc(m.retryDelay, m.retryRestart)
+}
+
+// retryRestart asks again for the restart that puts a restored config into
+// effect. It holds no lock meanwhile: a hanging systemctl must not block
+// settings saves or status reads on every attempt.
+func (m *Manager) retryRestart() {
+	m.mu.Lock()
+	due := m.restartDue
+	m.mu.Unlock()
+	if !due {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	err := m.restart(ctx)
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.restartDue {
+		return // a new Apply owns the timer
+	}
+	if err == nil {
+		m.restartDue = false
+		m.timer = nil
+		return
+	}
+	fmt.Fprintf(os.Stderr, "rollback: restart retry failed: %v\n", err)
+	m.armRestartRetryLocked()
+}
+
 // applyRevertLocked restores the snapshot bytes to the config path, clears
 // the pending record, and only then triggers the daemon restart. The order
 // is load-bearing: systemctl restart kills this very process, so anything
@@ -361,10 +400,10 @@ func (m *Manager) armRetryLocked() {
 // restart left the record in place, and every subsequent boot found it
 // expired, reverted, and restarted again - a permanent restart loop. Once
 // the snapshot is on disk any later daemon start converges on the reverted
-// config, so a failed restart (surfaced as an error) loses nothing but
-// immediacy. A failed clear aborts before the restart for the same reason:
-// restarting with the record still present is what loops. Either failure
-// leaves the record pending with a retry armed.
+// config, so a failed restart is retried from memory only, without the record.
+// A failed clear aborts before the restart for the same reason:
+// restarting with the record still present is what loops. A failed restore or
+// clear leaves the record pending with a retry armed.
 // Caller must hold m.mu.
 func (m *Manager) applyRevertLocked(ctx context.Context, rb store.FirewallRollback) (resultErr error) {
 	rec := actionlog.Record{Op: "operate.manual_firewall", Action: "rollback_config", Target: m.configPath, Before: actionlog.Stat(m.configPath), Result: actionlog.Failed}
@@ -401,6 +440,7 @@ func (m *Manager) applyRevertLocked(ctx context.Context, rb store.FirewallRollba
 	recorded = true
 	if m.restart != nil {
 		if err := m.restart(ctx); err != nil {
+			m.armRestartRetryLocked()
 			return fmt.Errorf("trigger restart after revert (config already restored on disk): %w", err)
 		}
 	}

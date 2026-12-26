@@ -23,6 +23,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Account changes made by a control panel no longer raise false high alerts on the system user and group files. Alerts for replaced system files now name the process.
 - Delayed mail that stays queued for hours no longer raises a PHP relay alert or gets frozen when Exim updates its queue file.
 - When a timed firewall settings rollback cannot restore the previous config, CSM now retries until it succeeds instead of leaving the unconfirmed settings live.
+- When the restart after a firewall settings rollback fails, CSM now retries it instead of running with the unconfirmed settings.
 - A failed `csm firewall apply-confirmed` rollback now raises a Critical finding and is retried until it succeeds or you confirm.
 - Scan jobs started after a reload now use the new thresholds, ignore paths and retention without a daemon restart.
 - SPF and DMARC rejection findings now name the sender's domain instead of the recipient's or the forwarding mailbox's.

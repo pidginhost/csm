@@ -799,3 +799,88 @@ func TestTimerRestartGetsItsFullTimeout(t *testing.T) {
 		t.Fatal("the timer never restarted")
 	}
 }
+
+// The restored config only takes effect at the next start. The record is gone
+// by then, so the manager itself must keep asking for the restart.
+func TestFailedRestartIsRetried(t *testing.T) {
+	for _, manual := range []bool{false, true} {
+		m, db, cfgPath, _ := newTestManager(t)
+		prev := []byte("hostname: prev\n")
+		if err := db.SaveFirewallRollback(store.FirewallRollback{PrevYAML: prev, ExpiresAt: time.Now().Add(-time.Second)}); err != nil {
+			t.Fatal(err)
+		}
+		var attempts atomic.Int32
+		retrying, finish := make(chan struct{}), make(chan struct{})
+		m.restart = func(context.Context) error {
+			if attempts.Add(1) == 1 {
+				return errors.New("systemctl unavailable")
+			}
+			close(retrying)
+			<-finish
+			return nil
+		}
+		var err error
+		if manual {
+			err = m.Revert(context.Background())
+		} else {
+			err = m.timerExpired(context.Background())
+		}
+		if err == nil {
+			t.Fatalf("manual=%v: failed restart was not reported", manual)
+		}
+		select {
+		case <-retrying:
+		case <-time.After(20 * time.Second):
+			t.Fatalf("manual=%v: the restart was never retried", manual)
+		}
+		// A restart that hangs must not block settings saves or status reads.
+		configMu := integrity.ConfigWriteMutex()
+		if !configMu.TryLock() {
+			t.Error("a retried restart holds the config writer lock")
+		} else {
+			configMu.Unlock()
+		}
+		if m.Status().Pending {
+			t.Error("a restored config still reports a pending rollback")
+		}
+		close(finish)
+		if got, readErr := os.ReadFile(cfgPath); readErr != nil || !bytes.Equal(got, prev) {
+			t.Errorf("config = %q, %v", got, readErr)
+		}
+		time.Sleep(2500 * time.Millisecond)
+		if got := attempts.Load(); got != 2 {
+			t.Errorf("manual=%v: %d restarts, want one failure and one success", manual, got)
+		}
+	}
+}
+
+// A new tentative apply restarts the daemon itself and owns the timer: an old
+// restart retry must neither fire nor disarm it.
+func TestNewApplyReplacesRestartRetry(t *testing.T) {
+	m, _, _, _ := newTestManager(t)
+	var attempts atomic.Int32
+	m.restart = func(context.Context) error {
+		attempts.Add(1)
+		return errors.New("systemctl unavailable")
+	}
+	if _, err := m.Apply([]byte("hostname: prev\n"), []byte("hostname: next\n"), time.Minute, "tok"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Revert(context.Background()); err == nil {
+		t.Fatal("failed restart was not reported")
+	}
+	if _, err := m.Apply([]byte("hostname: prev\n"), []byte("hostname: newer\n"), time.Minute, "tok"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2500 * time.Millisecond)
+	if got := attempts.Load(); got != 1 {
+		t.Errorf("the replaced retry restarted the daemon: %d restarts", got)
+	}
+	m.retryRestart() // a retry that was already firing when Apply ran
+	m.mu.Lock()
+	armed := m.timer != nil
+	m.mu.Unlock()
+	if attempts.Load() != 1 || !armed || !m.Status().Pending {
+		t.Errorf("a stale retry disturbed the new window: %d restarts, armed=%v", attempts.Load(), armed)
+	}
+}
