@@ -25,7 +25,6 @@ import (
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	bpfprog "github.com/pidginhost/csm/internal/daemon/sensitive_file_bpfprog"
-	"github.com/pidginhost/csm/internal/integrity"
 	csmlog "github.com/pidginhost/csm/internal/log"
 	"github.com/pidginhost/csm/internal/queuehealth"
 	"github.com/pidginhost/csm/internal/state"
@@ -70,6 +69,8 @@ type sensitiveRename struct {
 	writer checks.SensitiveWriter // writer of the highest-severity version
 	latest checks.SensitiveWriter
 	file   fileid // the inode the last one put in place
+	// Once displaced, even the same inode number can belong to a new file.
+	displaced bool
 	// snapshot is the state file was found in, once it is in place. Any other
 	// state at the refresh is not the work of writer.
 	snapshot checks.SensitiveFileState
@@ -101,7 +102,7 @@ type sensitiveRename struct {
 type pendingRename struct {
 	old, next fileid
 	pid       uint32 // preserved even for CSM and crontab owners
-	displaced bool   // old had already left the path at the first event
+	displaced bool   // neither inode was at the path at the first event
 	writer    checks.SensitiveWriter
 	reverse   *checks.SensitiveWriter
 }
@@ -322,10 +323,12 @@ func (s *sensitiveFileBPF) publishWatchset(next map[fileid]string, digests map[s
 	for path, pending := range s.replaced {
 		// The next event may prove the file was replaced twice and
 		// recovered its original inode number during the refresh.
-		if next[pending.old] == path && s.previousPaths[pending.next] == path {
-			continue
+		if s.previousPaths[pending.next] == path {
+			if next[pending.old] == path {
+				continue
+			}
+			delete(s.previousPaths, pending.next)
 		}
-		delete(s.previousPaths, pending.next)
 		delete(s.replaced, path)
 	}
 	s.digests = digests
@@ -344,7 +347,8 @@ func (s *sensitiveFileBPF) refreshDigests(present []string, reportNew bool) map[
 	s.resolveReplacements(true)
 	s.refreshed = make(map[string]refreshReceipt)
 	started := time.Now()
-	digests, contents := checks.NextSensitiveDigests(prevDigests, present)
+	versions := make(map[string]string)
+	digests, contents := checks.NextSensitiveDigestsWithVersions(prevDigests, present, versions)
 
 	// Run handles BPF events and refresh ticks in the same select loop, so no
 	// event handler can update this set during the hashing pass. Snapshot after
@@ -379,10 +383,8 @@ func (s *sensitiveFileBPF) refreshDigests(present []string, reportNew bool) map[
 		digest := s.renames[f.FilePath].describes(prevDigests[f.FilePath], digests[f.FilePath])
 		if !s.pendingChange(f.FilePath, digests[f.FilePath]) &&
 			checks.ReportWatchedChange(sensitiveFileCfg(s.cfg), s.store, f, digest, s.emitFinding) {
-			if r := s.renames[f.FilePath]; r == nil || !r.altered {
-				if info, err := os.Stat(f.FilePath); err == nil {
-					s.refreshed[f.FilePath] = refreshReceipt{version: integrity.FileChangeKey(info), severity: f.Severity}
-				}
+			if r := s.renames[f.FilePath]; versions[f.FilePath] != "" && (r == nil || r.about == nil) {
+				s.refreshed[f.FilePath] = refreshReceipt{version: versions[f.FilePath], severity: f.Severity}
 			}
 			continue
 		}
@@ -542,8 +544,9 @@ func (s *sensitiveFileBPF) receive(writes sensitiveWrites, ev SensitiveFileEvent
 				pending.writer = writer
 			}
 			s.replaced[ev.Path] = pending
+			s.resolveExchange(ev.Path, pending, fileid{})
 		} else {
-			s.recordRename(ev.Path, fileid{Dev: ev.Dev, Ino: ev.Ino}, writer)
+			s.recordRename(ev.Path, pendingRename{next: fileid{Dev: ev.Dev, Ino: ev.Ino}, writer: writer})
 		}
 	default:
 		writes.add(ev, s.reportWrite)
@@ -576,6 +579,19 @@ var (
 // of an exchange. Keep the existing watch and evidence until it lands.
 func (s *sensitiveFileBPF) resolveReplacements(final bool) {
 	for path, p := range s.replaced {
+		if s.resolveExchange(path, p, fileid{}) {
+			continue
+		}
+		// A flush can split the two hooks. Leave both names available
+		// to the second hook, including in the pre-refresh watchset.
+		if other := s.paths[p.next]; other != "" && other != path &&
+			(sensitivePathMatchesFileID(other, p.old) || sensitivePathMatchesFileID(path, p.next)) {
+			if final {
+				delete(s.replaced, path)
+				s.recordRename(path, p)
+			}
+			continue
+		}
 		// If neither inode is there, a later event may still tell us
 		// which operation succeeded. Wait for it until the refresh.
 		switch {
@@ -583,20 +599,47 @@ func (s *sensitiveFileBPF) resolveReplacements(final bool) {
 			s.landReplacement(path, p)
 		case final && p.reverse != nil:
 			s.landBoth(path, p)
+			if !sensitivePathMatchesFileID(path, p.old) {
+				// Neither inode remains. A queued rename can still name
+				// either one in the watchset we are about to retire.
+				s.paths[p.next] = path
+			}
 		case final && (p.displaced || !sensitivePathMatchesFileID(path, p.old)):
 			s.landReplacement(path, p)
 		}
 	}
 }
 
+// Two watched names have separate pending hooks. Move both watches together:
+// by the time we see the swap, either inode may already have moved on again.
+func (s *sensitiveFileBPF) resolveExchange(path string, p pendingRename, incoming fileid) bool {
+	other := s.paths[p.next]
+	peer, ok := s.replaced[other]
+	if !ok || other == path || peer.old != p.next || peer.next != p.old {
+		return false
+	}
+	// An original still in place suggests a failed exchange, unless a
+	// subsequent rename over that inode landed at the opposite path.
+	if (sensitivePathMatchesFileID(path, p.old) || sensitivePathMatchesFileID(other, peer.old)) &&
+		(incoming.Ino == 0 || !sensitivePathMatchesFileID(other, incoming)) {
+		return false
+	}
+	delete(s.replaced, path)
+	delete(s.replaced, other)
+	s.paths[p.next], s.paths[peer.next] = path, other
+	s.recordRename(path, p)
+	s.recordRename(other, peer)
+	return true
+}
+
 // An inverse pair may also be two rapid replacements that reused the
 // original inode number. Keep both writers and leave the final watch intact.
 func (s *sensitiveFileBPF) landBoth(path string, p pendingRename) {
 	delete(s.replaced, path)
-	s.recordRename(path, p.next, p.writer)
+	s.recordRename(path, p)
 	s.retire(p.next)
 	s.paths[p.old] = path
-	s.recordRename(path, p.old, *p.reverse)
+	s.recordRename(path, pendingRename{next: p.old, writer: *p.reverse})
 }
 
 func (s *sensitiveFileBPF) landReplacement(path string, p pendingRename) {
@@ -607,10 +650,11 @@ func (s *sensitiveFileBPF) landReplacement(path string, p pendingRename) {
 		s.retire(p.old)
 	}
 	s.paths[p.next] = path
-	s.recordRename(path, p.next, p.writer)
+	s.recordRename(path, p)
 }
 
-func (s *sensitiveFileBPF) recordRename(path string, id fileid, writer checks.SensitiveWriter) {
+func (s *sensitiveFileBPF) recordRename(path string, p pendingRename) {
+	id, writer := p.next, p.writer
 	// Retiring an earlier inode can race with the kernel reusing its
 	// number for this replacement. Restore the watch on the current file.
 	if s.objs != nil && sensitivePathMatchesFileID(path, id) {
@@ -639,7 +683,7 @@ func (s *sensitiveFileBPF) recordRename(path string, id fileid, writer checks.Se
 		}
 	}
 	r.latest = writer
-	r.file, r.snapshot = id, checks.SensitiveFileState{}
+	r.file, r.displaced, r.snapshot = id, p.displaced, checks.SensitiveFileState{}
 	s.confirmRename(path, r)
 }
 
@@ -663,10 +707,15 @@ func (r *sensitiveRename) changed(path string, content []byte, digest string, sc
 // confirmRename takes the snapshot when the rename has landed. The hook runs
 // first.
 func (s *sensitiveFileBPF) confirmRename(path string, r *sensitiveRename) {
-	if r.snapshot != (checks.SensitiveFileState{}) || !sensitivePathMatchesFileID(path, r.file) {
+	if r.displaced || r.snapshot != (checks.SensitiveFileState{}) || !sensitivePathMatchesFileID(path, r.file) {
 		return
 	}
-	state, contents := checks.NextSensitiveDigests(nil, []string{path})
+	receipt, reported := s.refreshed[path]
+	var versions map[string]string
+	if reported {
+		versions = make(map[string]string)
+	}
+	state, contents := checks.NextSensitiveDigestsWithVersions(nil, []string{path}, versions)
 	if !sensitivePathMatchesFileID(path, r.file) {
 		return
 	}
@@ -689,11 +738,26 @@ func (s *sensitiveFileBPF) confirmRename(path string, r *sensitiveRename) {
 	}
 	// A scan of the baseline cannot account for an intervening change.
 	digest := contentOnlyDigest(prev, r.snapshot)
+	if known && checks.SensitiveContentManaged(path, content, true) {
+		return
+	}
+	if r.afterRestore && last.PathIdentity != "" && last.PathIdentity != r.snapshot.PathIdentity {
+		r.metadata = true
+	}
+	sameVersion := r.snapshot == prev || r.snapshot.OversizedVersion != "" && r.snapshot.OversizedVersion == prev.OversizedVersion
+	if reported && sameVersion && versions[path] == receipt.version && !r.altered && prev == s.digests[path] {
+		// A late writer can raise the severity of the very version
+		// already reported. A restore can disprove a schedule-only edit.
+		if !receipt.upgradedBy(path, r, content, last) {
+			return
+		}
+		r.unseen, r.unread = !known, !known
+		r.changed(path, content, "", false)
+		return
+	}
 	switch {
 	case !known:
 		r.unseen, r.unread = true, true
-	case checks.SensitiveContentManaged(path, content, true):
-		return
 	case r.snapshot == prev:
 		// Returning to the baseline can undo an intervening change.
 		// Keep the original evidence on a tie, including its digest.
@@ -703,21 +767,25 @@ func (s *sensitiveFileBPF) confirmRename(path string, r *sensitiveRename) {
 		if r.altered && !r.latest.Outranks(r.writer) && !(r.afterRestore && r.scheduleOnly && !r.snapshot.ScheduleOnlySince(last)) {
 			return
 		}
-		if receipt, ok := s.refreshed[path]; ok && last.PathIdentity == "" && !r.altered && prev == s.digests[path] {
-			score, _ := r.latest.ReplacementScore(path, content, true, false)
-			if info, err := os.Stat(path); err == nil && score <= receipt.severity && integrity.FileChangeKey(info) == receipt.version {
-				return
-			}
-		}
 		prev = last
 	}
 
-	if prev.PathIdentity != "" && prev.PathIdentity != r.snapshot.PathIdentity ||
-		r.afterRestore && last.PathIdentity != "" && last.PathIdentity != r.snapshot.PathIdentity {
+	if prev.PathIdentity != "" && prev.PathIdentity != r.snapshot.PathIdentity {
 		r.metadata = true
 	}
 	scheduleOnly := known && r.snapshot.ScheduleOnlySince(prev) && (!r.afterRestore || r.snapshot.ScheduleOnlySince(last))
 	r.changed(path, content, digest, scheduleOnly)
+}
+
+func (receipt refreshReceipt) upgradedBy(path string, r *sensitiveRename, content []byte, last checks.SensitiveFileState) bool {
+	if r.latest.UID != 0 {
+		return receipt.severity < alert.Critical
+	}
+	if !r.afterRestore || receipt.severity >= alert.High {
+		return false
+	}
+	f, emit := checks.EvaluateSensitiveFileReplaced(path, false, content, r.snapshot.ScheduleOnlySince(last))
+	return emit && r.latest.Attribute(f, content, true).Severity > receipt.severity
 }
 
 func (r *sensitiveRename) unconfirmed() bool {
@@ -748,8 +816,10 @@ func (s *sensitiveFileBPF) otherRenames(cur map[string]checks.SensitiveFileState
 		unconfirmed := r.unconfirmed()
 		// A queued undo still names the restore in previousPaths. Keep
 		// its evidence for as long as that mapping survives.
-		if kept != nil && present && !r.altered && r.latest.PID == 0 && r.snapshot == (checks.SensitiveFileState{}) && s.paths[r.file] == path {
-			kept[path] = r
+		if kept != nil && present && r.latest.PID == 0 && s.paths[r.file] != "" && !sensitivePathMatchesFileID(path, r.file) {
+			// Only the restore is a reference for the queued event. An
+			// earlier writer reported in this pass must not go out again.
+			kept[path] = &sensitiveRename{latest: r.latest, file: r.file, displaced: r.displaced, snapshot: r.snapshot, lastSeen: r.lastSeen}
 		}
 		switch {
 		case slices.ContainsFunc(reported, func(f alert.Finding) bool { return f.FilePath == path }):
@@ -865,16 +935,26 @@ func (s *sensitiveFileBPF) eventPath(ev SensitiveFileEvent) string {
 	defer s.mu.Unlock()
 	path := s.paths[known]
 	previous := s.previousPaths[known]
-	if path == "" {
-		path = previous
-	} else if ev.Replaced != 0 && previous != "" && previous != path && s.paths[id] == previous &&
-		sensitivePathMatchesFileID(previous, id) && sensitivePathMatchesFileID(path, known) {
-		// The inventory already followed both sides of a queued exchange.
-		// The replaced inode names the destination in the old map only.
+	if peer := s.previousPaths[id]; ev.Replaced != 0 && previous != "" && peer != "" && peer != previous &&
+		(path == peer && sensitivePathMatchesFileID(peer, known) || s.paths[id] == previous && sensitivePathMatchesFileID(previous, id)) {
+		// The inventory already followed at least one side of the swap.
+		// The other may have moved on, with its event still queued.
+		if s.paths[id] == "" {
+			s.paths[id] = previous
+		}
+		if path == "" {
+			s.paths[known] = peer
+		}
 		return previous
 	}
 	if path == "" {
+		path = previous
+	}
+	if path == "" {
 		return ""
+	}
+	if p, ok := s.replaced[path]; ok && s.resolveExchange(path, p, id) {
+		path = s.paths[known]
 	}
 	if p, ok := s.replaced[path]; ok {
 		switch {
@@ -922,25 +1002,17 @@ func (s *sensitiveFileBPF) eventPath(ev SensitiveFileEvent) string {
 	}
 	other := s.paths[id]
 	atNext := sensitivePathMatchesFileID(path, id)
-	// Either side of an exchange can already have been replaced again.
-	exchanged := other != "" && other != path && (atNext || sensitivePathMatchesFileID(other, known))
-	if exchanged {
-		if peer, ok := s.replaced[other]; ok && peer.old == id && peer.next == known {
-			s.paths[id] = path
-			s.landReplacement(other, peer)
-			return path
-		}
-	}
+	peer := other != "" && other != path
 	// When neither inode remains, the next event can still disambiguate
 	// an exchange from a pair of successive renames.
-	if !atNext || exchanged {
+	if !atNext || peer {
 		if s.replaced == nil {
 			s.replaced = map[string]pendingRename{}
 		}
-		s.replaced[path] = pendingRename{old: known, next: id, pid: ev.PID, displaced: !sensitivePathMatchesFileID(path, known)}
+		s.replaced[path] = pendingRename{old: known, next: id, pid: ev.PID, displaced: !atNext && !sensitivePathMatchesFileID(path, known)}
 		// Both directions of an exchange can arrive before either
 		// file moves. Keep both names until we can confirm the swap.
-		if exchanged || other != "" && other != path && sensitivePathMatchesFileID(other, id) {
+		if peer {
 			return path
 		}
 	} else {

@@ -344,6 +344,12 @@ type SensitiveFileState struct {
 // identity without being read. Paths absent from paths drop out. prev is only
 // read and is never mutated.
 func NextSensitiveDigests(prev map[string]SensitiveFileState, paths []string) (map[string]SensitiveFileState, map[string][]byte) {
+	return NextSensitiveDigestsWithVersions(prev, paths, nil)
+}
+
+// NextSensitiveDigestsWithVersions also records the file identities used for
+// content and size checks. A stat at delivery could describe a later replacement.
+func NextSensitiveDigestsWithVersions(prev map[string]SensitiveFileState, paths []string, versions map[string]string) (map[string]SensitiveFileState, map[string][]byte) {
 	next := make(map[string]SensitiveFileState, len(paths))
 	contents := make(map[string][]byte, len(paths))
 	links := RootWatchLinks(paths)
@@ -384,12 +390,18 @@ func NextSensitiveDigests(prev map[string]SensitiveFileState, paths []string) (m
 			// A size refusal is evidence even on a same-mode replacement.
 			// Keep the last digest for comparison when reads resume.
 			state.OversizedVersion = integrity.FileChangeKey(info)
+			if versions != nil {
+				versions[path] = state.OversizedVersion
+			}
 			if root {
 				// The version already identifies both size transitions. A live
 				// write has no prior digest to carry into its matching snapshot.
 				state.ContentDigest = ""
 			}
 		case err == nil:
+			if versions != nil {
+				versions[path] = integrity.FileChangeKey(info)
+			}
 			state.OversizedVersion = ""
 			sum := sha256.Sum256(data)
 			state.ContentDigest = hex.EncodeToString(sum[:])
