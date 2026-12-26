@@ -113,8 +113,15 @@ func CheckWAFStatus(ctx context.Context, cfg *config.Config, _ *state.Store) []a
 	}
 
 	// --- Engine mode check ---
-	engineMode := checkEngineMode(info, onError)
-	if engineMode == "detectiononly" {
+	switch checkEngineMode(info, onError) {
+	case "off":
+		findings = append(findings, alert.Finding{
+			Severity: alert.Critical,
+			Check:    "waf_status",
+			Message:  "ModSecurity is switched off for the whole server",
+			Details:  "SecRuleEngine is set to Off, so no request is inspected or logged. Change it to 'On' for enforcement.\nOn cPanel: WHM > Security Center > ModSecurity > Edit Global Directive",
+		})
+	case "detectiononly":
 		findings = append(findings, alert.Finding{
 			Severity: alert.High,
 			Check:    "waf_detection_only",

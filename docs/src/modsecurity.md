@@ -33,6 +33,10 @@ Install (requires EPEL): dnf install -y epel-release && dnf install -y nginx-mod
 Install: WHM > Security Center > ModSecurity
 ```
 
+### When the engine does not block
+
+`waf_status` raises a Critical finding when the global configuration sets `SecRuleEngine Off`. Nothing is inspected or logged in that state. `waf_detection_only` raises a High finding for `SecRuleEngine DetectionOnly`, which logs attacks and blocks none.
+
 ## Features
 
 | Feature | What it does |
