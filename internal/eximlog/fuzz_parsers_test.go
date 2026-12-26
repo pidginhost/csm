@@ -301,6 +301,7 @@ func FuzzSplitPrefix(f *testing.F) {
 func FuzzDeliveryFailure(f *testing.F) {
 	f.Add("x F=<a@forged.example> : SPF")
 	f.Add(`<> : \" ** F=<>`)
+	f.Add("a\rb")
 	f.Fuzz(func(t *testing.T, text string) {
 		sender, _, ok := DeliveryFailure("** " + strconv.Quote(text) + "@example.net F=<real@example.org> R=x : failed")
 		if !ok || sender != "real@example.org" {
@@ -308,6 +309,10 @@ func FuzzDeliveryFailure(f *testing.F) {
 		}
 		if sender, reason, ok := DeliveryFailure("** user@example.net R=x : " + text); !ok || sender != "" || reason != strings.TrimSpace(text) {
 			t.Fatalf("reason %q read as sender %q, reason %q (%v)", text, sender, reason, ok)
+		}
+		// Without a separator the same text is read field by field.
+		if sender, _, _ := DeliveryFailure("** user@example.net R=x: " + text); sender != "" {
+			t.Fatalf("text %q after the router read as sender %q", text, sender)
 		}
 	})
 }

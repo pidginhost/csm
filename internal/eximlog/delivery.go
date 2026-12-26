@@ -33,7 +33,12 @@ func DeliveryFailure(text string) (sender, reason string, ok bool) {
 		return "", "", false
 	}
 	inAddresses := true
-	for rest = strings.TrimLeft(rest, " \t"); rest != ""; rest = strings.TrimLeft(rest, " \t") {
+	for {
+		// Trim everything envelopeEnd stops at, or the loop never advances.
+		rest = strings.TrimLeft(rest, " \t\r\n")
+		if rest == "" {
+			return "", "", false
+		}
 		end := envelopeEnd(rest)
 		field := rest[:end]
 		rest = rest[end:]
@@ -48,5 +53,4 @@ func DeliveryFailure(text string) (sender, reason string, ok bool) {
 			}
 		}
 	}
-	return "", "", false
 }
