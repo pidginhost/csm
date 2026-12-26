@@ -1189,3 +1189,35 @@ func TestRedirectToOwnDomainIsNotReported(t *testing.T) {
 		}
 	}
 }
+
+func TestTrackingHeaderActions(t *testing.T) {
+	const path = "/home/alice/public_html/.htaccess"
+	for _, tc := range []struct {
+		line string
+		want int
+	}{
+		{`Header set X-Track-Id 1`, 1},
+		{`Header add X-Affiliate-Id 1`, 1},
+		{`Header append X-Track-Id 1`, 1},
+		{`Header merge X-Promo-Code 1`, 1},
+		{`Header setifempty X-Click-ID 1`, 1},
+		{`Header always set X-Track-Id 1`, 1},
+		{`header ALWAYS Append X-Track-Id: 1 env=!x`, 1},
+		{`Header onsuccess merge X-Track-Id 1`, 1},
+		{`Header "always" "set" "X-Track-Id" "1"`, 1},
+		{`Header "set""X-Track-Id""1"`, 1},
+		{`Header always unset X-Track-Id`, 0},
+		{`Header unset X-Track-Id`, 0},
+		{`Header always set Strict-Transport-Security "max-age=31536000"`, 0},
+		{`Header append Vary User-Agent`, 0},
+		{`Header always set Link "X-Track-Id"`, 0},
+		{`Header always`, 0},
+		{`Header`, 0},
+		{`# Header always set X-Track-Id 1`, 0},
+	} {
+		findings, _ := AuditHtaccessContent(path, []byte(tc.line+"\n"))
+		if len(findings) != tc.want || countByCheck(findings, "htaccess_header_injection") != tc.want {
+			t.Errorf("%q: findings = %+v, want %d", tc.line, findings, tc.want)
+		}
+	}
+}

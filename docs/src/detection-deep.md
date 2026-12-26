@@ -1539,6 +1539,11 @@ Handler mappings:
 - The account's domains come from the cPanel domain map. A folder that root created and named after its domain, such as `/var/www/example.xyz`, counts too.
 - For any other redirect to such a domain that you want to keep, add a suppression rule for the check and path.
 
+`htaccess_header_injection`:
+
+- It reports a `Header` directive that sends a tracking header known from injection campaigns, such as `X-Affiliate-Id`. It covers `set`, `add`, `append`, `merge` and `setifempty`, with or without `always` or `onsuccess`.
+- Directives that only remove or edit such a header are not reported.
+
 `htaccess_security_disabled`:
 
 - It covers the mod_security 1.x spellings too, because LiteSpeed obeys them by default.

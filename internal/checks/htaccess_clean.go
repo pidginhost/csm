@@ -232,7 +232,6 @@ var (
 	reHTTPTarget     = regexp.MustCompile(`(?i)^https?://`)
 	reRedirectTarget = regexp.MustCompile(`(?i)[\s\v"'](https?://[^\s\v]+)`)
 	reFilesMatchOpen = regexp.MustCompile(`(?i)^\s*<FilesMatch\s+["']?[^"'>]*\\\.(php|phtml|ph[2-7])[^"'>]*["']?\s*>`)
-	reHeaderSetAdd   = regexp.MustCompile(`(?i)^\s*Header\s+(set|add)\s+([A-Za-z0-9_-]+)`)
 	reErrorDocument  = regexp.MustCompile(`(?i)^[\t ]*ErrorDocument[\t ]+\d+[\t ]+["']?(https?://\S+)`)
 
 	// crawlerUARegex matches the UA strings frequently used in cloak
@@ -1766,17 +1765,27 @@ func detectFilesMatchShieldContext(ctx context.Context, content []byte, path str
 	return out
 }
 
-// detectHeaderInjection flags Header set / Header add directives
-// whose name is on the small tracking-header allowlist. Generic
-// CSP / HSTS / X-Frame-Options headers do not match.
+// detectHeaderInjection flags Header directives that send a header whose name
+// is on the small tracking-header allowlist. Generic CSP / HSTS /
+// X-Frame-Options headers do not match.
 func detectHeaderInjection(content []byte, _ string) []htaccessMatch {
 	var out []htaccessMatch
 	for _, line := range htaccessLogicalByteLines(content) {
-		m := reHeaderSetAdd.FindStringSubmatch(line.text)
-		if m == nil || !headerNameSuspicious(m[2]) {
+		if htaccessDirectiveName(line.text) != "header" {
 			continue
 		}
-		out = append(out, logicalLineMatch(line, m[0]))
+		fields, _ := parseApacheDirectiveFields(line.text)
+		action := 1
+		if len(fields) > 1 && (strings.EqualFold(fields[1], "always") || strings.EqualFold(fields[1], "onsuccess")) {
+			action = 2
+		}
+		if len(fields) < action+2 || !headerNameSuspicious(fields[action+1]) {
+			continue
+		}
+		switch strings.ToLower(fields[action]) {
+		case "set", "add", "append", "merge", "setifempty":
+			out = append(out, logicalLineMatch(line, strings.Join(fields[:action+2], " ")))
+		}
 	}
 	return out
 }

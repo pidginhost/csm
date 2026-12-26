@@ -24,6 +24,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM now pairs `.htaccess` rewrite conditions with the rule Apache applies them to, so more crawler cloaks are reported.
 - CSM now splits `.htaccess` rewrite rules into arguments as Apache does, so more redirects to spam domains are reported.
 - CSM now reports every kind of `.htaccess` redirect to a spam domain. Redirects between an account's own domains stay quiet.
+- CSM now reports injected tracking headers in `.htaccess` whichever way the header is added.
 
 ### Fixed
 
