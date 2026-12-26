@@ -27,14 +27,14 @@ var valiasesDir = "/etc/valiases"
 // ForwarderWatcher watches /etc/valiases/ for changes using inotify.
 type ForwarderWatcher struct {
 	alertCh         chan<- alert.Finding
-	knownForwarders []string
+	knownForwarders func() []string // read on every change, nil for none
 	inotifyFd       int
 	queueHealthOnce sync.Once
 	kernelQueue     *notificationQueue
 }
 
 // NewForwarderWatcher creates a watcher for the valiases directory.
-func NewForwarderWatcher(alertCh chan<- alert.Finding, knownForwarders []string) (*ForwarderWatcher, error) {
+func NewForwarderWatcher(alertCh chan<- alert.Finding, knownForwarders func() []string) (*ForwarderWatcher, error) {
 	fd, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
 	if err != nil {
 		return nil, fmt.Errorf("inotify_init1: %w", err)
@@ -139,7 +139,11 @@ func (fw *ForwarderWatcher) handleFileChange(domain string) {
 	// The scheduled audit shares this hash. Leave it unchanged if any
 	// alert was dropped so the audit can still report the change.
 	delivered := true
-	for _, f := range valiasFindings(data, path, domain, loadLocalDomainsForWatcher(), fw.knownForwarders, includeExternal) {
+	var known []string
+	if fw.knownForwarders != nil {
+		known = fw.knownForwarders()
+	}
+	for _, f := range valiasFindings(data, path, domain, loadLocalDomainsForWatcher(), known, includeExternal) {
 		if !fw.enqueue(domain, path, f) {
 			delivered = false
 		}

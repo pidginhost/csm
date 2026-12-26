@@ -1403,7 +1403,7 @@ These sub-keys sit under a safe section but do not simply apply on the next tick
 |---------|-----------|
 | `reputation.verified_bots` | Applied on reload. When the list changes, CSM drops its cached bot verdicts, so each address is checked again against the new list. |
 | `reputation.whitelist` | Replaced on every successful reload, so an edit takes effect at once. |
-| `email_protection.known_forwarders` | SIGHUP accepts the edit, but the forwarder watcher keeps the list it read at startup. Restart after you edit it. |
+| `email_protection.known_forwarders` | Applied on reload, from the next forwarder change on. |
 | `reputation.bot_ranges` | Restart-required. |
 | `auto_response.mail_auth_recovery` | Restart-required. |
 | `alerts.block_digest` | Restart-required. |
@@ -1418,7 +1418,7 @@ The threat database also has its own runtime API for adding and removing whiteli
 
 #### email_protection.known_forwarders
 
-The forwarder watcher captures this list at startup. The scheduled forwarder and mail-filter checks read it too. There is no runtime API for it yet, so restart the daemon if you edit this list.
+The forwarder watcher and the scheduled forwarder and mail-filter checks read this list each time they run, so an edit applies after SIGHUP. There is no runtime API for it yet.
 
 #### reputation.bot_ranges
 

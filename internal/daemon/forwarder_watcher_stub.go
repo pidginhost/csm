@@ -14,7 +14,7 @@ import (
 type ForwarderWatcher struct{}
 
 // NewForwarderWatcher returns an error on non-Linux platforms.
-func NewForwarderWatcher(_ chan<- alert.Finding, _ []string) (*ForwarderWatcher, error) {
+func NewForwarderWatcher(_ chan<- alert.Finding, _ func() []string) (*ForwarderWatcher, error) {
 	return nil, fmt.Errorf("forwarder watcher requires Linux (inotify)")
 }
 

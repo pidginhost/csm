@@ -3669,8 +3669,10 @@ func (d *Daemon) getSpoolWatcher() *SpoolWatcher {
 
 // startForwarderWatcher starts the inotify watcher for /etc/valiases/.
 func (d *Daemon) startForwarderWatcher() {
-	fw, err := NewForwarderWatcher(d.alertCh, d.cfg.EmailProtection.KnownForwarders) //nolint:staticcheck // The Linux constructor is fallible; the non-Linux stub always returns an error.
-	if err != nil {                                                                  //nolint:staticcheck // The Linux constructor can also succeed.
+	live := liveConfigFn(d.cfg)
+	known := func() []string { return live().EmailProtection.KnownForwarders }
+	fw, err := NewForwarderWatcher(d.alertCh, known) //nolint:staticcheck // The Linux constructor is fallible; the non-Linux stub always returns an error.
+	if err != nil {                                  //nolint:staticcheck // The Linux constructor can also succeed.
 		fmt.Fprintf(os.Stderr, "[%s] Warning: forwarder watcher not started: %v\n", ts(), err)
 		d.MarkWatcher("forwarder", false)
 		return

@@ -30,6 +30,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Missing YARA Forge rules are downloaded again at the next update instead of staying absent until a newer release.
 - Signature and YARA Forge updates run at their configured interval and no longer skip one.
 - A scan of one account that hits an internal error reports it in that scan instead of restarting CSM.
+- The live forwarder watcher follows changes to the known forwarders list after a reload, without a restart.
 
 ## [4.24.0] - 2026-12-26
 
