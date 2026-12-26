@@ -256,7 +256,9 @@ When CSM cannot verify the file or match an audit event, it reports the same fin
 
 No writer lowers a change of `/etc/ld.so.preload`. CSM can also [remove a new entry](auto-response.md#preload-entries) from it. Any other write is demoted to Warning when it happens inside a package-manager window, or when the writing process has a package manager or the control panel's own maintenance tooling as an ancestor.
 
-A new or replaced file is found by the next refresh, which cannot name the writer. A cron, systemd, boot or root shell file is demoted when a package transaction ran from two minutes before to 30 minutes after the file changed. For snap services and mounts, a snap refresh counts too. A live snap write also needs the snapd process name. Account, sudo, SSH and PAM files are not, because a transaction does not say which files it wrote.
+For changes to the system user and group lists, the BPF watcher names the process that replaced the file. A control panel account update rates Warning, a direct edit from a root shell rates High and a non-root write rates Critical. CSM checks pending replacements at shutdown.
+
+A cron, systemd, boot or root shell file is demoted when a package transaction ran from two minutes before to 30 minutes after the file changed. For snap services and mounts, a snap refresh counts too. A live snap write also needs the snapd process name. Account, sudo, SSH and PAM files are not, because a transaction does not say which files it wrote.
 
 An administrator who edits a unit, a PAM file or root's shell startup files gets a High finding. So do `csm pam install` and similar tools.
 
@@ -1902,7 +1904,9 @@ Control-panel ancestry is read from the executable a parent process actually run
 
 Cached executable evidence must come from a resolved procfs link. An exec-event filename or script argument does not qualify.
 
-Ancestry is available on every Linux build before monitoring starts. A cached control-panel hit avoids a live ancestry walk. Otherwise CSM also reads procfs and keeps cached package-manager evidence.
+Ancestry is available on every Linux build before monitoring starts. For writes in place, a cached control-panel hit avoids a live ancestry walk. Otherwise CSM also reads procfs and keeps cached package-manager evidence.
+
+For replacements, CSM checks the recorded process start time against procfs before accepting evidence from the writer or an ancestor.
 
 ### cPanel session log fields
 

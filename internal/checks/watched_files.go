@@ -551,12 +551,15 @@ func JudgedByScheduledCheck(path string) bool { return judgedFile(path) != nil }
 func withWatcherEvidence(own, seen alert.Finding, lower bool) alert.Finding {
 	own.Timestamp = seen.Timestamp
 	if own.Message == seen.Message {
-		// Both say that the file is too large. The next scan repeats this
-		// finding, which must then be recognized as the same one.
-		return own
+		// Keep the size warning's identity, but the watcher may also
+		// have identified the writer and raised the severity.
+		if strings.HasPrefix(seen.Details, own.Details) {
+			own.Details = seen.Details
+		}
+	} else {
+		own.FilePath = seen.FilePath
+		own.Details = strings.TrimPrefix(own.Details+"\n"+seen.Details, "\n")
 	}
-	own.FilePath = seen.FilePath
-	own.Details = strings.TrimPrefix(own.Details+"\n"+seen.Details, "\n")
 	if lower || seen.Severity > own.Severity {
 		own.Severity = seen.Severity
 	}

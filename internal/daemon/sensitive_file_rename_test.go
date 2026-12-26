@@ -47,10 +47,17 @@ func newRenameFixture(t *testing.T, names ...string) *renameFixture {
 	}
 	h.s.digests, _ = checks.NextSensitiveDigests(nil, paths)
 	t.Cleanup(checks.SwapPackageEvidenceForTest())
+	oldStore := checks.SetSelfWriteStore(nil)
+	oldRename := renameAncestry
+	t.Cleanup(func() {
+		checks.SetSelfWriteStore(oldStore)
+		renameAncestry = oldRename
+	})
+	renameAncestry = func(pid uint32, _ int) string { return checks.AncestryProvenance(pid) }
 	old, oldStarted := checks.AncestryProvenance, processStartedAt
 	t.Cleanup(func() { checks.AncestryProvenance, processStartedAt = old, oldStarted })
 	processStartedAt = func(pid int) (time.Time, bool) {
-		if pid == panelPID || pid == otherPID {
+		if pid == panelPID || pid == otherPID || pid == int(ownPID) {
 			return rootProcessClock.StartTimeFromBootNS(fakeStart)
 		}
 		return oldStarted(pid)
@@ -401,7 +408,7 @@ func TestSensitiveFileRenameByCSM(t *testing.T) {
 	self := uint32(os.Getpid())
 	h := newRenameFixture(t, "passwd")
 	child := h.replace("passwd", "more\n", 0, otherPID)
-	child.Ancestors[1] = sensitiveAncestor{Start: 1, PID: self}
+	child.Ancestors[0] = sensitiveAncestor{Start: fakeStart, PID: self}
 	h.receive(child, h.replace("passwd", "root:x:0:0\n", 0, self))
 	h.flush()
 	h.refresh("passwd")

@@ -65,9 +65,13 @@ func (e ancestryEvidence) none() bool {
 // collected so far: a vanished process cannot prove provenance, so a chain
 // that proved nothing leaves the alert at its original severity.
 func procAncestryEvidence(pid int32, panelRoots []string) ancestryEvidence {
+	return readProcAncestry(pid, panelRoots, maxAncestryDepth)
+}
+
+func readProcAncestry(pid int32, panelRoots []string, limit int) ancestryEvidence {
 	var ev ancestryEvidence
 	rootChain := true
-	for depth := 0; depth < maxAncestryDepth && pid > 1; depth++ {
+	for depth := 0; depth < limit && pid > 1; depth++ {
 		dir := fmt.Sprintf("%s/%d", procRootDir, pid)
 		// #nosec G304 -- procfs pseudo-files under a fixed root; pid is from the fanotify event.
 		commRaw, err := os.ReadFile(dir + "/comm")

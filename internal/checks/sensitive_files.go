@@ -214,6 +214,12 @@ func (w SensitiveWriter) Outranks(other SensitiveWriter) bool {
 // what a trusted writer left there.
 func (w SensitiveWriter) Attribute(f alert.Finding, content []byte, contentKnown bool) alert.Finding {
 	kind := classifySensitive(f.FilePath)
+	if f.Severity == alert.Warning && (!contentKnown || w.UID != 0) {
+		// The refresh lowered its own snapshot. Its reason cannot
+		// explain an unread version or a non-root writer.
+		f.Severity = alert.High
+		f.Details = "Class: " + kind
+	}
 	f.Details = fmt.Sprintf("%s, PID: %d, Comm: %s, User: %s", f.Details, w.PID, w.Comm, LookupUser(w.UID))
 	switch {
 	case w.UID != 0:
@@ -236,12 +242,14 @@ func EvaluateSensitiveFileAppearance(path string) (alert.Finding, bool) {
 
 // EvaluateSensitiveFileReplaced returns a finding for a version of path that is
 // no longer there. content is nil when nobody could read that version.
-func EvaluateSensitiveFileReplaced(path string, gone bool, content []byte) (alert.Finding, bool) {
+func EvaluateSensitiveFileReplaced(path string, gone bool, content []byte, scheduleOnly bool) (alert.Finding, bool) {
 	summary := "Sensitive system file was replaced"
 	if gone {
 		summary = "Sensitive system file was replaced and removed"
 	}
-	return evaluateSensitiveWatchsetChange(path, summary, content, content != nil, false)
+	// This version was checked for self-writes at capture. A later
+	// restore can have the same bytes and a different file identity.
+	return scoreSensitiveWatchsetChange(path, summary, content, scheduleOnly)
 }
 
 // SensitiveContentManaged reports content that CSM itself puts at path.
@@ -272,8 +280,15 @@ func SensitiveContentCounts(path string) bool { return classifySensitive(path) !
 // scheduleOnly reports that those bytes differ from the previous snapshot
 // only in the time of day of cron.d daily jobs.
 func evaluateSensitiveWatchsetChange(path, summary string, content []byte, contentKnown, scheduleOnly bool) (alert.Finding, bool) {
+	if SensitiveContentManaged(path, content, contentKnown) {
+		return alert.Finding{}, false
+	}
+	return scoreSensitiveWatchsetChange(path, summary, content, scheduleOnly)
+}
+
+func scoreSensitiveWatchsetChange(path, summary string, content []byte, scheduleOnly bool) (alert.Finding, bool) {
 	kind := classifySensitive(path)
-	if kind == "" || SensitiveContentManaged(path, content, contentKnown) {
+	if kind == "" {
 		return alert.Finding{}, false
 	}
 	now := time.Now()
@@ -513,14 +528,20 @@ func DiffSensitiveWatchset(prev, cur map[string]SensitiveFileState, contents map
 			}
 			// A metadata change is its own evidence; only a pure content
 			// change can be shown to have moved daily jobs and nothing else.
-			scheduleOnly := contentKnown && prevState.OversizedVersion == "" && prevState.PathIdentity == curState.PathIdentity &&
-				cronScheduleUnchanged(prevState.CronSchedule, curState.CronSchedule)
+			scheduleOnly := contentKnown && curState.ScheduleOnlySince(prevState)
 			if f, emit := evaluateSensitiveWatchsetChange(path, summary, content, contentKnown, scheduleOnly); emit {
 				findings = append(findings, f)
 			}
 		}
 	}
 	return findings
+}
+
+// ScheduleOnlySince reports whether the two snapshots prove that only
+// the time of day changed. It also applies to intermediate replacements.
+func (cur SensitiveFileState) ScheduleOnlySince(prev SensitiveFileState) bool {
+	return prev.OversizedVersion == "" && cur.OversizedVersion == "" && prev.PathIdentity == cur.PathIdentity &&
+		cronScheduleUnchanged(prev.CronSchedule, cur.CronSchedule)
 }
 
 func sensitiveFileStateChanged(prev, cur SensitiveFileState) bool {

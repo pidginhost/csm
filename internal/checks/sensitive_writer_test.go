@@ -76,3 +76,21 @@ func TestIsOwnCrontab(t *testing.T) {
 		}
 	}
 }
+
+func TestSensitiveWriterOversizedScheduledFinding(t *testing.T) {
+	own, _ := OversizedFileFinding("crond_change", "/etc/cron.d/job", errAccountFileTooLarge)
+	seen := SensitiveWriter{UID: 1001, PID: 7, Comm: "tool"}.Attribute(own, nil, false)
+	seen.Check = "sensitive_file_modified"
+	got := withWatcherEvidence(own, seen, false)
+	if got.Check != own.Check || got.Severity != alert.Critical || !strings.Contains(got.Details, "PID: 7, Comm: tool") || strings.Count(got.Details, own.Details) != 1 {
+		t.Fatalf("lost writer on oversized change: %+v", got)
+	}
+}
+
+func TestSensitiveWriterUnreadReplacement(t *testing.T) {
+	f := alert.Finding{FilePath: "/etc/cron.d/job", Severity: alert.Warning, Details: "Class: cron [demoted: only cron job run times changed]"}
+	got := (SensitiveWriter{PID: 7, Comm: "tool", Ancestry: "panel"}).Attribute(f, nil, false)
+	if got.Severity != alert.High || strings.Contains(got.Details, "demoted:") {
+		t.Fatalf("an unread replacement was downgraded: %+v", got)
+	}
+}

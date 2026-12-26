@@ -16,6 +16,10 @@ import (
 	"github.com/pidginhost/csm/internal/queuehealth"
 )
 
+func sensitiveTargets(paths []string) (map[fileid]string, []string) {
+	return new(sensitiveFileBPF).watchTargets(paths, true)
+}
+
 func TestSensitiveTargetsHookRegularFilesOnly(t *testing.T) {
 	dir := t.TempDir()
 	unit := filepath.Join(dir, "unit")
