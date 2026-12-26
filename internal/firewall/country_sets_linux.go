@@ -204,10 +204,7 @@ func (e *Engine) sendCountryListsLocked(fills []countryFill, files map[string]bo
 		}
 	}
 	err = e.flushCountryListsLocked(conn, files)
-	// Only a socket size limit calls for a smaller request. An
-	// EMSGSIZE in the kernel's reply is a refusal of the transaction.
-	var socketErr *os.SyscallError
-	if replace && errors.As(err, &socketErr) && errors.Is(socketErr, unix.EMSGSIZE) {
+	if replace && overSocketLimit(err) {
 		err = e.refreshCountryDeltaLocked(fills, files)
 	}
 	if err != nil {
@@ -216,6 +213,13 @@ func (e *Engine) sendCountryListsLocked(fills []countryFill, files map[string]bo
 	e.countryFiles = files
 	fmt.Fprintf(os.Stderr, "firewall: loaded %d IPv4 and %d IPv6 country block ranges for %v\n", loaded[0], loaded[1], e.cfg.CountryBlock)
 	return nil
+}
+
+// Only a socket size limit calls for a smaller request. An EMSGSIZE in the
+// kernel's reply is a refusal of the transaction.
+func overSocketLimit(err error) bool {
+	var socketErr *os.SyscallError
+	return errors.As(err, &socketErr) && errors.Is(socketErr, unix.EMSGSIZE)
 }
 
 func (e *Engine) flushCountryListsLocked(conn *nftables.Conn, files map[string]bool) error {

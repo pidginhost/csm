@@ -69,7 +69,11 @@ func (e *Engine) refreshCountryDeltaLocked(fills []countryFill, files map[string
 		if err := e.queueCountryRanges(conn, add, false); err != nil {
 			return err
 		}
-		return e.flushCountryListsLocked(conn, files)
+		err := e.flushCountryListsLocked(conn, files)
+		if overSocketLimit(err) {
+			return fmt.Errorf("too many changed ranges for this host's socket limit, run csm firewall restart to load them: %w", err)
+		}
+		return err
 	}
 
 	// Only disjoint additions remain. No batch can reduce coverage.

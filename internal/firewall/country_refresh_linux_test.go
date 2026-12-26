@@ -256,3 +256,28 @@ func TestCountryKernelRefusalDoesNotRetryOrForgetLiveList(t *testing.T) {
 		t.Errorf("reloaded unchanged ranges after refusal: %d sends, %v", f.sends, err)
 	}
 }
+
+// Only a restart can load a change that does not fit, so say so.
+func TestCountryChangeOverSocketLimitNamesTheWayOut(t *testing.T) {
+	f := countryFixture(t, "192.0.2.0/24\n", "")
+	e := f.e
+	if err := e.Apply(); err != nil {
+		t.Fatal(err)
+	}
+	live := loadCountryCIDRs(e.cfg.CountryDBPath, "RO")
+	e.liveBlockedDump = func(set *nftables.Set) ([]nftables.SetElement, error) {
+		if set == e.setCountry {
+			return live, nil
+		}
+		return nil, nil
+	}
+	writeRefreshList(t, e, "RO.cidr", "198.51.100.0/24\n")
+	f.sends = 0
+	f.reply = func([]netlink.Message) ([]netlink.Message, error) {
+		return nil, os.NewSyscallError("sendmsg", syscall.EMSGSIZE)
+	}
+	err := e.RefreshCountrySets()
+	if !errors.Is(err, syscall.EMSGSIZE) || !strings.Contains(err.Error(), "csm firewall restart") || f.sends != 2 {
+		t.Fatalf("%d sends, %v", f.sends, err)
+	}
+}
