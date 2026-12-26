@@ -29,6 +29,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - One damaged sending history no longer stops CSM from removing expired sending history and mailbox evidence for all other mailboxes.
 - CSM saves large bursts of attack events in groups, so a flood no longer slows the state database or delays a restart.
 - A mail attachment scan timeout of zero or less no longer turns scanning off. CSM uses 30 seconds instead and warns about the setting.
+- GeoIP credentials can now be saved in Settings before the databases exist. The save warns about missing databases instead of refusing.
 
 ## [4.24.0] - 2026-12-26
 

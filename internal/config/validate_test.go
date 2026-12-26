@@ -2193,3 +2193,17 @@ func TestValidateLocalPortLocks(t *testing.T) {
 		t.Fatal("an invalid lock must be a validation error")
 	}
 }
+
+func TestMissingGeoIPDatabaseDoesNotRefuseASave(t *testing.T) {
+	cfg := &Config{StatePath: t.TempDir()}
+	cfg.GeoIP.AccountID = "1"
+	cfg.GeoIP.LicenseKey = "dummy"
+	cfg.GeoIP.Editions = []string{"GeoLite2-City"}
+	save := ValidateDeepSection(cfg, "geoip")
+	if hasResult(save, "error", "geoip") || !hasResult(save, "warn", "geoip") {
+		t.Errorf("save results = %v, want only a warning about the missing database", save)
+	}
+	if deep := ValidateDeep(cfg); !hasResult(deep, "error", "geoip") {
+		t.Errorf("deep validation = %v, want an error about the missing database", deep)
+	}
+}

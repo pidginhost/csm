@@ -17,6 +17,8 @@ geoip:
   update_interval: 24h
 ```
 
+You can also enter the credentials on the Settings page. A save warns about databases that are still missing. Restart CSM to download them, or run `csm update-geoip`. With `auto_update: false`, only the command downloads them.
+
 ## Features
 
 - CSM reads the country and city from the City database.

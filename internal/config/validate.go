@@ -1661,7 +1661,7 @@ func ValidateDeep(cfg *Config) []ValidationResult {
 
 	// GeoIP database files
 	if cfg.GeoIP.AccountID != "" && cfg.GeoIP.LicenseKey != "" && len(cfg.GeoIP.Editions) > 0 {
-		results = append(results, probeGeoIPDBs(cfg.StatePath, cfg.GeoIP.Editions)...)
+		results = append(results, probeGeoIPDBs(cfg.StatePath, cfg.GeoIP.Editions, "error", "")...)
 	}
 
 	// SSH reachability and open connections under the configured firewall policy
@@ -1698,7 +1698,8 @@ func ValidateDeepSection(cfg *Config, section string) []ValidationResult {
 		return results
 	case "geoip":
 		if cfg.GeoIP.AccountID != "" && cfg.GeoIP.LicenseKey != "" && len(cfg.GeoIP.Editions) > 0 {
-			return probeGeoIPDBs(cfg.StatePath, cfg.GeoIP.Editions)
+			// The credentials being saved are what downloads the databases.
+			return probeGeoIPDBs(cfg.StatePath, cfg.GeoIP.Editions, "warn", "; restart CSM to download it, or run csm update-geoip after the save")
 		}
 	case "infra_ips":
 		return infraIPEntryResults("error", "infra_ips", cfg.InfraIPs)
@@ -2200,14 +2201,15 @@ func validateSignaturesHost(host string) error {
 	return nil
 }
 
-// probeGeoIPDBs checks that expected GeoIP database files exist on disk.
-func probeGeoIPDBs(statePath string, editions []string) []ValidationResult {
+// probeGeoIPDBs checks that expected GeoIP database files exist on disk. A
+// missing one is reported at level, with advice added to the message.
+func probeGeoIPDBs(statePath string, editions []string, level, advice string) []ValidationResult {
 	var results []ValidationResult
 	allOK := true
 	for _, edition := range editions {
 		dbPath := filepath.Join(statePath, "geoip", edition+".mmdb")
 		if _, err := os.Stat(dbPath); err != nil {
-			results = append(results, ValidationResult{"error", "geoip", fmt.Sprintf("database not found: %s", dbPath)})
+			results = append(results, ValidationResult{level, "geoip", fmt.Sprintf("database not found: %s%s", dbPath, advice)})
 			allOK = false
 		}
 	}
