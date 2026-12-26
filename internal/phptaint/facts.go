@@ -90,12 +90,16 @@ type callSite struct {
 // scopeFacts is everything the taint pass needs from one lexical scope.
 // Collection is one pass; the analysis reads it repeatedly.
 type scopeFacts struct {
-	assigns    []*ast.ExprAssign
-	references []*ast.ExprAssignReference
-	concats    []*ast.ExprAssignConcat
-	returns    []*ast.StmtReturn
-	funcs      []*ast.StmtFunction
-	methods    []*ast.StmtClassMethod
+	assigns     []*ast.ExprAssign
+	references  []*ast.ExprAssignReference
+	concats     []*ast.ExprAssignConcat
+	loops       []*ast.StmtForeach
+	returns     []*ast.StmtReturn
+	yields      []*ast.StmtReturn
+	yieldValues []ast.Vertex
+	delegates   []*ast.ExprYieldFrom
+	funcs       []*ast.StmtFunction
+	methods     []*ast.StmtClassMethod
 	// closures and arrowFuncs hold every closure and arrow function found in
 	// this scope. Both are declarations in the same sense funcs and methods
 	// are: each gets its own entry in declarationTree (so its span is
@@ -128,8 +132,10 @@ type scopeFacts struct {
 	// target. readVarNodes keys each one to the specific property it fetches
 	// (see assignedTargetKey) so a write to one property never taints a read
 	// of a different one or of the bare base object.
-	propNodes []ast.Vertex
-	writes    []ast.Vertex
+	propNodes  []ast.Vertex
+	properties map[ast.Vertex]string
+	iterators  map[*ast.StmtForeach]iteratorCall
+	writes     []ast.Vertex
 	// fetches grades the whole file's calls whose fetch path was resolved: the
 	// fetch itself, or the call to a helper that returns the content. Shared
 	// by every scope; see sourceGrades and callGrades.
@@ -449,6 +455,33 @@ func (v *factVisitor) ExprAssignConcat(n *ast.ExprAssignConcat) {
 		return
 	}
 	v.f.concats = append(v.f.concats, n)
+	// .= reads the previous contents. Indexes and dynamic names only
+	// select the destination, even when a yield supplies the name.
+	target := n.Var
+	for {
+		switch t := unparenthesized(target).(type) {
+		case *ast.ExprArrayDimFetch:
+			if t.Dim != nil {
+				v.f.writes = append(v.f.writes, t.Dim)
+			}
+			target = t.Var
+		case *ast.ExprPropertyFetch:
+			if propertyName(t.Prop) == "" {
+				v.f.writes = append(v.f.writes, t.Prop)
+			}
+			target = t.Var
+		case *ast.ExprStaticPropertyFetch:
+			v.f.writes = append(v.f.writes, t)
+			return
+		case *ast.ExprVariable:
+			if varName(t.Name) == "" {
+				v.f.writes = append(v.f.writes, t.Name)
+			}
+			return
+		default:
+			return
+		}
+	}
 }
 
 func (v *factVisitor) StmtReturn(n *ast.StmtReturn) {
@@ -703,6 +736,8 @@ type namedNodeSpan struct {
 // scope.
 type resolvedCallIndex struct {
 	functions     map[nodeSpan]*ast.ExprFunctionCall
+	properties    map[ast.Vertex]string
+	iterators     map[*ast.StmtForeach]iteratorCall
 	sites         map[nodeSpan]callSite
 	fetches       fetchGrades
 	helperTargets map[ast.Vertex]ast.Vertex
@@ -722,6 +757,8 @@ func (index resolvedCallIndex) resolve(call *ast.ExprFunctionCall) *ast.ExprFunc
 func newResolvedCallIndex(f *scopeFacts) resolvedCallIndex {
 	index := resolvedCallIndex{
 		functions:     make(map[nodeSpan]*ast.ExprFunctionCall, len(f.callNodes)),
+		properties:    f.propertyKeys(),
+		iterators:     f.iterators,
 		sites:         make(map[nodeSpan]callSite, len(f.callSites)),
 		fetches:       f.fetches,
 		helperTargets: f.helperTargets,
@@ -743,6 +780,7 @@ func newResolvedCallIndex(f *scopeFacts) resolvedCallIndex {
 func (index resolvedCallIndex) apply(f *scopeFacts) *scopeFacts {
 	out := *f
 	out.fetches = index.fetches
+	out.properties = index.properties
 	out.compared = index.compared
 	out.callNodes = append([]*ast.ExprFunctionCall(nil), f.callNodes...)
 	for i, call := range out.callNodes {
@@ -753,6 +791,14 @@ func (index resolvedCallIndex) apply(f *scopeFacts) *scopeFacts {
 		if span, ok := spanOf(call.node); ok {
 			if resolved, found := index.sites[span]; found {
 				out.callSites[i] = resolved
+			}
+		}
+	}
+	out.iterators = index.iterators
+	if len(index.iterators) > 0 {
+		for _, loop := range f.loops {
+			if it, ok := index.iterators[loop]; ok {
+				out.callSites = append(out.callSites, it.call)
 			}
 		}
 	}
@@ -992,65 +1038,33 @@ func (f *scopeFacts) withoutNestedDeclarationVars(exclude *spanIndex) *scopeFact
 // inputs to the assignment expression, and must not borrow taint from an
 // earlier assignment.
 func (f *scopeFacts) readVarNodes() []namedNodeSpan {
-	writes := make([]nodeSpan, 0, len(f.writes))
-	for _, n := range f.writes {
-		if span, ok := spanOf(n); ok {
-			writes = append(writes, span)
+	return f.variableReads(f.readIndex(generatorOutput))
+}
+
+func (f *scopeFacts) variableReads(index regionIndex) []namedNodeSpan {
+	reads := make([]namedNodeSpan, 0, len(f.varNodes)+len(f.propNodes))
+	add := func(n ast.Vertex, name string) {
+		if name == "" {
+			return
+		}
+		// Retain the conservative dependency for unpositioned nodes.
+		span, ok := spanOf(n)
+		if !ok || !index.at(span.start) {
+			reads = append(reads, namedNodeSpan{nodeSpan: span, name: name, node: n})
 		}
 	}
-	sort.Slice(writes, func(i, j int) bool { return writes[i].start < writes[j].start })
-
-	vars := make([]namedNodeSpan, 0, len(f.varNodes)+len(f.propNodes))
-	var reads []namedNodeSpan
 	for _, n := range f.varNodes {
-		name := varName(n.Name)
-		if name == "" || f.compared[n] {
-			continue
-		}
-		if span, ok := spanOf(n); ok {
-			vars = append(vars, namedNodeSpan{nodeSpan: span, name: name, node: n})
-		} else {
-			// Parsed nodes normally always have positions. If a future parser
-			// omits one, retain the conservative taint dependency.
-			reads = append(reads, namedNodeSpan{name: name, node: n})
+		if !f.compared[n] {
+			add(n, varName(n.Name))
 		}
 	}
-	// Property-fetch reads are keyed to the specific property chain (see
-	// assignedTargetKey), not the bare base variable, so a write to one
-	// property cannot leak into a read of a different one. A property whose
-	// name is not statically known is skipped here entirely rather than
-	// keyed to "": the embedded base variable visited above already carries
-	// the conservative base-variable dependency for that case, via
-	// assignedTargetKey's own fallback at write time.
+	// The embedded base variable already carries the dependency for
+	// a property whose name is not statically known.
+	keys := f.propertyKeys()
 	for _, n := range f.propNodes {
-		key := assignedTargetKey(n)
-		if key == "" {
-			continue
-		}
-		if span, ok := spanOf(n); ok {
-			vars = append(vars, namedNodeSpan{nodeSpan: span, name: key, node: n})
-		} else {
-			reads = append(reads, namedNodeSpan{name: key, node: n})
-		}
+		add(n, keys[n])
 	}
-	sort.Slice(vars, func(i, j int) bool { return vars[i].start < vars[j].start })
-
-	writeIndex := 0
-	maxWriteEnd := -1
-	kept := vars[:0]
-	for _, variable := range vars {
-		for writeIndex < len(writes) && writes[writeIndex].start <= variable.start {
-			if writes[writeIndex].end > maxWriteEnd {
-				maxWriteEnd = writes[writeIndex].end
-			}
-			writeIndex++
-		}
-		if maxWriteEnd >= variable.end {
-			continue
-		}
-		kept = append(kept, variable)
-	}
-	return append(kept, reads...)
+	return reads
 }
 
 func spanOf(n ast.Vertex) (nodeSpan, bool) {

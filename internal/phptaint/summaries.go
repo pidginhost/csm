@@ -131,7 +131,30 @@ func functionSummaries(ctx context.Context, f *scopeFacts) (summaryTables, []str
 	if err != nil {
 		return summaryTables{}, nil, err
 	}
-	tables, err := solveSummaries(ctx, bodies)
+	var terminal *summaryTables
+	if len(f.yields) > 0 && (f.calls["getreturn"] || len(f.delegates) > 0) {
+		// Both getReturn and the result of yield from read a separate
+		// value. Reuse the ordinary return analysis for it.
+		plain := append([]funcBody(nil), bodies...)
+		for i, b := range plain {
+			if len(b.facts.yields) == 0 {
+				continue
+			}
+			facts := *b.facts
+			facts.yields, facts.yieldValues = nil, nil
+			plain[i].facts = &facts
+			plain[i].returnKeys, err = returnSummaryKeys(ctx, &facts, b.calls)
+			if err != nil {
+				return summaryTables{}, nil, err
+			}
+		}
+		t, solveErr := solveSummaries(ctx, plain)
+		if solveErr != nil {
+			return summaryTables{}, nil, solveErr
+		}
+		terminal = &t
+	}
+	tables, err := solveWithReturns(ctx, bodies, terminal)
 	if err != nil {
 		return summaryTables{}, nil, err
 	}
@@ -257,6 +280,10 @@ func summaryBodies(ctx context.Context, f *scopeFacts) ([]funcBody, map[string]b
 
 // solveSummaries runs the interprocedural fixpoint over prebuilt bodies.
 func solveSummaries(ctx context.Context, bodies []funcBody) (summaryTables, error) {
+	return solveWithReturns(ctx, bodies, nil)
+}
+
+func solveWithReturns(ctx context.Context, bodies []funcBody, terminal *summaryTables) (summaryTables, error) {
 	// Summaries only ever move from absent to present, or grow pointwise as
 	// a gradeSet, so this is a monotone fixpoint over a finite lattice (one
 	// entry per (basis, confidence) key, each holding the lowest offset drawn
@@ -283,7 +310,7 @@ func solveSummaries(ctx context.Context, bodies []funcBody) (summaryTables, erro
 	// name, each raised a bounded number of times - rather than from any
 	// iteration count, so it needs no cap sized to the input the way a
 	// round-robin sweep would.
-	tables := summaryTables{funcs: map[string]gradeSet{}, methods: map[string]gradeSet{}, helpers: map[ast.Vertex]gradeSet{}}
+	tables := summaryTables{terminal: terminal, funcs: map[string]gradeSet{}, methods: map[string]gradeSet{}, helpers: map[ast.Vertex]gradeSet{}}
 	if len(bodies) > 0 {
 		tables.targets = bodies[0].calls.helperTargets
 	}
@@ -393,10 +420,11 @@ func solveSummaries(ctx context.Context, bodies []funcBody) (summaryTables, erro
 // wake exactly the bodies an update can affect.
 func evalBodySummary(ctx context.Context, b funcBody, tables summaryTables) (gradeSet, bool, error) {
 	summaryBodyEvals.Add(1)
-	st := taintedLocals(b.facts, tables)
-	var best gradeSet
-	found := false
-	for _, ret := range b.facts.returns {
+	tables = tables.forScope(b.facts)
+	solution := solveLocals(b.facts, tables)
+	st, best := solution.state, solution.yielded
+	found := !best.isEmpty()
+	for _, ret := range b.facts.results() {
 		if err := ctx.Err(); err != nil {
 			return gradeSet{}, false, err
 		}
@@ -404,7 +432,11 @@ func evalBodySummary(ctx context.Context, b funcBody, tables summaryTables) (gra
 			continue
 		}
 		retFacts := b.calls.apply(collectScope(ret.Expr)).withoutNestedDeclarationVars(&b.exclude)
-		c, tainted := exprTaintFacts(retFacts, st, tables)
+		kind := expressionValue
+		if len(b.facts.yields) > 0 {
+			kind = generatorOutput
+		}
+		c, tainted := exprTaintFacts(retFacts, st, tables, kind)
 		if !tainted {
 			continue
 		}
@@ -429,7 +461,7 @@ func returnSummaryKeys(
 	ctx context.Context, f *scopeFacts, calls resolvedCallIndex,
 ) ([]summaryKey, error) {
 	var keys []summaryKey
-	for _, ret := range f.returns {
+	for _, ret := range f.results() {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}

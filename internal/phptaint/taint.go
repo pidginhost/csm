@@ -40,8 +40,11 @@ type taintState map[string]gradeSet
 // function call site, which is false-positive-only but unacceptable given
 // this analyzer's zero-false-positive bar against real WordPress/plugin code.
 type summaryTables struct {
-	funcs   map[string]gradeSet
-	methods map[string]gradeSet
+	terminal       *summaryTables
+	returnReads    map[ast.Vertex]gradeSet
+	delegatedReads map[ast.Vertex]gradeSet
+	funcs          map[string]gradeSet
+	methods        map[string]gradeSet
 	// Only a call that resolves to the same declaration can use a helper
 	// proof. The bare-name tables keep the pre-existing source grades.
 	targets map[ast.Vertex]ast.Vertex
@@ -52,6 +55,9 @@ type summaryTables struct {
 // selects. A node shape outside the three call kinds facts.go records
 // (should not occur) resolves to nothing rather than guessing a namespace.
 func (s summaryTables) lookup(call callSite) (gradeSet, bool) {
+	if set, ok := s.finalValue(call.node); ok {
+		return set, !set.isEmpty()
+	}
 	var set gradeSet
 	switch call.node.(type) {
 	case *ast.ExprFunctionCall:
@@ -96,10 +102,11 @@ func (s taintState) raise(name string, g gradeSet) bool {
 }
 
 type taintAssignment struct {
-	target  string
-	node    ast.Vertex
-	rhs     nodeSpan
-	origins []taintOrigin
+	target           string
+	node             ast.Vertex
+	rhs              nodeSpan
+	origins          []taintOrigin
+	dropped, yielded bool
 }
 
 // taintOrigin is one input of an assignment: a variable read, another
@@ -164,16 +171,21 @@ const insideDecoder = -2 // -1 is an origin that is no assignment
 // dependency worklist reaches arbitrarily long local chains without borrowing
 // the interprocedural summary-round limit or silently returning a partial state.
 func taintedLocals(f *scopeFacts, summaries summaryTables) taintState {
-	compiled, ok := compileAssignments(f, summaries)
-	if !ok {
-		return taintedLocalsFallback(f, summaries)
-	}
-	return solveAssignments(compiled)
+	return solveLocals(f, summaries).state
 }
 
-// originValues decides which calls are fixed origins and numbers what each
-// stands for, from 1. Zero means the call is not an origin.
+func solveLocals(f *scopeFacts, summaries summaryTables) scopeSolution {
+	compiled, ok := compileAssignments(f, summaries)
+	if !ok {
+		return fallbackScope(f, summaries)
+	}
+	return solveScope(compiled)
+}
+
+// originValues resolves variable reads and assigns each fixed value a
+// number from 1. Zero means the call is not an origin.
 type originValues interface {
+	read(namedNodeSpan) (taintOrigin, bool)
 	source(*ast.ExprFunctionCall) int32
 	summary(callSite) int32
 }
@@ -183,6 +195,16 @@ type gradeOrigins struct {
 	f         *scopeFacts
 	summaries summaryTables
 	fixed     fixedValues
+}
+
+func (o *gradeOrigins) read(v namedNodeSpan) (taintOrigin, bool) {
+	if set, ok := o.summaries.finalValue(v.node); ok {
+		if set.isEmpty() {
+			return taintOrigin{}, false
+		}
+		return taintOrigin{fixed: o.fixed.ref(set)}, true
+	}
+	return taintOrigin{variable: v.name}, true
 }
 
 func (o *gradeOrigins) source(call *ast.ExprFunctionCall) int32 {
@@ -206,7 +228,7 @@ func compileAssignments(f *scopeFacts, summaries summaryTables) (compiledAssignm
 }
 
 // inputs lists what this scope reads: variables, and the calls values knows.
-func (f *scopeFacts) inputs(values originValues) ([]positionedOrigin, bool) {
+func (f *scopeFacts) inputs(values originValues, reads regionIndex) ([]positionedOrigin, bool) {
 	out := make([]positionedOrigin, 0, len(f.varNodes)+len(f.callSites))
 	add := func(node ast.Vertex, origin taintOrigin) bool {
 		span, ok := spanOf(node)
@@ -214,17 +236,23 @@ func (f *scopeFacts) inputs(values originValues) ([]positionedOrigin, bool) {
 		out = append(out, positionedOrigin{nodeSpan: span, origin: origin, self: -1})
 		return ok
 	}
-	for _, variable := range f.readVarNodes() {
-		if !add(variable.node, taintOrigin{variable: variable.name}) {
+	for _, variable := range f.variableReads(reads) {
+		if origin, ok := values.read(variable); ok && !add(variable.node, origin) {
 			return nil, false
 		}
 	}
 	for _, call := range f.callNodes {
+		if !reads.allows(call) {
+			continue
+		}
 		if ref := values.source(call); ref != 0 && !add(call, taintOrigin{fixed: ref}) {
 			return nil, false
 		}
 	}
 	for _, call := range f.callSites {
+		if !reads.allows(call.node) {
+			continue
+		}
 		if ref := values.summary(call); ref != 0 && !add(call.node, taintOrigin{fixed: ref}) {
 			return nil, false
 		}
@@ -233,29 +261,36 @@ func (f *scopeFacts) inputs(values originValues) ([]positionedOrigin, bool) {
 }
 
 // decoderSpans lists the inputs of the decoders of this scope.
-func (f *scopeFacts) decoderSpans() ([]nodeSpan, bool) {
+func (f *scopeFacts) decoderSpans(reads regionIndex) ([]nodeSpan, bool) {
 	spans := make([]nodeSpan, 0)
+	positioned := true
 	for _, call := range f.callNodes {
-		for _, input := range decoderInputs(call) {
-			span, ok := spanOf(input)
-			if !ok {
-				return nil, false
+		// A decoder used only to compute a write target cannot decode
+		// a value that the generator emits from inside that target.
+		inputs := decoderInputs(call)
+		if len(inputs) == 0 || !reads.allows(call) {
+			continue
+		}
+		for _, input := range inputs {
+			if span, ok := spanOf(input); ok {
+				spans = append(spans, span)
+			} else {
+				positioned = false
 			}
-			spans = append(spans, span)
 		}
 	}
-	return spans, true
+	return spans, positioned
 }
 
 // markDecoded flags the origins that pass through a decoder of this scope.
-func (f *scopeFacts) markDecoded(origins []positionedOrigin) bool {
-	spans, ok := f.decoderSpans()
+func (f *scopeFacts) markDecoded(origins []positionedOrigin, kind readContext, reads regionIndex) bool {
+	spans, ok := f.decoderSpans(reads)
 	if !ok {
 		return false
 	}
-	decoders := newSpanIndex(spans)
+	decoders := f.decoderIndex(spans, kind)
 	for i := range origins {
-		origins[i].origin.decoded = decoders.contains(origins[i].nodeSpan)
+		origins[i].origin.decoded = decoders.at(origins[i].start)
 	}
 	return true
 }
@@ -291,16 +326,32 @@ func compileOrigins(f *scopeFacts, values originValues) ([]taintAssignment, bool
 		}
 	}
 
-	decoders, ok := f.decoderSpans()
+	decoders, ok := f.decoderSpans(nil)
 	if !ok {
 		return nil, false
 	}
 	forwardCount := len(assignments)
-	positioned, ok := f.inputs(values)
+	assignments, ok = f.appendLoopHeads(assignments)
+	if !ok {
+		return nil, false
+	}
+	// An assignment consumes its own RHS even inside a target index
+	// or a yielded expression.
+	regions := f.readRegions(expressionValue, forwardCount)
+	for _, a := range assignments[:forwardCount] {
+		regions = append(regions, region{a.rhs, false})
+	}
+	reads := indexRegions(regions)
+	positioned, ok := f.inputs(values, reads)
 	if !ok {
 		return nil, false
 	}
 	for i := 0; i < forwardCount; i++ {
+		// The operator is outside both the target and the RHS. Its
+		// enclosing region consumes the assignment expression's result.
+		if reads.at(assignments[i].rhs.start - 1) {
+			continue
+		}
 		span, ok := spanOf(assignments[i].node)
 		if !ok {
 			return nil, false
@@ -330,7 +381,7 @@ func compileOrigins(f *scopeFacts, values originValues) ([]taintAssignment, bool
 			}},
 		})
 	}
-	return assignments, true
+	return f.appendLoopTargets(assignments, forwardCount), true
 }
 
 func appendAssignment(assignments []taintAssignment, node, target, expr ast.Vertex) ([]taintAssignment, int, bool) {
@@ -428,84 +479,101 @@ func (index spanIndex) contains(span nodeSpan) bool {
 }
 
 func solveAssignments(compiled compiledAssignments) taintState {
-	assignments := compiled.assignments
-	st := taintState{}
-	variableDependents := make(map[string][]int)
-	assignmentDependents := make([][]int, len(assignments))
-	for i, assignment := range assignments {
-		for _, origin := range assignment.origins {
-			switch {
-			case origin.fixed > 0:
-			case origin.assignment >= 0:
-				assignmentDependents[origin.assignment] = append(assignmentDependents[origin.assignment], i)
-			case origin.variable != "":
-				variableDependents[origin.variable] = append(variableDependents[origin.variable], i)
+	return solveScope(compiled).state
+}
+
+type scopeSolution struct {
+	state   taintState
+	dropped bool
+	yielded gradeSet
+}
+
+// A decoder changes confidence, never basis or offset. Propagate proofs in
+// ascending offset order so the first visit to an (assignment, basis,
+// confidence) slot is final. A long chain of loops cannot queue every
+// intermediate offset, and a shared property list never rescans its inputs.
+func solveScope(compiled compiledAssignments) scopeSolution {
+	type edge struct {
+		to      int32
+		decoded bool
+	}
+	type seed struct {
+		index int
+		basis int
+		conf  Confidence
+		entry gradeEntry
+	}
+	var seeds []seed
+	for i, set := range compiled.fixed {
+		for b, row := range set.entries {
+			for c, e := range row {
+				if e.present() {
+					seeds = append(seeds, seed{i, b, Confidence(c), e})
+				}
 			}
 		}
+	}
+	sort.Slice(seeds, func(i, j int) bool { return seeds[i].entry < seeds[j].entry })
+	result := scopeSolution{state: taintState{}}
+	if len(seeds) == 0 {
+		return result
 	}
 
-	queue := make([]int, len(assignments))
-	queued := make([]bool, len(assignments))
-	outputs := make([]gradeSet, len(assignments))
-	outputSet := make([]bool, len(assignments))
-	for i := range assignments {
-		queue[i] = i
-		queued[i] = true
-	}
-	enqueue := func(indices []int) {
-		for _, index := range indices {
-			if !queued[index] {
-				queued[index] = true
-				queue = append(queue, index)
-			}
-		}
-	}
-
-	for head := 0; head < len(queue); head++ {
-		i := queue[head]
-		queued[i] = false
-		var best gradeSet
-		found := false
-		for _, origin := range assignments[i].origins {
-			var value gradeSet
-			var active bool
+	variables := map[string][]edge{}
+	outputs := make([][]edge, len(compiled.assignments))
+	fixed := make([][]edge, len(compiled.fixed))
+	for i, a := range compiled.assignments {
+		for _, o := range a.origins {
+			e := edge{int32(i), o.decoded} // #nosec G115 -- assignments are bounded by the collected nodes and loop bindings
 			switch {
-			case origin.fixed > 0:
-				value, active = compiled.fixed[origin.fixed-1], true
-			case origin.assignment >= 0:
-				value, active = outputs[origin.assignment], outputSet[origin.assignment]
-			default:
-				value, active = st[origin.variable]
+			case o.fixed > 0:
+				fixed[o.fixed-1] = append(fixed[o.fixed-1], e)
+			case o.assignment >= 0:
+				outputs[o.assignment] = append(outputs[o.assignment], e)
+			case o.variable != "":
+				variables[o.variable] = append(variables[o.variable], e)
 			}
-			if !active {
-				continue
-			}
-			if origin.decoded {
-				// Decoding fetched content raises the confidence of this
-				// origin's proofs only; each keeps its own basis, and an
-				// origin outside every decoder keeps its own confidence.
-				value = value.decoded()
-			}
-			best.add(value)
-			found = true
-		}
-		if !found {
-			continue
-		}
-		if outputSet[i] {
-			merged := outputs[i]
-			if !merged.add(best) {
-				continue
-			}
-			best = merged
-		}
-		outputs[i], outputSet[i] = best, true
-		enqueue(assignmentDependents[i])
-		if st.raise(assignments[i].target, best) {
-			enqueue(variableDependents[assignments[i].target])
 		}
 	}
-	return st
+	seen := make([]gradeSet, len(compiled.assignments))
+	var work []edge
+	for _, s := range seeds {
+		visit := func(edges []edge, decoded bool) {
+			for _, e := range edges {
+				e.decoded = e.decoded || decoded
+				conf := s.conf
+				if e.decoded {
+					conf = ConfidenceCertain
+				}
+				if joinEntry(&seen[e.to].entries[s.basis][conf], s.entry) {
+					work = append(work, e)
+				}
+			}
+		}
+		visit(fixed[s.index], false)
+		for len(work) > 0 {
+			e := work[len(work)-1]
+			work = work[:len(work)-1]
+			a := compiled.assignments[e.to]
+			visit(outputs[e.to], e.decoded)
+			result.dropped = result.dropped || a.dropped
+			conf := s.conf
+			if e.decoded {
+				conf = ConfidenceCertain
+			}
+			if a.yielded {
+				joinEntry(&result.yielded.entries[s.basis][conf], s.entry)
+			}
+			if a.target != "" {
+				set := result.state[a.target]
+				if joinEntry(&set.entries[s.basis][conf], s.entry) {
+					result.state[a.target] = set
+					visit(variables[a.target], e.decoded)
+				}
+			}
+		}
+	}
+	return result
 }
 
 // taintedLocalsFallback is the oracle path: no compiled solver, just direct
@@ -514,29 +582,59 @@ func solveAssignments(compiled compiledAssignments) taintState {
 // limit on the rounds would have to allow for a grade that a decoder raises
 // passing around a cycle a second time.
 func taintedLocalsFallback(f *scopeFacts, summaries summaryTables) taintState {
-	st := taintState{}
+	return fallbackScope(f, summaries).state
+}
+
+// For an AST without usable positions, evaluate the original expressions
+// directly. Only the links between loop bindings are position independent.
+func fallbackScope(f *scopeFacts, summaries summaryTables) scopeSolution {
+	var exprs []ast.Vertex
+	var assignments []taintAssignment
+	add := func(target, expr ast.Vertex) {
+		assignments = append(assignments, taintAssignment{target: assignedTargetKey(target)})
+		exprs = append(exprs, expr)
+	}
+	for _, a := range f.assigns {
+		add(a.Var, a.Expr)
+	}
+	for _, a := range f.references {
+		add(a.Var, a.Expr)
+		add(a.Expr, a.Var)
+	}
+	for _, a := range f.concats {
+		add(a.Var, a.Expr)
+	}
+	first := len(assignments)
+	for _, loop := range f.loops {
+		add(nil, loop.Expr)
+	}
+	assignments = f.appendLoopTargets(assignments, first)
+	outputs := make([]gradeSet, len(assignments))
+	result := scopeSolution{state: taintState{}}
 	for {
 		changed := false
-		for _, assignment := range f.assigns {
-			if g, tainted := f.exprTaint(assignment.Expr, st, summaries); tainted {
-				changed = st.raise(assignedTargetKey(assignment.Var), g) || changed
+		for i, a := range assignments {
+			var g gradeSet
+			if i < len(exprs) {
+				g, _ = f.exprTaint(exprs[i], result.state, summaries)
 			}
-		}
-		for _, assignment := range f.references {
-			if g, tainted := f.exprTaint(assignment.Expr, st, summaries); tainted {
-				changed = st.raise(assignedTargetKey(assignment.Var), g) || changed
+			for _, o := range a.origins {
+				g.add(outputs[o.assignment])
 			}
-			if g, tainted := f.exprTaint(assignment.Var, st, summaries); tainted {
-				changed = st.raise(assignedTargetKey(assignment.Expr), g) || changed
+			if !outputs[i].add(g) {
+				continue
 			}
-		}
-		for _, assignment := range f.concats {
-			if g, tainted := f.exprTaint(assignment.Expr, st, summaries); tainted {
-				changed = st.raise(assignedTargetKey(assignment.Var), g) || changed
+			changed = true
+			result.state.raise(a.target, g)
+			if a.dropped {
+				result.dropped = true
+			}
+			if a.yielded {
+				result.yielded.add(g)
 			}
 		}
 		if !changed {
-			return st
+			return result
 		}
 	}
 }
@@ -549,11 +647,9 @@ func taintedLocalsFallback(f *scopeFacts, summaries summaryTables) taintState {
 // more precisely -- see there for when that applies.
 func assignedVarName(target ast.Vertex) string {
 	for target != nil {
-		switch n := target.(type) {
+		switch n := accessBase(target).(type) {
 		case *ast.ExprVariable:
 			return varName(n.Name)
-		case *ast.ExprArrayDimFetch:
-			target = n.Var
 		case *ast.ExprPropertyFetch:
 			target = n.Var
 		default:
@@ -630,17 +726,14 @@ func assignedTargetKey(target ast.Vertex) string {
 	var props []string
 	node := target
 	for {
+		node = accessBase(node)
 		if base, prop, ok := propertyFetchParts(node); ok {
-			name := calleeName(prop)
+			name := propertyName(prop)
 			if name == "" {
 				return assignedVarName(target)
 			}
 			props = append(props, name)
 			node = base
-			continue
-		}
-		if dim, ok := node.(*ast.ExprArrayDimFetch); ok {
-			node = dim.Var
 			continue
 		}
 		break
@@ -665,11 +758,12 @@ func (f *scopeFacts) exprTaint(e ast.Vertex, st taintState, summaries summaryTab
 	}
 	sub := collectScope(e)
 	sub.fetches = f.fetches
+	sub.properties = f.propertyKeys()
 	sub.compared = f.compared
-	return exprTaintFacts(sub, st, summaries)
+	return exprTaintFacts(sub, st, summaries, expressionValue)
 }
 
-func exprTaintFacts(sub *scopeFacts, st taintState, summaries summaryTables) (gradeSet, bool) {
+func exprTaintFacts(sub *scopeFacts, st taintState, summaries summaryTables, kind readContext) (gradeSet, bool) {
 	// A decoder raises confidence to Certain only for the origins that
 	// passed through THAT decoder's own argument, not for anything else in
 	// the same expression: f(base64_decode($clean), $tainted) must stay at
@@ -677,15 +771,9 @@ func exprTaintFacts(sub *scopeFacts, st taintState, summaries summaryTables) (gr
 	// in base64_decode(a()) . b() only a()'s proofs become Certain. The
 	// upgrade changes confidence only: each source's basis still explains
 	// how its content was acquired.
-	decoderSpans := make([]nodeSpan, 0)
-	for _, call := range sub.callNodes {
-		for _, input := range decoderInputs(call) {
-			if span, ok := spanOf(input); ok {
-				decoderSpans = append(decoderSpans, span)
-			}
-		}
-	}
-	return activeTaint(sub, st, summaries, newSpanIndex(decoderSpans))
+	reads := sub.readIndex(kind)
+	decoderSpans, _ := sub.decoderSpans(reads)
+	return activeTaint(sub, st, summaries, reads, sub.decoderIndex(decoderSpans, kind), kind)
 }
 
 // decoderInputs returns only arguments that carry data through the decoder,
@@ -869,7 +957,7 @@ func hasDroppedCapture(
 		}
 		var st taintState
 		if f := factsByScope[scope]; f != nil {
-			st = taintedLocals(f, summaries)
+			st = taintedLocals(f, summaries.forScope(f))
 		}
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -1078,6 +1166,10 @@ func hasUnresolvableTaintedTarget(
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
+	summaries = summaries.forScope(f)
+	if f.canDropLoopValue() && solveLocals(f, summaries).dropped {
+		return true, ctx.Err()
+	}
 	rhs, err := unresolvableAssignRHS(ctx, f)
 	if err != nil {
 		return false, err
@@ -1102,12 +1194,18 @@ func hasUnresolvableTaintedTarget(
 	var rhsReads []namedNodeSpan
 	if len(rhsSpans) > 0 {
 		index := newSpanIndex(rhsSpans)
+		// Only the unresolved assignments can lose a value here.
+		regions := f.readRegions(expressionValue, len(rhsSpans))
+		for _, span := range rhsSpans {
+			regions = append(regions, region{span, false})
+		}
+		reads := indexRegions(regions)
 		for _, call := range f.callNodes {
 			if err := ctx.Err(); err != nil {
 				return false, err
 			}
 			span, positioned := spanOf(call)
-			if positioned && index.contains(span) {
+			if positioned && index.contains(span) && reads.allows(call) {
 				if _, source := f.sourceGrades(call); source {
 					return true, nil
 				}
@@ -1118,13 +1216,13 @@ func hasUnresolvableTaintedTarget(
 				return false, err
 			}
 			span, positioned := spanOf(call.node)
-			if positioned && index.contains(span) {
+			if positioned && index.contains(span) && reads.allows(call.node) {
 				if _, summarized := f.callGrades(call, summaries); summarized {
 					return true, nil
 				}
 			}
 		}
-		for _, variable := range f.readVarNodes() {
+		for _, variable := range f.variableReads(reads) {
 			if err := ctx.Err(); err != nil {
 				return false, err
 			}
@@ -1146,7 +1244,7 @@ func hasUnresolvableTaintedTarget(
 		return false, err
 	}
 	for _, variable := range rhsReads {
-		if _, tainted := st[variable.name]; tainted {
+		if _, tainted := summaries.read(variable, st); tainted {
 			return true, nil
 		}
 	}
@@ -1187,6 +1285,7 @@ func (paths *filePaths) findFlows(
 	if len(f.sinks) == 0 {
 		return nil, nil
 	}
+	summaries = summaries.forScope(f)
 	st := taintedLocals(f, summaries)
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -1199,7 +1298,7 @@ func (paths *filePaths) findFlows(
 			return nil, err
 		}
 		sub := paths.calls.apply(collectScope(s.expr)).withoutNestedDeclarationVars(exclude)
-		set, tainted := exprTaintFacts(sub, st, summaries)
+		set, tainted := exprTaintFacts(sub, st, summaries, expressionValue)
 		c := set.strongest()
 		// A file this scope wrote from remote content and now includes by the
 		// same path expression executes that content just as a tainted variable
@@ -1249,8 +1348,12 @@ func (paths *filePaths) findFlows(
 func sourceLabel(sub *scopeFacts, st taintState, summaries summaryTables) (string, bool) {
 	// A path previously classified as local may now have proof. Prefer
 	// existing evidence labels so the stronger proof keeps its identity.
+	reads := sub.readIndex(expressionValue)
 	var raised *ast.ExprFunctionCall
 	for _, call := range sub.callNodes {
+		if !reads.allows(call) {
+			continue
+		}
 		if _, ok := sourceGrade(call); ok {
 			return sanitize(calleeName(call.Function), maxSegmentBytes)
 		}
@@ -1262,6 +1365,9 @@ func sourceLabel(sub *scopeFacts, st taintState, summaries summaryTables) (strin
 	}
 	names := make([]string, 0, len(sub.callSites))
 	for _, call := range sub.callSites {
+		if !reads.allows(call.node) {
+			continue
+		}
 		if _, ok := summaries.lookup(call); ok {
 			names = append(names, call.name)
 		}
@@ -1271,23 +1377,9 @@ func sourceLabel(sub *scopeFacts, st taintState, summaries summaryTables) (strin
 		return sanitize(names[0], maxSegmentBytes)
 	}
 	vars := make([]string, 0, len(sub.vars)+len(sub.propNodes))
-	for name := range sub.vars {
-		if _, ok := st[name]; ok {
-			vars = append(vars, name)
-		}
-	}
-	// A property key (e.g. "this->body") is checked separately from the
-	// bare-variable loop above: the base variable's own name is not tainted
-	// by a property write, so a flow carried entirely by a specific property
-	// would otherwise fall through every branch above and report "unknown"
-	// instead of naming the property that actually carried it.
-	for _, n := range sub.propNodes {
-		key := assignedTargetKey(n)
-		if key == "" {
-			continue
-		}
-		if _, ok := st[key]; ok {
-			vars = append(vars, key)
+	for _, read := range sub.variableReads(reads) {
+		if _, ok := summaries.read(read, st); ok {
+			vars = append(vars, read.name)
 		}
 	}
 	sort.Strings(vars)
@@ -1407,30 +1499,48 @@ func retainStrongestEvidence(flows []flowResult) []flowResult {
 // the summaries path, in the sink path, and in the capture walk -- before the
 // enumeration above made it possible to say the class was closed rather than
 // merely that no more instances had turned up.
-func activeTaint(sub *scopeFacts, st taintState, summaries summaryTables, decoderArgs spanIndex) (gradeSet, bool) {
+func activeTaint(sub *scopeFacts, st taintState, summaries summaryTables, reads, decoderArgs regionIndex, kind readContext) (gradeSet, bool) {
 	var best gradeSet
 	found := false
 	join := func(set gradeSet, node ast.Vertex) {
 		// An origin without a position cannot be placed inside a decoder
 		// input, so it keeps its own grade.
-		if span, ok := spanOf(node); ok && decoderArgs.contains(span) {
+		if span, ok := spanOf(node); ok && decoderArgs.at(span.start) {
 			set = set.decoded()
 		}
 		best.add(set)
 		found = true
 	}
+	if kind == generatorOutput {
+		// Delegation always emits the inner stream. A surrounding yield
+		// can also emit its final result, unless only a target consumes it.
+		for _, d := range sub.delegates {
+			if len(sub.yields) > 0 && d != sub.yields[0].Expr && reads.allows(d) {
+				if c := summaries.delegatedReads[accessBase(d.Expr)]; !c.isEmpty() {
+					join(c, d)
+				}
+			}
+		}
+		summaries.delegatedReads = nil
+	}
 	for _, call := range sub.callNodes {
+		if !reads.allows(call) {
+			continue
+		}
 		if c, ok := sub.sourceGrades(call); ok {
 			join(c, call)
 		}
 	}
 	for _, call := range sub.callSites {
+		if !reads.allows(call.node) {
+			continue
+		}
 		if c, ok := sub.callGrades(call, summaries); ok {
 			join(c, call.node)
 		}
 	}
-	for _, variable := range sub.readVarNodes() {
-		if c, ok := st[variable.name]; ok {
+	for _, variable := range sub.variableReads(reads) {
+		if c, ok := summaries.read(variable, st); ok {
 			join(c, variable.node)
 		}
 	}
@@ -1463,7 +1573,7 @@ func (paths *filePaths) taintedWritePaths(
 		var c grade
 		for _, data := range w.data {
 			candidate := paths.calls.apply(collectScope(data)).withoutNestedDeclarationVars(exclude)
-			set, tainted := exprTaintFacts(candidate, st, summaries)
+			set, tainted := exprTaintFacts(candidate, st, summaries, expressionValue)
 			if !tainted {
 				continue
 			}

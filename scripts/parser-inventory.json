@@ -615,6 +615,7 @@
       "internal/phptaint.gradeSet.decoded": "operates on parsed program state",
       "internal/phptaint.pathGraph.decode": "operates on parsed program state",
       "internal/phptaint.pathGraph.decoderCall": "operates on parsed program state",
+      "internal/phptaint.scopeFacts.decoderIndex": "operates on parsed program state",
       "internal/phptaint.scopeFacts.decoderSpans": "operates on parsed program state",
       "internal/webui.splitValidationResults": "groups configuration errors",
       "internal/yara.extractStringMeta": "selects strings from already parsed rule metadata"

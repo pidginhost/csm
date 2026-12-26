@@ -382,10 +382,13 @@ func (r *routeFinder) slice(scope ast.Vertex) *contentSlice {
 	}
 	writers := map[string][]int32{}
 	for i, a := range assignments {
+		if a.target == "" {
+			continue
+		}
 		writers[a.target] = append(writers[a.target], int32(i)) // #nosec G115 -- bounded by maxCollectedNodes
 	}
 	var returned, executed []ast.Vertex
-	for _, ret := range facts.returns {
+	for _, ret := range facts.results() {
 		returned = append(returned, ret.Expr)
 	}
 	for _, s := range facts.sinks {
@@ -394,8 +397,15 @@ func (r *routeFinder) slice(scope ast.Vertex) *contentSlice {
 	for _, w := range facts.fileWrites {
 		executed = append(executed, w.data...)
 	}
-	walk := func(roots []ast.Vertex) map[nodeSpan]reach {
+	walk := func(roots []ast.Vertex, returns bool) map[nodeSpan]reach {
 		w := sliceWalk{assignments: assignments, writers: writers, items: items, found: map[nodeSpan]reach{}, seen: map[sliceStep]bool{}}
+		if returns {
+			for i, a := range assignments {
+				if a.yielded {
+					w.visit(taintOrigin{assignment: i}, false)
+				}
+			}
+		}
 		for _, root := range roots {
 			if root == nil {
 				continue
@@ -409,8 +419,13 @@ func (r *routeFinder) slice(scope ast.Vertex) *contentSlice {
 			}
 			sub = r.calls.apply(sub).withoutNestedDeclarationVars(&exclude)
 			base := len(items.spans)
-			origins, positioned := sub.inputs(items)
-			if positioned && sub.markDecoded(origins) {
+			kind := expressionValue
+			if returns && len(facts.yields) > 0 {
+				kind = generatorOutput
+			}
+			reads := sub.readIndex(kind)
+			origins, positioned := sub.inputs(items, reads)
+			if positioned && sub.markDecoded(origins, kind, reads) {
 				for _, o := range origins {
 					w.visit(o.origin, false)
 				}
@@ -420,7 +435,7 @@ func (r *routeFinder) slice(scope ast.Vertex) *contentSlice {
 		w.run(r.pathGraph)
 		return w.found
 	}
-	out.returned, out.executed = walk(returned), walk(executed)
+	out.returned, out.executed = walk(returned, true), walk(executed, false)
 	if scope != nil {
 		for _, i := range r.helpers.own[scope] {
 			if out.returned[r.helpers.calls[i].span] != 0 {
@@ -440,6 +455,10 @@ type routeItems struct {
 func (o *routeItems) ref(span nodeSpan) int32 {
 	o.spans = append(o.spans, span)
 	return int32(len(o.spans)) // #nosec G115 -- bounded by maxCollectedNodes
+}
+
+func (o *routeItems) read(v namedNodeSpan) (taintOrigin, bool) {
+	return taintOrigin{variable: v.name}, true
 }
 
 func (o *routeItems) source(call *ast.ExprFunctionCall) int32 {
