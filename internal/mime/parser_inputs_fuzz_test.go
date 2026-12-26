@@ -20,6 +20,7 @@ func FuzzSpoolMessage(f *testing.F) {
 	f.Add([]byte(mixed), []byte("--b\r\nContent-Type: message/rfc822\r\n\r\nContent-Type: application/zip; name=a.zip\r\n\r\nPK\r\n--b--\r\n"))
 	f.Add([]byte(envelope+eximHdr(' ', "Content-Type: multipart/mixed; boundary=\"b; charset=x")), []byte("--b\r\nContent-Disposition: attachment; filename=my file.zip\r\n\r\nPK\r\n--b--\r\n"))
 	f.Add([]byte(mixed), []byte("--b\r\nContent-Type: text/plain; name=a.txt\r\nContent-Disposition: attachment; filename*0*=iso-8859-1''x; filename*1=.zip\r\n\r\nPK\r\n--b--\r\n"))
+	f.Add([]byte(mixed+eximHdr(' ', "Content-Type: text/plain")), []byte("--b\r\nContent-Type: text/plain\r\nContent-Type: application/zip; name=a.zip\r\n\r\nPK\r\n--b--\r\n"))
 	f.Add([]byte("id-H\n"), []byte{})
 	f.Fuzz(func(t *testing.T, header, body []byte) {
 		dir := t.TempDir()

@@ -188,7 +188,7 @@ func parseSpool(header, body io.ReaderAt, bodyMarker string, limits Limits) (*Ex
 // extractMessage extracts the attachments of one message, the spooled one or
 // one attached to it.
 func extractMessage(hdrs textproto.MIMEHeader, body io.Reader, limits Limits, result *ExtractionResult, totalSize *int64, mimeDepth int) {
-	ct := hdrs.Get("Content-Type")
+	ct := firstHeader(hdrs, "Content-Type", result)
 	if ct == "" {
 		ct = "text/plain"
 	}
@@ -198,14 +198,13 @@ func extractMessage(hdrs textproto.MIMEHeader, body io.Reader, limits Limits, re
 	if mediaType == "" {
 		return
 	}
-	cte := strings.ToLower(hdrs.Get("Content-Transfer-Encoding"))
 
 	if strings.HasPrefix(mediaType, "multipart/") {
 		if contentType.boundary == "" {
 			markPartial(result, noBoundaryReason)
 			return
 		}
-		extractEncodedMultipart(body, cte, contentType.boundary, limits, result, totalSize, 0, mimeDepth)
+		extractEncodedMultipart(body, transferEncoding(hdrs, result), contentType.boundary, limits, result, totalSize, 0, mimeDepth)
 		return
 	}
 
@@ -214,6 +213,7 @@ func extractMessage(hdrs textproto.MIMEHeader, body io.Reader, limits Limits, re
 		return // the message text, not an attachment
 	}
 	filename := displayAttachmentName(names, "attachment")
+	cte := transferEncoding(hdrs, result)
 
 	// Single-part message (e.g. application/octet-stream, application/pdf,
 	// image/*). These are attachment-like payloads that must be scanned even
@@ -272,7 +272,7 @@ func extractMessage(hdrs textproto.MIMEHeader, body io.Reader, limits Limits, re
 // attachmentNames returns the names a mail client could give a part, the usual
 // one first, and whether the part is an attachment even when it holds text.
 func attachmentNames(hdrs textproto.MIMEHeader, contentType mediaHeader, result *ExtractionResult) ([]string, bool) {
-	value := hdrs.Get("Content-Disposition")
+	value := firstHeader(hdrs, "Content-Disposition", result)
 	disposition := parseMediaHeader(value, result)
 	names := slices.Concat(disposition.names, contentType.names)
 	// RFC 2183 treats an unknown disposition as an attachment.
@@ -668,14 +668,13 @@ func extractMultipartNested(r io.Reader, boundary string, limits Limits, result 
 			return err
 		}
 
-		ct := part.Header.Get("Content-Type")
+		hdrs := textproto.MIMEHeader(part.Header)
+		ct := firstHeader(hdrs, "Content-Type", result)
 		if ct == "" {
 			ct = "text/plain"
 		}
 		contentType := parseContentType(ct, result)
 		mediaType := contentType.mediaType
-
-		cte := strings.ToLower(part.Header.Get("Content-Transfer-Encoding"))
 
 		// Recurse into nested multipart. RFC 2045 forbids encoding a
 		// multipart body, but a sender can still do it, so decode first.
@@ -685,16 +684,17 @@ func extractMultipartNested(r io.Reader, boundary string, limits Limits, result 
 				continue
 			}
 			// Failure within one wrapper must not hide its outer siblings.
-			extractEncodedMultipart(part, cte, contentType.boundary, limits, result, totalSize, depth, mimeDepth+1)
+			extractEncodedMultipart(part, transferEncoding(hdrs, result), contentType.boundary, limits, result, totalSize, depth, mimeDepth+1)
 			continue
 		}
 
 		// Skip inline text bodies - only extract attachments
-		names, attached := attachmentNames(textproto.MIMEHeader(part.Header), contentType, result)
+		names, attached := attachmentNames(hdrs, contentType, result)
 		if !attached && strings.HasPrefix(mediaType, "text/") {
 			continue
 		}
 		filename := displayAttachmentName(names, "unnamed_attachment")
+		cte := transferEncoding(hdrs, result)
 
 		readers, readErr := transferReaders(cte, part, result)
 		if readErr != nil {

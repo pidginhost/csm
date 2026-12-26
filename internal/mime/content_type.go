@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"mime"
+	"net/textproto"
 	"regexp"
 	"strconv"
 	"strings"
@@ -107,6 +108,47 @@ func parseMediaHeader(v string, result *ExtractionResult) mediaHeader {
 		}
 	}
 	return h
+}
+
+// firstHeader returns the first value of a header. Mail clients disagree on
+// which one counts when it repeats, so another value that would be handled
+// differently makes the scan incomplete.
+func firstHeader(hdrs textproto.MIMEHeader, key string, result *ExtractionResult) string {
+	values := hdrs.Values(key)
+	if len(values) == 0 {
+		return ""
+	}
+	if len(values) > 1 {
+		first := headerEffect(key, values[0])
+		for _, value := range values[1:] {
+			if headerEffect(key, value) != first {
+				markPartial(result, "message repeats its "+key+" header with different values")
+				break
+			}
+		}
+	}
+	return values[0]
+}
+
+// headerEffect reduces a header value to what decides how a part is handled.
+func headerEffect(key, value string) string {
+	switch key {
+	case "Content-Type":
+		h := parseMediaHeader(value, &ExtractionResult{})
+		if value == "" || strings.HasPrefix(h.mediaType, "text/") && len(h.names) == 0 {
+			return "text" // message text of any kind
+		}
+	case "Content-Transfer-Encoding":
+		value = strings.ToLower(value)
+		if value != "base64" && value != "quoted-printable" {
+			return ""
+		}
+	}
+	return value
+}
+
+func transferEncoding(hdrs textproto.MIMEHeader, result *ExtractionResult) string {
+	return strings.ToLower(firstHeader(hdrs, "Content-Transfer-Encoding", result))
 }
 
 // parseContentType reads a Content-Type header. The type is empty, and the

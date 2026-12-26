@@ -356,3 +356,30 @@ func TestTextPartIsStagedOnlyAsAttachment(t *testing.T) {
 		}
 	}
 }
+
+func TestRepeatedHeadersAreIncompleteScan(t *testing.T) {
+	const base64Header = "Content-Transfer-Encoding: base64"
+	archive := encodedZip(t)
+	for _, tc := range []struct {
+		headers []string
+		body    string
+		partial bool
+	}{
+		{[]string{"Content-Type: text/plain", "Content-Type: multipart/mixed; boundary=B"}, zipPart(t), true},
+		{[]string{"Content-Type: multipart/mixed; boundary=B", "Content-Type: text/plain"}, zipPart(t), true},
+		{[]string{"Content-Type: multipart/mixed; boundary=b", "Content-Type: multipart/mixed; boundary=B"}, zipPart(t), true},
+		{[]string{"Content-Type: multipart/mixed; boundary=B", "Content-Type: multipart/mixed; boundary=B"}, zipPart(t), false},
+		{[]string{"Content-Type: text/plain", "Content-Type: text/plain; name=x.zip", base64Header}, archive, true},
+		{[]string{"Content-Type: text/plain", "Content-Disposition: inline", "Content-Disposition: attachment; filename=x.zip", base64Header}, archive, true},
+		{[]string{"Content-Type: application/octet-stream; name=x.bin", "Content-Transfer-Encoding: 7bit", base64Header}, archive, true},
+		{[]string{"Content-Type: application/octet-stream; name=x.bin", "Content-Transfer-Encoding: 7bit", "Content-Transfer-Encoding: 8bit"}, "data", false},
+		// Sloppy but harmless: a text body whichever header counts.
+		{[]string{"Content-Type: text/plain; charset=utf-8", "Content-Type: text/html", "Content-Transfer-Encoding: 7bit", base64Header}, "hello", false},
+	} {
+		for where, result := range parseBothWays(t, tc.headers, tc.body) {
+			if result.Partial != tc.partial {
+				t.Errorf("%s %q: parts=%q partial=%v (%s)", where, tc.headers, partNames(result), result.Partial, result.PartialReason)
+			}
+		}
+	}
+}
