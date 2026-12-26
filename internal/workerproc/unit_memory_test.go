@@ -593,6 +593,11 @@ func TestUnitWatchdogRetireDuringPressureRead(t *testing.T) {
 			var reads uint64
 			p.pressure = func() (memoryPressure, error) {
 				n := reads
+				if n > tc.stopAt {
+					// A tick can beat the closed done channel. It must
+					// not add a sample to the ones under test.
+					return memoryPressure{}, errors.New("stopped")
+				}
 				reads++
 				if n == 6 {
 					if !tc.retire {
