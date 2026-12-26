@@ -1052,7 +1052,7 @@ CSM never quarantines these files on its own. Review each one first.
 | `os_security_updates` | Installed system packages with a pending security update. See [Security updates of system packages](#security-updates-of-system-packages). |
 | `os_security_updates_unknown` | CSM cannot tell whether all security updates are installed. Shown on the Findings page, not sent by email or webhook. |
 | `kernel_reboot_pending` | A newer installed kernel waits for a reboot. See [Kernels waiting for a reboot](#kernels-waiting-for-a-reboot). |
-| `open_basedir` | open_basedir restriction validation |
+| `open_basedir` | Accounts without PHP isolation: CageFS is off and no active `open_basedir` keeps PHP out of `/`. A value that applies only to some files or paths does not count. |
 | `php_config_changes` | Security-weakening `.user.ini` and `php.ini` files under account web roots |
 | `java_runtime_exposure` | Running Java runtimes exposed to a known JVM vulnerability. See [Java runtimes](#java-runtimes). |
 | `hardening_audit` | Hardening checks that passed before and fail now, reported as `hardening_regression`. See [Daily hardening audit](#daily-hardening-audit). |
@@ -1234,7 +1234,7 @@ These checks are skipped on plain Linux. On cPanel, `/home` below also stands fo
 | `dns_zones`, `ssl_certs` | They read cPanel's DNS zone store and SSL installation records. |
 | `email_weak_password`, `email_forwarder_audit` | They read `/etc/valiases` and Dovecot/Courier auth databases. |
 | `email_mail_filters` | It reads per-mailbox Exim filters under `/home/*/etc/<domain>/<localpart>/filter` and domain filters under `/etc/vfilters`. |
-| `open_basedir` | It reads EA-PHP `php.ini` under `/opt/cpanel/ea-php*/`. |
+| `open_basedir` | It reads the account's `.user.ini` and `.htaccess`, and EA-PHP settings under `/opt/cpanel/ea-php*/`. |
 | `php_config_changes` | It recursively scans `.user.ini` and `php.ini` below account web roots. Incomplete walks emit a coverage finding and preserve prior findings. |
 | `perf_php_handler` | PHP handler introspection via cPanel's EA-PHP layout. |
 

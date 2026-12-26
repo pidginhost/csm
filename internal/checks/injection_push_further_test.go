@@ -276,6 +276,59 @@ func TestHasOpenBasedir_ViaPHPDConfig(t *testing.T) {
 	}
 }
 
+// Only an active value that keeps PHP out of / isolates an account.
+func TestHasOpenBasedirReadsTheActiveValue(t *testing.T) {
+	const (
+		ini    = ".user.ini"
+		ht     = ".htaccess"
+		phpd   = "local.ini"
+		inside = "open_basedir = /home/alice:/tmp\n"
+	)
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  bool
+	}{
+		{"commented ini", map[string]string{ini: "; " + inside}, false},
+		{"root", map[string]string{ini: "open_basedir = /\n"}, false},
+		{"root in list", map[string]string{ini: "open_basedir = \"/home/alice:/\"\n"}, false},
+		{"empty", map[string]string{ini: "open_basedir =\n"}, false},
+		{"none", map[string]string{ini: "open_basedir = none\n"}, false},
+		{"other name", map[string]string{ini: "my_open_basedir = /home/alice\n"}, false},
+		{"name in a value", map[string]string{ini: "error_log = /tmp/open_basedir\n"}, false},
+		{"last value lifts it", map[string]string{ini: inside + "open_basedir = /\n"}, false},
+		{"section for another path", map[string]string{ini: "[PATH=/nowhere]\n" + inside}, false},
+		{"quoted with comment", map[string]string{ini: "[PHP]\nopen_basedir = \"/home/alice:/tmp\" ; keep\n"}, true},
+		{"after an expression", map[string]string{ini: "error_reporting = E_ALL & ~E_NOTICE\n" + inside}, true},
+
+		{"commented htaccess", map[string]string{ht: "# php_value open_basedir /home/alice\n"}, false},
+		{"htaccess root", map[string]string{ht: "php_value open_basedir /\n"}, false},
+		{"htaccess none", map[string]string{ht: "php_value open_basedir None\n"}, false},
+		{"htaccess for one file", map[string]string{ht: "<Files x.php>\nphp_value open_basedir /home/alice\n</Files>\n"}, false},
+		{"htaccess module block", map[string]string{ht: "<IfModule lsapi_module>\n  PHP_Value open_basedir \"/home/alice:/tmp\"\n</IfModule>\n"}, true},
+		{"htaccess continued line", map[string]string{ht: "php_value open_basedir \\\n/home/alice\n"}, true},
+
+		{"commented php.d", map[string]string{phpd: ";" + inside}, false},
+		{"php.d", map[string]string{phpd: inside}, true},
+		{"tenant lifts php.d", map[string]string{phpd: inside, ini: "open_basedir = /\n"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withMockOS(t, &mockOS{
+				readFile: func(name string) ([]byte, error) {
+					if body, ok := tc.files[filepath.Base(name)]; ok {
+						return []byte(body), nil
+					}
+					return nil, os.ErrNotExist
+				},
+				glob: func(string) ([]string, error) { return []string{"/opt/cpanel/ea-php82/root/etc/php.d/"}, nil },
+			})
+			if got := hasOpenBasedir("alice"); got != tc.want {
+				t.Errorf("isolated = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 // getCageFSMode with empty file content returns unknown.
 func TestGetCageFSMode_EmptyFile(t *testing.T) {
 	withMockOS(t, &mockOS{
