@@ -306,12 +306,14 @@ func TestStoredScriptAddresses(t *testing.T) {
 	}
 }
 
+// A break inside a host name gives two hosts: a browser reads the first one in
+// plain HTML and the second one in decoded text.
 func TestStoredScriptWhitespaceIsNotAHost(t *testing.T) {
 	for value, want := range map[string][]string{
 		`{"html":"<script src='https://cdn\\n.example.com/a.js'></script>"}`:     {"cdn.example.com"},
-		`{"html":"<script src='https://www.google.\ncom/a.js'></script>"}`:       nil,
-		`{"html":"<script src='https://\ncdn.example.com/a.js'></script>"}`:      {"cdn.example.com"},
-		`{"html":"<script src='//cdn.example.co\nm/a.js'></script>"}`:            {"cdn.example.com"},
+		`{"html":"<script src='https://www.google.\ncom/a.js'></script>"}`:       {"www.google"},
+		`{"html":"<script src='https://\ncdn.example.com/a.js'></script>"}`:      {"ncdn.example.com", "cdn.example.com"},
+		`{"html":"<script src='//cdn.example.co\nm/a.js'></script>"}`:            {"cdn.example.co", "cdn.example.com"},
 		`<script src='\\news.example.com\a.js'></script>`:                        {"news.example.com"},
 		`<script src="https://cdn.example.com\news.js"></script>`:                {"cdn.example.com"},
 		`{"html":"<script src=\\n\\\"\\\/wp-includes\\\/a.js\\\"><\\\/script>"}`: nil,
@@ -408,13 +410,16 @@ func TestStoredScriptInventoryAfterFailedSVGQuery(t *testing.T) {
 	}
 }
 
-func TestFailedScriptQueryLeavesInventoryUnfinished(t *testing.T) {
+func TestFailedScriptQueryInventory(t *testing.T) {
 	for _, mode := range []string{"regular", "batch"} {
-		for _, failed := range []string{"src", "svg"} {
+		for _, failed := range []string{"src", "src with full SVG page", "svg", "halted"} {
 			t.Run(mode+"/"+failed, func(t *testing.T) {
 				withFreshStore(t)
 				db := store.Global()
 				creds := wpDBCreds{dbName: "alice_wp", queryState: new(dbQueryState)}
+				if failed == "halted" {
+					creds.queryState.record("options", context.Canceled)
+				}
 				site := dbContentDedupKey("alice", creds, "wp_")
 				var batch *store.BaselineBatch
 				if mode == "batch" {
@@ -427,8 +432,10 @@ func TestFailedScriptQueryLeavesInventoryUnfinished(t *testing.T) {
 						if failed == "svg" {
 							return nil, mysqlclient.ErrResultTooLarge
 						}
-						return slices.Repeat([]string{"widget_svg\t" + `<svg><script href="/local.js"/></svg>`}, 20), nil
-					case strings.Contains(q, "option_value LIKE '%<script%src%'") && failed == "src":
+						if failed == "src with full SVG page" {
+							return slices.Repeat([]string{"widget_svg\t" + `<svg><script href="/local.js"/></svg>`}, 20), nil
+						}
+					case strings.Contains(q, "option_value LIKE '%<script%src%'") && strings.HasPrefix(failed, "src"):
 						return nil, mysqlclient.ErrResultTooLarge
 					}
 					return nil, nil
@@ -440,14 +447,59 @@ func TestFailedScriptQueryLeavesInventoryUnfinished(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				if !creds.queryState.failed || db.StoredScriptsKnown(site) {
-					t.Fatalf("failed %s query did not leave inventory unfinished", failed)
+				// One oversized SVG option must not hold back reports of new
+				// hosts for good.
+				finished := mode == "regular" && failed == "svg"
+				if !creds.queryState.failed {
+					t.Fatal("lost query failure")
 				}
-				if isNew, err := db.MarkExternalScriptSeen(site, "widget_text", "probe.example.com", time.Now()); err != nil || isNew {
+				if got := db.StoredScriptsKnown(site); got != finished {
+					t.Fatalf("failed %s query: inventory finished=%t, want %t", failed, got, finished)
+				}
+				if isNew, err := db.MarkExternalScriptSeen(site, "widget_text", "probe.example.com", time.Now()); err != nil || isNew != finished {
 					t.Fatalf("first host after failure: new=%t, err=%v", isNew, err)
 				}
 			})
 		}
+	}
+}
+
+// Blogs on one network share query diagnostics. A failed SVG lookup on
+// the first blog must not keep the next blog on its first scan forever.
+func TestScriptInventoryAfterEarlierQueryFailure(t *testing.T) {
+	withFreshStore(t)
+	var rows []string
+	mysqlclient.SetPerAccountQueryForTest(func(_ context.Context, _ mysqlclient.Creds, q string, _ ...any) ([]string, error) {
+		switch {
+		case strings.Contains(q, "FROM wp_options WHERE option_value LIKE '%<svg%<script%href%'"):
+			return nil, mysqlclient.ErrResultTooLarge
+		case strings.Contains(q, "FROM wp_2_options WHERE option_value LIKE '%<script%src%'"):
+			return rows, nil
+		case strings.Contains(q, "FROM wp_3_options WHERE option_value LIKE '%<script%src%'"):
+			return nil, mysqlclient.ErrResultTooLarge
+		}
+		return nil, nil
+	})
+	t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
+	for _, want := range []string{"", "new.example.com", ""} {
+		creds := wpDBCreds{dbName: "alice_wp", queryState: new(dbQueryState)}
+		checkWPOptions("alice", creds, "wp_")
+		got := checkWPOptions("alice", creds, "wp_2_")
+		if want == "" {
+			if len(got) != 0 {
+				t.Errorf("unexpected findings %v", got)
+			}
+		} else if len(got) != 1 || got[0].Check != "db_options_new_external_script" || detailField(got[0].Details, "Script host") != want {
+			t.Errorf("want one warning for %s, got %v", want, got)
+		}
+		checkWPOptions("alice", creds, "wp_3_")
+		if !creds.queryState.failed || creds.queryState.failureCount() != 2 {
+			t.Fatal("lost query failure diagnostics")
+		}
+		if store.Global().StoredScriptsKnown(dbContentDedupKey("alice", creds, "wp_3_")) {
+			t.Fatal("failed main query finished the third inventory")
+		}
+		rows = []string{"widget_text\t" + batchEscape(`<script src="https://new.example.com/a.js"></script>`)}
 	}
 }
 
@@ -512,6 +564,59 @@ func TestShortNumbersInScriptAddresses(t *testing.T) {
 	} {
 		if extractMaliciousScriptURL(value) == "" || !hasMaliciousExternalScriptInPost(value) {
 			t.Errorf("missed %s", value)
+		}
+	}
+}
+
+// A number is a folder only behind a single escaped slash.
+func TestNumberHostsBeforeAnEscape(t *testing.T) {
+	for _, value := range []string{
+		`<script src="https://3405803785\n/a.js"></script>`,
+		`<script src="https://user@3405803785:443\n/a.js"></script>`,
+		`<script src="//031300070411\t/a.js"></script>`,
+		`<script src="\/\/3405803785\n\/a.js"></script>`,
+		`<script src="https:\/3405803785\n\/a.js"></script>`,
+		`<script src="https:/3405803785\n/a.js"></script>`,
+		`<script src="http:3405803785\t/a.js"></script>`,
+		`<script src="/\3405803785\n/a.js"></script>`,
+		`<script src="\\user@3405803785:443\r/a.js"></script>`,
+		`{"html":"<script src=\"https:\/\/3405803785\\n.example.com\/a.js\"><\/script>"}`,
+	} {
+		got := extractMaliciousScriptURL(value)
+		_, rest, _ := strings.Cut(got, "//")
+		host := authorityHost(rest)
+		if (host != "3405803785" && host != "031300070411") || !hasMaliciousExternalScriptInPost(value) {
+			t.Errorf("script in %s reported as %q", value, got)
+		}
+	}
+	for _, value := range []string{
+		`<script src="\/2024\n\/a.js"></script>`,
+		`<script src="\\\/2024\n\\\/a.js"></script>`,
+		`{"html":"<script src=\"\/2024\/12\/a.js\"><\/script>"}`,
+		`{"html":"<script src='\/2024\n\/a.js'><\/script>"}`,
+	} {
+		if got := scriptSrcURLs(value); len(got) != 0 {
+			t.Errorf("folder in %s reported as %q", value, got)
+		}
+	}
+}
+
+// A browser stops the host at the backslash. The decoded text names another
+// host, which must not hide the first one.
+func TestDecodedHostDoesNotHideTheLiteralOne(t *testing.T) {
+	for value, want := range map[string]string{
+		`<script src='https://news.example.com\n.google.com/a.js'></script>`:                   "news.example.com",
+		`<script src='\/\/news.example.com\n.google.com\/a.js'></script>`:                      "news.example.com",
+		`<script src='https://news.example.com\n@known.example.org/a.js'></script>`:            "news.example.com",
+		`<script src='https://code.jquery.co\nm/a.js'></script>`:                               "code.jquery.co",
+		`<script src='https://news.example.com\n%2egoogle.com/a.js'></script>`:                 "news.example.com",
+		`<script src='///news.example.com\t.google.com/a.js'></script>`:                        "news.example.com",
+		`<script src='/\news.example.com\n.google.com/a.js'></script>`:                         "news.example.com",
+		`<script src='https:\\news.example.com\r.google.com/a.js'></script>`:                   "news.example.com",
+		`{"html":"<script src=\"https:\/\/news.example.com\\n.google.com\/a.js\"><\/script>"}`: "news.example.com",
+	} {
+		if got := externalScriptHosts(value); !slices.Contains(got, want) {
+			t.Errorf("hosts in %s: %q", value, got)
 		}
 	}
 }
