@@ -181,7 +181,7 @@ func scanOutboundConnections(ctx context.Context, cfg *config.Config, store *sta
 		// unless this is the port the kernel picked for a client of ours.
 		toService := !listening && (remotePort < 1024 || knownServicePorts[remotePort])
 		for _, bp := range cfg.BackdoorPorts {
-			if localPort == bp && !(toService && ephemeralPort(localPort)) {
+			if localPort == bp && (!toService || !ephemeralPort(localPort)) {
 				findings = append(findings, alert.Finding{
 					Severity: alert.Critical,
 					Check:    "backdoor_port",
