@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"context"
 	"fmt"
 	"net/url"
 	"strings"
@@ -97,13 +98,22 @@ func externalScriptSiteKey(dbName, prefix string) string {
 	return dbName + "|" + prefix
 }
 
+// keepsScriptInventory reports that a manual scan must not add to the site's
+// inventory. The scheduled scan still has to report or accept what it lacks.
+func keepsScriptInventory(ctx context.Context, db *store.DB, site string) bool {
+	return previewScan(ctx, nil) && db.ExternalScriptsBaselined(site)
+}
+
 // storeFirstSeen adapts the bbolt store to the firstSeen callback; without a
 // store nothing is ever new, so the scan stays silent rather than reporting
 // every host on every cycle.
-func storeFirstSeen(site string) func(option, host string) bool {
+func storeFirstSeen(ctx context.Context, site string) func(option, host string) bool {
 	db := store.Global()
 	if db == nil {
 		return func(string, string) bool { return false }
+	}
+	if keepsScriptInventory(ctx, db, site) {
+		return func(option, host string) bool { return !db.ExternalScriptSeen(site, option, host) }
 	}
 	return func(option, host string) bool {
 		isNew, err := db.MarkExternalScriptSeen(site, option, host, time.Now())

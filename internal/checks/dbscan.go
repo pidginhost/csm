@@ -961,7 +961,7 @@ func checkWPOptions(user string, creds wpDBCreds, prefix string) []alert.Finding
 	}
 	batchComplete := len(svg) < 20 && !state.failed
 	lines = append(lines, svg...)
-	firstSeen := storeFirstSeen(site)
+	firstSeen := storeFirstSeen(creds.queryCtx, site)
 	storedKnown := store.Global().StoredScriptsKnown(site)
 	if batch != nil {
 		firstSeen = func(option, host string) bool {
@@ -1023,7 +1023,7 @@ func checkWPOptions(user string, creds wpDBCreds, prefix string) []alert.Finding
 	} else if srcComplete {
 		// A site can keep the SVG page full, or too large to read, for
 		// good. That must not hold back reports of new hosts.
-		if sdb := store.Global(); sdb != nil {
+		if sdb := store.Global(); sdb != nil && !keepsScriptInventory(creds.queryCtx, sdb, site) {
 			_ = sdb.FinishExternalScriptBaseline(site, time.Now())
 		}
 	}

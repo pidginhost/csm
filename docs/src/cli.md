@@ -53,7 +53,7 @@ The daemon checks ModSecurity rule actions every five minutes using file content
 
 ### Manual checks and later alerts
 
-A change that `csm check`, `csm check-critical` or `csm check-deep` shows stays new for the scheduled scan, which sends the alert. This covers kernel modules, SSH keys, SSH logins, API tokens, DNS zones, certificates, MySQL superusers, CMS administrators and AF_ALG events. On a new host the first manual check can still record the starting state.
+A change that `csm check`, `csm check-critical` or `csm check-deep` shows stays new for the scheduled scan, which sends the alert. This covers kernel modules, SSH keys, SSH logins, API tokens, DNS zones, certificates, MySQL superusers, CMS administrators, AF_ALG events, mail forwarders, mail filters and external scripts in WordPress options. On a new host the first manual check can still record the starting state.
 
 ### How a scan finds the account home
 

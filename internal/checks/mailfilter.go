@@ -949,7 +949,7 @@ func CheckMailFilters(ctx context.Context, cfg *config.Config, st *state.Store) 
 
 		currentHash := sha256Hex(data)
 		isNew := baselineBatch(ctx) != nil || forwarderFileIsNew(db, "email:mailfilter_last_refresh", "mailfilter:"+path, currentHash)
-		if err := baselineBatch(ctx).SetForwarderHash(db, "mailfilter:"+path, currentHash); err != nil {
+		if err := recordMailRuleHash(ctx, db, "mailfilter:"+path, currentHash, isNew); err != nil {
 			baselineComplete = false
 		}
 
@@ -974,10 +974,14 @@ func CheckMailFilters(ctx context.Context, cfg *config.Config, st *state.Store) 
 	}
 	baselineExists := db.GetMetaString("email:mailfilter_last_refresh") != ""
 	if AccountFromContext(ctx) == "" && sieveComplete {
-		_ = st.BaselineBatch().SetMetaString(db, "email:mailsieve_last_refresh", scanStarted.Format(time.RFC3339Nano))
+		if previewScan(ctx, st) {
+			_ = finishMailAudit(ctx, st, db, "email:mailsieve_last_refresh")
+		} else {
+			_ = st.BaselineBatch().SetMetaString(db, "email:mailsieve_last_refresh", scanStarted.Format(time.RFC3339Nano))
+		}
 	}
 	if AccountFromContext(ctx) == "" && (baselineComplete || baselineExists) {
-		_ = st.BaselineBatch().Refresh(db, "email:mailfilter_last_refresh")
+		_ = finishMailAudit(ctx, st, db, "email:mailfilter_last_refresh")
 	}
 	return findingsFromPending(collected)
 }
@@ -1167,14 +1171,13 @@ func scanSieveMailFilters(ctx context.Context, db *store.DB, cfg *config.Config,
 		currentHash := sha256Hex(data)
 		isNew := baselineBatch(ctx) != nil || forwarderFileIsNew(db, "email:mailsieve_last_refresh", "mailsieve:"+path, currentHash)
 		for _, pointer := range activePointers[path] {
-			if forwarderFileIsNew(db, "email:mailsieve_last_refresh", "mailsieve-active:"+pointer.path, pointer.hash) {
-				isNew = true
-			}
-			if err := baselineBatch(ctx).SetForwarderHash(db, "mailsieve-active:"+pointer.path, pointer.hash); err != nil {
+			activated := forwarderFileIsNew(db, "email:mailsieve_last_refresh", "mailsieve-active:"+pointer.path, pointer.hash)
+			isNew = isNew || activated
+			if err := recordMailRuleHash(ctx, db, "mailsieve-active:"+pointer.path, pointer.hash, activated); err != nil {
 				complete = false
 			}
 		}
-		if err := baselineBatch(ctx).SetForwarderHash(db, "mailsieve:"+path, currentHash); err != nil {
+		if err := recordMailRuleHash(ctx, db, "mailsieve:"+path, currentHash, isNew); err != nil {
 			complete = false
 		}
 		mb := mailboxFromSievePath(path)
