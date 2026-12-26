@@ -25,6 +25,7 @@ You can also enter the credentials on the Settings page. A save warns about data
 - The ASN database gives ISP, organization and autonomous system number.
 - CSM downloads the databases on first use.
 - CSM updates them every 24 hours. The interval is configurable.
+- An update downloads a database again when its file is missing or damaged.
 - For detailed ISP and organization information, CSM queries RDAP. It caches successful lookups for 24 hours and failures for 10 minutes.
 
 ## Where it's used

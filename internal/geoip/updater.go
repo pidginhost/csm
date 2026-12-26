@@ -66,6 +66,7 @@ func updateEdition(client *http.Client, dbDir, accountID, licenseKey, edition st
 func updateEditionWithURL(client *http.Client, dbDir, accountID, licenseKey, edition, baseURL string) EditionResult {
 	url := fmt.Sprintf("%s/%s/download?suffix=tar.gz", baseURL, edition)
 	markerPath := filepath.Join(dbDir, ".last-modified-"+edition)
+	destPath := filepath.Join(dbDir, edition+".mmdb")
 
 	// Read stored Last-Modified
 	storedLM := ""
@@ -98,7 +99,8 @@ func updateEditionWithURL(client *http.Client, dbDir, accountID, licenseKey, edi
 	}
 
 	remoteLM := headResp.Header.Get("Last-Modified")
-	if storedLM != "" && remoteLM != "" && storedLM == remoteLM {
+	// The marker says what was downloaded, not that the file is still usable.
+	if storedLM != "" && storedLM == remoteLM && validateMMDB(destPath) == nil {
 		return EditionResult{Edition: edition, Status: "up_to_date"}
 	}
 
@@ -136,7 +138,6 @@ func updateEditionWithURL(client *http.Client, dbDir, accountID, licenseKey, edi
 	}
 
 	// Atomic install
-	destPath := filepath.Join(dbDir, edition+".mmdb")
 	if err := os.Rename(mmdbTmpPath, destPath); err != nil {
 		_ = os.Remove(mmdbTmpPath)
 		return EditionResult{Edition: edition, Status: "error", Err: fmt.Errorf("install: %w", err)}
@@ -196,9 +197,16 @@ func extractMMDB(r io.Reader, destPath, edition string) error {
 			return fmt.Errorf("creating %s: %w", destPath, err)
 		}
 		_, copyErr := io.Copy(f, io.LimitReader(tr, maxExtractedSize))
+		var syncErr error
+		if copyErr == nil {
+			syncErr = f.Sync()
+		}
 		closeErr := f.Close()
 		if copyErr != nil {
 			return fmt.Errorf("writing mmdb: %w", copyErr)
+		}
+		if syncErr != nil {
+			return fmt.Errorf("syncing mmdb: %w", syncErr)
 		}
 		if closeErr != nil {
 			return fmt.Errorf("closing mmdb: %w", closeErr)
