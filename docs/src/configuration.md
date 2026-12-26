@@ -702,7 +702,7 @@ mcp:
 email_av:
   enabled: false
   clamd_socket: "/var/run/clamd.scan/clamd.sock"  # path to ClamAV daemon socket
-  scan_timeout: "30s"                   # per-attachment scan timeout
+  scan_timeout: "30s"                   # per-attachment scan timeout; must be more than zero
   max_attachment_size: 26214400         # max single attachment size in bytes (25MB)
   max_archive_depth: 1                  # archive levels unpacked (1: attached archives only); a deeper archive counts as not fully scanned
   max_archive_files: 50                 # max files extracted per archive; also caps encrypted member names reported per message

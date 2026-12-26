@@ -277,6 +277,7 @@ func Validate(cfg *Config) []ValidationResult {
 		if _, err := time.ParseDuration(cfg.EmailAV.ScanTimeout); err != nil {
 			results = append(results, ValidationResult{"error", "email_av.scan_timeout", fmt.Sprintf("unparseable duration: %s", cfg.EmailAV.ScanTimeout)})
 		}
+		results = append(results, scanTimeoutResults(cfg, "warn")...)
 	}
 	if cfg.GeoIP.UpdateInterval != "" {
 		if _, err := time.ParseDuration(cfg.GeoIP.UpdateInterval); err != nil {
@@ -1690,9 +1691,11 @@ func ValidateDeepSection(cfg *Config, section string) []ValidationResult {
 		}
 		return results
 	case "email_av":
+		results := scanTimeoutResults(cfg, "error")
 		if cfg.EmailAV.Enabled && cfg.EmailAV.ClamdSocket != "" {
-			return probeClamd(cfg.EmailAV.ClamdSocket)
+			results = append(results, probeClamd(cfg.EmailAV.ClamdSocket)...)
 		}
+		return results
 	case "geoip":
 		if cfg.GeoIP.AccountID != "" && cfg.GeoIP.LicenseKey != "" && len(cfg.GeoIP.Editions) > 0 {
 			return probeGeoIPDBs(cfg.StatePath, cfg.GeoIP.Editions)
@@ -1710,6 +1713,15 @@ func ValidateDeepSection(cfg *Config, section string) []ValidationResult {
 		return unusableTrustedProxyResults("error", "challenge.trusted_proxies", cfg.Challenge.TrustedProxies)
 	}
 	return nil
+}
+
+// scanTimeoutResults reports a timeout that leaves no time to scan. Load only
+// warns, so an existing config still starts; Settings save refuses.
+func scanTimeoutResults(cfg *Config, level string) []ValidationResult {
+	if d, err := time.ParseDuration(cfg.EmailAV.ScanTimeout); err != nil || d > 0 {
+		return nil
+	}
+	return []ValidationResult{{level, "email_av.scan_timeout", fmt.Sprintf("must be more than zero (got %s); CSM uses %s", cfg.EmailAV.ScanTimeout, defaultScanTimeout)}}
 }
 
 // infraIPEntryResults reports entries that can never match an address. CSM
