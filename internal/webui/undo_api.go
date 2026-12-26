@@ -399,7 +399,7 @@ func restoreUndoThreatRows(rows []undoThreatRow) {
 	}
 	now := time.Now()
 	for _, row := range rows {
-		if _, err := parseAndValidateIP(row.IP); err != nil {
+		if _, err := parseRecordedIP(row.IP); err != nil {
 			continue
 		}
 		if shouldRestoreUndoThreatAsPermanent(row, now) {

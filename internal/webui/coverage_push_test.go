@@ -813,14 +813,14 @@ func TestAPIThreatWhitelistIPSuccessWithBlocker(t *testing.T) {
 // threat_api.go — apiThreatUnwhitelistIP with blocker
 // =========================================================================
 
-func TestAPIThreatUnwhitelistIPPrivateIPRejected(t *testing.T) {
+func TestAPIThreatUnwhitelistIPLoopbackRejected(t *testing.T) {
 	s := newTestServer(t, "tok")
 	w := httptest.NewRecorder()
-	req := httptest.NewRequest("POST", "/", strings.NewReader(`{"ip":"10.0.0.1"}`))
+	req := httptest.NewRequest("POST", "/", strings.NewReader(`{"ip":"127.0.0.1"}`))
 	req.Header.Set("Content-Type", "application/json")
 	s.apiThreatUnwhitelistIP(w, req)
 	if w.Code != http.StatusBadRequest {
-		t.Errorf("private IP = %d, want 400", w.Code)
+		t.Errorf("loopback IP = %d, want 400", w.Code)
 	}
 }
 

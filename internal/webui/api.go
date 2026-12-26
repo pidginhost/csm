@@ -1303,7 +1303,7 @@ func (s *Server) apiUnblockIP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	parsedIP, err := parseAndValidateIP(req.IP)
+	parsedIP, err := parseRecordedIP(req.IP)
 	if err != nil {
 		writeJSONError(w, err.Error(), http.StatusBadRequest)
 		return
@@ -1365,7 +1365,7 @@ func (s *Server) apiUnblockBulk(w http.ResponseWriter, r *http.Request) {
 	failed := []bulkItemFailure{}
 	removedThreats := make([]undoThreatRow, 0, len(req.IPs))
 	for _, ip := range req.IPs {
-		parsed, err := parseAndValidateIP(ip)
+		parsed, err := parseRecordedIP(ip)
 		if err != nil {
 			failed = append(failed, bulkItemFailure{Item: ip, Error: err.Error()})
 			continue
@@ -1887,7 +1887,7 @@ func parseModeString(s string) os.FileMode {
 }
 
 // flushCphulk removes brute-force login history for an IP from cPanel's cphulk.
-// Callers should pre-validate `ip` with parseAndValidateIP. This function
+// Callers should pre-validate `ip` with parseRecordedIP. This function
 // re-validates as defense-in-depth so a future caller that forgets cannot
 // expose a shell-execution surface even if exec.Command itself does not
 // invoke a shell.

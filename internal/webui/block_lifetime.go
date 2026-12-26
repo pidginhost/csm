@@ -90,7 +90,7 @@ func (s *Server) undoSnapshotBlocks(payload undoPayloadIPs, clearEvidence bool) 
 	count := 0
 	var unblocked []string
 	for _, ip := range payload.IPs {
-		if _, err := parseAndValidateIP(ip); err != nil {
+		if _, err := parseRecordedIP(ip); err != nil {
 			continue
 		}
 		prior, hadPrior := payload.RestoreBlocks[ip]

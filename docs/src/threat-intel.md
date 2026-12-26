@@ -416,7 +416,8 @@ When CSM starts, it drops the attack records of addresses inside the top-level `
 
 The actions treat private addresses this way:
 
-- Unblock & Clear accepts private addresses, for an internal host that is not in `infra_ips`.
+- Unblock & Clear, unblock, removing an allow or whitelist entry and clearing cPHulk history accept private addresses, for an internal host that is not in `infra_ips`.
+- Block actions refuse private addresses. `csm firewall deny` accepts them.
 - Whitelist and allow actions refuse private addresses and point to `infra_ips` instead.
 - Clear and whitelist remove the attack record under every equivalent spelling of the address, such as an IPv4-mapped form.
 

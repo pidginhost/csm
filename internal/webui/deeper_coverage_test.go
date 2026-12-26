@@ -396,14 +396,14 @@ func TestAPIUnblockIPEmptyIPField(t *testing.T) {
 	}
 }
 
-func TestAPIUnblockIPPrivateIPRejected(t *testing.T) {
+func TestAPIUnblockIPLoopbackRejected(t *testing.T) {
 	s := newTestServer(t, "tok")
 	w := httptest.NewRecorder()
-	req := httptest.NewRequest("POST", "/", strings.NewReader(`{"ip":"192.168.1.1"}`))
+	req := httptest.NewRequest("POST", "/", strings.NewReader(`{"ip":"127.0.0.1"}`))
 	req.Header.Set("Content-Type", "application/json")
 	s.apiUnblockIP(w, req)
 	if w.Code != http.StatusBadRequest {
-		t.Errorf("private IP = %d, want 400", w.Code)
+		t.Errorf("loopback IP = %d, want 400", w.Code)
 	}
 }
 
@@ -581,7 +581,7 @@ func TestAPIUnblockBulkWithInvalidIPs(t *testing.T) {
 	s.blocker = &fakeBlocker{}
 	w := httptest.NewRecorder()
 	// Mix valid and invalid IPs
-	req := httptest.NewRequest("POST", "/", strings.NewReader(`{"ips":["not-an-ip","192.168.1.1","203.0.113.5"]}`))
+	req := httptest.NewRequest("POST", "/", strings.NewReader(`{"ips":["not-an-ip","127.0.0.1","203.0.113.5"]}`))
 	req.Header.Set("Content-Type", "application/json")
 	s.apiUnblockBulk(w, req)
 	if w.Code != http.StatusOK {
