@@ -9,6 +9,10 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ## [Unreleased]
 
+### Fixed
+
+- Kernel test cleanup leaves other jobs' images alone and keeps the original test result even when cleanup fails.
+
 ## [4.24.0] - 2026-12-26
 
 ### Highlights
