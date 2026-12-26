@@ -11,7 +11,7 @@ Every layer starts in dry run, so you can review telemetry before you allow live
 3. On one canary host, review the automatic responses that share `auto_response.dry_run`. Set all three [dry-run settings](#dry-run-precedence) to false and reload CSM. Check the deny counter and review incidents.
 4. Roll out to fleet.
 
-A reload or a save in Settings applies a changed policy to the kernel at once. To stop denials, set `bpf_enforcement.enabled: false` or any dry-run setting to true and run `systemctl reload csm`. If the journal shows `bpf enforcement policy install failed`, the kernel kept the old policy; restart CSM.
+A reload or a save in Settings applies a changed policy to the kernel at once. To stop denials, set `bpf_enforcement.enabled: false` or any dry-run setting to true and run `systemctl reload csm`. If the journal shows `bpf enforcement policy install failed`, CSM could not install the ports, the exempt users or the policy, so it turned denial off instead of enforcing part of it. `kernel_enforcing=true` on that line means the kernel also refused to drop the old policy. Fix the reported error and reload CSM, or restart it if the error remains.
 
 ## Configuration
 
@@ -82,7 +82,7 @@ CSM rereads `/etc/passwd` every 5 minutes and drops the exemption of hosted acco
 
 ### Checking feature presence and runtime state
 
-CSM advertises `bpf_enforcement.available.v1` even in builds without BPF. In the health snapshot, `bpf_enforcement_active` means the kernel holds an enforcement policy. It can be true in dry run. Check the decision counters for observed denials.
+CSM advertises `bpf_enforcement.available.v1` even in builds without BPF. In the health snapshot, `bpf_enforcement_active` means the kernel holds an enforcement policy together with its ports and exempt users. It can be true in dry run. Check the decision counters for observed denials.
 
 ### Without BPF
 

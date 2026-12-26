@@ -35,10 +35,11 @@ type connectionBPF struct {
 	count    atomic.Uint64
 	enricher *verdictEnricher
 
-	enforceMu    sync.Mutex    // guards uidRefresher, stopped and policy writes
-	uidRefresher *UIDRefresher // nil while enforcement is off
+	enforceMu    sync.Mutex // guards kernel, uidRefresher and stopped
+	kernel       bpfEnforcement
+	uidRefresher *UIDRefresher // nil while the kernel holds no enforce policy
 	stopped      bool
-	enforced     atomic.Bool // the policy the kernel holds, not the config
+	enforced     atomic.Bool // kernel.active, for readers without the lock
 }
 
 // startConnectionBPF loads the BPF objects, attaches connect4 + connect6 to
@@ -74,6 +75,12 @@ func startConnectionBPF(_ context.Context, alertCh chan<- alert.Finding, cfg *co
 			Queue:   256,
 			TTL:     time.Minute,
 		}),
+	}
+
+	c.kernel = bpfEnforcement{
+		installSafeUIDs: c.refreshSafeUIDs,
+		installPorts:    func(ports []uint16) error { return installProtectedPorts(objs.ProtectedPorts, ports) },
+		installPolicy:   func(pol BPFEnforcementPolicy) error { return installBPFEnforcementPolicy(objs.Policy, pol) },
 	}
 
 	// Install the policy and safe UIDs BEFORE attaching the cgroup programs
@@ -126,30 +133,17 @@ func (c *connectionBPF) reconcileEnforcement() {
 	// A refresh in flight could restore an exemption this pass removes.
 	c.stopUIDRefresher()
 
-	cfg := activeConnectionCfg(c.cfg)
-	pol := BuildBPFEnforcementPolicy(cfg)
-	// Exemptions go in first, so turning on denial never hits the host's own
-	// mail daemons.
-	if pol.Enforce == 1 {
-		if err := c.refreshSafeUIDs(cfg); err != nil {
-			csmlog.Warn("bpf enforcement safe-uid install failed", "err", err)
-		}
+	if err := c.kernel.apply(BuildBPFEnforcementPolicy(activeConnectionCfg(c.cfg))); err != nil {
+		csmlog.Error("bpf enforcement policy install failed", "err", err, "kernel_enforcing", c.kernel.enforcing)
 	}
-	if err := installBPFEnforcementPolicy(c.objs.Policy, pol); err != nil {
-		csmlog.Error("bpf enforcement policy install failed", "err", err)
-	} else {
-		c.enforced.Store(pol.Enforce == 1)
-	}
-	if err := installProtectedPorts(c.objs.ProtectedPorts, pol.Ports); err != nil {
-		csmlog.Error("bpf enforcement port install failed", "err", err)
-	}
+	c.enforced.Store(c.kernel.active)
 
 	// The refresher exempts newly added system and MTA users.
-	if c.enforced.Load() {
+	if c.kernel.enforcing {
 		c.uidRefresher = NewUIDRefresher(UIDRefresherConfig{
 			Interval: 5 * time.Minute,
 			Refresh: func() error {
-				if err := c.refreshSafeUIDs(activeConnectionCfg(c.cfg)); err != nil {
+				if err := c.refreshSafeUIDs(); err != nil {
 					BumpUIDRefreshFailure()
 					return err
 				}
@@ -161,8 +155,8 @@ func (c *connectionBPF) reconcileEnforcement() {
 	}
 }
 
-func (c *connectionBPF) refreshSafeUIDs(cfg *config.Config) error {
-	uids, err := safeUIDsFromPasswd("/etc/passwd", cfg)
+func (c *connectionBPF) refreshSafeUIDs() error {
+	uids, err := safeUIDsFromPasswd("/etc/passwd", activeConnectionCfg(c.cfg))
 	if err != nil {
 		return err
 	}
