@@ -35,6 +35,7 @@ type ThreatDB struct {
 	badNets       []*net.IPNet                   // flat CIDR list for Lookup, rebuilt from feedNets
 	feedIPs       map[string]map[string]struct{} // feed name -> IPs, so overlapping feeds retain ownership
 	feedNets      map[string][]*net.IPNet        // feed name -> CIDRs, so a failed feed keeps coverage
+	feedUpdated   map[string]time.Time           // feed name -> last successful download
 	whitelist     map[string]bool                // operator-managed (persisted) IPs to never flag
 	whitelistMeta map[string]*whitelistEntry     // expiry metadata
 	// A partial startup read cannot establish that an address is absent.
@@ -948,6 +949,20 @@ func (db *ThreatDB) LastFeedRefresh() time.Time {
 	return db.lastUpdate
 }
 
+// StaleFeeds names each feed whose own last download is too old, with its
+// time. Another feed that still refreshes says nothing about it.
+func (db *ThreatDB) StaleFeeds(now time.Time) []string {
+	db.mu.RLock()
+	defer db.mu.RUnlock()
+	var stale []string
+	for _, feed := range threatFeeds {
+		if at := db.feedUpdated[feed.name]; feedRefreshStale(at, now) {
+			stale = append(stale, fmt.Sprintf("%s (%s)", feed.name, at.UTC().Format(time.RFC3339)))
+		}
+	}
+	return stale
+}
+
 // FeedsStale returns true if threat feeds have not been updated in over 7 days.
 func (db *ThreatDB) FeedsStale() bool {
 	db.mu.RLock()
@@ -1067,6 +1082,12 @@ func (db *ThreatDB) UpdateFeeds() error {
 	}
 	totalIPs, totalNets := db.rebuildFeedLookup(feedNames)
 	now = time.Now()
+	if db.feedUpdated == nil {
+		db.feedUpdated = make(map[string]time.Time)
+	}
+	for name := range fresh {
+		db.feedUpdated[name] = now
+	}
 	db.lastUpdate = now
 	db.FeedIPCount = totalIPs
 	db.FeedNetCount = totalNets
@@ -1190,6 +1211,7 @@ func (db *ThreatDB) loadFeedCache() {
 	if db.feedIPs == nil {
 		db.feedIPs = make(map[string]map[string]struct{})
 	}
+	db.feedUpdated = make(map[string]time.Time, len(threatFeeds))
 	feedNames := make(map[string]bool, len(threatFeeds))
 	incomplete := false
 	for _, feed := range threatFeeds {
@@ -1198,8 +1220,12 @@ func (db *ThreatDB) loadFeedCache() {
 		db.feedNets[feed.name] = nil
 
 		cachePath := filepath.Join(db.dbPath, feed.name+".txt")
-		_, statErr := osFS.Stat(cachePath)
+		info, statErr := osFS.Stat(cachePath)
 		cacheExists := statErr == nil
+		if cacheExists {
+			// Only a successful download writes the cache file.
+			db.feedUpdated[feed.name] = info.ModTime()
+		}
 		for _, line := range loadLines(cachePath) {
 			// Cache files mix plain IPs and CIDR lines ("/" marks a
 			// CIDR); legacy IP-only files parse the same way.
