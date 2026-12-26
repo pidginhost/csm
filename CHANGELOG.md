@@ -27,6 +27,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - `csm phprelay` now accepts its flags after the script key or mode, as documented, and refuses an ignore time that is zero, negative or too large.
 - Reinstalling the Debian package after removing it now restores the WHM plugin and tells you to enable the service.
 - Upgrades and `csm rehash` now keep a log rotation config you edited, with a warning. Your own retention settings used to be overwritten.
+- The installer now says that CSM's log is in the systemd journal. It used to name a file that never appeared.
 
 ## [4.24.0] - 2026-12-26
 

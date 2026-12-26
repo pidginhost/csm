@@ -1340,9 +1340,23 @@ func TestLogrotateConfigRotatesTheAuditLog(t *testing.T) {
 // The stanzas that were already shipped must survive the addition.
 func TestLogrotateConfigKeepsExistingLogs(t *testing.T) {
 	content := packaging.LogrotateConfig
-	for _, path := range []string{"/var/log/csm/monitor.log", "/var/log/csm-php-shield/events.log"} {
-		if _, ok := logrotateStanzaFor(content, path); !ok {
-			t.Errorf("logrotate config lost the stanza for %s:\n%s", path, content)
+	if _, ok := logrotateStanzaFor(content, "/var/log/csm-php-shield/events.log"); !ok {
+		t.Errorf("logrotate config lost the stanza for the PHP Shield log:\n%s", content)
+	}
+}
+
+// Nothing writes monitor.log: the daemon logs to the journal.
+func TestInstallersNameTheJournalAsTheLog(t *testing.T) {
+	script, err := os.ReadFile(filepath.Join("..", "..", "scripts", "install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(script), "journalctl -u csm.service") {
+		t.Error("install.sh does not say where the daemon logs")
+	}
+	for name, text := range map[string]string{"install.sh": string(script), "logrotate config": packaging.LogrotateConfig} {
+		if strings.Contains(text, "monitor.log") {
+			t.Errorf("%s names monitor.log, which CSM never writes", name)
 		}
 	}
 }
