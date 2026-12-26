@@ -196,7 +196,8 @@ type domlogStats struct {
 	passCutoff time.Time
 
 	// previous is the live scan before this one; zero when none is known.
-	previous scannerScan
+	previous  scannerScan
+	leasedLog bool
 	// Scanner-only counters by distance from the current window. Slot zero
 	// isolates new probes from the other counts after a recent report.
 	scannerWindows map[int]*domlogStats
@@ -404,7 +405,7 @@ func (s *domlogStats) scan(rec accessLogRecord, cfg *config.Config, bot botClass
 		}
 		kind := requestUAKind(rec, ip, bot)
 		s.countInWindow(rec, ip, r, direct, cfg, kind)
-		if last, ok := s.previous.reported[ip]; ok && s.scannerEnabled && rec.Time.After(last) {
+		if s.scannerEnabled && s.previous.hasReport(ip) && !s.previous.covered(ip, rec.Time) {
 			s.scannerWindow(0).countInWindow(rec, ip, r, direct, cfg, kind)
 		}
 	} else if w := s.earlierWindow(rec.Time, ip, cfg); w != nil && !answered {
@@ -475,8 +476,7 @@ func (s *domlogStats) countInWindow(rec accessLogRecord, ip string, r scanRecord
 	// and the denominator (scannerReqs) stops a site with a missing
 	// CDN from making ordinary visitors look like scanners, without
 	// blinding the profile to real probes in the same window.
-	_, separate := s.previous.reported[ip]
-	if scannerEnabled && !separate && !isDisplayAssetProbe(rec.URI) {
+	if scannerEnabled && !s.previous.hasReport(ip) && !isDisplayAssetProbe(rec.URI) {
 		s.trackScannerTime(ip, rec.Time)
 		s.scannerReqs[ip]++
 		// The whole denominator decides the profile, not only errors.
@@ -721,7 +721,7 @@ func (s *domlogStats) emitScan(cfg *config.Config, held *scannerBatch) []alert.F
 	} else {
 		var batch scannerBatch
 		batch.prepare(s, cfg, out)
-		out = append(out, batch.results(cfg, nil, nil)...)
+		out = append(out, batch.results(cfg, scannerScan{}, nil)...)
 	}
 	setDomlogClaims(out)
 	out = append(out, s.emitASNCrawl(cfg)...)

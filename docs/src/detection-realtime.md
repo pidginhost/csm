@@ -1440,7 +1440,9 @@ Per-IP findings roll up per vhost, so a confirmed scanner that sprays a few prob
 - At least `http_scanner_error_pct` (90) of requests on a probe-error status. Probe-error statuses default to 404 and 403.
 - `http_scanner_min_distinct_paths` (10) distinct error paths. Query strings are stripped, so cache-buster URLs on one missing endpoint count once.
 
-The gates apply to one `http_flood_window_min` window at a time. Each scan judges every such window since the previous scan. It reports an address once and does not repeat a burst that an earlier scan reported.
+The gates apply to one `http_flood_window_min` window at a time. The first live scan checks the current window. Later scans also check available log lines back to the last completed scan, subject to a lookback limit.
+
+If a scan times out or cannot read a log, CSM keeps the findings it received and retries the missed interval. Each live scan reports an address at most once. A retry skips bursts already reported. Diagnostic scans leave the interval open for the next live scan.
 
 `http_ua_spoof` has two kinds of trigger:
 

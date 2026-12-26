@@ -110,6 +110,11 @@ func CheckWPBruteForce(ctx context.Context, cfg *config.Config, store *state.Sto
 	// 1. Per-domain domlogs -- primary source on LiteSpeed.
 	// Glob both SSL and non-SSL logs: attackers may use HTTP.
 	scanned := scanDomlogsStats(ctx, cfg, stats, centralPath, func(err error) {
+		// A lease records a path gap without marking the check incomplete.
+		// Scanner reports aggregate across logs and have no file path.
+		if tenantLeasePath(err) != "" {
+			stats.leasedLog = true
+		}
 		markTenantReadError(ctx, "wp_bruteforce", err)
 	})
 
