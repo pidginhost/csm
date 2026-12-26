@@ -449,6 +449,8 @@ function csm_shield_value_end($code, $i, $end, $pass) {
  * values on either side of a default or in each arm of a conditional.
  */
 function csm_shield_callback($code, $start, $pass, $assertion, &$facts) {
+    $others = array('===', '!==', '==', '!=', '<>', '<', '>', '<=', '>=', '<=>', '&&', '||', 'and', 'or', 'xor', 'instanceof',
+        '->', '?->', '::', '(', '+', '-', '*', '/', '%', '**', '<<', '>>');
     $values = array();
     $depth = 0;
     $groups = 0;
@@ -493,9 +495,13 @@ function csm_shield_callback($code, $start, $pass, $assertion, &$facts) {
         $after = csm_shield_value_end($code, $j, $end, $pass);
         // A group around the whole conditional opens before its first arm.
         while ($after < $i && $code[$after][1] === ')') $after++;
-        if ($after < $i && $code[$after][1] !== ':' && $code[$after][1] !== '??' &&
-            !($code[$after][1] === '?' && $code[$after + 1][1] === ':') &&
-            !($assertion && $code[$after][1] === '.')) continue;
+        if ($after < $i) {
+            // A test, property, call or number is not the name. Any other
+            // operator keeps the value in it.
+            $operator = strtolower($code[$after][1]);
+            if (in_array($operator, $others, true) || ($operator === '?' && $code[$after + 1][1] !== ':')) continue;
+            if ($operator === '.' && !$assertion && $arg[0] !== T_VARIABLE) continue;
+        }
         if ($assertion) {
             if ($arg[0] === T_VARIABLE || $arg[0] === T_CONSTANT_ENCAPSED_STRING || $arg[1] === '"') $facts['eval'] = true;
         } elseif ($arg[1] !== '' && $arg[1][0] === "'") {
