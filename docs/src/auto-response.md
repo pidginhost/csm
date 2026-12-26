@@ -462,7 +462,7 @@ CSM stops a shell when it takes its commands from a network connection. It check
 
 - The connection is the shell's own input. If the shell has a controlling terminal, it must also send standard output or standard error over that connection. A terminal shell can temporarily read data from a socket.
 - `nc` or `socat` started the shell and holds the connection.
-- A program that uses the connection as its own input and output started the shell on a terminal.
+- A program under the same account started the shell on a separate terminal and still uses one connection for both input and output. This includes the system Python interpreter on EL8.
 - An interactive shell sends output through a pipe to a connected program under the same account. That program pipes data back to the shell, directly or through one other process under that account.
 
 CSM ignores connections over a loopback address, such as `127.0.0.1`, and connections accepted by a service that root runs. SSH sessions do not count.

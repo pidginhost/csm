@@ -167,6 +167,8 @@ func TestRemoteShellIsCriticalAndStopped(t *testing.T) {
 			parent: &fakeProc{ppid: 1, uid: "1001", exe: pythonPath}, pfds: []string{remote, remote, remote}},
 		{name: "EL8 system python terminal", exe: bashPath, argv: []string{"/bin/bash"}, fds: []string{"/dev/pts/3", "/dev/pts/3"}, tty: 34819,
 			parent: &fakeProc{ppid: 1, uid: "1001", exe: "/usr/libexec/platform-python3.6"}, pfds: []string{remote, remote, remote}},
+		{name: "EL8 system python after update", exe: bashPath, argv: []string{"bash"}, fds: []string{"/dev/pts/3", "/dev/pts/3"}, tty: 34819,
+			parent: &fakeProc{ppid: 1, uid: "1001", exe: "/usr/libexec/platform-python3.6 (deleted)"}, pfds: []string{remote, remote}},
 		{name: "netcat exec", exe: bashPath, argv: []string{"/bin/bash"}, fds: []string{"pipe:[1]", "pipe:[2]"},
 			parent: &fakeProc{ppid: 1, uid: "1001", exe: "/usr/bin/ncat"}, pfds: []string{"/dev/null", "/dev/null", "/dev/null", other}},
 		{name: "netcat traditional", exe: bashPath, argv: []string{"bash"}, fds: []string{remote, remote}},
@@ -224,6 +226,12 @@ func TestCommandLineAloneNeverStopsAProcess(t *testing.T) {
 			parent: &fakeProc{ppid: 1, uid: "1001", exe: "/usr/sbin/sshd"}, pfds: []string{"/dev/null", "/dev/null", "/dev/null", remote}}, true},
 		{remoteShellCase{name: "session daemon on the connection", exe: "/home/alice/bin/bash", argv: []string{"bash", "-i"}, fds: []string{"/dev/pts/1", "/dev/pts/1"}, tty: 34817,
 			parent: &fakeProc{ppid: 1, uid: "1001", exe: "/usr/sbin/sshd"}, pfds: []string{remote, remote}}, true},
+		{remoteShellCase{name: "system helper with interpreter prefix", exe: bashPath, argv: []string{"bash"}, fds: []string{"/dev/pts/1", "/dev/pts/1"}, tty: 34817,
+			parent: &fakeProc{ppid: 1, uid: "1001", exe: "/usr/libexec/platform-python3.6-helper"}, pfds: []string{remote, remote}}, false},
+		{remoteShellCase{name: "panel session with interpreter basename", exe: bashPath, argv: []string{"bash"}, fds: []string{"/dev/pts/1", "/dev/pts/1"}, tty: 34817,
+			parent: &fakeProc{ppid: 1, uid: "1001", exe: "/usr/local/cpanel/bin/platform-python3.6"}, pfds: []string{remote, remote}}, false},
+		{remoteShellCase{name: "EL8 python starts shell on its own terminal", exe: bashPath, argv: []string{"bash"}, fds: []string{"/dev/pts/1", "/dev/pts/1"}, tty: 34817,
+			parent: &fakeProc{ppid: 1, uid: "1001", exe: "/usr/libexec/platform-python3.6", tty: 34817}, pfds: []string{remote, remote}}, false},
 		{remoteShellCase{name: "service runs a script file", exe: "/home/alice/bin/bash", argv: []string{"bash"}, fds: []string{"/home/alice/deploy.sh", "/home/alice/deploy.log"},
 			parent: &fakeProc{ppid: 1, uid: "1001", exe: pythonPath}, pfds: []string{remote, remote}}, false},
 		{remoteShellCase{name: "service feeds a generated script", exe: "/home/alice/bin/bash", argv: []string{"bash"}, fds: []string{"pipe:[11]", "/home/alice/deploy.log"},
@@ -305,6 +313,64 @@ func TestRemoteShellRechecksTerminalOutput(t *testing.T) {
 	tc.install(t)
 	if got := autoKilled(t, findings); len(got) != 0 {
 		t.Fatalf("signaled %v after output returned to the terminal", got)
+	}
+}
+
+func TestRemoteShellParentChangesDuringSocketRead(t *testing.T) {
+	remote := socketFD(9001)
+	for _, change := range []string{"parent", "executable", "owner", "input", "output"} {
+		t.Run(change, func(t *testing.T) {
+			remoteShellCase{exe: bashPath, argv: []string{"bash"}, fds: []string{"/dev/pts/3", "/dev/pts/3"}, tty: 34819,
+				parent: &fakeProc{ppid: 1, uid: "1001", exe: "/usr/libexec/platform-python3.6"}, pfds: []string{remote, remote}}.install(t)
+			findings := suspiciousProcessFindings(t)
+			if len(findings) != 1 || findings[0].Severity != alert.Critical {
+				t.Fatalf("findings = %+v", findings)
+			}
+			table := osFS.(*netProcTable)
+			changed := false
+			withMockOS(t, &mockOS{readlink: table.Readlink, readFile: func(path string) ([]byte, error) {
+				if path == "/proc/600/net/tcp" {
+					changed = true
+					parent := table.procs[600]
+					switch change {
+					case "parent":
+						shell := table.procs[remoteShellPID]
+						shell.ppid = 1
+						table.procs[remoteShellPID] = shell
+					case "executable":
+						parent.exe = "/usr/sbin/sshd"
+					case "owner":
+						parent.uid = "0"
+					case "input":
+						table.fds[600][0] = "/dev/null"
+					case "output":
+						table.fds[600][1] = socketFD(9002)
+					}
+					table.procs[600] = parent
+				}
+				return table.ReadFile(path)
+			}})
+			if got := autoKilled(t, findings); !changed || len(got) != 0 {
+				t.Errorf("changed=%v, signaled %v", changed, got)
+			}
+		})
+	}
+}
+
+func TestRemoteShellParentDescriptorUnreadable(t *testing.T) {
+	remote := socketFD(9001)
+	remoteShellCase{exe: bashPath, argv: []string{"bash"}, fds: []string{"/dev/pts/3", "/dev/pts/3"}, tty: 34819,
+		parent: &fakeProc{ppid: 1, uid: "1001", exe: "/usr/libexec/platform-python3.6"}, pfds: []string{remote, remote}}.install(t)
+	table := osFS
+	withMockOS(t, &mockOS{readDir: table.ReadDir, readFile: table.ReadFile, readlink: func(name string) (string, error) {
+		if name == "/proc/600/fd/1" {
+			return "", os.ErrPermission
+		}
+		return table.Readlink(name)
+	}})
+	ctx, collector := withIncompleteCheckCollector(context.Background())
+	if got := CheckSuspiciousProcesses(ctx, &config.Config{}, nil); len(got) != 0 || !collector.hasFailed("suspicious_processes") {
+		t.Errorf("want incomplete scan with no findings, got %+v", got)
 	}
 }
 

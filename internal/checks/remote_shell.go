@@ -91,12 +91,16 @@ func (r *remoteShells) socketPeer(pid, target string) string {
 	return r.sockets(pid)[strings.TrimSuffix(inode, "]")]
 }
 
+// EL8 installs the general-purpose interpreter under libexec. Other service
+// binaries can share its prefix, and panel directories can contain a copy.
+var platformPython = regexp.MustCompile(`^/usr/libexec/platform-python(?:[0-9]+(?:\.[0-9]+)?m?)?$`)
+
 // relayingParent covers a shell on a terminal or pipe its parent made: a
 // script that moved its own input and output to the connection before it
 // started the shell, or a network tool told to run one. A shell that reads a
 // file or another program instead is doing its own work.
 func (r *remoteShells) relayingParent(pid, input string) string {
-	ppid, _, ok := procParentAndTTY(pid)
+	ppid, tty, ok := procParentAndTTY(pid)
 	if !ok || ppid <= 1 {
 		return ""
 	}
@@ -106,9 +110,7 @@ func (r *remoteShells) relayingParent(pid, input string) string {
 	if exe == "" || uid == "" || getProcessUID(parent) != uid {
 		return ""
 	}
-	// On EL8 python3 itself is /usr/libexec/platform-python3.6, so any
-	// script runs from a system directory.
-	if isControlPlaneExe(exe) && !strings.HasPrefix(filepath.Base(exe), "platform-python") {
+	if isControlPlaneExe(exe) && !platformPython.MatchString(strings.TrimSuffix(exe, " (deleted)")) {
 		return ""
 	}
 	terminal := strings.HasPrefix(input, "/dev/pts/")
@@ -118,12 +120,46 @@ func (r *remoteShells) relayingParent(pid, input string) string {
 		}
 		return ""
 	}
-	in, _ := osFS.Readlink(filepath.Join("/proc", parent, "fd", "0"))
-	out, _ := osFS.Readlink(filepath.Join("/proc", parent, "fd", "1"))
-	if !terminal || in != out {
+	if !terminal {
 		return ""
 	}
-	return r.socketPeer(parent, in)
+	socket := r.parentSocket(parent)
+	peer := r.socketPeer(parent, socket)
+	if peer == "" {
+		return ""
+	}
+	// The shell's own input stays on the terminal even if its parent
+	// disconnects or exits while we read the network tables.
+	current, currentTTY, ok := procParentAndTTY(pid)
+	if !ok || current != ppid || currentTTY != tty || getProcessExe(parent) != exe ||
+		getProcessUID(parent) != uid || r.parentSocket(parent) != socket {
+		return ""
+	}
+	// A child on the parent's own controlling terminal can be taking
+	// commands directly from the user who started the parent.
+	if tty != 0 {
+		_, parentTTY, ok := procParentAndTTY(parent)
+		if !ok {
+			markCheckIncomplete(r.ctx, "suspicious_processes")
+			return ""
+		}
+		if parentTTY == tty {
+			return ""
+		}
+	}
+	return peer
+}
+
+func (r *remoteShells) parentSocket(parent string) string {
+	in, inErr := osFS.Readlink(filepath.Join("/proc", parent, "fd", "0"))
+	out, outErr := osFS.Readlink(filepath.Join("/proc", parent, "fd", "1"))
+	if procReadFailed(inErr) || procReadFailed(outErr) {
+		markCheckIncomplete(r.ctx, "suspicious_processes")
+	}
+	if inErr != nil || outErr != nil || in != out {
+		return ""
+	}
+	return in
 }
 
 // A one-way pipeline can just be a terminal sending output to a log
