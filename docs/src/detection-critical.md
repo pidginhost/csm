@@ -31,7 +31,7 @@ If the mail queue cannot be read, CSM keeps the last buildup alert and shows onl
 | Check | Description |
 |-------|-------------|
 | `fake_kernel_threads` | Non-root processes masquerading as kernel threads (rootkit indicator) |
-| `suspicious_processes` | Reverse shells, interactive shells, GSocket, suspicious executables. For a suspicious path in a separate mount namespace, inspect `/proc/PID/exe` while the process runs. This link also works for a deleted executable. |
+| `suspicious_processes` | A shell that takes its commands from a network connection is Critical, and so is a suspicious executable. A command line that only looks like a reverse shell or GSocket is High. For a suspicious path in a separate mount namespace, inspect `/proc/PID/exe` while the process runs. This link also works for a deleted executable. |
 | `detached_web_process` | A non-root process that a web request started and that outlived the request. A shell is Critical; anything else is a Warning. See [Processes left running by a web request](#processes-left-running-by-a-web-request). |
 | `detached_web_process_respawn` | A shell from `detached_web_process` came back after CSM stopped it. See [Shells that come back](#shells-that-come-back). |
 | `docroot_binary_exec` | A non-root program running from a document root. See [Programs running from a document root](#programs-running-from-a-document-root). |
@@ -112,7 +112,7 @@ Build servers such as Jenkins, Gradle and Maven daemons, and some applications s
 - Java findings do not appear on the Active tab of the Findings page. They appear on its History tab and in Incidents. The process owner determines the hosting account. A system service without a hosting account stays unattributed.
 - To quiet a build account, dismiss its shell finding through the API: `POST /api/v1/dismiss` with the key `dedup:java_spawned_shell:uid:<uid>:shell`. See [Dismissals](api.md#dismissals). The dismissal holds while the account keeps starting shells and lapses after a day without one. It never hides a High finding.
 - A suppression rule for `java_spawned_shell` on the Rules page silences the check on the whole host, High findings included. Path patterns do not apply because command arguments can name any path.
-- CSM never stops these processes.
+- CSM never stops a process because of this check. A shell controlled over the network is also a `suspicious_process` finding, which [automatic termination](auto-response.md#reverse-shells) can stop.
 
 A Java process that also connects out to an LDAP or RMI port shows up as `user_outbound_connection`. Together the two findings point at a JNDI injection such as Log4Shell.
 

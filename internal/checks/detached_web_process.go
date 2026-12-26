@@ -88,7 +88,7 @@ func CheckDetachedWebProcesses(ctx context.Context, _ *config.Config, _ *state.S
 				continue
 			}
 		}
-		held := heldListeners(ctx, id, listeners)
+		held := heldSockets(ctx, detachedWebProcessOwner, id, listeners)
 		if len(held) == 0 {
 			continue
 		}
@@ -314,13 +314,13 @@ func parseUnixListener(line string) (inode, path string, ok bool) {
 	return fields[6], line, true
 }
 
-// heldListeners returns the inodes of listening sockets in listeners that the
-// process holds open.
-func heldListeners(ctx context.Context, pid string, listeners map[string]string) []string {
+// heldSockets returns the inodes of the given sockets that the process holds
+// open.
+func heldSockets(ctx context.Context, owner, pid string, sockets map[string]string) []string {
 	dir := filepath.Join("/proc", pid, "fd")
 	fds, err := osFS.ReadDir(dir)
 	if procReadFailed(err) {
-		markCheckIncomplete(ctx, detachedWebProcessOwner)
+		markCheckIncomplete(ctx, owner)
 	}
 	var held []string
 	seen := make(map[string]bool)
@@ -332,7 +332,7 @@ func heldListeners(ctx context.Context, pid string, listeners map[string]string)
 		if err != nil {
 			// A socket name is short, so a path too long to print is no socket.
 			if procReadFailed(err) && !errors.Is(err, syscall.ENAMETOOLONG) {
-				markCheckIncomplete(ctx, detachedWebProcessOwner)
+				markCheckIncomplete(ctx, owner)
 			}
 			continue
 		}
@@ -344,7 +344,7 @@ func heldListeners(ctx context.Context, pid string, listeners map[string]string)
 		if !ok {
 			continue
 		}
-		if _, listening := listeners[inode]; listening && !seen[inode] {
+		if _, listed := sockets[inode]; listed && !seen[inode] {
 			held = append(held, inode)
 			seen[inode] = true
 		}

@@ -59,7 +59,8 @@ var signalProcess = processhandle.Signal
 var errProcessNotEligible = errors.New("process is no longer eligible for termination")
 
 // AutoKillProcesses kills processes that match critical findings.
-// Only targets: fake kernel threads, reverse shells, GSocket processes, and
+// Only targets: fake kernel threads, shells controlled over the network,
+// GSocket processes, PHP workers running a script from a suspicious path,
 // detached web shells and the processes that wrote back a file CSM removed.
 // Never kills root system services or cPanel processes.
 // Marks evaluated input findings so alert delivery cannot repeat a response.
@@ -138,7 +139,14 @@ func AutoKillProcesses(ctx context.Context, cfg *config.Config, findings []alert
 		if !validPID || killed[pidInt] {
 			continue
 		}
-		if action, _, ok := killFindingProcess(ctx, f, pidInt, func(exe string) bool { return !isSafeProcess(exe) }); ok {
+		if action, _, ok := killFindingProcess(ctx, f, pidInt, func(exe string) bool {
+			// A reverse shell runs the system's own shell, so what it is
+			// connected to decides, not where the program is installed.
+			if f.Check == "suspicious_process" && strings.HasPrefix(f.Message, remoteShellMessage) {
+				return controlledRemotely(ctx, pid, exe)
+			}
+			return !isSafeProcess(exe)
+		}); ok {
 			killed[pidInt] = true
 			actions = append(actions, action)
 		}
@@ -568,6 +576,15 @@ func getProcessExe(pid string) string {
 	return exe
 }
 
+// controlledRemotely repeats the scan's evidence for a process about to be
+// stopped: it may have moved on to other work since.
+func controlledRemotely(ctx context.Context, pid, exe string) bool {
+	cmdline, _ := osFS.ReadFile(filepath.Join("/proc", pid, "cmdline"))
+	return (&remoteShells{ctx: ctx}).peer(pid, exe, cmdline) != ""
+}
+
+// isSafeProcess reports a program from a system or panel directory. Being
+// named in a finding is no reason to stop one.
 func isSafeProcess(exe string) bool {
 	safePrefixes := []string{
 		"/usr/local/cpanel/",

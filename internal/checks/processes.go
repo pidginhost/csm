@@ -57,11 +57,23 @@ var suspiciousExePaths = []string{"/tmp/", "/dev/shm/", "/.config/"}
 
 // suspiciousCmdlinePatterns is checked only by the periodic
 // CheckSuspiciousProcesses; the BPF exec backend cannot read cmdline at
-// the moment of exec.
+// the moment of exec. Command lines name files, hosts and projects as well as
+// programs, and an administrator's shell looks like an attacker's, so a match
+// is High: something to review, never a reason to stop the process.
 var suspiciousCmdlinePatterns = []string{
 	"/bin/sh -i", "/bin/bash -i", "bash -i",
 	"/dev/tcp/", "semutmerah", "gsocket",
-	"reverse", "nc -e", "ncat -e",
+}
+
+// suspiciousCmdline returns the pattern a command line matches, or "".
+func suspiciousCmdline(cmdline string) string {
+	lower := strings.ToLower(cmdline)
+	for _, s := range suspiciousCmdlinePatterns {
+		if strings.Contains(lower, s) {
+			return s
+		}
+	}
+	return strings.TrimLeft(netcatExec.FindString(cmdline), " \t/;|&(\"'")
 }
 
 // The executable link still identifies a running file after unlink. Only
@@ -231,7 +243,7 @@ func CheckSuspiciousProcesses(ctx context.Context, cfg *config.Config, _ *state.
 	}
 
 	suspiciousNames := suspiciousExeNames
-	suspiciousCmdline := suspiciousCmdlinePatterns
+	shells := &remoteShells{ctx: ctx}
 	suspiciousPaths := suspiciousExePaths
 	ctx = withWebScanSites(ctx, cfg)
 	roots, complete := scanWebRoots(ctx, cfg)
@@ -303,20 +315,24 @@ func CheckSuspiciousProcesses(ctx context.Context, cfg *config.Config, _ *state.
 			}
 		}
 
-		// Check cmdline for suspicious patterns
-		cmdLower := strings.ToLower(cmdStr)
-		for _, s := range suspiciousCmdline {
-			if strings.Contains(cmdLower, strings.ToLower(s)) {
-				findings = append(findings, alert.Finding{
-					Severity:  alert.Critical,
-					Check:     "suspicious_process",
-					Message:   fmt.Sprintf("Suspicious cmdline pattern: %s", s),
-					Timestamp: time.Now(),
-					Details:   fmt.Sprintf("PID: %s, UID: %s, exe: %s, cmdline: %s", pid, uid, exe, safeCmdStr),
-					PID:       pidInt,
-				})
-				break
-			}
+		if peer := shells.peer(pid, exe, cmdline); peer != "" {
+			findings = append(findings, alert.Finding{
+				Severity:  alert.Critical,
+				Check:     "suspicious_process",
+				Message:   fmt.Sprintf("%s: %s", remoteShellMessage, exe),
+				Timestamp: time.Now(),
+				Details:   fmt.Sprintf("PID: %s, UID: %s, exe: %s, cmdline: %s\nTakes its commands from %s", pid, uid, exe, safeCmdStr, peer),
+				PID:       pidInt,
+			})
+		} else if s := suspiciousCmdline(cmdStr); s != "" {
+			findings = append(findings, alert.Finding{
+				Severity:  alert.High,
+				Check:     "suspicious_process",
+				Message:   fmt.Sprintf("Suspicious cmdline pattern: %s", s),
+				Timestamp: time.Now(),
+				Details:   fmt.Sprintf("PID: %s, UID: %s, exe: %s, cmdline: %s", pid, uid, exe, safeCmdStr),
+				PID:       pidInt,
+			})
 		}
 
 		// Check executable path
@@ -418,8 +434,12 @@ func CheckPHPProcesses(ctx context.Context, _ *config.Config, _ *state.Store) []
 		cmdStr := strings.ReplaceAll(string(cmdline), "\x00", " ")
 		safeCmdStr := redactProcCommandLine(cmdline)
 
-		// Only check lsphp processes
+		// Only check lsphp processes. The process title carries the script, but
+		// any program can have the word in its arguments.
 		if !strings.Contains(cmdStr, "lsphp") {
+			continue
+		}
+		if exe := getProcessExe(pid); exe != "" && !strings.HasPrefix(filepath.Base(exe), "lsphp") {
 			continue
 		}
 

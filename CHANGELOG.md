@@ -16,6 +16,15 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM now detects short bursts of URL scanning that fall between two scans.
 - CSM now finds hidden links anywhere in large WordPress posts and settings, not only near the start or end.
 - PHP Shield now blocks more kinds of small web shells under `wp-content`, including ones padded with filler.
+- With automatic process termination on, CSM now stops reverse shells that run through the system's own shell.
+
+### Changed
+
+- A process reported only for words on its command line is now a High finding instead of Critical.
+
+### Fixed
+
+- Automatic process termination no longer stops customer programs, such as a reverse proxy, because of words on their command line.
 
 ### Fixed
 

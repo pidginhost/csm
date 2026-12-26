@@ -15,7 +15,7 @@ Dry run covers automatic IP blocks, automatic exposed-file virtual patches, mail
 
 | Action | What it does |
 |--------|--------------|
-| **Kill processes** | Stops fake kernel threads, reverse shells, GSocket, loops that write back a file CSM removed, and shell loops a web request left running. Never kills root or system processes. See [Process termination](#process-termination). |
+| **Kill processes** | Stops fake kernel threads, shells controlled over the network, GSocket, `lsphp` processes whose command line contains `/tmp/`, `/dev/shm/`, `/.config/` or `/wp-content/uploads/`, loops that write back a file CSM removed, and shell loops a web request left running. Never kills root or system processes. See [Process termination](#process-termination). |
 | **Quarantine files** | Moves webshells, backdoors and phishing files to `/opt/csm/quarantine/`, keeping owner, permissions and mtime. Restore from the Web UI. See [File quarantine and cleaning](#file-quarantine-and-cleaning). |
 | **Block IPs** | Adds attacker addresses to the nftables firewall for a set time. See [IP blocks](#ip-blocks). |
 | **Clean supported malware** | Removes injected code from PHP and `.htaccess` files, and backdoor loader lines from shell startup files and user crontabs, after saving a backup. Database cleanup has a separate opt-in. |
@@ -449,6 +449,24 @@ CSM evaluates each eligible finding for termination once, whether a scan or aler
 CSM never signals a bare PID number. It takes a kernel handle on the process, verifies the owner, executable, start time and referenced file, confirms the process is still alive, and sends the signal through the handle. If the process exits and its PID is reused, the new process is not touched.
 
 Automatic and manual malware termination refuse a process with root credentials, including effective and saved root IDs. The separate opt-in AF_ALG reaction requires the current credentials and executable to match its recorded event.
+
+### Reverse shells
+
+CSM stops a shell when it takes its commands from a network connection. It checks this again right before it sends the signal. One of these must be true:
+
+- The connection is the shell's own input.
+- The program that started the shell relays the connection to it, such as `nc`, `socat` or a script that opens a terminal.
+- The shell is interactive and its output goes to a program of the same account that holds a connection.
+
+CSM ignores connections to the server itself and connections accepted by a service that root runs. SSH sessions do not count.
+
+Words on a command line never stop a process. A command line that only looks like a reverse shell gives a High finding to review. These shells are reported that way or not at all, and are not stopped:
+
+- A loop that reads commands from a connection and runs them one by one.
+- A shell inside a program that CSM does not know as a relay, unless that program uses the connection as its own input and output.
+- A shell that connects through a proxy on the same server.
+
+A fake kernel thread that runs from a system directory such as `/usr/bin` is reported but not stopped.
 
 ### Kernel support
 
