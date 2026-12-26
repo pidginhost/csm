@@ -261,23 +261,30 @@ func (f *scopeFacts) inputs(values originValues, reads regionIndex) ([]positione
 }
 
 // decoderSpans lists the inputs of the decoders of this scope.
-func (f *scopeFacts) decoderSpans() ([]nodeSpan, bool) {
+func (f *scopeFacts) decoderSpans(reads regionIndex) ([]nodeSpan, bool) {
 	spans := make([]nodeSpan, 0)
+	positioned := true
 	for _, call := range f.callNodes {
-		for _, input := range decoderInputs(call) {
-			span, ok := spanOf(input)
-			if !ok {
-				return nil, false
+		// A decoder used only to compute a write target cannot decode
+		// a value that the generator emits from inside that target.
+		inputs := decoderInputs(call)
+		if len(inputs) == 0 || !reads.allows(call) {
+			continue
+		}
+		for _, input := range inputs {
+			if span, ok := spanOf(input); ok {
+				spans = append(spans, span)
+			} else {
+				positioned = false
 			}
-			spans = append(spans, span)
 		}
 	}
-	return spans, true
+	return spans, positioned
 }
 
 // markDecoded flags the origins that pass through a decoder of this scope.
-func (f *scopeFacts) markDecoded(origins []positionedOrigin, kind readContext) bool {
-	spans, ok := f.decoderSpans()
+func (f *scopeFacts) markDecoded(origins []positionedOrigin, kind readContext, reads regionIndex) bool {
+	spans, ok := f.decoderSpans(reads)
 	if !ok {
 		return false
 	}
@@ -319,7 +326,7 @@ func compileOrigins(f *scopeFacts, values originValues) ([]taintAssignment, bool
 		}
 	}
 
-	decoders, ok := f.decoderSpans()
+	decoders, ok := f.decoderSpans(nil)
 	if !ok {
 		return nil, false
 	}
@@ -764,15 +771,9 @@ func exprTaintFacts(sub *scopeFacts, st taintState, summaries summaryTables, kin
 	// in base64_decode(a()) . b() only a()'s proofs become Certain. The
 	// upgrade changes confidence only: each source's basis still explains
 	// how its content was acquired.
-	decoderSpans := make([]nodeSpan, 0)
-	for _, call := range sub.callNodes {
-		for _, input := range decoderInputs(call) {
-			if span, ok := spanOf(input); ok {
-				decoderSpans = append(decoderSpans, span)
-			}
-		}
-	}
-	return activeTaint(sub, st, summaries, sub.decoderIndex(decoderSpans, kind), kind)
+	reads := sub.readIndex(kind)
+	decoderSpans, _ := sub.decoderSpans(reads)
+	return activeTaint(sub, st, summaries, reads, sub.decoderIndex(decoderSpans, kind), kind)
 }
 
 // decoderInputs returns only arguments that carry data through the decoder,
@@ -1498,7 +1499,7 @@ func retainStrongestEvidence(flows []flowResult) []flowResult {
 // the summaries path, in the sink path, and in the capture walk -- before the
 // enumeration above made it possible to say the class was closed rather than
 // merely that no more instances had turned up.
-func activeTaint(sub *scopeFacts, st taintState, summaries summaryTables, decoderArgs regionIndex, kind readContext) (gradeSet, bool) {
+func activeTaint(sub *scopeFacts, st taintState, summaries summaryTables, reads, decoderArgs regionIndex, kind readContext) (gradeSet, bool) {
 	var best gradeSet
 	found := false
 	join := func(set gradeSet, node ast.Vertex) {
@@ -1510,7 +1511,6 @@ func activeTaint(sub *scopeFacts, st taintState, summaries summaryTables, decode
 		best.add(set)
 		found = true
 	}
-	reads := sub.readIndex(kind)
 	if kind == generatorOutput {
 		// Delegation always emits the inner stream. A surrounding yield
 		// can also emit its final result, unless only a target consumes it.

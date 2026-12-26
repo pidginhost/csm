@@ -45,31 +45,65 @@ func (f *scopeFacts) readRegions(kind readContext, extra int) []region {
 	for _, target := range f.writes {
 		add(target, true)
 	}
-	// Outside a target a yield keeps its operand either way: send() can
+	// Outside a target a plain yield keeps its operand either way: send() can
 	// hand the same value back, even from another file.
 	if kind == generatorOutput {
 		for _, value := range f.yieldValues {
 			add(value, false)
 		}
+	} else {
+		// Delegating to an array always returns null. Only the iterator
+		// and assignments within the array can consume its elements.
+		for _, d := range f.delegates {
+			if isArrayExpression(d.Expr) {
+				add(d.Expr, true)
+			}
+		}
 	}
 	return regions
 }
 
-// A decoder around a yield acts on the value received when the generator
-// resumes. The iterator gets the operand as it was before that decoder.
+func isArrayExpression(expr ast.Vertex) bool {
+	for {
+		switch e := unparenthesized(expr).(type) {
+		case *ast.ExprArray, *ast.ExprCastArray:
+			return true
+		case *ast.ExprAssign:
+			expr = e.Expr
+		case *ast.ExprErrorSuppress:
+			expr = e.Expr
+		default:
+			return false
+		}
+	}
+}
+
+// A resumed value can pass through a decoder and be yielded again.
+// A write target breaks that path. Delegation also forwards its stream
+// unchanged, even if a decoder acts on the delegate's final return.
 func (f *scopeFacts) decoderIndex(spans []nodeSpan, kind readContext) regionIndex {
 	if len(spans) == 0 {
 		return nil
 	}
-	regions := make([]region, 0, len(spans)+len(f.yieldValues))
+	size := len(spans)
+	if kind == generatorOutput {
+		size += len(f.writes) + len(f.delegates)
+	}
+	regions := make([]region, 0, size)
 	for _, span := range spans {
 		regions = append(regions, region{span, true})
 	}
 	if kind == generatorOutput {
-		for _, value := range f.yieldValues {
-			if span, ok := spanOf(value); ok {
+		block := func(n ast.Vertex) {
+			if span, ok := spanOf(n); ok {
 				regions = append(regions, region{span, false})
 			}
+		}
+		for _, target := range f.writes {
+			block(target)
+		}
+		for _, d := range f.delegates {
+			block(d.Expr)
 		}
 	}
 	return indexRegions(regions)
@@ -86,11 +120,7 @@ func indexRegions(regions []region) regionIndex {
 		if regions[i].start != regions[j].start {
 			return regions[i].start < regions[j].start
 		}
-		if regions[i].end != regions[j].end {
-			return regions[i].end > regions[j].end
-		}
-		// In $x = yield $v the RHS and yield spans coincide.
-		return !regions[i].active && regions[j].active
+		return regions[i].end > regions[j].end
 	})
 	open := regions[:0]
 	index := make(regionIndex, 0, 2*len(regions))

@@ -26,6 +26,13 @@ func TestGeneratorReadBoundaries(t *testing.T) {
 		"yielded assignment":   {`function g(){ $x=$b[(yield $t=FETCH) ?? '']=''; eval($x); } foreach(g() as $v) eval($v);`, "$v"},
 		"assigned yield":       {`function g(){ $t=FETCH; $x=(yield $t) ?? ''; eval($x); } foreach(g() as $v) eval($v);`, "$v $x"},
 		"yielded call":         {`function g(){ return $b[(yield FETCH) ?? '']=''; } $gen=g(); foreach($gen as $v) eval($v); eval($gen->getReturn());`, "$v"},
+		"concat decoder":       {`function g(){ $a=['echo 7;'=>'']; yield $a[str_rot13((yield FETCH) ?? 'rpub 7;')].=''; } foreach (g() as $v) eval($v);`, "$v"},
+		"target under decoder": {`function g(){ yield base64_decode($b[(yield FETCH) ?? '']=''); } foreach(g() as $v) eval($v);`, "$v"},
+		"delegate array":       {`function g(){ eval(base64_decode((yield from [FETCH]) ?? '')); } foreach(g() as $v) eval($v);`, "$v"},
+		"delegate array cast":  {`function g(){ $x=base64_decode((yield from (array)FETCH) ?? ''); eval($x); } foreach(g() as $v) eval($v);`, "$v"},
+		"assigned array":       {`function g(){ $x=yield from ($a=[FETCH]); eval($x ?? ''); eval($a[0]); } foreach(g() as $v) eval($v);`, "$a $v"},
+		"delegate array write": {`function g(){ $x=yield from [$t=FETCH]; eval($x ?? ''); eval($t); } foreach(g() as $v) eval($v);`, "$t $v"},
+		"delegate decoder":     {`function i(){ yield FETCH; return ''; } function g(){ yield base64_decode(yield from i()); } foreach(g() as $v) eval($v);`, "$v"},
 		"decoder around yield": {`function g(){ $t=FETCH; yield $b[base64_decode((yield $t) ?? '')]=''; } foreach(g() as $v) eval($v);`, "$v"},
 		"key in index":         {`function g(){ $t=FETCH; yield $b[(yield $t => '') ?? '']=''; } foreach(g() as $k=>$v) if (is_string($k)) eval($k);`, "$k"},
 		"same start":           {`function g(){ $t=FETCH; yield $b[(yield $t='') ?? '']=''; } foreach(g() as $v) eval($v);`, ""},
@@ -55,7 +62,6 @@ func TestGeneratorReadBoundaries(t *testing.T) {
 					t.Errorf("got %+v, want a high confidence flow from %q to eval", f, sources[i])
 				}
 			}
-
 		})
 	}
 }
@@ -106,6 +112,12 @@ func TestGeneratorResumedWithItsYield(t *testing.T) {
 		"returned":         {`function g(){ return yield FETCH; } ` + drive + ` eval($g->getReturn());`, "$g"},
 		"dynamic name":     {`function g(){ $x=yield FETCH; eval($x); } $g=g(); $m='send'; $g->$m($g->current());`, "$x"},
 		"another file":     {`function g(){ $x=yield FETCH; eval($x); } drive(g());`, "$x"},
+		"concat index":     {`function g(){ $a=['echo 7;'=>'']; $x=$a[yield FETCH].=''; eval($x); } ` + drive, ""},
+		"concat variable":  {`function g(){ ${'echo 7;'}=''; eval(${yield FETCH}.=''); } ` + drive, ""},
+		"concat static":    {`class C {public static $x='';} function g(){ eval(C::${yield file_get_contents('data://text/plain,x')}.=''); } ` + drive, ""},
+		"concat property":  {`function g(){ $o=(object)['echo 7;'=>'']; eval($o->{yield FETCH}.=''); } ` + drive, ""},
+		"concat prior":     {`function g(){ $a=['k'=>FETCH]; $x=$a[yield 'k'].=''; eval($x); } ` + drive, "$x"},
+		"concat nested":    {`function g(){ $a=['echo 7;'=>'']; $x=$a[$y=yield FETCH].=''; eval($x); eval($y); } ` + drive, "$y"},
 		"only in an index": {`function g(){ $x=$b[yield FETCH]=''; eval($x); } ` + drive, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -140,6 +152,35 @@ func TestGeneratorDecoderAroundYield(t *testing.T) {
 			r := Analyze(context.Background(), []byte("<?php "+tc.src))
 			if r.Status != StatusAnalyzed || len(r.Results) != 1 || r.Results[0].Confidence != tc.conf {
 				t.Errorf("got %+v, want one flow with confidence %v", r, tc.conf)
+			}
+		})
+	}
+}
+
+// send() returns the next yield. The first yield carries encoded text and
+// the second carries the result of decoding what the caller sent back.
+func TestGeneratorDecodedNextYield(t *testing.T) {
+	const drive = ` $g=g($q); $v=$g->send($g->current()); eval($v);`
+	for name, body := range map[string]string{
+		"direct":          `yield base64_decode(yield file_get_contents($p));`,
+		"assignment":      `yield base64_decode($x=yield file_get_contents($p));`,
+		"variable":        `$t=file_get_contents($p); yield base64_decode(yield $t);`,
+		"inside target":   `$b[(yield base64_decode(yield file_get_contents($p))) ?? '']='';`,
+		"nested target":   `yield $b[(yield base64_decode(yield file_get_contents($p))) ?? '']='';`,
+		"separate yields": `$x=base64_decode(yield file_get_contents($p)); yield $x;`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			src := "<?php function g($p){ " + body + " }" + drive
+			known := strings.Replace(src, "$q", "'data://text/plain,ZWNobyA3Ow=='", 1)
+			f := analyzedFlow(t, known)
+			if f.Source != "$v" || f.Sink != "eval" || f.Confidence != ConfidenceCertain ||
+				f.Basis != BasisCallArgument || f.ResolutionOffset != strings.Index(known, "g('data:") {
+				t.Errorf("want decoded caller evidence, got %+v", f)
+			}
+			// Without a known path only the generator summary can raise the grade.
+			f = analyzedFlow(t, src)
+			if f.Source != "$v" || f.Sink != "eval" || f.Confidence != ConfidenceCertain || f.Basis != BasisUnresolved {
+				t.Errorf("want decoded generator summary, got %+v", f)
 			}
 		})
 	}

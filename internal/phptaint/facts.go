@@ -455,6 +455,33 @@ func (v *factVisitor) ExprAssignConcat(n *ast.ExprAssignConcat) {
 		return
 	}
 	v.f.concats = append(v.f.concats, n)
+	// .= reads the previous contents. Indexes and dynamic names only
+	// select the destination, even when a yield supplies the name.
+	target := n.Var
+	for {
+		switch t := unparenthesized(target).(type) {
+		case *ast.ExprArrayDimFetch:
+			if t.Dim != nil {
+				v.f.writes = append(v.f.writes, t.Dim)
+			}
+			target = t.Var
+		case *ast.ExprPropertyFetch:
+			if propertyName(t.Prop) == "" {
+				v.f.writes = append(v.f.writes, t.Prop)
+			}
+			target = t.Var
+		case *ast.ExprStaticPropertyFetch:
+			v.f.writes = append(v.f.writes, t)
+			return
+		case *ast.ExprVariable:
+			if varName(t.Name) == "" {
+				v.f.writes = append(v.f.writes, t.Name)
+			}
+			return
+		default:
+			return
+		}
+	}
 }
 
 func (v *factVisitor) StmtReturn(n *ast.StmtReturn) {
