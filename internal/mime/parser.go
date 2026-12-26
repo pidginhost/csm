@@ -204,7 +204,7 @@ func extractMessage(hdrs textproto.MIMEHeader, body io.Reader, limits Limits, re
 			markPartial(result, noBoundaryReason)
 			return
 		}
-		extractEncodedMultipart(body, transferEncoding(hdrs, result), contentType.boundary, limits, result, totalSize, 0, mimeDepth)
+		extractEncodedMultipart(body, transferEncoding(hdrs, result), contentType, limits, result, totalSize, 0, mimeDepth)
 		return
 	}
 
@@ -629,14 +629,14 @@ const maxMIMENestingDepth = 16
 // extractEncodedMultipart recursively walks MIME parts, extracting attachments.
 // depth counts archive nesting (zip-in-zip), not MIME nesting: an archive
 // attached five multipart levels down is still archive depth 0.
-func extractEncodedMultipart(r io.Reader, cte, boundary string, limits Limits, result *ExtractionResult, totalSize *int64, depth, mimeDepth int) {
+func extractEncodedMultipart(r io.Reader, cte string, multipartType mediaHeader, limits Limits, result *ExtractionResult, totalSize *int64, depth, mimeDepth int) {
 	readers, readErr := transferReaders(cte, r, result)
 	if readErr != nil {
 		markPartial(result, fmt.Sprintf("could not decode multipart body: %v", readErr))
 	}
 	for _, reader := range readers {
 		body := &readErrRecorder{r: reader}
-		parseErr := extractMultipartNested(body, boundary, limits, result, totalSize, depth, mimeDepth)
+		parseErr := extractMultipartNested(body, multipartType, limits, result, totalSize, depth, mimeDepth)
 		// A closing MIME delimiter ends parsing before the transfer decoder has
 		// necessarily reported its error. Drain the bounded spool body (or this
 		// outer part only), including any epilogue, to finish the decoder.
@@ -650,7 +650,7 @@ func extractEncodedMultipart(r io.Reader, cte, boundary string, limits Limits, r
 	}
 }
 
-func extractMultipartNested(r io.Reader, boundary string, limits Limits, result *ExtractionResult, totalSize *int64, depth, mimeDepth int) error {
+func extractMultipartNested(r io.Reader, multipartType mediaHeader, limits Limits, result *ExtractionResult, totalSize *int64, depth, mimeDepth int) error {
 	if mimeDepth >= maxMIMENestingDepth {
 		result.Partial = true
 		if result.PartialReason == "" {
@@ -658,7 +658,11 @@ func extractMultipartNested(r io.Reader, boundary string, limits Limits, result 
 		}
 		return nil
 	}
-	mr := multipart.NewReader(r, boundary)
+	defaultType := "text/plain"
+	if multipartType.mediaType == "multipart/digest" {
+		defaultType = "message/rfc822" // RFC 2046 section 5.1.5
+	}
+	mr := multipart.NewReader(r, multipartType.boundary)
 	for {
 		part, err := mr.NextRawPart()
 		if err == io.EOF {
@@ -671,7 +675,7 @@ func extractMultipartNested(r io.Reader, boundary string, limits Limits, result 
 		hdrs := textproto.MIMEHeader(part.Header)
 		ct := firstHeader(hdrs, "Content-Type", result)
 		if ct == "" {
-			ct = "text/plain"
+			ct = defaultType
 		}
 		contentType := parseContentType(ct, result)
 		mediaType := contentType.mediaType
@@ -684,7 +688,7 @@ func extractMultipartNested(r io.Reader, boundary string, limits Limits, result 
 				continue
 			}
 			// Failure within one wrapper must not hide its outer siblings.
-			extractEncodedMultipart(part, transferEncoding(hdrs, result), contentType.boundary, limits, result, totalSize, depth, mimeDepth+1)
+			extractEncodedMultipart(part, transferEncoding(hdrs, result), contentType, limits, result, totalSize, depth, mimeDepth+1)
 			continue
 		}
 

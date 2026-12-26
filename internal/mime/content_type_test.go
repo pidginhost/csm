@@ -383,3 +383,22 @@ func TestRepeatedHeadersAreIncompleteScan(t *testing.T) {
 		}
 	}
 }
+
+func TestDigestPartsAreMessages(t *testing.T) {
+	inner := "Subject: fwd\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=B\r\n\r\n" + zipPart(t)
+	for _, headers := range []string{"", "Content-Type:\r\n", "Content-Description: one\r\n"} {
+		digest := "--D\r\n" + headers + "\r\n" + inner + "\r\n--D\r\nContent-Type: text/plain\r\n\r\nnote\r\n--D--\r\n"
+		for where, result := range parseBothWays(t, []string{"Content-Type: multipart/digest; boundary=D"}, digest) {
+			if got := partNames(result); !slices.Equal(got, []string{"unnamed_attachment", "x.zip", "run.exe"}) || result.Partial {
+				t.Errorf("%s %q: parts=%q partial=%v (%s)", where, headers, got, result.Partial, result.PartialReason)
+			}
+		}
+	}
+	// The default holds for direct parts only.
+	nested := "--D\r\nContent-Type: multipart/mixed; boundary=M\r\n\r\n--M\r\n\r\nhello\r\n--M--\r\n--D--\r\n"
+	for where, result := range parseBothWays(t, []string{"Content-Type: multipart/digest; boundary=D"}, nested) {
+		if len(result.Parts) != 0 || result.Partial {
+			t.Errorf("%s: parts=%q partial=%v (%s)", where, partNames(result), result.Partial, result.PartialReason)
+		}
+	}
+}
