@@ -3,6 +3,8 @@ package signatures
 import (
 	"strings"
 	"testing"
+
+	"github.com/pidginhost/csm/internal/yara"
 )
 
 // YARA Forge ships community rules of mixed quality. A rule whose condition is
@@ -55,7 +57,7 @@ func TestFilterDisabledRulesDropsSuppressedForgeRule(t *testing.T) {
 	content := []byte("rule Keep_Me { condition: true }\n" +
 		"rule ELCEEF_HTML_Smuggling_A : T1027 FILE\n{\n\tcondition:\n\t\ttrue\n}\n" +
 		"rule Keep_Me_Too { condition: true }\n")
-	got := string(filterDisabledRules(content, mergeDisabledRules(nil)))
+	got := string(yara.StripRules(content, mergeDisabledRules(nil)))
 	if strings.Contains(got, "ELCEEF_HTML_Smuggling_A") {
 		t.Error("suppressed Forge rule still present after filtering")
 	}
@@ -83,7 +85,7 @@ func TestFilterDisabledRulesRemovesBodyWhenBraceOnNextLine(t *testing.T) {
 	content := []byte("rule Keep_One { condition: true }\n" +
 		"rule Drop_Me : T1027 FILE\n{\n\tstrings:\n\t\t$a = \"x\"\n\tcondition:\n\t\t$a\n}\n" +
 		"rule Keep_Two { condition: true }\n")
-	got := string(filterDisabledRules(content, []string{"Drop_Me"}))
+	got := string(yara.StripRules(content, []string{"Drop_Me"}))
 	for _, leftover := range []string{"Drop_Me", "$a", "strings:"} {
 		if strings.Contains(got, leftover) {
 			t.Errorf("removed rule left %q behind: %q", leftover, got)

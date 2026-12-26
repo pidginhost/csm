@@ -12,6 +12,8 @@ csm update-rules          # download latest rules and reload the running daemon
 
 When the download completes, `csm update-rules` asks the daemon to reload through the control socket. If the daemon is not running, the next start picks the files up automatically. `kill -HUP $(pidof csm)` also reloads the rules.
 
+`csm update-rules` starts a worker of its own to read the download, so it needs root and systemd.
+
 In the Web UI, open the Rules page and click the Reload Rules button.
 
 ### Signed updates
@@ -22,6 +24,16 @@ Remote update URLs have two rules:
 
 - They must use https. A plain-http URL fails validation.
 - They must not point at localhost, loopback, link-local, unspecified, or RFC1918 / ULA private addresses.
+
+### How downloaded rules are read
+
+The root daemon never unpacks or parses downloaded rules. It verifies the signature first, then passes the download to an unprivileged [worker](service-confinement.md#what-a-worker-can-reach) without network access.
+
+- CSM writes `malware.yml` itself from the rules the worker returns. The installed file has the same rules as the published one, but it is written in JSON style, which YAML allows, and has no comments. Do not compare it with the published signature.
+- An update that brings the rules already installed leaves the file untouched.
+- A malformed or oversized download is refused, and so is one that the server compresses in transit. The installed rules stay.
+- CSM refuses updates that would take too much memory to compile.
+- If no worker can run, updates fail and the installed rules stay in use.
 
 ### Updates CSM refuses
 
@@ -292,12 +304,12 @@ CSM accepts only short tag tokens from the pointer. The update fails if the poin
 1. CSM resolves the latest YARA Forge version from the mirror pointer. It falls back to GitHub only when no pointer is published.
 2. If the version differs from the installed one, CSM downloads the ZIP for the configured tier from `yara_forge.download_url`, and its detached signature.
 3. CSM verifies the download against `signatures.signing_key`.
-4. CSM filters out any rules listed in `disabled_rules`.
+4. A worker unpacks the ZIP and filters out any rules listed in `disabled_rules`. CSM rejects the result if a disabled rule remains.
 5. CSM compile-tests the rules with YARA-X before installing. With worker mode enabled, this happens in the compile unit.
 6. CSM atomically replaces the previous Forge rules file.
 7. CSM reloads the YARA scanner.
 
-The Forge fetcher never overwrites custom rules in `malware.yar`.
+Downloaded Forge rules cannot include other files, even with the YARA worker turned off. The Forge fetcher never overwrites custom rules in `malware.yar`.
 
 ## How Rules Avoid False Positives
 

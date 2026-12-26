@@ -52,9 +52,15 @@ func FuzzParsedReplies(f *testing.F) {
 	f.Add([]byte(`{"errors":[{"detail":"\u0085"}]}`))
 	f.Add([]byte(`{"ip":"192.0.2.1\n","score":-5,"ttl_sec":-9} trailing`))
 	f.Add([]byte(`{"name":"\u202e","entities":[{"roles":["abuse"],"vcardArray":["vcard",[["fn"],[[],1,2,3],["fn",{},"text",7],["fn",{},"text","Org"]]]}]}`))
+	f.Add([]byte(`{"version":7,"entries":[` + scoredEntryJSON + `]}`))
+	f.Add([]byte(`{"from_version":7,"to_version":8,"added":[],"removed":["192.0.2.2"],"changed":[` + scoredEntryJSON + `]}`))
+	f.Add([]byte("version: 2\nrules:\n  - name: a\n    patterns: [\"<?php\", !!binary /w==]\n    regex_pairs: [{first: a, second: b}]\n"))
+	f.Add([]byte("rules: [{name: \"\\u2028 a\\x85\", patterns: []}]\n"))
+	f.Add([]byte(`{"tag_name":"20260705"}`))
+	f.Add(forgeZip(f, "rules.yar", []byte("rule a { condition: true }\nrule b { condition: true }\n")))
 	f.Fuzz(func(t *testing.T, body []byte) {
 		for _, kind := range Kinds() {
-			reply, err := Parse(Request{Kind: kind, IP: "192.0.2.1"}, bytes.NewReader(body))
+			reply, err := Parse(Request{Kind: kind, IP: "192.0.2.1", Asset: "rules.yar", Disabled: []string{"b"}}, bytes.NewReader(body))
 			if err != nil {
 				continue
 			}
@@ -79,7 +85,14 @@ var replies = map[Kind]func(io.Reader) error{
 		_, err := RspamdScore(context.Background(), "192.0.2.1", r)
 		return err
 	},
-	KindRDAP: func(r io.Reader) error { _, err := RDAP(context.Background(), r); return err },
+	KindRDAP:       func(r io.Reader) error { _, err := RDAP(context.Background(), r); return err },
+	KindScoredList: func(r io.Reader) error { _, err := ReadScoredList(context.Background(), r); return err },
+	KindRules:      func(r io.Reader) error { _, err := Rules(context.Background(), r); return err },
+	KindRelease:    func(r io.Reader) error { _, err := ReleaseTag(context.Background(), r); return err },
+	KindForge: func(r io.Reader) error {
+		_, _, err := ForgeRules(context.Background(), "rules.yar", []string{"b"}, r)
+		return err
+	},
 }
 
 // Whatever a worker replies, only canonical and bounded records come back.
@@ -94,6 +107,10 @@ func FuzzWorkerReplies(f *testing.F) {
 	f.Add([]byte(`{"ip":"192.0.2.1","score":-7} {}`))
 	f.Add([]byte(`{"name":"NET","org":"Example","country":"RO"}`))
 	f.Add([]byte(`null`))
+	f.Add([]byte("7 0 0\n= 192.0.2.1 80 2026-01-02T03:04:05Z spam,bruteforce\n- 192.0.2.2\n"))
+	f.Add([]byte(`{"version":1,"rules":[{"name":"a"}]}`))
+	f.Add([]byte("1\nrule a { condition: true }\n"))
+	f.Add([]byte(`{"tag":"v1"}`))
 	f.Fuzz(func(t *testing.T, reply []byte) {
 		SetReader(&fixedReader{reply: string(reply)})
 		ctx := context.Background()
@@ -123,6 +140,41 @@ func FuzzWorkerReplies(f *testing.F) {
 		}
 		if rdap, err := RDAP(ctx, nil); err != nil && rdap != (RDAPReply{}) || checkTexts(rdap.Name, rdap.Country, rdap.Org) != nil {
 			t.Fatalf("%+v from %q, %v", rdap, reply, err)
+		}
+		list, listErr := ReadScoredList(ctx, nil)
+		if n := len(list.Entries) + len(list.Added) + len(list.Changed) + len(list.Removed); listErr != nil && n != 0 || listErr == nil && n != bytes.Count(reply, []byte("\n"))-1 {
+			t.Fatalf("%d list records from %q, %v", n, reply, listErr)
+		}
+		rules, rulesErr := Rules(ctx, nil)
+		if (rulesErr == nil) != (len(rules.Rules) > 0) {
+			t.Fatalf("%+v from %q, %v", rules, reply, rulesErr)
+		}
+		text, count, forgeErr := ForgeRules(ctx, "rules.yar", nil, nil)
+		if forgeErr != nil && (text != nil || count != 0) || forgeErr == nil && !bytes.HasSuffix(reply, text) || count < 0 {
+			t.Fatalf("%q, %d from %q, %v", text, count, reply, forgeErr)
+		}
+		tag, tagErr := ReleaseTag(ctx, nil)
+		if (tagErr == nil) != (tag != "") || checkTexts(tag) != nil {
+			t.Fatalf("tag %q from %q, %v", tag, reply, tagErr)
+		}
+	})
+}
+
+func FuzzForgeArchive(f *testing.F) {
+	asset := "packages/core/yara-rules-core.yar"
+	rules := []byte("rule a {\n  condition: true\n}\n")
+	valid := forgeZip(f, asset, rules)
+	f.Add(valid, rules)
+	f.Add(valid[:len(valid)-8], []byte{})
+	f.Add(bytes.Replace(valid, []byte("rule"), []byte("RULE"), 1), rules)
+	f.Add(forgeZip(f, "../"+asset, rules), rules)
+	f.Add([]byte{}, []byte{})
+	f.Fuzz(func(t *testing.T, raw, content []byte) {
+		if data, err := forgeExtract(raw, asset); err != nil && data != nil || len(data) > maxLargeReply {
+			t.Fatalf("%d bytes with error %v", len(data), err)
+		}
+		if data, err := forgeExtract(forgeZip(t, asset, content), asset); err != nil || !bytes.Equal(data, content) {
+			t.Fatalf("%q came back as %q: %v", content, data, err)
 		}
 	})
 }

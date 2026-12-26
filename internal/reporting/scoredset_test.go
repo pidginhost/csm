@@ -63,7 +63,7 @@ func signDiff(t *testing.T, d ScoredDiff) (payload, sig []byte, pubHex string) {
 func openDiffForApply(t *testing.T, d ScoredDiff) VerifiedScoredDiff {
 	t.Helper()
 	payload, sig, pub := signDiff(t, d)
-	got, err := OpenDiff(payload, sig, pub)
+	got, err := OpenDiff(t.Context(), payload, sig, pub)
 	if err != nil {
 		t.Fatalf("open diff: %v", err)
 	}
@@ -72,7 +72,7 @@ func openDiffForApply(t *testing.T, d ScoredDiff) VerifiedScoredDiff {
 
 func TestOpenSnapshotVerifies(t *testing.T) {
 	payload, sig, pub := signSnap(t, sampleSnapshot())
-	got, err := OpenSnapshot(payload, sig, pub)
+	got, err := OpenSnapshot(t.Context(), payload, sig, pub)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -85,14 +85,14 @@ func TestOpenSnapshotRejectsTamper(t *testing.T) {
 	payload, sig, pub := signSnap(t, sampleSnapshot())
 	bad := append([]byte(nil), payload...)
 	bad[len(bad)/2] ^= 0xff
-	if _, err := OpenSnapshot(bad, sig, pub); err != ErrSetSignature {
+	if _, err := OpenSnapshot(t.Context(), bad, sig, pub); err != ErrSetSignature {
 		t.Fatalf("got %v, want ErrSetSignature", err)
 	}
 }
 
 func TestOpenSnapshotRejectsUnsignedInvalidJSONBeforeDecode(t *testing.T) {
 	_, sig, pub := signSnap(t, sampleSnapshot())
-	if _, err := OpenSnapshot([]byte("{not-json"), sig, pub); err != ErrSetSignature {
+	if _, err := OpenSnapshot(t.Context(), []byte("{not-json"), sig, pub); err != ErrSetSignature {
 		t.Fatalf("got %v, want ErrSetSignature", err)
 	}
 }
@@ -100,7 +100,7 @@ func TestOpenSnapshotRejectsUnsignedInvalidJSONBeforeDecode(t *testing.T) {
 func TestOpenSnapshotRejectsWrongKey(t *testing.T) {
 	payload, sig, _ := signSnap(t, sampleSnapshot())
 	otherPub, _, _ := ed25519.GenerateKey(rand.Reader)
-	if _, err := OpenSnapshot(payload, sig, hex.EncodeToString(otherPub)); err != ErrSetSignature {
+	if _, err := OpenSnapshot(t.Context(), payload, sig, hex.EncodeToString(otherPub)); err != ErrSetSignature {
 		t.Fatalf("got %v, want ErrSetSignature", err)
 	}
 }
@@ -131,7 +131,7 @@ func TestOpenSnapshotRejectsMalformedEntries(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			sig, pub := signRawSet(t, tt.payload)
-			if _, err := OpenSnapshot(tt.payload, sig, pub); err != ErrSetInvalid {
+			if _, err := OpenSnapshot(t.Context(), tt.payload, sig, pub); err != ErrSetInvalid {
 				t.Fatalf("got %v, want ErrSetInvalid", err)
 			}
 		})
@@ -144,7 +144,7 @@ func TestOpenSnapshotRejectsNonCanonical(t *testing.T) {
 	noncanon := []byte(`{"version":1,"entries":[{"ip":"203.0.113.9","score":10,"classes":["bruteforce"],"last_seen":"2023-11-14T22:13:20Z"},{"ip":"198.51.100.7","score":20,"classes":["php_relay"],"last_seen":"2023-11-14T22:13:20Z"}]}`)
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
 	sig := ed25519.Sign(priv, noncanon)
-	if _, err := OpenSnapshot(noncanon, sig, hex.EncodeToString(pub)); err != ErrSetInvalid {
+	if _, err := OpenSnapshot(t.Context(), noncanon, sig, hex.EncodeToString(pub)); err != ErrSetInvalid {
 		t.Fatalf("got %v, want ErrSetInvalid", err)
 	}
 }
@@ -186,7 +186,7 @@ func TestOpenDiffVerifiesAndNormalizes(t *testing.T) {
 			LastSeen: setTS,
 		}},
 	})
-	got, err := OpenDiff(payload, sig, pub)
+	got, err := OpenDiff(t.Context(), payload, sig, pub)
 	if err != nil {
 		t.Fatalf("open diff: %v", err)
 	}
@@ -217,7 +217,7 @@ func TestOpenDiffRejectsNonCanonical(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			sig, pub := signRawSet(t, tt.payload)
-			if _, err := OpenDiff(tt.payload, sig, pub); err != ErrSetInvalid {
+			if _, err := OpenDiff(t.Context(), tt.payload, sig, pub); err != ErrSetInvalid {
 				t.Fatalf("got %v, want ErrSetInvalid", err)
 			}
 		})
@@ -258,7 +258,7 @@ func TestOpenDiffRejectsInvalidEntries(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			sig, pub := signRawSet(t, tt.payload)
-			if _, err := OpenDiff(tt.payload, sig, pub); err != ErrSetInvalid {
+			if _, err := OpenDiff(t.Context(), tt.payload, sig, pub); err != ErrSetInvalid {
 				t.Fatalf("got %v, want ErrSetInvalid", err)
 			}
 		})
@@ -372,7 +372,7 @@ func TestOpenSnapshotRejectsVersionZero(t *testing.T) {
 	// so a hostile endpoint cannot pin the node to perpetual cold pulls.
 	payload := []byte(`{"version":0,"entries":[{"ip":"203.0.113.5","score":80,"classes":["bruteforce"],"last_seen":"2023-11-14T22:13:20Z"}]}`)
 	sig, pub := signRawSet(t, payload)
-	if _, err := OpenSnapshot(payload, sig, pub); err != ErrSetInvalid {
+	if _, err := OpenSnapshot(t.Context(), payload, sig, pub); err != ErrSetInvalid {
 		t.Fatalf("got %v, want ErrSetInvalid for version 0", err)
 	}
 }
@@ -422,7 +422,7 @@ func TestSpamSnapshotVerifies(t *testing.T) {
 		{IP: "203.0.113.5", Score: 70, Classes: []Class{ClassSpam, ClassBruteforce}, LastSeen: setTS},
 		{IP: "198.51.100.7", Score: 40, Classes: []Class{ClassSpam}, LastSeen: setTS},
 	}})
-	got, err := OpenSnapshot(payload, sig, pub)
+	got, err := OpenSnapshot(t.Context(), payload, sig, pub)
 	if err != nil {
 		t.Fatalf("open snapshot with spam: %v", err)
 	}
@@ -438,12 +438,12 @@ func TestSpamSnapshotVerifies(t *testing.T) {
 
 	unknown := []byte(`{"version":9,"entries":[{"ip":"203.0.113.5","score":70,"classes":["phishing"],"last_seen":"2023-11-14T22:13:20Z"}]}`)
 	usig, upub := signRawSet(t, unknown)
-	if _, err = OpenSnapshot(unknown, usig, upub); err != ErrSetInvalid {
+	if _, err = OpenSnapshot(t.Context(), unknown, usig, upub); err != ErrSetInvalid {
 		t.Fatalf("unknown class: got %v, want ErrSetInvalid", err)
 	}
 
 	osig, opub := signRawSet(t, []byte(scoredSnapshotGolden))
-	old, err := OpenSnapshot([]byte(scoredSnapshotGolden), osig, opub)
+	old, err := OpenSnapshot(t.Context(), []byte(scoredSnapshotGolden), osig, opub)
 	if err != nil {
 		t.Fatalf("old-class snapshot: %v", err)
 	}
@@ -478,12 +478,12 @@ func TestSpamDiffApplies(t *testing.T) {
 
 	unknown := []byte(`{"from_version":2,"to_version":3,"added":[{"ip":"203.0.113.9","score":50,"classes":["phishing"],"last_seen":"2023-11-14T22:13:20Z"}],"removed":[],"changed":[]}`)
 	usig, upub := signRawSet(t, unknown)
-	if _, err = OpenDiff(unknown, usig, upub); err != ErrSetInvalid {
+	if _, err = OpenDiff(t.Context(), unknown, usig, upub); err != ErrSetInvalid {
 		t.Fatalf("unknown class: got %v, want ErrSetInvalid", err)
 	}
 
 	osig, opub := signRawSet(t, []byte(scoredDiffGolden))
-	oldDiff, err := OpenDiff([]byte(scoredDiffGolden), osig, opub)
+	oldDiff, err := OpenDiff(t.Context(), []byte(scoredDiffGolden), osig, opub)
 	if err != nil {
 		t.Fatalf("old-class diff: %v", err)
 	}

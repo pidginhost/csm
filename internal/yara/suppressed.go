@@ -49,6 +49,16 @@ func StripRules(content []byte, names []string) []byte {
 	return filtered
 }
 
+func disabledNames(names []string) map[string]bool {
+	drop := make(map[string]bool, len(names))
+	for _, name := range names {
+		if name = strings.ToLower(strings.TrimSpace(name)); name != "" {
+			drop[name] = true
+		}
+	}
+	return drop
+}
+
 // stripRules also counts removed declarations so a deliberately empty set
 // remains distinguishable from a missing or empty rule file.
 func stripRules(content []byte, names []string) ([]byte, int) {
@@ -56,12 +66,7 @@ func stripRules(content []byte, names []string) ([]byte, int) {
 		return content, 0
 	}
 
-	drop := make(map[string]bool, len(names))
-	for _, name := range names {
-		if name = strings.ToLower(strings.TrimSpace(name)); name != "" {
-			drop[name] = true
-		}
-	}
+	drop := disabledNames(names)
 	if len(drop) == 0 {
 		return content, 0
 	}
@@ -69,13 +74,13 @@ func stripRules(content []byte, names []string) ([]byte, int) {
 	var result []byte
 	kept := 0
 	removed := 0
-	for _, rule := range sourceRules(content) {
+	walkSourceRules(content, func(rule sourceRule) {
 		if drop[strings.ToLower(rule.name)] {
 			removed++
 			result = append(result, content[kept:rule.start]...)
 			kept = rule.end
 		}
-	}
+	})
 	if kept == 0 {
 		return content, 0
 	}
@@ -91,21 +96,43 @@ type sourceRule struct {
 // uses the same boundaries as stripping, including modifiers and compact files.
 func RuleNames(content []byte) []string {
 	var names []string
-	for _, rule := range sourceRules(content) {
+	walkSourceRules(content, func(rule sourceRule) {
 		names = append(names, rule.name)
-	}
+	})
 	return names
 }
 
-// sourceRules locates complete rule bodies without interpreting conditions.
-// Counting source braces or removing whole lines can silently erase a neighbor:
-// braces also occur in strings, comments, regexes and hex patterns.
-func sourceRules(content []byte) []sourceRule {
-	var rules []sourceRule
+// RuleCount returns zero if a Forge reply still contains a disabled
+// declaration or needs another source file. Do not collect an untrusted
+// list of rule names in memory.
+func RuleCount(content []byte, disabled ...string) int {
+	drop := disabledNames(disabled)
+	count := 0
+	foundDisabled := false
+	complete := walkSourceRules(content, func(rule sourceRule) {
+		if drop[strings.ToLower(rule.name)] {
+			foundDisabled = true
+		}
+		count++
+	})
+	if !complete || foundDisabled {
+		return 0
+	}
+	return count
+}
+
+// walkSourceRules visits complete rule bodies and reports whether the source
+// is self-contained. Local rules can include files. A downloaded tier must
+// stand alone even when the operator compiles it in process.
+func walkSourceRules(content []byte, visit func(sourceRule)) bool {
+	standalone := true
 	start := -1
 	for pos := 0; pos < len(content); {
 		token, from, end := yaraToken(content, pos)
 		pos = end
+		if token == "include" {
+			standalone = false
+		}
 		if token == "private" || token == "global" {
 			if start < 0 {
 				start = from
@@ -122,20 +149,20 @@ func sourceRules(content []byte) []sourceRule {
 		name, _, next := yaraToken(content, pos)
 		pos = next
 		if !yaraIdentifier(name) {
-			break
+			return false
 		}
 		token, _, pos = yaraToken(content, pos)
 		if token == ":" {
 			token, _, pos = yaraToken(content, pos)
 			if !yaraIdentifier(token) {
-				break
+				return false
 			}
 			for yaraIdentifier(token) {
 				token, _, pos = yaraToken(content, pos)
 			}
 		}
 		if token != "{" {
-			break
+			return false
 		}
 		depth := 1
 		for pos < len(content) && depth > 0 {
@@ -149,12 +176,12 @@ func sourceRules(content []byte) []sourceRule {
 		}
 		// Leave malformed source intact so compilation still reports it.
 		if depth != 0 {
-			break
+			return false
 		}
-		rules = append(rules, sourceRule{name: name, start: start, end: pos})
+		visit(sourceRule{name: name, start: start, end: pos})
 		start = -1
 	}
-	return rules
+	return standalone
 }
 
 // yaraToken skips trivia and consumes quoted/regex literals as single tokens.

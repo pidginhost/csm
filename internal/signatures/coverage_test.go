@@ -365,54 +365,6 @@ func TestFetchSignatureDialFailure(t *testing.T) {
 	}
 }
 
-// --- forgeExtractYar (pure ZIP code) ----------------------------------
-
-func TestForgeExtractYarFindsAsset(t *testing.T) {
-	var buf bytes.Buffer
-	zw := zip.NewWriter(&buf)
-	f, createErr := zw.Create("packages/core/yara-rules-core.yar")
-	if createErr != nil {
-		t.Fatal(createErr)
-	}
-	ruleContent := []byte("rule core_rule_1 { condition: true }\n")
-	if _, writeErr := f.Write(ruleContent); writeErr != nil {
-		t.Fatal(writeErr)
-	}
-	if closeErr := zw.Close(); closeErr != nil {
-		t.Fatal(closeErr)
-	}
-
-	got, err := forgeExtractYar(buf.Bytes(), "packages/core/yara-rules-core.yar")
-	if err != nil {
-		t.Fatalf("forgeExtractYar: %v", err)
-	}
-	if !bytes.Equal(got, ruleContent) {
-		t.Errorf("got %q, want %q", got, ruleContent)
-	}
-}
-
-func TestForgeExtractYarAssetNotFound(t *testing.T) {
-	var buf bytes.Buffer
-	zw := zip.NewWriter(&buf)
-	f, _ := zw.Create("other/path.yar")
-	_, _ = f.Write([]byte("x"))
-	if err := zw.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	_, err := forgeExtractYar(buf.Bytes(), "packages/core/yara-rules-core.yar")
-	if err == nil || !strings.Contains(err.Error(), "not found") {
-		t.Errorf("err = %v, want not found", err)
-	}
-}
-
-func TestForgeExtractYarInvalidZip(t *testing.T) {
-	_, err := forgeExtractYar([]byte("not a zip"), "packages/core/yara-rules-core.yar")
-	if err == nil {
-		t.Fatal("invalid ZIP should error")
-	}
-}
-
 // --- ForgeUpdate / forgeLatestTag / forgeDownload ---------------------
 //
 // forge.go talks to hardcoded api.github.com and github.com URLs via
@@ -663,14 +615,14 @@ rule drop_me { condition: false }
 	}
 }
 
-// --- filterDisabledRules more branches --------------------------------
+// --- StripRules more branches --------------------------------
 
 func TestFilterDisabledRulesMultipleRulesOnOneLine(t *testing.T) {
 	content := []byte(`rule keep_me { condition: true }
 rule drop_me { condition: false }
 rule also_keep { strings: $a = "x" condition: $a }
 `)
-	got := filterDisabledRules(content, []string{"drop_me"})
+	got := yara.StripRules(content, []string{"drop_me"})
 	if bytes.Contains(got, []byte("drop_me")) {
 		t.Errorf("drop_me should be filtered out:\n%s", got)
 	}
@@ -682,29 +634,29 @@ rule also_keep { strings: $a = "x" condition: $a }
 	}
 }
 
-// --- extractRuleName more branches ------------------------------------
+// --- RuleNameFromLine more branches ------------------------------------
 
 func TestExtractRuleNameWithColon(t *testing.T) {
-	if got := extractRuleName("rule my_rule : tag1"); got != "my_rule" {
+	if got := yara.RuleNameFromLine("rule my_rule : tag1"); got != "my_rule" {
 		t.Errorf("got %q, want my_rule", got)
 	}
 }
 
 func TestExtractRuleNameWithBrace(t *testing.T) {
-	if got := extractRuleName("rule my_rule{"); got != "my_rule" {
+	if got := yara.RuleNameFromLine("rule my_rule{"); got != "my_rule" {
 		t.Errorf("got %q, want my_rule", got)
 	}
 }
 
 func TestExtractRuleNameNoWhitespace(t *testing.T) {
 	// The whole rest of the string is the name.
-	if got := extractRuleName("rule only_name"); got != "only_name" {
+	if got := yara.RuleNameFromLine("rule only_name"); got != "only_name" {
 		t.Errorf("got %q, want only_name", got)
 	}
 }
 
 func TestExtractRuleNameNotARule(t *testing.T) {
-	if got := extractRuleName("import \"pe\""); got != "" {
+	if got := yara.RuleNameFromLine("import \"pe\""); got != "" {
 		t.Errorf("got %q, want empty", got)
 	}
 }

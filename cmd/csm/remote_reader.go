@@ -43,7 +43,7 @@ func withRemoteReader(download func()) {
 		stop, err = installRemoteReader(binary)
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Downloaded lists cannot be read: %v\n", err)
+		fmt.Fprintf(os.Stderr, "Downloads cannot be read: %v\n", err)
 		os.Exit(1)
 	}
 	defer stop()

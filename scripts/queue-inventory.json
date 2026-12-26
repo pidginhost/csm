@@ -4393,7 +4393,7 @@
       "rows": [
         "remote_parse.requests"
       ],
-      "bounds": "One parse RPC at a time per kind of reply; lock waiters have no fixed global cap. A body is bounded by its kind's limit and a reply by 32 MiB.",
+      "bounds": "One parse RPC at a time per kind of reply; lock waiters have no fixed global cap. A body is bounded by its kind's limit and a reply by 64 MiB.",
       "publication": [
         {
           "package": "github.com/pidginhost/csm/internal/parseworker",

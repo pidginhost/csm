@@ -1,9 +1,8 @@
 package signatures
 
 import (
-	"archive/zip"
 	"bytes"
-	"encoding/json"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +14,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/atomicio"
+	"github.com/pidginhost/csm/internal/remotedata"
 	"github.com/pidginhost/csm/internal/yara"
 )
 
@@ -22,11 +22,6 @@ const (
 	forgeReleasesURL = "https://api.github.com/repos/YARAHQ/yara-forge/releases/latest"
 	forgeHTTPTimeout = 30 * time.Second
 	forgeMaxZIPSize  = 20 * 1024 * 1024
-	// forgeMaxYarSize caps the decompressed size of a single .yar entry. The
-	// compressed ZIP is bounded by forgeMaxZIPSize, but a zip bomb (or a
-	// compromised CDN / signing key) can encode a far larger decompressed
-	// payload; the full ruleset tier is a few MiB, so 64 MiB is generous.
-	forgeMaxYarSize = 64 * 1024 * 1024
 )
 
 var forgeTierAsset = map[string]string{
@@ -88,14 +83,10 @@ func ForgeUpdateFromURL(rulesDir, tier, currentVersion, signingKey, downloadURL 
 	}
 
 	assetPath := forgeTierAsset[tier]
-	yarContent, err := forgeExtractYar(zipData, assetPath)
+	yarContent, ruleCount, err := remotedata.ForgeRules(context.Background(), assetPath, mergeDisabledRules(disabledRules), bytes.NewReader(zipData))
 	if err != nil {
 		return "", 0, fmt.Errorf("extracting YARA Forge rules: %w", err)
 	}
-
-	yarContent = filterDisabledRules(yarContent, mergeDisabledRules(disabledRules))
-
-	ruleCount = countRules(yarContent)
 
 	outFile := filepath.Join(rulesDir, fmt.Sprintf("yara-forge-%s.yar", tier))
 	outFileExisted := false
@@ -225,8 +216,7 @@ func forgeLatestTagFromMirror(downloadURL, tier string) (string, error) {
 		return "", errForgePointerAbsent
 	}
 
-	client := &http.Client{Timeout: forgeHTTPTimeout}
-	resp, err := client.Get(pointerURL)
+	resp, err := get(context.Background(), pointerURL, forgeHTTPTimeout)
 	if err != nil {
 		return "", err
 	}
@@ -276,8 +266,7 @@ func forgeResolveLatestTag(downloadURL, tier string) (string, error) {
 }
 
 func forgeLatestTag() (string, error) {
-	client := &http.Client{Timeout: forgeHTTPTimeout}
-	resp, err := client.Get(forgeReleasesURL)
+	resp, err := get(context.Background(), forgeReleasesURL, forgeHTTPTimeout)
 	if err != nil {
 		return "", err
 	}
@@ -287,19 +276,9 @@ func forgeLatestTag() (string, error) {
 		return "", fmt.Errorf("GitHub API returned %d", resp.StatusCode)
 	}
 
-	var release struct {
-		TagName string `json:"tag_name"`
-	}
-	data, err := readForgeReply(resp.Body, 1<<20)
+	tag, err := remotedata.ReleaseTag(context.Background(), resp.Body)
 	if err != nil {
 		return "", fmt.Errorf("reading release JSON: %w", err)
-	}
-	if err := json.Unmarshal(data, &release); err != nil {
-		return "", fmt.Errorf("parsing release JSON: %w", err)
-	}
-	tag := strings.TrimSpace(release.TagName)
-	if tag == "" {
-		return "", fmt.Errorf("empty tag_name in release")
 	}
 	return tag, nil
 }
@@ -316,8 +295,7 @@ func readForgeReply(r io.Reader, limit int64) ([]byte, error) {
 }
 
 func forgeDownload(url string) ([]byte, error) {
-	client := &http.Client{Timeout: forgeHTTPTimeout}
-	resp, err := client.Get(url)
+	resp, err := get(context.Background(), url, forgeHTTPTimeout)
 	if err != nil {
 		return nil, err
 	}
@@ -332,49 +310,4 @@ func forgeDownload(url string) ([]byte, error) {
 		return nil, fmt.Errorf("reading response: %w", err)
 	}
 	return data, nil
-}
-
-func forgeExtractYar(zipData []byte, assetPath string) ([]byte, error) {
-	reader, err := zip.NewReader(bytes.NewReader(zipData), int64(len(zipData)))
-	if err != nil {
-		return nil, fmt.Errorf("opening ZIP: %w", err)
-	}
-
-	for _, f := range reader.File {
-		if f.Name == assetPath {
-			rc, err := f.Open()
-			if err != nil {
-				return nil, fmt.Errorf("opening %s in ZIP: %w", assetPath, err)
-			}
-			defer rc.Close()
-			data, err := io.ReadAll(io.LimitReader(rc, forgeMaxYarSize+1))
-			if err != nil {
-				return nil, fmt.Errorf("reading %s: %w", assetPath, err)
-			}
-			if len(data) > forgeMaxYarSize {
-				return nil, fmt.Errorf("%s exceeds decompressed size limit of %d bytes", assetPath, forgeMaxYarSize)
-			}
-			return data, nil
-		}
-	}
-	return nil, fmt.Errorf("asset %s not found in ZIP", assetPath)
-}
-
-func filterDisabledRules(content []byte, disabled []string) []byte {
-	return yara.StripRules(content, disabled)
-}
-
-func extractRuleName(line string) string {
-	return yara.RuleNameFromLine(line)
-}
-
-func countRules(content []byte) int {
-	count := 0
-	for _, line := range strings.Split(string(content), "\n") {
-		trimmed := strings.TrimSpace(line)
-		if extractRuleName(trimmed) != "" {
-			count++
-		}
-	}
-	return count
 }

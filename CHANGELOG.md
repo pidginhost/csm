@@ -11,6 +11,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Security
 
+- CSM reads downloaded central lists and signature rules in a locked-down process instead of as root. `csm update-rules` now needs root and systemd.
+- CSM refuses YARA Forge updates that refer to other files.
 - CSM now detects short bursts of URL scanning that fall between two scans.
 - CSM now finds hidden links anywhere in large WordPress posts and settings, not only near the start or end.
 

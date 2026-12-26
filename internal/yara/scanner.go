@@ -265,10 +265,11 @@ func Available() bool {
 // Returns nil if compilation succeeds, error otherwise.
 // Used by the Forge fetcher to validate downloaded rules before installing.
 func TestCompile(source string) error {
-	compiled, err := CompileSources([]Source{{Name: "source", Text: []byte(source)}})
+	compiled, err := CompileIsolatedSources([]Source{{Name: "source", Text: []byte(source)}})
 	if err != nil {
 		return err
 	}
+	defer compiled.Destroy()
 	if compiled.Count() == 0 {
 		return fmt.Errorf("no rules compiled from source")
 	}

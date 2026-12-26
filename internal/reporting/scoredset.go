@@ -2,14 +2,17 @@ package reporting
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io"
 	"net"
+	"slices"
 	"sort"
 	"time"
+
+	"github.com/pidginhost/csm/internal/remotedata"
 )
 
 // This is the node consume side of the signed scored-set. The encoding here
@@ -56,6 +59,7 @@ type VerifiedScoredDiff struct {
 	verified bool
 }
 
+// maxScoredClasses in internal/remotedata counts these.
 func knownClass(c Class) bool {
 	switch c {
 	case ClassBruteforce, ClassPHPRelay, ClassCredentialStuffing, ClassBadASNEgress, ClassSpam:
@@ -244,66 +248,102 @@ func VerifyScoredSet(payload, sig []byte, pubHex string) error {
 	return nil
 }
 
-func decodeStrict(b []byte, v any) error {
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(v); err != nil {
-		return err
+// readSignedList verifies sig over payload and has a worker parse it. Nothing
+// in the bytes is looked at before the signature is checked.
+func readSignedList(ctx context.Context, payload, sig []byte, pubHex string) (remotedata.ScoredList, error) {
+	if err := VerifyScoredSet(payload, sig, pubHex); err != nil {
+		return remotedata.ScoredList{}, err
 	}
-	var extra struct{}
-	if err := dec.Decode(&extra); err != io.EOF {
-		if err == nil {
-			return ErrSetInvalid
-		}
-		return err
+	list, err := remotedata.ReadScoredList(ctx, bytes.NewReader(payload))
+	if errors.Is(err, remotedata.ErrRefused) {
+		return list, ErrSetInvalid
 	}
-	return nil
+	return list, err
 }
 
-// OpenSnapshot verifies sig over payload, then decodes and canonical-checks the
-// snapshot. Verification happens before any structural trust is placed in the
-// bytes.
-func OpenSnapshot(payload, sig []byte, pubHex string) (ScoredSnapshot, error) {
-	if err := VerifyScoredSet(payload, sig, pubHex); err != nil {
-		return ScoredSnapshot{}, err
+// Do not normalize records before comparing them. ApplyDiff uses the
+// returned IP strings as map keys, including for removals.
+func scoredEntries(in []remotedata.ScoredEntry) ([]ScoredEntry, bool) {
+	out := make([]ScoredEntry, len(in))
+	for i, e := range in {
+		out[i] = ScoredEntry{IP: e.IP, Score: e.Score, LastSeen: e.LastSeen, Classes: make([]Class, len(e.Classes))}
+		for j, c := range e.Classes {
+			out[i].Classes[j] = Class(c)
+		}
+		ce, ok := canonicalScoredEntry(out[i])
+		if !ok || ce.IP != e.IP || ce.LastSeen != e.LastSeen || !slices.Equal(ce.Classes, out[i].Classes) ||
+			i > 0 && in[i-1].IP >= e.IP {
+			return nil, false
+		}
 	}
-	var s ScoredSnapshot
-	if err := decodeStrict(payload, &s); err != nil {
-		return ScoredSnapshot{}, ErrSetInvalid
+	return out, true
+}
+
+// OpenSnapshot verifies sig over payload, then has a worker decode the
+// snapshot. The records count only if encoding them again gives the signed
+// bytes, so a worker cannot add, change or hide an entry.
+func OpenSnapshot(ctx context.Context, payload, sig []byte, pubHex string) (ScoredSnapshot, error) {
+	list, err := readSignedList(ctx, payload, sig, pubHex)
+	if err != nil {
+		return ScoredSnapshot{}, err
 	}
 	// A published snapshot is always version >= 1; version 0 is the node's
 	// empty-cache sentinel and must never be accepted from the wire (it would
 	// let a hostile endpoint pin the node to perpetual cold pulls).
-	if s.Version == 0 {
+	if list.Version == 0 || list.FromVersion != 0 || list.ToVersion != 0 || len(list.Added)+len(list.Changed)+len(list.Removed) != 0 {
 		return ScoredSnapshot{}, ErrSetInvalid
 	}
-	entries, ok := canonicalScoredEntries(s.Entries)
+	entries, ok := scoredEntries(list.Entries)
 	if !ok {
 		return ScoredSnapshot{}, ErrSetInvalid
 	}
-	s.Entries = entries
-	canon, ok := MarshalScoredSnapshot(s)
-	if !ok || !bytes.Equal(canon, payload) {
+	s := ScoredSnapshot{Version: list.Version, Entries: entries}
+	canon, err := json.Marshal(s)
+	if err != nil || !bytes.Equal(canon, payload) {
 		return ScoredSnapshot{}, ErrSetInvalid
 	}
 	return s, nil
 }
 
-// OpenDiff verifies sig over payload then decodes the diff.
-func OpenDiff(payload, sig []byte, pubHex string) (VerifiedScoredDiff, error) {
-	if err := VerifyScoredSet(payload, sig, pubHex); err != nil {
+// OpenDiff verifies sig over payload, then has a worker decode the diff and
+// checks the records the same way.
+func OpenDiff(ctx context.Context, payload, sig []byte, pubHex string) (VerifiedScoredDiff, error) {
+	list, err := readSignedList(ctx, payload, sig, pubHex)
+	if err != nil {
 		return VerifiedScoredDiff{}, err
 	}
-	var d ScoredDiff
-	if err := decodeStrict(payload, &d); err != nil {
+	if list.Version != 0 || len(list.Entries) != 0 || list.ToVersion <= list.FromVersion {
 		return VerifiedScoredDiff{}, ErrSetInvalid
 	}
-	d, ok := canonicalScoredDiff(d)
+	added, ok := scoredEntries(list.Added)
 	if !ok {
 		return VerifiedScoredDiff{}, ErrSetInvalid
 	}
-	canon, ok := MarshalScoredDiff(d)
-	if !ok || !bytes.Equal(canon, payload) {
+	changed, ok := scoredEntries(list.Changed)
+	if !ok {
+		return VerifiedScoredDiff{}, ErrSetInvalid
+	}
+	for i, ip := range list.Removed {
+		parsed := net.ParseIP(ip)
+		if parsed == nil || parsed.String() != ip || i > 0 && list.Removed[i-1] >= ip {
+			return VerifiedScoredDiff{}, ErrSetInvalid
+		}
+	}
+	if !scoredDiffOperationsDistinct(added, changed, list.Removed) {
+		return VerifiedScoredDiff{}, ErrSetInvalid
+	}
+	if list.Removed == nil {
+		list.Removed = []string{} // The publisher encodes empty groups as [].
+	}
+	d := ScoredDiff{
+		FromVersion: list.FromVersion,
+		ToVersion:   list.ToVersion,
+		Added:       added,
+		Removed:     list.Removed,
+		Changed:     changed,
+	}
+	canon, err := json.Marshal(d)
+	if err != nil || !bytes.Equal(canon, payload) {
 		return VerifiedScoredDiff{}, ErrSetInvalid
 	}
 	return VerifiedScoredDiff{diff: d, verified: true}, nil

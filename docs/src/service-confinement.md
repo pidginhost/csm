@@ -172,7 +172,7 @@ Package, CLI and script installs set this mode under any umask and make the inst
 | The worker's memory cannot be capped or measured | Sends the worker no request. See [Worker memory and swap caps](#worker-memory-and-swap-caps). |
 | A unit fails to start | Raises the same finding, at most once an hour. See [Limit on the start-failure finding](#limit-on-the-start-failure-finding). |
 
-In each case the phishing check reports itself incomplete, and mail is handled as an incomplete scan under `email_av.fail_mode`. Downloaded lists are refused and the previous ones stay in use. Reputation lookups count as failed.
+In each case the phishing check reports itself incomplete, and mail is handled as an incomplete scan under `email_av.fail_mode`. Downloaded lists and rule updates are refused and the previous ones stay in use. Reputation lookups count as failed.
 
 ### Turning the workers off
 

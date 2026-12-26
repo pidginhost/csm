@@ -54,23 +54,21 @@ func FuzzScoredSetPayload(f *testing.F) {
 	key := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
 	public := hex.EncodeToString(key.Public().(ed25519.PublicKey))
 	f.Fuzz(func(t *testing.T, payload []byte) {
-		var loose ScoredSnapshot
-		if decodeStrict(payload, &loose) == nil {
-			if !json.Valid(payload) {
-				t.Fatalf("decoded invalid JSON %q", payload)
-			}
-			if decodeStrict(append(bytes.Clone(payload), "{}"...), &loose) == nil {
-				t.Fatalf("decoded a second value after %q", payload)
-			}
+		twice := append(bytes.Clone(payload), "{}"...)
+		if set, err := OpenSnapshot(t.Context(), twice, ed25519.Sign(key, twice), public); err == nil {
+			t.Fatalf("a second value after %q was ignored: %+v", payload, set)
 		}
 
 		sig := ed25519.Sign(key, payload)
-		set, err := OpenSnapshot(payload, sig, public)
+		set, err := OpenSnapshot(t.Context(), payload, sig, public)
 		if err != nil {
 			if set.Version != 0 || set.Entries != nil {
 				t.Fatalf("refused snapshot left %+v", set)
 			}
 		} else {
+			if !json.Valid(payload) {
+				t.Fatalf("decoded invalid JSON %q", payload)
+			}
 			// The node must hold exactly what was signed.
 			if again, ok := MarshalScoredSnapshot(set); !ok || !bytes.Equal(again, payload) {
 				t.Fatalf("%s came back as %s", payload, again)
@@ -82,7 +80,7 @@ func FuzzScoredSetPayload(f *testing.F) {
 				}
 			}
 		}
-		if d, err := OpenDiff(payload, sig, public); err == nil {
+		if d, err := OpenDiff(t.Context(), payload, sig, public); err == nil {
 			if again, ok := MarshalScoredDiff(d.diff); !ok || !bytes.Equal(again, payload) {
 				t.Fatalf("%s came back as %s", payload, again)
 			}

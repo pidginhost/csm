@@ -1,12 +1,16 @@
 package signatures
 
 import (
-	"archive/zip"
 	"bytes"
 	"net/url"
 	"reflect"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/pidginhost/csm/internal/remotedata"
+	"github.com/pidginhost/csm/internal/yara"
 )
 
 func FuzzForgeRelease(f *testing.F) {
@@ -34,40 +38,6 @@ func FuzzForgeRelease(f *testing.F) {
 	})
 }
 
-func FuzzForgeArchive(f *testing.F) {
-	asset := forgeTierAsset["core"]
-	pack := func(tb testing.TB, name string, content []byte) []byte {
-		var buf bytes.Buffer
-		zw := zip.NewWriter(&buf)
-		w, err := zw.Create(name)
-		if err != nil {
-			tb.Fatal(err)
-		}
-		if _, err := w.Write(content); err != nil {
-			tb.Fatal(err)
-		}
-		if err := zw.Close(); err != nil {
-			tb.Fatal(err)
-		}
-		return buf.Bytes()
-	}
-	rules := []byte("rule a {\n  condition: true\n}\n")
-	valid := pack(f, asset, rules)
-	f.Add(valid, rules)
-	f.Add(valid[:len(valid)-8], []byte{})
-	f.Add(bytes.Replace(valid, []byte("rule"), []byte("RULE"), 1), rules)
-	f.Add(pack(f, "../"+asset, rules), rules)
-	f.Add([]byte{}, []byte{})
-	f.Fuzz(func(t *testing.T, raw, content []byte) {
-		if data, err := forgeExtractYar(raw, asset); err != nil && data != nil || len(data) > forgeMaxYarSize {
-			t.Fatalf("%d bytes with error %v", len(data), err)
-		}
-		if data, err := forgeExtractYar(pack(t, asset, content), asset); err != nil || !bytes.Equal(data, content) {
-			t.Fatalf("%q came back as %q: %v", content, data, err)
-		}
-	})
-}
-
 func FuzzForgeRuleName(f *testing.F) {
 	f.Add("rule webshell_a : tag {")
 	f.Add("private rule b{")
@@ -75,7 +45,7 @@ func FuzzForgeRuleName(f *testing.F) {
 	f.Add("rules are here")
 	f.Add("")
 	f.Fuzz(func(t *testing.T, line string) {
-		name := extractRuleName(line)
+		name := yara.RuleNameFromLine(line)
 		if name != "" && !strings.Contains(line, "rule "+name) || strings.ContainsAny(name, " \t:{") {
 			t.Fatalf("name %q from %q", name, line)
 		}
@@ -83,11 +53,25 @@ func FuzzForgeRuleName(f *testing.F) {
 			return
 		}
 		for _, declared := range []string{"rule " + line, "private rule " + line + " : tag {", "rule " + line + "{"} {
-			if got := extractRuleName(declared); got != line {
+			if got := yara.RuleNameFromLine(declared); got != line {
 				t.Fatalf("name %q from %q", got, declared)
 			}
 		}
 	})
+}
+
+// encodedRules is the installed form of the rules in file.
+func encodedRules(t *testing.T, file []byte) []byte {
+	t.Helper()
+	var rules remotedata.RuleFile
+	if err := yaml.Unmarshal(file, &rules); err != nil {
+		t.Fatal(err)
+	}
+	data, _, err := encodeRules(rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
 }
 
 func FuzzRulesDownload(f *testing.F) {
@@ -114,7 +98,7 @@ func FuzzRulesDownload(f *testing.F) {
 			}
 			return
 		}
-		if !bytes.Equal(installed, payload) || !ok || n != len(parsed.Rules) || n < 2 || parsed.Version < 2 {
+		if !sameRules(payload, encodedRules(t, installed)) || !ok || n != len(parsed.Rules) || n < 2 || parsed.Version < 2 {
 			t.Fatalf("installed %d rules of version %d from %q", n, parsed.Version, payload)
 		}
 	})

@@ -22,6 +22,7 @@ import (
 	"github.com/pidginhost/csm/internal/challenge"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/firewall"
+	"github.com/pidginhost/csm/internal/remotedata"
 	"github.com/pidginhost/csm/internal/reporting"
 )
 
@@ -124,6 +125,7 @@ func TestCentralDefaultBlockThresholdIsReachable(t *testing.T) {
 }
 
 func TestStartCentralConsumeDefaultsThresholdAndClearsHook(t *testing.T) {
+	parseHere(t)
 	prev := alert.CentralHook
 	t.Cleanup(func() { alert.SetCentralHook(prev) })
 
@@ -215,8 +217,16 @@ func TestStartCentralConsumeDefaultsThresholdAndClearsHook(t *testing.T) {
 
 // centralStoreWith builds a CentralStore populated from a signed snapshot served
 // by a throwaway server, returning the store and the firebreak.
+// parseHere stands in for the parse workers.
+func parseHere(t *testing.T) {
+	t.Helper()
+	remotedata.SetReader(remotedata.InProcess{})
+	t.Cleanup(func() { remotedata.SetReader(nil) })
+}
+
 func centralStoreWith(t *testing.T, entries []reporting.ScoredEntry) *reporting.CentralStore {
 	t.Helper()
+	parseHere(t)
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
 	snap := reporting.ScoredSnapshot{Version: 1, Entries: entries}
 	payload, ok := reporting.MarshalScoredSnapshot(snap)
@@ -674,6 +684,7 @@ func TestStartCentralConsumeSignsWithReportingDisabled(t *testing.T) {
 }
 
 func TestCentralRefreshLogsVersion(t *testing.T) {
+	parseHere(t)
 	prevWriter, prevFlags := log.Writer(), log.Flags()
 	t.Cleanup(func() {
 		log.SetOutput(prevWriter)
