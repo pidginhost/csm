@@ -711,29 +711,37 @@ func extractTitle(contentLower string) string {
 
 // hasExternalFormAction checks if a <form> action points to a different domain.
 func hasExternalFormAction(content string) bool {
-	for _, url := range htmlAttrValues(strings.ToLower(content), "form", "action", false) {
-		// External if it starts with http:// or https:// (not relative)
-		if strings.HasPrefix(url, "http://") || strings.HasPrefix(url, "https://") {
+	for _, url := range htmlAttrValues(strings.ToLower(content), "form", "action") {
+		if isExternalURL(url) {
 			return true
 		}
 	}
 	return false
 }
 
+// isExternalURL reports whether a lowercase URL attribute names its own host.
+func isExternalURL(raw string) bool {
+	// Browsers decode entities, drop line breaks and tabs, and read a
+	// backslash as a slash.
+	url := strings.NewReplacer("\\", "/", "\t", "", "\n", "", "\r", "").Replace(html.UnescapeString(raw))
+	url = strings.TrimSpace(url)
+	return strings.HasPrefix(url, "http://") || strings.HasPrefix(url, "https://") || strings.HasPrefix(url, "//")
+}
+
 func hasHTMLCredentialInput(contentLower string) bool {
-	for _, value := range htmlAttrValues(contentLower, "input", "type", true) {
+	for _, value := range htmlAttrValues(contentLower, "input", "type") {
 		switch strings.TrimSpace(value) {
 		case "email", "password":
 			return true
 		}
 	}
-	for _, value := range htmlAttrValues(contentLower, "input", "name", true) {
+	for _, value := range htmlAttrValues(contentLower, "input", "name") {
 		switch strings.TrimSpace(value) {
 		case "email", "pass", "password", "login":
 			return true
 		}
 	}
-	for _, value := range htmlAttrValues(contentLower, "input", "placeholder", true) {
+	for _, value := range htmlAttrValues(contentLower, "input", "placeholder") {
 		value = strings.TrimSpace(value)
 		if strings.HasPrefix(value, "email") ||
 			strings.HasPrefix(value, "you@") ||
@@ -746,12 +754,12 @@ func hasHTMLCredentialInput(contentLower string) bool {
 }
 
 func hasHTMLPasswordInput(contentLower string) bool {
-	for _, value := range htmlAttrValues(contentLower, "input", "type", true) {
+	for _, value := range htmlAttrValues(contentLower, "input", "type") {
 		if strings.TrimSpace(value) == "password" {
 			return true
 		}
 	}
-	for _, value := range htmlAttrValues(contentLower, "input", "name", true) {
+	for _, value := range htmlAttrValues(contentLower, "input", "name") {
 		switch strings.TrimSpace(value) {
 		case "pass", "password", "passwd", "pwd", "passcode":
 			return true
@@ -760,8 +768,19 @@ func hasHTMLPasswordInput(contentLower string) bool {
 	return false
 }
 
-func htmlAttrValues(contentLower, tagName, attrName string, allowUnquoted bool) []string {
+func htmlAttrValues(contentLower, tagName, attrName string) []string {
 	var values []string
+	for _, attrs := range htmlTagAttrs(contentLower, tagName) {
+		if value, ok := tagAttrValue(attrs, attrName); ok {
+			values = append(values, value)
+		}
+	}
+	return values
+}
+
+// htmlTagAttrs returns the attribute text of every tagName start tag.
+func htmlTagAttrs(contentLower, tagName string) []string {
+	var tags []string
 	needle := "<" + tagName
 	for offset := 0; offset < len(contentLower); {
 		idx := strings.Index(contentLower[offset:], needle)
@@ -778,12 +797,10 @@ func htmlAttrValues(contentLower, tagName, attrName string, allowUnquoted bool) 
 		if end < 0 {
 			break
 		}
-		if value, ok := tagAttrValue(contentLower[afterName:end], attrName, allowUnquoted); ok {
-			values = append(values, value)
-		}
+		tags = append(tags, contentLower[afterName:end])
 		offset = end + 1
 	}
-	return values
+	return tags
 }
 
 func isTagBoundary(c byte) bool {
@@ -791,27 +808,31 @@ func isTagBoundary(c byte) bool {
 }
 
 func findTagEnd(content string, start int) int {
-	var quote byte
+	var quote, last byte
 	for i := start; i < len(content); i++ {
 		c := content[i]
 		if quote != 0 {
 			if c == quote {
-				quote = 0
+				quote, last = 0, c
 			}
 			continue
 		}
-		if c == '"' || c == '\'' {
+		// A quote opens a value only behind an equals sign. Anywhere else it
+		// is part of a name and hides nothing.
+		if (c == '"' || c == '\'') && last == '=' {
 			quote = c
-			continue
 		}
 		if c == '>' {
 			return i
+		}
+		if !unicode.IsSpace(rune(c)) {
+			last = c
 		}
 	}
 	return -1
 }
 
-func tagAttrValue(attrs, attrName string, allowUnquoted bool) (string, bool) {
+func tagAttrValue(attrs, attrName string) (string, bool) {
 	for i := 0; i < len(attrs); {
 		for i < len(attrs) && (unicode.IsSpace(rune(attrs[i])) || attrs[i] == '/') {
 			i++
@@ -856,9 +877,6 @@ func tagAttrValue(attrs, attrName string, allowUnquoted bool) (string, bool) {
 			valueStart := i
 			for i < len(attrs) && attrs[i] != '>' && !unicode.IsSpace(rune(attrs[i])) {
 				i++
-			}
-			if !allowUnquoted {
-				continue
 			}
 			value = attrs[valueStart:i]
 		}
@@ -1762,67 +1780,33 @@ func checkIframePhishing(ctx context.Context, path string) string {
 	}
 	contentLower := strings.ToLower(string(buf[:n]))
 
-	// Must contain an iframe
-	if !strings.Contains(contentLower, "<iframe") {
-		return ""
-	}
+	for _, attrs := range htmlTagAttrs(contentLower, "iframe") {
+		src, ok := tagAttrValue(attrs, "src")
+		if !ok || !isExternalURL(src) {
+			continue
+		}
 
-	// Check if iframe src points to an external URL
-	idx := strings.Index(contentLower, "<iframe")
-	if idx < 0 {
-		return ""
-	}
-	rest := contentLower[idx:]
-	endTag := strings.Index(rest, ">")
-	if endTag < 0 {
-		return ""
-	}
-	iframeTag := rest[:endTag+1]
+		// Check if iframe is fullscreen (width/height 100% or style covers viewport)
+		isFullscreen := strings.Contains(attrs, "100%") ||
+			strings.Contains(contentLower, "width:100%") ||
+			strings.Contains(contentLower, "width: 100%") ||
+			strings.Contains(contentLower, "position:fixed") ||
+			strings.Contains(contentLower, "position: fixed")
 
-	// Extract src
-	srcIdx := strings.Index(iframeTag, "src=")
-	if srcIdx < 0 {
-		return ""
-	}
-	srcRest := iframeTag[srcIdx+4:]
-	if len(srcRest) == 0 {
-		return ""
-	}
-	quote := srcRest[0]
-	if quote != '"' && quote != '\'' {
-		return ""
-	}
-	srcEnd := strings.IndexByte(srcRest[1:], quote)
-	if srcEnd < 0 {
-		return ""
-	}
-	src := srcRest[1 : srcEnd+1]
+		// A phishing wrapper is essentially just the iframe - its only purpose is to
+		// fill the screen with the external page. A documented embed or demo (e.g.
+		// software shipping an "iframe-example.html" with an explanatory paragraph)
+		// carries prose around the iframe, so real visible text means this is not a
+		// bare redirect wrapper.
+		if isFullscreen && visibleTextLen(contentLower) <= 40 {
+			return fmt.Sprintf("Full-screen iframe loading external URL: %s", src)
+		}
 
-	// Must be external (http:// or https://)
-	if !strings.HasPrefix(src, "http://") && !strings.HasPrefix(src, "https://") {
-		return ""
-	}
-
-	// Check if iframe is fullscreen (width/height 100% or style covers viewport)
-	isFullscreen := strings.Contains(iframeTag, "100%") ||
-		strings.Contains(contentLower, "width:100%") ||
-		strings.Contains(contentLower, "width: 100%") ||
-		strings.Contains(contentLower, "position:fixed") ||
-		strings.Contains(contentLower, "position: fixed")
-
-	// A phishing wrapper is essentially just the iframe - its only purpose is to
-	// fill the screen with the external page. A documented embed or demo (e.g.
-	// software shipping an "iframe-example.html" with an explanatory paragraph)
-	// carries prose around the iframe, so real visible text means this is not a
-	// bare redirect wrapper.
-	if isFullscreen && visibleTextLen(contentLower) <= 40 {
-		return fmt.Sprintf("Full-screen iframe loading external URL: %s", src)
-	}
-
-	// Even non-fullscreen, check if URL matches known phishing/exfil patterns
-	for _, pattern := range exfilPatterns {
-		if strings.Contains(src, pattern) {
-			return fmt.Sprintf("Iframe loading suspicious external URL matching '%s': %s", pattern, src)
+		// Even non-fullscreen, check if URL matches known phishing/exfil patterns
+		for _, pattern := range exfilPatterns {
+			if strings.Contains(src, pattern) {
+				return fmt.Sprintf("Iframe loading suspicious external URL matching '%s': %s", pattern, src)
+			}
 		}
 	}
 
