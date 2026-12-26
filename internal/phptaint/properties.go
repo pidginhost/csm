@@ -52,12 +52,12 @@ func (f *scopeFacts) propertyKeys() map[ast.Vertex]string {
 	for _, n := range f.concats {
 		add(assignedTargetKey(n.Var))
 	}
-	for _, n := range f.loops {
-		for _, t := range loopTargets(n) {
+	for _, b := range f.bindings() {
+		for _, t := range b.targets() {
 			add(t.name)
 		}
-		add(assignedTargetKey(n.Key))
-		add(assignedTargetKey(n.Expr))
+		add(assignedTargetKey(b.key))
+		add(assignedTargetKey(b.expr))
 	}
 	keys := map[ast.Vertex]string{}
 	if len(paths) == 0 {

@@ -298,7 +298,17 @@ func (f *scopeFacts) markDecoded(origins []positionedOrigin, kind readContext, r
 // compileOrigins links every assignment of a scope to what flows into it.
 func compileOrigins(f *scopeFacts, values originValues) ([]taintAssignment, bool) {
 	assignments := make([]taintAssignment, 0, len(f.assigns)+len(f.references)*2+len(f.concats))
+	var bound []binding
 	for _, a := range f.assigns {
+		if isList(a) {
+			rhs, ok := spanOf(a.Expr)
+			if !ok {
+				return nil, false
+			}
+			bound = append(bound, listBinding(a, len(assignments)))
+			assignments = append(assignments, taintAssignment{node: a, rhs: rhs})
+			continue
+		}
 		var ok bool
 		assignments, _, ok = appendAssignment(assignments, a, a.Var, a.Expr)
 		if !ok {
@@ -331,7 +341,7 @@ func compileOrigins(f *scopeFacts, values originValues) ([]taintAssignment, bool
 		return nil, false
 	}
 	forwardCount := len(assignments)
-	assignments, ok = f.appendLoopHeads(assignments)
+	assignments, bound, ok = f.appendLoopHeads(assignments, bound)
 	if !ok {
 		return nil, false
 	}
@@ -381,7 +391,7 @@ func compileOrigins(f *scopeFacts, values originValues) ([]taintAssignment, bool
 			}},
 		})
 	}
-	return f.appendLoopTargets(assignments, forwardCount), true
+	return f.appendTargets(assignments, bound), true
 }
 
 func appendAssignment(assignments []taintAssignment, node, target, expr ast.Vertex) ([]taintAssignment, int, bool) {
@@ -594,7 +604,11 @@ func fallbackScope(f *scopeFacts, summaries summaryTables) scopeSolution {
 		assignments = append(assignments, taintAssignment{target: assignedTargetKey(target)})
 		exprs = append(exprs, expr)
 	}
+	var bound []binding
 	for _, a := range f.assigns {
+		if isList(a) {
+			bound = append(bound, listBinding(a, len(assignments)))
+		}
 		add(a.Var, a.Expr)
 	}
 	for _, a := range f.references {
@@ -604,11 +618,11 @@ func fallbackScope(f *scopeFacts, summaries summaryTables) scopeSolution {
 	for _, a := range f.concats {
 		add(a.Var, a.Expr)
 	}
-	first := len(assignments)
 	for _, loop := range f.loops {
+		bound = append(bound, loopBinding(loop, len(assignments)))
 		add(nil, loop.Expr)
 	}
-	assignments = f.appendLoopTargets(assignments, first)
+	assignments = f.appendTargets(assignments, bound)
 	outputs := make([]gradeSet, len(assignments))
 	result := scopeSolution{state: taintState{}}
 	for {
@@ -1102,9 +1116,8 @@ func hasDroppedCapture(
 // unresolvableAssignRHS returns the right-hand-side expression of every
 // assignment (=, =&, .=) in f whose target assignedTargetKey cannot resolve
 // to a taint-state key: a method-call result mid-chain (`$a->b()->c = X`),
-// a static property (`Foo::$cache = X`), a list()/[] destructuring target,
-// or a variable-variable base. This is a purely structural scan (no taint
-// fixpoint), used to cheaply decide whether hasUnresolvableTaintedTarget
+// a static property (`Foo::$cache = X`), or a variable-variable base. This is
+// a purely structural scan (no taint fixpoint), used to cheaply decide whether hasUnresolvableTaintedTarget
 // needs to do any further work at all.
 func unresolvableAssignRHS(ctx context.Context, f *scopeFacts) ([]ast.Vertex, error) {
 	var out []ast.Vertex
@@ -1112,7 +1125,8 @@ func unresolvableAssignRHS(ctx context.Context, f *scopeFacts) ([]ast.Vertex, er
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if assignedTargetKey(a.Var) == "" {
+		// What a list drops is known once its targets are solved.
+		if !isList(a) && assignedTargetKey(a.Var) == "" {
 			out = append(out, a.Expr)
 		}
 	}
@@ -1138,9 +1152,9 @@ func unresolvableAssignRHS(ctx context.Context, f *scopeFacts) ([]ast.Vertex, er
 // hasUnresolvableTaintedTarget reports whether f contains an assignment
 // whose target cannot be keyed (see unresolvableAssignRHS) AND whose
 // right-hand side is actually tainted -- the only case that represents a
-// real, silent loss of tracking. `list($a, $b) = ['x', 'y']` and
+// real, silent loss of tracking. `list(Foo::$a) = ['x']` and
 // `Foo::$cache = 'literal'` drop nothing at all and must not be flagged;
-// `list($a, $b) = curl_exec($u)` and `Foo::$cache = curl_exec($u)`
+// `list(Foo::$a) = curl_exec($u)` and `Foo::$cache = curl_exec($u)`
 // genuinely drop taint this package cannot track further and must be.
 //
 // An earlier version of this check fired on the unkeyable SHAPE alone,
@@ -1167,7 +1181,7 @@ func hasUnresolvableTaintedTarget(
 		return false, err
 	}
 	summaries = summaries.forScope(f)
-	if f.canDropLoopValue() && solveLocals(f, summaries).dropped {
+	if f.canDropBoundValue() && solveLocals(f, summaries).dropped {
 		return true, ctx.Err()
 	}
 	rhs, err := unresolvableAssignRHS(ctx, f)

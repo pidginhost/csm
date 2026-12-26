@@ -252,9 +252,9 @@ func TestUnresolvableTargetUntaintedValueNoMarker(t *testing.T) {
 // this IS a real, silent loss of tracking.
 func TestUnresolvableTargetTaintedValueMarksLoss(t *testing.T) {
 	tests := []string{
-		`<?php list($a, $b) = curl_exec($u);`, // list() destructuring
-		`<?php Foo::$cache = curl_exec($u);`,  // static property
-		`<?php $obj->b()->c = curl_exec($u);`, // method call mid-chain
+		`<?php list($a, Foo::$b) = curl_exec($u);`, // static property in a list
+		`<?php Foo::$cache = curl_exec($u);`,       // static property
+		`<?php $obj->b()->c = curl_exec($u);`,      // method call mid-chain
 	}
 	for _, src := range tests {
 		if !hasDroppedTaint(t, src) {
@@ -293,6 +293,7 @@ func TestUnresolvableTargetCheckHonorsCancellation(t *testing.T) {
 func TestResolvableTaintedTargetNeverMarksLoss(t *testing.T) {
 	tests := []string{
 		`<?php $a = curl_exec($u);`,
+		`<?php list($a, $b) = curl_exec($u);`,
 		`<?php $obj->prop = curl_exec($u);`,
 		`<?php $arr[0] = curl_exec($u);`,
 		`<?php $obj->log[] = curl_exec($u);`,

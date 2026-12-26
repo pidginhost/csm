@@ -47,14 +47,47 @@ type loopTarget struct {
 	ref  bool
 }
 
+// binding is a statement that hands one value to any number of targets: a
+// loop, or an assignment to a list. head is the assignment that holds the value.
+type binding struct {
+	loop              *ast.StmtForeach // nil for a list
+	key, target, expr ast.Vertex
+	ref               bool
+	head              int
+}
+
+func loopBinding(n *ast.StmtForeach, head int) binding {
+	return binding{loop: n, key: n.Key, target: n.Var, expr: n.Expr, ref: n.AmpersandTkn != nil, head: head}
+}
+
+func isList(n *ast.ExprAssign) bool { return arrayItems(n.Var) != nil }
+
+func listBinding(n *ast.ExprAssign, head int) binding {
+	return binding{target: n.Var, expr: n.Expr, head: head}
+}
+
+// bindings lists them without a head, for checks that need no solver.
+func (f *scopeFacts) bindings() []binding {
+	out := make([]binding, 0, len(f.loops))
+	for _, n := range f.loops {
+		out = append(out, loopBinding(n, 0))
+	}
+	for _, n := range f.assigns {
+		if isList(n) {
+			out = append(out, listBinding(n, 0))
+		}
+	}
+	return out
+}
+
 // A list can mix references, ordinary values, holes and nested lists.
-func loopTargets(n *ast.StmtForeach) []loopTarget {
+func (n binding) targets() []loopTarget {
 	var targets []loopTarget
-	work := []ast.Vertex{n.Var}
+	work := []ast.Vertex{n.target}
 	for len(work) > 0 {
 		node := work[len(work)-1]
 		work = work[:len(work)-1]
-		ref := n.AmpersandTkn != nil
+		ref := n.ref
 		if item, ok := node.(*ast.ExprArrayItem); ok {
 			node, ref = item.Val, item.AmpersandTkn != nil
 		}
@@ -152,15 +185,16 @@ func referenceDestination(expr ast.Vertex, objects map[string]bool) (string, boo
 }
 
 // A loop can have many targets, so distribute its origins just once.
-func (f *scopeFacts) appendLoopHeads(assignments []taintAssignment) ([]taintAssignment, bool) {
+func (f *scopeFacts) appendLoopHeads(assignments []taintAssignment, bound []binding) ([]taintAssignment, []binding, bool) {
 	for _, loop := range f.loops {
 		rhs, ok := spanOf(loop.Expr)
 		if !ok {
-			return nil, false
+			return nil, nil, false
 		}
+		bound = append(bound, loopBinding(loop, len(assignments)))
 		assignments = append(assignments, taintAssignment{node: loop, rhs: rhs})
 	}
-	return assignments, true
+	return assignments, bound, true
 }
 
 type loopGraph struct {
@@ -188,8 +222,8 @@ func (g *loopGraph) readProperties(to int, key string) {
 	g.link(to, i)
 }
 
-func (f *scopeFacts) appendLoopTargets(assignments []taintAssignment, first int) []taintAssignment {
-	if len(f.loops) == 0 && len(f.yieldValues) == 0 {
+func (f *scopeFacts) appendTargets(assignments []taintAssignment, bound []binding) []taintAssignment {
+	if len(bound) == 0 && len(f.yieldValues) == 0 {
 		return assignments
 	}
 	g := loopGraph{assignments: assignments, properties: map[string]int{}}
@@ -197,33 +231,32 @@ func (f *scopeFacts) appendLoopTargets(assignments []taintAssignment, first int)
 	// initial value back would taint every property of an unchanged object.
 	reverse := map[int]int{}
 	var objects map[string]bool
-	for i, loop := range f.loops {
-		head := first + i
+	for _, b := range bound {
 		bind := func(key string, from int) int {
 			id := g.add(taintAssignment{target: key, dropped: key == ""})
 			g.link(id, from)
 			return id
 		}
-		if loop.Key != nil {
+		if b.key != nil {
 			// Static property names are keys, their contents are values.
-			bind(assignedTargetKey(loop.Key), head)
+			bind(assignedTargetKey(b.key), b.head)
 		}
 		value := g.add(taintAssignment{})
-		g.link(value, head)
-		if it, ok := f.iterators[loop]; !ok || it.usesProperties {
-			for _, key := range iterableKeys(loop.Expr) {
+		g.link(value, b.head)
+		if it, ok := f.iterators[b.loop]; !ok || it.usesProperties {
+			for _, key := range iterableKeys(b.expr) {
 				g.readProperties(value, key)
 			}
 		}
 		if objects == nil {
-			switch unparenthesized(loop.Expr).(type) {
+			switch unparenthesized(b.expr).(type) {
 			case *ast.ExprCastObject, *ast.ExprErrorSuppress:
 				objects = f.objectBindings()
 			}
 		}
-		dest, writable := referenceDestination(loop.Expr, objects)
+		dest, writable := referenceDestination(b.expr, objects)
 		back := -1
-		for _, t := range loopTargets(loop) {
+		for _, t := range b.targets() {
 			id := bind(t.name, value)
 			if !t.ref || t.name == "" || !writable {
 				continue
@@ -324,13 +357,13 @@ func (g *loopGraph) appendLoopedProperties() {
 }
 
 // Keep the common case of fully named bindings off the loss-check solver.
-func (f *scopeFacts) canDropLoopValue() bool {
-	for _, loop := range f.loops {
-		if loop.Key != nil && assignedTargetKey(loop.Key) == "" {
+func (f *scopeFacts) canDropBoundValue() bool {
+	for _, b := range f.bindings() {
+		if b.key != nil && assignedTargetKey(b.key) == "" {
 			return true
 		}
-		dest, writable := referenceDestination(loop.Expr, nil)
-		for _, t := range loopTargets(loop) {
+		dest, writable := referenceDestination(b.expr, nil)
+		for _, t := range b.targets() {
 			if t.name == "" || (t.ref && writable && dest == "") {
 				return true
 			}

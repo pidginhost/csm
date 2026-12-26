@@ -187,3 +187,22 @@ func TestForeachOverLargeObjectStaysLinear(t *testing.T) {
 	}
 	t.Logf("solved in %s", time.Since(start))
 }
+
+// The looped name can be long, so its references must share one copy.
+func TestForeachReferencesShareTheirTarget(t *testing.T) {
+	const n = 2000
+	f := mustParse(t, "<?php foreach ($o->a as ["+strings.Repeat("&$v,", n)+"]) {}")
+	compiled, ok := compileAssignments(f, summaryTables{})
+	if !ok {
+		t.Fatal("assignments did not compile")
+	}
+	writers := 0
+	for _, a := range compiled.assignments {
+		if a.target == "o->a" {
+			writers++
+		}
+	}
+	if writers != 1 {
+		t.Errorf("%d assignments write the looped name, want 1", writers)
+	}
+}
