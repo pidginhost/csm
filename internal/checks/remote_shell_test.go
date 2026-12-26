@@ -165,6 +165,8 @@ func TestRemoteShellIsCriticalAndStopped(t *testing.T) {
 			parent: &fakeProc{ppid: 1, uid: "1001", exe: pythonPath}, pfds: []string{remote, remote, remote}},
 		{name: "python terminal", exe: bashPath, argv: []string{"/bin/bash"}, fds: []string{"/dev/pts/3", "/dev/pts/3"}, tty: 34819,
 			parent: &fakeProc{ppid: 1, uid: "1001", exe: pythonPath}, pfds: []string{remote, remote, remote}},
+		{name: "EL8 system python terminal", exe: bashPath, argv: []string{"/bin/bash"}, fds: []string{"/dev/pts/3", "/dev/pts/3"}, tty: 34819,
+			parent: &fakeProc{ppid: 1, uid: "1001", exe: "/usr/libexec/platform-python3.6"}, pfds: []string{remote, remote, remote}},
 		{name: "netcat exec", exe: bashPath, argv: []string{"/bin/bash"}, fds: []string{"pipe:[1]", "pipe:[2]"},
 			parent: &fakeProc{ppid: 1, uid: "1001", exe: "/usr/bin/ncat"}, pfds: []string{"/dev/null", "/dev/null", "/dev/null", other}},
 		{name: "netcat traditional", exe: bashPath, argv: []string{"bash"}, fds: []string{remote, remote}},

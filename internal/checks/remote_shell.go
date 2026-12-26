@@ -103,7 +103,12 @@ func (r *remoteShells) relayingParent(pid, input string) string {
 	parent := strconv.Itoa(ppid)
 	exe := getProcessExe(parent)
 	uid := getProcessUID(pid)
-	if exe == "" || uid == "" || getProcessUID(parent) != uid || isControlPlaneExe(exe) {
+	if exe == "" || uid == "" || getProcessUID(parent) != uid {
+		return ""
+	}
+	// On EL8 python3 itself is /usr/libexec/platform-python3.6, so any
+	// script runs from a system directory.
+	if isControlPlaneExe(exe) && !strings.HasPrefix(filepath.Base(exe), "platform-python") {
 		return ""
 	}
 	terminal := strings.HasPrefix(input, "/dev/pts/")
