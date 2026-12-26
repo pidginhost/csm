@@ -20,8 +20,8 @@ const scannerMaxLookback = 30 * time.Minute
 
 // scannerScan is what a live scan leaves for the next one.
 type scannerScan struct {
-	// at is the start of the last complete read. Until there is one, the
-	// first live scan sets it.
+	// at is the start of the last complete read. The first live scan
+	// opens the look-back at the start of its rate window.
 	at time.Time
 	// reported holds the newest request behind each address's finding. The
 	// scan can read requests logged after it began.
@@ -33,10 +33,24 @@ var scannerScans struct {
 	last scannerScan
 }
 
-func previousScannerScan() scannerScan {
+func (s *domlogStats) beginScan(ctx context.Context, cfg *config.Config) {
+	dry, _ := ctx.Value(scanDryRunKey{}).(bool)
 	scannerScans.mu.Lock()
 	defer scannerScans.mu.Unlock()
-	return scannerScans.last
+	s.previous = scannerScans.last
+	if !dry && s.previous.at.IsZero() {
+		// A timed-out reader may still be blocked when the next scan starts.
+		scannerScans.last.at = s.scanTime.Add(-scannerRateWindow(cfg))
+	}
+}
+
+func scannerRateWindow(cfg *config.Config) time.Duration {
+	// An overflowing minute count can wrap to zero or move the look-back
+	// into the future even after the operator corrects the setting.
+	if int64(cfg.Thresholds.HTTPFloodWindowMin) > math.MaxInt64/int64(time.Minute) {
+		return 0
+	}
+	return httpFloodWindow(cfg)
 }
 
 // earlierWindow returns counters for a request inside the look-back and
@@ -48,12 +62,11 @@ func (s *domlogStats) earlierWindow(at time.Time, ip string, cfg *config.Config)
 	if _, _, _, enabled := s.scannerThresholds(cfg); !enabled {
 		return nil
 	}
-	// A configured minute count can overflow a duration, even to zero.
-	if int64(cfg.Thresholds.HTTPFloodWindowMin) > math.MaxInt64/int64(time.Minute) {
+	window := scannerRateWindow(cfg)
+	if window == 0 {
 		return nil
 	}
 	age := s.scanTime.Sub(at)
-	window := httpFloodWindow(cfg)
 	// Logs keep whole seconds.
 	if age <= window || age > scannerMaxLookback || at.Before(s.previous.at.Truncate(time.Second)) ||
 		!at.After(s.previous.reported[ip]) {
@@ -187,13 +200,13 @@ func (s *domlogStats) finishScan(ctx context.Context, cfg *config.Config) []aler
 	defer scannerScans.mu.Unlock()
 	last := scannerScans.last
 
-	// Keep the look-back open for unread logs. Even a permanently unreadable
-	// log must let the first scan establish a starting point.
-	if s.scanTime.After(last.at) && (!incomplete || last.at.IsZero()) {
+	// The first read establishes a starting point even with unreadable
+	// logs. Later incomplete reads keep that look-back open.
+	if s.scanTime.After(last.at) && (!incomplete || s.previous.at.IsZero()) {
 		last.at = s.scanTime
 	}
 	// Other scans may still be reading the old map.
-	cutoff := s.scanTime.Add(-max(httpFloodWindow(cfg), scannerMaxLookback))
+	cutoff := s.scanTime.Add(-max(scannerRateWindow(cfg), scannerMaxLookback))
 	reported := make(map[string]time.Time)
 	for ip, at := range last.reported {
 		if !at.Before(cutoff) {
@@ -207,9 +220,6 @@ func (s *domlogStats) finishScan(ctx context.Context, cfg *config.Config) []aler
 	// Check this last: building findings can exhaust the budget too.
 	if ctx.Err() == nil {
 		scannerScans.last = scannerScan{at: last.at, reported: reported}
-	} else if scannerScans.last.at.IsZero() {
-		// Scans that always time out still need a starting point.
-		scannerScans.last.at = s.scanTime.Add(-httpFloodWindow(cfg))
 	}
 	return out
 }

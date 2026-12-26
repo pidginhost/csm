@@ -89,7 +89,7 @@ func CheckWPBruteForce(ctx context.Context, cfg *config.Config, store *state.Sto
 		ctx, _ = withIncompleteCheckCollector(ctx)
 	}
 	stats := newDomlogStats()
-	stats.previous = previousScannerScan()
+	stats.beginScan(ctx, cfg)
 	stats.callers = loadWebshellCallers(ctx, store)
 	hostInfo := platform.Detect()
 	var centralPath string

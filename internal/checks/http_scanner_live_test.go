@@ -16,6 +16,12 @@ import (
 	"github.com/pidginhost/csm/internal/state"
 )
 
+func previousScannerScan() scannerScan {
+	scannerScans.mu.Lock()
+	defer scannerScans.mu.Unlock()
+	return scannerScans.last
+}
+
 func liveScannerLog(t *testing.T, at time.Time) *config.Config {
 	t.Helper()
 	resetScannerScans(t)
@@ -58,7 +64,7 @@ func TestScannerLiveCompetingScans(t *testing.T) {
 	scannerScans.last.at = now.Add(-7 * time.Minute)
 	a, b := newDomlogStats(), newDomlogStats()
 	for _, s := range []*domlogStats{a, b} {
-		s.previous = previousScannerScan()
+		s.beginScan(context.Background(), cfg)
 		for i := range 12 {
 			r := scannerRec(gapIP, fmt.Sprintf("/%d", i), 404)
 			r.Time = now.Add(-7 * time.Minute)
@@ -162,6 +168,7 @@ func TestScannerLivePendingObservation(t *testing.T) {
 	read := start.Add(time.Minute)
 	s := newDomlogStatsWithClock(func() time.Time { return read })
 	s.scanTime = start
+	s.beginScan(context.Background(), cfg)
 	for i := range 25 {
 		r := scannerRec(gapIP, fmt.Sprintf("/%d", i), 404)
 		r.Time = scannerTestNow.Add(time.Second)
@@ -179,7 +186,7 @@ func TestScannerLivePendingObservation(t *testing.T) {
 		t.Fatal("pending evidence did not name the newest claimed request")
 	}
 	next := newDomlogStatsAt(start.Add(8 * time.Minute))
-	next.previous = previousScannerScan()
+	next.beginScan(context.Background(), cfg)
 	for i := range 12 {
 		r := scannerRec(gapIP, fmt.Sprintf("/%d", 13+i), 404)
 		r.Time = scannerTestNow.Add(2 * time.Second)
@@ -212,8 +219,8 @@ func TestScannerWindowDurationOverflow(t *testing.T) {
 	}
 }
 
-// The runner delivers what a check found before its deadline. The next scan
-// finds it again, which must not alert a second time.
+// The runner delivers findings returned within the drain grace period.
+// Finding the same burst again must not alert a second time.
 func TestScannerLiveDeadlineKeepsFindings(t *testing.T) {
 	resetScannerScans(t)
 	cfg := scannerCfg(12, 100, 12, nil)
@@ -224,7 +231,7 @@ func TestScannerLiveDeadlineKeepsFindings(t *testing.T) {
 	timeoutForFunc = func(string) time.Duration { return 25 * time.Millisecond }
 	checks := []namedCheck{{"wp_bruteforce", func(ctx context.Context, cfg *config.Config, _ *state.Store) []alert.Finding {
 		s := newDomlogStatsAt(scannerTestNow)
-		s.previous = previousScannerScan()
+		s.beginScan(ctx, cfg)
 		for i := range 12 {
 			r := scannerRec("192.0.2.9", "/", 200)
 			r.Domain = "site.example"
@@ -242,8 +249,8 @@ func TestScannerLiveDeadlineKeepsFindings(t *testing.T) {
 	oneScanFinding(t, got, "http_claimed_bot_unverified")
 	oneScanFinding(t, got, "http_scanner_profile")
 	oneScanFinding(t, got, "http_distributed_flood")
-	if !previousScannerScan().at.Before(scannerTestNow) {
-		t.Fatal("timed out check closed the gap")
+	if !previousScannerScan().at.Equal(scannerTestNow.Add(-5 * time.Minute)) {
+		t.Fatal("timed out check did not leave its window open")
 	}
 	st, err := state.Open(t.TempDir())
 	if err != nil {
@@ -290,9 +297,9 @@ func TestScannerLiveUnreadableLogKeepsLookback(t *testing.T) {
 	}
 }
 
-func retryScannerStats(cfg *config.Config, now time.Time, ages ...time.Duration) *domlogStats {
+func retryScannerStats(ctx context.Context, cfg *config.Config, now time.Time, ages ...time.Duration) *domlogStats {
 	s := newDomlogStatsAt(now)
-	s.previous = previousScannerScan()
+	s.beginScan(ctx, cfg)
 	for _, age := range ages {
 		scanProbes(s, cfg, nopBotClassifier{}, 12, age, "Mozilla/5.0")
 	}
@@ -312,7 +319,7 @@ func testScannerPastDrainGrace(t *testing.T, duringEmit bool) {
 	synctest.Test(t, func(t *testing.T) {
 		release := make(chan struct{})
 		checks := []namedCheck{{"wp_bruteforce", func(ctx context.Context, cfg *config.Config, _ *state.Store) []alert.Finding {
-			s := retryScannerStats(cfg, scannerTestNow, 7*time.Minute)
+			s := retryScannerStats(ctx, cfg, scannerTestNow, 7*time.Minute)
 			if duringEmit {
 				s.now = func() time.Time {
 					<-release
@@ -332,7 +339,7 @@ func testScannerPastDrainGrace(t *testing.T, duringEmit bool) {
 		}
 	})
 	for i, want := range []int{1, 0} {
-		s := retryScannerStats(cfg, scannerTestNow, 7*time.Minute)
+		s := retryScannerStats(context.Background(), cfg, scannerTestNow, 7*time.Minute)
 		if got := findScannerFindings(s.finishScan(context.Background(), cfg)); len(got) != want {
 			t.Fatalf("retry %d found %d bursts, want %d", i, len(got), want)
 		}
@@ -345,11 +352,61 @@ func TestScannerLiveTimeoutStartsLookback(t *testing.T) {
 	cfg := scannerCfg(12, 100, 12, nil)
 	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancel()
-	retryScannerStats(cfg, scannerTestNow).finishScan(ctx, cfg)
+	retryScannerStats(ctx, cfg, scannerTestNow).finishScan(ctx, cfg)
 	for _, age := range []time.Duration{time.Minute, -2 * time.Minute} {
-		s := retryScannerStats(cfg, scannerTestNow.Add(10*time.Minute), age)
+		s := retryScannerStats(ctx, cfg, scannerTestNow.Add(10*time.Minute), age)
 		if got := findScannerFindings(s.finishScan(ctx, cfg)); len(got) != 1 {
 			t.Fatalf("burst %s before the first scan: %d findings, want 1", age, len(got))
 		}
+	}
+}
+
+func TestScannerLiveDiagnosticLeavesFirstWindowUnset(t *testing.T) {
+	cfg := liveScannerLog(t, time.Now().Add(-7*time.Minute))
+	ctx := context.WithValue(context.Background(), scanDryRunKey{}, true)
+	CheckWPBruteForce(ctx, cfg, nil)
+	if !previousScannerScan().at.IsZero() {
+		t.Fatal("diagnostic scan started a live look-back")
+	}
+}
+
+// The next scan can finish before the first timed-out reader returns.
+func TestScannerLiveTimeoutStillReading(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := liveScannerLog(t, time.Now().Add(2*time.Minute))
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		opened, release := make(chan struct{}), make(chan struct{})
+		withMockOS(t, &mockOS{glob: filepath.Glob, stat: os.Stat, open: func(path string) (*os.File, error) {
+			if filepath.Base(path) == "access.log" && ctx.Err() == nil {
+				close(opened)
+				<-release
+			}
+			return os.Open(path)
+		}})
+		go CheckWPBruteForce(ctx, cfg, nil)
+		<-opened
+		time.Sleep(10 * time.Minute)
+		got := CheckWPBruteForce(context.Background(), cfg, nil)
+		close(release)
+		synctest.Wait()
+		if f := oneScanFinding(t, got, "http_scanner_profile"); f.SourceIP != gapIP {
+			t.Fatalf("reported %q, want %q", f.SourceIP, gapIP)
+		}
+		if !previousScannerScan().at.Equal(time.Now()) {
+			t.Fatal("late timeout displaced the completed scan")
+		}
+	})
+}
+
+func TestScannerLiveTimeoutWindowOverflow(t *testing.T) {
+	cfg := liveScannerLog(t, time.Now())
+	// This minute count wraps to a negative duration.
+	cfg.Thresholds.HTTPFloodWindowMin = 1 << 28
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	CheckWPBruteForce(ctx, cfg, nil)
+	if previousScannerScan().at.After(time.Now()) {
+		t.Fatal("overflow moved the look-back into the future")
 	}
 }
