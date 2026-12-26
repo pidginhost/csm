@@ -1,8 +1,10 @@
 package webui
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -418,5 +420,55 @@ func TestLoginLandsOnFirewallSettingsWhileRollbackPending(t *testing.T) {
 		if w.Code != http.StatusOK || w.Header().Get("Location") != "" || len(w.Result().Cookies()) != 0 {
 			t.Errorf("%s with read scope must stay at login without issuing a session", method)
 		}
+	}
+}
+
+// The daemon starts on csm.yaml merged with conf.d and exits on an invalid
+// result, so tentative apply must refuse what the plain save refuses.
+func TestAPIFirewallTentativeApplyValidatesMergedConfig(t *testing.T) {
+	main := strings.Replace(firewallSettingsTestYAML(), "webui:\n", "webui:\n  auth_token: tok\n", 1) +
+		"  passive_ftp_start: 30000\n  passive_ftp_end: 50000\n"
+	for _, path := range []string{"/api/v1/settings/firewall", "/api/v1/settings/firewall/tentative-apply"} {
+		t.Run(path, func(t *testing.T) {
+			s, cfgPath, _ := newMergedSettingsTestServer(t, main, "firewall:\n  passive_ftp_end: 35000\n")
+			mgr := installRollbackManager(t, s.cfg.StatePath, cfgPath)
+			s.restartDaemon = func() ([]byte, error) { return nil, nil }
+			before, err := os.ReadFile(cfgPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			post := func(start int) *httptest.ResponseRecorder {
+				getW := httptest.NewRecorder()
+				s.apiSettingsGet(getW, settingsAuthedReq("GET", "/api/v1/settings/firewall", "tok", ""))
+				req := settingsAuthedReq("POST", path, "tok", fmt.Sprintf(`{"changes":{"passive_ftp_start":%d}}`, start))
+				req.Header.Set("If-Match", getW.Header().Get("ETag"))
+				w := httptest.NewRecorder()
+				if strings.HasSuffix(path, "/tentative-apply") {
+					s.apiFirewallTentativeApply(w, req)
+				} else {
+					s.apiSettingsPost(w, req)
+				}
+				return w
+			}
+
+			w := post(40000)
+			if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "firewall.passive_ftp_start") {
+				t.Fatalf("invalid merged range: status=%d body=%s", w.Code, w.Body.String())
+			}
+			after, err := os.ReadFile(cfgPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(before, after) {
+				t.Fatal("refused change was written to csm.yaml")
+			}
+			if mgr.Status().Pending {
+				t.Fatal("refused change armed a rollback")
+			}
+			if w := post(31000); w.Code != http.StatusOK {
+				t.Fatalf("valid merged range: status=%d body=%s", w.Code, w.Body.String())
+			}
+		})
 	}
 }

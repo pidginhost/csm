@@ -84,30 +84,11 @@ func (s *Server) apiFirewallTentativeApply(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	clone := *disk
-	if disk.Firewall != nil {
-		fw := *disk.Firewall
-		clone.Firewall = &fw
-	}
-
-	yamlChanges, errs := buildChangeSet(section, &clone, body.Changes)
-	if len(errs) > 0 {
-		writeValidationErrors(w, errs)
+	candidate, ok := s.prepareSettingsCandidate(w, section, diskBytes, disk, body.Changes)
+	if !ok {
 		return
 	}
-	validationResults := append(config.Validate(&clone), config.ValidateDeepSection(&clone, section.ID)...)
-	fieldErrors, warnings := splitValidationResults(validationResults)
-	if len(fieldErrors) > 0 {
-		writeValidationErrors(w, fieldErrors)
-		return
-	}
-	localizeValidationFields(warnings, "firewall")
-
-	edited, err := config.YAMLEdit(diskBytes, yamlChanges)
-	if err != nil {
-		writeJSONError(w, "yaml edit: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
+	clone, edited, warnings := candidate.main, candidate.edited, candidate.warnings
 
 	// Stage rollback BEFORE the on-disk write so a crash between the two
 	// leaves the snapshot recoverable: if there is no new file on disk

@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/pidginhost/csm/internal/actionlog"
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/auditd"
 	"github.com/pidginhost/csm/internal/checks"
@@ -26,6 +27,7 @@ import (
 	"github.com/pidginhost/csm/internal/control"
 	"github.com/pidginhost/csm/internal/daemon"
 	"github.com/pidginhost/csm/internal/firewall"
+	"github.com/pidginhost/csm/internal/firewall/rollback"
 	"github.com/pidginhost/csm/internal/geoip"
 	"github.com/pidginhost/csm/internal/health"
 	"github.com/pidginhost/csm/internal/integrity"
@@ -378,6 +380,30 @@ func prepareDaemonState(cfg *config.Config, legacyStateDir string) (bool, *state
 	return migrated, lock, nil
 }
 
+// revertOverdueFirewallRollback restores the config a tentative firewall apply
+// replaced once its deadline has passed. The daemon settles this itself, but
+// not when it refuses its config; systemd starts it again on the result.
+func revertOverdueFirewallRollback(cfg *config.Config) (bool, error) {
+	if _, err := os.Stat(filepath.Join(cfg.StatePath, "csm.db")); err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	lock, err := state.AcquireLock(cfg.StatePath)
+	if err != nil {
+		return false, err
+	}
+	defer lock.Release()
+	db, err := store.Open(cfg.StatePath)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = db.Close() }()
+	actionlog.SetSink(actionlog.NewFileSink(func() string { return actionLogFileFor(cfg) }, func(err error) { fmt.Fprintf(os.Stderr, "action log write failed: %v\n", err) }), cfg.Hostname)
+	return rollback.NewManager(db, cfg.ConfigFile, nil, nil).RecoverOnStartup(context.Background())
+}
+
 // initDaemonPlatform installs the operator's web_server: overrides and only
 // then initialises Sentry. The order is the point: Sentry tags its scope with
 // platform.Detect(), which caches the detection for the whole process, and a
@@ -426,6 +452,11 @@ func runDaemon() {
 		}
 	}
 	if hasErrors {
+		if reverted, err := revertOverdueFirewallRollback(cfg); err != nil {
+			fmt.Fprintf(os.Stderr, "[WARN]  firewall rollback recovery failed: %v\n", err)
+		} else if reverted {
+			fmt.Fprintf(os.Stderr, "Unconfirmed firewall change reverted; the next start uses the previous config\n")
+		}
 		fatal(1, "Daemon startup aborted due to config errors\n")
 	}
 

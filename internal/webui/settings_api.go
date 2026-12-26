@@ -350,67 +350,12 @@ func (s *Server) apiSettingsPost(w http.ResponseWriter, r *http.Request) {
 	if rejectIfConfDirChanged(w, s.cfg.ConfigDir, disk) {
 		return
 	}
-	effectiveDisk, err := config.LoadBytesWithDir(diskBytes, s.cfg.ConfigDir)
-	if err != nil {
-		writeJSONError(w, "load merged config: "+err.Error(), http.StatusInternalServerError)
+	candidate, ok := s.prepareSettingsCandidate(w, section, diskBytes, disk, body.Changes)
+	if !ok {
 		return
 	}
-	effectiveDisk.ConfigFile = s.cfg.ConfigFile
-
-	clone := cloneConfigForSettingsApply(disk)
-
-	yamlChanges, errs := buildChangeSet(section, &clone, body.Changes)
-	if len(errs) > 0 {
-		writeValidationErrors(w, errs)
-		return
-	}
-	// Validate the merged result before the edited YAML goes back through
-	// Load. This looks like a duplicate of the check further down, but Load
-	// rejects some combinations itself and returns a plain error, which loses
-	// the field attribution the dashboard needs to mark the offending input.
-	effectiveCandidate := cloneConfigForSettingsApply(effectiveDisk)
-	if _, errs := buildChangeSet(section, &effectiveCandidate, body.Changes); len(errs) > 0 {
-		writeValidationErrors(w, errs)
-		return
-	}
-	fieldErrors, _ := splitValidationResults(config.Validate(&effectiveCandidate))
-	if len(fieldErrors) > 0 {
-		writeValidationErrors(w, fieldErrors)
-		return
-	}
-
-	edited, err := config.YAMLEdit(diskBytes, yamlChanges)
-	if err != nil {
-		writeJSONError(w, "yaml edit: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	effectiveClone, err := config.LoadBytesWithDir(edited, s.cfg.ConfigDir)
-	if err != nil {
-		writeJSONError(w, "load edited merged config: "+err.Error(), http.StatusUnprocessableEntity)
-		return
-	}
-	effectiveClone.ConfigFile = s.cfg.ConfigFile
-	// Drop-ins can replace the entered credential. Validate the actual
-	// destination/credential pair before either disk or live config changes.
-	rebindErrs, err := credentialRebindErrors(section, effectiveDisk, effectiveClone, body.Changes)
-	if err != nil {
-		writeJSONError(w, "read merged settings: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	if len(rebindErrs) > 0 {
-		writeValidationErrors(w, rebindErrs)
-		return
-	}
-
-	validationResults := append(config.Validate(effectiveClone), config.ValidateDeepSection(effectiveClone, section.ID)...)
-	fieldErrors, warnings := splitValidationResults(validationResults)
-	if len(fieldErrors) > 0 {
-		writeValidationErrors(w, fieldErrors)
-		return
-	}
-	if section.ID == "firewall" {
-		localizeValidationFields(warnings, "firewall")
-	}
+	clone, edited, warnings := candidate.main, candidate.edited, candidate.warnings
+	effectiveDisk, effectiveClone := candidate.effectiveDisk, candidate.effective
 
 	diff := config.Diff(effectiveDisk, effectiveClone)
 	var restartFields []string
@@ -492,6 +437,90 @@ func (s *Server) apiSettingsPost(w http.ResponseWriter, r *http.Request) {
 		"warnings":         warnings,
 		"new_etag":         newETag,
 	})
+}
+
+// settingsCandidate is a checked section edit, ready to sign and save. main is
+// csm.yaml alone; effective is what a daemon start loads, with conf.d merged.
+type settingsCandidate struct {
+	main          config.Config
+	edited        []byte
+	effectiveDisk *config.Config
+	effective     *config.Config
+	warnings      []fieldError
+}
+
+// prepareSettingsCandidate applies changes to the main config and validates
+// the result merged with conf.d, because the daemon refuses to start on an
+// invalid merge. It answers the request itself when it returns false.
+func (s *Server) prepareSettingsCandidate(w http.ResponseWriter, section SettingsSection, diskBytes []byte, disk *config.Config, changes map[string]json.RawMessage) (*settingsCandidate, bool) {
+	effectiveDisk, err := config.LoadBytesWithDir(diskBytes, s.cfg.ConfigDir)
+	if err != nil {
+		writeJSONError(w, "load merged config: "+err.Error(), http.StatusInternalServerError)
+		return nil, false
+	}
+	effectiveDisk.ConfigFile = s.cfg.ConfigFile
+
+	clone := cloneConfigForSettingsApply(disk)
+
+	yamlChanges, errs := buildChangeSet(section, &clone, changes)
+	if len(errs) > 0 {
+		writeValidationErrors(w, errs)
+		return nil, false
+	}
+	// Validate the merged result before the edited YAML goes back through
+	// Load. This looks like a duplicate of the check further down, but Load
+	// rejects some combinations itself and returns a plain error, which loses
+	// the field attribution the dashboard needs to mark the offending input.
+	effectiveCandidate := cloneConfigForSettingsApply(effectiveDisk)
+	if _, errs := buildChangeSet(section, &effectiveCandidate, changes); len(errs) > 0 {
+		writeValidationErrors(w, errs)
+		return nil, false
+	}
+	fieldErrors, _ := splitValidationResults(config.Validate(&effectiveCandidate))
+	if len(fieldErrors) > 0 {
+		writeValidationErrors(w, fieldErrors)
+		return nil, false
+	}
+
+	edited, err := config.YAMLEdit(diskBytes, yamlChanges)
+	if err != nil {
+		writeJSONError(w, "yaml edit: "+err.Error(), http.StatusInternalServerError)
+		return nil, false
+	}
+	effectiveClone, err := config.LoadBytesWithDir(edited, s.cfg.ConfigDir)
+	if err != nil {
+		writeJSONError(w, "load edited merged config: "+err.Error(), http.StatusUnprocessableEntity)
+		return nil, false
+	}
+	effectiveClone.ConfigFile = s.cfg.ConfigFile
+	// Drop-ins can replace the entered credential. Validate the actual
+	// destination/credential pair before either disk or live config changes.
+	rebindErrs, err := credentialRebindErrors(section, effectiveDisk, effectiveClone, changes)
+	if err != nil {
+		writeJSONError(w, "read merged settings: "+err.Error(), http.StatusInternalServerError)
+		return nil, false
+	}
+	if len(rebindErrs) > 0 {
+		writeValidationErrors(w, rebindErrs)
+		return nil, false
+	}
+
+	validationResults := append(config.Validate(effectiveClone), config.ValidateDeepSection(effectiveClone, section.ID)...)
+	fieldErrors, warnings := splitValidationResults(validationResults)
+	if len(fieldErrors) > 0 {
+		writeValidationErrors(w, fieldErrors)
+		return nil, false
+	}
+	if section.ID == "firewall" {
+		localizeValidationFields(warnings, "firewall")
+	}
+	return &settingsCandidate{
+		main:          clone,
+		edited:        edited,
+		effectiveDisk: effectiveDisk,
+		effective:     effectiveClone,
+		warnings:      warnings,
+	}, true
 }
 
 // applySignedIntegrityState keeps the conf.d digest and the main-config

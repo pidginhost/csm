@@ -213,7 +213,7 @@ A wrong firewall setting can lock you out of the host. CSM has two rollback time
 
 ### Tentative apply (rollback timer)
 
-The Firewall section in the Web UI offers two save buttons. **Save** writes the new config and prompts you to restart. **Apply with rollback timer** writes the new config, restarts the daemon, and starts a timer. The default is 5 minutes and the range is 1-30.
+The Firewall section in the Web UI offers two save buttons. **Save** writes the new config and prompts you to restart. **Apply with rollback timer** writes the new config, restarts the daemon, and starts a timer. The default is 5 minutes and the range is 1-30. Both buttons check the change together with the `conf.d` drop-ins and refuse a result the daemon cannot start with.
 
 The restart signs every browser out. Sign in again and you land on the Firewall settings, where the Confirm banner shows the time left. The tab that applied the change also shows its warnings. If that tab cannot verify the restart, it displays a restart error.
 
@@ -231,6 +231,7 @@ Rollback state survives daemon restarts: the snapshot and its firewall configura
 
 - If the deadline has passed, it restores the previous config and restarts.
 - Otherwise it restores the running firewall configuration and rearms the timer for the remaining window.
+- If the daemon refuses to start because the config is invalid, the first start after the deadline still restores the previous config.
 
 Backup and store export omit this transient state, so restoring an archive cannot re-arm an old confirmation window.
 
