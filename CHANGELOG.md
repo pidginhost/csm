@@ -30,6 +30,10 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM saves large bursts of attack events in groups, so a flood no longer slows the state database or delays a restart.
 - A mail attachment scan timeout of zero or less no longer turns scanning off. CSM uses 30 seconds instead and warns about the setting.
 - GeoIP credentials can now be saved in Settings before the databases exist. The save warns about missing databases instead of refusing.
+- Settings pages can now save values whose section is missing from the config file, such as GeoIP, Cloudflare or central reputation.
+- `csm rehash`, reloads and Settings saves now work on a config file that has no integrity section.
+- Saving a setting no longer removes the comment beside it, or the comments on list entries you keep.
+- Settings can now clear a list written without indentation and edit a list that spans several lines.
 
 ## [4.24.0] - 2026-12-26
 

@@ -2,9 +2,10 @@ package config
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
-	"reflect"
-	"sort"
+	"math"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -32,27 +33,9 @@ func buildLineIndex(data []byte) lineIndex {
 	return idx
 }
 
-// offset returns the byte offset for a 1-based line and 1-based column.
-func (li lineIndex) offset(line, col int) int {
-	if line < 1 || line > len(li) {
-		// line beyond end of file -- treat as EOF
-		if len(li) == 0 {
-			return 0
-		}
-		return li[len(li)-1]
-	}
-	return li[line-1] + col - 1
-}
-
-// lineEnd returns the byte offset of the '\n' at the end of the given 1-based line,
-// or the length of data if the last line has no trailing newline.
-func (li lineIndex) lineEnd(line int, data []byte) int {
-	if line < len(li) {
-		// next line starts at li[line]; the '\n' is at li[line]-1
-		return li[line] - 1
-	}
-	// last line
-	return len(data)
+// offset returns the byte offset where a node starts.
+func (li lineIndex) offset(n *yaml.Node, data []byte) int {
+	return min(li.lineStart(n.Line)+max(n.Column, 1)-1, len(data))
 }
 
 // lineStart returns the byte offset of the start of 1-based line.
@@ -66,164 +49,253 @@ func (li lineIndex) lineStart(line int) int {
 	return li[line-1]
 }
 
-// maxLine returns the maximum Line value in the node subtree.
-func maxLine(n *yaml.Node) int {
-	m := n.Line
-	for _, child := range n.Content {
-		if cl := maxLine(child); cl > m {
-			m = cl
-		}
-	}
-	return m
+// yamlTarget is where a change lands. With missing set, the path ends early:
+// at a null or empty value when val is set, else at a parent without the key.
+type yamlTarget struct {
+	key, val, parent *yaml.Node
+	missing          []string
 }
 
-// findNode walks the yaml.Node document tree and returns the key node and value node
-// for the last segment of path, plus the parent mapping node.
-// Returns (keyNode, valueNode, parentMapping, error).
-func findNode(root *yaml.Node, path []string) (keyN, valN, parentMap *yaml.Node, err error) {
-	// root should be a DocumentNode; its Content[0] is the real root mapping.
-	cur := root
-	if cur.Kind == yaml.DocumentNode {
-		if len(cur.Content) == 0 {
-			return nil, nil, nil, fmt.Errorf("empty document")
-		}
-		cur = cur.Content[0]
+func findTarget(root *yaml.Node, path []string) (yamlTarget, error) {
+	if len(path) == 0 {
+		return yamlTarget{}, errors.New("empty path")
 	}
-
+	// root is a DocumentNode; its Content[0] is the real root mapping.
+	if len(root.Content) == 0 || len(root.Content[0].Content) == 0 {
+		return yamlTarget{}, errors.New("empty document")
+	}
+	cur := root.Content[0]
 	for i, seg := range path {
 		if cur.Kind != yaml.MappingNode {
-			return nil, nil, nil, fmt.Errorf("path %v: segment %q: expected mapping, got kind %d", path[:i+1], seg, cur.Kind)
+			return yamlTarget{}, fmt.Errorf("path %v: segment %q: expected mapping, got kind %d", path[:i+1], seg, cur.Kind)
 		}
-		found := false
-		for j := 0; j+1 < len(cur.Content); j += 2 {
-			k := cur.Content[j]
-			v := cur.Content[j+1]
-			if k.Value == seg {
-				if i == len(path)-1 {
-					return k, v, cur, nil
-				}
-				cur = v
-				found = true
-				break
-			}
+		j := 0
+		for j < len(cur.Content) && cur.Content[j].Value != seg {
+			j += 2
 		}
-		if !found {
-			// segment not found; return the parent mapping so caller can insert
-			if i == len(path)-1 {
-				return nil, nil, cur, nil // key missing, parent is cur
-			}
-			return nil, nil, nil, fmt.Errorf("path %v: segment %q not found", path[:i+1], seg)
+		if j == len(cur.Content) {
+			return yamlTarget{parent: cur, missing: path[i:]}, nil
 		}
+		target := yamlTarget{key: cur.Content[j], val: cur.Content[j+1], parent: cur}
+		if i == len(path)-1 {
+			return target, nil
+		}
+		if target.val.ShortTag() == "!!null" || target.val.Kind == yaml.MappingNode && len(target.val.Content) == 0 {
+			target.missing = path[i+1:]
+			return target, nil
+		}
+		cur = target.val
 	}
-	return nil, nil, nil, fmt.Errorf("empty path")
+	panic("unreachable")
 }
 
-// renderValueInline renders a scalar value to its YAML inline form.
-// nil -> "null", bool -> "true"/"false", numbers via fmt, strings quoted if needed.
-func renderValueInline(v interface{}) (string, error) {
-	if v == nil {
-		return "null", nil
-	}
-	// Use yaml.Marshal on a single-value map to get the marshalled scalar,
-	// then extract just the value part.
-	type wrapper struct {
-		V interface{} `yaml:"v"`
-	}
-	b, err := yaml.Marshal(wrapper{V: v})
+// yamlValueNode converts a Go value to the node its YAML form parses to.
+func yamlValueNode(v interface{}) (*yaml.Node, error) {
+	b, err := yaml.Marshal(v)
 	if err != nil {
-		return "", err
+		return nil, err
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(b, &doc); err != nil {
+		return nil, err
+	}
+	return doc.Content[0], nil
+}
+
+// renderInline renders value on one line. ok is false when it needs a block.
+func renderInline(value *yaml.Node) (rendered string, ok bool, err error) {
+	b, err := yaml.Marshal(map[string]*yaml.Node{"v": value})
+	if err != nil {
+		return "", false, err
 	}
 	// b looks like "v: VALUE\n"
-	s := strings.TrimPrefix(string(b), "v: ")
-	s = strings.TrimSuffix(s, "\n")
-	if strings.ContainsAny(s, "\n\r") {
-		return "", fmt.Errorf("value of type %T cannot be rendered inline", v)
-	}
-	return s, nil
+	rendered, ok = strings.CutPrefix(strings.TrimSuffix(string(b), "\n"), "v: ")
+	return rendered, ok && !strings.ContainsAny(rendered, "\n\r"), nil
 }
 
-// renderKeyInline renders a mapping key string in a YAML-safe form.
-// If the key needs quoting (contains special characters, starts with special
-// indicators, etc.) yaml.Marshal will add the necessary quotes.
-// Returns an error if the key cannot be represented as a single-line YAML key
-// (e.g. the key itself contains literal newlines).
-func renderKeyInline(key string) (string, error) {
-	// Marshal a scalar node tagged !!str -- yaml.v3 will add quotes when the
-	// bare value would be misinterpreted (e.g. "1", ":", " x").
-	node := &yaml.Node{
-		Kind:  yaml.ScalarNode,
-		Value: key,
-		Tag:   "!!str",
-	}
-	b, err := yaml.Marshal(node)
-	if err != nil {
+// renderBlock renders value as whole lines indented to the 1-based column.
+func renderBlock(value *yaml.Node, column int) (string, error) {
+	var raw bytes.Buffer
+	enc := yaml.NewEncoder(&raw)
+	enc.SetIndent(2)
+	if err := enc.Encode(value); err != nil {
 		return "", err
 	}
-	// yaml.Marshal of a scalar node produces "value\n"
-	rendered := strings.TrimSuffix(string(b), "\n")
-	// Block literal (|) and folded (>) scalars span multiple lines and cannot
-	// serve as a simple inline mapping key (key: value on one line).
-	if strings.ContainsAny(rendered, "\n\r") || strings.HasPrefix(rendered, "|") || strings.HasPrefix(rendered, ">") {
-		return "", fmt.Errorf("key %q requires multi-line YAML representation and cannot be used as a simple mapping key", key)
-	}
-	return rendered, nil
-}
-
-// renderValueBlock renders a sequence or mapping value to a block of lines,
-// indented at the given column (1-based). Returns lines like:
-//
-//	"      - a\n      - b\n"
-func renderValueBlock(v interface{}, indent int) (string, error) {
-	raw, err := yaml.Marshal(v)
-	if err != nil {
-		return "", err
-	}
-	// raw is like "- a\n- b\n" for a sequence, or "key: val\n" for a mapping.
-	prefix := strings.Repeat(" ", indent-1)
-	lines := strings.Split(string(raw), "\n")
+	prefix := strings.Repeat(" ", column-1)
 	var sb strings.Builder
-	for _, line := range lines {
-		if line == "" {
-			continue
+	for line := range strings.Lines(raw.String()) {
+		if line != "\n" {
+			sb.WriteString(prefix)
 		}
-		sb.WriteString(prefix)
 		sb.WriteString(line)
-		sb.WriteByte('\n')
 	}
 	return sb.String(), nil
 }
 
-// isBlockValue returns true when the node needs block rendering (sequence or mapping
-// that is not on the same line as its key).
-func isBlockValue(keyN, valN *yaml.Node) bool {
-	if valN.Kind == yaml.ScalarNode {
-		return false
+// yamlValueEnd returns the offset just past the bytes of value n, before any
+// comment that follows on its last line. The parser reports only where a
+// node starts. indent is the indentation of the key or dash that owns n.
+func yamlValueEnd(data []byte, li lineIndex, n *yaml.Node, indent int, inFlow bool) (int, error) {
+	start := li.offset(n, data)
+	if n.Kind == yaml.MappingNode || n.Kind == yaml.SequenceNode {
+		if n.Style&yaml.FlowStyle != 0 {
+			return flowCollectionEnd(data, start)
+		}
+		owner := n
+		if n.Kind == yaml.MappingNode {
+			owner = n.Content[len(n.Content)-2]
+		}
+		return yamlValueEnd(data, li, n.Content[len(n.Content)-1], owner.Column-1, false)
 	}
-	return valN.Line > keyN.Line
+	switch {
+	case n.Style&yaml.DoubleQuotedStyle != 0:
+		return quotedEnd(data, start, '"')
+	case n.Style&yaml.SingleQuotedStyle != 0:
+		return quotedEnd(data, start, '\'')
+	case n.Style&(yaml.LiteralStyle|yaml.FoldedStyle) != 0:
+		return textBlockEnd(data, start, indent), nil
+	case n.Kind == yaml.ScalarNode && n.Value == "":
+		return start, nil // implicit null
+	}
+	return plainEnd(data, start, indent, inFlow), nil
 }
 
-// splice replaces data[start:end] with replacement.
-func splice(data []byte, start, end int, replacement []byte) []byte {
-	var buf bytes.Buffer
-	buf.Write(data[:start])
-	buf.Write(replacement)
-	buf.Write(data[end:])
-	return buf.Bytes()
+func quotedEnd(data []byte, start int, quote byte) (int, error) {
+	// An anchor or a tag can come before the quote.
+	open := bytes.IndexByte(data[start:], quote)
+	if open < 0 {
+		return 0, errors.New("quoted value has no opening quote")
+	}
+	for i := start + open + 1; i < len(data); i++ {
+		switch {
+		case data[i] == '\\' && quote == '"':
+			i++
+		case data[i] == quote && quote == '\'' && i+1 < len(data) && data[i+1] == quote:
+			i++
+		case data[i] == quote:
+			return i + 1, nil
+		}
+	}
+	return 0, errors.New("quoted value has no closing quote")
+}
+
+func flowCollectionEnd(data []byte, start int) (int, error) {
+	depth := 0
+	inPlain := false // a quote inside an unquoted word is an ordinary character
+	for i := start; i < len(data); i++ {
+		switch c := data[i]; {
+		case (c == '"' || c == '\'') && !inPlain:
+			end, err := quotedEnd(data, i, c)
+			if err != nil {
+				return 0, err
+			}
+			i = end - 1
+		case c == '#' && isYAMLSpace(data[i-1]):
+			for i+1 < len(data) && data[i+1] != '\n' {
+				i++
+			}
+		case c == '[' || c == '{':
+			depth++
+			inPlain = false
+		case c == ']' || c == '}':
+			depth--
+			inPlain = false
+			if depth == 0 {
+				return i + 1, nil
+			}
+		case c == ',' || c == ':' && i+1 < len(data) && isYAMLSpace(data[i+1]):
+			inPlain = false
+		case !isYAMLSpace(c):
+			inPlain = true
+		}
+	}
+	return 0, errors.New("inline list or map is not closed")
+}
+
+// textBlockEnd handles | and > values. Lines indented less than the text are
+// not part of it, and blank lines at the end only count with a + header.
+func textBlockEnd(data []byte, start, indent int) int {
+	end := nextLine(data, start)
+	header, _, _ := bytes.Cut(data[start:end], []byte("#"))
+	header = header[max(0, bytes.IndexAny(header, "|>")):]
+	textIndent := 0
+	if i := bytes.IndexAny(header, "123456789"); i >= 0 {
+		textIndent = indent + int(header[i]-'0')
+	}
+	for next := end; next < len(data); {
+		line := data[next:nextLine(data, next)]
+		next += len(line)
+		if blank := len(bytes.TrimSpace(line)) == 0; blank {
+			if bytes.IndexByte(header, '+') >= 0 {
+				end = next
+			}
+			continue
+		}
+		if textIndent == 0 {
+			textIndent = max(leadingSpaces(line), indent+1)
+		}
+		if leadingSpaces(line) < textIndent {
+			break
+		}
+		end = next
+	}
+	return start + len(bytes.TrimRight(data[start:end], "\r\n"))
+}
+
+// plainEnd handles unquoted values, which can continue on deeper lines.
+func plainEnd(data []byte, start, indent int, inFlow bool) int {
+	end := start
+	for pos := start; pos < len(data); {
+		line := data[pos:nextLine(data, pos)]
+		text := bytes.TrimSpace(line)
+		if pos > start && len(text) > 0 && (leadingSpaces(line) <= indent || text[0] == '#') {
+			break
+		}
+		stop := -1
+		for i, c := range line {
+			if c == '#' && i > 0 && isYAMLSpace(line[i-1]) || inFlow && bytes.IndexByte([]byte(",[]{}"), c) >= 0 {
+				stop = i
+				line = line[:i]
+				break
+			}
+		}
+		if trimmed := bytes.TrimRight(line, " \t\r\n"); len(trimmed) > 0 {
+			end = pos + len(trimmed)
+		}
+		if stop >= 0 {
+			break
+		}
+		pos += len(line)
+	}
+	return end
+}
+
+func isYAMLSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\r' || c == '\n' }
+
+func leadingSpaces(line []byte) int { return len(line) - len(bytes.TrimLeft(line, " ")) }
+
+// nextLine returns the offset of the line after the one that holds pos.
+func nextLine(data []byte, pos int) int {
+	if i := bytes.IndexByte(data[pos:], '\n'); i >= 0 {
+		return pos + i + 1
+	}
+	return len(data)
 }
 
 // edit holds a resolved splice operation.
 type edit struct {
-	start       int
-	end         int
-	replacement []byte
+	start, end  int
+	replacement string
+	// column orders edits at one offset: deeper lines come first in the text.
+	column int
 }
 
 // YAMLEdit applies changes to data and returns the new document bytes.
-// For every path that already exists, only the value span is rewritten
-// at the same indent; untouched bytes (including all comments and
-// whitespace) remain byte-identical. For a path that does not exist,
-// a new key:value block is appended to the parent mapping at the parent's
-// indent. Applies later edits first so earlier offsets remain valid.
+// For every path that already exists, only the value is rewritten, at the
+// same indent. Comments after it, comments on list items that stay, and all
+// other bytes are kept. A path that does not exist is added at the end of its
+// deepest existing parent, with the sections it needs. An edit that would
+// change any other setting is refused.
 func YAMLEdit(data []byte, changes []YAMLChange) ([]byte, error) {
 	if len(changes) == 0 {
 		return data, nil
@@ -245,238 +317,242 @@ func YAMLEdit(data []byte, changes []YAMLChange) ([]byte, error) {
 
 	li := buildLineIndex(data)
 
+	// Changes that miss the same place share one new block there.
+	type addition struct {
+		target yamlTarget
+		values map[string]interface{}
+	}
 	var edits []edit
+	var apply []func() // brings root to the state the output must parse to
+	additions := map[*yaml.Node]*addition{}
+	replace := func(target yamlTarget, value *yaml.Node) error {
+		ed, err := buildReplaceEdit(data, li, target, value)
+		if err != nil {
+			return fmt.Errorf("yamledit: replace %v: %w", target.key.Value, err)
+		}
+		edits = append(edits, ed)
+		apply = append(apply, func() { *target.val = *value })
+		return nil
+	}
 
 	for _, ch := range changes {
-		if len(ch.Path) == 0 {
-			return nil, fmt.Errorf("yamledit: empty path")
-		}
-
-		keyN, valN, parentMap, err := findNode(&root, ch.Path)
+		target, err := findTarget(&root, ch.Path)
 		if err != nil {
 			return nil, fmt.Errorf("yamledit: %w", err)
 		}
-
-		if valN == nil {
-			// Key does not exist -- insert into parentMap.
-			var ed edit
-			ed, err = buildInsertEdit(data, li, parentMap, ch.Path[len(ch.Path)-1], ch.Value)
-			if err != nil {
-				return nil, fmt.Errorf("yamledit: insert %v: %w", ch.Path, err)
+		if len(target.missing) > 0 {
+			place := target.val
+			if place == nil {
+				place = target.parent
 			}
-			edits = append(edits, ed)
+			add := additions[place]
+			if add == nil {
+				add = &addition{target: target, values: map[string]interface{}{}}
+				additions[place] = add
+			}
+			if !setNested(add.values, target.missing, ch.Value) {
+				return nil, fmt.Errorf("yamledit: path %v overlaps another change", ch.Path)
+			}
 			continue
 		}
-
-		// Key exists -- replace value span.
-		var ed edit
-		ed, err = buildReplaceEdit(data, li, keyN, valN, ch.Value)
+		value, err := yamlValueNode(ch.Value)
 		if err != nil {
-			return nil, fmt.Errorf("yamledit: replace %v: %w", ch.Path, err)
+			return nil, fmt.Errorf("yamledit: value for %v: %w", ch.Path, err)
+		}
+		if err = replace(target, value); err != nil {
+			return nil, err
+		}
+	}
+	for _, add := range additions {
+		value, err := yamlValueNode(add.values)
+		if err != nil {
+			return nil, fmt.Errorf("yamledit: new settings: %w", err)
+		}
+		if add.target.val != nil {
+			if err = replace(add.target, value); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		parent := add.target.parent
+		ed, err := buildInsertEdit(data, li, parent, value)
+		if err != nil {
+			return nil, fmt.Errorf("yamledit: insert %v: %w", add.target.missing[0], err)
 		}
 		edits = append(edits, ed)
+		apply = append(apply, func() { parent.Content = append(parent.Content, value.Content...) })
 	}
 
-	// Sort by start offset descending so we splice end-to-start.
-	sort.Slice(edits, func(i, j int) bool {
-		return edits[i].start > edits[j].start
+	// Splice end-to-start so earlier offsets stay valid.
+	slices.SortFunc(edits, func(a, b edit) int {
+		if a.start != b.start {
+			return b.start - a.start
+		}
+		return a.column - b.column
 	})
-
 	result := data
-	for _, ed := range edits {
-		result = splice(result, ed.start, ed.end, ed.replacement)
+	for i, ed := range edits {
+		if i > 0 && ed.end > edits[i-1].start {
+			return nil, errors.New("yamledit: changes overlap")
+		}
+		result = slices.Concat(result[:ed.start], []byte(ed.replacement), result[ed.end:])
 	}
 
-	// Validate that the output is still parseable YAML. This catches edge cases
-	// where unusual input formats (complex key notation, etc.) produce invalid output.
+	// The spans above follow the common YAML layouts. Unusual input must
+	// lead to an error, never to a file that lost or changed another setting.
 	var check yaml.Node
 	if err := yaml.Unmarshal(result, &check); err != nil {
 		return nil, fmt.Errorf("yamledit: output is not valid YAML: %w", err)
 	}
-
+	for _, fn := range apply {
+		fn()
+	}
+	if !sameYAMLData(&root, &check) {
+		return nil, errors.New("yamledit: this YAML layout cannot be edited without changing other settings")
+	}
 	return result, nil
 }
 
+// setNested stores value under path. It reports false when a part of path
+// already holds a value.
+func setNested(m map[string]interface{}, path []string, value interface{}) bool {
+	for _, seg := range path[:len(path)-1] {
+		if _, ok := m[seg]; !ok {
+			m[seg] = map[string]interface{}{}
+		}
+		next, ok := m[seg].(map[string]interface{})
+		if !ok {
+			return false
+		}
+		m = next
+	}
+	last := path[len(path)-1]
+	if _, ok := m[last]; ok {
+		return false
+	}
+	m[last] = value
+	return true
+}
+
+// sameYAMLData compares what two trees say, not how they are written.
+func sameYAMLData(a, b *yaml.Node) bool {
+	if a.Kind != b.Kind || a.ShortTag() != b.ShortTag() || a.Anchor != b.Anchor || len(a.Content) != len(b.Content) {
+		return false
+	}
+	if a.Value != b.Value && a.ShortTag() != "!!null" {
+		return false
+	}
+	for i := range a.Content {
+		if !sameYAMLData(a.Content[i], b.Content[i]) {
+			return false
+		}
+	}
+	return true
+}
+
 // buildReplaceEdit computes the splice for replacing an existing value node.
-func buildReplaceEdit(data []byte, li lineIndex, keyN, valN *yaml.Node, value interface{}) (edit, error) {
-	if isBlockValue(keyN, valN) {
-		// Block sequence or mapping: value occupies one or more complete lines
-		// starting at valN.Line. Replace from the start of valN.Line to the
-		// end of the last line in the subtree.
-		lastLine := maxLine(valN)
-		start := li.lineStart(valN.Line)
-		end := li.lineEnd(lastLine, data)
-		if end < len(data) && data[end] == '\n' {
-			end++ // include the trailing newline so we replace whole lines
-		}
-		rendered, err := renderValueBlock(value, valN.Column)
-		if err != nil {
-			return edit{}, fmt.Errorf("path %v: %w", keyN.Value, err)
-		}
-		return edit{start: start, end: end, replacement: []byte(rendered)}, nil
+func buildReplaceEdit(data []byte, li lineIndex, target yamlTarget, value *yaml.Node) (edit, error) {
+	keyN, valN := target.key, target.val
+	keyStart, start := li.offset(keyN, data), li.offset(valN, data)
+	if start < keyStart {
+		return edit{}, errors.New("unusual YAML layout")
+	}
+	end, err := yamlValueEnd(data, li, valN, keyN.Column-1, target.parent.Style&yaml.FlowStyle != 0)
+	if err != nil {
+		return edit{}, err
+	}
+	if valN.Kind == yaml.SequenceNode && value.Kind == yaml.SequenceNode {
+		keepListItems(valN, value)
 	}
 
-	// Flow / scalar: try inline first. If the new value is a sequence or
-	// mapping that cannot fit on one line (e.g. replacing `foo: []` with a
-	// multi-item list) fall back to block rendering and expand the span to
-	// cover the whole line, so the result is `foo:\n  - a\n  - b\n`.
-	start := li.offset(valN.Line, valN.Column)
-	end := li.lineEnd(valN.Line, data)
-	rendered, err := renderValueInline(value)
-	if err == nil {
+	if valN.Kind != yaml.ScalarNode && valN.Style&yaml.FlowStyle == 0 && valN.Line > keyN.Line {
+		// Block sequence or mapping: replace its whole lines.
+		column := valN.Column
+		if column <= keyN.Column && (value.Kind != yaml.SequenceNode || len(value.Content) == 0) {
+			column = keyN.Column + 2 // only list items may sit at the key's indent
+		}
+		rendered, renderErr := renderBlock(value, column)
+		if renderErr != nil {
+			return edit{}, renderErr
+		}
+		return edit{start: li.lineStart(valN.Line), end: nextLine(data, end), replacement: rendered, column: math.MaxInt}, nil
+	}
+
+	// The header of a text block carries the comment, not its last line.
+	comment := ""
+	if valN.Style&(yaml.LiteralStyle|yaml.FoldedStyle) != 0 {
+		header := data[start:nextLine(data, start)]
+		if i := bytes.IndexByte(header, '#'); i >= 0 {
+			text := bytes.TrimRight(header[:i], " \t")
+			comment = string(bytes.TrimRight(header[len(text):], "\r\n"))
+		}
+	}
+
+	rendered, inline, err := renderInline(value)
+	if err != nil {
+		return edit{}, err
+	}
+	if inline {
 		// An implicit null starts immediately after the colon, before any
 		// whitespace. Its replacement needs a separator to remain a value.
-		if valN.Kind == yaml.ScalarNode && valN.Tag == "!!null" && valN.Value == "" {
+		if start == end {
 			rendered = " " + rendered
 		}
-		return edit{start: start, end: end, replacement: []byte(rendered)}, nil
+		return edit{start: start, end: end, replacement: rendered + comment, column: math.MaxInt}, nil
 	}
-	if !needsBlockFallback(value) {
-		return edit{}, fmt.Errorf("path %v: %w", keyN.Value, err)
+	if value.Kind == yaml.ScalarNode {
+		return edit{}, errors.New("a text of several lines cannot replace this value")
 	}
-	// Replace from the key's column (beginning of `key:`) to end of the key's
-	// line, emitting `key:\n<block>`. Using keyN.Column keeps the existing
-	// indent. A trailing `# comment` on the original line is kept attached
-	// to the key line so operator annotations survive a multi-select save.
-	keyStart := li.offset(keyN.Line, keyN.Column)
-	keyEnd := li.lineEnd(keyN.Line, data)
-	renderedKey, kerr := renderKeyInline(keyN.Value)
-	if kerr != nil {
-		return edit{}, fmt.Errorf("path %v: render key: %w", keyN.Value, kerr)
-	}
-	block, berr := renderValueBlock(value, keyN.Column+2)
-	if berr != nil {
-		return edit{}, fmt.Errorf("path %v: %w", keyN.Value, berr)
-	}
-	trailingComment := extractInlineComment(data[keyStart:keyEnd])
-	return edit{start: keyStart, end: keyEnd, replacement: []byte(renderedKey + ":" + trailingComment + "\n" + strings.TrimRight(block, "\n"))}, nil
-}
-
-// extractInlineComment scans a single YAML line for a trailing `#` comment
-// (one preceded by whitespace, outside string/rune literals) and returns it
-// with its leading whitespace, e.g. "  # keep empty". Returns "" if there
-// is no comment. The scanner is deliberately simple — it handles the common
-// case of a flow value followed by whitespace + `#`; it does not attempt to
-// parse every YAML quoting variant (block scalars etc. do not reach this
-// path).
-func extractInlineComment(line []byte) string {
-	inDQ := false
-	inSQ := false
-	for i := 0; i < len(line); i++ {
-		c := line[i]
-		if c == '"' && !inSQ {
-			// Count backslashes before this quote to detect escapes.
-			bs := 0
-			for j := i - 1; j >= 0 && line[j] == '\\'; j-- {
-				bs++
-			}
-			if bs%2 == 0 {
-				inDQ = !inDQ
-			}
-			continue
-		}
-		if c == '\'' && !inDQ {
-			inSQ = !inSQ
-			continue
-		}
-		if inDQ || inSQ {
-			continue
-		}
-		if c != '#' {
-			continue
-		}
-		// A `#` only starts a comment when preceded by whitespace (or at the
-		// start of the line). Otherwise it is a legal scalar character.
-		if i == 0 || line[i-1] == ' ' || line[i-1] == '\t' {
-			// Include the whitespace run before `#` so output keeps spacing.
-			start := i
-			for start > 0 && (line[start-1] == ' ' || line[start-1] == '\t') {
-				start--
-			}
-			return string(line[start:])
-		}
-	}
-	return ""
-}
-
-// needsBlockFallback reports whether value is a sequence or mapping type
-// that may exceed one line and therefore warrants switching the replacement
-// from inline to block rendering.
-func needsBlockFallback(value interface{}) bool {
-	switch value.(type) {
-	case []string, []interface{}, map[string]interface{}, map[interface{}]interface{}:
-		return true
-	}
-	return false
-}
-
-// buildInsertEdit computes the splice for appending a new key to a mapping node.
-func buildInsertEdit(data []byte, li lineIndex, parentMap *yaml.Node, key string, value interface{}) (edit, error) {
-	// Find the insertion point: end of the last content line of parentMap.
-	// If parentMap has no content (empty mapping), insert after the mapping's own line.
-	insertLine := parentMap.Line
-	if len(parentMap.Content) > 0 {
-		// last child is parentMap.Content[len-1]
-		last := parentMap.Content[len(parentMap.Content)-1]
-		insertLine = maxLine(last)
-	}
-
-	insertOff := li.lineEnd(insertLine, data)
-	needsNewline := false
-	if insertOff < len(data) && data[insertOff] == '\n' {
-		insertOff++ // insert after the newline
-	} else if insertOff > 0 && data[insertOff-1] != '\n' {
-		// Last line has no trailing newline; we must add one before the new key.
-		needsNewline = true
-	}
-
-	// Match the indent of existing siblings rather than inferring from the
-	// parent node's own column, which in a nested mapping does not reflect
-	// child indentation.
-	siblingCol := parentMap.Column
-	if len(parentMap.Content) >= 1 {
-		siblingCol = parentMap.Content[0].Column
-	}
-
-	prefix := strings.Repeat(" ", siblingCol-1)
-
-	renderedKey, err := renderKeyInline(key)
+	// The value moves to lines of its own. The key and any comment beside the
+	// old value stay on the key's line.
+	blockStart := keyStart + len(bytes.TrimRight(data[keyStart:start], " \t\r\n"))
+	afterValue, _, _ := bytes.Cut(data[end:], []byte("\n"))
+	block, err := renderBlock(value, keyN.Column+2)
 	if err != nil {
-		return edit{}, fmt.Errorf("render key %q: %w", key, err)
+		return edit{}, err
 	}
+	return edit{
+		start: blockStart, end: end + len(afterValue), column: math.MaxInt,
+		replacement: comment + string(afterValue) + "\n" + strings.TrimSuffix(block, "\n"),
+	}, nil
+}
 
-	var rendered string
-	if valueNeedsBlockInsert(value) {
-		block, err := renderValueBlock(value, siblingCol+2)
-		if err != nil {
-			return edit{}, fmt.Errorf("path %v: %w", key, err)
-		}
-		rendered = prefix + renderedKey + ":\n" + block
-	} else {
-		inline, err := renderValueInline(value)
-		if err != nil {
-			return edit{}, fmt.Errorf("path %v: %w", key, err)
-		}
-		rendered = prefix + renderedKey + ": " + inline + "\n"
+// keepListItems puts the old item in place of an equal new one, so that its
+// comments and quotes stay.
+func keepListItems(old, updated *yaml.Node) {
+	if len(old.Content) == 0 {
+		return
 	}
-	if needsNewline {
+	// These comments lie outside the replaced lines and stay by themselves.
+	old.Content[0].HeadComment = ""
+	old.Content[len(old.Content)-1].FootComment = ""
+	for i, item := range updated.Content {
+		for _, kept := range old.Content {
+			if sameYAMLData(item, kept) {
+				updated.Content[i] = kept
+				break
+			}
+		}
+	}
+}
+
+// buildInsertEdit computes the splice for adding the keys of block to the end
+// of a mapping.
+func buildInsertEdit(data []byte, li lineIndex, parent, block *yaml.Node) (edit, error) {
+	end, err := yamlValueEnd(data, li, parent, 0, false)
+	if err != nil {
+		return edit{}, err
+	}
+	// Match the indent of existing siblings: in a nested mapping the parent
+	// node's own column does not reflect child indentation.
+	column := parent.Content[0].Column
+	rendered, err := renderBlock(block, column)
+	if err != nil {
+		return edit{}, err
+	}
+	at := nextLine(data, end)
+	if at > 0 && data[at-1] != '\n' {
 		rendered = "\n" + rendered
 	}
-
-	return edit{start: insertOff, end: insertOff, replacement: []byte(rendered)}, nil
-}
-
-func valueNeedsBlockInsert(value interface{}) bool {
-	if value == nil {
-		return false
-	}
-	v := reflect.ValueOf(value)
-	switch v.Kind() {
-	case reflect.Array, reflect.Map, reflect.Struct:
-		return true
-	case reflect.Slice:
-		return v.Type().Elem().Kind() != reflect.Uint8
-	default:
-		return false
-	}
+	return edit{start: at, end: at, replacement: rendered, column: column}, nil
 }
