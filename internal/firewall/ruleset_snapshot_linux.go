@@ -37,6 +37,8 @@ func (e *Engine) AppliedRuleset() string {
 func (e *Engine) RestoreRuleset(baseline string, restore func() error) (restoreErr, monitorErr error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	// A failed restore command may have lost the reply after committing.
+	e.countryFiles, e.countryLoaded = nil, [sha256.Size]byte{}
 	before := loadedModules()
 	if err := restore(); err != nil {
 		return err, nil
