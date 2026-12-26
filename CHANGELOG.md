@@ -17,6 +17,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM now finds hidden links anywhere in large WordPress posts and settings, not only near the start or end.
 - CSM now finds malicious `.htaccess` redirects, crawler cloaks, headers, access grants and prepend settings however their lines are split.
 - CSM now reports and cleans `.htaccess` prepend settings that load a security plugin's file name from a temporary directory.
+- CSM now reads a `#` inside an `.htaccess` handler list as Apache does, so every file type mapped to PHP or CGI is reported.
 
 ### Fixed
 

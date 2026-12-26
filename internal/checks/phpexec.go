@@ -357,6 +357,11 @@ func htaccessContainerLineKeepsTrailingBackslash(body string) bool {
 
 func apacheDirectiveFields(line string) []string {
 	fields := strings.Fields(line)
+	// Apache starts a comment only at the start of a line. In a list of
+	// extensions a later # is one more name; other directives refuse it.
+	if len(fields) > 0 && (strings.EqualFold(fields[0], "AddHandler") || strings.EqualFold(fields[0], "AddType")) {
+		return fields
+	}
 	for i, field := range fields {
 		if strings.HasPrefix(field, "#") {
 			return fields[:i]

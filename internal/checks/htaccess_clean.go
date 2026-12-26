@@ -664,10 +664,17 @@ func detectCGIHandlerAbuse(content []byte, _ string) []htaccessMatch {
 		if len(fields) < 2 || !handlerIsCGI(fields[1]) {
 			continue
 		}
-		var flagged bool
+		var flagged, retain bool
 		switch strings.ToLower(fields[0]) {
 		case "addhandler", "addtype":
-			flagged = cgiExtensionListIsSuspicious(fields[2:])
+			exts := fields[2:]
+			flagged = cgiExtensionListIsSuspicious(exts)
+			if hash := slices.IndexFunc(exts, func(ext string) bool { return strings.HasPrefix(ext, "#") }); hash >= 0 {
+				// Apache maps the words of a trailing remark as well, but
+				// removing the line could stop the site's own scripts.
+				words := slices.DeleteFunc(exts[hash:], func(ext string) bool { return !strings.HasPrefix(ext, ".") })
+				retain = !cgiExtensionListIsSuspicious(exts[:hash+len(words)])
+			}
 		case "sethandler", "forcetype":
 			flagged = !cgiHandlerTargetsOnlyConventional(contexts)
 		}
@@ -675,6 +682,7 @@ func detectCGIHandlerAbuse(content []byte, _ string) []htaccessMatch {
 			out = append(out, htaccessMatch{
 				Range:   logical.span,
 				Excerpt: trimExcerpt(content, logical.span.Start, logical.span.End),
+				Retain:  retain,
 			})
 		}
 	}

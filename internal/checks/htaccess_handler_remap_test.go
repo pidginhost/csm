@@ -443,3 +443,37 @@ func TestParsePHPHandlerDirectivesHonorsCRLFContinuation(t *testing.T) {
 		t.Fatalf("CRLF continuation-mapped .jpg not in overlay; exts=%v", overlay.exts)
 	}
 }
+
+// Apache starts a comment only at the start of a line. In a list of
+// extensions a later # is one more name, and the names after it are mapped.
+func TestHashInsideHandlerListHidesNothing(t *testing.T) {
+	for _, body := range []string{
+		"AddHandler application/x-httpd-php .php # .jpg\n",
+		"AddHandler application/x-httpd-php #a .jpg\n",
+		"AddType application/x-httpd-php .php #jpg jpg\n",
+	} {
+		if !hasInjectionFinding(htaccessFindingsFor(t, body)) {
+			t.Errorf("%q is not reported", body)
+		}
+		if !parsePHPHandlerDirectives([]byte(body)).executes("x.jpg") {
+			t.Errorf("%q: x.jpg is not treated as PHP", body)
+		}
+	}
+	for _, body := range []string{
+		"# AddHandler application/x-httpd-php .jpg\n",
+		"AddHandler application/x-httpd-php .php #\n",
+		"<Files a.php>\nSetHandler application/x-httpd-php # php only\n</Files>\n",
+	} {
+		if hasInjectionFinding(htaccessFindingsFor(t, body)) {
+			t.Errorf("%q is reported", body)
+		}
+		if parsePHPHandlerDirectives([]byte(body)).executes("x.jpg") {
+			t.Errorf("%q: x.jpg is treated as PHP", body)
+		}
+	}
+	// Apache refuses a remark here. A server that accepts it applies the
+	// handler to the whole directory.
+	if !parsePHPHandlerDirectives([]byte("SetHandler application/x-httpd-php # all\n")).scanAll {
+		t.Error("a remark after SetHandler narrows the handler")
+	}
+}

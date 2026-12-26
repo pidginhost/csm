@@ -488,3 +488,28 @@ func TestDetectorCGIHandlerAbuseRejectsMalformedOptionsNeutralizer(t *testing.T)
 		t.Errorf("cgi_handler_abuse (malformed Options syntax) = %d, want 1", got)
 	}
 }
+
+// Apache maps the names after a # too. Plain words there are most likely a
+// remark on a site's own script mapping: reported, but not removed.
+func TestCGIHandlerListWithHash(t *testing.T) {
+	const path = "/home/alice/public_html/.htaccess"
+	for body, removable := range map[string]bool{
+		"AddHandler cgi-script .cgi # .alfa\n":          true,
+		"AddHandler cgi-script #x .alfa\n":              true,
+		"AddHandler cgi-script .alfa # scripts\n":       true,
+		"AddHandler cgi-script .cgi .pl # my scripts\n": false,
+	} {
+		findings, ranges := auditHtaccessPatterns(path, []byte(body))
+		if countByCheck(findings, "htaccess_cgi_handler_abuse") != 1 || len(ranges) == 1 != removable {
+			t.Errorf("%q: findings = %+v ranges = %v, want one finding, removable %v", body, findings, ranges, removable)
+		}
+	}
+	for _, body := range []string{
+		"AddHandler cgi-script .cgi\n",
+		"AddHandler cgi-script .php\nOptions -ExecCGI # no scripts\n",
+	} {
+		if findings, _ := auditHtaccessPatterns(path, []byte(body)); len(findings) != 0 {
+			t.Errorf("%q: findings = %+v, want none", body, findings)
+		}
+	}
+}
