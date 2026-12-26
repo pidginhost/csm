@@ -141,21 +141,31 @@ func TestUnitLauncherReportsWhatEndedTheLaunch(t *testing.T) {
 	}
 	for _, step := range []struct {
 		name, want string
+		underlying error
 		// fail runs once the unit is up; nil fails the slice setup instead.
 		fail func(*testing.T, *unitFake, *unitProcess) (int, error)
 	}{
-		{"slice setup", "configure worker slice", nil},
-		{"main PID", "main PID", func(*testing.T, *unitFake, *unitProcess) (int, error) { return 0, syscall.EMFILE }},
-		{"no main process", "no main process", func(*testing.T, *unitFake, *unitProcess) (int, error) { return 0, nil }},
-		{"cgroup", "cannot cap worker memory", remove("")},
-		{"RAM cap", "cannot cap worker memory", remove("memory.max")},
-		{"swap cap", "cannot cap worker memory", remove("memory.swap.max")},
-		{"usage", "cannot measure worker memory", remove("memory.current")},
+		{"slice setup", "configure worker slice", syscall.EMFILE, nil},
+		{"main PID", "main PID", syscall.ENFILE, func(*testing.T, *unitFake, *unitProcess) (int, error) { return 0, syscall.ENFILE }},
+		{"no main process", "unit has no main process", nil, func(*testing.T, *unitFake, *unitProcess) (int, error) { return 0, nil }},
+		{"cgroup", "cannot cap worker memory: no memory cgroup", nil, remove("")},
+		{"RAM cap", "cannot cap worker memory", os.ErrNotExist, remove("memory.max")},
+		{"swap cap", "cannot cap worker memory", os.ErrNotExist, remove("memory.swap.max")},
+		{"usage", "cannot measure worker memory", os.ErrNotExist, remove("memory.usage_in_bytes")},
 	} {
 		for _, cause := range []error{nil, context.Canceled, context.DeadlineExceeded} {
 			t.Run(fmt.Sprintf("%s/%v", step.name, cause), func(t *testing.T) {
 				t.Parallel()
 				cfg, f := fakeUnitConfig(t, "1")
+				// On v2 the slice wait sees cancellation before the usage read.
+				if step.name == "usage" {
+					f.layout = "v1-noswap"
+				}
+				// Only the step under test may remove cgroup files. The fake
+				// worker can exit as soon as cancellation closes the socket.
+				cfg.hooks.killUnit = func(_ context.Context, p *unitProcess) error {
+					return p.cmd.Process.Kill()
+				}
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				if cause == context.DeadlineExceeded {
@@ -174,14 +184,15 @@ func TestUnitLauncherReportsWhatEndedTheLaunch(t *testing.T) {
 						end(ctx)
 						return syscall.EMFILE
 					}
-				}
-				mainPID := cfg.hooks.mainPID
-				cfg.hooks.mainPID = func(ctx context.Context, p *unitProcess) (int, error) {
-					if _, err := mainPID(ctx, p); err != nil {
-						return 0, err
+				} else {
+					mainPID := cfg.hooks.mainPID
+					cfg.hooks.mainPID = func(ctx context.Context, p *unitProcess) (int, error) {
+						if _, err := mainPID(ctx, p); err != nil {
+							return 0, err
+						}
+						end(ctx)
+						return step.fail(t, f, p)
 					}
-					end(ctx)
-					return step.fail(t, f, p)
 				}
 				p, err := UnitLauncher(cfg)(ctx)
 				if p != nil {
@@ -190,19 +201,19 @@ func TestUnitLauncherReportsWhatEndedTheLaunch(t *testing.T) {
 					<-p.Done()
 					t.Fatal("admitted a worker after a failed step")
 				}
-				if cause == nil {
-					if !strings.Contains(err.Error(), step.want) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-						t.Fatalf("launch = %v, want only %q", err, step.want)
-					}
-					return
+				want := step.want
+				if cause != nil {
+					want = cause.Error() + ": " + want
 				}
-				if !errors.Is(err, cause) {
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Fatalf("launch = %v, want %q", err, want)
+				}
+				if errors.Is(err, context.Canceled) != (cause == context.Canceled) ||
+					errors.Is(err, context.DeadlineExceeded) != (cause == context.DeadlineExceeded) {
 					t.Fatalf("launch = %v, want %v", err, cause)
 				}
-				// The supervisor must still see that the daemon itself ran out
-				// of descriptors: that is not the worker's failure.
-				if step.fail == nil && !errors.Is(err, syscall.EMFILE) {
-					t.Fatalf("launch = %v, lost the failed step", err)
+				if step.underlying != nil && !errors.Is(err, step.underlying) {
+					t.Fatalf("launch = %v, lost %v", err, step.underlying)
 				}
 			})
 		}
@@ -303,6 +314,9 @@ func TestUnitStartCancellationInterruptsHello(t *testing.T) {
 	case err := <-result:
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("start = %v, want cancellation", err)
+		}
+		if !errors.Is(err, net.ErrClosed) && !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("start = %v, lost the interrupted hello read", err)
 		}
 	case <-time.After(time.Second):
 		_ = conn.Close()

@@ -79,8 +79,8 @@ func TestHandshakeHonorsDeadline(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	if err := Handshake(ctx, a, helloLimits, 1); err == nil {
-		t.Fatal("silent worker passed the handshake")
+	if err := Handshake(ctx, a, helloLimits, 1); !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("Handshake = %v, want both context and socket deadlines", err)
 	}
 	if took := time.Since(start); took > time.Second {
 		t.Fatalf("handshake took %s", took)
@@ -138,11 +138,18 @@ func TestHandshakeClearsDeadline(t *testing.T) {
 	for _, protocol := range []int{1, 2} {
 		t.Run(fmt.Sprintf("protocol=%d", protocol), func(t *testing.T) {
 			conn := helloPeer(t, answerProtocol(protocol))
+			// The handshake's deadline supersedes any previous socket deadline.
+			if err := conn.SetDeadline(time.Now().Add(-time.Second)); err != nil {
+				t.Fatal(err)
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 			defer cancel()
 			err := Handshake(ctx, conn, helloLimits, 1)
-			if (err == nil) != (protocol == 1) {
+			if protocol == 1 && err != nil {
 				t.Fatalf("Handshake = %v", err)
+			}
+			if protocol == 2 && (err == nil || !strings.Contains(err.Error(), "protocol 2, want 1")) {
+				t.Fatalf("Handshake = %v, want protocol mismatch", err)
 			}
 			<-ctx.Done()
 			if err := Handshake(context.Background(), conn, helloLimits, protocol); err != nil {

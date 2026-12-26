@@ -34,9 +34,12 @@ func Handshake(ctx context.Context, conn *net.UnixConn, lim Limits, protocol int
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if deadline, ok := ctx.Deadline(); ok {
-		if err := conn.SetDeadline(deadline); err != nil {
-			return fmt.Errorf("workerproc: hello: %w", err)
+	// A context deadline supersedes any previous socket deadline. Let
+	// AfterFunc interrupt I/O for both timeout and cancellation: a second
+	// timer on the socket can fire before ctx.Err reports the timeout.
+	if _, ok := ctx.Deadline(); ok {
+		if err := conn.SetDeadline(time.Time{}); err != nil {
+			return launchEnded(ctx, fmt.Errorf("workerproc: hello: %w", err))
 		}
 	}
 	var canceled sync.WaitGroup
@@ -52,9 +55,7 @@ func Handshake(ctx context.Context, conn *net.UnixConn, lim Limits, protocol int
 			canceled.Wait()
 		}
 		_ = conn.SetDeadline(time.Time{})
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			retErr = ctxErr
-		}
+		retErr = launchEnded(ctx, retErr)
 	}()
 	payload, err := json.Marshal(Hello{Protocol: protocol})
 	if err != nil {

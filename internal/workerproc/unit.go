@@ -289,11 +289,14 @@ func startUnit(ctx context.Context, cfg UnitConfig, h *unitHooks) (*unitProcess,
 	return p, nil
 }
 
-// launchEnded leads with ctx's error when ctx ended before a step failed:
-// ending a launch stops the worker, so the step only met what was left. The
-// step's own error stays, for a fault that was there all along.
+// Ending a launch can interrupt a step or race its successful completion.
+// Keep any step error too, so the supervisor can still see local exhaustion.
 func launchEnded(ctx context.Context, err error) error {
-	if ctxErr := ctx.Err(); ctxErr != nil && !errors.Is(err, ctxErr) {
+	ctxErr := ctx.Err()
+	if err == nil {
+		return ctxErr
+	}
+	if ctxErr != nil && !errors.Is(err, ctxErr) {
 		return fmt.Errorf("%w: %w", ctxErr, err)
 	}
 	return err
