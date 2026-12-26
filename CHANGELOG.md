@@ -24,6 +24,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Saving verified bots in the Web UI no longer drops crawlers defined in drop-in files until the next restart.
 - A slow or hung cPanel command no longer blocks other Web UI block, unblock, whitelist and undo actions.
 - The Web UI can now unblock, unban or remove private addresses that the firewall lists as blocked or allowed.
+- The incident timeline search no longer lists events of other addresses or accounts whose name starts the same way.
 
 ## [4.24.0] - 2026-12-26
 

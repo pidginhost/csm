@@ -78,7 +78,7 @@ A block's detail panel shows first-seen, top URIs and sample events. It links di
 
 ### Incidents
 
-The incident list and the grouped view are both filterable by every status. Bulk status changes (contained, resolved, dismissed) apply to the incidents selected on the page. The forensic timeline search takes an IP or an account.
+The incident list and the grouped view are both filterable by every status. Bulk status changes (contained, resolved, dismissed) apply to the incidents selected on the page. The forensic timeline search takes an IP or an account. It matches the whole address or name, so a longer one that starts the same is not listed.
 
 ### Account
 
