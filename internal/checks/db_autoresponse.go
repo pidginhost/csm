@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -175,8 +177,6 @@ func parseDBObjectFindingDetails(details string) (account, schema, kind, name st
 // 2. Revokes sessions for users with non-infra, non-private IPs only
 // 3. Backs up and cleans the malicious content from the option
 func handleMaliciousOption(cfg *config.Config, f alert.Finding, remediate bool) []alert.Finding {
-	var actions []alert.Finding
-
 	dbName, optionName := parseDBFindingDetails(f.Details)
 	if dbName == "" || optionName == "" {
 		return nil
@@ -193,22 +193,27 @@ func handleMaliciousOption(cfg *config.Config, f alert.Finding, remediate bool) 
 		return nil
 	}
 
-	creds := findCredsForDB(dbName)
-	if creds.dbName == "" {
-		return nil
+	var actions []alert.Finding
+	answered := make(map[string]bool)
+	for _, site := range dbFindingSites(f, dbName) {
+		if answered[site.dbHost] {
+			continue
+		}
+		// Re-read the FULL option value from the database — the finding's
+		// Details field only has a truncated 200-char preview.
+		fullValue := readOptionValue(site.wpDBCreds, site.tablePrefix, optionName)
+		if fullValue == "" {
+			continue
+		}
+		answered[site.dbHost] = true
+		actions = append(actions, cleanMaliciousOption(cfg, f, site, optionName, fullValue, remediate)...)
 	}
+	return actions
+}
 
-	prefix := creds.tablePrefix
-	if prefix == "" {
-		prefix = "wp_"
-	}
-
-	// Re-read the FULL option value from the database — the finding's
-	// Details field only has a truncated 200-char preview.
-	fullValue := readOptionValue(creds, prefix, optionName)
-	if fullValue == "" {
-		return nil
-	}
+func cleanMaliciousOption(cfg *config.Config, f alert.Finding, site dbFindingSite, optionName, fullValue string, remediate bool) []alert.Finding {
+	var actions []alert.Finding
+	creds, dbName := site.wpDBCreds, site.dbName
 
 	// Only act on options with confirmed malicious external script URLs.
 	maliciousURL := extractMaliciousScriptURL(fullValue)
@@ -218,7 +223,7 @@ func handleMaliciousOption(cfg *config.Config, f alert.Finding, remediate bool) 
 
 	// 1. Report the addresses of active WP sessions. They are not blocked:
 	// the site owner's sessions are among them.
-	suspiciousIPs := extractSuspiciousSessionIPs(creds, prefix, cfg.InfraIPs)
+	suspiciousIPs := extractSuspiciousSessionIPs(creds, site.usersPrefix, cfg.InfraIPs)
 	if len(suspiciousIPs) > 0 {
 		actions = append(actions, sessionIPsNotice(suspiciousIPs,
 			fmt.Sprintf("active WP session on compromised site, DB: %s", dbName), alert.CauseOf(f)))
@@ -229,7 +234,7 @@ func handleMaliciousOption(cfg *config.Config, f alert.Finding, remediate bool) 
 
 	// 2. Revoke sessions only for users with suspicious IPs.
 	// This preserves the site admin's session if they're on an infra IP.
-	revoked := revokeCompromisedSessions(creds, prefix, cfg.InfraIPs)
+	revoked := revokeCompromisedSessions(creds, site.usersPrefix, cfg.InfraIPs)
 	if revoked > 0 {
 		actions = append(actions, alert.Finding{
 			Severity:  alert.Warning,
@@ -240,7 +245,7 @@ func handleMaliciousOption(cfg *config.Config, f alert.Finding, remediate bool) 
 	}
 
 	// 3. Back up the original value, then clean the malicious content.
-	cleaned := backupAndCleanOption(creds, prefix, optionName, fullValue, maliciousURL)
+	cleaned := backupAndCleanOption(creds, site.tablePrefix, optionName, fullValue, maliciousURL)
 	if cleaned {
 		actions = append(actions, alert.Finding{
 			Severity:  alert.Warning,
@@ -256,24 +261,35 @@ func handleMaliciousOption(cfg *config.Config, f alert.Finding, remediate bool) 
 // handleSiteurlHijack handles siteurl/home hijacking by revoking sessions
 // and reporting their addresses. Does NOT modify siteurl/home values.
 func handleSiteurlHijack(cfg *config.Config, f alert.Finding, remediate bool) []alert.Finding {
-	var actions []alert.Finding
-
 	dbName, _ := parseDBFindingDetails(f.Details)
 	if dbName == "" {
 		return nil
 	}
 
-	creds := findCredsForDB(dbName)
-	if creds.dbName == "" {
-		return nil
+	var actions []alert.Finding
+	optionName := siteurlOptionFromDetails(f.Details)
+	answered := make(map[string]bool)
+	for _, site := range dbFindingSites(f, dbName) {
+		if answered[site.dbHost] {
+			continue
+		}
+		if value := readOptionValue(site.wpDBCreds, site.tablePrefix, optionName); value != "" {
+			// The finding names no server. A clean namesake keeps its sessions.
+			if !siteurlValueStillMalicious(value) {
+				continue
+			}
+			answered[site.dbHost] = true
+		}
+		actions = append(actions, revokeHijackedSessions(cfg, f, site, remediate)...)
 	}
+	return actions
+}
 
-	prefix := creds.tablePrefix
-	if prefix == "" {
-		prefix = "wp_"
-	}
+func revokeHijackedSessions(cfg *config.Config, f alert.Finding, site dbFindingSite, remediate bool) []alert.Finding {
+	var actions []alert.Finding
+	creds, dbName := site.wpDBCreds, site.dbName
 
-	suspiciousIPs := extractSuspiciousSessionIPs(creds, prefix, cfg.InfraIPs)
+	suspiciousIPs := extractSuspiciousSessionIPs(creds, site.usersPrefix, cfg.InfraIPs)
 	if len(suspiciousIPs) > 0 {
 		actions = append(actions, sessionIPsNotice(suspiciousIPs,
 			fmt.Sprintf("active session on hijacked site, DB: %s", dbName), alert.CauseOf(f)))
@@ -282,7 +298,7 @@ func handleSiteurlHijack(cfg *config.Config, f alert.Finding, remediate bool) []
 		return actions
 	}
 
-	revoked := revokeCompromisedSessions(creds, prefix, cfg.InfraIPs)
+	revoked := revokeCompromisedSessions(creds, site.usersPrefix, cfg.InfraIPs)
 	if revoked > 0 {
 		actions = append(actions, alert.Finding{
 			Severity:  alert.Warning,
@@ -764,26 +780,52 @@ func parseDBFindingDetails(details string) (dbName, optionName string) {
 	return
 }
 
-// findCredsForDB finds wp-config.php credentials that match a database name.
-// Skips wp-configs whose $table_prefix fails the safety check -- those
-// values come straight from a cPanel-user-writable file and end up in
-// root-credentialled SQL via handleMaliciousOption / handleSiteurlHijack.
-func findCredsForDB(dbName string) wpDBCreds {
-	wpConfigs := wpInstallConfigPaths(wpInstalls(context.Background(), "db_content"))
+// dbFindingSite is the login of an install a database finding can come from.
+// tablePrefix names the tables of the finding. A blog of a network has its own,
+// but the network shares the user tables under usersPrefix.
+type dbFindingSite struct {
+	wpDBCreds
+	usersPrefix string
+}
 
-	for _, path := range wpConfigs {
+// dbFindingSites returns every install whose configuration names the account,
+// database and tables of the finding. A finding does not name the login or the
+// server, and an old copy of a site can hold a login that no longer works, so
+// callers try each. An unreadable copy must not stop the response for the
+// others, which is why this does not refuse like wpVerifySites.
+//
+// Skips installs whose $table_prefix fails the safety check -- those values
+// come straight from a cPanel-user-writable file and end up in SQL.
+func dbFindingSites(f alert.Finding, dbName string) []dbFindingSite {
+	account := dbFindingAccount(f.Message, f.Details)
+	target := detailField(f.Details, "Table prefix")
+
+	var sites []dbFindingSite
+	for _, path := range wpInstallConfigPaths(wpInstalls(context.Background(), "db_content")) {
+		if account != "" && wpConfigUser(filepath.Dir(path)) != account {
+			continue
+		}
 		creds := parseWPConfig(path)
 		if creds.dbName != dbName {
 			continue
 		}
-		prefix, ok := resolveTablePrefix(creds)
+		base, ok := resolveTablePrefix(creds)
 		if !ok {
 			continue
 		}
-		creds.tablePrefix = prefix
-		return creds
+		creds.tablePrefix = base
+		if target != "" && target != base {
+			if !creds.multisite || !wpVerifyBlogPrefix(target, base) {
+				continue
+			}
+			creds.tablePrefix = target
+		}
+		site := dbFindingSite{wpDBCreds: creds, usersPrefix: base}
+		if !slices.Contains(sites, site) {
+			sites = append(sites, site)
+		}
 	}
-	return wpDBCreds{}
+	return sites
 }
 
 // readOptionValue reads the full value of a wp_option from the database.

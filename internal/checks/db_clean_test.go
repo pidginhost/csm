@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/pidginhost/csm/internal/alert"
 )
 
 // --- DBCleanOption ---
@@ -247,7 +249,7 @@ $table_prefix = 'wp_; DROP TABLE wp_users; --';
 }
 
 // Same root cause via the auto-response credential helper.
-func TestFindCredsForDB_RejectsMaliciousPrefix(t *testing.T) {
+func TestDBFindingSites_RejectsMaliciousPrefix(t *testing.T) {
 	dir := t.TempDir()
 	wpConfig := filepath.Join(dir, "wp-config.php")
 	body := []byte(`<?php
@@ -270,9 +272,8 @@ $table_prefix = "wp_'; DROP TABLE wp_users; --";
 		open: os.Open,
 	}
 	withMockOS(t, m)
-	creds := findCredsForDB("attacker_wp")
-	if creds.dbName != "" {
-		t.Fatalf("findCredsForDB must reject malicious prefix; got dbName=%q", creds.dbName)
+	if sites := dbFindingSites(alert.Finding{}, "attacker_wp"); len(sites) != 0 {
+		t.Fatalf("dbFindingSites must reject malicious prefix; got %+v", sites)
 	}
 }
 

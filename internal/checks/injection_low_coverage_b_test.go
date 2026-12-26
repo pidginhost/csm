@@ -1111,10 +1111,10 @@ func TestBackupAndCleanOption_RejectsRemainingAttackerScript(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// db_autoresponse.go — findCredsForDB
+// db_autoresponse.go — dbFindingSites
 // ---------------------------------------------------------------------------
 
-func TestFindCredsForDB_FoundInAddon(t *testing.T) {
+func TestDBFindingSites_FoundInAddon(t *testing.T) {
 	wpCfg := `<?php
 define( 'DB_NAME', 'target_db' );
 define( 'DB_USER', 'u' );
@@ -1149,21 +1149,20 @@ $table_prefix = 'wp_';
 		},
 	})
 
-	creds := findCredsForDB("target_db")
-	if creds.dbName != "target_db" {
-		t.Errorf("dbName = %q, want target_db", creds.dbName)
+	sites := dbFindingSites(alert.Finding{}, "target_db")
+	if len(sites) != 1 || sites[0].dbName != "target_db" {
+		t.Errorf("sites = %+v, want target_db", sites)
 	}
 }
 
-func TestFindCredsForDB_NotFound(t *testing.T) {
+func TestDBFindingSites_NotFound(t *testing.T) {
 	withMockOS(t, &mockOS{
 		glob: func(pattern string) ([]string, error) {
 			return nil, nil
 		},
 	})
-	creds := findCredsForDB("no_such_db")
-	if creds.dbName != "" {
-		t.Errorf("expected empty creds, got dbName=%q", creds.dbName)
+	if sites := dbFindingSites(alert.Finding{}, "no_such_db"); len(sites) != 0 {
+		t.Errorf("expected no sites, got %+v", sites)
 	}
 }
 

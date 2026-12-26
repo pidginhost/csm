@@ -1,0 +1,168 @@
+package checks
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/mysqlclient"
+)
+
+func sharedDatabaseConfig(prefix, password, extra string) string {
+	return "<?php\ndefine('DB_NAME', 'alice_db');\ndefine('DB_USER', 'alice_u');\ndefine('DB_PASSWORD', '" + password + "');\n" +
+		extra + "$table_prefix = '" + prefix + "';\n"
+}
+
+const (
+	sharedDatabaseSession = `a:1:{s:1:"t";a:1:{s:2:"ip";s:12:"198.51.100.9";}}`
+	sharedDatabaseScript  = `<script src="http://192.0.2.1/payload.js"></script>`
+)
+
+// A finding names the tables it came from. Another site in the same database
+// must not be changed in its place.
+func TestDBResponseActsOnTheSiteOfTheFinding(t *testing.T) {
+	const (
+		main  = "/home/alice/public_html/wp-config.php"
+		shop  = "/home/alice/public_html/shop/wp-config.php"
+		other = "/home/aaron/public_html/wp-config.php"
+	)
+	network := "define('MULTISITE', true);\n"
+	for _, tc := range []struct {
+		name, prefix string
+		installs     map[string]string
+		wantUsers    string
+	}{
+		{"second site in one database", "shop_", map[string]string{
+			main: sharedDatabaseConfig("wp_", "current", ""), shop: sharedDatabaseConfig("shop_", "current", ""),
+		}, "shop_usermeta"},
+		{"blog of a network", "wp_2_", map[string]string{main: sharedDatabaseConfig("wp_", "current", network)}, "wp_usermeta"},
+		{"old copy with a stale password", "wp_", map[string]string{
+			main: sharedDatabaseConfig("wp_", "stale", ""), shop: sharedDatabaseConfig("wp_", "current", ""),
+		}, "wp_usermeta"},
+		{"another account names the database", "wp_", map[string]string{
+			other: sharedDatabaseConfig("wp_", "foreign", ""), main: sharedDatabaseConfig("wp_", "current", ""),
+		}, "wp_usermeta"},
+		{"finding without a prefix", "", map[string]string{main: sharedDatabaseConfig("wp_", "current", "")}, "wp_usermeta"},
+		{"no such site", "blog_", map[string]string{main: sharedDatabaseConfig("wp_", "current", "")}, ""},
+		{"blog of a single site", "wp_2_", map[string]string{main: sharedDatabaseConfig("wp_", "current", "")}, ""},
+	} {
+		for _, check := range []string{"db_siteurl_hijack", "db_options_injection"} {
+			t.Run(tc.name+"/"+check, func(t *testing.T) {
+				withDatabaseCoverageInstalls(t, tc.installs, nil)
+				options := tc.prefix + "options"
+				if tc.prefix == "" {
+					options = "wp_options"
+				}
+				var writes []string
+				run := func(creds mysqlclient.Creds, query string) error {
+					if creds.Password == "foreign" {
+						t.Errorf("used the login of another account: %s", query)
+					}
+					if creds.Password != "current" {
+						return errors.New("access denied")
+					}
+					if !strings.HasPrefix(query, "SELECT ") {
+						writes = append(writes, strings.Fields(strings.TrimPrefix(query, "INSERT "))[1])
+					}
+					return nil
+				}
+				mysqlclient.SetPerAccountQueryForTest(func(_ context.Context, creds mysqlclient.Creds, query string, _ ...any) ([]string, error) {
+					if err := run(creds, query); err != nil {
+						return nil, err
+					}
+					switch {
+					case strings.HasPrefix(query, "SELECT option_value FROM "+options+" "):
+						return []string{sharedDatabaseScript}, nil
+					case strings.HasPrefix(query, "SELECT option_value "):
+						return []string{"https://example.com"}, nil
+					case strings.HasPrefix(query, "SELECT user_id, meta_value"):
+						return []string{"1\t" + sharedDatabaseSession}, nil
+					case strings.HasPrefix(query, "SELECT meta_value"):
+						return []string{sharedDatabaseSession}, nil
+					}
+					return nil, nil
+				})
+				t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
+				old := execSiteWrite
+				t.Cleanup(func() { execSiteWrite = old })
+				execSiteWrite = func(_ context.Context, creds mysqlclient.Creds, stmt string, _ ...any) (int64, error) {
+					return 1, run(creds, stmt)
+				}
+
+				cfg := &config.Config{}
+				cfg.AutoResponse.Enabled = true
+				cfg.AutoResponse.CleanDatabase = true
+				details := "Database: alice_db\n"
+				if tc.prefix != "" {
+					details += "Table prefix: " + tc.prefix + "\n"
+				}
+				want := []string{tc.wantUsers}
+				if check == "db_siteurl_hijack" {
+					details += "siteurl = " + sharedDatabaseScript
+				} else {
+					details += "Option: widget_text"
+					want = append(want, options, options)
+				}
+				if tc.wantUsers == "" {
+					want = nil
+				}
+				actions := AutoRespondDBMalware(cfg, []alert.Finding{{
+					Check: check, Severity: alert.Critical, Message: "WordPress database compromise (account: alice)", Details: details,
+				}})
+				for i := range writes {
+					writes[i] = strings.TrimPrefix(writes[i], "INTO ")
+				}
+				if !slices.Equal(writes, want) {
+					t.Errorf("written tables = %q, want %q", writes, want)
+				}
+				if (len(actions) != 0) != (tc.wantUsers != "") {
+					t.Errorf("actions = %+v", actions)
+				}
+			})
+		}
+	}
+}
+
+// Two servers can hold the same names. A clean namesake keeps its sessions.
+func TestDBResponseLeavesTheCleanNamesakeAlone(t *testing.T) {
+	withDatabaseCoverageInstalls(t, map[string]string{
+		"/home/alice/public_html/wp-config.php":      sharedDatabaseConfig("wp_", "current", "define('DB_HOST', '192.0.2.20');\n"),
+		"/home/alice/public_html/shop/wp-config.php": sharedDatabaseConfig("wp_", "current", "define('DB_HOST', '192.0.2.21');\n"),
+	}, nil)
+	var revoked []string
+	mysqlclient.SetPerAccountQueryForTest(func(_ context.Context, creds mysqlclient.Creds, query string, _ ...any) ([]string, error) {
+		switch {
+		case strings.HasPrefix(query, "SELECT option_value"):
+			if creds.Host == "192.0.2.21" {
+				return []string{sharedDatabaseScript}, nil
+			}
+			return []string{"https://example.com"}, nil
+		case strings.HasPrefix(query, "SELECT user_id, meta_value"):
+			return []string{"1\t" + sharedDatabaseSession}, nil
+		case strings.HasPrefix(query, "UPDATE "):
+			revoked = append(revoked, creds.Host)
+		}
+		return nil, nil
+	})
+	t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
+	old := execSiteWrite
+	t.Cleanup(func() { execSiteWrite = old })
+	execSiteWrite = func(_ context.Context, creds mysqlclient.Creds, _ string, _ ...any) (int64, error) {
+		revoked = append(revoked, creds.Host)
+		return 1, nil
+	}
+	cfg := &config.Config{}
+	cfg.AutoResponse.Enabled = true
+	cfg.AutoResponse.CleanDatabase = true
+	AutoRespondDBMalware(cfg, []alert.Finding{{
+		Check: "db_siteurl_hijack", Message: "WordPress siteurl contains malicious code (account: alice)",
+		Details: "Database: alice_db\nTable prefix: wp_\nsiteurl = " + sharedDatabaseScript,
+	}})
+	if !slices.Equal(revoked, []string{"192.0.2.21"}) {
+		t.Fatalf("revoked sessions on %q, want only the hijacked site", revoked)
+	}
+}
