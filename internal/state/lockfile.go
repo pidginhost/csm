@@ -28,7 +28,7 @@ func AcquireLock(stateDir string) (*LockFile, error) {
 		// Try non-blocking exclusive lock
 		// #nosec G115 -- os.File.Fd returns uintptr but POSIX file descriptors
 		// are small non-negative ints (rlimit ~1024); int conversion is lossless.
-		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
 			_ = f.Close()
 			return nil, fmt.Errorf("another CSM instance is already running")
 		}
