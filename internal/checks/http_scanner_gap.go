@@ -107,24 +107,22 @@ type scannerResult struct {
 	candidates []scannerCandidate
 }
 
-type scannerDeliveryKey struct{}
-
-// Keep only qualifying addresses and their rollup inputs until the runner
-// accepts the tier. It can discard the tier after this check returns.
-type scannerDelivery struct {
+// scannerBatch holds the qualifying addresses of each window and their rollup
+// inputs, until complete has checked them against other live scans.
+type scannerBatch struct {
 	at         time.Time
 	incomplete bool
 	windows    []scannerResult
 }
 
-func (d *scannerDelivery) prepare(s *domlogStats, cfg *config.Config, prior []alert.Finding) {
+func (b *scannerBatch) prepare(s *domlogStats, cfg *config.Config, prior []alert.Finding) {
 	current := scannerResult{sources: s.distributedSources(cfg, prior)}
 	current.collect(s, cfg)
 	if fresh := s.scannerWindows[0]; fresh != nil {
 		fresh.seenDirect = s.seenDirect
 		current.collect(fresh, cfg)
 	}
-	d.windows = append(d.windows, current)
+	b.windows = append(b.windows, current)
 	for _, n := range slices.Sorted(maps.Keys(s.scannerWindows)) {
 		if n == 0 {
 			continue
@@ -133,7 +131,7 @@ func (d *scannerDelivery) prepare(s *domlogStats, cfg *config.Config, prior []al
 		w.seenDirect = s.seenDirect
 		result := scannerResult{sources: w.distributedSources(cfg, nil)}
 		result.collect(w, cfg)
-		d.windows = append(d.windows, result)
+		b.windows = append(b.windows, result)
 	}
 }
 
@@ -144,11 +142,11 @@ func (w *scannerResult) collect(s *domlogStats, cfg *config.Config) {
 
 // Deduplicate the alerts only after counting each window's own sources.
 // A repeated address may be decisive for an earlier site's rollup.
-func (d *scannerDelivery) results(cfg *config.Config, prior, reported map[string]time.Time) []alert.Finding {
+func (b *scannerBatch) results(cfg *config.Config, prior, reported map[string]time.Time) []alert.Finding {
 	seen := make(map[string]bool)
 	sites := make(map[string]bool)
 	var out []alert.Finding
-	for _, w := range d.windows {
+	for _, w := range b.windows {
 		for _, c := range w.candidates {
 			ip := c.finding.SourceIP
 			// A competing live scan may have reported this burst while
@@ -178,62 +176,41 @@ func (d *scannerDelivery) results(cfg *config.Config, prior, reported map[string
 	return out
 }
 
-// The runner keeps partial findings on a check deadline. Return the
-// independent flood results without claiming a scanner window.
-func (d *scannerDelivery) partial(cfg *config.Config) []alert.Finding {
-	if d == nil || len(d.windows) == 0 {
-		return nil
-	}
-	d.windows = d.windows[:1]
-	current := &d.windows[0]
-	current.candidates = slices.DeleteFunc(current.candidates, func(c scannerCandidate) bool { return !c.flood })
-	out := d.results(cfg, nil, nil)
-	setDomlogClaims(out)
-	return out
-}
-
-func (d *scannerDelivery) complete(cfg *config.Config) []alert.Finding {
-	if d == nil || d.at.IsZero() {
-		return nil
-	}
+// complete returns what no other live scan has reported and makes this scan
+// the previous one. A scan that failed to read a log keeps the look-back open
+// for it, unless no scan has set one yet: a log that never reads must not
+// leave every later scan without a look-back.
+func (b *scannerBatch) complete(cfg *config.Config, cancelled bool) []alert.Finding {
 	scannerScans.mu.Lock()
 	defer scannerScans.mu.Unlock()
 	last := scannerScans.last
 
 	// A scan can finish behind a newer one. Merge reports without rolling
 	// back the scan time or mutating a snapshot still in use by another scan.
-	if !d.incomplete && d.at.After(last.at) {
-		last.at = d.at
+	if !cancelled && b.at.After(last.at) && (!b.incomplete || last.at.IsZero()) {
+		last.at = b.at
 	}
-	cutoff := d.at.Add(-max(httpFloodWindow(cfg), scannerMaxLookback))
+	cutoff := b.at.Add(-max(httpFloodWindow(cfg), scannerMaxLookback))
 	reported := make(map[string]time.Time)
 	for ip, at := range last.reported {
 		if !at.Before(cutoff) {
 			reported[ip] = at
 		}
 	}
-	out := d.results(cfg, last.reported, reported)
+	out := b.results(cfg, last.reported, reported)
 	setDomlogClaims(out)
 	scannerScans.last = scannerScan{at: last.at, reported: reported}
 	return out
 }
 
+// finishScan emits the scan's findings. A diagnostic scan gets no response,
+// so it must not use up the requests it read. The runner still delivers what
+// a scan found before its deadline, so that scan remembers its reports.
 func (s *domlogStats) finishScan(ctx context.Context, cfg *config.Config) []alert.Finding {
 	if dry, _ := ctx.Value(scanDryRunKey{}).(bool); dry {
 		return s.emit(cfg)
 	}
-	pending, _ := ctx.Value(scannerDeliveryKey{}).(*scannerDelivery)
-	d := pending
-	if d == nil {
-		d = &scannerDelivery{}
-	}
-	// Keep the gap open for unread logs, but remember any reports from
-	// readable logs so retrying the gap does not repeat those findings.
-	d.at = s.scanTime
-	d.incomplete = checkMarkedIncomplete(ctx, "wp_bruteforce")
-	out := s.emitScan(cfg, d)
-	if pending != nil || ctx.Err() != nil {
-		return out
-	}
-	return append(out, d.complete(cfg)...)
+	b := &scannerBatch{at: s.scanTime, incomplete: checkMarkedIncomplete(ctx, "wp_bruteforce")}
+	out := s.emitScan(cfg, b)
+	return append(out, b.complete(cfg, ctx.Err() != nil)...)
 }

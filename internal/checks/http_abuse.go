@@ -627,7 +627,9 @@ func (s *domlogStats) emit(cfg *config.Config) []alert.Finding {
 	return s.emitScan(cfg, nil)
 }
 
-func (s *domlogStats) emitScan(cfg *config.Config, pending *scannerDelivery) []alert.Finding {
+// emitScan leaves the scanner, claimed-bot and distributed findings in held
+// when it is set.
+func (s *domlogStats) emitScan(cfg *config.Config, held *scannerBatch) []alert.Finding {
 	out := s.emitLegacy(cfg)
 	out = append(out, s.emitCommentFlood()...)
 	out = append(out, s.callers.emit()...)
@@ -714,10 +716,10 @@ func (s *domlogStats) emitScan(cfg *config.Config, pending *scannerDelivery) []a
 			out = append(out, c.finding)
 		}
 		out = append(out, s.emitDistributedFlood(cfg, out)...)
-	} else if pending != nil {
-		pending.prepare(s, cfg, out)
+	} else if held != nil {
+		held.prepare(s, cfg, out)
 	} else {
-		var batch scannerDelivery
+		var batch scannerBatch
 		batch.prepare(s, cfg, out)
 		out = append(out, batch.results(cfg, nil, nil)...)
 	}

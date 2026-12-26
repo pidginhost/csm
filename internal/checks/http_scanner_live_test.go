@@ -50,37 +50,23 @@ func TestScannerLiveOverlappingWindows(t *testing.T) {
 	}
 }
 
-func TestScannerLiveTierAcceptance(t *testing.T) {
-	for _, interrupt := range []bool{true, false} {
-		t.Run(fmt.Sprintf("cancel=%t", interrupt), func(t *testing.T) {
-			now := time.Now()
-			cfg := liveScannerLog(t, now.Add(-7*time.Minute).Truncate(time.Second))
-			scannerScans.last.at = now.Add(-7 * time.Minute)
-			st, err := state.Open(t.TempDir())
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = st.Close() }()
-			parent, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			var competing []alert.Finding
-			checks := []namedCheck{{"wp_bruteforce", func(ctx context.Context, cfg *config.Config, st *state.Store) []alert.Finding {
-				got := CheckWPBruteForce(ctx, cfg, st)
-				if interrupt {
-					cancel()
-				} else {
-					competing = CheckWPBruteForce(context.Background(), cfg, st)
-				}
-				return got
-			}}}
-			got, _ := runParallelWithContext(parent, cfg, st, checks, "test", false)
-			if interrupt {
-				competing = CheckWPBruteForce(context.Background(), cfg, st)
-			}
-			if len(findScannerFindings(got)) != 0 || len(findScannerFindings(competing)) != 1 {
-				t.Fatalf("tier returned %d scanner findings, other live scan %d, want 0 and 1", len(findScannerFindings(got)), len(findScannerFindings(competing)))
-			}
-		})
+// Two live scans that read the same burst report it once between them.
+func TestScannerLiveCompetingScans(t *testing.T) {
+	now := time.Now()
+	cfg := liveScannerLog(t, now.Add(-7*time.Minute).Truncate(time.Second))
+	scannerScans.last.at = now.Add(-7 * time.Minute)
+	a, b := newDomlogStats(), newDomlogStats()
+	for _, s := range []*domlogStats{a, b} {
+		s.previous = previousScannerScan()
+		for i := range 12 {
+			r := scannerRec(gapIP, fmt.Sprintf("/%d", i), 404)
+			r.Time = now.Add(-7 * time.Minute)
+			s.scan(r, cfg, nopBotClassifier{})
+		}
+	}
+	first, second := a.finishScan(context.Background(), cfg), b.finishScan(context.Background(), cfg)
+	if len(findScannerFindings(first)) != 1 || len(findScannerFindings(second)) != 0 {
+		t.Fatalf("competing scans returned %d and %d scanner findings, want 1 and 0", len(findScannerFindings(first)), len(findScannerFindings(second)))
 	}
 }
 
@@ -225,31 +211,71 @@ func TestScannerWindowDurationOverflow(t *testing.T) {
 	}
 }
 
-func TestScannerLiveDeadlineKeepsFlood(t *testing.T) {
+// The runner delivers what a check found before its deadline, and the next
+// scan does not repeat it.
+func TestScannerLiveDeadlineKeepsFindings(t *testing.T) {
 	resetScannerScans(t)
 	cfg := scannerCfg(12, 100, 12, nil)
 	cfg.Thresholds.HTTPFloodThreshold = 12
-	cfg.Thresholds.HTTPDistributedMinIPs = 1
+	cfg.Thresholds.HTTPDistributedMinIPs = 2
 	previous := timeoutForFunc
 	t.Cleanup(func() { timeoutForFunc = previous })
 	timeoutForFunc = func(string) time.Duration { return 25 * time.Millisecond }
 	checks := []namedCheck{{"wp_bruteforce", func(ctx context.Context, cfg *config.Config, _ *state.Store) []alert.Finding {
 		s := newDomlogStatsAt(scannerTestNow)
-		for range 12 {
-			r := scannerRec(gapIP, "/", 200)
+		s.previous = previousScannerScan()
+		for i := range 12 {
+			r := scannerRec("192.0.2.9", "/", 200)
 			r.Domain = "site.example"
 			r.UserAgent = "ClaudeBot/1.0 fake"
 			s.scan(r, cfg, pendingVerifyClassifier{})
+			r = scannerRec(gapIP, fmt.Sprintf("/%d", i), 404)
+			r.Domain = "site.example"
+			s.scan(r, cfg, pendingVerifyClassifier{})
 		}
-		got := s.finishScan(ctx, cfg)
 		<-ctx.Done()
-		return got
+		return s.finishScan(ctx, cfg)
 	}}}
 	got, _ := runParallel(cfg, nil, checks, "test", false)
 	oneScanFinding(t, got, "check_timeout")
 	oneScanFinding(t, got, "http_claimed_bot_unverified")
+	oneScanFinding(t, got, "http_scanner_profile")
 	oneScanFinding(t, got, "http_distributed_flood")
 	if !previousScannerScan().at.IsZero() {
 		t.Fatal("timed out check closed the gap")
+	}
+	got, _ = runParallel(cfg, nil, checks, "test", false)
+	oneScanFinding(t, got, "http_claimed_bot_unverified")
+	if n := len(findScannerFindings(got)); n != 0 {
+		t.Fatalf("second scan repeated %d scanner findings", n)
+	}
+}
+
+// One log that can never be read must not switch the look-back off.
+func TestScannerLiveUnreadableLogKeepsLookback(t *testing.T) {
+	cfg := liveScannerLog(t, time.Now().Add(-7*time.Minute))
+	bad := filepath.Join(t.TempDir(), "bad.example_log")
+	if err := os.WriteFile(bad, []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	withMockOS(t, &mockOS{
+		glob: func(string) ([]string, error) { return []string{bad}, nil },
+		stat: os.Stat,
+		open: func(name string) (*os.File, error) {
+			if name == bad {
+				return nil, os.ErrPermission
+			}
+			return os.Open(name)
+		},
+	})
+	CheckWPBruteForce(context.Background(), cfg, nil)
+	if previousScannerScan().at.IsZero() {
+		t.Fatal("a scan with one unreadable log left no previous scan")
+	}
+	scannerScans.last.at = time.Now().Add(-10 * time.Minute)
+	for i, want := range []int{1, 0} {
+		if n := len(findScannerFindings(CheckWPBruteForce(context.Background(), cfg, nil))); n != want {
+			t.Fatalf("scan %d: %d scanner findings, want %d", i, n, want)
+		}
 	}
 }

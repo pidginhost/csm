@@ -988,7 +988,6 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 	// completed inside their budgets.
 	scanCtx := context.WithValue(parent, coverageGapsContextKey{}, (*CoverageGaps)(nil))
 	scanCtx = context.WithValue(scanCtx, scanDryRunKey{}, dryRun)
-	var scanner *scannerDelivery
 	ftpObservation := &ftpScanObservation{}
 	if !dryRun {
 		scanCtx = context.WithValue(scanCtx, ftpScanObservationKey{}, ftpObservation)
@@ -1100,11 +1099,6 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 			budget := timeoutFor(c.name)
 			ctx, cancel := context.WithTimeout(withCheckDispatch(scanCtx, task), budget)
 			ctx, claims := withCheckClaims(ctx)
-			var delivery *scannerDelivery
-			if !dryRun && c.name == "wp_bruteforce" {
-				delivery = &scannerDelivery{}
-				ctx = context.WithValue(ctx, scannerDeliveryKey{}, delivery)
-			}
 			checkStore := store.BaselineCheck()
 			start := time.Now()
 			execution := executeCheckAsync(ctx, "check-exec", func() []alert.Finding {
@@ -1159,7 +1153,6 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 					// these findings merge into the latest set without
 					// authorizing a purge of anything the run never reached.
 					findings = append(findings, results...)
-					findings = append(findings, delivery.partial(cfg)...)
 					scanClaims = append(scanClaims, claims)
 					findings = append(findings, alert.Finding{
 						Severity:  alert.Warning,
@@ -1186,9 +1179,6 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 					store.AcceptCheck(checkStore)
 				}
 				mu.Lock()
-				if delivery != nil {
-					scanner = delivery
-				}
 				recoveredPanicKeys = append(recoveredPanicKeys, (alert.Finding{Check: "check_panic", DedupKey: "check:" + c.name}).Key())
 				if scopes := coveragePaths.completedScopes(c.name); len(scopes) > 0 {
 					names := append([]string{c.name}, runnerFindingNames[c.name]...)
@@ -1302,7 +1292,6 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 				mu.Lock()
 				if returned {
 					scanClaims = append(scanClaims, claims)
-					drained = append(drained, delivery.partial(cfg)...)
 				} else {
 					failedClaims = append(failedClaims, claims)
 				}
@@ -1345,7 +1334,6 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 		claims.settle(true)
 	}
 
-	findings = append(findings, scanner.complete(cfg)...)
 	findings = append(findings, ftpObservation.complete(scanCtx, cfg, store)...)
 
 	for _, name := range completedThrottled {
