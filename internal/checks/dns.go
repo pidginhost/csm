@@ -180,12 +180,8 @@ func parseResolverFile(path string) ([]string, error) {
 	var resolvers []string
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if strings.HasPrefix(line, "nameserver ") {
-			ip := strings.TrimSpace(strings.TrimPrefix(line, "nameserver"))
-			if ip != "" {
-				resolvers = append(resolvers, ip)
-			}
+		if fields := strings.Fields(scanner.Text()); len(fields) > 1 && fields[0] == "nameserver" {
+			resolvers = append(resolvers, fields[1])
 		}
 	}
 	return resolvers, scanner.Err()
