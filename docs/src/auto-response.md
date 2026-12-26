@@ -29,6 +29,11 @@ Dry run covers automatic IP blocks, automatic exposed-file virtual patches, mail
 | **Suspend mailbox** | After confirmed credential abuse, restricts logins and outgoing mail on cPanel or disables sign-in on Stalwart. See [Mailbox suspension](#mailbox-suspension). |
 | **Auto-freeze (PHP relay)** | On cPanel, freezes active Exim messages attributed to a high-confidence PHP-relay finding. It has its own dry-run control and rate limit. See [PHP-relay CLI](cli.md#php-relay-mail-abuse-cpanel-only). |
 
+With `clean_database` on, CSM also removes confirmed malicious scripts from WordPress options and ends the sessions that suspicious addresses hold on a hijacked site:
+
+- It acts only on the account, database and table prefix in the finding. When several copies of a site match, it tries each login and leaves a copy whose site address is clean.
+- When the database refuses to end a session, an `auto_response` finding names the users who stay logged in.
+
 ## Configuration
 
 ```yaml
@@ -187,7 +192,6 @@ A suppression rule hides an alert. It does not stop enforcement:
 - The findings in the table above still block. To exempt an address, add it to the allowlist.
 - Incident blocking, credential-spray containment and central threat responses stay active. They receive suppressed findings and findings from checks that send no notification. Duplicate observations in one batch count once.
 - With database response enabled, a suppression does stop database cleanup and session revocation. The notice listing the session addresses is still sent.
-- Database cleanup and session revocation act only on the account, database and table prefix in the finding. When several copies of a site match, CSM tries each login and leaves a copy whose site address is clean.
 - To mute an action's notification, suppress the action's own check type. The action still runs.
 - Cross-account correlation uses only unsuppressed sources. Its derived alerts can be muted with their own suppression rules and stay in enforcement.
 

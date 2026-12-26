@@ -50,9 +50,6 @@ func TestHandleSiteurlHijack_ReportsSessionIPsWithoutBlocking(t *testing.T) {
 	revocations := 0
 	mysqlclient.SetPerAccountQueryForTest(func(_ context.Context, _ mysqlclient.Creds, query string, _ ...any) ([]string, error) {
 		switch {
-		case strings.HasPrefix(query, "UPDATE wp_usermeta SET meta_value=''") && strings.Contains(query, "user_id=1") && strings.Contains(query, "session_tokens"):
-			revocations++
-			return nil, nil
 		case strings.Contains(query, "SELECT user_id, meta_value FROM wp_usermeta"):
 			return []string{"1\t" + sessionData}, nil
 		case strings.Contains(query, "SELECT meta_value FROM wp_usermeta"):
@@ -61,6 +58,12 @@ func TestHandleSiteurlHijack_ReportsSessionIPsWithoutBlocking(t *testing.T) {
 		return nil, nil
 	})
 	t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
+	withOptionExec(t, func(stmt string, _ []any) (int64, error) {
+		if strings.HasPrefix(stmt, "UPDATE wp_usermeta SET meta_value=''") && strings.Contains(stmt, "user_id=1") && strings.Contains(stmt, "session_tokens") {
+			revocations++
+		}
+		return 1, nil
+	})
 
 	cfg := &config.Config{}
 	cfg.StatePath = t.TempDir()

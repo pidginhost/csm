@@ -1046,7 +1046,7 @@ func TestRevokeCompromisedSessions_OnlySuspicious(t *testing.T) {
 		},
 	})
 	creds := wpDBCreds{dbName: "revdb", dbUser: "u", dbPass: "p", dbHost: "localhost"}
-	revoked := revokeCompromisedSessions(creds, "wp_", nil)
+	revoked, _ := revokeCompromisedSessions(creds, "wp_", nil)
 	if revoked != 1 {
 		t.Errorf("expected 1 revoked, got %d", revoked)
 	}
@@ -1059,7 +1059,7 @@ func TestRevokeCompromisedSessions_NoSuspicious(t *testing.T) {
 		},
 	})
 	creds := wpDBCreds{dbName: "revdb2", dbUser: "u", dbPass: "p", dbHost: "localhost"}
-	revoked := revokeCompromisedSessions(creds, "wp_", nil)
+	revoked, _ := revokeCompromisedSessions(creds, "wp_", nil)
 	if revoked != 0 {
 		t.Errorf("expected 0, got %d", revoked)
 	}
@@ -1072,7 +1072,7 @@ func TestRevokeCompromisedSessions_MalformedLine(t *testing.T) {
 		},
 	})
 	creds := wpDBCreds{dbName: "revdb3", dbUser: "u", dbPass: "p", dbHost: "localhost"}
-	revoked := revokeCompromisedSessions(creds, "wp_", nil)
+	revoked, _ := revokeCompromisedSessions(creds, "wp_", nil)
 	if revoked != 0 {
 		t.Errorf("expected 0, got %d", revoked)
 	}

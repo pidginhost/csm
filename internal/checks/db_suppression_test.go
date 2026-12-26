@@ -35,6 +35,10 @@ func TestDBSuppressionPreservesSessionNoticesWithoutDatabaseWrites(t *testing.T)
 					return nil, nil
 				})
 				t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
+				withOptionExec(t, func(stmt string, _ []any) (int64, error) {
+					writes = append(writes, stmt)
+					return 1, nil
+				})
 				cfg := pendingTestConfig(t)
 				cfg.AutoResponse.CleanDatabase = true
 				b := &findingIDBlocker{outcomeStubBlocker: outcomeStubBlocker{outcome: firewall.BlockOutcomeLive}}

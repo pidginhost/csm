@@ -166,3 +166,48 @@ func TestDBResponseLeavesTheCleanNamesakeAlone(t *testing.T) {
 		t.Fatalf("revoked sessions on %q, want only the hijacked site", revoked)
 	}
 }
+
+// A refused write leaves the attacker logged in, so it is no revocation.
+func TestDBResponseReportsSessionsItCouldNotRevoke(t *testing.T) {
+	for _, check := range []string{"db_siteurl_hijack", "db_options_injection"} {
+		t.Run(check, func(t *testing.T) {
+			withDatabaseCoverageInstalls(t, map[string]string{
+				"/home/alice/public_html/wp-config.php": sharedDatabaseConfig("wp_", "current", ""),
+			}, nil)
+			mysqlclient.SetPerAccountQueryForTest(func(_ context.Context, _ mysqlclient.Creds, query string, _ ...any) ([]string, error) {
+				switch {
+				case strings.HasPrefix(query, "SELECT option_value"):
+					return []string{sharedDatabaseScript}, nil
+				case strings.HasPrefix(query, "SELECT user_id, meta_value"):
+					return []string{"1\t" + sharedDatabaseSession, "7\t" + sharedDatabaseSession}, nil
+				case strings.HasPrefix(query, "UPDATE ") && strings.Contains(query, "user_id=7 "):
+					return nil, errors.New("UPDATE command denied")
+				}
+				return nil, nil
+			})
+			t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
+			withOptionExec(t, func(stmt string, _ []any) (int64, error) {
+				if strings.Contains(stmt, "user_id=7 ") {
+					return 0, errors.New("UPDATE command denied")
+				}
+				return 1, nil
+			})
+			cfg := &config.Config{}
+			cfg.AutoResponse.Enabled = true
+			cfg.AutoResponse.CleanDatabase = true
+			var messages []string
+			for _, action := range AutoRespondDBMalware(cfg, []alert.Finding{{
+				Check: check, Message: "WordPress database compromise (account: alice)",
+				Details: "Database: alice_db\nTable prefix: wp_\nOption: widget_text\nsiteurl = " + sharedDatabaseScript,
+			}}) {
+				if strings.Contains(action.Message, "evoke") {
+					messages = append(messages, action.Message)
+				}
+			}
+			if len(messages) != 2 || !strings.Contains(messages[0], "Revoked 1 ") ||
+				!strings.Contains(messages[1], "failed to revoke") || !strings.Contains(messages[1], "1 WordPress users") || !strings.Contains(messages[1], "user IDs: 7)") {
+				t.Fatalf("messages = %q, want one revocation and one failure for user 7", messages)
+			}
+		})
+	}
+}

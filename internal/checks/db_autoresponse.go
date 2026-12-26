@@ -234,7 +234,7 @@ func cleanMaliciousOption(cfg *config.Config, f alert.Finding, site dbFindingSit
 
 	// 2. Revoke sessions only for users with suspicious IPs.
 	// This preserves the site admin's session if they're on an infra IP.
-	revoked := revokeCompromisedSessions(creds, site.usersPrefix, cfg.InfraIPs)
+	revoked, failed := revokeCompromisedSessions(creds, site.usersPrefix, cfg.InfraIPs)
 	if revoked > 0 {
 		actions = append(actions, alert.Finding{
 			Severity:  alert.Warning,
@@ -242,6 +242,9 @@ func cleanMaliciousOption(cfg *config.Config, f alert.Finding, site dbFindingSit
 			Message:   fmt.Sprintf("AUTO-DB-CLEAN: Revoked %d compromised WordPress sessions (DB: %s)", revoked, dbName),
 			Timestamp: time.Now(),
 		})
+	}
+	if len(failed) > 0 {
+		actions = append(actions, sessionRevokeFailure(failed, dbName))
 	}
 
 	// 3. Back up the original value, then clean the malicious content.
@@ -298,7 +301,7 @@ func revokeHijackedSessions(cfg *config.Config, f alert.Finding, site dbFindingS
 		return actions
 	}
 
-	revoked := revokeCompromisedSessions(creds, site.usersPrefix, cfg.InfraIPs)
+	revoked, failed := revokeCompromisedSessions(creds, site.usersPrefix, cfg.InfraIPs)
 	if revoked > 0 {
 		actions = append(actions, alert.Finding{
 			Severity:  alert.Warning,
@@ -307,8 +310,22 @@ func revokeHijackedSessions(cfg *config.Config, f alert.Finding, site dbFindingS
 			Timestamp: time.Now(),
 		})
 	}
+	if len(failed) > 0 {
+		actions = append(actions, sessionRevokeFailure(failed, dbName))
+	}
 
 	return actions
+}
+
+func sessionRevokeFailure(userIDs []string, dbName string) alert.Finding {
+	// A shop can have thousands of customers logged in.
+	named := strings.Join(userIDs[:min(len(userIDs), 10)], ", ")
+	return alert.Finding{
+		Severity:  alert.Warning,
+		Check:     "auto_response",
+		Message:   fmt.Sprintf("AUTO-DB-CLEAN failed to revoke the sessions of %d WordPress users, who stay logged in (DB: %s, user IDs: %s)", len(userIDs), dbName, named),
+		Timestamp: time.Now(),
+	}
 }
 
 // sessionIPsNotice reports the addresses of WordPress sessions active on a
@@ -895,8 +912,9 @@ func extractSuspiciousSessionIPs(creds wpDBCreds, prefix string, infraIPs []stri
 }
 
 // revokeCompromisedSessions clears session_tokens only for WP users whose
-// sessions contain non-infra, non-private IPs. Returns count of users revoked.
-func revokeCompromisedSessions(creds wpDBCreds, prefix string, infraIPs []string) int {
+// sessions contain non-infra, non-private IPs. Returns the count of users
+// revoked and the IDs of those the database refused to change.
+func revokeCompromisedSessions(creds wpDBCreds, prefix string, infraIPs []string) (revoked int, failed []string) {
 	// Get user IDs with active sessions.
 	query := fmt.Sprintf(
 		"SELECT user_id, meta_value FROM %susermeta WHERE meta_key='session_tokens' AND meta_value != ''",
@@ -904,7 +922,10 @@ func revokeCompromisedSessions(creds wpDBCreds, prefix string, infraIPs []string
 	lines := runMySQLQuery(creds, query)
 
 	ipRe := regexp.MustCompile(`"ip";s:\d+:"([^"]+)"`)
-	revoked := 0
+	ctx := creds.queryCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
 
 	for _, line := range lines {
 		parts := strings.SplitN(line, "\t", 2)
@@ -912,6 +933,9 @@ func revokeCompromisedSessions(creds wpDBCreds, prefix string, infraIPs []string
 			continue
 		}
 		userID := strings.TrimSpace(parts[0])
+		if !isAllDigits(userID) {
+			continue
+		}
 		sessionData := parts[1]
 
 		// Check if this user has any suspicious (non-infra, non-private) IPs.
@@ -936,13 +960,16 @@ func revokeCompromisedSessions(creds wpDBCreds, prefix string, infraIPs []string
 		if hasSuspicious {
 			revokeQuery := fmt.Sprintf(
 				"UPDATE %susermeta SET meta_value='' WHERE user_id=%s AND meta_key='session_tokens'",
-				prefix, escapeSQLString(userID))
-			runMySQLQuery(creds, revokeQuery)
+				prefix, userID)
+			if _, err := execSiteWrite(ctx, creds.siteLogin(), revokeQuery); err != nil {
+				failed = append(failed, userID)
+				continue
+			}
 			revoked++
 		}
 	}
 
-	return revoked
+	return revoked, failed
 }
 
 // backupAndCleanOption saves the original value to a backup option, then

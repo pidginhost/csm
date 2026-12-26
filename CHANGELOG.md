@@ -23,6 +23,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - PHP cleaning keeps a template's own closing code, and leaves a file for review when malicious code would remain instead of reporting it cleaned.
 - The WP-Cron fix no longer replaces an account's cron jobs when it cannot read them. It reports a failure and changes nothing.
 - Automatic database cleanup now acts on the site named in the finding when sites share a database, including secondary sites of a WordPress network.
+- CSM no longer reports WordPress sessions on a hijacked site as revoked when the database refused, and names the users who stay logged in.
 
 ## [4.24.0] - 2026-12-26
 
