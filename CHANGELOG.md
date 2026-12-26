@@ -23,6 +23,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - A small crafted JavaScript file can no longer hold up the keylogger scan; it is reported as not analyzed.
 - Pages that only show a phishing site in a full-screen frame, or send their form to one, are now found however the HTML is written.
 - Stolen logins that a phishing kit stores in a web page are now reported, as they are in text files.
+- WordPress settings saved as a text file or under another backup name are now reported when anyone can download them.
 
 ### Fixed
 

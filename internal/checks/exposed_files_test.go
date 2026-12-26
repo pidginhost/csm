@@ -51,6 +51,13 @@ func TestClassifyExposedFile(t *testing.T) {
 		{"wp-config.php.bak.old", classConfigLeak},
 		{"wp-config.php.save1", classConfigLeak},
 		{"wp-config.php.2024", classConfigLeak},
+		{"wp-config.txt", classConfigLeak},
+		{"WP-Config.php.txt", classConfigLeak},
+		{"wp-config.php.txt.old", classConfigLeak},
+		{"wp-config.bak", classConfigLeak},
+		{"wp-config.php_bak", classConfigLeak},
+		{"wp-config_old.txt", classConfigLeak},
+		{"wp-config-backup.txt", classConfigLeak},
 		{"config.php.old", classConfigLeak},
 		{"configuration.php.bak", classConfigLeak},
 
@@ -89,6 +96,13 @@ func TestClassifyExposedFile(t *testing.T) {
 		{"wordpress-6.8.zip", classNone},        // stock WordPress release, not a site backup
 		{"wp-config-sample.php.old", classNone}, // renamed core sample is still benign
 		{"wp-config-sample.php.old.bak", classNone},
+		{"wp-config-sample.txt", classNone},
+		{"wp-config-sample.php.txt", classNone},
+		{"wp-config-guide.txt", classNone},
+		{"wp-config-transformer.txt", classNone},
+		{"wp-configuration.txt", classNone},
+		{"config.txt", classNone},
+		{"readme.php.txt", classNone},
 		{".htaccess", classNone}, // not our class
 
 		// Backups whose FINAL extension still executes under PHP are NOT

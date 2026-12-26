@@ -201,7 +201,7 @@ A file the analyzer could not complete (oversize, parse failure, too much code t
 | `web_exposed_repo_metadata` | A version-control directory: `.git/` or `.svn/`. |
 | `web_exposed_db_dump` | A database dump. |
 | `web_exposed_backup_archive` | A full-site backup archive. |
-| `web_exposed_config_leak` | A config or credential backup. |
+| `web_exposed_config_leak` | A config or credential backup, or WordPress settings saved under a text or backup name. |
 | `web_exposed_source_backup` | A PHP source-code backup. |
 | `web_exposed_phpinfo` | A `phpinfo.php` diagnostics page. |
 | `web_exposed_sample_sql` | A sample SQL file under framework or vendor scaffolding. Lower severity: a Warning. |
