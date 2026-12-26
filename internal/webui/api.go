@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -1286,8 +1287,8 @@ func (s *Server) apiBlockIP(w http.ResponseWriter, r *http.Request) {
 // apiUnblockIP removes an IP from the firewall + cphulk.
 // POST /api/v1/unblock-ip  body: {"ip": "1.2.3.4"}
 func (s *Server) apiUnblockIP(w http.ResponseWriter, r *http.Request) {
-	s.threatActionMu.Lock()
-	defer s.threatActionMu.Unlock()
+	unlock := s.lockThreatActions()
+	defer unlock()
 
 	if r.Method != http.MethodPost {
 		writeJSONError(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -1319,18 +1320,19 @@ func (s *Server) apiUnblockIP(w http.ResponseWriter, r *http.Request) {
 	}
 	checks.DropAutoBlockThreatRow(req.IP)
 
+	s.auditLog(r, "unblock_ip", req.IP, "manual unblock via UI")
+
 	// Also flush from cphulk (cPanel brute force detector); best effort,
 	// the unblock is what was asked.
+	unlock()
 	_ = flushCphulk(req.IP)
-
-	s.auditLog(r, "unblock_ip", req.IP, "manual unblock via UI")
 	writeOK(w, map[string]interface{}{"ip": req.IP})
 }
 
 // apiUnblockBulk unblocks multiple IPs at once.
 func (s *Server) apiUnblockBulk(w http.ResponseWriter, r *http.Request) {
-	s.threatActionMu.Lock()
-	defer s.threatActionMu.Unlock()
+	unlock := s.lockThreatActions()
+	defer unlock()
 
 	if r.Method != http.MethodPost {
 		writeJSONError(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -1390,7 +1392,6 @@ func (s *Server) apiUnblockBulk(w http.ResponseWriter, r *http.Request) {
 		unblocked = append(unblocked, ip)
 		succeeded++
 	}
-	_ = flushCphulkIPs(unblocked) // best effort: the unblocks are what was asked
 
 	var undoToken string
 	if succeeded > 0 {
@@ -1403,6 +1404,8 @@ func (s *Server) apiUnblockBulk(w http.ResponseWriter, r *http.Request) {
 				RestoreBlocks:  priorBlocks,
 			})
 	}
+	unlock()
+	_ = flushCphulkIPs(unblocked) // best effort: the unblocks are what was asked
 
 	fields := map[string]interface{}{
 		"total":     len(req.IPs),
@@ -1895,7 +1898,8 @@ func flushCphulk(ip string) error {
 // flushCphulkIPs uses the WHM API's indexed array arguments so a bulk
 // firewall action starts one whmapi1 process instead of one per address.
 // It returns whmapi1's failure, including whmapi1 not being installed, so
-// a caller reports the flush only when it ran.
+// a caller reports the flush only when it ran. whmapi1 can be slow or hang,
+// so callers release threatActionMu first.
 func flushCphulkIPs(ips []string) error {
 	args := []string{"flush_cphulk_login_history_for_ips"}
 	valid := 0
@@ -1914,9 +1918,14 @@ func flushCphulkIPs(ips []string) error {
 	if valid == 0 {
 		return nil
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), cphulkFlushTimeout)
+	defer cancel()
 	// #nosec G204 -- whmapi1 is fixed and every argument value is parsed as
-	// an IP above. exec.Command passes arguments directly without a shell.
-	if _, err := exec.Command("whmapi1", args...).Output(); err != nil {
+	// an IP above. exec passes arguments directly without a shell.
+	cmd := exec.CommandContext(ctx, "whmapi1", args...)
+	// A child can keep the output pipe open after the command is killed.
+	cmd.WaitDelay = time.Second
+	if _, err := cmd.Output(); err != nil {
 		return fmt.Errorf("whmapi1: %w", err)
 	}
 	return nil

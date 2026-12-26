@@ -45,7 +45,7 @@ If CSM cannot read its saved blocks and allowances, `csm firewall status` shows 
 | **Infra IP protection** | Refuses to block infrastructure IPs. |
 | **Auto-response dry-run** | A safety default that forecasts eligible IP blocks and keeps bounded examples without applying them. |
 | **Verdict callback** | An optional advisory hook to the panel before each auto-block (allow / block / attach metadata). |
-| **cphulk integration** | An unblock flushes cphulk too. |
+| **cphulk integration** | An unblock flushes cphulk too. A flush that takes longer than 30 seconds is stopped; the unblock stays applied. |
 | **Mail spray history** | Unblock, allow, undoing a block and flush also clear the released addresses' mail login spray history and failure counts. |
 | **Audit trail** | A JSONL log with 10MB rotation. |
 | **State persistence** | Saves state with atomic writes. |

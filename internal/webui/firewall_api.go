@@ -38,6 +38,9 @@ type firewallPortAllowView struct {
 
 const cphulkFirewallCheckTimeout = 8 * time.Second
 
+// cphulkFlushTimeout is a variable so tests can shorten it.
+var cphulkFlushTimeout = 30 * time.Second
+
 var firewallCheckCommandOutput = func(ctx context.Context, name string, args ...string) ([]byte, error) {
 	// #nosec G204 -- command names are fixed by trusted call sites; HTTP input
 	// is parsed as an IP and passed as an execve argument without shell expansion.

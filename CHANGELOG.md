@@ -22,6 +22,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Firewall changes applied with the rollback timer are refused when drop-in files make them invalid, and undone even if the daemon cannot start.
 - After a hand edit of the configuration, verified bots and the firewall rollback timer refuse a save from an outdated page and accept it once reloaded.
 - Saving verified bots in the Web UI no longer drops crawlers defined in drop-in files until the next restart.
+- A slow or hung cPanel command no longer blocks other Web UI block, unblock, whitelist and undo actions.
 
 ## [4.24.0] - 2026-12-26
 
