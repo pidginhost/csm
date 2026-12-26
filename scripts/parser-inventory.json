@@ -48,7 +48,7 @@
     "internal/alert.parseIPMessageField": "internal/alert.FuzzFindingMessageIP",
     "internal/alert.parseIPMessageToken": "internal/alert.FuzzFindingMessageIP",
     "internal/alert.parseNormalizedIP": "internal/alert.FuzzFindingMessageIP",
-    "internal/alert.splitTokens": "internal/alert.FuzzRedactCommandLine",
+    "internal/redact.splitTokens": "internal/redact.FuzzCommandLine",
     "internal/antispam.CheckIPMapLoaded": "internal/antispam.FuzzCheckIPMapLoaded",
     "internal/antispam.DecodeRecord": "internal/antispam.FuzzDecodeRecord",
     "internal/antispam.DecodeRequest": "internal/antispam.FuzzDecodeRequest",

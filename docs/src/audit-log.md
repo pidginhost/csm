@@ -305,7 +305,7 @@ These optional fields let a replay recover a finding's incident kind, correlatio
 
 ### Process context
 
-Exec and outbound-connection findings on BPF-backed hosts carry an optional `process` object. It holds the PID, PPID, UID, user, cPanel account (when known), comm, exe, sanitized cmdline, and a parent chain.
+Exec and outbound-connection findings on BPF-backed hosts carry an optional `process` object. It holds the PID, PPID, UID, user, cPanel account (when known), comm, exe, sanitized cmdline, and a parent chain. In the cmdline, `<redacted>` replaces recognized passwords, tokens, authorization headers and URL credentials.
 
 The field is omitted when no context is available, so existing parsers that ignore unknown keys see no schema change.
 

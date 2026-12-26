@@ -1,20 +1,22 @@
-package alert
+// Package redact masks credentials in process command lines.
+package redact
 
 import (
 	"path"
 	"strings"
 )
 
-const redactedToken = "[REDACTED]"
+// Token replaces every masked credential.
+const Token = "[REDACTED]"
 
-// RedactCommandLine masks credential-bearing arguments in a command line
+// CommandLine masks credential-bearing arguments in a command line
 // (or any text quoting one): the MySQL family's attached -pSECRET, KEY=VALUE
 // tokens whose key names a password, token, secret or API key (on options
 // and on environment assignments alike), separated --password VALUE forms,
 // curl-style user:password pairs, HTTP authorization, cookie and token
 // headers, bearer tokens, and URL userinfo or query credentials.
 // Whitespace is preserved so the rest of the line stays readable.
-func RedactCommandLine(s string) string {
+func CommandLine(s string) string {
 	return redactCommandLine(s, 0)
 }
 
@@ -22,16 +24,49 @@ func redactCommandLine(s string, depth int) string {
 	// Nested shell strings can quote further commands. Omit the innermost
 	// text if its nesting exceeds what we can safely inspect.
 	if depth > 8 {
-		return redactedToken
+		return Token
 	}
 	if s == "" {
 		return s
 	}
 	display, tokens := splitTokens(s)
-	if len(tokens) == 0 {
-		return display
+	if redactTokens(tokens, depth) {
+		var b strings.Builder
+		b.Grow(len(display))
+		last := 0
+		for _, tok := range tokens {
+			b.WriteString(display[last:tok.start])
+			b.WriteString(tok.text)
+			last = tok.end
+		}
+		b.WriteString(display[last:])
+		display = b.String()
 	}
+	// Flattening argv changes how quotes group the displayed text. Redact
+	// that representation too, after protecting values with known argv
+	// boundaries. The display has no NULs, so this cannot recurse again.
+	if strings.IndexByte(s, 0) >= 0 {
+		return redactCommandLine(display, depth+1)
+	}
+	return display
+}
 
+// Args applies the same rules to an argument vector, keeping its boundaries.
+func Args(args []string) []string {
+	tokens := make([]cmdToken, len(args))
+	for i, arg := range args {
+		tokens[i] = cmdToken{text: arg, argv: true}
+	}
+	redactTokens(tokens, 0)
+	out := make([]string, len(args))
+	for i, tok := range tokens {
+		out[i] = tok.text
+	}
+	return out
+}
+
+// redactTokens masks credentials in place and reports whether it changed any.
+func redactTokens(tokens []cmdToken, depth int) bool {
 	mysqlAt := -1
 	sshpassAt := -1
 	curlAt := -1
@@ -61,7 +96,7 @@ func redactCommandLine(s string, depth int) string {
 		switch {
 		case redactNext:
 			redactNext = false
-			tok.text = redactedToken
+			tok.text = Token
 			changed = changed || tok.text != text
 			continue
 		case redactNextPair:
@@ -85,7 +120,7 @@ func redactCommandLine(s string, depth int) string {
 				pendingHeader = headerValueNext
 				continue
 			}
-			tok.text = redactedToken
+			tok.text = Token
 			changed = changed || tok.text != text
 			continue
 		}
@@ -114,14 +149,14 @@ func redactCommandLine(s string, depth int) string {
 				redactNext = true
 				continue
 			case strings.Contains(text[2:], "="):
-				tok.text = "-b" + redactedToken
+				tok.text = "-b" + Token
 				changed = true
 				continue
 			}
 		}
 
 		if mysqlAt >= 0 && i > mysqlAt && len(text) > 2 && strings.HasPrefix(text, "-p") && text[2] != '-' {
-			tok.text = "-p" + redactedToken
+			tok.text = "-p" + Token
 			changed = true
 			continue
 		}
@@ -130,7 +165,7 @@ func redactCommandLine(s string, depth int) string {
 		}
 		if sshpassPending && i > sshpassAt && len(text) > 2 && strings.HasPrefix(text, "-p") && text[2] != '-' {
 			sshpassPending = false
-			tok.text = "-p" + redactedToken
+			tok.text = "-p" + Token
 			changed = true
 			continue
 		}
@@ -144,8 +179,8 @@ func redactCommandLine(s string, depth int) string {
 			continue
 		}
 		if eq := strings.IndexByte(text, '='); eq > 0 && eq < len(text)-1 &&
-			separatedSecretFlags[strings.ToLower(text[:eq])] && text[eq+1:] != redactedToken {
-			tok.text = text[:eq+1] + redactedToken
+			separatedSecretFlags[strings.ToLower(text[:eq])] && text[eq+1:] != Token {
+			tok.text = text[:eq+1] + Token
 			changed = true
 			continue
 		}
@@ -199,25 +234,7 @@ func redactCommandLine(s string, depth int) string {
 			changed = true
 		}
 	}
-	if changed {
-		var b strings.Builder
-		b.Grow(len(display))
-		last := 0
-		for _, tok := range tokens {
-			b.WriteString(display[last:tok.start])
-			b.WriteString(tok.text)
-			last = tok.end
-		}
-		b.WriteString(display[last:])
-		display = b.String()
-	}
-	// Flattening argv changes how quotes group the displayed text. Redact
-	// that representation too, after protecting values with known argv
-	// boundaries. The display has no NULs, so this cannot recurse again.
-	if strings.IndexByte(s, 0) >= 0 {
-		return redactCommandLine(display, depth+1)
-	}
-	return display
+	return changed
 }
 
 type cmdToken struct {
@@ -410,7 +427,7 @@ func redactHeader(h string, flagged bool) (string, headerPending, bool) {
 	}
 	// The entire remainder is one header value. Interior quotes and escapes
 	// can be part of a cookie or split a credential into shell fragments.
-	value := redactedToken
+	value := Token
 	if end-start >= 2 && isQuote(h[start]) && h[end-1] == h[start] {
 		value = h[start:start+1] + value + h[end-1:end]
 	}
@@ -443,9 +460,9 @@ func redactBearerWords(text string) (string, bool) {
 		for end > start && isQuote(text[end-1]) {
 			end--
 		}
-		if end > start && text[start:end] != redactedToken {
+		if end > start && text[start:end] != Token {
 			out.WriteString(text[last:start])
-			out.WriteString(redactedToken)
+			out.WriteString(Token)
 			last = end
 		}
 		i = end - 1
@@ -507,11 +524,11 @@ func redactAssignments(text string) (string, bool) {
 		}
 		key := strings.TrimLeft(seg[:eq], "-")
 		value := seg[eq+1:]
-		if value == redactedToken {
+		if value == Token {
 			continue
 		}
 		if sensitiveKey(key) {
-			segments[i] = seg[:eq+1] + redactedToken
+			segments[i] = seg[:eq+1] + Token
 			changed = true
 			continue
 		}
@@ -542,7 +559,7 @@ func redactPair(v string) (string, bool) {
 	if sep <= 0 || sep == len(v)-1 {
 		return v, false
 	}
-	return v[:sep+1] + redactedToken, true
+	return v[:sep+1] + Token, true
 }
 
 // sensitiveKey reports whether an option or variable name denotes a secret.
@@ -586,7 +603,7 @@ func redactURLToken(tok string) string {
 	if at := strings.LastIndexByte(authority, '@'); at > 0 {
 		userinfo := authority[:at]
 		if colon := strings.IndexByte(userinfo, ':'); colon >= 0 && colon < len(userinfo)-1 {
-			authority = userinfo[:colon+1] + redactedToken + authority[at:]
+			authority = userinfo[:colon+1] + Token + authority[at:]
 		}
 	}
 	if q := strings.IndexByte(tail, '?'); q >= 0 {
@@ -603,7 +620,7 @@ func redactURLToken(tok string) string {
 				continue
 			}
 			if sensitiveKey(p[:eq]) {
-				params[i] = p[:eq+1] + redactedToken
+				params[i] = p[:eq+1] + Token
 			}
 		}
 		tail = tail[:q+1] + strings.Join(params, "&") + fragment
