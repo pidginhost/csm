@@ -29,6 +29,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Successful webmail logins no longer count as brute force, and failed webmail and cPanel API logins count only when close together.
 - Ordinary client connections that happen to use a listed backdoor port number no longer raise backdoor alerts.
 - Editors who repeatedly open posts by the same authors no longer raise WordPress user enumeration alerts.
+- Logins to one cPanel account from many addresses no longer raise a new alert on every scan.
 
 ## [4.24.0] - 2026-12-26
 
