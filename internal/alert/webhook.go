@@ -106,12 +106,21 @@ func SendWebhook(cfg *config.Config, subject, body string) error {
 }
 
 func postWebhook(endpoint, contentType string, body []byte) error {
-	resp, err := httpClient(10*time.Second).Post(endpoint, contentType, bytes.NewReader(body))
+	client := httpClient(10 * time.Second)
+	// A 301, 302 or 303 turns the POST into a GET without the findings, so its
+	// target cannot acknowledge them. A 307 or 308 repeats the POST.
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if req.Method != http.MethodPost || len(via) >= 10 {
+			return http.ErrUseLastResponse
+		}
+		return nil
+	}
+	resp, err := client.Post(endpoint, contentType, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("webhook POST: %w", withoutURL(err))
 	}
 	defer closeWebhookResponseBody(resp)
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("webhook returned %d", resp.StatusCode)
 	}
 	return nil

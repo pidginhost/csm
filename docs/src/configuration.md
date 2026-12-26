@@ -160,6 +160,11 @@ its SMTP code. The alert is not sent again to that address.
 Webhook and heartbeat URLs carry their credential in the path or query. When a
 request fails, CSM logs the reason without the URL.
 
+A webhook has delivered an alert only when it answers with a 2xx status. CSM
+follows a 307 or 308 redirect, which repeats the POST. It counts every other
+redirect as a failed delivery, logs it and tries again when the finding recurs.
+Point `alerts.webhook.url` at the final address of the receiver.
+
 ## Full Reference
 
 ```yaml

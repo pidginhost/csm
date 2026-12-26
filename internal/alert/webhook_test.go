@@ -2,7 +2,11 @@ package alert
 
 import (
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -56,5 +60,57 @@ func TestSendersKeepURLPathOutOfErrors(t *testing.T) {
 				t.Errorf("%s error lost its cause: %s", name, text)
 			}
 		}
+	}
+}
+
+func TestWebhookSendersRequireAnAcceptedPost(t *testing.T) {
+	for _, tc := range []struct {
+		status    int
+		location  string
+		delivered bool
+	}{
+		{http.StatusFound, "/login", false},
+		{http.StatusMovedPermanently, "/login", false},
+		{http.StatusSeeOther, "/login", false},
+		{http.StatusNotModified, "", false},
+		// These keep the method and the body, so the target gets the finding.
+		{http.StatusTemporaryRedirect, "/moved", true},
+		{http.StatusPermanentRedirect, "/moved", true},
+		{http.StatusNoContent, "", true},
+	} {
+		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+			var visits []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				visits = append(visits, r.Method+" "+r.URL.Path+" "+strconv.FormatBool(strings.Contains(string(body), "fixture-body")))
+				if r.URL.Path != "/hook" {
+					return
+				}
+				if tc.location != "" {
+					w.Header().Set("Location", tc.location)
+				}
+				w.WriteHeader(tc.status)
+			}))
+			defer srv.Close()
+			cfg := &config.Config{}
+			cfg.Alerts.Webhook.URL = srv.URL + "/hook"
+			for name, send := range map[string]func() error{
+				"text": func() error { return SendWebhook(cfg, "s", "fixture-body") },
+				"json": func() error { return SendWebhookJSON(cfg, map[string]any{"text": "fixture-body"}) },
+			} {
+				visits = nil
+				err := send()
+				if (err == nil) != tc.delivered {
+					t.Errorf("%s: err = %v, want delivered=%v", name, err, tc.delivered)
+				}
+				want := []string{"POST /hook true"}
+				if tc.location == "/moved" {
+					want = append(want, "POST /moved true")
+				}
+				if !slices.Equal(visits, want) {
+					t.Errorf("%s: visits = %q, want %q", name, visits, want)
+				}
+			}
+		})
 	}
 }
