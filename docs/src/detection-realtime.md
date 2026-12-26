@@ -214,12 +214,12 @@ To silence a file completely, suppress both names for its path. If you suppress 
 
 `detection.sensitive_files_backend` chooses the backend.
 
-- The `bpf` backend attaches an LSM hook that catches writes as they happen. It needs a BPF-tagged build, kernel ring buffer support and `bpf` in the active LSM list. It also re-reads the watched files and directories every `detection.sensitive_files_poll_interval` (default 5m), which picks up new and replaced files.
+- The `bpf` backend attaches LSM hooks that catch writes, and renames over a watched file, as they happen. It needs a BPF-tagged build, kernel ring buffer support and `bpf` in the active LSM list. It also re-reads the watched files and directories every `detection.sensitive_files_poll_interval` (default 5m), which picks up new and replaced files.
 - The `legacy` backend hashes the content of the watched files on the same interval.
 
 ### What counts as a change
 
-Both backends key on the path, not the inode. Most tools replace a config file by writing a temporary file and renaming it over the target. That gives the path a new inode and hides the write from the LSM hook. The BPF refresh therefore compares content and security metadata per path:
+Both backends key on the path, not the inode. Most tools replace a config file by writing a temporary file and renaming it over the target. The `bpf` backend records the process behind such a replacement. Its next refresh reports the change with that process and rates it like a write in place. The refresh compares content and security metadata per path:
 
 - A rename-over is reported as a change on the existing file.
 - Only a path no previous refresh had seen is reported as newly appeared.

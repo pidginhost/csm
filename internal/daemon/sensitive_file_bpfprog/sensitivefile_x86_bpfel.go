@@ -26,13 +26,21 @@ type SensitiveFileFileid struct {
 }
 
 type SensitiveFileSensitiveEvent struct {
-	_    structs.HostLayout
-	Uid  uint32
-	Pid  uint32
-	Mask uint32
-	_    [4]byte
-	Dev  uint64
-	Ino  uint64
+	_           structs.HostLayout
+	Uid         uint32
+	Pid         uint32
+	Mask        uint32
+	_           [4]byte
+	Dev         uint64
+	Ino         uint64
+	Replaced    uint64
+	StartBootNs uint64
+	Ancestors   [4]struct {
+		_           structs.HostLayout
+		StartBootNs uint64
+		Pid         uint32
+		Pad         uint32
+	}
 	Comm [16]uint8
 }
 
@@ -40,11 +48,12 @@ type SensitiveFileSensitiveEvent struct {
 //
 // Used for safe lookups in a Collection or CollectionSpec.
 const (
-	SensitiveFileMapEvents       = "events"
-	SensitiveFileMapQueueStats   = "queue_stats"
-	SensitiveFileMapWatched      = "watched"
-	SensitiveFileProgCsmFilePerm = "csm_file_perm"
-	SensitiveFileVarUnused       = "unused"
+	SensitiveFileMapEvents         = "events"
+	SensitiveFileMapQueueStats     = "queue_stats"
+	SensitiveFileMapWatched        = "watched"
+	SensitiveFileProgCsmFilePerm   = "csm_file_perm"
+	SensitiveFileProgCsmFileRename = "csm_file_rename"
+	SensitiveFileVarUnused         = "unused"
 )
 
 // LoadSensitiveFile returns the embedded CollectionSpec for SensitiveFile.
@@ -89,7 +98,8 @@ type SensitiveFileSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type SensitiveFileProgramSpecs struct {
-	CsmFilePerm *ebpf.ProgramSpec `ebpf:"csm_file_perm"`
+	CsmFilePerm   *ebpf.ProgramSpec `ebpf:"csm_file_perm"`
+	CsmFileRename *ebpf.ProgramSpec `ebpf:"csm_file_rename"`
 }
 
 // SensitiveFileMapSpecs contains maps before they are loaded into the kernel.
@@ -152,12 +162,14 @@ type SensitiveFileVariables struct {
 //
 // It can be passed to LoadSensitiveFileObjects or ebpf.CollectionSpec.LoadAndAssign.
 type SensitiveFilePrograms struct {
-	CsmFilePerm *ebpf.Program `ebpf:"csm_file_perm"`
+	CsmFilePerm   *ebpf.Program `ebpf:"csm_file_perm"`
+	CsmFileRename *ebpf.Program `ebpf:"csm_file_rename"`
 }
 
 func (p *SensitiveFilePrograms) Close() error {
 	return _SensitiveFileClose(
 		p.CsmFilePerm,
+		p.CsmFileRename,
 	)
 }
 

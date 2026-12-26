@@ -41,6 +41,14 @@
   },
   {
     "Package": "github.com/pidginhost/csm/internal/daemon",
+    "Name": "TestKernelSensitiveFileRename"
+  },
+  {
+    "Package": "github.com/pidginhost/csm/internal/daemon",
+    "Name": "TestKernelSensitiveFileRefreshRestoresWatch"
+  },
+  {
+    "Package": "github.com/pidginhost/csm/internal/daemon",
     "Name": "TestKernelConnectionQueueLoss"
   },
   {

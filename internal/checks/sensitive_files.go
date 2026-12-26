@@ -187,6 +187,45 @@ func sensitiveWriteIdentity(path, kind string, uid uint32, severity alert.Severi
 	return key
 }
 
+// SensitiveWriter is the process that renamed a file over a watched one.
+// Ancestry names the trusted component behind it, or is empty.
+type SensitiveWriter struct {
+	UID, PID       uint32
+	Comm, Ancestry string
+}
+
+// Outranks reports whether w is less trusted than other.
+func (w SensitiveWriter) Outranks(other SensitiveWriter) bool {
+	rank := func(w SensitiveWriter) int {
+		switch {
+		case w.UID != 0:
+			return 2
+		case w.Ancestry == "":
+			return 1
+		default:
+			return 0
+		}
+	}
+	return rank(w) > rank(other)
+}
+
+// Attribute adds the writer to a finding of the refresh diff and scores it by
+// the rules for a live write. Content that is not known proves nothing about
+// what a trusted writer left there.
+func (w SensitiveWriter) Attribute(f alert.Finding, content []byte, contentKnown bool) alert.Finding {
+	kind := classifySensitive(f.FilePath)
+	f.Details = fmt.Sprintf("%s, PID: %d, Comm: %s, User: %s", f.Details, w.PID, w.Comm, LookupUser(w.UID))
+	switch {
+	case w.UID != 0:
+		f.Severity = alert.Critical
+	case f.Severity == alert.High && w.Ancestry != "" && contentKnown && !sensitiveContentVetoes(kind, content):
+		f.Severity = alert.Warning
+		f.Details = fmt.Sprintf("%s [demoted: %s]", f.Details, w.Ancestry)
+	}
+	f.DedupKey = sensitiveWriteIdentity(f.FilePath, kind, w.UID, f.Severity, content, contentKnown)
+	return f
+}
+
 // EvaluateSensitiveFileAppearance returns a finding when a path no previous
 // watchset refresh had seen shows up -- a genuinely new cron drop-in, sudoers
 // fragment, or user crontab.
@@ -195,6 +234,38 @@ func EvaluateSensitiveFileAppearance(path string) (alert.Finding, bool) {
 	return evaluateSensitiveWatchsetChange(path, "New sensitive system file appeared", content, err == nil, false)
 }
 
+// EvaluateSensitiveFileReplaced returns a finding for a version of path that is
+// no longer there. content is nil when nobody could read that version.
+func EvaluateSensitiveFileReplaced(path string, gone bool, content []byte) (alert.Finding, bool) {
+	summary := "Sensitive system file was replaced"
+	if gone {
+		summary = "Sensitive system file was replaced and removed"
+	}
+	return evaluateSensitiveWatchsetChange(path, summary, content, content != nil, false)
+}
+
+// SensitiveContentManaged reports content that CSM itself puts at path.
+func SensitiveContentManaged(path string, content []byte, contentKnown bool) bool {
+	return contentKnown && isExpectedSelfWrite(path, content) || suppressedAsManagedWPCron(path, content) || isOwnSeccompDropIn(path, content)
+}
+
+// SensitiveContentRank orders versions of path by what their content does to
+// the severity: nothing, keep it from being lowered, or raise it.
+func SensitiveContentRank(path string, content []byte) int {
+	switch {
+	case holdsKnownLoader(path, content):
+		return 2
+	case sensitiveContentVetoes(classifySensitive(path), content):
+		return 1
+	default:
+		return 0
+	}
+}
+
+// SensitiveContentCounts reports whether the content of path has a say in the
+// severity. For account files only the writer does.
+func SensitiveContentCounts(path string) bool { return classifySensitive(path) != "auth" }
+
 // evaluateSensitiveWatchsetChange builds the finding both refresh-diff outcomes
 // share. Callers pass the bytes that produced the compared digest so a later
 // rewrite cannot change self-write suppression or cron-content scoring.
@@ -202,18 +273,7 @@ func EvaluateSensitiveFileAppearance(path string) (alert.Finding, bool) {
 // only in the time of day of cron.d daily jobs.
 func evaluateSensitiveWatchsetChange(path, summary string, content []byte, contentKnown, scheduleOnly bool) (alert.Finding, bool) {
 	kind := classifySensitive(path)
-	if kind == "" {
-		return alert.Finding{}, false
-	}
-	if contentKnown {
-		if isExpectedSelfWrite(path, content) {
-			return alert.Finding{}, false
-		}
-	}
-	if suppressedAsManagedWPCron(path, content) {
-		return alert.Finding{}, false
-	}
-	if isOwnSeccompDropIn(path, content) {
+	if kind == "" || SensitiveContentManaged(path, content, contentKnown) {
 		return alert.Finding{}, false
 	}
 	now := time.Now()

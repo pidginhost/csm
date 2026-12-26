@@ -97,7 +97,7 @@ func TestSensitiveFileBPFHoldsFirstLookAtSharedFile(t *testing.T) {
 	s.paths[fileid{Dev: 1, Ino: 1}] = sharedCronPath
 
 	writes := sensitiveWrites{}
-	writes.add(ev, s.reportWrite)
+	s.receive(writes, ev)
 	if len(alerts) != 0 {
 		t.Fatal("reported before the write finished")
 	}
@@ -107,8 +107,8 @@ func TestSensitiveFileBPFHoldsFirstLookAtSharedFile(t *testing.T) {
 	}
 
 	// A writer that never pauses is reported at the next flush as well.
-	writes.add(ev, s.reportWrite)
-	writes.add(ev, s.reportWrite)
+	s.receive(writes, ev)
+	s.receive(writes, ev)
 	writes.flush(s.reportWrite)
 	if len(alerts) != 2 || len(writes) != 1 {
 		t.Fatalf("alerts = %d, writers = %d while the writer goes on", len(alerts), len(writes))

@@ -6,6 +6,9 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -29,7 +32,7 @@ const sensitiveWriteFlush = time.Second
 
 type sensitiveFileBPF struct {
 	objs         *bpfprog.SensitiveFileObjects
-	link         io.Closer
+	links        []io.Closer
 	reader       *bpf.Reader[SensitiveFileEvent]
 	alertCh      chan<- alert.Finding
 	cfg          *config.Config
@@ -48,8 +51,33 @@ type sensitiveFileBPF struct {
 	mu            sync.RWMutex
 	paths         map[fileid]string
 	previousPaths map[fileid]string
+	replaced      map[fileid]bool // inodes a rename took off their path
+	renames       map[string]*sensitiveRename
 	digests       map[string]checks.SensitiveFileState
 	liveReported  map[string]checks.SensitiveFileState
+}
+
+// sensitiveRename is what the refresh needs to know about the renames over one
+// path since the last one. The refresh reports them, because it also knows the
+// earlier version of the file, and the panel logs a call only after it ends.
+type sensitiveRename struct {
+	writer checks.SensitiveWriter // the least trusted
+	file   fileid                 // the inode the last one put in place
+	// snapshot is the state file was found in, once it is in place. Any other
+	// state at the refresh is not the work of writer.
+	snapshot checks.SensitiveFileState
+	// altered marks a version other than the one the last refresh saw and not
+	// CSM's own. By the next refresh the file can be back to one of those.
+	altered bool
+	// worst is the content that counts most for the severity, of all those
+	// versions.
+	worst       []byte
+	worstDigest string
+	// about is the digest of the version the finding describes, where that is
+	// not the current one. A scheduled check only judges the current one.
+	about *string
+	// unseen marks a version whose content nobody could read.
+	unseen bool
 }
 
 type fileid struct {
@@ -67,22 +95,22 @@ func startSensitiveFileBPF(_ context.Context, alertCh chan<- alert.Finding, cfg 
 		return nil, fmt.Errorf("load BPF objects: %w", err)
 	}
 
-	l, err := link.AttachLSM(link.LSMOptions{Program: objs.CsmFilePerm})
+	links, err := attachSensitiveFile(objs)
 	if err != nil {
 		_ = objs.Close()
-		return nil, fmt.Errorf("attach lsm/file_permission: %w", err)
+		return nil, err
 	}
 
 	reader, err := bpf.NewReader[SensitiveFileEvent](objs.Events, objs.QueueStats, decodeSensitiveFileEvent)
 	if err != nil {
-		_ = l.Close()
+		closeAll(links)
 		_ = objs.Close()
 		return nil, fmt.Errorf("ringbuf reader: %w", err)
 	}
 
 	s := &sensitiveFileBPF{
 		objs:         objs,
-		link:         l,
+		links:        links,
 		reader:       reader,
 		alertCh:      alertCh,
 		cfg:          cfg,
@@ -96,10 +124,29 @@ func startSensitiveFileBPF(_ context.Context, alertCh chan<- alert.Finding, cfg 
 	return s, nil
 }
 
+func attachSensitiveFile(objs *bpfprog.SensitiveFileObjects) ([]io.Closer, error) {
+	write, err := link.AttachLSM(link.LSMOptions{Program: objs.CsmFilePerm})
+	if err != nil {
+		return nil, fmt.Errorf("attach lsm/file_permission: %w", err)
+	}
+	rename, err := link.AttachLSM(link.LSMOptions{Program: objs.CsmFileRename})
+	if err != nil {
+		_ = write.Close()
+		return nil, fmt.Errorf("attach lsm/inode_rename: %w", err)
+	}
+	return []io.Closer{write, rename}, nil
+}
+
+func closeAll(links []io.Closer) {
+	for _, l := range links {
+		_ = l.Close()
+	}
+}
+
 func (s *sensitiveFileBPF) initializeWatchset() error {
 	if err := s.refreshWatchset(false); err != nil {
 		_ = s.reader.Close()
-		_ = s.link.Close()
+		closeAll(s.links)
 		_ = s.objs.Close()
 		return fmt.Errorf("populate watchset: %w", err)
 	}
@@ -133,27 +180,48 @@ func sensitiveTargets(paths []string) (hooked map[fileid]string, present []strin
 	return hooked, present
 }
 
+// watch adds id to the kernel's map, with the directory in which a rename over
+// it counts. Without a known directory only writes are seen.
+func (s *sensitiveFileBPF) watch(id fileid, path string) error {
+	var dir syscall.Stat_t
+	if target, err := filepath.EvalSymlinks(path); err != nil || syscall.Stat(filepath.Dir(target), &dir) != nil {
+		dir.Ino = 0
+	}
+	key := bpfprog.SensitiveFileFileid{Dev: id.Dev, Ino: id.Ino}
+	return s.objs.Watched.Update(&key, &dir.Ino, 0)
+}
+
+// watchedInodes lists the kernel's map. It can hold inodes that s.paths does
+// not: a rename adds one there even when its event is lost.
+func (s *sensitiveFileBPF) watchedInodes() []fileid {
+	var ids []fileid
+	var key bpfprog.SensitiveFileFileid
+	var dir uint64
+	for it := s.objs.Watched.Iterate(); it.Next(&key, &dir); {
+		ids = append(ids, fileid{Dev: key.Dev, Ino: key.Ino})
+	}
+	return ids
+}
+
 func (s *sensitiveFileBPF) refreshWatchset(reportNew bool) error {
+	watched := s.watchedInodes() // first, to keep what a rename adds from here on
 	paths, complete := checks.SensitiveInventory()
 	s.incomplete = !complete
 	next, present := sensitiveTargets(paths)
 
 	// Free obsolete slots before inserting replacements. A full inode map
 	// must not prevent the path comparison of an already running watcher.
-	for id := range s.paths {
+	for _, id := range watched {
 		if _, ok := next[id]; !ok {
 			key := bpfprog.SensitiveFileFileid{Dev: id.Dev, Ino: id.Ino}
 			_ = s.objs.Watched.Delete(&key)
 		}
 	}
 	var updateErr error
-	for id := range next {
-		if _, ok := s.paths[id]; ok {
-			continue
-		}
-		key := bpfprog.SensitiveFileFileid{Dev: id.Dev, Ino: id.Ino}
-		one := uint32(1)
-		if err := s.objs.Watched.Update(&key, &one, 0); err != nil {
+	// Write known inodes again too: a rename can add one to both maps while
+	// the loop above removes its previous use from the kernel's.
+	for id, path := range next {
+		if err := s.watch(id, path); err != nil {
 			updateErr = fmt.Errorf("update watched map: %w", err)
 			if !reportNew {
 				return updateErr
@@ -178,6 +246,10 @@ func (s *sensitiveFileBPF) publishWatchset(next map[fileid]string, digests map[s
 	// Events queued during the refresh can name an inode we just unhooked.
 	// The next pre-refresh drain settles them before this map is retired.
 	s.previousPaths, s.paths = s.paths, next
+	for id := range s.replaced {
+		delete(s.previousPaths, id)
+	}
+	s.replaced = nil
 	s.digests = digests
 }
 
@@ -202,6 +274,7 @@ func (s *sensitiveFileBPF) refreshDigests(present []string, reportNew bool) map[
 	s.liveReported = map[string]checks.SensitiveFileState{}
 	s.mu.Unlock()
 
+	unreported := map[string]*sensitiveRename{}
 	var newFindings []alert.Finding
 	if reportNew {
 		newFindings = checks.DiffSensitiveWatchset(prevDigests, digests, contents, liveReported)
@@ -212,6 +285,10 @@ func (s *sensitiveFileBPF) refreshDigests(present []string, reportNew bool) map[
 			}
 		}
 		checks.ForgetFileReports(s.store, started, quiet...)
+		for i, f := range newFindings {
+			newFindings[i] = s.attribute(f, digests[f.FilePath], contents)
+		}
+		newFindings = append(newFindings, s.otherRenames(digests, newFindings, unreported)...)
 	} else {
 		checks.SeedRootReferences(s.store, prevDigests, digests)
 		roots := make(map[string]checks.SensitiveFileState)
@@ -223,13 +300,16 @@ func (s *sensitiveFileBPF) refreshDigests(present []string, reportNew bool) map[
 		newFindings = append(initialSensitiveFindings(digests), checks.DiffSensitiveWatchset(prevDigests, roots, contents, nil)...)
 	}
 	for _, f := range newFindings {
-		digest := contentOnlyDigest(prevDigests[f.FilePath], digests[f.FilePath])
+		digest := s.renames[f.FilePath].describes(prevDigests[f.FilePath], digests[f.FilePath])
 		if !s.pendingChange(f.FilePath, digests[f.FilePath]) &&
 			checks.ReportWatchedChange(sensitiveFileCfg(s.cfg), s.store, f, digest, s.emitFinding) {
 			continue
 		}
 		// Do not absorb a finding that never reached the alert pipeline. Keeping
 		// the old state makes the next refresh retry it.
+		if r := s.renames[f.FilePath]; r != nil {
+			unreported[f.FilePath] = r
+		}
 		if live, ok := liveReported[f.FilePath]; ok && checks.IsRootPersistence(f.FilePath) {
 			digests[f.FilePath] = live
 		} else if prev, ok := prevDigests[f.FilePath]; ok {
@@ -238,6 +318,7 @@ func (s *sensitiveFileBPF) refreshDigests(present []string, reportNew bool) map[
 			delete(digests, f.FilePath)
 		}
 	}
+	s.renames = unreported
 	if s.incomplete {
 		for path, prior := range prevDigests {
 			if _, ok := digests[path]; !ok {
@@ -247,6 +328,15 @@ func (s *sensitiveFileBPF) refreshDigests(present []string, reportNew bool) map[
 	}
 	checks.SaveRootReferences(s.store, prevDigests, digests, !s.incomplete)
 	return digests
+}
+
+// describes returns the digest of the content that a finding for the change from
+// prev to cur is about.
+func (r *sensitiveRename) describes(prev, cur checks.SensitiveFileState) string {
+	if r != nil && r.about != nil {
+		return *r.about
+	}
+	return contentOnlyDigest(prev, cur)
 }
 
 // contentOnlyDigest returns the content of cur when that is all that changed
@@ -284,7 +374,7 @@ func (s *sensitiveFileBPF) Run(ctx context.Context) {
 	s.initialPaths = nil
 	stopReader := s.reader.Start(ctx)
 	defer func() {
-		_ = s.link.Close()
+		closeAll(s.links)
 		stopReader()
 		_ = s.objs.Close()
 	}()
@@ -321,12 +411,135 @@ func (s *sensitiveFileBPF) Run(ctx context.Context) {
 			if !ok {
 				return
 			}
-			work.Process(func(ev SensitiveFileEvent) {
-				s.count.Add(1)
-				writes.add(ev, s.reportWrite)
-			})
+			work.Process(func(ev SensitiveFileEvent) { s.receive(writes, ev) })
 		}
 	}
+}
+
+func (s *sensitiveFileBPF) receive(writes sensitiveWrites, ev SensitiveFileEvent) {
+	s.count.Add(1)
+	ev.Path = s.eventPath(ev)
+	switch {
+	case ev.Path == "":
+		// The inode was just unwatched, there is no path to report.
+	case ev.Replaced != 0:
+		s.unwatchReplaced(ev)
+		s.recordRename(ev)
+	default:
+		writes.add(ev, s.reportWrite)
+	}
+}
+
+// unwatchReplaced frees the slot of an inode that is no longer at its path.
+// Anyone can replace their own crontab as often as they like, and the kernel
+// takes a slot each time. A rename that has not landed waits for the refresh.
+func (s *sensitiveFileBPF) unwatchReplaced(ev SensitiveFileEvent) {
+	if s.objs == nil || !sensitivePathMatchesFileID(ev.Path, fileid{Dev: ev.Dev, Ino: ev.Ino}) {
+		return
+	}
+	_ = s.objs.Watched.Delete(&bpfprog.SensitiveFileFileid{Dev: ev.Dev, Ino: ev.Replaced})
+}
+
+// Vars so tests can use a crontab outside the system's spool, rename files
+// without being taken for CSM, and stand for processes that do not run.
+var (
+	processStartedAt = func(pid int) (time.Time, bool) { return rootProcessClock.ReadStartedAt(pid) }
+	ownCrontab       = checks.IsOwnCrontab
+	ownPID           = uint32(os.Getpid())
+)
+
+func (s *sensitiveFileBPF) recordRename(ev SensitiveFileEvent) {
+	if ownCrontab(ev.Path, ev.UID) || ev.fromCSM() {
+		return // ordinary changes, which the refresh has its own rules for
+	}
+	writer := checks.SensitiveWriter{UID: ev.UID, PID: ev.PID, Comm: ev.Comm, Ancestry: ev.provenance()}
+	r := s.renames[ev.Path]
+	if r == nil {
+		r = &sensitiveRename{writer: writer}
+		if s.renames == nil {
+			s.renames = map[string]*sensitiveRename{}
+		}
+		s.renames[ev.Path] = r
+	} else if !r.writer.Outranks(writer) {
+		r.writer = writer
+	}
+	if r.file != (fileid{}) && r.snapshot == (checks.SensitiveFileState{}) {
+		// Replaced again before anyone saw what it was.
+		r.altered, r.unseen = true, true
+	}
+	r.file, r.snapshot = fileid{Dev: ev.Dev, Ino: ev.Ino}, checks.SensitiveFileState{}
+	s.confirmRename(ev.Path, r)
+}
+
+// confirmRename takes the snapshot when the rename has landed. The hook runs
+// first.
+func (s *sensitiveFileBPF) confirmRename(path string, r *sensitiveRename) {
+	if r.snapshot != (checks.SensitiveFileState{}) || !sensitivePathMatchesFileID(path, r.file) {
+		return
+	}
+	state, contents := checks.NextSensitiveDigests(nil, []string{path})
+	if !sensitivePathMatchesFileID(path, r.file) {
+		return
+	}
+	r.snapshot = state[path]
+	content, known := contents[path]
+	r.unseen = r.unseen || !known
+	if r.snapshot == s.digests[path] || checks.SensitiveContentManaged(path, content, known) {
+		return
+	}
+	r.altered = true
+	if checks.SensitiveContentRank(path, content) >= checks.SensitiveContentRank(path, r.worst) {
+		r.worst, r.worstDigest = content, r.snapshot.ContentDigest
+	}
+}
+
+// otherRenames returns a finding for each file that was replaced and has none
+// in reported: it is gone, back to what the last refresh saw, or CSM's own, or
+// a later write to it was reported.
+func (s *sensitiveFileBPF) otherRenames(cur map[string]checks.SensitiveFileState, reported []alert.Finding, kept map[string]*sensitiveRename) []alert.Finding {
+	var findings []alert.Finding
+	for path, r := range s.renames {
+		_, present := cur[path]
+		unconfirmed := r.snapshot == checks.SensitiveFileState{}
+		switch {
+		case slices.ContainsFunc(reported, func(f alert.Finding) bool { return f.FilePath == path }):
+			continue
+		case !present && s.incomplete:
+			kept[path] = r // it may still be there
+			continue
+		case present && !r.altered && !unconfirmed:
+			continue // it was never different
+		}
+		if f, emit := checks.EvaluateSensitiveFileReplaced(path, !present, r.worst); emit {
+			known := !r.unseen && !unconfirmed || !checks.SensitiveContentCounts(path)
+			r.about = &r.worstDigest
+			findings = append(findings, checks.FileChangeEvent(r.writer.Attribute(f, r.worst, known)))
+		}
+	}
+	return findings
+}
+
+// attribute names the process behind a change that the refresh diff found.
+func (s *sensitiveFileBPF) attribute(f alert.Finding, cur checks.SensitiveFileState, contents map[string][]byte) alert.Finding {
+	r := s.renames[f.FilePath]
+	if r == nil {
+		return f
+	}
+	r.about = nil
+	content, known := contents[f.FilePath]
+	if checks.SensitiveContentRank(f.FilePath, r.worst) > checks.SensitiveContentRank(f.FilePath, content) {
+		// The refresh did not see that version.
+		if worse, emit := checks.EvaluateSensitiveFileReplaced(f.FilePath, false, r.worst); emit {
+			r.about = &r.worstDigest
+			return checks.FileChangeEvent(r.writer.Attribute(worse, r.worst, true))
+		}
+	}
+	writer := r.writer
+	if r.snapshot != cur && writer.Ancestry != "" && writer.UID == 0 {
+		return f
+	}
+	known = known && (!r.unseen || !checks.SensitiveContentCounts(f.FilePath))
+	return writer.Attribute(f, content, known)
 }
 
 // settleWrites reports the finished writes and those still queued, or the
@@ -341,10 +554,7 @@ func (s *sensitiveFileBPF) settleWrites(events <-chan queuehealth.Work[Sensitive
 		if !ok {
 			break
 		}
-		work.Process(func(ev SensitiveFileEvent) {
-			s.count.Add(1)
-			writes.add(ev, s.reportWrite)
-		})
+		work.Process(func(ev SensitiveFileEvent) { s.receive(writes, ev) })
 	}
 	s.reportBatch(writes.settle)
 }
@@ -353,6 +563,9 @@ func (s *sensitiveFileBPF) settleWrites(events <-chan queuehealth.Work[Sensitive
 // after every writer has had a chance to report the current inode, whatever
 // order the map of writers happens to visit them in.
 func (s *sensitiveFileBPF) reportBatch(batch func(sensitiveEvaluate)) {
+	for path, r := range s.renames {
+		s.confirmRename(path, r)
+	}
 	replaced := make(map[string]struct{})
 	remember := func(path string) { replaced[path] = struct{}{} }
 	batch(func(ev SensitiveFileEvent, last checks.SensitiveWrite, settled bool) checks.SensitiveWrite {
@@ -367,18 +580,75 @@ func (s *sensitiveFileBPF) reportWrite(ev SensitiveFileEvent, last checks.Sensit
 	return s.evaluateWrite(ev, last, settled, s.reportReplacement)
 }
 
+// eventPath returns the watched path ev is about, or "". A renamed file takes
+// over the path of the one it replaced, whatever its inode was before.
+func (s *sensitiveFileBPF) eventPath(ev SensitiveFileEvent) string {
+	id := fileid{Dev: ev.Dev, Ino: ev.Ino}
+	known := id
+	if ev.Replaced != 0 {
+		known.Ino = ev.Replaced
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	path := s.paths[known]
+	if path == "" {
+		path = s.previousPaths[known]
+	}
+	switch {
+	case path == "":
+	case ev.Replaced != 0:
+		if s.replaced[known] && !sensitivePathMatchesFileID(path, known) && !sensitivePathMatchesFileID(path, id) {
+			return "" // like a write below, the number belongs to another file
+		}
+		if s.replaced == nil {
+			s.replaced = map[fileid]bool{}
+		}
+		s.paths[id] = path
+		s.replaced[known] = true
+		delete(s.replaced, id)
+	case s.replaced[id] && !sensitivePathMatchesFileID(path, id):
+		// Events arrive in order, so this write came after the rename. The
+		// filesystem has given the inode number to a new file.
+		return ""
+	}
+	return path
+}
+
+// fromCSM reports whether this daemon, or a program it started, is the writer.
+func (ev SensitiveFileEvent) fromCSM() bool {
+	return ev.PID == ownPID || slices.ContainsFunc(ev.Ancestors[:], func(a sensitiveAncestor) bool { return a.PID == ownPID })
+}
+
+// provenance names the trusted component behind the writer. The writer is often
+// gone already, while the process that started it still waits for it.
+func (ev SensitiveFileEvent) provenance() string {
+	if checks.AncestryProvenance == nil {
+		return ""
+	}
+	ancestry := func(pid uint32) string {
+		reason := checks.AncestryProvenance(pid)
+		if reason == pkgAncestryReason && !tmpExecPkgWindow(time.Now()) {
+			return "" // only a name, which any process can take
+		}
+		return reason
+	}
+	for _, a := range append([]sensitiveAncestor{{Start: ev.Start, PID: ev.PID}}, ev.Ancestors[:]...) {
+		started, ok := rootProcessClock.StartTimeFromBootNS(a.Start)
+		if !ok {
+			continue
+		}
+		reason := ancestry(a.PID)
+		// Checked last: the PID cannot have changed hands before that.
+		if now, alive := processStartedAt(int(a.PID)); reason != "" && alive && now.Equal(started) {
+			return reason
+		}
+	}
+	return ""
+}
+
 func (s *sensitiveFileBPF) evaluateWrite(ev SensitiveFileEvent, last checks.SensitiveWrite, settled bool, replaced func(string)) checks.SensitiveWrite {
 	eventID := fileid{Dev: ev.Dev, Ino: ev.Ino}
-	s.mu.RLock()
-	path := s.paths[eventID]
-	if path == "" {
-		path = s.previousPaths[eventID]
-	}
-	s.mu.RUnlock()
-	if path == "" {
-		// Inode was just unwatched; skip rather than emit a path-less finding.
-		return last
-	}
+	path := ev.Path
 	matchesBefore := sensitivePathMatchesFileID(path, eventID)
 	state, contents := checks.NextSensitiveDigests(nil, []string{path})
 	matchesAfter := sensitivePathMatchesFileID(path, eventID)
@@ -433,7 +703,9 @@ func (s *sensitiveFileBPF) reportReplacement(path string) {
 		return
 	}
 	for _, f := range checks.DiffSensitiveWatchset(s.digests, current, contents, s.liveReported) {
-		s.offerWrite(sensitiveReport{finding: f, snapshot: current[path], replaceFrom: &prev})
+		f = s.attribute(f, current[path], contents)
+		s.offerWrite(sensitiveReport{finding: f, snapshot: current[path], replaceFrom: &prev, rename: s.renames[path]})
+		delete(s.renames, path)
 	}
 }
 
@@ -456,6 +728,7 @@ type sensitiveReport struct {
 	finding     alert.Finding
 	snapshot    checks.SensitiveFileState
 	replaceFrom *checks.SensitiveFileState
+	rename      *sensitiveRename
 }
 
 func (s *sensitiveFileBPF) sendWrite(r sensitiveReport) bool {
@@ -464,7 +737,7 @@ func (s *sensitiveFileBPF) sendWrite(r sensitiveReport) bool {
 	if live, ok := s.liveReported[path]; ok && r.replaceFrom == nil {
 		previous = live
 	}
-	digest := contentOnlyDigest(previous, r.snapshot)
+	digest := r.rename.describes(previous, r.snapshot)
 	if !checks.ReportWatchedChange(sensitiveFileCfg(s.cfg), s.store, r.finding, digest, func(f alert.Finding) bool {
 		return alert.TryEnqueueRetained(s.alertCh, f)
 	}) {

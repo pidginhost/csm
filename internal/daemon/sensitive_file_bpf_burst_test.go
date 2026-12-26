@@ -40,7 +40,7 @@ func TestSensitiveFileBPFReportsABurstTwice(t *testing.T) {
 		if _, err = fmt.Fprintf(file, "# %d\n", i); err != nil {
 			t.Fatal(err)
 		}
-		writes.add(ev, s.reportWrite)
+		s.receive(writes, ev)
 		if i%1000 == 999 {
 			writes.flush(s.reportWrite)
 		}
@@ -80,7 +80,7 @@ func TestSensitiveFileBPFSettlesPreWriteEvent(t *testing.T) {
 	s, ev, alerts, path := sensitiveBurstFixture(t, 3)
 	writes := sensitiveWrites{}
 	// file_permission can arrive before the first write reaches the file.
-	writes.add(ev, s.reportWrite)
+	s.receive(writes, ev)
 	if err := os.WriteFile(path, []byte("# finished\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -94,8 +94,8 @@ func TestSensitiveFileBPFSettlesPreWriteEvent(t *testing.T) {
 func TestSensitiveFileBPFSettlesReplacementSeparately(t *testing.T) {
 	s, ev, alerts, path := sensitiveBurstFixture(t, 5)
 	writes := sensitiveWrites{}
-	writes.add(ev, s.reportWrite)
-	writes.add(ev, s.reportWrite)
+	s.receive(writes, ev)
+	s.receive(writes, ev)
 	if err := os.WriteFile(path+".new", []byte("* * * * * root /tmp/example\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -119,8 +119,8 @@ func TestSensitiveFileBPFSettlesReplacementSeparately(t *testing.T) {
 func TestSensitiveFileBPFRetriesSettledSnapshot(t *testing.T) {
 	s, ev, alerts, path := sensitiveBurstFixture(t, 1)
 	writes := sensitiveWrites{}
-	writes.add(ev, s.reportWrite)
-	writes.add(ev, s.reportWrite)
+	s.receive(writes, ev)
+	s.receive(writes, ev)
 	if err := os.WriteFile(path, []byte("* * * * * root /tmp/example\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -151,8 +151,8 @@ func TestSensitiveFileBPFShutdownParksBlockedFinalWrite(t *testing.T) {
 	t.Cleanup(func() { _ = store.Close() })
 	s.store = store
 	writes := sensitiveWrites{}
-	writes.add(ev, s.reportWrite)
-	writes.add(ev, s.reportWrite)
+	s.receive(writes, ev)
+	s.receive(writes, ev)
 	if err = os.WriteFile(path, []byte("* * * * * root /tmp/example\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -170,8 +170,8 @@ func TestSensitiveFileBPFShutdownParksBlockedFinalWrite(t *testing.T) {
 func TestSensitiveFileBPFRefreshBeforeReplacementRetry(t *testing.T) {
 	s, ev, alerts, path := sensitiveBurstFixture(t, 1)
 	writes := sensitiveWrites{}
-	writes.add(ev, s.reportWrite)
-	writes.add(ev, s.reportWrite)
+	s.receive(writes, ev)
+	s.receive(writes, ev)
 	if err := os.WriteFile(path+".new", []byte("# replacement\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -198,8 +198,8 @@ func TestSensitiveFileBPFRefreshBeforeReplacementRetry(t *testing.T) {
 func TestSensitiveFileBPFRefreshBetweenFlushes(t *testing.T) {
 	s, ev, alerts, path := sensitiveBurstFixture(t, 3)
 	writes := sensitiveWrites{}
-	writes.add(ev, s.reportWrite)
-	writes.add(ev, s.reportWrite)
+	s.receive(writes, ev)
+	s.receive(writes, ev)
 	s.flushWrites(writes)
 	if err := os.WriteFile(path, []byte("# final before refresh\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -211,7 +211,7 @@ func TestSensitiveFileBPFRefreshBetweenFlushes(t *testing.T) {
 		t.Fatalf("alerts = %d, baseline = %+v, live = %+v", len(alerts), s.digests[path], s.liveReported)
 	}
 	// A later write on the same inode still needs its own final check.
-	writes.add(ev, s.reportWrite)
+	s.receive(writes, ev)
 	if err := os.WriteFile(path, []byte("* * * * * root /tmp/example\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

@@ -68,7 +68,7 @@ func TestSensitiveRootWriteSettlesOnce(t *testing.T) {
 		s.paths[fileid{Dev: ev.Dev, Ino: ev.Ino}] = unit
 		s.digests, _ = checks.NextSensitiveDigests(nil, []string{unit})
 		writes := sensitiveWrites{}
-		writes.add(ev, s.reportWrite)
+		s.receive(writes, ev)
 		if err := os.WriteFile(unit, []byte("finished"), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -140,7 +140,7 @@ func TestSensitiveRootWatchRestart(t *testing.T) {
 	write("live")
 	s.paths, _ = sensitiveTargets(paths)
 	for id := range s.paths {
-		s.reportWrite(SensitiveFileEvent{PID: 1 << 30, Dev: id.Dev, Ino: id.Ino}, checks.SensitiveWrite{}, true)
+		s.reportWrite(located(s, SensitiveFileEvent{PID: 1 << 30, Dev: id.Dev, Ino: id.Ino}), checks.SensitiveWrite{}, true)
 	}
 	s.digests = nil
 	s.liveReported = nil
@@ -173,7 +173,7 @@ func TestSensitiveRootWatchLateEventAndReversion(t *testing.T) {
 		t.Fatalf("%d events and %d findings, want two events folded into one finding", s.EventCount(), len(alerts))
 	}
 	write("live")
-	s.reportWrite(ev, checks.SensitiveWrite{}, true)
+	s.reportWrite(located(s, ev), checks.SensitiveWrite{}, true)
 	if len(alerts) != 2 {
 		t.Error("missing live write")
 	}
@@ -298,7 +298,7 @@ func TestSensitiveRootWatchParked(t *testing.T) {
 	ev := rootWriteEvent(t, s.paths)
 	writes := sensitiveWrites{}
 	s.settleWrites(waitingWrites(t, ev, ev), writes)
-	writes.add(ev, s.reportWrite)
+	s.receive(writes, ev)
 	s.finishWrites(writes)
 	<-alerts
 	parked, err := s.store.TakePendingFindings()
@@ -337,7 +337,7 @@ func TestSensitiveRootWriteUndoneAtOnceIsReported(t *testing.T) {
 		for id := range s.paths {
 			writes := sensitiveWrites{}
 			write("/tmp/x.so\n")
-			writes.add(SensitiveFileEvent{PID: 1 << 30, Dev: id.Dev, Ino: id.Ino}, s.reportWrite)
+			s.receive(writes, SensitiveFileEvent{PID: 1 << 30, Dev: id.Dev, Ino: id.Ino})
 			write(before)
 			writes.settle(s.reportWrite)
 		}
@@ -392,4 +392,10 @@ func waitingWrites(t *testing.T, events ...SensitiveFileEvent) <-chan queuehealt
 		}
 	}
 	return queue.Items()
+}
+
+// located gives ev the path it would have been received with.
+func located(s *sensitiveFileBPF, ev SensitiveFileEvent) SensitiveFileEvent {
+	ev.Path = s.eventPath(ev)
+	return ev
 }

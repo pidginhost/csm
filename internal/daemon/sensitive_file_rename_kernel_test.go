@@ -1,0 +1,211 @@
+//go:build linux && bpf && kernelintegration
+
+package daemon
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/bpf"
+	"github.com/pidginhost/csm/internal/checks"
+	bpfprog "github.com/pidginhost/csm/internal/daemon/sensitive_file_bpfprog"
+)
+
+func TestKernelSensitiveFileRename(t *testing.T) {
+	self := ownPID
+	t.Cleanup(func() { ownPID = self })
+	ownPID = 1<<30 + 9 // the test stands for another process
+	root, _ := mountScratchTmpfs(t)
+	dir := filepath.Join(root, "etc")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	objs := &bpfprog.SensitiveFileObjects{}
+	if err := bpfprog.LoadSensitiveFileObjects(objs, nil); err != nil {
+		t.Fatal(err)
+	}
+	links, err := attachSensitiveFile(objs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, err := bpf.NewReader(objs.Events, objs.QueueStats, decodeSensitiveFileEvent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	stop := reader.Start(ctx)
+	defer func() {
+		cancel()
+		closeAll(links)
+		stop()
+		_ = objs.Close()
+	}()
+
+	put := func(name, content string) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	passwd := put("passwd", "root:x:0:0\n")
+	hooked, present := sensitiveTargets([]string{passwd})
+	alerts := make(chan alert.Finding, 16)
+	s := &sensitiveFileBPF{objs: objs, alertCh: alerts, paths: hooked, liveReported: map[string]checks.SensitiveFileState{}}
+	s.digests, _ = checks.NextSensitiveDigests(nil, present)
+	var original fileid
+	for id, path := range hooked {
+		original = id
+		if err := s.watch(id, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writes := sensitiveWrites{}
+	next := func(what string) SensitiveFileEvent {
+		t.Helper()
+		var got SensitiveFileEvent
+		select {
+		case work := <-reader.Events():
+			work.Process(func(ev SensitiveFileEvent) { got = ev; s.receive(writes, ev) })
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: no event", what)
+		}
+		return got
+	}
+	finding := func(what string) {
+		t.Helper()
+		s.flushWrites(writes)
+		s.digests = s.refreshDigests(present, true)
+		if len(alerts) != 1 {
+			t.Fatalf("%s: %d findings, want 1", what, len(alerts))
+		}
+		if f := <-alerts; f.Severity != alert.High || !strings.Contains(f.Details, fmt.Sprintf("PID: %d,", os.Getpid())) {
+			t.Fatalf("%s: finding does not carry the writer: %+v", what, f)
+		}
+	}
+
+	// Neither file is watched. This runs first, so an event for it would
+	// arrive before the ones below.
+	if err := os.Rename(put("a", "a"), put("b", "b")); err != nil {
+		t.Fatal(err)
+	}
+
+	// The same inode under a name elsewhere, as if its number had been reused
+	// there. A rename in that directory does not touch the watched path.
+	elsewhere := filepath.Join(root, "home")
+	if err := os.Mkdir(elsewhere, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	reused := filepath.Join(elsewhere, "reused")
+	if err := os.Link(passwd, reused); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(put("../home/new", "x"), reused); err != nil {
+		t.Fatal(err)
+	}
+
+	temp := put("passwd.new", "root:x:0:0\nuser:x:1001:1001\n")
+	ino := inodeOf(t, temp)
+	if err := os.Rename(temp, passwd); err != nil {
+		t.Fatal(err)
+	}
+	if ev := next("rename"); ev.Ino != ino || ev.Replaced != original.Ino || ev.Dev != original.Dev || ev.PID != uint32(os.Getpid()) || ev.UID != 0 {
+		t.Fatalf("rename event = %+v, want inode %d in place of %+v", ev, ino, original)
+	} else if started, ok := rootProcessClock.StartTimeFromBootNS(ev.Start); !ok {
+		t.Fatalf("rename event = %+v has no start time", ev)
+	} else if now, alive := rootProcessClock.ReadStartedAt(os.Getpid()); !alive || !started.Equal(now) {
+		t.Fatalf("recorded start = %v, want %v", started, now)
+	} else if parent := ev.Ancestors[0]; os.Getppid() > 1 {
+		recorded, ok := rootProcessClock.StartTimeFromBootNS(parent.Start)
+		if now, alive := rootProcessClock.ReadStartedAt(os.Getppid()); !ok || !alive || int(parent.PID) != os.Getppid() || !recorded.Equal(now) {
+			t.Fatalf("recorded parent = %+v, want PID %d started at %v", parent, os.Getppid(), now)
+		}
+	}
+	finding("rename")
+	var dirIno uint64
+	if err := objs.Watched.Lookup(&bpfprog.SensitiveFileFileid{Dev: original.Dev, Ino: original.Ino}, &dirIno); err == nil {
+		t.Fatal("the replaced inode still takes a slot in the kernel's map")
+	}
+
+	// The new inode is watched without a refresh of the kernel's map.
+	put("passwd", "root:x:0:0\n")
+	if ev := next("write after rename"); ev.Ino != ino || ev.Replaced != 0 {
+		t.Fatalf("write event = %+v, want a write to inode %d", ev, ino)
+	}
+	finding("write after rename")
+
+	other := put("other", "exchanged\n")
+	otherIno := inodeOf(t, other)
+	if err := unix.Renameat2(unix.AT_FDCWD, other, unix.AT_FDCWD, passwd, unix.RENAME_EXCHANGE); err != nil {
+		t.Fatal(err)
+	}
+	for ev := next("exchange"); ev.Ino != otherIno || ev.Replaced != ino; ev = next("exchange") {
+		if ev.Replaced != 0 {
+			t.Fatalf("exchange event = %+v, want inode %d in place of %d", ev, otherIno, ino)
+		}
+	}
+	finding("exchange")
+
+	// A rename that puts a link in place is left to the refresh.
+	if err := os.Symlink(other, filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(dir, "link"), passwd); err != nil {
+		t.Fatal(err)
+	}
+	s.digests = s.refreshDigests(present, true)
+	if len(alerts) != 1 {
+		t.Fatalf("link in place: %d findings, want 1", len(alerts))
+	}
+	if f := <-alerts; f.Severity != alert.High {
+		t.Fatalf("link in place: %+v", f)
+	}
+	if n := len(reader.Events()); n != 0 {
+		t.Fatalf("%d events left over", n)
+	}
+}
+
+// A refresh can remove an inode from the kernel's map just after a rename put
+// it back in use. The next refresh has to add it again, and to clear out inodes
+// nobody knows, or the map fills up.
+func TestKernelSensitiveFileRefreshRestoresWatch(t *testing.T) {
+	objs := &bpfprog.SensitiveFileObjects{}
+	if err := bpfprog.LoadSensitiveFileObjects(objs, nil); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = objs.Close() }()
+	paths, _ := checks.SensitiveInventory()
+	hooked, present := sensitiveTargets(paths)
+	if len(hooked) == 0 {
+		t.Fatal("no watched file on this host")
+	}
+	s := &sensitiveFileBPF{objs: objs, alertCh: make(chan alert.Finding, 16), paths: hooked, liveReported: map[string]checks.SensitiveFileState{}}
+	s.digests, _ = checks.NextSensitiveDigests(nil, present)
+	// Left behind by a rename whose event was lost.
+	unknown := fileid{Dev: 1, Ino: 1}
+	if err := s.watch(unknown, "/etc/passwd"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.refreshWatchset(true); err != nil {
+		t.Fatal(err)
+	}
+	var left uint64
+	if err := objs.Watched.Lookup(&bpfprog.SensitiveFileFileid{Dev: unknown.Dev, Ino: unknown.Ino}, &left); err == nil {
+		t.Error("an unknown inode stays in the kernel's map")
+	}
+	for id, path := range hooked {
+		var value uint64
+		if err := objs.Watched.Lookup(&bpfprog.SensitiveFileFileid{Dev: id.Dev, Ino: id.Ino}, &value); err != nil {
+			t.Errorf("%s is not watched: %v", path, err)
+		}
+	}
+}

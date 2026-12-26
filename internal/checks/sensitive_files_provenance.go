@@ -64,6 +64,14 @@ func filesModifiedSince(paths []string, cutoff time.Time) bool {
 // its change, unlike the logs above, which a metadata refresh also rewrites.
 var packageTransactionFiles = kmodPkgTransactionFiles
 
+// SwapPackageEvidenceForTest hides the package activity of the test host and
+// returns a function that restores it.
+func SwapPackageEvidenceForTest() func() {
+	logs, files := pkgManagerLogs, packageTransactionFiles
+	pkgManagerLogs, packageTransactionFiles = nil, nil
+	return func() { pkgManagerLogs, packageTransactionFiles = logs, files }
+}
+
 // snapTransactionFiles do the same for snapd, which writes units without the
 // system's package manager.
 var snapTransactionFiles = []string{"/var/lib/snapd/state.json"}
