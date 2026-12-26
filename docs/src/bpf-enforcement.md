@@ -7,9 +7,11 @@ Every layer starts in dry run, so you can review telemetry before you allow live
 ## Rollout recipe
 
 1. Enable the direct SMTP detector and confirm the connection tracker uses BPF. Leave enforcement off. Watch `csm_direct_smtp_egress_findings_total` for a week.
-2. Enable `bpf_enforcement.enabled` and `bpf_enforcement.direct_smtp_egress` with `bpf_enforcement.dry_run: true`. Run `csm rehash` after editing the config, then restart CSM to load the kernel policy. Watch `csm_bpf_enforcement_decisions_total{decision="dry_run"}` and confirm dry-run denials track expected hosted-account egress.
-3. On one canary host, review the automatic responses that share `auto_response.dry_run`. Set all three [dry-run settings](#dry-run-precedence) to false, rehash the edited config and restart CSM. Check the deny counter and review incidents.
+2. Enable `bpf_enforcement.enabled` and `bpf_enforcement.direct_smtp_egress` with `bpf_enforcement.dry_run: true`. Reload CSM to install the kernel policy. Watch `csm_bpf_enforcement_decisions_total{decision="dry_run"}` and confirm dry-run denials track expected hosted-account egress.
+3. On one canary host, review the automatic responses that share `auto_response.dry_run`. Set all three [dry-run settings](#dry-run-precedence) to false and reload CSM. Check the deny counter and review incidents.
 4. Roll out to fleet.
+
+A reload or a save in Settings applies a changed policy to the kernel at once. To stop denials, set `bpf_enforcement.enabled: false` or any dry-run setting to true and run `systemctl reload csm`. If the journal shows `bpf enforcement policy install failed`, the kernel kept the old policy; restart CSM.
 
 ## Configuration
 
@@ -80,7 +82,7 @@ CSM rereads `/etc/passwd` every 5 minutes and drops the exemption of hosted acco
 
 ### Checking feature presence and runtime state
 
-CSM advertises `bpf_enforcement.available.v1` even in builds without BPF. In the health snapshot, `bpf_enforcement_active` means the enforcement switches are on and the connection tracker uses BPF. It can be true in dry run. Check the decision counters for observed denials.
+CSM advertises `bpf_enforcement.available.v1` even in builds without BPF. In the health snapshot, `bpf_enforcement_active` means the kernel holds an enforcement policy. It can be true in dry run. Check the decision counters for observed denials.
 
 ### Without BPF
 

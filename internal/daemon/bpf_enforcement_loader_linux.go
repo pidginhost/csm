@@ -4,36 +4,48 @@ package daemon
 
 import (
 	"errors"
+	"slices"
 
 	"github.com/cilium/ebpf"
-
-	"github.com/pidginhost/csm/internal/daemon/connection_bpfprog"
 )
 
-// installBPFEnforcementPolicy writes the policy + protected_ports maps
-// from the userspace-derived policy. Runs once at startup; SIGHUP can
-// re-call it to apply hot-reloaded policy changes.
-func installBPFEnforcementPolicy(objs *connection_bpfprog.ConnectionObjects, pol BPFEnforcementPolicy) error {
-	zero := uint32(0)
-	payload := connection_bpfprog.ConnectionPolicyState{
-		Enforce: pol.Enforce,
-		DryRun:  pol.DryRun,
-		// #nosec G115 -- bounded by protected_ports BPF map max_entries=16
-		ProtectedPorts: uint32(len(pol.Ports)),
+// installBPFEnforcementPolicy writes the policy map, which switches denial on,
+// to dry run, or off.
+func installBPFEnforcementPolicy(m *ebpf.Map, pol BPFEnforcementPolicy) error {
+	return m.Update(uint32(0), policyMapPayload(pol), ebpf.UpdateAny)
+}
+
+// installProtectedPorts syncs the protected_ports BPF map to ports.
+func installProtectedPorts(m *ebpf.Map, ports []uint16) error {
+	var installed []uint16
+	var port uint16
+	var present uint8
+	it := m.Iterate()
+	for it.Next(&port, &present) {
+		installed = append(installed, port)
 	}
-	if err := objs.Policy.Update(zero, payload, ebpf.UpdateAny); err != nil {
+	if err := it.Err(); err != nil {
 		return err
 	}
-	for _, port := range pol.Ports {
-		if err := objs.ProtectedPorts.Update(port, uint8(1), ebpf.UpdateAny); err != nil {
+	// Delete first so a full map still has room for the new ports.
+	for _, port := range installed {
+		if slices.Contains(ports, port) {
+			continue
+		}
+		if err := m.Delete(port); err != nil && !errors.Is(err, ebpf.ErrKeyNotExist) {
+			return err
+		}
+	}
+	for _, port := range ports {
+		if err := m.Update(port, uint8(1), ebpf.UpdateAny); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// installSafeUIDs syncs the safe_uids BPF map to uids. Called periodically
-// (T7 refresher) and at startup (T10).
+// installSafeUIDs syncs the safe_uids BPF map to uids. Called at startup, on
+// a reload and periodically.
 func installSafeUIDs(m *ebpf.Map, uids map[uint32]bool) error {
 	var installed []uint32
 	var uid uint32
