@@ -618,9 +618,11 @@ For each blog, CSM scans its PHP-capable WPCode snippets and taxonomy, and check
 
 An external script loader on an ordinary HTTPS host that carries no attacker marker is reported once, as a Warning `db_options_new_external_script`. CSM reports it the first time that host appears in an option after the site's first scan.
 
-A value WordPress stored as JSON has every slash escaped. CSM therefore normalizes script URLs before it extracts a host, in options, in posts, and in page-builder content.
+A value WordPress stored as JSON has its slashes, quotes and line breaks escaped. CSM reads such a value both as stored and without the escapes, in options and in posts, including page-builder content kept in posts. An escaped slash at the start of an address is a path on the site itself, unless a public host name or an IP address follows it.
 
-CSM checks script sources in each stored fragment, including lazy loaders. It reads quoted attributes and HTML character references. Cleanup removes complete, empty script elements with suspicious sources and leaves slash-escaped markup for manual review.
+CSM checks script sources in each stored fragment, including lazy loaders and the `href` or `xlink:href` of an SVG script. It reads quoted attributes and HTML character references. Cleanup removes complete, empty script elements with suspicious sources. It leaves markup with escaped quotes or slashes for manual review and keeps the finding.
+
+When CSM first reads escaped markup and SVG scripts on a site it already knows, it records their ordinary hosts without a warning. Hosts with an attacker marker are reported at once.
 
 #### Plugin notice options
 

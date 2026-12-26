@@ -141,7 +141,11 @@ func (b *BaselineBatch) RecordExternalScript(site, option, host string) error {
 }
 
 func (b *BaselineBatch) FinishExternalScripts(site string) error {
-	return b.stage(externalScriptsBucket, string(externalScriptBaselineKey(site)), time.Now().UTC().Format(time.RFC3339))
+	now := time.Now().UTC().Format(time.RFC3339)
+	if err := b.stage(externalScriptsBucket, string(storedScriptsKey(site)), now); err != nil {
+		return err
+	}
+	return b.stage(externalScriptsBucket, string(externalScriptBaselineKey(site)), now)
 }
 
 // Commit skips a reference another scan has advanced. A failed state file

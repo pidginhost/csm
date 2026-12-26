@@ -121,6 +121,7 @@ func FuzzDatabaseValues(f *testing.F) {
 	f.Add(`BEGIN IF NEW.display_name LIKE '%aB3dE6gH9k%' THEN SET x = 1; END IF; END`)
 	f.Add(`a:1:{s:2:"ip";s:9:"127.0.0.1";s:2:"ip";s:8:"10.0.0.1";s:2:"ip";s:9:"203.0.113";}`)
 	f.Add(`<script src="https:\/\/cdn.example\/a.js"><script data-src=//x`)
+	f.Add(`{"a":"<svg><script\nxlink:href=\"https:\/\/cdn.example.com\/a.js\"><\/script>"}`)
 	f.Add("2026-12-24 10:11:12")
 	f.Fuzz(func(t *testing.T, value string) {
 		if a, b := splitTabRow(value); a+b != "" && a+"\t"+b != value {
@@ -150,6 +151,10 @@ func FuzzDatabaseValues(f *testing.F) {
 			t.Error("the injected script is hidden")
 		} else if !isAttackerScriptURL(got) {
 			t.Errorf("script %q", got)
+		}
+		// The same loader inside JSON.
+		if extractMaliciousScriptURL(value+"\n<script src=\\\"http:\\/\\/198.51.100.7\\/a.js\\\">") == "" {
+			t.Error("the escaped script is hidden")
 		}
 		if at, err := parseWPRegistered(value); err == nil && at.Year() > 0 && !strings.HasPrefix(strings.TrimSpace(value), at.Format(wpRegisteredLayout)[:10]) {
 			t.Errorf("registered at %v", at)

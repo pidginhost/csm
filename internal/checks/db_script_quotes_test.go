@@ -1,0 +1,224 @@
+package checks
+
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/pidginhost/csm/internal/mysqlclient"
+	"github.com/pidginhost/csm/internal/store"
+	bolt "go.etcd.io/bbolt"
+)
+
+// storedLoaders are script tags as page builders and block themes store them:
+// inside JSON, in JSON inside JSON, and as an SVG script, which loads href.
+var storedLoaders = map[string]string{
+	"escaped quotes and slashes": `{"html":"<script src=\"https:\/\/loader.example.tk\/a.js\"><\/script>"}`,
+	"escaped quotes only":        `{"html":"<script src=\"https://loader.example.tk/a.js\"></script>"}`,
+	"escaped single quotes":      `s='<script src=\'https://loader.example.tk/a.js\'></script>'`,
+	"nested JSON":                `{"a":"{\"html\":\"<script src=\\\"https:\\\/\\\/loader.example.tk\\\/a.js\\\"><\\\/script>\"}"}`,
+	"line break in the tag":      `{"html":"<script\n\tasync\n\tsrc=\"https:\/\/loader.example.tk\/a.js\"><\/script>"}`,
+	"bracket in a value":         `{"html":"<script data-x=\"a>b\" src=\"https:\/\/loader.example.tk\/a.js\"><\/script>"}`,
+	"entity in the address":      `{"html":"<script src=\"https&#58;\/\/loader.example.tk\/a.js\"><\/script>"}`,
+	"trusted data-src beside it": `{"html":"<script src=\"https:\/\/loader.example.tk\/a.js\" data-src=\"https:\/\/www.google.com\/a.js\"><\/script>"}`,
+	"SVG href":                   `<svg><script href="` + loader + `"></script></svg>`,
+	"SVG xlink:href":             `<svg><script xlink:href='` + loader + `'/></svg>`,
+	"SVG unquoted href":          `<svg><script href=` + loader + `></script></svg>`,
+	"SVG href after a value":     `<svg><script type="a"href="` + loader + `"></script></svg>`,
+	"escaped SVG href":           `{"html":"<svg><script\nxlink:href=\"https:\/\/loader.example.tk\/a.js\"><\/script><\/svg>"}`,
+}
+
+func TestStoredLoadersAreFound(t *testing.T) {
+	for name, content := range storedLoaders {
+		t.Run(name, func(t *testing.T) {
+			// Options reach the matcher as batch output, posts as stored.
+			for form, value := range map[string]string{"stored": content, "batch output": batchEscape(content)} {
+				if got := extractMaliciousScriptURL(value); !strings.Contains(got, "loader.example.tk") {
+					t.Errorf("%s: found %q", form, got)
+				}
+				if !hasMaliciousExternalScriptInPost(value) {
+					t.Errorf("%s: not found in a post", form)
+				}
+			}
+		})
+	}
+}
+
+// An escaped slash starts a path in stored text, but a browser that gets it
+// as it is loads from the host behind it.
+func TestEscapedSlashBeforeAHost(t *testing.T) {
+	for address, want := range map[string]bool{
+		`\/loader.example.tk/a.js`:    true,
+		`\/loader.example.tk\/a.js`:   true,
+		`\/\/loader.example.tk\/a.js`: true,
+		`\/203.0.113.9\/a.js`:         true,
+		`\/wp-content\/a.js`:          false,
+		`\/dev\/a.js`:                 false,
+		`\/jquery.min.js`:             false,
+	} {
+		if got := scriptSrcURLs(`<script src="` + address + `"></script>`); (len(got) > 0) != want {
+			t.Errorf("%s: found %q", address, got)
+		}
+	}
+}
+
+func batchEscape(s string) string {
+	return strings.NewReplacer(`\`, `\\`, "\n", `\n`, "\t", `\t`, "\r", `\r`).Replace(s)
+}
+
+func TestStoredMarkupThatLoadsNothing(t *testing.T) {
+	for _, content := range []string{
+		`{"html":"<script src=\"https:\/\/www.google.com\/a.js\"><\/script>"}`,
+		`{"html":"<script>var a = \"https:\/\/loader.example.tk\/a.js\";<\/script>"}`,
+		`<script data-href="` + loader + `">var x = 1</script>`,
+		`<script>var x = 1</script><a href="` + loader + `">link</a>`,
+		`{"html":"<script async>x()<\/script><link href=\"https:\/\/loader.example.tk\/a.css\">"}`,
+		`<svg><a href="` + loader + `"><path d="M0 0"/></a></svg>`,
+	} {
+		if got := scriptSrcURLs(content); extractMaliciousScriptURL(content) != "" {
+			t.Errorf("%s: found %q", content, got)
+		}
+	}
+}
+
+func TestStoredLoadersAreLeftForReview(t *testing.T) {
+	for name, content := range storedLoaders {
+		if !strings.Contains(content, `\`) {
+			continue
+		}
+		if got := removeMaliciousScripts(content); got != content {
+			t.Errorf("%s: rewrote escaped markup to %q", name, got)
+		}
+		if _, refusal := cleanOptionValue("widget_text", content); refusal == "" {
+			t.Errorf("%s: claimed a clean", name)
+		}
+		// Removing the plain copy must not hide the escaped one.
+		if _, refusal := cleanOptionValue("widget_text", content+`<script src="`+loader+`"></script>`); refusal == "" {
+			t.Errorf("%s: claimed a clean with the escaped loader still there", name)
+		}
+	}
+	if got := removeMaliciousScripts(`<svg><script href="` + loader + `"></script></svg>`); got != "<svg></svg>" {
+		t.Errorf("SVG loader: %q", got)
+	}
+}
+
+// Escaped quotes around an ordinary address must not read as a host name, in
+// the scan or in the re-check of an earlier finding.
+func TestOrdinaryStoredScriptsAreNotMalicious(t *testing.T) {
+	for _, content := range []string{
+		`{"html":"<script src=\"https:\/\/www.google.com\/a.js\"><\/script>"}`,
+		`{"html":"<script src=\"https://cdn.example.com/a.js\"></script>"}`,
+		`{"html":"<script src=\"js/a.js\"></script>"}`,
+		`{"html":"<script src=\"\/wp-includes\/js\/jquery.js\"><\/script>"}`,
+		`{"html":"<script src='\/wp-includes\/js\/jquery.js'><\/script>"}`,
+		`{"html":"<script src='\/app.min.js'><\/script>"}`,
+		`{"html":"<script src=\/wp-content\/a.js><\/script>"}`,
+		`{"a":"{\"html\":\"<script src=\\\"https:\\\/\\\/www.google.com\\\/a.js\\\"><\\\/script>\"}"}`,
+		`{"html":"<svg><script href=\"https:\/\/cdn.example.com\/a.js\"><\/script><\/svg>"}`,
+	} {
+		if got := extractMaliciousScriptURL(content); got != "" || hasMaliciousExternalScriptInPost(content) {
+			t.Errorf("%s: found %q", content, got)
+		}
+		rows := []string{content}
+		if got := optionScan(t, &rows)(); len(got) != 0 {
+			t.Errorf("%s: scan reports %q", content, got)
+		}
+		if optionValueStillMalicious("widget_text", mysqlclient.BatchUnescape(batchEscape(content))) {
+			t.Errorf("%s: the re-check keeps the finding", content)
+		}
+	}
+}
+
+// optionScan answers the two script lookups with the rows a server would.
+func optionScan(t *testing.T, rows *[]string) func() []string {
+	t.Helper()
+	withFreshStore(t)
+	previous := runMySQLQuery
+	runMySQLQuery = func(_ wpDBCreds, q string) []string {
+		var got []string
+		for _, row := range *rows {
+			src := strings.Contains(row, "<script") && strings.Contains(row, "src")
+			switch {
+			case strings.Contains(q, "option_value LIKE '%<script%src%'") && src,
+				strings.Contains(q, "option_value LIKE '%<svg%<script%href%'") && !src && strings.Contains(row, "<svg") && strings.Contains(row, "href"):
+				got = append(got, "widget_text\t"+batchEscape(row))
+			}
+		}
+		return got
+	}
+	t.Cleanup(func() { runMySQLQuery = previous })
+	return func() []string {
+		var got []string
+		for _, f := range checkWPOptions("alice", wpDBCreds{dbName: "alice_wp"}, "wp_") {
+			host := detailField(f.Details, "Script host")
+			if host == "" {
+				host = detailField(f.Details, "Malicious URL")
+			}
+			got = append(got, f.Check+" "+host)
+		}
+		return got
+	}
+}
+
+func TestOptionScanReportsStoredLoaders(t *testing.T) {
+	for name, content := range storedLoaders {
+		rows := []string{content}
+		got := optionScan(t, &rows)()
+		if len(got) != 1 || !strings.HasPrefix(got[0], "db_options_injection ") || !strings.Contains(got[0], "loader.example.tk") {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+}
+
+// useEarlierScriptInventory leaves the store as earlier releases did: the
+// site's first scan is complete and nothing says stored markup was read.
+func useEarlierScriptInventory(t *testing.T, site string) {
+	t.Helper()
+	dir := t.TempDir()
+	raw, err := bolt.Open(filepath.Join(dir, "csm.db"), 0o600, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = raw.Update(func(tx *bolt.Tx) error {
+		b, createErr := tx.CreateBucketIfNotExists([]byte("db:external_scripts"))
+		if createErr != nil {
+			return createErr
+		}
+		return b.Put([]byte(site+"|"), []byte("2026-12-01T00:00:00Z"))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err = raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := store.Global()
+	store.SetGlobal(db)
+	t.Cleanup(func() { _ = db.Close(); store.SetGlobal(previous) })
+}
+
+// A site scanned by an earlier release has a complete inventory without the
+// scripts that release could not read. They are not new.
+func TestScriptsReadForTheFirstTimeAreNotNew(t *testing.T) {
+	old := `{"html":"<script src=\"https:\/\/old.example.com\/a.js\"><\/script>"}`
+	oldSVG := `<svg><script href="https://svg.example.com/a.js"></script></svg>`
+	plain := `<script src="https://plain.example.com/a.js"></script>`
+	later := `{"html":"<script src=\"https:\/\/later.example.com\/a.js\"><\/script>"}`
+
+	rows := []string{old, oldSVG, plain}
+	scan := optionScan(t, &rows)
+	useEarlierScriptInventory(t, dbContentDedupKey("alice", wpDBCreds{dbName: "alice_wp"}, "wp_"))
+	if got := scan(); len(got) != 1 || got[0] != "db_options_new_external_script plain.example.com" {
+		t.Errorf("first scan after the upgrade: %q", got)
+	}
+	if got := scan(); len(got) != 0 {
+		t.Errorf("unchanged site: %q", got)
+	}
+	rows = append(rows, later)
+	if got := scan(); len(got) != 1 || got[0] != "db_options_new_external_script later.example.com" {
+		t.Errorf("new escaped loader: %q", got)
+	}
+}

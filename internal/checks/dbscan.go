@@ -941,7 +941,17 @@ func checkWPOptions(user string, creds wpDBCreds, prefix string) []alert.Finding
 	}
 	retireMissing := batch.ScriptInventory(site)
 	lines = runMySQLQuery(creds, query)
+	complete := len(lines) < 20
+	// An SVG script loads href instead. Asked separately, so that a large
+	// result here cannot cost the rows above.
+	query = fmt.Sprintf(
+		"SELECT option_name, option_value FROM %soptions WHERE option_value LIKE '%%<svg%%<script%%href%%' AND option_value NOT LIKE '%%<script%%src%%' LIMIT 20",
+		prefix)
+	svg := runMySQLQuery(creds, query)
+	complete = complete && len(svg) < 20
+	lines = append(lines, svg...)
 	firstSeen := storeFirstSeen(site)
+	storedKnown := store.Global().StoredScriptsKnown(site)
 	if batch != nil {
 		firstSeen = func(option, host string) bool {
 			_ = batch.RecordExternalScript(site, option, host)
@@ -963,12 +973,12 @@ func checkWPOptions(user string, creds wpDBCreds, prefix string) []alert.Finding
 			continue
 		}
 
-		maliciousURL := extractMaliciousScriptURL(optValue)
+		maliciousURL := extractMaliciousScriptURL(mysqlclient.BatchUnescape(optValue))
 		if maliciousURL == "" {
 			// No attacker marker. A loader on an unremarkable HTTPS host is
 			// still reported once, the first time it appears after the
 			// site's baseline.
-			findings = append(findings, newExternalScriptFindings(user, creds, prefix, optName, optValue, firstSeen)...)
+			findings = append(findings, newExternalScriptFindings(user, creds, prefix, optName, optValue, storedKnown, firstSeen)...)
 			continue
 		}
 
@@ -991,7 +1001,7 @@ func checkWPOptions(user string, creds wpDBCreds, prefix string) []alert.Finding
 		if batch != nil {
 			_ = batch.FinishExternalScripts(site)
 			// A full page may omit hosts. Keep their earlier references.
-			if len(lines) < 20 {
+			if complete {
 				retireMissing()
 			}
 		} else if sdb := store.Global(); sdb != nil {

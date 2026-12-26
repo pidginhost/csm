@@ -3,10 +3,12 @@ package checks
 import (
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/mysqlclient"
 	"github.com/pidginhost/csm/internal/store"
 )
 
@@ -17,9 +19,13 @@ import (
 // exactly the shape a careful injection takes and which no other signal
 // covers.
 func externalScriptHosts(content string) []string {
+	return ordinaryScriptHosts(scriptSrcURLs(content))
+}
+
+func ordinaryScriptHosts(urls []string) []string {
 	var hosts []string
 	seen := map[string]bool{}
-	for _, raw := range scriptSrcURLs(content) {
+	for _, raw := range urls {
 		if isSafeScriptDomain(raw) {
 			continue
 		}
@@ -47,11 +53,19 @@ func externalScriptHosts(content string) []string {
 // newExternalScriptFindings reports, as a Warning, each external script host
 // in an option value that firstSeen has not recorded before. Severity stays
 // below the auto-response threshold: this is a "look at this" signal, not
-// proof of injection.
-func newExternalScriptFindings(user string, creds wpDBCreds, prefix, option, value string, firstSeen func(option, host string) bool) []alert.Finding {
+// proof of injection. The value is batch output.
+//
+// An inventory taken before CSM read stored markup lacks those hosts. Until
+// one scan has added them, only a host in a plain tag counts as new.
+func newExternalScriptFindings(user string, creds wpDBCreds, prefix, option, value string, storedKnown bool, firstSeen func(option, host string) bool) []alert.Finding {
 	var findings []alert.Finding
-	for _, host := range externalScriptHosts(value) {
-		if !firstSeen(option, host) {
+	content := mysqlclient.BatchUnescape(value)
+	var plain []string
+	if !storedKnown {
+		plain = ordinaryScriptHosts(plainScriptURLs(content))
+	}
+	for _, host := range externalScriptHosts(content) {
+		if !firstSeen(option, host) || !storedKnown && !slices.Contains(plain, host) {
 			continue
 		}
 		findings = append(findings, alert.Finding{

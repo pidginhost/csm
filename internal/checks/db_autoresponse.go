@@ -1,7 +1,6 @@
 package checks
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -13,6 +12,7 @@ import (
 	"time"
 
 	"golang.org/x/net/html"
+	"golang.org/x/net/publicsuffix"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
@@ -314,26 +314,45 @@ func sessionIPsNotice(ips []string, siteContext string, cause alert.Cause) alert
 // Accepts https://, http://, and protocol-relative // URLs, since real
 // attackers use all three forms to load external payloads.
 var (
-	scriptTagRe   = regexp.MustCompile(`(?i)<script[^>]+`)
-	scriptSrcRe   = regexp.MustCompile(`(?i)src\s*=\s*["']?((?:https?:)?//[^"'\s<>]+)`)
+	scriptTagRe = regexp.MustCompile(`(?i)<script[^>]+`)
+	scriptSrcRe = regexp.MustCompile(`(?i)src\s*=\s*["']?((?:https?:)?//[^"'\s<>]+)`)
+	// An SVG script loads href or xlink:href. Only the whole name counts.
+	scriptHrefRe  = regexp.MustCompile(`(?i)[\s"'/](?:xlink:)?href\s*=\s*["']?((?:https?:)?//[^"'\s<>]+)`)
 	scriptStartRe = regexp.MustCompile(`(?i)<script[\s/]`)
 	// A change of scheme can start an authority even without both slashes.
 	browserURLRe = regexp.MustCompile(`(?i)^(?:(https?:)/*|//+)([^/].*)`)
 
-	// A browser drops tabs and line breaks from an address and reads a
-	// backslash as a slash.
-	browserURLReplacer = strings.NewReplacer("\t", "", "\n", "", "\r", "", `\`, "/")
+	// A browser drops tabs and line breaks from an address.
+	browserURLReplacer = strings.NewReplacer("\t", "", "\n", "", "\r", "")
 )
 
-// scriptSrcURLs returns the external address of every src and *-src attribute
-// of the script tags in content. A lazy loader runs data-src, and a harmless
-// one must not hide the src beside it, so each address counts.
-//
-// The text is read twice. The page around a stored value decides where its
-// tags start, so the first pass takes any "<script" up to the next bracket.
-// The second reads it as a browser does, for a bracket inside a quoted value
-// and an address written with entities, spaces, line breaks or backslashes.
+// scriptSrcURLs returns every external address the script tags in content
+// load. Stored text is also read without its escapes, because JSON hides the
+// quotes and line breaks of a tag.
 func scriptSrcURLs(content string) []string {
+	urls := scriptURLs(content, true)
+	if decoded := decodeStoredMarkup(content); decoded != content {
+		urls = append(urls, scriptURLs(decoded, true)...)
+	}
+	return urls
+}
+
+// plainScriptURLs leaves out what earlier releases could not read: escaped
+// tags and the href of an SVG script.
+func plainScriptURLs(content string) []string {
+	return scriptURLs(content, false)
+}
+
+// scriptURLs returns the address of every src and *-src attribute, and of
+// href when asked. A lazy loader runs data-src, and a harmless one must not
+// hide the src beside it, so each address counts.
+//
+// The text is read twice. The page around a stored value decides
+// where its tags start, so the first pass takes any "<script" up to the next
+// bracket. The second reads it as a browser does, for a bracket inside a
+// quoted value and an address written with entities, spaces, line breaks or
+// backslashes.
+func scriptURLs(content string, href bool) []string {
 	tags := scriptTagRe.FindAllString(unescapeStoredSlashes(content), -1)
 	if len(tags) == 0 {
 		return nil
@@ -341,6 +360,12 @@ func scriptSrcURLs(content string) []string {
 	var urls []string
 	for _, tag := range tags {
 		for _, match := range scriptSrcRe.FindAllStringSubmatch(tag, -1) {
+			urls = append(urls, match[1])
+		}
+		if !href {
+			continue
+		}
+		for _, match := range scriptHrefRe.FindAllStringSubmatch(tag, -1) {
 			urls = append(urls, match[1])
 		}
 	}
@@ -371,15 +396,27 @@ func scriptSrcURLs(content string) []string {
 		for more {
 			var key, value []byte
 			key, value, more = z.TagAttr()
-			if !bytes.HasSuffix(key, []byte("src")) {
+			name := string(key)
+			if !strings.HasSuffix(name, "src") && (!href || name != "href" && name != "xlink:href") {
+				continue
+			}
+			// The quote belongs to the text the tag is stored in.
+			if escapedQuoteRe.Match(value) {
 				continue
 			}
 			address := strings.TrimFunc(browserURLReplacer.Replace(string(value)), func(r rune) bool { return r <= ' ' })
+			escapedPath := escapedPathRe.MatchString(address)
+			address = strings.ReplaceAll(address, `\`, "/")
 			if match := browserURLRe.FindStringSubmatch(address); match != nil {
 				// Spaces can occur before the @ in user info. Check the
 				// host itself before treating this as an external loader.
 				host := authorityHost(match[2])
 				if strings.ContainsAny(host, " \f") {
+					continue
+				}
+				// In stored text this is a path on the site itself. A
+				// browser that gets it as it is reads a host.
+				if escapedPath && !isPublicHost(host) {
 					continue
 				}
 				// Without the page scheme these can also be relative paths.
@@ -407,6 +444,36 @@ func unescapeStoredSlashes(value string) string {
 		return value
 	}
 	return escapedSlashRe.ReplaceAllString(value, "/")
+}
+
+var (
+	escapedPathRe   = regexp.MustCompile(`^\\+/[^/\\]`)
+	escapedQuoteRe  = regexp.MustCompile(`^\\+["']`)
+	storedEscapesRe = regexp.MustCompile(`\\+["'/nrt]`)
+)
+
+// isPublicHost rejects folder and file names, such as "dev" or "app.min.js".
+func isPublicHost(host string) bool {
+	if net.ParseIP(host) != nil {
+		return true
+	}
+	suffix, icann := publicsuffix.PublicSuffix(host)
+	return icann && suffix != host
+}
+
+// decodeStoredMarkup undoes the escaping of quotes, slashes and white space at
+// any depth, since a value can be JSON inside JSON. The result is only read:
+// it is not the stored value.
+func decodeStoredMarkup(value string) string {
+	if !strings.Contains(value, `\`) {
+		return value
+	}
+	return storedEscapesRe.ReplaceAllStringFunc(value, func(escape string) string {
+		if last := escape[len(escape)-1:]; !strings.Contains("nrt", last) {
+			return last
+		}
+		return " "
+	})
 }
 
 // knownSafeDomains are legitimate services that embed scripts in wp_options.
@@ -737,6 +804,7 @@ const literalScript = `<script[\s/](?:[^<>"']|"[^"<]*"|'[^'<]*')*>\s*</script\s*
 var (
 	maliciousScriptRe = regexp.MustCompile(`(?i)</style>\s*` + literalScript + `\s*<style>`)
 	simpleScriptRe    = regexp.MustCompile(`(?i)` + literalScript)
+	escapedMarkupRe   = regexp.MustCompile(`\\["'/]`)
 )
 
 // removeMaliciousScripts strips malicious <script> injections from content,
@@ -752,7 +820,7 @@ var (
 func removeMaliciousScripts(content string) string {
 	remove := func(match string) string {
 		// Editing escaped markup can invalidate its serialized container.
-		if strings.Contains(match, `\/`) || extractMaliciousScriptURL(match) == "" {
+		if escapedMarkupRe.MatchString(match) || extractMaliciousScriptURL(match) == "" {
 			return match
 		}
 		return ""

@@ -268,7 +268,7 @@ func verifyDBOptionsInjection(message, details string) VerifyResult {
 				return dbVerifyQueryError()
 			}
 			present = true
-			if optionValueStillMalicious(optName, row) {
+			if optionValueStillMalicious(optName, mysqlclient.BatchUnescape(row)) {
 				matched = true
 				break
 			}

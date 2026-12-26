@@ -8,7 +8,8 @@ import (
 
 // externalScriptsBucket remembers every external <script src> host seen in
 // a site's wp_options, keyed "<site>|<option>|<host>" -> RFC3339 first-seen
-// time, plus "<site>|" -> baseline completion time. The structural
+// time, plus "<site>|" -> baseline completion time and "<site>#stored" -> time
+// of the first scan that also read escaped markup. The structural
 // classifier only flags attacker markers, so a loader on an unremarkable
 // HTTPS host is invisible to it; remembering hosts lets the scan report a
 // host the first time it appears after the site's baseline, once.
@@ -20,6 +21,26 @@ func externalScriptKey(site, option, host string) []byte {
 
 func externalScriptBaselineKey(site string) []byte {
 	return []byte(site + "|")
+}
+
+func storedScriptsKey(site string) []byte {
+	return []byte(site + "#stored")
+}
+
+// StoredScriptsKnown reports whether the site's inventory includes the hosts
+// in escaped markup and SVG scripts. Releases that could not read them left
+// an inventory without them.
+func (db *DB) StoredScriptsKnown(site string) bool {
+	if db == nil || db.bolt == nil {
+		return false
+	}
+	known := false
+	_ = db.bolt.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte(externalScriptsBucket))
+		known = b != nil && b.Get(storedScriptsKey(site)) != nil
+		return nil
+	})
+	return known
 }
 
 // MarkExternalScriptSeen records host for (site, option) and reports whether
@@ -57,10 +78,14 @@ func (db *DB) FinishExternalScriptBaseline(site string, now time.Time) error {
 		if err != nil {
 			return err
 		}
-		key := externalScriptBaselineKey(site)
-		if b.Get(key) != nil {
-			return nil
+		for _, key := range [][]byte{externalScriptBaselineKey(site), storedScriptsKey(site)} {
+			if b.Get(key) != nil {
+				continue
+			}
+			if err = b.Put(key, []byte(now.UTC().Format(time.RFC3339))); err != nil {
+				return err
+			}
 		}
-		return b.Put(key, []byte(now.UTC().Format(time.RFC3339)))
+		return nil
 	})
 }
