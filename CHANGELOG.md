@@ -25,6 +25,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - When the mail server refuses one alert recipient, the others still get the alert. CSM reports the refused address.
 - A webhook address that redirects to a login or landing page now counts as a failed delivery, so its alerts are not lost silently.
 - Discord now receives large alerts, with the full text as an attached file, and the daily summary. Finding text can no longer mention people in Discord or Slack.
+- A full disk or a crash during an audit log write no longer makes the next audit record unreadable as well.
 
 ## [4.24.0] - 2026-12-26
 

@@ -231,6 +231,7 @@ Each enabled destination retries independently after an open or write failure.
 - Backoff resets after a successful delivery.
 - Configuration changes take effect on the next dispatch.
 - Reloading audit configuration waits for in-flight writes before replacing sinks.
+- A full disk or a crash can leave part of a record in the file. CSM ends that line when it reopens the file, so only that record is unreadable.
 
 Failed deliveries are not replayed automatically. Use [Backfill](#backfill) to recover stored findings.
 
