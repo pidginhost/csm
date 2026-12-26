@@ -163,6 +163,7 @@ func TestBoundedSignedRecords(t *testing.T) {
 		"negative match count": {KindRules, `{"rules":[{"min_match":-1}]}`},
 		"forge empty":          {KindForge, "1\n"},
 		"forge zero":           {KindForge, "0\nrule a { condition: true }\n"},
+		"forge no rules":       {KindForge, "0\n"},
 		"forge wrong count":    {KindForge, "2\nrule a { condition: true }\n"},
 		"forge nul":            {KindForge, "1\nrule a { condition: true }\x00tail\n"},
 		"forge invalid text":   {KindForge, "1\nrule a { condition: true }\n// \xff\n"},
