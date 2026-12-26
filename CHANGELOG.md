@@ -20,6 +20,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 - Account changes made by a control panel no longer raise false high alerts on the system user and group files. Alerts for replaced system files now name the process.
 - Restoring a firewall profile now changes only the firewall settings. Alert recipients, tokens and other settings stay as they are.
+- `csm backup` now includes the state and drop-in directories when they are symlinks. It names any symlink inside them that it leaves out.
 
 ## [4.24.0] - 2026-12-26
 
