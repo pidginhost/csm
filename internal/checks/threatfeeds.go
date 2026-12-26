@@ -530,6 +530,7 @@ func (db *ThreatDB) RemoveWhitelist(ip string) {
 	db.mu.Lock()
 	delete(db.whitelist, ip)
 	delete(db.whitelistMeta, ip)
+	db.restoreFeedLocked(ip)
 	db.mu.Unlock()
 
 	if sdb := store.Global(); sdb != nil {
@@ -550,6 +551,7 @@ func (db *ThreatDB) PruneExpiredWhitelist() int {
 		if !entry.ExpiresAt.IsZero() && now.After(entry.ExpiresAt) {
 			delete(db.whitelist, ip)
 			delete(db.whitelistMeta, ip)
+			db.restoreFeedLocked(ip)
 			pruned++
 		}
 	}
@@ -745,6 +747,17 @@ func (db *ThreatDB) feedSourceLocked(ip string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// restoreFeedLocked hands ip back to the feed that lists it once its whitelist
+// entry ends. Evidence recorded meanwhile stays. Caller holds db.mu.
+func (db *ThreatDB) restoreFeedLocked(ip string) {
+	if _, exists := db.badIPs[ip]; exists {
+		return
+	}
+	if feed, ok := db.feedSourceLocked(ip); ok {
+		db.badIPs[ip] = feed
+	}
 }
 
 // WhitelistInfo returns all whitelisted IPs with their expiry info.

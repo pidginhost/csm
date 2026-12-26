@@ -385,7 +385,7 @@ The **Threat Intel** page (`/threat`) provides:
 - Top attackers with GeoIP enrichment.
 - An attack type breakdown chart.
 - An hourly trend chart.
-- Whitelist management, permanent and temporary.
+- Whitelist management, permanent and temporary. An address that a public feed lists counts as known bad again as soon as its whitelist entry ends.
 
 ### The two block actions
 

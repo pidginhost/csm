@@ -406,6 +406,26 @@ func TestUndoBulkWhitelistRestoresLegacyExpiringThreatAsTemporary(t *testing.T) 
 	}
 }
 
+func TestUndoBulkWhitelistRestoresAutoBlockThreatBesideFeed(t *testing.T) {
+	s := newTestServerWithBbolt(t, "tok")
+	t.Cleanup(checks.SetGlobalThreatDBForTest(t.TempDir()))
+
+	const ip = "203.0.113.63"
+	checks.SetThreatFeedForTest("spamhaus-drop", []string{ip}, nil)
+	checks.GetThreatDB().AddWhitelist(ip)
+	expiresAt := time.Now().Add(time.Hour)
+	s.undoBulkWhitelist(undoPayloadIPs{
+		IPs:            []string{ip},
+		RestoreThreats: []undoThreatRow{{IP: ip, Reason: "web attack", Source: store.ThreatSourceAutoBlock, ExpiresAt: expiresAt}},
+	})
+	if match, _ := checks.GetThreatDB().LookupMatch(ip); match.Source != "web attack" || !match.ExpiresAt.Equal(expiresAt) {
+		t.Errorf("match = %+v, want the auto-block evidence with its deadline", match)
+	}
+	if entry, found := store.Global().GetPermanentBlock(ip); !found || entry.Source != store.ThreatSourceAutoBlock {
+		t.Errorf("stored row = %+v (found %v), want the auto-block row", entry, found)
+	}
+}
+
 // expireUndoEntry backdates the named entry's recorded_at past the TTL
 // window so handlers treat it as expired, without forcing a real-time sleep.
 func expireUndoEntry(t *testing.T, sdb *store.DB, id string) {

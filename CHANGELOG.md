@@ -16,6 +16,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM now detects short bursts of URL scanning that fall between two scans.
 - CSM now finds hidden links anywhere in large WordPress posts and settings, not only near the start or end.
 - The hardening audit now reports MySQL on a public address when it also listens on a local one.
+- An address listed by a public threat feed counts as known bad again as soon as its temporary whitelist entry ends.
 
 ### Fixed
 

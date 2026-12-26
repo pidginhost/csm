@@ -415,7 +415,8 @@ func restoreUndoThreatRows(rows []undoThreatRow) {
 			tdb.AddOperatorTemporary(row.IP, row.Reason, ttl)
 			continue
 		}
-		tdb.AddTemporary(row.IP, row.Reason, ttl)
+		// AddTemporary would drop the row for an address a feed also lists.
+		_ = tdb.AddTemporaryUntil(row.IP, row.Reason, row.ExpiresAt)
 	}
 }
 
