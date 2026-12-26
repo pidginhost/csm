@@ -46,17 +46,26 @@ func (e *Engine) refreshCountryDeltaLocked(fills []countryFill, files map[string
 		if err != nil {
 			return fmt.Errorf("reading %s before country refresh: %w", f.set.Name, err)
 		}
-		live := intervalRanges(elements)
+		live := readIntervalRanges(elements, false)
 		for len(f.prefixes) > 0 {
 			r := f.nextRange()
 			for len(live) > 0 && live[0].lo.Compare(r.lo) < 0 {
 				remove, live = append(remove, live[0]), live[1:]
 			}
-			if len(live) > 0 && live[0] == r {
-				live = live[1:]
-			} else {
-				add = append(add, r)
+			// A restored set may split one unchanged range at shared keys.
+			// Leave all its pairs alone or remove them exactly as installed.
+			if len(live) > 0 && live[0].lo == r.lo {
+				n := 1
+				for n < len(live) && live[n-1].hi.Next() == live[n].lo {
+					n++
+				}
+				if live[n-1].hi == r.hi {
+					live = live[n:]
+					continue
+				}
+				remove, live = append(remove, live[:n]...), live[n:]
 			}
+			add = append(add, r)
 		}
 		remove = append(remove, live...)
 	}

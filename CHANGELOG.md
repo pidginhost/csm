@@ -11,6 +11,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Security
 
+- Country blocks now refresh correctly after a partial load or rollback, including when address ranges touch.
 - Country blocks stay in place when a list goes missing during refresh or an update returns stale or malformed data.
 - Country blocks stay active during a refresh even when the firewall refuses a large update.
 - Country blocking now works with the default list folder. Before upgrading, check that `firewall.country_block` names only countries you want blocked.

@@ -795,8 +795,14 @@ func (e *Engine) applyRulesetLocked(marker string) (resultErr error) {
 	flushErr := e.conn.Flush()
 	use.record(e.statePath, before)
 	if flushErr != nil {
+		if !kernelRejected(flushErr) {
+			// A lost reply can hide a table with different address families.
+			e.countryFiles, e.countryLoaded = nil, [sha256.Size]byte{}
+		}
 		return fmt.Errorf("applying ruleset: %w", flushErr)
 	}
+	// The new sets are empty even if durable verification later fails.
+	e.countryFiles, e.countryLoaded = make(map[string]bool), [sha256.Size]byte{}
 	// Without a durable action the table is now live, even when unreadable
 	// saved state requires us to report a startup error on return.
 	if marker == "" {
@@ -930,7 +936,7 @@ func (e *Engine) createSets() error {
 
 	// Country-blocked IPs set (interval for CIDR ranges). The replaced table
 	// took the old one with it.
-	e.setCountry, e.countryLoaded = nil, [sha256.Size]byte{}
+	e.setCountry = nil
 	if countryBlockingActive(e.cfg) {
 		e.setCountry = &nftables.Set{
 			Table:    e.table,

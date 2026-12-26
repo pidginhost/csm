@@ -75,17 +75,9 @@ func (e *Engine) resyncMutableSetsLocked() error {
 	e.setCountry = nil
 	e.countryFiles, e.countryLoaded = nil, [sha256.Size]byte{}
 	e.clearIPv6SetsLocked()
-	conn, err := newLifecycleConn(e)
+	byName, err := e.mutableSetsLocked()
 	if err != nil {
 		return err
-	}
-	sets, err := conn.GetSets(&nftables.Table{Name: "csm", Family: nftables.TableFamilyINet})
-	if err != nil {
-		return fmt.Errorf("listing restored firewall sets: %w", err)
-	}
-	byName := make(map[string]*nftables.Set, len(sets))
-	for _, set := range sets {
-		byName[set.Name] = set
 	}
 	e.setCountry = byName["country_blocked"]
 	e.setCountry6 = byName["country_blocked6"]
@@ -94,6 +86,22 @@ func (e *Engine) resyncMutableSetsLocked() error {
 	e.setAllowed6 = byName["allowed_ips6"]
 	e.setDOSExempt6 = byName["dos_exempt_nets6"]
 	return nil
+}
+
+func (e *Engine) mutableSetsLocked() (map[string]*nftables.Set, error) {
+	conn, err := newLifecycleConn(e)
+	if err != nil {
+		return nil, err
+	}
+	sets, err := conn.GetSets(&nftables.Table{Name: "csm", Family: nftables.TableFamilyINet})
+	if err != nil {
+		return nil, fmt.Errorf("listing firewall sets: %w", err)
+	}
+	byName := make(map[string]*nftables.Set, len(sets))
+	for _, set := range sets {
+		byName[set.Name] = set
+	}
+	return byName, nil
 }
 
 func (e *Engine) readRulesetLocked() (string, error) {

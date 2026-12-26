@@ -29,6 +29,7 @@ const countryRefreshTimeout = 30 * time.Second
 type countryFill struct {
 	set      *nftables.Set
 	prefixes []netip.Prefix
+	first    map[string]netip.Addr
 	missing  string
 }
 
@@ -87,11 +88,20 @@ func (e *Engine) readCountryLists() ([]countryFill, map[string]bool, error) {
 				continue
 			}
 			f := &fills[i]
-			before := len(f.prefixes)
-			f.prefixes = slices.AppendSeq(f.prefixes, countryPrefixes(data, i == 1))
+			var first netip.Addr
+			for p := range countryPrefixes(data, i == 1) {
+				if !first.IsValid() || p.Addr().Less(first) {
+					first = p.Addr()
+				}
+				f.prefixes = append(f.prefixes, p)
+			}
 			switch {
-			case len(f.prefixes) > before:
+			case first.IsValid():
 				files[name] = true
+				if f.first == nil {
+					f.first = make(map[string]netip.Addr)
+				}
+				f.first[name] = first
 			case e.countryFiles[name]:
 				// A country may never have had IPv6. Only a list that
 				// contributed to the live sets must still be usable.
@@ -119,11 +129,11 @@ func (e *Engine) readCountryLists() ([]countryFill, map[string]bool, error) {
 }
 
 func (e *Engine) loadInitialCountrySetsLocked() {
-	e.countryFiles, e.countryLoaded = make(map[string]bool), [sha256.Size]byte{}
 	// A durable apply can verify the new table after a lost reply left
 	// the old set handles installed. The verified configuration determines
 	// which names exist, including when a family was switched off.
 	if e.lifecycle != nil {
+		e.countryFiles, e.countryLoaded = make(map[string]bool), [sha256.Size]byte{}
 		e.setCountry, e.setCountry6 = nil, nil
 		if countryBlockingActive(e.cfg) {
 			e.setCountry = &nftables.Set{Table: e.table, Name: "country_blocked", KeyType: nftables.TypeIPAddr, Interval: true}
@@ -176,6 +186,7 @@ func (e *Engine) sendCountryListsLocked(fills []countryFill, files map[string]bo
 	// address has no end and must not leave odd room for the next family.
 	room := countryBatchRanges
 	var loaded [2]int
+	queued := make(map[string]bool)
 	for i, f := range fills {
 		if replace {
 			conn.FlushSet(f.set)
@@ -187,20 +198,25 @@ func (e *Engine) sendCountryListsLocked(fills []countryFill, files map[string]bo
 			}
 			ranges := (len(elements) + 1) / 2
 			loaded[i] += ranges
+			if replace {
+				continue
+			}
 			room -= ranges
+			// Prefixes are sorted and overlapping ranges stay together.
+			// Only files reached by this batch can contribute if it commits.
+			for name, first := range f.first {
+				if len(f.prefixes) == 0 || first.Less(f.prefixes[0].Addr()) {
+					queued[name] = true
+				}
+			}
 			if room > 0 {
 				continue
 			}
 			room = countryBatchRanges
-			if replace {
-				continue
-			}
-			if err = e.flushCountryListsLocked(conn, files); err != nil {
+			if err = e.flushCountryListsLocked(conn, queued); err != nil {
 				return fmt.Errorf("loading %s: %w", f.set.Name, err)
 			}
-			// Even if a later batch fails, some of these sources
-			// already contribute to the live sets.
-			e.countryFiles = files
+			maps.Copy(e.countryFiles, queued)
 		}
 	}
 	err = e.flushCountryListsLocked(conn, files)
@@ -219,12 +235,18 @@ func (e *Engine) sendCountryListsLocked(fills []countryFill, files map[string]bo
 // kernel's reply is a refusal of the transaction.
 func overSocketLimit(err error) bool {
 	var socketErr *os.SyscallError
-	return errors.As(err, &socketErr) && errors.Is(socketErr, unix.EMSGSIZE)
+	for errors.As(err, &socketErr) {
+		if socketErr.Syscall == "sendmsg" {
+			return errors.Is(socketErr, unix.EMSGSIZE)
+		}
+		err = socketErr.Err
+	}
+	return false
 }
 
 func (e *Engine) flushCountryListsLocked(conn *nftables.Conn, files map[string]bool) error {
 	err := conn.Flush()
-	if err != nil && !kernelRejected(err) {
+	if err != nil && !overSocketLimit(err) && !kernelRejected(err) {
 		// A lost reply leaves either list live. Protect both sets of
 		// sources until a successful replacement settles which one.
 		e.countryLoaded = [sha256.Size]byte{}
@@ -245,11 +267,23 @@ func (e *Engine) RefreshChangedCountrySets() error { return e.refreshCountrySets
 func (e *Engine) refreshCountrySets(always bool) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.setCountry == nil {
+	if !countryBlockingActive(e.cfg) || e.setCountry == nil && e.table == nil {
 		return nil
 	}
 	if err := e.lifecycleReadyLocked(); err != nil {
 		return err
+	}
+	if e.countryFiles == nil {
+		// After an uncertain table swap even the installed families may
+		// differ from both the old handles and the pending configuration.
+		sets, err := e.mutableSetsLocked()
+		if err != nil {
+			return err
+		}
+		e.setCountry, e.setCountry6 = sets["country_blocked"], sets["country_blocked6"]
+	}
+	if e.setCountry == nil {
+		return nil
 	}
 	fills, files, err := e.readCountryLists()
 	if err != nil {

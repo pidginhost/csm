@@ -105,7 +105,7 @@ func TestCountryTransactionsKeepPairs(t *testing.T) {
 		{"refresh over the socket limit", func() error {
 			f.reply = func([]netlink.Message) ([]netlink.Message, error) {
 				f.reply, f.sent = nil, nil
-				return nil, syscall.EMSGSIZE
+				return nil, os.NewSyscallError("sendmsg", syscall.EMSGSIZE)
 			}
 			return e.RefreshCountrySets()
 		}, 1 + batches},

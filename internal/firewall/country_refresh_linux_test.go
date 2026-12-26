@@ -59,6 +59,7 @@ func TestCountryRefreshAfterUncertainRestore(t *testing.T) {
 	if err := f.e.Apply(); err != nil {
 		t.Fatal(err)
 	}
+	countrySetListing(t, f.e, f.sent)
 	if err, _ := f.e.RestoreRuleset("", func() error { return os.ErrDeadlineExceeded }); !errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatal(err)
 	}
@@ -151,7 +152,7 @@ func TestCountryOversizeRefreshKeepsOldRanges(t *testing.T) {
 				return nltest.Error(int(syscall.EPERM), req[1:])
 			}
 		}
-		return nil, syscall.EMSGSIZE
+		return nil, os.NewSyscallError("sendmsg", syscall.EMSGSIZE)
 	}
 	if err := e.RefreshChangedCountrySets(); !errors.Is(err, syscall.EPERM) {
 		t.Fatalf("want refusal of later batch, got %v", err)
@@ -180,7 +181,7 @@ func TestCountryOversizeRefreshKeepsOldRanges(t *testing.T) {
 	}
 	f.reply = func([]netlink.Message) ([]netlink.Message, error) {
 		f.reply = nil
-		return nil, syscall.EMSGSIZE
+		return nil, os.NewSyscallError("sendmsg", syscall.EMSGSIZE)
 	}
 	log := captureStderr(t, func() {
 		if err := e.RefreshChangedCountrySets(); err != nil {
@@ -221,6 +222,7 @@ func TestCountryRefreshMissingListAfterRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.conn = conn
+	countrySetListing(t, e, f.sent)
 	v6 := loadCountryCIDRs6(e.cfg.CountryDBPath, "RO")
 	e.liveBlockedDump = func(set *nftables.Set) ([]nftables.SetElement, error) {
 		if set == e.setCountry6 {
