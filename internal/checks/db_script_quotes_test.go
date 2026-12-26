@@ -15,25 +15,27 @@ import (
 // storedLoaders are script tags as page builders and block themes store them:
 // inside JSON, in JSON inside JSON, and as an SVG script, which loads href.
 var storedLoaders = map[string]string{
-	"tag that never ends":        `{"html":"<script\nsrc=\"https:\/\/loader.example.tk\/a.js\" async"}`,
-	"line break, single quotes":  `{"html":"<script\nsrc='https:\/\/loader.example.tk\/a.js'><\/script>"}`,
-	"escaped quotes and slashes": `{"html":"<script src=\"https:\/\/loader.example.tk\/a.js\"><\/script>"}`,
-	"escaped quotes only":        `{"html":"<script src=\"https://loader.example.tk/a.js\"></script>"}`,
-	"escaped single quotes":      `s='<script src=\'https://loader.example.tk/a.js\'></script>'`,
-	"nested JSON":                `{"a":"{\"html\":\"<script src=\\\"https:\\\/\\\/loader.example.tk\\\/a.js\\\"><\\\/script>\"}"}`,
-	"line break in the tag":      `{"html":"<script\n\tasync\n\tsrc=\"https:\/\/loader.example.tk\/a.js\"><\/script>"}`,
-	"escaped path in quotes":     `{"html":"<script src=\"\/loader.example.tk\/a.js\"><\/script>"}`,
-	"line break inside scheme":   `{"html":"<script src=\"ht\ntps:\/\/loader.example.tk\/a.js\"><\/script>"}`,
-	"tab inside host":            `{"html":"<script src=\"https:\/\/load\ter.example.tk\/a.js\"><\/script>"}`,
-	"escaped tag separator":      `<script\/src=\"https&#58;\/\/loader.example.tk\/a.js\"><\/script>`,
-	"bracket in a value":         `{"html":"<script data-x=\"a>b\" src=\"https:\/\/loader.example.tk\/a.js\"><\/script>"}`,
-	"entity in the address":      `{"html":"<script src=\"https&#58;\/\/loader.example.tk\/a.js\"><\/script>"}`,
-	"trusted data-src beside it": `{"html":"<script src=\"https:\/\/loader.example.tk\/a.js\" data-src=\"https:\/\/www.google.com\/a.js\"><\/script>"}`,
-	"SVG href":                   `<svg><script href="` + loader + `"></script></svg>`,
-	"SVG xlink:href":             `<svg><script xlink:href='` + loader + `'/></svg>`,
-	"SVG unquoted href":          `<svg><script href=` + loader + `></script></svg>`,
-	"SVG href after a value":     `<svg><script type="a"href="` + loader + `"></script></svg>`,
-	"escaped SVG href":           `{"html":"<svg><script\nxlink:href=\"https:\/\/loader.example.tk\/a.js\"><\/script><\/svg>"}`,
+	"unfinished tag behind it":     `{"html":"<script\nsrc=\"https:\/\/loader.example.tk\/a.js\"><\/script><script","b":"c"}`,
+	"unfinished tag behind an SVG": `{"html":"<svg><script\nhref='https:\/\/loader.example.tk\/a.js'><\/script><script","b":"c"}`,
+	"tag that never ends":          `{"html":"<script\nsrc=\"https:\/\/loader.example.tk\/a.js\" async"}`,
+	"line break, single quotes":    `{"html":"<script\nsrc='https:\/\/loader.example.tk\/a.js'><\/script>"}`,
+	"escaped quotes and slashes":   `{"html":"<script src=\"https:\/\/loader.example.tk\/a.js\"><\/script>"}`,
+	"escaped quotes only":          `{"html":"<script src=\"https://loader.example.tk/a.js\"></script>"}`,
+	"escaped single quotes":        `s='<script src=\'https://loader.example.tk/a.js\'></script>'`,
+	"nested JSON":                  `{"a":"{\"html\":\"<script src=\\\"https:\\\/\\\/loader.example.tk\\\/a.js\\\"><\\\/script>\"}"}`,
+	"line break in the tag":        `{"html":"<script\n\tasync\n\tsrc=\"https:\/\/loader.example.tk\/a.js\"><\/script>"}`,
+	"escaped path in quotes":       `{"html":"<script src=\"\/loader.example.tk\/a.js\"><\/script>"}`,
+	"line break inside scheme":     `{"html":"<script src=\"ht\ntps:\/\/loader.example.tk\/a.js\"><\/script>"}`,
+	"tab inside host":              `{"html":"<script src=\"https:\/\/load\ter.example.tk\/a.js\"><\/script>"}`,
+	"escaped tag separator":        `<script\/src=\"https&#58;\/\/loader.example.tk\/a.js\"><\/script>`,
+	"bracket in a value":           `{"html":"<script data-x=\"a>b\" src=\"https:\/\/loader.example.tk\/a.js\"><\/script>"}`,
+	"entity in the address":        `{"html":"<script src=\"https&#58;\/\/loader.example.tk\/a.js\"><\/script>"}`,
+	"trusted data-src beside it":   `{"html":"<script src=\"https:\/\/loader.example.tk\/a.js\" data-src=\"https:\/\/www.google.com\/a.js\"><\/script>"}`,
+	"SVG href":                     `<svg><script href="` + loader + `"></script></svg>`,
+	"SVG xlink:href":               `<svg><script xlink:href='` + loader + `'/></svg>`,
+	"SVG unquoted href":            `<svg><script href=` + loader + `></script></svg>`,
+	"SVG href after a value":       `<svg><script type="a"href="` + loader + `"></script></svg>`,
+	"escaped SVG href":             `{"html":"<svg><script\nxlink:href=\"https:\/\/loader.example.tk\/a.js\"><\/script><\/svg>"}`,
 }
 
 func TestStoredLoadersAreFound(t *testing.T) {
@@ -413,7 +415,7 @@ func TestStoredWhitespaceBelongsToOneScriptTag(t *testing.T) {
 }
 
 func TestStoredScriptHostClassification(t *testing.T) {
-	for _, path := range []string{`\/0xassets\/a.js`, `\/0x100000000\/a.js`, `\/0x.js`} {
+	for _, path := range []string{`\/3.5.1\/app.js`, `\/1.2\/app.js`, `\/0xassets\/a.js`, `\/0x100000000\/a.js`, `\/0x.js`} {
 		if got := scriptSrcURLs(`<script src='` + path + `'></script>`); len(got) != 0 {
 			t.Errorf("local path %q reported as %q", path, got)
 		}

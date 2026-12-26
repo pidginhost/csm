@@ -456,7 +456,7 @@ func appendScriptURL(urls []string, value string, includeStored, storedSpaces bo
 	// cut a host short. Keep the literal reading for real public hosts.
 	if strings.Contains(address, `\`) {
 		split := storedHostSpaceRe.MatchString(address)
-		if (split || ambiguousHostRe.MatchString(address)) && !isPublicHost(host) {
+		if (split || ambiguousHostRe.MatchString(address)) && (!isPublicHost(host) || versionPathRe.MatchString(address)) {
 			return urls
 		}
 		// The decoded pass supplies the complete host. Do not inventory
@@ -489,9 +489,12 @@ var (
 	// escapes every slash, so one bare slash rules out a stored path.
 	ambiguousHostRe   = regexp.MustCompile(`^(?:\\+/[^/\\](?:[^/\\]|\\+[^\\])*$|\\+[nrt])`)
 	storedHostSpaceRe = regexp.MustCompile(`^(?i:https?:)?[/\\]+[^/\\?#]*\\+[nrt]`)
-	escapedQuoteRe    = regexp.MustCompile(`^\\+["']`)
-	storedQuoteRe     = regexp.MustCompile(`\\+(["'])`)
-	storedSpaceRe     = regexp.MustCompile(`\\+[nrt]`)
+	// "\/3.5.1\/" is a version folder, although a browser accepts 3.5.1 as
+	// an address. The last part of a real one is nearly always larger.
+	versionPathRe  = regexp.MustCompile(`^\\+/\d{1,3}(?:\.\d{1,3}){1,2}(?:\\|$)`)
+	escapedQuoteRe = regexp.MustCompile(`^\\+["']`)
+	storedQuoteRe  = regexp.MustCompile(`\\+(["'])`)
+	storedSpaceRe  = regexp.MustCompile(`\\+[nrt]`)
 	// Keep each opening tag together, even across a quoted '>'. An
 	// unfinished tag must not take in a later fragment.
 	storedMarkupRe = regexp.MustCompile(`(?i)<script(?:[^<>"']|"[^"<]*"|'[^'<]*')*|[^<]+`)
