@@ -1537,7 +1537,7 @@ Handler mappings:
 - Only active access grants count, including quoted and continued directives.
 - Cleaning preserves unrelated bytes. It removes an enclosing rewrite module block only when the offending switch is its entire body.
 
-A prepend of a security plugin's own file is not reported. For Really Simple Security the rule is strict:
+A prepend of a security plugin's own file is not reported, unless the file is in a temporary directory. For Really Simple Security the rule is strict:
 
 - The target must be the absolute path of `wp-content/advanced-headers.php` beside the `.htaccess`, with no dot segments.
 - A document root reached through a symbolic link counts as the same place.

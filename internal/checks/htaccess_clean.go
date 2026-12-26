@@ -153,17 +153,17 @@ func rssslPreludeBound(target, htaccessPath string) bool {
 
 // autoPrependTargetSuspicious reports whether an auto_prepend_file or
 // auto_append_file target can point at code the account owner controls.
-// htaccessPath is the file carrying the directive. Unless the target is a
-// known plugin prelude, it is suspicious when it sits in a scratch location,
-// is not a PHP file at all, is relative (it resolves inside the docroot),
-// lives under any home directory, or shares the .htaccess file's own account
-// tree. An unbound Really Simple Security target is always reported. Other
+// htaccessPath is the file carrying the directive. A target in a scratch
+// location is suspicious whatever its name. Unless it is a known plugin
+// prelude, a target is also suspicious when it is not a PHP file at all, is
+// relative (it resolves inside the docroot), lives under any home directory,
+// or shares the .htaccess file's own account tree. An unbound Really Simple Security target is always reported. Other
 // root-owned paths elsewhere (/etc, /opt, /usr) need root to write and are
 // left alone; "none" merely disables an inherited prelude.
 func autoPrependTargetSuspicious(target, htaccessPath string) bool {
 	target = strings.Trim(strings.TrimSpace(target), `"'`)
 	lower := strings.ToLower(target)
-	if lower == "" || lower == "none" || autoPrependTargetIsKnownPrelude(lower) {
+	if lower == "" || lower == "none" {
 		return false
 	}
 	if preludeBase(target) == rssslPreludeName {
@@ -173,10 +173,14 @@ func autoPrependTargetSuspicious(target, htaccessPath string) bool {
 	// same normalized path so an account-controlled target cannot hide behind
 	// an apparently root-owned prefix such as /etc/../home/user/prelude.php.
 	lower = strings.ToLower(filepath.Clean(target))
-	for _, p := range htaccessSuspiciousAutoPrependPaths {
-		if strings.HasPrefix(lower, p) {
-			return true
-		}
+	if inPreludeScratchDir(lower) {
+		return true
+	}
+	// A known name is no evidence when dot segments lead out of the site to a
+	// scratch directory, or behind a stream wrapper such as file://.
+	if autoPrependTargetIsKnownPrelude(target) && !strings.Contains(target, ":") {
+		site := filepath.Dir(htaccessPath)
+		return !filepath.IsAbs(target) && !inPreludeScratchDir(site+"/") && inPreludeScratchDir(filepath.Join(site, target))
 	}
 	if !strings.HasSuffix(lower, ".php") || !strings.HasPrefix(lower, "/") || underAccountRoot(lower) {
 		return true
@@ -185,6 +189,12 @@ func autoPrependTargetSuspicious(target, htaccessPath string) bool {
 		return true
 	}
 	return false
+}
+
+func inPreludeScratchDir(path string) bool {
+	return slices.ContainsFunc(htaccessSuspiciousAutoPrependPaths, func(dir string) bool {
+		return strings.HasPrefix(path, dir)
+	})
 }
 
 // htaccessAccountTree returns the first two path components of the .htaccess
