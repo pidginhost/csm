@@ -147,6 +147,14 @@ func (s *Server) apiVerifiedBotsApply(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, "yaml edit: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
+	// The daemon runs on csm.yaml merged with conf.d, whose bots are appended
+	// to the saved list. Load refuses a merged list with conflicting bots.
+	effective, err := config.LoadBytesWithDir(edited, s.cfg.ConfigDir)
+	if err != nil {
+		writeValidationErrors(w, []fieldError{{Field: "reputation.verified_bots", Message: "with conf.d merged: " + err.Error()}})
+		return
+	}
+	effective.ConfigFile = s.cfg.ConfigFile
 	if err := integrity.SignAndSavePreserving(s.cfg.ConfigFile, s.cfg.ConfigDir, edited, &clone, disk.Integrity.BinaryHash); err != nil {
 		writeJSONError(w, "save: "+err.Error(), http.StatusInternalServerError)
 		return
@@ -157,11 +165,12 @@ func (s *Server) apiVerifiedBotsApply(w http.ResponseWriter, r *http.Request) {
 	// reputation is a hot-reload-safe section: apply to the live config now.
 	if live := config.Active(); live != nil {
 		liveClone := *live
-		liveClone.Reputation.VerifiedBots = bots
+		liveClone.Reputation.VerifiedBots = effective.Reputation.VerifiedBots
 		applySignedIntegrityState(&liveClone, &clone)
 		config.SetActive(&liveClone)
 	} else {
-		config.SetActive(&clone)
+		applySignedIntegrityState(effective, &clone)
+		config.SetActive(effective)
 	}
 	// Push the new list into the running registry + verifier (no restart).
 	if s.verifiedBotsReloader != nil {

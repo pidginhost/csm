@@ -154,6 +154,8 @@ The auto-updater and the manual command both export metrics under the `csm_botra
 
 Use `ip_ranges` for crawlers such as GPTBot and PerplexityBot that publish address ranges instead of crawler reverse DNS. All checks run at config load and on reload.
 
+The Verified Bots page edits the list in `csm.yaml`. Crawlers defined in `conf.d` drop-ins stay active next to it and are not shown there. A save that reuses the name or user agent of a drop-in crawler is refused.
+
 #### While reverse DNS is unresolved
 
 Reverse-DNS verification is asynchronous. When CSM accepts a new verification job, it treats the source as pending for a short, bounded time, the pending window. Time spent waiting in the queue counts toward it. In that window, high-volume traffic from the source can be sent to the proof-of-work challenge when the challenge is enabled.

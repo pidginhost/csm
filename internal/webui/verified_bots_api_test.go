@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/pidginhost/csm/internal/config"
@@ -182,5 +183,39 @@ reputation:
 	}
 	if currentHash != live.Integrity.ConfdHash {
 		t.Fatalf("live confd state is inconsistent: computed %q, stored %q", currentHash, live.Integrity.ConfdHash)
+	}
+}
+
+// A save edits csm.yaml alone, but the daemon runs on it merged with conf.d.
+func TestVerifiedBotsSaveKeepsDropInBots(t *testing.T) {
+	s, cfgPath, confDir := newMergedSettingsTestServer(t, "hostname: t.example.com\nreputation:\n  verified_bots: []\n",
+		"reputation:\n  verified_bots:\n    - name: dropinbot\n      ua_substrings: [dropinbot]\n      rdns_suffixes: [.bot.example.org]\n")
+	save := func(body string) *httptest.ResponseRecorder {
+		etag, _ := vbotsGet(t, s, "tok")
+		req := settingsAuthedReq("POST", "/api/v1/verified-bots/apply", "tok", body)
+		req.Header.Set("If-Match", etag)
+		w := httptest.NewRecorder()
+		s.apiVerifiedBotsApply(w, req)
+		return w
+	}
+
+	if w := save(`{"bots":[{"name":"uibot","ua_substrings":["uibot"],"rdns_suffixes":[".ui.example.net"]}]}`); w.Code != http.StatusOK {
+		t.Fatalf("save code=%d body=%s", w.Code, w.Body.String())
+	}
+	restarted, err := config.LoadWithDir(cfgPath, confDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := config.Active().Reputation.VerifiedBots
+	if len(live) != 2 || !reflect.DeepEqual(live, restarted.Reputation.VerifiedBots) {
+		t.Fatalf("live bots = %+v, a restart loads %+v", live, restarted.Reputation.VerifiedBots)
+	}
+	if _, bots := vbotsGet(t, s, "tok"); len(bots) != 1 {
+		t.Fatalf("csm.yaml list = %+v, want only the saved bot", bots)
+	}
+
+	// The loader refuses the merged list, so the next start would fail.
+	if w := save(`{"bots":[{"name":"dropinbot","ua_substrings":["otherbot"],"rdns_suffixes":[".other.example.net"]}]}`); w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), `"errors":[{`) {
+		t.Fatalf("name used by a drop-in: code=%d body=%s", w.Code, w.Body.String())
 	}
 }
