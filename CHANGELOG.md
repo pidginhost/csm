@@ -22,6 +22,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Account changes made by a control panel no longer raise false high alerts on the system user and group files. Alerts for replaced system files now name the process.
 - PHP cleaning keeps a template's own closing code, and leaves a file for review when malicious code would remain instead of reporting it cleaned.
 - The WP-Cron fix no longer replaces an account's cron jobs when it cannot read them. It reports a failure and changes nothing.
+- The WP-Cron fix now reports a failure and leaves WP-Cron on when installing the cron job does not finish in time.
 - Automatic database cleanup now acts on the site named in the finding when sites share a database, including secondary sites of a WordPress network.
 - CSM no longer reports WordPress sessions on a hijacked site as revoked when the database refused, and names the users who stay logged in.
 - After a crash or a full disk cuts an action log entry short, the next action stays readable in `csm actions`.

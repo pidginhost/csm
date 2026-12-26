@@ -387,7 +387,8 @@ func installUserWPCron(owner, docroot string, opts WPCronFixOptions) (bool, erro
 
 	expected := append([]byte(nil), buf.Bytes()...)
 	preRecordCrontabSelfWrite(owner, expected)
-	if _, err := cmdExec.Run("crontab", "-u", owner, tmpPath); err != nil {
+	// Run hides a timeout, and WP-Cron must stay on until the job exists.
+	if _, err := cmdExec.RunContext(context.Background(), "crontab", "-u", owner, tmpPath); err != nil {
 		forgetSelfWrites(crontabSpoolPaths(owner)...)
 		return false, fmt.Errorf("crontab install: %v", err)
 	}

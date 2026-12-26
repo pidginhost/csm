@@ -1097,10 +1097,10 @@ func TestInstallUserWPCronKeepsUnreadCrontab(t *testing.T) {
 	prevTimeout := cmdTimeout
 	t.Cleanup(func() { cmdTimeout = prevTimeout })
 	for _, tc := range []struct {
-		name, list string
-		timeout    time.Duration
-		wantErr    bool
-		want       string
+		name, list, install string
+		timeout             time.Duration
+		wantErr             bool
+		want                string
 	}{
 		{name: "no crontab yet", list: "echo 'no crontab for alice' >&2; exit 1"},
 		{name: "empty crontab", list: "exit 0"},
@@ -1108,12 +1108,13 @@ func TestInstallUserWPCronKeepsUnreadCrontab(t *testing.T) {
 		{name: "temporary failure", list: "echo 'crontab: cannot open session' >&2; exit 1", wantErr: true},
 		{name: "partial listing", list: "echo '0 3 * * * /home/alice/backup.sh'; exit 1", wantErr: true},
 		{name: "timeout", list: "exec sleep 30", timeout: 200 * time.Millisecond, wantErr: true},
+		{name: "install timeout", list: "exit 0", install: "exec sleep 30\n", timeout: 200 * time.Millisecond, wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cmdTimeout = cmp.Or(tc.timeout, prevTimeout)
 			bin := t.TempDir()
 			installed := filepath.Join(bin, "installed")
-			script := "#!/bin/sh\nif [ \"$3\" = -l ]; then\n" + tc.list + "\nexit\nfi\ncp \"$3\" '" + installed + "'\n"
+			script := "#!/bin/sh\nif [ \"$3\" = -l ]; then\n" + tc.list + "\nexit\nfi\n" + tc.install + "cp \"$3\" '" + installed + "'\n"
 			if err := os.WriteFile(filepath.Join(bin, "crontab"), []byte(script), 0o755); err != nil {
 				t.Fatal(err)
 			}
