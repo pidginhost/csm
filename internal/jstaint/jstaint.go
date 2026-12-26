@@ -80,6 +80,10 @@ const (
 	// parser error.
 	maxAnalysisDepth   = 950
 	maxPropagatedFacts = 200_000
+	// maxStateWork bounds the variables, objects, fields and facts copied,
+	// merged or walked. The largest of about 2,200 published scripts and
+	// bundles needs 100,000; a file at the limit takes one or two seconds.
+	maxStateWork = 2_000_000
 )
 
 type analysisLimitError uint8
@@ -88,6 +92,7 @@ const (
 	errAnalysisDepthLimit analysisLimitError = iota
 	errFactLimit
 	errNodeLimit
+	errWorkLimit
 )
 
 func (e analysisLimitError) Error() string {
@@ -96,6 +101,8 @@ func (e analysisLimitError) Error() string {
 		return "maximum AST recursion depth exceeded"
 	case errNodeLimit:
 		return "maximum AST node count exceeded"
+	case errWorkLimit:
+		return "maximum propagation work exceeded"
 	default:
 		return "maximum propagated fact count exceeded"
 	}
@@ -274,6 +281,8 @@ type resourceBudget struct {
 	depth int
 	facts int
 	nodes int
+	// work counts entries copied, merged or walked in abstract states.
+	work int
 }
 
 func (b *resourceBudget) enterAST() error {
@@ -334,7 +343,7 @@ func analysisErrorStatus(err error) Status {
 	switch {
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return StatusCanceled
-	case errors.Is(err, errAnalysisDepthLimit), errors.Is(err, errFactLimit), errors.Is(err, errNodeLimit):
+	case errors.Is(err, errAnalysisDepthLimit), errors.Is(err, errFactLimit), errors.Is(err, errNodeLimit), errors.Is(err, errWorkLimit):
 		return StatusResourceLimit
 	default:
 		panic(fmt.Sprintf("unexpected analyzer error: %v", err))

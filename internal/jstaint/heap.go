@@ -47,6 +47,15 @@ type value struct {
 	scheme schemeState
 }
 
+// size is the number of entries a merge or copy of v visits.
+func (v value) size() int {
+	n := len(v.scalar) + len(v.allocs)
+	for _, chain := range v.scalar {
+		n += len(chain) / 16
+	}
+	return n
+}
+
 // object is the abstract contents of one allocation: statically named fields, an
 // array-element field, and a wildcard field for writes whose key is not
 // statically known.
@@ -79,6 +88,14 @@ type object struct {
 	// clone() leaves it zero; installers set it. It is bookkeeping, not
 	// semantic state, so objectEqual and mergeObject ignore it.
 	owner uint64
+}
+
+func (o *object) size() int {
+	n := len(o.fields) + o.elem.size() + o.wild.size() + o.wildReq.size()
+	for _, v := range o.fields {
+		n += v.size()
+	}
+	return n
 }
 
 func (o *object) clone() *object {
@@ -154,6 +171,9 @@ type state struct {
 	capsShared bool
 	heapShared bool
 	continues  bool
+	// work counts the entries this analysis has copied, merged or walked.
+	// Every state of one analysis shares it.
+	work *int
 }
 
 func newState() *state {
@@ -166,6 +186,7 @@ func newState() *state {
 		capsVer:   nextMut(),
 		heapVer:   nextMut(),
 		continues: true,
+		work:      new(int),
 	}
 }
 
@@ -178,6 +199,7 @@ func (s *state) clone() *state {
 		envVer: s.envVer, capsVer: s.capsVer, heapVer: s.heapVer,
 		envShared: true, capsShared: true, heapShared: true,
 		continues: s.continues,
+		work:      s.work,
 	}
 }
 
@@ -196,6 +218,7 @@ func (s *state) ownEnv() {
 	if !s.envShared {
 		return
 	}
+	*s.work += len(s.env)
 	env := make(map[*js.Var]value, len(s.env))
 	for k, v := range s.env {
 		env[k] = v
@@ -209,6 +232,7 @@ func (s *state) ownCaptures() {
 	if !s.capsShared {
 		return
 	}
+	*s.work += len(s.captures)
 	caps := make(map[js.INode]value, len(s.captures))
 	for k, v := range s.captures {
 		caps[k] = v
@@ -222,6 +246,7 @@ func (s *state) ownHeap() {
 	if !s.heapShared {
 		return
 	}
+	*s.work += len(s.heap)
 	heap := make(map[allocID]*object, len(s.heap))
 	for k, o := range s.heap {
 		heap[k] = o
@@ -265,6 +290,7 @@ func (s *state) mutObject(id allocID) *object {
 		return nil
 	}
 	if o.owner != s.mut {
+		*s.work += len(o.fields)
 		o = o.clone()
 		o.owner = s.mut
 		s.ownHeap()
@@ -504,16 +530,18 @@ func mergeState(a, b *state) *state {
 	if a.continues && !b.continues {
 		return a.clone()
 	}
-	n := &state{mut: nextMut(), continues: a.continues || b.continues}
+	n := &state{mut: nextMut(), continues: a.continues || b.continues, work: a.work}
 	// Equal versions mean both sides still hold the identical shared map, so
 	// its self-merge is itself and the result becomes one more holder.
 	if a.envVer == b.envVer {
 		n.env, n.envVer = a.env, a.envVer
 		n.envShared, a.envShared, b.envShared = true, true, true
 	} else {
+		*n.work += len(a.env) + len(b.env)
 		n.env = make(map[*js.Var]value, len(a.env)+len(b.env))
 		n.envVer = nextMut()
 		for k, v := range a.env {
+			*n.work += v.size()
 			if bv, ok := b.env[k]; ok {
 				if merged := mergeValue(v, bv); storable(merged) {
 					n.env[k] = merged
@@ -538,9 +566,11 @@ func mergeState(a, b *state) *state {
 		n.captures, n.capsVer = a.captures, a.capsVer
 		n.capsShared, a.capsShared, b.capsShared = true, true, true
 	} else {
+		*n.work += len(a.captures) + len(b.captures)
 		n.captures = make(map[js.INode]value, len(a.captures)+len(b.captures))
 		n.capsVer = nextMut()
 		for node, v := range a.captures {
+			*n.work += v.size()
 			if bv, ok := b.captures[node]; ok {
 				n.captures[node] = mergeValue(v, bv)
 			} else {
@@ -558,6 +588,7 @@ func mergeState(a, b *state) *state {
 		n.heapShared, a.heapShared, b.heapShared = true, true, true
 		return n
 	}
+	*n.work += len(a.heap) + len(b.heap)
 	n.heap = make(map[allocID]*object, len(a.heap)+len(b.heap))
 	n.heapVer = nextMut()
 	// Objects present on one side, or pointer-identical on both, are shared
@@ -569,6 +600,7 @@ func mergeState(a, b *state) *state {
 				oa.owner = 0
 				n.heap[k] = oa
 			} else {
+				*n.work += oa.size() + ob.size()
 				m := mergeObject(oa, ob)
 				m.owner = n.mut
 				n.heap[k] = m

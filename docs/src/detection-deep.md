@@ -190,7 +190,7 @@ Classification uses content, not file extensions.
 
 PHP analysis and content rules do not provide equivalent JavaScript data-flow coverage for embedded JavaScript.
 
-A file the analyzer could not complete (oversize, parse failure, resource limit) is reported in the Warning-level `js_taint_scan_incomplete` aggregate. Its prior finding is preserved, never silently cleared.
+A file the analyzer could not complete (oversize, parse failure, too much code to follow) is reported in the Warning-level `js_taint_scan_incomplete` aggregate. Its prior finding is preserved, never silently cleared.
 
 ### Exposed files
 

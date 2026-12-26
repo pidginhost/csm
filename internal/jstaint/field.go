@@ -40,6 +40,7 @@ func (a *analysis) promoteCurrent(st *state, site int) {
 	}
 	to := allocID{site: site, summary: true}
 	if ex, ok := st.heap[to]; ok {
+		*st.work += ex.size() + cur.size()
 		st.installObject(to, mergeObject(ex, cur))
 	} else {
 		// A plain move within one state preserves whatever exclusivity the
@@ -52,6 +53,7 @@ func (a *analysis) promoteCurrent(st *state, site int) {
 }
 
 func rewriteAlloc(st *state, from, to allocID) {
+	*st.work += len(st.env) + len(st.captures) + len(st.heap)
 	for k, v := range st.env {
 		if hasAllocID(v.allocs, from) {
 			v.allocs = replaceAlloc(v.allocs, from, to)
@@ -68,6 +70,7 @@ func rewriteAlloc(st *state, from, to allocID) {
 	// which must not happen while ranging over the map being replaced.
 	var hit []allocID
 	for id, o := range st.heap {
+		*st.work += len(o.fields)
 		if objectRefersToAlloc(o, from) {
 			hit = append(hit, id)
 		}
@@ -149,6 +152,7 @@ func valueCarriesDepthZero(st *state, v value) bool {
 		if o == nil {
 			continue
 		}
+		*st.work += o.size()
 		for _, field := range o.fields {
 			if push(ref, field) {
 				return true
@@ -198,6 +202,7 @@ func resetAllocRefDepth(st *state, ids map[allocID]bool) {
 		v.allocs = refs
 		return v
 	}
+	*st.work += len(st.env) + len(st.captures) + len(st.heap)
 	for cv, v := range st.env {
 		if needsReset(v) {
 			st.setEnv(cv, reset(v))
@@ -212,6 +217,7 @@ func resetAllocRefDepth(st *state, ids map[allocID]bool) {
 	// which must not happen while ranging over the map being replaced.
 	var hit []allocID
 	for id, o := range st.heap {
+		*st.work += len(o.fields)
 		if objectNeedsDepthReset(o, needsReset) {
 			hit = append(hit, id)
 		}
@@ -287,6 +293,7 @@ func (a *analysis) writeField(st *state, recv value, key fieldKey, rhs value) {
 				o.weakElem(rhs, strong && !id.summary)
 			}
 		default:
+			*st.work += o.size() + len(o.fields)*rhs.size()
 			o.writeWild(rhs, strong && !id.summary)
 		}
 	}
@@ -353,6 +360,9 @@ func (a *analysis) readField(st *state, recv value, key fieldKey) value {
 			definiteAlloc = false
 			definiteField = false
 			continue
+		}
+		if key.kind == fieldWild {
+			*st.work += o.size()
 		}
 		fv, definite := getField(o, key)
 		fv = applyRefDepth(fv, ref)
@@ -483,6 +493,7 @@ func (a *analysis) walkStringify(st *state, root allocRef) (taintSet, bool) {
 		}
 		var values []stringifySlot
 		if o := st.heap[ref.id]; o != nil {
+			*st.work += o.size()
 			values = stringifyValues(o, ref)
 		}
 		nodes[ref] = values
@@ -613,6 +624,7 @@ func (a *analysis) serializeArray(st *state, v value) taintSet {
 		if o == nil || !o.array {
 			continue
 		}
+		*st.work += o.size()
 		for _, aid := range arrayNeighbors(o, ref, func(ts taintSet) { out = mergeTaint(out, ts) }) {
 			if !done[aid] {
 				stack = append(stack, aid)

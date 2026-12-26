@@ -2,6 +2,7 @@ package jstaint
 
 import (
 	"context"
+	"slices"
 	"sort"
 
 	"github.com/tdewolff/parse/v2/js"
@@ -120,7 +121,7 @@ func taintPass(ctx context.Context, ast *js.AST, budget *resourceBudget) ([]Resu
 func (a *analysis) analyzeReachable(ast *js.AST, roots []rootSite) {
 	// The top level runs once with a clean published state, so a request that runs
 	// before any event cannot observe a taint a later handler produces.
-	top := newState()
+	top := a.newState()
 	top = a.analyzeBlock(&ast.BlockStmt, top)
 	if !a.alive() {
 		return
@@ -160,6 +161,13 @@ func (a *analysis) analyzeReachable(ast *js.AST, roots []rootSite) {
 			return
 		}
 	}
+}
+
+// newState returns an empty state whose copies count against the budget.
+func (a *analysis) newState() *state {
+	st := newState()
+	st.work = &a.budget.work
+	return st
 }
 
 // popReturnExits closes the current function-flow frame. Explicit return states
@@ -206,27 +214,15 @@ func lessResult(x, y Result) bool {
 	if x.Source != y.Source {
 		return x.Source < y.Source
 	}
-	xv, yv := joinChain(x.Via), joinChain(y.Via)
-	if xv != yv {
-		return xv < yv
+	if c := slices.Compare(x.Via, y.Via); c != 0 {
+		return c < 0
 	}
 	return x.Sink < y.Sink
 }
 
-func joinChain(c []string) string {
-	out := ""
-	for i, s := range c {
-		if i != 0 {
-			out += "\x00"
-		}
-		out += s
-	}
-	return out
-}
-
 // record inserts a source-to-sink flow, keeping the shortest via chain when a
 // route to the same endpoints already exists. Ties break lexicographically by
-// the joined via names so output does not depend on map iteration order.
+// the via names so output does not depend on map iteration order.
 func (a *analysis) record(ts taintSet, sink js.INode, arg int, sinkText string) {
 	for fact, chain := range ts {
 		if !a.alive() {
@@ -251,7 +247,7 @@ func shorterChain(cand, existing []string) bool {
 	if len(cand) != len(existing) {
 		return len(cand) < len(existing)
 	}
-	return joinChain(cand) < joinChain(existing)
+	return slices.Compare(cand, existing) < 0
 }
 
 func (a *analysis) fact() bool {
@@ -271,6 +267,10 @@ func (a *analysis) alive() bool {
 	}
 	if err := a.ctx.Err(); err != nil {
 		a.err = err
+		return false
+	}
+	if a.budget.work > maxStateWork {
+		a.err = errWorkLimit
 		return false
 	}
 	return true
