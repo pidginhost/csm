@@ -30,6 +30,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - On cPanel hosts, spam learning now forgets folders of deleted mailboxes and accounts after 90 days, which frees their share of the message limit.
 - On Postfix hosts, antispam changes now apply with a long `exempt` list. `csm validate` warns when the list is too long to apply.
 - On Postfix hosts, the rspamd outage alert now says whether mail may be delivered unfiltered, deferred, rejected or held.
+- `csm antispam learn --status` no longer lists deferred requests as unfinished; look one up by its ID.
 
 ## [4.24.0] - 2026-12-26
 

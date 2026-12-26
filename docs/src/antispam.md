@@ -1309,7 +1309,7 @@ If the daemon's deadline expires after it reserves the file, the reply shows the
 
 #### Checking a request
 
-`csm antispam learn --status <request-id>` shows what the daemon recorded for a request, including clusters still publishing and their phase. Without an ID it lists the requests that are not finished.
+`csm antispam learn --status <request-id>` shows what the daemon recorded for a request, including clusters still publishing and their phase. Without an ID it lists the requests that are not finished. A `deferred` request changed nothing and appears only when you ask for its ID.
 
 Status only reads the ledger. It works with learning disabled or in observe mode.
 
