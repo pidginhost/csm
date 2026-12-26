@@ -13,6 +13,7 @@ func FuzzSpoolMessage(f *testing.F) {
 	f.Add([]byte(envelope+eximHdr(' ', "Content-Type: application/zip; name=a.zip")+eximHdr(' ', "Content-Transfer-Encoding: base64")), []byte("id-D\nUEsDBAo="))
 	f.Add([]byte(envelope+eximHdr('*', "Subject: gone")+"\tfold\n"+eximHdr(' ', "Subject: here")), []byte("id-D\n"))
 	f.Add([]byte(mixed), []byte("--b\r\n--b\r\n\r\n"))
+	f.Add([]byte(envelope+eximHdr(' ', "Content-Type: multipart/mixed; x; boundary=b; boundary=c")), []byte("--b\r\n\r\n--b--\r\n"))
 	f.Add([]byte("id-H\n"), []byte{})
 	f.Fuzz(func(t *testing.T, header, body []byte) {
 		dir := t.TempDir()

@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"mime"
 	"mime/multipart"
 	"net/textproto"
 	"os"
@@ -185,15 +184,15 @@ func parseSpool(header, body io.ReaderAt, bodyMarker string, limits Limits) (*Ex
 		ct = "text/plain"
 	}
 
-	mediaType, params, parseErr := mime.ParseMediaType(ct)
-	if parseErr != nil {
-		// Unparseable content type - treat as plain text, no attachments
-		return result, nil //nolint:nilerr // fail-open by design
+	mediaType, params := parseContentType(ct, result)
+	if mediaType == "" {
+		return result, nil
 	}
 
 	if strings.HasPrefix(mediaType, "multipart/") {
 		boundary := params["boundary"]
 		if boundary == "" {
+			markPartial(result, noBoundaryReason)
 			return result, nil
 		}
 		var totalSize int64
@@ -238,9 +237,8 @@ func parseSpool(header, body io.ReaderAt, bodyMarker string, limits Limits) (*Ex
 						// filename, so a disposition-named archive is unpacked.
 						rawFilename := params["name"]
 						if rawFilename == "" {
-							if _, dparams, err := mime.ParseMediaType(hdrs.Get("Content-Disposition")); err == nil {
-								rawFilename = dparams["filename"]
-							}
+							_, dparams := parseMediaHeader(hdrs.Get("Content-Disposition"), result)
+							rawFilename = dparams["filename"]
 						}
 						if rawFilename == "" {
 							rawFilename = "attachment"
@@ -312,6 +310,8 @@ func readBodyLimited(r io.ReaderAt, limit int64) ([]byte, bool, error) {
 	}
 	return data, false, nil
 }
+
+const noBoundaryReason = "multipart message has no usable boundary"
 
 func markPartial(result *ExtractionResult, reason string) {
 	result.Partial = true
@@ -598,17 +598,20 @@ func extractMultipartNested(r io.Reader, boundary string, limits Limits, result 
 		if ct == "" {
 			ct = "text/plain"
 		}
-		mediaType, params, _ := mime.ParseMediaType(ct)
+		mediaType, params := parseContentType(ct, result)
 
 		cte := strings.ToLower(part.Header.Get("Content-Transfer-Encoding"))
 
 		// Recurse into nested multipart. RFC 2045 forbids encoding a
 		// multipart body, but a sender can still do it, so decode first.
 		if strings.HasPrefix(mediaType, "multipart/") {
-			if b := params["boundary"]; b != "" {
-				// Failure within one wrapper must not hide its outer siblings.
-				extractEncodedMultipart(part, cte, b, limits, result, totalSize, depth, mimeDepth+1)
+			b := params["boundary"]
+			if b == "" {
+				markPartial(result, noBoundaryReason)
+				continue
 			}
+			// Failure within one wrapper must not hide its outer siblings.
+			extractEncodedMultipart(part, cte, b, limits, result, totalSize, depth, mimeDepth+1)
 			continue
 		}
 
@@ -618,7 +621,7 @@ func extractMultipartNested(r io.Reader, boundary string, limits Limits, result 
 		if filename == "" {
 			// Try Content-Disposition filename param
 			if disp != "" {
-				_, dparams, _ := mime.ParseMediaType(disp)
+				_, dparams := parseMediaHeader(disp, result)
 				filename = dparams["filename"]
 			}
 		}

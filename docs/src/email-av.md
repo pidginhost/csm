@@ -140,6 +140,7 @@ The sections below are reference material for edge cases of attachment scanning 
 - Ambiguous base64 is scanned under quartet and alphabet-only interpretations. A valid padded prefix is scanned separately when data follows it.
 - At most 16 additional interpretations are scanned per message.
 - If decoding or multipart parsing reports an error, recovered content and later attachments are still scanned, and the message is reported as incompletely scanned.
+- A malformed parameter in a message header does not stop extraction. If the content type or the multipart boundary cannot be read, or names conflict, the message is reported as incompletely scanned.
 - Extraction size and MIME nesting limits still apply.
 
 ### Where release can put a message
