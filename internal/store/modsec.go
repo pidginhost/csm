@@ -138,37 +138,129 @@ func hourBucket(t time.Time) string {
 	return fmt.Sprintf("%04d%02d%02d%02d", t.Year(), t.Month(), t.Day(), t.Hour())
 }
 
-// IncrModSecRuleHit increments the hit counter for a rule ID in the current hour bucket.
+// maxPendingModSecRules is the size of CSM's own rule range.
+const maxPendingModSecRules = 1000
+
+// modSecHitWriteDelay is how long a hit may wait in memory; a crash loses at
+// most that much. A variable for tests.
+var modSecHitWriteDelay = 30 * time.Second
+
+// IncrModSecRuleHit counts one hit of a rule in its hour bucket. Counts reach
+// the disk in batches: a client can trigger a rule many times a second, and a
+// transaction for each would hold up every other writer.
 func (db *DB) IncrModSecRuleHit(ruleID int, timestamp time.Time) {
-	key := modsecHitKey(modsec.CanonicalRuleID(ruleID))
-	bucket := hourBucket(timestamp)
+	ruleID = modsec.CanonicalRuleID(ruleID)
+	hit := ruleHitData{Buckets: map[string]int{hourBucket(timestamp): 1}, LastHit: timestamp}
+	for {
+		added, flush := db.addModSecHits(ruleID, hit)
+		if !flush {
+			return
+		}
+		err := db.FlushModSecRuleHits()
+		if added || err != nil {
+			return
+		}
+		// Another caller filled the batch first. Try the new batch.
+	}
+}
 
-	_ = db.bolt.Update(func(tx *bolt.Tx) error {
+// addModSecHits adds counts to the pending ones and makes sure a write is due.
+// Only a new rule can trigger a flush, even when a failed write left a full batch.
+func (db *DB) addModSecHits(ruleID int, hits ruleHitData) (added, flush bool) {
+	db.modSecHitsMu.Lock()
+	defer db.modSecHitsMu.Unlock()
+	if db.modSecHitsClosed {
+		return false, false
+	}
+	pending, held := db.modSecHits[ruleID]
+	if !held && len(db.modSecHits) >= maxPendingModSecRules {
+		return false, true
+	}
+	if db.modSecHits == nil {
+		db.modSecHits = make(map[int]ruleHitData)
+	}
+	pending.add(hits)
+	db.modSecHits[ruleID] = pending
+	if db.modSecHitsTimer == nil {
+		db.modSecHitsTimer = time.AfterFunc(modSecHitWriteDelay, func() { _ = db.FlushModSecRuleHits() })
+	}
+	return true, !held && len(db.modSecHits) == maxPendingModSecRules
+}
+
+func (d *ruleHitData) add(more ruleHitData) {
+	if d.Buckets == nil {
+		d.Buckets = make(map[string]int)
+	}
+	for bucket, count := range more.Buckets {
+		d.Buckets[bucket] += count
+	}
+	if more.LastHit.After(d.LastHit) {
+		d.LastHit = more.LastHit
+	}
+}
+
+// FlushModSecRuleHits writes the pending counts in one transaction. Counts it
+// cannot write stay pending for the next try.
+func (db *DB) FlushModSecRuleHits() error {
+	return db.flushModSecRuleHits(false)
+}
+
+func (db *DB) flushModSecRuleHits(closing bool) error {
+	db.modSecFlushMu.Lock()
+	defer db.modSecFlushMu.Unlock()
+
+	db.modSecHitsMu.Lock()
+	// Seal the final batch before releasing the counter lock. A prior
+	// failed flush has already put its hits back under modSecFlushMu.
+	if closing {
+		db.modSecHitsClosed = true
+	}
+	hits := db.modSecHits
+	db.modSecHits = nil
+	if db.modSecHitsTimer != nil {
+		db.modSecHitsTimer.Stop()
+		db.modSecHitsTimer = nil
+	}
+	db.modSecHitsMu.Unlock()
+	if len(hits) == 0 {
+		return nil
+	}
+
+	err := db.bolt.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket([]byte("meta"))
-		var data ruleHitData
-		if v := b.Get([]byte(key)); v != nil {
-			if json.Unmarshal(v, &data) != nil {
-				data = ruleHitData{Buckets: make(map[string]int)}
+		for ruleID, pending := range hits {
+			key := []byte(modsecHitKey(ruleID))
+			var data ruleHitData
+			if json.Unmarshal(b.Get(key), &data) != nil {
+				data = ruleHitData{} // no row yet, or an unreadable one
 			}
-		} else {
-			data = ruleHitData{Buckets: make(map[string]int)}
+			data.add(pending)
+			val, err := json.Marshal(data)
+			if err != nil {
+				return err
+			}
+			if err := b.Put(key, val); err != nil {
+				return err
+			}
 		}
-
-		data.Buckets[bucket]++
-		data.LastHit = timestamp
-
-		val, err := json.Marshal(data)
-		if err != nil {
-			return err
-		}
-		return b.Put([]byte(key), val)
+		return nil
 	})
+	if err != nil { // does nothing once closed
+		for ruleID, pending := range hits {
+			db.addModSecHits(ruleID, pending)
+		}
+	}
+	return err
 }
 
 // GetModSecRuleHits returns hit counts and last-hit timestamps for all rules
 // within the last 24 hours. Prunes buckets older than 24h.
 // Note: hourly bucket granularity means the window is 24h +/- 1h at boundaries.
 func (db *DB) GetModSecRuleHits() map[int]RuleHitStats {
+	// Without a write in between, a hit is either on disk or pending.
+	db.modSecFlushMu.Lock()
+	defer db.modSecFlushMu.Unlock()
+
 	result := make(map[int]RuleHitStats)
 	cutoff := time.Now().Add(-24 * time.Hour)
 	cutoffBucket := hourBucket(cutoff)
@@ -227,6 +319,24 @@ func (db *DB) GetModSecRuleHits() map[int]RuleHitStats {
 		}
 		return nil
 	})
+
+	db.modSecHitsMu.Lock()
+	for ruleID, pending := range db.modSecHits {
+		stats := result[ruleID]
+		for bucket, count := range pending.Buckets {
+			if bucket >= cutoffBucket {
+				stats.Hits += count
+			}
+		}
+		if stats.Hits == 0 {
+			continue
+		}
+		if pending.LastHit.After(stats.LastHit) {
+			stats.LastHit = pending.LastHit
+		}
+		result[ruleID] = stats
+	}
+	db.modSecHitsMu.Unlock()
 
 	if len(toPrune) == 0 {
 		return result
