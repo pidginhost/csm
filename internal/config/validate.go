@@ -972,6 +972,14 @@ func validateWarnings(cfg *Config) []ValidationResult {
 		}
 	}
 
+	// Never an error: old configs must start, and Settings cannot edit the
+	// list, so refusing there would only block unrelated detection edits.
+	if cfg.BPFEnforcement.Enabled && cfg.BPFEnforcement.DirectSMTPEgress {
+		if _, ignored := cfg.SMTPEnforcePorts(); len(ignored) > 0 {
+			results = append(results, ValidationResult{"warn", "detection.direct_smtp_egress.ports", fmt.Sprintf("the kernel can deny at most %d ports; connections to %v are reported but not denied", MaxSMTPEnforcePorts, ignored)})
+		}
+	}
+
 	// GeoIP credentials set but auto_update explicitly false
 	if cfg.GeoIP.AccountID != "" && cfg.GeoIP.LicenseKey != "" {
 		if cfg.GeoIP.AutoUpdate != nil && !*cfg.GeoIP.AutoUpdate {

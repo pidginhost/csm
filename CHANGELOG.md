@@ -23,6 +23,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Account changes made by a control panel no longer raise false high alerts on the system user and group files. Alerts for replaced system files now name the process.
 - Reloading CSM now turns kernel blocking of direct SMTP on or off. Before, the change waited for a restart while status reported it as active.
 - When kernel blocking of direct SMTP cannot be fully set up, CSM now turns it off, logs an error and no longer reports it as active.
+- CSM now warns when the direct SMTP port list is longer than the kernel can block, and names the ports it only reports.
 - Reloading CSM now turns the automatic kill for kernel crypto socket use on or off without a restart.
 - Changing a live monitor's backend, poll interval or dropper settings now reports that a restart is needed. Before, a reload accepted the change without applying it.
 - Renaming a large directory outside every site, such as a backup rotation, no longer raises a high alert about an unfinished directory check.

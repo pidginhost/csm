@@ -30,6 +30,8 @@ bpf_enforcement:
 - `detection.connection_tracker_backend` is `auto` or `bpf`.
 - `detection.direct_smtp_egress.backend` is `auto` or `bpf`.
 
+The kernel denies the first 16 distinct ports in `detection.direct_smtp_egress.ports`. Connections to any further port are still reported, but not denied. CSM names those ports in a warning at startup and in `csm validate`.
+
 ## Dry-run precedence
 
 Three independent dry_run knobs interact:

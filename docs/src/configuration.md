@@ -1559,7 +1559,7 @@ A corrupt record never authorizes a fallback to a full rehash. A successful star
 
 ## detection.direct_smtp_egress
 
-The direct SMTP detector's `backend` accepts `auto`, `bpf`, `legacy` or `none`. `ports` must contain TCP ports in the 1-65535 range. See [Direct SMTP egress](direct-smtp-egress.md).
+The direct SMTP detector's `backend` accepts `auto`, `bpf`, `legacy` or `none`. `ports` must contain TCP ports in the 1-65535 range. Kernel denial covers the first 16 distinct ports. See [Direct SMTP egress](direct-smtp-egress.md).
 
 ## kernel_mitigations
 

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -1680,6 +1681,24 @@ func (c *Config) DirectSMTPEgressDryRunEnabled() bool {
 		return true
 	}
 	return *c.Detection.DirectSMTPEgress.DryRun
+}
+
+// MaxSMTPEnforcePorts is the size of the kernel's protected_ports table.
+const MaxSMTPEnforcePorts = 16
+
+// SMTPEnforcePorts splits the distinct direct SMTP ports, in config order,
+// into those the kernel can deny and those past its limit.
+func (c *Config) SMTPEnforcePorts() (enforced, ignored []int) {
+	for _, port := range c.Detection.DirectSMTPEgress.Ports {
+		switch {
+		case slices.Contains(enforced, port) || slices.Contains(ignored, port):
+		case len(enforced) < MaxSMTPEnforcePorts:
+			enforced = append(enforced, port)
+		default:
+			ignored = append(ignored, port)
+		}
+	}
+	return enforced, ignored
 }
 
 // BPFEnforcementDryRunEnabled reports the YAML-level dry-run state for
