@@ -9,9 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/pidginhost/csm/internal/config"
@@ -80,18 +82,15 @@ func SendWebhook(cfg *config.Config, subject, body string) error {
 		return fmt.Errorf("no webhook URL configured")
 	}
 
+	contentType := "application/json"
 	var payload []byte
 	var err error
 
 	switch cfg.Alerts.Webhook.Type {
 	case "slack":
-		payload, err = json.Marshal(map[string]string{
-			"text": fmt.Sprintf("*%s*\n```\n%s\n```", subject, body),
-		})
+		payload, err = json.Marshal(map[string]string{"text": slackText(subject, body)})
 	case "discord":
-		payload, err = json.Marshal(map[string]string{
-			"content": fmt.Sprintf("**%s**\n```\n%s\n```", subject, body),
-		})
+		contentType, payload, err = discordMessage(subject, body)
 	default:
 		payload, err = json.Marshal(map[string]string{
 			"subject": subject,
@@ -102,7 +101,63 @@ func SendWebhook(cfg *config.Config, subject, body string) error {
 		return fmt.Errorf("marshaling webhook payload: %w", err)
 	}
 
-	return postWebhook(endpoint, "application/json", payload)
+	return postWebhook(endpoint, contentType, payload)
+}
+
+// Chat services limit a message in characters. Counting bytes is never lower.
+const (
+	slackTextLimit      = 40000
+	discordContentLimit = 2000
+	discordFileLimit    = 8 << 20
+)
+
+// slackText escapes what Slack parses, so finding text cannot mention people
+// or add links.
+func slackText(subject, body string) string {
+	escape := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace
+	text, _ := codeBlock("*"+escape(subject)+"*", escape(body), "Text cut. The CSM Web UI has all findings.", slackTextLimit)
+	return text
+}
+
+// discordMessage sends text over the message limit as an attached file, with
+// its start in the message. Several messages could hit the rate limit halfway.
+func discordMessage(subject, body string) (contentType string, payload []byte, err error) {
+	content, cut := codeBlock("**"+subject+"**", body, "Text cut. See the attached file.", discordContentLimit)
+	message, err := json.Marshal(map[string]any{
+		"content":          content,
+		"allowed_mentions": map[string][]string{"parse": {}},
+	})
+	if err != nil || !cut {
+		return "application/json", message, err
+	}
+	var form bytes.Buffer
+	w := multipart.NewWriter(&form)
+	if err = w.WriteField("payload_json", string(message)); err != nil {
+		return "", nil, err
+	}
+	file, err := w.CreateFormFile("files[0]", "csm-alert.txt")
+	if err != nil {
+		return "", nil, err
+	}
+	if _, err = io.WriteString(file, body[:min(len(body), discordFileLimit)]); err != nil {
+		return "", nil, err
+	}
+	if err = w.Close(); err != nil {
+		return "", nil, err
+	}
+	return w.FormDataContentType(), form.Bytes(), nil
+}
+
+// codeBlock puts body in a code block it cannot close. A message over limit
+// bytes loses the end of body and closes with notice.
+func codeBlock(title, body, notice string, limit int) (text string, cut bool) {
+	title += "\n```\n"
+	body = strings.ReplaceAll(body, "```", "'''")
+	if len(title)+len(body)+len("\n```") <= limit {
+		return title + body + "\n```", false
+	}
+	room := max(0, limit-len(title)-len("\n```\n")-len(notice))
+	return title + strings.ToValidUTF8(body[:min(len(body), room)], "") + "\n```\n" + notice, true
 }
 
 func postWebhook(endpoint, contentType string, body []byte) error {
