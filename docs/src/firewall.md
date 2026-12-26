@@ -772,6 +772,8 @@ This section is reference material: exact rules, edge cases and rare failure mod
 
 Removing one allow source preserves any other active source for that address. Threat-page allows keep the Whitelist label. The action log records the Web UI as the actor.
 
+Every 10 minutes, CSM removes expired temporary allows and timed range blocks from the firewall. Other firewall changes in between do not affect this.
+
 ### How ranges are merged
 
 CSM merges overlapping, nested, duplicate and adjacent ranges for the kernel, including IPv4 and IPv6 ranges ending at the last address. This applies to the infrastructure, country, Cloudflare, DoS exemption and blocked subnet sets.

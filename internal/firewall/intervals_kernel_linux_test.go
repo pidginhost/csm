@@ -338,3 +338,36 @@ func TestKernelPartiallyOverlappingIntervals(t *testing.T) {
 		}
 	}
 }
+
+func TestKernelCleanupFindsExpiredRowsAfterUnrelatedChange(t *testing.T) {
+	isolatedFirewallNamespace(t)
+	e, err := NewEngine(&FirewallConfig{Enabled: true}, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Apply(); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.TempAllowIP("192.0.2.10", "contractor", SourceCLI, 50*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.BlockSubnet("198.51.100.0/24", "manual", 50*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if err := e.UnblockIP("203.0.113.9"); err != nil {
+		t.Fatal(err)
+	}
+	// Removing an expired allow by hand leaves cleanup nothing to delete.
+	if err := e.RemoveAllowIP("192.0.2.10"); err != nil {
+		t.Fatal(err)
+	}
+	if a, s := e.CleanExpiredAllows(), e.CleanExpiredSubnets(); a != 1 || s != 1 {
+		t.Fatalf("cleanup removed %d allows and %d ranges, want one of each", a, s)
+	}
+	for _, set := range []*nftables.Set{e.setAllowed, e.setBlockedNet} {
+		if elements, err := e.conn.GetSetElements(set); err != nil || len(elements) != 0 {
+			t.Fatalf("%s holds %d elements (%v), want none", set.Name, len(elements), err)
+		}
+	}
+}

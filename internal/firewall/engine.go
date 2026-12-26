@@ -183,6 +183,11 @@ type Engine struct {
 	expiryClock func() time.Time
 	expiryScans uint64
 
+	// expiredRows holds the allow and range rows expiry dropped from
+	// stateCache. Their kernel elements have no timeout, so saveState keeps
+	// the rows on disk until cleanup has removed the elements.
+	expiredRows FirewallState
+
 	// lease is the last reading of the clock that turns absolute expiries
 	// into kernel timeouts (lease_clock_linux.go). leaseClock, when
 	// non-nil, samples the wall and elapsed clocks so tests can step one
@@ -3904,6 +3909,7 @@ func (e *Engine) CleanExpiredAllows() int {
 	for ip := range expiredIPs {
 		removeIPs = append(removeIPs, ip)
 	}
+	e.expiredRows = FirewallState{}
 	if err := e.commitAllowedRemovals(prior, next, removeIPs, ActionRequest{Operation: "temp_allow_expired", Target: "*", Actor: "daemon", Source: SourceSystem}); err != nil {
 		for _, entry := range expired {
 			if e.lifecycle == nil {
@@ -3943,6 +3949,7 @@ func (e *Engine) CleanExpiredSubnets() int {
 		return 0
 	}
 	next.BlockedNet = active
+	e.expiredRows = FirewallState{}
 	if err := e.updateSubnetMutation(prior, next, ActionRequest{Operation: "temp_subnet_expired", Target: "*", Actor: "daemon", Source: SourceSystem}, nil); err != nil {
 		for _, entry := range expired {
 			if e.lifecycle == nil {
@@ -5087,16 +5094,29 @@ func (e *Engine) applyExpiryAtLocked(now time.Time) {
 		return
 	}
 	e.expiryScans++
+	if e.expiryDue.state != s {
+		e.expiredRows = FirewallState{}
+	}
 	changed := false
 	if pruned, dropped := pruneBlocked(s.Blocked, now); dropped {
 		s.Blocked = pruned
 		changed = true
 	}
 	if pruned, dropped := pruneBlockedNet(s.BlockedNet, now); dropped {
+		for _, entry := range s.BlockedNet {
+			if entry.ActionID == "" && !entry.ExpiresAt.IsZero() && !entry.ExpiresAt.After(now) {
+				e.expiredRows.BlockedNet = append(e.expiredRows.BlockedNet, entry)
+			}
+		}
 		s.BlockedNet = pruned
 		changed = true
 	}
 	if pruned, dropped := pruneAllowed(s.Allowed, now); dropped {
+		for _, entry := range s.Allowed {
+			if !entry.ExpiresAt.IsZero() && !entry.ExpiresAt.After(now) {
+				e.expiredRows.Allowed = append(e.expiredRows.Allowed, entry)
+			}
+		}
 		s.Allowed = pruned
 		changed = true
 	}
@@ -5319,9 +5339,29 @@ func (e *Engine) saveState(s *FirewallState) error {
 		return e.stateAsideErr
 	}
 	state := copyFirewallState(*s)
+	e.keepExpiredRowsLocked(&state)
 	e.overlayUnverifiedBlockActionsLocked(&state)
 	normalizeFirewallStateIPs(&state)
 	return e.writeStateLocked(state)
+}
+
+// keepExpiredRowsLocked adds back the expired rows that state neither holds
+// nor replaces. Cleanup clears expiredRows first, as it saves complete rows.
+func (e *Engine) keepExpiredRowsLocked(state *FirewallState) {
+	for _, row := range e.expiredRows.Allowed {
+		if !slices.ContainsFunc(state.Allowed, func(kept AllowedEntry) bool {
+			return kept.Source == row.Source && sameIPString(kept.IP, row.IP)
+		}) {
+			state.Allowed = append(state.Allowed, row)
+		}
+	}
+	for _, row := range e.expiredRows.BlockedNet {
+		if !slices.ContainsFunc(state.BlockedNet, func(kept SubnetEntry) bool {
+			return kept.ActionID == "" && kept.CIDR == row.CIDR
+		}) {
+			state.BlockedNet = append(state.BlockedNet, row)
+		}
+	}
 }
 
 // writeStateLocked persists a prepared state without merging rows. Callers
