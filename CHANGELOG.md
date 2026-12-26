@@ -25,6 +25,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - The WP-Cron fix now reports a failure and leaves WP-Cron on when installing the cron job does not finish in time.
 - Automatic database cleanup now acts on the site named in the finding when sites share a database, including secondary sites of a WordPress network.
 - CSM no longer reports WordPress sessions on a hijacked site as revoked when the database refused, and names the users who stay logged in.
+- CSM now reports when it cannot read the login sessions of a compromised WordPress site, instead of saying nothing.
 - After a crash or a full disk cuts an action log entry short, the next action stays readable in `csm actions`.
 - `csm db-clean --revoke-user` now counts every open session of the user, not only the first.
 

@@ -211,3 +211,84 @@ func TestDBResponseReportsSessionsItCouldNotRevoke(t *testing.T) {
 		})
 	}
 }
+
+// A session list CSM cannot read may name an attacker who stays logged in.
+func TestDBResponseReportsSessionsItCouldNotList(t *testing.T) {
+	const (
+		first  = "/home/alice/public_html/old/wp-config.php"
+		second = "/home/alice/public_html/wp-config.php"
+	)
+	current := sharedDatabaseConfig("wp_", "current", "")
+	noSessions := sharedDatabaseConfig("wp_", "no-sessions", "")
+	stale := sharedDatabaseConfig("wp_", "stale", "")
+	for _, tc := range []struct {
+		name     string
+		installs map[string]string
+		clean    bool
+		want     int
+	}{
+		{"sessions read", map[string]string{second: current}, true, 0},
+		{"session list refused", map[string]string{second: noSessions}, true, 1},
+		{"session list refused, cleanup muted", map[string]string{second: noSessions}, false, 1},
+		{"old copy tried first", map[string]string{first: stale, second: current}, true, 0},
+		{"old copy tried last", map[string]string{first: current, second: stale}, true, 0},
+	} {
+		for _, check := range []string{"db_siteurl_hijack", "db_options_injection"} {
+			t.Run(tc.name+"/"+check, func(t *testing.T) {
+				withDatabaseCoverageInstalls(t, tc.installs, nil)
+				mysqlclient.SetPerAccountQueryForTest(func(_ context.Context, creds mysqlclient.Creds, query string, _ ...any) ([]string, error) {
+					if creds.Password == "stale" {
+						return nil, errors.New("access denied")
+					}
+					switch {
+					case strings.HasPrefix(query, "SELECT option_value"):
+						return []string{sharedDatabaseScript}, nil
+					case creds.Password == "no-sessions":
+						return nil, context.DeadlineExceeded
+					case strings.HasPrefix(query, "SELECT user_id, meta_value"):
+						return []string{"1\t" + sharedDatabaseSession}, nil
+					}
+					return nil, nil
+				})
+				t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
+				withOptionExec(t, func(string, []any) (int64, error) { return 1, nil })
+				f := alert.Finding{
+					Check: check, Message: "WordPress database compromise (account: alice)",
+					Details: "Database: alice_db\nTable prefix: wp_\nOption: widget_text\nsiteurl = " + sharedDatabaseScript,
+				}
+				handle := handleSiteurlHijack
+				if check == "db_options_injection" {
+					handle = handleMaliciousOption
+				}
+				got := 0
+				for _, action := range handle(&config.Config{}, f, tc.clean) {
+					if strings.Contains(action.Message, "could not read the WordPress sessions") {
+						got++
+					}
+				}
+				if got != tc.want {
+					t.Fatalf("session read failures = %d, want %d", got, tc.want)
+				}
+			})
+		}
+	}
+}
+
+// With no copy of a site readable, nothing says its sessions were handled.
+func TestDBResponseReportsAnUnreachableHijackedSite(t *testing.T) {
+	withDatabaseCoverageInstalls(t, map[string]string{
+		"/home/alice/public_html/old/wp-config.php": sharedDatabaseConfig("wp_", "stale", ""),
+		"/home/alice/public_html/wp-config.php":     sharedDatabaseConfig("wp_", "older", ""),
+	}, nil)
+	mysqlclient.SetPerAccountQueryForTest(func(context.Context, mysqlclient.Creds, string, ...any) ([]string, error) {
+		return nil, errors.New("access denied")
+	})
+	t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
+	actions := handleSiteurlHijack(&config.Config{}, alert.Finding{
+		Check: "db_siteurl_hijack", Message: "WordPress siteurl contains malicious code (account: alice)",
+		Details: "Database: alice_db\nTable prefix: wp_\nsiteurl = " + sharedDatabaseScript,
+	}, true)
+	if len(actions) != 1 || !strings.Contains(actions[0].Message, "could not read the WordPress sessions") {
+		t.Fatalf("actions = %+v, want one read failure", actions)
+	}
+}

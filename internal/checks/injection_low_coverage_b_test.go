@@ -1020,7 +1020,7 @@ func TestExtractSuspiciousSessionIPs_FiltersPrivateAndInfra(t *testing.T) {
 
 	creds := wpDBCreds{dbName: "sessdb", dbUser: "u", dbPass: "p", dbHost: "localhost", tablePrefix: "wp_"}
 	infraIPs := []string{"198.51.100.42"}
-	ips := extractSuspiciousSessionIPs(creds, "wp_", infraIPs)
+	ips, _ := extractSuspiciousSessionIPs(creds, "wp_", infraIPs)
 
 	if len(ips) != 1 {
 		t.Fatalf("expected 1 suspicious IP, got %d: %v", len(ips), ips)
@@ -1037,7 +1037,7 @@ func TestExtractSuspiciousSessionIPs_EmptyResults(t *testing.T) {
 		},
 	})
 	creds := wpDBCreds{dbName: "db", dbUser: "u", dbPass: "p", dbHost: "localhost"}
-	ips := extractSuspiciousSessionIPs(creds, "wp_", nil)
+	ips, _ := extractSuspiciousSessionIPs(creds, "wp_", nil)
 	if len(ips) != 0 {
 		t.Errorf("expected 0, got %v", ips)
 	}
@@ -1052,7 +1052,7 @@ func TestExtractSuspiciousSessionIPs_DeduplicatesIPs(t *testing.T) {
 		},
 	})
 	creds := wpDBCreds{dbName: "db", dbUser: "u", dbPass: "p", dbHost: "localhost"}
-	ips := extractSuspiciousSessionIPs(creds, "wp_", nil)
+	ips, _ := extractSuspiciousSessionIPs(creds, "wp_", nil)
 	if len(ips) != 1 {
 		t.Errorf("should deduplicate, got %d: %v", len(ips), ips)
 	}
@@ -1077,7 +1077,7 @@ func TestRevokeCompromisedSessions_OnlySuspicious(t *testing.T) {
 		},
 	})
 	creds := wpDBCreds{dbName: "revdb", dbUser: "u", dbPass: "p", dbHost: "localhost"}
-	revoked, _ := revokeCompromisedSessions(creds, "wp_", nil)
+	revoked, _, _ := revokeCompromisedSessions(creds, "wp_", nil)
 	if revoked != 1 {
 		t.Errorf("expected 1 revoked, got %d", revoked)
 	}
@@ -1090,7 +1090,7 @@ func TestRevokeCompromisedSessions_NoSuspicious(t *testing.T) {
 		},
 	})
 	creds := wpDBCreds{dbName: "revdb2", dbUser: "u", dbPass: "p", dbHost: "localhost"}
-	revoked, _ := revokeCompromisedSessions(creds, "wp_", nil)
+	revoked, _, _ := revokeCompromisedSessions(creds, "wp_", nil)
 	if revoked != 0 {
 		t.Errorf("expected 0, got %d", revoked)
 	}
@@ -1103,7 +1103,7 @@ func TestRevokeCompromisedSessions_MalformedLine(t *testing.T) {
 		},
 	})
 	creds := wpDBCreds{dbName: "revdb3", dbUser: "u", dbPass: "p", dbHost: "localhost"}
-	revoked, _ := revokeCompromisedSessions(creds, "wp_", nil)
+	revoked, _, _ := revokeCompromisedSessions(creds, "wp_", nil)
 	if revoked != 0 {
 		t.Errorf("expected 0, got %d", revoked)
 	}

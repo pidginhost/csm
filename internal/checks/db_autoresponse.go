@@ -223,18 +223,24 @@ func cleanMaliciousOption(cfg *config.Config, f alert.Finding, site dbFindingSit
 
 	// 1. Report the addresses of active WP sessions. They are not blocked:
 	// the site owner's sessions are among them.
-	suspiciousIPs := extractSuspiciousSessionIPs(creds, site.usersPrefix, cfg.InfraIPs)
+	suspiciousIPs, readErr := extractSuspiciousSessionIPs(creds, site.usersPrefix, cfg.InfraIPs)
 	if len(suspiciousIPs) > 0 {
 		actions = append(actions, sessionIPsNotice(suspiciousIPs,
 			fmt.Sprintf("active WP session on compromised site, DB: %s", dbName), alert.CauseOf(f)))
 	}
 	if !remediate {
+		if readErr != nil {
+			actions = append(actions, sessionReadFailure(dbName))
+		}
 		return actions
 	}
 
 	// 2. Revoke sessions only for users with suspicious IPs.
 	// This preserves the site admin's session if they're on an infra IP.
-	revoked, failed := revokeCompromisedSessions(creds, site.usersPrefix, cfg.InfraIPs)
+	revoked, failed, revokeErr := revokeCompromisedSessions(creds, site.usersPrefix, cfg.InfraIPs)
+	if readErr != nil || revokeErr != nil {
+		actions = append(actions, sessionReadFailure(dbName))
+	}
 	if revoked > 0 {
 		actions = append(actions, alert.Finding{
 			Severity:  alert.Warning,
@@ -270,6 +276,7 @@ func handleSiteurlHijack(cfg *config.Config, f alert.Finding, remediate bool) []
 	}
 
 	var actions []alert.Finding
+	var unread []string
 	optionName := siteurlOptionFromDetails(f.Details)
 	answered := make(map[string]bool)
 	for _, site := range dbFindingSites(f, dbName) {
@@ -283,25 +290,37 @@ func handleSiteurlHijack(cfg *config.Config, f alert.Finding, remediate bool) []
 			}
 			answered[site.dbHost] = true
 		}
-		actions = append(actions, revokeHijackedSessions(cfg, f, site, remediate)...)
+		done, err := revokeHijackedSessions(cfg, f, site, remediate)
+		actions = append(actions, done...)
+		if err != nil {
+			unread = append(unread, site.dbHost)
+			if answered[site.dbHost] {
+				actions = append(actions, sessionReadFailure(dbName))
+			}
+		}
+	}
+	// An old copy whose login fails is no news once another copy answered.
+	if slices.ContainsFunc(unread, func(host string) bool { return !answered[host] }) {
+		actions = append(actions, sessionReadFailure(dbName))
 	}
 	return actions
 }
 
-func revokeHijackedSessions(cfg *config.Config, f alert.Finding, site dbFindingSite, remediate bool) []alert.Finding {
+// The error says that the sessions, or some of them, could not be read.
+func revokeHijackedSessions(cfg *config.Config, f alert.Finding, site dbFindingSite, remediate bool) ([]alert.Finding, error) {
 	var actions []alert.Finding
 	creds, dbName := site.wpDBCreds, site.dbName
 
-	suspiciousIPs := extractSuspiciousSessionIPs(creds, site.usersPrefix, cfg.InfraIPs)
+	suspiciousIPs, readErr := extractSuspiciousSessionIPs(creds, site.usersPrefix, cfg.InfraIPs)
 	if len(suspiciousIPs) > 0 {
 		actions = append(actions, sessionIPsNotice(suspiciousIPs,
 			fmt.Sprintf("active session on hijacked site, DB: %s", dbName), alert.CauseOf(f)))
 	}
 	if !remediate {
-		return actions
+		return actions, readErr
 	}
 
-	revoked, failed := revokeCompromisedSessions(creds, site.usersPrefix, cfg.InfraIPs)
+	revoked, failed, revokeErr := revokeCompromisedSessions(creds, site.usersPrefix, cfg.InfraIPs)
 	if revoked > 0 {
 		actions = append(actions, alert.Finding{
 			Severity:  alert.Warning,
@@ -314,7 +333,16 @@ func revokeHijackedSessions(cfg *config.Config, f alert.Finding, site dbFindingS
 		actions = append(actions, sessionRevokeFailure(failed, dbName))
 	}
 
-	return actions
+	return actions, errors.Join(readErr, revokeErr)
+}
+
+func sessionReadFailure(dbName string) alert.Finding {
+	return alert.Finding{
+		Severity:  alert.Warning,
+		Check:     "auto_response",
+		Message:   fmt.Sprintf("AUTO-DB-CLEAN could not read the WordPress sessions of a compromised site, so an attacker may still be logged in (DB: %s)", dbName),
+		Timestamp: time.Now(),
+	}
 }
 
 func sessionRevokeFailure(userIDs []string, dbName string) alert.Finding {
@@ -876,11 +904,14 @@ func readOptionValue(creds wpDBCreds, prefix, optionName string) string {
 
 // extractSuspiciousSessionIPs reads WP session tokens and returns IPs that
 // are NOT infra IPs, not private, and not loopback.
-func extractSuspiciousSessionIPs(creds wpDBCreds, prefix string, infraIPs []string) []string {
+func extractSuspiciousSessionIPs(creds wpDBCreds, prefix string, infraIPs []string) ([]string, error) {
 	query := fmt.Sprintf(
 		"SELECT meta_value FROM %susermeta WHERE meta_key='session_tokens' AND meta_value != ''",
 		prefix)
-	lines := runMySQLQuery(creds, query)
+	lines, err := mysqlclient.PerAccountQuery(context.Background(), creds.siteLogin(), query)
+	if err != nil {
+		return nil, err
+	}
 
 	seen := make(map[string]bool)
 	var ips []string
@@ -908,24 +939,28 @@ func extractSuspiciousSessionIPs(creds wpDBCreds, prefix string, infraIPs []stri
 		}
 	}
 
-	return ips
+	return ips, nil
 }
 
 // revokeCompromisedSessions clears session_tokens only for WP users whose
 // sessions contain non-infra, non-private IPs. Returns the count of users
-// revoked and the IDs of those the database refused to change.
-func revokeCompromisedSessions(creds wpDBCreds, prefix string, infraIPs []string) (revoked int, failed []string) {
+// revoked and the IDs of those the database refused to change, or an error
+// when the sessions could not be read.
+func revokeCompromisedSessions(creds wpDBCreds, prefix string, infraIPs []string) (revoked int, failed []string, err error) {
 	// Get user IDs with active sessions.
 	query := fmt.Sprintf(
 		"SELECT user_id, meta_value FROM %susermeta WHERE meta_key='session_tokens' AND meta_value != ''",
 		prefix)
-	lines := runMySQLQuery(creds, query)
-
-	ipRe := regexp.MustCompile(`"ip";s:\d+:"([^"]+)"`)
 	ctx := creds.queryCtx
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	lines, err := mysqlclient.PerAccountQuery(ctx, creds.siteLogin(), query)
+	if err != nil {
+		return 0, nil, err
+	}
+
+	ipRe := regexp.MustCompile(`"ip";s:\d+:"([^"]+)"`)
 
 	for _, line := range lines {
 		parts := strings.SplitN(line, "\t", 2)
@@ -969,7 +1004,7 @@ func revokeCompromisedSessions(creds wpDBCreds, prefix string, infraIPs []string
 		}
 	}
 
-	return revoked, failed
+	return revoked, failed, nil
 }
 
 // backupAndCleanOption saves the original value to a backup option, then
