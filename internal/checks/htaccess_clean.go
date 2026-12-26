@@ -1000,41 +1000,35 @@ func lineEndAt(content []byte, pos int) int {
 	return len(content)
 }
 
-// removedRuleConditions returns the ranges of the RewriteCond lines that feed
-// a RewriteRule in removed. Apache collects conditions across other
-// directives, so a condition left behind would apply to the next kept rule.
-func removedRuleConditions(content []byte, removed []htaccessByteRange) []htaccessByteRange {
-	var out, pending []htaccessByteRange
-	var outer [][]htaccessByteRange
-	adjacent := false
+// htaccessDirective is a logical line and its place among the directives of the
+// file, not counting comments and blank lines.
+type htaccessDirective struct {
+	htaccessLogicalByteLine
+	index int
+}
+
+// rewriteRuleChains returns each RewriteRule after the RewriteCond lines that
+// feed it. Apache collects conditions across other directives until a rule
+// takes them.
+func rewriteRuleChains(content []byte) [][]htaccessDirective {
+	var chains, outer [][]htaccessDirective
+	var pending []htaccessDirective
+	index := 0
 	for _, line := range htaccessLogicalByteLines(content) {
 		text := strings.TrimSpace(line.text)
 		if text == "" || strings.HasPrefix(text, "#") {
 			continue
 		}
-		for len(removed) > 0 && removed[0].End <= line.span.Start {
-			removed = removed[1:]
-		}
+		index++
 		name, closing, isTag := apacheContainerTag(text)
 		if !isTag {
 			name = htaccessDirectiveName(text)
 		}
 		switch name {
 		case "rewritecond":
-			if adjacent {
-				pending[len(pending)-1].End = line.span.End
-			} else {
-				pending = append(pending, line.span)
-			}
-			adjacent = true
-			continue
+			pending = append(pending, htaccessDirective{line, index})
 		case "rewriterule":
-			if len(removed) > 0 && removed[0].Start < line.span.End {
-				if adjacent {
-					pending[len(pending)-1].End = line.span.End
-				}
-				out = append(out, pending...)
-			}
+			chains = append(chains, append(pending, htaccessDirective{line, index}))
 			pending = nil
 		case "files", "filesmatch", "if", "elseif", "else":
 			// These sections collect conditions of their own.
@@ -1045,7 +1039,34 @@ func removedRuleConditions(content []byte, removed []htaccessByteRange) []htacce
 				pending, outer = outer[n-1], outer[:n-1]
 			}
 		}
-		adjacent = false
+	}
+	return chains
+}
+
+// removedRuleConditions returns the ranges of the RewriteCond lines that feed
+// a RewriteRule in removed. A condition left behind would apply to the next
+// kept rule.
+func removedRuleConditions(content []byte, removed []htaccessByteRange) []htaccessByteRange {
+	var out []htaccessByteRange
+	for _, chain := range rewriteRuleChains(content) {
+		conds, rule := chain[:len(chain)-1], chain[len(chain)-1]
+		for len(removed) > 0 && removed[0].End <= rule.span.Start {
+			removed = removed[1:]
+		}
+		if len(removed) == 0 {
+			break
+		}
+		if removed[0].Start >= rule.span.End {
+			continue
+		}
+		for i, cond := range conds {
+			r := cond.span
+			// Comments inside the chain go with it.
+			if next := chain[i+1]; next.index == cond.index+1 {
+				r.End = next.span.End
+			}
+			out = append(out, r)
+		}
 	}
 	return out
 }
@@ -1383,54 +1404,35 @@ func htaccessDirectiveName(line string) string {
 //     flag, or absent): the cond is part of a forbid / env-var-set
 //     block, not a content swap.
 //
-// Apache applies a chain of RewriteCond lines to the first RewriteRule after
-// it. Blank lines and comments do not break the chain; any other directive
-// does here, so a stale cond is not paired with an unrelated later rule.
+// Removing the rule also removes the conditions that feed it: without them the
+// rule would redirect every visitor.
 func detectUserAgentCloak(content []byte, _ string) []htaccessMatch {
 	var out []htaccessMatch
-	// groups holds the UA patterns of the current chain, split where a cond
-	// on something else stands between them.
-	var groups [][]string
-	chainStart := -1
-	for _, line := range htaccessLogicalByteLines(content) {
-		text := strings.TrimSpace(line.text)
-		if text == "" || strings.HasPrefix(text, "#") {
+	for _, chain := range rewriteRuleChains(content) {
+		conds, rule := chain[:len(chain)-1], chain[len(chain)-1]
+		// Gate 4: paired RewriteRule is defensive.
+		if uaCloakRuleIsDefensive(rule.text) {
 			continue
 		}
-		name := htaccessDirectiveName(text)
-		if name == "rewritecond" {
-			if chainStart < 0 {
-				chainStart = line.span.Start
-			}
-			test, pattern, _ := rewriteArguments(text)
+		// UA patterns, split where a cond on something else stands between.
+		groups := [][]string{nil}
+		var unit []byte
+		for _, cond := range conds {
+			unit = append(append(unit, content[cond.span.Start:cond.span.End]...), '\n')
+			test, pattern, _ := rewriteArguments(cond.text)
 			if !reUACloakTest.MatchString(test) {
 				groups = append(groups, nil)
 				continue
 			}
-			if len(groups) == 0 {
-				groups = append(groups, nil)
-			}
 			groups[len(groups)-1] = append(groups[len(groups)-1], pattern)
-			continue
 		}
-		// Gate 4: paired RewriteRule is defensive.
-		if name == "rewriterule" && len(groups) > 0 && !uaCloakRuleIsDefensive(text) {
-			// Removal must take the whole cloak unit: the full contiguous
-			// RewriteCond chain plus the RewriteRule it feeds. Removing only
-			// the cond would leave the rule unconditional, turning a
-			// crawler-only cloak into a redirect of every visitor to the
-			// attacker URL.
-			unit := htaccessMatch{
-				Range:   htaccessByteRange{Start: chainStart, End: line.span.End},
-				Excerpt: trimExcerpt(content, chainStart, line.span.End),
-			}
-			for _, group := range groups {
-				for range uaCloakConds(group) {
-					out = append(out, unit)
-				}
+		unit = append(unit, content[rule.span.Start:rule.span.End]...)
+		match := htaccessMatch{Range: rule.span, Excerpt: trimExcerpt(unit, 0, len(unit))}
+		for _, group := range groups {
+			for range uaCloakConds(group) {
+				out = append(out, match)
 			}
 		}
-		groups, chainStart = nil, -1
 	}
 	return out
 }

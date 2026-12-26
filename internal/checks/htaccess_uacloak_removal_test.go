@@ -109,24 +109,46 @@ func TestUACloakCleanPairsAcrossCommentsAndBlankLines(t *testing.T) {
 	}
 }
 
-func TestUACloakDoesNotPairAcrossUnrelatedDirective(t *testing.T) {
-	dir := t.TempDir()
-	body := "RewriteEngine On\n" +
-		"RewriteCond %{HTTP_USER_AGENT} Googlebot [NC]\n" +
-		"Header set X-Keep yes\n" +
-		"RewriteRule ^(.*)$ http://evil.example/unrelated/$1 [L,R=302]\n"
-	path := writeHtaccess(t, dir, "site", body)
-
-	findings, ranges := AuditHtaccessFile(path)
-	if countByCheck(findings, "htaccess_user_agent_cloak") != 0 {
-		t.Fatalf("UA cond separated from RewriteRule by Header directive should not pair, got %d",
-			countByCheck(findings, "htaccess_user_agent_cloak"))
-	}
-	cleaned := string(applyRangeRemoval([]byte(body), ranges))
-	for _, want := range []string{"RewriteCond", "Header set X-Keep yes", "RewriteRule", "evil.example/unrelated"} {
-		if !strings.Contains(cleaned, want) {
-			t.Errorf("unrelated content %q was removed:\n%s", want, cleaned)
-		}
+// Apache keeps collecting conditions across other directives until a rule takes
+// them. Cleaning removes the conditions and the rule, never what stands between.
+func TestUACloakPairsAcrossOtherDirectives(t *testing.T) {
+	const cond = "RewriteCond %{HTTP_USER_AGENT} Googlebot [NC]\n"
+	const rule = "RewriteRule ^(.*)$ http://evil.example/$1 [L,R=302]\n"
+	const next = "RewriteRule . /index.php [L]\n"
+	for _, tc := range []struct {
+		name, body, want string
+		findings         int
+	}{
+		{"header", "RewriteEngine On\n" + cond + "Header set X-Keep yes\n" + rule,
+			"RewriteEngine On\nHeader set X-Keep yes\n", 1},
+		{"rewrite setting", cond + "# note\nRewriteBase /\n" + rule, "# note\nRewriteBase /\n", 1},
+		{"rule in a module block", cond + "<IfModule mod_rewrite.c>\n" + rule + "</IfModule>\n",
+			"<IfModule mod_rewrite.c>\n</IfModule>\n", 1},
+		{"condition in a module block", "<IfModule mod_rewrite.c>\n" + cond + "</IfModule>\n" + rule,
+			"<IfModule mod_rewrite.c>\n</IfModule>\n", 1},
+		{"files section between", cond + "<Files a.txt>\n" + next + "</Files>\n" + rule,
+			"<Files a.txt>\n" + next + "</Files>\n", 1},
+		{"split condition list", "RewriteCond %{HTTP_USER_AGENT} Googlebot [OR]\nHeader set X-Keep yes\nRewriteCond %{HTTP_USER_AGENT} Bingbot\n" + rule,
+			"Header set X-Keep yes\n", 2},
+		{"taken by a harmless rule", cond + "Header set X-Keep yes\nRewriteRule ^private - [F]\n" + rule, "", 0},
+		{"condition of a files section", "<Files a.txt>\n" + cond + "</Files>\n" + rule, "", 0},
+		{"no rule", cond + "Header set X-Keep yes\n", "", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			findings, ranges := AuditHtaccessContent("/home/alice/public_html/.htaccess", []byte(tc.body))
+			if got := countByCheck(findings, "htaccess_user_agent_cloak"); got != tc.findings || len(findings) != got {
+				t.Fatalf("findings = %+v, want %d", findings, tc.findings)
+			}
+			want := tc.want
+			if tc.findings == 0 {
+				want = tc.body
+			} else if !strings.Contains(findings[0].Details, "Googlebot") || !strings.Contains(findings[0].Details, "evil.example") || strings.Contains(findings[0].Details, "X-Keep") {
+				t.Errorf("details = %q, want the conditions and their rule", findings[0].Details)
+			}
+			if cleaned := string(applyRangeRemoval([]byte(tc.body), ranges)); cleaned != want {
+				t.Errorf("cleaned = %q, want %q", cleaned, want)
+			}
+		})
 	}
 }
 

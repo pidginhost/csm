@@ -1527,6 +1527,11 @@ Handler mappings:
 - A handler-abuse finding requires a complete extension argument in an active handler directive. There is one finding per directive.
 - Disabling CGI suppresses CGI handler mappings only when the active options keep CGI disabled. PHP mappings remain reportable.
 
+`htaccess_user_agent_cloak`:
+
+- A rewrite condition belongs to the next `RewriteRule`, also when other directives stand between them. A `<Files>`, `<FilesMatch>` or `<If>` section keeps its own conditions.
+- Cleaning removes the rule and its conditions. The directives between them stay.
+
 `htaccess_security_disabled`:
 
 - It covers the mod_security 1.x spellings too, because LiteSpeed obeys them by default.
