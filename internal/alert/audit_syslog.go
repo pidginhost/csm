@@ -117,7 +117,7 @@ func (s *SyslogSink) Emit(event AuditEvent) error {
 	// reading fills the socket buffer, and a write with no deadline would then
 	// hold this mutex forever and stall every alert on the host. Give up and
 	// drop the connection instead; the next Emit redials.
-	if err := s.conn.SetWriteDeadline(time.Now().Add(syslogWriteTimeout)); err != nil {
+	if err = s.conn.SetWriteDeadline(time.Now().Add(syslogWriteTimeout)); err != nil {
 		_ = s.conn.Close()
 		s.conn = nil
 		return fmt.Errorf("syslog sink: set write deadline: %w", err)
