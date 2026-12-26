@@ -29,11 +29,10 @@ func runHarden() {
 func runHardenCopyFailSeccomp() {
 	// `--remove` rolls back: deletes the drop-ins CSM wrote and runs
 	// daemon-reload + per-unit reload-or-restart. Idempotent.
-	remove := false
-	for _, a := range os.Args[3:] {
-		if a == "--remove" || a == "remove" {
-			remove = true
-		}
+	remove, ok := hardenSeccompArgs(os.Args[3:])
+	if !ok {
+		fmt.Fprintln(os.Stderr, "Usage: csm harden --copy-fail-seccomp [--remove]")
+		os.Exit(1)
 	}
 
 	if remove {
@@ -81,7 +80,22 @@ func runHardenCopyFailSeccomp() {
 	fmt.Println("Roll back with: csm harden --copy-fail-seccomp --remove")
 }
 
+// hardenSeccompArgs refuses anything but the rollback word: a mistyped
+// --remove must not apply the policy.
+func hardenSeccompArgs(args []string) (remove, ok bool) {
+	words, set, err := strictArgs(args, "--remove")
+	word := len(words) == 1 && words[0] == "remove"
+	if err != nil || len(words) > 0 && !word {
+		return false, false
+	}
+	return set["--remove"] || word, true
+}
+
 func runHardenCopyFail() {
+	if words, _, err := strictArgs(os.Args[3:]); err != nil || len(words) > 0 {
+		fmt.Fprintln(os.Stderr, "Usage: csm harden --copy-fail")
+		os.Exit(1)
+	}
 	// Inspect the running kernel before doing anything operator-visible.
 	// On kernels with CONFIG_CRYPTO_USER_API_AEAD=y (built-in), the modprobe
 	// blacklist this command writes is ineffective — refusing here is
