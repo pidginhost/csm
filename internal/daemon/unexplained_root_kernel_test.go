@@ -221,9 +221,39 @@ func rootSlot(t *testing.T, m *ebpf.Map, tid uint32) (uint32, bool) {
 // rootTestTableSize is small enough for a test to fill.
 const rootTestTableSize = 64
 
+// loadSmallUnexplainedRoot tracks only this process and what it starts from
+// here on. The caller must handle unexplainedRootRole.
 func loadSmallUnexplainedRoot(t *testing.T, forced string) *rootWatch {
 	t.Helper()
-	return loadRootWatch(t, forced, rootTestTableSize, nil)
+	// Slots hold host process ids, which only a report can tell this process.
+	probe := rootTag()
+	observer := loadUnexplainedRoot(t, probe)
+	runRole(t, selfCommand(t, "exit", probe))
+	self := observer.expect(t, probe, rootHookExit).PPID
+	return loadRootWatch(t, forced, rootTestTableSize, func(c *ebpf.Collection) {
+		keepOnly(t, c.Maps[bpfprog.UnexplainedRootMapRootOk], self)
+	})
+}
+
+// keepOnly removes every slot but those of process tgid. Any other process
+// could end mid-test and free a slot in a table the test needs full. While the
+// monitor is armed, a process without a slot cannot pass one on.
+func keepOnly(t *testing.T, table *ebpf.Map, tgid uint32) {
+	t.Helper()
+	// A process forked during a pass can inherit a slot, so go on until a
+	// pass finds none.
+	for found := true; found; {
+		found = false
+		for key, slot := range rootEntries(t, table) {
+			if uint32(slot.PidTgid>>32) == tgid {
+				continue
+			}
+			found = true
+			if err := table.Delete(key); !errors.Is(err, ebpf.ErrKeyNotExist) {
+				must(t, err)
+			}
+		}
+	}
 }
 
 // fill starts root processes named tag until the table refuses inserts.
@@ -1055,6 +1085,9 @@ func TestKernelUnexplainedRootHelperFile(t *testing.T) {
 // With the table full, a legitimate root process whose insert failed is
 // reported, and the report says the table was full.
 func TestKernelUnexplainedRootTableFullStaysLoud(t *testing.T) {
+	if unexplainedRootRole(t) {
+		return
+	}
 	w := loadSmallUnexplainedRoot(t, "")
 	tag := rootTag()
 	w.fill(t, tag)()
@@ -1164,14 +1197,14 @@ func TestKernelUnexplainedRootStartupDrop(t *testing.T) {
 			cmd := selfCommand(t, "drop", tag, rootArgEnv+"="+rootTag())
 			stdin, stdout := startRole(t, cmd)
 			expectLine(t, stdout, "ready")
-			tid := observer.expect(t, tag, rootHookFork).tail.TID
+			subject := observer.expect(t, tag, rootHookFork)
 			loadRootWatch(t, "", 256, func(c *ebpf.Collection) {
 				ok, miss := c.Maps[bpfprog.UnexplainedRootMapRootOk], c.Maps[bpfprog.UnexplainedRootMapRootMiss]
 				ctl := c.Maps[bpfprog.UnexplainedRootMapRootCtl]
 				before := rootEntries(t, ok)
 				var key uint64
 				for k, slot := range before {
-					if uint32(slot.PidTgid) == tid {
+					if uint32(slot.PidTgid) == subject.tail.TID {
 						key = k
 						break
 					}
@@ -1179,12 +1212,14 @@ func TestKernelUnexplainedRootStartupDrop(t *testing.T) {
 				if key == 0 {
 					t.Fatal("startup scan missed the subject")
 				}
-				must(t, ctl.Update(rootCtlArmed, uint64(0), ebpf.UpdateAny))
 				var releaseOK, releaseMiss func()
 				if tc.full {
+					keepOnly(t, ok, subject.PID)
 					must(t, ok.Delete(key))
 					releaseOK, releaseMiss = fillRootMap(t, ok), fillRootMap(t, miss)
 				}
+				// Disarmed, every new root process takes a slot if it finds one.
+				must(t, ctl.Update(rootCtlArmed, uint64(0), ebpf.UpdateAny))
 				_, err := io.WriteString(stdin, "\n")
 				must(t, err)
 				expectLine(t, stdout, "dropped")
