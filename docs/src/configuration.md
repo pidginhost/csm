@@ -1405,6 +1405,9 @@ These sub-keys sit under a safe section but do not simply apply on the next tick
 | `reputation.bot_ranges` | Restart-required. |
 | `auto_response.mail_auth_recovery` | Restart-required. |
 | `alerts.block_digest` | Restart-required. |
+| `detection.af_alg_backend`, `detection.connection_tracker_backend`, `detection.exec_monitor_backend`, `detection.sensitive_files_backend`, `detection.placement_backend` | Restart-required. CSM picks each monitor's backend at startup. |
+| `detection.connection_poll_interval`, `detection.exec_monitor_poll_interval`, `detection.sensitive_files_poll_interval` | Restart-required. |
+| `thresholds.dropper_detection`, `thresholds.dropper_unlink_ttl_sec` | Restart-required. |
 
 A reload that changes a restart-required sub-key emits `config_reload_restart_required` and leaves the live config unchanged.
 
