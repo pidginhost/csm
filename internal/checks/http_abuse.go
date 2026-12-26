@@ -194,6 +194,14 @@ type domlogStats struct {
 	passes     map[string]time.Time
 	passesSet  bool
 	passCutoff time.Time
+
+	// previous is the live scan before this one; zero when none is known.
+	previous scannerScan
+	// earlier counts the rate windows between previous and this scan's own
+	// window, for the scanner profile alone. Keyed by how many windows back.
+	earlier map[int]*domlogStats
+	// scannerOnly marks a member of earlier.
+	scannerOnly bool
 }
 
 func newDomlogStats() *domlogStats {
@@ -383,12 +391,6 @@ func (s *domlogStats) scan(rec accessLogRecord, cfg *config.Config, bot botClass
 	// counters above but not rate or UA findings.
 	if withinHTTPFloodWindow(rec.Time, cfg, s.scanTime) {
 		if rec.Domain != "" {
-			set := s.domains[ip]
-			if set == nil {
-				set = make(map[string]struct{})
-				s.domains[ip] = set
-			}
-			set[rec.Domain] = struct{}{}
 			if wpLoginHit && !answered {
 				s.recordAbuseDomain("wp_login_bruteforce", ip, rec.Domain)
 			}
@@ -398,82 +400,10 @@ func (s *domlogStats) scan(rec accessLogRecord, cfg *config.Config, bot botClass
 			if userEnumHit {
 				s.recordAbuseDomain("wp_user_enumeration", ip, rec.Domain)
 			}
-			s.recordAbuseDomain("http_request_flood", ip, rec.Domain)
 		}
-		if _, ok := s.samples[ip]; !ok {
-			s.samples[ip] = httpSample{Method: rec.Method, URI: rec.URI, UA: rec.UserAgent}
-		}
-		s.httpReqs[ip]++
-		s.observe("http_request_flood", ip, r, direct)
-		// Every in-window request decides a pending claimed bot: its
-		// majority and its flood or scanner gate, whatever its User-Agent.
-		s.markForwarded(uaObservationKey(uaKindClaimedBotPending), ip, direct)
-
-		_, _, _, scannerEnabled := s.scannerThresholds(cfg)
-		// Static display assets (images, styles, scripts, fonts, media)
-		// are excluded from the scanner profile entirely: a 404 on a
-		// browser sub-resource is a broken-asset signal, not URL
-		// enumeration. Dropping them from both the numerator (scannerErr)
-		// and the denominator (scannerReqs) stops a site with a missing
-		// CDN from making ordinary visitors look like scanners, without
-		// blinding the profile to real probes in the same window.
-		if scannerEnabled && !isDisplayAssetProbe(rec.URI) {
-			s.scannerReqs[ip]++
-			// The whole denominator decides the profile, not only errors.
-			s.markForwarded("http_scanner_profile", ip, direct)
-			if rec.Domain != "" {
-				s.recordScannerDomainRequest(ip, rec.Domain)
-			}
-			if isScannerErrorStatus(rec.Status, cfg.Thresholds.HTTPScannerStatusCodes) {
-				path := probePath(rec.URI)
-				s.scannerErr[ip]++
-				s.observe("http_scanner_profile", ip, r, direct)
-				if _, ok := s.scannerSamples[ip]; !ok {
-					s.scannerSamples[ip] = httpSample{Method: rec.Method, URI: rec.URI, UA: rec.UserAgent}
-				}
-				paths := s.scannerPaths[ip]
-				if paths == nil {
-					paths = make(map[string]struct{})
-					s.scannerPaths[ip] = paths
-				}
-				if len(paths) < httpScannerMaxTrackedPaths {
-					paths[path] = struct{}{}
-				}
-				if rec.Domain != "" {
-					s.recordScannerDomainError(ip, rec.Domain)
-				}
-			}
-		}
-
-		kind := classifyUA(rec.UserAgent, rec.Method)
-		if kind == uaKindClaimedBot {
-			// Static allowlist hits returned early through IsVerifiedBot
-			// above. For IPs outside the static range, check whether the
-			// async rDNS verifier has confirmed a negative result. Only
-			// promote to uaKindClaimedBotNegative when the cache has a
-			// definitive negative. The reversible pending-bot route is only
-			// safe when an active verifier can resolve the cache miss later;
-			// static-only/no-verifier paths keep the old flood/scanner
-			// behavior instead of softening spoofed bot UAs forever.
-			if cv, ok := bot.(confirmedNegativeBotClassifier); ok && cv.ConfirmedNegative(ip, rec.UserAgent) {
-				kind = uaKindClaimedBotNegative
-			} else if pv, ok := bot.(pendingBotVerificationClassifier); ok && pv.VerificationPending(ip, rec.UserAgent) {
-				// Verification still pending: not a confirmed spoof, so do not
-				// flag ua_spoof. Tracked separately so a flood/scan crawl from
-				// this IP routes to the reversible challenge, not a hard block.
-				kind = uaKindClaimedBotPending
-			} else {
-				kind = uaKindBrowser
-			}
-		}
-		if _, ok := s.uaCat[ip]; !ok {
-			s.uaCat[ip] = make(map[uaKind]int)
-		}
-		s.uaCat[ip][kind]++
-		s.observe(uaObservationKey(kind), ip, r, direct)
-		if rec.Domain != "" && kind != uaKindBrowser && kind != uaKindClaimedBotPending {
-			s.recordAbuseDomain("http_ua_spoof", ip, rec.Domain)
-		}
+		s.countInWindow(rec, ip, r, direct, cfg, bot)
+	} else if w := s.earlierWindow(rec.Time, ip, cfg); w != nil && !answered {
+		w.countInWindow(rec, ip, r, direct, cfg, bot)
 	}
 
 	// http_asn_crawl uses its OWN lookback window (default 60 min), which is
@@ -483,6 +413,94 @@ func (s *domlogStats) scan(rec accessLogRecord, cfg *config.Config, bot botClass
 	// filtered and proxy-resolved above, so it is valid here.
 	if asnCrawlWithinWindow(rec.Time, cfg, s.scanTime) {
 		s.observeASNCrawl(ip, rec, cfg, r, direct)
+	}
+}
+
+// countInWindow counts one record toward the rate, scanner and User-Agent
+// findings of the window s covers.
+func (s *domlogStats) countInWindow(rec accessLogRecord, ip string, r scanRecord, direct bool, cfg *config.Config, bot botClassifier) {
+	if rec.Domain != "" {
+		set := s.domains[ip]
+		if set == nil {
+			set = make(map[string]struct{})
+			s.domains[ip] = set
+		}
+		set[rec.Domain] = struct{}{}
+		s.recordAbuseDomain("http_request_flood", ip, rec.Domain)
+	}
+	if _, ok := s.samples[ip]; !ok {
+		s.samples[ip] = httpSample{Method: rec.Method, URI: rec.URI, UA: rec.UserAgent}
+	}
+	s.httpReqs[ip]++
+	s.observe("http_request_flood", ip, r, direct)
+	// Every in-window request decides a pending claimed bot: its
+	// majority and its flood or scanner gate, whatever its User-Agent.
+	s.markForwarded(uaObservationKey(uaKindClaimedBotPending), ip, direct)
+
+	_, _, _, scannerEnabled := s.scannerThresholds(cfg)
+	// Static display assets (images, styles, scripts, fonts, media)
+	// are excluded from the scanner profile entirely: a 404 on a
+	// browser sub-resource is a broken-asset signal, not URL
+	// enumeration. Dropping them from both the numerator (scannerErr)
+	// and the denominator (scannerReqs) stops a site with a missing
+	// CDN from making ordinary visitors look like scanners, without
+	// blinding the profile to real probes in the same window.
+	if scannerEnabled && !isDisplayAssetProbe(rec.URI) {
+		s.scannerReqs[ip]++
+		// The whole denominator decides the profile, not only errors.
+		s.markForwarded("http_scanner_profile", ip, direct)
+		if rec.Domain != "" {
+			s.recordScannerDomainRequest(ip, rec.Domain)
+		}
+		if isScannerErrorStatus(rec.Status, cfg.Thresholds.HTTPScannerStatusCodes) {
+			path := probePath(rec.URI)
+			s.scannerErr[ip]++
+			s.observe("http_scanner_profile", ip, r, direct)
+			if _, ok := s.scannerSamples[ip]; !ok {
+				s.scannerSamples[ip] = httpSample{Method: rec.Method, URI: rec.URI, UA: rec.UserAgent}
+			}
+			paths := s.scannerPaths[ip]
+			if paths == nil {
+				paths = make(map[string]struct{})
+				s.scannerPaths[ip] = paths
+			}
+			if len(paths) < httpScannerMaxTrackedPaths {
+				paths[path] = struct{}{}
+			}
+			if rec.Domain != "" {
+				s.recordScannerDomainError(ip, rec.Domain)
+			}
+		}
+	}
+
+	kind := classifyUA(rec.UserAgent, rec.Method)
+	if kind == uaKindClaimedBot {
+		// Static allowlist hits returned early through IsVerifiedBot
+		// above. For IPs outside the static range, check whether the
+		// async rDNS verifier has confirmed a negative result. Only
+		// promote to uaKindClaimedBotNegative when the cache has a
+		// definitive negative. The reversible pending-bot route is only
+		// safe when an active verifier can resolve the cache miss later;
+		// static-only/no-verifier paths keep the old flood/scanner
+		// behavior instead of softening spoofed bot UAs forever.
+		if cv, ok := bot.(confirmedNegativeBotClassifier); ok && cv.ConfirmedNegative(ip, rec.UserAgent) {
+			kind = uaKindClaimedBotNegative
+		} else if pv, ok := bot.(pendingBotVerificationClassifier); ok && pv.VerificationPending(ip, rec.UserAgent) {
+			// Verification still pending: not a confirmed spoof, so do not
+			// flag ua_spoof. Tracked separately so a flood/scan crawl from
+			// this IP routes to the reversible challenge, not a hard block.
+			kind = uaKindClaimedBotPending
+		} else {
+			kind = uaKindBrowser
+		}
+	}
+	if _, ok := s.uaCat[ip]; !ok {
+		s.uaCat[ip] = make(map[uaKind]int)
+	}
+	s.uaCat[ip][kind]++
+	s.observe(uaObservationKey(kind), ip, r, direct)
+	if rec.Domain != "" && kind != uaKindBrowser && kind != uaKindClaimedBotPending {
+		s.recordAbuseDomain("http_ua_spoof", ip, rec.Domain)
 	}
 }
 
@@ -678,6 +696,7 @@ func (s *domlogStats) emit(cfg *config.Config) []alert.Finding {
 
 	out = append(out, s.emitScannerProfile(cfg)...)
 	out = append(out, s.emitClaimedBotUnverified(cfg)...)
+	out = append(out, s.emitEarlierScanners(cfg, out)...)
 
 	// Distributed attack: many distinct abusive IPs hitting one vhost.
 	// Built from the per-IP findings already emitted above, so only IPs
@@ -782,7 +801,7 @@ func (s *domlogStats) emitClaimedBotUnverified(cfg *config.Config) []alert.Findi
 			continue
 		}
 		total := s.httpReqs[ip]
-		flood := floodThreshold > 0 && total >= floodThreshold
+		flood := !s.scannerOnly && floodThreshold > 0 && total >= floodThreshold
 		scanner := scannerOK && scannerProfilePasses(s.scannerReqs[ip], s.scannerErr[ip], len(s.scannerPaths[ip]), minReq, pct, minPaths)
 		if !flood && !scanner {
 			continue
@@ -1103,6 +1122,15 @@ func (s *domlogStats) vhostSuffix(ip string) string {
 	return ""
 }
 
+// httpFloodWindow returns the configured rate window, or its default.
+func httpFloodWindow(cfg *config.Config) time.Duration {
+	windowMin := cfg.Thresholds.HTTPFloodWindowMin
+	if windowMin <= 0 {
+		windowMin = 5
+	}
+	return time.Duration(windowMin) * time.Minute
+}
+
 // withinHTTPFloodWindow reports whether a log timestamp falls inside the
 // configured flood rate window relative to the scan start time. Timestamps
 // in the future (up to one clock-skew minute) are accepted. Zero timestamps
@@ -1111,11 +1139,7 @@ func withinHTTPFloodWindow(ts time.Time, cfg *config.Config, now time.Time) bool
 	if ts.IsZero() || cfg == nil {
 		return false
 	}
-	windowMin := cfg.Thresholds.HTTPFloodWindowMin
-	if windowMin <= 0 {
-		windowMin = 5
-	}
-	cutoff := now.Add(-time.Duration(windowMin) * time.Minute)
+	cutoff := now.Add(-httpFloodWindow(cfg))
 	return !ts.Before(cutoff) && !ts.After(now.Add(time.Minute))
 }
 

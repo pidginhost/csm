@@ -9,6 +9,10 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ## [Unreleased]
 
+### Security
+
+- CSM now detects short bursts of URL scanning that fall between two scans.
+
 ## [4.24.0] - 2026-12-26
 
 ### Highlights

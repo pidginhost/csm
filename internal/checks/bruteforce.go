@@ -85,6 +85,7 @@ func CheckWPBruteForce(ctx context.Context, cfg *config.Config, store *state.Sto
 	}
 
 	stats := newDomlogStats()
+	stats.previous = previousScannerScan()
 	stats.callers = loadWebshellCallers(ctx, store)
 	hostInfo := platform.Detect()
 	var centralPath string
@@ -125,6 +126,7 @@ func CheckWPBruteForce(ctx context.Context, cfg *config.Config, store *state.Sto
 	}
 
 	findings := stats.emit(cfg)
+	rememberScannerScan(ctx, stats.scanTime, findings)
 	// Replace the generic legacy Details with the actual scanned-file count.
 	for i := range findings {
 		if findings[i].Details == "Aggregated across per-vhost access logs" {

@@ -469,7 +469,8 @@ type Config struct {
 		// a nonzero value.
 		HTTPFloodThreshold int `yaml:"http_flood_threshold"`
 		// HTTPFloodWindowMin is the rate window in minutes for HTTPFloodThreshold
-		// counting. Default 5.
+		// counting. Default 5. The scanner profile applies its gates to every
+		// such window since the previous scan.
 		HTTPFloodWindowMin int `yaml:"http_flood_window_min"`
 
 		// HTTPUASpoofThreshold is the minimum per-IP per-window count
