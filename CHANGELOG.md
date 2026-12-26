@@ -101,7 +101,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - A broken website link in one account no longer makes every scan list the WordPress plugins of the whole server again.
 - CSM now recognizes PHP that runs downloaded code when its function calls name their arguments.
 - CSM now recognizes PHP that saves a download and runs it under another name of the same path constant.
-- CSM now recognizes PHP that runs downloaded code after a `foreach` loop or a generator hands it over.
+- CSM now recognizes PHP that runs downloaded code after a `foreach` loop, a generator or a list assignment hands it over.
 - CSM no longer reports ModSecurity as active when the web server configuration only mentions it in a path or condition.
 - Large Rspamd histories now count toward IP reputation instead of being ignored.
 - A flood of requests that trigger ModSecurity rules no longer makes CSM write to disk for every hit.

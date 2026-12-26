@@ -407,10 +407,9 @@ func analyze(ctx context.Context, src []byte) Report {
 	}
 	// droppedTaint tracks whether ANY scope assigns tainted content to a
 	// target this package cannot key (see hasUnresolvableTaintedTarget):
-	// method-call-chain, static-property, list()-destructuring, and
-	// variable-variable targets all silently drop the flow rather than
-	// risk a false positive by guessing. Checked per scope (top level, each
-	// function, each method) using the SAME scope-isolated facts already
+	// method-call-chain, static-property and variable-variable targets all
+	// silently drop the flow rather than risk a false positive by guessing.
+	// Checked per scope (top level, each function, each method) using the SAME scope-isolated facts already
 	// collected here for findFlows, so "tainted" means tainted within that
 	// specific scope's own taint state -- never a same-named variable
 	// leaking taint in from an unrelated scope. Direct call origins come from

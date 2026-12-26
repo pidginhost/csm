@@ -43,73 +43,135 @@ func (v *factVisitor) yield(n ast.Vertex, values ...ast.Vertex) {
 }
 
 type loopTarget struct {
-	name string
-	ref  bool
+	name          string
+	ref, computed bool
+}
+
+// binding is a statement that hands one value to any number of targets: a
+// loop, or an assignment to a list. head is the assignment that holds the value.
+type binding struct {
+	loop              *ast.StmtForeach // nil for a list
+	key, target, expr ast.Vertex
+	ref               bool
+	head              int
+}
+
+func loopBinding(n *ast.StmtForeach, head int) binding {
+	return binding{loop: n, key: n.Key, target: n.Var, expr: n.Expr, ref: n.AmpersandTkn != nil, head: head}
+}
+
+func isList(n *ast.ExprAssign) bool { return arrayItems(n.Var) != nil }
+
+func listBinding(n *ast.ExprAssign, head int) binding {
+	return binding{target: n.Var, expr: n.Expr, head: head}
+}
+
+// bindings lists them without a head, for checks that need no solver.
+func (f *scopeFacts) bindings() []binding {
+	out := make([]binding, 0, len(f.loops))
+	for _, n := range f.loops {
+		out = append(out, loopBinding(n, 0))
+	}
+	for _, n := range f.assigns {
+		if isList(n) {
+			out = append(out, listBinding(n, 0))
+		}
+	}
+	return out
 }
 
 // A list can mix references, ordinary values, holes and nested lists.
-func loopTargets(n *ast.StmtForeach) []loopTarget {
+func (n binding) targets() []loopTarget {
 	var targets []loopTarget
-	work := []ast.Vertex{n.Var}
+	work := []ast.Vertex{n.target}
 	for len(work) > 0 {
 		node := work[len(work)-1]
 		work = work[:len(work)-1]
-		ref := n.AmpersandTkn != nil
+		ref := n.ref
 		if item, ok := node.(*ast.ExprArrayItem); ok {
 			node, ref = item.Val, item.AmpersandTkn != nil
 		}
 		if node == nil {
 			continue
 		}
-		if items := arrayItems(node); items != nil {
+		if items := arrayItems(unparenthesized(node)); items != nil {
 			work = append(work, items...)
 		} else {
-			targets = append(targets, loopTarget{assignedTargetKey(node), ref})
+			name := assignedTargetKey(node)
+			targets = append(targets, loopTarget{name, ref, computedProperty(node, name)})
 		}
 	}
 	return targets
 }
 
 // Only the alternatives that supply the iterable contribute their properties.
-// In particular, a method call does not enumerate its receiver.
-func iterableKeys(expr ast.Vertex) []string {
-	var keys []string
-	work := []ast.Vertex{expr}
+// In particular, a method call does not enumerate its receiver. Return
+// the lists that supply this binding directly, stopping at each one.
+func walkIterable(expr ast.Vertex, kind readContext, read func(ast.Vertex, string)) []*ast.ExprAssign {
+	type input struct {
+		node     ast.Vertex
+		assigned bool
+	}
+	var nested []*ast.ExprAssign
+	work := []input{{node: expr}}
 	for len(work) > 0 {
-		n := work[len(work)-1]
+		current := work[len(work)-1]
 		work = work[:len(work)-1]
-		switch e := n.(type) {
+		push := func(n ast.Vertex) { work = append(work, input{n, current.assigned}) }
+		switch e := current.node.(type) {
 		case *ast.ExprBrackets:
-			work = append(work, e.Expr)
+			push(e.Expr)
 		case *ast.ExprCastArray:
-			work = append(work, e.Expr)
+			push(e.Expr)
 		case *ast.ExprCastObject:
-			work = append(work, e.Expr)
+			push(e.Expr)
 		case *ast.ExprErrorSuppress:
-			work = append(work, e.Expr)
+			push(e.Expr)
 		case *ast.ExprAssign:
-			work = append(work, e.Expr)
+			// A nested list supplies its own property reads. Walking its
+			// RHS again for each enclosing list would multiply the chain
+			// length by the number of alternatives at the end.
+			if isList(e) {
+				if !current.assigned {
+					nested = append(nested, e)
+				}
+			} else {
+				// A regular assignment between two lists must receive
+				// the inner list's full value through its own RHS.
+				work = append(work, input{node: e.Expr, assigned: true})
+			}
+		case *ast.ExprYield:
+			// send() can hand the value back. For generator output the
+			// yield visitor already collected each operand separately.
+			if kind == expressionValue {
+				push(e.Val)
+			}
 		case *ast.ExprBinaryCoalesce:
-			work = append(work, e.Left, e.Right)
+			push(e.Left)
+			push(e.Right)
 		case *ast.ExprTernary:
 			yes := e.IfTrue
 			if yes == nil {
 				yes = e.Cond
 			}
-			work = append(work, yes, e.IfFalse)
+			push(yes)
+			push(e.IfFalse)
 		case *ast.ExprMatch:
 			for _, arm := range e.Arms {
 				if a, ok := arm.(*ast.MatchArm); ok {
-					work = append(work, a.ReturnExpr)
+					push(a.ReturnExpr)
 				}
 			}
 		default:
-			if key := assignedTargetKey(n); key != "" {
-				keys = append(keys, key)
+			if read == nil {
+				continue
+			}
+			if key := assignedTargetKey(current.node); key != "" {
+				read(accessBase(current.node), key)
 			}
 		}
 	}
-	return keys
+	return nested
 }
 
 // A cast to array creates a temporary. A cast to object or an error
@@ -152,15 +214,16 @@ func referenceDestination(expr ast.Vertex, objects map[string]bool) (string, boo
 }
 
 // A loop can have many targets, so distribute its origins just once.
-func (f *scopeFacts) appendLoopHeads(assignments []taintAssignment) ([]taintAssignment, bool) {
+func (f *scopeFacts) appendLoopHeads(assignments []taintAssignment, bound []binding) ([]taintAssignment, []binding, bool) {
 	for _, loop := range f.loops {
 		rhs, ok := spanOf(loop.Expr)
 		if !ok {
-			return nil, false
+			return nil, nil, false
 		}
+		bound = append(bound, loopBinding(loop, len(assignments)))
 		assignments = append(assignments, taintAssignment{node: loop, rhs: rhs})
 	}
-	return assignments, true
+	return assignments, bound, true
 }
 
 type loopGraph struct {
@@ -179,73 +242,113 @@ func (g *loopGraph) link(to, from int) {
 	a.origins = append(a.origins, taintOrigin{assignment: from})
 }
 
-func (g *loopGraph) readProperties(to int, key string) {
+func (g *loopGraph) propertyGroup(key string) int {
 	i, ok := g.properties[key]
 	if !ok {
 		i = g.add(taintAssignment{})
 		g.properties[key] = i
 	}
-	g.link(to, i)
+	return i
 }
 
-func (f *scopeFacts) appendLoopTargets(assignments []taintAssignment, first int) []taintAssignment {
-	if len(f.loops) == 0 && len(f.yieldValues) == 0 {
+// A list returns its entire input. When another binding consumes it
+// directly, pass the properties separately from the other origins so
+// they reach foreach values without also reaching the keys.
+func (f *scopeFacts) bindingValues(g *loopGraph, bound []binding) []int {
+	nested := map[ast.Vertex]int{}
+	values := make([]int, len(bound))
+	for i, b := range bound {
+		value := g.add(taintAssignment{})
+		values[i] = value
+		if it, ok := f.iterators[b.loop]; ok && !it.usesProperties {
+			continue
+		}
+		lists := walkIterable(b.expr, expressionValue, func(_ ast.Vertex, key string) {
+			group := g.propertyGroup(key)
+			if b.loop == nil {
+				g.assignments[group].target = key + "->"
+			}
+			g.link(value, group)
+		})
+		for _, list := range lists {
+			nested[list.Var] = value
+		}
+	}
+	for i, b := range bound {
+		value := values[i]
+		if b.loop == nil {
+			if parent, ok := nested[b.target]; ok {
+				g.link(parent, value)
+			} else {
+				// An ordinary expression consumes both parts together.
+				g.link(b.head, value)
+				values[i] = b.head
+				continue
+			}
+		}
+		g.link(value, b.head)
+	}
+	return values
+}
+
+func (f *scopeFacts) appendTargets(assignments []taintAssignment, bound []binding) []taintAssignment {
+	if len(bound) == 0 && len(f.yieldValues) == 0 {
 		return assignments
 	}
 	g := loopGraph{assignments: assignments, properties: map[string]int{}}
+	values := f.bindingValues(&g, bound)
 	// A reference writes back changes to the binding. Feeding its own
 	// initial value back would taint every property of an unchanged object.
 	reverse := map[int]int{}
 	var objects map[string]bool
-	for i, loop := range f.loops {
-		head := first + i
-		bind := func(key string, from int) int {
-			id := g.add(taintAssignment{target: key, dropped: key == ""})
+	for i, b := range bound {
+		bind := func(key string, computed bool, from int) int {
+			id := g.add(taintAssignment{target: key, dropped: key == "", computed: computed})
 			g.link(id, from)
 			return id
 		}
-		if loop.Key != nil {
+		if b.key != nil {
 			// Static property names are keys, their contents are values.
-			bind(assignedTargetKey(loop.Key), head)
-		}
-		value := g.add(taintAssignment{})
-		g.link(value, head)
-		if it, ok := f.iterators[loop]; !ok || it.usesProperties {
-			for _, key := range iterableKeys(loop.Expr) {
-				g.readProperties(value, key)
-			}
+			key := assignedTargetKey(b.key)
+			bind(key, computedProperty(b.key, key), b.head)
 		}
 		if objects == nil {
-			switch unparenthesized(loop.Expr).(type) {
+			switch unparenthesized(b.expr).(type) {
 			case *ast.ExprCastObject, *ast.ExprErrorSuppress:
 				objects = f.objectBindings()
 			}
 		}
-		dest, writable := referenceDestination(loop.Expr, objects)
+		dest, writable := referenceDestination(b.expr, objects)
 		back := -1
-		for _, t := range loopTargets(loop) {
-			id := bind(t.name, value)
+		for _, t := range b.targets() {
+			id := bind(t.name, t.computed, values[i])
 			if !t.ref || t.name == "" || !writable {
 				continue
 			}
 			if back < 0 {
-				back = g.add(taintAssignment{target: dest, dropped: dest == ""})
+				back = g.add(taintAssignment{target: dest, dropped: dest == "", computed: computedProperty(b.expr, dest)})
 			}
 			reverse[id] = back
-			g.readProperties(back, t.name)
+			g.link(back, g.propertyGroup(t.name))
 		}
 	}
 	if len(f.yieldValues) > 0 {
 		out := g.add(taintAssignment{yielded: true})
 		for _, v := range f.yieldValues {
-			for _, key := range iterableKeys(v) {
-				g.readProperties(out, key)
-			}
+			walkIterable(v, generatorOutput, func(_ ast.Vertex, key string) {
+				g.link(out, g.propertyGroup(key))
+			})
 		}
 	}
 	g.writeBack(reverse)
 	g.appendLoopedProperties()
 	return g.assignments
+}
+
+// A property chain collapses to its base only when a name is computed.
+func computedProperty(target ast.Vertex, key string) bool {
+	_, _, property := propertyFetchParts(accessBase(target))
+	return property && key != "" && !strings.Contains(key, "->")
 }
 
 // Link each reference to every other writer of its name. Shared prefixes
@@ -254,11 +357,29 @@ func (g *loopGraph) writeBack(reverse map[int]int) {
 	if len(reverse) == 0 {
 		return
 	}
+	// A computed property write can update any property reference on
+	// this object. Replacing the whole object cannot. Share those writes
+	// across references without linking each writer to each reference.
+	computed := map[string]int{}
 	writers := map[string][]int{}
-	for id := range reverse {
-		writers[g.assignments[id].target] = nil
+	for id, back := range reverse {
+		name := g.assignments[id].target
+		writers[name] = nil
+		if base, _, ok := strings.Cut(name, "->"); ok {
+			group, found := computed[base]
+			if !found {
+				group = g.add(taintAssignment{})
+				computed[base] = group
+			}
+			g.link(back, group)
+		}
 	}
 	for id, a := range g.assignments {
+		if a.computed {
+			if group, ok := computed[a.target]; ok {
+				g.link(group, id)
+			}
+		}
 		if _, ok := writers[a.target]; ok {
 			writers[a.target] = append(writers[a.target], id)
 		}
@@ -304,7 +425,7 @@ func (g *loopGraph) appendLoopedProperties() {
 		entries = append(entries, entry{key + "->", id})
 	}
 	for i, a := range g.assignments {
-		if strings.Contains(a.target, "->") {
+		if strings.Contains(a.target, "->") && !strings.HasSuffix(a.target, "->") {
 			entries = append(entries, entry{a.target, i})
 		}
 	}
@@ -324,13 +445,13 @@ func (g *loopGraph) appendLoopedProperties() {
 }
 
 // Keep the common case of fully named bindings off the loss-check solver.
-func (f *scopeFacts) canDropLoopValue() bool {
-	for _, loop := range f.loops {
-		if loop.Key != nil && assignedTargetKey(loop.Key) == "" {
+func (f *scopeFacts) canDropBoundValue() bool {
+	for _, b := range f.bindings() {
+		if b.key != nil && assignedTargetKey(b.key) == "" {
 			return true
 		}
-		dest, writable := referenceDestination(loop.Expr, nil)
-		for _, t := range loopTargets(loop) {
+		dest, writable := referenceDestination(b.expr, nil)
+		for _, t := range b.targets() {
 			if t.name == "" || (t.ref && writable && dest == "") {
 				return true
 			}
