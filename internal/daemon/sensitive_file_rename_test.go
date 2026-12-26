@@ -549,6 +549,89 @@ func TestSensitiveFileUndoneRenamesAreSeparateEvents(t *testing.T) {
 	}
 }
 
+// The next start takes the files as it finds them, so what waits for a refresh
+// has to go out before this one ends.
+func TestSensitiveFileRenameIsReportedAtShutdown(t *testing.T) {
+	const added = "root:x:0:0\nuser:x:1001:1001\n"
+	for name, tc := range map[string]struct {
+		pid    uint32
+		change func(h *renameFixture)
+		want   []string
+	}{
+		"other":   {otherPID, func(*renameFixture) {}, []string{"passwd HIGH other"}},
+		"panel":   {panelPID, func(*renameFixture) {}, []string{"passwd WARNING panel"}},
+		"undone":  {otherPID, func(h *renameFixture) { h.receive(h.replace("passwd", "root:x:0:0\n", 0, otherPID)) }, []string{"passwd HIGH other"}},
+		"removed": {otherPID, func(h *renameFixture) { _ = os.Remove(h.path("passwd")) }, []string{"passwd HIGH other"}},
+		"partial inventory": {otherPID, func(h *renameFixture) {
+			h.s.incomplete = true
+			_ = os.Remove(h.path("passwd"))
+		}, []string{"passwd HIGH other"}},
+		"reported": {otherPID, func(h *renameFixture) {
+			h.refresh("passwd")
+			h.expect("after the refresh", "passwd HIGH other")
+		}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newRenameFixture(t, "passwd")
+			h.receive(h.replace("passwd", added, 0, tc.pid))
+			tc.change(h)
+			h.s.finishWrites(h.writes)
+			h.expect("at shutdown", tc.want...)
+		})
+	}
+}
+
+// For these files the next start compares with what was reported last.
+func TestSensitiveRootRenameAtShutdownIsNotReportedAgain(t *testing.T) {
+	for name, full := range map[string]bool{"delivered": false, "parked": true} {
+		t.Run(name, func(t *testing.T) {
+			h := newRenameFixture(t, "crontab")
+			s, alerts := sharedFileMonitor(t, 1)
+			h.s.store, h.s.cfg, h.s.alertCh, h.alerts = s.store, s.cfg, alerts, alerts
+			paths := []string{h.path("crontab")}
+			h.s.digests = h.s.refreshDigests(paths, false)
+			h.receive(h.replace("crontab", "@daily root /bin/true\n", 0, otherPID))
+			if full {
+				alerts <- alert.Finding{}
+			}
+			h.s.finishWrites(h.writes)
+			if full {
+				<-alerts
+				parked, err := s.store.TakePendingFindings()
+				if err != nil || len(parked) != 1 {
+					t.Fatalf("parked %v, error %v", parked, err)
+				}
+				alerts <- parked[0]
+			}
+			h.expect("at shutdown", "crontab HIGH other")
+			h.s.digests = h.s.refreshDigests(paths, false)
+			h.expect("after the restart")
+		})
+	}
+}
+
+// The content alone does not name a change: this one opens the file to all.
+func TestSensitiveFileRenameWithAnotherModeIsASeparateEvent(t *testing.T) {
+	h := newRenameFixture(t, "passwd")
+	keys := map[string]bool{}
+	for _, mode := range []os.FileMode{0o600, 0o666} {
+		ev := h.replace("passwd", "root:x:0:0\nuser:x:1001:1001\n", 0, otherPID)
+		if err := os.Chmod(h.path("passwd"), mode); err != nil {
+			t.Fatal(err)
+		}
+		h.receive(ev)
+		h.refresh("passwd")
+		if len(h.alerts) != 1 {
+			t.Fatalf("mode %v: %d findings, want 1", mode, len(h.alerts))
+		}
+		f := <-h.alerts
+		keys[f.Key()] = true
+	}
+	if len(keys) != 2 {
+		t.Fatal("the second change has the identity of the first")
+	}
+}
+
 // A scan that reported the restored content did not see the one in between.
 func TestSensitiveFileUndoneRenameIsAboutTheOtherVersion(t *testing.T) {
 	h := newRenameFixture(t, "passwd")

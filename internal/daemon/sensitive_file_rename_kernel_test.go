@@ -131,8 +131,11 @@ func TestKernelSensitiveFileRename(t *testing.T) {
 		}
 	}
 	finding("rename")
-	var dirIno uint64
-	if err := objs.Watched.Lookup(&bpfprog.SensitiveFileFileid{Dev: original.Dev, Ino: original.Ino}, &dirIno); err == nil {
+	watched := func(ino uint64) bool {
+		var dirIno uint64
+		return objs.Watched.Lookup(&bpfprog.SensitiveFileFileid{Dev: original.Dev, Ino: ino}, &dirIno) == nil && dirIno == inodeOf(t, dir)
+	}
+	if watched(original.Ino) {
 		t.Fatal("the replaced inode still takes a slot in the kernel's map")
 	}
 
@@ -142,6 +145,30 @@ func TestKernelSensitiveFileRename(t *testing.T) {
 		t.Fatalf("write event = %+v, want a write to inode %d", ev, ino)
 	}
 	finding("write after rename")
+
+	// Events lag behind: the file is replaced again before the first one is
+	// handled. The inode in place had the number of an earlier one, whose slot
+	// was freed after the kernel had taken it again.
+	previous := ino
+	var between uint64
+	for _, name := range []string{"one", "two"} {
+		between, ino = ino, inodeOf(t, put(name, name+"\n"))
+		if err := os.Rename(filepath.Join(dir, name), passwd); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := objs.Watched.Delete(&bpfprog.SensitiveFileFileid{Dev: original.Dev, Ino: ino}); err != nil {
+		t.Fatal(err)
+	}
+	next("first of two")
+	next("second of two")
+	if watched(previous) || watched(between) {
+		t.Fatal("a replaced inode kept its slot because its event came late")
+	}
+	if !watched(ino) {
+		t.Fatal("the inode in place is not watched")
+	}
+	finding("two renames")
 
 	other := put("other", "exchanged\n")
 	otherIno := inodeOf(t, other)
