@@ -72,7 +72,7 @@ type UpstreamSource struct {
 	breakerCooldown   time.Duration
 
 	// Per-source counters back MetricsSnapshot. Package-level metrics use
-	// process-wide counters because reputation checks rebuild this source.
+	// process-wide counters because a config change rebuilds this source.
 	cacheHitsTotal       atomic.Int64
 	cacheMissesTotal     atomic.Int64
 	backendFailuresTotal atomic.Int64
@@ -145,32 +145,31 @@ func (u *UpstreamSource) scoreWithExpiry(ctx context.Context, ip string) (int, t
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 	req.Header.Set("Accept", "application/json")
+	// Deferred so a panic also ends a half-open probe. A probe left running
+	// would refuse every later call.
+	answered := false
+	defer func() { u.breakerObserve(answered) }()
 	resp, err := remotedata.Do(u.client, req)
 	if err != nil {
-		u.breakerObserve(false)
 		return 0, time.Time{}, fmt.Errorf("upstream request: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		u.breakerObserve(false)
 		fmt.Fprintf(os.Stderr, "upstream threat-intel: HTTP %d for %s\n", resp.StatusCode, ip)
 		return 0, time.Time{}, fmt.Errorf("upstream HTTP %d", resp.StatusCode)
 	}
 	body, err := remotedata.Upstream(ctx, resp.Body)
 	if err != nil {
-		u.breakerObserve(false)
 		return 0, time.Time{}, fmt.Errorf("upstream decode: %w", err)
 	}
 	if remotedata.NormalizeIP(body.IP) != remotedata.NormalizeIP(ip) {
-		u.breakerObserve(false)
 		return 0, time.Time{}, fmt.Errorf("upstream response ip mismatch: got %q want %q", body.IP, ip)
 	}
 	if body.Score < 0 || body.Score > 100 {
-		u.breakerObserve(false)
 		return 0, time.Time{}, fmt.Errorf("upstream score out of range: %d", body.Score)
 	}
 
-	u.breakerObserve(true)
+	answered = true
 	// The response may shorten the cache lifetime, never extend it past the
 	// operator's cache_ttl: an unbounded ttl_sec pinned a score for as long
 	// as the daemon ran.

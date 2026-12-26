@@ -24,6 +24,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Adding, deleting or importing a suppression rule now fails with an error when the saved rules cannot be read, and leaves them untouched.
 - Restore, compaction and daemon starts that happen at the same moment can no longer change the state database together.
 - CSM's own MySQL checks keep working after the MySQL root password changes, without a daemon restart.
+- A shared threat-intel server now gets one lookup per address within the cache time, and CSM pauses lookups while that server is failing.
 
 ## [4.24.0] - 2026-12-26
 
