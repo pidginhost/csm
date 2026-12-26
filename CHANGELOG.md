@@ -23,6 +23,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Scheduled checks for command servers, backdoor ports and unknown DNS servers now also cover IPv6 connections.
 - Crontabs that pipe a download or decoded text into a shell are now reported, and encoded commands are found in more forms.
 - Mail filter findings now name the mailbox on servers with several account home locations, so campaigns across mailboxes are recognised.
+- Email passwords that contain a year are now checked again each year, so one that has become easy to guess is reported.
 - Weak email passwords now stay reported until they are changed, instead of disappearing after the next audit.
 
 ### Fixed

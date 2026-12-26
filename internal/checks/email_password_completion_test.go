@@ -198,3 +198,60 @@ func TestWeakEmailPasswordNamesMailboxOnEveryHomeRoot(t *testing.T) {
 		})
 	}
 }
+
+// The passwords tried follow the calendar, so a password found strong one year
+// can be a guess the next. One a baseline accepted stays accepted.
+func TestEmailPasswordIsVerifiedAgainNextYear(t *testing.T) {
+	year := 2026
+	previous := currentYear
+	currentYear = func() int { return year }
+	t.Cleanup(func() { currentYear = previous })
+	lookups := 0
+	withTestHIBP(t, func(w http.ResponseWriter, _ *http.Request) { lookups++; _, _ = w.Write([]byte("0:0")) })
+	setup := func(t *testing.T) (*trackedHost, func() []alert.Finding) {
+		withTestStore(t)
+		withWeakPasswords(t, nil)
+		h := newTrackedHost(t)
+		h.write("/home/alice/etc/example.test/shadow", "mailbox:{PLAIN}Mailbox2029\n")
+		year = 2026
+		return h, func() []alert.Finding { return h.scan(CheckEmailPasswords) }
+	}
+	t.Run("found once in range", func(t *testing.T) {
+		_, scan := setup(t)
+		for range 2 {
+			if got := scan(); len(got) != 0 {
+				t.Fatalf("out of range = %+v, want none", got)
+			}
+		}
+		for _, year = range []int{2027, 2028, 2032} {
+			if got := scan(); len(got) != 1 || got[0].Check != "email_weak_password" {
+				t.Fatalf("in %d = %+v, want the weak password until it changes", year, got)
+			}
+		}
+		if lookups != 1 {
+			t.Errorf("breach lookups = %d, want one for an unchanged password", lookups)
+		}
+	})
+	t.Run("strong password when a baseline ran", func(t *testing.T) {
+		h, scan := setup(t)
+		for range 2 {
+			h.baseline(CheckEmailPasswords)
+		}
+		year = 2027
+		if got := scan(); len(got) != 1 {
+			t.Fatalf("findings = %+v, want the password that came into range", got)
+		}
+	})
+	t.Run("weak password a baseline accepted", func(t *testing.T) {
+		h, scan := setup(t)
+		year = 2027
+		for range 2 {
+			h.baseline(CheckEmailPasswords)
+		}
+		for _, year = range []int{2027, 2028} {
+			if got := scan(); len(got) != 0 {
+				t.Fatalf("in %d = %+v, want the accepted password quiet", year, got)
+			}
+		}
+	})
+}

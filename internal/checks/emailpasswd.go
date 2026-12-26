@@ -31,7 +31,7 @@ var hibpEndpoint = "https://api.pwnedpasswords.com/range/"
 
 // currentYear returns the current year. Called each audit cycle so
 // long-running daemons don't use a stale year after Jan 1.
-func currentYear() int { return time.Now().Year() }
+var currentYear = func() int { return time.Now().Year() }
 
 // weakPasswordCache caches the bundled wordlist (loaded once).
 var (
@@ -411,6 +411,9 @@ mailboxes:
 				// Older versions also cached failed verifications and weak
 				// passwords as clean.
 				fp := "v3:" + hashFingerprint(entry.hash)
+				// The candidates follow the calendar, so a strong verdict holds
+				// for the year. fp alone is a weak password a baseline accepted.
+				strong := fmt.Sprintf("%s:%d", fp, currentYear())
 				weakFP := "weak:" + fp + "\n"
 				cached := db.GetMetaString(storeKey)
 				// A verified weak hash is reported again without the work, in
@@ -421,9 +424,9 @@ mailboxes:
 					mu.Unlock()
 					return
 				}
-				if cached == fp {
+				if cached == strong || cached == fp {
 					if st.Baselining() {
-						_ = st.BaselineBatch().SetMetaString(db, storeKey, fp)
+						_ = st.BaselineBatch().SetMetaString(db, storeKey, cached)
 					}
 					return
 				}
@@ -435,17 +438,17 @@ mailboxes:
 					!errors.Is(err, errEmailHashCost) && !errors.Is(err, errEmailCandidate) {
 					work.fail()
 				}
-				verdict := fp
+				verdict := strong
 				mu.Lock()
-				if err != nil {
-					if emailHashPermanentlyUnauditable(err) {
-						unauditable++
-					} else {
-						incomplete++
-					}
-				} else if finding != nil && !st.Baselining() {
-					// A baseline accepts this password by its fingerprint.
+				switch {
+				case err != nil && emailHashPermanentlyUnauditable(err):
+					unauditable++
+				case err != nil:
+					incomplete++
+				case finding != nil && st.Baselining():
 					// A dismissal by mailbox would hide the next weak one.
+					verdict = fp
+				case finding != nil:
 					findings = append(findings, *finding)
 					verdict = weakFP + finding.Details
 				}
