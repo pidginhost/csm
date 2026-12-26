@@ -819,7 +819,7 @@ This surface currently covers:
 - forwarder and PHP relay notification queues
 - PHP relay index persistence
 
-Other bounded queues remain in the roadmap.
+This list is not complete. See [Rows by area](#rows-by-area).
 
 #### Rules that hold for every row
 
@@ -1824,6 +1824,8 @@ POST /api/v1/email/queue/{id}/{action}  retry, bounce (return to sender), delete
 GET  /api/v1/email/held          Forward copies held by the forward guard, each with its decoded subject and size (admin scope)
 POST /api/v1/email/held/{id}/release   Re-inject a held forward copy to its external recipient (admin scope, CSRF)
 DELETE /api/v1/email/held/{id}   Discard a held forward copy (admin scope, CSRF)
+GET  /api/v1/email/suspensions   Mailboxes and accounts CSM suspended, with live status (admin scope)
+POST /api/v1/email/suspensions/{id}/release  Release a suspension; optional {"false_alarm": true} keeps the sending history; 404 when unknown, 409 when already released, 503 when unavailable (admin scope, CSRF)
 GET  /api/v1/email/checks        Email checks the Email page shows, each with its group kind ("" = never grouped) (read scope)
 GET  /api/v1/email/groups        Server-grouped action rows (kind=compromised_account|spam_outbreak|auth_failure|queue_alert|malware) with from/to/limit (read scope)
 GET  /api/v1/email/overview      Mail decision totals and 15-minute chart series for from/to (default the last 24 h), antispam mode, live queue and mail-related block counts, and Stalwart's filter verdicts: totals delivered, junk, filter_rejected, discarded and unmatched, series delivered, junk, filter_rejected and discarded, and filter_rejects_seen (read scope)
@@ -2184,7 +2186,7 @@ Undo skips findings changed by a later dismissal, a successful re-check or a bas
 
 ## Finding fields
 
-Every finding in `/api/v1/findings`, `/api/v1/events`, and the JSONL audit log carries optional correlation fields when CSM can attribute them:
+Findings in `/api/v1/history` and `/api/v1/events` carry these optional correlation fields when CSM can attribute them. The JSONL audit log carries all of them except `relay_total` and `relay_breakdown`. `/api/v1/findings` does not send them:
 
 | Field | Meaning |
 |---|---|

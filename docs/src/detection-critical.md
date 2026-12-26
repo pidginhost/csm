@@ -2,7 +2,7 @@
 
 Critical checks run every 10 minutes. On a busy shared host a run typically takes a few seconds of wall-clock time. The periodic scanner finishes its current run before it starts another.
 
-The tables below name the finding identifiers CSM emits, grouped by area. Most are standalone scheduled checks. A few are produced by a parent scheduled check and are not scheduled on their own:
+The tables below name the scheduled checks and some of the findings they emit, grouped by area. `disabled_checks` accepts both, except `java_spawned_shell`, `detached_web_process_respawn`, `kernel_mitigation` and `unexplained_root`, which no scheduled check produces. Suppression rules need the finding name shown on the alert, which can differ: `fake_kernel_threads` emits `fake_kernel_thread`. Most are standalone scheduled checks. A few are produced by a parent scheduled check and are not scheduled on their own:
 
 - The `http_*` traffic findings come from the access-log brute-force scan.
 - `bad_asn_outbound` comes from the periodic connection scan.
@@ -31,12 +31,12 @@ If the mail queue cannot be read, CSM keeps the last buildup alert and shows onl
 | Check | Description |
 |-------|-------------|
 | `fake_kernel_threads` | Non-root processes masquerading as kernel threads (rootkit indicator) |
-| `suspicious_processes` | A shell that takes its commands from a network connection is Critical, and so is a suspicious executable. A command line that only looks like a reverse shell or GSocket is High. For a suspicious path in a separate mount namespace, inspect `/proc/PID/exe` while the process runs. This link also works for a deleted executable. |
+| `suspicious_processes` | A shell that takes its commands from a network connection is Critical, and so is a program named like GSocket (`gsocket`, `gs-netcat`, `gs-sftp`, `defunct`). A command line that only looks like a reverse shell or GSocket is High, and so is a program running from `/tmp/`, `/dev/shm/` or `/.config/`. For a suspicious path in a separate mount namespace, inspect `/proc/PID/exe` while the process runs. This link also works for a deleted executable. |
 | `detached_web_process` | A non-root process that a web request started and that outlived the request. A shell is Critical; anything else is a Warning. See [Processes left running by a web request](#processes-left-running-by-a-web-request). |
 | `detached_web_process_respawn` | A shell from `detached_web_process` came back after CSM stopped it. See [Shells that come back](#shells-that-come-back). |
 | `docroot_binary_exec` | A non-root program running from a document root. See [Programs running from a document root](#programs-running-from-a-document-root). |
 | `java_spawned_shell` | A Java process started a shell, downloader or network tool. A shell is a Warning; a downloader, network tool, reverse shell or exploit payload is High. See [Shells started by Java](#shells-started-by-java). |
-| `php_processes` | PHP process execution, working dirs, environment variables |
+| `php_processes` | `lsphp` processes whose command line contains `/tmp/`, `/dev/shm/`, `/.config/` or `/wp-content/uploads/`. Critical. |
 | `shadow_changes` | /etc/shadow modification outside maintenance windows |
 | `uid0_accounts` | Unauthorized root (UID 0) accounts |
 | `kernel_modules` | Kernel module loading (post-baseline). High, with two Warning cases. See [Kernel module severity](#kernel-module-severity). |
@@ -131,7 +131,7 @@ Other new modules stay High, including `algif_aead` (Copy Fail). A firewall Warn
 
 | Check | Description |
 |-------|-------------|
-| `ssh_keys` | Unauthorized entries in /root/.ssh/authorized_keys |
+| `ssh_keys` | Changes to `/root/.ssh/authorized_keys` (Critical) and to each account's `.ssh/authorized_keys` (High) |
 | `sshd_config` | SSH hardening (PermitRootLogin, PasswordAuthentication, etc.) |
 | `ssh_logins` | SSH access anomalies with geolocation |
 | `api_tokens` | cPanel/WHM API token usage |
@@ -145,7 +145,7 @@ If CSM cannot read the SSH server configuration, it keeps the last readable vers
 
 | Check | Description |
 |-------|-------------|
-| `outbound_connections` | Root-level outbound to non-infra IPs (C2, backdoor ports) |
+| `outbound_connections` | Established IPv4 connections of any user to an address in `c2_blocklist`, or using a port in `backdoor_ports` locally or remotely |
 | `user_outbound` | Per-user outbound connections (non-standard ports). See [Exempt system accounts](#exempt-system-accounts), [Load balancers](#load-balancers) and [Container networks](#container-networks). |
 | `bad_asn_outbound` | Outbound connection whose destination resolves (via GeoLite2-ASN) to a bad or unexpected autonomous system. Off by default. See [Bad ASN egress](#bad-asn-egress). |
 | `dns_connections` | DNS exfiltration and suspicious queries |
@@ -319,7 +319,7 @@ Records attributed to the server itself can represent forwarded attacks or a com
 
 | Check | Description |
 |-------|-------------|
-| `health` | Daemon health, binary integrity, required services |
+| `health` | Missing commands CSM needs, CSM auditd rules not loaded, BPF egress enforcement without its BPF tracker, state directory not writable |
 
 ## Platform Support
 
@@ -332,8 +332,8 @@ These are skipped on plain Ubuntu/AlmaLinux:
 | Checks | What they read |
 |--------|----------------|
 | `api_tokens`, `whm_access`, `cpanel_logins`, `cpanel_filemanager` | WHM API and cPanel session logs |
-| `wp_bruteforce` | `/home/*/public_html/*/wp-login.php` and per-domain access logs |
-| `webmail_logins` | cPanel Roundcube/Horde logs |
+| `webshell_caller`, `webshell_path_public` | Per-domain access logs and cPanel's map of domains to document roots |
+| `webmail_logins`, `api_auth_failures` | `/usr/local/cpanel/logs/access_log` |
 | `mail_per_account` | `/var/log/exim_mainlog` |
 
 The `wp_bruteforce` domlog pass ranks recent logs first and honors `thresholds.domlog_max_files`, `thresholds.domlog_tail_lines`, and `thresholds.domlog_max_age_min`. On cPanel it reads each site's plain-HTTP log as well as its HTTPS log, so an active site can use two of the `domlog_max_files` slots.
@@ -345,7 +345,7 @@ The default cPanel scan skips directories, special files, and numbered or compre
 These plain Linux equivalents still provide coverage:
 
 - `mail_queue` runs on any host where Exim is installed and is skipped when there is no Exim queue.
-- Access log brute-force detection (`wp_login_bruteforce`, `xmlrpc_abuse`) runs against the detected web server's access log, `/var/log/nginx/access.log` or `/var/log/httpd/access_log`. WordPress brute-force alerts still fire on non-cPanel hosts. They rely on the live log watcher rather than per-domain domlog scanning. Load balancers are covered through [haproxy's log](detection-realtime.md#haproxy-log-source).
+- Access log brute-force detection (`wp_login_bruteforce`, `xmlrpc_abuse`) runs against the detected web server's access log, `/var/log/nginx/access.log` or `/var/log/httpd/access_log`. WordPress brute-force alerts still fire on non-cPanel hosts. The live log watcher reads that log. The scheduled `wp_bruteforce` check reads it too, together with per-site logs that match the default name patterns, such as `/var/log/nginx/*.access.log`, or `web_server.domlog_globs`. Load balancers are covered through [haproxy's log](detection-realtime.md#haproxy-log-source).
 - `modsec_audit` runs on any host with ModSecurity installed.
 - `ssh_logins`, SSH brute force, PAM listener, firewall, kernel modules, RPM/DEB integrity, and threat intelligence all run on every supported platform.
 

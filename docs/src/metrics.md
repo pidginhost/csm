@@ -2,7 +2,7 @@
 
 CSM exposes a `/metrics` endpoint on its HTTPS web UI port (default 9443). The endpoint serves the Prometheus text exposition format (`Content-Type: text/plain; version=0.0.4`) and is safe to scrape every 15 seconds. Metrics are on whenever the Web UI is on.
 
-[Available metrics](#available-metrics) is the shipped set. New call sites are instrumented in ongoing releases; check `CHANGELOG.md` under `## [Unreleased]` for the latest additions.
+[Available metrics](#available-metrics) lists most of the shipped set. Incident, process context, BPF, kernel mitigation and direct SMTP metrics are described on their own pages. New call sites are instrumented in ongoing releases; check `CHANGELOG.md` under `## [Unreleased]` for the latest additions.
 
 ## Enabling
 
@@ -192,6 +192,7 @@ curl -o goroutine.txt 'http://127.0.0.1:<port>/debug/pprof/goroutine?debug=2'
     - `user_ini`: per-vhost .user.ini write
     - `html_phishing`: HTML phishing heuristic
     - `cgi_backdoor`: CGI backdoor heuristic
+    - `image_payload`: PHP code inside an image file
   - Compare against finding history for `webshell_content_realtime` (or the matching check name for non-PHP labels) to judge whether a raised cap would surface real findings.
 
 ### Mail scanning and parse workers
@@ -282,7 +283,7 @@ Registered when `reputation.upstream.enabled: true`.
 ### Auto-response
 
 - `csm_auto_response_actions_total{action}` (counter): every auto-response action fired, by class.
-  - `action` is `kill`, `quarantine`, or `block`.
+  - `action` is `kill`, `quarantine`, `block`, `loader_clean`, `htaccess_clean`, `virtual_patch_exposed`, `hardening_reapply`, `preload` or `privilege_bits`.
   - Incremented once per finding the corresponding `Auto*` helper produces, so a batch blocking four IPs in one cycle adds 4 to `action=block`.
   - Verified admission blocks also increment this counter, from every source admission runs (scan, challenge, central and incident). They count once per engine result, without waiting for alert delivery.
   - Useful for detecting response storms: `rate(csm_auto_response_actions_total[5m])`.
@@ -321,7 +322,7 @@ Registered when `reputation.upstream.enabled: true`.
 - `csm_retention_sweeps_total` (counter): number of retention sweep cycles completed since daemon start.
   - A healthy daemon increments this on every `sweep_interval` tick.
   - A flatline after a restart means the sweep goroutine is not scheduling.
-- `csm_retention_deleted_total` (counter): cumulative entries deleted across the `history`, `attacks:events`, and `reputation` buckets.
+- `csm_retention_deleted_total` (counter): cumulative entries deleted across the `history`, `attacks:events` and `reputation` buckets and the `fw:actions` journal.
   - Spikes on the first sweep after enabling retention (initial backlog), then settles to the steady-state churn.
   - Useful for estimating when the file might benefit from a restart or a `csm store compact` maintenance window.
 
@@ -330,7 +331,7 @@ Registered when `reputation.upstream.enabled: true`.
 All series are prefixed `csm_php_relay_`. Registered when `email_protection.php_relay.enabled: true` and the host is cPanel; otherwise zero across the board. See [Real-time detection](detection-realtime.md#php-relay-mail-abuse-cpanel-only).
 
 - `csm_php_relay_findings_total{path}` (counter): findings emitted per detection path.
-  - `path` is one of `header`, `volume`, `volume_account`, `fanout` (and later `baseline`, `reputation` for Stages 2-3).
+  - `path` is one of `header`, `volume`, `volume_account`, `fanout`, `form_relay` or `form_relay_script`.
   - Use `rate(...)` to spot detection storms.
   - A sudden rate jump on `header` typically means a contact-form vulnerability is being exploited.
   - A sudden rate jump on `volume_account` typically means an account password was leaked.
@@ -340,22 +341,17 @@ All series are prefixed `csm_php_relay_`. Registered when `email_protection.php_
 - `csm_php_relay_action_gone_total` (counter): messages already absent from the spool by the time `exim -Mf` ran.
   - Normal queue churn; not a failure.
   - Sustained growth means the spool is moving fast and the freezer is racing the queue runner.
-- `csm_php_relay_path_skipped_total{path,reason}` (counter): path evaluation that bailed before producing a finding.
-  - `path` matches the finding labels above.
-  - `reason` enumerates the gate that fired (e.g. ignore-list match, missing scriptKey).
+- `csm_php_relay_path_skipped_total{path,reason}` (counter): reserved for path evaluation that stops before a finding. Not updated yet, so it has no samples.
 - `csm_php_relay_spool_scan_fallbacks_total{reason}` (counter): AutoFreeze fell back to a full spool walk to find msgIDs.
   - `reason` is one of:
     - `capped`: the in-memory `activeMsgs` per script hit its cap, so a fresh disk walk was needed
     - `reputation`: a late reputation finding arrived for a script with no live `activeMsgs`
   - Sustained growth on `capped` means a single script is firing faster than the in-memory window keeps state for. Consider raising `header_score_volume_min` or adding an ignore.
-- `csm_php_relay_active_msgs_capped_total` (counter): per-script `activeMsgs` set hit its cap and dropped the oldest entry.
-  - Counts the eviction event itself. The next freeze for that script will land in `csm_php_relay_spool_scan_fallbacks_total{reason="capped"}`.
-- `csm_php_relay_windows_active{kind}` (gauge): retained per-script / per-IP / per-account window state.
-  - `kind` is `script`, `ip`, or `account`.
-  - Sized by Flow E sweep cadence (5 min for windows, 24 h retention for accounts). Flat values across hours are normal.
+- `csm_php_relay_active_msgs_capped_total` (counter): reserved for evictions from the per-script `activeMsgs` set. Not updated yet, so it stays 0. Watch `csm_php_relay_spool_scan_fallbacks_total{reason="capped"}` instead.
+- `csm_php_relay_windows_active{kind}` (gauge): reserved for retained per-script, per-IP and per-account window state. Not updated yet, so it has no samples.
 - `csm_php_relay_msgid_index_size{layer}` (gauge): msgID dedup index size by storage layer.
-  - `layer` is `memory` (in-process map) or `bbolt` (persisted batch writer).
-  - Memory ceiling is 200k entries. bbolt grows freely until the 25 h Flow E sweep prunes it.
+  - `layer` is always `memory` (in-process map). The size of the persisted index is not reported.
+  - Memory ceiling is 200k entries.
 - `csm_php_relay_msgindex_persist_dropped_total` (counter): bbolt persist queue overflow drops (the 4096-deep buffered channel was full when the watcher tried to enqueue).
   - Should be zero in steady state.
   - A non-zero value means the bbolt writer is blocked on disk, and the in-memory dedup is the only thing protecting against double-fire on a queue-runner re-write.
@@ -368,8 +364,7 @@ All series are prefixed `csm_php_relay_`. Registered when `email_protection.php_
 - `csm_php_relay_spool_read_errors_total` (counter): `emailspool.ParseHeaders` errors on `-H` files the watcher tried to consume.
   - Usually transient (file disappeared between inotify event and open) and self-correcting.
   - Sustained growth points at a permissions or filesystem problem.
-- `csm_php_relay_userdata_errors_total` (counter): `cpanelUserDomains` resolver errors reading `/var/cpanel/userdata/`.
-  - Used by the Path 1 `From` mismatch check. Errors here mean Path 1 is potentially undercounting until the read recovers.
+- `csm_php_relay_userdata_errors_total` (counter): reserved for errors reading `/var/cpanel/userdata/`. Not updated yet, so 0 does not prove that the reads work.
 
 ### Anti-spam learning
 
@@ -455,7 +450,7 @@ Setting `detection.rescan_on_signature_update` to `false` stops the watcher and 
 
 Prometheus counters in CSM live in process memory. They reset to zero whenever the daemon restarts (config change, binary upgrade, crash recovery).
 
-This is the standard behavior for every Prometheus-instrumented daemon. Prometheus's scrape pipeline detects counter resets on its own, and `rate()`, `increase()`, and `rate_over_time()` all handle them correctly.
+This is the standard behavior for every Prometheus-instrumented daemon. Prometheus's scrape pipeline detects counter resets on its own, and `rate()`, `irate()` and `increase()` all handle them correctly.
 
 Do not alert on "counter decreased across a scrape" as a failure condition. Alert on `rate()` or `increase()` of a counter over a window long enough to absorb expected restarts.
 

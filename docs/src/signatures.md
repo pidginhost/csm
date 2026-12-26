@@ -149,7 +149,7 @@ rules:
     severity: high
     category: phishing
     file_types: [".html", ".php"]
-    patterns: ["password.*submit", "credit.*card.*number"]
+    regexes: ["password.*submit", "credit.*card.*number"]
     exclude_patterns: ["legitimate_form_handler"]
     min_match: 2
 ```
@@ -160,7 +160,7 @@ rules:
 |-------|---------|
 | `name` | Unique rule identifier. |
 | `severity` | critical, high, or warning. |
-| `category` | webshell, backdoor, phishing, dropper, exploit. |
+| `category` | webshell, backdoor, phishing, dropper, exploit, spam, mailer, miner or obfuscation. |
 | `file_types` | File extensions to match, or `["*"]` for all. |
 | `patterns` | Case-insensitive literal strings. |
 | `regexes` | Regex patterns, compiled case-insensitively. |
@@ -335,7 +335,7 @@ Entropy alone does not determine whether a file is malicious. This gate applies 
 
 ## Alert Rate Limiting
 
-By default CSM sends at most 30 operator alert dispatches an hour. Change the limit with `alerts.max_per_hour`.
+The shipped `csm.yaml` limits operator alert dispatches to 10 an hour. Without the setting the limit is 30. Change the limit with `alerts.max_per_hour`.
 
 | Findings | Treatment |
 |----------|-----------|

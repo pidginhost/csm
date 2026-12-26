@@ -36,7 +36,7 @@ Each line of the file is one JSON record.
   "before": {"exists": true, "sha256": "5f2b...", "size": 1841, "mode": "-rw-r--r--", "uid": 1001, "gid": 1001},
   "after": {"exists": false},
   "result": "applied",
-  "recovery_path": "/opt/csm/quarantine/2026-09-09T10-32-14-x.php"
+  "recovery_path": "/opt/csm/quarantine/20260909-103214_K7QZ2M4XWB5T3NHRC6YDJPLAEF__home_alice_public_html_uploads_x.php"
 }
 ```
 
@@ -96,7 +96,7 @@ The [capability matrix](capability-matrix.md) has an "Action record" column. Tha
 - Each undo of a Server Hardening fix that reaches the root worker (`operate.undo_hardening`), with one record per undo, refused ones included. Applying fixes from the page does not write here.
 - Each lost Server Hardening fix that CSM tried to apply again (`respond.reapply_hardening`), with one record per fix.
 
-Everything else appears in the daemon log only. Tests exercise the operation paths, including failures and concurrent blocks.
+Antispam learning and forgetting on an operator's request also write here (`integrate.antispam_learn`). Everything else appears in the daemon log only. Tests exercise the operation paths, including failures and concurrent blocks.
 
 ### Firewall records
 

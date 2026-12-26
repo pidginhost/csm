@@ -2,12 +2,12 @@
 #
 # Drop-in profile for a cPanel/WHM mail host running CSM in
 # enforcing mode (live IP blocks, live spray suppression, live
-# auto-response). Copy to /opt/csm/csm.yaml, edit every
+# auto-response). Copy to /etc/csm/csm.yaml, edit every
 # SET_* placeholder, run `csm rehash` then
 # `systemctl restart csm`.
 #
 # Companion to the shipped default at
-# /usr/share/csm/csm.yaml.default. Comments only call out the
+# /usr/lib/csm/csm.yaml.default. Comments only call out the
 # values that differ from the shipped default or that operators
 # routinely tune in production. Read the default for the full
 # field list.
@@ -226,7 +226,7 @@ thresholds:
   modsec_escalation_hits: 3
   modsec_escalation_window_min: 240
 
-state_path: "/opt/csm/state"
+state_path: "/var/lib/csm/state"
 
 # Management network, monitoring probes, phpanel agent, and
 # anything else you do NOT want CSM to ever firewall. Hostnames
@@ -246,9 +246,9 @@ suppressions:
   ignore_paths: []
   suppress_webmail_alerts: true
   suppress_cpanel_login_alerts: false
-  # ISO country codes whose traffic is downgraded from auto-block
-  # to alert-only. Keep your operator country here so a misclick
-  # from the office never locks you out.
+  # ISO country codes whose cPanel logins raise no alert and which mail
+  # login checks never treat as new. This does not stop automatic
+  # blocks. Put office addresses in infra_ips.
   trusted_countries:
     - "RO"
 

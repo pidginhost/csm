@@ -12,7 +12,7 @@ A challenge page makes the browser of a suspicious IP solve a JavaScript proof-o
 
 ## Features
 
-- The difficulty is SHA-256 based and configurable in levels 0-5.
+- The difficulty is SHA-256 based and configurable in levels 1-5. The default is 2, and 0 also means 2.
 - The computation runs on the client, so it puts no load on the server.
 - HMAC token verification prevents replay attacks.
 - Nonces add anti-replay protection.
@@ -53,10 +53,10 @@ Only pre-auth attack signals that a browser can see are eligible:
 - `xmlrpc_abuse`
 - `wp_user_enumeration`
 - `wp_comment_flood`
-- `webmail_bruteforce`
+- `webmail_bruteforce` (requires `auto_response.block_cpanel_logins: true`)
 - `http_scanner_profile`
 - `http_claimed_bot_unverified`
-- `ip_reputation`
+- `ip_reputation` for addresses seen in web or cPanel access (addresses seen over SSH, FTP or mail go to a block instead)
 - `email_php_form_relay` (routing and timeout blocks require `ip_recipient_mode: enforce`)
 
 These are excluded, because their IPs have no useful challenge step or no browser session to render the PoW page:
@@ -69,9 +69,9 @@ Local threat scores do not route addresses to the challenge page, and no check p
 
 `http_scanner_profile` routing is operator-selectable. `auto_response.http_scanner_action: "challenge"` (default) routes the IP here. `"block"` skips the challenge and hard-blocks directly. With the challenge subsystem disabled, both values block.
 
-### Always Hard-Blocked
+### Never Challenged
 
-These are hard-block candidates immediately, even when challenge is enabled:
+These never go to the challenge page, even when challenge is enabled. Of these, only the WAF and C2 findings can block an address. The others get their own response, such as quarantine:
 
 - confirmed malware (webshells, YARA/signature matches)
 - WAF high-volume attackers

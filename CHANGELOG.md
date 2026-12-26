@@ -20,11 +20,11 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Changed
 
-- A process reported only for words on its command line is now a High finding instead of Critical.
+- A process whose command line only looks like a reverse shell or GSocket is now a High finding instead of Critical.
 
 ### Fixed
 
-- Automatic process termination no longer stops customer programs, such as a reverse proxy, because of words on their command line.
+- Automatic process termination no longer stops a customer's program, such as a reverse proxy, because its command line looks suspicious.
 
 ### Fixed
 

@@ -24,10 +24,10 @@ Install: apt install libnginx-mod-http-modsecurity modsecurity-crs
 Install: apt install libapache2-mod-security2 modsecurity-crs && a2enmod security2
 
 # On AlmaLinux + Apache:
-Install (requires EPEL): dnf install -y epel-release && dnf install -y mod_security
+Install (requires EPEL): dnf install -y epel-release && dnf install -y mod_security mod_security_crs && systemctl restart httpd
 
 # On AlmaLinux + Nginx:
-Install (requires EPEL): dnf install -y epel-release && dnf install -y nginx-mod-http-modsecurity
+Install (requires EPEL): dnf install -y epel-release && dnf install -y nginx-mod-http-modsecurity && systemctl restart nginx
 
 # On cPanel:
 Install: WHM > Security Center > ModSecurity
@@ -39,7 +39,7 @@ Install: WHM > Security Center > ModSecurity
 |---------|--------------|
 | Custom CSM rules | Ships rules with IDs 9900000-9900999 in `configs/csm_modsec_custom.conf`. See [Where CSM installs its rules](#where-csm-installs-its-rules) and [CSM rules](#csm-rules). |
 | Rule override management | Writes `SecRuleRemoveById` directives to suppress false positives. |
-| Escalation control | Changes rule severity or action per rule. |
+| Escalation control | Turns firewall escalation on or off per CSM rule. The rule itself still applies. |
 | Live deny escalation | Turns repeated deny events from one IP into a finding that feeds auto-response blocking. See [Deny escalation](#deny-escalation). |
 | Disabled-scope detection | Reports domains and accounts with the engine switched off. See [Disabled-scope detection](#disabled-scope-detection). |
 | WAF event log parsing | Correlates events by IP, URI, and rule ID. |
@@ -121,7 +121,7 @@ Repeated ModSecurity deny events from one IP emit an escalation finding that fee
 
 ### Default escalation exclusions
 
-CSM adds the default escalation exclusions for browser-marked upload progress requests, browser-marked comment submissions and the [crawler action-link filter](#crawler-action-link-filter) once, including on upgrade, and keeps later operator changes. [PHP session upload-progress filter](#php-session-upload-progress-filter) and [WordPress comment payload filter](#wordpress-comment-payload-filter) explain the rules behind them.
+CSM adds the default escalation exclusions for browser-marked upload progress requests, browser-marked comment submissions and the [crawler action-link filter](#crawler-action-link-filter) once, including on upgrade, and keeps later operator changes. A new install also starts with the WordPress user enumeration rule `9900112` excluded. [PHP session upload-progress filter](#php-session-upload-progress-filter) and [WordPress comment payload filter](#wordpress-comment-payload-filter) explain the rules behind them.
 
 If the saved exclusions cannot be read, CSM keeps running and blocking requests but pauses ModSecurity firewall escalation. The rules page reports the error and does not overwrite the exclusions. The next start retries the default update.
 

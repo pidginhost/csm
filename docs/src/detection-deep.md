@@ -1219,11 +1219,11 @@ The full audit runs on the email audit interval. The next deep scan picks up edi
 
 ## Platform Support
 
-The deep checks are the most cPanel-biased part of CSM, because they iterate account home directories and per-user public_html trees. On plain Ubuntu/AlmaLinux the account-scan based checks do not run.
+The deep checks are the most cPanel-biased part of CSM, because they iterate account home directories and per-user public_html trees. On hosts without cPanel the account-scan based checks still run, but they look for `public_html` in each home under `/home` (`/var/www/vhosts` on Plesk) and miss sites stored elsewhere.
 
 ### cPanel-only checks
 
-These checks are skipped on plain Linux. On cPanel, `/home` below also stands for every further home partition holding a registered account, such as `/home2`.
+These checks are built around the cPanel layout. On other hosts, the ones that walk account homes still run on `/home` (`/var/www/vhosts` on Plesk). The ones that read cPanel files find nothing there. On cPanel, `/home` below also stands for every further home partition holding a registered account, such as `/home2`.
 
 | Checks | What they read |
 |--------|----------------|
@@ -1231,10 +1231,10 @@ These checks are skipped on plain Linux. On cPanel, `/home` below also stands fo
 | `wp_core`, `outdated_plugins`, `vulnerable_plugins`, `db_content`, `db_objects`, `admin_overlap`, `credential_reuse` | They find WordPress installs through the shared discovery. See the list below the table. |
 | `supply_chain` | It scans `composer.lock` and `package-lock.json` under `/home/*` and `/home/*/public_html`. |
 | `phishing`, `email_content` | They scan user home directories and Exim spool. |
-| `dns_zones`, `ssl_certs` | They read cPanel's DNS zone store and SSL installation records. |
-| `email_weak_password`, `email_forwarder_audit` | They read `/etc/valiases` and Dovecot/Courier auth databases. |
+| `dns_zones`, `ssl_certs` | They read cPanel's DNS zone store and AutoSSL logs. |
+| `email_weak_password`, `email_forwarder_audit` | The password audit reads mailbox `shadow` files under `/home/*/etc/<domain>/`. The forwarder audit reads `/etc/valiases` and `/etc/vfilters`. |
 | `email_mail_filters` | It reads per-mailbox Exim filters under `/home/*/etc/<domain>/<localpart>/filter` and domain filters under `/etc/vfilters`. |
-| `open_basedir` | It reads EA-PHP `php.ini` under `/opt/cpanel/ea-php*/`. |
+| `open_basedir` | It reads the CageFS state, each account's `.user.ini` and `.htaccess` in `public_html`, and `local.ini` under `/opt/cpanel/ea-php*/root/etc/php.d/`. |
 | `php_config_changes` | It recursively scans `.user.ini` and `php.ini` below account web roots. Incomplete walks emit a coverage finding and preserve prior findings. |
 | `perf_php_handler` | PHP handler introspection via cPanel's EA-PHP layout. |
 

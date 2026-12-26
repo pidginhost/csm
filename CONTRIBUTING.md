@@ -69,7 +69,7 @@ gofmt -w .              # fix formatting
 - The scripts may use syntax and browser APIs up to ES2019. A test rejects later syntax.
 - Each script keeps its helpers inside a function scope and adds only to the `CSM` namespace.
 - The shared runtime is `csm-core.js` (config and requests), `csm-format.js`, `csm-page.js` and `csm-live.js`, loaded in that order.
-- The behavioral tests for the scripts need only Node: `node --test ui/`.
+- The behavioral tests for the scripts need only Node: `node --test ui/*_test.js`.
 
 ## Testing
 
