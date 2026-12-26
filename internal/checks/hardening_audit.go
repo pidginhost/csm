@@ -613,25 +613,74 @@ func readModprobeConfs() (map[string]string, error) {
 	return confs, nil
 }
 
-// distroEOLPolicy encodes the oldest supported major version per known OS.
-// Anything below the minimum is considered EOL by this check.
-var distroEOLPolicy = map[platform.OSFamily]int{
-	platform.OSAlma:       8,
-	platform.OSRocky:      8,
-	platform.OSRHEL:       8,
-	platform.OSCloudLinux: 7,
-	platform.OSUbuntu:     20, // 20.04 is the oldest non-EOL LTS
-	platform.OSDebian:     11, // Debian 11 "bullseye"
+// distroSupport is how long one release gets security updates.
+type distroSupport struct {
+	ends time.Time // last day everyone gets them
+	// Debian hands a release to its free LTS team after this day.
+	regularEnds time.Time
+	extended    string // coverage after ends that needs a subscription
+}
+
+func supportDay(year int, month time.Month, day int) time.Time {
+	return time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
+}
+
+var (
+	rhelFamilySupport = map[string]distroSupport{
+		"8":  {ends: supportDay(2029, 5, 31)},
+		"9":  {ends: supportDay(2032, 5, 31)},
+		"10": {ends: supportDay(2035, 5, 31)},
+	}
+
+	// distroSupportEnds holds the vendors' published dates, checked 2026-12-26:
+	// access.redhat.com/support/policy/updates/errata,
+	// wiki.almalinux.org/release-notes, docs.rockylinux.org/10/releases,
+	// docs.cloudlinux.com/introduction/cloudlinux-os-editions,
+	// ubuntu.com/about/release-cycle and debian.org/releases. A release older
+	// than every entry is long past its end; a newer one is supported.
+	distroSupportEnds = map[platform.OSFamily]map[string]distroSupport{
+		platform.OSAlma:  rhelFamilySupport,
+		platform.OSRocky: rhelFamilySupport,
+		platform.OSRHEL:  rhelFamilySupport,
+		platform.OSCloudLinux: {
+			"7":  {ends: supportDay(2024, 6, 30), extended: "CloudLinux ELS until 2027-06-30"},
+			"8":  rhelFamilySupport["8"],
+			"9":  rhelFamilySupport["9"],
+			"10": rhelFamilySupport["10"],
+		},
+		platform.OSUbuntu: {
+			"18.04": {ends: supportDay(2023, 5, 31), extended: "Ubuntu Pro until May 2028"},
+			"20.04": {ends: supportDay(2025, 5, 31), extended: "Ubuntu Pro until May 2030"},
+			"22.04": {ends: supportDay(2027, 5, 31), extended: "Ubuntu Pro until May 2032"},
+			"24.04": {ends: supportDay(2029, 5, 31), extended: "Ubuntu Pro until May 2034"},
+			"26.04": {ends: supportDay(2031, 5, 31), extended: "Ubuntu Pro until May 2036"},
+		},
+		platform.OSDebian: {
+			"11": {ends: supportDay(2026, 8, 31), regularEnds: supportDay(2024, 8, 14)},
+			"12": {ends: supportDay(2028, 6, 30), regularEnds: supportDay(2026, 7, 11)},
+			"13": {ends: supportDay(2030, 6, 30), regularEnds: supportDay(2028, 8, 9)},
+		},
+	}
+)
+
+// ubuntuInterimSupport returns the nine months an Ubuntu release between two
+// LTS releases gets, counted from the year and month in its version.
+func ubuntuInterimSupport(version string) (distroSupport, bool) {
+	released, err := time.Parse("06.01", version)
+	if err != nil || released.Year()%2 == 0 && released.Month() == time.April {
+		return distroSupport{}, false
+	}
+	return distroSupport{ends: released.AddDate(0, 10, -1)}, true
 }
 
 func checkDistroEOL() []store.AuditResult {
-	return evaluateDistroEOL(platform.Detect(), readOSReleasePretty())
+	return evaluateDistroEOL(platform.Detect(), readOSReleasePretty(), time.Now())
 }
 
 // evaluateDistroEOL is the pure, testable core of checkDistroEOL. It returns
-// an AuditResult based purely on the supplied platform info and
-// PRETTY_NAME string (either may be empty).
-func evaluateDistroEOL(info platform.Info, prettyName string) []store.AuditResult {
+// an AuditResult based purely on the supplied platform info, PRETTY_NAME
+// string (either may be empty) and day.
+func evaluateDistroEOL(info platform.Info, prettyName string, now time.Time) []store.AuditResult {
 	if prettyName == "" && info.OSVersion != "" {
 		prettyName = fmt.Sprintf("%s %s", info.OS, info.OSVersion)
 	}
@@ -663,7 +712,7 @@ func evaluateDistroEOL(info platform.Info, prettyName string) []store.AuditResul
 		}}
 	}
 
-	minVersion, known := distroEOLPolicy[info.OS]
+	releases, known := distroSupportEnds[info.OS]
 	if !known {
 		return []store.AuditResult{{
 			Category: "os", Name: "os_distro_eol", Title: "Distribution End of Life",
@@ -671,25 +720,54 @@ func evaluateDistroEOL(info platform.Info, prettyName string) []store.AuditResul
 		}}
 	}
 
-	if major < minVersion {
-		fix := "Upgrade to a supported release. EOL distributions receive no security patches."
-		if info.IsRHELFamily() {
-			fix = fmt.Sprintf("Upgrade to %s %d+ or newer. EOL distributions receive no security patches.", info.OS, minVersion)
+	release := majorStr
+	if info.OS == platform.OSUbuntu {
+		release = info.OSVersion
+	}
+	support, dated := releases[release]
+	if !dated && info.OS == platform.OSUbuntu {
+		support, dated = ubuntuInterimSupport(release)
+	}
+	eol, message := false, prettyName
+	past := func(end time.Time) bool { return !now.Before(end.AddDate(0, 0, 1)) }
+	switch {
+	case !dated:
+		eol = true
+		for known := range releases {
+			oldest, _, _ := strings.Cut(known, ".")
+			if n, _ := strconv.Atoi(oldest); major >= n {
+				eol = false
+			}
 		}
+		if eol {
+			message += fmt.Sprintf(" — major version %d is EOL", major)
+		}
+	case past(support.ends):
+		eol = true
+		message += fmt.Sprintf(" — major version %d is EOL: support ended on %s", major, support.ends.Format(time.DateOnly))
+		if support.extended != "" {
+			message += ". Later updates need a subscription: " + support.extended
+		}
+	case !support.regularEnds.IsZero() && past(support.regularEnds):
+		message += " — updates come from Debian LTS until " + support.ends.Format(time.DateOnly)
+	}
+
+	if eol {
+		target := string(info.OS)
 		if info.IsDebianFamily() {
-			fix = fmt.Sprintf("Upgrade to %s %d+ or newer LTS. EOL distributions receive no security patches.", info.OS, minVersion)
+			target += " LTS"
 		}
 		return []store.AuditResult{{
 			Category: "os", Name: "os_distro_eol", Title: "Distribution End of Life",
 			Status:  "fail",
-			Message: fmt.Sprintf("%s — major version %d is EOL", prettyName, major),
-			Fix:     fix,
+			Message: message,
+			Fix:     fmt.Sprintf("Upgrade to a supported %s release. EOL distributions receive no public security patches.", target),
 		}}
 	}
 
 	return []store.AuditResult{{
 		Category: "os", Name: "os_distro_eol", Title: "Distribution End of Life",
-		Status: "pass", Message: prettyName,
+		Status: "pass", Message: message,
 	}}
 }
 

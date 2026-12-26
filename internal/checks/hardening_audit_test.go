@@ -5,13 +5,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pidginhost/csm/internal/platform"
 )
 
 func TestEvaluateDistroEOL_SupportedUbuntu(t *testing.T) {
 	info := platform.Info{OS: platform.OSUbuntu, OSVersion: "24.04"}
-	results := evaluateDistroEOL(info, "Ubuntu 24.04 LTS")
+	results := evaluateDistroEOL(info, "Ubuntu 24.04 LTS", distroTestNow)
 	if len(results) != 1 {
 		t.Fatalf("want 1 result, got %d", len(results))
 	}
@@ -26,7 +27,7 @@ func TestEvaluateDistroEOL_SupportedUbuntu(t *testing.T) {
 
 func TestEvaluateDistroEOL_EOLUbuntu(t *testing.T) {
 	info := platform.Info{OS: platform.OSUbuntu, OSVersion: "18.04"}
-	results := evaluateDistroEOL(info, "Ubuntu 18.04 LTS")
+	results := evaluateDistroEOL(info, "Ubuntu 18.04 LTS", distroTestNow)
 	r := results[0]
 	if r.Status != "fail" {
 		t.Errorf("Ubuntu 18.04 should fail, got %q", r.Status)
@@ -41,7 +42,7 @@ func TestEvaluateDistroEOL_EOLUbuntu(t *testing.T) {
 
 func TestEvaluateDistroEOL_SupportedAlma(t *testing.T) {
 	info := platform.Info{OS: platform.OSAlma, OSVersion: "10.0"}
-	results := evaluateDistroEOL(info, "AlmaLinux 10.0")
+	results := evaluateDistroEOL(info, "AlmaLinux 10.0", distroTestNow)
 	r := results[0]
 	if r.Status != "pass" {
 		t.Errorf("Alma 10 should pass, got %q", r.Status)
@@ -50,7 +51,7 @@ func TestEvaluateDistroEOL_SupportedAlma(t *testing.T) {
 
 func TestEvaluateDistroEOL_EOLCentOS(t *testing.T) {
 	info := platform.Info{OS: platform.OSCentOS, OSVersion: "7"}
-	results := evaluateDistroEOL(info, "CentOS Linux 7 (Core)")
+	results := evaluateDistroEOL(info, "CentOS Linux 7 (Core)", distroTestNow)
 	r := results[0]
 	if r.Status != "fail" {
 		t.Errorf("CentOS 7 should fail, got %q", r.Status)
@@ -59,7 +60,7 @@ func TestEvaluateDistroEOL_EOLCentOS(t *testing.T) {
 
 func TestEvaluateDistroEOL_CentOS8StillFails(t *testing.T) {
 	info := platform.Info{OS: platform.OSCentOS, OSVersion: "8"}
-	results := evaluateDistroEOL(info, "CentOS Linux 8")
+	results := evaluateDistroEOL(info, "CentOS Linux 8", distroTestNow)
 	r := results[0]
 	if r.Status != "fail" {
 		t.Errorf("CentOS 8 should fail, got %q", r.Status)
@@ -70,7 +71,7 @@ func TestEvaluateDistroEOL_CentOS8StillFails(t *testing.T) {
 }
 
 func TestEvaluateDistroEOL_UnknownOS(t *testing.T) {
-	results := evaluateDistroEOL(platform.Info{}, "")
+	results := evaluateDistroEOL(platform.Info{}, "", distroTestNow)
 	r := results[0]
 	if r.Status != "warn" {
 		t.Errorf("unknown OS should warn, got %q", r.Status)
@@ -82,7 +83,7 @@ func TestEvaluateDistroEOL_UnknownOS(t *testing.T) {
 
 func TestEvaluateDistroEOL_UnparseableVersion(t *testing.T) {
 	info := platform.Info{OS: platform.OSUbuntu, OSVersion: "jammy"}
-	results := evaluateDistroEOL(info, "Ubuntu jammy")
+	results := evaluateDistroEOL(info, "Ubuntu jammy", distroTestNow)
 	r := results[0]
 	if r.Status != "warn" {
 		t.Errorf("unparseable version should warn, got %q", r.Status)
@@ -95,10 +96,61 @@ func TestEvaluateDistroEOL_UnknownDistroFallback(t *testing.T) {
 	// after clearing policy — instead just assert the path by using an OS
 	// we haven't added to policy).
 	info := platform.Info{OS: platform.OSFamily("openbsd"), OSVersion: "7.5"}
-	results := evaluateDistroEOL(info, "OpenBSD 7.5")
+	results := evaluateDistroEOL(info, "OpenBSD 7.5", distroTestNow)
 	r := results[0]
 	if r.Status != "warn" {
 		t.Errorf("unknown distro should warn, got %q", r.Status)
+	}
+}
+
+// distroTestNow is a day on which each release these tests use has a known state.
+var distroTestNow = time.Date(2026, 12, 26, 0, 0, 0, 0, time.UTC)
+
+func TestEvaluateDistroEOLFollowsSupportDates(t *testing.T) {
+	for _, tc := range []struct {
+		os      platform.OSFamily
+		version string
+		now     string
+		status  string
+		message string
+	}{
+		{platform.OSUbuntu, "20.04", "2025-05-31", "pass", ""},
+		{platform.OSUbuntu, "20.04", "2025-06-01", "fail", "Ubuntu Pro"},
+		{platform.OSUbuntu, "22.04", "2026-12-26", "pass", ""},
+		{platform.OSUbuntu, "22.04", "2027-06-01", "fail", "2027-05-31"},
+		{platform.OSUbuntu, "26.04", "2026-12-26", "pass", ""},
+		// Interim releases get nine months.
+		{platform.OSUbuntu, "23.10", "2026-12-26", "fail", "2024-07-31"},
+		{platform.OSUbuntu, "26.10", "2027-07-31", "pass", ""},
+		{platform.OSUbuntu, "26.10", "2027-08-01", "fail", "2027-07-31"},
+		{platform.OSUbuntu, "28.04", "2028-06-01", "pass", ""},
+		{platform.OSUbuntu, "16.04", "2026-12-26", "fail", ""},
+		{platform.OSDebian, "10", "2026-12-26", "fail", ""},
+		{platform.OSDebian, "11", "2026-08-31", "pass", "Debian LTS"},
+		{platform.OSDebian, "11", "2026-09-01", "fail", "2026-08-31"},
+		{platform.OSDebian, "12", "2026-07-11", "pass", ""},
+		{platform.OSDebian, "12", "2026-07-12", "pass", "Debian LTS"},
+		{platform.OSDebian, "14", "2026-12-26", "pass", ""},
+		{platform.OSAlma, "8.10", "2029-05-31", "pass", ""},
+		{platform.OSAlma, "8.10", "2029-06-01", "fail", "2029-05-31"},
+		{platform.OSRocky, "9.9", "2026-12-26", "pass", ""},
+		{platform.OSRHEL, "7.9", "2026-12-26", "fail", ""},
+		{platform.OSRHEL, "10.1", "2026-12-26", "pass", ""},
+		{platform.OSCloudLinux, "7.9", "2024-06-30", "pass", ""},
+		{platform.OSCloudLinux, "7.9", "2026-12-26", "fail", "2027-06-30"},
+		{platform.OSCloudLinux, "8.10", "2026-12-26", "pass", ""},
+	} {
+		now, err := time.Parse(time.DateOnly, tc.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := evaluateDistroEOL(platform.Info{OS: tc.os, OSVersion: tc.version}, "", now)[0]
+		if r.Status != tc.status || !strings.Contains(r.Message, tc.message) || r.NotChecked {
+			t.Errorf("%s %s on %s = %s (%s), want %s naming %q", tc.os, tc.version, tc.now, r.Status, r.Message, tc.status, tc.message)
+		}
+		if tc.status == "pass" && tc.message == "" && strings.Contains(r.Message, "LTS") {
+			t.Errorf("%s %s on %s: unexpected note in %q", tc.os, tc.version, tc.now, r.Message)
+		}
 	}
 }
 

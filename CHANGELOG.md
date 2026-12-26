@@ -30,6 +30,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - SSH logins and WHM actions that come from the server itself over IPv6 no longer raise unknown address alerts.
 - The DNS connection check now recognizes resolvers whose address follows a tab in the resolver configuration.
 - CSM now warns when a single public threat feed stops updating, and names it.
+- The hardening audit now reports a distribution as end of life from the day its vendor's security support ends, including Ubuntu 20.04 and Debian 11.
 
 ## [4.24.0] - 2026-12-26
 

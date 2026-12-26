@@ -1146,14 +1146,14 @@ func TestReadOSReleasePretty_Missing(t *testing.T) {
 }
 
 func TestEvaluateDistroEOL_EOLAlma7(t *testing.T) {
-	results := evaluateDistroEOL(platform.Info{OS: platform.OSAlma, OSVersion: "7.9"}, "AlmaLinux 7.9")
+	results := evaluateDistroEOL(platform.Info{OS: platform.OSAlma, OSVersion: "7.9"}, "AlmaLinux 7.9", distroTestNow)
 	if len(results) != 1 || results[0].Status != "fail" {
 		t.Errorf("Alma 7 should fail, got %v", results)
 	}
 }
 
 func TestEvaluateDistroEOL_FallbackPrettyName(t *testing.T) {
-	results := evaluateDistroEOL(platform.Info{OS: platform.OSAlma, OSVersion: "9.3"}, "")
+	results := evaluateDistroEOL(platform.Info{OS: platform.OSAlma, OSVersion: "9.3"}, "", distroTestNow)
 	if len(results) != 1 || results[0].Status != "pass" {
 		t.Errorf("Alma 9 should pass, got %v", results)
 	}
