@@ -389,7 +389,7 @@ func TestParseSPFDMARCRejection_NoStarMarker(t *testing.T) {
 }
 
 func TestParseSPFDMARCRejection_NoAngleBrackets(t *testing.T) {
-	line := " ** no angle brackets here : SPF fail"
+	line := "2026-04-12 10:00:00 1cover-000456-AB ** user@example.net R=dkim_lookuphost : SPF fail"
 	domain, reason := parseSPFDMARCRejection(line)
 	if domain != "" || reason != "" {
 		t.Errorf("got (%q, %q)", domain, reason)
@@ -397,7 +397,7 @@ func TestParseSPFDMARCRejection_NoAngleBrackets(t *testing.T) {
 }
 
 func TestParseSPFDMARCRejection_EmptySender(t *testing.T) {
-	line := " ** bounce: <> rejected : SPF fail"
+	line := "2026-04-12 10:00:00 1cover-000456-AB ** user@example.net F=<> R=dkim_lookuphost : SPF fail"
 	domain, reason := parseSPFDMARCRejection(line)
 	if domain != "" || reason != "" {
 		t.Errorf("empty sender should not match: (%q, %q)", domain, reason)
@@ -405,7 +405,7 @@ func TestParseSPFDMARCRejection_EmptySender(t *testing.T) {
 }
 
 func TestParseSPFDMARCRejection_NonSPFReason(t *testing.T) {
-	line := " ** <user@example.com> rejected : generic 5.0.0 error"
+	line := "2026-04-12 10:00:00 1cover-000456-AB ** user@example.net F=<user@example.com> R=dkim_lookuphost : generic 5.0.0 error"
 	domain, reason := parseSPFDMARCRejection(line)
 	if domain != "" || reason != "" {
 		t.Errorf("non-SPF reason should not match: (%q, %q)", domain, reason)
@@ -413,7 +413,7 @@ func TestParseSPFDMARCRejection_NonSPFReason(t *testing.T) {
 }
 
 func TestParseSPFDMARCRejection_ValidSPF(t *testing.T) {
-	line := "2026-04-12 ** <user@example.com> R=dkim_lookuphost T=remote : SPF: domain of example.com does not designate"
+	line := "2026-04-12 10:00:00 1cover-000456-AB ** user@example.net F=<user@example.com> R=dkim_lookuphost T=remote : SPF: domain of example.com does not designate"
 	domain, reason := parseSPFDMARCRejection(line)
 	if domain != "example.com" {
 		t.Errorf("domain = %q, want example.com", domain)
@@ -424,7 +424,7 @@ func TestParseSPFDMARCRejection_ValidSPF(t *testing.T) {
 }
 
 func TestParseSPFDMARCRejection_NoColonSeparator(t *testing.T) {
-	line := " ** <user@example.com> SPF fail but no colon separator"
+	line := "2026-04-12 10:00:00 1cover-000456-AB ** user@example.net F=<user@example.com> SPF fail but no colon separator"
 	domain, reason := parseSPFDMARCRejection(line)
 	if domain != "" || reason != "" {
 		t.Errorf("no colon separator: (%q, %q)", domain, reason)
@@ -1105,7 +1105,7 @@ func TestParseEximLogLine_DKIMFailure(t *testing.T) {
 func TestParseEximLogLine_SPFRejection(t *testing.T) {
 	withGlobalStore(t, func(db *store.DB) {
 		cfg := &config.Config{}
-		line := `2026-04-12 10:00:00 ** <user@broken-spf.com> R=dkim_lookuphost T=remote : 550 5.7.23 SPF check failed for broken-spf.com`
+		line := `2026-04-12 10:00:00 1cover-000456-AB ** user@example.net F=<user@broken-spf.com> R=dkim_lookuphost T=remote : 550 5.7.23 SPF check failed for broken-spf.com`
 
 		findings := parseEximLogLine(line, cfg)
 		var found bool
@@ -1384,7 +1384,7 @@ func TestHandleLogin_ExpiredWindow(t *testing.T) {
 
 func TestParseSPFDMARCRejection_LongReasonTruncated(t *testing.T) {
 	longReason := "SPF fail " + strings.Repeat("x", 300)
-	line := ` ** <user@example.com> R=dkim T=remote : ` + longReason
+	line := `2026-04-12 10:00:00 1cover-000456-AB ** user@example.net F=<user@example.com> R=dkim T=remote : ` + longReason
 	domain, reason := parseSPFDMARCRejection(line)
 	if domain != "example.com" {
 		t.Errorf("domain = %q", domain)
@@ -1399,7 +1399,7 @@ func TestParseSPFDMARCRejection_LongReasonTruncated(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestParseSPFDMARCRejection_SenderNoAt(t *testing.T) {
-	line := ` ** <justadomain> R=dkim T=remote : SPF fail`
+	line := `2026-04-12 10:00:00 1cover-000456-AB ** user@example.net F=<justadomain> R=dkim T=remote : SPF fail`
 	domain, reason := parseSPFDMARCRejection(line)
 	if domain != "" || reason != "" {
 		t.Errorf("sender without @ should not match: (%q, %q)", domain, reason)

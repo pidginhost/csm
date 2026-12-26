@@ -308,6 +308,8 @@ cPanel-only log watchers are not registered on non-cPanel hosts, so you will not
 
 Exim alerts for outgoing mail holds, signing failures, SPF or DMARC rejections and sending rates start their repeat limits only when queued. If the queue fills, the next qualifying line can raise the alert again.
 
+An SPF or DMARC rejection names the domain in the message's envelope sender. CSM reads it from the failure line, or from the message's arrival line when `log_selector` lacks `sender_on_delivery`. Without either, it raises no finding.
+
 ### Lines written while CSM is down
 
 CSM saves how far it read each log and continues there after a restart, before it follows the logs again. A log it has not read before starts at its end.

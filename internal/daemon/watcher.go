@@ -935,6 +935,12 @@ func parseSecureLogLine(line string, cfg *config.Config) []alert.Finding {
 func parseEximLogLine(line string, cfg *config.Config) []alert.Finding {
 	var findings []alert.Finding
 
+	if id, sender, ok := eximlog.Arrival(line); ok {
+		if domain := extractDomainFromEmail(sender); domain != "" {
+			arrivalDomains.note(id, domain)
+		}
+	}
+
 	// 1. Frozen bounces - spam indicator. The capitalized form is the initial
 	// freeze event ("Frozen (delivery error message)"); the lowercase form is
 	// exim re-logging "Message is frozen" on every queue run. Dedup by queue
@@ -1481,35 +1487,23 @@ func parseDKIMFailureDomain(line string) string {
 	return rest[:end]
 }
 
-// parseSPFDMARCRejection extracts SENDER domain and rejection reason from
-// exim ** permanent failure lines. Sender comes from <envelope_sender>.
+// parseSPFDMARCRejection extracts the sender domain and rejection reason from
+// an exim ** permanent failure line. Exim names the sender there only when
+// asked to, so the message's arrival is the fallback.
 func parseSPFDMARCRejection(line string) (senderDomain, reason string) {
-	starIdx := strings.Index(line, " ** ")
-	if starIdx < 0 {
+	p, text, ok := eximlog.SplitPrefix(line, time.UTC)
+	if !ok {
 		return "", ""
 	}
-	// Extract envelope sender from <sender@domain> - search AFTER the **
-	// marker to avoid matching earlier <> fields (e.g. H=<hostname>).
-	rest := line[starIdx:]
-	ltIdx := strings.Index(rest, "<")
-	gtIdx := strings.Index(rest, ">")
-	if ltIdx < 0 || gtIdx < 0 || gtIdx <= ltIdx+1 {
+	sender, reason, ok := eximlog.DeliveryFailure(text)
+	if !ok || !isSPFDMARCRelated(reason) {
 		return "", ""
 	}
-	sender := rest[ltIdx+1 : gtIdx]
-	atIdx := strings.LastIndexByte(sender, '@')
-	if atIdx < 0 || atIdx >= len(sender)-1 {
-		return "", ""
+	domain := extractDomainFromEmail(sender)
+	if sender == "" {
+		domain, _ = arrivalDomains.sender(p.MessageID)
 	}
-	domain := sender[atIdx+1:]
-
-	// Extract rejection reason after last " : "
-	colonIdx := strings.LastIndex(line, " : ")
-	if colonIdx < 0 {
-		return "", ""
-	}
-	reason = strings.TrimSpace(line[colonIdx+3:])
-	if !isSPFDMARCRelated(reason) {
+	if domain == "" {
 		return "", ""
 	}
 	if len(reason) > 200 {

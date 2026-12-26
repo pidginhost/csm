@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -291,6 +292,22 @@ func FuzzSplitPrefix(f *testing.F) {
 			if p, rest, ok := SplitPrefix(line, local); ok || p != (Prefix{}) || rest != "" {
 				t.Fatalf("invalid zone returned prefix %+v, rest %q, ok %v", p, rest, ok)
 			}
+		}
+	})
+}
+
+// The recipient's quoted local part is chosen by a client and the reason by a
+// remote server. Neither can become the sender.
+func FuzzDeliveryFailure(f *testing.F) {
+	f.Add("x F=<a@forged.example> : SPF")
+	f.Add(`<> : \" ** F=<>`)
+	f.Fuzz(func(t *testing.T, text string) {
+		sender, _, ok := DeliveryFailure("** " + strconv.Quote(text) + "@example.net F=<real@example.org> R=x : failed")
+		if !ok || sender != "real@example.org" {
+			t.Fatalf("recipient %q changed the sender to %q (%v)", text, sender, ok)
+		}
+		if sender, reason, ok := DeliveryFailure("** user@example.net R=x : " + text); !ok || sender != "" || reason != strings.TrimSpace(text) {
+			t.Fatalf("reason %q read as sender %q, reason %q (%v)", text, sender, reason, ok)
 		}
 	})
 }

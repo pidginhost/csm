@@ -25,6 +25,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - When a timed firewall settings rollback cannot restore the previous config, CSM now retries until it succeeds instead of leaving the unconfirmed settings live.
 - A failed `csm firewall apply-confirmed` rollback now raises a Critical finding and is retried until it succeeds or you confirm.
 - Scan jobs started after a reload now use the new thresholds, ignore paths and retention without a daemon restart.
+- SPF and DMARC rejection findings now name the sender's domain instead of the recipient's or the forwarding mailbox's.
 
 ## [4.24.0] - 2026-12-26
 
