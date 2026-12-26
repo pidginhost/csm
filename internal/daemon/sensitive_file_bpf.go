@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -64,7 +65,7 @@ type sensitiveFileBPF struct {
 // path since the last one. The refresh reports them, because it also knows the
 // earlier version of the file, and the panel logs a call only after it ends.
 type sensitiveRename struct {
-	writer checks.SensitiveWriter // least trusted writer of a changed version
+	writer checks.SensitiveWriter // writer of the highest-severity version
 	latest checks.SensitiveWriter
 	file   fileid // the inode the last one put in place
 	// snapshot is the state file was found in, once it is in place. Any other
@@ -350,6 +351,11 @@ func (s *sensitiveFileBPF) refreshDigests(present []string, reportNew bool) map[
 		// the old state makes the next refresh retry it.
 		if r := s.renames[f.FilePath]; r != nil {
 			unreported[f.FilePath] = r
+			// A later live write may already have reached the queue. Keep
+			// its receipt so the retry still describes the earlier rename.
+			if live, ok := liveReported[f.FilePath]; ok && !checks.IsRootPersistence(f.FilePath) {
+				s.liveReported[f.FilePath] = live
+			}
 		}
 		if live, ok := liveReported[f.FilePath]; ok && checks.IsRootPersistence(f.FilePath) {
 			digests[f.FilePath] = live
@@ -537,7 +543,12 @@ func (s *sensitiveFileBPF) resolveReplacements(final bool) {
 
 func (s *sensitiveFileBPF) landReplacement(path string, p pendingRename) {
 	delete(s.replaced, path)
-	s.retire(p.old)
+	if other := s.paths[p.next]; other != "" && other != path && sensitivePathMatchesFileID(other, p.old) {
+		s.paths[p.old] = other
+	} else if owner := s.paths[p.old]; owner == "" || owner == path {
+		s.retire(p.old)
+	}
+	s.paths[p.next] = path
 	s.recordRename(path, p.next, p.writer)
 }
 
@@ -562,18 +573,27 @@ func (s *sensitiveFileBPF) recordRename(path string, id fileid, writer checks.Se
 	} else if r.snapshot == (checks.SensitiveFileState{}) {
 		// Replaced again before anyone saw what it was.
 		r.unseen = true
-		r.changed()
+		r.changed(path, nil, "", false)
 	}
 	r.latest = writer
 	r.file, r.snapshot = id, checks.SensitiveFileState{}
 	s.confirmRename(path, r)
 }
 
-// Only versions that changed the file contribute writer evidence.
-func (r *sensitiveRename) changed() {
-	if !r.altered || !r.writer.Outranks(r.latest) {
-		r.writer = r.latest
+// Keep writer and content together. For equal severities prefer the less
+// trusted writer, then the content that vetoes a demotion.
+func (r *sensitiveRename) changed(path string, content []byte, digest string, scheduleOnly bool) {
+	if r.altered {
+		known := r.known(path)
+		prev, prevRank := r.writer.ReplacementScore(path, r.worst, known, r.scheduleOnly)
+		next, nextRank := r.latest.ReplacementScore(path, content, known, scheduleOnly)
+		if prev > next || prev == next && (r.writer.Outranks(r.latest) ||
+			!r.latest.Outranks(r.writer) && prevRank > nextRank) {
+			return
+		}
 	}
+	r.writer = r.latest
+	r.worst, r.worstDigest, r.scheduleOnly = content, digest, scheduleOnly
 	r.altered = true
 }
 
@@ -605,19 +625,10 @@ func (s *sensitiveFileBPF) confirmRename(path string, r *sensitiveRename) {
 		return
 	}
 
-	// A later schedule-only edit cannot explain a different command,
-	// and a panel rewrite cannot speak for an earlier untrusted writer.
 	if prev.PathIdentity != "" && prev.PathIdentity != r.snapshot.PathIdentity {
 		r.metadata = true
 	}
-	schedule := known && r.snapshot.ScheduleOnlySince(prev)
-	rank, worst := checks.SensitiveContentRank(path, content), checks.SensitiveContentRank(path, r.worst)
-	if !r.altered || rank > worst || rank == worst && (r.scheduleOnly && !schedule ||
-		r.scheduleOnly == schedule && !r.writer.Outranks(r.latest)) {
-		r.worst, r.worstDigest = content, contentOnlyDigest(prev, r.snapshot)
-		r.scheduleOnly = schedule
-	}
-	r.changed()
+	r.changed(path, content, contentOnlyDigest(prev, r.snapshot), known && r.snapshot.ScheduleOnlySince(prev))
 }
 
 func (r *sensitiveRename) known(path string) bool {
@@ -653,7 +664,7 @@ func (s *sensitiveFileBPF) otherRenames(cur map[string]checks.SensitiveFileState
 		}
 		if unconfirmed {
 			r.unseen = true
-			r.changed()
+			r.changed(path, nil, "", false)
 		}
 		if f, emit := r.earlierFinding(path, !present); emit {
 			findings = append(findings, f)
@@ -672,27 +683,37 @@ func (s *sensitiveFileBPF) attribute(f alert.Finding, cur checks.SensitiveFileSt
 	r.about = nil
 	if r.snapshot == (checks.SensitiveFileState{}) {
 		r.unseen = true
-		r.changed()
+		r.changed(path, nil, "", false)
 	}
 	if !r.altered {
 		return f
 	}
 	content, known := contents[path]
-	stronger := checks.SensitiveContentRank(path, r.worst) > checks.SensitiveContentRank(path, content)
-	if stronger || f.Severity < alert.Critical && (r.writer.Outranks(r.latest) ||
-		f.Severity == alert.Warning && (!r.known(path) || !r.scheduleOnly && cur.ScheduleOnlySince(s.digests[path]))) {
-		if earlier, emit := r.earlierFinding(path, false); emit {
-			return earlier
-		}
+	// A refresh carries forward the last readable digest for an oversized
+	// file. The event snapshot has no previous digest to carry forward.
+	if cur.OversizedVersion != "" && cur.OversizedVersion == r.snapshot.OversizedVersion {
+		cur.ContentDigest, cur.CronSchedule = "", ""
 	}
-	if r.snapshot != cur || !sensitivePathMatchesFileID(path, r.file) {
-		// A different version is not evidence of a trusted writer.
-		if r.writer.UID == 0 && r.writer.Ancestry != "" {
+	if cur.PathIdentity != r.snapshot.PathIdentity {
+		r.metadata = true
+	}
+	matched := r.snapshot == cur && sensitivePathMatchesFileID(path, r.file)
+	if matched {
+		f = checks.FileChangeEvent(r.latest.Attribute(f, content, known && r.known(path)))
+		if r.writer == r.latest && bytes.Equal(r.worst, content) &&
+			(r.scheduleOnly || !cur.ScheduleOnlySince(s.digests[path])) {
 			return f
 		}
-		r.about = &r.worstDigest
 	}
-	return r.writer.Attribute(f, content, known && r.known(path))
+	// A prior writer cannot lower the severity of a later version, even
+	// when the earlier finding would normally win on writer evidence.
+	preferEarlier := matched || r.writer.Ancestry == "" || r.worst != nil
+	if earlier, emit := r.earlierFinding(path, false); emit && (earlier.Severity > f.Severity ||
+		earlier.Severity == f.Severity && preferEarlier) {
+		return earlier
+	}
+	r.about = nil
+	return f
 }
 
 // settleWrites reports the finished writes and those still queued, or the
@@ -756,13 +777,19 @@ func (s *sensitiveFileBPF) eventPath(ev SensitiveFileEvent) string {
 		case ev.Replaced != 0 && known == p.old:
 			// A second rename over the original proves the first failed.
 			delete(s.replaced, path)
-			if p.next != id {
+			if p.next != id && s.paths[p.next] == path {
 				s.retire(p.next)
 			}
 		case known == p.next && ev.Replaced != 0, !sensitivePathMatchesFileID(path, p.old):
 			s.landReplacement(path, p)
 			if known == p.old {
-				return ""
+				path = s.paths[known]
+				if path == "" {
+					return ""
+				}
+				if peer, ok := s.replaced[path]; ok && peer.next == known && peer.old == p.next {
+					s.landReplacement(path, peer)
+				}
 			}
 		case known == p.next:
 			return "" // the temporary file is not the watched file
@@ -775,17 +802,24 @@ func (s *sensitiveFileBPF) eventPath(ev SensitiveFileEvent) string {
 		return ""
 	}
 	other := s.paths[id]
-	if sensitivePathMatchesFileID(path, known) {
-		if other != "" && other != path && sensitivePathMatchesFileID(other, id) {
-			// Both watches already point at their exchanged inodes.
-			return other
+	atOriginal := sensitivePathMatchesFileID(path, known)
+	exchanged := other != "" && other != path && sensitivePathMatchesFileID(other, known)
+	if exchanged {
+		if peer, ok := s.replaced[other]; ok && peer.old == id && peer.next == known {
+			s.landReplacement(other, peer)
+			return path
 		}
+	}
+	if atOriginal || exchanged {
 		if s.replaced == nil {
 			s.replaced = map[string]pendingRename{}
 		}
 		s.replaced[path] = pendingRename{old: known, next: id}
-	} else if other != "" && other != path && sensitivePathMatchesFileID(other, known) {
-		s.paths[known] = other
+		// Both directions of an exchange can arrive before either
+		// file moves. Keep both names until we can confirm the swap.
+		if exchanged || other != "" && other != path && sensitivePathMatchesFileID(other, id) {
+			return path
+		}
 	} else {
 		s.retire(known)
 	}

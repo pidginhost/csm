@@ -1890,6 +1890,8 @@ CSM processes queued writes before a refresh. If a live finding has been deliver
 - retries a refresh finding if the alert queue was full
 - always evaluates the bytes it read for its digest, not a later read
 
+When several replacements affect the same path, CSM reports the most severe change with the process that made it. A scheduled check covers only the content it read. Separate permission changes remain visible even when the bytes stay the same.
+
 #### A file written in many steps
 
 CSM evaluates the first write immediately and checks again every second while the process keeps writing. For root persistence files and files that a scheduled check also reads, the first finding waits for the next of these checks so it describes the written content. It reports changes in severity or evidence and checks the finished content after a pause, before a refresh and at shutdown. Even a single write gets a final check because the hook can run before the file changes. A write that is undone at once is still reported.

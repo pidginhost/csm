@@ -270,9 +270,25 @@ func SensitiveContentRank(path string, content []byte) int {
 	}
 }
 
-// SensitiveContentCounts reports whether the content of path has a say in the
-// severity. For account files only the writer does.
-func SensitiveContentCounts(path string) bool { return classifySensitive(path) != "auth" }
+// SensitiveContentCounts includes account files that the watcher itself
+// checks for loaders. A scheduled check judges the other account files.
+func SensitiveContentCounts(path string) bool {
+	row := watchedRow(path)
+	return row == nil || row.kind != "auth" || row.runner == ""
+}
+
+// ReplacementScore compares versions before the refresh can apply
+// time-dependent evidence. The content rank breaks severity ties.
+func (w SensitiveWriter) ReplacementScore(path string, content []byte, known, scheduleOnly bool) (alert.Severity, int) {
+	rank := SensitiveContentRank(path, content)
+	if w.UID != 0 || rank == 2 {
+		return alert.Critical, rank
+	}
+	if known && (w.Ancestry != "" || scheduleOnly) && rank == 0 {
+		return alert.Warning, rank
+	}
+	return alert.High, rank
+}
 
 // evaluateSensitiveWatchsetChange builds the finding both refresh-diff outcomes
 // share. Callers pass the bytes that produced the compared digest so a later
