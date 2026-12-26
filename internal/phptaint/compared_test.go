@@ -31,6 +31,7 @@ func TestComparedValueCarriesNothingRemote(t *testing.T) {
 		"else clean": `$c = 'x'; if ($v == 'a') { $c .= $v; } else { $c .= 'y'; } eval($c);`,
 		"loop":       `$c = 'x'; foreach (array(1, 2) as $i) { if ($v == 'a') { $c .= $v; } } eval($c);`,
 		"comment":    `/* SplFileObject */ if ($v == 'a') { $c = "$v"; } eval($c);`,
+		"anonymous":  `new #[Example] class {}; if ($v == 'a') { $c = "$v"; } eval($c);`,
 		"variables":  `$openFiles = []; $newInstance = false; if ($v == 'a') { $c = "$v"; } eval($c);`,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -209,6 +210,7 @@ eval(build($h));`
 		{"PHP 7 comment on a function", "#[Example] function f() {} class Input {}\n" + read, 1},
 		{"PHP 7 comment on a trait", "#[Example] trait T {} class Input {}\n" + read, 1},
 		{"PHP 7 comment on a closure", "$f = #[Example] function () {}; class Input {}\n" + read, 1},
+		{"quoted attribute", `$label = '#[Example]'; class Input {} ` + read, 0},
 		{"group import", `use Other\{Reply as ReflectionFunction, function f}; ` + strings.Replace(read, "Input", "ReflectionFunction", 1), 1},
 		{"local import", `declare(strict_types=1); namespace N { class Reply {} } namespace M { use N\{Reply as Input}; ` + read + "}", 0},
 		{"later import", `namespace N; function make() { return new Input; } use Other\Input; namespace N; class Input {} ` + read, 0},
@@ -216,6 +218,33 @@ eval(build($h));`
 		t.Run(tc.name, func(t *testing.T) {
 			if n := evalFlows(t, tc.src); n != tc.want {
 				t.Errorf("%d flows, want %d", n, tc.want)
+			}
+		})
+	}
+
+	// An attribute anywhere in the file counts, even in a later namespace.
+	// The same declaration with the attributes commented out must stay clean.
+	for name, decl := range map[string]string{
+		"interface":       `ATTR interface I {}`,
+		"parameter":       `function f(ATTR $x) {}`,
+		"property":        `class C { ATTR public $x; }`,
+		"method":          `class C { ATTR function f() {} }`,
+		"class constant":  `class C { ATTR const X = 1; }`,
+		"enum":            `ATTR enum E { case X; }`,
+		"enum case":       `enum E { ATTR case X; }`,
+		"anonymous class": `$x = new ATTR class {};`,
+		"nested closure":  `function f() { return ATTR function () {}; }`,
+		"arrow function":  `$f = ATTR fn() => 1;`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			src := `namespace { class Input {} ` + read + ` } namespace Other { ` + decl + ` }`
+			const attrs = `#[A, B([1, [2]])] #[C]`
+			if n := evalFlows(t, strings.Replace(src, "ATTR", attrs, 1)); n != 1 {
+				t.Errorf("%d flows with attribute, want 1", n)
+			}
+			control := strings.Replace(src, "ATTR", "/* "+attrs+" */", 1)
+			if n := evalFlows(t, control); n != 0 {
+				t.Errorf("%d flows with commented attribute, want none", n)
 			}
 		})
 	}
