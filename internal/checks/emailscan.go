@@ -10,6 +10,7 @@ import (
 	"mime"
 	"net/textproto"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/pidginhost/csm/internal/alert"
@@ -71,6 +72,23 @@ var emailBrandNames = []string{
 	"paypal", "microsoft", "apple", "google", "amazon",
 	"netflix", "facebook", "instagram", "bank of",
 	"wells fargo", "chase", "citibank",
+}
+
+// emailBrandInWords matches the brands whose letters also occur in ordinary
+// words and names, such as "purchase". Each must stand alone, or start a word
+// that impersonation glues to it.
+var emailBrandInWords = regexp.MustCompile(`(?:^|\PL)(apple|amazon|chase|bank of)` +
+	`(?:id|(?:pay|support|secur|service|account|billing|online|bank|help|care|alert|verif|team|prime|store)\pL*)?(?:$|\PL)`)
+
+// namesEmailBrand reports whether a lowercase From header names the brand.
+func namesEmailBrand(fromLower, brand string) bool {
+	switch brand {
+	case "apple", "amazon", "chase", "bank of":
+		// Headers with two of these brands are too rare to look past the first.
+		m := emailBrandInWords.FindStringSubmatch(fromLower)
+		return m != nil && m[1] == brand
+	}
+	return strings.Contains(fromLower, brand)
 }
 
 // CheckOutboundEmailContent samples outbound email content from Exim spool
@@ -195,7 +213,7 @@ func scanEximMessage(ctx context.Context, msgID, sender string) *alert.Finding {
 		fromLower := strings.ToLower(parsed.From)
 		senderDomain := emailspool.ExtractDomain(sender)
 		for _, brand := range emailBrandNames {
-			if strings.Contains(fromLower, brand) && !strings.Contains(strings.ToLower(senderDomain), brand) {
+			if namesEmailBrand(fromLower, brand) && !strings.Contains(strings.ToLower(senderDomain), brand) {
 				indicators = append(indicators, fmt.Sprintf("spoofed brand in From: '%s' (actual sender: %s)", strings.TrimSpace(parsed.From), sender))
 				break
 			}

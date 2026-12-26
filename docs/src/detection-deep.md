@@ -986,6 +986,7 @@ A "Continue with Google" button can load Google's sign-in library or open its OA
 
 - Scanning covers any authenticated SMTP client, including logins Exim records without a mailbox, and local processes.
 - Messages are found in both flat and split Exim spool layouts.
+- A sender name counts as brand impersonation only when it names the brand. An ordinary word that contains the same letters does not count.
 - Oversized headers are checked from a bounded prefix, even if the entire value is on one line. Long padding lines do not discard readable evidence or stop body checks.
 - Quarantine and re-check act only on the message ID the finding names. The envelope sender is shown in the finding details and mailbox field.
 
