@@ -133,7 +133,7 @@ Antispam stays inactive on a host that is neither a cPanel host running Exim nor
 
 On a Postfix host CSM's rspamd files already apply in dry run, and the host's own action thresholds decide on CSM's scores. See [Dry run and enforce](#dry-run-and-enforce).
 
-`exempt` takes entries such as `example.com` or `postmaster@example.net`. CSM never learns from the Junk folders of exempt recipients. Entries are lower-cased, and only plain domains and mailboxes are accepted. On cPanel hosts each account's Spam Filters switch decides. See [Which mail is filtered](#which-mail-is-filtered).
+`exempt` takes entries such as `example.com` or `postmaster@example.net`. CSM never learns from the Junk folders of exempt recipients. Entries are lower-cased, and only plain domains and mailboxes are accepted. The list can hold tens of thousands of entries; `csm validate` warns when it is too long together with `infra_ips`. On cPanel hosts each account's Spam Filters switch decides. See [Which mail is filtered](#which-mail-is-filtered).
 
 `rspamd_socket` is not the `reputation.rspamd` controller URL. That optional setting reads rspamd's scan history for IP reputation and is unrelated to filtering.
 

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -331,6 +332,37 @@ func TestLoadBytesAntispamExempt(t *testing.T) {
 		if got := cfg.EmailProtection.Antispam.Exempt; len(got) != 0 {
 			t.Fatalf("%q: exempt = %q, want none", body, got)
 		}
+	}
+}
+
+// A list too long to install must not stop a daemon that already runs with it.
+func TestAntispamExemptTooLongWarns(t *testing.T) {
+	const field = "email_protection.antispam.exempt"
+	exempt := func(n int) string {
+		var b strings.Builder
+		for i := range n {
+			fmt.Fprintf(&b, "      - mailbox%05d@example.com\n", i)
+		}
+		return "    exempt:\n" + b.String()
+	}
+	for _, tc := range []struct {
+		name, body string
+		want       int
+	}{
+		{"fits", "    enabled: true\n" + exempt(10000), 0},
+		{"too long", "    enabled: true\n" + exempt(50000), 1},
+		{"too long but off", "    enabled: false\n" + exempt(50000), 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := loadAntispam(t, tc.body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := slices.DeleteFunc(Validate(cfg), func(r ValidationResult) bool { return r.Field != field })
+			if len(got) != tc.want || slices.ContainsFunc(got, func(r ValidationResult) bool { return r.Level != "warn" }) {
+				t.Fatalf("results %+v, want %d warnings", got, tc.want)
+			}
+		})
 	}
 }
 

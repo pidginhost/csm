@@ -2,6 +2,7 @@ package antispam
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/netip"
 	"reflect"
 	"slices"
@@ -267,6 +268,26 @@ func TestDecodeRequestRejectsBadFeedFields(t *testing.T) {
 	}
 	if _, _, err := DecodeRequest([]byte(`{"operation":"remove","feeds":"psbl"}`)); err == nil {
 		t.Error("remove accepted feeds")
+	}
+}
+
+// A mail host lists thousands of mailboxes, and every request, including the
+// one back to dry run, carries the whole list.
+func TestRequestRoundTripLongExempt(t *testing.T) {
+	want := defaults(true)
+	want.Stack = StackPostfix
+	for i := range 10000 {
+		want.Exempt = append(want.Exempt, fmt.Sprintf("mailbox%05d@mail.example.com", i))
+	}
+	want.ScopeNets = []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}
+	data, err := json.Marshal(ApplyRequest(want))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, got, err := DecodeRequest(data)
+	want.Stack = "" // never travels
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("%d bytes: %d exempt entries, error %v", len(data), len(got.Exempt), err)
 	}
 }
 
