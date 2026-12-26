@@ -19,9 +19,18 @@ import (
 	bpfprog "github.com/pidginhost/csm/internal/daemon/sensitive_file_bpfprog"
 )
 
+// isProcess compares a process in an event with one known here. The kernel
+// counts from outside a container, so there only the start time can match.
+func isProcess(a sensitiveAncestor, pid int) bool {
+	recorded, ok := rootProcessClock.StartTimeFromBootNS(a.Start)
+	started, alive := rootProcessClock.ReadStartedAt(pid)
+	ns, _ := os.Readlink("/proc/self/ns/pid")
+	return ok && alive && recorded.Equal(started) && (int(a.PID) == pid || ns != "pid:[4026531836]") // the host's
+}
+
 func TestKernelSensitiveFileRename(t *testing.T) {
-	self := ownPID
-	t.Cleanup(func() { ownPID = self })
+	own := ownPID
+	t.Cleanup(func() { ownPID = own })
 	ownPID = 1<<30 + 9 // the test stands for another process
 	root, _ := mountScratchTmpfs(t)
 	dir := filepath.Join(root, "etc")
@@ -81,6 +90,7 @@ func TestKernelSensitiveFileRename(t *testing.T) {
 		}
 		return got
 	}
+	var self uint32 // as the kernel counts
 	finding := func(what string) {
 		t.Helper()
 		s.flushWrites(writes)
@@ -88,7 +98,7 @@ func TestKernelSensitiveFileRename(t *testing.T) {
 		if len(alerts) != 1 {
 			t.Fatalf("%s: %d findings, want 1", what, len(alerts))
 		}
-		if f := <-alerts; f.Severity != alert.High || !strings.Contains(f.Details, fmt.Sprintf("PID: %d,", os.Getpid())) {
+		if f := <-alerts; f.Severity != alert.High || !strings.Contains(f.Details, fmt.Sprintf("PID: %d,", self)) {
 			t.Fatalf("%s: finding does not carry the writer: %+v", what, f)
 		}
 	}
@@ -118,18 +128,17 @@ func TestKernelSensitiveFileRename(t *testing.T) {
 	if err := os.Rename(temp, passwd); err != nil {
 		t.Fatal(err)
 	}
-	if ev := next("rename"); ev.Ino != ino || ev.Replaced != original.Ino || ev.Dev != original.Dev || ev.PID != uint32(os.Getpid()) || ev.UID != 0 {
+	ev := next("rename")
+	if ev.Ino != ino || ev.Replaced != original.Ino || ev.Dev != original.Dev || ev.UID != 0 {
 		t.Fatalf("rename event = %+v, want inode %d in place of %+v", ev, ino, original)
-	} else if started, ok := rootProcessClock.StartTimeFromBootNS(ev.Start); !ok {
-		t.Fatalf("rename event = %+v has no start time", ev)
-	} else if now, alive := rootProcessClock.ReadStartedAt(os.Getpid()); !alive || !started.Equal(now) {
-		t.Fatalf("recorded start = %v, want %v", started, now)
-	} else if parent := ev.Ancestors[0]; os.Getppid() > 1 {
-		recorded, ok := rootProcessClock.StartTimeFromBootNS(parent.Start)
-		if now, alive := rootProcessClock.ReadStartedAt(os.Getppid()); !ok || !alive || int(parent.PID) != os.Getppid() || !recorded.Equal(now) {
-			t.Fatalf("recorded parent = %+v, want PID %d started at %v", parent, os.Getppid(), now)
-		}
 	}
+	if !isProcess(sensitiveAncestor{Start: ev.Start, PID: ev.PID}, os.Getpid()) {
+		t.Fatalf("rename event = %+v, want PID %d with its start time", ev, os.Getpid())
+	}
+	if os.Getppid() > 1 && !isProcess(ev.Ancestors[0], os.Getppid()) {
+		t.Fatalf("recorded parent = %+v, want PID %d with its start time", ev.Ancestors[0], os.Getppid())
+	}
+	self = ev.PID
 	finding("rename")
 	watched := func(ino uint64) bool {
 		var dirIno uint64
