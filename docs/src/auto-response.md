@@ -541,7 +541,7 @@ A quarantine or cleaning attempt ends in one of three ways:
 | Result | When | Counts toward the failure pause |
 |--------|------|-------------------------------|
 | Done | The file was quarantined or cleaned | No |
-| Refused | The file changed or disappeared before the change. This includes a socket swapped in and a parent path replaced after the quarantine copy. For a cleaner, also: it recognizes no injection or declines an unsupported target. | No, but it uses capacity |
+| Refused | The file changed or disappeared before the change. This includes a socket swapped in and a parent path replaced after the quarantine copy. For a cleaner, also: it recognizes no injection, would leave malicious code behind, or declines an unsupported target. | No, but it uses capacity |
 | Failed | A read, write, backup or durability error | Yes |
 
 A failed PHP cleaner leaves the file and any pre-clean backup for manual review. It does not fall back to whole-file quarantine.
@@ -627,12 +627,13 @@ The [action log](action-log.md) records each attempt as `respond.reapply_hardeni
 
 ### WordPress files
 
-WordPress core, plugin and theme files are cleaned in place, with three exceptions:
+WordPress core, plugin and theme files are cleaned in place, with four exceptions:
 
 | Case | What CSM does |
 |------|---------------|
 | Cleaning would leave nothing of a file that sends no page output | Quarantines the whole file. A stub would lose the same content, and quarantine keeps it for a restore. |
 | Cleaning would erase the file's page output | Leaves the file untouched for review. |
+| Malicious code the cleaner cannot remove would remain | Leaves the file untouched for review and does not report it as cleaned. |
 | The WordPress core release, or the wordpress.org plugin release, that the site runs does not ship the file | The file was planted. CSM quarantines it. |
 
 Page output is any text outside PHP code, including short and echo tags.

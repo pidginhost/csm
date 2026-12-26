@@ -474,3 +474,82 @@ func TestContainsLongEncodedString(t *testing.T) {
 		t.Errorf("180-char base64-like string should match minLength=100")
 	}
 }
+
+func TestCleanInfectedFileKeepsTemplateTail(t *testing.T) {
+	withQuarantineDirT(t, t.TempDir())
+	injection := "<?php eval(base64_decode('" + strings.Repeat("QUJDRGVmZ2hpams1Njc4OTA", 7) + "')); ?>"
+	tails := map[string]string{
+		"template calls":     "<?php get_sidebar(); get_footer();\n",
+		"longer names":       "<?php $fs = get_filesystem($p); curl_exec($ch); get_footer();\n",
+		"method call":        "<?php $db->exec('VACUUM'); get_footer();\n",
+		"method named exec":  "<?php class Site_DB { public function exec($q) { return self::system($q); } }\n",
+		"decoded setting":    "<?php echo base64_decode(get_option('ad_code')); get_footer();\n",
+		"text and comment":   "<?php /* eval( */ echo 'system(1)'; get_footer();\n",
+		"browser script":     "<script>if (/x/.exec(location.search)) { eval('1'); }</script>\n</body></html>\n",
+		"markup about code":  "<p>Use base64_decode() and gzinflate().</p>\n",
+		"tag inside literal": "<?php $sample = '?>'; echo base64_decode(get_option('ad_code'));\nget_footer();\n",
+	}
+	for name, tail := range tails {
+		t.Run(name, func(t *testing.T) {
+			site := "<?php get_header(); ?>\n<main>page</main>\n" + tail
+			path := writeTempPHP(t, injection+site)
+			res := CleanInfectedFile(path)
+			if !res.Cleaned {
+				t.Fatalf("expected cleaned, got %+v", res)
+			}
+			got, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != site {
+				t.Fatalf("site code changed:\n%s\nwant:\n%s", got, site)
+			}
+		})
+	}
+}
+
+func TestCleanInfectedFileRemovesAppendedCode(t *testing.T) {
+	withQuarantineDirT(t, t.TempDir())
+	for _, payload := range []string{
+		"<?php @system($_GET['c']);",
+		"<?php eval ($code);",
+		"<?php /* x */ \\exec('id');",
+		"<?= shell_exec('id');",
+		"<?php $f = base64_decode('c3lzdGVt'); $f($_POST['c']);",
+	} {
+		t.Run(payload, func(t *testing.T) {
+			path := writeTempPHP(t, "<?php\necho 'site';\n?>\n"+payload+"\n")
+			res := CleanInfectedFile(path)
+			got, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !res.Cleaned || string(got) != "<?php\necho 'site';\n?>\n" {
+				t.Fatalf("result %+v, content %q", res, got)
+			}
+		})
+	}
+}
+
+func TestCleanInfectedFileRefusesWhenMalwareRemains(t *testing.T) {
+	withQuarantineDirT(t, t.TempDir())
+	unknown := "$g = 'sys' . 'tem';\n$g($_POST['c']);\n"
+	for name, content := range map[string]string{
+		"only a template tail": "<?php\n" + unknown + "?>\n<p>page</p>\n<?php get_footer();\n",
+		"known injection too":  "<?php\n@include(\"/tmp/payload.txt\");\n" + unknown + "echo 'site';\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := writeTempPHP(t, content)
+			res := CleanInfectedFile(path)
+			if res.Cleaned || !res.Refused {
+				t.Fatalf("result %+v, want a refusal", res)
+			}
+			if got, err := os.ReadFile(path); err != nil || string(got) != content {
+				t.Fatalf("refused file changed: %q, %v", got, err)
+			}
+			if _, err := PreviewCleanInfectedFile(path); err == nil {
+				t.Fatal("preview offered a clean that would be refused")
+			}
+		})
+	}
+}

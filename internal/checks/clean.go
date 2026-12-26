@@ -234,6 +234,9 @@ func surgicalClean(data []byte) (string, []string, error) {
 		}
 		return "", nil, errCleanLeavesNothing
 	}
+	if analyzePHPContentReaderAt("", strings.NewReader(content), int64(len(content))).severity == alert.Critical {
+		return "", nil, errors.New("malicious code would remain after cleaning; manual review required")
+	}
 	return content, removals, nil
 }
 
@@ -742,25 +745,11 @@ func removeAppendInjection(content string) (string, []string) {
 	var removals []string
 
 	// Case 1: File has closing ?> with malicious code after it
-	lastClose := strings.LastIndex(content, "?>")
-	if lastClose >= 0 {
-		after := content[lastClose+2:]
-		afterTrimmed := strings.TrimSpace(after)
-		if afterTrimmed != "" {
-			afterLower := strings.ToLower(afterTrimmed)
-			isMalicious := strings.Contains(afterLower, "eval(") ||
-				strings.Contains(afterLower, "base64_decode") ||
-				strings.Contains(afterLower, "gzinflate") ||
-				strings.Contains(afterLower, "system(") ||
-				strings.Contains(afterLower, "exec(") ||
-				strings.Contains(afterLower, "@include") ||
-				strings.Contains(afterLower, "<?php") // second PHP block appended
-
-			if isMalicious {
-				cleaned := content[:lastClose+2] + "\n"
-				removals = append(removals, fmt.Sprintf("removed %d-byte append injection (after ?>)", len(after)))
-				return cleaned, removals
-			}
+	if closed := lastPHPCloseTagEnd(content); closed >= 0 {
+		if start := appendedCodeStart(content[closed:]); start >= 0 {
+			cleaned := strings.TrimRight(content[:closed+start], " \t\r\n") + "\n"
+			removals = append(removals, fmt.Sprintf("removed %d-byte append injection (after ?>)", len(content)-closed-start))
+			return cleaned, removals
 		}
 	}
 
@@ -795,6 +784,61 @@ func removeAppendInjection(content string) (string, []string) {
 	}
 
 	return content, nil
+}
+
+// lastPHPCloseTagEnd returns the offset after the last "?>" that ends PHP
+// code, or -1. One inside a string or block comment ends nothing.
+func lastPHPCloseTagEnd(content string) int {
+	closed := -1
+	var code strings.Builder
+	for i := 0; ; {
+		open := strings.Index(content[i:], "<?")
+		if open < 0 {
+			return closed
+		}
+		start := i + open + 2
+		i = copyPHPModeRegion(&code, content, start)
+		if i-2 < start || content[i-2:i] != "?>" {
+			return closed
+		}
+		closed = i
+	}
+}
+
+var (
+	// Group 1 is set when the name is a method, a variable or a declaration.
+	appendedExecRe = regexp.MustCompile(
+		`(?i)(\bfunction\s+&?\s*|(?:->|::)\s*|\$)?\b(?:eval|exec|passthru|pcntl_exec|popen|proc_open|shell_exec|system)\s*\(`)
+	appendedDecoderRe = regexp.MustCompile(`(?i)\b(?:base64_decode|gzinflate)\s*\(`)
+	appendedVarCallRe = regexp.MustCompile(`\$\w+\s*\(`)
+)
+
+// appendedCodeStart returns where injected code starts in the text after the
+// last closing tag, or -1. Templates often end in a PHP block of their own,
+// and page scripts also call exec() and eval().
+func appendedCodeStart(tail string) int {
+	open := strings.Index(tail, "<?")
+	if open < 0 {
+		// A payload pasted without its open tag is text and cannot run.
+		if !strings.Contains(tail, "<") && appendedDecoderRe.MatchString(tail) {
+			return 0
+		}
+		return -1
+	}
+	if len(PHPContentIndicators([]byte(tail))) > 0 {
+		return open
+	}
+	code := stripPHPStringsFromCode(PHPExecutableCode(tail))
+	for _, call := range appendedExecRe.FindAllStringSubmatchIndex(code, -1) {
+		if call[2] < 0 {
+			return open
+		}
+	}
+	// Templates decode their own settings. A decoder needs a hidden call.
+	if appendedDecoderRe.MatchString(code) && appendedVarCallRe.MatchString(code) {
+		return open
+	}
+	return -1
 }
 
 // removeInlineEvalInjections removes single-line eval(base64_decode("..."));
