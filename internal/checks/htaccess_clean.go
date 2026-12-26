@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
@@ -229,6 +230,7 @@ var (
 	reAutoPrepend    = regexp.MustCompile(`(?i)^[\t ]*php(?:_admin)?_value[\t ]+["']?(auto_(?:prepend|append)_file)(?:["'][\t ]*|[\t ]+)` + htaccessPreludeTargetPattern)
 	reUACloakTest    = regexp.MustCompile(`(?i)%\{(?:HTTP_USER_AGENT|HTTP:User-Agent)\}`)
 	reHTTPTarget     = regexp.MustCompile(`(?i)^https?://`)
+	reRedirectTarget = regexp.MustCompile(`(?i)[\s\v"'](https?://[^\s\v]+)`)
 	reFilesMatchOpen = regexp.MustCompile(`(?i)^\s*<FilesMatch\s+["']?[^"'>]*\\\.(php|phtml|ph[2-7])[^"'>]*["']?\s*>`)
 	reHeaderSetAdd   = regexp.MustCompile(`(?i)^\s*Header\s+(set|add)\s+([A-Za-z0-9_-]+)`)
 	reErrorDocument  = regexp.MustCompile(`(?i)^[\t ]*ErrorDocument[\t ]+\d+[\t ]+["']?(https?://\S+)`)
@@ -1463,24 +1465,72 @@ func uaCloakConds(group []string) int {
 	return n
 }
 
-// detectSpamRedirect flags RewriteRule directives whose target host
-// is on a known spam TLD. Operator-supplied legitimate hosts in
-// these TLDs need a per-path suppression.
-func detectSpamRedirect(content []byte, _ string) []htaccessMatch {
+// detectSpamRedirect flags RewriteRule, Redirect and RedirectMatch directives
+// whose target host is on a known spam TLD. Operator-supplied legitimate hosts
+// in these TLDs need a per-path suppression.
+func detectSpamRedirect(content []byte, path string) []htaccessMatch {
 	var out []htaccessMatch
+	ownDomains := sync.OnceValue(func() []string { return accountDomains(path) })
 	for _, line := range htaccessLogicalByteLines(content) {
-		if htaccessDirectiveName(line.text) != "rewriterule" {
-			continue
+		switch htaccessDirectiveName(line.text) {
+		case "rewriterule":
+			_, rest := rewriteArgument(line.text)
+			_, rest = rewriteArgument(rest)
+			target, rest := rewriteArgument(rest)
+			if reHTTPTarget.MatchString(target) && slices.ContainsFunc(redirectHosts(target), hostOnSpamTLD) {
+				out = append(out, logicalLineMatch(line, strings.TrimSuffix(line.text, rest)))
+			}
+		case "redirect", "redirectmatch", "redirectpermanent", "redirecttemp":
+			// Sites move single pages with these, so on such a TLD they
+			// mostly name the site itself.
+			foreign := func(host string) bool {
+				return hostOnSpamTLD(host) && !slices.ContainsFunc(ownDomains(), func(domain string) bool {
+					return host == domain || strings.HasSuffix(host, "."+domain)
+				})
+			}
+			for _, m := range reRedirectTarget.FindAllStringSubmatch(line.text, -1) {
+				if slices.ContainsFunc(redirectHosts(m[1]), foreign) {
+					out = append(out, logicalLineMatch(line, line.text))
+					break
+				}
+			}
 		}
-		_, rest := rewriteArgument(line.text)
-		_, rest = rewriteArgument(rest)
-		target, rest := rewriteArgument(rest)
-		if !reHTTPTarget.MatchString(target) || !slices.ContainsFunc(redirectHosts(target), hostOnSpamTLD) {
-			continue
-		}
-		out = append(out, logicalLineMatch(line, strings.TrimSuffix(line.text, rest)))
 	}
 	return out
+}
+
+// accountDomains returns the domains that belong to the account holding
+// htaccessPath. A folder name counts only where root made the folder; the
+// tenant chooses every other one.
+func accountDomains(htaccessPath string) []string {
+	var domains []string
+	for dir := filepath.Dir(htaccessPath); dir != "/" && dir != "."; dir = filepath.Dir(dir) {
+		// An account named "xyz" does not own every .xyz domain.
+		if !strings.Contains(filepath.Base(dir), ".") {
+			continue
+		}
+		parent, err := osFS.Stat(filepath.Dir(dir))
+		if err == nil && fileOwnerTrusted(parent) && parent.Mode().Perm()&0o022 == 0 {
+			domains = append(domains, strings.TrimPrefix(strings.ToLower(filepath.Base(dir)), "www."))
+		}
+	}
+	data, err := osFS.ReadFile(userdataDomainsPath)
+	if err != nil {
+		return domains
+	}
+	vhosts, _ := parseUserdataDomainRootsChecked(string(data))
+	users := make(map[string]bool)
+	for _, vh := range vhosts {
+		if isPathWithinOrEqual(htaccessPath, vh.docroot) {
+			users[vh.user] = true
+		}
+	}
+	for _, vh := range vhosts {
+		if users[vh.user] {
+			domains = append(domains, vh.domain)
+		}
+	}
+	return domains
 }
 
 // apacheVariableRe matches what Apache expands inside a redirect target:

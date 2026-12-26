@@ -1089,3 +1089,103 @@ func TestSpamRedirectReadsRewriteArguments(t *testing.T) {
 		}
 	}
 }
+
+func TestRedirectDirectivesToSpamDomains(t *testing.T) {
+	const path = "/home/alice/public_html/.htaccess"
+	for _, tc := range []struct {
+		line string
+		want int
+	}{
+		{`Redirect / https://pharma.xyz/`, 1},
+		{`Redirect 301 / https://pharma.xyz/`, 1},
+		{`redirect permanent "/" "https://pharma.xyz/"`, 1},
+		{`Redirect 302 "/"https://pharma.xyz/`, 1},
+		{`Redirect 302 / "https://pharma.xyz/`, 1},
+		{"Redirect\v302\v/\vHTTPS://pharma.xyz/", 1},
+		{"Redirect 302 / \\\nhttps://pharma.xyz/", 1},
+		{`Redirect 302 https://pharma.xyz/`, 1},
+		{`RedirectPermanent / https://pharma.xyz/`, 1},
+		{`RedirectTemp / https://pharma.xyz/`, 1},
+		{`RedirectMatch 302 ^/(.*)$ https://pharma.xyz/$1`, 1},
+		{`RedirectMatch 302 ^/(\w+) https://$1.pharma.xyz/`, 1},
+		{`RedirectMatch 302 "^/index|a https://www.example.com/" https://pharma.xyz/`, 1},
+		{`Redirect 301 / https://www.example.com@pharma.xyz/`, 1},
+		{`Redirect 301 /old https://www.example.com/new`, 0},
+		{`Redirect 301 / https://newbrand.example/`, 0},
+		{`Redirect 301 /a.xyz https://www.example.com/a.xyz`, 0},
+		{`RedirectMatch 301 ^/out$ https://www.example.com/?to=https://pharma.xyz/`, 0},
+		{`RedirectMatch 301 \.xyz$ /gone.html`, 0},
+		{`Redirect gone /pharma.xyz`, 0},
+		{`# Redirect 301 / https://pharma.xyz/`, 0},
+	} {
+		body := []byte("Options -Indexes\n" + tc.line + "\nOptions +FollowSymLinks\n")
+		findings, ranges := AuditHtaccessContent(path, body)
+		if len(findings) != tc.want || countByCheck(findings, "htaccess_spam_redirect") != tc.want {
+			t.Errorf("%q: findings = %+v, want %d", tc.line, findings, tc.want)
+		}
+		want := string(body)
+		if tc.want == 1 {
+			want = "Options -Indexes\nOptions +FollowSymLinks\n"
+		}
+		if cleaned := string(applyRangeRemoval(body, ranges)); cleaned != want {
+			t.Errorf("%q: cleaned = %q, want %q", tc.line, cleaned, want)
+		}
+	}
+}
+
+type ownedDirInfo struct {
+	ownedInfo
+	mode os.FileMode
+}
+
+func (i ownedDirInfo) Mode() os.FileMode { return i.mode }
+
+// A site on one of the abused domain endings redirects its own old pages with
+// the same directives. Only the server's domain map and folders root made say
+// which domains are its own: every name inside the site is the tenant's choice.
+func TestRedirectToOwnDomainIsNotReported(t *testing.T) {
+	const vhosts = "example.com: alice==root==main==example.com==/home/alice/public_html\n" +
+		"brand.xyz: alice==root==addon==example.com==/home/alice/brand\n" +
+		"other.xyz: bob==root==main==other.xyz==/home/bob/public_html\n"
+	withMockOS(t, &mockOS{
+		readFile: func(name string) ([]byte, error) {
+			if name == userdataDomainsPath {
+				return []byte(vhosts), nil
+			}
+			return nil, os.ErrNotExist
+		},
+		stat: func(name string) (os.FileInfo, error) {
+			info := ownedDirInfo{mode: os.ModeDir | 0o755}
+			switch name {
+			case "/home", "/var/www":
+			case "/srv/shared":
+				info.mode = os.ModeDir | os.ModeSticky | 0o777
+			default:
+				info.stat.Uid = 4242
+			}
+			return info, nil
+		},
+	})
+	for _, tc := range []struct {
+		path, target string
+		want         int
+	}{
+		{"/home/alice/brand/.htaccess", "https://brand.xyz/new", 0},
+		{"/home/alice/brand/shop/.htaccess", "https://www.brand.xyz/new", 0},
+		{"/home/alice/public_html/.htaccess", "https://brand.xyz/", 0},
+		{"/home/alice/public_html/.htaccess", "https://shop.brand.xyz/", 0},
+		{"/home/alice/public_html/.htaccess", "https://other.xyz/", 1},
+		{"/home/alice/public_html/.htaccess", "https://notbrand.xyz/", 1},
+		{"/home/alice/public_html/.htaccess", "https://brand.xyz.evil.top/", 1},
+		{"/home/alice/public_html/pharma.xyz/.htaccess", "https://pharma.xyz/", 1},
+		{"/var/www/site.xyz/public/.htaccess", "https://www.site.xyz/new", 0},
+		{"/var/www/www.site.xyz/.htaccess", "https://site.xyz/new", 0},
+		{"/srv/shared/pharma.xyz/.htaccess", "https://pharma.xyz/", 1},
+		{"/home/xyz/public_html/.htaccess", "https://pharma.xyz/", 1},
+	} {
+		findings, _ := AuditHtaccessContent(tc.path, []byte("Redirect 301 /old "+tc.target+"\n"))
+		if len(findings) != tc.want {
+			t.Errorf("%s to %s: findings = %+v, want %d", tc.path, tc.target, findings, tc.want)
+		}
+	}
+}

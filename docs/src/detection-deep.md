@@ -1532,6 +1532,13 @@ Handler mappings:
 - A rewrite condition belongs to the next `RewriteRule`, also when other directives stand between them. A `<Files>`, `<FilesMatch>` or `<If>` section keeps its own conditions.
 - Cleaning removes the rule and its conditions. The directives between them stay.
 
+`htaccess_spam_redirect`:
+
+- It reports `RewriteRule`, `Redirect`, `RedirectMatch`, `RedirectPermanent` and `RedirectTemp` when they lead to a domain ending often abused for spam, such as `.xyz` or `.top`.
+- For all of them except `RewriteRule`, a redirect to a domain of the same account, or below one, is not reported.
+- The account's domains come from the cPanel domain map. A folder that root created and named after its domain, such as `/var/www/example.xyz`, counts too.
+- For any other redirect to such a domain that you want to keep, add a suppression rule for the check and path.
+
 `htaccess_security_disabled`:
 
 - It covers the mod_security 1.x spellings too, because LiteSpeed obeys them by default.
