@@ -24,13 +24,13 @@ func TestGeneratorReadBoundaries(t *testing.T) {
 		"delegate result":      {`function i(){ yield ''; return FETCH; } function g(){ yield (yield from i()); } foreach(g() as $v) eval($v);`, "$v"},
 		"nested assignment":    {`function g(){ $t=FETCH; yield $b[$x=$t]=''; eval($x); } foreach(g() as $v) eval($v);`, "$x"},
 		"yielded assignment":   {`function g(){ $x=$b[(yield $t=FETCH) ?? '']=''; eval($x); } foreach(g() as $v) eval($v);`, "$v"},
-		"assigned yield":       {`function g(){ $t=FETCH; $x=(yield $t) ?? ''; eval($x); } foreach(g() as $v) eval($v);`, "$v"},
+		"assigned yield":       {`function g(){ $t=FETCH; $x=(yield $t) ?? ''; eval($x); } foreach(g() as $v) eval($v);`, "$v $x"},
 		"yielded call":         {`function g(){ return $b[(yield FETCH) ?? '']=''; } $gen=g(); foreach($gen as $v) eval($v); eval($gen->getReturn());`, "$v"},
 		"decoder around yield": {`function g(){ $t=FETCH; yield $b[base64_decode((yield $t) ?? '')]=''; } foreach(g() as $v) eval($v);`, "$v"},
 		"key in index":         {`function g(){ $t=FETCH; yield $b[(yield $t => '') ?? '']=''; } foreach(g() as $k=>$v) if (is_string($k)) eval($k);`, "$k"},
 		"same start":           {`function g(){ $t=FETCH; yield $b[(yield $t='') ?? '']=''; } foreach(g() as $v) eval($v);`, ""},
 		"after nested write":   {`function g(){ $t=FETCH; yield $b[(yield $t='') ?? '']=$x=FETCH; } foreach(g() as $v) eval($v);`, "$v"},
-		"coincident spans":     {`function g(){ $t=FETCH; $x=yield $t; eval($x ?? ''); } foreach(g() as $v) eval($v);`, "$v"},
+		"coincident spans":     {`function g(){ $t=FETCH; $x=yield $t; eval($x ?? ''); } foreach(g() as $v) eval($v);`, "$v $x"},
 		"unresolved target":    {`class C {public static $x;} function g(){ C::$x=$b[(yield $t=FETCH) ?? '']=''; eval(C::$x); } foreach(g() as $v) eval($v);`, "$v"},
 		"index call":           {`function g(){ yield $b[FETCH]=''; } foreach(g() as $v) eval($v);`, ""},
 	} {
@@ -46,9 +46,16 @@ func TestGeneratorReadBoundaries(t *testing.T) {
 				}
 				return
 			}
-			if len(r.Results) != 1 || r.Results[0].Source != tc.source || r.Results[0].Sink != "eval" || r.Results[0].Confidence != ConfidenceHigh {
-				t.Errorf("got %+v, want one high confidence flow from %q to eval", r.Results, tc.source)
+			sources := strings.Fields(tc.source)
+			if len(r.Results) != len(sources) {
+				t.Fatalf("got %+v, want flows from %q", r.Results, tc.source)
 			}
+			for i, f := range r.Results {
+				if f.Source != sources[i] || f.Sink != "eval" || f.Confidence != ConfidenceHigh {
+					t.Errorf("got %+v, want a high confidence flow from %q to eval", f, sources[i])
+				}
+			}
+
 		})
 	}
 }
@@ -82,5 +89,35 @@ foreach (lines('data://text/plain,echo%207%3B') as $v) eval($v);
 	r := Analyze(context.Background(), []byte(src))
 	if r.Status != StatusAnalyzed || len(r.Results) != 1 || r.Results[0].Source != "$v" || r.Results[0].Basis != BasisCallArgument || r.Results[0].Confidence != ConfidenceHigh {
 		t.Errorf("unexpected caller evidence: %+v", r)
+	}
+}
+
+// send() gives the generator a value back, and it can be what the generator
+// just yielded. A coroutine library makes that call from another file.
+func TestGeneratorResumedWithItsYield(t *testing.T) {
+	const drive = `$g=g(); $v=$g->current(); $g->send($v);`
+	for name, tc := range map[string]struct {
+		src    string
+		source string
+	}{
+		"assigned":         {`function g(){ $x=yield FETCH; eval($x); } ` + drive, "$x"},
+		"sink":             {`function g(){ eval(yield FETCH); } ` + drive, "file_get_contents"},
+		"variable":         {`function g(){ $t=FETCH; $x=(yield $t); eval($x); } ` + drive, "$x"},
+		"returned":         {`function g(){ return yield FETCH; } ` + drive + ` eval($g->getReturn());`, "$g"},
+		"dynamic name":     {`function g(){ $x=yield FETCH; eval($x); } $g=g(); $m='send'; $g->$m($g->current());`, "$x"},
+		"another file":     {`function g(){ $x=yield FETCH; eval($x); } drive(g());`, "$x"},
+		"only in an index": {`function g(){ $x=$b[yield FETCH]=''; eval($x); } ` + drive, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			src := "<?php " + strings.ReplaceAll(tc.src, "FETCH", "file_get_contents('data://text/plain,echo%207%3B')")
+			r := Analyze(context.Background(), []byte(src))
+			var got []string
+			for _, f := range r.Results {
+				got = append(got, f.Source)
+			}
+			if r.Status != StatusAnalyzed || strings.Join(got, " ") != tc.source {
+				t.Errorf("got %+v, want a flow from %q", r, tc.source)
+			}
+		})
 	}
 }

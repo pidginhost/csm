@@ -27,8 +27,6 @@ func (v *factVisitor) yield(n ast.Vertex, values ...ast.Vertex) {
 	f := v.f
 	if delegate, ok := n.(*ast.ExprYieldFrom); ok {
 		f.delegates = append(f.delegates, delegate)
-	} else {
-		f.plainYields = append(f.plainYields, n.(*ast.ExprYield))
 	}
 	for _, value := range values {
 		if value != nil {

@@ -97,7 +97,6 @@ type scopeFacts struct {
 	returns     []*ast.StmtReturn
 	yields      []*ast.StmtReturn
 	yieldValues []ast.Vertex
-	plainYields []*ast.ExprYield
 	delegates   []*ast.ExprYieldFrom
 	funcs       []*ast.StmtFunction
 	methods     []*ast.StmtClassMethod

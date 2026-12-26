@@ -35,8 +35,6 @@ func (f *scopeFacts) readRegions(kind readContext, extra int) []region {
 	size := len(f.writes) + extra
 	if kind == generatorOutput {
 		size += len(f.yieldValues)
-	} else {
-		size += len(f.plainYields)
 	}
 	regions := make([]region, 0, size)
 	add := func(n ast.Vertex, blocked bool) {
@@ -47,15 +45,11 @@ func (f *scopeFacts) readRegions(kind readContext, extra int) []region {
 	for _, target := range f.writes {
 		add(target, true)
 	}
+	// Outside a target a yield keeps its operand either way: send() can
+	// hand the same value back, even from another file.
 	if kind == generatorOutput {
 		for _, value := range f.yieldValues {
 			add(value, false)
-		}
-	} else {
-		// A yield sends its operands to the iterator, not to the
-		// surrounding expression. Yield from has its own return value.
-		for _, y := range f.plainYields {
-			add(y, true)
 		}
 	}
 	return regions
