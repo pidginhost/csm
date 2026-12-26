@@ -124,7 +124,7 @@ For both placement and sensitive files, a `bpf_unavailable` finding includes the
 
 ### Directories moved in
 
-A directory moved into a watched tree is walked, because its files raised no events of their own. Each file gets the same identity check and analysis as a placed file.
+A directory moved into a watched tree is walked, because its files raised no events of their own. A directory moved outside every watched tree is not. Each file gets the same identity check and analysis as a placed file.
 
 The walk never follows symlinks and runs on its own worker. It waits for analyzer room, so live writes keep priority, and works through a large tree in bounded passes.
 

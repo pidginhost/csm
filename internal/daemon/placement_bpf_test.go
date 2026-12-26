@@ -330,3 +330,37 @@ func TestPlacementBPFRecoversOnlyWithinWatchRoots(t *testing.T) {
 		t.Errorf("directories queued for a walk %v, want %v", walks, want)
 	}
 }
+
+// A moved directory costs a walk and a slot in the bounded walk queue, so one
+// far from every watch root is dropped. Files keep whole-device coverage, the
+// same as writes.
+func TestPlacementBPFWalksOnlyDirectoriesWithinWatchRoots(t *testing.T) {
+	p, _, _ := startFakePlacementBackend(t, 4, func(placementEvent) {})
+	p.mounts = []mountEntry{{Dev: unix.Mkdev(259, 3), Root: "/", MountPoint: "/"}}
+	p.roots = indexPlacementRoots([]watchRootMark{{path: "/home"}, {path: "/srv/sites/shop"}}, true)
+	for _, tc := range []struct {
+		isDir     bool
+		leafFirst []string
+		want      []string
+	}{
+		{true, []string{"backup.2", "backup"}, nil},
+		{true, []string{"home2"}, nil},
+		{true, []string{"plugin", "user", "home"}, []string{"/home/user/plugin"}},
+		{true, []string{"shop", "sites", "srv"}, []string{"/srv/sites/shop"}},
+		{true, []string{"sites", "srv"}, []string{"/srv/sites"}},
+		{false, []string{"x.php", "www", "var"}, []string{"/var/www/x.php"}},
+	} {
+		raw := placedRaw("")
+		raw.IsDir, raw.Components = tc.isDir, tc.leafFirst
+		var got []string
+		for _, ev := range p.resolve(raw) {
+			got = append(got, ev.Path)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("isDir=%v %v handled as %v, want %v", tc.isDir, tc.leafFirst, got, tc.want)
+		}
+	}
+	if lost := p.QueueStatuses(time.Now())["unresolved"].DroppedTotal; lost != 0 {
+		t.Errorf("%d directories outside the roots counted as unresolved", lost)
+	}
+}

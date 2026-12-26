@@ -24,6 +24,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Reloading CSM now turns kernel blocking of direct SMTP on or off. Before, the change waited for a restart while status reported it as active.
 - Reloading CSM now turns the automatic kill for kernel crypto socket use on or off without a restart.
 - Changing a live monitor's backend, poll interval or dropper settings now reports that a restart is needed. Before, a reload accepted the change without applying it.
+- Renaming a large directory outside every site, such as a backup rotation, no longer raises a high alert about an unfinished directory check.
 
 ## [4.24.0] - 2026-12-26
 
