@@ -336,6 +336,14 @@ func scriptSrcURLs(content string) []string {
 	urls := scriptURLs(content, true)
 	if decoded := decodeStoredMarkup(content); decoded != content {
 		urls = append(urls, scriptURLs(decoded, true)...)
+		// In JSON, a doubled backslash can survive the same decoding
+		// step that exposes the quotes around the address.
+		if doubledSpaceRe.MatchString(content) {
+			literal := storedMarkup(content, true)
+			if literal != decoded && literal != content {
+				urls = append(urls, scriptURLs(literal, true)...)
+			}
+		}
 	}
 	return urls
 }
@@ -446,9 +454,12 @@ func appendScriptURL(urls []string, value string, includeStored, storedSpaces bo
 	if strings.ContainsAny(host, " \f") {
 		return urls
 	}
+	// A browser can read a lone number as an address. A single
+	// escaped slash can also put it in a local path.
+	numericHost := isAllDigits(host) && !singleStoredSlashRe.MatchString(address)
 	// Without the page scheme these can also be relative paths.
 	// Only infer a missing separator for an apparent hostname.
-	if !strings.HasPrefix(normalized[len(match[1]):], "//") && !strings.Contains(host, ".") {
+	if !strings.HasPrefix(normalized[len(match[1]):], "//") && !strings.Contains(host, ".") && !numericHost {
 		return urls
 	}
 	result := match[1] + "//" + match[2]
@@ -456,18 +467,18 @@ func appendScriptURL(urls []string, value string, includeStored, storedSpaces bo
 	// cut a host short. Keep the literal reading for real public hosts.
 	if strings.Contains(address, `\`) {
 		split := storedHostSpaceRe.MatchString(address)
-		// Behind a scheme or two slashes a number is an address too.
-		number := strings.Trim(host, "0123456789") == "" && (match[1] != "" || networkPathRe.MatchString(address))
-		if (split || ambiguousHostRe.MatchString(address)) && !number && !isPublicHost(host) {
+		if (split || ambiguousHostRe.MatchString(address)) && !numericHost && !isPublicHost(host) {
 			return urls
 		}
-		// The decoded pass supplies the complete host. Do not inventory
-		// a second name cut short by an escape. Keep attacker markers
-		// and literal backslashes that introduce the host themselves. A
-		// trusted decoded name must not hide the host a browser reads.
-		if split && storedSpaces && !strings.HasPrefix(address, `\\`) && !isAttackerScriptURL(result) &&
-			!isSafeScriptDomain(strings.ReplaceAll(storedSpaceRe.ReplaceAllString(address, ""), `\`, "/")) {
-			return urls
+		// Prefer a complete decoded host over a fragment. A local
+		// path or a trusted host would leave the literal host out of
+		// the inventory, so check the same authority as the decoded pass.
+		if split && storedSpaces && !strings.HasPrefix(address, `\\`) && !isAttackerScriptURL(result) {
+			decoded := strings.ReplaceAll(storedSpaceRe.ReplaceAllString(address, ""), `\`, "/")
+			parts := browserURLRe.FindStringSubmatch(decoded)
+			if parts != nil && !isSafeScriptDomain("//"+normalizeScriptAuthority(parts[2])) {
+				return urls
+			}
 		}
 	}
 	return append(urls, result)
@@ -491,12 +502,13 @@ func unescapeStoredSlashes(value string) string {
 var (
 	// Only escapes in or next to the authority can affect the host. JSON
 	// escapes every slash, so one bare slash rules out a stored path.
-	ambiguousHostRe   = regexp.MustCompile(`^(?:\\+/[^/\\](?:[^/\\]|\\+[^\\])*$|\\+[nrt])`)
-	storedHostSpaceRe = regexp.MustCompile(`^(?i:https?:)?[/\\]+[^/\\?#]*\\+[nrt]`)
-	networkPathRe     = regexp.MustCompile(`^(?:(?:\\*/){2}|\\\\\d)`)
-	escapedQuoteRe    = regexp.MustCompile(`^\\+["']`)
-	storedQuoteRe     = regexp.MustCompile(`\\+(["'])`)
-	storedSpaceRe     = regexp.MustCompile(`\\+[nrt]`)
+	ambiguousHostRe     = regexp.MustCompile(`^(?:\\+/[^/\\](?:[^/\\]|\\+[^\\])*$|\\+[nrt])`)
+	storedHostSpaceRe   = regexp.MustCompile(`^(?i:https?:)?[/\\]+[^/\\?#]*\\+[nrt]`)
+	singleStoredSlashRe = regexp.MustCompile(`^\\+/[^/\\]`)
+	doubledSpaceRe      = regexp.MustCompile(`\\\\[nrt]`)
+	escapedQuoteRe      = regexp.MustCompile(`^\\+["']`)
+	storedQuoteRe       = regexp.MustCompile(`\\+(["'])`)
+	storedSpaceRe       = regexp.MustCompile(`\\+[nrt]`)
 	// Keep each opening tag together, even across a quoted '>'. An
 	// unfinished tag must not take in a later fragment.
 	storedMarkupRe = regexp.MustCompile(`(?i)<script(?:[^<>"']|"[^"<]*"|'[^'<]*')*|[^<]+`)
@@ -584,6 +596,10 @@ func isPublicHost(host string) bool {
 // White space is escaped only inside a string. A tag with a bare double quote
 // is not in one, and a browser reads the backslash as part of a name.
 func decodeStoredMarkup(value string) string {
+	return storedMarkup(value, false)
+}
+
+func storedMarkup(value string, preserveDoubled bool) string {
 	if !strings.Contains(value, `\`) {
 		return value
 	}
@@ -592,6 +608,9 @@ func decodeStoredMarkup(value string) string {
 			return text
 		}
 		return storedSpaceRe.ReplaceAllStringFunc(text, func(escape string) string {
+			if preserveDoubled && len(escape) > 2 {
+				return escape[len(escape)-2:]
+			}
 			switch escape[len(escape)-1] {
 			case 'n':
 				return "\n"

@@ -868,6 +868,9 @@ func isScriptPath(path string) bool {
 func checkWPOptions(user string, creds wpDBCreds, prefix string) []alert.Finding {
 	var findings []alert.Finding
 	foreignByOption := make(map[string]*alert.Finding, 2)
+	if creds.queryState == nil {
+		creds.queryState = new(dbQueryState)
+	}
 
 	// Check siteurl and home for hijacking
 	query := fmt.Sprintf(
@@ -940,9 +943,13 @@ func checkWPOptions(user string, creds wpDBCreds, prefix string) []alert.Finding
 		}
 	}
 	retireMissing := batch.ScriptInventory(site)
+	// All blogs in a network share query failures. A regular scan only
+	// needs this blog's src query to run and succeed.
+	state := creds.queryState
+	failed, failures := state.failed, state.failureCount()
 	lines = runMySQLQuery(creds, query)
 	canRetire := len(lines) < 20
-	srcComplete := creds.queryState == nil || !creds.queryState.failed
+	srcComplete := !state.halted && state.failed == failed && state.failureCount() == failures
 	// An SVG script loads href instead. Asked separately, so that a large
 	// result here cannot cost the rows above.
 	query = fmt.Sprintf(
@@ -952,7 +959,7 @@ func checkWPOptions(user string, creds wpDBCreds, prefix string) []alert.Finding
 	if len(svg) >= 20 {
 		markCheckIncomplete(creds.queryCtx, "db_content")
 	}
-	complete := len(svg) < 20 && (creds.queryState == nil || !creds.queryState.failed)
+	batchComplete := len(svg) < 20 && !state.failed
 	lines = append(lines, svg...)
 	firstSeen := storeFirstSeen(site)
 	storedKnown := store.Global().StoredScriptsKnown(site)
@@ -981,7 +988,7 @@ func checkWPOptions(user string, creds wpDBCreds, prefix string) []alert.Finding
 		if maliciousURL == "" {
 			// A partial batch must not silently acknowledge a new host
 			// against the last completed inventory.
-			if batch != nil && !complete {
+			if batch != nil && !batchComplete {
 				continue
 			}
 			// No attacker marker. A loader on an unremarkable HTTPS host is
@@ -1006,7 +1013,7 @@ func checkWPOptions(user string, creds wpDBCreds, prefix string) []alert.Finding
 		})
 	}
 	if batch != nil {
-		if complete {
+		if batchComplete {
 			_ = batch.FinishExternalScripts(site)
 			// A full page may omit hosts. Keep their earlier references.
 			if canRetire {
