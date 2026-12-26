@@ -1,6 +1,7 @@
 package firewall
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -92,15 +93,37 @@ func TestCountryTransactionsKeepPairs(t *testing.T) {
 		fmt.Fprintf(&v6, "2001:db8:%x::/64\n", i)
 	}
 	f := countryFixture(t, "192.0.2.0/0\n", v6.String())
-	if err := f.e.Apply(); err != nil {
-		t.Fatal(err)
+	e := f.e
+	const batches = (ranges + countryBatchRanges) / countryBatchRanges
+	for _, tc := range []struct {
+		name  string
+		load  func() error
+		sends int
+	}{
+		{"first load", e.Apply, 1 + batches},
+		{"refresh", e.RefreshCountrySets, 1},
+		{"refresh over the socket limit", func() error {
+			f.reply = func([]netlink.Message) ([]netlink.Message, error) {
+				f.reply, f.sent = nil, nil
+				return nil, os.NewSyscallError("sendmsg", syscall.EMSGSIZE)
+			}
+			return e.RefreshCountrySets()
+		}, 1 + batches},
+	} {
+		f.sent, f.sends = nil, 0
+		if err := tc.load(); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if total := countryPairs(t, f.sent); total != 2*ranges || f.sends != tc.sends {
+			t.Errorf("%s: %d boundaries in %d transactions, want %d", tc.name, total, f.sends, tc.sends)
+		}
 	}
-	f.sent, f.sends = nil, 0
-	if err := f.e.RefreshCountrySets(); err != nil {
-		t.Fatal(err)
-	}
+}
+
+func countryPairs(t *testing.T, sent []netlink.Message) int {
+	t.Helper()
 	total := 0
-	for _, msg := range f.sent {
+	for _, msg := range sent {
 		if msg.Header.Type != newElemMsg || !sentNames([]netlink.Message{msg}, newElemMsg, "country_blocked6") {
 			continue
 		}
@@ -119,9 +142,67 @@ func TestCountryTransactionsKeepPairs(t *testing.T) {
 			total += len(elems)
 		}
 	}
-	if total != 2*ranges || f.sends != (ranges+countryBatchRanges)/countryBatchRanges {
-		t.Fatalf("%d boundaries in %d transactions", total, f.sends)
+	return total
+}
+
+func TestChangedCountryRefresh(t *testing.T) {
+	f := countryFixture(t, "192.0.2.0/24\n", "2001:db8::/32\n")
+	e := f.e
+	list := filepath.Join(e.cfg.CountryDBPath, "RO.cidr")
+	refresh := func(why string, wantSends int, wantErr bool) {
+		t.Helper()
+		f.sends = 0
+		if err := e.RefreshChangedCountrySets(); (err != nil) != wantErr || f.sends != wantSends {
+			t.Errorf("%s: %d transactions, want %d, err = %v", why, f.sends, wantSends, err)
+		}
 	}
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(list, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fail := func(err error) {
+		f.reply = func([]netlink.Message) ([]netlink.Message, error) { return nil, err }
+	}
+	if err := e.Apply(); err != nil {
+		t.Fatal(err)
+	}
+	refresh("same lists", 0, false)
+	write("198.51.100.0/24\n")
+	refresh("new list", 1, false)
+	refresh("new list again", 0, false)
+
+	f.sends = 0
+	if err := e.RefreshCountrySets(); err != nil || f.sends != 1 {
+		t.Errorf("a requested refresh must always load: %d transactions, %v", f.sends, err)
+	}
+
+	// After a lost reply nobody knows which list is in force.
+	write("203.0.113.0/24\n")
+	fail(os.ErrDeadlineExceeded)
+	refresh("lost reply", 1, true)
+	f.reply = nil
+	write("198.51.100.0/24\n")
+	refresh("old list after a lost reply", 1, false)
+
+	// A firewall restart starts with empty sets.
+	f.onFlush = func() { fail(syscall.ENOBUFS) }
+	if err := e.Apply(); err != nil {
+		t.Fatal(err)
+	}
+	f.reply, f.onFlush = nil, nil
+	refresh("failed load after a restart", 1, false)
+	if err := e.Apply(); err != nil {
+		t.Fatal(err)
+	}
+	refresh("restart", 0, false)
+
+	// A durable replacement loads its lists only after its verification.
+	if err := e.applyRulesetLocked("csm_action_fixture"); err != nil {
+		t.Fatal(err)
+	}
+	refresh("table replaced without its lists", 1, false)
 }
 
 func TestCountrySetsFollowRollback(t *testing.T) {
@@ -136,6 +217,7 @@ func TestCountrySetsFollowRollback(t *testing.T) {
 		}
 		_, restored := engine(enabled)
 		e, _ := engine(!enabled)
+		e.countryLoaded[0] = 1
 		e.conn = chainListing(t, restored, nil)
 		if err := e.resyncMutableSetsLocked(); err != nil {
 			t.Fatal(err)
@@ -144,6 +226,9 @@ func TestCountrySetsFollowRollback(t *testing.T) {
 			if (set != nil) != enabled || enabled && set.Name != name {
 				t.Errorf("restored country blocking = %t, %s = %+v", enabled, name, set)
 			}
+		}
+		if e.countryLoaded != [sha256.Size]byte{} {
+			t.Error("restored rules may hold older country lists")
 		}
 	}
 }

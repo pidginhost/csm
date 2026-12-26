@@ -5,6 +5,7 @@ package firewall
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -112,6 +113,7 @@ type Engine struct {
 	setInfra      *nftables.Set
 	setCountry    *nftables.Set
 	countryFiles  map[string]bool
+	countryLoaded [sha256.Size]byte // digest of the lists known to be fully loaded
 
 	// Cloudflare IP whitelist sets (interval for CIDR matching)
 	setCFWhitelist  *nftables.Set // IPv4
@@ -793,8 +795,14 @@ func (e *Engine) applyRulesetLocked(marker string) (resultErr error) {
 	flushErr := e.conn.Flush()
 	use.record(e.statePath, before)
 	if flushErr != nil {
+		if !kernelRejected(flushErr) {
+			// A lost reply can hide a table with different address families.
+			e.countryFiles, e.countryLoaded = nil, [sha256.Size]byte{}
+		}
 		return fmt.Errorf("applying ruleset: %w", flushErr)
 	}
+	// The new sets are empty even if durable verification later fails.
+	e.countryFiles, e.countryLoaded = make(map[string]bool), [sha256.Size]byte{}
 	// Without a durable action the table is now live, even when unreadable
 	// saved state requires us to report a startup error on return.
 	if marker == "" {

@@ -92,3 +92,63 @@ func TestKernelRefreshCountrySets(t *testing.T) {
 		t.Error("refreshed country sets read as a changed ruleset")
 	}
 }
+
+// The lists here need several transactions on the first load, yet fit the
+// socket buffer of a host that does not let us enlarge it.
+const severalBatches = countryBatchRanges + 500
+
+// One transaction means no packet can meet a half-loaded list.
+func TestKernelCountryRefreshIsOneTransaction(t *testing.T) {
+	e, dir := kernelCountryEngine(t, severalBatches)
+	writeCountryRanges(t, dir, "AA", severalBatches+1)
+	before, err := e.actionGeneration()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = e.RefreshCountrySets(); err != nil {
+		t.Fatal(err)
+	}
+	after, err := e.actionGeneration()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after != before+1 {
+		t.Errorf("refresh took %d transactions, want 1", after-before)
+	}
+	assertCountryRanges(t, e, severalBatches+1)
+}
+
+func TestKernelRefusedCountryRefreshKeepsLists(t *testing.T) {
+	e, dir := kernelCountryEngine(t, severalBatches)
+	writeCountryRanges(t, dir, "AA", severalBatches+1)
+	// The kernel meets the unknown set after the complete IPv4 list.
+	set := e.setCountry6
+	unknown := *set
+	unknown.Name, unknown.ID = "no_such_set", 0
+	e.setCountry6 = &unknown
+	if err := e.RefreshCountrySets(); err == nil {
+		t.Fatal("the kernel accepted ranges for an unknown set")
+	}
+	e.setCountry6 = set
+	assertCountryRanges(t, e, severalBatches)
+	if err := e.RefreshChangedCountrySets(); err != nil {
+		t.Fatal(err)
+	}
+	assertCountryRanges(t, e, severalBatches+1)
+}
+
+func kernelCountryEngine(t *testing.T, ranges int) (*Engine, string) {
+	t.Helper()
+	isolatedFirewallNamespace(t)
+	dir := t.TempDir()
+	writeCountryRanges(t, dir, "AA", ranges)
+	e, err := NewEngine(&FirewallConfig{Enabled: true, IPv6: true, CountryDBPath: dir, CountryBlock: []string{"AA"}}, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = e.Apply(); err != nil {
+		t.Fatal(err)
+	}
+	assertCountryRanges(t, e, ranges)
+	return e, dir
+}

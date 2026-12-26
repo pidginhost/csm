@@ -201,7 +201,8 @@ func (e *Engine) RefreshDOSExemptSets(_ []*net.IPNet) error {
 	return ErrUnsupportedPlatform
 }
 
-func (e *Engine) RefreshCountrySets() error { return ErrUnsupportedPlatform }
+func (e *Engine) RefreshCountrySets() error        { return ErrUnsupportedPlatform }
+func (e *Engine) RefreshChangedCountrySets() error { return ErrUnsupportedPlatform }
 
 func (e *Engine) ProbeBlockState() error { return ErrUnsupportedPlatform }
 

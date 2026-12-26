@@ -160,6 +160,11 @@ func subnetPrefix(cidr string) (netip.Prefix, bool) {
 // the ranges they hold, adjacent ones merged. A start with no end runs
 // through the family's last address.
 func intervalRanges(elements []nftables.SetElement) []addrRange {
+	return readIntervalRanges(elements, true)
+}
+
+// Deletion needs the original pairs, including both boundaries at a shared key.
+func readIntervalRanges(elements []nftables.SetElement, mergeAdjacent bool) []addrRange {
 	sorted := slices.Clone(elements)
 	slices.SortStableFunc(sorted, func(a, b nftables.SetElement) int {
 		if c := bytes.Compare(a.Key, b.Key); c != 0 || a.IntervalEnd == b.IntervalEnd {
@@ -179,7 +184,7 @@ func intervalRanges(elements []nftables.SetElement) []addrRange {
 		case !ok:
 		case !el.IntervalEnd && !open.IsValid():
 			open = addr
-			if n := len(out); n > 0 && out[n-1].hi.Next() == addr {
+			if n := len(out); mergeAdjacent && n > 0 && out[n-1].hi.Next() == addr {
 				open, out = out[n-1].lo, out[:n-1]
 			}
 		case el.IntervalEnd && open.IsValid():

@@ -20,6 +20,10 @@
     "Name": "TestKernelLargeCountryListsLoad"
   },
   {
+    "Package": "github.com/pidginhost/csm/internal/firewall",
+    "Name": "TestKernelRefusedCountryRefreshKeepsLists"
+  },
+  {
     "Package": "github.com/pidginhost/csm/internal/daemon",
     "Name": "TestTryStartBPFLSM_AttachesAndShutsDown"
   },
