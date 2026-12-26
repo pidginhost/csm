@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/pidginhost/csm/internal/alert"
 )
@@ -729,4 +732,60 @@ func TestRewrittenQueuedMailIsNotCountedAsNew(t *testing.T) {
 			t.Errorf("startup walk kept %d messages at their received time, want 40", got)
 		}
 	})
+}
+
+// Exim creates spool subdirectories on demand. The notice of a new one can be
+// among the events an overflow dropped, and later mail there must be seen.
+func TestSpoolOverflowWatchesNewSubdirs(t *testing.T) {
+	root := t.TempDir()
+	known, created := filepath.Join(root, "a"), filepath.Join(root, "b")
+	if err := os.Mkdir(known, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	received := make(chan string, 8)
+	w, err := newSpoolWatcher(root, func(path string) { received <- path })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mkErr := os.Mkdir(created, 0o755); mkErr != nil {
+		t.Fatal(mkErr)
+	}
+	// Discard the creation notice, as a full queue does.
+	if n, readErr := unix.Read(w.fd, make([]byte, 4096)); readErr != nil || n <= 0 {
+		t.Fatalf("no creation notice to drop: n=%d err=%v", n, readErr)
+	}
+	// Mail that lands while the recovery lists the spool.
+	want := []string{filepath.Join(created, "1during-H"), filepath.Join(created, "1after-H"), filepath.Join(known, "1known-H")}
+	w.SetOverflowHandler(func() {
+		if writeErr := os.WriteFile(want[0], []byte("x"), 0o600); writeErr != nil {
+			t.Error(writeErr)
+		}
+	})
+	overflow := make([]byte, unix.SizeofInotifyEvent)
+	binary.NativeEndian.PutUint32(overflow[0:4], ^uint32(0))
+	binary.NativeEndian.PutUint32(overflow[4:8], unix.IN_Q_OVERFLOW)
+	w.processEvents(overflow)
+	for _, path := range want[1:] {
+		if writeErr := os.WriteFile(path, []byte("x"), 0o600); writeErr != nil {
+			t.Fatal(writeErr)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go w.Run(ctx)
+	for _, path := range want {
+		select {
+		case got := <-received:
+			if got != path {
+				t.Fatalf("watcher saw %q, want %q", got, path)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("watcher never saw %q", path)
+		}
+	}
+	select {
+	case got := <-received:
+		t.Errorf("mail reported twice: %q", got)
+	case <-time.After(200 * time.Millisecond):
+	}
 }

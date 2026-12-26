@@ -1370,7 +1370,7 @@ Exim rewrites the queue file of a message it cannot deliver yet. CSM counts such
 
 The detector starts a one-shot retrospective scan of `exim_mainlog` at daemon startup, so Path 2b can fire on history already on disk.
 
-`IN_Q_OVERFLOW` triggers a bounded recovery walk of the spool, capped at 1000 files. If more were skipped, an `email_php_relay_overflow_scan_truncated` Critical fires too. Path 2b backstops the missed messages.
+`IN_Q_OVERFLOW` makes CSM watch any new queue subdirectories, then starts a bounded recovery walk of the spool, capped at 1000 files. If more were skipped, an `email_php_relay_overflow_scan_truncated` Critical fires too. Path 2b backstops the missed messages.
 
 ## PAM Brute-Force Listener
 

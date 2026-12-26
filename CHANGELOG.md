@@ -17,6 +17,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM now finds hidden links anywhere in large WordPress posts and settings, not only near the start or end.
 - PHP relay detection now works with every Exim queue layout.
 - PHP relay detection now applies every accepted `email_protection.php_relay.absolute_volume_per_hour` value.
+- PHP relay detection no longer leaves new mail queue folders unwatched until a restart.
 
 ### Fixed
 

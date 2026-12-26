@@ -74,22 +74,30 @@ func newSpoolWatcher(root string, onFile func(path string)) (*spoolWatcher, erro
 		parentW: parentW,
 		subDirs: make(map[int]string),
 	}
-	// Enumerate existing subdirs.
-	entries, err := os.ReadDir(root)
-	if err != nil {
+	if err := w.addSubdirs(); err != nil {
 		_ = unix.Close(fd)
-		return nil, fmt.Errorf("readdir %s: %w", root, err)
+		return nil, err
+	}
+	return w, nil
+}
+
+// addSubdirs watches every subdirectory of the spool. A repeated watch
+// returns the descriptor it already has.
+func (w *spoolWatcher) addSubdirs() error {
+	entries, err := os.ReadDir(w.root)
+	if err != nil {
+		return fmt.Errorf("readdir %s: %w", w.root, err)
 	}
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
 		}
-		if err := w.addSubdir(filepath.Join(root, e.Name())); err != nil {
+		if err := w.addSubdir(filepath.Join(w.root, e.Name())); err != nil {
 			// Non-fatal -- continue with what we have.
 			continue
 		}
 	}
-	return w, nil
+	return nil
 }
 
 func (w *spoolWatcher) addSubdir(path string) error {
@@ -159,6 +167,11 @@ func (w *spoolWatcher) processEvents(buf []byte) {
 			w.overflowCount++
 			if w.metrics != nil {
 				w.metrics.InotifyOverflows.Inc()
+			}
+			// The lost events can include a new subdirectory. Watch it before
+			// the recovery lists files, so nothing lands between the two.
+			if err := w.addSubdirs(); err != nil {
+				fmt.Fprintf(os.Stderr, "[%s] php_relay: %v\n", ts(), err)
 			}
 			if w.onOverflow != nil {
 				w.onOverflow()
