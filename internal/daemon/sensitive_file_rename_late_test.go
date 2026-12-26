@@ -113,9 +113,10 @@ func TestSensitiveRenameReplacedExchangePeers(t *testing.T) {
 					events = append(events, h.replace("group", "final", 0, otherPID))
 					group = "group HIGH other"
 				}
-				if timing == "late" {
+				switch timing {
+				case "late":
 					h.receive(swap...)
-				} else if timing == "early with flush" {
+				case "early with flush":
 					h.flush()
 				}
 				h.receive(events...)

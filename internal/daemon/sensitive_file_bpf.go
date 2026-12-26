@@ -764,7 +764,7 @@ func (s *sensitiveFileBPF) confirmRename(path string, r *sensitiveRename) {
 		if last == prev || last.PathIdentity == "" && !r.altered && !r.afterRestore {
 			return
 		}
-		if r.altered && !r.latest.Outranks(r.writer) && !(r.afterRestore && r.scheduleOnly && !r.snapshot.ScheduleOnlySince(last)) {
+		if r.altered && !r.latest.Outranks(r.writer) && (!r.afterRestore || !r.scheduleOnly || r.snapshot.ScheduleOnlySince(last)) {
 			return
 		}
 		prev = last
