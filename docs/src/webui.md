@@ -750,6 +750,8 @@ Which configuration the audit reads depends on the host:
 ### Hardening audit of the host
 
 - MySQL Exposure passes only when every address MySQL listens on is private or loopback. Otherwise the result names an exposed address.
+- Postfix Relay Control also passes when a restriction list ends in a plain `reject` or `defer`. A `permit` before it, or `warn_if_reject`, leaves relaying open.
+- Postfix TLS Protocols accepts exclusions, a minimum version, or a list of only the allowed protocols.
 
 ### Session storage
 

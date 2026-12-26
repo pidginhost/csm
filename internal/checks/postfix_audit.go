@@ -92,11 +92,19 @@ func auditPostfixRelay(settings map[string]string) store.AuditResult {
 }
 
 func postfixRejectsUnauthDestination(value string) bool {
+	logOnly := false
 	for _, token := range splitPostfixList(value) {
-		if strings.EqualFold(token, "reject_unauth_destination") ||
-			strings.EqualFold(token, "defer_unauth_destination") {
-			return true
+		switch strings.ToLower(token) {
+		case "reject_unauth_destination", "defer_unauth_destination", "reject", "defer":
+			if !logOnly {
+				return true
+			}
+		case "permit":
+			// Postfix never reads what follows.
+			return false
 		}
+		// warn_if_reject only logs what the next restriction would refuse.
+		logOnly = strings.EqualFold(token, "warn_if_reject")
 	}
 	return false
 }
@@ -149,12 +157,12 @@ func auditPostfixTLSProtocols(settings map[string]string) store.AuditResult {
 }
 
 // postfixProtocolsExcludeSSL reports whether a protocol list keeps SSLv2 and
-// SSLv3 out. Postfix accepts either an exclusion list (!SSLv2, !SSLv3) or a
-// minimum-version floor (>=TLSv1.2), which rules the SSL versions out on its
-// own.
+// SSLv3 out. Postfix accepts an exclusion list (!SSLv2, !SSLv3), a list of the
+// only protocols allowed (TLSv1.2, TLSv1.3), or a minimum-version floor
+// (>=TLSv1.2), which rules the SSL versions out on its own.
 func postfixProtocolsExcludeSSL(value string) bool {
-	excluded := make(map[string]bool)
-	for _, token := range splitPostfixList(value) {
+	excluded, allowed := make(map[string]bool), make(map[string]bool)
+	for _, token := range splitPostfixList(strings.ReplaceAll(value, ":", " ")) {
 		if floor, ok := strings.CutPrefix(token, ">="); ok {
 			if strings.HasPrefix(strings.ToLower(floor), "tlsv") {
 				return true
@@ -163,9 +171,16 @@ func postfixProtocolsExcludeSSL(value string) bool {
 		}
 		if name, ok := strings.CutPrefix(token, "!"); ok {
 			excluded[strings.ToLower(name)] = true
+		} else if name := strings.ToLower(token); strings.HasPrefix(name, "tlsv") || strings.HasPrefix(name, "sslv") {
+			allowed[name] = true
 		}
 	}
-	return excluded["sslv2"] && excluded["sslv3"]
+	for _, name := range []string{"sslv2", "sslv3"} {
+		if !excluded[name] && (len(allowed) == 0 || allowed[name]) {
+			return false
+		}
+	}
+	return true
 }
 
 func auditPostfixAuthOnly(settings map[string]string) store.AuditResult {

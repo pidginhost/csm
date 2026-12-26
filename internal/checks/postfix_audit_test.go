@@ -128,6 +128,22 @@ func TestPostfixRelayFailsWhenBothRestrictionListsAreEmpty(t *testing.T) {
 	requirePostfixStatus(t, results, "mail_postfix_relay", "fail")
 }
 
+func TestPostfixRelayReadsWhereTheListEnds(t *testing.T) {
+	for list, want := range map[string]string{
+		"permit_mynetworks, permit_sasl_authenticated, reject": "pass",
+		"permit_mynetworks permit_sasl_authenticated DEFER":    "pass",
+		"permit_mynetworks, permit, reject":                    "fail",
+		"permit_mynetworks, warn_if_reject reject":             "fail",
+		"permit_mynetworks, reject_unknown_recipient_domain":   "fail",
+		"check_client_access hash:/etc/postfix/reject":         "fail",
+	} {
+		results := postfixResults(t, "smtpd_relay_restrictions = "+list+"\nsmtpd_recipient_restrictions =\n")
+		if r, _ := auditByName(results, "mail_postfix_relay"); r.Status != want {
+			t.Errorf("%s: %s (%s), want %s", list, r.Status, r.Message, want)
+		}
+	}
+}
+
 // --- TLS -------------------------------------------------------------
 
 func TestPostfixTLSWarnsWhenSecurityLevelIsNone(t *testing.T) {
@@ -166,6 +182,25 @@ func TestPostfixProtocolsAcceptMinimumVersionFloor(t *testing.T) {
 func TestPostfixProtocolsFailWhenOneListStillAllowsSSLv3(t *testing.T) {
 	results := postfixResults(t, "smtpd_tls_security_level = may\nsmtpd_tls_protocols = >=TLSv1.2\nsmtpd_tls_mandatory_protocols = !SSLv2\n")
 	requirePostfixStatus(t, results, "mail_postfix_tls_protocols", "fail")
+}
+
+func TestPostfixProtocolsReadAllowLists(t *testing.T) {
+	for list, want := range map[string]string{
+		"TLSv1.2, TLSv1.3": "pass",
+		"TLSv1.2:TLSv1.3":  "pass",
+		"TLSv1.2 !SSLv2":   "pass",
+		"!SSLv2:!SSLv3":    "pass",
+		"SSLv3, TLSv1.2":   "fail",
+		"SSLv3:TLSv1.2":    "fail",
+		"<=TLSv1.3":        "fail",
+		"!TLSv1, !SSLv2":   "fail",
+		"":                 "fail",
+	} {
+		results := postfixResults(t, "smtpd_tls_protocols = "+list+"\nsmtpd_tls_mandatory_protocols = >=TLSv1.2\n")
+		if r, _ := auditByName(results, "mail_postfix_tls_protocols"); r.Status != want {
+			t.Errorf("%q: %s (%s), want %s", list, r.Status, r.Message, want)
+		}
+	}
 }
 
 // --- SASL over plaintext ---------------------------------------------
