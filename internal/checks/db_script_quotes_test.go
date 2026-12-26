@@ -504,11 +504,11 @@ func TestStoredScriptHostClassification(t *testing.T) {
 // can end its tag, so an escaped end tag does not make it a version folder.
 func TestShortNumbersInScriptAddresses(t *testing.T) {
 	for _, value := range []string{
-		`<script src='\/45.9.3\/a.js'></script>`,
-		`<script src='\/45.9.999\/a.js'></script>`,
-		`<script src='\/45.9.3\/a.js'>`,
-		`<script src='\/45.9.3\/a.js'><\/script>`,
-		`["<script src='\/45.9.3\/a.js'><\/script>"]`,
+		`<script src='\/192.0.2\/a.js'></script>`,
+		`<script src='\/192.0.521\/a.js'></script>`,
+		`<script src='\/192.0.2\/a.js'>`,
+		`<script src='\/192.0.2\/a.js'><\/script>`,
+		`["<script src='\/192.0.2\/a.js'><\/script>"]`,
 	} {
 		if extractMaliciousScriptURL(value) == "" || !hasMaliciousExternalScriptInPost(value) {
 			t.Errorf("missed %s", value)
