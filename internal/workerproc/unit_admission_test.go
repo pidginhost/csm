@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/pidginhost/csm/internal/systemdrun"
@@ -230,6 +231,44 @@ func TestUnitLauncherReportsWhatEndedTheLaunch(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Let only the launcher's deadline expire. A withdrawn caller would exempt
+// every failure from the breaker, masking a lost descriptor error.
+func TestUnitLauncherOwnTimeoutAccounting(t *testing.T) {
+	for _, tc := range []struct {
+		err      error
+		failures int
+	}{
+		{syscall.EIO, 1},
+		{syscall.EMFILE, 0},
+		{syscall.ENFILE, 0},
+	} {
+		t.Run(tc.err.Error(), func(t *testing.T) {
+			cfg, _ := fakeUnitConfig(t, "1")
+			synctest.Test(t, func(t *testing.T) {
+				cfg.hooks.configureSlice = func(ctx context.Context, _ string) error {
+					<-ctx.Done()
+					return tc.err
+				}
+				launch := UnitLauncher(cfg)
+				s := newTestSupervisor(t, func(ctx context.Context) (Process, error) {
+					p, err := launch(ctx)
+					if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, tc.err) {
+						t.Errorf("launch = %v, want deadline and %v", err, tc.err)
+					}
+					return p, err
+				}, time.Second)
+				_, _, err := s.Call(context.Background(), Frame{Op: "work"}, nil, okCheck)
+				if !errors.Is(err, ErrSpawn) {
+					t.Fatalf("call = %v, want spawn error", err)
+				}
+				if got := s.Stats().ConsecutiveFailures; got != tc.failures {
+					t.Fatalf("consecutive failures = %d, want %d", got, tc.failures)
+				}
+			})
+		})
 	}
 }
 
