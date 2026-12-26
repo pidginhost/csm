@@ -20,8 +20,8 @@ const scannerMaxLookback = 30 * time.Minute
 
 // scannerScan is what a live scan leaves for the next one.
 type scannerScan struct {
-	// at is the start of the last complete read, or the first live scan
-	// within budget if every read so far has been incomplete.
+	// at is the start of the last complete read. Until there is one, the
+	// first live scan sets it.
 	at time.Time
 	// reported holds the newest request behind each address's finding. The
 	// scan can read requests logged after it began.
@@ -173,10 +173,10 @@ func (b *scannerBatch) results(cfg *config.Config, prior, reported map[string]ti
 	return out
 }
 
-// Diagnostic and timed-out scans can return findings without consuming
-// requests. The runner may have stopped waiting for a timed-out check.
+// finishScan emits the scan's findings. Diagnostic and timed-out scans do not
+// consume requests: the runner may have stopped waiting for a timed-out check.
 func (s *domlogStats) finishScan(ctx context.Context, cfg *config.Config) []alert.Finding {
-	if dry, _ := ctx.Value(scanDryRunKey{}).(bool); dry || ctx.Err() != nil {
+	if dry, _ := ctx.Value(scanDryRunKey{}).(bool); dry {
 		return s.emit(cfg)
 	}
 	var b scannerBatch
@@ -204,9 +204,12 @@ func (s *domlogStats) finishScan(ctx context.Context, cfg *config.Config) []aler
 	setDomlogClaims(results)
 	out = append(out, results...)
 
-	// Building findings or waiting for another scan can exhaust the budget.
+	// Check this last: building findings can exhaust the budget too.
 	if ctx.Err() == nil {
 		scannerScans.last = scannerScan{at: last.at, reported: reported}
+	} else if scannerScans.last.at.IsZero() {
+		// Scans that always time out still need a starting point.
+		scannerScans.last.at = s.scanTime.Add(-httpFloodWindow(cfg))
 	}
 	return out
 }

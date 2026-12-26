@@ -242,7 +242,7 @@ func TestScannerLiveDeadlineKeepsFindings(t *testing.T) {
 	oneScanFinding(t, got, "http_claimed_bot_unverified")
 	oneScanFinding(t, got, "http_scanner_profile")
 	oneScanFinding(t, got, "http_distributed_flood")
-	if !previousScannerScan().at.IsZero() {
+	if !previousScannerScan().at.Before(scannerTestNow) {
 		t.Fatal("timed out check closed the gap")
 	}
 	st, err := state.Open(t.TempDir())
@@ -335,6 +335,21 @@ func testScannerPastDrainGrace(t *testing.T, duringEmit bool) {
 		s := retryScannerStats(cfg, scannerTestNow, 7*time.Minute)
 		if got := findScannerFindings(s.finishScan(context.Background(), cfg)); len(got) != want {
 			t.Fatalf("retry %d found %d bursts, want %d", i, len(got), want)
+		}
+	}
+}
+
+// A host whose scans have always timed out still looks back.
+func TestScannerLiveTimeoutStartsLookback(t *testing.T) {
+	resetScannerScans(t)
+	cfg := scannerCfg(12, 100, 12, nil)
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	retryScannerStats(cfg, scannerTestNow).finishScan(ctx, cfg)
+	for _, age := range []time.Duration{time.Minute, -2 * time.Minute} {
+		s := retryScannerStats(cfg, scannerTestNow.Add(10*time.Minute), age)
+		if got := findScannerFindings(s.finishScan(ctx, cfg)); len(got) != 1 {
+			t.Fatalf("burst %s before the first scan: %d findings, want 1", age, len(got))
 		}
 	}
 }
