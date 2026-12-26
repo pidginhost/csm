@@ -1,6 +1,8 @@
 package checks
 
 import (
+	"cmp"
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -74,7 +76,7 @@ type crontabRecorder struct {
 
 func (c *crontabRecorder) mock() *mockCmd {
 	return &mockCmd{
-		runAllowNonZero: func(name string, args ...string) ([]byte, error) {
+		runContextStdout: func(_ context.Context, name string, args ...string) ([]byte, error) {
 			if name == "crontab" && containsArg(args, "-l") {
 				return []byte(c.existing), nil
 			}
@@ -345,7 +347,7 @@ func TestInstallUserWPCronRejectsUnsafeInputsBeforeCrontab(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			called := false
 			withMockCmd(t, &mockCmd{
-				runAllowNonZero: func(string, ...string) ([]byte, error) {
+				runContextStdout: func(context.Context, string, ...string) ([]byte, error) {
 					called = true
 					return nil, nil
 				},
@@ -400,7 +402,7 @@ func TestFixDisableWPCronSerializesConfigWrites(t *testing.T) {
 	crontab := ""
 	installCalls := 0
 	withMockCmd(t, &mockCmd{
-		runAllowNonZero: func(name string, args ...string) ([]byte, error) {
+		runContextStdout: func(_ context.Context, name string, args ...string) ([]byte, error) {
 			if name == "crontab" && containsArg(args, "-l") {
 				cronMu.Lock()
 				defer cronMu.Unlock()
@@ -773,7 +775,7 @@ func TestInstallUserWPCronSerializesPerUserCrontabWrites(t *testing.T) {
 	releaseFirst := make(chan struct{})
 
 	withMockCmd(t, &mockCmd{
-		runAllowNonZero: func(name string, args ...string) ([]byte, error) {
+		runContextStdout: func(_ context.Context, name string, args ...string) ([]byte, error) {
 			if name != "crontab" || !containsArg(args, "-l") {
 				return nil, nil
 			}
@@ -863,7 +865,7 @@ func TestInstallUserWPCronSuppressesRealtimeEventDuringInstall(t *testing.T) {
 		return nil, os.ErrNotExist
 	}})
 	withMockCmd(t, &mockCmd{
-		runAllowNonZero: func(string, ...string) ([]byte, error) { return nil, nil },
+		runContextStdout: func(context.Context, string, ...string) ([]byte, error) { return nil, nil },
 		run: func(name string, args ...string) ([]byte, error) {
 			if name != "crontab" || containsArg(args, "-l") {
 				return nil, nil
@@ -902,7 +904,7 @@ func TestInstallUserWPCronRecordsOnDiskSpoolContent(t *testing.T) {
 		return nil, os.ErrNotExist
 	}})
 	withMockCmd(t, &mockCmd{
-		runAllowNonZero: func(string, ...string) ([]byte, error) { return nil, nil },
+		runContextStdout: func(context.Context, string, ...string) ([]byte, error) { return nil, nil },
 		run: func(name string, args ...string) ([]byte, error) {
 			if name != "crontab" || containsArg(args, "-l") {
 				return nil, nil
@@ -977,7 +979,7 @@ func TestInstallUserWPCronDoesNotRecordTamperedSpool(t *testing.T) {
 		return nil, os.ErrNotExist
 	}})
 	withMockCmd(t, &mockCmd{
-		runAllowNonZero: func(string, ...string) ([]byte, error) { return nil, nil },
+		runContextStdout: func(context.Context, string, ...string) ([]byte, error) { return nil, nil },
 		run: func(name string, args ...string) ([]byte, error) {
 			if name != "crontab" || containsArg(args, "-l") {
 				return nil, nil
@@ -1024,7 +1026,7 @@ func TestInstallUserWPCronClearsPendingSelfWriteOnInstallFailure(t *testing.T) {
 	path := "/var/spool/cron/alice"
 	var staged []byte
 	withMockCmd(t, &mockCmd{
-		runAllowNonZero: func(string, ...string) ([]byte, error) { return nil, nil },
+		runContextStdout: func(context.Context, string, ...string) ([]byte, error) { return nil, nil },
 		run: func(name string, args ...string) ([]byte, error) {
 			if name != "crontab" || containsArg(args, "-l") {
 				return nil, nil
@@ -1088,4 +1090,49 @@ func FuzzInsertDisableWPCron(f *testing.F) {
 		// Must never panic regardless of file shape.
 		_, _ = insertDisableWPCron([]byte(content))
 	})
+}
+
+// An unread crontab must never be replaced: the customer's jobs would be lost.
+func TestInstallUserWPCronKeepsUnreadCrontab(t *testing.T) {
+	prevTimeout := cmdTimeout
+	t.Cleanup(func() { cmdTimeout = prevTimeout })
+	for _, tc := range []struct {
+		name, list string
+		timeout    time.Duration
+		wantErr    bool
+		want       string
+	}{
+		{name: "no crontab yet", list: "echo 'no crontab for alice' >&2; exit 1"},
+		{name: "empty crontab", list: "exit 0"},
+		{name: "existing jobs", list: "echo '0 3 * * * /home/alice/backup.sh'", want: "0 3 * * * /home/alice/backup.sh\n"},
+		{name: "temporary failure", list: "echo 'crontab: cannot open session' >&2; exit 1", wantErr: true},
+		{name: "partial listing", list: "echo '0 3 * * * /home/alice/backup.sh'; exit 1", wantErr: true},
+		{name: "timeout", list: "exec sleep 30", timeout: 200 * time.Millisecond, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmdTimeout = cmp.Or(tc.timeout, prevTimeout)
+			bin := t.TempDir()
+			installed := filepath.Join(bin, "installed")
+			script := "#!/bin/sh\nif [ \"$3\" = -l ]; then\n" + tc.list + "\nexit\nfi\ncp \"$3\" '" + installed + "'\n"
+			if err := os.WriteFile(filepath.Join(bin, "crontab"), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+
+			docroot := "/home/alice/public_html"
+			opts := WPCronFixOptions{IntervalMinutes: 15, PHPBin: "/usr/local/bin/php"}
+			ok, err := installUserWPCron("alice", docroot, opts)
+			got, readErr := os.ReadFile(installed)
+			if tc.wantErr {
+				if ok || err == nil || !os.IsNotExist(readErr) {
+					t.Fatalf("installed=%v err=%v, crontab replaced with:\n%s", ok, err, got)
+				}
+				return
+			}
+			want := tc.want + wpCronJobMarker + docroot + "\n" + wpCronJobLine("alice", docroot, opts) + "\n"
+			if !ok || err != nil || string(got) != want {
+				t.Fatalf("installed=%v err=%v, crontab:\n%s\nwant:\n%s", ok, err, got, want)
+			}
+		})
+	}
 }
