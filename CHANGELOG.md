@@ -29,6 +29,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - A YARA Forge update that does not load now leaves the host with its previous Forge rules instead of none.
 - Missing YARA Forge rules are downloaded again at the next update instead of staying absent until a newer release.
 - Signature and YARA Forge updates run at their configured interval and no longer skip one.
+- A scan of one account that hits an internal error reports it in that scan instead of restarting CSM.
 
 ## [4.24.0] - 2026-12-26
 

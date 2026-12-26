@@ -1174,3 +1174,36 @@ func TestScanJobUsesReloadedConfig(t *testing.T) {
 		t.Error("jobs were pruned with the old retention")
 	}
 }
+
+// A scanner that panics fails its own job. It used to take the daemon down
+// when the job covered a single account.
+func TestAccountScopePanicIsolation(t *testing.T) {
+	st, db := openTestScanJobStores(t)
+	// The worker runs on this test's goroutine, so an escaping panic fails
+	// here instead of killing the test binary.
+	m := &ScanJobManager{st: st, db: db, cfg: &config.Config{}, health: newScanJobHealth(),
+		workCh: make(chan scanJobRequest, scanJobQueueDepth), stopCh: make(chan struct{}),
+		workerDone: make(chan struct{}), cancelFns: make(map[string]context.CancelFunc)}
+	m.runAccountScan = func(context.Context, *config.Config, *state.Store, string, checks.AccountScanOptions) []alert.Finding {
+		panic("scanner bug")
+	}
+	id, err := m.Enqueue("account", "alice", checks.AccountScanOptions{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("the panic left the job: %v", r)
+			}
+		}()
+		m.runJob(<-m.workCh)
+	}()
+	if rec, _ := m.Progress(id); rec.State != "done" || rec.FindingCount != 1 {
+		t.Errorf("job = %s with %d findings, want done with 1", rec.State, rec.FindingCount)
+	}
+	findings, _, err := db.ListScanJobFindings(id, 0, 0)
+	if err != nil || len(findings) != 1 || findings[0].Check != "account_scan_error" || findings[0].TenantID != "alice" {
+		t.Errorf("findings = %+v (%v), want one account_scan_error for alice", findings, err)
+	}
+}
