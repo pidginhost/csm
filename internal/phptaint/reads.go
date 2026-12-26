@@ -56,8 +56,8 @@ func (f *scopeFacts) readRegions(kind readContext, extra int) []region {
 }
 
 // A decoder around a yield acts on the value received when the generator
-// resumes. Only a decoder inside the yielded operand applies to its output.
-func (f *scopeFacts) decoderIndex(spans []nodeSpan) regionIndex {
+// resumes. The iterator gets the operand as it was before that decoder.
+func (f *scopeFacts) decoderIndex(spans []nodeSpan, kind readContext) regionIndex {
 	if len(spans) == 0 {
 		return nil
 	}
@@ -65,9 +65,11 @@ func (f *scopeFacts) decoderIndex(spans []nodeSpan) regionIndex {
 	for _, span := range spans {
 		regions = append(regions, region{span, true})
 	}
-	for _, value := range f.yieldValues {
-		if span, ok := spanOf(value); ok {
-			regions = append(regions, region{span, false})
+	if kind == generatorOutput {
+		for _, value := range f.yieldValues {
+			if span, ok := spanOf(value); ok {
+				regions = append(regions, region{span, false})
+			}
 		}
 	}
 	return indexRegions(regions)

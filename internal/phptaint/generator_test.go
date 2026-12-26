@@ -121,3 +121,26 @@ func TestGeneratorResumedWithItsYield(t *testing.T) {
 		})
 	}
 }
+
+// A value handed back passes through the decoder around the yield. The one
+// the iterator gets does not.
+func TestGeneratorDecoderAroundYield(t *testing.T) {
+	const drive = ` $g=g($q); $v=$g->current(); $g->send($v);`
+	for name, tc := range map[string]struct {
+		src  string
+		conf Confidence
+	}{
+		"sink":     {`function g($p){ eval(base64_decode(yield file_get_contents($p))); }` + drive, ConfidenceCertain},
+		"variable": {`function g($p){ $t=file_get_contents($p); eval(base64_decode((yield $t))); }` + drive, ConfidenceCertain},
+		"assigned": {`function g($p){ $x=base64_decode(yield file_get_contents($p)); eval($x); }` + drive, ConfidenceCertain},
+		"returned": {`function g($p){ return base64_decode(yield file_get_contents($p)); }` + drive + ` eval($g->getReturn());`, ConfidenceCertain},
+		"iterator": {`function g($p){ $x=base64_decode(yield file_get_contents($p)); } foreach (g($q) as $v) eval($v);`, ConfidenceLow},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := Analyze(context.Background(), []byte("<?php "+tc.src))
+			if r.Status != StatusAnalyzed || len(r.Results) != 1 || r.Results[0].Confidence != tc.conf {
+				t.Errorf("got %+v, want one flow with confidence %v", r, tc.conf)
+			}
+		})
+	}
+}

@@ -424,7 +424,7 @@ func (r *routeFinder) slice(scope ast.Vertex) *contentSlice {
 				kind = generatorOutput
 			}
 			origins, positioned := sub.inputs(items, sub.readIndex(kind))
-			if positioned && sub.markDecoded(origins) {
+			if positioned && sub.markDecoded(origins, kind) {
 				for _, o := range origins {
 					w.visit(o.origin, false)
 				}

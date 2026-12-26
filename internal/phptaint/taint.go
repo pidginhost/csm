@@ -276,12 +276,12 @@ func (f *scopeFacts) decoderSpans() ([]nodeSpan, bool) {
 }
 
 // markDecoded flags the origins that pass through a decoder of this scope.
-func (f *scopeFacts) markDecoded(origins []positionedOrigin) bool {
+func (f *scopeFacts) markDecoded(origins []positionedOrigin, kind readContext) bool {
 	spans, ok := f.decoderSpans()
 	if !ok {
 		return false
 	}
-	decoders := f.decoderIndex(spans)
+	decoders := f.decoderIndex(spans, kind)
 	for i := range origins {
 		origins[i].origin.decoded = decoders.at(origins[i].start)
 	}
@@ -772,7 +772,7 @@ func exprTaintFacts(sub *scopeFacts, st taintState, summaries summaryTables, kin
 			}
 		}
 	}
-	return activeTaint(sub, st, summaries, sub.decoderIndex(decoderSpans), kind)
+	return activeTaint(sub, st, summaries, sub.decoderIndex(decoderSpans, kind), kind)
 }
 
 // decoderInputs returns only arguments that carry data through the decoder,
