@@ -133,7 +133,14 @@ func TestFirewallFileCommandsSendBatches(t *testing.T) {
 				return control.Response{OK: true, Result: msg}
 			})
 			defer cleanup()
-			out := runCLI(t, []string{"csm", "firewall", tc.verb, "--config", "unused.yaml", path}, runFirewall)
+			code, out, stderr := runCLIProcess(t, "firewall", tc.verb, "--config", "unused.yaml", path)
+			wantCode := 0
+			if strings.Contains(tc.want, "failed") {
+				wantCode = 1
+			}
+			if code != wantCode || stderr != "" {
+				t.Errorf("exit %d, stderr %q, want exit %d", code, stderr, wantCode)
+			}
 			mu.Lock()
 			defer mu.Unlock()
 			if out != tc.want || !slices.Equal(sizes, []int{1000, 1000, 1}) {
@@ -331,5 +338,66 @@ func TestFirewallLookupMatchesAnyAddressSpelling(t *testing.T) {
 	}
 	if _, stdout, _ := runCLIProcess(t, "firewall", "lookup", "2001:db8::3", "--config", cfg); strings.Contains(stdout, "entry") {
 		t.Errorf("another address matched: %q", stdout)
+	}
+}
+
+func TestFirewallRemoveReportsEachFailure(t *testing.T) {
+	const removed, unblocked = "Removed 192.0.2.1 from allow list", "Unblocked 192.0.2.1"
+	for _, tc := range []struct {
+		name, unblockErr, allowErr string
+		exit                       int
+		stdout, stderr             string
+	}{
+		{"both work", "", "", 0, unblocked + "\n" + removed + "\n", ""},
+		{"unblock fails", "kernel refused", "", 1, removed + "\n", "csm: unblock: daemon: kernel refused\n"},
+		{"remove-allow fails", "", "kernel refused", 1, unblocked + "\n", "csm: remove-allow: daemon: kernel refused\n"},
+		{"both fail", "first", "second", 1, "", "csm: unblock: daemon: first\ncsm: remove-allow: daemon: second\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			defer fakeDaemon(t, func(req control.Request) control.Response {
+				message, failure := unblocked, tc.unblockErr
+				if req.Cmd == control.CmdFirewallRemoveAllow {
+					message, failure = removed, tc.allowErr
+				}
+				if failure != "" {
+					return control.Response{Error: failure}
+				}
+				raw, _ := json.Marshal(control.FirewallAckResult{Message: message})
+				return control.Response{OK: true, Result: raw}
+			})()
+			code, stdout, stderr := runCLIProcess(t, "firewall", "remove", "192.0.2.1")
+			if code != tc.exit || stdout != tc.stdout || stderr != tc.stderr {
+				t.Errorf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
+			}
+		})
+	}
+}
+
+func TestFirewallApplyConfirmedMinutes(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want int // 0: refused before the daemon is asked
+	}{
+		{nil, 3}, {[]string{"1"}, 1}, {[]string{"60"}, 60},
+		{[]string{"0"}, 0}, {[]string{"-5"}, 0}, {[]string{"61"}, 0}, {[]string{"90"}, 0}, {[]string{"5m"}, 0}, {[]string{"--help"}, 0},
+	} {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			got := make(chan int, 1)
+			defer fakeDaemon(t, func(req control.Request) control.Response {
+				var args control.FirewallApplyConfirmedArgs
+				_ = json.Unmarshal(req.Args, &args)
+				got <- args.Minutes
+				return control.Response{OK: true, Result: json.RawMessage(`{"message":"applied"}`)}
+			})()
+			code, stdout, stderr := runCLIProcess(t, append([]string{"firewall", "apply-confirmed"}, tc.args...)...)
+			sent := 0
+			select {
+			case sent = <-got:
+			default:
+			}
+			if sent != tc.want || (code == 0) != (tc.want > 0) || (tc.want == 0 && !strings.Contains(stderr, "1 to 60")) {
+				t.Errorf("sent %d minutes, exit %d, stdout %q, stderr %q", sent, code, stdout, stderr)
+			}
+		})
 	}
 }

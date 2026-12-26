@@ -191,3 +191,13 @@ func TestSavedFirewallCounts(t *testing.T) {
 		t.Errorf("truncated state: %q", got)
 	}
 }
+
+func TestHandleFirewallApplyConfirmedRefusesOutOfRangeMinutes(t *testing.T) {
+	c := newListenerForTest(t)
+	for _, minutes := range []int{-1, 61} {
+		raw, _ := json.Marshal(control.FirewallApplyConfirmedArgs{Minutes: minutes})
+		if _, err := c.handleFirewallApplyConfirmed(raw); err == nil || !strings.Contains(err.Error(), "1 to 60") {
+			t.Errorf("%d minutes: %v", minutes, err)
+		}
+	}
+}

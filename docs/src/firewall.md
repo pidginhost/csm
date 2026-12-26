@@ -205,6 +205,8 @@ csm firewall update-geoip                        # Update the lists of the block
 csm firewall cf-status                           # Show Cloudflare IP whitelist status
 ```
 
+`remove` prints every error and exits 1 if either list could not be changed. An address that is in neither list is not an error. `deny-file` and `allow-file` exit 1 when an entry failed; invalid lines are only counted. `apply-confirmed` takes 1 to 60 minutes, 3 when omitted, and refuses any other value.
+
 `csm firewall lookup` accepts any spelling of an IPv6 address. It stops with an error when it cannot read the saved firewall state. `restart` and `apply-confirmed` still report that the rules were applied, and say that the counts are unavailable.
 
 `tempban` and `tempallow` take a duration such as `30m`, `4h` or `7d`. Zero, negative and out-of-range durations are refused. Use `deny` or `allow` for a permanent entry.

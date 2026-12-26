@@ -226,7 +226,10 @@ func (c *ControlListener) handleFirewallApplyConfirmed(argsRaw json.RawMessage) 
 		}
 	}
 	minutes := args.Minutes
-	if minutes <= 0 || minutes > 60 {
+	if minutes < 0 || minutes > 60 {
+		return nil, fmt.Errorf("invalid minutes %d: use 1 to 60", minutes)
+	}
+	if minutes == 0 {
 		minutes = 3
 	}
 

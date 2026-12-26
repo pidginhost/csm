@@ -32,6 +32,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - The GitLab deploy script now says when it cannot reach the server. It used to stop without a message.
 - Firewall lookup, restart and confirmed apply now report an unreadable saved state. They used to crash or give no answer.
 - Firewall lookups now find an IPv6 address however it is typed, in the CLI and over MCP.
+- Firewall remove and file imports now exit with an error when an address fails. Confirmed apply refuses an invalid number of minutes.
 
 ## [4.24.0] - 2026-12-26
 

@@ -382,8 +382,8 @@ func fwRemovePort() {
 
 // fwRemove dispatches both Unblock and RemoveAllow and combines the output.
 // Preserves the old behaviour of "remove IP from both blocked and allow
-// lists" without a protocol-level combined op. Either side may legitimately
-// fail (IP not in that list); failure is only surfaced if BOTH fail.
+// lists" without a protocol-level combined op. The engine accepts an address
+// that is not in a list, so an error on either side is a real failure.
 func fwRemove() {
 	args := fwArgs()
 	if len(args) < 1 {
@@ -400,20 +400,18 @@ func fwRemove() {
 	rawUnblock, errUnblock := sendControl(control.CmdFirewallUnblock, control.FirewallIPArgs{IP: ip})
 	rawAllow, errAllow := sendControl(control.CmdFirewallRemoveAllow, control.FirewallIPArgs{IP: ip})
 
-	// "daemon not running" collapses both calls; surface it once.
-	if errUnblock != nil && errAllow != nil {
-		// Both errored — most likely "IP not in list" from the engine.
-		// Report both reasons so the operator can tell if the daemon is
-		// reachable at all.
-		fmt.Fprintf(os.Stderr, "csm: unblock: %v\n", errUnblock)
-		fmt.Fprintf(os.Stderr, "csm: remove-allow: %v\n", errAllow)
-		os.Exit(1)
-	}
 	if errUnblock == nil {
 		fmt.Println(decodeFirewallAck(rawUnblock).Message)
+	} else {
+		fmt.Fprintf(os.Stderr, "csm: unblock: %v\n", errUnblock)
 	}
 	if errAllow == nil {
 		fmt.Println(decodeFirewallAck(rawAllow).Message)
+	} else {
+		fmt.Fprintf(os.Stderr, "csm: remove-allow: %v\n", errAllow)
+	}
+	if errUnblock != nil || errAllow != nil {
+		os.Exit(1)
 	}
 }
 
@@ -877,9 +875,12 @@ func fwApplyConfirmed() {
 	args := fwArgs()
 	minutes := 3
 	if len(args) > 0 {
-		if n, err := strconv.Atoi(args[0]); err == nil && n > 0 && n <= 60 {
-			minutes = n
+		n, err := strconv.Atoi(args[0])
+		if err != nil || n < 1 || n > 60 {
+			fmt.Fprintf(os.Stderr, "Invalid minutes '%s': use a whole number from 1 to 60\n", args[0])
+			os.Exit(1)
 		}
+		minutes = n
 	}
 
 	raw := requireDaemon(control.CmdFirewallApplyConfirmed, control.FirewallApplyConfirmedArgs{
@@ -1073,9 +1074,9 @@ func fwSendIPFile(verb, cmd, reason, done string) {
 	}
 	if failed > 0 {
 		fmt.Printf("%s %d, failed %d, skipped %d invalid\n", done, succeeded, failed, skipped)
-	} else {
-		fmt.Printf("%s %d, skipped %d invalid\n", done, succeeded, skipped)
+		os.Exit(1)
 	}
+	fmt.Printf("%s %d, skipped %d invalid\n", done, succeeded, skipped)
 }
 
 func fwAudit() {
