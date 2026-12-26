@@ -753,11 +753,13 @@ Operator controls for the email PHP-relay detector. They talk to the daemon's co
 | Command | Description |
 |---------|-------------|
 | `csm phprelay status` | Print the detector's current state as JSON. Use to confirm the watcher is wired on a fresh install. |
-| `csm phprelay ignore-script <scriptKey> [--for-hours N] [--persist] [--reason ...]` | Suppress every path for a `host:/path` scriptKey. Default TTL 168h (7d). |
+| `csm phprelay ignore-script <scriptKey> [--for-hours N] [--persist] [--reason ...]` | Suppress every path for a `host:/path` scriptKey. Default TTL 168h (7d). `N` must be above zero. |
 | `csm phprelay unignore <scriptKey> [--persist]` | Remove an active ignore. `--persist` also deletes the bbolt row. |
 | `csm phprelay ignore-list` | List all active ignores as JSON: scriptKey, expiresAt, addedBy, reason. |
 | `csm phprelay dry-run on\|off\|reset [--persist]` | Override the auto-freeze dry-run state at runtime. See [Dry-run override](#dry-run-override). |
 | `csm phprelay thaw <msgID>` | Manually thaw a frozen Exim message. |
+
+Flags can come before or after the key or mode.
 
 ### Status output
 
