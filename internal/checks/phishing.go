@@ -286,7 +286,7 @@ func phishingCandidateName(nameLower string) bool {
 	case strings.HasSuffix(nameLower, ".zip"):
 		return isPhishingKitZipName(nameLower)
 	}
-	return isCredentialLogName(nameLower)
+	return IsCredentialLogName(nameLower)
 }
 
 func scanForPhishing(ctx context.Context, dir string, maxDepth int, user string, cfg *config.Config, findings *[]alert.Finding) {
@@ -347,7 +347,7 @@ func scanForPhishing(ctx context.Context, dir string, maxDepth int, user string,
 		isHTML := strings.HasSuffix(nameLower, ".html") || strings.HasSuffix(nameLower, ".htm")
 
 		// --- Credential log files ---
-		if !strings.HasSuffix(nameLower, ".zip") && !isExecutablePHPName(nameLower) && isCredentialLogName(nameLower) {
+		if !strings.HasSuffix(nameLower, ".zip") && !isExecutablePHPName(nameLower) && IsCredentialLogName(nameLower) {
 			if size > 0 && size < 10*1024*1024 {
 				if result := checkCredentialLog(ctx, fullPath); result != "" {
 					*findings = append(*findings, alert.Finding{
@@ -1560,20 +1560,21 @@ func checkPHPRedirector(ctx context.Context, path string) string {
 // Layer 6: Credential log files
 // ---------------------------------------------------------------------------
 
-// isCredentialLogName checks if a filename matches patterns used by phishing
-// kits to store harvested credentials.
-func isCredentialLogName(nameLower string) bool {
-	// Exact names commonly used by phishing kits
-	exactNames := map[string]bool{
-		"results.txt": true, "result.txt": true, "log.txt": true,
-		"logs.txt": true, "emails.txt": true, "data.txt": true,
-		"passwords.txt": true, "creds.txt": true, "credentials.txt": true,
-		"victims.txt": true, "output.txt": true, "harvested.txt": true,
-		"results.log": true, "emails.log": true, "data.log": true,
-		"results.csv": true, "emails.csv": true, "data.csv": true,
-		"results.html": true,
-	}
-	if exactNames[nameLower] {
+// credentialLogNames are the exact names phishing kits commonly use.
+var credentialLogNames = map[string]bool{
+	"results.txt": true, "result.txt": true, "log.txt": true,
+	"logs.txt": true, "emails.txt": true, "data.txt": true,
+	"passwords.txt": true, "creds.txt": true, "credentials.txt": true,
+	"victims.txt": true, "output.txt": true, "harvested.txt": true,
+	"results.log": true, "emails.log": true, "data.log": true,
+	"results.csv": true, "emails.csv": true, "data.csv": true,
+	"results.html": true,
+}
+
+// IsCredentialLogName reports whether a lower-case file name matches the names
+// phishing kits give to harvested credentials.
+func IsCredentialLogName(nameLower string) bool {
+	if credentialLogNames[nameLower] {
 		return true
 	}
 
@@ -1697,19 +1698,20 @@ func checkCredentialLog(ctx context.Context, path string) string {
 		markPathReadError(ctx, "phishing", path, err)
 		return ""
 	}
-	return analyzeCredentialLog(append(head, rest...), path)
+	detail, _ := AnalyzeCredentialLog(append(head, rest...), path)
+	return detail
 }
 
-// analyzeCredentialLog classifies bounded, already-read file content as a
+// AnalyzeCredentialLog classifies bounded, already-read file content as a
 // harvested credential dump (email:password pairs) or address list, returning
-// the finding detail or an empty string.
-func analyzeCredentialLog(data []byte, path string) string {
+// the finding detail, or an empty string, and whether it is a credential dump.
+func AnalyzeCredentialLog(data []byte, path string) (detail string, credentials bool) {
 	if len(data) == 0 || len(data) > credentialLogReadLimit {
-		return ""
+		return "", false
 	}
 	data = normalizeCredentialLogText(data)
 	if looksBinary(data) {
-		return ""
+		return "", false
 	}
 
 	lines := strings.Split(string(data), "\n")
@@ -1746,7 +1748,7 @@ func analyzeCredentialLog(data []byte, path string) string {
 	// 3+ lines that look like email:password pairs = credential log
 	if credentialLines >= 3 {
 		return fmt.Sprintf("File contains %d credential-like lines (email:password format) out of %d email lines",
-			credentialLines, emailLines)
+			credentialLines, emailLines), true
 	}
 
 	// A harvested address list is dominated by addresses (about one per line).
@@ -1757,10 +1759,10 @@ func analyzeCredentialLog(data []byte, path string) string {
 	// are excluded outright.
 	contactList := slices.Contains([]string{".csv", ".html", ".htm"}, strings.ToLower(filepath.Ext(path)))
 	if emailLines >= 10 && emailLines*2 >= nonEmpty && !contactList {
-		return fmt.Sprintf("File contains %d email addresses - possible harvested email list", emailLines)
+		return fmt.Sprintf("File contains %d email addresses - possible harvested email list", emailLines), false
 	}
 
-	return ""
+	return "", false
 }
 
 // ---------------------------------------------------------------------------
@@ -1882,7 +1884,7 @@ var kitLoginPageWords = []string{
 func isKitCredentialSinkName(base string) bool {
 	switch strings.ToLower(filepath.Ext(base)) {
 	case ".txt", ".log", ".csv":
-		return isCredentialLogName(base)
+		return IsCredentialLogName(base)
 	default:
 		return false
 	}

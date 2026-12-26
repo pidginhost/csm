@@ -267,11 +267,11 @@ func TestScanForPhishingPrunesNoDirectoryName(t *testing.T) {
 	}
 }
 
-// --- isCredentialLogName ----------------------------------------------
+// --- IsCredentialLogName ----------------------------------------------
 
 func TestIsCredentialLogNameExact(t *testing.T) {
 	for _, name := range []string{"results.txt", "creds.txt", "passwords.txt", "victims.txt"} {
-		if !isCredentialLogName(name) {
+		if !IsCredentialLogName(name) {
 			t.Errorf("%q should match exact list", name)
 		}
 	}
@@ -279,7 +279,7 @@ func TestIsCredentialLogNameExact(t *testing.T) {
 
 func TestIsCredentialLogNameKeyword(t *testing.T) {
 	for _, name := range []string{"resultlog.txt", "victim_list.csv", "harvested_data.log"} {
-		if !isCredentialLogName(name) {
+		if !IsCredentialLogName(name) {
 			t.Errorf("%q should match keyword", name)
 		}
 	}
@@ -287,7 +287,7 @@ func TestIsCredentialLogNameKeyword(t *testing.T) {
 
 func TestIsCredentialLogNameBenign(t *testing.T) {
 	for _, name := range []string{"readme.md", "test.txt", "error.log", "config.json"} {
-		if isCredentialLogName(name) {
+		if IsCredentialLogName(name) {
 			t.Errorf("%q should not match", name)
 		}
 	}

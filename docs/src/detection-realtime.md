@@ -34,7 +34,7 @@ A file renamed or hard-linked into a watched tree, or a directory moved into one
 - Payloads appended to the end of large legitimate PHP files (tail scanning). Realtime PHP checks scan the first and last 32KB. Periodic PHP content analysis scans a larger head window plus the tail.
 - CGI backdoors: Perl, Python, Bash and Ruby scripts in web directories (for example the LEVIATHAN toolkit).
 - SEO spam: gambling/togel dofollow link injection in PHP/HTML files.
-- Phishing pages and credential harvest logs.
+- Phishing pages and credential harvest logs. Under a document root, logs are checked under the same file names as in the deep scan, web pages included. Only the first 4KB is read.
 - Phishing kit ZIP archives.
 - PHP carried inside a file served as an image. Finding: `php_in_image_realtime`. See [PHP inside images](#php-inside-images).
 - A PHP file that includes or requires an image, archive or other non-executable file while also reading request input. See [PHP inside images](#php-inside-images).
@@ -69,6 +69,8 @@ The daemon filters delivered file events before it queues them for analysis. It 
 - known webshell names
 - files under `.config` directories
 - images inside hosted trees
+- web pages, zip archives and scripts inside hosted trees
+- files named like a credential harvest log
 - writes needed for self-deleting-file tracking
 
 Other writes are dropped without analysis. In the shared temporary trees (`/tmp`, `/var/tmp`, `/dev/shm`) the decision uses the event descriptor. A descriptor that cannot be inspected is analyzed, not skipped.
