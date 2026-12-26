@@ -3,6 +3,7 @@ package checks
 import (
 	"context"
 	"maps"
+	"math"
 	"slices"
 	"sync"
 	"time"
@@ -38,33 +39,6 @@ func previousScannerScan() scannerScan {
 	return scannerScans.last
 }
 
-// rememberScannerScan makes the scan begun at at the previous one. The runner
-// drops a cancelled scan's findings and a diagnostic scan gets no response,
-// so neither may use up the requests it read.
-func rememberScannerScan(ctx context.Context, at time.Time, findings []alert.Finding) {
-	if ctx.Err() != nil {
-		return
-	}
-	if dryRun, _ := ctx.Value(scanDryRunKey{}).(bool); dryRun {
-		return
-	}
-	scan := scannerScan{at: at, reported: make(map[string]time.Time)}
-	for _, f := range findings {
-		if isScannerFinding(f) && f.Observation.ObservedAt.After(scan.reported[f.SourceIP]) {
-			scan.reported[f.SourceIP] = f.Observation.ObservedAt
-		}
-	}
-	scannerScans.mu.Lock()
-	defer scannerScans.mu.Unlock()
-	if at.After(scannerScans.last.at) {
-		scannerScans.last = scan
-	}
-}
-
-func isScannerFinding(f alert.Finding) bool {
-	return f.Check == "http_scanner_profile" || f.Check == "http_claimed_bot_unverified"
-}
-
 // earlierWindow returns the counters for a request of ip logged at at, before
 // the scan's own window and after the previous scan; nil when that scan has
 // already judged it.
@@ -75,6 +49,10 @@ func (s *domlogStats) earlierWindow(at time.Time, ip string, cfg *config.Config)
 	if _, _, _, enabled := s.scannerThresholds(cfg); !enabled {
 		return nil
 	}
+	// A configured minute count can overflow a duration, even to zero.
+	if int64(cfg.Thresholds.HTTPFloodWindowMin) > math.MaxInt64/int64(time.Minute) {
+		return nil
+	}
 	age := s.scanTime.Sub(at)
 	window := httpFloodWindow(cfg)
 	// Logs keep whole seconds.
@@ -82,42 +60,180 @@ func (s *domlogStats) earlierWindow(at time.Time, ip string, cfg *config.Config)
 		!at.After(s.previous.reported[ip]) {
 		return nil
 	}
-	n := int((age - 1) / window)
-	w := s.earlier[n]
+	return s.scannerWindow(int((age - 1) / window))
+}
+
+func (s *domlogStats) scannerWindow(n int) *domlogStats {
+	w := s.scannerWindows[n]
 	if w == nil {
 		w = newDomlogStatsWithClock(s.now)
 		w.scannerOnly = true
-		if s.earlier == nil {
-			s.earlier = make(map[int]*domlogStats)
+		if s.scannerWindows == nil {
+			s.scannerWindows = make(map[int]*domlogStats)
 		}
-		s.earlier[n] = w
+		s.scannerWindows[n] = w
 	}
 	return w
 }
 
-// emitEarlierScanners reports the scanners of the earlier windows, newest
-// window first, one finding per address across the whole scan.
-func (s *domlogStats) emitEarlierScanners(cfg *config.Config, prior []alert.Finding) []alert.Finding {
-	reported := make(map[string]bool)
-	for _, f := range prior {
-		if isScannerFinding(f) {
-			reported[f.SourceIP] = true
-		}
+// The admission observation names one eligible error or pending bot record.
+// The burst includes the whole denominator, even lines without a stable
+// cursor and lines newer than the observation clock permits.
+type scannerSpan struct{ first, last time.Time }
+
+func (s *domlogStats) trackScannerTime(ip string, at time.Time) {
+	if s.scannerTimes == nil {
+		s.scannerTimes = make(map[string]scannerSpan)
 	}
-	var out []alert.Finding
-	for _, n := range slices.Sorted(maps.Keys(s.earlier)) {
-		w := s.earlier[n]
+	span := s.scannerTimes[ip]
+	if span.first.IsZero() || at.Before(span.first) {
+		span.first = at
+	}
+	if at.After(span.last) {
+		span.last = at
+	}
+	s.scannerTimes[ip] = span
+}
+
+type scannerCandidate struct {
+	finding alert.Finding
+	span    scannerSpan
+	domains map[string]struct{}
+	flood   bool
+}
+
+type scannerResult struct {
+	sources    domainSources
+	candidates []scannerCandidate
+}
+
+type scannerDeliveryKey struct{}
+
+// Keep only qualifying addresses and their rollup inputs until the runner
+// accepts the tier. It can discard the tier after this check returns.
+type scannerDelivery struct {
+	at         time.Time
+	incomplete bool
+	windows    []scannerResult
+}
+
+func (d *scannerDelivery) prepare(s *domlogStats, cfg *config.Config, prior []alert.Finding) {
+	current := scannerResult{sources: s.distributedSources(cfg, prior)}
+	current.collect(s, cfg)
+	if fresh := s.scannerWindows[0]; fresh != nil {
+		fresh.seenDirect = s.seenDirect
+		current.collect(fresh, cfg)
+	}
+	d.windows = append(d.windows, current)
+	for _, n := range slices.Sorted(maps.Keys(s.scannerWindows)) {
+		if n == 0 {
+			continue
+		}
+		w := s.scannerWindows[n]
 		w.seenDirect = s.seenDirect
-		for _, f := range append(w.emitScannerProfile(cfg), w.emitClaimedBotUnverified(cfg)...) {
-			if reported[f.SourceIP] {
+		result := scannerResult{sources: w.distributedSources(cfg, nil)}
+		result.collect(w, cfg)
+		d.windows = append(d.windows, result)
+	}
+}
+
+func (w *scannerResult) collect(s *domlogStats, cfg *config.Config) {
+	w.candidates = append(w.candidates, s.emitScannerProfile(cfg)...)
+	w.candidates = append(w.candidates, s.emitClaimedBotUnverified(cfg)...)
+}
+
+// Deduplicate the alerts only after counting each window's own sources.
+// A repeated address may be decisive for an earlier site's rollup.
+func (d *scannerDelivery) results(cfg *config.Config, prior, reported map[string]time.Time) []alert.Finding {
+	seen := make(map[string]bool)
+	sites := make(map[string]bool)
+	var out []alert.Finding
+	for _, w := range d.windows {
+		for _, c := range w.candidates {
+			ip := c.finding.SourceIP
+			// A competing live scan may have reported this burst while
+			// the tier was running. A flood is independent of that report.
+			if c.span.first.After(prior[ip]) {
+				if reported != nil && c.span.last.After(reported[ip]) {
+					reported[ip] = c.span.last
+				}
+			} else if !c.flood {
 				continue
 			}
-			reported[f.SourceIP] = true
-			for domain := range w.abuseDomains[f.Check][f.SourceIP] {
-				s.recordAbuseDomain(f.Check, f.SourceIP, domain)
+			if w.sources != nil {
+				w.sources.add(ip, c.domains)
 			}
-			out = append(out, f)
+			if !seen[ip] {
+				seen[ip] = true
+				out = append(out, c.finding)
+			}
+		}
+		for _, f := range distributedFindings(cfg, w.sources) {
+			if !sites[f.Domain] {
+				sites[f.Domain] = true
+				out = append(out, f)
+			}
 		}
 	}
 	return out
+}
+
+// The runner keeps partial findings on a check deadline. Return the
+// independent flood results without claiming a scanner window.
+func (d *scannerDelivery) partial(cfg *config.Config) []alert.Finding {
+	if d == nil || len(d.windows) == 0 {
+		return nil
+	}
+	d.windows = d.windows[:1]
+	current := &d.windows[0]
+	current.candidates = slices.DeleteFunc(current.candidates, func(c scannerCandidate) bool { return !c.flood })
+	out := d.results(cfg, nil, nil)
+	setDomlogClaims(out)
+	return out
+}
+
+func (d *scannerDelivery) complete(cfg *config.Config) []alert.Finding {
+	if d == nil || d.at.IsZero() {
+		return nil
+	}
+	scannerScans.mu.Lock()
+	defer scannerScans.mu.Unlock()
+	last := scannerScans.last
+
+	// A scan can finish behind a newer one. Merge reports without rolling
+	// back the scan time or mutating a snapshot still in use by another scan.
+	if !d.incomplete && d.at.After(last.at) {
+		last.at = d.at
+	}
+	cutoff := d.at.Add(-max(httpFloodWindow(cfg), scannerMaxLookback))
+	reported := make(map[string]time.Time)
+	for ip, at := range last.reported {
+		if !at.Before(cutoff) {
+			reported[ip] = at
+		}
+	}
+	out := d.results(cfg, last.reported, reported)
+	setDomlogClaims(out)
+	scannerScans.last = scannerScan{at: last.at, reported: reported}
+	return out
+}
+
+func (s *domlogStats) finishScan(ctx context.Context, cfg *config.Config) []alert.Finding {
+	if dry, _ := ctx.Value(scanDryRunKey{}).(bool); dry {
+		return s.emit(cfg)
+	}
+	pending, _ := ctx.Value(scannerDeliveryKey{}).(*scannerDelivery)
+	d := pending
+	if d == nil {
+		d = &scannerDelivery{}
+	}
+	// Keep the gap open for unread logs, but remember any reports from
+	// readable logs so retrying the gap does not repeat those findings.
+	d.at = s.scanTime
+	d.incomplete = checkMarkedIncomplete(ctx, "wp_bruteforce")
+	out := s.emitScan(cfg, d)
+	if pending != nil || ctx.Err() != nil {
+		return out
+	}
+	return append(out, d.complete(cfg)...)
 }

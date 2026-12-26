@@ -78,7 +78,7 @@ var stampSites = map[string]string{
 	"internal/checks/bruteforce.go:CheckWebmailLogins":                    "cpanel scan",
 	"internal/checks/bruteforce.go:CheckFTPLogins":                        "ftp scan",
 	"internal/checks/bruteforce.go:checkFTPLoginsLegacy":                  "store-less fallback",
-	"internal/checks/http_abuse.go:domlogStats.emit":                      "domlog scan",
+	"internal/checks/http_abuse.go:domlogStats.emitScan":                  "domlog scan",
 	"internal/checks/http_abuse.go:domlogStats.emitClaimedBotUnverified":  "domlog scan",
 	"internal/checks/http_abuse.go:domlogStats.emitCommentFlood":          "domlog scan",
 	"internal/checks/http_abuse.go:domlogStats.emitLegacy":                "domlog scan",

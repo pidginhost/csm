@@ -84,6 +84,10 @@ func CheckWPBruteForce(ctx context.Context, cfg *config.Config, store *state.Sto
 		window = 5000
 	}
 
+	// Direct callers also need to know whether this scan read its inputs.
+	if incompleteCollectorFrom(ctx) == nil {
+		ctx, _ = withIncompleteCheckCollector(ctx)
+	}
 	stats := newDomlogStats()
 	stats.previous = previousScannerScan()
 	stats.callers = loadWebshellCallers(ctx, store)
@@ -125,8 +129,7 @@ func CheckWPBruteForce(ctx context.Context, cfg *config.Config, store *state.Sto
 		stats.scan(rec, cfg, currentBotClassifier(cfg))
 	}
 
-	findings := stats.emit(cfg)
-	rememberScannerScan(ctx, stats.scanTime, findings)
+	findings := stats.finishScan(ctx, cfg)
 	// Replace the generic legacy Details with the actual scanned-file count.
 	for i := range findings {
 		if findings[i].Details == "Aggregated across per-vhost access logs" {

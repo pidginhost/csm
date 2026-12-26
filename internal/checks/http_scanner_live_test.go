@@ -1,0 +1,255 @@
+package checks
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/platform"
+	"github.com/pidginhost/csm/internal/state"
+)
+
+func liveScannerLog(t *testing.T, at time.Time) *config.Config {
+	t.Helper()
+	resetScannerScans(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "access.log")
+	var log strings.Builder
+	for i := range 12 {
+		fmt.Fprintf(&log, "%s - - [%s] \"GET /%d HTTP/1.1\" 404 100 \"-\" \"Mozilla/5.0\"\n", gapIP, at.UTC().Format("02/Jan/2006:15:04:05 -0700"), i)
+	}
+	if err := os.WriteFile(path, []byte(log.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	platform.ResetForTest()
+	platform.SetOverrides(platform.Overrides{AccessLogPaths: []string{path}, DomlogGlobs: []string{filepath.Join(dir, "*_log")}})
+	t.Cleanup(platform.ResetForTest)
+	withMockOS(t, &mockOS{glob: filepath.Glob, stat: os.Stat, open: os.Open})
+	return scannerCfg(12, 100, 12, nil)
+}
+
+func TestScannerLiveOverlappingWindows(t *testing.T) {
+	for _, offset := range []time.Duration{-time.Minute, 20 * time.Second} {
+		t.Run(offset.String(), func(t *testing.T) {
+			cfg := liveScannerLog(t, time.Now().Add(offset))
+			cfg.Thresholds.HTTPFloodThreshold = 12
+			for i, want := range []int{1, 0, 0} {
+				got := CheckWPBruteForce(context.Background(), cfg, nil)
+				oneScanFinding(t, got, "http_request_flood")
+				if n := len(findScannerFindings(got)); n != want {
+					t.Fatalf("scan %d returned %d scanner findings, want %d", i, n, want)
+				}
+			}
+		})
+	}
+}
+
+func TestScannerLiveTierAcceptance(t *testing.T) {
+	for _, interrupt := range []bool{true, false} {
+		t.Run(fmt.Sprintf("cancel=%t", interrupt), func(t *testing.T) {
+			now := time.Now()
+			cfg := liveScannerLog(t, now.Add(-7*time.Minute).Truncate(time.Second))
+			scannerScans.last.at = now.Add(-7 * time.Minute)
+			st, err := state.Open(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = st.Close() }()
+			parent, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var competing []alert.Finding
+			checks := []namedCheck{{"wp_bruteforce", func(ctx context.Context, cfg *config.Config, st *state.Store) []alert.Finding {
+				got := CheckWPBruteForce(ctx, cfg, st)
+				if interrupt {
+					cancel()
+				} else {
+					competing = CheckWPBruteForce(context.Background(), cfg, st)
+				}
+				return got
+			}}}
+			got, _ := runParallelWithContext(parent, cfg, st, checks, "test", false)
+			if interrupt {
+				competing = CheckWPBruteForce(context.Background(), cfg, st)
+			}
+			if len(findScannerFindings(got)) != 0 || len(findScannerFindings(competing)) != 1 {
+				t.Fatalf("tier returned %d scanner findings, other live scan %d, want 0 and 1", len(findScannerFindings(got)), len(findScannerFindings(competing)))
+			}
+		})
+	}
+}
+
+func TestScannerLiveNewProbesAfterReport(t *testing.T) {
+	cfg := scannerCfg(12, 100, 12, nil)
+	for _, n := range []int{1, 12} {
+		s := scannerStatsAfter(time.Minute)
+		s.previous.reported = map[string]time.Time{gapIP: scannerTestNow.Add(-time.Minute)}
+		scanProbes(s, cfg, nopBotClassifier{}, 20, time.Minute, "Mozilla/5.0")
+		scanProbes(s, cfg, pendingVerifyClassifier{}, n, time.Second, "ClaudeBot/1.0 fake")
+		got := s.emit(cfg)
+		if n == 1 && len(got) != 0 {
+			t.Errorf("one new probe repeated a report: %+v", got)
+		}
+		if n == 12 && (len(got) != 1 || got[0].Check != "http_claimed_bot_unverified") {
+			t.Errorf("new pending burst inherited earlier votes: %+v", got)
+		}
+	}
+}
+
+func TestScannerDistributedWindows(t *testing.T) {
+	cfg := scannerCfg(12, 100, 12, nil)
+	cfg.Thresholds.HTTPDistributedMinIPs = 2
+	for _, tc := range []struct {
+		name            string
+		recent, earlier []string
+		want            int
+	}{
+		{"separate", []string{gapIP}, []string{"192.0.2.9"}, 0},
+		{"repeat source", []string{gapIP}, []string{gapIP, "192.0.2.9"}, 1},
+		{"both windows", []string{gapIP, "192.0.2.8"}, []string{gapIP, "192.0.2.9"}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := scannerStatsAfter(10 * time.Minute)
+			for ago, ips := range map[time.Duration][]string{time.Minute: tc.recent, 7 * time.Minute: tc.earlier} {
+				for _, ip := range ips {
+					for i := range 12 {
+						r := scannerRec(ip, fmt.Sprintf("/%d", i), 404)
+						r.Domain = "site.example"
+						r.Time = scannerTestNow.Add(-ago)
+						s.scan(r, cfg, nopBotClassifier{})
+					}
+				}
+			}
+			var count int
+			for _, f := range s.emit(cfg) {
+				if f.Check == "http_distributed_flood" {
+					count++
+					if !strings.Contains(f.Message, "2 distinct") {
+						t.Errorf("mixed sources across windows: %s", f.Message)
+					}
+				}
+			}
+			if count != tc.want {
+				t.Errorf("got %d rollups, want %d", count, tc.want)
+			}
+		})
+	}
+}
+
+func TestScannerLiveReadFailureLeavesGap(t *testing.T) {
+	cfg := liveScannerLog(t, time.Now().Add(-7*time.Minute))
+	scannerScans.last.at = time.Now().Add(-10 * time.Minute)
+	t.Run("unreadable", func(t *testing.T) {
+		withMockOS(t, &mockOS{glob: filepath.Glob, stat: os.Stat, open: func(string) (*os.File, error) {
+			return nil, os.ErrPermission
+		}})
+		if got := findScannerFindings(CheckWPBruteForce(context.Background(), cfg, nil)); len(got) != 0 {
+			t.Fatalf("unreadable log produced %d findings", len(got))
+		}
+	})
+	st, err := state.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	checks := []namedCheck{{"wp_bruteforce", CheckWPBruteForce}}
+	for i, want := range []int{1, 1, 0} {
+		got, _ := runParallel(cfg, st, checks, "test", i == 0)
+		if n := len(findScannerFindings(got)); n != want {
+			t.Fatalf("scan %d after failed read returned %d scanner findings, want %d", i, n, want)
+		}
+	}
+}
+
+// A pending crawler's observation can be older than the last probe the
+// scanner counted, even when both were read after the scan began.
+func TestScannerLivePendingObservation(t *testing.T) {
+	resetScannerScans(t)
+	cfg := scannerCfg(12, 100, 12, nil)
+	start := scannerTestNow.Add(time.Second / 2)
+	read := start.Add(time.Minute)
+	s := newDomlogStatsWithClock(func() time.Time { return read })
+	s.scanTime = start
+	for i := range 25 {
+		r := scannerRec(gapIP, fmt.Sprintf("/%d", i), 404)
+		r.Time = scannerTestNow.Add(time.Second)
+		if i < 13 {
+			r.UserAgent = "ClaudeBot/1.0 fake"
+		} else {
+			r.Time = scannerTestNow.Add(2 * time.Second)
+		}
+		r.ref = syslogRecord{stream: "access", offset: int64(i)}
+		s.scan(r, cfg, pendingVerifyClassifier{})
+	}
+	got := s.finishScan(context.Background(), cfg)
+	f := oneScanFinding(t, got, "http_claimed_bot_unverified")
+	if !f.Observation.ObservedAt.Equal(scannerTestNow.Add(time.Second)) {
+		t.Fatal("pending evidence did not name the newest claimed request")
+	}
+	next := newDomlogStatsAt(start.Add(8 * time.Minute))
+	next.previous = previousScannerScan()
+	for i := range 12 {
+		r := scannerRec(gapIP, fmt.Sprintf("/%d", 13+i), 404)
+		r.Time = scannerTestNow.Add(2 * time.Second)
+		next.scan(r, cfg, nopBotClassifier{})
+	}
+	if got := next.emit(cfg); len(got) != 0 {
+		t.Fatalf("counted the tail of a pending burst twice: %+v", got)
+	}
+}
+
+func TestScannerLiveDisabledInterval(t *testing.T) {
+	cfg := liveScannerLog(t, time.Now().Add(-7*time.Minute))
+	scannerScans.last.at = time.Now().Add(-10 * time.Minute)
+	disabled := scannerCfg(0, 0, 0, nil)
+	CheckWPBruteForce(context.Background(), disabled, nil)
+	if got := findScannerFindings(CheckWPBruteForce(context.Background(), cfg, nil)); len(got) != 0 {
+		t.Fatal("enabling the scanner replayed an interval before the last live scan")
+	}
+}
+
+func TestScannerWindowDurationOverflow(t *testing.T) {
+	cfg := scannerCfg(12, 100, 12, nil)
+	// This minute count wraps to zero as a nanosecond duration on 64-bit hosts.
+	minutes := 1
+	minutes <<= 53
+	cfg.Thresholds.HTTPFloodWindowMin = minutes
+	s := scannerStatsAfter(10 * time.Minute)
+	if got := s.earlierWindow(scannerTestNow.Add(-7*time.Minute), gapIP, cfg); (got == nil) != (minutes != 0) {
+		t.Fatalf("overflow should be rejected and zero should use the default, minutes=%d", minutes)
+	}
+}
+
+func TestScannerLiveDeadlineKeepsFlood(t *testing.T) {
+	resetScannerScans(t)
+	cfg := scannerCfg(12, 100, 12, nil)
+	cfg.Thresholds.HTTPFloodThreshold = 12
+	cfg.Thresholds.HTTPDistributedMinIPs = 1
+	previous := timeoutForFunc
+	t.Cleanup(func() { timeoutForFunc = previous })
+	timeoutForFunc = func(string) time.Duration { return 25 * time.Millisecond }
+	checks := []namedCheck{{"wp_bruteforce", func(ctx context.Context, cfg *config.Config, _ *state.Store) []alert.Finding {
+		s := newDomlogStatsAt(scannerTestNow)
+		for range 12 {
+			r := scannerRec(gapIP, "/", 200)
+			r.Domain = "site.example"
+			r.UserAgent = "ClaudeBot/1.0 fake"
+			s.scan(r, cfg, pendingVerifyClassifier{})
+		}
+		got := s.finishScan(ctx, cfg)
+		<-ctx.Done()
+		return got
+	}}}
+	got, _ := runParallel(cfg, nil, checks, "test", false)
+	oneScanFinding(t, got, "check_timeout")
+	oneScanFinding(t, got, "http_claimed_bot_unverified")
+	oneScanFinding(t, got, "http_distributed_flood")
+	if !previousScannerScan().at.IsZero() {
+		t.Fatal("timed out check closed the gap")
+	}
+}
