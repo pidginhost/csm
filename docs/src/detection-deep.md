@@ -1522,6 +1522,7 @@ Redirect checks read quoted rewrite patterns and distinguish punctuation in user
 Handler mappings:
 
 - CSM checks both `<Files ~ ...>` and `<FilesMatch>`. When the pattern cannot be narrowed to a fixed set of extensions, the content scan checks every file in scope. A pattern that names only PHP extensions, such as `\.php[57]$`, is not reported.
+- A `RewriteRule` that sets a PHP handler or type with its `H` or `T` flag counts as a handler mapping for the files its pattern matches. In upload and cache folders it is also cleaned automatically.
 - A `#` starts a comment only at the start of a line. After an extension list, Apache maps the words of a trailing remark too, so they are reported. When only such words make a CGI mapping suspicious, cleaning leaves the line in place.
 - A handler-abuse finding requires a complete extension argument in an active handler directive. There is one finding per directive.
 - Disabling CGI suppresses CGI handler mappings only when the active options keep CGI disabled. PHP mappings remain reportable.

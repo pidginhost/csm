@@ -1167,28 +1167,24 @@ func logicalLineMatch(line htaccessLogicalByteLine, text string) htaccessMatch {
 	return htaccessMatch{Range: line.span, Excerpt: trimExcerpt([]byte(text), 0, len(text))}
 }
 
-func matchesFromLogicalLineRegex(content []byte, re *regexp.Regexp) []htaccessMatch {
-	var out []htaccessMatch
-	for _, logical := range htaccessLogicalByteLines(content) {
-		if !re.MatchString(logical.text) {
-			continue
-		}
-		out = append(out, htaccessMatch{
-			Range:   logical.span,
-			Excerpt: trimExcerpt(content, logical.span.Start, logical.span.End),
-		})
-	}
-	return out
-}
-
 // detectPHPInUploads flags AddHandler/SetHandler/ForceType lines
-// that map to PHP when the .htaccess lives inside a directory where
+// and RewriteRule H=/T= flags that map to PHP when the .htaccess lives inside a directory where
 // PHP execution is rarely legitimate.
 func detectPHPInUploads(content []byte, path string) []htaccessMatch {
 	if !pathInNonScriptDir(path) {
 		return nil
 	}
-	return matchesFromLogicalLineRegex(content, rePHPHandlerMap)
+	var out []htaccessMatch
+	for _, line := range htaccessLogicalByteLines(content) {
+		_, rewrites := rewriteRulePHPContext(line.text)
+		if rewrites || rePHPHandlerMap.MatchString(line.text) {
+			out = append(out, htaccessMatch{
+				Range:   line.span,
+				Excerpt: trimExcerpt(content, line.span.Start, line.span.End),
+			})
+		}
+	}
+	return out
 }
 
 func pathInNonScriptDir(path string) bool {

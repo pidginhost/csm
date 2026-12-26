@@ -106,6 +106,9 @@ func auditHtaccessLegacyContent(path string, content []byte, suspicious, safe []
 		if !remapsNonPHP && len(phpHandlerContexts) > 0 {
 			remapsNonPHP = phpHandlerRemapsNonPHPInContext(lineLower, phpHandlerContexts)
 		}
+		if ctx, ok := rewriteRulePHPContext(trimmed); ok {
+			remapsNonPHP = handlerContextsTargetNonPHP([]phpHandlerOverlay{ctx})
+		}
 		if remapsNonPHP {
 			matches = append(matches, htaccessMatch{Range: logical.span})
 			findings = append(findings, alert.Finding{

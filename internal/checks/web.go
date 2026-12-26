@@ -176,6 +176,10 @@ func directiveHandlerContextTargetsNonPHP(directive string, contexts []phpHandle
 	if directive != "sethandler" && directive != "forcetype" {
 		return false
 	}
+	return handlerContextsTargetNonPHP(contexts)
+}
+
+func handlerContextsTargetNonPHP(contexts []phpHandlerOverlay) bool {
 	for _, ctx := range contexts {
 		if ctx.unrestricted {
 			// A name-selecting container hands the PHP handler files that

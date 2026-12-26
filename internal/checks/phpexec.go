@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -185,6 +186,7 @@ func (o phpHandlerOverlay) mergeHtaccess(content []byte) phpHandlerOverlay {
 //	AddType    <php-mime>    .ext [.ext...]
 //	SetHandler <php-handler>            (no extension -> whole directory)
 //	ForceType  <php-mime>               (no extension -> whole directory)
+//	RewriteRule <pattern> <target> [H=<php-handler>] or [T=<php-mime>]
 //
 // A directive counts as PHP when its handler/MIME token names PHP directly or
 // routes through proxy-fcgi. x-httpd-php-source is excluded because it renders
@@ -249,9 +251,59 @@ func parsePHPHandlerDirectives(content []byte) phpHandlerOverlay {
 			// No extension or file filter: the handler applies to every
 			// file in this directory.
 			overlay.scanAll = true
+		case "rewriterule":
+			if ctx, ok := rewriteRulePHPContext(line); ok {
+				mergeContext(&overlay, []phpHandlerOverlay{ctx})
+			}
 		}
 	}
 	return overlay
+}
+
+// rewriteRulePHPContext returns the files a RewriteRule line routes to PHP with its
+// H (handler) or T (type) flag.
+func rewriteRulePHPContext(line string) (phpHandlerOverlay, bool) {
+	if htaccessDirectiveName(line) != "rewriterule" {
+		return phpHandlerOverlay{}, false
+	}
+	pattern, target, flags := rewriteArguments(line)
+	if !slices.ContainsFunc(flags, rewriteFlagSetsPHP) {
+		return phpHandlerOverlay{}, false
+	}
+	// A rule that leads to a PHP script does not run the matched file.
+	if script, _, _ := strings.Cut(target, "?"); isExecutablePHPName(strings.ToLower(script)) {
+		return phpHandlerOverlay{}, false
+	}
+	if strings.HasPrefix(pattern, "!") {
+		return phpHandlerOverlay{unrestricted: true}, true
+	}
+	// Rewrite patterns often capture the whole path: ^(.+\.php)$.
+	body, anchored := strings.CutSuffix(strings.TrimPrefix(pattern, "^"), "$")
+	if group, ok := unwrapOuterGroup(body); ok && !strings.HasPrefix(group, "?") {
+		pattern = group
+		if anchored {
+			pattern += "$"
+		}
+	}
+	return overlayForFilesMatch(pattern), true
+}
+
+// rewriteFlagSetsPHP reports whether a lowercased RewriteRule flag selects PHP,
+// or a value that Apache completes with a variable and that can become PHP.
+func rewriteFlagSetsPHP(flag string) bool {
+	key, value, _ := strings.Cut(flag, "=")
+	switch strings.TrimSpace(key) {
+	case "h", "handler", "t", "type":
+	default:
+		return false
+	}
+	value = strings.TrimSpace(value)
+	if handlerIsPHP(value) {
+		return true
+	}
+	variable := apacheVariableRe.FindStringIndex(value)
+	const phpType = "application/x-httpd-php"
+	return variable != nil && strings.HasPrefix(phpType, value[:variable[0]])
 }
 
 func handlerIsPHP(token string) bool {
