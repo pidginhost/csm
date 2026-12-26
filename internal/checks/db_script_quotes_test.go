@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pidginhost/csm/internal/mysqlclient"
 	"github.com/pidginhost/csm/internal/store"
@@ -407,6 +408,49 @@ func TestStoredScriptInventoryAfterFailedSVGQuery(t *testing.T) {
 	}
 }
 
+func TestFailedScriptQueryLeavesInventoryUnfinished(t *testing.T) {
+	for _, mode := range []string{"regular", "batch"} {
+		for _, failed := range []string{"src", "svg"} {
+			t.Run(mode+"/"+failed, func(t *testing.T) {
+				withFreshStore(t)
+				db := store.Global()
+				creds := wpDBCreds{dbName: "alice_wp", queryState: new(dbQueryState)}
+				site := dbContentDedupKey("alice", creds, "wp_")
+				var batch *store.BaselineBatch
+				if mode == "batch" {
+					batch = store.NewBaselineBatch(db)
+					creds.queryCtx = context.WithValue(t.Context(), baselineBatchKey{}, batch)
+				}
+				mysqlclient.SetPerAccountQueryForTest(func(_ context.Context, _ mysqlclient.Creds, q string, _ ...any) ([]string, error) {
+					switch {
+					case strings.Contains(q, "option_value LIKE '%<svg%<script%href%'"):
+						if failed == "svg" {
+							return nil, mysqlclient.ErrResultTooLarge
+						}
+						return slices.Repeat([]string{"widget_svg\t" + `<svg><script href="/local.js"/></svg>`}, 20), nil
+					case strings.Contains(q, "option_value LIKE '%<script%src%'") && failed == "src":
+						return nil, mysqlclient.ErrResultTooLarge
+					}
+					return nil, nil
+				})
+				t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
+				checkWPOptions("alice", creds, "wp_")
+				if batch != nil {
+					if err := batch.Commit(func() error { return nil }); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if !creds.queryState.failed || db.StoredScriptsKnown(site) {
+					t.Fatalf("failed %s query did not leave inventory unfinished", failed)
+				}
+				if isNew, err := db.MarkExternalScriptSeen(site, "widget_text", "probe.example.com", time.Now()); err != nil || isNew {
+					t.Fatalf("first host after failure: new=%t, err=%v", isNew, err)
+				}
+			})
+		}
+	}
+}
+
 func TestStoredWhitespaceBelongsToOneScriptTag(t *testing.T) {
 	for _, value := range []string{
 		`<script type="module" src\t="` + loader + `"></script>`,
@@ -456,8 +500,8 @@ func TestStoredScriptHostClassification(t *testing.T) {
 	}
 }
 
-// Only a real end tag makes a browser run the script. JSON escapes it, and
-// then a short number is a version folder.
+// Short numbers can be version folders in stored markup or IP addresses
+// in literal HTML.
 func TestShortNumbersInScriptAddresses(t *testing.T) {
 	for value, want := range map[string]bool{
 		`{"html":"<script src='\/3.5.1\/app.js'><\/script>"}`:          false,
@@ -470,6 +514,47 @@ func TestShortNumbersInScriptAddresses(t *testing.T) {
 	} {
 		if got := extractMaliciousScriptURL(value); (got != "") != want {
 			t.Errorf("%s: found %q", value, got)
+		}
+	}
+}
+
+func TestShortScriptAddressNeedsItsOwnEscapedEnd(t *testing.T) {
+	const stored = `{"html":"<script>init()<\/script>"}`
+	const open = `<script src='\/192.0.521\/app.js'>`
+	for name, value := range map[string]string{
+		"self-closing next to escaped end":    `<svg><script href='\/192.0.521\/app.js'/><\/script></svg>`,
+		"previous fragment":                   stored + open,
+		"next fragment":                       open + stored,
+		"longer tag name":                     open + `<\/scripts>`,
+		"unfinished end":                      open + `<\/script`,
+		"self-closing SVG":                    `<svg><script href='\/192.0.521\/app.js'/></svg>` + stored,
+		"mixed end tags":                      open + `<\/script><script>init()</ScRiPt >`,
+		"extra backslash after JSON decoding": `{"html":"<script src='\\\/192.0.521\/app.js'><\/script>"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := extractMaliciousScriptURL(value); !strings.HasPrefix(got, "//192.0.2.9/") || !hasMaliciousExternalScriptInPost(value) {
+				t.Errorf("missing short IPv4 address in %s, got %q", value, got)
+			}
+			if _, refusal := cleanOptionValue("widget_text", value+`<script src="`+loader+`"></script>`); refusal == "" {
+				t.Error("accepted a partial cleanup")
+			}
+		})
+	}
+}
+
+func TestStoredVersionFolders(t *testing.T) {
+	for _, value := range []string{
+		`{"html":"<script src='\/3.5.1\/app.js'><\/script>","note":"</scripts>"}`,
+		`{"html":"<script src='\/3.5.1\/app.js'><!-- version --><\/script>"}`,
+		`{"html":"<script src='\/3.5.1\n\/app.js'><\/script>"}`,
+		`{"html":"<script src='\/3.5.1\/app.js'><\/script>","note":"</script "}`,
+		`{"html":"<script src=\"\/3.5.1\/app.js\">\n<\/ScRiPt >"}`,
+		`{"a":"{\"html\":\"<script src='\\\/3.5.1\\\/app.js'><\\\/script>\"}"}`,
+	} {
+		for _, content := range []string{value, batchEscape(value)} {
+			if got := scriptSrcURLs(content); len(got) != 0 {
+				t.Errorf("version folder in %s reported as %q", content, got)
+			}
 		}
 	}
 }

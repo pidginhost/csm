@@ -44,6 +44,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Database cleanup now refuses a database that the site's own login cannot change. Correct outdated logins in `wp-config.php` before cleaning.
 - PHP that runs downloaded code now raises a High alert when variables, constants, arrays, function calls, encoded text or the request supply the address.
 - Database checks now find injected script loaders that sit beside a trusted address, imitate one, or are stored in JSON or SVG markup.
+- WordPress checks distinguish local version folders from external script addresses in mixed HTML, SVG and JSON content.
 - WordPress checks now recognize disguised script hosts and keep reporting injections when only part of an option can be cleaned.
 - A line break next to an ordinary script address no longer raises a false injection alert in WordPress checks.
 - CSM now finds PHP handlers that `.htaccess` files set through wildcard or regex file names.
