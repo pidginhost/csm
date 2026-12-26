@@ -474,7 +474,7 @@ This family covers WordPress and the database scans for the other supported CMSe
 | `wp_core` | Core file integrity via official WordPress.org checksums. See [Core integrity and plugin inventory](#core-integrity-and-plugin-inventory). |
 | `wp_plugin_inventory` | Reports persistent plugin inventory failures as `wp_plugin_inventory_unverified`. Shares the existing refresh and interval with the outdated and vulnerable plugin checks. |
 | `nulled_plugins` | Cracked/nulled plugin detection |
-| `outdated_plugins` | Plugins behind the latest release, graded by version gap |
+| `outdated_plugins` | Plugins behind the latest release, graded by version gap. A missing part of a version number counts as zero. |
 | `vulnerable_plugins` | Installed plugins whose version is on the built-in list of exploited flaws or in the downloaded advisories. Also reports `plugin_advisories`. Alert-only. See [Vulnerable plugins](#vulnerable-plugins). |
 | `vulnerable_timthumb` | Bundled TimThumb (`timthumb.php` / `thumb.php`) image-resizer scripts. Alert-only. See [TimThumb](#timthumb). |
 | `db_content` | Database injection, siteurl hijacking, rogue admins, spam and other injected content in WordPress databases. See [WordPress database content](#wordpress-database-content). |
