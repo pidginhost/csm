@@ -812,7 +812,7 @@ email_protection:
     enabled: false                      # opt in to start the watcher
     rate_window_min: 5                  # Path 1 rolling window
     header_score_volume_min: 5          # Path 1: don't score until script has emitted N msgs
-    absolute_volume_per_hour: 30        # Path 2 threshold per script
+    absolute_volume_per_hour: 30        # Path 2 threshold per script (10-1000)
     account_volume_per_hour: 0          # Path 2b operator override; 0 = auto-derive from cpanel.config maxemailsperhour
     fanout_distinct_scripts: 3          # Path 4 threshold
     fanout_distinct_recipients: 5       # Path 2 + Path 4 recipient-diversity gate; 0 disables only this gate

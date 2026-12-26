@@ -361,6 +361,43 @@ func TestEvaluatePaths_Path2_FiresOnAbsoluteVolume(t *testing.T) {
 	}
 }
 
+// The volume path counts retained events, so the per-script history must hold
+// the largest threshold validation accepts. A larger value in a hand-edited
+// config still starts and must not switch the path off.
+func TestEvaluatePaths_Path2_FiresAtEveryAcceptedThreshold(t *testing.T) {
+	accepted := func(limit int) bool {
+		cfg := defaultPHPRelayCfg()
+		cfg.EmailProtection.PHPRelay.AbsoluteVolumePerHour = limit
+		for _, r := range config.Validate(cfg) {
+			if r.Field == "email_protection.php_relay.absolute_volume_per_hour" {
+				return false
+			}
+		}
+		return true
+	}
+	limit := 30
+	for accepted(limit + 1) {
+		limit++
+	}
+	for _, configured := range []int{limit, 10 * limit} {
+		cfg := defaultPHPRelayCfg()
+		cfg.EmailProtection.PHPRelay.AbsoluteVolumePerHour = configured
+		psw := newPerScriptWindow()
+		eng := newEvaluator(psw, newPerIPWindow(64), nil, cfg, nil)
+		k, now := scriptKey("k:/p"), time.Now()
+		firedAt := 0
+		for sent := 1; sent <= 2*limit && firedAt == 0; sent++ {
+			psw.getOrCreate(k).append(scriptEvent{At: now})
+			if len(eng.evaluatePaths(k, "", "u", now)) > 0 {
+				firedAt = sent
+			}
+		}
+		if firedAt != limit {
+			t.Errorf("threshold %d fired after %d mails, want %d", configured, firedAt, limit)
+		}
+	}
+}
+
 // newTestPolicies returns a Policies with PHPMailer suspicious + WordPress safe.
 func newTestPolicies(t *testing.T) *emailspool.Policies {
 	t.Helper()
