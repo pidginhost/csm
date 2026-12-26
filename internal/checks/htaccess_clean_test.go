@@ -1065,3 +1065,27 @@ func TestHtaccessLegacyReadsQuotedPreludeName(t *testing.T) {
 		t.Errorf("findings = %+v, want one htaccess_injection", findings)
 	}
 }
+
+// mod_rewrite keeps a space after a backslash inside an argument, accepts other
+// white space between arguments and reads an unclosed quote to the line end.
+func TestSpamRedirectReadsRewriteArguments(t *testing.T) {
+	const path = "/home/alice/public_html/.htaccess"
+	for _, tc := range []struct {
+		rule string
+		want int
+	}{
+		{`RewriteRule ^(index|a\ b) https://pharma.xyz/ [R,L]`, 1},
+		{`RewriteRule ^a\ b\ c$ "https://pharma.xyz/" [R,L]`, 1},
+		{`RewriteRule "^(index|a b)"https://pharma.xyz/ [R,L]`, 1},
+		{"RewriteRule\v^index\vhttps://pharma.xyz/ [R,L]", 1},
+		{`RewriteRule ^index "https://pharma.xyz/ [R,L]`, 1},
+		{`RewriteRule ^a\ https://pharma.xyz/ /index.php [L]`, 0},
+		{`RewriteRule ^(index|a\ b) https://www.example.com/ [R,L]`, 0},
+		{`RewriteRule ^go$ /out.php?to=https://pharma.xyz/ [L]`, 0},
+	} {
+		findings, _ := AuditHtaccessContent(path, []byte(tc.rule+"\n"))
+		if len(findings) != tc.want || countByCheck(findings, "htaccess_spam_redirect") != tc.want {
+			t.Errorf("%q: findings = %+v, want %d", tc.rule, findings, tc.want)
+		}
+	}
+}

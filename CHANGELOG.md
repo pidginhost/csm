@@ -22,6 +22,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM now finds malicious `.htaccess` prepend settings and crawler cloaks in every spelling of the setting or header name that Apache accepts.
 - CSM now reads `.htaccess` line endings as Apache does when it looks for malicious directives.
 - CSM now pairs `.htaccess` rewrite conditions with the rule Apache applies them to, so more crawler cloaks are reported.
+- CSM now splits `.htaccess` rewrite rules into arguments as Apache does, so more redirects to spam domains are reported.
 
 ### Fixed
 

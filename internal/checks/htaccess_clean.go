@@ -228,7 +228,7 @@ var (
 	// directive in .htaccess.
 	reAutoPrepend    = regexp.MustCompile(`(?i)^[\t ]*php(?:_admin)?_value[\t ]+["']?(auto_(?:prepend|append)_file)(?:["'][\t ]*|[\t ]+)` + htaccessPreludeTargetPattern)
 	reUACloakTest    = regexp.MustCompile(`(?i)%\{(?:HTTP_USER_AGENT|HTTP:User-Agent)\}`)
-	reSpamRedirect   = regexp.MustCompile(`(?i)^[\t ]*RewriteRule[\t ]+(?:"[^"\r\n]*"|'[^'\r\n]*'|\S+)[\t ]+["']?(https?://[^\s\[]+)`)
+	reHTTPTarget     = regexp.MustCompile(`(?i)^https?://`)
 	reFilesMatchOpen = regexp.MustCompile(`(?i)^\s*<FilesMatch\s+["']?[^"'>]*\\\.(php|phtml|ph[2-7])[^"'>]*["']?\s*>`)
 	reHeaderSetAdd   = regexp.MustCompile(`(?i)^\s*Header\s+(set|add)\s+([A-Za-z0-9_-]+)`)
 	reErrorDocument  = regexp.MustCompile(`(?i)^[\t ]*ErrorDocument[\t ]+\d+[\t ]+["']?(https?://\S+)`)
@@ -1469,11 +1469,16 @@ func uaCloakConds(group []string) int {
 func detectSpamRedirect(content []byte, _ string) []htaccessMatch {
 	var out []htaccessMatch
 	for _, line := range htaccessLogicalByteLines(content) {
-		m := reSpamRedirect.FindStringSubmatch(line.text)
-		if m == nil || !slices.ContainsFunc(redirectHosts(m[1]), hostOnSpamTLD) {
+		if htaccessDirectiveName(line.text) != "rewriterule" {
 			continue
 		}
-		out = append(out, logicalLineMatch(line, m[0]))
+		_, rest := rewriteArgument(line.text)
+		_, rest = rewriteArgument(rest)
+		target, rest := rewriteArgument(rest)
+		if !reHTTPTarget.MatchString(target) || !slices.ContainsFunc(redirectHosts(target), hostOnSpamTLD) {
+			continue
+		}
+		out = append(out, logicalLineMatch(line, strings.TrimSuffix(line.text, rest)))
 	}
 	return out
 }

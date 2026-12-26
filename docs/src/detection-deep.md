@@ -1517,7 +1517,7 @@ Prepend and append targets:
 - Apache quoting and flag separators are not part of the target.
 - Harmless prepend settings and defensive rewrite patterns are not reported.
 
-Redirect checks read quoted rewrite patterns and distinguish punctuation in user information from the destination host.
+Redirect checks read rewrite patterns with quotes or escaped spaces and distinguish punctuation in user information from the destination host.
 
 Handler mappings:
 
