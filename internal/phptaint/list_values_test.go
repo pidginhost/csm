@@ -34,6 +34,7 @@ func TestListValues(t *testing.T) {
 		"computed property":          {`class C {public $a; function get(){return $this->a;} function run(){ $n='a'; [$this->$n]=[FETCH]; eval($this->get()); }} (new C)->run();`, "$this", false},
 		"computed list write":        {`$x=['']; $o=new stdClass; [&$o->a]=$x; $name='a'; [$o->$name]=[FETCH]; eval($x[0]);`, "$x", false},
 		"computed reference write":   {`$x=['']; $o=new stdClass; [&$o->a]=$x; $name='a'; $o->$name=FETCH; eval($x[0]);`, "$x", false},
+		"computed alias write":       {`$x=['']; $o=new stdClass; [&$o->a]=$x; $name='a'; $r=&$o->$name; $r=FETCH; eval($x[0]);`, "$x", false},
 		"call argument":              {`function f($a){return $a[0];} $x=[FETCH]; eval(f([$a]=$x));`, "$x", false},
 		"assigned cast":              {`$o=new stdClass; $o->a=FETCH; $x=['a'=>$v]=(array)$o; eval($x['a']);`, "$x", false},
 		"cast in sink":               {`$o=new stdClass; $o->a=FETCH; eval((['a'=>$v]=(array)$o)['a']);`, "$o", false},
