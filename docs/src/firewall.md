@@ -774,6 +774,8 @@ Removing one allow source preserves any other active source for that address. Th
 
 Every 10 minutes, CSM removes expired temporary allows and timed range blocks from the firewall. Other firewall changes in between do not affect this.
 
+While `cloudflare.enabled` is on, a firewall restart or reload keeps the Cloudflare ranges in place. At startup, CSM accepts the last downloaded ranges until the first refresh completes.
+
 ### How ranges are merged
 
 CSM merges overlapping, nested, duplicate and adjacent ranges for the kernel, including IPv4 and IPv6 ranges ending at the last address. This applies to the infrastructure, country, Cloudflare, DoS exemption and blocked subnet sets.

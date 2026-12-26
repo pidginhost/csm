@@ -228,6 +228,12 @@ func (d *Daemon) prepareFirewall(effectiveFirewall *firewall.FirewallConfig, ops
 	// so ProviderNets() always returns the cached or embedded snapshot here.
 	engine.SetDOSExemptProviderNets(mailranges.ProviderNets())
 
+	// The first refresh runs after Apply and waits on the network. The cached
+	// ranges keep Cloudflare edges accepted until then.
+	if d.cfg.Cloudflare.Enabled {
+		engine.SetCloudflareRanges(firewall.LoadCFState(d.cfg.StatePath))
+	}
+
 	// Apply is itself a mutation and refuses pending actions. Recover first,
 	// retaining the boundary for operator resolution even if Apply fails.
 	d.fwActions, _ = any(engine).(firewallActionBoundary)

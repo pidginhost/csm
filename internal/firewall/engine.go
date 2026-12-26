@@ -119,6 +119,10 @@ type Engine struct {
 	setCFWhitelist  *nftables.Set // IPv4
 	setCFWhitelist6 *nftables.Set // IPv6
 
+	// cloudflare4 and cloudflare6 are the ranges createSets puts back when
+	// Apply rebuilds the table. Guarded by mu.
+	cloudflare4, cloudflare6 []string
+
 	// DoS-exempt ranges (interval sets for CIDR matching).
 	// Sources in these sets bypass per-IP rate-limit / conn-limit / port-flood
 	// rules. setDOSExempt6 is nil when IPv6 is disabled.
@@ -937,6 +941,9 @@ func (e *Engine) createSets() error {
 	}
 	if err := e.conn.AddSet(e.setCFWhitelist6, nil); err != nil {
 		return fmt.Errorf("cf_whitelist6 set: %w", err)
+	}
+	if err := e.fillCloudflareSets(e.cloudflare4, e.cloudflare6); err != nil {
+		return err
 	}
 
 	// Country-blocked IPs set (interval for CIDR ranges). The replaced table
