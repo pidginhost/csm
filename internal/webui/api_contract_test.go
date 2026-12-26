@@ -56,6 +56,7 @@ func TestAPIStatusCarriesHealthSnapshotContract(t *testing.T) {
 			DryRunBlocks:                  3,
 			ChallengeEnabled:              true,
 			ChallengePending:              2,
+			ChallengeMapError:             "fixture map write failure",
 			FirewallEnabled:               true,
 			FirewallStartupError:          "fixture apply failure",
 			FirewallRulesLeft:             true,

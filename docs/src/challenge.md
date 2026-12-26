@@ -430,6 +430,8 @@ That matters because Apache and LSWS validate the map at config-parse time and N
 
 CSM rewrites the Nginx include on challenge-list changes and reloads Nginx only when the file content changes.
 
+If CSM cannot write a map, for example on a full disk, listed visitors may not see the challenge. CSM logs the failure and retries every minute. Until a retry succeeds, `csm doctor` fails its `challenge maps` check and `automation.challenge_map_error` in `csm status --json` carries the reason. Timeout blocks still apply during that time.
+
 ### Peer log commands
 
 The [web peer log](detection-realtime.md#web-peer-log-and-forged-client-addresses) has its own verbs: `csm webserver-integration peer-log install`, `status` and `remove`. They need no challenge settings.

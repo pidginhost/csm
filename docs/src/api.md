@@ -376,6 +376,10 @@ These findings are separate from queue health. A command that completed with a r
 
 This window is separate from the Web UI configuration rollback timer.
 
+### Challenge map errors
+
+`automation.challenge_map_error` says why CSM could not write the challenge list for the web server. It is absent when the maps are current. See [Map files](challenge.md#map-files).
+
 ### Rules left by a disabled firewall
 
 `automation.firewall_rules_left` is true when the firewall is disabled but rules from an earlier run are still enforcing. `automation.firewall_rules_left_error` says why CSM could not tell. Both are absent otherwise. See [Turning it off](firewall.md#turning-it-off).

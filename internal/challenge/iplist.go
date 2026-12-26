@@ -83,7 +83,12 @@ type IPList struct {
 	path        string
 	nginxPath   string
 	nginxReload func() error
-	ips         map[string]challengeEntry
+	// mapErr is why the last map write failed; maintenance retries until nil.
+	mapErr error
+	// nginxReloadOwed marks a failed Nginx map write: the file may have
+	// changed anyway, so the retry reloads even when it finds it current.
+	nginxReloadOwed bool
+	ips             map[string]challengeEntry
 	// passes holds when each address last passed a challenge.
 	passes        map[string]time.Time
 	passStore     PassStore
@@ -351,7 +356,7 @@ func (l *IPList) ExpiredEntries() []ExpiredEntry {
 		}
 	}
 	var changed bool
-	if removed {
+	if removed || l.mapErr != nil {
 		changed = l.flush()
 	}
 	reload := l.nginxReload
@@ -381,9 +386,17 @@ func (l *IPList) CleanExpired() {
 	_ = l.ExpiredEntries()
 }
 
-// flush writes the IP list to disk in each configured webserver format.
-// The caller must hold l.mu. It returns true when the Nginx include
-// changed and needs a reload.
+// MapError reports why the webserver maps are stale, or nil when they are
+// current. While it is set, a listed visitor may never see the challenge.
+func (l *IPList) MapError() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.mapErr
+}
+
+// flush writes the IP list to disk in each configured webserver format and
+// keeps a failure in l.mapErr. The caller must hold l.mu. It returns true
+// when the Nginx include changed and needs a reload.
 func (l *IPList) flush() bool {
 	ips := sortedIPKeys(l.ips)
 
@@ -393,14 +406,24 @@ func (l *IPList) flush() bool {
 	for _, ip := range ips {
 		fmt.Fprintf(&sb, "%s challenge\n", ip)
 	}
-	if err := writeMapFile(l.path, []byte(sb.String())); err != nil {
-		return false
+	err := writeMapFile(l.path, []byte(sb.String()))
+	reload := false
+	if strings.TrimSpace(l.nginxPath) != "" {
+		var nginxErr error
+		reload, nginxErr = l.flushNginx(ips)
+		err = errors.Join(err, nginxErr)
 	}
-
-	if strings.TrimSpace(l.nginxPath) == "" {
-		return false
+	// Log the change of state only: retries repeat every minute.
+	if err != nil && l.mapErr == nil {
+		fmt.Fprintf(os.Stderr, "challenge: web server map not written, listed visitors may not be challenged: %v\n", err)
+	} else if err == nil && l.mapErr != nil {
+		fmt.Fprintln(os.Stderr, "challenge: web server maps are current again")
 	}
+	l.mapErr = err
+	return reload
+}
 
+func (l *IPList) flushNginx(ips []string) (bool, error) {
 	var nginx strings.Builder
 	nginx.WriteString("# CSM Challenge IP list - auto-generated, do not edit\n")
 	nginx.WriteString("# Format: IP 1; (for Nginx map include)\n")
@@ -408,7 +431,9 @@ func (l *IPList) flush() bool {
 		fmt.Fprintf(&nginx, "%s 1;\n", ip)
 	}
 	changed, err := writeMapFileIfChanged(l.nginxPath, []byte(nginx.String()))
-	return err == nil && changed
+	reload := err == nil && (changed || l.nginxReloadOwed)
+	l.nginxReloadOwed = err != nil
+	return reload, err
 }
 
 func sortedIPKeys(ips map[string]challengeEntry) []string {

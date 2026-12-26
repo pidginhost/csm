@@ -400,3 +400,101 @@ func TestIPListLiftCentralRecordsNoPass(t *testing.T) {
 		t.Fatalf("passes = %v, stored = %v, want none", passes, store.puts)
 	}
 }
+
+// A map that cannot be written leaves a listed visitor unchallenged. The
+// other map must still be written, the failure must be visible, and the next
+// maintenance pass must retry even when nothing expired.
+func TestIPListRetriesFailedMapWrites(t *testing.T) {
+	const ip = "203.0.113.5"
+	for _, failing := range []string{"rewrite", "nginx"} {
+		t.Run(failing, func(t *testing.T) {
+			dir := t.TempDir()
+			paths := map[string]string{
+				"rewrite": filepath.Join(dir, "rewrite", "ips.txt"),
+				"nginx":   filepath.Join(dir, "nginx", "ips.map"),
+			}
+			l := NewIPList(paths["rewrite"])
+			reloads := 0
+			l.SetNginxMap(paths["nginx"], func() error { reloads++; return nil })
+			if err := l.MapError(); err != nil {
+				t.Fatalf("healthy maps report %v", err)
+			}
+
+			// A file in place of the directory fails the write for root too.
+			broken := filepath.Dir(paths[failing])
+			if err := os.RemoveAll(broken); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(broken, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			l.Add(ip, "test", time.Hour)
+			if err := l.MapError(); err == nil {
+				t.Error("failed map write is not reported")
+			}
+			for name, path := range paths {
+				data, _ := os.ReadFile(path)
+				if listed := strings.Contains(string(data), ip); listed != (name != failing) {
+					t.Errorf("%s map lists the address = %v", name, listed)
+				}
+			}
+
+			if err := os.Remove(broken); err != nil {
+				t.Fatal(err)
+			}
+			if expired := l.ExpiredEntries(); len(expired) != 0 {
+				t.Fatalf("live entry expired: %+v", expired)
+			}
+			if err := l.MapError(); err != nil {
+				t.Errorf("repaired map still reports %v", err)
+			}
+			for name, path := range paths {
+				if data, _ := os.ReadFile(path); !strings.Contains(string(data), ip) {
+					t.Errorf("%s map misses the address after the retry", name)
+				}
+			}
+			if reloads != 2 {
+				t.Errorf("nginx reloads = %d, want 2: the first map and the new address", reloads)
+			}
+		})
+	}
+}
+
+// A write can replace the file and still fail. The retry then finds the map
+// current, and Nginx has not loaded it yet.
+func TestIPListReloadsNginxAfterAFailedWriteThatLanded(t *testing.T) {
+	dir := t.TempDir()
+	nginxMap := filepath.Join(dir, "nginx", "ips.map")
+	l := NewIPList(filepath.Join(dir, "ips.txt"))
+	reloads := 0
+	l.SetNginxMap(nginxMap, func() error { reloads++; return nil })
+	l.Add("203.0.113.5", "test", time.Hour)
+	landed, err := os.ReadFile(nginxMap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.Remove("203.0.113.5")
+	reloads = 0
+
+	if err := os.RemoveAll(filepath.Dir(nginxMap)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Dir(nginxMap), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l.Add("203.0.113.5", "test", time.Hour)
+	if err := os.Remove(filepath.Dir(nginxMap)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Dir(nginxMap), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(nginxMap, landed, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	l.ExpiredEntries()
+	l.ExpiredEntries()
+	if reloads != 1 {
+		t.Fatalf("nginx reloads = %d, want 1", reloads)
+	}
+}

@@ -285,6 +285,9 @@ func (d *Daemon) AutomationStatus() health.AutomationStatus {
 	}
 	if d.ipList != nil {
 		out.ChallengePending = d.ipList.Count()
+		if err := d.ipList.MapError(); err != nil {
+			out.ChallengeMapError = err.Error()
+		}
 	}
 	out.ChallengeEscalated = checks.ChallengeEscalatedCount(firewall.BlockOutcomeLive)
 	out.ChallengePassed = challenge.PassedCount()

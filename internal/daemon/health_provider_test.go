@@ -1,9 +1,13 @@
 package daemon
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/pidginhost/csm/internal/bpf"
+	"github.com/pidginhost/csm/internal/challenge"
 	"github.com/pidginhost/csm/internal/config"
 )
 
@@ -34,5 +38,23 @@ func TestBPFEnforcementActiveRequiresBPFConnectionBackend(t *testing.T) {
 	bpf.SetActive("connection_tracker", bpf.BackendBPF)
 	if !d.BPFEnforcementActive() {
 		t.Fatal("BPF runtime backend with enabled gate should report active")
+	}
+}
+
+func TestAutomationStatusReportsChallengeMapError(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "maps")
+	d := &Daemon{cfg: &config.Config{}, ipList: challenge.NewIPList(filepath.Join(dir, "challenge_ips.txt"))}
+	if got := d.AutomationStatus().ChallengeMapError; got != "" {
+		t.Fatalf("current maps report %q", got)
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.ipList.Add("203.0.113.5", "test", time.Hour)
+	if d.AutomationStatus().ChallengeMapError == "" {
+		t.Fatal("a failed map write is missing from the status")
 	}
 }
