@@ -646,6 +646,7 @@ A site's owner can name any database in `wp-config.php`. Before cleanup or previ
 - Some objects defined by an administrator require administrator access to back up or drop. CSM runs both steps as administrator and stops if the configured server address changes after the login check.
 - The server must check the password. CSM requires direct grants on the database. It refuses overlapping grant patterns, active roles, proxy logins and user names containing a single quote, backslash or `@`.
 - Option cleanup needs SELECT, INSERT and UPDATE. Session revocation needs SELECT and UPDATE. Spam removal needs SELECT and DELETE.
+- `--demote` changes the user's role on the main site and on every site of a WordPress network. If the database holds no role for the user, or refuses a change, the command fails and says that the sessions were revoked.
 - Dropping a trigger needs TRIGGER, dropping an event needs EVENT and dropping a procedure or function needs ALTER ROUTINE.
 - If the password in `wp-config.php` is out of date, correct it there and run the command again.
 

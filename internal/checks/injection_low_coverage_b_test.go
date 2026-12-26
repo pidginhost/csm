@@ -2,15 +2,18 @@ package checks
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/mysqlclient"
 )
 
 // wpConfigFixture creates a mock that resolves a WP config for an account.
@@ -380,6 +383,58 @@ $table_prefix = 'wp_';
 	}
 	if !foundDemote {
 		t.Errorf("expected demotion detail, details: %v", result.Details)
+	}
+}
+
+func TestDBRevokeUser_DemotesEverySiteOfTheNetwork(t *testing.T) {
+	withMockOS(t, wpConfigFixture(t, "alice",
+		"<?php define('DB_NAME','alice_wp'); define('DB_USER','site'); define('DB_PASSWORD','p'); $table_prefix='wp_';"))
+	withSiteLogin(t, nil)
+	for _, tc := range []struct {
+		name       string
+		keys, want []string
+		failAt     string
+		success    bool
+	}{
+		{"every blog", []string{"wp_capabilities", "wp_2_capabilities"}, []string{"wp_capabilities", "wp_2_capabilities"}, "", true},
+		{"plugin key first", []string{"acme_extra_capabilities", "wp_capabilities", "wp_x_capabilities"}, []string{"wp_capabilities"}, "", true},
+		{"site of another prefix", []string{"wpshop_capabilities", "xwp_capabilities"}, nil, "", false},
+		{"no role", nil, nil, "", false},
+		{"one blog refused", []string{"wp_capabilities", "wp_2_capabilities"}, []string{"wp_capabilities"}, "wp_2_capabilities", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mysqlclient.SetPerAccountQueryForTest(func(_ context.Context, _ mysqlclient.Creds, query string, _ ...any) ([]string, error) {
+				switch {
+				case strings.HasPrefix(query, "SELECT user_login"):
+					return []string{"editor\te@example.com"}, nil
+				case strings.HasPrefix(query, "SELECT meta_key"):
+					return tc.keys, nil
+				}
+				return nil, nil
+			})
+			t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
+			var demoted []string
+			withOptionExec(t, func(_ string, args []any) (int64, error) {
+				if len(args) == 0 {
+					return 1, nil
+				}
+				if args[0] == tc.failAt {
+					return 0, errors.New("write refused")
+				}
+				demoted = append(demoted, args[0].(string))
+				return 1, nil
+			})
+			res := DBRevokeUser("alice", 1, true, false)
+			if !slices.Equal(demoted, tc.want) || res.Success != tc.success {
+				t.Fatalf("demoted %q, want %q; result %+v", demoted, tc.want, res)
+			}
+			if notes := strings.Count(strings.Join(res.Details, "\n"), "Demoted to subscriber role"); notes != len(tc.want) {
+				t.Errorf("details report %d demotions, want %d: %q", notes, len(tc.want), res.Details)
+			}
+			if !tc.success && !strings.Contains(res.Message, "sessions were revoked") {
+				t.Errorf("message does not say what was done: %q", res.Message)
+			}
+		})
 	}
 }
 
