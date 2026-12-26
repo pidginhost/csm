@@ -30,7 +30,11 @@ var pluginNoticeSinkOptions = map[string]string{
 // executableMarkupRe matches markup that runs code when a notice is rendered.
 // Notice sinks legitimately carry layout markup -- LiteSpeed writes its own
 // errors as a styled div -- so only the executing constructs count.
-var executableMarkupRe = regexp.MustCompile(`(?i)<script[\s>]|<iframe[\s>]|javascript:|\bon(?:error|load|click|mouseover)\s*=|eval\s*\(\s*atob`)
+var executableMarkupRe = regexp.MustCompile(`(?i)<script[\s/>]|<iframe[\s>]|javascript:|\bon(?:error|load|click|mouseover)\s*=|eval\s*\(\s*atob`)
+
+func noticeExecutableMarker(value string) string {
+	return executableMarkupRe.FindString(decodeStoredMarkup(unescapeStoredSlashes(value)))
+}
 
 const maxPluginNoticeBytes = 65536
 
@@ -88,8 +92,7 @@ func pluginNoticeInjectionFinding(user string, creds wpDBCreds, prefix, option, 
 	if !ok {
 		return nil
 	}
-	decoded := unescapeStoredSlashes(value)
-	marker := executableMarkupRe.FindString(decoded)
+	marker := noticeExecutableMarker(value)
 	if marker == "" {
 		return nil
 	}
@@ -102,7 +105,7 @@ func pluginNoticeInjectionFinding(user string, creds wpDBCreds, prefix, option, 
 		detail = append(detail, fmt.Sprintf("Script host: %s", strings.Join(hosts, ", ")))
 	}
 	detail = append(detail,
-		fmt.Sprintf("Content preview: %s", truncateDB(decoded, 200)),
+		fmt.Sprintf("Content preview: %s", truncateDB(unescapeStoredSlashes(value), 200)),
 		"This option holds plugin state, not site content. WordPress prints it in the dashboard, so the code runs for the next administrator who opens it.")
 
 	return &alert.Finding{

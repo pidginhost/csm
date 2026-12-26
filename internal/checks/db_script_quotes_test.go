@@ -1,7 +1,9 @@
 package checks
 
 import (
+	"context"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -18,6 +20,10 @@ var storedLoaders = map[string]string{
 	"escaped single quotes":      `s='<script src=\'https://loader.example.tk/a.js\'></script>'`,
 	"nested JSON":                `{"a":"{\"html\":\"<script src=\\\"https:\\\/\\\/loader.example.tk\\\/a.js\\\"><\\\/script>\"}"}`,
 	"line break in the tag":      `{"html":"<script\n\tasync\n\tsrc=\"https:\/\/loader.example.tk\/a.js\"><\/script>"}`,
+	"escaped path in quotes":     `{"html":"<script src=\"\/loader.example.tk\/a.js\"><\/script>"}`,
+	"line break inside scheme":   `{"html":"<script src=\"ht\ntps:\/\/loader.example.tk\/a.js\"><\/script>"}`,
+	"tab inside host":            `{"html":"<script src=\"https:\/\/load\ter.example.tk\/a.js\"><\/script>"}`,
+	"escaped tag separator":      `<script\/src=\"https&#58;\/\/loader.example.tk\/a.js\"><\/script>`,
 	"bracket in a value":         `{"html":"<script data-x=\"a>b\" src=\"https:\/\/loader.example.tk\/a.js\"><\/script>"}`,
 	"entity in the address":      `{"html":"<script src=\"https&#58;\/\/loader.example.tk\/a.js\"><\/script>"}`,
 	"trusted data-src beside it": `{"html":"<script src=\"https:\/\/loader.example.tk\/a.js\" data-src=\"https:\/\/www.google.com\/a.js\"><\/script>"}`,
@@ -31,7 +37,7 @@ var storedLoaders = map[string]string{
 func TestStoredLoadersAreFound(t *testing.T) {
 	for name, content := range storedLoaders {
 		t.Run(name, func(t *testing.T) {
-			// Options reach the matcher as batch output, posts as stored.
+			// Reserializing a value can double its backslashes.
 			for form, value := range map[string]string{"stored": content, "batch output": batchEscape(content)} {
 				if got := extractMaliciousScriptURL(value); !strings.Contains(got, "loader.example.tk") {
 					t.Errorf("%s: found %q", form, got)
@@ -52,6 +58,8 @@ func TestEscapedSlashBeforeAHost(t *testing.T) {
 		`\/loader.example.tk\/a.js`:   true,
 		`\/\/loader.example.tk\/a.js`: true,
 		`\/203.0.113.9\/a.js`:         true,
+		`\/[2001:db8::1]\/a.js`:       true,
+		`\/example.workers.dev\/a.js`: true,
 		`\/wp-content\/a.js`:          false,
 		`\/dev\/a.js`:                 false,
 		`\/jquery.min.js`:             false,
@@ -220,5 +228,115 @@ func TestScriptsReadForTheFirstTimeAreNotNew(t *testing.T) {
 	rows = append(rows, later)
 	if got := scan(); len(got) != 1 || got[0] != "db_options_new_external_script later.example.com" {
 		t.Errorf("new escaped loader: %q", got)
+	}
+}
+
+func TestStoredScriptAddresses(t *testing.T) {
+	const private = `<script src='\/example.workers.dev\/a.js'></script>`
+	if got := extractMaliciousScriptURL(private); !strings.Contains(got, "example.workers.dev") || !hasMaliciousExternalScriptInPost(private) {
+		t.Errorf("private suffix: %q", got)
+	}
+	if _, refusal := cleanOptionValue("widget_text", private+`<script src="`+loader+`"></script>`); refusal == "" {
+		t.Error("accepted a partial cleanup")
+	}
+	const literal = `<script src="\\news.example.tk\a.js"></script>`
+	if got := extractMaliciousScriptURL(literal); !strings.Contains(got, "news.example.tk") || !hasMaliciousExternalScriptInPost(literal) {
+		t.Errorf("literal backslashes: %q", got)
+	}
+}
+
+func TestStoredScriptWhitespaceIsNotAHost(t *testing.T) {
+	for value, want := range map[string][]string{
+		`{"html":"<script src=\\n\\\"\\\/wp-includes\\\/a.js\\\"><\\\/script>"}`: nil,
+		`{"html":"<script src='\\r\\n\\\/wp-content\\\/a.js'><\\\/script>"}`:     nil,
+		`{"html":"<script src='https://cdn.example.com'\n async></script>"}`:     {"cdn.example.com"},
+		`{"html":"<script src=https://cdn.example.com\n async></script>"}`:       {"cdn.example.com"},
+		`{"html":"<script src=\"https://cdn\n.example.com/a.js\"></script>"}`:    {"cdn.example.com"},
+		`{"html":"<script src='https://cdn\n.example.com/a.js'></script>"}`:      {"cdn.example.com"},
+	} {
+		if got := extractMaliciousScriptURL(value); got != "" || hasMaliciousExternalScriptInPost(value) {
+			t.Errorf("%s: unexpected %q", value, got)
+		}
+		if hosts := externalScriptHosts(value); !slices.Equal(hosts, want) {
+			t.Errorf("%s: hosts %q, want %q", value, hosts, want)
+		}
+	}
+}
+
+func TestStoredScriptNoticeWithEscapedWhitespace(t *testing.T) {
+	const option = "litespeed.cdn_setup._summary"
+	for _, value := range []string{
+		`{"html":"<script\nsrc=\"https:\/\/cdn.example.com\/a.js\"><\/script>"}`,
+		`{"html":"<script\/src=\"https:\/\/cdn.example.com\/a.js\"><\/script>"}`,
+	} {
+		if pluginNoticeInjectionFinding("alice", wpDBCreds{}, "wp_", option, value) == nil {
+			t.Errorf("missed script in a notice: %s", value)
+		}
+		if _, refusal := cleanOptionValue(option, value+`<script src="`+loader+`"></script>`); refusal == "" {
+			t.Errorf("accepted a partial notice cleanup: %s", value)
+		}
+	}
+}
+
+func TestStoredScriptInventoryUpgrade(t *testing.T) {
+	creds := wpDBCreds{dbName: "alice_wp"}
+	for _, site := range []string{dbContentDedupKey("alice", creds, "wp_"), externalScriptSiteKey(creds.dbName, "wp_")} {
+		t.Run(site, func(t *testing.T) {
+			rows := []string{"<script src=\n'https://old.example.com/a.js'></script>" + `<script src="https://new.example.com/a.js"></script>`}
+			scan := optionScan(t, &rows)
+			useEarlierScriptInventory(t, site)
+			if got := scan(); !slices.Equal(got, []string{"db_options_new_external_script new.example.com"}) {
+				t.Errorf("upgrade: %q", got)
+			}
+			rows = append(rows, `<script src=\"https://later.example.com/a.js\"></script>`)
+			if got := scan(); !slices.Equal(got, []string{"db_options_new_external_script later.example.com"}) {
+				t.Errorf("second scan: %q", got)
+			}
+		})
+	}
+}
+
+func TestStoredScriptInventoryAfterFailedSVGQuery(t *testing.T) {
+	creds := wpDBCreds{dbName: "alice_wp"}
+	site := dbContentDedupKey("alice", creds, "wp_")
+	useEarlierScriptInventory(t, site)
+	db := store.Global()
+	previous := runMySQLQuery
+	t.Cleanup(func() { runMySQLQuery = previous })
+	var fail bool
+	runMySQLQuery = func(c wpDBCreds, q string) []string {
+		switch {
+		case strings.Contains(q, "option_value LIKE '%<script%src%'"):
+			return []string{"widget_text\t" + batchEscape(storedLoaders["escaped quotes only"])}
+		case strings.Contains(q, "option_value LIKE '%<svg%<script%href%'"):
+			if fail {
+				c.queryState.record("options", mysqlclient.ErrResultTooLarge)
+				return nil
+			}
+			return []string{"widget_svg\t" + `<svg><script href="https://old.example.com/a.js"></script></svg>`}
+		}
+		return nil
+	}
+	for _, fail = range []bool{true, false} {
+		batch := store.NewBaselineBatch(db)
+		creds.queryCtx = context.WithValue(t.Context(), baselineBatchKey{}, batch)
+		creds.queryState = new(dbQueryState)
+		got := checkWPOptions("alice", creds, "wp_")
+		if len(got) != 1 || got[0].Check != "db_options_injection" || creds.queryState.failed != fail {
+			t.Fatalf("fail=%t: %v", fail, got)
+		}
+		if db.StoredScriptsKnown(site) {
+			t.Fatal("completed before commit")
+		}
+		if err := batch.Commit(func() error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if db.StoredScriptsKnown(site) == fail {
+			t.Fatalf("fail=%t: wrong completion state", fail)
+		}
+	}
+	creds.queryCtx = t.Context()
+	if got := checkWPOptions("alice", creds, "wp_"); len(got) != 1 || got[0].Check != "db_options_injection" {
+		t.Errorf("first regular scan after baseline: %v", got)
 	}
 }

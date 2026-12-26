@@ -310,14 +310,15 @@ func sessionIPsNotice(ips []string, siteContext string, cause alert.Cause) alert
 
 // --- URL analysis ---
 
-// scriptSrcRe matches one src="..." or src=... address inside a script tag.
-// Accepts https://, http://, and protocol-relative // URLs, since real
-// attackers use all three forms to load external payloads.
+// In a quoted address the browser drops tabs and line breaks. In an
+// unquoted one they end the attribute.
+const scriptAddress = `\s*=\s*(?:["']((?:https?:)?//[^"' \f<>]+)|((?:https?:)?//[^"'\s<>]+))`
+
 var (
 	scriptTagRe = regexp.MustCompile(`(?i)<script[^>]+`)
-	scriptSrcRe = regexp.MustCompile(`(?i)src\s*=\s*["']?((?:https?:)?//[^"'\s<>]+)`)
+	scriptSrcRe = regexp.MustCompile(`(?i)src` + scriptAddress)
 	// An SVG script loads href or xlink:href. Only the whole name counts.
-	scriptHrefRe  = regexp.MustCompile(`(?i)[\s"'/](?:xlink:)?href\s*=\s*["']?((?:https?:)?//[^"'\s<>]+)`)
+	scriptHrefRe  = regexp.MustCompile(`(?i)[\s"'/](?:xlink:)?href` + scriptAddress)
 	scriptStartRe = regexp.MustCompile(`(?i)<script[\s/]`)
 	// A change of scheme can start an authority even without both slashes.
 	browserURLRe = regexp.MustCompile(`(?i)^(?:(https?:)/*|//+)([^/].*)`)
@@ -343,36 +344,48 @@ func plainScriptURLs(content string) []string {
 	return scriptURLs(content, false)
 }
 
-// scriptURLs returns the address of every src and *-src attribute, and of
-// href when asked. A lazy loader runs data-src, and a harmless one must not
-// hide the src beside it, so each address counts.
+func appendScriptAddresses(urls []string, tag string, attr *regexp.Regexp) []string {
+	for _, match := range attr.FindAllStringSubmatch(tag, -1) {
+		urls = appendScriptURL(urls, match[1]+match[2])
+	}
+	return urls
+}
+
+// scriptURLs returns the address of every src and *-src attribute. A lazy
+// loader runs data-src, and a harmless one must not hide the src beside it.
+// Earlier inventories only read src, and only the regex saw decoded slashes.
 //
 // The text is read twice. The page around a stored value decides
 // where its tags start, so the first pass takes any "<script" up to the next
 // bracket. The second reads it as a browser does, for a bracket inside a
 // quoted value and an address written with entities, spaces, line breaks or
 // backslashes.
-func scriptURLs(content string, href bool) []string {
-	tags := scriptTagRe.FindAllString(unescapeStoredSlashes(content), -1)
+func scriptURLs(content string, includeStored bool) []string {
+	plain := unescapeStoredSlashes(content)
+	tags := scriptTagRe.FindAllString(plain, -1)
 	if len(tags) == 0 {
 		return nil
 	}
 	var urls []string
 	for _, tag := range tags {
-		for _, match := range scriptSrcRe.FindAllStringSubmatch(tag, -1) {
-			urls = append(urls, match[1])
-		}
-		if !href {
-			continue
-		}
-		for _, match := range scriptHrefRe.FindAllStringSubmatch(tag, -1) {
-			urls = append(urls, match[1])
+		urls = appendScriptAddresses(urls, tag, scriptSrcRe)
+		if includeStored {
+			urls = appendScriptAddresses(urls, tag, scriptHrefRe)
 		}
 	}
 
-	// Stored fragments need not form a single HTML document. Tokenize
-	// each opening tag independently, on the original bytes: a literal
-	// backslash followed by a slash can itself introduce a host.
+	// A stored slash may separate the tag name from its attributes.
+	// Keep the original reading too: a backslash followed by a slash
+	// can itself introduce a host.
+	if includeStored && plain != content {
+		urls = appendScriptTags(urls, plain, true)
+	}
+	return appendScriptTags(urls, content, includeStored)
+}
+
+// Stored fragments need not form a single HTML document. Tokenize each
+// opening tag independently.
+func appendScriptTags(urls []string, content string, href bool) []string {
 	starts := scriptStartRe.FindAllStringIndex(content, -1)
 	consumed := 0
 	for i, start := range starts {
@@ -400,35 +413,38 @@ func scriptURLs(content string, href bool) []string {
 			if !strings.HasSuffix(name, "src") && (!href || name != "href" && name != "xlink:href") {
 				continue
 			}
-			// The quote belongs to the text the tag is stored in.
-			if escapedQuoteRe.Match(value) {
-				continue
-			}
-			address := strings.TrimFunc(browserURLReplacer.Replace(string(value)), func(r rune) bool { return r <= ' ' })
-			escapedPath := escapedPathRe.MatchString(address)
-			address = strings.ReplaceAll(address, `\`, "/")
-			if match := browserURLRe.FindStringSubmatch(address); match != nil {
-				// Spaces can occur before the @ in user info. Check the
-				// host itself before treating this as an external loader.
-				host := authorityHost(match[2])
-				if strings.ContainsAny(host, " \f") {
-					continue
-				}
-				// In stored text this is a path on the site itself. A
-				// browser that gets it as it is reads a host.
-				if escapedPath && !isPublicHost(host) {
-					continue
-				}
-				// Without the page scheme these can also be relative paths.
-				// Only infer a missing separator for an apparent hostname.
-				if !strings.HasPrefix(address[len(match[1]):], "//") && !strings.Contains(host, ".") {
-					continue
-				}
-				urls = append(urls, match[1]+"//"+match[2])
-			}
+			urls = appendScriptURL(urls, string(value))
 		}
 	}
 	return urls
+}
+
+func appendScriptURL(urls []string, value string) []string {
+	address := strings.TrimFunc(browserURLReplacer.Replace(value), func(r rune) bool { return r <= ' ' })
+	if escapedQuoteRe.MatchString(address) {
+		return urls
+	}
+	normalized := strings.ReplaceAll(address, `\`, "/")
+	match := browserURLRe.FindStringSubmatch(normalized)
+	if match == nil {
+		return urls
+	}
+	// Spaces can occur before the @ in user info. Check the host itself.
+	host := authorityHost(match[2])
+	if strings.ContainsAny(host, " \f") {
+		return urls
+	}
+	// Stored paths and line breaks can look like a network address or
+	// cut a host short. Keep the literal reading for real public hosts.
+	if strings.Contains(address, `\`) && ambiguousHostRe.MatchString(address) && !isPublicHost(host) {
+		return urls
+	}
+	// Without the page scheme these can also be relative paths.
+	// Only infer a missing separator for an apparent hostname.
+	if !strings.HasPrefix(normalized[len(match[1]):], "//") && !strings.Contains(host, ".") {
+		return urls
+	}
+	return append(urls, match[1]+"//"+match[2])
 }
 
 // escapedSlashRe matches a forward slash behind one or more backslashes, the
@@ -447,9 +463,10 @@ func unescapeStoredSlashes(value string) string {
 }
 
 var (
-	escapedPathRe   = regexp.MustCompile(`^\\+/[^/\\]`)
+	// Only escapes in or next to the authority can affect the host.
+	ambiguousHostRe = regexp.MustCompile(`^(?:\\+/[^/\\]|\\+[nrt]|(?i:https?:)?[/\\]+[^/\\?#]*\\[nrt])`)
 	escapedQuoteRe  = regexp.MustCompile(`^\\+["']`)
-	storedEscapesRe = regexp.MustCompile(`\\+["'/nrt]`)
+	storedEscapesRe = regexp.MustCompile(`\\+["'nrt]`)
 )
 
 // isPublicHost rejects folder and file names, such as "dev" or "app.min.js".
@@ -458,21 +475,28 @@ func isPublicHost(host string) bool {
 		return true
 	}
 	suffix, icann := publicsuffix.PublicSuffix(host)
-	return icann && suffix != host
+	// A private suffix is also listed. Only an unknown TLD falls back
+	// to a single non-ICANN label.
+	return suffix != host && (icann || strings.Contains(suffix, "."))
 }
 
-// decodeStoredMarkup undoes the escaping of quotes, slashes and white space at
-// any depth, since a value can be JSON inside JSON. The result is only read:
-// it is not the stored value.
+// Leave slashes for scriptURLs, which checks both readings of a leading
+// escaped slash. Quotes and whitespace can be escaped at any JSON depth.
 func decodeStoredMarkup(value string) string {
 	if !strings.Contains(value, `\`) {
 		return value
 	}
 	return storedEscapesRe.ReplaceAllStringFunc(value, func(escape string) string {
-		if last := escape[len(escape)-1:]; !strings.Contains("nrt", last) {
+		switch last := escape[len(escape)-1:]; last {
+		case "n":
+			return "\n"
+		case "r":
+			return "\r"
+		case "t":
+			return "\t"
+		default:
 			return last
 		}
-		return " "
 	})
 }
 
@@ -792,7 +816,7 @@ func optionInjectionRemains(option, value string) bool {
 		return true
 	}
 	_, sink := pluginNoticeSinkOptions[strings.ToLower(strings.TrimSpace(option))]
-	return sink && executableMarkupRe.MatchString(unescapeStoredSlashes(value))
+	return sink && noticeExecutableMarker(value) != ""
 }
 
 // --- Script removal ---

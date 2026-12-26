@@ -3,7 +3,6 @@ package checks
 import (
 	"fmt"
 	"net/url"
-	"slices"
 	"strings"
 	"time"
 
@@ -60,12 +59,17 @@ func ordinaryScriptHosts(urls []string) []string {
 func newExternalScriptFindings(user string, creds wpDBCreds, prefix, option, value string, storedKnown bool, firstSeen func(option, host string) bool) []alert.Finding {
 	var findings []alert.Finding
 	content := mysqlclient.BatchUnescape(value)
-	var plain []string
+	var plain map[string]bool
 	if !storedKnown {
-		plain = ordinaryScriptHosts(plainScriptURLs(content))
+		// Earlier scans matched batch output. Even literal newlines
+		// between src and its value were still escaped at that point.
+		plain = make(map[string]bool)
+		for _, host := range ordinaryScriptHosts(plainScriptURLs(value)) {
+			plain[host] = true
+		}
 	}
 	for _, host := range externalScriptHosts(content) {
-		if !firstSeen(option, host) || !storedKnown && !slices.Contains(plain, host) {
+		if !firstSeen(option, host) || !storedKnown && !plain[host] {
 			continue
 		}
 		findings = append(findings, alert.Finding{
