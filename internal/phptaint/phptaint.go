@@ -283,8 +283,8 @@ func incomplete(err error) Report {
 }
 
 // filePaths shares whole-file name resolution across scopes. Build the
-// definition index only for an undecided fetch or a constant in a path
-// that needs comparing. Both uses spend the same name budget.
+// definition index on demand. Fetches, path comparisons and implicit
+// iterator calls share the same name budget.
 type filePaths struct {
 	root  ast.Vertex
 	tree  declTree
@@ -350,6 +350,8 @@ func analyze(ctx context.Context, src []byte) Report {
 		return Report{Status: StatusCanceled, Reason: err.Error()}
 	}
 	paths := filePaths{root: root, tree: tree, calls: newResolvedCallIndex(all)}
+	all.iterators = paths.iterators(all)
+	paths.calls.iterators = all.iterators
 	paths.checkComparisons(src, all)
 	// gap is a limit reached while following paths. The rest of the analysis
 	// does not need them, so it goes on and may still prove a flow.
@@ -363,7 +365,7 @@ func analyze(ctx context.Context, src []byte) Report {
 	}
 	all.fetches = resolved.returned
 	all.helperTargets = resolved.targets
-	if len(all.fileWrites) == 0 {
+	if len(all.fileWrites) == 0 && len(all.iterators) == 0 {
 		paths.index = nil
 	}
 

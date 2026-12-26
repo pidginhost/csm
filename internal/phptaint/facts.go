@@ -90,13 +90,16 @@ type callSite struct {
 // scopeFacts is everything the taint pass needs from one lexical scope.
 // Collection is one pass; the analysis reads it repeatedly.
 type scopeFacts struct {
-	assigns    []*ast.ExprAssign
-	references []*ast.ExprAssignReference
-	concats    []*ast.ExprAssignConcat
-	loops      []*ast.StmtForeach
-	returns    []*ast.StmtReturn // and what a generator yields
-	funcs      []*ast.StmtFunction
-	methods    []*ast.StmtClassMethod
+	assigns     []*ast.ExprAssign
+	references  []*ast.ExprAssignReference
+	concats     []*ast.ExprAssignConcat
+	loops       []*ast.StmtForeach
+	returns     []*ast.StmtReturn
+	yields      []*ast.StmtReturn
+	yieldValues []ast.Vertex
+	delegates   []ast.Vertex
+	funcs       []*ast.StmtFunction
+	methods     []*ast.StmtClassMethod
 	// closures and arrowFuncs hold every closure and arrow function found in
 	// this scope. Both are declarations in the same sense funcs and methods
 	// are: each gets its own entry in declarationTree (so its span is
@@ -129,8 +132,10 @@ type scopeFacts struct {
 	// target. readVarNodes keys each one to the specific property it fetches
 	// (see assignedTargetKey) so a write to one property never taints a read
 	// of a different one or of the bare base object.
-	propNodes []ast.Vertex
-	writes    []ast.Vertex
+	propNodes  []ast.Vertex
+	properties map[ast.Vertex]string
+	iterators  map[*ast.StmtForeach]iteratorCall
+	writes     []ast.Vertex
 	// fetches grades the whole file's calls whose fetch path was resolved: the
 	// fetch itself, or the call to a helper that returns the content. Shared
 	// by every scope; see sourceGrades and callGrades.
@@ -704,6 +709,8 @@ type namedNodeSpan struct {
 // scope.
 type resolvedCallIndex struct {
 	functions     map[nodeSpan]*ast.ExprFunctionCall
+	properties    map[ast.Vertex]string
+	iterators     map[*ast.StmtForeach]iteratorCall
 	sites         map[nodeSpan]callSite
 	fetches       fetchGrades
 	helperTargets map[ast.Vertex]ast.Vertex
@@ -723,6 +730,8 @@ func (index resolvedCallIndex) resolve(call *ast.ExprFunctionCall) *ast.ExprFunc
 func newResolvedCallIndex(f *scopeFacts) resolvedCallIndex {
 	index := resolvedCallIndex{
 		functions:     make(map[nodeSpan]*ast.ExprFunctionCall, len(f.callNodes)),
+		properties:    f.propertyKeys(),
+		iterators:     f.iterators,
 		sites:         make(map[nodeSpan]callSite, len(f.callSites)),
 		fetches:       f.fetches,
 		helperTargets: f.helperTargets,
@@ -744,6 +753,7 @@ func newResolvedCallIndex(f *scopeFacts) resolvedCallIndex {
 func (index resolvedCallIndex) apply(f *scopeFacts) *scopeFacts {
 	out := *f
 	out.fetches = index.fetches
+	out.properties = index.properties
 	out.compared = index.compared
 	out.callNodes = append([]*ast.ExprFunctionCall(nil), f.callNodes...)
 	for i, call := range out.callNodes {
@@ -754,6 +764,14 @@ func (index resolvedCallIndex) apply(f *scopeFacts) *scopeFacts {
 		if span, ok := spanOf(call.node); ok {
 			if resolved, found := index.sites[span]; found {
 				out.callSites[i] = resolved
+			}
+		}
+	}
+	out.iterators = index.iterators
+	if len(index.iterators) > 0 {
+		for _, loop := range f.loops {
+			if it, ok := index.iterators[loop]; ok {
+				out.callSites = append(out.callSites, it.call)
 			}
 		}
 	}
@@ -1003,9 +1021,24 @@ func (f *scopeFacts) readVarNodes() []namedNodeSpan {
 
 	vars := make([]namedNodeSpan, 0, len(f.varNodes)+len(f.propNodes))
 	var reads []namedNodeSpan
+	// $this cannot itself be reassigned. Its bare taint stands for
+	// property writes. A method call reads its result and arguments,
+	// not all those properties just because $this is the receiver.
+	var receivers map[ast.Vertex]bool
+	if f.vars["this"] {
+		receivers = make(map[ast.Vertex]bool)
+		for _, c := range f.callSites {
+			switch call := c.node.(type) {
+			case *ast.ExprMethodCall:
+				receivers[unparenthesized(call.Var)] = true
+			case *ast.ExprNullsafeMethodCall:
+				receivers[unparenthesized(call.Var)] = true
+			}
+		}
+	}
 	for _, n := range f.varNodes {
 		name := varName(n.Name)
-		if name == "" || f.compared[n] {
+		if name == "" || f.compared[n] || name == "this" && receivers[n] {
 			continue
 		}
 		if span, ok := spanOf(n); ok {
@@ -1023,8 +1056,9 @@ func (f *scopeFacts) readVarNodes() []namedNodeSpan {
 	// keyed to "": the embedded base variable visited above already carries
 	// the conservative base-variable dependency for that case, via
 	// assignedTargetKey's own fallback at write time.
+	keys := f.propertyKeys()
 	for _, n := range f.propNodes {
-		key := assignedTargetKey(n)
+		key := keys[n]
 		if key == "" {
 			continue
 		}
