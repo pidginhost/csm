@@ -154,7 +154,10 @@ func TestHiddenCallableLeavesOrdinaryCodeAlone(t *testing.T) {
 // A hosting account picks the bytes, and the scan is shared by every account:
 // each shape below once cost time quadratic or worse in the file size.
 func TestIndirectCallScanStaysLinear(t *testing.T) {
-	const size = 1 << 20
+	size := 1 << 20
+	if testing.CoverMode() != "" {
+		size /= 4 // coverage counters slow the scan about 25 times
+	}
 	repeat := func(unit string) string { return strings.Repeat(unit, size/len(unit)) }
 	setup := `$d='base'.'64_decode';$s='system';`
 	for name, src := range map[string]string{
