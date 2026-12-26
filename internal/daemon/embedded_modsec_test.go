@@ -687,3 +687,25 @@ func TestModSecUserEnumerationExemptsAuthenticatedRequests(t *testing.T) {
 		t.Error("final deny link must require a missing Authorization header")
 	}
 }
+
+// The WP-Automatic, LayerSlider and Ultimate Member patches lowercased the
+// request and then looked for uppercase SQL keywords, so they never matched.
+func TestModSecLowercasedRulesHaveLowercaseOperands(t *testing.T) {
+	conf := strings.ReplaceAll(string(embeddedModSec), "\\\n", " ")
+	rules := regexp.MustCompile(`(?m)^SecRule +(?:"[^"]*"|\S+) +"((?:[^"\\]|\\.)*)" +"([^"]*)"`).FindAllStringSubmatch(conf, -1)
+	checked := 0
+	for _, rule := range rules {
+		operand, actions := rule[1], rule[2]
+		if !strings.Contains(actions, "t:lowercase") {
+			continue
+		}
+		checked++
+		literals := regexp.MustCompile(`\\.`).ReplaceAllString(operand, "")
+		if !strings.Contains(operand, "(?i)") && regexp.MustCompile(`[A-Z]`).MatchString(literals) {
+			t.Errorf("operand %q has uppercase text a lowercased value never matches", operand)
+		}
+	}
+	if checked < 7 {
+		t.Fatalf("checked %d lowercased operands, want at least 7", checked)
+	}
+}

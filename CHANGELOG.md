@@ -18,6 +18,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - The mail server no longer refuses an alert email because of the text a finding quotes.
 - Webhook and heartbeat addresses no longer appear in the log. If the log was shared, replace those addresses.
 - Syslog over UDP or a datagram socket now shortens an oversized audit event, marks the cut and keeps sending the rest.
+- The ModSecurity patches for the WP-Automatic, LayerSlider and Ultimate Member plugins now recognise more SQL injection attempts.
 
 ### Fixed
 

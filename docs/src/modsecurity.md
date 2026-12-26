@@ -186,6 +186,18 @@ The filter has these limits:
 
 Disabling rule `9900112` disables this filter for both route forms. Its helper rules only set transaction-local flags and do not block requests.
 
+### WordPress SQL injection patches
+
+Three rules refuse SQL injection against known plugin vulnerabilities. They read the query and, with `SecRequestBodyAccess On`, the form body, in any letter case.
+
+| Rule | Plugin | Request |
+|------|--------|---------|
+| `9900100` | WP-Automatic | Any file under the plugin's folder. |
+| `9900101` | LayerSlider | The popup request to `admin-ajax.php`. |
+| `9900104` | Ultimate Member | The member directory request to `admin-ajax.php`. |
+
+A popup slug such as `select-shop` and a member search for `Union College` pass. A LayerSlider slug that holds an SQL word between spaces gets a 403. These are stopgaps: update the plugin.
+
 ### PHP session upload-progress filter
 
 The PHP session upload-progress filter denies requests whose form field names contain PHP's default `PHP_SESSION_UPLOAD_PROGRESS` field name. The match is case-insensitive, so quoted spellings are covered. A custom `session.upload_progress.name` is outside this filter's coverage.

@@ -127,6 +127,52 @@ def crawler_action_cases():
     yield "no client name", "GET", actions[0], "", {}, False
 
 
+AJAX = "/wp-admin/admin-ajax.php"
+CSV = "/wp-content/plugins/wp-automatic/inc/csv.php"
+SQL_PATCHES = ("9900100", "9900101", "9900104")
+
+
+def sql_patch_probes(port, error_log):
+    popup = {"action": "ls_get_popup_markup"}
+    members = {"action": "um_get_members", "directory_id": "b9238", "page": "1", "nonce": "0123456789"}
+    cases = [(CSV, {"q": q}, "9900100") for q in (
+        "1 UNION SELECT user_pass FROM wp_users", "1 union select user_pass from wp_users", "1 uNiOn\tSeLeCt 1",
+        "select 1 INTO OUTFILE '/tmp/x'", "select LOAD_FILE('/etc/passwd')", "select 1 from INFORMATION_SCHEMA.tables")]
+    cases += [(AJAX, {**popup, key: value}, "9900101") for key, value in (
+        ("id", "1) UNION SELECT 1"), ("id", "1)/**/union/**/select/**/1"), ("id[where]", "1)and+(SELECT 6416 FROM (SELECT(SLEEP(5)))nEiK)-- vqlq"),
+        ("id[where]", "1) and (select sleep(5))"), ("id", "1;DROP TABLE wp_users"), ("id", "1;delete from wp_users"),
+        ("id", "1;update`wp_users`set user_pass=1"), ("id", "1;insert into wp_users values(1)"), ("id", "information_schema"))]
+    cases += [(AJAX, {**members, key: value}, "9900104") for key, value in (
+        ("sorting", "user_login UNION SELECT 1"), ("sorting", "user_login union/**/all/**/select 1"),
+        ("sorting", "1 /*!50000UNION*/ /*!50000SELECT*/ 1"), ("search", "x') UNION(SELECT 1)"),
+        ("sorting", "x UNION" + " " * 40000 + "SELECT 1"), ("sorting", "x ORDER BY a,b,c"), ("sorting", "x order by a,b,c"), ("sorting", "INFORMATION_SCHEMA"))]
+    # What the plugins themselves send, and visitors searching for these words.
+    cases += [(CSV, {"q": "SELECT * FROM wp_automatic_log", "auth": "0123456789abcdef"}, None)]
+    cases += [(AJAX, {**popup, "id": slug}, None) for slug in (
+        "5", "newsletter", "select-shop", "black-friday-update", "dropdown", "reunion-2026", "spring_update", "union")]
+    cases += [(AJAX, {**members, "search": text, "sorting": "user_registered_desc"}, None) for text in (
+        "", "Union College", "European Union", "credit union, select members", "Reunion", "order by phone, email")]
+    cases += [(AJAX, {"action": "heartbeat", "data": "UNION SELECT"}, None),
+              ("/", {"s": "union select committee"}, None)]
+    failures = []
+    count = 0
+    for path, fields, rule in cases:
+        data = urlencode(fields)
+        for location in ("query", "body") if len(data) < 8000 else ("body",):
+            count += 1
+            offset = error_log.stat().st_size
+            if location == "query":
+                status, _ = request(port, "GET", path + "?" + data, "", {})
+            else:
+                status, _ = request(port, "POST", path, "", {"Content-Type": "application/x-www-form-urlencoded"}, data.encode())
+            with error_log.open() as log:
+                log.seek(offset)
+                ids = re.findall(r'\[id "(\d+)"\]', log.read())
+            if status != (403 if rule else 200) or ids != ([rule] if rule else []):
+                failures.append(f"{location} {path} {data[:200]}: HTTP {status}, IDs {ids}, expected {rule or 'pass'}")
+    return count, failures
+
+
 ENUM_HELPERS = ("9900130", "9900131", "9900132")
 GROUPS = (
     ("role simulation", ("9900128", "9900129"), role_simulation_cases),
@@ -523,6 +569,11 @@ def main():
     for failure in failures:
         print("FAIL [upload progress]:", failure)
     print(f"upload progress: {count} ModSecurity request cases; {len(failures)} failures")
+    failed = failed or bool(failures)
+    count, failures = run_group(conf, SQL_PATCHES, lambda: (), sql_patch_probes, args.nginx)
+    for failure in failures:
+        print("FAIL [SQL injection patches]:", failure)
+    print(f"SQL injection patches: {count} ModSecurity request cases; {len(failures)} failures")
     failed = failed or bool(failures)
     for enabled in (("9900135", "9900136"), ("9900135",), ("9900136",)):
         count, failures = run_group(conf, enabled, lambda: (), partial(comment_payload_probes, enabled=enabled), args.nginx)
