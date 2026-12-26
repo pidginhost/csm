@@ -49,6 +49,9 @@ func TestGeneratorSentValue(t *testing.T) {
 		"index of an argument":   {`function g(){ $x=yield; eval($x); } $g=g(); $g->current(); $g->send($b[FETCH]='');`, ""},
 		"own yields only":        {`function g(){ yield 'n'; yield 'm'; } $g=g(); $g->send(FETCH); eval($g->current());`, ""},
 		"sent by a nested scope": {`function g(){ $x=yield; eval($x); } $t=FETCH; $f=function($g){ $t='n'; $g->current(); $g->send($t); }; $f(g());`, ""},
+		"scopes both send":       {`function g(){ $x=yield; eval($x); } $o=new stdClass; $o->a=FETCH; g()->send(''); $f=function($o){ g()->send($o); }; $f('');`, ""},
+		"first of two":           {`class M {function send($value,$tag) {return $value;}} function g(){eval(yield);} g()->send(''); (new M)->send(FETCH,'tag');`, ""},
+		"empty spread":           {`function g(){eval(yield);} g()->send(FETCH,...[]);`, "yield"},
 		"no generator":           {`class C { function send($x){} } (new C)->send(FETCH); eval('');`, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
