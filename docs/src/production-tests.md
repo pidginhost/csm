@@ -35,7 +35,7 @@ Each release publishes the results and test counts of both gates in its [test su
 
 ### What the runner needs
 
-Provision an ephemeral VM for each job, locked to this project. The VM needs:
+Use a dedicated VM locked to this project. Its disk persists between jobs. The VM needs:
 
 - local Docker,
 - cgroup v2,
@@ -62,6 +62,14 @@ stat -fc %T /sys/fs/cgroup        # must print cgroup2fs
 ```
 
 Register with `gitlab-runner register --executor shell --tag-list csm-kernel`, lock it to this project, and disable it for other projects.
+
+### Disk space
+
+Runs take turns on the runner. After a pass or failure, cleanup checks the local image's tag and job label before using its ID. It never pulls a missing image. Cleanup errors appear in the job log and do not change the test result.
+
+The job empties the Go build cache above 20000 MiB (`KERNEL_GO_CACHE_MAX_MB`). The container owns the cache files, so it runs the clean before the job removes its image. The job also trims the Docker build cache to about 10 GB.
+
+A run that is cut off, for example by a reboot, can leave its image behind. While no kernel job is running, list leftovers with `docker images csm-kernel`. Check each tag against its finished job before removing it with `docker image rm --no-prune csm-kernel:<job-id>`.
 
 ### What a pass does not prove
 

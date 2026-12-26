@@ -281,6 +281,7 @@ thresholds:
   # paths (query strings stripped, so cache-buster URLs on one missing
   # endpoint count once). A visitor following dead links, a broken image
   # hammered by one page, and a site migration all stay out of scope.
+  # The gates apply to each http_flood_window_min window since the last scan.
   #
   # 301 is deliberately not in the default status set: http->https and
   # www redirects make every legitimate visitor 301-heavy, and a site
