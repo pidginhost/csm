@@ -26,6 +26,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM now reports outdated plugins whose version is a single number.
 - Sustained high load, or too many PHP processes, no longer raises a new alert on every scan.
 - The hardening audit no longer warns about Postfix setups that refuse all other relaying or list only modern TLS versions.
+- A cPanel update window that runs past midnight now applies to the system password file alert.
 
 ## [4.24.0] - 2026-12-26
 

@@ -191,3 +191,31 @@ func TestParseTimeMin(t *testing.T) {
 		}
 	}
 }
+
+func TestInUPCPWindow(t *testing.T) {
+	for _, tc := range []struct {
+		start, end, now string
+		want            bool
+	}{
+		{"23:30", "02:00", "23:29", false},
+		{"23:30", "02:00", "23:30", true},
+		{"23:30", "02:00", "00:30", true},
+		{"23:30", "02:00", "02:00", true},
+		{"23:30", "02:00", "12:00", false},
+		{"23:30", "00:00", "23:45", true},
+		{"00:30", "02:00", "01:00", true},
+		{"00:30", "02:00", "03:00", false},
+		{"", "", "00:00", false},
+		// A window without a usable end must not cover the whole day.
+		{"00:30", "", "12:00", false},
+		{"00:30", "2am", "12:00", false},
+	} {
+		now, err := time.Parse("15:04", tc.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := inUPCPWindow(tc.start, tc.end, now); got != tc.want {
+			t.Errorf("%s in %q-%q = %v, want %v", tc.now, tc.start, tc.end, got, tc.want)
+		}
+	}
+}

@@ -421,7 +421,7 @@ state_path: "/var/lib/csm/state"        # bbolt DB and state files
 # --- Suppressions ---
 suppressions:
   upcp_window_start: "00:30"            # cPanel nightly update window start
-  upcp_window_end: "02:00"              # cPanel nightly update window end
+  upcp_window_end: "02:00"              # cPanel nightly update window end; earlier than the start means the next day
   known_api_tokens: []                  # API tokens to ignore in auth logs (e.g. ["phclient"])
   ignore_paths: []                      # glob patterns to skip in file scans; keep empty, an exempt directory is where an attacker hides
   suppress_webmail_alerts: true         # don't alert on webmail logins

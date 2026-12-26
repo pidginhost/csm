@@ -73,15 +73,8 @@ func judgeShadow(_ context.Context, cfg *config.Config, store *state.Store, _ st
 
 	// Check if within upcp window
 	sev := alert.Critical
-	if cfg.Suppressions.UPCPWindowStart != "" {
-		now := time.Now()
-		h, m := now.Hour(), now.Minute()
-		nowMin := h*60 + m
-		start := parseTimeMin(cfg.Suppressions.UPCPWindowStart)
-		end := parseTimeMin(cfg.Suppressions.UPCPWindowEnd)
-		if nowMin >= start && nowMin <= end {
-			sev = alert.Warning
-		}
+	if inUPCPWindow(cfg.Suppressions.UPCPWindowStart, cfg.Suppressions.UPCPWindowEnd, time.Now()) {
+		sev = alert.Warning
 	}
 
 	// Suppress alerts for password changes made by infra IPs
@@ -921,12 +914,32 @@ func extractAPITokensField(line, marker string) string {
 	return rest[:end]
 }
 
+// isTrustedShadowSource reports whether ip is this host or infrastructure.
 func isTrustedShadowSource(ip string, cfg *config.Config) bool {
 	parsed := net.ParseIP(ip)
 	if parsed != nil && parsed.IsLoopback() {
 		return true
 	}
 	return isInfraIP(ip, cfg.InfraIPs)
+}
+
+// inUPCPWindow reports whether now is in the cPanel update window. A window
+// whose end is earlier than its start runs past midnight.
+func inUPCPWindow(windowStart, windowEnd string, now time.Time) bool {
+	if windowStart == "" {
+		return false
+	}
+	nowMin := now.Hour()*60 + now.Minute()
+	start, end := parseTimeMin(windowStart), parseTimeMin(windowEnd)
+	if start <= end {
+		return nowMin >= start && nowMin <= end
+	}
+	// A missing or malformed end also reads as 0. It must not open the window
+	// for the rest of the day.
+	if _, err := time.Parse("15:04", strings.TrimSpace(windowEnd)); err != nil {
+		return false
+	}
+	return nowMin >= start || nowMin <= end
 }
 
 func parseTimeMin(s string) int {
