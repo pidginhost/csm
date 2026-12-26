@@ -717,3 +717,85 @@ func TestConfigRollbackRecordsBeforeRestartAndOnFailure(t *testing.T) {
 		})
 	}
 }
+
+// An operator locked out by the new config depends on the timer. One failed
+// attempt must leave the next one scheduled, for a manual revert as well.
+func TestFailedRevertStaysScheduled(t *testing.T) {
+	for _, manual := range []bool{false, true} {
+		m, db, cfgPath, restarts := newTestManager(t)
+		prev := []byte("hostname: prev\n")
+		if err := db.SaveFirewallRollback(store.FirewallRollback{PrevYAML: prev, ExpiresAt: time.Now().Add(-time.Second)}); err != nil {
+			t.Fatal(err)
+		}
+		attempt := func() error {
+			if manual {
+				return m.Revert(context.Background())
+			}
+			return m.timerExpired(context.Background())
+		}
+		dir := filepath.Dir(cfgPath)
+		m.configPath = filepath.Join(dir, "missing", "csm.yaml")
+		armed := func() bool {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			return m.timer != nil
+		}
+		for range 2 {
+			if err := attempt(); err == nil {
+				t.Fatal("revert into a missing directory succeeded")
+			}
+			if !armed() {
+				t.Fatalf("manual=%v: a failed revert left no timer", manual)
+			}
+		}
+		if !m.Status().Pending || restarts.Load() != 0 {
+			t.Fatal("a failed revert lost its record or restarted")
+		}
+		// The scheduled attempt finishes the work once the fault clears.
+		if err := os.Mkdir(filepath.Dir(m.configPath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		until := time.Now().Add(20 * time.Second)
+		for restarts.Load() == 0 {
+			if time.Now().After(until) {
+				t.Fatalf("manual=%v: the revert was never retried", manual)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		if got, err := os.ReadFile(m.configPath); err != nil || !bytes.Equal(got, prev) {
+			t.Fatalf("restored config = %q, %v", got, err)
+		}
+		if m.Status().Pending || armed() {
+			t.Error("a completed revert stayed scheduled")
+		}
+	}
+}
+
+// Waiting for a busy config writer must not use up the restart's time.
+func TestTimerRestartGetsItsFullTimeout(t *testing.T) {
+	m, db, _, _ := newTestManager(t)
+	left := make(chan time.Duration, 1)
+	m.restart = func(ctx context.Context) error {
+		deadline, _ := ctx.Deadline()
+		left <- time.Until(deadline)
+		return ctx.Err()
+	}
+	if err := db.SaveFirewallRollback(store.FirewallRollback{PrevYAML: []byte("hostname: prev\n"), ExpiresAt: time.Now().Add(-time.Second)}); err != nil {
+		t.Fatal(err)
+	}
+	configMu := integrity.ConfigWriteMutex()
+	configMu.Lock()
+	m.mu.Lock()
+	m.armTimerLocked(time.Millisecond)
+	m.mu.Unlock()
+	time.Sleep(1500 * time.Millisecond)
+	configMu.Unlock()
+	select {
+	case got := <-left:
+		if got < 29*time.Second {
+			t.Errorf("restart had %v left after the wait, want its full 30s", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the timer never restarted")
+	}
+}

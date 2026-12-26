@@ -232,6 +232,8 @@ Rollback state survives daemon restarts: the snapshot and its firewall configura
 - If the deadline has passed, it restores the previous config and restarts.
 - Otherwise it restores the running firewall configuration and rearms the timer for the remaining window.
 
+If the previous config cannot be restored when the timer expires, the rollback stays pending and CSM retries it, first after seconds and then at most 5 minutes apart. A failed `csm firewall rollback revert` returns the error and is retried the same way.
+
 Backup and store export omit this transient state, so restoring an archive cannot re-arm an old confirmation window.
 
 ### CLI confirmation window
