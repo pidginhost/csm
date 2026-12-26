@@ -278,6 +278,7 @@ func addDir(tw *tar.Writer, dir, prefix string, excludePaths []string, skipRelPa
 	// Compared by identity: these paths may reach dir through a link.
 	var excluded []os.FileInfo
 	for _, name := range excludePaths {
+		// #nosec G703 -- output path the operator names on the command line.
 		if excludedInfo, statErr := os.Lstat(name); statErr == nil {
 			excluded = append(excluded, excludedInfo)
 		}
