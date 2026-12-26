@@ -63,6 +63,12 @@ stat -fc %T /sys/fs/cgroup        # must print cgroup2fs
 
 Register with `gitlab-runner register --executor shell --tag-list csm-kernel`, lock it to this project, and disable it for other projects.
 
+### Disk space
+
+Each run removes the image it built, also after a failed test, and limits the Docker and Go build caches to about 10 GB and 20 GB. Runs take turns on the runner, so one run cannot remove a cache that another is using.
+
+A run that is cut off, for example by a reboot, can leave its image behind. List leftovers with `docker images csm-kernel` and remove them with `docker image rm` while no kernel job is running.
+
 ### What a pass does not prove
 
 This runner does **not** reproduce the production kernel. Supported hosts run CloudLinux 8 and EL8 on 4.18, and no catalog image offers that kernel. Treat a passing `test:kernel` as evidence for a 5.14-or-newer kernel only.
