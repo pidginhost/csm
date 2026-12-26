@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -233,6 +234,17 @@ func suppressedAsManagedWPCron(path string, content []byte) bool {
 		return false
 	}
 	return crontabIsExclusivelyCSMWPCron(owner, content)
+}
+
+// IsOwnCrontab reports whether path is the crontab of the ordinary user uid.
+func IsOwnCrontab(path string, uid uint32) bool {
+	owner, ok := cronSpoolOwner(path)
+	if !ok || uid == 0 {
+		return false
+	}
+	// By name: users can share an ID.
+	u, err := user.Lookup(owner)
+	return err == nil && u.Uid == strconv.FormatUint(uint64(uid), 10)
 }
 
 func cronSpoolOwner(path string) (string, bool) {

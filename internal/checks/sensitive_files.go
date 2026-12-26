@@ -187,6 +187,51 @@ func sensitiveWriteIdentity(path, kind string, uid uint32, severity alert.Severi
 	return key
 }
 
+// SensitiveWriter is the process that renamed a file over a watched one.
+// Ancestry names the trusted component behind it, or is empty.
+type SensitiveWriter struct {
+	UID, PID       uint32
+	Comm, Ancestry string
+}
+
+// Outranks reports whether w is less trusted than other.
+func (w SensitiveWriter) Outranks(other SensitiveWriter) bool {
+	rank := func(w SensitiveWriter) int {
+		switch {
+		case w.UID != 0:
+			return 2
+		case w.Ancestry == "":
+			return 1
+		default:
+			return 0
+		}
+	}
+	return rank(w) > rank(other)
+}
+
+// Attribute adds the writer to a finding of the refresh diff and scores it by
+// the rules for a live write. Content that is not known proves nothing about
+// what a trusted writer left there.
+func (w SensitiveWriter) Attribute(f alert.Finding, content []byte, contentKnown bool) alert.Finding {
+	kind := classifySensitive(f.FilePath)
+	if f.Severity == alert.Warning && (!contentKnown || w.UID != 0) {
+		// The refresh lowered its own snapshot. Its reason cannot
+		// explain an unread version or a non-root writer.
+		f.Severity = alert.High
+		f.Details = "Class: " + kind
+	}
+	f.Details = fmt.Sprintf("%s, PID: %d, Comm: %s, User: %s", f.Details, w.PID, w.Comm, LookupUser(w.UID))
+	switch {
+	case w.UID != 0:
+		f.Severity = alert.Critical
+	case f.Severity == alert.High && w.Ancestry != "" && contentKnown && !sensitiveContentVetoes(kind, content):
+		f.Severity = alert.Warning
+		f.Details = fmt.Sprintf("%s [demoted: %s]", f.Details, w.Ancestry)
+	}
+	f.DedupKey = sensitiveWriteIdentity(f.FilePath, kind, w.UID, f.Severity, content, contentKnown)
+	return f
+}
+
 // EvaluateSensitiveFileAppearance returns a finding when a path no previous
 // watchset refresh had seen shows up -- a genuinely new cron drop-in, sudoers
 // fragment, or user crontab.
@@ -195,25 +240,71 @@ func EvaluateSensitiveFileAppearance(path string) (alert.Finding, bool) {
 	return evaluateSensitiveWatchsetChange(path, "New sensitive system file appeared", content, err == nil, false)
 }
 
+// EvaluateSensitiveFileReplaced returns a finding for a version of path that is
+// no longer there. content is nil when nobody could read that version.
+func EvaluateSensitiveFileReplaced(path string, gone bool, content []byte, scheduleOnly bool) (alert.Finding, bool) {
+	summary := "Sensitive system file was replaced"
+	if gone {
+		summary = "Sensitive system file was replaced and removed"
+	}
+	// This version was checked for self-writes at capture. A later
+	// restore can have the same bytes and a different file identity.
+	return scoreSensitiveWatchsetChange(path, summary, content, scheduleOnly)
+}
+
+// SensitiveContentManaged reports content that CSM itself puts at path.
+func SensitiveContentManaged(path string, content []byte, contentKnown bool) bool {
+	return contentKnown && isExpectedSelfWrite(path, content) || suppressedAsManagedWPCron(path, content) || isOwnSeccompDropIn(path, content)
+}
+
+// SensitiveContentRank orders versions of path by what their content does to
+// the severity: nothing, keep it from being lowered, or raise it.
+func SensitiveContentRank(path string, content []byte) int {
+	switch {
+	case holdsKnownLoader(path, content):
+		return 2
+	case sensitiveContentVetoes(classifySensitive(path), content):
+		return 1
+	default:
+		return 0
+	}
+}
+
+// SensitiveContentCounts includes account files that the watcher itself
+// checks for loaders. A scheduled check judges the other account files.
+func SensitiveContentCounts(path string) bool {
+	row := watchedRow(path)
+	return row == nil || row.kind != "auth" || row.runner == ""
+}
+
+// ReplacementScore compares versions before the refresh can apply
+// time-dependent evidence. The content rank breaks severity ties.
+func (w SensitiveWriter) ReplacementScore(path string, content []byte, known, scheduleOnly bool) (alert.Severity, int) {
+	rank := SensitiveContentRank(path, content)
+	if w.UID != 0 || rank == 2 {
+		return alert.Critical, rank
+	}
+	if known && (w.Ancestry != "" || scheduleOnly) && rank == 0 {
+		return alert.Warning, rank
+	}
+	return alert.High, rank
+}
+
 // evaluateSensitiveWatchsetChange builds the finding both refresh-diff outcomes
 // share. Callers pass the bytes that produced the compared digest so a later
 // rewrite cannot change self-write suppression or cron-content scoring.
 // scheduleOnly reports that those bytes differ from the previous snapshot
 // only in the time of day of cron.d daily jobs.
 func evaluateSensitiveWatchsetChange(path, summary string, content []byte, contentKnown, scheduleOnly bool) (alert.Finding, bool) {
+	if SensitiveContentManaged(path, content, contentKnown) {
+		return alert.Finding{}, false
+	}
+	return scoreSensitiveWatchsetChange(path, summary, content, scheduleOnly)
+}
+
+func scoreSensitiveWatchsetChange(path, summary string, content []byte, scheduleOnly bool) (alert.Finding, bool) {
 	kind := classifySensitive(path)
 	if kind == "" {
-		return alert.Finding{}, false
-	}
-	if contentKnown {
-		if isExpectedSelfWrite(path, content) {
-			return alert.Finding{}, false
-		}
-	}
-	if suppressedAsManagedWPCron(path, content) {
-		return alert.Finding{}, false
-	}
-	if isOwnSeccompDropIn(path, content) {
 		return alert.Finding{}, false
 	}
 	now := time.Now()
@@ -253,6 +344,12 @@ type SensitiveFileState struct {
 // identity without being read. Paths absent from paths drop out. prev is only
 // read and is never mutated.
 func NextSensitiveDigests(prev map[string]SensitiveFileState, paths []string) (map[string]SensitiveFileState, map[string][]byte) {
+	return NextSensitiveDigestsWithVersions(prev, paths, nil)
+}
+
+// NextSensitiveDigestsWithVersions also records the file identities used for
+// content and size checks. A stat at delivery could describe a later replacement.
+func NextSensitiveDigestsWithVersions(prev map[string]SensitiveFileState, paths []string, versions map[string]string) (map[string]SensitiveFileState, map[string][]byte) {
 	next := make(map[string]SensitiveFileState, len(paths))
 	contents := make(map[string][]byte, len(paths))
 	links := RootWatchLinks(paths)
@@ -293,12 +390,18 @@ func NextSensitiveDigests(prev map[string]SensitiveFileState, paths []string) (m
 			// A size refusal is evidence even on a same-mode replacement.
 			// Keep the last digest for comparison when reads resume.
 			state.OversizedVersion = integrity.FileChangeKey(info)
+			if versions != nil {
+				versions[path] = state.OversizedVersion
+			}
 			if root {
 				// The version already identifies both size transitions. A live
 				// write has no prior digest to carry into its matching snapshot.
 				state.ContentDigest = ""
 			}
 		case err == nil:
+			if versions != nil {
+				versions[path] = integrity.FileChangeKey(info)
+			}
 			state.OversizedVersion = ""
 			sum := sha256.Sum256(data)
 			state.ContentDigest = hex.EncodeToString(sum[:])
@@ -453,14 +556,20 @@ func DiffSensitiveWatchset(prev, cur map[string]SensitiveFileState, contents map
 			}
 			// A metadata change is its own evidence; only a pure content
 			// change can be shown to have moved daily jobs and nothing else.
-			scheduleOnly := contentKnown && prevState.OversizedVersion == "" && prevState.PathIdentity == curState.PathIdentity &&
-				cronScheduleUnchanged(prevState.CronSchedule, curState.CronSchedule)
+			scheduleOnly := contentKnown && curState.ScheduleOnlySince(prevState)
 			if f, emit := evaluateSensitiveWatchsetChange(path, summary, content, contentKnown, scheduleOnly); emit {
 				findings = append(findings, f)
 			}
 		}
 	}
 	return findings
+}
+
+// ScheduleOnlySince reports whether the two snapshots prove that only
+// the time of day changed. It also applies to intermediate replacements.
+func (cur SensitiveFileState) ScheduleOnlySince(prev SensitiveFileState) bool {
+	return prev.OversizedVersion == "" && cur.OversizedVersion == "" && prev.PathIdentity == cur.PathIdentity &&
+		cronScheduleUnchanged(prev.CronSchedule, cur.CronSchedule)
 }
 
 func sensitiveFileStateChanged(prev, cur SensitiveFileState) bool {

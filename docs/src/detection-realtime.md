@@ -214,12 +214,12 @@ To silence a file completely, suppress both names for its path. If you suppress 
 
 `detection.sensitive_files_backend` chooses the backend.
 
-- The `bpf` backend attaches an LSM hook that catches writes as they happen. It needs a BPF-tagged build, kernel ring buffer support and `bpf` in the active LSM list. It also re-reads the watched files and directories every `detection.sensitive_files_poll_interval` (default 5m), which picks up new and replaced files.
+- The `bpf` backend attaches LSM hooks that catch writes, and renames over a watched file, as they happen. It needs a BPF-tagged build, kernel ring buffer support and `bpf` in the active LSM list. It also re-reads the watched files and directories every `detection.sensitive_files_poll_interval` (default 5m), which picks up new and replaced files.
 - The `legacy` backend hashes the content of the watched files on the same interval.
 
 ### What counts as a change
 
-Both backends key on the path, not the inode. Most tools replace a config file by writing a temporary file and renaming it over the target. That gives the path a new inode and hides the write from the LSM hook. The BPF refresh therefore compares content and security metadata per path:
+Both backends key on the path, not the inode. Most tools replace a config file by writing a temporary file and renaming it over the target. The `bpf` backend records the process behind such a replacement. Its next refresh reports the change with that process and rates it like a write in place. The refresh compares content and security metadata per path:
 
 - A rename-over is reported as a change on the existing file.
 - Only a path no previous refresh had seen is reported as newly appeared.
@@ -256,7 +256,9 @@ When CSM cannot verify the file or match an audit event, it reports the same fin
 
 No writer lowers a change of `/etc/ld.so.preload`. CSM can also [remove a new entry](auto-response.md#preload-entries) from it. Any other write is demoted to Warning when it happens inside a package-manager window, or when the writing process has a package manager or the control panel's own maintenance tooling as an ancestor.
 
-A new or replaced file is found by the next refresh, which cannot name the writer. A cron, systemd, boot or root shell file is demoted when a package transaction ran from two minutes before to 30 minutes after the file changed. For snap services and mounts, a snap refresh counts too. A live snap write also needs the snapd process name. Account, sudo, SSH and PAM files are not, because a transaction does not say which files it wrote.
+For changes to the system user and group lists, the BPF watcher names the process that replaced the file. A control panel account update rates Warning, a direct edit from a root shell rates High and a non-root write rates Critical. CSM checks pending replacements at shutdown.
+
+A cron, systemd, boot or root shell file is demoted when a package transaction ran from two minutes before to 30 minutes after the file changed. For snap services and mounts, a snap refresh counts too. A live snap write also needs the snapd process name. Account, sudo, SSH and PAM files are not, because a transaction does not say which files it wrote.
 
 An administrator who edits a unit, a PAM file or root's shell startup files gets a High finding. So do `csm pam install` and similar tools.
 
@@ -1888,6 +1890,10 @@ CSM processes queued writes before a refresh. If a live finding has been deliver
 - retries a refresh finding if the alert queue was full
 - always evaluates the bytes it read for its digest, not a later read
 
+When several replacements affect the same path, CSM reports the most severe change with the process that made it. For example, a non-root process that undoes a control panel account update raises a Critical alert. A scheduled check covers only the content it read. Separate permission changes remain visible even when the bytes stay the same.
+
+CSM also reports a replacement that undoes its own restore. If two watched files trade places, CSM tracks later changes to each path separately. A delayed process report can raise the severity of an earlier alert for the same version.
+
 #### A file written in many steps
 
 CSM evaluates the first write immediately and checks again every second while the process keeps writing. For root persistence files and files that a scheduled check also reads, the first finding waits for the next of these checks so it describes the written content. It reports changes in severity or evidence and checks the finished content after a pause, before a refresh and at shutdown. Even a single write gets a final check because the hook can run before the file changes. A write that is undone at once is still reported.
@@ -1902,7 +1908,9 @@ Control-panel ancestry is read from the executable a parent process actually run
 
 Cached executable evidence must come from a resolved procfs link. An exec-event filename or script argument does not qualify.
 
-Ancestry is available on every Linux build before monitoring starts. A cached control-panel hit avoids a live ancestry walk. Otherwise CSM also reads procfs and keeps cached package-manager evidence.
+Ancestry is available on every Linux build before monitoring starts. For writes in place, a cached control-panel hit avoids a live ancestry walk. Otherwise CSM also reads procfs and keeps cached package-manager evidence.
+
+For replacements, CSM checks the recorded process start time against procfs before accepting evidence from the writer or an ancestor.
 
 ### cPanel session log fields
 

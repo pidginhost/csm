@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"context"
+	"io"
 	"testing"
 	"time"
 
@@ -41,7 +42,7 @@ func TestKernelSensitiveFileStartupClosesReaderOnWatchsetFailure(t *testing.T) {
 	}
 	defer func() { _ = reader.Close() }()
 	attachment := &countedBPFClose{}
-	s := &sensitiveFileBPF{objs: &bpfprog.SensitiveFileObjects{SensitiveFileMaps: bpfprog.SensitiveFileMaps{Events: events, Watched: watched}}, reader: reader, link: attachment}
+	s := &sensitiveFileBPF{objs: &bpfprog.SensitiveFileObjects{SensitiveFileMaps: bpfprog.SensitiveFileMaps{Events: events, Watched: watched}}, reader: reader, links: []io.Closer{attachment}}
 	if err := s.initializeWatchset(); err == nil {
 		t.Fatal("watchset population succeeded with a closed map")
 	}

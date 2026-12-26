@@ -26,6 +26,20 @@ func TestDecodeSensitiveFileEvent(t *testing.T) {
 	if err := binary.Write(&buf, binary.LittleEndian, uint64(123456)); err != nil {
 		t.Fatal(err)
 	}
+	if err := binary.Write(&buf, binary.LittleEndian, uint64(654321)); err != nil {
+		t.Fatal(err)
+	}
+	if err := binary.Write(&buf, binary.LittleEndian, uint64(777)); err != nil {
+		t.Fatal(err)
+	}
+	for i := range uint32(sensitiveAncestors) {
+		if err := binary.Write(&buf, binary.LittleEndian, uint64(9000+i)); err != nil {
+			t.Fatal(err)
+		}
+		if err := binary.Write(&buf, binary.LittleEndian, [2]uint32{70 + i, 0}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	buf.Write(append([]byte("vim"), bytes.Repeat([]byte{0}, 13)...))
 
 	got, err := decodeSensitiveFileEvent(buf.Bytes())
@@ -37,6 +51,12 @@ func TestDecodeSensitiveFileEvent(t *testing.T) {
 	}
 	if got.Dev != 64768 || got.Ino != 123456 {
 		t.Fatalf("dev/ino wrong: %+v", got)
+	}
+	if got.Replaced != 654321 || got.Start != 777 {
+		t.Fatalf("Replaced = %d, Start = %d, want 654321 and 777", got.Replaced, got.Start)
+	}
+	if first, last := got.Ancestors[0], got.Ancestors[sensitiveAncestors-1]; first != (sensitiveAncestor{9000, 70}) || last != (sensitiveAncestor{9000 + sensitiveAncestors - 1, 70 + sensitiveAncestors - 1}) {
+		t.Fatalf("Ancestors = %+v", got.Ancestors)
 	}
 	if got.Comm != "vim" {
 		t.Fatalf("Comm = %q, want vim", got.Comm)
