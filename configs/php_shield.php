@@ -406,7 +406,7 @@ function csm_shield_is_called($code, $i, $end) {
         if ($code[$start][1] !== '(' || $code[$end][1] !== ')') break;
         // The parentheses of a condition or a call do not hold a function name,
         // unless the call returns the name it was given.
-        if ($start > 0 && isset($pass[strtolower($code[$start - 1][1])])) {
+        if ($start > 0 && isset($pass[strtolower(ltrim($code[$start - 1][1], '\\'))])) {
             $start--;
         } elseif ($start > 0 && in_array($code[$start - 1][0], array(T_IF, T_ELSEIF, T_WHILE, T_SWITCH, T_FOREACH, T_STRING, T_ISSET, T_EMPTY, T_VARIABLE, T_ARRAY, T_FUNCTION, T_USE, T_LIST), true)) return false;
         $end++;
@@ -570,7 +570,7 @@ function csm_shield_targets($code, $i, $end) {
             $before = $code[$j - 1];
             if ($text === '[' ? $before[1] === '=' : $before[0] === T_ARRAY) {
                 $list = true;
-            } elseif ($text === '[' || !(isset($pass[strtolower($before[1])]) || in_array($before[1], array('=', '(', '@', '?', ':', '??', '??='), true))) {
+            } elseif ($text === '[' || !(isset($pass[strtolower(ltrim($before[1], '\\'))]) || in_array($before[1], array('=', '(', '@', '?', ':', '??', '??='), true))) {
                 return $found;
             }
         }
