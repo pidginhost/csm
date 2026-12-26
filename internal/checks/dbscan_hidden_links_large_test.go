@@ -79,6 +79,8 @@ func TestCheckWPHiddenLinks_UnreadLargeValueStaysIncomplete(t *testing.T) {
 		"gone or grown": func(string) []string { return nil },
 		"short read":    func(v string) []string { return []string{fmt.Sprintf("%d\t%s\tfull", len(v), v[:len(v)-1])} },
 		"malformed":     func(v string) []string { return []string{v} },
+		// A site can point CSM at a server that ignores the size it asked for.
+		"larger than declared": func(v string) []string { return fullHiddenRow(v + v) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, incomplete, _ := scanLargeHiddenRow(t, "options", largeHiddenValue(""), full); !incomplete {

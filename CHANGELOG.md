@@ -12,7 +12,6 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 ### Security
 
 - CSM now finds hidden links anywhere in large WordPress posts and settings, not only near the start or end.
-- CSM counts each affected WordPress row once and keeps hidden link findings when it cannot finish checking the row.
 
 ## [4.24.0] - 2026-12-26
 
