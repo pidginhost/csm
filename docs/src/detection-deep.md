@@ -618,13 +618,13 @@ For each blog, CSM scans its PHP-capable WPCode snippets and taxonomy, and check
 
 An external script loader on an ordinary HTTPS host that carries no attacker marker is reported once, as a Warning `db_options_new_external_script`. CSM reports it the first time that host appears in an option after the site's first scan.
 
-WordPress can escape slashes, quotes, tabs and line breaks in JSON. CSM reads both the stored and decoded forms in options and posts, including page-builder content. In a quoted address, CSM ignores tabs and line breaks as a browser does.
+WordPress can escape slashes, quotes, tabs and line breaks in JSON. CSM reads both the stored and decoded forms in options and posts, including page-builder content. It checks each tag separately. A bare double quote in a tag keeps backslash sequences such as `\t` literal. In a quoted address, CSM ignores actual tabs and line breaks as a browser does.
 
-An escaped slash at the start of an address normally indicates a local path, when every other slash is escaped too. CSM also checks it as an external address when an IP address or a name below a public suffix follows it. This includes subdomains of shared hosting services.
+An escaped slash at the start of an address normally indicates a local path when every other slash is escaped too. CSM also checks it as an external address when an IP address or a name below a public suffix follows it. This includes subdomains of shared hosting services. CSM recognizes encoded host names and short or hexadecimal IPv4 addresses. A decimal folder name such as a year stays local.
 
 CSM checks script sources in each stored fragment, including lazy loaders and the `href` or `xlink:href` of an SVG script. It reads quoted attributes and HTML character references. Cleanup removes complete, empty script elements with suspicious sources. It leaves markup with escaped quotes or slashes for manual review and keeps the finding.
 
-On a site with an existing inventory, CSM records ordinary hosts it could not read before without a warning. It still reports a new host in plain markup and any host with an attacker marker. Both script queries must succeed before CSM marks the inventory complete. When a site stores more SVG scripts than one scan reads, the check counts as incomplete.
+On a site with an existing inventory, CSM records ordinary hosts it could not read before without a warning. It still reports a new host in plain markup and any host with an attacker marker. If either script query fails or the SVG result reaches its limit, CSM keeps the previous baseline and reports the check as incomplete.
 
 #### Plugin notice options
 

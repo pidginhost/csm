@@ -120,6 +120,16 @@ func TestStoredLoadersAreLeftForReview(t *testing.T) {
 	}
 }
 
+func TestCleanupPreservesEscapedOptionBytes(t *testing.T) {
+	value := " \t" + `{"html":"<script src=\"https:\/\/cdn.example.com\/a.js\"><\/script>"}` + "\n"
+	if got := removeMaliciousScripts(value); got != value {
+		t.Errorf("changed an escaped option to %q", got)
+	}
+	if got, refusal := cleanOptionValue("widget_text", value+`<script src="`+loader+`"></script>`); got != value || refusal != "" {
+		t.Errorf("plain loader cleanup returned %q, refusal %q", got, refusal)
+	}
+}
+
 // Escaped quotes around an ordinary address must not read as a host name, in
 // the scan or in the re-check of an earlier finding.
 func TestOrdinaryStoredScriptsAreNotMalicious(t *testing.T) {
@@ -243,7 +253,7 @@ func TestScriptsReadForTheFirstTimeAreNotNew(t *testing.T) {
 	plain := `<script src="https://plain.example.com/a.js"></script>`
 	later := `{"html":"<script src=\"https:\/\/later.example.com\/a.js\"><\/script>"}`
 
-	rows := []string{old, oldSVG, plain}
+	rows := []string{old, oldSVG, `<script src="https://existing.example%2ecom/a.js"></script>`, plain}
 	scan := optionScan(t, &rows)
 	useEarlierScriptInventory(t, dbContentDedupKey("alice", wpDBCreds{dbName: "alice_wp"}, "wp_"))
 	if got := scan(); len(got) != 1 || got[0] != "db_options_new_external_script plain.example.com" {
@@ -274,6 +284,12 @@ func TestStoredScriptAddresses(t *testing.T) {
 
 func TestStoredScriptWhitespaceIsNotAHost(t *testing.T) {
 	for value, want := range map[string][]string{
+		`{"html":"<script src='https://cdn\\n.example.com/a.js'></script>"}`:     {"cdn.example.com"},
+		`{"html":"<script src='https://www.google.\ncom/a.js'></script>"}`:       nil,
+		`{"html":"<script src='https://\ncdn.example.com/a.js'></script>"}`:      {"cdn.example.com"},
+		`{"html":"<script src='//cdn.example.co\nm/a.js'></script>"}`:            {"cdn.example.com"},
+		`<script src='\\news.example.com\a.js'></script>`:                        {"news.example.com"},
+		`<script src="https://cdn.example.com\news.js"></script>`:                {"cdn.example.com"},
 		`{"html":"<script src=\\n\\\"\\\/wp-includes\\\/a.js\\\"><\\\/script>"}`: nil,
 		`{"html":"<script src='\\r\\n\\\/wp-content\\\/a.js'><\\\/script>"}`:     nil,
 		`{"html":"<script src='https://cdn.example.com'\n async></script>"}`:     {"cdn.example.com"},
@@ -365,5 +381,114 @@ func TestStoredScriptInventoryAfterFailedSVGQuery(t *testing.T) {
 	creds.queryCtx = t.Context()
 	if got := checkWPOptions("alice", creds, "wp_"); len(got) != 1 || got[0].Check != "db_options_injection" {
 		t.Errorf("first regular scan after baseline: %v", got)
+	}
+}
+
+func TestStoredWhitespaceBelongsToOneScriptTag(t *testing.T) {
+	for _, value := range []string{
+		`<script type="module" src\t="` + loader + `"></script>`,
+		`<script src="ht\ntps://loader.example.tk/a.js"></script>`,
+		`<script src="https://cdn.example.com\news.tk"></script>`,
+	} {
+		if got := extractMaliciousScriptURL(value); got != "" || hasMaliciousExternalScriptInPost(value) {
+			t.Errorf("literal escape in %s reported as %q", value, got)
+		}
+		if got := removeMaliciousScripts(value); got != value {
+			t.Errorf("changed literal markup to %q", got)
+		}
+	}
+
+	for _, value := range []string{
+		`{"html":"<script\nsrc\t='https:\/\/loader.example.tk\/a.js'><\/script><script"}`,
+		`{"html":"<script\nsrc\t='https:\/\/loader.example.tk\/a.js' async"}`,
+		`<script\nsrc\t=\"https:\/\/loader.example.tk\/a.js\"><\/script><script type="module"></script>`,
+	} {
+		if got := extractMaliciousScriptURL(value); !strings.Contains(got, "loader.example.tk") || !hasMaliciousExternalScriptInPost(value) {
+			t.Errorf("stored loader in %s reported as %q", value, got)
+		}
+		if _, refusal := cleanOptionValue("widget_text", value+`<script src="`+loader+`"></script>`); refusal == "" {
+			t.Errorf("partial cleanup accepted for %s", value)
+		}
+	}
+}
+
+func TestStoredScriptHostClassification(t *testing.T) {
+	for _, path := range []string{`\/0xassets\/a.js`, `\/0x100000000\/a.js`, `\/0x.js`} {
+		if got := scriptSrcURLs(`<script src='` + path + `'></script>`); len(got) != 0 {
+			t.Errorf("local path %q reported as %q", path, got)
+		}
+	}
+	for _, host := range []string{"loader.example。tk", "loader.example.%74k", "203.28937", "0xcb.0.113.9"} {
+		value := `<script src='\/` + host + `\/a.js'></script>`
+		if got := extractMaliciousScriptURL(value); got == "" || !hasMaliciousExternalScriptInPost(value) {
+			t.Errorf("missed host %q", host)
+		}
+		if _, refusal := cleanOptionValue("widget_text", value+`<script src="`+loader+`"></script>`); refusal == "" {
+			t.Errorf("partial cleanup accepted for %q", host)
+		}
+	}
+	value := `{"html":"<script src=\"https:\/\/cdn.example%2ecom\/a.js\"><\/script>"}`
+	if got := externalScriptHosts(value); !slices.Equal(got, []string{"cdn.example.com"}) || extractMaliciousScriptURL(value) != "" {
+		t.Errorf("ordinary encoded host reported as %q, inventory %q", extractMaliciousScriptURL(value), got)
+	}
+}
+
+func TestStoredScriptAuthority(t *testing.T) {
+	for _, host := range []string{"203.28937", "0xcb.0.113.9", "0313.0.0161.011", "0xcb007109"} {
+		rest := "cdn.example.com@" + host + ":443/a%2fb.js?next=cdn.example%2ecom"
+		if got := normalizeScriptAuthority(rest); got != "cdn.example.com@203.0.113.9:443/a%2fb.js?next=cdn.example%2ecom" {
+			t.Errorf("%s normalized to %q", host, got)
+		}
+	}
+}
+
+func TestIncompleteScriptInventoryKeepsPriorComparison(t *testing.T) {
+	creds := wpDBCreds{dbName: "alice_wp"}
+	site := dbContentDedupKey("alice", creds, "wp_")
+	previous := externalScriptSiteKey(creds.dbName, "wp_")
+	for _, old := range []string{site, previous} {
+		for _, mode := range []string{"regular", "batch", "failed batch"} {
+			t.Run(old+"/"+mode, func(t *testing.T) {
+				rows := []string{`<script src="https://plain.example.com/a.js"></script>`}
+				scan := optionScan(t, &rows)
+				useEarlierScriptInventory(t, old)
+				db := store.Global()
+				for range 20 {
+					rows = append(rows, `<svg><script href="https://svg.example.com/a.js"></script></svg>`)
+				}
+				if mode == "regular" {
+					if got := scan(); !slices.Equal(got, []string{"db_options_new_external_script plain.example.com"}) {
+						t.Errorf("partial scan: %q", got)
+					}
+				} else {
+					batch := store.NewBaselineBatch(db)
+					c := creds
+					c.queryCtx = context.WithValue(t.Context(), baselineBatchKey{}, batch)
+					if mode == "failed batch" {
+						rows = rows[:1]
+						c.queryState = new(dbQueryState)
+						c.queryState.record("options", mysqlclient.ErrResultTooLarge)
+					}
+					checkWPOptions("alice", c, "wp_")
+					if err := batch.Commit(func() error { return nil }); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if db.StoredScriptsKnown(old) || db.ExternalScriptInventorySite(site, previous) != old {
+					t.Error("incomplete scan replaced the earlier inventory")
+				}
+				rows = append(rows[:1], `<svg><script href="https://omitted.example.com/a.js"></script></svg>`)
+				var want []string
+				if mode != "regular" {
+					want = []string{"db_options_new_external_script plain.example.com"}
+				}
+				if got := scan(); !slices.Equal(got, want) {
+					t.Errorf("first complete scan: %q, want %q", got, want)
+				}
+				if !db.StoredScriptsKnown(old) {
+					t.Error("complete scan did not finish inventory")
+				}
+			})
+		}
 	}
 }

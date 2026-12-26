@@ -941,17 +941,17 @@ func checkWPOptions(user string, creds wpDBCreds, prefix string) []alert.Finding
 	}
 	retireMissing := batch.ScriptInventory(site)
 	lines = runMySQLQuery(creds, query)
-	complete := len(lines) < 20
+	canRetire := len(lines) < 20
 	// An SVG script loads href instead. Asked separately, so that a large
 	// result here cannot cost the rows above.
 	query = fmt.Sprintf(
 		"SELECT option_name, option_value FROM %soptions WHERE option_value LIKE '%%<svg%%<script%%href%%' AND option_value NOT LIKE '%%<script%%src%%' AND option_name NOT LIKE 'csm\\_backup\\_%%' LIMIT 20",
 		prefix)
 	svg := runMySQLQuery(creds, query)
-	if len(svg) == 20 {
-		complete = false
+	if len(svg) >= 20 {
 		markCheckIncomplete(creds.queryCtx, "db_content")
 	}
+	complete := len(svg) < 20 && (creds.queryState == nil || !creds.queryState.failed)
 	lines = append(lines, svg...)
 	firstSeen := storeFirstSeen(site)
 	storedKnown := store.Global().StoredScriptsKnown(site)
@@ -978,6 +978,11 @@ func checkWPOptions(user string, creds wpDBCreds, prefix string) []alert.Finding
 
 		maliciousURL := extractMaliciousScriptURL(mysqlclient.BatchUnescape(optValue))
 		if maliciousURL == "" {
+			// A partial batch must not silently acknowledge a new host
+			// against the last completed inventory.
+			if batch != nil && !complete {
+				continue
+			}
 			// No attacker marker. A loader on an unremarkable HTTPS host is
 			// still reported once, the first time it appears after the
 			// site's baseline.
@@ -999,12 +1004,11 @@ func checkWPOptions(user string, creds wpDBCreds, prefix string) []alert.Finding
 				fmt.Sprintf("Content preview: %s", truncateDB(optValue, 200))),
 		})
 	}
-	queryComplete := creds.queryState == nil || !creds.queryState.failed
-	if queryComplete {
+	if complete {
 		if batch != nil {
 			_ = batch.FinishExternalScripts(site)
 			// A full page may omit hosts. Keep their earlier references.
-			if complete {
+			if canRetire {
 				retireMissing()
 			}
 		} else if sdb := store.Global(); sdb != nil {

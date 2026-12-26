@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -345,9 +346,14 @@ func plainScriptURLs(content string) []string {
 	return scriptURLs(content, false)
 }
 
-func appendScriptAddresses(urls []string, tag string, attr *regexp.Regexp) []string {
+func hasStoredSpaces(tag string) bool {
+	return strings.Contains(tag, `\`) && !bareQuoteRe.MatchString(tag) && storedSpaceRe.MatchString(tag)
+}
+
+func appendScriptAddresses(urls []string, tag string, attr *regexp.Regexp, includeStored bool) []string {
+	storedSpaces := includeStored && hasStoredSpaces(tag)
 	for _, match := range attr.FindAllStringSubmatch(tag, -1) {
-		urls = appendScriptURL(urls, match[1]+match[2])
+		urls = appendScriptURL(urls, match[1]+match[2], includeStored, storedSpaces)
 	}
 	return urls
 }
@@ -369,9 +375,9 @@ func scriptURLs(content string, includeStored bool) []string {
 	}
 	var urls []string
 	for _, tag := range tags {
-		urls = appendScriptAddresses(urls, tag, scriptSrcRe)
+		urls = appendScriptAddresses(urls, tag, scriptSrcRe, includeStored)
 		if includeStored {
-			urls = appendScriptAddresses(urls, tag, scriptHrefRe)
+			urls = appendScriptAddresses(urls, tag, scriptHrefRe, true)
 		}
 	}
 
@@ -386,7 +392,7 @@ func scriptURLs(content string, includeStored bool) []string {
 
 // Stored fragments need not form a single HTML document. Tokenize each
 // opening tag independently.
-func appendScriptTags(urls []string, content string, href bool) []string {
+func appendScriptTags(urls []string, content string, includeStored bool) []string {
 	starts := scriptStartRe.FindAllStringIndex(content, -1)
 	consumed := 0
 	for i, start := range starts {
@@ -406,21 +412,22 @@ func appendScriptTags(urls []string, content string, href bool) []string {
 		if kind != html.StartTagToken && kind != html.SelfClosingTagToken {
 			continue
 		}
+		storedSpaces := includeStored && hasStoredSpaces(content[pos:pos+len(z.Raw())])
 		_, more := z.TagName()
 		for more {
 			var key, value []byte
 			key, value, more = z.TagAttr()
 			name := string(key)
-			if !strings.HasSuffix(name, "src") && (!href || name != "href" && name != "xlink:href") {
+			if !strings.HasSuffix(name, "src") && (!includeStored || name != "href" && name != "xlink:href") {
 				continue
 			}
-			urls = appendScriptURL(urls, string(value))
+			urls = appendScriptURL(urls, string(value), includeStored, storedSpaces)
 		}
 	}
 	return urls
 }
 
-func appendScriptURL(urls []string, value string) []string {
+func appendScriptURL(urls []string, value string, includeStored, storedSpaces bool) []string {
 	address := strings.TrimFunc(browserURLReplacer.Replace(value), func(r rune) bool { return r <= ' ' })
 	if escapedQuoteRe.MatchString(address) {
 		return urls
@@ -430,14 +437,13 @@ func appendScriptURL(urls []string, value string) []string {
 	if match == nil {
 		return urls
 	}
+	// Keep the earlier inventory's spelling for the upgrade comparison.
+	if includeStored {
+		match[2] = normalizeScriptAuthority(match[2])
+	}
 	// Spaces can occur before the @ in user info. Check the host itself.
 	host := authorityHost(match[2])
 	if strings.ContainsAny(host, " \f") {
-		return urls
-	}
-	// Stored paths and line breaks can look like a network address or
-	// cut a host short. Keep the literal reading for real public hosts.
-	if strings.Contains(address, `\`) && ambiguousHostRe.MatchString(address) && !isPublicHost(host) {
 		return urls
 	}
 	// Without the page scheme these can also be relative paths.
@@ -445,7 +451,22 @@ func appendScriptURL(urls []string, value string) []string {
 	if !strings.HasPrefix(normalized[len(match[1]):], "//") && !strings.Contains(host, ".") {
 		return urls
 	}
-	return append(urls, match[1]+"//"+match[2])
+	result := match[1] + "//" + match[2]
+	// Stored paths and line breaks can look like a network address or
+	// cut a host short. Keep the literal reading for real public hosts.
+	if strings.Contains(address, `\`) {
+		split := storedHostSpaceRe.MatchString(address)
+		if (split || ambiguousHostRe.MatchString(address)) && !isPublicHost(host) {
+			return urls
+		}
+		// The decoded pass supplies the complete host. Do not inventory
+		// a second name cut short by an escape. Keep attacker markers
+		// and literal backslashes that introduce the host themselves.
+		if split && storedSpaces && !strings.HasPrefix(address, `\\`) && !isAttackerScriptURL(result) {
+			return urls
+		}
+	}
+	return append(urls, result)
 }
 
 // escapedSlashRe matches a forward slash behind one or more backslashes, the
@@ -466,26 +487,84 @@ func unescapeStoredSlashes(value string) string {
 var (
 	// Only escapes in or next to the authority can affect the host. JSON
 	// escapes every slash, so one bare slash rules out a stored path.
-	ambiguousHostRe = regexp.MustCompile(`^(?:\\+/[^/\\](?:[^/\\]|\\+[^\\])*$|\\+[nrt]|(?i:https?:)?[/\\]+[^/\\?#]*\\[nrt])`)
-	escapedQuoteRe  = regexp.MustCompile(`^\\+["']`)
-	storedQuoteRe   = regexp.MustCompile(`\\+(["'])`)
-	storedSpaceRe   = regexp.MustCompile(`\\+[nrt]`)
-	// A stretch without a bare double quote, as inside a JSON string.
-	storedStringRe  = regexp.MustCompile(`(?s)(?:[^"\\]|\\+.)+`)
-	storedOpenTagRe = regexp.MustCompile(`(?i)<script[^>"]*$`)
+	ambiguousHostRe   = regexp.MustCompile(`^(?:\\+/[^/\\](?:[^/\\]|\\+[^\\])*$|\\+[nrt])`)
+	storedHostSpaceRe = regexp.MustCompile(`^(?i:https?:)?[/\\]+[^/\\?#]*\\+[nrt]`)
+	escapedQuoteRe    = regexp.MustCompile(`^\\+["']`)
+	storedQuoteRe     = regexp.MustCompile(`\\+(["'])`)
+	storedSpaceRe     = regexp.MustCompile(`\\+[nrt]`)
+	// Keep each opening tag together, even across a quoted '>'. An
+	// unfinished tag must not take in a later fragment.
+	storedMarkupRe = regexp.MustCompile(`(?i)<script(?:[^<>"']|"[^"<]*"|'[^'<]*')*|[^<]+`)
+	bareQuoteRe    = regexp.MustCompile(`[^\\]"`)
 )
 
+// The path test, reputation checks and inventory must see the same host.
+// Decode only the host, never separators in user info, paths or queries.
+func normalizeScriptAuthority(rest string) string {
+	end := strings.IndexAny(rest, "/?#")
+	if end < 0 {
+		end = len(rest)
+	}
+	start := strings.LastIndexByte(rest[:end], '@') + 1
+	if strings.HasPrefix(rest[start:end], "[") {
+		return rest
+	}
+	raw, _, _ := strings.Cut(rest[start:end], ":")
+	decoded, err := url.PathUnescape(raw)
+	if err != nil {
+		return rest
+	}
+	host, err := idna.Lookup.ToASCII(decoded)
+	if err != nil || host == "" {
+		return rest
+	}
+	host = strings.TrimSuffix(host, ".")
+	if ip := parseScriptIPv4(host); ip != nil {
+		host = ip.String()
+	}
+	if host == raw {
+		return rest
+	}
+	return rest[:start] + host + rest[start+len(raw):]
+}
+
+// Browsers allow a shorter IPv4 address whose last part fills the remaining
+// octets. Leave a lone decimal number alone: it can be a year or date folder.
+func parseScriptIPv4(host string) net.IP {
+	if host == "" || host[0] < '0' || host[0] > '9' || !strings.Contains(host, ".") && !strings.HasPrefix(host, "0x") {
+		return nil
+	}
+	parts := strings.SplitN(host, ".", net.IPv4len+1)
+	if len(parts) > net.IPv4len {
+		return nil
+	}
+	ip := make(net.IP, net.IPv4len)
+	for i, part := range parts {
+		base := 10
+		if strings.HasPrefix(part, "0x") {
+			base, part = 16, part[2:]
+		} else if strings.HasPrefix(part, "0") {
+			base = 8
+		}
+		last := i
+		if i == len(parts)-1 {
+			last = len(ip) - 1
+		}
+		n, err := strconv.ParseUint(part, base, 8*(last-i+1))
+		if err != nil {
+			return nil
+		}
+		for j := last; j >= i; j-- {
+			ip[j] = byte(n & 0xff)
+			n >>= 8
+		}
+	}
+	return ip
+}
+
 // isPublicHost rejects folder and file names, such as "dev" or "app.min.js".
-// It reads the name as a browser does. A decimal number stays a folder: sites
-// name folders after a year or a date.
 func isPublicHost(host string) bool {
-	if decoded, err := url.PathUnescape(host); err == nil {
-		host = decoded
-	}
-	if mapped, err := idna.Lookup.ToASCII(host); err == nil {
-		host = mapped
-	}
-	if net.ParseIP(host) != nil || strings.HasPrefix(host, "0x") {
+	if net.ParseIP(host) != nil {
 		return true
 	}
 	suffix, icann := publicsuffix.PublicSuffix(host)
@@ -503,8 +582,8 @@ func decodeStoredMarkup(value string) string {
 	if !strings.Contains(value, `\`) {
 		return value
 	}
-	value = storedStringRe.ReplaceAllStringFunc(value, func(text string) string {
-		if storedOpenTagRe.MatchString(text) {
+	value = storedMarkupRe.ReplaceAllStringFunc(value, func(text string) string {
+		if text[0] == '<' && !hasStoredSpaces(text) {
 			return text
 		}
 		return storedSpaceRe.ReplaceAllStringFunc(text, func(escape string) string {
@@ -870,9 +949,14 @@ func removeMaliciousScripts(content string) string {
 		}
 		return ""
 	}
-	content = maliciousScriptRe.ReplaceAllStringFunc(content, remove)
-	content = simpleScriptRe.ReplaceAllStringFunc(content, remove)
-	return strings.TrimSpace(content)
+	cleaned := maliciousScriptRe.ReplaceAllStringFunc(content, remove)
+	cleaned = simpleScriptRe.ReplaceAllStringFunc(cleaned, remove)
+	// Trim leftover spacing only in plain text. Whitespace around a
+	// stored fragment can be part of its serialized value.
+	if cleaned == content || escapedMarkupRe.MatchString(cleaned) {
+		return cleaned
+	}
+	return strings.TrimSpace(cleaned)
 }
 
 // escapeSQLString escapes special characters for MySQL string interpolation.
