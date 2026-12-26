@@ -85,7 +85,7 @@ After rollback, the firewall check follows the restored gate. If only one of its
 | Meter | Coverage |
 |-------|----------|
 | SYN flood, UDP flood and per-IP connection rate | Dual-stack. IPv6 is metered per /64. |
-| Per-port flood meters | Dual-stack, per source address. |
+| Per-port flood meters | Dual-stack, per source address. IPv6 is metered per /64. |
 | Concurrent connection limit | IPv4-only. |
 
 ## Configuration

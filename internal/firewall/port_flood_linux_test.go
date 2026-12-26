@@ -3,6 +3,8 @@
 package firewall
 
 import (
+	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/google/nftables"
@@ -94,6 +96,20 @@ func TestBuildPortFloodExprsIPv6IsPerSourceIP(t *testing.T) {
 	}
 	if !endsWithDrop(exprs) {
 		t.Error("rule must end with VerdictDrop")
+	}
+}
+
+// One subscriber owns a whole /64, so rotating inside it must not open a fresh
+// bucket per address.
+func TestBuildPortFloodExprsIPv6MetersThePrefix(t *testing.T) {
+	meter := &nftables.Set{Name: "meter_pf_tcp_25_v6", ID: 8}
+	exprs := buildPortFloodExprs(PortFloodRule{Port: 25, Proto: "tcp", Hits: 600, Seconds: 300}, meter, portFloodIPv6)
+	at := slices.IndexFunc(exprs, func(ex expr.Any) bool { _, ok := ex.(*expr.Dynset); return ok })
+	if at < 2 {
+		t.Fatalf("no source key before the meter: %v", exprs)
+	}
+	if !reflect.DeepEqual(exprs[at-2:at], ipv6Saddr64Key()) {
+		t.Errorf("meter key is not the /64 the other IPv6 meters use: %+v", exprs[at-2:at])
 	}
 }
 

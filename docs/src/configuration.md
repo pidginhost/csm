@@ -944,7 +944,7 @@ firewall:
   drop_ipv4_options: true               # drop inbound IPv4 TCP carrying IP options, ahead of every accept (CVE-2026-98432 trigger)
   block_forwarded: true                 # blocks also cover traffic this host forwards (container ports, port forwards)
 
-  # Per-port flood protection: rate-limit new connections per source IP and IP family.
+  # Per-port flood protection: rate-limit new connections per source IP (IPv6 per /64) and IP family.
   # Defaults are sized for a busy mail host: 600/300s = 120 new conns/min/IP,
   # which tolerates a Thunderbird/iPhone client opening 5-15 parallel sessions
   # while still capping single-IP flood storms.

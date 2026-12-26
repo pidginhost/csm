@@ -17,6 +17,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM now finds hidden links anywhere in large WordPress posts and settings, not only near the start or end.
 - Expired temporary allows and timed range blocks now always leave the firewall at the next cleanup, within about 10 minutes.
 - After a restart, CSM now removes saved DynDNS allows for addresses that no configured hostname uses any more.
+- Per-port flood limits now count each IPv6 /64 as one source. Raise `firewall.port_flood` limits if many legitimate clients share one.
 
 ### Fixed
 
