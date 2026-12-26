@@ -589,7 +589,7 @@ var operations = []Op{
 		Risk:             RiskDestructive,
 		RecoveryGap:      "Current remediation may retain local recovery evidence, but per-operation identity-checked undo and partial-failure recovery are not specified by this inventory.",
 		Subsystem:        "response",
-		Summary:          "revoke a rogue CMS admin, sanitize poisoned options, and drop confirmed malicious stored objects after recording their definition",
+		Summary:          "revoke WordPress sessions on a compromised site, sanitize poisoned options, and drop confirmed malicious stored objects after recording their definition",
 		Privileges:       []Privilege{Root},
 		Trigger:          Automatic,
 		Writes:           []string{"mysql:account databases"},

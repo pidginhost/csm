@@ -15,14 +15,14 @@ Dry run covers automatic IP blocks, automatic exposed-file virtual patches, mail
 
 | Action | What it does |
 |--------|--------------|
-| **Kill processes** | Stops fake kernel threads, reverse shells, GSocket, loops that write back a file CSM removed, and shell loops a web request left running. Never kills root or system processes. See [Process termination](#process-termination). |
+| **Kill processes** | Stops fake kernel threads, shells controlled over the network, GSocket, `lsphp` processes whose command line contains `/tmp/`, `/dev/shm/`, `/.config/` or `/wp-content/uploads/`, loops that write back a file CSM removed, and shell loops a web request left running. Never kills root or system processes. See [Process termination](#process-termination). |
 | **Quarantine files** | Moves webshells, backdoors and phishing files to `/opt/csm/quarantine/`, keeping owner, permissions and mtime. Restore from the Web UI. See [File quarantine and cleaning](#file-quarantine-and-cleaning). |
 | **Block IPs** | Adds attacker addresses to the nftables firewall for a set time. See [IP blocks](#ip-blocks). |
 | **Clean supported malware** | Removes injected code from PHP and `.htaccess` files, and backdoor loader lines from shell startup files and user crontabs, after saving a backup. Database cleanup has a separate opt-in. |
-| **Drop malicious DB objects** | With `clean_database` on, drops confirmed-malicious stored triggers, events, procedures and functions. A `SHOW CREATE` backup is saved first, so the drop can be reversed. CSM refuses a database that the [site's own login](cli.md#database-ownership) could not change. Detection runs either way. |
+| **Drop malicious DB objects** | With `clean_database` on, removes confirmed malicious scripts from `wp_options` after a backup. On a site with such an option or a hijacked site URL, it also ends the sessions of WordPress users logged in from public addresses outside `infra_ips`. Drops confirmed-malicious stored triggers, events, procedures and functions. A `SHOW CREATE` backup is saved first, so the drop can be reversed. CSM refuses a database that the [site's own login](cli.md#database-ownership) could not change. Detection runs either way. |
 | **Fix file permissions** | With `enforce_permissions` on, sets world-writable and group-writable PHP files to 644, and removes setuid and setgid bits that system packages do not ship. See [Permission fixes](#permission-fixes). |
 | **Remove preload entries** | With `quarantine_files` on, removes a new entry from `/etc/ld.so.preload` when no package owns the library. See [Preload entries](#preload-entries). |
-| **PHP shield** | Blocks PHP execution from uploads and tmp directories. Inspects directly executed `wp-content` scripts for request-fed command sinks and packed eval loaders. |
+| **PHP shield** | Blocks PHP execution from uploads and tmp directories. Also blocks web shells requested directly under `wp-content`. See [What PHP Shield inspects](#what-php-shield-inspects). |
 | **PAM blocking** | Blocks an address at once after too many failed SSH logins. See [PAM blocking](#pam-blocking). |
 | **Subnet blocking** | Blocks an IPv4 /24 or IPv6 /64 after several of its addresses were blocked. See [Subnet blocking](#subnet-blocking). |
 | **Permblock escalation** | Lengthens a temporary block to 30 days after `permblock_count` repeated offenses within `permblock_interval`. A new block in the 30 days after it expires qualifies for another 30 days. |
@@ -103,8 +103,8 @@ Dry run is not a simulation mode for everything:
 | Automatic IP and subnet blocks and related network enforcement | File quarantine and cleaning |
 | Exposed-file virtual patches in `auto` mode | Permission fixes on PHP files |
 | Mailbox suspensions and account mail holds | Process termination |
-| Removal of added setuid and setgid bits | |
-| Applying lost hardening fixes again | |
+| Removal of added setuid and setgid bits | Database cleanup (`clean_database`) and WP-Cron fixes (`fix_wp_cron`) |
+| Applying lost hardening fixes again | Sending visitors to the challenge page (follows `challenge.enabled`) |
 | Removal of new `/etc/ld.so.preload` entries | |
 
 The actions in the right column follow their own `auto_response` switches. Manual firewall block commands bypass dry run. The firewall still checks their targets.
@@ -422,6 +422,28 @@ Addresses in top-level `infra_ips` and `firewall.infra_ips` are never blocked au
 
 If DNS fails, CSM keeps the last known addresses protected. It raises one `infra_ips_unresolvable` Warning when a lookup fails more than 10 minutes after the last success. If no lookup has succeeded, it counts from the first failure. A successful lookup protects the returned addresses and resets the warning for the next outage.
 
+## What PHP Shield inspects
+
+For a script requested directly under `wp-content`, PHP Shield reads the whole file and blocks it when the code does one of these:
+
+- Uses request data and also runs a system command, backticks, `eval` or `assert` on a string.
+- Runs `eval` on decoded or unpacked data.
+- Calls a function whose name comes from the request, directly, through a variable or as a callback. This includes a script that checks the name against a list first. PHP Shield also recognizes a request value assigned inside the callback argument or joined there with an empty string. A request that only chooses between fixed callback names does not supply the name.
+
+This is a pattern check on one file, not a sandbox. PHP Shield does not block:
+
+- Scripts outside `wp-content` and the blocked upload and temporary directories.
+- Code injected into a file that WordPress loads itself, such as a plugin or theme file, when the visitor requests a normal page.
+- Scripts that only upload, write or delete files, send mail or query the database.
+- Code split over several files.
+- A function name that is built from parts, comes from a lookup, or is passed from one named function to another.
+- Code unpacked with a less common function, such as `hex2bin`, and stored in a variable before `eval`, when the file uses no request data.
+- PHP that runs without the Shield. `csm doctor` lists those places.
+
+When PHP has no tokenizer extension, PHP Shield uses a simpler text check that finds fewer of these forms.
+
+The [file scanners](detection-realtime.md) look at files on disk and do not depend on PHP Shield.
+
 ## Process termination
 
 CSM evaluates each eligible finding for termination once, whether a scan or alert delivery sees it first. A refused or failed attempt is not retried when the same finding reaches alert delivery. Realtime findings are evaluated too. A new detection, or a finding replayed from storage, gets a fresh evaluation.
@@ -431,6 +453,27 @@ CSM evaluates each eligible finding for termination once, whether a scan or aler
 CSM never signals a bare PID number. It takes a kernel handle on the process, verifies the owner, executable, start time and referenced file, confirms the process is still alive, and sends the signal through the handle. If the process exits and its PID is reused, the new process is not touched.
 
 Automatic and manual malware termination refuse a process with root credentials, including effective and saved root IDs. The separate opt-in AF_ALG reaction requires the current credentials and executable to match its recorded event.
+
+If CSM cannot read a running program's executable, it marks the PHP process scan incomplete. Before stopping a worker for a suspicious PHP path, CSM verifies that it still runs `lsphp` with a suspicious path on its command line.
+
+### Reverse shells
+
+CSM stops a shell when it takes its commands from a network connection. It checks this again right before it sends the signal. One of these must be true:
+
+- The connection is the shell's own input. If the shell has a controlling terminal, it must also send standard output or standard error over that connection. A terminal shell can temporarily read data from a socket.
+- `nc` or `socat` started the shell and holds the connection.
+- A program under the same account started the shell on a separate terminal and still uses one connection for both input and output. This includes the system Python interpreter on EL8.
+- An interactive shell sends output through a pipe to a connected program under the same account. That program pipes data back to the shell, directly or through one other process under that account.
+
+CSM ignores connections over a loopback address, such as `127.0.0.1`, and connections accepted by a service that root runs. SSH sessions do not count.
+
+A command line that only looks like a reverse shell or GSocket never stops a process. It gives a High finding to review. These shells are reported that way or not at all, and are not stopped:
+
+- A loop that reads commands from a connection and runs them one by one.
+- A shell that a PHP script or another program starts and relays over pipes.
+- A shell that connects through a proxy on a loopback address.
+
+Apart from these shells, CSM reports but does not stop a process whose program is in a system or panel directory, such as `/usr/bin` or `/opt/cpanel`. This includes the `lsphp` of cPanel EasyApache.
 
 ### Kernel support
 

@@ -260,7 +260,7 @@ If `systemctl` says CSM is stopped but bbolt still times out, find the process h
 
 ### "csm: daemon not running"
 
-CLI commands that talk to the daemon exit 2 with this message when the control socket is missing. Start the daemon with `systemctl start csm`.
+CLI commands that talk to the daemon exit 2 with this message when the control socket is missing. `csm status --json` is the exception: it exits 0 and prints `"status": "offline"`. Start the daemon with `systemctl start csm`.
 
 | Commands | Need the daemon |
 |----------|-----------------|

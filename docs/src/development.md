@@ -446,7 +446,7 @@ mdbook serve              # local preview at http://localhost:3000
 - The shared runtime is `csm-core.js`, `csm-format.js`, `csm-page.js` and `csm-live.js`.
 - Use `CSM.get()` / `CSM.post()` / `CSM.delete()` for API calls.
 - Escape string-built markup with `CSM.esc()`. Prefer DOM APIs for attacker-controlled values.
-- Run the script tests with `node --test ui/`.
+- Run the script tests with `node --test ui/*_test.js`.
 
 ### API responses
 

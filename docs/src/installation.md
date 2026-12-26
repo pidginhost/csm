@@ -162,26 +162,27 @@ Save the trusted public key from [Release signing](release-signing.md#public-key
 
 ```bash
 # RHEL family
-curl -LO https://github.com/pidginhost/csm/releases/latest/download/csm-VERSION-1.x86_64.rpm
-curl -LO https://github.com/pidginhost/csm/releases/latest/download/csm-VERSION-1.x86_64.rpm.sig
+curl -LO https://github.com/pidginhost/csm/releases/download/vVERSION/csm-VERSION-1.x86_64.rpm
+curl -LO https://github.com/pidginhost/csm/releases/download/vVERSION/csm-VERSION-1.x86_64.rpm.sig
 openssl pkeyutl -verify -pubin -inkey csm-signing.pub -rawin \
   -sigfile csm-VERSION-1.x86_64.rpm.sig -in csm-VERSION-1.x86_64.rpm && \
   sudo dnf install -y ./csm-VERSION-1.x86_64.rpm
 
 # Debian/Ubuntu
-curl -LO https://github.com/pidginhost/csm/releases/latest/download/csm_VERSION_amd64.deb
-curl -LO https://github.com/pidginhost/csm/releases/latest/download/csm_VERSION_amd64.deb.sig
+curl -LO https://github.com/pidginhost/csm/releases/download/vVERSION/csm_VERSION_amd64.deb
+curl -LO https://github.com/pidginhost/csm/releases/download/vVERSION/csm_VERSION_amd64.deb.sig
 openssl pkeyutl -verify -pubin -inkey csm-signing.pub -rawin \
   -sigfile csm_VERSION_amd64.deb.sig -in csm_VERSION_amd64.deb && \
   sudo apt install -y ./csm_VERSION_amd64.deb
 ```
 
-Replace `VERSION` with a published version. Both files are also available from the package mirror if you need to pin a release without adding the repository.
+Replace `VERSION` with a published version. The package mirror also holds the last five releases, but not the `.sig` files. Its RPMs carry an added repository signature, so the detached signature does not match them.
 
 ## Manual (deploy.sh)
 
 ```bash
-/opt/csm/deploy.sh install
+curl -fsSL -o /tmp/csm-deploy.sh https://raw.githubusercontent.com/pidginhost/csm/main/scripts/deploy.sh
+bash /tmp/csm-deploy.sh install
 vi /etc/csm/csm.yaml   # set hostname, alert email, infra IPs
 csm validate
 systemctl enable --now csm.service

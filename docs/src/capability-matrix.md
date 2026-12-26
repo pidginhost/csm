@@ -71,7 +71,7 @@ The "Turn it off" column gives the config key and YAML value that stops the name
 
 ### Action record
 
-The "Action record" column says whether the operation writes to the [action log](action-log.md). "no" does not mean the operation is silent. It means the operation is not on that stream yet, and the daemon log is where it appears.
+The "Action record" column says whether the operation writes to the [action log](action-log.md). "no" does not mean the operation is silent. It means the operation writes no record under its own ID. The Copy Fail kill is recorded as `respond.kill_process`, and manual clean, quarantine and kill requests as the matching `respond.` operation. The others appear in the daemon log.
 
 ### Without the privilege
 
@@ -188,7 +188,7 @@ See [observe mode](observe-mode.md).
 | `respond.block_ip`<br>add an attacker address or subnet to the firewall's deny sets | CAP_NET_ADMIN, root | automatic | 3 | nftables:csm sets | `auto_response.block_ips: false` | yes | attacks are reported but not stopped; dry-run records what would have been blocked |
 | `respond.bpf_deny_egress`<br>deny matched outbound connections in the kernel through a BPF cgroup hook | CAP_BPF, CAP_NET_ADMIN, root | automatic | 3 | kernel:bpf cgroup program | `bpf_enforcement.enabled: false` | no | direct-to-MX spam egress is detected but not stopped at the source |
 | `respond.clean_file`<br>strip injected code from a PHP, access or shell startup file or a user crontab, keeping a pre-clean backup | root | automatic | 4 | /home, /tmp, /var/tmp, /dev/shm, /var/spool/cron, /opt/csm/quarantine | `auto_response.enabled: false` | yes | injected files are reported and left in place |
-| `respond.database_cleanup`<br>revoke a rogue CMS admin, sanitize poisoned options, and drop confirmed malicious stored objects after recording their definition | root | automatic | 4 | mysql:account databases | `auto_response.clean_database: false` | no | database persistence survives file cleanup and re-infects the account |
+| `respond.database_cleanup`<br>revoke WordPress sessions on a compromised site, sanitize poisoned options, and drop confirmed malicious stored objects after recording their definition | root | automatic | 4 | mysql:account databases | `auto_response.clean_database: false` | no | database persistence survives file cleanup and re-infects the account |
 | `respond.enforce_permissions`<br>chmod a world-writable or group-writable PHP file back to 644 | root | automatic | 3 | /home | `auto_response.enforce_permissions: false` | no | writable code files are reported only |
 | `respond.fix_wp_cron`<br>disable WP-Cron for an account and install a per-user system cron entry instead | root | automatic | 4 | /home, /var/spool/cron, /tmp | `auto_response.fix_wp_cron: false` | no | runaway WP-Cron load is reported only |
 | `respond.forward_guard`<br>install or remove the managed Exim block that holds forwarded spam and backscatter, and rebuild the Exim configuration | root | automatic | 4 | /etc/exim.conf.local, /etc/exim.conf, /var/lib/csm, exim:rebuild artifacts and service reload (outside the systemd sandbox) | `mode: observe` | no | forwarded spam keeps damaging the host's sending reputation |

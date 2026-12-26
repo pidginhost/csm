@@ -113,6 +113,7 @@ alerts:
   email:
     enabled: true
     to: ["admin@example.com"]
+    from: "csm@csm.example.com"
     disabled_checks: []                   # optional: suppress these checks from email only
     smtp: "localhost:25"
 
@@ -466,7 +467,7 @@ auto_response:
     down_grace: "10m"                   # continuously-down duration before restart
     max_restarts_per_hour: 3            # hourly restart-attempt cap
     restart_command: "/usr/local/cpanel/scripts/restartsrv_dovecot"
-  dry_run: true                         # safe default; previews IP blocks, web-exposed-file virtual patches, removal of added setuid/setgid bits and re-applying lost hardening fixes
+  dry_run: true                         # safe default; previews IP blocks, web-exposed-file virtual patches, mailbox suspensions and mail holds, removal of added setuid/setgid bits and new ld.so.preload entries, and re-applying lost hardening fixes
   verdict_callback:
     enabled: false                      # call panel before each auto-block
     url: ""                             # POST target for verdict requests
@@ -538,7 +539,7 @@ challenge:
   tls_key: ""                           # optional HTTPS key for direct/public challenge listener
   public_url: ""                        # required by webserver-integration, e.g. https://host:8439/challenge
   secret: ""                            # HMAC secret for tokens (auto-generated if empty)
-  difficulty: 2                         # SHA-256 proof-of-work difficulty 0-5 (default: 2)
+  difficulty: 2                         # SHA-256 proof-of-work difficulty 1-5 (default: 2; 0 also means 2)
   trusted_proxies: []                   # proxies in front of this listener; HTTP checks trust them too
   port_gate:
     enabled: false                      # nftables gate for non-loopback challenge listener
@@ -1403,6 +1404,12 @@ These sub-keys sit under a safe section but do not simply apply on the next tick
 | `reputation.whitelist` | Replaced on every successful reload, so an edit takes effect at once. |
 | `email_protection.known_forwarders` | SIGHUP accepts the edit, but the forwarder watcher keeps the list it read at startup. Restart after you edit it. |
 | `reputation.bot_ranges` | Restart-required. |
+| `reputation.report` | Restart-required. |
+| `reputation.central` | Restart-required. |
+| `detection.placement_backend` | Restart-required. |
+| `email_protection.php_relay.enabled` | Restart-required. |
+| `bpf_enforcement` | SIGHUP accepts the edit, but CSM loads the kernel policy at startup. Restart after you edit it. |
+| `detection.af_alg_backend`, `detection.connection_tracker_backend`, `detection.exec_monitor_backend`, `detection.sensitive_files_backend` and the monitors' poll intervals | SIGHUP accepts the edit, but the monitors start once with the daemon. Restart after you edit them. |
 | `auto_response.mail_auth_recovery` | Restart-required. |
 | `alerts.block_digest` | Restart-required. |
 

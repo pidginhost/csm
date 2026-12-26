@@ -1220,10 +1220,10 @@ var (
 
 // shieldContent is the PHP Shield deployed to servers. Kept in sync with configs/php_shield.php.
 var shieldContent = `<?php
-// CSM PHP Shield v2.3.0 - Runtime Protection (auto_prepend_file)
+// CSM PHP Shield v2.4.0 - Runtime Protection (auto_prepend_file)
 // Fails open: errors don't break sites. See configs/php_shield.php for docs.
 try {
-    define('CSM_SHIELD_VERSION', '2.3.0');
+    define('CSM_SHIELD_VERSION', '2.4.0');
     define('CSM_SHIELD_SOCKET', '/var/log/csm-php-shield/events.sock');
     define('CSM_SHIELD_CONF', '/opt/csm/shield.conf.php');
     define('CSM_SHIELD_EXEMPT', '/opt/csm/shield/exempt');
@@ -1266,8 +1266,7 @@ function csm_checks($csm_script) {
     $csm_ip = isset($_SERVER['REMOTE_ADDR']) ? $_SERVER['REMOTE_ADDR'] : '';
     if ($csm_ip !== '') { $csm_ipl = ip2long($csm_ip); if ($csm_ipl !== false) { foreach ($csm_conf['allowed_ips'] as $e) { if (strpos($e, '/') !== false) { list($sn,$b) = explode('/',$e,2); $sl = ip2long($sn); $mk = -1 << (32-(int)$b); if (($csm_ipl & $mk) === ($sl & $mk)) return; } elseif ($csm_ip === $e) return; } } }
     $csm_lower = strtolower($csm_script);
-    $csm_src = null;
-    $csm_code = null;
+    $csm_facts = null;
     // 1. Block dangerous paths (uploads/tmp must never execute PHP)
     foreach ($csm_conf['blocked_paths'] as $b) {
         if (strpos($csm_lower, $b) !== false) {
@@ -1279,9 +1278,8 @@ function csm_checks($csm_script) {
     // Normal requests run the document-root index.php, outside wp-content.
     // Any entry script under wp-content is a direct hit and needs inspection.
     if (strpos($csm_lower, '/wp-content/') !== false) {
-        $csm_src = @file_get_contents($csm_script, false, null, 0, 65536);
-        if ($csm_src !== false) $csm_code = csm_code_only($csm_src);
-        if ($csm_code !== null && csm_is_webshell($csm_code)) {
+        $csm_facts = csm_inspect($csm_script);
+        if ($csm_facts !== null && csm_is_webshell($csm_facts)) {
             csm_block('BLOCK_WEBSHELL', $csm_script, 'Webshell signature in directly-executed script');
         }
     }
@@ -1296,7 +1294,7 @@ function csm_checks($csm_script) {
             if (in_array($p, $cmds, true) || csm_is_command_value($_REQUEST[$p])) {
                 csm_log_event('WEBSHELL_PARAM', $csm_script, $p);
             }
-            if ($csm_code !== null && csm_has_exec_sink($csm_code)) {
+            if ($csm_facts !== null && $csm_facts['exec']) {
                 csm_block('BLOCK_WEBSHELL', $csm_script, 'Command parameter with exec sink: ' . $p);
             }
             break;
@@ -1310,25 +1308,491 @@ function csm_checks($csm_script) {
         }
     });
 }
-function csm_code_only($src) {
-    if (!function_exists('token_get_all')) return $src;
-    $out = ''; $quoted = false; $heredoc = false;
-    foreach (token_get_all($src) as $token) {
+/**
+ * Read what the webshell rules need to know about a script, or null when it
+ * cannot be read:
+ *   exec    calls a command-execution function or the backtick operator
+ *   request reads request input
+ *   eval    evaluates a string as code
+ *   decode  calls a decode or inflate function
+ *   call    lets request input name the function it calls
+ *   named, sunk, called  variables that hold a function name from the request,
+ *           variables that hold the name of a command function, variables called
+ *
+ * Tokens separate code from comments and strings, so help text and inert
+ * literals cannot turn a legitimate endpoint into a hit. They take far more
+ * memory than the source, so the script is read in pieces, each cut at the
+ * end of a statement or list item.
+ */
+function csm_inspect($path) {
+    $facts = array('exec' => false, 'request' => false, 'eval' => false, 'decode' => false,
+        'call' => false, 'named' => array(), 'sunk' => array(), 'called' => array(),
+        'scope' => 0, 'scopes' => array(), 'functions' => 0, 'opening' => 0, 'globals' => array(), 'alias' => array(), 'namespace' => false);
+    if (!function_exists('token_get_all')) {
+        $src = @file_get_contents($path);
+        return $src === false ? null : csm_inspect_text($src, $facts);
+    }
+    $piece = 65536;
+    $step = $piece;
+    $offset = 0;
+    $buffer = '';
+    $open = '';
+    do {
+        $chunk = @file_get_contents($path, false, null, $offset, $step);
+        if ($chunk === false) return $offset === 0 ? null : $facts;
+        $offset += strlen($chunk);
+        $end = strlen($chunk) < $step;
+        $buffer .= $chunk;
+        $tokens = @token_get_all($open . $buffer);
+        $cut = $end ? count($tokens) : csm_cut($tokens);
+        if (!$end) {
+            $read = '';
+            for ($i = 0; $i < $cut; $i++) $read .= is_array($tokens[$i]) ? $tokens[$i][1] : $tokens[$i];
+            // Old PHP versions drop characters they do not know. A cut would
+            // then land in the wrong place, so read on and take it whole.
+            if ($cut === 0 || strncmp($open . $buffer, $read, strlen($read)) !== 0) {
+                $step = strlen($buffer);
+                continue;
+            }
+            $buffer = (string) substr($buffer, strlen($read) - strlen($open));
+            $open = '<?php ';
+            $step = $piece;
+        }
+        if (!csm_inspect_tokens($tokens, $cut, $facts)) break;
+    } while (!$end);
+    return $facts;
+}
+
+/**
+ * Return how many tokens end at the last statement or list item, 0 for none.
+ * One inside an interpolated string is no place to resume reading.
+ */
+function csm_cut($tokens) {
+    $cut = 0;
+    $item = 0;
+    $open = array();
+    $nested = 0;
+    foreach ($tokens as $i => $token) {
         if (is_array($token)) {
-            $id = $token[0];
-            if ($id === T_START_HEREDOC) { $heredoc = true; $out .= ' '; continue; }
-            if ($id === T_END_HEREDOC) { $heredoc = false; $out .= ' '; continue; }
-            if ($quoted || $heredoc || $id === T_COMMENT || $id === T_DOC_COMMENT ||
-                $id === T_CONSTANT_ENCAPSED_STRING || $id === T_ENCAPSED_AND_WHITESPACE ||
-                $id === T_INLINE_HTML) { $out .= ' '; continue; }
-            $out .= $token[1];
-        } else {
-            if ($token === '"') { $quoted = !$quoted; $out .= ' '; continue; }
-            if (!$quoted && !$heredoc) $out .= $token;
+            if ($token[0] === T_CURLY_OPEN || $token[0] === T_DOLLAR_OPEN_CURLY_BRACES) {
+                $open[] = '$';
+                $nested++;
+            }
+        } elseif ($token === '{' || $token === '(' || $token === '[') {
+            $open[] = $token;
+        } elseif ($token === '}' || $token === ')' || $token === ']') {
+            if (array_pop($open) === '$') $nested--;
+        } elseif ($nested === 0) {
+            if ($token === ';' && (!$open || end($open) === '{')) $cut = $i + 1;
+            if ($token === ',') $item = $i + 1;
         }
     }
-    return $out;
+    // shortcut: a statement of this many tokens is read in parts, so the memory stays bounded.
+    return $cut === 0 && count($tokens) > 65536 ? $item : $cut;
 }
+
+/**
+ * Add what the first $count tokens show to $facts. Returns false once the
+ * code ends at __halt_compiler, which only data follows.
+ */
+function csm_inspect_tokens($tokens, $count, &$facts) {
+    $sinks = array('system' => 1, 'passthru' => 1, 'shell_exec' => 1, 'proc_open' => 1, 'popen' => 1, 'exec' => 1);
+    $decoders = array('gzinflate' => 1, 'gzuncompress' => 1, 'gzdecode' => 1, 'str_rot13' => 1,
+        'base64_decode' => 1, 'openssl_decrypt' => 1);
+    // Ordinary libraries use these near an eval, so they count only inside its argument.
+    $unpackers = array('hex2bin' => 1, 'pack' => 1, 'urldecode' => 1, 'rawurldecode' => 1,
+        'convert_uudecode' => 1, 'bzdecompress' => 1, 'strrev' => 1, 'html_entity_decode' => 1);
+    // The argument at this position names, or on old PHP versions is, the code to run.
+    $callers = array('call_user_func' => 0, 'call_user_func_array' => 0, 'array_map' => 0, 'assert' => 0,
+        'register_shutdown_function' => 0, 'forward_static_call' => 0, 'forward_static_call_array' => 0, 'ob_start' => 0,
+        'array_filter' => 1, 'array_walk' => 1, 'array_walk_recursive' => 1, 'array_reduce' => 1,
+        'usort' => 1, 'uasort' => 1, 'uksort' => 1, 'preg_replace_callback' => 1, 'iterator_apply' => 1);
+    $qualified = defined('T_NAME_FULLY_QUALIFIED') ? constant('T_NAME_FULLY_QUALIFIED') : -1;
+    $relative = defined('T_NAME_RELATIVE') ? constant('T_NAME_RELATIVE') : -1;
+    $pass = csm_pass();
+
+    // The server sets these, not the visitor.
+    $fixed = array('document_root' => 1, 'script_filename' => 1, 'request_time' => 1, 'request_time_float' => 1);
+    $evalEnd = 0;
+    $more = true;
+    $code = array();
+    $key = -1;
+    for ($i = 0; $i < $count; $i++) {
+        if (!is_array($tokens[$i])) {
+            // Only a complete key counts, not the start of an expression.
+            if ($tokens[$i] === ']' && $key === count($code) - 1) $code[$key - 2][1] = '$_SERVER_FIXED';
+            $code[] = array(0, $tokens[$i]);
+            continue;
+        }
+        $id = $tokens[$i][0];
+        if ($id === T_WHITESPACE || $id === T_COMMENT || $id === T_DOC_COMMENT) continue;
+        if ($id === T_HALT_COMPILER) {
+            $more = false;
+            break;
+        }
+        $text = $tokens[$i][1];
+        if ($id === T_CONSTANT_ENCAPSED_STRING || $id === T_ENCAPSED_AND_WHITESPACE || $id === T_INLINE_HTML) {
+            // A binary prefix is outside the quotes. A B inside is part of the name.
+            $name = '';
+            $literal = '';
+            if ($id === T_CONSTANT_ENCAPSED_STRING) {
+                $start = ($text[0] === 'b' || $text[0] === 'B') ? 2 : 1;
+                $name = strtolower(substr($text, $start, -1));
+                if ($name === 'php://input') $facts['request'] = true;
+                // Keep empty strings distinct from other literals in joined names.
+                if ($name === '') $literal = '""';
+                $name = ltrim($name, '\\');
+            }
+            $text = isset($sinks[$name]) ? "'" . $name : $literal;
+            if ($name !== '' && $name[0] === '_' && csm_is_request('$' . strtoupper($name))) {
+                $prev = $code ? $code[count($code) - 1][1] : '';
+                $var = count($code) > 1 ? $code[count($code) - 2][1] : '';
+                if (($prev === '[' && $var === '$GLOBALS') || ($prev === '{' && $var === '$')) $facts['request'] = true;
+            } elseif (isset($fixed[$name]) && count($code) > 1 && $code[count($code) - 1][1] === '[' &&
+                $code[count($code) - 2][1] === '$_SERVER') {
+                $key = count($code);
+            }
+        }
+        if ($id === T_STRING_VARNAME && csm_is_request('$' . $text)) $facts['request'] = true;
+        $code[] = array($id, $text);
+    }
+    // The rules look at most two tokens past the one they judge.
+    $last = count($code);
+    for ($i = 0; $i < 3; $i++) $code[] = array(0, '');
+
+    for ($i = 0; $i < $last; $i++) {
+        $id = $code[$i][0];
+        $text = $code[$i][1];
+        $next = $code[$i + 1][1];
+        // Two functions may use one variable name for different things.
+        if ($id === T_FUNCTION && $code[$i + ($next === '&' ? 2 : 1)][1] !== '(' &&
+            ($i === 0 || $code[$i - 1][0] !== T_USE)) {
+            $facts['opening'] = ++$facts['functions'];
+        } elseif ($text === '{' || $id === T_CURLY_OPEN || $id === T_DOLLAR_OPEN_CURLY_BRACES) {
+            $facts['scopes'][] = $facts['scope'];
+            if ($facts['opening']) $facts['scope'] = $facts['opening'];
+            $facts['opening'] = 0;
+        } elseif ($text === '}') {
+            $facts['scope'] = (int) array_pop($facts['scopes']);
+        } elseif ($text === ';') {
+            $facts['opening'] = 0;
+        }
+        $scope = $facts['scope'];
+        if ($id === T_GLOBAL) {
+            for ($j = $i + 1; $code[$j][0] === T_VARIABLE; $j += 2) $facts['globals'][$scope . $code[$j][1]] = '0' . $code[$j][1];
+        }
+        if ($id === T_NAMESPACE && $next !== '\\') $facts['namespace'] = $next !== '{';
+        if ($text !== '' && $text[0] === "'") {
+            // 'name'(...), ('name')(...) and $f = 'name'.
+            if (csm_is_called($code, $i, $i + 1)) $facts['exec'] = true;
+            foreach (csm_targets($code, $i, $i + 1) as $target) $facts['sunk'][$scope . $target] = true;
+        } elseif ($id === T_VARIABLE) {
+            if (csm_is_request($text)) {
+                $facts['request'] = true;
+                $end = csm_element_end($code, $i);
+                if ($end > $i + 1 && csm_is_called($code, $i, $end)) $facts['call'] = true;
+                foreach (csm_targets($code, $i, $end) as $target) $facts['named'][$scope . $target] = true;
+            } elseif (csm_global_call($code, $i, $facts['namespace'])) {
+                if (csm_is_called($code, $i, csm_element_end($code, $i))) $facts['called'][$scope . $text] = true;
+            }
+        } elseif ($text === "\x60") {
+            $facts['exec'] = true;
+        } elseif ($id === T_EVAL) {
+            if ($next === '(' && csm_global_call($code, $i, $facts['namespace'])) {
+                $facts['eval'] = true;
+                if ($i >= $evalEnd) $evalEnd = csm_argument($code, $i + 2, 1);
+            }
+        } elseif ($next === '(' && ($id === T_STRING || $id === $qualified || $id === $relative)) {
+            $name = strtolower(ltrim($text, '\\'));
+            if ($id === $relative) {
+                if ($facts['namespace']) continue;
+                $name = substr($name, 10);
+            }
+            if (isset($facts['alias'][$name])) $name = 'system';
+            if (!csm_global_call($code, $i, $facts['namespace'])) continue;
+            if (isset($decoders[$name]) || ($i < $evalEnd && isset($unpackers[$name]))) $facts['decode'] = true;
+            if (!isset($sinks[$name]) && !isset($callers[$name])) continue;
+            if (isset($sinks[$name])) {
+                $facts['exec'] = true;
+                continue;
+            }
+            $j = csm_argument($code, $i + 2, $callers[$name]);
+            csm_callback($code, $j, $pass, $name === 'assert', $facts);
+        } elseif ($id === T_USE && $code[$i + 1][0] === T_FUNCTION) {
+            for ($j = $i + 2; $j < $last && $code[$j][1] !== ';'; $j++) {
+                if ($code[$j][0] === T_AS && isset($sinks[strtolower(ltrim($code[$j - 1][1], '\\'))])) {
+                    $facts['alias'][strtolower($code[$j + 1][1])] = true;
+                }
+            }
+        }
+    }
+    return $more;
+}
+
+function csm_is_request($name) {
+    return $name === '$_REQUEST' || $name === '$_GET' || $name === '$_POST' || $name === '$_COOKIE' || $name === '$_SERVER';
+}
+
+/**
+ * Tell a call of the global function from a method, static method,
+ * constructor, function declaration or namespaced function of that name.
+ */
+function csm_global_call($code, $i, $namespace) {
+    if ($i === 0) return true;
+    $previous = $code[$i - 1][0];
+    if ($previous === T_NS_SEPARATOR) {
+        return $i === 1 || ($code[$i - 2][0] !== T_STRING && ($code[$i - 2][0] !== T_NAMESPACE || !$namespace));
+    }
+    return $previous !== T_OBJECT_OPERATOR && $previous !== T_DOUBLE_COLON && $previous !== T_FUNCTION && $previous !== T_NEW &&
+        (!defined('T_NULLSAFE_OBJECT_OPERATOR') || $previous !== constant('T_NULLSAFE_OBJECT_OPERATOR'));
+}
+
+/**
+ * Return the index after the variable at $i and its [key] parts.
+ */
+function csm_element_end($code, $i) {
+    $i++;
+    // Braces are the old spelling of an array key.
+    while (isset($code[$i]) && ($code[$i][1] === '[' || $code[$i][1] === '{')) {
+        $depth = 0;
+        do {
+            if ($code[$i][1] === '[' || $code[$i][1] === '{') $depth++;
+            if ($code[$i][1] === ']' || $code[$i][1] === '}') $depth--;
+            $i++;
+        } while ($depth > 0 && isset($code[$i]));
+    }
+    // A key the piece does not close ends at the padding.
+    return min($i, count($code) - 1);
+}
+
+/**
+ * True if the value from $i up to $end is called as a function, directly or
+ * from inside parentheses.
+ */
+function csm_is_called($code, $i, $end) {
+    $pass = csm_pass();
+    for ($start = $i - 1; $start >= 0 && isset($code[$end]); $start--) {
+        if ($code[$start][1] === '@') continue;
+        if ($code[$start][1] !== '(' || $code[$end][1] !== ')') break;
+        // The parentheses of a condition or a call do not hold a function name,
+        // unless the call returns the name it was given.
+        if ($start > 0 && isset($pass[strtolower($code[$start - 1][1])])) {
+            $start--;
+        } elseif ($start > 0 && in_array($code[$start - 1][0], array(T_IF, T_ELSEIF, T_WHILE, T_SWITCH, T_FOREACH, T_STRING, T_ISSET, T_EMPTY, T_VARIABLE, T_ARRAY, T_FUNCTION, T_USE, T_LIST), true)) return false;
+        $end++;
+    }
+    return isset($code[$end]) && $code[$end][1] === '(';
+}
+
+/** Functions that return the text they are given. */
+function csm_pass() {
+    return array_flip(array('trim', 'ltrim', 'rtrim', 'stripslashes', 'strtolower', 'strval', 'urldecode', 'rawurldecode',
+        'base64_decode', 'str_rot13', 'strrev', 'hex2bin', 'htmlspecialchars', 'html_entity_decode'));
+}
+
+/** Find argument $n (zero based), or the closing parenthesis if $n is omitted. */
+function csm_argument($code, $j, $n = null) {
+    for ($depth = 0; $n !== 0 && isset($code[$j + 3]); $j++) {
+        $text = $code[$j][1];
+        if ($text === '(' || $text === '[' || $text === '{') $depth++;
+        if (($text === ')' || $text === ']' || $text === '}') && --$depth < 0) return $j;
+        if ($text === ',' && $depth === 0 && $n !== null) $n--;
+    }
+    return $j;
+}
+
+// A test on a grouped or trimmed value still uses it as a condition.
+// Skip the other arguments of a wrapper, such as a trim mask.
+function csm_value_end($code, $i, $end, $pass) {
+    for ($j = $i - 1; $j >= 0 && isset($code[$end + 3]); $j--) {
+        if ($code[$j][1] === '@') continue;
+        if ($code[$j][1] !== '(') break;
+        if ($j > 0 && isset($pass[strtolower(ltrim($code[$j - 1][1], '\\'))])) {
+            $j--;
+            if ($code[$end][1] === ',') $end = csm_argument($code, $end + 1);
+        }
+        if ($code[$end][1] !== ')') break;
+        $end++;
+    }
+    return $end;
+}
+
+/**
+ * A condition can select a fixed callback without naming it. Inspect the
+ * values on either side of a default or in each arm of a conditional.
+ */
+function csm_callback($code, $start, $pass, $assertion, &$facts) {
+    $tests = array('===', '!==', '==', '!=', '<>', '<', '>', '<=', '>=', '<=>', '&&', '||', 'and', 'or', 'xor', 'instanceof');
+    $values = array();
+    $depth = 0;
+    $groups = array();
+    // A comparison applies to one operand of a default. A ternary
+    // condition includes the whole default expression.
+    $arm = $operand = 0;
+    for ($i = $start; isset($code[$i + 3]); $i++) {
+        $text = $code[$i][1];
+        // Look through grouping and text wrappers, but not inside a
+        // lookup key, another call's arguments or a closure body.
+        if ($i === $start) {
+            if ($text === '@' || (isset($pass[strtolower(ltrim($text, '\\'))]) && $code[$i + 1][1] === '(')) {
+                $start++;
+                continue;
+            }
+            if ($text === '(') {
+                $groups[] = array($arm, $operand);
+                $arm = $operand = count($values);
+                $start++;
+                continue;
+            }
+            if (!$assertion && $text === '""' && $code[$i + 1][1] === '.') {
+                $start += 2;
+                $i++;
+                continue;
+            }
+            $values[] = $i;
+        }
+        if ($text === '(' || $text === '[' || $text === '{') $depth++;
+        if ($text === ')' && !$depth && $groups) {
+            list($arm, $operand) = array_pop($groups);
+            continue;
+        }
+        if (($text === ')' || $text === ']' || $text === '}') && --$depth < 0) break;
+        if ($depth !== 0) continue;
+        if ($text === ',') {
+            if (!$groups) break;
+            $i = csm_argument($code, $i + 1) - 1;
+            continue;
+        }
+        // A test consumes the whole expression on its left, including
+        // joined strings. In a shorthand conditional the test is also a result.
+        if ($text === '?' || $text === ':') {
+            if ($text === '?' && $code[$i + 1][1] !== ':') {
+                while (count($values) > $arm) array_pop($values);
+            }
+            $arm = $operand = count($values);
+            $start = $i + 1;
+        } elseif ($text === '??' || $text === '??=' || $text === '=') {
+            // An assignment returns its right side. A default can return either side.
+            $operand = count($values);
+            $start = $i + 1;
+        } elseif (in_array(strtolower($text), $tests, true)) {
+            while (count($values) > $operand) array_pop($values);
+        }
+    }
+    foreach ($values as $j) {
+        if ($j >= $i) continue;
+        $arg = $code[$j];
+        $end = csm_element_end($code, $j);
+        if ($assertion && $arg[1] === '"') {
+            while ($end < $i && $code[$end][1] !== '"') $end++;
+            $end++;
+        }
+        $after = csm_value_end($code, $j, $end, $pass);
+        // A group around the whole conditional opens before its first arm.
+        while ($after < $i) {
+            if ($code[$after][1] === ')') $after++;
+            elseif ($code[$after][1] === '.' && $code[$after + 1][1] === '""') $after += 2;
+            else break;
+        }
+        if ($after < $i) {
+            $operator = $code[$after][1];
+            if ($operator === '.') {
+                // A fixed suffix builds a different name.
+                if (!$assertion && ($arg[0] !== T_VARIABLE || $code[$after + 1][0] === T_CONSTANT_ENCAPSED_STRING)) continue;
+            } elseif (!in_array($operator, array(':', '??', '??='), true) &&
+                !($operator === '?' && $code[$after + 1][1] === ':')) continue;
+        }
+        if ($assertion) {
+            if ($arg[0] === T_VARIABLE || $arg[0] === T_CONSTANT_ENCAPSED_STRING || $arg[1] === '"') $facts['eval'] = true;
+        } elseif ($arg[1] !== '' && $arg[1][0] === "'") {
+            $facts['exec'] = true;
+        } elseif ($arg[0] === T_VARIABLE) {
+            if (!csm_is_request($arg[1])) $facts['called'][$facts['scope'] . $arg[1]] = true;
+            elseif ($end > $j + 1) $facts['call'] = true;
+        }
+    }
+}
+
+/**
+ * Return the variables that receive the value from $i up to $end: by an
+ * assignment, alone or as one side of a default, or by foreach.
+ */
+function csm_targets($code, $i, $end) {
+    $found = array();
+    if (!isset($code[$end + 1])) return $found;
+    if ($code[$end][0] === T_AS) {
+        for ($j = $end + 1; isset($code[$j]) && $code[$j][1] !== ')'; $j++) {
+            if ($code[$j][0] === T_VARIABLE) $found[] = $code[$j][1];
+        }
+        return $found;
+    }
+    $pass = csm_pass();
+    $end = csm_value_end($code, $i, $end, $pass);
+    $after = $code[$end][1];
+    if (!in_array($after, array(';', ':', '??', ')', ',', ']'), true) && $code[$end][0] !== T_LOGICAL_OR && !($after === '?' && $code[$end + 1][1] === ':')) return $found;
+    $list = false;
+    // Walk back over the condition of a default to the assignment.
+    for ($j = $i - 1, $depth = 0; $j > 0; $j--) {
+        $text = $code[$j][1];
+        if ($text === ')' || $text === ']') $depth++;
+        if (($text === '(' || $text === '[') && --$depth < 0) {
+            $depth = 0;
+            $before = $code[$j - 1];
+            if ($text === '[' ? $before[1] === '=' : $before[0] === T_ARRAY) {
+                $list = true;
+            } elseif ($text === '[' || !(isset($pass[strtolower($before[1])]) || in_array($before[1], array('=', '(', '@', '?', ':', '??', '??='), true))) {
+                return $found;
+            }
+        }
+        if ($text === ';' || $text === '{' || $text === '}') return $found;
+        if ($text === ',' && $depth === 0 && ($after !== ',' && $after !== ')' && $after !== ']')) return $found;
+        if (($text === '=' || $text === '??=') && $depth === 0) {
+            if (!$list) return $code[$j - 1][0] === T_VARIABLE ? array($code[$j - 1][1]) : $found;
+            if ($code[$j - 1][1] !== ')' && $code[$j - 1][1] !== ']') return $found;
+            for ($j -= 2; $j >= 0 && $code[$j][1] !== '(' && $code[$j][1] !== '['; $j--) {
+                if ($code[$j][0] === T_VARIABLE) $found[] = $code[$j][1];
+            }
+            return $j <= 0 || $code[$j][1] === '[' && $code[$j - 1][0] === T_VARIABLE ? array() : $found;
+        }
+    }
+    return $found;
+}
+
+/**
+ * The same facts for a PHP build without the tokenizer, from the plain text.
+ */
+function csm_inspect_text($src, $facts) {
+    $request = '\$_(?:REQUEST|GET|POST|COOKIE|SERVER)\b';
+    $sinks = '(?:system|passthru|shell_exec|proc_open|popen|exec)\s*\(/i';
+    $facts['exec'] = (bool) preg_match('/(?<![\w>:\\\\])\\\\?' . $sinks, preg_replace('/(?:->|::)\s*' . $sinks, '', $src));
+    $facts['request'] = (bool) preg_match('/' . $request . '|php:\/\/input/i', $src);
+    $facts['decode'] = (bool) preg_match('/(?:gzinflate|gzuncompress|gzdecode|str_rot13|base64_decode|openssl_decrypt)\s*\(|' .
+        'eval\s*\([^;]*(?:hex2bin|pack|urldecode|convert_uudecode|bzdecompress|strrev|html_entity_decode)\s*\(/i', $src);
+    // A page's own JavaScript may call eval too, so the request has to be in it.
+    $facts['eval'] = (bool) preg_match('/(?<![\w>:$])eval\s*\(' . ($facts['decode'] ? '' : '[^;]*(?:' . $request . '|php:\/\/input)') . '/i', $src);
+    $facts['call'] = (bool) preg_match('/' . $request . '\s*(?:\[[^\]]*\]\s*)+\(/', $src);
+    return $facts;
+}
+
+/**
+ * True if the script looks like a webshell: it reads request input and runs
+ * commands or evaluates code, evaluates code it unpacks, or lets the request
+ * name the function to call.
+ */
+function csm_is_webshell($facts) {
+    // A variable a function declares global is the script's own.
+    foreach ($facts['globals'] as $local => $global) {
+        foreach (array('named', 'sunk', 'called') as $kind) {
+            if (isset($facts[$kind][$local])) $facts[$kind][$global] = true;
+        }
+    }
+    return ($facts['request'] && ($facts['exec'] || $facts['eval'])) ||
+        ($facts['eval'] && $facts['decode']) ||
+        $facts['call'] ||
+        (bool) array_intersect_key($facts['named'], $facts['called']) ||
+        ($facts['request'] && (bool) array_intersect_key($facts['sunk'], $facts['called']));
+}
+
 function csm_is_command_value($value, $depth = 0) {
     if (is_array($value)) {
         foreach ($value as $item) {
@@ -1351,56 +1815,6 @@ function csm_is_command_value($value, $depth = 0) {
             return csm_is_command_value($decoded, 1);
         }
     }
-    return false;
-}
-function csm_has_exec_sink($src) {
-    $sinks = array_fill_keys(array('system','passthru','shell_exec','proc_open','popen','exec'), true);
-    if (!function_exists('token_get_all')) {
-        $src = preg_replace('/(?:->|::)\s*(?:system|passthru|shell_exec|proc_open|popen|exec)\s*\(/i', '', $src);
-        return (bool) preg_match('/(?<![\w>:\\\\])\\\\?(?:system|passthru|shell_exec|proc_open|popen|exec)\s*\(/i', $src);
-    }
-    $tokens = token_get_all($src); $count = count($tokens);
-    for ($i = 0; $i < $count; $i++) {
-        $token = $tokens[$i];
-        if (!is_array($token)) continue;
-        $id = $token[0]; $name = null; $qualified = false;
-        if ($id === T_STRING) {
-            $name = strtolower($token[1]);
-        } elseif (defined('T_NAME_FULLY_QUALIFIED') && $id === constant('T_NAME_FULLY_QUALIFIED')) {
-            $name = strtolower(ltrim($token[1], '\\')); $qualified = true;
-            if (strpos($name, '\\') !== false) continue;
-        }
-        if ($name === null || !isset($sinks[$name])) continue;
-        $prev = null; $prevIndex = -1;
-        for ($j = $i - 1; $j >= 0; $j--) {
-            if (is_array($tokens[$j]) && $tokens[$j][0] === T_WHITESPACE) continue;
-            $prev = $tokens[$j]; $prevIndex = $j; break;
-        }
-        if (!$qualified && is_array($prev)) {
-            if ($prev[0] === T_OBJECT_OPERATOR || $prev[0] === T_DOUBLE_COLON ||
-                $prev[0] === T_FUNCTION || $prev[0] === T_NEW) continue;
-            if (defined('T_NULLSAFE_OBJECT_OPERATOR') &&
-                $prev[0] === constant('T_NULLSAFE_OBJECT_OPERATOR')) continue;
-            if ($prev[0] === T_NS_SEPARATOR) {
-                $before = null;
-                for ($j = $prevIndex - 1; $j >= 0; $j--) {
-                    if (is_array($tokens[$j]) && $tokens[$j][0] === T_WHITESPACE) continue;
-                    $before = $tokens[$j]; break;
-                }
-                if (is_array($before) && ($before[0] === T_STRING || $before[0] === T_NAMESPACE)) continue;
-            }
-        }
-        for ($j = $i + 1; $j < $count; $j++) {
-            if (is_array($tokens[$j]) && $tokens[$j][0] === T_WHITESPACE) continue;
-            if ($tokens[$j] === '(') return true;
-            break;
-        }
-    }
-    return false;
-}
-function csm_is_webshell($src) {
-    if (csm_has_exec_sink($src) && preg_match('/\$_(?:REQUEST|GET|POST|COOKIE|SERVER)\b/', $src)) return true;
-    if (preg_match('/\beval\s*\(/i', $src) && preg_match('/(?:gzinflate|gzuncompress|gzdecode|str_rot13|base64_decode|openssl_decrypt)\s*\(/i', $src)) return true;
     return false;
 }
 function csm_exempt($script) {

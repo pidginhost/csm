@@ -33,11 +33,11 @@ CSM is one Go daemon.
 | Mailbox takeover and outbound spam | Detects SMTP, IMAP and POP brute force, slow password sprays, bots abusing website forms, and PHP mail relays. Correlates mail logs to name the account, audits filters and forwarders, blocks the source and freezes the mail. |
 | Inbound spam and mail malware | Filters spam with rspamd, which learns from users' spam folders and can use feeds such as Spamhaus DQS. Scans attachments with ClamAV and YARA-X. Shows statistics on the Email page. |
 | WordPress and admin login attacks | Detects login floods, XML-RPC abuse and credential stuffing. Ships ModSecurity rules for exploited CVEs. |
-| Webshells, phishing and injected code | Finds them with YAML and YARA-X signatures and with PHP and JavaScript data-flow analysis. PHP Shield blocks them at run time, and quarantine removes them. |
-| Exposed files and vulnerable software | Confirms exposed dumps, backups and repositories with a probe. Lists plugins and dependencies with published vulnerabilities. Applies reversible virtual patches. |
+| Webshells, phishing and injected code | Finds them with YAML and YARA-X signatures and with PHP and JavaScript data-flow analysis. Quarantine removes detected files. The optional PHP Shield blocks PHP run from upload and temporary directories, and web shells requested directly under `wp-content`. |
+| Exposed files and vulnerable software | Confirms exposed dumps, backups and repositories with a probe. Lists WordPress plugins with known exploited flaws. With your own [advisory data](docs/src/supply-chain-advisories.md), it also checks other plugins and Composer and npm packages. Applies reversible virtual patches. |
 | Scanners and crawlers | Profiles probes per source, verifies claimed bots, detects crawls by ASN, and answers with a challenge page or a firewall block. |
-| Compromised CMS databases | Finds stored code, hidden links, spam, doorways and rogue admins in WordPress, Joomla, Drupal, Magento, OpenCart and PrestaShop. Cleanup of supported rows and objects is reversible. |
-| WAF and firewall | Correlates ModSecurity events and reports domains without WAF coverage. Manages nftables with GeoIP, subnet escalation, and changes that roll back unless confirmed. |
+| Compromised CMS databases | Finds injected code and new admin accounts in WordPress, Joomla, Drupal, Magento, OpenCart and PrestaShop. On WordPress it also finds hidden links, spam and doorways. WordPress cleanup backs up options and stored objects first. Deleted spam posts cannot be restored. |
+| WAF and firewall | Correlates ModSecurity events and on cPanel reports sites with ModSecurity turned off. Manages nftables with GeoIP, subnet escalation, and changes that roll back unless confirmed. |
 | Host compromise | Watches processes, accounts, SSH, cron and packages for drift, and outbound connections to C2 servers. Adds BPF telemetry, a hardening audit and CVE mitigations. |
 | Fleet observability | HTTPS API, live findings over SSE, incidents, forensic snapshots, Prometheus metrics, audit log, syslog, webhooks, SIEM backfill, and an optional read-only MCP endpoint for support agents. |
 
@@ -55,7 +55,7 @@ A short version of the [full comparison](docs/src/comparison.md). Claims about o
 | CMS database scanning | Yes, 6 CMSs in supported account layouts | Yes, 3 CMSs | Yes, 2 CMSs | No | No | No |
 | Web application firewall | Yes, own ModSecurity rules on Apache and Nginx. On LiteSpeed only with cPanel | Yes, own ModSecurity rules | Yes, own proxy | No | No | Yes |
 | Firewall and brute-force blocking | Yes | Yes | Yes | Yes | Bans only | Bans only |
-| Outbound spam and hacked mailboxes | Yes | SMTP port control. Mail filtering is an add-on | Detects, does not act on the account | SMTP port control and alerts | No | No |
+| Outbound spam and hacked mailboxes | Yes | SMTP port control. Mail filtering is an add-on | Detects, does not act on the account | SMTP port control and alerts. Optional blocks by sending address | No | No |
 | Inbound spam filter | Optional, through rspamd | Add-on, cPanel only | No | No | No | No |
 | PHP run-time protection | Limited, through PHP Shield | Yes | No | No | No | No |
 | Live kernel patching | No | Yes, through KernelCare | No | No | No | No |

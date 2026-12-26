@@ -462,20 +462,25 @@ func TestRestoreWriterEvidenceIsNotReplayed(t *testing.T) {
 
 func TestAutoKillLegacyPolicyAndActionText(t *testing.T) {
 	for _, check := range []string{"fake_kernel_thread", "suspicious_process", "php_suspicious_execution"} {
-		for _, exe := range []string{"/tmp/evil", bashPath, "/usr/local/cpanel/cpsrvd"} {
+		target := "/tmp/evil"
+		if check == "php_suspicious_execution" {
+			target = lsphpPath
+		}
+		for _, exe := range []string{target, bashPath, "/usr/local/cpanel/cpsrvd", "/opt/cpanel/ea-php84/root/usr/bin/lsphp"} {
 			t.Run(check+exe, func(t *testing.T) {
 				sink := withActionSink(t)
 				calls := withSimulatedProcessSignal(t)
-				withProcTable(t, map[int]fakeProc{700: {ppid: 1, uid: "1001", exe: exe}})
+				table := withWebProcTable(t, map[int]fakeProc{700: {ppid: 1, uid: "1001", exe: exe}}, nil)
+				table.cmdlines = map[int]string{700: "lsphp:/tmp/task.php\x00"}
 				f := alert.Finding{Severity: alert.Critical, Check: check, PID: 700, Message: "original", Timestamp: time.Now()}
 				actions := AutoKillProcesses(context.Background(), restoreKillConfig(), []alert.Finding{f})
 				wantResult := actionlog.Refused
-				if exe == "/tmp/evil" {
+				if exe == target {
 					wantResult = actionlog.Applied
 					if !reflect.DeepEqual(calls.signaled, []int{700}) || len(actions) != 1 {
 						t.Fatalf("actions=%v signals=%v", actions, calls.signaled)
 					}
-					if actions[0].Message != "AUTO-KILL: Process 700 killed (was: "+check+")" || actions[0].Details != "Original finding: original\nProcess: /tmp/evil (UID: 1001)" {
+					if actions[0].Message != "AUTO-KILL: Process 700 killed (was: "+check+")" || actions[0].Details != "Original finding: original\nProcess: "+target+" (UID: 1001)" {
 						t.Fatalf("action text changed: %+v", actions[0])
 					}
 				} else if len(actions) != 0 || len(calls.signaled) != 0 {

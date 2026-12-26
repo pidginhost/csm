@@ -110,13 +110,13 @@ The sections below are reference material. You do not need them to run observe m
 
 ### Host writes that remain
 
-Three host writes remain in observe mode. The [capability matrix](capability-matrix.md) marks the first two as not configurable.
+Some host writes remain in observe mode. If PHP Shield had switched off site settings that disable it, the first start with `php_shield.enabled: false` puts those lines back in the site's `.user.ini` or `.htaccess`. CSM also starts its scan and parse workers as transient systemd units, and the mail queue check lets Exim open its own logs. Three more are listed below. The [capability matrix](capability-matrix.md) marks the first two as not configurable.
 
 - On a BPF build, capability discovery loads and briefly attaches probe programs to find out what the kernel supports.
 - The Copy Fail check runs `kcarectl --patch-info` to see whether a livepatch covers the host, and kcarectl refreshes its own cache under `/var/cache/kcare` on every run, including a read-only query.
 - On RHEL family hosts, the security update check links the downloaded dnf metadata into a private directory under `/tmp` and removes it after the query. Add `os_security_updates` to `disabled_checks` to stop it.
 
-None of them changes the host's security configuration, and skipping them would cost the detection they exist for. They are listed here so that "observe" is not read as a promise of zero writes.
+None of these three changes the host's security configuration, and skipping them would cost the detection they exist for. The PHP Shield restore does change site settings: it puts back what CSM had switched off. All of them are listed here so that "observe" is not read as a promise of zero writes.
 
 ### Why CSM refuses instead of rewriting
 

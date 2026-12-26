@@ -15,9 +15,17 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM refuses YARA Forge updates that refer to other files.
 - CSM now detects short bursts of URL scanning that fall between two scans.
 - CSM now finds hidden links anywhere in large WordPress posts and settings, not only near the start or end.
+- PHP Shield now blocks more kinds of small web shells under `wp-content`, including ones padded with filler.
+- With automatic process termination on, CSM now stops reverse shells that run through the system's own shell.
+
+### Changed
+
+- A process whose command line only looks like a reverse shell or GSocket is now a High finding instead of Critical.
 
 ### Fixed
 
+- Automatic process termination no longer stops a customer's program, such as a reverse proxy, because its command line looks suspicious.
+- Automatic process termination now spares a PHP worker that has moved on to normal work.
 - Account changes made by a control panel no longer raise false high alerts on the system user and group files. Alerts for replaced system files now name the process.
 
 ## [4.24.0] - 2026-12-26

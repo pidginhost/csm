@@ -1733,7 +1733,7 @@ A PHP file that includes or requires an image, archive or other non-executable f
 
 #### Image writes and the queue
 
-Image writes use the existing notification-only fanotify instance, its 16,384 event queue and 4-16 analyzer workers. They create no permission-event holds and do not enter the mail scanner. Mail permission holds retain their separate hold budget and watchdog.
+Image writes use the existing notification-only fanotify instance, its 16,384 event queue and 2-16 analyzer workers. They create no permission-event holds and do not enter the mail scanner. Mail permission holds retain their separate hold budget and watchdog.
 
 Thumbnail and WebP bursts fill the same queue as other writes. Excess events are closed immediately and their parent directories enter the existing capped recovery tracker. Recovery rescans recent surviving files. Kernel queue loss and exhausted recovery coverage still rely on the next deep scan.
 

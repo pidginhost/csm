@@ -30,7 +30,7 @@ var javaToolFamily = map[string]string{
 	"curl": "curl",
 	"wget": "wget", "wget2": "wget",
 	"nc": "nc", "ncat": "nc", "netcat": "nc", "nc.openbsd": "nc", "nc.traditional": "nc",
-	"socat":  "socat",
+	"socat": "socat", "socat1": "socat",
 	"telnet": "telnet", "telnet.netkit": "telnet", "inetutils-telnet": "telnet",
 	"tftp": "tftp",
 }
@@ -227,7 +227,7 @@ func javaChildVerdict(program string, cmdline []byte) (javaVerdict, bool) {
 	if cmdline == nil {
 		return warning, true
 	}
-	readsInput, script := shellInvocation(args)
+	readsInput, _, script := shellInvocation(args)
 	if readsInput {
 		return javaPayload(javaReadsInput), true
 	}
@@ -254,7 +254,7 @@ func splitArgv(b []byte) []string {
 // shellInvocation reads a shell's arguments: whether it takes its commands
 // from its input (no -c, and no script operand or an -s option), and
 // with -c its operands, the script first.
-func shellInvocation(args []string) (readsInput bool, script []string) {
+func shellInvocation(args []string) (readsInput, interactive bool, script []string) {
 	commandString, inputOption := false, false
 	i := 0
 	for ; i < len(args); i++ {
@@ -268,13 +268,14 @@ func shellInvocation(args []string) (readsInput bool, script []string) {
 		}
 		switch {
 		case a == "--help" || a == "--version":
-			return false, nil
+			return false, false, nil
 		case a == "--rcfile" || a == "--init-file":
 			i++
 		case a[1] != '-':
 			if a[0] == '-' {
 				commandString = commandString || strings.ContainsRune(a, 'c')
 				inputOption = inputOption || strings.ContainsRune(a, 's')
+				interactive = interactive || strings.ContainsRune(a, 'i')
 			}
 			// Each o or O in a cluster takes the next word, as in -eo pipefail.
 			i += strings.Count(a, "o") + strings.Count(a, "O")
@@ -283,24 +284,24 @@ func shellInvocation(args []string) (readsInput bool, script []string) {
 	operands := len(args) - min(i, len(args))
 	if commandString {
 		if operands == 0 {
-			return false, nil
+			return false, interactive, nil
 		}
-		return false, args[i:]
+		return false, interactive, args[i:]
 	}
-	return operands == 0 || inputOption || javaStdinPaths[args[i]], nil
+	return operands == 0 || inputOption || javaStdinPaths[args[i]], interactive, nil
 }
 
 // javaCommandShape finds a network tool that runs a program, in one simple
 // command's unquoted words after its command word.
 func javaCommandShape(name string, args []string) string {
-	switch {
-	case javaToolFamily[name] == "nc":
+	switch javaToolFamily[name] {
+	case "nc":
 		for _, a := range args {
 			if netcatRunsProgram(a) {
 				return "netcat runs a program"
 			}
 		}
-	case name == "socat":
+	case "socat":
 		for _, a := range args {
 			// socat reads address types in any case.
 			if a = lowerASCII(a); strings.HasPrefix(a, "exec:") || strings.HasPrefix(a, "system:") {
@@ -630,7 +631,7 @@ func (e *javaScriptEvidence) judge(c javaCommand, depth int, parentRedirect bool
 		if javaToolFamily[name] != "" {
 			e.tool = cmp.Or(e.tool, name)
 			if reason := javaCommandShape(name, args); reason != "" {
-				if name == "socat" {
+				if javaToolFamily[name] == "socat" {
 					e.record(javaSocatExec, reason)
 				} else {
 					e.record(javaNetcatExec, reason)
@@ -639,7 +640,7 @@ func (e *javaScriptEvidence) judge(c javaCommand, depth int, parentRedirect bool
 			return
 		}
 		redirected := c.stdinRedirect || parentRedirect && !c.piped
-		readsInput, script := shellInvocation(args)
+		readsInput, _, script := shellInvocation(args)
 		if len(script) > 0 {
 			e.scan(script[0], depth+1, 0, redirected)
 		} else if readsInput && !redirected {

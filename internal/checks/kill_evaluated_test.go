@@ -23,10 +23,7 @@ func TestAutoKillProcessesSkipsEvaluatedFindings(t *testing.T) {
 			t.Run(check+"/"+outcome, func(t *testing.T) {
 				sink := withActionSink(t)
 				calls := withSimulatedProcessSignal(t)
-				proc := &procMock{uid: "1001", exe: "/tmp/evil", uptime: 1_000, startTick: 1}
-				oldFS := osFS
-				osFS = proc
-				t.Cleanup(func() { osFS = oldFS })
+				proc := fakeProc{uid: "1001", exe: "/tmp/evil", start: 1}
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				wantResult, wantActions := actionlog.Applied, 1
@@ -49,6 +46,11 @@ func TestAutoKillProcessesSkipsEvaluatedFindings(t *testing.T) {
 					cancel()
 					wantResult, wantActions = actionlog.Failed, 0
 				}
+				if check == "php_suspicious_execution" {
+					proc.exe = lsphpPath
+				}
+				table := withWebProcTable(t, map[int]fakeProc{4242: proc}, nil)
+				table.cmdlines = map[int]string{4242: "lsphp:/tmp/task.php\x00"}
 				cfg := &config.Config{}
 				cfg.AutoResponse.Enabled, cfg.AutoResponse.KillProcesses = true, true
 				findings := []alert.Finding{{Check: check, Severity: alert.Critical, PID: 4242, Timestamp: time.Now()}}
