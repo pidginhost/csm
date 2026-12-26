@@ -20,7 +20,7 @@ func FuzzDownloadedCIDRs(f *testing.F) {
 	f.Add("192.0.2.7/024", "2001:db8::7/032")
 	f.Add("", "")
 	f.Fuzz(func(t *testing.T, a, b string) {
-		cidrs, err := fetchCIDRList(t.Context(), geoIPTestClient(200, io.NopCloser(strings.NewReader(a))), "https://ranges.example/")
+		cidrs, err := fetchCIDRList(t.Context(), httpTestClient(200, io.NopCloser(strings.NewReader(a))), "https://ranges.example/")
 		if (err == nil) != (len(cidrs) > 0) {
 			t.Fatalf("%d ranges with error %v", len(cidrs), err)
 		}

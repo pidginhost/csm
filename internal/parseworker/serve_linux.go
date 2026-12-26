@@ -31,6 +31,8 @@ func handle(ctx context.Context, req workerproc.Frame, fds []*os.File) (workerpr
 		return extractMessage(req, fds)
 	case OpReadAdvisories:
 		return readAdvisories(fds)
+	case OpCountryRanges:
+		return countryRanges(req, fds)
 	case OpParseRemote:
 		return parseRemote(req, fds)
 	default:

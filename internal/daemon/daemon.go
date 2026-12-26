@@ -4083,11 +4083,17 @@ func (d *Daemon) geoipUpdater() {
 }
 
 func (d *Daemon) doGeoIPUpdate() {
+	cfg := d.countryListConfig()
+	lists := managesCountryLists(cfg)
+	editions := d.cfg.GeoIP.Editions
+	if lists {
+		editions = geoip.WithCountryEdition(editions)
+	}
 	results := geoip.Update(
 		filepath.Join(d.cfg.StatePath, "geoip"),
 		d.cfg.GeoIP.AccountID,
 		d.cfg.GeoIP.LicenseKey,
-		d.cfg.GeoIP.Editions,
+		editions,
 	)
 	if results == nil {
 		return
@@ -4108,6 +4114,9 @@ func (d *Daemon) doGeoIPUpdate() {
 
 	if anyUpdated {
 		d.publishGeoIP()
+	}
+	if lists {
+		d.updateCountryLists(d.countryListConfig(), editions)
 	}
 }
 

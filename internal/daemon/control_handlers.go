@@ -342,6 +342,10 @@ func (c *ControlListener) handleRulesReload(_ json.RawMessage) (any, error) {
 // handleGeoIPReload is the GeoIP equivalent of rules.reload.
 func (c *ControlListener) handleGeoIPReload(_ json.RawMessage) (any, error) {
 	c.d.publishGeoIP()
+	// csm firewall update-geoip has written new country lists.
+	if err := c.d.refreshCountrySets(); err != nil {
+		return nil, err
+	}
 	return map[string]string{"status": "reloaded"}, nil
 }
 

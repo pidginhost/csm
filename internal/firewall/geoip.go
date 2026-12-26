@@ -4,110 +4,153 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"math/big"
 	"net"
-	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/pidginhost/csm/internal/atomicio"
-	"github.com/pidginhost/csm/internal/remotedata"
+	"github.com/pidginhost/csm/internal/geoip"
 )
 
-const (
-	geoIPBaseURL   = "https://raw.githubusercontent.com/herrbischoff/country-ip-blocks/master/ipv4/"
-	geoIPBaseURLv6 = "https://raw.githubusercontent.com/herrbischoff/country-ip-blocks/master/ipv6/"
-)
+// maxListLine bounds a line of a list. Operators can supply their own lists.
+const maxListLine = 16 << 20
 
-// UpdateGeoIPDB downloads country CIDR lists from a public source.
-// Creates one file per country code per family: {dbPath}/{CC}.cidr (IPv4)
-// and {dbPath}/{CC}.cidr6 (IPv6). IPv6 is best-effort so a country with no v6
-// allocation does not fail the update. The return value is the number of CIDR
-// files refreshed.
-func UpdateGeoIPDB(dbPath string, countryCodes []string) (int, error) {
-	client := &http.Client{Timeout: 30 * time.Second}
-	return updateGeoIPDBWithClient(dbPath, countryCodes, client)
+// UpdateCountryLists writes the address lists of the given countries from the
+// GeoLite2 database at dbFile: {dir}/{CC}.cidr for IPv4 and {dir}/{CC}.cidr6
+// for IPv6. It returns the files it changed and when the database was built.
+// A list that cannot be right leaves the previous file in place and is part of
+// the error; the other lists are still written.
+func UpdateCountryLists(ctx context.Context, dir string, codes []string, dbFile string, read geoip.CountryReader) (changed []string, built time.Time, err error) {
+	got, err := geoip.ReadCountryDatabase(ctx, dbFile, codes, read)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	return WriteCountryLists(dir, codes, got)
 }
 
-func updateGeoIPDBWithClient(dbPath string, countryCodes []string, client *http.Client) (int, error) {
-	if err := os.MkdirAll(dbPath, 0700); err != nil {
-		return 0, fmt.Errorf("creating geoip directory: %w", err)
+// WriteCountryLists publishes the result of ReadCountryDatabase. The daemon checks
+// ownership of the destination again after the worker finishes.
+func WriteCountryLists(dir string, codes []string, got geoip.CountryRanges) (changed []string, built time.Time, err error) {
+	if err = os.MkdirAll(dir, 0o700); err != nil {
+		return nil, time.Time{}, fmt.Errorf("creating the country list folder: %w", err)
 	}
-
-	updated := 0
-	attempted := false
-
-	for _, code := range countryCodes {
-		code = strings.ToLower(strings.TrimSpace(code))
-		if len(code) != 2 {
+	// A manual update can race the daemon. Serialize the source check,
+	// comparison with previous lists and publication across both processes.
+	folder, err := os.Open(dir) // #nosec G304 -- operator-configured country list directory.
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	defer folder.Close()
+	// #nosec G115 -- an open file descriptor fits in int.
+	if err := syscall.Flock(int(folder.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return nil, time.Time{}, fmt.Errorf("locking country lists for update: %w", err)
+	}
+	if err := got.CheckSource(); err != nil {
+		return nil, time.Time{}, err
+	}
+	var problems []error
+	done := map[string]bool{}
+	for _, raw := range codes {
+		code, ok := geoip.CountryCode(raw)
+		if !ok {
+			problems = append(problems, fmt.Errorf("invalid country code %q", raw))
 			continue
 		}
-
-		attempted = true
-		cc := strings.ToUpper(code)
-		if downloadCIDRFile(client, geoIPBaseURL+code+".cidr", filepath.Join(dbPath, cc+".cidr")) {
-			updated++
+		if done[code] {
+			continue
 		}
-		if downloadCIDRFile(client, geoIPBaseURLv6+code+".cidr", filepath.Join(dbPath, cc+".cidr6")) {
-			updated++
+		done[code] = true
+		ranges := got.Ranges[code]
+		if len(ranges) == 0 {
+			problems = append(problems, fmt.Errorf("%s: the database has no addresses for this country code", code))
+			continue
+		}
+		if !plausibleShare(ranges) {
+			problems = append(problems, fmt.Errorf("%s: the database gives this country more addresses than any country has; its previous list, if any, stays in use", code))
+			continue
+		}
+		v6 := slices.IndexFunc(ranges, func(p netip.Prefix) bool { return p.Addr().Is6() })
+		if v6 < 0 {
+			v6 = len(ranges)
+		}
+		for _, list := range []struct {
+			name   string
+			ranges []netip.Prefix
+		}{{code + ".cidr", ranges[:v6]}, {code + ".cidr6", ranges[v6:]}} {
+			path := filepath.Join(dir, list.name)
+			wrote, err := writeCountryList(path, list.ranges)
+			if err != nil {
+				problems = append(problems, fmt.Errorf("%s: %w", list.name, err))
+			} else if wrote {
+				changed = append(changed, path)
+			}
 		}
 	}
-
-	if attempted && updated == 0 {
-		return 0, fmt.Errorf("geoip: no country lists updated")
-	}
-	return updated, nil
+	return changed, got.Built, errors.Join(problems...)
 }
 
-// downloadCIDRFile fetches url into outPath atomically. Returns false (and
-// logs) on any HTTP, write, or invalid-payload condition so the caller can
-// treat each family independently.
-func downloadCIDRFile(client *http.Client, url, outPath string) bool {
-	req, err := http.NewRequest(http.MethodGet, url, nil)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "geoip: error downloading %s: %v\n", url, err)
-		return false
+// writeCountryList replaces the list at path, and reports whether it changed.
+func writeCountryList(path string, ranges []netip.Prefix) (bool, error) {
+	old, err := readCountryList(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, err
 	}
-	resp, err := remotedata.Do(client, req)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "geoip: error downloading %s: %v\n", url, err)
-		return false
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		fmt.Fprintf(os.Stderr, "geoip: %s returned HTTP %d\n", url, resp.StatusCode)
-		return false
-	}
-	ranges, err := remotedata.CountryRanges(context.Background(), resp.Body)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "geoip: error reading %s, keeping previous file: %v\n", url, err)
-		return false
-	}
-	// A 200 with no parseable CIDR (an HTML interstitial, a moved path) must
-	// not replace the last good file, or the next restart builds an empty
-	// country set while the update reported success.
-	if len(ranges) == 0 {
-		fmt.Fprintf(os.Stderr, "geoip: %s holds no CIDR entries, keeping previous file\n", url)
-		return false
-	}
-	ipv6 := strings.HasSuffix(outPath, ".cidr6")
-	var data bytes.Buffer
-	for _, r := range ranges {
-		if r.Addr().Is4In6() || r.Addr().Is6() != ipv6 {
-			fmt.Fprintf(os.Stderr, "geoip: wrong address family in %s, keeping previous file\n", url)
-			return false
+	// Operator lists can overlap or repeat a range. Sort the broader
+	// prefix first at each address and count each address only once.
+	previous := slices.Collect(countryPrefixes(old, strings.HasSuffix(path, ".cidr6")))
+	slices.SortFunc(previous, netip.Prefix.Compare)
+	var before, now, size big.Int
+	var last netip.Prefix
+	for _, p := range previous {
+		if !last.Overlaps(p) {
+			addAddresses(&before, &size, p)
+			last = p
 		}
-		data.WriteString(r.String())
+	}
+	var data bytes.Buffer
+	for _, p := range ranges {
+		addAddresses(&now, &size, p)
+		data.WriteString(p.String())
 		data.WriteByte('\n')
 	}
-	if err := atomicio.AtomicWrite(outPath, 0o600, data.Bytes()); err != nil {
-		fmt.Fprintf(os.Stderr, "geoip: error installing %s: %v\n", outPath, err)
-		return false
+	// A country does not lose half of its addresses between two updates. A
+	// damaged database would otherwise lift most of a block without a word.
+	if new(big.Int).Lsh(&now, 1).Cmp(&before) < 0 {
+		percent, _ := new(big.Rat).SetFrac(&now, &before).Float64()
+		return false, fmt.Errorf("the new list covers %.0f%% of the addresses in the previous one, which stays in use; delete %s and run csm firewall update-geoip to accept the new list", 100*percent, path)
 	}
-	fmt.Fprintf(os.Stderr, "geoip: updated %s (%d ranges)\n", outPath, len(ranges))
-	return true
+	if bytes.Equal(old, data.Bytes()) {
+		return false, nil
+	}
+	return true, atomicio.AtomicWrite(path, 0o600, data.Bytes())
+}
+
+// plausibleShare refuses more than half of IPv4 or a sixteenth of public IPv6
+// for one country. Such a list would lock everybody out.
+func plausibleShare(ranges []netip.Prefix) bool {
+	var v4, v6, size big.Int
+	for _, p := range ranges {
+		if p.Addr().Is4() {
+			addAddresses(&v4, &size, p)
+		} else {
+			addAddresses(&v6, &size, p)
+		}
+	}
+	return v4.Cmp(big.NewInt(1<<31)) <= 0 && v6.Cmp(new(big.Int).Lsh(big.NewInt(1), 128-3-4)) <= 0
+}
+
+// Small IPv6 ranges must still count alongside a large allocation.
+func addAddresses(total, size *big.Int, p netip.Prefix) {
+	size.Lsh(size.SetInt64(1), uint(p.Addr().BitLen()-p.Bits()))
+	total.Add(total, size)
 }
 
 // LookupIP finds which country CIDR files contain the given IP.
@@ -151,16 +194,14 @@ func LookupIP(dbPath string, ip string) []string {
 }
 
 func containsIP(cidrFile string, ip net.IP) bool {
-	// #nosec G304 -- cidrFile is filepath.Join under operator-configured dbPath.
-	f, err := os.Open(cidrFile)
+	f, err := openCountryList(cidrFile)
 	if err != nil {
 		return false
 	}
 	defer f.Close()
 
 	scanner := bufio.NewScanner(f)
-	// The download limits the file, not a line.
-	scanner.Buffer(nil, int(remotedata.MaxBody(remotedata.KindCountry))+1)
+	scanner.Buffer(nil, maxListLine+1)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" || strings.HasPrefix(line, "#") {

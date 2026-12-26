@@ -8,7 +8,7 @@ import (
 	"github.com/pidginhost/csm/internal/workerproc"
 )
 
-// Parse worker metrics, per pool ("mail", "zip", "advisories" or "remote"). Nil until
+// Parse worker metrics, per pool ("mail", "zip", "advisories", "countries" or "remote"). Nil until
 // registerParseWorkerMetrics runs; callers nil-check.
 var (
 	parseWorkerMetricsOnce sync.Once
@@ -29,9 +29,9 @@ func newParseWorkerMetrics() (jobs, starts *metrics.CounterVec, memory *metrics.
 		[]string{"pool"},
 		[]float64{32 << 20, 64 << 20, 128 << 20, 256 << 20, 384 << 20, 512 << 20, 768 << 20, 1024 << 20})
 	// Both labels come from fixed sets.
-	jobs.SetMaxChildren(32)
-	starts.SetMaxChildren(4)
-	memory.SetMaxChildren(4)
+	jobs.SetMaxChildren(40)
+	starts.SetMaxChildren(5)
+	memory.SetMaxChildren(5)
 	return jobs, starts, memory
 }
 

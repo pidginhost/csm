@@ -186,8 +186,7 @@ func newConnPolicy(cfg *Config) *connPolicy {
 	if state, err := firewall.LoadState(cfg.StatePath); err == nil {
 		p.loadState(state)
 	}
-	// NewEngine roots its state under the firewall subdirectory.
-	dir := firewall.CountryDBDir(p.fw, filepath.Join(cfg.StatePath, "firewall"))
+	dir := firewall.CountryDBDir(p.fw, cfg.StatePath)
 	for _, code := range p.fw.CountryBlock {
 		if !validCountryCode(code) {
 			continue

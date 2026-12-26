@@ -31,13 +31,13 @@ geoip:
 - The firewall audit log shows country flags.
 - Login alerts carry geographic context.
 - Country-based login suppression (`trusted_countries`) uses the country.
-- Country blocking uses separate firewall CIDR lists. Update them with `csm firewall update-geoip`.
+- Country blocking (`firewall.country_block`) uses address lists made from the databases. See [Country blocking](firewall.md#country-blocking).
 
 ## CLI
 
 ```bash
 csm update-geoip                    # Manual database update
-csm firewall update-geoip           # Download country CIDR blocks
+csm firewall update-geoip           # Update the databases and the country block lists
 csm firewall lookup <ip>            # GeoIP + block status lookup
 ```
 

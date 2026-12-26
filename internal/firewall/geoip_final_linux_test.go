@@ -9,57 +9,6 @@ import (
 	"testing"
 )
 
-// UpdateGeoIPDB is 0% covered. geoIPBaseURL is a package-level const, so we
-// cannot redirect it to an httptest server. We exercise only the branches
-// that don't require network access: directory creation and country-code
-// validation (length check + trim/lowercase).
-
-func TestUpdateGeoIPDBCreatesDirectoryAndSkipsBadCountryCodes(t *testing.T) {
-	// Use a path in a deep parent so MkdirAll is exercised
-	dir := filepath.Join(t.TempDir(), "nested", "geoip")
-
-	// All invalid country codes (empty, length != 2) -> 0 updates, no
-	// HTTP traffic because continue fires for each
-	n, err := UpdateGeoIPDB(dir, []string{"", "x", "toolong", "  "})
-	if err != nil {
-		t.Fatalf("UpdateGeoIPDB: %v", err)
-	}
-	if n != 0 {
-		t.Errorf("updated = %d, want 0", n)
-	}
-	if _, err := os.Stat(dir); err != nil {
-		t.Errorf("dir should be created: %v", err)
-	}
-}
-
-func TestUpdateGeoIPDBMkdirFailureReturnsError(t *testing.T) {
-	// Create a *file* and try to use its sub-path as the dbPath
-	file := filepath.Join(t.TempDir(), "notadir")
-	if err := os.WriteFile(file, []byte("x"), 0600); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-	// MkdirAll returns an error because the parent path is a regular file
-	target := filepath.Join(file, "sub")
-	n, err := UpdateGeoIPDB(target, []string{"us"})
-	if err == nil {
-		t.Error("expected error when dbPath parent is a regular file")
-	}
-	if n != 0 {
-		t.Errorf("updated = %d, want 0 on error", n)
-	}
-}
-
-func TestUpdateGeoIPDBEmptyCountryList(t *testing.T) {
-	dir := t.TempDir()
-	n, err := UpdateGeoIPDB(dir, nil)
-	if err != nil {
-		t.Fatalf("UpdateGeoIPDB: %v", err)
-	}
-	if n != 0 {
-		t.Errorf("no countries -> 0 updates, got %d", n)
-	}
-}
-
 // --- containsIP edge cases not already covered --------------------------
 
 func TestContainsIPMalformedCIDRIsSkipped(t *testing.T) {

@@ -67,10 +67,8 @@ func TestLists(t *testing.T) {
 	// look at them.
 	list := "# note\n\n192.0.2.0/24\nnot a range\n::ffff:192.0.2.1/64\n2001:db8::/32 trailing\n198.51.100.9\n"
 	want := prefixes(t, "192.0.2.0/24", "::ffff:192.0.2.1/64")
-	for name, read := range map[string]func(context.Context, io.Reader) ([]netip.Prefix, error){"cloudflare": CloudflareRanges, "country": CountryRanges} {
-		if got, err = read(ctx, strings.NewReader(list)); err != nil || !slices.Equal(got, want) {
-			t.Errorf("%s = %v, %v, want %v", name, got, err, want)
-		}
+	if got, err = CloudflareRanges(ctx, strings.NewReader(list)); err != nil || !slices.Equal(got, want) {
+		t.Errorf("cloudflare = %v, %v, want %v", got, err, want)
 	}
 
 	ips, nets, err := ThreatFeed(ctx, strings.NewReader("; head\n198.51.100.0/24 ; SBL1\n192.0.2.7 seen twice\n2001:DB8::1 # x\nfe80::1%eth0\n/\n;\n"))
@@ -124,14 +122,14 @@ func TestOversizedBodiesAreRefused(t *testing.T) {
 		}
 	}
 	// A body of exactly the limit is not too large.
-	body := io.LimitReader(endless{}, MaxBody(KindCountry))
-	if _, err := CountryRanges(context.Background(), body); err != nil {
+	body := strings.NewReader(strings.Repeat("\n", int(MaxBody(KindCloudflare))))
+	if _, err := CloudflareRanges(context.Background(), body); err != nil {
 		t.Errorf("body at the limit: %v", err)
 	}
 }
 
 func TestLyingReplyIsRejected(t *testing.T) {
-	list, feed, abuse := replies[KindCountry], replies[KindThreatFeed], replies[KindAbuseIPDB]
+	list, feed, abuse := replies[KindCloudflare], replies[KindThreatFeed], replies[KindAbuseIPDB]
 	upstream, rspamd, rdap := replies[KindUpstream], replies[KindRspamd], replies[KindRDAP]
 	for name, tc := range map[string]struct {
 		read  func(io.Reader) error
@@ -281,7 +279,7 @@ func (detachingReader) Read(_ context.Context, _ Request, _ io.Reader, accept fu
 
 func TestDetachedReaderCannotSupplyLateReply(t *testing.T) {
 	use(t, detachingReader{})
-	got, err := CountryRanges(t.Context(), strings.NewReader(""))
+	got, err := CloudflareRanges(t.Context(), strings.NewReader(""))
 	if !errors.Is(err, ErrNoReader) || len(got) != 0 {
 		t.Errorf("stale reply: %v, %v", got, err)
 	}

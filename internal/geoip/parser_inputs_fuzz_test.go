@@ -15,6 +15,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/pidginhost/csm/internal/remotedata"
+
+	"github.com/pidginhost/csm/internal/geoip/geoiptest"
 )
 
 func FuzzRDAPReply(f *testing.F) {
@@ -126,6 +128,47 @@ func FuzzMMDBArchive(f *testing.F) {
 		}
 		if got, readErr := os.ReadFile(dest); readErr != nil || !bytes.Equal(got, content) {
 			t.Fatalf("unpacked %d of %d bytes, error %v", len(got), len(content), readErr)
+		}
+	})
+}
+
+// A damaged database gives an error or ranges that read back, never a crash.
+func FuzzCountryRanges(f *testing.F) {
+	valid := geoiptest.Database(f, map[string][]string{"RO": {"192.0.2.0/25", "192.0.2.128/25", "2001:db8::/32"}, "": {"198.51.100.0/24"}})
+	f.Add(valid)
+	f.Add(valid[:len(valid)/2])
+	f.Add([]byte("\xab\xcd\xefMaxMind.com"))
+	f.Add([]byte{})
+	f.Fuzz(func(t *testing.T, db []byte) {
+		var out bytes.Buffer
+		if _, err := WriteCountryRanges(&out, db, []string{"RO"}); err != nil {
+			return
+		}
+		if _, err := ParseCountryRanges(out.Bytes(), []string{"RO"}); err != nil {
+			t.Fatalf("%v in %q", err, out.Bytes())
+		}
+	})
+}
+
+// Whatever a worker sends, only canonical, ordered and separate ranges pass.
+func FuzzCountryRangeText(f *testing.F) {
+	f.Add([]byte("RO 192.0.2.0/24\nRO 2001:db8::/32\n"))
+	f.Add([]byte("RO 0.0.0.0/0\n"))
+	f.Add([]byte("DE 192.0.2.0/24"))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		got, err := ParseCountryRanges(data, []string{"RO"})
+		if err != nil {
+			return
+		}
+		var again bytes.Buffer
+		for i, p := range got["RO"] {
+			if p.Bits() == 0 || p != p.Masked() || i > 0 && (got["RO"][i-1].Overlaps(p) || !got["RO"][i-1].Addr().Less(p.Addr())) {
+				t.Fatalf("accepted %v", got["RO"])
+			}
+			again.WriteString("RO " + p.String() + "\n")
+		}
+		if !bytes.Equal(again.Bytes(), data) {
+			t.Fatalf("%q reads back as %q", data, again.Bytes())
 		}
 	})
 }

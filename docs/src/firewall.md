@@ -30,11 +30,11 @@ If CSM cannot read its saved blocks and allowances, `csm firewall status` shows 
 
 | Feature | What it does |
 |---------|--------------|
-| **Atomic ruleset** | Applies the ruleset in a single netlink transaction, so it is never partly applied. |
-| **Named IP sets** | Keeps blocked, allowed, infra and country addresses in named sets with per-element timeouts. |
+| **Atomic ruleset** | Applies the rules and saved blocks together. Country ranges load in separate batches. |
+| **Named IP sets** | Keeps blocked, allowed, infra and country addresses in named sets. Temporary IP blocks expire individually. |
 | **IPv4 options drop** | Drops inbound IPv4 TCP packets that carry IP options. See [IPv4 options drop](#ipv4-options-drop). |
 | **Rate limiting** | Meters SYN floods, UDP floods, connection rate and concurrent connections. See [Rate limits](#rate-limits). |
-| **Country blocking** | Blocks country CIDR ranges downloaded by `csm firewall update-geoip`. |
+| **Country blocking** | Drops new connections from the countries you list. See [Country blocking](#country-blocking). |
 | **Outbound SMTP restriction** | Restricts outbound SMTP by UID, to prevent spam from compromised accounts. |
 | **Local port locks** | Lets only listed users and root open new connections to a port on this host. See [Local port locks](#local-port-locks). |
 | **Subnet/CIDR blocking** | Blocks whole ranges, with automatic escalation from individual IPs and safety guards for infra, local and allowed addresses. |
@@ -114,6 +114,33 @@ firewall:
 
 Full firewall reference: [Configuration - Firewall](configuration.md#full-reference).
 
+### Country blocking
+
+`firewall.country_block` drops new connections from the countries you list:
+
+```yaml
+firewall:
+  country_block: [XX, YY]   # two-letter ISO country codes
+geoip:
+  account_id: "YOUR_MAXMIND_ACCOUNT_ID"
+  license_key: "YOUR_MAXMIND_LICENSE_KEY"
+```
+
+Downloads require a free MaxMind account. See [GeoIP](geoip.md). Without an account, you can copy `GeoLite2-Country.mmdb` or `GeoLite2-City.mmdb` to `<state_path>/geoip` yourself or supply your own country lists.
+
+- `csm firewall update-geoip` updates the database, writes an IPv4 and an IPv6 list for each country, and has the running firewall load them. It needs root and systemd, because an unprivileged [worker](service-confinement.md#what-a-worker-can-reach) reads the database.
+- After you change `country_block`, supply the new lists or run `csm firewall update-geoip`, then run `csm firewall restart`.
+- Leave `country_db_path` empty for automatic updates in `<state_path>/geoip`. With MaxMind credentials and `geoip.auto_update` on, the daemon refreshes the lists at every GeoIP update. The first update runs 5 minutes after the daemon starts.
+- To supply your own lists, set `country_db_path` and provide `XX.cidr` for IPv4 and `XX.cidr6` for IPv6, one range per line. The daemon leaves these lists alone even if you specify the default folder. Running `csm firewall update-geoip` replaces lists of the same name.
+- The firewall loads its rules first, then the country ranges in batches. If a batch fails, the other rules stay active but country blocking can be incomplete. The next automatic update retries the load.
+- CSM excludes private and reserved networks from generated lists. It rejects a country that covers more than half of IPv4 or a sixteenth of public IPv6. Other countries still update.
+- A new list with less than half of the addresses of the previous one is refused, and the previous one stays. The command reports it and exits with an error. To accept the new list, delete the old file and run the command again.
+- At startup, a country without a list is not blocked. The firewall log, `csm validate` and `csm doctor` name countries without usable IPv4 lists.
+- A refresh keeps the live sets if a previously loaded list disappears or has no usable ranges. Restore the list and retry. To remove a country, change `country_block` and restart the firewall.
+- CSM refuses an update if another update is writing lists in the same folder or the database changed while the worker read it. Retry after the other update finishes.
+
+[Allow rules and infrastructure addresses](#allowlist-precedence) are checked before the country block.
+
 ### Passive FTP range
 
 When `passive_ftp_start` and `passive_ftp_end` are both unset, CSM decides by host whether to open TCP 49152-65534 for passive FTP data connections:
@@ -170,7 +197,7 @@ csm firewall profile save|list|restore <name>    # Profile management
 csm firewall audit [limit]                       # View audit log
 
 # GeoIP
-csm firewall update-geoip                        # Download country IP blocks
+csm firewall update-geoip                        # Update the lists of the blocked countries
 
 # Cloudflare
 csm firewall cf-status                           # Show Cloudflare IP whitelist status

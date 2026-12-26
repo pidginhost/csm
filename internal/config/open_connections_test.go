@@ -673,12 +673,12 @@ func TestOpenConnectionsIgnoreInvalidRows(t *testing.T) {
 	wantOneWarning(t, openConnConfig(t), "firewall.tcp_out", "port 30080")
 }
 
-func TestOpenConnectionsCountryUsesEngineStateDirectory(t *testing.T) {
+func TestOpenConnectionsCountryUsesUpdateDirectory(t *testing.T) {
 	useTCPTable(t, listening("[::]:443"), open("[2001:db8::10]:443", "[2001:db8:1::7]:51000"))
 	cfg := openConnConfig(t)
 	cfg.Firewall.IPv6 = true
 	cfg.Firewall.CountryBlock = []string{"US"}
-	dir := filepath.Join(cfg.StatePath, "firewall", "geoip")
+	dir := filepath.Join(cfg.StatePath, "geoip")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
