@@ -10,6 +10,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 
@@ -54,43 +55,92 @@ type releaseReply struct {
 // Rules reads a rules file whose signature the caller has checked. The caller
 // compiles the rules.
 func Rules(ctx context.Context, body io.Reader) (RuleFile, error) {
-	return readValue(ctx, Request{Kind: KindRules}, body, func(f RuleFile) error {
-		if len(f.Rules) == 0 {
-			return errNoRules
+	var file RuleFile
+	err := read(ctx, Request{Kind: KindRules}, body, func(reply []byte) error {
+		if err := boundRuleReply(reply); err != nil {
+			return err
 		}
-		return nil
+		file = RuleFile{}
+		if err := decodeReply(reply, &file); err != nil {
+			return err
+		}
+		return file.Validate()
 	})
+	if err != nil {
+		return RuleFile{}, err
+	}
+	return file, nil
 }
 
-var errNoRules = errors.New("rules file contains no rules")
+// The byte limit alone admits millions of empty objects or strings. Count
+// tokens before allocating the Rule slices or building the loader's YAML tree.
+func boundRuleReply(reply []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(reply))
+	dec.UseNumber()
+	for n := 0; ; n++ {
+		_, err := dec.Token()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return errors.New("invalid rule reply")
+		}
+		if n >= 1<<16 {
+			return ErrTooLarge
+		}
+	}
+}
+
+// Validate also runs on installed rules before comparing them. JSON would
+// otherwise replace invalid bytes in a YAML binary scalar with U+FFFD.
+func (f RuleFile) Validate() error {
+	if len(f.Rules) == 0 {
+		return errors.New("rules file contains no rules")
+	}
+	if f.Version < 0 || !utf8.ValidString(f.Updated) {
+		return errors.New("invalid rules file header")
+	}
+	for _, r := range f.Rules {
+		if r.MinMatch < 0 || r.MaxFileBytes < 0 {
+			return errors.New("negative rule limit")
+		}
+		for _, fields := range [][]string{
+			{r.Name, r.Description, r.Severity, r.Category},
+			r.FileTypes, r.Patterns, r.Regexes, r.ExcludePatterns, r.ExcludeRegexes, r.MaxFileBytesExemptRegexes,
+		} {
+			for _, text := range fields {
+				if !utf8.ValidString(text) {
+					return errors.New("rules file holds bytes that are not text")
+				}
+			}
+		}
+		for _, pair := range r.RegexPairs {
+			if pair.MaxDistance < 0 || !utf8.ValidString(pair.First) || !utf8.ValidString(pair.Second) {
+				return errors.New("invalid regex pair")
+			}
+		}
+	}
+	return nil
+}
 
 func parseRules(_ Request, body io.Reader) ([]byte, error) {
 	data, err := io.ReadAll(body)
 	if err != nil {
 		return nil, err
 	}
-	var file, back RuleFile
+	var file RuleFile
 	if err = yaml.Unmarshal(data, &file); err != nil {
 		return nil, err
 	}
-	if len(file.Rules) == 0 {
-		return nil, errNoRules
+	if err = file.Validate(); err != nil {
+		return nil, err
 	}
 	reply, err := json.Marshal(file)
 	if err != nil {
 		return nil, err
 	}
-	// JSON replaces bytes that are not text. A changed pattern would never
-	// match, so refuse the file instead.
-	if err = json.Unmarshal(reply, &back); err != nil {
+	if err = boundRuleReply(reply); err != nil {
 		return nil, err
-	}
-	want, err := yaml.Marshal(file)
-	if err != nil {
-		return nil, err
-	}
-	if got, err := yaml.Marshal(back); err != nil || !bytes.Equal(got, want) {
-		return nil, errors.New("rules file holds bytes that are not text")
 	}
 	return reply, nil
 }
@@ -101,9 +151,11 @@ func parseRules(_ Request, body io.Reader) ([]byte, error) {
 func ForgeRules(ctx context.Context, asset string, disabled []string, body io.Reader) (text []byte, count int, err error) {
 	err = read(ctx, Request{Kind: KindForge, Asset: asset, Disabled: disabled}, body, func(reply []byte) error {
 		head, rest, found := bytes.Cut(reply, []byte("\n"))
+		if !found || len(head) > 8 {
+			return errors.New("invalid rule count")
+		}
 		n, convErr := strconv.Atoi(string(head))
-		// Every counted rule has a line of its own.
-		if !found || convErr != nil || n < 0 || strconv.Itoa(n) != string(head) || n > bytes.Count(rest, []byte("\n"))+1 {
+		if convErr != nil || n <= 0 || strconv.Itoa(n) != string(head) || n != countRules(rest) {
 			return errors.New("invalid rule count")
 		}
 		text, count = rest, n
@@ -125,7 +177,11 @@ func parseForge(req Request, body io.Reader) ([]byte, error) {
 		return nil, err
 	}
 	text = yara.StripRules(text, req.Disabled)
-	return append(fmt.Appendf(nil, "%d\n", countRules(text)), text...), nil
+	count := countRules(text)
+	if count == 0 {
+		return nil, errors.New("no usable Forge rules")
+	}
+	return append(fmt.Appendf(nil, "%d\n", count), text...), nil
 }
 
 // forgeExtract caps the unpacked size: a small archive can hold a rule file
@@ -154,19 +210,17 @@ func forgeExtract(archive []byte, asset string) ([]byte, error) {
 }
 
 func countRules(text []byte) int {
-	count := 0
-	for line := range bytes.Lines(text) {
-		if yara.RuleNameFromLine(strings.TrimSpace(string(line))) != "" {
-			count++
-		}
+	// YARA-X takes a C string. It would compile only the prefix before a NUL.
+	if !utf8.Valid(text) || bytes.IndexByte(text, 0) >= 0 {
+		return 0
 	}
-	return count
+	return yara.RuleCount(text)
 }
 
 // ReleaseTag reads the tag from GitHub's description of a release.
 func ReleaseTag(ctx context.Context, body io.Reader) (string, error) {
 	r, err := readValue(ctx, Request{Kind: KindRelease}, body, func(r releaseReply) error {
-		if r.Tag == "" {
+		if r.Tag == "" || strings.TrimSpace(r.Tag) != r.Tag {
 			return errors.New("release has no tag")
 		}
 		return checkTexts(r.Tag)

@@ -50,9 +50,14 @@ func Update(rulesDir, url, signingKey string, options UpdateOptions) (int, error
 		return 0, fmt.Errorf("download failed: HTTP %d from %s", resp.StatusCode, url)
 	}
 
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 10*1024*1024)) // max 10MB
+	limit := remotedata.MaxBody(remotedata.KindRules)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return 0, fmt.Errorf("reading response: %w", err)
+	}
+
+	if int64(len(data)) > limit {
+		return 0, remotedata.ErrTooLarge
 	}
 
 	sig, err := fetchSignature(url + ".sig")
@@ -75,11 +80,8 @@ func Update(rulesDir, url, signingKey string, options UpdateOptions) (int, error
 		return 0, fmt.Errorf("invalid rules file: %w", err)
 	}
 
-	// Validate each rule compiles
-	for _, rule := range rf.Rules {
-		if err := rule.compile(); err != nil {
-			return 0, fmt.Errorf("rule '%s' failed validation: %w", rule.Name, err)
-		}
+	if err := validateUpdate(rf); err != nil {
+		return 0, err
 	}
 
 	destPath := filepath.Join(rulesDir, "malware.yml")
@@ -130,6 +132,9 @@ func encodeRules(rules remotedata.RuleFile) ([]byte, RuleFile, error) {
 // rulesText writes rules as YAML in JSON style, in ASCII with YAML escapes: the
 // YAML library cannot read back all the text it writes itself.
 func rulesText(rules remotedata.RuleFile) ([]byte, error) {
+	if err := rules.Validate(); err != nil {
+		return nil, err
+	}
 	var out, text bytes.Buffer
 	enc := json.NewEncoder(&text)
 	enc.SetEscapeHTML(false)
@@ -146,6 +151,9 @@ func rulesText(rules remotedata.RuleFile) ([]byte, error) {
 		default:
 			fmt.Fprintf(&out, `\U%08x`, r)
 		}
+	}
+	if int64(out.Len()) > remotedata.MaxReply(remotedata.KindRules) {
+		return nil, remotedata.ErrTooLarge
 	}
 	return out.Bytes(), nil
 }

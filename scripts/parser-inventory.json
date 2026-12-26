@@ -527,6 +527,7 @@
     "internal/redisinfo.parseMemoryInfo": "internal/redisinfo.FuzzInfoReply",
     "internal/remotedata.Parse": "internal/remotedata.FuzzParsedReplies",
     "internal/remotedata.appendRspamdRows": "internal/remotedata.FuzzRspamdHistory",
+    "internal/remotedata.boundRuleReply": "internal/remotedata.FuzzWorkerReplies",
     "internal/remotedata.decodeReply": "internal/remotedata.FuzzWorkerReplies",
     "internal/remotedata.decodeRspamdHistory": "internal/remotedata.FuzzRspamdHistory",
     "internal/remotedata.decodeRspamdRows": "internal/remotedata.FuzzRspamdHistory",

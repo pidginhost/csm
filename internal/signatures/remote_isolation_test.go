@@ -231,3 +231,73 @@ func TestWorkerRulesHaveEveryField(t *testing.T) {
 		}
 	}
 }
+
+func TestUpdateRejectsSignedPrefixOfLargerDownload(t *testing.T) {
+	prefix := rulesYAML(3, 1)
+	prefix = append(prefix, bytes.Repeat([]byte(" "), int(remotedata.MaxBody(remotedata.KindRules))-len(prefix))...)
+	pub, priv := genSigningKey(t)
+	swapDefaultTransport(t, routeRoundTripper{routes: map[string]httpTestResponse{
+		"/rules.yml":     {body: append(prefix, 'x')},
+		"/rules.yml.sig": {body: sign(priv, prefix)},
+	}})
+	useReader(t, readerFunc(func(_ remotedata.Request, _ io.Reader, _ func([]byte) error) error {
+		t.Error("worker received truncated download")
+		return nil
+	}))
+	if _, err := Update(t.TempDir(), "https://rules.example/rules.yml", pub, UpdateOptions{}); !errors.Is(err, remotedata.ErrTooLarge) {
+		t.Fatalf("expected size refusal, got %v", err)
+	}
+}
+
+func TestSameRulesDistinguishesInvalidText(t *testing.T) {
+	data, _, err := encodeRules(remotedata.RuleFile{Rules: []remotedata.Rule{{Patterns: []string{"\ufffd"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sameRules([]byte("rules: [{patterns: [!!binary /w==]}]\n"), data) {
+		t.Fatal("invalid binary pattern compared equal to replacement character")
+	}
+}
+
+func TestRuleScalarRoundTrip(t *testing.T) {
+	const maxInt = int(^uint(0) >> 1)
+	texts := []string{"\ufffe", "\uffff", "\U0010ffff", "\u0000", "\b\f\n\r\t", "\\u000a", "<<", "01", "null", "-.inf", "9223372036854775807"}
+	for _, text := range texts {
+		file := remotedata.RuleFile{Version: maxInt, Updated: text, Rules: []remotedata.Rule{{
+			Patterns: []string{text}, MaxFileBytes: maxInt, MinMatch: maxInt,
+			RegexPairs: []remotedata.RegexPair{{First: text, Second: text, MaxDistance: maxInt}},
+		}}}
+		data, rf, err := encodeRules(file)
+		if err != nil || !sameRules(data, data) || rf.Version != maxInt || rf.Updated != text || len(rf.Rules) != 1 {
+			t.Fatalf("%q: round trip failed: %v", text, err)
+		}
+		r := rf.Rules[0]
+		if !reflect.DeepEqual(r.Patterns, []string{text}) || r.MinMatch != maxInt || r.MaxFileBytes != maxInt ||
+			!reflect.DeepEqual(r.RegexPairs, []RegexPair{{First: text, Second: text, MaxDistance: maxInt}}) {
+			t.Fatalf("%q: loader read %+v", text, r)
+		}
+	}
+}
+
+// A small source can compile into a large program. The budget must cover
+// every group, including exclusions, exemptions and proximity pairs.
+func TestUpdateBoundsCompiledRules(t *testing.T) {
+	large := "(?:" + strings.Repeat("a", 600) + "){1000}"
+	for _, field := range []string{"regexes", "exclude_regexes", "max_file_bytes_exempt_regexes", "regex_pairs"} {
+		t.Run(field, func(t *testing.T) {
+			value := large
+			if field == "regex_pairs" {
+				value = "{first: 'a', second: '" + large + "'}"
+			} else {
+				value = "'" + value + "'"
+			}
+			payload := []byte("version: 3\nrules:\n  - name: a\n    " + field + ": [" + value + "]\n")
+			dir := t.TempDir()
+			installed := rulesYAML(2, 1)
+			installRules(t, dir, installed)
+			if _, err := Update(dir, "https://rules.example/rules.yml", serveSignedRules(t, payload), UpdateOptions{}); err == nil || !bytes.Equal(installedRules(t, dir), installed) {
+				t.Fatal("oversized compiled rule replaced installed rules")
+			}
+		})
+	}
+}

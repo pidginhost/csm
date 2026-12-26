@@ -32,6 +32,7 @@ The root daemon never unpacks or parses downloaded rules. It verifies the signat
 - CSM writes `malware.yml` itself from the rules the worker returns. The installed file has the same rules as the published one, but it is written in JSON style, which YAML allows, and has no comments. Do not compare it with the published signature.
 - An update that brings the rules already installed leaves the file untouched.
 - A malformed or oversized download is refused, and so is one that the server compresses in transit. The installed rules stay.
+- Rules that would take too much memory to compile are refused as well.
 - If no worker can run, updates fail and the installed rules stay in use.
 
 ### Updates CSM refuses

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"slices"
 	"sort"
 	"time"
 
@@ -259,15 +260,22 @@ func readSignedList(ctx context.Context, payload, sig []byte, pubHex string) (re
 	return list, err
 }
 
-func scoredEntries(in []remotedata.ScoredEntry) []ScoredEntry {
+// Do not normalize records before comparing them. ApplyDiff uses the
+// returned IP strings as map keys, including for removals.
+func scoredEntries(in []remotedata.ScoredEntry) ([]ScoredEntry, bool) {
 	out := make([]ScoredEntry, len(in))
 	for i, e := range in {
 		out[i] = ScoredEntry{IP: e.IP, Score: e.Score, LastSeen: e.LastSeen, Classes: make([]Class, len(e.Classes))}
 		for j, c := range e.Classes {
 			out[i].Classes[j] = Class(c)
 		}
+		ce, ok := canonicalScoredEntry(out[i])
+		if !ok || ce.IP != e.IP || ce.LastSeen != e.LastSeen || !slices.Equal(ce.Classes, out[i].Classes) ||
+			i > 0 && in[i-1].IP >= e.IP {
+			return nil, false
+		}
 	}
-	return out
+	return out, true
 }
 
 // OpenSnapshot verifies sig over payload, then has a worker decode the
@@ -281,12 +289,16 @@ func OpenSnapshot(ctx context.Context, payload, sig []byte, pubHex string) (Scor
 	// A published snapshot is always version >= 1; version 0 is the node's
 	// empty-cache sentinel and must never be accepted from the wire (it would
 	// let a hostile endpoint pin the node to perpetual cold pulls).
-	if list.Version == 0 {
+	if list.Version == 0 || list.FromVersion != 0 || list.ToVersion != 0 || len(list.Added)+len(list.Changed)+len(list.Removed) != 0 {
 		return ScoredSnapshot{}, ErrSetInvalid
 	}
-	s := ScoredSnapshot{Version: list.Version, Entries: scoredEntries(list.Entries)}
-	canon, ok := MarshalScoredSnapshot(s)
-	if !ok || !bytes.Equal(canon, payload) {
+	entries, ok := scoredEntries(list.Entries)
+	if !ok {
+		return ScoredSnapshot{}, ErrSetInvalid
+	}
+	s := ScoredSnapshot{Version: list.Version, Entries: entries}
+	canon, err := json.Marshal(s)
+	if err != nil || !bytes.Equal(canon, payload) {
 		return ScoredSnapshot{}, ErrSetInvalid
 	}
 	return s, nil
@@ -299,15 +311,38 @@ func OpenDiff(ctx context.Context, payload, sig []byte, pubHex string) (Verified
 	if err != nil {
 		return VerifiedScoredDiff{}, err
 	}
+	if list.Version != 0 || len(list.Entries) != 0 || list.ToVersion <= list.FromVersion {
+		return VerifiedScoredDiff{}, ErrSetInvalid
+	}
+	added, ok := scoredEntries(list.Added)
+	if !ok {
+		return VerifiedScoredDiff{}, ErrSetInvalid
+	}
+	changed, ok := scoredEntries(list.Changed)
+	if !ok {
+		return VerifiedScoredDiff{}, ErrSetInvalid
+	}
+	for i, ip := range list.Removed {
+		parsed := net.ParseIP(ip)
+		if parsed == nil || parsed.String() != ip || i > 0 && list.Removed[i-1] >= ip {
+			return VerifiedScoredDiff{}, ErrSetInvalid
+		}
+	}
+	if !scoredDiffOperationsDistinct(added, changed, list.Removed) {
+		return VerifiedScoredDiff{}, ErrSetInvalid
+	}
+	if list.Removed == nil {
+		list.Removed = []string{} // The publisher encodes empty groups as [].
+	}
 	d := ScoredDiff{
 		FromVersion: list.FromVersion,
 		ToVersion:   list.ToVersion,
-		Added:       scoredEntries(list.Added),
+		Added:       added,
 		Removed:     list.Removed,
-		Changed:     scoredEntries(list.Changed),
+		Changed:     changed,
 	}
-	canon, ok := MarshalScoredDiff(d)
-	if !ok || !bytes.Equal(canon, payload) {
+	canon, err := json.Marshal(d)
+	if err != nil || !bytes.Equal(canon, payload) {
 		return VerifiedScoredDiff{}, ErrSetInvalid
 	}
 	return VerifiedScoredDiff{diff: d, verified: true}, nil

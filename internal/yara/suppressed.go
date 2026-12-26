@@ -1,6 +1,9 @@
 package yara
 
-import "strings"
+import (
+	"iter"
+	"strings"
+)
 
 // YARA Forge aggregates community rulesets of mixed quality. Most are useful,
 // but a rule whose condition ordinary code satisfies fires on every account on
@@ -69,7 +72,7 @@ func stripRules(content []byte, names []string) ([]byte, int) {
 	var result []byte
 	kept := 0
 	removed := 0
-	for _, rule := range sourceRules(content) {
+	for rule := range sourceRules(content) {
 		if drop[strings.ToLower(rule.name)] {
 			removed++
 			result = append(result, content[kept:rule.start]...)
@@ -91,70 +94,82 @@ type sourceRule struct {
 // uses the same boundaries as stripping, including modifiers and compact files.
 func RuleNames(content []byte) []string {
 	var names []string
-	for _, rule := range sourceRules(content) {
+	for rule := range sourceRules(content) {
 		names = append(names, rule.name)
 	}
 	return names
 }
 
+// RuleCount uses the same declaration boundaries as stripping, without
+// allocating a list of names for untrusted Forge text.
+func RuleCount(content []byte) int {
+	count := 0
+	for range sourceRules(content) {
+		count++
+	}
+	return count
+}
+
 // sourceRules locates complete rule bodies without interpreting conditions.
 // Counting source braces or removing whole lines can silently erase a neighbor:
 // braces also occur in strings, comments, regexes and hex patterns.
-func sourceRules(content []byte) []sourceRule {
-	var rules []sourceRule
-	start := -1
-	for pos := 0; pos < len(content); {
-		token, from, end := yaraToken(content, pos)
-		pos = end
-		if token == "private" || token == "global" {
+func sourceRules(content []byte) iter.Seq[sourceRule] {
+	return func(yield func(sourceRule) bool) {
+		start := -1
+		for pos := 0; pos < len(content); {
+			token, from, end := yaraToken(content, pos)
+			pos = end
+			if token == "private" || token == "global" {
+				if start < 0 {
+					start = from
+				}
+				continue
+			}
+			if token != "rule" {
+				start = -1
+				continue
+			}
 			if start < 0 {
 				start = from
 			}
-			continue
-		}
-		if token != "rule" {
-			start = -1
-			continue
-		}
-		if start < 0 {
-			start = from
-		}
-		name, _, next := yaraToken(content, pos)
-		pos = next
-		if !yaraIdentifier(name) {
-			break
-		}
-		token, _, pos = yaraToken(content, pos)
-		if token == ":" {
-			token, _, pos = yaraToken(content, pos)
-			if !yaraIdentifier(token) {
+			name, _, next := yaraToken(content, pos)
+			pos = next
+			if !yaraIdentifier(name) {
 				break
 			}
-			for yaraIdentifier(token) {
-				token, _, pos = yaraToken(content, pos)
-			}
-		}
-		if token != "{" {
-			break
-		}
-		depth := 1
-		for pos < len(content) && depth > 0 {
 			token, _, pos = yaraToken(content, pos)
-			switch token {
-			case "{":
-				depth++
-			case "}":
-				depth--
+			if token == ":" {
+				token, _, pos = yaraToken(content, pos)
+				if !yaraIdentifier(token) {
+					break
+				}
+				for yaraIdentifier(token) {
+					token, _, pos = yaraToken(content, pos)
+				}
 			}
+			if token != "{" {
+				break
+			}
+			depth := 1
+			for pos < len(content) && depth > 0 {
+				token, _, pos = yaraToken(content, pos)
+				switch token {
+				case "{":
+					depth++
+				case "}":
+					depth--
+				}
+			}
+			// Leave malformed source intact so compilation still reports it.
+			if depth != 0 {
+				break
+			}
+			if !yield(sourceRule{name: name, start: start, end: pos}) {
+				return
+			}
+			start = -1
 		}
-		// Leave malformed source intact so compilation still reports it.
-		if depth != 0 {
-			break
-		}
-		rules = append(rules, sourceRule{name: name, start: start, end: pos})
-		start = -1
 	}
-	return rules
 }
 
 // yaraToken skips trivia and consumes quoted/regex literals as single tokens.

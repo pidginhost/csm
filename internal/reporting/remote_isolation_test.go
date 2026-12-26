@@ -98,3 +98,44 @@ func TestUnsignedListNeverReachesTheWorker(t *testing.T) {
 		t.Errorf("requests %v did not ask for a plain body", *seen)
 	}
 }
+
+func TestOnlyExactSignedRecordsAreAccepted(t *testing.T) {
+	const entry = "= 203.0.113.5 80 2023-11-14T22:13:20Z bruteforce\n"
+	const snapshot = "7 0 0\n" + entry
+	const added = "+ 203.0.113.9 55 2023-11-14T22:13:20Z bruteforce,php_relay\n"
+	const changed = "~ 203.0.113.5 90 2023-11-14T22:13:20Z bruteforce\n"
+	const removed = "- 198.51.100.7\n"
+	const diff = "0 1 2\n" + added + changed + removed
+	for name, tc := range map[string]struct {
+		payload, reply string
+		valid          bool
+	}{
+		"snapshot":            {scoredSnapshotGolden, snapshot, true},
+		"mapped address":      {scoredSnapshotGolden, "7 0 0\n= ::ffff:203.0.113.5 80 2023-11-14T22:13:20Z bruteforce\n", false},
+		"time offset":         {scoredSnapshotGolden, "7 0 0\n= 203.0.113.5 80 2023-11-14T23:13:20+01:00 bruteforce\n", false},
+		"extra removal":       {scoredSnapshotGolden, snapshot + removed, false},
+		"extra diff versions": {scoredSnapshotGolden, "7 1 2\n" + entry, false},
+		"diff":                {scoredDiffGolden, diff, true},
+		"mapped removal":      {scoredDiffGolden, "0 1 2\n" + added + changed + "- ::ffff:198.51.100.7\n", false},
+		"reordered classes":   {scoredDiffGolden, "0 1 2\n+ 203.0.113.9 55 2023-11-14T22:13:20Z php_relay,bruteforce\n" + changed + removed, false},
+		"extra snapshot":      {scoredDiffGolden, diff + entry, false},
+		"extra version":       {scoredDiffGolden, "7 1 2\n" + added + changed + removed, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			useReader(t, readerFunc(func(_ remotedata.Request, _ io.Reader, accept func([]byte) error) error {
+				return accept([]byte(tc.reply))
+			}))
+			payload := []byte(tc.payload)
+			sig, pub := signRawSet(t, payload)
+			var err error
+			if tc.payload == scoredSnapshotGolden {
+				_, err = OpenSnapshot(t.Context(), payload, sig, pub)
+			} else {
+				_, err = OpenDiff(t.Context(), payload, sig, pub)
+			}
+			if tc.valid && err != nil || !tc.valid && !errors.Is(err, ErrSetInvalid) {
+				t.Fatalf("valid = %v, got %v", tc.valid, err)
+			}
+		})
+	}
+}

@@ -150,3 +150,39 @@ func TestLyingSignedContentReplyIsRejected(t *testing.T) {
 		}
 	}
 }
+
+func TestBoundedSignedRecords(t *testing.T) {
+	for name, tc := range map[string]struct {
+		kind  Kind
+		reply string
+	}{
+		"oversized field":      {KindScoredList, "7 0 0\n= 192.0.2.1 80 2026-01-02T03:04:05Z " + strings.Repeat(",", 1024) + "\n"},
+		"empty removal":        {KindScoredList, "0 1 2\n- \n"},
+		"many small rules":     {KindRules, `{"rules":[` + strings.Repeat("{},", 65536) + `{}]}`},
+		"many small patterns":  {KindRules, `{"rules":[{"patterns":[` + strings.Repeat(`"",`, 131072) + `""]}]}`},
+		"negative match count": {KindRules, `{"rules":[{"min_match":-1}]}`},
+		"forge empty":          {KindForge, "1\n"},
+		"forge zero":           {KindForge, "0\nrule a { condition: true }\n"},
+		"forge wrong count":    {KindForge, "2\nrule a { condition: true }\n"},
+		"forge nul":            {KindForge, "1\nrule a { condition: true }\x00tail\n"},
+		"forge invalid text":   {KindForge, "1\nrule a { condition: true }\n// \xff\n"},
+		"tag space":            {KindRelease, `{"tag":" v2 "}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := &fixedReader{reply: tc.reply}
+			use(t, r)
+			if err := replies[tc.kind](strings.NewReader("")); err == nil || r.accepted == nil {
+				t.Fatal("accepted invalid worker reply")
+			}
+		})
+	}
+}
+
+func TestForgeCountsDeclarations(t *testing.T) {
+	use(t, InProcess{})
+	const source = "/*\nrule comment\n*/\nglobal rule a { condition: true } rule b { condition: true }"
+	text, count, err := ForgeRules(t.Context(), "rules.yar", nil, bytes.NewReader(forgeZip(t, "rules.yar", []byte(source))))
+	if err != nil || count != 2 || string(text) != source {
+		t.Fatalf("got %d rules, %q, %v", count, text, err)
+	}
+}

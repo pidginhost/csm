@@ -63,6 +63,11 @@ func checkScoredList(reply []byte) (ScoredList, error) {
 	}
 	header := true
 	for raw := range bytes.Lines(reply) {
+		// Even a full IPv6 address, timestamp and all five classes fit.
+		// Bound the line before allocating one string per separator.
+		if len(raw) > maxText {
+			return list, errors.New("oversized scored list record")
+		}
 		f := strings.Split(strings.TrimSuffix(string(raw), "\n"), " ")
 		if header {
 			header = false
@@ -78,12 +83,12 @@ func checkScoredList(reply []byte) (ScoredList, error) {
 			}
 			continue
 		}
-		if f[0] == markRemoved && len(f) == 2 {
+		if f[0] == markRemoved && len(f) == 2 && scoredWord(f[1]) {
 			list.Removed = append(list.Removed, f[1])
 			continue
 		}
 		to := map[string]*[]ScoredEntry{markEntry: &list.Entries, markAdded: &list.Added, markChanged: &list.Changed}[f[0]]
-		if to == nil || len(f) != 5 {
+		if to == nil || len(f) != 5 || !scoredWord(f[1]) {
 			return list, errors.New("invalid scored list record")
 		}
 		score, err := strconv.Atoi(f[2])
@@ -94,7 +99,13 @@ func checkScoredList(reply []byte) (ScoredList, error) {
 		if err != nil {
 			return list, errors.New("invalid time in scored list")
 		}
-		*to = append(*to, ScoredEntry{IP: f[1], Score: score, LastSeen: seen, Classes: strings.Split(f[4], ",")})
+		classes := strings.Split(f[4], ",")
+		for _, c := range classes {
+			if !scoredWord(c) {
+				return list, errors.New("invalid class in scored list")
+			}
+		}
+		*to = append(*to, ScoredEntry{IP: f[1], Score: score, LastSeen: seen, Classes: classes})
 	}
 	return list, nil
 }
@@ -123,11 +134,13 @@ func parseScoredList(_ Request, body io.Reader) ([]byte, error) {
 					return nil, errors.New("invalid class in scored list")
 				}
 			}
-			fmt.Fprintf(&out, "%s %s %d %s %s\n", group.mark, e.IP, e.Score, e.LastSeen.Format(time.RFC3339Nano), strings.Join(e.Classes, ","))
+			if n, _ := fmt.Fprintf(&out, "%s %s %d %s %s\n", group.mark, e.IP, e.Score, e.LastSeen.Format(time.RFC3339Nano), strings.Join(e.Classes, ",")); n > maxText {
+				return nil, ErrTooLarge
+			}
 		}
 	}
 	for _, ip := range list.Removed {
-		if !scoredWord(ip) {
+		if !scoredWord(ip) || len(ip)+3 > maxText {
 			return nil, errors.New("invalid removed address in scored list")
 		}
 		fmt.Fprintf(&out, "%s %s\n", markRemoved, ip)
