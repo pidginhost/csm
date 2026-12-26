@@ -70,16 +70,16 @@ func TestKernelRefreshCountrySets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := e.RefreshCountrySets(); err != nil {
+	if err = e.RefreshCountrySets(); err != nil {
 		t.Fatalf("before the first apply there is nothing to refresh: %v", err)
 	}
-	if err := e.Apply(); err != nil {
+	if err = e.Apply(); err != nil {
 		t.Fatal(err)
 	}
 	assertCountryRanges(t, e, 0)
 	for _, ranges := range []int{3, 60000, 5} {
 		writeCountryRanges(t, dir, "AA", ranges)
-		if err := e.RefreshCountrySets(); err != nil {
+		if err = e.RefreshCountrySets(); err != nil {
 			t.Fatal(err)
 		}
 		assertCountryRanges(t, e, ranges)
