@@ -72,18 +72,18 @@ func TestKernelCountryDeltaClearsAdjacentRanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	same := countryFill{set: e.setCountry, prefixes: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}}
-	if err := e.refreshCountryDeltaLocked([]countryFill{same}, nil); err != nil {
+	if err = e.refreshCountryDeltaLocked([]countryFill{same}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if after, err := e.actionGeneration(); err != nil || after != before {
-		t.Fatalf("unchanged adjacent ranges took %d transactions: %v", after-before, err)
+	if after, genErr := e.actionGeneration(); genErr != nil || after != before {
+		t.Fatalf("unchanged adjacent ranges took %d transactions: %v", after-before, genErr)
 	}
 	writeRefreshList(t, e, "AA.cidr6", "2001:db8::/64\n")
 	fills, files, err := e.readCountryLists()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := e.refreshCountryDeltaLocked(fills, files); err != nil {
+	if err = e.refreshCountryDeltaLocked(fills, files); err != nil {
 		t.Fatal(err)
 	}
 	got, err := e.conn.GetSetElements(e.setCountry)
