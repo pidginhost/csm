@@ -66,3 +66,22 @@ func TestNewLiteralScriptHostBesideKnownHost(t *testing.T) {
 		t.Errorf("unchanged loader: %q", got)
 	}
 }
+
+// Browsers accept names that are not valid host names, such as pay_load.
+func TestScriptHostsOnlyABrowserAccepts(t *testing.T) {
+	for host, want := range map[string]string{
+		"pay_load.example%2etk":  "pay_load.example.tk",
+		"pay_load.example。tk":    "pay_load.example.tk",
+		"-loader.example%2etk":   "-loader.example.tk",
+		"lo--ader.example%2Etk":  "lo--ader.example.tk",
+		"PAY_LOAD.example%2etk.": "pay_load.example.tk",
+	} {
+		for _, start := range []string{`\/`, "https://"} {
+			value := `<script src='` + start + host + `/a.js'></script>`
+			_, rest, _ := strings.Cut(extractMaliciousScriptURL(value), "//")
+			if authorityHost(rest) != want || !hasMaliciousExternalScriptInPost(value) {
+				t.Errorf("%s: host %q, want %q", value, authorityHost(rest), want)
+			}
+		}
+	}
+}
