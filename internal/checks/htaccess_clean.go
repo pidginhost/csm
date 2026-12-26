@@ -102,7 +102,7 @@ const htaccessPreludeTargetPattern = `("[^"\r\n]*"|'[^'\r\n]*'|\S+)`
 
 // reAutoPrependTarget captures the argument of either prelude directive in
 // any of the forms .htaccess and php.ini fragments use.
-var reAutoPrependTarget = regexp.MustCompile(`(?i)auto_(?:prepend|append)_file(?:[\t ]*=[\t ]*|[\t ]+)` + htaccessPreludeTargetPattern)
+var reAutoPrependTarget = regexp.MustCompile(`(?i)auto_(?:prepend|append)_file["']?(?:[\t ]*=[\t ]*|[\t ]+)` + htaccessPreludeTargetPattern)
 
 // autoPrependTargetIsKnownPrelude reports whether target names a prelude
 // script shipped by a security plugin. Only the basename is consulted: every
@@ -226,8 +226,8 @@ var (
 	rePHPHandlerMap = regexp.MustCompile(`(?im)^\s*(?:(?:SetHandler|ForceType)\s+\S*php\S*(?:\s+\S[^\n]*)?|AddHandler\s+\S*php\S*\s+\S[^\n]*)\s*$`)
 	// Match both forms because mod_php and some LSAPI builds honor either
 	// directive in .htaccess.
-	reAutoPrepend    = regexp.MustCompile(`(?i)^[\t ]*php(?:_admin)?_value[\t ]+(auto_(?:prepend|append)_file)[\t ]+` + htaccessPreludeTargetPattern)
-	reUACloakTest    = regexp.MustCompile(`(?i)^%\{HTTP_USER_AGENT\}$`)
+	reAutoPrepend    = regexp.MustCompile(`(?i)^[\t ]*php(?:_admin)?_value[\t ]+["']?(auto_(?:prepend|append)_file)(?:["'][\t ]*|[\t ]+)` + htaccessPreludeTargetPattern)
+	reUACloakTest    = regexp.MustCompile(`(?i)%\{(?:HTTP_USER_AGENT|HTTP:User-Agent)\}`)
 	reSpamRedirect   = regexp.MustCompile(`(?i)^[\t ]*RewriteRule[\t ]+(?:"[^"\r\n]*"|'[^'\r\n]*'|\S+)[\t ]+["']?(https?://[^\s\[]+)`)
 	reFilesMatchOpen = regexp.MustCompile(`(?i)^\s*<FilesMatch\s+["']?[^"'>]*\\\.(php|phtml|ph[2-7])[^"'>]*["']?\s*>`)
 	reHeaderSetAdd   = regexp.MustCompile(`(?i)^\s*Header\s+(set|add)\s+([A-Za-z0-9_-]+)`)
@@ -1153,7 +1153,7 @@ func htaccessLogicalByteLines(content []byte) []htaccessLogicalByteLine {
 			break
 		}
 		out = append(out, htaccessLogicalByteLine{
-			text: sb.String(),
+			text: unquoteDirectiveName(sb.String()),
 			span: htaccessByteRange{Start: start, End: end},
 		})
 		i++

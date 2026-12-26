@@ -1509,7 +1509,7 @@ PHP and phishing checks read `${'_POST'}` and `$GLOBALS['_POST']` as `$_POST`. T
 
 ### .htaccess detection rules
 
-Every detector reads a directive continued over several lines as one directive, as Apache does. Text that belongs to a continued comment is not a directive.
+Every detector reads a directive continued over several lines as one directive, as Apache does. Text that belongs to a continued comment is not a directive. Quotes around a directive name or an argument make no difference, and `%{HTTP:User-Agent}` counts as `%{HTTP_USER_AGENT}`.
 
 Prepend and append targets:
 

@@ -374,10 +374,23 @@ func joinHtaccessContinuations(physical []string) []htaccessLogicalLine {
 			sb.WriteString(body)
 			break
 		}
-		out = append(out, htaccessLogicalLine{text: sb.String(), lines: span, start: start})
+		out = append(out, htaccessLogicalLine{text: unquoteDirectiveName(sb.String()), lines: span, start: start})
 		i++
 	}
 	return out
+}
+
+// unquoteDirectiveName drops the quotes Apache accepts around a directive name.
+func unquoteDirectiveName(line string) string {
+	text := strings.TrimLeft(line, " \t")
+	if text == "" || text[0] != '"' && text[0] != '\'' {
+		return line
+	}
+	name, rest, closed := strings.Cut(text[1:], text[:1])
+	if !closed {
+		return line
+	}
+	return name + " " + rest
 }
 
 func htaccessContinuationBody(line string, hasNext bool) (string, bool) {

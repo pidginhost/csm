@@ -970,3 +970,62 @@ func TestHtaccessCleanLeavesSwallowedText(t *testing.T) {
 		}
 	}
 }
+
+// Apache accepts quotes around a directive name and around any argument, and a
+// quoted argument needs no space after it. %{HTTP:User-Agent} reads the same
+// header as %{HTTP_USER_AGENT}.
+func TestHtaccessQuotedSpellingsAreRead(t *testing.T) {
+	const path = "/home/alice/public_html/.htaccess"
+	const rule = "\nRewriteRule ^ https://evil.example/ [L]\n"
+	for _, tc := range []struct{ check, body string }{
+		{"htaccess_auto_prepend", "php_value \"auto_prepend_file\" \"/home/alice/.x\"\n"},
+		{"htaccess_auto_prepend", "php_value 'auto_append_file'/home/alice/.x\n"},
+		{"htaccess_auto_prepend", "\"php_value\" auto_prepend_file \"/home/alice/.x\n"},
+		{"htaccess_user_agent_cloak", "RewriteCond \"%{HTTP_USER_AGENT}\" googlebot" + rule},
+		{"htaccess_user_agent_cloak", "RewriteCond '%{HTTP_USER_AGENT}'\"googlebot\" [NC]" + rule},
+		{"htaccess_user_agent_cloak", "RewriteCond %{HTTP:User-Agent} googlebot" + rule},
+		{"htaccess_user_agent_cloak", "RewriteCond \"%{http:user-agent}\" googlebot" + rule},
+		{"htaccess_user_agent_cloak", "RewriteCond x%{HTTP_USER_AGENT} googlebot" + rule},
+		{"htaccess_user_agent_cloak", "'RewriteCond' %{HTTP_USER_AGENT} googlebot\n\"RewriteRule\" ^ https://evil.example/ [L]\n"},
+		{"htaccess_spam_redirect", "\"RewriteRule\" ^ https://pharma.xyz/ [L]\n"},
+		{"htaccess_security_disabled", "\"SecRuleEngine\" Off\n"},
+	} {
+		findings, _ := auditHtaccessPatterns(path, []byte(tc.body))
+		if countByCheck(findings, tc.check) != 1 {
+			t.Errorf("%q: findings = %+v, want one %s", tc.body, findings, tc.check)
+		}
+		if cleaned, _, err := cleanHtaccessContent(path, []byte(tc.body), nil); err != nil || len(cleaned) != 0 {
+			t.Errorf("%q: cleaned = %q, %v, want nothing left", tc.body, cleaned, err)
+		}
+	}
+	for _, body := range []string{
+		"RewriteCond \"%{HTTP_USER_AGENT}\" \"!(googlebot|bingbot)\"\nRewriteRule \"^\" \"/cache/x.html\" [L]\n",
+		"RewriteCond \"%{HTTP_USER_AGENT}\" \"googlebot\"\nRewriteRule \"^private/\" \"-\" [F]\n",
+		"RewriteCond \"%{HTTP_USER_AGENT}\" \"googlebot\"\nRewriteRule \"^\" \"-\" [E=bot:1]\n",
+		"RewriteCond \"%{HTTP:User-Agent}\" \"(ahrefs|semrush|mj12|bingbot)\"\nRewriteRule ^ https://sinkhole.example/ [L]\n",
+		"RewriteCond %{HTTP:X-Bot} googlebot\nRewriteRule ^ /bots [L]\n",
+		"php_value \"auto_prepend_file\" \"/home/alice/public_html/wordfence-waf.php\"\n",
+		"php_value \"auto_prepend_file\" \"none\"\n",
+	} {
+		if findings, _ := AuditHtaccessContent(path, []byte(body)); len(findings) != 0 {
+			t.Errorf("%q: findings = %+v, want none", body, findings)
+		}
+	}
+	if !parsePHPHandlerDirectives([]byte("\"AddHandler\" application/x-httpd-php .jpg\n")).executes("x.jpg") {
+		t.Error("a quoted AddHandler hides the mapping")
+	}
+	// The prelude of Really Simple Security outside the site stays retained.
+	findings, ranges := AuditHtaccessContent(path, []byte("php_value \"auto_prepend_file\" /home/alice/other/wp-content/advanced-headers.php\n"))
+	if len(findings) != 1 || len(ranges) != 0 {
+		t.Errorf("retained prelude: findings = %+v ranges = %v", findings, ranges)
+	}
+}
+
+// The generic scanner is the one the scheduled check runs with its own list.
+func TestHtaccessLegacyReadsQuotedPreludeName(t *testing.T) {
+	findings, _ := auditHtaccessLegacyContent("/home/alice/public_html/.htaccess",
+		[]byte("php_value \"auto_prepend_file\" \"/home/alice/.x\"\n"), htaccessSuspiciousPatterns, htaccessSafePatterns)
+	if countByCheck(findings, "htaccess_injection") != 1 {
+		t.Errorf("findings = %+v, want one htaccess_injection", findings)
+	}
+}

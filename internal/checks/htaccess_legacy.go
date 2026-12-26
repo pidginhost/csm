@@ -148,7 +148,7 @@ func auditHtaccessLegacyContent(path string, content []byte, suspicious, safe []
 			suspiciousPrelude = true
 			// Really Simple Security writes its prelude only as a php_value
 			// prepend, so only that form is kept out of cleaning.
-			prefix := strings.ToLower(strings.TrimSpace(preludeText[:m[0]]))
+			prefix := strings.ToLower(strings.TrimRight(preludeText[:m[0]], " \t\"'"))
 			pluginPrelude = (prefix == "" || prefix == "php_value" || prefix == "php_admin_value") &&
 				strings.HasPrefix(strings.ToLower(preludeText[m[0]:]), "auto_prepend_file") &&
 				preludeBase(strings.Trim(target, `"'`)) == rssslPreludeName

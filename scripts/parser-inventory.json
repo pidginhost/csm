@@ -319,6 +319,7 @@
     "internal/checks.tokenizeSieve": "internal/checks.FuzzParseSieveFilter",
     "internal/checks.unescapeStoredSlashes": "internal/checks.FuzzDatabaseValues",
     "internal/checks.unquoteApacheOption": "internal/checks.FuzzHtaccessPieces",
+    "internal/checks.unquoteDirectiveName": "internal/checks.FuzzHtaccessCleanKeepsWholeDirectives",
     "internal/checks.unquoteINIValue": "internal/checks.FuzzSettingValues",
     "internal/checks.unquoteShellSingle": "internal/checks.FuzzSettingValues",
     "internal/checks.unquoteValiasDest": "internal/checks.FuzzParseValiasEntries",

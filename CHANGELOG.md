@@ -19,6 +19,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM now reports and cleans `.htaccess` prepend settings that load a security plugin's file name from a temporary directory.
 - CSM now reads a `#` inside an `.htaccess` handler list as Apache does, so every file type mapped to PHP or CGI is reported.
 - CSM now reports `.htaccess` rewrite rules that run images or other files as PHP, and scans those files as PHP.
+- CSM now finds malicious `.htaccess` prepend settings and crawler cloaks in every spelling of the setting or header name that Apache accepts.
 
 ### Fixed
 
