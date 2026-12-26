@@ -622,3 +622,52 @@ func TestPHPRelay_ForwardedTextKeepsOneScript(t *testing.T) {
 		t.Fatalf("freeze candidates = %d, capped=%v, want %d", len(ids), capped, count)
 	}
 }
+
+// Exim without split_spool_directory writes header files straight into the
+// spool root.
+func TestSpoolReadersCoverUnsplitLayout(t *testing.T) {
+	root := t.TempDir()
+	received := make(chan string, 4)
+	w, err := newSpoolWatcher(root, func(path string) { received <- path })
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go w.Run(ctx)
+
+	body := []byte("id-H\nu 1 1\n<u@example.com>\n0 0\n-local\n1\nrcpt@example.net\n\n037T To: rcpt@example.net\n132  X-PHP-Script: example.com/x.php for 192.0.2.10\n")
+	written := filepath.Join(root, "1written-H")
+	if writeErr := os.WriteFile(written, body, 0o644); writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	// Exim renames a finished temporary file into place.
+	tmp, renamed := filepath.Join(root, "hdr.1"), filepath.Join(root, "1renamed-H")
+	if writeErr := os.WriteFile(tmp, body, 0o644); writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	if renameErr := os.Rename(tmp, renamed); renameErr != nil {
+		t.Fatal(renameErr)
+	}
+	for _, want := range []string{written, renamed} {
+		select {
+		case got := <-received:
+			if got != want {
+				t.Fatalf("watcher saw %q, want %q", got, want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("watcher never saw %q", want)
+		}
+	}
+
+	var scanned []string
+	if n, truncated := runRecoveryScan(root, 10, func(p string) { scanned = append(scanned, p) }); n != 2 || truncated || len(scanned) != 2 {
+		t.Errorf("recovery scan = %d files, truncated=%v, callbacks %v", n, truncated, scanned)
+	}
+
+	p, _ := fanoutPipeline(t, "example.com")
+	runStartupSpoolWalker(root, p)
+	if got := p.eng.scripts.getOrCreate("example.com:/x.php").volumeCount(time.Now().Add(-time.Hour)); got != 2 {
+		t.Errorf("startup walk counted %d messages, want 2", got)
+	}
+}

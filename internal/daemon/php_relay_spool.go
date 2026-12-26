@@ -26,6 +26,7 @@ import (
 // spoolWatcher watches /var/spool/exim/input for new -H files. cPanel hashes
 // msgIDs into 64+ subdirs; the watcher enumerates them at start and watches
 // IN_CREATE on the parent so subdirs that appear later are also picked up.
+// Without split_spool_directory the -H files are in the parent itself.
 //
 // On every IN_CLOSE_WRITE / IN_MOVED_TO whose name ends in "-H", the
 // supplied callback is invoked synchronously with the absolute path. The
@@ -60,7 +61,7 @@ func newSpoolWatcher(root string, onFile func(path string)) (*spoolWatcher, erro
 	if err != nil {
 		return nil, fmt.Errorf("inotify_init1: %w", err)
 	}
-	parentMask := uint32(unix.IN_CREATE | unix.IN_MOVED_TO)
+	parentMask := uint32(unix.IN_CREATE | unix.IN_CLOSE_WRITE | unix.IN_MOVED_TO)
 	parentW, err := unix.InotifyAddWatch(fd, root, parentMask)
 	if err != nil {
 		_ = unix.Close(fd)
@@ -165,11 +166,18 @@ func (w *spoolWatcher) processEvents(buf []byte) {
 			continue
 		}
 		if int(ev.Wd) == w.parentW {
-			if ev.Mask&(unix.IN_CREATE|unix.IN_MOVED_TO) != 0 && name != "" {
-				full := filepath.Join(w.root, name)
+			if name == "" {
+				continue
+			}
+			full := filepath.Join(w.root, name)
+			if ev.Mask&(unix.IN_CREATE|unix.IN_MOVED_TO) != 0 {
 				if fi, err := os.Stat(full); err == nil && fi.IsDir() {
 					_ = w.addSubdir(full)
+					continue
 				}
+			}
+			if ev.Mask&(unix.IN_CLOSE_WRITE|unix.IN_MOVED_TO) != 0 && strings.HasSuffix(name, "-H") {
+				w.onFile(full)
 			}
 			continue
 		}
@@ -353,7 +361,7 @@ func msgIDFromPath(path string) string {
 	return strings.TrimSuffix(base, "-H")
 }
 
-// runRecoveryScan walks every -H file under spoolRoot/*/, sorts by mtime
+// runRecoveryScan walks every -H file in the spool, sorts by mtime
 // (oldest first), invokes onFile up to maxFiles. Returns the number scanned
 // and whether the cap was hit.
 //
@@ -364,31 +372,11 @@ func runRecoveryScan(spoolRoot string, maxFiles int, onFile func(string)) (int, 
 		mod  time.Time
 	}
 	var entries []entry
-	subs, err := os.ReadDir(spoolRoot)
-	if err != nil {
-		return 0, false
-	}
-	for _, sub := range subs {
-		if !sub.IsDir() {
-			continue
+	walkSpoolHeaders(spoolRoot, func(path string) {
+		if fi, err := os.Stat(path); err == nil {
+			entries = append(entries, entry{path: path, mod: fi.ModTime()})
 		}
-		subPath := filepath.Join(spoolRoot, sub.Name())
-		files, err := os.ReadDir(subPath)
-		if err != nil {
-			continue
-		}
-		for _, f := range files {
-			if !strings.HasSuffix(f.Name(), "-H") {
-				continue
-			}
-			full := filepath.Join(subPath, f.Name())
-			fi, err := os.Stat(full)
-			if err != nil {
-				continue
-			}
-			entries = append(entries, entry{path: full, mod: fi.ModTime()})
-		}
-	}
+	})
 	sort.Slice(entries, func(i, j int) bool { return entries[i].mod.Before(entries[j].mod) })
 	truncated := false
 	if len(entries) > maxFiles {
@@ -445,36 +433,20 @@ func runStartupSpoolWalker(spoolRoot string, p *spoolPipeline) {
 		mod  time.Time
 	}
 	var entries []walkEntry
-	if subs, err := os.ReadDir(spoolRoot); err == nil {
-		for _, sub := range subs {
-			if !sub.IsDir() {
-				continue
-			}
-			subPath := filepath.Join(spoolRoot, sub.Name())
-			files, ferr := os.ReadDir(subPath)
-			if ferr != nil {
-				continue
-			}
-			for _, f := range files {
-				if !strings.HasSuffix(f.Name(), "-H") {
-					continue
-				}
-				full := filepath.Join(subPath, f.Name())
-				fi, serr := os.Stat(full)
-				if serr != nil {
-					continue
-				}
-				mod := fi.ModTime()
-				if mod.After(now) {
-					mod = now
-				}
-				if mod.Before(cutoff) {
-					continue // skip mail older than any detection window
-				}
-				entries = append(entries, walkEntry{path: full, mod: mod})
-			}
+	walkSpoolHeaders(spoolRoot, func(path string) {
+		fi, err := os.Stat(path)
+		if err != nil {
+			return
 		}
-	}
+		mod := fi.ModTime()
+		if mod.After(now) {
+			mod = now
+		}
+		if mod.Before(cutoff) {
+			return // skip mail older than any detection window
+		}
+		entries = append(entries, walkEntry{path: path, mod: mod})
+	})
 	// Newest first, then cap: keep the most recent (most relevant) messages and
 	// bound startup work on a stuffed queue.
 	sort.Slice(entries, func(i, j int) bool { return entries[i].mod.After(entries[j].mod) })
