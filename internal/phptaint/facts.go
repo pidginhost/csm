@@ -97,7 +97,8 @@ type scopeFacts struct {
 	returns     []*ast.StmtReturn
 	yields      []*ast.StmtReturn
 	yieldValues []ast.Vertex
-	delegates   []ast.Vertex
+	plainYields []*ast.ExprYield
+	delegates   []*ast.ExprYieldFrom
 	funcs       []*ast.StmtFunction
 	methods     []*ast.StmtClassMethod
 	// closures and arrowFuncs hold every closure and arrow function found in
@@ -1011,91 +1012,33 @@ func (f *scopeFacts) withoutNestedDeclarationVars(exclude *spanIndex) *scopeFact
 // inputs to the assignment expression, and must not borrow taint from an
 // earlier assignment.
 func (f *scopeFacts) readVarNodes() []namedNodeSpan {
-	// What a generator yields is read, even inside the index of a target.
-	type region struct {
-		nodeSpan
-		read bool
-	}
-	regions := make([]region, 0, len(f.writes)+len(f.yieldValues))
-	for _, n := range f.writes {
-		if span, ok := spanOf(n); ok {
-			regions = append(regions, region{span, false})
-		}
-	}
-	for _, n := range f.yieldValues {
-		if span, ok := spanOf(n); ok {
-			regions = append(regions, region{span, true})
-		}
-	}
-	sort.Slice(regions, func(i, j int) bool {
-		if regions[i].start != regions[j].start {
-			return regions[i].start < regions[j].start
-		}
-		return regions[i].end > regions[j].end
-	})
+	return f.variableReads(f.readIndex(generatorOutput))
+}
 
-	vars := make([]namedNodeSpan, 0, len(f.varNodes)+len(f.propNodes))
-	var reads []namedNodeSpan
-	for _, n := range f.varNodes {
-		name := varName(n.Name)
-		if name == "" || f.compared[n] {
-			continue
+func (f *scopeFacts) variableReads(index regionIndex) []namedNodeSpan {
+	reads := make([]namedNodeSpan, 0, len(f.varNodes)+len(f.propNodes))
+	add := func(n ast.Vertex, name string) {
+		if name == "" {
+			return
 		}
-		if span, ok := spanOf(n); ok {
-			vars = append(vars, namedNodeSpan{nodeSpan: span, name: name, node: n})
-		} else {
-			// Parsed nodes normally always have positions. If a future parser
-			// omits one, retain the conservative taint dependency.
-			reads = append(reads, namedNodeSpan{name: name, node: n})
+		// Retain the conservative dependency for unpositioned nodes.
+		span, ok := spanOf(n)
+		if !ok || !index.at(span.start) {
+			reads = append(reads, namedNodeSpan{nodeSpan: span, name: name, node: n})
 		}
 	}
-	// Property-fetch reads are keyed to the specific property chain (see
-	// assignedTargetKey), not the bare base variable, so a write to one
-	// property cannot leak into a read of a different one. A property whose
-	// name is not statically known is skipped here entirely rather than
-	// keyed to "": the embedded base variable visited above already carries
-	// the conservative base-variable dependency for that case, via
-	// assignedTargetKey's own fallback at write time.
+	for _, n := range f.varNodes {
+		if !f.compared[n] {
+			add(n, varName(n.Name))
+		}
+	}
+	// The embedded base variable already carries the dependency for
+	// a property whose name is not statically known.
 	keys := f.propertyKeys()
 	for _, n := range f.propNodes {
-		key := keys[n]
-		if key == "" {
-			continue
-		}
-		if span, ok := spanOf(n); ok {
-			vars = append(vars, namedNodeSpan{nodeSpan: span, name: key, node: n})
-		} else {
-			reads = append(reads, namedNodeSpan{name: key, node: n})
-		}
+		add(n, keys[n])
 	}
-	sort.Slice(vars, func(i, j int) bool { return vars[i].start < vars[j].start })
-
-	next := 0
-	var open []region
-	kept := vars[:0]
-	for _, variable := range vars {
-		for next < len(regions) && regions[next].start <= variable.start {
-			for len(open) > 0 && open[len(open)-1].end <= regions[next].start {
-				open = open[:len(open)-1]
-			}
-			open = append(open, regions[next])
-			next++
-		}
-		for len(open) > 0 && open[len(open)-1].end <= variable.start {
-			open = open[:len(open)-1]
-		}
-		read := true
-		for i := len(open) - 1; i >= 0; i-- {
-			if open[i].end >= variable.end {
-				read = open[i].read
-				break
-			}
-		}
-		if read {
-			kept = append(kept, variable)
-		}
-	}
-	return append(kept, reads...)
+	return reads
 }
 
 func spanOf(n ast.Vertex) (nodeSpan, bool) {

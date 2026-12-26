@@ -25,8 +25,10 @@ func (v *factVisitor) yield(n ast.Vertex, values ...ast.Vertex) {
 	// every nested yield, including the key. Collecting each one separately
 	// would revisit the same calls once per level.
 	f := v.f
-	if _, ok := n.(*ast.ExprYieldFrom); ok {
-		f.delegates = append(f.delegates, values...)
+	if delegate, ok := n.(*ast.ExprYieldFrom); ok {
+		f.delegates = append(f.delegates, delegate)
+	} else {
+		f.plainYields = append(f.plainYields, n.(*ast.ExprYield))
 	}
 	for _, value := range values {
 		if value != nil {
@@ -381,7 +383,7 @@ func (s summaryTables) forScope(f *scopeFacts) summaryTables {
 		}
 	}
 	for _, expr := range f.delegates {
-		record(s.delegatedReads, expr)
+		record(s.delegatedReads, expr.Expr)
 	}
 	return s
 }

@@ -432,13 +432,11 @@ func evalBodySummary(ctx context.Context, b funcBody, tables summaryTables) (gra
 			continue
 		}
 		retFacts := b.calls.apply(collectScope(ret.Expr)).withoutNestedDeclarationVars(&b.exclude)
-		reads := tables
-		// Delegation emits the inner yields. Only the expression's
-		// consumer sees the inner generator's final return.
-		if _, delegated := ret.Expr.(*ast.ExprYieldFrom); delegated {
-			reads.delegatedReads = nil
+		kind := expressionValue
+		if len(b.facts.yields) > 0 {
+			kind = generatorOutput
 		}
-		c, tainted := exprTaintFacts(retFacts, st, reads)
+		c, tainted := exprTaintFacts(retFacts, st, tables, kind)
 		if !tainted {
 			continue
 		}
