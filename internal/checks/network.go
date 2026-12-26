@@ -70,6 +70,13 @@ func scanOutboundConnections(ctx context.Context, cfg *config.Config, store *sta
 		blocklist[i] = canonicalIP(blocked)
 	}
 
+	knownServicePorts := map[int]bool{
+		21: true, 25: true, 26: true, 53: true, 80: true, 110: true,
+		143: true, 443: true, 465: true, 587: true, 993: true, 995: true,
+		2082: true, 2083: true, 2086: true, 2087: true, 2095: true, 2096: true,
+		3306: true, 4190: true,
+	}
+
 	for i, line := range slices.Concat(lines, lines6) {
 		listeners, ipv6 := listeners4, i >= len(lines)
 		if ipv6 {
@@ -118,12 +125,14 @@ func scanOutboundConnections(ctx context.Context, cfg *config.Config, store *sta
 			}
 		}
 
+		listening := listeners.has(net.ParseIP(localIP), localPort)
+
 		// Check remote IP against C2 blocklist. A local port with a listener
 		// may be the accept side, or a process listening on its own source
 		// port to look like one: it still reports, but is no outbound evidence.
 		for _, blocked := range blocklist {
 			if remoteIP == blocked {
-				outbound := !listeners.has(net.ParseIP(localIP), localPort)
+				outbound := !listening
 				details := "Local socket: " + local
 				identity := local + ">" + remote
 				if inode != "" {
@@ -168,9 +177,11 @@ func scanOutboundConnections(ctx context.Context, cfg *config.Config, store *sta
 		}
 
 		// Check if OUR LOCAL port is a backdoor port (we're listening on it)
-		// This catches backdoor listeners, not clients connecting from high ports
+		// This catches backdoor listeners, not clients connecting from high ports,
+		// unless this is the port the kernel picked for a client of ours.
+		toService := !listening && (remotePort < 1024 || knownServicePorts[remotePort])
 		for _, bp := range cfg.BackdoorPorts {
-			if localPort == bp {
+			if localPort == bp && !(toService && ephemeralPort(localPort)) {
 				findings = append(findings, alert.Finding{
 					Severity: alert.Critical,
 					Check:    "backdoor_port",
@@ -183,14 +194,10 @@ func scanOutboundConnections(ctx context.Context, cfg *config.Config, store *sta
 		// Also check if we're connecting OUT to a backdoor port on a remote host
 		// (e.g. reverse shell calling back to attacker's listener)
 		// Skip if our local port is a known service (the remote port is just
-		// the client's ephemeral port, not a backdoor listener)
-		knownServicePorts := map[int]bool{
-			21: true, 25: true, 26: true, 53: true, 80: true, 110: true,
-			143: true, 443: true, 465: true, 587: true, 993: true, 995: true,
-			2082: true, 2083: true, 2086: true, 2087: true, 2095: true, 2096: true,
-			3306: true, 4190: true,
-		}
-		if !knownServicePorts[localPort] {
+		// the client's ephemeral port, not a backdoor listener). A listener of an
+		// account is no excuse: a reverse shell can open one on its own port.
+		served := listening && uidKnown && uid < 1000
+		if !knownServicePorts[localPort] && !served {
 			for _, bp := range cfg.BackdoorPorts {
 				if remotePort == bp {
 					if isInfraIP(remoteIP, cfg.InfraIPs) {
@@ -367,6 +374,18 @@ func isCloudflareIP(ip net.IP) bool {
 		}
 	}
 	return false
+}
+
+// ephemeralPort reports whether the kernel may pick port for a client socket.
+func ephemeralPort(port int) bool {
+	low, high := 32768, 60999
+	if data, err := osFS.ReadFile("/proc/sys/net/ipv4/ip_local_port_range"); err == nil {
+		var l, h int
+		if n, _ := fmt.Sscan(string(data), &l, &h); n == 2 {
+			low, high = l, h
+		}
+	}
+	return port >= low && port <= high
 }
 
 // procSocketAddr reads an address of /proc/net/tcp or tcp6. An IPv4 address

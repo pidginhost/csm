@@ -24,6 +24,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 - Account changes made by a control panel no longer raise false high alerts on the system user and group files. Alerts for replaced system files now name the process.
 - Successful webmail logins no longer count as brute force, and failed webmail and cPanel API logins count only when close together.
+- Ordinary client connections that happen to use a listed backdoor port number no longer raise backdoor alerts.
 
 ## [4.24.0] - 2026-12-26
 

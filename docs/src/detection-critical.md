@@ -151,6 +151,13 @@ If CSM cannot read the SSH server configuration, it keeps the last readable vers
 | `dns_connections` | IPv4 and IPv6 connections to DNS servers the host is not configured to use |
 | `firewall` | Firewall status and rule integrity |
 
+### Backdoor ports
+
+`outbound_connections` raises `backdoor_port` for a connection on a listed local port and `backdoor_port_outbound` for one to a listed remote port. Two ordinary cases raise nothing:
+
+- a client connection to a well-known service whose own port the kernel picked from its ephemeral range
+- a client connected to a listening service of root or a system account from a listed source port
+
 ### Exempt system accounts
 
 `user_outbound` exempts two kinds of system account, each on one port only:

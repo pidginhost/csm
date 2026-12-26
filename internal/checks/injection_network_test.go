@@ -650,3 +650,39 @@ func TestCheckDNSConnectionsReadsIPv6Sockets(t *testing.T) {
 		})
 	}
 }
+
+// A client connection gets any free port of the ephemeral range, which holds
+// some of the backdoor ports. Only what a server side can do is a backdoor.
+func TestCheckOutboundConnectionsIgnoresEphemeralPortMatches(t *testing.T) {
+	cfg := &config.Config{BackdoorPorts: []int{4444, 55555}}
+	row := func(local, remote, state, uid string) string {
+		return "0: " + local + " " + remote + " " + state + " 00000000:00000000 00:00000000 00000000 " + uid + " 0 12345\n"
+	}
+	peer := func(port int) string { return hexAddr(203, 0, 113, 5, port) }
+	own := func(port int) string { return hexAddr(192, 0, 2, 1, port) }
+	listen := func(port int) string { return row(hexAddr(0, 0, 0, 0, port), hexAddr(0, 0, 0, 0, 0), "0A", "0") }
+	for name, tc := range map[string]struct{ rows, want string }{
+		"HTTPS client on an ephemeral port":   {row(own(55555), peer(443), "01", "0"), ""},
+		"SSH client on an ephemeral port":     {row(own(55555), peer(22), "01", "0"), ""},
+		"cPanel client on an ephemeral port":  {row(own(55555), peer(2083), "01", "0"), ""},
+		"listening backdoor, any peer port":   {listen(55555) + row(own(55555), peer(443), "01", "0"), "backdoor_port"},
+		"accepted, listener gone":             {row(own(55555), peer(50000), "01", "0"), "backdoor_port"},
+		"port the kernel never picks":         {row(own(4444), peer(443), "01", "0"), "backdoor_port"},
+		"SSH server, client on 55555":         {listen(22) + row(own(22), peer(55555), "01", "0"), ""},
+		"moved SSH server, client on 55555":   {listen(2222) + row(own(2222), peer(55555), "01", "0"), ""},
+		"reverse shell":                       {row(own(40000), peer(4444), "01", "0"), "backdoor_port_outbound"},
+		"reverse shell of a system account":   {row(own(40000), peer(4444), "01", "99"), "backdoor_port_outbound"},
+		"reverse shell behind a own listener": {listen(40000) + row(own(40000), peer(4444), "01", "1001"), "backdoor_port_outbound"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			withSocketTables(t, tc.rows, "")
+			got := ""
+			for _, f := range CheckOutboundConnections(context.Background(), cfg, nil) {
+				got += f.Check
+			}
+			if got != tc.want {
+				t.Fatalf("findings = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
