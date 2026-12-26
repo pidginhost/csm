@@ -24,6 +24,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Account changes made by a control panel no longer raise false high alerts on the system user and group files. Alerts for replaced system files now name the process.
 - Restarting or reloading the firewall now keeps the Cloudflare allow ranges, so visitors of proxied sites are no longer limited or dropped until the next refresh.
 - When two DynDNS hostnames share an address and one of them moves, the other now keeps its access.
+- A hanging ModSecurity reload command is now stopped after 30 seconds, so the ModSec Rules page no longer hangs with it.
 
 ## [4.24.0] - 2026-12-26
 

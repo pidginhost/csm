@@ -102,6 +102,7 @@ ModSecurity reads rules only when the web server starts or reloads. Outside cPan
 - Each rule change reloads once. After you apply changes on the ModSec Rules page, the next WAF check may reload once more.
 - Standalone `csm check` runs never reload.
 - A failed reload raises a `waf_status` warning and is retried.
+- `modsec.reload_command` has 30 seconds. After that, CSM stops it with its child processes and reports the reload as failed.
 - Without a command, CSM only warns at startup and the rules wait for the next web server restart.
 
 ### Choosing the reload command
