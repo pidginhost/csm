@@ -2040,7 +2040,7 @@ A file missing for 90 seconds triggers a new selection. The old reader stops bef
 
 #### Rotation and truncation
 
-The Postfix/Dovecot file reader polls every two seconds. It reads replacement files from the start and rewinds when the current file shrinks below its read position. Truncation also clears buffered bytes from the previous file contents.
+The Postfix/Dovecot file reader polls every two seconds. It reads a renamed file to its end, then its replacement from the start. It rewinds when the current file shrinks below its read position. Truncation also clears buffered bytes from the previous file contents.
 
 With `copytruncate`, a file that regrows past that position between polls can hide the truncation and lose events. Use rename/create rotation with the log writer reopening its file, or journal input, when that loss is unacceptable.
 

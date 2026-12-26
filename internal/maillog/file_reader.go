@@ -348,10 +348,9 @@ func (r *FileReader) loop(ctx context.Context, out chan<- Line, input *mailFileI
 
 	poll := time.NewTicker(2 * time.Second)
 	defer poll.Stop()
-	// Rotation safety-net: even if every poll tick finds zero EOFs (a
-	// continuously-active log), still re-stat once per minute so a
-	// rotation that happens during a sustained write burst is caught
-	// without waiting for the next idle period.
+	// Safety net: re-stat once per minute even if no poll tick finds an EOF
+	// (a continuously-active log), so a truncated or missing file is noticed
+	// during a sustained write burst. A rotated file reaches EOF by itself.
 	rotate := time.NewTicker(time.Minute)
 	defer rotate.Stop()
 	pending := pendingLogLine{onRead: func(n, buffered int, err error) { r.queue.file.consume(source, n, buffered, err) }}
@@ -427,6 +426,11 @@ func (r *FileReader) loop(ctx context.Context, out chan<- Line, input *mailFileI
 			r.queue.file.outcome(fileOpenFault, false)
 			rewindOnTruncate()
 			r.recordRestored()
+			return
+		}
+		if !atEOF {
+			// The old file can hold lines not read yet. The next poll drains
+			// it and then switches.
 			return
 		}
 		next, err := r.openRotated()
