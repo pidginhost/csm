@@ -1,6 +1,7 @@
 package firewall
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -8,8 +9,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/nftables"
+	"golang.org/x/sys/unix"
 
 	"github.com/pidginhost/csm/internal/geoip"
 )
@@ -17,6 +20,10 @@ import (
 // Two thousand IPv6 intervals take about 128 KiB, below the default socket
 // buffer even if the kernel refuses our request to enlarge it.
 const countryBatchRanges = 2000
+
+// The kernel takes a whole refresh in one call. Leave time for a very large
+// list on a slow host: about 2 seconds for 300,000 ranges under emulation.
+const countryRefreshTimeout = 30 * time.Second
 
 type countryFill struct {
 	set      *nftables.Set
@@ -102,24 +109,42 @@ func (e *Engine) readCountryLists() ([]countryFill, map[string]bool, error) {
 }
 
 func (e *Engine) loadInitialCountrySetsLocked() {
-	e.countryFiles = nil
-	if err := e.loadCountrySetsLocked(false); err != nil {
-		fmt.Fprintf(os.Stderr, "firewall: country blocking is incomplete: %v\n", err)
+	e.countryFiles, e.countryLoaded = nil, [sha256.Size]byte{}
+	if e.setCountry == nil {
+		return
 	}
+	// Install every available country even if another file was unreadable.
+	fills, files, readErr := e.readCountryLists()
+	if err := errors.Join(readErr, e.sendCountryListsLocked(fills, files, false, true)); err != nil {
+		fmt.Fprintf(os.Stderr, "firewall: country blocking is incomplete: %v\n", err)
+		return
+	}
+	e.countryLoaded = countryDigest(fills)
 }
 
-// A private connection discards an unsent FlushSet on a queue error. On a
-// refresh, keep the live sets if we could not read a file. On initial load,
-// install every available country even if another file was unreadable.
-func (e *Engine) loadCountrySetsLocked(replace bool) error {
-	if e.setCountry == nil {
-		return nil
+// countryDigest identifies the ranges the lists block, not their files.
+func countryDigest(fills []countryFill) (sum [sha256.Size]byte) {
+	h := sha256.New()
+	var line []byte
+	for _, f := range fills {
+		for _, p := range f.prefixes {
+			line = append(p.AppendTo(line[:0]), '\n')
+			_, _ = h.Write(line) // A hash never fails to write.
+		}
 	}
-	fills, files, readErr := e.readCountryLists()
-	if replace && readErr != nil {
-		return readErr
+	h.Sum(sum[:0])
+	return sum
+}
+
+// sendCountryListsLocked adds the ranges to the live sets, or replaces what
+// the sets hold. As one transaction the kernel takes all of it or nothing. In
+// batches, a refused one does not cost a starting firewall those before it.
+func (e *Engine) sendCountryListsLocked(fills []countryFill, files map[string]bool, replace, batches bool) error {
+	timeout := countryRefreshTimeout
+	if batches {
+		timeout = lifecycleSocketTimeout
 	}
-	conn, err := newLifecycleConn(e)
+	conn, err := newLifecycleConnWithin(e, timeout)
 	if err != nil {
 		return err
 	}
@@ -139,27 +164,37 @@ func (e *Engine) loadCountrySetsLocked(replace bool) error {
 			ranges := (len(elements) + 1) / 2
 			loaded[i] += ranges
 			room -= ranges
-			if room == 0 {
-				if err := conn.Flush(); err != nil {
-					return errors.Join(readErr, fmt.Errorf("loading %s: %w", f.set.Name, err))
-				}
-				// Even if a later batch fails, some of these sources
-				// already contribute to the live sets.
-				e.countryFiles = files
-				room = countryBatchRanges
+			if room > 0 {
+				continue
 			}
+			room = countryBatchRanges
+			if !batches {
+				continue
+			}
+			if err := conn.Flush(); err != nil {
+				return fmt.Errorf("loading %s: %w", f.set.Name, err)
+			}
+			// Even if a later batch fails, some of these sources
+			// already contribute to the live sets.
+			e.countryFiles = files
 		}
 	}
 	if err := conn.Flush(); err != nil {
-		return errors.Join(readErr, err)
+		return err
 	}
 	e.countryFiles = files
 	fmt.Fprintf(os.Stderr, "firewall: loaded %d IPv4 and %d IPv6 country block ranges for %v\n", loaded[0], loaded[1], e.cfg.CountryBlock)
-	return readErr
+	return nil
 }
 
 // RefreshCountrySets loads the country lists again into the running firewall.
-func (e *Engine) RefreshCountrySets() error {
+func (e *Engine) RefreshCountrySets() error { return e.refreshCountrySets(true) }
+
+// RefreshChangedCountrySets does the same unless the running firewall already
+// holds these lists.
+func (e *Engine) RefreshChangedCountrySets() error { return e.refreshCountrySets(false) }
+
+func (e *Engine) refreshCountrySets(always bool) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.setCountry == nil {
@@ -168,5 +203,27 @@ func (e *Engine) RefreshCountrySets() error {
 	if err := e.lifecycleReadyLocked(); err != nil {
 		return err
 	}
-	return e.loadCountrySetsLocked(true)
+	fills, files, err := e.readCountryLists()
+	if err != nil {
+		return err
+	}
+	digest := countryDigest(fills)
+	if !always && digest == e.countryLoaded {
+		e.countryFiles = files
+		return nil
+	}
+	// A lost reply can hide a completed transaction.
+	e.countryLoaded = [sha256.Size]byte{}
+	err = e.sendCountryListsLocked(fills, files, true, false)
+	if errors.Is(err, unix.EMSGSIZE) {
+		// shortcut: a container that may not enlarge its socket buffer has a
+		// short gap here on large lists, load a second set if that matters.
+		if err = e.sendCountryListsLocked(fills, files, true, true); err != nil {
+			err = fmt.Errorf("country blocking is incomplete: %w", err)
+		}
+	}
+	if err == nil {
+		e.countryLoaded = digest
+	}
+	return err
 }

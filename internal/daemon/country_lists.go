@@ -77,12 +77,12 @@ func (d *Daemon) updateCountryLists(cfg *config.Config, editions []string) {
 	if len(changed) > 0 {
 		fmt.Fprintf(os.Stderr, "[%s] country lists: %d updated from %s built %s\n", ts(), len(changed), filepath.Base(db), built.Format("2006-01-02"))
 	}
-	// Retry even if the files match. A previous refresh may have failed.
+	// Ask even if the files match. A previous refresh may have failed.
 	if d.fwEngine == nil || built.IsZero() {
 		return
 	}
-	if err = d.fwEngine.RefreshCountrySets(); err != nil {
-		fmt.Fprintf(os.Stderr, "[%s] country lists: firewall refresh failed, country blocking may be incomplete: %v\n", ts(), err)
+	if err = d.fwEngine.RefreshChangedCountrySets(); err != nil {
+		fmt.Fprintf(os.Stderr, "[%s] country lists: firewall refresh failed: %v\n", ts(), err)
 	}
 }
 

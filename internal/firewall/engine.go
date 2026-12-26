@@ -5,6 +5,7 @@ package firewall
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -112,6 +113,7 @@ type Engine struct {
 	setInfra      *nftables.Set
 	setCountry    *nftables.Set
 	countryFiles  map[string]bool
+	countryLoaded [sha256.Size]byte // digest of the lists known to be fully loaded
 
 	// Cloudflare IP whitelist sets (interval for CIDR matching)
 	setCFWhitelist  *nftables.Set // IPv4
@@ -928,7 +930,7 @@ func (e *Engine) createSets() error {
 
 	// Country-blocked IPs set (interval for CIDR ranges). The replaced table
 	// took the old one with it.
-	e.setCountry = nil
+	e.setCountry, e.countryLoaded = nil, [sha256.Size]byte{}
 	if countryBlockingActive(e.cfg) {
 		e.setCountry = &nftables.Set{
 			Table:    e.table,

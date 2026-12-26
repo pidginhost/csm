@@ -4,6 +4,7 @@ package firewall
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -70,7 +71,7 @@ func (e *Engine) RestoreRuleset(baseline string, restore func() error) (restoreE
 // is still installed here, so read the sets used by live mutations directly.
 func (e *Engine) resyncMutableSetsLocked() error {
 	e.setCountry = nil
-	e.countryFiles = nil
+	e.countryFiles, e.countryLoaded = nil, [sha256.Size]byte{}
 	e.clearIPv6SetsLocked()
 	conn, err := newLifecycleConn(e)
 	if err != nil {
