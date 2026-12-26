@@ -38,10 +38,11 @@ func TestNumericScriptHostWithSlashInQuery(t *testing.T) {
 
 func TestOrdinaryStoredScriptPaths(t *testing.T) {
 	for value, want := range map[string][]string{
-		`{"html":"<script src=\"\/wp-content\/app.js?path=/assets\"><\/script>"}`:     nil,
-		`{"html":"<script src='\/wp-includes/js/app.js'><\/script>"}`:                 nil,
-		`{"html":"<script src=\"https:\/\/cdn&#46;example.com\/app.js\"><\/script>"}`: {"cdn.example.com"},
-		`{"html":"<script src=\"https:\/\/cdn\\n.example.com\/app.js\"><\/script>"}`:  {"cdn.example.com"},
+		`{"html":"<script src=\"\/wp-content\/app.js?path=/assets\"><\/script>"}`:      nil,
+		`{"html":"<script src='\/wp-includes/js/app.js'><\/script>"}`:                  nil,
+		`{"html":"<script src=\"https:\/\/cdn&#46;example.com\/app.js\"><\/script>"}`:  {"cdn.example.com"},
+		`{"html":"<script src=\"https:\/\/cdn\\n.example.com\/app.js\"><\/script>"}`:   {"cdn.example.com"},
+		`{"html":"<script src='https:\/\/pay_load.example%2ecom\/app.js'><\/script>"}`: {"pay_load.example.com"},
 	} {
 		if got := extractMaliciousScriptURL(value); got != "" || hasMaliciousExternalScriptInPost(value) {
 			t.Errorf("reported %s as %q", value, got)
@@ -83,5 +84,47 @@ func TestScriptHostsOnlyABrowserAccepts(t *testing.T) {
 				t.Errorf("%s: host %q, want %q", value, authorityHost(rest), want)
 			}
 		}
+	}
+}
+
+func TestInvalidScriptHostMapping(t *testing.T) {
+	for _, host := range []string{
+		"cdn.example.com%2Fasset.tk",
+		"cdn.example.com%3Fasset.tk",
+		"cdn.example.com%23asset.tk",
+		"asset.tk%40cdn.example.com",
+		"cdn.example.com%3A443",
+		"asset%20name.example.com",
+		"asset%0Aname.example.com",
+		"cdn.example.com\uff0fasset.tk",
+		"a\u05d0.example%2ecom",
+	} {
+		address := "https://" + host + "/a.js"
+		value := `<script src="` + address + `"></script>`
+		if got := extractMaliciousScriptURL(value); got != address || !hasMaliciousExternalScriptInPost(value) {
+			t.Errorf("invalid host in %q reported as %q", address, got)
+		}
+		if got := externalScriptHosts(value); len(got) != 0 {
+			t.Errorf("invalid host in %q entered inventory as %q", address, got)
+		}
+	}
+}
+
+// url.Parse already decodes %25. Mapping it to a second escape first
+// would turn an inventory entry into an unparseable URL.
+func TestScriptHostEscapedPercent(t *testing.T) {
+	const value = `<script src="https://asset%252ename.example.com/a.js"></script>`
+	if got := extractMaliciousScriptURL(value); got != "" || hasMaliciousExternalScriptInPost(value) {
+		t.Errorf("reported a double-encoded host as %q", got)
+	}
+	if got := externalScriptHosts(value); !slices.Equal(got, []string{"asset%2ename.example.com"}) {
+		t.Errorf("unexpected hosts: %q", got)
+	}
+}
+
+func TestStoredScriptEncodedPathSeparator(t *testing.T) {
+	const value = `{"html":"<script src='\/2024%2F12/js/app.js'><\/script>"}`
+	if got := extractMaliciousScriptURL(value); got != "" || hasMaliciousExternalScriptInPost(value) {
+		t.Errorf("reported a local script path as %q", got)
 	}
 }

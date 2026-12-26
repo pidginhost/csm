@@ -526,7 +526,12 @@ var (
 
 // browserHostProfile maps names as a browser does. The strict lookup profile
 // refuses underscores and some hyphens, and would leave the name encoded.
-var browserHostProfile = idna.New(idna.MapForLookup(), idna.StrictDomainName(false), idna.CheckHyphens(false))
+var browserHostProfile = idna.New(
+	idna.MapForLookup(),
+	idna.BidiRule(),
+	idna.StrictDomainName(false),
+	idna.CheckHyphens(false),
+)
 
 // The path test, reputation checks and inventory must see the same host.
 // Decode only the host, never separators in user info, paths or queries.
@@ -547,6 +552,13 @@ func normalizeScriptAuthority(rest string) string {
 	host, err := browserHostProfile.ToASCII(decoded)
 	if err != nil || host == "" {
 		return rest
+	}
+	// With STD3 rules off, check forbidden domain code points after mapping.
+	// Otherwise an encoded or fullwidth separator can change the URL structure.
+	for _, c := range host {
+		if c <= ' ' || c == 0x7f || strings.ContainsRune(`#%/:<>?@[\]^|`, c) {
+			return rest
+		}
 	}
 	host = strings.TrimSuffix(host, ".")
 	if ip := parseScriptIPv4(host); ip != nil {
