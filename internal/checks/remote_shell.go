@@ -32,7 +32,9 @@ type remoteShells struct {
 // connection is the shell's input, the shell's parent relays it, or an
 // interactive shell exchanges data over pipes with a connected process.
 func (r *remoteShells) peer(pid, exe string, cmdline []byte) string {
-	if !isShellCommand(exe, cmdline) || len(cmdline) == 0 || cmdline[0] == 0 || cmdline[len(cmdline)-1] != 0 {
+	// A shell may be started with a blank name, so only a missing or cut off
+	// command line is no evidence.
+	if !isShellCommand(exe, cmdline) || len(cmdline) == 0 || cmdline[len(cmdline)-1] != 0 {
 		return ""
 	}
 	readsInput, interactive, _ := shellInvocation(shellArguments(exe, cmdline))
