@@ -11,7 +11,7 @@ CSM scans email attachments in real time using ClamAV and YARA-X on the Exim mai
 ## How It Works
 
 1. fanotify watches the Exim spool directory for new messages.
-2. CSM extracts the attachments, including those of attached messages. A text part or text-only message with a file name counts as an attachment. ClamAV (socket) and YARA-X (if available) scan them.
+2. CSM extracts the attachments, including those of attached messages. A text part or text-only message counts as an attachment when it has a file name or its disposition is not `inline`. ClamAV (socket) and YARA-X (if available) scan them.
 3. Zip and tar.gz attachments are unpacked within configured size and file limits.
 4. Infected messages raise a Critical finding. With `quarantine_infected: true`, CSM attempts to quarantine the queue files with their metadata. If the delivery hold expires first, a recipient may already have a copy.
 5. Sender, recipient, and message ID are logged.
@@ -42,6 +42,8 @@ A decoding or multipart parsing error also marks the message as incompletely sca
 ### Attachment names
 
 Attachment names written to logs and the UI use sanitized, shortened base names. Archive detection uses the full name, so shortening a displayed name does not prevent unpacking.
+
+An attachment can carry several names, for example one in the content type and one in the disposition. It is unpacked when any of them is an archive name.
 
 ## Quarantine and release
 
@@ -140,7 +142,7 @@ The sections below are reference material for edge cases of attachment scanning 
 - Ambiguous base64 is scanned under quartet and alphabet-only interpretations. A valid padded prefix is scanned separately when data follows it.
 - At most 16 additional interpretations are scanned per message.
 - If decoding or multipart parsing reports an error, recovered content and later attachments are still scanned, and the message is reported as incompletely scanned.
-- A malformed parameter in a message header does not stop extraction. If the content type or the multipart boundary cannot be read, or names conflict, the message is reported as incompletely scanned.
+- A malformed parameter in a message header does not stop extraction. If the content type cannot be read, the multipart boundary is malformed, a name cannot be decoded, or a name or boundary is given twice with different values, the message is reported as incompletely scanned.
 - An attached message whose headers cannot be read is scanned as one file, and the mail is reported as incompletely scanned.
 - Extraction size and MIME nesting limits still apply.
 

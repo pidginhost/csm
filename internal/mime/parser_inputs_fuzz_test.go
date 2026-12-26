@@ -1,8 +1,11 @@
 package mime
 
 import (
+	"mime"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -15,6 +18,8 @@ func FuzzSpoolMessage(f *testing.F) {
 	f.Add([]byte(mixed), []byte("--b\r\n--b\r\n\r\n"))
 	f.Add([]byte(envelope+eximHdr(' ', "Content-Type: multipart/mixed; x; boundary=b; boundary=c")), []byte("--b\r\n\r\n--b--\r\n"))
 	f.Add([]byte(mixed), []byte("--b\r\nContent-Type: message/rfc822\r\n\r\nContent-Type: application/zip; name=a.zip\r\n\r\nPK\r\n--b--\r\n"))
+	f.Add([]byte(envelope+eximHdr(' ', "Content-Type: multipart/mixed; boundary=\"b; charset=x")), []byte("--b\r\nContent-Disposition: attachment; filename=my file.zip\r\n\r\nPK\r\n--b--\r\n"))
+	f.Add([]byte(mixed), []byte("--b\r\nContent-Type: text/plain; name=a.txt\r\nContent-Disposition: attachment; filename*0*=iso-8859-1''x; filename*1=.zip\r\n\r\nPK\r\n--b--\r\n"))
 	f.Add([]byte("id-H\n"), []byte{})
 	f.Fuzz(func(t *testing.T, header, body []byte) {
 		dir := t.TempDir()
@@ -43,6 +48,44 @@ func FuzzSpoolMessage(f *testing.F) {
 		// The header check and the attachment scan see the same subject.
 		if want := ParseSpoolMIMEHeaders(header).Get("Subject"); len(header) <= maxHeaderFileBytes && res.Subject != want {
 			t.Fatalf("subject %q, want %q", res.Subject, want)
+		}
+	})
+}
+
+// FuzzMediaHeader requires every value a strict parser reads to be found too,
+// or the message to be reported as incompletely scanned.
+func FuzzMediaHeader(f *testing.F) {
+	for _, seed := range []string{
+		`multipart/mixed; boundary="a;b"; charset=utf-8`,
+		`multipart/mixed; boundary=B x; boundary="A"`,
+		`multipart/mixed; boundary="B; charset=utf-8`,
+		`attachment; filename="a\"b.zip"; size=1`,
+		`attachment; filename="C:\dir\x.zip"`,
+		`attachment; filename="a.txt"; filename*=utf-8'en'x%2Ezip`,
+		`attachment; filename*0*=iso-8859-1''x; filename*1=".zip"; filename*3=y`,
+		`attachment; filename="=?utf-8?B?eC56aXA=?="`,
+		`attachment; filename (note) = my file.zip`,
+		`attachment; foo=a"; name="x.zip" name=y`,
+		`text/plain; name="`, `;=;*=`, `a/b; name*=%`, `a/b; name=\`,
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, v string) {
+		var result ExtractionResult
+		h := parseMediaHeader(v, &result)
+		mediaType, params, err := mime.ParseMediaType(v)
+		if err != nil || result.Partial {
+			return
+		}
+		if h.mediaType != mediaType || h.boundary != params["boundary"] {
+			t.Fatalf("%q: read %+v, want %q and boundary %q", v, h, mediaType, params["boundary"])
+		}
+		for _, key := range []string{"name", "filename"} {
+			// The strict parser drops a first piece it cannot decode.
+			want := params[key]
+			if want != "" && !slices.ContainsFunc(h.names, func(name string) bool { return strings.HasSuffix(name, want) }) {
+				t.Fatalf("%q: names %q lack %q", v, h.names, want)
+			}
 		}
 	})
 }

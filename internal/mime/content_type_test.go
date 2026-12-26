@@ -195,3 +195,164 @@ func TestAttachedMessageNestingIsBounded(t *testing.T) {
 		t.Errorf("parts=%d partial=%v", len(result.Parts), result.Partial)
 	}
 }
+
+// parseSpoolHeaders parses a message with the given header lines, the way
+// Exim spools them.
+func parseSpoolHeaders(t *testing.T, headers []string, body string) *ExtractionResult {
+	t.Helper()
+	h, d := buildEximSpool(t, "", body)
+	data := "id-H\nuser 1 1\n<a@example.com>\n0 0\n\n"
+	for _, line := range headers {
+		data += eximHdr(' ', line)
+	}
+	if err := os.WriteFile(h, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := ParseSpoolMessage(h, d, DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(result.Close)
+	return result
+}
+
+// parseBothWays parses one part as a whole message and as a multipart part.
+func parseBothWays(t *testing.T, headers []string, body string) map[string]*ExtractionResult {
+	t.Helper()
+	nested := "--A\r\n" + strings.Join(headers, "\r\n") + "\r\n\r\n" + body + "\r\n--A--\r\n"
+	return map[string]*ExtractionResult{
+		"message": parseSpoolHeaders(t, headers, body),
+		"part":    parseWithLimits(t, `multipart/mixed; boundary="A"`, nested, DefaultLimits()),
+	}
+}
+
+func encodedZip(t *testing.T) string {
+	t.Helper()
+	return base64.StdEncoding.EncodeToString(buildZipArchive(t, map[string][]byte{"run.exe": []byte("MZ-test")}))
+}
+
+func TestMalformedBoundaryIsRecoveredAndReported(t *testing.T) {
+	body := zipPart(t)
+	for _, tc := range []struct {
+		ct        string
+		recovered bool
+	}{
+		{`multipart/mixed; boundary=B x`, true},
+		{`multipart/mixed; boundary=B (note)`, true},
+		{`multipart/mixed; boundary="B`, true},
+		{`multipart/mixed; boundary="B; charset=utf-8`, true},
+		{`multipart/mixed; boundary="B" x`, true},
+		{`multipart/mixed; boundary=B x; boundary="A"`, true},
+		{`multipart/mixed; boundary=A x; boundary="B"`, false},
+		{`multipart/mixed; boundary=" B"; boundary="B"`, false},
+		{`multipart/mixed; boundary=A; boundary*=utf-8''B`, true},
+		{`multipart/mixed; boundary*=utf-7''B`, true},
+		{`multipart/mixed; foo=a boundary="B"`, false},
+		{`multipart/mixed; foo="a" boundary="B"`, false},
+	} {
+		headers := []string{"Content-Type: " + tc.ct}
+		for where, result := range parseBothWays(t, headers, body) {
+			got := partNames(result)
+			if !result.Partial || slices.Contains(got, "run.exe") != tc.recovered {
+				t.Errorf("%s %q: parts=%v partial=%v (%s)", where, tc.ct, got, result.Partial, result.PartialReason)
+			}
+		}
+	}
+}
+
+func TestUnquotedBoundaryWithSpecialsIsComplete(t *testing.T) {
+	body := strings.ReplaceAll(zipPart(t), "--B", "------=_Part:1/2")
+	headers := []string{"Content-Type: multipart/mixed; boundary=----=_Part:1/2"}
+	for where, result := range parseBothWays(t, headers, body) {
+		if got := partNames(result); !slices.Equal(got, []string{"x.zip", "run.exe"}) || result.Partial {
+			t.Errorf("%s: parts=%v partial=%v (%s)", where, got, result.Partial, result.PartialReason)
+		}
+	}
+}
+
+func TestArchiveNameReadingsAreExpanded(t *testing.T) {
+	archive := encodedZip(t)
+	for _, tc := range []struct{ ct, disp string }{
+		{`text/plain`, `attachment; filename=my file.zip`},
+		{`text/plain`, `attachment; filename=x.zip (note)`},
+		{`text/plain`, `attachment; filename=copy(1).zip`},
+		{`text/plain`, `attachment; filename="x.zip`},
+		{`application/octet-stream`, `attachment; filename="x.zip`},
+		{`text/plain`, `attachment; filename="x".zip`},
+		{`text/plain`, `attachment; filename="x.zi\p"`},
+		{`text/plain`, `attachment; filename (note) = "x.zip"`},
+		{`text/plain`, `attachment; foo=a"; filename="x.zip"`},
+		{`text/plain`, `attachment; foo="a; filename=x.zip`},
+		{`text/plain; name="x.zip`, ``},
+		{`text/plain; name*=utf-8''x.zip`, ``},
+		{`text/plain; name*=iso-8859-1''%72%e4.zip`, ``},
+		{`text/plain; name*=x.zip`, ``},
+		{`text/plain`, `attachment; filename*=iso-8859-1''x.zip`},
+		{`text/plain`, `attachment; filename*="windows-1252''x%2Ezip"`},
+		{`text/plain`, `attachment; filename*=utf-8''100%.zip`},
+		{`text/plain`, `attachment; filename*=iso-2022-jp''%1B$B%46%7C%1B(B.zip`},
+		{`text/plain`, `attachment; filename*0*=iso-8859-1''x; filename*1=".zip"`},
+		{`text/plain`, `attachment; filename*1=".zip"; filename*0="x"`},
+		{`text/plain`, `attachment; filename="a.txt"; filename*=utf-8''x.zip`},
+		{`text/plain`, `attachment; filename="x.zip"; filename*=utf-8''a.txt`},
+		{`text/plain; name="=?utf-8?B?eC56aXA=?="`, ``},
+		{`text/plain; name="=?koi8-r?Q?=D0.zip?="`, ``},
+		{`text/plain; name*0="=?utf-8?B?eC56"; name*1="aXA=?="`, ``},
+		{`text/plain; name=a.txt`, `attachment; filename=x.zip`},
+		{`text/plain; name=x.zip`, `attachment; filename=a.txt`},
+		{`application/octet-stream; name=a.txt`, `attachment; filename=x.zip`},
+		{`application/octet-stream; name=x.zip`, `inline; filename=a.txt`},
+	} {
+		headers := []string{"Content-Type: " + tc.ct, "Content-Transfer-Encoding: base64"}
+		if tc.disp != "" {
+			headers = append(headers, "Content-Disposition: "+tc.disp)
+		}
+		for where, result := range parseBothWays(t, headers, archive) {
+			got := partNames(result)
+			if len(got) != 2 || got[1] != "run.exe" || result.Partial {
+				t.Errorf("%s %q %q: parts=%q partial=%v (%s)", where, tc.ct, tc.disp, got, result.Partial, result.PartialReason)
+			}
+		}
+	}
+}
+
+func TestUnreadableArchiveNameIsIncompleteScan(t *testing.T) {
+	archive := encodedZip(t)
+	for _, disp := range []string{
+		`attachment; filename*=utf-7''x+AC4AegBpAHA-`,
+		`attachment; filename*0="x"; filename*2=".zip"`,
+		`attachment; filename*0=x y; filename*1=".zip"`,
+		`attachment; filename*z="x.zip"`,
+		`attachment; filename="=?utf-7?Q?x+AC4AegBpAHA-?="`,
+		`attachment; filename="=?utf-8?B?eC56aXA?="`,
+		`attachment; size=1 filename="x.zip"`,
+	} {
+		headers := []string{"Content-Type: text/plain", "Content-Transfer-Encoding: base64", "Content-Disposition: " + disp}
+		for where, result := range parseBothWays(t, headers, archive) {
+			if len(result.Parts) == 0 || !result.Partial {
+				t.Errorf("%s %q: parts=%q partial=%v", where, disp, partNames(result), result.Partial)
+			}
+		}
+	}
+}
+
+func TestTextPartIsStagedOnlyAsAttachment(t *testing.T) {
+	for _, tc := range []struct {
+		headers []string
+		staged  bool
+	}{
+		{[]string{"Content-Type: text/plain"}, false},
+		{[]string{"Content-Type: text/html; charset=utf-8", "Content-Disposition: inline"}, false},
+		{[]string{"Content-Type: text/plain", "Content-Disposition: attachment"}, true},
+		{[]string{"Content-Type: text/plain", "Content-Disposition: ATTACHMENT; size=1"}, true},
+		{[]string{"Content-Type: text/plain", "Content-Disposition: unknown"}, true},
+		{[]string{"Content-Type: text/plain", "Content-Disposition: inline; filename=notes.txt"}, true},
+		{[]string{"Content-Type: text/plain; name=\"\""}, true},
+	} {
+		for where, result := range parseBothWays(t, tc.headers, "hello") {
+			if (len(result.Parts) == 1) != tc.staged || result.Partial {
+				t.Errorf("%s %q: parts=%q partial=%v (%s)", where, tc.headers, partNames(result), result.Partial, result.PartialReason)
+			}
+		}
+	}
+}
