@@ -296,7 +296,7 @@ It follows the value through:
 
 - variable assignment
 - `foreach` keys, values, list bindings and references
-- values and keys yielded by generators
+- values and keys yielded by generators, and values sent to them
 - string concatenation
 - decoding calls
 - function and method boundaries

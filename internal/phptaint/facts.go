@@ -90,6 +90,7 @@ type callSite struct {
 // scopeFacts is everything the taint pass needs from one lexical scope.
 // Collection is one pass; the analysis reads it repeatedly.
 type scopeFacts struct {
+	exclude     *spanIndex // nested declarations excluded on both initial and fallback walks
 	assigns     []*ast.ExprAssign
 	references  []*ast.ExprAssignReference
 	concats     []*ast.ExprAssignConcat
@@ -98,6 +99,7 @@ type scopeFacts struct {
 	yields      []*ast.StmtReturn
 	yieldValues []ast.Vertex
 	delegates   []*ast.ExprYieldFrom
+	sends       []sentValue
 	funcs       []*ast.StmtFunction
 	methods     []*ast.StmtClassMethod
 	// closures and arrowFuncs hold every closure and arrow function found in
@@ -189,18 +191,6 @@ type factVisitor struct {
 	f               *scopeFacts
 	functionAliases map[string]string
 	joinedNames     *nameJoiner
-	// exclude, when set, marks the position spans of nested declarations
-	// this scope must not absorb facts from. The library traverser recurses
-	// unconditionally through control-flow wrappers (if/while/switch/try/
-	// foreach/...), so a declaration nested inside one of those -- the
-	// WordPress `if (!function_exists(...))` guard is the common case -- is
-	// still reached by this same traversal even though it belongs to a
-	// separately analysed scope. Position-based exclusion catches it
-	// regardless of which wrapper (or how many, nested how deep) sits
-	// between this scope and the declaration; a filter keyed on the direct
-	// statement type of the top of the list cannot, because it only ever
-	// sees the wrapper, never what the wrapper contains.
-	exclude *spanIndex
 }
 
 // excluded reports whether n's position falls inside a nested declaration
@@ -210,14 +200,14 @@ type factVisitor struct {
 // already made in readVarNodes for the same edge case -- an unrecordable
 // position must never cost the enclosing scope one of its own facts.
 func (v *factVisitor) excluded(n ast.Vertex) bool {
-	if v.exclude == nil {
+	if v.f.exclude == nil {
 		return false
 	}
 	span, ok := spanOf(n)
 	if !ok {
 		return false
 	}
-	return v.exclude.contains(span)
+	return v.f.exclude.contains(span)
 }
 
 func (v *factVisitor) StmtNamespace(*ast.StmtNamespace) {
@@ -413,10 +403,12 @@ func (v *factVisitor) resolveFunctionAlias(call *ast.ExprFunctionCall) (string, 
 
 func (v *factVisitor) ExprMethodCall(n *ast.ExprMethodCall) {
 	v.call(calleeName(n.Method), n)
+	v.send(n, n.Method, n.Args)
 }
 
 func (v *factVisitor) ExprNullsafeMethodCall(n *ast.ExprNullsafeMethodCall) {
 	v.call(calleeName(n.Method), n)
+	v.send(n, n.Method, n.Args)
 }
 
 func (v *factVisitor) ExprStaticCall(n *ast.ExprStaticCall) {
@@ -613,7 +605,8 @@ func collectTopLevel(root ast.Vertex, exclude *spanIndex) *scopeFacts {
 // how they are reached.
 func collectOwnStmts(stmts []ast.Vertex, exclude *spanIndex) *scopeFacts {
 	f := newScopeFacts()
-	t := traverser.NewTraverser(&factVisitor{f: f, exclude: exclude})
+	f.exclude = exclude
+	t := traverser.NewTraverser(&factVisitor{f: f})
 	for _, stmt := range stmts {
 		if stmt != nil {
 			t.Traverse(stmt)
@@ -902,6 +895,11 @@ func (f *scopeFacts) declarationTree() declTree {
 	nodes := make([]declarationSpan, 0, len(f.funcs)+len(f.methods)+len(f.classLikes)+len(f.closures)+len(f.arrowFuncs))
 	add := func(n ast.Vertex) {
 		if span, ok := spanOf(n); ok {
+			// PHP evaluates anonymous constructor arguments in the caller.
+			// Only the body introduces a scope, including for nested classes.
+			if c, ok := n.(*ast.StmtClass); ok && len(c.Args) != 0 {
+				span.start = c.OpenCurlyBracketTkn.Position.StartPos
+			}
 			nodes = append(nodes, declarationSpan{nodeSpan: span, node: n})
 		}
 	}

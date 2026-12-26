@@ -127,15 +127,30 @@ func (b funcBody) dependencyKeys() []summaryKey {
 // function and a sink in another, joined only by a call. Without a summary
 // for the fetching function, that flow is invisible to a single-scope pass.
 func functionSummaries(ctx context.Context, f *scopeFacts) (summaryTables, []string, error) {
+	return summariesWithSends(ctx, f, nil)
+}
+
+// summariesWithSends also follows what the file sends to a generator.
+// The sent values depend on the summaries, and the summaries on them. A value
+// that comes back round only gains a decoder, so this settles in a few rounds.
+func summariesWithSends(ctx context.Context, f *scopeFacts, paths *filePaths) (summaryTables, []string, error) {
 	bodies, loss, err := summaryBodies(ctx, f)
 	if err != nil {
 		return summaryTables{}, nil, err
 	}
-	var terminal *summaryTables
+	// Check the summary limit before walking any sender bodies.
+	var senders []*scopeFacts
+	if paths != nil {
+		senders, err = paths.senders(ctx, f)
+		if err != nil {
+			return summaryTables{}, nil, err
+		}
+	}
+	var plain []funcBody
 	if len(f.yields) > 0 && (f.calls["getreturn"] || len(f.delegates) > 0) {
 		// Both getReturn and the result of yield from read a separate
 		// value. Reuse the ordinary return analysis for it.
-		plain := append([]funcBody(nil), bodies...)
+		plain = append(plain, bodies...)
 		for i, b := range plain {
 			if len(b.facts.yields) == 0 {
 				continue
@@ -148,15 +163,32 @@ func functionSummaries(ctx context.Context, f *scopeFacts) (summaryTables, []str
 				return summaryTables{}, nil, err
 			}
 		}
-		t, solveErr := solveSummaries(ctx, plain)
-		if solveErr != nil {
-			return summaryTables{}, nil, solveErr
-		}
-		terminal = &t
 	}
-	tables, err := solveWithReturns(ctx, bodies, terminal)
-	if err != nil {
-		return summaryTables{}, nil, err
+	var tables summaryTables
+	var sent gradeSet
+	for {
+		var terminal *summaryTables
+		if plain != nil {
+			t, solveErr := solveWithReturns(ctx, plain, nil, sent)
+			if solveErr != nil {
+				return summaryTables{}, nil, solveErr
+			}
+			terminal = &t
+		}
+		tables, err = solveWithReturns(ctx, bodies, terminal, sent)
+		if err != nil {
+			return summaryTables{}, nil, err
+		}
+		changed := false
+		for _, scope := range senders {
+			if err := ctx.Err(); err != nil {
+				return summaryTables{}, nil, err
+			}
+			changed = sent.add(solveLocals(scope, tables.forScope(scope)).sent) || changed
+		}
+		if !changed {
+			break
+		}
 	}
 	names := make([]string, 0, len(loss))
 	for name := range loss {
@@ -280,10 +312,10 @@ func summaryBodies(ctx context.Context, f *scopeFacts) ([]funcBody, map[string]b
 
 // solveSummaries runs the interprocedural fixpoint over prebuilt bodies.
 func solveSummaries(ctx context.Context, bodies []funcBody) (summaryTables, error) {
-	return solveWithReturns(ctx, bodies, nil)
+	return solveWithReturns(ctx, bodies, nil, gradeSet{})
 }
 
-func solveWithReturns(ctx context.Context, bodies []funcBody, terminal *summaryTables) (summaryTables, error) {
+func solveWithReturns(ctx context.Context, bodies []funcBody, terminal *summaryTables, sent gradeSet) (summaryTables, error) {
 	// Summaries only ever move from absent to present, or grow pointwise as
 	// a gradeSet, so this is a monotone fixpoint over a finite lattice (one
 	// entry per (basis, confidence) key, each holding the lowest offset drawn
@@ -310,7 +342,7 @@ func solveWithReturns(ctx context.Context, bodies []funcBody, terminal *summaryT
 	// name, each raised a bounded number of times - rather than from any
 	// iteration count, so it needs no cap sized to the input the way a
 	// round-robin sweep would.
-	tables := summaryTables{terminal: terminal, funcs: map[string]gradeSet{}, methods: map[string]gradeSet{}, helpers: map[ast.Vertex]gradeSet{}}
+	tables := summaryTables{terminal: terminal, sent: sent, funcs: map[string]gradeSet{}, methods: map[string]gradeSet{}, helpers: map[ast.Vertex]gradeSet{}}
 	if len(bodies) > 0 {
 		tables.targets = bodies[0].calls.helperTargets
 	}

@@ -97,6 +97,9 @@ func (g *pathGraph) callees(call callSite, scope ast.Vertex, methods map[string]
 			return nil, nil
 		}
 		args = n.Args
+	default:
+		// A yield expression cannot invoke a method named yield.
+		return nil, nil
 	}
 	if method == nil {
 		return nil, nil
