@@ -553,3 +553,175 @@ func TestCleanInfectedFileRefusesWhenMalwareRemains(t *testing.T) {
 		})
 	}
 }
+
+// Site code around one known injection, so only the rest decides the outcome.
+func injectedSite(rest string) string {
+	return "<?php eval(base64_decode('" + strings.Repeat("QUJDRGVmZ2hpams1Njc4OTA", 7) + "')); ?>" +
+		"<?php get_header(); ?>\n<main>page</main>\n" + rest
+}
+
+func requireCleanRefused(t *testing.T, content string) {
+	t.Helper()
+	path := writeTempPHP(t, content)
+	res := CleanInfectedFile(path)
+	if res.Cleaned || !res.Refused || res.WholeFile || !strings.Contains(res.Error, "manual review required") {
+		t.Fatalf("result %+v, want a refusal for review", res)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != content {
+		t.Fatalf("refused file changed, err %v", err)
+	}
+}
+
+func TestCleanInfectedFileRefusesUnjudgedTail(t *testing.T) {
+	withQuarantineDirT(t, t.TempDir())
+	for _, code := range []string{
+		"include $widget;",
+		"@include_once($dir . '/footer.php');",
+		"include '/tmp/footer.php';",
+		"require '/var' . '/tmp/footer.php';",
+		"require '/tmp' . DIRECTORY_SEPARATOR . 'footer.php';",
+		"require 'zip://footer.zip#footer.php';",
+		`include "\x2ftmp\x2ffooter.php";`,
+		"include get_option('footer') . '.php';",
+		"include 'wp-content/uploads/favicon.ico';",
+		"include THEME_PART;",
+		"include;",
+		"assert($rule);",
+		"$f = create_function('$x', $body);",
+		"call_user_func($hook, 'id');",
+		"\\call_user_func_array($hook, $args);",
+		"echo `id`;",
+		"file_put_contents($target, $body);",
+		"fwrite($handle, $body);",
+		"move_uploaded_file($from, $to);",
+		"$hook('id');",
+		"$hooks['run']('id');",
+		"$site->{$hook}('id');",
+		"($prefix . 'tem')('id');",
+		"'system'('id');",
+		"echo \"{$hook('id')}\";",
+		"echo \"${system('id')}\";",
+		"echo <<<PAGE\n{$list[system('id')]}\nPAGE;\n",
+		"$run = new ReflectionFunction($hook);",
+		"array_map($hook, $list);",
+		"usort($list, $hook);",
+	} {
+		t.Run(code, func(t *testing.T) {
+			requireCleanRefused(t, injectedSite("<?php "+code+"\n"))
+			requireCleanRefused(t, injectedSite("<?php "+code+" ?>\n"))
+		})
+	}
+	t.Run("closed command block", func(t *testing.T) {
+		requireCleanRefused(t, injectedSite("<?php system('id'); ?>\n"))
+	})
+}
+
+func TestCleanInfectedFileKeepsJudgedTail(t *testing.T) {
+	withQuarantineDirT(t, t.TempDir())
+	for _, code := range []string{
+		"include 'footer.php';",
+		"include(\"inc/footer.inc\");",
+		"require_once dirname(__FILE__) . '/inc/footer.php';",
+		"include get_template_directory() . '/parts/footer.php';",
+		"require dirname( __FILE__, 2 ) . '/footer.php';",
+		"include TEMPLATEPATH . '/footer.php'; get_footer();",
+		"include( locate_template( 'parts/footer.php' ) );",
+		"if (file_exists('/tmp/maintenance')) { echo 'soon'; } (new Site_Footer())->show();",
+		"$total = (int) ($sum / 2); echo \"{$post->title} {$post->link()}\";",
+		"echo '`call_user_func($x)` include $x;'; // include $x; `id`",
+		"class Loader { function include($x) { return self::copy($x); } }",
+		"$loader->include($x); $loader->copy($x);",
+	} {
+		t.Run(code, func(t *testing.T) {
+			for _, end := range []string{"\n", " ?>\n</body>\n"} {
+				if end != "\n" && strings.Contains(code, "//") {
+					continue
+				}
+				rest := "<?php " + code + end
+				path := writeTempPHP(t, injectedSite(rest))
+				if res := CleanInfectedFile(path); !res.Cleaned {
+					t.Fatalf("expected cleaned, got %+v", res)
+				}
+				if got, err := os.ReadFile(path); err != nil || !strings.HasSuffix(string(got), rest) {
+					t.Fatalf("site code changed, err %v:\n%s", err, got)
+				}
+			}
+		})
+	}
+}
+
+// One sign is not enough for quarantine, but it is enough not to call the
+// file clean.
+func TestCleanInfectedFileRefusesWhenOneIndicatorRemains(t *testing.T) {
+	withQuarantineDirT(t, t.TempDir())
+	for _, left := range []string{
+		"eval($_POST['c']);",
+		"include $_GET['page'];",
+		"array_map('system', $list);",
+		"system($_GET['c']);",
+	} {
+		t.Run(left, func(t *testing.T) {
+			requireCleanRefused(t, "<?php\n@include(\"/tmp/payload.txt\");\n"+left+"\necho 'site';\n")
+		})
+	}
+}
+
+func TestCleanInfectedFileIgnoresIndicatorsThatRunNothing(t *testing.T) {
+	withQuarantineDirT(t, t.TempDir())
+	site := "<?php\n// Release notes: https://pastebin.com/raw/example\necho 'site';\n"
+	path := writeTempPHP(t, strings.Replace(site, "\n", "\n@include(\"/tmp/payload.txt\");\n", 1))
+	if res := CleanInfectedFile(path); !res.Cleaned {
+		t.Fatalf("expected cleaned, got %+v", res)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != site {
+		t.Fatalf("content %q, err %v", got, err)
+	}
+}
+
+func TestCleanInfectedFileJudgesTheMiddleOfALargeFile(t *testing.T) {
+	withQuarantineDirT(t, t.TempDir())
+	padding := strings.Repeat("// "+strings.Repeat("x", 60)+"\n", (phpContentReadSize+phpContentTailSize)/64)
+	injection := "<?php\n@include(\"/tmp/payload.txt\");\n"
+	requireCleanRefused(t, injection+padding+"system($_GET['c']);\n"+padding+"echo 'site';\n")
+
+	// The largest file the analysis reads without a gap is still cleaned.
+	site := "<?php\n" + padding[:len(padding)-128] + "echo 'site';\n"
+	path := writeTempPHP(t, injection+strings.TrimPrefix(site, "<?php\n"))
+	if res := CleanInfectedFile(path); !res.Cleaned {
+		t.Fatalf("expected cleaned, got %+v", res)
+	}
+}
+
+// Whether "<?" opens code depends on the server's short_open_tag setting.
+func TestCleanInfectedFileJudgesBothShortTagReadings(t *testing.T) {
+	withQuarantineDirT(t, t.TempDir())
+	for name, tail := range map[string]string{
+		"runs with short tags off": "<? /* ?>\n<?php system('id'); /* */\n",
+		"runs with short tags on":  "<? system('id');\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := writeTempPHP(t, "<?php\necho 'site';\n?>\n"+tail)
+			res := CleanInfectedFile(path)
+			got, err := os.ReadFile(path)
+			if err != nil || !res.Cleaned || string(got) != "<?php\necho 'site';\n?>\n" {
+				t.Fatalf("result %+v, content %q, err %v", res, got, err)
+			}
+		})
+	}
+	for name, tail := range map[string]string{
+		"unjudged with short tags off": "<? /* ?>\n<?php include $part; /* */\n",
+		"unjudged with short tags on":  "<? include $part;\n",
+		"in a closed block":            "<? \" ?>\n<?php system('id'); // \" ?>\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			requireCleanRefused(t, injectedSite(tail))
+		})
+	}
+	t.Run("xml declaration", func(t *testing.T) {
+		rest := "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rss>\n<?php the_feed();\n"
+		path := writeTempPHP(t, injectedSite(rest))
+		if res := CleanInfectedFile(path); !res.Cleaned {
+			t.Fatalf("expected cleaned, got %+v", res)
+		}
+	})
+}

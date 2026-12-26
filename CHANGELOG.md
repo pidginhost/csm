@@ -16,6 +16,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM now detects short bursts of URL scanning that fall between two scans.
 - CSM now finds hidden links anywhere in large WordPress posts and settings, not only near the start or end.
 - Demoting a WordPress user now removes the role on every site of a network, and the command fails when it changed no role.
+- PHP cleaning now leaves a file for review, instead of reporting it cleaned, when it cannot tell whether the remaining code is safe.
 
 ### Fixed
 

@@ -2183,3 +2183,27 @@ func FuzzCredentialText(f *testing.F) {
 		}
 	})
 }
+
+func FuzzSurgicalClean(f *testing.F) {
+	for _, seed := range []string{
+		injectedSite("<?php get_footer();\n"),
+		injectedSite("<? /* ?>\n<?php include $part; /* */\n"),
+		injectedSite("<?php echo \"{$a['b']('c')}\" . <<<X\n${d}\nX;\n?>\n"),
+		"<?php\necho 'site';\n?>\n<? system('id');\n",
+		"<?", "<?php ?><?=", "<?php \"{$",
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, content string) {
+		for _, view := range phpShortTagViews(content) {
+			if len(view) != len(content) {
+				t.Fatalf("view has %d bytes, content %d", len(view), len(content))
+			}
+			tailNeedsReview(view)
+		}
+		cleaned, removals, err := surgicalClean([]byte(content))
+		if err == nil && (len(removals) == 0 || len(cleaned) == len(content)) {
+			t.Fatalf("cleaned without a change: %q", cleaned)
+		}
+	})
+}
