@@ -1,12 +1,15 @@
 package alert
 
 import (
+	"bytes"
 	"cmp"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
+	"mime/quotedprintable"
 	"net"
 	"net/netip"
 	"net/smtp"
@@ -61,12 +64,19 @@ func SendEmail(cfg *config.Config, subject, body string) (err error) {
 		return fmt.Errorf("no email recipients configured")
 	}
 
-	msg := []byte(fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n%s",
+	var msg bytes.Buffer
+	fmt.Fprintf(&msg, "From: %s\r\nTo: %s\r\nSubject: %s\r\nDate: %s\r\nMessage-ID: <%s@%s>\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n",
 		from,
 		strings.Join(to, ", "),
 		subject,
-		body,
-	))
+		time.Now().Format(time.RFC1123Z),
+		rand.Text(), cmp.Or(cfg.Hostname, "localhost"),
+	)
+	// Finding text holds attacker-written lines of any length. Relays refuse a
+	// message with a line over 998 octets, so the encoding has to wrap them.
+	qp := quotedprintable.NewWriter(&msg)
+	_, _ = io.WriteString(qp, body)
+	_ = qp.Close()
 	c, err := openRelay(cfg, addr, func(c *smtp.Client) error {
 		if mailErr := c.Mail(from); mailErr != nil {
 			return smtpFailure("smtp mail from", mailErr)
@@ -88,7 +98,7 @@ func SendEmail(cfg *config.Config, subject, body string) (err error) {
 	if err != nil {
 		return smtpFailure("smtp data", err)
 	}
-	if _, err := w.Write(msg); err != nil {
+	if _, err := w.Write(msg.Bytes()); err != nil {
 		return smtpFailure("smtp write", err)
 	}
 	if err := w.Close(); err != nil {

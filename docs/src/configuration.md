@@ -142,6 +142,10 @@ certificate. The Web UI refuses to save alert settings until it is fixed.
 `csm doctor` connects to the relay under these rules without sending mail and
 warns when it fails. See [Doctor](cli.md#alert-email-relay).
 
+CSM encodes the message text as quoted-printable, so a finding that quotes a very
+long line stays inside the line limit mail servers enforce. Mail programs decode
+it for display. A script that reads the raw message has to decode it first.
+
 When an alert email fails, the daemon raises a High `alert_email_failed` finding
 at most once an hour. It names the relay and the failed delivery step. A relay
 rejection includes its numeric SMTP code. Reply text and malformed addresses
