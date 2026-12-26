@@ -9,17 +9,45 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ## [Unreleased]
 
+## [4.24.0] - 2026-12-26
+
+### Highlights
+
+- Country blocking now works with the default list folder. Before upgrading, check that `firewall.country_block` names only countries you want blocked.
+- Country blocking now uses MaxMind GeoLite2. Automatic downloads require a free MaxMind account.
+- CSM's ModSecurity rules have new numbers. If your own configuration excludes one, `csm doctor` names the file to update.
+- WordPress database checks now use each site's own login. `csm doctor` names a site whose login keeps failing.
+- With file quarantine on, CSM takes new libraries that no package owns off the system preload list.
+- CSM now installs its ModSecurity rules on Apache and Nginx servers without cPanel, where ModSecurity is in use.
+- `csm doctor` warns about missing vulnerability data until an advisory feed is set up. Set `advisories.enabled: false` to turn the warning off.
+- CSM reports changes to root startup files, scheduled jobs, login settings and system services, including changes made while monitoring was stopped.
+
+### Added
+
+- CSM can check WordPress plugins and Composer and npm packages against daily signed advisories. The public feed is not available yet, so this needs your own mirror and key.
+- `csm doctor` now warns when vulnerability data is missing or out of date.
+- Where ModSecurity is in use, CSM now installs its rules on Apache and Nginx servers without cPanel. `csm doctor` warns when they are missing or only log.
+- The ModSec Rules page now works without any `modsec` settings.
+- `csm doctor` and the status API now name sites that several scans in a row could not read.
+
+### Changed
+
+- CSM ModSecurity rules have new numbers that no longer clash with OWASP CRS. If your own configuration excludes one, `csm doctor` names the file to update.
+- CSM's ModSecurity rules now also refuse Meta's AI search crawler and the SE Ranking crawler on shop cart and wishlist action links.
+- CSM still accepts the `php_relay` abuse report class but no longer sends reports for it, including ones already queued.
+- CSM holds back new abuse reports when it cannot read the lists of addresses to protect.
+- CSM reports PHP that runs code from an unresolved source only when YARA finds a High or Critical match or cannot check the file.
+
 ### Security
 
-- Country blocks stay in place when a list goes missing during refresh or an update returns stale or malformed data.
-- Country blocks stay active during a refresh even when the firewall refuses a large update.
 - Country blocking now works with the default list folder. Before upgrading, check that `firewall.country_block` names only countries you want blocked.
-- Blocking a country with very many address ranges no longer keeps the firewall from loading.
+- Country blocking now uses MaxMind GeoLite2 and refreshes with every automatic GeoIP update. Automatic downloads require a free MaxMind account.
 - Country lists now refresh with every automatic GeoIP update, unless `firewall.country_db_path` names a folder of your own.
-- Country blocking now uses MaxMind GeoLite2, and automatic downloads require a free MaxMind account.
+- Country blocks stay active during a refresh, also when a list is missing, stale or malformed, or the firewall refuses a large update.
+- Blocking a country with very many address ranges no longer keeps the firewall from loading.
 - The firewall log, `csm validate` and `csm doctor` now name blocked countries that have no address list.
-- Malformed MySQL replies can no longer make CSM reserve large amounts of memory for missing data.
 - CSM keeps previous address lists when a replacement has too few distinct entries or contains ranges for the wrong address family.
+- Malformed MySQL replies can no longer make CSM reserve large amounts of memory for missing data.
 - Text in a reputation reply can no longer pause AbuseIPDB lookups.
 - CSM keeps earlier PHP alerts when a file shrinks while the scanner opens or reads it.
 - CMS database scans no longer attribute findings to the wrong account when sites use linked folders.
@@ -27,9 +55,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM reports changes to root startup files, scheduled jobs, login settings, system services and preloaded libraries, including changes made while monitoring was stopped.
 - With file quarantine on, CSM takes new libraries that no package owns off the system preload list and records how to undo it.
 - Abuse reports and responses to the central abuse list now use only addresses read from sources that local accounts cannot write.
-- Abuse reports now skip allowed and whitelisted addresses, trusted proxies and the server's own addresses, also for reports already queued.
+- Abuse reports now skip allowed and whitelisted addresses, trusted proxies and the server's own addresses, and queued reports that cannot be verified are discarded.
 - CSM no longer reports a web client address, or acts on its central listing, unless it can verify the address.
-- CSM discards queued abuse reports that lack the details needed to verify their address.
 - CSM limits how much data it unpacks from a downloaded WordPress plugin or GeoIP archive.
 - CSM reports when site files, mail filters, mail headers, database results or service replies are too large to check in full.
 - CSM checks the date on verdict callback replies more strictly.
@@ -43,7 +70,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Very large values in a site's database no longer stop the other database checks of that site.
 - CSM ignores a database socket in a shared directory unless root or the database server owns it.
 - Database cleanup now refuses a database that the site's own login cannot change. Correct outdated logins in `wp-config.php` before cleaning.
-- PHP that runs downloaded code now raises a High alert when variables, constants, arrays, function calls, encoded text or the request supply the address.
+- PHP that runs downloaded code now raises a High alert when variables, constants, arrays, loops, function calls, encoded text or the request supply the address or the code.
 - Database checks now find injected script loaders that sit beside a trusted address, imitate one, or are stored in JSON or SVG markup.
 - WordPress checks now recognize disguised script hosts and keep reporting injections when only part of an option can be cleaned.
 - A line break next to an ordinary script address no longer raises a false injection alert in WordPress checks.
@@ -54,60 +81,52 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - A long mail header no longer hides a message from the PHP mail abuse checks.
 - CSM now rejects a downloaded Cloudflare list that contains an implausibly wide range, and keeps the last good one.
 - CSM reads downloaded address lists and reputation replies in a locked-down process instead of as root, and keeps the previous data when it cannot.
-
-### Added
-
-- With a verification key configured, CSM checks WordPress plugins and Composer and npm packages against daily signed advisories.
-- `csm doctor` now warns when vulnerability data is missing or out of date.
-- CSM now installs its ModSecurity rules on Apache and Nginx servers without cPanel, where ModSecurity is in use.
-- `csm doctor` now warns when ModSecurity runs without the CSM rules, or when they only log.
-- The ModSec Rules page now works without any `modsec` settings.
-- `csm doctor` and the status API now name sites that several scans in a row could not read.
-
-### Changed
-
-- CSM ModSecurity rules have new numbers that no longer clash with OWASP CRS. If your own configuration excludes one, `csm doctor` names the file to update.
-- CSM's ModSecurity rules now also refuse Meta's AI search crawler and the SE Ranking crawler on shop cart and wishlist action links.
-- CSM still accepts the `php_relay` abuse report class but no longer sends reports for it, including ones already queued.
-- CSM holds back new abuse reports when it cannot read the lists of addresses to protect.
-- CSM reports PHP that runs code from an unresolved source only when YARA finds a High or Critical match or cannot check the file.
+- Escaped quotes in a mail filter no longer change which messages CSM thinks the filter matches.
+- A flood of requests that trigger ModSecurity rules no longer makes CSM write to disk for every hit.
 
 ### Fixed
 
-- `csm firewall update-geoip` now reports failure when it could not refresh any requested country list.
-- `csm db-clean --option` can read and clean site options again.
-- Checks against your own advisory file now handle prereleases and npm aliases, and name the fix for the installed version.
-- Installing the certbot package on Debian or Ubuntu no longer raises a High alert for its unchanged cron job.
-- Checking a web client address before acting on its central listing no longer delays alerts.
-- Queued findings now survive a restart even when a subnet spray includes an invalid timestamp.
-- An incomplete release reply no longer hides an available CSM update.
-- Escaped quotes in a mail filter no longer change which messages CSM thinks the filter matches.
-- Realtime monitoring now follows bind mounts whose names contain nonbreaking spaces.
-- A threat feed download that breaks off no longer replaces the complete list.
-- Installing the CSM package in an unprivileged container now completes, with a warning when the container cannot protect the CSM binary.
-- If package removal stops, CSM explains what to fix and reports whether the service is running or its status is unknown.
-- CSM still reports successful cPanel logins from several addresses without blocking or challenging any of them.
-- CSM now stops a scan worker stuck at its memory limit within seconds and reports it as out of memory instead of timed out.
+#### Findings and alerts
+
 - Scheduled checks now keep their earlier alerts listed when they cannot read what they need, instead of clearing them.
-- A failed MySQL lookup no longer raises a false change alert or hides a newly listed superuser.
-- CSM reports new AutoSSL certificates even when more logs arrive before it can read an earlier one.
-- WordPress transient alerts stay listed when the local database server is overloaded.
-- On CloudLinux, CSM no longer asks for a reboot when KernelCare already covers the newer installed kernel.
 - The next scan still reports changes to DNS records, kernel modules, certificates and MySQL superusers that a canceled scan could not report.
 - One site that CSM cannot read no longer keeps fixed database, plugin and performance alerts of other accounts listed.
-- Alerts about outdated and vulnerable plugins stay listed while CSM cannot read the plugins of a site.
-- CSM checks Magento 1 and Magento 2 sites separately when they share an account.
-- WP-Cron alerts stay listed when CSM cannot read a site's WordPress configuration.
-- A broken website link in one account no longer makes every scan list the WordPress plugins of the whole server again.
-- CSM now recognizes PHP that runs downloaded code when its function calls name their arguments.
-- CSM now recognizes PHP that saves a download and runs it under another name of the same path constant.
-- CSM now recognizes PHP that runs downloaded code after a `foreach` loop, a generator or a list assignment hands it over.
-- CSM no longer reports ModSecurity as active when the web server configuration only mentions it in a path or condition.
-- Large Rspamd histories now count toward IP reputation instead of being ignored.
-- A flood of requests that trigger ModSecurity rules no longer makes CSM write to disk for every hit.
-- ModSecurity status now recognizes more Apache and cPanel layouts.
+- Alerts about outdated or vulnerable plugins and WP-Cron stay listed while CSM cannot read a site's plugins or WordPress configuration.
+- WordPress transient alerts stay listed when the local database server is overloaded.
+- A failed MySQL lookup no longer raises a false change alert or hides a newly listed superuser.
+- CSM reports new AutoSSL certificates even when more logs arrive before it can read an earlier one.
 - Alerts for PHP that runs downloaded code no longer turn Critical when only another value in the file was decoded.
 - CSM no longer reports the XML-RPC library that some WordPress plugins bundle as running downloaded code.
+- Queued findings now survive a restart even when a subnet spray includes an invalid timestamp.
+- CSM still reports successful cPanel logins from several addresses without blocking or challenging any of them.
+- On CloudLinux, CSM no longer asks for a reboot when KernelCare already covers the newer installed kernel.
+- Installing the certbot package on Debian or Ubuntu no longer raises a High alert for its unchanged cron job.
+
+#### Scanning
+
+- CSM now stops a scan worker stuck at its memory limit within seconds and reports it as out of memory instead of timed out.
+- CSM checks Magento 1 and Magento 2 sites separately when they share an account.
+- A broken website link in one account no longer makes every scan list the WordPress plugins of the whole server again.
+- Realtime monitoring now follows bind mounts whose names contain nonbreaking spaces.
+- Checks against your own advisory file now handle prereleases and npm aliases, and name the fix for the installed version.
+- `csm db-clean --option` can read and clean site options again.
+
+#### Firewall and reputation
+
+- `csm firewall update-geoip` now reports failure when it could not refresh any requested country list.
+- A threat feed download that breaks off no longer replaces the complete list.
+- Large Rspamd histories now count toward IP reputation instead of being ignored.
+- Checking a web client address before acting on its central listing no longer delays alerts.
+
+#### ModSecurity
+
+- ModSecurity status now recognizes more Apache and cPanel layouts and ignores configuration that only mentions ModSecurity in a path or condition.
+
+#### Packages and updates
+
+- Installing the CSM package in an unprivileged container now completes, with a warning when the container cannot protect the CSM binary.
+- If package removal stops, CSM explains what to fix and reports whether the service is running or its status is unknown.
+- An incomplete release reply no longer hides an available CSM update.
 
 ## [4.23.0] - 2026-12-24
 
