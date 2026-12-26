@@ -141,7 +141,10 @@ Automatic cleaning runs only when `auto_response.enabled` and `auto_response.cle
 - Automatic cleaning needs directives it can remove. A prepend directive that the cleaner leaves in place stays reported and does not enter the automatic response budget.
 - Oversized files stay unchanged and need manual inspection. A re-check cannot declare them clean.
 
-Manual removal of a malicious rewrite also removes its condition chain, so the conditions cannot affect the next rule.
+Automatic and manual cleaning remove whole directives, so the file stays valid:
+
+- A directive continued over several lines is removed with all its lines.
+- A malicious rewrite is removed with the conditions that belong to it, so they cannot affect the next rule.
 
 [.htaccess detection rules](#htaccess-detection-rules) lists what each detector reports and what it leaves alone.
 
@@ -1505,6 +1508,8 @@ PHP execution heuristics tell executable calls apart from attribute metadata and
 PHP and phishing checks read `${'_POST'}` and `$GLOBALS['_POST']` as `$_POST`. The same text inside a quoted string or a comment is ignored.
 
 ### .htaccess detection rules
+
+Every detector reads a directive continued over several lines as one directive, as Apache does. Text that belongs to a continued comment is not a directive.
 
 Prepend and append targets:
 

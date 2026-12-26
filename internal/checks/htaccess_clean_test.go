@@ -890,3 +890,83 @@ func TestDetectorErrorDocumentHijack_IPAddressTarget(t *testing.T) {
 		t.Errorf("errordocument_hijack regression: IP-address target missed")
 	}
 }
+
+// Apache joins a line that ends in a backslash with the next one, and a
+// RewriteCond applies to the next RewriteRule wherever that stands. A match
+// must see the joined line, and its removal must take all of it plus the
+// conditions of a removed rule. Anything left over answers every request with
+// an error or changes which visitors the next rule applies to.
+func TestHtaccessCleanRemovesWholeDirectives(t *testing.T) {
+	const wordpress = "RewriteCond %{REQUEST_FILENAME} !-f\nRewriteRule . /index.php [L]\n"
+	for _, tc := range []struct{ name, check, body, want string }{
+		{"spam rule conditions", "htaccess_spam_redirect",
+			"RewriteEngine On\nRewriteCond %{HTTP_REFERER} (google|bing) [NC]\nRewriteRule ^(.*)$ https://pharma.xyz/$1 [R=302,L]\n" + wordpress,
+			"RewriteEngine On\n" + wordpress},
+		{"spam rule conditions around other directives", "htaccess_spam_redirect",
+			"RewriteCond %{HTTP_REFERER} google\nHeader set X-Keep a\n<IfModule mod_rewrite.c>\nRewriteCond %{HTTPS} on\nRewriteRule ^ https://pharma.xyz/ [L]\n</IfModule>\n" + wordpress,
+			"Header set X-Keep a\n<IfModule mod_rewrite.c>\n</IfModule>\n" + wordpress},
+		{"conditions outside a files section", "htaccess_spam_redirect",
+			"RewriteCond %{HTTPS} off\n<Files a.html>\nRewriteCond %{HTTP_REFERER} google\nRewriteRule ^ https://pharma.xyz/ [L]\n</Files>\nRewriteRule ^ /secure [L]\n",
+			"RewriteCond %{HTTPS} off\n<Files a.html>\n</Files>\nRewriteRule ^ /secure [L]\n"},
+		{"conditions of a kept rule", "htaccess_spam_redirect",
+			wordpress + "RewriteRule ^ https://pharma.xyz/ [L]\n", wordpress},
+		{"spam target on the next line", "htaccess_spam_redirect",
+			"Options -Indexes\nRewriteRule ^(.*)$ \\\nhttps://pharma.xyz/$1 [R=302,L]\nOptions +FollowSymLinks\n",
+			"Options -Indexes\nOptions +FollowSymLinks\n"},
+		{"spam flags on the next line, CRLF", "htaccess_spam_redirect",
+			"Options -Indexes\r\nRewriteRule ^(.*)$ https://pharma.xyz/$1 \\\r\n  [R=302,L]\r\nOptions +FollowSymLinks\r\n",
+			"Options -Indexes\r\nOptions +FollowSymLinks\r\n"},
+		{"split inside a word", "htaccess_spam_redirect",
+			"Rewrite\\\nRule ^ https://pharma.x\\\nyz/ [L]\n" + wordpress, wordpress},
+		{"error document", "htaccess_errordocument_hijack",
+			"ErrorDocument 404 \\\nhttps://evil.example/x\n" + wordpress, wordpress},
+		{"header value on the next line", "htaccess_header_injection",
+			"Header set X-Track-Id \\\n  \"1\"\n" + wordpress, wordpress},
+		{"header name on the next line", "htaccess_header_injection",
+			"Header \\\nset X-Track-Id 1\n" + wordpress, wordpress},
+		{"cloak condition variable on the next line", "htaccess_user_agent_cloak",
+			"RewriteCond \\\n%{HTTP_USER_AGENT} googlebot [NC]\nRewriteRule ^ https://evil.example/ [L]\n" + wordpress, wordpress},
+		{"cloak condition pattern on the next line", "htaccess_user_agent_cloak",
+			"RewriteCond %{HTTP_REFERER} \\\n.\nRewriteCond %{HTTP_USER_AGENT} \\\ngooglebot \\\n[NC]\nRewriteRule ^ https://evil.example/ [L]\n" + wordpress, wordpress},
+		{"cloak rule on two lines", "htaccess_user_agent_cloak",
+			"RewriteCond %{HTTP_USER_AGENT} googlebot [NC]\nRewriteRule ^(.*)$ \\\nhttps://evil.example/ \\\n[L,R=302]\n" + wordpress, wordpress},
+		{"files section", "htaccess_filesmatch_shield",
+			"<FilesMatch \\\n\"\\.php$\">\nRequire all \\\ngranted\n</FilesMatch>\n" + wordpress, wordpress},
+		{"nested files section", "htaccess_filesmatch_shield",
+			"<FilesMatch \"\\.php$\">\n<FilesMatch \"^a\">\nRequire all granted\n</FilesMatch>\n</FilesMatch>\n" + wordpress, wordpress},
+		{"text swallowed by the closing tag", "htaccess_filesmatch_shield",
+			"<FilesMatch \"\\.php$\">\nRequire all granted\n</FilesMatch> \\\nnot a \\\ndirective\n" + wordpress, wordpress},
+		{"condition swallowed by a kept tag", "htaccess_spam_redirect",
+			"<Files a.html>\n</Files> \\\nRewriteCond %{HTTPS} on\nRewriteRule ^ https://pharma.xyz/ [L]\n" + wordpress,
+			"<Files a.html>\n</Files> \\\nRewriteCond %{HTTPS} on\n" + wordpress},
+		{"prelude", "htaccess_auto_prepend",
+			"php_value \\\nauto_prepend_\\\nfile /tmp/x.php\n" + wordpress, wordpress},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const path = "/home/alice/public_html/.htaccess"
+			findings, _ := auditHtaccessPatterns(path, []byte(tc.body))
+			if countByCheck(findings, tc.check) != 1 || len(findings) != 1 {
+				t.Errorf("findings = %+v, want one %s", findings, tc.check)
+			}
+			cleaned, _, err := cleanHtaccessContent(path, []byte(tc.body), nil)
+			if err != nil || string(cleaned) != tc.want {
+				t.Errorf("cleaned = %q, %v\nwant %q", cleaned, err, tc.want)
+			}
+		})
+	}
+}
+
+// Text that Apache reads as part of a comment, or as part of a kept tag, is no
+// directive. Removing it would pull the next line into the comment or tag.
+func TestHtaccessCleanLeavesSwallowedText(t *testing.T) {
+	const path = "/home/alice/public_html/.htaccess"
+	for _, body := range []string{
+		"# old rule \\\nRewriteRule ^ https://pharma.xyz/ [L]\nOptions -Indexes\n",
+		"# old header \\\nHeader set X-Track-Id 1\nOptions -Indexes\n",
+		"<Files a.html> \\\nHeader set X-Track-Id 1\n</Files>\n",
+	} {
+		if cleaned, _, err := cleanHtaccessContent(path, []byte(body), nil); err == nil {
+			t.Errorf("%q was cleaned to %q", body, cleaned)
+		}
+	}
+}

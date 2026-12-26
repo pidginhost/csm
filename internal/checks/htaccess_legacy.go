@@ -72,8 +72,7 @@ func auditHtaccessLegacyContent(path string, content []byte, suspicious, safe []
 	var phpHandlerContexts []phpHandlerOverlay
 
 	nextLine := 0
-	logicalLines := htaccessLogicalByteLines(content)
-	for lineIndex, logical := range logicalLines {
+	for _, logical := range htaccessLogicalByteLines(content) {
 		lineNum := nextLine
 		end := logical.span.End
 		if end < len(content) {
@@ -254,22 +253,7 @@ func auditHtaccessLegacyContent(path string, content []byte, suspicious, safe []
 				}
 			}
 
-			span := logical.span
-			if len(fields) > 0 && strings.EqualFold(fields[0], "RewriteRule") {
-				// Orphaned conditions would apply to the next surviving rule,
-				// changing unrelated site routing after the malicious rule goes.
-				for previous := lineIndex - 1; previous >= 0; previous-- {
-					line := strings.TrimSpace(logicalLines[previous].text)
-					if line == "" || strings.HasPrefix(line, "#") {
-						continue
-					}
-					if htaccessDirectiveName(line) != "rewritecond" {
-						break
-					}
-					span.Start = logicalLines[previous].span.Start
-				}
-			}
-			matches = append(matches, htaccessMatch{Range: span, Retain: pluginPrelude})
+			matches = append(matches, htaccessMatch{Range: logical.span, Retain: pluginPrelude})
 			findings = append(findings, alert.Finding{
 				Severity: alert.High,
 				Check:    "htaccess_injection",
