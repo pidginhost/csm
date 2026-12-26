@@ -22,7 +22,7 @@ Dry run covers automatic IP blocks, automatic exposed-file virtual patches, mail
 | **Drop malicious DB objects** | With `clean_database` on, drops confirmed-malicious stored triggers, events, procedures and functions. A `SHOW CREATE` backup is saved first, so the drop can be reversed. CSM refuses a database that the [site's own login](cli.md#database-ownership) could not change. Detection runs either way. |
 | **Fix file permissions** | With `enforce_permissions` on, sets world-writable and group-writable PHP files to 644, and removes setuid and setgid bits that system packages do not ship. See [Permission fixes](#permission-fixes). |
 | **Remove preload entries** | With `quarantine_files` on, removes a new entry from `/etc/ld.so.preload` when no package owns the library. See [Preload entries](#preload-entries). |
-| **PHP shield** | Blocks PHP execution from uploads and tmp directories. Inspects directly executed `wp-content` scripts for request-fed command sinks and packed eval loaders. |
+| **PHP shield** | Blocks PHP execution from uploads and tmp directories. Also blocks web shells requested directly under `wp-content`. See [What PHP Shield inspects](#what-php-shield-inspects). |
 | **PAM blocking** | Blocks an address at once after too many failed SSH logins. See [PAM blocking](#pam-blocking). |
 | **Subnet blocking** | Blocks an IPv4 /24 or IPv6 /64 after several of its addresses were blocked. See [Subnet blocking](#subnet-blocking). |
 | **Permblock escalation** | Lengthens a temporary block to 30 days after `permblock_count` repeated offenses within `permblock_interval`. A new block in the 30 days after it expires qualifies for another 30 days. |
@@ -421,6 +421,24 @@ Do not expect exactly two requests per block. Until admission decides blocks, a 
 Addresses in top-level `infra_ips` and `firewall.infra_ips` are never blocked automatically. Hostnames in those lists are resolved every 5 minutes.
 
 If DNS fails, CSM keeps the last known addresses protected. It raises one `infra_ips_unresolvable` Warning when a lookup fails more than 10 minutes after the last success. If no lookup has succeeded, it counts from the first failure. A successful lookup protects the returned addresses and resets the warning for the next outage.
+
+## What PHP Shield inspects
+
+For a script requested directly under `wp-content`, PHP Shield reads the whole file and blocks it when the code does one of these:
+
+- Uses request data and also runs a system command, backticks, `eval` or a string `assert`.
+- Runs `eval` on decoded or unpacked data.
+- Calls a function whose name comes from the request.
+
+This is a pattern check on one file, not a sandbox. PHP Shield does not block:
+
+- Scripts outside `wp-content` and the blocked upload and temporary directories.
+- Code injected into a file that WordPress loads itself, such as a plugin or theme file, when the visitor requests a normal page.
+- Scripts that only upload, write or delete files, send mail or query the database.
+- Code split over several files, or a function name built in a way that hides where it comes from.
+- PHP that runs without the Shield. `csm doctor` lists those places.
+
+The [file scanners](detection-realtime.md) look at files on disk and do not depend on PHP Shield.
 
 ## Process termination
 
