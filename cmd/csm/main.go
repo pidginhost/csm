@@ -1025,7 +1025,7 @@ func runTieredChecks(tier checks.Tier, sendAlerts bool) {
 	}
 	if !sendAlerts {
 		for _, f := range r.FindingList {
-			fmt.Println(f.String())
+			fmt.Println(terminalFinding(f))
 		}
 	}
 	fmt.Printf("tier=%s findings=%d new=%d elapsed_ms=%d\n",

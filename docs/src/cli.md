@@ -59,6 +59,8 @@ Passwd home fallback accepts an account-named directory directly under a sibling
 
 Server-wide scans and scheduled deep checks follow registered accounts when they move between home partitions. On additional partitions, the default deep scan visits each registered home's `public_html`. An unreadable registry or passwd file makes discovery incomplete. Quarantine and restore on these partitions need a write grant. See [further home partitions](custom-account-roots.md#further-home-partitions).
 
+`csm scan` and `csm check` escape control characters and line breaks in file names and other text from an account, so a file name cannot change what the terminal shows.
+
 ### Scans on hosts without a panel
 
 A scan of an account covers its home and the sites it owns in the Apache and Nginx configuration and in `account_roots`. The account needs no home directory. With `--all`, the scan covers every home, every site owner and the sites without an owner. Not every check covers a site outside the home; see [Account scans of found sites](custom-account-roots.md#account-scans-of-found-sites).
