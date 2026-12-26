@@ -45,7 +45,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - PHP that runs downloaded code now raises a High alert when variables, constants, arrays, function calls, encoded text or the request supply the address.
 - Database checks now find injected script loaders that sit beside a trusted address, imitate one, or are stored in JSON or SVG markup.
 - WordPress checks now recognize disguised script hosts and keep reporting injections when only part of an option can be cleaned.
-- WordPress checks raise fewer false injection alerts for local scripts and ordinary script addresses split across lines.
+- A line break next to an ordinary script address no longer raises a false injection alert in WordPress checks.
 - CSM now finds PHP handlers that `.htaccess` files set through wildcard or regex file names.
 - Spam redirects in `.htaccess` files are now found when the address contains quotes or variables.
 - Phishing checks now read page titles whose closing tag contains spaces.
