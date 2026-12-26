@@ -4163,7 +4163,7 @@ func dynDNSUnresolvableFinding(host string) alert.Finding {
 func (d *Daemon) cloudflareRefreshLoop() {
 	defer d.wg.Done()
 
-	interval := time.Duration(d.cfg.Cloudflare.RefreshHours) * time.Hour
+	interval := time.Duration(min(d.cfg.Cloudflare.RefreshHours, config.MaxCloudflareRefreshHours)) * time.Hour
 
 	// Every fetch is cancelled by shutdown. Without this the startup fetch runs
 	// before the select below is ever reached, so a host that cannot reach

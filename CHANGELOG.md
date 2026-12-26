@@ -31,6 +31,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Signature and YARA Forge updates run at their configured interval and no longer skip one.
 - A scan of one account that hits an internal error reports it in that scan instead of restarting CSM.
 - The live forwarder watcher follows changes to the known forwarders list after a reload, without a restart.
+- CSM starts with any Cloudflare refresh interval in an existing config and warns when it is too long.
 
 ## [4.24.0] - 2026-12-26
 

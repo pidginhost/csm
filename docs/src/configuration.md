@@ -1040,7 +1040,7 @@ performance:
 # --- Cloudflare ---
 cloudflare:
   enabled: false                        # auto-whitelist Cloudflare IP ranges
-  refresh_hours: 6                      # how often to refresh Cloudflare IPs (default: 6); a list with an implausibly wide range is rejected
+  refresh_hours: 6                      # how often to refresh Cloudflare IPs, 1-168 (default: 6, also used for 0 or less); a list with an implausibly wide range is rejected
 
 # --- Threat Intel ---
 c2_blocklist: []                        # known C2 server IPs; connections with them are blocked

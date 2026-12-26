@@ -1174,8 +1174,7 @@ cloudflare
 cloudflare.enabled
   omitted, false, null, *null -> false
 cloudflare.refresh_hours
-  omitted, 0, null, *null -> 6
-  -1 -> -1
+  omitted, 0, -1, null, *null -> 6
 c2_blocklist
   omitted, null, *null -> null
   [] -> []

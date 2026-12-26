@@ -2193,3 +2193,13 @@ func TestValidateLocalPortLocks(t *testing.T) {
 		t.Fatal("an invalid lock must be a validation error")
 	}
 }
+
+func TestValidateCloudflareRefreshHours(t *testing.T) {
+	for hours, warned := range map[int]bool{1: false, 6: false, 168: false, 169: true} {
+		cfg := baseValidationConfig()
+		cfg.Cloudflare.RefreshHours = hours
+		if got := hasResult(Validate(cfg), "warn", "cloudflare.refresh_hours"); got != warned {
+			t.Errorf("refresh_hours %d: warned = %v, want %v", hours, got, warned)
+		}
+	}
+}

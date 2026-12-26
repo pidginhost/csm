@@ -273,6 +273,9 @@ func Validate(cfg *Config) []ValidationResult {
 			results = append(results, ValidationResult{"error", "signatures.yara_forge.update_interval", fmt.Sprintf("unparseable duration: %s", cfg.Signatures.YaraForge.UpdateInterval)})
 		}
 	}
+	if h := cfg.Cloudflare.RefreshHours; h > MaxCloudflareRefreshHours {
+		results = append(results, ValidationResult{"warn", "cloudflare.refresh_hours", fmt.Sprintf("must be between 1 and %d (got %d); CSM refreshes every %d hours", MaxCloudflareRefreshHours, h, MaxCloudflareRefreshHours)})
+	}
 	if cfg.EmailAV.ScanTimeout != "" {
 		if _, err := time.ParseDuration(cfg.EmailAV.ScanTimeout); err != nil {
 			results = append(results, ValidationResult{"error", "email_av.scan_timeout", fmt.Sprintf("unparseable duration: %s", cfg.EmailAV.ScanTimeout)})
