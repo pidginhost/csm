@@ -10,6 +10,7 @@ package inventory
 import (
 	"strings"
 
+	"github.com/pidginhost/csm/internal/checks"
 	"golang.org/x/net/publicsuffix"
 )
 
@@ -147,28 +148,14 @@ func normalizeDomain(domain string) string {
 	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(domain)), ".")
 }
 
-// parseForwarderLine parses one alias/valias line ("local_part: dest[, dest]")
-// for the given hosting domain. Returns ok=false for blanks, comments,
-// malformed lines, and non-address forwarders (pipes, :fail:, :blackhole:,
-// /dev/null) -- those are not mail relayed to a mailbox and carry no
-// reputation risk. A line is still returned for purely local aliases so the
-// inventory is complete; callers filter on HasExternal as needed.
-func parseForwarderLine(domain, line string, localDomains map[string]bool) (Forwarder, bool) {
+// parseForwarder reads one alias key and its raw destination list for the given
+// hosting domain. Returns ok=false for non-address forwarders (pipes, :fail:,
+// :blackhole:, /dev/null) -- those are not mail relayed to a mailbox and carry
+// no reputation risk. An entry is still returned for purely local aliases so
+// the inventory is complete; callers filter on HasExternal as needed.
+func parseForwarder(domain, localPart, rest string, localDomains map[string]bool) (Forwarder, bool) {
 	domain = normalizeDomain(domain)
 	if domain == "" {
-		return Forwarder{}, false
-	}
-	line = strings.TrimSpace(line)
-	if line == "" || strings.HasPrefix(line, "#") {
-		return Forwarder{}, false
-	}
-	colon := strings.IndexByte(line, ':')
-	if colon < 0 {
-		return Forwarder{}, false
-	}
-	localPart := strings.TrimSpace(line[:colon])
-	rest := strings.TrimSpace(line[colon+1:])
-	if localPart == "" || rest == "" {
 		return Forwarder{}, false
 	}
 
@@ -182,87 +169,30 @@ func parseForwarderLine(domain, line string, localDomains map[string]bool) (Forw
 		Source: source,
 		Domain: domain,
 	}
-	for _, raw := range strings.Split(rest, ",") {
-		dest := strings.TrimSpace(raw)
-		if dest == "" || !isAddressDestination(dest) {
-			// Pipe / :fail: / :blackhole: / /dev/null / autoresponder:
-			// not an address relay. Skip the target but keep the record.
-			continue
-		}
-		fwd.Destinations = append(fwd.Destinations, newDestination(dest, localDomains))
+	// Pipe / :fail: / :blackhole: / /dev/null / autoresponder: not an address
+	// relay. Skip the target but keep the record.
+	for address, certain := range checks.ValiasAddresses(rest) {
+		dest := newDestination(address, localDomains)
+		fwd.Destinations = append(fwd.Destinations, dest)
+		fwd.KeepLocal = fwd.KeepLocal || certain && dest.Provider == ProviderLocal
 	}
 	if len(fwd.Destinations) == 0 {
 		return Forwarder{}, false
 	}
 
-	localCount := 0
-	for _, d := range fwd.Destinations {
-		if d.Provider == ProviderLocal {
-			localCount++
-		}
-	}
-	fwd.KeepLocal = localCount > 0
-	fwd.ForwardOnly = localCount == 0
+	fwd.ForwardOnly = !fwd.KeepLocal
 	return fwd, true
 }
 
-// isAddressDestination reports whether a valias destination is a mailbox
-// address (as opposed to a pipe, discard, fail, or file delivery).
-func isAddressDestination(dest string) bool {
-	dest = strings.TrimSpace(dest)
-	if quotedLocalPartAddress(dest) {
-		return true
-	}
-	if len(dest) >= 2 && dest[0] == '"' && dest[len(dest)-1] == '"' {
-		dest = strings.TrimSpace(dest[1 : len(dest)-1])
-	}
-	switch {
-	case dest == "":
-		return false
-	case strings.HasPrefix(dest, "|"): // pipe to a program
-		return false
-	case strings.HasPrefix(dest, ":"): // :fail:, :blackhole:, :defer:
-		return false
-	case strings.HasPrefix(dest, "/"): // file / /dev/null
-		return false
-	case strings.HasPrefix(dest, "\""): // malformed quote or quoted directive
-		return false
-	}
-	return true
-}
-
-func quotedLocalPartAddress(dest string) bool {
-	if !strings.HasPrefix(dest, "\"") {
-		return false
-	}
-	closing := strings.IndexByte(dest[1:], '"')
-	if closing < 0 {
-		return false
-	}
-	closing++ // convert offset in dest[1:] to index in dest
-	return closing+1 < len(dest) && dest[closing+1] == '@'
-}
-
+// newDestination keeps the address as the alias file has it, so an operator
+// sees and can remove that exact entry. An address that is not plain leaves the
+// domain unknown, and that counts as outside.
 func newDestination(addr string, localDomains map[string]bool) Destination {
-	addr = normalizeAddressDestination(addr)
-	domain := ""
-	if at := strings.LastIndexByte(addr, '@'); at >= 0 && at < len(addr)-1 {
-		domain = normalizeDomain(addr[at+1:])
+	dest := Destination{Address: addr, Provider: ProviderLocal}
+	if _, domain, ok := checks.SplitMailAddress(addr); ok {
+		dest.Domain, dest.Provider = normalizeDomain(domain), classifyProvider("@"+domain, localDomains)
+	} else if strings.Contains(addr, "@") {
+		dest.Provider = ProviderExternal
 	}
-	return Destination{
-		Address:  addr,
-		Domain:   domain,
-		Provider: classifyProvider(addr, localDomains),
-	}
-}
-
-func normalizeAddressDestination(addr string) string {
-	addr = strings.TrimSpace(addr)
-	if len(addr) >= 2 && addr[0] == '"' && addr[len(addr)-1] == '"' {
-		inner := strings.TrimSpace(addr[1 : len(addr)-1])
-		if strings.Contains(inner, "@") {
-			return inner
-		}
-	}
-	return addr
+	return dest
 }

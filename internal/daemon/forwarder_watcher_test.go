@@ -112,7 +112,7 @@ func TestParseValiasFileForFindings_CPanelBuiltinPipesIgnored(t *testing.T) {
 list@example.com: "|/usr/local/cpanel/3rdparty/mailman/mail/mailman post list_example.com"
 list-admin@example.com: "|/usr/local/cpanel/3rdparty/mailman/mail/wrapper mailowner list_example.com"
 box@example.com: "|/usr/local/cpanel/bin/boxtrapper box@example.com"
-quoted@example.com: "|\"/usr/local/cpanel/bin/autorespond\" \"name, bob@example.com\" /home/bob/.autorespond"
+quoted@example.com: "|/usr/local/cpanel/bin/autorespond 'name, bob@example.com' /home/bob/.autorespond"
 `
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
@@ -120,6 +120,22 @@ quoted@example.com: "|\"/usr/local/cpanel/bin/autorespond\" \"name, bob@example.
 
 	if findings := parseValiasFileForFindings(path, "example.com", map[string]bool{"example.com": true}, nil); len(findings) != 0 {
 		t.Fatalf("findings = %+v, want none for cPanel builtin pipes", findings)
+	}
+}
+
+// Exim sends the mail of the first two entries to drop.example. The third runs
+// the built-in, but cPanel writes no backslash and it can make an address.
+func TestParseValiasFileForFindings_AddressLikeBuiltinPipeReported(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "example.com")
+	content := `bob@example.com: "|\"/usr/local/cpanel/bin/boxtrapper\"@drop.example"
+box@example.com: "|/usr/local/cpanel/bin/boxtrapper x"@drop.example
+quoted@example.com: "|\"/usr/local/cpanel/bin/autorespond\" \"name, bob@example.com\" /home/bob/.autorespond"
+`
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := parseValiasFileForFindings(path, "example.com", map[string]bool{"example.com": true}, nil); len(got) != 3 {
+		t.Fatalf("findings = %+v, want every entry", got)
 	}
 }
 

@@ -53,3 +53,14 @@ func TestScoreFilterKeepsOrderAfterEscalation(t *testing.T) {
 		t.Fatalf("findings %+v", got)
 	}
 }
+
+// An owner can write such a line, and the root daemon reads it.
+func TestForwardListOfSpacesAndHashesFinishesWithinBudget(t *testing.T) {
+	const count = 200_000
+	line := strings.Repeat(" ", count) + "x" + strings.Repeat("#", count)
+	start := time.Now()
+	rules, err := parseEximFilterFile(line)
+	if err != nil || len(rules) != 1 || len(rules[0].actions) != 1 || time.Since(start) > 5*time.Second {
+		t.Fatalf("%d rules, %v after %v", len(rules), err, time.Since(start))
+	}
+}

@@ -15,6 +15,7 @@
     var forwardersLoaded = false;
     var _forwardersSeq = 0;
     var _forwarders = [];
+    var _forwardersUnread = [];
     var outboundAbuseLoaded = false;
     var _outboundAbuseSeq = 0;
     var _abuseBlocks = Object.create(null);
@@ -2367,6 +2368,7 @@
             .then(function(data) {
                 if (seq !== _forwardersSeq) return;
                 _forwarders = data.items;
+                _forwardersUnread = data.unread_domains || [];
                 renderForwarders();
             })
             .catch(function(err) {
@@ -2405,7 +2407,8 @@
         });
 
         var countEl = document.getElementById('email-fwd-count');
-        if (countEl) countEl.textContent = rows.length + ' of ' + _forwarders.length;
+        if (countEl) countEl.textContent = rows.length + ' of ' + _forwarders.length +
+            (_forwardersUnread.length ? ', alias file not read: ' + _forwardersUnread.join(', ') : '');
         setTabCount('forwarders', _forwarders.filter(function(f) { return f.has_external; }).length);
 
         if (rows.length === 0) {

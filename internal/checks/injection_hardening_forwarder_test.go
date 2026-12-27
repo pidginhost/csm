@@ -674,8 +674,9 @@ func TestIsExternalDest_AtSignAtEnd(t *testing.T) {
 }
 
 func TestIsExternalDest_MultipleAtSigns(t *testing.T) {
-	if IsExternalDest("user@sub@example.com", map[string]bool{"example.com": true}) {
-		t.Error("last @ domain is local, should not be external")
+	// Exim refuses it, so its last domain proves nothing.
+	if !IsExternalDest("user@sub@example.com", map[string]bool{"example.com": true}) {
+		t.Error("an address that is not plain counts as local")
 	}
 }
 

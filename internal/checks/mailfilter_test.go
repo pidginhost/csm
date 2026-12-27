@@ -210,7 +210,9 @@ func TestConditionMatchesAll(t *testing.T) {
 		{`not first_delivery and error_message`, false},
 	}
 	for _, tt := range tests {
-		if got := conditionMatchesAll(tokenizeExim(tt.cond)); got != tt.all {
+		budget := newFilterBudget()
+		cond, _ := (&eximScanner{src: tt.cond}).readCondition(&budget)
+		if got := conditionMatchesAll(cond); got != tt.all {
 			t.Errorf("conditionMatchesAll(%q) = %v, want %v", tt.cond, got, tt.all)
 		}
 	}
@@ -508,7 +510,7 @@ func TestMailboxFromFilterPath(t *testing.T) {
 		path string
 		mb   filterMailbox
 	}{
-		{"/home/u/etc/example.com/alice/filter", filterMailbox{localPart: "alice", domain: "example.com"}},
+		{"/home/u/etc/example.com/alice/filter", filterMailbox{localPart: "alice", domain: "example.com", home: "/home/u"}},
 		{"/etc/vfilters/example.com", filterMailbox{localPart: "*", domain: "example.com"}},
 	}
 	for _, tt := range tests {
@@ -542,6 +544,36 @@ func TestLoneCopyForwardNeedsCorroborationBeforeCritical(t *testing.T) {
 	}
 	if !strings.HasPrefix(collected[0].finding.Details, "base\n") {
 		t.Fatalf("annotation overwrote details: %q", collected[0].finding.Details)
+	}
+}
+
+// A local address can lead back to the mailbox, as an alias does. So a rule that
+// also delivers to one can be a hidden copy, whoever it names.
+func TestSelectiveForwardWithLocalDeliveryIsExfil(t *testing.T) {
+	const forward = `if $h_subject: contains "order" then deliver "sales@partner.example" `
+	known := []string{"bob@example.com: sales@partner.example"}
+	for script, want := range map[string]struct {
+		kind string
+		kept bool
+	}{
+		forward + `deliver "sales@example.com" endif`:                          {"exfil", false},
+		forward + `deliver sales endif`:                                        {"exfil", false},
+		forward + `deliver "$local_part-old@$domain" endif`:                    {"exfil", false},
+		forward + `deliver "bob@example.com" endif`:                            {"exfil", true},
+		forward + `endif if $h_subject: contains "x" then deliver sales endif`: {"", false},
+		forward + `endif`: {"", false},
+	} {
+		got := scoreFilterRules(mustParseEximFilter(t, script), filterMailbox{localPart: "bob", domain: "example.com"}, map[string]bool{"example.com": true}, known)
+		if want.kind == "" {
+			if len(got) != 0 {
+				t.Errorf("%s: findings = %+v, want the known forward skipped", script, got)
+			}
+			continue
+		}
+		if len(got) != 1 || got[0].kind != want.kind || got[0].severity != alert.Critical || got[0].onlyIfNew || got[0].retainsLocalCopy != want.kept ||
+			strings.Contains(got[0].reason, "another address on this server") == want.kept {
+			t.Errorf("%s: findings = %+v, want %+v", script, got, want)
+		}
 	}
 }
 
@@ -935,7 +967,8 @@ func TestCheckMailFiltersCrossAccountCorrelation(t *testing.T) {
 	now := time.Date(2026, 6, 4, 12, 0, 0, 0, time.UTC)
 	p1 := "/home/u1/etc/example.com/a/filter"
 	p2 := "/home/u2/etc/example.org/b/filter"
-	shared := `headers charset "UTF-8"
+	shared := `# Exim filter
+headers charset "UTF-8"
 if
  $header_from: contains "@"
 then

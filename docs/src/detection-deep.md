@@ -1250,7 +1250,9 @@ CSM checks each new AutoSSL log separately. If a read fails, CSM retries that lo
 
 ### Forwarders
 
-`email_forwarder_audit` does not report pipes that run cPanel's autoresponder, BoxTrapper or Mailman list software. Scheduled and real-time scans interpret command quoting and escaped destination quotes using Exim's rules.
+`email_forwarder_audit` does not report pipes that run cPanel's autoresponder, BoxTrapper or Mailman list software. Scheduled and real-time scans interpret command quoting and escaped destination quotes using Exim's rules. A pipe to these programs is still reported when a quoted entry holds a backslash or its quotes do not enclose the whole entry, because Exim can read that as an address. As Exim does, they join an indented line to the entry above it and accept an entry without a colon. The Web UI forwarder list reads entries the same way.
+
+An address counts as local only when it is written plainly: `name@domain`, with or without quotes, or a name followed by the address in angle brackets. Any other address, such as one with a comment, a backslash or an open quote, is reported and listed as external, because Exim can read it differently than it looks. A list that starts with `#` is ignored, as Exim does. A list that starts with `:fail:`, `:defer:` or `:blackhole:` ends there, so an address in the message after them is not a forward. After any other item, CSM still reports what follows a `#` or one of these words, because Exim can read it as part of a broken item, but it is no proof that the mailbox keeps a copy.
 
 If the real-time watcher loses events in a burst of changes, it checks every forwarder file again. Unchanged files raise nothing.
 
@@ -1263,7 +1265,17 @@ If the real-time watcher loses events in a burst of changes, it checks every for
 - pipe to a command
 - blackhole all mail
 
-CSM scans both Exim and Sieve filters. In Exim conditions, quoted text stays literal even when it contains escaped quotes. If a filter exceeds the size or work limit, CSM reports the scan as incomplete.
+CSM scans both Exim and Sieve filters. In Exim conditions, quoted text stays literal even when it contains escaped quotes. CSM reads words, escapes and comments in Exim filters as Exim does. If a filter exceeds the size or work limit, CSM reports the scan as incomplete.
+
+Exim runs a filter file as an Exim filter, a Sieve script or a plain list of forwards, depending on its first line. CSM reads the file the same way. In a plain list, `:include:` counts as an external forward. So does a line with an open quote or comment, or one that ends in a backslash.
+
+A filter pipe to a cPanel mail program is reported when its arguments hold an escape or an expansion other than the mailbox's own address, because an expansion can run any command.
+
+An expansion anywhere else in an Exim filter, such as in a condition, a save path or the text of an automatic reply, can also run a command. CSM reports the filter unless every expansion only works on text, such as a variable, `lc`, `substr` or an `if` that compares two texts. A lookup is reported too, because the list it reads can hold a command.
+
+Exim also expands the message file of `mail` or `vacation` with the `expand` option, and `~/.vacation.msg` for a `vacation` without a `file` option. CSM checks the text of that file the same way. It reports the filter when the file cannot be read or lies outside the account's home directory.
+
+A filter can build a forwarding address from a variable or an expansion. CSM treats a forward as external when its address is only known at delivery, and says so in the finding. Exim variables that hold the mailbox's own address do not count. The [address rule for forwarders](#forwarders) applies here too. A Sieve redirect whose domain is written out is judged by that domain, unless the address also holds a comment. A forward to an address only known at delivery cannot be listed in `known_forwarders`; write the address into the filter instead.
 
 A forward that leaves the mailbox its own copy is what a webmail forward rule produces. Its severity depends on corroboration:
 
@@ -1271,8 +1283,19 @@ A forward that leaves the mailbox its own copy is what a webmail forward rule pr
 |---------------------------------|----------|
 | On its own | Warning, for review |
 | Corroborated by an independent forwarding layer on the same mailbox, by mail the mailbox never receives, or by the same destination across accounts | Critical |
+| To an address only known at delivery or not written plainly, which cannot be compared across accounts | Critical |
 
 Each Critical forward is also [compromise evidence](detection-realtime.md#mailbox-compromise-evidence) for its mailbox. An uncorroborated forward that keeps a copy is not.
+
+A rule that forwards selected mail outside and also delivers it to another address on the server is Critical too, because a local address can lead back to the mailbox and hide the forward.
+
+Rules that handle the same mail are judged as one, so it makes no difference whether the outside forward and the local delivery stand in one rule or in two. A second rule proves a kept copy only when it has no condition, or exactly the condition of the forward, character by character, and that condition reads nothing the filter can change. A `headers charset` command between the two rules also ends the proof, because the same condition can then give another result. Any other condition proves nothing, even if it seems to match all mail.
+
+A second rule can also count against the forward. One that delivers to another local address, or saves to a path outside the mailbox, does so when its condition repeats the first one or a part of it, or may always hold. One that discards mail must have a test in common with the forward or no condition. One that files mail in the mailbox itself, such as a folder rule, never does. Two rules with different conditions stay apart, and the forward is then reported as High when it is new.
+
+CSM counts a copy as kept when the filter delivers to the mailbox, saves into the mailbox's own mail folders, or leaves the normal delivery in place. A save to any other path, or to a path only known at delivery, is no proof of a kept copy, so the forward is Critical.
+
+CSM reads the filter as a whole. The copy does not count when the filter stops or rejects the mail before it is filed, or when another rule keeps the same mail out of the mailbox. A discarding rule whose condition is negated, or looks at nothing in the message, counts as one that always runs. A rule for bounces only does not. If another rule only discards part of the mail, such as spam, the forward stays a Warning and the finding says so.
 
 The full audit runs on the email audit interval. The next deep scan picks up edits to a Sieve script, including the target of an active script link.
 
