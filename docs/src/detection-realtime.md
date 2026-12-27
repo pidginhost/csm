@@ -47,6 +47,7 @@ A file renamed or hard-linked into a watched tree, or a directory moved into one
 - File alerts have a 30s cooldown per check and path. A more severe finding of the same check is still sent during the cooldown and starts a new one. A repeat at the same or a lower severity stays muted. The warning that an `.htaccess` file is too large has its own cooldown. A cooldown starts when an alert enters the queue, even after a slow scan. Workers skip concurrent duplicates without waiting. Each attempt that finds the queue full counts as one drop. The next match can alert as soon as space is available.
 - Each alert is enriched with process information: PID, command and UID.
 - With automatic quarantine enabled, CSM can quarantine a file on a high-confidence realtime signature match. The match is validated by category, size, entropy and hex/execution checks.
+- A PHP file that is reported only for a suspicious pattern or its location is still checked against the signatures, so it can raise two alerts. A file that matches a verified CMS core file skips the signatures.
 - A file that matches several YAML rules raises one finding for the strongest match. A Critical rule wins over a High one, and among Critical rules one that allows quarantine wins. The finding lists the other rules under `Also matched`.
 - CSM also quarantines automatically on confirmed PHP request-to-execution flows and executable packed payloads. It uses the stable file version that was inspected.
 

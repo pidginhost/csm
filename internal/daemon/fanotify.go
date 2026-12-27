@@ -1856,6 +1856,10 @@ func (fm *FileMonitor) analyzeFile(event fileEvent) {
 			fm.sendAlertWithPath(alert.Critical, "php_in_sensitive_dir_realtime",
 				fmt.Sprintf("PHP file in critical directory: %s", path),
 				fmt.Sprintf("PHP should never exist in %s - likely webshell or backdoor", sensitive), path, procInfo)
+			// The location has no file response of its own.
+			if fm.checkPHPContent(event.fd, path, procInfo) {
+				markDropperContentSuspicious()
+			}
 			return
 		}
 	}
@@ -1875,6 +1879,7 @@ func (fm *FileMonitor) analyzeFile(event fileEvent) {
 				fm.sendConfirmedPHPFinding(event.fd, data, scanned, "webshell_realtime", message, "", path, procInfo)
 			} else {
 				fm.sendAlertWithPath(alert.Critical, "webshell_realtime", message, "", path, procInfo)
+				fm.scanPHPRules(event.fd, data, path, procInfo)
 			}
 			return
 		}
@@ -1959,6 +1964,7 @@ func (fm *FileMonitor) analyzeFile(event fileEvent) {
 				fm.sendConfirmedPHPFinding(event.fd, data, scanned, "php_in_uploads_realtime", message, details, path, procInfo)
 			} else {
 				fm.sendAlertWithPath(alert.Critical, "php_in_uploads_realtime", message, details, path, procInfo)
+				fm.scanPHPRules(event.fd, data, path, procInfo)
 			}
 		} else {
 			if fm.checkPHPContent(event.fd, path, procInfo) {
@@ -2612,13 +2618,16 @@ type contentScanResult struct {
 	complete bool
 }
 
+// phpRealtimeHeadBytes is how much of a PHP file the realtime rules read.
+const phpRealtimeHeadBytes = 32768
+
 func (fm *FileMonitor) inspectPHPContent(fd int, path, procInfo string) contentScanResult {
-	recordReadTruncation(fd, 32768, "php_check")
-	data, scanned := readVersionedFileFromFd(fd, 32768)
+	recordReadTruncation(fd, phpRealtimeHeadBytes, "php_check")
+	data, scanned := readVersionedFileFromFd(fd, phpRealtimeHeadBytes)
 	if data == nil {
 		return contentScanResult{}
 	}
-	complete := scanned != nil && int64(len(data)) == min(scanned.Size(), 32768)
+	complete := scanned != nil && int64(len(data)) == min(scanned.Size(), phpRealtimeHeadBytes)
 	content := strings.ToLower(string(data))
 	// Lowering can change the length of invalid UTF-8, so offsets are only
 	// comparable between these two.
@@ -2627,6 +2636,11 @@ func (fm *FileMonitor) inspectPHPContent(fd int, path, procInfo string) contentS
 	confirmedFlow, confirmedPacked := confirmedPHPExecution(executable, strings.ToLower(sourceStructure))
 	confirmedExecution := confirmedFlow || confirmedPacked
 
+	// An unconfirmed heuristic only alerts, and a comment is enough to trigger
+	// one. The checks and rules after it can lead to a file response, so they
+	// still run. A confirmed finding has had its response and ends the scan.
+	suspicious := false
+
 	// The confirmed flow is read without comments, so one placed before an
 	// argument cannot hide it.
 	if confirmedFlow || looksLikePHPWebshell(data) {
@@ -2634,10 +2648,10 @@ func (fm *FileMonitor) inspectPHPContent(fd int, path, procInfo string) contentS
 		details := "Request input reaches a dangerous PHP execution primitive"
 		if confirmedExecution {
 			fm.sendConfirmedPHPFinding(fd, data, scanned, "webshell_content_realtime", message, details, path, procInfo)
-		} else {
-			fm.sendAlertWithPath(alert.Critical, "webshell_content_realtime", message, details, path, procInfo)
+			return contentScanResult{matched: true}
 		}
-		return contentScanResult{matched: true}
+		fm.sendAlertWithPath(alert.Critical, "webshell_content_realtime", message, details, path, procInfo)
+		suspicious = true
 	}
 
 	// Remote payload fetching — paste sites are always suspicious.
@@ -2649,11 +2663,13 @@ func (fm *FileMonitor) inspectPHPContent(fd int, path, procInfo string) contentS
 			fm.sendAlertWithPath(alert.Critical, "php_dropper_realtime",
 				fmt.Sprintf("PHP dropper with paste site URL: %s", path),
 				fmt.Sprintf("Fetches from: %s", p), path, procInfo)
-			return contentScanResult{matched: true}
+			suspicious = true
+			break
 		}
 	}
 	githubURLs := []string{"gist.githubusercontent.com", "raw.githubusercontent.com"}
 	dangerousFns := []string{"file_put_contents(", "fwrite(", "shell_", "passthru(", "popen("}
+github:
 	for _, gh := range githubURLs {
 		if !strings.Contains(content, gh) {
 			continue
@@ -2667,7 +2683,8 @@ func (fm *FileMonitor) inspectPHPContent(fd int, path, procInfo string) contentS
 					fm.sendAlertWithPath(alert.Critical, "php_dropper_realtime",
 						fmt.Sprintf("PHP dropper fetching from GitHub with dangerous call: %s", path),
 						fmt.Sprintf("URL: %s, Function: %s", gh, fn), path, procInfo)
-					return contentScanResult{matched: true}
+					suspicious = true
+					break github
 				}
 			}
 		}
@@ -2683,6 +2700,7 @@ func (fm *FileMonitor) inspectPHPContent(fd int, path, procInfo string) contentS
 	// string and comment boundaries are known; the tail check below stays on
 	// raw bytes because its window can open inside a string.
 	code := executable
+decoder:
 	for _, line := range strings.Split(code, "\n") {
 		lineHasEval := strings.Contains(line, evalStr) || strings.Contains(line, assertStr)
 		if !lineHasEval {
@@ -2694,10 +2712,11 @@ func (fm *FileMonitor) inspectPHPContent(fd int, path, procInfo string) contentS
 				details := fmt.Sprintf("PHP code execution with %s on same line", dec)
 				if confirmedExecution {
 					fm.sendConfirmedPHPFinding(fd, data, scanned, "obfuscated_php_realtime", message, details, path, procInfo)
-				} else {
-					fm.sendAlertWithPath(alert.Critical, "obfuscated_php_realtime", message, details, path, procInfo)
+					return contentScanResult{matched: true}
 				}
-				return contentScanResult{matched: true}
+				fm.sendAlertWithPath(alert.Critical, "obfuscated_php_realtime", message, details, path, procInfo)
+				suspicious = true
+				break decoder
 			}
 		}
 	}
@@ -2708,7 +2727,7 @@ func (fm *FileMonitor) inspectPHPContent(fd int, path, procInfo string) contentS
 			fm.sendAlertWithPath(alert.Critical, "obfuscated_php_realtime",
 				fmt.Sprintf("Fragmented base64_decode evasion detected: %s", path),
 				"base64_decode function name split across string variables", path, procInfo)
-			return contentScanResult{matched: true}
+			suspicious = true
 		}
 	}
 
@@ -2718,7 +2737,7 @@ func (fm *FileMonitor) inspectPHPContent(fd int, path, procInfo string) contentS
 		fm.sendAlertWithPath(alert.Critical, "obfuscated_php_realtime",
 			fmt.Sprintf("Concatenation payload detected: %s (%d concat ops)", path, concatCount),
 			"Variable built from hundreds of string concatenations then executed", path, procInfo)
-		return contentScanResult{matched: true}
+		suspicious = true
 	}
 
 	// Shell execution with request input
@@ -2764,7 +2783,8 @@ func (fm *FileMonitor) inspectPHPContent(fd int, path, procInfo string) contentS
 				fm.sendAlertWithPath(alert.Critical, "webshell_content_realtime",
 					fmt.Sprintf("Webshell pattern detected: %s", path),
 					fmt.Sprintf("Shell execution with request input on same line: %s", strings.TrimSpace(line)), path, procInfo)
-				return contentScanResult{matched: true}
+				suspicious = true
+				break
 			}
 		}
 	}
@@ -2775,7 +2795,7 @@ func (fm *FileMonitor) inspectPHPContent(fd int, path, procInfo string) contentS
 		fm.sendAlertWithPath(alert.Critical, "webshell_content_realtime",
 			fmt.Sprintf("Webshell pattern detected: %s", path),
 			"Shell execution with request input", path, procInfo)
-		return contentScanResult{matched: true}
+		suspicious = true
 	}
 
 	// Tail scan: for large files, also check the last 32KB.
@@ -2790,6 +2810,7 @@ func (fm *FileMonitor) inspectPHPContent(fd int, path, procInfo string) contentS
 		tail := strings.ToLower(string(tailData))
 
 		// Check for eval+decoder on same line in tail
+	tailDecoder:
 		for _, line := range strings.Split(tail, "\n") {
 			lineHasEval := strings.Contains(line, evalStr) || strings.Contains(line, assertStr)
 			if !lineHasEval {
@@ -2800,7 +2821,8 @@ func (fm *FileMonitor) inspectPHPContent(fd int, path, procInfo string) contentS
 					fm.sendAlertWithPath(alert.Critical, "obfuscated_php_realtime",
 						fmt.Sprintf("Obfuscated PHP appended to file tail: %s", path),
 						fmt.Sprintf("PHP code execution with %s found at end of file", dec), path, procInfo)
-					return contentScanResult{matched: true}
+					suspicious = true
+					break tailDecoder
 				}
 			}
 		}
@@ -2811,7 +2833,7 @@ func (fm *FileMonitor) inspectPHPContent(fd int, path, procInfo string) contentS
 				fm.sendAlertWithPath(alert.Critical, "obfuscated_php_realtime",
 					fmt.Sprintf("Fragmented base64_decode evasion in file tail: %s", path),
 					"Payload appended at end of legitimate PHP file", path, procInfo)
-				return contentScanResult{matched: true}
+				suspicious = true
 			}
 		}
 
@@ -2821,9 +2843,20 @@ func (fm *FileMonitor) inspectPHPContent(fd int, path, procInfo string) contentS
 			fm.sendAlertWithPath(alert.Critical, "obfuscated_php_realtime",
 				fmt.Sprintf("Concatenation payload in file tail: %s (%d concat ops)", path, tailConcatCount),
 				"Payload appended at end of legitimate PHP file", path, procInfo)
-			return contentScanResult{matched: true}
+			suspicious = true
 		}
 	}
+
+	result := fm.scanPHPRules(fd, data, path, procInfo)
+	result.matched = result.matched || suspicious
+	result.complete = result.complete && complete
+	return result
+}
+
+// scanPHPRules runs the signature and YARA rules over the start of a PHP file.
+func (fm *FileMonitor) scanPHPRules(fd int, data []byte, path, procInfo string) contentScanResult {
+	// Every route judges the same window, so none gets a weaker answer.
+	data = data[:min(len(data), phpRealtimeHeadBytes)]
 
 	// Skip signature/YARA scanning for verified CMS core files.
 	// The wp_core periodic check validates files against official checksums;
@@ -2841,15 +2874,13 @@ func (fm *FileMonitor) inspectPHPContent(fd int, path, procInfo string) contentS
 	}
 	if !checks.CMSCacheEmpty() && checks.CMSCacheMayContainSize(contentSize) &&
 		checks.IsVerifiedCMSHash(hashEventFD(fd, data, contentSize)) {
-		return contentScanResult{complete: complete}
+		return contentScanResult{complete: true}
 	}
 
 	// External signature + YARA scanning. The YAML engine sees the complete
 	// event-file size even though realtime analysis scans a bounded prefix, so
 	// per-rule file-size limits cannot be defeated by prefix truncation.
-	result := fm.scanSignatures(data, contentSize, path, filepath.Ext(path), procInfo, fd, scannedIdentity(fd))
-	result.complete = result.complete && complete
-	return result
+	return fm.scanSignatures(data, contentSize, path, filepath.Ext(path), procInfo, fd, scannedIdentity(fd))
 }
 
 // Images fitting the combined read budget are scanned in one piece so a
