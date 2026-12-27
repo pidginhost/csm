@@ -789,3 +789,35 @@ func TestSpoolOverflowWatchesNewSubdirs(t *testing.T) {
 	case <-time.After(200 * time.Millisecond):
 	}
 }
+
+// Exim creates a hash directory and writes into it at once. A header file
+// that lands before the watch exists raises no event.
+func TestSpoolWatcherReadsFilesOlderThanTheirWatch(t *testing.T) {
+	root := t.TempDir()
+	received := make(chan string, 4)
+	w, err := newSpoolWatcher(root, func(path string) { received <- path })
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub := filepath.Join(root, "k")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	early := filepath.Join(sub, "1early-H")
+	for _, path := range []string{early, filepath.Join(sub, "1early-D")} {
+		if err := os.WriteFile(path, []byte("data"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go w.Run(ctx)
+	select {
+	case got := <-received:
+		if got != early {
+			t.Fatalf("read %q, want %q", got, early)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a header file written before the watch was never read")
+	}
+}

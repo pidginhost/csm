@@ -1367,7 +1367,7 @@ An ignore on a lowercase `host:/path` ending at the PHP file also covers that fi
 
 ### Startup scan and spool overflow
 
-The spool watcher, the startup walk and the recovery walk read the Exim queue with `split_spool_directory` on (the cPanel default) or off.
+The spool watcher, the startup walk and the recovery walk read the Exim queue with `split_spool_directory` on (the cPanel default) or off. When Exim creates a queue subdirectory, the watcher also reads the messages already in it.
 
 Exim rewrites the queue file of a message it cannot deliver yet. CSM counts such a message once, at the time Exim received it.
 

@@ -186,6 +186,9 @@ func (w *spoolWatcher) processEvents(buf []byte) {
 			if ev.Mask&(unix.IN_CREATE|unix.IN_MOVED_TO) != 0 {
 				if fi, err := os.Stat(full); err == nil && fi.IsDir() {
 					_ = w.addSubdir(full)
+					// Exim may have written here before the watch existed. A file
+					// seen twice is dropped by its message ID.
+					walkSpoolHeaders(full, w.onFile)
 					continue
 				}
 			}
