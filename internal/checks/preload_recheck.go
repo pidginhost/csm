@@ -48,7 +48,8 @@ const (
 	// An entry that nobody could vouch for is asked about again after this.
 	preloadDoubtTTL = 24 * time.Hour
 
-	// No real library comes near this. A sparse one of any size is free to make.
+	// Real lists do not come near this. A sparse library of any size, or many
+	// names for one, is free to make and would take hours to read.
 	preloadDigestLimit = 256 << 20
 
 	preloadUnverified = "CSM cannot verify a new entry in "
@@ -456,19 +457,30 @@ type preloadAnswer struct {
 	At      time.Time `json:"at"`
 }
 
-// preloadLibraryDigest names the content behind an entry. Unlike an inode it
+// preloadDigests names the content behind each entry. Unlike an inode it
 // survives a reboot and a copy. It is empty when the content cannot be read or
-// is too large to read.
-func preloadLibraryDigest(name string) string {
+// does not fit the limit for all names. Callers pass the entries in the order
+// of the list, so that the same ones fit every time.
+func preloadDigests(names []string) []string {
+	digests := make([]string, len(names))
+	left := int64(preloadDigestLimit)
+	for i, name := range names {
+		digests[i] = preloadLibraryDigest(name, &left)
+	}
+	return digests
+}
+
+func preloadLibraryDigest(name string, left *int64) string {
 	file, err := openSiteSettings(name, 0)
 	if err != nil {
 		return ""
 	}
 	defer func() { _ = file.Close() }()
 	info, err := file.Stat()
-	if err != nil || info.Size() > preloadDigestLimit {
+	if err != nil || info.Size() > *left {
 		return ""
 	}
+	*left -= info.Size()
 	h := sha256.New()
 	if _, err := io.CopyN(h, file, info.Size()); err != nil {
 		return ""
@@ -493,6 +505,7 @@ func preloadAnswers(st *state.Store) map[string]preloadAnswer {
 // them that belong to a package.
 func settledPreload(st *state.Store, names []string) (settled, owned []string) {
 	answers := preloadAnswers(st)
+	digests := preloadDigests(names)
 	for i, encoded := range encodedPreloadNames(names) {
 		answer, ok := answers[encoded]
 		if !ok {
@@ -505,7 +518,7 @@ func settledPreload(st *state.Store, names []string) (settled, owned []string) {
 			}
 			continue
 		}
-		digest := preloadLibraryDigest(names[i])
+		digest := digests[i]
 		// Two failures to read say nothing about the content. They only
 		// keep a library nobody can read from going off the list all day.
 		if answer.Library != digest || (!answer.Owned || digest == "") && time.Since(answer.At) >= preloadDoubtTTL {
@@ -527,21 +540,20 @@ func rememberPreload(st *state.Store, fresh, confirmed, doubtful []string, verif
 			delete(answers, name)
 		}
 	}
-	for _, names := range [][]string{confirmed, doubtful} {
-		for i, name := range encodedPreloadNames(names) {
-			if !slices.Contains(current, name) {
+	digests := preloadDigests(fresh)
+	for i, name := range fresh {
+		owned := slices.Contains(confirmed, name)
+		if !owned && !slices.Contains(doubtful, name) {
+			continue
+		}
+		if verified != nil {
+			info, err := os.Stat(name)
+			if err != nil || verified[name] == "" || verified[name] != fileResponseIdentity(info) {
+				delete(answers, current[i])
 				continue
 			}
-			digest := preloadLibraryDigest(names[i])
-			if verified != nil {
-				info, err := os.Stat(names[i])
-				if err != nil || verified[names[i]] == "" || verified[names[i]] != fileResponseIdentity(info) {
-					delete(answers, name)
-					continue
-				}
-			}
-			answers[name] = preloadAnswer{Library: digest, Owned: slices.Contains(confirmed, names[i]) && digest != "", At: time.Now()}
 		}
+		answers[current[i]] = preloadAnswer{Library: digests[i], Owned: owned && digests[i] != "", At: time.Now()}
 	}
 	return savePreloadAnswers(st, answers)
 }

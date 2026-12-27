@@ -5,8 +5,10 @@ package checks
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -315,11 +317,11 @@ func TestPreloadDigestIncludesTail(t *testing.T) {
 	if _, err = f.WriteAt([]byte("A"), 64<<20); err != nil {
 		t.Fatal(err)
 	}
-	before := preloadLibraryDigest(lib)
+	before := preloadDigests([]string{lib})[0]
 	if _, err = f.WriteAt([]byte("B"), 64<<20); err != nil {
 		t.Fatal(err)
 	}
-	if before == "" || before == preloadLibraryDigest(lib) {
+	if before == "" || before == preloadDigests([]string{lib})[0] {
 		t.Fatal("missed same-size replacement")
 	}
 }
@@ -579,7 +581,7 @@ func TestPreloadHugeLibraryIsNotRead(t *testing.T) {
 				if err := os.Truncate(lib, preloadDigestLimit+1); err != nil {
 					t.Fatal(err)
 				}
-				if digest := preloadLibraryDigest(lib); digest != "" {
+				if digest := preloadDigests([]string{lib}); digest[0] != "" {
 					t.Fatalf("read a library over the limit: %q", digest)
 				}
 			}
@@ -598,5 +600,38 @@ func TestPreloadHugeLibraryIsNotRead(t *testing.T) {
 				t.Error("taken off the list again the same day")
 			}
 		})
+	}
+}
+
+// Many names, also for one file, add up to the same endless read. The answer
+// for a name past the limit must hold too, or it goes off the list every time.
+func TestPreloadManyLibrariesShareOneLimit(t *testing.T) {
+	h, st, _, calls, known := preloadAttack(t, debianHost)
+	big := h.library(t, "big.so")
+	if err := os.Truncate(big, preloadDigestLimit/2); err != nil {
+		t.Fatal(err)
+	}
+	names := []string{big}
+	for i := range 3 {
+		name := fmt.Sprintf("%s.%d", big, i)
+		if err := os.Link(big, name); err != nil {
+			t.Fatal(err)
+		}
+		names = append(names, name)
+	}
+	h.owned = names
+	// The first two are confirmed on their own, so later answers start behind them.
+	for _, n := range []int{2, 4} {
+		putFile(t, h.file, known+strings.Join(names[:n], "\n")+"\n")
+		if removed, unverified := h.respond(t, st); len(removed)+len(unverified) != 0 {
+			t.Fatalf("removed %q, unverified %q", removed, unverified)
+		}
+	}
+	if settled, owned := settledPreload(st, names); !slices.Equal(settled, names) || !slices.Equal(owned, names[:2]) {
+		t.Errorf("settled %q, owned %q, want all settled and two owned", settled, owned)
+	}
+	before := *calls
+	if h.respond(t, st); *calls != before {
+		t.Error("taken off the list again the same day")
 	}
 }
