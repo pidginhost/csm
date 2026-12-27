@@ -735,10 +735,13 @@ const (
 	// No AutoSSL certificate is valid for longer. A domain that has been away
 	// for this long can only get a new one, never a renewal.
 	autoSSLCertLifetime = 90 * 24 * time.Hour
-	// maxAutoSSLNames bounds the new names waiting for one installation.
+	// maxAutoSSLNames bounds the new names a log keeps from its certificate
+	// lines, and those from its list of names asked for.
 	maxAutoSSLNames = 1000
 
-	autoSSLQuotedName = `\x{201C}([\p{L}\p{M}\p{N}.*_-]+)\x{201D}`
+	autoSSLName       = `[\p{L}\p{M}\p{N}.*_-]+`
+	autoSSLQuotedName = `\x{201C}(` + autoSSLName + `)\x{201D}`
+	autoSSLGroup      = `\((` + autoSSLName + `):((?: ` + autoSSLName + `)+)\)`
 )
 
 var (
@@ -749,7 +752,11 @@ var (
 	maxAutoSSLDomains = 10000
 
 	autoSSLNameRE       = regexp.MustCompile(autoSSLQuotedName)
+	autoSSLGroupRE      = regexp.MustCompile(autoSSLGroup)
 	autoSSLInstallingRE = regexp.MustCompile(`^Installing ` + autoSSLQuotedName + `\x{2019}s new certificate`)
+	// These two match a line only in a form that is known to the end.
+	autoSSLRenewRE       = regexp.MustCompile(`^The system will attempt to renew the SSL certificates? for ` + autoSSLGroup + `(?:(?:,|,? and) ` + autoSSLGroup + `)*\.$`)
+	autoSSLCertificateRE = regexp.MustCompile(`^Certificate #\d+: ` + autoSSLQuotedName + `(?:(?:,|,? and) ` + autoSSLQuotedName + `)*(?: only|(?P<hidden>,? and [\d,]+ other domains?))?$`)
 )
 
 // autoSSLServiceNames are the names cPanel puts into the certificate of a
@@ -763,8 +770,16 @@ var autoSSLServiceNames = map[string]bool{
 // open: a scan can end between the names of a certificate and its installation.
 type autoSSLRun struct {
 	Read int64 `json:"read"`
-	// Names are the new names on the certificates of the current website.
+	// Names are the new names the certificate lines quote.
 	Names []string `json:"names,omitempty"`
+	// Asked lists by website the new names a certificate was asked for, and
+	// Partial says that the log had more than that.
+	Asked   map[string][]string `json:"asked,omitempty"`
+	Partial bool                `json:"partial,omitempty"`
+	// Hidden says that a certificate line did not quote every name, and
+	// Certificate that there was one since the last installation.
+	Hidden      bool `json:"hidden,omitempty"`
+	Certificate bool `json:"certificate,omitempty"`
 	// Site is the website whose installation result comes next.
 	Site string `json:"site,omitempty"`
 }
@@ -1025,12 +1040,15 @@ func readAutoSSLLines(path string, offset, size int64, fn func(line string, cut 
 
 // next follows the log by one line. When the line confirms an installation, it
 // returns the website and then the new names on its certificates. An alias is
-// only one of those names: the website can be an old one. complete is false
-// when the line has names that were not read. Texts from other hosts appear
-// within log lines, so only the start of a line counts.
+// only one of those names: the website can be an old one. The names asked for
+// stand in for names the log does not quote. complete is false when names were
+// not read. Texts from other hosts appear within log lines, so only the start
+// of a line counts.
 func (r *autoSSLRun) next(line string, cut bool, owners, known map[string]string) (installed []string, complete bool) {
-	site := r.Site
-	r.Site = ""
+	site, quoted := r.Site, r.Certificate && !r.Hidden
+	if site != "" {
+		r.Site, r.Certificate = "", false
+	}
 	stamp, text, _ := strings.Cut(line, "]")
 	if !strings.HasPrefix(stamp, "[") {
 		return nil, true
@@ -1038,22 +1056,34 @@ func (r *autoSSLRun) next(line string, cut bool, owners, known map[string]string
 	text = strings.TrimSpace(text)
 	switch {
 	case site != "" && text == "Success!":
-		return append([]string{site}, r.Names...), true
-	case strings.HasPrefix(text, "The system will attempt to renew "), strings.HasPrefix(text, "The system has completed "):
-		r.Names = nil
-	case strings.HasPrefix(text, "Certificate #"):
-		names := autoSSLNameRE.FindAllStringSubmatch(text, -1)
-		complete = !cut && len(names) > 0 && len(names) == strings.Count(text, "\u201c")
-		for _, match := range names {
-			name := autoSSLDomain(match[1], owners)
-			if _, ok := known[name]; ok || slices.Contains(r.Names, name) {
-				continue
-			}
-			if name == "" || len(r.Names) == maxAutoSSLNames {
-				return nil, false
-			}
-			r.Names = append(r.Names, name)
+		installed = append([]string{site}, r.Names...)
+		if quoted {
+			return installed, true
 		}
+		asked, ok := r.Asked[site]
+		return append(installed, asked...), ok && !r.Partial
+	case strings.HasPrefix(text, "The system has completed "):
+		*r = autoSSLRun{Read: r.Read}
+	case strings.HasPrefix(text, "The system will attempt to renew "):
+		*r = autoSSLRun{Read: r.Read, Asked: make(map[string][]string), Partial: !autoSSLRenewRE.MatchString(text)}
+		room := maxAutoSSLNames
+		for _, group := range autoSSLGroupRE.FindAllStringSubmatch(text, -1) {
+			website := autoSSLDomain(group[1], owners)
+			names, all := addAutoSSLNames(r.Asked[website], strings.Fields(group[2]), room, owners, known)
+			room -= len(names) - len(r.Asked[website])
+			r.Asked[website] = names
+			r.Partial = r.Partial || !all
+		}
+	case strings.HasPrefix(text, "Certificate #"):
+		form := autoSSLCertificateRE.FindStringSubmatch(text)
+		var names []string
+		for _, match := range autoSSLNameRE.FindAllStringSubmatch(text, -1) {
+			names = append(names, match[1])
+		}
+		r.Names, complete = addAutoSSLNames(r.Names, names, maxAutoSSLNames-len(r.Names), owners, known)
+		complete = complete && !cut && form != nil
+		r.Certificate = true
+		r.Hidden = r.Hidden || !complete || form[autoSSLCertificateRE.SubexpIndex("hidden")] != ""
 		return nil, complete
 	default:
 		if match := autoSSLInstallingRE.FindStringSubmatch(text); match != nil {
@@ -1063,8 +1093,27 @@ func (r *autoSSLRun) next(line string, cut bool, owners, known map[string]string
 	return nil, true
 }
 
+// addAutoSSLNames adds the domains of names that are not known yet to list, up
+// to room of them, and reports whether that was all.
+func addAutoSSLNames(list, names []string, room int, owners, known map[string]string) ([]string, bool) {
+	all := true
+	for _, name := range names {
+		name = autoSSLDomain(name, owners)
+		if _, ok := known[name]; ok || slices.Contains(list, name) {
+			continue
+		}
+		if name == "" || room == 0 {
+			all = false
+			continue
+		}
+		list = append(list, name)
+		room--
+	}
+	return list, all
+}
+
 // autoSSLDomain returns the domain a certificate name stands for, or "" when
-// the name is too long for one.
+// it cannot be one.
 func autoSSLDomain(name string, owners map[string]string) string {
 	name = strings.ToLower(name)
 	if ascii, err := idna.ToASCII(name); err == nil {
@@ -1075,7 +1124,7 @@ func autoSSLDomain(name string, owners map[string]string) string {
 			name = domain
 		}
 	}
-	if len(name) > 253 {
+	if len(name) > 253 || !strings.Contains(name, ".") {
 		return ""
 	}
 	return name

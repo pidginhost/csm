@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -18,16 +19,46 @@ const autoSSLTestDir = "/var/cpanel/logs/autossl/"
 
 const autoSSLStamp = "[2026-01-02T05:12:20Z]\t"
 
+// autoSSLRenew is the line that starts the work on websites, each given with
+// the names asked for: "website: name name".
+func autoSSLRenew(groups ...string) string {
+	list, last := "certificate for ("+groups[0]+")", len(groups)-1
+	switch {
+	case last == 1:
+		list = "certificates for (" + groups[0] + ") and (" + groups[1] + ")"
+	case last > 1:
+		list = "certificates for (" + strings.Join(groups[:last], "), (") + "), and (" + groups[last] + ")"
+	}
+	return autoSSLStamp + "The system will attempt to renew the SSL " + list + ".\n"
+}
+
+// autoSSLCertificate names two domains at most, as cPanel does.
+func autoSSLCertificate(names ...string) string {
+	list := "“" + names[0] + "” only"
+	switch {
+	case len(names) == 2:
+		list = "“" + names[0] + "” and “" + names[1] + "”"
+	case len(names) > 2:
+		list = fmt.Sprintf("“%s” and %d other domains", names[0], len(names)-1)
+	}
+	return autoSSLStamp + "Certificate #1: " + list + "\n" +
+		autoSSLStamp + "Reusing certificate order from DCV (Domain Control Validation) …\n"
+}
+
+func autoSSLInstall(website, result string) string {
+	return autoSSLStamp + "Installing “" + website + "”’s new certificate …\n" + autoSSLStamp + "\t" + result + "\n"
+}
+
+func autoSSLCompleted(account string) string {
+	return autoSSLStamp + "The system has completed “" + account + "”’s AutoSSL check.\n"
+}
+
 // autoSSLLog is the part of a run that ends with result, for a certificate of
 // website that also names the aliases.
 func autoSSLLog(account, website, result string, aliases ...string) string {
 	names := append([]string{website}, aliases...)
-	return autoSSLStamp + "The system will attempt to renew the SSL certificate for (" + website + ": " + strings.Join(names, " ") + ").\n" +
-		autoSSLStamp + "Certificate #1: “" + strings.Join(names, "” and “") + "”\n" +
-		autoSSLStamp + "Reusing certificate order from DCV (Domain Control Validation) …\n" +
-		autoSSLStamp + "Installing “" + website + "”’s new certificate …\n" +
-		autoSSLStamp + "\t" + result + "\n" +
-		autoSSLStamp + "The system has completed “" + account + "”’s AutoSSL check.\n"
+	return autoSSLRenew(website+": "+strings.Join(names, " ")) + autoSSLCertificate(names...) +
+		autoSSLInstall(website, result) + autoSSLCompleted(account)
 }
 
 func autoSSLInstalled(account, website string, aliases ...string) string {
@@ -39,7 +70,7 @@ func autoSSLHost(t *testing.T, domains ...string) *trackedHost {
 	t.Helper()
 	h := newTrackedHost(t)
 	h.hosts(domains...)
-	h.run("2026-01-01T00:00:00Z", autoSSLStamp+"The system has completed “alice”’s AutoSSL check.\n")
+	h.run("2026-01-01T00:00:00Z", autoSSLCompleted("alice"))
 	return h
 }
 
@@ -195,32 +226,115 @@ func TestAutoSSLReportsAliasOfKnownWebsite(t *testing.T) {
 	h.wantCertificates("renewal")
 }
 
+// cPanel hides names of a certificate behind their number. The line that lists
+// the names asked for can be about several websites.
+func TestAutoSSLReportsHiddenAlias(t *testing.T) {
+	old := "old.example.com: old.example.com www.old.example.com phish.example.net gone.example.net"
+	shop, blog := "shop.example.org: www.shop.example.org mail.shop.example.org trap.example.net", "blog.example.org: blog.example.org www.blog.example.org"
+	hidden := func(website string) string {
+		return autoSSLCertificate(website, "1", "2") + autoSSLInstall(website, "Success!")
+	}
+	for name, tc := range map[string]struct {
+		log  string
+		want []string
+	}{
+		"one website":  {autoSSLRenew(old) + hidden("old.example.com"), []string{"phish.example.net old.example.com alice", "gone.example.net old.example.com alice"}},
+		"two websites": {autoSSLRenew(shop, old) + hidden("old.example.com"), []string{"phish.example.net old.example.com alice", "gone.example.net old.example.com alice"}},
+		"three websites": {autoSSLRenew(blog, shop, old) + hidden("shop.example.org") + hidden("old.example.com"),
+			[]string{"trap.example.net shop.example.org bob", "phish.example.net old.example.com alice", "gone.example.net old.example.com alice"}},
+		"last website without a certificate line": {autoSSLRenew(blog, shop) + autoSSLCertificate("blog.example.org", "www.blog.example.org") +
+			autoSSLInstall("blog.example.org", "Success!") + autoSSLInstall("shop.example.org", "Success!"), []string{"trap.example.net shop.example.org bob"}},
+		"quoted names alone":      {autoSSLRenew(shop) + autoSSLCertificate("shop.example.org", "www.shop.example.org") + autoSSLInstall("shop.example.org", "Success!"), nil},
+		"one name":                {autoSSLRenew(shop) + autoSSLCertificate("shop.example.org") + autoSSLInstall("shop.example.org", "Success!"), nil},
+		"one new name":            {autoSSLRenew(shop) + autoSSLCertificate("trap.example.net") + autoSSLInstall("shop.example.org", "Success!"), []string{"trap.example.net shop.example.org bob"}},
+		"failed installation":     {autoSSLRenew(shop, old) + autoSSLCertificate("old.example.com", "1", "2") + autoSSLInstall("old.example.com", "Failed."), nil},
+		"names of an earlier one": {autoSSLRenew(shop) + autoSSLRenew(blog) + hidden("blog.example.org"), nil},
+	} {
+		h := autoSSLHost(t, "old.example.com: alice", "shop.example.org: bob", "blog.example.org: bob")
+		h.wantCertificates("first scan")
+		h.hosts("old.example.com: alice", "phish.example.net: alice", "shop.example.org: bob", "trap.example.net: bob", "blog.example.org: bob")
+		h.run("2026-01-02T00:00:00Z", tc.log+autoSSLCompleted("alice"))
+		_, found, incomplete := h.certificates()
+		var got []string
+		for _, f := range found {
+			website := strings.TrimSuffix(f.Details[strings.LastIndex(f.Details, " ")+1:], ".")
+			got = append(got, f.Domain+" "+website+" "+f.TenantID)
+		}
+		if incomplete || !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %q, incomplete %v, want %q", name, got, incomplete, tc.want)
+		}
+		h.run("2026-03-01T00:00:00Z", tc.log+autoSSLCompleted("alice"))
+		h.wantCertificates(name + ", renewal")
+	}
+}
+
+// More known names than CSM keeps for one website are no gap.
+func TestAutoSSLRenewalOfLargeWebsiteStaysSilent(t *testing.T) {
+	names := make([]string, 3*maxAutoSSLNames)
+	domains := []string{"old.example.com: alice"}
+	for i := range names {
+		names[i] = fmt.Sprintf("s%d.example.net", i)
+		domains = append(domains, names[i]+": alice")
+	}
+	h := autoSSLHost(t, domains...)
+	h.wantCertificates("first scan")
+	h.run("2026-01-02T00:00:00Z", autoSSLInstalled("alice", "old.example.com", names...))
+	h.wantCertificates("renewal")
+	h.hosts(append(domains, "phish.example.org: alice")...)
+	h.run("2026-03-01T00:00:00Z", autoSSLInstalled("alice", "old.example.com", append(names, "phish.example.org")...))
+	h.wantCertificates("alias joins", "phish.example.org")
+}
+
 // A scan can end anywhere in the lines that belong together.
 func TestAutoSSLCertificateSplitBetweenScans(t *testing.T) {
-	log := autoSSLInstalled("alice", "old.example.com", "phish.example.net")
-	installed := strings.Index(log, "Success!\n") + len("Success!\n")
-	for cut := range len(log) {
-		if cut%16 != 0 && log[max(cut-1, 0)] != '\n' {
-			continue
+	groups := autoSSLRenew("b.example.com: b.example.com", "old.example.com: old.example.com www.old.example.com phish.example.net")
+	for form, log := range map[string]string{
+		"quoted":  autoSSLInstalled("alice", "old.example.com", "phish.example.net"),
+		"hidden":  groups + autoSSLCertificate("old.example.com", "1", "2") + autoSSLInstall("old.example.com", "Success!") + autoSSLCompleted("alice"),
+		"no line": groups + autoSSLCertificate("b.example.com") + autoSSLInstall("b.example.com", "Success!") + autoSSLInstall("old.example.com", "Success!") + autoSSLCompleted("alice"),
+	} {
+		installed := strings.LastIndex(log, "Success!\n") + len("Success!\n")
+		for cut := range len(log) {
+			whole := cut == 0 || log[cut-1] == '\n'
+			if cut%64 != 0 && !whole {
+				continue
+			}
+			h := autoSSLHost(t, "old.example.com: alice", "b.example.com: alice")
+			h.wantCertificates("first scan")
+			h.hosts("old.example.com: alice", "b.example.com: alice", "phish.example.net: alice")
+			var before, after []string
+			if cut >= installed {
+				before = []string{"phish.example.net"}
+			} else {
+				after = []string{"phish.example.net"}
+			}
+			h.run("2026-01-02T00:00:00Z", log[:cut])
+			if got, _, incomplete := h.certificates(); incomplete == whole || !slices.Equal(got, before) {
+				t.Fatalf("%s, cut at %d: domains %q, incomplete %v", form, cut, got, incomplete)
+			}
+			h.run("2026-01-02T00:00:00Z", log)
+			h.wantCertificates(fmt.Sprintf("%s, rest after %d", form, cut), after...)
 		}
+	}
+}
+
+// The next scan knows whether the names it continues with are all of them.
+func TestAutoSSLSplitKeepsWhatIsMissing(t *testing.T) {
+	split := func(first, second string) *trackedHost {
 		h := autoSSLHost(t, "old.example.com: alice")
 		h.wantCertificates("first scan")
-		h.hosts("old.example.com: alice", "phish.example.net: alice")
-		var want []string
-		if cut >= installed {
-			want = []string{"phish.example.net"}
-		}
-		h.run("2026-01-02T00:00:00Z", log[:cut])
-		whole := cut == 0 || log[cut-1] == '\n'
-		if got, _, incomplete := h.certificates(); incomplete == whole || !slices.Equal(got, want) {
-			t.Fatalf("cut at %d: domains %q, incomplete %v", cut, got, incomplete)
-		}
-		want = nil
-		if cut < installed {
-			want = []string{"phish.example.net"}
-		}
-		h.run("2026-01-02T00:00:00Z", log)
-		h.wantCertificates(fmt.Sprintf("rest after %d", cut), want...)
+		h.hosts("old.example.com: alice", "refused.example.net: alice")
+		h.run("2026-01-02T00:00:00Z", first)
+		h.wantCertificates("first part")
+		h.run("2026-01-02T00:00:00Z", first+second)
+		return h
+	}
+	list := autoSSLRenew("old.example.com: old.example.com www.old.example.com refused.example.net")
+	h := split(list+autoSSLCertificate("old.example.com", "www.old.example.com"), autoSSLInstall("old.example.com", "Success!"))
+	h.wantCertificates("every name is quoted")
+	h = split(strings.Replace(list, " refused.example.net).", " and others).", 1), autoSSLCertificate("old.example.com", "1", "2")+autoSSLInstall("old.example.com", "Success!"))
+	if got, _, incomplete := h.certificates(); !incomplete || len(got) != 0 {
+		t.Errorf("unknown list: domains %q, incomplete %v", got, incomplete)
 	}
 }
 
@@ -231,15 +345,28 @@ func TestAutoSSLUnreadNamesAreAGap(t *testing.T) {
 		many[i] = fmt.Sprintf("s%d.example.net", i)
 	}
 	renewed := autoSSLInstalled("alice", "old.example.com", "phish.example.net")
+	hidden := autoSSLInstalled("alice", "old.example.com", "www.old.example.com", "phish.example.net")
+	const quoted, group = "“old.example.com” and “phish.example.net”", "(old.example.com: old.example.com www.old.example.com phish.example.net)"
 	for name, tc := range map[string]struct {
 		log      string
 		findings int
 	}{
-		"too many names": {autoSSLInstalled("alice", "old.example.com", many...), maxAutoSSLFindings + 1},
-		"long line":      {strings.Replace(renewed, "” and “", "” and "+strings.Repeat(" ", maxLogLineBytes)+"“", 1), 0},
-		"no names":       {strings.Replace(renewed, "“old.example.com” and “phish.example.net”", "2 domains", 1), 0},
-		"unknown form":   {strings.Replace(renewed, "“old.example.com” and “phish.example.net”", "“old.example.com” and “1 more”", 1), 0},
-		"long name":      {strings.Replace(renewed, "“phish.example.net”", "“"+strings.Repeat("a.", 200)+"example.net”", 1), 0},
+		"too many names":        {autoSSLInstalled("alice", "old.example.com", many...), maxAutoSSLFindings + 1},
+		"too many quoted names": {strings.Replace(renewed, quoted, "“"+strings.Join(many, "”, “")+"”", 1), maxAutoSSLFindings + 1},
+		"too many in two lists": {autoSSLRenew("old.example.com: "+strings.Join(many[:600], " "), "b.example.com: "+strings.Join(many[600:], " ")) +
+			autoSSLCertificate("old.example.com", "1", "2") + autoSSLInstall("old.example.com", "Success!") + autoSSLCompleted("alice"), maxAutoSSLFindings + 1},
+		// The line before still has the names.
+		"long line":    {strings.Replace(renewed, "” and “", "” only"+strings.Repeat(" ", maxLogLineBytes)+"“", 1), 1},
+		"no names":     {strings.Replace(renewed, quoted, "2 domains", 1), 1},
+		"unknown form": {strings.Replace(renewed, quoted, "“old.example.com” and more", 1), 1},
+		"long name":    {strings.Replace(renewed, "“phish.example.net”", "“"+strings.Repeat("a.", 200)+"example.net”", 1), 1},
+		// Hidden names that no line lists.
+		"other website":      {strings.Replace(hidden, "(old.example.com:", "(b.example.com:", 1), 0},
+		"no list":            {hidden[strings.Index(hidden, "\n")+1:], 0},
+		"unknown list":       {strings.Replace(hidden, group, group+" or others", 1), 1},
+		"long list":          {strings.Replace(hidden, group, group+", (b.example.com:"+strings.Repeat(" b.example.com", maxLogLineBytes/10)+")", 1), 1},
+		"long name in list":  {strings.Replace(hidden, " www.", " "+strings.Repeat("a.", 200)+"www.", 1), 1},
+		"nothing but result": {autoSSLInstall("old.example.com", "Success!") + autoSSLCompleted("alice"), 0},
 	} {
 		h := autoSSLHost(t, "old.example.com: alice", "b.example.com: bob")
 		h.wantCertificates("first scan")
@@ -249,11 +376,20 @@ func TestAutoSSLUnreadNamesAreAGap(t *testing.T) {
 		if !incomplete || len(got) != tc.findings+1 || !slices.Contains(got, "new.example.org") {
 			t.Errorf("%s: %d findings, incomplete %v", name, len(got), incomplete)
 		}
-		if stored := autoSSLStored(t, h).Runs["2026-01-02T00:00:00Z"]; len(stored.Names) != 0 || stored.Site != "" {
-			t.Errorf("%s: finished run keeps %d names and website %q", name, len(stored.Names), stored.Site)
+		if stored := autoSSLStored(t, h).Runs["2026-01-02T00:00:00Z"]; !reflect.DeepEqual(stored, &autoSSLRun{Read: stored.Read}) {
+			t.Errorf("%s: finished run keeps %+v", name, stored)
 		}
 		h.wantCertificates(name + ", next scan")
 	}
+}
+
+// Only a certificate that needs the list makes an unread one a gap.
+func TestAutoSSLUnreadListIsNoGapWhenNamesAreQuoted(t *testing.T) {
+	h := autoSSLHost(t, "old.example.com: alice")
+	h.wantCertificates("first scan")
+	h.hosts("old.example.com: alice", "phish.example.net: alice")
+	h.run("2026-01-02T00:00:00Z", strings.Replace(autoSSLInstalled("alice", "old.example.com", "phish.example.net"), "phish.example.net).", "", 1))
+	h.wantCertificates("quoted names", "phish.example.net")
 }
 
 func TestAutoSSLIgnoresLinksAndFilesBesideTheRuns(t *testing.T) {
