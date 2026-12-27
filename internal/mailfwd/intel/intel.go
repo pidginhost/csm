@@ -54,7 +54,9 @@ type Deferral struct {
 }
 
 var (
-	hostBoundaryRe = regexp.MustCompile(`\bH=(\S{1,253})\s+\[([0-9a-fA-F:.]{1,45})\]:\s*`)
+	// Exim can put a port and connection fields such as X=, CV= and DN="..."
+	// between the address and the colon that starts the error.
+	hostBoundaryRe = regexp.MustCompile(`\bH=(\S{1,253})\s+\[([0-9a-fA-F:.]{1,45})\](?::\d{1,5})?(?:\s+[A-Z]{1,4}\*?(?:=(?:"[^"]*"|[^\s"]+))?){0,12}\s*:(?:\s+|$)`)
 	smtpCodeRe     = regexp.MustCompile(`\b([45]\d{2})\b`)
 	reasonRe       = regexp.MustCompile(`\[([A-Za-z][A-Za-z0-9]{1,7})\]`)
 	ipv4Re         = regexp.MustCompile(`\b\d{1,3}(?:\.\d{1,3}){3}\b`)

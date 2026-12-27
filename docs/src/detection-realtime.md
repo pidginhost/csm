@@ -767,7 +767,7 @@ The incident finding names the script and its target. CSM leaves the script in p
 
 ### Outbound reputation deferrals
 
-When large providers refuse or defer this server's mail because of an address's reputation, the address is an `email_outbound_reputation` finding at most once a day. The finding names the authenticated mailbox that sent most of the refused mail.
+When large providers refuse or defer this server's mail because of an address's reputation, the address is an `email_outbound_reputation` finding at most once a day. Refusals over encrypted and unencrypted connections both count. The finding names the authenticated mailbox that sent most of the refused mail.
 
 A tie or an incomplete count leaves the finding at address level. If another mailbox leads a later burst, its ledger records that evidence even after the daily notice.
 
