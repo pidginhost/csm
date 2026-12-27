@@ -155,28 +155,46 @@ func ParseValiasEntries(r io.Reader, fileDomain string) ([]ValiasEntry, error) {
 	return entries, err
 }
 
-// unquoteValiasDest strips one layer of matching double or single quotes.
-// cPanel writes pipe and command destinations quoted ("|/path args"), and
-// the pipe detector keys on the leading "|".
+// unquoteValiasDest strips one pair of double or single quotes that encloses
+// the whole destination. cPanel writes pipe and command destinations quoted
+// ("|/path args"), and the pipe detector keys on the leading "|".
 func unquoteValiasDest(s string) string {
-	s = strings.Trim(s, " \t\r\n\v\f")
-	if len(s) >= 2 && (s[0] == '"' || s[0] == '\'') && s[len(s)-1] == s[0] {
-		quote := s[0]
-		s = strings.Trim(s[1:len(s)-1], " \t\r\n\v\f")
-		// The redirect router removes one backslash layer in double-quoted
-		// pipes/files before the pipe transport splits command arguments.
-		if quote == '"' && (strings.HasPrefix(s, "|") || strings.HasPrefix(s, "/")) {
-			var b strings.Builder
-			for i := 0; i < len(s); i++ {
-				if s[i] == '\\' && i+1 < len(s) {
-					i++
-				}
-				b.WriteByte(s[i])
-			}
-			return b.String()
+	s = strings.Trim(s, eximSpace)
+	if s == "" || s[0] != '"' && s[0] != '\'' {
+		return s
+	}
+	quote, end := s[0], 1
+	for end < len(s) && s[end] != quote {
+		if s[end] == '\\' {
+			end++
 		}
+		end++
+	}
+	if end != len(s)-1 {
+		// These quotes are part of an address. They must not hide a command.
+		if bare := strings.Trim(s, `"'`+eximSpace); isPipeOrFile(bare) {
+			return bare
+		}
+		return s
+	}
+	s = strings.Trim(s[1:end], eximSpace)
+	// The redirect router removes one backslash layer in double-quoted
+	// pipes/files before the pipe transport splits command arguments.
+	if quote == '"' && isPipeOrFile(s) {
+		var b strings.Builder
+		for i := 0; i < len(s); i++ {
+			if s[i] == '\\' && i+1 < len(s) {
+				i++
+			}
+			b.WriteByte(s[i])
+		}
+		return b.String()
 	}
 	return s
+}
+
+func isPipeOrFile(dest string) bool {
+	return strings.HasPrefix(dest, "|") || strings.HasPrefix(dest, "/")
 }
 
 // SplitValiasDests visits every destination in a raw valiases list, unquoted.
@@ -188,8 +206,7 @@ func SplitValiasDests(dest string) iter.Seq[string] {
 		balanced := walkValiasCommas(dest, func(int) bool { return true })
 		if !balanced {
 			for part := range strings.SplitSeq(dest, ",") {
-				part = strings.Trim(part, " \t\r\n\v\f")
-				if !yield(strings.Trim(strings.Trim(part, "\"'"), " \t\r\n\v\f")) {
+				if !yield(unquoteValiasDest(part)) {
 					return
 				}
 			}
@@ -244,26 +261,31 @@ func isDevNullForwarder(dest string) bool {
 
 // IsExternalDest returns true if the destination is an email address
 // with a domain not in the local domains set. A pipe is a command, even when
-// its arguments contain an address.
+// its arguments contain an address. An address with an unmatched quote is not
+// proof of a local destination.
 func IsExternalDest(dest string, localDomains map[string]bool) bool {
 	if strings.HasPrefix(dest, "|") {
 		return false
 	}
-	dest = strings.TrimSpace(StripAddressComments(dest))
+	dest, matched := stripAddressComments(dest)
+	dest = strings.TrimSpace(dest)
 	atIdx := strings.LastIndexByte(dest, '@')
 	if atIdx < 0 || atIdx >= len(dest)-1 {
 		return false
 	}
 	domain := strings.ToLower(dest[atIdx+1:])
-	return !localDomains[domain]
+	return !matched || !localDomains[domain]
 }
 
 // StripAddressComments drops the comments Exim ignores in an address. One that
 // is never closed runs to the end.
 func StripAddressComments(address string) string {
-	if strings.IndexByte(address, '(') < 0 {
-		return address
-	}
+	text, _ := stripAddressComments(address)
+	return text
+}
+
+// stripAddressComments also reports whether every quote is matched.
+func stripAddressComments(address string) (text string, matched bool) {
 	var b strings.Builder
 	quoted, depth := false, 0
 	for i := 0; i < len(address); i++ {
@@ -291,7 +313,7 @@ func StripAddressComments(address string) string {
 			b.WriteByte(c)
 		}
 	}
-	return b.String()
+	return b.String(), !quoted
 }
 
 // parseVfilterExternalDests extracts external email destinations from vfilter content.

@@ -77,6 +77,52 @@ func TestIsExternalDestReadsPastComments(t *testing.T) {
 	}
 }
 
+// The wanted column is what exim -bt does with the entry. Exim refuses the
+// ones marked refused, and a report on those is the safe side.
+func TestValiasDestsAreJudgedAsEximReadsThem(t *testing.T) {
+	local := map[string]bool{"example.com": true}
+	const quiet, outside, pipe = "quiet", "outside", "pipe"
+	for dest, want := range map[string]string{
+		`"a"@drop.example (@example.com`:                                outside,
+		`"a"@drop.example (@example.com)`:                               outside,
+		`'a'@drop.example (@example.com'`:                               outside,
+		`(@example.com)"a,b"@drop.example(@example.com@."@example.com"`: outside,
+		`bob@example.com, "a,b"@drop.example (@example.com`:             outside,
+		`"evil@drop.example"`:                                           outside,
+		`"a"@drop.example (@example.com"`:                               outside, // refused
+		`"a@drop.example (@example.com`:                                 outside, // refused
+		`"|/home/u/x.sh a,b"`:                                           pipe,
+		`"|/home/u/x.sh" b"`:                                            pipe,
+		`"|/home/u/x.sh, y`:                                             pipe, // refused
+		`"a"@example.com (@drop.example`:                                quiet,
+		`"bob@example.com"`:                                             quiet,
+		`"bob smith"@example.com`:                                       quiet,
+		`bob@example.com (Bob, sales)`:                                  quiet,
+		`bob@example.com, carol@example.com`:                            quiet,
+		`"|/usr/local/cpanel/bin/autorespond bob@example.com /home/u/.autorespond"`: quiet,
+		`"|/usr/local/cpanel/bin/boxtrapper --acct bob /home/u"`:                    quiet,
+		`"|/usr/local/cpanel/3rdparty/mailman/mail/mailman post list_example.com"`:  quiet,
+		`":fail: No Such User Here"`:                                                quiet,
+	} {
+		entries, err := ParseValiasEntries(strings.NewReader("bob@example.com: "+dest+"\n"), "example.com")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := quiet
+		for _, e := range entries {
+			switch {
+			case IsPipeForwarder(e.Dest):
+				got = pipe
+			case got == quiet && IsExternalDest(e.Dest, local):
+				got = outside
+			}
+		}
+		if got != want {
+			t.Errorf("%s = %s, want %s", dest, got, want)
+		}
+	}
+}
+
 func TestAuditReportsContinuedForwarders(t *testing.T) {
 	db := withTestStore(t)
 	if err := db.SetMetaString("email:fwd_last_refresh", "2026-06-01T00:00:00Z"); err != nil {
