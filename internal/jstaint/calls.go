@@ -328,9 +328,15 @@ func (a *analysis) isCodeText(c *callTarget, args []value, st *state) bool {
 		return true
 	}
 	list := c.call.Args.List
-	if first, ok := a.timers.joined[c.call]; ok && c.via == "" {
-		// A joined value that is code itself changes what the text means.
-		return slices.ContainsFunc(args[min(first, len(args)):], func(v value) bool { return a.holdsCode(v, st) })
+	if joined, ok := a.timers.joined[c.call]; ok && c.via == "" {
+		// A joined value that is code itself changes what the text means, and
+		// outside of quotes every string is.
+		for i, v := range args[min(joined.first, len(args)):] {
+			if marks := a.textMarks(st, v); marks&hostCode != 0 || marks != 0 && joined.bare[i] {
+				return true
+			}
+		}
+		return false
 	}
 	code := argValue(args, 0)
 	if c.via == "" && len(list) != 0 && list[0].Rest {

@@ -75,7 +75,12 @@ func (a *analysis) analyzeStmt(stmt js.IStmt, st *state) *state {
 		st = a.analyzeDoLoop(s.Body, s.Cond, labels, st)
 	case *js.ForInStmt:
 		a.evalExpr(s.Value, st)
-		st = a.analyzeIterationLoop(s.Body, s.Init, value{}, false, labels, st)
+		// The names of properties are text.
+		name := value{}
+		if a.timers.bare {
+			name.host = hostText
+		}
+		st = a.analyzeIterationLoop(s.Body, s.Init, name, false, labels, st)
 	case *js.ForOfStmt:
 		iter := a.evalExpr(s.Value, st)
 		a.risks++
@@ -407,7 +412,7 @@ func (a *analysis) analyzeIterationLoop(
 			return cur
 		}
 		bodyIn := cur.clone()
-		elem := value{}
+		elem := iter
 		if forOf {
 			elem = a.iterationElement(bodyIn, iter)
 		}
@@ -625,6 +630,9 @@ func (a *analysis) evalExpr(expr js.IExpr, st *state) value {
 	a.noteRisk(expr)
 	if len(v.fns) == 0 && len(v.allocs) == 0 && a.timers.unreadText(expr) {
 		v.host |= hostCode
+	}
+	if a.timers.bare && isText(expr) {
+		v.host |= hostText
 	}
 	// Every operator, assignment and sink copies its operands at least once.
 	a.budget.work += v.size()

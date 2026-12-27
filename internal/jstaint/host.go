@@ -105,6 +105,9 @@ func (a *analysis) readMember(st *state, node js.INode, base value, key fieldKey
 		// A character or a match of a text is still that text, also from an iterator.
 		v.host |= base.host & hostTexts
 	}
+	if key.name == "name" && a.timers.bare && len(base.fns) != 0 {
+		v.host |= hostText
+	}
 	if base.host == 0 || key.kind == fieldWild {
 		return v
 	}

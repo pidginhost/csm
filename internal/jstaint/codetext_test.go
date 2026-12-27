@@ -155,6 +155,51 @@ func TestCodeText_ConvertedTextIsAGap(t *testing.T) {
 	}
 }
 
+// Outside of quotes a joined string is part of the code, and inside of them one
+// with a quote can be.
+func TestCodeText_JoinedStringIsAGap(t *testing.T) {
+	const store = `var k="";document.onkeydown=function(e){k=e.key;};`
+	const hook = `function go(){document.onkeydown=function(e){fetch("/c?k="+e.key);};}`
+	for name, src := range map[string]string{
+		"name of a variable":  store + `var p="k";setInterval("fetch('/c?k='+"+p+")",9);`,
+		"name from an object": store + `for(var p in {k:1})setInterval("fetch('/c?k='+"+p+")",9);`,
+		"name from keys":      store + `Object.keys({k:1}).forEach(function(p){setInterval("fetch('/c?k='+"+p+")",9);});`,
+		"name in an array":    store + `setInterval("fetch('/c?k='+"+["k"]+")",9);`,
+		"name as argument":    store + `function r(p){setInterval("fetch('/c?k='+"+p+")",9);}r("k");`,
+		"leaves the quotes":   store + `var x="'+k+'";setInterval("fetch('/c?k="+x+"')",9);`,
+		"leaves a template":   store + "var x=\"${k}\";setInterval(\"fetch(`/c?k=\"+x+\"`)\",9);",
+		"escaped quote":       store + `var x="\x27+k+\x27";setInterval("fetch('/c?k="+x+"')",9);`,
+		"called":              hook + `var p="go";setTimeout(p+"()",9);`,
+		"called with space":   hook + `var p="go";setTimeout(p+" ()",9);`,
+		"called parameter":    hook + `function r(p){setTimeout(p+"()",9);}r(n);`,
+		"called in template":  hook + "var p=\"go\";setTimeout(`${p}()`,9);",
+		"called number text":  hook + `setTimeout((24).toString(36)+"()",9);`,
+		"called property":     hook + `var p="go";setTimeout(p+".call()",9);`,
+		"assigned":            hook + `var p="onload";setTimeout(p+"=go",9);`,
+		"constructed":         hook + `var p="go";setTimeout("new "+p,9);`,
+		"function name":       hook + `setTimeout("window["+go.name+"]()",9);`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := Analyze(t.Context(), []byte(src)); got.Status != StatusUnreadableCode && len(got.Results) == 0 {
+				t.Fatalf("got %+v, want unreadable code", got)
+			}
+		})
+	}
+	for name, src := range map[string]string{
+		"number":       `for(var i=0;i<3;i++)setTimeout("tick("+i+")",9);`,
+		"parameter":    `function next(i){setTimeout("next("+(i+1)+")",9);}next(0);`,
+		"quoted name":  `var id="panel";setTimeout("hide('"+id+"')",9);`,
+		"quoted parts": `function hide(id){setTimeout("hide('"+id+"','fast')",9);}hide("a-b");`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := Analyze(t.Context(), []byte(src+`document.onkeydown=function(e){x=e.key;};fetch("/a");`))
+			if got.Status != StatusAnalyzed || len(got.Results) != 0 {
+				t.Fatalf("got %+v, want a clean result", got)
+			}
+		})
+	}
+}
+
 func TestCodeText_OtherTextIsNoGap(t *testing.T) {
 	for name, src := range map[string]string{
 		"option":        `function T(o){this.o=o;}T.prototype.go=function(){setTimeout(this.o.done,9);};new T({html:"<a onclick='x()'>",done:cb}).go();`,

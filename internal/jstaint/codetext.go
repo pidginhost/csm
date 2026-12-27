@@ -3,6 +3,7 @@ package jstaint
 import (
 	"bytes"
 	"regexp"
+	"slices"
 	"strconv"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -46,18 +47,26 @@ type codeTimers struct {
 	unreadable map[*js.CallExpr]bool
 	// read holds the constant strings that were turned into functions.
 	read map[js.IExpr]bool
-	// joined holds the timers whose text has values joined with it, with the index
-	// of the first argument that carries such a value.
-	joined map[*js.CallExpr]int
-	// open is set when a timer may run a value that is a string.
-	open bool
+	// joined holds the timers whose text has values joined with it.
+	joined map[*js.CallExpr]joinedValues
+	// open is set when a timer may run a value that is a string. bare and quoted
+	// are set when a value is joined outside and inside of quotes.
+	open, bare, quoted bool
+}
+
+// joinedValues are the values joined with the text of a timer: its arguments from
+// the index first on. bare tells which of them are outside of quotes, where a
+// string is part of the code.
+type joinedValues struct {
+	first int
+	bare  []bool
 }
 
 func expandCodeText(ast *js.AST) *codeTimers {
 	c := &codeText{
 		ast: ast, names: map[string]*js.Var{},
 		assigned: map[*js.Var][]js.IExpr{}, props: map[string][]js.IExpr{},
-		out: &codeTimers{unreadable: map[*js.CallExpr]bool{}, read: map[js.IExpr]bool{}, joined: map[*js.CallExpr]int{}},
+		out: &codeTimers{unreadable: map[*js.CallExpr]bool{}, read: map[js.IExpr]bool{}, joined: map[*js.CallExpr]joinedValues{}},
 	}
 	for _, vars := range []js.VarArray{ast.Undeclared, ast.Declared} {
 		for _, v := range vars {
@@ -146,7 +155,7 @@ func (c *codeText) expand(call *js.CallExpr) {
 	args := call.Args.List
 	code := args[0].Value
 	if isText(code) {
-		fn, values, ok := c.function(code, len(args)-min(2, len(args)))
+		fn, values, bare, ok := c.function(code, len(args)-min(2, len(args)))
 		if !ok || len(values) != 0 && definiteArgCount(args) == 0 {
 			c.out.unreadable[call] = true
 			return
@@ -155,7 +164,9 @@ func (c *codeText) expand(call *js.CallExpr) {
 			args = append(args, js.Arg{Value: &js.LiteralExpr{TokenType: js.IntegerToken, Data: []byte("0")}})
 		}
 		if len(values) != 0 {
-			c.out.joined[call], c.out.open = len(args), true
+			c.out.joined[call], c.out.open = joinedValues{len(args), bare}, true
+			c.out.bare = c.out.bare || slices.Contains(bare, true)
+			c.out.quoted = c.out.quoted || slices.Contains(bare, false)
 		}
 		c.known++
 		for _, value := range values {
@@ -182,7 +193,7 @@ func (c *codeText) expand(call *js.CallExpr) {
 			// The texts left over stay unread, which the timer reports.
 			return
 		}
-		if fn, values, ok := c.function(text, 0); ok && len(values) == 0 {
+		if fn, values, _, ok := c.function(text, 0); ok && len(values) == 0 {
 			args[0].Value = &js.BinaryExpr{Op: js.OrToken, X: args[0].Value, Y: fn}
 			c.markRead(text)
 		}
@@ -201,25 +212,25 @@ func (c *codeText) markRead(text js.IExpr) {
 
 // function parses text as the body of a function. The values joined with the text
 // are returned and become its parameters, after skip others.
-func (c *codeText) function(text js.IExpr, skip int) (js.IExpr, []js.IExpr, bool) {
+func (c *codeText) function(text js.IExpr, skip int) (fn js.IExpr, values []js.IExpr, bare []bool, ok bool) {
 	if c.depth >= maxCodeTextNesting || c.size > maxCodeTextBytes {
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
-	src, values, ok := codeOf(textParts(text, nil))
+	src, values, bare, ok := codeOf(textParts(text, nil))
 	c.size += max(len(src), minCodeTextBytes)
 	if !ok || c.size > maxCodeTextBytes {
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
 	ast, err := js.Parse(parse.NewInputBytes(src), js.Options{})
 	if err != nil {
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
-	fn := &js.FuncDecl{Body: js.BlockStmt{List: ast.List}}
+	decl := &js.FuncDecl{Body: js.BlockStmt{List: ast.List}}
 	params := map[string]*js.Var{}
 	for i := range skip + len(values) {
 		param := &js.Var{Data: []byte(valueName + strconv.Itoa(i-skip)), Decl: js.ArgumentDecl}
-		fn.Params.List = append(fn.Params.List, js.BindingElement{Binding: param})
-		fn.Body.Declared = append(fn.Body.Declared, param)
+		decl.Params.List = append(decl.Params.List, js.BindingElement{Binding: param})
+		decl.Body.Declared = append(decl.Body.Declared, param)
 		params[string(param.Data)] = param
 	}
 	// Such code runs outside every function, so its names are those of the page.
@@ -232,7 +243,7 @@ func (c *codeText) function(text js.IExpr, skip int) (js.IExpr, []js.IExpr, bool
 	if used != len(values) {
 		// A comment or a pattern hid where a string starts, so a value ended up
 		// inside one.
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
 	for _, v := range ast.Undeclared {
 		c.link(v, params, &c.ast.Undeclared)
@@ -241,10 +252,10 @@ func (c *codeText) function(text js.IExpr, skip int) (js.IExpr, []js.IExpr, bool
 		c.link(v, nil, &c.ast.Declared)
 	}
 	c.depth++
-	js.Walk(&codeTextCollector{c}, fn)
-	js.Walk(c, fn)
+	js.Walk(&codeTextCollector{c}, decl)
+	js.Walk(c, decl)
 	c.depth--
-	return fn, values, true
+	return decl, values, bare, true
 }
 
 func (c *codeText) link(v *js.Var, params map[string]*js.Var, page *js.VarArray) {
@@ -316,9 +327,10 @@ func textParts(expr js.IExpr, parts []textPart) []textPart {
 const valueName = "csm$value"
 
 // codeOf writes the parts as source code. A value inside a string of that code
-// is joined to the string. A value that is only part of a name makes the code
-// unknown.
-func codeOf(parts []textPart) (src []byte, values []js.IExpr, ok bool) {
+// is joined to the string, and bare is set for the others. A value that is only
+// part of a name makes the code unknown, and so does one that is called, used as
+// an object or assigned to, which only the name of something can be.
+func codeOf(parts []textPart) (src []byte, values []js.IExpr, bare []bool, ok bool) {
 	q := quoteState{}
 	afterValue := false
 	for _, part := range parts {
@@ -327,20 +339,20 @@ func codeOf(parts []textPart) (src []byte, values []js.IExpr, ok bool) {
 				continue
 			}
 			if bytes.Contains(part.chars, []byte(valueName)) {
-				return nil, nil, false
+				return nil, nil, nil, false
 			}
-			if afterValue && !q.quoted() && isNameByte(part.chars[0]) {
-				return nil, nil, false
+			if afterValue && !q.quoted() && (isNameByte(part.chars[0]) || usesName(part.chars)) {
+				return nil, nil, nil, false
 			}
 			q.advance(part.chars)
 			src, afterValue = append(src, part.chars...), false
 			continue
 		}
 		name := valueName + strconv.Itoa(len(values))
-		values = append(values, part.value)
+		values, bare = append(values, part.value), append(bare, !q.quoted())
 		switch {
 		case q.escaped:
-			return nil, nil, false
+			return nil, nil, nil, false
 		case q.quote == '`':
 			src = append(src, "${"+name+"}"...)
 		case q.quoted():
@@ -348,13 +360,21 @@ func codeOf(parts []textPart) (src []byte, values []js.IExpr, ok bool) {
 		case afterValue:
 			src = append(src, "+"+name...)
 		case len(src) != 0 && isNameByte(src[len(src)-1]):
-			return nil, nil, false
+			return nil, nil, nil, false
 		default:
 			src = append(src, name...)
 		}
 		afterValue = true
 	}
-	return src, values, true
+	return src, values, bare, true
+}
+
+// usesName reports whether the code after a value calls it, reads a property of
+// it or assigns to it.
+func usesName(code []byte) bool {
+	code = bytes.TrimLeft(code, " \t\r\n")
+	return len(code) != 0 && bytes.IndexByte([]byte("([.`"), code[0]) >= 0 ||
+		len(code) > 1 && code[0] == '=' && code[1] != '='
 }
 
 func isNameByte(c byte) bool {
@@ -488,6 +508,16 @@ func looksLikeCode(raw []byte) bool {
 // newWord finds a constructor that runs without brackets.
 var newWord = regexp.MustCompile(`\bnew\b`)
 
+// endsString reports whether the text of a string can end or change another
+// string that it is joined to inside of its quotes.
+func endsString(raw []byte) bool {
+	if len(raw) > 1 && (raw[0] == '"' || raw[0] == '\'') && raw[len(raw)-1] == raw[0] {
+		raw = raw[1 : len(raw)-1]
+	}
+	text := unescape(raw)
+	return bytes.ContainsAny(text, "'\"`\\\n\r") || bytes.Contains(text, []byte("${"))
+}
+
 func isGlobalNamed(expr js.IExpr, want string) bool {
 	v, ok := ungroupExpr(expr).(*js.Var)
 	if !ok {
@@ -530,14 +560,15 @@ func (t *codeTimers) unreadText(expr js.IExpr) bool {
 	}
 	switch e := expr.(type) {
 	case *js.LiteralExpr:
-		return e.TokenType == js.StringToken && looksLikeCode(e.Data)
+		return e.TokenType == js.StringToken && (looksLikeCode(e.Data) || t.quoted && endsString(e.Data))
 	case *js.TemplateExpr:
 		for i := range e.List {
-			if looksLikeCode(templateCooked(e.List[i].Value)) {
+			if text := templateCooked(e.List[i].Value); looksLikeCode(text) || t.quoted && endsString(text) {
 				return true
 			}
 		}
-		return e.Tag == nil && looksLikeCode(templateCooked(e.Tail))
+		text := templateCooked(e.Tail)
+		return e.Tag == nil && (looksLikeCode(text) || t.quoted && endsString(text))
 	case *js.CallExpr:
 		if v, ok := ungroupExpr(e.X).(*js.Var); ok {
 			name, _ := globalName(v)

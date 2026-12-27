@@ -240,6 +240,8 @@ func (a *analysis) staticMethod(st *state, c *callTarget, args []value) (value, 
 		return a.newArray(st, c.call, elems.value), true
 	case owner == "Object" && (c.prop == "values" || c.prop == "entries"):
 		return a.newArray(st, c.call, a.readField(st, arg, fieldKey{kind: fieldWild})), true
+	case owner == "Object" && c.prop == "keys" && a.timers.bare:
+		return value{host: hostText}, true
 	case owner == "Object" && c.prop == "assign" && len(args) != 0:
 		return a.objectAssign(st, args), true
 	case owner == "Object" && c.prop == "create" && len(arg.allocs) != 0:
