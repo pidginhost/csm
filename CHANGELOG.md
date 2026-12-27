@@ -57,6 +57,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - One account can no longer keep fixed phishing and exposed-file findings of other accounts listed with a file CSM cannot read.
 - Accounts with slow websites or many large archives can no longer stop the exposed-file check for other accounts.
 - `csm virtual-patch` now names the sites and files it could not check and exits with an error, instead of reporting a finished scan.
+- The exposed-file check and `csm virtual-patch` now also cover wildcard subdomains that have their own document root.
 
 ### Changed
 

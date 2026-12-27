@@ -75,7 +75,7 @@ func loadExposureVhostIndex() exposureVhostIndex {
 	if err != nil {
 		return index
 	}
-	vhosts, complete := parseUserdataDomainsChecked(string(content))
+	vhosts, complete := parseUserdataDomainsChecked(nameWildcardSites(content))
 	index.complete = complete
 	for _, vh := range vhosts {
 		host := probeHost(vh)

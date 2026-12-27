@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -31,6 +32,18 @@ import (
 var userdataDomainsPath = "/etc/userdatadomains"
 
 const cpanelInstallPath = "/usr/local/cpanel"
+
+// wildcardProbeLabel asks for a wildcard site by a name that no ordinary site has.
+// It is as long as "*.", so the longest valid name stays valid.
+const wildcardProbeLabel = "_."
+
+var wildcardRowRe = regexp.MustCompile(`(?m)^[ \t]*\*\.`)
+
+// nameWildcardSites gives the wildcard rows of the domain map a name that a
+// request can ask for. The parser skips them otherwise.
+func nameWildcardSites(content []byte) string {
+	return string(wildcardRowRe.ReplaceAll(content, []byte(wildcardProbeLabel)))
+}
 
 // Bounds so the deep scan stays cheap on a host with hundreds of docroots.
 const (
@@ -67,7 +80,7 @@ func CheckExposedFiles(ctx context.Context, cfg *config.Config, st *state.Store)
 		return nil
 	}
 	// A row without a serving address holds back only its own document root.
-	vhosts, complete := parseUserdataDomainRootsChecked(string(content))
+	vhosts, complete := parseUserdataDomainRootsChecked(nameWildcardSites(content))
 	if !complete {
 		markMapIncomplete()
 	}
@@ -177,8 +190,9 @@ func vhostMapFailureIsIncomplete(readErr error) bool {
 
 // dedupVhostsByDocroot keeps one vhost per docroot (multiple domains -- www,
 // parked -- can share a docroot; one probe host is enough). Prefer a vhost with
-// a usable serving IP, then a real main/addon/subdomain over a parked alias,
-// since parked domains commonly redirect and cannot confirm an exposure.
+// a usable serving IP, then a real main/addon/subdomain over a parked alias
+// or a wildcard, since parked domains commonly redirect and cannot confirm an
+// exposure.
 func dedupVhostsByDocroot(vhosts []vhost) []vhost {
 	chosen := make(map[string]int, len(vhosts))
 	out := vhosts[:0:0]
@@ -206,6 +220,9 @@ func betterProbeVhost(candidate, current vhost) bool {
 }
 
 func preferredProbeVhost(vh vhost) bool {
+	if strings.HasPrefix(vh.domain, wildcardProbeLabel) {
+		return false
+	}
 	switch strings.ToLower(strings.TrimSpace(vh.typ)) {
 	case "main", "addon", "sub":
 		return true

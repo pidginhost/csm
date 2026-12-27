@@ -762,6 +762,9 @@ func TestExposureScanByHandNamesWhatItLeftOut(t *testing.T) {
 		"no address": {func(t *testing.T, h *exposureHost) {
 			h.addSite(t, "carol", "")
 		}, []string{"carol/public_html"}},
+		"wildcard without an address": {func(t *testing.T, h *exposureHost) {
+			h.addVhost(t, "alice", "*.alice", "alice/wild", "")
+		}, []string{"alice/wild"}},
 		"no answer": {func(t *testing.T, h *exposureHost) {
 			delete(h.answers, "alice.example.com/dir/a.sql")
 		}, []string{"alice/public_html/dir/a.sql"}},
@@ -798,6 +801,60 @@ func TestExposureScanByHandNamesWhatItLeftOut(t *testing.T) {
 				t.Errorf("left out %q, want %q", left, want)
 			}
 		})
+	}
+}
+
+// A wildcard subdomain is a site of its own when it has its own document root.
+func TestExposureScanCoversWildcardSites(t *testing.T) {
+	h := newExposureHost(t)
+	h.addVhost(t, "alice", "*.alice", "alice/wild", "192.0.2.10:443")
+	mustWrite(t, h.path("alice/wild/backup.sql"), "-- dump")
+	const page = "_.alice.example.com/backup.sql"
+	h.answers[page] = servedProbe
+	found, left := ScanExposedFiles(t.Context(), &config.Config{})
+	if len(found) != 1 || found[0].FilePath != h.path("alice/wild/backup.sql") || len(left) != 0 {
+		t.Fatalf("found %+v, left out %q", found, left)
+	}
+	for _, tc := range []struct {
+		answer   probeResult
+		resolved bool
+	}{{servedProbe, false}, {blockedProbe, true}} {
+		h.answers[page] = tc.answer
+		got := verifyExposedFile(VerifyInput{Check: found[0].Check, Message: found[0].Message, Path: found[0].FilePath})
+		if !got.Checked || got.Resolved != tc.resolved {
+			t.Errorf("verify after HTTP %d = %+v", tc.answer.status, got)
+		}
+	}
+	delete(h.answers, page)
+	if _, left = ScanExposedFiles(t.Context(), &config.Config{}); !slices.Equal(left, []string{h.path("alice/wild/backup.sql")}) {
+		t.Errorf("left out %q without an answer", left)
+	}
+}
+
+// An account must not damage the map for everyone with a name of full length.
+func TestLongestWildcardNameKeepsTheMapWhole(t *testing.T) {
+	h := newExposureHost(t)
+	name := "*." + strings.Repeat("a", 253-len("*..example.com"))
+	h.addVhost(t, "alice", name, "alice/wild", "192.0.2.10:443")
+	if _, left := ScanExposedFiles(t.Context(), &config.Config{}); len(left) != 0 {
+		t.Errorf("left out %q", left)
+	}
+	if !loadExposureVhostIndex().complete {
+		t.Error("no finding of any account can be checked again")
+	}
+}
+
+// Most wildcards share the main document root. The site keeps its own name.
+func TestExposureScanAsksSharedRootByItsOwnName(t *testing.T) {
+	h := newExposureHost(t)
+	mustWrite(t, h.path("userdatadomains"), "")
+	h.addVhost(t, "alice", "*.alice", "alice/public_html", "192.0.2.10:443")
+	h.addSite(t, "alice", "192.0.2.10:443")
+	mustWrite(t, h.path("alice/public_html/backup.sql"), "-- dump")
+	h.answers["alice.example.com/backup.sql"] = servedProbe
+	found, left := ScanExposedFiles(t.Context(), &config.Config{})
+	if len(found) != 1 || found[0].Domain != "alice.example.com" || len(left) != 0 || len(h.probes) != 1 {
+		t.Errorf("found %+v, left out %q, asked %v", found, left, h.probes)
 	}
 }
 

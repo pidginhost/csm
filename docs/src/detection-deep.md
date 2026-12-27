@@ -224,6 +224,7 @@ The scan goes at most `thresholds.exposed_file_scan_depth` directories deep (def
 CSM reports a candidate only after a reachability probe confirms that the server serves it.
 
 - The probe is pinned to the vhost's configured serving IP. It keeps the domain for HTTP Host and TLS SNI, and bypasses DNS and front-end proxies.
+- A wildcard subdomain with its own document root is asked for as `_.<domain>`, and findings show that address.
 - The probe is headers-only. It reads status and content type, never the file body.
 - HTTP 200 or 206 with a non-executed body confirms the exposure.
 - Files the server already blocks (403) are never flagged.
