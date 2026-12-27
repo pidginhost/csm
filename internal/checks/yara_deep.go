@@ -681,7 +681,9 @@ func (w *yaraDeepWalk) scanFile(path string, info os.FileInfo, lstatErr error) {
 		return
 	}
 	for _, match := range matches {
-		w.findings = append(w.findings, scheduledYARAFinding(match, path, data, contentSHA256))
+		f := scheduledYARAFinding(match, path, data, contentSHA256)
+		BindYARAResponse(&f, scan.info, data)
+		w.findings = append(w.findings, f)
 	}
 }
 

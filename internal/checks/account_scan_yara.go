@@ -285,7 +285,7 @@ func scanAccountYARAFile(ctx context.Context, backend yara.Backend, gaps *yaraGa
 	contentSHA256 := fmt.Sprintf("%x", sha256.Sum256(data))
 	findings := make([]alert.Finding, 0, len(matches))
 	for _, match := range matches {
-		findings = append(findings, alert.Finding{
+		f := alert.Finding{
 			Severity:      yaraMatchSeverity(match.Meta["severity"]),
 			Check:         "yara_match_scheduled",
 			Message:       fmt.Sprintf("YARA rule match [%s]: %s", match.RuleName, path),
@@ -296,7 +296,9 @@ func scanAccountYARAFile(ctx context.Context, backend yara.Backend, gaps *yaraGa
 
 			ScanFileIdentity:  accountContentIdentity(ctx, info, contentSHA256),
 			RuleMayQuarantine: yaraRuleMayAct(match),
-		})
+		}
+		BindYARAResponse(&f, info, data)
+		findings = append(findings, f)
 	}
 	return findings
 }

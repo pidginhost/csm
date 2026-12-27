@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/corpusgate"
 	"github.com/pidginhost/csm/internal/yara"
 )
@@ -72,9 +73,10 @@ func TestYARAResponseAgainstCleanCorpus(t *testing.T) {
 					return err
 				}
 				for _, m := range matches {
-					f := scheduledYARAFinding(m, path, nil, "")
+					f := scheduledYARAFinding(m, path, window, hashBytes(data))
 					if f.RuleMayQuarantine {
-						acts[m.RuleName] = acts[m.RuleName] || realtimeMatchAt(f, path, window, nil)
+						BindYARAResponse(&f, info, window)
+						acts[m.RuleName] = acts[m.RuleName] || f.RuleMayQuarantine
 					}
 				}
 			}
@@ -102,4 +104,55 @@ func TestYARAResponseAgainstCleanCorpus(t *testing.T) {
 		t.Fatalf("only %d files scanned, want at least 100", report.Scanned)
 	}
 	t.Logf("scanned %d files; accepted rules that matched without the content proof: %v", report.Scanned, unproven)
+}
+
+func TestYARAResponseLeavesInertMatches(t *testing.T) {
+	scanner, _ := shippedRules(t)
+	const sample = "<?php system($_GET['c']); ?>"
+	for name, body := range map[string]string{
+		"export.sql":        "INSERT INTO samples VALUES ('" + sample + "');",
+		"archive.php.bak":   sample,
+		"mail.eml":          "Subject: PHP samples\n\n" + sample,
+		"manual.md":         "Example\n" + sample,
+		"examples.phar":     `<?php __halt_compiler(); ?>` + "\x00" + `O:31:"GuzzleHttp\Cookie\FileCookieJar" O:27:"GuzzleHttp\Cookie\SetCookie"` + sample,
+		"picture.gif":       "GIF89a" + sample,
+		"tool":              "\x7fELF\x00" + sample,
+		"signatures.php":    "<?php $pattern = \"eval(base64_decode(\";",
+		"documentation.php": "<?php /* " + sample + " */",
+		"halt.php":          "<?php __halt_compiler(); " + sample,
+		"diagnostics.php": `<?php
+ function_exists('shell_exec'); function_exists('exec'); function_exists('system'); function_exists('popen');
+ echo "Example: ini_get('disable_functions')";`,
+		"status.php": `<?php
+ function_exists('shell_exec'); function_exists('exec'); function_exists('system'); function_exists('popen');
+ echo ini_get('disable_functions');`,
+		"loader.php": "<?php // eval(base64_decode(\n echo 1;",
+	} {
+		t.Run(name, func(t *testing.T) {
+			data := append([]byte(body+"\n"), makeHighEntropyContent(t, 4096)...)
+			if name == "examples.phar" {
+				data = append(data, "GBMB"...)
+			}
+			root, _ := redirectQuarantineForFullScan(t)
+			path := filepath.Join(root, name)
+			writeYARATarget(t, path, data)
+			matches, err := yara.ScanBytesChecked(scanner, path, data)
+			if err != nil || len(matches) == 0 {
+				t.Fatalf("need a real match: %v", err)
+			}
+			cfg := yaraResponseConfig(t)
+			for _, m := range matches {
+				f := testYARAFinding(t, m, path, data, hashBytes(data))
+				if f.RuleMayQuarantine {
+					t.Fatalf("%s allowed inert content", m.RuleName)
+				}
+				if actions := AutoQuarantineFiles(cfg, []alert.Finding{f}); len(actions) != 0 || !exists(path) {
+					t.Fatalf("%s acted on inert content", m.RuleName)
+				}
+				if result, _ := (SiteTarget{}).QuarantineFindingFile(f); result.Success || !exists(path) {
+					t.Fatalf("full scan moved file for %s", m.RuleName)
+				}
+			}
+		})
+	}
 }

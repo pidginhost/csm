@@ -99,6 +99,9 @@ func (s SiteTarget) QuarantineFindingFile(f alert.Finding) (RemediationResult, b
 	}
 	// The package lookup may take time. Verify the file after it returns.
 	shouldClean := ShouldCleanInsteadOfQuarantine(f.FilePath)
+	if yaraMatchChecks[f.Check] && !yaraCurrentTarget(f, info) {
+		return RemediationResult{Refused: true, Error: changedSinceScan}, true
+	}
 	// Only a file outside the fix roots has a site here.
 	if site != nil && f.ScanFileIdentity != "" {
 		// Refresh the times for the recovery record. Compare the digest on

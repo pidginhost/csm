@@ -557,7 +557,7 @@ Two kinds of Critical realtime PHP finding are sent for a file response immediat
 
 For these findings and for whole-file malware the cleaner identifies, CSM requests an exclusive Linux lease. CSM can still quarantine a file in use when it can verify its contents. It refuses to move a replacement at the same path.
 
-A YARA match can quarantine a file by itself when the matching rule ships with CSM and passes the same bar as a realtime signature. This applies to realtime detection, scheduled scans and `csm scan --full --quarantine`. See [YARA matches that act on a file](signatures.md#yara-matches-that-act-on-a-file).
+A shipped YARA match also needs evidence of executable malware in the bytes that matched. This applies to realtime detection, scheduled scans and `csm scan --full --quarantine`. See [YARA matches that act on a file](signatures.md#yara-matches-that-act-on-a-file).
 
 These matches stay for review and are never moved automatically: comment-only matches, URL-only droppers, filename-only checks, tail-window matches and all other YARA matches.
 
@@ -899,7 +899,7 @@ Files:
 
 - Quarantined files keep their full metadata for restoration.
 - Every regular file is copied from its verified open descriptor into a private quarantine copy before the detected name is removed. Other hard links are reported after removal. A file swapped into the detected path is reported as a refused remediation: the captured copy is kept as evidence and the replacement is left untouched.
-- Quarantine for a realtime signature or a YARA match needs high confidence: a critical rule, category `webshell` or `dropper`, a file of at least 512 bytes, and either Shannon entropy of 5.5 or more, or hex density over 20% with an obfuscated-execution signal. This keeps legitimate WordPress plugins out of quarantine.
+- Quarantine for a realtime signature or a YARA match needs high confidence: a critical rule, category `webshell` or `dropper`, a file of at least 512 bytes, and either Shannon entropy of 5.5 or more, or hex density over 20% with an obfuscated-execution signal. YARA matches also need [evidence of executable malware](signatures.md#yara-matches-that-act-on-a-file).
 
 Alerts:
 

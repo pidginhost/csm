@@ -261,6 +261,11 @@ func AutoQuarantineFiles(cfg *config.Config, findings []alert.Finding) []alert.F
 	}
 	var actions []alert.Finding
 	seen := make(map[string]bool)
+	for _, f := range findings {
+		if f.AutoFileResponseEvaluated && f.FilePath != "" && (yaraMatchChecks[f.Check] || f.Check == "signature_match_realtime") {
+			seen[filepath.Clean(f.FilePath)] = true
+		}
+	}
 	for i, f := range findings {
 		if f.AutoFileResponseEvaluated || !autoQuarantineChecks[f.Check] || f.Severity != alert.Critical {
 			continue
@@ -293,6 +298,9 @@ func AutoQuarantineFiles(cfg *config.Config, findings []alert.Finding) []alert.F
 			continue
 		}
 		if f.FileResponseIdentity != "" && f.FileResponseIdentity != fileResponseIdentity(info) {
+			if yaraMatchChecks[f.Check] {
+				continue
+			}
 			if _, critical := scheduledPHPFinding(path); !critical {
 				continue
 			}
@@ -910,7 +918,7 @@ func InlineQuarantineGatedIdentified(cfg *config.Config, f *alert.Finding, path 
 	}
 	info, ok := inlineQuarantineInfo(*f, path, data, scanned)
 	// Without a digest to compare, a YARA match would only use up an attempt.
-	if !ok || yaraMatchChecks[f.Check] && (f.ContentSHA256 == "" || !CanFingerprintContent(info.Size())) {
+	if !ok || yaraMatchChecks[f.Check] && (path != f.FilePath || !yaraSameTarget(*f, info) || f.ContentSHA256 == "" || !CanFingerprintContent(info.Size())) {
 		return "", false, nil
 	}
 	return inlineQuarantineGatedWithInfoFD(cfg, f, path, info, -1, func() (judgedContent, error) {
@@ -1040,7 +1048,7 @@ func signatureContent(f alert.Finding, path string, info os.FileInfo, data []byt
 	}
 	// A YARA rule judged the whole file or a part of it. Without the digest
 	// of that file nothing says these are the same bytes.
-	if yaraMatchChecks[f.Check] && (identity == "" || identity != contentIdentity(info, f.ContentSHA256)) {
+	if yaraMatchChecks[f.Check] && (path != f.FilePath || !yaraCurrentTarget(f, info) || identity == "" || identity != contentIdentity(info, f.ContentSHA256)) {
 		return judgedContent{}, refuseFileResponse(errChangedSinceScan)
 	}
 	if data == nil {

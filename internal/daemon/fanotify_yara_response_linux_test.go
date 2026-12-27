@@ -121,6 +121,7 @@ func TestRealtimeYARAMatchIsQuarantined(t *testing.T) {
 			useYARARules(t, tt.match)
 			path := filepath.Join(root, "kit.php")
 			content := variedText(tt.size)
+			copy(content, "<?php system($_GET['c']); //")
 			if err := os.WriteFile(path, content, 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -143,6 +144,7 @@ func TestRealtimeYARALeavesReplacedFile(t *testing.T) {
 	useYARARules(t, yaraRule("accepted", "critical", "webshell", true))
 	path := filepath.Join(root, "kit.php")
 	content := variedText(8192)
+	copy(content, "<?php system($_GET['c']); //")
 	if err := os.WriteFile(path, content[:4096], 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -171,12 +173,12 @@ func TestRealtimeYARADoesNotRepeatSignatureAttempt(t *testing.T) {
 		return "", false, nil
 	}
 	path := filepath.Join(root, "kit.php")
-	content := append([]byte("<?php EVIL_MARKER_C "), variedText(4096)...)
+	content := append([]byte("<?php system($_GET['c']); // EVIL_MARKER_C "), variedText(4096)...)
 	if err := os.WriteFile(path, content, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	got := scanEvent(t, fm, path, content, 32<<10)
-	if attempts != 1 || len(got) != 2 || !got[1].AutoFileResponseEvaluated {
+	if attempts != 1 || len(got) != 2 || !got[1].RuleMayQuarantine || !got[1].AutoFileResponseEvaluated {
 		t.Fatalf("%d attempts, findings %+v", attempts, got)
 	}
 }
@@ -203,5 +205,52 @@ func TestRealtimeYARACleansPluginFileInPlace(t *testing.T) {
 	now, err := os.ReadFile(path)
 	if err != nil || bytes.Contains(now, []byte("@include")) || !bytes.Contains(now, []byte("Plugin Name")) {
 		t.Fatalf("the plugin file was not cleaned in place: %v", err)
+	}
+}
+
+func TestDispatchYARAResponseBeforePHPEscalation(t *testing.T) {
+	for queued, live := range []bool{true, false} {
+		fm, root := quarantineMonitor(t)
+		useYARARules(t, yaraRule("webshell_generic_passthru", "critical", "webshell", live))
+		t.Cleanup(checks.SetQuarantineFixRootsForTest([]string{root}))
+		path := filepath.Join(root, "wp-content", "plugins", "example", "example.php")
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		data := []byte("<?php\n@include(\"/tmp/.x.php\");\n/* Plugin Name: Example " + string(variedText(4096)) + " */\necho 'ok';\n")
+		if err := os.WriteFile(path, data, 0644); err != nil {
+			t.Fatal(err)
+		}
+		rows := scanEvent(t, fm, path, data, 32<<10)
+		if len(rows) != 1 {
+			t.Fatalf("got %d rows", len(rows))
+		}
+		rows = append(rows, alert.Finding{Check: "obfuscated_php_realtime", FilePath: path, Severity: alert.Critical})
+		d := openRepeatDaemon(t, fm.cfg)
+		d.dispatchBatch(rows)
+		now, err := os.ReadFile(path)
+		if err != nil || bytes.Equal(now, data) == live || len(d.phpEscalations) != queued {
+			t.Fatalf("live=%t changed=%t queued=%d err=%v", live, !bytes.Equal(now, data), len(d.phpEscalations), err)
+		}
+	}
+}
+
+func TestRealtimeYARAReviewCannotBorrowProofFromTail(t *testing.T) {
+	fm, root := quarantineMonitor(t)
+	useYARARules(t, yaraRule("webshell_generic_passthru", "critical", "webshell", true))
+	path := filepath.Join(root, "kit.php")
+	data := append([]byte("<?php system($_GET['c']); //"+strings.Repeat("x", 1024)), variedText(65536)...)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rows := scanEvent(t, fm, path, data, 1024)
+	if len(rows) != 1 || rows[0].Check != "yara_match_realtime" {
+		t.Fatalf("want one finding, got %d", len(rows))
+	}
+	if actions := checks.AutoQuarantineFiles(fm.cfg, rows); len(actions) != 0 || rows[0].AutoFileResponseEvaluated {
+		t.Fatalf("got %d actions from an unproven window", len(actions))
+	}
+	if now, err := os.ReadFile(path); err != nil || !bytes.Equal(now, data) {
+		t.Fatalf("file changed: %v", err)
 	}
 }

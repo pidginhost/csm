@@ -309,13 +309,20 @@ func TestScanQuarantineOfYARAMatchRespectsSiteOwner(t *testing.T) {
 		{"srv/other", 0, "", "CSM knows no owner for this site"},
 	} {
 		h := newAccountSiteHost(t)
-		h.put(t, tc.site+"/kit.dat", string(makeHighEntropyContent(t, 2048)))
+		h.put(t, tc.site+"/kit.php", string(yaraScript(t, 2048)))
 		if tc.uid != 0 {
 			h.own(tc.uid, tc.site)
 		}
 		h.declare(t, tc.site)
 		yara.SetActive(fixedYARABackend{acceptedYARAMatch()})
-		h.wantMoved(t, h.siteFinding(t, h.scan(context.Background(), tc.account), tc.site+"/kit.dat"), tc.refusal)
+		rows := h.scan(context.Background(), tc.account)
+		i := slices.IndexFunc(rows, func(f alert.Finding) bool {
+			return f.FilePath == h.p(tc.site+"/kit.php") && f.Check == "yara_match_scheduled" && f.RuleMayQuarantine
+		})
+		if i < 0 {
+			t.Fatal("missing eligible YARA match")
+		}
+		h.wantMoved(t, rows[i], tc.refusal)
 	}
 }
 

@@ -1,8 +1,6 @@
 package checks
 
 import (
-	"os"
-
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/state"
@@ -55,7 +53,7 @@ func StrongestYARAMatch(matches []yara.Match) (best yara.Match, severity alert.S
 // realtime path before they reach the store. Rules that cannot be read could
 // name this file, so they stop the response.
 func yaraMatchMayAct(cfg *config.Config, f alert.Finding) bool {
-	if !f.RuleMayQuarantine || f.Severity != alert.Critical {
+	if !f.RuleMayQuarantine || f.Severity != alert.Critical || f.ScanCarryForward || f.ScanQuarantineRefusal != "" || f.FilePath == "" || ignoredPath(cfg, f.FilePath) {
 		return false
 	}
 	suppressed, err := state.SuppressedAt(cfg.StatePath, f)
@@ -67,7 +65,7 @@ func yaraMatchMayAct(cfg *config.Config, f alert.Finding) bool {
 // the file stays open to the other detectors.
 func yaraMatchConfirmed(f alert.Finding, path string) bool {
 	info, err := osFS.Lstat(path)
-	if err != nil || info.Mode()&os.ModeSymlink != 0 {
+	if err != nil || !info.Mode().IsRegular() || !yaraSameTarget(f, info) {
 		return false
 	}
 	_, err = signatureContent(f, path, info, nil)

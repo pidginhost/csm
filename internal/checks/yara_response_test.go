@@ -18,6 +18,24 @@ func acceptedYARAMatch() yara.Match {
 	return yara.Match{RuleName: "webshell_test", Shipped: true, Meta: map[string]string{"severity": "critical", "category": "webshell"}}
 }
 
+func yaraScript(t *testing.T, size int) []byte {
+	t.Helper()
+	data := makeHighEntropyContent(t, size)
+	copy(data, "<?php system($_GET['c']); //")
+	return data
+}
+
+func testYARAFinding(t *testing.T, m yara.Match, path string, data []byte, digest string) alert.Finding {
+	t.Helper()
+	f := scheduledYARAFinding(m, path, data, digest)
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	BindYARAResponse(&f, info, data)
+	return f
+}
+
 func yaraResponseConfig(t *testing.T) *config.Config {
 	t.Helper()
 	cfg := &config.Config{StatePath: t.TempDir()}
@@ -58,17 +76,17 @@ var belowBar = map[string]func(*yara.Match){
 }
 
 func TestScheduledYARAMatchMovesOnlyAcceptedRules(t *testing.T) {
-	payload := makeHighEntropyContent(t, 2048)
+	payload := yaraScript(t, 2048)
 	setup := func(t *testing.T) (string, *config.Config) {
 		root, _ := redirectQuarantineForFullScan(t)
-		path := filepath.Join(root, "public_html", "kit.dat")
+		path := filepath.Join(root, "public_html", "kit.php")
 		writeYARATarget(t, path, payload)
 		return path, yaraResponseConfig(t)
 	}
 
 	t.Run("accepted", func(t *testing.T) {
 		path, cfg := setup(t)
-		findings := []alert.Finding{scheduledYARAFinding(acceptedYARAMatch(), path, payload, hashBytes(payload))}
+		findings := []alert.Finding{testYARAFinding(t, acceptedYARAMatch(), path, payload, hashBytes(payload))}
 		actions := AutoQuarantineFiles(cfg, findings)
 		if exists(path) || len(actions) != 1 || actions[0].RemediationStatus != "quarantined" {
 			t.Fatalf("file still there = %v, actions = %+v", exists(path), actions)
@@ -82,7 +100,7 @@ func TestScheduledYARAMatchMovesOnlyAcceptedRules(t *testing.T) {
 			path, cfg := setup(t)
 			m := acceptedYARAMatch()
 			change(&m)
-			findings := []alert.Finding{scheduledYARAFinding(m, path, payload, hashBytes(payload))}
+			findings := []alert.Finding{testYARAFinding(t, m, path, payload, hashBytes(payload))}
 			// The text of a finding must not raise it over the bar.
 			findings[0].Details += "\nCategory: webshell"
 			actions := AutoQuarantineFiles(cfg, findings)
@@ -100,7 +118,7 @@ func TestScheduledYARAMatchMovesOnlyAcceptedRules(t *testing.T) {
 }
 
 func TestYARAMatchNeedsProofAndScannedContent(t *testing.T) {
-	random := makeHighEntropyContent(t, 4096)
+	random := yaraScript(t, 4096)
 	plain := []byte("<?php /* " + strings.Repeat("a", 2048) + " */ system($_GET['c']);")
 	tests := map[string]struct {
 		scanned, now []byte
@@ -136,7 +154,7 @@ func TestYARAMatchNeedsProofAndScannedContent(t *testing.T) {
 				tt.plant(t, path)
 			}
 			cfg := yaraResponseConfig(t)
-			f := scheduledYARAFinding(acceptedYARAMatch(), path, tt.scanned, hashBytes(tt.scanned))
+			f := testYARAFinding(t, acceptedYARAMatch(), path, tt.scanned, hashBytes(tt.scanned))
 			findings := []alert.Finding{f}
 			if actions := AutoQuarantineFiles(cfg, findings); len(actions) != 0 || !exists(path) {
 				t.Errorf("batch acted: %+v", actions)
@@ -159,11 +177,11 @@ func TestYARAMatchNeedsProofAndScannedContent(t *testing.T) {
 // A finding without the digest of the whole file proves nothing about it.
 func TestYARAMatchWithoutDigestDoesNotAct(t *testing.T) {
 	root, _ := redirectQuarantineForFullScan(t)
-	payload := makeHighEntropyContent(t, 2048)
+	payload := yaraScript(t, 2048)
 	path := filepath.Join(root, "kit.php")
 	writeYARATarget(t, path, payload)
 	cfg := yaraResponseConfig(t)
-	f := scheduledYARAFinding(acceptedYARAMatch(), path, payload, "")
+	f := testYARAFinding(t, acceptedYARAMatch(), path, payload, "")
 	AutoQuarantineFiles(cfg, []alert.Finding{f})
 	SiteTarget{}.QuarantineFindingFile(f)
 	f.Check = "yara_match_realtime"
@@ -178,7 +196,7 @@ func TestYARAMatchWithoutDigestDoesNotAct(t *testing.T) {
 }
 
 func TestYARAMatchHonoursPolicyAndSuppressions(t *testing.T) {
-	payload := makeHighEntropyContent(t, 2048)
+	payload := yaraScript(t, 2048)
 	tests := map[string]func(t *testing.T, cfg *config.Config, path string){
 		"quarantine off": func(_ *testing.T, cfg *config.Config, _ string) { cfg.AutoResponse.QuarantineFiles = false },
 		"response off":   func(_ *testing.T, cfg *config.Config, _ string) { cfg.AutoResponse.Enabled = false },
@@ -209,7 +227,7 @@ func TestYARAMatchHonoursPolicyAndSuppressions(t *testing.T) {
 			writeYARATarget(t, path, payload)
 			cfg := yaraResponseConfig(t)
 			set(t, cfg, path)
-			f := scheduledYARAFinding(acceptedYARAMatch(), path, payload, hashBytes(payload))
+			f := testYARAFinding(t, acceptedYARAMatch(), path, payload, hashBytes(payload))
 			if actions := AutoQuarantineFiles(cfg, []alert.Finding{f}); len(actions) != 0 || !exists(path) {
 				t.Errorf("batch acted: %+v", actions)
 			}
@@ -232,7 +250,7 @@ func TestYARAMatchCleansPluginFileInPlace(t *testing.T) {
 				file := filepath.Join(root, "public_html", filepath.FromSlash(dir), "example.php")
 				writeYARATarget(t, file, content)
 				cfg := yaraResponseConfig(t)
-				f := scheduledYARAFinding(acceptedYARAMatch(), file, content, hashBytes(content))
+				f := testYARAFinding(t, acceptedYARAMatch(), file, content, hashBytes(content))
 				if path == "batch" {
 					f.Check = "yara_match_realtime"
 					if _, ok, _ := InlineQuarantineGatedIdentified(cfg, &f, file, content, nil); ok || f.AutoFileResponseEvaluated {
@@ -262,10 +280,10 @@ func TestYARAMatchCleansPluginFileInPlace(t *testing.T) {
 
 func TestInlineYARAMatchMovesAcceptedRule(t *testing.T) {
 	root, _ := redirectQuarantineForFullScan(t)
-	payload := makeHighEntropyContent(t, 2048)
+	payload := yaraScript(t, 2048)
 	path := filepath.Join(root, "kit.php")
 	writeYARATarget(t, path, payload)
-	f := scheduledYARAFinding(acceptedYARAMatch(), path, payload, hashBytes(payload))
+	f := testYARAFinding(t, acceptedYARAMatch(), path, payload, hashBytes(payload))
 	f.Check = "yara_match_realtime"
 	qPath, ok, _ := InlineQuarantineGatedIdentified(yaraResponseConfig(t), &f, path, payload, nil)
 	if !ok || exists(path) || !exists(qPath) || !f.AutoFileResponseEvaluated {
@@ -279,8 +297,8 @@ func TestFullScanYARAFindingIsQuarantined(t *testing.T) {
 	withAccountHomeRoots(t, root)
 	_, _ = redirectQuarantineForFullScan(t)
 	fixQuarantineAllowedRoots = []string{root}
-	payload := makeHighEntropyContent(t, 2048)
-	bad := writeYARADeepFile(t, root, "alice/public_html/uploads/kit.dat", string(payload))
+	payload := yaraScript(t, 2048)
+	bad := writeYARADeepFile(t, root, "alice/public_html/uploads/kit.php", string(payload))
 	yara.SetActive(fixedYARABackend{acceptedYARAMatch()})
 	t.Cleanup(func() { yara.SetActive(nil) })
 	cfg := &config.Config{StatePath: t.TempDir()}
@@ -358,4 +376,27 @@ func TestStrongestYARAMatch(t *testing.T) {
 			t.Errorf("got %s %v %v %v, want %+v", m.RuleName, severity, may, others, tt)
 		}
 	}
+}
+
+// File quarantine uses its own policy even when firewall changes are a dry
+// run. Inline and scheduled matches share the same per-account reservation.
+func TestYARAResponseSharesAccountBudget(t *testing.T) {
+	cfg, homes := fileResponseFixture(t, "  dry_run: true\n  max_file_actions_per_hour: 10\n  max_file_actions_per_account_per_hour: 1\n")
+	data := yaraScript(t, 2048)
+	finding := func(account, name string) alert.Finding {
+		path := responseFile(t, homes, account, name, data).FilePath
+		return testYARAFinding(t, acceptedYARAMatch(), path, data, hashBytes(data))
+	}
+	first := finding("alice", "first.php")
+	first.Check = "yara_match_realtime"
+	if _, moved, _ := InlineQuarantineGatedIdentified(cfg, &first, first.FilePath, data, nil); !moved {
+		t.Fatal("inline response did not use the first slot")
+	}
+	second := finding("alice", "second.php")
+	other := finding("bob", "first.php")
+	actions := AutoQuarantineFiles(cfg, []alert.Finding{second, other})
+	if responsePauses(actions) != 1 || len(actions) != 2 || exists(other.FilePath) {
+		t.Fatalf("got %d actions, %d pauses, other account still present=%t", len(actions), responsePauses(actions), exists(other.FilePath))
+	}
+	assertResponseFile(t, second.FilePath, data)
 }

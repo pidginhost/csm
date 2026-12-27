@@ -3,6 +3,8 @@
 package yara
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	csm "github.com/pidginhost/csm"
@@ -38,5 +40,25 @@ func TestScannerMarksOnlyShippedRules(t *testing.T) {
 	})
 	if _, err := NewScanner(dup); err == nil {
 		t.Fatal("a second rule with a shipped name compiled")
+	}
+}
+
+func TestScannerIncludesCannotAddShippedRules(t *testing.T) {
+	dir := writeRulesDir(t, map[string]string{"malware.yar": csm.ShippedYARARules})
+	t.Chdir(dir)
+	path := "extra.inc"
+	if err := os.WriteFile(path, []byte("rule extra { condition: true }"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "local.yar"), []byte("include \""+path+"\""), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := NewScanner(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	matches, err := s.ScanBytesChecked([]byte("text"))
+	if err != nil || len(matches) != 1 || matches[0].RuleName != "extra" || matches[0].Shipped {
+		t.Fatalf("unexpected included rule: %v, %v", matches, err)
 	}
 }
