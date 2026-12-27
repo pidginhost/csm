@@ -15,7 +15,7 @@ An attacker who can execute code in the daemon gains its root privileges within 
 
 Some work already runs outside the root daemon:
 
-- Unprivileged workers run PHP taint analysis and list zip entries. When email AV is enabled, mail workers extract attachments without root privileges.
+- Unprivileged workers run PHP taint analysis, list zip entries and split PHP archives. When email AV is enabled, mail workers extract attachments without root privileges.
 - Unprivileged workers parse downloaded address lists, threat feeds, central lists, rule updates and the replies of reputation and RDAP services. GeoIP databases are still parsed as root.
 - By default, unprivileged workers compile YARA-X rules and run scans. Setting `signatures.yara_worker_enabled: false` runs YARA-X in the root daemon.
 - The mail forward guard executes a fixed helper subcommand of the same binary.

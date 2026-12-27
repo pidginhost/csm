@@ -13,6 +13,7 @@ import (
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/contenttype"
+	"github.com/pidginhost/csm/internal/phar"
 	"github.com/pidginhost/csm/internal/safepath"
 	"github.com/pidginhost/csm/internal/signatures"
 	"github.com/pidginhost/csm/internal/state"
@@ -289,7 +290,7 @@ func scanAccountYARAFile(backend yara.Backend, gaps *yaraGapCollector, dir *safe
 			Severity:      yaraMatchSeverity(match.Meta["severity"]),
 			Check:         "yara_match_scheduled",
 			Message:       fmt.Sprintf("YARA rule match [%s]: %s", match.RuleName, path),
-			Details:       fmt.Sprintf("Full account scan matched YARA rule %s", match.RuleName) + signatures.ReferencedPayloadDetail(data),
+			Details:       fmt.Sprintf("Full account scan matched YARA rule %s", match.RuleName) + phar.Detail(match.Part) + signatures.ReferencedPayloadDetail(data),
 			FilePath:      path,
 			ContentSHA256: contentSHA256,
 			DetectLogic:   ContentDetectionVersion(),

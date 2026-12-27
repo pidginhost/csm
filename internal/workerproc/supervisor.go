@@ -277,6 +277,19 @@ func (s *Supervisor) Call(ctx context.Context, req Frame, fds []*os.File, check 
 	return s.CallGuarded(ctx, req, fds, check, nil, nil)
 }
 
+// TryCall is Call for optional work that can fall back locally. It never
+// queues behind a request that already owns or is waiting for the worker.
+func (s *Supervisor) TryCall(ctx context.Context, req Frame, fds []*os.File, check Check) (Frame, []*os.File, error) {
+	if !s.mu.TryAcquire(1) {
+		return Frame{}, nil, errors.New("worker busy")
+	}
+	defer s.mu.Unlock()
+	work := s.health.begin()
+	defer work.finishCaller(true)
+	work.start()
+	return s.callLocked(ctx, req, fds, check, work)
+}
+
 // CallGuarded runs before and after under the same lock as Call. This lets
 // callers refuse inputs based on preceding requests, and record the result
 // before the next request checks that state. A before error refuses work

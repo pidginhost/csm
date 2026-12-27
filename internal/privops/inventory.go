@@ -332,7 +332,7 @@ var operations = []Op{
 		Writes:           []string{"systemd:transient units", "systemd:runtime slice CPU weights"},
 		DisableReason:    "disabled_checks only suppresses scheduled phishing checks and email_av.enabled: false stops the mail workers; requested account scans and startup cleanup remain",
 		Unsandboxed:      true,
-		WithoutPrivilege: "tenant zip archives are not checked for phishing kits, the phishing check reports itself incomplete, email attachments are handled as incomplete scans under email_av.fail_mode, and downloaded address lists, central lists, rule updates and reputation replies are refused",
+		WithoutPrivilege: "tenant zip archives are not checked for phishing kits, signature rules see a PHP archive as one piece, the phishing check reports itself incomplete, email attachments are handled as incomplete scans under email_av.fail_mode, and downloaded address lists, central lists, rule updates and reputation replies are refused",
 	},
 	{
 		ID:               "detect.phptaint_worker_memory",

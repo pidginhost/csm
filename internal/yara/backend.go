@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 
 	"github.com/pidginhost/csm/internal/contenttype"
+	"github.com/pidginhost/csm/internal/phar"
 )
 
 // Backend is the consumable scanning surface shared by the in-process
@@ -40,16 +43,44 @@ type CheckedFDScanner interface {
 	ScanFDChecked(f *os.File, size int64) ([]Match, error)
 }
 
+// PharScanner judges the parts of a PHP archive one by one, each match naming
+// its part, and with whole also the archive as one piece. A backend without it
+// gets the archive as one file.
+type PharScanner interface {
+	ScanPharChecked(data []byte, whole bool) ([]Match, error)
+}
+
+// PharFDScanner is PharScanner for an open file the backend reads itself.
+type PharFDScanner interface {
+	ScanPharFDChecked(f *os.File, size int64) ([]Match, error)
+}
+
 // ScanFileDescriptorChecked scans the first size bytes of f, failing closed:
 // a backend that cannot take the descriptor returns an error, never a clean
 // result. A backend without the capability (in-process YARA) gets the bytes.
-// No name goes with them, so the archive-by-name skip does not apply.
-func ScanFileDescriptorChecked(b Backend, f *os.File, size int64) ([]Match, error) {
+// The archive-by-name skip does not apply: name only tells a PHP archive.
+func ScanFileDescriptorChecked(b Backend, name string, f *os.File, size int64) ([]Match, error) {
 	if size <= 0 {
 		return nil, fmt.Errorf("yara: invalid part size: %d", size)
 	}
 	if b == nil {
 		return nil, errors.New("yara: backend unavailable")
+	}
+	named := phar.Named(name)
+	if !named && filepath.Ext(name) == "" && size >= 2 {
+		var head [2]byte
+		_, err := f.ReadAt(head[:], 0)
+		named = err == nil && string(head[:]) == "#!"
+	}
+	if named {
+		info, err := f.Stat()
+		if err != nil {
+			return nil, fmt.Errorf("yara: stat part: %w", err)
+		}
+		named = info.Size() == size
+	}
+	if ps, ok := b.(PharFDScanner); ok && named {
+		return ps.ScanPharFDChecked(f, size)
 	}
 	if fs, ok := b.(CheckedFDScanner); ok {
 		return fs.ScanFDChecked(f, size)
@@ -61,7 +92,10 @@ func ScanFileDescriptorChecked(b Backend, f *os.File, size int64) ([]Match, erro
 	if int64(len(data)) != size {
 		return nil, fmt.Errorf("yara: read part: got %d of %d bytes: %w", len(data), size, io.ErrUnexpectedEOF)
 	}
-	return ScanBytesChecked(b, "", data)
+	if !named {
+		name = ""
+	}
+	return scanBytesChecked(b, name, data, named && phar.Candidate(name, data), false)
 }
 
 // ScanBytesChecked scans data, read from the file called name, via b,
@@ -75,12 +109,33 @@ func ScanFileDescriptorChecked(b Backend, f *os.File, size int64) ([]Match, erro
 // trip rules with spurious tokens, so a file that is an archive by name and by
 // magic is left to the extraction-time scan. Magic alone is not enough -- PHP
 // executes past any leading bytes -- so an executable name is always scanned.
+//
+// A PHP archive is recognised here for the same reason: only a name that PHP
+// runs makes its members separate files.
 func ScanBytesChecked(b Backend, name string, data []byte) ([]Match, error) {
+	return scanBytesChecked(b, name, data, phar.Candidate(name, data), false)
+}
+
+// ScanSnapshotChecked scans data, the first of size bytes of the file at path
+// that is served as type ext. The start of a larger file has no complete list
+// to split it by. A page mapped to PHP can hold an archive and still be shown
+// as one page, so it is judged both ways. Only ext governs the archive skip.
+func ScanSnapshotChecked(b Backend, path, ext string, data []byte, size int64) ([]Match, error) {
+	original := filepath.Ext(path)
+	name := strings.TrimSuffix(path, original) + ext
+	served, stored := phar.Candidate(name, data), phar.Candidate(path, data)
+	return scanBytesChecked(b, name, data, size == int64(len(data)) && (served || stored), served != stored)
+}
+
+func scanBytesChecked(b Backend, name string, data []byte, split, whole bool) ([]Match, error) {
 	if b == nil {
 		return nil, errors.New("yara: backend unavailable")
 	}
 	if contenttype.IsArchiveFile(name, data) {
 		return nil, nil
+	}
+	if ps, ok := b.(PharScanner); ok && split {
+		return ps.ScanPharChecked(data, whole)
 	}
 	if cs, ok := b.(CheckedScanner); ok {
 		return cs.ScanBytesChecked(data)

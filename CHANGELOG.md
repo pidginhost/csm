@@ -456,6 +456,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Mail forwarder and filter checks no longer report a local address written with a name, or an address inside a rejection message.
 - The Web UI forwarder list now names the domains whose forwarders it could not read, instead of leaving them out silently.
 - The action log guide now explains why earlier incident previews can still appear after an upgrade.
+- Tools shipped as a PHP archive are no longer reported because of unrelated bundled libraries, and findings name the bundled file that matched, compressed ones included.
 
 ## [4.24.0] - 2026-12-26
 

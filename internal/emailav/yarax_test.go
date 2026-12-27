@@ -6,7 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	emime "github.com/pidginhost/csm/internal/mime"
 	"github.com/pidginhost/csm/internal/yara"
 )
 
@@ -298,6 +300,27 @@ func TestYaraXScannerIdleOnlyWithoutRules(t *testing.T) {
 	} {
 		if got := NewYaraXScanner(tt.backend).Idle(); got != tt.want {
 			t.Errorf("%s: Idle() = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
+
+type pharPartBackend struct{ fakeBackend }
+
+func (*pharPartBackend) ScanPharFDChecked(*os.File, int64) ([]yara.Match, error) {
+	return []yara.Match{{RuleName: "proxy", Part: `member "b.php"`}}, nil
+}
+
+func TestYaraVerdictNamesPharMember(t *testing.T) {
+	o := NewOrchestrator([]Scanner{NewYaraXScanner(&pharPartBackend{fakeBackend{ruleCount: 1}})}, 5*time.Second)
+	for name, want := range map[string]string{"tool.phar": `proxy in member "b.php"`, "tool.txt": ""} {
+		p := partFile(t, "part")
+		res := o.ScanParts("msg", []emime.ExtractedPart{{Filename: name, Size: p.Size, File: p.File}}, false)
+		got := ""
+		if len(res.Findings) == 1 {
+			got = res.Findings[0].Signature
+		}
+		if got != want || len(res.ErroredEngines) != 0 {
+			t.Errorf("%s: signature %q, want %q (%+v)", name, got, want, res)
 		}
 	}
 }

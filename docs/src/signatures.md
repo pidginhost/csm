@@ -424,6 +424,31 @@ The skip has three limits:
 - Uncompressed tar files and executable PHP archives (PHAR) remain scannable.
 - Filename-based phishing-kit archive detection is unchanged.
 
+#### PHP archives
+
+A PHP archive (PHAR) bundles many files, so strings from unrelated libraries can add up to a match that no single file would give. Both engines therefore judge each file in the archive alone, and unpack compressed ones first. The starting script, the file list with its metadata and the signature are judged as parts of their own.
+
+- A finding names the first part that matched the rule. An ellipsis before a quoted name marks a shortened path. The path, the digest and any quarantine action refer to the whole archive.
+- Malware spread over several files in an archive is seen as it would be over several files on disk.
+- Each file is checked at its own size. YAML rules for PHP, for the archive extension and for the file's own extension all apply.
+
+CSM also scans the archive as one piece in these cases. A match that only the whole file gives then has no part name:
+
+- The parts do not account for every byte, or something in the list is wrong. PHP opens many such archives, so the files that can be read are still judged alone.
+- PHP may stop at a different point in the starting script or open the file as a tar archive.
+- A digest does not match or CSM cannot verify the signature. This includes OpenSSL signatures that need an external public key.
+- The archive holds more files, unpacks to more content or takes longer than CSM allows.
+- A page such as `.html` is mapped to PHP. PHP can open it as an archive, and a browser shows it as one page.
+
+Archives with more content get more time for member scans, counted after unpacking. If time runs out, CSM keeps the matches already found and scans the whole file. Compressed content beyond the time or unpacking limit is not scanned in readable form.
+
+These files are only scanned as one piece:
+
+- Partial reads, such as realtime scans of larger files.
+- Archives without a PHP or `.phar` name. A script without an extension that starts with a `#!` line counts as PHP.
+- Archives in tar or ZIP format.
+- For the YAML rules, all archives while the [parse worker](service-confinement.md#parse-worker-units) is busy or not available.
+
 ### When the YARA worker reports a file as not scanned
 
 These rules apply with `signatures.yara_worker_enabled: true`, which is the default.

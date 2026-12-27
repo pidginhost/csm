@@ -8,6 +8,8 @@ import (
 	"io"
 	"os"
 	"unicode/utf8"
+
+	"github.com/pidginhost/csm/internal/phar"
 )
 
 // DecodeScanReply decodes a scan_fd reply payload. It requires an explicit
@@ -29,6 +31,11 @@ func DecodeScanReply(payload []byte) ([]Match, error) {
 	}
 	if err := dec.Decode(new(json.RawMessage)); err != io.EOF {
 		return nil, errors.New("yaraipc: scan_fd reply has trailing data")
+	}
+	for _, m := range res.Matches {
+		if m.Part != "" && !phar.ValidLabel(m.Part) {
+			return nil, errors.New("yaraipc: invalid archive part")
+		}
 	}
 	return res.Matches, nil
 }
