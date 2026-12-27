@@ -402,7 +402,8 @@ func parseSieveScript(content string, exim bool) ([]filterRule, error) {
 				chain.allPreviousNever = false
 			} else {
 				truth := budget.sieveExpressionTruth(toks[condStart:i], 0)
-				branch.tests = budget.sieveMessageTests(toks[condStart:i])
+				budget.readSieveCondition(&branch, toks[condStart:i])
+				branch.steady = branch.steady && keyword == "if"
 				if budget.steps < 0 {
 					return nil, errAccountFileTooLarge
 				}
@@ -667,28 +668,45 @@ func (budget *filterBudget) sieveExpressionTruth(test []sieveToken, depth int) s
 	return sieveConditional
 }
 
-// sieveMessageTests returns the parts of a test that select mail by its text. A
-// part that is negated may always hold.
-func (budget *filterBudget) sieveMessageTests(test []sieveToken) []string {
+// sieveSteadyWords are the tests that read nothing but the message, which the
+// actions of a script cannot change.
+var sieveSteadyWords = map[string]bool{
+	"address": true, "allof": true, "anyof": true, "exists": true, "false": true, "header": true,
+	"not": true, "size": true, "true": true,
+}
+
+// readSieveCondition splits a test into the parts of its branch and picks those
+// that select mail by its text. A part that is negated may always hold.
+func (budget *filterBudget) readSieveCondition(branch *filterBranch, test []sieveToken) {
 	parts := [][]sieveToken{test}
 	if len(test) > 0 && strings.EqualFold(test[0].text, "allof") {
 		if all, ok := sieveCallArguments(test[1:]); ok {
 			parts = all
 		}
 	}
-	var tests []string
+	branch.steady = true
 	for _, part := range parts {
-		texts := make([]string, len(part))
+		if budget.sieveExpressionTruth(part, 0) == sieveAlways {
+			continue
+		}
+		texts, written := make([]string, len(part)), make([]string, len(part))
 		negated := false
 		for i, t := range part {
-			texts[i] = strings.ToLower(t.text)
-			negated = negated || t.kind == sieveWord && texts[i] == "not"
+			texts[i], written[i] = strings.ToLower(t.text), t.text
+			switch t.kind {
+			case sieveWord:
+				negated = negated || texts[i] == "not"
+				branch.steady = branch.steady && sieveSteadyWords[texts[i]]
+			case sieveString:
+				written[i] = strconv.Quote(t.text)
+				branch.steady = branch.steady && !strings.Contains(t.text, "$")
+			}
 		}
-		if !negated && budget.sieveExpressionTruth(part, 0) != sieveAlways {
-			tests = append(tests, strings.Join(texts, " "))
+		branch.parts = append(branch.parts, strings.Join(written, " "))
+		if !negated {
+			branch.tests = append(branch.tests, strings.Join(texts, " "))
 		}
 	}
-	return tests
 }
 
 func trimSieveOuterParens(test []sieveToken) ([]sieveToken, bool) {

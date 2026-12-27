@@ -1240,6 +1240,8 @@ Each Critical forward is also [compromise evidence](detection-realtime.md#mailbo
 
 A rule that forwards selected mail outside and also delivers it to another address on the server is Critical too, because a local address can lead back to the mailbox and hide the forward.
 
+Rules that handle the same mail are judged as one, so it makes no difference whether the outside forward and the local delivery stand in one rule or in two. A second rule handles the same mail when its condition repeats the first one or a part of it, or may always hold. A second rule that files or discards mail in the mailbox itself, such as a folder rule, counts only when the two conditions have a part in common or it always runs. Two rules with different conditions stay apart, and the forward is then reported as High when it is new.
+
 CSM counts a copy as kept when the filter delivers to the mailbox, saves into the mailbox's own mail folders, or leaves the normal delivery in place. A save to any other path, or to a path only known at delivery, is no proof of a kept copy, so the forward is Critical.
 
 CSM reads the filter as a whole. The copy does not count when the filter stops or rejects the mail before it is filed, or when another rule keeps the same mail out of the mailbox. A discarding rule whose condition is negated, or looks at nothing in the message, counts as one that always runs. A rule for bounces only does not. If another rule only discards part of the mail, such as spam, the forward stays a Warning and the finding says so.

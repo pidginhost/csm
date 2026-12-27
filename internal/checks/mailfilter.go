@@ -61,6 +61,10 @@ type filterAction struct {
 type filterBranch struct {
 	chain, arm int
 	tests      []string
+	// parts are all conditions that must hold, as written. steady says that
+	// nothing else decides, and that they hold again for the same message.
+	parts  []string
+	steady bool
 }
 
 // filterRule is one branch of an Exim filter: the condition that guards it and
@@ -434,8 +438,8 @@ func parseEximFilter(content string) ([]filterRule, error) {
 		cur.rule.actions = append(cur.rule.actions, action)
 	}
 	// openBranch starts a chain, or continues the one of the branch it closes.
-	openBranch := func(rule filterRule, next bool, tests []string) {
-		branch := filterBranch{chain: len(rules), tests: tests}
+	openBranch := func(rule filterRule, next bool, branch filterBranch) {
+		branch.chain = len(rules)
 		if next && len(stack) > 1 {
 			closed := stack[len(stack)-1].rule.when[0]
 			branch.chain, branch.arm = closed.chain, closed.arm+1
@@ -466,9 +470,11 @@ func parseEximFilter(content string) ([]filterRule, error) {
 			if !ok {
 				return nil, errAccountFileTooLarge
 			}
-			openBranch(filterRule{condition: renderCondition(cond), matchesAll: conditionMatchesAll(cond)}, verb == "elif", messageTests(cond))
+			branch := conditionBranch(cond)
+			branch.steady = branch.steady && verb == "if"
+			openBranch(filterRule{condition: renderCondition(cond), matchesAll: conditionMatchesAll(cond)}, verb == "elif", branch)
 		case "else":
-			openBranch(filterRule{condition: "else"}, true, nil)
+			openBranch(filterRule{condition: "else"}, true, filterBranch{})
 		case "endif":
 			if len(stack) > 1 {
 				stack = stack[:len(stack)-1]
@@ -594,6 +600,36 @@ func (m filterMailbox) keepsCopy(a filterAction) bool {
 	folder, own := strings.CutPrefix(rest, "mail/"+m.domain+"/"+m.localPart+"/")
 	// A Maildir folder starts with a dot, and nothing else in there is shown.
 	return ok && own && (folder == "" || folder[0] == '.' && strings.Index(folder, "/") == len(folder)-1)
+}
+
+// mailPlace is where an action of a filter leaves the mail.
+type mailPlace int
+
+const (
+	placeNone mailPlace = iota
+	placeOutside
+	placeMailbox
+	// A local address can lead back to the mailbox, whoever it names.
+	placeElsewhere
+	placeUnproven
+	placeDiscard
+	placeCount
+)
+
+func (m filterMailbox) placeOf(a filterAction, localDomains map[string]bool) mailPlace {
+	switch {
+	case a.verb != "deliver" && a.verb != "save":
+		return placeNone
+	case m.keepsCopy(a):
+		return placeMailbox
+	case a.verb == "save" && strings.TrimSpace(a.arg) == "/dev/null":
+		return placeDiscard
+	case a.verb == "save":
+		return placeUnproven
+	case a.unresolved || destIsExternal(a.arg, m, localDomains):
+		return placeOutside
+	}
+	return placeElsewhere
 }
 
 // readMailOptions reads past the options of mail and vacation, whose values can
@@ -731,25 +767,38 @@ func conditionMatchesAll(cond []eximToken) bool {
 // eximMessageText matches the variables whose value comes from the message.
 var eximMessageText = regexp.MustCompile(`(?i)\$\{?(?:[blr]?h(?:eader)?_|message_|reply_address|return_path|sender|thisaddress)`)
 
-// messageTests returns the parts of a condition that select mail by its text.
-// A part that is negated or looks at nothing in the message may always hold.
-func messageTests(cond []eximToken) []string {
-	var tests []string
-	for _, part := range splitTopLevel(trimOuterParens(cond), "and") {
+// conditionBranch splits a condition into its parts and picks the tests that
+// select mail by its text. A part that is negated or looks at nothing in the
+// message may always hold. A part is steady when it reads nothing that the
+// commands of a filter can change.
+func conditionBranch(cond []eximToken) filterBranch {
+	branch := filterBranch{steady: true}
+	cond = trimOuterParens(cond)
+	parts := [][]eximToken{cond}
+	// "and" binds before "or".
+	if len(splitTopLevel(cond, "or")) == 1 {
+		parts = splitTopLevel(cond, "and")
+	}
+	for _, part := range parts {
+		if tokenExpressionMatchesAll(part) {
+			continue
+		}
+		branch.parts = append(branch.parts, renderCondition(part))
 		texts := make([]string, len(part))
 		negated := false
 		for i, t := range part {
 			texts[i] = strings.ToLower(t.text)
 			negated = negated || tokenIs(t, "not")
+			branch.steady = branch.steady && !tokenIs(t, "delivered") &&
+				strings.Count(t.text, "$") == len(eximMessageText.FindAllStringIndex(t.text, -1))
 		}
 		text := strings.Join(texts, " ")
 		// A bounce is recognized by its empty sender.
-		reads := eximMessageText.MatchString(text) || len(part) == 1 && text == "error_message"
-		if !negated && reads && !tokenExpressionMatchesAll(part) {
-			tests = append(tests, text)
+		if !negated && (eximMessageText.MatchString(text) || len(part) == 1 && text == "error_message") {
+			branch.tests = append(branch.tests, text)
 		}
 	}
-	return tests
+	return branch
 }
 
 func tokenExpressionMatchesAll(toks []eximToken) bool {
@@ -1108,10 +1157,13 @@ type copyJudge struct {
 	// others are the rules that discard mail or stop the filter.
 	others []int
 	budget filterBudget
+	// places holds the result of localPlaces for each rule that needed one.
+	places map[int][]localPlace
+	pairs  filterBudget
 }
 
 func newCopyJudge(rules []filterRule, mb filterMailbox) *copyJudge {
-	j := &copyJudge{rules: rules, budget: newFilterBudget()}
+	j := &copyJudge{rules: rules, budget: newFilterBudget(), places: map[int][]localPlace{}, pairs: newFilterBudget()}
 	for i, r := range rules {
 		c := mb.copyOf(r)
 		j.copies = append(j.copies, c)
@@ -1122,9 +1174,96 @@ func newCopyJudge(rules []filterRule, mb filterMailbox) *copyJudge {
 	return j
 }
 
-// fate judges the forward at pos in the branch it belongs to.
-func (j *copyJudge) fate(rule, pos int) copyFate {
-	own := j.copies[rule]
+// localPlace is where a rule first leaves mail in one kind of place.
+type localPlace struct {
+	place mailPlace
+	pos   int
+}
+
+func (j *copyJudge) localPlaces(rule int, mb filterMailbox, localDomains map[string]bool) []localPlace {
+	places, done := j.places[rule]
+	if done {
+		return places
+	}
+	for _, a := range j.rules[rule].actions {
+		place := mb.placeOf(a, localDomains)
+		if place != placeNone && place != placeOutside && !slices.ContainsFunc(places, func(p localPlace) bool { return p.place == place }) {
+			places = append(places, localPlace{place, a.pos})
+		}
+		if a.verb == "finish" || a.verb == "fail" {
+			break
+		}
+	}
+	j.places[rule] = places
+	return places
+}
+
+// sameMail returns where the other rules leave the mail that a rule forwards,
+// and the copy the owner is certain to get. A rule counts when nothing in its
+// condition can keep it from running for that mail. To count what it leaves or
+// discards in the mailbox itself, which most filters do for other mail, the
+// conditions must also have something in common.
+func (j *copyJudge) sameMail(rule int, mb filterMailbox, localDomains map[string]bool) (own mailCopy, left [placeCount]bool) {
+	own = j.copies[rule]
+	arms, tests, parts := map[int]int{}, map[string]bool{}, map[string]bool{}
+	for _, b := range j.rules[rule].when {
+		arms[b.chain] = b.arm
+		for _, t := range b.tests {
+			tests[t] = true
+		}
+		for _, p := range b.parts {
+			parts[p] = true
+		}
+	}
+	for i := range j.rules {
+		if i == rule {
+			continue
+		}
+		runs, common, certain := true, false, true
+		for _, b := range j.rules[i].when {
+			if !j.pairs.take(1+len(b.parts), 0) {
+				// The work is spent, so what the other rules do is not known.
+				left[placeUnproven] = true
+				return own, left
+			}
+			if arm, shared := arms[b.chain]; shared {
+				runs = runs && arm == b.arm
+				continue
+			}
+			certain = certain && b.steady
+			for _, p := range b.parts {
+				certain = certain && parts[p]
+				common = common || parts[p]
+			}
+			for _, t := range b.tests {
+				runs = runs && tests[t]
+				common = common || tests[t]
+			}
+		}
+		if !runs {
+			continue
+		}
+		for _, p := range j.localPlaces(i, mb, localDomains) {
+			switch {
+			case own.stopped >= 0 && own.stopped < p.pos:
+			case p.place == placeMailbox && certain:
+				left[p.place] = true
+				if own.saved < 0 {
+					own.saved = p.pos
+				}
+			case p.place == placeMailbox && common && !own.kept():
+				left[placeUnproven] = true
+			case p.place == placeElsewhere, p.place == placeUnproven, p.place == placeDiscard && (common || certain):
+				left[p.place] = true
+			}
+		}
+	}
+	return own, left
+}
+
+// fate judges the forward at pos in the branch it belongs to, with the copy
+// that the owner gets.
+func (j *copyJudge) fate(rule, pos int, own mailCopy) copyFate {
 	if !own.kept() {
 		return copyFateLost
 	}
@@ -1141,7 +1280,7 @@ func (j *copyJudge) fate(rule, pos int) copyFate {
 			return copyFateLost
 		}
 		other := j.copies[i]
-		discards := !other.kept()
+		discards := i != rule && !other.kept()
 		if discards {
 			fate = copyFatePartial
 		}
@@ -1219,7 +1358,8 @@ func scoreFilterRules(rules []filterRule, mb filterMailbox, localDomains map[str
 		matchesAll        bool
 		unresolved        bool
 		plain             bool
-		fate              copyFate
+		inherited         bool
+		pos               int
 	}
 
 	judge := newCopyJudge(rules, mb)
@@ -1227,22 +1367,15 @@ func scoreFilterRules(rules []filterRule, mb filterMailbox, localDomains map[str
 	fates := map[int]copyFate{}
 	for i, r := range rules {
 		var external []externalDelivery
-		// A local address can lead back to the mailbox, whoever it names.
-		deliversLocally := false
-		otherLocal := false
-		hasDevNull := false
+		var left [placeCount]bool
 		hasMatchAllDevNull := false
-		uncertainSave := false
 
 		for _, a := range r.actions {
-			kept := mb.keepsCopy(a)
-			deliversLocally = deliversLocally || kept
+			place := mb.placeOf(a, localDomains)
+			left[place] = true
 			switch a.verb {
 			case "deliver":
-				if a.unresolved || destIsExternal(a.arg, mb, localDomains) {
-					if !a.inherited {
-						fates[a.pos] = judge.fate(i, a.pos)
-					}
+				if place == placeOutside {
 					_, _, plain := SplitMailAddress(mb.withOwnAddress(eximOwnAddress, a.arg))
 					external = append(external, externalDelivery{
 						plain:             plain,
@@ -1251,20 +1384,12 @@ func scoreFilterRules(rules []filterRule, mb filterMailbox, localDomains map[str
 						knownSuppressible: a.knownSuppressible,
 						matchesAll:        a.matchesAll,
 						unresolved:        a.unresolved,
-						fate:              fates[a.pos],
+						inherited:         a.inherited,
+						pos:               a.pos,
 					})
-				} else {
-					deliversLocally = true
-					otherLocal = otherLocal || !kept
 				}
 			case "save":
-				switch {
-				case strings.TrimSpace(a.arg) == "/dev/null":
-					hasDevNull = true
-					hasMatchAllDevNull = hasMatchAllDevNull || a.matchesAll
-				case !kept:
-					uncertainSave = true
-				}
+				hasMatchAllDevNull = hasMatchAllDevNull || place == placeDiscard && a.matchesAll
 			case "pipe":
 				// An expansion can run any command, whatever the program is.
 				if a.unresolved || !isSafePipe(a.arg) {
@@ -1296,10 +1421,19 @@ func scoreFilterRules(rules []filterRule, mb filterMailbox, localDomains map[str
 		}
 
 		if len(external) > 0 {
+			own, others := judge.sameMail(i, mb, localDomains)
+			for place := range left {
+				left[place] = left[place] || others[place]
+			}
+			otherLocal, uncertainSave, hasDevNull := left[placeElsewhere], left[placeUnproven], left[placeDiscard]
 			for _, delivery := range external {
 				matchesAll := r.matchesAll || delivery.matchesAll
-				stealth := deliversLocally || hasDevNull || uncertainSave || matchesAll || delivery.unseen
-				retainsLocalCopy := delivery.fate != copyFateLost
+				if !delivery.inherited {
+					fates[delivery.pos] = judge.fate(i, delivery.pos, own)
+				}
+				fate := fates[delivery.pos]
+				stealth := left[placeMailbox] || otherLocal || hasDevNull || uncertainSave || matchesAll || delivery.unseen
+				retainsLocalCopy := fate != copyFateLost
 				// A known forward names its address. The same expression can
 				// lead elsewhere tomorrow.
 				knownAllowed := !delivery.unresolved && (!stealth || (delivery.knownSuppressible && !hasDevNull && !uncertainSave))
@@ -1318,7 +1452,7 @@ func scoreFilterRules(rules []filterRule, mb filterMailbox, localDomains map[str
 				if uncertainSave && !retainsLocalCopy {
 					note += "; the copy it saves may not reach the mailbox"
 				}
-				if delivery.fate == copyFatePartial {
+				if fate == copyFatePartial {
 					note += "; another rule can keep some mail out of the mailbox"
 				}
 				if stealth {
@@ -1329,7 +1463,7 @@ func scoreFilterRules(rules []filterRule, mb filterMailbox, localDomains map[str
 						dest:             delivery.dest,
 						reason:           stealthReason(retainsLocalCopy, hasDevNull, matchesAll) + note,
 						retainsLocalCopy: retainsLocalCopy,
-						partialCopy:      delivery.fate == copyFatePartial,
+						partialCopy:      fate == copyFatePartial,
 						unresolved:       delivery.unresolved,
 						plain:            delivery.plain,
 					})
@@ -1348,7 +1482,7 @@ func scoreFilterRules(rules []filterRule, mb filterMailbox, localDomains map[str
 			continue
 		}
 
-		if hasDevNull && (r.matchesAll || hasMatchAllDevNull) {
+		if left[placeDiscard] && (r.matchesAll || hasMatchAllDevNull) {
 			add(filterFinding{
 				severity: alert.High,
 				check:    "email_filter_blackhole",
