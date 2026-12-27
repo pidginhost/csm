@@ -115,6 +115,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - When a timed firewall settings rollback cannot restore the previous config, CSM now retries until it succeeds instead of leaving the unconfirmed settings live.
 - When the restart after a firewall settings rollback fails, CSM now retries it instead of running with the unconfirmed settings.
 - A failed `csm firewall apply-confirmed` rollback now raises a Critical finding and is retried until it succeeds or you confirm.
+- After a power loss or hard reset during `csm firewall apply-confirmed`, CSM still rolls the change back and keeps the saved blocks and allows.
 - Scan jobs started after a reload now use the new thresholds, ignore paths and retention without a daemon restart.
 - SPF and DMARC rejection findings now name the sender's domain instead of the recipient's or the forwarding mailbox's.
 - A YARA Forge update that does not load now leaves the host with its previous Forge rules instead of none.

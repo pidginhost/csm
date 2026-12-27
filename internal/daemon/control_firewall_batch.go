@@ -290,10 +290,10 @@ func (c *ControlListener) handleFirewallConfirm(_ json.RawMessage) (any, error) 
 
 // applyFirewallDeadman runs the tentative-apply protocol: snapshot the live
 // ruleset, persist the confirm deadline, then apply the candidate. The
-// marker is written BEFORE the kernel apply on purpose: a crash between the
-// two leaves a valid deadline on disk for startup recovery to settle,
-// whereas the reverse order would leave the candidate applied with no
-// record that it was never confirmed (a permanent lockout).
+// marker is synced BEFORE the kernel apply on purpose: a crash or power loss
+// between the two leaves a valid deadline on disk for startup recovery to
+// settle, whereas the reverse order would leave the candidate applied with
+// no record that it was never confirmed (a permanent lockout).
 func applyFirewallDeadman(confirmFile, rollbackFile, legacyRollbackFile string, window time.Duration, apply func() error) error {
 	return applyFirewallDeadmanPrepared(confirmFile, rollbackFile, legacyRollbackFile, window, nil, nil, apply)
 }
@@ -354,7 +354,7 @@ func applyFirewallDeadmanPrepared(confirmFile, rollbackFile, legacyRollbackFile 
 
 	deadline := time.Now().Add(window)
 	marker := newFirewallConfirmMarker(deadline)
-	if err := os.WriteFile(confirmFile, marker, 0600); err != nil {
+	if err := atomicio.AtomicWrite(confirmFile, 0600, marker); err != nil {
 		_ = removeFirewallRollbackFiles(confirmFile, rollbackFile)
 		restorePrepared()
 		return fmt.Errorf("writing confirm marker: %w", err)
@@ -794,8 +794,7 @@ func writeFirewallRollbackFile(rollbackFile string) error {
 		return fmt.Errorf("capturing rollback ruleset: %w", err)
 	}
 
-	// #nosec G306 -- root-only state dir; this is data, not an executable.
-	if err := os.WriteFile(rollbackFile, payload, 0600); err != nil {
+	if err := atomicio.AtomicWrite(rollbackFile, 0600, payload); err != nil {
 		_ = removeFileIfExists(rollbackFile)
 		return fmt.Errorf("writing rollback ruleset: %w", err)
 	}
