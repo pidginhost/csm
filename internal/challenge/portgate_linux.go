@@ -14,6 +14,8 @@ import (
 	"github.com/google/nftables/binaryutil"
 	"github.com/google/nftables/expr"
 	"golang.org/x/sys/unix"
+
+	"github.com/pidginhost/csm/internal/firewall"
 )
 
 // linuxPortGate owns the nftables `csm_chal` table. The table is kept
@@ -80,7 +82,7 @@ func (g *linuxPortGate) install() error {
 			KeyType:  nftables.TypeIPAddr,
 			Interval: true,
 		}
-		if err := g.conn.AddSet(g.setInfra, infraElementsV4(g.cfg.InfraCIDRs)); err != nil {
+		if err := g.conn.AddSet(g.setInfra, firewall.NormalizeIntervalElements(infraElementsV4(g.cfg.InfraCIDRs))); err != nil {
 			return fmt.Errorf("port-gate: add chal_infra: %w", err)
 		}
 	}
@@ -100,7 +102,7 @@ func (g *linuxPortGate) install() error {
 			KeyType:  nftables.TypeIP6Addr,
 			Interval: true,
 		}
-		if err := g.conn.AddSet(g.setInfra6, infraElementsV6(g.cfg.InfraCIDRs)); err != nil {
+		if err := g.conn.AddSet(g.setInfra6, firewall.NormalizeIntervalElements(infraElementsV6(g.cfg.InfraCIDRs))); err != nil {
 			return fmt.Errorf("port-gate: add chal_infra6: %w", err)
 		}
 	}
@@ -280,7 +282,8 @@ func portU16(p int) uint16 {
 // infraElementsV4 builds nftables interval-set elements from the
 // operator's infra_ips list, keeping only IPv4 entries. The interval
 // set wants [start, end) pairs; net.ParseCIDR + binaryutil pack them
-// the same way the firewall engine's infra set does.
+// the same way the firewall engine's infra set does. Entries may overlap,
+// which the kernel refuses, so the caller unions them.
 func infraElementsV4(cidrs []string) []nftables.SetElement {
 	var out []nftables.SetElement
 	for _, raw := range cidrs {

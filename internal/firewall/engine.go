@@ -594,7 +594,7 @@ func dosExemptIntervalElems(nets []*net.IPNet) []nftables.SetElement {
 		}
 		elems = appendIntervalSetElements(elems, start, end)
 	}
-	return normalizeIntervalElements(elems)
+	return NormalizeIntervalElements(elems)
 }
 
 // RefreshDOSExemptSets repopulates the dos_exempt_nets[6] interval sets with
@@ -919,7 +919,7 @@ func (e *Engine) createSets() error {
 		}
 	}
 
-	if err := e.conn.AddSet(e.setInfra, normalizeIntervalElements(infraElements)); err != nil {
+	if err := e.conn.AddSet(e.setInfra, NormalizeIntervalElements(infraElements)); err != nil {
 		return fmt.Errorf("infra set: %w", err)
 	}
 
@@ -993,7 +993,7 @@ func (e *Engine) createSets() error {
 			Table: e.table, Name: "infra_ips6",
 			KeyType: nftables.TypeIP6Addr, Interval: true,
 		}
-		if err := e.conn.AddSet(e.setInfra6, normalizeIntervalElements(infra6Elements)); err != nil {
+		if err := e.conn.AddSet(e.setInfra6, NormalizeIntervalElements(infra6Elements)); err != nil {
 			return fmt.Errorf("infra6 set: %w", err)
 		}
 

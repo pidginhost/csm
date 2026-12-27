@@ -171,6 +171,8 @@ When CSM's firewall is enabled and `challenge.port_gate.enabled` is true, the da
 - an `infra_ips` entry
 - an IP currently on the challenge list
 
+If the port gate cannot be installed, the challenge server does not start, so the port is never open to everyone. CSM then sends nobody to a challenge and blocks addresses as if `challenge.enabled` were false. `csm doctor` reports it. Restart the daemon after resolving the logged error.
+
 Port-gate rules follow the configured listener address family. An IPv6-only listener gates only IPv6 clients. IPv4 challenge entries stay in the webserver map but are ignored by the IPv6 nftables set.
 
 ### TLS

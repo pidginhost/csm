@@ -3774,7 +3774,11 @@ func (d *Daemon) startChallengeServer() {
 	if platform.Detect().WebServer == platform.WSNginx {
 		d.ipList.SetNginxMap(challenge.DefaultNginxMapPath, d.reloadChallengeNginxMap)
 	}
-	d.attachChallengePortGate()
+	if err := d.attachChallengePortGate(); err != nil {
+		d.ipList = nil
+		csmlog.Error("challenge port-gate install failed; challenge server not started and challenge routing disabled", "err", err)
+		return
+	}
 	srv := challenge.New(d.cfg, d.ipList)
 	listener, err := srv.Listen()
 	if err != nil {
@@ -3804,10 +3808,12 @@ func (d *Daemon) startChallengeServer() {
 // attachChallengePortGate installs the nftables port-gate for the
 // challenge listener when the operator opts in. The gate is silently
 // absent when the listener is loopback-only (no off-host traffic can
-// reach it anyway) or on non-Linux builds.
-func (d *Daemon) attachChallengePortGate() {
+// reach it anyway) or on non-Linux builds. The main firewall has already
+// opened the port for the gate to narrow, so a public listener must not start
+// after an error.
+func (d *Daemon) attachChallengePortGate() error {
 	if !d.cfg.Challenge.PortGate.Enabled {
-		return
+		return nil
 	}
 	gate, err := challenge.NewPortGate(challenge.PortGateConfig{
 		ListenAddr: d.cfg.Challenge.ListenAddr,
@@ -3815,17 +3821,17 @@ func (d *Daemon) attachChallengePortGate() {
 		InfraCIDRs: d.cfg.InfraIPs,
 	})
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "[%s] challenge port-gate install failed: %v (listener stays publicly reachable)\n", ts(), err)
-		return
+		return err
 	}
 	if gate == nil {
 		csmlog.Info("challenge port-gate skipped (local listener or non-Linux build)",
 			"listen_addr", d.cfg.Challenge.ListenAddr)
-		return
+		return nil
 	}
 	d.challengeGate = gate
 	d.ipList.SetPortGate(gate)
 	csmlog.Info("challenge port-gate active", "port", d.cfg.Challenge.ListenPort)
+	return nil
 }
 
 func (d *Daemon) reloadChallengeNginxMap() error {

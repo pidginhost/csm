@@ -249,6 +249,16 @@ func buildDoctorReport(loadConfig func() (*config.Config, error), readStatus fun
 		})
 	}
 
+	_, socket := config.ChallengeSocketPath(cfg.Challenge.ListenAddr)
+	if a := sr.Snapshot.Automation; a.ChallengeEnabled && a.ChallengePortGateEnabled && a.FirewallManaged && !a.ChallengePortGateActive &&
+		!socket && !challengeListenAddrIsLoopbackDoctor(cfg.Challenge.ListenAddr) {
+		report.Checks = append(report.Checks, DoctorCheck{
+			Name: "challenge port gate", Status: "fail",
+			Message: "the port gate is not installed, so the challenge server is not running and CSM sends nobody to a challenge",
+			Fix:     "find the challenge error in the daemon log, resolve it, then restart csm.service",
+		})
+	}
+
 	if w := sr.Snapshot.Automation.FirewallConfirmation; w != nil {
 		check := DoctorCheck{
 			Name: "firewall confirmation", Status: "warn",

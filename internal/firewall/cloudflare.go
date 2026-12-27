@@ -81,12 +81,12 @@ func (e *Engine) fillCloudflareSets(ipv4, ipv6 []string) error {
 		elems6 = appendIntervalSetElements(elems6, start, end)
 	}
 	if len(elems4) > 0 {
-		if err := e.conn.SetAddElements(e.setCFWhitelist, normalizeIntervalElements(elems4)); err != nil {
+		if err := e.conn.SetAddElements(e.setCFWhitelist, NormalizeIntervalElements(elems4)); err != nil {
 			return fmt.Errorf("adding CF IPv4 elements: %w", err)
 		}
 	}
 	if len(elems6) > 0 {
-		if err := e.conn.SetAddElements(e.setCFWhitelist6, normalizeIntervalElements(elems6)); err != nil {
+		if err := e.conn.SetAddElements(e.setCFWhitelist6, NormalizeIntervalElements(elems6)); err != nil {
 			return fmt.Errorf("adding CF IPv6 elements: %w", err)
 		}
 	}

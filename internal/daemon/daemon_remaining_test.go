@@ -653,6 +653,29 @@ func TestStartChallengeServer_EnabledNoFWEngine(t *testing.T) {
 	}
 }
 
+// The main firewall opens the challenge port because the gate narrows it. When
+// the gate cannot be installed the listener must stay down, not be left open to
+// everyone, and nothing may be routed to a challenge no visitor can reach.
+func TestStartChallengeServerNeedsItsPortGate(t *testing.T) {
+	cfg := &config.Config{StatePath: t.TempDir()}
+	cfg.Challenge.Enabled = true
+	cfg.Challenge.PortGate.Enabled = true
+	cfg.Challenge.ListenAddr = "0.0.0.0"
+	// The gate refuses port 0 before touching the kernel; a listener takes it.
+	cfg.Challenge.ListenPort = 0
+	d := New(cfg, nil, nil, "")
+	d.fwEngine = &firewall.Engine{}
+	d.startChallengeServer()
+	if d.challengeServer != nil {
+		d.challengeServer.Shutdown()
+		d.wg.Wait()
+		t.Error("challenge listener started without its port gate")
+	}
+	if d.ipList != nil || checks.GetChallengeIPList() != nil || alert.ChallengedIPFunc != nil {
+		t.Error("challenge routing active without a listener")
+	}
+}
+
 // ---------------------------------------------------------------------------
 // DroppedAlerts — channel full drops are counted
 // ---------------------------------------------------------------------------

@@ -104,6 +104,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Challenge pages now refuse oversized form posts, which could fill the temporary disk space of the server.
 - After a restart, new findings from a returning source join its most recent open incident again, so repeat blocks keep getting longer.
 - Automatic subnet blocks no longer cut off visitors behind a trusted proxy or a known CDN edge, and existing ones that do are removed.
+- With the challenge port gate on, the challenge port is no longer open to everyone when `infra_ips` entries overlap or the gate cannot be installed.
 
 ### Fixed
 

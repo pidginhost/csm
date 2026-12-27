@@ -38,7 +38,7 @@ func TestNormalizedIntervalsPreserveCoverageAndInputs(t *testing.T) {
 				original[i] = element
 				original[i].Key = bytes.Clone(element.Key)
 			}
-			got := normalizeIntervalElements(input)
+			got := NormalizeIntervalElements(input)
 			if !reflect.DeepEqual(input, original) {
 				t.Fatal("normalizing changed source entries")
 			}

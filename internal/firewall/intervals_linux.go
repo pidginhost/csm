@@ -13,10 +13,11 @@ import (
 	"github.com/google/nftables"
 )
 
-// normalizeIntervalElements unions independent start/end pairs of one address
-// family. Stored source entries stay separate; only their kernel view is merged.
+// NormalizeIntervalElements unions independent start/end pairs of one address
+// family, which the kernel refuses while they overlap. Stored source entries
+// stay separate; only their kernel view is merged.
 // A start without an end represents a range through the family's last address.
-func normalizeIntervalElements(elements []nftables.SetElement) []nftables.SetElement {
+func NormalizeIntervalElements(elements []nftables.SetElement) []nftables.SetElement {
 	type ipRange struct{ start, end []byte }
 	ranges := make([]ipRange, 0, len(elements)/2+1)
 	for i := 0; i < len(elements); i++ {
@@ -89,7 +90,7 @@ func subnetIntervalElements(entries []SubnetEntry, ipv6 bool, now, lease time.Ti
 			v6 = appendIntervalSetElements(v6, network.IP.To16(), end)
 		}
 	}
-	return normalizeIntervalElements(v4), normalizeIntervalElements(v6)
+	return NormalizeIntervalElements(v4), NormalizeIntervalElements(v6)
 }
 
 // Rebuild the union in one transaction. Deleting the original boundaries of
