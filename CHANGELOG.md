@@ -36,6 +36,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Network clients and backup scripts that use named pipes are no longer reported as reverse shells.
 - Normal setup commands in shell startup files are no longer reported as backdoors.
 - Blocklists that name browser miners are no longer reported as miners.
+- Documentation search indexes and password hash settings are no longer reported as miner configuration.
 
 ## [4.24.0] - 2026-12-26
 

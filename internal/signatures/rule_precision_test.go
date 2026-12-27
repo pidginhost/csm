@@ -176,6 +176,14 @@ func rulePrecisionCases() []precisionCase {
 		{"local library", "miner_webminepool", "miner_webminepool", ".html", `<script src="/js/webminepool.min.js"></script>`, true},
 		{"local library", "miner_deepminer", "miner_deepminer", ".html", `<script src="/js/deepMiner.js"></script>`, true},
 		{"start call", "miner_deepminer", "miner_deepminer", ".js", "var miner = new deepMiner.Init('k');", true},
+		// Mining settings, not any large JSON file.
+		{"round robin settings", "miner_xmrig_config", "miner_xmrig_config", ".json", `{"algo":"round-robin","pool":"web","user":"www"}`, false},
+		{"search index", "miner_xmrig_config", "miner_xmrig_config", ".js", `Search.setIndex({"terms":{"argon2":1,"argon2id":2,"user": 3,"url": 4}})`, false},
+		{"search index naming an algorithm", "miner_xmrig_config", "miner_xmrig_config", ".js", `Search.setIndex({"randomx":1,"user": 3,"a":"` + strings.Repeat("x", 900) + `","url": 4})`, false},
+		{"password hash settings", "miner_xmrig_config", "miner_xmrig_config", ".json", `{"hash":"argon2id","user":"www","url":"https://app.example/"}`, false},
+		{"pool entry", "miner_xmrig_config", "miner_xmrig_config", ".json", `{"cryptonight":{},"pools":[{"url":"pool.example:3333","user":"wallet","pass":"x"}]}`, true},
+		{"named algorithm with filler", "miner_xmrig_config", "miner_xmrig_config", ".json", `{"algo":"cryptonight","pool":"pool.example:3333", ` + strings.Repeat(" ", 2000) + `"user":"wallet"}`, true},
+		{"argon2 algorithm", "miner_xmrig_config", "miner_xmrig_config", ".json", `{"algo":"argon2/chukwa","url":"stratum+tcp://pool.example:3333","user":"wallet"}`, true},
 	}
 }
 

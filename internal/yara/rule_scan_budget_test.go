@@ -459,6 +459,10 @@ func TestRuleScanBudgetStructuredRules(t *testing.T) {
 			"hidden_programs.sh":   []byte(strings.Repeat("nohup /home/u/.a/b/c/d x\n", 24_000)),
 			"background_marks.sh":  []byte("nohup /tmp/a " + strings.Repeat("&x ", 200_000)),
 		}},
+		{"miner_xmrig_config", map[string][]byte{
+			"user_keys.json": []byte(`{"randomx":1,` + strings.Repeat(`"user":1,`, 65_000)),
+			"far_pools.json": []byte(`{"randomx":1,` + strings.Repeat(`"user":1,`, 30_000) + strings.Repeat(" ", 800) + strings.Repeat(`"pool":1,`, 30_000)),
+		}},
 	} {
 		t.Run(tc.rule, func(t *testing.T) {
 			requireRuleScanBudget(t, tc.rule, tc.inputs)
