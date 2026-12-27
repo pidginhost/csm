@@ -90,7 +90,7 @@ Starts that arrive faster than the live monitor can inspect them are counted in 
 
 ### PHP scripts in unusual directories
 
-`php_processes` finds the script each `lsphp` process runs, follows links to it, and reports `php_suspicious_execution` by where the script is.
+`php_processes` finds the script each `lsphp` process runs, follows links to it, and reports `php_suspicious_execution` by where the script is. A script behind more links or directories than any real site needs is reported as High.
 
 | Script location | Severity | Stopped with **Kill processes** on |
 |-----------------|----------|------------------------------------|

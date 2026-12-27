@@ -3,7 +3,6 @@ package checks
 import (
 	"bytes"
 	"context"
-	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -233,7 +232,8 @@ func (p *phpScripts) judgeScript(pid string, script phpScript) *phpScriptRisk {
 func (p *phpScripts) judgePath(path string) *phpScriptRisk {
 	// A link can lead out of a site, and a script can be deleted while it
 	// runs, so the name and what it leads to both count.
-	named, real := filepath.Clean(path), followScriptPath(path)
+	named := filepath.Clean(path)
+	real, sure := resolveScriptPath(path)
 	for _, path := range []string{named, real} {
 		if dir := systemTempDir(path); dir != "" {
 			return &phpScriptRisk{alert.Critical, dir + "/", real}
@@ -251,6 +251,9 @@ func (p *phpScripts) judgePath(path string) *phpScriptRisk {
 			}
 		}
 		return &phpScriptRisk{alert.Critical, place, real}
+	}
+	if !sure {
+		return &phpScriptRisk{alert.High, filepath.Dir(named) + "/", real}
 	}
 	return nil
 }
@@ -744,19 +747,58 @@ func userOwns(user string, info os.FileInfo) bool {
 	return err == nil && strconv.Itoa(uid) == user
 }
 
-// followScriptPath resolves links as far as the path exists. The walk stops
-// at the first missing name with the links before it already followed, so a
-// deleted script still tells its directory.
+// maxScriptPathParts bounds the names on the way to a script, with those that
+// links add. An account can chain links to make the way as long as it likes.
+const maxScriptPathParts = 256
+
+// followScriptPath is resolveScriptPath for a path that needs no certain answer.
 func followScriptPath(path string) string {
-	real, err := filepath.EvalSymlinks(path)
-	var missing *os.PathError
-	if errors.As(err, &missing) {
-		return missing.Path
-	}
-	if err != nil {
-		return path
-	}
+	real, _ := resolveScriptPath(path)
 	return real
+}
+
+// resolveScriptPath resolves links as far as the path exists. The walk stops
+// at the first missing name with the links before it already followed, so a
+// deleted script still tells its directory. sure is false when the way is too
+// long, and real is then the path as given.
+func resolveScriptPath(path string) (real string, sure bool) {
+	if !filepath.IsAbs(path) {
+		return path, true
+	}
+	real = "/"
+	rest := strings.Split(path, "/")
+	for read := 0; len(rest) > 0; read++ {
+		if read+len(rest) > maxScriptPathParts {
+			return path, false
+		}
+		name := rest[0]
+		rest = rest[1:]
+		if name == "" || name == "." {
+			continue
+		}
+		next := filepath.Join(real, name)
+		if name == ".." {
+			real = next
+			continue
+		}
+		info, err := os.Lstat(next)
+		if err != nil {
+			return next, true
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			real = next
+			continue
+		}
+		target, err := os.Readlink(next)
+		if err != nil {
+			return next, true
+		}
+		if filepath.IsAbs(target) {
+			real = "/"
+		}
+		rest = append(strings.Split(target, "/"), rest...)
+	}
+	return real, true
 }
 
 // systemTempDir returns the shared temporary directory path is in, or "".

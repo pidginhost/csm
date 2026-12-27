@@ -1288,3 +1288,44 @@ func TestPHPProcessLoopInAnotherAccount(t *testing.T) {
 		t.Errorf("severity = %d, stopped = %v", severity, stopped)
 	}
 }
+
+// An account can chain links so that following them takes the scan minutes, or
+// so many that the walk gives up. Neither may hide where the script is.
+func TestPHPProcessLongLinkChain(t *testing.T) {
+	h := newPHPHost(t)
+	script := filepath.Join(h.tmp, "x.php")
+	if err := errors.Join(os.WriteFile(script, []byte("<?php"), 0o644), os.Chown(script, phpWorkerUID(), -1)); err != nil {
+		t.Fatal(err)
+	}
+	deep := filepath.Join(h.home, strings.Repeat("a/", 100))
+	if err := os.MkdirAll(deep, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	chain := func(name string, links int, detour string) string {
+		target := script
+		for i := range links {
+			next := filepath.Join(h.site, fmt.Sprintf("%s%d", name, i))
+			if err := os.Symlink(target, next); err != nil {
+				t.Fatal(err)
+			}
+			target = h.home + "/" + detour + strings.TrimPrefix(next, h.home+"/")
+		}
+		return filepath.Join(h.site, fmt.Sprintf("%s%d", name, links-1))
+	}
+	for _, tc := range []struct {
+		name, script string
+		want         alert.Severity
+	}{
+		{"few links", chain("few", 3, ""), alert.Critical},
+		{"more links than the walk follows", chain("many", 300, ""), alert.High},
+		{"long targets", chain("long", 30, strings.Repeat("a/", 100)+strings.Repeat("../", 100)), alert.High},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := phpWorker{cmdline: "lsphp\x00" + tc.script + "\x00", cwd: "/", uid: phpWorkerUID()}
+			w.argSize = len(w.cmdline)
+			if got, _ := phpOutcome(t, h, w); got != int(tc.want) {
+				t.Errorf("severity = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
