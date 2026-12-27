@@ -2580,15 +2580,18 @@ func isPHPSpace(b byte) bool {
 	return b == ' ' || b == '\t' || b == '\n' || b == '\r'
 }
 
-func confirmedPHPExecution(executable, structure string) bool {
+// confirmedPHPExecution reports request input that reaches an execution
+// primitive, and an executable packed payload.
+func confirmedPHPExecution(executable, structure string) (flow, packed bool) {
 	requestFlow := maskUserDispatchedPHPCalls(structure)
-	return looksLikePHPWebshell([]byte(requestFlow)) || hasPackedLiteralPHPExecution(executable, requestFlow)
+	return looksLikePHPWebshell([]byte(requestFlow)), hasPackedLiteralPHPExecution(executable, requestFlow)
 }
 
 func confirmedPHPExecutionData(data []byte) bool {
 	executable := strings.ToLower(checks.PHPExecutableCode(string(data)))
 	structure := strings.ToLower(checks.PHPRequestFlowStructure(string(data)))
-	return confirmedPHPExecution(executable, structure)
+	flow, packed := confirmedPHPExecution(executable, structure)
+	return flow || packed
 }
 
 // checkPHPContent reads PHP content from the event fd and checks for malicious patterns.
@@ -2612,11 +2615,16 @@ func (fm *FileMonitor) inspectPHPContent(fd int, path, procInfo string) contentS
 	}
 	complete := scanned != nil && int64(len(data)) == min(scanned.Size(), 32768)
 	content := strings.ToLower(string(data))
-	executable := strings.ToLower(checks.PHPExecutableCode(string(data)))
-	structure := strings.ToLower(checks.PHPRequestFlowStructure(string(data)))
-	confirmedExecution := confirmedPHPExecution(executable, structure)
+	// Lowering can change the length of invalid UTF-8, so offsets are only
+	// comparable between these two.
+	source, sourceStructure := checks.PHPExecutableCode(string(data)), checks.PHPRequestFlowStructure(string(data))
+	executable := strings.ToLower(source)
+	confirmedFlow, confirmedPacked := confirmedPHPExecution(executable, strings.ToLower(sourceStructure))
+	confirmedExecution := confirmedFlow || confirmedPacked
 
-	if looksLikePHPWebshell(data) {
+	// The confirmed flow is read without comments, so one placed before an
+	// argument cannot hide it.
+	if confirmedFlow || looksLikePHPWebshell(data) {
 		message := fmt.Sprintf("Webshell pattern detected: %s", path)
 		details := "Request input reaches a dangerous PHP execution primitive"
 		if confirmedExecution {
@@ -2754,6 +2762,15 @@ func (fm *FileMonitor) inspectPHPContent(fd int, path, procInfo string) contentS
 				return contentScanResult{matched: true}
 			}
 		}
+	}
+
+	// The literal names above miss a call with whitespace or a comment before
+	// its parenthesis, and an argument list that spans lines.
+	if checks.PHPShellCallReadsRequest(source, sourceStructure) {
+		fm.sendAlertWithPath(alert.Critical, "webshell_content_realtime",
+			fmt.Sprintf("Webshell pattern detected: %s", path),
+			"Shell execution with request input", path, procInfo)
+		return contentScanResult{matched: true}
 	}
 
 	// Tail scan: for large files, also check the last 32KB.

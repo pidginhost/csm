@@ -2790,7 +2790,8 @@ func analyzePHPCode(path, content string, readOK bool) phpAnalysisResult {
 	// and require the inner callee to be one of the known decoders /
 	// decompressors.
 	commentStripped := stripPHPCommentsFromCode(content)
-	codeLower := strings.ToLower(stripPHPStringsFromCode(commentStripped))
+	structure := stripPHPStringsFromCode(commentStripped)
+	codeLower := strings.ToLower(structure)
 	for _, m := range nestedEvalDecodeRe.FindAllStringSubmatch(codeLower, -1) {
 		if len(m) < 3 {
 			continue
@@ -2995,8 +2996,11 @@ func analyzePHPCode(path, content string, readOK bool) phpAnalysisResult {
 	// Co-presence = HIGH signal (alert only, not quarantined alone)
 	// This prevents bypass by splitting across lines while avoiding
 	// false-positive quarantine of legitimate plugins.
-	hasShellFunc := false
-	sameLineShellRequest := false
+	// The literal names above miss a call with whitespace or a comment before
+	// its parenthesis, and an argument list that spans lines.
+	shellCalls := phpCallSpans(structure, phpShellCallNames)
+	hasShellFunc := len(shellCalls) > 0
+	sameLineShellRequest := phpSpansReadRequest(commentStripped, shellCalls)
 	for _, sf := range shellFuncs {
 		if containsStandaloneFunc(contentLower, sf) {
 			hasShellFunc = true
@@ -3048,7 +3052,14 @@ func analyzePHPCode(path, content string, readOK bool) phpAnalysisResult {
 				}
 			}
 			if hasBoth && hasExec {
-				indicators = append(indicators, "base64 encode+decode with execution on same line (command relay)")
+				indicators = append(indicators, indicatorCommandRelay)
+				break
+			}
+		}
+		for _, call := range shellCalls {
+			span := strings.ToLower(commentStripped[call.from:call.to])
+			if strings.Contains(span, "base64_decode") && strings.Contains(span, "base64_encode") {
+				indicators = append(indicators, indicatorCommandRelay)
 				break
 			}
 		}
@@ -3102,8 +3113,9 @@ func phpAnalysisFromIndicators(indicators []string, readOK bool) phpAnalysisResu
 }
 
 const (
-	indicatorPasteURL   = "remote payload URL: "
-	indicatorHexStrings = "heavy hex-encoded strings with concatenation"
+	indicatorPasteURL     = "remote payload URL: "
+	indicatorHexStrings   = "heavy hex-encoded strings with concatenation"
+	indicatorCommandRelay = "base64 encode+decode with execution on same line (command relay)"
 )
 
 // phpIndicatorExecutes reports whether an indicator names code that runs

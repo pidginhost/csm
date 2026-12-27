@@ -20,6 +20,7 @@ A file renamed or hard-linked into a watched tree, or a directory moved into one
 
 - Executables in shared temporary directories, even when named `.htaccess`, `.user.ini`, or `php.ini`, including atomic-save names. Some root maintenance writes get a Warning instead of Critical. See [Executables in shared temporary directories](#executables-in-shared-temporary-directories).
 - Webshell creation (PHP files in web directories).
+- PHP shell calls that take request input, in their arguments or on the line that starts the call. Spaces, comments and line breaks inside the call do not hide it.
 - Self-deleting droppers: a PHP or executable file created under a document root and unlinked within `thresholds.dropper_unlink_ttl_sec` (default 300s). This is the loader technique that creates a rogue admin and then erases itself before any scan. See [Self-deleting droppers](#self-deleting-droppers).
 - PHP in uploads, languages and upgrade directories.
 - PHP in `.ssh`, `.cpanel`, `.gnupg` or `.cagefs` directories, or in the `mail` directory of an account home (critical escalation). See [PHP in account mail directories](#php-in-account-mail-directories).
