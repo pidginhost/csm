@@ -253,12 +253,16 @@ func (f unlinked) Sys() any {
 	return &st
 }
 
-// rootOwned is a file as the packages of a host or a jail install it.
-type rootOwned struct{ os.FileInfo }
+// ownedBy is a file of uid, whoever runs the test. The packages of a host or a
+// jail install files of root.
+type ownedBy struct {
+	os.FileInfo
+	uid uint32
+}
 
-func (f rootOwned) Sys() any {
+func (f ownedBy) Sys() any {
 	st := *f.FileInfo.Sys().(*syscall.Stat_t)
-	st.Uid = 0
+	st.Uid = f.uid
 	return &st
 }
 
@@ -393,10 +397,13 @@ func (v processView) install(t *testing.T) {
 		}
 	}
 	owned := func(info os.FileInfo, err error) (os.FileInfo, error) {
-		if err == nil && v.packaged {
-			return rootOwned{info}, nil
+		if err != nil {
+			return nil, err
 		}
-		return info, err
+		if v.packaged {
+			return ownedBy{info, 0}, nil
+		}
+		return ownedBy{info, 1101}, nil
 	}
 	withMockOS(t, &mockOS{
 		readlink: func(name string) (string, error) {

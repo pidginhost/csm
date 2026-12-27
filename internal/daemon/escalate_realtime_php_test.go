@@ -172,6 +172,21 @@ func TestDispatchBatchPHPEscalationEligibility(t *testing.T) {
 	}
 }
 
+func TestDispatchBatchEscalatesPHPBesideSignatureMatch(t *testing.T) {
+	cfg, _ := emailRepeatSetup(t)
+	cfg.AutoResponse.Enabled = true
+	cfg.AutoResponse.QuarantineFiles = true
+	d := openRepeatDaemon(t, cfg)
+	const path = "/home/alice/public_html/x.php"
+	d.dispatchBatch([]alert.Finding{
+		{Severity: alert.Critical, Check: "obfuscated_php_realtime", FilePath: path},
+		{Severity: alert.Critical, Check: "signature_match_realtime", FilePath: path},
+	})
+	if len(d.phpEscalations) != 1 {
+		t.Fatalf("queued %d analyses, want 1", len(d.phpEscalations))
+	}
+}
+
 func TestDispatchEscalatedPHPUsesNormalStateAndSuppressions(t *testing.T) {
 	for _, mode := range []string{"new", "seen", "suppressed"} {
 		t.Run(mode, func(t *testing.T) {
