@@ -2624,7 +2624,11 @@ func showsPHPWebshell(data []byte) bool {
 		return true
 	}
 	judged := judgePHPData(data)
-	return judged.confirmed() || judged.suspectFlow
+	if judged.suspectFlow {
+		return true
+	}
+	// checkPHPContent reports an encoded payload it can read under its own check.
+	return judged.packed && len(data) > phpRealtimeHeadBytes && !judgePHPData(data[:phpRealtimeHeadBytes]).packed
 }
 
 // lowerPHP lowers ASCII letters only. strings.ToLower changes the length of

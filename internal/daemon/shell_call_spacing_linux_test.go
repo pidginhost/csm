@@ -192,3 +192,16 @@ func TestCommentedShellPastTheHeadIsConfirmed(t *testing.T) {
 		}
 	}
 }
+
+// An encoded payload that checkPHPContent reads keeps the name of its own check
+// where the location also has one.
+func TestPackedPayloadInUploadsKeepsItsCheck(t *testing.T) {
+	_, confirmed := countResponses(t)
+	for _, name := range []string{"wp-content/uploads/x.php", "site/c99.php"} {
+		*confirmed = 0
+		got := analyzedChecks(t, name, "<?php eval(gzinflate(base64_decode('c3lzdGVtKCRfR0VUWzBdKTs=')));")
+		if want := map[string]alert.Severity{"obfuscated_php_realtime": alert.Critical}; !maps.Equal(got, want) || *confirmed != 1 {
+			t.Errorf("%s: findings %v, want %v; quarantine asked %d times", name, got, want, *confirmed)
+		}
+	}
+}
