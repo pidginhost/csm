@@ -6,6 +6,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/challenge"
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
@@ -118,4 +119,40 @@ func TestAdminPanelFloodResponse(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A listing earned through a proxy expires without a block. An address must
+// not be able to flood the panel directly behind it.
+func TestProxiedListingDoesNotShelterAdminPanelFlood(t *testing.T) {
+	const ip = "203.0.113.5"
+	synctest.Test(t, func(t *testing.T) {
+		resetAccessLogTrackerState()
+		defer resetAccessLogTrackerState()
+		cfg, blocker := applyWiringSetup(t)
+		cfg.Challenge.Enabled = true
+		d := New(cfg, nil, nil, "")
+		previous := checks.GetChallengeIPList()
+		t.Cleanup(func() { checks.SetChallengeIPList(previous) })
+		d.ipList = challenge.NewIPList(filepath.Join(t.TempDir(), "challenge_ips.txt"))
+		checks.SetChallengeIPList(d.ipList)
+
+		checks.ChallengeThenBlock(cfg, []alert.Finding{{
+			Severity: alert.Critical, Check: "wp_login_bruteforce", Message: "forwarded", SourceIP: ip, ProxiedClient: true, Timestamp: time.Now(),
+		}})
+		if !d.ipList.Contains(ip) {
+			t.Fatal("the proxied finding did not list the address")
+		}
+		time.Sleep(25 * time.Minute)
+		for range 100 {
+			if out := parseAccessLogBruteForce(makeAccessLogLine(ip, "POST", "/phpmyadmin/index.php"), cfg); len(out) > 0 {
+				checks.ChallengeThenBlock(cfg, out)
+			}
+			time.Sleep(time.Second)
+		}
+		time.Sleep(checks.ChallengeDuration)
+		d.escalateExpiredChallenges(time.Hour)
+		if len(blocker.calls) != 1 || blocker.calls[0].ip != ip {
+			t.Fatalf("blocks = %+v, want %s blocked by the challenge timeout", blocker.calls, ip)
+		}
+	})
 }

@@ -2839,7 +2839,7 @@ Fast and slow block decisions and IMAP compromise severity use the tracker's ear
 
 Those decisions also drop standing for a mailbox whose failures in the tracker's fast window exceed `standingFailureCap` times its per-address threshold. The two trackers count those failures differently:
 
-- The mail tracker counts them from its per-mailbox window lists.
+- The mail tracker counts them from its per-mailbox window lists, starting after the last failure seen during a backend outage (`failuresSince`).
 - The SMTP tracker keeps the newest of them per mailbox in `fastAccounts`. That list is bounded by at least `slowBruteMaxTimesPerIP`, so every validated fast threshold can be applied on reload without losing relevant counts.
 
 Both counters combine address aliases and exclude expired timestamps, even on entries not yet purged.
