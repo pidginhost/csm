@@ -844,6 +844,7 @@
       "internal/checks.readHardeningUndo": "CSM's own undo record file, root only",
       "internal/checks.readPermBlockTracker": "permblock_tracker.json in CSM's state directory",
       "internal/checks.readShieldPaths": "CSM's own shield path list in the state directory",
+      "internal/checks.recordQuarantineLoss": "quarantine record bytes that this move wrote",
       "internal/checks.refreshQuarantineRecord": "quarantine record bytes that this move wrote",
       "internal/checks.reportedFiles": "CSM's own state store record of reported files",
       "internal/checks.runHardeningApplyWorker": "JSON reply of CSM's own root hardening worker",
