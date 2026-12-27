@@ -55,6 +55,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Bulk whitelisting and undo report addresses they skip because a block, allow rule or threat record changed.
 - A client that sends a Verified Bots save or a firewall change with rollback timer slowly no longer holds up other settings saves.
 - CSM now checks every HTML page of a site against its malware signatures as soon as the page is written, with or without a login form.
+- Scheduled scans now report a suspicious systemd unit command however long its line is, and crafted unit files no longer slow them down.
 
 ### Changed
 

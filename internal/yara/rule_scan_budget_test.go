@@ -189,14 +189,18 @@ func shippedRule(t *testing.T, name string) *yara_x.Rules {
 }
 
 // requireRuleScanBudget scans each input against one shipped rule compiled on
-// its own, so a slow rule cannot hide inside the whole-ruleset budget.
+// its own, so a slow rule cannot hide inside the whole-ruleset budget. The Go
+// check of a match counts too, whether or not the input matches.
 func requireRuleScanBudget(t *testing.T, rule string, inputs map[string][]byte) {
 	t.Helper()
 	rules := shippedRule(t, rule)
 	for name, content := range inputs {
 		t.Run(name, func(t *testing.T) {
 			warmup, best, err := measureScanBudget(func() (time.Duration, error) {
-				return scanWithBudgetTimeout(rules, content)
+				elapsed, err := scanWithBudgetTimeout(rules, content)
+				start := time.Now()
+				csmyara.MatchRefuted(rule, content)
+				return elapsed + time.Since(start), err
 			})
 			if err != nil {
 				t.Fatalf("scan failed: %v (warm-up %s)", err, warmup.Round(time.Millisecond))
@@ -464,14 +468,15 @@ func TestRuleScanBudgetStructuredRules(t *testing.T) {
 			"far_pools.json": []byte(`{"randomx":1,` + strings.Repeat(`"user":1,`, 30_000) + strings.Repeat(" ", 800) + strings.Repeat(`"pool":1,`, 30_000)),
 		}},
 		{"backdoor_systemd_service_malicious", map[string][]byte{
-			"one_line.service":   []byte(strings.Repeat("ExecStart=/bin/sh -c 'a ", 25_000) + "/tmp/"),
-			"lines.service":      []byte(strings.Repeat("ExecStart=/bin/true\n", 30_000)),
-			"long_lines.service": []byte(strings.Repeat("\nExecStart=/bin/sh -c "+strings.Repeat("a ", 2_000), 150)),
-			"continued.service":  []byte(strings.Repeat("ExecStart=\\\n", 50_000)),
-			"comments.service":   []byte(strings.Repeat("ExecStart=\\\n#\n", 42_000)),
-			"sockets.service":    []byte("ExecStart=/bin/x " + strings.Repeat("nc -U /a ; ", 54_000)),
-			"temp_paths.service": []byte("ExecStart=/bin/x -a " + strings.Repeat("/tmp/a ", 85_000)),
-			"quoted.service":     []byte(strings.Repeat("\"ExecStart=/bin/sh nc ", 28_000)),
+			"one_line.service":    []byte(strings.Repeat("ExecStart=/bin/sh -c 'a ", 25_000) + "/tmp/"),
+			"longer_line.service": []byte(strings.Repeat("ExecStart=/bin/sh -c 'a ", 100_000)),
+			"lines.service":       []byte(strings.Repeat("ExecStart=/bin/true\n", 30_000)),
+			"long_lines.service":  []byte(strings.Repeat("\nExecStart=/bin/sh -c "+strings.Repeat("a ", 2_000), 150)),
+			"continued.service":   []byte(strings.Repeat("ExecStart=\\\n", 50_000)),
+			"comments.service":    []byte(strings.Repeat("ExecStart=\\\n#\n", 42_000)),
+			"sockets.service":     []byte("ExecStart=/bin/x " + strings.Repeat("nc -U /a ; ", 54_000)),
+			"temp_paths.service":  []byte("ExecStart=/bin/x -a " + strings.Repeat("/tmp/a ", 85_000)),
+			"quoted.service":      []byte(strings.Repeat("\"ExecStart=/bin/sh nc ", 28_000)),
 		}},
 		{"spam_chinese_seo", map[string][]byte{
 			"open_hidden.html":   []byte("<html>" + strings.Repeat("display:none ", 45_000) + "\u535a\u5f69 href='https://a'"),

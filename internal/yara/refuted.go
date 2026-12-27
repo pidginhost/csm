@@ -6,16 +6,22 @@ import (
 )
 
 // MatchRefuted reports whether a rule match on content is disproved. A few
-// rules only select candidates, because the verdict takes an exception that
-// patterns cannot express. Both engines call this, so they give
-// the same verdict.
+// rules only select candidates, because patterns cannot express the verdict or
+// take too long to reach it. Both engines call this, so they give the same
+// verdict.
 func MatchRefuted(rule string, content []byte) bool {
 	switch rule {
 	case "phishing_workers_dev_exfil", "phishing_credential_exfil":
 		return workersOwnAPI(content)
+	case "backdoor_systemd_service_malicious":
+		return !unitCommand.Match(content)
 	}
 	return false
 }
+
+// unitCommand is the expression of the real-time rule backdoor_systemd_service.
+// \v is named because YARA counts it as \s and Go does not.
+var unitCommand = regexp.MustCompile(`ExecStart=.*(?:/tmp/|/dev/shm/|\b(?:curl|wget|ncat|netcat|nc(?:\.(?:traditional|openbsd))?)(?:[\s\v;"'|&<>$)]|$))`)
 
 const (
 	workersURL      = "(?:https?:)?//[^\"'`<>\\s]{1,200}\\.workers\\.dev"
