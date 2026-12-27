@@ -2844,6 +2844,8 @@ Those decisions also drop standing for a mailbox whose failures in the tracker's
 
 Both counters combine address aliases and exclude expired timestamps, even on entries not yet purged.
 
+In the mail tracker the per-window cap on any one failing mailbox also ends the good-source and success-dominance exemptions from a block (`anyMailboxPastCap`). The daily cap applies to standing only.
+
 #### Loading and saving
 
 The daemon loads the index before log readers start and saves it on the known-customer cycle. Mailbox response revokes the mailbox it acts on.

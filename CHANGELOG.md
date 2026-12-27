@@ -17,6 +17,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 - `smtp_block` now stops accounts from sending mail directly also on hosts without an outbound port list.
 - An SMTP client can no longer get another address blocked, or hide its password guessing, through the greeting it sends to Exim.
+- CSM now blocks password guessing over IMAP and POP also when the same address keeps logging in to a mailbox of its own.
 - Website accounts can no longer get addresses blocked, or hide attacks from CSM, by writing their own access logs.
 - A root or account password change is now reported even when your own systems also changed another account.
 - CSM now reports web login attacks also when a proxy or request header supplies a loopback address.

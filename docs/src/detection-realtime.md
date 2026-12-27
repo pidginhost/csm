@@ -827,6 +827,8 @@ A compromise from an IP with established history on at least two other mailboxes
 
 Established good sources with a confined stale-password pattern emit `mail_bruteforce_suspected` instead of an IP block. Wider spraying and Critical compromise findings can still block.
 
+An address loses this treatment, and the allowance for matching successful logins, once one mailbox takes more than ten times `mail_bruteforce_threshold` failures from it within the window. It is then blocked like any other address. A device retrying an old saved password stays far below that.
+
 ### Spray detection shared with SMTP
 
 IMAP and POP logins share the [long-memory spray detection](#long-memory-spray-detection) described for SMTP. One memory holds the failures and login trust of both. Failed SMTP and IMAP logins from one address on two different mailboxes therefore count together toward the several-mailboxes rule.
@@ -920,7 +922,7 @@ A device retrying an old saved password stays far below both. A guessing tool do
 
 Past either cap the mailbox has no standing for that address. The failures block as they would without standing, and a login after them is reported as a password crack. An earlier standing advisory never silences the password-crack alert that follows once the cap is passed.
 
-Alternate spellings of the same address share these counts. Delayed events from another protocol and backward clock changes do not reset the daily count. The existing good-source exemptions are unchanged.
+Alternate spellings of the same address share these counts. Delayed events from another protocol and backward clock changes do not reset the daily count. The per-window cap for IMAP, POP and ManageSieve also ends the block exemptions of [established good sources](#established-good-sources). The daily cap does not.
 
 #### The daily count
 

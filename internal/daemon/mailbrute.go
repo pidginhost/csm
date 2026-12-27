@@ -832,13 +832,15 @@ func (t *mailAuthTracker) RecordResolvedObserved(ip, account string, mb sprayMai
 		return standingStart
 	}
 	overCap := func(account string) bool { return t.standingFailureOverCap(ip, account, now) }
+	// Own logins excuse a stale saved password, never a guessing rate.
+	pastCap := sync.OnceValue(func() bool { return t.anyMailboxPastCap(ip, e, cutoff) })
 
 	if t.perIPThreshold > 0 && len(e.times) >= t.perIPThreshold {
 		e.succ = pruneTimes(e.succ, cutoff)
 		pruneMailAccountTimes(e.successAccounts, cutoff)
-		if !e.successDominant() && !degraded {
+		if !degraded && (!e.successDominant() || pastCap()) {
 			switch {
-			case e.establishedGoodConfined(now, t.window):
+			case e.establishedGoodConfined(now, t.window) && !pastCap():
 				// Established good source fat-fingering a confined set of its own
 				// mailboxes: surface for visibility but do not auto-block, so a
 				// stale saved password does not lock out a real customer. A real
@@ -865,7 +867,7 @@ func (t *mailAuthTracker) RecordResolvedObserved(ip, account string, mb sprayMai
 				})
 			case e.confinedToStanding(now, t.window, func(account string) bool {
 				return !overCap(account) && t.standing.Has(ip, account, standingAsOf())
-			}):
+			}) && !pastCap():
 				// The same shape from a source whose standing on a mailbox rests on
 				// earlier days of trusted logins. It never falls through to the block.
 				if now.Before(e.suspectedSuppressed) {
@@ -927,8 +929,8 @@ func (t *mailAuthTracker) RecordResolvedObserved(ip, account string, mb sprayMai
 			}
 			if (len(e.slowTimes) >= t.slowThreshold || len(e.slowAccounts) >= slowBruteWalkAccounts) &&
 				len(e.slowAccounts) >= slowBruteMinAccounts {
-				safeSource := e.slowConfinedToEstablishedGood(now, t.window) ||
-					slowTrusted(t.spray, ip, e.slowAccounts, e.slowUnvouched)
+				safeSource := (e.slowConfinedToEstablishedGood(now, t.window) ||
+					slowTrusted(t.spray, ip, e.slowAccounts, e.slowUnvouched)) && !pastCap()
 				standing := !safeSource && standingConfined(t.standing, ip, e.slowAccounts, e.slowUnvouched, standingAsOf(), overCap)
 				switch {
 				case safeSource && !now.Before(e.suspectedSuppressed):
@@ -1067,6 +1069,26 @@ func (t *mailAuthTracker) standingFailureOverCap(ip, account string, now time.Ti
 		return true
 	}
 	return t.standing.OverDailyCap(ip, account, now)
+}
+
+// anyMailboxPastCap reports whether one of e's failing mailboxes took more
+// than standingFailureCap times the per-address threshold since cutoff, over
+// every spelling of ip. A disabled fast path has no cap. Caller holds t.mu.
+func (t *mailAuthTracker) anyMailboxPastCap(ip string, e *mailIPEntry, cutoff time.Time) bool {
+	if t.perIPThreshold <= 0 {
+		return false
+	}
+	aliases := aliasEntries(t.ips, ip, t.aliased)
+	for account := range e.failedAccounts {
+		n := 0
+		for _, alias := range aliases {
+			n += countTimesAtOrAfter(alias.failedAccounts[account], cutoff)
+		}
+		if n > standingFailureCap*t.perIPThreshold {
+			return true
+		}
+	}
+	return false
 }
 
 // accountFailures counts failed logins on account from every spelling of ip
