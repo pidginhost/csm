@@ -150,7 +150,7 @@ const cmsAdminSeenPrefix = "_cmsadmin:v2:"
 // check finds a recent blog administrator, so the host is left out there:
 // a new spelling must not start another silent baseline.
 func cmsAdminKey(account string, creds wpDBCreds, cms string, lines ...string) string {
-	if cms == "wordpress-blogs" {
+	if cms == wpBlogsCMS {
 		creds.dbHost = ""
 	}
 	return dbContentDedupKey(account, creds, creds.tablePrefix, append([]string{"cms-admin=" + cms}, lines...)...)
@@ -172,11 +172,45 @@ func cmsAdminBaselineKey(account string, creds wpDBCreds, cms string) string {
 // Older per-id keys are opaque hashes and cannot safely be enumerated by
 // site. An id from an older generation is new if it returns.
 func cmsAdminGeneration(store *state.Store, baselineKey string) (string, bool) {
-	marker, ok := store.GetRaw(baselineKey)
-	if !ok || marker == "" || marker == "1" {
-		return "seen", marker == "1"
+	marker, _ := store.GetRaw(baselineKey)
+	return adminGeneration(marker), marker != ""
+}
+
+func adminGeneration(marker string) string {
+	if marker == "" || marker == "1" {
+		return "seen"
 	}
-	return marker, true
+	return marker
+}
+
+// Keep the marker and the IDs on the same generation throughout a comparison.
+// The blog check also uses this generation for users with another role.
+type cmsAdminInventory struct {
+	store                   *state.Store
+	account, cms            string
+	creds                   wpDBCreds
+	key, marker, generation string
+}
+
+func loadCMSAdminInventory(store *state.Store, account string, creds wpDBCreds, cms string) cmsAdminInventory {
+	inv := cmsAdminInventory{store: store, account: account, cms: cms, creds: creds, key: cmsAdminBaselineKey(account, creds, cms)}
+	if store != nil {
+		inv.marker, _ = store.GetRaw(inv.key)
+		inv.generation = adminGeneration(inv.marker)
+		if inv.marker == "" && (store.Baselining() || cms == wpBlogsCMS) {
+			inv.generation = rand.Text()
+		}
+	}
+	return inv
+}
+
+// Read the marker after the ID. If the inventory changed while the query
+// ran, the value may already belong to the replacement. recordScanReference
+// checks for a subsequent change of the ID itself at delivery.
+func (inv cmsAdminInventory) record(key, previous string) {
+	if marker, _ := inv.store.GetRaw(inv.key); marker == inv.marker {
+		recordScanReference(inv.creds.queryCtx, inv.store, key, previous, inv.generation, true)
+	}
 }
 
 // cmsAdminFindingsEscalated is cmsAdminFindings with an optional escalation
@@ -184,6 +218,12 @@ func cmsAdminGeneration(store *state.Store, baselineKey string) (string, bool) {
 // one Warning each.
 func cmsAdminFindingsEscalated(store *state.Store, cms, check, account string, creds wpDBCreds, rows []string, complete bool,
 	describe func(fields []string) (message, details string), escalate cmsAdminEscalation) []alert.Finding {
+	return loadCMSAdminInventory(store, account, creds, cms).findings(check, rows, complete, describe, escalate)
+}
+
+func (inv cmsAdminInventory) findings(check string, rows []string, complete bool,
+	describe func(fields []string) (message, details string), escalate cmsAdminEscalation) []alert.Finding {
+	account, creds, cms := inv.account, inv.creds, inv.cms
 	for _, row := range rows {
 		id, _, _ := strings.Cut(row, "\t")
 		if !isAllDigits(id) {
@@ -192,16 +232,7 @@ func cmsAdminFindingsEscalated(store *state.Store, cms, check, account string, c
 		}
 	}
 	var findings []alert.Finding
-	// Account-wide keys cannot establish which installation supplied an id.
-	// Each database and prefix gets a fresh baseline after the key migration.
-	baselineKey := cmsAdminBaselineKey(account, creds, cms)
-	generation, baselined := "", false
-	if store != nil {
-		generation, baselined = cmsAdminGeneration(store, baselineKey)
-		if store.Baselining() && complete && !baselined {
-			generation = rand.Text()
-		}
-	}
+	store, generation, baselined := inv.store, inv.generation, inv.marker != ""
 	seenIDs := make(map[string]bool, len(rows))
 	for _, row := range rows {
 		fields := strings.Split(row, "\t")
@@ -235,7 +266,7 @@ func cmsAdminFindingsEscalated(store *state.Store, cms, check, account string, c
 			continue
 		}
 		if complete {
-			recordScanReference(creds.queryCtx, store, key, value, generation, true)
+			inv.record(key, value)
 		}
 		finding := alert.Finding{
 			Severity: alert.High,
@@ -255,7 +286,10 @@ func cmsAdminFindingsEscalated(store *state.Store, cms, check, account string, c
 		// The network, its blogs and the main site keep separate baselines
 		// but report a shared administrator only once, even through
 		// different logins.
-		if cms == "wordpress-network" || cms == "wordpress-blogs" {
+		if cms == wpBlogsCMS && duplicateAdminReport(creds.queryCtx, key, finding.Severity) {
+			continue
+		}
+		if cms == "wordpress-network" || cms == wpBlogsCMS {
 			key = cmsAdminSeenKey(account, creds, "wordpress", fields[0])
 		}
 		if !duplicateAdminReport(creds.queryCtx, key, finding.Severity) {
@@ -266,7 +300,7 @@ func cmsAdminFindingsEscalated(store *state.Store, cms, check, account string, c
 		if generation == "seen" {
 			generation = "1"
 		}
-		store.SetRaw(baselineKey, generation)
+		store.SetRaw(inv.key, generation)
 	}
 	return findings
 }

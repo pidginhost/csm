@@ -679,10 +679,11 @@ For each blog, CSM scans its PHP-capable WPCode snippets and taxonomy, and check
 CSM reports a new administrator of a secondary blog as `db_rogue_admin`, once per user, when the network is closed to public sign-up. It is closed when the network setting `registration` is `none`. On an open network everyone who starts a blog is its administrator, so CSM does not report them.
 
 - The first scan of a closed network records the existing administrators and reports none.
-- Later, a new administrator who registered in the last 7 days or has no valid registration date is Critical. Any other new one is High.
+- A new administrator with an invalid or missing registration date is Critical. A registration in the last 7 days is also Critical unless it falls within the site's installation grace period. Other new administrators are High.
 - An administrator of the main site or the network is not reported again for a blog.
 - Changing the database host in `wp-config.php` does not start a new baseline here. Networks of one account with the same database name and prefix on different servers therefore share it.
-- When a closed network is opened, the next scan still reports the administrators added since the last one. It also raises a Warning that sign-up is no longer closed. When the network is closed again, CSM records its administrators anew.
+- When a closed network opens, the next scan still reports the administrators added since the last one. It also raises a Warning. Re-check resolves the Warning only when all matching networks confirm that sign-up is closed.
+- When sign-up closes again or the operator takes a new baseline, CSM records the current administrators. Anyone absent from that list is new if they return, even if they previously managed the main site or the network.
 - A missing or unknown setting counts as open and leaves the scan incomplete. If the setting cannot be read at all, the scan is incomplete and the recorded administrators stay as they are.
 - One scan reads up to 1000 of these administrators. More than that leave the scan incomplete.
 
@@ -787,7 +788,7 @@ A site that was migrated away is not served here any more. Whether the panel ser
 
 #### How WordPress findings are told apart
 
-WordPress content findings use the account, database server, database name, and table prefix to stay separate. Changes to the panel's document-root map do not create duplicate findings.
+WordPress content findings use the account, database server, database name, and table prefix to stay separate. Secondary blog administrator findings and sign-up warnings omit the server. Changes to the panel's document-root map do not create duplicate findings.
 
 | Change | Result |
 |--------|--------|

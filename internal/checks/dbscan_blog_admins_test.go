@@ -294,3 +294,164 @@ func TestBlogContentIsReadBeforeTheBlogAdmins(t *testing.T) {
 		t.Fatalf("content queries before the administrators = %d, administrator queries = %d", contents, admins)
 	}
 }
+
+func TestBlogAdminFreshInventoryForgetsAbsentUsers(t *testing.T) {
+	for _, mode := range []string{"closed again", "explicit baseline"} {
+		t.Run(mode, func(t *testing.T) {
+			st := newCrontabTestStore(t)
+			n := newBlogAdminNetwork(t, st)
+			n.admins = append(n.admins, blogBackdated, strings.TrimSuffix(blogFreshAdmin, "0")+"1")
+			n.expect(t, "first run", true)
+			n.admins = []string{blogOldAdmin}
+			if mode == "closed again" {
+				n.signup = []string{"open"}
+				n.expect(t, "opened", true, "WARNING ")
+				n.signup = []string{"closed"}
+				n.expect(t, "new inventory", true)
+			} else {
+				view := st.BeginBaseline()
+				if got, complete := n.scan(context.WithValue(n.ctx, wpAdminStoreKey{}, view)); len(got) != 0 || !complete {
+					t.Fatalf("baseline: %q, complete %t", got, complete)
+				}
+				if err := view.CommitBaseline(nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			n.admins = append(n.admins, blogBackdated, blogFreshAdmin)
+			n.expect(t, "returning users", true, "HIGH 57", "CRITICAL 58")
+			n.expect(t, "already reported", true)
+		})
+	}
+}
+
+func TestBlogAdminDelayedOpeningCannotReplaceNewInventory(t *testing.T) {
+	n := newBlogAdminNetwork(t, newCrontabTestStore(t))
+	n.expect(t, "first run", true)
+	n.signup = []string{"open"}
+	ctx, pending := withCheckClaims(n.ctx)
+	if got, complete := n.scan(ctx); !slices.Equal(got, []string{"WARNING "}) || !complete {
+		t.Fatalf("delayed opening: %q, complete %t", got, complete)
+	}
+	n.expect(t, "opened", true, "WARNING ")
+	n.signup = []string{"closed"}
+	n.expect(t, "closed again", true)
+	pending.settle(true)
+	n.admins = append(n.admins, blogFreshAdmin)
+	n.expect(t, "new administrator", true, "CRITICAL 58")
+}
+
+// While the first query is still running, a second scan records its list.
+func TestBlogAdminOverlappingFirstScans(t *testing.T) {
+	n := newBlogAdminNetwork(t, newCrontabTestStore(t))
+	first := true
+	withCapturedQueries(t, func(query string) []string {
+		if query == wpSignupQuery("wp_") {
+			return []string{"closed"}
+		}
+		if first {
+			first = false
+			n.expect(t, "earlier completion", true)
+			return []string{blogOldAdmin, blogFreshAdmin}
+		}
+		return []string{blogOldAdmin}
+	})
+	n.expect(t, "later completion", true, "CRITICAL 58")
+}
+
+func TestBlogAdminEarlierQueryKeepsNewBaseline(t *testing.T) {
+	st := newCrontabTestStore(t)
+	n := newBlogAdminNetwork(t, st)
+	n.expect(t, "first run", true)
+	rebaseline := true
+	withCapturedQueries(t, func(query string) []string {
+		if query == wpSignupQuery("wp_") {
+			return []string{"closed"}
+		}
+		if rebaseline {
+			rebaseline = false
+			view := st.BeginBaseline()
+			if got, complete := n.scan(context.WithValue(n.ctx, wpAdminStoreKey{}, view)); len(got) != 0 || !complete {
+				t.Fatalf("baseline: %q, complete %t", got, complete)
+			}
+			if err := view.CommitBaseline(nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return []string{blogOldAdmin, blogFreshAdmin}
+	})
+	n.expect(t, "earlier query against replacement baseline", true)
+	n.expect(t, "after the earlier query finished", true)
+}
+
+func TestBlogAdminWarningSharesNetworkIdentity(t *testing.T) {
+	n := newBlogAdminNetwork(t, newCrontabTestStore(t))
+	n.expect(t, "first run", true)
+	n.signup = []string{"open"}
+	preview := context.WithValue(n.ctx, scanDryRunKey{}, true)
+	var key string
+	for _, host := range []string{"localhost", "LOCALHOST"} {
+		creds := wpDBCreds{dbName: "network", dbHost: host, multisite: true, queryCtx: preview}
+		got := checkWPBlogAdmins("alice", creds, "wp_")
+		if len(got) != 1 || got[0].DedupKey == "" || key != "" && got[0].DedupKey != key {
+			t.Fatalf("warning for %s = %+v, previous key %q", host, got, key)
+		}
+		key = got[0].DedupKey
+	}
+}
+
+func TestBlogAdminAliasesReportOnceBeforeDelivery(t *testing.T) {
+	n := newBlogAdminNetwork(t, newCrontabTestStore(t))
+	n.expect(t, "first run", true)
+	n.admins = append(n.admins, blogBackdated)
+	ctx, pending := withCheckClaims(n.ctx)
+	if got, _ := n.scan(ctx); !slices.Equal(got, []string{"HIGH 57"}) {
+		t.Fatalf("first login: %q", got)
+	}
+	n.host = "LOCALHOST"
+	if got, _ := n.scan(ctx); len(got) != 0 {
+		t.Errorf("alias repeated %q", got)
+	}
+	pending.settle(false)
+	n.expect(t, "after interruption", true, "HIGH 57")
+}
+
+func TestBlogAdminInvalidRegistrationIsCritical(t *testing.T) {
+	n := newBlogAdminNetwork(t, newCrontabTestStore(t))
+	n.expect(t, "first run", true)
+	n.admins = append(n.admins, "85\tstaff\tstaff@example.com\t2019-00-01 00:00:00"+wpFirstUser+"\t0\t0")
+	n.expect(t, "invalid date", true, "CRITICAL 85")
+}
+
+func TestVerifyBlogSignupWarning(t *testing.T) {
+	n := newBlogAdminNetwork(t, newCrontabTestStore(t))
+	n.expect(t, "first run", true)
+	n.signup = []string{"open"}
+	creds := wpDBCreds{dbName: "network", dbHost: n.host, multisite: true, queryCtx: n.ctx}
+	got := checkWPBlogAdmins("alice", creds, "wp_")
+	if len(got) != 1 || got[0].Check != "db_rogue_admin" {
+		t.Fatalf("opening findings = %+v", got)
+	}
+	withMultiWPVerifyDiscovery(t, []wpVerifySite{{account: "alice", path: "/home/alice/public_html/wp-config.php", dbName: "network", multisite: true}})
+	for _, tc := range []struct {
+		setting           string
+		checked, resolved bool
+	}{
+		{"closed", true, true}, {"open", true, false}, {"unknown", true, false}, {"error", false, false},
+	} {
+		t.Run(tc.setting, func(t *testing.T) {
+			withSiteQuery(t, func(_, query string, args ...any) ([]string, error) {
+				if query != wpSignupQuery("wp_") {
+					t.Fatalf("unexpected query %s", query)
+				}
+				if tc.setting == "error" {
+					return nil, context.DeadlineExceeded
+				}
+				return []string{tc.setting}, nil
+			})
+			res := verifyDBRogueAdmin(got[0].Message, got[0].Details)
+			if res.Checked != tc.checked || res.Resolved != tc.resolved {
+				t.Errorf("result = %+v, want checked %t, resolved %t", res, tc.checked, tc.resolved)
+			}
+		})
+	}
+}

@@ -470,6 +470,13 @@ func TestBlogAdminQueriesOnServer(t *testing.T) {
 			(8, 'ms_3_capabilities_old', 'a:1:{s:13:"administrator";b:1;}');`)
 	findings := expect("new administrators", "CRITICAL 3", "HIGH 4")
 	expect("again")
+	// Blog 1 uses the unnumbered key. Padded numbers and keys for
+	// differently cased prefixes do not name a blog of this install.
+	execCleanupSQL(t, root, `INSERT INTO ms_usermeta VALUES
+		(6, 'ms_1_capabilities', 'a:1:{s:13:"administrator";b:1;}'),
+		(7, 'ms_02_capabilities', 'a:1:{s:13:"administrator";b:1;}'),
+		(8, 'MS_2_capabilities', 'a:1:{s:13:"administrator";b:1;}')`)
+	expect("unrelated role keys")
 	// The same server under another name.
 	host := creds.dbHost
 	creds.dbHost = strings.Replace(host, ":/", ":/./", 1)
@@ -499,8 +506,9 @@ func TestBlogAdminQueriesOnServer(t *testing.T) {
 		{"closed again", "UPDATE ms_sitemeta SET meta_value = 'none' WHERE meta_key = 'registration'", nil},
 		{"closed", "DO 1", []string{"HIGH 23"}},
 		{"second network open", "INSERT INTO ms_sitemeta VALUES (2, 'registration', 'user')", []string{"HIGH 24", "WARNING "}},
+		{"open and missing value", "UPDATE ms_sitemeta SET meta_value = NULL WHERE site_id = 1 AND meta_key = 'registration'", []string{"incomplete"}},
 		{"both closed", "UPDATE ms_sitemeta SET meta_value = 'none' WHERE meta_key = 'registration'", nil},
-		{"unknown value", "UPDATE ms_sitemeta SET meta_value = 'None' WHERE meta_key = 'registration'", []string{"HIGH 26", "WARNING ", "incomplete"}},
+		{"unknown value", "UPDATE ms_sitemeta SET meta_value = 'None' WHERE meta_key = 'registration'", []string{"HIGH 27", "WARNING ", "incomplete"}},
 		{"no value", "UPDATE ms_sitemeta SET meta_value = NULL WHERE meta_key = 'registration'", []string{"incomplete"}},
 		{"no row", "DELETE FROM ms_sitemeta WHERE meta_key = 'registration'", []string{"incomplete"}},
 		{"no table", "DROP TABLE ms_sitemeta", []string{"incomplete"}},

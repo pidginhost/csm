@@ -46,7 +46,8 @@ func wpAdminQueryTables(prefix string) (users, usermeta string, ok bool) {
 func verifyDBRogueAdmin(message, details string) VerifyResult {
 	dbName := detailField(details, "Database")
 	userID := detailField(details, "User ID")
-	if userID == "" || !isAllDigits(userID) {
+	signup := userID == "" && detailField(details, "Event") == wpSignupEvent
+	if !signup && !isAllDigits(userID) {
 		return VerifyResult{Checked: false, Detail: "could not parse the user ID from the finding"}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), dbVerifyTimeout)
@@ -54,6 +55,9 @@ func verifyDBRogueAdmin(message, details string) VerifyResult {
 	sites, ok := findWPAdminVerifySites(ctx, dbFindingAccount(message, details), dbName, details)
 	if !ok {
 		return dbVerifyNotLocatable("WordPress site")
+	}
+	if signup {
+		return verifyWPNetworkSignup(sites)
 	}
 	matched := false
 	for _, site := range sites {
@@ -81,6 +85,32 @@ func verifyDBRogueAdmin(message, details string) VerifyResult {
 		return VerifyResult{Checked: true, Resolved: false, Detail: "the flagged account is still a WordPress administrator"}
 	}
 	return VerifyResult{Checked: true, Resolved: true, Detail: "the flagged account is no longer a WordPress administrator"}
+}
+
+// The warning concerns the network setting. A missing network or failed
+// query cannot confirm that sign-up is closed again.
+func verifyWPNetworkSignup(sites []wpDBCreds) VerifyResult {
+	closed := true
+	for _, site := range sites {
+		if !site.multisite {
+			return dbVerifyNotLocatable("WordPress network")
+		}
+		rows, err := runDBVerifyQueryAs(site, wpSignupQuery(site.tablePrefix))
+		if err != nil || len(rows) != 1 {
+			return dbVerifyQueryError()
+		}
+		switch rows[0] {
+		case "closed":
+		case "open", "unknown":
+			closed = false
+		default:
+			return dbVerifyQueryError()
+		}
+	}
+	if closed {
+		return VerifyResult{Checked: true, Resolved: true, Detail: "WordPress network sign-up is closed again"}
+	}
+	return VerifyResult{Checked: true, Detail: "WordPress network sign-up is still open or unknown"}
 }
 
 // verifyDBSuspiciousAdminEmail resolves when no administrator still uses the

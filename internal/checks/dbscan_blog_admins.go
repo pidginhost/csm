@@ -13,12 +13,17 @@ import (
 // The account decides how many there are, and each one is recorded.
 const maxWPBlogAdmins = 1000
 
+const wpBlogsCMS = "wordpress-blogs"
+const wpBlogsCoveredCMS = "wordpress-blogs-covered"
+const wpSignupEvent = "network sign-up no longer closed"
+
 // wpBlogAdminCondition matches a row u of the users table that administers a
-// secondary blog. The network keeps the roles of all its blogs in one table.
+// secondary blog. Match validSecondaryBlogID: blog 1 has no number in
+// its key, and WordPress never pads a number with leading zeros.
 func wpBlogAdminCondition(prefix string) string {
 	return fmt.Sprintf(
 		"u.ID IN (SELECT m.user_id FROM `%susermeta` m WHERE m.meta_key LIKE '%s%%capabilities' "+
-			"AND CONVERT(m.meta_key USING utf8mb4) REGEXP '^%s[0-9]+_capabilities$' "+
+			"AND CONVERT(m.meta_key USING utf8mb4) COLLATE utf8mb4_bin REGEXP '^%s(?!1_|0[0-9])[0-9]+_capabilities$' "+
 			"AND m.meta_value LIKE '%%administrator%%')",
 		prefix, prefix, prefix)
 }
@@ -27,10 +32,33 @@ func wpBlogAdminCondition(prefix string) string {
 // networks can share the tables, so all of them must be closed.
 func wpSignupQuery(prefix string) string {
 	return fmt.Sprintf(
-		"SELECT CASE WHEN COUNT(*) > 0 AND SUM(CAST(s.meta_value AS BINARY) = 'none') = COUNT(*) THEN 'closed' "+
-			"WHEN SUM(CAST(s.meta_value AS BINARY) IN ('user', 'blog', 'all')) > 0 THEN 'open' ELSE 'unknown' END "+
+		"SELECT CASE WHEN COUNT(*) = 0 OR COUNT(CASE WHEN CAST(s.meta_value AS BINARY) "+
+			"IN ('none', 'user', 'blog', 'all') THEN 1 END) <> COUNT(*) THEN 'unknown' "+
+			"WHEN SUM(CAST(s.meta_value AS BINARY) = 'none') = COUNT(*) THEN 'closed' ELSE 'open' END "+
 			"FROM `%ssitemeta` s WHERE s.meta_key = 'registration'",
 		prefix)
+}
+
+// Two first scans may have read different lists. Publish one inventory and
+// compare the other against it. Each closure gets a new generation so an
+// earlier opening delivered late cannot clear it.
+func (inv *cmsAdminInventory) startWPBlogInventory(rows []string) bool {
+	scanReferenceMu.Lock()
+	defer scanReferenceMu.Unlock()
+	if marker, _ := inv.store.GetRaw(inv.key); marker != "" {
+		inv.marker, inv.generation = marker, adminGeneration(marker)
+		return false
+	}
+	for _, row := range rows {
+		id, _, _ := strings.Cut(row, "\t")
+		cms := wpBlogsCMS
+		if strings.HasSuffix(row, "\t1") {
+			cms = wpBlogsCoveredCMS
+		}
+		inv.store.SetRaw(cmsAdminSeenKey(inv.account, inv.creds, cms, id), inv.generation)
+	}
+	inv.store.SetRaw(inv.key, inv.generation)
+	return true
 }
 
 // checkWPBlogAdmins reports new administrators of the secondary blogs of a
@@ -40,7 +68,7 @@ func wpSignupQuery(prefix string) string {
 // The account controls the setting, so the first scan that finds a closed
 // network open still compares the administrators, and reports the change.
 func checkWPBlogAdmins(user string, creds wpDBCreds, prefix string) []alert.Finding {
-	if creds.queryCtx == nil {
+	if creds.queryCtx == nil || creds.queryCtx.Err() != nil {
 		return nil
 	}
 	known, _ := creds.queryCtx.Value(wpAdminStoreKey{}).(*state.Store)
@@ -56,55 +84,68 @@ func checkWPBlogAdmins(user string, creds wpDBCreds, prefix string) []alert.Find
 			return nil
 		}
 	}
-	const cms = "wordpress-blogs"
-	baselineKey := cmsAdminBaselineKey(user, creds, cms)
-	marker, _ := known.GetRaw(baselineKey)
-	if !closed && marker == "" {
-		if known.Baselining() {
-			// Accept the open network, or the next scan reports it.
-			known.SetRaw(baselineKey, "")
+	// Only an opening needs the earlier marker. It may retire that
+	// inventory on delivery, but never a replacement.
+	var inv cmsAdminInventory
+	if !closed {
+		inv = loadCMSAdminInventory(known, user, creds, wpBlogsCMS)
+		if inv.marker == "" {
+			if known.Baselining() {
+				// Accept the open network, or the next scan reports it.
+				known.SetRaw(inv.key, "")
+			}
+			return nil
 		}
-		return nil
 	}
 
 	rows, complete := readWPNetworkAdmins(creds, prefix, wpBlogAdminCondition(prefix),
 		wpMainAdminCondition(prefix)+" OR "+wpSuperAdminCondition(prefix), maxWPBlogAdmins)
+	if creds.queryCtx.Err() != nil {
+		return nil
+	}
+	if closed {
+		inv = loadCMSAdminInventory(known, user, creds, wpBlogsCMS)
+		if inv.marker == "" && (!complete || inv.startWPBlogInventory(rows)) {
+			return nil
+		}
+	}
 	// Whoever runs the main site or the network is known from those lists,
 	// also after losing that role. Nothing is reported for them here, so this
 	// is kept per host: a server the account chose must not make an ID known.
 	rows = slices.DeleteFunc(rows, func(row string) bool {
 		id, _, _ := strings.Cut(row, "\t")
-		key := cmsAdminSeenKey(user, creds, "wordpress-blogs-covered", id)
-		value, seen := known.GetRaw(key)
+		key := cmsAdminSeenKey(user, creds, wpBlogsCoveredCMS, id)
+		value, _ := known.GetRaw(key)
 		covered := strings.HasSuffix(row, "\t1")
-		if covered && complete && !seen {
-			recordScanReference(creds.queryCtx, known, key, value, "1", true)
+		if covered && complete && value != inv.generation {
+			inv.record(key, value)
 		}
-		return covered || seen
+		return covered || value == inv.generation
 	})
-	findings := cmsAdminFindingsEscalated(known, cms, "db_rogue_admin", user, creds, rows, complete, func(fields []string) (string, string) {
+	findings := inv.findings("db_rogue_admin", rows, complete, func(fields []string) (string, string) {
 		return fmt.Sprintf("WordPress network blog administrator on %s: %s", user, fields[0]),
 			fmt.Sprintf("Account: %s\nUser ID: %s\nLogin: %s\nEmail: %s\nRegistered: %s\nRole: administrator of a secondary blog",
 				user, fields[0], fields[1], fields[2], fields[3])
 	}, func(fields []string) (alert.Severity, string, bool) {
+		_, err := parseWPRegistered(fields[3])
 		return alert.Critical, "registered in the last 7 days or without a valid date",
-			fields[5] == "1" && !wpInstallEraAdmin(fields[3], fields[4])
+			err != nil || fields[5] == "1" && !wpInstallEraAdmin(fields[3], fields[4])
 	})
 	if closed {
 		return findings
 	}
 
 	if complete {
-		recordScanReference(creds.queryCtx, known, baselineKey, marker, "", true)
+		recordScanReference(creds.queryCtx, known, inv.key, inv.marker, "", true)
 	}
-	if !duplicateAdminReport(creds.queryCtx, baselineKey, alert.Warning) {
+	if !duplicateAdminReport(creds.queryCtx, inv.key, alert.Warning) {
 		findings = append(findings, alert.Finding{
 			Severity: alert.Warning,
 			Check:    "db_rogue_admin",
 			Message:  fmt.Sprintf("WordPress network on %s is no longer closed to public sign-up", user),
-			Details: dbContentFindingDetails(creds, prefix, "Database host: "+creds.dbHost, "Account: "+user,
+			Details: dbContentFindingDetails(creds, prefix, "Database host: "+creds.dbHost, "Account: "+user, "Event: "+wpSignupEvent,
 				"New administrators of its blogs are not reported while sign-up is open. Confirm that the site owner changed this setting."),
-			DedupKey: dbContentDedupKey(user, creds, prefix, "network-signup=open"),
+			DedupKey: cmsAdminKey(user, creds, wpBlogsCMS, "network-signup=open"),
 		})
 	}
 	return findings
