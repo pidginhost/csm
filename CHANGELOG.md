@@ -117,7 +117,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - A failed `csm firewall apply-confirmed` rollback now raises a Critical finding and is retried until it succeeds or you confirm.
 - After a power loss or hard reset during `csm firewall apply-confirmed`, CSM still rolls the change back and keeps the saved blocks and allows.
 - A full disk during a firewall rollback no longer damages the saved blocks and allows.
-- After a restart with a wrong system clock, an unconfirmed `csm firewall apply-confirmed` now rolls back within an hour.
+- An unconfirmed `csm firewall apply-confirmed` now rolls back even if the server restarts with a wrong system clock.
 - Scan jobs started after a reload now use the new thresholds, ignore paths and retention without a daemon restart.
 - SPF and DMARC rejection findings now name the sender's domain instead of the recipient's or the forwarding mailbox's.
 - A YARA Forge update that does not load now leaves the host with its previous Forge rules instead of none.
@@ -381,7 +381,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 #### Firewall
 
-- `csm doctor` now fails when a wrong system clock keeps automatic blocks waiting for ten minutes, and says that they wait.
+- `csm doctor` now fails when a wrong system clock keeps automatic blocks waiting for long, and says that they wait.
 - With the firewall turned off, `csm firewall status` and `csm doctor` now say when its old rules still enforce and how to remove them.
 
 #### Packages
