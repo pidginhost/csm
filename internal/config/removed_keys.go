@@ -48,7 +48,7 @@ func stripRemovedKeys(data []byte) ([]byte, []string, error) {
 	doc = *normalized
 	// This is the last normalized tree before typed decoding. A YAML type
 	// error can quote the offending scalar, even for a credential.
-	if err := checkTokenLists(doc.Content[0]); err != nil {
+	if err = checkTokenLists(doc.Content[0]); err != nil {
 		return nil, nil, err
 	}
 	var dropped []string

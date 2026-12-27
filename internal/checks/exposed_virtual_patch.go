@@ -182,7 +182,7 @@ func virtualPatchExposedFile(filePath string, deny htaccessDenyFunc) Remediation
 	if isKnownBackupPluginDir(dir) {
 		parent, err = safepath.OpenDirNoFollow(filepath.Dir(dir))
 		if err == nil {
-			defer parent.Close()
+			defer func() { _ = parent.Close() }()
 			pinned, err = parent.Walk(filepath.Base(dir))
 		}
 	} else {
@@ -191,7 +191,7 @@ func virtualPatchExposedFile(filePath string, deny htaccessDenyFunc) Remediation
 	if err != nil {
 		return RemediationResult{Error: fmt.Sprintf("opening target directory: %v", err)}
 	}
-	defer pinned.Close()
+	defer func() { _ = pinned.Close() }()
 	resolved, targetInfo, err := resolveExistingFixPath(path, roots)
 	if err != nil {
 		return RemediationResult{Error: err.Error()}
@@ -202,7 +202,7 @@ func virtualPatchExposedFile(filePath string, deny htaccessDenyFunc) Remediation
 	if resolved != path {
 		return RemediationResult{Error: "directory changed while checking virtual-patch"}
 	}
-	if err := virtualPatchDirUnchanged(dir, pinned); err != nil {
+	if err = virtualPatchDirUnchanged(dir, pinned); err != nil {
 		return RemediationResult{Error: err.Error()}
 	}
 	name := filepath.Base(path)

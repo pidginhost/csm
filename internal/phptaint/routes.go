@@ -158,8 +158,8 @@ func (r *routeFinder) followCallers(open []int32, out resolvedPaths) error {
 			start.executed = true
 			routes = append(routes, start)
 		}
-		if reach := content.returned[span]; reach != 0 && r.reserve(4) {
-			start.executed, start.decoded = false, reach&reachDecoded != 0
+		if got := content.returned[span]; got != 0 && r.reserve(4) {
+			start.executed, start.decoded = false, got&reachDecoded != 0
 			routes = append(routes, start)
 		}
 	}
@@ -237,9 +237,9 @@ func (r *routeFinder) extend(routes []route) []route {
 				next.executed = true
 				out = r.add(out, next)
 			}
-			if reach := content.returned[call.span]; reach != 0 {
+			if got := content.returned[call.span]; got != 0 {
 				next.executed = false
-				next.decodeReturn = reach&reachDecoded != 0
+				next.decodeReturn = got&reachDecoded != 0
 				out = r.add(out, next)
 			}
 		}
