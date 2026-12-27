@@ -7,8 +7,8 @@ import (
 )
 
 // CollisionFn is invoked when DeepMergeTracked detects a scalar in the
-// overlay overwriting a different scalar, a mapping or a sequence in the base.
-// A replaced mapping or sequence is reported as replacedCollection. Identical
+// overlay overwriting a different scalar in the base, or a null clearing a
+// mapping or a sequence, reported as replacedCollection. Identical
 // rewrites are not reported because the operator cannot act on them.
 // keyPath uses dotted YAML notation rooted at the document
 // ("mail_logs.source"); top-level keys have no parent.
@@ -257,10 +257,11 @@ func mergeNodesAt(b, o *yaml.Node, path string, onCollision CollisionFn) {
 	case b.Kind != yaml.ScalarNode && isUnsetOverlay(o, path):
 	default:
 		if onCollision != nil && o.Kind == yaml.ScalarNode {
-			if b.Kind != yaml.ScalarNode {
-				onCollision(path, replacedCollection, o.Value)
-			} else if b.Value != o.Value {
+			if b.Kind == yaml.ScalarNode && b.Value != o.Value {
 				onCollision(path, b.Value, o.Value)
+			} else if b.Kind != yaml.ScalarNode && o.ShortTag() == "!!null" {
+				// Any other scalar here fails to load, and may be a secret.
+				onCollision(path, replacedCollection, "null")
 			}
 		}
 		*b = *o

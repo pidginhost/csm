@@ -77,3 +77,26 @@ func TestConfDExplicitNullResetsAndIsLogged(t *testing.T) {
 		}
 	}
 }
+
+// A token written where the token list belongs fails to load, and neither the
+// override line nor the error may print it.
+func TestConfDMistypedTokenListIsNotLogged(t *testing.T) {
+	const secret = "0123456789abcdef-example"
+	for _, section := range []string{"webui", "mcp"} {
+		for name, main := range map[string]string{
+			"list":  section + ":\n  tokens:\n    - name: a\n      token: example\n      scope: read\n",
+			"empty": section + ":\n  tokens:\n",
+		} {
+			dir := t.TempDir()
+			must(t, os.WriteFile(filepath.Join(dir, "10.yaml"), []byte(section+":\n  tokens: "+secret+"\n"), 0o600))
+			var err error
+			stderr := captureStderr(t, func() { _, err = LoadBytesWithDir([]byte(main), dir) })
+			if err == nil {
+				t.Fatalf("%s over %s: a scalar token list loaded", section, name)
+			}
+			if strings.Contains(stderr+err.Error(), secret) {
+				t.Errorf("%s over %s: token printed: stderr %q, error %v", section, name, stderr, err)
+			}
+		}
+	}
+}
