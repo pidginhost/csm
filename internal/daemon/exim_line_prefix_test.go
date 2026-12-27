@@ -37,11 +37,11 @@ func TestReapCompletedMsgReadsZoneAndPID(t *testing.T) {
 
 			msgID := "1wHpIU-0000000G8Fo-1FA1"
 			sk := scriptKey("bad.example.com:/x.php")
-			psw.getOrCreate(sk).recordActive(msgID, time.Now())
+			psw.getOrCreate(sk, "").recordActive(msgID, time.Now(), "")
 			idx.Put(msgID, indexEntry{ScriptKey: string(sk), At: time.Now()})
 
 			eng.reapCompletedMsg(prefix + msgID + " Completed QT=1s")
-			if ids, _ := psw.getOrCreate(sk).snapshotActiveMsgs(); len(ids) != 0 {
+			if ids, _ := psw.getOrCreate(sk, "").snapshotActiveMsgs(); len(ids) != 0 {
 				t.Fatalf("Completed line must reap the active msg, still have %v", ids)
 			}
 		})

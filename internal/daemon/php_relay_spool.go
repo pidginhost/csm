@@ -297,7 +297,7 @@ func (p *spoolPipeline) onFileAt(path string, at time.Time) {
 		})
 	}
 
-	state := p.eng.scripts.getOrCreate(sig.ScriptKey)
+	state := p.eng.scripts.getOrCreate(sig.ScriptKey, h.EnvelopeUser)
 	// Path 2 includes cron-driven mail without an HTTP source IP, so every
 	// script event carries its recipient parse outcome into the script window.
 	state.appendMessage(scriptEvent{
@@ -308,7 +308,7 @@ func (p *spoolPipeline) onFileAt(path string, at time.Time) {
 		AdditionalSignal: sig.AdditionalSignal,
 		SourceIP:         sig.SourceIP,
 	}, h.Recipients)
-	state.recordActive(msgID, at)
+	state.recordActive(msgID, at, sig.SourceIP)
 
 	if p.policies == nil || !p.policies.IsProxyIP(sig.SourceIP) {
 		fanoutRecipients := h.Recipients
@@ -489,24 +489,14 @@ func runStartupSpoolWalker(spoolRoot string, p *spoolPipeline) {
 	p.SetRebuilding(false)
 
 	// Re-evaluation pass.
-	snap := p.eng.scripts.Snapshot()
-	for k, s := range snap {
+	for k := range p.eng.scripts.Snapshot() {
 		// We don't have per-script source IP in the snapshot; pass empty
 		// sourceIP. Path 4 (HTTP-IP fanout) is keyed off perIPWindow which
 		// was already populated in OnFile, so an empty SourceIP here just
 		// means the per-script Path 4 finding doesn't carry an IP -- the
 		// window itself still triggers correctly via direct OnFile calls
 		// during normal operation.
-		cpuser := ""
-		// Best-effort cpuser: read it from any active msgID's index entry.
-		if p.msgIndex != nil {
-			if ids, _ := s.snapshotActiveMsgs(); len(ids) > 0 {
-				if e, ok := p.msgIndex.Get(ids[0]); ok {
-					cpuser = e.CPUser
-				}
-			}
-		}
-		for _, f := range p.eng.evaluatePaths(k, "", cpuser, now) {
+		for _, f := range p.eng.evaluatePaths(k.script, "", k.user, now) {
 			p.alerter(f)
 		}
 	}

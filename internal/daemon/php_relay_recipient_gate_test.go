@@ -176,7 +176,7 @@ func seedFanout(psw *perScriptWindow, pip *perIPWindow, ip string, now time.Time
 		if i < len(recipients) {
 			rcpts = recipients[i]
 		}
-		psw.getOrCreate(k).appendMessage(scriptEvent{At: at, SourceIP: ip}, rcpts)
+		psw.getOrCreate(k, "u").appendMessage(scriptEvent{At: at, SourceIP: ip}, rcpts)
 		pip.appendMessage(ip, k, at, "subj", rcpts, nil)
 	}
 }
@@ -316,14 +316,14 @@ func TestEvaluatePaths_Path4_GateDisabledWhenThresholdZero(t *testing.T) {
 
 // seedVolume appends n mails from one script inside the Path 2 window.
 func seedVolume(psw *perScriptWindow, k scriptKey, n int, now time.Time) {
-	st := psw.getOrCreate(k)
+	st := psw.getOrCreate(k, "u")
 	for i := 0; i < n; i++ {
 		st.append(scriptEvent{At: now.Add(-time.Duration(i) * 15 * time.Second), MsgID: fmt.Sprintf("m%d", i)})
 	}
 }
 
 func seedVolumeWithRecipients(psw *perScriptWindow, k scriptKey, n int, now time.Time, recipients func(int) []string) {
-	st := psw.getOrCreate(k)
+	st := psw.getOrCreate(k, "u")
 	for i := 0; i < n; i++ {
 		e := scriptEvent{At: now.Add(-time.Duration(i) * 15 * time.Second), MsgID: fmt.Sprintf("m%d", i)}
 		st.appendMessage(e, recipients(i))
@@ -353,7 +353,7 @@ func TestEvaluatePaths_Path2_SuppressedForLowRecipientDiversity(t *testing.T) {
 	seedVolumeWithRecipients(psw, "kV:/wp-cron.php", 91, now, func(int) []string {
 		return []string{"admin@example.com"}
 	})
-	count, known := psw.getOrCreate("kV:/wp-cron.php").distinctRecipientsSince(now.Add(-time.Hour))
+	count, known := psw.getOrCreate("kV:/wp-cron.php", "u").distinctRecipientsSince(now.Add(-time.Hour))
 	if count != 1 || !known {
 		t.Fatalf("Wordfence recipients = (%d,%v), want (1,true)", count, known)
 	}

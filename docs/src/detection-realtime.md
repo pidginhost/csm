@@ -1197,8 +1197,8 @@ The detector runs five paths. Paths 1, 2, 2b and 4 fire `email_php_relay_abuse` 
 
 | Path | Scope | Finding |
 |------|-------|---------|
-| **Path 1: header score** | Per script, using the `host:/path` from the `X-PHP-Script` Exim header | `email_php_relay_abuse` |
-| **Path 2: absolute volume per script** | Per script, using the same `host:/path` | `email_php_relay_abuse` |
+| **Path 1: header score** | Per script and hosting account, using the `host:/path` from the `X-PHP-Script` Exim header | `email_php_relay_abuse` |
+| **Path 2: absolute volume per script** | Per script and hosting account, using the same `host:/path` | `email_php_relay_abuse` |
 | **Path 2b: account log-tail volume** | Per cPanel user | `email_php_relay_abuse` |
 | **Path 4: HTTP-IP fanout** | Per HTTP source IP across distinct scripts | `email_php_relay_abuse` |
 | **Path 6: client recipient spread** | Per client IP across every script and account | See [What Path 6 raises](#what-path-6-raises) |
@@ -1365,6 +1365,20 @@ The client's address, or its IPv6 /64, becomes staff only on that account, whose
 Operator suppressions (`csm phprelay ignore-script <host:/path>`) short-circuit the pipeline before any path scoring runs. You can opt a known-noisy contact form out individually without disabling the detector.
 
 An ignore on a lowercase `host:/path` ending at the PHP file also covers that file reached with extra path after it or a different host case.
+
+### How long a script stays under freeze
+
+With `auto_response.php_relay.freeze: true`, a finding from Path 1, 2 or 4 puts its script under freeze. CSM then checks the script every second:
+
+- While the script is over the limit, CSM freezes its new and deferred mail, up to `max_actions_per_minute` for the whole host. This raises no further findings. Each freeze is in the audit log.
+- The first check that finds the script below the limit stops the freezing. Mail already frozen stays frozen.
+- If the script goes over the same limit again within 30 minutes, freezing starts again without a new finding.
+
+Only mail of the hosting account that went over the limit is frozen, even when another account sends under the same script name. For Path 4, freezing after the first batch covers only mail that a client over the limit caused.
+
+Newer mail is frozen first, and scripts take turns. Exim refuses to freeze a message it is delivering at that moment, so CSM tries it again after a minute. A message an administrator thawed is not frozen again.
+
+An `ignore-script`, a suppression rule for the finding or a dry run also stops the freezing.
 
 ### Startup scan and spool overflow
 

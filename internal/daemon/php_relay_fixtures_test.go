@@ -78,7 +78,7 @@ func TestFixtureExpectations(t *testing.T) {
 			}
 			auth, _ := domains.Domains(h.EnvelopeUser)
 			sig := computeSignals(h, auth, pol)
-			psw.getOrCreate(sig.ScriptKey).append(scriptEvent{
+			psw.getOrCreate(sig.ScriptKey, h.EnvelopeUser).append(scriptEvent{
 				At:               time.Now(),
 				MsgID:            "fixture",
 				Subject:          truncateDaemon(h.Subject, phpRelayBreakdownSubjectMax),

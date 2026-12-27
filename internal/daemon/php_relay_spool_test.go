@@ -267,7 +267,7 @@ func TestStartupSpoolWalker_ReplaysCappedFilesChronologically(t *testing.T) {
 
 	runStartupSpoolWalker(spoolRoot, pipeline)
 
-	s := psw.getOrCreate(scriptKey("bad.example.com:/x.php"))
+	s := psw.getOrCreate(scriptKey("bad.example.com:/x.php"), "u")
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(s.events) != phpRelayMaxEventsPerScript {
@@ -317,7 +317,7 @@ func TestOnFileAt_UsesModTimeAsEventTime(t *testing.T) {
 	eventTime := time.Date(2026, 6, 20, 6, 0, 0, 0, time.UTC)
 	pipeline.onFileAt(f, eventTime)
 
-	s := psw.getOrCreate(scriptKey("bad.example.com:/x.php"))
+	s := psw.getOrCreate(scriptKey("bad.example.com:/x.php"), "u")
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(s.events) != 1 {
@@ -361,7 +361,7 @@ func TestOnFileAt_RecordsDistinctScriptRecipientsWithoutSourceIP(t *testing.T) {
 		pipeline.onFileAt(path, eventTime)
 	}
 
-	state := psw.getOrCreate("example.com:/wp-cron.php")
+	state := psw.getOrCreate("example.com:/wp-cron.php", "u")
 	if got := state.volumeCount(eventTime.Add(-time.Minute)); got != 2 {
 		t.Fatalf("script volume = %d, want 2", got)
 	}
@@ -621,7 +621,7 @@ func TestPHPRelay_ForwardedTextKeepsOneScript(t *testing.T) {
 	if f.Path != "volume" || f.ScriptKey != key || f.SourceIP != source || f.RelayTotal != count {
 		t.Fatalf("unexpected volume finding: %+v", f)
 	}
-	ids, capped := p.eng.scripts.getOrCreate(key).snapshotActiveMsgs()
+	ids, capped := p.eng.scripts.getOrCreate(key, "usera").snapshotActiveMsgs()
 	if len(ids) != count || capped {
 		t.Fatalf("freeze candidates = %d, capped=%v, want %d", len(ids), capped, count)
 	}
@@ -671,7 +671,7 @@ func TestSpoolReadersCoverUnsplitLayout(t *testing.T) {
 
 	p, _ := fanoutPipeline(t, "example.com")
 	runStartupSpoolWalker(root, p)
-	if got := p.eng.scripts.getOrCreate("example.com:/x.php").volumeCount(time.Now().Add(-time.Hour)); got != 2 {
+	if got := p.eng.scripts.getOrCreate("example.com:/x.php", "u").volumeCount(time.Now().Add(-time.Hour)); got != 2 {
 		t.Errorf("startup walk counted %d messages, want 2", got)
 	}
 }
@@ -729,7 +729,7 @@ func TestRewrittenQueuedMailIsNotCountedAsNew(t *testing.T) {
 		if len(*findings) != 0 {
 			t.Errorf("rewritten queue raised %+v", *findings)
 		}
-		if got := p.eng.scripts.getOrCreate(script).volumeCount(now.Add(-3 * time.Hour)); got != 40 {
+		if got := p.eng.scripts.getOrCreate(script, "u").volumeCount(now.Add(-3 * time.Hour)); got != 40 {
 			t.Errorf("startup walk kept %d messages at their received time, want 40", got)
 		}
 	})
@@ -858,7 +858,7 @@ func TestRepeatedScriptHeaderCannotSplitTheCount(t *testing.T) {
 		if n := state.volumeCount(time.Now().Add(-time.Hour)); n != len(bodies) {
 			t.Fatalf("counted %d messages under %q, want %d", n, k, len(bodies))
 		}
-		if got := spoolScanMatchingScript(root, k); len(got) != len(bodies) {
+		if got := spoolScanMatchingScript(root, k.script, k.user); len(got) != len(bodies) {
 			t.Fatalf("freeze scan found %v", got)
 		}
 	}

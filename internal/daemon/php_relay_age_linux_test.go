@@ -44,7 +44,7 @@ func TestRelayRewritesInsideIndexLifetime(t *testing.T) {
 	if len(*findings) != 0 {
 		t.Errorf("rewritten queue raised %d findings", len(*findings))
 	}
-	if n := p.eng.scripts.getOrCreate("example.com:/news.php").volumeCount(now.Add(-time.Hour)); n != 0 {
+	if n := p.eng.scripts.getOrCreate("example.com:/news.php", "u").volumeCount(now.Add(-time.Hour)); n != 0 {
 		t.Errorf("%d stale messages charged to the current hour", n)
 	}
 }
@@ -54,7 +54,7 @@ func TestRelayRewritesDoNotDisplaceNewerMail(t *testing.T) {
 	p.msgIndex = newMsgIDIndex(nil, 1000)
 	dir := t.TempDir()
 	now := time.Now()
-	s := p.eng.scripts.getOrCreate("example.com:/news.php")
+	s := p.eng.scripts.getOrCreate("example.com:/news.php", "u")
 	s.maxEvents = 2
 	for i, age := range []time.Duration{time.Minute, 2 * time.Hour, 2 * time.Minute, 3 * time.Hour} {
 		f := filepath.Join(dir, fmt.Sprintf("1msg%02d-H", i))
@@ -81,7 +81,7 @@ func TestRelayLateEventsPreserveCurrentDiversity(t *testing.T) {
 		id := fmt.Sprint(i)
 		window.append("192.0.2.1", id, at)
 		recipients.record([]string{id + "@example.com"}, at, 2, nil)
-		s.recordActive(id, at)
+		s.recordActive(id, at, "")
 	}
 	if n := window.distinctScriptsSince("192.0.2.1", since); n != 2 {
 		t.Errorf("only %d recent scripts", n)
@@ -89,7 +89,7 @@ func TestRelayLateEventsPreserveCurrentDiversity(t *testing.T) {
 	if n, known := recipients.distinctSince(since); n != 2 || !known {
 		t.Errorf("recent recipients: %d known=%t", n, known)
 	}
-	if ids, capped := s.snapshotActiveMsgs(); !capped || len(ids) != 2 || s.activeMsgs["0"].IsZero() || s.activeMsgs["1"].IsZero() {
+	if ids, capped := s.snapshotActiveMsgs(); !capped || len(ids) != 2 || !s.isActive("0") || !s.isActive("1") {
 		t.Errorf("retained active ids %v capped=%t", ids, capped)
 	}
 }

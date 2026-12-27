@@ -1,0 +1,34 @@
+package emailspool
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestParseHeadersFreezeState(t *testing.T) {
+	for _, tc := range []struct {
+		name, options  string
+		frozen, thawed bool
+	}{
+		{"active", "-local\n", false, false},
+		{"frozen", "-body_linecount 3\n-frozen 1777409000\n-local\n", true, false},
+		{"thawed", "-local\n-manual_thaw\n", false, true},
+		{"value named like the options", "-ident -frozen 1777409000\n-helo_name -manual_thaw\n", false, false},
+		// A variable may carry text the sender chose.
+		{"options inside a variable", "-aclm _note 34\n-frozen 1777409000\n-manual_thaw\nxy\n-local\n", false, false},
+		{"after a variable", "-aclc 0 5\nhello\n--aclm _b 2\nok\n-frozen 1777409000\n", true, false},
+		{"length past the end", "-aclm _note 999999\n-manual_thaw\n", false, false},
+		{"length not a number", "-aclm _note x\n-frozen 1777409000\n", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, err := ParseHeadersReader(strings.NewReader("1bcdea-000001-XX-H\nu 1 1\n<u@example.com>\n1777409000 0\n" + tc.options +
+				"1\nr@example.net\n\n020  -frozen 1777409000\n013  -manual_thaw\n"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if h.Frozen != tc.frozen || h.ManualThaw != tc.thawed {
+				t.Errorf("frozen=%t thawed=%t, want %t and %t", h.Frozen, h.ManualThaw, tc.frozen, tc.thawed)
+			}
+		})
+	}
+}

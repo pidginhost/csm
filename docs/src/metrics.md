@@ -336,7 +336,7 @@ All series are prefixed `csm_php_relay_`. Registered when `email_protection.php_
   - A sudden rate jump on `header` typically means a contact-form vulnerability is being exploited.
   - A sudden rate jump on `volume_account` typically means an account password was leaked.
 - `csm_php_relay_actions_total{action,result}` (counter): auto-freeze invocations attempted.
-  - `action` is currently `freeze`. `result` is `ok` or `fail`.
+  - `action` is currently `freeze`. `result` is `ok` or `fail`. Exim refuses to freeze a message it is delivering, so some `fail` is normal; CSM tries again after a minute.
   - Pair with `csm_php_relay_findings_total` to confirm freeze keeps up with detection.
 - `csm_php_relay_action_gone_total` (counter): messages already absent from the spool by the time `exim -Mf` ran.
   - Normal queue churn; not a failure.

@@ -100,6 +100,10 @@ type Headers struct {
 	Incomplete   bool
 	EnvelopeUser string
 	EnvelopeUID  int
+	// Frozen is Exim's mark for a message it will not deliver, ManualThaw its
+	// mark for one an administrator released again.
+	Frozen     bool
+	ManualThaw bool
 	// ReceivedAt is when Exim accepted the message. It survives a rewrite of
 	// the file; zero when the line is absent or malformed.
 	ReceivedAt time.Time
@@ -257,6 +261,7 @@ func ParseHeadersReader(r io.Reader) (Headers, error) {
 		return Headers{}, errors.New("missing header section separator")
 	}
 	h.ReceivedAt = eximReceivedAt(preamble)
+	h.Frozen, h.ManualThaw = eximFreezeState(preamble)
 	h.Recipients = extractEximRecipients(preamble)
 	return h, nil
 }
@@ -271,6 +276,30 @@ func eximReceivedAt(preamble []string) time.Time {
 		return time.Time{}
 	}
 	return time.Unix(sec, 0)
+}
+
+// eximFreezeState reads the "-frozen <time>" and "-manual_thaw" options.
+func eximFreezeState(preamble []string) (frozen, thawed bool) {
+	for i := 0; i < len(preamble); i++ {
+		option := splitFields(preamble[i])
+		if len(option) == 0 {
+			continue
+		}
+		switch name := strings.TrimLeft(option[0], "-"); {
+		case strings.HasPrefix(name, "acl"):
+			// "-aclm <name> <length>" precedes a value of that many bytes,
+			// which may hold any text, option lines included.
+			left, err := strconv.Atoi(option[len(option)-1])
+			for ; err == nil && left >= 0 && i+1 < len(preamble); i++ {
+				left -= len(preamble[i+1]) + 1
+			}
+		case strings.HasPrefix(preamble[i], "-frozen "):
+			frozen = true
+		case preamble[i] == "-manual_thaw":
+			thawed = true
+		}
+	}
+	return frozen, thawed
 }
 
 // extractEximRecipients recovers the envelope recipient addresses from the

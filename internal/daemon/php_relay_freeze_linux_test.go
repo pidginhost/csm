@@ -1,0 +1,433 @@
+//go:build linux
+
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/state"
+)
+
+// relayQueue is an Exim queue under the freezer, on a clock the test moves.
+// It answers exim -Mf the way Exim does: a frozen message is refused.
+type relayQueue struct {
+	t       *testing.T
+	root    string
+	cfg     *config.Config
+	eng     *evaluator
+	p       *spoolPipeline
+	af      *autoFreezer
+	now     time.Time
+	sent    int
+	frozen  map[string]bool
+	locked  map[string]bool // being delivered: -Mf fails
+	calls   int
+	refused int
+	found   []alert.Finding // detections
+	outcome []alert.Finding // what Apply reported
+	exempt  func(alert.Finding) bool
+}
+
+func newRelayQueue(t *testing.T) *relayQueue {
+	t.Helper()
+	q := &relayQueue{
+		t: t, root: t.TempDir(), cfg: defaultPHPRelayCfg(), now: time.Now(),
+		frozen: map[string]bool{}, locked: map[string]bool{},
+		exempt: func(alert.Finding) bool { return false },
+	}
+	if err := os.Mkdir(filepath.Join(q.root, "a"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	q.cfg.AutoResponse.Enabled = true
+	q.cfg.AutoResponse.PHPRelay.Freeze = boolPtr(true)
+	q.cfg.AutoResponse.PHPRelay.MaxActionsPerMinute = 60
+	psw := newPerScriptWindow()
+	q.eng = newEvaluator(psw, newPerIPWindow(64), newPerAccountWindow(5000), q.cfg, nil)
+	q.af = newAutoFreezer(psw, q.cfg, q.root, "/usr/sbin/exim", q, &fakeAuditor{}, nil, neverDryRun)
+	q.af.rateLim.now = func() time.Time { return q.now }
+	q.p = newSpoolPipeline(q.eng, newUserDomainsResolverWithRoot(t.TempDir(), time.Hour), newTestPolicies(t),
+		newMsgIDIndex(nil, 0), newIgnoreList(), func(f alert.Finding) {
+			q.found = append(q.found, f)
+			q.outcome = append(q.outcome, q.af.Apply([]alert.Finding{f})...)
+		})
+	return q
+}
+
+func (q *relayQueue) path(id string) string { return filepath.Join(q.root, id[5:6], id+"-H") }
+
+func (q *relayQueue) write(id, user, script, ip, options string) {
+	q.t.Helper()
+	body := fmt.Sprintf("%s-H\n%s 1 1\n<%s@host.example.test>\n%d 0\n%s-local\n1\nr%s@example.net\n\n%s", id, user, user,
+		q.now.Unix(), options, id, eximHdrLine(' ', "X-PHP-Script: "+script+" for "+ip))
+	if err := os.WriteFile(q.path(id), []byte(body), 0o600); err != nil {
+		q.t.Fatal(err)
+	}
+}
+
+// send accepts one message and returns its ID.
+func (q *relayQueue) send(user, script, ip string) string {
+	q.t.Helper()
+	q.sent++
+	id := fmt.Sprintf("1bcdea-%06d-XX", q.sent)
+	q.write(id, user, script, ip, "")
+	q.p.onFileAt(q.path(id), q.now)
+	return id
+}
+
+func (q *relayQueue) Run(_ context.Context, _ string, args []string) (string, error) {
+	q.calls++
+	id := args[1]
+	if q.frozen[id] || q.locked[id] {
+		q.refused++
+		return "", errors.New("exit status 1")
+	}
+	body, err := os.ReadFile(q.path(id))
+	if err != nil {
+		return "Message not found", errors.New("exit status 1")
+	}
+	q.frozen[id] = true
+	if err := os.WriteFile(q.path(id), []byte(strings.Replace(string(body), "-local\n", "-frozen 1777409000\n-local\n", 1)), 0o600); err != nil {
+		q.t.Fatal(err)
+	}
+	return "", nil
+}
+
+func (q *relayQueue) tick(d time.Duration) {
+	q.now = q.now.Add(d)
+	q.af.sweep(context.Background(), q.eng, q.exempt, q.now)
+}
+
+func (q *relayQueue) requireFrozen(want bool, ids ...string) {
+	q.t.Helper()
+	for _, id := range ids {
+		if q.frozen[id] != want {
+			q.t.Errorf("message %s frozen=%t, want %t", id, q.frozen[id], want)
+		}
+	}
+}
+
+const (
+	relayScript = "site-a.example/form.php"
+	relayClient = "203.0.113.7"
+)
+
+func TestRelayFreezeContinuesWithoutNewAlerts(t *testing.T) {
+	q := newRelayQueue(t)
+	const minutes = 29
+	for range minutes * 60 {
+		q.send("usera", relayScript, relayClient)
+		q.tick(time.Second)
+	}
+	// The script goes over its limit in the first minute.
+	if got, want := len(q.frozen), (minutes-1)*60; got < want {
+		t.Errorf("froze %d of %d messages, want at least %d", got, q.sent, want)
+	}
+	if got, most := q.calls, minutes*60; got > most {
+		t.Errorf("%d exim calls in %d minutes, want at most %d", got, minutes, most)
+	}
+	if q.refused != 0 {
+		t.Errorf("%d messages were frozen twice", q.refused)
+	}
+	if len(q.found) != 1 || len(q.outcome) != 0 {
+		t.Errorf("findings = %+v, outcomes = %+v, want one finding", q.found, q.outcome)
+	}
+
+	// The script stops. What the rate deferred is still frozen.
+	for range 2 {
+		q.tick(time.Minute)
+	}
+	if len(q.frozen) != q.sent {
+		t.Errorf("froze %d of %d messages after the flood", len(q.frozen), q.sent)
+	}
+	q.tick(time.Hour)
+	id := q.send("usera", relayScript, relayClient)
+	q.tick(time.Second)
+	q.requireFrozen(false, id)
+	if len(q.af.holds) != 0 {
+		t.Errorf("a script below its limit is still held: %v", q.af.holds)
+	}
+}
+
+func TestRelayFreezeDefersPastTheRate(t *testing.T) {
+	q := newRelayQueue(t)
+	q.cfg.AutoResponse.PHPRelay.MaxActionsPerMinute = 10
+	for range 30 {
+		q.send("usera", relayScript, relayClient)
+	}
+	if len(q.frozen) != 10 {
+		t.Fatalf("first batch froze %d messages, want 10", len(q.frozen))
+	}
+	reported := len(q.outcome)
+	q.tick(time.Second)
+	if len(q.frozen) != 10 {
+		t.Fatalf("froze %d messages inside one minute, want 10", len(q.frozen))
+	}
+	q.tick(time.Minute)
+	q.tick(time.Minute)
+	if len(q.frozen) != 30 {
+		t.Errorf("froze %d of 30 messages after two more minutes", len(q.frozen))
+	}
+	if len(q.outcome) != reported {
+		t.Errorf("the later freezes raised %+v", q.outcome[reported:])
+	}
+}
+
+// Dropping below the limit ends the freeze. Crossing it again before the
+// alert cooldown is over must start it again.
+func TestRelayFreezeFollowsTheLimit(t *testing.T) {
+	q := newRelayQueue(t)
+	q.cfg.EmailProtection.PHPRelay.AbsoluteVolumePerHour = 1000
+	header := func(n int) (ids []string) {
+		for range n {
+			q.sent++
+			id := fmt.Sprintf("1bcdea-%06d-XX", q.sent)
+			q.write(id, "usera", relayScript, relayClient, "")
+			s := q.eng.scripts.getOrCreate("site-a.example:/form.php", "usera")
+			s.append(scriptEvent{At: q.now, MsgID: id, FromMismatch: true, AdditionalSignal: true})
+			s.recordActive(id, q.now, relayClient)
+			for _, f := range q.eng.evaluatePaths("site-a.example:/form.php", relayClient, "usera", q.now) {
+				q.p.alerter(f)
+			}
+			ids = append(ids, id)
+		}
+		return ids
+	}
+	q.requireFrozen(true, header(5)...)
+	q.tick(6 * time.Minute)
+	quiet := header(4)
+	q.tick(time.Second)
+	q.requireFrozen(false, quiet...)
+	again := header(1)
+	q.tick(time.Second)
+	q.requireFrozen(true, append(quiet, again...)...)
+	if len(q.found) != 1 {
+		t.Errorf("%d findings, want 1", len(q.found))
+	}
+}
+
+// Any local user can name another account's script in the header.
+func TestRelayFreezeLeavesOtherAccounts(t *testing.T) {
+	q := newRelayQueue(t)
+	for range 40 {
+		q.send("usera", relayScript, relayClient)
+	}
+	other := q.send("userb", relayScript, relayClient)
+	forged := q.send("usera", relayScript, relayClient)
+	q.tick(time.Minute)
+	q.requireFrozen(true, forged)
+	q.requireFrozen(false, other)
+	if len(q.found) != 1 || q.found[0].CPUser != "usera" {
+		t.Errorf("findings = %+v, want one for usera", q.found)
+	}
+}
+
+// One client over the fanout limit does not hold the script's other visitors.
+func TestRelayFreezeLeavesOtherVisitors(t *testing.T) {
+	q := newRelayQueue(t)
+	send := func(ip string) string { return q.send("usera", relayScript, ip) }
+	for _, site := range []string{"b", "c"} {
+		for range 3 {
+			q.send("user"+site, "site-"+site+".example/form.php", relayClient)
+		}
+	}
+	send(relayClient)
+	if len(q.found) == 0 || q.found[len(q.found)-1].Path != "fanout" {
+		t.Fatalf("findings = %+v, want fanout", q.found)
+	}
+	visitor, client := send("198.51.100.20"), send(relayClient)
+	q.tick(time.Second)
+	q.requireFrozen(true, client)
+	q.requireFrozen(false, visitor)
+}
+
+// An administrator's thaw stays, and mail that left or was frozen by someone
+// else costs none of the rate.
+func TestRelayFreezeSkipsSettledMail(t *testing.T) {
+	q := newRelayQueue(t)
+	q.cfg.AutoResponse.PHPRelay.MaxActionsPerMinute = 30
+	for range 30 {
+		q.send("usera", relayScript, relayClient)
+	}
+	thawed, frozen, gone, last := q.send("usera", relayScript, relayClient), q.send("usera", relayScript, relayClient),
+		q.send("usera", relayScript, relayClient), q.send("usera", relayScript, relayClient)
+	q.write(thawed, "usera", relayScript, relayClient, "-manual_thaw\n")
+	q.write(frozen, "usera", relayScript, relayClient, "-frozen 1777409000\n")
+	if err := os.Remove(q.path(gone)); err != nil {
+		t.Fatal(err)
+	}
+	calls := q.calls
+	q.tick(time.Minute)
+	q.requireFrozen(true, last)
+	if q.calls != calls+1 {
+		t.Errorf("%d exim calls, want 1", q.calls-calls)
+	}
+}
+
+// Mail the bounded set had no room for is read back from the queue.
+func TestRelayFreezeCannotBeEvicted(t *testing.T) {
+	q := newRelayQueue(t)
+	q.eng.scripts.getOrCreate("site-a.example:/form.php", "usera").maxActiveMsgs = 5
+	for range 100 {
+		q.send("usera", relayScript, relayClient)
+	}
+	thawed := q.send("usera", relayScript, relayClient)
+	q.write(thawed, "usera", relayScript, relayClient, "-manual_thaw\n")
+	if n := len(q.eng.scripts.getOrCreate("site-a.example:/form.php", "usera").activeMsgs); n > 5 {
+		t.Fatalf("%d messages pending, want at most 5", n)
+	}
+	for range 40 {
+		q.tick(time.Minute)
+	}
+	if len(q.frozen) != 100 || q.frozen[thawed] || q.refused != 0 {
+		t.Errorf("froze %d of 100 messages, thawed one frozen=%t, %d frozen twice", len(q.frozen), q.frozen[thawed], q.refused)
+	}
+}
+
+// Messages Exim is delivering refuse the freeze. They must not use up the
+// rate of the script's other mail, nor of another script.
+func TestRelayFreezeRetriesDoNotStarve(t *testing.T) {
+	q := newRelayQueue(t)
+	q.cfg.AutoResponse.PHPRelay.MaxActionsPerMinute = 40
+	for range 29 {
+		q.locked[q.send("usera", relayScript, relayClient)] = true
+	}
+	q.send("usera", relayScript, relayClient)
+	for range 30 {
+		q.locked[q.send("userb", "site-b.example/form.php", relayClient)] = true
+	}
+	q.tick(time.Minute)
+	var fresh []string
+	for range 2 {
+		fresh = append(fresh, q.send("usera", relayScript, relayClient), q.send("userb", "site-b.example/form.php", relayClient))
+	}
+	q.tick(time.Minute)
+	q.requireFrozen(true, fresh...)
+
+	q.cfg.AutoResponse.PHPRelay.MaxActionsPerMinute = 200
+	calls := q.calls
+	q.tick(time.Minute)
+	if q.calls != calls+59 {
+		t.Errorf("%d of 59 refused messages were tried again after a minute", q.calls-calls)
+	}
+	calls = q.calls
+	q.tick(time.Second)
+	if q.calls != calls {
+		t.Errorf("%d refused messages were tried again within a second", q.calls-calls)
+	}
+}
+
+func TestRelayFreezeStopsOnRequest(t *testing.T) {
+	for name, stop := range map[string]func(*relayQueue){
+		"exempt":      func(q *relayQueue) { q.exempt = func(alert.Finding) bool { return true } },
+		"freeze off":  func(q *relayQueue) { q.cfg.AutoResponse.PHPRelay.Freeze = nil },
+		"actions off": func(q *relayQueue) { q.cfg.AutoResponse.Enabled = false },
+		"relay off":   func(q *relayQueue) { q.cfg.EmailProtection.PHPRelay.Enabled = false },
+		"dry run":     func(q *relayQueue) { q.af.dryRunFn = alwaysDryRun },
+	} {
+		t.Run(name, func(t *testing.T) {
+			q := newRelayQueue(t)
+			for range 31 {
+				q.send("usera", relayScript, relayClient)
+			}
+			stop(q)
+			calls := q.calls
+			q.tick(time.Minute)
+			if q.calls != calls {
+				t.Errorf("%d messages were frozen", q.calls-calls)
+			}
+		})
+	}
+}
+
+// Two scripts reaching the same count raise the same text. The batch drops
+// one alert, but both scripts must be frozen.
+func TestRelayFreezeAnswersEveryScriptInABatch(t *testing.T) {
+	cfg, _, _ := suppressionResponseSetup(t)
+	cfg.AutoResponse.PHPRelay.Freeze = boolPtr(true)
+	cfg.AutoResponse.PHPRelay.MaxActionsPerMinute = 60
+	d := suppressionTestDaemon(t, cfg, nil)
+	psw := newPerScriptWindow()
+	var batch []alert.Finding
+	for i, script := range []string{"site-a.example:/a.php", "site-b.example:/b.php"} {
+		psw.getOrCreate(script, "u").recordActive(fmt.Sprintf("1bcdea-%06d-XX", i), time.Now(), "")
+		batch = append(batch, alert.Finding{
+			Check: "email_php_relay_abuse", Path: "volume", ScriptKey: script, CPUser: "u",
+			Severity: alert.Critical, Message: "Path 2: 30 outbound mails from one script in last 60 min",
+		})
+	}
+	var args [][]string
+	d.autoFreezer = newAutoFreezer(psw, cfg, t.TempDir(), "/usr/sbin/exim",
+		&fakeRunner{onRun: func() {}, recordArgs: &args}, &fakeAuditor{}, nil, neverDryRun)
+	d.dispatchBatch(batch)
+	if len(args) != 2 || len(d.autoFreezer.holds) != 2 {
+		t.Errorf("froze %v and held %d scripts, want 2 of each", args, len(d.autoFreezer.holds))
+	}
+}
+
+// The running guard keeps freezing by itself, and stops for an ignored script.
+func TestPHPRelayStartupRunsTheFreezer(t *testing.T) {
+	path2bTestHost(t)
+	d, paths, stop := phpRelayStartupQueueFixture(t)
+	if err := os.Mkdir(paths.spool, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	relay := &d.cfg.EmailProtection.PHPRelay
+	relay.Enabled, relay.RateWindowMin, relay.HeaderScoreVolumeMin, relay.AbsoluteVolumePerHour = true, 5, 1000, 1
+	d.cfg.AutoResponse.Enabled = true
+	d.cfg.AutoResponse.PHPRelay.Freeze, d.cfg.AutoResponse.PHPRelay.DryRun = boolPtr(true), boolPtr(false)
+	st, err := state.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	d.store = st
+	frozen := make(chan string, 16)
+	oldLook, oldCommand, oldExim := defaultRunnerLookPath, defaultRunnerCommand, eximBinary
+	t.Cleanup(func() {
+		stop()
+		defaultRunnerLookPath, defaultRunnerCommand, eximBinary = oldLook, oldCommand, oldExim
+	})
+	defaultRunnerLookPath = func(string) (string, error) { return "", os.ErrNotExist }
+	defaultRunnerCommand = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		frozen <- args[len(args)-1]
+		return nil, nil
+	}
+	eximBinary = "/usr/sbin/exim"
+	startPHPRelayLinuxAt(d, paths)
+
+	const ignored, active = "site-a.example:/form.php", "site-b.example:/form.php"
+	for _, script := range []string{ignored, active} {
+		PHPRelayEvaluator().scripts.getOrCreate(script, "u").append(scriptEvent{At: time.Now()})
+		d.autoFreezer.Apply([]alert.Finding{{
+			Check: "email_php_relay_abuse", Path: "volume", ScriptKey: script, CPUser: "u", Timestamp: time.Now(),
+		}})
+	}
+	d.controlListener.phprelay.ignores.Add(ignored, time.Now().Add(time.Hour), "test", "")
+	send := func(script, id string) {
+		if err := os.WriteFile(filepath.Join(paths.spool, id+"-H"), []byte(eximPreamble(id)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		PHPRelayEvaluator().scripts.getOrCreate(script, "u").recordActive(id, time.Now(), "")
+	}
+	send(ignored, "1bcdea-000000-XX")
+	for _, want := range []string{"1bcdea-000001-XX", "1bcdea-000002-XX"} {
+		send(active, want)
+		select {
+		case id := <-frozen:
+			if id != want {
+				t.Fatalf("froze %q, want %q", id, want)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("a message sent after the finding was never frozen")
+		}
+	}
+}

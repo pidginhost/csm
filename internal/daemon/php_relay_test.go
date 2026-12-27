@@ -32,7 +32,7 @@ func TestScriptState_ActiveMsgsCap(t *testing.T) {
 	s.maxActiveMsgs = 3
 	now := time.Now()
 	for _, id := range []string{"a", "b", "c", "d", "e"} {
-		s.recordActive(id, now)
+		s.recordActive(id, now, "")
 		now = now.Add(time.Second)
 	}
 	if !s.activeMsgsCapped {
@@ -45,7 +45,7 @@ func TestScriptState_ActiveMsgsCap(t *testing.T) {
 
 func TestScriptState_ActiveMsgsRemove(t *testing.T) {
 	s := newScriptState()
-	s.recordActive("id1", time.Now())
+	s.recordActive("id1", time.Now(), "")
 	s.removeActive("id1")
 	if _, ok := s.activeMsgs["id1"]; ok {
 		t.Errorf("id1 should be gone after removeActive")
@@ -55,8 +55,8 @@ func TestScriptState_ActiveMsgsRemove(t *testing.T) {
 func TestScriptState_SnapshotActiveMsgs(t *testing.T) {
 	s := newScriptState()
 	now := time.Now()
-	s.recordActive("a", now)
-	s.recordActive("b", now)
+	s.recordActive("a", now, "")
+	s.recordActive("b", now, "")
 
 	msgIDs, capped := s.snapshotActiveMsgs()
 	if len(msgIDs) != 2 || capped {
@@ -94,12 +94,12 @@ func TestScriptState_RelayHitTruncatesSubject(t *testing.T) {
 // the queue without a "Completed" log line being parsed.
 func TestPerScriptWindow_PruneActiveMsgs(t *testing.T) {
 	w := newPerScriptWindow()
-	s1 := w.getOrCreate("k1:/")
-	s2 := w.getOrCreate("k2:/")
+	s1 := w.getOrCreate("k1:/", "")
+	s2 := w.getOrCreate("k2:/", "")
 	now := time.Now()
-	s1.recordActive("old1", now.Add(-26*time.Hour))
-	s1.recordActive("fresh1", now)
-	s2.recordActive("old2", now.Add(-26*time.Hour))
+	s1.recordActive("old1", now.Add(-26*time.Hour), "")
+	s1.recordActive("fresh1", now, "")
+	s2.recordActive("old2", now.Add(-26*time.Hour), "")
 
 	pruned := w.PruneActiveMsgs(now.Add(-25 * time.Hour))
 	if pruned != 2 {
@@ -241,7 +241,7 @@ func TestEvaluatePaths_Path1_FiresOnSustainedQualifyingEvents(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0).UTC()
 	// 5 qualifying events within 5 min (FromMismatch + AdditionalSignal).
 	for i := 0; i < 5; i++ {
-		psw.getOrCreate(k).append(scriptEvent{
+		psw.getOrCreate(k, "exampleuser").append(scriptEvent{
 			At:               now.Add(time.Duration(-i*30) * time.Second),
 			MsgID:            "id" + string(rune('0'+i)),
 			Subject:          "relay subject " + string(rune('0'+i)),
@@ -284,7 +284,7 @@ func TestEvaluatePaths_Path1_DoesNotFireWithoutFromMismatch(t *testing.T) {
 	now := time.Now()
 	// 10 events with AdditionalSignal but NOT FromMismatch (legit form).
 	for i := 0; i < 10; i++ {
-		psw.getOrCreate(k).append(scriptEvent{
+		psw.getOrCreate(k, "u").append(scriptEvent{
 			At:               now.Add(time.Duration(-i*10) * time.Second),
 			MsgID:            "x",
 			FromMismatch:     false,
@@ -309,7 +309,7 @@ func TestEvaluatePaths_Path1_Cooldown(t *testing.T) {
 	now := time.Now()
 	fill := func() {
 		for i := 0; i < 5; i++ {
-			psw.getOrCreate(k).append(scriptEvent{At: now, FromMismatch: true, AdditionalSignal: true})
+			psw.getOrCreate(k, "u").append(scriptEvent{At: now, FromMismatch: true, AdditionalSignal: true})
 		}
 	}
 	fill()
@@ -333,7 +333,7 @@ func TestEvaluatePaths_Path2_FiresOnAbsoluteVolume(t *testing.T) {
 	now := time.Now()
 	// 6 events in last hour, but NONE qualify Path 1 (no FromMismatch).
 	for i := 0; i < 6; i++ {
-		psw.getOrCreate(k).append(scriptEvent{
+		psw.getOrCreate(k, "u").append(scriptEvent{
 			At:               now.Add(time.Duration(-i*10) * time.Minute),
 			Subject:          "bulk subject " + string(rune('0'+i)),
 			FromMismatch:     false,
@@ -387,7 +387,7 @@ func TestEvaluatePaths_Path2_FiresAtEveryAcceptedThreshold(t *testing.T) {
 		k, now := scriptKey("k:/p"), time.Now()
 		firedAt := 0
 		for sent := 1; sent <= 2*limit && firedAt == 0; sent++ {
-			psw.getOrCreate(k).append(scriptEvent{At: now})
+			psw.getOrCreate(k, "u").append(scriptEvent{At: now})
 			if len(eng.evaluatePaths(k, "", "u", now)) > 0 {
 				firedAt = sent
 			}
@@ -426,7 +426,7 @@ func TestEvaluatePaths_Path4_FiresOnFanout(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0).UTC()
 	sourceIP := "192.0.2.99"
 	addFanoutEvent := func(k scriptKey, at time.Time, subject string) {
-		psw.getOrCreate(k).append(scriptEvent{
+		psw.getOrCreate(k, "u").append(scriptEvent{
 			At:       at,
 			Subject:  subject,
 			SourceIP: sourceIP,
@@ -473,7 +473,7 @@ func TestEvaluatePaths_Path4BreakdownSurvivesScriptHistoryRollover(t *testing.T)
 	now := time.Unix(1_700_000_000, 0).UTC()
 	sourceIP := "192.0.2.99"
 	addSourceEvent := func(k scriptKey, at time.Time, subject string) {
-		psw.getOrCreate(k).append(scriptEvent{
+		psw.getOrCreate(k, "u").append(scriptEvent{
 			At:       at,
 			Subject:  subject,
 			SourceIP: sourceIP,
@@ -485,7 +485,7 @@ func TestEvaluatePaths_Path4BreakdownSurvivesScriptHistoryRollover(t *testing.T)
 	addSourceEvent("kC:/", now, "third script")
 
 	for i := 0; i < phpRelayMaxEventsPerScript; i++ {
-		psw.getOrCreate("kA:/").append(scriptEvent{
+		psw.getOrCreate("kA:/", "u").append(scriptEvent{
 			At:       now.Add(-3 * time.Minute).Add(time.Duration(i) * time.Millisecond),
 			Subject:  "other source",
 			SourceIP: "198.51.100.10",

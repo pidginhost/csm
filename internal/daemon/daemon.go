@@ -1967,7 +1967,10 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	// the action outcome alongside the original finding. Nil-guard for
 	// non-cPanel / non-linux hosts where wiring is skipped.
 	if d.autoFreezer != nil {
-		if freezeFindings := d.autoFreezer.Apply(currentResponseEvidence(remediableFindings)); len(freezeFindings) > 0 {
+		// Two scripts at the same count raise the same text, and both must be
+		// frozen, so this reads the batch before deduplication.
+		relayFindings := currentResponseEvidence(filterUnsuppressedFindings(d.store, auditSources, suppressions))
+		if freezeFindings := d.autoFreezer.Apply(relayFindings); len(freezeFindings) > 0 {
 			responseFindings = append(responseFindings, freezeFindings...)
 		}
 	}

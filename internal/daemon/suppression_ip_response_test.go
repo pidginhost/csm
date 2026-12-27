@@ -245,7 +245,7 @@ func TestSuppressionKeepsPHPFreezeGated(t *testing.T) {
 			}
 			d := suppressionTestDaemon(t, cfg, rules)
 			psw := newPerScriptWindow()
-			psw.getOrCreate("k:/p").recordActive("11abcdefghij1234", time.Now())
+			psw.getOrCreate("k:/p", "").recordActive("11abcdefghij1234", time.Now(), "")
 			var args [][]string
 			d.autoFreezer = newAutoFreezer(psw, cfg, t.TempDir(), "/usr/sbin/exim",
 				&fakeRunner{onRun: func() {}, recordArgs: &args}, &fakeAuditor{}, nil, neverDryRun)
