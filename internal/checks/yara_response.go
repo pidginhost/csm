@@ -1,8 +1,12 @@
 package checks
 
 import (
+	"errors"
+	"path/filepath"
+
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/safepath"
 	"github.com/pidginhost/csm/internal/state"
 	"github.com/pidginhost/csm/internal/yara"
 )
@@ -70,4 +74,44 @@ func yaraMatchConfirmed(f alert.Finding, path string) bool {
 	}
 	_, err = signatureContent(f, path, info, nil)
 	return err == nil
+}
+
+// pinYARAResponse holds the finding's site and parent through capture or
+// exchange. It grants no access outside the caller's response policy.
+func pinYARAResponse(cfg *config.Config, f alert.Finding, clean bool) (*sitePin, error) {
+	if !yaraMatchChecks[f.Check] {
+		return nil, nil
+	}
+	// A new suppression may have arrived while admission waited on disk.
+	if cfg != nil && !yaraMatchMayAct(cfg, f) {
+		return nil, refuseFileResponse(errors.New("YARA response no longer permitted"))
+	}
+	if f.Site == nil && !clean {
+		return nil, nil
+	}
+	parent := filepath.Dir(f.FilePath)
+	root := parent
+	if f.Site != nil {
+		root = f.Site.Root
+	}
+	relative, err := filepath.Rel(root, parent)
+	if err != nil || !filepath.IsLocal(relative) {
+		return nil, refuseFileResponse(errChangedSinceScan)
+	}
+	dir, err := safepath.OpenDirNoFollow(root)
+	if err != nil {
+		return nil, fileResponseSourceError(err)
+	}
+	pin := &sitePin{root: dir, site: f.Site, declared: func() bool {
+		return f.Site == nil || siteStillBound(f.Site)
+	}}
+	if pin.parent, err = dir.Walk(relative); err != nil {
+		pin.close()
+		return nil, fileResponseSourceError(err)
+	}
+	if err = pin.inPlace(f.FilePath); err != nil {
+		pin.close()
+		return nil, err
+	}
+	return pin, nil
 }

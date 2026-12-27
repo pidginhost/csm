@@ -87,7 +87,12 @@ func (c *pinnedReplacement) installIn(root *safepath.Dir) error {
 	if err != nil {
 		return fileResponseSourceError(err)
 	}
-	if fileResponseIdentity(current) != fileResponseIdentity(t.Info) || !sameCleanFileState(current, t.Info) {
+	if !sameCleanFileState(current, t.Info) {
+		return refuseFileResponse(errors.New("file changed before cleaning"))
+	}
+	// A hard link changes ctime. Pinned cleaners can compare the backed-up
+	// bytes now and again on the displaced inode after exchange.
+	if fileResponseIdentity(current) != fileResponseIdentity(t.Info) && (t.pin == nil || !c.snapshotMatches(t.Dir, t.Name, t.Info, c.original)) {
 		return refuseFileResponse(errors.New("file changed before cleaning"))
 	}
 	if err = exchangeLoaderFile(stage, staged, t.Dir, t.Name); err != nil {
@@ -102,10 +107,18 @@ func (c *pinnedReplacement) installIn(root *safepath.Dir) error {
 	matched := c.snapshotMatches(stage, staged, t.Info, c.original)
 	locationErr := t.pin.stillAt(t.Path, prepared)
 	if matched && locationErr == nil {
-		t.installed, t.replacementInfo = true, prepared
 		if err = syncCleanParent(t.Dir); err != nil {
+			t.installed, t.replacementInfo = true, prepared
 			return err
 		}
+		// A writer can still reach the original through another name or
+		// descriptor while the directory sync waits for storage.
+		if t.pin != nil {
+			matched = c.snapshotMatches(stage, staged, t.Info, c.original)
+		}
+	}
+	if matched && locationErr == nil {
+		t.installed, t.replacementInfo = true, prepared
 		if err = stage.Remove(staged); err != nil {
 			return err
 		}

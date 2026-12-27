@@ -90,7 +90,7 @@ func (s SiteTarget) QuarantineFindingFile(f alert.Finding) (RemediationResult, b
 		if scanned == "" {
 			return RemediationResult{}, false
 		}
-		if scanned != contentIdentity(info, f.ContentSHA256) {
+		if !yaraScannedContent(f, content, scanned) {
 			return RemediationResult{Refused: true, Error: changedSinceScan}, true
 		}
 		if !realtimeMatchAt(f, f.FilePath, content, info) {
@@ -99,7 +99,7 @@ func (s SiteTarget) QuarantineFindingFile(f alert.Finding) (RemediationResult, b
 	}
 	// The package lookup may take time. Verify the file after it returns.
 	shouldClean := ShouldCleanInsteadOfQuarantine(f.FilePath)
-	if yaraMatchChecks[f.Check] && !yaraCurrentTarget(f) {
+	if yaraMatchChecks[f.Check] && !yaraCurrentTarget(f, info) {
 		return RemediationResult{Refused: true, Error: changedSinceScan}, true
 	}
 	// Only a file outside the fix roots has a site here.
@@ -117,6 +117,23 @@ func (s SiteTarget) QuarantineFindingFile(f alert.Finding) (RemediationResult, b
 			return RemediationResult{Refused: true, Error: changedSinceScan}, true
 		}
 	}
+	// Keep the manual boundary checks, but never substitute an alias or
+	// a fresh identity for the file judged above.
+	path := f.FilePath
+	if pin == nil {
+		resolved, _, resolveErr := resolveExistingFixPath(path, roots)
+		if resolveErr != nil {
+			return RemediationResult{Error: resolveErr.Error()}, true
+		}
+		if resolved != path {
+			return RemediationResult{}, false
+		}
+		pin, err = pinYARAResponse(nil, f, shouldClean)
+		if err != nil {
+			return fixError(err), true
+		}
+		defer pin.close()
+	}
 	var clean CleanResult
 	if shouldClean {
 		clean = cleanInfectedFileAt(f.FilePath, info, site, pin, scanned)
@@ -127,7 +144,7 @@ func (s SiteTarget) QuarantineFindingFile(f alert.Finding) (RemediationResult, b
 			return RemediationResult{
 				Success:           true,
 				Action:            fmt.Sprintf("cleaned %s in place", f.FilePath),
-				Description:       fmt.Sprintf("Removed: %s (backup: %s)", strings.Join(clean.Removals, "; "), clean.BackupPath),
+				Description:       fmt.Sprintf("Removed: %s (backup: %s)", strings.Join(clean.Removals, "; "), clean.BackupPath) + clean.warning,
 				RemediationStatus: "cleaned",
 			}, true
 		case site != nil && clean.Refused && clean.BackupPath == "":
@@ -141,18 +158,6 @@ func (s SiteTarget) QuarantineFindingFile(f alert.Finding) (RemediationResult, b
 			// clean failed defeats this branch's purpose and can take the site
 			// down. Leave the file in place and report the failed remediation.
 			return RemediationResult{Error: fmt.Sprintf("cleaning %s in place: %s", f.FilePath, clean.Error)}, true
-		}
-	}
-	// Keep the manual boundary checks, but never substitute an alias or
-	// a fresh identity for the file judged above.
-	path := f.FilePath
-	if pin == nil {
-		resolved, _, resolveErr := resolveExistingFixPath(path, roots)
-		if resolveErr != nil {
-			return RemediationResult{Error: resolveErr.Error()}, true
-		}
-		if resolved != path {
-			return RemediationResult{}, false
 		}
 	}
 	if clean.WholeFile {

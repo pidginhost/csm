@@ -370,7 +370,7 @@ func removeQuarantinedSourcePinned(source *safepath.Dir, pin *sitePin, path, qPa
 		}
 		return fmt.Errorf("quarantine: unlink source %s; recovery copy retained at %s: %w", path, qPath, unlinkErr)
 	}
-	if err := evidence.proveCapturedSource(stage, capturedName, captured, qPath); err != nil {
+	if err := evidence.proveCapturedSource(stage, capturedName, captured, qPath, pin, path); err != nil {
 		cause := fmt.Errorf("quarantine: verify captured source before unlink %s: %w", path, err)
 		refused := errors.Is(err, errFileResponseRefused)
 		if rollbackErr := restoreCapturedSource(stage, capturedName, source, sourceName); rollbackErr != nil {
@@ -471,7 +471,7 @@ func (e quarantineEvidence) checkRecovery(qPath string) error {
 }
 
 // proveCapturedSource checks the captured file against the verified copy.
-func (e quarantineEvidence) proveCapturedSource(stage *safepath.Dir, name string, captured os.FileInfo, qPath string) error {
+func (e quarantineEvidence) proveCapturedSource(stage *safepath.Dir, name string, captured os.FileInfo, qPath string, pin *sitePin, path string) error {
 	// Persist changed attributes before the last source read.
 	for attempt := range 3 {
 		// Attribute changes alone must not block removal. On the final
@@ -504,12 +504,20 @@ func (e quarantineEvidence) proveCapturedSource(stage *safepath.Dir, name string
 			}
 		}
 		quarantineAfterCapturedRead()
+		// The read can outlive a site change. Check the recovery record and
+		// site before the final stat so writes during those checks count too.
+		if err = e.checkRecovery(qPath); err != nil {
+			return err
+		}
+		if err = pin.inPlace(path); err != nil {
+			return err
+		}
 		after, err := e.fd.Stat()
 		if err != nil {
 			return err
 		}
 		if SameFileVersion(before, after) || attempt == 2 && e.leased != nil && requireQuarantineLease(e.leased) == nil {
-			return e.checkRecovery(qPath)
+			return nil
 		}
 	}
 	return refuseFileResponse(errChangedSinceScan)

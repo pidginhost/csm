@@ -337,11 +337,16 @@ func AutoQuarantineFiles(cfg *config.Config, findings []alert.Finding) []alert.F
 				}
 				return err
 			}
+			pin, err := pinYARAResponse(cfg, f, clean)
+			if err != nil {
+				return err
+			}
+			defer pin.close()
 			// Cleaning is one response attempt. A failed cleaner leaves the file
 			// and any backup for review; it must not escalate to removing the file.
 			var wholeFile CleanResult
 			if clean {
-				result := cleanInfectedFileAt(path, info, f.Site, nil, scanned.identity)
+				result := cleanInfectedFileAt(path, info, f.Site, pin, scanned.identity)
 				// Malware that is the whole file is quarantined below: a
 				// clean would leave an empty stub in its place.
 				if !result.WholeFile {
@@ -358,7 +363,7 @@ func AutoQuarantineFiles(cfg *config.Config, findings []alert.Finding) []alert.F
 						return errors.New(result.Error)
 					}
 					if result.Cleaned {
-						actions = append(actions, alert.Finding{Severity: alert.Critical, Check: "auto_response", RemediationStatus: "cleaned", Message: fmt.Sprintf("AUTO-CLEAN: %s surgically cleaned", path), Details: fmt.Sprintf("Backup: %s\n%s", result.BackupPath, strings.Join(result.Removals, "\n")), Timestamp: time.Now()})
+						actions = append(actions, alert.Finding{Severity: alert.Critical, Check: "auto_response", RemediationStatus: "cleaned", Message: fmt.Sprintf("AUTO-CLEAN: %s surgically cleaned", path), Details: fmt.Sprintf("Backup: %s\n%s", result.BackupPath, strings.Join(result.Removals, "\n")) + result.warning, Timestamp: time.Now()})
 					}
 					return nil
 				}
@@ -371,6 +376,8 @@ func AutoQuarantineFiles(cfg *config.Config, findings []alert.Finding) []alert.F
 			switch {
 			case restored:
 				err = quarantineRestoredTarget(path, qPath, info, meta, removed, scanned.identity)
+			case pin != nil:
+				err = scanned.movePinned(pin, path, qPath, cmp.Or(wholeFile.wholeFileInfo, info), meta, wholeFile.wholeFileContent)
 			case wholeFile.WholeFile:
 				err = quarantineVersionedTargetFD(path, qPath, wholeFile.wholeFileInfo, meta, -1, wholeFile.wholeFileContent,
 					contentIdentity(wholeFile.wholeFileInfo, hashBytes(wholeFile.wholeFileContent)))
@@ -407,6 +414,12 @@ func autoCleanError(path, outcome, detail string) alert.Finding {
 type judgedContent struct {
 	identity string
 	head     []byte
+}
+
+func (c judgedContent) movePinned(pin *sitePin, path, qPath string, info os.FileInfo, meta QuarantineMeta, wholeFile []byte) error {
+	return quarantineTargetWith(path, qPath, info, meta, func(path, qPath string, info os.FileInfo, data []byte) error {
+		return pin.moveScanned(path, qPath, info, data, wholeFile, c.identity)
+	})
 }
 
 func (c judgedContent) move(path, qPath string, info os.FileInfo, meta QuarantineMeta) error {
@@ -973,7 +986,7 @@ func inlineQuarantineGatedWithInfoFD(cfg *config.Config, f *alert.Finding, path 
 		if err != nil {
 			return err
 		}
-		qPath, err = quarantineInlineTargetFD(*f, path, info, sourceFD, content)
+		qPath, err = quarantineInlineTargetFD(cfg, f, path, info, sourceFD, content)
 		return err
 	})
 	// Only the inline response can leave the finding open for the batch.
@@ -1006,7 +1019,7 @@ func InlineQuarantineIdentified(f alert.Finding, path string, data []byte, scann
 	content, err := signatureContent(f, path, info, data)
 	qPath := ""
 	if err == nil {
-		qPath, err = quarantineInlineTargetFD(f, path, info, -1, content)
+		qPath, err = quarantineInlineTargetFD(nil, &f, path, info, -1, content)
 	}
 	if err != nil {
 		csmlog.Warn("inline quarantine refused", "path", path, "err", err)
@@ -1045,7 +1058,7 @@ func signatureContent(f alert.Finding, path string, info os.FileInfo, data []byt
 	}
 	// A YARA rule judged the whole file or a part of it. Without the digest
 	// of that file nothing says these are the same bytes.
-	if yaraMatchChecks[f.Check] && (path != f.FilePath || !yaraCurrentTarget(f) || identity == "" || identity != contentIdentity(info, f.ContentSHA256)) {
+	if yaraMatchChecks[f.Check] && (path != f.FilePath || !yaraCurrentTarget(f, info) || !yaraScannedContent(f, whole, identity)) {
 		return judgedContent{}, refuseFileResponse(errChangedSinceScan)
 	}
 	if data == nil {
@@ -1087,10 +1100,20 @@ func isConfirmedPHPResponseCheck(check string) bool {
 	}
 }
 
-func quarantineInlineTargetFD(f alert.Finding, path string, info os.FileInfo, sourceFD int, content judgedContent) (string, error) {
+func quarantineInlineTargetFD(cfg *config.Config, f *alert.Finding, path string, info os.FileInfo, sourceFD int, content judgedContent) (string, error) {
 	qPath := newQuarantinePath(quarantineDir, path)
 	reason := "Inline quarantine: high-confidence realtime signature match"
 	move := content.move
+	pin, err := pinYARAResponse(cfg, *f, false)
+	if err != nil {
+		return "", err
+	}
+	defer pin.close()
+	if pin != nil {
+		move = func(path, qPath string, info os.FileInfo, meta QuarantineMeta) error {
+			return content.movePinned(pin, path, qPath, info, meta, nil)
+		}
+	}
 	if isConfirmedPHPResponseCheck(f.Check) {
 		reason = "Inline quarantine: confirmed realtime PHP content"
 		move = func(path, qPath string, info os.FileInfo, metadata QuarantineMeta) error {
@@ -1098,10 +1121,11 @@ func quarantineInlineTargetFD(f alert.Finding, path string, info os.FileInfo, so
 		}
 	}
 	meta := quarantineMetadata(path, info, reason)
-	meta.FindingID = alert.FindingID(f)
+	meta.FindingID = alert.FindingID(*f)
 	meta.Site = f.Site
 	if err := move(path, qPath, info, meta); err != nil {
 		if warning, completed := completedQuarantineWarning(err); completed {
+			f.Context = strings.TrimSpace(f.Context + "\nWarning: " + warning)
 			csmlog.Warn("inline quarantine completed with warning", "warning", warning)
 		} else {
 			return "", err

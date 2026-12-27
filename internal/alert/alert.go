@@ -139,6 +139,10 @@ type Finding struct {
 	// ScanFileIdentity is the file and content a scan judged, without times.
 	// Quarantine outside the fix roots and for a YARA match compares it.
 	ScanFileIdentity string `json:"-"`
+	// A partial YARA read also binds the bytes the rule actually saw.
+	// Keep only their fingerprint while the finding waits for the batch.
+	YARAWindowSize   int    `json:"-"`
+	YARAWindowSHA256 string `json:"-"`
 	// RuleMayQuarantine says the YARA rule behind this finding may act on the
 	// file by itself. It is local to the scan that saw the rule: a stored or
 	// replayed finding can name a rule that has changed since.

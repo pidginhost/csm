@@ -5,6 +5,7 @@ package checks
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,8 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/safepath"
+	"github.com/pidginhost/csm/internal/state"
 	"github.com/pidginhost/csm/internal/yara"
 )
 
@@ -128,8 +131,23 @@ func TestYARAResponseRechecksAfterAdmission(t *testing.T) {
 	}
 }
 
-// A second name costs one command and may come at any time. The detected name
-// must go, and the report must say that another one is left.
+// Root runs also cover a file belonging to a different account and a
+// root-owned file with a name in an account directory.
+func writeLinkedYARATarget(t *testing.T, path string, data []byte, rootOwned bool) {
+	t.Helper()
+	writeYARATarget(t, path, data)
+	if os.Geteuid() == 0 {
+		if err := os.Chown(filepath.Dir(path), 1001, 1001); err != nil {
+			t.Fatal(err)
+		}
+		if !rootOwned {
+			if err := os.Chown(path, 1002, 1002); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
 func TestYARAResponseMovesLinkedFile(t *testing.T) {
 	link := func(t *testing.T, path string) {
 		if err := os.Link(path, path+".other"); err != nil {
@@ -142,7 +160,11 @@ func TestYARAResponseMovesLinkedFile(t *testing.T) {
 				root, qdir := redirectQuarantineForFullScan(t)
 				path := filepath.Join(root, "kit.php")
 				data := yaraScript(t, 2048)
-				writeYARATarget(t, path, data)
+				writeLinkedYARATarget(t, path, data, when == "before the scan")
+				original, err := os.Stat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
 				if when == "before the scan" {
 					link(t, path)
 				}
@@ -171,10 +193,14 @@ func TestYARAResponseMovesLinkedFile(t *testing.T) {
 					}
 				case "inline":
 					f.Check = "yara_match_realtime"
+					key := f.Key()
 					if _, moved, _ := InlineQuarantineGatedIdentified(yaraResponseConfig(t), &f, path, data, nil); !moved {
 						t.Error("not moved")
 					}
-					report = "hard link"
+					if key != f.Key() {
+						t.Fatal("warning changed the finding identity")
+					}
+					report = f.Context
 				case "full scan":
 					result, _ := SiteTarget{}.QuarantineFindingFile(f)
 					report = result.Description
@@ -182,13 +208,339 @@ func TestYARAResponseMovesLinkedFile(t *testing.T) {
 				if exists(path) || !strings.Contains(report, "hard link") {
 					t.Fatalf("still there = %t, report %q", exists(path), report)
 				}
-				if kept, err := os.ReadFile(path + ".other"); err != nil || !bytes.Equal(kept, data) {
-					t.Fatalf("the other name changed: %v", err)
+				if kept, readErr := os.ReadFile(path + ".other"); readErr != nil || !bytes.Equal(kept, data) {
+					t.Fatalf("the other name changed: %v", readErr)
 				}
-				if copies, err := filepath.Glob(filepath.Join(qdir, "*kit.php")); err != nil || len(copies) != 1 {
+				copies, err := filepath.Glob(filepath.Join(qdir, "*kit.php"))
+				if err != nil || len(copies) != 1 {
 					t.Fatalf("quarantine copies = %v, %v", copies, err)
 				}
+				copyInfo, err := os.Stat(copies[0])
+				if err != nil {
+					t.Fatal(err)
+				}
+				otherInfo, err := os.Stat(path + ".other")
+				if err != nil || os.SameFile(copyInfo, otherInfo) || !sameCleanFileState(original, otherInfo) {
+					t.Fatalf("quarantine copy shared or changed the surviving link: %v", err)
+				}
+				assertResponseFile(t, copies[0], data)
 			})
 		}
+	}
+}
+
+func TestYARAResponseRequiresExecutableCode(t *testing.T) {
+	for name, body := range map[string]string{
+		"namespace function":   `<?php namespace Tool; namespace\exec($_GET['c']);`,
+		"invalid opening tag":  "<?php-example system($_GET['c']);",
+		"local data":           "<?php $_get = ['c'=>'true']; system($_get['c']);",
+		"longer function name": "<?php r\u00e9sum\u00e9exec($_GET['c']);",
+		"short tag example":    "<?php echo 'example'; ?><? system($_GET['c']); ?>",
+	} {
+		t.Run(name, func(t *testing.T) {
+			data := append([]byte(body+" //"), makeHighEntropyContent(t, 4096)...)
+			f := deepYARATarget(t, data)
+			if f.RuleMayQuarantine {
+				t.Fatal("inert example qualified for quarantine")
+			}
+		})
+	}
+}
+
+func TestYARAResponseRequiresWholeArchive(t *testing.T) {
+	encoded, err := os.ReadFile("../attackcorpus/testdata/corpus/archive/gif_phar_polyglot/avatar.gif.b64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive, err := base64.StdEncoding.DecodeString(string(encoded))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		data   []byte
+		window int
+		want   bool
+	}{
+		{"avatar.gif", archive, len(archive), true},
+		{"backup.bin", append(bytes.Clone(archive), "backup data"...), len(archive), false},
+		{"message.eml", append([]byte("Subject: sample\n\n"), archive...), 0, false},
+		{"guide.md", append([]byte("PHP examples\n"), archive...), 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, _ := redirectQuarantineForFullScan(t)
+			path := filepath.Join(root, tc.name)
+			writeYARATarget(t, path, tc.data)
+			window := tc.data
+			if tc.window > 0 {
+				window = window[:tc.window]
+			}
+			f := testYARAFinding(t, acceptedYARAMatch(), path, window, hashBytes(tc.data))
+			if f.RuleMayQuarantine != tc.want {
+				t.Fatalf("may act = %v, want %v", f.RuleMayQuarantine, tc.want)
+			}
+		})
+	}
+}
+
+// At the final path check the scanned name is briefly back. The open file
+// read for the response was a different copy of the same bytes.
+func TestYARAResponseMatchesTheOpenedFile(t *testing.T) {
+	data := yaraScript(t, 2048)
+	f := deepYARATarget(t, data)
+	original, err := os.Stat(f.FilePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Rename(f.FilePath, f.FilePath+".original"); err != nil {
+		t.Fatal(err)
+	}
+	writeYARATarget(t, f.FilePath, data)
+	replacement, err := os.Stat(f.FilePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev := osFS
+	t.Cleanup(func() { osFS = prev })
+	osFS = fullScanLstatOS{OS: prev, info: original}
+	if _, err := signatureContent(f, f.FilePath, replacement, nil); err == nil {
+		t.Fatal("response bound the move to a different inode")
+	}
+}
+
+func TestYARAResponseCleansOnlyTheDetectedName(t *testing.T) {
+	for _, full := range []bool{false, true} {
+		for _, change := range []string{"linked", "late link", "concurrent edit", "during sync"} {
+			name := "batch/"
+			if full {
+				name = "full/"
+			}
+			t.Run(name+change, func(t *testing.T) {
+				root, _ := redirectQuarantineForFullScan(t)
+				path := filepath.Join(root, "wp-content/plugins/plugin/index.php")
+				other := filepath.Join(root, "other.php")
+				data := injectedYARAPlugin(t)
+				writeLinkedYARATarget(t, path, data, change == "linked")
+				link := func() {
+					if err := os.Link(path, other); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if change != "late link" {
+					link()
+				}
+				before, err := os.Stat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				f := testYARAFinding(t, acceptedYARAMatch(), path, data, hashBytes(data))
+				var edited []byte
+				switch change {
+				case "late link":
+					withCleanAfterTempCreated(t, func(string) { link() })
+				case "during sync":
+					old := syncCleanParent
+					t.Cleanup(func() { syncCleanParent = old })
+					syncCleanParent = func(dir *safepath.Dir) error {
+						edited = bytes.Clone(data)
+						edited[len(data)-2] = ' '
+						writeYARATarget(t, other, edited)
+						return old(dir)
+					}
+				case "concurrent edit":
+					old := exchangeLoaderFile
+					t.Cleanup(func() { exchangeLoaderFile = old })
+					exchangeLoaderFile = func(src *safepath.Dir, from string, dst *safepath.Dir, to string) error {
+						edited = bytes.Clone(data)
+						edited[len(data)-2] = ' '
+						writeYARATarget(t, other, edited)
+						if timeErr := os.Chtimes(other, before.ModTime(), before.ModTime()); timeErr != nil {
+							t.Fatal(timeErr)
+						}
+						return old(src, from, dst, to)
+					}
+				}
+				var cleaned bool
+				var report string
+				if full {
+					res, _ := (SiteTarget{}).QuarantineFindingFile(f)
+					cleaned, report = res.Success, res.Description
+				} else {
+					actions := AutoQuarantineFiles(yaraResponseConfig(t), []alert.Finding{f})
+					cleaned = len(actions) == 1 && actions[0].RemediationStatus == "cleaned"
+					report = reported(actions)
+				}
+				if change == "concurrent edit" || change == "during sync" {
+					if edited == nil || cleaned {
+						t.Fatal("clean did not protect the displaced file")
+					}
+					assertResponseFile(t, path, edited)
+					assertResponseFile(t, other, edited)
+					return
+				}
+				if !cleaned || !strings.Contains(report, "hard link") {
+					t.Fatalf("cleaned=%v report=%s", cleaned, report)
+				}
+				assertResponseFile(t, other, data)
+				after, err := os.Stat(other)
+				if err != nil || !sameCleanFileState(before, after) {
+					t.Fatalf("other link changed: %v", err)
+				}
+				assertResponseFile(t, path, bytes.Replace(data, []byte("@include(\"/tmp/.x.php\");\n"), nil, 1))
+			})
+		}
+	}
+}
+
+func TestYARAResponseKeepsSiteThroughCapture(t *testing.T) {
+	for _, when := range []string{"after copy", "after captured read"} {
+		for _, how := range []string{"batch", "inline", "full scan"} {
+			t.Run(how+"/"+when, func(t *testing.T) {
+				root, _ := redirectQuarantineForFullScan(t)
+				site := filepath.Join(root, "site")
+				path := filepath.Join(site, "deep", "kit.php")
+				data := yaraScript(t, 2048)
+				writeYARATarget(t, path, data)
+				f := testYARAFinding(t, acceptedYARAMatch(), path, data, hashBytes(data))
+				f.Site = diskBinding(t, site, uint32(os.Geteuid()))
+				swapped := false
+				swap := func() {
+					replaceSiteKeepingParent(t, site)
+					swapped = true
+				}
+				if when == "after copy" {
+					quarantineSteps[3].at(t, swap)
+				} else {
+					prev := quarantineAfterCapturedRead
+					t.Cleanup(func() { quarantineAfterCapturedRead = prev })
+					quarantineAfterCapturedRead = func() {
+						if !swapped {
+							swap()
+						}
+					}
+				}
+				switch how {
+				case "batch":
+					AutoQuarantineFiles(yaraResponseConfig(t), []alert.Finding{f})
+				case "inline":
+					f.Check = "yara_match_realtime"
+					InlineQuarantineGatedIdentified(yaraResponseConfig(t), &f, path, data, nil)
+				case "full scan":
+					SiteTarget{Binding: f.Site}.QuarantineFindingFile(f)
+				}
+				if !swapped || !exists(path) {
+					t.Fatalf("site changed=%t file remains=%t", swapped, exists(path))
+				}
+				assertResponseFile(t, path, data)
+			})
+		}
+	}
+}
+
+func TestYARAResponseKeepsEditedLink(t *testing.T) {
+	for _, how := range []string{"batch", "inline", "full scan"} {
+		for _, step := range quarantineSteps[2:] {
+			t.Run(how+"/"+step.name, func(t *testing.T) {
+				data := yaraScript(t, 4096)
+				f := deepYARATarget(t, data)
+				other := f.FilePath + ".other"
+				if err := os.Link(f.FilePath, other); err != nil {
+					t.Fatal(err)
+				}
+				edited := bytes.Clone(data)
+				edited[len(edited)-1] ^= 1
+				step.at(t, func() { writeYARATarget(t, other, edited) })
+				switch how {
+				case "batch":
+					AutoQuarantineFiles(yaraResponseConfig(t), []alert.Finding{f})
+				case "inline":
+					f.Check = "yara_match_realtime"
+					InlineQuarantineGatedIdentified(yaraResponseConfig(t), &f, f.FilePath, data[:2048], nil)
+				case "full scan":
+					SiteTarget{}.QuarantineFindingFile(f)
+				}
+				assertResponseFile(t, f.FilePath, edited)
+				assertResponseFile(t, other, edited)
+			})
+		}
+	}
+}
+
+func TestYARAResponseRejectsUnboundWindow(t *testing.T) {
+	root, _ := redirectQuarantineForFullScan(t)
+	path := filepath.Join(root, "safe.php")
+	data := yaraScript(t, 4096)
+	safe := bytes.Clone(data)
+	// Even if the new version has independent execution evidence, the
+	// scanner did not match a rule on that version.
+	safe[1024] ^= 1
+	writeYARATarget(t, path, safe)
+	for _, window := range [][]byte{data, data[:2048]} {
+		f := testYARAFinding(t, acceptedYARAMatch(), path, window, hashBytes(safe))
+		if actions := AutoQuarantineFiles(yaraResponseConfig(t), []alert.Finding{f}); len(actions) != 0 {
+			t.Error("batch acted on an unrelated scan window")
+		}
+		if result, _ := (SiteTarget{}).QuarantineFindingFile(f); result.Success {
+			t.Error("full scan acted on an unrelated scan window")
+		}
+		assertResponseFile(t, path, safe)
+	}
+}
+
+func TestYARAResponseRechecksSuppressionAtAdmission(t *testing.T) {
+	for _, how := range []string{"batch", "inline"} {
+		t.Run(how, func(t *testing.T) {
+			inline := how == "inline"
+			data := yaraScript(t, 2048)
+			f := deepYARATarget(t, data)
+			if inline {
+				f.Check = "yara_match_realtime"
+			}
+			cfg := yaraResponseConfig(t)
+			st, err := state.Open(cfg.StatePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = st.Close() })
+			saved := false
+			quarantineSteps[1].at(t, func() {
+				if err := st.SaveSuppressions([]state.SuppressionRule{{Check: f.Check, PathPattern: f.FilePath}}); err != nil {
+					t.Fatal(err)
+				}
+				saved = true
+			})
+			if inline {
+				InlineQuarantineGatedIdentified(cfg, &f, f.FilePath, data, nil)
+			} else {
+				AutoQuarantineFiles(cfg, []alert.Finding{f})
+			}
+			if !saved || !exists(f.FilePath) {
+				t.Fatalf("inline=%t, suppression saved=%t, exists=%t", inline, saved, exists(f.FilePath))
+			}
+		})
+	}
+}
+
+func TestYARAResponseAboveFingerprintLimit(t *testing.T) {
+	root, _ := redirectQuarantineForFullScan(t)
+	path := filepath.Join(root, "large.php")
+	head := yaraScript(t, 2048)
+	writeYARATarget(t, path, head)
+	if err := os.Truncate(path, contentFingerprintMaxBytes+1); err != nil {
+		t.Fatal(err)
+	}
+	cfg := yaraResponseConfig(t)
+	for _, digest := range []string{"", hashBytes(head)} {
+		f := testYARAFinding(t, acceptedYARAMatch(), path, head, digest)
+		AutoQuarantineFiles(cfg, []alert.Finding{f})
+		SiteTarget{}.QuarantineFindingFile(f)
+		f.Check = "yara_match_realtime"
+		InlineQuarantineGatedIdentified(cfg, &f, path, head, nil)
+		if f.RuleMayQuarantine || f.AutoFileResponseEvaluated || !exists(path) {
+			t.Fatal("oversized file admitted")
+		}
+	}
+	if entries, err := os.ReadDir(cfg.StatePath); err != nil || len(entries) != 0 {
+		t.Fatalf("unexpected reservation %v: %v", entries, err)
 	}
 }

@@ -253,13 +253,13 @@ Most YARA matches are findings for review. With [automatic quarantine](auto-resp
 - The rule comes from the `malware.yar` file that ships with the running CSM version, and nobody has edited that file.
 - The rule has severity `critical` and category `webshell` or `dropper`.
 - The bytes that matched pass the content check in [Safety guards](auto-response.md#safety-guards).
-- CSM finds execution of request input, a loader, or a command runner probe that reports disabled functions in executable PHP. It also recognizes a PHP archive with a cookie file gadget carrying a request shell.
-- The file is at most 16 MiB and is still the file, with the content, that was scanned. If it has other hard links, CSM removes the detected name and reports the others.
+- CSM finds execution of request input, a loader, or a command runner probe that reports disabled functions in executable PHP. A short PHP tag alone is insufficient. For a PHP archive, the cookie file gadget carrying a request shell must be in the global metadata of a complete archive with a matching SHA-256 or SHA-512 checksum.
+- The file is at most 16 MiB. CSM must verify the same file, the whole contents, the bytes matched by the rule and any recorded site owner.
 - No ignored path or suppression rule covers the finding, and CSM can read the suppression rules.
 
 A match in an export, backup, message or documentation stays visible for review. A PHP example in a comment or string cannot by itself authorize a move. The automatic response shares the [file action limits](auto-response.md#automatic-file-response-limits) with other detectors. As with other file actions, `dry_run` does not prevent it.
 
-WordPress core, plugin and theme files are cleaned in place, with the [same exceptions](cli.md#full-scans) as for other findings. Other files move to quarantine.
+WordPress core, plugin and theme files are cleaned in place, with the [same exceptions](cli.md#full-scans) as for other findings. Other files move to quarantine. If the file has other hard links, CSM replaces or removes only the detected name and reports the remaining links. Check those names separately.
 
 `csm scan <user> --full --quarantine` applies the same bar to the rule and the file. As for all other findings, it needs no `auto_response` setting and does not read suppression rules.
 
