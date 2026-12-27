@@ -188,6 +188,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Applying ModSecurity rule changes no longer turns other rules on or off that were changed from another page or by another admin.
 - The Settings page now refuses numbers outside a field's limits and names the field. Clearing a field that has a default no longer fails.
 - Settings now warns when a drop-in file keeps a saved change from taking effect, instead of reporting it as applied.
+- The Rules page and the state export now report suppression rules that cannot be read, instead of showing none.
 
 ## [4.24.0] - 2026-12-26
 

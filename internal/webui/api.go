@@ -1931,7 +1931,11 @@ func flushCphulkIPs(ips []string) error {
 // apiExport returns a JSON bundle of exportable state.
 func (s *Server) apiExport(w http.ResponseWriter, _ *http.Request) {
 	// Collect suppressions
-	suppressions := s.store.LoadSuppressions()
+	suppressions, err := s.store.LoadSuppressionsChecked()
+	if err != nil {
+		writeJSONError(w, "Could not read the suppression rules: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
 	if suppressions == nil {
 		suppressions = []state.SuppressionRule{}
 	}

@@ -1808,6 +1808,8 @@ POST   /api/v1/suppressions      Add a suppression rule
 DELETE /api/v1/suppressions      Delete a suppression rule by id
 ```
 
+When the stored rules cannot be read, `GET /api/v1/suppressions` and `GET /api/v1/export` return 500 with the reason. Finding lists then show suppressed findings too.
+
 `POST /api/v1/suppressions` takes `{"check", "path_pattern", "reason"}`.
 
 - The path pattern is a glob and must be valid. A path pattern for `java_spawned_shell` returns 400. Dismiss its account finding by key to silence a build shell.
