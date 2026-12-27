@@ -283,6 +283,11 @@ func (v *factVisitor) ExprVariable(n *ast.ExprVariable) {
 	}
 }
 
+// "${name}" has a node of its own. "${expression}" is a variable variable.
+func (v *factVisitor) ScalarEncapsedStringVar(n *ast.ScalarEncapsedStringVar) {
+	v.ExprVariable(&ast.ExprVariable{Position: n.Position, Name: n.Name})
+}
+
 // ExprPropertyFetch and ExprNullsafePropertyFetch record every "->"/"?->"
 // property fetch this scope contains, whether it is a read or (for the
 // non-nullsafe form; nullsafe cannot appear as a write target in valid PHP)

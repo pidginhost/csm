@@ -297,7 +297,7 @@ It follows the value through:
 - variable assignment, including `??=`, `.=` and the bitwise `^=`, `|=` and `&=`
 - `foreach` keys, values, list bindings and references
 - values and keys yielded by generators, and values sent to them
-- string concatenation
+- string concatenation and variables in quoted text, including `"${name}"`
 - decoding calls
 - function and method boundaries
 - a `file_put_contents` write into an `include` of the same path expression
