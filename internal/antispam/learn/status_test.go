@@ -114,3 +114,111 @@ func TestRequestStatusBeforeLearningStarts(t *testing.T) {
 		}
 	}
 }
+
+// A failed request reserved nothing, so nothing finishes it in the
+// background. It must read as failed, not stay listed as unfinished.
+func TestRequestStatusReportsFailedRequest(t *testing.T) {
+	const id, rerun = "0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"
+	for _, action := range []string{ActionSpam, ActionForget} {
+		t.Run(action, func(t *testing.T) {
+			f := newAuditFixture(t)
+			f.add(t, 1, digest('a'), 2, t0, 2002)
+			e := newTestEngine(t, f)
+			// Storage does not know the file yet: the request fails after its
+			// record is written.
+			snap := []byte("operator sample")
+			req := OperatorRequest{Action: action, RequestID: id, Snapshot: snap, SnapshotSHA: sha(snap)}
+			if res, err := e.Operator(context.Background(), req); err == nil {
+				t.Fatalf("result %+v, want a failure", res)
+			}
+			assertFailed := func(when string) {
+				t.Helper()
+				got, err := RequestStatus(f.ledger, []string{id})
+				if err != nil || len(got) != 1 || !got[0].Found || got[0].Done || got[0].ExitOK || got[0].Outcome != ResultFailed {
+					t.Fatalf("%s: status by ID %+v err %v", when, got, err)
+				}
+				if all, err := RequestStatus(f.ledger, nil); err != nil || len(all) != 0 {
+					t.Fatalf("%s: unfinished list %+v err %v", when, all, err)
+				}
+			}
+			assertFailed("after the failure")
+
+			// The operator runs the command again, which makes a new request.
+			f.report(string(snap), digest('a'), digest('a'), 1)
+			again := req
+			again.RequestID = rerun
+			if res, err := e.Operator(context.Background(), again); err != nil || !res.ExitOK {
+				t.Fatalf("rerun %+v err %v", res, err)
+			}
+			assertFailed("after the rerun")
+
+			// The same ID can still be retried to completion.
+			if action == ActionForget {
+				// Storage no longer matches the forgotten file.
+				f.storage.mu.Lock()
+				f.storage.inspect[string(snap)] = []Result{{Queried: digest('a')}}
+				f.storage.mu.Unlock()
+			}
+			if res, err := e.Operator(context.Background(), req); err != nil || !res.ExitOK {
+				t.Fatalf("retry %+v err %v", res, err)
+			}
+			got, err := RequestStatus(f.ledger, []string{id})
+			if err != nil || len(got) != 1 || !got[0].Done || !got[0].ExitOK {
+				t.Fatalf("status after the retry %+v err %v", got, err)
+			}
+		})
+	}
+}
+
+// A crash, an older version or a ledger write error can leave a record with
+// no outcome. The next background turn settles it, but never a reservation.
+func TestInterruptedRequestSettlesAsFailed(t *testing.T) {
+	const id, reserved = "0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"
+	t.Run("restart", func(t *testing.T) {
+		f := newAuditFixture(t)
+		f.add(t, 1, digest('a'), 2, t0, 2002)
+		if err := f.ledger.Update(func(tx LedgerTx) error {
+			if err := tx.PutOp(OpRecord{RequestID: id, Action: ActionSpam, SnapshotSHA: "s1", Outcome: &OpOutcome{Digests: []Digest{digest('a')}}}); err != nil {
+				return err
+			}
+			if err := tx.PutOp(OpRecord{RequestID: reserved, Action: ActionSpam, SnapshotSHA: "s2"}); err != nil {
+				return err
+			}
+			// Its publication never finishes, so the intent stays open.
+			if err := tx.PutTarget(Target{Digest: digest('a'), ClusterID: 1, T: 20, Revision: 2, Phase: PhaseRead}); err != nil {
+				return err
+			}
+			return tx.PutIntent(Intent{ID: reserved, Kind: IntentOperator, MarkID: reserved, Clusters: []IntentCluster{{ClusterID: 1, Anchor: digest('a'), Revision: 2, NewT: 20}}})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		f.storage.onAdd = func(Digest, int32) (bool, error) { return false, ErrUncertain }
+		newTestEngine(t, f)
+		got, err := RequestStatus(f.ledger, []string{id, reserved})
+		if err != nil || len(got) != 2 || got[0].Outcome != ResultFailed || len(got[0].Digests) != 1 || got[1].Outcome == ResultFailed {
+			t.Fatalf("status %+v err %v", got, err)
+		}
+	})
+	t.Run("failed ledger write", func(t *testing.T) {
+		f := newAuditFixture(t)
+		f.add(t, 1, digest('a'), 2, t0, 2002)
+		faults := &failOperatorOutcomeKV{kv: f.ledger.db, id: id, fail: true}
+		f.ledger.db = faults
+		e := newTestEngine(t, f)
+		snap := f.report("operator sample", digest('a'), digest('a'), 1)
+		if _, err := e.Operator(context.Background(), OperatorRequest{Action: ActionSpam, RequestID: id, Snapshot: snap, SnapshotSHA: sha(snap)}); !errors.Is(err, ErrStateIO) {
+			t.Fatalf("error %v", err)
+		}
+		if all, err := RequestStatus(f.ledger, nil); err != nil || len(all) != 1 {
+			t.Fatalf("unfinished list %+v err %v", all, err)
+		}
+		faults.fail = false
+		if err := e.do(context.Background(), func() { e.background(context.Background()) }); err != nil {
+			t.Fatal(err)
+		}
+		got, err := RequestStatus(f.ledger, []string{id})
+		if err != nil || len(got) != 1 || got[0].Outcome != ResultFailed {
+			t.Fatalf("status %+v err %v", got, err)
+		}
+	})
+}

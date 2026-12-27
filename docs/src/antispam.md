@@ -1307,9 +1307,11 @@ If the daemon's deadline expires after it reserves the file, the reply shows the
 | `pending` | The file was reserved. The daemon keeps publishing it in the background. |
 | `deferred` | Nothing changed, because learning was busy or waiting on another change. Run the command again later. |
 
+A request that fails before it is reserved prints an error and changes nothing. Its recorded state is `failed`. Fix the reported cause and run the command again.
+
 #### Checking a request
 
-`csm antispam learn --status <request-id>` shows what the daemon recorded for a request, including clusters still publishing and their phase. Without an ID it lists the requests that are not finished. A `deferred` request changed nothing and appears only when you ask for its ID.
+`csm antispam learn --status <request-id>` shows what the daemon recorded for a request, including clusters still publishing and their phase. Without an ID it lists the requests that are not finished. A `deferred` or `failed` request changed nothing and appears only when you ask for its ID. A request cut off by a daemon crash before it was reserved is recorded as `failed` once learning runs again.
 
 Status only reads the ledger. It works with learning disabled or in observe mode.
 

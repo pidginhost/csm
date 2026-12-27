@@ -67,10 +67,8 @@ func (c *ControlListener) handleAntispamLearn(argsRaw json.RawMessage) (any, err
 		rec.Error = "outcome " + res.Outcome
 	}
 	if res.Outcome == "" {
+		// Nothing was reserved; a reserved request returns its outcome.
 		res.Outcome = string(rec.Result)
-		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-			res.Outcome = learn.ResultPending
-		}
 	}
 	rec.Reason = learnReason(args.RequestID, res)
 	for _, d := range res.Digests {
