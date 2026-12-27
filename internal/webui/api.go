@@ -1212,9 +1212,6 @@ func (s *Server) apiAccounts(w http.ResponseWriter, r *http.Request) {
 // apiBlockIP blocks an IP via the firewall engine.
 // POST /api/v1/block-ip  body: {"ip": "1.2.3.4", "reason": "..."}
 func (s *Server) apiBlockIP(w http.ResponseWriter, r *http.Request) {
-	s.threatActionMu.Lock()
-	defer s.threatActionMu.Unlock()
-
 	if r.Method != http.MethodPost {
 		writeJSONError(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -1259,6 +1256,8 @@ func (s *Server) apiBlockIP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Operator-initiated: bypass auto_response.dry_run gate.
+	s.threatActionMu.Lock()
+	defer s.threatActionMu.Unlock()
 	if err := blockIPForOperator(s.blocker, req.IP, req.Reason, dur); err != nil {
 		writeJSONError(w, fmt.Sprintf("Block failed: %v", err), http.StatusInternalServerError)
 		return
@@ -1287,9 +1286,6 @@ func (s *Server) apiBlockIP(w http.ResponseWriter, r *http.Request) {
 // apiUnblockIP removes an IP from the firewall + cphulk.
 // POST /api/v1/unblock-ip  body: {"ip": "1.2.3.4"}
 func (s *Server) apiUnblockIP(w http.ResponseWriter, r *http.Request) {
-	unlock := s.lockThreatActions()
-	defer unlock()
-
 	if r.Method != http.MethodPost {
 		writeJSONError(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -1310,6 +1306,8 @@ func (s *Server) apiUnblockIP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	req.IP = parsedIP.String()
+	unlock := s.lockThreatActions()
+	defer unlock()
 	if s.blocker == nil {
 		writeJSONError(w, "Firewall engine not available", http.StatusServiceUnavailable)
 		return
@@ -1331,9 +1329,6 @@ func (s *Server) apiUnblockIP(w http.ResponseWriter, r *http.Request) {
 
 // apiUnblockBulk unblocks multiple IPs at once.
 func (s *Server) apiUnblockBulk(w http.ResponseWriter, r *http.Request) {
-	unlock := s.lockThreatActions()
-	defer unlock()
-
 	if r.Method != http.MethodPost {
 		writeJSONError(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -1352,6 +1347,8 @@ func (s *Server) apiUnblockBulk(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, "IPs must be 1-500 items", http.StatusBadRequest)
 		return
 	}
+	unlock := s.lockThreatActions()
+	defer unlock()
 	if s.blocker == nil {
 		writeJSONError(w, "Firewall engine not available", http.StatusServiceUnavailable)
 		return

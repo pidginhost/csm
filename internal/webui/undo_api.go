@@ -231,9 +231,6 @@ type undoRunResponse struct {
 // is empty) and dispatches its inverse. Each successful undo also writes a
 // "undo_<original>" audit entry so the trail records the reversal.
 func (s *Server) apiUndoRun(w http.ResponseWriter, r *http.Request) {
-	unlock := s.lockThreatActions()
-	defer unlock()
-
 	if r.Method != http.MethodPost {
 		writeJSONError(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -248,6 +245,8 @@ func (s *Server) apiUndoRun(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, "Invalid request body", http.StatusBadRequest)
 		return
 	}
+	unlock := s.lockThreatActions()
+	defer unlock()
 	sdb := store.Global()
 	if sdb == nil {
 		writeJSONError(w, "Store unavailable", http.StatusServiceUnavailable)

@@ -240,9 +240,6 @@ func (s *Server) apiThreatWhitelist(w http.ResponseWriter, r *http.Request) {
 
 // POST /api/v1/threat/unwhitelist-ip - remove an IP from the whitelist
 func (s *Server) apiThreatUnwhitelistIP(w http.ResponseWriter, r *http.Request) {
-	s.threatActionMu.Lock()
-	defer s.threatActionMu.Unlock()
-
 	if r.Method != "POST" {
 		writeJSONError(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -265,6 +262,8 @@ func (s *Server) apiThreatUnwhitelistIP(w http.ResponseWriter, r *http.Request) 
 	// matched nothing and still answered 200.
 	req.IP = parsedIP.String()
 
+	s.threatActionMu.Lock()
+	defer s.threatActionMu.Unlock()
 	if tdb := checks.GetThreatDB(); tdb != nil {
 		if tdb.IsConfigWhitelisted(req.IP) {
 			writeJSONError(w, "IP is managed by reputation.whitelist; edit the config and reload", http.StatusConflict)
@@ -312,9 +311,6 @@ func (s *Server) apiThreatBlockIPPermanent(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) operatorBlockIP(w http.ResponseWriter, r *http.Request, permanent bool) {
-	s.threatActionMu.Lock()
-	defer s.threatActionMu.Unlock()
-
 	if r.Method != "POST" {
 		writeJSONError(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -344,6 +340,8 @@ func (s *Server) operatorBlockIP(w http.ResponseWriter, r *http.Request, permane
 		ttl = 0
 	}
 
+	s.threatActionMu.Lock()
+	defer s.threatActionMu.Unlock()
 	var actions []string
 
 	// 1. Block in firewall. A zero timeout is a permanent firewall block.
@@ -629,9 +627,6 @@ const threatBulkActionMax = 100
 
 // POST /api/v1/threat/bulk-action - block or whitelist multiple IPs at once.
 func (s *Server) apiThreatBulkAction(w http.ResponseWriter, r *http.Request) {
-	unlock := s.lockThreatActions()
-	defer unlock()
-
 	if r.Method != http.MethodPost {
 		writeJSONError(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -654,6 +649,8 @@ func (s *Server) apiThreatBulkAction(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, "Action must be 'block', 'block_permanent' or 'whitelist'", http.StatusBadRequest)
 		return
 	}
+	unlock := s.lockThreatActions()
+	defer unlock()
 	if blockAction && s.blocker == nil {
 		writeJSONError(w, "firewall engine not available", http.StatusServiceUnavailable)
 		return

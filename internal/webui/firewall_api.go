@@ -192,9 +192,6 @@ func (s *Server) apiFirewallAllowed(w http.ResponseWriter, _ *http.Request) {
 
 // apiFirewallAllowIP adds a firewall allow rule, temporary when duration > 0.
 func (s *Server) apiFirewallAllowIP(w http.ResponseWriter, r *http.Request) {
-	s.threatActionMu.Lock()
-	defer s.threatActionMu.Unlock()
-
 	if r.Method != http.MethodPost {
 		writeJSONError(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -225,6 +222,8 @@ func (s *Server) apiFirewallAllowIP(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	s.threatActionMu.Lock()
+	defer s.threatActionMu.Unlock()
 	if dur > 0 {
 		allower, ok := s.blocker.(ipTempAllower)
 		if !ok || allower == nil {
