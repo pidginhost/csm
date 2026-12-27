@@ -11,8 +11,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Security
 
-- A forged ownership answer can no longer cause CSM to remove a packaged preload library or keep an unpackaged one.
-- CSM restores packaged preload entries after interrupted checks and keeps confirmed libraries in place during later checks.
+- A preload library can no longer keep its place by faking a package owner, and CSM now says when it cannot verify who owns a new preload entry.
 - CSM now reports web login attacks also when a proxy or request header supplies a loopback address.
 - CSM reads downloaded central lists and signature rules in a locked-down process instead of as root. `csm update-rules` now needs root and systemd.
 - CSM refuses YARA Forge updates that refer to other files.
