@@ -7,18 +7,6 @@ import (
 	"strings"
 )
 
-// MatchRefuted reports whether a rule match on content is disproved. The
-// systemd rules only select candidates: which argument a unit command starts,
-// and which one is a socket or a log file, takes a parser, not a pattern.
-// Both engines call this, so they give the same verdict.
-func MatchRefuted(rule string, content []byte) bool {
-	switch rule {
-	case "backdoor_systemd_service", "backdoor_systemd_service_malicious":
-		return !suspiciousUnit(content)
-	}
-	return false
-}
-
 const (
 	unitTemp     = `(?:/tmp/|/(?:dev|run)/+shm/|(?:^|[^%])(?:%%)*%[TV]/)`
 	unitLauncher = `(?:(?:ba|da|a|z|k|c|tc|fi)?sh|python[\d.]*|perl[\d.]*|php[\d.]*|ruby[\d.]*|lua[\d.]*|node|nodejs|deno|bun|java|tclsh[\d.]*|busybox|env|nohup|setsid|nice|ionice|taskset|chrt|timeout|stdbuf|unshare|nsenter|chroot|setpriv|capsh|prlimit|numactl|runuser|su|sudo|doas|start-stop-daemon|daemonize|systemd-run|flock|xargs|strace|ltrace|gdb|script|screen|tmux|unbuffer|expect|firejail|proot|cgexec|[gm]?awk|ld[\w.-]*\.so[\d.]*)`

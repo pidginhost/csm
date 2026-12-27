@@ -485,6 +485,8 @@ func TestRuleScanBudgetStructuredRules(t *testing.T) {
 		{"phishing_credential_exfil", map[string][]byte{
 			"addresses.html":     []byte(strings.Repeat(".workers.dev ", 45_000) + strings.Repeat(" ", 3_000) + "<input type=password> .post("),
 			"requests.html":      []byte(strings.Repeat(".post( ", 85_000) + strings.Repeat(" ", 3_000) + "<input type=password> .workers.dev"),
+			"calls.html":         []byte(strings.Repeat("fetch(a.get(b.open(", 30_000) + "<input type=password> .workers.dev"),
+			"sources.html":       []byte(strings.Repeat("a.src=b;location=c ", 30_000) + "<input type=password> .workers.dev"),
 			"open_urls.html":     []byte(strings.Repeat("//a.workers.dev'+", 35_000) + "<input type=password>"),
 			"open_redirect.html": []byte(strings.Repeat("location='//a.workers.dev'+", 22_000) + "<input type=email>"),
 		}},

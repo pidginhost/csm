@@ -48,20 +48,6 @@ func TestUnitWords(t *testing.T) {
 	}
 }
 
-func TestMatchRefutedOnlyJudgesUnitRules(t *testing.T) {
-	clean := []byte("[Service]\nExecStart=/usr/bin/app --socket=/tmp/app.sock\n")
-	for rule, want := range map[string]bool{
-		"backdoor_systemd_service":           true,
-		"backdoor_systemd_service_malicious": true,
-		"webshell_generic":                   false,
-	} {
-		if got := MatchRefuted(rule, clean); got != want {
-			t.Errorf("MatchRefuted(%s) = %t, want %t", rule, got, want)
-		}
-	}
-}
-
-// A hostile file must not buy more than linear work.
 func TestSuspiciousUnitStaysLinear(t *testing.T) {
 	for name, content := range map[string]string{
 		"directives on one line": strings.Repeat("ExecStart=/usr/bin/app --log-file=/tmp/a ", 8_000),
