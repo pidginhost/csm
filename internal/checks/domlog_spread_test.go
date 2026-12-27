@@ -92,6 +92,57 @@ func TestForgedLogCannotDiluteSpreadScan(t *testing.T) {
 	}
 }
 
+// What the logs of some owners show, no other owner can take away: not with a
+// log just below the limit, and not with one that shows an ordinary visitor.
+func TestOwnerCannotHideSpreadScanOfOthers(t *testing.T) {
+	type site struct {
+		name              string
+		errors, paths, ok int
+	}
+	attacked := []site{{"a.example.net", 12, 6, 0}, {"b.example.org", 17, 17, 3}}
+	var below, mixed []site
+	for i := range 2 {
+		below = append(below, site{fmt.Sprintf("evil%d.example.com", i), 89, 1, 11})
+	}
+	for i := range 10 {
+		mixed = append(mixed, site{fmt.Sprintf("gone%d.example.com", i), 1, 1, 0}, site{fmt.Sprintf("moved%d.example.com", i), 1, 1, 1})
+	}
+	visited := []site{{"c.example.com", 0, 0, 40}, {"d.example.com", 0, 0, 40}}
+	for _, tc := range []struct {
+		name  string
+		sites []site
+		want  int
+	}{
+		{"scan", attacked, 1},
+		{"one log below the limit", append(below[:1:1], attacked...), 1},
+		{"two logs below the limit", append(below, attacked...), 1},
+		{"logs below the limit alone", below, 0},
+		{"two sites visited", append(visited, attacked...), 1},
+		{"two sites visited, one log added", append([]site{{"evil.example.com", 0, 0, 40}}, append(visited, attacked...)...), 1},
+		{"four sites visited", append([]site{{"e.example.com", 0, 0, 40}, {"f.example.com", 0, 0, 40}}, append(visited, attacked...)...), 0},
+		{"a visitor of many sites with dead links", mixed, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newAccountLogs(t)
+			var paths []string
+			for _, s := range tc.sites {
+				lines := l.lines("found", "Mozilla/5.0", 200, s.ok, time.Minute)
+				for i := range s.errors {
+					lines = append(lines, l.lines(fmt.Sprintf("%s-%d-", s.name, i%s.paths), "Mozilla/5.0", 404, 1, time.Minute)...)
+				}
+				paths = append(paths, l.write(s.name+"_log", 0o666, lines...))
+			}
+			got := l.spread(paths...)
+			if len(got) != tc.want {
+				t.Fatalf("alerts = %+v, want %d", got, tc.want)
+			}
+			if tc.want == 1 && (len(alertsOn(t, got)) != 1 || got[0].Check != "http_scanner_profile") {
+				t.Errorf("alert = %+v, want the scan of both attacked sites", got[0])
+			}
+		})
+	}
+}
+
 // Whether a client claims to be a crawler decides only the name of a flood or
 // a scan. Lines an owner invents can change the name, not hide the attack.
 func TestForgedAgentsCannotHideSpreadAttack(t *testing.T) {

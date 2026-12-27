@@ -392,15 +392,19 @@ func (s *domlogStats) addTraffic(o *domlogStats, ip string, pending bool) {
 	}
 }
 
-// addScans adds, in each window, the owners whose logs have the highest error
-// rates while they keep the total at the limit. An owner at the limit by itself
-// always counts, so invented successful requests cannot hide what the logs of
-// others show. When most owners show an ordinary visitor, it is one. The
-// server's own logs always count: nobody invents requests there.
+// addScans adds, in each window that shows a scan, the owners whose logs count
+// toward it. Errors above the limit, of owners at the limit by themselves and
+// of the server's logs, make up for the successful requests of an owner below
+// it. The requests, paths and owners a scan needs are each taken from where
+// they cost least, so a log an owner adds can only lower the cost: it cannot
+// use up what the logs of others need. When most owners show an ordinary
+// visitor, it is one, but one owner may have invented that. Nobody invents
+// requests in the server's own logs.
 func (s *domlogStats) addScans(ip string, cfg *config.Config, from []spreadPart) []spreadPart {
 	type owner struct {
-		name       string
 		errs, reqs int
+		cost       int // errors missing to the limit, in hundredths
+		paths      map[string]struct{}
 		logs       []int
 		stats      []*domlogStats
 	}
@@ -414,10 +418,11 @@ func (s *domlogStats) addScans(ip string, cfg *config.Config, from []spreadPart)
 		}
 		w := windows[n][from[i].writer]
 		if w == nil {
-			w = &owner{name: from[i].writer}
+			w = &owner{paths: make(map[string]struct{})}
 			windows[n][from[i].writer] = w
 		}
 		w.errs, w.reqs = w.errs+o.scannerErr[ip], w.reqs+o.scannerReqs[ip]
+		maps.Copy(w.paths, o.scannerPaths[ip])
 		w.logs, w.stats = append(w.logs, i), append(w.stats, o)
 	}
 	for i, l := range from {
@@ -427,27 +432,52 @@ func (s *domlogStats) addScans(ip string, cfg *config.Config, from []spreadPart)
 			collect(n, i, w)
 		}
 	}
-	_, pct, _, _ := s.scannerThresholds(cfg)
+	minReq, pct, minPaths, _ := s.scannerThresholds(cfg)
 	counted := make(map[int]bool)
 	for n, byName := range windows {
-		owners := slices.SortedFunc(maps.Values(byName), func(a, b *owner) int {
-			if a.name == "" || b.name == "" {
-				return strings.Compare(a.name, b.name)
-			}
-			return cmp.Or(b.errs*a.reqs-a.errs*b.reqs, strings.Compare(a.name, b.name))
-		})
 		var scanned []*owner
-		errs, reqs := 0, 0
-		for _, o := range owners {
-			if o.name == "" || o.errs*100 >= o.reqs*pct || (errs+o.errs)*100 >= (reqs+o.reqs)*pct {
-				errs, reqs = errs+o.errs, reqs+o.reqs
-				scanned = append(scanned, o)
+		spare := 0
+		for _, name := range sortedKeys(byName) {
+			o := byName[name]
+			if left := o.errs*100 - o.reqs*pct; name == "" || left >= 0 {
+				spare += left
+			} else {
+				o.cost = -left
 			}
+			scanned = append(scanned, o)
 		}
-		if len(scanned)*2 < len(owners) {
+		scanned = slices.DeleteFunc(scanned, func(o *owner) bool { return o.cost > spare })
+		// affordable reports whether spare pays for need units. An owner's
+		// units cost the same; add returns how many of them are new.
+		affordable := func(need int, units, add func(*owner) int) bool {
+			slices.SortStableFunc(scanned, func(a, b *owner) int { return cmp.Compare(a.cost*units(b), b.cost*units(a)) })
+			cost := 0.0
+			for _, o := range scanned {
+				if need <= 0 {
+					break
+				}
+				taken := min(need, add(o))
+				need -= taken
+				cost += float64(o.cost*taken) / float64(units(o))
+			}
+			return need <= 0 && int(cost) <= spare
+		}
+		one := func(*owner) int { return 1 }
+		requests := func(o *owner) int { return o.reqs }
+		paths := func(o *owner) int { return max(len(o.paths), 1) }
+		seen := make(map[string]struct{})
+		newPaths := func(o *owner) int {
+			before := len(seen)
+			maps.Copy(seen, o.paths)
+			return len(seen) - before
+		}
+		if !affordable(len(byName)/2, one, one) || !affordable(minReq, requests, requests) || !affordable(minPaths, paths, newPaths) {
 			continue
 		}
 		w := s.scannerWindow(n)
+		// Judged above. The total of all logs that count can be below the limit.
+		w.scannerThresholds(cfg)
+		w.scannerPct = 0
 		for _, owner := range scanned {
 			for i, o := range owner.stats {
 				counted[owner.logs[i]] = counted[owner.logs[i]] || o.scannerErr[ip] > 0

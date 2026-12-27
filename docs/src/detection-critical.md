@@ -353,7 +353,7 @@ The `wp_bruteforce` domlog pass ranks recent logs first and honors `thresholds.d
 
 A log that a site account can write, by owner, group or world permission, is read after the server's own logs. Attacks in it raise one alert per site and kind, for at most ten sites of one log owner. The alert names the site and the log but no address, and never blocks anyone. An attack that crosses a limit only over several such logs, or over such logs and the server's own together, raises an alert that lists the sites and blocks nobody. Attacks on the sites of one log owner share one such alert, which describes the largest. There are at most ten alerts of one kind. When attacks are left out, the last alert gives their number and names every site the others do not. This includes request floods and clients of a flagged file. A crawl from one network names the network operator but no subnets, and its severity ignores the PHP worker load. Such a log cannot mark a flagged file as public.
 
-Successful requests in a log an account can write do not hide a URL scan that other logs show. When the logs of most owners show an ordinary visitor, CSM reports no scan.
+Successful requests in a log an account can write do not hide a URL scan that other logs show. When the logs of most owners show an ordinary visitor, CSM reports no scan. It leaves one such owner out of that count, because it may have invented its visitor. The alert counts every request in the logs it names, so its error rate can be below the limit.
 
 The default cPanel scan skips directories, special files, and numbered or compressed rotations. Multiple names for the same file use one slot. An explicitly configured limit still applies after upgrade.
 
