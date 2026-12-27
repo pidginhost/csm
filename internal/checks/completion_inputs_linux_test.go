@@ -486,7 +486,7 @@ func inputCases() []inputCase {
 			{"list /var/cpanel/users", hostedOwner}, {"lstat /home*", hostedOwner}, {"stat /home*", hostedOwner}, {"list /home*", hostedOwner},
 			{"readlink /proc/1/ns/mnt", onlyNaming}, {"stat /proc/20/exe", onlyMatching},
 		}},
-		{"detached_processes", []string{"readlink /proc/22/fd/0", "read /proc/22/cmdline"}, []harmlessInput{{"list /var/cpanel/users", onlyNaming}, {"stat /proc/22/exe", onlyMatching}, {"stat /usr/bin/bash", onlyMatching}, {"readlink /proc/1/ns/user", onlyMatching}, {"readlink /proc/1/ns/mnt", onlyMatching}}},
+		{"detached_processes", []string{"readlink /proc/22/fd/0", "read /proc/22/cmdline"}, []harmlessInput{{"list /var/cpanel/users", onlyNaming}, {"stat /proc/22/exe", onlyMatching}, {"stat /usr/bin/bash", onlyMatching}}},
 		{"php_processes", []string{"read /proc/21/cmdline"}, []harmlessInput{{"read /proc/21/status", onlyNaming}, {"stat /proc/21/exe", onlyMatching}}},
 		{"shadow_changes", []string{"stat /etc/shadow", "read /etc/shadow"}, nil},
 		{"uid0_accounts", []string{"read /etc/passwd"}, nil},
@@ -507,7 +507,7 @@ func inputCases() []inputCase {
 		{"mail_queue", []string{"run /usr/bin/exim -bpc"}, []harmlessInput{{"run /usr/bin/systemd-run *", "only a probe; exim then runs without the unit"}}},
 		{"af_alg_socket_use", []string{"run grep -a csm_af_alg_socket " + afAlgLogPath}, nil},
 		{"database_dumps", []string{"read /proc/23/cmdline"}, []harmlessInput{{"readlink /proc/23/exe", onlyMatching}, {"stat /proc/23/exe", onlyMatching}}},
-		{"exfiltration_paste", []string{"read /proc/24/cmdline"}, []harmlessInput{{"read /proc/*/status", "a process without a known owner is still judged"}, {"list /var/cpanel/users", onlyNaming}, {"readlink /proc/24/exe", onlyMatching}, {"stat /proc/24/exe", onlyMatching}, {"stat /usr/bin/curl", onlyMatching}, {"readlink /proc/1/ns/user", onlyMatching}, {"readlink /proc/1/ns/mnt", onlyMatching}}},
+		{"exfiltration_paste", []string{"read /proc/24/cmdline"}, []harmlessInput{{"read /proc/*/status", "a process without a known owner is still judged"}, {"list /var/cpanel/users", onlyNaming}, {"readlink /proc/24/exe", onlyMatching}, {"stat /proc/24/exe", onlyMatching}, {"stat /usr/bin/curl", onlyMatching}}},
 		{"wp_bruteforce", []string{"read from /usr/local/apache/logs/access_log", "read from ROOT/domlogs/example.com", "read /etc/userdatadomains", "lstat /home/alice/public_html/wp-content/uploads/gone.php"}, []harmlessInput{{"stat /var/log/*", onlySeenLogs}, {"stat /usr/local/*", onlySeenLogs}, {"read /etc/userdomains", onlyNaming}}},
 		{"ftp_logins", []string{"read from " + ftpSyslogPath}, nil},
 		{"ip_reputation", []string{"read from " + authLogPath(), "read from /usr/local/apache/logs/access_log", "read from /usr/local/cpanel/logs/access_log", "read from " + platform.EximMainLog}, []harmlessInput{

@@ -6,6 +6,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/bpf"
+	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/processctx"
 )
@@ -28,6 +29,16 @@ func tryStartExecBPF(ctx context.Context, ch chan<- alert.Finding, cfg *config.C
 		return nil, err
 	}
 	return b, nil
+}
+
+// evaluateExecEvent runs the exec checks and names the program that path
+// suppression rules match.
+func evaluateExecEvent(ev ExecEvent) []alert.Finding {
+	findings := checks.EvaluateExec(ev.UID, ev.PID, ev.Comm, ev.Filename, ev.ParentComm)
+	for i := range findings {
+		findings[i].Program = checks.ExecProgram(int(ev.PID), ev.Filename, ev.ExeDev, ev.ExeIno)
+	}
+	return findings
 }
 
 // populateProcessCtxFromExec writes the BPF exec event into the process

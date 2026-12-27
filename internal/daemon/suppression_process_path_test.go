@@ -2,7 +2,13 @@ package daemon
 
 import (
 	"context"
+	"encoding/binary"
+	"os"
+	"path/filepath"
+	"syscall"
 	"testing"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
@@ -46,5 +52,47 @@ func TestKernelFindingCommandNameSelectsNoPathRule(t *testing.T) {
 	f = unexplainedRootReport(ev)
 	if d.store.IsSuppressed(f, []state.SuppressionRule{{Check: f.Check, PathPattern: "/opt/agent"}}) {
 		t.Errorf("%s: command name selected the path rule: %s", f.Check, f.Details)
+	}
+}
+
+// Most programs have exited before their exec event is read. The event then
+// still names the file that ran, and only that file selects the path rule.
+func TestExitedProgramKeepsOnlyItsOwnPathRule(t *testing.T) {
+	dir := t.TempDir()
+	event := func(started, path string) ExecEvent {
+		t.Helper()
+		info, err := os.Stat(filepath.Join(dir, started))
+		if err != nil {
+			t.Fatal(err)
+		}
+		st := info.Sys().(*syscall.Stat_t)
+		b := make([]byte, execEventSize)
+		binary.LittleEndian.PutUint32(b[0:], 1001)
+		binary.LittleEndian.PutUint32(b[4:], 1<<30) // above any PID
+		copy(b[44:], path)
+		binary.LittleEndian.PutUint64(b[336:], st.Ino)
+		binary.LittleEndian.PutUint32(b[344:], unix.Major(st.Dev)<<20|unix.Minor(st.Dev))
+		ev, err := decodeExecEvent(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ev
+	}
+	for _, name := range []string{"gs-netcat", "evil"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(dir, "gs-netcat")
+	for started, want := range map[string]string{"gs-netcat": path, "evil": ""} {
+		findings := evaluateExecEvent(event(started, path))
+		if len(findings) == 0 {
+			t.Fatalf("%s: no finding", started)
+		}
+		for _, f := range findings {
+			if f.Program != want {
+				t.Errorf("%s ran as %s: program = %q, want %q", started, path, f.Program, want)
+			}
+		}
 	}
 }

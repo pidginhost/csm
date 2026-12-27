@@ -18,7 +18,6 @@ import (
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/processctx"
-	"github.com/pidginhost/csm/internal/safepath"
 	"github.com/pidginhost/csm/internal/state"
 )
 
@@ -110,46 +109,34 @@ func foreignRootNote(pid int, path string) string {
 
 // An account can put any file at any path in a mount namespace of its own, and
 // run that file from outside it as well. So a path selects a suppression rule
-// only once it is shown to name the same program on this host.
+// only once it is shown to name the same file on this host.
 
-// suppressionProgram returns path, the name an exec event carries, when it
-// names a file of this host, for suppression rules to match, and "" otherwise.
-// A process that has exited leaves nothing to compare and keeps its path.
-func suppressionProgram(pid int, path string) string {
+// ExecProgram returns path, the name an exec event carries, when it names the
+// file the kernel ran, given by dev and ino, and "" otherwise. The name of a
+// script is not its program, so a script gives "".
+func ExecProgram(pid int, path string, dev, ino uint64) string {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return ""
 	}
-	own, err := foreignNamespace(pid, "user")
-	if err != nil {
-		if procReadFailed(err) {
-			return ""
-		}
-		return path
-	}
-	if !own {
-		// Only root sets up another file tree here, a CageFS jail included.
-		jailed, mountErr := foreignNamespace(pid, "mnt")
-		if procReadFailed(mountErr) {
-			return ""
-		}
-		if mountErr != nil || !jailed {
-			return path
-		}
-		if _, statErr := osFS.Stat(path); errors.Is(statErr, os.ErrNotExist) {
+	if named, err := osFS.Stat(path); err == nil {
+		if id, _, ok := configuredIdentity(named); ok && id == (siteDirectoryID{dev, ino}) {
 			return path
 		}
 	}
+	// A CageFS copy is another file, and Btrfs shows stat another device than
+	// the kernel has. The process can still prove both while it runs.
 	running, err := osFS.Stat(procExePath(pid))
 	if err != nil {
 		return ""
 	}
-	if isHostProgram(pid, running, path) || (!own && jailNames(pid, path)) {
+	if id, _, ok := configuredIdentity(running); ok && id.ino == ino && isHostProgram(pid, running, path) {
 		return path
 	}
 	return ""
 }
 
-// linkedProgram is suppressionProgram for a /proc/PID/exe link. Its path is
+// linkedProgram returns the path in a /proc/PID/exe link when it names the
+// host's file, for suppression rules to match, and "" otherwise. The link is
 // relative to the mount namespace the file was run from, which need not be the
 // one of the process, and the kernel marks it once the file is deleted.
 func linkedProgram(pid int, link string) string {
@@ -160,44 +147,18 @@ func linkedProgram(pid int, link string) string {
 	if err != nil {
 		return ""
 	}
-	path := link
 	if st, ok := running.Sys().(*syscall.Stat_t); ok && st.Nlink == 0 {
 		// A name can end like the mark. Once the file has no name left, the
 		// kernel appends the mark, so an unchanged link ends in the real one.
-		if again, err := osFS.Readlink(procExePath(pid)); err != nil || again != link {
+		if again, err := osFS.Readlink(procExePath(pid)); err != nil || again != link || !runsFromHostMount(pid) {
 			return ""
 		}
-		path = strings.TrimSuffix(link, " (deleted)")
-		if runsFromMountsOf(pid, 1) {
-			return path
-		}
-	} else if isHostProgram(pid, running, path) {
-		return path
+		return strings.TrimSuffix(link, " (deleted)")
 	}
-	// A jail the host set up has files the host does not, such as its /tmp.
-	if own, err := foreignNamespace(pid, "user"); err != nil || own {
-		return ""
-	}
-	if jailed, err := foreignNamespace(pid, "mnt"); err != nil || !jailed {
-		return ""
-	}
-	if _, err := osFS.Stat(path); errors.Is(err, os.ErrNotExist) && runsFromMountsOf(pid, pid) {
-		return path
+	if isHostProgram(pid, running, link) {
+		return link
 	}
 	return ""
-}
-
-// foreignNamespace reports whether pid is outside the host's namespace of kind.
-func foreignNamespace(pid int, kind string) (bool, error) {
-	host, err := osFS.Readlink("/proc/1/ns/" + kind)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil // the kernel has no such namespaces
-	}
-	if err != nil {
-		return false, err
-	}
-	ns, err := osFS.Readlink(fmt.Sprintf("/proc/%d/ns/%s", pid, kind))
-	return ns != host, err
 }
 
 // isHostProgram reports whether the program pid runs is the host's file at
@@ -239,38 +200,9 @@ func isHostProgram(pid int, running os.FileInfo, path string) bool {
 	}
 }
 
-// jailNames reports whether path in the file tree of pid is the host's file at
-// path. It follows no link: one would lead into the host's tree instead.
-func jailNames(pid int, path string) bool {
-	host, err := osFS.Stat(path)
-	if err != nil {
-		return false
-	}
-	root, err := safepath.OpenDir(fmt.Sprintf("/proc/%d/root", pid))
-	if err != nil {
-		return false
-	}
-	defer func() { _ = root.Close() }()
-	dir := root
-	if parent := strings.TrimPrefix(filepath.Dir(path), "/"); parent != "" {
-		if dir, err = root.Walk(parent); err != nil {
-			return false
-		}
-		defer func() { _ = dir.Close() }()
-	}
-	file, err := dir.OpenFile(filepath.Base(path), os.O_RDONLY, 0)
-	if err != nil {
-		return false
-	}
-	defer func() { _ = file.Close() }()
-	info, err := file.Stat()
-	return err == nil && os.SameFile(info, host)
-}
-
-// runsFromMountsOf reports whether the program pid runs lies on a mount in the
-// mount table of owner. The link is then the file's real path in that table,
-// also after the file is deleted.
-func runsFromMountsOf(pid, owner int) bool {
+// runsFromHostMount reports whether the program pid runs lies on a mount of the
+// host. The link is then the file's real path here, also after it is deleted.
+func runsFromHostMount(pid int) bool {
 	file, err := osFS.Open(procExePath(pid))
 	if err != nil {
 		return false
@@ -282,7 +214,7 @@ func runsFromMountsOf(pid, owner int) bool {
 	}
 	_, id, _ := strings.Cut(string(info), "mnt_id:")
 	id, _, _ = strings.Cut(strings.TrimSpace(id), "\n")
-	mounts, err := osFS.ReadFile(fmt.Sprintf("/proc/%d/mountinfo", owner))
+	mounts, err := osFS.ReadFile("/proc/1/mountinfo")
 	return err == nil && id != "" && strings.Contains("\n"+string(mounts), "\n"+id+" ")
 }
 
@@ -304,7 +236,6 @@ func EvaluateExec(uid uint32, pid uint32, comm, exe, parentComm string) []alert.
 			Message:   fmt.Sprintf("Non-root process masquerading as kernel thread: %s", comm),
 			Details:   fmt.Sprintf("PID: %d, UID: %d, exe: %s, parent: %s", pid, uid, exe, parentComm),
 			PID:       pidInt,
-			Program:   suppressionProgram(pidInt, exe),
 			Timestamp: detectedAt,
 		})
 	}
@@ -323,7 +254,6 @@ func EvaluateExec(uid uint32, pid uint32, comm, exe, parentComm string) []alert.
 				Message:   fmt.Sprintf("Suspicious process name: %s", exeName),
 				Details:   fmt.Sprintf("PID: %d, UID: %d, exe: %s, comm: %s, parent: %s", pid, uid, exe, comm, parentComm),
 				PID:       pidInt,
-				Program:   suppressionProgram(pidInt, exe),
 				Timestamp: detectedAt,
 			})
 			break
@@ -338,7 +268,6 @@ func EvaluateExec(uid uint32, pid uint32, comm, exe, parentComm string) []alert.
 				Message:   fmt.Sprintf("Process running from suspicious path: %s", exe),
 				Details:   fmt.Sprintf("PID: %d, UID: %d, comm: %s, parent: %s", pid, uid, comm, parentComm) + foreignRootNote(pidInt, exe),
 				PID:       pidInt,
-				Program:   suppressionProgram(pidInt, exe),
 				Timestamp: detectedAt,
 			})
 			break

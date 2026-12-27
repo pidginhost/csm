@@ -157,6 +157,10 @@
   },
   {
     "Package": "github.com/pidginhost/csm/internal/daemon",
+    "Name": "TestKernelExecEventNamesTheFileThatRan"
+  },
+  {
+    "Package": "github.com/pidginhost/csm/internal/daemon",
     "Name": "TestKernelUnexplainedRootReports"
   },
   {
