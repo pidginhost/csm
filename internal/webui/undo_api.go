@@ -411,10 +411,36 @@ func checkThreat(ip string, versions map[string]time.Time) error {
 	return nil
 }
 
-// A daemon write can finish while the firewall is applying the inverse.
-// Check on both sides so it cannot be overwritten by the evidence restore.
-func (p undoPayloadIPs) undoFirewall(ip string, touchesEvidence bool, apply func() error) error {
-	if !p.BlockSnapshot || !touchesEvidence {
+func snapshotTime(times map[string]time.Time, ip string) *time.Time {
+	if t, ok := times[ip]; ok {
+		return &t
+	}
+	return nil
+}
+
+func (p undoPayloadIPs) restoreChange(ip string, rows []undoThreatRow) *store.ThreatChange {
+	change := &store.ThreatChange{ExpectedAt: snapshotTime(p.ExpectedThreats, ip)}
+	if len(rows) == 0 {
+		return change
+	}
+	row := rows[0]
+	now := time.Now()
+	switch {
+	case shouldRestoreUndoThreatAsPermanent(row, now):
+		row.Source = store.ThreatSourceOperator
+	case !row.ExpiresAt.After(now):
+		return change
+	case row.Source != store.ThreatSourceOperator:
+		row.Source = store.ThreatSourceAutoBlock
+	}
+	change.Block = &store.PermanentBlockEntry{Reason: row.Reason, Source: row.Source, ExpiresAt: row.ExpiresAt}
+	return change
+}
+
+// The daemon can commit a decision while the firewall applies the inverse.
+// Recheck the snapshot as part of the write that restores the evidence.
+func (p undoPayloadIPs) undoFirewall(ip string, change *store.ThreatChange, apply func() error) error {
+	if change == nil {
 		return apply()
 	}
 	if err := checkThreat(ip, p.ExpectedThreats); err != nil {
@@ -423,8 +449,10 @@ func (p undoPayloadIPs) undoFirewall(ip string, touchesEvidence bool, apply func
 	if err := apply(); err != nil {
 		return err
 	}
-	if err := checkThreat(ip, p.ExpectedThreats); err != nil {
-		return fmt.Errorf("firewall changed but threat records left alone: %w", err)
+	if tdb, sdb := checks.GetThreatDB(), store.Global(); tdb != nil && sdb != nil {
+		if err := tdb.ApplyThreatChange(sdb, ip, *change); err != nil {
+			return fmt.Errorf("firewall changed but threat records left alone: %w", err)
+		}
 	}
 	return nil
 }
@@ -559,25 +587,36 @@ func (s *Server) undoBulkWhitelist(payload undoPayloadIPs) (count int, warnings 
 		}
 		// Leaving the rule the whitelist added would let a mis-whitelisted
 		// attacker bypass every future block.
-		err := payload.undoFirewall(ip, true, func() error {
+		var change *store.ThreatChange
+		if payload.BlockSnapshot {
+			change = payload.restoreChange(ip, threatRowsForIP(payload.RestoreThreats, ip))
+			until := snapshotTime(payload.RestoreWhitelist, ip)
+			if until != nil && !until.IsZero() && !until.After(time.Now()) {
+				until = nil
+			}
+			change.Whitelist = &store.WhitelistChange{Before: &time.Time{}, After: until}
+		}
+		err := payload.undoFirewall(ip, change, func() error {
 			return s.restoreWhitelistAllow(ip, payload, priorAllow)
 		})
 		if err != nil {
 			warnings = append(warnings, ip+": "+err.Error())
 			continue
 		}
-		if tdb := checks.GetThreatDB(); tdb != nil {
-			until, listed := payload.RestoreWhitelist[ip]
-			switch {
-			case listed && until.IsZero():
-				tdb.AddWhitelist(ip)
-			case listed && time.Until(until) > 0:
-				tdb.TempWhitelist(ip, time.Until(until))
-			default:
-				tdb.RemoveWhitelist(ip)
+		if !payload.BlockSnapshot {
+			if tdb := checks.GetThreatDB(); tdb != nil {
+				until, listed := payload.RestoreWhitelist[ip]
+				switch {
+				case listed && until.IsZero():
+					tdb.AddWhitelist(ip)
+				case listed && time.Until(until) > 0:
+					tdb.TempWhitelist(ip, time.Until(until))
+				default:
+					tdb.RemoveWhitelist(ip)
+				}
 			}
+			restoreUndoThreatRows(threatRowsForIP(payload.RestoreThreats, ip))
 		}
-		restoreUndoThreatRows(threatRowsForIP(payload.RestoreThreats, ip))
 		if prior := unexpiredBlock(payload.RestoreBlocks, ip); prior != nil {
 			if err := s.restoreBlock(ip, nil, prior); err != nil {
 				warnings = append(warnings, ip+": firewall block not restored: "+err.Error())

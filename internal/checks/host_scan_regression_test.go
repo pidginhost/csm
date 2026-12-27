@@ -293,6 +293,9 @@ func TestDomlogUnverifiedLoopback(t *testing.T) {
 				if f.SourceIP != "" || f.ProxiedClient || f.Attribution.Valid() || f.Observation != (alert.Observation{}) {
 					t.Error("loopback became an enforcement target")
 				}
+				if strings.Contains(f.DedupKey, "127.0.0.2") || strings.Contains(f.DedupKey, "::1") {
+					t.Error("finding retains the logged address in its deduplication key")
+				}
 				keys[f.Check] = f.Key()
 			}
 			s.scan(accessLogRecord{RemoteIP: tc.peer, XFF: tc.xff, Method: "POST", URI: "/wp-login.php", Time: s.scanTime}, cfg, nopBotClassifier{})

@@ -1783,7 +1783,8 @@ func AnalyzeCredentialLog(data []byte, path string) (detail string, credentials 
 var (
 	fixedStyle      = regexp.MustCompile(`(?i)(?:^|;)\s*position\s*:\s*fixed\b`)
 	fullscreenStyle = regexp.MustCompile(`(?i)(?:^|;)\s*(?:(?:min-)?(?:width|height)\s*:\s*100(?:%|[sld]?v[wh]\b)|position\s*:\s*fixed\b)`)
-	simpleSelector  = regexp.MustCompile(`^(\*|[A-Za-z][\w-]*)?((?:[.#][\w-]+)*)`)
+	simpleSelector  = regexp.MustCompile(`^(\*|[A-Za-z][\w-]*)?((?:[.#][\w-]+)*)$`)
+	keyframesRule   = regexp.MustCompile(`(?i)^@(?:-[a-z]+-)?keyframes\s`)
 	unquotedURL     = regexp.MustCompile(`(?i)(?:^|[^\w\\\x80-\xff-])url$`)
 	selectorPart    = regexp.MustCompile(`[.#][\w-]+`)
 )
@@ -2314,9 +2315,12 @@ func maySelect(selectors string, node *html.Node) bool {
 		}
 	}
 	for selector := range strings.SplitSeq(selectors, ",") {
-		selector = strings.TrimSpace(selector)
+		selector = strings.Trim(selector, " \r\n\t\f")
 		selector = selector[strings.LastIndexAny(selector, " \r\n\t\f>+~")+1:]
 		parts := simpleSelector.FindStringSubmatch(selector)
+		if parts == nil {
+			return true
+		}
 		matches := parts[1] == "" || parts[1] == "*" || strings.EqualFold(parts[1], node.Data)
 		// Without a doctype, class names and IDs ignore case.
 		for _, part := range selectorPart.FindAllString(parts[2], -1) {
@@ -2344,7 +2348,11 @@ func stylesheetRules(css string) []cssRule {
 	open := []cssRule{{}}
 	var text strings.Builder
 	flush := func() {
-		open[len(open)-1].declarations += text.String() + ";"
+		// Animation steps are percentages or timing keywords. They do
+		// not select elements on the page.
+		if len(open) < 2 || !keyframesRule.MatchString(open[len(open)-2].selectors) {
+			open[len(open)-1].declarations += text.String() + ";"
+		}
 		text.Reset()
 	}
 	for i := 0; i < len(css); {
@@ -2378,7 +2386,12 @@ func stylesheetRules(css string) []cssRule {
 			}
 			end = min(end+1, len(css))
 		case c == '{':
-			open = append(open, cssRule{selectors: strings.TrimSpace(text.String())})
+			selectors := strings.Trim(text.String(), " \r\n\t\f")
+			// Conditional blocks nested in a style rule keep its selector.
+			if strings.HasPrefix(selectors, "@") && len(open) > 1 && !keyframesRule.MatchString(selectors) {
+				selectors = open[len(open)-1].selectors
+			}
+			open = append(open, cssRule{selectors: selectors})
 			text.Reset()
 			i = end
 			continue
@@ -2395,7 +2408,9 @@ func stylesheetRules(css string) []cssRule {
 			i = end
 			continue
 		}
-		text.WriteString(css[i:end])
+		// A semicolon inside a string, escape or URL cannot introduce
+		// another declaration. Keep the token opaque to the matcher.
+		text.WriteByte(css[i])
 		i = end
 	}
 	flush()

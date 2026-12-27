@@ -449,15 +449,11 @@ func (s *Server) releaseIPLocked(ip string, rel ipRelease) ([]string, bool, erro
 	var actions []string
 	var failures []error
 	hours := int(rel.ttl / time.Hour)
-	err := checks.ForgetNetblockHistory(s.cfg.StatePath, ip, func() {
+	err := checks.ForgetNetblockHistory(s.cfg.StatePath, ip, func() bool {
 		if rel.bulk != nil {
-			if err := checkThreat(ip, rel.bulk.threats); err != nil {
+			if err := s.bulkWhitelistIP(ip, rel.bulk); err != nil {
 				failures = append(failures, err)
-				return
-			}
-			if err := s.applyBulkAllow(ip, rel.bulk); err != nil {
-				failures = append(failures, fmt.Errorf("allow in firewall: %w", err))
-				return
+				return false
 			}
 		} else if s.blocker != nil {
 			if err := s.blocker.UnblockIP(ip); err == nil {
@@ -484,7 +480,7 @@ func (s *Server) releaseIPLocked(ip string, rel ipRelease) ([]string, bool, erro
 				}
 			}
 		}
-		if tdb := checks.GetThreatDB(); tdb != nil {
+		if tdb := checks.GetThreatDB(); tdb != nil && rel.bulk == nil {
 			tdb.RemovePermanent(ip)
 			switch rel.allow {
 			case releaseAllow:
@@ -502,8 +498,12 @@ func (s *Server) releaseIPLocked(ip string, rel ipRelease) ([]string, bool, erro
 			adb.ForgetIP(net.ParseIP(ip))
 			actions = append(actions, "removed from attack DB")
 		}
+		return true
 	})
 	applied := len(failures) == 0
+	if !applied && rel.bulk != nil {
+		return actions, false, errors.Join(failures...)
+	}
 	if err == nil {
 		actions = append(actions, "removed from subnet block history")
 	} else {
@@ -602,6 +602,60 @@ type whitelistPriorState struct {
 	allows    map[string][]firewall.AllowedEntry
 	whitelist map[string]time.Time
 	threats   map[string]time.Time
+}
+
+func (prior *whitelistPriorState) allowChange(ip string) (before *firewall.AllowedEntry, after []firewall.AllowedEntry) {
+	after = []firewall.AllowedEntry{{IP: ip, Reason: bulkWhitelistReason, Source: firewall.SourceWhitelist}}
+	for _, entry := range prior.allows[ip] {
+		if entry.Source == firewall.SourceWhitelist {
+			before = &entry
+		} else {
+			after = append(after, entry)
+		}
+	}
+	return before, after
+}
+
+func (s *Server) bulkWhitelistIP(ip string, prior *whitelistPriorState) error {
+	if err := checkThreat(ip, prior.threats); err != nil {
+		return err
+	}
+	if err := s.applyBulkAllow(ip, prior); err != nil {
+		return fmt.Errorf("allow in firewall: %w", err)
+	}
+	tdb := checks.GetThreatDB()
+	if tdb == nil {
+		return nil
+	}
+	sdb := store.Global()
+	if sdb == nil {
+		// The flat-file fallback has no evidence generations or undo log.
+		tdb.RemovePermanent(ip)
+		tdb.AddWhitelist(ip)
+		return nil
+	}
+	change := store.ThreatChange{
+		ExpectedAt: snapshotTime(prior.threats, ip),
+		Whitelist:  &store.WhitelistChange{Before: snapshotTime(prior.whitelist, ip), After: &time.Time{}},
+	}
+	err := tdb.ApplyThreatChange(sdb, ip, change)
+	if err == nil || s.blocker == nil {
+		return err
+	}
+
+	// Undo only the firewall changes we made. A subsequent firewall
+	// decision takes precedence even if the evidence write failed.
+	before, after := prior.allowChange(ip)
+	payload := undoPayloadIPs{BlockSnapshot: true, ExpectedAllows: map[string][]firewall.AllowedEntry{ip: after}}
+	if undoErr := s.restoreWhitelistAllow(ip, payload, before); undoErr != nil {
+		return fmt.Errorf("%w (restoring allow: %w)", err, undoErr)
+	}
+	if block := unexpiredBlock(prior.blocks, ip); block != nil {
+		if undoErr := s.restoreBlock(ip, nil, block); undoErr != nil {
+			return fmt.Errorf("%w (restoring block: %w)", err, undoErr)
+		}
+	}
+	return err
 }
 
 // The daemon can change an address while earlier members of the batch are
@@ -825,13 +879,10 @@ func (s *Server) apiThreatBulkAction(w http.ResponseWriter, r *http.Request) {
 			}
 			// Name the rule the whitelist wrote instead of reading it back: a
 			// change made since then must not count as part of the whitelist.
-			expectedAllows[ipStr] = []firewall.AllowedEntry{{IP: ipStr, Reason: bulkWhitelistReason, Source: firewall.SourceWhitelist}}
-			for _, entry := range priorState.allows[ipStr] {
-				if entry.Source == firewall.SourceWhitelist {
-					priorAllows[ipStr] = entry
-				} else {
-					expectedAllows[ipStr] = append(expectedAllows[ipStr], entry)
-				}
+			before, after := priorState.allowChange(ipStr)
+			expectedAllows[ipStr] = after
+			if before != nil {
+				priorAllows[ipStr] = *before
 			}
 			if until, ok := priorState.whitelist[ipStr]; ok {
 				priorWhitelist[ipStr] = until

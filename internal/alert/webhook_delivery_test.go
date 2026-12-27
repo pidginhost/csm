@@ -112,3 +112,33 @@ func TestOversizedFindingDoesNotBlockLaterOnes(t *testing.T) {
 		t.Errorf("still waiting after two messages: %d findings", len(pending))
 	}
 }
+
+func TestChatHeaderCannotDisplaceFirstFinding(t *testing.T) {
+	var hooks webhookBodies
+	cfg := repeatGateConfig(t, hooks.server(t).URL)
+	cfg.Alerts.Webhook.Type = "slack"
+	cfg.Hostname = strings.Repeat("&", slackTextLimit/8)
+	findings := []Finding{{Check: "webshell", Message: "only finding", Severity: Critical}}
+	sent, err := sendWebhookFindings(cfg, findings)
+	bodies := hooks.snapshot()
+	if err != nil || len(sent) != 1 || len(bodies) != 1 || !strings.Contains(bodies[0], "only finding") {
+		t.Errorf("first finding displaced by the escaped hostname, sent=%d error=%v", len(sent), err)
+	}
+}
+
+func TestChatReportsSingleCutFinding(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	for kind, size := range map[string]int{"slack": slackTextLimit, "discord": discordFileLimit} {
+		cfg := &config.Config{}
+		cfg.Alerts.Webhook.URL = srv.URL
+		cfg.Alerts.Webhook.Type = kind
+		f := Finding{Severity: Critical, Check: "large", Message: "large", Details: strings.Repeat("x", size)}
+		sent, err := sendWebhookFindings(cfg, []Finding{f})
+		if len(sent) != 1 || err == nil || !strings.Contains(err.Error(), "message cut") {
+			t.Errorf("%s: expected one acknowledged finding and a truncation error, got %d and %v", kind, len(sent), err)
+		}
+	}
+}

@@ -1544,7 +1544,9 @@ func detectSpamRedirect(content []byte, path string) []htaccessMatch {
 			// Only the final argument can be a destination. Gone and
 			// non-redirect status codes take just a source pattern.
 			args := apacheArguments(line.text)
-			if len(args) < 3 || strings.EqualFold(args[1], "gone") ||
+			// Redirect may omit the source path in a location context.
+			if len(args) < 2 || len(args) == 2 && !strings.EqualFold(args[0], "redirect") ||
+				strings.EqualFold(args[1], "gone") ||
 				(isAllDigits(args[1]) && !strings.HasPrefix(args[1], "3")) {
 				continue
 			}

@@ -111,6 +111,8 @@ var firewallSites = map[string]string{
 	"internal/webui/threat_api.go:Server.apiThreatTempWhitelistIP":                            "manual",
 	"internal/webui/threat_api.go:Server.apiThreatUnwhitelistIP":                              "manual",
 	"internal/webui/threat_api.go:Server.apiThreatWhitelistIP":                                "manual",
+	"internal/webui/threat_api.go:Server.applyBulkAllow":                                      "funnel",
+	"internal/webui/threat_api.go:Server.bulkWhitelistIP":                                     "funnel",
 	"internal/webui/threat_api.go:Server.operatorBlockIP":                                     "funnel",
 	"internal/webui/threat_api.go:Server.releaseIP":                                           "funnel",
 	"internal/webui/threat_api.go:Server.releaseIPLocked":                                     "funnel",

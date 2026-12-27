@@ -84,6 +84,17 @@ func TestMailWalkRequiresIndependentIndicators(t *testing.T) {
 func TestMailWalkUnclearBoundaryIsReported(t *testing.T) {
 	part := "\nContent-Transfer-Encoding: base64\n\n" + base64Wrap(encodedPhishHTML) + "\n--"
 	for name, tc := range map[string]struct{ ct, boundary string }{
+		"escape before param":   {`multipart/mixed; boundary="A\B" charset=utf-8`, "AB"},
+		"single quoted piece":   {"multipart/mixed; boundary*0='A'; boundary*1=B", "AB"},
+		"single quoted space":   {"multipart/mixed; boundary='A B'", "A B"},
+		"single quotes":         {"multipart/mixed; boundary='AB'", "AB"},
+		"raw escaped piece":     {`multipart/mixed; boundary*0="A\B"; boundary*1=C`, "ABC"},
+		"short token":           {"multipart/mixed; boundary=AB/C", "AB"},
+		"short piece":           {"multipart/mixed; boundary*0=AB/C; boundary*1=D", "ABD"},
+		"short extended":        {"multipart/mixed; boundary*=utf-8''AB/C", "AB"},
+		"literal parentheses":   {"multipart/mixed; boundary=A(B)C", "A(B)C"},
+		"later type":            {"text/plain; multipart/mixed; boundary=B", "B"},
+		"missing value":         {"multipart/mixed; boundary=", "B"},
 		"repeated first piece":  {"multipart/mixed; boundary*0=A; boundary*0=X; boundary*1=B", "XB"},
 		"repeated second piece": {"multipart/mixed; boundary*0=A; boundary*1=B; boundary*1=Y", "AY"},
 		"boundary behind value": {"multipart/mixed; charset=utf-8 boundary=B", "B"},
@@ -106,7 +117,23 @@ func TestMailWalkUnclearBoundaryIsReported(t *testing.T) {
 			t.Errorf("%s: unread part reported as complete", name)
 		}
 	}
-	for _, ct := range []string{"multipart/mixed; boundary*0=A; boundary*1=B", `multipart/mixed; boundary="AB"; charset=utf-8`, `multipart/mixed; boundary="AB" charset=utf-8`, "multipart/mixed; boundary=AB charset=utf-8", "multipart/mixed; boundary*0*=us-ascii''%41; boundary*1=B", "text/plain; charset=us-ascii (plain)", "", "text/html UTF-8", "text/html; charset=utf-8, text/plain", "text/html charset=UTF-8", "html"} {
+	for _, ct := range []string{
+		"multipart/mixed; boundary*0=A; boundary*1=B",
+		`multipart/mixed; boundary="AB"; charset=utf-8`,
+		`multipart/mixed; boundary="AB" charset=utf-8`,
+		"multipart/mixed; boundary=AB charset=utf-8",
+		"multipart/mixed; boundary*0*=us-ascii''%41; boundary*1=B",
+		"text/plain; charset=us-ascii (plain)",
+		"",
+		"text/html UTF-8",
+		"text/html UTF-8; name=message.html",
+		"text/plain; boundary*1=A",
+		"text/plain; charset=UTF-8 name=message.txt",
+		"text/html charset=utf-8; name=message.html",
+		"text/html; charset=utf-8, text/plain",
+		"text/html charset=UTF-8",
+		"html",
+	} {
 		decoded, complete := decodeBase64Body([]byte("--AB"+part+"AB--\n"), []string{ct})
 		if !complete || strings.HasPrefix(ct, "multipart") != strings.Contains(decoded, encodedPhishHTML) {
 			t.Errorf("ordinary type %q: complete=%t", ct, complete)

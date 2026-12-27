@@ -156,6 +156,8 @@ func parseModSecLogLine(line string, cfg *config.Config) []alert.Finding {
 		// A rewritten loopback is not proof of a local request. Report
 		// the rule hit without escalating against the logged address.
 		ip = ""
+		// Older consumers recover missing addresses from the raw log.
+		line = ""
 	}
 
 	// Determine check name.
