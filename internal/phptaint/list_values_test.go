@@ -31,7 +31,7 @@ func TestListValues(t *testing.T) {
 		"cast key in foreach":        {`$o=new stdClass; $o->strlen=FETCH; foreach (['strlen'=>$v]=(array)$o as $k=>$x) eval("return $k('');");`, "", false},
 		"cast in foreach":            {`$o=new stdClass; $o->a=FETCH; foreach (['a'=>$v]=(array)$o as $x) eval($x);`, "$x", false},
 		"sent back":                  {`function g(){ [$v]=yield [FETCH]; eval($v); } $g=g(); $g->send($g->current());`, "$v", false},
-		"computed property":          {`class C {public $a; function get(){return $this->a;} function run(){ $n='a'; [$this->$n]=[FETCH]; eval($this->get()); }} (new C)->run();`, "$this", false},
+		"computed property":          {`class C {public $a; function get(){return $this->a;} function run(){ $n='a'; [$this->$n]=[FETCH]; eval($this->get()); }} (new C)->run();`, "get", false},
 		"computed list write":        {`$x=['']; $o=new stdClass; [&$o->a]=$x; $name='a'; [$o->$name]=[FETCH]; eval($x[0]);`, "$x", false},
 		"computed reference write":   {`$x=['']; $o=new stdClass; [&$o->a]=$x; $name='a'; $o->$name=FETCH; eval($x[0]);`, "$x", false},
 		"computed alias write":       {`$x=['']; $o=new stdClass; [&$o->a]=$x; $name='a'; $r=&$o->$name; $r=FETCH; eval($x[0]);`, "$x", false},

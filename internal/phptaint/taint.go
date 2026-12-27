@@ -52,6 +52,7 @@ type summaryTables struct {
 	// proof. The bare-name tables keep the pre-existing source grades.
 	targets map[ast.Vertex]ast.Vertex
 	helpers map[ast.Vertex]gradeSet
+	flow    *sharedFlow // what bodies leave for each other outside calls' results
 }
 
 // lookup resolves a call site's summary in the namespace its call syntax
@@ -93,17 +94,14 @@ func (f *scopeFacts) callGrades(call callSite, summaries summaryTables) (gradeSe
 	return set, ok
 }
 
-// raise joins g into name's proofs and reports whether they grew.
-func (s taintState) raise(name string, g gradeSet) bool {
+// raise joins g into name's proofs.
+func (s taintState) raise(name string, g gradeSet) {
 	if name == "" || g.isEmpty() {
-		return false
+		return
 	}
-	cur, ok := s[name]
-	if !cur.add(g) && ok {
-		return false
-	}
+	cur := s[name]
+	cur.add(g)
 	s[name] = cur
-	return true
 }
 
 type taintAssignment struct {
@@ -113,6 +111,7 @@ type taintAssignment struct {
 	origins                    []taintOrigin
 	dropped, yielded, computed bool
 	sent                       bool
+	passed                     int32 // 1-based index into the passes of the scope
 }
 
 // taintOrigin is one input of an assignment: a variable read, another
@@ -230,6 +229,15 @@ func (o *gradeOrigins) summary(call callSite) int32 {
 func compileAssignments(f *scopeFacts, summaries summaryTables) (compiledAssignments, bool) {
 	values := &gradeOrigins{f: f, summaries: summaries}
 	assignments, ok := compileOrigins(f, values)
+	if summaries.flow != nil {
+		for _, v := range f.imports {
+			if set := summaries.flow.value(v.ref); !set.isEmpty() {
+				assignments = append(assignments, taintAssignment{
+					target: v.name, origins: []taintOrigin{{fixed: values.fixed.ref(set), assignment: -1}},
+				})
+			}
+		}
+	}
 	return compiledAssignments{assignments: assignments, fixed: values.fixed.values}, ok
 }
 
@@ -355,6 +363,15 @@ func compileOrigins(f *scopeFacts, values originValues) ([]taintAssignment, bool
 		}
 		assignments = append(assignments, taintAssignment{node: s.call, rhs: rhs, sent: true})
 	}
+	for i, arg := range f.passes {
+		rhs, ok := spanOf(arg.value)
+		if !ok {
+			return nil, false
+		}
+		// The call can also return the argument, so it stays part of the
+		// expression around it.
+		assignments = append(assignments, taintAssignment{node: arg.value, rhs: rhs, passed: int32(i + 1)}) // #nosec G115 -- bounded by maxCollectedNodes
+	}
 
 	decoders, ok := f.decoderSpans(nil)
 	if !ok {
@@ -403,7 +420,7 @@ func compileOrigins(f *scopeFacts, values originValues) ([]taintAssignment, bool
 	// concrete assignment expression has received its own RHS origins.
 	for _, reference := range f.references {
 		target := assignedTargetKey(reference.Expr)
-		source := assignedTargetKey(reference.Var)
+		source := readName(assignedTargetKey(reference.Var))
 		if target == "" || source == "" {
 			continue
 		}
@@ -414,7 +431,7 @@ func compileOrigins(f *scopeFacts, values originValues) ([]taintAssignment, bool
 			}},
 		})
 	}
-	return f.appendTargets(assignments, bound), true
+	return f.appendTargets(f.entryLinks(assignments), bound), true
 }
 
 func appendAssignment(assignments []taintAssignment, node, target, expr ast.Vertex) ([]taintAssignment, int, bool) {
@@ -443,11 +460,16 @@ func distributeOrigins(assignments []taintAssignment, origins []positionedOrigin
 			intervals = append(intervals, assignmentInterval{nodeSpan: assignments[i].rhs, assignment: i})
 		}
 	}
+	passes := func(i assignmentInterval) bool { return i.assignment >= 0 && assignments[i.assignment].passed > 0 }
 	sort.Slice(intervals, func(i, j int) bool {
 		if intervals[i].start != intervals[j].start {
 			return intervals[i].start < intervals[j].start
 		}
-		return intervals[i].end > intervals[j].end
+		if intervals[i].end != intervals[j].end {
+			return intervals[i].end > intervals[j].end
+		}
+		// An argument hands what it receives on, so it goes innermost.
+		return !passes(intervals[i]) && passes(intervals[j])
 	})
 	sort.Slice(origins, func(i, j int) bool {
 		if origins[i].start != origins[j].start {
@@ -520,6 +542,20 @@ type scopeSolution struct {
 	dropped bool
 	yielded gradeSet
 	sent    gradeSet
+	passed  map[int32]gradeSet // by index into the passes of the scope
+	// computed holds what was stored under a computed property name, by the
+	// variable the access starts from.
+	computed map[string]gradeSet
+}
+
+func joinInto[K comparable](sets *map[K]gradeSet, key K, basis int, conf Confidence, e gradeEntry) {
+	if *sets == nil {
+		*sets = map[K]gradeSet{}
+	}
+	set := (*sets)[key]
+	if joinEntry(&set.entries[basis][conf], e) {
+		(*sets)[key] = set
+	}
 }
 
 // A decoder changes confidence, never basis or offset. Propagate proofs in
@@ -577,7 +613,7 @@ func solveScope(compiled compiledAssignments) scopeSolution {
 				e.decoded = e.decoded || decoded
 				conf := s.conf
 				if e.decoded {
-					conf = ConfidenceCertain
+					conf = upgradedConfidence(s.basis, s.conf)
 				}
 				if joinEntry(&seen[e.to].entries[s.basis][conf], s.entry) {
 					work = append(work, e)
@@ -593,13 +629,19 @@ func solveScope(compiled compiledAssignments) scopeSolution {
 			result.dropped = result.dropped || a.dropped
 			conf := s.conf
 			if e.decoded {
-				conf = ConfidenceCertain
+				conf = upgradedConfidence(s.basis, s.conf)
 			}
 			if a.yielded {
 				joinEntry(&result.yielded.entries[s.basis][conf], s.entry)
 			}
 			if a.sent {
 				joinEntry(&result.sent.entries[s.basis][conf], s.entry)
+			}
+			if a.passed > 0 {
+				joinInto(&result.passed, a.passed-1, s.basis, conf, s.entry)
+			}
+			if a.computed {
+				joinInto(&result.computed, a.target, s.basis, conf, s.entry)
 			}
 			if a.target != "" {
 				set := result.state[a.target]
@@ -623,7 +665,7 @@ func taintedLocalsFallback(f *scopeFacts, summaries summaryTables) taintState {
 }
 
 // For an AST without usable positions, evaluate the original expressions
-// directly. Only the links between loop bindings are position independent.
+// directly. Only links that name a variable or an assignment need no position.
 func fallbackScope(f *scopeFacts, summaries summaryTables) scopeSolution {
 	var exprs []ast.Vertex
 	var assignments []taintAssignment
@@ -660,20 +702,33 @@ func fallbackScope(f *scopeFacts, summaries summaryTables) scopeSolution {
 		assignments = append(assignments, taintAssignment{sent: true})
 		exprs = append(exprs, s.value)
 	}
-	assignments = f.appendTargets(assignments, bound)
+	for i, arg := range f.passes {
+		assignments = append(assignments, taintAssignment{passed: int32(i + 1)}) // #nosec G115 -- bounded by maxCollectedNodes
+		exprs = append(exprs, arg.value)
+	}
+	assignments = f.appendTargets(f.entryLinks(assignments), bound)
 	calls := newResolvedCallIndex(f)
 	outputs := make([]gradeSet, len(assignments))
 	result := scopeSolution{state: taintState{}}
+	if summaries.flow != nil {
+		for _, v := range f.imports {
+			result.state.raise(v.name, summaries.flow.value(v.ref))
+		}
+	}
 	for {
 		changed := false
 		for i, a := range assignments {
 			var g gradeSet
 			if i < len(exprs) {
-				g, _ = f.exprTaintWithBindings(exprs[i], result.state, summaries, calls, a.target == "" && !a.sent)
+				g, _ = f.exprTaintWithBindings(exprs[i], result.state, summaries, calls, a.target == "" && !a.sent && a.passed == 0)
 				g.add(implicit[i])
 			}
 			for _, o := range a.origins {
-				g.add(outputs[o.assignment])
+				if o.variable != "" {
+					g.add(result.state[o.variable])
+				} else {
+					g.add(outputs[o.assignment])
+				}
 			}
 			if !outputs[i].add(g) {
 				continue
@@ -688,6 +743,20 @@ func fallbackScope(f *scopeFacts, summaries summaryTables) scopeSolution {
 			}
 			if a.sent {
 				result.sent.add(g)
+			}
+			if a.passed > 0 {
+				if result.passed == nil {
+					result.passed = map[int32]gradeSet{}
+				}
+				result.passed[a.passed-1] = outputs[i]
+			}
+			if a.computed && a.target != "" {
+				if result.computed == nil {
+					result.computed = map[string]gradeSet{}
+				}
+				set := result.computed[a.target]
+				set.add(g)
+				result.computed[a.target] = set
 			}
 		}
 		if !changed {
@@ -706,7 +775,7 @@ func assignedVarName(target ast.Vertex) string {
 	for target != nil {
 		switch n := accessBase(target).(type) {
 		case *ast.ExprVariable:
-			return varName(n.Name)
+			return accessRoot(target)
 		case *ast.ExprPropertyFetch:
 			target = n.Var
 		default:
@@ -780,29 +849,40 @@ func propertyFetchParts(n ast.Vertex) (base, prop ast.Vertex, ok bool) {
 // assignedVarName's base-variable over-approximation, rather than a
 // partially-keyed name nothing else would ever match.
 func assignedTargetKey(target ast.Vertex) string {
+	base, props := accessPath(target)
+	if props == "" {
+		return base
+	}
+	return arrayName(base) + props
+}
+
+// accessPath splits that key into the variable and the properties after it.
+func accessPath(target ast.Vertex) (base, properties string) {
 	var props []string
 	node := target
 	for {
+		root := node
 		node = accessBase(node)
 		if base, prop, ok := propertyFetchParts(node); ok {
 			name := propertyName(prop)
 			if name == "" {
-				return assignedVarName(target)
+				return assignedVarName(target), ""
 			}
 			props = append(props, name)
 			node = base
 			continue
 		}
+		node = root
 		break
 	}
-	base := assignedVarName(node)
+	base = assignedVarName(node)
 	if base == "" || len(props) == 0 {
-		return base
+		return base, ""
 	}
 	for i, j := 0, len(props)-1; i < j; i, j = i+1, j-1 {
 		props[i], props[j] = props[j], props[i]
 	}
-	return base + "->" + strings.Join(props, "->")
+	return base, "->" + strings.Join(props, "->")
 }
 
 // exprTaint reports whether an expression carries remote content, and with
@@ -1376,6 +1456,13 @@ func (paths *filePaths) findFlows(
 		}
 		sub := paths.calls.apply(collectScope(s.expr)).withoutNestedDeclarationVars(exclude)
 		set, tainted := exprTaintFacts(sub, st, summaries, expressionValue)
+		if includeSink(s.kind) && set.entries[sharedRow] != [confidenceLevels]gradeEntry{} {
+			// Code often reads the names of its own files from a local file
+			// in one place and includes them in another.
+			set.entries[sharedRow] = [confidenceLevels]gradeEntry{}
+			tainted = !set.isEmpty()
+			paths.lostPath = paths.lostPath || !tainted
+		}
 		c := set.strongest()
 		// A file this scope wrote from remote content and now includes by the
 		// same path expression executes that content just as a tainted variable
@@ -1456,7 +1543,12 @@ func sourceLabel(sub *scopeFacts, st taintState, summaries summaryTables) (strin
 	vars := make([]string, 0, len(sub.vars)+len(sub.propNodes))
 	for _, read := range sub.variableReads(reads) {
 		if _, ok := summaries.read(read, st); ok {
-			vars = append(vars, strings.TrimSuffix(read.name, "->"))
+			name := strings.TrimSuffix(read.name, "->")
+			if sub.shared[read.node] != nil {
+				base, properties := accessPath(read.node)
+				name = base + properties
+			}
+			vars = append(vars, strings.TrimPrefix(name, "$"))
 		}
 	}
 	sort.Strings(vars)

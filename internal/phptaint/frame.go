@@ -447,6 +447,7 @@ type parameter struct {
 	index     int
 	variadic  bool
 	reference bool
+	promoted  bool       // it also declares a property
 	hint      ast.Vertex // declared parameter type
 	value     ast.Vertex // the default, nil if there is none
 }
@@ -487,7 +488,7 @@ func (g *pathGraph) parametersOf(decl ast.Vertex) map[string]parameter {
 			}
 			if v, isVar := p.Var.(*ast.ExprVariable); isVar {
 				known[varName(v.Name)] = parameter{
-					index: i, hint: p.Type, variadic: p.VariadicTkn != nil, reference: p.AmpersandTkn != nil, value: p.DefaultValue,
+					index: i, hint: p.Type, variadic: p.VariadicTkn != nil, reference: p.AmpersandTkn != nil, promoted: len(p.Modifiers) > 0, value: p.DefaultValue,
 				}
 			}
 		}

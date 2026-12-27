@@ -309,7 +309,7 @@ func TestSolverValueFootprint(t *testing.T) {
 	if got := unsafe.Sizeof(gradeEntry(0)); got != 4 {
 		t.Errorf("gradeEntry is %d bytes, want 4", got)
 	}
-	if got, want := unsafe.Sizeof(gradeSet{}), uintptr(len(rankedBases)*confidenceLevels*4); got != want {
+	if got, want := unsafe.Sizeof(gradeSet{}), uintptr((len(rankedBases)+1)*confidenceLevels*4); got != want {
 		t.Errorf("gradeSet is %d bytes, want %d", got, want)
 	}
 	if got := unsafe.Sizeof(taintOrigin{}); got > 32 {

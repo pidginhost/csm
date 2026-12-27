@@ -71,7 +71,31 @@ const confidenceLevels = int(ConfidenceCertain) + 1
 // over gradeSet still terminates and has one answer. The single strongest
 // grade is chosen only when a Result is emitted.
 type gradeSet struct {
-	entries [len(rankedBases)][confidenceLevels]gradeEntry
+	entries [len(rankedBases) + 1][confidenceLevels]gradeEntry
+}
+
+// sharedRow holds the unresolved proofs that reached a body through a cell of
+// sharedFlow. The order of calls is not known there, and most such content is
+// a local file, so they stay Low through every decoder and do not count for
+// the path of an include; see findFlows.
+const sharedRow = len(rankedBases)
+
+// upgradedConfidence is the confidence of a proof behind a decoder.
+func upgradedConfidence(row int, conf Confidence) Confidence {
+	if row == sharedRow {
+		return conf
+	}
+	return ConfidenceCertain
+}
+
+// shared returns the proofs as another body sees them.
+func (s gradeSet) shared() gradeSet {
+	unresolved := basisRank(BasisUnresolved)
+	for _, e := range s.entries[unresolved] {
+		joinEntry(&s.entries[sharedRow][ConfidenceLow], e)
+	}
+	s.entries[unresolved] = [confidenceLevels]gradeEntry{}
+	return s
 }
 
 // gradeEntry is one key's lowest resolution offset, stored biased by
@@ -146,12 +170,12 @@ func (s *gradeSet) add(o gradeSet) bool {
 
 // decoded applies the decoder upgrade to every proof: each entry moves to
 // its basis's Certain key, and each basis still explains its own
-// acquisition.
+// acquisition. Only the proofs in sharedRow stay where they are.
 func (s gradeSet) decoded() gradeSet {
 	var out gradeSet
 	for b := range s.entries {
 		for c := range s.entries[b] {
-			joinEntry(&out.entries[b][ConfidenceCertain], s.entries[b][c])
+			joinEntry(&out.entries[b][upgradedConfidence(b, Confidence(c))], s.entries[b][c])
 		}
 	}
 	return out
@@ -167,7 +191,11 @@ func (s gradeSet) strongest() grade {
 			if !e.present() {
 				continue
 			}
-			g := grade{conf: Confidence(c), basis: rankedBases[b], offset: e.offset()}
+			basis := BasisUnresolved
+			if b != sharedRow {
+				basis = rankedBases[b]
+			}
+			g := grade{conf: Confidence(c), basis: basis, offset: e.offset()}
 			if !found || g.stronger(best) {
 				best = g
 			}

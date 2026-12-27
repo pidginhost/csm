@@ -305,14 +305,18 @@ The analyzer parses PHP source. It tracks whether a value returned by a remote-f
 
 It follows the value through:
 
-- variable assignment, including `??=`, `.=` and the bitwise `^=`, `|=` and `&=`
+- variable assignment, including `??=`, `.=`, `+=` on arrays and the bitwise `^=`, `|=` and `&=`
 - `foreach` keys, values, list bindings and references
 - text that `preg_match`, `preg_match_all`, `parse_str` and `mb_parse_str` store in an argument, excluding the match count or status they return
 - values and keys yielded by generators, and values sent to them
 - string concatenation and variables in quoted text, including `"${name}"`
 - decoding calls
-- function and method boundaries
+- function and method boundaries: what a function returns, and what it receives as an argument and then runs or stores
+- object properties that one method fills and another runs, properties a constructor declares as parameters, and properties set or read from outside the class
+- global variables, `$GLOBALS` and other superglobals such as `$_SESSION`, entry by entry; `$GLOBALS` with a computed key can stand for any of them, unless text in the key rules that out
 - a `file_put_contents` write, or an `fwrite` or `fputs` write to a file opened with `fopen`, into an `include` of the same path expression, however the text in it is quoted, joined or interpolated
+
+The analyzer does not know in which order functions run. A property or a global can therefore hold whatever any function in the file puts there. Content whose origin is unresolved stays Low after it moves between functions this way, even behind a decoding call. If it is then used only as the path of an `include`, CSM records reduced precision instead of a finding, because ordinary code often keeps its own file names like that.
 
 A remote value that only decides something is not tracked: the condition of `? :`, a comparison, `!`, `isset`, a logical operator or a `match` test. None of its text can run. A value assigned inside such a test is still tracked.
 
@@ -328,7 +332,7 @@ When comparing the write and include paths, CSM resolves constants using the nam
 |------|----------------------------|
 | `curl_exec`, `curl_multi_getcontent`, `fsockopen`, `pfsockopen`, `stream_socket_client` | Always, whatever the argument. |
 | `wp_remote_get`, `wp_remote_post`, `wp_remote_request`, their `wp_safe_remote_` forms, `wp_remote_retrieve_body` | Always, whatever the argument. |
-| `ob_get_clean`, `ob_get_contents`, `ob_get_flush` | After a `curl_exec` in the same function whose result is not used, because the response is then in the output buffer. |
+| `ob_get_clean`, `ob_get_contents`, `ob_get_flush` | After a `curl_exec` in the same function whose result is not used, because the response is then in the output buffer. After a `readfile` in the same function, the path of `readfile` decides. |
 | `file_get_contents`, `fopen` | When the path can carry an HTTP, HTTPS, FTP, FTPS, `php://input`, or `data://` scheme, or starts with a value the requester sends. |
 
 `file_get_contents` and `fopen` are dual-use. Only these two calls have their path inspected. A path written in the call that is clearly local is a local read. A path that cannot be resolved either way needs a second opinion from YARA (see [Severity](#severity)).
@@ -1623,6 +1627,9 @@ Separately from the outcome, an analyzed file can still report reduced precision
 - a call to a function in the same file with unpacked arguments that cannot be matched, or with arguments passed by reference
 - functions in the same file that call each other in a circle
 - a value a closure or arrow function captures from its enclosing scope
+- `parse_str` or `mb_parse_str` without a result argument, which creates variables named by the text
+- remote content stored in a property when neither the object nor the property name is known
+- a path with unresolved origin that another function supplies to an `include`
 - text a listed decoding function cannot decode, or that a loop builds, when a source call uses it
 - remote content written to a path that is not plain text and variables, such as a property, or through a handle that cannot be traced to `fopen`, when the same code also includes a file
 

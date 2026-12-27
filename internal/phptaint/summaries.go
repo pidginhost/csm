@@ -146,6 +146,13 @@ func summariesWithSends(ctx context.Context, f *scopeFacts, paths *filePaths) (s
 			return summaryTables{}, nil, err
 		}
 	}
+	var flow *sharedFlow
+	if paths != nil && paths.shared != nil {
+		flow = paths.shared
+		for _, b := range bodies {
+			b.facts.imports = flow.imports[b.decl]
+		}
+	}
 	var plain []funcBody
 	if len(f.yields) > 0 && (f.calls["getreturn"] || len(f.delegates) > 0) {
 		// Both getReturn and the result of yield from read a separate
@@ -169,17 +176,21 @@ func summariesWithSends(ctx context.Context, f *scopeFacts, paths *filePaths) (s
 	for {
 		var terminal *summaryTables
 		if plain != nil {
-			t, solveErr := solveWithReturns(ctx, plain, nil, sent)
+			t, solveErr := solveWithReturns(ctx, plain, nil, sent, flow, false)
 			if solveErr != nil {
 				return summaryTables{}, nil, solveErr
 			}
 			terminal = &t
 		}
-		tables, err = solveWithReturns(ctx, bodies, terminal, sent)
+		if flow != nil {
+			flow.grew = false
+		}
+		tables, err = solveWithReturns(ctx, bodies, terminal, sent, flow, true)
 		if err != nil {
 			return summaryTables{}, nil, err
 		}
-		changed := false
+		// Final returns are read from a table solved before this round.
+		changed := terminal != nil && flow != nil && flow.grew
 		for _, scope := range senders {
 			if err := ctx.Err(); err != nil {
 				return summaryTables{}, nil, err
@@ -312,10 +323,13 @@ func summaryBodies(ctx context.Context, f *scopeFacts) ([]funcBody, map[string]b
 
 // solveSummaries runs the interprocedural fixpoint over prebuilt bodies.
 func solveSummaries(ctx context.Context, bodies []funcBody) (summaryTables, error) {
-	return solveWithReturns(ctx, bodies, nil, gradeSet{})
+	return solveWithReturns(ctx, bodies, nil, gradeSet{}, nil, false)
 }
 
-func solveWithReturns(ctx context.Context, bodies []funcBody, terminal *summaryTables, sent gradeSet) (summaryTables, error) {
+// solveWithReturns also reads the cells of flow. With follow set it solves the
+// bodies that write them in the same worklist, so neither side has to be
+// repeated in full for a change in the other.
+func solveWithReturns(ctx context.Context, bodies []funcBody, terminal *summaryTables, sent gradeSet, flow *sharedFlow, follow bool) (summaryTables, error) {
 	// Summaries only ever move from absent to present, or grow pointwise as
 	// a gradeSet, so this is a monotone fixpoint over a finite lattice (one
 	// entry per (basis, confidence) key, each holding the lowest offset drawn
@@ -342,9 +356,11 @@ func solveWithReturns(ctx context.Context, bodies []funcBody, terminal *summaryT
 	// name, each raised a bounded number of times - rather than from any
 	// iteration count, so it needs no cap sized to the input the way a
 	// round-robin sweep would.
-	tables := summaryTables{terminal: terminal, sent: sent, funcs: map[string]gradeSet{}, methods: map[string]gradeSet{}, helpers: map[ast.Vertex]gradeSet{}}
+	tables := summaryTables{terminal: terminal, sent: sent, flow: flow, funcs: map[string]gradeSet{}, methods: map[string]gradeSet{}, helpers: map[ast.Vertex]gradeSet{}}
+	var calls resolvedCallIndex
 	if len(bodies) > 0 {
-		tables.targets = bodies[0].calls.helperTargets
+		calls = bodies[0].calls
+		tables.targets = calls.helperTargets
 	}
 	produced := make(map[summaryKey]bool, len(bodies))
 	for _, b := range bodies {
@@ -363,8 +379,22 @@ func solveWithReturns(ctx context.Context, bodies []funcBody, terminal *summaryT
 	// over the call sites this file already gathered rather than a rescan
 	// per round.
 	dependents := make(map[summaryKey][]int)
-	queue := make([]int, 0, len(bodies))
-	queued := make([]bool, len(bodies))
+	readers := map[int32][]int{} // the same by cell
+	var writers []sharedScope
+	if follow && flow != nil {
+		writers = flow.scopes
+	}
+	queue := make([]int, 0, len(bodies)+len(writers))
+	queued := make([]bool, len(bodies)+len(writers))
+	reads := func(i int, f *scopeFacts) {
+		for _, v := range f.imports {
+			for _, cell := range v.ref.read {
+				if in := readers[cell]; len(in) == 0 || in[len(in)-1] != i {
+					readers[cell] = append(in, i)
+				}
+			}
+		}
+	}
 	for i, b := range bodies {
 		if err := ctx.Err(); err != nil {
 			return summaryTables{}, err
@@ -378,6 +408,25 @@ func solveWithReturns(ctx context.Context, bodies []funcBody, terminal *summaryT
 			}
 			dependents[key] = append(dependents[key], i)
 		}
+		if writers != nil {
+			reads(i, b.facts)
+		}
+		queue = append(queue, i)
+		queued[i] = true
+	}
+	for i, w := range writers {
+		if err := ctx.Err(); err != nil {
+			return summaryTables{}, err
+		}
+		i += len(bodies)
+		for _, call := range w.facts.callSites {
+			for _, key := range calls.appendSummaryKeys(nil, call) {
+				if produced[key] {
+					dependents[key] = append(dependents[key], i)
+				}
+			}
+		}
+		reads(i, w.facts)
 		queue = append(queue, i)
 		queued[i] = true
 	}
@@ -398,6 +447,12 @@ func solveWithReturns(ctx context.Context, bodies []funcBody, terminal *summaryT
 		}
 		i := queue[head]
 		queued[i] = false
+		if i >= len(bodies) {
+			for _, cell := range flow.store(writers[i-len(bodies)], tables) {
+				enqueue(readers[cell])
+			}
+			continue
+		}
 		b := bodies[i]
 
 		best, found, err := evalBodySummary(ctx, b, tables)
@@ -519,6 +574,17 @@ func recordPrecisionLoss(f *scopeFacts, loss map[string]bool) {
 	for name := range f.calls {
 		if marker, ok := precisionLossMarkers[name]; ok {
 			loss[marker] = true
+		}
+	}
+	for _, call := range f.callNodes {
+		name := calleeName(call.Function)
+		if name != "parse_str" && name != "mb_parse_str" {
+			continue
+		}
+		// Without a result argument PHP 7 stores the values in local variables.
+		to := outputParameters[name].to
+		if _, certain := boundArg(call.Args, to.index, to.name); !certain {
+			loss["parse_str"] = true
 		}
 	}
 }

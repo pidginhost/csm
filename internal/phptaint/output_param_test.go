@@ -72,3 +72,21 @@ func TestOutputParameterDoesNotTaintReturnValue(t *testing.T) {
 		}
 	}
 }
+
+// Without a result parameter the names come from the text itself.
+func TestParseStrWithoutResultIsRecorded(t *testing.T) {
+	for src, want := range map[string]bool{
+		`parse_str(curl_exec($c)); eval($code);`:                         true,
+		`mb_parse_str(curl_exec($c)); eval($code);`:                      true,
+		`use function parse_str as p; p(curl_exec($c)); eval($code);`:    true,
+		`function f($c) { parse_str(...[curl_exec($c)]); eval($code); }`: true,
+		`parse_str(curl_exec($c), $m); eval('1;');`:                      false,
+		`parse_str(result: $m, string: curl_exec($c)); eval('1;');`:      false,
+		`$o->parse_str(curl_exec($c)); eval('1;');`:                      false,
+	} {
+		got := Analyze(context.Background(), []byte("<?php "+src+" fopen('/a', 'r');"))
+		if got.Status != StatusAnalyzed || len(got.Results) != 0 || slices.Contains(got.PrecisionLoss, "parse_str") != want {
+			t.Errorf("%s: got %+v, want loss %t", src, got, want)
+		}
+	}
+}

@@ -284,7 +284,7 @@ func Analyze(ctx context.Context, src []byte) Report {
 // own limits, or because the caller withdrew.
 func incomplete(err error) Report {
 	switch err {
-	case errSummaryLimit, errNestedSinks, errLocalityState, errLocalityDepth, errTextLimit, errDecodeOutput, errDecodeWork:
+	case errSummaryLimit, errNestedSinks, errSharedLimit, errLocalityState, errLocalityDepth, errTextLimit, errDecodeOutput, errDecodeWork:
 		return Report{Status: StatusResourceLimit, Reason: err.Error()}
 	}
 	return Report{Status: StatusCanceled, Reason: err.Error()}
@@ -301,9 +301,13 @@ type filePaths struct {
 	// yields lists the outermost yields of the file.
 	yields       []*ast.StmtReturn
 	factsByScope map[ast.Vertex]*scopeFacts
+	shared       *sharedFlow
 	// lostWrite is set when a scope that includes a file writes remote
 	// content to a path no include can be compared with.
 	lostWrite bool
+	// lostPath is set when an include uses a path another body read from a
+	// source whose location is not known.
+	lostPath bool
 	// readStarts is where each sink and each written value of the file
 	// starts, in order. nestedLeft is what is left of maxNestedSinkBytes.
 	readStarts []int
@@ -453,19 +457,34 @@ func analyze(ctx context.Context, src []byte) Report {
 	paths.bufferedResponses(all, &resolved)
 	all.fetches = resolved.returned
 	all.helperTargets = resolved.targets
-	if len(all.fileWrites) == 0 && len(all.iterators) == 0 {
-		paths.index = nil
-	}
-
 	for span, g := range resolved.returned {
 		resolved.executed.raise(span, g)
 	}
 	// Sends and sinks use this index. summaryBodies builds its own
 	// from all.fetches, which still holds just the returned grades.
 	paths.calls.fetches = resolved.executed
+	paths.shared, err = paths.shareContent(ctx, all)
+	if isPathLimit(err) {
+		if gap == nil {
+			gap = err
+		}
+	} else if err != nil {
+		return incomplete(err)
+	}
+	if len(all.fileWrites) == 0 && len(all.iterators) == 0 {
+		paths.index = nil
+	}
 	summaries, loss, err := summariesWithSends(ctx, all, &paths)
 	if err != nil {
 		return incomplete(err)
+	}
+	if s := paths.shared; s != nil {
+		if s.exhausted && gap == nil {
+			gap = errSharedLimit
+		}
+		if s.lost {
+			loss = append(loss, "computed-property")
+		}
 	}
 	if resolved.loose {
 		loss = append(loss, "unresolved-call-args")
@@ -564,6 +583,9 @@ func analyze(ctx context.Context, src []byte) Report {
 	}
 	if capturedTaint {
 		loss = append(loss, "closure-capture")
+	}
+	if paths.lostPath {
+		loss = append(loss, "shared-include-path")
 	}
 	if depthGap {
 		loss = append(loss, errLocalityDepth.Error())
