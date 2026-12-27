@@ -12,6 +12,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/platform"
 )
 
 const (
@@ -47,7 +48,10 @@ func newPHPScripts(ctx context.Context, cfg *config.Config) *phpScripts {
 		for _, path := range paths {
 			paths = append(paths, followScriptPath(path))
 		}
-		return NewDocrootIndex(paths), complete
+		// Of the panels, only cPanel lists every site. account_roots can name
+		// some of them.
+		panel := platform.Detect().Panel
+		return NewDocrootIndex(paths), complete && (panel == platform.PanelCPanel || panel == platform.PanelNone)
 	})}
 }
 

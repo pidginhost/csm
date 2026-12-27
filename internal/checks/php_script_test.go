@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -412,5 +413,33 @@ func TestPHPProcessNamesTheResolvedScript(t *testing.T) {
 	findings := CheckPHPProcesses(context.Background(), h.cfg, nil)
 	if len(findings) != 1 || !strings.Contains(findings[0].Details, "\nScript: "+target) {
 		t.Fatalf("findings = %+v", findings)
+	}
+}
+
+// Only cPanel tells CSM every site. On the other panels a tmp or .config
+// directory can belong to a site that nobody listed.
+func TestPHPProcessOnPanelsWithoutASiteList(t *testing.T) {
+	for _, panel := range []platform.Panel{platform.PanelPlesk, platform.PanelDA} {
+		for _, listed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s listed=%v", panel, listed), func(t *testing.T) {
+				h := newPHPHost(t)
+				withInventoryPanel(t, panel)
+				if !listed {
+					h.cfg.AccountRoots = nil
+				}
+				site := filepath.Join(h.home, "domains/example.com/public_html")
+				for script, want := range map[string]alert.Severity{
+					filepath.Join(site, "tmp/task.php"):                  alert.High,
+					filepath.Join(site, ".config/task.php"):              alert.High,
+					filepath.Join(h.tmp, "x.php"):                        alert.Critical,
+					filepath.Join(site, "wp-content/uploads/2026/x.php"): alert.Critical,
+				} {
+					severity, stopped := phpOutcome(t, h, phpWorker{cmdline: "lsphp\x00" + script + "\x00"})
+					if severity != int(want) || stopped != (want == alert.Critical) {
+						t.Errorf("%s: severity = %d, stopped = %v, want %d", script, severity, stopped, want)
+					}
+				}
+			})
+		}
 	}
 }

@@ -101,6 +101,8 @@ Starts that arrive faster than the live monitor can inspect them are counted in 
 | A `tmp` or `.config` directory while CSM cannot list all sites | High | No |
 | Unknown, but what is known points to one of these places | High | No |
 
+CSM can list all sites on cPanel, and on a host without a panel when it can read the whole web server configuration. It cannot on Plesk, DirectAdmin and native LiteSpeed, whatever `account_roots` names.
+
 LiteSpeed shows only the end of a long script path. CSM completes it from the working directory of the process or from the sites of the account. Without either, it does not know the location.
 
 [Process termination](auto-response.md#process-termination) lists the programs that are never stopped, such as the `lsphp` of cPanel EasyApache.
