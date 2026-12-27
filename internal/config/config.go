@@ -479,8 +479,8 @@ type Config struct {
 		HTTPFloodWindowMin int `yaml:"http_flood_window_min"`
 
 		// HTTPUASpoofThreshold is the minimum per-IP per-window count
-		// of WPSpoofPingback, cache-confirmed negative ClaimedBot,
-		// ScriptingLang, Headless, or Empty UA requests that emits
+		// of cache-confirmed negative ClaimedBot, ScriptingLang,
+		// Headless, or Empty UA requests that emits
 		// http_ua_spoof. KnownScanner still emits on count=1. Default 30.
 		HTTPUASpoofThreshold int `yaml:"http_ua_spoof_threshold"`
 
@@ -517,7 +517,8 @@ type Config struct {
 		HTTPScannerStatusCodes []int `yaml:"http_scanner_status_codes"`
 
 		// HTTPUAScriptingEnabled opts in to flagging scripting-language
-		// UA strings (curl, python-requests, wget, etc.) as spoof candidates.
+		// UA strings (curl, python-requests, wget, etc.) and WordPress
+		// servers that read this site as spoof candidates.
 		// Off by default: many legitimate API integrations use these.
 		HTTPUAScriptingEnabled bool `yaml:"http_ua_scripting_enabled"`
 		// HTTPUAHeadlessEnabled opts in to flagging headless-browser UA

@@ -112,6 +112,22 @@ type LogWatcher struct {
 	// deliver, when set, replaces the handlers during the backlog: a mail
 	// reader takes over the log afterwards.
 	deliver func(maillog.Line) bool
+	// previous is the log this one replaced: its writer keeps using it until
+	// it reopens its files. Only logs with a saved position keep one.
+	previous *rotatedLog
+}
+
+// rotatedLogGrace is how long a replaced log is still read.
+const rotatedLogGrace = time.Minute
+
+// rotatedLog is a replaced log and how far it was read.
+type rotatedLog struct {
+	file     *os.File
+	fileID   logFileID
+	offset   int64
+	marker   []byte
+	unframed bool
+	until    time.Time
 }
 
 type logFileID struct {
@@ -218,6 +234,11 @@ func (w *LogWatcher) savePosition() {
 	if w.pos == nil || w.pos.atFile(w.fileID, w.offset, w.marker) {
 		return
 	}
+	// A restart continues with the replaced log and then reads this one, so
+	// the position moves here only with this log's first line.
+	if w.previous != nil && w.offset == 0 {
+		return
+	}
 	at := time.Now()
 	if w.backlog != nil {
 		at = w.backlog.last
@@ -243,7 +264,11 @@ func (w *LogWatcher) replayBacklog(next func(time.Time) bool) {
 		if !w.readLines(io.LimitReader(w.file, part.size-part.offset)) || len(b.parts) == 0 {
 			break
 		}
-		_ = part.f.Close()
+		if len(b.parts) == 1 && w.deliver == nil && w.onReset == nil {
+			w.keepRotated()
+		} else {
+			_ = part.f.Close()
+		}
 	}
 	w.flushModSecNotices(time.Time{})
 	b.closeFiles()
@@ -442,6 +467,12 @@ func (w *LogWatcher) closeFile() {
 			w.readNewLines()
 			w.flushModSecNotices(time.Time{})
 		}
+		if w.previous != nil {
+			// The saved position may no longer lead back to it.
+			w.readRotated()
+			w.flushModSecNotices(time.Time{})
+			w.dropRotated()
+		}
 		if w.file != nil {
 			_ = w.file.Close()
 		}
@@ -480,6 +511,7 @@ func (w *LogWatcher) readNewLines() {
 			return
 		}
 	}
+	w.readRotated()
 
 	info, err := w.file.Stat()
 	if err != nil {
@@ -725,6 +757,10 @@ func (w *LogWatcher) enqueueLineFinding(f alert.Finding, line string) bool {
 			releaseEximFrozenDedup(line)
 		case "email_rate_warning", "email_rate_critical":
 			releaseEmailRate(f)
+		case "modsec_block_escalation", "modsec_csm_block_escalation":
+			releaseModSecEscalation(f)
+		case "wp_login_bruteforce", "xmlrpc_abuse", "admin_panel_bruteforce":
+			releaseAccessLogAlert(f, line)
 		}
 	}
 	if f.Check == "email_php_relay_abuse" {
@@ -774,6 +810,54 @@ func trimWatcherLineEnding(line string) string {
 	return strings.TrimSuffix(line, "\r")
 }
 
+// keepRotated keeps the open log, which another replaced, to be read further.
+func (w *LogWatcher) keepRotated() {
+	w.previous = &rotatedLog{w.file, w.fileID, w.offset, w.marker, w.unframed, time.Now().Add(rotatedLogGrace)}
+}
+
+func (w *LogWatcher) dropRotated() {
+	if w.previous != nil {
+		_ = w.previous.file.Close()
+		w.previous = nil
+	}
+}
+
+// swapRotated exchanges the open log with the one it replaced.
+func (w *LogWatcher) swapRotated() {
+	p := w.previous
+	w.file, p.file = p.file, w.file
+	w.fileID, p.fileID = p.fileID, w.fileID
+	w.offset, p.offset = p.offset, w.offset
+	w.marker, p.marker = p.marker, w.marker
+	w.unframed, p.unframed = p.unframed, w.unframed
+}
+
+// readRotated reads what was added to the replaced log, and lets go of it once
+// its time is over.
+func (w *LogWatcher) readRotated() {
+	if w.previous == nil {
+		return
+	}
+	over := !time.Now().Before(w.previous.until)
+	w.swapRotated()
+	pos := w.pos
+	if w.previous.offset > 0 {
+		// The position is in the new log already.
+		w.pos = nil
+	}
+	info, err := w.file.Stat()
+	if err != nil || info.Size() < w.offset || !w.offsetMarkerMatches(w.file) {
+		over = true
+	} else if info.Size() > w.offset {
+		w.readLines(io.LimitReader(w.file, info.Size()-w.offset))
+	}
+	w.pos = pos
+	w.swapRotated()
+	if over {
+		w.dropRotated()
+	}
+}
+
 func (w *LogWatcher) reopen() {
 	if w.file != nil && w.pos == nil {
 		_ = w.file.Close()
@@ -796,7 +880,11 @@ func (w *LogWatcher) reopen() {
 	}
 
 	id := fileID(info)
+	kept, back := false, false
 	if w.file != nil {
+		if !w.fileID.same(id) {
+			w.readRotated()
+		}
 		// Pin the old descriptor until a replacement is open. Bytes
 		// appended between the last poll and rename still belong to it.
 		if !w.fileID.same(id) && w.offsetMarkerMatches(w.file) {
@@ -804,12 +892,25 @@ func (w *LogWatcher) reopen() {
 				w.readLines(io.LimitReader(w.file, old.Size()-w.offset))
 			}
 		}
-		_ = w.file.Close()
+		kept = w.onReset == nil && w.fileID.known && id.known && !w.fileID.same(id)
+		if kept {
+			earlier := w.previous
+			w.keepRotated()
+			if earlier != nil {
+				if back = earlier.fileID.same(id); back {
+					// The log before this one took its name back.
+					w.offset, w.marker, w.unframed = earlier.offset, earlier.marker, earlier.unframed
+				}
+				_ = earlier.file.Close()
+			}
+		} else {
+			_ = w.file.Close()
+		}
 	}
 	w.file = f
 	prevOffset, prevID := w.offset, w.fileID
 	switch {
-	case w.fileID.known && id.known && !w.fileID.same(id):
+	case !back && w.fileID.known && id.known && !w.fileID.same(id):
 		// Rotated by rename+create: new file, read from the start regardless
 		// of its size.
 		w.offset = 0
@@ -825,7 +926,9 @@ func (w *LogWatcher) reopen() {
 		w.marker = nil
 		w.unframed = false
 		if prevOffset != 0 || (prevID.known && id.known && !prevID.same(id)) {
-			w.flushModSecNotices(time.Time{})
+			if !kept {
+				w.flushModSecNotices(time.Time{})
+			}
 			w.reset()
 		}
 	}

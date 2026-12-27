@@ -309,9 +309,11 @@ CSM tails auth, access, and mail logs in real time. It chooses the exact file pa
 
 cPanel-only log watchers are not registered on non-cPanel hosts, so you will not see "not found, retrying every 60s" warnings for them on plain Ubuntu or AlmaLinux.
 
-Exim alerts for outgoing mail holds, signing failures, SPF or DMARC rejections and sending rates start their repeat limits only when queued. If the queue fills, the next qualifying line can raise the alert again.
+Exim alerts for outgoing mail holds, signing failures, SPF or DMARC rejections and sending rates start their repeat limits only when queued. If the queue fills, the next qualifying line can raise the alert again. The same holds for ModSecurity escalations and for WordPress login, XML-RPC and admin panel brute force from the web server's logs.
 
 An SPF or DMARC rejection names the domain in the message's envelope sender. CSM reads it from the failure line, or from the message's arrival line when `log_selector` lacks `sender_on_delivery`. Without either, it raises no finding.
+
+After rotation renames a log, CSM reads the new file and keeps reading the renamed one for a minute. Servers write to the renamed file until they reload. The mail log readers and the web peer log follow their own rules.
 
 ### Lines written while CSM is down
 
@@ -1181,6 +1183,8 @@ The covered endpoints are a tight set, to avoid false positives on shared hostin
 - phpMyAdmin: `/phpmyadmin/index.php`, `/pma/index.php`, `/phpMyAdmin/index.php`
 - Joomla: `/administrator/index.php`
 
+A request for the directory itself, such as `/administrator/`, runs the same script and counts too.
+
 When an IP reaches the POST-rate threshold, `admin_panel_bruteforce` fires and the attacker IP is auto-blocked.
 
 Drupal `/user/login` and Tomcat Manager `/manager/html` are intentionally out of scope here. Drupal's path is too generic on shared hosting. Tomcat Manager uses HTTP Basic auth (repeated GET requests with 401 responses), not POST form submissions. Both need different detectors and are tracked as follow-up work.
@@ -1432,13 +1436,17 @@ A real-time inotify tailer would need to hold per-IP state across log rotations 
 | `wp_comment_flood` | One source IP repeatedly posts to the WordPress comment or review handler on one or more sites. Only recent posts after the last challenge pass count |
 | `http_distributed_flood` | Many distinct already-abusive source IPs hit one vhost in a single scan window |
 
-For `wp_comment_flood`, CSM uses the higher of the HTTPS proxy and origin counts for each client and request target on a Plesk site. The proxy records when the response ends, while the origin records when the request arrives. The central log matches site records by client, time, request target and response status. An origin record can match even when CSM reads the proxy log first. Each counted post can match one central record. Repeated posts in one log still count separately.
+On a Plesk site the HTTPS proxy and the origin each log the same request. Every count in this scan uses the higher of the two for each client and request target. The proxy records when the response ends, while the origin records when the request arrives.
+
+For comment posts, WordPress logins, XML-RPC and user enumeration, the central log also matches site records by client, time, request target and response status. An origin record can match even when CSM reads the proxy log first. Each counted request can match one central record. Repeated requests in one log still count separately.
 
 The alert names a single site only when every counted post can be attributed to it. Either site log can show that a post was recent enough to count toward a distributed flood.
 
 Each scan reads only the latest lines of each site log. On a very busy site, posts from early in the window may not count.
 
-The same scan counts WordPress login, XML-RPC and user enumeration requests in those lines, older ones included. Repeated requests for one user of a site count once, because the block editor makes them. It raises no alert for an address whose newest such request is already too old for an automatic response.
+The same scan counts WordPress login, XML-RPC and user enumeration requests in those lines, older ones included. Enumeration requests are the REST user list, in its `/wp-json/` or `rest_route` form, and an `author` number in the query. When `author` is not the first parameter, it counts on the front page, or elsewhere when the answer is a 301 or 404. Shop filters and REST post lists by author therefore do not count. Repeated requests for one user of a site count once, because the block editor makes them. A request that names more than one user counts every time. The author filter of the WordPress post and media lists in `wp-admin` does not count. It raises no alert for an address whose newest such request is already too old for an automatic response.
+
+The scan and the realtime log watcher recognise the script a request runs by its path as the web server reads it: percent-decoded once, with repeated slashes and dot segments removed. A WordPress script named only in the query does not count.
 
 Per-IP findings roll up per vhost, so a confirmed scanner that sprays a few probes across many vhosts still feeds the distributed rollup. Full threshold reference and tuning notes are in [Configuration](configuration.md).
 
@@ -1457,7 +1465,7 @@ The gates apply to one `http_flood_window_min` window at a time. Each scan judge
 `http_ua_spoof` has two kinds of trigger:
 
 - Known scanner agents (nikto, sqlmap, nmap, wpscan, nuclei, and similar) fire on the first hit.
-- Claimed crawler UAs with a cache-confirmed reverse-DNS negative, scripting (curl/python/wget), headless (Puppeteer/Playwright), and empty agents fire at `http_ua_spoof_threshold` (30).
+- Claimed crawler UAs with a cache-confirmed reverse-DNS negative, scripting (curl/python/wget, or another WordPress site reading this one), headless (Puppeteer/Playwright), and empty agents fire at `http_ua_spoof_threshold` (30).
 
 Scripting, headless and empty agents still require their opt-in flags: `http_ua_scripting_enabled`, `http_ua_headless_enabled`, `http_ua_empty_enabled`.
 

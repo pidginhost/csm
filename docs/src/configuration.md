@@ -340,7 +340,7 @@ thresholds:
   # These three opt-in flags extend UA spoof detection to additional UA
   # classes. Leave disabled on busy shared hosts; scripting-language agents
   # and headless browsers appear on many legitimate monitoring stacks.
-  http_ua_scripting_enabled: false     # flag curl/wget/python-requests/Go-http style UAs
+  http_ua_scripting_enabled: false     # flag curl/wget/python-requests/Go-http style UAs and WordPress sites that read this one
   http_ua_headless_enabled: false      # flag Puppeteer/Playwright/PhantomJS UAs
   http_ua_empty_enabled: false         # flag requests with no UA at all
 

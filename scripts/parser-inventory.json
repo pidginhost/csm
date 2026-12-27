@@ -169,6 +169,7 @@
     "internal/checks.decodeSieveCharacterSequence": "internal/checks.FuzzSieveSequences",
     "internal/checks.decodeSieveEncodedCharacters": "internal/checks.FuzzParseSieveFilter",
     "internal/checks.decodeStoredMarkup": "internal/checks.FuzzDatabaseValues",
+    "internal/checks.decodeURLText": "internal/checks.FuzzRequestComponents",
     "internal/checks.extractAPITokensField": "internal/checks.FuzzAPITokenLogLine",
     "internal/checks.extractAPITokensHost": "internal/checks.FuzzAPITokenLogLine",
     "internal/checks.extractAPITokensRequestPath": "internal/checks.FuzzAPITokenLogLine",

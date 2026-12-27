@@ -17,8 +17,12 @@ func withinCommentFloodWindow(ts, now time.Time) bool {
 
 func isCommentPost(target string) bool {
 	const handler = "wp-comments-post.php"
-	raw, _, _ := strings.Cut(target, "?")
-	if strings.Contains(raw, "#") || (!strings.Contains(raw, handler) && !strings.Contains(raw, "%")) {
+	raw := target
+	// Nginx ends the path at a "#" that a client did not remove.
+	if end := strings.IndexAny(raw, "?#"); end >= 0 {
+		raw = raw[:end]
+	}
+	if !strings.Contains(raw, handler) && !strings.Contains(raw, "%") {
 		return false
 	}
 	u, err := url.ParseRequestURI(raw)
@@ -77,6 +81,23 @@ type commentSiteRequest struct {
 	domain string
 }
 
+// siteRequest is one request shape at a site, counted for one purpose.
+type siteRequest struct {
+	ip     string
+	target uint64
+	use    copyUse
+}
+
+// copyUse names a counter of request volume. Counters with their own window
+// or their own subset of the requests match copies on their own.
+type copyUse uint8
+
+const (
+	copyRequests copyUse = iota
+	copyErrors
+	copyCrawl
+)
+
 type commentTLSLog struct {
 	// Proxy minus origin count for this client, target and domain. Central
 	// records can consume the excess only after all site logs have been read.
@@ -85,6 +106,8 @@ type commentTLSLog struct {
 	shared map[commentRequest]int
 }
 
+// commentLogCopies matches the records several logs hold for one login,
+// XML-RPC, user enumeration or comment request.
 type commentLogCopies struct {
 	// Site logs are scanned first. The central Apache log shares the origin's
 	// timestamp, even when the proxy was the first copy counted.
@@ -180,18 +203,61 @@ func (c *commentLogCopies) duplicate(rec accessLogRecord, ip, target string) boo
 		c.proxy[key][site] += delta
 	}
 	site.surplus += delta
-	if rec.commentLog == commentProxyTLS {
-		return site.surplus <= 0
+	return tlsCopy(rec.commentLog, site.surplus)
+}
+
+// tlsCopy reports whether a record just added to surplus, the proxy minus
+// origin count, is one the other log already supplied.
+func tlsCopy(kind commentLogKind, surplus int) bool {
+	if kind == commentProxyTLS {
+		return surplus <= 0
 	}
-	return site.surplus >= 0
+	return surplus >= 0
+}
+
+// loggedTwice reports whether rec, which counts toward check, is a second
+// record of a request another log already supplied.
+func (s *domlogStats) loggedTwice(check string, rec accessLogRecord, ip string) bool {
+	return s.commentCopies.duplicate(rec, ip, check+"\x00"+rec.target())
+}
+
+// siteCopy is loggedTwice for the volume counters. They hold every request
+// of a window, so only the two TLS logs of one site are matched.
+func (s *domlogStats) siteCopy(use copyUse, rec accessLogRecord, ip string) bool {
+	delta := 1
+	switch rec.commentLog {
+	case commentProxyTLS:
+	case commentSiteTLS:
+		delta = -1
+	default:
+		return false
+	}
+	site := s.siteCopies[rec.Domain]
+	if site == nil {
+		site = make(map[siteRequest]int)
+		if s.siteCopies == nil {
+			s.siteCopies = make(map[string]map[siteRequest]int)
+		}
+		s.siteCopies[rec.Domain] = site
+	}
+	key := siteRequest{ip, maphash.String(commentTargetSeed, rec.target()), use}
+	site[key] += delta
+	return tlsCopy(rec.commentLog, site[key])
+}
+
+// dropSiteCopies frees what siteCopy keeps for a site whose logs were read.
+func (s *domlogStats) dropSiteCopies(domain string) {
+	delete(s.siteCopies, domain)
+	for _, w := range s.scannerWindows {
+		w.dropSiteCopies(domain)
+	}
+	if s.unverified != nil {
+		s.unverified.dropSiteCopies(domain)
+	}
 }
 
 func (s *domlogStats) countCommentPost(rec accessLogRecord, ip string, r scanRecord, direct bool, cfg *config.Config) {
-	target := rec.URI
-	if rec.fullURI != "" {
-		target = rec.fullURI
-	}
-	if !isCommentPost(target) {
+	if !isCommentPost(rec.target()) {
 		return
 	}
 	// Either view can establish forwarded attribution or a recent site visit.
@@ -199,7 +265,7 @@ func (s *domlogStats) countCommentPost(rec accessLogRecord, ip string, r scanRec
 	if rec.Domain != "" && withinHTTPFloodWindow(rec.Time, cfg, s.scanTime) {
 		s.recordAbuseDomain("wp_comment_flood", ip, rec.Domain)
 	}
-	if s.commentCopies.duplicate(rec, ip, target) {
+	if s.loggedTwice("wp_comment_flood", rec, ip) {
 		return
 	}
 	s.commentPosts[ip]++

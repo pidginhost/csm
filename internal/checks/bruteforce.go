@@ -119,8 +119,9 @@ func CheckWPBruteForce(ctx context.Context, cfg *config.Config, store *state.Sto
 
 	// 2. Central access log -- supplement for non-vhost traffic.
 	// On LiteSpeed this mostly has WHM/server-level requests.
-	// Apache can log the same request here and in a site log. The comment
-	// counter matches those copies after the site logs have been read.
+	// Apache can log the same request here and in a site log. The login,
+	// XML-RPC, user enumeration and comment counters match those copies
+	// after the site logs have been read.
 	central := hostInfo.IsCPanelCentralAccessLog(centralPath)
 	for _, r := range centralRecords {
 		rec, ok := parseDomlogScanRecord(r.text)
@@ -420,6 +421,7 @@ func effectiveDomlogMaxAge(cfg *config.Config) time.Duration {
 // counter cannot drift between callers.
 func tailDomlogsInto(ctx context.Context, paths []string, cfg *config.Config, stats *domlogStats, classifier botClassifier, tailLines int, onError func(error)) int {
 	scanned := 0
+	tlsRead := make(map[string]bool)
 	for _, p := range paths {
 		if ctx != nil {
 			if err := ctx.Err(); err != nil {
@@ -451,6 +453,12 @@ func tailDomlogsInto(ctx context.Context, paths []string, cfg *config.Config, st
 			rec.commentLog = logKind
 			rec.Account = account
 			stats.scan(rec, cfg, classifier)
+		}
+		if logKind == commentSiteTLS || logKind == commentProxyTLS {
+			if tlsRead[domain] {
+				stats.dropSiteCopies(domain)
+			}
+			tlsRead[domain] = true
 		}
 		scanned++
 	}

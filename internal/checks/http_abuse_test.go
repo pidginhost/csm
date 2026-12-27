@@ -689,8 +689,8 @@ func TestClassifyUA(t *testing.T) {
 		{"-", "GET", uaKindEmpty},
 		{"Mozilla/5.0 nikto/2.5", "GET", uaKindKnownScanner},
 		{"sqlmap/1.7", "POST", uaKindKnownScanner},
-		{"WordPress/6.9.4; https://example.com", "GET", uaKindWPSpoofPingback},
-		{"WordPress/6.9.4; https://example.com", "POST", uaKindBrowser}, // POST is legit pingback
+		{"WordPress/6.9.4; https://example.com", "GET", uaKindScriptingLang},
+		{"WordPress/6.9.4; https://example.com", "POST", uaKindBrowser}, // pingback
 		{"Googlebot/2.1 (+http://www.google.com/bot.html)", "GET", uaKindClaimedBot},
 		{"Mozilla/5.0 (compatible; OAI-SearchBot/1.0; +https://openai.com/searchbot)", "GET", uaKindClaimedBot},
 		{"Claude-User/1.0", "GET", uaKindClaimedBot},
@@ -760,11 +760,12 @@ func TestHTTPUASpoof_StampsSingleVhost(t *testing.T) {
 	t.Fatalf("http_ua_spoof not emitted: %+v", got)
 }
 
-func TestHTTPUASpoof_WPPingbackBelowThreshold(t *testing.T) {
+func TestHTTPUASpoof_ScriptingBelowThreshold(t *testing.T) {
 	cfg := &config.Config{}
+	cfg.Thresholds.HTTPUAScriptingEnabled = true
 	cfg.Thresholds.HTTPUASpoofThreshold = 30
 	stats := newDomlogStats()
-	stats.uaCat["192.0.2.71"] = map[uaKind]int{uaKindWPSpoofPingback: 29}
+	stats.uaCat["192.0.2.71"] = map[uaKind]int{uaKindScriptingLang: 29}
 	got := stats.emit(cfg)
 	for _, f := range got {
 		if f.Check == "http_ua_spoof" {
@@ -773,15 +774,16 @@ func TestHTTPUASpoof_WPPingbackBelowThreshold(t *testing.T) {
 	}
 }
 
-func TestHTTPUASpoof_WPPingbackAtThreshold(t *testing.T) {
+func TestHTTPUASpoof_ScriptingAtThreshold(t *testing.T) {
 	cfg := &config.Config{}
+	cfg.Thresholds.HTTPUAScriptingEnabled = true
 	cfg.Thresholds.HTTPUASpoofThreshold = 30
 	stats := newDomlogStats()
 	stats.samples["192.0.2.72"] = httpSample{
 		Method: "GET", URI: "/wp-content/plugins/x.js?ver=1",
 		UA: "WordPress/6.9.4; https://victim.example",
 	}
-	stats.uaCat["192.0.2.72"] = map[uaKind]int{uaKindWPSpoofPingback: 30}
+	stats.uaCat["192.0.2.72"] = map[uaKind]int{uaKindScriptingLang: 30}
 	got := stats.emit(cfg)
 	found := false
 	for _, f := range got {
@@ -790,7 +792,7 @@ func TestHTTPUASpoof_WPPingbackAtThreshold(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Errorf("WP pingback spoof at threshold did not emit: %+v", got)
+		t.Errorf("scripting agent at threshold did not emit: %+v", got)
 	}
 }
 
