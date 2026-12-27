@@ -106,10 +106,14 @@ type Headers struct {
 	From       string
 	ReplyTo    string
 	Subject    string
-	XPHPScript string
-	XMailer    string
-	UserAgent  string
-	MessageID  string
+	XPHPScript string // the first one; see RepeatedPHPScript
+	// RepeatedPHPScript means more than one X-PHP-Script header. Nothing
+	// tells the one PHP wrote from one the script added.
+	RepeatedPHPScript bool
+
+	XMailer   string
+	UserAgent string
+	MessageID string
 	// Recipients holds the envelope recipient addresses when the Exim -H
 	// recipient block can be unambiguously located; empty when the block is
 	// absent or its shape cannot be validated. Consumers that gate on
@@ -181,6 +185,7 @@ func ParseHeadersReader(r io.Reader) (Headers, error) {
 	inHeaders := false
 	var preamble []string
 	var current *string
+	scriptSeen := false
 	var valueBuf strings.Builder
 	for sc.Scan() {
 		line := sc.Text()
@@ -212,6 +217,14 @@ func ParseHeadersReader(r io.Reader) (Headers, error) {
 			current = eximHeaderField(&h, name)
 			if current == nil {
 				continue
+			}
+			if current == &h.XPHPScript {
+				if scriptSeen {
+					h.RepeatedPHPScript = true
+					current = nil
+					continue
+				}
+				scriptSeen = true
 			}
 			valueBuf.Reset()
 			value = first

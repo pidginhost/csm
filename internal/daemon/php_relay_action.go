@@ -113,11 +113,10 @@ func spoolScanMatchingScript(spoolRoot string, k scriptKey) []string {
 	var out []string
 	walkSpoolHeaders(spoolRoot, func(path string) {
 		h, err := emailspool.ParseHeaders(path)
-		if err != nil || h.XPHPScript == "" {
+		if err != nil {
 			return
 		}
-		sk, _ := parseXPHPScript(h.XPHPScript)
-		if sk != k {
+		if sk, _ := messageScript(h); sk == "" || sk != k {
 			return
 		}
 		id := strings.TrimSuffix(filepath.Base(path), "-H")

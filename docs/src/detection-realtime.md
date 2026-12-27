@@ -2175,4 +2175,6 @@ The [PHP-relay](#php-relay-mail-abuse-cpanel-only) detector takes the source add
 
 The source address is the final, server-observed address in `X-PHP-Script`. Client-supplied forwarding text cannot replace it. Behind a proxy this is the proxy's address. CSM does not recover a visitor address from untrusted forwarding text. A missing or invalid final address leaves IP attribution empty.
 
+A script can add its own `X-PHP-Script` header. CSM cannot tell which one PHP wrote, so a message with more than one is counted under the label `account:<user>` and has no source address. Freezing and `csm phprelay ignore-script` accept that label.
+
 The script label ends at the first ` for ` separator, which keeps forwarding text out of per-script counts and queue actions. PHP includes `PATH_INFO` in this header without escaping separators. Paths containing a literal ` for ` therefore share the label before that separator. The source address is parsed separately from the header's end.

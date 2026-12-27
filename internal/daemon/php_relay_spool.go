@@ -258,7 +258,7 @@ func (p *spoolPipeline) onFileAt(path string, at time.Time) {
 		p.eng.metrics.SpoolReadErrors.Inc()
 	}
 	// A folded field at the limit does not invalidate later headers.
-	if err != nil || h.XPHPScript == "" {
+	if err != nil || h.XPHPScript == "" && !h.RepeatedPHPScript {
 		return
 	}
 	msgID := msgIDFromPath(path)
