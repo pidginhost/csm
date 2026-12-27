@@ -931,7 +931,22 @@ func roleCheckBodies() []string {
 			bodies = append(bodies, "BEGIN "+decl+" IF "+cond+then+"; END")
 		}
 	}
-	bodies = append(bodies, "BEGIN SET @found = (NEW.meta_value = "+g+"); INSERT INTO wp_usermeta VALUES (1,2,'found',@found); END")
+	log := "INSERT INTO wp_usermeta (user_id,meta_key,meta_value) VALUES (NEW.user_id,'role_check',"
+	bodies = append(bodies,
+		"IF NEW.meta_value LIKE '%administrator%' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Cannot set the administrator role in wp_usermeta, update it in WordPress'; END IF",
+		"IF NEW.meta_value LIKE '%administrator%' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'You can''t update administrators'; END IF",
+		"IF NEW.meta_value REGEXP 'administrator|editor'"+then,
+		"BEGIN IF NEW.meta_value = "+g+" THEN INSERT INTO role_log VALUES (NEW.user_id,'administrator'); "+log+"'1'); END IF; END",
+		"IF NEW.meta_value LIKE "+r+` THEN SET NEW.meta_value = REPLACE(NEW.meta_value,'s:13:"administrator"','s:10:"subscriber"'); END IF`,
+		`IF NEW.meta_value LIKE "%administrator%" THEN SET NEW.meta_value = "a:1:{s:10:""subscriber"";b:1;}"; END IF`,
+		"IF NEW.meta_value = "+g+" THEN "+log+"UNIX_TIMESTAMP()) ON DUPLICATE KEY UPDATE meta_value = NOW(); END IF",
+		"IF NEW.meta_value = "+g+" THEN CALL role_audit(NEW.user_id, NEW.meta_value); END IF",
+		"IF NEW.meta_value = "+g+" THEN INSERT INTO role_log VALUES (JSON_OBJECT('user', NEW.user_id, 'value', NEW.meta_value, 'by', CURRENT_USER())); END IF",
+		"IF NEW.meta_value = "+g+" THEN UPDATE role_totals SET total = (SELECT COUNT(*) FROM wp_usermeta WHERE meta_value LIKE '%administrator%'); END IF",
+		"IF is_owner(NEW.user_id) = 0 AND FIND_IN_SET("+g+", NEW.meta_value)"+then,
+		"IF NEW.meta_value = "+g+" THEN UPDATE role_totals SET total = total + NEW.user_id, changed = NOW(); END IF",
+		"UPDATE wp_usermeta SET meta_value = 'a:0:{}' WHERE meta_value LIKE '%administrator%' AND user_id NOT IN (SELECT user_id FROM owners)",
+	)
 	return bodies
 }
 
@@ -974,6 +989,35 @@ func disguisedGrantBodies() []string {
 		"BEGIN DECLARE adm TEXT DEFAULT " + g + "; IF NEW.meta_key = adm THEN " + insert("\u00e0dm") + "; END IF; END",
 		"BEGIN SET @adm = " + g + "; IF NEW.meta_key = @adm THEN " + insert(`@'a\dm'`) + "; END IF; END",
 	}
+	like, role := `meta_value LIKE '%"administrator"%'`, `'s:13:"administrator"'`
+	bodies = append(bodies,
+		// A row of an administrator, or a copy of it, selected by comparing.
+		"INSERT INTO wp_usermeta (user_id,meta_key,meta_value) SELECT 5,'wp_capabilities',meta_value FROM wp_usermeta WHERE meta_key <> ';' AND "+like,
+		"UPDATE wp_usermeta SET meta_value = (SELECT v FROM (SELECT meta_value v FROM wp_usermeta WHERE meta_key <> ';' AND "+like+" LIMIT 1) t) WHERE user_id = 5",
+		"BEGIN SELECT meta_value INTO @v FROM wp_usermeta WHERE "+like+" LIMIT 1; UPDATE wp_usermeta SET meta_value = @v WHERE user_id = 5; END",
+		"UPDATE wp_usermeta a JOIN wp_usermeta b ON b."+like+" SET a.meta_value = b.meta_value WHERE a.user_id = 5",
+		"UPDATE wp_usermeta SET user_id = 5 WHERE meta_key = 'wp_capabilities' AND "+like,
+		"IF NEW."+like+" THEN SET NEW.meta_key = 'wp_capabilities'; END IF",
+		"IF NEW."+like+" THEN SET NEW.meta_value = now (); END IF", // a stored function
+		// The role reaches the row by another way.
+		"BEGIN SET NEW.meta_key = "+g+"; SET NEW.meta_value = NEW.meta_key; END",
+		"CALL copy_text("+g+", NEW.meta_value)",
+		"CALL concat("+g+", NEW.meta_value)", // a procedure of the account
+		"BEGIN SET @a = '/*'; "+insert(g)+"; SET @b = '*/'; END",
+		"BEGIN DECLARE a TEXT; DECLARE CONTINUE HANDLER FOR SQLEXCEPTION SET a = "+g+"; "+insert("a")+"; END",
+		"BEGIN DECLARE a , v TEXT DEFAULT "+g+"; "+insert("v")+"; END",
+		"BEGIN DECLARE meta_value TEXT DEFAULT "+g+"; SET NEW.meta_value = REPLACE(meta_value, 'x', ''); END",
+		`BEGIN DECLARE meta_value TEXT DEFAULT 'a:1:{s:13:"adminis:13:"administrator"strator";b:1;}'; SET NEW.meta_value = REPLACE(meta_value, `+role+`, ''); END`,
+		"BEGIN DECLARE meta_value TEXT DEFAULT "+g+`; UPDATE wp_usermeta m SET m.meta_value = REPLACE(meta_value, 'S:13:"ADMINISTRATOR"', ''); END`,
+		`SET NEW.meta_value = 'a:1:{s:13:"admin' 'istrator";b:1;}'`,
+		`SET NEW.meta_value = CONCAT('a:1:{s:13:"admin','istrator";b:1;}')`,
+		"UPDATE wp_usermeta `then` SET `then`.meta_value = "+g+" WHERE user_id = 5",
+		"UPDATE wp_usermeta u JOIN x ON u.umeta_id = x.then set meta_value = "+g,
+		"UPDATE x.set, wp_usermeta SET meta_value = "+g,
+		"INSERT INTO `values`.wp_usermeta VALUES (1,2,'k',"+g+")",
+		// Any other statement of the session can set a session variable.
+		"BEGIN SET @found = (NEW.meta_value = "+g+"); INSERT INTO wp_usermeta VALUES (1,2,'found',@found); END",
+	)
 	for _, name := range []string{"if", "or", "and", "when", "x or y", "x or ", "x and (y", "x like ", "instr("} {
 		bodies = append(bodies,
 			"BEGIN DECLARE `"+name+"` TEXT; SET `"+name+"` = "+g+"; "+insert("`"+name+"`")+"; END",
@@ -991,6 +1035,68 @@ func TestBodyHasMalwarePattern_GrantsThatLookCompared(t *testing.T) {
 	for _, b := range asMySQLReturns(disguisedGrantBodies()) {
 		if !bodyHasMalwarePattern(b) {
 			t.Errorf("administrator grant not malicious: %s", b)
+		}
+	}
+}
+
+// ansiGrantBodies are grants under the ANSI_QUOTES mode, where double quotes
+// hold a name.
+func ansiGrantBodies() []string {
+	g := `'a:1:{s:13:"administrator";b:1;}'`
+	return []string{
+		`BEGIN DECLARE "v" TEXT DEFAULT ` + g + `; SET NEW."meta_value" = "v"; END`,
+		`BEGIN DECLARE v TEXT DEFAULT ` + g + `; UPDATE "wp_usermeta" SET meta_value = "v"; END`,
+		`UPDATE wp_usermeta m JOIN (SELECT ` + g + ` "v") t SET m.meta_value = "v"`,
+	}
+}
+
+// escapedQuoteGrantBodies hold escaped quotes. MySQL returns those without the
+// backslash, so that code can look like a string and a string like code.
+func escapedQuoteGrantBodies() []string {
+	declare := `BEGIN DECLARE v TEXT DEFAULT 'a:1:{s:13:"administrator";b:1;}'; `
+	return []string{
+		declare + `INSERT INTO wp_usermeta (meta_key,meta_value,user_id) VALUES ('x\',',v,'\''); END`,
+		declare + `INSERT INTO wp_usermeta (user_id,meta_key,meta_value,umeta_id) VALUES (5,'k','x\'); SET @q = (',v,'\''); END`,
+		declare + `UPDATE wp_usermeta SET meta_key = 'x\'; SET @q = ', meta_value = v, umeta_id = '\''; END`,
+		declare + `SET @a = 'x\' OR '; INSERT INTO wp_usermeta (meta_value) VALUES (v); SET @b = ' OR \''; END`,
+		declare + `SET @a = 'x\' OR '; UPDATE wp_usermeta SET meta_value = v; SET @b = ' OR \''; END`,
+		declare + `CALL copy_text('x\',',v,NEW.meta_value,'\''); END`,
+		declare + `SET @a = 'x\' OR '; SET NEW.meta_value = v; SET @b = ' OR \''; END`,
+		declare + "SET @a = 'x\\' OR '; UPDATE `it's` x, wp_usermeta SET meta_value = v; SET @b = ' OR `'; END",
+	}
+}
+
+func TestBodyHasMalwarePattern_GrantsUnderOtherQuoting(t *testing.T) {
+	bodies := ansiGrantBodies()
+	for _, b := range escapedQuoteGrantBodies() {
+		bodies = append(bodies, strings.ReplaceAll(b, `\'`, `'`), strings.ReplaceAll(b, `\'`, `''`))
+	}
+	// MariaDB functions have output arguments, and its Oracle mode needs no SET or
+	// CALL. Procedures and events can run a statement held in a string, and there a
+	// table can have the name of the trigger's row.
+	bodies = append(bodies,
+		`BEGIN SET @s = CONCAT('UPDATE ', @p, 'usermeta SET meta_value = ''a:1:{s:13:"administrator";b:1;}'''); PREPARE q FROM @s; EXECUTE q; END`,
+		`SET @r = copy_text('s:13:"administrator"', NEW.meta_value)`,
+		`IF copy_text('s:13:"administrator"', NEW.meta_value) THEN SET @r = 1; END IF`,
+		`BEGIN copy_text('s:13:"administrator"', :NEW.meta_value); END`,
+		`BEGIN NEW.meta_value := 's:13:"administrator"'; END`,
+		`UPDATE wp_usermeta a JOIN wp_usermeta new ON new.meta_value LIKE '%"administrator"%' SET a.meta_value = new.meta_value WHERE a.user_id = 5`,
+	)
+	for _, b := range bodies {
+		if !bodyHasMalwarePattern(b) {
+			t.Errorf("administrator grant not malicious: %s", b)
+		}
+	}
+	quiet := []string{
+		"UPDATE wp_usermeta SET meta_value = CONCAT(meta_value, NEW.is_administrator) WHERE meta_key = 'flags'",
+		// A trigger of another table that asks who is an administrator.
+		`BEGIN IF (SELECT COUNT(*) FROM wp_usermeta WHERE user_id = NEW.user_id AND meta_value LIKE '%administrator%') = 0 THEN SET NEW.user_id = 0; END IF; SET NEW.changed_by = USER(); END`,
+		"BEGIN SET @s = CONCAT('CREATE TABLE `', @p, 'admins` SELECT user_id FROM `', @p, 'usermeta` WHERE meta_value LIKE ''%administrator%'''); PREPARE q FROM @s; EXECUTE q; END",
+		`BEGIN SET @s = CONCAT('SELECT COUNT(*) FROM ', @p, 'usermeta WHERE meta_value LIKE ''%administrator%'''); PREPARE q FROM @s; EXECUTE q; END`,
+	}
+	for _, b := range quiet {
+		if bodyHasMalwarePattern(b) {
+			t.Errorf("harmless body malicious: %s", b)
 		}
 	}
 }

@@ -136,7 +136,11 @@ func TestRoleTriggersOnServer(t *testing.T) {
 	for _, statement := range roleCheckBodies() {
 		check(statement, false)
 	}
-	for _, statement := range disguisedGrantBodies() {
+	for _, statement := range append(disguisedGrantBodies(), escapedQuoteGrantBodies()...) {
+		check(statement, true)
+	}
+	execCleanupSQL(t, root, "SET sql_mode = 'ANSI_QUOTES'")
+	for _, statement := range ansiGrantBodies() {
 		check(statement, true)
 	}
 }
