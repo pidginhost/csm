@@ -412,3 +412,25 @@ func TestRuleScanBudgetArchiveLoaderMatchCap(t *testing.T) {
 		"saturated_disjoint_matches.php": content,
 	})
 }
+
+// These rules parse commands, tokens or neighbouring lines. Dense runs of one
+// piece must not multiply into the others.
+func TestRuleScanBudgetStructuredRules(t *testing.T) {
+	for _, tc := range []struct {
+		rule   string
+		inputs map[string][]byte
+	}{
+		{"spam_htaccess_redirect", map[string][]byte{
+			"conditions.htaccess": []byte(strings.Repeat("RewriteCond %{HTTP_USER_AGENT} Googlebot\n", 15_000)),
+			"redirects.htaccess":  []byte(strings.Repeat("RewriteRule ^ https://example.test/ [R=301,L]\n", 13_000)),
+			"blocks.htaccess":     []byte(strings.Repeat("RewriteCond %{HTTP_USER_AGENT} Googlebot\nRewriteRule ^ - [F]\nRewriteRule ^ https://example.test/ [R]\n", 6_000)),
+			"near_limit.htaccess": []byte(strings.Repeat("RewriteCond %{HTTP_USER_AGENT} Googlebot\nRewriteRule ^ - [F]\nRewriteRule ^ https://example.test/ [R]\n", 499)),
+			"one_line.htaccess":   []byte("RewriteCond " + strings.Repeat("HTTP_USER_AGENT RewriteRule https://a.test ", 7_000)),
+			"flags.htaccess":      []byte("RewriteRule ^ https://a.test/ [" + strings.Repeat("NC,", 200_000)),
+		}},
+	} {
+		t.Run(tc.rule, func(t *testing.T) {
+			requireRuleScanBudget(t, tc.rule, tc.inputs)
+		})
+	}
+}
