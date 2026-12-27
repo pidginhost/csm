@@ -79,6 +79,7 @@ func AutoKillProcesses(ctx context.Context, cfg *config.Config, findings []alert
 	var stoppedShells []stoppedShell
 	// Sibling chains and independent checks can name the same process.
 	killed := make(map[int]bool)
+	scripts := newPHPScripts(ctx, cfg)
 
 	for i, f := range findings {
 		// Only act on specific high-confidence critical checks
@@ -139,6 +140,13 @@ func AutoKillProcesses(ctx context.Context, cfg *config.Config, findings []alert
 		if !validPID || killed[pidInt] {
 			continue
 		}
+		if f.Check == "php_suspicious_execution" {
+			// Listing the sites takes time. Do it before the last look at
+			// the worker, not between that and the signal.
+			if cmdline, err := osFS.ReadFile(filepath.Join("/proc", pid, "cmdline")); err == nil {
+				scripts.judge(pid, cmdline)
+			}
+		}
 		if action, _, ok := killFindingProcess(ctx, f, pidInt, func(exe string) bool {
 			// A reverse shell runs the system's own shell, so what it is
 			// connected to decides, not where the program is installed.
@@ -152,7 +160,11 @@ func AutoKillProcesses(ctx context.Context, cfg *config.Config, findings []alert
 				// A persistent worker can start another request between
 				// the scan and the response.
 				cmdline, err := osFS.ReadFile(filepath.Join("/proc", pid, "cmdline"))
-				return err == nil && isLSPHP(exe) && suspiciousPHPPath(cmdline) != ""
+				if err != nil || !isLSPHP(exe) {
+					return false
+				}
+				risk := scripts.judge(pid, cmdline)
+				return risk != nil && risk.severity == alert.Critical
 			}
 			return true
 		}); ok {

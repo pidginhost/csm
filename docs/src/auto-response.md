@@ -15,7 +15,7 @@ Dry run covers automatic IP blocks, automatic exposed-file virtual patches, mail
 
 | Action | What it does |
 |--------|--------------|
-| **Kill processes** | Stops fake kernel threads, shells controlled over the network, GSocket, `lsphp` processes whose command line contains `/tmp/`, `/dev/shm/`, `/.config/` or `/wp-content/uploads/`, loops that write back a file CSM removed, and shell loops a web request left running. Never kills root or system processes. See [Process termination](#process-termination). |
+| **Kill processes** | Stops fake kernel threads, shells controlled over the network, GSocket, `lsphp` processes with a Critical [`php_suspicious_execution`](detection-critical.md#php-scripts-in-unusual-directories) finding, loops that write back a file CSM removed, and shell loops a web request left running. Never kills root or system processes. See [Process termination](#process-termination). |
 | **Quarantine files** | Moves webshells, backdoors and phishing files to `/opt/csm/quarantine/`, keeping owner, permissions and mtime. Restore from the Web UI. See [File quarantine and cleaning](#file-quarantine-and-cleaning). |
 | **Block IPs** | Adds attacker addresses to the nftables firewall for a set time. See [IP blocks](#ip-blocks). |
 | **Clean supported malware** | Removes injected code from PHP and `.htaccess` files, and backdoor loader lines from shell startup files and user crontabs, after saving a backup. Database cleanup has a separate opt-in. |
@@ -463,7 +463,7 @@ CSM never signals a bare PID number. It takes a kernel handle on the process, ve
 
 Automatic and manual malware termination refuse a process with root credentials, including effective and saved root IDs. The separate opt-in AF_ALG reaction requires the current credentials and executable to match its recorded event.
 
-If CSM cannot read a running program's executable, it marks the PHP process scan incomplete. Before stopping a worker for a suspicious PHP path, CSM verifies that it still runs `lsphp` with a suspicious path on its command line.
+If CSM cannot read a running program's executable, it marks the PHP process scan incomplete. Before stopping a worker for a suspicious PHP path, CSM verifies that it still runs `lsphp` and checks again where its current script is. A script in a site's own `tmp` or `.config` directory, or one whose full path CSM cannot tell, never leads to a stop.
 
 ### Reverse shells
 

@@ -55,6 +55,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Bulk whitelisting and undo report addresses they skip because a block, allow rule or threat record changed.
 - A client that sends a Verified Bots save or a firewall change with rollback timer slowly no longer holds up other settings saves.
 - Special files inside a phishing directory no longer stop its quarantine.
+- CSM now also reports and stops PHP scripts in system temporary directories that are reached through a link or have a long path.
 
 ### Changed
 
@@ -277,6 +278,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - The incident panel shows why an incident did not load, and says it was not found only when the server no longer has it.
 - A setting missing from a section written on one line in csm.yaml can now be saved, and the line keeps its other values and comments.
 - The fix for a phishing directory now moves it to quarantine when CSM runs as a service, and the directory can be restored.
+- PHP scripts in a site's own `tmp` or `.config` directory are now reported for review, and automatic process termination leaves them running.
 
 ## [4.24.0] - 2026-12-26
 

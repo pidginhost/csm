@@ -1,0 +1,416 @@
+package checks
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/platform"
+)
+
+// phpWorker is one lsphp process over the real filesystem.
+type phpWorker struct {
+	realOS
+	cmdline   string
+	cwd, root string
+	argSize   int
+	environ   string
+	uid       int
+	denied    string // A /proc file that cannot be read.
+}
+
+func (w phpWorker) ReadDir(name string) ([]os.DirEntry, error) {
+	if name == "/proc" {
+		return procDir("700")(name)
+	}
+	return w.realOS.ReadDir(name)
+}
+
+func (w phpWorker) ReadFile(name string) ([]byte, error) {
+	switch name {
+	case w.denied:
+		return nil, os.ErrPermission
+	case "/proc/700/cmdline":
+		return []byte(w.cmdline), nil
+	case "/proc/700/status":
+		uid := strconv.Itoa(cmp.Or(w.uid, phpWorkerUID()))
+		return []byte("Name:\tlsphp\nUid:\t" + strings.Join([]string{uid, uid, uid, uid}, "\t") + "\n"), nil
+	case "/proc/700/stat":
+		return []byte("700 (a) b) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 0 0 0 0 1" + strings.Repeat(" 0", 25) + " 4096 " + strconv.Itoa(4096+w.argSize) + " 0 0 0"), nil
+	case "/proc/700/environ":
+		return []byte(w.environ), nil
+	}
+	return w.realOS.ReadFile(name)
+}
+
+func (w phpWorker) Readlink(name string) (string, error) {
+	switch name {
+	case w.denied:
+		return "", os.ErrPermission
+	case "/proc/700/exe":
+		return lsphpPath, nil
+	case "/proc/700/cwd":
+		if w.cwd == "" {
+			return "", os.ErrPermission
+		}
+		return w.cwd, nil
+	case "/proc/700/root":
+		return filepath.Join("/", w.root), nil
+	}
+	return w.realOS.Readlink(name)
+}
+
+func (w phpWorker) inCwd(name string) string {
+	if rest, ok := strings.CutPrefix(name, "/proc/700/cwd"); ok && w.cwd != "" {
+		return w.cwd + rest
+	}
+	return name
+}
+
+func (w phpWorker) Open(name string) (*os.File, error)     { return w.realOS.Open(w.inCwd(name)) }
+func (w phpWorker) Lstat(name string) (os.FileInfo, error) { return w.realOS.Lstat(w.inCwd(name)) }
+
+// phpWorkerUID is not root, which is never stopped.
+func phpWorkerUID() int {
+	if uid := os.Getuid(); uid != 0 {
+		return uid
+	}
+	return 1001
+}
+
+// lsphpTitleOf is the title LiteSpeed's PHP gives itself for a script.
+func lsphpTitleOf(script string) string {
+	return "lsphp:" + script[max(0, len(script)-lsphpTitlePath):] + "\x00"
+}
+
+// phpHost has one site, a private temp directory of the account and a stand-in
+// for the shared /tmp.
+type phpHost struct {
+	home, site, tmp string
+	cfg             *config.Config
+}
+
+func newPHPHost(t *testing.T) phpHost {
+	t.Helper()
+	withInventoryPanel(t, platform.PanelCPanel)
+	// The usual test directory is below /tmp, which is what is judged here.
+	base, err := os.MkdirTemp(".", "php-script-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	if base, err = filepath.Abs(base); err == nil {
+		base, err = filepath.EvalSymlinks(base)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := phpHost{home: filepath.Join(base, "home/alice"), tmp: filepath.Join(base, "tmp")}
+	h.site = filepath.Join(h.home, "public_html")
+	withAccountRoots(t, filepath.Dir(h.home))
+	t.Cleanup(SetUserdataDomainsPathForTest(filepath.Join(base, "no-domain-map")))
+	long := strings.Repeat("d", 60)
+	for _, dir := range []string{
+		h.tmp, filepath.Join(h.tmp, long), filepath.Join(h.home, "tmp"), filepath.Join(h.home, ".config/htop"),
+		filepath.Join(h.site, "tmp"), filepath.Join(h.site, ".config"), filepath.Join(h.site, long, "tmp"),
+		filepath.Join(h.site, "wp-content/uploads/2026"),
+	} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chown(h.site, phpWorkerUID(), -1); err != nil {
+		t.Fatal(err)
+	}
+	old := quarantineExtraRoots
+	quarantineExtraRoots = []string{h.tmp, "/tmp"}
+	t.Cleanup(func() { quarantineExtraRoots = old })
+	h.cfg = &config.Config{AccountRoots: []string{h.site}}
+	h.cfg.AutoResponse.Enabled, h.cfg.AutoResponse.KillProcesses = true, true
+	return h
+}
+
+// phpOutcome returns the severity the scan reports, or -1, and whether the
+// check before the signal agrees to stop the process. That check sees a
+// Critical finding even when the scan did not make one: a worker can change
+// its script in between.
+func phpOutcome(t *testing.T, h phpHost, w phpWorker) (severity int, stopped bool) {
+	t.Helper()
+	withMockOS(t, w)
+	findings := CheckPHPProcesses(context.Background(), h.cfg, nil)
+	severity = -1
+	if len(findings) > 1 {
+		t.Fatalf("findings = %+v", findings)
+	}
+	if len(findings) == 1 {
+		severity = int(findings[0].Severity)
+	}
+	calls := withSimulatedProcessSignal(t)
+	critical := []alert.Finding{{Severity: alert.Critical, Check: "php_suspicious_execution", PID: 700, Timestamp: time.Now()}}
+	AutoKillProcesses(context.Background(), h.cfg, critical)
+	return severity, slices.Equal(calls.signaled, []int{700})
+}
+
+func TestPHPProcessJudgesWhereTheScriptIs(t *testing.T) {
+	h := newPHPHost(t)
+	long := strings.Repeat("d", 60)
+	longName := strings.Repeat("n", 60) + ".php"
+	write := func(path string) string {
+		t.Helper()
+		if err := errors.Join(os.WriteFile(path, []byte("<?php"), 0o644), os.Chown(path, phpWorkerUID(), -1)); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	link := func(target, path string) string {
+		t.Helper()
+		if err := os.Symlink(target, path); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	write(filepath.Join(h.tmp, longName))
+	write(filepath.Join(h.tmp, long, "x.php"))
+	write(filepath.Join(h.site, long, "tmp/x.php"))
+	siteTmp := write(filepath.Join(h.site, "tmp/task.php"))
+	link(h.home, filepath.Join(filepath.Dir(h.home), "alias"))
+	const none = -1
+	high, critical := int(alert.High), int(alert.Critical)
+
+	for _, tc := range []struct {
+		name     string
+		script   string // Shown whole, as on a command line.
+		title    string // The process title, when it differs from that.
+		cwd      string
+		argSize  int // Size of the original command line, when it matters.
+		environ  string
+		severity int
+		stopped  bool
+	}{
+		{name: "tmp of a site", script: siteTmp, severity: high},
+		{name: "hidden directory of a site", script: filepath.Join(h.site, ".config/run.php"), severity: high},
+		{name: "tmp of a site through a linked home", script: filepath.Join(filepath.Dir(h.home), "alias/public_html/tmp/task.php"), severity: high},
+		{name: "ordinary script", script: filepath.Join(h.site, "index.php"), severity: none},
+
+		{name: "system temp", script: write(filepath.Join(h.tmp, "evil.php")), severity: critical, stopped: true},
+		{name: "system temp, deleted script", script: filepath.Join(h.tmp, "gone.php"), severity: critical, stopped: true},
+		{name: "system temp through a link in the site", script: link(filepath.Join(h.tmp, "evil.php"), filepath.Join(h.site, "ok.php")), severity: critical, stopped: true},
+		{name: "system temp through a dangling link", script: link(filepath.Join(h.tmp, "gone.php"), filepath.Join(h.site, "ok2.php")), severity: critical, stopped: true},
+		{name: "link in system temp to a site", script: link(siteTmp, filepath.Join(h.tmp, "in.php")), severity: critical, stopped: true},
+		{name: "relative name in system temp", script: "evil.php", cwd: h.tmp, severity: critical, stopped: true},
+		{name: "uploads", script: write(filepath.Join(h.site, "wp-content/uploads/2026/up.php")), severity: critical, stopped: true},
+		{name: "temp of the account, outside its site", script: write(filepath.Join(h.home, "tmp/x.php")), severity: critical, stopped: true},
+		{name: "hidden directory of the account", script: write(filepath.Join(h.home, ".config/htop/x.php")), severity: critical, stopped: true},
+		{name: "hidden directory through a link in the site", script: link(filepath.Join(h.home, ".config/htop/x.php"), filepath.Join(h.site, "ok3.php")), severity: high},
+
+		{name: "cut title, site", title: lsphpTitleOf(filepath.Join(h.site, long, "tmp/x.php")), cwd: filepath.Join(h.site, long, "tmp"), severity: high},
+		{name: "cut title, word visible, site", title: "lsphp:" + "/tmp/" + strings.Repeat("e", 36) + ".php\x00", cwd: filepath.Join(h.site, "tmp"), severity: high},
+		{name: "cut title, script changed directory", title: "lsphp:" + "l/tmp/" + strings.Repeat("e", 35) + ".php\x00", cwd: "/", severity: high},
+		{name: "cut title, no working directory", title: "lsphp:" + "l/tmp/" + strings.Repeat("e", 35) + ".php\x00", severity: high},
+		{name: "cut title, system temp directory", title: lsphpTitleOf(filepath.Join(h.tmp, long, "x.php")), cwd: filepath.Join(h.tmp, long), severity: critical, stopped: true},
+		{name: "cut title, removed directory", title: lsphpTitleOf(filepath.Join(h.tmp, long, "x.php")), cwd: filepath.Join(h.tmp, long) + " (deleted)", severity: high},
+		{name: "cut title, long name in system temp", title: lsphpTitleOf(filepath.Join(h.tmp, longName)), cwd: h.tmp, severity: critical, stopped: true},
+		{name: "cut title, linked directory in system temp", title: lsphpTitleOf(filepath.Join(link(filepath.Join(h.tmp, long), filepath.Join(h.site, "ln")), "x.php")), cwd: filepath.Join(h.tmp, long), severity: critical, stopped: true},
+		{name: "cut title, deleted script behind a link", title: lsphpTitleOf(link(filepath.Join(h.tmp, "gone.php"), filepath.Join(h.site, "ok4.php"))), cwd: "/", severity: critical, stopped: true},
+		{name: "cut title, site script changed directory", title: lsphpTitleOf(siteTmp), cwd: h.tmp, severity: high},
+		{name: "cut title, uploads script changed directory", title: lsphpTitleOf(write(filepath.Join(h.site, "wp-content/uploads/2026/m.php"))), cwd: "/", severity: critical, stopped: true},
+		{name: "cut title, deleted long name in system temp", title: lsphpTitleOf(filepath.Join(h.tmp, "z"+strings.Repeat("y", 60)+".php")), cwd: h.tmp, severity: high},
+		{name: "cut title, site script working in system temp", title: lsphpTitleOf(filepath.Join(h.site, long, "index.php")), cwd: h.tmp, severity: none},
+
+		// Newer LiteSpeed builds keep no more than the original command line
+		// had room for, so a short title can be cut as well.
+		{name: "short title with room left", title: "lsphp:/tmp/e.php\x00\x00\x00\x00", cwd: "/", argSize: 20, severity: critical, stopped: true},
+		{name: "short title without room", title: "lsphp:/tmp/e.php\x00", cwd: "/", argSize: 17, severity: high},
+		{name: "short title, other length set", title: "lsphp:/tmp/e.php\x00\x00\x00\x00", cwd: "/", argSize: 20, environ: "A=b\x00LSAPI_MAX_CMD_SCRIPT_PATH_LEN=11\x00", severity: high},
+		{name: "short title without room, site", title: "lsphp:/tmp/x.php\x00", cwd: filepath.Join(h.site, long, "tmp"), argSize: 17, severity: high},
+		{name: "short title without room, site script working in system temp", title: "lsphp:tmp/task.php\x00", cwd: h.tmp, argSize: 19, severity: high},
+		{name: "short title without room, site script", title: "lsphp:dd/index.php\x00", cwd: h.tmp, argSize: 19, severity: none},
+		{name: "short title without room, system temp", title: "lsphp:/x.php\x00", cwd: filepath.Join(h.tmp, long), argSize: 13, severity: critical, stopped: true},
+
+		{name: "older title behind the current one", title: "lsphp:/srv/a.php\x00/tmp/old.php\x00", cwd: "/srv", severity: none},
+		{name: "argument of a site script", title: "lsphp\x00" + filepath.Join(h.site, "cron.php") + "\x00" + filepath.Join(h.tmp, "out") + "\x00", severity: none},
+		{name: "settings file of a site script", title: "lsphp\x00-c\x00" + filepath.Join(h.tmp, "php.ini") + "\x00-q\x00" + filepath.Join(h.site, "cron.php") + "\x00", severity: none},
+		{name: "title without an end", title: "lsphp\x00" + filepath.Join(h.tmp, "evil.php"), cwd: "/", severity: high},
+		{name: "idle worker", title: "lsphp" + strings.Repeat("\x00", 50), cwd: h.tmp, severity: none},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			title := tc.title
+			if title == "" {
+				title = "lsphp\x00" + tc.script + "\x00"
+			}
+			severity, stopped := phpOutcome(t, h, phpWorker{cmdline: title, cwd: tc.cwd, argSize: tc.argSize, environ: tc.environ})
+			if severity != tc.severity || stopped != tc.stopped {
+				t.Errorf("severity = %d, stopped = %v; want %d, %v (title %q)", severity, stopped, tc.severity, tc.stopped, title)
+			}
+		})
+	}
+}
+
+// Without these reads CSM cannot tell where the script is.
+func TestPHPProcessUnreadableLocation(t *testing.T) {
+	h := newPHPHost(t)
+	for _, tc := range []struct {
+		denied, title string
+		severity      int
+	}{
+		{"/proc/700/cwd", lsphpTitleOf(filepath.Join(h.site, "index.php")), -1},
+		{"/proc/700/root", lsphpTitleOf(filepath.Join(h.site, "index.php")), -1},
+		{"/proc/700/stat", "lsphp:/tmp/e.php\x00\x00", int(alert.High)},
+		{"/proc/700/environ", "lsphp:/tmp/e.php\x00\x00", int(alert.High)},
+	} {
+		w := phpWorker{cmdline: tc.title, cwd: "/", argSize: 18}
+		if severity, stopped := phpOutcome(t, h, w); tc.severity == int(alert.High) && (severity != int(alert.Critical) || !stopped) {
+			t.Fatalf("%s: fixture is not stopped when readable: %d", tc.denied, severity)
+		}
+		w.denied = tc.denied
+		withMockOS(t, w)
+		ctx, collector := withIncompleteCheckCollector(context.Background())
+		severity := -1
+		for _, f := range CheckPHPProcesses(ctx, h.cfg, nil) {
+			severity = int(f.Severity)
+		}
+		if severity != tc.severity || !collector.hasFailed("php_processes") {
+			t.Errorf("%s: severity = %d, want %d; incomplete = %v, want true", tc.denied, severity, tc.severity, collector.hasFailed("php_processes"))
+		}
+	}
+}
+
+// Another account must not get a worker stopped with a link of its own that
+// ends like the script of that worker.
+func TestPHPProcessIgnoresLinksOfOtherSites(t *testing.T) {
+	h := newPHPHost(t)
+	other := filepath.Join(filepath.Dir(h.home), "bob/public_html")
+	victim := filepath.Join(h.site, strings.Repeat("d", 60), "public_html/x.php")
+	target := filepath.Join(h.tmp, "x.php")
+	if err := errors.Join(os.MkdirAll(other, 0o755), os.WriteFile(target, nil, 0o644), os.Symlink(target, filepath.Join(other, "x.php"))); err != nil {
+		t.Fatal(err)
+	}
+	h.cfg.AccountRoots = append(h.cfg.AccountRoots, other)
+	title := "lsphp:public_html/x.php\x00"
+	if !strings.HasSuffix(victim+"\x00", strings.TrimPrefix(title, "lsphp:")) {
+		t.Fatal("fixture title does not end like the script")
+	}
+	w := phpWorker{cmdline: title, cwd: "/", argSize: len(title), uid: phpWorkerUID() + 1}
+	if severity, stopped := phpOutcome(t, h, w); severity != -1 || stopped {
+		t.Errorf("severity = %d, stopped = %v", severity, stopped)
+	}
+	// Two sites of one account that fit leave the script unknown as well.
+	if err := os.WriteFile(filepath.Join(h.site, "x.php"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{h.site, other} {
+		if err := os.Chown(dir, phpWorkerUID(), -1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.uid = 0
+	if severity, stopped := phpOutcome(t, h, w); severity != -1 || stopped {
+		t.Errorf("two sites: severity = %d, stopped = %v", severity, stopped)
+	}
+}
+
+// Anybody can put a file into a shared temporary directory. One that belongs to
+// another account does not confirm what a worker runs.
+func TestPHPProcessIgnoresPlantedNames(t *testing.T) {
+	h := newPHPHost(t)
+	path := filepath.Join(h.tmp, "planted.php")
+	if err := errors.Join(os.WriteFile(path, nil, 0o644), os.Chown(path, phpWorkerUID(), -1)); err != nil {
+		t.Fatal(err)
+	}
+	title := "lsphp:tmp/planted.php\x00"
+	for uid, want := range map[int]bool{phpWorkerUID(): true, phpWorkerUID() + 1: false} {
+		severity, stopped := phpOutcome(t, h, phpWorker{cmdline: title, cwd: h.tmp, argSize: len(title), uid: uid})
+		if (severity == int(alert.Critical)) != want || stopped != want {
+			t.Errorf("uid %d: severity = %d, stopped = %v, want stopped %v", uid, severity, stopped, want)
+		}
+	}
+}
+
+// Sites come from the domain map of the panel or from discovery, too.
+func TestPHPProcessFindsTheSite(t *testing.T) {
+	for _, panel := range []platform.Panel{platform.PanelCPanel, platform.PanelNone} {
+		t.Run(string(panel), func(t *testing.T) {
+			h := newPHPHost(t)
+			site := h.site
+			if panel == platform.PanelCPanel {
+				site = filepath.Join(h.home, "tmp/shop")
+				domains := filepath.Join(t.TempDir(), "domains")
+				if err := errors.Join(os.MkdirAll(site, 0o755), os.WriteFile(domains, []byte("shop.example.com: alice==root==addon==example.com=="+site+"==192.0.2.10:80==\n"), 0o600)); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(SetUserdataDomainsPathForTest(domains))
+			} else {
+				withInventoryPanel(t, panel)
+			}
+			for script, want := range map[string]bool{
+				filepath.Join(site, "tmp/x.php"):   false,
+				filepath.Join(h.home, "tmp/x.php"): true,
+			} {
+				severity, stopped := phpOutcome(t, h, phpWorker{cmdline: "lsphp\x00" + script + "\x00"})
+				if (severity == int(alert.Critical)) != want || stopped != want || severity == -1 {
+					t.Errorf("%s: severity = %d, stopped = %v, want stopped %v", script, severity, stopped, want)
+				}
+			}
+		})
+	}
+}
+
+// Without the full list of sites, a tmp directory can belong to one of them.
+func TestPHPProcessUnknownSites(t *testing.T) {
+	h := newPHPHost(t)
+	h.cfg.AccountRoots = []string{filepath.Join(h.home, "public_[html")}
+	for script, want := range map[string]bool{
+		filepath.Join(h.home, "tmp/x.php"): false,
+		filepath.Join(h.tmp, "x.php"):      true,
+	} {
+		severity, stopped := phpOutcome(t, h, phpWorker{cmdline: "lsphp\x00" + script + "\x00"})
+		if severity == -1 || (severity == int(alert.Critical)) != want || stopped != want {
+			t.Errorf("%s: severity = %d, stopped = %v, want stopped %v", script, severity, stopped, want)
+		}
+	}
+}
+
+// A cage gives the process its own root, and the kernel names the working
+// directory from the root of the host.
+func TestPHPProcessInACage(t *testing.T) {
+	h := newPHPHost(t)
+	cage := filepath.Join(filepath.Dir(filepath.Dir(h.home)), "cage")
+	for dir, want := range map[string]bool{
+		filepath.Join(h.tmp, strings.Repeat("d", 60)):         true,
+		filepath.Join(h.site, strings.Repeat("d", 60), "tmp"): false,
+	} {
+		script := dir + "/caged.php"
+		if err := errors.Join(
+			os.MkdirAll(cage+dir, 0o755), os.WriteFile(cage+script, nil, 0o644), os.Chown(cage+script, phpWorkerUID(), -1),
+		); err != nil {
+			t.Fatal(err)
+		}
+		severity, stopped := phpOutcome(t, h, phpWorker{cmdline: lsphpTitleOf(script), cwd: cage + dir, root: cage})
+		if severity == -1 || (severity == int(alert.Critical)) != want || stopped != want {
+			t.Errorf("%s: severity = %d, stopped = %v, want stopped %v", script, severity, stopped, want)
+		}
+	}
+}
+
+func TestPHPProcessNamesTheResolvedScript(t *testing.T) {
+	h := newPHPHost(t)
+	link := filepath.Join(h.site, "ok.php")
+	target := filepath.Join(h.tmp, "evil.php")
+	if err := errors.Join(os.WriteFile(target, nil, 0o644), os.Symlink(target, link)); err != nil {
+		t.Fatal(err)
+	}
+	withMockOS(t, phpWorker{cmdline: "lsphp\x00" + link + "\x00"})
+	findings := CheckPHPProcesses(context.Background(), h.cfg, nil)
+	if len(findings) != 1 || !strings.Contains(findings[0].Details, "\nScript: "+target) {
+		t.Fatalf("findings = %+v", findings)
+	}
+}

@@ -36,7 +36,7 @@ If the mail queue cannot be read, CSM keeps the last buildup alert and shows onl
 | `detached_web_process_respawn` | A shell from `detached_web_process` came back after CSM stopped it. See [Shells that come back](#shells-that-come-back). |
 | `docroot_binary_exec` | A non-root program running from a document root. See [Programs running from a document root](#programs-running-from-a-document-root). |
 | `java_spawned_shell` | A Java process started a shell, downloader or network tool. A shell is a Warning; a downloader, network tool, reverse shell or exploit payload is High. See [Shells started by Java](#shells-started-by-java). |
-| `php_processes` | `lsphp` processes whose command line contains `/tmp/`, `/dev/shm/`, `/.config/` or `/wp-content/uploads/`. Critical. |
+| `php_processes` | `lsphp` processes that run a script from a system temporary directory, a WordPress uploads directory, or a `tmp` or `.config` directory. Critical, or High for a site's own `tmp` or `.config` directory. See [PHP scripts in unusual directories](#php-scripts-in-unusual-directories). |
 | `shadow_changes` | /etc/shadow modification outside maintenance windows |
 | `uid0_accounts` | Unauthorized root (UID 0) accounts |
 | `kernel_modules` | Kernel module loading (post-baseline). High, with two Warning cases. See [Kernel module severity](#kernel-module-severity). |
@@ -87,6 +87,23 @@ If the kernel cannot print an executable path because it is too long, CSM still 
 Scripts are not programs here, because their interpreter lives outside the document root.
 
 Starts that arrive faster than the live monitor can inspect them are counted in the `bpf.execution.docroot` queue health row. [How program verdicts are cached](#how-program-verdicts-are-cached) has the remaining rules.
+
+### PHP scripts in unusual directories
+
+`php_processes` finds the script each `lsphp` process runs, follows links to it, and reports `php_suspicious_execution` by where the script is.
+
+| Script location | Severity | Stopped with **Kill processes** on |
+|-----------------|----------|------------------------------------|
+| `/tmp`, `/var/tmp` or `/dev/shm`, also through a link in a site | Critical | Yes |
+| A WordPress uploads directory | Critical | Yes |
+| A `tmp` or `.config` directory outside every site, such as `~/.config` | Critical | Yes |
+| A `tmp` or `.config` directory inside a site, or reached through a link in a site | High | No |
+| A `tmp` or `.config` directory while CSM cannot list all sites | High | No |
+| Unknown, but what is known points to one of these places | High | No |
+
+LiteSpeed shows only the end of a long script path. CSM completes it from the working directory of the process or from the sites of the account. Without either, it does not know the location.
+
+[Process termination](auto-response.md#process-termination) lists the programs that are never stopped, such as the `lsphp` of cPanel EasyApache.
 
 ### Shells started by Java
 

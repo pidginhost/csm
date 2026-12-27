@@ -425,26 +425,15 @@ func procParentComm(status []byte) string {
 	return ""
 }
 
-func suspiciousPHPPath(cmdline []byte) string {
-	title := string(cmdline)
-	if strings.Contains(title, "lsphp") {
-		for _, path := range []string{"/tmp/", "/dev/shm/", "/wp-content/uploads/", "/.config/"} {
-			if strings.Contains(title, path) {
-				return path
-			}
-		}
-	}
-	return ""
-}
-
 func isLSPHP(exe string) bool {
 	return strings.HasPrefix(filepath.Base(exe), "lsphp")
 }
 
 // CheckPHPProcesses inspects running lsphp processes to detect active
 // webshell execution.
-func CheckPHPProcesses(ctx context.Context, _ *config.Config, _ *state.Store) []alert.Finding {
+func CheckPHPProcesses(ctx context.Context, cfg *config.Config, _ *state.Store) []alert.Finding {
 	var findings []alert.Finding
+	scripts := newPHPScripts(ctx, cfg)
 
 	for _, pid := range processIDs(ctx, "php_processes") {
 		pidInt, _ := strconv.Atoi(pid)
@@ -453,8 +442,11 @@ func CheckPHPProcesses(ctx context.Context, _ *config.Config, _ *state.Store) []
 		if !ok {
 			continue
 		}
-		sus := suspiciousPHPPath(cmdline)
-		if sus == "" {
+		if !strings.Contains(string(cmdline), "lsphp") {
+			continue
+		}
+		risk := scripts.judge(pid, cmdline)
+		if risk == nil {
 			continue
 		}
 		// A process may already be gone. Keep its observation but
@@ -483,11 +475,19 @@ func CheckPHPProcesses(ctx context.Context, _ *config.Config, _ *state.Store) []
 			}
 		}
 
+		message := "PHP executing from suspicious path: " + risk.place
+		if risk.severity != alert.Critical {
+			message = "PHP script to review, running from " + risk.place
+		}
+		details := fmt.Sprintf("PID: %s, UID: %s, cmdline: %s", pid, uidText, safeCmdStr)
+		if risk.path != "" && !strings.Contains(string(cmdline), risk.path) {
+			details += "\nScript: " + redactProcCommandLine([]byte(risk.path))
+		}
 		findings = append(findings, alert.Finding{
-			Severity: alert.Critical,
+			Severity: risk.severity,
 			Check:    "php_suspicious_execution",
-			Message:  fmt.Sprintf("PHP executing from suspicious path: %s", sus),
-			Details:  fmt.Sprintf("PID: %s, UID: %s, cmdline: %s", pid, uidText, safeCmdStr),
+			Message:  message,
+			Details:  details,
 			PID:      pidInt,
 			Process:  proc,
 		})

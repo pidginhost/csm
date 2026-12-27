@@ -1,0 +1,331 @@
+package checks
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/config"
+)
+
+const (
+	// LiteSpeed's PHP shows only the end of a long script path in its process
+	// title. Some builds keep 44 bytes, some 45.
+	lsphpTitlePath = 44
+	// lsphpTitleNames bounds the search for a file name the title cut off.
+	lsphpTitleNames = 100_000
+)
+
+// phpScriptRisk is a script that runs from a place PHP should not run from.
+type phpScriptRisk struct {
+	severity alert.Severity
+	place    string
+	path     string // Empty when the title does not tell the whole path.
+}
+
+// phpScripts judges where the scripts of PHP workers are. It lists the sites
+// of the host once, and only when a script needs them.
+type phpScripts struct {
+	ctx context.Context
+	// sites holds every known site. known reports that no site is missing.
+	sites func() (sites *DocrootIndex, known bool)
+}
+
+func newPHPScripts(ctx context.Context, cfg *config.Config) *phpScripts {
+	return &phpScripts{ctx: ctx, sites: sync.OnceValues(func() (*DocrootIndex, bool) {
+		roots, unread, complete := validatedDocrootSet(ctx, cfg)
+		paths := unread
+		for _, root := range roots {
+			paths = append(paths, root.path)
+		}
+		for _, path := range paths {
+			paths = append(paths, followScriptPath(path))
+		}
+		return NewDocrootIndex(paths), complete
+	})}
+}
+
+// judge returns nil for a script in an ordinary place. Only a Critical risk
+// is evidence enough to stop the process.
+func (p *phpScripts) judge(pid string, cmdline []byte) *phpScriptRisk {
+	script := phpProcessScript(p.ctx, pid, cmdline)
+	if script.name == "" {
+		return nil
+	}
+	path := script.path(p.ctx, pid)
+	if path == "" {
+		path = p.pathBelowSite(pid, script)
+	}
+	if path == "" {
+		return script.unknownRisk(p.ctx, pid)
+	}
+	// A link can lead out of a site, and a script can be deleted while it
+	// runs, so the name and what it leads to both count.
+	named, real := filepath.Clean(path), followScriptPath(path)
+	for _, path := range []string{named, real} {
+		if dir := systemTempDir(path); dir != "" {
+			return &phpScriptRisk{alert.Critical, dir + "/", real}
+		}
+	}
+	for _, place := range []string{"/wp-content/uploads/", "/tmp/", "/.config/"} {
+		if !strings.Contains(named, place) && !strings.Contains(real, place) {
+			continue
+		}
+		if place != "/wp-content/uploads/" {
+			// A site can have such a directory of its own.
+			sites, known := p.sites()
+			if !known || sites.Lookup(named) != "" || sites.Lookup(real) != "" {
+				return &phpScriptRisk{alert.High, place, real}
+			}
+		}
+		return &phpScriptRisk{alert.Critical, place, real}
+	}
+	return nil
+}
+
+// pathBelowSite completes the name of a worker's script with the site it can
+// belong to: the script can have moved away from its directory, or a linked
+// directory has another name. Only sites of the worker's own account count. If
+// two scripts fit, the answer is "".
+func (p *phpScripts) pathBelowSite(pid string, script phpScript) string {
+	if !script.tail {
+		return ""
+	}
+	sites, _ := p.sites()
+	found := ""
+	for root := range sites.roots {
+		for i, c := range script.name {
+			if c != '/' || !strings.HasSuffix(root, script.name[:i]) {
+				continue
+			}
+			path := root + script.name[i:]
+			if _, err := osFS.Lstat(path); err != nil {
+				continue
+			}
+			info, err := osFS.Stat(root)
+			if err != nil || !processOwns(pid, info) {
+				continue
+			}
+			if found != "" && followScriptPath(found) != followScriptPath(path) {
+				return ""
+			}
+			found = path
+		}
+	}
+	return found
+}
+
+// phpScript is the script an lsphp process names.
+type phpScript struct {
+	name string
+	// whole is false when the name can lack its start or its end.
+	whole bool
+	// tail marks a name from the title of a worker, which can lack its start.
+	tail bool
+}
+
+// phpProcessScript reads the script from a command line. A worker puts it in
+// its title and can leave the end of an older title behind it. On the command
+// line it is the first argument that is no option.
+func phpProcessScript(ctx context.Context, pid string, cmdline []byte) phpScript {
+	args := strings.Split(string(cmdline), "\x00")
+	ended := len(args) - 1
+	if name, path, ok := strings.Cut(args[0], ":"); ok && isLSPHP(name) {
+		return phpScript{name: path, whole: ended > 0 && wholeLSPHPTitle(ctx, pid, args[0], path), tail: ended > 0}
+	}
+	for i := 1; i < len(args); i++ {
+		switch {
+		case strings.HasPrefix(args[i], "-b"), strings.HasPrefix(args[i], "-c"):
+			i++
+		case strings.HasPrefix(args[i], "-"):
+		default:
+			return phpScript{name: args[i], whole: i < ended}
+		}
+	}
+	return phpScript{}
+}
+
+// wholeLSPHPTitle reports whether a title had room for the full script path.
+func wholeLSPHPTitle(ctx context.Context, pid, title, path string) bool {
+	if !filepath.IsAbs(path) || len(path) >= lsphpTitlePath {
+		return false
+	}
+	stat, statOK := readPHPProcessFile(ctx, pid, "stat")
+	environ, environOK := readPHPProcessFile(ctx, pid, "environ")
+	// Newer builds also stop at the end of the original command line, so a
+	// title that fills it exactly can be cut. The administrator can set
+	// another length.
+	return statOK && environOK && procArgSize(stat) != uint64(len(title))+1 &&
+		!strings.Contains(string(environ), "LSAPI_MAX_CMD_SCRIPT_PATH_LEN=")
+}
+
+// readPHPProcessFile also succeeds for a process that has exited: what it was
+// running is still worth a finding, and nothing is left to stop.
+func readPHPProcessFile(ctx context.Context, pid, name string) ([]byte, bool) {
+	data, err := osFS.ReadFile(filepath.Join("/proc", pid, name))
+	if procReadFailed(err) {
+		markCheckIncomplete(ctx, "php_processes")
+		return nil, false
+	}
+	return data, true
+}
+
+// procArgSize returns the size of the memory the kernel reserved for the
+// command line, from /proc/<pid>/stat, or 0 when it does not tell.
+func procArgSize(stat []byte) uint64 {
+	const argStart, argEnd = 45, 46 // Counted from the state, the first field after the name.
+	fields := bytes.Fields(stat[bytes.LastIndexByte(stat, ')')+1:])
+	if len(fields) <= argEnd {
+		return 0
+	}
+	start, startErr := strconv.ParseUint(string(fields[argStart]), 10, 64)
+	end, endErr := strconv.ParseUint(string(fields[argEnd]), 10, 64)
+	if startErr != nil || endErr != nil || end < start {
+		return 0
+	}
+	return end - start
+}
+
+// path returns the absolute path of the script as the process sees it, or ""
+// when it is not certain.
+func (s phpScript) path(ctx context.Context, pid string) string {
+	if s.whole && filepath.IsAbs(s.name) {
+		return s.name
+	}
+	cwd := phpProcessCwd(ctx, pid)
+	if cwd == "" || !s.whole && !s.tail {
+		return ""
+	}
+	name := s.name
+	if s.tail {
+		// PHP works in the directory of the script while a worker runs it,
+		// unless the script moves away.
+		if name = s.nameIn(pid, cwd); name == "" {
+			return ""
+		}
+	}
+	if !scriptInCwd(pid, cwd, name) {
+		return ""
+	}
+	return cwd + "/" + name
+}
+
+// nameIn returns the file name of a script from the end of its path, or ""
+// when the script is not in cwd.
+func (s phpScript) nameIn(pid, cwd string) string {
+	if slash := strings.LastIndexByte(s.name, '/'); slash >= 0 {
+		if strings.HasSuffix(strings.TrimSuffix(cwd, "/")+s.name[slash:], s.name) {
+			return s.name[slash+1:]
+		}
+		return ""
+	}
+	dir, err := osFS.Open(filepath.Join("/proc", pid, "cwd"))
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = dir.Close() }()
+	for read := 0; read < lsphpTitleNames; {
+		names, err := dir.Readdirnames(1024)
+		for _, name := range names {
+			if strings.HasSuffix(name, s.name) && scriptInCwd(pid, cwd, name) {
+				return name
+			}
+		}
+		if err != nil {
+			return ""
+		}
+		read += len(names)
+	}
+	return ""
+}
+
+// unknownRisk covers a script whose directory is not certain. The visible part
+// can belong to a site, so it is only something to review.
+func (s phpScript) unknownRisk(ctx context.Context, pid string) *phpScriptRisk {
+	for _, place := range []string{"/tmp/", "/dev/shm/", "/wp-content/uploads/", "/.config/"} {
+		if strings.Contains(s.name, place) {
+			return &phpScriptRisk{severity: alert.High, place: place}
+		}
+	}
+	cwd := phpProcessCwd(ctx, pid)
+	dir := systemTempDir(cwd)
+	if !s.tail || dir == "" {
+		return nil
+	}
+	// A deleted script is no longer there to confirm it.
+	slash := strings.LastIndexByte(s.name, '/')
+	if slash < 0 || strings.HasSuffix(cwd+s.name[slash:], s.name) || scriptInCwd(pid, cwd, s.name[slash+1:]) {
+		return &phpScriptRisk{severity: alert.High, place: dir + "/"}
+	}
+	return nil
+}
+
+// phpProcessCwd returns the working directory as the process names it, or "".
+// A process in a cage has its own root.
+func phpProcessCwd(ctx context.Context, pid string) string {
+	cwd, err := osFS.Readlink(filepath.Join("/proc", pid, "cwd"))
+	root, rootErr := osFS.Readlink(filepath.Join("/proc", pid, "root"))
+	if procReadFailed(err) || procReadFailed(rootErr) {
+		markCheckIncomplete(ctx, "php_processes")
+		return ""
+	}
+	if !filepath.IsAbs(cwd) {
+		return ""
+	}
+	cwd = strings.TrimSuffix(cwd, " (deleted)")
+	if root != "" && root != "/" && isPathWithinOrEqual(cwd, root) {
+		return filepath.Join("/", strings.TrimPrefix(cwd, root))
+	}
+	return cwd
+}
+
+// scriptInCwd reports whether the working directory of the process has the
+// script name. Anybody can put a file with that name in a shared temporary
+// directory, so there it must belong to the account of the process.
+func scriptInCwd(pid, cwd, name string) bool {
+	// Join would resolve a leading ".." before the kernel follows cwd.
+	info, err := osFS.Lstat("/proc/" + pid + "/cwd/" + name)
+	if err != nil || info.IsDir() {
+		return false
+	}
+	if systemTempDir(filepath.Join(cwd, name)) == "" {
+		return true
+	}
+	return processOwns(pid, info)
+}
+
+func processOwns(pid string, info os.FileInfo) bool {
+	uid, _, err := ownerFromInfo(info)
+	return err == nil && strconv.Itoa(uid) == getProcessUID(pid)
+}
+
+// followScriptPath resolves links as far as the path exists. The walk stops
+// at the first missing name with the links before it already followed, so a
+// deleted script still tells its directory.
+func followScriptPath(path string) string {
+	real, err := filepath.EvalSymlinks(path)
+	var missing *os.PathError
+	if errors.As(err, &missing) {
+		return missing.Path
+	}
+	if err != nil {
+		return path
+	}
+	return real
+}
+
+// systemTempDir returns the shared temporary directory path is in, or "".
+func systemTempDir(path string) string {
+	for _, dir := range quarantineExtraRoots {
+		if path != "" && (isPathWithinOrEqual(path, dir) || isPathWithinOrEqual(path, followScriptPath(dir))) {
+			return dir
+		}
+	}
+	return ""
+}
