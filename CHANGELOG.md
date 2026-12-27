@@ -18,6 +18,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM now finds hidden links anywhere in large WordPress posts and settings, not only near the start or end.
 - CSM now finds hidden links that involve domain names with underscores or unusual hyphens.
 - One unusual domain name on a server no longer stops the check for foreign WordPress site addresses on every account.
+- CSM now distinguishes similar WordPress host names across accounts and keeps earlier findings when it cannot verify domain ownership.
 - PHP Shield now blocks more kinds of small web shells under `wp-content`, including ones padded with filler.
 - With automatic process termination on, CSM now stops reverse shells that run through the system's own shell.
 - CSM now detects more forms of reverse shell scripts.

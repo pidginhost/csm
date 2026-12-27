@@ -158,8 +158,8 @@ func wpConfigOwners(installs []wpInstall) map[string]string {
 func parseWildcardUserdataDomainRootsChecked(content string) ([]vhost, bool) {
 	var out []vhost
 	complete := true
-	for _, line := range strings.Split(content, "\n") {
-		line = strings.TrimSpace(line)
+	for _, rawLine := range strings.Split(content, "\n") {
+		line := strings.TrimSpace(rawLine)
 		if !strings.HasPrefix(line, "*.") {
 			continue
 		}
@@ -169,6 +169,7 @@ func parseWildcardUserdataDomainRootsChecked(content string) ([]vhost, bool) {
 			continue
 		}
 		parsed[0].domain = "*." + parsed[0].domain
+		parsed[0].rawDomain = rawPanelDomain(rawLine)
 		out = append(out, parsed[0])
 	}
 	return out, complete
@@ -397,6 +398,10 @@ func CheckDatabaseContent(ctx context.Context, _ *config.Config, st *state.Store
 			reason = "posts_remaining"
 		case contentIncomplete.contains("db_content"):
 			reason = "incomplete_content"
+		case creds.docrootServed == servedByPanel && len(panelDomains[user]) > 0 && !domainOwnership.hasAccount(user):
+			// A successful database read cannot retire earlier findings
+			// when this account's site address was left unjudged.
+			reason = "incomplete_domains"
 		}
 		scopeComplete := reason == "" && !multisiteLimited
 		if prior, seen := completedScopes[scope]; seen {

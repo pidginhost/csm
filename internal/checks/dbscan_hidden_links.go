@@ -3,7 +3,7 @@ package checks
 import (
 	"fmt"
 	"math"
-	"net"
+	"net/netip"
 	"net/url"
 	"sort"
 	"strconv"
@@ -449,8 +449,8 @@ func registrableDomain(host string) string {
 	if host == "" {
 		return ""
 	}
-	if ip := net.ParseIP(host); ip != nil {
-		return ip.String()
+	if _, err := netip.ParseAddr(host); err == nil {
+		return host
 	}
 	domain, err := publicsuffix.EffectiveTLDPlusOne(host)
 	if err != nil {
@@ -460,13 +460,17 @@ func registrableDomain(host string) string {
 }
 
 func normalizeHost(host string) string {
-	host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
-	if host == "" {
-		return ""
-	}
-	if ip := net.ParseIP(host); ip != nil {
+	// Keep IPv4-mapped IPv6 literals distinct from IPv4. A zone is not
+	// part of a browser host.
+	if strings.Contains(host, ":") {
+		ip, err := netip.ParseAddr(host)
+		if err != nil || ip.Zone() != "" {
+			return ""
+		}
 		return ip.String()
 	}
+	// IDNA must see the original case. Simple lowercasing loses the
+	// combining dot in the mapping of U+0130.
 	return browserHostName(host)
 }
 

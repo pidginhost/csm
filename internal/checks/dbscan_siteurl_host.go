@@ -77,12 +77,23 @@ func foreignSiteURLDedupKey(user string, creds wpDBCreds, prefix string) string 
 	return fmt.Sprintf("wp-site:%x", digest[:12])
 }
 
+// Only a literal "*." in the panel map declares a wildcard. IDNA can
+// produce the same characters from an exact name.
+type panelDomainKey struct {
+	name     string
+	wildcard bool
+}
+
+func panelDomainIdentity(raw string) panelDomainKey {
+	name, wildcard := strings.CutPrefix(raw, "*.")
+	return panelDomainKey{normalizeHost(name), wildcard}
+}
+
 // panelDomainOwnership indexes the panel map in both directions. accounts holds
 // only those whose every domain could be read.
 type panelDomainOwnership struct {
-	owners    map[string]string
-	wildcards map[string]string
-	accounts  map[string]struct{}
+	owners   map[panelDomainKey]string
+	accounts map[string]struct{}
 }
 
 func newPanelDomainOwnership(panelDomains map[string][]string) *panelDomainOwnership {
@@ -90,35 +101,29 @@ func newPanelDomainOwnership(panelDomains map[string][]string) *panelDomainOwner
 		return nil
 	}
 	ownership := &panelDomainOwnership{
-		owners:    make(map[string]string),
-		wildcards: make(map[string]string),
-		accounts:  make(map[string]struct{}, len(panelDomains)),
+		owners:   make(map[panelDomainKey]string),
+		accounts: make(map[string]struct{}, len(panelDomains)),
 	}
 	for account, domains := range panelDomains {
 		complete := len(domains) > 0
 		for _, rawDomain := range domains {
-			wildcard := strings.HasPrefix(rawDomain, "*.")
-			domain := normalizeHost(strings.TrimPrefix(rawDomain, "*."))
-			if domain == "" {
+			domain := panelDomainIdentity(rawDomain)
+			if domain.name == "" {
 				// The unread name could be the one a site of this account
 				// uses. Its other names still bound what others own.
 				complete = false
 				continue
 			}
-			owners := ownership.owners
-			if wildcard {
-				owners = ownership.wildcards
-			}
-			if owner, exists := owners[domain]; exists && owner != account {
+			if owner, exists := ownership.owners[domain]; exists && owner != account {
 				return nil
 			}
-			owners[domain] = account
+			ownership.owners[domain] = account
 		}
 		if complete {
 			ownership.accounts[account] = struct{}{}
 		}
 	}
-	if len(ownership.owners) == 0 && len(ownership.wildcards) == 0 {
+	if len(ownership.owners) == 0 {
 		return nil
 	}
 	return ownership
@@ -142,7 +147,7 @@ func panelHostOwnedByAccount(ownership *panelDomainOwnership, account, host stri
 		return false
 	}
 	if net.ParseIP(host) != nil {
-		owner, exists := ownership.owners[host]
+		owner, exists := ownership.owners[panelDomainKey{name: host}]
 		return exists && owner == account
 	}
 	for domain, exact := host, true; ; exact = false {
@@ -151,13 +156,13 @@ func panelHostOwnedByAccount(ownership *panelDomainOwnership, account, host stri
 		// ancestor, its base must be an ownable domain: a malformed wildcard
 		// such as *.com must not claim every registrable name below it.
 		if !exact {
-			if owner, exists := ownership.wildcards[domain]; exists {
+			if owner, exists := ownership.owners[panelDomainKey{name: domain, wildcard: true}]; exists {
 				if panelDomainOwnsDescendants(domain) {
 					return owner == account
 				}
 			}
 		}
-		if owner, exists := ownership.owners[domain]; exists {
+		if owner, exists := ownership.owners[panelDomainKey{name: domain}]; exists {
 			// Exact names remain authoritative. An ancestor must itself be an
 			// ownable domain; a malformed "com" row cannot claim google.com.
 			if exact {

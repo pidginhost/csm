@@ -98,8 +98,8 @@ func wpInstalls(ctx context.Context, gapCheck string) []wpInstall {
 // wpInstallsWithDomains additionally returns the panel's account-to-domain map,
 // which the database scan needs for its tenant-boundary checks. The map is nil
 // when the panel's own map could not be parsed completely: a partial ownership
-// map turns a legitimate domain into a foreign-host finding. A name that parsed
-// but cannot be decoded stays in the map as written.
+// map turns a legitimate domain into a foreign-host finding. Preserve the
+// panel spelling so mapped characters cannot introduce wildcard syntax.
 func wpInstallsWithDomains(ctx context.Context, gapCheck string) ([]wpInstall, map[string][]string) {
 	d := lookupWPInstalls(ctx, "")
 	d.apply(ctx, gapCheck)
@@ -263,7 +263,7 @@ func discoverWPInstalls(ctx context.Context, account string) wpDiscovery {
 		if !domainMapComplete {
 			d.incomplete = true
 		}
-		domainOwners := make(map[string]string, len(vhosts))
+		domainOwners := make(map[panelDomainKey]string, len(vhosts))
 		for _, vh := range vhosts {
 			if ctx.Err() != nil {
 				return wpDiscovery{incomplete: true}
@@ -274,18 +274,13 @@ func discoverWPInstalls(ctx context.Context, account string) wpDiscovery {
 				domainMapComplete = false
 				continue
 			}
-			wildcard := strings.HasPrefix(vh.domain, "*.")
-			domain := normalizeHost(strings.TrimPrefix(vh.domain, "*."))
-			if domain == "" {
+			domainKey := panelDomainIdentity(vh.rawDomain)
+			if domainKey.name == "" {
 				// The row still maps its document root. Keep the name as
 				// written, so the ownership index knows whose list is short.
 				d.incomplete = true
-				panelDomains[vh.user] = append(panelDomains[vh.user], vh.domain)
+				panelDomains[vh.user] = append(panelDomains[vh.user], vh.rawDomain)
 			} else {
-				domainKey := domain
-				if wildcard {
-					domainKey = "*." + domain
-				}
 				owner, exists := domainOwners[domainKey]
 				if exists && owner != vh.user {
 					// The map is meant to have one authoritative owner per
@@ -295,7 +290,7 @@ func discoverWPInstalls(ctx context.Context, account string) wpDiscovery {
 					domainMapComplete = false
 				} else if !exists {
 					domainOwners[domainKey] = vh.user
-					panelDomains[vh.user] = append(panelDomains[vh.user], domainKey)
+					panelDomains[vh.user] = append(panelDomains[vh.user], vh.rawDomain)
 				}
 			}
 

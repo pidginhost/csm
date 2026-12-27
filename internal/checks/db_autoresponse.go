@@ -618,7 +618,7 @@ var browserHostProfile = idna.New(
 )
 
 // browserHostName returns the ASCII name a browser opens for host, without a
-// trailing dot, or "" for a name no browser accepts.
+// single trailing root dot, or "" for a name that cannot be decoded.
 func browserHostName(host string) string {
 	name, err := browserHostProfile.ToASCII(host)
 	if err != nil {
@@ -630,6 +630,11 @@ func browserHostName(host string) string {
 		if c <= ' ' || c == 0x7f || strings.ContainsRune(`#%/:<>?@[\]^|`, c) {
 			return ""
 		}
+	}
+	// Multiple dots carry empty labels. Repeated normalization must not
+	// turn such a name into a different host.
+	if strings.HasSuffix(name, "..") {
+		return name
 	}
 	return strings.TrimSuffix(name, ".")
 }
