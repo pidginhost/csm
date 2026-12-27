@@ -44,6 +44,52 @@ func alertsOn(t *testing.T, findings []alert.Finding) (out []alert.Finding) {
 	return out
 }
 
+// Successful requests an owner invents must not lower the error rate of a
+// scan that other logs show, whatever else its log holds.
+func TestForgedLogCannotDiluteSpreadScan(t *testing.T) {
+	const browser = "Mozilla/5.0"
+	for _, age := range []time.Duration{time.Minute, 7 * time.Minute} {
+		for name, tc := range map[string]struct {
+			found  [2]int // successes in the two logs of the attacked sites
+			errors int    // in each forged log
+			forged int
+			want   string
+		}{
+			"no forged log":         {want: " 30 of 30 "},
+			"successes only":        {forged: 1, want: " 30 of 30 "},
+			"one error":             {forged: 1, errors: 1, want: " 30 of 30 "},
+			"several logs":          {forged: 2, errors: 40, want: " 30 of 30 "},
+			"a site with hits":      {found: [2]int{0, 3}, want: " 30 of 33 "},
+			"a site of mostly hits": {found: [2]int{0, 60}},
+			"a crawler":             {forged: 5, errors: 1},
+		} {
+			t.Run(name+age.String(), func(t *testing.T) {
+				l := newAccountLogs(t)
+				var paths []string
+				for i, site := range []string{"a.example.net", "b.example.org"} {
+					paths = append(paths, l.write(site+"_log", 0o666,
+						append(l.lines(site, browser, 404, 15, age), l.lines("found", browser, 200, tc.found[i], age)...)...))
+				}
+				for i := range tc.forged {
+					paths = append(paths, l.write(fmt.Sprintf("evil%d.example.com_log", i), 0o666,
+						append(l.lines("a.example.net", browser, 404, tc.errors, age), l.lines("x", browser, 200, 90, age)...)...))
+				}
+				got := alertsOn(t, l.spread(paths...))
+				if tc.want == "" {
+					if len(got) != 0 {
+						t.Errorf("ordinary client reported: %+v", got)
+					}
+					return
+				}
+				if len(got) != 1 || got[0].Check != "http_scanner_profile" || !strings.Contains(got[0].Message, tc.want) ||
+					!strings.Contains(got[0].Details, "Sites: a.example.net, b.example.org\n") {
+					t.Errorf("alerts = %+v, want one scan with%q", got, tc.want)
+				}
+			})
+		}
+	}
+}
+
 // Whether a client claims to be a crawler decides only the name of a flood or
 // a scan. Lines an owner invents can change the name, not hide the attack.
 func TestForgedAgentsCannotHideSpreadAttack(t *testing.T) {

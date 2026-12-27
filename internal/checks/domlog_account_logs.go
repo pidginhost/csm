@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"net"
@@ -114,17 +115,13 @@ func (s *domlogStats) emitAccountLogs(cfg *config.Config) []alert.Finding {
 	}
 	spreads := make(map[string][]spread)
 	for _, kind := range spreadKinds {
-		type part struct {
-			*accountLog
-			n int
-		}
-		logs := make(map[string][]part)
+		logs := make(map[string][]spreadPart)
 		for _, key := range keys {
 			l := s.accountLogs[key]
 			counts := l.stats.counted(kind)
 			alone := s.newUnverified()
-			for ip := range counts {
-				alone.add(kind, l.stats, ip)
+			for ip, n := range counts {
+				alone.add(kind, ip, cfg, []spreadPart{{l, n}})
 			}
 			over := make(map[string]bool)
 			for _, f := range emitUnverified(alone, cfg) {
@@ -132,16 +129,14 @@ func (s *domlogStats) emitAccountLogs(cfg *config.Config) []alert.Finding {
 			}
 			for ip, n := range counts {
 				if !over[ip] {
-					logs[ip] = append(logs[ip], part{l, n})
+					logs[ip] = append(logs[ip], spreadPart{l, n})
 				}
 			}
 		}
 		total := s.newUnverified()
 		for ip, from := range logs {
 			if len(from) > 1 {
-				for _, l := range from {
-					total.add(kind, l.stats, ip)
-				}
+				logs[ip] = total.add(kind, ip, cfg, from)
 			}
 		}
 		seen := make(map[string]bool)
@@ -250,37 +245,50 @@ func (s *domlogStats) counted(kind string) map[string]int {
 		}
 		return out
 	}
-	maps.Copy(out, s.scannerErr)
+	// Logs without errors are listed too: they tell a visitor from a scanner.
+	for ip := range s.scannerReqs {
+		out[ip] = s.scannerErr[ip]
+	}
 	for _, w := range s.scannerWindows {
-		for ip, n := range w.scannerErr {
-			out[ip] += n
+		for ip := range w.scannerReqs {
+			out[ip] += w.scannerErr[ip]
 		}
 	}
 	return out
 }
 
-// add counts what o holds of one address toward kind, and nothing else.
-func (s *domlogStats) add(kind string, o *domlogStats, ip string) {
-	switch kind {
-	case "http_ua_spoof":
-		s.addTraffic(o, ip, false)
-	case "http_request_flood":
-		s.addTraffic(o, ip, true)
-	case "http_scanner_profile":
-		s.scannerWindow(0).addScan(o, ip)
-		for n, w := range o.scannerWindows {
-			s.scannerWindow(n).addScan(w, ip)
-		}
-	default:
-		s.counted(kind)[ip] += o.counted(kind)[ip]
-		s.observe(kind, ip, o.newest[kind][ip], true)
-		if kind == "wp_comment_flood" {
-			if s.commentSites == nil {
-				s.commentSites = make(map[string]map[string]struct{})
+// spreadPart is one log that counts toward an attack of one address, with
+// the number of its requests that do.
+type spreadPart struct {
+	*accountLog
+	n int
+}
+
+// add counts what from holds of one address toward kind, and nothing else. It
+// returns the logs it counted.
+func (s *domlogStats) add(kind, ip string, cfg *config.Config, from []spreadPart) []spreadPart {
+	if kind == "http_scanner_profile" {
+		return s.addScans(ip, cfg, from)
+	}
+	for _, l := range from {
+		o := l.stats
+		switch kind {
+		case "http_ua_spoof":
+			s.addTraffic(o, ip, false)
+		case "http_request_flood":
+			s.addTraffic(o, ip, true)
+		default:
+			s.counted(kind)[ip] += l.n
+			s.observe(kind, ip, o.newest[kind][ip], true)
+			if kind == "wp_comment_flood" {
+				if s.commentSites == nil {
+					s.commentSites = make(map[string]map[string]struct{})
+				}
+				copySet(s.commentSites, o.commentSites, ip)
 			}
-			copySet(s.commentSites, o.commentSites, ip)
 		}
 	}
+	return from
 }
 
 // addTraffic adds the requests of o and where they went. Those of crawlers
@@ -303,19 +311,80 @@ func (s *domlogStats) addTraffic(o *domlogStats, ip string, pending bool) {
 	}
 }
 
-func (s *domlogStats) addScan(o *domlogStats, ip string) {
-	if o.scannerErr[ip] == 0 {
-		return
+// addScans adds, in each window, the owners whose logs have the highest error
+// rates while they keep the total at the limit. An owner at the limit by itself
+// always counts, so invented successful requests cannot hide what the logs of
+// others show. When most owners show an ordinary visitor, it is one.
+func (s *domlogStats) addScans(ip string, cfg *config.Config, from []spreadPart) []spreadPart {
+	type owner struct {
+		name       string
+		errs, reqs int
+		logs       []int
+		stats      []*domlogStats
 	}
-	s.addTraffic(o, ip, true)
-	s.scannerErr[ip] += o.scannerErr[ip]
-	s.scannerReqs[ip] += o.scannerReqs[ip]
-	copySet(s.scannerPaths, o.scannerPaths, ip)
-	if _, ok := s.scannerSamples[ip]; !ok {
-		s.scannerSamples[ip] = o.scannerSamples[ip]
+	windows := make(map[int]map[string]*owner)
+	collect := func(n, i int, o *domlogStats) {
+		if o.scannerReqs[ip] == 0 {
+			return
+		}
+		if windows[n] == nil {
+			windows[n] = make(map[string]*owner)
+		}
+		w := windows[n][from[i].writer]
+		if w == nil {
+			w = &owner{name: from[i].writer}
+			windows[n][from[i].writer] = w
+		}
+		w.errs, w.reqs = w.errs+o.scannerErr[ip], w.reqs+o.scannerReqs[ip]
+		w.logs, w.stats = append(w.logs, i), append(w.stats, o)
 	}
-	s.trackScannerTime(ip, o.scannerTimes[ip].first)
-	s.trackScannerTime(ip, o.scannerTimes[ip].last)
+	for i, l := range from {
+		// Window zero holds the current requests of an address reported before.
+		collect(0, i, l.stats)
+		for n, w := range l.stats.scannerWindows {
+			collect(n, i, w)
+		}
+	}
+	_, pct, _, _ := s.scannerThresholds(cfg)
+	counted := make(map[int]bool)
+	for n, byName := range windows {
+		owners := slices.SortedFunc(maps.Values(byName), func(a, b *owner) int {
+			return cmp.Or(b.errs*a.reqs-a.errs*b.reqs, strings.Compare(a.name, b.name))
+		})
+		var scanned []*owner
+		errs, reqs := 0, 0
+		for _, o := range owners {
+			if (errs+o.errs)*100 >= (reqs+o.reqs)*pct {
+				errs, reqs = errs+o.errs, reqs+o.reqs
+				scanned = append(scanned, o)
+			}
+		}
+		if len(scanned)*2 < len(owners) {
+			continue
+		}
+		w := s.scannerWindow(n)
+		for _, owner := range scanned {
+			for i, o := range owner.stats {
+				counted[owner.logs[i]] = counted[owner.logs[i]] || o.scannerErr[ip] > 0
+				w.addTraffic(o, ip, true)
+				w.scannerErr[ip] += o.scannerErr[ip]
+				w.scannerReqs[ip] += o.scannerReqs[ip]
+				copySet(w.scannerPaths, o.scannerPaths, ip)
+				if _, ok := w.scannerSamples[ip]; !ok && o.scannerErr[ip] > 0 {
+					w.scannerSamples[ip] = o.scannerSamples[ip]
+				}
+				w.trackScannerTime(ip, o.scannerTimes[ip].first)
+				w.trackScannerTime(ip, o.scannerTimes[ip].last)
+			}
+		}
+	}
+	var used []spreadPart
+	for i, l := range from {
+		if counted[i] {
+			used = append(used, l)
+		}
+	}
+	return used
 }
 
 func copySet(to, from map[string]map[string]struct{}, ip string) {
