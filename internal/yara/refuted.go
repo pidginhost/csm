@@ -27,6 +27,17 @@ const (
 	unitPrepare  = `(?:` + unitBin + `flock +-n +[\w./][\w./-]* +)?` + unitBin + `(?:mkdir|rmdir|rm|touch|chown|chgrp|chmod|test|\[|true|install +-d)`
 	// % is out because an instance name can hold shell code.
 	unitShellArg = "(?: [^;&|<>()$%`\\\\\\x00]*)?"
+	// Addresses on this machine, and options that neither reach another one nor
+	// name a file. Quotes must pair, or the words are not the ones matched here.
+	unitLocalURL  = `(?:https?://)?(?:127(?:\.\d{1,3}){3}|localhost|\[::1\])(?::\d+)?(?:[/?][\w./?&=-]*)?`
+	unitLocalArg  = `[ \t]+(?:` + unitLocalURL + `|"` + unitLocalURL + `"|'` + unitLocalURL + `'|`
+	unitHeaderArg = `[ \t]+(?:"[\w:./ -]*"|'[\w:./ -]*')`
+	unitCurlArg   = unitLocalArg + `-[46fikIsSv]*(?:[46fikIsSv]|o[ \t]*/dev/null|m[ \t]*[\d.]+|X[ \t]*[A-Z]+|H` + unitHeaderArg + `)` +
+		`|--(?:silent|show-error|fail|insecure|head|verbose|retry-connrefused|retry-all-errors|output[ \t]+/dev/null|request[ \t]+[A-Z]+|header` + unitHeaderArg +
+		`|(?:max-time|connect-timeout|retry|retry-delay|retry-max-time)[ \t]+[\d.]+))`
+	// wget writes a file unless told not to.
+	unitWgetNoFile = `(?:--spider|-q?O[ \t]*(?:-|/dev/null)|--output-document=(?:-|/dev/null))`
+	unitWgetArg    = unitLocalArg + unitWgetNoFile + `|-(?:q|nv|S|[tT][ \t]*\d+)|--(?:quiet|no-verbose|no-check-certificate|retry-connrefused|(?:tries|timeout|waitretry)=\d+))`
 )
 
 var (
@@ -43,12 +54,15 @@ var (
 	// Only commands that prepare or remove files and can start nothing.
 	unitPrepares = regexp.MustCompile(`^\s*[-@:+!]*(?:` + unitPrepare + `(?: [^;\x00]*)?|` + unitBin + `(?:ba|da)?sh +-[a-z]*c +["']\s*` +
 		unitPrepare + unitShellArg + `(?:(?:;|&&|\|\|)\s*` + unitPrepare + unitShellArg + `)*["']\s*)$`)
+	// A health check or a reload request that stays on this machine.
+	unitLocalCall = regexp.MustCompile(`^\s*[-@:+!]*` + unitBin + `(?:curl(?:` + unitCurlArg + `)+|wget(?:` + unitWgetArg + `)*[ \t]+` + unitWgetNoFile + `(?:` + unitWgetArg + `)*)\s*$`)
 )
 
 // suspiciousUnit reports whether a unit command names a temporary directory or
-// a network tool. Outside ExecStart, preparing files is no evidence, and neither
-// is a tmp directory that belongs to an application. The host's systemd version
-// is not known here, so either reading counts.
+// a network tool. Outside ExecStart, preparing files, one plain curl or wget
+// call to this machine and a tmp directory that belongs to an application are
+// no evidence. The host's systemd version is not known here, so either reading
+// counts.
 func suspiciousUnit(content []byte) bool {
 	newer := content
 	if bytes.ContainsAny(content, "\r\x00") {
@@ -88,7 +102,7 @@ func suspiciousLines(content []byte, skipComments bool) bool {
 
 // suspiciousCommand judges a command outside ExecStart.
 func suspiciousCommand(command []byte) bool {
-	if unitPrepares.Match(command) {
+	if unitPrepares.Match(command) || unitLocalCall.Match(command) {
 		return false
 	}
 	for _, m := range unitTmp.FindAllSubmatch(command, -1) {
