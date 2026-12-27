@@ -441,6 +441,5 @@ func (a *structuredAuditor) Write(e auditEntry) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	_, _ = a.w.Write(line)
-	_, _ = a.w.Write([]byte("\n"))
+	_, _ = a.w.Write(append(line, '\n'))
 }

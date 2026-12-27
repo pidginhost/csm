@@ -143,6 +143,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - A webhook address that redirects to a login or landing page now counts as a failed delivery, so its alerts are not lost silently.
 - Discord now receives large alerts, with the full text as an attached file, and the daily summary. Finding text can no longer mention people in Discord or Slack.
 - A full disk or a crash during an audit log write no longer makes the next audit record unreadable as well.
+- The firewall, Web UI and mail freeze audit logs also keep the next record readable after a full disk or a crash.
 - Restoring a firewall profile now changes only the firewall settings. Alert recipients, tokens and other settings stay as they are.
 - `csm backup` now includes the state and drop-in directories when they are symlinks. It names any symlink inside them that it leaves out.
 - `csm firewall tempban` and `tempallow` now refuse zero, negative and out-of-range durations. They used to create permanent entries.

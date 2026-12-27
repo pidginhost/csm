@@ -397,7 +397,7 @@ func (f *FileSink) write(rs []Record, durable bool) error {
 	if err != nil {
 		return err
 	}
-	partial, err := endsInPartialLine(fh)
+	partial, err := EndsInPartialLine(fh)
 	if err != nil {
 		_ = fh.Close()
 		return err
@@ -424,9 +424,10 @@ func (f *FileSink) write(rs []Record, durable bool) error {
 	return nil
 }
 
-// A crash or a full disk can cut a record short. Appending to that line would
-// make the next record unreadable too.
-func endsInPartialLine(fh *os.File) (bool, error) {
+// EndsInPartialLine reports whether the log fh, open for reading, lacks its
+// final newline. A crash or a full disk can cut a record short. Appending to
+// that line would make the next record unreadable too.
+func EndsInPartialLine(fh *os.File) (bool, error) {
 	info, err := fh.Stat()
 	if err != nil || info.Size() == 0 {
 		return false, err

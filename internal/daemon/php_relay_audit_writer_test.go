@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
@@ -81,5 +82,49 @@ func TestPHPRelayThawAuditsWhenFreezeDisabled(t *testing.T) {
 	out := string(data)
 	if !strings.Contains(out, `"action":"thaw"`) || !strings.Contains(out, `"msg_id":"11abcdefghij1234"`) {
 		t.Fatalf("manual thaw audit entry missing fields: %s", out)
+	}
+}
+
+// A crash or a full disk can cut the last audit line short, before the start
+// or while the daemon holds the log open. The next record must start its own
+// line, or both are lost.
+func TestEximAuditSurvivesATornLine(t *testing.T) {
+	for _, freeze := range []bool{false, true} {
+		path := filepath.Join(t.TempDir(), "audit.jsonl")
+		tear := func() {
+			t.Helper()
+			f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.WriteString(`{"action":"cu`); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		tear()
+		cfg := &config.Config{}
+		cfg.AutoResponse.Enabled = freeze
+		cfg.AutoResponse.PHPRelay.Freeze = boolPtr(freeze)
+		a := newStructuredAuditor(eximAuditWriterAt(cfg, path))
+		a.Write(auditEntry{MsgID: "one", Action: "freeze"})
+		a.Write(auditEntry{MsgID: "two", Action: "freeze"})
+		tear()
+		a.Write(auditEntry{MsgID: "three", Action: "thaw"})
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+		if len(lines) != 5 {
+			t.Fatalf("freeze %v: lines = %q, want 2 fragments and 3 records", freeze, lines)
+		}
+		for i, msg := range map[int]string{1: "one", 2: "two", 4: "three"} {
+			if !json.Valid([]byte(lines[i])) || !strings.Contains(lines[i], `"msg_id":"`+msg+`"`) {
+				t.Errorf("freeze %v: line %d = %q, want the record %s", freeze, i, lines[i], msg)
+			}
+		}
 	}
 }
