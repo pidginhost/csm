@@ -450,7 +450,8 @@ func scanWPInstall(ctx context.Context, user string, creds wpDBCreds, prefix str
 
 	// wp_users / wp_usermeta are network-wide in multisite, so
 	// the user-table scan runs once regardless of the layout.
-	installFindings = append(installFindings, checkWPUsers(user, creds.withQueryStage("users"), prefix)...)
+	admins := checkWPUsers(user, creds.withQueryStage("users"), prefix)
+	installFindings = append(installFindings, admins...)
 
 	// Multisite: enumerate active secondary blog IDs and scan
 	// each one's wp_<N>_options / wp_<N>_posts. Spam, archived,
@@ -459,7 +460,7 @@ func scanWPInstall(ctx context.Context, user string, creds wpDBCreds, prefix str
 	// hosts have stale ones we'd otherwise alert on
 	// indefinitely.
 	if creds.multisite {
-		installFindings = append(installFindings, checkWPSuperAdmins(user, creds.withQueryStage("super_admins"), prefix)...)
+		installFindings = append(installFindings, checkWPSuperAdmins(user, creds.withQueryStage("super_admins"), prefix, admins...)...)
 		installFindings = append(installFindings, scanMultisiteSecondaryBlogs(ctx, user, creds, prefix)...)
 	}
 	return installFindings

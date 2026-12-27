@@ -3,6 +3,7 @@
 package checks
 
 import (
+	"context"
 	"crypto/rand"
 	"database/sql"
 	"os"
@@ -69,23 +70,29 @@ func TestFindingNameMatchOnServer(t *testing.T) {
 		CREATE TABLE config (name varchar(255) CHARACTER SET ascii, data longblob);`)
 	for _, table := range []string{"wp_options", "config"} {
 		column := "option_name"
-		names := []string{`Vendor\Plugin`, "tab\tname", "line\nname", "lead", " lead", "leader", "lead_er", "misleading"}
+		names := []string{`Vendor\Plugin`, "tab\tname", "line\nname", "lead", " lead", "leader", "lead_er", "misleading", "leadlead", "lead lead", " lead_%", ` Vendor\Setting`}
+		padded := "\u00fcber"
 		if table == "config" {
 			column = "name"
+			padded = "uber" // The config column accepts only ASCII.
 		} else {
-			names = append(names, "\u00a0lead\u2003")
+			names = append(names, "\u00a0lead\u2003", "\u2603lead")
 		}
+		names = append(names, " "+padded)
 		for _, name := range names {
 			if _, err := root.Exec("INSERT INTO "+table+" VALUES (?, ?)", name, "value"); err != nil {
 				t.Fatal(err)
 			}
 		}
 		for finding, want := range map[string][]string{
-			`Vendor\\Plugin`: {`Vendor\Plugin`},
-			`tab\tname`:      {"tab\tname"},
-			`line\nname`:     {"line\nname"},
-			"lead":           {" lead", "lead", "\u00a0lead\u2003"},
-			"gone":           nil,
+			`Vendor\\Plugin`:  {`Vendor\Plugin`},
+			`tab\tname`:       {"tab\tname"},
+			`line\nname`:      {"line\nname"},
+			"lead":            {" lead", "lead", "\u00a0lead\u2003"},
+			"lead_%":          {" lead_%"},
+			`Vendor\\Setting`: {` Vendor\Setting`},
+			padded:            {" " + padded},
+			"gone":            nil,
 		} {
 			match, args := findingNameMatch(column, finding)
 			rows, err := runDBVerifyQueryAs(creds, "SELECT "+column+" FROM "+table+" WHERE "+match, args...)
@@ -163,6 +170,7 @@ func TestAdministratorGrantsRunOnServer(t *testing.T) {
 	creds, root := newCMSServerSite(t, `
 		CREATE TABLE wp_users (ID bigint unsigned, user_url text);
 		CREATE TABLE wp_postmeta (post_id bigint unsigned, meta_key varchar(255), meta_value longtext);
+		CREATE TABLE profile_fields (user_id bigint unsigned, meta_value longtext);
 		CREATE TABLE wp_usermeta (umeta_id bigint unsigned AUTO_INCREMENT PRIMARY KEY, user_id bigint unsigned, meta_key varchar(255), meta_value longtext);
 		CREATE TABLE seen (id int);
 		INSERT INTO wp_users VALUES (5, '');`)
@@ -203,6 +211,7 @@ func TestAdministratorGrantsRunOnServer(t *testing.T) {
 			check("TRIGGER", trigger("wp_postmeta"), body, "INSERT INTO wp_postmeta VALUES (1, 'k', '"+role+"')")
 		}
 	}
+	check("TRIGGER", trigger("profile_fields"), profileRoleCopy, "INSERT INTO profile_fields VALUES (5, '"+role+"')")
 	anywhere := append(anywhereGrantBodies(), gluedGrantBodies()...)
 	if strings.Contains(version, "MariaDB") {
 		anywhere = append(anywhere, mariaDBGrantBodies()...)
@@ -376,6 +385,20 @@ func TestSuperAdminQueriesOnServer(t *testing.T) {
 		if err != nil || !slices.Equal(rows, want) {
 			t.Errorf("%s: %q, %v", column, rows, err)
 		}
+	}
+	// Correcting the case of the third login gives an existing user network
+	// rights. Losing a main site role does not change the first user's rights.
+	creds.queryCtx = context.WithValue(t.Context(), wpAdminStoreKey{}, newCrontabTestStore(t))
+	checkWPSuperAdmins("olga", creds, "ms_")
+	execCleanupSQL(t, root, "UPDATE ms_users SET user_login = 'netadmin2', user_registered = '2019-01-01' WHERE ID = 3; DELETE FROM ms_usermeta WHERE user_id = 1")
+	var added []string
+	for _, f := range checkWPSuperAdmins("olga", creds, "ms_") {
+		if f.Check == "db_rogue_admin" && f.DedupKey != "" {
+			added = append(added, detailField(f.Details, "User ID"))
+		}
+	}
+	if !slices.Equal(added, []string{"3"}) {
+		t.Errorf("new network administrators = %v, want only user 3", added)
 	}
 	if _, err := root.Exec("DROP TABLE ms_sitemeta"); err != nil {
 		t.Fatal(err)

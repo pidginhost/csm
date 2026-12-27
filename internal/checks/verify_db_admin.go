@@ -93,6 +93,7 @@ func verifyDBSuspiciousAdminEmail(message, details string) VerifyResult {
 	if !ok {
 		return dbVerifyNotLocatable("WordPress site")
 	}
+	match, args := findingNameMatch("LOWER(u.user_email)", email)
 	matched := false
 	for _, site := range sites {
 		users, usermeta, ok := wpAdminQueryTables(site.tablePrefix)
@@ -100,12 +101,12 @@ func verifyDBSuspiciousAdminEmail(message, details string) VerifyResult {
 			return VerifyResult{Checked: false, Detail: "could not validate the WordPress tables from the finding"}
 		}
 		rows, err := runDBVerifyQueryAs(site, fmt.Sprintf(
-			"SELECT u.ID FROM %s u JOIN %s m ON u.ID = m.user_id WHERE m.meta_key = ? AND m.meta_value LIKE '%%administrator%%' AND LOWER(u.user_email) = ?",
-			users, usermeta), site.tablePrefix+"capabilities", email)
+			"SELECT u.ID FROM %s u JOIN %s m ON u.ID = m.user_id WHERE m.meta_key = ? AND m.meta_value LIKE '%%administrator%%' AND %s",
+			users, usermeta, match), append([]any{site.tablePrefix + "capabilities"}, args...)...)
 		if err != nil {
 			return dbVerifyQueryError()
 		}
-		super, err := verifyWPSuperAdmin(site, "LOWER(u.user_email)", email)
+		super, err := verifyWPSuperAdminMatch(site, match, args...)
 		if err != nil {
 			return dbVerifyQueryError()
 		}

@@ -130,7 +130,9 @@ func adminEmailsForSite(ctx context.Context, creds wpDBCreds, prefix string) ([]
 	// First, so that the limit on one site cannot drop them.
 	super, err := mysqlclient.AdminServerQuery(ctx, creds.siteLogin(),
 		fmt.Sprintf("%s LIMIT %d", wpSuperAdminQuery(prefix, "LOWER(u.user_email)"), maxAdminEmailsPerSite+1))
-	return append(super, emails...), err
+	// DISTINCT applies to each query separately. Two users can share
+	// an address, which must consume only one slot in the site's limit.
+	return uniqueStrings(append(super, emails...)), err
 }
 
 // buildAdminOverlapFindings collapses each overlap entry into a single Warning

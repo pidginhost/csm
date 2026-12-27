@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -148,15 +149,17 @@ func parseOpenCartConfig(ctx context.Context, path string) (opencartCreds, error
 		return opencartCreds{path: path}, err
 	}
 	var text configText
-	resolve := text.unparsedHost
-	// The mysql driver uses ext/mysql, which splits the host as WordPress does.
-	// The driver makes no difference to a host without a colon.
-	if strings.Contains(text.get(config.Const("DB_HOSTNAME"), ""), ":") && strings.EqualFold(text.get(config.Const("DB_DRIVER"), ""), "mysql") {
-		resolve = text.host
+	host := text.get(config.Const("DB_HOSTNAME"), "")
+	// With ext/mysql the port or socket is part of the server argument.
+	// Appending DB_PORT again would turn that argument into a different host.
+	_, _, portErr := net.SplitHostPort(host)
+	embedded := portErr == nil || strings.Contains(host, ":/")
+	if !embedded || !strings.EqualFold(text.get(config.Const("DB_DRIVER"), ""), "mysql") {
+		host = text.unparsedHost(config.Const("DB_HOSTNAME"), config.Const("DB_PORT"))
 	}
 	creds := opencartCreds{
 		path:     path,
-		dbHost:   resolve(config.Const("DB_HOSTNAME"), config.Const("DB_PORT")),
+		dbHost:   host,
 		dbUser:   text.get(config.Const("DB_USERNAME"), ""),
 		dbPass:   text.get(config.Const("DB_PASSWORD"), ""),
 		dbName:   text.get(config.Const("DB_DATABASE"), ""),

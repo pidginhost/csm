@@ -123,12 +123,13 @@ func dbVerifyNotLocatable(kind string) VerifyResult {
 }
 
 // findingNameMatch is the condition for the row a finding names. Findings keep
-// the batch-escaped name without its outer spaces, so a row whose name adds
-// only characters outside printable ASCII matches too.
+// the batch-escaped name without its outer spaces. Remove one occurrence
+// and require whitespace on both sides. REPLACE would erase repeated names.
 func findingNameMatch(column, name string) (string, []any) {
 	name = mysqlclient.BatchUnescape(name)
-	return fmt.Sprintf("(%[1]s = ? OR (%[1]s LIKE ? AND REPLACE(%[1]s, ?, '') NOT REGEXP '[!-~]'))", column),
-		[]any{name, likeContains(name), name}
+	return fmt.Sprintf("(%[1]s = ? OR (%[1]s LIKE ? AND "+
+			"INSERT(%[1]s, LOCATE(?, %[1]s), CHAR_LENGTH(?), '') REGEXP '^[[:space:]]*$'))", column),
+		[]any{name, likeContains(name), name, name}
 }
 
 // findWPVerifySites re-discovers the WordPress installs for account whose
