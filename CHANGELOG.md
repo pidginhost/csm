@@ -34,7 +34,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM now splits `.htaccess` rewrite rules into arguments as Apache does, so more redirects to spam domains are reported.
 - CSM now reports every kind of `.htaccess` redirect to a spam domain. Redirects between an account's own domains stay quiet.
 - CSM now reports injected tracking headers in `.htaccess` whichever way the header is added.
-- CSM now raises a critical alert when ModSecurity is switched off for the whole server.
+- CSM now raises a critical alert when ModSecurity is switched off for the whole server, and a high one when only some sites turn it on.
 - CSM now also sees ModSecurity switched off in an included Apache or Nginx file on servers without cPanel.
 - CSM now reports site links that expose the whole server or all accounts through a parent directory.
 - Changes that a manual `csm check` shows, such as new kernel modules, SSH keys, logins or API tokens, are still alerted by the next scheduled scan.
@@ -186,7 +186,6 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - An SSH hardening fix now stops and leaves the SSH configuration alone when the markers around CSM's settings are damaged.
 - Applying an SSH hardening fix no longer drops or changes other settings an administrator added next to CSM's own.
 - Panel, webmail, website and ModSecurity requests that come from the server itself, also over IPv6, no longer raise attack alerts.
-- CSM no longer says ModSecurity is off for the whole server when some sites turn it on; that is now a High finding.
 - `csm harden --copy-fail-seccomp` now fails when systemctl does not finish in time, and names the services you still have to restart.
 - When CSM cannot read a WordPress option it was going to clean, it now reports that a malicious script may still be in it.
 
