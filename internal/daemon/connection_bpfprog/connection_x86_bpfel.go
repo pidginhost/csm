@@ -31,6 +31,13 @@ type ConnectionCsmQueueStats struct {
 	Submitted uint64
 }
 
+type ConnectionInfraDest struct {
+	_         structs.HostLayout
+	Prefixlen uint32
+	Family    uint32
+	Addr      [4]uint32
+}
+
 type ConnectionPolicyState struct {
 	_              structs.HostLayout
 	Enforce        uint32
@@ -43,6 +50,7 @@ type ConnectionPolicyState struct {
 // Used for safe lookups in a Collection or CollectionSpec.
 const (
 	ConnectionMapEvents         = "events"
+	ConnectionMapInfraDests     = "infra_dests"
 	ConnectionMapPolicy         = "policy"
 	ConnectionMapProtectedPorts = "protected_ports"
 	ConnectionMapQueueStats     = "queue_stats"
@@ -104,6 +112,7 @@ type ConnectionProgramSpecs struct {
 // It can be passed ebpf.CollectionSpec.Assign.
 type ConnectionMapSpecs struct {
 	Events         *ebpf.MapSpec `ebpf:"events"`
+	InfraDests     *ebpf.MapSpec `ebpf:"infra_dests"`
 	Policy         *ebpf.MapSpec `ebpf:"policy"`
 	ProtectedPorts *ebpf.MapSpec `ebpf:"protected_ports"`
 	QueueStats     *ebpf.MapSpec `ebpf:"queue_stats"`
@@ -139,6 +148,7 @@ func (o *ConnectionObjects) Close() error {
 // It can be passed to LoadConnectionObjects or ebpf.CollectionSpec.LoadAndAssign.
 type ConnectionMaps struct {
 	Events         *ebpf.Map `ebpf:"events"`
+	InfraDests     *ebpf.Map `ebpf:"infra_dests"`
 	Policy         *ebpf.Map `ebpf:"policy"`
 	ProtectedPorts *ebpf.Map `ebpf:"protected_ports"`
 	QueueStats     *ebpf.Map `ebpf:"queue_stats"`
@@ -148,6 +158,7 @@ type ConnectionMaps struct {
 func (m *ConnectionMaps) Close() error {
 	return _ConnectionClose(
 		m.Events,
+		m.InfraDests,
 		m.Policy,
 		m.ProtectedPorts,
 		m.QueueStats,

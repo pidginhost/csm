@@ -79,11 +79,12 @@ func startConnectionBPF(_ context.Context, alertCh chan<- alert.Finding, cfg *co
 
 	c.kernel = bpfEnforcement{
 		installSafeUIDs: c.refreshSafeUIDs,
+		installInfra:    func(dests map[infraDest]bool) error { return installInfraDests(objs.InfraDests, dests) },
 		installPorts:    func(ports []uint16) error { return installProtectedPorts(objs.ProtectedPorts, ports) },
 		installPolicy:   func(pol BPFEnforcementPolicy) error { return installBPFEnforcementPolicy(objs.Policy, pol) },
 	}
 
-	// Install the policy and safe UIDs BEFORE attaching the cgroup programs
+	// Install the policy and its exemptions BEFORE attaching the cgroup programs
 	// so the first connect of a hosted UID does not race the first refresh.
 	c.reconcileEnforcement()
 

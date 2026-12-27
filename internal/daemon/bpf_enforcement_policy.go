@@ -2,21 +2,53 @@ package daemon
 
 import (
 	"bufio"
+	"net"
 	"os"
 	"strconv"
 	"strings"
 
 	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/netutil"
 	"github.com/pidginhost/csm/internal/platform"
 )
 
 // BPFEnforcementPolicy is the userspace-derived state to be loaded into
-// the BPF policy + protected_ports + safe_uids maps. Pure data; no IO.
+// the BPF policy, protected_ports and infra_dests maps. Pure data; no IO.
 type BPFEnforcementPolicy struct {
 	Enforce uint32
 	DryRun  uint32
 	Ports   []uint16
+	Infra   map[infraDest]bool
+}
+
+// infraDest mirrors struct infra_dest, the infra_dests key of the BPF
+// program. PrefixLen counts the 32 family bits plus the address bits.
+type infraDest struct {
+	PrefixLen uint32
+	Family    uint32   // AF_INET=2, AF_INET6=10
+	Addr      [16]byte // network order; IPv4 uses the first 4 bytes
+}
+
+// infraDests returns the ranges of the infra_ips entries the finding logic
+// matches. Hostnames are not among them.
+func infraDests(entries []string) map[infraDest]bool {
+	out := map[infraDest]bool{}
+	for _, entry := range entries {
+		n := netutil.ParseCIDROrIP(entry)
+		if n == nil {
+			continue
+		}
+		d := infraDest{Family: 10}
+		if len(n.IP) == net.IPv4len {
+			d.Family = 2
+		}
+		copy(d.Addr[:], n.IP)
+		ones, _ := n.Mask.Size()
+		d.PrefixLen = 32 + uint32(ones) // #nosec G115 -- a parsed mask has 0 to 128 bits
+		out[d] = true
+	}
+	return out
 }
 
 // BuildBPFEnforcementPolicy translates config into the policy struct
@@ -44,6 +76,7 @@ func BuildBPFEnforcementPolicy(cfg *config.Config) BPFEnforcementPolicy {
 	if len(p.Ports) == 0 {
 		return BPFEnforcementPolicy{}
 	}
+	p.Infra = infraDests(cfg.InfraIPs)
 	return p
 }
 

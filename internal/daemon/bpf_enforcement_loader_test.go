@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"errors"
+	"maps"
 	"slices"
 	"testing"
 )
@@ -37,11 +38,12 @@ func TestStaleSafeUIDsDropsOnlyHostedUIDs(t *testing.T) {
 	}
 }
 
-// fakeDenyMaps stands in for the three kernel maps. A step named in fails
+// fakeDenyMaps stands in for the kernel maps. A step named in fails
 // refuses every write.
 type fakeDenyMaps struct {
 	fails    map[string]bool
 	safeUIDs bool
+	infra    map[infraDest]bool
 	ports    []uint16
 	policy   BPFEnforcementPolicy
 }
@@ -57,11 +59,12 @@ func (m *fakeDenyMaps) step(name string, write func()) error {
 func (m *fakeDenyMaps) enforcement(t *testing.T) *bpfEnforcement {
 	return &bpfEnforcement{
 		installSafeUIDs: func() error { return m.step("uids", func() { m.safeUIDs = true }) },
+		installInfra:    func(d map[infraDest]bool) error { return m.step("infra", func() { m.infra = d }) },
 		installPorts:    func(p []uint16) error { return m.step("ports", func() { m.ports = p }) },
 		installPolicy: func(p BPFEnforcementPolicy) error {
 			return m.step("policy", func() {
-				if p.Enforce == 1 && (!m.safeUIDs || !slices.Equal(m.ports, p.Ports)) {
-					t.Errorf("policy %+v went in with exemptions=%v ports=%v", p, m.safeUIDs, m.ports)
+				if p.Enforce == 1 && (!m.safeUIDs || !maps.Equal(m.infra, p.Infra) || !slices.Equal(m.ports, p.Ports)) {
+					t.Errorf("policy %+v went in with exemptions=%v infra=%v ports=%v", p, m.safeUIDs, m.infra, m.ports)
 				}
 				m.policy = p
 			})
@@ -70,8 +73,8 @@ func (m *fakeDenyMaps) enforcement(t *testing.T) *bpfEnforcement {
 }
 
 func TestEnforcementTurnsOnOnlyWhenComplete(t *testing.T) {
-	want := BPFEnforcementPolicy{Enforce: 1, Ports: []uint16{25, 465}}
-	for _, failing := range []string{"", "uids", "ports", "policy"} {
+	want := BPFEnforcementPolicy{Enforce: 1, Ports: []uint16{25, 465}, Infra: map[infraDest]bool{{PrefixLen: 64, Family: 2, Addr: [16]byte{192, 0, 2, 7}}: true}}
+	for _, failing := range []string{"", "uids", "infra", "ports", "policy"} {
 		t.Run("failing "+failing, func(t *testing.T) {
 			m := &fakeDenyMaps{fails: map[string]bool{failing: true}}
 			e := m.enforcement(t)
@@ -98,6 +101,7 @@ func TestEnforcementChangeFailureStopsDenial(t *testing.T) {
 		wantEnforcing bool // the kernel kept a policy, so refreshes must go on
 	}{
 		{"new port", BPFEnforcementPolicy{Enforce: 1, Ports: []uint16{25, 465}}, "ports", false},
+		{"new infra list", BPFEnforcementPolicy{Enforce: 1, Ports: []uint16{25}, Infra: map[infraDest]bool{{PrefixLen: 32, Family: 2}: true}}, "infra", false},
 		{"dry run without exemptions", BPFEnforcementPolicy{Enforce: 1, DryRun: 1, Ports: []uint16{25}}, "uids", false},
 		{"dry run refused", BPFEnforcementPolicy{Enforce: 1, DryRun: 1, Ports: []uint16{25}}, "policy", true},
 		{"off refused", BPFEnforcementPolicy{}, "policy", true},
