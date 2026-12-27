@@ -368,3 +368,45 @@ func TestSurgicalCleanRefusesChainThatLeavesItsTable(t *testing.T) {
 		})
 	}
 }
+
+// Functions often share variable names. Only the function that holds a table
+// can run it under that name.
+func TestAutoCleanKeepsTableBesideUnrelatedVariable(t *testing.T) {
+	const table = "$str = chr(128).chr(129).chr(130).chr(131).chr(132);"
+	const site = "<?php\nfunction z($s) {\n" + table + "\nreturn strtr($s, $str, 'abcde');\n}\nfunction y($str) { return shell_exec(escapeshellcmd($str)); }\n"
+	if got := autoCleanSample(t, site+remoteLoaderLine+"\n"); !strings.Contains(got, table) {
+		t.Fatalf("character table deleted, file is now:\n%s", got)
+	}
+	for name, code := range map[string]string{
+		"other function":  "function z($s) {\n" + table + "\nreturn strtr($s, $str, 'abcde'); }\nfunction y($str) { return shell_exec($str); }",
+		"outside":         table + "\necho strtr($s, $str, 'abcde');\nfunction y($str) { return $str('x'); }",
+		"earlier closure": "function z($s) {\n" + table + "\n$a = function ($str) { return $str(1); };\nreturn strtr($s, $str, 'abcde'); }",
+		"assertion":       table + "\nassert(strlen($str) === 5);\necho strtr($s, $str, 'abcde');",
+		"command filter":  table + "\nsystem(strtr($s, $str, 'abcde'));",
+	} {
+		content := "<?php\n" + code + "\n"
+		if out, removed := removeChrPackInjections(content); len(removed) != 0 || out != content {
+			t.Errorf("%s: site code changed: %v\n%s", name, removed, out)
+		}
+	}
+	for name, code := range map[string]string{
+		"nested block": "function z() {\n" + table + "\nif ($a) { foreach ($b as $c) { $str($c); } } }",
+		"assert":       "function z() {\n" + table + "\nassert($str); }",
+		"decoded":      table + "\neval(gzinflate($str));",
+	} {
+		if out, removed := removeChrPackInjections("<?php\n" + code + "\n"); len(removed) == 0 || strings.Contains(out, "chr(") {
+			t.Errorf("%s: executed chain stays: %s", name, out)
+		}
+	}
+	// A chain that another function runs is not followed, so it must not stay
+	// behind a "cleaned" report.
+	for name, code := range map[string]string{
+		"global":    "$str = chr(1).chr(2).chr(3).chr(4).chr(5);\nfunction y() { global $str; $str('x'); }",
+		"captured":  "function z() {\n" + table + "\nreturn function () use ($str) { eval($str); }; }",
+		"reference": "function z(&$str) {\n" + table + "\n}\nz($f); $f('x');",
+	} {
+		if out, _, err := surgicalClean([]byte("<?php\n" + code + "\n" + remoteLoaderLine + "\n")); err == nil && strings.Contains(out, "chr(") {
+			t.Errorf("%s: executed chain stays in a cleaned file:\n%s", name, out)
+		}
+	}
+}

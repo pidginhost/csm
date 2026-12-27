@@ -1557,16 +1557,19 @@ func executedChrChains(content string) [][]int {
 	}
 	source := PHPExecutableCode(content)
 	code := stripPHPStringsFromCode(source)
+	owner, _ := phpFunctionBodies(code)
 	var executed [][]int
 	for _, span := range cleanRegexpChrChain.FindAllStringIndex(source, maxChains) {
-		if chrChainExecuted(code, span[0], span[1]) {
+		if chrChainExecuted(code, owner, span[0], span[1]) {
 			executed = append(executed, span)
 		}
 	}
 	return executed
 }
 
-func chrChainExecuted(code string, start, end int) bool {
+// chrChainExecuted follows a variable only in the function that sets it.
+// Others often use the same name, and a chain missed here stays for review.
+func chrChainExecuted(code string, owner []int32, start, end int) bool {
 	statement := code[max(0, start-1024):start]
 	statement = statement[strings.LastIndexAny(statement, ";{}")+1:]
 	if insideExecCall(code, start) || callsFunction(callsArgumentRe, statement) ||
@@ -1585,7 +1588,7 @@ func chrChainExecuted(code string, start, end int) bool {
 		}
 		use := len(code) - len(rest) + at
 		rest = rest[at+len(assigned[1]):]
-		if rest != "" && isPHPIdentifierPart(rest[0]) {
+		if rest != "" && isPHPIdentifierPart(rest[0]) || owner[use] != owner[start] {
 			continue
 		}
 		if next := skipPHPWhitespace(rest, 0); next < len(rest) && rest[next] == '(' || insideExecCall(code, use) {
@@ -1599,13 +1602,17 @@ func chrChainExecuted(code string, start, end int) bool {
 // that runs them. code has no strings or comments. The limits keep hostile
 // nesting cheap; a chain missed here stays and is reviewed.
 func insideExecCall(code string, pos int) bool {
-	depth, enclosing := 0, 0
+	depth, enclosing, argument := 0, 0, 0
 	for i := pos - 1; i >= max(0, pos-4096) && enclosing < 16; i-- {
 		switch code[i] {
 		case ';', '{', '}':
 			return false
 		case ')':
 			depth++
+		case ',':
+			if depth == 0 {
+				argument++
+			}
 		case '(':
 			if depth > 0 {
 				depth--
@@ -1615,6 +1622,10 @@ func insideExecCall(code string, pos int) bool {
 			if callsFunction(runsArgumentRe, code[max(0, i-64):i]) {
 				return true
 			}
+			if name, _ := phpCallName(code, i); phpAbsorbs(name, argument) {
+				return false
+			}
+			argument = 0
 		}
 	}
 	return false

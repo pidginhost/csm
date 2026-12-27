@@ -126,6 +126,20 @@ func phpNameBefore(code string, end int) int {
 	return end
 }
 
+// phpCallName returns the lower-case name before the parenthesis at open, and
+// where it starts.
+func phpCallName(code string, open int) (string, int) {
+	end := len(strings.TrimRight(code[:open], " \t\r\n\f\v"))
+	at := phpNameBefore(code, end)
+	return strings.ToLower(code[at:end]), at
+}
+
+// phpAbsorbs reports whether the result of the named call does not carry the
+// value of that argument, counted from 0.
+func phpAbsorbs(name string, argument int) bool {
+	return argument < 8 && phpAbsorbingCalls[name]>>argument&1 == 1
+}
+
 // lastPHPByte returns the last byte before end that is not blank, or 0.
 func lastPHPByte(code string, end int) byte {
 	if text := strings.TrimRight(code[max(0, end-256):end], " \t\r\n\f\v"); text != "" {
@@ -199,9 +213,7 @@ outward:
 			}
 			argument = 0
 		case '(':
-			end := len(strings.TrimRight(f.code[:i], " \t\r\n\f\v"))
-			at := phpNameBefore(f.code, end)
-			name := strings.ToLower(f.code[at:end])
+			name, at := phpCallName(f.code, i)
 			if name == "" {
 				if strings.IndexByte("$)]}'\"`", lastPHPByte(f.source, i)) >= 0 {
 					return false
@@ -212,7 +224,7 @@ outward:
 			if !f.callsBuiltin(at) {
 				return false
 			}
-			if argument < 8 && phpAbsorbingCalls[name]>>argument&1 == 1 {
+			if phpAbsorbs(name, argument) {
 				start, absorbed = at, true
 				break outward
 			}
