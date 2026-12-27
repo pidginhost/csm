@@ -4,7 +4,10 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/pidginhost/csm/internal/config"
 )
 
 // The apply-confirmed deadman restored the kernel ruleset from an nft
@@ -80,4 +83,37 @@ func TestFirewallRollbackRecordsMissingState(t *testing.T) {
 		t.Fatalf("restore = %v, %v", restored, err)
 	}
 	requirePathMissing(t, firewallStateFileFor(rollbackFile))
+}
+
+// A host that boots with a dead clock battery reads a deadline far ahead. The
+// longest window is an hour, so a longer wait only keeps an operator out.
+func TestFirewallWindowNeverWaitsLongerThanItsMaximum(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		confirmFile, _, _ := firewallRollbackFiles(dir)
+		if err := os.MkdirAll(filepath.Dir(confirmFile), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		d := &Daemon{cfg: &config.Config{StatePath: dir}}
+		t.Cleanup(func() { setFirewallDeadmanOnRollback(nil) })
+		writeTestFile(t, confirmFile, string(newFirewallConfirmMarker(time.Now().AddDate(1, 0, 0))))
+
+		d.recoverFirewallApplyConfirmed()
+		requirePathExists(t, confirmFile)
+		// Without its ruleset the rollback fails, which shows that it ran.
+		time.Sleep(maxFirewallConfirmWindow + time.Second)
+		synctest.Wait()
+		firewallDeadmanMu.Lock()
+		ran := firewallDeadmanRestoreErr != nil
+		firewallDeadmanMu.Unlock()
+		if !ran {
+			t.Error("the rollback still waits for the boot clock")
+		}
+		requirePathExists(t, confirmFile)
+		if err := os.Remove(confirmFile); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(400 * 24 * time.Hour) // ends the deadman, however long it waits
+		synctest.Wait()
+	})
 }

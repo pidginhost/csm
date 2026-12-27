@@ -25,6 +25,9 @@ import (
 	"github.com/pidginhost/csm/internal/obs"
 )
 
+// maxFirewallConfirmWindow is the longest window an operator can ask for.
+const maxFirewallConfirmWindow = time.Hour
+
 var (
 	firewallDeadmanMu  sync.Mutex
 	firewallDeadmanSeq atomic.Uint64
@@ -228,7 +231,7 @@ func (c *ControlListener) handleFirewallApplyConfirmed(argsRaw json.RawMessage) 
 		}
 	}
 	minutes := args.Minutes
-	if minutes < 0 || minutes > 60 {
+	if minutes < 0 || minutes > int(maxFirewallConfirmWindow/time.Minute) {
 		return nil, fmt.Errorf("invalid minutes %d: use 1 to 60", minutes)
 	}
 	if minutes == 0 {
@@ -696,8 +699,9 @@ func (d *Daemon) recoverFirewallApplyConfirmed() {
 		// startFirewall already re-applied the candidate, matching the
 		// kernel state from before the restart, so the operator keeps the
 		// verification window they asked for; the re-armed deadman still
-		// bounds it with the original deadline.
-		armFirewallDeadman(confirmFile, rollbackFile, marker, remaining)
+		// bounds it with the original deadline. More time left than any
+		// window has means the boot clock is behind.
+		armFirewallDeadman(confirmFile, rollbackFile, marker, min(remaining, maxFirewallConfirmWindow))
 		csmlog.Info("firewall apply-confirmed window resumed after restart",
 			"deadline", deadline.Format(time.RFC3339))
 		return

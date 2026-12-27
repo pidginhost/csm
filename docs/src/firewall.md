@@ -255,7 +255,7 @@ CSM stops before applying the change if it cannot list the tables or save a comp
 
 If the timer runs out, CSM rolls back. CSM restores its own firewall table and saved blocks from the start of the window, then restores the engine configuration. Rollback leaves other tools' rules, including Docker's published ports, untouched.
 
-The window also survives a power loss or hard reset: CSM stores the previous rules and the deadline on disk before it applies the change, and settles the window at the next start. If the copy of the saved blocks is empty, CSM restores the rules, keeps the current saved blocks and allows, and logs a warning.
+The window also survives a power loss or hard reset: CSM stores the previous rules and the deadline on disk before it applies the change, and settles the window at the next start. If the clock is behind after the restart, the rollback runs at most 60 minutes later. If the copy of the saved blocks is empty, CSM restores the rules, keeps the current saved blocks and allows, and logs a warning.
 
 If the rollback fails, CSM raises a Critical `firewall` finding and retries it, first after seconds and then at most 5 minutes apart, until it succeeds or you run `csm firewall confirm`. `csm status` and `csm doctor` show the error. If it cannot write the saved blocks, for example on a full disk, the current ones stay complete until the retry succeeds.
 
