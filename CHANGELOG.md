@@ -56,6 +56,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - A client that sends a Verified Bots save or a firewall change with rollback timer slowly no longer holds up other settings saves.
 - Realtime and scheduled scans now find PHP web shells that hide a shell command behind extra spaces, comments or line breaks.
 - Known CGI web shells saved in image, style or script folders now raise a signature alert and can be quarantined automatically.
+- A mild realtime alert no longer mutes a more severe alert for the same file, for example when a web shell replaces a harmless script.
 
 ### Changed
 

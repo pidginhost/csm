@@ -2237,10 +2237,15 @@ func (fm *FileMonitor) checkHtaccess(fd int, path, procInfo string) {
 		return
 	}
 	if len(data) > htaccessRealtimeMaxBytes {
-		fm.sendAlertWithPath(alert.High, "htaccess_injection_realtime",
-			fmt.Sprintf(".htaccess too large to inspect in real time: %s", path),
-			"The file exceeds the real-time .htaccess scan limit and may hide malicious directives.",
-			path, procInfo)
+		// A size warning must not claim the cooldown for a confirmed match.
+		fm.sendFileFindingWithDedup(alert.Finding{
+			Severity:    alert.High,
+			Check:       "htaccess_injection_realtime",
+			Message:     fmt.Sprintf(".htaccess too large to inspect in real time: %s", path),
+			Details:     "The file exceeds the real-time .htaccess scan limit and may hide malicious directives.",
+			FilePath:    path,
+			ProcessInfo: procInfo,
+		}, path+"\x00oversized")
 		return
 	}
 
@@ -3234,7 +3239,7 @@ func (fm *FileMonitor) scanSignatures(data []byte, contentSize int64, path, ext,
 			} else {
 				// One alert per rule and directory for a plugin update.
 				dirKey := m.RuleName + ":" + filepath.Dir(path)
-				fm.withAlertCooldown(finding.Check, time.Now(), func() {
+				fm.withAlertCooldown(finding.Check, finding.Severity, time.Now(), func() {
 					finding.Timestamp = time.Now()
 					prepare()
 				}, func() bool {
@@ -3406,7 +3411,7 @@ func (fm *FileMonitor) sendConfirmedPHPFinding(fd int, data []byte, scanned os.F
 	var qPath string
 	var quarantined bool
 	var paused *alert.Finding
-	fm.withAlertCooldown(check, time.Now(), func() {
+	fm.withAlertCooldown(check, finding.Severity, time.Now(), func() {
 		finding.Timestamp = time.Now()
 		checks.StampContentFingerprint(&finding)
 		fm.siteRoots.BindFinding(&finding)
@@ -3441,7 +3446,7 @@ func (fm *FileMonitor) sendFileFinding(finding alert.Finding) bool {
 }
 
 func (fm *FileMonitor) sendFileFindingWithDedup(finding alert.Finding, dedupPath string) bool {
-	return fm.withAlertCooldown(finding.Check, time.Now(), func() {
+	return fm.withAlertCooldown(finding.Check, finding.Severity, time.Now(), func() {
 		finding.Timestamp = time.Now()
 		checks.StampContentFingerprint(&finding)
 	}, func() bool {
@@ -3460,17 +3465,24 @@ func fileVersionDedupPath(path string, data []byte, scanned os.FileInfo) string 
 	return fmt.Sprintf("%s\x00%d:%d:%x", path, scanned.Size(), scanned.ModTime().UnixNano(), digest)
 }
 
+// alertClaim is an active cooldown and the severity it was taken for.
+type alertClaim struct {
+	at       time.Time
+	severity alert.Severity
+}
+
 // Claim all cooldown keys before doing file I/O. Other workers skip a
 // pending alert without waiting. Only a queued alert keeps its claims.
-func (fm *FileMonitor) withAlertCooldown(check string, now time.Time, prepare func(), send func() bool, paths ...string) (queued bool) {
+func (fm *FileMonitor) withAlertCooldown(check string, severity alert.Severity, now time.Time, prepare func(), send func() bool, paths ...string) (queued bool) {
 	keys := make([]string, 0, len(paths))
+	claim := alertClaim{now, severity}
 	defer func() {
-		at := time.Now()
+		sent := alertClaim{time.Now(), severity}
 		for _, key := range keys {
 			if queued {
-				fm.alertDedup.CompareAndSwap(key, now, at)
+				fm.alertDedup.CompareAndSwap(key, claim, sent)
 			} else {
-				fm.alertDedup.CompareAndDelete(key, now)
+				fm.alertDedup.CompareAndDelete(key, claim)
 			}
 		}
 	}()
@@ -3479,7 +3491,7 @@ func (fm *FileMonitor) withAlertCooldown(check string, now time.Time, prepare fu
 			continue
 		}
 		key := check + ":" + path
-		if !fm.claimAlert(key, now) {
+		if !fm.claimAlert(key, claim) {
 			return false
 		}
 		keys = append(keys, key)
@@ -3490,22 +3502,26 @@ func (fm *FileMonitor) withAlertCooldown(check string, now time.Time, prepare fu
 		// or another worker may have reported. Reclaim without repeating
 		// preparation or any inline quarantine.
 		if time.Since(now) >= alertDedupTTL {
-			return fm.withAlertCooldown(check, time.Now(), nil, send, paths...)
+			return fm.withAlertCooldown(check, severity, time.Now(), nil, send, paths...)
 		}
 	}
 	return send()
 }
 
-func (fm *FileMonitor) claimAlert(key string, now time.Time) bool {
+// claimAlert takes key unless an alert at least as severe holds it. A worse
+// finding must not wait: an account could write a harmless file first to mute
+// the alert for the shell that replaces it.
+func (fm *FileMonitor) claimAlert(key string, claim alertClaim) bool {
 	for {
-		prev, loaded := fm.alertDedup.LoadOrStore(key, now)
+		value, loaded := fm.alertDedup.LoadOrStore(key, claim)
 		if !loaded {
 			return true
 		}
-		if now.Sub(prev.(time.Time)) < alertDedupTTL {
+		held := value.(alertClaim)
+		if held.severity >= claim.severity && claim.at.Sub(held.at) < alertDedupTTL {
 			return false
 		}
-		if fm.alertDedup.CompareAndSwap(key, prev, now) {
+		if fm.alertDedup.CompareAndSwap(key, held, claim) {
 			return true
 		}
 	}
@@ -3560,7 +3576,7 @@ func (fm *FileMonitor) overflowReporter() {
 			// Evict stale dedup entries every minute
 			now := time.Now()
 			fm.alertDedup.Range(func(key, value any) bool {
-				if now.Sub(value.(time.Time)) > alertDedupTTL {
+				if now.Sub(value.(alertClaim).at) > alertDedupTTL {
 					fm.alertDedup.CompareAndDelete(key, value)
 				}
 				return true

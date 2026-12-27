@@ -598,7 +598,7 @@ func TestShouldAlertDedupMapGrowsThenEvicts(t *testing.T) {
 
 	// Force-expire all and re-alert - entries get refreshed.
 	fm.alertDedup.Range(func(k, _ any) bool {
-		fm.alertDedup.Store(k, time.Now().Add(-2*alertDedupTTL))
+		fm.alertDedup.Store(k, alertClaim{time.Now().Add(-2 * alertDedupTTL), alert.Critical})
 		return true
 	})
 

@@ -649,7 +649,7 @@ func TestExpiredAlertDedupAdmitsOneConcurrentCaller(t *testing.T) {
 	fm := &FileMonitor{}
 	now := time.Now()
 	key := "webshell:/home/example/public_html/payload.php"
-	fm.alertDedup.Store(key, now.Add(-alertDedupTTL))
+	fm.alertDedup.Store(key, alertClaim{now.Add(-alertDedupTTL), alert.Critical})
 	start := make(chan struct{})
 	var admitted atomic.Int64
 	var wg sync.WaitGroup
