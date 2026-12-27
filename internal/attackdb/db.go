@@ -191,6 +191,7 @@ type DB struct {
 	flushMu          sync.Mutex
 	mu               sync.RWMutex
 	records          map[string]*IPRecord
+	pendingWAF       map[string]*pendingWAF
 	deletedIPs       map[string]struct{}
 	dirtyIPs         map[string]struct{}
 	pendingEvents    []Event
@@ -475,6 +476,12 @@ func (db *DB) RecordFinding(f alert.Finding) {
 	}
 	// An event takes a record out of the mail-only records for good.
 	db.uncountMailLocked(rec)
+	if wafKey != "" {
+		if pending := db.pendingWAF[ip]; pending != nil && pending.blocked {
+			rec.AutoBlocked = true
+			pending.blocked = false
+		}
+	}
 	// Pending and live batches can arrive in either order after restart.
 	if rec.FirstSeen.IsZero() || at.Before(rec.FirstSeen) {
 		rec.FirstSeen = at
@@ -503,10 +510,46 @@ func (db *DB) RecordFinding(f alert.Finding) {
 	db.mu.Unlock()
 }
 
+type pendingWAF struct {
+	readers int
+	blocked bool
+}
+
+// TrackWAFBlock keeps an applied block until peer verification finishes,
+// without creating a record for an unverified address. Live dispatch and
+// startup replay can be verifying the same address at the same time.
+// Call the returned function after recording or rejecting the observation.
+func (db *DB) TrackWAFBlock(source string) func() {
+	ip := normalizeRecordIP(source)
+	db.mu.Lock()
+	if db.pendingWAF == nil {
+		db.pendingWAF = make(map[string]*pendingWAF)
+	}
+	p := db.pendingWAF[ip]
+	if p == nil {
+		p = new(pendingWAF)
+		db.pendingWAF[ip] = p
+	}
+	p.readers++
+	db.mu.Unlock()
+	return func() {
+		db.mu.Lock()
+		p.readers--
+		if p.readers == 0 {
+			delete(db.pendingWAF, ip)
+		}
+		db.mu.Unlock()
+	}
+}
+
 // MarkBlocked sets the auto-blocked flag on an IP record.
 func (db *DB) MarkBlocked(ip string) {
 	db.mu.Lock()
-	if rec, ok := db.records[ip]; ok && !rec.AutoBlocked {
+	if rec := db.records[ip]; rec == nil {
+		if pending := db.pendingWAF[ip]; pending != nil {
+			pending.blocked = true
+		}
+	} else if !rec.AutoBlocked {
 		db.uncountMailLocked(rec)
 		rec.AutoBlocked = true
 		rec.ThreatScore = ComputeScore(rec)

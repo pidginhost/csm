@@ -88,7 +88,8 @@ func TestWAFDispatchScore(t *testing.T) {
 // only ranks addresses, so that wait must never hold up a block.
 func TestWAFScoreDoesNotDelayBlocks(t *testing.T) {
 	previous := attackdb.Global()
-	attackdb.SetGlobal(attackdb.NewForTest(nil))
+	db := attackdb.NewForTest(nil)
+	attackdb.SetGlobal(db)
 	t.Cleanup(func() { attackdb.SetGlobal(previous) })
 	rewrite := checks.CurrentHTTPRewrite()
 	t.Cleanup(func() { checks.SetHTTPRewrite(rewrite) })
@@ -101,17 +102,82 @@ func TestWAFScoreDoesNotDelayBlocks(t *testing.T) {
 		blockedAtRead = append(blockedAtRead, len(blocker.calls))
 		return true
 	})
+	waf := positionedWAFScoreFinding("192.0.2.41")
+	client := netip.MustParseAddr(waf.SourceIP)
+	checks.ObserveWebPeer(waf.Timestamp, client, client, cfg)
+	smtp := smtpBruteForceFinding("192.0.2.42")
+	d := suppressionTestDaemon(t, cfg, nil)
+	d.persistPendingFindingsOnShutdown([]alert.Finding{waf, smtp})
+	if db.TotalIPs() != 0 || len(blocker.calls) != 0 || len(blockedAtRead) != 0 {
+		t.Fatal("shutdown ran the response or scoring pipeline")
+	}
+	d.replayPendingFindings()
+	d.replayPendingFindings()
+	if len(blocker.calls) != 2 || len(blockedAtRead) == 0 || blockedAtRead[0] != 2 {
+		t.Fatalf("blocks = %v, log reads = %v, want both blocks before scoring", blocker.calls, blockedAtRead)
+	}
+	for _, ip := range []string{waf.SourceIP, smtp.SourceIP} {
+		if rec := db.LookupIP(ip); rec == nil || rec.EventCount != 1 || !rec.AutoBlocked {
+			t.Errorf("want one blocked record for %s after replay, got %+v", ip, rec)
+		}
+	}
+}
+
+func positionedWAFScoreFinding(ip string) alert.Finding {
 	at := time.Now().Add(-time.Minute)
-	waf := alert.Finding{
-		Check: "modsec_block_escalation", Severity: alert.Critical, SourceIP: "192.0.2.41", Timestamp: at,
+	return alert.Finding{
+		Check: "modsec_block_escalation", Severity: alert.Critical, SourceIP: ip, Timestamp: at,
 		Attribution: admission.AttributionHTTPPeer,
 		Observation: alert.Observation{Producer: string(checks.ProducerModSecLog), Stream: alert.FileStream(1, 2), Cursor: alert.RecordCursor(1, "deny"), ObservedAt: at},
 	}
-	suppressionTestDaemon(t, cfg, nil).dispatchBatch([]alert.Finding{waf, smtpBruteForceFinding("192.0.2.42")})
-	if len(blocker.calls) == 0 || len(blockedAtRead) == 0 {
-		t.Fatalf("blocks = %v, log reads = %v, want both", blocker.calls, blockedAtRead)
+}
+
+// The admission owner can deliver its audit row before the dispatcher
+// resumes. An accepted block returns no synchronous auto_block action.
+type immediateBlockAdmission struct {
+	*recordingAdmission
+}
+
+func (a immediateBlockAdmission) Respond(kind admission.Kind, target string, e admission.Evidence, via admission.Entry, ttl ...time.Duration) error {
+	if kind == admission.KindBlockIP {
+		attackdb.Global().MarkBlocked(target)
+		checks.SetHTTPRewrite(checks.HTTPRewrite{State: checks.RewriteNone})
 	}
-	if last := blockedAtRead[len(blockedAtRead)-1]; last == 0 {
-		t.Fatalf("the score read the peer log before any block was applied: %v", blockedAtRead)
+	return a.recordingAdmission.Respond(kind, target, e, via, ttl...)
+}
+
+func TestWAFScoreAcrossAdmissionDeliveryAndReload(t *testing.T) {
+	previous := attackdb.Global()
+	db := attackdb.NewForTest(nil)
+	attackdb.SetGlobal(db)
+	t.Cleanup(func() { attackdb.SetGlobal(previous) })
+	rewrite := checks.CurrentHTTPRewrite()
+	t.Cleanup(func() { checks.SetHTTPRewrite(rewrite) })
+	checks.SetHTTPRewrite(checks.HTTPRewrite{State: checks.RewriteActive})
+	t.Cleanup(checks.ResetWebPeersForTest())
+	cfg, blocker := applyWiringSetup(t)
+	a := withRecordingAdmission(t)
+	a.executes = true
+	checks.SetResponseAdmission(immediateBlockAdmission{a})
+
+	waf := positionedWAFScoreFinding("192.0.2.43")
+	client := netip.MustParseAddr(waf.SourceIP)
+	checks.ObserveWebPeer(waf.Timestamp, client, client, cfg)
+	unverified := positionedWAFScoreFinding("192.0.2.44")
+	unverified.AutoIPResponseEvaluated = true
+	unverified.Message = "unverified"
+	login := observedBruteForce("192.0.2.45")
+	login.Timestamp, login.Observation.ObservedAt = waf.Timestamp, waf.Timestamp
+	suppressionTestDaemon(t, cfg, nil).dispatchBatch([]alert.Finding{waf, unverified, login})
+	if len(a.got()) != 2 || len(blocker.calls) != 0 {
+		t.Fatalf("want two admission blocks and no legacy blocks, got %v and %v", a.got(), blocker.calls)
+	}
+	for _, ip := range []string{waf.SourceIP, login.SourceIP} {
+		if rec := db.LookupIP(ip); rec == nil || rec.EventCount != 1 || !rec.AutoBlocked {
+			t.Errorf("lost admission block for %s: %+v", ip, rec)
+		}
+	}
+	if rec := db.LookupIP(unverified.SourceIP); rec != nil {
+		t.Errorf("reload waived peer verification: %+v", rec)
 	}
 }

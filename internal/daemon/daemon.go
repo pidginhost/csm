@@ -1223,7 +1223,7 @@ func (d *Daemon) Run() error {
 	initialFindings, initialPurge := checks.RunTierWithContext(initialCtx, initialCfg, d.store, checks.TierCritical)
 
 	// Seed the attack database with initial scan findings
-	recordAttackFindings(initialFindings, nil)
+	recordAttackFindings(attackdb.Global(), initialFindings)
 
 	newFindings, permFixedKeys := d.respondToInitialScan(initialCfg, initialFindings)
 
@@ -1861,8 +1861,7 @@ func operatorAlertableFindings(findings []alert.Finding) []alert.Finding {
 	return alertable
 }
 
-func recordAttackFindings(findings, observations []alert.Finding) {
-	adb := attackdb.Global()
+func recordAttackFindings(adb *attackdb.DB, findings []alert.Finding) {
 	if adb == nil {
 		return
 	}
@@ -1871,6 +1870,16 @@ func recordAttackFindings(findings, observations []alert.Finding) {
 			adb.RecordFinding(f)
 		}
 	}
+}
+
+func respondAndRecordAttacks(cfg *config.Config, findings, observations []alert.Finding) ([]alert.Finding, []alert.Finding) {
+	adb := attackdb.Global()
+	if adb == nil {
+		return checks.ChallengeThenBlock(cfg, findings)
+	}
+	// Admission may deliver a block before ChallengeThenBlock returns.
+	// Record ordinary findings now and retain marks for pending WAF checks.
+	recordAttackFindings(adb, findings)
 
 	// Only the realtime watcher raises WAF escalations. Different log
 	// positions can share one alert key, so score the original observations
@@ -1882,16 +1891,20 @@ func recordAttackFindings(findings, observations []alert.Finding) {
 	var waf []candidate
 	for i, f := range observations {
 		if kind, _ := attackdb.AttackTypeFor(f.Check); kind == attackdb.AttackWAFBlock && !expiredLogFinding(f) {
+			defer adb.TrackWAFBlock(f.SourceIP)()
 			waf = append(waf, candidate{i, checks.WebAddressFor(f)})
 		}
 	}
-	// Queue the whole batch before verification to share a settled peer read.
+	// Capture the original rewrite policy before a reload can relax it,
+	// but only wait for the shared peer log read after handling blocks.
+	challenges, blocks := checks.ChallengeThenBlock(cfg, findings)
 	var reads checks.WebPeerReads
 	for _, c := range waf {
 		if _, err := c.address.Verify(&reads); err == nil {
 			adb.RecordFinding(observations[c.index])
 		}
 	}
+	return challenges, blocks
 }
 
 func (d *Daemon) dispatchBatch(findings []alert.Finding) {
@@ -1953,14 +1966,9 @@ func (d *Daemon) dispatchBatch(findings []alert.Finding) {
 	// Suppression rules do not gate IP responses: they mute a check, and a
 	// check-wide rule would otherwise leave every attacker it reports
 	// unblocked. An IP false positive belongs on the allowlist.
-	challengeActions, blockActions := checks.ChallengeThenBlock(cfg, findings)
-
-	// Record ALL findings in attack database (before filtering -
-	// repeated attacks from the same IP must still be counted even if
-	// the alert is suppressed by FilterNew or a suppression rule). It can
-	// wait for the web server's log, so it follows the blocks, and it
-	// precedes markAppliedBlocks, which marks existing records only.
-	recordAttackFindings(findings, auditSources)
+	// Count repeated attacks even when FilterNew or a suppression mutes
+	// the alert. Records must exist before markAppliedBlocks below.
+	challengeActions, blockActions := respondAndRecordAttacks(cfg, findings, auditSources)
 
 	permActions, permFixedKeys := checks.AutoFixPermissions(cfg, remediableFindings)
 	permActions = append(permActions, htaccessActions...)

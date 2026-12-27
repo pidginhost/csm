@@ -151,3 +151,41 @@ func TestWAFPruneExpiresReplayStateBeforeScore(t *testing.T) {
 		t.Fatalf("want the score without expired log positions: %+v", rec)
 	}
 }
+
+func TestWAFBlockDuringVerification(t *testing.T) {
+	db := newTestDB(t)
+	f := wafFinding(time.Now(), 1)
+	live := db.TrackWAFBlock(f.SourceIP)
+	replay := db.TrackWAFBlock(f.SourceIP)
+	db.MarkBlocked(f.SourceIP)
+	live()
+	if db.TotalIPs() != 0 {
+		t.Fatal("an unverified address created an attack record")
+	}
+	// A mail verdict can arrive while replay is checking the peer log.
+	db.RecordMailVerdict(f.SourceIP, true, f.Timestamp)
+	db.RecordFinding(f)
+	replay()
+	if rec := db.LookupIP(f.SourceIP); rec == nil || !rec.AutoBlocked || rec.EventCount != 1 || rec.ThreatScore != 50 {
+		t.Fatalf("verified replay lost the applied block: %+v", rec)
+	}
+	if db.mailOnlyCount != 0 || len(db.pendingWAF) != 0 {
+		t.Fatalf("mail-only count = %d, pending = %d, want both zero", db.mailOnlyCount, len(db.pendingWAF))
+	}
+}
+
+func TestWAFRejectedObservationDropsEarlyMark(t *testing.T) {
+	db := newTestDB(t)
+	f := wafFinding(time.Now(), 1)
+	reject := db.TrackWAFBlock(f.SourceIP)
+	db.MarkBlocked(f.SourceIP)
+	reject()
+	if db.TotalIPs() != 0 || len(db.pendingWAF) != 0 {
+		t.Fatal("rejected observation left attack state")
+	}
+	next := wafFinding(time.Now(), 2)
+	db.RecordFinding(next)
+	if rec := db.LookupIP(next.SourceIP); rec == nil || rec.AutoBlocked || rec.EventCount != 1 {
+		t.Fatalf("unrelated observation inherited a block: %+v", rec)
+	}
+}
