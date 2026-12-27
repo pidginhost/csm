@@ -47,6 +47,8 @@ When one engine finds malware and the other times out or fails, CSM raises the C
 
 When one engine is unavailable and the other works, CSM scans mail with the working one and raises an `email_av_degraded` warning that names the engine that is down. `fail_mode` does not apply. The warning also appears on a host that has no ClamAV, because its mail is scanned with YARA-X only. A build without YARA-X, or one with no YARA rules, raises no warning for YARA-X.
 
+While ClamAV does not answer, CSM looks for it again on the configured socket and in the usual packaged locations. It moves only to a socket in a directory that no other account can write to. `csm validate --deep` reports a configured socket in any other directory as an error.
+
 ### Attachment names
 
 Attachment names written to logs and the UI use sanitized, shortened base names. Archive detection uses the full name, so shortening a displayed name does not prevent unpacking.

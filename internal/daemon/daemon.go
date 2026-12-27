@@ -3553,9 +3553,9 @@ func (d *Daemon) startSpoolWatcher() {
 	// clamd, so a setting naming the wrong one falls back to a location that
 	// is actually answering: mail that is silently never scanned looks exactly
 	// like mail that came back clean.
-	clamScanner := emailav.NewDiscoveringClamdScanner(func() string {
-		socket, discovered := config.ResolveClamdSocket(d.cfg.EmailAV.ClamdSocket)
-		if discovered {
+	clamScanner := emailav.NewDiscoveringClamdScanner(d.cfg.EmailAV.ClamdSocket, func() string {
+		socket := config.FindClamdSocket(d.cfg.EmailAV.ClamdSocket)
+		if socket != "" && socket != d.cfg.EmailAV.ClamdSocket {
 			csmlog.Warn("email av: configured clamd socket is not answering; using a discovered one",
 				"configured", d.cfg.EmailAV.ClamdSocket, "using", socket)
 		}

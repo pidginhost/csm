@@ -16,7 +16,7 @@ const clamdResolveInterval = 30 * time.Second
 
 // ClamdScanner scans files via the clamd Unix socket using INSTREAM.
 type ClamdScanner struct {
-	resolve func() string // nil when the path is fixed
+	find func() string // nil when the path is fixed
 
 	mu          sync.Mutex
 	socketPath  string
@@ -28,18 +28,23 @@ func NewClamdScanner(socketPath string) *ClamdScanner {
 	return &ClamdScanner{socketPath: socketPath}
 }
 
-// NewDiscoveringClamdScanner creates a ClamdScanner on the socket resolve
-// names. It asks again while that socket does not answer: clamd can start
-// after CSM, on another path.
-func NewDiscoveringClamdScanner(resolve func() string) *ClamdScanner {
-	return &ClamdScanner{resolve: resolve, socketPath: resolve()}
+// NewDiscoveringClamdScanner creates a ClamdScanner on the socket find names,
+// or on the configured one when find returns "". It asks again while its
+// socket does not answer: clamd can start after CSM, on another path. find
+// must return only a socket that is trusted and answers.
+func NewDiscoveringClamdScanner(configured string, find func() string) *ClamdScanner {
+	path := find()
+	if path == "" {
+		path = configured
+	}
+	return &ClamdScanner{find: find, socketPath: path}
 }
 
 func (s *ClamdScanner) Name() string { return "clamav" }
 
 // Available checks if clamd is reachable by attempting a connection.
 func (s *ClamdScanner) Available() bool {
-	return clamdAccepts(s.path()) || s.resolveAgain() && clamdAccepts(s.path())
+	return clamdAccepts(s.path()) || s.findAgain() && clamdAccepts(s.path())
 }
 
 func clamdAccepts(path string) bool {
@@ -57,11 +62,13 @@ func (s *ClamdScanner) path() string {
 	return s.socketPath
 }
 
-// resolveAgain looks for the socket again and reports whether it did. The
-// lock is not held meanwhile, so other scans never wait for a slow probe.
-func (s *ClamdScanner) resolveAgain() bool {
+// findAgain looks for a socket again and reports whether it found one.
+// Otherwise the current path stays: the configured one may be open to other
+// accounts. The lock is not held meanwhile, so other scans never wait for a
+// slow probe.
+func (s *ClamdScanner) findAgain() bool {
 	s.mu.Lock()
-	due := s.resolve != nil && !time.Now().Before(s.nextResolve)
+	due := s.find != nil && !time.Now().Before(s.nextResolve)
 	if due {
 		s.nextResolve = time.Now().Add(clamdResolveInterval)
 	}
@@ -69,7 +76,10 @@ func (s *ClamdScanner) resolveAgain() bool {
 	if !due {
 		return false
 	}
-	path := s.resolve()
+	path := s.find()
+	if path == "" {
+		return false
+	}
 	s.mu.Lock()
 	s.socketPath = path
 	s.mu.Unlock()

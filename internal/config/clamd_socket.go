@@ -45,8 +45,17 @@ const clamdDialTimeout = 2 * time.Second
 // whatever is listening answers clamd's PING. Discovery must not be a way to
 // point mail scanning at something an account controls.
 func ResolveClamdSocket(configured string) (string, bool) {
+	if socket := FindClamdSocket(configured); socket != "" {
+		return socket, socket != configured
+	}
+	return configured, false
+}
+
+// FindClamdSocket is ResolveClamdSocket without the fallback to a configured
+// path that failed the checks. It returns "" when no trusted socket answers.
+func FindClamdSocket(configured string) string {
 	if configured != "" && clamdSocketTrusted(configured) && clamdSocketAnswers(configured) {
-		return configured, false
+		return configured
 	}
 	for _, candidate := range clamdSocketCandidates {
 		if candidate == configured {
@@ -56,10 +65,10 @@ func ResolveClamdSocket(configured string) (string, bool) {
 			continue
 		}
 		if clamdSocketAnswers(candidate) {
-			return candidate, true
+			return candidate
 		}
 	}
-	return configured, false
+	return ""
 }
 
 // clamdSocketTrusted reports whether only a privileged account could have put

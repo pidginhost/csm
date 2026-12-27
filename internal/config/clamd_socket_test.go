@@ -211,6 +211,37 @@ func TestProbeClamdReportsAnUntrustedConfiguredDirectory(t *testing.T) {
 	}
 }
 
+// A search while CSM runs must not name a configured socket other accounts can
+// replace, although a start without any trusted socket still uses it.
+func TestFindClamdSocketReturnsOnlyTrustedSockets(t *testing.T) {
+	dir := shortTempDir(t)
+	shared := filepath.Join(dir, "shared")
+	if err := os.Mkdir(shared, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	configured := filepath.Join(shared, "clamd.sock")
+	listenUnix(t, configured)
+	if err := os.Chmod(shared, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	later := filepath.Join(dir, "later.sock")
+	withClamdCandidates(t, []string{later})
+
+	if got := FindClamdSocket(configured); got != "" {
+		t.Fatalf("FindClamdSocket = %q, want nothing", got)
+	}
+	if got, discovered := ResolveClamdSocket(configured); got != configured || discovered {
+		t.Fatalf("ResolveClamdSocket = %q, %v, want the configured path", got, discovered)
+	}
+	listenUnix(t, later)
+	if got := FindClamdSocket(configured); got != later {
+		t.Fatalf("FindClamdSocket = %q, want %q", got, later)
+	}
+	if got := FindClamdSocket(later); got != later {
+		t.Fatalf("FindClamdSocket = %q, want the configured path %q", got, later)
+	}
+}
+
 // Debian and upstream ClamAV run clamd as its own service account and chown
 // the socket directory to it. Requiring root there would reject exactly the
 // sockets discovery exists to find.
