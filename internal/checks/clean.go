@@ -62,10 +62,13 @@ var (
 	cleanRegexpChrChain   = regexp.MustCompile(`(?i)\bchr\s*\(\s*\d+\s*\)(?:\s*\.?\s*\bchr\s*\(\s*\d+\s*\)){4,}`)
 	// WordPress reads these headers from comments, so the block that holds one
 	// is site code whatever else it runs.
-	cleanRegexpWPHeader      = regexp.MustCompile(`(?im)^(?:[ \t]*<\?php)?[ \t/*#@]*(?:Plugin|Template|Theme) Name:`)
-	cleanRegexpLiteralDecode = regexp.MustCompile(`(?i)\b(?:base64_decode|gzinflate|gzuncompress|hex2bin|str_rot13)\s*\(\s*['"]`)
-	cleanRegexpPackHex       = regexp.MustCompile(`(?i)pack\s*\(\s*["']H\*["']\s*,`)
-	cleanRegexpHexVar        = regexp.MustCompile(`(?:"\x5c\x78[0-9a-fA-F]{2}){3,}|(?:\\x[0-9a-fA-F]{2}){3,}`)
+	cleanRegexpWPHeader = regexp.MustCompile(`(?im)^(?:[ \t]*<\?php)?[ \t/*#@]*(?:Plugin|Template|Theme) Name:`)
+	// Enough calls to spell a word, however each one is written.
+	cleanRegexpManyChrCalls = regexp.MustCompile(`(?is)(?:\bchr\b.*?){5}`)
+	// Statements that only give a variable a short literal or constant.
+	cleanRegexpPlainData = regexp.MustCompile(`^(?:[\s;]|` + phpVariableName + `\s*=\s*(?:'[^'\\]{0,99}'|"[^"\\$]{0,99}"|[\w.+-]{1,99})\s*;)*$`)
+	cleanRegexpPackHex   = regexp.MustCompile(`(?i)pack\s*\(\s*["']H\*["']\s*,`)
+	cleanRegexpHexVar    = regexp.MustCompile(`(?:"\x5c\x78[0-9a-fA-F]{2}){3,}|(?:\\x[0-9a-fA-F]{2}){3,}`)
 )
 
 // cleanMaxFileSize bounds how large a file surgical cleaning will read
@@ -266,92 +269,32 @@ func cleanedContentJudged(content string) error {
 	return nil
 }
 
-// keptCodeNeedsReview applies when a removal spared code that looked like an
-// injection: a first block, as keptBlock says, or a chain of chr() calls that
-// PHP runs. Function bodies count too, because only a hook may call them, and
-// so does encoded text, because nobody can see what it prints. A chain may
-// serve as a table to search in, but its value must not go anywhere else.
+// keptCodeNeedsReview reports whether a removal spared code that is still
+// suspect. A chain of chr() calls hides what it spells. keptBlock says that the
+// first PHP block looked like an injection and stays as possible site code. It
+// may then hold nothing but plain data.
 func keptCodeNeedsReview(content string, keptBlock bool) bool {
 	for _, view := range phpShortTagViews(content) {
 		code := PHPExecutableCode(view)
-		if !keptBlock && !cleanRegexpChrChain.MatchString(code) {
+		if cleanRegexpManyChrCalls.MatchString(code) {
+			return true
+		}
+		if !keptBlock {
 			continue
 		}
-		if codeNeedsReview(code) || cleanRegexpLiteralDecode.MatchString(code) || containsLongEncodedString(code, 100) {
-			return true
-		}
-		flow := newPHPValueFlow(view, code)
-		if keptBlock && keptBlockNeedsReview(flow) {
-			return true
-		}
-		for _, chain := range cleanRegexpChrChain.FindAllStringIndex(flow.code, -1) {
-			if !flow.harmless(chain[0]) {
-				return true
+		block := code
+		for _, boundary := range cleanRegexpCloseOpen.FindAllStringIndex(view, -1) {
+			// PHPExecutableCode writes ";" only for a tag that ends PHP code.
+			if code[boundary[0]] == ';' {
+				block = code[:boundary[0]]
+				break
 			}
 		}
-	}
-	return false
-}
-
-var (
-	// Request data that the superglobal search does not cover.
-	requestInputRe = regexp.MustCompile(`\$_FILES\b|\$HTTP_|\$GLOBALS\b|\$\s*[${]` +
-		`|(?i:\b(?:apache_request_headers|filter_input|filter_input_array|get_body|get_body_params|get_json_params|get_param` +
-		`|get_params|get_query_params|get_query_var|getallheaders|getenv|wp_get_raw_referer|wp_get_referer)\s*\()`)
-	requestStreamRe = regexp.MustCompile(`(?i)php://(?:filter|input|stdin)`)
-	// Calls that make a kept block useful to an attacker without a file write
-	// or a command, which codeNeedsReview finds.
-	keptBlockCallRe = regexp.MustCompile(`(?i)` + phpNotAFunction + `(?:add_user_meta|add_user_to_blog|fopen|fputcsv|fsockopen|grant_super_admin|header|mail|maybe_unserialize` +
-		`|mb_send_mail|pfsockopen|stream_socket_client|unserialize|update_user_meta|wp_create_user|wp_insert_user|wp_mail|wp_redirect|wp_set_auth_cookie` +
-		`|wp_set_current_user|wp_set_password|wp_signon|wp_update_user|wpmu_create_user)\s*\(`)
-	keptBlockClassRe = regexp.MustCompile(`(?i)\b(?:PHPMailer|SplFileObject|SplTempFileObject|ZipArchive)\b|->\s*(?:add_cap|add_role|set_role)\s*\(`)
-	// A letter written as an escape hides text.
-	hiddenLetterRe = regexp.MustCompile(`(?i)\\(?:(?:x|u\{0*)(?:[46][1-9a-f]|[57][0-9a])|1[0-7]{2})`)
-)
-
-// keptBlockNeedsReview reports whether the first PHP block of the file, kept
-// because it could be site code, does what a backdoor would do there: act on
-// request data, change accounts, send mail, or use data it decodes for more
-// than checks.
-func keptBlockNeedsReview(flow *phpValueFlow) bool {
-	block := flow.source[:firstBlockEnd(flow.view)]
-	calls := stripPHPStringsFromCode(block)
-	if callsFunction(keptBlockCallRe, calls) || keptBlockClassRe.MatchString(calls) ||
-		phpNamedDecoderRe.MatchString(block) || hiddenLetterRe.MatchString(block) {
-		return true
-	}
-	requests := block
-	if suspectFirstBlock(flow.view) != nil {
-		// The block may serve what later blocks read.
-		requests = flow.source
-	}
-	if containsRequestSuperglobalExpression(requests) || requestInputRe.MatchString(stripPHPStringsFromCode(requests)) ||
-		requestStreamRe.MatchString(includeLiteralJoinRe.ReplaceAllString(requests, "")) {
-		return true
-	}
-	for _, call := range phpDecoderRe.FindAllStringSubmatchIndex(calls, -1) {
-		if call[2] < 0 && !flow.harmless(call[0]) {
+		if !cleanRegexpPlainData.MatchString(block) {
 			return true
 		}
 	}
 	return false
-}
-
-// firstBlockEnd returns where the PHP block before the first "?><?php" of view
-// ends. A "?>" in a string or comment ends no block.
-func firstBlockEnd(view string) int {
-	boundary := cleanRegexpCloseOpen.FindStringIndex(view)
-	var code strings.Builder
-	for i := 0; boundary != nil; {
-		open := strings.Index(view[i:], "<?")
-		if open < 0 {
-			break
-		}
-		if i = copyPHPModeRegion(&code, view, i+open+2); i > boundary[0] {
-			return i
-		}
-	}
-	return len(view)
 }
 
 // PreviewCleanInfectedFile shows the change CleanInfectedFile would make to
@@ -1592,96 +1535,83 @@ func removeChrPackInjections(content string) (string, []string) {
 
 var (
 	chrChainVarRe = regexp.MustCompile(`(` + phpVariableName + `)\s*\.?=[^=>;]*$`)
-	// Group 1 is set for a method or variable of that name.
-	runsArgumentRe   = regexp.MustCompile(`(?i)` + phpNotAFunction + `(?:` + phpExecNames + `|assert|create_function)\s*$`)
-	callsArgumentRe  = regexp.MustCompile(`(?i)` + phpNotAFunction + `call_user_func(?:_array)?\s*\(\s*$`)
+	// What stands before a value that a call runs, at once or after decoding.
+	runsValueRe = regexp.MustCompile(`(?i)` + phpNotAFunction + `(?:` + phpExecNames + `|assert|call_user_func(?:_array)?|create_function)` +
+		`\s*\(\s*(?:(?:base64_decode|gzinflate|gzuncompress|str_rot13|trim)?\s*\(\s*)*$`)
 	parenthesizedRe  = regexp.MustCompile(`(?:^|[^\w\x{80}-\x{10FFFF}])\(\s*$`)
 	calledAsResultRe = regexp.MustCompile(`^\s*\)\s*\(`)
+	phpClosureRe     = regexp.MustCompile(`(?i)(?:^|[^$\w])(?:fn|function)\b`)
 )
 
 // executedChrChains returns the chr() chains in content whose value the file
-// runs. Site code builds character tables the same way.
+// plainly runs. Site code builds character tables the same way, so any other
+// chain stays, and the file needs review.
 func executedChrChains(content string) [][]int {
-	// Each chain is followed through the whole file. A result this large is
-	// refused in any case, and so are kept chains beside a dynamic call.
+	// Each chain is followed through its function, so hostile files need a limit.
 	const maxChains = 100
 	if len(content) > phpContentReadSize+phpContentTailSize {
 		return nil
 	}
 	source := PHPExecutableCode(content)
 	code := stripPHPStringsFromCode(source)
-	owner, _ := phpFunctionBodies(code)
 	var executed [][]int
 	for _, span := range cleanRegexpChrChain.FindAllStringIndex(source, maxChains) {
-		if chrChainExecuted(code, owner, span[0], span[1]) {
+		if chrChainExecuted(code, span[0], span[1]) {
 			executed = append(executed, span)
 		}
 	}
 	return executed
 }
 
-// chrChainExecuted follows a variable only in the function that sets it.
-// Others often use the same name, and a chain missed here stays for review.
-func chrChainExecuted(code string, owner []int32, start, end int) bool {
+func chrChainExecuted(code string, start, end int) bool {
 	statement := code[max(0, start-1024):start]
 	statement = statement[strings.LastIndexAny(statement, ";{}")+1:]
-	if insideExecCall(code, start) || callsFunction(callsArgumentRe, statement) ||
-		parenthesizedRe.MatchString(statement) && calledAsResultRe.MatchString(code[end:]) {
+	if callsFunction(runsValueRe, statement) || parenthesizedRe.MatchString(statement) && calledAsResultRe.MatchString(code[end:]) {
 		return true
 	}
 	assigned := chrChainVarRe.FindStringSubmatch(statement)
 	if assigned == nil {
 		return false
 	}
-	rest := code[end:]
+	scope := code[:end+phpScopeEnd(code[end:min(end+16<<10, len(code))])]
+	from := end
 	for range 100 {
-		at := strings.Index(rest, assigned[1])
+		at := strings.Index(scope[from:], assigned[1])
 		if at < 0 {
 			return false
 		}
-		use := len(code) - len(rest) + at
-		rest = rest[at+len(assigned[1]):]
-		if rest != "" && isPHPIdentifierPart(rest[0]) || owner[use] != owner[start] {
+		use := from + at
+		from = use + len(assigned[1])
+		if from < len(scope) && isPHPIdentifierPart(scope[from]) {
 			continue
 		}
-		if next := skipPHPWhitespace(rest, 0); next < len(rest) && rest[next] == '(' || insideExecCall(code, use) {
+		if next := skipPHPWhitespace(scope, from); next < len(scope) && scope[next] == '(' ||
+			callsFunction(runsValueRe, scope[max(end, use-256):use]) {
 			return true
 		}
 	}
 	return false
 }
 
-// insideExecCall reports whether the byte at pos is in the arguments of a call
-// that runs them. code has no strings or comments. The limits keep hostile
-// nesting cheap; a chain missed here stays and is reviewed.
-func insideExecCall(code string, pos int) bool {
-	depth, enclosing, argument := 0, 0, 0
-	for i := pos - 1; i >= max(0, pos-4096) && enclosing < 16; i-- {
+// phpScopeEnd returns how far a variable that code starts with keeps its
+// meaning: to the end of the function, or to the next one, where the name can
+// stand for something else.
+func phpScopeEnd(code string) int {
+	if next := phpClosureRe.FindStringIndex(code); next != nil {
+		code = code[:next[0]]
+	}
+	depth := 0
+	for i := range len(code) {
 		switch code[i] {
-		case ';', '{', '}':
-			return false
-		case ')':
+		case '{':
 			depth++
-		case ',':
-			if depth == 0 {
-				argument++
+		case '}':
+			if depth--; depth < 0 {
+				return i
 			}
-		case '(':
-			if depth > 0 {
-				depth--
-				continue
-			}
-			enclosing++
-			if callsFunction(runsArgumentRe, code[max(0, i-64):i]) {
-				return true
-			}
-			if name, _ := phpCallName(code, i); phpAbsorbs(name, argument) {
-				return false
-			}
-			argument = 0
 		}
 	}
-	return false
+	return len(code)
 }
 
 func chrChainStatementLineRange(lines []string, offsets []int, span []int) (int, int) {

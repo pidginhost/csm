@@ -688,12 +688,12 @@ WordPress core, plugin and theme files are cleaned in place, with nine exception
 | Malicious code the cleaner cannot remove would remain | Leaves the file untouched for review and does not report it as cleaned. One sign of such code is enough. |
 | The last PHP block after a closing tag includes a file by a computed or temporary path, calls a function through a value or a callback, runs a command or writes a file | Leaves the file untouched for review. Appended code goes there, and CSM cannot tell what such code does. |
 | Any PHP block does one of these things when PHP loads the file | Leaves the file untouched for review. CSM follows direct calls between named functions in the file. Plugin main files and theme `functions.php` files that include their parts through a constant or a variable need this review. |
-| A first PHP block that decodes data, or a chain of `chr()` calls, could belong to the site, and the file also makes such calls anywhere or holds encoded text | Leaves the file untouched for review. |
-| A first PHP block that could belong to the site reads request data, changes accounts, sends mail or headers, opens files, or uses data it decodes for more than checks and lookups | Leaves the file untouched for review. While the block still decodes data, a later block that reads request data counts as well. |
+| A first PHP block looked like an injection but could belong to the site, and it still holds more than plain settings after cleaning | Leaves the file untouched for review, even when the block is the site's own code. |
+| The code that stays builds text with a series of `chr()` calls | Leaves the file untouched for review, because the text cannot be read. This includes a site's own character tables. |
 | The file is larger than about 1 MiB after cleaning | Leaves the file untouched for review, because CSM cannot check all of it. |
 | The WordPress core release, or the wordpress.org plugin release, that the site runs does not ship the file | The file was planted. CSM quarantines it. |
 
-CSM removes a first PHP block as a whole only when nothing in it could belong to the site, and a chain of `chr()` calls only when the file runs its value. A chain that stays may only serve as a table to search in, otherwise the file is left untouched for review. It checks that an appended call stands alone before removing it. A blank line or a suspicious string alone does not identify the end of the site's code. A removed line leaves its PHP tags and page text in the file.
+CSM removes a first PHP block as a whole only when nothing in it could belong to the site, and a chain of `chr()` calls only when the file runs its value. It checks that an appended call stands alone before removing it. A blank line or a suspicious string alone does not identify the end of the site's code. A removed line leaves its PHP tags and page text in the file.
 
 Page output is any text outside PHP code, including short and echo tags.
 
