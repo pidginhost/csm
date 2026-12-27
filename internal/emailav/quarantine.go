@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -30,6 +31,7 @@ var (
 	moveFileRename               = renameSpoolFile
 	moveFileAfterCrossDeviceCopy = func(string, string) error { return nil }
 	moveFileSyncDir              = quarantinefs.SyncDir
+	syncQuarantineRoot           = quarantinefs.SyncDir
 )
 
 // QuarantineEnvelope holds the email envelope info for quarantine metadata.
@@ -63,6 +65,9 @@ type QuarantineMetadata struct {
 type Quarantine struct {
 	baseDir          string // e.g. /opt/csm/quarantine/email
 	allowedSpoolDirs []string
+	// claimMu keeps an entry that is being created from being taken for one
+	// that a crash left unfinished.
+	claimMu sync.Mutex
 }
 
 // NewQuarantine creates a quarantine manager for the given base directory.
@@ -102,16 +107,8 @@ func (q *Quarantine) QuarantineMessage(msgID, spoolDir string, result *ScanResul
 	if err := quarantinefs.EnsureDir(q.baseDir, 0700); err != nil {
 		return fmt.Errorf("creating quarantine root: %w", err)
 	}
-	if err := os.Mkdir(msgDir, 0700); err != nil {
-		return fmt.Errorf("creating quarantine dir: %w", err)
-	}
-	if err := quarantinefs.SyncDir(q.baseDir); err != nil {
-		return fmt.Errorf("syncing quarantine root: %w", err)
-	}
-	metaPath := filepath.Join(msgDir, "metadata.json")
-	if err := quarantinefs.WriteExclusive(metaPath, bytes.NewReader(metaData), 0600); err != nil {
-		_ = os.RemoveAll(msgDir)
-		return fmt.Errorf("writing metadata before moving spool files: %w", err)
+	if err := q.claimEntry(msgDir, metaData); err != nil {
+		return err
 	}
 
 	var moved []movedFile
@@ -141,6 +138,55 @@ func (q *Quarantine) QuarantineMessage(msgID, spoolDir string, result *ScanResul
 	}
 
 	return nil
+}
+
+// claimEntry creates the entry's directory with its metadata. It takes over an
+// empty directory left by a crash; any content may be recovery evidence.
+func (q *Quarantine) claimEntry(msgDir string, metaData []byte) error {
+	q.claimMu.Lock()
+	defer q.claimMu.Unlock()
+	err := os.Mkdir(msgDir, 0700)
+	if os.IsExist(err) && os.Remove(msgDir) == nil {
+		err = os.Mkdir(msgDir, 0700)
+	}
+	if err != nil {
+		return fmt.Errorf("creating quarantine dir: %w", err)
+	}
+	if err := syncQuarantineRoot(q.baseDir); err != nil {
+		_ = os.Remove(msgDir)
+		return fmt.Errorf("syncing quarantine root: %w", err)
+	}
+	metaPath := filepath.Join(msgDir, "metadata.json")
+	if err := quarantinefs.WriteExclusive(metaPath, bytes.NewReader(metaData), 0600); err != nil {
+		_ = os.RemoveAll(msgDir)
+		return fmt.Errorf("writing metadata before moving spool files: %w", err)
+	}
+	return nil
+}
+
+// removeUnfinished removes an entry without readable metadata that is older
+// than cutoff. An entry that holds a message file stays for the operator.
+func (q *Quarantine) removeUnfinished(msgID string, cutoff time.Time) (bool, error) {
+	q.claimMu.Lock()
+	defer q.claimMu.Unlock()
+	msgDir := filepath.Join(q.baseDir, msgID)
+	info, err := os.Lstat(msgDir)
+	if err != nil || !info.ModTime().Before(cutoff) {
+		return false, nil
+	}
+	files, err := os.ReadDir(msgDir)
+	if err != nil {
+		return false, err
+	}
+	for _, file := range files {
+		if strings.HasSuffix(file.Name(), "-H") || strings.HasSuffix(file.Name(), "-D") {
+			return false, nil
+		}
+	}
+	if err := os.RemoveAll(msgDir); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // ListMessages returns all quarantined email messages.
@@ -323,11 +369,18 @@ func (q *Quarantine) CleanExpired(maxAge time.Duration) (int, error) {
 	cutoff := time.Now().Add(-maxAge)
 	firstErr := q.cleanReleased(cutoff)
 	for _, entry := range entries {
-		if !entry.IsDir() {
+		if !entry.IsDir() || entry.Name() == releasedDirName {
 			continue
 		}
 		meta, err := q.readMetadata(entry.Name())
 		if err != nil {
+			removed, err := q.removeUnfinished(entry.Name(), cutoff)
+			if err != nil && firstErr == nil {
+				firstErr = fmt.Errorf("removing unfinished entry %s: %w", entry.Name(), err)
+			}
+			if removed {
+				cleaned++
+			}
 			continue
 		}
 		if meta.QuarantinedAt.Before(cutoff) {

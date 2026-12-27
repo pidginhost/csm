@@ -168,6 +168,8 @@ Release rejects other subdirectories, and hash-directory symlinks outside the tr
 ### Partly completed quarantine and release
 
 - Quarantine persists recovery metadata before moving spool files. It syncs file contents and directory changes.
+- If CSM stops before the metadata is written, the message stays in the spool. The next attempt reuses the empty quarantine entry.
+- An entry without readable metadata and without message files is removed after 30 days. One that holds a message file stays for inspection.
 - A failed rollback retains the remaining quarantine files.
 - Release restores the body before publishing the queue header.
 - Storage failures retain metadata and report the affected paths.

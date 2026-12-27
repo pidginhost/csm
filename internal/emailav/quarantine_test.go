@@ -733,3 +733,123 @@ func TestReleaseFailureInAnyStepKeepsMessage(t *testing.T) {
 		})
 	}
 }
+
+// A crash between creating the entry and writing its metadata leaves an empty
+// directory. The message is still queued and must go to quarantine next time.
+func TestQuarantineRecoversFromUnfinishedEntry(t *testing.T) {
+	const msgID = "2jKPFm-000abc-1X"
+	result := &ScanResult{MessageID: msgID, Infected: true}
+	kept := func(t *testing.T, dir string) {
+		t.Helper()
+		for _, suffix := range []string{"-H", "-D"} {
+			if _, err := os.Stat(filepath.Join(dir, msgID+suffix)); err != nil {
+				t.Errorf("message file lost: %v", err)
+			}
+		}
+	}
+
+	t.Run("empty directory", func(t *testing.T) {
+		base := t.TempDir()
+		q, spool := NewQuarantine(base), setupTestSpool(t, msgID)
+		if err := os.Mkdir(filepath.Join(base, msgID), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := q.QuarantineMessage(msgID, spool, result, QuarantineEnvelope{}); err != nil {
+			t.Fatal(err)
+		}
+		kept(t, filepath.Join(base, msgID))
+	})
+
+	t.Run("directory with recovery files", func(t *testing.T) {
+		base := t.TempDir()
+		q, spool := NewQuarantine(base), setupTestSpool(t, msgID)
+		body := filepath.Join(base, msgID, msgID+"-D")
+		if err := os.Mkdir(filepath.Dir(body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(body, []byte("earlier"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := q.QuarantineMessage(msgID, spool, result, QuarantineEnvelope{}); err == nil {
+			t.Fatal("an entry with recovery files was reused")
+		}
+		kept(t, spool)
+		if got, err := os.ReadFile(body); err != nil || string(got) != "earlier" {
+			t.Fatalf("recovery file is now %q, %v", got, err)
+		}
+	})
+
+	t.Run("root sync fails", func(t *testing.T) {
+		base := t.TempDir()
+		q, spool := NewQuarantine(base), setupTestSpool(t, msgID)
+		previous := syncQuarantineRoot
+		t.Cleanup(func() { syncQuarantineRoot = previous })
+		syncQuarantineRoot = func(string) error { return syscall.EIO }
+		if err := q.QuarantineMessage(msgID, spool, result, QuarantineEnvelope{}); err == nil {
+			t.Fatal("a failed sync was reported as success")
+		}
+		kept(t, spool)
+		if _, err := os.Stat(filepath.Join(base, msgID)); !os.IsNotExist(err) {
+			t.Fatalf("the unfinished entry stays behind: %v", err)
+		}
+	})
+
+	// Exim can open one message twice, so two workers can hold it at once.
+	t.Run("two workers", func(t *testing.T) {
+		for range 50 {
+			base := t.TempDir()
+			q, spool := NewQuarantine(base), setupTestSpool(t, msgID)
+			if err := os.Mkdir(filepath.Join(base, msgID), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			errs := make(chan error, 2)
+			for range 2 {
+				go func() { errs <- q.QuarantineMessage(msgID, spool, result, QuarantineEnvelope{}) }()
+			}
+			first, second := <-errs, <-errs
+			if (first == nil) == (second == nil) {
+				t.Fatalf("want one winner, got %v and %v", first, second)
+			}
+			kept(t, filepath.Join(base, msgID))
+		}
+	})
+}
+
+// Retention removes an old entry that lost its metadata, unless it still
+// holds part of a message.
+func TestCleanExpiredRemovesUnfinishedEntries(t *testing.T) {
+	base := t.TempDir()
+	q := NewQuarantine(base)
+	old := time.Now().Add(-48 * time.Hour)
+	for name, file := range map[string]string{
+		"old-empty": "", "old-cut-metadata": "metadata.json", "new-empty": "",
+		"old-body": "old-body-D", "old-header": "old-header-H", ".released": "",
+	} {
+		dir := filepath.Join(base, name)
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if file != "" {
+			if err := os.WriteFile(filepath.Join(dir, file), []byte("{"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !strings.HasPrefix(name, "new-") {
+			if err := os.Chtimes(dir, old, old); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	cleaned, err := q.CleanExpired(24 * time.Hour)
+	if err != nil || cleaned != 2 {
+		t.Fatalf("cleaned %d, %v, want 2", cleaned, err)
+	}
+	for name, want := range map[string]bool{
+		"old-empty": false, "old-cut-metadata": false,
+		"new-empty": true, "old-body": true, "old-header": true, ".released": true,
+	} {
+		if _, err := os.Stat(filepath.Join(base, name)); (err == nil) != want {
+			t.Errorf("%s: kept = %v, want %v", name, err == nil, want)
+		}
+	}
+}
