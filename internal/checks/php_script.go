@@ -30,6 +30,9 @@ const (
 	// files there do not hide what a site has. Every name counts with its whole
 	// path, because an account chooses how long that is.
 	lsphpSearchBytes = 32 << 20
+	// lsphpSearchLinks bounds how many links those searches follow. An account
+	// can make a link that takes the kernel a millisecond.
+	lsphpSearchLinks = 1000
 )
 
 // phpScriptPlaces holds the parts of a path that count wherever they are. The
@@ -53,12 +56,18 @@ type phpScripts struct {
 	sites    func() (sites *DocrootIndex, known bool)
 	names    func() map[string]map[string]bool // By user, what searches look for.
 	searches []*phpSearch
-	left     map[string]int // Of lsphpSearchBytes, by user and temporary directory.
+	budgets  map[string]*phpBudget // By user and temporary directory.
+}
+
+// phpBudget is what searches can still do.
+type phpBudget struct {
+	left  int // Of lsphpSearchBytes.
+	links int // Of lsphpSearchLinks.
 }
 
 func newPHPScripts(ctx context.Context, cfg *config.Config) *phpScripts {
 	names := sync.OnceValue(func() map[string]map[string]bool { return cutScriptNames(ctx) })
-	return &phpScripts{ctx: ctx, names: names, left: make(map[string]int), sites: sync.OnceValues(func() (*DocrootIndex, bool) {
+	return &phpScripts{ctx: ctx, names: names, budgets: make(map[string]*phpBudget), sites: sync.OnceValues(func() (*DocrootIndex, bool) {
 		list := panelScriptSites
 		if platform.Detect().Panel == platform.PanelNone {
 			list = plainScriptSites
@@ -352,7 +361,7 @@ type phpSearch struct {
 	names     map[string]bool
 	found     map[string]string // The script for a name.
 	unread    bool              // Something could not be read.
-	linked    bool              // A site has a link to a directory.
+	linked    bool              // A link can lead to a script or a directory that was not searched.
 }
 
 // search looks below dir for a script whose path ends in name. Without one,
@@ -388,14 +397,14 @@ func (p *phpScripts) search(user, dir, shown, name string) (path string, whole b
 			return s.found[name], !s.linked
 		}
 	}
-	left, started := p.left[budget]
-	if !started {
-		left = lsphpSearchBytes
+	b := p.budgets[budget]
+	if b == nil {
+		b = &phpBudget{left: lsphpSearchBytes, links: lsphpSearchLinks}
+		p.budgets[budget] = b
 	}
-	if left <= 0 {
+	if b.left <= 0 {
 		return "", false
 	}
-	defer func() { p.left[budget] = left }()
 	names := p.names()[user]
 	if !names[name] {
 		names = map[string]bool{strings.Clone(name): true}
@@ -411,8 +420,14 @@ func (p *phpScripts) search(user, dir, shown, name string) (path string, whole b
 	if user != "" {
 		p.searches = append(p.searches, s)
 	}
+	follow := func() bool {
+		b.links--
+		// What a link leads to that is not followed stays open.
+		s.linked = s.linked || b.links < 0
+		return b.links >= 0
+	}
 	fits := func(path string) bool {
-		if left -= len(path) + 64; left < 0 {
+		if b.left -= len(path) + 64; b.left < 0 {
 			return false
 		}
 		info, err := osFS.Lstat(dir + path)
@@ -425,7 +440,7 @@ func (p *phpScripts) search(user, dir, shown, name string) (path string, whole b
 			entries, err = d.ReadDir(1024)
 			for _, entry := range entries {
 				path := below[0] + entry.Name()
-				if left -= len(path) + each; left < 0 || p.ctx.Err() != nil {
+				if b.left -= len(path) + each; b.left < 0 || p.ctx.Err() != nil {
 					_ = d.Close()
 					s.unread = true
 					return s.found[name], false
@@ -435,18 +450,18 @@ func (p *phpScripts) search(user, dir, shown, name string) (path string, whole b
 					continue
 				}
 				link := entry.Type()&os.ModeSymlink != 0
-				if link && !temp {
+				if link && !temp && !s.linked && follow() {
 					target, statErr := osFS.Stat(dir + path)
-					s.linked = s.linked || statErr == nil && target.IsDir()
+					s.linked = statErr == nil && target.IsDir()
 				}
 				// Anybody can link to the files of another account.
 				link = link && (!temp || fits(path))
 				path = shown + path
 				if link {
-					left -= eachLink
+					b.left -= eachLink
 				}
 				for name := range names {
-					if left < 0 {
+					if b.left < 0 {
 						break
 					}
 					ends := strings.HasSuffix(path, name)
@@ -461,6 +476,9 @@ func (p *phpScripts) search(user, dir, shown, name string) (path string, whole b
 						paths = append(paths, pathsBelow(path, name)...)
 					}
 					for _, path := range paths {
+						if link && !follow() {
+							break
+						}
 						if fits(strings.TrimPrefix(path, shown)) {
 							s.found[name] = path
 							break
@@ -475,7 +493,7 @@ func (p *phpScripts) search(user, dir, shown, name string) (path string, whole b
 			s.unread = true
 		}
 	}
-	s.unread = s.unread || left < 0
+	s.unread = s.unread || b.left < 0
 	return s.found[name], !s.unread && !s.linked
 }
 

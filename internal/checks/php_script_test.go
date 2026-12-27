@@ -599,21 +599,21 @@ func TestPHPProcessSearchMemory(t *testing.T) {
 
 	// What is left is for all searches of the user together.
 	uid := strconv.Itoa(phpWorkerUID())
-	used := lsphpSearchBytes - scripts.left[uid]
+	used := lsphpSearchBytes - scripts.budgets[uid].left
 	if used < 6*500*2500 {
 		t.Errorf("searches in 6 sites cost %d bytes", used)
 	}
 	scripts = newPHPScripts(ctx, h.cfg)
-	scripts.left[uid] = used - 1
+	scripts.budgets[uid] = &phpBudget{left: used - 1, links: lsphpSearchLinks}
 	if risk := scripts.judge("700", []byte(lsphpTitleOf(script))); risk == nil || risk.severity != alert.High {
 		t.Errorf("without room for the last site: risk = %+v", risk)
 	}
 	// The same question again costs nothing.
-	scripts.left[uid] = 0
+	scripts.budgets[uid].left = 0
 	if risk := scripts.judge("700", []byte(lsphpTitleOf(script))); risk == nil || risk.severity != alert.High {
 		t.Errorf("again: risk = %+v", risk)
 	}
-	scripts.left[uid+" "+h.tmp] = 0
+	scripts.budgets[uid+" "+h.tmp].left = 0
 	if risk := scripts.judge("700", []byte(lsphpTitleOf(script+"5"))); risk == nil || risk.severity != alert.High || !collector.hasFailed("php_processes") {
 		t.Errorf("no room: risk = %+v, incomplete = %v", risk, collector.hasFailed("php_processes"))
 	}
@@ -750,9 +750,90 @@ func TestPHPProcessSearchLinks(t *testing.T) {
 		withMockOS(t, crowd)
 		scripts := newPHPScripts(context.Background(), h.cfg)
 		scripts.judge("700", []byte(title))
-		if left := scripts.left[budget]; left > 0 {
+		if left := scripts.budgets[budget].left; left > 0 {
 			t.Errorf("in site %v: %d links and %d long titles leave %d bytes", inSite, links, len(crowd.cmdlines), left)
 		}
+	}
+}
+
+// linkCounter counts how often a link is followed.
+type linkCounter struct {
+	phpWorker
+	links map[string]bool // By name.
+	count *int
+}
+
+func (c linkCounter) follows(name string, last bool) {
+	parts := strings.Split(name, "/")
+	if !last {
+		parts = parts[:len(parts)-1]
+	}
+	if slices.ContainsFunc(parts, func(part string) bool { return c.links[part] }) {
+		*c.count++
+	}
+}
+
+func (c linkCounter) Lstat(name string) (os.FileInfo, error) {
+	c.follows(name, false)
+	return c.phpWorker.Lstat(name)
+}
+
+func (c linkCounter) Stat(name string) (os.FileInfo, error) {
+	c.follows(name, true)
+	return c.phpWorker.Stat(name)
+}
+
+// The kernel can need a millisecond to follow one link of an account. Without
+// following all of them, no site or temporary directory counts as searched.
+func TestPHPProcessSearchFollowsFewLinks(t *testing.T) {
+	const links = 3 * lsphpSearchLinks
+	long := strings.Repeat("d", 60)
+	for _, tc := range []struct {
+		name     string
+		inSite   bool
+		links    int
+		script   string // Below the temporary directory, when there is one.
+		title    string // Can be a file behind each link when it starts with "l/".
+		severity alert.Severity
+	}{
+		{"few links in a site", true, 10, long + "/x.php", "d/x.php", alert.Critical},
+		{"links in a site", true, links, long + "/x.php", "d/x.php", alert.High},
+		{"directories behind links in a site", true, links, "l/x.php", "l/x.php", alert.High},
+		{"directories behind links in a temporary directory", false, links, "", "l/x.php", alert.High},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newPHPHost(t)
+			top := h.tmp
+			if tc.inSite {
+				top = h.site
+			}
+			if tc.script != "" {
+				script := filepath.Join(h.tmp, tc.script)
+				if err := errors.Join(os.MkdirAll(filepath.Dir(script), 0o755), os.WriteFile(script, nil, 0o644), os.Chown(script, phpWorkerUID(), -1)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			first := filepath.Join(top, "0l")
+			if err := errors.Join(os.Symlink("nothing", first), os.Lchown(first, phpWorkerUID(), -1)); err != nil {
+				t.Fatal(err)
+			}
+			c := linkCounter{phpWorker: phpWorker{cwd: "/"}, links: map[string]bool{"0l": true}, count: new(int)}
+			for i := 1; i < tc.links; i++ {
+				name := strconv.Itoa(i) + "l"
+				c.links[name] = true
+				if err := os.Link(first, filepath.Join(top, name)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			withMockOS(t, c)
+			risk := newPHPScripts(context.Background(), h.cfg).judge("700", []byte("lsphp:"+tc.title+"\x00"))
+			if risk == nil || risk.severity != tc.severity {
+				t.Errorf("risk = %+v, want %v", risk, tc.severity)
+			}
+			if want := min(tc.links, lsphpSearchLinks); *c.count != want {
+				t.Errorf("followed %d of %d links, want %d", *c.count, tc.links, want)
+			}
+		})
 	}
 }
 
@@ -854,7 +935,7 @@ func TestPHPProcessSearchBudget(t *testing.T) {
 	for title, want := range map[string]bool{planted: true, missing: true, inSite: false} {
 		ctx, collector := withIncompleteCheckCollector(context.Background())
 		scripts := newPHPScripts(ctx, h.cfg)
-		scripts.left[strconv.Itoa(phpWorkerUID())+" "+h.tmp] = 10
+		scripts.budgets[strconv.Itoa(phpWorkerUID())+" "+h.tmp] = &phpBudget{left: 10, links: lsphpSearchLinks}
 		risk := scripts.judge("700", []byte(title))
 		if (risk != nil) != want || !collector.hasFailed("php_processes") {
 			t.Errorf("%q: risk = %+v, incomplete = %v, want a finding %v", title, risk, collector.hasFailed("php_processes"), want)
