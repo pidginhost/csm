@@ -82,6 +82,14 @@ func TestDatabaseActionIsInHistory(t *testing.T) {
 	if seen := historyCounts(d); seen["auto_response"] != 1 {
 		t.Fatalf("history %v, want the database action once", seen)
 	}
+	noise := make([]alert.Finding, 110)
+	for i := range noise {
+		noise[i] = alert.Finding{Check: "ftp_login", Timestamp: time.Now().Add(time.Duration(i+1) * time.Second)}
+	}
+	d.store.AppendHistory(noise)
+	if last := d.computeLastAutomationAction(); last == nil || last.Message != "AUTO-DB-CLEAN: option cleaned" {
+		t.Fatalf("latest action after unrelated findings = %+v, want database cleanup", last)
+	}
 }
 
 // A fix applied at startup while its finding is a repeat.

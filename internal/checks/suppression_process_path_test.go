@@ -25,6 +25,36 @@ func suppressionStore(t *testing.T) *state.Store {
 	return st
 }
 
+func TestScanHonorsProgramSuppressionBeforeSignaling(t *testing.T) {
+	st := suppressionStore(t)
+	const program = "/home/alice/bin/worker"
+	if err := st.SaveSuppressions([]state.SuppressionRule{{Check: "suspicious_process", PathPattern: program}, {Check: "fake_kernel_thread"}}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{StatePath: t.TempDir()}
+	cfg.AutoResponse.Enabled, cfg.AutoResponse.KillProcesses = true, true
+	withActionSink(t)
+	calls := withSimulatedProcessSignal(t)
+	withMockOS(t, &procMock{uid: "1001", exe: "/tmp/other", uptime: 1000, startTick: 1})
+	check := namedCheck{"suspicious_processes", func(context.Context, *config.Config, *state.Store) []alert.Finding {
+		return []alert.Finding{
+			{Check: "suspicious_process", Severity: alert.Critical, PID: 41, Program: program},
+			{Check: "fake_kernel_thread", Severity: alert.Critical, PID: 42},
+			{Check: "suspicious_process", Severity: alert.Critical, PID: 43, Program: "/tmp/other", Details: "cmdline: " + program},
+		}
+	}}
+	rows, _ := runParallel(cfg, st, []namedCheck{check}, "deep", false)
+	if len(calls.requested) != 1 || calls.requested[0] != 43 || len(calls.signaled) != 1 {
+		t.Fatalf("requested %v, signaled %v, want only pid 43", calls.requested, calls.signaled)
+	}
+	if len(rows) != 4 || rows[3].Check != "auto_response" {
+		t.Fatalf("want all observations and one action, got %+v", rows)
+	}
+	if actions := AutoKillProcesses(context.Background(), cfg, rows); len(actions) != 0 || len(calls.requested) != 1 {
+		t.Fatalf("delivery retried a scan decision: %+v, requests %v", actions, calls.requested)
+	}
+}
+
 // runningBash is a process table whose shells run the host's own file.
 type runningBash struct {
 	OS
@@ -243,6 +273,113 @@ type processView struct {
 	link            string // what /proc/500/exe reads the second time
 }
 
+// A process can start another program between stat and open. The bytes
+// and mount of that new file say nothing about the old one.
+type changedProgram struct {
+	OS
+	changed, replacement string
+}
+
+func (v changedProgram) Open(path string) (*os.File, error) {
+	if path == v.changed {
+		return os.Open(v.replacement)
+	}
+	return v.OS.Open(path)
+}
+
+func TestProgramComparisonRejectsReplacedFiles(t *testing.T) {
+	for _, change := range []string{"running", "named", "deleted"} {
+		t.Run(change, func(t *testing.T) {
+			dir := suppressionPrograms(t)
+			agent, other := filepath.Join(dir, "agent"), filepath.Join(dir, "evil")
+			link := agent
+			view := processView{userNS: "host", running: other, packaged: true}
+			changed, replacement := "/proc/500/exe", agent
+			switch change {
+			case "named":
+				changed, replacement = agent, other
+			case "deleted":
+				link += " (deleted)"
+				view.unlinked, view.mountedIn, view.link = true, "1", link
+			}
+			view.install(t)
+			withMockOS(t, changedProgram{osFS, changed, replacement})
+			if got := observeProgram(500).linkedProgram(link); got != "" {
+				t.Fatalf("program after file changed = %q, want unknown", got)
+			}
+		})
+	}
+}
+
+func TestProgramPathMustSurviveJSON(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "worker\xff")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _, _ := configuredIdentity(info)
+	processView{userNS: "host", running: path}.install(t)
+	if observeProgram(500).linkedProgram(path) != "" || ExecProgram(500, path, id.dev, id.ino) != "" {
+		t.Fatal("JSON would replace bytes in the program name before replay")
+	}
+}
+
+// The same PID and path can refer to a different file by the time the
+// command line has been examined. Keep the report without a program.
+func TestProgramChangesDuringObservation(t *testing.T) {
+	dir := suppressionPrograms(t)
+	for _, check := range []struct {
+		name, cmdline string
+		run           CheckFunc
+	}{
+		{"database_dump", "mysqldump", CheckDatabaseDumps},
+		{"fake_kernel_thread", "[worker]", CheckFakeKernelThreads},
+		{"suspicious_process", "gsocket", CheckSuspiciousProcesses},
+		{"php_suspicious_execution", "lsphp:/home/bob/wp-content/uploads/x.php", CheckPHPProcesses},
+		{"exfiltration_paste_site", "curl\x00https://pastebin.com.example.org/x", CheckOutboundPasteSites},
+		{DetachedWebProcessCheck, "agent", CheckDetachedWebProcesses},
+	} {
+		t.Run(check.name, func(t *testing.T) {
+			link := "/opt/agent"
+			if check.name == "php_suspicious_execution" {
+				link = lsphpPath
+			}
+			table := withWebProcTable(t, map[int]fakeProc{500: {ppid: 1, uid: "1001", exe: link}}, map[int][]string{500: {socketFD(5001)}})
+			running := filepath.Join(dir, "old")
+			withMockOS(t, &mockOS{
+				readDir:  table.ReadDir,
+				readlink: table.Readlink,
+				readFile: func(path string) ([]byte, error) {
+					if path == "/proc/500/cmdline" {
+						running = filepath.Join(dir, "agent")
+						return []byte(check.cmdline + "\x00"), nil
+					}
+					return table.ReadFile(path)
+				},
+				stat: func(path string) (os.FileInfo, error) {
+					switch path {
+					case "/proc/500/exe":
+						return os.Stat(running)
+					case link:
+						return os.Stat(filepath.Join(dir, "agent"))
+					}
+					return nil, os.ErrNotExist
+				},
+			})
+			rows := check.run(context.Background(), &config.Config{}, nil)
+			if len(rows) != 1 {
+				t.Fatalf("got %d findings during an exec, want one", len(rows))
+			}
+			if row := rows[0]; row.Check != check.name || row.Program != "" {
+				t.Errorf("got %s with program %q, want %s without a program", row.Check, row.Program, check.name)
+			}
+		})
+	}
+}
+
 func (v processView) install(t *testing.T) {
 	t.Helper()
 	running, err := os.Open(v.running)
@@ -356,7 +493,7 @@ func TestLinkedProgramRequiresTheHostsFile(t *testing.T) {
 			if want != "" {
 				want = filepath.Join(dir, want)
 			}
-			if got := linkedProgram(500, filepath.Join(dir, tc.link)); got != want {
+			if got := observeProgram(500).linkedProgram(filepath.Join(dir, tc.link)); got != want {
 				t.Fatalf("linkedProgram(%q) = %q, want %q", tc.link, got, want)
 			}
 		})

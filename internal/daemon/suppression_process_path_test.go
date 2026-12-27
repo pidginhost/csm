@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -69,7 +70,7 @@ func TestExitedProgramKeepsOnlyItsOwnPathRule(t *testing.T) {
 		b := make([]byte, execEventSize)
 		binary.LittleEndian.PutUint32(b[0:], 1001)
 		binary.LittleEndian.PutUint32(b[4:], 1<<30) // above any PID
-		copy(b[44:], path)
+		copy(b[44:44+execFilenameMax], path)        // the kernel helper reserves a terminating NUL
 		binary.LittleEndian.PutUint64(b[336:], st.Ino)
 		binary.LittleEndian.PutUint32(b[344:], unix.Major(st.Dev)<<20|unix.Minor(st.Dev))
 		ev, err := decodeExecEvent(b)
@@ -84,6 +85,16 @@ func TestExitedProgramKeepsOnlyItsOwnPathRule(t *testing.T) {
 		}
 	}
 	path := filepath.Join(dir, "gs-netcat")
+	// A full filename field may be only a prefix, even if the prefix
+	// happens to be another link to the same executable.
+	prefix := path + strings.Repeat("x", max(0, execFilenameMax-len(path)))
+	if err := os.Link(path, prefix); err != nil {
+		t.Fatal(err)
+	}
+	truncated := evaluateExecEvent(event("gs-netcat", prefix+"more"))
+	if len(truncated) == 0 || truncated[0].Program != "" {
+		t.Fatalf("want finding without a suppression path for a full filename field, got %+v", truncated)
+	}
 	for started, want := range map[string]string{"gs-netcat": path, "evil": ""} {
 		findings := evaluateExecEvent(event(started, path))
 		if len(findings) == 0 {

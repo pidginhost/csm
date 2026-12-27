@@ -204,6 +204,18 @@ func TestActionsChild(t *testing.T) {
 	os.Exit(0)
 }
 
+func TestActionsRefusesMissingExplicitConfig(t *testing.T) {
+	raw, _ := json.Marshal([]string{"csm", "actions", "--config", filepath.Join(t.TempDir(), "missing.yaml"), "--since", "24h"})
+	cmd := exec.Command(os.Args[0], "-test.run=^TestActionsChild$")
+	cmd.Env = append(os.Environ(), "CSM_TEST_ACTIONS_ARGS="+string(raw))
+	var diagnostics bytes.Buffer
+	cmd.Stderr = &diagnostics
+	var exit *exec.ExitError
+	if err := cmd.Run(); !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(diagnostics.String(), "missing.yaml") {
+		t.Fatal("actions must report the missing config instead of reading another log")
+	}
+}
+
 // A window the operator names is shown whole; only a plain list is cut.
 func TestActionsSinceShowsTheWholeWindow(t *testing.T) {
 	dir := t.TempDir()
@@ -222,15 +234,16 @@ func TestActionsSinceShowsTheWholeWindow(t *testing.T) {
 		want int
 	}{
 		{[]string{"--since", "24h"}, 60},
-		{[]string{"--since", "24h", "--limit", "5"}, 5},
-		{[]string{"--limit", "5", "--since", "24h"}, 5},
+		{[]string{"--since", "24h", "--op", "respond.quarantine_file"}, 60},
+		{[]string{"--since", "24h", "--op", "respond.kill_process"}, 0},
+		{[]string{"--since", "0001-01-01T00:00:00Z"}, 60},
+		{[]string{"--op", "respond.quarantine_file", "--since", "24h", "--limit", "5"}, 5},
+		{[]string{"--op", "respond.quarantine_file", "--limit", "5", "--since", "24h"}, 5},
 		{nil, 50},
 		{[]string{"--op", "respond.quarantine_file"}, 50},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
-			// csm actions has no --config flag; the first --op value carries it to
-			// the config resolver and the second one replaces the filter.
-			raw, _ := json.Marshal(append([]string{"csm", "actions", "--json", "--op", "--config=" + cfg, "--op", "respond.quarantine_file"}, tc.args...))
+			raw, _ := json.Marshal(append([]string{"csm", "actions", "--json", "--config=" + cfg}, tc.args...))
 			cmd := exec.Command(os.Args[0], "-test.run=^TestActionsChild$")
 			cmd.Env = append(os.Environ(), "CSM_TEST_ACTIONS_ARGS="+string(raw))
 			var out, errOut bytes.Buffer

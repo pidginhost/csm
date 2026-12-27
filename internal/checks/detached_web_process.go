@@ -35,6 +35,7 @@ type webSocketHolder struct {
 	uid     string
 	start   uint64
 	sockets []string
+	program programObservation
 }
 
 // CheckDetachedWebProcesses reports non-root processes that hold a PHP
@@ -88,11 +89,12 @@ func CheckDetachedWebProcesses(ctx context.Context, _ *config.Config, _ *state.S
 				continue
 			}
 		}
+		program := observeProgram(pid)
 		held := heldSockets(ctx, detachedWebProcessOwner, id, listeners)
 		if len(held) == 0 {
 			continue
 		}
-		h := webSocketHolder{pid: pid, exe: exe, uid: uid, start: start, sockets: held}
+		h := webSocketHolder{pid: pid, exe: exe, uid: uid, start: start, sockets: held, program: program}
 		if !h.current() {
 			continue
 		}
@@ -136,7 +138,7 @@ func CheckDetachedWebProcesses(ctx context.Context, _ *config.Config, _ *state.S
 			Message:   fmt.Sprintf("Detached process holds a PHP handler socket: %s (PID %d)", h.exe, h.pid),
 			Details:   fmt.Sprintf("PID: %d, UID: %s, parent PID: %d, exe: %s, cmdline: %s\nHolds PHP handler socket: %s\nSocket inheritance also occurs in legitimate background jobs; review before taking action.", h.pid, h.uid, parent, h.exe, redactProcCommandLine(cmdline), strings.Join(sockets, ", ")),
 			PID:       h.pid,
-			Program:   linkedProgram(h.pid, h.exe),
+			Program:   h.program.linkedProgram(h.exe),
 			TenantID:  HostingAccountForUser(uidStringToUser(h.uid)),
 			Timestamp: now,
 		}

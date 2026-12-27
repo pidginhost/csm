@@ -356,7 +356,22 @@ func (d *Daemon) computeLastAutomationAction() *health.AutomationAction {
 		}
 	}
 	consider(d.store.LatestFindings())
-	if history, _ := d.store.ReadHistory(100, 0); len(history) > 0 {
+	// Seek to the last action even on a busy host. The index survives
+	// retention, so only report an action if its row still exists.
+	var last time.Time
+	actions := make(map[string]bool)
+	for check, at := range d.store.LatestByCheck() {
+		if isAutomationActionCheck(check) {
+			actions[check] = true
+			if at.After(last) {
+				last = at
+			}
+		}
+	}
+	if last.After(best.Timestamp) {
+		from := last.Format(time.RFC3339Nano)
+		to := last.Add(time.Nanosecond).Format(time.RFC3339Nano)
+		history, _ := d.store.ReadHistoryFilteredWithChecks(1, 0, from, to, -1, "", actions)
 		consider(history)
 	}
 	if !ok {

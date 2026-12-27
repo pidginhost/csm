@@ -176,3 +176,33 @@ test('the Suppress button offers the program of a process finding', async () => 
     assert.match(seen[1][1], /not known/);
     assert.equal(seen[2][1], '');
 });
+
+test('a process rule never defaults to a different name after form normalization', async () => {
+    for (const program of ['/opt/worker ', '/opt/a\nb', '/opt/a\rb', '/opt/worker\u0085']) {
+        const page = await findingsPage([
+            finding('suspicious_process', 'Suspicious cmdline pattern: /bin/bash -i', '', { program })
+        ]);
+        page.document.querySelector('.suppress-btn').click();
+        assert.equal(page.document.getElementById('suppress-finding-pattern').value, '');
+        assert.equal(page.document.getElementById('suppress-finding-submit').disabled, true);
+        assert.match(page.document.getElementById('suppress-finding-program').textContent, /exact/i);
+        selectAll(page);
+        clickSuppress(page);
+        await settle();
+        assert.equal(page.pending('/api/v1/suppressions').length, 0);
+    }
+});
+
+test('a refresh drops a selection when the program changes under the same finding key', async () => {
+    const row = finding('suspicious_process', 'worker', '', { program: '/opt/worker' });
+    const other = finding('suspicious_process', 'other', '', { program: '/opt/other' });
+    const page = await findingsPage([row, other]);
+    selectAll(page);
+    page.document.getElementById('refresh-page-btn').click();
+    await settle();
+    page.respond('/api/v1/findings/enriched', 200, {
+        items: [{ ...row, program: '/usr/bin/bash' }, other], total: 2
+    });
+    await settle();
+    assert.deepEqual(Array.from(page.document.querySelectorAll('.row-checkbox'), box => !!box.checked), [false, true]);
+});

@@ -64,7 +64,7 @@ function linkedFindingGone() {
 // A key can outlive a file replacement. Never carry a selection over to new
 // content, or from the file checkbox to a finding that just arrived.
 function findingIdentity(row) {
-    return JSON.stringify([row.dataset.key, row.dataset.filepath, row.dataset.account, row.dataset.contentSha256]);
+    return JSON.stringify([row.dataset.key, row.dataset.filepath, row.dataset.program, row.dataset.account, row.dataset.contentSha256]);
 }
 
 function rowFocusID(row) {
@@ -733,6 +733,9 @@ function dismissOne(key, sha) {
 function suppressDefaultPattern(message, filePath, program) {
     var isProcess = typeof program === 'string';
     var path = isProcess ? program : filePath;
+    // Text inputs drop line breaks. The dialog and the API also trim
+    // whitespace, including U+0085 on the server.
+    if (isProcess && (/[\r\n]/.test(path) || /[\s\u0085]$/.test(path))) return '';
     if (!path && !isProcess) {
         // e.g. "YARA rule match: /home/user/file.php"
         var m = (message || '').match(/:\s*(\/\S+)/);
@@ -796,9 +799,11 @@ var PROGRAM_RULE = 'A rule for an interpreter such as php or bash covers every p
 function suppressFinding(check, message, filePath, program) {
     bindSuppressDialog();
     document.getElementById('suppress-finding-check').textContent = check;
-    document.getElementById('suppress-finding-pattern').value = suppressDefaultPattern(message, filePath, program);
+    var pattern = suppressDefaultPattern(message, filePath, program);
+    document.getElementById('suppress-finding-pattern').value = pattern;
     var note = '';
-    if (program) note = 'The path is the program that runs. ' + PROGRAM_RULE;
+    if (program && !pattern) note = 'This form cannot preserve the exact program name. ' + PROGRAM_RULE;
+    else if (program) note = 'The path is the program that runs. ' + PROGRAM_RULE;
     else if (program === '') note = 'The program of this process is not known, so no path rule can hide this finding.';
     document.getElementById('suppress-finding-program').textContent = note;
     document.getElementById('suppress-finding-reason').value = '';

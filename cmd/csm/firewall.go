@@ -150,19 +150,24 @@ func fwArgs() []string {
 	return args
 }
 
-// fwNoArgs answers a help request for a command that takes no arguments and
-// refuses anything else, so the command never runs on a misunderstood request.
+// Validate the global options before splitting off a rollback subcommand.
+// Otherwise a missing config path can swallow a request for help.
+func fwCommandArgs(verb string) []string {
+	args, _, ok := responseConfigArgs(os.Args[3:])
+	if !ok {
+		fmt.Fprintf(os.Stderr, "--config and --config-dir require a path\nUsage: csm firewall %s\n", verb)
+		os.Exit(1)
+	}
+	return args
+}
+
 func fwNoArgs(verb string, args []string) {
-	words, set, err := strictArgs(args, "--help")
-	switch {
-	case err == nil && (set["--help"] && len(words) == 0 || isHelpRequest(words)):
+	if isHelpRequest(args) {
 		fmt.Printf("Usage: csm firewall %s\n", verb)
 		os.Exit(0)
-	case err != nil:
-		fmt.Fprintf(os.Stderr, "%v\nUsage: csm firewall %s\n", err, verb)
-		os.Exit(1)
-	case len(words) > 0:
-		fmt.Fprintf(os.Stderr, "unexpected argument: %s\nUsage: csm firewall %s\n", words[0], verb)
+	}
+	if len(args) > 0 {
+		fmt.Fprintf(os.Stderr, "unexpected argument: %s\nUsage: csm firewall %s\n", args[0], verb)
 		os.Exit(1)
 	}
 }
@@ -459,13 +464,13 @@ func fwPorts() {
 }
 
 func fwFlush() {
-	fwNoArgs("flush", os.Args[3:])
+	fwNoArgs("flush", fwCommandArgs("flush"))
 	raw := requireDaemon(control.CmdFirewallFlush, nil)
 	fmt.Println(decodeFirewallAck(raw).Message)
 }
 
 func fwRestart() {
-	fwNoArgs("restart", os.Args[3:])
+	fwNoArgs("restart", fwCommandArgs("restart"))
 	raw := requireDaemon(control.CmdFirewallRestart, nil)
 	fmt.Println(decodeFirewallAck(raw).Message)
 }
@@ -914,15 +919,20 @@ func fwApplyConfirmed() {
 }
 
 func fwConfirm() {
-	fwNoArgs("confirm", os.Args[3:])
+	fwNoArgs("confirm", fwCommandArgs("confirm"))
 	raw := requireDaemon(control.CmdFirewallConfirm, nil)
 	fmt.Println(decodeFirewallAck(raw).Message)
 }
 
 func fwRollback() {
-	args := fwArgs()
+	const verb = "rollback {status|confirm|revert}"
+	args := fwCommandArgs(verb)
+	if isHelpRequest(args) {
+		fmt.Printf("Usage: csm firewall %s\n", verb)
+		return
+	}
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "Usage: csm firewall rollback {status|confirm|revert}")
+		fmt.Fprintln(os.Stderr, "Usage: csm firewall", verb)
 		fmt.Fprintln(os.Stderr, "  status   show pending tentative apply, if any")
 		fmt.Fprintln(os.Stderr, "  confirm  drop the snapshot; pending change becomes permanent")
 		fmt.Fprintln(os.Stderr, "  revert   restore previous config and restart the daemon")

@@ -98,7 +98,7 @@ A valid ruleset whose rules are all disabled loads as an empty set, including on
 A suppression rule silences a known false positive. You can create one in four ways:
 
 - On the Findings page, click the suppress button on any finding. The path pattern is a glob. The dialog pre-fills the finding's own file with `[`, `]`, `*`, `?` and `\` escaped, so the rule matches that file only. For a finding about a process it pre-fills the running program instead, or nothing when the program is not known.
-- On the Findings page with several findings selected, bulk Suppress creates one rule per selected file or program.
+- On the Findings page with several findings selected, bulk Suppress creates one rule per selected file or program. Both forms skip program names with line breaks or trailing whitespace because the form can change the name.
 - On the Rules page, manage suppression rules directly.
 - Through the API, call `POST /api/v1/suppressions`.
 
@@ -122,7 +122,9 @@ These rules apply to startup, scheduled and real-time scans, control-socket runs
 
 ### Path patterns for process findings
 
-These findings describe a process: `suspicious_process`, `fake_kernel_thread`, `php_suspicious_execution`, `detached_web_process`, `detached_web_process_respawn`, `database_dump` and `exfiltration_paste_site`. For them the path pattern matches only the full path of the running program, the one `/proc/PID/exe` shows. It never matches a path in the command line, because the account that starts the process writes it.
+These findings describe a process: `suspicious_process`, `fake_kernel_thread`, `php_suspicious_execution`, `detached_web_process`, `detached_web_process_respawn`, `database_dump` and `exfiltration_paste_site`. A path pattern matches only the verified path of the running program. Command line arguments never count.
+
+Periodic scans use `/proc/PID/exe`. If the executable changes during inspection, CSM keeps the finding without a program path. The live monitor uses the absolute path supplied at launch when it can verify the file that ran. A relative or possibly truncated name cannot select a rule. Both checks require a valid UTF-8 path.
 
 - A pattern for an interpreter such as `/usr/bin/bash` or `/usr/bin/python3` covers every process of that interpreter. A pattern for the script it runs does not apply.
 - The pattern applies only when the program is the file at that path on the host. A process that runs another file there, for example in a container, stays reported. A copy that CageFS keeps of a packaged program counts as the same file while it is up to date.
