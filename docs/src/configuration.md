@@ -727,7 +727,7 @@ mcp:
 # --- Email AV ---
 email_av:
   enabled: false
-  clamd_socket: "/var/run/clamd.scan/clamd.sock"  # path to ClamAV daemon socket
+  clamd_socket: "/var/run/clamd.scan/clamd.sock"  # path to ClamAV daemon socket; while it does not answer, CSM looks for clamd in the usual packaged locations
   scan_timeout: "30s"                   # per-attachment scan timeout; must be more than zero
   max_attachment_size: 26214400         # max single attachment size in bytes (25MB)
   max_archive_depth: 1                  # archive levels unpacked (1: attached archives only); a deeper archive counts as not fully scanned

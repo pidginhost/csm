@@ -6,12 +6,21 @@ import (
 	"io"
 	"net"
 	"strings"
+	"sync"
 	"time"
 )
 
+// clamdResolveInterval spaces the searches for a clamd that does not answer,
+// so an outage does not probe every known location for every message.
+const clamdResolveInterval = 30 * time.Second
+
 // ClamdScanner scans files via the clamd Unix socket using INSTREAM.
 type ClamdScanner struct {
-	socketPath string
+	resolve func() string // nil when the path is fixed
+
+	mu          sync.Mutex
+	socketPath  string
+	nextResolve time.Time
 }
 
 // NewClamdScanner creates a ClamdScanner that connects to clamd at the given socket path.
@@ -19,15 +28,51 @@ func NewClamdScanner(socketPath string) *ClamdScanner {
 	return &ClamdScanner{socketPath: socketPath}
 }
 
+// NewDiscoveringClamdScanner creates a ClamdScanner on the socket resolve
+// names. It asks again while that socket does not answer: clamd can start
+// after CSM, on another path.
+func NewDiscoveringClamdScanner(resolve func() string) *ClamdScanner {
+	return &ClamdScanner{resolve: resolve, socketPath: resolve()}
+}
+
 func (s *ClamdScanner) Name() string { return "clamav" }
 
 // Available checks if clamd is reachable by attempting a connection.
 func (s *ClamdScanner) Available() bool {
-	conn, err := net.DialTimeout("unix", s.socketPath, 2*time.Second)
+	return clamdAccepts(s.path()) || s.resolveAgain() && clamdAccepts(s.path())
+}
+
+func clamdAccepts(path string) bool {
+	conn, err := net.DialTimeout("unix", path, 2*time.Second)
 	if err != nil {
 		return false
 	}
 	_ = conn.Close()
+	return true
+}
+
+func (s *ClamdScanner) path() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.socketPath
+}
+
+// resolveAgain looks for the socket again and reports whether it did. The
+// lock is not held meanwhile, so other scans never wait for a slow probe.
+func (s *ClamdScanner) resolveAgain() bool {
+	s.mu.Lock()
+	due := s.resolve != nil && !time.Now().Before(s.nextResolve)
+	if due {
+		s.nextResolve = time.Now().Add(clamdResolveInterval)
+	}
+	s.mu.Unlock()
+	if !due {
+		return false
+	}
+	path := s.resolve()
+	s.mu.Lock()
+	s.socketPath = path
+	s.mu.Unlock()
 	return true
 }
 
@@ -37,7 +82,7 @@ func (s *ClamdScanner) Scan(part Part) (Verdict, error) {
 		return Verdict{}, fmt.Errorf("invalid part size: %d", part.Size)
 	}
 	f := io.NewSectionReader(part.File, 0, part.Size)
-	conn, err := net.DialTimeout("unix", s.socketPath, 5*time.Second)
+	conn, err := net.DialTimeout("unix", s.path(), 5*time.Second)
 	if err != nil {
 		return Verdict{}, fmt.Errorf("connecting to clamd: %w", err)
 	}

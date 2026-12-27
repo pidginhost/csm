@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // mockClamd starts a mock clamd server that responds to INSTREAM.
@@ -114,5 +115,37 @@ func TestClamdScannerUnavailable(t *testing.T) {
 func TestParseClamdResponseRejectsUnknownResponse(t *testing.T) {
 	if _, err := parseClamdResponse("stream: ERROR size limit exceeded\n"); err == nil {
 		t.Fatal("expected unknown clamd response to return error")
+	}
+}
+
+// clamd can start after CSM, on another path than the one configured. The
+// scanner then has to find it without a restart, and without searching again
+// for every message while no clamd runs.
+func TestClamdScannerFindsSocketThatAppearsLater(t *testing.T) {
+	dir := t.TempDir()
+	current := filepath.Join(dir, "configured.sock")
+	calls := 0
+	s := NewDiscoveringClamdScanner(func() string { calls++; return current })
+	for range 3 {
+		if s.Available() {
+			t.Fatal("available without a clamd")
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("searched %d times, want once at start and once per interval", calls)
+	}
+
+	current = filepath.Join(dir, "other.sock")
+	l, err := net.Listen("unix", current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	s.nextResolve = time.Time{} // the interval is over
+	if !s.Available() || !s.Available() {
+		t.Fatal("clamd on another path is not used")
+	}
+	if calls != 3 {
+		t.Fatalf("searched %d times, want no search while clamd answers", calls)
 	}
 }
