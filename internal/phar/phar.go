@@ -348,9 +348,9 @@ var errTime = errors.New("out of time")
 // false unless that is exactly size bytes, with nothing left over. The declared
 // size never sizes a buffer.
 func (u *unpacker) unpack(packed []byte, packing, size uint32) ([]byte, bool) {
-	// A bytes.Reader hands out single bytes, so neither decoder reads ahead
+	// A source hands out single bytes, so neither decoder reads ahead
 	// and what is left in it is what the stream did not use.
-	src := source{bytes.NewReader(packed), u.deadline}
+	src := &source{r: bytes.NewReader(packed), deadline: u.deadline}
 	var r io.Reader
 	switch packing {
 	case flagGzip:
@@ -367,21 +367,38 @@ func (u *unpacker) unpack(packed []byte, packing, size uint32) ([]byte, bool) {
 	n, err := io.Copy(out, io.LimitReader(deadlineReader{r, u.deadline}, min(int64(size), u.left)+1))
 	kept := min(n, u.left)
 	u.left -= kept
-	return out.Bytes()[:kept], err == nil && n == int64(size) && kept == n && src.Len() == 0
+	return out.Bytes()[:kept], err == nil && n == int64(size) && kept == n && src.r.Len() == 0
 }
 
 // source is packed data that ends at the deadline. A stream can keep a decoder
 // busy for seconds before it has a byte to return, where deadlineReader checks.
+// The calls are counted: the archive's author lays out the data, and could keep
+// the decoder from ever asking at a given position.
 type source struct {
-	*bytes.Reader
+	r        *bytes.Reader
 	deadline time.Time
+	calls    int
 }
 
-func (s source) ReadByte() (byte, error) {
-	if s.Len()%4096 == 0 && time.Now().After(s.deadline) {
-		return 0, errTime
+func (s *source) check() error {
+	if s.calls++; s.calls%1024 == 0 && time.Now().After(s.deadline) {
+		return errTime
 	}
-	return s.Reader.ReadByte()
+	return nil
+}
+
+func (s *source) Read(p []byte) (int, error) {
+	if err := s.check(); err != nil {
+		return 0, err
+	}
+	return s.r.Read(p)
+}
+
+func (s *source) ReadByte() (byte, error) {
+	if err := s.check(); err != nil {
+		return 0, err
+	}
+	return s.r.ReadByte()
 }
 
 type deadlineReader struct {

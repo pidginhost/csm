@@ -2,7 +2,11 @@ package phar
 
 import (
 	"bytes"
+	"compress/bzip2"
+	"compress/flate"
 	"encoding/base64"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -186,6 +190,52 @@ func TestSplitStopsWithinOneRead(t *testing.T) {
 	parts, ok := split(data, testSpare, start.Add(limit))
 	if took := time.Since(start); ok || len(parts) < 3 || took > limit+500*time.Millisecond {
 		t.Fatalf("%d parts, complete = %v, after %v", len(parts), ok, took)
+	}
+}
+
+// emptyBlocks is deflate data for nothing: stored blocks of no bytes, with an
+// empty block of fixed codes before each third one. That makes 16 bytes, so a
+// check tied to the position in the data can be stepped over all the way.
+var emptyBlocks = []byte{
+	0x00, 0x00, 0x00, 0xff, 0xff,
+	0x00, 0x00, 0x00, 0xff, 0xff,
+	0x02, 0x00, 0x00, 0x00, 0xff, 0xff,
+}
+
+func TestPackedDataEndsAtTheDeadline(t *testing.T) {
+	// An empty bzip2 stream. The decoder takes any number of them in a row.
+	emptyBzip2 := []byte("BZh9\x17\x72\x45\x38\x50\x90\x00\x00\x00\x00")
+	for shift := range 16 {
+		packed := append(bytes.Repeat(emptyBlocks, 1<<12), make([]byte, shift)...)
+		src := &source{r: bytes.NewReader(packed), deadline: time.Now().Add(-time.Second)}
+		if _, err := io.Copy(io.Discard, flate.NewReader(src)); !errors.Is(err, errTime) {
+			t.Errorf("deflate, %d more bytes: %v with %d of %d bytes left", shift, err, src.r.Len(), len(packed))
+		}
+	}
+	src := &source{r: bytes.NewReader(bytes.Repeat(emptyBzip2, 1<<12)), deadline: time.Now().Add(-time.Second)}
+	if _, err := io.Copy(io.Discard, bzip2.NewReader(src)); !errors.Is(err, errTime) {
+		t.Errorf("bzip2: %v with %d bytes left", err, src.r.Len())
+	}
+}
+
+// Within the time, blocks of any kind unpack to what they hold.
+func TestSplitUnpacksStoredBlocks(t *testing.T) {
+	want := strings.Repeat("<?php echo 'packed';\n", 10_000)
+	stored := bytes.NewBuffer(bytes.Repeat(emptyBlocks, 1<<12))
+	w, err := flate.NewWriter(stored, flate.NoCompression)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = io.WriteString(w, want); err != nil {
+		t.Fatal(err)
+	}
+	if err = w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data := phartest.Archive{Members: []phartest.Member{{Name: "a", Data: want, Flags: 0x1000, Stored: stored.Bytes()}}}.Bytes()
+	parts, ok := Split(data, testSpare)
+	if !ok || string(parts[2].Unpacked) != want {
+		t.Fatalf("complete = %v, parts %q", ok, labels(parts))
 	}
 }
 
