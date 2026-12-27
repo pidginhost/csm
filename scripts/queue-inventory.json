@@ -1141,6 +1141,17 @@
       "rationale": "Joins periodic DNS refresh during cancellation; the resolver walks current configured hosts without a queued event handoff."
     },
     {
+      "id": "internal/firewall/dyndns.go::NewDynDNSResolver::wake::channel::1",
+      "path": "internal/firewall/dyndns.go",
+      "owner": "NewDynDNSResolver",
+      "target": "wake",
+      "kind": "channel",
+      "source": "make(chan struct{}, 1)",
+      "capacity": "1",
+      "class": "maintenance",
+      "rationale": "Starts a DNS refresh after a firewall configuration change; each cycle reads the configuration in force, so a dropped duplicate loses nothing."
+    },
+    {
       "id": "internal/incident/persist_queue.go::*Correlator.queuePersistLocked::done::channel::1",
       "path": "internal/incident/persist_queue.go",
       "owner": "*Correlator.queuePersistLocked",

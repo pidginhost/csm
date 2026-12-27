@@ -101,6 +101,11 @@ type Daemon struct {
 	// blockEngine is fwEngine published for the admission owner, which
 	// starts before the firewall and reads it on its own goroutine.
 	blockEngine atomic.Pointer[firewall.Engine]
+	// dynDNS resolves the hostnames of the firewall configuration in force.
+	// dynDNSRestored is set when a rollback replaced the saved allows it
+	// tracks. Both are guarded by firewallDeadmanMu.
+	dynDNS         *firewall.DynDNSResolver
+	dynDNSRestored bool
 	// mfaWebServer is webServer published for the control listener, which
 	// starts before the Web UI and reads it on its own goroutines.
 	mfaWebServer atomic.Pointer[webui.Server]

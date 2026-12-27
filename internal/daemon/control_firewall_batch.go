@@ -206,7 +206,7 @@ func (c *ControlListener) handleFirewallRestart(_ json.RawMessage) (any, error) 
 		return nil, err
 	}
 	if err := c.d.fwEngine.Apply(); err != nil {
-		c.d.fwEngine.SetConfig(previous)
+		c.d.setFirewallConfigLocked(previous)
 		return nil, fmt.Errorf("applying ruleset: %w", err)
 	}
 	return control.FirewallAckResult{
@@ -252,7 +252,7 @@ func (c *ControlListener) handleFirewallApplyConfirmed(argsRaw json.RawMessage) 
 	// attempt cannot replace the active window's engine rollback hook.
 	if err := applyFirewallDeadmanPrepared(confirmFile, rollbackFile, legacyRollbackFile,
 		time.Duration(minutes)*time.Minute, c.d.refreshFirewallFromDisk,
-		func(previous *firewall.FirewallConfig) { c.d.fwEngine.SetConfig(previous) },
+		c.d.setFirewallConfigLocked,
 		c.d.fwEngine.Apply); err != nil {
 		return nil, err
 	}
@@ -1111,7 +1111,7 @@ func snapshotFirewallConfig(rollbackFile string, cfg *firewall.FirewallConfig) e
 
 var restoreFirewallEngineConfig = func(d *Daemon, cfg *firewall.FirewallConfig) {
 	if d.fwEngine != nil {
-		d.fwEngine.SetConfig(cfg)
+		d.setFirewallConfigLocked(cfg)
 	}
 }
 

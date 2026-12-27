@@ -47,8 +47,18 @@ func (d *Daemon) refreshFirewallFromDisk() (previous *firewall.FirewallConfig, e
 		return nil, err
 	}
 	previous = d.fwEngine.Config()
-	d.fwEngine.SetConfig(effective)
+	d.setFirewallConfigLocked(effective)
 	return previous, nil
+}
+
+// setFirewallConfigLocked replaces the engine configuration and has the
+// resolver follow its hostnames. The resolver reads them once the caller
+// releases firewallDeadmanMu, so it sees what the change ended with.
+func (d *Daemon) setFirewallConfigLocked(cfg *firewall.FirewallConfig) {
+	d.fwEngine.SetConfig(cfg)
+	if d.dynDNS != nil {
+		d.dynDNS.Wake()
+	}
 }
 
 // SIGHUP shares the restart command's window lock. In particular it cannot

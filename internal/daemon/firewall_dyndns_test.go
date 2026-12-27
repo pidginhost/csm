@@ -22,15 +22,8 @@ func TestDynDNSResolverRemovesSavedAllowsWithoutHosts(t *testing.T) {
 	cfg := &firewall.FirewallConfig{}
 
 	office := firewall.AllowedEntry{IP: "192.0.2.1", Reason: "office", Source: firewall.SourceCLI}
-	if d.newDynDNSResolver(cfg, removed, []firewall.AllowedEntry{office}) != nil {
-		t.Fatal("resolver started with no hostname and nothing to remove")
-	}
-
 	home := firewall.AllowedEntry{IP: "192.0.2.2", Reason: "dyndns: home.example", Source: firewall.SourceDynDNS}
 	resolver := d.newDynDNSResolver(cfg, removed, []firewall.AllowedEntry{office, home})
-	if resolver == nil {
-		t.Fatal("no resolver for the saved DynDNS allow")
-	}
 	stop := make(chan struct{})
 	done := make(chan struct{})
 	go func() { defer close(done); resolver.Run(stop) }()

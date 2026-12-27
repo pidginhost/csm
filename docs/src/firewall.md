@@ -95,7 +95,7 @@ You can edit the firewall settings in two places:
 - In the Web UI, under Firewall in Settings. Port lists, rate limits, flood protection, deny caps, country block and outbound SMTP restriction are all editable there. Changes are restart-class: they take effect after a restart. The save endpoint warns if the WebUI listen port is missing from `tcp_in`. The `port_flood` per-port rule list is YAML-only.
 - In YAML, by editing `/etc/csm/csm.yaml` directly. Then run `csm rehash` and `systemctl restart csm`.
 
-If the firewall is already running, `csm firewall restart` reads the firewall settings from disk without restarting the daemon. This applies changes such as setting `firewall.ipv6: false` or clearing `firewall.country_block` in the main file and all drop-ins. SIGHUP reapplies the current firewall settings.
+If the firewall is already running, `csm firewall restart` reads the firewall settings from disk without restarting the daemon. This applies changes such as setting `firewall.ipv6: false` or clearing `firewall.country_block` in the main file and all drop-ins. It also applies added and removed hostnames in `infra_ips` and `dyndns_hosts`. SIGHUP reapplies the current firewall settings.
 
 ```yaml
 firewall:
@@ -803,9 +803,11 @@ While `cloudflare.enabled` is on, a firewall restart or reload keeps the Cloudfl
 
 When a hostname in `dyndns_hosts` or `infra_ips` moves to a new address, CSM removes the allow for the old one. An address that another listed hostname still uses stays allowed.
 
-CSM looks hostnames up every 5 minutes, for at most 60 seconds in all. If lookups hang and the time runs out, the next round continues with the hostnames that are left.
+CSM looks hostnames up every 5 minutes, and right after `csm firewall restart`, `csm firewall apply-confirmed` or a rollback, for at most 60 seconds in all. If lookups hang and the time runs out, the next round continues with the hostnames that are left.
 
 After a restart, CSM also removes saved addresses that no listed hostname uses any more, including those of hostnames you took out of the configuration. It waits until every other listed hostname has resolved once, because two hostnames may share an address. A hostname that never resolves therefore keeps old addresses allowed: correct it or remove it from the list. A failed lookup never removes an address.
+
+Without a daemon restart, a hostname you take out of the configuration loses its access in the first round after `csm firewall restart` or `csm firewall apply-confirmed`. An address saved before the last daemon start still waits as above. If an unconfirmed change is rolled back, the hostnames of the previous configuration apply again.
 
 ### How ranges are merged
 
