@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
@@ -108,15 +109,16 @@ func foreignRootNote(pid int, path string) string {
 	return note
 }
 
-// An account can put any file at any path in a mount namespace of its own, and
-// run that file from outside it as well. So a path selects a suppression rule
-// only once it is shown to name the same file on this host.
+// The path must survive JSON storage and replay without changing names.
+func validProgramPath(path string) bool {
+	return filepath.IsAbs(path) && utf8.ValidString(path) && filepath.Clean(path) == path
+}
 
 // ExecProgram returns path, the name an exec event carries, when it names the
 // file the kernel ran, given by dev and ino, and "" otherwise. The name of a
 // script is not its program, so a script gives "".
 func ExecProgram(pid int, path string, dev, ino uint64) string {
-	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+	if !validProgramPath(path) {
 		return ""
 	}
 	if named, err := osFS.Stat(path); err == nil {
@@ -135,22 +137,35 @@ func ExecProgram(pid int, path string, dev, ino uint64) string {
 	return ""
 }
 
+// A PID can exec another file under the same name while we read its
+// command line. Only apply a rule if the same program spans the observation.
+type programObservation struct {
+	pid    int
+	before os.FileInfo
+}
+
+func observeProgram(pid int) programObservation {
+	info, _ := osFS.Stat(procExePath(pid))
+	return programObservation{pid: pid, before: info}
+}
+
 // linkedProgram returns the path in a /proc/PID/exe link when it names the
 // host's file, for suppression rules to match, and "" otherwise. The link is
 // relative to the mount namespace the file was run from, which need not be the
 // one of the process, and the kernel marks it once the file is deleted.
-func linkedProgram(pid int, link string) string {
-	if !filepath.IsAbs(link) || filepath.Clean(link) != link {
+func (p programObservation) linkedProgram(link string) string {
+	pid := p.pid
+	if p.before == nil || !validProgramPath(link) {
 		return ""
 	}
 	running, err := osFS.Stat(procExePath(pid))
-	if err != nil {
+	if err != nil || !SameFileVersion(p.before, running) {
 		return ""
 	}
 	if st, ok := running.Sys().(*syscall.Stat_t); ok && st.Nlink == 0 {
 		// A name can end like the mark. Once the file has no name left, the
 		// kernel appends the mark, so an unchanged link ends in the real one.
-		if again, err := osFS.Readlink(procExePath(pid)); err != nil || again != link || !runsFromHostMount(pid) {
+		if again, err := osFS.Readlink(procExePath(pid)); err != nil || again != link || !runsFromHostMount(pid, running) {
 			return ""
 		}
 		return strings.TrimSuffix(link, " (deleted)")
@@ -168,7 +183,7 @@ func isHostProgram(pid int, running os.FileInfo, path string) bool {
 	if err != nil {
 		return false
 	}
-	if os.SameFile(running, named) {
+	if SameFileVersion(running, named) {
 		return true
 	}
 	runningUID, _, ok := sensitiveFileOwnership(running)
@@ -176,38 +191,50 @@ func isHostProgram(pid int, running os.FileInfo, path string) bool {
 	if !ok || !namedOK || runningUID != 0 || namedUID != 0 || !named.Mode().IsRegular() || running.Size() != named.Size() {
 		return false
 	}
-	a, err := osFS.Open(procExePath(pid))
+	a, err := openLinkedTenantFile(procExePath(pid))
 	if err != nil {
 		return false
 	}
 	defer func() { _ = a.Close() }()
-	b, err := osFS.Open(path)
+	b, err := openLinkedTenantFile(path)
 	if err != nil {
 		return false
 	}
 	defer func() { _ = b.Close() }()
+	if !programUnchanged(a, running) || !programUnchanged(b, named) {
+		return false
+	}
 	bufA, bufB := make([]byte, 64<<10), make([]byte, 64<<10)
-	for {
-		n, errA := io.ReadFull(a, bufA)
-		m, errB := io.ReadFull(b, bufB)
-		if !bytes.Equal(bufA[:n], bufB[:m]) {
+	for left := running.Size(); left > 0; {
+		n := min(left, int64(len(bufA)))
+		if _, err := io.ReadFull(a, bufA[:n]); err != nil {
 			return false
 		}
-		if errA != nil || errB != nil {
-			return errors.Is(errA, io.EOF) && errors.Is(errB, io.EOF) ||
-				errors.Is(errA, io.ErrUnexpectedEOF) && errors.Is(errB, io.ErrUnexpectedEOF)
+		if _, err := io.ReadFull(b, bufB[:n]); err != nil || !bytes.Equal(bufA[:n], bufB[:n]) {
+			return false
 		}
+		left -= n
 	}
+	return programUnchanged(a, running) && programUnchanged(b, named)
+}
+
+// Neither a PID nor a host pathname pins the file seen by the earlier stat.
+func programUnchanged(file *os.File, expected os.FileInfo) bool {
+	info, err := file.Stat()
+	return err == nil && SameFileVersion(expected, info)
 }
 
 // runsFromHostMount reports whether the program pid runs lies on a mount of the
 // host. The link is then the file's real path here, also after it is deleted.
-func runsFromHostMount(pid int) bool {
+func runsFromHostMount(pid int, running os.FileInfo) bool {
 	file, err := osFS.Open(procExePath(pid))
 	if err != nil {
 		return false
 	}
 	defer func() { _ = file.Close() }()
+	if !programUnchanged(file, running) {
+		return false
+	}
 	info, err := osFS.ReadFile(fmt.Sprintf("/proc/self/fdinfo/%d", file.Fd()))
 	if err != nil {
 		return false
@@ -343,6 +370,8 @@ func CheckFakeKernelThreads(ctx context.Context, _ *config.Config, _ *state.Stor
 	running := make(map[string]bool)
 
 	for _, pid := range processIDs(ctx, "fake_kernel_threads") {
+		pidInt, _ := strconv.Atoi(pid)
+		program := observeProgram(pidInt)
 		data, ok := readProcessFile(ctx, "fake_kernel_threads", pid, "status")
 		if !ok {
 			continue
@@ -390,7 +419,6 @@ func CheckFakeKernelThreads(ctx context.Context, _ *config.Config, _ *state.Stor
 			exe, _ := osFS.Readlink(filepath.Join("/proc", pid, "exe"))
 			uidInt, _ := strconv.Atoi(uid)
 
-			pidInt, _ := strconv.Atoi(pid)
 			titles = append(titles, [2]string{cmdStr, name})
 			findings = append(findings, alert.Finding{
 				Severity:  alert.Critical,
@@ -399,7 +427,7 @@ func CheckFakeKernelThreads(ctx context.Context, _ *config.Config, _ *state.Stor
 				Message:   fmt.Sprintf("Non-root process masquerading as kernel thread: [%s]", name),
 				Details:   fmt.Sprintf("PID: %s, UID: %d, exe: %s, cmdline: %s", pid, uidInt, exe, safeCmdStr),
 				PID:       pidInt,
-				Program:   linkedProgram(pidInt, exe),
+				Program:   program.linkedProgram(exe),
 			})
 		}
 	}
@@ -471,6 +499,7 @@ func CheckSuspiciousProcesses(ctx context.Context, cfg *config.Config, _ *state.
 			continue // Skip root processes for this check
 		}
 
+		program := observeProgram(pidInt)
 		exe, exeErr := osFS.Readlink(exePath)
 		if procReadFailed(statusErr) || procReadFailed(exeErr) {
 			tableRead = false
@@ -485,6 +514,7 @@ func CheckSuspiciousProcesses(ctx context.Context, cfg *config.Config, _ *state.
 		cmdStr := strings.TrimRight(strings.ReplaceAll(string(cmdline), "\x00", " "), " ")
 		safeCmdStr := redactProcCommandLine(cmdline)
 
+		first := len(findings)
 		// Check executable name
 		exeName := filepath.Base(exe)
 		for _, s := range suspiciousNames {
@@ -496,7 +526,6 @@ func CheckSuspiciousProcesses(ctx context.Context, cfg *config.Config, _ *state.
 					Timestamp: time.Now(),
 					Details:   fmt.Sprintf("PID: %s, UID: %s, exe: %s, cmdline: %s", pid, uid, exe, safeCmdStr),
 					PID:       pidInt,
-					Program:   linkedProgram(pidInt, exe),
 				})
 			}
 		}
@@ -509,7 +538,6 @@ func CheckSuspiciousProcesses(ctx context.Context, cfg *config.Config, _ *state.
 				Timestamp: time.Now(),
 				Details:   fmt.Sprintf("PID: %s, UID: %s, exe: %s, cmdline: %s\nTakes its commands from %s", pid, uid, exe, safeCmdStr, peer),
 				PID:       pidInt,
-				Program:   linkedProgram(pidInt, exe),
 			})
 		} else if s := suspiciousCmdline(cmdStr); s != "" {
 			findings = append(findings, alert.Finding{
@@ -519,7 +547,6 @@ func CheckSuspiciousProcesses(ctx context.Context, cfg *config.Config, _ *state.
 				Timestamp: time.Now(),
 				Details:   fmt.Sprintf("PID: %s, UID: %s, exe: %s, cmdline: %s", pid, uid, exe, safeCmdStr),
 				PID:       pidInt,
-				Program:   linkedProgram(pidInt, exe),
 			})
 		}
 
@@ -533,9 +560,15 @@ func CheckSuspiciousProcesses(ctx context.Context, cfg *config.Config, _ *state.
 					Timestamp: time.Now(),
 					Details:   fmt.Sprintf("PID: %s, UID: %s, cmdline: %s", pid, uid, safeCmdStr) + foreignRootNote(pidInt, exe),
 					PID:       pidInt,
-					Program:   linkedProgram(pidInt, exe),
 				})
 				break
+			}
+		}
+
+		if len(findings) > first {
+			path := program.linkedProgram(exe)
+			for i := first; i < len(findings); i++ {
+				findings[i].Program = path
 			}
 		}
 
@@ -614,6 +647,7 @@ func CheckPHPProcesses(ctx context.Context, cfg *config.Config, _ *state.Store) 
 	for _, pid := range processIDs(ctx, "php_processes") {
 		pidInt, _ := strconv.Atoi(pid)
 
+		program := observeProgram(pidInt)
 		cmdline, ok := readProcessFile(ctx, "php_processes", pid, "cmdline")
 		if !ok {
 			continue
@@ -665,7 +699,7 @@ func CheckPHPProcesses(ctx context.Context, cfg *config.Config, _ *state.Store) 
 			Message:  message,
 			Details:  details,
 			PID:      pidInt,
-			Program:  linkedProgram(pidInt, exe),
+			Program:  program.linkedProgram(exe),
 			Process:  proc,
 		})
 	}

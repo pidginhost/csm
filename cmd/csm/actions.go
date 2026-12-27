@@ -28,7 +28,11 @@ type actionFilter struct {
 // rather than going through the daemon, so it still answers after a crash.
 func runActions() {
 	var filter actionFilter
-	args := os.Args[2:]
+	args, configArgs, ok := responseConfigArgs(os.Args[2:])
+	if !ok {
+		actionsFatal("--config and --config-dir require a path\n")
+	}
+	hasSince := false
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--json":
@@ -43,6 +47,7 @@ func runActions() {
 				actionsFatal("%v\n", err)
 			}
 			filter.since = since
+			hasSince = true
 		case "--op":
 			i++
 			if i >= len(args) {
@@ -61,11 +66,19 @@ func runActions() {
 		}
 	}
 	// A window the operator named is shown whole.
-	if filter.limit == 0 && filter.since.IsZero() {
+	if filter.limit == 0 && !hasSince {
 		filter.limit = 50
 	}
 
-	records, err := readActionLog(actionLogFile(), filter)
+	// A broken default config must not prevent reading the log after a
+	// crash. An explicit config, however, selects a particular log.
+	var path string
+	if len(configArgs) != 0 {
+		path = actionLogFileFor(loadConfigLiteWith(secretFreeLoadOptions))
+	} else {
+		path = actionLogFile()
+	}
+	records, err := readActionLog(path, filter)
 	if err != nil {
 		actionsFatal("Cannot read the action log: %v\n", err)
 	}

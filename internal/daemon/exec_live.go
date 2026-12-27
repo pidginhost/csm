@@ -35,8 +35,14 @@ func tryStartExecBPF(ctx context.Context, ch chan<- alert.Finding, cfg *config.C
 // suppression rules match.
 func evaluateExecEvent(ev ExecEvent) []alert.Finding {
 	findings := checks.EvaluateExec(ev.UID, ev.PID, ev.Comm, ev.Filename, ev.ParentComm)
+	// A full field includes a terminating NUL even when the kernel cut
+	// the path short. A prefix cannot establish the name used at exec.
+	if len(findings) == 0 || len(ev.Filename) >= execFilenameMax {
+		return findings
+	}
+	program := checks.ExecProgram(int(ev.PID), ev.Filename, ev.ExeDev, ev.ExeIno)
 	for i := range findings {
-		findings[i].Program = checks.ExecProgram(int(ev.PID), ev.Filename, ev.ExeDev, ev.ExeIno)
+		findings[i].Program = program
 	}
 	return findings
 }

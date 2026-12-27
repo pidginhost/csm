@@ -1413,6 +1413,17 @@ func runParallelWithContext(parent context.Context, cfg *config.Config, store *s
 		}
 		findings = append(findings, challengeActions...)
 
+		// The scan signals processes before the dispatcher sees the rows.
+		// Keep suppressed observations for the scan and carry the decision
+		// into dispatch just like any other refused termination.
+		if store != nil && cfg.AutoResponse.Enabled && cfg.AutoResponse.KillProcesses {
+			rules := store.LoadSuppressions()
+			for i, f := range findings {
+				if f.Severity == alert.Critical && (state.ProgramOnly(f.Check) || f.Check == RemovedFileRestoredCheck) && store.IsSuppressed(f, rules) {
+					findings[i].AutoProcessResponseEvaluated = true
+				}
+			}
+		}
 		killActions := AutoKillProcesses(parent, cfg, findings)
 		for i := range killActions {
 			if killActions[i].Timestamp.IsZero() {
