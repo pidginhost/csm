@@ -39,7 +39,9 @@ func TestDatagramSyslogShortensOversizedEvents(t *testing.T) {
 				defer close(datagrams)
 				buf := make([]byte, 1<<20)
 				for range 2 {
-					_ = listener.SetReadDeadline(time.Now().Add(5 * time.Second))
+					// Preparing the big event takes seconds with race detection
+					// and coverage on, and that time counts here.
+					_ = listener.SetReadDeadline(time.Now().Add(time.Minute))
 					n, _, readErr := listener.ReadFrom(buf)
 					if readErr != nil {
 						return
