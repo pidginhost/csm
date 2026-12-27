@@ -118,3 +118,91 @@ func TestScanRetroNamesOnlyBurstAddresses(t *testing.T) {
 		}
 	})
 }
+
+func TestScanRetroHourMatchesRealtime(t *testing.T) {
+	resetCloudRelayState()
+	t.Cleanup(resetCloudRelayState)
+	const user = "info@example.com"
+	base := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
+	cfg := cloudRelayTestConfig()
+	var lines []string
+	for i, age := range []time.Duration{0, time.Minute, time.Hour} {
+		ip := fmt.Sprintf("192.0.2.%d", 10+i)
+		at := base.Add(age)
+		lines = append(lines, eximLine(at, user, retroTestPTR, ip, "x"))
+		if got := cloudRelayObserve(cfg, user, ip, retroTestPTR, at); len(got) != 0 {
+			t.Fatalf("realtime counted a send already one hour old: %+v", got)
+		}
+	}
+	withGlobalStore(t, func(*store.DB) {
+		if got := ScanEximHistoryForCloudRelay(cfg, writeEximFixture(t, lines), time.Now(), 24*time.Hour); len(got) != 0 {
+			t.Fatalf("replay reported a burst outside the realtime window: %+v", got)
+		}
+	})
+}
+
+func TestScanRetroBoundsBurstAddresses(t *testing.T) {
+	acc := newCloudRelayScanAccumulator()
+	at := time.Now()
+	for i := range 2 * cloudRelayScanMaxEventsPerUser {
+		acc.record(cloudRelayScanEvent{at: at, ip: fmt.Sprintf("2001:db8::%x", i+1)})
+	}
+	want := fmt.Sprintf("2001:db8::%x", 2*cloudRelayScanMaxEventsPerUser)
+	if len(acc.burstIPs) != cloudRelayScanMaxEventsPerUser || acc.sourceIP != want {
+		t.Errorf("retained %d burst addresses, newest %s, want %d and %s", len(acc.burstIPs), acc.sourceIP, cloudRelayScanMaxEventsPerUser, want)
+	}
+}
+
+func TestScanRetroUsesServerTimeForBurst(t *testing.T) {
+	base := time.Now().Add(-5 * time.Hour).Truncate(time.Second)
+	for name, times := range map[string][]time.Duration{
+		"reordered burst":         {0, 2 * time.Minute, time.Minute},
+		"unrelated later address": {3 * time.Hour, 0, time.Minute, 2 * time.Minute},
+		"no burst":                {3 * time.Hour, 0, time.Minute},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var lines []string
+			for i, offset := range times {
+				lines = append(lines, eximLine(base.Add(offset), "info@example.com", retroTestPTR, fmt.Sprintf("192.0.2.%d", 10+i), "x"))
+			}
+			withGlobalStore(t, func(*store.DB) {
+				path := writeEximFixture(t, lines)
+				got := ScanEximHistoryForCloudRelay(&config.Config{}, path, time.Now(), 24*time.Hour)
+				n := slices.Index(times, 2*time.Minute)
+				if n < 0 {
+					if len(got) != 0 {
+						t.Fatalf("unrelated sends raised %d findings", len(got))
+					}
+					return
+				}
+				if len(got) != 1 || !strings.Contains(got[0].Message, "sent 3 authenticated") ||
+					got[0].SourceIP != eximlog.ClientIP(lines[n]) || !sameRef(got[0].Observation, recordRef(t, path, offsetOf(lines, n), lines[n])) ||
+					!got[0].LastSendAt.Equal(base.Add(slices.Max(times))) {
+					t.Fatalf("want the three-send burst and its newest record, got %+v", got)
+				}
+			})
+		})
+	}
+}
+
+// An arrival logged just after a full batch can be earlier than its last
+// record. Both batches contribute to the same window.
+func TestScanRetroBurstAcrossReorderedBatch(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	base := now.Add(-time.Hour)
+	var lines []string
+	for i := range cloudRelayScanMaxEventsPerUser - 2 {
+		at := base.Add(-time.Duration(cloudRelayScanMaxEventsPerUser-i) * 2 * time.Hour)
+		lines = append(lines, eximLine(at, "info@example.com", retroTestPTR, "192.0.2.1", "x"))
+	}
+	for i, offset := range []time.Duration{0, 2 * time.Minute, time.Minute} {
+		lines = append(lines, eximLine(base.Add(offset), "info@example.com", retroTestPTR, fmt.Sprintf("192.0.2.%d", 10+i), "x"))
+	}
+	withGlobalStore(t, func(*store.DB) {
+		path := writeEximFixture(t, lines)
+		got := ScanEximHistoryForCloudRelay(&config.Config{}, path, now, 2*365*24*time.Hour)
+		if len(got) != 1 || got[0].SourceIP != "192.0.2.11" || !got[0].Observation.ObservedAt.Equal(base.Add(2*time.Minute)) {
+			t.Fatalf("want the last burst's newest peer, got %+v", got)
+		}
+	})
+}

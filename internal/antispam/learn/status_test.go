@@ -222,3 +222,29 @@ func TestInterruptedRequestSettlesAsFailed(t *testing.T) {
 		}
 	})
 }
+
+func TestRequestStatusFailedRetryOfDeferredRequest(t *testing.T) {
+	f := newAuditFixture(t)
+	f.add(t, 1, digest('a'), 2, t0, 2002)
+	e := newTestEngine(t, f)
+	snap := f.report("operator sample", digest('a'), digest('a'), 1)
+	req := OperatorRequest{Action: ActionSpam, RequestID: "0123456789abcdef0123456789abcdef", Snapshot: snap, SnapshotSHA: sha(snap)}
+	if err := f.ledger.Update(func(tx LedgerTx) error {
+		return tx.PutTarget(Target{Digest: digest('a'), ClusterID: 1, T: 2, Revision: 1, Phase: PhaseRead})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := e.Operator(context.Background(), req); err != nil || res.Outcome != ResultDeferred {
+		t.Fatalf("first attempt %+v, %v", res, err)
+	}
+	f.storage.mu.Lock()
+	delete(f.storage.inspect, string(snap))
+	f.storage.mu.Unlock()
+	if _, err := e.Operator(context.Background(), req); err == nil {
+		t.Fatal("expected inspection failure")
+	}
+	got, err := RequestStatus(f.ledger, []string{req.RequestID})
+	if err != nil || len(got) != 1 || got[0].Outcome != ResultFailed || !reflect.DeepEqual(got[0].Digests, []Digest{digest('a')}) {
+		t.Fatalf("status after failed retry %+v, %v", got, err)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -127,7 +128,8 @@ func ScanEximHistoryForCloudRelay(cfg *config.Config, logPath string, now time.T
 	var findings []alert.Finding
 	for _, user := range users {
 		acc := byUser[user]
-		if acc == nil || !acc.reportable {
+		acc.flush()
+		if !acc.reportable {
 			continue
 		}
 		maxSends, maxDistinctIPs, fireAt, peakPTR := acc.bestSends, acc.bestDistinctIPs, acc.bestAt, acc.bestPTR
@@ -233,18 +235,21 @@ func processCloudRelayScanRecord(line string, cfg *config.Config, since time.Tim
 			return
 		}
 		acc = newCloudRelayScanAccumulator()
-		byUser[user] = acc
+		byUser[strings.Clone(user)] = acc
 	}
-	acc.record(cloudRelayScanEvent{at: ts, ip: ip, ptr: ptr})
-	if _, ok := acc.burstIPs[ip]; !ok {
-		return
-	}
-	// Forward order: the last such send is the newest. A send without a
-	// record leaves none, so the finding never names an older address's line.
-	acc.sourceIP, acc.source = ip, alert.Observation{}
+	// Concurrent deliveries can reach the log out of timestamp order.
+	// Keep each cursor with its event without retaining the whole line.
+	event := cloudRelayScanEvent{at: ts, ip: strings.Clone(ip), ptr: strings.Clone(ptr), stream: rec.stream}
 	if rec.stream != "" {
-		acc.source = alert.Observation{Producer: string(checks.ProducerEximHistory), Stream: rec.stream,
-			Cursor: alert.RecordCursor(rec.offset, line), ObservedAt: ts.UTC()}
+		event.cursor = alert.RecordCursor(rec.offset, line)
+	}
+	acc.total++
+	if ts.After(acc.latestEvent) {
+		acc.latestEvent = ts
+	}
+	acc.pending = append(acc.pending, event)
+	if len(acc.pending) == cloudRelayScanMaxEventsPerUser {
+		acc.flush()
 	}
 }
 
@@ -274,12 +279,14 @@ func drainUntilNewline(reader *bufio.Reader) error {
 // cloudRelayScanEvent is a single timestamped cloud-PTR AUTH send
 // replayed from the log.
 type cloudRelayScanEvent struct {
-	at  time.Time
-	ip  string
-	ptr string
+	at             time.Time
+	ip             string
+	ptr            string
+	stream, cursor string
 }
 
 type cloudRelayScanAccumulator struct {
+	pending     []cloudRelayScanEvent
 	events      []cloudRelayScanEvent
 	ipCounts    map[string]int
 	recentIPs   []string
@@ -291,9 +298,11 @@ type cloudRelayScanAccumulator struct {
 	bestAt          time.Time
 	bestPTR         string
 	reportable      bool
-	// The addresses of every window over a threshold. Only these are named as
+	// Remember up to the per-user cap of burst addresses. Only these are named as
 	// the attacker: a later sender can be the customer's own server.
-	burstIPs map[string]struct{}
+	burstIPs   map[string]struct{}
+	burstOrder []string
+	sourceAt   time.Time
 	// The newest send from one of them, and its record; zero without one.
 	sourceIP string
 	source   alert.Observation
@@ -308,16 +317,35 @@ func newCloudRelayScanAccumulator() *cloudRelayScanAccumulator {
 	}
 }
 
-func (acc *cloudRelayScanAccumulator) record(event cloudRelayScanEvent) {
-	acc.total++
-	if acc.latestEvent.IsZero() || event.at.After(acc.latestEvent) {
-		acc.latestEvent = event.at
+func (acc *cloudRelayScanAccumulator) flush() {
+	if len(acc.pending) == 0 {
+		return
 	}
+	// A batch boundary can split concurrent arrivals. Merge the previous
+	// hour back in when the batches overlap, keeping file order for ties.
+	if n := len(acc.events); n > 0 && slices.ContainsFunc(acc.pending, func(e cloudRelayScanEvent) bool {
+		return e.at.Before(acc.events[n-1].at)
+	}) {
+		acc.pending = append(acc.events, acc.pending...)
+		acc.events = nil
+		clear(acc.ipCounts)
+		acc.lastOver = false
+	}
+	slices.SortStableFunc(acc.pending, func(a, b cloudRelayScanEvent) int {
+		return a.at.Compare(b.at)
+	})
+	for _, event := range acc.pending {
+		acc.record(event)
+	}
+	acc.pending = nil
+}
+
+func (acc *cloudRelayScanAccumulator) record(event cloudRelayScanEvent) {
 	acc.rememberRecentIP(event.ip)
 
 	cutoff := event.at.Add(-cloudRelayWindow_)
 	drop := 0
-	for drop < len(acc.events) && acc.events[drop].at.Before(cutoff) {
+	for drop < len(acc.events) && !acc.events[drop].at.After(cutoff) {
 		acc.removeWindowIP(acc.events[drop].ip)
 		drop++
 	}
@@ -337,25 +365,45 @@ func (acc *cloudRelayScanAccumulator) record(event cloudRelayScanEvent) {
 
 	sends := len(acc.events)
 	distinctIPs := len(acc.ipCounts)
-	if sends < cloudRelayHighVolumeEvents && (sends < cloudRelayMinEvents || distinctIPs < cloudRelayMinDistinctIP) {
-		acc.lastOver = false
-		return
-	}
-	acc.reportable = true
-	acc.burstIPs[event.ip] = struct{}{}
-	if !acc.lastOver {
-		// A window that was not over a threshold before is a short one.
-		for ip := range acc.ipCounts {
-			acc.burstIPs[ip] = struct{}{}
+	over := sends >= cloudRelayHighVolumeEvents || sends >= cloudRelayMinEvents && distinctIPs >= cloudRelayMinDistinctIP
+	if over {
+		acc.reportable = true
+		if !acc.lastOver {
+			// Before crossing the limit the window is short.
+			for _, e := range acc.events {
+				acc.rememberBurstIP(e.ip)
+			}
+		} else {
+			acc.rememberBurstIP(event.ip)
+		}
+		if sends > acc.bestSends || (sends == acc.bestSends && distinctIPs > acc.bestDistinctIPs) {
+			acc.bestSends = sends
+			acc.bestDistinctIPs = distinctIPs
+			acc.bestAt = event.at
+			acc.bestPTR = event.ptr
 		}
 	}
-	acc.lastOver = true
-	if sends > acc.bestSends || (sends == acc.bestSends && distinctIPs > acc.bestDistinctIPs) {
-		acc.bestSends = sends
-		acc.bestDistinctIPs = distinctIPs
-		acc.bestAt = event.at
-		acc.bestPTR = event.ptr
+	acc.lastOver = over
+	if _, ok := acc.burstIPs[event.ip]; !ok || event.at.Before(acc.sourceAt) {
+		return
 	}
+	acc.sourceIP, acc.sourceAt, acc.source = event.ip, event.at, alert.Observation{}
+	if event.stream != "" {
+		acc.source = alert.Observation{Producer: string(checks.ProducerEximHistory), Stream: event.stream,
+			Cursor: event.cursor, ObservedAt: event.at.UTC()}
+	}
+}
+
+func (acc *cloudRelayScanAccumulator) rememberBurstIP(ip string) {
+	if _, ok := acc.burstIPs[ip]; ok {
+		return
+	}
+	if len(acc.burstOrder) == cloudRelayScanMaxEventsPerUser {
+		delete(acc.burstIPs, acc.burstOrder[0])
+		acc.burstOrder = acc.burstOrder[1:]
+	}
+	acc.burstIPs[ip] = struct{}{}
+	acc.burstOrder = append(acc.burstOrder, ip)
 }
 
 func (acc *cloudRelayScanAccumulator) removeWindowIP(ip string) {
@@ -390,6 +438,10 @@ func (acc *cloudRelayScanAccumulator) rememberRecentIP(ip string) {
 func pruneCloudRelayScanUsers(byUser map[string]*cloudRelayScanAccumulator, now time.Time) {
 	cutoff := now.Add(-cloudRelayWindow_)
 	for user, acc := range byUser {
+		// Do not evict a burst still waiting to be counted.
+		if acc != nil && !acc.reportable && acc.total >= cloudRelayMinEvents && len(acc.pending) > 0 {
+			acc.flush()
+		}
 		if acc == nil || (!acc.reportable && acc.latestEvent.Before(cutoff)) {
 			delete(byUser, user)
 		}
@@ -432,7 +484,7 @@ func maxCloudRelayBurst(events []cloudRelayScanEvent) (int, int, time.Time, stri
 	ipCounts := make(map[string]int)
 	for right, event := range events {
 		ipCounts[event.ip]++
-		for event.at.Sub(events[left].at) > cloudRelayWindow_ {
+		for event.at.Sub(events[left].at) >= cloudRelayWindow_ {
 			leftIP := events[left].ip
 			if ipCounts[leftIP] <= 1 {
 				delete(ipCounts, leftIP)

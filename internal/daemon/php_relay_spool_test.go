@@ -856,7 +856,7 @@ func TestRepeatedScriptHeaderCannotSplitTheCount(t *testing.T) {
 	}
 	for k, state := range windows {
 		if n := state.volumeCount(time.Now().Add(-time.Hour)); n != len(bodies) {
-			t.Fatalf("counted %d messages under %q, want %d", n, k, len(bodies))
+			t.Fatalf("counted %d messages under %+v, want %d", n, k, len(bodies))
 		}
 		if got := spoolScanMatchingScript(root, k.script, k.user); len(got) != len(bodies) {
 			t.Fatalf("freeze scan found %v", got)

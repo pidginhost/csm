@@ -1313,9 +1313,16 @@ func (e *Engine) operator(caller context.Context, r OperatorRequest) (OperatorRe
 		}
 		return res, err
 	}
-	if !found {
+	// A retry replaces a deferred or failed attempt. Keep the inspected
+	// digests but make an interruption during this attempt visible to settle.
+	if !found || prior.Outcome != nil && (prior.Outcome.Outcome == ResultDeferred || prior.Outcome.Outcome == ResultFailed) {
+		if !found {
+			prior = OpRecord{RequestID: r.RequestID, Action: r.Action, SnapshotSHA: r.SnapshotSHA}
+		} else {
+			prior.Outcome.Outcome = ""
+		}
 		if err := e.cfg.Ledger.Update(func(tx LedgerTx) error {
-			return tx.PutOp(OpRecord{RequestID: r.RequestID, Action: r.Action, SnapshotSHA: r.SnapshotSHA})
+			return tx.PutOp(prior)
 		}); err != nil {
 			err = fmt.Errorf("%w: %w", ErrStateIO, err)
 			e.note(err)

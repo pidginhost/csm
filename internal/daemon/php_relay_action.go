@@ -131,19 +131,19 @@ func scanFreezable(spoolRoot string, fn func(owner scriptOwner, m activeMsg)) {
 		script, sourceIP := messageScript(h)
 		id := strings.TrimSuffix(filepath.Base(path), "-H")
 		if script != "" && msgIDPattern.MatchString(id) {
-			fn(scriptOwner{script, h.EnvelopeUser}, activeMsg{id: id, at: h.ReceivedAt, sourceIP: sourceIP})
+			fn(scriptOwner{script: script, user: h.EnvelopeUser}, activeMsg{id: id, at: h.ReceivedAt, sourceIP: sourceIP})
 		}
 	})
 }
 
-// spoolScanMatchingScript returns the IDs of the messages user's script k has
+// spoolScanMatchingScript returns the messages user's script k has
 // in the queue. Used when activeMsgs was capped or when a late reputation
 // finding has no in-memory activeMsgs left.
-func spoolScanMatchingScript(spoolRoot string, k scriptKey, user string) []string {
-	var out []string
+func spoolScanMatchingScript(spoolRoot string, k scriptKey, user string) []activeMsg {
+	var out []activeMsg
 	scanFreezable(spoolRoot, func(owner scriptOwner, m activeMsg) {
-		if owner == (scriptOwner{k, user}) {
-			out = append(out, m.id)
+		if owner == (scriptOwner{script: k, user: user}) {
+			out = append(out, m)
 		}
 	})
 	return out
@@ -311,8 +311,15 @@ func (a *autoFreezer) Apply(findings []alert.Finding) []alert.Finding {
 	dryRun := a.dryRunFn(cfg)
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	type batch struct {
+		f                   alert.Finding
+		requested, deferred int
+		failed              []string
+	}
+	batches := make(map[scriptOwner]*batch)
+	var pending []heldMsg
 	for _, f := range findings {
-		if f.Check != "email_php_relay_abuse" {
+		if f.Check != "email_php_relay_abuse" || f.RelayFromNetwork {
 			continue
 		}
 		if !canActOnPath(f.Path) {
@@ -325,17 +332,15 @@ func (a *autoFreezer) Apply(findings []alert.Finding) []alert.Finding {
 			})
 			continue
 		}
-		a.holds[freezeHold{scriptOwner{f.ScriptKey, f.CPUser}, f.Path}] = f
-		s := a.scripts.getOrCreate(f.ScriptKey, f.CPUser)
-		msgs, capped := s.activeMessages()
-		var ids, refused []string
-		for _, m := range msgs {
-			if m.tried.IsZero() {
-				ids = append(ids, m.id)
-			} else {
-				refused = append(refused, m.id)
-			}
+		owner := scriptOwner{script: f.ScriptKey, user: f.CPUser}
+		a.holds[freezeHold{owner, f.Path}] = f
+		// Different limits can name the same queue in one dispatch.
+		if batches[owner] != nil {
+			continue
 		}
+		batches[owner] = &batch{f: f}
+		s := a.scripts.window(owner)
+		msgs, capped := s.activeMessages()
 		if capped || (len(msgs) == 0 && f.Path == "reputation") {
 			if a.metrics != nil {
 				if capped {
@@ -345,19 +350,68 @@ func (a *autoFreezer) Apply(findings []alert.Finding) []alert.Finding {
 				}
 			}
 			extra := spoolScanMatchingScript(a.spoolRoot, f.ScriptKey, f.CPUser)
-			ids = append(ids, slices.DeleteFunc(extra, s.isActive)...)
+			for _, m := range extra {
+				if !s.isActive(m.id) {
+					msgs = append(msgs, m)
+				}
+			}
 		}
-		requested := len(ids) + len(refused)
+		for _, m := range msgs {
+			pending = append(pending, heldMsg{m, owner, s, &batches[owner].f})
+		}
+	}
+	limit := cfg.AutoResponse.PHPRelay.MaxActionsPerMinute
+	// Slow commands can cross a refill while dispatch holds the lock.
+	// Leave that next batch to the sweep.
+	budget := 0
+	if !dryRun && len(pending) > 0 {
+		budget = a.rateLim.available(limit)
+	}
+	for _, m := range freezeOrder(pending) {
+		b := batches[m.owner]
+		if dryRun {
+			b.requested++
+			a.auditor.Write(auditEntry{
+				Ts: time.Now(), MsgID: m.id, ScriptKey: m.f.ScriptKey,
+				Path: m.f.Path, DryRun: true, Action: "freeze_dry_run",
+			})
+			continue
+		}
+		if !msgIDPattern.MatchString(m.id) {
+			continue
+		}
+		now := a.rateLim.now()
+		if !m.tried.IsZero() && now.Sub(m.tried) < time.Minute {
+			continue
+		}
+		if budget == 0 {
+			b.requested++
+			b.deferred++
+			continue
+		}
+		// A thaw between acceptance and dispatch supersedes the original
+		// snapshot. Exim itself refuses a missing or already frozen message.
+		h, err := a.queuedHeaders(m.id)
+		if err == nil && (h.ManualThaw || h.FromNetwork) {
+			m.s.removeActive(m.id)
+			continue
+		}
+		b.requested++
+		if !a.takeAction(m.activeMsg, limit) {
+			b.deferred++
+			continue
+		}
+		budget--
+		if !a.freeze(context.Background(), m, now) {
+			b.failed = append(b.failed, m.id)
+		}
+	}
+	for _, b := range batches {
+		f, requested, failed := b.f, b.requested, b.failed
 		if requested == 0 {
 			continue
 		}
 		if dryRun {
-			for _, id := range append(ids, refused...) {
-				a.auditor.Write(auditEntry{
-					Ts: time.Now(), MsgID: id, ScriptKey: f.ScriptKey,
-					Path: f.Path, DryRun: true, Action: "freeze_dry_run",
-				})
-			}
 			emitted = append(emitted, alert.Finding{
 				Severity:  alert.Warning,
 				Check:     "email_php_relay_action_dry_run",
@@ -368,34 +422,15 @@ func (a *autoFreezer) Apply(findings []alert.Finding) []alert.Finding {
 			})
 			continue
 		}
-		// An alert repeats every cooldown. Mail Exim already refused to freeze
-		// must not use up the rate each time.
-		limit := cfg.AutoResponse.PHPRelay.MaxActionsPerMinute
-		ids = ids[:a.rateLim.consumeUpToLimit(len(ids), limit)]
-		for _, id := range refused {
-			if !a.rateLim.consumeSpare(limit) {
-				break
-			}
-			ids = append(ids, id)
-		}
-		if len(ids) < requested {
+		if b.deferred > 0 {
 			emitted = append(emitted, alert.Finding{
 				Severity:  alert.Warning,
 				Check:     "email_php_relay_rate_limit_hit",
 				Path:      f.Path,
-				Message:   fmt.Sprintf("AutoFreeze rate limit deferred %d of %d freezes for %s", requested-len(ids), requested, f.ScriptKey),
+				Message:   fmt.Sprintf("AutoFreeze rate limit deferred %d of %d freezes for %s", b.deferred, requested, f.ScriptKey),
 				ScriptKey: f.ScriptKey,
 				Timestamp: time.Now(),
 			})
-		}
-		var failed []string
-		for _, id := range ids {
-			if !msgIDPattern.MatchString(id) {
-				continue
-			}
-			if !a.freeze(context.Background(), s, id, f, time.Now()) {
-				failed = append(failed, id)
-			}
 		}
 		if len(failed) > 0 {
 			emitted = append(emitted, alert.Finding{
@@ -416,7 +451,8 @@ func (a *autoFreezer) Apply(findings []alert.Finding) []alert.Finding {
 // is frozen or gone leaves the active set; false means it is still there.
 // Exim refuses a settled message and explains why on stdout only, so the queue
 // file decides. Callers hold a.mu.
-func (a *autoFreezer) freeze(ctx context.Context, s *scriptState, id string, f alert.Finding, now time.Time) bool {
+func (a *autoFreezer) freeze(ctx context.Context, m heldMsg, now time.Time) bool {
+	s, id, f := m.s, m.id, m.f
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	stderr, err := a.runner.Run(ctx, a.eximBin, []string{"-Mf", id})
@@ -482,7 +518,7 @@ func (a *autoFreezer) sweep(ctx context.Context, eng *evaluator, exempt func(ale
 		!a.dryRunFn(cfg) && a.rateLim.available(limit) > 0
 
 	pending := make(map[string]heldMsg) // by ID: a script can be held for several limits
-	evicted := make(map[scriptOwner]*scriptState)
+	evicted := make(map[scriptOwner]*queueRefill)
 	for h, f := range holds {
 		if exempt(f) {
 			a.release(h, f)
@@ -497,7 +533,10 @@ func (a *autoFreezer) sweep(ctx context.Context, eng *evaluator, exempt func(ale
 			v, ok := known[ip]
 			if !ok {
 				_, _, v = eng.relayLimit(cfg, s, h.path, ip, h.owner.user, now)
-				known[ip] = v
+				// A refill can visit more clients than the active set holds.
+				if len(known) < s.maxActiveMsgs {
+					known[ip] = v
+				}
 			}
 			return v
 		}
@@ -514,19 +553,30 @@ func (a *autoFreezer) sweep(ctx context.Context, eng *evaluator, exempt func(ale
 		if !act {
 			continue
 		}
-		if capped && !slices.ContainsFunc(msgs, func(m activeMsg) bool { return m.tried.IsZero() }) {
-			evicted[h.owner] = s
+		if capped && now.Sub(a.lastScan) >= time.Minute {
+			if evicted[h.owner] == nil {
+				evicted[h.owner] = &queueRefill{s: s}
+			}
+			evicted[h.owner].limits = append(evicted[h.owner].limits, over)
 		}
 		for _, m := range msgs {
 			// Mail Exim is delivering right now cannot be frozen. Trying it
 			// again at once would use up the rate.
 			if m.tried.IsZero() || now.Sub(m.tried) >= time.Minute {
-				pending[m.id] = heldMsg{m, h.owner, s, f}
+				pending[m.id] = heldMsg{m, h.owner, s, &f}
 			}
 		}
 	}
 
-	if len(evicted) > 0 && now.Sub(a.lastScan) >= time.Minute {
+	// Any hold with fresh work takes priority over a refill.
+	if len(evicted) > 0 {
+		for _, m := range pending {
+			if m.tried.IsZero() {
+				delete(evicted, m.owner)
+			}
+		}
+	}
+	if len(evicted) > 0 {
 		a.lastScan = now
 		a.reloadEvicted(evicted)
 	}
@@ -545,7 +595,7 @@ type heldMsg struct {
 	activeMsg
 	owner scriptOwner
 	s     *scriptState
-	f     alert.Finding
+	f     *alert.Finding
 }
 
 // freezeOrder puts mail not tried yet before every retry, newest first, so
@@ -598,19 +648,25 @@ func (a *autoFreezer) release(h freezeHold, f alert.Finding) {
 func (a *autoFreezer) freezeHeld(ctx context.Context, m heldMsg, limit int, now time.Time) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if !m.s.isActive(m.id) {
+	if !m.s.sameAttempt(m.activeMsg) {
 		return true
 	}
 	if !a.freezable(m.id) {
 		m.s.removeActive(m.id)
 		return true
 	}
-	if m.tried.IsZero() && a.rateLim.consumeUpToLimit(1, limit) == 0 ||
-		!m.tried.IsZero() && !a.rateLim.consumeSpare(limit) {
+	if !a.takeAction(m.activeMsg, limit) {
 		return false
 	}
-	a.freeze(ctx, m.s, m.id, m.f, now)
+	a.freeze(ctx, m, now)
 	return true
+}
+
+func (a *autoFreezer) takeAction(m activeMsg, limit int) bool {
+	if !m.tried.IsZero() {
+		return a.rateLim.consumeSpare(limit)
+	}
+	return a.rateLim.consumeUpToLimit(1, limit) == 1
 }
 
 // freezable reports a message that is still in the queue, not frozen, and not
@@ -619,30 +675,90 @@ func (a *autoFreezer) freezable(id string) bool {
 	if !msgIDPattern.MatchString(id) {
 		return false
 	}
+	h, err := a.queuedHeaders(id)
+	if err != nil {
+		return !errors.Is(err, fs.ErrNotExist)
+	}
+	return !h.Frozen && !h.ManualThaw && !h.FromNetwork
+}
+
+func (a *autoFreezer) queuedHeaders(id string) (emailspool.Headers, error) {
 	// Exim names a split spool directory after the sixth character.
 	for _, dir := range []string{"", id[5:6]} {
 		h, err := emailspool.ParseHeaders(filepath.Join(a.spoolRoot, dir, id+"-H"))
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
-		return err != nil || !h.Frozen && !h.ManualThaw
+		return h, err
 	}
-	return false
+	return emailspool.Headers{}, fs.ErrNotExist
 }
 
-// reloadEvicted reads back queued messages the active sets had no room for.
-func (a *autoFreezer) reloadEvicted(scripts map[scriptOwner]*scriptState) {
-	for _, s := range scripts {
-		s.clearCapped()
+// A full set of refusals or mail from other visitors can be newer than
+// every message we need. Select the newest eligible mail outside that set.
+type queueRefill struct {
+	s      *scriptState
+	limits []func(string) bool
+	prior  map[string]activeMsg
+	next   *scriptState
+}
+
+func (a *autoFreezer) reloadEvicted(scripts map[scriptOwner]*queueRefill) {
+	for _, r := range scripts {
+		r.s.mu.Lock()
+		r.prior = maps.Clone(r.s.activeMsgs)
+		r.s.activeMsgsCapped = false
+		r.s.mu.Unlock()
+		r.next = newScriptState()
+		r.next.maxActiveMsgs = r.s.maxActiveMsgs
 	}
 	if a.metrics != nil {
 		a.metrics.SpoolScanFallbacks.With("capped").Inc()
 	}
 	scanFreezable(a.spoolRoot, func(owner scriptOwner, m activeMsg) {
-		if s := scripts[owner]; s != nil {
-			s.recordActive(m.id, m.at, m.sourceIP)
+		r := scripts[owner]
+		if r == nil {
+			return
+		}
+		if _, known := r.prior[m.id]; known {
+			return
+		}
+		if slices.ContainsFunc(r.limits, func(over func(string) bool) bool { return over(m.sourceIP) }) {
+			r.next.recordActive(m.id, m.at, m.sourceIP)
+		} else {
+			r.next.activeMsgsCapped = true
 		}
 	})
+	for _, r := range scripts {
+		r.install()
+	}
+}
+
+func (r *queueRefill) install() {
+	s := r.s
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// Preserve arrivals and attempts made during the scan.
+	for id := range s.activeMsgs {
+		delete(r.next.activeMsgs, id)
+	}
+	if len(s.activeMsgs)+len(r.next.activeMsgs) > s.maxActiveMsgs || r.next.activeMsgsCapped {
+		s.activeMsgsCapped = true
+	}
+	for id, before := range r.prior {
+		if len(s.activeMsgs)+len(r.next.activeMsgs) <= s.maxActiveMsgs {
+			break
+		}
+		if s.activeMsgs[id] == before {
+			delete(s.activeMsgs, id)
+		}
+	}
+	for id, m := range r.next.activeMsgs {
+		if len(s.activeMsgs) == s.maxActiveMsgs {
+			break
+		}
+		s.activeMsgs[id] = m
+	}
 }
 
 // canActOnPath reports whether AutoFreeze can act on a finding's Path.

@@ -609,7 +609,7 @@ func TestRelayFreezeTriesAMessageOnce(t *testing.T) {
 	}
 	f := q.found[0]
 	f.Path = "header"
-	q.af.holds[freezeHold{scriptOwner{f.ScriptKey, f.CPUser}, f.Path}] = f
+	q.af.holds[freezeHold{scriptOwner{script: f.ScriptKey, user: f.CPUser}, f.Path}] = f
 	s := q.eng.scripts.getOrCreate(f.ScriptKey, f.CPUser)
 	for range 5 {
 		s.append(scriptEvent{At: q.now, FromMismatch: true, AdditionalSignal: true})
