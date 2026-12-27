@@ -45,7 +45,7 @@ If CSM cannot read its saved blocks and allowances, `csm firewall status` shows 
 | **Infra IP protection** | Refuses to block infrastructure IPs. |
 | **Auto-response dry-run** | A safety default that forecasts eligible IP blocks and keeps bounded examples without applying them. |
 | **Verdict callback** | An optional advisory hook to the panel before each auto-block (allow / block / attach metadata). |
-| **cphulk integration** | An unblock flushes cphulk too. |
+| **cphulk integration** | An unblock flushes cphulk too. A flush that takes longer than 30 seconds is stopped; the unblock stays applied. |
 | **Mail spray history** | Unblock, allow, undoing a block and flush also clear the released addresses' mail login spray history and failure counts. |
 | **Audit trail** | A JSONL log with 10MB rotation. |
 | **State persistence** | Saves state with atomic writes. |
@@ -221,7 +221,7 @@ A wrong firewall setting can lock you out of the host. CSM has two rollback time
 
 ### Tentative apply (rollback timer)
 
-The Firewall section in the Web UI offers two save buttons. **Save** writes the new config and prompts you to restart. **Apply with rollback timer** writes the new config, restarts the daemon, and starts a timer. The default is 5 minutes and the range is 1-30.
+The Firewall section in the Web UI offers two save buttons. **Save** writes the new config and prompts you to restart. **Apply with rollback timer** writes the new config, restarts the daemon, and starts a timer. The default is 5 minutes and the range is 1-30. Both buttons check the change together with the `conf.d` drop-ins and refuse a result the daemon cannot start with.
 
 The restart signs every browser out. Sign in again and you land on the Firewall settings, where the Confirm banner shows the time left. The tab that applied the change also shows its warnings. If that tab cannot verify the restart, it displays a restart error.
 
@@ -239,6 +239,7 @@ Rollback state survives daemon restarts: the snapshot and its firewall configura
 
 - If the deadline has passed, it restores the previous config and restarts.
 - Otherwise it restores the running firewall configuration and rearms the timer for the remaining window.
+- If the daemon refuses to start because the config is invalid, the first start after the deadline still restores the previous config.
 
 If the previous config cannot be restored when the timer expires, the rollback stays pending and CSM retries it, first after seconds and then at most 5 minutes apart. A failed `csm firewall rollback revert` returns the error and is retried the same way.
 

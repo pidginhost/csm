@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
@@ -180,9 +181,6 @@ func (s *Server) apiThreatDBStats(w http.ResponseWriter, r *http.Request) {
 // POST /api/v1/threat/whitelist-ip - mark an IP as a known customer
 // Unblocks, removes from threat DB + attack DB, adds to whitelist.
 func (s *Server) apiThreatWhitelistIP(w http.ResponseWriter, r *http.Request) {
-	s.threatActionMu.Lock()
-	defer s.threatActionMu.Unlock()
-
 	if r.Method != "POST" {
 		writeJSONError(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -257,7 +255,7 @@ func (s *Server) apiThreatUnwhitelistIP(w http.ResponseWriter, r *http.Request) 
 		writeJSONError(w, "IP is required", http.StatusBadRequest)
 		return
 	}
-	parsedIP, err := parseAndValidateIP(req.IP)
+	parsedIP, err := parseRecordedIP(req.IP)
 	if err != nil {
 		writeJSONError(w, err.Error(), http.StatusBadRequest)
 		return
@@ -398,6 +396,14 @@ func (s *Server) operatorBlockIP(w http.ResponseWriter, r *http.Request, permane
 	})
 }
 
+// lockThreatActions serializes operator actions. The returned unlock may be
+// called more than once: a handler defers it and also calls it before slow
+// work that must not hold up the other actions.
+func (s *Server) lockThreatActions() (unlock func()) {
+	s.threatActionMu.Lock()
+	return sync.OnceFunc(s.threatActionMu.Unlock)
+}
+
 // POST /api/v1/threat/clear-ip - unblock + clear from all DBs without whitelisting.
 // For dynamic IP customers: one-time cleanup, IP can be re-blocked later.
 // ipRelease says how releaseIP lets an address go. The zero value unblocks
@@ -416,15 +422,29 @@ const (
 	releaseTempAllow
 )
 
-// releaseIP is the shared tail of whitelist, temporary whitelist, clear and
-// bulk whitelist: unblock the address in the firewall, allow it as rel says,
+// releaseIP lets one address go as releaseIPLocked does and then flushes its
+// cPHulk login history, outside the action lock.
+func (s *Server) releaseIP(ip string, rel ipRelease) ([]string, error) {
+	unlock := s.lockThreatActions()
+	defer unlock()
+	actions, err := s.releaseIPLocked(ip, rel)
+	unlock()
+	if flushCphulk(ip) == nil {
+		actions = append(actions, "flushed cPanel login history")
+	}
+	return actions, err
+}
+
+// releaseIPLocked is the shared tail of whitelist, temporary whitelist, clear
+// and bulk whitelist: unblock the address in the firewall, allow it as rel says,
 // drop it from the threat database's permanent list (whitelisting it there
 // too when allowed), and forget it in the attack database, all inside the
 // netblock-history lock so the history cleanup is one operator action with
-// the firewall change. cPHulk's login history is flushed after. It returns
-// the steps that took effect and any failed required steps. Other changes
-// may have happened on error, so callers still audit.
-func (s *Server) releaseIP(ip string, rel ipRelease) ([]string, error) {
+// the firewall change. It returns the steps that took effect and any failed
+// required steps. Other changes may have happened on error, so callers still
+// audit. The caller holds threatActionMu and flushes cPHulk's login history
+// after releasing it.
+func (s *Server) releaseIPLocked(ip string, rel ipRelease) ([]string, error) {
 	var actions []string
 	var failures []error
 	hours := int(rel.ttl / time.Hour)
@@ -478,16 +498,10 @@ func (s *Server) releaseIP(ip string, rel ipRelease) ([]string, error) {
 	} else {
 		failures = append(failures, fmt.Errorf("subnet history cleanup failed: %w", err))
 	}
-	if flushCphulk(ip) == nil {
-		actions = append(actions, "flushed cPanel login history")
-	}
 	return actions, errors.Join(failures...)
 }
 
 func (s *Server) apiThreatClearIP(w http.ResponseWriter, r *http.Request) {
-	s.threatActionMu.Lock()
-	defer s.threatActionMu.Unlock()
-
 	if r.Method != "POST" {
 		writeJSONError(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -525,9 +539,6 @@ func (s *Server) apiThreatClearIP(w http.ResponseWriter, r *http.Request) {
 
 // POST /api/v1/threat/temp-whitelist-ip - whitelist for a specified duration.
 func (s *Server) apiThreatTempWhitelistIP(w http.ResponseWriter, r *http.Request) {
-	s.threatActionMu.Lock()
-	defer s.threatActionMu.Unlock()
-
 	if r.Method != "POST" {
 		writeJSONError(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -579,8 +590,8 @@ const threatBulkActionMax = 100
 
 // POST /api/v1/threat/bulk-action - block or whitelist multiple IPs at once.
 func (s *Server) apiThreatBulkAction(w http.ResponseWriter, r *http.Request) {
-	s.threatActionMu.Lock()
-	defer s.threatActionMu.Unlock()
+	unlock := s.lockThreatActions()
+	defer unlock()
 
 	if r.Method != http.MethodPost {
 		writeJSONError(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -623,6 +634,7 @@ func (s *Server) apiThreatBulkAction(w http.ResponseWriter, r *http.Request) {
 
 	count := 0
 	succeeded := make([]string, 0, len(req.IPs))
+	var released []string
 	var removedThreats []undoThreatRow
 	var warnings []string
 	parseIP := parseAllowIP
@@ -681,7 +693,9 @@ func (s *Server) apiThreatBulkAction(w http.ResponseWriter, r *http.Request) {
 			// restore it exactly, preserving source/expiry, instead of
 			// leaving a whitelisted attacker with no threat record.
 			row, hadThreat := captureUndoThreatRow(ipStr, false)
-			if _, err := s.releaseIP(ipStr, ipRelease{allow: releaseAllow, reason: "CSM bulk whitelist"}); err != nil {
+			_, err := s.releaseIPLocked(ipStr, ipRelease{allow: releaseAllow, reason: "CSM bulk whitelist"})
+			released = append(released, ipStr)
+			if err != nil {
 				warnings = append(warnings, ipStr+": "+err.Error())
 				continue
 			}
@@ -726,6 +740,8 @@ func (s *Server) apiThreatBulkAction(w http.ResponseWriter, r *http.Request) {
 		undoToken = s.recordUndoEntry(r, action, inverse, summary,
 			undoPayloadIPs{IPs: succeeded, RestoreThreats: removedThreats, BlockSnapshot: blockAction, RestoreBlocks: priorBlocks, ExpectedBlocks: expectedBlocks})
 	}
+	unlock()
+	_ = flushCphulkIPs(released) // best effort
 
 	if warnings == nil {
 		warnings = []string{}

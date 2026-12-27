@@ -239,6 +239,8 @@ Challenge endpoints return HTTP 400 if no visitor can be identified. That is the
 
 On that error the endpoints do not issue a puzzle or cookie, accept a bypass, or clear a pending challenge for the proxy. This also applies to the gate and admin-token endpoints.
 
+Challenge requests are limited to 64 KiB. CSM refuses a larger form without reading it.
+
 #### Local addresses as proxies
 
 CSM rejects proxy trust for loopback, the unspecified addresses, and every address on the host's interfaces, link-local ones included. Any local account can connect from those and write X-Forwarded-For. This applies to both TCP and Unix socket listeners.
@@ -428,6 +430,8 @@ That matters because Apache and LSWS validate the map at config-parse time and N
 
 CSM rewrites the Nginx include on challenge-list changes and reloads Nginx only when the file content changes.
 
+If CSM cannot write a map, for example on a full disk, listed visitors may not see the challenge. CSM logs the failure and retries every minute. Until a retry succeeds, `csm doctor` fails its `challenge maps` check and `automation.challenge_map_error` in `csm status --json` carries the reason. Timeout blocks still apply during that time.
+
 ### Peer log commands
 
 The [web peer log](detection-realtime.md#web-peer-log-and-forged-client-addresses) has its own verbs: `csm webserver-integration peer-log install`, `status` and `remove`. They need no challenge settings.
@@ -516,6 +520,8 @@ Googlebot and Bingbot can be allow-passed by reverse-DNS forward-confirm:
 3. It forward-resolves that name to confirm the original IP appears in the result.
 
 A spoofed `User-Agent: Googlebot` from a residential IP fails forward-confirm and falls through to PoW.
+
+CSM runs these lookups only for an address that has a challenge pending. A slow resolver does not delay other visitors.
 
 ```yaml
 challenge:

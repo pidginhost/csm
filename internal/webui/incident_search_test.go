@@ -2,9 +2,12 @@ package webui
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -193,5 +196,72 @@ func TestAPIIncidentSearchReportsSnapshotCap(t *testing.T) {
 	}
 	if resp.Total == 0 || len(resp.Events) == 0 {
 		t.Fatalf("query IP from capped page returned no events: %s", w.Body.String())
+	}
+}
+
+// One customer's timeline must not carry another's events because an address
+// or an account name starts the same way.
+func TestAPIIncidentSearchMatchesWholeAddressesAndAccounts(t *testing.T) {
+	now := time.Now()
+	at := func(i int) time.Time { return now.Add(-time.Duration(i) * time.Minute) }
+	history := []alert.Finding{
+		{Check: "ip-sentence", Message: "login attempts from 192.0.2.1."},
+		{Check: "ip-port", Details: "[client 192.0.2.1:51234] denied"},
+		{Check: "ip-label", Message: "source:192.0.2.1"},
+		{Check: "ip-source", Message: "address moved to the source field", SourceIP: "192.0.2.1"},
+		{Check: "ip-range", Message: "scan from 192.0.2.1-192.0.2.9"},
+		{Check: "ip-longer", Message: "login attempts from 192.0.2.15"},
+		{Check: "ip-longer-source", Message: "login attempts", SourceIP: "192.0.2.15"},
+		{Check: "ip-prefixed", Message: "login attempts from 1192.0.2.1"},
+		{Check: "v6", Message: "login attempts from 2001:db8::1"},
+		{Check: "v6-port", Message: "login attempts from [2001:db8::1]:443"},
+		{Check: "v6-label", Message: "ip:2001:db8::1, blocked"},
+		{Check: "v6-longer", Message: "login attempts from 2001:db8::15"},
+		{Check: "v6-more-groups", Message: "login attempts from 2001:db8::1:5"},
+		{Check: "acct-path", Message: "found in /home/web/public_html/a.php"},
+		{Check: "acct-home", Message: "/home/web is world writable"},
+		{Check: "acct-owner", Message: "outgoing mail held", TenantID: "web"},
+		{Check: "acct-word", Details: "Account: web"},
+		{Check: "acct-crontab", Message: "crontab /var/spool/cron/web changed"},
+		{Check: "acct-crossing", Message: "link into /home/web/public_html", TenantID: "webshop"},
+		{Check: "acct-longer", Message: "found in /home/webshop/public_html/a.php"},
+		{Check: "acct-other-word", Message: "web shell found", FilePath: "/home/webshop/public_html/a.php"},
+		{Check: "acct-other-dir", Message: "found in /home/webshop/web/a.php"},
+		{Check: "acct-domain", Message: "certificate expired for web.example.com"},
+		{Check: "acct-mailbox", Message: "password guessing for web@shop.example.com"},
+		{Check: "mailbox", Message: "password guessing for info@shop.example.net", TenantID: "webshop"},
+		{Check: "mailbox-longer", Message: "password guessing for bigshop@shop.example.net.example.org"},
+	}
+	for i := range history {
+		history[i].Severity, history[i].Timestamp = alert.High, at(i)
+	}
+	s := newTestServerWithBbolt(t, "tok")
+	s.store.AppendHistory(history)
+	for i, target := range []string{"192.0.2.1", "192.0.2.15", "/home/web/a.php", "/home/webshop/web/a.php", "203.0.113.9, 192.0.2.1"} {
+		if err := appendUIAudit(s.cfg.StatePath, UIAuditEntry{Timestamp: at(100 + i), Action: fmt.Sprintf("audit-%d", i), Target: target}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for query, want := range map[string][]string{
+		"ip=192.0.2.1":             {"ip-sentence", "ip-port", "ip-label", "ip-range", "ip-source", "audit-0", "audit-4"},
+		"ip=2001:db8::1":           {"v6", "v6-port", "v6-label"},
+		"account=web":              {"acct-path", "acct-home", "acct-owner", "acct-word", "acct-crontab", "acct-crossing", "audit-2"},
+		"account=shop.example.net": {"mailbox"},
+	} {
+		w := httptest.NewRecorder()
+		s.apiIncident(w, httptest.NewRequest(http.MethodGet, "/api/v1/incident?"+query, nil))
+		var events []timelineEvent
+		decodeItems(t, w.Body.Bytes(), &events)
+		var got []string
+		for _, ev := range events {
+			name, _, _ := strings.Cut(ev.Summary, ":")
+			got = append(got, name)
+		}
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s:\n got %v\nwant %v", query, got, want)
+		}
 	}
 }

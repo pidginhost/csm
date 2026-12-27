@@ -631,7 +631,7 @@ func TestUndoSnapshotRejectsChangedAutomaticStamp(t *testing.T) {
 	if err = rb.save(); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := s.undoSnapshotBlocks(decoded, false); n != 0 || !errors.Is(err, firewall.ErrBlockChanged) {
+	if n, _, err := s.undoSnapshotBlocks(decoded, false); n != 0 || !errors.Is(err, firewall.ErrBlockChanged) {
 		t.Fatalf("changed stamp accepted: %d %v", n, err)
 	}
 }

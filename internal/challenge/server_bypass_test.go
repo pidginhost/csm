@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -583,3 +584,102 @@ func min(a, b int) int {
 
 // silence unused-import alarm when context isn't used by every assert.
 var _ = context.Background
+
+// Every visitor of a gated site passes the gate, so only an address on the
+// list may wait for a DNS lookup.
+func TestGateLooksUpCrawlersOnlyForListedAddresses(t *testing.T) {
+	const crawler, visitor = "192.0.2.10", "192.0.2.77"
+	s, list := newServerForTest(t)
+	r := &fakeResolver{
+		addr: map[string][]string{crawler: {"crawl.googlebot.com."}},
+		host: map[string][]string{"crawl.googlebot.com": {crawler}},
+	}
+	s.crawlers = NewCrawlerVerifier([]string{"googlebot"}, time.Minute, r)
+	gate := func(ip string, cookies ...*http.Cookie) int {
+		req := httptest.NewRequest(http.MethodGet, "/challenge/gate", nil)
+		req.RemoteAddr = ip + ":55000"
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		rr := httptest.NewRecorder()
+		s.srv.Handler.ServeHTTP(rr, req)
+		return rr.Code
+	}
+
+	if code := gate(visitor); code != http.StatusNoContent || r.addrCalls.Load() != 0 {
+		t.Fatalf("unlisted visitor: status %d after %d DNS lookups, want 204 after none", code, r.addrCalls.Load())
+	}
+	list.Add(visitor, "test", time.Hour)
+	list.Add(crawler, "test", time.Hour)
+	verified := &http.Cookie{Name: "csm_verified", Value: s.verifySigner.Issue(visitor)}
+	if code := gate(visitor, verified); code != http.StatusNoContent || r.addrCalls.Load() != 0 {
+		t.Fatalf("listed visitor with a pass cookie: status %d after %d DNS lookups, want 204 after none", code, r.addrCalls.Load())
+	}
+	if code := gate(visitor); code != http.StatusUnauthorized {
+		t.Fatalf("listed visitor: status %d, want 401", code)
+	}
+	if code := gate(crawler); code != http.StatusNoContent {
+		t.Fatalf("listed crawler: status %d, want 204", code)
+	}
+}
+
+// The form posts need a few short fields. A larger body must be refused
+// before it is read or spooled to disk.
+func TestChallengeEndpointsRefuseLargeBodies(t *testing.T) {
+	s, list := newServerForTest(t)
+	configureCaptcha(t, s, true)
+	signer, err := NewAdminSessionSigner(time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.sessionSigner = signer
+	const ip = "192.0.2.10"
+	list.Add(ip, "test", time.Hour)
+	spool := t.TempDir()
+	t.Setenv("TMPDIR", spool)
+
+	const size = 40 << 20
+	for _, path := range []string{"/challenge/verify", "/challenge/captcha-verify", "/challenge/admin-token"} {
+		for _, kind := range []string{"multipart/form-data; boundary=b", "application/x-www-form-urlencoded"} {
+			read := &countingReader{r: io.MultiReader(
+				strings.NewReader("--b\r\nContent-Disposition: form-data; name=\"f\"; filename=\"x\"\r\n\r\n"),
+				io.LimitReader(zeroReader{}, size),
+				strings.NewReader("\r\n--b--\r\n"))}
+			req := httptest.NewRequest(http.MethodPost, path, read)
+			req.RemoteAddr = ip + ":55000"
+			req.Header.Set("Content-Type", kind)
+			rr := httptest.NewRecorder()
+			s.srv.Handler.ServeHTTP(rr, req)
+			if rr.Code != http.StatusForbidden {
+				t.Errorf("%s %s: status %d, want 403", path, kind, rr.Code)
+			}
+			if read.n > 1<<20 {
+				t.Errorf("%s %s: read %d bytes", path, kind, read.n)
+			}
+			entries, err := os.ReadDir(spool)
+			if err != nil || len(entries) != 0 {
+				t.Errorf("%s %s: %d spool files, err=%v", path, kind, len(entries), err)
+			}
+		}
+	}
+}
+
+type zeroReader struct{}
+
+func (zeroReader) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = '0'
+	}
+	return len(p), nil
+}
+
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
+}

@@ -2274,3 +2274,29 @@ challenge:
 		t.Fatalf("hook ran %d times for a restart-required save, want 0", calls)
 	}
 }
+
+// newMergedSettingsTestServer keeps main and the drop-in apart on disk, as a
+// signed production install does; newSettingsTestServerWithConfDir writes the
+// merged result into the main file.
+func newMergedSettingsTestServer(t *testing.T, main, fragment string) (*Server, string, string) {
+	t.Helper()
+	main += "integrity:\n  binary_hash: \"\"\n  config_hash: \"\"\n  confd_hash: \"\"\n"
+	s, cfgPath, confDir := newSettingsTestServerWithConfDir(t, "tok", main, nil)
+	if err := os.WriteFile(filepath.Join(confDir, "10-local.yaml"), []byte(fragment), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	disk, err := config.LoadBytes([]byte(main))
+	if err != nil {
+		t.Fatal(err)
+	}
+	disk.ConfigFile, disk.ConfigDir = cfgPath, confDir
+	if serr := integrity.SignAndSavePreserving(cfgPath, confDir, []byte(main), disk, "sha256:testbinary"); serr != nil {
+		t.Fatal(serr)
+	}
+	live, err := config.LoadWithDir(cfgPath, confDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.SetActive(live)
+	return s, cfgPath, confDir
+}

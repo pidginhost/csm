@@ -215,14 +215,17 @@ type undoRunResponse struct {
 	Action  string `json:"action"`
 	Inverse string `json:"inverse"`
 	Count   int    `json:"count"`
+	// unblocked lists the addresses whose cPHulk login history is flushed
+	// once the action lock is released.
+	unblocked []string
 }
 
 // apiUndoRun consumes the named undo entry (or the most recent one when id
 // is empty) and dispatches its inverse. Each successful undo also writes a
 // "undo_<original>" audit entry so the trail records the reversal.
 func (s *Server) apiUndoRun(w http.ResponseWriter, r *http.Request) {
-	s.threatActionMu.Lock()
-	defer s.threatActionMu.Unlock()
+	unlock := s.lockThreatActions()
+	defer unlock()
 
 	if r.Method != http.MethodPost {
 		writeJSONError(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -275,6 +278,8 @@ func (s *Server) apiUndoRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.auditLog(r, "undo_"+entry.Action, fmt.Sprintf("%d items", resp.Count), entry.Summary+": "+targets)
+	unlock()
+	_ = flushCphulkIPs(resp.unblocked) // best effort
 	writeJSON(w, resp)
 }
 
@@ -294,11 +299,11 @@ func (s *Server) runUndoEntry(entry store.UndoEntry) (undoRunResponse, error) {
 	case undoInverseThreatBlock:
 		// Original action blocked IPs; inverse unblocks them and puts back
 		// the evidence that was on file before the block.
-		count, err := s.undoBulkBlock(payload)
+		count, unblocked, err := s.undoBulkBlock(payload)
 		if err != nil {
 			return undoRunResponse{}, err
 		}
-		resp.Count = count
+		resp.Count, resp.unblocked = count, unblocked
 	case undoInverseThreatUnblock:
 		// Original unblocked IPs; inverse re-blocks them with the saved reason.
 		// The payload is self-written state, so a bad timeout falls back to
@@ -322,7 +327,7 @@ func (s *Server) runUndoEntry(entry store.UndoEntry) (undoRunResponse, error) {
 		resp.Count = s.undoBulkUnwhitelist(payload.IPs)
 	case undoInverseFirewallUnblock:
 		if payload.BlockSnapshot {
-			count, err := s.undoSnapshotBlocks(payload, false)
+			count, _, err := s.undoSnapshotBlocks(payload, false)
 			if err != nil {
 				return undoRunResponse{}, err
 			}
@@ -394,7 +399,7 @@ func restoreUndoThreatRows(rows []undoThreatRow) {
 	}
 	now := time.Now()
 	for _, row := range rows {
-		if _, err := parseAndValidateIP(row.IP); err != nil {
+		if _, err := parseRecordedIP(row.IP); err != nil {
 			continue
 		}
 		if shouldRestoreUndoThreatAsPermanent(row, now) {
@@ -431,14 +436,15 @@ func shouldRestoreUndoThreatAsPermanent(row undoThreatRow, now time.Time) bool {
 	return !legacy.Expired(now)
 }
 
-func (s *Server) undoBulkBlock(payload undoPayloadIPs) (int, error) {
+// undoBulkBlock also returns the addresses it left unblocked.
+func (s *Server) undoBulkBlock(payload undoPayloadIPs) (int, []string, error) {
 	if payload.BlockSnapshot {
 		return s.undoSnapshotBlocks(payload, true)
 	}
 	if s.blocker == nil {
-		return 0, fmt.Errorf("firewall engine not available")
+		return 0, nil, fmt.Errorf("firewall engine not available")
 	}
-	count := 0
+	var unblocked []string
 	for _, ip := range payload.IPs {
 		if _, err := parseAndValidateIP(ip); err != nil {
 			continue
@@ -450,10 +456,9 @@ func (s *Server) undoBulkBlock(payload undoPayloadIPs) (int, error) {
 			tdb.RemovePermanent(ip)
 		}
 		restoreUndoThreatRows(threatRowsForIP(payload.RestoreThreats, ip))
-		_ = flushCphulk(ip) // best effort
-		count++
+		unblocked = append(unblocked, ip)
 	}
-	return count, nil
+	return len(unblocked), unblocked, nil
 }
 
 func (s *Server) undoBulkReblock(ips []string, reason string, timeout time.Duration) (int, error) {

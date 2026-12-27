@@ -4,9 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
+	"slices"
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/incident"
@@ -55,14 +58,7 @@ func (s *Server) apiIncident(w http.ResponseWriter, r *http.Request) {
 
 	var events []timelineEvent
 
-	// Build search terms
-	var searchTerms []string
-	if ip != "" {
-		searchTerms = append(searchTerms, ip)
-	}
-	if account != "" {
-		searchTerms = append(searchTerms, "/home/"+account+"/", account)
-	}
+	query := newTimelineQuery(ip, account, s.accountRootDirs())
 
 	dedup := make(map[string]struct{})
 	dedupKey := func(t time.Time, summary string) string {
@@ -73,12 +69,7 @@ func (s *Server) apiIncident(w http.ResponseWriter, r *http.Request) {
 		if alert.IsModSecLogFinding(f.Check) {
 			matched = (account != "" && f.TenantID == account) || (ip != "" && extractModSecIP(f) == ip)
 		} else {
-			for _, term := range searchTerms {
-				if strings.Contains(f.Message, term) || strings.Contains(f.Details, term) {
-					matched = true
-					break
-				}
-			}
+			matched = query.matches(f)
 		}
 		if !matched {
 			return false
@@ -178,14 +169,7 @@ func (s *Server) apiIncident(w http.ResponseWriter, r *http.Request) {
 		if a.Timestamp.Before(cutoff) {
 			continue
 		}
-		matched := false
-		for _, term := range searchTerms {
-			if strings.Contains(a.Target, term) || strings.Contains(a.Details, term) {
-				matched = true
-				break
-			}
-		}
-		if !matched {
+		if !query.matches(alert.Finding{Message: a.Target, Details: a.Details}) {
 			continue
 		}
 		events = append(events, timelineEvent{
@@ -220,6 +204,121 @@ func (s *Server) apiIncident(w http.ResponseWriter, r *http.Request) {
 		"window_seconds": hours * 3600,
 		"truncated":      truncated,
 	})
+}
+
+// timelineQuery matches findings and audit entries that name one address or
+// one account. A longer address or name that starts the same is another
+// attacker or another customer.
+type timelineQuery struct {
+	ip      string
+	addr    netip.Addr
+	account string
+	// homes are the account's directories under every account root; nil when
+	// the search term is a mailbox or a domain.
+	homes []string
+}
+
+func newTimelineQuery(ip, account string, roots []string) timelineQuery {
+	q := timelineQuery{ip: ip, account: account}
+	if addr, err := netip.ParseAddr(ip); err == nil {
+		q.addr = addr.Unmap()
+	}
+	if validateAccountName(account) == nil {
+		for _, prefix := range accountPathPrefixes(roots, account) {
+			q.homes = append(q.homes, strings.TrimSuffix(prefix, "/"))
+		}
+	}
+	return q
+}
+
+func (q timelineQuery) matches(f alert.Finding) bool {
+	return q.matchesIP(f) || q.matchesAccount(f)
+}
+
+func (q timelineQuery) matchesIP(f alert.Finding) bool {
+	if q.ip == "" {
+		return false
+	}
+	return f.SourceIP == q.ip || q.textNamesIP(f.Message) || q.textNamesIP(f.Details)
+}
+
+func (q timelineQuery) textNamesIP(text string) bool {
+	if !strings.Contains(text, q.ip) {
+		return false
+	}
+	if !q.addr.IsValid() {
+		return containsWholeName(text, q.ip)
+	}
+	for _, token := range strings.FieldsFunc(text, func(r rune) bool {
+		return r != '.' && r != ':' && !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	}) {
+		trimmed := strings.TrimRight(token, ".:")
+		// A label can be glued to the address, as in "source:192.0.2.1".
+		_, labeled, _ := strings.Cut(trimmed, ":")
+		for _, candidate := range []string{token, trimmed, labeled} {
+			addr, err := netip.ParseAddr(candidate)
+			if err != nil {
+				var withPort netip.AddrPort
+				if withPort, err = netip.ParseAddrPort(candidate); err != nil {
+					continue
+				}
+				addr = withPort.Addr()
+			}
+			if addr.Unmap() == q.addr {
+				return true
+			}
+			break
+		}
+	}
+	return false
+}
+
+func (q timelineQuery) matchesAccount(f alert.Finding) bool {
+	if q.account == "" {
+		return false
+	}
+	for _, field := range []string{f.TenantID, f.CPUser, f.Mailbox, f.Domain} {
+		if field == q.account {
+			return true
+		}
+	}
+	if !strings.Contains(f.Message, q.account) && !strings.Contains(f.Details, q.account) {
+		return false
+	}
+	names := []string{q.account}
+	// Another customer's event concerns this account only where it names this
+	// account's home. The bare name there is an ordinary word or directory.
+	if owner := extractAccountFromFinding(f); q.homes != nil && owner != "" && owner != q.account {
+		names = q.homes
+	}
+	return slices.ContainsFunc(names, func(name string) bool {
+		return containsWholeName(f.Message, name) || containsWholeName(f.Details, name)
+	})
+}
+
+// containsWholeName reports whether text holds name where no letter, digit,
+// '_' or '-' extends it, and where it is not the start of a mailbox or host
+// name.
+func containsWholeName(text, name string) bool {
+	for start := 0; ; {
+		i := strings.Index(text[start:], name)
+		if i < 0 {
+			return false
+		}
+		i += start
+		rest := text[i+len(name):]
+		extended := i > 0 && isNameByte(text[i-1]) && isNameByte(name[0]) ||
+			rest != "" && (isNameByte(rest[0]) || rest[0] == '@') ||
+			len(rest) > 1 && rest[0] == '.' && isNameByte(rest[1])
+		if !extended {
+			return true
+		}
+		start = i + 1
+	}
+}
+
+func isNameByte(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_' || b == '-'
 }
 
 // incidentMatchesAccount reports whether an incident's identity fields

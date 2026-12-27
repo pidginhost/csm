@@ -129,6 +129,9 @@ type AutomationStatus struct {
 	ChallengePending         int    `json:"challenge_pending"`
 	ChallengeEscalated       int    `json:"challenge_escalated"`
 	ChallengePassed          int    `json:"challenge_passed"`
+	// ChallengeMapError says why the web server maps are stale: a listed
+	// visitor may not be challenged until a retry writes them.
+	ChallengeMapError string `json:"challenge_map_error,omitempty"`
 	// FirewallEnabled reflects firewall.enabled in config. FirewallManaged is
 	// true only when the daemon has a live nftables engine wired. The
 	// combination FirewallEnabled && !FirewallManaged means the firewall is

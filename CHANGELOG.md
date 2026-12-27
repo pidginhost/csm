@@ -63,6 +63,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM's ModSecurity rules for webshells, uploads, configuration files and login limits now recognise more spellings of the same address.
 - `csm scan` and `csm check` now escape control characters and line breaks in reported text, so a file name cannot alter the terminal output.
 - The GitLab deploy script no longer exposes its access token to other local users while it downloads or saves it. Rotate the token on shared hosts.
+- Challenge pages now refuse oversized form posts, which could fill the temporary disk space of the server.
 
 ### Fixed
 
@@ -149,6 +150,14 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Firewall lookup, restart and confirmed apply now report an unreadable saved state. They used to crash or give no answer.
 - Firewall lookups now find an IPv6 address however it is typed, in the CLI and over MCP.
 - Firewall remove and file imports now exit with an error when an address fails. Confirmed apply refuses an invalid number of minutes.
+- Firewall changes applied with the rollback timer are refused when drop-in files make them invalid, and undone even if the daemon cannot start.
+- After a hand edit of the configuration, verified bots and the firewall rollback timer refuse a save from an outdated page and accept it once reloaded.
+- Saving verified bots in the Web UI no longer drops crawlers defined in drop-in files until the next restart.
+- A slow or hung cPanel command no longer blocks other Web UI block, unblock, whitelist and undo actions.
+- The Web UI can now unblock, unban or remove private addresses that the firewall lists as blocked or allowed.
+- The incident timeline search no longer lists events of other addresses or accounts whose name starts the same way.
+- With verified crawlers enabled, a slow DNS resolver no longer delays or fails requests from visitors who have no challenge pending.
+- CSM now retries and reports when it cannot give the web server its challenge list, so visitors are no longer silently left unchallenged.
 
 ## [4.24.0] - 2026-12-26
 

@@ -70,25 +70,27 @@ func threatRowsForIP(rows []undoThreatRow, ip string) []undoThreatRow {
 
 // undoSnapshotBlocks restores each original deadline, never a fresh 24h
 // window. Later firewall decisions invalidate the snapshot even if they
-// originated outside the Web UI and did not touch the threat database.
-func (s *Server) undoSnapshotBlocks(payload undoPayloadIPs, clearEvidence bool) (int, error) {
+// originated outside the Web UI and did not touch the threat database. It
+// returns the number of addresses handled and those it left unblocked.
+func (s *Server) undoSnapshotBlocks(payload undoPayloadIPs, clearEvidence bool) (int, []string, error) {
 	if s.blocker == nil {
-		return 0, fmt.Errorf("firewall engine not available")
+		return 0, nil, fmt.Errorf("firewall engine not available")
 	}
 	current, err := snapshotFirewallBlocks(s.cfg.StatePath)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	for _, ip := range payload.IPs {
 		got, exists := current[ip]
 		want, expected := payload.ExpectedBlocks[ip]
 		if exists != expected || (exists && !firewall.SameBlockedEntry(got, want)) {
-			return 0, firewall.ErrBlockChanged
+			return 0, nil, firewall.ErrBlockChanged
 		}
 	}
 	count := 0
+	var unblocked []string
 	for _, ip := range payload.IPs {
-		if _, err := parseAndValidateIP(ip); err != nil {
+		if _, err := parseRecordedIP(ip); err != nil {
 			continue
 		}
 		prior, hadPrior := payload.RestoreBlocks[ip]
@@ -132,11 +134,11 @@ func (s *Server) undoSnapshotBlocks(payload undoPayloadIPs, clearEvidence bool) 
 		}
 		restoreUndoThreatRows(threatRowsForIP(payload.RestoreThreats, ip))
 		if clearEvidence && !hadPrior {
-			_ = flushCphulk(ip) // best effort
+			unblocked = append(unblocked, ip)
 		}
 		count++
 	}
-	return count, nil
+	return count, unblocked, nil
 }
 
 func (s *Server) blockIPForUndo(ip, reason string, ttl time.Duration) (*firewall.BlockedEntry, *firewall.BlockedEntry, error) {

@@ -38,6 +38,9 @@ type firewallPortAllowView struct {
 
 const cphulkFirewallCheckTimeout = 8 * time.Second
 
+// cphulkFlushTimeout is a variable so tests can shorten it.
+var cphulkFlushTimeout = 30 * time.Second
+
 var firewallCheckCommandOutput = func(ctx context.Context, name string, args ...string) ([]byte, error) {
 	// #nosec G204 -- command names are fixed by trusted call sites; HTTP input
 	// is parsed as an IP and passed as an execve argument without shell expansion.
@@ -264,7 +267,7 @@ func (s *Server) apiFirewallRemoveAllow(w http.ResponseWriter, r *http.Request) 
 		writeJSONError(w, "IP is required", http.StatusBadRequest)
 		return
 	}
-	parsedIP, err := parseAndValidateIP(req.IP)
+	parsedIP, err := parseRecordedIP(req.IP)
 	if err != nil {
 		writeJSONError(w, fmt.Sprintf("invalid IP address: %s", req.IP), http.StatusBadRequest)
 		return
@@ -544,7 +547,7 @@ func (s *Server) apiFirewallFlushCphulk(w http.ResponseWriter, r *http.Request) 
 		writeJSONError(w, "IP is required", http.StatusBadRequest)
 		return
 	}
-	parsedIP, err := parseAndValidateIP(req.IP)
+	parsedIP, err := parseRecordedIP(req.IP)
 	if err != nil {
 		writeJSONError(w, err.Error(), http.StatusBadRequest)
 		return
@@ -736,7 +739,7 @@ func (s *Server) apiFirewallUnban(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, "The ip is not valid or it was not set.", http.StatusBadRequest)
 		return
 	}
-	parsedIP, err := parseAndValidateIP(req.IP)
+	parsedIP, err := parseRecordedIP(req.IP)
 	if err != nil {
 		writeJSONError(w, err.Error(), http.StatusBadRequest)
 		return
