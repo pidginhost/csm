@@ -165,7 +165,7 @@ Run `csm doctor challenge` after changing these fields. Add `--json` for automat
 
 ### Port gate
 
-When CSM's firewall is enabled and `challenge.port_gate.enabled` is true, the daemon also opens `challenge.listen_port` in the main firewall rules. The port-gate chain still drops traffic to that port unless the source is one of:
+When CSM's firewall is enabled and `challenge.port_gate.enabled` is true, the daemon also opens `challenge.listen_port` in the main firewall rules, for IPv6 too when `tcp6_in` is set. The port-gate chain still drops traffic to that port unless the source is one of:
 
 - loopback
 - an `infra_ips` entry

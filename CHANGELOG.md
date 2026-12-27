@@ -278,6 +278,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - The incident panel shows why an incident did not load, and says it was not found only when the server no longer has it.
 - A setting missing from a section written on one line in csm.yaml can now be saved, and the line keeps its other values and comments.
 - Visitors whose challenge is extended can still reach the challenge page on older kernels, instead of being locked out when the first challenge would have ended.
+- IPv6 visitors can reach the challenge page when `tcp6_in` is set, instead of timing out and being blocked.
 
 ## [4.24.0] - 2026-12-26
 
