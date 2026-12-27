@@ -111,7 +111,7 @@ func TestSpoolWatcherEmitDegradedWarningNilChannelSafe(t *testing.T) {
 		}
 	}()
 	// Pretend enough time has passed to bypass the rate-limit.
-	sw.lastDegradedAt = time.Now().Add(-2 * time.Minute)
+	sw.lastDegradedAt = map[string]time.Time{"engines_down_unscanned": time.Now().Add(-2 * time.Minute)}
 	sw.emitDegradedWarning("engines_down_unscanned", "test")
 }
 

@@ -114,7 +114,7 @@ func TestSpoolWatcherEmitDegradedWarningResetAfterMinute(t *testing.T) {
 	sw := &SpoolWatcher{alertCh: ch}
 
 	// Pretend last emission was long ago.
-	sw.lastDegradedAt = time.Now().Add(-2 * time.Minute)
+	sw.lastDegradedAt = map[string]time.Time{"engines_down_unscanned": time.Now().Add(-2 * time.Minute)}
 	sw.emitDegradedWarning("engines_down_unscanned", "should emit")
 
 	select {

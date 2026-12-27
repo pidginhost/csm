@@ -11,6 +11,10 @@ import (
 	"github.com/pidginhost/csm/internal/obs"
 )
 
+// idleEngine is an engine that can be unavailable without a fault, because it
+// is not built in or has no rules. ScanParts then does not count it as failed.
+type idleEngine interface{ Idle() bool }
+
 // Orchestrator runs multiple scanners in parallel against extracted email parts.
 type Orchestrator struct {
 	scanners    []Scanner
@@ -43,6 +47,8 @@ func (o *Orchestrator) ScanParts(messageID string, parts []emime.ExtractedPart, 
 		if s.Available() {
 			available = append(available, s)
 			result.EnginesUsed = append(result.EnginesUsed, s.Name())
+		} else if idle, ok := s.(idleEngine); ok && idle.Idle() {
+			continue
 		} else {
 			result.FailedEngines = append(result.FailedEngines, s.Name())
 			fmt.Fprintf(os.Stderr, "[emailav] engine %s unavailable\n", s.Name())

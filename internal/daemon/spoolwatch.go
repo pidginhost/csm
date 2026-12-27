@@ -129,7 +129,7 @@ type SpoolWatcher struct {
 	fdClosed       int32 // atomic - guards sw.fd against double-close
 	runActive      int32 // atomic - Run owns scanCh shutdown while set
 	degradedMu     sync.Mutex
-	lastDegradedAt time.Time
+	lastDegradedAt map[string]time.Time // by condition
 
 	encryptedMu     sync.Mutex
 	lastEncryptedAt time.Time
@@ -722,6 +722,9 @@ func (sw *SpoolWatcher) handleSpoolEvent(evt spoolEvent) {
 			return
 		}
 		sw.emitDegradedWarning("engines_down_unscanned", fmt.Sprintf("All AV engines unavailable - message %s delivered unscanned", msgID))
+	} else if len(result.FailedEngines) > 0 {
+		down := strings.Join(result.FailedEngines, ", ")
+		sw.emitDegradedWarning("engine_down:"+down, fmt.Sprintf("AV engine %s unavailable - message %s scanned only by %s", down, msgID, strings.Join(result.EnginesUsed, ", ")))
 	}
 	if len(result.TimedOutEngines) > 0 {
 		sw.emitFinding("email_av_timeout", alert.Warning,
@@ -884,13 +887,13 @@ func (sw *SpoolWatcher) emitEncryptedArchiveWarning(msgID string, entries []emim
 }
 
 // emitDegradedWarning emits an email_av_degraded finding, rate-limited to
-// once per minute to avoid flooding the alert channel when clamd is down.
-// kind names the condition and its outcome; the message names the message
+// once per minute and kind to avoid flooding the alert channel when clamd is
+// down. A lasting condition must not hide another one. kind names the condition and its outcome; the message names the message
 // that hit it, which differs on every report of the same condition.
 func (sw *SpoolWatcher) emitDegradedWarning(kind, message string) {
 	sw.degradedMu.Lock()
 	defer sw.degradedMu.Unlock()
-	if time.Since(sw.lastDegradedAt) < time.Minute {
+	if time.Since(sw.lastDegradedAt[kind]) < time.Minute {
 		return
 	}
 	now := time.Now()
@@ -901,7 +904,10 @@ func (sw *SpoolWatcher) emitDegradedWarning(kind, message string) {
 		DedupKey:  kind,
 		Timestamp: now,
 	}) {
-		sw.lastDegradedAt = now
+		if sw.lastDegradedAt == nil {
+			sw.lastDegradedAt = make(map[string]time.Time)
+		}
+		sw.lastDegradedAt[kind] = now
 	}
 }
 
