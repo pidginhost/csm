@@ -550,7 +550,19 @@ func auditAlgifAEADState(kernelState AFAlgKernelState) store.AuditResult {
 		// here so an operator who ran `csm harden --copy-fail-seccomp`
 		// gets a truthful pass.
 		seccomp := SummarizeAFAlgSeccompCoverage()
+		unanswered := ""
+		if len(seccomp.Unknown) > 0 {
+			unanswered = fmt.Sprintf("; systemctl did not answer in time for %s, which may be unprotected", strings.Join(seccomp.Unknown, ", "))
+		}
 		if len(seccomp.Covered) > 0 && len(seccomp.Uncovered) == 0 {
+			if unanswered != "" {
+				return store.AuditResult{
+					Category: "os", Name: algifAEADAuditID, Title: algifAEADAuditTitle,
+					Status:     "warn",
+					Message:    fmt.Sprintf("seccomp drop-ins present on %d units%s", len(seccomp.Covered), unanswered),
+					NotChecked: true,
+				}
+			}
 			return store.AuditResult{
 				Category: "os", Name: algifAEADAuditID, Title: algifAEADAuditTitle,
 				Status: "pass",
@@ -575,7 +587,7 @@ func auditAlgifAEADState(kernelState AFAlgKernelState) store.AuditResult {
 			Category: "os", Name: algifAEADAuditID, Title: algifAEADAuditTitle,
 			Status: "fail",
 			Message: "AF_ALG aead is built into the kernel (CONFIG_CRYPTO_USER_API_AEAD=y); " +
-				messageDetail,
+				messageDetail + unanswered,
 			Fix: fixMsg,
 		}
 	}

@@ -63,8 +63,8 @@ func runHardenCopyFailSeccomp() {
 	if len(written) == 0 {
 		fmt.Println("All candidate units already have the seccomp drop-in. Nothing changed.")
 		summary := checks.SummarizeAFAlgSeccompCoverage()
-		fmt.Printf("Coverage: %d covered, %d uncovered, %d not installed\n",
-			len(summary.Covered), len(summary.Uncovered), len(summary.NotInstalled))
+		fmt.Printf("Coverage: %d covered, %d uncovered, %d not installed, %d unknown\n",
+			len(summary.Covered), len(summary.Uncovered), len(summary.NotInstalled), len(summary.Unknown))
 		return
 	}
 

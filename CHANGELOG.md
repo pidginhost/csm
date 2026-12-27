@@ -239,6 +239,8 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Panel, webmail, website and ModSecurity requests that come from the server itself, also over IPv6, no longer raise attack alerts.
 - `csm harden --copy-fail-seccomp` now fails when systemctl does not finish in time, and names the services you still have to restart.
 - A confirmed firewall change now stays confirmed after a power loss, and `csm firewall confirm` fails when it cannot save the confirmation.
+- `csm harden --copy-fail-seccomp` now fails when a service does not come back after its restart, and names it.
+- The hardening audit now names services whose Copy Fail protection it could not check, instead of leaving them out.
 - When CSM cannot read a WordPress option it was going to clean, it now reports that a malicious script may still be in it.
 - When CSM cannot remove a malicious script from a WordPress option, it now reports that and gives the reason.
 - Undoing a bulk whitelist now restores earlier firewall blocks and keeps older allow rules and whitelist entries.
