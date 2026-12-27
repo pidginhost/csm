@@ -226,8 +226,10 @@ const workersURL = "(?:https?:)?//[^\"'`<>\\s]{1,200}\\.workers\\.dev"
 
 var (
 	workersAddress = regexp.MustCompile(`(?i)\.workers\.dev`)
-	workersField   = regexp.MustCompile(`(?i)(?:^|[^\[\w-])(?:type|name|id|autocomplete)\s*=\s*["']?(?:e-?mail|(?:current-)?password|passwd|pwd|pass)\b`)
-	workersAction  = regexp.MustCompile(`(?i)\.action\s*=\s*[A-Za-z_$]|["'` + "`" + `]action["'` + "`" + `]\s*,\s*[A-Za-z_$]`)
+	// A call that has the whole address as its text, so nothing else can use it.
+	workersCall   = regexp.MustCompile("(?i)" + `(?:(?:\b(?:fetch|axios)|\.\s*(?:get|post|ajax|getJSON))\s*\(|\.\s*open\s*\(\s*["'](?:get|post)["']\s*,)\s*(?:"https?://[^"<>\s]*\.workers\.dev[^"<>\s]*"|'https?://[^'<>\s]*\.workers\.dev[^'<>\s]*')\s*[,)]`)
+	workersField  = regexp.MustCompile(`(?i)(?:^|[^\[\w-])(?:type|name|id|autocomplete)\s*=\s*["']?(?:e-?mail|(?:current-)?password|passwd|pwd|pass)\b`)
+	workersAction = regexp.MustCompile(`(?i)\.action\s*=\s*[A-Za-z_$]|["'` + "`" + `]action["'` + "`" + `]\s*,\s*[A-Za-z_$]`)
 	// The login field and the redirect of the rules.
 	workersLogin    = regexp.MustCompile("(?i)" + `(?:^|[^\[\w-])(?:type|name|id|autocomplete)\s*=\s*["']?(?:(?:current-)?password|passwd|pwd|pass)\b`)
 	workersRedirect = regexp.MustCompile("(?i)" + `\blocation(?:\.href)?(?:\.(?:replace|assign)\s*\(|\s*=)\s*["'` + "`" + `](?:https?:)?//[^"'` + "`" + `<>\s]{1,200}\.workers\.dev[^"'` + "`" + `<>\s]{0,200}(?:["'` + "`" + `]\s*(?:\+|\.\s*concat)|\$\{)[^;\n]{0,120}(?:mail|pass|pwd|user|login|\.value|\bval\s*\()`)
@@ -262,6 +264,11 @@ func workersOwnAPI(content []byte) bool {
 	if workersReads.Match(content) || workersAction.Match(content) {
 		return false
 	}
+	// An address in a variable, a tag or another text can become where the
+	// login goes, in more ways than patterns can list.
+	if len(workersCall.FindAllIndex(content, -1)) != len(workersAddress.FindAllIndex(content, -1)) {
+		return false
+	}
 	return browserPostsLogin(content) && !near(content, workersAddress, workersPassword, 2000)
 }
 
@@ -280,6 +287,8 @@ func browserPostsLogin(content []byte) bool {
 		case html.StartTagToken, html.SelfClosingTagToken:
 			name, more := z.TagName()
 			switch string(name) {
+			case "base":
+				return false // it decides where a relative form address leads
 			case "form":
 				if inForm || field {
 					return false
