@@ -262,7 +262,7 @@ These exclusions affect caller attribution only. File scanning is unchanged.
 | `database_dumps` | Database exfiltration attempts |
 | `exfiltration_paste` | Connections to pastebin/code-sharing sites |
 
-`crontabs` raises `suspicious_crontab` (Critical) for known persistence markers, reverse shells, and commands that pipe a download or decoded base64 into a shell. It looks for the same text inside base64 values. A job that only downloads a file, or passes a download to a named script, raises nothing.
+`crontabs` raises `suspicious_crontab` (Critical) for known persistence markers, reverse shells, and commands that pipe a download or decoded base64 into a shell. It looks for the same text inside base64 values. Downloading a file, passing it to a named script or starting a shell only on failure (`||`) does not count as a pipe into a shell.
 
 `shell_startup` reads each account's bash and zsh startup files, such as `.bashrc`, `.profile` and `.zshrc`. It raises `shell_startup_backdoor` (Critical) for two things: the marker comment a known persistence installer leaves, and a line that decodes an embedded base64 command into a shell. The finding shows the decoded command for standalone loaders and asks for inspection when shell syntax makes the match uncertain. A startup file that is a symlink is not read. See [Shell startup files and crontabs](auto-response.md#shell-startup-files-and-crontabs) for the automatic response.
 
@@ -345,7 +345,9 @@ These are skipped on plain Ubuntu/AlmaLinux:
 | `webmail_logins`, `api_auth_failures` | `/usr/local/cpanel/logs/access_log` |
 | `mail_per_account` | `/var/log/exim_mainlog` |
 
-The checks of the cPanel access log skip direct requests from the host itself, on any loopback address, and from `infra_ips`. A request through a service subdomain is never skipped, because its logged address is not verified.
+The checks of the cPanel access log skip direct requests from the host itself, on any loopback address, and from `infra_ips`. A request through a service subdomain still counts, but its logged address cannot identify the peer. Webmail and API alerts describe the latest group of failures that reached the threshold within an hour.
+
+Web access logs can show a loopback address supplied by a proxy or a request header. When CSM cannot confirm a direct connection, it can still report web attacks without naming that address as a block target.
 
 The `wp_bruteforce` domlog pass ranks recent logs first and honors `thresholds.domlog_max_files`, `thresholds.domlog_tail_lines`, and `thresholds.domlog_max_age_min`. On cPanel it reads each site's plain-HTTP log as well as its HTTPS log, so an active site can use two of the `domlog_max_files` slots.
 

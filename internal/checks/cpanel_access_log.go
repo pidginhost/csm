@@ -379,6 +379,12 @@ func CPanelAccessLogTime(line string) (time.Time, bool) {
 	if !ok {
 		return time.Time{}, false
 	}
+	return cpanelRequestTime(rest)
+}
+
+// A service subdomain has a server timestamp too. It can group failures
+// by time, but it cannot supply a peer observation.
+func cpanelRequestTime(rest string) (time.Time, bool) {
 	stamp, suffix, ok := cpanelUniqueStamp(rest)
 	if !ok {
 		return time.Time{}, false

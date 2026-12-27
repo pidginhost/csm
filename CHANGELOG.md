@@ -11,6 +11,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Security
 
+- CSM now reports web attacks even when a proxy supplies a loopback address.
 - CSM reads downloaded central lists and signature rules in a locked-down process instead of as root. `csm update-rules` now needs root and systemd.
 - CSM refuses YARA Forge updates that refer to other files.
 - CSM now detects short bursts of URL scanning that fall between two scans.
@@ -103,6 +104,9 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Fixed
 
+- The next scan still reports host changes and SSH logins found by a scan interrupted during shutdown.
+- If Copy Fail protection changes only partly succeed, CSM still tries to restart the affected services and reports failures.
+- Invalid cPanel update times no longer lower the severity of password change alerts.
 - Automatic process termination no longer stops a customer's program, such as a reverse proxy, because its command line looks suspicious.
 - Automatic process termination now spares a PHP worker that has moved on to normal work.
 - Email attachments behind malformed message headers are now scanned, and a message whose headers cannot be read is reported as incompletely scanned.

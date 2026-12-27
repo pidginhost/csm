@@ -218,8 +218,29 @@ func (s *domlogStats) finishScan(ctx context.Context, cfg *config.Config) []aler
 	out = append(out, results...)
 
 	// Check this last: building findings can exhaust the budget too.
-	if ctx.Err() == nil {
-		scannerScans.last = scannerScan{at: last.at, reported: reported}
+	if ctx.Err() != nil {
+		return out
+	}
+	next := scannerScan{at: last.at, reported: reported}
+	if claims, _ := ctx.Value(checkClaimsKey{}).(*checkClaims); claims != nil {
+		// A later cancellation can still discard this whole scan.
+		claims.onDelivery = append(claims.onDelivery, func() {
+			scannerScans.mu.Lock()
+			defer scannerScans.mu.Unlock()
+			// Other checks may have finished while the runner waited.
+			current := scannerScans.last
+			if current.at.After(next.at) {
+				next.at = current.at
+			}
+			for ip, at := range current.reported {
+				if !at.Before(cutoff) && at.After(next.reported[ip]) {
+					next.reported[ip] = at
+				}
+			}
+			scannerScans.last = next
+		})
+	} else {
+		scannerScans.last = next
 	}
 	return out
 }

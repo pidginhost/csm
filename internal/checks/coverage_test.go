@@ -12,25 +12,25 @@ import (
 // --- parseTimeMin (auth.go) --------------------------------------------
 
 func TestParseTimeMinValid(t *testing.T) {
-	if got := parseTimeMin("01:30"); got != 90 {
+	if got, ok := parseTimeMin("01:30"); !ok || got != 90 {
 		t.Errorf("got %d, want 90", got)
 	}
 }
 
 func TestParseTimeMinZero(t *testing.T) {
-	if got := parseTimeMin("00:00"); got != 0 {
+	if got, ok := parseTimeMin("00:00"); !ok || got != 0 {
 		t.Errorf("got %d, want 0", got)
 	}
 }
 
 func TestParseTimeMinInvalidFormat(t *testing.T) {
-	if got := parseTimeMin("not a time"); got != 0 {
+	if got, ok := parseTimeMin("not a time"); ok || got != 0 {
 		t.Errorf("got %d, want 0", got)
 	}
 }
 
 func TestParseTimeMinSingleField(t *testing.T) {
-	if got := parseTimeMin("12"); got != 0 {
+	if got, ok := parseTimeMin("12"); ok || got != 0 {
 		t.Errorf("got %d, want 0", got)
 	}
 }

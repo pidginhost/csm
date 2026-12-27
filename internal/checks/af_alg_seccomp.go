@@ -5,9 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/pidginhost/csm/internal/atomicio"
 )
 
 // SeccompDropInBaseName is the file name CSM writes inside each unit's
@@ -73,7 +76,7 @@ type SeccompUnitState struct {
 	Unit    string // e.g. "lshttpd.service"
 	Exists  bool   // unit is registered with systemd on this host
 	HasFile bool   // CSM-managed drop-in is present on disk
-	Unknown bool   // systemd did not answer in time, so Exists is not known
+	Unknown bool   // systemd could not confirm whether the unit exists
 }
 
 // ScanAFAlgSeccompState walks the candidate unit list and returns one
@@ -146,18 +149,20 @@ func ApplyAFAlgSeccompDropIns() ([]string, error) {
 			missing = append(missing, u)
 		}
 	}
+	var writeErr error
 	for _, u := range missing {
 		if err := writeSeccompDropIn(u); err != nil {
-			return written, fmt.Errorf("write drop-in for %s: %w", u, err)
+			writeErr = fmt.Errorf("write drop-in for %s: %w", u, err)
+			break
 		}
 		written = append(written, u)
 	}
 
 	if len(written) == 0 {
-		return nil, nil
+		return nil, writeErr
 	}
 
-	return written, reloadSeccompUnits(written)
+	return written, errors.Join(writeErr, reloadSeccompUnits(written))
 }
 
 // reloadSeccompUnits makes changed drop-ins take effect. A unit that fails
@@ -209,12 +214,14 @@ func systemdUnitNotRunnable(unit string) bool {
 // Returns the list of units whose drop-in was removed.
 func RemoveAFAlgSeccompDropIns() ([]string, error) {
 	var removed []string
+	var removeErr error
 	for _, u := range afAlgSeccompCandidateUnits {
 		if !seccompDropInPresent(u) {
 			continue
 		}
 		if err := osFS.Remove(seccompDropInPath(u)); err != nil && !os.IsNotExist(err) {
-			return removed, fmt.Errorf("remove drop-in for %s: %w", u, err)
+			removeErr = fmt.Errorf("remove drop-in for %s: %w", u, err)
+			break
 		}
 		// Best-effort: clean up the now-empty .d directory if we created it.
 		dir := seccompDropInDir(u)
@@ -223,7 +230,7 @@ func RemoveAFAlgSeccompDropIns() ([]string, error) {
 	}
 
 	if len(removed) == 0 {
-		return nil, nil
+		return nil, removeErr
 	}
 
 	// Without an answer, let the restart try.
@@ -231,7 +238,7 @@ func RemoveAFAlgSeccompDropIns() ([]string, error) {
 		exists, err := systemdUnitExists(u)
 		return err == nil && !exists
 	})
-	return removed, reloadSeccompUnits(restart)
+	return removed, errors.Join(removeErr, reloadSeccompUnits(restart))
 }
 
 // seccompDropInDir returns the override directory for the given unit:
@@ -261,25 +268,27 @@ func writeSeccompDropIn(unit string) error {
 	if err := osFS.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	return osFS.WriteFile(seccompDropInPath(unit), []byte(seccompDropInContent), 0o644)
+	// A short write at the final path would look covered on the next run.
+	path := seccompDropInPath(unit)
+	if _, onDisk := osFS.(realOS); onDisk {
+		return atomicio.ReplaceConfig(path, nil, []byte(seccompDropInContent), 0o644)
+	}
+	return osFS.WriteFile(path, []byte(seccompDropInContent), 0o644)
 }
 
-// systemdUnitExists asks systemctl whether the given unit is known to
-// the running systemd. Returns false on most errors, including missing
-// systemctl binary, so a non-systemd host (rare on RHEL/Ubuntu) is
-// treated as "no units to mitigate." A timeout is an error: the unit may
-// well exist.
+// list-unit-files can exit 1 without diagnostics for an unmatched unit.
+// A failed query with diagnostics is not evidence that the unit is absent.
 func systemdUnitExists(unit string) (bool, error) {
 	out, err := cmdExec.RunContextStdout(context.Background(),
 		"systemctl", "list-unit-files", unit, "--no-legend", "--no-pager",
 	)
-	if errors.Is(err, context.DeadlineExceeded) {
-		return false, fmt.Errorf("systemctl list-unit-files %s: %w", unit, err)
+	if err == nil {
+		return len(strings.TrimSpace(string(out))) > 0, nil
 	}
-	if err != nil && !commandRefused(err) {
+	var exit *exec.ExitError
+	if commandAbsent(err) || errors.Is(err, os.ErrNotExist) ||
+		errors.As(err, &exit) && exit.ExitCode() == 1 && len(out) == 0 && len(exit.Stderr) == 0 {
 		return false, nil
 	}
-	// list-unit-files prints a row per match. An empty stdout means
-	// the unit name is not registered with this systemd instance.
-	return len(strings.TrimSpace(string(out))) > 0, nil
+	return false, fmt.Errorf("systemctl list-unit-files %s: %w", unit, err)
 }

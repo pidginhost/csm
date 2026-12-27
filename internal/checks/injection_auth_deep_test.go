@@ -176,18 +176,20 @@ func TestAutoQuarantineFiles_SkipsNoPath(t *testing.T) {
 
 func TestParseTimeMin(t *testing.T) {
 	tests := []struct {
-		in   string
-		want int
+		in    string
+		want  int
+		valid bool
 	}{
-		{"10:30", 630},
-		{"0:05", 5},
-		{"23:59", 1439},
-		{"invalid", 0},
-		{"", 0},
+		{"10:30", 630, true},
+		{"0:05", 5, true},
+		{"23:59", 1439, true},
+		{"00:00", 0, true},
+		{"invalid", 0, false},
+		{"", 0, false},
 	}
 	for _, tc := range tests {
-		if got := parseTimeMin(tc.in); got != tc.want {
-			t.Errorf("parseTimeMin(%q) = %d, want %d", tc.in, got, tc.want)
+		if got, ok := parseTimeMin(tc.in); got != tc.want || ok != tc.valid {
+			t.Errorf("parseTimeMin(%q) = %d, %t, want %d, %t", tc.in, got, ok, tc.want, tc.valid)
 		}
 	}
 }
