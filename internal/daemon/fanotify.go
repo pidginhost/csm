@@ -479,8 +479,8 @@ const (
 	reconcileDirCap = 1024
 
 	// reconcileWindow scopes which files reconcileDrops will rescan: only
-	// files whose mtime is within this window of the first pass. The cutoff
-	// stays fixed across retries. Sized just over
+	// files changed within this window of the first pass. The cutoff stays
+	// fixed across retries. Sized just over
 	// the minute tick so a drop near the start of a tick is still picked
 	// up by the reconcile that runs at tick end.
 	reconcileWindow = 70 * time.Second
@@ -1117,7 +1117,7 @@ func (fm *FileMonitor) handleEventAt(fd int, pid int32, mask uint64, readAt time
 	event, admit := fm.classifyEvent(path, fd)
 	if fm.admitEvent(fd, event, admit, pid, mask, readAt) && closedWrite {
 		// A dropped close-write cannot replace the placement scan: its
-		// mtime-based recovery may exclude an old inode linked into place.
+		// age-based recovery may exclude an old inode linked into place.
 		fm.noteClosedWrite(uint64(st.Dev), st.Ino, path)
 	}
 }
@@ -1793,7 +1793,7 @@ func (fm *FileMonitor) analyzeFile(event fileEvent) {
 	// strongest cheap content signal for the later deletion verdict.
 	if event.dropperOnly {
 		if event.phpExecutable {
-			if fm.checkPHPContent(event.fd, path, procInfo) {
+			if fm.checkMappedPHP(event, nameLower, procInfo) {
 				markDropperContentSuspicious()
 			}
 		} else if cand != nil && looksLikePHPWebshell(cand.Head) {
@@ -2062,6 +2062,15 @@ func (fm *FileMonitor) analyzeFile(event fileEvent) {
 		fm.checkCredentialLog(event.fd, path, procInfo)
 	}
 
+	// The handler decides how the file runs, not its extension. Other checks
+	// for its type still run: planted PHP must not hide a phishing page.
+	if event.phpExecutable && fm.checkMappedPHP(event, nameLower, procInfo) {
+		markDropperContentSuspicious()
+		if !hasOwnContentCheck(nameLower) {
+			return
+		}
+	}
+
 	// HTML phishing page detection (uses event fd for content, unix.Fstat for size)
 	if strings.HasSuffix(nameLower, ".html") || strings.HasSuffix(nameLower, ".htm") {
 		fm.checkHTMLPhishing(event.fd, path, procInfo)
@@ -2070,12 +2079,6 @@ func (fm *FileMonitor) analyzeFile(event fileEvent) {
 
 	// PHP carried inside an image file (uses event fd for content).
 	if contenttype.IsImageExt(filepath.Ext(nameLower)) {
-		// Handler-mapped images previously entered through dropperOnly and
-		// received the full PHP scan. Content admission must retain it.
-		if event.phpExecutable && fm.checkPHPContent(event.fd, path, procInfo) {
-			markDropperContentSuspicious()
-			return
-		}
 		if fm.checkImagePayload(event.fd, path, procInfo) {
 			markDropperContentSuspicious()
 		}
@@ -2096,13 +2099,9 @@ func (fm *FileMonitor) analyzeFile(event fileEvent) {
 	}
 
 	// Every .config file and credential log name is admitted for content,
-	// which takes it out of the dropper-only route that would have scanned a
-	// custom PHP extension and judged an executable.
-	if event.phpExecutable {
-		if fm.checkPHPContent(event.fd, path, procInfo) {
-			markDropperContentSuspicious()
-		}
-	} else if cand != nil && looksLikePHPWebshell(cand.Head) {
+	// which takes it out of the dropper-only route that would have judged an
+	// executable.
+	if !event.phpExecutable && cand != nil && looksLikePHPWebshell(cand.Head) {
 		markDropperContentSuspicious()
 	}
 }
@@ -2260,7 +2259,7 @@ func (fm *FileMonitor) checkHtaccess(fd int, path, procInfo string) {
 	fm.sendShieldOverrideAlerts(path, data, procInfo)
 
 	// Run signature/YARA scanning on .htaccess content
-	fm.runEventSignatureScan(fd, data, path, ".htaccess", procInfo)
+	fm.runEventSignatureScan(fd, data, htaccessRealtimeMaxBytes+1, path, ".htaccess", procInfo)
 }
 
 // sendShieldOverrideAlerts reports settings that switch PHP Shield off, only
@@ -2298,7 +2297,7 @@ func (fm *FileMonitor) checkUserINI(fd int, path, procInfo string) {
 	}
 
 	// Run signature/YARA scanning on PHP configuration content.
-	fm.runEventSignatureScan(fd, data, path, ".ini", procInfo)
+	fm.runEventSignatureScan(fd, data, checks.PHPConfigMaxBytes+1, path, ".ini", procInfo)
 }
 
 var realtimePHPDecoders = [...]string{"base64_decode", "gzinflate", "gzuncompress", "str_rot13", "gzdecode"}
@@ -2730,11 +2729,11 @@ type contentScanResult struct {
 
 // Realtime reads the start and the end of a PHP file. Attackers append payloads
 // to large legitimate files. Signatures match loose words of a large plugin, so
-// they get less of it here; the scheduled scan reads the rest.
+// they get only checks.RealtimeCodeHeadBytes of it here; the scheduled scan
+// reads the rest.
 const (
-	phpRealtimeHeadBytes      = 65536
-	phpRealtimeTailBytes      = 32768
-	phpRealtimeSignatureBytes = 32768
+	phpRealtimeHeadBytes = 65536
+	phpRealtimeTailBytes = 32768
 )
 
 func (fm *FileMonitor) inspectPHPContent(fd int, path, procInfo string, webshell phpWebshellAlert) contentScanResult {
@@ -2875,7 +2874,7 @@ func shellLineWithRequest(content string) string {
 
 // scanPHPRules runs the signature and YARA rules over the start of a PHP file.
 func (fm *FileMonitor) scanPHPRules(fd int, data []byte, path, procInfo string) contentScanResult {
-	data = data[:min(len(data), phpRealtimeSignatureBytes)]
+	data = data[:min(len(data), checks.RealtimeCodeHeadBytes)]
 
 	// Skip signature/YARA scanning for verified CMS core files.
 	// The wp_core periodic check validates files against official checksums;
@@ -2896,10 +2895,7 @@ func (fm *FileMonitor) scanPHPRules(fd int, data []byte, path, procInfo string) 
 		return contentScanResult{complete: true}
 	}
 
-	// External signature + YARA scanning. The YAML engine sees the complete
-	// event-file size even though realtime analysis scans a bounded prefix, so
-	// per-rule file-size limits cannot be defeated by prefix truncation.
-	return fm.scanSignatures(data, contentSize, path, filepath.Ext(path), procInfo, fd, scannedIdentity(fd))
+	return fm.runEventSignatureScan(fd, data, checks.RealtimeCodeHeadBytes, path, phpRuleExt(path, data), procInfo)
 }
 
 // Images fitting the combined read budget are scanned in one piece so a
@@ -2990,8 +2986,8 @@ func (fm *FileMonitor) checkHTMLPhishing(fd int, path, procInfo string) {
 		return
 	}
 
-	recordReadTruncation(fd, 16384, "html_phishing")
-	data := readFromFd(fd, 16384)
+	recordReadTruncation(fd, checks.RealtimePageHeadBytes, "html_phishing")
+	data := readFromFd(fd, checks.RealtimePageHeadBytes)
 	if data == nil {
 		return
 	}
@@ -3073,7 +3069,7 @@ func (fm *FileMonitor) checkHTMLPhishing(fd int, path, procInfo string) {
 	}
 
 	// Run signature/YARA scanning on HTML content not caught by phishing heuristics
-	fm.runEventSignatureScan(fd, data, path, ".html", procInfo)
+	fm.runEventSignatureScan(fd, data, checks.RealtimePageHeadBytes, path, ".html", procInfo)
 }
 
 // checkCredentialLog reads a text file and checks if it contains harvested
@@ -3220,8 +3216,16 @@ func (fm *FileMonitor) runSignatureScan(data []byte, path, ext, procInfo string)
 	return fm.runSignatureScanWithSize(data, int64(len(data)), path, ext, procInfo, -1, nil)
 }
 
-func (fm *FileMonitor) runEventSignatureScan(fd int, data []byte, path, ext, procInfo string) bool {
-	return fm.runSignatureScanWithSize(data, int64(len(data)), path, ext, procInfo, fd, scannedIdentity(fd))
+// runEventSignatureScan runs both rule engines on data, read from the start of
+// fd with room for window bytes. A shorter read reached the end of the file, so
+// anything appended since was not judged and must not enter the fingerprint.
+// Only a full window leaves a rest that the file size has to tell.
+func (fm *FileMonitor) runEventSignatureScan(fd int, data []byte, window int, path, ext, procInfo string) contentScanResult {
+	size, scanned := int64(len(data)), scannedIdentity(fd)
+	if len(data) >= window && scanned != nil {
+		size = max(size, scanned.Size())
+	}
+	return fm.scanSignatures(data, size, path, ext, procInfo, fd, scanned)
 }
 
 func (fm *FileMonitor) runSignatureScanWithSize(data []byte, contentSize int64, path, ext, procInfo string, fd int, scanned os.FileInfo) bool {
@@ -3232,10 +3236,10 @@ func (fm *FileMonitor) scanSignatures(data []byte, contentSize int64, path, ext,
 	// Both engines inspect the same event. Keep the stamp even when the
 	// file is too large to hash, so delivery never fingerprints a new name.
 	fingerprint := sync.OnceValues(func() (string, string) {
-		version := checks.ContentDetectionVersion()
+		version := checks.ContentDetectionVersionAs(path, ext)
 		// Complete snapshots already contain every byte, even above
 		// the limit for reading more data to finish a partial window.
-		if int64(len(data)) == contentSize && (scanned == nil || scanned.Size() == contentSize) {
+		if int64(len(data)) == contentSize {
 			return fmt.Sprintf("%x", sha256.Sum256(data)), version
 		}
 		if fd >= 0 {
@@ -3252,7 +3256,7 @@ func (fm *FileMonitor) scanSignatures(data []byte, contentSize int64, path, ext,
 	// the .yml path already moved to quarantine is not handed to YARA.
 	matched := false
 	if scanner := signatures.Global(); scanner != nil {
-		matches := scanner.ScanContentWithSize(data, ext, contentSize)
+		matches := scanner.ScanContentWithSize(data, ext, contentSize, filepath.Ext(path))
 		if len(matches) > 0 {
 			matched = true
 			m, others := strongestMatch(matches)
@@ -3310,7 +3314,8 @@ func (fm *FileMonitor) scanSignatures(data []byte, contentSize int64, path, ext,
 	}
 
 	if yaraScanner := yara.Active(); yaraScanner != nil {
-		matches, err := yara.ScanBytesChecked(yaraScanner, path, data)
+		// The name only tells an archive, which PHP mapped to it is not.
+		matches, err := yara.ScanBytesChecked(yaraScanner, strings.TrimSuffix(path, filepath.Ext(path))+ext, data)
 		if err != nil {
 			fm.reportYARAScanError(path, err)
 			return contentScanResult{matched: matched}
@@ -3587,7 +3592,7 @@ func (fm *FileMonitor) claimAlert(key string, claim alertClaim) bool {
 //   - reconcileSig: out-of-cycle reconcile triggered by sendEvent when
 //     sustained drops cross eagerReconcileDropThreshold within the
 //     current tick. Closes the latency gap between a drop and its
-//     reconcile read so the file's mtime is still inside reconcileWindow.
+//     reconcile read so the file's change is still inside reconcileWindow.
 func (fm *FileMonitor) overflowReporter() {
 	defer fm.wg.Done()
 	ticker := time.NewTicker(1 * time.Minute)
@@ -3703,8 +3708,8 @@ func isCGIExtension(nameLower string) bool {
 // checkCGIBackdoor reads a CGI script and checks for backdoor patterns.
 // Detects Perl/Python/Bash backdoors like the LEVIATHAN toolkit.
 func (fm *FileMonitor) checkCGIBackdoor(fd int, path, procInfo string) {
-	recordReadTruncation(fd, 32768, "cgi_backdoor")
-	data := readFromFd(fd, 32768)
+	recordReadTruncation(fd, checks.RealtimeCodeHeadBytes, "cgi_backdoor")
+	data := readFromFd(fd, checks.RealtimeCodeHeadBytes)
 	if data == nil {
 		return
 	}
@@ -3754,7 +3759,7 @@ func (fm *FileMonitor) checkCGIBackdoor(fd int, path, procInfo string) {
 	}
 
 	// Run signature scan on the content
-	fm.runEventSignatureScan(fd, data, path, filepath.Ext(path), procInfo)
+	fm.runEventSignatureScan(fd, data, checks.RealtimeCodeHeadBytes, path, filepath.Ext(path), procInfo)
 }
 
 // suppressedPath reports whether an operator suppression covers path.

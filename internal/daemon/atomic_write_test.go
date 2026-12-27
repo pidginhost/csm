@@ -14,6 +14,10 @@ func TestAtomicWriteContentPath(t *testing.T) {
 		{".temp.1...", ".temp.1..."},
 		{".temp.x.example.php", ".temp.x.example.php"},
 		{".temp.1.", ".temp.1."},
+		{".temp.1.php", ".temp.1.php"},
+		{".temp.1.html", ".temp.1.html"},
+		{".temp.1.jpg", ".temp.1.jpg"},
+		{".temp.1..php", ".php"},
 	} {
 		path := filepath.Join("/home/site", tc.name)
 		if got, want := atomicWriteContentPath(path), filepath.Join("/home/site", tc.want); got != want {

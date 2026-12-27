@@ -197,7 +197,7 @@ func TestRealtimeSignatureFingerprintFollowsEvent(t *testing.T) {
 			if err := os.WriteFile(path, []byte("replacement"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			if !fm.runEventSignatureScan(fd, data, path, ".php", "") {
+			if !fm.runEventSignatureScan(fd, data, len(data), path, ".php", "").matched {
 				t.Fatal("missing signature match")
 			}
 			close(alerts)

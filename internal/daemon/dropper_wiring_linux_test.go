@@ -583,7 +583,7 @@ func TestDropperProbeMatchesInlineQuarantine(t *testing.T) {
 			name: "signature rule",
 			body: "<?php /* EVIL_MARKER_A " + strings.Repeat("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+-", 32) + " */",
 			scan: func(fm *FileMonitor, fd int, path string, body []byte) bool {
-				return fm.runEventSignatureScan(fd, body, path, ".php", "")
+				return fm.runEventSignatureScan(fd, body, checks.RealtimeCodeHeadBytes, path, ".php", "").matched
 			},
 		},
 		{

@@ -239,7 +239,7 @@ func reverifyContentFinding(in VerifyInput) VerifyResult {
 	if !info.Mode().IsRegular() {
 		return VerifyResult{Checked: false, Detail: "path is not a regular file; not auto-verifiable"}
 	}
-	matched, label, currentHash, err := contentStillMatches(in.Context, in.Check, clean, info)
+	matched, label, currentHash, err := contentStillMatches(in.Context, in.Check, clean, detectedExt(in.DetectLogic, clean), info)
 	if err != nil {
 		return VerifyResult{Checked: false, Detail: err.Error()}
 	}
@@ -346,10 +346,41 @@ func isInertPHPReplacement(content string) bool {
 	return strings.TrimSpace(code) == ""
 }
 
+// The realtime rule scan reads only the start of a larger file: this much of a
+// PHP file or script, and this much of a web page.
+const (
+	RealtimeCodeHeadBytes = 32768
+	RealtimePageHeadBytes = 16384
+)
+
+// detectedParts returns what the scan behind check may have judged of data, a
+// file detected as type ext. An exclusion that stands after the part realtime
+// read must not clear its finding. The whole file always counts too, for a file
+// that changed since.
+func detectedParts(check, path, ext string, data []byte) [][]byte {
+	parts := [][]byte{data}
+	heads := []int{RealtimeCodeHeadBytes}
+	name, ext := strings.ToLower(filepath.Base(path)), strings.ToLower(ext)
+	switch {
+	case check == "yara_match_scheduled", name == ".htaccess", name == ".user.ini", name == "php.ini":
+		return parts // read whole
+	case ext == ".html", ext == ".htm":
+		// Realtime reads the larger part when a handler maps the page to PHP.
+		heads = append(heads, RealtimePageHeadBytes)
+	}
+	for _, head := range heads {
+		if len(data) > head {
+			parts = append(parts, data[:head])
+		}
+	}
+	return parts
+}
+
 // contentStillMatches re-runs the appropriate classifier for the check type.
 // For files small enough to fingerprint, the returned hash and classifier result
 // come from the same opened content snapshot.
-func contentStillMatches(ctx context.Context, check, path string, info os.FileInfo) (bool, string, string, error) {
+// The rule engines judge the file by ext, the type it was detected as.
+func contentStillMatches(ctx context.Context, check, path, ext string, info os.FileInfo) (bool, string, string, error) {
 	switch check {
 	case "signature_match_realtime":
 		s := contentSignatureScanner()
@@ -363,8 +394,10 @@ func contentStillMatches(ctx context.Context, check, path string, info os.FileIn
 		if err != nil {
 			return false, "", "", fmt.Errorf("cannot read file: %w", err)
 		}
-		if hits := s.ScanContent(snap.data, strings.ToLower(filepath.Ext(path))); len(hits) > 0 {
-			return true, fmt.Sprintf("%d signature match(es)", len(hits)), snap.sha256, nil
+		for _, part := range detectedParts(check, path, ext, snap.data) {
+			if hits := s.ScanContentWithSize(part, ext, int64(len(snap.data)), filepath.Ext(path)); len(hits) > 0 {
+				return true, fmt.Sprintf("%d signature match(es)", len(hits)), snap.sha256, nil
+			}
 		}
 		return false, "", snap.sha256, nil
 	case "yara_match_realtime", "yara_match_scheduled":
@@ -376,20 +409,22 @@ func contentStillMatches(ctx context.Context, check, path string, info os.FileIn
 		if err != nil {
 			return false, "", "", fmt.Errorf("cannot read file: %w", err)
 		}
-		hits, err := yara.ScanBytesChecked(y, path, snap.data)
-		if err != nil {
-			// Fail closed: a scan that could not complete (worker down, a
-			// transport error) must not auto-clear a still-infected finding as
-			// a superseded false positive.
-			return false, "", "", fmt.Errorf("YARA scan error: %v", err)
-		}
 		// YARA findings carry the scanned digest even above the size cap
 		// used by path-based fingerprinting. Compare the same complete bytes.
 		if snap.sha256 == "" {
 			snap.sha256 = fmt.Sprintf("%x", sha256.Sum256(snap.data))
 		}
-		if len(hits) > 0 {
-			return true, fmt.Sprintf("%d YARA rule match(es)", len(hits)), snap.sha256, nil
+		for _, part := range detectedParts(check, path, ext, snap.data) {
+			hits, err := yara.ScanBytesChecked(y, ext, part)
+			if err != nil {
+				// Fail closed: a scan that could not complete (worker down, a
+				// transport error) must not auto-clear a still-infected finding as
+				// a superseded false positive.
+				return false, "", "", fmt.Errorf("YARA scan error: %v", err)
+			}
+			if len(hits) > 0 {
+				return true, fmt.Sprintf("%d YARA rule match(es)", len(hits)), snap.sha256, nil
+			}
 		}
 		return false, "", snap.sha256, nil
 	case "js_keylogger_dataflow":

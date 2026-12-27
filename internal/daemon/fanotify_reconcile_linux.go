@@ -15,6 +15,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/pidginhost/csm/internal/obs"
+	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/queuehealth"
 	"github.com/pidginhost/csm/internal/safepath"
 )
@@ -270,9 +271,6 @@ func (fm *FileMonitor) reconcileDirectory(dir string, work *reconcileDirectory, 
 			continue
 		}
 		path := filepath.Join(dir, entry.Name())
-		if !work.placements && !fm.isInteresting(path) {
-			continue
-		}
 		info, err := pinned.Lstat(entry.Name())
 		if err != nil {
 			if !errors.Is(err, fs.ErrNotExist) {
@@ -289,7 +287,13 @@ func (fm *FileMonitor) reconcileDirectory(dir string, work *reconcileDirectory, 
 			}
 			continue
 		}
-		if info.ModTime().Before(work.cutoff) {
+		// The account can set mtime to any date, but only the kernel sets ctime.
+		if platform.FileChanged(info).Before(work.cutoff) {
+			continue
+		}
+		// The descriptor decides whether a file is analyzed. Anything else is
+		// admitted by name alone, and a socket cannot be opened to decide.
+		if !info.Mode().IsRegular() && !fm.isInteresting(path) {
 			continue
 		}
 		if !fm.reconcileFile(pinned, path) {
@@ -310,8 +314,12 @@ func (fm *FileMonitor) reconcileFile(dir *safepath.Dir, path string) bool {
 	}
 	// Close per file, including panic, rather than retaining the whole batch's fds.
 	defer func() { _ = file.Close() }()
+	// The name alone misses files a handler maps to PHP and executables, so
+	// recovery asks the same question the reader asks of a live event.
 	// #nosec G115 -- Linux file descriptors are nonnegative int32 values and fit Go int.
-	fileAnalyzer(fm, fileEvent{path: path, fd: int(file.Fd())})
+	if event, admit := fm.classifyEvent(path, int(file.Fd())); admit {
+		fileAnalyzer(fm, event)
+	}
 	return true
 }
 

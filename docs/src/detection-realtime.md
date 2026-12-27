@@ -37,10 +37,13 @@ A file renamed or hard-linked into a watched tree, or a directory moved into one
 - SEO spam: gambling/togel dofollow link injection in PHP/HTML files.
 - Phishing pages and credential harvest logs. Under a document root, logs are checked under the same file names as in the deep scan, web pages included. In a web page, a `<br>` tag also ends a line. Only the first 4KB is read.
 - Phishing kit ZIP archives.
+- PHP in a file that an `.htaccess` handler maps to PHP, whatever its extension and permissions. The file meets the same PHP checks and signature rules as a `.php` file. A re-check judges the file the same way, even after the mapping is removed. Web pages, scripts and archives also keep the checks for their own type, and are judged by those alone when they contain no PHP.
 - PHP carried inside a file served as an image. Finding: `php_in_image_realtime`. See [PHP inside images](#php-inside-images).
 - A PHP file that includes or requires an image, archive or other non-executable file while also reading request input. See [PHP inside images](#php-inside-images).
 - YAML signature matches (PHP, HTML, .htaccess, .user.ini, php.ini).
 - YARA-X rule matches (if built with `-tags yara`). A failed scan raises `yara_realtime_scan_error`.
+
+Both rule engines read the first 32KB of a PHP file or script and the first 16KB of a web page. They read configuration files whole. A re-check judges the same part as well as the whole file. It clears the finding only when the file is unchanged since realtime protection read it and no part matches a rule.
 
 ### Alerts and automatic quarantine
 
@@ -78,7 +81,7 @@ The daemon filters delivered file events before it queues them for analysis. It 
 
 Other writes are dropped without analysis. In the shared temporary trees (`/tmp`, `/var/tmp`, `/dev/shm`) the decision uses the event descriptor. A descriptor that cannot be inspected is analyzed, not skipped.
 
-Staging names written by an atomic save are resolved first, so a configuration file saved through one is still analyzed. Files retained for tracking keep their normal analyzer route, including suppression and WordPress checksum checks.
+Staging names written by an atomic save are resolved first, so a configuration file saved through one is still analyzed. A staging name whose final name would have no extension is judged by its own extension. Files retained for tracking keep their normal analyzer route, including suppression and WordPress checksum checks.
 
 Three metrics count these decisions:
 
@@ -1801,6 +1804,8 @@ Queue overflow schedules a directory rescan of files that remain on disk:
 
 - Recovery runs one pass at a time, under a time budget and with a minimum gap between passes.
 - Unfinished directories stay queued and retry even after new drops stop.
+- A file counts as recent when its content or its metadata changed recently, whatever modification date it carries. Files restored from an archive with their old dates are rescanned.
+- Recovery decides about each recent file as its own write would have been decided. That includes files a handler maps to PHP and executables under any name.
 - Recovery skips symbolic links. A write through a link is recovered in the directory of the real file.
 - If a link has replaced the recorded directory or one above it, recovery does not follow it. The directory counts as dropped work in the queue status.
 - Recovery resumes within a directory and retains its original scan window, so deferred files do not age out while waiting.

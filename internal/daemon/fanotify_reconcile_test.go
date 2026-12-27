@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
@@ -66,32 +67,32 @@ drain:
 }
 
 func TestReconcileDropsIgnoresStaleFiles(t *testing.T) {
-	dir := t.TempDir()
-	stalePath := filepath.Join(dir, "stale.php")
-	if err := os.WriteFile(stalePath, []byte(`<?php system($_GET['c']); ?>`), 0644); err != nil {
-		t.Fatal(err)
-	}
-	// Age the file past the reconcile window.
-	old := time.Now().Add(-5 * time.Minute)
-	if err := os.Chtimes(stalePath, old, old); err != nil {
-		t.Fatal(err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		stalePath := filepath.Join(dir, "stale.php")
+		if err := os.WriteFile(stalePath, []byte(`<?php system($_GET['c']); ?>`), 0644); err != nil {
+			t.Fatal(err)
+		}
+		// Age the file past the reconcile window by both of its clocks: an
+		// old modification time alone is the account's own claim.
+		passFileClock(t, stalePath)
 
-	ch := make(chan alert.Finding, 16)
-	fm := &FileMonitor{
-		cfg:           &config.Config{},
-		alertCh:       ch,
-		reconcileDirs: make(map[string]reconcileDirectory),
-	}
-	fm.recordDroppedDir(stalePath)
-	fm.reconcileDrops()
+		ch := make(chan alert.Finding, 16)
+		fm := &FileMonitor{
+			cfg:           &config.Config{},
+			alertCh:       ch,
+			reconcileDirs: make(map[string]reconcileDirectory),
+		}
+		fm.recordDroppedDir(stalePath)
+		fm.reconcileDrops()
 
-	select {
-	case a := <-ch:
-		t.Fatalf("reconcile should skip files older than window, got %+v", a)
-	case <-time.After(100 * time.Millisecond):
-		// OK
-	}
+		select {
+		case a := <-ch:
+			t.Fatalf("reconcile should skip files older than window, got %+v", a)
+		case <-time.After(100 * time.Millisecond):
+			// OK
+		}
+	})
 }
 
 func TestRecordDroppedDirCapsMapSize(t *testing.T) {

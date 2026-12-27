@@ -41,8 +41,10 @@ func atomicWriteRenameCandidate(path string) string {
 
 // atomicWriteContentPath supplies a type and checksum lookup hint without
 // changing the descriptor or the reported location of the file being scanned.
+// A final name without a dot has no type to hint at, while the web server still
+// goes by the staging name's extension: .temp.1.php runs as PHP as it is.
 func atomicWriteContentPath(path string) string {
-	if candidate := atomicWriteRenameCandidate(path); candidate != "" {
+	if candidate := atomicWriteRenameCandidate(path); candidate != "" && strings.Contains(filepath.Base(candidate), ".") {
 		return candidate
 	}
 	return path

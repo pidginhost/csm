@@ -112,6 +112,12 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - A new external script in WordPress options is still reported if the scan that found it was interrupted.
 - CSM now also masks database, FTP and numbered mailbox passwords, and passphrases, in the command lines it records.
 - `csm firewall restart` and `apply-confirmed` now also apply added and removed hostnames in `infra_ips` and `dyndns_hosts`, so a removed hostname loses its access.
+- Realtime protection now scans PHP files, web pages, images and archives that were given a temporary file name.
+- After a burst of file changes, CSM now also re-checks new files that carry an old modification date, such as files restored from a backup.
+- Realtime protection now finds web shells in web pages, scripts and archives that a site runs as PHP, also when the file is marked executable.
+- After a burst of file changes, CSM now also re-checks files that a site runs as PHP under another extension.
+- A re-check no longer clears a malware finding on an unchanged large file, web page, or file a site ran as PHP under another extension.
+- A re-check no longer clears a malware finding on a file that changed while CSM was scanning it.
 
 ### Changed
 
@@ -375,6 +381,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Visitors whose challenge is extended can still reach the challenge page on older kernels, instead of being locked out when the first challenge would have ended.
 - IPv6 visitors can reach the challenge page when `tcp6_in` is set, instead of timing out and being blocked.
 - Block replies and alerts no longer say web traffic is still accepted from Cloudflare addresses after Cloudflare support is turned off.
+- Signature rules with a file size limit now count the whole web page or script, as they already did for PHP files.
 
 ## [4.24.0] - 2026-12-26
 

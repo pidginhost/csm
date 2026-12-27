@@ -73,6 +73,7 @@ func TestReconcileQueueCountsExpiredWorkAfterRefresh(t *testing.T) {
 		if err := os.WriteFile(path, []byte("<?php return true;"), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		passFileClock(t, path)
 		if err := os.Chtimes(path, time.Now(), time.Now()); err != nil {
 			t.Fatal(err)
 		}
@@ -313,11 +314,17 @@ func TestReconcileQueueShutdownWaitsForRunningWork(t *testing.T) {
 func TestReconcileQueueExactWindowMatchesScanCutoff(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		fm := reconcileQueueTestMonitor()
+		var paths []string
 		for range 3 {
 			path := filepath.Join(t.TempDir(), "candidate.php")
 			if err := os.WriteFile(path, []byte("<?php return true;"), 0o600); err != nil {
 				t.Fatal(err)
 			}
+			paths = append(paths, path)
+		}
+		// Only the modification times below may decide the exact cutoff.
+		passFileClock(t, paths[2])
+		for _, path := range paths {
 			if err := os.Chtimes(path, time.Now(), time.Now()); err != nil {
 				t.Fatal(err)
 			}
