@@ -836,3 +836,56 @@ func TestScanMagicTokenUsers_RejectsInvalidPrefixWithoutQuery(t *testing.T) {
 		t.Errorf("got %d findings, want 0", len(findings))
 	}
 }
+
+func TestBodyHasMalwarePattern_RoleGrantForms(t *testing.T) {
+	g := `'a:1:{s:13:"administrator";b:1;}'`
+	for _, b := range []string{
+		"INSERT INTO wp_usermeta (user_id,meta_key,meta_value) VALUES (NEW.ID,'wp_capabilities'," + g + ")",
+		"INSERT IGNORE INTO wp_usermeta SET meta_value=" + g,
+		"REPLACE INTO wp_usermeta VALUES (NEW.ID,'wp_capabilities'," + g + ")",
+		"INSERT INTO wp_usermeta VALUES (1,2,'k','v') ON DUPLICATE KEY UPDATE meta_value=" + g,
+		"INSERT INTO wp_usermeta VALUES (1,1,'x;y'," + g + ")",
+		"UPDATE wp_usermeta SET meta_key='wp_capabilities', meta_value=" + g,
+		"UPDATE `s`.`wp_usermeta` SET meta_value=" + g,
+		"UPDATE/**/wp_usermeta SET meta_value=" + g,
+		"UPDATE wp_users u JOIN wp_usermeta m ON m.user_id=u.ID SET m.meta_value=" + g,
+		"BEGIN SET @v=" + g + "; UPDATE wp_usermeta SET meta_value=@v; END",
+		`UPDATE wp_usermeta SET meta_value="a:1:{s:13:""administrator"";b:1;}"`, // MariaDB body
+		`UPDATE wp_usermeta SET meta_value="a:1:{s:13:"administrator";b:1;}"`,   // MySQL 8 body
+		"INSERT INTO wp_usermeta VALUES (1,2,'wp_capabilities',CONCAT('a:1:{s:13:','\"administrator\"',';b:1;}'))",
+		"SET NEW.meta_value=" + g,
+		"/*!50000 INSERT/**/INTO wp_usermeta VALUES (1,2,'k'," + g + ") */",
+		"INSERT -- note\nINTO wp_usermeta VALUES (1,2,'k'," + g + ")",
+		`UPDATE wp_usermeta SET meta_value=REPLACE(meta_value,'s:10:"subscriber"','s:13:"administrator"')`,
+		// Copies the role of an existing administrator.
+		"UPDATE wp_usermeta SET meta_value=(SELECT v FROM (SELECT meta_value v FROM wp_usermeta WHERE meta_value=" + g + " LIMIT 1) t) WHERE user_id=NEW.ID",
+		"INSERT INTO wp_usermeta SELECT NULL,NEW.ID,meta_key,meta_value FROM wp_usermeta WHERE meta_value=" + g + " LIMIT 1",
+		// Text that looks like a comparison must not hide the grant.
+		"BEGIN SET @j='and y=\"'; UPDATE wp_usermeta SET meta_value=" + g + "; END",
+		`BEGIN SET @j="and y='"; UPDATE wp_usermeta SET meta_value="a:1:{s:13:""administrator"";b:1;}", meta_key='k'; END`,
+		"BEGIN SET @j='instr('; UPDATE wp_usermeta SET meta_value=" + g + " WHERE meta_key<>')'; END",
+		"UPDATE wp_usermeta SET meta_value=IF(meta_key='wp_capabilities'," + g + ",meta_value)",
+	} {
+		if !bodyHasMalwarePattern(b) {
+			t.Errorf("administrator grant not malicious: %s", b)
+		}
+	}
+	for _, b := range []string{
+		`UPDATE wp_usermeta SET meta_value='a:1:{s:10:"subscriber";b:1;}' WHERE meta_value=` + g,
+		"IF NEW.meta_value LIKE '%s:13:\"administrator\";b:1%' THEN INSERT INTO audit_log VALUES (NEW.user_id); END IF",
+		"BEGIN UPDATE wp_usermeta SET meta_value = NOW() WHERE meta_key='last_active'; IF NEW.role = \"administrator\" THEN INSERT INTO log VALUES (1); END IF; END",
+		`INSERT INTO wp_usermeta VALUES (1,NEW.ID,'wp_capabilities','a:1:{s:8:"customer";b:1;}')`,
+		"INSERT INTO log SELECT user_id FROM wp_usermeta WHERE meta_value = " + g,
+		"IF NEW.meta_value = " + g + " THEN SET NEW.meta_value='a:0:{}'; END IF",
+		"UPDATE wp_usermeta SET meta_value='a:0:{}' WHERE user_id=1 AND (meta_value=" + g + ")",
+		`UPDATE wp_usermeta SET meta_value='a:0:{}' WHERE meta_value="a:1:{s:13:""administrator"";b:1;}"`,
+		`UPDATE wp_usermeta SET meta_value='a:0:{}' WHERE meta_value="a:1:{s:13:"administrator";b:1;}"`,
+		`UPDATE wp_usermeta SET meta_value=REPLACE(meta_value,'s:13:"administrator"','s:10:"subscriber"')`,
+		`IF INSTR(NEW.meta_value,'s:13:"administrator"') THEN INSERT INTO wp_usermeta VALUES (1,2,'notice','1'); END IF`,
+		`IF NEW.role IN ("administrator","editor") THEN UPDATE wp_usermeta SET meta_value=NOW(); END IF`,
+	} {
+		if bodyHasMalwarePattern(b) {
+			t.Errorf("benign body malicious: %s", b)
+		}
+	}
+}

@@ -58,24 +58,63 @@ var magicTokenRegex = regexp.MustCompile(`(?i)display_name\s+like\s+['"]%([A-Za-
 var validTablePrefix = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
 
 // dbPersistenceMalwareRegexes catches multi-token shapes that no
-// substring set can match cleanly: role-escalation writes and
-// password-hash exfiltration reads. Pre-compiled at package init time
+// substring set can match cleanly: password-hash exfiltration reads.
+// Role-escalation writes are in grantsAdministrator. Pre-compiled at package init time
 // -- a regex parse error here is a build-time bug, not a runtime one.
 //
 // Patterns intentionally case-insensitive ((?i) prefix) and tolerant of
-// whitespace / line breaks across MySQL trigger bodies. The role-write
-// pattern requires the literal string "administrator" inside the
-// serialized capabilities payload -- promotion to subscriber/customer
-// is the legitimate WP-signup shape and must not match.
+// whitespace / line breaks across MySQL trigger bodies.
 var dbPersistenceMalwareRegexes = []*regexp.Regexp{
-	// Role escalation: UPDATE on *_usermeta writing administrator caps.
-	// The (?s) flag lets `.` match newlines so multi-line trigger
-	// bodies with the UPDATE split across lines still hit.
-	regexp.MustCompile(`(?is)update\s+` + "`?" + `\w*usermeta` + "`?" + `\s+set\s+meta_value\s*=.*?(?:s:13:["\x60]administrator["\x60]|["\x60]administrator["\x60])`),
 	// Password-hash exfil read: SELECT user_pass FROM <users-like>
 	// table. Real WP code goes through wp_check_password() in PHP, never
 	// raw SELECT user_pass from SQL.
 	regexp.MustCompile(`(?i)select\s+user_pass\s+from\s+` + "`?" + `\w*users`),
+}
+
+// The parts of a statement that grantsAdministrator looks for. A value that is
+// only compared with the administrator role grants nothing. Its characters are
+// limited to those of a role, so that quotes inside other text cannot make a
+// real grant look compared.
+const (
+	dbUsermetaTable = "(?:[`\"]?\\w+[`\"]?\\s*\\.\\s*)?[`\"]?\\w*usermeta\\b"
+	dbUsermetaWrite = `(?:\b(?:insert|replace)\s+(?:(?:low_priority|delayed|high_priority|ignore)\s+)*(?:into\s+)?` + dbUsermetaTable +
+		`|\bupdate\s[^;]*?\w*usermeta\b[^;]*?\bset\b` +
+		"|\\bset\\s[^;]*?\\bnew\\s*\\.\\s*`?meta_value`?\\s*:?=)"
+	dbSQLOperand = "[\\w`@]+(?:\\s*\\.\\s*[\\w`]+)*"
+	dbRoleText   = `(?:'[\w%:;{}"\\-]*'|"[\w%:;{}"\\-]*")`
+)
+
+var (
+	dbUsermetaWriteRe = regexp.MustCompile(`(?i)` + dbUsermetaWrite)
+	dbRoleComparedRe  = regexp.MustCompile(`(?i)\b(?:where|and|or|on|having|if|elseif|when|not)\b[\s(]*` + dbSQLOperand + `\s*=\s*` + dbRoleText +
+		`|(?:<=>|<>|!=|\blike)\s*` + dbRoleText +
+		`|\bin\s*\(\s*` + dbRoleText + `(?:\s*,\s*` + dbRoleText + `)*\s*\)` +
+		`|\b(?:instr|locate|strcmp)\s*\(\s*(?:` + dbSQLOperand + `|` + dbRoleText + `)\s*,\s*(?:` + dbSQLOperand + `|` + dbRoleText + `)\s*\)` +
+		`|\breplace\s*\(\s*` + dbSQLOperand + `\s*,\s*` + dbRoleText + `\s*,`)
+	dbRoleGrantRe = regexp.MustCompile(`(?i)s:13:\\*"+administrator\\*"+|\bconcat\s*\([^)]*'"+administrator"+'`)
+	// Any quoted administrator counts once an UPDATE sets the value.
+	dbRoleUpdateRe = regexp.MustCompile("(?is)update\\s+`?\\w*usermeta`?\\s+set\\s+meta_value\\s*=.*?[\"`]administrator[\"`]")
+	// The value of an existing administrator, found by comparing and then written.
+	dbRoleCopyRe = regexp.MustCompile(`(?i)` + dbUsermetaWrite + `[^;]*?\bselect\b[^;]*?\bmeta_value\b[^;]*?\bfrom\b[^;]*?\w*usermeta\b[^;]*?"+administrator"+`)
+	// The server runs what follows /*! and skips other comments.
+	dbSQLExecutableComment = regexp.MustCompile(`/\*M?!\d*`)
+	dbSQLComment           = regexp.MustCompile(`(?s)/\*.*?\*/|--\s[^\n]*|#[^\n]*`)
+)
+
+// grantsAdministrator reports whether body writes the WordPress administrator
+// role into a usermeta table. A hit can drop the object, so promotion to any
+// other role and code that only looks for the role must not match. The body is
+// read with and without comments: a string can hold comment signs.
+func grantsAdministrator(body string) bool {
+	bare := dbSQLComment.ReplaceAllString(dbSQLExecutableComment.ReplaceAllString(body, " "), " ")
+	for _, sql := range []string{body, bare} {
+		written := dbRoleComparedRe.ReplaceAllString(sql, " ")
+		if dbRoleCopyRe.MatchString(sql) || dbRoleUpdateRe.MatchString(written) ||
+			dbUsermetaWriteRe.MatchString(sql) && dbRoleGrantRe.MatchString(written) {
+			return true
+		}
+	}
+	return false
 }
 
 // dbObjectKind names the four MySQL object types this scanner
@@ -319,13 +358,14 @@ func classifyDBObject(account, schema string, kind dbObjectKind, name, body stri
 }
 
 // bodyHasMalwarePattern returns true when the SQL body matches any of
-// the three classifier tiers:
+// the four classifier tiers:
 //
 //  1. dbMalwarePatterns / dbPersistenceMalwarePatterns: substring tokens
 //     for OS-exec UDFs and file-IO sinks (sys_exec, INTO OUTFILE, etc.).
 //  2. extractMagicTokens: high-entropy display_name activation gates.
-//  3. dbPersistenceMalwareRegexes: multi-token shapes for role-escalation
-//     writes and password-hash exfiltration reads.
+//  3. grantsAdministrator: role-escalation writes.
+//  4. dbPersistenceMalwareRegexes: multi-token shapes for password-hash
+//     exfiltration reads.
 //
 // Substring matching stays case-insensitive via ToLower; the regex tier
 // keeps its own `(?i)` flags so its semantics travel with the pattern.
@@ -342,7 +382,7 @@ func bodyHasMalwarePattern(body string) bool {
 			return true
 		}
 	}
-	if len(extractMagicTokens(body)) > 0 {
+	if len(extractMagicTokens(body)) > 0 || grantsAdministrator(body) {
 		return true
 	}
 	for _, re := range dbPersistenceMalwareRegexes {

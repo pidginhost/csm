@@ -57,6 +57,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - CSM now reports new Joomla, Drupal, Magento and OpenCart administrators also on sites with a lot of content.
 - Database scans and re-checks now always read the database that the site itself uses, whichever way its configuration writes the database host.
 - Re-check no longer clears a database injection that is still present when its option or setting name contains unusual characters.
+- Database triggers, events and routines that give a WordPress user the administrator role are now reported as Critical in more forms, and removed when database cleaning is on.
 
 ### Changed
 

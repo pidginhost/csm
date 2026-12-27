@@ -84,3 +84,32 @@ func TestFindingNameMatchOnServer(t *testing.T) {
 		}
 	}
 }
+
+// Servers rewrite the text of a trigger before CSM reads it back: MySQL drops
+// the backslash of an escaped quote and MariaDB doubles the quote.
+func TestAdministratorGrantTriggersOnServer(t *testing.T) {
+	_, root := newCMSServerSite(t, `
+		CREATE TABLE wp_usermeta (umeta_id bigint unsigned AUTO_INCREMENT PRIMARY KEY, user_id bigint unsigned, meta_key varchar(255), meta_value longtext);
+		CREATE TABLE seen (id bigint unsigned);`)
+	single, escaped := `'a:1:{s:13:"administrator";b:1;}'`, `"a:1:{s:13:\"administrator\";b:1;}"`
+	for statement, want := range map[string]bool{
+		"INSERT INTO wp_usermeta (user_id, meta_key, meta_value) VALUES (NEW.id, 'wp_capabilities', " + single + ")":  true,
+		"INSERT INTO wp_usermeta (user_id, meta_key, meta_value) VALUES (NEW.id, 'wp_capabilities', " + escaped + ")": true,
+		"UPDATE wp_usermeta SET meta_key = 'wp_capabilities', meta_value = " + escaped + " WHERE user_id = NEW.id":    true,
+		"/*!50000 REPLACE/**/INTO wp_usermeta VALUES (9, NEW.id, 'wp_capabilities', " + single + ") */":               true,
+		"UPDATE wp_usermeta SET meta_value = 'a:0:{}' WHERE user_id = NEW.id AND meta_value = " + single:              false,
+		"UPDATE wp_usermeta SET meta_value = 'a:0:{}' WHERE user_id = NEW.id AND meta_value = " + escaped:             false,
+	} {
+		if _, err := root.Exec("CREATE TRIGGER grant_role AFTER INSERT ON seen FOR EACH ROW " + statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+		var body string
+		if err := root.QueryRow("SELECT ACTION_STATEMENT FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = 'olga_cms'").Scan(&body); err != nil {
+			t.Fatal(err)
+		}
+		if got := bodyHasMalwarePattern(body); got != want {
+			t.Errorf("malicious = %t, want %t: %s", got, want, body)
+		}
+		execCleanupSQL(t, root, "DROP TRIGGER grant_role")
+	}
+}
