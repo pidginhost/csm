@@ -1124,9 +1124,14 @@ func looksLikeBusinessName(name string) bool {
 // phishing kits in scope while letting tutorials and trivial forms drop
 // out without consulting any path-name allowlist.
 func quickPhishingCheck(ctx context.Context, path string) bool {
+	unread := path
+	if siteReadGapsFrom(ctx) == nil {
+		// The finding names the directory, so a gap has to hold that one too.
+		unread = filepath.Dir(path)
+	}
 	f, err := openAccountContent(ctx, path)
 	if err != nil {
-		markPathReadError(ctx, "phishing", path, err)
+		markPathReadError(ctx, "phishing", unread, err)
 		return false
 	}
 	defer func() { _ = f.Close() }()
@@ -1134,7 +1139,7 @@ func quickPhishingCheck(ctx context.Context, path string) bool {
 	buf := make([]byte, 4096) // first 4KB is enough for the head, form attrs, brand strings
 	n, err := io.ReadFull(f, buf)
 	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
-		markPathIncomplete(ctx, "phishing", path)
+		markPathIncomplete(ctx, "phishing", unread)
 	}
 	if n == 0 {
 		return false

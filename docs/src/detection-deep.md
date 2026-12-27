@@ -53,7 +53,7 @@ The same rules apply to every scheduled check, including the [critical checks](d
 
 When a database, plugin, WP-Cron or error log check cannot read one site, it keeps the earlier findings of that site. Fixed findings on other sites clear. A shared finding can clear after each site checks clean, even across separate scans. Older findings without a known site stay until the check completes.
 
-The `phishing` and `exposed_files` checks hold back less. A folder, file or archive they cannot read, or a file the web server gives no answer for, keeps only its own findings. An account with more than 100 such paths in one home or document root keeps the findings of that whole directory. Other accounts are never affected.
+The `phishing` and `exposed_files` checks hold back less. A folder, file or archive they cannot read, or a file the web server gives no answer for, keeps only its own findings. A page that cannot be read also keeps the suspected phishing folder it is in. An account with more than 100 such paths in one home or document root keeps the findings of that whole directory. Other accounts are never affected.
 
 `csm doctor` and the status API name sites and paths that several scans in a row could not read. See [sites readable](cli.md#sites-readable).
 
