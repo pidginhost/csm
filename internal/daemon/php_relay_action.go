@@ -130,11 +130,12 @@ func freezeErrIsAlreadyGone(stderr string) bool {
 }
 
 // scanFreezable calls fn for every PHP message under spoolRoot that can still
-// be frozen. Frozen ones are done, and one an administrator thawed stays so.
+// be frozen. Frozen ones are done, one an administrator thawed stays so, and
+// no account is known to have sent mail from the network.
 func scanFreezable(spoolRoot string, fn func(owner scriptOwner, m activeMsg)) {
 	walkSpoolHeaders(spoolRoot, func(path string) {
 		h, err := emailspool.ParseHeaders(path)
-		if err != nil || h.Frozen || h.ManualThaw {
+		if err != nil || h.Frozen || h.ManualThaw || h.FromNetwork {
 			return
 		}
 		script, sourceIP := messageScript(h)

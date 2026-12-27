@@ -261,6 +261,10 @@ func (p *spoolPipeline) onFileAt(path string, at time.Time) {
 	if err != nil || h.XPHPScript == "" && !h.RepeatedPHPScript {
 		return
 	}
+	// Nothing says which account sent it, or whether this host did.
+	if h.FromNetwork {
+		return
+	}
 	msgID := msgIDFromPath(path)
 	if msgID == "" {
 		return

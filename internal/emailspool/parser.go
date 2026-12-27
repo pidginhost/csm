@@ -104,6 +104,9 @@ type Headers struct {
 	// mark for one an administrator released again.
 	Frozen     bool
 	ManualThaw bool
+	// FromNetwork means Exim received the message over a connection, a local
+	// one included. EnvelopeUser is then Exim's own user, not the sender.
+	FromNetwork bool
 	// ReceivedAt is when Exim accepted the message. It survives a rewrite of
 	// the file; zero when the line is absent or malformed.
 	ReceivedAt time.Time
@@ -277,7 +280,7 @@ func ParseHeadersReader(r io.Reader) (Headers, error) {
 		return Headers{}, errors.New("missing header section separator")
 	}
 	h.ReceivedAt = eximReceivedAt(preamble)
-	h.Frozen, h.ManualThaw = eximFreezeState(preamble)
+	h.readOptions(preamble)
 	h.Recipients = extractEximRecipients(preamble)
 	return h, nil
 }
@@ -294,17 +297,18 @@ func eximReceivedAt(preamble []string) time.Time {
 	return time.Unix(sec, 0)
 }
 
-// eximFreezeState reads the "-frozen <time>" and "-manual_thaw" options.
-func eximFreezeState(preamble []string) (frozen, thawed bool) {
+// readOptions sets the fields that Exim's "-name [value]" lines give.
+func (h *Headers) readOptions(preamble []string) {
 	for _, line := range preamble {
 		switch name, _, _ := sourceOption(line); name {
 		case "frozen":
-			frozen = true
+			h.Frozen = true
 		case "manual_thaw":
-			thawed = true
+			h.ManualThaw = true
+		case "host_address":
+			h.FromNetwork = true
 		}
 	}
-	return frozen, thawed
 }
 
 // extractEximRecipients recovers the envelope recipient addresses from the

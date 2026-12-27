@@ -1205,6 +1205,8 @@ The detector runs five paths. Paths 1, 2, 2b and 4 fire `email_php_relay_abuse` 
 
 Paths 2 and 4 use a recipient-diversity gate that suppresses only known low-recipient notification mail. Path 5 (behavioral baseline) is deferred to Stage 2.
 
+No path counts mail that Exim received over a network connection. That covers mail from other servers and mail a local program sent by SMTP to this host: Exim does not record which account sent it, and the sender can write any `X-PHP-Script` header.
+
 How CSM reads the source address and the script label from `X-PHP-Script` is in [The X-PHP-Script header](#the-x-php-script-header).
 
 #### Path 1: header score

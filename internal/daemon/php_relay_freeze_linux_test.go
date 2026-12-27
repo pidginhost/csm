@@ -239,6 +239,42 @@ func TestRelayFreezeLeavesOtherAccounts(t *testing.T) {
 	}
 }
 
+// Exim names its own user as the submitter of mail it received over a
+// connection, so nothing says which account sent it: other servers' PHP and
+// local programs that use SMTP put the same header on it.
+func TestRelayIgnoresMailFromTheNetwork(t *testing.T) {
+	for _, host := range []string{"198.51.100.7", "127.0.0.1"} {
+		q := newRelayQueue(t)
+		send := func(i int, script string) {
+			id := fmt.Sprintf("1bcdea-%06d-XX", i)
+			q.write(id, "mailnull", script, relayClient, "--host_address ["+host+"]:4000\n-received_protocol esmtps\n")
+			q.p.onFileAt(q.path(id), q.now)
+		}
+		for i := range 5 {
+			send(i, fmt.Sprintf("remote%d.example/wp-cron.php", i)) // one client, many scripts
+		}
+		for i := range 40 {
+			send(100+i, relayScript)
+		}
+		q.tick(time.Second)
+		if len(q.found) != 0 || q.calls != 0 {
+			t.Errorf("mail from %s: findings %+v, %d freezes", host, q.found, q.calls)
+		}
+		if ids := spoolScanMatchingScript(q.root, "site-a.example:/form.php", "mailnull"); len(ids) != 0 {
+			t.Errorf("mail from %s counts as freezable: %v", host, ids)
+		}
+
+		// It does not count toward a hosted script either.
+		q.sent = 1000
+		site := q.send("usera", relayScript, relayClient)
+		q.tick(time.Second)
+		q.requireFrozen(false, site)
+		if len(q.found) != 0 {
+			t.Errorf("mail from %s raised %+v for usera", host, q.found)
+		}
+	}
+}
+
 // The client address is in a header any local user can write, so another
 // account's mail must not keep this account's mail for that client frozen.
 func TestRelayFreezeIgnoresForgedClients(t *testing.T) {

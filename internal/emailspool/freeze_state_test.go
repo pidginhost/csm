@@ -54,3 +54,26 @@ func TestParseHeadersVariableHoldsHeaders(t *testing.T) {
 		t.Errorf("a variable longer than the file gave %+v, want an error", h)
 	}
 }
+
+// Option lines as Exim 4.98 writes them. An address inside a variable is text
+// the sender chose.
+func TestParseHeadersFromNetwork(t *testing.T) {
+	const forged = " -host_address [198.51.100.7]:4000\n--host_address [198.51.100.7]:4000"
+	for name, tc := range map[string]struct {
+		options string
+		want    bool
+	}{
+		"local":               {"-ident u\n-received_protocol local\n-local\n", false},
+		"other server":        {"--helo_name x\n-host_address [198.51.100.7]:4000\n-received_protocol esmtp\n", true},
+		"loopback, tainted":   {"--helo_name x\n--host_address [127.0.0.1]:4000\n-received_protocol esmtp\n", true},
+		"unreadable address":  {"-host_address x\n", true},
+		"inside a variable":   {fmt.Sprintf("--aclm _h %d\n%s\n-local\n", len(forged), forged), false},
+		"HELO like an option": {"--helo_name -host_address\n-local\n", false},
+	} {
+		h, err := ParseHeadersReader(strings.NewReader("1bcdea-000001-XX-H\nu 1 1\n<u@example.com>\n1777409000 0\n" + tc.options +
+			"XX\n1\nr@example.net\n\n047  -host_address [198.51.100.7]:4000\n"))
+		if err != nil || h.FromNetwork != tc.want {
+			t.Errorf("%s: FromNetwork = %t, %v, want %t", name, h.FromNetwork, err, tc.want)
+		}
+	}
+}
