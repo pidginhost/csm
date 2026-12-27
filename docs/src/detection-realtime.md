@@ -579,6 +579,8 @@ The `thresholds.mail_spray_*` keys control the mode, the memory window and both 
 
 Exim spray evidence comes from authentication failure records. Greetings, subjects and SMTP commands cannot supply a failure record or replace its attempted mailbox.
 
+Some Exim configurations (`helo_accept_junk_hosts`) accept a greeting that imitates the client address Exim logs. CSM then takes the address from the connection record Exim wrote before the greeting. If no single connection matches, it blocks nobody. It raises a High `smtp_bruteforce` without a source address once such failures reach the threshold, and lists the possible addresses in the details.
+
 #### What never counts as spray evidence
 
 - Failures during an authentication backend outage.

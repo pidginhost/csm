@@ -2,6 +2,7 @@ package eximlog
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -14,6 +15,10 @@ type AuthFailureRecord struct {
 	ClientIP      string
 	Code          string
 	Account       string
+	// HiddenPeers lists the addresses the client may have when its greeting
+	// imitates Exim's own record and no connection settles which is real.
+	// ClientIP is then empty.
+	HiddenPeers string
 }
 
 // AuthFailure reads one Exim authentication failure. Missing or unreadable
@@ -23,8 +28,20 @@ func AuthFailure(line string) AuthFailureRecord {
 	if match == nil {
 		return AuthFailureRecord{}
 	}
-	ip, details := hostAndIdentClient(line[match[1]:])
+	ip, details, hidden := hostAndIdentClient(line[match[1]:])
 	out := AuthFailureRecord{Authenticator: line[match[2]:match[3]], ClientIP: ip}
+	var ips []string
+	for _, p := range hidden {
+		if !slices.Contains(ips, p.ip) {
+			ips = append(ips, p.ip)
+		}
+	}
+	if len(ips) > 10 {
+		// The client can add addresses without end. Its own is the last one
+		// after a greeting and the first one before a login name.
+		ips = append([]string{ips[0], "..."}, ips[len(ips)-9:]...)
+	}
+	out.HiddenPeers = strings.Join(ips, ", ")
 	// The attempted identity follows the reply, never the greeting. Preserve
 	// its complete spelling so a delimiter in the name cannot alias trust.
 	if _, account, ok := strings.Cut(details, " (set_id="); ok {
