@@ -195,18 +195,34 @@ func handleMaliciousOption(cfg *config.Config, f alert.Finding, remediate bool) 
 
 	var actions []alert.Finding
 	answered := make(map[string]bool)
+	read := make(map[string]bool)
+	var unread []string
 	for _, site := range dbFindingSites(f, dbName) {
 		if answered[site.dbHost] {
 			continue
 		}
 		// Re-read the FULL option value from the database — the finding's
 		// Details field only has a truncated 200-char preview.
-		fullValue := readOptionValue(site.wpDBCreds, site.tablePrefix, optionName)
+		fullValue, err := readOptionValue(site.wpDBCreds, site.tablePrefix, optionName)
+		if err != nil {
+			unread = append(unread, site.dbHost)
+			continue
+		}
+		read[site.dbHost] = true
 		if fullValue == "" {
 			continue
 		}
 		answered[site.dbHost] = true
 		actions = append(actions, cleanMaliciousOption(cfg, f, site, optionName, fullValue, remediate)...)
+	}
+	// An old copy whose login fails is no news once another copy answered.
+	if slices.ContainsFunc(unread, func(host string) bool { return !read[host] }) {
+		actions = append(actions, alert.Finding{
+			Severity:  alert.Warning,
+			Check:     "auto_response",
+			Message:   fmt.Sprintf("AUTO-DB-CLEAN could not read option '%s', so a malicious script may still be in it (DB: %s)", optionName, dbName),
+			Timestamp: time.Now(),
+		})
 	}
 	return actions
 }
@@ -283,7 +299,7 @@ func handleSiteurlHijack(cfg *config.Config, f alert.Finding, remediate bool) []
 		if answered[site.dbHost] {
 			continue
 		}
-		if value := readOptionValue(site.wpDBCreds, site.tablePrefix, optionName); value != "" {
+		if value, _ := readOptionValue(site.wpDBCreds, site.tablePrefix, optionName); value != "" {
 			// The finding names no server. A clean namesake keeps its sessions.
 			if !siteurlValueStillMalicious(value) {
 				continue
@@ -885,21 +901,18 @@ func dbFindingSites(f alert.Finding, dbName string) []dbFindingSite {
 // each returned row before handing it to callers, but wp_options values may
 // contain significant leading/trailing whitespace that must survive byte-for-
 // byte when CSM writes the backup and cleaned option value.
-func readOptionValue(creds wpDBCreds, prefix, optionName string) string {
+func readOptionValue(creds wpDBCreds, prefix, optionName string) (string, error) {
 	if !isValidOptionName(optionName) {
-		return ""
+		return "", nil
 	}
 	query := fmt.Sprintf(
 		"SELECT option_value FROM %soptions WHERE option_name='%s' LIMIT 1",
 		prefix, escapeSQLString(optionName))
 	lines, err := mysqlclient.PerAccountQuery(context.Background(), creds.siteLogin(), query)
-	if err != nil {
-		return ""
+	if err != nil || len(lines) == 0 {
+		return "", err
 	}
-	if len(lines) == 0 {
-		return ""
-	}
-	return mysqlclient.BatchUnescape(lines[0])
+	return mysqlclient.BatchUnescape(lines[0]), nil
 }
 
 // extractSuspiciousSessionIPs reads WP session tokens and returns IPs that

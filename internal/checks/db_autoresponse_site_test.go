@@ -292,3 +292,59 @@ func TestDBResponseReportsAnUnreachableHijackedSite(t *testing.T) {
 		t.Fatalf("actions = %+v, want one read failure", actions)
 	}
 }
+
+// An option CSM cannot read may still hold the script the finding names.
+func TestDBResponseReportsAnOptionItCouldNotRead(t *testing.T) {
+	const (
+		first  = "/home/alice/public_html/old/wp-config.php"
+		second = "/home/alice/public_html/wp-config.php"
+	)
+	current := sharedDatabaseConfig("wp_", "current", "")
+	gone := sharedDatabaseConfig("wp_", "gone", "")
+	stale := sharedDatabaseConfig("wp_", "stale", "")
+	older := sharedDatabaseConfig("wp_", "older", "")
+	elsewhere := strings.Replace(stale, "<?php\n", "<?php\ndefine('DB_HOST', '192.0.2.7');\n", 1)
+	for _, tc := range []struct {
+		name     string
+		installs map[string]string
+		clean    bool
+		want     int
+	}{
+		{"option read", map[string]string{second: current}, true, 0},
+		{"option refused", map[string]string{second: stale}, true, 1},
+		{"option refused, cleanup muted", map[string]string{second: stale}, false, 1},
+		{"no copy answers", map[string]string{first: stale, second: older}, true, 1},
+		{"old copy tried first", map[string]string{first: stale, second: current}, true, 0},
+		{"old copy tried last", map[string]string{first: current, second: stale}, true, 0},
+		{"option gone, old copy refused", map[string]string{first: stale, second: gone}, true, 0},
+		{"other server refused", map[string]string{first: elsewhere, second: current}, true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withDatabaseCoverageInstalls(t, tc.installs, nil)
+			mysqlclient.SetPerAccountQueryForTest(func(_ context.Context, creds mysqlclient.Creds, query string, _ ...any) ([]string, error) {
+				switch {
+				case creds.Password == "stale" || creds.Password == "older":
+					return nil, errors.New("access denied")
+				case creds.Password == "current" && strings.HasPrefix(query, "SELECT option_value"):
+					return []string{sharedDatabaseScript}, nil
+				}
+				return nil, nil
+			})
+			t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
+			withOptionExec(t, func(string, []any) (int64, error) { return 1, nil })
+			f := alert.Finding{
+				Check: "db_options_injection", Message: "WordPress database compromise (account: alice)",
+				Details: "Database: alice_db\nTable prefix: wp_\nOption: widget_text",
+			}
+			got := 0
+			for _, action := range handleMaliciousOption(&config.Config{}, f, tc.clean) {
+				if strings.Contains(action.Message, "could not read option 'widget_text'") {
+					got++
+				}
+			}
+			if got != tc.want {
+				t.Fatalf("option read failures = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}

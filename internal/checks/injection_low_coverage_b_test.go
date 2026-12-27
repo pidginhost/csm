@@ -108,6 +108,20 @@ $table_prefix = 'wp_';
 	}
 }
 
+func TestDBCleanOption_UnreadOption(t *testing.T) {
+	withSiteLogin(t, nil)
+	withMockOS(t, wpConfigFixture(t, "emptyuser", wpConfigBodyFor("emptydb")))
+	mysqlclient.SetPerAccountQueryForTest(func(context.Context, mysqlclient.Creds, string, ...any) ([]string, error) {
+		return nil, context.DeadlineExceeded
+	})
+	t.Cleanup(func() { mysqlclient.SetPerAccountQueryForTest(nil) })
+
+	result := DBCleanOption("emptyuser", "test_option", true)
+	if result.Success || !strings.Contains(result.Message, "Could not read option") {
+		t.Errorf("result = %+v, want a read failure", result)
+	}
+}
+
 func TestDBCleanOption_ContentUnchangedAfterCleaning(t *testing.T) {
 	wpCfg := `<?php
 define( 'DB_NAME', 'unchanged_db' );
@@ -1258,7 +1272,7 @@ func TestDBFindingSites_NotFound(t *testing.T) {
 
 func TestReadOptionValue_InvalidName(t *testing.T) {
 	creds := wpDBCreds{dbName: "db", dbUser: "u", dbPass: "p", dbHost: "localhost"}
-	val := readOptionValue(creds, "wp_", "'; DROP TABLE --")
+	val, _ := readOptionValue(creds, "wp_", "'; DROP TABLE --")
 	if val != "" {
 		t.Errorf("expected empty for invalid name, got %q", val)
 	}
@@ -1271,7 +1285,7 @@ func TestReadOptionValue_EmptyResult(t *testing.T) {
 		},
 	})
 	creds := wpDBCreds{dbName: "db", dbUser: "u", dbPass: "p", dbHost: "localhost"}
-	val := readOptionValue(creds, "wp_", "blogname")
+	val, _ := readOptionValue(creds, "wp_", "blogname")
 	if val != "" {
 		t.Errorf("expected empty, got %q", val)
 	}
