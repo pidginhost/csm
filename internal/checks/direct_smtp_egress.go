@@ -7,6 +7,7 @@ import (
 
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/netutil"
 	"github.com/pidginhost/csm/internal/platform"
 	"github.com/pidginhost/csm/internal/processctx"
 )
@@ -51,8 +52,12 @@ func EvaluateDirectSMTPEgress(cfg *config.Config, in DirectSMTPEgressInput) (ale
 	if !portInList(in.DstPort, cfg.Detection.DirectSMTPEgress.Ports) {
 		return alert.Finding{}, false
 	}
-	if isInfraIP(in.DstIP.String(), cfg.InfraIPs) {
-		return alert.Finding{}, false
+	// Match the BPF relay list. The inbound Cloudflare guard in isInfraIP
+	// does not grant permission to send mail to those addresses.
+	for _, entry := range cfg.InfraIPs {
+		if network := netutil.ParseCIDROrIP(entry); network != nil && network.Contains(in.DstIP) {
+			return alert.Finding{}, false
+		}
 	}
 	if in.MTA.IsMTAUser(in.User, in.UID) || SMTPAllowedUser(cfg, in.User) {
 		return alert.Finding{}, false

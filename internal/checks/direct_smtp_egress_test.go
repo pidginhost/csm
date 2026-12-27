@@ -3,6 +3,7 @@ package checks
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"strings"
 	"testing"
 
@@ -74,6 +75,43 @@ func TestEvaluateDirectSMTPEgressSkipsInfraIPs(t *testing.T) {
 	}
 	if _, ok := EvaluateDirectSMTPEgress(cfg, in); ok {
 		t.Errorf("infra IP must be skipped")
+	}
+}
+
+func TestEvaluateDirectSMTPEgressRelayExemptions(t *testing.T) {
+	cfNetsMu.RLock()
+	prev := cfNets
+	cfNetsMu.RUnlock()
+	t.Cleanup(func() {
+		cfNetsMu.Lock()
+		cfNets = prev
+		cfNetsMu.Unlock()
+	})
+	SetCloudflareNets([]string{"192.0.2.0/24", "2001:db8::/32"})
+	cfg := sampleDirectSMTPCfg()
+	cfg.InfraIPs = []string{" ::ffff:192.0.2.0/121 ", "2001:db8:1::/48", "relay.example.com"}
+	cfg.Firewall = &firewall.FirewallConfig{InfraIPs: []string{"192.0.2.128"}}
+	for _, tc := range []struct {
+		dst  string
+		find bool
+	}{
+		{"192.0.2.127", false},
+		{"::ffff:192.0.2.127", false},
+		{"2001:db8:1::1", false},
+		{"192.0.2.128", true},
+		{"::ffff:192.0.2.128", true},
+		{"2001:db8:2::1", true},
+	} {
+		ip := netip.MustParseAddr(tc.dst).AsSlice()
+		if !IsInfraIP(tc.dst, nil) {
+			t.Fatalf("missing inbound edge protection for %s", tc.dst)
+		}
+		_, found := EvaluateDirectSMTPEgress(cfg, DirectSMTPEgressInput{
+			UID: 1001, User: "alice", DstIP: ip, DstPort: 587, MTA: sampleMTA(),
+		})
+		if found != tc.find {
+			t.Errorf("direct SMTP finding for %s = %v, want %v", tc.dst, found, tc.find)
+		}
 	}
 }
 

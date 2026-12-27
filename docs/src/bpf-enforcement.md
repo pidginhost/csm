@@ -83,7 +83,9 @@ An IPv4-mapped IPv6 address, such as `::ffff:192.0.2.7`, is treated as its IPv4 
 
 The server's own public and private addresses are not exempt. A site whose SMTP host is a name such as `mail.example.com` that resolves to this server is denied, and dry run counts it as a would-be denial. Before you allow live denial, check the direct SMTP findings for the server's own addresses. Then set those sites to `localhost`, or list the address in `infra_ips`. That list also protects the address from blocking and grants it full firewall access.
 
-Hostnames in `infra_ips` and entries only in `firewall.infra_ips` do not count here. List the relay's address. The kernel list is rebuilt from the running configuration at startup and on every reload. A change to `infra_ips` itself needs a CSM restart, because a reload does not accept it.
+Hostnames, entries only in `firewall.infra_ips` and cached Cloudflare ranges do not grant SMTP exemptions. List the relay's address in the top-level `infra_ips`. Restart CSM to change that list. A reload keeps the running list and retries any failed installation.
+
+The [firewall's outbound mail restriction](firewall.md#outbound-mail-restriction) applies separately. If `firewall.smtp_block` is on, a hosted account still needs permission to send to a remote relay even when BPF exempts its address.
 
 ## What it does NOT do
 
