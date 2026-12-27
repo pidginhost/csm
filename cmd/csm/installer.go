@@ -1414,6 +1414,7 @@ function csm_inspect_tokens($tokens, $count, &$facts) {
     // The server sets these, not the visitor.
     $fixed = array('document_root' => 1, 'script_filename' => 1, 'request_time' => 1, 'request_time_float' => 1);
     $evalEnd = 0;
+    $named = $facts['namespace'];
     $more = true;
     $code = array();
     $key = -1;
@@ -1457,10 +1458,16 @@ function csm_inspect_tokens($tokens, $count, &$facts) {
         // Before PHP 8 a leading backslash is a separate token. Keep the
         // wrapper together so nested calls have the same boundaries.
         $n = count($code);
+        if ($n && $code[$n - 1][0] === T_NAMESPACE && $id !== T_NS_SEPARATOR) $named = true;
         if ($id === T_STRING && $n && $code[$n - 1][0] === T_NS_SEPARATOR && isset($pass[strtolower($text)]) &&
-            ($n === 1 || ($code[$n - 2][0] !== T_STRING && $code[$n - 2][0] !== T_NAMESPACE))) {
+            ($n === 1 || ($code[$n - 2][0] !== T_STRING && ($code[$n - 2][0] !== T_NAMESPACE || !$named)))) {
             array_pop($code);
+            if ($n > 1 && $code[$n - 2][0] === T_NAMESPACE) array_pop($code);
             $text = '\\' . $text;
+        } elseif ($id === $relative && !$named && isset($pass[strtolower(substr($text, 10))])) {
+            // Outside a namespace, namespace\name is the global function.
+            $id = $qualified;
+            $text = substr($text, 9);
         }
         $code[] = array($id, $text);
     }
