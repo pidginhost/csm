@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/pidginhost/csm/internal/store"
@@ -356,31 +357,43 @@ func toStoreIPRecord(rec *IPRecord) store.IPRecord {
 	return sr
 }
 
+// eventsPerTransaction bounds how long one write holds up other store writers.
+const eventsPerTransaction = 1000
+
 // appendEvents writes events to the bbolt store (if available) or appends
 // to the JSONL file, rotating if needed.
 func (db *DB) appendEvents(events []Event, batch *eventBatch) {
 	defer batch.finish()
 	if sdb := store.Global(); sdb != nil {
-		for i, ev := range events {
-			batch.beginWrite(1)
-			ts := ev.Timestamp
-			if ts.IsZero() {
-				ts = time.Now()
+		written := 0
+		for chunk := range slices.Chunk(events, eventsPerTransaction) {
+			rows := make([]store.AttackEvent, len(chunk))
+			for i, ev := range chunk {
+				ts := ev.Timestamp
+				if ts.IsZero() {
+					ts = time.Now()
+				}
+				rows[i] = store.AttackEvent{
+					Timestamp:  ts,
+					IP:         ev.IP,
+					AttackType: string(ev.AttackType),
+					CheckName:  ev.CheckName,
+					Severity:   ev.Severity,
+					Account:    ev.Account,
+					Message:    ev.Message,
+				}
 			}
-			se := store.AttackEvent{
-				Timestamp:  ts,
-				IP:         ev.IP,
-				AttackType: string(ev.AttackType),
-				CheckName:  ev.CheckName,
-				Severity:   ev.Severity,
-				Account:    ev.Account,
-				Message:    ev.Message,
+			batch.beginWrite(len(rows))
+			refused, err := sdb.RecordAttackEvents(rows, written)
+			written += len(rows)
+			if err != nil {
+				batch.advance(0, len(rows))
+				fmt.Fprintf(os.Stderr, "attackdb: store %d events: %v\n", len(rows), err)
+				continue
 			}
-			if err := sdb.RecordAttackEvent(se, i); err != nil {
-				batch.advance(0, 1)
+			batch.advance(len(rows)-len(refused), len(refused))
+			for _, err := range refused {
 				fmt.Fprintf(os.Stderr, "attackdb: store event: %v\n", err)
-			} else {
-				batch.advance(1, 0)
 			}
 		}
 		return

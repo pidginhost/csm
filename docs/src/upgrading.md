@@ -256,7 +256,7 @@ csm store compact
 systemctl start csm
 ```
 
-If `systemctl` says CSM is stopped but bbolt still times out, find the process holding `/var/lib/csm/state/csm.db` and stop that process after review. Do not delete `csm.lock`. It is only the daemon instance guard and does not release bbolt's file lock.
+If `systemctl` says CSM is stopped but bbolt still times out, find the process holding `/var/lib/csm/state/csm.db` and stop that process after review. Do not delete `csm.lock`. It keeps the daemon, `csm restore` and `csm store compact` from running at the same time, and it does not release bbolt's file lock.
 
 ### "csm: daemon not running"
 

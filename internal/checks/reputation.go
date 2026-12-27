@@ -459,9 +459,34 @@ func CheckIPReputation(ctx context.Context, cfg *config.Config, scanState *state
 	return findings
 }
 
+// reputationUpstream outlives the cycle: its cache and breaker only work
+// across cycles.
+var reputationUpstream struct {
+	sync.Mutex
+	cfg    threatintel.UpstreamConfig
+	source *threatintel.UpstreamSource
+}
+
+func reputationUpstreamSource(cfg threatintel.UpstreamConfig) *threatintel.UpstreamSource {
+	reputationUpstream.Lock()
+	defer reputationUpstream.Unlock()
+	if reputationUpstream.source == nil || reputationUpstream.cfg != cfg {
+		reputationUpstream.cfg = cfg
+		reputationUpstream.source = threatintel.NewUpstreamSource(cfg)
+	}
+	return reputationUpstream.source
+}
+
+func resetReputationUpstream() {
+	reputationUpstream.Lock()
+	defer reputationUpstream.Unlock()
+	reputationUpstream.source = nil
+}
+
 func newSupplementalThreatAggregator(cfg *config.Config) *threatintel.Aggregator {
 	if !cfg.Reputation.Upstream.Enabled {
 		threatintel.ClearUpstreamMetricsSource()
+		resetReputationUpstream()
 	}
 	if !cfg.Reputation.Rspamd.Enabled && !cfg.Reputation.Upstream.Enabled {
 		return nil
@@ -475,7 +500,7 @@ func newSupplementalThreatAggregator(cfg *config.Config) *threatintel.Aggregator
 		))
 	}
 	if cfg.Reputation.Upstream.Enabled {
-		upstream := threatintel.NewUpstreamSource(threatintel.UpstreamConfig{
+		upstream := reputationUpstreamSource(threatintel.UpstreamConfig{
 			URL:      cfg.Reputation.Upstream.URL,
 			Token:    cfg.Reputation.Upstream.Token,
 			TokenEnv: cfg.Reputation.Upstream.TokenEnv,

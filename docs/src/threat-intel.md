@@ -310,6 +310,8 @@ If the target's key is unset or invalid, CSM starts with the central consumer of
 
 If the service refuses a download, CSM keeps its last verified list and tries again at the next refresh. It logs `central-intel: pull unauthorized; check node enrollment, node clock and reputation.central.auth_target`. Each successful refresh logs `central-intel: refresh complete (version=N)`.
 
+When a signed update does not fit the list CSM holds, for example after the central database was restored from a backup, CSM downloads the full list in the same refresh.
+
 ### Send to a private collector
 
 Use `transport: hmac` with a shared secret. You choose `node_id` and `key_id`; the collector uses them to find the secret. Set the named secret and the optional token in CSM's [environment file](credential-rotation.md#configure-a-systemd-environment-file) and restart CSM. CSM uses the secret as raw string bytes and does not hex-decode it.

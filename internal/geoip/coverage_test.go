@@ -184,6 +184,7 @@ func TestUpdateEditionWithURLUpToDate(t *testing.T) {
 	if err := os.WriteFile(markerPath, []byte("Mon, 11 Apr 2026 00:00:00 GMT"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	writeTestMMDB(t, filepath.Join(dir, "GeoLite2-City.mmdb"))
 	// HEAD returns the same Last-Modified.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Last-Modified", "Mon, 11 Apr 2026 00:00:00 GMT")
@@ -196,6 +197,39 @@ func TestUpdateEditionWithURLUpToDate(t *testing.T) {
 	)
 	if res.Status != "up_to_date" {
 		t.Errorf("matching Last-Modified should yield up_to_date, got status=%q err=%v", res.Status, res.Err)
+	}
+}
+
+func TestUpdateEditionReplacesUnusableDatabase(t *testing.T) {
+	const modified = "Mon, 11 Apr 2026 00:00:00 GMT"
+	for name, installed := range map[string][]byte{"missing": nil, "damaged": []byte("damaged"), "truncated": minimalMMDB[:100]} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "GeoLite2-City.mmdb")
+			if err := os.WriteFile(filepath.Join(dir, ".last-modified-GeoLite2-City"), []byte(modified), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if installed != nil {
+				if err := os.WriteFile(path, installed, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Last-Modified", modified)
+				if r.Method == http.MethodGet {
+					_, _ = w.Write(buildFakeTarGz("GeoLite2-City"))
+				}
+			}))
+			defer srv.Close()
+
+			res := updateEditionWithURL(srv.Client(), dir, "acct", "key", "GeoLite2-City", srv.URL)
+			if res.Status != "updated" || res.Err != nil {
+				t.Fatalf("status=%q err=%v, want the database downloaded again", res.Status, res.Err)
+			}
+			if err := validateMMDB(path); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 

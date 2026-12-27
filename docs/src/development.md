@@ -2866,6 +2866,7 @@ Attack events live in `attacks:events`. The index bucket `attacks:events:ip` sto
 
 - The writer chooses an unused primary key inside the write transaction, because batch counters can repeat for the same timestamp.
 - Primary rows, index entries and the event count are updated atomically, including count-cap pruning.
+- A flush writes up to 1,000 events per transaction. An event that cannot be stored is left out and counted as lost. A failed transaction loses all its events.
 
 Address queries walk the index newest-first and resolve primary rows until the requested limit is met.
 

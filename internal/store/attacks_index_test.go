@@ -207,6 +207,39 @@ func TestRecordAttackEventCollisionPruning(t *testing.T) {
 	assertAttackIndexConsistent(t, db, 1)
 }
 
+func TestRecordAttackEventPrunesUndecodableRow(t *testing.T) {
+	oldCap := maxAttackEvents
+	maxAttackEvents = 2
+	t.Cleanup(func() { maxAttackEvents = oldCap })
+	db := openTestDB(t)
+	ts := time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)
+	event := func(i int) AttackEvent {
+		return AttackEvent{Timestamp: ts.Add(time.Duration(i) * time.Minute), IP: "192.0.2.1"}
+	}
+	for i := range 2 {
+		if err := db.RecordAttackEvent(event(i), 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.bolt.Update(func(tx *bolt.Tx) error {
+		return tx.Bucket([]byte(attackEventsBucketName)).Put([]byte(TimeKey(ts, 0)), []byte("{broken"))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 2; i < 4; i++ {
+		if err := db.RecordAttackEvent(event(i), 0); err != nil {
+			t.Fatalf("RecordAttackEvent[%d]: %v", i, err)
+		}
+	}
+	got := db.QueryAttackEvents("192.0.2.1", 10)
+	if len(got) != 2 || !got[0].Timestamp.Equal(event(3).Timestamp) || !got[1].Timestamp.Equal(event(2).Timestamp) {
+		t.Fatalf("stored events = %+v, want the two newest", got)
+	}
+	if count := db.getCounter("attacks:events:count"); count != 2 {
+		t.Fatalf("event counter = %d, want 2", count)
+	}
+}
+
 func TestRecordAttackEventCollisionRollback(t *testing.T) {
 	db := openTestDB(t)
 	ev := AttackEvent{Timestamp: time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC), IP: "192.0.2.1", Message: "original"}

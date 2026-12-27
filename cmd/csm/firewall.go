@@ -823,7 +823,7 @@ func fwLookup() {
 		if len(countries) == 0 {
 			countries = firewall.LookupIP(dir, ip)
 		}
-		if db := geoip.Open(dir); db != nil {
+		if db := geoip.Open(dir, cfg.GeoIP.Editions...); db != nil {
 			info := db.Lookup(ip)
 			db.Close()
 			if len(countries) == 0 && info.Country != "" {

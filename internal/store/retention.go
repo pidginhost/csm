@@ -75,16 +75,7 @@ func (db *DB) SweepAttackEventsOlderThan(cutoff time.Time) (int, error) {
 		}
 		c := primary.Cursor()
 		for k, v := c.First(); k != nil && string(k) < cutoffKey; k, v = c.First() {
-			// The secondary index is keyed "<ip>/<TimeKey>", so we need
-			// the event's IP to prune it.
-			var ev AttackEvent
-			if err := json.Unmarshal(v, &ev); err == nil && secondary != nil {
-				secKey := []byte(ev.IP + "/" + string(k))
-				if err := secondary.Delete(secKey); err != nil {
-					return err
-				}
-			}
-			if err := c.Delete(); err != nil {
+			if err := deleteAttackEvent(c, secondary, k, v); err != nil {
 				return err
 			}
 			deleted++

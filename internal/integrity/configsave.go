@@ -13,6 +13,8 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/pidginhost/csm/internal/config"
 )
 
@@ -67,6 +69,20 @@ func signAndSavePreserving(path, confDir string, editedBytes []byte, intendedClo
 	}
 	if intendedClone.ConfigDir != confDir {
 		return fmt.Errorf("intendedClone.ConfigDir=%q does not match confDir=%q", intendedClone.ConfigDir, confDir)
+	}
+
+	// Adding the block can change which blank lines the hash skips, so a
+	// missing one has to exist before the bytes are hashed.
+	var top map[string]yaml.Node
+	if err := yaml.Unmarshal(editedBytes, &top); err != nil {
+		return fmt.Errorf("parse edited config: %w", err)
+	}
+	if _, ok := top["integrity"]; !ok {
+		withBlock, err := config.YAMLEdit(editedBytes, []config.YAMLChange{{Path: []string{"integrity"}}})
+		if err != nil {
+			return fmt.Errorf("add integrity block: %w", err)
+		}
+		editedBytes = withBlock
 	}
 
 	// Hash the operator-edited bytes before the integrity scalars are

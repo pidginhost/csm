@@ -452,7 +452,7 @@ suppressions:
   ignore_paths: []                      # glob patterns to skip in file scans; keep empty, an exempt directory is where an attacker hides
   suppress_webmail_alerts: true         # don't alert on webmail logins
   suppress_cpanel_login_alerts: false   # don't alert on cPanel direct logins
-  trusted_countries: ["RO"]             # requires a loaded GeoLite2-City database; download credentials alone do not supply country data
+  trusted_countries: ["RO"]             # requires a loaded GeoIP City or Country database; download credentials alone do not supply country data
 
 # --- Auto-Response ---
 auto_response:
@@ -728,7 +728,7 @@ mcp:
 email_av:
   enabled: false
   clamd_socket: "/var/run/clamd.scan/clamd.sock"  # path to ClamAV daemon socket
-  scan_timeout: "30s"                   # per-attachment scan timeout
+  scan_timeout: "30s"                   # per-attachment scan timeout; must be more than zero
   max_attachment_size: 26214400         # max single attachment size in bytes (25MB)
   max_archive_depth: 1                  # archive levels unpacked (1: attached archives only); a deeper archive counts as not fully scanned
   max_archive_files: 50                 # max files extracted per archive; also caps encrypted member names reported per message

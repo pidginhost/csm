@@ -25,7 +25,7 @@ var (
 	ErrSetSignature = errors.New("reporting: scored-set signature invalid")
 	// ErrSetInvalid means a decoded scored-set was malformed or noncanonical.
 	ErrSetInvalid = errors.New("reporting: scored-set invalid")
-	// ErrSetVersionGap means a diff does not apply onto the cached version.
+	// ErrSetVersionGap means a verified diff does not apply onto the cached set.
 	ErrSetVersionGap = errors.New("reporting: scored-set version gap")
 )
 

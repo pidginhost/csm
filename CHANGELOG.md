@@ -64,6 +64,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - `csm scan` and `csm check` now escape control characters and line breaks in reported text, so a file name cannot alter the terminal output.
 - The GitLab deploy script no longer exposes its access token to other local users while it downloads or saves it. Rotate the token on shared hosts.
 - Challenge pages now refuse oversized form posts, which could fill the temporary disk space of the server.
+- After a restart, new findings from a returning source join its most recent open incident again, so repeat blocks keep getting longer.
 
 ### Fixed
 
@@ -158,6 +159,23 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - The incident timeline search no longer lists events of other addresses or accounts whose name starts the same way.
 - With verified crawlers enabled, a slow DNS resolver no longer delays or fails requests from visitors who have no challenge pending.
 - CSM now retries and reports when it cannot give the web server its challenge list, so visitors are no longer silently left unchallenged.
+- Bulk-closing incidents now resets their block history, so a reopened incident starts again with the shortest block.
+- Adding, deleting or importing a suppression rule now fails with an error when the saved rules cannot be read, and leaves them untouched.
+- Restore, compaction and daemon starts that happen at the same moment can no longer change the state database together.
+- CSM's own MySQL checks keep working after the MySQL root password changes, without a daemon restart.
+- A shared threat-intel server now gets one lookup per address within the cache time, and CSM pauses lookups while that server is failing.
+- A damaged entry in the attack history no longer stops CSM from saving new attack events.
+- One damaged sending history no longer stops CSM from removing expired sending history and mailbox evidence for all other mailboxes.
+- CSM saves large bursts of attack events in groups, so a flood no longer slows the state database or delays a restart.
+- A mail attachment scan timeout of zero or less no longer turns scanning off. CSM uses 30 seconds instead and warns about the setting.
+- GeoIP credentials can now be saved in Settings before the databases exist. The save warns about missing databases instead of refusing.
+- Settings pages can now save values whose section is missing from the config file, such as GeoIP, Cloudflare or central reputation.
+- `csm rehash`, reloads and Settings saves now work on a config file that has no integrity section.
+- Saving a setting no longer removes the comment beside it, or the comments on list entries you keep.
+- Settings can now clear a list written without indentation and edit a list that spans several lines.
+- GeoIP updates now download a database again when its file is missing or damaged, instead of reporting it up to date.
+- Address lookups, login alerts and trusted countries now use paid GeoIP databases, and databases CSM cannot read are no longer offered.
+- The central address list recovers by itself after the central database is restored from a backup, without a CSM restart.
 
 ## [4.24.0] - 2026-12-26
 

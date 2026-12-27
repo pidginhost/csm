@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"net"
@@ -592,19 +593,25 @@ func pruneSenderHistory(now time.Time) {
 		return
 	}
 	oldest, oldestCountry := senderHistoryCutoffs(now)
-	if err := db.PruneSenderProfiles(oldest, oldestCountry); err != nil {
+	// A damaged row stays damaged, so it must not make the pass due again.
+	profilesErr := db.PruneSenderProfiles(oldest, oldestCountry)
+	if profilesErr != nil {
 		fmt.Fprintf(os.Stderr, "[%s] Warning: failed to expire sender history: %v\n",
-			now.Format("2006-01-02 15:04:05"), err)
-		return
+			now.Format("2006-01-02 15:04:05"), profilesErr)
 	}
-	senderHistoryPrune.db, senderHistoryPrune.day = db, ""
-	senderHistoryPrune.oldest, senderHistoryPrune.oldestCountry = oldest, oldestCountry
-	if err := pruneMailboxEvidence(db, now); err != nil {
+	profilesDone := profilesErr == nil || errors.Is(profilesErr, store.ErrDamagedRow)
+	if profilesDone {
+		senderHistoryPrune.db, senderHistoryPrune.day = db, ""
+		senderHistoryPrune.oldest, senderHistoryPrune.oldestCountry = oldest, oldestCountry
+	}
+	evidenceErr := pruneMailboxEvidence(db, now)
+	if evidenceErr != nil {
 		fmt.Fprintf(os.Stderr, "[%s] Warning: failed to expire mailbox evidence: %v\n",
-			now.Format("2006-01-02 15:04:05"), err)
-		return
+			now.Format("2006-01-02 15:04:05"), evidenceErr)
 	}
-	senderHistoryPrune.day = today
+	if profilesDone && (evidenceErr == nil || errors.Is(evidenceErr, store.ErrDamagedRow)) {
+		senderHistoryPrune.day = today
+	}
 }
 
 func (w *senderWindow) observeSource(now time.Time, ip, country string) {

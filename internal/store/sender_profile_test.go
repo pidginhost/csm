@@ -2,9 +2,12 @@ package store
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"testing"
+
+	bolt "go.etcd.io/bbolt"
 )
 
 func TestSenderProfile_RollbackReadsDailyHistory(t *testing.T) {
@@ -206,5 +209,26 @@ func TestSenderProfile_ForgetKeepsOnlyActivity(t *testing.T) {
 	}
 	if !reflect.DeepEqual(p, want) {
 		t.Fatalf("Forget(2026-03-05) = %+v, want %+v", p, want)
+	}
+}
+
+func TestSenderProfile_PruneIsolatesDamagedRow(t *testing.T) {
+	db := openTestDB(t)
+	if err := db.SetSenderProfile("z@example.com", SenderProfile{Days: map[string]*SenderDay{"2026-01-01": {Sends: 1}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.bolt.Update(func(tx *bolt.Tx) error {
+		return tx.Bucket([]byte(senderProfileBucket)).Put([]byte("a@example.com"), []byte("{"))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.PruneSenderProfiles("2026-01-02", "2026-01-02"); !errors.Is(err, ErrDamagedRow) {
+		t.Fatalf("prune error = %v, want ErrDamagedRow", err)
+	}
+	if p, err := db.GetSenderProfile("z@example.com"); err != nil || p.Days != nil {
+		t.Fatalf("expired profile survived beside a damaged one: %+v, %v", p, err)
+	}
+	if _, err := db.GetSenderProfile("a@example.com"); err == nil {
+		t.Fatal("prune replaced unreadable history with a fresh baseline")
 	}
 }

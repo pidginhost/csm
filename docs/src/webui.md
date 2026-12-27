@@ -96,6 +96,12 @@ The editor is searchable and groups large sections. It shows field-level validat
 
 Commands, file paths, sockets and environment variable names are shown read-only and change only in `csm.yaml`. Changing the rspamd or upstream address requires entering its credential again.
 
+A save edits only the values you changed in `csm.yaml`:
+
+- A section missing from the file is added.
+- Comments beside a changed value stay. In a list, comments on the entries you keep stay, and comments on removed entries go.
+- When the file is written in a way CSM cannot edit without touching other settings, the save fails and the file stays as it was.
+
 ## Findings and History
 
 The Findings page lists active findings. It has:

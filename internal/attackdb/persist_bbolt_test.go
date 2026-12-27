@@ -4,6 +4,8 @@ import (
 	"testing"
 	"time"
 
+	bolt "go.etcd.io/bbolt"
+
 	"github.com/pidginhost/csm/internal/store"
 )
 
@@ -110,6 +112,38 @@ func TestAppendEventsViaBbolt(t *testing.T) {
 	stored := sdb.ReadAllAttackEvents()
 	if len(stored) != 1 {
 		t.Errorf("stored %d events, want 1", len(stored))
+	}
+}
+
+func TestAppendEventsSharesTransactions(t *testing.T) {
+	_, cleanup := setupBboltStore(t)
+	defer cleanup()
+	const n = 1500
+	events := make([]Event, n)
+	for i := range events {
+		events[i] = Event{IP: "203.0.113.5", AttackType: AttackBruteForce, Timestamp: time.Now()}
+	}
+	newTestDB(t).appendEvents(events, nil)
+	if got := len(store.Global().ReadAllAttackEvents()); got != n {
+		t.Fatalf("stored %d events, want %d", got, n)
+	}
+
+	if err := store.Global().Close(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := bolt.Open(store.Global().Path(), 0o600, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = raw.Close() }()
+	if err := raw.View(func(tx *bolt.Tx) error {
+		// Bolt numbers transactions, so this bounds the synced writes.
+		if tx.ID() > 100 {
+			t.Errorf("%d events took %d transactions", n, tx.ID())
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -133,7 +133,9 @@ func (p *Puller) Refresh(ctx context.Context, current ScoredSnapshot) (ScoredSna
 		}
 		next, err := ApplyDiff(current, vd)
 		if err != nil {
-			return current, false, err // version gap: caller retries full
+			// The diff is signed and well formed, so the cache is what does not
+			// fit it, also at an equal version. The caller retries full.
+			return current, false, ErrSetVersionGap
 		}
 		return next, true, nil
 	default: // "snapshot" or unset

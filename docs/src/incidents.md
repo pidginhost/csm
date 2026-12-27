@@ -79,7 +79,7 @@ The threshold suppresses one-shot scanner noise, such as a single modsec deny fr
 
 The correlation window, which this page also calls the merge window, is 15 minutes. Findings for the same key that arrive outside the window normally start a new incident. An active incident with a pending or previous block keeps its escalation history across quiet periods. The window is a named constant in the code and has no config key.
 
-The stored incident includes the full correlation key, including the process PID/UID and the remote IP when those are the only available dimensions. Active incidents therefore keep merging after a daemon restart.
+The stored incident includes the full correlation key, including the process PID/UID and the remote IP when those are the only available dimensions. Active incidents therefore keep merging after a daemon restart. When several open incidents share a key, new findings join the most recently updated one.
 
 ### Severity policy
 
@@ -235,7 +235,7 @@ Once `spray_suppression.dry_run` is false, setting `block_at_severity` hands the
 
 To latch an incident is to record that its block request is settled. For a live block, later findings wait until the actual block expires.
 
-For both spray and generic incidents, a queued block counts once when it covers the requested duration and matches the evidence from a pending request. A delayed result can still count after a retry or restart. Closing the incident or recording an operator block clears pending requests.
+For both spray and generic incidents, a queued block counts once when it covers the requested duration and matches the evidence from a pending request. A delayed result can still count after a retry or restart. Closing the incident, alone or in bulk, or recording an operator block clears pending requests and resets the escalation history.
 
 | Case | What CSM does |
 |------|---------------|

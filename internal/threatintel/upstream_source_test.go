@@ -371,3 +371,36 @@ func TestUpstreamSource_TracksBackendFailures(t *testing.T) {
 		t.Errorf("backend failures = %d, want 1", fails)
 	}
 }
+
+type probeTransport func(*http.Request) (*http.Response, error)
+
+func (f probeTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// A source lives as long as the daemon, so a probe that dies must not leave
+// the breaker half-open for good.
+func TestUpstreamSource_PanickedProbeDoesNotHoldTheBreaker(t *testing.T) {
+	src := NewUpstreamSource(UpstreamConfig{URL: "https://example.test"})
+	src.breakerTrip = 1
+	src.breakerCooldown = time.Nanosecond
+	calls, dead := 0, false
+	src.client.Transport = probeTransport(func(*http.Request) (*http.Response, error) {
+		calls++
+		if dead {
+			panic("probe died")
+		}
+		return nil, fmt.Errorf("refused")
+	})
+	score := func() {
+		defer func() { _ = recover() }()
+		time.Sleep(time.Millisecond)
+		_, _ = src.Score(context.Background(), "192.0.2.1")
+	}
+	score()
+	dead = true
+	score()
+	dead = false
+	score()
+	if calls != 3 {
+		t.Fatalf("%d calls reached the upstream, want 3", calls)
+	}
+}

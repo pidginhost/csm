@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/config"
+	"github.com/pidginhost/csm/internal/geoip"
 	"github.com/pidginhost/csm/internal/integrity"
 	"gopkg.in/yaml.v3"
 )
@@ -830,6 +831,8 @@ func resolvedOptionsForField(field *SettingsField) []string {
 		return disabledCheckValidationOptions()
 	case "geoip_editions":
 		applyGeoIPEditionOptions(tmp)
+		// A saved list may still name an edition the page no longer offers.
+		tmp.Options = append(tmp.Options, geoip.UnreadEditions...)
 	}
 	if len(tmp.Options) > 0 {
 		return tmp.Options

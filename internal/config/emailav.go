@@ -33,17 +33,18 @@ const (
 	MinWorkerMemoryLimit     = 128 << 20
 )
 
-// ScanTimeoutDuration parses the ScanTimeout string as a time.Duration.
+// ScanTimeoutDuration parses the ScanTimeout string as a time.Duration. A
+// timeout that has already passed would fail every scan, so an unusable value
+// gets the default.
 func (c *EmailAVConfig) ScanTimeoutDuration() time.Duration {
-	if c.ScanTimeout == "" {
-		return 30 * time.Second
-	}
 	d, err := time.ParseDuration(c.ScanTimeout)
-	if err != nil {
-		return 30 * time.Second
+	if err != nil || d <= 0 {
+		return defaultScanTimeout
 	}
 	return d
 }
+
+const defaultScanTimeout = 30 * time.Second
 
 // DefaultClamdSocket is the socket assumed when the operator sets none. It is
 // RHEL's clamd-scan path; other packagings put it elsewhere, which is what

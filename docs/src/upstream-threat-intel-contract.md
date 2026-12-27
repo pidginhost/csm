@@ -62,6 +62,8 @@ CSM caches each (ip, score) pair locally for `cache_ttl_min` minutes (default 15
 
 The local cache is capped at 10,000 IPs. When the cap is reached, CSM prunes expired entries first. It then removes the entry with the nearest expiry time until the cache is back under the cap.
 
+The cache and the failure count below last until the daemon restarts or the `reputation.upstream` settings change.
+
 ## Repeated upstream failures
 
 After repeated upstream failures, CSM opens a short circuit breaker and temporarily treats the source as "no signal".
