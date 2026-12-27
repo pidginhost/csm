@@ -20,6 +20,7 @@ func TestFirewallDeadmanRetriesFailedRestore(t *testing.T) {
 		{"deadline passes", func() []byte { return newFirewallConfirmMarker(time.Now().Add(20 * time.Millisecond)) }},
 		{"expired during restart", func() []byte { return newFirewallConfirmMarker(time.Now().Add(-time.Minute)) }},
 		{"corrupt marker", func() []byte { return []byte("not-a-deadline") }},
+		{"empty marker", func() []byte { return []byte{} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d, confirmFile, rollbackFile, _, _ := setupFirewallDeadmanState(t)

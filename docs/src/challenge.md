@@ -430,7 +430,7 @@ That matters because Apache and LSWS validate the map at config-parse time and N
 
 CSM rewrites the Nginx include on challenge-list changes and reloads Nginx only when the file content changes.
 
-If CSM cannot write a map, for example on a full disk, or Nginx cannot reload it, listed visitors may not see the challenge. CSM logs the failure and retries every minute. Until a retry succeeds, `csm doctor` fails its `challenge maps` check and `automation.challenge_map_error` in `csm status --json` carries the reason. Timeout blocks still apply during that time.
+If CSM cannot write a map, for example on a full disk, or Nginx cannot reload it, listed visitors may not see the challenge. CSM logs the failure and retries every minute. The challenge gate keeps checking visitors while the maps are written. Until a retry succeeds, `csm doctor` fails its `challenge maps` check and `automation.challenge_map_error` in `csm status --json` carries the reason. Timeout blocks still apply during that time.
 
 ### Peer log commands
 

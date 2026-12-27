@@ -151,6 +151,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Renaming a large directory outside every site, such as a backup rotation, no longer raises a high alert about an unfinished directory check.
 - Delayed mail that stays queued for hours no longer raises a PHP relay alert or gets frozen when Exim updates its queue file.
 - When a timed firewall settings rollback cannot restore the previous config, CSM now retries until it succeeds instead of leaving the unconfirmed settings live.
+- A failed confirmation of firewall settings in the Web UI now leaves the rollback timer running.
 - When the restart after a firewall settings rollback fails, CSM now retries it instead of running with the unconfirmed settings.
 - A failed `csm firewall apply-confirmed` rollback now raises a Critical finding and is retried until it succeeds or you confirm.
 - After a power loss or hard reset during `csm firewall apply-confirmed`, CSM still rolls the change back and keeps the saved blocks and allows.

@@ -318,6 +318,14 @@ func applyFirewallDeadmanPrepared(confirmFile, rollbackFile, legacyRollbackFile 
 	if err := rejectPendingFirewallConfirmation(confirmFile); err != nil {
 		return err
 	}
+	// Persist the firewall directory itself and any earlier marker removal
+	// before replacing snapshots that a power loss could still expose.
+	dir := filepath.Dir(rollbackFile)
+	for _, path := range []string{filepath.Dir(dir), dir} {
+		if err := syncFirewallStateDir(path); err != nil {
+			return fmt.Errorf("syncing firewall rollback directory: %w", err)
+		}
+	}
 	firewallDeadmanConfigErr = nil
 	firewallDeadmanRestoreErr = nil
 	// Preparation can swap engine configuration; it shares the window hold.
@@ -359,9 +367,10 @@ func applyFirewallDeadmanPrepared(confirmFile, rollbackFile, legacyRollbackFile 
 	deadline := time.Now().Add(window)
 	marker := newFirewallConfirmMarker(deadline)
 	if err := atomicio.AtomicWrite(confirmFile, 0600, marker); err != nil {
-		_ = removeFirewallRollbackFiles(confirmFile, rollbackFile)
-		restorePrepared()
-		return fmt.Errorf("writing confirm marker: %w", err)
+		// The rename may have succeeded before the directory sync failed.
+		runFirewallDeadmanOnRollbackLocked()
+		cleanupErr := settleFirewallDeadmanLocked(confirmFile, rollbackFile, legacyRollbackFile)
+		return fmt.Errorf("writing confirm marker: %w", errors.Join(err, cleanupErr))
 	}
 
 	if err := apply(); err != nil {
@@ -374,11 +383,10 @@ func applyFirewallDeadmanPrepared(confirmFile, rollbackFile, legacyRollbackFile 
 			armFirewallDeadman(confirmFile, rollbackFile, marker, time.Until(deadline))
 			return fmt.Errorf("applying ruleset: %w; rollback restore failed: %v", err, restoreErr)
 		}
-		if cleanupErr := removeFirewallRollbackFiles(confirmFile, rollbackFile); cleanupErr != nil {
-			restorePrepared()
-			return fmt.Errorf("applying ruleset: %w; %v", err, cleanupErr)
+		runFirewallDeadmanOnRollbackLocked()
+		if cleanupErr := settleFirewallDeadmanLocked(confirmFile, rollbackFile, legacyRollbackFile); cleanupErr != nil {
+			return fmt.Errorf("applying ruleset: %w; %w", err, cleanupErr)
 		}
-		restorePrepared()
 		return fmt.Errorf("applying ruleset: %w; previous ruleset restored", err)
 	}
 
@@ -398,7 +406,7 @@ func rejectPendingFirewallConfirmation(confirmFile string) error {
 	case err != nil:
 		return fmt.Errorf("checking confirm marker: %w", err)
 	}
-	if deadline, parseErr := parseFirewallConfirmDeadline(marker); parseErr == nil && len(marker) > 0 && bytes.Equal(firewallDeadmanArmed, marker) && firewallDeadmanConfigErr == nil && firewallDeadmanRestoreErr == nil {
+	if deadline, parseErr := parseFirewallConfirmDeadline(marker); parseErr == nil && firewallDeadmanArmed != nil && bytes.Equal(firewallDeadmanArmed, marker) && firewallDeadmanConfigErr == nil && firewallDeadmanRestoreErr == nil {
 		return fmt.Errorf("firewall confirmation already pending; run `csm firewall confirm` to keep the change, or wait for its rollback at %s, before applying another ruleset", deadline.UTC().Format(time.RFC3339))
 	}
 	return fmt.Errorf("firewall confirmation already pending; inspect the firewall, then run `csm firewall confirm` to accept the current state")
@@ -419,7 +427,7 @@ func firewallConfirmationStatus(statePath string) *health.FirewallConfirmation {
 	}
 	w := &health.FirewallConfirmation{}
 	w.Deadline, _ = parseFirewallConfirmDeadline(marker)
-	armed := len(marker) > 0 && bytes.Equal(firewallDeadmanArmed, marker)
+	armed := firewallDeadmanArmed != nil && bytes.Equal(firewallDeadmanArmed, marker)
 	switch {
 	case armed && firewallDeadmanRestoreErr != nil:
 		w.Error = "its rollback failed and CSM keeps retrying it: " + firewallDeadmanRestoreErr.Error()
@@ -609,7 +617,7 @@ func armFirewallDeadman(confirmFile, rollbackFile string, marker []byte, wait ti
 func fireFirewallDeadman(confirmFile, rollbackFile string, marker []byte) (again bool) {
 	firewallDeadmanMu.Lock()
 	defer firewallDeadmanMu.Unlock()
-	if !bytes.Equal(firewallDeadmanArmed, marker) {
+	if firewallDeadmanArmed == nil || !bytes.Equal(firewallDeadmanArmed, marker) {
 		return false
 	}
 	if err := attemptFirewallRollbackLocked(confirmFile, rollbackFile, marker); err != nil {

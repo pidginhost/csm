@@ -29,7 +29,7 @@ func redactCommandLine(s string, depth int) string {
 	if s == "" {
 		return s
 	}
-	display, tokens := splitTokens(s)
+	display, tokens, _ := splitTokens(s)
 	if redactTokens(tokens, depth) {
 		var b strings.Builder
 		b.Grow(len(display))
@@ -37,6 +37,13 @@ func redactCommandLine(s string, depth int) string {
 		for _, tok := range tokens {
 			b.WriteString(display[last:tok.start])
 			b.WriteString(tok.text)
+			// A masked value may have included the closing quote. Leaving
+			// it open would absorb later arguments on the next pass.
+			if !tok.argv && tok.text != display[tok.start:tok.end] && strings.ContainsAny(tok.text, "'\"") {
+				if _, _, quote := splitTokens(tok.text); quote != 0 {
+					b.WriteByte(quote)
+				}
+			}
 			last = tok.end
 		}
 		b.WriteString(display[last:])
@@ -142,6 +149,14 @@ func redactTokens(tokens []cmdToken, depth int) bool {
 			continue
 		}
 
+		if curlAt >= 0 && i > curlAt && len(text) > 2 && (strings.HasPrefix(text, "-u") || strings.HasPrefix(text, "-U")) {
+			if pair, ok := redactPair(text[2:]); ok {
+				tok.text = text[:2] + pair
+				changed = true
+				continue
+			}
+		}
+
 		// curl reads a cookie file when -b has no name=value pair.
 		if curlAt >= 0 && i > curlAt && strings.HasPrefix(text, "-b") {
 			switch {
@@ -155,7 +170,7 @@ func redactTokens(tokens []cmdToken, depth int) bool {
 			}
 		}
 
-		if mysqlAt >= 0 && i > mysqlAt && len(text) > 2 && strings.HasPrefix(text, "-p") && text[2] != '-' {
+		if mysqlAt >= 0 && i > mysqlAt && len(text) > 2 && strings.HasPrefix(text, "-p") {
 			tok.text = "-p" + Token
 			changed = true
 			continue
@@ -163,7 +178,7 @@ func redactTokens(tokens []cmdToken, depth int) bool {
 		if sshpassAt >= 0 && i == sshpassAt {
 			sshpassPending = true
 		}
-		if sshpassPending && i > sshpassAt && len(text) > 2 && strings.HasPrefix(text, "-p") && text[2] != '-' {
+		if sshpassPending && i > sshpassAt && len(text) > 2 && strings.HasPrefix(text, "-p") {
 			sshpassPending = false
 			tok.text = "-p" + Token
 			changed = true
@@ -188,16 +203,16 @@ func redactTokens(tokens []cmdToken, depth int) bool {
 			redactNextPair = true
 			continue
 		}
-		hasURL := strings.Contains(text, "://")
-		// An assignment can contain a URL as its value. An equals sign
-		// inside the URL itself must never make its authority a secret key.
-		eq := strings.IndexByte(text, '=')
-		if !hasURL || (eq >= 0 && eq < strings.Index(text, "://")) {
-			if r, ok := redactAssignments(text); ok {
-				tok.text = r
-				changed = true
-				continue
-			}
+		// An environment value can contain spaces, ampersands or a URL.
+		// Protect it as a unit. A command string containing an assignment
+		// later on must still be inspected for earlier credentials.
+		form := curlAt >= 0 && i > curlAt && isFormFlag(tokens[i-1].text)
+		if key, value, ok := strings.Cut(text, "="); !form && ok && value != "" &&
+			!strings.ContainsAny(key, " \t\n\r\v\f:/?&") && sensitiveKey(key) &&
+			(tok.argv || strings.ToUpper(key) == key || strings.Contains(value, "://") || isQuote(value[0])) {
+			tok.text = key + "=" + Token
+			changed = changed || tok.text != text
+			continue
 		}
 		if !tok.argv && len(text) > 2 && isQuote(text[0]) && text[len(text)-1] == text[0] && i > 0 {
 			prev := tokens[i-1].text
@@ -215,19 +230,24 @@ func redactTokens(tokens []cmdToken, depth int) bool {
 				changed = true
 			}
 		}
-		if tok.argv && strings.ContainsAny(text, " \t\n\r\v\f") {
+		if tok.argv && !form && strings.ContainsAny(text, " \t\n\r\v\f") {
 			if r := redactCommandLine(text, depth+1); r != text {
 				tok.text = r
 				changed = true
 				continue
 			}
 		}
-		if hasURL {
+		if scheme := strings.Index(text, "://"); scheme >= 0 {
+			// A form value may itself be a URL. Protect its authority
+			// before inspecting other fields in the same argument.
+			assignment := strings.Contains(text[:scheme], "=")
 			if r := redactURLToken(text); r != text {
-				tok.text = r
+				tok.text, text = r, r
 				changed = true
 			}
-			continue
+			if !assignment {
+				continue
+			}
 		}
 		if r, ok := redactAssignments(text); ok {
 			tok.text = r
@@ -243,7 +263,7 @@ type cmdToken struct {
 	argv       bool
 }
 
-func splitTokens(s string) (string, []cmdToken) {
+func splitTokens(s string) (string, []cmdToken, byte) {
 	if strings.IndexByte(s, 0) >= 0 {
 		for strings.HasSuffix(s, "\x00") {
 			s = strings.TrimSuffix(s, "\x00")
@@ -266,7 +286,7 @@ func splitTokens(s string) (string, []cmdToken) {
 			}
 			start = end + 1
 		}
-		return display, tokens
+		return display, tokens, 0
 	}
 
 	var tokens []cmdToken
@@ -313,7 +333,7 @@ func splitTokens(s string) (string, []cmdToken) {
 	if start >= 0 {
 		tokens = append(tokens, cmdToken{start: start, end: len(s), text: s[start:]})
 	}
-	return s, tokens
+	return s, tokens, quote
 }
 
 var mysqlFamily = map[string]bool{
@@ -502,6 +522,14 @@ func isBlank(c byte) bool {
 
 func isQuote(c byte) bool { return c == '\'' || c == '"' }
 
+func isFormFlag(flag string) bool {
+	switch flag {
+	case "-d", "--data", "--data-raw", "--data-binary":
+		return true
+	}
+	return false
+}
+
 func isAlnum(c byte) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 }
@@ -515,6 +543,9 @@ var separatedPairFlags = map[string]bool{
 // form-encoded token (a=1&b=2) segment by segment so the other fields
 // survive. An empty value is left alone.
 func redactAssignments(text string) (string, bool) {
+	if !strings.Contains(text, "=") {
+		return text, false
+	}
 	segments := strings.Split(text, "&")
 	changed := false
 	for i, seg := range segments {
@@ -556,7 +587,7 @@ func pairKey(key string) bool {
 // redactPair masks the password half of user:password or user%password.
 func redactPair(v string) (string, bool) {
 	sep := strings.IndexAny(v, ":%")
-	if sep <= 0 || sep == len(v)-1 {
+	if sep < 0 || sep == len(v)-1 {
 		return v, false
 	}
 	return v[:sep+1] + Token, true
