@@ -144,11 +144,19 @@ except Exception:
 CSM_PY_VERIFY
 }
 
+pkg_download() {
+    local url="$1"
+    local output="$2"
+    # A dropped transfer can still report status 200.
+    curl -sS -w '%{http_code}' -L -o "$output" "$url" ||
+        die "Download from github.com failed. Check DNS and the network, then try again."
+}
+
 verify_signature() {
     local file="$1" sig_url="$2" release_version="${3:-}"
     local sig_file="${file}.sig"
     local sig_http
-    sig_http=$(curl -sS -w '%{http_code}' -L -o "$sig_file" "$sig_url")
+    sig_http=$(pkg_download "$sig_url" "$sig_file")
     if [[ "$sig_http" = "404" ]] && [[ "$CSM_REQUIRE_SIGNATURES" != "1" ]]; then
         rm -f "$sig_file"
         if missing_signature_allowed "$release_version"; then
@@ -228,13 +236,13 @@ download_package() {
     echo "Downloading ${ARTIFACT_NAME} (version: ${version})..." >&2
 
     local http_code
-    http_code=$(curl -sS -w '%{http_code}' -L -o "${tmpdir}/${ARTIFACT_NAME}" "$(get_download_url "$ARTIFACT_NAME" "$version")")
+    http_code=$(pkg_download "$(get_download_url "$ARTIFACT_NAME" "$version")" "${tmpdir}/${ARTIFACT_NAME}")
     if [[ "$http_code" != "200" ]]; then
         rm -rf "$tmpdir"
         die "Binary download failed (HTTP ${http_code}). Check https://github.com/${GITHUB_REPO}/releases"
     fi
 
-    http_code=$(curl -sS -w '%{http_code}' -L -o "${tmpdir}/${ARTIFACT_NAME}.sha256" "$(get_download_url "${ARTIFACT_NAME}.sha256" "$version")")
+    http_code=$(pkg_download "$(get_download_url "${ARTIFACT_NAME}.sha256" "$version")" "${tmpdir}/${ARTIFACT_NAME}.sha256")
     if [[ "$http_code" != "200" ]]; then
         rm -rf "$tmpdir"
         die "Checksum download failed (HTTP ${http_code})."
@@ -323,11 +331,9 @@ download_and_stage_assets() {
 
     release_version=$("${tmpdir}/${ARTIFACT_NAME}" version | awk '{print $2}')
 
-    code=$(curl -sS -w '%{http_code}' -L -o "$archive" \
-        "$(get_download_url "csm-assets.tar.gz" "$version")")
+    code=$(pkg_download "$(get_download_url "csm-assets.tar.gz" "$version")" "$archive")
     [[ "$code" = "200" ]] || die "Assets download failed (HTTP ${code})"
-    code=$(curl -sS -w '%{http_code}' -L -o "$checksum" \
-        "$(get_download_url "csm-assets.tar.gz.sha256" "$version")")
+    code=$(pkg_download "$(get_download_url "csm-assets.tar.gz.sha256" "$version")" "$checksum")
     if [[ "$code" = "200" ]]; then
         verify_checksum "$archive" "$checksum"
     elif [[ "$code" = "404" ]] && [[ "$CSM_REQUIRE_SIGNATURES" != "1" ]] && missing_assets_checksum_allowed "$release_version"; then
@@ -701,10 +707,10 @@ do_check() {
     local tmpdir
     mkdir -p "$INSTALL_DIR"
     tmpdir=$(mktemp -d -p "$INSTALL_DIR")
+    trap "rm -rf \"${tmpdir}\"" EXIT
 
     local http_code
-    http_code=$(curl -sS -w '%{http_code}' -L -o "${tmpdir}/latest.sha256" \
-        "$(get_download_url "${ARTIFACT_NAME}.sha256" "latest")")
+    http_code=$(pkg_download "$(get_download_url "${ARTIFACT_NAME}.sha256" "latest")" "${tmpdir}/latest.sha256")
 
     if [[ "$http_code" = "200" ]]; then
         local remote_hash local_hash
@@ -718,8 +724,6 @@ do_check() {
     else
         echo "Could not fetch latest checksum (HTTP ${http_code})."
     fi
-
-    rm -rf "$tmpdir"
 }
 
 # --- Main ---

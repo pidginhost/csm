@@ -24,7 +24,7 @@ const maxDeployScriptBytes = 1 << 20
 // Store digests so the internal deploy script stays out of distributed binaries.
 func deployScriptStatus(path, resolved string, data []byte) string {
 	switch fmt.Sprintf("%x", sha256.Sum256(data)) {
-	case "4a6f56ab0e6a61c2f14fc540cc80661623de1166d2f98b89a8c81cb02afa697d", // deploy.sh
+	case "f9bdc271efe192421edd32816f7b60436d05bd458e4ba4f01ed0fbb69680ffe7", // deploy.sh
 		"0b2bad3998530f10509f42d68def57f8e9e8b4776d0d4fdecfd7f3e3cf0e747f": // deploy-gitlab.sh
 		return "ok"
 	}
