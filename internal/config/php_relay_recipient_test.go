@@ -75,8 +75,13 @@ func TestPHPRelayRecipientSettingsPreserveIntegersAndDefaults(t *testing.T) {
 					t.Fatalf("layered=%t: %v", layered, err)
 				}
 				pr := cfg.EmailProtection.PHPRelay
-				if pr.IPRecipientSpread != tc.spread || pr.IPRecipientWindowHours != tc.window {
-					t.Fatalf("layered=%t: spread/window = %d/%d, want %d/%d", layered, pr.IPRecipientSpread, pr.IPRecipientWindowHours, tc.spread, tc.window)
+				spread, window := tc.spread, tc.window
+				if layered && tc.body == "" {
+					// An empty drop-in section leaves the main file's values alone.
+					spread, window = 9, 48
+				}
+				if pr.IPRecipientSpread != spread || pr.IPRecipientWindowHours != window {
+					t.Fatalf("layered=%t: spread/window = %d/%d, want %d/%d", layered, pr.IPRecipientSpread, pr.IPRecipientWindowHours, spread, window)
 				}
 				for _, field := range []string{"ip_recipient_spread", "ip_recipient_window_hours"} {
 					if hasErrorOnField(Validate(cfg), "email_protection.php_relay."+field) {

@@ -264,6 +264,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 - Undo in the Web UI now names each address the firewall refused to change, instead of reporting success.
 - Applying ModSecurity changes keeps other administrators' changes and rejects empty requests.
 - The Settings page now refuses numbers outside a field's limits and names the field. Clearing a field that has a default no longer fails.
+- An empty section or comment-only file in `conf.d` no longer resets settings from `csm.yaml`; write `null` to clear a list there.
 - Settings now warns when a drop-in file keeps a saved change from taking effect, instead of reporting it as applied.
 - The Rules page and the state export now report suppression rules that cannot be read, instead of showing none.
 - Settings and Verified Bots keep your edits when a save is refused because the configuration changed, and say what to do next.
