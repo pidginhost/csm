@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"net"
 	"net/netip"
 	"slices"
 	"testing"
@@ -8,6 +9,7 @@ import (
 	"github.com/pidginhost/csm/internal/alert"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/firewall"
+	"github.com/pidginhost/csm/internal/threatintel"
 )
 
 // An automatic range block must spare the proxies and CDN edges that the
@@ -110,5 +112,24 @@ func TestCollapseASNCrawlCIDRsAroundProxies(t *testing.T) {
 				t.Fatalf("crawl targets with spare slots = %v, want %v", got, want)
 			}
 		})
+	}
+}
+
+// A second exemption must never put a verified crawler back in the
+// suggested subnets, even when there is room left under the cap.
+func TestCollapseASNCrawlExcludesBotWithDOSExemption(t *testing.T) {
+	previous := threatintel.FetchedRangesSnapshot()
+	t.Cleanup(func() { threatintel.PublishFetchedRanges(previous) })
+	_, bot, err := net.ParseCIDR("192.0.2.16/28")
+	if err != nil {
+		t.Fatal(err)
+	}
+	threatintel.PublishFetchedRanges(map[string][]*net.IPNet{"crawler": {bot}})
+	cfg := configWithASNCrawlDefaults(t)
+	cfg.Firewall = &firewall.FirewallConfig{DOSExemptRanges: []string{"192.0.2.240/28", "198.51.100.240/28"}}
+	a := newAggWithIPs(t, []string{"192.0.2.1", "198.51.100.1", "203.0.113.1"})
+	want := []string{"198.51.100.0/24", "203.0.113.0/24"}
+	if got := collapseASNCrawlCIDRs(a, cfg); !slices.Equal(got, want) {
+		t.Fatalf("suggested ranges = %v, want %v", got, want)
 	}
 }

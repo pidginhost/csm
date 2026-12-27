@@ -1529,15 +1529,7 @@ func (d *Daemon) Run() error {
 		_ = d.webServer.Shutdown(ctx)
 		cancel()
 	}
-	if d.challengeServer != nil {
-		d.challengeServer.Shutdown()
-	}
-	if d.challengeGate != nil {
-		if err := d.challengeGate.Close(); err != nil {
-			fmt.Fprintf(os.Stderr, "[%s] challenge port-gate close: %v\n", ts(), err)
-		}
-		d.challengeGate = nil
-	}
+	d.stopChallengeServer()
 	if fm := d.getFileMonitor(); fm != nil {
 		fm.Stop()
 	}
@@ -3788,6 +3780,14 @@ func (d *Daemon) emailQuarantineCleanup() {
 			}
 		}
 	}
+}
+
+func (d *Daemon) stopChallengeServer() {
+	if d.challengeServer != nil {
+		d.challengeServer.Shutdown()
+	}
+	// The firewall outlives the daemon. Leave the gate in place until
+	// the next successful startup replaces the rules that open this port.
 }
 
 func (d *Daemon) startChallengeServer() {

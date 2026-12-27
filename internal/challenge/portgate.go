@@ -42,7 +42,7 @@ type PortGateConfig struct {
 }
 
 // NewPortGate returns the platform-appropriate gate. On Linux it
-// installs a dedicated `csm_chal` inet table; on non-Linux it returns
+// installs a dedicated per-port inet table; on non-Linux it returns
 // nil so callers naturally no-op via the nil PortGate handling on the
 // IPList side.
 //
@@ -57,8 +57,8 @@ func NewPortGate(cfg PortGateConfig) (PortGate, error) {
 }
 
 // portGateFamily picks which address families the gate should bind to
-// based on the listen address. 0.0.0.0 / blank -> v4 only; :: -> dual
-// stack; a specific literal IP gates only that family.
+// based on the listen address. Go's "tcp" wildcard listener can serve
+// both families even when the bind address is the IPv4 wildcard.
 type portGateFamily struct {
 	v4 bool
 	v6 bool
@@ -66,15 +66,12 @@ type portGateFamily struct {
 
 func familyForListenAddr(addr string) portGateFamily {
 	addr = strings.Trim(strings.TrimSpace(addr), "[]")
-	switch addr {
-	case "", "0.0.0.0":
-		return portGateFamily{v4: true}
-	case "::":
-		return portGateFamily{v4: true, v6: true}
-	}
 	ip := net.ParseIP(addr)
 	if ip == nil {
 		return portGateFamily{v4: true}
+	}
+	if ip.IsUnspecified() {
+		return portGateFamily{v4: true, v6: true}
 	}
 	if ip.To4() != nil {
 		return portGateFamily{v4: true}

@@ -9,3 +9,5 @@ package challenge
 func newPortGate(_ PortGateConfig) (PortGate, error) {
 	return nil, nil
 }
+
+func RetirePortGates(int) error { return nil }

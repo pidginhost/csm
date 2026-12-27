@@ -32,7 +32,7 @@ func TestFamilyForListenAddrPicksRight(t *testing.T) {
 		wantV6 bool
 	}{
 		{"", true, false},
-		{"0.0.0.0", true, false},
+		{net.IPv4zero.String(), true, true},
 		{"::", true, true},
 		{"203.0.113.5", true, false},
 		{"2001:db8::1", false, true},

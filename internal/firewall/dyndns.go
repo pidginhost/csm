@@ -53,9 +53,8 @@ type DynDNSResolver struct {
 	// with a stub.
 	lookupFn func(ctx context.Context, host string) ([]string, error)
 
-	// refresh, when set, brings the hosts up to date at the start of a cycle
-	// and again before it removes allows.
-	refresh func()
+	// refresh serializes firewall mutations with changes to the host list.
+	refresh func(apply func())
 	wake    chan struct{} // starts a cycle ahead of the period
 
 	// Guard fields for the DNS re-resolve guard.
@@ -79,6 +78,7 @@ func NewDynDNSResolver(hosts []string, engine interface {
 		unresolvable: make(map[string]struct{}),
 		gracePeriod:  10 * time.Minute,
 		wake:         make(chan struct{}, 1),
+		refresh:      func(apply func()) { apply() },
 	}
 	r.lookupFn = net.DefaultResolver.LookupHost
 	return r
@@ -108,6 +108,14 @@ func (d *DynDNSResolver) SetHosts(hosts, infraHosts []string) {
 			d.infraEngine.DropInfraResolved(h)
 		}
 	}
+	// A promotion should protect the last known address even if the
+	// next lookup fails. A continuing host already has its DNS answer,
+	// which can be newer than the allows when a firewall write failed.
+	for h := range infra {
+		if _, ok := d.infraHosts[h]; !ok {
+			d.seedInfraLocked(h)
+		}
+	}
 	d.hosts, d.infraHosts = slices.Clone(hosts), infra
 
 	d.muGuard.Lock()
@@ -116,9 +124,10 @@ func (d *DynDNSResolver) SetHosts(hosts, infraHosts []string) {
 	maps.DeleteFunc(d.unresolvable, func(h string, _ struct{}) bool { return !slices.Contains(hosts, h) })
 }
 
-// SetRefresh installs the callback that brings the hosts up to date. It runs
-// on the resolver's own goroutine. Call it before Run.
-func (d *DynDNSResolver) SetRefresh(fn func()) { d.refresh = fn }
+// SetRefresh installs a callback before Run. It refreshes the hosts and
+// calls apply synchronously under the same lock as a firewall restart or
+// rollback. It can withhold apply if the restored state is unavailable.
+func (d *DynDNSResolver) SetRefresh(fn func(apply func())) { d.refresh = fn }
 
 // Wake starts a cycle without waiting for the period. It never blocks.
 func (d *DynDNSResolver) Wake() {
@@ -162,6 +171,15 @@ func (d *DynDNSResolver) RestoreAllowed(rows []AllowedEntry) {
 		}
 	}
 	d.resolved = saved
+	for h := range d.infraHosts {
+		d.seedInfraLocked(h)
+	}
+}
+
+func (d *DynDNSResolver) seedInfraLocked(host string) {
+	if ips := d.resolved[host]; len(ips) > 0 && d.infraEngine != nil {
+		d.infraEngine.UpdateInfraResolved(host, slices.Clone(ips))
+	}
 }
 
 // RegisterInfraHost marks host as an infra hostname. Every subsequent
@@ -289,11 +307,21 @@ const (
 // of time leaves off where the next one starts, so hosts that hang delay the
 // others but never keep them from being looked up.
 func (d *DynDNSResolver) tickOnce(ctx context.Context) {
-	hosts := d.currentHosts()
+	var hosts []string
+	d.refresh(func() { hosts = d.currentHosts() })
 
 	for start, i := d.next, 0; i < len(hosts) && ctx.Err() == nil; i++ {
 		at := (start + i) % len(hosts)
-		d.resolveHost(ctx, hosts[at])
+		// DNS can take the entire budget. Only the result belongs under
+		// the firewall lock, after checking the hosts are still current.
+		host := hosts[at]
+		ips, err := d.lookupFn(ctx, host)
+		if ctx.Err() == context.Canceled {
+			return
+		}
+		if !d.applyIfCurrent(hosts, func() { d.applyAnswer(host, ips, err) }) {
+			return
+		}
 		d.next = (at + 1) % len(hosts)
 	}
 	if ctx.Err() == context.Canceled {
@@ -302,11 +330,21 @@ func (d *DynDNSResolver) tickOnce(ctx context.Context) {
 
 	// The hosts can change during the lookups. Allows the new ones need must
 	// not go; the cycle that change asked for removes the rest.
-	if !slices.Equal(d.currentHosts(), hosts) {
-		return
-	}
+	d.applyIfCurrent(hosts, func() { d.removeRetiredHosts(hosts) })
+}
 
-	// What remains belongs to hosts that left the configuration.
+func (d *DynDNSResolver) applyIfCurrent(hosts []string, apply func()) bool {
+	current := false
+	d.refresh(func() {
+		if slices.Equal(d.currentHosts(), hosts) {
+			current = true
+			apply()
+		}
+	})
+	return current
+}
+
+func (d *DynDNSResolver) removeRetiredHosts(hosts []string) {
 	d.mu.Lock()
 	left := maps.Clone(d.resolved)
 	d.mu.Unlock()
@@ -323,14 +361,12 @@ func (d *DynDNSResolver) tickOnce(ctx context.Context) {
 	}
 }
 
-// currentHosts brings the hosts up to date and returns a copy.
+// SetHosts replaces the slice and AddHost only appends, so the existing
+// elements remain stable while a lookup is in flight.
 func (d *DynDNSResolver) currentHosts() []string {
-	if d.refresh != nil {
-		d.refresh()
-	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return slices.Clone(d.hosts)
+	return d.hosts
 }
 
 // resolveAll is retained for backward compatibility with existing tests.
@@ -338,12 +374,8 @@ func (d *DynDNSResolver) resolveAll() {
 	d.tickOnce(context.Background())
 }
 
-func (d *DynDNSResolver) resolveHost(ctx context.Context, host string) {
-	newIPs, err := d.lookupFn(ctx, host)
+func (d *DynDNSResolver) applyAnswer(host string, newIPs []string, err error) {
 	if err != nil || len(newIPs) == 0 {
-		if ctx.Err() == context.Canceled {
-			return
-		}
 		fmt.Fprintf(os.Stderr, "dyndns: failed to resolve %s: %v\n", host, err)
 		d.updateGuardFailure(host)
 		return
