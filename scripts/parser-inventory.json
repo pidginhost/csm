@@ -530,6 +530,7 @@
     "internal/parseworker.readParts": "internal/parseworker.FuzzSplitPharReply",
     "internal/parseworker.splitPhar": "internal/parseworker.FuzzSplitPhar",
     "internal/phar.Split": "internal/phar.FuzzSplit",
+    "internal/phar.split": "internal/phar.FuzzSplit",
     "internal/phar.unpacker.unpack": "internal/phar.FuzzSplit",
     "internal/phptaint.decodeBase64": "internal/phptaint.FuzzStringDecoders",
     "internal/phptaint.decodeHex": "internal/phptaint.FuzzStringDecoders",
