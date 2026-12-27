@@ -123,3 +123,65 @@ func TestSMTPBlockReportCoversTheReapplyCommands(t *testing.T) {
 		t.Fatal("the re-apply commands do not report the accounts")
 	}
 }
+
+// Without direct SMTP detection there is no record of who sends mail, and
+// such a connection is rarely open at the moment of the start. The operator
+// is told once that direct mail is refused from now on.
+func TestSMTPBlockSaysOnceThatItStartsToApply(t *testing.T) {
+	fw := &firewall.FirewallConfig{Enabled: true, SMTPBlock: true, SMTPPorts: []int{25, 587}}
+	d := smtpReportDaemon(t, fw)
+	d.cfg.InfraIPs = []string{"192.0.2.0/24"}
+	report := func() string {
+		t.Helper()
+		d.reportSMTPBlock(fw)
+		if len(d.alertCh) == 0 {
+			return ""
+		}
+		return (<-d.alertCh).Message
+	}
+
+	if got := report(); !strings.Contains(got, "every user except root") || !strings.Contains(got, "direct SMTP detection is off") {
+		t.Fatalf("first start reports %q", got)
+	}
+	if got := report(); got != "" {
+		t.Errorf("the next start repeats %q", got)
+	}
+	fw.SMTPPorts = []int{587, 25}
+	if got := report(); got != "" {
+		t.Errorf("the same ports in another order report %q", got)
+	}
+	fw.IPv6 = true
+	if got := report(); got == "" {
+		t.Error("nothing said when IPv6 mail is refused as well")
+	}
+
+	// Off and on again is a new start, also when the whole firewall was off.
+	fw.Enabled = false
+	d.startFirewallUsing(firewallStartupOps{})
+	fw.Enabled = true
+	d.cfg.Detection.DirectSMTPEgress.Enabled = true
+	if got := report(); !strings.Contains(got, "infra_ips") || strings.Contains(got, "detection is off") {
+		t.Errorf("with detection on the report is %q, want the infra_ips limit only", got)
+	}
+
+	// The limits also belong to a report that names accounts.
+	d.store.AppendHistory([]alert.Finding{directMail(t, 4000000002, "alice", "203.0.113.25:25", time.Hour)})
+	d.cfg.Detection.DirectSMTPEgress.Backend = "none"
+	if got := report(); !strings.Contains(got, "from: alice.") || !strings.Contains(got, "direct SMTP detection is off") {
+		t.Errorf("the report with accounts is %q", got)
+	}
+}
+
+// A notice that could not be queued is not lost: the next start repeats it.
+func TestSMTPBlockNoticeSurvivesAFullQueue(t *testing.T) {
+	fw := &firewall.FirewallConfig{Enabled: true, SMTPBlock: true, SMTPPorts: []int{25}}
+	d := smtpReportDaemon(t, fw)
+	queue := d.alertCh
+	d.alertCh = make(chan alert.Finding)
+	d.reportSMTPBlock(fw)
+	d.alertCh = queue
+	d.reportSMTPBlock(fw)
+	if len(d.alertCh) != 1 {
+		t.Fatal("the notice was lost with the full queue")
+	}
+}

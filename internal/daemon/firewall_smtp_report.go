@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"fmt"
 	"regexp"
 	"slices"
 	"strconv"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/firewall"
 	csmlog "github.com/pidginhost/csm/internal/log"
@@ -20,16 +22,27 @@ const smtpReportWindow = 7 * 24 * time.Hour
 // SMTP finding.
 var smtpFindingUser = regexp.MustCompile(`^UID: ([0-9]+) \(([^)]*)\), `)
 
+// smtpReportedKey holds the restriction last reported as starting to apply.
+const smtpReportedKey = "_smtp_block_reported"
+
 // reportSMTPBlock tells the operator, before fw is applied, which users
 // its smtp_block cuts off: those with a mail connection open now and those
 // the direct SMTP detection saw recently. Connections are short, so the open
-// ones alone would miss most senders.
+// ones alone would miss most senders. When a restriction starts to apply it
+// reports also without a name, because no record proves that nobody is cut off.
 func (d *Daemon) reportSMTPBlock(fw *firewall.FirewallConfig) {
-	if !fw.SMTPRestricted() {
+	if fw == nil || !fw.Enabled || !fw.SMTPRestricted() {
+		if d.store != nil {
+			d.store.DeleteRaw(smtpReportedKey)
+		}
 		return
 	}
+	restriction := fmt.Sprintf("%v ipv6=%t", slices.Sorted(slices.Values(fw.SMTPPorts)), fw.IPv6)
+	starts := true
 	names := config.SMTPBlockedUsers(fw)
 	if d.store != nil {
+		reported, _ := d.store.GetRaw(smtpReportedKey)
+		starts = reported != restriction
 		allowed := firewall.SMTPAllowedUIDs(fw.SMTPAllowUsers)
 		// The matcher collects and accepts nothing, so a busy history is
 		// never held in memory.
@@ -46,15 +59,34 @@ func (d *Daemon) reportSMTPBlock(fw *firewall.FirewallConfig) {
 			return false
 		})
 	}
-	if len(names) == 0 {
+	if len(names) == 0 && !starts {
 		return
 	}
-	slices.Sort(names)
-	message := config.SMTPBlockMessage(names)
+	message := "smtp_block refuses direct outgoing mail from every user except root, the host's mail server and smtp_allow_users." +
+		" CSM has not seen anyone else send; websites can send through the local mail server."
+	if len(names) > 0 {
+		slices.Sort(names)
+		message = config.SMTPBlockMessage(names)
+	}
+	message += smtpReportLimits(d.currentCfg())
 	csmlog.Warn(message, "accounts", strings.Join(names, ","))
-	alert.TryEnqueue(d.alertCh, alert.Finding{
+	queued := alert.TryEnqueue(d.alertCh, alert.Finding{
 		Severity: alert.Warning, Check: "firewall", Timestamp: time.Now(), Message: message,
 	})
+	if queued && d.store != nil {
+		d.store.SetRaw(smtpReportedKey, restriction)
+	}
+}
+
+// smtpReportLimits says which senders the finding history cannot show.
+func smtpReportLimits(cfg *config.Config) string {
+	switch {
+	case !checks.DirectSMTPEgressBackendEnabled(cfg, "bpf") && !checks.DirectSMTPEgressBackendEnabled(cfg, "legacy"):
+		return " Others may be affected: direct SMTP detection is off, so earlier senders are not known."
+	case len(cfg.InfraIPs) > 0:
+		return " Others may be affected: direct SMTP detection does not record mail to infra_ips addresses."
+	}
+	return ""
 }
 
 // smtpBlockCovers reports whether fw restricts the destination of a direct

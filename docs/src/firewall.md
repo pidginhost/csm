@@ -154,7 +154,7 @@ Downloads require a free MaxMind account. See [GeoIP](geoip.md). Without an acco
 Before you turn it on, or restart into a version that starts to apply it, see which accounts it cuts off:
 
 - `csm doctor`, `csm validate --deep` and the Web UI firewall save name the users with a mail connection open to another host at that moment.
-- The daemon raises a firewall warning before it applies the rules. It also names the users that [direct SMTP detection](direct-smtp-egress.md) saw in the last 7 days, including a web server or application user such as `www-data`. Turn that detection on first for a fuller list.
+- The daemon raises a firewall warning before it applies the rules. It also names the users that [direct SMTP detection](direct-smtp-egress.md) saw in the last 7 days, including a web server or application user such as `www-data`. When the restriction starts to apply, the warning comes once even if CSM saw nobody. It says when the list may be incomplete: detection was off, or `infra_ips` is set, because detection does not record mail to those addresses. Turn that detection on first for a fuller list.
 
 The Email page shows the restriction the live rules enforce, with its ports and users. It says so when the setting is on but not applied, for example while the firewall is off or not restarted since the change. `automation.firewall_smtp_block` in the status API holds the same data.
 
