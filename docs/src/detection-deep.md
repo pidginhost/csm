@@ -679,6 +679,7 @@ For each blog, CSM scans its PHP-capable WPCode snippets and taxonomy, and check
 CSM reports a new administrator of a secondary blog as `db_rogue_admin`, once per user, when the network is closed to public sign-up. It is closed when the network setting `registration` is `none`. On an open network everyone who starts a blog is its administrator, so CSM does not report them.
 
 - The first scan of a closed network records the existing administrators and reports none.
+- Scans and re-checks match the exact `administrator` role for a secondary blog. A custom role such as `shop_administrator` or a blog number outside the unsigned 64-bit range does not count.
 - A new administrator with an invalid or missing registration date is Critical. A registration in the last 7 days is also Critical unless it falls within the site's installation grace period. Other new administrators are High.
 - An administrator of the main site or the network is not reported again for a blog.
 - Changing the database host in `wp-config.php` does not start a new baseline here. Networks of one account with the same database name and prefix on different servers therefore share it.

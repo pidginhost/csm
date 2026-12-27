@@ -477,6 +477,15 @@ func TestBlogAdminQueriesOnServer(t *testing.T) {
 		(7, 'ms_02_capabilities', 'a:1:{s:13:"administrator";b:1;}'),
 		(8, 'MS_2_capabilities', 'a:1:{s:13:"administrator";b:1;}')`)
 	expect("unrelated role keys")
+	execCleanupSQL(t, root, `INSERT INTO ms_usermeta VALUES
+		(6, 'ms_3_capabilities', 'a:1:{s:18:"shop_administrator";b:1;}'),
+		(7, 'ms_18446744073709551616_capabilities', 'a:1:{s:13:"administrator";b:1;}'),
+		(8, 'ms_100000000000000000000_capabilities', 'a:1:{s:13:"administrator";b:1;}')`)
+	expect("custom role and out-of-range blog IDs")
+	execCleanupSQL(t, root, `INSERT INTO ms_users VALUES (10, 'staff', '', 'staff@example.com', '2019-01-01');
+		INSERT INTO ms_usermeta VALUES
+		(10, 'ms_18446744073709551615_capabilities', 'a:2:{s:6:"editor";b:1;s:13:"administrator";b:1;}')`)
+	expect("multiple roles on the largest blog ID", "HIGH 10")
 	// The same server under another name.
 	host := creds.dbHost
 	creds.dbHost = strings.Replace(host, ":/", ":/./", 1)
@@ -487,7 +496,7 @@ func TestBlogAdminQueriesOnServer(t *testing.T) {
 	expect("host changed back")
 	site := creds
 	site.tablePrefix = "ms_"
-	for id, want := range map[string]bool{"3": true, "4": true, "6": false, "7": false, "8": false} {
+	for id, want := range map[string]bool{"3": true, "4": true, "6": false, "7": false, "8": false, "10": true} {
 		if listed, err := verifyWPBlogAdmin(site, id); err != nil || listed != want {
 			t.Errorf("user %s: blog administrator %t, %v", id, listed, err)
 		}

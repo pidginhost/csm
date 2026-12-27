@@ -213,6 +213,7 @@ Releases before 4.20.0 are archived: [4.10 to 4.19](docs/changelog/4.10-4.19.md)
 
 ### Fixed
 
+- WordPress network scans no longer report blog administrators for similarly named custom roles or invalid blog numbers.
 - After a firewall rollback, `csm status` and `csm doctor` warn while the settings on disk still differ and would apply at the next start.
 - The Email page now shows the outbound mail restriction the firewall applies, and says when the setting is on but not applied.
 - `smtp_block` no longer stops the host's own Postfix, Exim or Stalwart server from sending mail when its user is not listed.

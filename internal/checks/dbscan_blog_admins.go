@@ -2,7 +2,9 @@ package checks
 
 import (
 	"fmt"
+	"math"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/pidginhost/csm/internal/alert"
@@ -21,11 +23,15 @@ const wpSignupEvent = "network sign-up no longer closed"
 // secondary blog. Match validSecondaryBlogID: blog 1 has no number in
 // its key, and WordPress never pads a number with leading zeros.
 func wpBlogAdminCondition(prefix string) string {
+	// With canonical decimal IDs and a fixed prefix and suffix, comparing
+	// length then bytes checks the unsigned range without a lossy SQL cast.
+	lastKey := prefix + strconv.FormatUint(math.MaxUint64, 10) + "_capabilities"
 	return fmt.Sprintf(
 		"u.ID IN (SELECT m.user_id FROM `%susermeta` m WHERE m.meta_key LIKE '%s%%capabilities' "+
 			"AND CONVERT(m.meta_key USING utf8mb4) COLLATE utf8mb4_bin REGEXP '^%s(?!1_|0[0-9])[0-9]+_capabilities$' "+
-			"AND m.meta_value LIKE '%%administrator%%')",
-		prefix, prefix, prefix)
+			"AND (CHAR_LENGTH(m.meta_key), CAST(CONVERT(m.meta_key USING utf8mb4) AS BINARY)) <= (%d, '%s') "+
+			"AND LOCATE(CAST(':\"administrator\";' AS BINARY), CAST(CONVERT(m.meta_value USING utf8mb4) AS BINARY)) > 0)",
+		prefix, prefix, prefix, len(lastKey), lastKey)
 }
 
 // wpSignupQuery reads whether anyone can start a blog on the network. Two
