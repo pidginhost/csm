@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"errors"
+	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +11,7 @@ import (
 	"time"
 
 	"github.com/pidginhost/csm/internal/alert"
+	"github.com/pidginhost/csm/internal/checks"
 	"github.com/pidginhost/csm/internal/config"
 	"github.com/pidginhost/csm/internal/firewall"
 	"github.com/pidginhost/csm/internal/state"
@@ -39,27 +42,41 @@ func smtpReportDaemon(t *testing.T, fw *firewall.FirewallConfig) *Daemon {
 	}
 }
 
-func directMail(account, dst string, age time.Duration) alert.Finding {
-	return alert.Finding{
-		Severity: alert.High, Check: "direct_smtp_egress", TenantID: account, Timestamp: time.Now().Add(-age),
-		Message: "Non-MTA process opened outbound SMTP connection to " + dst,
+// directMail is the finding direct SMTP detection records for uid's
+// connection to dst.
+func directMail(t *testing.T, uid uint32, name, dst string, age time.Duration) alert.Finding {
+	t.Helper()
+	addr := netip.MustParseAddrPort(dst)
+	cfg := &config.Config{}
+	cfg.Detection.DirectSMTPEgress.Enabled = true
+	cfg.Detection.DirectSMTPEgress.Ports = []int{25, 465, 587}
+	f, ok := checks.EvaluateDirectSMTPEgress(cfg, checks.DirectSMTPEgressInput{
+		UID: uid, User: name, Comm: "php (x), UID: 0", DstIP: net.IP(addr.Addr().AsSlice()), DstPort: addr.Port(),
+	})
+	if !ok {
+		t.Fatalf("detection does not record %s to %s", name, dst)
 	}
+	f.Timestamp = time.Now().Add(-age)
+	return f
 }
 
 // Before smtp_block takes effect the operator learns which accounts sent
 // mail directly, also when none has a connection open at that moment.
 func TestSMTPBlockReportsAccountsBeforeItApplies(t *testing.T) {
-	fw := &firewall.FirewallConfig{Enabled: true, SMTPBlock: true, SMTPPorts: []int{25, 587}, SMTPAllowUsers: []string{"relay"}}
+	fw := &firewall.FirewallConfig{Enabled: true, SMTPBlock: true, SMTPPorts: []int{25, 587}, SMTPAllowUsers: []string{"nobody"}}
 	d := smtpReportDaemon(t, fw)
 	d.store.AppendHistory([]alert.Finding{
-		directMail("bob", "203.0.113.25:587", time.Hour),
-		directMail("alice", "203.0.113.25:25", 48*time.Hour),
-		directMail("alice", "203.0.113.26:25", 2*time.Hour),
-		directMail("relay", "203.0.113.25:25", time.Hour),
-		directMail("oldie", "203.0.113.25:25", 30*24*time.Hour),
-		directMail("carol", "203.0.113.25:465", time.Hour),
-		directMail("dave", "[2001:db8::25]:25", time.Hour),
-		directMail("", "203.0.113.25:25", time.Hour),
+		directMail(t, 4000000001, "bob", "203.0.113.25:587", time.Hour),
+		directMail(t, 4000000002, "alice", "203.0.113.25:25", 48*time.Hour),
+		directMail(t, 4000000002, "alice", "203.0.113.26:25", 2*time.Hour),
+		directMail(t, 65534, "nobody", "203.0.113.25:25", time.Hour),
+		directMail(t, 4000000003, "oldie", "203.0.113.25:25", 30*24*time.Hour),
+		directMail(t, 4000000004, "carol", "203.0.113.25:465", time.Hour),
+		directMail(t, 4000000005, "dave", "[2001:db8::25]:25", time.Hour),
+		directMail(t, 33, "www-data", "203.0.113.25:25", time.Hour),
+		directMail(t, 4000000006, "uid:4000000006", "203.0.113.25:25", time.Hour),
+		// Recorded before detection knew this mail server user.
+		directMail(t, 8, "mail", "203.0.113.25:25", time.Hour),
 		{Check: "mail_bruteforce", TenantID: "erin", Message: "203.0.113.25:25", Timestamp: time.Now()},
 	})
 
@@ -72,13 +89,13 @@ func TestSMTPBlockReportsAccountsBeforeItApplies(t *testing.T) {
 		t.Fatal("the accounts were not reported before the firewall was set up")
 	}
 	f := <-d.alertCh
-	if f.Check != "firewall" || f.Severity != alert.Warning || !strings.Contains(f.Message, "from: alice, bob.") {
-		t.Fatalf("finding = %+v, want a firewall warning naming alice and bob only", f)
+	if f.Check != "firewall" || f.Severity != alert.Warning || !strings.Contains(f.Message, "from: alice, bob, uid 4000000006, www-data.") {
+		t.Fatalf("finding = %+v, want a firewall warning naming alice, bob, the unnamed UID and www-data only", f)
 	}
 
 	fw.IPv6 = true
 	d.reportSMTPBlock(fw)
-	if f := <-d.alertCh; !strings.Contains(f.Message, "from: alice, bob, dave.") {
+	if f := <-d.alertCh; !strings.Contains(f.Message, "from: alice, bob, dave, uid 4000000006, www-data.") {
 		t.Errorf("with managed IPv6 the report is %q", f.Message)
 	}
 	fw.SMTPBlock = false
@@ -92,7 +109,7 @@ func TestSMTPBlockReportsAccountsBeforeItApplies(t *testing.T) {
 // `apply-confirmed` reports the accounts as well.
 func TestSMTPBlockReportCoversTheReapplyCommands(t *testing.T) {
 	d := smtpReportDaemon(t, &firewall.FirewallConfig{Enabled: true})
-	d.store.AppendHistory([]alert.Finding{directMail("alice", "203.0.113.25:25", time.Hour)})
+	d.store.AppendHistory([]alert.Finding{directMail(t, 4000000002, "alice", "203.0.113.25:25", time.Hour)})
 	d.cfg.ConfigFile = filepath.Join(d.cfg.StatePath, "csm.yaml")
 	body := "hostname: host.example\nstate_path: " + d.cfg.StatePath + "\nfirewall:\n  enabled: true\n  smtp_block: true\n"
 	if err := os.WriteFile(d.cfg.ConfigFile, []byte(body), 0o600); err != nil {
