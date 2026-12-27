@@ -15,6 +15,7 @@ package phptaint
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sort"
 
@@ -166,7 +167,14 @@ const (
 	// primary complexity fix, and is set far above any real single PHP
 	// file's declaration count.
 	maxDeclarations = 20_000
+	// maxNestedSinkBytes bounds the source read again for sinks and file
+	// writes that contain others. The rest are disjoint, so together they
+	// never read more than the file.
+	maxNestedSinkBytes = 4 * MaxSourceBytes
 )
+
+// errNestedSinks is an analyzer limit, reported like the path limits.
+var errNestedSinks = errors.New("nested-sink-limit")
 
 // Result is one remote-source-to-sink flow.
 type Result struct {
@@ -276,7 +284,7 @@ func Analyze(ctx context.Context, src []byte) Report {
 // own limits, or because the caller withdrew.
 func incomplete(err error) Report {
 	switch err {
-	case errSummaryLimit, errLocalityState, errLocalityDepth, errTextLimit, errDecodeOutput, errDecodeWork:
+	case errSummaryLimit, errNestedSinks, errLocalityState, errLocalityDepth, errTextLimit, errDecodeOutput, errDecodeWork:
 		return Report{Status: StatusResourceLimit, Reason: err.Error()}
 	}
 	return Report{Status: StatusCanceled, Reason: err.Error()}
@@ -296,6 +304,46 @@ type filePaths struct {
 	// lostWrite is set when a scope that includes a file writes remote
 	// content to a path no include can be compared with.
 	lostWrite bool
+	// readStarts is where each sink and each written value of the file
+	// starts, in order. nestedLeft is what is left of maxNestedSinkBytes.
+	readStarts []int
+	nestedLeft int
+}
+
+func (p *filePaths) indexReads(all *scopeFacts) {
+	add := func(n ast.Vertex) {
+		if span, ok := spanOf(n); ok {
+			p.readStarts = append(p.readStarts, span.start)
+		}
+	}
+	for _, s := range all.sinks {
+		add(s.expr)
+	}
+	for _, w := range all.fileWrites {
+		for _, data := range w.data {
+			add(data)
+		}
+	}
+	slices.Sort(p.readStarts)
+	p.nestedLeft = maxNestedSinkBytes
+}
+
+// canRead charges the walk over one sink or written value if others are
+// inside it. Once one does not fit, none that contain others are read.
+func (p *filePaths) canRead(n ast.Vertex) bool {
+	span, ok := spanOf(n)
+	if !ok {
+		return true
+	}
+	if i, _ := slices.BinarySearch(p.readStarts, span.start+1); i == len(p.readStarts) || p.readStarts[i] >= span.end {
+		return true
+	}
+	if size := span.end - span.start; p.nestedLeft < size {
+		p.nestedLeft = -1
+	} else {
+		p.nestedLeft -= size
+	}
+	return p.nestedLeft >= 0
 }
 
 func (p *filePaths) definitions() *definitionIndex {
@@ -425,6 +473,7 @@ func analyze(ctx context.Context, src []byte) Report {
 		loss = append(loss, "unresolved-static-decode")
 	}
 
+	paths.indexReads(all)
 	top := paths.executionFacts(nil)
 	flows, err := paths.findFlows(ctx, top, summaries, top.exclude)
 	if err == errLocalityDepth {
@@ -522,6 +571,9 @@ func analyze(ctx context.Context, src []byte) Report {
 		gap = errLocalityState
 	} else if paths.lostWrite {
 		loss = append(loss, "unresolvable-write-path")
+	}
+	if gap == nil && paths.nestedLeft < 0 {
+		gap = errNestedSinks
 	}
 	if all.precisionLoss[errLocalityState.Error()] {
 		gap = errLocalityState

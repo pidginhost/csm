@@ -1371,6 +1371,9 @@ func (paths *filePaths) findFlows(
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		if !paths.canRead(s.expr) {
+			continue
+		}
 		sub := paths.calls.apply(collectScope(s.expr)).withoutNestedDeclarationVars(exclude)
 		set, tainted := exprTaintFacts(sub, st, summaries, expressionValue)
 		c := set.strongest()
@@ -1683,6 +1686,9 @@ func (paths *filePaths) taintedWritePaths(
 		var sub *scopeFacts
 		var c grade
 		for _, data := range w.data {
+			if !paths.canRead(data) {
+				continue
+			}
 			candidate := paths.calls.apply(collectScope(data)).withoutNestedDeclarationVars(exclude)
 			set, tainted := exprTaintFacts(candidate, st, summaries, expressionValue)
 			if !tainted {

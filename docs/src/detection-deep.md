@@ -443,7 +443,7 @@ Every other outcome is a coverage gap, not a clean result: oversize, a parse fai
 
 The scheduled scan keeps earlier PHP findings if a file shrinks between the first size check and the end of the read. Growth within the size limit counts as a gap only if the bytes read contain a PHP opening tag.
 
-A file too complex to follow every path in it, or with too much text to decode, is a coverage gap too, unless another flow in it is already proven High or Critical. Then the finding is reported, and its details list the limits reached under "reduced precision".
+A file too complex to follow every path in it, with too much text to decode, or with too many sinks nested inside each other, is a coverage gap too, unless another flow in it is already proven High or Critical. Then the finding is reported, and its details list the limits reached under "reduced precision".
 
 Coverage the scan could not reach is reported as `php_taint_scan_incomplete`. It names how many files were affected and why:
 
