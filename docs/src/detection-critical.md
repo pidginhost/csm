@@ -103,7 +103,7 @@ Starts that arrive faster than the live monitor can inspect them are counted in 
 
 CSM can list all sites on cPanel, and on a host without a panel when it can read the whole web server configuration. It cannot on Plesk, DirectAdmin and native LiteSpeed, whatever `account_roots` names. A document root that an account links to its home, to another account or to a private directory does not make that place a site.
 
-LiteSpeed shows only the end of a long script path. CSM completes it from the working directory of the process or from the sites of the account. Without either, it does not know the location.
+LiteSpeed shows only the end of a long script path. CSM completes it from the working directory of the process, from the sites of the account, or from files of the account in the system temporary directories. If no file fits, or a temporary directory and a site can both hold it, the location stays unknown.
 
 A process can show a worker title and name another script on its command line. CSM reports the one with the higher severity. It stops the process for a script behind a title only if that file exists and belongs to the user of the process.
 

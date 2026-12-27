@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,7 +21,7 @@ const (
 	// LiteSpeed's PHP shows only the end of a long script path in its process
 	// title. Some builds keep 44 bytes, some 45.
 	lsphpTitlePath = 44
-	// lsphpTitleNames bounds the search for a file name the title cut off.
+	// lsphpTitleNames bounds each search for what the title cut off.
 	lsphpTitleNames = 100_000
 )
 
@@ -37,6 +39,7 @@ type phpScripts struct {
 	// sites holds every place where a site can be. known reports that no
 	// other place can hold one.
 	sites func() (sites *DocrootIndex, known bool)
+	trees []*phpTree
 }
 
 func newPHPScripts(ctx context.Context, cfg *config.Config) *phpScripts {
@@ -146,10 +149,23 @@ func (p *phpScripts) judgeScript(pid string, script phpScript) *phpScriptRisk {
 	path := script.path(p.ctx, pid)
 	if path == "" {
 		path = p.pathBelowSite(pid, script)
+		if temp := p.pathBelowTemp(pid, script); temp != "" {
+			if !p.siteCanHold(pid, script.name) {
+				path = temp
+				// Two scripts fit, so only a site script that is evidence
+				// itself counts for more than a review.
+			} else if risk := p.judgePath(path); risk == nil || risk.severity != alert.Critical {
+				return &phpScriptRisk{severity: alert.High, place: systemTempDir(temp) + "/"}
+			}
+		}
 	}
 	if path == "" {
 		return script.unknownRisk(p.ctx, pid)
 	}
+	return p.judgePath(path)
+}
+
+func (p *phpScripts) judgePath(path string) *phpScriptRisk {
 	// A link can lead out of a site, and a script can be deleted while it
 	// runs, so the name and what it leads to both count.
 	named, real := filepath.Clean(path), followScriptPath(path)
@@ -185,11 +201,7 @@ func (p *phpScripts) pathBelowSite(pid string, script phpScript) string {
 	sites, _ := p.sites()
 	found := ""
 	for root := range sites.roots {
-		for i, c := range script.name {
-			if c != '/' || !strings.HasSuffix(root, script.name[:i]) {
-				continue
-			}
-			path := root + script.name[i:]
+		for _, path := range pathsBelow(root, script.name) {
 			if _, err := osFS.Lstat(path); err != nil {
 				continue
 			}
@@ -204,6 +216,123 @@ func (p *phpScripts) pathBelowSite(pid string, script phpScript) string {
 		}
 	}
 	return found
+}
+
+// pathsBelow returns every path below dir that can end with name, when name
+// shows some of dir.
+func pathsBelow(dir, name string) (paths []string) {
+	for i, c := range name {
+		if c == '/' && strings.HasSuffix(dir, name[:i]) {
+			paths = append(paths, dir+name[i:])
+		}
+	}
+	return paths
+}
+
+// pathBelowTemp completes the name of a worker's script with a file of its own
+// account in a system temporary directory.
+func (p *phpScripts) pathBelowTemp(pid string, script phpScript) string {
+	if !script.tail {
+		return ""
+	}
+	for _, dir := range quarantineExtraRoots {
+		tree := p.tree(filepath.Join("/proc", pid, "root", dir))
+		for _, file := range tree.files {
+			if path := dir + file; strings.HasSuffix(path, script.name) && ownScript(pid, path) {
+				return path
+			}
+		}
+		for _, link := range tree.links {
+			for _, path := range pathsBelow(dir+link, script.name) {
+				if ownScript(pid, path) {
+					return path
+				}
+			}
+		}
+		if !tree.whole {
+			markCheckIncomplete(p.ctx, "php_processes")
+		}
+	}
+	return ""
+}
+
+// siteCanHold reports whether a script in a site of the worker's account can
+// have this name as well, such as when the temporary directory has a copy.
+func (p *phpScripts) siteCanHold(pid, name string) bool {
+	sites, known := p.sites()
+	if !known {
+		return true
+	}
+	owned := false
+	for root := range sites.roots {
+		info, err := osFS.Stat(root)
+		if err != nil || !processOwns(pid, info) {
+			continue
+		}
+		owned = true
+		tree := p.tree(root)
+		if !tree.whole || slices.ContainsFunc(tree.files, func(file string) bool {
+			return strings.HasSuffix(root+file, name)
+		}) || slices.ContainsFunc(tree.links, func(link string) bool {
+			info, err := osFS.Stat(root + link)
+			return err == nil && info.IsDir()
+		}) {
+			return true
+		}
+	}
+	return !owned
+}
+
+// phpTree lists what is below a directory. It does not follow links.
+type phpTree struct {
+	info  os.FileInfo
+	files []string // Everything but directories, so also the links.
+	links []string
+	whole bool
+}
+
+// tree reads each directory once, because many workers can ask for it.
+func (p *phpScripts) tree(dir string) *phpTree {
+	info, err := osFS.Stat(dir)
+	if err != nil {
+		return &phpTree{whole: !procReadFailed(err)}
+	}
+	for _, tree := range p.trees {
+		if os.SameFile(tree.info, info) {
+			return tree
+		}
+	}
+	tree := &phpTree{info: info, whole: true}
+	p.trees = append(p.trees, tree)
+	left := lsphpTitleNames
+	for below := []string{"/"}; len(below) > 0; below = below[1:] {
+		d, err := osFS.Open(dir + below[0])
+		for err == nil {
+			var entries []os.DirEntry
+			entries, err = d.ReadDir(1024)
+			for _, entry := range entries {
+				name := below[0] + entry.Name()
+				if entry.IsDir() {
+					below = append(below, name+"/")
+					continue
+				}
+				tree.files = append(tree.files, name)
+				if entry.Type()&os.ModeSymlink != 0 {
+					tree.links = append(tree.links, name)
+				}
+			}
+			if left -= len(entries); left < 0 || p.ctx.Err() != nil {
+				_ = d.Close()
+				tree.whole = false
+				return tree
+			}
+		}
+		_ = d.Close()
+		if err != io.EOF && procReadFailed(err) {
+			tree.whole = false
+		}
+	}
+	return tree
 }
 
 // phpScript is the script an lsphp process names.

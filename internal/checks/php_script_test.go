@@ -87,7 +87,7 @@ func (w phpWorker) at(name string) string {
 }
 
 func (w phpWorker) Open(name string) (*os.File, error) {
-	if name == w.denied {
+	if filepath.Clean(name) == w.denied {
 		return nil, os.ErrPermission
 	}
 	return w.realOS.Open(w.at(name))
@@ -293,6 +293,7 @@ func TestPHPProcessUnreadableLocation(t *testing.T) {
 		{"/proc/700/root", lsphpTitleOf(filepath.Join(h.site, "index.php")), -1},
 		{"/proc/700/stat", "lsphp:/tmp/e.php\x00\x00", int(alert.High)},
 		{"/proc/700/environ", "lsphp:/tmp/e.php\x00\x00", int(alert.High)},
+		{"/proc/700/root" + h.tmp, lsphpTitleOf(filepath.Join(h.site, "index.php")), -1},
 	} {
 		w := phpWorker{cmdline: tc.title, cwd: "/", argSize: 18}
 		if severity, stopped := phpOutcome(t, h, w); tc.severity == int(alert.High) && (severity != int(alert.Critical) || !stopped) {
@@ -361,6 +362,108 @@ func TestPHPProcessIgnoresPlantedNames(t *testing.T) {
 				t.Errorf("%q, uid %d: severity = %d, stopped = %v, want stopped %v", title, uid, severity, stopped, want)
 			}
 		}
+	}
+}
+
+// A script can leave its directory. The title still ends like one script of the
+// worker in a system temporary directory.
+func TestPHPProcessCutTitleInSystemTemp(t *testing.T) {
+	long := strings.Repeat("d", 60)
+	const none = -1
+	high, critical := int(alert.High), int(alert.Critical)
+	put := func(t *testing.T, path string) {
+		t.Helper()
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, nil, 0o644), os.Chown(path, phpWorkerUID(), -1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := func(t *testing.T, target, path string) {
+		t.Helper()
+		if err := os.Symlink(target, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name     string
+		script   string // Below the temporary directory.
+		title    string // The visible end, when it is shorter than usual.
+		change   func(*testing.T, phpHost, *phpWorker)
+		severity int
+		stopped  bool
+	}{
+		{name: "long directory", script: long + "/x.php", severity: critical, stopped: true},
+		{name: "long name", script: long + ".php", severity: critical, stopped: true},
+		{name: "deep directory", script: "a/b/" + long + "/x.php", severity: critical, stopped: true},
+		{name: "directory visible", script: "x.php", title: "tmp/x.php", severity: critical, stopped: true},
+		{name: "linked directory", script: "ln/x.php", title: "tmp/ln/x.php", change: func(t *testing.T, h phpHost, _ *phpWorker) {
+			put(t, filepath.Join(h.home, "data/x.php"))
+			if err := os.RemoveAll(filepath.Join(h.tmp, "ln")); err != nil {
+				t.Fatal(err)
+			}
+			link(t, filepath.Join(h.home, "data"), filepath.Join(h.tmp, "ln"))
+		}, severity: critical, stopped: true},
+		{name: "two scripts", script: long + "/x.php", change: func(t *testing.T, h phpHost, _ *phpWorker) {
+			put(t, filepath.Join(h.tmp, "a", long, "x.php"))
+		}, severity: critical, stopped: true},
+		{name: "in a cage", script: long + "/x.php", change: func(t *testing.T, h phpHost, w *phpWorker) {
+			w.root = filepath.Join(filepath.Dir(h.tmp), "cage")
+			put(t, w.root+filepath.Join(h.tmp, long, "x.php"))
+			if err := os.RemoveAll(filepath.Join(h.tmp, long)); err != nil {
+				t.Fatal(err)
+			}
+		}, severity: critical, stopped: true},
+
+		// A copy of a site can be in a temporary directory.
+		{name: "same script in a site", script: "copy/lib/x.php", title: "lib/x.php", change: func(t *testing.T, h phpHost, _ *phpWorker) {
+			put(t, filepath.Join(h.site, "app/lib/x.php"))
+		}, severity: high},
+		{name: "same script in a site, directory visible", script: "x.php", title: "tmp/x.php", change: func(t *testing.T, h phpHost, _ *phpWorker) {
+			put(t, filepath.Join(h.site, "tmp/x.php"))
+		}, severity: high},
+		{name: "linked directory in a site", script: long + "/x.php", change: func(t *testing.T, h phpHost, _ *phpWorker) {
+			link(t, h.home, filepath.Join(h.site, "files"))
+		}, severity: high},
+		{name: "linked file in a site", script: long + "/x.php", change: func(t *testing.T, h phpHost, _ *phpWorker) {
+			link(t, "index.php", filepath.Join(h.site, "home.php"))
+			put(t, filepath.Join(h.site, "index.php"))
+		}, severity: critical, stopped: true},
+		{name: "script of a site that leads to system temp", script: "public_html/x.php", title: "public_html/x.php", change: func(t *testing.T, h phpHost, _ *phpWorker) {
+			link(t, filepath.Join(h.tmp, "public_html/x.php"), filepath.Join(h.site, "x.php"))
+		}, severity: critical, stopped: true},
+		{name: "unreadable directory in a site", script: long + "/x.php", change: func(_ *testing.T, h phpHost, w *phpWorker) {
+			w.denied = filepath.Join(h.site, "tmp")
+		}, severity: high},
+		{name: "sites not known", script: long + "/x.php", change: func(t *testing.T, _ phpHost, _ *phpWorker) {
+			withInventoryPanel(t, platform.PanelPlesk)
+		}, severity: high},
+		{name: "no site of the worker", script: long + "/x.php", change: func(t *testing.T, h phpHost, _ *phpWorker) {
+			h.cfg.AccountRoots = nil
+			if err := os.RemoveAll(h.site); err != nil {
+				t.Fatal(err)
+			}
+		}, severity: high},
+
+		{name: "script of another account", script: long + "/x.php", change: func(_ *testing.T, _ phpHost, w *phpWorker) {
+			w.uid = phpWorkerUID() + 1
+		}, severity: none},
+		{name: "directory with that name", script: long + "/x.php/y", title: "d/x.php", severity: none},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newPHPHost(t)
+			path := filepath.Join(h.tmp, tc.script)
+			put(t, path)
+			w := phpWorker{cmdline: lsphpTitleOf(path), cwd: "/"}
+			if tc.title != "" {
+				w.cmdline = "lsphp:" + tc.title + "\x00"
+				w.argSize = len(w.cmdline)
+			}
+			if tc.change != nil {
+				tc.change(t, h, &w)
+			}
+			if severity, stopped := phpOutcome(t, h, w); severity != tc.severity || stopped != tc.stopped {
+				t.Errorf("severity = %d, stopped = %v; want %d, %v (title %q)", severity, stopped, tc.severity, tc.stopped, w.cmdline)
+			}
+		})
 	}
 }
 
